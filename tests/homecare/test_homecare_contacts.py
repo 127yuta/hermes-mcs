@@ -555,3 +555,20 @@ def test_a_ledger_before_the_contacts_upgrades_with_its_rows(tmp_path):
     with closing(homecare_store.connect(path, REGISTRY.modules)) as db:
         row = _record(db, actor, patient, None, recipient_kind="patient", recipient_id=patient)
         assert row["thread_id"] == row["contact_id"] == 1
+
+
+def test_change_list_refers_to_one_waiting_thread_even_after_reversal(world):
+    db, actor, patient, _, family = world
+    first = _record(db, actor, patient, family, result="callback", due_date=visits.site_today(), due_time="14:00")
+
+    def pending():
+        return homecare_api.read(db, "pharmacy/change-worklist", {"actor": actor, "date": visits.site_today()},
+                                 registry=REGISTRY, allowed={11}, actor_context={
+                                     "staff_id": actor, "auth_method": "session", "resident": True})["items"]
+
+    row, = pending()
+    assert row["id"] == first["thread_id"] and row["version"] == _open(db)[0]
+    answer = _continue(db, actor, first, family, direction="in", result="replied")
+    assert pending() == []
+    _write(db, actor, "contact.reverse", id=answer["contact_id"], reason="合成の取り消し")
+    assert pending() == [row] and _open(db) == [first["contact_id"]]

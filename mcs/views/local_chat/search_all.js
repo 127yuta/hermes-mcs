@@ -319,6 +319,10 @@ function openRegisterSearchHit(item, section, {caption, documentsForVisit, openD
   // A profession can have both register entries and shared documents with the same number.
   const sheet = field === "document_id";
   const options = {patient, tab: sheet ? "sheet" : "edit", section: sheet ? "documents" : section};
+  const back = workTarget?.back;
+  if (back?.changeWork && back.screen === hc.mode && workTarget.patient === patient) {
+    options.chartOrigin = {...back, patientId: patient, current: careScopeGuard()};
+  }
   // Document targets identify the row to verify, not a visit navigation callback.
   if (workTarget && !sheet) options.workTarget = workTarget;
   if (key) {

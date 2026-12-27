@@ -713,12 +713,8 @@ def for_patient(db, registry, patient_id, *, today=None):
             "choices": {**CHOICES, "visit_purpose": _VISIT_PURPOSE}}
 
 
-def open_followups(db, registry, *, today=None, patients=None, by_staff=False):
-    """The matters without a recorded reply, the earliest deadline first and those without one last.
-
-    ``patients`` limits the rows to those patients (None includes all, empty none) (#1206). ``by_staff`` adds how many
-    each next staff member (None without one) has, counting the matters beyond the shown ones too."""
-    today = today or visits.site_today()
+def followup_rows(db, registry, today, patients):
+    """Resolve ledger replies and round calls before any consumer applies its page limit."""
     rows = _waiting(db, patients)
     settled = _settled_by_ledger(db, registry, rows, today)
     rows = [row for row in rows if row["thread_id"] not in settled]
@@ -731,7 +727,16 @@ def open_followups(db, registry, *, today=None, patients=None, by_staff=False):
     for row in rows:
         linked = about.get(row["contact_id"])
         grouped.setdefault(linked["call_id"] if linked else row["contact_id"], row)
-    rows = list(grouped.values())
+    return list(grouped.values()), about, sizes
+
+
+def open_followups(db, registry, *, today=None, patients=None, by_staff=False):
+    """The matters without a recorded reply, the earliest deadline first and those without one last.
+
+    ``patients`` limits the rows to those patients (None includes all, empty none) (#1206). ``by_staff`` adds how many
+    each next staff member (None without one) has, counting the matters beyond the shown ones too."""
+    today = today or visits.site_today()
+    rows, about, sizes = followup_rows(db, registry, today, patients)
     names = _staff_names(db)
     people = {row["patient_id"]: row["name"] for row in db.execute(
         "SELECT patient_id,name FROM patients WHERE patient_id IN (SELECT value FROM json_each(?))",

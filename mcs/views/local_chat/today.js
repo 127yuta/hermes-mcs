@@ -1215,8 +1215,9 @@ const BOARD_STEPS = {planned: ["departed", "出発を記録"], departed: ["onsit
 const BOARD_STALE = ["version_conflict", "outcome_unknown", "not_found", "visit_not_planned", "bad_transition", "episode_closed"];
 
 // ``origin`` is the way back from a line opened here. Any other way to this screen has none, and no line takes focus.
-function todayBoard(screenSignal, reread, origin) {
-  let pending = origin?.row, waiting = new Set(["visits", "work", "finished"]), shownDate = siteToday(), saving = false;
+function todayBoard(screenSignal, reread, origin, contacts = null) {
+  const changes = typeof todayChangeWork === "function" ? todayChangeWork(screenSignal, contacts, origin, todayBoardPlace) : null;
+  let pending = origin?.changeWork ? null : origin?.row, waiting = new Set(["visits", "work", "finished"]), shownDate = siteToday(), saving = false;
   let doneVisits, doneWork;
   const rows = el("div"), message = el("p", null, "record-result", {role: "status"});
   const visitTitle = el("h3", "今日の訪問", "", {tabIndex: -1});
@@ -1290,9 +1291,11 @@ function todayBoard(screenSignal, reread, origin) {
       controls.push(restrictToActor(el("button", step[1], "button", {type: "button",
         "aria-label": visitActionLabel(step[1], visit), onclick: () => record(visit, ...step)}), canWriteNonclinical));
     }
-    return todayBoardRow({key: "visit:" + visit.visit_id, label: visitIdentity(visit), chips, controls,
+    const li = todayBoardRow({key: "visit:" + visit.visit_id, label: visitIdentity(visit), chips, controls,
       lead: el("time", visit.start_time || "時刻未定"),
       facts: `${kindLabel(visit.kind)}　担当 ${scheduledStaffName(visit)}`, open: back => openVisit(visit, back)});
+    if (visit.status === "planned") changes?.visit(li, visit);
+    return li;
   }
   function drawFinished() {
     // Wait for both answers: a half-read list would look like the whole day.
@@ -1312,7 +1315,7 @@ function todayBoard(screenSignal, reread, origin) {
   const work = visitWork()?.today?.({place: todayBoardPlace, row: todayBoardRow, fold: todayBoardFold, landed: () => landed("work"),
     signal: screenSignal});
   if (!work) waiting.delete("work");
-  box.append(visits, ...(work ? [work.box] : []), finished);
+  box.append(visits, ...(changes ? [changes.box] : []), ...(work ? [work.box] : []), finished);
 
   const finishedReads = panelReads(screenSignal);
   async function readFinished(date) {
@@ -1332,6 +1335,7 @@ function todayBoard(screenSignal, reread, origin) {
   }
   function readWork(date) {
     shownDate = date;
+    void changes?.load(date);
     return Promise.all([work?.read(date), readFinished(date)]);
   }
   box.refreshActor = () => readWork(siteToday());
@@ -1428,7 +1432,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const visits = hc.enabled ? todayVisitLine(signal, header.read, (rows, date) => board?.show(rows, date)) : null;
   const visitContacts = visits && contactsEnabled() ? visitContactPanel(signal, header.read, contactTarget?.visitContact) : null;
   if (visits) {
-    board = todayBoard(signal, visits.reread, boardTarget);
+    board = todayBoard(signal, visits.reread, boardTarget, contacts);
     host.prepend(visits.line, board.box, ...(visitContacts ? [visitContacts] : []));
   }
   host.prepend(staleBand());

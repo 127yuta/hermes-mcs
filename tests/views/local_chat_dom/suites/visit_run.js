@@ -60,6 +60,9 @@ async function checkVisitRun() {
     assert.match(content(box), /合成の目的、合成の一言/);
     assert.match(content(box), /関係機関で連携先 1件を確認/);
     assert.match(content(box), /合成の申し送り/);
+    // Opening the already selected visit must not add another worklist row or read behind the visit.
+    assert.equal(box.querySelector(".change-action"), null);
+    assert.equal(box.querySelector(".contact-replies"), null);
     assert.match(content(box), /電話\s*000-1111/);
     assert.equal(box.querySelector(".visit-carryovers").querySelector("input"), null);
     button(box, "訪問中へ").onclick();

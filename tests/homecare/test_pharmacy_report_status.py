@@ -175,3 +175,29 @@ def test_copy_status_applies_to_the_record_and_respects_the_selected_scope(world
     assert all(row["chart_copied"] is False and row["chart_copied_on"] is None for row in read(world)["items"])
     world.db.execute("DROP TABLE pharmacy_chart_copies")
     assert all(row["chart_copied"] is None for row in read(world)["items"])
+
+
+def test_worklist_preserves_both_recipients_of_one_changed_prescription(world, monkeypatch):
+    import pharmacy_prescriptions
+    from rx_testkit import line
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    rx = world.rx(VISIT_DAY)
+    visit = world.visit()
+    world.record(visit)
+    physician = world.confirm(world.generate(world.open(visit)))
+    manager = world.confirm(world.generate(world.open(visit, "caremanager")))
+    with homecare_store.transaction(world.db):
+        delivery.provide_tx(world.db, REGISTRY, physician["document_id"], 1, {"method": "hand", "provided_on": TODAY},
+                            expected_version=physician["version"], actor=world.clerk)
+    before = read(world)
+    pharmacy_prescriptions.update(world.db, rx["prescription_id"], {
+        "lines": [line("合成薬A錠5mg", days=3)], "mixes": [], "prep_groups": []}, actor=world.pharmacist,
+        expected_version=1)
+    rows = homecare_api.read(world.db, "pharmacy/change-worklist", {"date": TODAY, "actor": world.pharmacist},
+                             registry=REGISTRY, actor_context={
+                                 "auth_method": "session", "staff_id": world.pharmacist, "resident": True})["items"]
+    assert [(row["id"], row["organization"], row["label"]) for row in rows] == [
+        (physician["document_id"], world.physician, "提供先の再確認"),
+        (manager["document_id"], world.manager, "文書の処方を再確認")]
+    assert read(world) == before

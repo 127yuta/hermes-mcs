@@ -1393,14 +1393,15 @@ function visitContactSaved(visit, row) {
   return changeScheduleDay(date, stays ? {savedTarget: {current: careScopeGuard(), date, source: "contact", visit: dayVisitRef({...visit, ...row})}} : {});
 }
 function appendVisitShortcuts(parent, visit, link, start = null) {
-  if (typeof appendScheduleWork === "function") appendScheduleWork(parent, visit);
+  const back = () => dayChartTarget(link, link.closest(".day-visits"));
+  if (typeof appendScheduleWork === "function") appendScheduleWork(parent, visit, back);
   const effort = visitWork()?.effort?.(visit);
   if (effort) {
     link.visitEffort = effort;
     parent.append(effort);
   }
   const task = notifEnabled(), chat = typeof chatOpenButton === "function" && chatFlowAvailable();
-  const flow = visitWork()?.dayFlow?.(visit, () => dayChartTarget(link, link.closest(".day-visits")));
+  const flow = visitWork()?.dayFlow?.(visit, back);
   const contact = visitContactAdder({visit}, {current: () => link.isConnected, saved: () => changeScheduleDay(visit.visit_date),
     onSaved: row => {contact.close(); return visitContactSaved(visit, row);}});
   if (!start && !task && !chat && !flow && !contact) return;

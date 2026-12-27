@@ -569,3 +569,19 @@ def test_linking_a_receipt_succeeds_where_no_entry_can_be_completed(desk, state)
     with store.transaction(w.db):
         linked = receipts.link_tx(w.db, row["receipt_id"], rx, expected_version=1, actor=w.clerk)
     assert linked["prescription_id"] == rx and episodes.work_items(w.db) == before
+
+
+def test_day_work_read_does_not_start_or_complete_reassigned_visits(desk):
+    initial = start(desk)
+    row = initial["visit"]
+    second = start(desk)["visit"]
+    actor = desk.staff("合成 代行", ["pharmacy.pharmacist"])
+    visits.update(desk.db, REGISTRY, row["visit_id"], {"staff_id": actor}, expected_version=row["version"],
+                  actor=desk.pharmacist)
+    before = read(desk, row["visit_id"])
+    version = desk.db.total_changes
+    result = homecare_api.read(desk.db, "pharmacy/change-worklist", {
+        "actor": actor, "date": row["visit_date"], "visits": f'{row["visit_id"]},{second["visit_id"]}'},
+        registry=REGISTRY, actor_context={"staff_id": actor, "auth_method": "session", "resident": True})
+    assert result["visits"] == 2 and result["items"] == []
+    assert desk.db.total_changes == version and read(desk, row["visit_id"]) == before
