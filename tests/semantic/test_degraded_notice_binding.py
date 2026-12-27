@@ -121,6 +121,38 @@ def test_confirmed_origin_delivery_is_stale_or_frozen(world):
         gate.marker_source_gate(db.db, 1, payload, in_progress=True, cfg=cfg)
 
 
+@pytest.mark.parametrize("progress", [None, "{}"])
+def test_edited_body_does_not_reissue_a_held_arrival(world, progress):
+    db, cfg, event, payload = world
+    db.outbox_hold(event["event_id"], "send_outcome_unknown")
+    with db.db:
+        db.db.execute("UPDATE notify_outbox SET attempts=0,progress=? WHERE event_id=?",
+                      (progress, event["event_id"]))
+    db.save_messages([_message(body="完全合成の訂正本文")], project_id=1)
+    scfg = semantic_policy.semantic_config(cfg)[0]
+    assert semantic_notice.emit_degraded(db, scfg) == 0
+    assert db.db.execute("SELECT count(*) FROM artifacts WHERE kind='semantic_degraded_notice_receipt'").fetchone()[0] == 1
+    later = db.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1]})
+    with db.db:
+        db.db.execute("UPDATE notify_outbox SET created_at=0 WHERE event_id=?", (later,))
+    assert semantic_notice.emit_degraded(db, scfg) == 1
+    next_event = db.db.execute("SELECT * FROM notify_outbox WHERE kind='semantic_notice' AND state='pending'").fetchone()
+    newer = json.loads(next_event["payload"])
+    assert newer["src_event_id"] == later != payload["src_event_id"]
+    gate.semantic_gate(db.db, next_event, newer, cfg)
+    gate.marker_source_gate(db.db, 1, newer, cfg=cfg)
+
+
+def test_hold_after_edit_stops_the_queued_notice_at_both_send_boundaries(world):
+    db, cfg, event, _ = world
+    db.save_messages([_message(body="完全合成の訂正本文")], project_id=1)
+    assert semantic_notice.emit_degraded(db, semantic_policy.semantic_config(cfg)[0]) == 1
+    queued = db.db.execute("SELECT * FROM notify_outbox WHERE kind='semantic_notice' AND event_id<>?",
+                           (event["event_id"],)).fetchone()
+    db.outbox_hold(event["event_id"], "send_outcome_unknown")
+    _held(db, cfg, queued, json.loads(queued["payload"]), "src_event_unverified")
+
+
 def test_source_change_between_gate_and_marker_is_stale(world):
     db, cfg, event, payload = world
     gate.semantic_gate(db.db, event, payload, cfg)

@@ -118,38 +118,31 @@ def unconsumed_arrival(db, project_id, message_ids, *, for_revival=False, record
         raise
 
 
-def _unconsumed_arrival(db, project_id, message_ids, for_revival, recorded_origin):
-    """The recorded arrival, or the newest new_messages outbox intent covering any of these
-    message ids — the stored origin event this evaluation descends
-    from. Notification eligibility is decided by the recorded origin
-    event, never by the semantic pipeline (INV-20, §20.3): a history
-    import, archive-suppressed path, replay, or after-the-fact seed
-    whose targets were never in a real arrival intent returns None and
-    can produce artifacts only — no notice is generated (AT-055).
-    A suppressed origin (archived/retracted arrival) counts as no
-    origin — the send-time gate in semantic_send_gate re-checks the same
-    condition in case suppression lands after enqueue. Replay of a
-    genuinely notified thread re-derives the same eligibility, which
-    is what lets a crash-lost intent heal."""
-    if not message_ids:
-        return None
-    from semantic_intake_hold import _arrival_targets, _codec
-    codec = _codec(db)
-    want = set(message_ids)
+# SQLite decodes TEXT eagerly. Project invalid scalars to NULL and
+# defer decoding progress until the notice is known to be relevant.
+_ORIGIN_FIELDS = ("CASE WHEN octet_length(payload)<=1048576 THEN payload END AS payload,"
+                  "CASE WHEN state IN ('pending','failed','in_flight','accepted','suppressed') THEN state END AS state,"
+                  "CASE WHEN typeof(attempts)='integer' AND attempts>=0 THEN attempts END AS attempts,"
+                  "kind='semantic_notice' AND state='failed' AND next_try IS NULL AS held_notice,"
+                  "typeof(progress)='text' AS progress_text,"
+                  "CASE WHEN octet_length(progress)>65536 THEN 0 ELSE CAST(progress AS BLOB) END AS progress")
+
+
+def _unavailable_pairs(db, project_id, want, codec, *, for_revival=False, held_only=False):
+    """Return blocked source/target pairs, or None for an unverifiable history."""
+    from semantic_intake_hold import _arrival_targets
+    # At dispatch the current notice can itself be in flight. Only a hold
+    # blocks a valid continuation. Match the partial due-state index and
+    # disqualify the full kind history index for this narrow lookup.
+    restriction = ("+kind='semantic_notice' AND state IN ('pending','failed') "
+                   "AND state='failed' AND next_try IS NULL"
+                   if held_only else "kind='semantic_notice'")
     # A delivery attempt consumes its arrival event, not every future arrival
     # for the same message. A correction can have a separately recorded origin.
     unavailable = set()
-    # SQLite decodes TEXT eagerly. Project invalid scalars to NULL and
-    # defer decoding progress until the notice is known to be relevant.
-    fields = ("CASE WHEN octet_length(payload)<=1048576 THEN payload END AS payload,"
-              "CASE WHEN state IN ('pending','failed','in_flight','accepted','suppressed') THEN state END AS state,"
-              "CASE WHEN typeof(attempts)='integer' AND attempts>=0 THEN attempts END AS attempts,"
-              "kind='semantic_notice' AND state='failed' AND next_try IS NULL AS held_notice,"
-              "typeof(progress)='text' AS progress_text,"
-              "CASE WHEN octet_length(progress)>65536 THEN 0 ELSE CAST(progress AS BLOB) END AS progress")
     for row in db.execute(
-            f"SELECT {fields} FROM notify_outbox "
-            "WHERE kind='semantic_notice' AND project_id=?", (project_id,)):
+            f"SELECT {_ORIGIN_FIELDS} FROM notify_outbox "
+            f"WHERE project_id=? AND {restriction}", (project_id,)):
         payload = _origin_payload(row)
         ids = _notice_targets(payload)
         if not ids:
@@ -181,13 +174,49 @@ def _unconsumed_arrival(db, project_id, message_ids, for_revival, recorded_origi
         if (row["state"] in ("accepted", "in_flight")
                 or row["attempts"] > 0 or progress.get("sent") or progress.get("sending") is not None):
             unavailable.add((event_id, payload["target_message_id"]))
+    return unavailable
+
+
+def delivery_hold_clear(db, project_id, event_id, targets):
+    """A batch must remain intact. A single held target blocks the whole notice."""
+    from semantic_intake_hold import _codec
+    try:
+        blocked = _unavailable_pairs(db, project_id, set(targets), _codec(db), held_only=True)
+    except sqlite3.OperationalError as error:
+        if unreadable_text(error):
+            return False
+        raise
+    return blocked is not None and all((event_id, mid) not in blocked for mid in targets)
+
+
+def _unconsumed_arrival(db, project_id, message_ids, for_revival, recorded_origin):
+    """The recorded arrival, or the newest new_messages outbox intent covering any of these
+    message ids — the stored origin event this evaluation descends
+    from. Notification eligibility is decided by the recorded origin
+    event, never by the semantic pipeline (INV-20, §20.3): a history
+    import, archive-suppressed path, replay, or after-the-fact seed
+    whose targets were never in a real arrival intent returns None and
+    can produce artifacts only — no notice is generated (AT-055).
+    A suppressed origin (archived/retracted arrival) counts as no
+    origin — the send-time gate in semantic_send_gate re-checks the same
+    condition in case suppression lands after enqueue. Replay of a
+    genuinely notified thread re-derives the same eligibility, which
+    is what lets a crash-lost intent heal."""
+    if not message_ids:
+        return None
+    from semantic_intake_hold import _codec
+    codec = _codec(db)
+    want = set(message_ids)
+    unavailable = _unavailable_pairs(db, project_id, want, codec, for_revival=for_revival)
+    if unavailable is None:
+        return None
     # A later reply may have a different origin. Verify the saved event
     # itself without replacing it with the newest event for a sibling.
     match, params = "", (project_id,)
     if recorded_origin is not None:
         match, params = " AND event_id=?", (project_id, recorded_origin["event_id"])
     for r in db.execute(
-            f"SELECT event_id,{fields} FROM notify_outbox "
+            f"SELECT event_id,{_ORIGIN_FIELDS} FROM notify_outbox "
             "WHERE kind='new_messages' AND project_id=? "
             f"AND state IS NOT 'suppressed'{match} "
             "ORDER BY event_id DESC", params):
@@ -300,6 +329,7 @@ def emit_degraded(ledger, scfg: dict) -> int:
                 current_ids = set(current_ids) - initial_history_ids(ledger.db, pid, current_ids)
                 member_ids = {m["message_id"] for m in current_bundle["members"]}
                 if (set(arrivals) != current_ids.intersection(member_ids)
+                        or not delivery_hold_clear(ledger.db, pid, ev["event_id"], arrivals)
                         or _degraded_summaries_ready(ledger.db, pid, current_bundle, arrivals, scfg)):
                     continue
                 from inference_version import CURRENT_VERSION, VERSION_KEY

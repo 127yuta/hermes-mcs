@@ -796,6 +796,22 @@ class SemanticRevival(unittest.TestCase):
                 for strict in (False, True):
                     self.assertEqual(semantic_notice.origin_event_id(self.db, 1, [1], for_revival=strict), later)
 
+    def test_notice_batch_checks_every_target_and_allows_released_holds(self):
+        first, other = [self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1, 2, 3]})
+                        for _ in range(2)]
+        clear = partial(semantic_notice.delivery_hold_clear, self.db, 1)
+        for degraded in (False, True):
+            with self.subTest(degraded=degraded), self.db:
+                notice = self.add_bound_notice(first, degraded)
+                self.ledger.outbox_hold(notice, "send_outcome_unknown")
+                self.db.execute("UPDATE notify_outbox SET progress=NULL WHERE event_id=?", (notice,))
+                self.assertFalse(clear(first, [3, 1]))
+                self.assertEqual(clear(first, [2]), not degraded)
+                self.assertTrue(clear(first, [3]))
+                self.assertTrue(clear(other, [1, 2]))
+                self.db.execute("UPDATE notify_outbox SET state='pending',next_try=1 WHERE event_id=?", (notice,))
+                self.assertTrue(clear(first, [3, 1]))
+
     def test_held_receipt_database_errors_propagate(self):
         event = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1, 2]})
         notice = self.add_bound_notice(event)

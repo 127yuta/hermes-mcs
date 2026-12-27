@@ -784,10 +784,18 @@ def _source_event(db, project_id: int, event_id: int, *, read_progress=True):
 
 
 
+def _delivery_hold_gate(db, project_id, payload, in_progress):
+    from semantic_notice import delivery_hold_clear
+    targets = payload["target_message_ids"] if payload.get("degraded") else [payload["target_message_id"]]
+    if not delivery_hold_clear(db, project_id, payload["src_event_id"], targets):
+        raise _deferred("src_event_unverified", in_progress)
+
+
 def marker_source_gate(db, project_id, payload, *, in_progress=False, cfg=None):
     """Recheck the exact arrival and target inside the send-marker transaction."""
     with semantic_transport.config_model_scope(cfg if isinstance(cfg, dict) else None):
-        return _marker_source_gate(db, project_id, payload, in_progress, cfg)
+        _marker_source_gate(db, project_id, payload, in_progress, cfg)
+        _delivery_hold_gate(db, project_id, payload, in_progress)
 
 
 def _marker_source_gate(db, project_id, payload, in_progress, cfg):
@@ -867,7 +875,8 @@ def semantic_gate(db, ev, payload: dict, cfg: dict,
                   in_progress: bool = False):
     """Recheck a semantic intent immediately before every external post."""
     with semantic_transport.config_model_scope(cfg):
-        return _semantic_gate(db, ev, payload, cfg, in_progress)
+        _semantic_gate(db, ev, payload, cfg, in_progress)
+        _delivery_hold_gate(db, ev["project_id"], payload, in_progress)
 
 
 def _semantic_gate(db, ev, payload: dict, cfg: dict, in_progress: bool = False):
