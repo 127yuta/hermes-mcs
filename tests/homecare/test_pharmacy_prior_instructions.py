@@ -186,6 +186,28 @@ class TestPriorInstructions(TestCase):
         assert notice["previous_positions"] == notice["current_positions"] == [1]
         assert notice["changed_axes"] == ["quantity"] and not notice["uncomparable_axes"]
 
+    def test_same_doses_stay_distinct_when_both_durations_change(self):
+        def packing(pos, method):
+            return _instruction("packing", "line", pos, method=method)
+
+        before = [line("合成薬甲", i, amount=str(i), days=14) for i in (1, 2)]
+        self.save(packing(1, "one_pack"), lines=before)
+        for target in (1, 2):
+            rows = [dict(previous, rp_no=i, days=7) for i, previous in
+                    enumerate(before if target == 1 else before[::-1], 1)]
+            for method, outcome in (("one_pack", "same"), ("separate", "different")):
+                instruction = packing(target, method)
+                with self.subTest(target=target, method=method):
+                    result = self.preview(self.values(instruction, lines=rows))["instruction_comparison"]
+                    assert result["status"] == outcome
+                    entry, = result["items"]
+                    assert entry["previous_positions"] == [1] and entry["current_positions"] == [target]
+        saved = self.save(packing(2, "separate"), lines=rows, issued_on="2026-12-22")
+        _, course = self.timeline(saved)
+        notice, = course["instruction_changes"]
+        assert notice["current_positions"] == [2] and notice["changed_axes"] == ["method"]
+        assert not notice["uncomparable_axes"]
+
     def test_changed_step_and_missing_frequency_are_both_visible(self):
         def alternating(amount, **extra):
             return _instruction("schedule", "line", 1, pattern="alternating", steps=[

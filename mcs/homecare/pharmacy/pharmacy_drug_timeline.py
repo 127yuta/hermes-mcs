@@ -34,7 +34,7 @@ DEFAULT_MONTHS = 6
 PREP_CHANGES = 100
 # Days and totals are read from the bar's length and the line itself; only how the drug is taken is marked.
 # The comparison skips these fields; the lines it describes keep every value they record.
-IGNORED = ("days", "times", "total")
+IGNORED = pharmacy_copy.COURSE_LENGTH_FIELDS
 
 
 def _shift(day, days):
