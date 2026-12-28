@@ -420,6 +420,8 @@ function setFormRequirements(form, kind, keypersons, current = () => null) {
     };
     status.classList.add("actor-restricted");
     status.refreshActor = sync;
+    // Changing the kind can lock just this option without changing the draft's fields.
+    status.draftDynamicOption = [...status.children].find(option => option.value === "done");
     type.addEventListener("change", sync);
     status.addEventListener("change", sync); sync();
     return sync;

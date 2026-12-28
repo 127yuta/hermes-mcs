@@ -582,6 +582,101 @@ async function checkNewVisitDraft() {
   });
 }
 
+async function checkVisitDraftWithRestrictedStatus() {
+  await withSyntheticNursing(async ({hc, run, host, pharmacy: loaded}) => {
+    hc.modules.pharmacy = loaded;
+    const kind = "pharmacy.home_visit", qualification = "pharmacy.pharmacist";
+    hc.meta.modules = [pharmacy];
+    hc.meta.visit_kinds = {[kind]: "定期の訪問", "core.other": "その他の訪問"};
+    hc.meta.done_requires = {[kind]: [qualification]};
+    const prior = {crypto: sandbox.crypto, AbortController: sandbox.AbortController,
+      TextEncoder: sandbox.TextEncoder, csrfPost: sandbox.csrfPost};
+    const focus = document.activeElement, {user, editorDrafts} = hc;
+    const emit = (field, type) => field.dispatchEvent(new StubEvent(type, {bubbles: true}));
+    const selector = run("draftSelector"), calls = [], keys = [];
+    let value;
+    async function open(defaults = {}) {
+      host.firstChild?.remove();
+      const form = sandbox.patientVisitForm(patient, null, () => assert.fail("draft registered a visit"), "2026-12-28", {defaults});
+      const controls = visitDraftControls(form);
+      // Emulate the compound selector and attribute presence missing from the DOM stub.
+      for (const control of controls) control.hasAttribute = key => control.getAttribute(key) !== null;
+      form.matches = s => s === "[data-draft-bound]" ? Boolean(form.dataset.draftBound) : Element.prototype.matches.call(form, s);
+      form.querySelectorAll = s => s === selector ? controls : Element.prototype.querySelectorAll.call(form, s);
+      host.append(form);
+      const field = name => controls.find(control => control.name === name);
+      field("kind").focus();
+      emit(field("kind"), "focusin");
+      await settle();
+      return {form, field, done: field("status").options.find(o => o.value === "done")};
+    }
+    try {
+      hc.editorDrafts = true;
+      Object.assign(sandbox, {AbortController, TextEncoder, crypto: {subtle: {digest: async (_, bytes) => {
+        keys.push(JSON.parse(Buffer.from(bytes).toString()));
+        return require("node:crypto").createHash("sha256").update(bytes).digest();
+      }}}, csrfPost: async (route, body) => {
+        assert.equal(route, "api/hc/editor-draft");
+        calls.push(body);
+        if (body.op === "save") value = body.value;
+        return {ok: true, data: {version: "a".repeat(64), value}};
+      }});
+      for (const guest of [true, false]) {
+        hc.user = guest ? null : {staff_id: hc.actor};
+        hc.meta.write_level = guest ? "nonclinical_write" : "clinical_confirm";
+        hc.staff[0].qualifications = guest ? [qualification] : [];
+        value = null;
+        calls.length = 0;
+        const {form, field, done} = await open();
+        assert.equal(done.disabled, false);
+        const input = {kind, note: "合成の申し送り", collect_money: true, method: "cash", amount_yen: "1250"};
+        for (const [name, text] of Object.entries(input)) {
+          const control = field(name);
+          assert.ok(control.matches(":enabled"), name);
+          if (control.type === "checkbox") control.checked = text;
+          else control.value = text;
+          emit(control, "input");
+          emit(control, "change");
+        }
+        emit(field("note"), "focusout");
+        await settle();
+        assert.ok(done.disabled && done.hidden);
+        assert.match(content(form), /一時保存済み（未登録）/);
+        assert.equal(calls.at(-1).op, "save");
+        const saved = JSON.parse(value);
+        const fields = sandbox.draftFields(form);
+        assert.deepEqual(Object.fromEntries(saved.map(([index, text]) => [fields[index].name, text])), input);
+        const reopened = await open();
+        button(reopened.form, "下書きを復元").click();
+        await settle();
+        assert.equal(new Set(calls.map(call => call.key)).size, 1);
+        for (const [name, text] of Object.entries(input)) {
+          const control = reopened.field(name);
+          assert.equal(control.type === "checkbox" ? control.checked : control.value, text, name);
+        }
+        assert.ok(reopened.done.disabled && reopened.done.hidden);
+        value = JSON.stringify([...saved, [fields.indexOf(field("status")), "done"]]);
+        const denied = await open();
+        assert.ok(button(denied.form, "下書きを復元").disabled);
+        assert.equal(denied.field("status").value, "planned");
+        assert.equal(denied.field("note").value, "");
+        value = null;
+        const preset = await open({kind});
+        const status = JSON.parse(keys.at(-1).at(-2)).find(entry => entry[2] === "status");
+        assert.equal(status.at(-1).find(([code]) => code === "done")[1], true, "preserve a pre-locked draft key");
+        preset.field("status").options.find(o => o.value === "cancelled").disabled = true;
+        emit(preset.field("note"), "input");
+        assert.match(content(preset.form), /入力欄が変わりました/, "a separate lock still changes the structure");
+      }
+    } finally {
+      Object.assign(sandbox, prior);
+      Object.assign(hc, {user, editorDrafts});
+      document.activeElement = focus;
+      host.firstChild?.remove();
+    }
+  });
+}
+
 async function checkVisitTaskSwitch() {
   await withSyntheticNursing(async ({hc, host, pharmacy: loaded}) => {
     hc.meta.visit_kinds["pharmacy.home_visit"] = "薬局の訪問";
@@ -626,6 +721,7 @@ module.exports = [
   collected("active chart tabs, contact actions and late search declarations", checkActiveEntries),
   whenPharmacy(collected("visit progress and history stay with their profession in either order", checkVisitOwners)),
   collected("new visit drafts restore only the selected profession's editable tasks", checkNewVisitDraft),
+  whenPharmacy(collected("scheduled visit drafts survive the dynamic completion lock", checkVisitDraftWithRestrictedStatus)),
   whenPharmacy(collected("a new visit cannot carry a different profession's tasks", checkVisitTaskSwitch)),
   collected("multi_profession registry and audit hooks", checkRegistryAndAuditHooks),
   collected("multi_profession patient_sheet and previsit hooks", checkPatientSheetAndPrevisitHooks),

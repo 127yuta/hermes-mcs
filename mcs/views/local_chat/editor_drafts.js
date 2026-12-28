@@ -313,9 +313,10 @@ function applyDraftValues(form, values, current, valid, choose) {
   for (const field of before.keys()) signal(field);
   return false;
 }
-function draftFieldSignature(field) {
+function draftFieldSignature(field, initialLocks) {
   return [field.tagName, field.type, field.name, field.type === "checkbox" && field.value, field.getAttribute("aria-label"), field.placeholder,
-    field.name ? null : field.closest("label")?.firstChild?.textContent, field.options && [...field.options].map(o => [o.value, o.disabled])];
+    field.name ? null : field.closest("label")?.firstChild?.textContent,
+    field.options && [...field.options].map(o => [o.value, initialLocks.get(o) ?? o.disabled])];
 }
 async function draftDigest(value) {
   const bytes = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
@@ -379,7 +380,12 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
     const fields = draftFields(form);
     if (!fields.length) return;
     const initial = fields.map(draftValue);
-    const signature = JSON.stringify(fields.map(draftFieldSignature));
+    // Keep the original key even when an option is locked on first focus.
+    // Only the structure check uses this snapshot. Restore still checks live permissions.
+    const initialLocks = new Map();
+    for (const {draftDynamicOption: option} of fields) if (option) initialLocks.set(option, option.disabled);
+    const signatureOf = controls => JSON.stringify(controls.map(field => draftFieldSignature(field, initialLocks)));
+    const signature = signatureOf(fields);
     const key = draftDigest(JSON.stringify([1, identity, actor, patient, mode, scope, assignmentRevision, signature,
       initial.map((v, i) => fields[i].hasAttribute("data-draft-clock") ? null : v)]));
     const sameOwner = () => allowed() && permitted() && level === hc.meta?.write_level &&
@@ -387,7 +393,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
     const structure = () => {
       const now = draftFields(form);
       return now.length === fields.length && fields.every((f, i) => now[i] === f) &&
-        signature === JSON.stringify(now.map(draftFieldSignature));
+        signature === signatureOf(now);
     };
     const audience = /^(message|task)/.test(identity[0]) ? {audience: true} : {};
     let id, refreshChoice, deferred = false, pendingRemoval = false;
