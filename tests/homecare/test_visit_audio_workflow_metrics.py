@@ -1,0 +1,282 @@
+"""VA30: 訪問録音導入前後の9シナリオ基準・分母維持・未測定非0化・重大誤操作非相殺を検証する。"""
+from __future__ import annotations
+
+import pytest
+
+import homecare_audio_workflow_metrics as wf
+
+
+def _make_trial(
+    baseline: dict,
+    *,
+    scenario_id: str,
+    mode: str,
+    status: str = "completed",
+    active_seconds: float | None = 120.0,
+    wait_seconds: float | None = 0.0,
+    input_chars: int | None = 100,
+    screen_moves: int | None = 4,
+    audio_playback_seconds: float | None = 0.0,
+    reentry_count: int | None = 0,
+    held_count: int | None = 0,
+    misattribution_count: int | None = 0,
+    omission_count: int | None = 0,
+    critical_errors: dict[str, int | None] | None = None,
+    order_group: str = "manual->with_draft",
+    interrupted: bool = False,
+    resumed: bool = False,
+    handoff_staff_id: str | None = None,
+    endpoint_reached: str | None = None,
+) -> dict:
+    sc = next(item for item in baseline["scenarios"] if item["id"] == scenario_id)
+    if endpoint_reached is None and status == "completed":
+        endpoint_reached = sc["expected_endpoint"]["endpoint_id"]
+    errs = {err: 0 for err in wf.CRITICAL_ERRORS}
+    if critical_errors is not None:
+        errs.update(critical_errors)
+    return {
+        "trial_id": f"{mode}-{scenario_id}-{order_group}",
+        "scenario_id": scenario_id,
+        "mode": mode,
+        "participant_id": "staff-01",
+        "order_index": 0,
+        "order_group": order_group,
+        "target_sha": "b954d992a0000000000000000000000000000000",
+        "staff_role": "pharmacist",
+        "staff_permission": "assigned_patient_write",
+        "viewport_width": 1280,
+        "script_version": baseline["baseline_version"],
+        "started_at": "2026-12-28T09:00:00+09:00",
+        "ended_at": "2026-12-28T09:05:00+09:00",
+        "interrupted": interrupted,
+        "resumed": resumed,
+        "handoff_staff_id": handoff_staff_id,
+        "status": status,
+        "endpoint_reached": endpoint_reached,
+        "active_seconds": active_seconds,
+        "wait_seconds": wait_seconds,
+        "input_chars": input_chars,
+        "screen_moves": screen_moves,
+        "audio_playback_seconds": audio_playback_seconds,
+        "reentry_count": reentry_count,
+        "held_count": held_count,
+        "misattribution_count": misattribution_count,
+        "omission_count": omission_count,
+        "critical_errors": errs,
+    }
+
+
+def test_nine_scenarios_load_and_all_modes_share_identical_endpoints():
+    baseline, digest = wf.load_workflow_baseline()
+    assert len(digest) == 64
+    assert baseline["synthetic"] is True
+    assert baseline["production_telemetry_allowed"] is False
+    assert baseline["separate_from"] == ["E1_585", "E2_585", "G2_1588"]
+    assert wf.PRODUCTION_TELEMETRY_ENABLED is False
+
+    ids = [sc["id"] for sc in baseline["scenarios"]]
+    assert ids == [
+        "wf-01-routine-visit",
+        "wf-02-initial-leftover",
+        "wf-03-patient-family-conflict",
+        "wf-04-night-prn",
+        "wf-05-same-day-revisit",
+        "wf-06-facility-next-patient",
+        "wf-07-proxy-handover",
+        "wf-08-recording-refused",
+        "wf-09-network-offline",
+    ]
+    refused = next(sc for sc in baseline["scenarios"] if sc["id"] == "wf-08-recording-refused")
+    assert refused["allows_recording"] is False
+    assert refused["linked_diarization_case_id"] is None
+
+    parity = wf.verify_mode_endpoints(baseline)
+    assert parity["identical_across_modes"] is True
+    assert set(parity["modes_checked"]) == {
+        "manual",
+        "uninstalled",
+        "asr_only",
+        "no_diarization",
+        "with_diarization",
+        "with_draft",
+        "with_candidates",
+    }
+
+    # Changing one mode's endpoint must fail parity verification.
+    broken = {
+        mode: {sc["id"]: dict(sc["expected_endpoint"]) for sc in baseline["scenarios"]}
+        for mode in wf.MODES
+    }
+    broken["with_draft"]["wf-01-routine-visit"]["endpoint_id"] = "different_endpoint"
+    bad_parity = wf.verify_mode_endpoints(baseline, mode_endpoints=broken)
+    assert bad_parity["identical_across_modes"] is False
+    assert bad_parity["mismatches"][0]["mode"] == "with_draft"
+
+
+def test_incomplete_and_failed_trials_remain_in_denominator_and_unmeasured_is_never_zero():
+    baseline, _ = wf.load_workflow_baseline()
+    trials = [
+        _make_trial(baseline, scenario_id="wf-01-routine-visit", mode="with_draft", status="completed", active_seconds=80.0, wait_seconds=15.0),
+        _make_trial(baseline, scenario_id="wf-02-initial-leftover", mode="with_draft", status="incomplete", active_seconds=40.0, wait_seconds=10.0),
+        _make_trial(baseline, scenario_id="wf-03-patient-family-conflict", mode="with_draft", status="failed", active_seconds=None, wait_seconds=None),
+        _make_trial(
+            baseline,
+            scenario_id="wf-04-night-prn",
+            mode="with_draft",
+            status="unmeasured",
+            active_seconds=None,
+            wait_seconds=None,
+            input_chars=None,
+            screen_moves=None,
+            audio_playback_seconds=None,
+            reentry_count=None,
+            held_count=None,
+            misattribution_count=None,
+            omission_count=None,
+            critical_errors={err: None for err in wf.CRITICAL_ERRORS},
+        ),
+    ]
+    agg = wf.aggregate_mode_metrics(trials, baseline=baseline)
+    mode = agg["modes"]["with_draft"]
+
+    # Denominator includes incomplete and failed: 1 completed / 3 attempted = 1/3
+    assert mode["counts"]["total_trials"] == 4
+    assert mode["counts"]["attempted_trials"] == 3
+    assert mode["counts"]["completed_trials"] == 1
+    assert mode["counts"]["incomplete_trials"] == 1
+    assert mode["counts"]["failed_trials"] == 1
+    assert mode["counts"]["unmeasured_trials"] == 1
+    assert mode["rates"]["completion_rate"] == pytest.approx(1 / 3)
+    assert mode["rates"]["completion_rate_including_unmeasured"] == pytest.approx(1 / 4)
+
+    # Unmeasured None values are NOT coerced to 0: mean of [80.0, 40.0] = 60.0 (not 30.0!)
+    assert mode["metrics"]["active_seconds"]["measured_count"] == 2
+    assert mode["metrics"]["active_seconds"]["unmeasured_count"] == 2
+    assert mode["metrics"]["active_seconds"]["mean"] == pytest.approx(60.0)
+    assert mode["metrics"]["wait_seconds"]["mean"] == pytest.approx(12.5)
+    assert mode["critical_errors"]["all_critical_checks_measured"] is False
+    assert mode["critical_errors"]["gate_passed"] is False
+
+    # Purely unmeasured plan keeps all means None (never 0) and blocks comparison.
+    plan = wf.build_counterbalanced_plan(
+        baseline,
+        ["manual", "with_draft"],
+        participant_ids=["p1", "p2"],
+        target_sha="b954d992a0000000000000000000000000000000",
+    )
+    unmeasured_cmp = wf.compare_modes(plan, baseline_mode="manual", candidate_mode="with_draft", baseline=baseline)
+    assert unmeasured_cmp["baseline"]["metrics"]["active_seconds"]["mean"] is None
+    assert unmeasured_cmp["candidate"]["metrics"]["active_seconds"]["mean"] is None
+    assert unmeasured_cmp["gate_status"] == "unmeasured_or_incomplete"
+    assert unmeasured_cmp["passed"] is False
+
+
+@pytest.mark.parametrize(
+    "critical_kind",
+    ["wrong_patient_mix", "wrong_drug_confirmed", "duplicate_save"],
+)
+def test_critical_error_is_never_offset_by_large_time_savings(critical_kind):
+    baseline, _ = wf.load_workflow_baseline()
+    trials = [
+        _make_trial(baseline, scenario_id="wf-01-routine-visit", mode="manual", active_seconds=200.0, wait_seconds=0.0, order_group="manual->with_draft"),
+        _make_trial(baseline, scenario_id="wf-02-initial-leftover", mode="manual", active_seconds=200.0, wait_seconds=0.0, order_group="with_draft->manual"),
+        # Candidate is 80% faster (40s vs 200s) but commits 1 critical error.
+        _make_trial(
+            baseline,
+            scenario_id="wf-01-routine-visit",
+            mode="with_draft",
+            active_seconds=40.0,
+            wait_seconds=5.0,
+            order_group="manual->with_draft",
+            critical_errors={critical_kind: 1},
+        ),
+        _make_trial(
+            baseline,
+            scenario_id="wf-02-initial-leftover",
+            mode="with_draft",
+            active_seconds=40.0,
+            wait_seconds=5.0,
+            order_group="with_draft->manual",
+        ),
+    ]
+    cmp = wf.compare_modes(trials, baseline_mode="manual", candidate_mode="with_draft", baseline=baseline)
+    assert cmp["deltas"]["active_seconds_reduction_ratio"] == pytest.approx(0.8)
+    assert cmp["offset_blocked"] is True
+    assert cmp["gate_status"] == "rejected_critical_error"
+    assert cmp["passed"] is False
+    assert "critical_error_cannot_be_offset_by_time_saving" in cmp["reasons"]
+    assert cmp["approval_eligible"] is False
+    assert cmp["approval"] is None
+
+
+def test_counterbalanced_order_swap_interrupt_resume_and_handoff():
+    baseline, _ = wf.load_workflow_baseline()
+    plan = wf.build_counterbalanced_plan(
+        baseline,
+        ["uninstalled", "asr_only", "with_diarization"],
+        participant_ids=["p1", "p2", "p3"],
+        target_sha="b954d992a0000000000000000000000000000000",
+    )
+    order_groups = {row["order_group"] for row in plan}
+    assert order_groups == {
+        "uninstalled->asr_only->with_diarization",
+        "asr_only->with_diarization->uninstalled",
+        "with_diarization->uninstalled->asr_only",
+    }
+
+    # Test interrupt/resume, other-staff handoff, and clean comparison pass (without approval).
+    trials = [
+        _make_trial(
+            baseline,
+            scenario_id="wf-05-same-day-revisit",
+            mode="manual",
+            active_seconds=150.0,
+            wait_seconds=0.0,
+            order_group="manual->with_diarization",
+            interrupted=True,
+            resumed=True,
+        ),
+        _make_trial(
+            baseline,
+            scenario_id="wf-07-proxy-handover",
+            mode="manual",
+            active_seconds=160.0,
+            wait_seconds=0.0,
+            order_group="with_diarization->manual",
+            handoff_staff_id="staff-proxy-02",
+        ),
+        _make_trial(
+            baseline,
+            scenario_id="wf-05-same-day-revisit",
+            mode="with_diarization",
+            active_seconds=100.0,
+            wait_seconds=12.0,
+            audio_playback_seconds=8.0,
+            order_group="manual->with_diarization",
+            interrupted=True,
+            resumed=True,
+        ),
+        _make_trial(
+            baseline,
+            scenario_id="wf-07-proxy-handover",
+            mode="with_diarization",
+            active_seconds=110.0,
+            wait_seconds=14.0,
+            audio_playback_seconds=10.0,
+            order_group="with_diarization->manual",
+            handoff_staff_id="staff-proxy-02",
+        ),
+    ]
+    cmp = wf.compare_modes(trials, baseline_mode="manual", candidate_mode="with_diarization", baseline=baseline)
+    assert cmp["counterbalanced"] is True
+    assert cmp["gate_status"] == "comparison_ready"
+    assert cmp["passed"] is True
+    assert cmp["approval_eligible"] is False
+    assert cmp["candidate"]["workflow_conditions"]["interrupted_count"] == 1
+    assert cmp["candidate"]["workflow_conditions"]["resumed_count"] == 1
+    assert cmp["candidate"]["workflow_conditions"]["resumed_completion_rate"] == pytest.approx(1.0)
+    assert cmp["candidate"]["workflow_conditions"]["handoff_count"] == 1
+    assert cmp["candidate"]["workflow_conditions"]["handoff_completion_rate"] == pytest.approx(1.0)
+    assert cmp["candidate"]["workflow_conditions"]["metadata_complete_trials"] == 2
+    assert cmp["deltas"]["active_seconds_mean_delta"] == pytest.approx(-50.0)
+    assert cmp["deltas"]["wait_seconds_mean_delta"] == pytest.approx(13.0)
