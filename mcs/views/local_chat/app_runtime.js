@@ -199,10 +199,8 @@ function pipelineBandClosed() {
   return false;
 }
 function focusScreenHeading() {
-  const feed = document.body.dataset.mode === "chats" && $("page-head").offsetHeight === 0
-    ? $("timeline").querySelector(".chat-feed") : null;
-  const feedTitle = feed?.classList.contains("chat-col-active") && feed.querySelector(".chat-col-title-button");
-  (feedTitle || $("patient-name")).focus({preventScroll: true});
+  if (document.body.dataset.mode === "chats" && $("page-head").offsetHeight === 0 && state.onFocusChatHeading?.()) return;
+  $("patient-name").focus({preventScroll: true});
 }
 function syncPipelineBand() {
   const band = $("pipeline-band");

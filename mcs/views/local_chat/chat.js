@@ -4708,6 +4708,12 @@ hcScreens.register("chats", {
 state.onSnapshotAdopted = () => chatCheckEpoch();
 state.onRefreshPublishedChat = () => refreshPublishedChat();
 state.onChatRetryFailedVisible = () => chatRetryFailedVisible();
+state.onFocusChatHeading = () => {
+  const column = chatColumnState.get(chatWorkspace.activeKey);
+  if (!column?.headEls?.title || !chatColumnShown(column) || column.el.inert) return false;
+  chatFocusHead(column);
+  return true;
+};
 hcNav.chatCheckEpoch = () => chatCheckEpoch();
 hcNav.chatDropHiddenReads = () => chatDropHiddenReads();
 hcNav.syncChatMobileVisibility = () => syncChatMobileVisibility();
