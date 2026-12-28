@@ -79,6 +79,18 @@ def test_rule_and_local_summaries_remain_distinct(tmp_path):
         led.close()
 
 
+def test_ineligible_semantic_summary_never_needs_the_local_judge_model(tmp_path, monkeypatch):
+    led = _delivery_db(tmp_path, [_message()])
+    try:
+        _summary(led)
+        monkeypatch.setattr("local_llm.resolve", lambda *args: pytest.fail("unneeded model read"))
+        for cfg in ({}, _cfg("assist", judge="local", summary_mode="enforce"),
+                    _cfg("enforce", judge="local", summary_mode="assist")):
+            assert _source(led, cfg=cfg)["derived_summaries"] == []
+    finally:
+        led.close()
+
+
 def test_validated_semantic_summary_uses_existing_gate_and_explicit_policy(tmp_path):
     led = _delivery_db(tmp_path, [_message()])
     try:
