@@ -1042,9 +1042,9 @@ const RESEND_WINDOW_MS = 20 * 60 * 60 * 1000;
 function newRequestKey() {
   return globalThis.crypto?.randomUUID?.() || null;
 }
-async function afterSave(save, message, refresh) {
+async function afterSave(save, message, refresh, editLabel = "保存") {
   // From here the form edits the stored record, so a retry after a failed refresh never creates it twice.
-  save.textContent = "保存";
+  save.textContent = editLabel;
   try {
     await refresh();
     message.dataset.tone = "done"; message.textContent = "保存しました。";

@@ -713,7 +713,7 @@ async function checkScanQueueLifetime() {
         {ok: false, data: {error}} : rxChecked(body);
       const a = await open("A");
       await submitRead(a);
-      assert.ok(button(a, "登録").disabled);
+      assert.ok(button(a, "登録前に確認").disabled);
       a.querySelector(".rx-read-switch").onclick();
       assert.equal(action("A"), undefined);
       if (error === "scan_expired") {

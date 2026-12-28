@@ -176,8 +176,8 @@ async function checkU10ConfirmReturnAndStates() {
     document.body.append(form);
     await settle();
     assert.equal(form.dataset.rxStatus, "unsaved");
-    assert.equal(button(form, "登録").getAttribute("aria-label"), null, "visible button name 登録 is not overridden by aria-label");
-    assert.equal(button(form, "登録").title, "登録内容を確認して登録");
+    assert.equal(button(form, "登録前に確認").getAttribute("aria-label"), null, "visible button name 登録前に確認 is not overridden by aria-label");
+    assert.equal(button(form, "登録前に確認").title, "登録内容を確認して登録");
 
     // Missing required fields mark invalid status without creating.
     await form.onsubmit({preventDefault() {}});
@@ -380,8 +380,8 @@ async function checkU12SyntheticComparisonAndA11y() {
     assert.equal(form.dataset.rxStatus, "saved");
     // Accessibility checks: live status region and non-overriding title on primary action.
     assert.equal(form.querySelector(".state-note").getAttribute("role"), "status");
-    assert.equal(button(form, "保存").getAttribute("aria-label"), null);
-    assert.equal(button(form, "保存").title, "訂正内容を確認して保存");
+    assert.equal(button(form, "保存前に確認").getAttribute("aria-label"), null);
+    assert.equal(button(form, "保存前に確認").title, "訂正内容を確認して保存");
     form.remove();
 
     // 2. 12-drug partial correction: edit 1 drug only, 0 re-entry on other 11 drugs, 1 review.

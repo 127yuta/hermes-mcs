@@ -31,7 +31,7 @@ function pharmacyFollowup(patientId, current, changed, readPart = api, deferHist
     changed?.();
     reports.refresh();
   }, deferHistory);
-  pharmacyRegisterFlow(visitRecords, patientId, current, documentOpener("pharmacy.visit_report") ? "reports" : "");
+  pharmacyRegisterFlow(visitRecords, patientId, current, "records");
   pharmacyRegisterFlow(reports.node, patientId, current, "reports");
   return [visitRecords, reports.node];
 }

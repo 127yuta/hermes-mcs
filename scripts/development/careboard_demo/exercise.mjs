@@ -144,7 +144,7 @@ export function board(page, version, release = version.tag) {
     if (await receptionTab.count()) await receptionTab.click();
     await page.getByLabel("処方日（必須）").first().fill(today);
     // Older releases use the visible button text as the accessible name.
-    await button(/^(登録内容を確認して)?登録$/).click();
+    await button(/^(登録前に確認|登録内容を確認して登録|登録)$/).click();
     await button("処方を登録").click();
     await prescriptions(4);
   }

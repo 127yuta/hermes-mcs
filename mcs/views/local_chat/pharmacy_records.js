@@ -563,7 +563,8 @@ function pharmacyVisitRecords(patientId, current, read, changed, deferHistory = 
       if (pending) pending.retry = true;
       if (allowed()) changed();
     };
-    const reports = documentOpener("pharmacy.visit_report") ?
+    const useDocuments = documentOpener("pharmacy.visit_report");
+    const reports = useDocuments ?
       el("button", "従来の報告を確認", "text-button", {type: "button",
         onclick: () => allowed() && pharmacyOpenRegister(pharmacyTarget(patientId, current), "reports")}) : null;
     if (data === closed) {
@@ -607,13 +608,14 @@ function pharmacyVisitRecords(patientId, current, read, changed, deferHistory = 
       if (saved.retry) changed();
     }
     const direct = !saved && target.section === "records" && target.visit && !matches.length && canDraftClinical();
+    const forReport = target.section === "records" && target.forReport && useDocuments;
     const choose = () => chooseRecordVisit(patientId, data, save, target);
     const add = !direct && canDraftClinical() ? adder(writeLabel, choose, writing) : null;
     writing = false;
     let lead;
     if (selected) {
       const entry = pharmacyRecordEntry(selected, data.limits, save);
-      const documents = selected.status === "confirmed" && documentOpener("pharmacy.visit_report");
+      const documents = forReport && selected.status === "confirmed";
       if (current.workTarget?.section === "records") {
         if (documents) entry.documentsForVisit = target.visit;
         entry.open = true;
@@ -630,7 +632,12 @@ function pharmacyVisitRecords(patientId, current, read, changed, deferHistory = 
         !matches.length ? "選んだ訪問の記録が見つかりません。報告書の作成には確定した訪問記録が必要です。" :
         "選んだ訪問の記録を特定できませんでした。訪問番号を確認してください。";
       lead = el("p", message, "state-note");
-    } else if (!data.records.length) list.append(el("p", "この患者の訪問記録はまだありません。", "hc-quiet"));
+    } else if (forReport) {
+      const confirmed = data.records.some(record => record.patient_id === patientId && record.status === "confirmed");
+      lead = el("p", confirmed ? "確定した訪問記録を開き、「この訪問の文書」で報告書を作成してください。" :
+        "報告書を作るには、訪問記録を作成し、薬剤師が確定してください。", "state-note");
+    }
+    if (!target.visit && !data.records.length) list.append(el("p", "この患者の訪問記録はまだありません。", "hc-quiet"));
     for (const record of data.records) {
       if (record.patient_id === patientId && record !== selected) list.append(pharmacyRecordEntry(record, data.limits, save));
     }

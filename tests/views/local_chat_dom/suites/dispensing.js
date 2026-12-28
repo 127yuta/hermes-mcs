@@ -875,11 +875,25 @@ async function checkPharmacyWorkflow() {
       button(flow, "処方登録").click();
       assert.equal(calls.pop().workTarget.prescription, 23);
       sandbox.documentOpener = () => () => {};
+      button(flow, "訪問記録").click();
+      const visitRecord = calls.pop();
+      assert.equal(visitRecord.section, "records");
+      assert.equal(visitRecord.workTarget.visit, 41);
+      assert.equal(visitRecord.workTarget.prescription, 23);
       button(flow, "報告書").click();
       const report = calls.pop();
       assert.equal(report.section, "records");
       const record = {...visit, visit_created_at: origin.created, visit_kind: visit.kind, visit_status: "done", status: "confirmed", record_id: 9};
       const records = [{...record, visit_id: 42, record_id: 10}, record];
+      const chartTurn = Object.assign(() => true, {workTarget: visitRecord.workTarget});
+      const visitCard = sandbox.pharmacyVisitRecords(17, chartTurn, async () => ({records}), () => {});
+      await visitCard.registerReady;
+      const visitEntry = visitCard.querySelector(".pharmacy-selected").querySelector("details");
+      assert.equal(visitEntry.open, true);
+      assert.equal(visitEntry.documentsForVisit, undefined);
+      const recordMenu = sandbox.pharmacyRegisterFlow(visitCard, 17, chartTurn, "records");
+      assert.equal(active(recordMenu).textContent, "訪問記録");
+      assert.ok(button(recordMenu, "報告書"));
       const card = sandbox.pharmacyVisitRecords(17, Object.assign(() => true, {workTarget: report.workTarget}),
         async () => ({records}), () => {});
       await card.registerReady;

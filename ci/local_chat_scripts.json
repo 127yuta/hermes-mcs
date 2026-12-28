@@ -6086,33 +6086,13 @@
     "INQUIRY_STATE",
     "inquiryState",
     "isDayValue",
-    "pharmacyDayFlow",
-    "pharmacyDaySelection",
-    "pharmacyDispensingTarget",
     "pharmacyEvidence",
-    "pharmacyFlow",
     "pharmacyFollowupSaved",
-    "pharmacyMatchesVisit",
-    "pharmacyOpenRegister",
     "pharmacyPart",
-    "pharmacyPatientFlow",
     "pharmacyPatientOpen",
-    "pharmacyPreparation",
     "pharmacyReadPanel",
     "pharmacyReferenceDenied",
-    "pharmacyRegisterFlow",
-    "pharmacyRunMatches",
     "pharmacyRxLabel",
-    "pharmacySelectVisit",
-    "pharmacySelectWork",
-    "pharmacyTarget",
-    "pharmacyUpdateReturn",
-    "pharmacyVisitFlow",
-    "pharmacyVisitTarget",
-    "pharmacyVisitUpdated",
-    "pharmacyWithoutPrescription",
-    "pharmacyWorkVisit",
-    "preparationSteps",
     "rxPatient",
     "rxSourceName"
    ],
@@ -6123,20 +6103,16 @@
     ],
     "homecare_registry.js": [
      "WRITE_GUARD_MOVED",
-     "careRangeGuard",
      "careScopeGuard",
      "dayLabel",
-     "explainPatientScope",
      "hc",
      "ledgerPatient",
-     "openPatient",
      "patientRef",
      "patientScopeDenied",
      "refreshAfterWrite",
      "scopeAllowsPatient",
      "setScreen",
-     "showNotice",
-     "visitWhen"
+     "showNotice"
     ],
     "app_runtime.js": [
      "api"
@@ -6144,6 +6120,49 @@
     "record_forms.js": [
      "hasEditors",
      "preserveEditors"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_flow.js",
+   "provides": [
+    "pharmacyDayFlow",
+    "pharmacyDaySelection",
+    "pharmacyDispensingTarget",
+    "pharmacyFlow",
+    "pharmacyMatchesVisit",
+    "pharmacyOpenRegister",
+    "pharmacyPatientFlow",
+    "pharmacyPreparation",
+    "pharmacyRegisterFlow",
+    "pharmacyRunMatches",
+    "pharmacySelectVisit",
+    "pharmacySelectWork",
+    "pharmacyTarget",
+    "pharmacyUpdateReturn",
+    "pharmacyVisitFlow",
+    "pharmacyVisitTarget",
+    "pharmacyVisitUpdated",
+    "pharmacyWithoutPrescription",
+    "pharmacyWorkVisit",
+    "preparationSteps"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "homecare_registry.js": [
+     "careRangeGuard",
+     "careScopeGuard",
+     "explainPatientScope",
+     "openPatient",
+     "scopeAllowsPatient",
+     "setScreen",
+     "visitWhen"
+    ],
+    "app_runtime.js": [
+     "api"
     ],
     "schedule.js": [
      "visitActionLabel"
@@ -6153,6 +6172,9 @@
     ],
     "patient_documents.js": [
      "documentOpener"
+    ],
+    "pharmacy_parts.js": [
+     "isDayValue"
     ],
     "search_all.js": [
      "openRegisterSearchHit"
@@ -7814,11 +7836,13 @@
     ],
     "pharmacy_parts.js": [
      "pharmacyEvidence",
-     "pharmacyOpenRegister",
      "pharmacyPatientOpen",
      "pharmacyReadPanel",
      "pharmacyRxLabel",
      "rxPatient"
+    ],
+    "pharmacy_flow.js": [
+     "pharmacyOpenRegister"
     ],
     "pharmacy_editor.js": [
      "rxProfession"
@@ -7930,13 +7954,15 @@
      "registerRecordKey"
     ],
     "pharmacy_parts.js": [
+     "rxPatient",
+     "rxSourceName"
+    ],
+    "pharmacy_flow.js": [
      "pharmacyDispensingTarget",
      "pharmacyRegisterFlow",
      "pharmacySelectWork",
      "pharmacyTarget",
-     "pharmacyWithoutPrescription",
-     "rxPatient",
-     "rxSourceName"
+     "pharmacyWithoutPrescription"
     ],
     "pharmacy_lines.js": [
      "RX_CODE_SYSTEMS",
@@ -8048,12 +8074,14 @@
      "documentTarget"
     ],
     "pharmacy_parts.js": [
-     "pharmacyDispensingTarget",
-     "pharmacyOpenRegister",
      "pharmacyReadPanel",
      "pharmacyReferenceDenied",
      "pharmacyRxLabel",
      "rxPatient"
+    ],
+    "pharmacy_flow.js": [
+     "pharmacyDispensingTarget",
+     "pharmacyOpenRegister"
     ],
     "pharmacy_home_observations.js": [
      "homeObservationBasis",
@@ -8133,8 +8161,10 @@
      "contactAdder"
     ],
     "pharmacy_parts.js": [
-     "pharmacyOpenRegister",
      "pharmacyReferenceDenied"
+    ],
+    "pharmacy_flow.js": [
+     "pharmacyOpenRegister"
     ],
     "pharmacy_editor.js": [
      "rxProfession"
@@ -8522,10 +8552,12 @@
      "visitIdentity"
     ],
     "pharmacy_parts.js": [
+     "pharmacyRxLabel"
+    ],
+    "pharmacy_flow.js": [
      "pharmacyDayFlow",
      "pharmacyPatientFlow",
      "pharmacyRunMatches",
-     "pharmacyRxLabel",
      "pharmacyVisitFlow",
      "pharmacyVisitUpdated",
      "pharmacyWorkVisit"
@@ -8541,7 +8573,7 @@
     "homecare_registry.js": [
      "TASK_STATUSES"
     ],
-    "pharmacy_parts.js": [
+    "pharmacy_flow.js": [
      "pharmacyDayFlow",
      "pharmacyPatientFlow",
      "pharmacyVisitFlow",
@@ -9093,7 +9125,7 @@
     "patient_documents.js": [
      "documentOpener"
     ],
-    "pharmacy_parts.js": [
+    "pharmacy_flow.js": [
      "pharmacyOpenRegister",
      "pharmacyRunMatches"
     ],
@@ -9284,9 +9316,11 @@
      "visitAccessLost"
     ],
     "pharmacy_parts.js": [
-     "pharmacyDispensingTarget",
      "pharmacyReadPanel",
      "rxPatient"
+    ],
+    "pharmacy_flow.js": [
+     "pharmacyDispensingTarget"
     ],
     "pharmacy_editor.js": [
      "rxProfession"
@@ -9406,7 +9440,7 @@
     "visit_run.js": [
      "visitAccessLost"
     ],
-    "pharmacy_parts.js": [
+    "pharmacy_flow.js": [
      "pharmacyMatchesVisit"
     ],
     "pharmacy_rp_table.js": [
@@ -9652,13 +9686,15 @@
     "pharmacy_parts.js": [
      "isDayValue",
      "pharmacyFollowupSaved",
+     "pharmacyPart",
+     "rxPatient"
+    ],
+    "pharmacy_flow.js": [
      "pharmacyMatchesVisit",
      "pharmacyOpenRegister",
-     "pharmacyPart",
      "pharmacySelectVisit",
      "pharmacyTarget",
-     "pharmacyWorkVisit",
-     "rxPatient"
+     "pharmacyWorkVisit"
     ],
     "pharmacy_rp_table.js": [
      "rxSelect"
@@ -10031,12 +10067,14 @@
     "pharmacy_parts.js": [
      "isDayValue",
      "pharmacyFollowupSaved",
+     "pharmacyPart",
+     "rxPatient"
+    ],
+    "pharmacy_flow.js": [
      "pharmacyMatchesVisit",
      "pharmacyOpenRegister",
-     "pharmacyPart",
      "pharmacySelectVisit",
-     "pharmacyTarget",
-     "rxPatient"
+     "pharmacyTarget"
     ],
     "pharmacy_editor.js": [
      "rxPatientHeading",
@@ -10245,15 +10283,14 @@
     "patient_coverages.js": [
      "certificationNote"
     ],
-    "patient_documents.js": [
-     "documentOpener"
-    ],
     "pharmacy_parts.js": [
      "isDayValue",
      "pharmacyPart",
      "pharmacyPatientOpen",
-     "pharmacyRegisterFlow",
      "pharmacyRxLabel"
+    ],
+    "pharmacy_flow.js": [
+     "pharmacyRegisterFlow"
     ],
     "pharmacy_life.js": [
      "pharmacyLife"
@@ -10465,7 +10502,9 @@
     ],
     "pharmacy_parts.js": [
      "inquiryState",
-     "pharmacyEvidence",
+     "pharmacyEvidence"
+    ],
+    "pharmacy_flow.js": [
      "pharmacyFlow",
      "pharmacyMatchesVisit",
      "pharmacyUpdateReturn",
