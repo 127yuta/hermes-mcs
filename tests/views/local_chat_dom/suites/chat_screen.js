@@ -24,7 +24,8 @@ async function checkChatScreen() {
   sandbox.location.hash = "";
   run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; state.chatCols = []');
   run('fail(new Error("前の画面の合成エラー"))');
-  await run('setScreen("chats")');
+  await run('setScreen("chats", {focusHeading: true})');
+  assert.equal(document.activeElement, byId("patient-name"), "the visible heading receives focus after menu navigation");
   assert.equal(run("hc.mode"), "chats");
   assert.equal(byId("error").hidden, true);
   assert.equal(byId("error").textContent, "", "navigation removes the old screen's error");

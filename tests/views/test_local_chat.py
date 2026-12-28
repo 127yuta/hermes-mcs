@@ -1550,7 +1550,10 @@ def test_account_menu_actions_restore_keyboard_focus():
     assert "hcNav.openMenuScreen = function" in homecare
     menu = homecare.split("hcNav.openMenuScreen = function", 1)[1].split("\n}", 1)[0]
     assert "setScreen(key, {...options, focusHeading: true})" in menu
-    assert 'if (options.focusHeading) $("patient-name").focus({preventScroll: true});' in homecare
+    heading = homecare.split("if (options.focusHeading) {", 1)[1].split("\n  }", 1)[0]
+    assert 'key === "chats" && $("page-head").offsetHeight === 0' in heading
+    assert 'querySelector(".chat-feed.chat-col-active .chat-col-title-button")' in heading
+    assert '(feedTitle || $("patient-name")).focus({preventScroll: true});' in heading
     assert 'button.closest(".hc-account, .viewer-account")?.querySelector("summary")' in resident
 
 
