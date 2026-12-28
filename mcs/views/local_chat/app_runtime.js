@@ -198,6 +198,12 @@ function pipelineBandClosed() {
   pipelineDismissed = null;
   return false;
 }
+function focusScreenHeading() {
+  const feed = document.body.dataset.mode === "chats" && $("page-head").offsetHeight === 0
+    ? $("timeline").querySelector(".chat-feed") : null;
+  const feedTitle = feed?.classList.contains("chat-col-active") && feed.querySelector(".chat-col-title-button");
+  (feedTitle || $("patient-name")).focus({preventScroll: true});
+}
 function syncPipelineBand() {
   const band = $("pipeline-band");
   if (!band) return;
@@ -208,15 +214,16 @@ function syncPipelineBand() {
   const close = $("pipeline-band-close");
   if (close && !close.onclick) close.onclick = dismissPipelineBand;
   const rooms = $("pipeline-band-rooms"), system = $("pipeline-band-system");
+  // Hiding a focused action can return focus to the document immediately.
+  const wasShown = !band.hidden, focused = [close, rooms, system].find(node => node && node === document.activeElement);
   if (rooms && system) {
     rooms.onclick ||= () => setScreen("today", {focusUncounted: true}).catch(fail);
     system.onclick ||= () => openMenuScreen("office", {section: "system"});
     rooms.hidden = !["incomplete_rooms", "missing_rooms", "review_rooms"].some(key => state.pipeline?.[key] > 0);
     system.hidden = typeof hcScreens === "undefined" || !hcScreens.definition("office");
   }
-  const wasShown = !band.hidden, focused = [close, rooms, system].find(node => node && node === document.activeElement);
   band.hidden = !text;
-  if (wasShown && focused && (band.hidden || focused.hidden)) $("patient-name")?.focus?.();
+  if (wasShown && focused && (band.hidden || focused.hidden)) focusScreenHeading();
 }
 function snapshotNote() {
   refreshDayHeadings();

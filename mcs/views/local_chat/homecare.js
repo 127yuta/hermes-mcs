@@ -2500,11 +2500,7 @@ hcNav.setScreen = function(key, options = {}) {
   if (view === "mcs" || key === "chats") hc.page = null;
   const shown = definition.show({...options, project});
   // Move out of the closing menu once navigation is allowed. A late read must not steal focus.
-  if (options.focusHeading) {
-    const feedTitle = key === "chats" && $("page-head").offsetHeight === 0
-      ? $("timeline").querySelector(".chat-feed.chat-col-active .chat-col-title-button") : null;
-    (feedTitle || $("patient-name")).focus({preventScroll: true});
-  }
+  if (options.focusHeading) focusScreenHeading();
   // A unified directory is independent of the explicit room verified by openRoomTarget.
   // A linked action must run as soon as that room opens, before a later action can replace it.
   // In an MCS-only list the list read itself selects the room, so it must still finish first.

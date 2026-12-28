@@ -36,6 +36,24 @@ async function checkChatScreen() {
   const timeline = byId("timeline");
   const feedCol = timeline.querySelector(".chat-feed");
   assert.ok(feedCol, "the mixed feed is the permanent first column");
+  const frame = byId("page-head"), height = frame.offsetHeight, previous = run("state.pipeline"), dismissed = run("pipelineDismissed");
+  try {
+    frame.offsetHeight = 0;
+    run('pipelineDismissed = null; state.pipeline = {collection_state: "partial", incomplete_rooms: 1}; syncPipelineBand()');
+    const title = feedCol.querySelector(".chat-col-title-button"), close = byId("pipeline-band-close");
+    byId("pipeline-band-rooms").focus();
+    run('state.pipeline = {collection_state: "failed"}; syncPipelineBand()');
+    assert.equal(document.activeElement, title, "a removed warning action returns focus to the visible feed title");
+    close.focus();
+    close.onclick();
+    assert.equal(byId("pipeline-band").hidden, true);
+    assert.equal(document.activeElement, title, "dismissing the warning skips the clipped page heading");
+  } finally {
+    frame.offsetHeight = height;
+    run("state").pipeline = previous;
+    run("value => {pipelineDismissed = value; syncPipelineBand();}")(dismissed);
+    byId("patient-name").focus();
+  }
   assert.match(content(feedCol), /合成 3[\s\S]*合成 2[\s\S]*合成 1/, "posts stay in the newest-first order the server sent");
   assert.equal(feedCol.querySelectorAll(".chat-patient").length, 3, "every feed card names its patient");
   assert.equal(feedCol.querySelectorAll(".date-divider").length, 1, "one day, one divider");

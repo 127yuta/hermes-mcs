@@ -979,7 +979,7 @@ body:has([aria-modal="true"]) { overflow: hidden; }
     min-height: calc(100dvh - var(--site-height) - var(--mobile-nav-height));
     display: flex; flex-direction: column;
   }
-  body:not([data-mode="chats"], [data-view="mcs"]) .content { display: flex; flex-direction: column; }
+  body:not([data-mode="chats"], [data-view="mcs"]) .content:not(:has(.detail.open)) { display: flex; flex-direction: column; }
 }
 @media (max-width: 699px) and (max-height: 600px) {
   .app-bar:has(#hc-tools:not([hidden])) { padding-block: 0; min-height: var(--size-44); }
@@ -991,7 +991,7 @@ body:has([aria-modal="true"]) { overflow: hidden; }
 }
 /* On a short landscape screen all six destinations fit next to the tools.
    Keep their order and touch targets, and let the row wrap at larger text. */
-@media (min-width: 35rem) and (max-width: 899px) and (max-height: 600px) {
+@media (min-width: 34rem) and (max-width: 899px) and (max-height: 600px) {
   #site-header:has(#hc-tools:not([hidden])) { --dock-modes: 1; }
   .pin-site #site-header { position: sticky; top: 0; z-index: 11; }
   .pin-site .page-head { top: var(--head-top); }
@@ -1045,7 +1045,9 @@ body:has([aria-modal="true"]) { overflow: hidden; }
     .page-head #refresh { margin-inline: 0; }
   }
 }
-@media (min-width: 35rem) {
+/* Compare the available width with the actual root text size, including text zoom. */
+body:not([data-view="mcs"]):has(> .workspace .patient-tabs) { container: patient-layout / inline-size; }
+@container patient-layout (min-width: 35rem) {
   body:not([data-view="mcs"]) .workspace:has(.patient-tabs) {
     /* Keep the patient ID row above its 19rem wrapping threshold plus both insets. */
     display: grid; grid-template-columns: minmax(calc(19rem + 2 * var(--space-6)), 1fr) minmax(0, auto);
@@ -1064,9 +1066,9 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .workspace:has(.patient-tabs) .page-title { gap: 0 var(--space-6); }
   .workspace:has(.patient-tabs) .page-meta { text-wrap: balance; }
   .workspace:has(.patient-tabs) .page-head > .button { padding-inline: var(--space-6); }
-}
-@media (min-width: 35rem) and (max-width: 699px), (min-width: 35rem) and (max-height: 600px) {
-  .workspace:has(.patient-tabs) .page-sub { position: sticky; top: var(--head-top); z-index: 9; }
+  @media (max-width: 699px), (max-height: 600px) {
+    .workspace:has(.patient-tabs) .page-sub { position: sticky; top: var(--head-top); z-index: 9; }
+  }
 }
 @container patient-bar (max-width: 25rem) {
   .page-head .patients-toggle { min-width: var(--size-44); min-height: var(--size-44); padding-inline: var(--space-6); }
