@@ -1,0 +1,1023 @@
+"""停止済み訪問録音の v2 構成固定ジョブと分離・認識失敗分離パイプラインの網羅試験（#1674）。"""
+from __future__ import annotations
+
+import base64
+from contextlib import contextmanager
+import hashlib
+import json
+from pathlib import Path
+import threading
+
+import pytest
+
+import homecare_api
+import homecare_audio as audio
+import homecare_audio_approval as approval
+import homecare_audio_diarization_store as diarization
+import homecare_audio_isolation as isolation
+import homecare_audio_locks as locks
+import homecare_audio_pipeline as pipeline
+import homecare_audio_registry as reg
+import homecare_catalog
+import homecare_inference_contract as contract
+import homecare_links as links
+import homecare_records as records
+import homecare_transcription as transcription
+import homecare_visits as visits
+from homecare_store import transaction
+from mcs_util import payload_hash
+
+REGISTRY = homecare_catalog.registry(["pharmacy"])
+DAY = 86400
+TAG = "b" * 32
+NOW_BASE = 1_750_000_000.0
+
+
+def _session(actor: int) -> dict:
+    return {"staff_id": actor, "resident": True, "auth_method": "session", "session_tag": TAG}
+
+
+def _set_flag(db, key: str, value: bool, actor: int) -> None:
+    raw = "true" if value else "false"
+    if db.execute("SELECT 1 FROM homecare_settings WHERE key=?", (key,)).fetchone():
+        db.execute(
+            "UPDATE homecare_settings SET value_json=?,version=version+1,updated_by=?,updated_at=? WHERE key=?",
+            (raw, actor, NOW_BASE, key),
+        )
+    else:
+        db.execute(
+            "INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at) "
+            "VALUES(?,'core',?,?,1,1)",
+            (key, raw, actor),
+        )
+
+
+def _write_artifact(path: Path, data: bytes, mode: int = 0o400) -> dict:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.chmod(0o700)
+    path.write_bytes(data)
+    path.chmod(mode)
+    return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def _make_candidate_entry(
+    root: Path,
+    *,
+    entry_id: str,
+    generation_id: str,
+    diarizer_method: str,
+    quantization: str = "q4",
+    aligner_method: str = "mlx_aligner",
+    weights_bytes: bytes = b"synth-asr-weights",
+    dict_bytes: bytes = b"synth-align-dict",
+    diar_bytes: bytes = b"synth-diar-weights",
+) -> tuple[dict, str]:
+    gen_dir = root / reg.V2_GENERATIONS_REL / generation_id
+    gen_dir.mkdir(parents=True, exist_ok=True)
+    gen_dir.chmod(0o700)
+
+    artifacts = []
+    w = _write_artifact(gen_dir / "asr/weights.bin", weights_bytes)
+    artifacts.append({"role": "asr_weights", "relpath": "asr/weights.bin", **w})
+    if aligner_method != "none":
+        d = _write_artifact(gen_dir / "aligner/dict.txt", dict_bytes)
+        artifacts.append({"role": "aligner_dictionary", "relpath": "aligner/dict.txt", **d})
+    if diarizer_method != "none":
+        dm = _write_artifact(gen_dir / "diarizer/model.bin", diar_bytes)
+        artifacts.append({"role": "diarizer_weights", "relpath": "diarizer/model.bin", **dm})
+
+    entry = {
+        "entry_id": entry_id,
+        "display_name": f"合成候補-{entry_id}",
+        "acquired_at": int(NOW_BASE),
+        "generation_id": generation_id,
+        "asr": {
+            "method": "mlx_whisper",
+            "runtime_version": "1.0.0",
+            "quantization": quantization,
+            "segmentation": {"window_sec": 30},
+            "thresholds": {"no_speech": 0.6},
+        },
+        "aligner": (
+            {"method": "none"}
+            if aligner_method == "none"
+            else {
+                "method": aligner_method,
+                "runtime_version": "1.0.0",
+                "dictionary": "ja-medical-v1",
+                "thresholds": {"min_conf": 0.5},
+            }
+        ),
+        "diarizer": (
+            {"method": "none"}
+            if diarizer_method == "none"
+            else {
+                "method": diarizer_method,
+                "runtime_version": "3.1.0",
+                "thresholds": {"min_speakers": 1, "max_speakers": 4},
+            }
+        ),
+        "merge_rule": {"rule": "overlap_weighted" if diarizer_method != "none" else "asr_only", "version": "1.0"},
+        "device_policy": "metal",
+        "artifacts": artifacts,
+    }
+    if diarizer_method == "pyannote_local":
+        entry["license_terms"] = {"required": True, "acknowledged": True, "terms_id": "synth-terms-v1"}
+
+    asr_n, _ = reg._normalize_asr(entry["asr"])
+    al_n, _ = reg._normalize_aligner(entry["aligner"])
+    di_n, _ = reg._normalize_diarizer(entry["diarizer"])
+    mr_n, _ = reg._normalize_merge_rule(entry["merge_rule"])
+    arts_n, _ = reg._normalize_artifacts(entry["artifacts"])
+    digest = reg.compute_config_digest(
+        asr=asr_n,
+        aligner=al_n,
+        diarizer=di_n,
+        merge_rule=mr_n,
+        device_policy=entry["device_policy"],
+        artifacts=arts_n,
+    )
+    return entry, digest
+
+
+def _write_registry(root: Path, entries: list[dict]) -> Path:
+    path = root / reg.V2_REGISTRY_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.chmod(0o700)
+    path.write_text(json.dumps({"version": 2, "candidates": entries}, ensure_ascii=False), encoding="utf-8")
+    path.chmod(0o600)
+    return path
+
+
+def _write_criteria(root: Path, *, max_age_days: int = 30) -> tuple[Path, dict]:
+    level = {
+        "corpus": contract.VISIT_SCRIPT,
+        "cases": 80,
+        "maximum": dict.fromkeys(contract.METRICS, 0.05),
+        "scoring_version": "v2.0",
+        "max_age_days": max_age_days,
+    }
+    path = root / "criteria_v2.json"
+    path.write_text(json.dumps({approval.CODE_V2: level}, ensure_ascii=False), encoding="utf-8")
+    path.chmod(0o600)
+    return path, level
+
+
+def _approve_config(
+    root: Path,
+    criteria_path: Path,
+    level: dict,
+    *,
+    config_digest: str,
+    diarizer_mode: str,
+    activate: bool,
+    now: float = NOW_BASE,
+) -> approval.ApprovalRecord:
+    report = approval.build_v2_report(
+        config_digest=config_digest,
+        diarizer_mode=diarizer_mode,
+        corpus=contract.VISIT_SCRIPT,
+        criteria_level=level,
+        cases=80,
+        metrics=dict.fromkeys(contract.METRICS, 0.01),
+        seconds=10.0,
+        audio_pcm_sha256=payload_hash(f"pcm-{config_digest}"),
+        reference_sha256=payload_hash("ref-v2"),
+        scoring_version="v2.0",
+        run_conditions_sha256=payload_hash({"os": "15.0", "arch": "arm64"}),
+        output_sha256=payload_hash(f"out-{config_digest}"),
+        diagnostic_only=False,
+        approval="manual",
+    )
+    return approval.accept_v2_approval(
+        root,
+        report,
+        confirm_human=True,
+        reason="合成検証の承認",
+        criteria_path=criteria_path,
+        expected_config_digest=config_digest,
+        expected_diarizer_mode=diarizer_mode,
+        activate=activate,
+        now=now,
+    )
+
+
+def _switch_active_pointer(root: Path, rec: approval.ApprovalRecord, *, now: float = NOW_BASE + 10) -> None:
+    pointer = {
+        "contract": approval.CODE_V2,
+        "config_digest": rec.config_digest,
+        "diarizer_mode": rec.diarizer_mode,
+        "report_digest": rec.report_digest,
+        "receipt_digest": rec.receipt_digest,
+        "activated_at": int(now),
+    }
+    approval._write_active_pointer(root / approval.ACTIVE_POINTER_REL, pointer)
+
+
+def _new_visit(db, actor: int, patient: int) -> int:
+    return visits.create(
+        db,
+        REGISTRY,
+        {
+            "patient_id": patient,
+            "staff_id": actor,
+            "kind": "pharmacy.home_visit",
+            "visit_date": visits.site_today(),
+            "start_time": "09:00",
+            "status": "planned",
+        },
+        actor=actor,
+    )["visit_id"]
+
+
+def _record_audio(
+    db,
+    actor: int,
+    visit_id: int,
+    *,
+    now: float = NOW_BASE,
+    pcm_byte: bytes = b"\x05",
+    stop_reason: str | None = "stopped",
+    seconds: int = 2,
+) -> int:
+    ctx = _session(actor)
+    shown = audio.status(db, visit_id, actor_context=ctx, now=now)
+    with transaction(db):
+        seg = audio.start_tx(
+            db,
+            visit_id,
+            actor=actor,
+            actor_context=ctx,
+            expected_version=shown["visit_version"],
+            consent_id=shown["consent_id"],
+            now=now,
+        )
+        for seq in range(seconds):
+            audio.piece_tx(
+                db,
+                visit_id,
+                seg["audio_id"],
+                seq,
+                base64.b64encode(pcm_byte * 32000).decode(),
+                actor=actor,
+                actor_context=ctx,
+                now=now + seq + 1,
+            )
+        if stop_reason is not None:
+            audio.stop_tx(
+                db,
+                visit_id,
+                seg["audio_id"],
+                seconds - 1,
+                actor=actor,
+                reason=stop_reason,
+                now=now + seconds,
+            )
+    return int(seg["audio_id"])
+
+
+def _grant_diarization_consent(db, actor: int, patient: int, *, expected_version: int = 0) -> dict:
+    with transaction(db):
+        row, _ = diarization.record_tx(
+            db,
+            patient,
+            {
+                "explained_on": visits.site_today(),
+                "explanation_version": "v1",
+                "recipient": "self",
+                "decision": "agreed",
+            },
+            expected_version=expected_version,
+            actor=actor,
+        )
+    return row
+
+
+def _revoke_diarization_consent(db, actor: int, patient: int, *, expected_version: int = 1) -> dict:
+    with transaction(db):
+        row, _ = diarization.revoke_tx(
+            db,
+            patient,
+            revoked_on=visits.site_today(),
+            expected_version=expected_version,
+            actor=actor,
+        )
+    return row
+
+
+def _revoke_recording_consent(db, actor: int, patient: int, *, expected_version: int = 1) -> None:
+    homecare_api.write(
+        db,
+        "audio-consent.revoke",
+        {
+            "actor": actor,
+            "patient": patient,
+            "expected_version": expected_version,
+            "revoked_on": visits.site_today(),
+        },
+        registry=REGISTRY,
+        allowed=None,
+    )
+
+
+def _standard_stage_runner(order_log: list[str] | None = None, *, config_log: list[str] | None = None):
+    def runner(stage: str, ctx: pipeline.StageContext) -> pipeline.StageOutput:
+        if order_log is not None:
+            order_log.append(stage)
+        if config_log is not None:
+            config_log.append(ctx.config_digest)
+        # チャンク読取り経由で非ゼロデータへ到達できることを確かめる。
+        first = ctx.read_samples(0, min(160, ctx.total_samples))
+        assert len(first) == min(160, ctx.total_samples) * 2
+        if stage == "diarize":
+            return pipeline.StageOutput(
+                rows=[
+                    {"speaker_label": "SPEAKER_00", "start_sample": 0, "end_sample": 16000, "confidence": 0.9},
+                    {"speaker_label": "SPEAKER_01", "start_sample": 16000, "end_sample": 32000, "confidence": 0.85},
+                ],
+                released=True,
+            )
+        if stage == "asr":
+            return pipeline.StageOutput(
+                rows=[
+                    {"n": 0, "start_sample": 0, "end_sample": 16000, "text": "合成の発言その1"},
+                    {"n": 1, "start_sample": 16000, "end_sample": 32000, "text": "合成の発言その2"},
+                ],
+                released=True,
+            )
+        if stage == "align":
+            return pipeline.StageOutput(
+                rows=[
+                    {
+                        "word_index": 0, "segment_n": 0, "char_start": 0, "char_end": 7,
+                        "start_sample": 0, "end_sample": 16000, "status": "aligned",
+                    },
+                    {
+                        "word_index": 1, "segment_n": 1, "char_start": 0, "char_end": 7,
+                        "start_sample": 16000, "end_sample": 32000, "status": "aligned",
+                    },
+                ],
+                released=True,
+            )
+        raise AssertionError(f"unexpected stage: {stage}")
+
+    return runner
+
+
+@pytest.fixture
+def env(db, tmp_path, monkeypatch):
+    monkeypatch.setattr(transcription, "ready", lambda *a, **kw: True)
+    monkeypatch.setattr(transcription, "enqueue", lambda *a, **kw: False)
+    monkeypatch.setattr(reg._platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(reg._platform, "mac_ver", lambda: ("15.0", ("", "", ""), ""))
+
+    root = tmp_path / "site_root"
+    root.mkdir()
+    criteria_path, level = _write_criteria(root)
+
+    entry_diar, digest_diar = _make_candidate_entry(
+        root, entry_id="diar-a", generation_id="g-diar-a", diarizer_method="pyannote_local",
+        weights_bytes=b"asr-weights-a", diar_bytes=b"diar-weights-a",
+    )
+    entry_diar_b, digest_diar_b = _make_candidate_entry(
+        root, entry_id="diar-b", generation_id="g-diar-b", diarizer_method="pyannote_local",
+        quantization="fp16", weights_bytes=b"asr-weights-b", diar_bytes=b"diar-weights-b",
+    )
+    entry_none, digest_none = _make_candidate_entry(
+        root, entry_id="none-a", generation_id="g-none-a", diarizer_method="none",
+        weights_bytes=b"asr-weights-none",
+    )
+
+    rec_diar = _approve_config(
+        root, criteria_path, level,
+        config_digest=digest_diar, diarizer_mode="pyannote_local", activate=True,
+    )
+    rec_diar_b = _approve_config(
+        root, criteria_path, level,
+        config_digest=digest_diar_b, diarizer_mode="pyannote_local", activate=False,
+    )
+    rec_none = _approve_config(
+        root, criteria_path, level,
+        config_digest=digest_none, diarizer_mode="none", activate=False,
+    )
+    _write_registry(root, [entry_diar, entry_diar_b, entry_none])
+
+    actor = records.create(
+        db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
+        actor=None, registry=REGISTRY,
+    )["staff_id"]
+    patient = records.create(
+        db, "patient", {"name": "合成 太郎", "phone": "0"},
+        actor=actor, registry=REGISTRY,
+    )["patient_id"]
+    links.link(db, patient, 11, actor=actor)
+    _set_flag(db, audio.ENABLED_KEY, True, actor)
+    _set_flag(db, pipeline.ENABLED, True, actor)
+    _set_flag(db, diarization.DIARIZATION_ENABLED_KEY, True, actor)
+
+    homecare_api.write(
+        db,
+        "audio-consent.record",
+        {
+            "actor": actor,
+            "patient": patient,
+            "expected_version": 0,
+            "values": {"explained_on": visits.site_today(), "recipient": "self", "recording": "agreed"},
+        },
+        registry=REGISTRY,
+        allowed=None,
+    )
+    diar_consent = _grant_diarization_consent(db, actor, patient, expected_version=0)
+
+    return {
+        "db": db,
+        "actor": actor,
+        "patient": patient,
+        "root": root,
+        "criteria_path": criteria_path,
+        "level": level,
+        "digest_diar": digest_diar,
+        "digest_diar_b": digest_diar_b,
+        "digest_none": digest_none,
+        "rec_diar": rec_diar,
+        "rec_diar_b": rec_diar_b,
+        "rec_none": rec_none,
+        "diar_consent": diar_consent,
+        "entries": [entry_diar, entry_diar_b, entry_none],
+    }
+
+
+def test_strict_stage_order_atomic_save_and_privacy(env):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    visit_id = _new_visit(db, actor, patient)
+    audio_id = _record_audio(db, actor, visit_id, stop_reason="interrupted")
+
+    assert pipeline.enqueue_v2(db, audio_id, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+    # 二重再送は拒否される。
+    assert pipeline.enqueue_v2(db, audio_id, root=root, now=NOW_BASE + 6, criteria_path=env["criteria_path"]) is False
+
+    status_before = pipeline.job_status_for_visit(db, visit_id)
+    assert status_before == [{
+        "audio_id": audio_id,
+        "stage": "queued",
+        "diarization_state": "not_run",
+        "attempt": 1,
+        "deferred_reason": None,
+        "next_attempt_at": None,
+        "has_gap": True,
+    }]
+
+    order: list[str] = []
+    job = pipeline.claim_next_v2(db, root=root, now=NOW_BASE + 10, criteria_path=env["criteria_path"])
+    assert job is not None and job["audio_id"] == audio_id and job["has_gap"] == 1
+    assert job["diarization_consent_id"] == env["diar_consent"]["diarization_consent_id"]
+    assert job["fallback_none_config_digest"] == env["digest_none"]
+
+    result = pipeline.run_job_v2(
+        db,
+        job,
+        root=root,
+        stage_runner=_standard_stage_runner(order),
+        now_fn=lambda: NOW_BASE + 12,
+        criteria_path=env["criteria_path"],
+    )
+    assert result["status"] == "ready"
+    assert result["diarization_state"] == "ready"
+    assert order == ["diarize", "asr", "align"]
+
+    t_row = db.execute("SELECT state,segment_count,version FROM visit_transcripts WHERE audio_id=?", (audio_id,)).fetchone()
+    assert (t_row["state"], t_row["segment_count"]) == ("ready", 2)
+    segs = transcription.segments(db, visit_id, audio_id, t_row["version"])
+    assert [s["n"] for s in segs] == [0, 1]
+
+    vis = diarization.visible_spans(db, audio_id, t_row["version"], now=NOW_BASE + 15)
+    assert vis["visible"] is True and vis["state"] == "ready"
+    assert [s["speaker_label"] for s in vis["spans"]] == ["S1", "S2"]
+
+    status_after = pipeline.job_status_for_visit(db, visit_id)
+    assert status_after == [{
+        "audio_id": audio_id,
+        "stage": "done",
+        "diarization_state": "ready",
+        "attempt": 1,
+        "deferred_reason": None,
+        "next_attempt_at": None,
+        "has_gap": True,
+    }]
+
+    # 監査・進捗に会話本文・患者名・ファイルパス・storage_key を一切残さない。
+    storage_key = db.execute("SELECT storage_key FROM visit_audio WHERE audio_id=?", (audio_id,)).fetchone()[0]
+    for (after_json,) in db.execute("SELECT after_json FROM audit_events WHERE kind='transcription.state'"):
+        assert "合成の発言" not in after_json
+        assert "合成 太郎" not in after_json
+        assert storage_key not in after_json
+        assert str(root) not in after_json
+
+
+def test_recording_in_progress_cannot_be_enqueued(env):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    visit_id = _new_visit(db, actor, patient)
+    live_audio_id = _record_audio(db, actor, visit_id, stop_reason=None)
+    assert pipeline.enqueue_v2(db, live_audio_id, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is False
+    assert pipeline.job_status_for_visit(db, visit_id) == []
+
+
+def test_simultaneous_tick_prevents_concurrent_processing(env):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    visit_id = _new_visit(db, actor, patient)
+    audio_id = _record_audio(db, actor, visit_id)
+    assert pipeline.enqueue_v2(db, audio_id, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+
+    entered = threading.Event()
+    release = threading.Event()
+    calls: list[str] = []
+    base_runner = _standard_stage_runner(calls)
+
+    def blocking_runner(stage: str, ctx: pipeline.StageContext) -> pipeline.StageOutput:
+        if stage == "diarize":
+            entered.set()
+            assert release.wait(5)
+        return base_runner(stage, ctx)
+
+    second_result: list[object] = []
+
+    def worker_one():
+        pipeline.run_one_v2(
+            db,
+            root=root,
+            stage_runner=blocking_runner,
+            now_fn=lambda: NOW_BASE + 10,
+            criteria_path=env["criteria_path"],
+        )
+
+    t1 = threading.Thread(target=worker_one)
+    t1.start()
+    assert entered.wait(5)
+    # 同時 tick は台帳ロックで即座に戻り、同一録音を二重処理しない。
+    second_result.append(
+        pipeline.run_one_v2(
+            db,
+            root=root,
+            stage_runner=_standard_stage_runner(),
+            now_fn=lambda: NOW_BASE + 11,
+            criteria_path=env["criteria_path"],
+        )
+    )
+    release.set()
+    t1.join(timeout=5)
+    assert not t1.is_alive()
+    assert second_result == [None]
+    assert calls == ["diarize", "asr", "align"]
+
+
+def test_orphan_running_recovered_safely_and_next_job_claimed(env):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    visit_id = _new_visit(db, actor, patient)
+    a1 = _record_audio(db, actor, visit_id, now=NOW_BASE)
+    a2 = _record_audio(db, actor, visit_id, now=NOW_BASE + 20)
+    assert pipeline.enqueue_v2(db, a1, root=root, now=NOW_BASE + 25, criteria_path=env["criteria_path"]) is True
+    assert pipeline.enqueue_v2(db, a2, root=root, now=NOW_BASE + 26, criteria_path=env["criteria_path"]) is True
+
+    # 1 件目を孤立 running 状態にする。
+    db.execute("UPDATE visit_transcripts SET state='running' WHERE audio_id=?", (a1,))
+    db.execute("UPDATE visit_transcript_jobs SET stage='asr' WHERE audio_id=?", (a1,))
+
+    claimed = pipeline.claim_next_v2(db, root=root, now=NOW_BASE + 30, criteria_path=env["criteria_path"])
+    assert claimed is not None and claimed["audio_id"] == a2
+    a1_t = db.execute("SELECT state FROM visit_transcripts WHERE audio_id=?", (a1,)).fetchone()
+    a1_j = db.execute("SELECT stage,failure_count FROM visit_transcript_jobs WHERE audio_id=?", (a1,)).fetchone()
+    assert a1_t["state"] == "failed"
+    assert (a1_j["stage"], a1_j["failure_count"]) == ("failed", 1)
+
+
+def test_config_switch_after_enqueue_keeps_pinned_config(env):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    visit_id = _new_visit(db, actor, patient)
+    a1 = _record_audio(db, actor, visit_id, now=NOW_BASE)
+    assert pipeline.enqueue_v2(db, a1, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+
+    # 現行承認を B へ切り替えた後、2 件目を受け付ける。
+    _switch_active_pointer(root, env["rec_diar_b"], now=NOW_BASE + 10)
+    a2 = _record_audio(db, actor, visit_id, now=NOW_BASE + 15)
+    assert pipeline.enqueue_v2(db, a2, root=root, now=NOW_BASE + 20, criteria_path=env["criteria_path"]) is True
+
+    # 先に受付済みの a1 は B へすり替わらず、固定された A で完了する。
+    seen_a1: list[str] = []
+    res1 = pipeline.run_one_v2(
+        db, root=root, stage_runner=_standard_stage_runner(config_log=seen_a1),
+        now_fn=lambda: NOW_BASE + 25, criteria_path=env["criteria_path"],
+    )
+    assert res1 is not None and res1["audio_id"] == a1 and res1["status"] == "ready"
+    assert set(seen_a1) == {env["digest_diar"]}
+
+    # 切替後に受け付けた a2 は B で実行される。
+    seen_a2: list[str] = []
+    res2 = pipeline.run_one_v2(
+        db, root=root, stage_runner=_standard_stage_runner(config_log=seen_a2),
+        now_fn=lambda: NOW_BASE + 30, criteria_path=env["criteria_path"],
+    )
+    assert res2 is not None and res2["audio_id"] == a2 and res2["status"] == "ready"
+    assert set(seen_a2) == {env["digest_diar_b"]}
+
+
+def test_expiry_and_approval_invalidation_reject_execution(env):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    visit_id = _new_visit(db, actor, patient)
+
+    # 期限到達: claim 時に失敗化され起動しない。
+    a_exp = _record_audio(db, actor, visit_id, now=NOW_BASE)
+    assert pipeline.enqueue_v2(db, a_exp, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+    assert pipeline.claim_next_v2(
+        db, root=root, now=NOW_BASE + 31 * DAY, criteria_path=env["criteria_path"],
+    ) is None
+    assert db.execute("SELECT state FROM visit_transcripts WHERE audio_id=?", (a_exp,)).fetchone()[0] == "failed"
+
+    # 承認失効（criteria 変更 / 期限超過）: claim 時に失敗化され起動しない。
+    a_inv = _record_audio(db, actor, visit_id, now=NOW_BASE + 10)
+    assert pipeline.enqueue_v2(db, a_inv, root=root, now=NOW_BASE + 15, criteria_path=env["criteria_path"]) is True
+    # 成果物ファイルを改ざんして実体照合を失効させる。
+    weights = root / reg.V2_GENERATIONS_REL / "g-diar-a/asr/weights.bin"
+    weights.chmod(0o600)
+    weights.write_bytes(b"tampered-weights")
+    weights.chmod(0o400)
+    assert pipeline.claim_next_v2(
+        db, root=root, now=NOW_BASE + 20, criteria_path=env["criteria_path"],
+    ) is None
+    assert db.execute("SELECT state FROM visit_transcripts WHERE audio_id=?", (a_inv,)).fetchone()[0] == "failed"
+
+
+def test_stale_late_result_is_rejected_without_overwriting_newer_attempt(env):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    visit_id = _new_visit(db, actor, patient)
+    audio_id = _record_audio(db, actor, visit_id)
+    assert pipeline.enqueue_v2(db, audio_id, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+    stale_job = pipeline.claim_next_v2(db, root=root, now=NOW_BASE + 10, criteria_path=env["criteria_path"])
+    assert stale_job is not None
+
+    # 別試行へ進んだ状態を模倣（version / attempt を進める）。
+    db.execute("UPDATE visit_transcripts SET version=version+1,state='failed' WHERE audio_id=?", (audio_id,))
+    db.execute("UPDATE visit_transcript_jobs SET attempt=attempt+1,stage='failed' WHERE audio_id=?", (audio_id,))
+
+    res = pipeline.run_job_v2(
+        db,
+        stale_job,
+        root=root,
+        stage_runner=_standard_stage_runner(),
+        now_fn=lambda: NOW_BASE + 15,
+        criteria_path=env["criteria_path"],
+    )
+    assert res["status"] == "stale"
+    assert db.execute("SELECT state FROM visit_transcripts WHERE audio_id=?", (audio_id,)).fetchone()[0] == "failed"
+    assert db.execute("SELECT count(*) FROM visit_transcript_segments WHERE audio_id=?", (audio_id,)).fetchone()[0] == 0
+
+
+def test_resource_deferral_does_not_increment_failure_count_and_schedules_backoff(env):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    visit_id = _new_visit(db, actor, patient)
+    audio_id = _record_audio(db, actor, visit_id)
+    assert pipeline.enqueue_v2(db, audio_id, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+
+    @contextmanager
+    def busy_host_lock():
+        raise locks.AudioDeferred(locks.DEFER_LLM_BUSY, operation="audio_job")
+        yield
+
+    t0 = NOW_BASE + 10
+    r1 = pipeline.run_one_v2(
+        db,
+        root=root,
+        host_lock_ctx=busy_host_lock,
+        now_fn=lambda: t0,
+        criteria_path=env["criteria_path"],
+    )
+    assert r1 is not None and r1["status"] == "deferred"
+    assert r1["reason"] == locks.DEFER_LLM_BUSY
+    assert r1["defer_count"] == 1 and r1["failure_count"] == 0
+    assert r1["next_attempt_at"] == pytest.approx(t0 + pipeline.DEFER_BASE_SECONDS)
+
+    j_row = db.execute(
+        "SELECT stage,defer_count,failure_count,deferred_reason,next_attempt_at "
+        "FROM visit_transcript_jobs WHERE audio_id=?",
+        (audio_id,),
+    ).fetchone()
+    assert j_row["stage"] == "deferred"
+    assert j_row["defer_count"] == 1 and j_row["failure_count"] == 0
+    assert j_row["deferred_reason"] == locks.DEFER_LLM_BUSY
+    # 次回時刻より前には claim されない。
+    assert pipeline.claim_next_v2(
+        db, root=root, now=t0 + pipeline.DEFER_BASE_SECONDS - 1, criteria_path=env["criteria_path"],
+    ) is None
+
+    # 次回時刻到達後、再度資源待ちなら指数バックオフし、依然 failure_count == 0。
+    t1 = t0 + pipeline.DEFER_BASE_SECONDS
+    r2 = pipeline.run_one_v2(
+        db,
+        root=root,
+        resource_checker=lambda: locks.DEFER_MEMORY,
+        now_fn=lambda: t1,
+        criteria_path=env["criteria_path"],
+    )
+    assert r2 is not None and r2["status"] == "deferred"
+    assert r2["defer_count"] == 2 and r2["failure_count"] == 0
+    assert r2["next_attempt_at"] == pytest.approx(t1 + pipeline.DEFER_BASE_SECONDS * 2)
+
+    # 資源回復後に時刻到達すると通常完了する。
+    t2 = t1 + pipeline.DEFER_BASE_SECONDS * 2
+    r3 = pipeline.run_one_v2(
+        db,
+        root=root,
+        stage_runner=_standard_stage_runner(),
+        now_fn=lambda: t2,
+        criteria_path=env["criteria_path"],
+    )
+    assert r3 is not None and r3["status"] == "ready"
+    assert db.execute("SELECT failure_count FROM visit_transcript_jobs WHERE audio_id=?", (audio_id,)).fetchone()[0] == 0
+
+
+def test_diarize_failure_with_approved_none_fallback_saves_text_only(env):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    visit_id = _new_visit(db, actor, patient)
+    audio_id = _record_audio(db, actor, visit_id)
+    assert pipeline.enqueue_v2(db, audio_id, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+
+    stages_seen: list[str] = []
+    configs_seen: list[str] = []
+    base = _standard_stage_runner()
+
+    def failing_diarize(stage: str, ctx: pipeline.StageContext) -> pipeline.StageOutput:
+        stages_seen.append(stage)
+        configs_seen.append(ctx.config_digest)
+        if stage == "diarize":
+            raise isolation.AudioIsolationError("audio_stage_failed", stage="diarize")
+        return base(stage, ctx)
+
+    res = pipeline.run_one_v2(
+        db, root=root, stage_runner=failing_diarize,
+        now_fn=lambda: NOW_BASE + 10, criteria_path=env["criteria_path"],
+    )
+    assert res is not None and res["status"] == "ready"
+    assert res["diarization_state"] == "failed"
+    assert stages_seen == ["diarize", "asr", "align"]
+    # diarize は元構成、フォールバック後の asr/align は独立承認済み none 構成で実行される。
+    assert configs_seen == [env["digest_diar"], env["digest_none"], env["digest_none"]]
+    assert db.execute("SELECT state,segment_count FROM visit_transcripts WHERE audio_id=?", (audio_id,)).fetchone()[:2] == ("ready", 2)
+    assert db.execute("SELECT count(*) FROM visit_transcript_diarizations WHERE audio_id=?", (audio_id,)).fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM visit_transcript_speaker_spans WHERE audio_id=?", (audio_id,)).fetchone()[0] == 0
+    assert pipeline.job_status_for_visit(db, visit_id)[0]["diarization_state"] == "failed"
+
+
+def test_diarize_failure_without_approved_none_fallback_fails_entire_job(env):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    # 独立承認済み diarizer=none 構成の受領記録を削除し、フォールバック不可状態にする。
+    none_receipt = root / approval.RECEIPTS_DIR_REL / f"{env['rec_none'].report_digest}.json"
+    none_receipt.unlink()
+
+    visit_id = _new_visit(db, actor, patient)
+    audio_id = _record_audio(db, actor, visit_id)
+    assert pipeline.enqueue_v2(db, audio_id, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+    assert db.execute(
+        "SELECT fallback_none_config_digest FROM visit_transcript_jobs WHERE audio_id=?",
+        (audio_id,),
+    ).fetchone()[0] is None
+
+    stages_seen: list[str] = []
+
+    def failing_diarize(stage: str, ctx: pipeline.StageContext) -> pipeline.StageOutput:
+        stages_seen.append(stage)
+        if stage == "diarize":
+            raise isolation.AudioIsolationError("audio_stage_failed", stage="diarize")
+        raise AssertionError("asr must not run without approved none fallback")
+
+    res = pipeline.run_one_v2(
+        db, root=root, stage_runner=failing_diarize,
+        now_fn=lambda: NOW_BASE + 10, criteria_path=env["criteria_path"],
+    )
+    assert res is not None and res["status"] == "failed"
+    assert stages_seen == ["diarize"]
+    assert db.execute("SELECT state FROM visit_transcripts WHERE audio_id=?", (audio_id,)).fetchone()[0] == "failed"
+    assert db.execute("SELECT count(*) FROM visit_transcript_segments WHERE audio_id=?", (audio_id,)).fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM visit_transcript_diarizations WHERE audio_id=?", (audio_id,)).fetchone()[0] == 0
+
+
+def test_asr_failure_and_nonzero_empty_vs_silence(env):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    visit_id = _new_visit(db, actor, patient)
+
+    # 1. 認識失敗 -> 全体失敗・一時ディレクトリ片付け。
+    a_asr_fail = _record_audio(db, actor, visit_id, now=NOW_BASE)
+    assert pipeline.enqueue_v2(db, a_asr_fail, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+    created_tmp_dirs: list[Path] = []
+    base = _standard_stage_runner()
+
+    def failing_asr(stage: str, ctx: pipeline.StageContext) -> pipeline.StageOutput:
+        if ctx.temp_dir is not None:
+            created_tmp_dirs.append(ctx.temp_dir)
+            (ctx.temp_dir / "scratch.tmp").write_bytes(b"temp")
+        if stage == "asr":
+            raise isolation.AudioIsolationError("audio_stage_failed", stage="asr")
+        return base(stage, ctx)
+
+    r_fail = pipeline.run_one_v2(
+        db, root=root, stage_runner=failing_asr,
+        now_fn=lambda: NOW_BASE + 10, criteria_path=env["criteria_path"],
+    )
+    assert r_fail is not None and r_fail["status"] == "failed"
+    assert db.execute("SELECT state FROM visit_transcripts WHERE audio_id=?", (a_asr_fail,)).fetchone()[0] == "failed"
+    assert db.execute("SELECT failure_count FROM visit_transcript_jobs WHERE audio_id=?", (a_asr_fail,)).fetchone()[0] == 1
+    assert created_tmp_dirs and all(not d.exists() for d in created_tmp_dirs)
+
+    # 2. 非ゼロ音声での空 ASR 出力 -> 必ず失敗。
+    a_empty = _record_audio(db, actor, visit_id, now=NOW_BASE + 20, pcm_byte=b"\x07")
+    assert pipeline.enqueue_v2(db, a_empty, root=root, now=NOW_BASE + 25, criteria_path=env["criteria_path"]) is True
+
+    def empty_asr(stage: str, ctx: pipeline.StageContext) -> pipeline.StageOutput:
+        if stage == "asr":
+            return pipeline.StageOutput(rows=[], released=True)
+        return base(stage, ctx)
+
+    r_empty = pipeline.run_one_v2(
+        db, root=root, stage_runner=empty_asr,
+        now_fn=lambda: NOW_BASE + 30, criteria_path=env["criteria_path"],
+    )
+    assert r_empty is not None and r_empty["status"] == "failed"
+    assert db.execute("SELECT state FROM visit_transcripts WHERE audio_id=?", (a_empty,)).fetchone()[0] == "failed"
+
+    # 3. 全無音 PCM -> 重い工程を起動せず silent として確定。
+    a_silent = _record_audio(db, actor, visit_id, now=NOW_BASE + 40, pcm_byte=b"\x00")
+    assert pipeline.enqueue_v2(db, a_silent, root=root, now=NOW_BASE + 45, criteria_path=env["criteria_path"]) is True
+
+    def forbid_launch(stage: str, ctx: pipeline.StageContext) -> pipeline.StageOutput:
+        raise AssertionError("silent audio must not launch heavy stages")
+
+    r_silent = pipeline.run_one_v2(
+        db, root=root, stage_runner=forbid_launch,
+        now_fn=lambda: NOW_BASE + 50, criteria_path=env["criteria_path"],
+    )
+    assert r_silent is not None and r_silent["status"] == "silent"
+    assert db.execute("SELECT state,segment_count FROM visit_transcripts WHERE audio_id=?", (a_silent,)).fetchone()[:2] == ("silent", 0)
+    assert db.execute("SELECT stage,diarization_state FROM visit_transcript_jobs WHERE audio_id=?", (a_silent,)).fetchone()[:2] == ("done", "none")
+
+
+@pytest.mark.parametrize("has_fallback", [True, False])
+def test_diarization_withdrawal_racing_with_save_leaves_zero_derived_rows(env, has_fallback):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    if not has_fallback:
+        (root / approval.RECEIPTS_DIR_REL / f"{env['rec_none'].report_digest}.json").unlink()
+
+    visit_id = _new_visit(db, actor, patient)
+    audio_id = _record_audio(db, actor, visit_id)
+    assert pipeline.enqueue_v2(db, audio_id, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+
+    base = _standard_stage_runner()
+
+    def withdraw_just_before_save(stage: str, ctx: pipeline.StageContext) -> pipeline.StageOutput:
+        out = base(stage, ctx)
+        if stage == "align":
+            # 保存直前に話者分離同意だけ撤回する。
+            _revoke_diarization_consent(db, actor, patient, expected_version=1)
+        return out
+
+    res = pipeline.run_one_v2(
+        db, root=root, stage_runner=withdraw_just_before_save,
+        now_fn=lambda: NOW_BASE + 10, criteria_path=env["criteria_path"],
+    )
+    # いずれの分岐でも話者分離の派生結果は 0 件。
+    assert db.execute("SELECT count(*) FROM visit_transcript_diarizations WHERE audio_id=?", (audio_id,)).fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM visit_transcript_speaker_spans WHERE audio_id=?", (audio_id,)).fetchone()[0] == 0
+
+    if has_fallback:
+        assert res is not None and res["status"] == "ready"
+        assert res["diarization_state"] == "withdrawn"
+        assert db.execute("SELECT state,segment_count FROM visit_transcripts WHERE audio_id=?", (audio_id,)).fetchone()[:2] == ("ready", 2)
+    else:
+        assert res is not None and res["status"] == "failed"
+        assert res["diarization_state"] == "withdrawn"
+        assert db.execute("SELECT state FROM visit_transcripts WHERE audio_id=?", (audio_id,)).fetchone()[0] == "failed"
+        assert db.execute("SELECT count(*) FROM visit_transcript_segments WHERE audio_id=?", (audio_id,)).fetchone()[0] == 0
+
+
+def test_recording_consent_withdrawal_before_save_aborts_completely(env):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    visit_id = _new_visit(db, actor, patient)
+    audio_id = _record_audio(db, actor, visit_id)
+    assert pipeline.enqueue_v2(db, audio_id, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+
+    base = _standard_stage_runner()
+
+    def revoke_recording_mid_run(stage: str, ctx: pipeline.StageContext) -> pipeline.StageOutput:
+        out = base(stage, ctx)
+        if stage == "align":
+            _revoke_recording_consent(db, actor, patient, expected_version=1)
+        return out
+
+    res = pipeline.run_one_v2(
+        db, root=root, stage_runner=revoke_recording_mid_run,
+        now_fn=lambda: NOW_BASE + 10, criteria_path=env["criteria_path"],
+    )
+    assert res is not None and res["status"] == "failed"
+    assert db.execute("SELECT state FROM visit_transcripts WHERE audio_id=?", (audio_id,)).fetchone()[0] == "failed"
+    assert db.execute("SELECT count(*) FROM visit_transcript_segments WHERE audio_id=?", (audio_id,)).fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM visit_transcript_diarizations WHERE audio_id=?", (audio_id,)).fetchone()[0] == 0
+
+
+def test_explicit_retry_increments_attempt_and_never_overwrites_ready_or_silent(env):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    visit_id = _new_visit(db, actor, patient)
+
+    # 失敗 -> 明示 retry=True のみ attempt + 1 で再受付 -> 成功 -> ready は上書き不可。
+    a_retry = _record_audio(db, actor, visit_id, now=NOW_BASE)
+    assert pipeline.enqueue_v2(db, a_retry, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+
+    def fail_once(stage: str, ctx: pipeline.StageContext) -> pipeline.StageOutput:
+        if stage == "asr":
+            raise isolation.AudioIsolationError("audio_stage_failed", stage="asr")
+        return _standard_stage_runner()(stage, ctx)
+
+    r1 = pipeline.run_one_v2(
+        db, root=root, stage_runner=fail_once,
+        now_fn=lambda: NOW_BASE + 10, criteria_path=env["criteria_path"],
+    )
+    assert r1 is not None and r1["status"] == "failed"
+
+    # retry=False のままでは再受付されない。
+    assert pipeline.enqueue_v2(db, a_retry, root=root, retry=False, now=NOW_BASE + 15, criteria_path=env["criteria_path"]) is False
+    # retry=True で attempt=2 として再受付される。
+    assert pipeline.enqueue_v2(db, a_retry, root=root, retry=True, now=NOW_BASE + 16, criteria_path=env["criteria_path"]) is True
+    assert db.execute("SELECT attempt,stage FROM visit_transcript_jobs WHERE audio_id=?", (a_retry,)).fetchone()[:2] == (2, "queued")
+
+    r2 = pipeline.run_one_v2(
+        db, root=root, stage_runner=_standard_stage_runner(),
+        now_fn=lambda: NOW_BASE + 20, criteria_path=env["criteria_path"],
+    )
+    assert r2 is not None and r2["status"] == "ready"
+    t_ver = r2["transcript_version"]
+
+    # 確定済み ready は retry=True でも絶対に上書きしない。
+    assert pipeline.enqueue_v2(db, a_retry, root=root, retry=True, now=NOW_BASE + 25, criteria_path=env["criteria_path"]) is False
+    assert db.execute("SELECT state,version FROM visit_transcripts WHERE audio_id=?", (a_retry,)).fetchone()[:2] == ("ready", t_ver)
+
+    # 確定済み silent も絶対に上書きしない。
+    a_silent = _record_audio(db, actor, visit_id, now=NOW_BASE + 30, pcm_byte=b"\x00")
+    assert pipeline.enqueue_v2(db, a_silent, root=root, now=NOW_BASE + 35, criteria_path=env["criteria_path"]) is True
+    rs = pipeline.run_one_v2(
+        db, root=root, stage_runner=_standard_stage_runner(),
+        now_fn=lambda: NOW_BASE + 40, criteria_path=env["criteria_path"],
+    )
+    assert rs is not None and rs["status"] == "silent"
+    assert pipeline.enqueue_v2(db, a_silent, root=root, retry=True, now=NOW_BASE + 45, criteria_path=env["criteria_path"]) is False
+    assert db.execute("SELECT state FROM visit_transcripts WHERE audio_id=?", (a_silent,)).fetchone()[0] == "silent"
+
+
+def test_unreleased_stage_blocks_next_stage_and_defers_without_failure_count(env):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    visit_id = _new_visit(db, actor, patient)
+    audio_id = _record_audio(db, actor, visit_id)
+    assert pipeline.enqueue_v2(db, audio_id, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+
+    stages_seen: list[str] = []
+
+    def unreleased_diarize(stage: str, ctx: pipeline.StageContext) -> pipeline.StageOutput:
+        stages_seen.append(stage)
+        if stage == "diarize":
+            return pipeline.StageOutput(
+                rows=[{"speaker_label": "SPEAKER_00", "start_sample": 0, "end_sample": 32000}],
+                released=False,
+                pending_reasons=("process_group_alive",),
+            )
+        raise AssertionError("asr must not start until diarize release is confirmed")
+
+    res = pipeline.run_one_v2(
+        db,
+        root=root,
+        stage_runner=unreleased_diarize,
+        now_fn=lambda: NOW_BASE + 10,
+        criteria_path=env["criteria_path"],
+    )
+    assert res is not None and res["status"] == "deferred"
+    assert res["reason"] == "audio_release_pending"
+    assert res["failure_count"] == 0 and res["defer_count"] == 1
+    assert stages_seen == ["diarize"]
+
+
+def test_defer_limit_stops_retrying_without_incrementing_failure_count(env):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    visit_id = _new_visit(db, actor, patient)
+    audio_id = _record_audio(db, actor, visit_id)
+    assert pipeline.enqueue_v2(db, audio_id, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+
+    t = NOW_BASE + 10
+    r1 = pipeline.run_one_v2(
+        db, root=root, resource_checker=lambda: locks.DEFER_SWAP,
+        now_fn=lambda: t, criteria_path=env["criteria_path"], max_defer_count=1,
+    )
+    assert r1 is not None and r1["status"] == "deferred" and r1["failure_count"] == 0
+
+    t2 = r1["next_attempt_at"] + 1
+    r2 = pipeline.run_one_v2(
+        db, root=root, resource_checker=lambda: locks.DEFER_SWAP,
+        now_fn=lambda: t2, criteria_path=env["criteria_path"], max_defer_count=1,
+    )
+    assert r2 is not None and r2["status"] == "failed"
+    assert r2["defer_count"] == 2 and r2["failure_count"] == 0
+    assert db.execute("SELECT stage,failure_count,defer_count FROM visit_transcript_jobs WHERE audio_id=?", (audio_id,)).fetchone()[:3] == ("failed", 0, 2)
+
