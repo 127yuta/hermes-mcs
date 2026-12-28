@@ -8603,11 +8603,13 @@
     "CONTACT_DELIVERY_METHODS",
     "buildingReview",
     "contactDocDeliveryControl",
+    "contactDocDisplay",
     "contactDocumentSection",
     "jointMultiConfirmationControl",
     "jointMultiSection",
     "pharmacyRequirements",
-    "requirementFacts"
+    "requirementFacts",
+    "validContactDocVersion"
    ],
    "needs": {
     "ui_kit.js": [
@@ -9949,6 +9951,9 @@
     "pharmacy_history.js": [
      "rxComparisonLabel"
     ],
+    "pharmacy_requirements.js": [
+     "contactDocDisplay"
+    ],
     "pharmacy_documents.js": [
      "planDocumentAction",
      "planRef"
@@ -10166,6 +10171,9 @@
     ],
     "pharmacy_parts.js": [
      "rxPatient"
+    ],
+    "pharmacy_requirements.js": [
+     "contactDocDisplay"
     ]
    },
    "needs_at_load": {

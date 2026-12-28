@@ -382,11 +382,13 @@ function coopPatientSection(patientId, current, readPart = api) {
     }
     const contactDoc = enrollmentAnswer.contact_document;
     if (contactDoc) {
+      const {version: templateVersion, label, caution} = contactDocDisplay(contactDoc);
       const line = el("div", null, "hc-inline coop-contact-delivery",
-        el("span", `連絡先文書: ${contactDoc.label}`, contactDoc.level === "confirm" ? "visit-caution" : "hc-quiet"));
+        el("span", label, caution ? "visit-caution" : "hc-quiet"));
       const btn = el("button", contactDoc.status === "redelivery_candidate" ? "渡し直しを記録" : "交付を記録", "text-button", {type: "button"});
+      btn.disabled = !templateVersion;
       btn.onclick = async () => {
-        const templateVersion = contactDoc.current_version || 1;
+        if (btn.disabled) return;
         const day = el("input", null, "", {type: "date", value: siteToday()});
         const method = el("select");
         for (const [val, text] of [["hand", "手渡し"], ["bag", "薬袋に記載"], ["mail", "郵送"], ["other", "その他"]]) {

@@ -113,6 +113,33 @@ def test_template_version_requires_a_positive_non_nullable_integer_setting(inval
                delivered_kinds={"nursing.guide": DeliveredKind("合成の案内", version_setting=key)})
 
 
+def test_invalid_current_version_keeps_delivery_history_without_guessing_the_first_edition(world):
+    db, actor, patient, other = world
+    key = pharmacy_settings.CONTACT_DOC_VERSION_KEY
+    assert requirements.contact_document_draft(db, REGISTRY)["template_version"] == 1
+    assert previsit.sheet(db, patient)["contact_document"]["current_version"] == 1
+    _update_setting(db, actor, key, 4)
+    delivery = _deliver(db, actor, patient, template_version=4)
+
+    for raw in ("200000", "false", '"4"', "not-json"):
+        db.execute("UPDATE homecare_settings SET value_json=? WHERE key=?", (raw, key))
+        report = requirements.check(db, REGISTRY, patient, TODAY[:7])
+        doc = report["contact_document"]
+        assert doc == previsit.sheet(db, patient)["contact_document"]
+        assert doc["status"] == "version_unknown" and doc["level"] == "confirm"
+        assert doc["current_version"] == requirements.contact_document_draft(db, REGISTRY)["template_version"] == 0
+        assert (doc["delivery_id"], doc["delivered_on"], doc["delivered_version"]) == (delivery["delivery_id"], TODAY, 4)
+        assert "版を確認できません" in doc["label"] and "第1版" not in doc["label"]
+        assert {"code": "contact_doc_version_unknown", "level": "confirm", "label": doc["label"]} in report["items"]
+        assert requirements.contact_document_status(db, REGISTRY, other)["status"] == "version_unknown"
+        with pytest.raises(records.InvalidFields):
+            _deliver(db, actor, patient)
+
+    _update_setting(db, actor, key, 5, expected_version=1)
+    repaired = requirements.contact_document_status(db, REGISTRY, patient)
+    assert repaired["status"] == "redelivery_candidate" and repaired["delivered_version"] == 4
+
+
 def test_repair_requires_a_new_version_even_after_a_reversal(world):
     db, actor, patient, _ = world
     key = pharmacy_settings.CONTACT_DOC_VERSION_KEY
@@ -317,6 +344,12 @@ def test_legacy_columns_compatibility_without_data_loss(world):
     assert requirements.contact_document_status(db, REGISTRY, p2)["status"] == "redelivery_candidate"
     assert care_plans.of_patient(db, p1)[0]["emergency_doc_on"] == TODAY
     assert cooperation.enrollment_of(db, p2)["initial_document_delivered"] == 1
+
+    db.execute("UPDATE homecare_settings SET value_json='200000' WHERE key=?", (pharmacy_settings.CONTACT_DOC_VERSION_KEY,))
+    for pid, source in ((p1, "care_plan"), (p2, "cooperation")):
+        historical = requirements.contact_document_status(db, REGISTRY, pid)
+        assert historical["status"] == "version_unknown" and historical["source"] == source
+        assert historical["delivered_on"] == TODAY and historical["delivered_version"] == 0
 
 
 def test_second_occupation_module_uses_same_delivered_documents_ledger(db):

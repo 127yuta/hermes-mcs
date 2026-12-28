@@ -478,13 +478,14 @@ function planEntry(plan, latest, limits, reload, current) {
 function planContactDeliveryStatus(patientId, doc, reload) {
   if (!doc) return null;
   const holder = el("div", null, "plan-contact-delivery");
-  holder.append(el("p", `連絡先文書: ${doc.label}`, doc.level === "confirm" ? "hc-caution" : "hc-quiet"));
+  const {version: templateVersion, label: summary, caution} = contactDocDisplay(doc);
+  holder.append(el("p", summary, caution ? "hc-caution" : "hc-quiet"));
   if (canWriteNonclinical()) {
     const actions = recordActions("連絡先文書の交付を記録", reload);
     const label = doc.status === "redelivery_candidate" ? "連絡先文書の渡し直しを記録" : "連絡先文書の交付を記録";
     const recordBtn = el("button", label, "text-button", {type: "button"});
-    recordBtn.onclick = () => actions.submit(() => {
-      const templateVersion = doc.current_version || 1;
+    recordBtn.disabled = !templateVersion;
+    recordBtn.onclick = () => !recordBtn.disabled && actions.submit(() => {
       const today = siteToday();
       const dayWrap = field(["delivered_on", "渡した日（必須）", "date"], today, "plan-delivered");
       const dayInput = dayWrap.querySelector("[name]");

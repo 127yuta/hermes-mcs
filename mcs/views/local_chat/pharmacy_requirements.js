@@ -41,6 +41,16 @@ function buildingReview(patientId, candidate, reload) {
 
 const CONTACT_DELIVERY_METHODS = [["hand", "手渡し"], ["bag", "薬袋に記載"], ["mail", "郵送"], ["other", "その他"]];
 
+const validContactDocVersion = value => Number.isSafeInteger(value) && value > 0;
+
+// The server supplies the first edition when the setting is absent. Never infer it from a failed read.
+function contactDocDisplay(doc) {
+  if (doc.status === "version_unknown") return {version: null, label: doc.label, caution: true};
+  if (!validContactDocVersion(doc.current_version)) return {version: null, caution: true,
+    label: "連絡先の版を確認できません。画面を更新してから交付を記録してください。"};
+  return {version: doc.current_version, label: `連絡先文書: ${doc.label}`, caution: doc.level === "confirm"};
+}
+
 function contactDocDeliveryControl(patientId, doc, reload) {
   const {box, controls, submit} = recordActions("連絡先文書の交付を記録", reload);
   const templateVersion = doc.current_version;
@@ -85,17 +95,15 @@ function contactDocDeliveryControl(patientId, doc, reload) {
 function contactDocumentSection(patientId, doc, reload) {
   if (!doc) return null;
   const section = el("div", null, "contact-doc-section", el("h4", "連絡先と緊急時の注意事項の文書"));
-  const tone = doc.level === "confirm" ? "hc-caution" : "hc-quiet";
-  section.append(el("p", doc.label, tone));
-  const version = doc.current_version;
-  const validVersion = value => Number.isSafeInteger(value) && value > 0;
-  const versionLabel = value => validVersion(value) ? `第${value}版` : "確認できません";
+  const {version, label, caution} = contactDocDisplay(doc);
+  if (version) section.append(el("p", doc.label, caution ? "hc-caution" : "hc-quiet"));
+  const versionLabel = value => validContactDocVersion(value) ? `第${value}版` : "確認できません";
   const rows = [["現在の連絡先版", versionLabel(version)]];
   if (doc.delivered_on) {
     rows.push(["直近の交付日", doc.delivered_on]);
     if (doc.delivered_version > 0) rows.push(["交付時の版", `第${doc.delivered_version}版`]);
     if (doc.method_label) rows.push(["渡し方", doc.method_label]);
-    if (doc.recipient) rows.push(["渡した相手", doc.recipient]);
+    if (version && doc.recipient) rows.push(["渡した相手", doc.recipient]);
   }
   const {box, button} = contactDocDeliveryControl(patientId, doc, reload);
   const notice = el("div", null, "record-result", {role: "status"});
@@ -105,8 +113,8 @@ function contactDocumentSection(patientId, doc, reload) {
       el("button", "画面を更新する", "text-button", {type: "button", onclick: reload}));
   };
   section.append(kv(rows), box, notice);
-  if (!validVersion(version)) {
-    requireRefresh("連絡先の版を確認できません。画面を更新してから交付を記録してください。");
+  if (!version) {
+    requireRefresh(label);
     return section;
   }
   const draftDetails = el("details", null, "hc-details", el("summary", "文書に記載する事業所の連絡先を確認"));
@@ -121,7 +129,7 @@ function contactDocumentSection(patientId, doc, reload) {
       const draftVersion = draft?.template_version;
       if (draftVersion !== version) {
         preview.replaceChildren(kv([["下書きの版", versionLabel(draftVersion)]]));
-        const issue = validVersion(draftVersion) ? "下書きの版が表示中の版と異なります。" : "下書きの版を確認できません。";
+        const issue = validContactDocVersion(draftVersion) ? "下書きの版が表示中の版と異なります。" : "下書きの版を確認できません。";
         requireRefresh(issue + "画面を更新し、連絡先を確かめてから交付を記録してください。");
         return;
       }

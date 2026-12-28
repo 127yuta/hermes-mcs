@@ -1097,6 +1097,26 @@ async function checkContactDeliveryReviewedVersion() {
       assert.equal(values.template_version, version);
       assert.equal(values.delivered_on, "2026-07-10");
     }
+    Object.assign(doc, {current_version: 0, status: "version_unknown", delivered_version: 4, delivered_on: "2026-07-09",
+      recipient: "合成の受取人", label: "連絡先の版を確認できません。事業所設定で版番号を確認してください。"});
+    const reviewed = h.reviews.length;
+    for (const [, open] of screens) {
+      const section = open();
+      document.body.append(section);
+      await section.registerReady;
+      const record = button(section, section.querySelector(".coop-contact-delivery") ? "交付を記録" : "連絡先文書の交付を記録");
+      assert.equal(record.disabled, true);
+      assert.match(content(section), /版を確認できません/);
+      assert.doesNotMatch(content(section), /第1版|合成の受取人/);
+      if (section.classList.contains("contact-doc-section")) {
+        assert.match(content(section), /交付時の版[\s\S]*第4版/);
+        assert.equal(section.querySelector("details"), null);
+      }
+      await record.onclick();
+      section.remove();
+    }
+    assert.equal(h.reviews.length, reviewed);
+    assert.equal(h.posts.length, 0);
   } finally {sandbox.__realNow = realNow; h.run("Date.now = __realNow; delete globalThis.__realNow"); h.restore();}
 }
 
