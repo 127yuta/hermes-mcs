@@ -1,4 +1,7 @@
 """Japanese guided setup preserves stored values and validates every answer."""
+import re
+import subprocess
+
 import setup_integration
 import setup_wizard
 import pytest
@@ -202,7 +205,9 @@ def test_llm_url_question_contains_the_complete_post_endpoint():
     assert "/v1/chat/completions まで入力" in question
 
 
-def test_noninteractive_help_explains_hidden_password_environment(capsys):
+@pytest.mark.parametrize("columns", [40, 80])
+def test_noninteractive_help_explains_hidden_password_environment(capsys, monkeypatch, tmp_path, columns):
+    monkeypatch.setenv("COLUMNS", str(columns))
     with pytest.raises(SystemExit) as stopped:
         mcs_setup.main(["init", "--help"])
     assert stopped.value.code == 0
@@ -210,12 +215,32 @@ def test_noninteractive_help_explains_hidden_password_environment(capsys):
     assert "read -r -s MCS_SETUP_PASSWORD" in output
     assert "export MCS_SETUP_PASSWORD" in output
     assert "unset MCS_SETUP_PASSWORD" in output
-    assert "パスワードをコマンドへ直接書かず" in output
+    assert "パスワードをコマンドへ直接書かず" in output.replace("\n", "")
     assert "read -r -s MCS_SETUP_LOGIN_ID" in output and '--login-id "$MCS_SETUP_LOGIN_ID"' in output
     assert 'read -r -s MCS_SETUP_LOGIN_CHECK' in output
-    assert '"$MCS_SETUP_LOGIN_ID" != "$MCS_SETUP_LOGIN_CHECK"' in output
+    script = output[output.index("\n(\n"):output.index("\n)\n") + 2]
+    assert '"$MCS_SETUP_LOGIN_ID" != "$MCS_SETUP_LOGIN_CHECK"' in re.sub(r"\\\n[ \t]*", "", script)
     assert "--notify-target off" in output and "元と同じ共有MCSログインID" in output
     assert "--register-device" in output
+
+    # Run the actual wrapped text. An unintended newline can break a test or
+    # turn the rest of a command into a separate command when pasted.
+    stub = tmp_path / ".local/bin/mcs"
+    stub.parent.mkdir(parents=True)
+    stub.write_text("""#!/bin/sh
+[ "$#" -eq 5 ] && [ "$*" = 'setup init --yes --login-id synthetic-id' ] || exit 90
+[ "$MCS_SETUP_PASSWORD" = synthetic-password ] || exit 91
+exit 17
+""")
+    stub.chmod(0o700)
+    env = {"HOME": str(tmp_path), "MCS_ROOT": str(tmp_path / ".mcs"), "PATH": str(stub.parent)}
+    for answers, code in [("synthetic-id\nsynthetic-id\nsynthetic-password\n", 17),
+                          ("synthetic-id\nsynthetic-other\nsynthetic-password\n", 1),
+                          ("\n\nsynthetic-password\n", 1), ("synthetic-id\nsynthetic-id\n\n", 1)]:
+        result = subprocess.run(["/bin/bash", "--noprofile", "--norc", "-c", script], cwd=tmp_path,
+                                env=env, input=answers, capture_output=True, text=True, timeout=5)
+        assert result.returncode == code
+        assert "synthetic-" not in result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("answer,consented", [("はい", True), ("いいえ", False),

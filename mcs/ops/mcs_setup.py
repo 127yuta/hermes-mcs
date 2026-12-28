@@ -1071,30 +1071,42 @@ class _SetupParser(JapaneseArgumentParser):
 
 
 _INIT_GUIDE = r"""対話なしで設定する場合（bash / zsh）
-ログインIDとパスワードをコマンドへ直接書かず、下の read で順に非表示入力してEnterを押します。
+丸括弧を含めて例全体を実行してください。
+ログインIDとパスワードをコマンドへ直接書かず、本人が端末でログインIDを2回、パスワードを1回入力します。
+入力中の値は表示されません。入力のたびにEnterを押してください。
 入力した値はシェルのコマンド履歴に残りません。
 薬局で共有するMCSのログインIDを指定します。初期設定後は別のアカウントに切り替えられません。
 新規設定では外部チャットには通知しません。
 
 (
   set +x
-  printf '薬局の共有MCSログインIDを入力してください\n'
-  IFS= read -r -s MCS_SETUP_LOGIN_ID || exit 1
-  printf '\n同じログインIDをもう一度入力してください\n'
-  IFS= read -r -s MCS_SETUP_LOGIN_CHECK || exit 1
-  if [ -z "$MCS_SETUP_LOGIN_ID" ] || [ "$MCS_SETUP_LOGIN_ID" != "$MCS_SETUP_LOGIN_CHECK" ]; then
-    printf '\nログインIDが空欄か、一致しません。保存を中止しました。\n' >&2
+  printf '薬局の共有MCSログインID\n'
+  IFS= read -r -s MCS_SETUP_LOGIN_ID ||
+    exit 1
+  printf '\n同じIDをもう一度入力\n'
+  IFS= \
+    read -r -s MCS_SETUP_LOGIN_CHECK ||
+    exit 1
+  if [ -z "$MCS_SETUP_LOGIN_ID" ] ||
+    [ "$MCS_SETUP_LOGIN_ID" != \
+      "$MCS_SETUP_LOGIN_CHECK" ]; then
+    printf >&2 '\n%s\n' \
+      'IDが空欄か一致しません。' \
+      '保存を中止しました。'
     exit 1
   fi
-  printf '\nMCSのパスワードを入力してください\n'
-  IFS= read -r -s MCS_SETUP_PASSWORD || exit 1
+  printf '\nMCSのパスワード\n'
+  IFS= read -r -s MCS_SETUP_PASSWORD ||
+    exit 1
   [ -n "$MCS_SETUP_PASSWORD" ] || exit 1
   printf '\n'
   export MCS_SETUP_PASSWORD
-  mcs setup init --yes \
+  ~/.local/bin/mcs setup init --yes \
     --login-id "$MCS_SETUP_LOGIN_ID"
   result=$?
-  unset MCS_SETUP_PASSWORD MCS_SETUP_LOGIN_ID MCS_SETUP_LOGIN_CHECK
+  unset MCS_SETUP_PASSWORD
+  unset MCS_SETUP_LOGIN_ID
+  unset MCS_SETUP_LOGIN_CHECK
   exit "$result"
 )
 
@@ -1105,9 +1117,9 @@ mcs setup accounts で続けます。固定URLを使わない場合は mcs setup
 設定ファイルが壊れているとき
 通常は処理を止めます。
 元と同じ共有MCSログインIDを上の read で入力し、通知先も --notify-target で指定します。
-外部通知を使わない場合は、上の mcs setup init の行を次に置き換えてください。
+外部通知を使わない場合は、上の ~/.local/bin/mcs setup init から始まる2行を次の3行に置き換えてください。
 
-  mcs setup init --yes \
+  ~/.local/bin/mcs setup init --yes \
     --login-id "$MCS_SETUP_LOGIN_ID" \
     --notify-target off
 
