@@ -737,7 +737,8 @@ async function checkRegistrationLink() {
     sandbox.rxEntry = (_, reload) => {saved = reload; return document.createElement("div");};
     let fail = false, destination;
     sandbox.setScreen = (screen, options) => {destination = {screen, ...options};};
-    const current = Object.assign(() => true, {workTarget: {patient: 17, visit: 41, order: 9, prescription: 23, current: () => true}});
+    const current = Object.assign(() => true, {workTarget: {patient: 17, visit: 41, order: 9, prescription: 23,
+      prescriptionVersion: 3, current: () => true}});
     const [notes, reports] = sandbox.pharmacyFollowup(17, current, null, async () => ({records: [], reports: []}));
     const history = sandbox.rxHistory(17, current, null, async () => {
       if (fail) throw new Error("合成の履歴エラー");
@@ -754,10 +755,11 @@ async function checkRegistrationLink() {
     assert.equal(history.querySelectorAll(".pharmacy-flow").length, 1);
     assert.match(content(history.querySelector(".pharmacy-flow")), /処方ID 24/);
     fail = true;
-    await assert.rejects(saved({...row, prescription_id: 25}, {registered: true}), /履歴エラー/);
+    await assert.rejects(saved({...row, prescription_id: 25, version: 1}, {registered: true}), /履歴エラー/);
     button(history, label).click();
     assert.equal(destination.screen, "pharmacy.dispensing");
     assert.equal(destination.prescription, 25);
+    assert.equal(destination.workTarget.prescriptionVersion, 1);
     assert.equal(destination.workTarget.visit, 41);
     assert.equal(destination.workTarget.order, null);
     assert.equal(destination.workTarget.sourceOnly, true);
@@ -841,7 +843,7 @@ async function withDispensingDraft(test) {
 }
 
 async function checkInstructionPrescriptionVersion() {
-  await withDispensingDraft(async ({model, root, rx}) => {
+  await withDispensingDraft(async ({model, root, rx, row, detail}) => {
     const {setScreen} = sandbox;
     try {
       model.meta = {...model.meta, modules: [{name: "pharmacy", search: {prescriptions: {
@@ -852,9 +854,14 @@ async function checkInstructionPrescriptionVersion() {
         summary: {prescription_id: 23, prescription_version: 3, previous_prescription_id: 21, previous_prescription_version: 2},
         items: [{status: "different"}],
       }, {patient: 17, visit: 41});
+      // Neither the order's own version nor the edition used to start work is the prescription shown now.
+      Object.assign(row, {version: 11, content_version: 2, current_version: 3, changed: true, stale: true});
+      await root.querySelector(".dispensing-entry").onclick();
+      await settle();
+      const board = button(detail, "処方登録");
       root.append(source);
       Object.assign(model, {mode: "patients", patient: 17, patientIdentity: {patient_id: 17}, page: root});
-      for (const [id, version, older] of [[23, 3, false], [21, 2, true]]) {
+      for (const [id, version, older, fromBoard] of [[23, 3, false], [21, 2, true], [23, 3, true, true]]) {
         for (const scenario of ["newer", "other-patient", "actor-changed", "same"]) {
           const card = document.createElement("section"), header = document.createElement("div");
           const heading = document.createElement("h3"), list = document.createElement("div");
@@ -867,8 +874,9 @@ async function checkInstructionPrescriptionVersion() {
             version: scenario === "newer" ? version + 1 : version}, () => {});
           if (older) list.showOlderRecord = async () => {await settle(); list.append(item); return true;};
           else list.append(item);
-          button(source, "処方ID " + id + " 第" + version + "版を確認").click();
-          assert.equal(destination.workTarget.sourceOnly, true);
+          destination = null;
+          (fromBoard ? board : button(source, "処方ID " + id + " 第" + version + "版を確認")).click();
+          assert.equal(destination.workTarget.sourceOnly, !fromBoard);
           assert.equal(destination.workTarget.prescription, id);
           heading.focus();
           const showing = destination.onShown("edit");
@@ -876,7 +884,7 @@ async function checkInstructionPrescriptionVersion() {
           if (scenario === "actor-changed") model.actor = 2;
           await showing;
           model.actor = actor;
-          assert.equal(Boolean(item.open), scenario === "same", "only open the edition named by the instruction");
+          assert.equal(Boolean(item.open), scenario === "same", "only open the selected prescription edition");
           assert.equal(item.classList.contains("register-search-hit"), scenario === "same");
           if (scenario === "actor-changed") assert.equal(card.querySelector(".register-search-head"), null);
           else if (scenario !== "same") {
@@ -1030,12 +1038,13 @@ async function checkPharmacyWorkflow() {
       assert.equal(registration.workTarget.visit, 41);
       const current = Object.assign(() => true, {workTarget: registration.workTarget});
       assert.equal(sandbox.pharmacyVisitFlow({...visit, status: "cancelled"}, current), null);
-      const prescriptionOnly = Object.assign(() => true, {workTarget: {patient: 17, prescription: 23, current: () => true}});
+      const prescriptionOnly = Object.assign(() => true, {workTarget: {patient: 17, prescription: 23, prescriptionVersion: 3, current: () => true}});
       const fromPatient = sandbox.pharmacyVisitFlow(visit, prescriptionOnly);
       root.append(fromPatient);
       button(fromPatient, "調剤").click();
       const fromVisit = calls.pop().workTarget;
       assert.equal(fromVisit.prescription, 23);
+      assert.equal(fromVisit.prescriptionVersion, 3);
       assert.equal(fromVisit.sourceOnly, true);
       assert.equal(fromVisit.date, day);
       const history = sandbox.pharmacyPatientFlow(17, current, "prescriptions");
@@ -1060,6 +1069,7 @@ async function checkPharmacyWorkflow() {
       const {chartTarget} = calls.pop();
       assert.equal(chartTarget.staff, 3);
       assert.equal(chartTarget.work.prescription, 23);
+      assert.equal(chartTarget.work.prescriptionVersion, 3);
       const entries = sandbox.el("div", null, "day-entries");
       const dayBoard = sandbox.el("section", null, "day-visits", entries);
       root.append(dayBoard);
@@ -1078,6 +1088,7 @@ async function checkPharmacyWorkflow() {
       button(resume, "調剤").click();
       const resumed = calls.pop();
       assert.equal(resumed.prescription, 23);
+      assert.equal(resumed.workTarget.prescriptionVersion, 3);
       assert.equal(resumed.workTarget.order, row.order_id);
       assert.equal(resumed.workTarget.orderKind, "regular");
       assert.equal(resumed.workTarget.visit, 41);

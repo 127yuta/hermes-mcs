@@ -966,25 +966,22 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
 
   let items = [], revision = null, more = false;
 
-  const openDetail = (item, host, trigger) => {
+  const openDetail = (item, host, trigger, updateSummary) => {
     const detailRuntime = sectionRuntime({turn: 0}, "turn");
     const loadDetail = async () => {
       if (!active()) return;
-      const {signal, current: fresh} = detailRuntime.begin(active);
+      const {signal, current: fresh} = detailRuntime.begin(() => active() && host.isConnected && !host.hidden);
       host.replaceChildren(el("p", "調剤資料の詳細を読み込んでいます…", "hc-quiet", {role: "status"}));
       try {
-        const [detailData, rxListData] = await Promise.all([
-          api("hc/pharmacy/dispensing-sources", {patient: patientId, id: item.read_source_id}, {signal}),
-          clinicalAllowed && (item.state === "pending" || item.state === "stale")
-            ? api("hc/pharmacy/prescriptions", {patient: patientId}, {signal}).catch(() => ({items: []}))
-            : Promise.resolve({items: []}),
-        ]);
+        const detailData = await api("hc/pharmacy/dispensing-sources", {patient: patientId, id: item.read_source_id}, {signal});
         if (!fresh()) return;
         const record = detailData?.record;
         if (!record || record.read_source_id !== item.read_source_id || record.patient_id !== patientId) {
           host.replaceChildren(readProblem("調剤資料の詳細を照合できませんでした。", null, loadDetail, active));
           return;
         }
+        // A corrected prescription can invalidate a link without changing the source's version.
+        updateSummary(record);
         const detail = el("div", null, "rx-dispensing-detail");
         const lines = Array.isArray(record.lines) ? record.lines : [];
         detail.append(
@@ -994,7 +991,8 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
         const versions = Array.isArray(record.versions) ? record.versions : [];
         const historyList = el("ol", null, "hc-list");
         for (const ver of versions) {
-          const stateText = RX_DISPENSING_STATES[ver.state] || ver.state;
+          const pastLink = ver.state === "linked" && (record.state !== "linked" || ver.version !== record.version);
+          const stateText = pastLink ? "当時の照合先" : RX_DISPENSING_STATES[ver.state] || ver.state;
           const reasonText = RX_DISPENSING_AUDIT_REASONS[ver.reason] || ver.reason || "";
           const rxRef = ver.prescription_id ? `処方ID ${ver.prescription_id}（第${ver.prescription_version}版）` : "";
           const actorName = ver.actor_staff_id ? staffLabel(ver.actor_staff_id) : "";
@@ -1019,6 +1017,12 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
         }
         detail.append(el("h4", `版の履歴（${versions.length}件）`), historyList);
 
+        let rxListData;
+        if (clinicalAllowed && (record.state === "pending" || record.state === "stale")) {
+          rxListData = await api("hc/pharmacy/prescriptions", {patient: patientId}, {signal}).catch(() => null);
+          if (!fresh()) return;
+          if (!rxListData) detail.append(readProblem("照合先の処方を読み込めませんでした。", null, loadDetail, fresh));
+        }
         const rxCandidates = (rxListData?.items || [])
           .filter(rx => rx && rx.patient_id === patientId && rx.voided_at === null && rx.issued_on <= record.dispensed_on)
           .map(rx => ({kind: "prescription", id: rx.prescription_id, version: rx.version,
@@ -1026,7 +1030,7 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
             institution: rx.institution || "", department: rx.department || ""}));
         detail.append(rxReconcileActions({
           patientId, patientVersion, getPatientVersion, source: record,
-          matches: (record.state === "pending" || record.state === "stale") ? rxCandidates : [],
+          matches: rxCandidates,
           canClinical: clinicalAllowed, isCurrent: active, owner: trigger,
           onDone: (saved, action) => {
             onChanged?.(saved, action);
@@ -1039,6 +1043,7 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
       }
     };
     loadDetail();
+    return detailRuntime.cancel;
   };
 
   const render = () => {
@@ -1048,29 +1053,38 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
       return;
     }
     const list = el("ol", null, "rx-dispensing-items");
-    for (const item of items) {
-      const stateLabel = RX_DISPENSING_STATES[item.state] || item.state;
-      const tone = item.state === "stale" ? "warn" : item.state === "linked" ? "done" :
-        item.state === "voided" ? "cancelled" : "info";
-      const badge = el("span", stateLabel, `chip chip-${tone}`);
-      const summaryText = `${dayLabel(item.dispensed_on)}　${rxSourceName({
-        institution: item.source_institution, department: item.source_department,
-      })}　調剤資料ID ${item.read_source_id}・第${item.version}版`;
+    for (const [index, item] of items.entries()) {
+      const badge = el("span", null, "", {role: "status"}), summary = el("strong");
+      const updateSummary = ({state, version}) => {
+        items[index] = {...item, state, version};
+        const tone = state === "stale" ? "warn" : state === "linked" ? "done" :
+          state === "voided" ? "cancelled" : "info";
+        badge.className = `chip chip-${tone}`;
+        badge.textContent = RX_DISPENSING_STATES[state] || state;
+        summary.textContent = `${dayLabel(item.dispensed_on)}　${rxSourceName({
+          institution: item.source_institution, department: item.source_department,
+        })}　調剤資料ID ${item.read_source_id}・第${version}版`;
+      };
+      updateSummary(item);
       const detailHost = el("div", null, "rx-dispensing-item-detail", {hidden: true});
       const toggle = el("button", "詳細・履歴を開く", "text-button rx-dispensing-open", {
         type: "button", "aria-expanded": "false",
       });
+      let cancelDetail;
       toggle.onclick = () => {
         if (!active()) return;
         const opening = detailHost.hidden;
         detailHost.hidden = !opening;
         toggle.setAttribute("aria-expanded", String(opening));
         toggle.textContent = opening ? "詳細・履歴を閉じる" : "詳細・履歴を開く";
-        if (opening) openDetail(item, detailHost, toggle);
-        else detailHost.replaceChildren();
+        if (opening) cancelDetail = openDetail(item, detailHost, toggle, updateSummary);
+        else {
+          cancelDetail?.();
+          detailHost.replaceChildren();
+        }
       };
       list.append(el("li", null, "rx-dispensing-item",
-        el("div", null, "hc-inline", badge, el("strong", summaryText), toggle),
+        el("div", null, "hc-inline", badge, summary, toggle),
         detailHost));
     }
     body.append(list);
@@ -1101,6 +1115,7 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
 
   reloadBtn.onclick = () => load(0);
   root.reload = () => load(0);
-  load(0);
+  // The caller mounts this panel synchronously. Wait for its connection before applying the scope guard.
+  Promise.resolve().then(root.reload);
   return root;
 }

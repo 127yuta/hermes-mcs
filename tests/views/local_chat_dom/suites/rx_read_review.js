@@ -635,7 +635,44 @@ async function checkPaperReadReasonTextsAndPlacement() {
   } finally {h.restore();}
 }
 
+async function checkCorrectedPaperHeaders() {
+  const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("section");
+  document.body.append(host);
+  try {
+    const original = {issued_on: "2026-11-19", expires_on: "2026-11-22", split: {total: 3, current: 1}};
+    const corrected = {...original, expires_on: "2026-11-29", split: {total: 3, current: 2}};
+    const rx = rxPreviousRecord({paper_origin: {...corrected, version: 2, basis: "corrected"}});
+    const layer = header => ({present: true, header, lines: [{drug_name: "合成錠", days: 7}]});
+    const three_layer = {layers: {paper_origin: layer(original), registered: layer(corrected)}};
+    const compare = (view, title) => {
+      const paper = content(view.querySelector('[data-layer="paper_origin"]'));
+      const registered = content(view.querySelector('[data-layer="registered"]'));
+      assert.match(paper, /紙の原指示[\s\S]*使用期限 2026-11-22[\s\S]*3回中1回目/);
+      assert.doesNotMatch(paper, /2026-11-29|2回目/);
+      assert.match(registered, title);
+      assert.match(registered, /使用期限 2026-11-29[\s\S]*3回中2回目/);
+      assert.doesNotMatch(registered, /2026-11-22|1回目/);
+    };
+    h.answers["hc/pharmacy/prescriptions"] = {items: [{...rx, three_layer}]};
+    host.append(h.run("rxReadView")(rx));
+    await settle();
+    compare(host, /登録処方（確定値）/);
+    const form = h.run("rxForm")(1, rx, () => {});
+    host.replaceChildren(form);
+    await settle();
+    h.type(form, "合成訂正", form.querySelector('[name="note"]'));
+    h.writes["pharmacy/prescription.preview"] = body => rxChecked(body, {paper_origin: corrected, three_layer});
+    h.review(() => false);
+    await submit(form);
+    compare(h.reviews[0].controls.find(node => node.className === "rx-three-layer"), /登録する処方（確認中）/);
+    assert.equal(h.updated().length, 0);
+    const incomplete = h.run("rxThreeLayerView")({layers: {paper_origin: layer(original), registered: layer({})}});
+    assert.doesNotMatch(content(incomplete.querySelector('[data-layer="registered"]')), /2026-11-22|1回目|undefined/);
+  } finally {host.remove(); h.restore();}
+}
+
 module.exports = [whenPharmacy(collected("1600 checkReadOriginLines", checkReadOriginLines)),
+  whenPharmacy(collected("1626 checkCorrectedPaperHeaders", checkCorrectedPaperHeaders)),
   whenPharmacy(collected("1621 checkPaperReadReasonTextsAndPlacement", checkPaperReadReasonTextsAndPlacement)),
   whenPharmacy(collected("1608 checkParkedHandbookComparison", checkParkedHandbookComparison)),
   whenPharmacy(collected("1608 checkBookCorrectionDates", checkBookCorrectionDates)),

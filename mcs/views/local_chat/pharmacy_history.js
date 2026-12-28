@@ -636,8 +636,9 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
   function dispense() {
     if (!scope() || !scopeAllowsPatient(rx.patient_id) || (current && !current())) return;
     const target = current ? pharmacyTarget(rx.patient_id, current) : {patient: rx.patient_id};
-    if (target.prescription === rx.prescription_id) return pharmacyDispensingTarget(target);
-    return pharmacyDispensingTarget({...target, prescription: rx.prescription_id, order: null, orderKind: null, sourceOnly: Boolean(target.visit)});
+    const selected = {...target, prescription: rx.prescription_id, prescriptionVersion: rx.version};
+    if (target.prescription === rx.prescription_id) return pharmacyDispensingTarget(selected);
+    return pharmacyDispensingTarget({...selected, order: null, orderKind: null, sourceOnly: Boolean(target.visit)});
   }
   // Replace this entire history entry: all its actions close over the same reviewed version.
   const openLatest = latest => {
@@ -1004,7 +1005,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
     receipt.replaceChildren();
     if (register && rx?.patient_id === patientId && registerRecordKey(rx, "prescription_id")) {
       const previous = pharmacyTarget(patientId, current);
-      const target = {...previous, prescription: rx.prescription_id, order: null, orderKind: null,
+      const target = {...previous, prescription: rx.prescription_id, prescriptionVersion: rx.version, order: null, orderKind: null,
         sourceOnly: Boolean(previous.visit), current: scope};
       pharmacySelectWork(current, target);
       // The write already succeeded. Keep its destination even if the history read fails or waits for another draft.

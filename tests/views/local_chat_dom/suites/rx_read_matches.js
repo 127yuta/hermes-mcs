@@ -738,6 +738,61 @@ async function reconcileSourcesPanelHistoryAndReasonChoice() {
   }
 }
 
+async function staleDispensingSourceHistory() {
+  const h = rxWorkspaceHarness({pharmacist: true}), prior = globalThis.connectByParent;
+  let panel;
+  try {
+    globalThis.connectByParent = true;
+    const item = {read_source_id: 42, patient_id: 1, dispensed_on: "2026-12-18",
+      source_institution: "合成病院", state: "linked", version: 2};
+    const linked = {version: 2, state: "linked", prescription_id: 7, prescription_version: 3, reason: "linked",
+      pairs: [{source_position: 1, prescription_position: 1}]};
+    // A correction can invalidate an older link without adding an edition to the source's audit trail.
+    const record = {...item, state: "stale", versions: [linked], lines: []};
+    h.answers["hc/pharmacy/dispensing-sources"] = params => params.id ? {record} : {items: [{...item}]};
+    h.answers[route] = {items: [{...saved, version: 4, paper_origin: {split: {total: 3, current: 2}}}]};
+    panel = h.run("rxDispensingSourcesPanel")({patientId: 1, patientVersion: 2});
+    document.body.append(panel);
+    await settle();
+    assert.match(content(panel), /照合済み/);
+    for (const state of ["linked", "stale"]) {
+      if (state === "stale") {
+        item.state = state;
+        await panel.reload();
+        assert.match(content(panel), /要再照合/);
+      }
+      panel.querySelector(".rx-dispensing-open").onclick();
+      await settle();
+      assert.match(content(panel), /要再照合（処方変更あり）/);
+      assert.doesNotMatch(content(panel), /照合済み/);
+      assert.match(content(panel), /第2版.*当時の照合先.*処方ID 7（第3版）/);
+      assert.ok(panel.querySelector(".rx-reconcile-link"));
+      assert.equal(panel.querySelector(".rx-reconcile-unlink"), null);
+      assert.equal(linked.state, "linked");
+      assert.equal(h.posts.length, 0);
+    }
+    // Reopening the same row must not let an earlier response restore an invalidated link.
+    const toggle = panel.querySelector(".rx-dispensing-open");
+    toggle.onclick();
+    let finish;
+    h.answers["hc/pharmacy/dispensing-sources"] = () => new Promise(resolve => {finish = resolve;});
+    toggle.onclick();
+    toggle.onclick();
+    h.answers["hc/pharmacy/dispensing-sources"] = {record};
+    toggle.onclick();
+    await settle();
+    finish({record: {...record, state: "linked"}});
+    await settle();
+    assert.match(content(panel), /要再照合（処方変更あり）/);
+    assert.doesNotMatch(content(panel), /照合済み/);
+    assert.ok(panel.querySelector(".rx-reconcile-link"));
+  } finally {
+    panel?.remove();
+    globalThis.connectByParent = prior;
+    h.restore();
+  }
+}
+
 async function dispensingLinkCombinedReviewHelper() {
   const h = rxWorkspaceHarness({pharmacist: true});
   try {
@@ -763,5 +818,6 @@ async function dispensingLinkCombinedReviewHelper() {
 module.exports = [matchSummaries, matchReadOnly, matchRejected, lateMatch, previewDuringMatch, matchScopeChanged,
   invalidMatchSummary, prescriptionScanMatch, bookScanMatch, switchedChartDuringMatch,
   reconcileHoldRequiresReviewAndKeepsRequestKey, reconcileLinkManyToManyCompareAndReview,
-  reconcileLinkRequiresCompleteCurrentComparison, reconcileSourcesPanelHistoryAndReasonChoice, dispensingLinkCombinedReviewHelper]
+  reconcileLinkRequiresCompleteCurrentComparison, reconcileSourcesPanelHistoryAndReasonChoice, staleDispensingSourceHistory,
+  dispensingLinkCombinedReviewHelper]
   .map(test => whenPharmacy(collected("1609 " + test.name, test)));

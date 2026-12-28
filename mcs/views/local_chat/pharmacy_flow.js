@@ -19,7 +19,7 @@ function pharmacyDispensingTarget(target) {
   return setScreen("pharmacy.dispensing", options);
 }
 
-function pharmacyOpenRegister(target, section, expectedVersion) {
+function pharmacyOpenRegister(target, section) {
   const {patient, prescription} = target;
   // The all-period document list belongs to the sheet, outside the register and its visit selection.
   if (section === "documents") {
@@ -29,7 +29,7 @@ function pharmacyOpenRegister(target, section, expectedVersion) {
   const workTarget = {...target, section, current: careRangeGuard()};
   if (section === "prescriptions" && prescription) {
     return openRegisterSearchHit({source: "prescriptions", patient_id: patient, prescription_id: prescription},
-      section, {caption: "選んだ処方", workTarget, expectedVersion});
+      section, {caption: "選んだ処方", workTarget, expectedVersion: target.prescriptionVersion});
   }
   return setScreen("patients", {patient, tab: "edit", section, workTarget});
 }
@@ -64,12 +64,12 @@ function pharmacyRegisterFlow(card, patient, current, step) {
   return menu;
 }
 
-function pharmacyDaySelection({prescription, order, orderKind, sourceOnly}) {
-  return {prescription, order, orderKind, sourceOnly};
+function pharmacyDaySelection({prescription, prescriptionVersion, order, orderKind, sourceOnly}) {
+  return {prescription, prescriptionVersion, order, orderKind, sourceOnly};
 }
 
 function pharmacyWithoutPrescription(target) {
-  return {...target, prescription: null, order: null, orderKind: null, sourceOnly: false};
+  return {...target, prescription: null, prescriptionVersion: null, order: null, orderKind: null, sourceOnly: false};
 }
 
 function pharmacySelectWork(current, target) {
@@ -107,7 +107,8 @@ function pharmacySelectVisit(row, current, created, active, section) {
   if (created == null || !row.visit_id || !isDayValue(row.visit_date)) return false;
   const previous = pharmacyTarget(patient, current);
   if (!active && !pharmacyMatchesVisit(previous, row, created)) return false;
-  const next = active ? pharmacyVisitTarget(row, current, created) : {patient, prescription: previous.prescription};
+  const next = active ? pharmacyVisitTarget(row, current, created) :
+    {patient, prescription: previous.prescription, prescriptionVersion: previous.prescriptionVersion};
   pharmacyUpdateReturn(active ? next.back : previous.back, row, active);
   pharmacySelectWork(current, {...next, section: section ?? next.section, current: careRangeGuard()});
   return true;
@@ -144,10 +145,7 @@ function pharmacyVisitTarget(row, current, created = row.created_at) {
   const target = {patient, visit, date: row.visit_date, time: row.start_time, created};
   if (pharmacyMatchesVisit(previous, row, created)) return {...previous, ...target};
   if (!previous.visit && previous.prescription) {
-    target.prescription = previous.prescription;
-    target.order = previous.order;
-    target.orderKind = previous.orderKind;
-    target.sourceOnly = true;
+    return {...target, ...pharmacyDaySelection(previous), sourceOnly: true};
   }
   return target;
 }

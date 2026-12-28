@@ -52,7 +52,7 @@ function rxWorkInstructionSource({summary, items}, target) {
     // A date-based selection is not evidence that this prescription was linked to the visit.
     const link = el("button", label, "text-button", {type: "button", onclick: () =>
       link.isConnected && current() && !explainPatientScope(link.parentNode, target.patient) &&
-      pharmacyOpenRegister({...target, prescription, sourceOnly: Boolean(target.visit)}, "prescriptions", edition)});
+      pharmacyOpenRegister({...target, prescription, prescriptionVersion: edition, sourceOnly: Boolean(target.visit)}, "prescriptions")});
     return link;
   }
   const compare = previous && items.some(item => item.status === "different" || item.reason === "prescribed_only" ||
@@ -112,7 +112,7 @@ function showDispensingBoard(options = {}) {
     menu.remove();
     menu = updated;
   }
-  function workSelection(row) {
+  function workSelection(row, prescriptionVersion = row.current_version) {
     const patient = row.patient_id, prescription = row.prescription_id;
     const visit = row.visit_id && row.visit_status !== "cancelled" ? row.visit_id : null;
     const sameVisit = row.visit_id && target && pharmacyMatchesVisit(target, row);
@@ -122,12 +122,12 @@ function showDispensingBoard(options = {}) {
     const context = visit ? {visit, date: row.visit_date, time: row.start_time, created: row.visit_created_at} : {};
     const order = row.status !== "cancelled" && row.visit_status !== "cancelled" && row.order_id;
     // A voided prescription still has an order history and can require removal.
-    const work = {...source, ...context, patient, prescription, order,
+    const work = {...source, ...context, patient, prescription, prescriptionVersion, order,
       orderKind: order && row.kind, sourceOnly: !visit && Boolean(source?.visit)};
     return row.voided ? pharmacyWithoutPrescription(work) : work;
   }
-  function workflow(row) {
-    const selection = workSelection(row);
+  function workflow(row, prescriptionVersion) {
+    const selection = workSelection(row, prescriptionVersion);
     // Visit-filtered details have already passed the linked() check in show().
     if (target) selectTarget(selection);
     return pharmacyFlow("dispensing", selection, current);
@@ -232,7 +232,8 @@ function showDispensingBoard(options = {}) {
     ++selection;
     pharmacyUpdateReturn(visitFilter.back, rows[0], false);
     const voided = rows.some(row => row.voided && row.prescription_id === target.prescription);
-    selectTarget({patient: target.patient, prescription: voided ? null : target.prescription});
+    selectTarget({patient: target.patient, prescription: voided ? null : target.prescription,
+      prescriptionVersion: voided ? null : target.prescriptionVersion});
     entries.clear();
     list.replaceChildren();
     if (hasEditors(detail)) detail.querySelector(".pharmacy-flow")?.remove();
@@ -434,7 +435,7 @@ function showDispensingBoard(options = {}) {
           else trackEditor(action.controls, false);
         });
     }, true));
-    return el("div", null, "", workflow(rx), jump("指図の入力欄へ", action.controls), rxReadView(rx), action.box);
+    return el("div", null, "", workflow(rx, rx.version), jump("指図の入力欄へ", action.controls), rxReadView(rx), action.box);
   }
 
   function showChoices(candidates, reselect) {
@@ -832,7 +833,8 @@ function showDispensingBoard(options = {}) {
           "hc-caution", {role: "status"}) : null);
     }
     present([subject(row), el("span", state(row), "dispensing-state" + (row.voided || row.changed ? " state-note" : ""))],
-      workflow(row), el("div", null, "dispensing-progress", progress, ...go), ...(ixSection ? [ixSection] : []),
+      workflow(row, row.current_version ?? data.prescription.version),
+      el("div", null, "dispensing-progress", progress, ...go), ...(ixSection ? [ixSection] : []),
       kv([["優先度", flag(row) || priorities[row.priority]], ["配達予定", due(row) || "未定"],
         ["担当", row.assignee && staffLabel(row.assignee)], ["種別", kinds[row.kind]], ["交付日", dayLabel(row.issued_on)],
         ["関連訪問", row.visit_id && "訪問ID " + row.visit_id], ["指図", row.order_id]]),

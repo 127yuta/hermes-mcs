@@ -185,7 +185,7 @@ function rxThreeLayerView(view, preview = false) {
       return panel;
     }
     const meta = metaItems.filter(([, v]) => v != null && v !== "");
-    if (meta.length) panel.append(el("p", meta.map(([k, v]) => `${k} ${v}`).join(" ／ "), "hc-quiet"));
+    if (meta.length) panel.append(el("p", null, "hc-quiet rx-read-meta", meta.map(([k, v]) => el("span", `${k} ${v}`))));
     const list = el("ul", null, "rx-three-layer-lines");
     for (const line of layer.lines || []) list.append(el("li", lineText(line)));
     if (!list.children.length) list.append(el("li", "明細なし", "hc-quiet"));
@@ -204,12 +204,12 @@ function rxThreeLayerView(view, preview = false) {
   const pHead = paper?.header || {};
   const residualLabel = pHead.residual_instruction === "inquiry" ? "疑義照会の上調剤"
     : pHead.residual_instruction === "reduce_inform" ? "減量後情報提供" : "";
-  const splitLabel = pHead.split ? `${pHead.split.total}回中${pHead.split.current}回目` : "";
+  const splitLabel = split => split?.total && split.current ? `${split.total}回中${split.current}回目` : "";
   root.append(panelOf("paper_origin", "1. 紙の原指示", paper, [
     ["交付日", pHead.issued_on],
     ["使用期限", pHead.expires_on],
     ["残薬時指示", residualLabel],
-    ["分割", splitLabel],
+    ["分割", splitLabel(pHead.split)],
     ["リフィル", pHead.refill_count ? `総使用${pHead.refill_count}回` : ""],
   ], "紙の原指示はありません。"));
 
@@ -219,6 +219,8 @@ function rxThreeLayerView(view, preview = false) {
     ["版", rHead.version ? `第${rHead.version}版` : ""],
     ["交付日", rHead.issued_on],
     ["決め方", rHead.issued_on_basis ? rxIssueBasisLabel(rHead.issued_on_basis) : ""],
+    ["使用期限", rHead.expires_on],
+    ["分割", splitLabel(rHead.split)],
   ], "未登録です。"));
 
   const sources = view.dispensing_sources;
