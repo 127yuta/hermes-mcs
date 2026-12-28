@@ -263,6 +263,66 @@ class ConvergenceTest(DeliveryTest):
         self.assertEqual(world.changes, ["upload", "switch"])
         self.assertEqual(world.live, self.site)
 
+    def test_release_notification_never_rebuilds_the_previous_release_while_publication_is_pending(self):
+        live = version_file("v1.5.2", COMMIT, OLD_GENERATOR, OLD_INPUTS, "old")
+        world = World(live)
+        env = dict(CI, GITHUB_REPOSITORY="127yuta/machisoi", GITHUB_EVENT_NAME="workflow_dispatch", REQUESTED_RELEASE_ID="8")
+        release = {"tag_name": "v1.5.3", "id": 8, "draft": False, "prerelease": False}
+
+        def github(*args, **options):
+            if args[-1].endswith("/tags?per_page=100&page=1"):
+                return [{"name": "v1.5.3", "commit": {"sha": "e" * 40}}, *world.api(*args, **options)]
+            if args[-1].endswith("/releases/tags/v1.5.3"):
+                self.assertTrue(options["allow_missing"])
+                return pending
+            return world.api(*args, **options)
+
+        # The newer tag exists, but its release is still 404, a draft or a prerelease.
+        for pending in (None, dict(release, draft=True), dict(release, prerelease=True)):
+            with self.subTest(pending=pending):
+                plan = self.plan(world, env=env, api=github)
+                self.assertEnd(plan, "refused", "unconfirmed_release")
+                self.assertEqual(plan["outputs"]["needed"], "false")
+                self.assertNotIn("candidate", plan)
+        self.assertEqual(world.commands, [])
+        self.assertEqual(world.live, live)
+
+    def test_only_an_unambiguous_dispatch_for_the_latest_release_can_request_delivery(self):
+        world = World(NEW)
+        env = dict(CI, GITHUB_EVENT_NAME="workflow_dispatch", REQUESTED_RELEASE_ID="7")
+        self.assertEnd(self.plan(world, env=env), "refused", "unconfirmed_release")  # v1.5.2 is build-only
+        world.release = "v1.5.4"
+        for number in ("6", "8", "07", "7\n", "0", "9007199254740992"):
+            with self.subTest(number=number):
+                self.assertEnd(self.plan(world, env=dict(env, REQUESTED_RELEASE_ID=number)), "refused", "unconfirmed_release")
+        for change in ({"GITHUB_EVENT_NAME": "schedule"}, {"GITHUB_EVENT_NAME": "workflow_run"},
+                       {"PUBLISHER_RUN_ID": "71"}, {"PUBLISHER_RUN_ATTEMPT": "2"}):
+            with self.subTest(change=change):
+                self.assertEnd(self.plan(world, env={**env, **change}), "refused", "ambiguous_release_request")
+        self.assertEqual(world.commands, [])
+        plan = self.plan(world, env=env)
+        self.assertEnd(plan, "needed", "outdated")
+        self.assertEnd(self.deliver(world, plan, version_file(world.release), env=env), "deployed", "verified")
+        self.assertEqual(world.changes, ["upload", "switch"])
+
+    def test_forwarded_id_is_checked_before_upload_and_again_before_switching(self):
+        world = self.mac_release(NEW)
+        env = dict(self.official, GITHUB_EVENT_NAME="workflow_dispatch", REQUESTED_RELEASE_ID="7")
+        plan = json.loads(self.plan(world, env=env)["outputs"]["plan"])
+        self.assertEqual(plan["release"], self.pin)
+        self.assertEqual(plan["install_receipt"], self.proof)
+        changed = dict(env, REQUESTED_RELEASE_ID="8")
+        self.assertEnd(self.deliver(world, plan, self.site, env=changed), "refused", "unconfirmed_release")
+        self.assertEqual(world.commands, [])
+
+        def replace_release(arguments):
+            if arguments[0] == "upload":
+                self.public["id"] = 8
+        world.before = replace_release
+        self.assertEnd(self.deliver(world, plan, self.site, env=env), "refused", "unconfirmed_release")
+        self.assertEqual(world.changes, ["upload"])
+        self.assertEqual(world.live, NEW)
+
     def test_unverified_mac_release_cannot_be_planned_or_delivered(self):
         world = self.mac_release()
         plan = self.plan(world, env=self.official)

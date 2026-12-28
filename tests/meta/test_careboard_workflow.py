@@ -140,11 +140,21 @@ class DeliveryBoundaryTest(unittest.TestCase):
         self.assertIn("::warning::体験版の自動更新が停止", self.jobs["resolve"])
         self.assertIn("::warning::マニュアルの自動更新が停止", self.jobs["resolve"])
 
+    def test_a_release_always_forwards_its_id_to_both_demo_checks_on_main(self):
+        common = DEMO.split("\njobs:\n", 1)[0]
+        self.assertRegex(common, r"\n      release_id:\n        description: .+\n        required: false\n        type: string\n")
+        self.assertIn("REQUESTED_RELEASE_ID: ${{ inputs.release_id }}", common)
+        demo, = (step for step in steps(self.jobs["request"]) if "careboard-demo.yml" in step)
+        self.assertIn("RELEASE_ID: ${{ github.event.release.id }}", demo)
+        check = '[[ "$RELEASE_ID" =~ ^[1-9][0-9]{0,15}$ ]] || exit 1'
+        dispatch = 'gh workflow run careboard-demo.yml --ref main -f "action=$action" -f "release_id=$RELEASE_ID"'
+        self.assertLess(demo.index(check), demo.index(dispatch))
+        self.assertEqual(demo.count("gh workflow run"), 1)
+
     def test_the_first_release_only_builds_both_sites_from_the_same_commit(self):
         request, build = self.jobs["request"], self.jobs["build"]
         self.assertIn('RELEASE_TAG: ${{ github.event.release.tag_name }}', request)
         self.assertIn('if [[ "$RELEASE_TAG" == v1.5.2 ]]; then action=build; fi', request)
-        self.assertIn('gh workflow run careboard-demo.yml --ref main -f "action=$action"', request)
         manual, = (step for step in steps(build) if "node build.mjs" in step)
         self.assertIn("inputs.action == 'build' && github.ref == 'refs/heads/main'", manual)
         self.assertIn("steps.prepare.outputs.tag == 'v1.5.2' && steps.prepare.outputs.commit == github.sha", manual)

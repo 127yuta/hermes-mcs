@@ -266,16 +266,23 @@ def _objection(mine, public, issue, repo, api, digest=None):
     return None
 
 
-def _check_publisher(env, repo, api):
-    """A completed publisher run may only have selected the install-only route."""
-    if env.get("GITHUB_EVENT_NAME") != "workflow_run":
-        return
-
+def _resolve_release(env, repo, api):
+    """A notification can constrain the latest stable release, never select a different one."""
     def read(path):
         return api(f"repos/{repo}/{path}")
 
-    if _github(release_site_publisher.registration, env, read, env.get("PUBLISHER_RUN_ID")) is None:
+    requested = env.get("REQUESTED_RELEASE_ID")
+    if requested and (env.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
+                      or env.get("PUBLISHER_RUN_ID") or env.get("PUBLISHER_RUN_ATTEMPT")):
+        raise Stop("refused", "ambiguous_release_request")
+    if (env.get("GITHUB_EVENT_NAME") == "workflow_run"
+            and _github(release_site_publisher.registration, env, read, env.get("PUBLISHER_RUN_ID")) is None):
         raise Stop("disabled", "registration_skipped")
+    release = _github(stable_release, repo, api)
+    # The resolver checks the numeric ID. Compare its canonical spelling even if a newer tag returned 404.
+    if requested and (requested != str(release["release_id"]) or _numbers(release["tag"]) <= _numbers(LAUNCH_TAG)):
+        raise Stop("refused", "unconfirmed_release")
+    return release
 
 
 def _verify_distribution(repo, api, release):
@@ -296,8 +303,7 @@ def plan(tools, env, *, folder=HERE):
     if mode == "disabled":
         raise Stop("disabled", "not_enabled")
     target, repo = settings(folder), _repository(env)
-    _check_publisher(env, repo, tools.api)
-    release = _github(stable_release, repo, tools.api)
+    release = _resolve_release(env, repo, tools.api)
     url = target["url"]
     launch = target["worker"] == LAUNCH_WORKER and url is not None
     if launch and _numbers(release["tag"]) < _numbers(LAUNCH_TAG):
@@ -482,8 +488,7 @@ def deploy(tools, env, site, expected, digest, *, route, dry_run=False, folder=H
 
         def still_wanted():
             # Another run, a release or the owner may have been faster since the plan and since the last look.
-            _check_publisher(env, repo, tools.api)
-            release = _github(stable_release, repo, tools.api)
+            release = _resolve_release(env, repo, tools.api)
             if release != expected["release"]:
                 raise Stop(*(("held", "tag_moved") if release["tag"] == expected["release"]["tag"]
                              else ("superseded", "newer_release")))
