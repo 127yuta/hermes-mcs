@@ -43,6 +43,12 @@ def stamp(value):
 
 
 @pytest.fixture
+def live_context_config(monkeypatch):
+    """Keep the selected policy on the quality claim and save. An empty config selects the local judge."""
+    monkeypatch.setattr('extract_llm.load_config', lambda: CFG)
+
+
+@pytest.fixture
 def runtime(tmp_path, monkeypatch):
     led = _ledger(tmp_path)
     clock = SimpleNamespace(wall=stamp('2026-10-17T23:00:00'), mono=1000)
@@ -2142,6 +2148,7 @@ def test_active_overview_stays_usable_while_a_dropped_scan_is_rescanned(runtime,
     assert view['coverage']['unreflected'] == 1 and view['coverage']['partial']
 
 
+@pytest.mark.usefixtures('live_context_config')
 def test_quality_checked_rescan_promotion_counts_exact_adoption_writes(runtime, monkeypatch):
     led, _, _ = runtime
     seed(led)
@@ -2164,6 +2171,7 @@ def test_quality_checked_rescan_promotion_counts_exact_adoption_writes(runtime, 
     assert scans[-1][1].get('source_quality_audit_key')
 
 
+@pytest.mark.usefixtures('live_context_config')
 def test_quality_skipped_rescan_is_held_and_not_promoted(runtime, monkeypatch):
     led, _, _ = runtime
     seed(led)
@@ -2223,6 +2231,7 @@ def test_failed_rescan_keeps_the_active_overview_usable(runtime, monkeypatch):
     assert view['coverage']['unreflected'] == 1 and view['coverage']['partial']
 
 
+@pytest.mark.usefixtures('live_context_config')
 def test_equal_dropped_rescan_is_not_promoted_and_does_not_repeat(runtime, monkeypatch):
     led, _, _ = runtime
     seed(led)
@@ -2387,6 +2396,7 @@ def test_unscanned_source_is_scanned_before_a_dropped_scan_rescan(runtime, monke
     assert any('新しい未走査' in body for body in scan_payloads)
 
 
+@pytest.mark.usefixtures('live_context_config')
 def test_quality_held_scan_reopens_once_but_does_not_publish_without_quality_pass(runtime, monkeypatch):
     led, clock, _ = runtime
     seed(led)

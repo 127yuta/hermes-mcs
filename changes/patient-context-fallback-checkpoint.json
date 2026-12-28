@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "クラウドから切り替えた資料の重複処理を防止",
+  "summary": "クラウドからローカルに切り替えた資料で、保存済みの結果より処理位置が前に戻った場合、同じ入力のクラウド送信履歴を確認して重複する処理を保留します。",
+  "upgrade": "追加操作は不要です。再確認の承認条件は変わりません。",
+  "details": [
+    "送信した可能性がある場合は、処理結果と課金記録を残して保留します。",
+    "クラウドへの送信履歴がない場合や、未送信を確認できる場合は、従来どおりローカルで再開できます。"
+  ],
+  "refs": ["mcs/patients/patient_context_refresh_work.py", "tests/patients/test_patient_context_cloud_stop_paths.py"],
+  "meaning_contract": "unchanged"
+}

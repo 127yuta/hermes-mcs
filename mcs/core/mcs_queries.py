@@ -1313,11 +1313,13 @@ def _context_derived_summaries(db, message, rows, cfg, *, proof_state=None,
 
 def _semantic_summary_config(db, cfg, pid, root):
     """The active semantic config when semantic summaries may be read for this root, else None."""
-    if cfg is None:
+    # Both modes default to assist. Outside enforce, a borrowed source read (including
+    # a recheck preview) needs neither the local judge's model marker nor its policy.
+    block = cfg.get("semantic") if isinstance(cfg, dict) else None
+    if not isinstance(block, dict) or block.get("mode") != "enforce" or block.get("summary_mode") != "enforce":
         return None
     import semantic_policy
     import semantic_send_gate
-    # An omitted mode must not resolve credentials during this borrowed read.
     scfg, errors = semantic_policy.semantic_config(cfg)
     if (errors or semantic_send_gate.enforce_block_reason(db, scfg, pid) is not None
             or semantic_send_gate.intake_root_held(db, pid, root)):
