@@ -2865,8 +2865,9 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-table-tools .rx-dose-table[open] { order: -1; }
   .rx-table-tools .rx-page-range { text-wrap: balance; }
 }
-/* Let tall instructions, wrapped scan actions and errors push following records down.
-   Only the drug table should shrink to the available height. */
+/* Wrapped tabs and tools need their own height even after the last error clears.
+   Shrink only the drug table and let taller controls push following records down. */
+.rx-workspace[data-stage=lines],
 .rx-scan .rx-workspace:has(.rx-read-bar, .rx-read-switch:not([hidden]), .rx-resend:not([hidden]), .rx-next .rx-scan-actions),
 .rx-workspace:has(> .form-problems:not([hidden]), .rx-next .state-note:not(:empty), .rx-date .field-problem, .rx-instruction-editor:not([hidden]), .rx-prep-editor:not([hidden]), .rx-instructions-list:not(:empty):not([hidden])) {
   height: auto; min-height: var(--rx-room, auto);
