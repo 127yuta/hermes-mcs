@@ -1,8 +1,9 @@
-"""訪問録音の工程別隔離プロトコルv2と確実な終了・解放確認を提供する。
+"""訪問録音の工程別隔離プロトコルv3と確実な終了・解放確認を提供する。
 
 既存 homecare_transcription_engine の v1 Protocol.digest / validate はそのまま保持し、
 v2 の認識（asr）・単語時刻（align）・話者分離（diarize）を 16kHz mono s16le の
-半開区間 [start_sample, end_sample) で厳密に検証する。60 分 PCM を工程ごとに複製せず
+半開区間 [start_sample, end_sample) で厳密に検証する。どの工程にも、承認済み構成の設定を
+標準入力の先頭のヘッダーで渡す（encode_stage_header）。60 分 PCM を工程ごとに複製せず
 チャンク読取りで供給し、stderr 遮断・出力上限・実体再照合・子孫プロセス群解放確認を強制する。
 """
 from __future__ import annotations
@@ -48,6 +49,11 @@ _DEVICE_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,64}$")
 # 全体上限は既存 v1 (2 MiB / 1,800 秒) を無条件に工程数倍 (6 MiB / 5,400 秒) にしない。
 TOTAL_TIMEOUT = engine.TIMEOUT
 TOTAL_OUTPUT_LIMIT = 4 * 1024 * 1024
+
+# 時刻補正（align）へ 1 回に渡す音声の上限（前後の余白込み）と余白。評価と本番が同じ値で分割する。
+ALIGN_WINDOW_MAX_SAMPLES = 300 * SAMPLE_RATE
+ALIGN_PAD_SAMPLES = SAMPLE_RATE // 4
+LANGUAGE = "ja"
 
 
 @dataclass(frozen=True)
@@ -123,17 +129,21 @@ class AudioStageTimeout(TimeoutError):
         self.stage = stage
 
 
-class ProtocolV2:
-    """工程別隔離プロトコル v2 の固定ダイジェスト。"""
+# 全工程の標準入力の先頭に置く 1 行。続けて設定ヘッダー（JSON 1 行）、残りが PCM。
+STAGE_INPUT_MAGIC = b"MCSAUDIO3\n"
 
-    VERSION = 2
+
+class ProtocolV3:
+    """工程別隔離プロトコル v3 の固定ダイジェスト。v3 で構成の設定と時刻補正の分割条件を子へ渡す。"""
+
+    VERSION = 3
 
     @staticmethod
     def digest(stages: tuple[str, ...] = STAGES) -> str:
         if not stages or any(s not in STAGE_LIMITS for s in stages) or len(set(stages)) != len(stages):
             raise ValueError("invalid_fields")
         return payload_hash({
-            "version": ProtocolV2.VERSION,
+            "version": ProtocolV3.VERSION,
             "pcm": PCM_FORMAT,
             "stages": list(stages),
             "stage_limits": {
@@ -147,7 +157,42 @@ class ProtocolV2:
             "total_seconds": TOTAL_TIMEOUT,
             "total_output": TOTAL_OUTPUT_LIMIT,
             "isolation": "deny-default-v2",
+            "input": STAGE_INPUT_MAGIC.decode("ascii").strip(),
+            "language": LANGUAGE,
+            "align_window": {"max_samples": ALIGN_WINDOW_MAX_SAMPLES, "pad_samples": ALIGN_PAD_SAMPLES},
         })
+
+
+@dataclass
+class StageBudget:
+    """1 件の録音で全工程が分け合う期限と出力の残り。評価と本番が同じ上限で動く。"""
+
+    deadline: float
+    output_left: int = TOTAL_OUTPUT_LIMIT
+
+    @classmethod
+    def start(cls, *, timeout_s: float = TOTAL_TIMEOUT, output_limit: int = TOTAL_OUTPUT_LIMIT) -> StageBudget:
+        if timeout_s <= 0 or output_limit <= 0:
+            raise ValueError("invalid_fields")
+        return cls(deadline=time.monotonic() + timeout_s, output_left=output_limit)
+
+    def limits(self, stage: str) -> tuple[float, int]:
+        """工程の期限と出力上限を、全体の残りで切り詰めて返す。使い切っていれば起動させない。"""
+        if self.output_left <= 0:
+            raise AudioIsolationError("audio_output_limit_exceeded", stage=stage)
+        now = time.monotonic()
+        if now >= self.deadline:
+            raise AudioStageTimeout("audio_deadline_exceeded", stage=stage)
+        limit = STAGE_LIMITS[stage]
+        return min(self.deadline, now + limit.timeout_s), min(limit.output_limit_bytes, self.output_left)
+
+    def spend(self, stage: str, output_bytes: int) -> None:
+        """工程が終わった時点の合計が、出力上限と期限の内側にあることを確かめる。"""
+        self.output_left -= output_bytes
+        if self.output_left < 0:
+            raise AudioIsolationError("audio_output_limit_exceeded", stage=stage)
+        if time.monotonic() >= self.deadline:
+            raise AudioStageTimeout("audio_deadline_exceeded", stage=stage)
 
 
 @dataclass
@@ -540,7 +585,12 @@ def stage_command(root: Path | str, stage: str, manifest: dict[str, str], *,
         f'(allow process-exec (literal {json.dumps(engine_str, ensure_ascii=False)}))'
         '(allow sysctl-read)'
     )
-    return [sandbox_bin, "-p", profile, engine_str, model_str, "--stage", stage]
+    return [sandbox_bin, "-p", profile, engine_str, model_str, *stage_arguments(stage)]
+
+
+def stage_arguments(stage: str) -> list[str]:
+    """実行物へ渡す引数。版を引数でも示し、設定ヘッダーを知らない古い実行物に音声として読ませない。"""
+    return ["--protocol", str(ProtocolV3.VERSION), "--stage", stage]
 
 
 def _default_group_alive(pgid: int) -> bool:
@@ -738,34 +788,33 @@ def _single_heavy_child_slot(stage: str, *, process_lock_path: Path | str | None
                 os.close(lock_fd)
 
 
-# v2 強制アラインメント（align）へ認識済みテキストと座標を stdin 先頭で渡すフレーム規約。
-ALIGN_INPUT_MAGIC = b"MCSALIGN1\n"
-
-
-def encode_align_header(asr_rows: list[dict], total_samples: int, *, sample_rate: int = SAMPLE_RATE) -> bytes:
-    """align 子プロセスへ渡す認識済みテキスト・座標ヘッダー（UTF-8 JSON 1 行）を符号化する。"""
-    payload = {
-        "protocol": "align_v2",
-        "sample_rate": int(sample_rate),
+def encode_stage_header(stage: str, total_samples: int, settings: dict, *,
+                        asr_rows: list[dict] | None = None,
+                        align_input: dict | None = None) -> bytes:
+    """子プロセスへ渡す設定ヘッダーを符号化する。align では発言・分割位置・時刻を求める語も渡す。"""
+    payload: dict = {
+        "protocol": ProtocolV3.VERSION,
+        "stage": stage,
+        "pcm": PCM_FORMAT,
         "total_samples": int(total_samples),
-        "segments": [
-            {
-                "n": int(r["n"]),
-                "start_sample": int(r["start_sample"]),
-                "end_sample": int(r["end_sample"]),
-                "text": str(r["text"]),
-            }
-            for r in asr_rows
-        ],
+        "settings": settings,
     }
-    return ALIGN_INPUT_MAGIC + json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+    if stage == "align":
+        payload["segments"] = [
+            {key: row[key] for key in ("n", "start_sample", "end_sample", "text")}
+            for row in asr_rows or ()
+        ]
+        payload.update(align_input or {})
+    body = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    return STAGE_INPUT_MAGIC + body.encode("utf-8") + b"\n"
 
 
 def _iter_stage_stdin(stage: str, pcm_source, *, total_samples: int, chunk_bytes: int,
                       read_samples: Callable[[int, int], bytes] | None,
-                      asr_rows: list[dict] | None) -> Iterator[memoryview | bytes]:
-    if stage == "align" and asr_rows is not None:
-        yield encode_align_header(asr_rows, total_samples)
+                      asr_rows: list[dict] | None,
+                      settings: dict,
+                      align_input: dict | None) -> Iterator[memoryview | bytes]:
+    yield encode_stage_header(stage, total_samples, settings, asr_rows=asr_rows, align_input=align_input)
     yield from iter_pcm_chunks(
         pcm_source,
         total_samples=total_samples,
@@ -876,6 +925,10 @@ def run_stage(stage: str, pcm_source, total_samples: int, argv: list[str], *,
               chunk_bytes: int = DEFAULT_PCM_CHUNK_BYTES,
               read_samples: Callable[[int, int], bytes] | None = None,
               asr_rows: list[dict] | None = None,
+              settings: dict | None = None,
+              align_input: dict | None = None,
+              allow_empty: bool = False,
+              on_child: Callable[[int | None], None] | None = None,
               temp_root: Path | str | None = None,
               check_interval_s: float = 0.25,
               db=None,
@@ -883,9 +936,16 @@ def run_stage(stage: str, pcm_source, total_samples: int, argv: list[str], *,
               group_alive: Callable[[int], bool] | None = None,
               started_at_fn: Callable[[int], float | None] | None = None,
               process_lock_path: Path | str | None = None) -> tuple[list[dict], int]:
-    """単一工程を隔離子プロセスで実行し、検証・解放確認まで完結させる。"""
+    """単一工程を隔離子プロセスで実行し、検証・解放確認まで完結させる。
+
+    ``on_child`` には、起動した子のプロセスグループ番号と、解放を確かめた後の None を知らせる。
+    親が強制終了されても、次の起動で残った子を見つけられるように記録するために使う。
+    """
     global _ACTIVE_HANDLE
     if stage not in STAGE_LIMITS or not _valid_samples(total_samples):
+        raise ValueError("invalid_fields")
+    if stage == "align" and total_samples > ALIGN_WINDOW_MAX_SAMPLES:
+        # 5 分を超える音声は、呼び出し元（homecare_audio_asr.run_forced_alignment）が分割して渡す。
         raise ValueError("invalid_fields")
     limit = STAGE_LIMITS[stage]
     effective_output_limit = limit.output_limit_bytes if output_limit is None else min(
@@ -948,6 +1008,9 @@ def run_stage(stage: str, pcm_source, total_samples: int, argv: list[str], *,
                     _ACTIVE_HANDLE = handle
                 handle.started_at = (started_at_fn or _default_started_at)(pgid) if pgid > 0 else None
 
+            if on_child is not None and handle.pgid > 0:
+                on_child(handle.pgid)
+
             # 子実行中に DB トランザクションを握り続けていないことを保証する。
             if db is not None and getattr(db, "in_transaction", False):
                 raise RuntimeError("child_inside_db_transaction")
@@ -955,13 +1018,13 @@ def run_stage(stage: str, pcm_source, total_samples: int, argv: list[str], *,
             chunks = _iter_stage_stdin(
                 stage, pcm_source, total_samples=total_samples,
                 chunk_bytes=chunk_bytes, read_samples=read_samples,
-                asr_rows=asr_rows,
+                asr_rows=asr_rows, settings=settings or {}, align_input=align_input,
             )
             parsed, out_bytes = _exchange_stream(
                 stage, handle.child, chunks, stage_deadline, current,
                 effective_output_limit, check_interval_s=check_interval_s,
             )
-            rows = validate_stage(stage, parsed, total_samples, asr_rows=asr_rows, allow_empty=False)
+            rows = validate_stage(stage, parsed, total_samples, asr_rows=asr_rows, allow_empty=allow_empty)
             if stage == "asr":
                 for row in rows:
                     if not span_has_nonzero(pcm_source, row["start_sample"], row["end_sample"],
@@ -984,6 +1047,10 @@ def run_stage(stage: str, pcm_source, total_samples: int, argv: list[str], *,
                     _UNRELEASED_HANDLES.append(handle)
                 if primary_error is None:
                     raise AudioReleasePending(report.pending_reasons, stage=stage)
+            elif on_child is not None and handle.pgid > 0:
+                # 知らせに失敗しても番号が残るだけで、復帰確認は「まだ残っている」側に倒れる。
+                with suppress(Exception):
+                    on_child(None)
         return rows, out_bytes
 
 
@@ -1011,13 +1078,11 @@ def run_pipeline(stages: tuple[str, ...] | list[str],
     if (not stage_tuple
             or any(s not in STAGE_LIMITS for s in stage_tuple)
             or len(set(stage_tuple)) != len(stage_tuple)
-            or not _valid_samples(total_samples)
-            or total_timeout <= 0
-            or total_output_limit <= 0):
+            or not _valid_samples(total_samples)):
         raise ValueError("invalid_fields")
 
-    digest = ProtocolV2.digest(stage_tuple)
-    deadline = time.monotonic() + total_timeout
+    digest = ProtocolV3.digest(stage_tuple)
+    budget = StageBudget.start(timeout_s=total_timeout, output_limit=total_output_limit)
     if not current():
         raise AudioStageTimeout("audio_cancelled")
 
@@ -1033,27 +1098,22 @@ def run_pipeline(stages: tuple[str, ...] | list[str],
                               total_output_bytes=0, protocol_digest=digest)
 
     completed: dict[str, list[dict]] = {}
-    cumulative_output = 0
 
     for stage in stage_tuple:
-        remaining_output = total_output_limit - cumulative_output
-        if remaining_output <= 0:
-            raise AudioIsolationError("audio_output_limit_exceeded", stage=stage)
         if not current():
             raise AudioStageTimeout("audio_cancelled", stage=stage)
-        if time.monotonic() >= deadline:
-            raise AudioStageTimeout("audio_deadline_exceeded", stage=stage)
+        stage_deadline, stage_output = budget.limits(stage)
         argv = command_for_stage(stage)
         rows, out_bytes = run_stage(
             stage,
             pcm_source,
             total_samples,
             argv,
-            deadline=deadline,
+            deadline=stage_deadline,
             current=current,
             launch_guard=launch_guard,
             verify_entity=verify_entity,
-            output_limit=remaining_output,
+            output_limit=stage_output,
             chunk_bytes=chunk_bytes,
             read_samples=read_samples,
             asr_rows=completed.get("asr"),
@@ -1065,19 +1125,15 @@ def run_pipeline(stages: tuple[str, ...] | list[str],
             started_at_fn=started_at_fn,
             process_lock_path=process_lock_path,
         )
-        cumulative_output += out_bytes
-        if cumulative_output > total_output_limit:
-            raise AudioIsolationError("audio_output_limit_exceeded", stage=stage)
+        budget.spend(stage, out_bytes)
         completed[stage] = rows
 
     # 全工程が揃い、かつ最終時点でも取消されていない場合のみ成功を返す。
     if not current():
         raise AudioStageTimeout("audio_cancelled")
-    if time.monotonic() >= deadline:
-        raise AudioStageTimeout("audio_deadline_exceeded")
     return PipelineResult(
         silent=False,
         stages=completed,
-        total_output_bytes=cumulative_output,
+        total_output_bytes=total_output_limit - budget.output_left,
         protocol_digest=digest,
     )

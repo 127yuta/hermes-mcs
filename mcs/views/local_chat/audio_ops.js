@@ -1349,6 +1349,15 @@ const _audioOpsModule = (() => {
       }
     }
 
+    // 処理中に読み直した画面は、操作を無効にして描かれている。終わったら今の状態で描き直す。
+    function releaseAction(myGen) {
+      const redrawn = busyAction && myGen !== generation;
+      busyAction = false;
+      if (!redrawn || vis.isDisposed()) return;
+      if (mode === "idle") renderIdleView();
+      else if (mode === "planning") renderPlanView();
+    }
+
     async function requestInspect(triggerBtn, noteEl) {
       if (busyAction || !operateAllowed()) {
         if (!operateAllowed()) renderIdleView();
@@ -1381,7 +1390,7 @@ const _audioOpsModule = (() => {
         if (err?.name === "AbortError") return;
         if (noteEl && myGen === generation) noteEl.textContent = "再検査に失敗しました。接続を確認してください。";
       } finally {
-        busyAction = false;
+        releaseAction(myGen);
         if (triggerBtn && myGen === generation && !vis.isDisposed()) triggerBtn.disabled = false;
       }
     }
@@ -1426,7 +1435,7 @@ const _audioOpsModule = (() => {
         if (err?.name === "AbortError") return;
         if (noteEl && myGen === generation) noteEl.textContent = "計画作成に失敗しました。";
       } finally {
-        busyAction = false;
+        releaseAction(myGen);
         if (triggerBtn && myGen === generation && !vis.isDisposed() && mode === "idle") {
           triggerBtn.disabled = selectedIds.size === 0 || !operateAllowed();
         }
@@ -1484,8 +1493,8 @@ const _audioOpsModule = (() => {
           return;
         }
       } finally {
-        busyAction = false;
         startingRunKey = null;
+        releaseAction(myGen);
       }
     }
 
@@ -1619,6 +1628,7 @@ const _audioOpsModule = (() => {
     let pendingDigest = initialConfigDigest || null;
     let plannedSwitch = null;
     let busyAction = false;
+    let readFailed = false;
     let feedbackMessage = "";
     let feedbackTone = "";
 
@@ -1773,6 +1783,7 @@ const _audioOpsModule = (() => {
     }
 
     function renderView(focusKey = "") {
+      readFailed = false;
       const restore = holdFocus(body);
       const canOp = resolveBool(canOperate, true);
       const flags = statusData?.flags || {};
@@ -1993,6 +2004,13 @@ const _audioOpsModule = (() => {
       restore(focusNode);
     }
 
+    // 途中で抜けた操作は、無効にして描いたボタンを今の状態で描き直す。読み取れなかった画面はそのまま残す。
+    function releaseAction() {
+      if (!busyAction) return;
+      busyAction = false;
+      if (!readFailed && !vis.isDisposed()) renderView();
+    }
+
     async function requestSwitchPlan(cand) {
       if (busyAction || !cand || !resolveBool(canOperate, true)) {
         if (!resolveBool(canOperate, true)) renderView();
@@ -2040,10 +2058,7 @@ const _audioOpsModule = (() => {
           renderView();
         }
       } finally {
-        if (busyAction) {
-          busyAction = false;
-          if (myGen === generation && !vis.isDisposed()) renderView();
-        }
+        releaseAction();
       }
     }
 
@@ -2086,7 +2101,7 @@ const _audioOpsModule = (() => {
           await load();
         }
       } finally {
-        busyAction = false;
+        releaseAction();
       }
     }
 
@@ -2125,7 +2140,7 @@ const _audioOpsModule = (() => {
           await load();
         }
       } finally {
-        busyAction = false;
+        releaseAction();
       }
     }
 
@@ -2163,7 +2178,7 @@ const _audioOpsModule = (() => {
           await load();
         }
       } finally {
-        busyAction = false;
+        releaseAction();
       }
     }
 
@@ -2207,6 +2222,7 @@ const _audioOpsModule = (() => {
         if (error?.name === "AbortError" || !read.current()) return;
         if (!officeMatches(expectedOffice, null)) return;
         const msg = codeText(error?.code, "構成切替の状態を取得できませんでした。時間をおいて再読み込みしてください。");
+        readFailed = true;
         body.replaceChildren(readProblem(msg, null, () => load()));
       } finally {
         merged.release();

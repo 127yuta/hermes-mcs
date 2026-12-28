@@ -262,6 +262,21 @@ def test_ordinary_wording_is_not_taken_as_a_correction(text):
     assert found["excluded"] == []
 
 
+@pytest.mark.parametrize("text,quote,taken", [
+    # 引用だけでは見えない取消と言い直しを、発言の中で確かめる。
+    ("次回までに合成薬AAを確認しておきます、の件は不要になりました。", "合成薬AAを確認しておきます", False),
+    ("明日電話します。訂正します、明後日電話します。", "明日電話します。", False),
+    ("明日電話します。訂正します、明後日電話します。", "明後日電話します。", True),
+    ("合成薬CCの一包化について、処方医へ相談します。", "処方医へ相談します。", True),
+])
+def test_an_answer_is_checked_in_the_statement_around_its_quote(text, quote, taken):
+    start = text.index(quote)
+    item = {"candidate_kind": "promise", "segment_n": 0, "char_start": start, "char_end": start + len(quote), "quote": quote,
+            "existing_target_kind": "", "existing_target_id": 0, "hold_reason": ""}
+    material = {"segments": canonical([{"n": 0, "text": text}]).decode(), "drugs": "[]", "unresolved": "[]", "marks": "[]"}
+    assert tc.PURPOSE.accept(material, {"candidates": [item]}) == ({"candidates": [item]} if taken else None)
+
+
 def test_purpose_accept_strictly_rejects_unsafe_outputs():
     base_material = {
         "segments": canonical([
@@ -592,3 +607,20 @@ def test_independent_scorer_stop_criteria_failures():
     # 4. 手動選択より修正時間が悪化 -> 停止
     r_slow = scorer.score_candidates_dataset(cases, perfect, manual_baseline_seconds=60.0, candidate_edit_seconds=75.0)
     assert r_slow["passed"] is False and "edit_time_regression_vs_manual" in r_slow["stop_violations"]
+
+
+def test_a_link_to_an_existing_item_that_the_answer_does_not_have_is_counted():
+    corpus, _ = scorer.load_synthetic_cases(CORPUS_PATH)
+    cases = corpus["cases"]
+    predictions = {row["id"]: [dict(c) for c in row["expect"]["candidates"]] for row in cases}
+    assert predictions["unanswered_question"][0]["existing_target_id"] == 0
+    predictions["unanswered_question"][0].update(existing_target_kind="residual", existing_target_id=301)
+    report = scorer.score_candidates_dataset(cases, predictions)
+    assert report["counts"]["existing_duplicate"] == 1
+    assert report["passed"] is False and "existing_duplicate_rate" in report["stop_violations"]
+    # 正解に紐付けがある件数より誤りが多くても、割合は1を超えない。
+    only = [row for row in cases if row["id"] in ("unanswered_question", "vague_next_time", "leftover_prn_claim_diff")]
+    predictions["vague_next_time"][0].update(existing_target_kind="residual", existing_target_id=301)
+    crowded = scorer.score_candidates_dataset(only, {row["id"]: predictions[row["id"]] for row in only})
+    assert crowded["counts"]["existing_duplicate"] == 2
+    assert crowded["rates"]["existing_duplicate_rate"] == 1.0

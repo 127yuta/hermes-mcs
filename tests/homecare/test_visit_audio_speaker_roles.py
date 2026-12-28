@@ -344,6 +344,121 @@ def test_a_role_can_be_saved_after_the_speakers_were_separated_again(db):
     assert view(now + 8)["speaker_roles"]["S1"]["role"] == "family"
 
 
+def test_an_assignment_belongs_to_the_separation_it_was_made_for(db):
+    db, actor, patient = _world(db)
+    visit_id = _new_visit(db, actor, patient)
+    now = time.time() - 60.0
+    audio_id = _recorded(db, actor, visit_id, now=now, statements=((0, 16000, "合成の発言"), (16000, 32000, "合成の返事")))
+    ctx = _session(actor)
+
+    def separate(digest, labels, at):
+        with transaction(db):
+            diarization.save_diarization_tx(
+                db, audio_id=audio_id, transcript_version=1, config_digest=digest * 64, state="ready",
+                spans=[{"segment_n": n, "char_start": 0, "char_end": 5, "start_sample": n * 16000,
+                        "end_sample": (n + 1) * 16000, "speaker_label": label, "kind": "single"}
+                       for n, label in enumerate(labels)],
+                actor=actor, registry=REGISTRY, now=at)
+
+    def save(label, role, expected_version, op, **more):
+        return homecare_api.write(
+            db, "audio.transcript.speaker_role",
+            {"actor": actor, "patient": patient, "visit": visit_id, "audio": audio_id, "transcript_version": 1,
+             "speaker_label": label, "role": role, "expected_version": expected_version, "operation_id": op, **more},
+            registry=REGISTRY, allowed=None, actor_context=ctx)
+
+    def ask(name):
+        return homecare_api.read(
+            db, name, {"patient": str(patient), "visit": str(visit_id), "audio": str(audio_id), "version": "1"},
+            registry=REGISTRY, allowed=None, actor_context=ctx)
+
+    separate("1", ("S1", "S2"), now + 3)
+    first = ask("transcript-speakers")
+    assert (first["diarization_version"], first["roles_need_reassign"]) == (1, False)
+    # 版を送らない画面と、版0を送る古い画面の割当ては受け付けない。
+    for more in ({}, {"diarization_version": 0}, {"diarization_version": None}):
+        with pytest.raises(Conflict, match="version_conflict"):
+            save("S1", "family", 0, "op-sep-old-screen", **more)
+    save("S1", "family", 0, "op-sep-first-0001", diarization_version=1)
+    save("S2", "patient", 0, "op-sep-first-0002", diarization_version=1)
+    # これまで版0で保存された割当て（行は残る）。
+    db.execute(
+        "INSERT INTO visit_transcript_speaker_roles(audio_id,visit_id,patient_id,transcript_version,diarization_version,"
+        "speaker_label,role,display_name,operation_id,version,actor,created_at) VALUES(?,?,?,1,0,'S3','nurse','',"
+        "'op-sep-version-0',1,?,?)", (audio_id, visit_id, patient, actor, now + 4))
+    assert set(ask("transcript-speakers")["speaker_roles"]) == {"S1", "S2"}
+    # S3 は今の話者に居ないので、付け直しを求め続けない。
+    assert ask("transcript-speakers")["roles_need_reassign"] is False
+    assert "roles_need_reassign" not in ask("transcript-segments")
+
+    separate("2", ("S2", "S1"), now + 5)
+    again = ask("transcript-speakers")
+    assert (again["diarization_version"], again["speaker_roles"], again["roles_need_reassign"]) == (2, {}, True)
+    listed = ask("transcript-segments")
+    assert listed["roles_need_reassign"] is True
+    assert all("speakers" not in item for item in listed["items"])
+    # やり直しの前に開いた画面は、前の版を送るので断る。
+    with pytest.raises(Conflict, match="version_conflict"):
+        save("S1", "family", 1, "op-sep-stale-0001", diarization_version=1)
+    save("S1", "patient", 1, "op-sep-again-0001", diarization_version=2)
+    assert ask("transcript-speakers")["roles_need_reassign"] is True, "S2 は未割当て"
+    save("S2", "cleared", 1, "op-sep-again-0002", diarization_version=2)
+    done = ask("transcript-speakers")
+    assert (set(done["speaker_roles"]), done["roles_need_reassign"]) == ({"S1"}, False)
+    assert db.execute("SELECT count(*) FROM visit_transcript_speaker_roles").fetchone()[0] == 5
+
+
+def test_an_unversioned_assignment_changes_the_whole_recording(db):
+    db, actor, patient = _world(db)
+    visit_id = _new_visit(db, actor, patient)
+    now = 1000.0
+    audio_id = _recorded(db, actor, visit_id, statements=((0, 16000, "合成の発言"),), now=now)
+    with transaction(db):
+        diarization.save_diarization_tx(
+            db, audio_id=audio_id, transcript_version=1, config_digest="1" * 64, state="ready",
+            spans=[{"segment_n": 0, "char_start": 0, "char_end": 5, "start_sample": 0, "end_sample": 16000,
+                    "speaker_label": "S1", "kind": "single"}],
+            actor=actor, registry=REGISTRY, now=now + 3)
+    db.execute(
+        "INSERT INTO visit_transcript_speaker_roles(audio_id,visit_id,patient_id,transcript_version,diarization_version,"
+        "speaker_label,role,display_name,operation_id,version,actor,created_at) VALUES(?,?,?,1,0,'S1','nurse','',"
+        "'op-impact-version-0',1,?,?)", (audio_id, visit_id, patient, actor, now + 4))
+    (impact,) = curation.transcript_change_impacts(db, patient_id=patient, visit_id=visit_id, audio_id=audio_id)
+    assert (impact["action"], impact["segment_n"], impact["char_start"]) == ("speaker_role", None, None)
+
+
+def test_a_statement_keeps_its_role_but_not_its_voice_number_after_separating_again(db):
+    db, actor, patient = _world(db)
+    visit_id = _new_visit(db, actor, patient)
+    now = 1000.0
+    audio_id = _recorded(db, actor, visit_id, statements=((0, 16000, "合成の発言"),), now=now)
+    ctx = _session(actor)
+
+    def separate(digest, at):
+        with transaction(db):
+            diarization.save_diarization_tx(
+                db, audio_id=audio_id, transcript_version=1, config_digest=digest * 64, state="ready",
+                spans=[{"segment_n": 0, "char_start": 0, "char_end": 5, "start_sample": 0, "end_sample": 16000,
+                        "speaker_label": "S1", "kind": "single"}],
+                actor=actor, registry=REGISTRY, now=at)
+
+    def shown(at):
+        (span,) = curation.effective_speakers_for_segments(
+            db, patient_id=patient, visit_id=visit_id, audio_id=audio_id, transcript_version=1,
+            actor_context=ctx, now=at)["segments"][0]["spans"]
+        return span["source"], span["role"], span["speaker_label"]
+
+    separate("1", now + 3)
+    with transaction(db):
+        curation.set_segment_speaker_tx(
+            db, patient_id=patient, visit_id=visit_id, audio_id=audio_id, transcript_version=1, segment_n=0,
+            speaker_label="S1", role="family", expected_version=0, operation_id="op-seg-voice-001",
+            actor=actor, actor_context=ctx, now=now + 4)
+    assert shown(now + 5) == ("segment_override", "family", "S1")
+    separate("2", now + 6)
+    assert shown(now + 7) == ("segment_override", "family", "")
+
+
 def test_segment_override_works_without_diarization(db):
     db, actor, patient = _world(db, with_diarization_consent=False)
     visit_id = _new_visit(db, actor, patient)
@@ -607,3 +722,36 @@ def test_retention_expiry_and_diarization_withdrawal_hide_and_purge(db):
         db, patient_id=patient, visit_id=visit_id, audio_id=audio_id2, transcript_version=1,
         actor_context=ctx, now=now + 61,
     )["audio_playable"] is False
+
+
+def test_names_on_statements_are_erased_when_the_separation_consent_is_withdrawn(db):
+    db, actor, patient = _world(db)
+    visit_id = _new_visit(db, actor, patient)
+    now = time.time() - 60.0
+    audio_id = _recorded(db, actor, visit_id, now=now, statements=((0, 16000, "合成の発言"),))
+    ctx = _session(actor)
+    target = dict(patient_id=patient, visit_id=visit_id, audio_id=audio_id, transcript_version=1, segment_n=0,
+                  actor=actor, actor_context=ctx)
+
+    def names():
+        view = curation.effective_speakers_for_segments(
+            db, patient_id=patient, visit_id=visit_id, audio_id=audio_id, transcript_version=1,
+            include_history=True, actor_context=ctx)["segments"][0]
+        return [row["display_name"] for row in (*view["spans"], *view["override_history"])]
+
+    with transaction(db):
+        curation.set_segment_speaker_tx(db, **target, role="family", display_name="合成の表示名", expected_version=0,
+                                        operation_id="op-name-withdraw-1", now=now + 4)
+    assert names() == ["合成の表示名"] * 2
+    with transaction(db):
+        diarization.revoke_tx(db, patient, revoked_on=visits.site_today(), expected_version=1, actor=actor)
+    assert set(names()) == {""}, "消去の処理を待たずに、応答から外れる"
+    with transaction(db):
+        curation.purge_expired_roles_tx(db, reason="diarization_revoked", patient_id=patient, actor=actor)
+    assert [tuple(row) for row in db.execute(
+        "SELECT display_name,role FROM visit_transcript_segment_speakers WHERE audio_id=?", (audio_id,))] == [("", "family")]
+    # 撤回後は、名前を付けて保存できない。役割だけは付けられる。
+    with pytest.raises(Conflict, match="audio_not_allowed"):
+        with transaction(db):
+            curation.set_segment_speaker_tx(db, **target, role="family", display_name="合成の表示名", expected_version=1,
+                                            operation_id="op-name-withdraw-2")

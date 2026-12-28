@@ -307,7 +307,7 @@ function sampleCandidate(idChar, extra = {}) {
     asr: {method: "synthetic_asr", runtime_version: "1.0", quantization: "fp16"},
     aligner: {method: "synthetic_aligner", runtime_version: "1.2", dictionary: "dict-v1"},
     diarizer: {method: "none", runtime_version: "none"},
-    merge_rule: {rule: "turn_boundary_v1", version: "1.0"},
+    merge_rule: {rule: "asr_only", version: "1.0"},
     device_policy: "auto_local",
     status: "available",
     reasons: [],
@@ -742,6 +742,27 @@ async function testDoubleStartAndDoubleReservePrevention() {
   swPanel.dispose();
 }
 
+// 再検査の応答を待つ間に画面を読み直しても、終われば再検査のボタンを押せる。
+async function testRereadDuringInspectLeavesNoDisabledButton() {
+  const h = createFakeDomHarness();
+  let release;
+  const panel = h.context.audioOpsRunsPanel({
+    canOperate: true,
+    apiFn: (_path, _body, opts) => opts?.method === "POST"
+      ? new Promise(resolve => {release = () => resolve({registry: {candidates: []}});})
+      : Promise.resolve({enabled: true, state: "idle", active_run: null, latest: null, history: []}),
+  });
+  await panel.load();
+  const inspect = () => h.findButton(panel.node, "登録候補を再検査");
+  inspect().click();
+  await panel.load();
+  assert.equal(inspect().disabled, true, "処理中は押せない");
+  release();
+  await settle();
+  assert.equal(inspect().disabled, false, "終わったら押せる");
+  panel.dispose();
+}
+
 async function main() {
   await testOutOfOrderAndOfficeMismatch();
   await testVisibilityPauseAndResumeRefetch();
@@ -749,6 +770,7 @@ async function main() {
   await testPermissionRevocationDuringFlight();
   await testCancelSpamAndLateProgressAfterFinish();
   await testDoubleStartAndDoubleReservePrevention();
+  await testRereadDuringInspectLeavesNoDisabledButton();
   console.log("audio_ops_race: all race & lifecycle checks passed");
 }
 

@@ -17,6 +17,8 @@ import tempfile
 import time
 from types import SimpleNamespace
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT / "mcs") not in sys.path:
     sys.path.insert(0, str(ROOT / "mcs"))
@@ -863,3 +865,24 @@ def _run_all():
 
 if __name__ == "__main__":
     _run_all()
+
+
+def test_a_meeting_recording_starts_only_when_it_can_be_turned_into_text(tmp_path, monkeypatch):
+    db, reg, admin, _staff2, p1, _p2, c1, _c2 = _seed_world(tmp_path)
+    try:
+        meeting = _create_meeting(db, reg, p1, admin, staff_ids=[admin])
+        asked = []
+
+        def start(ready):
+            monkeypatch.setattr(transcription, "ready", lambda _db, **kw: asked.append(kw) or ready)
+            with transaction(db):
+                return audio.start_meeting_tx(db, reg, meeting["meeting_id"], meeting["version"], c1,
+                                              actor=admin, actor_context=_session(admin), now=time.time())
+
+        with pytest.raises(Conflict, match="audio_not_allowed"):
+            start(False)
+        assert db.execute("SELECT count(*) FROM visit_audio").fetchone()[0] == 0
+        assert start(True)["state"] == "recording"
+        assert all(kw == {"meeting": True} for kw in asked) and asked
+    finally:
+        db.close()

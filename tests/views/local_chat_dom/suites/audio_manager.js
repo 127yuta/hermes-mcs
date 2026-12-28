@@ -226,7 +226,7 @@ async function checkAudioManagerPanelAndLocalSummaryFlow() {
 
     const detail102 = {
       recording: listItems[1],
-      progress: {stage: "offsite_excluded", has_gap: false, retryable: false},
+      progress: {stage: "offsite_excluded", has_gap: false, retryable: false, blocked_reason: "transcription_needs_diarization"},
       transcript: {items: [], next: null},
       marks: [],
       review: {},
@@ -333,6 +333,7 @@ async function checkAudioManagerPanelAndLocalSummaryFlow() {
     const confText = content(panel);
     assert.match(confText, /退院前カンファレンス/);
     assert.match(confText, /この台帳には文字起こしの本文がないため、要約を作成できません。/);
+    assert.match(confText, /話者分離の同意がないか、設定が無効のため、この録音は文字にできません/);
     assert.doesNotMatch(confText, /ローカルAIで要約を作成$/m, "no start button while a summary cannot start");
     assert.match(confText, /元の会議を開く/);
 

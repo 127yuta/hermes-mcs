@@ -274,6 +274,8 @@ function pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds, recordI
     list,
   );
 
+  // ほかの聞き取りからも同じ下書きへ保存するので、保存で進んだ版をパネル全体で使う。
+  const savedVersions = new Map();
   let loading = false;
   async function load() {
     if (!guard() || loading) return;
@@ -285,6 +287,7 @@ function pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds, recordI
       if (recordId) params.record = recordId;
       const plan = await api("hc/pharmacy/transcript-followup", params);
       if (!guard()) return;
+      savedVersions.clear();
       render(plan);
       status.textContent = "";
     } catch {
@@ -308,15 +311,22 @@ function pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds, recordI
       box.append(el("p", msg, "hc-quiet"));
       return box;
     }
-    const targetIdInput = followupInput("保存先の番号", "target_id", {
-      type: "number", min: "1", step: "1", value: String(dest.target_id || (external ? "" : (recordId || 1))),
-    });
-    const targetVersionInput = followupInput("保存先の版", "target_version", {
-      type: "number", min: "1", step: "1", value: String(dest.target_version || 1),
-    });
-    const fieldInput = followupInput("保存先の欄名", "field", {
-      maxLength: 60, value: dest.field || (external ? "key_message" : (dest.purpose === "carryover" ? "body" : "consultation")),
-    });
+    // 保存先の番号と版はサーバーが返したものだけを使う。選べる下書きが無いときに番号を推測して送らない。
+    const targets = Array.isArray(dest.targets) ? dest.targets : [];
+    if (!targets.length) {
+      box.append(el("p", "保存先の下書きがありません。下書きを作ってから、もう一度開いてください。", "hc-quiet"));
+      return box;
+    }
+    const choose = (rows, key) => ({...(rows.length > 1 ? {"": "選んでください"} : {}),
+      ...Object.fromEntries(rows.map(row => [String(row[key]), row.label]))});
+    const only = (rows, key) => rows.length === 1 ? String(rows[0][key]) : "";
+    // 同じ名前の下書きは番号で見分ける。
+    const named = targets.map(row => targets.filter(other => other.label === row.label).length > 1
+      ? {...row, label: `${row.label}（番号 ${row.target_id}）`} : row);
+    const fields = targets[0].fields || [];
+    const targetCtrl = followupSelect("保存先", "target_id", choose(named, "target_id"), only(targets, "target_id"));
+    const fieldCtrl = followupSelect("保存先の欄", "field", choose(fields, "field"), only(fields, "field"));
+    const selectedTarget = () => targets.find(row => String(row.target_id) === targetCtrl.select.value);
     const additionCtrl = followupTextarea("職員の加筆（任意）", "addition", {maxLength: 500});
     const defaultRange = dest.ranges?.[0] || [0, [...(item.quote || "")].length];
     const startCtrl = followupInput("引用開始文字位置", "start", {maxLength: 6, value: String(defaultRange[0])});
@@ -348,6 +358,12 @@ function pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds, recordI
       box.setAttribute("aria-busy", String(flag));
     };
 
+    // 続けて別の範囲を保存できるように、保存で進んだ版へ合わせる。次回確認は元の訪問の版のまま。
+    function keepVersion(payload, rec) {
+      if (dest.purpose === "carryover" || !Number.isInteger(rec?.target_version)) return;
+      savedVersions.set(`${dest.purpose}:${payload.target_id}`, rec.target_version);
+    }
+
     async function verifyReceipt() {
       if (!guard() || busy || !pendingOp) return;
       setBusy(true);
@@ -363,6 +379,7 @@ function pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds, recordI
         });
         if (!guard()) return;
         if (res?.found) {
+          keepVersion(pendingOp, res.record);
           pendingOp = null;
           rowStatus.textContent = res.status === "saved" ? `${title}へ保存済みです。` : `${title}の見送りを記録済みです。`;
           onSaved?.(res.record);
@@ -391,6 +408,7 @@ function pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds, recordI
         if (!guard()) return;
         pendingOp = null;
         const rec = res?.record || res;
+        keepVersion(payload, rec);
         rowStatus.textContent = rec?.status === "saved"
           ? `${title}へ個別に保存しました（確定・提供はしていません）。`
           : `${title}の見送りを記録しました。`;
@@ -422,6 +440,13 @@ function pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds, recordI
         missingGate.focus();
         return;
       }
+      const target = selectedTarget();
+      if (!target || !fieldCtrl.select.value) {
+        rowStatus.className = "state-note";
+        rowStatus.textContent = "保存先と保存先の欄を選んでください。";
+        (target ? fieldCtrl : targetCtrl).select.focus();
+        return;
+      }
       const start = Number(startCtrl.input.value);
       const end = Number(endCtrl.input.value);
       if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) {
@@ -435,9 +460,9 @@ function pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds, recordI
         visit: visit.visit_id,
         fact_id: item.fact_id,
         purpose: dest.purpose,
-        target_id: Number(targetIdInput.input.value || dest.target_id || 1),
-        target_version: Number(targetVersionInput.input.value || dest.target_version || 1),
-        field: fieldInput.input.value.trim(),
+        target_id: target.target_id,
+        target_version: savedVersions.get(`${dest.purpose}:${target.target_id}`) ?? target.target_version,
+        field: fieldCtrl.select.value,
         start,
         end,
         decision,
@@ -460,7 +485,7 @@ function pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds, recordI
     saveBtn.onclick = () => submit("saved");
     rejectBtn.onclick = () => submit("rejected");
     box.append(
-      el("div", null, "work-fields", targetIdInput.node, targetVersionInput.node, fieldInput.node),
+      el("div", null, "work-fields", targetCtrl.node, fieldCtrl.node),
       el("div", null, "work-fields", startCtrl.node, endCtrl.node),
       additionCtrl.node,
       el("div", null, "hearing-actions", saveBtn, rejectBtn),
@@ -593,7 +618,7 @@ function pharmacyTranscriptReconfirmationPanel({patient, visit, audioId, guard =
           onUpdated?.(res?.record || res);
         } catch (error) {
           if (guard()) {
-            rowStatus.textContent = "記録できませんでした。" + (error?.message || "");
+            rowStatus.textContent = saveProblemText(error, "記録");
             resolveBtn.disabled = dismissBtn.disabled = false;
           }
         } finally {
@@ -649,10 +674,6 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
       summaryCtrl.input.focus();
       return;
     }
-    if (!sourceVisitId) {
-      addStatus.textContent = "元の訪問が特定できないため追加できません。";
-      return;
-    }
     addBusy = true;
     addBtn.disabled = true;
     addStatus.textContent = "質問を保存しています。";
@@ -676,15 +697,17 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
       onSaved?.(res?.record || res);
       await load();
     } catch (error) {
-      if (guard()) addStatus.textContent = "質問を保存できませんでした。" + (error?.message || "");
+      if (guard()) addStatus.textContent = saveProblemText(error);
     } finally {
       addBusy = false;
       addBtn.disabled = false;
     }
   };
 
-  addDetails.append(
-    el("div", null, "hearing-fields",
+  // 質問は元の訪問に付けて保存する。訪問が決まらない画面では、入力させてから断らずに選び方を示す。
+  addDetails.append(!(visit?.visit_id || targetVisit?.visit_id)
+    ? el("p", "質問を追加するには、「訪問・業務」で元になる訪問を開いてください。", "hc-quiet")
+    : el("div", null, "hearing-fields",
       methodCtrl.node,
       el("div", null, "work-fields", drugCtrl.node, storageCtrl.node),
       summaryCtrl.node,
@@ -796,7 +819,7 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
           await load(done);
         } catch (error) {
           if (guard()) {
-            rowStatus.textContent = "記録できませんでした。" + (error?.message || "");
+            rowStatus.textContent = saveProblemText(error, "記録");
             answeredBtn.disabled = partialBtn.disabled = carryBtn.disabled = false;
           }
         } finally {

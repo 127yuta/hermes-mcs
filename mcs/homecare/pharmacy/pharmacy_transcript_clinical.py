@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from datetime import date, timedelta
 import json
 import re
 import time
@@ -1324,7 +1325,9 @@ def link_leftover_claim_to_prescription(
     actor_context,
     allowed,
 ) -> dict:
-    """残薬申告を訪問日時点の処方版・現物残薬確認行・セット範囲と分離照合して返す。
+    """残薬申告を、訪問日以前に交付された処方・現物残薬確認行・セット範囲と分離照合して返す。
+
+    処方は現在の登録内容（現行版）で、訪問後に訂正されていれば訂正後の内容になる。訪問時の版は復元しない。
 
     申告だけで残数・処方を変更せず、包数から錠数/日数を逆算しない。
     """
@@ -1588,6 +1591,22 @@ def _parse_event_clock_minutes(event_time_text: str, time_certainty: str) -> int
     return hour * 60 + minute
 
 
+def _night_order(rows: list[tuple[str, int]]) -> list[tuple[str, int]]:
+    """``(日付, 分)`` の並べ替えキー。晩（18時以降）の出来事がある日の0〜5時台は、同じ夜の続きとしてその後ろへ置く。
+
+    晩の出来事が無い日は時刻のまま並べる（2時に使って朝7時に確かめた順を保つ）。前の日に晩の出来事があり、
+    日付が翌日で記録された0〜5時台は、日付の順だけで前の晩の後ろに並ぶので動かさない。
+    """
+    evenings = {day for day, minutes in rows if 18 * 60 <= minutes < 9999}
+
+    def continues(day: str, minutes: int) -> bool:
+        if minutes >= 6 * 60 or day not in evenings:
+            return False
+        return (date.fromisoformat(day) - timedelta(days=1)).isoformat() not in evenings
+
+    return [(day, minutes + 24 * 60 if continues(day, minutes) else minutes) for day, minutes in rows]
+
+
 def reconcile_night_prn_timeline(
     db,
     *,
@@ -1683,10 +1702,8 @@ def reconcile_night_prn_timeline(
                 "_sort_min": _parse_event_clock_minutes(event_time_text, time_certainty),
             })
 
-        entries.sort(key=lambda item: (item["_sort_day"], item["_sort_min"], item["fact_id"]))
-        for item in entries:
-            item.pop("_sort_day", None)
-            item.pop("_sort_min", None)
+        order = _night_order([(item.pop("_sort_day"), item.pop("_sort_min")) for item in entries])
+        entries = [item for _key, item in sorted(zip(order, entries), key=lambda pair: (pair[0], pair[1]["fact_id"]))]
 
         counted_keys: set[str] = set()
         repost_count = 0

@@ -370,3 +370,29 @@ def test_manual_confirmed_record_reselect_conditional_allow_and_artifact_rejecti
         assert clean["fields"] == {"guidance": "起立時の注意点を説明した。"}
     finally:
         db.close()
+
+
+def test_a_part_of_an_utterance_stays_inside_when_staff_words_are_added(tmp_path):
+    db = kit.connect(tmp_path / "homecare.db")
+    try:
+        actor, patient, visit, consent_id = _setup_visit(db)
+        _seed_audio_segment(db, actor, patient, visit, consent_id, "今朝はめまいがして立ち上がれませんでした。昼は落ち着きました。")
+        record = _confirm_record(db, actor, patient, visit, {"guidance": "起立時の注意点を説明した。"})
+        part = "めまいがして立ち上がれませんでした"
+
+        def check(text, **kwargs):
+            return ts.filter_for_cloud_or_share(
+                db, record, {"guidance": text}, destination="manual_confirmed_record_reselect",
+                actor_context={"staff_id": actor, "auth_method": "session"},
+                reselect={"confirmed_record": True, "human_selected": True, "recipient_reverified": True,
+                          "purpose_reverified": True, "procedure_reverified": True}, **kwargs)
+
+        for text in (part, part + "　職員の加筆です。", "職員の加筆です。　" + part):
+            result = check(text, excerpts=(part,))
+            assert result["allowed"] is False and "raw_transcript_excerpt_forbidden" in result["reasons"], text
+        # 職員が自分で書いた文だけの欄は、これまでどおり出せる。
+        own = "起立時の注意点を説明した。職員の加筆です。"
+        assert check(own)["fields"] == {"guidance": own}
+        assert check(own, excerpts=("起立時の注意点を説明した。",))["allowed"] is True
+    finally:
+        db.close()

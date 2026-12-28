@@ -49,7 +49,7 @@ def _clean_unreleased():
 
 def test_v1_protocol_preserved_and_rejects_extra_keys():
     v1 = engine.Protocol.digest()
-    v2 = iso.ProtocolV2.digest()
+    v2 = iso.ProtocolV3.digest()
     assert iso.v1_digest() == v1
     assert v2 != v1
     # v1 の validate は余計なキーや重複区間を引き続き拒否する。
@@ -226,7 +226,7 @@ def test_verify_stage_artifact_and_command_refuse_tampering(tmp_path):
     }
     argv = iso.stage_command(tmp_path, "asr", manifest, sandbox=str(sandbox), platform="darwin")
     assert argv[0] == str(sandbox) and argv[1] == "-p" and "(deny default)(deny network*)" in argv[2]
-    assert argv[-2:] == ["--stage", "asr"]
+    assert argv[-4:] == ["--protocol", "3", "--stage", "asr"]
 
     # ハッシュ改ざんは audio_entity_changed で拒否。
     eng.write_bytes(b"tampered")
@@ -245,7 +245,7 @@ def test_one_way_stall_handled_and_deadline_kills_child():
         "sys.stdout.write(json.dumps([{'n':0,'start_sample':0,'end_sample':80000,'text':'合成応答'}])); "
         "sys.stdout.flush(); "
         "data = sys.stdin.buffer.read(); "
-        "assert len(data) == 160000"
+        "assert len(data.split(b'\\n', 2)[2]) == 160000"
     )
     rows, out_bytes = iso.run_stage(
         "asr", pcm, 80000, _python_stub(good_script),
@@ -525,7 +525,6 @@ def test_single_heavy_child_and_no_db_transaction_during_child_execution():
     second_error = []
 
     def slow_current():
-        started.set()
         return not release.is_set()
 
     def worker():
@@ -535,6 +534,8 @@ def test_single_heavy_child_and_no_db_transaction_during_child_execution():
                 deadline=time.monotonic() + 5.0,
                 current=slow_current,
                 launch_guard=nullcontext,
+                # 実体の照合は枠を取った後に呼ばれる。枠を取る前に 2 本目を始めさせない。
+                verify_entity=lambda _stage: started.set(),
                 check_interval_s=0.05,
             )
 
@@ -599,6 +600,27 @@ def test_full_v2_pipeline_three_stages_success(tmp_path):
     assert set(result.stages.keys()) == {"asr", "align", "diarize"}
     assert len(result.stages["diarize"]) == 2
     assert result.total_output_bytes > 0
-    assert result.protocol_digest == iso.ProtocolV2.digest()
+    assert result.protocol_digest == iso.ProtocolV3.digest()
     # 全工程終了後に一時ディレクトリが残っていないこと。
     assert list(temp_root.iterdir()) == []
+
+
+def test_the_child_process_group_is_reported_until_its_release_is_confirmed():
+    script = (
+        "import json, sys; sys.stdin.buffer.read(); "
+        "print(json.dumps([{'n':0,'start_sample':0,'end_sample':1000,'text':'合成発話'}]))"
+    )
+    reported: list[int | None] = []
+
+    def _run(**kwargs):
+        reported.clear()
+        return iso.run_stage(
+            "asr", _nonzero_pcm(1000), 1000, _python_stub(script), deadline=time.monotonic() + 5.0,
+            current=lambda: True, launch_guard=nullcontext, on_child=reported.append, check_interval_s=0.05, **kwargs)
+
+    _run()
+    assert type(reported[0]) is int and reported[1:] == [None]
+    # 解放を確かめられないときは、番号を残したままにする。
+    with pytest.raises(iso.AudioReleasePending):
+        _run(release_poll_timeout_s=0.0, group_alive=lambda _pgid: True, started_at_fn=lambda _pid: None)
+    assert len(reported) == 1 and type(reported[0]) is int

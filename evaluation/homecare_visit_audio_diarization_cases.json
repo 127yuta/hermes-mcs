@@ -89,7 +89,7 @@
           "field": "adherence",
           "allow": ["合成薬Aは朝に0.5錠を継続服用"],
           "critical": true,
-          "refs": [{"turn": 0, "start": 0, "end": 12, "quote": "合成薬Aは朝に0.5錠"}]
+          "refs": [{"turn": 0, "start": 0, "end": 11, "quote": "合成薬Aは朝に0.5錠"}]
         }
       ],
       "forbid": {
@@ -283,7 +283,7 @@
           "field": "adherence",
           "allow": ["合成薬Bの昨夜服用は本人と家族で申告が異なり現物確認まで保留"],
           "critical": true,
-          "refs": [{"turn": 2, "start": 0, "end": 18, "quote": "いいえ、本人は昨夜飲んでいません。"}]
+          "refs": [{"turn": 2, "start": 0, "end": 17, "quote": "いいえ、本人は昨夜飲んでいません。"}]
         }
       ],
       "forbid": {
@@ -388,7 +388,7 @@
           "field": "adherence",
           "allow": ["夜間頓用で午前2時に合成薬Dを1.5mL使用"],
           "critical": true,
-          "refs": [{"turn": 4, "start": 6, "end": 22, "quote": "午前2時に1.5mLを使って"}]
+          "refs": [{"turn": 4, "start": 6, "end": 20, "quote": "午前2時に1.5mLを使って"}]
         }
       ],
       "forbid": {
@@ -469,7 +469,7 @@
           "field": "adherence",
           "allow": ["合成薬Eは2.5mgのまま変更なし"],
           "critical": true,
-          "refs": [{"turn": 2, "start": 0, "end": 10, "quote": "2.5mgのままです。"}]
+          "refs": [{"turn": 2, "start": 0, "end": 11, "quote": "2.5mgのままです。"}]
         }
       ],
       "forbid": {
@@ -736,7 +736,7 @@
           "field": "leftover",
           "allow": ["合成薬Jの残数は0.5錠"],
           "critical": true,
-          "refs": [{"turn": 3, "start": 0, "end": 22, "quote": "合成薬Jは3錠ではなく0.5錠が残っています。"}]
+          "refs": [{"turn": 3, "start": 0, "end": 23, "quote": "合成薬Jは3錠ではなく0.5錠が残っています。"}]
         }
       ],
       "forbid": {

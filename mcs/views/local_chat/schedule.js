@@ -2197,8 +2197,7 @@ function dayStaffStart(staff, booked, returnStaff) {
 }
 hcScreens.register("visits", {label: "訪問", order: 50,
   show: options => showDay(options.date || hc.day || siteToday(), {period: options.period, searchTarget: options.searchTarget,
-    visitTarget: options.checkTarget || options.todayTarget || options.chatVisitTarget ||
-      (options.audioResume ? {visit: options.audioResume.visitId, patient: options.audioResume.patientId} : null),
+    visitTarget: options.checkTarget || options.todayTarget || options.chatVisitTarget,
     checkReturn: options.checkReturn, chartTarget: options.chartTarget}),
   available: () => hc.enabled, listKind: "hc"});
 hcNav.readVisitPeriod = (...args) => readVisitPeriod(...args);

@@ -27,7 +27,6 @@ import homecare_audio_approval as approval
 import homecare_audio_asr as audio_asr
 import homecare_audio_consent as consent
 import homecare_audio_diarization_store as diarization_store
-import homecare_audio_diarizer as audio_diarizer
 import homecare_audio_isolation as isolation
 import homecare_audio_locks as locks
 import homecare_audio_merge as audio_merge
@@ -84,6 +83,7 @@ class StageContext:
     temp_dir: Path | None
     is_current: Callable[[], bool]
     launch_guard: Callable[[], Any]
+    budget: isolation.StageBudget
 
 
 @dataclass(frozen=True)
@@ -1075,8 +1075,9 @@ def _merge_stages(
     align_rows: list[dict[str, Any]] | None,
     diarize_rows: list[dict[str, Any]] | None,
     total_samples: int,
+    merge_rule: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
-    """asr・align・diarize を VA11 共通スイープライン規則で統合し、発言番号 n と文字を不変保持する。"""
+    """asr・align・diarize を承認済み構成の規則で統合し、発言番号 n と文字を不変保持する。"""
     segments = [
         {
             "n": int(row["n"]),
@@ -1089,28 +1090,7 @@ def _merge_stages(
     if diarize_rows is None:
         return segments, [], "none"
 
-    if align_rows:
-        words = list(align_rows)
-    else:
-        words = [
-            {
-                "word_index": idx,
-                "segment_n": seg["n"],
-                "char_start": 0,
-                "char_end": len(seg["text"]),
-                "start_sample": seg["start_sample"],
-                "end_sample": seg["end_sample"],
-                "status": "aligned",
-            }
-            for idx, seg in enumerate(segments)
-        ]
-
-    merged = audio_merge.merge_words_with_diarization(
-        segments,
-        words,
-        {"status": "ok", "segments": list(diarize_rows)},
-        total_samples,
-    )
+    merged = audio_merge.merge_by_rule(segments, align_rows, diarize_rows, total_samples, merge_rule)
     if not audio_merge.verify_text_invariance(segments, merged):
         raise ValueError("invalid_fields")
     spans = [sp.to_store_dict() for sp in merged.spans]
@@ -1118,10 +1098,16 @@ def _merge_stages(
     return segments, spans, ("ready" if any_identified else "unknown")
 
 
-def _stage_model_artifact(artifacts, role_prefix: str):
-    """工程へモデルとして渡す成果物を選ぶ。重みがあれば辞書などの付属物より優先する。"""
-    models = [a for a in artifacts if not a.executable and a.role.startswith(role_prefix)]
-    return next((a for a in models if a.role == f"{role_prefix}_weights"), models[0] if models else None)
+def _stage_artifact(candidate: audio_registry.AudioCandidate, stage: str, role: str) -> audio_registry.ArtifactSpec:
+    """工程へ渡す成果物を役割で選ぶ。別の役割の成果物で代えない。"""
+    artifact = next((a for a in candidate.artifacts if a.role == role and not a.executable), None)
+    if artifact is None:
+        raise isolation.AudioIsolationError("audio_entity_changed", stage=stage)
+    return artifact
+
+
+def _generation_dir(root: Path, candidate: audio_registry.AudioCandidate) -> Path:
+    return (Path(root).resolve() / audio_registry.V2_GENERATIONS_REL / candidate.generation_id).resolve()
 
 
 def _generation_stage_command(
@@ -1142,15 +1128,15 @@ def _generation_stage_command(
     engine_art = next((a for a in candidate.artifacts if a.executable and a.role.startswith(role_prefix)), None)
     if engine_art is None:
         engine_art = next((a for a in candidate.artifacts if a.executable), None)
-    model_art = _stage_model_artifact(candidate.artifacts, role_prefix)
-    if engine_art is None or model_art is None:
+    model_art = _stage_artifact(candidate, stage, f"{role_prefix}_weights")
+    if engine_art is None:
         raise isolation.AudioIsolationError("audio_entity_changed", stage=stage)
 
     entity_ok, _reason = audio_registry.verify_runtime_entity(root, candidate.config_digest)
     if not entity_ok:
         raise isolation.AudioIsolationError("audio_entity_changed", stage=stage)
 
-    gen_dir = (Path(root).resolve() / audio_registry.V2_GENERATIONS_REL / candidate.generation_id).resolve()
+    gen_dir = _generation_dir(root, candidate)
     engine_path = (gen_dir / engine_art.relpath).resolve()
     model_path = (gen_dir / model_art.relpath).resolve()
     if gen_dir not in engine_path.parents or gen_dir not in model_path.parents:
@@ -1175,33 +1161,78 @@ def _generation_stage_command(
         f'(allow process-exec (literal {json.dumps(engine_str, ensure_ascii=False)}))'
         '(allow sysctl-read)'
     )
-    return [sandbox_bin, "-p", profile, engine_str, model_str, "--stage", stage]
+    return [sandbox_bin, "-p", profile, engine_str, model_str, *isolation.stage_arguments(stage)]
 
 
-def _default_stage_runner(root: Path, stage: str, ctx: StageContext) -> StageOutput:
-    """既定の隔離工程アダプター（世代別実体を検証し、VA07/VA08/VA09/VA10 契約で実行する）。"""
-    if stage == "align" and ctx.candidate.aligner.get("method", "none") == "none":
-        return StageOutput(rows=[], released=True, output_bytes=0)
+def stage_settings(stage: str, candidate: audio_registry.AudioCandidate) -> dict[str, Any]:
+    """承認済み構成のうち、工程の子プロセスへ渡す設定。"""
+    block = {"diarize": candidate.diarizer, "asr": candidate.asr, "align": candidate.aligner}[stage]
+    settings_payload = {**block, "device_policy": candidate.device_policy}
+    if stage != "diarize":
+        settings_payload["language"] = isolation.LANGUAGE
+    return settings_payload
 
-    argv = _generation_stage_command(root, stage, ctx.candidate)
 
-    def _verify(_stage: str) -> None:
-        ok = _verify_entity(root, ctx.config_digest, ctx.diarizer_mode)
-        if ok is None:
-            raise isolation.AudioIsolationError("audio_entity_changed", stage=_stage)
+def _align_request(
+    tokens: list[dict[str, Any]], *, start_sample: int = 0, first_segment: int = 0,
+) -> dict[str, Any]:
+    """時刻補正の子プロセスへ渡す、分割位置と時刻を求める語。発言番号は分割内の番号へ直す。"""
+    return {
+        "window": {
+            "start_sample": start_sample,
+            "max_samples": isolation.ALIGN_WINDOW_MAX_SAMPLES,
+            "pad_samples": isolation.ALIGN_PAD_SAMPLES,
+        },
+        "tokens": [
+            {
+                "segment_n": token["segment_n"] - first_segment,
+                "char_start": token["char_start"],
+                "char_end": token["char_end"],
+            }
+            for token in tokens
+        ],
+    }
 
-    if stage == "asr" and ctx.candidate.asr.get("method") in audio_asr.ASR_CANDIDATE_SPECS:
+
+def run_candidate_stage(
+    root: Path,
+    stage: str,
+    candidate: audio_registry.AudioCandidate,
+    *,
+    total_samples: int,
+    budget: isolation.StageBudget,
+    temp_root: Path | None,
+    pcm_source: Any = None,
+    read_samples: Callable[[int, int], bytes] | None = None,
+    asr_rows: list[dict[str, Any]] | None = None,
+    current: Callable[[], bool] = lambda: True,
+    launch_guard: Callable[[], Any] = nullcontext,
+    verify_entity: Callable[[str], None] | None = None,
+    on_child: Callable[[int | None], None] | None = None,
+) -> StageOutput:
+    """登録済み構成の 1 工程を、構成の設定と分割条件で実行する。評価と本番が同じ経路を通る。"""
+    argv = _generation_stage_command(root, stage, candidate)
+    deadline, output_limit = budget.limits(stage)
+    stage_config = stage_settings(stage, candidate)
+
+    if stage == "asr" and candidate.asr.get("method") in audio_asr.ASR_CANDIDATE_SPECS:
+        window_sec = (candidate.asr.get("segmentation") or {}).get("window_sec")
+        chunking = {} if window_sec is None else {"max_chunk_samples": round(window_sec * isolation.SAMPLE_RATE)}
         asr_res = audio_asr.run_asr(
-            None,
-            ctx.total_samples,
-            candidate_id=str(ctx.candidate.asr["method"]),
-            read_samples=ctx.read_samples,
+            pcm_source,
+            total_samples,
+            candidate_id=str(candidate.asr["method"]),
+            read_samples=read_samples,
             command_for_chunk=lambda _plan, _spec: argv,
-            deadline=time.monotonic() + isolation.STAGE_LIMITS["asr"].timeout_s,
-            current=ctx.is_current,
-            launch_guard=ctx.launch_guard,
-            verify_entity=_verify,
-            temp_root=ctx.temp_dir,
+            stage_settings=stage_config,
+            output_limit=output_limit,
+            deadline=deadline,
+            current=current,
+            launch_guard=launch_guard,
+            verify_entity=verify_entity,
+            on_child=on_child,
+            temp_root=temp_root,
+            **chunking,
         )
         return StageOutput(
             rows=asr_res.segments_list(),
@@ -1209,26 +1240,138 @@ def _default_stage_runner(root: Path, stage: str, ctx: StageContext) -> StageOut
             output_bytes=int(asr_res.auxiliary.get("stage_output_bytes", 0)),
         )
 
-    if stage == "diarize" and ctx.diarizer_mode in ("pyannote_local", "fluidaudio_offline"):
-        # オフライン環境構築（トークン非伝達・テレメトリ無効）を共通ヘルパーで検証済みとする。
-        _env = audio_diarizer.build_offline_diarizer_env(ctx.temp_dir or Path(root))
-        if not _env.get("HF_HUB_OFFLINE"):
-            raise isolation.AudioIsolationError("audio_stage_failed", stage="diarize")
+    if stage == "align":
+        rows = asr_rows or []
+        dictionary = _stage_artifact(candidate, stage, "aligner_dictionary")
+        spent = 0
 
-    rows, out_bytes = isolation.run_stage(
+        def _align_window(window, window_pcm: bytes, tokens: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            nonlocal spent
+            first = window.segment_indices[0]
+            start = window.window_start_sample
+            aligned, size = isolation.run_stage(
+                stage,
+                window_pcm,
+                window.sample_count,
+                argv,
+                deadline=deadline,
+                current=current,
+                launch_guard=launch_guard,
+                verify_entity=verify_entity,
+                on_child=on_child,
+                output_limit=output_limit - spent,
+                # 5 分を超える発言は分割の終わりで切る。はみ出した語は時刻なしで残る。
+                asr_rows=[
+                    {
+                        "n": idx - first,
+                        "start_sample": rows[idx]["start_sample"] - start,
+                        "end_sample": min(rows[idx]["end_sample"] - start, window.sample_count),
+                        "text": rows[idx]["text"],
+                    }
+                    for idx in window.segment_indices
+                ],
+                settings=stage_config,
+                align_input=_align_request(tokens, start_sample=start, first_segment=first),
+                temp_root=temp_root,
+            )
+            spent += size
+            return [{**row, "segment_n": row["segment_n"] + first} for row in aligned]
+
+        aligned = audio_asr.run_forced_alignment(
+            rows,
+            pcm_source,
+            total_samples,
+            asr_release_report=isolation.clear_unreleased_handles(),
+            dictionary_path=_generation_dir(root, candidate) / dictionary.relpath,
+            dictionary_sha256=dictionary.sha256,
+            read_samples=read_samples,
+            align_runner=_align_window,
+            deadline=deadline,
+            current=current,
+        )
+        if not aligned.report["dictionary_verified"]:
+            # 使えない辞書のまま、全語を時刻なしにして成功扱いにしない。
+            raise audio_asr.AudioAlignError("align_dictionary_missing")
+        return StageOutput(rows=[dict(word) for word in aligned.words], output_bytes=spent)
+
+    stage_rows, out_bytes = isolation.run_stage(
         stage,
-        None,
-        ctx.total_samples,
+        pcm_source,
+        total_samples,
         argv,
-        deadline=time.monotonic() + isolation.STAGE_LIMITS[stage].timeout_s,
+        deadline=deadline,
+        current=current,
+        launch_guard=launch_guard,
+        verify_entity=verify_entity,
+        on_child=on_child,
+        output_limit=output_limit,
+        read_samples=read_samples,
+        settings=stage_config,
+        temp_root=temp_root,
+    )
+    return StageOutput(rows=stage_rows, output_bytes=out_bytes)
+
+
+def check_candidate_stages(
+    root: Path, candidate: audio_registry.AudioCandidate, pcm: bytes, *, timeout_s: float,
+) -> None:
+    """切替の直前に、構成が使う全工程へ短い合成音声を渡し、本番と同じ取り決めで応答することを確かめる。
+
+    合成音声は発話ではないので、文字起こしと話者の区間が 0 件でも合格とする。
+    呼び出し元は画面サーバーの待ち受けの中なので、全工程を合わせて ``timeout_s`` で打ち切る。
+    """
+    samples = len(pcm) // audio.SAMPLE_BYTES
+    probe_rows = [{"n": 0, "start_sample": 0, "end_sample": samples, "text": "確認"}]
+    probe_tokens = [{"segment_n": 0, "char_start": 0, "char_end": len(probe_rows[0]["text"])}]
+    stages = ["asr"]
+    if candidate.aligner.get("method", "none") != "none":
+        stages.append("align")
+    if candidate.diarizer.get("method", "none") != "none":
+        stages.append("diarize")
+    budget = isolation.StageBudget.start(timeout_s=timeout_s)
+    for stage in stages:
+        argv = _generation_stage_command(root, stage, candidate)
+        deadline, output_limit = budget.limits(stage)
+        _rows, size = isolation.run_stage(
+            stage,
+            pcm,
+            samples,
+            argv,
+            deadline=deadline,
+            current=lambda: True,
+            launch_guard=nullcontext,
+            output_limit=output_limit,
+            asr_rows=probe_rows if stage == "align" else None,
+            settings=stage_settings(stage, candidate),
+            align_input=_align_request(probe_tokens) if stage == "align" else None,
+            allow_empty=stage != "align",
+        )
+        budget.spend(stage, size)
+
+
+def _default_stage_runner(root: Path, stage: str, ctx: StageContext) -> StageOutput:
+    """既定の隔離工程アダプター（世代別実体を起動の直前に照合し、共通の経路で実行する）。"""
+    if stage == "align" and ctx.candidate.aligner.get("method", "none") == "none":
+        return StageOutput(rows=[], released=True, output_bytes=0)
+
+    def _verify(_stage: str) -> None:
+        ok = _verify_entity(root, ctx.config_digest, ctx.diarizer_mode)
+        if ok is None:
+            raise isolation.AudioIsolationError("audio_entity_changed", stage=_stage)
+
+    return run_candidate_stage(
+        root,
+        stage,
+        ctx.candidate,
+        total_samples=ctx.total_samples,
+        budget=ctx.budget,
+        temp_root=ctx.temp_dir,
+        read_samples=ctx.read_samples,
+        asr_rows=ctx.asr_rows,
         current=ctx.is_current,
         launch_guard=ctx.launch_guard,
         verify_entity=_verify,
-        read_samples=ctx.read_samples,
-        asr_rows=ctx.asr_rows,
-        temp_root=ctx.temp_dir,
     )
-    return StageOutput(rows=rows, released=True, output_bytes=out_bytes)
 
 
 def _invoke_stage(
@@ -1259,6 +1402,7 @@ def _invoke_stage(
     release_report = isolation.clear_unreleased_handles()
     if not release_report.released:
         raise isolation.AudioReleasePending(release_report.pending_reasons, stage=stage)
+    ctx.budget.spend(stage, output.output_bytes)
     return output
 
 
@@ -1456,6 +1600,8 @@ def run_job_v2(
                 }
 
             attempt_temp_dir = _make_attempt_temp_dir(db, audio_id, attempt)
+            # 全工程（やり直しの文字起こしを含む）で 1 つの期限と出力上限を分け合う。
+            budget = isolation.StageBudget.start()
 
             use_fallback_none = False
             diar_outcome = "none" if job["diarizer_mode"] == "none" else "not_run"
@@ -1523,6 +1669,7 @@ def run_job_v2(
                         temp_dir=attempt_temp_dir,
                         is_current=_is_current_factory(False, require_diarization=True),
                         launch_guard=lambda: store.transaction(db),
+                        budget=budget,
                     )
                     try:
                         diar_out = _invoke_stage(
@@ -1619,6 +1766,7 @@ def run_job_v2(
                 temp_dir=attempt_temp_dir,
                 is_current=_is_current_factory(use_fallback_none),
                 launch_guard=lambda: store.transaction(db),
+                budget=budget,
             )
             try:
                 asr_out = _invoke_stage(
@@ -1693,6 +1841,7 @@ def run_job_v2(
                         temp_dir=attempt_temp_dir,
                         is_current=_is_current_factory(True),
                         launch_guard=lambda: store.transaction(db),
+                        budget=budget,
                     )
                     try:
                         asr_out = _invoke_stage(
@@ -1738,6 +1887,7 @@ def run_job_v2(
                     temp_dir=attempt_temp_dir,
                     is_current=_is_current_factory(use_fallback_none),
                     launch_guard=lambda: store.transaction(db),
+                    budget=budget,
                 )
                 try:
                     align_out = _invoke_stage(
@@ -1771,6 +1921,7 @@ def run_job_v2(
                 align_rows,
                 diarize_rows if diar_outcome == "ready" else None,
                 total_samples,
+                effective_candidate.merge_rule,
             )
             if diar_outcome == "ready":
                 final_diar_state = merged_diar_state
@@ -2171,9 +2322,16 @@ def run_one_v2(
             # 同一台帳で既に別ワーカーが処理中の場合は二重処理せず即座に戻る。
             return None
 
+    baseline_swap: int | None = None
     if resource_checker is None and stage_runner is None:
         # ホスト排他の取得時と同じ検査を、本番の各工程の直前にも行う。
-        resource_checker = lambda: locks.check_resources(locks.observe_resources())  # noqa: E731
+        def resource_checker() -> str | None:
+            nonlocal baseline_swap
+            snapshot = locks.observe_resources()
+            deferral = locks.check_resources(snapshot, baseline_swap_bytes=baseline_swap)
+            if baseline_swap is None and deferral is None:
+                baseline_swap = snapshot.swap_bytes
+            return deferral
 
     effective_host_lock = host_lock_ctx
     if effective_host_lock is None and stage_runner is None:
@@ -2190,7 +2348,10 @@ def run_one_v2(
 
     try:
         lock_cm = effective_host_lock() if callable(effective_host_lock) else effective_host_lock
-        with lock_cm:
+        with lock_cm as lease:
+            if isinstance(lease, locks.HostLockLease) and lease.resources is not None:
+                # swap の増加は、排他を取って処理を始めた時点から数える。
+                baseline_swap = lease.resources.swap_bytes
             return _run_with_ledger(require_host="host" in locks.held_lock_levels())
     except locks.AudioDeferred as exc:
         # ホスト排他・資源待ち時は失敗カウントを増やさず対象ジョブを deferred へ更新する。

@@ -365,9 +365,11 @@ async function checkVa32MarkControlRapidTapFailureAndStopSummary() {
     assert.equal(retryBtn.hidden, false);
 
     failNext = false;
+    // 録音は続いている。再送は、押し直した時点ではなく最初に印を付けた位置を送る。
+    samples = 16000 * 35; seq = 35;
     await retryBtn.onclick();
     assert.equal(posts.length, 3);
-    assert.equal(posts[2].body.operation_id, posts[1].body.operation_id, "再送は同一 operation_id を維持する");
+    assert.deepEqual({...posts[2].body}, {...posts[1].body}, "再送は同一の本文（位置・operation_id）を維持する");
     assert.equal(ctrl.getMarks().length, 2);
 
     // 停止後確認ビュー: 未確認を保存済みと表示しない。
@@ -404,6 +406,7 @@ async function checkVa32MarkControlRapidTapFailureAndStopSummary() {
 
 async function checkVa33ResumeCardBatchNoNPlusOneAndSave() {
   const apiCalls = [], postCalls = [], opened = [];
+  let reviewVersion = 0;
   const apiFn = async (path, query) => {
     apiCalls.push({path, query: {...query}});
     return {
@@ -417,6 +420,7 @@ async function checkVa33ResumeCardBatchNoNPlusOneAndSave() {
           has_gap: true, failed: false, deferred: false, recording_count: 2, multiple_recordings: true,
           same_day_revisit: true, crosses_midnight: false, record_confirmed: false, mark_count: 2,
           resume_target: {audio_id: 5, transcript_version: 2, last_segment_n: 14, last_mark_id: 2},
+          review_version: reviewVersion,
         },
         {
           visit_id: 42, patient_id: 8, staff_id: 1, visit_date: "2026-12-28", start_time: "11:30",
@@ -478,6 +482,14 @@ async function checkVa33ResumeCardBatchNoNPlusOneAndSave() {
     await button(cardEl, "確認済み").onclick();
     assert.match(content(cardEl), /他の操作で更新されました/);
 
+    // 「更新」のあとは、ほかの職員の保存で進んだ版を送る。
+    reviewVersion = 9;
+    button(cardEl, "更新").onclick();
+    await cardEl.ready;
+    await button(cardEl, "確認済み").onclick();
+    assert.equal(postCalls.at(-1).body.expected_version, 9);
+    apiCalls.length = 1;
+
     // 全担当切替で all_staff=1 を1回照会する。
     button(cardEl, "全担当を表示").onclick();
     await cardEl.ready;
@@ -505,7 +517,7 @@ async function checkVa35SpeakerRoleAssignmentConflictAndDeletedAudio() {
   const speakerData = {
     diarization_visible: true,
     roles_visible: true,
-    diarization_version: 1,
+    diarization_version: 3,
     audio_playable: true,
     speaker_roles: {},
     impact_summary: {S1: {segment_count: 3, override_count: 1, reused_count: 2}},
@@ -556,13 +568,15 @@ async function checkVa35SpeakerRoleAssignmentConflictAndDeletedAudio() {
     assert.equal(posts[0].body.role, "patient");
     assert.equal(posts[0].body.display_name, "");
     assert.equal(posts[0].body.expected_version, 0);
+    assert.equal(posts[0].body.diarization_version, 3, "見ていた話者分離の版を送る");
+    assert.doesNotMatch(content(panel), /付け直してください/);
 
     // 版競合時は上書きせず警告を表示する。
     conflictRole = true;
     roleSelect.value = "family";
     await button(s1Card, "役割を保存").onclick();
     assert.equal(posts[1].body.expected_version, 1);
-    assert.match(content(s1Card), /他の操作で話者設定が更新されました/);
+    assert.match(content(s1Card), /更新されたため、保存していません/);
 
     // 発言ごとの分割（一部訂正）と取消。
     const segSection = find(panel, n => n.className?.includes("speaker-segment-override"));
@@ -644,6 +658,7 @@ async function checkVa37TriageFiltersPlaybackCorrectionAndImeGuard() {
       assert.ok(kinds.has(expected), `missing triage kind: ${expected}`);
     }
     assert.match(content(bar), /表示中のページ限定/);
+    assert.doesNotMatch(content(bar), /未確認のみ/);
 
     // 話者フィルタ適用 → 解除で元の位置へ復帰する。
     const spFilter = find(bar, n => n.getAttribute?.("aria-label") === "話者で絞り込み");
@@ -709,6 +724,42 @@ async function checkVa37TriageFiltersPlaybackCorrectionAndImeGuard() {
   }
 }
 
+async function checkRolesAreAssignedAgainAfterSeparatingAgain() {
+  const posts = [], reads = [];
+  const span = {segment_n: 0, char_start: 0, char_end: 5, start_sample: 0, end_sample: 16000, speaker_label: "S1", kind: "speech"};
+  const data = (diarization_version, extra = {}) => ({diarization_visible: true, roles_visible: true, diarization_version,
+    audio_playable: true, speaker_roles: {}, speaker_role_versions: {S1: 1}, roles_need_reassign: true,
+    segments: [{segment_n: 0, text: "合成の発言", override_version: 0, machine_spans: [span], spans: []}], ...extra});
+  const panel = sandbox.speakerRoleAssignmentPanel({
+    visit: VISIT, patient: PATIENT, audioId: 5, version: 2, speakerData: data(1), playable: true,
+    apiFn: async (path, query) => {reads.push({path, query: {...query}}); return data(2);},
+    postFn: async (op, body) => {
+      posts.push({...body});
+      if (body.diarization_version !== 2) throw Object.assign(new Error("conflict"), {code: "version_conflict"});
+      return {version: body.expected_version + 1};
+    },
+  });
+  document.body.append(panel);
+  try {
+    assert.match(content(panel), /以前に付けた役割は、今の話者分離と照合できないため使っていません/);
+    const save = async () => {
+      find(panel, n => n.getAttribute?.("aria-label") === "話者Aの役割").value = "family";
+      await button(panel, "役割を保存").onclick();
+    };
+    await save();
+    assert.equal(posts[0].diarization_version, 1);
+    // 断られた後は、その場で今の話者分離を読み直して保存できる。
+    await button(panel, "話者を再読込").onclick();
+    assert.equal(reads[0].path, "hc/transcript-speakers");
+    assert.equal(button(panel, "話者を再読込"), null);
+    await save();
+    assert.deepEqual([posts[1].diarization_version, posts[1].expected_version], [2, 1]);
+    assert.match(content(panel), /「家族」で保存しました/);
+  } finally {
+    panel.remove();
+  }
+}
+
 async function checkReviewMarksCanBeCleared() {
   const posts = [];
   const mark = (correction_id, action, char_start, char_end) => ({correction_id, action, char_start, char_end});
@@ -753,7 +804,60 @@ async function checkReviewMarksCanBeCleared() {
   }
 }
 
+// 保存を待つ間に別の発言へ移っても、結果は送った発言にだけ付く。割り当てた話者は一覧と絞り込みにも使う。
+async function checkCorrectionStaysWithItsStatementAndAssignedSpeakers() {
+  const segments = [
+    {n: 0, text: "朝の薬は飲んでいます", speakers: [{source: "speaker_role", role: "family", speaker_label: "S1"}]},
+    {n: 1, text: "夕の薬も飲んでいます", speakers: [{source: "segment_override", role: "patient", speaker_label: ""}]},
+    {n: 2, text: "昼は忘れます"},
+  ];
+  const corrections = {};
+  let release;
+  const bar = sandbox.transcriptTriageBar({
+    visit: VISIT, patient: PATIENT, audioId: 5, version: 2, segments, marks: [], segmentMarks: {}, corrections,
+    speakerData: {diarization_state: "ready", spans_by_segment: {
+      0: [{speaker_label: "S1", kind: "speech"}], 1: [{speaker_label: "unknown", kind: "unknown"}],
+      2: [{speaker_label: "unknown", kind: "unknown"}]}},
+    onFilterChange: info => {bar.lastFilter = info;},
+    onCorrectionSave: () => new Promise(resolve => {release = resolve;}),
+  });
+  document.body.append(bar);
+  try {
+    assert.deepEqual([...bar.getTriageItems()].filter(item => item.kind === "unknown_speaker").map(item => item.segment_n), [2]);
+    assert.match(content(bar), /話者不明/);
+    assert.doesNotMatch(content(bar), /unknown_speaker/);
+    const speaker = find(bar, n => n.getAttribute?.("aria-label") === "話者で絞り込み");
+    assert.deepEqual(speaker.options.map(o => o.value).sort(), ["", "role:family", "role:patient", "unknown"]);
+    for (const [value, expected] of [["role:patient", [1]], ["unknown", [2]]]) {
+      speaker.value = value;
+      speaker.onchange();
+      assert.deepEqual([...bar.lastFilter.matchedSegments], expected);
+    }
+    button(bar, "絞り込みを解除").onclick();
+    while (bar.getCurrentSegment() !== 0) button(bar, "前の発言").onclick();
+
+    find(bar, n => n.getAttribute?.("aria-label") === "訂正後の文").value = "朝の薬は残っています";
+    const saving = button(bar, "訂正を保存").onclick();
+    button(bar, "次の発言").onclick();
+    assert.equal(bar.getCurrentSegment(), 1);
+    const start = find(bar, n => n.getAttribute?.("aria-label") === "訂正開始位置");
+    start.value = "3";
+    release({version: 1, correction_id: 70});
+    await saving;
+    assert.deepEqual(Object.keys(corrections), ["0"]);
+    assert.equal(corrections[0].confirmed_text, "朝の薬は残っています");
+    assert.equal(start.value, "3", "the position being chosen on the next statement stays");
+    assert.match(content(bar), /前に選んでいた発言の訂正を保存しました/);
+    assert.match(content(bar), /確認文: 認識原文のまま/);
+  } finally {
+    bar.remove();
+    await runTimers();
+  }
+}
+
 module.exports = [
+  collected("VA37-3 a correction stays with its statement, assigned speakers win", checkCorrectionStaysWithItsStatementAndAssignedSpeakers),
+  collected("VA35-2 roles are assigned again after the speakers were separated again", checkRolesAreAssignedAgainAfterSeparatingAgain),
   collected("VA37-2 transcriptTriageBar clears inaudible and needs-check marks", checkReviewMarksCanBeCleared),
   collected("VA24-1 speaker badges, overlap, gap separation and deduplication", checkVa24SpeakerBadgesAndDeduplication),
   collected("VA24-2 fetchPageSpeakers 100/101 pagination, fallback and demo", checkVa24FetchPageSpeakers100101AndFallback),

@@ -368,3 +368,10 @@ def test_runtime_requirements_and_macos_matrix():
         assert matrix["runtimes"][name]["verification_steps"]
         assert matrix["runtimes"][name]["unverified_items"]
         assert matrix["runtimes"][name]["rollback_steps"]
+
+
+@pytest.mark.parametrize("status", [[], {}, ["ok"], None, 1])
+def test_a_stage_status_of_the_wrong_type_is_an_invalid_payload(status):
+    assert probe._parse_stage_payload(json.dumps(_ok_payload()).encode("utf-8")) is not None
+    payload = _ok_payload(**{probe.STAGES[0]: {"status": status, "elapsed_ms": 1}})
+    assert probe._parse_stage_payload(json.dumps(payload).encode("utf-8")) is None

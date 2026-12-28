@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -172,7 +173,7 @@ def _install_two_candidates_and_approve(root: Path, criteria_path: Path, level: 
             "asr": {"method": "mlx_whisper", "runtime_version": "1.0", "quantization": "8bit"},
             "aligner": {"method": "none"},
             "diarizer": {"method": "fluidaudio_diarizer", "runtime_version": "1.0"},
-            "merge_rule": {"rule": "turn_boundary_v1", "version": "1.0"},
+            "merge_rule": {"rule": "overlap_weighted", "version": "1.0"},
             "device_policy": "auto_local",
             "artifacts": [
                 {"role": "asr_weights", "relpath": "asr.bin", "size": 12, "sha256": sha_b},
@@ -410,7 +411,16 @@ def test_reservation_expiry_cancel_and_restore_rules(tmp_path, monkeypatch):
             now=10121.0,
             criteria_path=criteria_path,
         )
+        # この試験の構成は実行ファイルを持たないので、本番でも動かせない。検査を差し替えない限り切り替えない。
+        checks = []
+
+        def check_stages(*_args, **_kwargs):
+            checks.append(set(switch.audio_locks.held_lock_levels()))
+
+        monkeypatch.setattr(switch.audio_pipeline, "check_candidate_stages", check_stages)
         c3 = switch.commit_if_ready(env.root, db, now=10122.0, criteria_path=criteria_path)
+        # モデルを読み込む検査は、ほかの重い処理と重ならない排他の中で行う。
+        assert len(checks) == 1 and "host" in checks[0]
         assert c3["committed"] is True and c3["active"]["config_digest"] == cand_b.config_digest
 
         switch.change(handler, {"action": "restore"}, now=10130.0, criteria_path=criteria_path)
@@ -485,4 +495,55 @@ def test_the_check_before_a_switch_passes_only_a_measured_complete_probe(tmp_pat
             "stages": tuple(audio_probe.StageResult(stage=name, status="ok") for name in audio_probe.STAGES), **changed})
 
     monkeypatch.setattr(audio_probe, "run_probe", run_probe)
-    assert switch._default_synthetic_check(root, {"config_digest": "1" * 64, "diarizer_mode": "none"}) == expected
+    target = {"config_digest": "1" * 64, "diarizer_mode": "none"}
+    checked = []
+    monkeypatch.setattr(
+        switch.audio_pipeline, "check_candidate_stages",
+        lambda _root, cand, pcm, **_kw: checked.append((cand, pcm)))
+    assert switch._default_synthetic_check(root, target) == expected
+    # 隔離の検査に合格した構成だけ、本番と同じ取り決めで全工程も確かめる。
+    assert checked == ([(candidate, audio_probe.FIXED_PROBE_INPUT)] if expected[0] else [])
+
+    for error, code in (
+        (audio_isolation.AudioReleasePending(("synthetic",)), "audio_release_pending"),
+        (audio_isolation.AudioIsolationError("audio_stage_eof"), "audio_stage_failed"),
+    ):
+        def refuse(*_args, _error=error, **_kwargs):
+            raise _error
+
+        monkeypatch.setattr(switch.audio_pipeline, "check_candidate_stages", refuse)
+        assert switch._default_synthetic_check(root, target) == (False, code if expected[0] else "audio_stage_failed")
+
+
+@pytest.mark.parametrize("status", ["reserved", "committing"])
+def test_a_server_of_another_ledger_leaves_the_reservation_untouched(tmp_path, monkeypatch, status):
+    criteria_path, level = _make_criteria(tmp_path)
+    env = _setup_office(tmp_path, monkeypatch, switch_enabled=True)
+    cand, *_rest = _install_two_candidates_and_approve(env.root, criteria_path, level, now_ts=10000.0)
+    handler = _make_handler(env.server, user=env.admin_user, cookie=env.admin_cookie)
+    switch.change(handler, {
+        "action": "plan", "target_config_digest": cand.config_digest, "target_diarizer_mode": "none",
+        "expected_version": 0, "ttl_seconds": 600,
+    }, now=10010.0, criteria_path=criteria_path)
+    _code, planned = handler.responses[-1]
+    switch.change(handler, {
+        "action": "reserve", "operation_id": planned["operation_id"], "expected_version": 0,
+        "plan_digest": planned["plan_digest"],
+    }, now=10020.0, criteria_path=criteria_path)
+    assert handler.responses[-1][0] == 202
+    switch._save_switch_state(env.root, {**switch._load_switch_state_raw(env.root), "status": status})
+    before = (env.root / switch.SWITCH_STATE_REL).read_bytes()
+
+    other_path = tmp_path / "other-office" / "homecare.db"
+    other_path.parent.mkdir(mode=0o700)
+    other = sqlite3.connect(other_path)
+    try:
+        # 期限後でも、別の台帳のサーバーは予約を失効にもしない。
+        for now in (10030.0, 99999.0):
+            result = switch.commit_if_ready(
+                env.root, other, now=now, criteria_path=criteria_path, synthetic_checker=lambda *_a: (True, None))
+            assert result == {"committed": False, "status": status, "reason": "office_mismatch"}
+    finally:
+        other.close()
+    assert (env.root / switch.SWITCH_STATE_REL).read_bytes() == before
+    assert not (env.root / audio_approval.ACTIVE_POINTER_REL).exists()

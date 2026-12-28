@@ -83,6 +83,8 @@ def _make_candidate_entry(
     w = _write_artifact(gen_dir / "asr/weights.bin", weights_bytes)
     artifacts.append({"role": "asr_weights", "relpath": "asr/weights.bin", **w})
     if aligner_method != "none":
+        aw = _write_artifact(gen_dir / "aligner/weights.bin", b"synth-align-weights")
+        artifacts.append({"role": "aligner_weights", "relpath": "aligner/weights.bin", **aw})
         d = _write_artifact(gen_dir / "aligner/dict.txt", dict_bytes)
         artifacts.append({"role": "aligner_dictionary", "relpath": "aligner/dict.txt", **d})
     if diarizer_method != "none":
@@ -1033,6 +1035,10 @@ def test_a_failed_v2_recording_is_retried_by_v1_after_v2_is_turned_off(env, monk
     monkeypatch.setattr(pipeline, "ready_v2", lambda *a, **kw: False)
     monkeypatch.setattr(transcription.engine, "approved", lambda _root: {"engine": "a" * 64, "model": "b" * 64})
     monkeypatch.setattr(transcription, "time", SimpleNamespace(time=lambda: NOW_BASE + 20))
+    # v2 を選んだまま使えないだけなら、旧方式へは回さない。
+    assert _ENQUEUE(db, audio_id, root=root, retry=True) is False
+    assert db.execute(jobs, (audio_id,)).fetchone()[0] == 1
+    (root / approval.ACTIVE_POINTER_REL).unlink()
     assert _ENQUEUE(db, audio_id, root=root, retry=True) is True
     # 失敗した v2 のジョブ行が残ると、v1 も v2 も取りに行かず queued のまま止まる。
     assert db.execute(jobs, (audio_id,)).fetchone()[0] == 0
@@ -1266,13 +1272,42 @@ def test_default_host_lock_context_allows_idle_defers_busy_and_fails_closed(env)
         cfg_path.unlink(missing_ok=True)
 
 
-def test_a_stage_gets_its_weights_even_when_a_dictionary_is_listed_first():
+def test_a_stage_gets_its_weights_and_never_another_artifact_instead():
     from types import SimpleNamespace as Art
 
     dictionary = Art(role="aligner_dictionary", executable=False)
     weights = Art(role="aligner_weights", executable=False)
     engine = Art(role="aligner_engine", executable=True)
-    assert pipeline._stage_model_artifact([dictionary, engine, weights], "aligner") is weights
-    # 重みを持たない承認済みの構成は、これまでどおり最初の付属物を使う。
-    assert pipeline._stage_model_artifact([dictionary, engine], "aligner") is dictionary
-    assert pipeline._stage_model_artifact([engine], "aligner") is None
+    listed = Art(artifacts=[dictionary, engine, weights])
+    assert pipeline._stage_artifact(listed, "align", "aligner_weights") is weights
+    # 重みが無い構成で、辞書をモデルとして渡さない。
+    with pytest.raises(isolation.AudioIsolationError) as refused:
+        pipeline._stage_artifact(Art(artifacts=[dictionary, engine]), "align", "aligner_weights")
+    assert refused.value.code == "audio_entity_changed"
+
+
+def test_swap_growth_is_counted_from_the_moment_the_host_lock_was_taken(env, monkeypatch):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    audio_id = _record_audio(db, actor, _new_visit(db, actor, patient))
+    assert pipeline.enqueue_v2(db, audio_id, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+
+    def _snapshot(swap_bytes):
+        return locks.ResourceSnapshot(
+            pressure=1, headroom_bytes=4 * 1024**3, swap_bytes=swap_bytes, observed_at=2.0)
+
+    at_lock = 64 * 1024**2
+    lease = locks.HostLockLease(
+        operation="audio_job", switch_dir_present=False, admission_enabled=False, protection_mode="none",
+        resources=_snapshot(at_lock))
+    # 排他を取ってから最初の工程までの間に、許容量を超えて増えた。
+    monkeypatch.setattr(
+        locks, "observe_resources", lambda **_kw: _snapshot(at_lock + locks.MAX_SWAP_GROWTH_BYTES + 1))
+    order: list[str] = []
+    standard = _standard_stage_runner(order)
+    monkeypatch.setattr(pipeline, "_default_stage_runner", lambda _root, stage, ctx: standard(stage, ctx))
+    result = pipeline.run_one_v2(
+        db, root=root, host_lock_ctx=lambda: nullcontext(lease), now_fn=lambda: NOW_BASE + 10,
+        criteria_path=env["criteria_path"],
+    )
+    assert order == []
+    assert (result["status"], result["reason"], result["failure_count"]) == ("deferred", locks.DEFER_SWAP, 0)

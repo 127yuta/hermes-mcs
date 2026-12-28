@@ -26,7 +26,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import nullcontext, suppress
+from contextlib import suppress
 import copy
 import fcntl
 import hashlib
@@ -50,6 +50,11 @@ import safe_io
 SCHEMA_VERSION = 1
 DIAGNOSTIC_ONLY = True
 APPROVAL_ELIGIBLE = False
+
+# 測定条件の名前。分割か統合の処理が変わったら変え、以前の測定と同じ条件として比べないようにする。
+# 値は local_chat_audio_runs の計画と揃える。
+DEFAULT_CHUNKING_VERSION = "chunk_v2"
+DEFAULT_MERGE_VERSION = "overlap_weighted"
 
 RUNS_DIR_REL = Path("data/homecare_audio_runs")
 STATE_FILENAME = "state.json"
@@ -587,8 +592,8 @@ def build_series_plan(
     *,
     candidates: list[dict[str, Any]],
     device_profile: dict[str, Any] | str,
-    chunking_version: str = "chunk_v1",
-    merge_version: str = "turn_boundary_v1",
+    chunking_version: str = DEFAULT_CHUNKING_VERSION,
+    merge_version: str = DEFAULT_MERGE_VERSION,
     warm_repeats: int = DEFAULT_WARM_REPEATS,
     voice_spec: dict[str, str] | list[str] | None = None,
     baseline_asr: dict[str, Any] | None = None,
@@ -635,8 +640,8 @@ def normalize_plan(raw: Any) -> dict[str, Any]:
     if raw.get("diagnostic_only", True) is not True or raw.get("approval_eligible", False) is not False:
         raise ValueError("bad_plan")
 
-    chunking_version = raw.get("chunking_version", "chunk_v1")
-    merge_version = raw.get("merge_version", "turn_boundary_v1")
+    chunking_version = raw.get("chunking_version", DEFAULT_CHUNKING_VERSION)
+    merge_version = raw.get("merge_version", DEFAULT_MERGE_VERSION)
     if (
         type(chunking_version) is not str or not TOKEN_RE.fullmatch(chunking_version.strip())
         or type(merge_version) is not str or not TOKEN_RE.fullmatch(merge_version.strip())
@@ -956,22 +961,25 @@ def build_default_runners(
         pcm_bytes: bytes,
         total_samples: int,
         *,
-        work_dir: Path,
+        budget: isolation.StageBudget,
+        ctx: dict[str, Any],
         asr_rows: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
-        argv = audio_pipeline._generation_stage_command(root_path, stage, cand)
-        rows, _out_bytes = isolation.run_stage(
+        output = audio_pipeline.run_candidate_stage(
+            root_path,
             stage,
-            pcm_bytes,
-            total_samples,
-            argv,
-            deadline=time.monotonic() + isolation.STAGE_LIMITS[stage].timeout_s,
-            current=lambda: True,
-            launch_guard=nullcontext,
+            cand,
+            total_samples=total_samples,
+            budget=budget,
+            temp_root=Path(ctx["work_dir"]),
+            pcm_source=pcm_bytes,
             asr_rows=asr_rows,
-            temp_root=work_dir,
+            on_child=ctx.get("on_child"),
         )
-        return rows
+        budget.spend(stage, output.output_bytes)
+        if stage == "asr":
+            isolation.validate_asr(output.rows, total_samples, allow_empty=False)
+        return output.rows
 
     def _baseline_asr_runner(ctx: dict[str, Any]) -> dict[str, Any]:
         base_cfg = ctx.get("baseline_asr") or {}
@@ -981,15 +989,15 @@ def build_default_runners(
         pcm_bytes = ctx["pcm_bytes"]
         sample_rate = int(ctx["sample_rate"])
         total_samples = len(pcm_bytes) // corpus.SAMPLE_WIDTH
-        work_dir = Path(ctx["work_dir"])
         t0 = time.monotonic()
+        budget = isolation.StageBudget.start()
         try:
-            asr_rows = _run_stage_with_candidate(cand, "asr", pcm_bytes, total_samples, work_dir=work_dir)
+            asr_rows = _run_stage_with_candidate(cand, "asr", pcm_bytes, total_samples, budget=budget, ctx=ctx)
             t_asr = time.monotonic()
             align_rows: list[dict[str, Any]] = []
             if cand.aligner.get("method", "none") != "none":
                 align_rows = _run_stage_with_candidate(
-                    cand, "align", pcm_bytes, total_samples, work_dir=work_dir, asr_rows=asr_rows,
+                    cand, "align", pcm_bytes, total_samples, budget=budget, ctx=ctx, asr_rows=asr_rows,
                 )
             t_align = time.monotonic()
         except Exception as exc:  # noqa: BLE001
@@ -1022,7 +1030,6 @@ def build_default_runners(
         sample_rate = int(ctx["sample_rate"])
         pcm_bytes = ctx["pcm_bytes"]
         total_samples = len(pcm_bytes) // corpus.SAMPLE_WIDTH
-        work_dir = Path(ctx["work_dir"])
         diar_profile = cand_plan["diarizer_profile"]
         mode = ctx["mode"]
 
@@ -1050,6 +1057,7 @@ def build_default_runners(
             return {"ok": False, "error_code": "not_available"}
 
         t0 = time.monotonic()
+        budget = isolation.StageBudget.start()
         timings: dict[str, float | None] = {"asr": None, "align": None, "diarize": None, "merge": None}
         try:
             if mode == MODE_DIARIZATION_STAGE:
@@ -1068,21 +1076,21 @@ def build_default_runners(
                 align_rows = list(base_out.get("aligned_words") or [])
             else:
                 t_a0 = time.monotonic()
-                asr_rows = _run_stage_with_candidate(cand, "asr", pcm_bytes, total_samples, work_dir=work_dir)
+                asr_rows = _run_stage_with_candidate(cand, "asr", pcm_bytes, total_samples, budget=budget, ctx=ctx)
                 t_a1 = time.monotonic()
                 timings["asr"] = max(0.0, t_a1 - t_a0)
                 align_rows = []
                 if cand.aligner.get("method", "none") != "none":
                     t_al0 = time.monotonic()
                     align_rows = _run_stage_with_candidate(
-                        cand, "align", pcm_bytes, total_samples, work_dir=work_dir, asr_rows=asr_rows,
+                        cand, "align", pcm_bytes, total_samples, budget=budget, ctx=ctx, asr_rows=asr_rows,
                     )
                     timings["align"] = max(0.0, time.monotonic() - t_al0)
 
             diar_rows: list[dict[str, Any]] | None = None
             if diar_profile != "none":
                 t_d0 = time.monotonic()
-                diar_rows = _run_stage_with_candidate(cand, "diarize", pcm_bytes, total_samples, work_dir=work_dir)
+                diar_rows = _run_stage_with_candidate(cand, "diarize", pcm_bytes, total_samples, budget=budget, ctx=ctx)
                 timings["diarize"] = max(0.0, time.monotonic() - t_d0)
 
             t_m0 = time.monotonic()
@@ -1097,20 +1105,8 @@ def build_default_runners(
                     for row in asr_rows
                 ]
             else:
-                words = align_rows or [
-                    {
-                        "word_index": idx,
-                        "segment_n": row["n"],
-                        "char_start": 0,
-                        "char_end": len(row["text"]),
-                        "start_sample": row["start_sample"],
-                        "end_sample": row["end_sample"],
-                        "status": "aligned",
-                    }
-                    for idx, row in enumerate(asr_rows)
-                ]
-                merged = audio_merge.merge_words_with_diarization(
-                    asr_rows, words, {"status": "ok", "segments": diar_rows}, total_samples,
+                merged = audio_merge.merge_by_rule(
+                    asr_rows, align_rows, diar_rows, total_samples, cand.merge_rule,
                 )
                 hyp_segments = merged.to_eval_segments()
             timings["merge"] = max(0.0, time.monotonic() - t_m0)
@@ -1495,7 +1491,8 @@ def reconcile_run(
             rel_ok, _rel_reason = _check_release(
                 release_verifier, root_path=Path(root), run_dir=run_dir, check_host_lock=True,
             )
-            cleaned_ok, removed_count = _cleanup_scoped_work_dir(run_dir, valid_id)
+            # 残った子を次の確認でも見つけられるよう、解放を確かめるまで作業領域を消さない。
+            cleaned_ok, removed_count = _cleanup_scoped_work_dir(run_dir, valid_id) if rel_ok else (False, 0)
             recovered = cleaned_ok and rel_ok
 
             for cand in state.get("candidates") or []:
@@ -1511,7 +1508,7 @@ def reconcile_run(
             state["error_code"] = _sanitize_error_code_str(state.get("error_code") or "audio_stage_eof")
             state["recovery_verified"] = recovered
             state["recovery_required"] = not recovered
-            state["orphan_cleanup_performed"] = bool(work_present)
+            state["orphan_cleanup_performed"] = bool(work_present and rel_ok)
             state["cleaned_artifacts_count"] = int(state.get("cleaned_artifacts_count", 0)) + removed_count
             state["updated_at"] = now
             state["finished_at"] = state.get("finished_at") or now
@@ -1524,7 +1521,8 @@ def reconcile_run(
                 release_verifier, root_path=Path(root), run_dir=run_dir, check_host_lock=True,
             )
             cleaned_ok, removed_count = (
-                _cleanup_scoped_work_dir(run_dir, valid_id) if work_present else (True, 0)
+                (True, 0) if not work_present
+                else _cleanup_scoped_work_dir(run_dir, valid_id) if rel_ok else (False, 0)
             )
             recovered = cleaned_ok and rel_ok
             if work_present and cleaned_ok:
@@ -1975,6 +1973,21 @@ def run_series(
         state["updated_at"] = time.time()
         _write_private_json_atomic(state_path, state, MAX_STATE_BYTES)
 
+    def _record_work(child_pgid: int | None = None) -> None:
+        """作業領域の持ち主と、いま動いている隔離子プロセスを記録する。強制終了後の復帰確認が読む。"""
+        _write_private_json_atomic(
+            work_dir / WORK_MANIFEST_FILENAME,
+            {
+                "run_id": valid_id,
+                "pid": os.getpid(),
+                "pgid": os.getpgrp(),
+                "child_pgid": child_pgid,
+                "created_at": now,
+                "pcm_sha256": pcm_sha256,
+            },
+            MAX_WORK_MANIFEST_BYTES,
+        )
+
     def _is_cancelled() -> bool:
         if cancel_path.exists():
             return True
@@ -2050,7 +2063,11 @@ def run_series(
 
         return None, None, host_sample, verified_pcm
 
-    _save_state()
+    try:
+        _save_state()
+    except BaseException:
+        _release_locks()
+        raise
 
     candidate_summaries: list[dict[str, Any]] = []
     manifest: dict[str, Any] | None = None
@@ -2068,19 +2085,7 @@ def run_series(
     try:
         # 1. 作業領域作成と作業マニフェスト記録
         safe_io.make_private_dirs(work_dir)
-        work_manifest_path = work_dir / WORK_MANIFEST_FILENAME
-        _write_private_json_atomic(
-            work_manifest_path,
-            {
-                "run_id": valid_id,
-                "pid": os.getpid(),
-                "pgid": os.getpgrp(),
-                "child_pgid": None,
-                "created_at": time.time(),
-                "pcm_sha256": None,
-            },
-            MAX_WORK_MANIFEST_BYTES,
-        )
+        _record_work()
 
         # ホスト排他取得失敗時は即座に保留とする。
         if host_defer_code is not None:
@@ -2140,18 +2145,7 @@ def run_series(
 
                 pcm_path = work_dir / PCM_FILENAME
                 safe_io.atomic_write(str(pcm_path), lambda f: f.write(pcm_bytes), mode=0o600, binary=True, makedirs=False)
-                _write_private_json_atomic(
-                    work_manifest_path,
-                    {
-                        "run_id": valid_id,
-                        "pid": os.getpid(),
-                        "pgid": os.getpgrp(),
-                        "child_pgid": None,
-                        "created_at": now,
-                        "pcm_sha256": pcm_sha256,
-                    },
-                    MAX_WORK_MANIFEST_BYTES,
-                )
+                _record_work()
 
                 state["synthesis"].update({
                     "status": "completed",
@@ -2202,6 +2196,7 @@ def run_series(
                                 "chunking_version": resolved_plan["chunking_version"],
                                 "device_profile": copy.deepcopy(resolved_plan["device_profile"]),
                                 "work_dir": work_dir,
+                                "on_child": _record_work,
                             })
                             t1 = time.monotonic()
                             if not isinstance(base_res, dict) or base_res.get("ok") is not True:
@@ -2402,6 +2397,7 @@ def run_series(
                                     "merge_version": resolved_plan["merge_version"],
                                     "device_profile": copy.deepcopy(resolved_plan["device_profile"]),
                                     "work_dir": work_dir,
+                                    "on_child": _record_work,
                                 })
                                 t_end = time.monotonic()
                                 host_after = _observe_host()
@@ -2554,8 +2550,8 @@ def run_series(
             "current_trial_kind": None,
             "current_repeat_index": None,
         })
-        cleaned_ok, removed_count = _cleanup_scoped_work_dir(run_dir, valid_id)
         rel_ok, rel_code = _check_release(release_verifier, root_path=root_path, run_dir=run_dir)
+        cleaned_ok, removed_count = _cleanup_scoped_work_dir(run_dir, valid_id) if rel_ok else (False, 0)
         recovery_ok = cleaned_ok and rel_ok
         state["recovery_verified"] = recovery_ok
         state["recovery_required"] = not recovery_ok

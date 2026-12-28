@@ -10,12 +10,14 @@ import time
 
 import pytest
 
+import homecare_api
 import homecare_audio as audio
 import homecare_audio_consent as consent
 import homecare_memos
 import homecare_schema_contract as schema_contract
 import homecare_store
 import homecare_testkit as kit
+import homecare_transcript_curation as curation
 import homecare_visits
 import pharmacy_hearing_origins as origins
 import pharmacy_records_reports as records
@@ -358,3 +360,43 @@ def test_migration_0081_to_0082_preserves_fk_children_and_enforces_append_only(t
     finally:
         upgraded.close()
         fresh.close()
+
+
+def test_only_the_latest_statement_is_offered_and_only_to_a_signed_in_reader(tmp_path):
+    db = kit.connect(tmp_path / "homecare.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        visit = homecare_visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )["visit_id"]
+        aid = _seed_transcript(db, actor, patient, visit, BODY_V0)
+        _insert_transcript_fact(db, actor, patient, visit, aid, 1, 0, 0, BODY_V0)
+        signed_in = {"staff_id": actor, "auth_method": "session"}
+
+        def read(context, **params):
+            return homecare_api.read(db, "pharmacy/hearings", {"patient": str(patient), "visit": str(visit), **params},
+                                     registry=kit.REGISTRY, allowed=None, actor_context=context)
+
+        def offered(context):
+            return [(row["field"], row["body"]) for row in read(context, sources="1")["sources"]
+                    if row["source_kind"] == "transcript"]
+
+        # サインインしていない読取りには、候補の一覧でも保存済みの聞き取りでも、会話の文を返さない。
+        assert [row["quote"] for row in read(signed_in)["items"]] == [BODY_V0]
+        for params in ({}, {"sources": "1"}):
+            for shown in (read(None, actor=str(actor), **params), read({"staff_id": actor, "resident": True}, **params)):
+                assert "合成薬" not in json.dumps(shown, ensure_ascii=False)
+
+        assert offered(signed_in) == [("seg:0:c:0", BODY_V0)]
+        for version, (start, end, corrected) in enumerate(((0, 1, "夕"), (5, 7, "BB"))):
+            with homecare_store.transaction(db):
+                curation.add_correction_tx(
+                    db, patient_id=patient, visit_id=visit, audio_id=aid, transcript_version=1, segment_n=0,
+                    char_start=start, char_end=end, action="correct", corrected_text=corrected, expected_version=version,
+                    operation_id=f"op-latest-only-{version}", actor=actor, actor_context=signed_in)
+        assert offered(signed_in) == [("seg:0:c:2", "夕に合成薬BBを飲み忘れることがあります。")]
+        assert read(signed_in)["items"] == [], "訂正前の発言から作った聞き取りは、今の聞き取りとして出さない"
+    finally:
+        db.close()

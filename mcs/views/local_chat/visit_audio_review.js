@@ -1028,16 +1028,11 @@ function visitAudioReviewResumeCard({
   }
   syncToggle();
 
-  const reviewVersions = new Map();
-
   async function saveState(item, nextState, btn, rowStatus) {
     const target = item.resume_target;
     if (!target || btn.disabled) return;
     btn.disabled = true;
-    const key = `${item.visit_id}:${target.audio_id}:${target.transcript_version}`;
-    const expectedVersion = reviewVersions.has(key)
-      ? reviewVersions.get(key)
-      : (Number.isInteger(item.review_version) ? item.review_version : 0);
+    const expectedVersion = Number.isInteger(item.review_version) ? item.review_version : 0;
     rowStatus.textContent = "確認状態を保存しています…";
     try {
       const res = await audioReviewCallPost(postFn, "audio.review.save", {
@@ -1050,8 +1045,7 @@ function visitAudioReviewResumeCard({
         last_mark_id: target.last_mark_id ?? null,
         expected_version: expectedVersion,
       }, {quiet: true});
-      if (Number.isInteger(res?.review?.version)) reviewVersions.set(key, res.review.version);
-      else reviewVersions.set(key, expectedVersion + 1);
+      item.review_version = Number.isInteger(res?.review?.version) ? res.review.version : expectedVersion + 1;
       const label = nextState === "reviewed" ? "確認済み" : nextState === "unused" ? "今回は使わない" : "確認保留";
       rowStatus.textContent = `${label}として保存しました（訪問記録の確定とは別管理です）。`;
       item.state = nextState;
@@ -1294,6 +1288,9 @@ function speakerRoleAssignmentPanel({
     } else if (!groups.length) {
       nodes.push(el("p", "割り当て対象の話者区間はありません。", "hc-quiet"));
     } else {
+      if (data.roles_need_reassign) {
+        nodes.push(el("p", "以前に付けた役割は、今の話者分離と照合できないため使っていません。話者ごとに発言を確かめて付け直してください。", "state-note"));
+      }
       nodes.push(el("p", "匿名番号は自動で役割に変換されません。役割だけでも保存でき、名簿検索は不要です。", "hc-quiet"));
 
       for (const group of groups) {
@@ -1418,7 +1415,7 @@ function speakerRoleAssignmentPanel({
               speaker_label: group.label,
               role: roleValue,
               display_name: roleValue === "cleared" ? "" : displayNameValue.trim(),
-              diarization_version: data.diarization_version || 0,
+              diarization_version: data.diarization_version,
               expected_version: expectedVersion,
               operation_id: audioReviewOpId("role"),
             }, {quiet: true});
@@ -1440,11 +1437,18 @@ function speakerRoleAssignmentPanel({
             onUpdated?.({kind: "speaker_role", speaker_label: group.label, result: saved});
           } catch (error) {
             rowFeedback.setAttribute("role", "alert");
-            rowFeedback.textContent = error?.code === "version_conflict"
-              ? "他の操作で話者設定が更新されました。最新の状態を読み込んでからやり直してください。"
-              : error?.code === "audio_not_allowed"
-                ? "原音または話者分離の同意が無効になったため保存できません。文字の閲覧は続けられます。"
-                : (error?.message || "話者の役割を保存できませんでした。");
+            if (error?.code === "version_conflict") {
+              rowFeedback.replaceChildren(
+                "話者分離か話者の役割が更新されたため、保存していません。最新の状態を読み込んでから、もう一度選んでください。",
+                el("button", "話者を再読込", "text-button", {type: "button", onclick: async () => {
+                  await reload();
+                  statusLine.focus({preventScroll: true});
+                }}));
+              return;
+            }
+            rowFeedback.textContent = error?.code === "audio_not_allowed"
+              ? "原音または話者分離の同意が無効になったため保存できません。文字の閲覧は続けられます。"
+              : (error?.message || "話者の役割を保存できませんでした。");
           } finally {
             saving = false;
           }
@@ -1616,14 +1620,14 @@ function audioReviewBuildTriageItems({
         : mark.status === "boundary"
           ? `訪問中の印（発言の境界付近${mark.label ? `・${mark.label}` : ""}）`
           : `訪問中の印${mark.label ? `（${mark.label}）` : ""}`;
-      items.push({kind: "mark", segment_n: targetN, reason, mark, unreviewed: true});
+      items.push({kind: "mark", segment_n: targetN, reason, mark});
     }
   }
 
   // 2. 録音の欠け
   if (hasGap) {
     const firstN = segments[0]?.n ?? segments[0]?.segment_n ?? null;
-    items.push({kind: "gap", segment_n: firstN, reason: "録音に届いていない区間があります", unreviewed: true});
+    items.push({kind: "gap", segment_n: firstN, reason: "録音に届いていない区間があります"});
   }
 
   // 話者データのマップ化
@@ -1640,6 +1644,11 @@ function audioReviewBuildTriageItems({
       if (list.length) spansBySeg.set(n, list);
     }
   }
+  // 職員が割り当てた話者は、機械の判定より優先する（発言の一覧と同じ）。
+  for (const seg of segments) {
+    const assigned = seg.speakers?.filter(sp => sp.source !== "unassigned") || [];
+    if (assigned.length) spansBySeg.set(seg.n ?? seg.segment_n, assigned);
+  }
 
   for (const seg of segments) {
     const n = seg.n ?? seg.segment_n;
@@ -1655,27 +1664,27 @@ function audioReviewBuildTriageItems({
         : hasCorrection
           ? "訂正履歴がある発言（原文比較を確認）"
           : "否定・言い直し表現を含むため確認";
-      items.push({kind: "negation_or_correction", segment_n: n, reason, unreviewed: !corr?.reviewed});
+      items.push({kind: "negation_or_correction", segment_n: n, reason});
     }
 
     // 4. 処方不一致・5. 数値と単位
     const smList = Array.isArray(segmentMarks?.[n]) ? segmentMarks[n] : [];
     const unmatched = smList.filter(m => m.match === false);
     if (unmatched.length) {
-      items.push({kind: "rx_mismatch", segment_n: n, reason: "処方と辞書に一致しない語を含む発言", unreviewed: true});
+      items.push({kind: "rx_mismatch", segment_n: n, reason: "処方と辞書に一致しない語を含む発言"});
     }
     const hasNumMark = smList.some(m => m.kind === "number" || m.kind === "date");
     if (hasNumMark || AUDIO_REVIEW_NUMBER_UNIT_RE.test(text)) {
-      items.push({kind: "number_unit", segment_n: n, reason: "数値・単位・日時を含む発言", unreviewed: true});
+      items.push({kind: "number_unit", segment_n: n, reason: "数値・単位・日時を含む発言"});
     }
 
     // 6. 重なり・7. 話者不明
     const spList = spansBySeg.get(n) || [];
     if (spList.some(sp => sp.kind === "overlap" || sp.speaker_label === "overlap" || sp.machine_kind === "overlap")) {
-      items.push({kind: "overlap", segment_n: n, reason: "複数人の声が重なっている区間", unreviewed: true});
+      items.push({kind: "overlap", segment_n: n, reason: "複数人の声が重なっている区間"});
     }
     if (spList.some(sp => (sp.speaker_label === "unknown" || sp.kind === "unknown") && sp.source !== "speaker_role" && sp.source !== "segment_override")) {
-      items.push({kind: "unknown_speaker", segment_n: n, reason: "話者が特定できない発言", unreviewed: true});
+      items.push({kind: "unknown_speaker", segment_n: n, reason: "話者が特定できない発言"});
     }
   }
 
@@ -1689,7 +1698,7 @@ function audioReviewBuildTriageItems({
 }
 
 // 初期表示は未確認の印・欠け・否定と訂正・処方不一致・数値と単位・重なり・話者不明（理由付き）。
-// 選択訪問内で話者・区間・用語・未確認を絞り込み（ページ限定か全区間か明示、解除で元位置復帰）。
+// 選択訪問内で話者・区間・用語を絞り込み（ページ限定か全区間か明示、解除で元位置復帰）。
 // 前後発言・再生速度（0.75/1.0/1.25/1.5）・少し戻る・次の要確認・原文比較と訂正（audio.transcript.correction）を接続。
 // IME 中のキー操作は無視する。
 function transcriptTriageBar({
@@ -1779,19 +1788,18 @@ function transcriptTriageBar({
       rx_mismatch: "処方不一致",
       number_unit: "数値・単位",
       overlap: "重なり",
-      speaker_unknown: "話者不明",
+      unknown_speaker: "話者不明",
     }[item.kind] || item.kind;
     triageList.append(el("li", null, "transcript-segment", chip(triageKindLabel, item.kind === "gap" || item.kind === "rx_mismatch" ? "warn" : "info"), jumpBtn));
   }
 
   // ---- 絞込コントロール ----
+  const speakerKey = sp => sp.role && sp.role !== "unknown" && (sp.source === "speaker_role" || sp.source === "segment_override")
+    ? `role:${sp.role}` : (sp.speaker_label || sp.kind || "unknown");
   const speakerOptions = new Set();
   for (const list of spansBySeg.values()) {
     for (const sp of list) {
-      const key = sp.role && sp.role !== "unknown" && (sp.source === "speaker_role" || sp.source === "segment_override")
-        ? `role:${sp.role}`
-        : (sp.speaker_label || sp.kind || "unknown");
-      speakerOptions.add(key);
+      speakerOptions.add(speakerKey(sp));
     }
   }
   const speakerFilter = el("select", null, "", {"aria-label": "話者で絞り込み"});
@@ -1818,7 +1826,6 @@ function transcriptTriageBar({
     autocomplete: "off",
     "aria-label": "用語で絞り込み",
   });
-  const unreviewedCheck = el("input", null, "", {type: "checkbox"});
   const clearFilterBtn = el("button", "絞り込みを解除", "text-button", {type: "button", hidden: true});
 
   let appliedQuery = "";
@@ -1833,8 +1840,7 @@ function transcriptTriageBar({
     const spVal = speakerFilter.value;
     const rangeVal = rangeFilter.value;
     const q = appliedQuery;
-    const onlyUnreviewed = Boolean(unreviewedCheck.checked);
-    const active = Boolean(spVal || rangeVal || q || onlyUnreviewed);
+    const active = Boolean(spVal || rangeVal || q);
 
     const mid = Math.ceil(filterable.length / 2);
     const matched = [];
@@ -1844,18 +1850,13 @@ function transcriptTriageBar({
       if (rangeVal === "second_half" && idx < mid) return;
       if (rangeVal === "triage_only" && !triageSegSet.has(n)) return;
       if (q && !shownText(seg).includes(q)) return;
-      if (onlyUnreviewed && corrections?.[n]?.reviewed) return;
       if (spVal) {
         const list = spansBySeg.get(n) || [];
-        const hit = list.some(sp => {
-          if (spVal.startsWith("role:")) return sp.role === spVal.slice(5);
-          return (sp.speaker_label || sp.kind || "unknown") === spVal;
-        });
-        if (!hit) return;
+        if (!list.some(sp => speakerKey(sp) === spVal)) return;
       }
       matched.push(n);
     });
-    return {active, speaker: spVal, range: rangeVal, query: q, unreviewedOnly: onlyUnreviewed, matchedSegments: matched};
+    return {active, speaker: spVal, range: rangeVal, query: q, matchedSegments: matched};
   }
 
   function applyFilter(restoring = false) {
@@ -1895,14 +1896,12 @@ function transcriptTriageBar({
 
   speakerFilter.onchange = () => applyFilter(false);
   rangeFilter.onchange = () => applyFilter(false);
-  unreviewedCheck.onchange = () => applyFilter(false);
   clearFilterBtn.onclick = () => {
     flushSearch.cancel?.();
     speakerFilter.value = "";
     rangeFilter.value = "";
     termInput.value = "";
     appliedQuery = "";
-    unreviewedCheck.checked = false;
     applyFilter(true);
   };
 
@@ -2040,13 +2039,15 @@ function transcriptTriageBar({
   let savingCorr = false;
   async function submitCorrection() {
     if (savingCorr || currentSegN == null) return;
-    const seg = segByN.get(currentSegN);
+    // 保存を待つ間に別の発言へ移れる。結果は送った発言にだけ反映する。
+    const sentSegN = currentSegN;
+    const seg = segByN.get(sentSegN);
     if (!seg) return;
     const clearedMark = markSpans().find(mark => actionSelect.value === `clear:${mark.correction_id}`) || null;
     const action = clearedMark ? "revert" : actionSelect.value;
     const charStart = Number(corrStartInput.value);
     const charEnd = Number(corrEndInput.value);
-    const rawText = corrections?.[currentSegN]?.raw_text ?? seg.text ?? "";
+    const rawText = corrections?.[sentSegN]?.raw_text ?? seg.text ?? "";
     const rawLen = audioReviewCharLen(rawText);
     if (!Number.isInteger(charStart) || !Number.isInteger(charEnd) || charStart < 0 || charEnd <= charStart || charEnd > rawLen) {
       corrFeedback.textContent = "訂正する文字範囲を正しく指定してください。";
@@ -2057,20 +2058,20 @@ function transcriptTriageBar({
       corrFeedback.textContent = "原文と異なる訂正後の文を入力してください。";
       return;
     }
-    const activeList = corrections?.[currentSegN]?.active_corrections || [];
+    const activeList = corrections?.[sentSegN]?.active_corrections || [];
     const revertTarget = action === "revert" ? clearedMark || activeList[activeList.length - 1] : null;
     if (action === "revert" && !revertTarget?.correction_id) {
       corrFeedback.textContent = "取り消せる訂正がありません。";
       return;
     }
 
-    const expectedVersion = corrVersions.get(currentSegN) || 0;
+    const expectedVersion = corrVersions.get(sentSegN) || 0;
     const payload = {
       patient: patient?.patient_id,
       visit: visit?.visit_id,
       audio: audioId,
       transcript_version: version,
-      segment_n: currentSegN,
+      segment_n: sentSegN,
       char_start: action === "revert" ? revertTarget.char_start : charStart,
       char_end: action === "revert" ? revertTarget.char_end : charEnd,
       action,
@@ -2089,30 +2090,31 @@ function transcriptTriageBar({
         ? await onCorrectionSave(payload)
         : await audioReviewCallPost(postFn, "audio.transcript.correction", payload, {quiet: true});
       const nextVer = Number.isInteger(saved?.version) ? saved.version : expectedVersion + 1;
-      corrVersions.set(currentSegN, nextVer);
+      corrVersions.set(sentSegN, nextVer);
       if (corrections && typeof corrections === "object") {
-        const prev = corrections[currentSegN] || {raw_text: rawText, confirmed_text: rawText, active_corrections: []};
+        const prev = corrections[sentSegN] || {raw_text: rawText, confirmed_text: rawText, active_corrections: []};
         if (saved?.confirmed_text != null) {
-          corrections[currentSegN] = {...prev, ...saved, latest_correction_version: nextVer, correction_version: nextVer};
+          corrections[sentSegN] = {...prev, ...saved, latest_correction_version: nextVer, correction_version: nextVer};
         } else if (action === "correct") {
           const nextConfirmed = audioReviewCharSlice(rawText, 0, charStart) + correctedText + audioReviewCharSlice(rawText, charEnd, rawLen);
           const nextActive = [...(prev.active_corrections || []),
             ...(saved?.correction_id ? [{correction_id: saved.correction_id, char_start: charStart, char_end: charEnd, corrected_text: correctedText}] : [])];
-          corrections[currentSegN] = {...prev, confirmed_text: nextConfirmed, is_corrected: true, active_corrections: nextActive, latest_correction_version: nextVer, correction_version: nextVer};
+          corrections[sentSegN] = {...prev, confirmed_text: nextConfirmed, is_corrected: true, active_corrections: nextActive, latest_correction_version: nextVer, correction_version: nextVer};
         } else if (clearedMark || markLabels[action]) {
           const key = (clearedMark?.action || action) + "_spans";
           const kept = (prev[key] || []).filter(mark => mark !== clearedMark);
           const added = !clearedMark && saved?.correction_id ? [{correction_id: saved.correction_id, action, char_start: charStart, char_end: charEnd}] : [];
-          corrections[currentSegN] = {...prev, [key]: [...kept, ...added], latest_correction_version: nextVer, correction_version: nextVer};
+          corrections[sentSegN] = {...prev, [key]: [...kept, ...added], latest_correction_version: nextVer, correction_version: nextVer};
         } else if (action === "revert") {
           const remaining = (prev.active_corrections || []).filter(c => c.correction_id !== revertTarget.correction_id);
-          corrections[currentSegN] = {...prev, confirmed_text: remaining.length ? prev.confirmed_text : rawText, is_corrected: Boolean(remaining.length), active_corrections: remaining, latest_correction_version: nextVer, correction_version: nextVer};
+          corrections[sentSegN] = {...prev, confirmed_text: remaining.length ? prev.confirmed_text : rawText, is_corrected: Boolean(remaining.length), active_corrections: remaining, latest_correction_version: nextVer, correction_version: nextVer};
         } else {
-          corrections[currentSegN] = {...prev, latest_correction_version: nextVer, correction_version: nextVer};
+          corrections[sentSegN] = {...prev, latest_correction_version: nextVer, correction_version: nextVer};
         }
       }
-      corrFeedback.textContent = clearedMark ? "印を消しました。" : "訂正を保存しました（認識原文は保持されています）。";
-      renderComparison();
+      const moved = currentSegN !== sentSegN ? "前に選んでいた発言の" : "";
+      corrFeedback.textContent = moved + (clearedMark ? "印を消しました。" : "訂正を保存しました（認識原文は保持されています）。");
+      if (!moved) renderComparison();
       onCorrected?.(saved);
     } catch (error) {
       corrFeedback.setAttribute("role", "alert");
@@ -2183,7 +2185,6 @@ function transcriptTriageBar({
       reviewField("話者", speakerFilter),
       reviewField("区間", rangeFilter),
       reviewField("用語", termInput),
-      el("label", null, "hc-check", unreviewedCheck, el("span", "未確認のみ")),
       clearFilterBtn),
     ...(triageItems.length ? [triageList] : []),
     compareBox

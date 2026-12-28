@@ -253,7 +253,7 @@ function createTranscript(target, patient, isMeeting) {
         return null;
       }
       if (transcriptPlayer.owner && box.contains(transcriptPlayer.owner)) transcriptPlayer.stop();
-      const drawn = data.recordings.map(row => ({row, items: [], next: null, rows: new Map(), marks: null, signal, current}));
+      const drawn = data.recordings.map((row, index) => ({row, index, items: [], next: null, rows: new Map(), marks: null, signal, current}));
       list.replaceChildren(...drawn.map(drawRecording));
       box.hidden = !drawn.length;
       // A text still being made, or one that changed under a pointer, is read again from here.
@@ -271,7 +271,8 @@ function createTranscript(target, patient, isMeeting) {
     item.section = section;
     section.append(el("p", `${fmt(row.created_at, {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"})} からの録音 ・ ${transcriptTime(row.samples)}`, "transcript-recording-head"));
     if (TRANSCRIPT_STATE[row.state]) section.append(el("p", TRANSCRIPT_STATE[row.state], "state-note"));
-    if (row.state === "unprocessed" && !row.retryable) {
+    if (row.blocked_reason) section.append(el("p", HC_ERRORS[row.blocked_reason], "state-note"));
+    else if (row.state === "unprocessed" && !row.retryable) {
       section.append(el("p", "準備が整ったら「会話の文字を更新する」を押し、「文字にする」を選んでください。訪問メモも入力できます。", "state-note"));
     }
     if (row.has_gap) section.append(el("p", TRANSCRIPT_GAP, "state-note"));
@@ -282,7 +283,8 @@ function createTranscript(target, patient, isMeeting) {
       item.legend = el("p", "波線の語は処方と辞書に見つからない語です。", "hc-quiet", {hidden: true});
       item.ol = el("ol", null, "transcript-segments");
       item.filterNote = el("div", null, "visit-transcript-head", {hidden: true});
-      section.append(item.legend, item.filterNote, item.ol);
+      item.rolesNote = el("p", "以前に付けた話者の役割は、今の話者分離と照合できないため使っていません。「要確認箇所・話者の確認」で付け直してください。", "state-note", {hidden: true});
+      section.append(item.rolesNote, item.legend, item.filterNote, item.ol);
       if (!isMeeting && (typeof transcriptTriageBar === "function" || typeof speakerRoleAssignmentPanel === "function")) {
         const tools = el("details", null, "hc-details transcript-review-tools", el("summary", "要確認箇所・話者の確認"));
         const toolsBody = el("div");
@@ -462,6 +464,7 @@ function createTranscript(target, patient, isMeeting) {
     }
     if (item.marks === null) item.marks = await transcriptMarks(item.row);
     if (!current()) return false;
+    if (page.roles_need_reassign) item.rolesNote.hidden = false;
     item.items.push(...page.items);
     item.next = page.next;
     for (const segment of page.items) item.ol.append(drawSegment(item, segment));
@@ -664,15 +667,16 @@ function createTranscript(target, patient, isMeeting) {
   }
 
   // Opens one statement: ref is {audio_id, version, segment, start, end}; without a position the whole statement is
-  // marked. False when it is not there any more. Only the latest ref draws and moves the focus: one that was still
+  // marked. Without a statement the first one of the recording opens. False when it is not there any more. Only the latest ref draws and moves the focus: one that was still
   // being read when a newer came is dropped.
   let opening = 0;
   async function open(ref, active = () => true) {
     const turn = ++opening;
     const back = document.activeElement;
     const current = () => turn === opening && box.isConnected && active();
-    const find = rows => rows?.find(({row}) => row.audio_id === ref.audio_id &&
-      row.state === "ready" && row.version === ref.version);
+    const first = ref.segment == null;
+    const find = rows => rows?.find(({row}) => row.audio_id === ref.audio_id && row.version === ref.version &&
+      (row.state === "ready" || first && row.state === "silent"));
     const problem = text => {
       box.hidden = false;
       say(text);
@@ -699,7 +703,7 @@ function createTranscript(target, patient, isMeeting) {
     if (!item) return problem(drawn ? TRANSCRIPT_CHANGED :
       message.textContent || "会話の文字を読み込めませんでした。もう一度、元の発言を開いてください。");
     if (!item.items.length && item.pageProblem) return problem(item.pageProblem);
-    while (!item.items.some(segment => segment.n === ref.segment) && item.next != null && item.next < ref.segment) {
+    while (!first && !item.items.some(segment => segment.n === ref.segment) && item.next != null && item.next < ref.segment) {
       // A newer pointer came: this one reads no further page.
       if (!current()) return false;
       const ok = await more(item, turn);
@@ -707,7 +711,14 @@ function createTranscript(target, patient, isMeeting) {
       if (!ok) return item.pageProblem ? problem(item.pageProblem) : false;
     }
     if (!current() || !item.current()) return false;
-    const segment = item.items.find(entry => entry.n === ref.segment);
+    if (first && item.row.state === "silent") {
+      box.hidden = false;
+      item.section.tabIndex = -1;
+      item.section.scrollIntoView({block: "center"});
+      item.section.focus({preventScroll: true});
+      return true;
+    }
+    const segment = first ? item.items[0] : item.items.find(entry => entry.n === ref.segment);
     if (!segment) return problem(TRANSCRIPT_CHANGED);
     const placed = Number.isInteger(ref.start) && Number.isInteger(ref.end) && ref.end > ref.start;
     const li = drawSegment(item, segment, placed ? {start: ref.start, end: ref.end, confirmed: ref.confirmed}

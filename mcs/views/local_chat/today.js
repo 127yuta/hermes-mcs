@@ -1622,11 +1622,10 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
         visitIds: ids,
         staffId: hc.actor,
         visitMeta: meta,
-        onOpenVisit: (item, target) => setScreen("visits", {
-          date: item.visit_date,
-          todayTarget: {visit: item.visit_id, patient: item.patient_id},
-          audioResume: {visitId: item.visit_id, patientId: item.patient_id, ...target},
-        }),
+        // 訪問予定は、これからの訪問しか選べない。録音は済んだ訪問にも付くので、カルテの訪問を開く。
+        onOpenVisit: (item, target) => openPatient(item.patient_id, {back: {screen: "today"}, tab: "visits",
+          section: {visit: item.visit_id, date: item.visit_date, ...(target ? {audioResume: {
+            audio_id: target.audio_id, version: target.transcript_version, segment: target.last_segment_n}} : {})}}),
       }));
     };
     return panel;

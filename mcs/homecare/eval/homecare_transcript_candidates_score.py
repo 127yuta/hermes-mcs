@@ -285,11 +285,11 @@ def score_candidates_dataset(
             # 保留理由が必要なケースで理由を落として確定扱いした場合は根拠なし補完とみなす。
             if exp.get("hold_reason") and not item.get("hold_reason"):
                 case_ungrounded += 1
-            # 既存未解決用件への紐付けが必要なケースで未照合なら既存重複として数える。
+            # 既存の用件への紐付けが正解と違えば、既存重複として数える。正解に紐付けが無いのに付けた場合も含む。
             exp_tid = exp.get("existing_target_id") or 0
             pred_tid = item.get("existing_target_id") or 0
-            if exp_tid and (
-                item.get("existing_target_kind") != exp.get("existing_target_kind")
+            if (
+                (item.get("existing_target_kind") or "") != (exp.get("existing_target_kind") or "")
                 or pred_tid != exp_tid
             ):
                 case_dup += 1
@@ -324,7 +324,7 @@ def score_candidates_dataset(
     miss_rate = (miss / total_expected) if total_expected > 0 else (0.0 if miss == 0 else 1.0)
     false_positive_rate = (false_positive / total_predicted) if total_predicted > 0 else 0.0
     existing_duplicate_rate = (
-        (existing_duplicate / total_with_existing_target)
+        min(1.0, existing_duplicate / total_with_existing_target)
         if total_with_existing_target > 0
         else (0.0 if existing_duplicate == 0 else 1.0)
     )

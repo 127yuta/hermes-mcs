@@ -67,6 +67,23 @@ class MergeConfig:
         })
 
 
+# 台帳に登録できる統合の規則名と、承認時に変えられる値。実装のある規則だけを置く。
+# asr_only は話者を付けない構成、overlap_weighted は下の merge_words_with_diarization を指す。
+RULE_PARAMS: dict[str, frozenset[str]] = {
+    "asr_only": frozenset(),
+    "overlap_weighted": frozenset({"min_coverage_ratio", "min_overlap_ratio", "min_dominance_margin"}),
+}
+
+
+def config_from_rule(merge_rule: dict[str, Any]) -> MergeConfig:
+    """登録された統合の規則と値を、統合処理の設定へ直す。登録時・評価・本番が同じ関数を使う。"""
+    allowed = RULE_PARAMS.get(merge_rule["rule"])
+    params = merge_rule.get("params") or {}
+    if allowed is None or not set(params) <= allowed:
+        raise ValueError("invalid_fields")
+    return MergeConfig(**params)
+
+
 @dataclass(frozen=True)
 class MergedWord:
     """1 単語に対する話者帰属判定。unaligned 語の時刻は偽装せず ``None`` を維持する。"""
@@ -537,6 +554,36 @@ def _build_spans_for_segment(
             )
         )
     return spans
+
+
+def merge_by_rule(
+    segments: list[dict[str, Any]],
+    words: list[dict[str, Any]] | None,
+    diarize_rows: list[dict[str, Any]],
+    total_samples: int,
+    merge_rule: dict[str, Any],
+) -> MergeResult:
+    """承認済み構成の統合の規則で、発言と話者分離の結果を統合する。評価と本番が同じ処理を通る。"""
+    # 時刻補正の無い構成では、発言全体を 1 語とみなす。
+    merge_words = words or [
+        {
+            "word_index": idx,
+            "segment_n": seg["n"],
+            "char_start": 0,
+            "char_end": len(seg["text"]),
+            "start_sample": seg["start_sample"],
+            "end_sample": seg["end_sample"],
+            "status": "aligned",
+        }
+        for idx, seg in enumerate(segments)
+    ]
+    return merge_words_with_diarization(
+        segments,
+        merge_words,
+        {"status": "ok", "segments": list(diarize_rows)},
+        total_samples,
+        config=config_from_rule(merge_rule),
+    )
 
 
 def merge_words_with_diarization(

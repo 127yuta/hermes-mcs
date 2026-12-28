@@ -441,3 +441,27 @@ def test_auto_vs_known_separate_measurement_and_unsupported_fallback():
         assert bucket_10["fallback_manual_review_all_ok"] is True
         assert bucket_10["is_product_speaker_limit"] is False
         assert bucket_10["missing_treated_as_pass"] is False
+
+
+def test_a_perfect_result_with_simultaneous_speech_needs_no_manual_fix():
+    case = {"id": "stub-overlap", "speaker_count": 2, "group": "control"}
+    ref = [
+        {"utterance_id": "u1", "acoustic_speaker": "spk_a", "script_role": "本人", "start_sec": 0.0, "end_sec": 4.0,
+         "text": "合成の発言です", "scorable": True},
+        {"utterance_id": "u2", "acoustic_speaker": "spk_b", "script_role": "家族", "start_sec": 1.0, "end_sec": 3.0,
+         "text": "はい", "scorable": True},
+    ]
+
+    def _diagnostics(speakers):
+        hyp = [
+            {"utterance_id": f"h{i}", "speaker": speaker, "start_sec": seg["start_sec"], "end_sec": seg["end_sec"],
+             "text": seg["text"]}
+            for i, (seg, speaker) in enumerate(zip(ref, speakers))
+        ]
+        return mp.score_multiperson_case(case, hyp, ref_segments=ref, unscored_regions=[])["diagnostics"]
+
+    perfect = _diagnostics(("H1", "H2"))
+    assert perfect["total_manual_ops"] == 0
+    assert perfect["speaker_confusion_count"] == 0
+    # 2人を1人にまとめた誤りは、これまでどおり修正が要る。
+    assert _diagnostics(("H1", "H1"))["total_manual_ops"] > 0

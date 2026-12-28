@@ -17,6 +17,9 @@ from homecare_records import InvalidFields, require_actor
 from mcs_util import HOME, payload_hash, positive
 
 ENABLED = "core.audio.transcription_enabled"
+NEEDS_DIARIZATION = "transcription_needs_diarization"
+CONFIG_UNUSABLE = "transcription_config_unusable"
+EXPLAINED_REFUSALS = (NEEDS_DIARIZATION, CONFIG_UNUSABLE)  # 画面で理由を案内するもの
 FAILURE = "文字にできませんでした。訪問メモを入力できます"
 CLIP_SAMPLES = 10 * audio.SAMPLE_RATE
 _LISTED_STATES = ("ready", "silent", "offsite_excluded")
@@ -38,21 +41,49 @@ def _has_jobs_table(db):
     ).fetchone() is not None
 
 
-def ready(db, *, root=HOME):
+def _v2_selected(root):
+    """運用する人が v2 の構成を選んでいるか。承認切れや破損で使えなくても、選んだことは変わらない。"""
+    import homecare_audio_approval
+    return homecare_audio_approval.check_v2_readiness(root).reason != "no_active_approval"
+
+
+def ready(db, *, root=HOME, meeting=False):
     """文字にする設定が有効で、承認済みの模型がこの Mac にある。録音はこれが真のときだけ始める。"""
     if settings.stored_value(db, settings.CORE_SCHEMA, ENABLED) is not True:
         return False
-    return engine.approved(root) is not None or _pipeline_v2().ready_v2(db, root=root)
+    if _pipeline_v2().ready_v2(db, root=root):
+        return True
+    # v2 を選んでいる間、訪問の録音は v1 で文字にしない（enqueue と同じ）。
+    return (meeting or not _v2_selected(root)) and engine.approved(root) is not None
 
 
 def retryable(db, audio_id, *, root=HOME):
     """未受付または失敗した録音を、いま受け付けられるか（設定・同意・音声が残っていること・承認済みの模型）。"""
-    if _eligible(db, audio_id, root) is not None:
-        return True
-    return _pipeline_v2().retryable_v2(db, audio_id, root=root)
+    return refusal(db, audio_id, root=root) == ""
 
 
-def _eligible(db, audio_id, root):
+def refusal(db, audio_id, *, root=HOME):
+    """未受付または失敗した録音をいま受け付けない理由のコード。受け付けられるときは空文字。"""
+    if _pipeline_v2().retryable_v2(db, audio_id, root=root):
+        return ""
+    if not _is_meeting(db, audio_id):
+        # v2 を選んでいる間、訪問は v1 へ回さない（enqueue と同じ）。
+        ready_v2 = _pipeline_v2().ready_v2(db, root=root)
+        if ready_v2 or _v2_selected(root):
+            if _usable_recording(db, audio_id) is None:
+                return "audio_not_allowed"
+            # 録音も構成も使えるなら、断る理由は話者分離だけが残る。
+            return NEEDS_DIARIZATION if ready_v2 else CONFIG_UNUSABLE
+    return "" if _eligible(db, audio_id, root) is not None else "audio_not_allowed"
+
+
+def _is_meeting(db, audio_id):
+    return _has_meeting_column(db) and db.execute(
+        "SELECT 1 FROM visit_audio WHERE audio_id=? AND meeting_id IS NOT NULL", (audio_id,)).fetchone() is not None
+
+
+def _usable_recording(db, audio_id):
+    """設定・同意・期限を満たす停止済みの録音の行。模型は問わない。"""
     if settings.stored_value(db, settings.CORE_SCHEMA, ENABLED) is not True or not audio.recording_enabled(db):
         return None
     if _has_meeting_column(db):
@@ -87,7 +118,12 @@ def _eligible(db, audio_id, root):
     holder = consent.recording_consent(db, row["patient_id"])
     if not holder or holder["consent_id"] != row["consent_id"]:
         return None
-    manifest = engine.approved(root)
+    return row
+
+
+def _eligible(db, audio_id, root):
+    row = _usable_recording(db, audio_id)
+    manifest = engine.approved(root) if row is not None else None
     return (row, manifest) if manifest else None
 
 
@@ -100,13 +136,12 @@ def _audit(db, audio_id, state, count=0):
 
 def enqueue(db, audio_id, *, root=HOME, retry=False):
     """再試行は失敗した録音だけ。確定した発言と無音の判定は上書きしない。"""
-    if _pipeline_v2().ready_v2(db, root=root):
-        if _pipeline_v2().enqueue_v2(db, audio_id, root=root, retry=retry):
-            return True
-        if not (_has_meeting_column(db) and db.execute(
-            "SELECT 1 FROM visit_audio WHERE audio_id=? AND meeting_id IS NOT NULL", (audio_id,)
-        ).fetchone()):
-            return False
+    ready_v2 = _pipeline_v2().ready_v2(db, root=root)
+    if ready_v2 and _pipeline_v2().enqueue_v2(db, audio_id, root=root, retry=retry):
+        return True
+    # v2 を選んでいる間は、v2 が断っても構成を使えなくても、訪問を v1 へ自動で回さない。
+    if not _is_meeting(db, audio_id) and (ready_v2 or _v2_selected(root)):
+        return False
     with store.transaction(db):
         eligible = _eligible(db, audio_id, root)
         if not eligible:

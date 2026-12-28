@@ -24,7 +24,8 @@ import local_chat_homecare as hc
 import mcs_util
 
 
-def _make_office(tmp_path: Path, monkeypatch, *, tailnet_host: str | None = "synthetic.example.ts.net"):
+def _make_office(tmp_path: Path, monkeypatch, *, tailnet_host: str | None = "synthetic.example.ts.net",
+                 clear_cache: bool = True):
     root = tmp_path / "office"
     data = root / "data"
     snaps = data / "snapshots"
@@ -450,7 +451,7 @@ def test_status_aggregates_separate_recordings_vs_attempts_and_isolate_cache(tmp
     assert handler_fail.responses[-1] == (503, {"error": "access_log_unavailable"})
 
     # Second office cache must be isolated from first office.
-    env2 = _make_office(tmp_path / "second", monkeypatch)
+    env2 = _make_office(tmp_path / "second", monkeypatch, clear_cache=False)
     _install_v2_candidate(env2.root, active=True)
     h2 = _make_handler(env2.server, user={"staff_id": env2.admin_id, "name": "合成 管理者", "admin": True}, cookie=env2.admin_cookie)
     ops.status(

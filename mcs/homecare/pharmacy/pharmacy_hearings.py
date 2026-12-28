@@ -114,41 +114,30 @@ def _sources(db, patient, visits, kinds):
     if "transcript" in kinds:
         import pharmacy_transcript_sources as transcript_sources
 
-        # 訂正版 0（認識原文）に加え、確認済み訂正版（correction_version > 0）も出典解決経路で提供する。
+        # 訂正のある発言は最新の確認版だけを出典にする。古い版の聞き取りは、履歴で失効として示す。
         curation = transcript_sources._resolve_curation_module()
+        corrected = curation is not None and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='visit_transcript_corrections'").fetchone()
         for row in db.execute(
                 "SELECT a.audio_id,a.visit_id,a.created_at,t.version AS transcript_version,s.n AS segment_n,s.text "
                 "FROM visit_audio a JOIN visit_transcripts t USING(audio_id) "
                 "JOIN visit_transcript_segments s USING(audio_id) "
                 "WHERE a.patient_id=? AND a.visit_id IN (SELECT value FROM json_each(?)) "
                 "AND t.state='ready' ORDER BY a.audio_id,s.n", args):
-            field0 = transcript_sources.format_transcript_field(row["segment_n"], 0)
-            yield _source("transcript", row["audio_id"], row["transcript_version"], field0, row["text"],
+            version, body = 0, row["text"]
+            corrections = db.execute(
+                "SELECT * FROM visit_transcript_corrections "
+                "WHERE audio_id=? AND transcript_version=? AND segment_n=? ORDER BY version",
+                (row["audio_id"], row["transcript_version"], row["segment_n"])).fetchall() if corrected else []
+            if corrections:
+                version = corrections[-1]["version"]
+                try:
+                    body, _ = curation._build_confirmed_text(body, curation._replay_corrections(corrections)[0])
+                except Conflict:
+                    continue
+            yield _source("transcript", row["audio_id"], row["transcript_version"],
+                          transcript_sources.format_transcript_field(row["segment_n"], version), body,
                           row["visit_id"], row["created_at"])
-            if curation is not None and db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='visit_transcript_corrections'"
-            ).fetchone():
-                corr_vers = [
-                    r[0] for r in db.execute(
-                        "SELECT DISTINCT version FROM visit_transcript_corrections "
-                        "WHERE audio_id=? AND transcript_version=? AND segment_n=? ORDER BY version",
-                        (row["audio_id"], row["transcript_version"], row["segment_n"]),
-                    ).fetchall()
-                ]
-                for cv in corr_vers:
-                    corr_rows = db.execute(
-                        "SELECT * FROM visit_transcript_corrections "
-                        "WHERE audio_id=? AND transcript_version=? AND segment_n=? AND version<=? ORDER BY version ASC",
-                        (row["audio_id"], row["transcript_version"], row["segment_n"], cv),
-                    ).fetchall()
-                    active_corr, _, _, _ = curation._replay_corrections(corr_rows)
-                    try:
-                        body_c, _ = curation._build_confirmed_text(row["text"], active_corr)
-                    except Conflict:
-                        continue
-                    field_c = transcript_sources.format_transcript_field(row["segment_n"], cv)
-                    yield _source("transcript", row["audio_id"], row["transcript_version"], field_c, body_c,
-                                  row["visit_id"], row["created_at"])
 
 
 def _visit(db, patient, visit):
@@ -309,13 +298,10 @@ def read(db, params, ctx):
             homecare_links.require_row_patient_scope(db, _TABLE, "fact_id", ident, ctx.allowed)
         active = _visit(db, patient, visit) if visit else None
         rows = _facts(db, patient, visit=visit, ident=ident, history=editing)
-        if editing:
-            kinds = {"memo", "record", "contact", "observation"}
-            import homecare_audio as _audio
-            if _audio.caller_blocker(db, ctx.actor_context) is None:
-                kinds.add("transcript")
-        else:
-            kinds = {r["source_kind"] for r in rows}
+        import homecare_audio as _audio
+        kinds = {"memo", "record", "contact", "observation", "transcript"} if editing else {r["source_kind"] for r in rows}
+        if "transcript" in kinds and _audio.caller_blocker(db, ctx.actor_context) is not None:
+            kinds.discard("transcript")  # 会話の引用は、サインインした本人にだけ返す。
         sources = list(_sources(db, patient, {visit} if visit else {r["visit_id"] for r in rows}, kinds))
         result = {"items": _checked(rows, sources, purpose, editing), "patient_id": patient}
         if editing:

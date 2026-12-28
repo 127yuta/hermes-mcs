@@ -565,7 +565,7 @@ def test_va51_workflow_metrics_four_modes_device_breakdown_and_acceptance_matrix
                     "scenario_id": sc["id"],
                     "mode": mode,
                     "participant_id": participant,
-                    "order_index": modes.index(mode),
+                    "order_index": order_group.split("->").index(mode),
                     "order_group": order_group,
                     "target_sha": "18cc3655f0000000000000000000000000000000",
                     "staff_role": "pharmacist",

@@ -134,6 +134,7 @@ async function checkStatesSayWhatIsKnown() {
       recording({audio_id: 5, state: "unprocessed", retryable: false, version: null}),
       recording({audio_id: 7, state: "unprocessed", retryable: true, version: null}),
       recording({audio_id: 9, state: "offsite_excluded"}),
+      recording({audio_id: 10, state: "unprocessed", retryable: false, version: null, blocked_reason: "transcription_needs_diarization"}),
       recording({audio_id: 8, state: "ready", has_gap: true, playable: false})]});
     const {box} = await shown(saved);
     const text = content(box);
@@ -141,7 +142,10 @@ async function checkStatesSayWhatIsKnown() {
       /会話の声は見つかりませんでした。/, /この録音には届いていない区間があります。/,
       /音声は保存期間が過ぎたか取り消されたため聞けません。/]) assert.match(text, line);
     assert.equal(text.match(/文字にする順番待ちです。/g).length, 1);
-    assert.equal(text.match(/まだ文字にしていません。/g).length, 2);
+    assert.equal(text.match(/まだ文字にしていません。/g).length, 3);
+    // Why a recording is refused is said in place of the general "when it is ready".
+    assert.equal(text.match(/話者分離の同意がないか、設定が無効のため、この録音は文字にできません/g).length, 1);
+    assert.equal(text.match(/準備が整ったら/g).length, 1);
     assert.match(text, /この Mac の外のバックアップから戻したため、会話の文字はありません/);
     assert.doesNotMatch(text, /問題なし|会話がない|記録がない|AI/);
     // Only the failed recording that may still be turned into text offers it again.
@@ -401,6 +405,9 @@ async function checkOpenBringsOneStatementIntoView() {
     assert.equal(await handle.open({audio_id: 5, version: 2, segment: 3}), true);
     const whole = find(handle.box, node => node.tagName === "li" && node.dataset.n === "3");
     assert.equal(find(whole, node => node.tagName === "mark" && node.className === "transcript-focus").textContent, "合成薬3を朝に");
+    // Without a statement (a recording nobody has reviewed yet) the first one opens.
+    assert.equal(await handle.open({audio_id: 5, version: 2, segment: null}), true);
+    assert.equal(document.activeElement.dataset.n, "0");
     // Another part of the page finds the list of a visit on screen.
     assert.equal(run("visitTranscriptFor")(41), handle);
   } finally {
@@ -793,15 +800,15 @@ async function checkAssignedSpeakersAreListed() {
   try {
     const span = (source, role, extra = {}) => ({source, role, char_start: 0, char_end: 3, speaker_label: "", display_name: "",
       certainty: "direct", ...extra});
-    let speakers = null;
+    let speakers = null, flags = {}, more = [];
     fakeBoard(reads);
     const board = sandbox.api;
     let state = "none";
     sandbox.api = async (path, query, options) => {
-      if (path === "hc/transcript") return {visit_id: 41, patient_id: 7, recordings: [recording({diarization_state: state})]};
+      if (path === "hc/transcript") return {visit_id: 41, patient_id: 7, recordings: [recording({diarization_state: state}), ...more]};
       if (path === "hc/transcript-segments") {
         reads.push({path, query: {...query}});
-        return {items: [speakers ? {...SEGMENTS[0], speakers} : SEGMENTS[0], SEGMENTS[1]], next: null};
+        return {items: [speakers ? {...SEGMENTS[0], speakers} : SEGMENTS[0], SEGMENTS[1]], next: null, ...flags};
       }
       if (path === "hc/transcript-segment-speakers") {
         const machine = n => ({segment_n: n, char_start: 0, char_end: 3, speaker_label: "S1", kind: "single"});
@@ -833,6 +840,17 @@ async function checkAssignedSpeakersAreListed() {
     speakers = null;
     await again();
     assert.match(badge(0), /話者A/);
+    // Roles of an earlier separation are not shown, so the list says they have to be given again.
+    const roles = () => findAll(box, node => /以前に付けた話者の役割/.test(node.textContent) && node.tagName === "p" && !node.hidden).length;
+    assert.equal(roles(), 0);
+    flags = {roles_need_reassign: true};
+    await again();
+    assert.equal(roles(), 1);
+    // Provisional names belong to one recording: the second one says so with its own number.
+    more = [recording({audio_id: 6, diarization_state: state})];
+    await again();
+    assert.deepEqual([...box.querySelectorAll(".transcript-speaker-badge")].map(node => node.dataset.recordingIndex),
+      ["0", "0", "1", "1"]);
     box.remove();
   } finally {
     restore(saved, reads);

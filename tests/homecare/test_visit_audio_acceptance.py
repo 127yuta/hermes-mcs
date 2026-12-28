@@ -400,3 +400,25 @@ def test_unexecutable_check_records_not_executed_without_stopping_production(tmp
     assert ok["decision"] == "review_ready"
     assert ok["approval_granted"] is False
     assert ok["production_auto_stopped"] is False
+
+
+@pytest.mark.parametrize("status", ["cancelled", "running", "planned", None, ["completed"]])
+def test_only_a_completed_measurement_counts_as_finished(status):
+    record = _make_complete_synthetic_record()
+    record["measurements"][1]["status"] = status
+    result = acc.evaluate_acceptance_record(record, now=NOW_TS)
+    assert result["decision"] == "hold"
+    assert "midrun_failure" in result["reasons"]
+
+
+@pytest.mark.parametrize("field", ["actual_device", "memory_pressure_level"])
+@pytest.mark.parametrize("value", [[], {}, ["normal"]])
+def test_a_field_of_the_wrong_type_is_treated_as_missing(field, value):
+    def _evaluate(field_value):
+        record = _make_complete_synthetic_record()
+        record["measurements"][0][field] = field_value
+        return acc.evaluate_acceptance_record(record, now=NOW_TS)
+
+    result, missing = _evaluate(value), _evaluate(None)
+    assert result["decision"] == missing["decision"] != "review_ready"
+    assert result["reasons"] == missing["reasons"]

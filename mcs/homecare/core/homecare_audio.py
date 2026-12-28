@@ -383,10 +383,10 @@ def blocker(db, visit, *, starting, today=None):
     return None
 
 
-def _transcription_ready(db):
+def _transcription_ready(db, *, meeting=False):
     """A recording is started only when what it is for can follow: the sound is turned into text on this Mac."""
     import homecare_transcription  # it reads this module's rows; imported here to keep the two apart
-    return homecare_transcription.ready(db)
+    return homecare_transcription.ready(db, meeting=meeting)
 
 
 def meeting_blocker(db, meeting, *, starting, today=None, transcription_ready=None):
@@ -400,7 +400,7 @@ def meeting_blocker(db, meeting, *, starting, today=None, transcription_ready=No
     if starting and meeting["meeting_date"] != (today or visits.site_today()):
         return "not_today"
     if starting:
-        ready = _transcription_ready(db) if transcription_ready is None else bool(transcription_ready)
+        ready = _transcription_ready(db, meeting=True) if transcription_ready is None else bool(transcription_ready)
         if not ready:
             return "transcription_not_ready"
     return None
@@ -699,7 +699,7 @@ def start_tx(db, visit_id, *, actor, actor_context, expected_version, consent_id
 
 
 def start_meeting_tx(db, registry, meeting_id, expected_meeting_version, consent_id, *,
-                     actor, actor_context=None, now=None, transcription_ready=True):
+                     actor, actor_context=None, now=None, transcription_ready=None):
     """Open a new segment for the conference/meeting inside the caller's write transaction."""
     if not db.in_transaction:
         raise RuntimeError("audio write outside transaction")

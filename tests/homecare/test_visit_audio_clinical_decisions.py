@@ -636,6 +636,27 @@ def test_a_night_prefix_decides_the_place_in_the_timeline(text, minutes):
     assert tc._parse_event_clock_minutes(text, "approximate") == minutes
 
 
+def _clock_order(*events):
+    """``時刻`` か ``(日付, 時刻)`` を、時系列と同じキーで並べる。"""
+    rows = [event if isinstance(event, tuple) else (DAY, event) for event in events]
+    keys = tc._night_order([(day, tc._parse_event_clock_minutes(text, "approximate")) for day, text in rows])
+    return [event for _key, _n, event in sorted(zip(keys, range(len(events)), events))]
+
+
+def test_the_small_hours_follow_the_evening_of_the_same_night():
+    assert _clock_order("午前2時", "23時", "0時", "5時半", "22:30", "夜間12時") == [
+        "22:30", "23時", "0時", "夜間12時", "午前2時", "5時半"]
+    # 朝・昼・夕の順と、時刻が決められない出来事の位置は変わらない。
+    assert _clock_order("いつか", "午前2時", "23時", "14時", "朝7時", "6時", "26時") == [
+        "6時", "朝7時", "14時", "23時", "午前2時", "26時", "いつか"]
+    # 晩の出来事が無い日は、使った後に朝・昼と確かめた順のまま。
+    assert _clock_order("昼12時", "朝7時", "午前2時", "午後5時") == ["午前2時", "朝7時", "昼12時", "午後5時"]
+    # 翌日の日付で記録した未明は、前の晩の直後に並ぶ。翌日の晩の後ろへは動かさない。
+    evening, small, morning, next_evening = (
+        ("2026-12-01", "23時"), ("2026-12-02", "2時"), ("2026-12-02", "朝7時"), ("2026-12-02", "22時"))
+    assert _clock_order(next_evening, morning, small, evening) == [evening, small, morning, next_evening]
+
+
 def test_va43_night_prn_timeline_repost_exclusion_and_no_auto_judgment(tmp_path):
     db = kit.connect(tmp_path / "homecare.db")
     try:
@@ -757,6 +778,8 @@ def test_va43_night_prn_timeline_repost_exclusion_and_no_auto_judgment(tmp_path)
             db, patient_id=patient, visit_id=visit["visit_id"], fact_ids=fids,
             actor_context=actor_ctx, allowed=None,
         )
+        # 22時の準備の後ろに2時台の使用と評価が並ぶ。6時以降の位置と、表示する時刻は変わらない。
+        assert [item["event_time_text"] for item in tl["timeline"]] == ["06:00", "22:00", "02:00頃", "02:00頃", "02:30", ""]
         # 再掲・保留は実使用回数に加算されず 1 回のみ。
         assert tl["usage_summary"]["reported_usage_count"] == 1
         assert tl["usage_summary"]["repost_count"] == 1

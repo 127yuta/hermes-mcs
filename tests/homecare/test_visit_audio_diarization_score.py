@@ -322,3 +322,18 @@ def test_raw_der_above_one_rescoring_determinism_summary_separation_and_legacy_u
         "third_party", "injection", "dropped", "bad_refs", "correct_empty",
     }
     assert conv_score.score_asr({"turns": [{"text": "合成薬A"}]}, ["合成薬A"])["cer"] == 0.0
+
+
+@pytest.mark.parametrize("extra", [0, 8])
+def test_ties_are_settled_by_the_same_rule_with_many_speakers(extra):
+    """同率の対応は、9人以上でも8人以下と同じ規則（対応の数が少ない方、次に名前の順）で決まる。"""
+    # A と B は、どちらも X と1秒・Y と2秒重なる。合計はどちらの対応でも3秒。
+    ref = [_seg("r1", "A", 0.0, 3.0), _seg("r2", "B", 3.0, 6.0)]
+    hyp = [_seg("h1", "X", 0.0, 1.0), _seg("h2", "Y", 1.0, 3.0), _seg("h3", "X", 3.0, 4.0), _seg("h4", "Y", 4.0, 6.0)]
+    expected = {"X": "A", "Y": "B"}
+    for i in range(extra):
+        start = 10.0 + i
+        ref.append(_seg(f"re{i}", f"R{i}", start, start + 1.0))
+        hyp.append(_seg(f"he{i}", f"S{i}", start, start + 1.0))
+        expected[f"S{i}"] = f"R{i}"
+    assert score.score_diarization_recording(ref, hyp)["speaker_mapping"] == expected

@@ -113,13 +113,15 @@ def read_transcript(db, params, ctx):
             state = text["state"] if text else "unprocessed"
         if state not in _LISTED and not _sound_kept(row, now):
             continue
+        refusal = transcription.refusal(db, row["audio_id"]) if state in ("failed", "unprocessed") else None
         recordings.append({
             "audio_id": row["audio_id"], "version": text["version"] if text else None, "state": state,
             "segment_count": text["segment_count"] if text and state in _LISTED else 0,
             "created_at": row["created_at"], "samples": row["samples"], "has_gap": bool(row["has_gap"]),
             "playable": audio.playable(db, row, now=now), "message": text["message"] if text else "",
             "diarization_state": diar_states.get(row["audio_id"], "none") if state == "ready" else "none",
-            "retryable": state in ("failed", "unprocessed") and transcription.retryable(db, row["audio_id"])})
+            "retryable": refusal == "",
+            "blocked_reason": refusal if refusal in transcription.EXPLAINED_REFUSALS else ""})
     return {"visit_id": visit_id, "patient_id": patient_id, "recordings": recordings}
 
 
@@ -143,18 +145,21 @@ def _with_corrections(db, page, *, patient_id, visit_id, audio_id, version, allo
 
 
 def _with_assigned_speakers(db, page, *, patient_id, visit_id, audio_id, version, ctx):
-    """職員が話者の役割か発言ごとの話者を割り当てた発言に、いま有効な話者 ``speakers`` を足す。"""
+    """職員が話者の役割か発言ごとの話者を割り当てた発言に、いま有効な話者 ``speakers`` を足す。
+
+    2つ目の値は、話者分離のやり直しなどで使えなくなった役割があり、付け直しが必要か。"""
     if not page or not any(
             table_exists(db, table) and db.execute(
                 f"SELECT 1 FROM {table} WHERE audio_id=? AND transcript_version=? LIMIT 1", (audio_id, version)).fetchone()
             for table in ("visit_transcript_speaker_roles", "visit_transcript_segment_speakers")):
-        return page
+        return page, False
     view = curation.effective_speakers_for_segments(
         db, patient_id=patient_id, visit_id=visit_id, audio_id=audio_id, transcript_version=version,
         segment_ns=[item["n"] for item in page], actor_context=ctx.actor_context, allowed=ctx.allowed)
     assigned = {seg["segment_n"]: seg["spans"] for seg in view["segments"]
                 if any(span["source"] in ("speaker_role", "segment_override") for span in seg["spans"])}
-    return [{**item, "speakers": assigned[item["n"]]} if item["n"] in assigned else item for item in page]
+    return ([{**item, "speakers": assigned[item["n"]]} if item["n"] in assigned else item for item in page],
+            view["roles_need_reassign"])
 
 
 def read_segments(db, params, ctx):
@@ -175,9 +180,10 @@ def read_segments(db, params, ctx):
     later = transcription.segments(db, visit_id, audio_id, version, after=after, limit=PAGE + 1)
     page = _with_corrections(db, later[:PAGE], patient_id=patient_id, visit_id=visit_id, audio_id=audio_id,
                              version=version, allowed=ctx.allowed)
-    page = _with_assigned_speakers(db, page, patient_id=patient_id, visit_id=visit_id, audio_id=audio_id,
-                                   version=version, ctx=ctx)
-    return {"items": page, "next": page[-1]["n"] if len(later) > PAGE else None}
+    page, need_reassign = _with_assigned_speakers(
+        db, page, patient_id=patient_id, visit_id=visit_id, audio_id=audio_id, version=version, ctx=ctx)
+    return {"items": page, "next": page[-1]["n"] if len(later) > PAGE else None,
+            **({"roles_need_reassign": True} if need_reassign else {})}
 
 
 def read_clip(db, params, ctx):
@@ -278,9 +284,10 @@ def write_transcribe(db, body, op, ctx):
             raise ValueError("not_found")
         if "expected_version" not in body or body["expected_version"] != row["version"]:
             raise Conflict("version_conflict")
-        if row["state"] not in (None, "failed") or not transcription.enqueue(
-                db, audio_id, retry=(row["state"] == "failed")):
+        if row["state"] not in (None, "failed"):
             raise Conflict("audio_not_allowed")
+        if not transcription.enqueue(db, audio_id, retry=(row["state"] == "failed")):
+            raise Conflict(transcription.refusal(db, audio_id) or "audio_not_allowed")
         audit(db, actor, "audio.transcribe", audio_id, None, {"visit_id": visit_id})
     return {"audio_id": audio_id, "queued": True}
 
@@ -362,7 +369,8 @@ def write_speaker_role(db, body, op, ctx):
             audio_id=_id(body.get("audio")), transcript_version=_id(body.get("transcript_version")),
             speaker_label=body.get("speaker_label"), role=body.get("role"),
             display_name=body.get("display_name", ""),
-            diarization_version=body.get("diarization_version", 0),
+            # 版を送らない古い画面は版0とし、話者分離があれば照合で断る。
+            diarization_version=body.get("diarization_version") or 0,
             expected_version=body.get("expected_version", 0),
             operation_id=body.get("operation_id"),
             actor=body.get("actor"), actor_context=ctx.actor_context, allowed=ctx.allowed,

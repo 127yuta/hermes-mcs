@@ -329,6 +329,7 @@
     "roomName",
     "sameNameLabels",
     "sameReader",
+    "saveProblemText",
     "scopeAllowsPatient",
     "scopeAllowsProject",
     "scopeChoices",
@@ -1881,6 +1882,7 @@
      "panelReads"
     ],
     "homecare_registry.js": [
+     "HC_ERRORS",
      "hcPost"
     ],
     "app_runtime.js": [
@@ -3719,6 +3721,7 @@
      "readProblem"
     ],
     "homecare_registry.js": [
+     "HC_ERRORS",
      "careScopeGuard",
      "hc",
      "hcMain",
@@ -9618,7 +9621,8 @@
      "el"
     ],
     "homecare_registry.js": [
-     "hcPost"
+     "hcPost",
+     "saveProblemText"
     ],
     "app_runtime.js": [
      "api"
@@ -10056,7 +10060,8 @@
      "rowTable"
     ],
     "homecare_registry.js": [
-     "hcPost"
+     "hcPost",
+     "saveProblemText"
     ],
     "record_forms.js": [
      "newRequestKey"

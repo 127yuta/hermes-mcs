@@ -88,7 +88,7 @@ function makeCandidate(ch, extra = {}) {
     asr: {method: "synthetic_asr", runtime_version: "2.1", quantization: "fp16"},
     aligner: {method: "synthetic_aligner", runtime_version: "1.4", dictionary: "dict-v2"},
     diarizer: {method: "none", runtime_version: "none"},
-    merge_rule: {rule: "turn_boundary_v1", version: "1.0"},
+    merge_rule: {rule: "asr_only", version: "1.0"},
     device_policy: "auto_local",
     status: "available",
     reasons: [],

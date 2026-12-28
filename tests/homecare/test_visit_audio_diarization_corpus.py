@@ -358,3 +358,33 @@ def test_ci_never_invokes_system_say(monkeypatch, tmp_path):
     assert res["manifest"]["corpus_kind"] == "diarization_diagnostic"
     assert res["manifest"]["approval_eligible"] is False
     assert list(tmp_path.iterdir()) == []
+
+
+def test_the_last_cycle_that_does_not_fit_is_padded_to_the_target_length():
+    case = {
+        "id": "stub-uneven", "leading_silence_ms": 0, "trailing_silence_ms": 0,
+        "turns": [{
+            "utterance_id": "u1", "kind": "speech", "script_role": "薬剤師", "acoustic_speaker": "spk_staff",
+            "text": "t", "gap_before_ms": 0, "overlap_ms": 0, "scorable": True, "keywords": [],
+        }],
+    }
+    # 700秒の症例は60分に5回入り、6回目は入らない。
+    session = corpus.assemble_session(
+        [case], _stub_voice_assignment(), lambda _v, _t: _tone_pcm(7000, 100), sample_rate=10,
+        target_duration_seconds=3600, repeat_for_duration=True,
+    )
+    manifest = session["manifest"]
+    assert manifest["duration_seconds"] == 3600.0
+    assert len(session["pcm"]) == 36000 * 2
+    assert manifest["playback_segment_count"] == 5
+    assert manifest["repeat_cycles"] == 4
+    assert [u["end_sample"] for u in manifest["utterances"]] == [7000, 14000, 21000, 28000, 35000]
+    assert session["pcm"][35000 * 2:] == bytes(1000 * 2)
+
+
+def test_every_reference_quote_matches_its_position_in_the_script():
+    data, _digest = corpus.load_diarization_corpus()
+    refs = [(case, ref) for case in data["cases"] for fact in case.get("facts", []) for ref in fact["refs"]]
+    assert refs
+    for case, ref in refs:
+        assert case["turns"][ref["turn"]]["text"][ref["start"]:ref["end"]] == ref["quote"], case["id"]

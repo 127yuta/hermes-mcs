@@ -11,6 +11,7 @@ import tempfile
 import time
 from typing import Any
 
+import homecare_audio_isolation as isolation
 import homecare_audio_registry as audio_registry
 import homecare_inference_contract as contract
 from mcs_util import canonical, payload_hash, positive, strict_json
@@ -64,16 +65,19 @@ _NON_APPROVABLE_ORIGINS: frozenset[str] = frozenset({
 })
 
 
-class ProtocolV2:
-    """訪問録音 v2 用の契約プロトコル指紋。旧 v1 Protocol とは完全に分離する。"""
+class ProtocolV3:
+    """訪問録音 v2 の承認が前提とする契約の指紋。旧 v1 Protocol とは完全に分離する。
+
+    実行物との取り決め（isolation.ProtocolV3）を含むので、それが変わると、以前の測定と承認は
+    ``contract_changed`` になり、測定と承認をやり直すまで使えない。
+    """
 
     @staticmethod
     def digest() -> str:
         return payload_hash({
-            "version": 2,
+            "version": 3,
             "contract": CODE_V2,
-            "pcm": "s16le/16000/1",
-            "isolation": "deny-default-v2",
+            "stage_protocol": isolation.ProtocolV3.digest(),
             "scoring_schema": "v2",
         })
 
@@ -376,7 +380,7 @@ def build_v2_report(
         "purpose": CODE_V2,
         "destination": "local",
         "approval": approval_value,
-        "contract": ProtocolV2.digest(),
+        "contract": ProtocolV3.digest(),
         "model": payload_hash(model_identity(config_digest, diarizer_mode)),
         "corpus": corpus,
         "criteria": payload_hash(criteria_level),
@@ -426,7 +430,7 @@ def _check_report_against_level(
     ok, reason = _valid_v2_structure(report, allow_diagnostic=False)
     if not ok:
         return "report_invalid", reason
-    if report["contract"] != ProtocolV2.digest():
+    if report["contract"] != ProtocolV3.digest():
         return "contract_changed", "contract_changed"
     if expected_config_digest is not None and report["config_digest"] != expected_config_digest:
         return "model_changed", "config_digest_mismatch"

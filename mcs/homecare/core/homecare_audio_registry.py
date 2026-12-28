@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import math
 import os
 from pathlib import Path
 import platform as _platform
@@ -10,6 +11,8 @@ import re
 import stat
 from typing import Any
 
+import homecare_audio_isolation as isolation
+import homecare_audio_merge as audio_merge
 import homecare_audio_probe as probe
 from mcs_util import payload_hash, strict_json
 import safe_io
@@ -36,7 +39,8 @@ SUPPORTED_ALIGNER_METHODS = frozenset({
     "none", "mlx_aligner", "ctc_aligner", "fluidaudio_aligner", "qwen3_forced_aligner_0_6b_mlx",
 })
 SUPPORTED_DIARIZER_METHODS = frozenset({"none", "pyannote_local", "fluidaudio_diarizer"})
-SUPPORTED_MERGE_RULES = frozenset({"asr_only", "nearest_speaker", "overlap_weighted", "turn_boundary_v1"})
+SUPPORTED_MERGE_RULES = frozenset(audio_merge.RULE_PARAMS)
+SUPPORTED_MERGE_RULE_VERSIONS = frozenset({"1.0"})
 SUPPORTED_DEVICE_POLICIES = frozenset({"cpu", "mps", "metal", "ane", "auto_local"})
 
 # 方式から対応するプローブ実行系への写像（互換性判定用）。
@@ -266,6 +270,14 @@ def _normalize_asr(raw: Any) -> tuple[dict[str, Any] | None, str | None]:
     seg, err = _normalize_scalar_map(raw.get("segmentation"), field_name="segmentation")
     if err:
         return None, err
+    # window_sec は親が音声を分ける長さとして使う。範囲外の値は測定の前に断る。
+    window = seg.get("window_sec")
+    if window is not None and (
+        type(window) not in (int, float)
+        or not math.isfinite(window)
+        or not 2 <= window <= isolation.ALIGN_WINDOW_MAX_SAMPLES // isolation.SAMPLE_RATE
+    ):
+        return None, "invalid_segmentation"
     thr, err = _normalize_scalar_map(raw.get("thresholds"), field_name="thresholds")
     if err:
         return None, err
@@ -335,12 +347,33 @@ def _normalize_merge_rule(raw: Any) -> tuple[dict[str, Any] | None, str | None]:
     version = raw.get("version")
     if type(rule) is not str or rule not in SUPPORTED_MERGE_RULES:
         return None, "unknown_merge_rule"
-    if type(version) is not str or not _TOKEN_NAME.fullmatch(version):
+    if type(version) is not str or version not in SUPPORTED_MERGE_RULE_VERSIONS:
         return None, "invalid_merge_rule_version"
     params, err = _normalize_scalar_map(raw.get("params"), field_name="merge_params")
     if err:
         return None, err
-    return {"rule": rule, "version": version, "params": params}, None
+    normalized = {"rule": rule, "version": version, "params": params}
+    try:
+        audio_merge.config_from_rule(normalized)
+    except ValueError:
+        return None, "invalid_merge_params"
+    return normalized, None
+
+
+def _configuration_problem(
+    asr: dict[str, Any],
+    aligner: dict[str, Any],
+    diarizer: dict[str, Any],
+    merge_rule: dict[str, Any],
+    artifacts: tuple[ArtifactSpec, ...],
+) -> str:
+    """項目を組み合わせたときの不備を返す。登録前の検査と台帳の検査が共用する。"""
+    # 話者を付けない規則のまま話者分離を動かすと、承認した規則と違う統合になる。
+    if merge_rule["rule"] == "asr_only" and diarizer["method"] != "none":
+        return "merge_rule_mismatch"
+    if not _required_roles(asr, aligner, diarizer) <= {a.role for a in artifacts}:
+        return "missing_required_artifact"
+    return ""
 
 
 def _normalize_artifacts(raw: Any) -> tuple[tuple[ArtifactSpec, ...] | None, str | None]:
@@ -415,7 +448,7 @@ def _fallback_opaque_id(index: int, raw: Any) -> str:
 def _required_roles(asr: dict[str, Any], aligner: dict[str, Any], diarizer: dict[str, Any]) -> set[str]:
     roles = {"asr_weights"}
     if aligner["method"] != "none":
-        roles.add("aligner_dictionary")
+        roles |= {"aligner_weights", "aligner_dictionary"}
     if diarizer["method"] != "none":
         roles.add("diarizer_weights")
     return roles
@@ -636,10 +669,9 @@ def _inspect_entry(
     cid = opaque_candidate_id(digest)
 
     reasons: list[str] = []
-    present_roles = {a.role for a in artifacts}
-    missing_roles = _required_roles(asr, aligner, diarizer) - present_roles
-    if missing_roles:
-        reasons.append("missing_required_artifact")
+    problem = _configuration_problem(asr, aligner, diarizer, merge_rule, artifacts)
+    if problem:
+        reasons.append(problem)
 
     terms_info, terms_reasons = _normalize_license_terms(raw.get("license_terms"), diarizer)
     reasons.extend(terms_reasons)

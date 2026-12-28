@@ -33,7 +33,8 @@ def _make_entry(
     asr_method: str = "mlx_whisper",
     aligner_method: str = "mlx_aligner",
     diarizer_method: str = "none",
-    merge_rule: str = "asr_only",
+    merge_rule: str | None = None,
+    merge_params: dict | None = None,
     device_policy: str = "metal",
     weights_bytes: bytes = b"synth-asr-weights-q4",
     dict_bytes: bytes = b"synth-align-dict-v1",
@@ -48,6 +49,8 @@ def _make_entry(
     w = _write_file(gen_dir / "asr/weights.bin", weights_bytes)
     artifacts.append({"role": "asr_weights", "relpath": "asr/weights.bin", **w})
     if aligner_method != "none":
+        aw = _write_file(gen_dir / "aligner/weights.bin", b"synth-align-weights")
+        artifacts.append({"role": "aligner_weights", "relpath": "aligner/weights.bin", **aw})
         d = _write_file(gen_dir / "aligner/dict.txt", dict_bytes)
         artifacts.append({"role": "aligner_dictionary", "relpath": "aligner/dict.txt", **d})
     if diarizer_method != "none":
@@ -84,7 +87,11 @@ def _make_entry(
                 "thresholds": {"min_speakers": 1, "max_speakers": 4},
             }
         ),
-        "merge_rule": {"rule": merge_rule, "version": "1.0", "params": {"gap_ms": 300}},
+        "merge_rule": {
+            "rule": merge_rule or ("asr_only" if diarizer_method == "none" else "overlap_weighted"),
+            "version": "1.0",
+            "params": merge_params or {},
+        },
         "device_policy": device_policy,
         "artifacts": artifacts,
     }

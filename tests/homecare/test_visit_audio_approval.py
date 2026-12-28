@@ -75,7 +75,7 @@ def test_reserved_key_collision_and_contract_hook_compatibility():
         contract._check(
             report,
             approval.CODE_V2,
-            approval.ProtocolV2,
+            approval.ProtocolV3,
             model,
             level,
             contract=spec,

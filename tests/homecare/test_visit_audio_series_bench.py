@@ -1126,6 +1126,7 @@ def test_default_runner_measures_only_the_planned_configuration(tmp_path, monkey
             config_digest=digest * 64, status=registry.STATUS_AVAILABLE,
             asr={"method": "mlx_whisper"}, aligner={"method": "none"},
             diarizer={"method": diarizer, "thresholds": thresholds or {}},
+            merge_rule={"rule": "overlap_weighted", "version": "1.0", "params": {}}, device_policy="metal",
         )
 
     installed = [
@@ -1181,3 +1182,52 @@ def test_default_runner_measures_only_the_planned_configuration(tmp_path, monkey
     assert scored["der"]["der"] == 0.0
     assert scored["overlap"]["recall"] == 1.0
     assert scored["speaker_count"]["hyp_speaker_count"] == 2
+
+
+def _run_one_candidate(root, run_id, candidate_runner):
+    synth, _ = _make_fixed_pcm_synthesizer()
+    base_runner, _ = _make_baseline_asr_runner()
+    return bench.run_series(
+        root, run_id, _default_plan(candidates=bench.default_series_candidates()[:1], warm_repeats=0),
+        pcm_synthesizer=synth, baseline_asr_runner=base_runner, candidate_runner=candidate_runner,
+        load_observer=_ok_load_observer(), disk_free_fn=lambda _p: 10 * 1024**3,
+    )
+
+
+def test_the_work_area_stays_until_the_recorded_child_is_gone(tmp_path, monkeypatch):
+    child = 987654
+    alive = {child}
+    monkeypatch.setattr(bench, "_is_pgid_alive", lambda pgid: pgid in alive)
+
+    def _leave_a_child(ctx):
+        ctx["on_child"](child)
+        return {"ok": True, "hyp_segments": _hyp_from_baseline(ctx["baseline_asr_output"], "none")}
+
+    state = _run_one_candidate(tmp_path, "run-left-child", _leave_a_child)["state"]
+    manifest = bench.run_dir_for(tmp_path, "run-left-child") / bench.WORK_DIRNAME / bench.WORK_MANIFEST_FILENAME
+    assert json.loads(manifest.read_text(encoding="utf-8"))["child_pgid"] == child
+    assert (state["recovery_verified"], state["recovery_required"]) == (False, True)
+    # 残っている間は、何度確かめても作業領域を消さず、復帰済みにしない。
+    assert bench.reconcile_run(tmp_path, "run-left-child")["recovery_verified"] is False
+    assert manifest.exists()
+    alive.clear()
+    assert bench.reconcile_run(tmp_path, "run-left-child")["recovery_verified"] is True
+    assert not manifest.exists()
+
+
+def test_a_failure_of_the_first_state_save_releases_the_locks(tmp_path, monkeypatch):
+    original = bench._write_private_json_atomic
+
+    def _fail_state(path, *args, **kwargs):
+        if Path(path).name == bench.STATE_FILENAME:
+            raise OSError("synthetic save failure")
+        return original(path, *args, **kwargs)
+
+    def _measure(ctx):
+        return {"ok": True, "hyp_segments": _hyp_from_baseline(ctx["baseline_asr_output"], "none")}
+
+    with monkeypatch.context() as patched:
+        patched.setattr(bench, "_write_private_json_atomic", _fail_state)
+        with pytest.raises(OSError, match="synthetic save failure"):
+            _run_one_candidate(tmp_path, "run-first-save", _measure)
+    assert _run_one_candidate(tmp_path, "run-first-save", _measure)["state"]["succeeded"] is True

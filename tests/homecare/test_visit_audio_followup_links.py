@@ -1550,3 +1550,43 @@ def test_va46_lifecycle_modes_va39_block_and_scope_guards(tmp_path):
             followup.list_previsit_questions(db, patient_id=patient, actor_context=None, allowed=None)
     finally:
         db.close()
+
+
+def test_a_reuse_plan_names_the_drafts_it_can_be_saved_to(tmp_path):
+    db, _ = _connect_db(tmp_path, "va45-targets.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        _enable_transcript_reuse(db, actor)
+        visit_id = visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )["visit_id"]
+        body = "合成薬AAを朝食後に続けています。"
+        aid = _seed_transcript(db, actor, patient, visit_id, body)
+        fact = _insert_fact(db, actor, patient, visit_id, source_id=aid, body=body, speaker="patient", certainty="direct",
+                            purposes=["record", "carryover"])
+        ctx = {"staff_id": actor, "auth_method": "session"}
+
+        def targets():
+            plan = followup.build_selective_reuse_plan(
+                db, patient_id=patient, visit_id=visit_id, fact_ids=[fact["fact_id"]], actor_context=ctx, allowed=None)
+            return {row["purpose"]: row["targets"] for row in plan["items"][0]["destinations"]}
+
+        assert targets()["record"] == [], "下書きが無いときは、番号を推測させない"
+        with homecare_store.transaction(db):
+            draft = visit_records.create_tx(db, {"patient_id": patient, "visit_id": visit_id, "guidance": "合成の説明"}, actor=actor)
+        with homecare_store.transaction(db):
+            visit_records.update_tx(db, draft["record_id"], {"guidance": "合成の説明2"}, expected_version=1, actor=actor)
+        [record] = targets()["record"]
+        assert (record["target_id"], record["target_version"]) == (draft["record_id"], 2)
+        assert {"field": "adherence", "label": visit_records.LABELS["adherence"]} in record["fields"]
+
+        with homecare_store.transaction(db):
+            saved = followup.record_selective_reuse_tx(
+                db, kit.REGISTRY, patient_id=patient, visit_id=visit_id, fact_id=fact["fact_id"], purpose="record",
+                target_id=record["target_id"], target_version=record["target_version"], field="adherence",
+                start=0, end=len(body), operation_id="op-named-target-001", actor=actor, actor_context=ctx)
+        assert targets()["record"][0]["target_version"] == saved["target_version"] == 3
+    finally:
+        db.close()

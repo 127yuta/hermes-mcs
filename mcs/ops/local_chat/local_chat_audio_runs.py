@@ -849,8 +849,8 @@ def _do_plan(root: Path, db, body: dict[str, Any], *, homecare_path: Path, now_t
     core_payload = {
         "schema_version": SCHEMA_VERSION,
         "corpus_kind": CORPUS_KIND,
-        "chunking_version": "chunk_v1",
-        "merge_version": "turn_boundary_v1",
+        "chunking_version": "chunk_v2",
+        "merge_version": "overlap_weighted",
         "device_profile": device_profile,
         "warm_repeats": warm_repeats,
         "min_free_bytes": DEFAULT_MIN_FREE_BYTES,

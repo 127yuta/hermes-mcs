@@ -703,16 +703,32 @@ def assemble_session(
     while True:
         for case in cases:
             offset = len(pcm_buffer) // SAMPLE_WIDTH
-            rendered = render_case_audio(
-                case,
-                voice_assignment,
-                render,
-                sample_rate=sample_rate,
-                max_duration_seconds=max_duration_seconds,
-                max_output_bytes=max_output_bytes,
-                base_offset_samples=offset,
-                repeat_cycle=cycle,
-            )
+            try:
+                rendered = render_case_audio(
+                    case,
+                    voice_assignment,
+                    render,
+                    sample_rate=sample_rate,
+                    max_duration_seconds=max_duration_seconds,
+                    max_output_bytes=max_output_bytes,
+                    base_offset_samples=offset,
+                    repeat_cycle=cycle,
+                )
+            except ValueError as exc:
+                if cycle == 0 or target_samples is None or str(exc) != "duration_limit_exceeded":
+                    raise
+                # 繰り返しの最後に収まらない症例は、途中で切らずに入れない。残りは無音で目標の長さに揃える。
+                _check_limits(target_samples, max_samples, max_output_bytes)
+                pcm_buffer.extend(bytes((target_samples - offset) * SAMPLE_WIDTH))
+                all_silences.append({
+                    "kind": "target_padding",
+                    "start_sample": offset,
+                    "end_sample": target_samples,
+                    "duration_samples": target_samples - offset,
+                    "start_sec": offset / sample_rate,
+                    "end_sec": target_samples / sample_rate,
+                })
+                break
             pcm_buffer.extend(rendered["pcm"])
             all_utterances.extend(rendered["utterances"])
             all_overlaps.extend(rendered["overlaps"])
@@ -785,7 +801,7 @@ def assemble_session(
         "effective_case_count": len(included_case_ids),
         "inflated_case_count": False,
         "playback_segment_count": len(segments_meta),
-        "repeat_cycles": cycle,
+        "repeat_cycles": segments_meta[-1]["repeat_cycle"],
         "fingerprints": {
             "script_sha256": script_sha256,
             "pcm_sha256": pcm_sha256,

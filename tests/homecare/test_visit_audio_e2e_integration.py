@@ -110,6 +110,7 @@ def _make_bundle(
         })
 
     put("asr/weights.bin", weights_data, "asr_weights")
+    put("aligner/weights.bin", b"synthetic-e2e-align-weights", "aligner_weights")
     put("aligner/dict.txt", dict_data, "aligner_dictionary")
     if diarizer_method != "none":
         put("diarizer/model.bin", diar_data, "diarizer_weights")

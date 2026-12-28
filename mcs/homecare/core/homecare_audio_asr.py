@@ -4,8 +4,8 @@
 発話間での上限付き分割と無音スキップを行いつつ元の絶対サンプル位置を保持し、
 チャンク境界の重複だけを位置交差で解消して反復や訂正を文面一致で消さない。
 時刻補正は ASR の解放確認後に前後余白込み 300 秒以下で窓分割し、音声切断をまたぐ連結と
-未対応語への均等割付を禁止する。この窓分割（run_forced_alignment）は本番の工程実行にまだつながっておらず、
-本番の時刻補正は入力を分割しない。1.7B FP16 / 1.7B 8bit / 0.6B は同一アダプターで量子化・
+未対応語への均等割付を禁止する。評価と本番の時刻補正は、この窓分割（run_forced_alignment）を通る。
+1.7B FP16 / 1.7B 8bit / 0.6B は同一アダプターで量子化・
 辞書・重み版を完全分離して比較し、承認・既存ジョブ・旧認識結果を引き継がない。
 """
 from __future__ import annotations
@@ -38,7 +38,7 @@ PCM_FORMAT = isolation.PCM_FORMAT
 MAX_DURATION_SECONDS = isolation.MAX_DURATION_SECONDS
 MAX_SAMPLES = isolation.MAX_SAMPLES
 
-FIXED_LANGUAGE = "ja"
+FIXED_LANGUAGE = isolation.LANGUAGE
 STOPPED_AUDIO_STATES = frozenset({"sealed", "interrupted"})
 
 # VA07: 発話分割と無音スキップの既定上限（全座標は元の絶対サンプル位置）。
@@ -51,9 +51,9 @@ DEFAULT_FRAME_SAMPLES = int(0.02 * SAMPLE_RATE)  # 20 ms = 320 samples
 DEFAULT_SILENCE_PEAK_THRESHOLD = 64
 
 # VA08: Qwen3-ForcedAligner-0.6B の公式上限（前後余白込みで厳格に 300 秒以下）。
-ALIGN_WINDOW_MAX_SECONDS = 300
-ALIGN_WINDOW_MAX_SAMPLES = ALIGN_WINDOW_MAX_SECONDS * SAMPLE_RATE
-DEFAULT_ALIGN_PAD_SAMPLES = SAMPLE_RATE // 4  # 0.25 秒
+ALIGN_WINDOW_MAX_SAMPLES = isolation.ALIGN_WINDOW_MAX_SAMPLES
+ALIGN_WINDOW_MAX_SECONDS = ALIGN_WINDOW_MAX_SAMPLES // SAMPLE_RATE
+DEFAULT_ALIGN_PAD_SAMPLES = isolation.ALIGN_PAD_SAMPLES  # 0.25 秒
 
 ACTUAL_DEVICE_VALUES = frozenset({"mlx_gpu", "metal", "cpu", "ane", "unverified"})
 RESIDENCY_STATES = frozenset({"cold_before_resident", "warm_after_resident", "unmeasured"})
@@ -317,6 +317,7 @@ class AsrCandidateSpec:
             "adapter_version": ADAPTER_VERSION,
             "candidate_id": self.candidate_id,
             "runtime": self.runtime,
+            "runtime_version": self.runtime_version,
             "model_family": self.model_family,
             "parameter_scale": self.parameter_scale,
             "quantization": self.quantization,
@@ -1281,11 +1282,14 @@ def run_asr(
     read_samples: Callable[[int, int], bytes] | None = None,
     speech_spans: Sequence[tuple[int, int]] | None = None,
     command_for_chunk: Callable[[AudioChunkPlan, AsrCandidateSpec], list[str]] | None = None,
+    stage_settings: dict[str, Any] | None = None,
+    output_limit: int | None = None,
     stage_runner: Callable[[AudioChunkPlan, bytes, AsrCandidateSpec], Mapping[str, Any] | list[dict[str, Any]]] | None = None,
     deadline: float | None = None,
     current: Callable[[], bool] = lambda: True,
     launch_guard: Callable = nullcontext,
     verify_entity: Callable[[str], None] | None = None,
+    on_child: Callable[[int | None], None] | None = None,
     root: Path | str | None = None,
     require_approved: bool = False,
     diarizer_mode: str = "none",
@@ -1353,7 +1357,10 @@ def run_asr(
 
     if speech_spans is not None:
         if pcm_source is not None or read_samples is not None:
-            pcm_digest, _raw_nonzero = _sha256_pcm(pcm_source, total_samples, read_samples=read_samples)
+            pcm_digest, raw_nonzero = _sha256_pcm(pcm_source, total_samples, read_samples=read_samples)
+            if raw_nonzero and not speech_spans:
+                # 音があるのに発話区間が空の入力を、無音の成功として返さない。
+                raise AudioAsrError("nonzero_pcm_empty_response")
         else:
             pcm_digest = payload_hash({
                 "synthetic_spans": [[s, e] for s, e in speech_spans],
@@ -1437,6 +1444,8 @@ def run_asr(
     observed_devices: list[tuple[str, bool]] = []
     total_output_bytes = 0
     total_output_limit = isolation.STAGE_LIMITS["asr"].output_limit_bytes
+    if output_limit is not None:
+        total_output_limit = min(total_output_limit, output_limit)
 
     for plan in plans:
         if not current():
@@ -1496,7 +1505,9 @@ def run_asr(
                     current=current,
                     launch_guard=launch_guard,
                     verify_entity=verify_entity,
+                    on_child=on_child,
                     output_limit=remaining_bytes,
+                    settings=stage_settings,
                     temp_root=temp_root,
                     release_poll_timeout_s=release_poll_timeout_s,
                     group_alive=group_alive,
@@ -2497,6 +2508,10 @@ def compare_asr_candidates(
         or cand_pcm != candidate_condition.pcm_sha256
         or base_pcm != cand_pcm
     ):
+        return _non_comparable("uncomparable", "condition_mismatch")
+    # 2 つの条件は上で一致を確かめたので、両方の結果を同じ分割の指紋と照合する。
+    plans = {result.auxiliary.get("chunk_plan_digest") for result in (baseline_result, candidate_result)}
+    if plans != {baseline_condition.chunk_plan_digest}:
         return _non_comparable("uncomparable", "condition_mismatch")
 
     base_residency = baseline_result.auxiliary.get("residency_state")

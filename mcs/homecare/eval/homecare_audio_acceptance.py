@@ -141,6 +141,11 @@ def _is_nonneg_int(value: Any) -> bool:
     return type(value) is int and value >= 0
 
 
+def _text_or_none(value: Any) -> str | None:
+    """文字列だけを通す。配列などの不正な型は、値が無いときと同じ検査へ回す。"""
+    return value if isinstance(value, str) else None
+
+
 def _is_sha256(value: Any) -> bool:
     return type(value) is str and bool(_SHA256_RE.fullmatch(value))
 
@@ -446,7 +451,7 @@ def _validate_measurements(
 
         profile = item.get("candidate_profile")
         load_cond = item.get("load_condition")
-        actual_device = item.get("actual_device")
+        actual_device = _text_or_none(item.get("actual_device"))
         requested_device = item.get("requested_device")
         item_status = item.get("status", "completed")
         item_measured = item.get("measured") is True
@@ -513,7 +518,8 @@ def _validate_measurements(
                     reasons.add("condition_mismatch")
                     has_hold_trigger = True
 
-        if item_status == "failed":
+        # 完了した測定だけを比較に使う。中止・実行中・不明な状態も失敗と同じく保留にする。
+        if item_status != "completed":
             reasons.add("midrun_failure")
             has_hold_trigger = True
 
@@ -526,7 +532,7 @@ def _validate_measurements(
         warm = item.get("warm_seconds")
         max_sec = item.get("max_seconds")
         peak_mem = item.get("peak_memory_gb")
-        pressure = item.get("memory_pressure_level")
+        pressure = _text_or_none(item.get("memory_pressure_level"))
         swap_delta = item.get("swap_delta_mb")
         oldest_wait = item.get("oldest_queue_wait_seconds")
         recovered_at_ts = _parse_timestamp(item.get("recovered_at"))

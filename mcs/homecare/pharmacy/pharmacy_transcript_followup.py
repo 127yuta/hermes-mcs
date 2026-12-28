@@ -33,6 +33,7 @@ import pharmacy_plan_hearings as plan_hearings
 import pharmacy_reuse as reuse
 import pharmacy_transcript_sources as transcript_sources
 import pharmacy_wishes as wishes
+from pharmacy_record_fields import LABELS
 from pharmacy_staff import PHARMACIST
 from snapshot_access import table_exists
 
@@ -883,6 +884,7 @@ def _external_destination_check(
         actor_context=actor_context,
         allowed=allowed,
         reselect=effective_reselect,
+        excerpts=(selected_quote,) if selected_quote is not None else (),
     )
     if not va39["allowed"]:
         reason = va39["reasons"][0] if va39["reasons"] else "va39_excluded"
@@ -1067,6 +1069,60 @@ def _applies_to_target(db, patient_id: int, fact: dict, purpose: str, *, target_
     return any(hearing_evidence.applicable(fact, day) for day in days)
 
 
+_SELECTIVE_FIELD_LABELS = {
+    "record": {key: label for key, label in LABELS.items() if key in _RECORD_EDIT_FIELDS},
+    "profile": reuse._PROFILE,
+    "plan": reuse._PLAN,
+    "carryover": {"body": "本文"},
+    **{purpose: reuse._REPORT for purpose in EXTERNAL_PURPOSES},
+}
+
+
+def _selective_targets(db, fact: dict, purpose: str) -> list[dict]:
+    """保存先として選べる下書きの番号・版・名前・欄。無ければ空にし、画面に番号を推測させない。"""
+    patient_id, visit_id = fact["patient_id"], fact["visit_id"]
+    if purpose == "record":
+        found = [
+            (row["record_id"], row["version"], "この訪問の記録の下書き")
+            for row in db.execute(
+                "SELECT record_id,version FROM pharmacy_visit_records "
+                "WHERE patient_id=? AND visit_id=? AND status='draft' ORDER BY record_id",
+                (patient_id, visit_id),
+            )
+        ]
+    elif purpose == "profile":
+        found = [(patient_id, records.get(db, "patient", patient_id)["version"], "患者の基本情報")]
+    elif purpose == "plan":
+        found = [
+            (row["plan_id"], row["version"], f"計画書の下書き（適用開始 {row['valid_from'] or '未定'}）")
+            for row in db.execute(
+                "SELECT plan_id,version,valid_from FROM pharmacy_care_plans "
+                "WHERE patient_id=? AND status='draft' ORDER BY plan_id",
+                (patient_id,),
+            ).fetchall()
+            if _applies_to_target(db, patient_id, fact, purpose, target_id=row["plan_id"])
+        ]
+    elif purpose == "carryover":
+        # 次回確認は保存のたびに新しく登録する。番号は元の訪問で、上書きする相手は無い。
+        found = [(visit_id, fact["current_visit_version"], "次回確認（新しく登録）")]
+    else:
+        found = [
+            (row["document_id"], row["version"], "　".join(filter(None, (row["office"], row["contact"]))) + " 宛ての下書き")
+            for row in db.execute(
+                "SELECT d.document_id,d.version,d.recipient_relation,o.name AS office,c.name AS contact FROM documents d "
+                "JOIN organizations o ON o.organization_id=d.recipient_organization_id "
+                "LEFT JOIN organization_contacts c ON c.contact_id=d.recipient_contact_id AND c.organization_id=o.organization_id "
+                "WHERE d.patient_id=? AND d.visit_id=? AND d.kind='pharmacy.visit_report' "
+                "AND d.status IN ('draft','correcting') AND d.binding_json IS NOT NULL ORDER BY d.document_id",
+                (patient_id, visit_id),
+            )
+            if row["recipient_relation"] in _RELATION_FOR_PURPOSE[purpose]
+        ]
+    fields = [{"field": key, "label": label} for key, label in _SELECTIVE_FIELD_LABELS[purpose].items()]
+    return [{"target_id": ident, "target_version": version, "label": label, "fields": fields}
+            for ident, version, label in found]
+
+
 def build_selective_reuse_plan(
     db,
     *,
@@ -1226,6 +1282,9 @@ def build_selective_reuse_plan(
                     "already_saved_count": sum(1 for k in saved_keys if k[0] == purpose),
                     "ranges": ext["ranges"],
                 })
+
+        for destination in destinations:
+            destination["targets"] = _selective_targets(db, fact, destination["purpose"]) if destination["allowed"] else []
 
         items.append({
             "fact_id": fid,

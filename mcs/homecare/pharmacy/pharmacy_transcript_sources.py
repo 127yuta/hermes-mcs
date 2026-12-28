@@ -1645,11 +1645,21 @@ def _visit_transcript_texts(db, visit_id: int) -> list[str]:
     return texts
 
 
-def _check_reselect_clean(db, visit_id: int, source: dict, *, record_id: int | None = None) -> list[dict]:
-    """manual_confirmed_record_reselect に会話原文・訂正文抜粋・音声・会話要約・話者名・内部印が混入していないか検査する。"""
+def _check_reselect_clean(
+    db, visit_id: int, source: dict, *, record_id: int | None = None, excerpts: tuple[str, ...] = (),
+) -> list[dict]:
+    """manual_confirmed_record_reselect に会話原文・訂正文抜粋・音声・会話要約・話者名・内部印が混入していないか検査する。
+
+    excerpts は欄の文のうち引用した範囲。職員が加筆しても、会話原文の一部なら除外する。
+    """
     violations = []
     raw_segments = [fold_map(t)[0].strip("。、,.!?") for t in _visit_transcript_texts(db, visit_id)]
     raw_segments = [seg for seg in raw_segments if len(seg) >= 4]
+
+    def quotes_transcript(text: str) -> bool:
+        folded = fold_map(text)[0].strip("。、,.!?")
+        return any(seg in folded or (len(folded) >= 6 and folded in seg) for seg in raw_segments)
+
     # 会話由来の採用範囲・由来台帳が付いた欄も検査対象にする。
     tainted_fields: set[str] = set()
     if record_id is not None:
@@ -1685,8 +1695,7 @@ def _check_reselect_clean(db, visit_id: int, source: dict, *, record_id: int | N
         if key in tainted_fields:
             violations.append({"field": key, "reason": "raw_transcript_excerpt_forbidden", "scope": "field"})
             continue
-        folded_val = fold_map(value)[0].strip("。、,.!?")
-        if any(seg in folded_val or (len(folded_val) >= 6 and folded_val in seg) for seg in raw_segments):
+        if quotes_transcript(value) or any(part in value and quotes_transcript(part) for part in excerpts):
             violations.append({"field": key, "reason": "raw_transcript_excerpt_forbidden", "scope": "field"})
             continue
     return violations
@@ -1715,6 +1724,7 @@ def filter_for_cloud_or_share(
     actor_context=None,
     allowed=None,
     reselect: dict | None = None,
+    excerpts: tuple[str, ...] = (),
     resolver=None,
 ) -> dict:
     """非会話メモ処理を守りつつ、会話由来（直接・手動・聞き取り・編集・再利用・由来不明）を宛先規則で除外する。"""
@@ -1765,7 +1775,7 @@ def filter_for_cloud_or_share(
             )
         if audio.restored(db):
             return _exclude_all(source, "restored_hold", destination=destination, has_provenance=has_provenance)
-        violations = _check_reselect_clean(db, visit_id, source, record_id=record_id)
+        violations = _check_reselect_clean(db, visit_id, source, record_id=record_id, excerpts=excerpts)
         if violations:
             filtered = dict(source)
             reasons = []

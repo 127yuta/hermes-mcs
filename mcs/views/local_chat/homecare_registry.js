@@ -155,6 +155,8 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   audio_out_of_order: "録音の途中で通信が途切れました。届いていない区間があります。",
   audio_too_long: "この訪問の録音は合わせて60分までです。",
   audio_busy: "ほかの訪問を録音しています。止めてから始めてください。",
+  transcription_needs_diarization: "話者分離の同意がないか、設定が無効のため、この録音は文字にできません。管理者は「LLM稼働状況」の「構成切替」で使う構成を確認できます。訪問メモは入力できます。",
+  transcription_config_unusable: "選んだ文字起こしの構成を使えないため、この録音は文字にできません。管理者は「LLM稼働状況」の「構成切替」で構成を確認してください。訪問メモは入力できます。",
   billing_on_hold: "保険請求と自己負担金の回収を保留しています。患者の保険情報と対象日を確認してください。",
   visit_settled: "請求や入金の記録があります。日付や種類の変更・中止の前に「用件・集金」で記録を確認してください。",
   event_crosses_midnight: "日付をまたぐ予定は1件では登録できません。その日の23:59までの予定と、翌日の00:00からの予定の2件に分けて登録してください。",
@@ -238,6 +240,11 @@ async function hcPost(op, body, {quiet = false, verify = null, signal = null} = 
   if (!COUNTS_KEPT.has(op)) navBadgesStale();
   return data;
 }
+
+// 保存に失敗したときの文。受け付けられたか分からない保存を「できていない」と言い切ると、二重に保存させてしまう。
+const saveProblemText = (error, verb = "保存") => error?.code === "outcome_unknown"
+  ? `${verb}できたか確認できません。もう一度送る前に、画面を更新して${verb}済みの内容を確かめてください。`
+  : `${verb}できませんでした。${error?.message || ""}`;
 
 // A saved write that overlaps a staff member's other plans is kept, and says so at the top of the screen: the form that
 // saved closes or redraws, so the note lives on the page (and is re-attached when the screen is rebuilt) until closed.

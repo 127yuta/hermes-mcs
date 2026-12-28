@@ -369,6 +369,14 @@ def _default_synthetic_check(
         probe_res = audio_probe.run_probe(probe_cand, measured=True)
         if not probe_res.promotable:
             return False, "audio_stage_failed"
+    try:
+        audio_pipeline.check_candidate_stages(
+            Path(root), cand, audio_probe.FIXED_PROBE_INPUT, timeout_s=audio_probe.DEFAULT_TIMEOUT_SECONDS,
+        )
+    except audio_isolation.AudioReleasePending:
+        return False, "audio_release_pending"
+    except Exception:
+        return False, "audio_stage_failed"
     rel = audio_isolation.clear_unreleased_handles()
     if not rel.released:
         return False, "audio_release_pending"
@@ -620,6 +628,11 @@ def commit_if_ready(
 
     with _switch_file_lock(root_path):
         state = _load_switch_state_raw(root_path)
+        if state["status"] in ("reserved", "committing") and state.get("office_fingerprint") != ops.office_fingerprint(
+            root_path, db.execute("PRAGMA database_list").fetchone()[2],
+        ):
+            # 別の台帳のサーバーは、予約した事業所の録音や処理待ちを確かめられない。何も変えずに戻す。
+            return {"committed": False, "status": state["status"], "reason": "office_mismatch"}
         if state["status"] == "committing":
             # 切替途中の停止からの起動時照合: active.json が target なら確定完了、previous なら安全失敗、それ以外は要復旧。
             cur_ptr, ptr_state = _current_pointer_snapshot(root_path)
@@ -719,15 +732,34 @@ def commit_if_ready(
             _save_switch_state(root_path, state)
             return {"committed": False, "status": "failed", "error_code": "stale_plan", "recovery_required": False}
 
+        effective_host_ctx = host_lock_ctx
+        if effective_host_ctx is None and synthetic_checker is None:
+            effective_host_ctx = lambda: audio_pipeline.default_host_lock_context(  # noqa: E731
+                "audio_switch",
+                data_dir=audio.root_for(db).parent,
+                runtime_home=root_path,
+                db=db,
+            )
+
         if synthetic_checker is not None:
             syn_ok, syn_code = synthetic_checker(root_path, dict(target))
         else:
-            syn_ok, syn_code = _default_synthetic_check(
-                root_path,
-                target,
-                criteria_path=criteria_path,
-                now=now_ts,
-            )
+            # 検査は各工程のモデルを読み込むので、LLM などの重い処理と重ねない。空くまでは予約のまま待つ。
+            try:
+                with effective_host_ctx() if callable(effective_host_ctx) else effective_host_ctx:
+                    syn_ok, syn_code = _default_synthetic_check(
+                        root_path,
+                        target,
+                        criteria_path=criteria_path,
+                        now=now_ts,
+                    )
+            except audio_locks.AudioDeferred as exc:
+                return {
+                    "committed": False,
+                    "waiting": True,
+                    "status": "reserved",
+                    "reason": exc.code,
+                }
         if not syn_ok:
             err_code = syn_code or "audio_stage_failed"
             state["status"] = "failed"
@@ -903,14 +935,6 @@ def commit_if_ready(
                     }
 
         try:
-            effective_host_ctx = host_lock_ctx
-            if effective_host_ctx is None and synthetic_checker is None:
-                effective_host_ctx = lambda: audio_pipeline.default_host_lock_context(  # noqa: E731
-                    "audio_switch",
-                    data_dir=audio.root_for(db).parent,
-                    runtime_home=root_path,
-                    db=db,
-                )
             if effective_host_ctx is not None:
                 cm = effective_host_ctx() if callable(effective_host_ctx) else effective_host_ctx
                 with cm:

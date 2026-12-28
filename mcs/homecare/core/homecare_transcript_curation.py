@@ -307,6 +307,16 @@ def _audio_retention_alive(db, visit_row, audio_row, *, now: float) -> bool:
     return rec_holder is not None and rec_holder["consent_id"] == audio_row["consent_id"]
 
 
+def _display_names_alive(db, visit_row, audio_row, *, now: float) -> bool:
+    """任意表示名を保存・表示してよい状態か。話者分離の同意を取り消した患者では、発言ごとの表示名も使わない。"""
+    if not _audio_retention_alive(db, visit_row, audio_row, now=now):
+        return False
+    patient_id = audio_row["patient_id"]
+    return diarization.diarization_consent(db, patient_id) is not None or db.execute(
+        "SELECT 1 FROM audio_diarization_consents WHERE patient_id=? AND decision='agreed' LIMIT 1", (patient_id,)
+    ).fetchone() is None
+
+
 def _diarization_retention_alive(db, visit_row, audio_row, transcript_version: int, *, now: float) -> bool:
     """匿名話者対応を保持・表示してよい状態か（原音有効かつ話者分離同意が有効で未撤回）。"""
     if not _audio_retention_alive(db, visit_row, audio_row, now=now):
@@ -326,15 +336,36 @@ def _diarization_retention_alive(db, visit_row, audio_row, transcript_version: i
     return True
 
 
-def _latest_diarization_version(db, audio_id: int, transcript_version: int) -> int:
+def _current_diarization(db, audio_id: int, transcript_version: int):
+    """いまの話者分離（最後の版）の行。無ければ None。匿名番号は版ごとに付け直すので、割当ての照合に使う。"""
     if not _has_table(db, "visit_transcript_diarizations"):
-        return 0
-    row = db.execute(
-        "SELECT coalesce(max(diarization_version), 0) FROM visit_transcript_diarizations "
-        "WHERE audio_id=? AND transcript_version=?",
+        return None
+    return db.execute(
+        "SELECT diarization_id,diarization_version,created_at FROM visit_transcript_diarizations "
+        "WHERE audio_id=? AND transcript_version=? ORDER BY diarization_version DESC LIMIT 1",
         (audio_id, transcript_version),
     ).fetchone()
-    return int(row[0]) if row is not None else 0
+
+
+def _roles_need_reassign(db, current, role_rows) -> bool:
+    """今の話者分離と照合できない役割が残り、付け直しがまだか。``role_rows`` は話者ごとに版の昇順。"""
+    latest = {row["speaker_label"]: row for row in role_rows}
+    stale = {
+        label for label, row in latest.items()
+        if row["role"] != "cleared" and row["diarization_version"] != current["diarization_version"]
+    }
+    if not stale:
+        return False
+    if all(row["diarization_version"] != current["diarization_version"] for row in role_rows):
+        return True
+    # やり直しで居なくなった番号は付け直せない。今も居る番号だけを待つ。
+    return any(
+        row["speaker_label"] in stale
+        for row in db.execute(
+            "SELECT DISTINCT speaker_label FROM visit_transcript_speaker_spans WHERE diarization_id=?",
+            (current["diarization_id"],),
+        )
+    )
 
 
 # ---- VA34: 話者役割・発言例外・保持期限 ----
@@ -404,6 +435,7 @@ def set_speaker_role_tx(
     """録音内の匿名話者（S1..S999）に対する役割・任意表示名を追記する。
 
     同一 ``operation_id`` の再送は冪等に既存結果を返し、版競合は ``Conflict("version_conflict")`` を送出する。
+    ``diarization_version`` は職員が見ていた話者分離の版で、今の版と違えば別の声への割当てになるため競合とする。
     録音内のみで閉じ、患者台帳・職員名簿・MCS参加者への自動登録や別録音照合は一切行わない。
     """
     if not db.in_transaction:
@@ -468,11 +500,10 @@ def set_speaker_role_tx(
     if expected_version != current_version:
         raise Conflict("version_conflict")
 
-    resolved_diar_ver = (
-        diarization_version
-        if diarization_version is not None
-        else _latest_diarization_version(db, audio_id, transcript_version)
-    )
+    current_diar = _current_diarization(db, audio_id, transcript_version)
+    resolved_diar_ver = current_diar["diarization_version"] if current_diar is not None else 0
+    if diarization_version is not None and diarization_version != resolved_diar_ver:
+        raise Conflict("version_conflict")
     next_version = current_version + 1
     role_event_id = db.execute(
         "INSERT INTO visit_transcript_speaker_roles("
@@ -605,11 +636,10 @@ def set_segment_speaker_tx(
             and existing["certainty"] == certainty
             and existing["version"] - 1 == expected_version
         ):
-            audio_alive = _audio_retention_alive(db, visit_row, audio_row, now=now)
             diar_alive = _diarization_retention_alive(db, visit_row, audio_row, transcript_version, now=now)
             return _public_segment_override(
                 existing,
-                allow_display_name=audio_alive,
+                allow_display_name=_display_names_alive(db, visit_row, audio_row, now=now),
                 allow_speaker_label=diar_alive,
             )
         raise Conflict("version_conflict")
@@ -618,7 +648,7 @@ def set_segment_speaker_tx(
         db, visit_row, audio_row, transcript_version, now=now
     ):
         raise Conflict("audio_not_allowed")
-    if display_name and not _audio_retention_alive(db, visit_row, audio_row, now=now):
+    if display_name and not _display_names_alive(db, visit_row, audio_row, now=now):
         raise Conflict("audio_not_allowed")
 
     current_version = db.execute(
@@ -728,7 +758,7 @@ def _resolve_segment_effective_spans(
     overrides: list[dict],
     active_roles: dict[str, dict],
     *,
-    audio_alive: bool,
+    names_visible: bool,
     roles_visible: bool,
 ) -> list[dict]:
     if raw_len <= 0:
@@ -778,7 +808,7 @@ def _resolve_segment_effective_spans(
                 "role": role,
                 "person_group": canonical_person_group(role, is_own_staff=False),
                 "is_own_staff": False,
-                "display_name": latest_ov["display_name"] if audio_alive else "",
+                "display_name": latest_ov["display_name"] if names_visible else "",
                 "subject_role": latest_ov["subject_role"],
                 "certainty": latest_ov["certainty"],
                 "machine_speaker_label": m_label,
@@ -890,7 +920,7 @@ def effective_speakers_for_segments(
     if filter_ns is not None:
         seg_rows = [row for row in seg_rows if row["n"] in filter_ns]
 
-    audio_alive = _audio_retention_alive(db, visit_row, audio_row, now=now)
+    names_visible = _display_names_alive(db, visit_row, audio_row, now=now)
     diar_view = diarization.visible_spans(
         db, audio_id, transcript_version, segment_ns=filter_ns, now=now
     )
@@ -909,11 +939,9 @@ def effective_speakers_for_segments(
     active_roles: dict[str, dict] = {}
     speaker_role_versions: dict[str, int] = {}
     role_history: dict[str, list[dict]] = {}
-    current_diar_version = (
-        int(diar_view.get("diarization_version") or diar_view.get("version") or 0)
-        if diar_view.get("visible")
-        else 0
-    )
+    current_diar = _current_diarization(db, audio_id, transcript_version)
+    current_diar_version = current_diar["diarization_version"] if current_diar is not None else 0
+    roles_need_reassign = False
     if roles_visible and _has_table(db, "visit_transcript_speaker_roles"):
         role_rows = db.execute(
             "SELECT * FROM visit_transcript_speaker_roles "
@@ -923,8 +951,9 @@ def effective_speakers_for_segments(
         ).fetchall()
         for row in role_rows:
             # 版は話者分離の版をまたいで採番し、保存時もそう照合する。役割は現在の分離版のものだけを使う。
+            # 版0は、どの分離結果に対する割当てか分からない古い記録なので使わない。
             speaker_role_versions[row["speaker_label"]] = int(row["version"])
-            if row["diarization_version"] not in (0, current_diar_version):
+            if current_diar is None or row["diarization_version"] != current_diar_version:
                 continue
             item = _public_role_event(row)
             role_history.setdefault(row["speaker_label"], []).append(item)
@@ -932,6 +961,8 @@ def effective_speakers_for_segments(
                 active_roles.pop(row["speaker_label"], None)
             else:
                 active_roles[row["speaker_label"]] = item
+        if current_diar is not None and diar_view["visible"]:
+            roles_need_reassign = _roles_need_reassign(db, current_diar, role_rows)
 
     overrides_by_seg: dict[int, list[dict]] = {}
     if _has_table(db, "visit_transcript_segment_speakers"):
@@ -946,8 +977,10 @@ def effective_speakers_for_segments(
             overrides_by_seg.setdefault(row["segment_n"], []).append(
                 _public_segment_override(
                     row,
-                    allow_display_name=audio_alive,
-                    allow_speaker_label=roles_visible,
+                    allow_display_name=names_visible,
+                    # 役割は文字の範囲に付くので残す。匿名番号は、今の話者分離より後に付けたものだけを出す。
+                    allow_speaker_label=roles_visible and current_diar is not None
+                    and row["created_at"] >= current_diar["created_at"],
                 )
             )
 
@@ -961,7 +994,7 @@ def effective_speakers_for_segments(
             m_spans,
             ovs,
             active_roles,
-            audio_alive=audio_alive,
+            names_visible=names_visible,
             roles_visible=roles_visible,
         )
         entry = {
@@ -981,6 +1014,8 @@ def effective_speakers_for_segments(
         "transcript_version": transcript_version,
         "diarization_state": diar_view["state"],
         "diarization_visible": bool(diar_view["visible"] and roles_visible),
+        "diarization_version": current_diar_version,
+        "roles_need_reassign": roles_need_reassign,
         "roles_visible": roles_visible,
         "audio_playable": audio.playable(db, audio_row, now=now),
         "speaker_roles": active_roles,
@@ -1063,9 +1098,6 @@ def purge_expired_roles_tx(
         audio_alive = _audio_retention_alive(db, vrow, arow, now=now)
         diar_consent_ok = diarization.diarization_consent(db, arow["patient_id"]) is not None
 
-        force_audio_clear = explicit_withdrawal and reason != "diarization_revoked"
-        force_diar_clear = explicit_withdrawal
-
         audio_cleared_roles = 0
         audio_cleared_seg = 0
 
@@ -1083,7 +1115,7 @@ def purge_expired_roles_tx(
                     and diar_consent_ok
                     and _diarization_retention_alive(db, vrow, arow, tv, now=now)
                 )
-                if not force_diar_clear and diar_alive:
+                if not explicit_withdrawal and diar_alive:
                     continue
                 # 原音消去・話者分離撤回時は匿名話者対応と任意表示名を DB から物理削除する。
                 deleted = db.execute(
@@ -1105,22 +1137,15 @@ def purge_expired_roles_tx(
                     and diar_consent_ok
                     and _diarization_retention_alive(db, vrow, arow, tv, now=now)
                 )
-                clear_names = force_audio_clear or not audio_alive
-                clear_labels = force_diar_clear or not diar_alive
-                if not clear_names and not clear_labels:
+                clear_names = explicit_withdrawal or not _display_names_alive(db, vrow, arow, now=now)
+                if not clear_names and diar_alive:
                     continue
                 # 過去行を含む匿名話者番号・任意表示名を物理消去し、確定済み役割区分のみ残す。
-                if clear_names and clear_labels:
+                if clear_names:
                     scrubbed = db.execute(
                         "UPDATE visit_transcript_segment_speakers SET speaker_label='',display_name='' "
                         "WHERE audio_id=? AND transcript_version=? AND segment_n=? "
                         "AND (speaker_label<>'' OR display_name<>'')",
-                        (aid, tv, sn),
-                    ).rowcount
-                elif clear_names:
-                    scrubbed = db.execute(
-                        "UPDATE visit_transcript_segment_speakers SET display_name='' "
-                        "WHERE audio_id=? AND transcript_version=? AND segment_n=? AND display_name<>''",
                         (aid, tv, sn),
                     ).rowcount
                 else:
@@ -1799,7 +1824,6 @@ def transcript_change_impacts(
 
     if _has_table(db, "visit_transcript_speaker_roles"):
         spans_by_tv_dv_label: dict[tuple[int, int, str], list[tuple[int, int, int]]] = {}
-        latest_dv_by_tv: dict[int, int] = {}
         if _has_table(db, "visit_transcript_diarizations") and _has_table(db, "visit_transcript_speaker_spans"):
             for sp in db.execute(
                 "SELECT d.transcript_version, d.diarization_version, s.speaker_label, "
@@ -1812,8 +1836,6 @@ def transcript_change_impacts(
             ):
                 tv = sp["transcript_version"]
                 dv = sp["diarization_version"]
-                if dv > latest_dv_by_tv.get(tv, 0):
-                    latest_dv_by_tv[tv] = dv
                 spans_by_tv_dv_label.setdefault((tv, dv, sp["speaker_label"]), []).append(
                     (sp["segment_n"], sp["char_start"], sp["char_end"])
                 )
@@ -1826,8 +1848,8 @@ def transcript_change_impacts(
         ):
             action_name = "speaker_role_cleared" if row["role"] == "cleared" else "speaker_role"
             tv = row["transcript_version"]
-            dv = row["diarization_version"] or latest_dv_by_tv.get(tv, 0)
-            matched = spans_by_tv_dv_label.get((tv, dv, row["speaker_label"]))
+            # 版0はどの分離結果に対する割当てか分からないので、範囲を決めずに録音全体の変更として返す。
+            matched = spans_by_tv_dv_label.get((tv, row["diarization_version"], row["speaker_label"]))
             if matched:
                 for seg_n, cs, ce in matched:
                     impacts.append({

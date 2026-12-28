@@ -1266,11 +1266,10 @@ def get_recording_detail(
     audio_state, has_gap, deleted_at, deleted_reason = _effective_audio_state(row, now_ts)
     job = lookups["jobs"].get(audio_id)
 
-    can_retry = (
-        not is_restored
-        and audio_state != "deleted"
-        and item["transcript_state"] in ("failed", "unprocessed")
-        and transcription.retryable(db, audio_id)
+    refusal = (
+        transcription.refusal(db, audio_id)
+        if not is_restored and audio_state != "deleted" and item["transcript_state"] in ("failed", "unprocessed")
+        else None
     )
     stage = (
         "deleted"
@@ -1302,7 +1301,8 @@ def get_recording_detail(
         "deleted_reason": deleted_reason,
         "purged_at": row["purged_at"],
         "restored": is_restored,
-        "retryable": can_retry,
+        "retryable": refusal == "",
+        "blocked_reason": refusal if refusal in transcription.EXPLAINED_REFUSALS else "",
     }
     transcript = _detail_transcript(
         db,

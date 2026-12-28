@@ -49,6 +49,7 @@ def _make_bundle(
         })
 
     put("asr/weights.bin", weights_data, "asr_weights")
+    put("aligner/weights.bin", b"synthetic-align-weights", "aligner_weights")
     put("aligner/dict.txt", dict_data, "aligner_dictionary")
     if diarizer_method != "none":
         put("diarizer/model.bin", diar_data, "diarizer_weights")
@@ -86,7 +87,9 @@ def _make_bundle(
             if diarizer_method == "none"
             else {"method": diarizer_method, "runtime_version": "3.1.0", "thresholds": {"max_speakers": 4}}
         ),
-        "merge_rule": {"rule": "asr_only", "version": "1.0", "params": {}},
+        "merge_rule": {
+            "rule": "asr_only" if diarizer_method == "none" else "overlap_weighted", "version": "1.0", "params": {},
+        },
         "device_policy": "metal",
         "artifacts": artifacts,
         "license_terms": {
@@ -377,3 +380,44 @@ def test_sanitization_and_cli_subcommands_hide_paths_and_tokens(tmp_path, capsys
     out_gc = capsys.readouterr().out
     assert str(tmp_path) not in out_gc
     assert json.loads(out_gc)["dry_run"] is True
+
+
+def test_space_already_used_by_saved_generations_is_not_required_again(tmp_path):
+    needed = staging.estimate_required_bytes(extracted_bytes=100, retained_generations_bytes=0)
+    with_saved = staging.estimate_required_bytes(extracted_bytes=100, retained_generations_bytes=10**12)
+    assert with_saved["total_required_bytes"] == needed["total_required_bytes"]
+    assert with_saved["retained_generations_bytes"] == 10**12
+
+    root, src = tmp_path / "site", tmp_path / "prefetch"
+    spec = _make_bundle(src, weights_data=b"w" * 8192)
+    free = sum(a["size"] for a in spec["artifacts"]) + 1024 + 512 + 1024
+    for index, stage_id in enumerate(("stg-first", "stg-second")):
+        result = staging.stage_bundle(
+            root, src, spec, stage_id=stage_id, macos_version="15.0", arch="arm64",
+            disk_usage_fn=lambda _p: SimpleNamespace(free=free), now=1000 + index,
+        )
+        assert (result.status, result.reason) == (staging.STATUS_STAGED, "")
+
+
+def test_a_failure_after_the_registry_was_replaced_keeps_the_generation_it_points_to(tmp_path, monkeypatch):
+    root, src = tmp_path / "site", tmp_path / "prefetch"
+    spec = _make_bundle(src)
+    original = staging.safe_io.atomic_write
+
+    def _replace_then_fail(path, *args, **kwargs):
+        original(path, *args, **kwargs)
+        if Path(path).name == Path(staging.REGISTRY_FILE_REL).name:
+            raise OSError("synthetic fsync failure")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(staging.safe_io, "atomic_write", _replace_then_fail)
+        with pytest.raises(OSError, match="synthetic fsync failure"):
+            staging.stage_bundle(
+                root, src, spec, macos_version="15.0", arch="arm64", disk_usage_fn=_ample_disk, now=1000)
+
+    listed = registry.inspect(root, macos_version="15.0", arch="arm64").candidates
+    assert [c.status for c in listed] == [registry.STATUS_AVAILABLE]
+    assert (root / staging.GENERATIONS_DIR_REL / listed[0].generation_id / "asr/weights.bin").is_file()
+    again = staging.stage_bundle(
+        root, src, spec, stage_id="stg-again", macos_version="15.0", arch="arm64", disk_usage_fn=_ample_disk, now=2000)
+    assert again.status == staging.STATUS_STAGED

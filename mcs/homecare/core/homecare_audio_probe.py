@@ -425,7 +425,7 @@ def _parse_stage_payload(raw_bytes: bytes) -> dict[str, StageResult] | None:
         if type(entry) is not dict:
             return None
         st = entry.get("status")
-        if st not in STAGE_STATES:
+        if type(st) is not str or st not in STAGE_STATES:
             return None
         elapsed = entry.get("elapsed_ms", 0)
         if type(elapsed) is not int or elapsed < 0:

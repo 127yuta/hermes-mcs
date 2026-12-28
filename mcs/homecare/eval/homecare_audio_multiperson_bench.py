@@ -452,23 +452,39 @@ def _analyze_multiperson_diagnostics(
     split_utterance_ops = 0
     reassign_ops = 0
 
+    def _mixed_sec(ref_seg: dict, hyp_seg: dict, hyp_speaker: str) -> float:
+        """参照の発言に重なる予測のうち、同時に話した別の人の正しい予測では説明できない秒数。"""
+        lo = max(float(ref_seg["start_sec"]), float(hyp_seg["start_sec"]))
+        hi = min(float(ref_seg["end_sec"]), float(hyp_seg["end_sec"]))
+        owner = mapping.get(hyp_speaker)
+        if owner is None or owner == ref_seg["acoustic_speaker"]:
+            return max(0.0, hi - lo)
+        left, cursor = 0.0, lo
+        for start, end in sorted(
+            (float(s["start_sec"]), float(s["end_sec"])) for s in scorable_ref if s["acoustic_speaker"] == owner
+        ):
+            left += max(0.0, min(start, hi) - cursor)
+            cursor = max(cursor, min(end, hi))
+        return left + max(0.0, hi - cursor)
+
     for ref_seg in scorable_ref:
         r_start, r_end = float(ref_seg["start_sec"]), float(ref_seg["end_sec"])
         r_spk = ref_seg["acoustic_speaker"]
         r_role = ref_seg.get("script_role")
-        overlapping = [
-            h for h in scorable_hyp
-            if _overlap_sec(r_start, r_end, float(h["start_sec"]), float(h["end_sec"])) > 1e-9
-        ]
+        overlapping: list[tuple[float, bool, dict]] = []
+        for h in scorable_hyp:
+            if _overlap_sec(r_start, r_end, float(h["start_sec"]), float(h["end_sec"])) <= 1e-9:
+                continue
+            h_spk = h.get("speaker") if "speaker" in h else h.get("acoustic_speaker")
+            ov = _mixed_sec(ref_seg, h, h_spk)
+            if ov > 1e-9:
+                overlapping.append((ov, mapping.get(h_spk) == r_spk, h))
         if not overlapping:
             reassign_ops += 1
             continue
 
         distinct_hyp_in_utt: set[str] = set()
-        best_ov = 0.0
-        best_h: dict | None = None
-        for h in overlapping:
-            ov = _overlap_sec(r_start, r_end, float(h["start_sec"]), float(h["end_sec"]))
+        for ov, _mapped, h in overlapping:
             h_spk = h.get("speaker") if "speaker" in h else h.get("acoustic_speaker")
             if not diar_score.is_unassigned_speaker(h_spk):
                 distinct_hyp_in_utt.add(h_spk)
@@ -476,27 +492,25 @@ def _analyze_multiperson_diagnostics(
                 ref_speakers_per_hyp.setdefault(h_spk, set()).add(r_spk)
                 if mapping.get(h_spk) == r_spk:
                     matched_sec_by_ref[r_spk] += ov
-            if ov > best_ov:
-                best_ov = ov
-                best_h = h
+        # 重なりが同じ長さなら、その人に対応づいた予測を選ぶ。
+        best_h = max(overlapping, key=lambda row: row[:2])[2]
 
         if len(distinct_hyp_in_utt) > 1:
             split_utterance_ops += len(distinct_hyp_in_utt) - 1
 
-        if best_h is not None:
-            h_spk = best_h.get("speaker") if "speaker" in best_h else best_h.get("acoustic_speaker")
-            if diar_score.is_unassigned_speaker(h_spk):
+        h_spk = best_h.get("speaker") if "speaker" in best_h else best_h.get("acoustic_speaker")
+        if diar_score.is_unassigned_speaker(h_spk):
+            reassign_ops += 1
+        else:
+            mapped_ref = mapping.get(h_spk)
+            if mapped_ref != r_spk:
+                speaker_confusion_count += 1
                 reassign_ops += 1
-            else:
-                mapped_ref = mapping.get(h_spk)
-                if mapped_ref != r_spk:
-                    speaker_confusion_count += 1
-                    reassign_ops += 1
-                    if mapped_ref is not None and ref_role_by_speaker.get(mapped_ref) == r_role and r_role:
-                        same_role_confusion_count += 1
-            h_role = best_h.get("script_role")
-            if isinstance(h_role, str) and not diar_score.is_unassigned_speaker(h_role) and r_role and h_role != r_role:
-                role_mismatch_count += 1
+                if mapped_ref is not None and ref_role_by_speaker.get(mapped_ref) == r_role and r_role:
+                    same_role_confusion_count += 1
+        h_role = best_h.get("script_role")
+        if isinstance(h_role, str) and not diar_score.is_unassigned_speaker(h_role) and r_role and h_role != r_role:
+            role_mismatch_count += 1
 
     # 過分割・統合操作数・分割操作数
     ref_spk_count = score["speaker_count"]["ref_speaker_count"]

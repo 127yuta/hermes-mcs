@@ -856,6 +856,7 @@ function buildAudioManagerPanel(options = {}) {
       });
       progressExtras.push(el("div", null, "schedule-buttons", retryBtn), retryStatus);
     }
+    if (progress.blocked_reason) progressExtras.push(el("p", HC_ERRORS[progress.blocked_reason], "state-note"));
     const overviewCard = el("section", null, "card audio-manager-overview",
       headerBlock, progressStrip, ...progressExtras);
 

@@ -42,7 +42,6 @@
 """
 from __future__ import annotations
 
-import itertools
 import math
 import re
 
@@ -172,33 +171,33 @@ def _segment_speaker(seg: dict, *, ref: bool) -> str | None:
     return seg.get("acoustic_speaker")
 
 
-def _hungarian_min_cost(cost_matrix: list[list[float]]) -> list[int]:
-    """正方行列の最小コスト割当を求める純 Python ハンガリアン法。"""
+def _hungarian_min_cost(cost_matrix: list[list[int]]) -> list[int]:
+    """整数の正方行列の最小コスト割当を求める純 Python ハンガリアン法。"""
     n = len(cost_matrix)
     if n == 0:
         return []
-    u = [0.0] * (n + 1)
-    v = [0.0] * (n + 1)
+    u: list[float] = [0] * (n + 1)
+    v: list[float] = [0] * (n + 1)
     p = [0] * (n + 1)
     way = [0] * (n + 1)
 
     for i in range(1, n + 1):
         p[0] = i
         j0 = 0
-        minv = [math.inf] * (n + 1)
+        minv: list[float] = [math.inf] * (n + 1)
         used = [False] * (n + 1)
         while True:
             used[j0] = True
             i0 = p[j0]
-            delta = math.inf
+            delta: float = math.inf
             j1 = 0
             for j in range(1, n + 1):
                 if not used[j]:
                     cur = cost_matrix[i0 - 1][j - 1] - u[i0] - v[j]
-                    if cur < minv[j] - 1e-12:
+                    if cur < minv[j]:
                         minv[j] = cur
                         way[j] = j0
-                    if minv[j] < delta - 1e-12:
+                    if minv[j] < delta:
                         delta = minv[j]
                         j1 = j
             for j in range(n + 1):
@@ -222,6 +221,45 @@ def _hungarian_min_cost(cost_matrix: list[list[float]]) -> list[int]:
         if p[j] > 0:
             assignment[p[j] - 1] = j - 1
     return assignment
+
+
+def _best_pairs(
+    ref_list: list[str], hyp_list: list[str], cost: list[list[int]], can_pair: list[list[bool]],
+) -> tuple[tuple[str, str], ...]:
+    """総コストが最小の 1 対 1 対応を返す。同率なら ``(参照, 予測)`` を並べた組の辞書順で先のものに決める。
+
+    ``cost`` は余りの行・列を足した正方行列。``can_pair`` が偽の割当は「対応なし」とみなす。
+    同率の候補どうしで対応の数が等しくなるよう、呼び出し元がコストを組む。
+    """
+    size = len(cost)
+    work = [list(row) for row in cost]
+    blocked = sum(max(abs(value) for value in row) for row in cost) * 2 + 1
+
+    def solve() -> tuple[int, list[int]]:
+        assignment = _hungarian_min_cost(work)
+        return sum(work[i][j] for i, j in enumerate(assignment)), assignment
+
+    best, assignment = solve()
+    pairs: list[tuple[str, str]] = []
+    for i, ref in enumerate(ref_list):
+        current = assignment[i] if assignment[i] < len(hyp_list) and can_pair[i][assignment[i]] else len(hyp_list)
+        # いまの最適解より前の予測話者で、総コストを変えずに固定できるものを探す。
+        for j in range(current):
+            if not can_pair[i][j]:
+                continue
+            saved = work[i]
+            work[i] = [saved[j] if k == j else blocked for k in range(size)]
+            total, forced = solve()
+            if total == best:
+                assignment, current = forced, j
+                break
+            work[i] = saved
+        if current < len(hyp_list):
+            work[i] = [work[i][current] if k == current else blocked for k in range(size)]
+            pairs.append((ref, hyp_list[current]))
+        else:
+            work[i] = [blocked if k < len(hyp_list) and can_pair[i][k] else work[i][k] for k in range(size)]
+    return tuple(pairs)
 
 
 def _compute_overlap_matrix(
@@ -300,54 +338,17 @@ def find_optimal_speaker_mapping(
         return {}
 
     overlap = _compute_overlap_matrix(ref_pieces, hyp_pieces)
-    if max(len(ref_list), len(hyp_list)) <= 8:
-        k = min(len(ref_list), len(hyp_list))
-        best_key = None
-        best_pairs: tuple[tuple[str, str], ...] = ()
-        if len(ref_list) <= len(hyp_list):
-            for perm in itertools.permutations(hyp_list, k):
-                pairs = tuple(
-                    sorted(
-                        (r, h)
-                        for r, h in zip(ref_list, perm)
-                        if overlap.get((r, h), 0.0) > 1e-12
-                    )
-                )
-                score = sum(overlap[(r, h)] for r, h in pairs)
-                key = (-round(score, 12), len(pairs), pairs)
-                if best_key is None or key < best_key:
-                    best_key = key
-                    best_pairs = pairs
-        else:
-            for perm in itertools.permutations(ref_list, k):
-                pairs = tuple(
-                    sorted(
-                        (r, h)
-                        for r, h in zip(perm, hyp_list)
-                        if overlap.get((r, h), 0.0) > 1e-12
-                    )
-                )
-                score = sum(overlap[(r, h)] for r, h in pairs)
-                key = (-round(score, 12), len(pairs), pairs)
-                if best_key is None or key < best_key:
-                    best_key = key
-                    best_pairs = pairs
-        return {h: r for r, h in best_pairs}
-
     size = max(len(ref_list), len(hyp_list))
-    max_val = max(overlap.values(), default=0.0)
-    cost = [[max_val for _ in range(size)] for _ in range(size)]
+    # 一致秒数（ナノ秒の整数）の最大化を先に、対応の数の最小化を次に効かせる。
+    cost = [[0] * size for _ in range(size)]
+    can_pair = [[False] * size for _ in range(size)]
     for i, r in enumerate(ref_list):
         for j, h in enumerate(hyp_list):
-            cost[i][j] = max_val - overlap.get((r, h), 0.0)
-    assignment = _hungarian_min_cost(cost)
-    mapping: dict[str, str] = {}
-    for i, j in enumerate(assignment):
-        if i < len(ref_list) and j < len(hyp_list):
-            r, h = ref_list[i], hyp_list[j]
-            if overlap.get((r, h), 0.0) > 1e-12:
-                mapping[h] = r
-    return mapping
+            matched = round(overlap.get((r, h), 0.0) * 1_000_000_000)
+            if matched > 0:
+                cost[i][j] = 1 - matched * (size + 1)
+                can_pair[i][j] = True
+    return {h: r for r, h in _best_pairs(ref_list, hyp_list, cost, can_pair)}
 
 
 def _compute_der_and_overlap(
@@ -535,55 +536,18 @@ def _compute_text_and_cp_cer(
         for h in hyp_list:
             pair_edits[(r, h)] = edit_distance(ref_by_spk[r], hyp_by_spk[h])
 
-    best_cp_pairs: tuple[tuple[str, str], ...] = ()
-    if max(len(ref_list), len(hyp_list)) <= 8:
-        k = min(len(ref_list), len(hyp_list))
-        best_key = None
-        if len(ref_list) <= len(hyp_list):
-            for perm in itertools.permutations(hyp_list, k):
-                pairs = tuple(sorted(zip(ref_list, perm)))
-                matched_h = {h for _, h in pairs}
-                edits = (
-                    sum(pair_edits[(r, h)][0] for r, h in pairs)
-                    + sum(len(hyp_by_spk[h]) for h in hyp_list if h not in matched_h)
-                    + len(unassigned_text)
-                )
-                key = (edits, pairs)
-                if best_key is None or key < best_key:
-                    best_key = key
-                    best_cp_pairs = pairs
-        else:
-            for perm in itertools.permutations(ref_list, k):
-                pairs = tuple(sorted(zip(perm, hyp_list)))
-                matched_r = {r for r, _ in pairs}
-                edits = (
-                    sum(pair_edits[(r, h)][0] for r, h in pairs)
-                    + sum(len(ref_by_spk[r]) for r in ref_list if r not in matched_r)
-                    + len(unassigned_text)
-                )
-                key = (edits, pairs)
-                if best_key is None or key < best_key:
-                    best_key = key
-                    best_cp_pairs = pairs
-    else:
-        size = max(len(ref_list), len(hyp_list))
-        cost = [[0.0 for _ in range(size)] for _ in range(size)]
-        for i in range(size):
-            for j in range(size):
-                if i < len(ref_list) and j < len(hyp_list):
-                    cost[i][j] = float(pair_edits[(ref_list[i], hyp_list[j])][0])
-                elif i < len(ref_list):
-                    cost[i][j] = float(len(ref_by_spk[ref_list[i]]))
-                elif j < len(hyp_list):
-                    cost[i][j] = float(len(hyp_by_spk[hyp_list[j]]))
-        assignment = _hungarian_min_cost(cost)
-        best_cp_pairs = tuple(
-            sorted(
-                (ref_list[i], hyp_list[j])
-                for i, j in enumerate(assignment)
-                if i < len(ref_list) and j < len(hyp_list)
-            )
-        )
+    size = max(len(ref_list), len(hyp_list))
+    cost = [
+        [
+            pair_edits[(ref_list[i], hyp_list[j])][0] if i < len(ref_list) and j < len(hyp_list)
+            else len(ref_by_spk[ref_list[i]]) if i < len(ref_list)
+            else len(hyp_by_spk[hyp_list[j]])
+            for j in range(size)
+        ]
+        for i in range(size)
+    ]
+    can_pair = [[i < len(ref_list) and j < len(hyp_list) for j in range(size)] for i in range(size)]
+    best_cp_pairs = _best_pairs(ref_list, hyp_list, cost, can_pair)
 
     def _tally_by_pairs(pairs_list: list[tuple[str, str]]) -> dict:
         matched_r = {r for r, _ in pairs_list}

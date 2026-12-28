@@ -972,7 +972,10 @@ def accept(material: dict, answer) -> dict | None:
             return None
         if _THIRD_PARTY_RE.search(text) or _THIRD_PARTY_RE.search(quote):
             return None
-        if _CANCEL_NEGATE_RE.search(quote):
+        # 引用だけでは取消や言い直しが見えない。規則ベースと同じ範囲の中にあるかを、その範囲の全文で確かめる。
+        inner_start, inner_end = _trim_span(text, start, end)
+        span = next((s for s in _correction_spans(text)[0] if s[0] <= inner_start and inner_end <= s[1]), None)
+        if span is None or _CANCEL_NEGATE_RE.search(text[span[0]:span[1]]):
             return None
         idx = seg_index[seg_n]
         if _is_retracted_by_next_segment(idx, segments):

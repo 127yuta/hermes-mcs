@@ -1,0 +1,34 @@
+{
+  "category": "fixed",
+  "title": "会話の文字の確認・引用・宛先別の再利用の不具合を修正",
+  "summary": "「今日」の「続きを確認する」で、訪問の一覧が出なくなる不具合を直し、カルテの同じ発言を開きます。会話の一部に加筆した文は外部向けの報告書へ入れず、会話の引用はサインインした職員だけに返します。選んだ文字起こしの構成を使えない訪問録音は旧方式へ自動で回さず、理由を表示します。",
+  "upgrade": "選んだ文字起こしの構成が承認切れや破損で使えない間は、旧方式が承認済みでも新しい訪問録音を始められません。管理者は「LLM稼働状況」の「構成切替」で確認してください。設定の変更は不要です。",
+  "details": [
+    "会話の引用の宛先別の保存では、保存先の番号と版を手で入れず、下書きと欄を選ぶ。下書きが無いときは保存できない。",
+    "聞き取りの新しい出典には、訂正した発言の最新の内容だけを出す。",
+    "話者分離の同意を取り消すと、発言ごとに付けた表示名も台帳と画面から消す。役割は残す。",
+    "会議の録音は、文字起こしの準備ができているときだけ始める。会議の録音を旧方式で文字にする動作は変えていない。",
+    "確認候補は、引用の前後に取消や言い直しがある答えも受け付けない。",
+    "訂正の保存を待つ間に別の発言へ移っても、結果は送った発言だけに付ける。割り当てた話者は、要確認の一覧と絞り込みにも使う。",
+    "確認状態は、「更新」で読み直した版で保存する。録音が2件以上あるときは、仮の話者番号に録音区間の番号を付ける。",
+    "残薬の照合の見出しを、実際に表示している「訪問日以前に交付された処方（現在の登録内容）」に合わせた。",
+    "保存できたか分からないときは、「保存できませんでした」と表示しない。元の訪問が決まらない画面では、質問の追加欄を出さない。",
+    "再検査や切替の途中で画面を読み直しても、ボタンが押せないまま残らない。"
+  ],
+  "refs": [
+    "#1714",
+    "mcs/homecare/core/homecare_audio.py",
+    "mcs/homecare/core/homecare_transcript_curation.py",
+    "mcs/homecare/core/homecare_transcription.py",
+    "mcs/homecare/pharmacy/pharmacy_hearings.py",
+    "mcs/homecare/pharmacy/pharmacy_transcript_candidates.py",
+    "mcs/homecare/pharmacy/pharmacy_transcript_followup.py",
+    "mcs/homecare/pharmacy/pharmacy_transcript_sources.py",
+    "mcs/views/local_chat/audio_ops.js",
+    "mcs/views/local_chat/patient_visits.js",
+    "mcs/views/local_chat/pharmacy_transcript_followup.js",
+    "mcs/views/local_chat/today.js",
+    "mcs/views/local_chat/visit_audio_review.js",
+    "mcs/views/local_chat/visit_transcript.js"
+  ]
+}

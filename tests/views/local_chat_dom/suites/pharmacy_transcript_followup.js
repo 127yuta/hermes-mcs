@@ -144,8 +144,10 @@ async function checkSelectiveReusePanelNoBulkAndIndividualOps() {
           quote: "合成薬AAを朝食後に継続します。",
           risk_flags: ["personal_wish", "family_private", "unconfirmed", "duplicate_utterance"],
           destinations: [
-            {purpose: "carryover", allowed: true, default_selected: false, ranges: [[0, 15]]},
-            {purpose: "doctor", allowed: true, default_selected: false, confirmed_record_id: 88, ranges: [[0, 15]]},
+            {purpose: "carryover", allowed: true, default_selected: false, ranges: [[0, 15]],
+              targets: [{target_id: 41, target_version: 6, label: "次回確認（新しく登録）", fields: [{field: "body", label: "本文"}]}]},
+            {purpose: "doctor", allowed: true, default_selected: false, confirmed_record_id: 88, ranges: [[0, 15]],
+              targets: [{target_id: 501, target_version: 3, label: "合成医院 宛ての下書き", fields: [{field: "key_message", label: "要点"}]}]},
             {purpose: "care_manager", allowed: false, default_selected: false, reason: "raw_transcript_excerpt_forbidden", ranges: []},
           ],
         }],
@@ -193,6 +195,7 @@ async function checkSelectiveReusePanelNoBulkAndIndividualOps() {
     await button(panel, "医師への報告へ個別保存").onclick();
     assert.equal(posts.length, 1);
     assert.equal(posts[0].body.purpose, "doctor");
+    assert.deepEqual([posts[0].body.target_id, posts[0].body.target_version, posts[0].body.field], [501, 3, "key_message"]);
     assert.deepEqual({...posts[0].body.reselect}, {
       confirmed_record: true,
       human_selected: true,
@@ -208,6 +211,76 @@ async function checkSelectiveReusePanelNoBulkAndIndividualOps() {
     await button(panel, "次回確認へ個別保存").onclick();
     assert.equal(posts.length, 2);
     assert.notEqual(posts[0].body.operation_id, posts[1].body.operation_id);
+    assert.deepEqual([posts[1].body.target_id, posts[1].body.target_version, posts[1].body.field], [41, 6, "body"]);
+    panel.remove();
+  } finally {
+    restoreGlobals(saved);
+  }
+}
+
+// 保存先の番号と版は応答のものだけを使い、下書きが複数あれば職員が選ぶ。
+async function checkSelectiveReuseTargetsAreChosenNotGuessed() {
+  ensureLoaded();
+  const saved = saveGlobals();
+  const posts = [];
+  try {
+    const fields = [{field: "guidance", label: "指導の内容"}, {field: "adherence", label: "服薬状況"}];
+    const record = {purpose: "record", allowed: true, ranges: [[0, 5]], targets: [
+      {target_id: 88, target_version: 4, label: "この訪問の記録の下書き", fields},
+      {target_id: 90, target_version: 1, label: "この訪問の記録の下書き", fields}]};
+    sandbox.api = async () => ({patient_id: 7, visit_id: 41, items: [
+      {fact_id: 12, available: true, quote: "合成薬AAを朝食後に継続します。", risk_flags: [],
+        destinations: [record, {purpose: "plan", allowed: true, ranges: [[0, 5]], targets: []}]},
+      {fact_id: 13, available: true, quote: "合成薬BBを夕食後に継続します。", risk_flags: [], destinations: [record]},
+    ]});
+    sandbox.hcPost = async (op, body) => {
+      posts.push({...body});
+      return {record: {use_id: 60, status: "saved", target_id: body.target_id, target_version: body.target_version + 1}};
+    };
+    const {panel} = sandbox.pharmacyTranscriptSelectiveReusePanel({patient: 7, visit: VISIT, factIds: [12, 13], guard: () => true});
+    document.body.append(panel);
+    await settle();
+    assert.match(content(panel), /保存先の下書きがありません/);
+    assert.equal(findAll(panel, node => node.tagName === "input" && ["target_id", "target_version"].includes(node.name)).length, 0);
+    const selects = name => findAll(panel, node => node.tagName === "select" && node.name === name);
+    const saves = () => findAll(panel, node => node.tagName === "button" && /へ個別保存$/.test(node.textContent));
+    assert.equal(saves().length, 2, "a destination without a draft offers no saving");
+    assert.match(content(selects("target_id")[0]), /番号 88[\s\S]*番号 90/, "drafts of the same name are told apart");
+    await saves()[0].onclick();
+    assert.equal(posts.length, 0, "nothing is sent until a draft is chosen");
+    assert.match(content(panel), /保存先と保存先の欄を選んでください/);
+    for (const select of selects("target_id")) select.value = "88";
+    for (const select of selects("field")) select.value = "guidance";
+    await saves()[0].onclick();
+    await saves()[1].onclick();
+    assert.deepEqual(posts.map(post => [post.fact_id, post.target_id, post.target_version, post.field]),
+      [[12, 88, 4, "guidance"], [13, 88, 5, "guidance"]], "the next save to the same draft uses its new version");
+    panel.remove();
+  } finally {
+    restoreGlobals(saved);
+  }
+}
+
+// 元の訪問が決まらない画面では追加の欄を出さず、結果が分からない保存を「できなかった」と言い切らない。
+async function checkQuestionNeedsAVisitAndUnknownOutcomeIsNotAFailure() {
+  ensureLoaded();
+  const saved = saveGlobals();
+  try {
+    sandbox.api = async () => ({patient_id: 7, items: []});
+    const none = sandbox.pharmacyTranscriptNextQuestionsPanel({patient: 7}).panel;
+    document.body.append(none);
+    await settle();
+    assert.equal(button(none, "質問を追加"), null);
+    assert.match(content(none), /元になる訪問を開いてください/);
+    none.remove();
+    sandbox.hcPost = async () => {throw Object.assign(new Error("合成の不明"), {code: "outcome_unknown"});};
+    const {panel} = sandbox.pharmacyTranscriptNextQuestionsPanel({patient: 7, targetVisit: TARGET_VISIT});
+    document.body.append(panel);
+    await settle();
+    findAll(panel, node => node.name === "question_summary")[0].value = "合成の質問";
+    await button(panel, "質問を追加").onclick();
+    assert.match(content(panel), /保存できたか確認できません/);
+    assert.doesNotMatch(content(panel), /保存できませんでした/);
     panel.remove();
   } finally {
     restoreGlobals(saved);
@@ -377,6 +450,8 @@ module.exports = [
   whenPharmacy(collected("va44_promise_panel", checkPromisePanelHearsayDedupeAndUnknownRecovery)),
   whenPharmacy(collected("va44_promise_target_number", checkPromiseTargetNumberIsNotCarriedToAnotherKind)),
   whenPharmacy(collected("va45_selective_reuse_panel", checkSelectiveReusePanelNoBulkAndIndividualOps)),
+  whenPharmacy(collected("va45_selective_reuse_targets", checkSelectiveReuseTargetsAreChosenNotGuessed)),
+  whenPharmacy(collected("va47_question_needs_a_visit", checkQuestionNeedsAVisitAndUnknownOutcomeIsNotAFailure)),
   whenPharmacy(collected("va46_reconfirmation_panel", checkReconfirmationPanelShowsBothReasonsAndExpirySafety)),
   whenPharmacy(collected("va47_next_questions_panel", checkNextQuestionsPanelManualResolutionWithoutAutoClose)),
   whenPharmacy(collected("va47_questions_read_again_after_recording", checkQuestionListIsReadAgainAfterRecording)),

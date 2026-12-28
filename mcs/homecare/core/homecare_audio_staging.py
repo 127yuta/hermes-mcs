@@ -203,11 +203,14 @@ def estimate_required_bytes(
     retained_generations_bytes: int = 0,
     safety_margin_bytes: int = DEFAULT_SAFETY_MARGIN_BYTES,
 ) -> dict[str, int]:
-    """展開後・初回コンパイル・試験音声・旧世代・安全余裕の必要容量を積算する。"""
+    """これから使う容量（展開後・初回コンパイル・試験音声・安全余裕）を積算する。
+
+    保存済みの世代は、空き容量からすでに引かれているので合計に含めず、内訳としてだけ返す。
+    """
     values = (extracted_bytes, compile_cache_bytes, test_audio_bytes, retained_generations_bytes, safety_margin_bytes)
     if any(type(v) is not int or v < 0 for v in values):
         raise ValueError("invalid_fields")
-    total = sum(values)
+    total = sum(values) - retained_generations_bytes
     return {
         "extracted_bytes": extracted_bytes,
         "compile_cache_bytes": compile_cache_bytes,
@@ -270,9 +273,9 @@ def _validate_spec(
     if err or artifacts is None:
         return None, STATUS_UNAVAILABLE, err or "invalid_artifacts"
 
-    present_roles = {a.role for a in artifacts}
-    if not registry._required_roles(asr, aligner, diarizer) <= present_roles:
-        return None, STATUS_INCOMPLETE, "missing_required_artifact"
+    problem = registry._configuration_problem(asr, aligner, diarizer, merge_rule, artifacts)
+    if problem:
+        return None, STATUS_INCOMPLETE if problem == "missing_required_artifact" else STATUS_UNAVAILABLE, problem
 
     terms_info, terms_reasons = registry._normalize_license_terms(spec.get("license_terms"), diarizer)
     if terms_reasons:
@@ -599,6 +602,22 @@ def _atomic_register_candidate(
     safe_io.atomic_write(str(reg_path), lambda f: f.write(raw), mode=0o600, binary=True, makedirs=False)
 
 
+def _registry_may_refer_to(root: Path, generation_id: str) -> bool:
+    """台帳が世代を指しているか。読取りに失敗して確かめられないときは、指しているとみなす。"""
+    try:
+        doc = registry._read_private_json(root / REGISTRY_FILE_REL, registry.REGISTRY_MAX_BYTES)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    except (ValueError, TypeError, RecursionError):
+        # 登録で書いた台帳は必ず読める形なので、壊れた台帳は置き換え前のもの。
+        return False
+    candidates = doc.get("candidates") if type(doc) is dict else None
+    return type(candidates) is list and any(
+        isinstance(item, dict) and item.get("generation_id") == generation_id for item in candidates)
+
+
 def stage_bundle(
     root: str | Path,
     source_dir: str | Path,
@@ -781,9 +800,11 @@ def stage_bundle(
             _atomic_register_candidate(root_path, normalized, gen_id, ts)
         except BaseException:
             # 台帳登録が失敗した場合は公開前の新世代を元の一時領域へ戻し、既存台帳を守る。
-            with suppress(OSError):
-                os.rename(generations_dir / gen_id, stage_files_dir)
-                safe_io.fsync_dir(generations_dir)
+            # 台帳を置き換えた後の失敗では、台帳が指す世代をそのまま残す。
+            if not _registry_may_refer_to(root_path, gen_id):
+                with suppress(OSError):
+                    os.rename(generations_dir / gen_id, stage_files_dir)
+                    safe_io.fsync_dir(generations_dir)
             raise
 
         _write_stage_state(stage_dir, {

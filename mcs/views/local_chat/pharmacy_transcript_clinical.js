@@ -1,6 +1,6 @@
 "use strict";
 // 訪問会話の文字起こしに対する使い道分離（VA40）・異なる申告並列比較（VA41）・
-// 残薬申告と当時処方/現認の分離対比（VA42）・夜間頓用時系列照合（VA43）パネル。
+// 残薬申告と訪問日以前の処方・現認の分離対比（VA42）・夜間頓用時系列照合（VA43）パネル。
 // ui_kit.js と既存 CSS トークン・単方向依存のみで組み立て、ブラウザストレージを使わない。
 
 const TRANSCRIPT_CLAIM_DECISIONS = {
@@ -32,7 +32,7 @@ const TRANSCRIPT_TIME_CERTAINTY = {
 };
 
 const TRANSCRIPT_AMBIGUITY_LABELS = {
-  no_matching_prescription: "訪問日時点の処方に該当候補が見つかりません",
+  no_matching_prescription: "訪問日以前に交付された処方に該当候補が見つかりません",
   same_drug_different_strength: "同薬の別規格が複数あり特定できません",
   multiple_candidates: "該当候補が複数あります",
   one_pack: "一包化のため個別の錠数・薬剤を特定できません",
@@ -262,7 +262,7 @@ function transcriptUsageContextPanel(context, options = {}) {
       options.onSaved?.(rec);
     } catch (error) {
       if (!guard()) return;
-      status.textContent = "保存できていません。" + (error?.message || "");
+      status.textContent = saveProblemText(error, "保存");
     } finally {
       pending = false;
       form.removeAttribute("aria-busy");
@@ -321,7 +321,7 @@ function transcriptClaimComparePanel(data, options = {}) {
         options.onSaved?.(res?.record || res);
       } catch (error) {
         if (!guard()) return;
-        status.textContent = "記録できていません。" + (error?.message || "");
+        status.textContent = saveProblemText(error, "記録");
       } finally {
         holdPending = false;
         holdBtn.disabled = false;
@@ -425,7 +425,7 @@ function transcriptClaimComparePanel(data, options = {}) {
       options.onSaved?.(res?.record || res);
     } catch (error) {
       if (!guard()) return;
-      status.textContent = "記録できていません。" + (error?.message || "");
+      status.textContent = saveProblemText(error, "記録");
     } finally {
       pending = false;
       form.removeAttribute("aria-busy");
@@ -450,7 +450,7 @@ function transcriptClaimComparePanel(data, options = {}) {
   return panel;
 }
 
-// ---- VA42 (#1701): 残薬申告と当時処方・現認の分離対比カード ----
+// ---- VA42 (#1701): 残薬申告と訪問日以前の処方・現認の分離対比カード ----
 
 function transcriptLeftoverLinkCard(data, options = {}) {
   const undetermined = data?.target_status !== "matched_candidate";
@@ -485,7 +485,7 @@ function transcriptLeftoverLinkCard(data, options = {}) {
   );
   claimSide.dataset.side = "speaker-claim";
 
-  // 右側：職員の現認・保存値と訪問日時点の処方
+  // 右側：職員の現認・保存値と、訪問日以前に交付された処方の現在の登録内容
   const residualItems = verified.residual_items || [];
   const residualSection = residualItems.length
     ? el("ul", null, "", residualItems.map(item => el(
@@ -516,13 +516,13 @@ function transcriptLeftoverLinkCard(data, options = {}) {
       lineSummary,
     ));
   }
-  if (!rxNodes.length) rxNodes.push(el("p", `訪問日（${data?.visit_date || "不明"}）時点の有効な処方がありません。`, "hc-quiet"));
+  if (!rxNodes.length) rxNodes.push(el("p", `訪問日（${data?.visit_date || "不明"}）以前に交付された有効な処方がありません。`, "hc-quiet"));
 
   const staffSide = el(
     "section",
     null,
     "hearing-selection",
-    el("h4", "職員の現認・保存値と当時の処方"),
+    el("h4", "職員の現認・保存値と処方"),
     kv([
       ["訪問日の残薬確認状態", TRANSCRIPT_RESIDUAL_STATE_LABELS[visitCheck.state] || "未確認"],
       ["確認対象の訪問日", data?.visit_date || "不明"],
@@ -530,7 +530,8 @@ function transcriptLeftoverLinkCard(data, options = {}) {
     ]),
     el("strong", "職員が現認・保存した残薬明細"),
     residualSection,
-    el("strong", "訪問日時点の処方版"),
+    el("strong", "訪問日以前に交付された処方（現在の登録内容）"),
+    el("p", "訪問の後に処方を訂正した場合は、訂正後の内容を表示します。", "hc-quiet"),
     ...rxNodes,
   );
   staffSide.dataset.side = "staff-verified";
@@ -546,7 +547,7 @@ function transcriptLeftoverLinkCard(data, options = {}) {
     })));
   }
 
-  const panel = card("残薬申告と当時処方・現認の分離対比", nodes, {tone: undetermined ? "warn" : ""});
+  const panel = card("残薬申告と処方・現認の分離対比", nodes, {tone: undetermined ? "warn" : ""});
   panel.dataset.panelKind = "transcript-leftover-link";
   panel.dataset.targetStatus = data?.target_status || "undetermined";
   return panel;
@@ -638,7 +639,7 @@ function transcriptNightPrnPanel(data, options = {}) {
         options.onSaved?.(res?.record || res);
       } catch (error) {
         if (!guard()) return;
-        status.textContent = "保存できていません。" + (error?.message || "");
+        status.textContent = saveProblemText(error, "保存");
       } finally {
         linkPending = false;
         editorForm.removeAttribute("aria-busy");

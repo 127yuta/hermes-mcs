@@ -385,7 +385,7 @@ def test_va07_runs_through_isolation_stage_and_rejects_unapproved_production(tmp
     # homecare_audio_isolation.run_stage を実サブプロセススタブ経由で通過できること。
     stub_script = (
         "import json, sys; "
-        "raw = sys.stdin.buffer.read(); "
+        "raw = sys.stdin.buffer.read().split(b'\\n', 2)[2]; "
         "n = len(raw) // 2; "
         "print(json.dumps([{'n': 0, 'start_sample': 0, 'end_sample': n, 'text': '隔離経由合成', 'device': 'cpu'}]))"
     )
@@ -1062,3 +1062,42 @@ def test_va26_list_asr_candidates_is_self_describing_and_extensible_without_ui_l
         assert item["auto_apply"] is False
     serialized = json.dumps(items, ensure_ascii=False)
     assert str(tmp_path) not in serialized
+
+
+def test_sound_without_any_speech_span_is_not_reported_as_silence():
+    total = asr.SAMPLE_RATE
+    with pytest.raises(asr.AudioAsrError) as exc:
+        asr.run_asr(_tone_pcm(total), total, speech_spans=[], stage_runner=lambda _p, _b, _s: [])
+    assert exc.value.code == "nonzero_pcm_empty_response"
+    # 本当に無音なら、これまでどおり無音として返す。
+    assert asr.run_asr(_silence_pcm(total), total, speech_spans=[], stage_runner=lambda _p, _b, _s: []).silent is True
+
+
+def test_results_made_with_another_chunk_plan_are_not_compared():
+    from dataclasses import replace
+
+    total = 3 * asr.SAMPLE_RATE
+    baseline, candidate = (
+        asr.run_asr(
+            _tone_pcm(total), total, candidate_id=candidate_id, residency_state="warm_after_resident",
+            stage_runner=lambda plan, _b, _s: {"actual_device": "mlx_gpu", "segments": [{
+                "start_sample": 0, "end_sample": plan.sample_count, "text": "合成の発言", "device": "mlx_gpu"}]},
+        ) for candidate_id in (asr.BASELINE_CANDIDATE_ID, asr.EIGHTBIT_CANDIDATE_ID))
+    condition = asr.ComparisonCondition(
+        pcm_sha256=baseline.auxiliary["pcm_sha256"], chunk_plan_digest=baseline.auxiliary["chunk_plan_digest"],
+        aligner_digest="1" * 64, diarizer_mode="none", diarizer_digest="0" * 64, device_policy="metal",
+        macos_version="15.0", arch="arm64", residency_state="warm_after_resident",
+    )
+
+    def _compare(left, right):
+        report = asr.compare_asr_candidates(
+            left, right, baseline_condition=condition, candidate_condition=condition,
+            candidate_spec=asr.ASR_CANDIDATE_SPECS[asr.EIGHTBIT_CANDIDATE_ID])
+        return report.comparable, report.reason
+
+    def _other_plan(result):
+        return replace(result, auxiliary={**result.auxiliary, "chunk_plan_digest": "e" * 64})
+
+    assert _compare(baseline, candidate)[0] is True
+    assert _compare(baseline, _other_plan(candidate)) == (False, "condition_mismatch")
+    assert _compare(_other_plan(baseline), candidate) == (False, "condition_mismatch")
