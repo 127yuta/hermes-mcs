@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 import mcs_adapter
+from run_check_stage_testkit import legacy_relogin as legacy_relogin
 
 
 @pytest.fixture
@@ -149,6 +150,7 @@ def test_success_clears_the_record_and_recovery_is_never_gated(adapter, tmp_path
     assert not (tmp_path / mcs_adapter.LOGIN_STATE_NAME).exists()
 
 
+@pytest.mark.usefixtures("legacy_relogin")
 def test_backoff_detail_still_raises_the_manual_login_alert(tmp_path, monkeypatch):
     """run_check alerts on every non-ok auto_login state; the backoff
     state must take the same session_expired path."""

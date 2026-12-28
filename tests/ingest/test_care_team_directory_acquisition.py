@@ -87,7 +87,7 @@ def test_scheduled_default_uses_only_the_proven_session_and_respects_opt_out(tmp
             assert client._token not in json.dumps(result)
             return run(members=members, session=session)
 
-        assert tick({})["care_team_metadata"]["held"] == "account_unverified"
+        assert tick({"mcs_login_id": "synthetic-login"})["care_team_metadata"]["held"] == "account_unverified"
         assert tick({"mcs_account_user_id": 50, "care_team_metadata": False}) == {}
         assert not state.calls and not _attempts(store)
         assert tick({"mcs_account_user_id": 50})["care_team_metadata"]["complete"] == 1

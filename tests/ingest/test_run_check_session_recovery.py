@@ -16,6 +16,9 @@ import run_check
 from ingest_testkit import _ledger, _message, _unread_patient
 from run_check_stage_testkit import _always_expired, _expire_once, _health_unread_at, _patch_run_check
 from run_check_stage_testkit import _no_disk_guard as _no_disk_guard
+from run_check_stage_testkit import legacy_relogin as legacy_relogin
+
+pytestmark = pytest.mark.usefixtures("legacy_relogin")
 
 
 def test_session_expired_alert_throttled(tmp_path):
@@ -362,7 +365,7 @@ def test_tick_recovers_session_mid_run_and_notifies(tmp_path, monkeypatch,
     data.mkdir()
     config = tmp_path / "config.json"
     config.write_text(
-        '{"deep_history":false,"semantic":{"mode":"off"}}',
+        '{"mcs_login_id":"synthetic-login","deep_history":false,"semantic":{"mode":"off"}}',
         encoding="utf-8")
     for name, value in {
         "HOME": tmp_path, "DB": data / "ledger.db",
@@ -468,7 +471,7 @@ def test_main_relogin_budget_covers_run_boundary(tmp_path, monkeypatch,
     data.mkdir()
     config = tmp_path / "config.json"
     config.write_text(
-        '{"deep_history":false,"semantic":{"mode":"off"}}',
+        '{"mcs_login_id":"synthetic-login","deep_history":false,"semantic":{"mode":"off"}}',
         encoding="utf-8")
     for name, value in {
         "HOME": tmp_path, "DB": data / "ledger.db",

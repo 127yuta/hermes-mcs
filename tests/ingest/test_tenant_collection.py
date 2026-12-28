@@ -1,6 +1,7 @@
 """Synthetic account proofs at the collection, relogin and cached-import boundaries."""
 import base64
 import json
+import sys
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -16,6 +17,109 @@ import mcs_util
 import project_metadata
 import run_check
 import session_recovery
+
+
+@pytest.mark.parametrize("layout", ["missing", "single", "split", "broken"])
+@pytest.mark.parametrize("flags", [["--download-files", "--mark-read"], ["--jobs-only"]])
+def test_scheduler_before_initial_setup_stops_without_login_or_delivery(tmp_path, monkeypatch, capsys, layout, flags):
+    import cloud_policy
+    import config_edit
+    import provider_settings
+    from run_check_stage_testkit import _point_run_check_at
+
+    data = _point_run_check_at(tmp_path, monkeypatch)
+    config = tmp_path / "config.json"
+    monkeypatch.setattr(run_check, "CONF_PATH", str(config))
+    if layout == "broken":
+        config.write_text("{")
+    elif layout != "missing":
+        tmp_path.chmod(0o700)
+        data.chmod(0o700)
+        common = {"runtime_mode": "standalone", "install_args": []}
+        config.write_text(json.dumps(common))
+        config.chmod(0o600)
+        owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
+        with config_edit._edit_lock(config) as fd:
+            previous = provider_settings.read(tmp_path, model_owners=owners)
+            provider_settings.bootstrap_locked(tmp_path, previous["snapshot"], common,
+                                               model_owners=owners, lock_fd=fd, single=layout == "single")
+        assert run_check._config().get("runtime_mode") == "standalone"
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("scheduled work before the initial account was configured")
+
+    adapter = SimpleNamespace(set_deadline=lambda deadline: None, auto_login=forbidden,
+                              self_profile=forbidden, _token="synthetic-session")
+    monkeypatch.setattr(run_check, "MCSAdapter", lambda **kw: adapter)
+    monkeypatch.setattr(run_check, "_semantic_enabled", lambda *a: False)
+    monkeypatch.setattr(run_check.local_backup, "backup_overdue", lambda: False)
+    monkeypatch.setattr(run_check, "_rotate_logs", lambda result: None)
+    for name in ("_drain_human_commands", "_drain_tick_commands", "_run_stage", "_flush_notifications"):
+        monkeypatch.setattr(run_check, name, forbidden)
+    monkeypatch.setattr(session_recovery, "queue_run_alert", forbidden)
+    monkeypatch.setattr(sys, "argv", ["run_check", "--json", *flags])
+    assert run_check._main() == 1
+    raw = capsys.readouterr().out
+    assert adapter._token not in raw
+    result = json.loads(raw)
+    assert result["collection_skipped"] == "account_unverified"
+    assert result["tenant_session_verified"] is False and "relogin_attempts" not in result
+    health = json.loads((data / "health.json").read_text())
+    assert health["overall"] == health["run_status"] == "failed"
+    assert health["run"]["stop"] == {"stage": "account", "category": "login"}
+    assert health["unread_at"] is None and health["last_ok_at"] is None
+    expected = ["account_unverified"]
+    if layout == "broken":
+        expected.insert(0, "config: config_unreadable")
+    assert health["errors"] == result["errors"] == expected
+    assert health["collection_diagnostics"]["errors"]["total"] == len(expected)
+
+
+@pytest.mark.parametrize("cfg,expected", [
+    ({}, False), ({"mcs_login_id": "  "}, False), ({"mcs_login_id": True}, False),
+    ({"mcs_account_user_id": False}, False), ({"stamps": {"account_user_id": 0}}, False),
+    ({"mcs_login_id": "synthetic-login"}, True),
+    ({"mcs_account_user_id": 42}, True), ({"stamps": {"account_user_id": 42}}, True),
+    ({"mcs_account_user_id": 42, "stamps": {"account_user_id": 42}}, True),
+])
+def test_legacy_collection_needs_a_login_or_an_account_id(tmp_path, monkeypatch, cfg, expected):
+    monkeypatch.setattr(run_check, "HOME", str(tmp_path))
+    seen = []
+    adapter = SimpleNamespace(self_profile=lambda: seen.append("profile") or {"sender_id": 42})
+    result = {"errors": []}
+    assert run_check._collection_account_ok(adapter, cfg, result) is expected
+    assert seen == (["profile"] if mcs_account.account_user_id(cfg) else [])
+    if expected:
+        assert "tenant_session_verified" not in result
+    else:
+        assert result["tenant_session_verified"] is False
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_missing_account_stops_relogin_before_chrome_or_replay(tmp_path, monkeypatch, when):
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    cfg = {"mcs_login_id": "synthetic-login"} if when == "during" else {}
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda: dict(cfg))
+    calls = []
+
+    def login(**kwargs):
+        calls.append("login")
+        cfg.clear()
+        return "ok"
+
+    def expired():
+        calls.append("stage")
+        raise mcs_contract.SessionExpired()
+
+    store = SimpleNamespace(db=SimpleNamespace(in_transaction=False),
+                            outbox_add=lambda *a: pytest.fail("unexpected recovery notice"))
+    result = {"errors": []}
+    with pytest.raises(mcs_contract.SessionExpired, match="auto_login=account_unverified"):
+        session_recovery.with_relogin(SimpleNamespace(auto_login=login), store, result, "unread", expired)
+    assert result["tenant_session_verified"] is False
+    assert calls == (["stage", "login"] if when == "during" else ["stage"])
+    assert len(result["relogin_attempts"]) == calls.count("login")
+    assert "synthetic-login" not in json.dumps(result)
 
 
 @pytest.fixture

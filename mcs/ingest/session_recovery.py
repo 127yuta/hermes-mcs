@@ -4,7 +4,9 @@ import time
 
 import collection_diagnostics
 import health_report
+import mcs_account
 from mcs_contract import MCSError, SessionExpired, acquisition_code, describe_error
+import mcs_util
 from mcs_util import CHROME_BIN, CHROME_PROFILE
 from stats_math import finite_number
 
@@ -56,12 +58,26 @@ def _alert_session_recovered(ledger, run_id: int, detail: str) -> None:
                       {"run_id": run_id, "detail": detail})
 
 
+def _needs_initial_setup(cfg):
+    """An installer can start the scheduler before saving the first account.
+
+    Older installations may have only a login or only a numeric id. Keep
+    conflicting ids on the existing mismatch path, never the first-login wait.
+    """
+    login = cfg.get("mcs_login_id")
+    return (not (isinstance(login, str) and login.strip())
+            and mcs_account.resolve_account(cfg)[1] == "unbound")
+
+
 def check_tenant_session(adapter, cfg, result, *, root):
     """Remember only the proof status for this run; never persist the session."""
-    import mcs_account
     try:
         state = mcs_account.tenant_session_check(
             adapter, cfg, root=root, was_required="tenant_session_verified" in result)
+        if state == "legacy" and _needs_initial_setup(cfg):
+            if isinstance(cfg, mcs_util.UnreadableConfig):
+                result["errors"].append("config: config_unreadable")
+            state = "unverified"
     except Exception as error:
         result["tenant_session_verified"] = False
         result["collection_account_check"] = "unverified"
@@ -82,6 +98,22 @@ def _expire_verified_session(result):
         result["collection_account_check"] = "unverified"
 
 
+def _relogin_config(result, attempt):
+    """Read the current settings before opening Chrome and again before replay."""
+    try:
+        cfg = mcs_util.load_config_marked()
+    except (OSError, ValueError, mcs_util.ProviderSettingsUnreadable):
+        cfg = mcs_util.UnreadableConfig()
+    if isinstance(cfg, mcs_util.UnreadableConfig):
+        attempt.update(state="failed", detail="config_unreadable")
+    elif _needs_initial_setup(cfg):
+        attempt["state"] = "account_unverified"
+    else:
+        return cfg
+    result.update(tenant_session_verified=False, collection_account_check="unverified")
+    return None
+
+
 def attempt_relogin(adapter, ledger, result, where: str,
                      err: "SessionExpired") -> str:
     """One bounded auto_login at the point a stage died on
@@ -98,6 +130,12 @@ def attempt_relogin(adapter, ledger, result, where: str,
     if len(attempts) >= RELOGIN_MAX_PER_RUN:
         return "budget_exhausted"
     attempt = {"stage": where, "error": describe_error(err)}
+    if _relogin_config(result, attempt) is None:
+        # Keep the diagnostic for a broken file. Waiting for initial setup
+        # does not consume a login attempt or produce a recovery notice.
+        if attempt["state"] == "failed":
+            attempts.append(attempt)
+        return attempt["state"]
     attempts.append(attempt)
     try:
         state = adapter.auto_login(profile_dir=CHROME_PROFILE,
@@ -116,16 +154,9 @@ def attempt_relogin(adapter, ledger, result, where: str,
         # only resumes — once the binding re-proves; a proven mismatch is a
         # distinct stop so the run reports auto_login=account_mismatch and
         # never emits a misleading recovery notice first.
-        import mcs_account
-        import mcs_util
-        try:
-            cfg = mcs_util.load_config_marked()
-        except (OSError, ValueError, mcs_util.ProviderSettingsUnreadable):
-            cfg = mcs_util.UnreadableConfig()
-        if isinstance(cfg, mcs_util.UnreadableConfig):
-            attempt["state"] = "failed"
-            attempt["detail"] = "config_unreadable"
-            return "failed"
+        cfg = _relogin_config(result, attempt)
+        if cfg is None:
+            return attempt["state"]
         try:
             proof = check_tenant_session(adapter, cfg, result, root=mcs_util.HOME)
         except SessionExpired:

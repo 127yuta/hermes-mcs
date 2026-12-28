@@ -710,7 +710,10 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
     problem = mcs_account.config_problem(cfg)
     if problem == "mcs_account_user_id_conflict":
         errors.append("mcs_account_user_id: stamps.account_user_idと異なる値です。"
-                      "正本のmcs_account_user_idに一本化してください（不一致では収集とスタンプ送信を止めます）")
+                      "不一致のため収集とスタンプ送信を止めます。管理者が共有アカウントの本人IDを確認してください。"
+                      "端末をまだ固定しておらず、mcs_account_user_idが正しい場合だけ、"
+                      "mcs settings plan --set stamps.account_user_id=null で旧設定を外す内容を確認できます。"
+                      "固定済みの場合は設定を変更せず、復旧手順を確認してください。")
     warning = mcs_account.binding_warning(cfg)
     if warning == "mcs_account_user_id_legacy_alias":
         warnings.append("stamps.account_user_id: 後方互換の設定です。正本のmcs_account_user_idへ移してください")
@@ -718,7 +721,8 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
         warnings.append("stamps.account_user_id: mcs_account_user_idと重複しています。stamps側を消してください")
     elif warning == "mcs_account_user_id_unbound":
         warnings.append("mcs_account_user_id: 未設定です。事業所を固定した端末では登録が済むまで収集できません。"
-                        "固定前の端末では未登録でも収集できます。スタンプ送信にはどちらも登録が必要です。"
+                        "固定前の端末ではログインIDを設定していれば本人IDの登録前でも収集できます。"
+                        "スタンプ送信にはどちらも登録が必要です。"
                         "`~/.local/bin/mcs setup browser` で薬局の共有MCSアカウントにログインし、登録してください。")
     stamps_cfg = cfg.get("stamps")
     if isinstance(stamps_cfg, dict) and stamps_cfg.get("enabled") is True \
