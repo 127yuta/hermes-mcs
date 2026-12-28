@@ -140,7 +140,7 @@ class RunLockLost(BaseException):
         self.updated = updated
 
 
-def writer_blocked(*, root=None) -> bool:
+def writer_blocked(*, root=None, enrollment=None) -> bool:
     """Block writers for update/restore holds or an unverifiable restore state."""
     data = os.path.join(HOME if root is None else root, "data")
     if os.path.lexists(os.path.join(data, UPDATE_MARKER_NAME)):
@@ -148,7 +148,7 @@ def writer_blocked(*, root=None) -> bool:
         return True
     try:
         from notify_spool import restore_writer_hold
-        hold = restore_writer_hold(data)
+        hold = restore_writer_hold(data) if enrollment is None else restore_writer_hold(data, enrollment=enrollment)
         blocked = hold is not None
         if blocked:
             reason = ("restore_state_unverifiable" if isinstance(hold, dict) and hold.get("unreadable")

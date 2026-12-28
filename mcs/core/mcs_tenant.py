@@ -194,7 +194,10 @@ def _registration_lock(root):
     if lock is None:
         raise TenantError(_BUSY)
     try:
-        if writer_lock.writer_blocked(root=root):
+        # Only registration can recheck an already adopted backup through
+        # its own unfinished enrollment. Ordinary writers keep the hold.
+        pending = tenant_record.read(root / PENDING)
+        if writer_lock.writer_blocked(root=root, enrollment=pending):
             raise TenantError("更新または復元が保留中です。完了後に初期設定をやり直してください。")
         yield
     finally:
@@ -315,6 +318,22 @@ def verify_database(root, db, kind):
     except ValueError:
         pass
     raise TenantError(_WRONG_DATA)
+
+
+def verify_pending_database(root, path, db, kind, pending):
+    """Recheck a resumed legacy backup only while completing this exact initial enrollment."""
+    if (path != (root / "data" / (kind + ".db")).resolve() or os.path.lexists(root / NAME)
+            or tenant_record.read(root / PENDING) != pending):
+        raise TenantError(_WRONG_DATA)
+    # A crash can precede slot creation. In that case neither database
+    # may have been marked and no other installation may occupy the slot.
+    try:
+        tenant_record.check_device(root, pending)
+    except TenantError:
+        tenant_record.check_device(root, None)
+        if tenant_database.read(db, kind) is not None:
+            raise TenantError(_WRONG_DATA)
+    _check_old(db, kind, pending, require_profile=_populated_file(root / "data/homecare.db"))
 
 
 def _root_for(path):

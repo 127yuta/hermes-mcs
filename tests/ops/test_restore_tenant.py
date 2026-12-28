@@ -51,6 +51,60 @@ def test_an_unbound_cli_respects_the_destination_record(restored, installation, 
     held(destination)
 
 
+@pytest.mark.parametrize("point", ["slot", "ledger", "record"])
+def test_interrupted_enrollment_on_an_adopted_backup_only_unblocks_enrollment(
+        restored, tmp_path, monkeypatch, point):
+    import notify_spool
+    import writer_lock
+
+    root = restored.parent
+    monkeypatch.setattr(mcs_util, "HOME", str(root))
+    monkeypatch.setattr(tenant_record, "device_directory", lambda _: tmp_path / "slot")
+    cfg = {"mcs_login_id": "synthetic-id", "mcs_account_user_id": 4932}
+    resumed(restored, approved(restored))
+    with closing(sqlite3.connect(restored / "ledger.db")) as db, db:
+        db.execute("INSERT INTO artifacts(kind,content,created_at) VALUES('self_profile_v1',?,1)",
+                   (json.dumps({"sender_id": 4932, "sender_id_source": "users/self"}),))
+    check, save = tenant_record.check_device, tenant_record.save
+
+    def interrupt_slot(directory, record, *, reserve=False):
+        if reserve:
+            raise OSError
+        return check(directory, record)
+
+    def interrupt_record(path, record, *, new):
+        if path.name == tenant_record.NAME:
+            raise OSError
+        save(path, record, new=new)
+
+    with monkeypatch.context() as fault:
+        if point == "slot":
+            fault.setattr(tenant_record, "check_device", interrupt_slot)
+        elif point == "ledger":
+            fault.setattr(tenant_database, "bind", lambda *_: (_ for _ in ()).throw(sqlite3.OperationalError()))
+        else:
+            fault.setattr(tenant_record, "save", interrupt_record)
+        with pytest.raises(mcs_tenant.TenantError):
+            mcs_tenant.enroll(root, cfg)
+    pending = tenant_record.read(root / tenant_record.PENDING)
+    assert pending and not (root / tenant_record.NAME).exists()
+    held(restored)
+    assert writer_lock.writer_blocked(root=root)
+    with pytest.raises(mcs_tenant.TenantError):
+        mcs_tenant.enroll(root, {**cfg, "mcs_login_id": "some-other-login"})
+    (restored / mcs_restore.BLOCKED).touch()
+    with pytest.raises(mcs_tenant.TenantError):
+        mcs_tenant.preflight(root, cfg, cfg)
+    (restored / mcs_restore.BLOCKED).unlink()
+    mcs_tenant.preflight(root, cfg, cfg)
+    held(restored)
+    mcs_tenant.enroll(root, cfg)
+    assert mcs_tenant.tenant_id(root) == pending["tenant_id"]
+    assert mcs_restore.writers_resumed(str(restored))
+    assert not writer_lock.writer_blocked(root=root)
+    assert notify_spool.restore_pending(str(restored)) is not None
+
+
 @pytest.mark.parametrize("tool", ["update", "recover"])
 def test_same_schema_retry_never_releases_a_hold_for_an_unmarked_copy(installation, monkeypatch, tool):
     module = mcs_update if tool == "update" else _load()

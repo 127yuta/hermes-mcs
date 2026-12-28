@@ -396,7 +396,7 @@ def _expired_override_ok(value) -> bool:
             and missing["through_preview_at"] == value["preview_at"])
 
 
-def verify_restore_tenant(root, path, kind, *, static):
+def verify_restore_tenant(root, path, kind, *, static, enrollment=None):
     """Check a candidate for adoption without migrating or binding a previously unmarked database."""
     # A live ledger may have a newer binding in its WAL. Only a verified, static
     # copy is immutable and must never acquire SQLite side files at inspection.
@@ -404,6 +404,9 @@ def verify_restore_tenant(root, path, kind, *, static):
         path = Path(path).resolve()
         with closing(sqlite3.connect(f"{path.as_uri()}?immutable={int(static)}&mode=ro",
                                      uri=True, timeout=1)) as db:
+            if not static and enrollment is not None:
+                mcs_tenant.verify_pending_database(root, path, db, kind, enrollment)
+                return
             mcs_tenant.verify_database(root, db, kind)
             # An operator may invoke the CLI from another checkout against a fixed destination.
             if (path.name == kind + ".db" and path.parent.name == "data" and path.parent.parent != root
@@ -413,7 +416,7 @@ def verify_restore_tenant(root, path, kind, *, static):
         raise RestoreConsentError("restore_tenant_unverified") from None
 
 
-def _binding(path, fd, source_sha256, *, static=True) -> Binding:
+def _binding(path, fd, source_sha256, *, static=True, enrollment=None) -> Binding:
     if not valid_hash(source_sha256):
         raise RestoreConsentError("restore_source_sha256_required")
     report, report_hash, report_identity = _read(fd, "restore.json")
@@ -483,7 +486,7 @@ def _binding(path, fd, source_sha256, *, static=True) -> Binding:
         if expected is None:
             continue
         filename = kind + ".db"
-        verify_restore_tenant(Path(mcs_util.HOME), path / filename, kind, static=static)
+        verify_restore_tenant(Path(mcs_util.HOME), path / filename, kind, static=static, enrollment=enrollment)
         # sqlite3 opens the path by name. It must still identify the file we just checked.
         if _identity(os.stat(filename, dir_fd=fd, follow_symlinks=False)) != expected:
             raise RestoreConsentError("restore_member_identity_mismatch")
@@ -648,7 +651,7 @@ def resume(destination: str, *, receipt_sha256: str, confirm_human: bool,
                 "command_id": receipt["command_id"]}
 
 
-def writers_resumed(destination: str) -> bool:
+def writers_resumed(destination: str, *, enrollment=None) -> bool:
     """Validate persistent adoption while allowing subsequent normal DB writes.
 
     Initial bytes are checked under run.lock at consent consumption. Thereafter
@@ -668,7 +671,7 @@ def writers_resumed(destination: str) -> bool:
             receipt = _receipt(fd, activation["receipt_sha256"])
             return (receipt["plan_sha256"] == activation["plan_sha256"]
                     and _compatible_binding(
-                        _binding(path, fd, receipt["binding"]["source_sha256"], static=False),
+                        _binding(path, fd, receipt["binding"]["source_sha256"], static=False, enrollment=enrollment),
                         receipt["binding"]))
     except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError,
             backup_evidence.BackupError, sqlite3.Error):
