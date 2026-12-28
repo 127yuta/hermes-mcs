@@ -342,14 +342,30 @@ def _github_url_ok(url):
             and not p.username and not p.password and not p.fragment)
 
 
-def _github_body(payload, status):
-    """Only an absent or interrupted body can be reconciled from the next read."""
+def _github_payload(response):
+    """Keep received bytes even when the last chunk or declared body is short."""
+    # HTTPResponse.read(amt) can return fewer bytes than Content-Length without raising.
+    length = getattr(response, 'length', None)
+    try:
+        payload = _read_bounded(response)
+    except http.client.IncompleteRead as error:
+        if len(error.partial) > MAX_RESPONSE_BYTES:
+            raise PublishApiError('RESPONSE_TOO_LARGE') from None
+        return error.partial, True
+    return payload, isinstance(length, int) and len(payload) < length
+
+
+def _github_body(payload, status, interrupted):
+    """Use HTTP framing, not a JSON error alone, to identify an interrupted reply."""
     if not payload:
         return None
     try:
         doc = strict_json(payload)
-    except json.JSONDecodeError as error:
-        if error.pos == len(error.doc) or error.msg.startswith('Unterminated string'):
+    except json.JSONDecodeError:
+        if interrupted:
+            return None
+    except UnicodeDecodeError as error:
+        if interrupted and error.end == len(payload) and error.reason == 'unexpected end of data':
             return None
     except (ValueError, RecursionError):
         # Duplicate keys, invalid encodings and excessive nesting are not evidence of a lost response.
@@ -383,10 +399,11 @@ def github_request(method, url, *, token, body=None, raw=None,
                                  method=method)
     open_fn = opener or _opener().open
     status = payload = None
+    interrupted = False
     try:
         with open_fn(req, timeout=30) as response:
             status = getattr(response, 'status', 200)
-            payload = _read_bounded(response)
+            payload, interrupted = _github_payload(response)
     except urllib.error.HTTPError as error:
         try:
             detail = _read_bounded(error, 65536)
@@ -408,7 +425,7 @@ def github_request(method, url, *, token, body=None, raw=None,
             raise PublishApiError('TRANSPORT_ERROR') from None
     except Exception:
         raise PublishApiError('TRANSPORT_ERROR', status) from None
-    return status, _github_body(payload, status)
+    return status, _github_body(payload, status, interrupted)
 
 
 def github_repo_slug(env=None):

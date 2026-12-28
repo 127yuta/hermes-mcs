@@ -2,7 +2,9 @@
 
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from http.client import HTTPResponse
 from io import BytesIO
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -15,6 +17,23 @@ with patch.object(sys, "path", [str(ROOT), str(Path(__file__).resolve().parent),
     import prepare_install_release as operator
     import test_install_readiness as readiness
     from test_install_only_release import COMMIT, PIN, REPO, TAG, attachment
+
+
+def wire_response(data, *, missing=0, unfinished_chunk=False):
+    """Exercise HTTPResponse's bounded read on a synthetic stream without opening a socket."""
+    if unfinished_chunk:
+        header = b"Transfer-Encoding: chunked"
+        data = b"%x\r\n%s\r\n" % (len(data), data)
+    else:
+        header = b"Content-Length: %d" % (len(data) + missing)
+
+    class Stream:
+        def makefile(self, mode):
+            return BytesIO(b"HTTP/1.1 201 Created\r\n" + header + b"\r\n\r\n" + data)
+
+    response = HTTPResponse(Stream())
+    response.begin()
+    return response
 
 
 class Client:
@@ -208,13 +227,57 @@ class OperatorTest(unittest.TestCase):
     def test_empty_and_truncated_created_bodies_use_the_immediate_listing_once(self):
         self.refresh()
         first, second = self.files
-        with self.upload_with_body({first: b"", second: b'{"id":'}.__getitem__):
+        with self.upload_with_body({first: b"", second: wire_response(b'{"id":', missing=18)}.__getitem__):
             result = self.run_action("attach")
             self.assertEqual(result["asset_ids"], {first: 81, second: 82})
             self.assertEqual(self.run_action("attach"), result)
         self.assertEqual(self.client.writes, [first, second])
         self.assertEqual(len(list(self.folder.glob("*.verified"))), 2)
         self.assertFalse(list(self.folder.glob("*.response")))
+
+    def test_missing_chunk_terminator_cannot_erase_a_complete_returned_id(self):
+        self.refresh()
+        first = next(iter(self.files))
+        payload = json.dumps(attachment(9999, first, self.files[first])).encode()
+        with self.upload_with_body(lambda _: wire_response(payload, unfinished_chunk=True)):
+            with self.assertRaisesRegex(ValueError, "upload_changed"):
+                self.run_action("attach")
+        self.assertFalse(list(self.folder.glob("*.verified")))
+        with self.assertRaisesRegex(ValueError, "upload_changed"):
+            self.run_action("plan")
+        self.assertEqual(self.client.writes, [first])
+
+    def test_malformed_document_with_complete_framing_is_not_a_lost_upload(self):
+        self.refresh()
+        payload = b'{"id":9999,"name":"other","label":'
+        with self.upload_with_body(lambda _: wire_response(payload)):
+            with self.assertRaisesRegex(operator.github.PublishApiError, "GITHUB_RESPONSE_INVALID"):
+                self.run_action("attach")
+        self.assertFalse(list(self.folder.glob("*.verified")))
+        with self.assertRaisesRegex(FileExistsError, "reconcile_first"):
+            self.run_action("publish")
+
+    def test_short_transport_preserves_complete_json_and_rejects_duplicate_fields(self):
+        url = "https://uploads.github.com/repos/test/test/releases/1/assets"
+        api = operator.github
+        for wire in ({"missing": 3}, {"unfinished_chunk": True}):
+            with self.subTest(wire=wire):
+                response = wire_response(b'{"id":81}', **wire)
+                self.assertEqual(api.github_request("POST", url, token="synthetic", opener=lambda *a, **kw: response),
+                                 (201, {"id": 81}))
+                response = wire_response(b'{"id":81,"id":82}', **wire)
+                with self.assertRaisesRegex(api.PublishApiError, "GITHUB_RESPONSE_INVALID"):
+                    api.github_request("POST", url, token="synthetic", opener=lambda *a, **kw: response)
+
+    def test_short_http_body_in_a_literal_or_utf8_character_can_be_reconciled(self):
+        self.refresh()
+        first, second = self.files
+        prefixes = {first: b'{"label":nu', second: '{"label":"合成'.encode()[:-1]}
+        with self.upload_with_body(lambda name: wire_response(prefixes[name], missing=20)):
+            result = self.run_action("attach")
+            self.assertEqual(result["asset_ids"], {first: 81, second: 82})
+            self.assertEqual(self.run_action("attach"), result)
+        self.assertEqual(self.client.writes, [first, second])
 
     def test_invalid_created_document_is_not_a_lost_body(self):
         self.refresh()
