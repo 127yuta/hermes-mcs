@@ -748,6 +748,25 @@ def _quality_assessment_for_config(cfg):
     return _quality_assessment(scfg)
 
 
+def _receipt_policies(cfg):
+    """Return valid semantic policies for stored quality receipts without probing credentials.
+
+    When both ``semantic.judge`` and ``semantic.mode`` are omitted, an install with a Jev key
+    resolves ``jev`` while an install without one defaults to ``local`` (LP6). Both receipts
+    are verified against the same cryptographic integrity checks without probing keys on reads."""
+    import semantic_policy
+    primary, errors = semantic_policy.semantic_config(cfg, key_present=True)
+    if errors:
+        return [], errors
+    block = cfg.get("semantic") if isinstance(cfg, dict) else None
+    if isinstance(block, dict) and ("judge" in block or "mode" in block):
+        return [primary], []
+    local_policy, local_errors = semantic_policy.semantic_config(cfg, key_present=False)
+    if local_errors or local_policy["judge"] == primary["judge"]:
+        return [primary], []
+    return [primary, local_policy], []
+
+
 def _quality_schedule_key(cfg, assessment=None):
     """Bind overview quality recheck scheduling to config, assessment code and judge policy."""
     if assessment is None:

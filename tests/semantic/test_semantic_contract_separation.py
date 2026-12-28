@@ -187,6 +187,15 @@ def test_lp6_keyless_default_is_local_and_external_is_never_a_fallback(monkeypat
         context_state.quality_credential_tag({"semantic": {"judge": "local"}})
     )
 
+    # Read-side receipt verification covers both Jev and local-default receipts when semantic
+    # block omits judge/mode, and stays pinned to the configured judge otherwise.
+    policies_omitted, errs_omitted = context_state._receipt_policies(cfg)
+    assert not errs_omitted and [p["judge"] for p in policies_omitted] == ["jev", "local"]
+    policies_mode, errs_mode = context_state._receipt_policies({**cfg, "semantic": {"mode": "assist"}})
+    assert not errs_mode and [p["judge"] for p in policies_mode] == ["jev"]
+    policies_local, errs_local = context_state._receipt_policies({**cfg, "semantic": {"judge": "local"}})
+    assert not errs_local and [p["judge"] for p in policies_local] == ["local"]
+
 
 def test_lp8_fact_source_helpers_unify_canonical_and_shadow_dispatch(tmp_path):
     assert v4.is_canonical("canonical") is True

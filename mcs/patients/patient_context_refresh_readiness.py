@@ -96,15 +96,13 @@ def _quality_publication_allowed(db, pid, cfg, doc, meta, *, read_proof=None, cu
     """Revalidate a cloud summary's receipt and current promotion boundary.
 
     ``prior`` keeps an earlier scan generation's overview on its own route (``_publication_route``)."""
-    import semantic_policy
     import semantic_runtime
     try:
         # Key availability controls new calls; cached evidence uses the configured scope.
-        policy, errors = semantic_policy.semantic_config(cfg, key_present=True)
+        policies, errors = patient_context_refresh_state._receipt_policies(cfg)
         route = _publication_route(cfg, meta, prior=prior)
-        if errors or route is None or not patient_context_quality_receipts._quality_scope_allowed(db, pid, cfg):
+        if errors or not policies or route is None or not patient_context_quality_receipts._quality_scope_allowed(db, pid, cfg):
             return False
-        assessment = patient_context_refresh_state._quality_assessment(policy)
         owns_read = not db.in_transaction
         if owns_read:
             db.execute("BEGIN")
@@ -113,30 +111,34 @@ def _quality_publication_allowed(db, pid, cfg, doc, meta, *, read_proof=None, cu
             if shown != doc or shown_meta != meta:
                 return False
             patient_context_quality_receipts._quality_integrity(db, pid)
-            captured = patient_context_refresh_sources._quality_capture(db, pid, cfg, meta.get("workday_id") or meta.get("night_id"), doc.get("summary"), assessment,
-                                        doc.get("temporal_view"), route=route, read_proof=read_proof, source_keys=meta.get('source_scope'), cutoff=cutoff)
-            if not patient_context_quality_receipts._quality_scope_allowed(db, pid, cfg, captured["sources"]):
-                return False
-            identity = captured["identity"]
-            if (meta.get("quality_audit_key") != identity["audit_key"]
-                    or semantic_runtime.patient_summary_request_problem(db, pid, identity, identity["fact_ids"])
-                    or patient_context_quality_receipts._quality_failed(db, pid, identity)
-                    or not _summary_repair_publication(db, pid, cfg, doc, meta, captured, assessment, route,
-                                                       read_proof=read_proof, cutoff=cutoff)):
-                return False
             selected = {row["fact_ids"][0] for row in doc["summary"]}
-            if meta.get("quality_audit_status") == "SKIPPED":
-                return patient_context_quality_receipts._quality_skip_receipt(db, pid, identity, selected, policy["match_threshold"]) is not None
-            if not patient_context_quality_receipts._quality_passed(db, pid, identity):
-                return False
-            for start in range(0, len(identity["fact_ids"]), 12):
-                ids = identity["fact_ids"][start:start + 12]
-                answers = patient_context_quality_receipts._quality_answers(db, pid, identity["audit_key"], ids)
-                if set(answers) != set(ids) or any(
-                        answers[fid]["choice"] != ("supports" if fid in selected else "omission_ok")
-                        for fid in ids):
+            for policy in policies:
+                assessment = patient_context_refresh_state._quality_assessment(policy)
+                captured = patient_context_refresh_sources._quality_capture(db, pid, cfg, meta.get("workday_id") or meta.get("night_id"), doc.get("summary"), assessment,
+                                            doc.get("temporal_view"), route=route, read_proof=read_proof, source_keys=meta.get('source_scope'), cutoff=cutoff)
+                if not patient_context_quality_receipts._quality_scope_allowed(db, pid, cfg, captured["sources"]):
                     return False
-            return True
+                identity = captured["identity"]
+                if meta.get("quality_audit_key") != identity["audit_key"]:
+                    continue
+                if (semantic_runtime.patient_summary_request_problem(db, pid, identity, identity["fact_ids"])
+                        or patient_context_quality_receipts._quality_failed(db, pid, identity)
+                        or not _summary_repair_publication(db, pid, cfg, doc, meta, captured, assessment, route,
+                                                           read_proof=read_proof, cutoff=cutoff)):
+                    return False
+                if meta.get("quality_audit_status") == "SKIPPED":
+                    return patient_context_quality_receipts._quality_skip_receipt(db, pid, identity, selected, policy["match_threshold"]) is not None
+                if not patient_context_quality_receipts._quality_passed(db, pid, identity):
+                    return False
+                for start in range(0, len(identity["fact_ids"]), 12):
+                    ids = identity["fact_ids"][start:start + 12]
+                    answers = patient_context_quality_receipts._quality_answers(db, pid, identity["audit_key"], ids)
+                    if set(answers) != set(ids) or any(
+                            answers[fid]["choice"] != ("supports" if fid in selected else "omission_ok")
+                            for fid in ids):
+                        return False
+                return True
+            return False
         finally:
             if owns_read:
                 db.rollback()
@@ -1042,7 +1044,16 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
     if quality_required and meta.get("quality_audit_key"):
         # Planning may conservatively recheck an unchanged PASS after config edits;
         # execution still validates policy and reuses receipts before any request.
-        quality_changed = meta.get("quality_schedule_key") != patient_context_refresh_state._quality_schedule_key(cfg)
+        policies, policy_errors = patient_context_refresh_state._receipt_policies(cfg)
+        if policy_errors or not policies:
+            valid_schedule_keys = {patient_context_refresh_state._quality_schedule_key(cfg)}
+        else:
+            valid_schedule_keys = {
+                patient_context_refresh_state._quality_schedule_key(
+                    cfg, patient_context_refresh_state._quality_assessment(policy))
+                for policy in policies
+            }
+        quality_changed = meta.get("quality_schedule_key") not in valid_schedule_keys
     summary_needed = (not old or not overview_bound
                     # Same route test as the display (`current` above): A->B->A must rebuild, not stay hidden.
                     or reuse_route is None or not route_consistent
