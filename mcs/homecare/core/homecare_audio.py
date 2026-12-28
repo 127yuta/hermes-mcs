@@ -67,8 +67,14 @@ def _switched_on(db):
 def ledger_mark(db):
     """How many consent and refusal rows the ledger holds. Both tables only ever grow, so a ledger put back to an
     earlier copy (an update's rollback, a backup restored by hand) holds fewer than the audio folder last saw."""
-    return db.execute("SELECT (SELECT count(*) FROM audio_consents)+(SELECT count(*) FROM visit_audio_refusals)"
-                      ).fetchone()[0]
+    base = db.execute(
+        "SELECT (SELECT count(*) FROM audio_consents)+(SELECT count(*) FROM visit_audio_refusals)"
+    ).fetchone()[0]
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='audio_diarization_consents'"
+    ).fetchone() is not None:
+        base += db.execute("SELECT count(*) FROM audio_diarization_consents").fetchone()[0]
+    return base
 
 
 def _mark_state(db):

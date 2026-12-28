@@ -478,14 +478,23 @@ def compare_modes(
     if cand_data["counts"]["endpoint_mismatched_trials"] > 0 or base_data["counts"]["endpoint_mismatched_trials"] > 0:
         reasons.append("endpoint_mismatch")
 
+    base_scenarios = set(base_data["workflow_conditions"].get("scenario_ids", []))
+    cand_scenarios = set(cand_data["workflow_conditions"].get("scenario_ids", []))
+    scenario_mismatch = bool(base_scenarios and cand_scenarios and base_scenarios != cand_scenarios)
+    if scenario_mismatch:
+        reasons.append("scenario_set_mismatch")
+
     unmeasured_or_empty = (
         base_data["counts"]["attempted_trials"] == 0
         or cand_data["counts"]["attempted_trials"] == 0
+        or base_data["counts"]["completed_trials"] == 0
+        or cand_data["counts"]["completed_trials"] == 0
         or base_data["counts"]["unmeasured_trials"] > 0
         or cand_data["counts"]["unmeasured_trials"] > 0
         or not cand_crit["all_critical_checks_measured"]
         or not base_crit["all_critical_checks_measured"]
         or active_delta is None
+        or not math.isfinite(active_delta)
     )
     if unmeasured_or_empty:
         reasons.append("unmeasured_or_incomplete_trials")
@@ -509,6 +518,9 @@ def compare_modes(
         passed = False
     elif "endpoint_mismatch" in reasons:
         gate_status = "endpoint_mismatch"
+        passed = False
+    elif scenario_mismatch:
+        gate_status = "condition_mismatch"
         passed = False
     elif unmeasured_or_empty:
         gate_status = "unmeasured_or_incomplete"

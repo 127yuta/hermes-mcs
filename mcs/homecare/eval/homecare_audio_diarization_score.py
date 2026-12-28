@@ -226,14 +226,31 @@ def _compute_overlap_matrix(
     ref_pieces: list[tuple[float, float, str]],
     hyp_pieces: list[tuple[float, float, str]],
 ) -> dict[tuple[str, str], float]:
-    overlap: dict[tuple[str, str], float] = {}
+    ref_by_spk: dict[str, list[tuple[float, float]]] = {}
     for rs, re_t, rspk in ref_pieces:
-        for hs, he_t, hspk in hyp_pieces:
-            lo = max(rs, hs)
-            hi = min(re_t, he_t)
-            if hi > lo:
-                key = (rspk, hspk)
-                overlap[key] = overlap.get(key, 0.0) + (hi - lo)
+        ref_by_spk.setdefault(rspk, []).append((rs, re_t))
+    hyp_by_spk: dict[str, list[tuple[float, float]]] = {}
+    for hs, he_t, hspk in hyp_pieces:
+        hyp_by_spk.setdefault(hspk, []).append((hs, he_t))
+    merged_ref = {spk: _merge_intervals(ivs) for spk, ivs in ref_by_spk.items()}
+    merged_hyp = {spk: _merge_intervals(ivs) for spk, ivs in hyp_by_spk.items()}
+
+    overlap: dict[tuple[str, str], float] = {}
+    for rspk, rivs in merged_ref.items():
+        for hspk, hivs in merged_hyp.items():
+            total = 0.0
+            i = j = 0
+            while i < len(rivs) and j < len(hivs):
+                lo = max(rivs[i][0], hivs[j][0])
+                hi = min(rivs[i][1], hivs[j][1])
+                if hi > lo:
+                    total += hi - lo
+                if rivs[i][1] < hivs[j][1]:
+                    i += 1
+                else:
+                    j += 1
+            if total > 0.0:
+                overlap[(rspk, hspk)] = total
     return overlap
 
 

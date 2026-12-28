@@ -78,12 +78,14 @@ def read_diarization_consent(db, params, ctx):
 
 def write_diarization_consent_record(db, body, op, ctx):
     actor = body.get("actor")
-    with transaction(db):
+    with audio.consent_change(db, ctx.registry):
         row, previous = diarization.record_tx(
             db, _id(body.get("patient")), body.get("values"),
             expected_version=body.get("expected_version"), actor=actor, allowed=ctx.allowed,
         )
-        purged = diarization.purge_diarization_spans_tx(db, registry=ctx.registry) if (
+        purged = diarization.purge_diarization_spans_tx(
+            db, registry=ctx.registry, patient_id=row["patient_id"],
+        ) if (
             previous is not None and previous["decision"] == "agreed" and row["decision"] != "agreed"
         ) else {"purged": 0, "deleted_spans": 0, "failed": 0}
     return {"record": row, "purged_diarizations": purged["purged"], "pending_diarizations": purged["failed"]}
@@ -91,12 +93,14 @@ def write_diarization_consent_record(db, body, op, ctx):
 
 def write_diarization_consent_revoke(db, body, op, ctx):
     actor = body.get("actor")
-    with transaction(db):
+    with audio.consent_change(db, ctx.registry):
         row, _previous = diarization.revoke_tx(
             db, _id(body.get("patient")), revoked_on=body.get("revoked_on"),
             expected_version=body.get("expected_version"), actor=actor, allowed=ctx.allowed,
         )
-        purged = diarization.purge_diarization_spans_tx(db, registry=ctx.registry)
+        purged = diarization.purge_diarization_spans_tx(
+            db, registry=ctx.registry, patient_id=row["patient_id"],
+        )
     return {"record": row, "purged_diarizations": purged["purged"], "pending_diarizations": purged["failed"]}
 
 

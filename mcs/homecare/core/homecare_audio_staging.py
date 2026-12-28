@@ -56,7 +56,7 @@ SPEC_MAX_BYTES = 256 * 1024
 STATE_MAX_BYTES = 64 * 1024
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-_STAGE_ID = re.compile(r"[a-zA-Z0-9._-]{1,64}")
+_STAGE_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
 _VERSION = re.compile(r"[a-zA-Z0-9._-]{1,48}")
 _SECRET_PATTERNS = (
     re.compile(r"\bhf_[A-Za-z0-9]{10,}\b"),
@@ -453,7 +453,23 @@ def _read_stage_state(stage_dir: Path) -> tuple[dict[str, Any] | None, str]:
     return parsed, ""
 
 
+def _reject_symlink_ancestors(root_path: Path, target_path: Path) -> None:
+    """root_path 配下から target_path までの既存ディレクトリ階層に symlink が無いことを検証する。"""
+    rel = target_path.relative_to(root_path)
+    cur = root_path
+    if cur.is_symlink():
+        raise ValueError("symlink_rejected")
+    for part in rel.parts:
+        if part in ("", ".", ".."):
+            raise ValueError("invalid_fields")
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError("symlink_rejected")
+
+
 def _copy_to_staging(source_dir: Path, stage_files_dir: Path, artifacts: tuple[registry.ArtifactSpec, ...]) -> None:
+    if stage_files_dir.is_symlink():
+        raise ValueError("symlink_rejected")
     if stage_files_dir.exists():
         shutil.rmtree(stage_files_dir)
     safe_io.make_private_dirs(stage_files_dir)
@@ -575,7 +591,11 @@ def _atomic_register_candidate(
         "version": registry.REGISTRY_VERSION,
         "candidates": [*filtered_candidates, new_entry],
     }
+    if len(updated["candidates"]) > registry.MAX_CANDIDATES:
+        raise ValueError("too_large")
     raw = canonical(updated)
+    if len(raw) > registry.REGISTRY_MAX_BYTES:
+        raise ValueError("too_large")
     safe_io.atomic_write(str(reg_path), lambda f: f.write(raw), mode=0o600, binary=True, makedirs=False)
 
 
@@ -603,12 +623,14 @@ def stage_bundle(
         return StagingReport(status=status, reason=reason)
 
     sid = stage_id if stage_id is not None else f"stg-{normalized['config_digest'][:16]}"
-    if not isinstance(sid, str) or not _STAGE_ID.fullmatch(sid):
+    if not isinstance(sid, str) or sid in (".", "..") or ".." in sid or not _STAGE_ID.fullmatch(sid):
         raise ValueError("invalid_fields")
 
     stage_dir = root_path / STAGING_DIR_REL / sid
     stage_files_dir = stage_dir / "files"
     generations_dir = root_path / GENERATIONS_DIR_REL
+    _reject_symlink_ancestors(root_path, stage_files_dir)
+    _reject_symlink_ancestors(root_path, generations_dir)
     resumed_from = ""
 
     with _staging_lock(root_path):

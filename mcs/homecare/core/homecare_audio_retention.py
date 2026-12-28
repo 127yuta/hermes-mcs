@@ -210,12 +210,14 @@ def after_rollback(db, newer, *, staged=False):
             discard_tx(db, reason="refused", visit_id=visit_id, actor=actor)
         diar_patients = diarization.carry_withdrawals(db, newer)
         for patient_id, actor in diar_patients:
-            diarization.discard_diarization_tx(db, reason="diarization_revoked", patient_id=patient_id, actor=actor)
+            diarization.discard_diarization_tx(
+                db, reason="diarization_revoked", patient_id=patient_id, actor=actor, allow_inactive_actor=True,
+            )
         diarization.disable_tx(
             db, registry,
             reason="更新を戻して台帳が前の状態になったため。話者分離の同意の記録を確かめてから有効にしてください",
         )
-        diarization.reevaluate_after_restore_tx(db, registry=registry)
+        diarization.reevaluate_after_restore_tx(db, registry=registry, restored_state=True)
         stop = audio.disable_tx if staged else audio.hold
         stop(db, registry, reason="更新を戻して台帳が前の状態になったため。同意の記録を確かめてから有効にしてください")
     return True

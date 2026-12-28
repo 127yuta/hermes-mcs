@@ -254,7 +254,8 @@ def test_unmeasured_stub_cannot_be_promoted_and_public_hides_paths(tmp_path):
     assert not probe.can_promote(unmeasured)
     assert probe.compatibility_status(cand.runtime, "15.0", arch="arm64", probe_result=unmeasured) == probe.STATUS_UNVERIFIED
 
-    measured = probe.run_probe(
+    # 注入スタブでは measured=True を渡しても実測扱いに昇格しない（昇格は実機プローブ結果のみ）。
+    stub_measured = probe.run_probe(
         cand,
         platform="darwin",
         sandbox_path=str(sandbox),
@@ -264,12 +265,27 @@ def test_unmeasured_stub_cannot_be_promoted_and_public_hides_paths(tmp_path):
         workdir_parent=tmp_path,
         measured=True,
     )
-    assert measured.overall_status == probe.STATUS_VERIFIED
+    assert stub_measured.overall_status == probe.STATUS_UNVERIFIED
+    assert stub_measured.measured is False
+    assert not probe.can_promote(stub_measured)
+    assert probe.compatibility_status(cand.runtime, "15.0", arch="arm64", probe_result=stub_measured) == probe.STATUS_UNVERIFIED
+
+    measured = probe.ProbeResult(
+        candidate_id=cand.candidate_id,
+        runtime=cand.runtime,
+        macos_version="15.0",
+        arch="arm64",
+        overall_status=probe.STATUS_VERIFIED,
+        reason="",
+        stages=stub_measured.stages,
+        cleanup_verified=True,
+        measured=True,
+    )
     assert measured.promotable is True
     assert probe.can_promote(measured) is True
     assert probe.compatibility_status(cand.runtime, "15.0", arch="arm64", probe_result=measured) == probe.STATUS_VERIFIED
 
-    public_json = json.dumps(measured.public(), ensure_ascii=False)
+    public_json = json.dumps(stub_measured.public(), ensure_ascii=False)
     assert str(tmp_path) not in public_json
     assert cand.executable not in public_json
 

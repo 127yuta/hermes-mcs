@@ -613,7 +613,25 @@ def run_probe(
                 launch_error = "launch_failed"
             else:
                 try:
-                    raw_out, _ = child.communicate(FIXED_PROBE_INPUT, timeout=timeout_seconds)
+                    if getattr(child, "stdin", None) is not None and getattr(child, "stdout", None) is not None:
+                        child.stdin.write(FIXED_PROBE_INPUT)
+                        child.stdin.close()
+                        chunks = bytearray()
+                        while True:
+                            piece = child.stdout.read(min(8192, PROBE_OUTPUT_LIMIT + 1 - len(chunks)))
+                            if not piece:
+                                break
+                            chunks.extend(piece)
+                            if len(chunks) > PROBE_OUTPUT_LIMIT:
+                                launch_error = "output_too_large"
+                                break
+                        raw_out = bytes(chunks)
+                        if not launch_error:
+                            child.wait(timeout=timeout_seconds)
+                    else:
+                        raw_out, _ = child.communicate(FIXED_PROBE_INPUT, timeout=timeout_seconds)
+                        if len(raw_out) > PROBE_OUTPUT_LIMIT:
+                            launch_error = "output_too_large"
                     exit_code = child.returncode if child.returncode is not None else 1
                 except subprocess.TimeoutExpired:
                     timed_out = True
@@ -695,13 +713,21 @@ def run_probe(
         StageResult(stage="cleanup", status="ok" if cleanup_ok else "failed", reason=cleanup_reason, elapsed_ms=0)
     )
     failed_stage = next((s for s in ordered if s.status != "ok"), None)
+    # 注入スタブ（runner / popen_factory / platform / sandbox_path のいずれか）は実測扱いにしない。
+    effective_measured = (
+        bool(measured)
+        and runner is None
+        and popen_factory is None
+        and platform is None
+        and sandbox_path is None
+    )
     if failed_stage is not None:
         overall_status = "failed"
         overall_reason = failed_stage.reason or f"{failed_stage.stage}_failed"
     elif exit_code != 0:
         overall_status = "failed"
         overall_reason = "nonzero_exit"
-    elif measured:
+    elif effective_measured:
         overall_status = STATUS_VERIFIED
         overall_reason = ""
     else:
@@ -717,5 +743,5 @@ def run_probe(
         reason=overall_reason,
         stages=tuple(ordered),
         cleanup_verified=cleanup_ok,
-        measured=measured,
+        measured=effective_measured,
     )

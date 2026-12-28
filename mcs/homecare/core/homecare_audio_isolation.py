@@ -900,17 +900,17 @@ def run_stage(stage: str, pcm_source, total_samples: int, argv: list[str], *,
                     bufsize=0,
                 )
                 pgid = getattr(child, "pid", 0) or 0
-                started = (started_at_fn or _default_started_at)(pgid) if pgid > 0 else None
                 handle = StageProcessHandle(
                     stage=stage,
                     child=child,
                     pgid=pgid,
-                    started_at=started,
+                    started_at=None,
                     temp_dir=temp_dir,
                     pipes=(child.stdin, child.stdout),
                 )
                 with _ACTIVE_LOCK:
                     _ACTIVE_HANDLE = handle
+                handle.started_at = (started_at_fn or _default_started_at)(pgid) if pgid > 0 else None
 
             # 子実行中に DB トランザクションを握り続けていないことを保証する。
             if db is not None and getattr(db, "in_transaction", False):

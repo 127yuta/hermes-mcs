@@ -54,7 +54,7 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 _OPAQUE_ID = re.compile(r"a-[0-9a-f]{20}")
 _TOKEN_NAME = re.compile(r"[a-z0-9._-]{1,64}")
 _ROLE_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
-_GEN_ID = re.compile(r"[a-zA-Z0-9._-]{1,64}")
+_GEN_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
 
 _ALLOWED_ENTRY_KEYS = frozenset({
     "entry_id", "display_name", "acquired_at", "generation_id",
@@ -590,7 +590,7 @@ def _inspect_entry(
         return _bad(forbidden, display_name=display_name, gen_id=gen_id)
     if not set(raw.keys()) <= _ALLOWED_ENTRY_KEYS:
         return _bad("unknown_field", display_name=display_name, gen_id=gen_id)
-    if not gen_id or not _GEN_ID.fullmatch(gen_id):
+    if not gen_id or gen_id in (".", "..") or ".." in gen_id or not _GEN_ID.fullmatch(gen_id):
         return _bad("invalid_generation_id", display_name=display_name)
     device_policy = raw.get("device_policy")
     if type(device_policy) is not str or device_policy not in SUPPORTED_DEVICE_POLICIES:

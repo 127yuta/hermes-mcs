@@ -54,6 +54,20 @@ SPAN_KINDS = ("single", "overlap", "unknown")
 
 _HEX32 = re.compile(r"[0-9a-f]{32}")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
+_EXPLANATION_VERSION = re.compile(r"v[1-9][0-9]{0,2}(?:\.[0-9]{1,2})?")
+_SPEAKER_LABEL = re.compile(r"(?:S[1-9][0-9]{0,2}|speaker_[1-9][0-9]{0,2}|unknown|overlap)")
+
+
+def _valid_explanation_version(value):
+    return isinstance(value, str) and len(value) <= EXPLANATION_VERSION_MAX_LENGTH and bool(
+        _EXPLANATION_VERSION.fullmatch(value)
+    )
+
+
+def _valid_speaker_label(value):
+    return isinstance(value, str) and len(value) <= SPEAKER_LABEL_MAX_LENGTH and bool(
+        _SPEAKER_LABEL.fullmatch(value)
+    )
 
 _CONSENT_COLUMNS = (
     "diarization_consent_id,patient_id,version,explained_on,explanation_version,"
@@ -328,7 +342,7 @@ def record_tx(db, patient_id, values, *, expected_version, actor, allowed=None):
     if not calendar_date(explained_on) or explained_on > visits.site_today():
         bad.append("explained_on")
     explanation_version = values.get("explanation_version")
-    if not _valid_short_token(explanation_version, EXPLANATION_VERSION_MAX_LENGTH):
+    if not _valid_explanation_version(explanation_version):
         bad.append("explanation_version")
     for field, choices in (("recipient", RECIPIENTS), ("decision", DECISIONS)):
         if not isinstance(values.get(field), str) or values[field] not in choices:
@@ -444,13 +458,13 @@ def _validate_candidates(span):
     normalized = []
     for entry in items:
         if isinstance(entry, str):
-            if not _valid_short_token(entry, SPEAKER_LABEL_MAX_LENGTH):
+            if not _valid_speaker_label(entry):
                 raise InvalidFields(["candidates"])
             normalized.append(entry)
         elif isinstance(entry, dict):
             if set(entry) - {"speaker_label", "confidence"} or "speaker_label" not in entry:
                 raise InvalidFields(["candidates"])
-            if not _valid_short_token(entry["speaker_label"], SPEAKER_LABEL_MAX_LENGTH):
+            if not _valid_speaker_label(entry["speaker_label"]):
                 raise InvalidFields(["candidates"])
             conf = entry.get("confidence")
             if conf is not None:
@@ -503,7 +517,7 @@ def _validate_span(span, *, audio_id, audio_samples, seg_map):
     ):
         raise InvalidFields(["sample_range"])
     speaker_label = span.get("speaker_label")
-    if not _valid_short_token(speaker_label, SPEAKER_LABEL_MAX_LENGTH):
+    if not _valid_speaker_label(speaker_label):
         raise InvalidFields(["speaker_label"])
     kind = span.get("kind")
     if not isinstance(kind, str) or kind not in SPAN_KINDS:
@@ -541,6 +555,7 @@ def save_diarization_tx(
     config_digest,
     state,
     spans,
+    diarization_consent_id=None,
     actor=None,
     registry=None,
     now=None,
@@ -589,8 +604,12 @@ def save_diarization_tx(
     rec_holder = consent.recording_consent(db, audio_row["patient_id"])
     if rec_holder is None or rec_holder["consent_id"] != audio_row["consent_id"]:
         raise Conflict("audio_not_allowed")
-    if diarization_consent(db, audio_row["patient_id"]) is None:
+    diar_holder = diarization_consent(db, audio_row["patient_id"])
+    if diar_holder is None:
         raise Conflict("audio_not_allowed")
+    if diarization_consent_id is not None:
+        if not positive(diarization_consent_id) or diar_holder["diarization_consent_id"] != diarization_consent_id:
+            raise Conflict("audio_not_allowed")
 
     transcript = db.execute(
         "SELECT audio_id,version,state,segment_count FROM visit_transcripts WHERE audio_id=? AND version=?",
@@ -823,10 +842,26 @@ def visible_spans(db, audio_id, transcript_version, *, segment_ns=None, now=None
             )
         seg = seg_map[span["segment_n"]]
         if (
-            span["char_end"] > len(seg["text"])
+            not _valid_speaker_label(span["speaker_label"])
+            or span["char_end"] > len(seg["text"])
             or span["start_sample"] < seg["start_sample"]
             or span["end_sample"] > seg["end_sample"]
             or span["end_sample"] > audio_row["samples"]
+        ):
+            return _visibility_result(
+                audio_id, transcript_version, row, state="hidden", visible=False, reason="corrupted",
+            )
+        try:
+            candidates = strict_json(span["candidates_json"])
+        except (ValueError, TypeError, RecursionError):
+            return _visibility_result(
+                audio_id, transcript_version, row, state="hidden", visible=False, reason="corrupted",
+            )
+        if not isinstance(candidates, list) or any(
+            (isinstance(c, str) and not _valid_speaker_label(c))
+            or (isinstance(c, dict) and not _valid_speaker_label(c.get("speaker_label")))
+            or not isinstance(c, (str, dict))
+            for c in candidates
         ):
             return _visibility_result(
                 audio_id, transcript_version, row, state="hidden", visible=False, reason="corrupted",
@@ -843,7 +878,7 @@ def visible_spans(db, audio_id, transcript_version, *, segment_ns=None, now=None
             "end_sample": span["end_sample"],
             "speaker_label": span["speaker_label"],
             "kind": span["kind"],
-            "candidates": json.loads(span["candidates_json"]),
+            "candidates": candidates,
             "confidence": span["confidence"],
         })
     return _visibility_result(
@@ -859,6 +894,7 @@ def discard_diarization_tx(
     visit_id=None,
     audio_id=None,
     actor=None,
+    allow_inactive_actor=False,
     registry=None,
     now=None,
 ):
@@ -872,7 +908,11 @@ def discard_diarization_tx(
     if not isinstance(reason, str) or reason not in DELETE_REASONS:
         raise InvalidFields(["reason"])
     if actor is not None:
-        require_actor(db, actor)
+        if allow_inactive_actor:
+            if not positive(actor) or db.execute("SELECT 1 FROM staff WHERE staff_id=?", (actor,)).fetchone() is None:
+                raise ValueError("not_found")
+        else:
+            require_actor(db, actor)
     now = time.time() if now is None else float(now)
 
     if reason == "expired":
@@ -922,7 +962,7 @@ def _delete_spans(db, diarization_id):
     ).rowcount
 
 
-def purge_diarization_spans_tx(db, *, registry=None, now=None):
+def purge_diarization_spans_tx(db, *, registry=None, now=None, patient_id=None):
     """Physically delete speaker spans of logically deleted diarizations and stamp ``purged_at``.
 
     Each completed purge is audited once as ``audio.diarization.purged``. A failure leaves the row
@@ -937,11 +977,19 @@ def purge_diarization_spans_tx(db, *, registry=None, now=None):
         return counts
     now = time.time() if now is None else float(now)
     reg = registry or _core_registry()
-    pending = db.execute(
-        "SELECT d.diarization_id,d.audio_id,d.deleted_at,d.deleted_reason,a.visit_id "
-        "FROM visit_transcript_diarizations d JOIN visit_audio a ON a.audio_id=d.audio_id "
-        "WHERE d.deleted_at IS NOT NULL AND d.purged_at IS NULL ORDER BY d.diarization_id"
-    ).fetchall()
+    if patient_id is not None:
+        pending = db.execute(
+            "SELECT d.diarization_id,d.audio_id,d.deleted_at,d.deleted_reason,a.visit_id "
+            "FROM visit_transcript_diarizations d JOIN visit_audio a ON a.audio_id=d.audio_id "
+            "WHERE d.deleted_at IS NOT NULL AND d.purged_at IS NULL AND a.patient_id=? ORDER BY d.diarization_id",
+            (patient_id,),
+        ).fetchall()
+    else:
+        pending = db.execute(
+            "SELECT d.diarization_id,d.audio_id,d.deleted_at,d.deleted_reason,a.visit_id "
+            "FROM visit_transcript_diarizations d JOIN visit_audio a ON a.audio_id=d.audio_id "
+            "WHERE d.deleted_at IS NOT NULL AND d.purged_at IS NULL ORDER BY d.diarization_id"
+        ).fetchall()
     for row in pending:
         sp = f"diar_purge_{row['diarization_id']}"
         db.execute(f"SAVEPOINT {sp}")
@@ -974,7 +1022,7 @@ def purge_diarization_spans_tx(db, *, registry=None, now=None):
     return counts
 
 
-def reevaluate_after_restore_tx(db, *, registry=None, now=None):
+def reevaluate_after_restore_tx(db, *, registry=None, now=None, restored_state=None):
     """Re-evaluate diarization retention and consents after a ledger restore.
 
     Disables the diarization setting when under a restore hold, expires overdue rows, and withdraws rows
@@ -985,7 +1033,7 @@ def reevaluate_after_restore_tx(db, *, registry=None, now=None):
         return {"expired": 0, "withdrawn": 0, "disabled": False, "restored": False}
     now = time.time() if now is None else float(now)
     reg = registry or _core_registry()
-    is_restored = audio.restored(db)
+    is_restored = audio.restored(db) if restored_state is None else bool(restored_state)
     disabled = False
     if is_restored:
         disabled = disable_tx(

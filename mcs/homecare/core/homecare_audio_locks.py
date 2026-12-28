@@ -385,10 +385,10 @@ def enter_lock_level(level: str, *, db=None):
         raise ValueError("invalid_fields")
     stack = _LOCK_STACK.get()
     rank = LOCK_RANK[level]
-    if level in stack:
-        raise LockReentryError(level)
     if stack and max(LOCK_RANK[item] for item in stack) > rank:
         raise LockOrderError(f"cannot acquire {level} while holding {stack}")
+    if level in stack:
+        raise LockReentryError(level)
     if level in ("host", "ledger") and db is not None and getattr(db, "in_transaction", False):
         raise LockOrderError(f"cannot acquire {level} inside an active db transaction")
     if level == "short_db_tx" and _IN_INFERENCE.get():
@@ -419,7 +419,8 @@ def short_db_tx(db, *, tx_factory: Callable | None = None):
             with tx_factory(db):
                 yield db
         else:
-            with db:
+            import homecare_store
+            with homecare_store.transaction(db):
                 yield db
 
 
@@ -896,12 +897,15 @@ class DeferralTokenRegistry:
             mode=0o600,
         )
 
-    def record_deferral(self, job_key: str, deferral: Deferral) -> str:
-        """ジョブの保留を記録し、保留解除用のトークンを返す（既存保留なら更新）。"""
+    def record_deferral(self, job_key: str, deferral: Deferral, *, launch_token: str | None = None) -> str:
+        """ジョブの保留を記録し、保留解除用のトークンを返す（既存保留なら更新、起動権保持中は一致トークン必須）。"""
         if not isinstance(job_key, str) or not job_key.strip():
             raise ValueError("invalid_fields")
         with self._locked_state() as state:
             existing = state.get(job_key)
+            if isinstance(existing, dict) and existing.get("status") == "claimed":
+                if not launch_token or existing.get("launch_token") != launch_token:
+                    raise ValueError("run_busy")
             if isinstance(existing, dict) and existing.get("status") == "deferred":
                 token = str(existing["defer_token"])
                 existing["deferral"] = deferral.as_dict()

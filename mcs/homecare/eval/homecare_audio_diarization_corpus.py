@@ -770,6 +770,7 @@ def assemble_session(
         unscored_regions=all_unscored,
     )
 
+    included_case_ids = list(dict.fromkeys(seg["case_id"] for seg in segments_meta))
     manifest = {
         "corpus_kind": CORPUS_KIND,
         "corpus_version": CORPUS_VERSION,
@@ -780,9 +781,9 @@ def assemble_session(
         "channels": CHANNELS,
         "total_samples": total_samples,
         "duration_seconds": total_samples / sample_rate,
-        "unique_case_ids": unique_case_ids,
-        "unique_case_count": len(unique_case_ids),
-        "effective_case_count": len(unique_case_ids),
+        "unique_case_ids": included_case_ids,
+        "unique_case_count": len(included_case_ids),
+        "effective_case_count": len(included_case_ids),
         "inflated_case_count": False,
         "playback_segment_count": len(segments_meta),
         "repeat_cycles": cycle,

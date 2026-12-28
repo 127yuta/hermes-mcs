@@ -9,7 +9,7 @@ from homecare_modules import Registry
 import mcs_config
 import pharmacy_module
 
-homecare_audio_approval.register_v2_contract(visit_script=True)
+homecare_audio_approval.register_v2_contract(visit_script=False)
 
 AVAILABLE = {module.name: module for module in (pharmacy_module.MODULE,)}
 

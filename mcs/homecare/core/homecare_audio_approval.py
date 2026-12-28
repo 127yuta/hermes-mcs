@@ -267,7 +267,26 @@ def _read_private_report(path: Path) -> dict[str, Any]:
     return parsed
 
 
-def _write_immutable_json(path: Path, payload: dict[str, Any]) -> None:
+def _verify_registry_entity_if_present(root: Path, config_digest: str, diarizer_mode: str) -> None:
+    """v2 構成台帳が存在する場合は、承認・有効化対象が利用可能な実体と一致することを照合する。"""
+    reg_path = root / audio_registry.V2_REGISTRY_REL
+    if not reg_path.exists():
+        return
+    inspection = audio_registry.inspect(root)
+    if not inspection.ok:
+        raise ValueError("candidate_artifact_mismatch")
+    matched = next(
+        (c for c in inspection.candidates
+         if c.config_digest == config_digest and c.diarizer.get("method") == diarizer_mode),
+        None,
+    )
+    if matched is None or matched.status != "available":
+        raise ValueError("candidate_artifact_mismatch")
+    if not audio_registry.verify_runtime_entity(root, matched):
+        raise ValueError("candidate_artifact_mismatch")
+
+
+def _write_immutable_json(path: Path, payload: dict[str, Any], *, allow_identical_resume: bool = False) -> None:
     """0600 固定・symlink 拒否・O_EXCL 相当の排他作成で既存報告を上書きしない。"""
     raw = canonical(payload)
     if len(raw) > MAX_REPORT_BYTES:
@@ -285,6 +304,10 @@ def _write_immutable_json(path: Path, payload: dict[str, Any]) -> None:
         try:
             os.link(tmp_name, path)
         except FileExistsError as exc:
+            if allow_identical_resume:
+                existing = safe_io.read_private_bytes(path, MAX_REPORT_BYTES)
+                if existing == raw:
+                    return
             raise ValueError("approval_receipt_conflict") from exc
         safe_io.fsync_dir(path.parent)
     finally:
@@ -474,10 +497,12 @@ def accept_v2_approval(
     receipt_digest = payload_hash(receipt)
 
     root_path = Path(root)
+    _verify_registry_entity_if_present(root_path, approved_report["config_digest"], approved_report["diarizer_mode"])
     report_path = root_path / REPORTS_DIR_REL / f"{report_digest}.json"
     receipt_path = root_path / RECEIPTS_DIR_REL / f"{report_digest}.json"
 
-    _write_immutable_json(report_path, approved_report)
+    # 報告保存後の途中停止から同一報告の受領記録作成のみ再開できるよう、受領記録未作成時に限り同一内容の報告を許容する。
+    _write_immutable_json(report_path, approved_report, allow_identical_resume=not receipt_path.exists())
     _write_immutable_json(receipt_path, receipt)
 
     activated = False
@@ -615,6 +640,7 @@ def activate_v2(
     )
     if not checked.ready:
         raise ValueError("invalid_fields")
+    _verify_registry_entity_if_present(root_path, checked.config_digest, checked.diarizer_mode)
     receipt_path = root_path / RECEIPTS_DIR_REL / f"{report_digest}.json"
     receipt = _read_private_report(receipt_path)
     ts = int(time.time() if now is None else now)
