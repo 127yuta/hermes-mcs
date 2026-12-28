@@ -1082,10 +1082,30 @@ def _order_timestamp(day):
 
 
 def compared_courses(db, patient_id, limit):
-    """Compare the effective courses selected for the chronological care-board view."""
+    """Keep each selected partner. A missing comparison is distinct from one with no changes."""
     total, page = prescriptions.effective_history(db, patient_id, limit)
-    return total, ((rx, key, previous, other, course_details(previous, rx))
-                   for rx, key, previous, other in page)
+
+    def problem(course):
+        if course is None:
+            return None
+        if course.get("unreadable_targets"):
+            return "unreadable_targets"
+        if not course["lines"] or not all(map(comparable, course["lines"])):
+            return "unreadable_direction"
+        return None
+
+    def comparisons():
+        for rx, key, previous, other in page:
+            selection = (select_comparison(db, rx) if rx["prescription_kind"] == "temporary"
+                         else _selection_result(key, previous, other))
+            # Keep the selected edition even when it is outside the page and cannot be compared.
+            current_problem = problem(rx)
+            reason = current_problem or problem(previous)
+            if reason:
+                selection["state"] = reason
+            yield rx, selection, current_problem is None, None if reason else course_details(previous, rx)
+
+    return total, comparisons()
 
 
 def _history_differences(previous, current, comparison, limit=8):
@@ -1118,13 +1138,22 @@ def timeline_events(db, patient_id, *, limit=14):
         raise ValueError("bad_request")
     events = []
     total, page = compared_courses(db, patient_id, limit)
-    for rx, key, previous, other, comparison in page:
-        if rx["prescription_kind"] == "temporary":
-            selection = select_comparison(db, rx)
+    for rx, selection, current_readable, comparison in page:
+        previous = selection["previous"]
+        if comparison is None:
+            differences, difference_count = [], 0
+            which = f"前回（{previous['issued_on']}）" if current_readable else "今回"
+            if selection["state"] == "unreadable_targets":
+                caution = f"{which}の処方で指示の対象の薬を特定できません。"
+            else:
+                caution = f"{which}の処方に読めない行があります。"
+            if previous:
+                caution += "今回と比べられません。" if current_readable else f"前回（{previous['issued_on']}）と比べられません。"
+            caution += "原本を確認してください。"
         else:
-            selection = _selection_result(key, previous, other)
-        differences, difference_count = _history_differences(previous, rx, comparison)
-        body = _body_texts(rx)
+            differences, difference_count = _history_differences(previous, rx, comparison)
+            caution = _comparison_caution(previous, rx)
+        body = _body_texts(rx) if current_readable else []
         events.append({
             "kind": "prescription",
             "prescription_id": rx["prescription_id"],
@@ -1143,7 +1172,7 @@ def timeline_events(db, patient_id, *, limit=14):
             "comparison_state": selection["state"],
             "previous": reference(previous),
             "unchosen": selection["unchosen"],
-            "comparison_caution": _comparison_caution(previous, rx),
+            "comparison_caution": caution,
             "differences": differences,
             "difference_count": difference_count,
             "lines": body[:3] if selection["state"] != "ok" or not differences else [],

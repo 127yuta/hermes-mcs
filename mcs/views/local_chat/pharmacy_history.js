@@ -357,14 +357,18 @@ function rxReviewEvents(data, target) {
       node.append(el("small", dayLabel(rx.previous.issued_on) + " 発行分と比較", "review-origin"));
       if (!changes.length) node.append(el("p", "比較項目の変更なし"));
     }
-    if (rx.comparison_caution) node.append(el("p", rx.comparison_caution, "state-note"));
+    const unreadable = ["unreadable_targets", "unreadable_direction"].includes(rx.comparison_state);
+    const caution = rx.comparison_caution || (rx.comparison_state === "unreadable_targets" ? RX_MISSING_TARGET_NOTICE : "");
+    if (caution) node.append(el("p", caution, unreadable ? "hc-caution" : "state-note"));
     const lines = changes.length ? changes : rx.lines || [];
     const count = changes.length ? rx.difference_count : rx.body_line_count;
     const list = rows => el("ul", null, "review-rx-lines", rows.map(text => el("li", text)));
     if (lines.length) node.append(list(lines.slice(0, 2)));
     if (lines.length > 2) node.append(el("details", null, "", el("summary", "ほか" + (lines.length - 2) + "件"), list(lines.slice(2))));
     if (count > lines.length) node.append(el("small", count + "件中" + lines.length + "件を表示", "review-origin"));
-    if (!compared) node.append(el("small", rxComparisonLabel(null, rx.comparison_state), "review-origin"));
+    if (!compared && !(unreadable && caution)) {
+      node.append(el("small", rxComparisonLabel(null, rx.comparison_state), "review-origin"));
+    }
     return node;
   }}));
 }

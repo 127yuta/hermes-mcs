@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const {document, ioFire, sandbox, content, find, tick} = require("../runtime");
 const {a1Day, a1Post, a1Run, a1Flush, a1Col, a1Open, a1Saved, a2Post, a2Column, a2ForgetUnits, a2Columns,
   a2Hash, a2Close} = require("../chat_support");
-const {collected} = require("../registry");
+const {collected, whenPharmacy} = require("../registry");
 
 // ---------- 波2a (A2-1〜A2-16, #1061〜#1071): the unit contract on screen, each run through collectCheck ----------
 const a2Mounted = () => document.getElementById("timeline").querySelectorAll(".chat-col").length;
@@ -1141,6 +1141,26 @@ async function checkChatA2CompareByUnit(mode = "base") {
   } finally {await a2Close(saved);}
 }
 
+function checkChatUnreadablePrescription() {
+  const rx = {issued_on: "2026-12-08", previous: {issued_on: "2026-12-01"}, differences: [], difference_count: 0};
+  const rows = [
+    {...rx, comparison_state: "unreadable_targets", comparison_caution: "前回の指示の対象薬が不明です。原本を確認してください。",
+      lines: ["合成薬A"], body_line_count: 1},
+    {...rx, comparison_state: "unreadable_targets"},
+    {...rx, comparison_state: "unreadable_direction", comparison_caution: "今回の処方に読めない行があります。"},
+    {...rx, comparison_state: "ok"},
+  ];
+  const events = sandbox.rxReviewEvents({prescription_events: {items: rows}}, document.createElement("div"));
+  const texts = events.map(event => content(event.node()));
+  assert.match(texts[0], /前回の指示の対象薬[\s\S]*合成薬A/);
+  assert.match(texts[1], /指示の対象の薬を特定できません。原本を確認してください/);
+  assert.match(texts[2], /今回の処方に読めない行/);
+  for (const text of texts.slice(0, 3)) {
+    assert.doesNotMatch(text, /比較項目の変更なし|発行分と比較|比べる前回の処方はありません|前回の処方の用法/);
+  }
+  assert.match(texts[3], /比較項目の変更なし/);
+}
+
 module.exports = [
   collected("A2-1 checkChatA2OneColumnPerPatient", checkChatA2OneColumnPerPatient),
   collected("A2-1r checkChatA2UnreadPairListedTwice", checkChatA2UnreadPairListedTwice),
@@ -1157,6 +1177,7 @@ module.exports = [
   collected("A2-7 checkChatA2PeriodSharedRoom", checkChatA2PeriodSharedRoom),
   collected("checkChatPatientInfo", checkChatPatientInfo),
   collected("chat patient review", checkChatPatientReview),
+  whenPharmacy(collected("chat unreadable prescription", checkChatUnreadablePrescription)),
   collected("chat review source order", checkChatReviewSourceOrder),
   collected("A2-10 checkChatA2PatientGroupsByUnit", checkChatA2PatientGroupsByUnit),
   collected("A2-11 checkChatA2SameNameGroups", checkChatA2SameNameGroups),

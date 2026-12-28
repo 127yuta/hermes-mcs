@@ -27,6 +27,11 @@ def _changes(rx, previous, generics):
     """Keep the marked differences in order, followed by the separate instruction comparison."""
     label = f"処方の変更点（処方日 {rx['issued_on']}）"
     basis = [rx["prescription_id"], previous["prescription_id"]]
+    if rx.get("unreadable_targets") or previous.get("unreadable_targets"):
+        prior = f"前回（{previous['issued_on']}）"
+        which, other = ("今回", prior) if rx.get("unreadable_targets") else (prior, "今回")
+        return [_item(label, f"{which}の処方で指示の対象の薬を特定できず、{other}と比べられません。",
+                      basis, caution="原本を確認してください。")]
     if not (_readable(rx) and _readable(previous)):
         return [_item(label, f"読めない行があり、前回（{previous['issued_on']}）の処方と比べられません。", basis,
                       caution=CHECK)]
@@ -65,8 +70,9 @@ def _patient_items(plan, courses, generics):
             items = _changes(rx, courses[prior], generics())
         else:
             selection = copying._selection_result(key, None, other)
+            caution = "指示の対象の薬を特定できません。原本を確認してください。" if rx.get("unreadable_targets") else CHECK
             items = [_item(f"処方の変更点（処方日 {rx['issued_on']}）", "".join(copying.diff_lines(rx, selection)[1:]),
-                           [rx["prescription_id"]], caution=CHECK)]
+                           [rx["prescription_id"]], caution=caution)]
     if temporary:
         items.append(_item(f"臨時の処方（処方日 {temporary[-1]['issued_on']}）",
                            f"臨時の処方が{len(temporary)}件あります。前回の処方とは比べていません。",

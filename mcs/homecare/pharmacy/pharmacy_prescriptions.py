@@ -1180,7 +1180,7 @@ def courses_by_id(db, ids, *, positions=False):
 
 
 def effective_history(db, patient_id, limit):
-    """Return the newest effective rows and their comparison partners, loading each course once."""
+    """Read each effective course and partner once for review, preserving flags on unreadable editions."""
     get(db, "patient", patient_id)
     page = list(db.execute(
         f"SELECT * FROM pharmacy_prescriptions WHERE patient_id=? AND {EFFECTIVE} "
@@ -1195,7 +1195,7 @@ def effective_history(db, patient_id, limit):
         page.extend(db.execute(
             f"SELECT * FROM pharmacy_prescriptions WHERE patient_id=? AND {EFFECTIVE} "
             f"AND prescription_id IN ({','.join('?' * len(missing))})", (patient_id, *missing)))
-    courses = {rx["prescription_id"]: rx for rx in _with_lines(db, page)}
+    courses = {rx["prescription_id"]: rx for rx in _with_lines(db, page, for_review=True)}
     history = []
     for i in ids:
         key, prior, other = partners.get(i, (None, None, None))
