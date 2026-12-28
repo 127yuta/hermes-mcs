@@ -734,27 +734,48 @@ async function checkPrescriptionHistoryResume() {
 }
 
 async function checkPrescriptionReceiptFocus() {
-  for (const moved of [false, true]) {
+  for (const mode of ["continuing", "closed", "parked-scan"]) for (const moved of [false, true]) {
     const h = rxWorkspaceHarness();
+    let card;
     try {
       const other = rxPreviousRecord({effective_source_id: 5});
-      h.answers["hc/pharmacy/prescriptions"] = {items: [other], previous: [other], more: false};
-      const card = h.run("rxHistory")(1, () => true);
+      const continuing = mode === "continuing";
+      h.answers["hc/pharmacy/prescriptions"] = {items: [other], previous: continuing ? [other] : [], more: false};
+      h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
+      card = h.run("rxHistory")(1, () => true);
       await settle();
       button(card, "手入力").click();
       const form = card.querySelector(".rx-workspace");
       await rxFillLine(h, form, rxElectronicLine("合成薬一"));
       h.type(form, "2026-12-19", form.querySelector('[name="issued_on"]'));
+      if (mode === "parked-scan") {
+        button(card, "別の処方をQRで撮る").click();
+        button(card, "手入力に戻る").click();
+      }
+      let finish;
+      h.writes["pharmacy/prescription.create"] = ({values}) => new Promise(resolve => {
+        finish = () => resolve({ok: true, data: {record: {...values, prescription_id: 50, version: 1}}});
+      });
       const elsewhere = card.querySelector(".rx-open-dispensing-sources");
-      const target = moved ? elsewhere : document.body;
-      target.focus();
-      await form.onsubmit({preventDefault() {}});
+      document.body.focus();
+      const saving = form.onsubmit({preventDefault() {}});
       await settle();
-      assert.ok(form.querySelector(".rx-do-next") && h.created().length === 1);
+      if (moved) elsewhere.focus();
+      finish();
+      await saving;
+      assert.equal(h.created().length, 1);
+      assert.equal(Boolean(form.querySelector(".rx-do-next")), continuing);
       const receipt = card.querySelector(".rx-saved-next").querySelector("button");
       assert.ok(receipt && document.activeElement === (moved ? elsewhere : receipt),
-        "a continuing registration focuses its receipt only if focus was free");
-    } finally {h.restore();}
+        "a registration focuses its receipt only if focus was free");
+      if (mode === "parked-scan") {
+        const scan = card.querySelector(".rx-scan");
+        assert.ok(!card.querySelector(".hc-adder").firstChild && scan.hidden);
+        assert.ok(!card.rxStart.idle(), "the parked scan still guards new entries");
+        button(card, "QR読み取りに戻る").click();
+        assert.ok(!scan.hidden && scan.contains(document.activeElement));
+      }
+    } finally {card?.querySelector(".rx-scan")?.leave(); h.restore();}
   }
 }
 

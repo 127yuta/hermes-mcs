@@ -783,6 +783,16 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
   // The scan keeps its own queue of mounted forms, including ones hidden behind the choices.
   const entryForm = () => [...section.querySelectorAll(".rx-workspace")].find(form => !form.closest(".rx-scan"));
   const idle = () => allowed() && !scanPanel() && !entryForm();
+  // Parked work still blocks a new entry, but only a visible task can own focus.
+  const canFocusReceipt = continuing => {
+    if (!allowed() || document.hidden) return false;
+    const scan = scanPanel();
+    if (scan && !scan.hidden) return false;
+    if (continuing) return canFocusCareTarget();
+    const form = entryForm();
+    // sectionAdder returns focus to the manual button when it closes the saved form.
+    return (!form || !rxShown(form, section)) && (canFocusCareTarget() || document.activeElement === manual);
+  };
   // An enclosing residual-use panel can remove a history editor without changing its task.
   let owner = null;
   const removal = typeof MutationObserver === "function" ? new MutationObserver(() => {
@@ -939,7 +949,7 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
       start({receipt: {...row, channelLabel: RECEIPT_CHANNELS[row.channel]}});
     }
   };
-  return {allow, idle, refresh, parkEntry, resumeEntry, resume: resume.onclick,
+  return {allow, idle, canFocusReceipt, refresh, parkEntry, resumeEntry, resume: resume.onclick,
     hasEntry: () => Boolean(entryForm()), hasPrevious: () => previous.length > 0, sources(rows) {
     menu.close(false);
     previous = rows || [];
@@ -961,8 +971,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
   let redraw = null;
   const receipt = el("div", null, "rx-saved-next", {role: "status"});
   const focusReceipt = (continuing = false) => {
-    const available = continuing ? allowed() : section.rxStart?.idle();
-    if (available && (canFocusCareTarget() || (!continuing && section.querySelector(".card-actions").contains(document.activeElement)))) {
+    if (section.rxStart?.canFocusReceipt(continuing)) {
       focusReadingStart(receipt.querySelector("button"), receipt);
     }
   };

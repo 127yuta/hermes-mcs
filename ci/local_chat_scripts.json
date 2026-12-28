@@ -7175,6 +7175,7 @@
      "el"
     ],
     "homecare_registry.js": [
+     "canFocusCareTarget",
      "careScopeGuard",
      "hc"
     ],
@@ -8224,7 +8225,8 @@
     ],
     "pharmacy_rp_table.js": [
      "rxMenu",
-     "rxPeriodText"
+     "rxPeriodText",
+     "rxShown"
     ],
     "pharmacy_scan.js": [
      "rxReadQueue",

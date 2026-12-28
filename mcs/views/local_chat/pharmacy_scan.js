@@ -399,7 +399,7 @@ function openScan(patientId, onDraft, current, onClose) {
       controls.hidden = true;
       names.clear();
       status.textContent = "";
-      queue = onDraft(area, drafts, () => close(true), () => {
+      queue = onDraft(area, drafts, close, () => {
         if (active()) return true;
         leave();
         return false;
@@ -585,7 +585,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
     }, {closing: true, current: allowed}).finally(() => {deciding = false;});
   }
   function showList(message = "", focus = true) {
-    if (!pending.size) return close();
+    if (!pending.size) return close(true);
     if (current) parked.append(current.form);
     current = null;
     list.hidden = false;
@@ -673,9 +673,11 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
       const {draft} = entry;
       const saved = async rx => {
         if (!live(entry) || current !== entry || rx?.patient_id !== patientId) return;
+        const focus = canFocusCareTarget() || entry.form.contains(document.activeElement);
         drop(entry);
         current = null;
-        showList(entry.source + "の処方を登録しました。");
+        if (pending.size) showList(entry.source + "の処方を登録しました。", focus);
+        else close(false); // The receipt takes over. Only an explicit exit resumes a parked prescription.
         await reload?.(rx);
       };
       const origin = {kind: "read", label: book(draft) ? "お薬手帳" : "処方箋のコード"};

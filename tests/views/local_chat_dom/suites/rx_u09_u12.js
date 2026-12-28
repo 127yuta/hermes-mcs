@@ -252,6 +252,76 @@ async function checkParkedEditors(h, largeDraft, fireVisibility) {
   card.remove();
 }
 
+async function checkU09RegisteredScan() {
+  for (const source of ["手入力", "訂正"]) for (const moved of [false, true]) {
+    const h = rxWorkspaceHarness({readBasis: "rx_51"}), current = () => true;
+    let card;
+    try {
+      const previous = rxPreviousRecord();
+      h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
+      h.answers["hc/pharmacy/prescriptions"] = {items: [previous], previous: [previous], more: false};
+      const drafts = (source === "訂正" ? [1, 2] : [1]).map(i => ({
+        read_id: "read-" + i, source_kind: "rx", source_version: "11", date_basis: "issued", dispensed_on: null, checks: [],
+        record: {issued_on: "2026-12-20", institution: "合成医院" + i, department: "", prescriber: "", prescription_kind: "",
+          lines: [rxElectronicLine("合成読取薬" + i, {selection_digest: "a".repeat(64)})],
+          product_units: {"1": "錠"}, direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}},
+      }));
+      h.writes["pharmacy/prescription.scan"] = () => ({ok: true, data: {...fixture.complete, drafts,
+        prescription_count: drafts.length, rp_count: drafts.length, line_count: drafts.length}});
+      h.writes["pharmacy/prescription.scan-start"] = () => ({ok: true, data: {ok: true}});
+      h.writes["pharmacy/prescription.scan-discard"] = () => ({ok: true, data: {}});
+      let finish;
+      h.writes["pharmacy/prescription.create"] = ({values}) => new Promise(resolve => {
+        finish = () => resolve({ok: true, data: {record: {...values, prescription_id: 50 + h.created().length, version: 1,
+          rp_numbers: [1], entry_method: "read", dispensed_on: null, issued_on_basis: "rx_51",
+          read_source_kind: "rx", read_source_version: "11"}}});
+      });
+      card = h.run("rxHistory")(1, current);
+      await settle();
+      const row = card.querySelector(".rx-record"), adder = card.querySelector(".hc-adder");
+      if (source === "訂正") {
+        row.open = true;
+        row.ontoggle();
+        await button(row, "直す").onclick();
+      } else button(card, "手入力").click();
+      const form = card.querySelector(".rx-workspace"), drug = form.grid.rows()[0].inputs;
+      if (source === "手入力") h.type(form, "合成未保存錠", drug.drug_name);
+      h.type(form, "1.75", drug.amount);
+      drug.amount.focus();
+      drug.amount.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+      button(card, "別の処方をQRで撮る").click();
+      const scan = card.querySelector(".rx-scan"), elsewhere = card.querySelector(".rx-open-dispensing-sources");
+      await sendPhoto(scan);
+      await button(scan, "処方入力へ").onclick();
+      for (const [index, draft] of drafts.entries()) {
+        scan.querySelector(".rx-read-select")?.click();
+        await settle();
+        // Chrome releases focus when the registration control is disabled.
+        document.body.focus();
+        const saving = scan.querySelector(".rx-workspace").onsubmit({preventDefault() {}});
+        await settle();
+        assert.equal(h.created()[index]?.[1].read.id, draft.read_id);
+        if (moved) elsewhere.focus();
+        finish();
+        await saving;
+        assert.ok(source === "訂正" ? !row.open && form.hidden : adder.hidden, "a scan receipt never reopens another prescription");
+        const next = scan.querySelector(".rx-read-select"), receipt = card.querySelector(".rx-saved-next");
+        assert.equal(Boolean(next), index + 1 < drafts.length);
+        assert.equal(current.workTarget.prescription, 51 + index);
+        assert.equal(receipt.dataset.prescription, String(current.workTarget.prescription));
+        assert.ok(document.activeElement === (moved ? elsewhere : next || receipt.querySelector("button")));
+      }
+      assert.ok(!scan.isConnected && h.run("hasEditors")(form) && !card.rxStart.idle());
+      assert.equal(h.created().length, drafts.length);
+      assert.equal(h.updated().length, 0);
+      const resume = button(card, source + "に戻る");
+      assert.ok(!resume.hidden);
+      resume.click();
+      assert.ok(document.activeElement === drug.amount && drug.amount.value === "1.75");
+    } finally {card?.querySelector(".rx-scan")?.leave(); h.restore();}
+  }
+}
+
 async function checkU10ConfirmReturnAndStates() {
   const h = rxWorkspaceHarness();
   try {
@@ -525,6 +595,7 @@ async function checkU12SyntheticComparisonAndA11y() {
 
 module.exports = [
   whenPharmacy(collected("u09_recovery_and_protection", checkU09RecoveryAndProtection)),
+  whenPharmacy(collected("u09_registered_scan", checkU09RegisteredScan)),
   whenPharmacy(collected("u10_confirm_return_and_states", checkU10ConfirmReturnAndStates)),
   whenPharmacy(collected("u11_mobile_unified_and_equivalence", checkU11MobileUnifiedAndEquivalence)),
   whenPharmacy(collected("u12_synthetic_comparison_and_a11y", checkU12SyntheticComparisonAndA11y)),
