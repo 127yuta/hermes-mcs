@@ -1495,12 +1495,13 @@ async function checkTodayScreen() {
   };
   await run("showToday()");
   const page = byId("panel-view");
-  const todayText = content(page);
-  assert.ok(todayText.indexOf("依頼") < todayText.indexOf("合成 花子")
-    && todayText.indexOf("合成 花子") < todayText.indexOf("場所:")
+  const todayText = content(page.querySelector(".work-item-line"));
+  assert.ok(todayText.includes("合成 花子") && todayText.indexOf("合成 花子") < todayText.indexOf("依頼")
+    && todayText.indexOf("依頼") < todayText.indexOf("場所:")
     && todayText.indexOf("場所:") < todayText.indexOf("理由:")
     && todayText.indexOf("理由:") < todayText.indexOf("経過:")
-    && todayText.indexOf("経過:") < todayText.indexOf("状態:"), "work item fields keep their shared order");
+    && todayText.indexOf("経過:") < todayText.indexOf("状態:")
+    && todayText.indexOf("状態:") < todayText.indexOf("詳細"), "work item fields keep their shared order");
   // Patients whose fetch is incomplete are listed apart with the patient list's fetch label, never as zero.
   const uncountedRooms = page.querySelector(".today-uncounted").querySelector("details");
   uncountedRooms.open = true; uncountedRooms.ontoggle();

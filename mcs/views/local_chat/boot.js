@@ -134,10 +134,16 @@ function showHeading(title, identity, display) {
   const position = el("p", identity.textContent, null, {id: "full-identity"});
   const details = el("div", null, "review-details", name, position, {tabIndex: 0});
   const close = el("button", "閉じる", "button", {type: "button"});
+  // The full heading is a copy outside the panel. Retire it together with the detail that supplied it.
+  const signal = title === $("detail-title") ? detailRun?.signal : null;
+  const discard = () => {dialog.close(); dialog.remove();};
+  signal?.addEventListener("abort", discard, {once: true});
   close.onclick = () => dialog.close();
   dialog.onkeydown = event => {if (event.key === "Escape") event.stopPropagation();};
   dialog.onclose = () => {
+    signal?.removeEventListener("abort", discard);
     dialog.remove();
+    if (signal?.aborted) return;
     if (display.hidden && title.getClientRects().length) title.focus({preventScroll: true});
     else if (display.getClientRects().length) display.focus({preventScroll: true});
   };
