@@ -399,9 +399,13 @@ def test_report_preview_http_preserves_lists_and_checks_each_read(desk, office, 
         assert get(path, 400) == {"error": "project_not_allowed"}
 
 
-def test_three_staff_receive_confirm_and_hand_over_with_their_names_and_times(desk, office, tmp_path):
+def test_three_staff_receive_confirm_and_hand_over_with_their_names_and_times(desk, office, tmp_path, monkeypatch):
     w = desk
     reception, pharmacist, successor = office
+    # This scenario measures the sequence across three sessions. A wall clock
+    # adjustment between their requests must not change the simulated shift.
+    epoch, start = time.time(), time.monotonic()
+    monkeypatch.setattr(time, "time", lambda: epoch + (time.monotonic() - start))
     began = time.time()
     receipt = reception.post("pharmacy/receipt.record", values={"patient_id": w.pid, "channel": "fax",
                                                                 "received_at": DAY + "T08:00"})
@@ -447,6 +451,7 @@ def test_three_staff_receive_confirm_and_hand_over_with_their_names_and_times(de
     assert began <= record["confirmed_at"] <= ended
     audit = [row for row in reversed(homecare_history.audit_log(w.db, registry=REGISTRY, limit=200)["items"])
              if row["at"] >= began]
+    assert [row["event_id"] for row in audit] == sorted(row["event_id"] for row in audit)
     steps = ("pharmacy.receipt.record", "pharmacy.receipt.link", "pharmacy.work_item.create", "visit_record.confirm",
              "pharmacy.work_item.assign", "pharmacy.work_item.transition")
     assert [(row["kind"], row["actor"], row["entity_id"]) for row in audit if row["kind"] in steps] == [
