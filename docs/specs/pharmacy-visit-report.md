@@ -142,6 +142,7 @@
 - `pharmacy/visit-report-materials` は `record_id` を受け、`materials` の辞書を返す。制限起動では、範囲外と存在しない番号を共通の範囲検査で同じ `project_not_allowed` として拒む。
 - `pharmacy/visit-report.prepare` は `record_id`、`expected_record_version`、`expected_visit_version`、`recipients`、`seen_old_reports` と任意の文字列 `key_message` を受け、`prepare` の結果を `record` に入れて返す。書込みの段階は `clinical_draft`。応答を受け取れなければ同じ内容を再送できる。画面では自動で再送せず、先に「作成状況を更新する」で宛先ごとの結果を確かめる。
 - 下書きを開く取引の中で設定を確かめる。無効なら新様式の作成は `report_form_disabled`、有効なら旧様式の `pharmacy/report.draft` は `report_form_replaced` で拒む。生成は取引を終えてから行う。
+- どちらの様式でも、画面は記録と訪問の版に加え、選んだ訪問の作成時刻を数値で `expected_visit_created_at` に渡す。時刻の不一致や不正な値（`null` を含む）は `version_conflict` で拒む。旧版の画面が項目自体を送らないときは、従来の版の照合を行う。新様式では、宛先ごとの生成中と結果を返す前にも訪問を照合する。
 
 ### 材料の読取り `materials(db, registry, record_id, *, allowed=None, today=None, preview_actor=None)`
 
@@ -176,7 +177,7 @@
 | 介護保険 | 主治医とケアマネジャー | `care_insurance` |
 | 医療保険 | 主治医 | `medical_insurance` |
 
-### そろえる処理 `prepare(db, registry, record_id, *, expected_record_version, expected_visit_version, recipients, actor, seen_old_reports=(), key_message="", allowed=None, now=None, today=None)`
+### そろえる処理 `prepare(db, registry, record_id, *, expected_record_version, expected_visit_version, recipients, actor, expected_visit_created_at=records_reports.VISIT_TIME_UNSET, seen_old_reports=(), key_message="", allowed=None, now=None, today=None)`
 
 `recipients` は `[{organization_id, contact_id, relation}]` で、関係は `physician` か `caremanager`、同じ関係は1件だけ（違えば `invalid_fields`）。生成は transaction の中では動かないので、呼出し側は transaction を開かずに呼ぶ。
 
@@ -219,7 +220,7 @@ PCでは作業領域を左右に等分し、左に入力欄と元の記録、右
 
 ### セットで進める
 
-「作成した報告書」では、新しい様式の文書がある訪問に「宛先ごとに確認・印刷・提供」を出す。開くと「この訪問の報告書」（`pharmacy_report_set.js` の `visitReportSet`）を表示する。月の一覧と同じ `hc/pharmacy/report-status` を訪問日1日分だけ読み、該当する訪問に絞る。宛先ごとに下書き・訂正中・確定済み・出力した・提供した（日付）と確定版を示す。提供の記録が見つからなくても、渡していないとは断定しない。
+「作成した報告書」では、新しい様式の文書がある訪問に「宛先ごとに確認・印刷・提供」を出す。開くと「この訪問の報告書」（`pharmacy_report_set.js` の `visitReportSet`）を表示する。月の一覧と同じ `hc/pharmacy/report-status` に、訪問日、患者ID、訪問IDを渡す。訪問を指定したときだけ、応答に訪問の作成時刻（`visit_created_at`）を含める。文書一覧と作成時刻が異なるときは、宛先別の操作を止める。宛先ごとに下書き・訂正中・確定済み・出力した・提供した（日付）と確定版を示す。提供の記録が見つからなくても、渡していないとは断定しない。
 
 下書きは文書を読み、作業が止まっている理由（元の記録の変化、必須項目の未記入、本文の未作成）を示す。従来の報告には「旧い様式」と「報告を開く」を表示する。報告番号と訪問を照合して同じページの該当行を開き、まとめて行う操作には含めない。
 
