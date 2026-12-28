@@ -5,12 +5,14 @@
   "upgrade": "固定後に作成した、この端末と同じ登録のバックアップを使ってください。独立復旧ツールを使っている場合は、本体の更新後にツールの版を確認してください。登録を確認できない場合は、復元の保留を解除せず管理担当者に相談してください。",
   "details": [
     "端末と台帳の両方に登録がない従来の環境では、これまでの条件で復元できます。",
-    "過去のバックアップも単体で検査できます。検査だけでは復元を承認しません。"
+    "過去のバックアップも単体で検査できます。検査だけでは復元を承認しません。",
+    "中断した更新からの復旧では、在宅台帳を読み取れない場合と、事業所の一致を確認できない場合を区別して案内します。復旧は保留のままです。"
   ],
   "refs": [
     "mcs/ops/mcs_restore.py",
     "mcs/ops/update/update_restore.py",
     "mcs/ops/update/update_homecare.py",
+    "mcs/ops/update/update_recovery.py",
     "deployment/recovery/mcs_recover.py",
     "deployment/recovery/mcs_recovery_database.py"
   ]

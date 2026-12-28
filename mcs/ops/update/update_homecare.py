@@ -380,9 +380,10 @@ def put_back(replace) -> str:
             kept = f"中断した巻戻しの直前の在宅の記録は data/backups/{os.path.basename(record['path'])} に残っています"
     except mcs_tenant.TenantError:
         raise UpdateError("restore_tenant_unverified") from None
-    except (sqlite3.Error, OSError) as error:
+    except (sqlite3.Error, OSError, ValueError) as error:
         where = "に残っています" if os.path.isfile(record["path"]) else "にありません（消えたか移動されています）"
+        detail = "台帳の内容を確認できません" if isinstance(error, ValueError) else str(error)
         raise UpdateError(f"homecare_put_back_failed: 戻す直前の台帳は data/backups/"
-                          f"{os.path.basename(record['path'])} {where}: {error}") from error
+                          f"{os.path.basename(record['path'])} {where}: {detail}") from error
     _journal_set_aside(None)
     return kept

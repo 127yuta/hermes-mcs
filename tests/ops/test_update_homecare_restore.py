@@ -593,6 +593,64 @@ OLD_COMMIT, NEW_COMMIT = "a" * 40, "b" * 40
 EARLIER_COMMIT, OTHER_COMMIT = "c" * 40, "d" * 40
 
 
+@pytest.mark.parametrize("fault", ["corrupt", "value"])
+def test_unreadable_ledger_keeps_the_set_aside_and_explains_where(updater, recovery_ledgers, monkeypatch, fault):
+    live, kept, record = recovery_ledgers
+    state = updater.journal_store.default_state()
+    state["applying"] = {"sha": OLD_COMMIT, "prev_sha": NEW_COMMIT, "rollback": True, "homecare_set_aside": record}
+    updater.journal_store.save_state(updater.STATE_PATH, state)
+    if fault == "corrupt":
+        live.write_bytes(b"synthetic invalid database")
+    else:
+        monkeypatch.setattr(homecare_store, "connect_readonly", Mock(side_effect=ValueError("private-failure")))
+    paths = (live, kept, updater.STATE_PATH)
+    before = [mcs_util.file_sha256(path) for path in paths]
+    with pytest.raises(updater.UpdateError, match="^homecare_put_back_failed: .*に残っています") as caught:
+        update_restore.put_back_homecare()
+    assert kept.name in str(caught.value) and "private-failure" not in str(caught.value)
+    assert [mcs_util.file_sha256(path) for path in paths] == before
+
+
+@pytest.mark.parametrize("fault", ["unreadable", "tenant"])
+@pytest.mark.parametrize("consent", [False, True])
+def test_unverified_return_holds_the_receipt_without_restarting_or_sending(
+        recovery_pass, updater, rec, recovery_ledgers, monkeypatch, capsys, fault, consent):
+    live, kept, record = recovery_ledgers
+    state = updater.journal_store.default_state()
+    state["applying"] = {"sha": OLD_COMMIT, "prev_sha": NEW_COMMIT, "rollback": True, "schema_bump": False,
+                         "homecare_set_aside": record, "command_id": "undo"}
+    state["executed"]["undo"] = {"result": "failed", "detail": "original"}
+    if consent:
+        state["applying"].update(schema_bump=True, restore_incomplete=True, backup_path=str(kept))
+        state["restore_consent"] = {"report_id": "synthetic"}
+    updater.journal_store.save_state(updater.STATE_PATH, state)
+    marker = Path(updater.MARKER_PATH)
+    marker.write_text("held")
+    if fault == "tenant":
+        monkeypatch.setattr(update_homecare.mcs_tenant, "tenant_id", lambda _root: "a" * 32)
+        monkeypatch.setattr(rec.mcs_recovery_database, "_read_tenant", lambda: "a" * 32)
+    elif recovery_pass.main:
+        monkeypatch.setattr(homecare_store, "connect_readonly", Mock(side_effect=ValueError("private-failure")))
+    else:
+        monkeypatch.setattr(rec.mcs_recovery_database, "_put_back_homecare",
+                            Mock(side_effect=OSError("homecare_put_back_unverifiable")))
+    paths = (live, kept, marker, updater.STATE_PATH)
+    before = [mcs_util.file_sha256(path) for path in paths]
+    recovery_pass.heads.extend([NEW_COMMIT] * 3)
+    assert recovery_pass.recover() == 1
+    assert not recovery_pass.heads and not recovery_pass.actions
+    assert [mcs_util.file_sha256(path) for path in paths] == before
+    output = capsys.readouterr().out
+    if consent:
+        report = updater._last_report()
+        assert report["result"] == "restore_consent_blocked"
+        assert ("restore_tenant_unverified" if fault == "tenant" else "homecare_put_back_") in report["detail"]
+        output += report["detail"]
+    else:
+        assert ("同じ事業所" if fault == "tenant" else "data/backups/") in output
+    assert "private-failure" not in output and kept.name not in output and "git unverifiable" not in output
+
+
 @pytest.mark.parametrize("direction", [{}, {"rollback": False}])
 def test_forward_recovery_keeps_the_older_ledger_before_merge(recovery_pass, updater, recovery_ledgers, direction):
     live, kept, record = recovery_ledgers

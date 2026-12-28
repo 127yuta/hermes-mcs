@@ -99,11 +99,18 @@ def _mark(path, kind, tenant):
         tenant_database.bind(db, kind, tenant)
 
 
-def test_recovery_consults_the_device_only_for_the_os_users_standard_mac_root(tmp_path, monkeypatch):
+@pytest.mark.parametrize("linked", [False, True])
+def test_recovery_consults_the_device_only_for_the_os_users_standard_mac_root(tmp_path, monkeypatch, linked):
     import pwd
 
     tool = _load()
     home = tmp_path / "account"
+    standard, physical = home / ".mcs", tmp_path / "installation"
+    other, worktree = tmp_path / "other" / ".mcs", home / "worktree"
+    for folder in (physical, other, worktree):
+        folder.mkdir(parents=True)
+    if linked:
+        standard.symlink_to(physical, target_is_directory=True)
     monkeypatch.setenv("HOME", str(tmp_path / "other"))
     account = SimpleNamespace(geteuid=lambda: 712, getuid=lambda: 999)
     monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(
@@ -112,10 +119,10 @@ def test_recovery_consults_the_device_only_for_the_os_users_standard_mac_root(tm
         for module in (tool, tenant_record):
             monkeypatch.setattr(module, "os", account)
             monkeypatch.setattr(module, "sys", SimpleNamespace(platform=platform))
-        for root in (home / ".mcs", tmp_path / "other" / ".mcs", home / "worktree"):
+        for root in (standard, physical, other, worktree):
             expected = tenant_record.device_directory(root)
             assert tool._device_directory(root) == expected
-            assert (expected is not None) == (platform == "darwin" and root == home / ".mcs")
+            assert (expected is not None) == (platform == "darwin" and (root == standard or linked and root == physical))
 
 
 @pytest.mark.parametrize("case", ["legacy", "same", "missing_directory", "missing_file", "orphaned_slot",

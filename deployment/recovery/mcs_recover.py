@@ -306,12 +306,16 @@ def _recovery_explanation(detail):
                                     "単一形式（v3）の巻戻しには更新ツールが必要です。起動できないときは修復してから "
                                     "mcs_update.py recover を実行してください。" + mcs_recovery_database.RESTORE_LOSS_NOTICE,
         "restore_failed:": "データベースを復元できません。保留を維持して復旧結果の記録を確認してください。",
+        "restore_tenant_unverified": "台帳と復元先が同じ事業所のものか確認できません。"
+                                     "保留を維持し、導入先の登録情報とバックアップの取得元を確認してください。",
+        "homecare_put_back_unverifiable": "在宅台帳を巻戻し前の状態に復旧できません。"
+                                          "現在の台帳と data/backups/ の内容を確認してから、mcs_update.py recover を実行してください。",
         "restore_verify_failed": "復元後のデータベースを確認できません。復旧結果の記録を確認してください。",
         "restore_marker_adopted": "バックアップを採用した導入先では、更新の巻戻しでデータベースを戻しません。保留を維持し、戻すかどうかを担当者が判断してください。",
         "apply failed after merge": "更新の適用に失敗し、更新前の版への巻戻しも完了していません。適用済みとは扱わず、mcs_update.py recover で状態を確認してください。",
     }
-    if detail.startswith("rollback db restore: "):
-        detail = detail[len("rollback db restore: "):]
+    if detail.startswith(("rollback db restore: ", "homecare put back: ")):
+        detail = detail.partition(": ")[2]
     for prefix, explanation in reasons.items():
         if detail.startswith(prefix):
             return explanation
@@ -788,11 +792,13 @@ def _device_directory(root):
     if sys.platform == "darwin":
         import pwd
         try:
-            home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
-        except KeyError:
+            standard = Path(pwd.getpwuid(os.geteuid()).pw_dir) / ".mcs"
+            if root.absolute() == standard or root.samefile(standard):
+                return Path("/Users/Shared/.machisoi-tenant")
+        except FileNotFoundError:
+            return None
+        except (KeyError, OSError):
             raise ValueError("restore_tenant_unverified") from None
-        if root.absolute() == home / ".mcs":
-            return Path("/Users/Shared/.machisoi-tenant")
     return None
 
 
@@ -1618,23 +1624,28 @@ def _recover_legacy(if_stale=False):
             try:
                 current = _put_back_records(state, classified_head=classified_head)
             except (OSError, ValueError, TypeError) as error:
-                return escalate("homecare put back: " + str(error))
-            if current is not None:
-                state, applying = current, current["applying"]
-                return None
+                detail = "homecare put back: " + str(error)
+                if str(error) not in ("restore_tenant_unverified", "homecare_put_back_unverifiable"):
+                    return escalate(detail)
+                explanation = _recovery_explanation(detail)
+            else:
+                if current is not None:
+                    state, applying = current, current["applying"]
+                    return None
+                detail = "homecare checkout unverified"
+                explanation = ("在宅台帳に対応するプログラムの版を確認できず、復旧は完了していません。"
+                               "導入先の版を更新記録と照らし合わせてから、mcs_update.py recover を実行してください。")
             if provider_head is not None:
                 return _hold("provider_checkout_hold", 1)
             if "provider_settings_migration_required" in applying and applying.get("rollback") is not True:
                 return provider_migration_hold()
-            detail = "homecare checkout unverified"
             if held():
                 mcs_recovery_core._report("restore_consent_blocked", detail + " — hold kept, retried next pass")
             elif applying.get("restore_incomplete"):
                 mcs_recovery_core._report("escalate", detail, alert_key=mcs_recovery_core._alert_key(state, detail))
             else:
                 with suppress(OSError, ValueError):
-                    print("在宅台帳に対応するプログラムの版を確認できず、復旧は完了していません。"
-                          "導入先の版を更新記録と照らし合わせてから、mcs_update.py recover を実行してください。")
+                    print(explanation)
             return 1
 
         if held() and not rollback_shaped:
