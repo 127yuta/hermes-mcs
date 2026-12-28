@@ -2261,12 +2261,27 @@ async function checkRecordFromSchedule() {
       assert.equal(turn.workTarget.order, undefined);
       assert.equal(notes.querySelector(".pharmacy-selected").querySelector(".pharmacy-entry").open, true);
       assert.ok(document.activeElement === notes.querySelector(".pharmacy-selected").querySelector("summary"),
-        "the saved record heading stays focused while reports refresh");
-      assert.match(content(reports.querySelector(".pharmacy-selected")), /報告 81/);
+        "saving a record leaves the heading focused until the operator opens reports");
       for (const card of [notes, reports, history]) {
         assert.match(content(card.querySelector(".pharmacy-flow")), /訪問ID 42/);
         assert.doesNotMatch(content(card.querySelector(".pharmacy-flow")), /訪問ID 41|処方ID 7|指図 9/);
       }
+      // The shortcut must resolve the new visit at click time, not the visit used to render the card.
+      const {setScreen} = sandbox;
+      const calls = [];
+      try {
+        sandbox.setScreen = (screen, options) => calls.push({screen, ...options});
+        button(reports, "報告書を開く").click();
+      } finally {sandbox.setScreen = setScreen;}
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].section, "reports");
+      assert.equal(calls[0].workTarget.visit, 42);
+      assert.equal(calls[0].workTarget.created, second.created_at);
+      const reportTurn = Object.assign(sandbox.careScopeGuard(), {workTarget: calls[0].workTarget});
+      const [, page] = sandbox.pharmacyFollowup(4, reportTurn, null, read);
+      host.replaceChildren(page);
+      await page.registerReady;
+      assert.match(content(page.querySelector(".pharmacy-selected")), /報告 81/);
     }
     assert.deepEqual(reads, []);
     // Opening an existing entry, then editing or confirming it, also changes the working visit.

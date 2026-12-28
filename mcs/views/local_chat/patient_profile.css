@@ -58,7 +58,9 @@
 .sheet-toolbar .pharmacy-flow-links {
   display: flex; flex-basis: max-content; flex-wrap: wrap;
 }
-.sheet-toolbar .pharmacy-flow-links > * { flex: 1 1 auto; min-width: var(--size-44); }
+@container pharmacy-flow (width < 36rem) {
+  .sheet-toolbar .pharmacy-flow-links > * { flex: 1 1 auto; min-width: var(--size-44); }
+}
 @container pharmacy-flow (width < 27rem) {
   .sheet-toolbar .pharmacy-flow-links { gap: var(--space-2); }
 }

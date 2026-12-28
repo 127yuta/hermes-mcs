@@ -277,7 +277,7 @@ async function reportOutputs() {
     for (const mode of ["月の確認", "1日ぶんの印刷"]) {
       await button(panel, mode).onclick();
       button(panel, "文書 1 を開く").click();
-      assert.deepEqual(destination, ["patients", 1, "sheet", "documents"]);
+      assert.deepEqual(destination, ["patients", 1, "edit", "reports"]);
       button(panel, "従来の報告 1 を開く").click();
       assert.deepEqual(destination, ["patients", 1, "edit", "reports"]);
     }

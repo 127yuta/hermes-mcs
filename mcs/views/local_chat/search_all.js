@@ -309,7 +309,6 @@ async function focusRegisterHit(section, record, current) {
   const outer = hit.parentNode.closest("details");
   if (outer) outer.open = true;
   if (hit.matches("details")) {
-    if (record.documentsForVisit) hit.documentsForVisit = record.documentsForVisit;
     hit.open = true;
     target.after(bar);
   } else if (hit.matches("tr")) {
@@ -318,25 +317,30 @@ async function focusRegisterHit(section, record, current) {
   } else hit.prepend(bar);
   focusRegisterSection(section, target);
 }
-function openRegisterSearchHit(item, section, {caption, documentsForVisit, openDocument, workTarget} = {}) {
+function openRegisterSearchHit(item, section, {caption, openDocument, workTarget} = {}) {
   const patient = item.patient_id, field = searchRegisterField(item);
   const key = field && registerRecordKey(item, field);
   // A profession can have both register entries and shared documents with the same number.
-  const sheet = field === "document_id";
+  const kind = moduleSearchKinds()[item.source];
+  const workspace = kind?.workspace && kind.section === section;
+  const sheet = field === "document_id" && !workspace;
   const options = {patient, tab: sheet ? "sheet" : "edit", section: sheet ? "documents" : section};
   const back = workTarget?.back;
   if (back?.changeWork && back.screen === hc.mode && workTarget.patient === patient) {
     options.chartOrigin = {...back, patientId: patient, current: careScopeGuard()};
   }
-  // Document targets identify the row to verify, not a visit navigation callback.
-  if (workTarget && !sheet) options.workTarget = workTarget;
+  // The return route of a particular document belongs to that row, not the whole chart.
+  if (workspace) {
+    if (!key || (workTarget?.patient != null && workTarget.patient !== patient)) return;
+    options.workTarget = {patient, section, current: careRangeGuard()};
+  } else if (workTarget && !sheet) options.workTarget = workTarget;
   if (key) {
     const current = careScopeGuard(), intent = scopeRequest;
-    const active = () => current() && (!sheet || intent === scopeRequest) &&
+    const active = () => current() && (!(sheet || workspace) || intent === scopeRequest) &&
       hc.mode === "patients" && hc.patient === patient &&
       hc.patientIdentity?.patient_id === patient;
-    const label = moduleSearchKinds()[item.source]?.records[field] || careSearchLabels()[item.source];
-    const record = {key, field, label, id: item[field], caption, documentsForVisit, openDocument, workTarget};
+    const label = kind?.records[field] || careSearchLabels()[item.source];
+    const record = {key, field, label, id: item[field], caption, openDocument, workTarget};
     options.onShown = tab => {
       if (tab !== options.tab || !active()) return;
       const card = hc.page?.querySelector('[data-register-section="' + options.section + '"]');

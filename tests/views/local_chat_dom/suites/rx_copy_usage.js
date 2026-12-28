@@ -918,10 +918,73 @@ async function checkPrescriptionMarksAndImport() {
   } finally {h.restore();}
 }
 
+function fixedReportForm(data, record) {
+  const records = [record], target = {patient: record.patient_id, visit: record.visit_id, created: record.visit_created_at};
+  return sandbox.visitReportForm(record.patient_id, null, {
+    fixed: options => sandbox.fixedReportFields({...options, data, reload: () => {}}),
+    source: {records, target, visit: sandbox.visitReportSource(records, target)}}).querySelector("form");
+}
+
+async function checkFixedReportLivePaper() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const first = {patient_id: 1, visit_id: 2, visit_created_at: 120, record_id: 7, status: "confirmed",
+    version: 3, visit_version: 2, visit_date: "2026-12-10", visit_kind: "pharmacy.home_visit", visit_status: "done"};
+  const records = [first, {...first, visit_id: 3, record_id: 9, visit_created_at: 122}];
+  const target = {patient: 1, visit: 2, created: 120};
+  const data = {reports: [], kinds: {physician: "医師", caremanager: "ケアマネジャー"}, recipient_limit: 100};
+  const route = "hc/pharmacy/reports";
+  const result = record => ({preview: {...record, record_version: record.version, watermark: "下書き",
+    fields: [["患者", "合成 花子"], ["宛先", "—"], ["本文", "合成の本文" + record.record_id]]}});
+  let page;
+  try {
+    h.answers[route] = result(first);
+    const visit = sandbox.visitReportSource(records, target);
+    page = sandbox.visitReportForm(1, null, {
+      fixed: options => sandbox.fixedReportFields({...options, data, reload: () => {}}),
+      source: {records, target, visit}});
+    document.body.append(page);
+    await settle();
+    const sheet = page.querySelector(".live-paper-sheet");
+    const form = page.querySelector("form");
+    const who = form.querySelector('[name="recipient_kind"]'), name = form.querySelector('[name="recipient"]');
+    assert.match(content(sheet), /合成の本文7/);
+    assert.deepEqual(h.reads.filter(([path]) => path === route), [[route, {preview: "1", patient_id: 1,
+      actor: 1, record_id: 7, record_version: 3, visit_version: 2}]]);
+    const reads = h.reads.length;
+    who.value = "caremanager";
+    who.onchange();
+    h.type(form, " 合成居宅 ", name);
+    assert.match(content(sheet), /ケアマネジャー宛/);
+    assert.match(content(sheet), /合成居宅/);
+    h.type(form, "", name);
+    assert.doesNotMatch(content(sheet), /合成居宅/);
+    assert.equal(h.reads.length, reads, "editing does not request a new paper");
+    let finish;
+    h.answers[route] = () => new Promise(resolve => {finish = resolve;});
+    visit.input.value = "9";
+    const pending = visit.input.onchange();
+    assert.doesNotMatch(content(sheet), /合成の本文7/, "the previous visit disappears immediately");
+    h.answers[route] = result(first);
+    visit.input.value = "7";
+    await visit.input.onchange();
+    finish(result(records[1]));
+    await pending;
+    assert.match(content(sheet), /合成の本文7/);
+    assert.doesNotMatch(content(sheet), /合成の本文9/);
+    h.answers[route] = result({...records[1], visit_created_at: 121});
+    visit.input.value = "9";
+    await visit.input.onchange();
+    assert.doesNotMatch(content(sheet), /合成の本文/);
+    assert.match(content(sheet), /照合できません/);
+    assert.equal(h.posts.length, 0);
+  } finally {page?.remove(); h.restore();}
+}
+
 async function checkReportDraftCount() {
   const h = rxWorkspaceHarness(), before = sandbox.hcPost;
   try {
-    const record = {patient_id: 1, visit_id: 2, record_id: 7, version: 3, visit_version: 2, visit_date: "2026-12-10",
+    const record = {patient_id: 1, visit_id: 2, visit_created_at: 120, record_id: 7, status: "confirmed",
+      version: 3, visit_version: 2, visit_date: "2026-12-10",
       visit_kind: "pharmacy.home_visit", visit_status: "done", patient_specific: "合成の確認"};
     const sent = [];
     sandbox.hcPost = async (op, body) => {
@@ -931,14 +994,16 @@ async function checkReportDraftCount() {
     };
     const submit = async reports => {
       const data = {reports, kinds: {physician: "医師", caremanager: "ケアマネジャー"}, recipient_limit: 100};
-      const form = h.run("reportDraft")(1, data, [record], () => {});
+      const form = fixedReportForm(data, record);
       h.type(form, "7", form.querySelector('[name="record_id"]'));
       h.type(form, "physician", form.querySelector('[name="recipient_kind"]'));
       h.type(form, "合成医院", form.querySelector('[name="recipient"]'));
       await form.onsubmit({preventDefault() {}});
       return form;
     };
-    const unrelated = [{record_id: 8, recipient_kind: "physician"}, {record_id: 7, recipient_kind: "caremanager"}];
+    const unrelated = [{patient_id: 1, record_id: 8, recipient_kind: "physician"},
+      {patient_id: 1, record_id: 7, recipient_kind: "caremanager"},
+      {patient_id: 2, record_id: 7, recipient_kind: "physician"}];
     const stale = await submit(unrelated);
     assert.equal(sent[0][0], "pharmacy/report.draft");
     assert.equal(sent[0][1].expected_report_count, 0);
@@ -946,7 +1011,7 @@ async function checkReportDraftCount() {
     assert.ok(button(stale, "画面を更新する"));
     await stale.onsubmit({preventDefault() {}});
     assert.equal(sent.length, 1, "the earlier review cannot be sent again after a conflict");
-    await submit([...unrelated, {record_id: 7, recipient_kind: "physician"}]);
+    await submit([...unrelated, {patient_id: 1, record_id: 7, recipient_kind: "physician"}]);
     assert.match(JSON.stringify(h.reviews.at(-1).fields), /作成済み 1件/);
     assert.equal(sent[1][1].expected_report_count, 1, "an explicit addition uses the reviewed count");
   } finally {sandbox.hcPost = before; h.restore();}
@@ -958,11 +1023,12 @@ async function checkReportOperatorChosen() {
   try {
     Object.assign(model, {actor: null, resident: false});
     sandbox.hcPost = async (op, body) => {sent.push([op, body]); return {record: {report_id: 4}};};
-    const record = {patient_id: 1, visit_id: 2, record_id: 7, version: 3, visit_version: 2, visit_date: "2026-12-10",
+    const record = {patient_id: 1, visit_id: 2, visit_created_at: 120, record_id: 7, status: "confirmed",
+      version: 3, visit_version: 2, visit_date: "2026-12-10",
       visit_kind: "pharmacy.home_visit", visit_status: "done"};
     const data = {reports: [], kinds: {physician: "医師"}, recipient_limit: 100};
     const draft = () => {
-      const form = h.run("reportDraft")(1, data, [record], () => {});
+      const form = fixedReportForm(data, record);
       document.body.append(form);
       h.type(form, "7", form.querySelector('[name="record_id"]'));
       h.type(form, "physician", form.querySelector('[name="recipient_kind"]'));
@@ -1002,9 +1068,10 @@ async function checkSavedReport() {
   };
   const submit = form => form.onsubmit({preventDefault() {}});
   const create = async node => {
-    button(node, "＋ 報告を作る").click();
+    button(node, "＋ 訪問の報告書を作る").click();
     await settle();
-    const form = node.querySelector(".report-form");
+    const form = node.querySelector(".visit-report-form");
+    assert.ok(form?.classList.contains("report-form"), content(node));
     h.type(form, "physician", form.querySelector('[name="recipient_kind"]'));
     await submit(form);
   };
@@ -1058,7 +1125,7 @@ async function checkSavedReport() {
     assert.ok(document.activeElement === sibling, "reading the saved report must not interrupt another field");
     duringRead = null;
     sibling.remove();
-    for (const mismatch of [{visit_created_at: 121}, {patient_id: 2}, {record_id: 9}, {version: 2}]) {
+    for (const mismatch of [{visit_created_at: 121}, {visit_id: 3}, {patient_id: 2}, {record_id: 9}, {version: 2}]) {
       sandbox.hcPost = async () => {
         reports = [other, {...draft, ...mismatch}];
         return {record: draft};
@@ -1114,9 +1181,10 @@ async function checkSavedReport() {
         route => route.endsWith("visit-records") ? Promise.resolve({records: [record, second]}) : read());
       document.body.append(notes, card);
       await Promise.all([notes.registerReady, card.registerReady]);
-      button(card, "＋ 報告を作る").click();
+      button(card, "＋ 訪問の報告書を作る").click();
       await settle();
-      const edit = card.querySelector(".report-form");
+      const edit = card.querySelector(".visit-report-form");
+      assert.ok(edit?.classList.contains("report-form"), content(card));
       h.type(edit, "8", edit.querySelector('[name="record_id"]'));
       h.type(edit, "physician", edit.querySelector('[name="recipient_kind"]'));
       fail = newChoice;
@@ -1145,6 +1213,38 @@ async function checkSavedReport() {
       notes.remove();
       card.remove();
     }
+    // Both formats share the report page. Do not choose another visit if an ID was reused.
+    const kind = "pharmacy.visit_report";
+    h.answers["hc/documents"] = {documents: []};
+    h.answers["hc/organizations"] = {items: []};
+    const materials = [];
+    h.answers["hc/pharmacy/visit-report-materials"] = ({record_id}) => {
+      materials.push(record_id);
+      return {record, visit: {visit_id: 2, created_at: 120, version: 2, visit_date: record.visit_date, kind: record.visit_kind,
+        status: "done"}, recipients: []};
+    };
+    for (const enabled of [false, true]) {
+      Object.assign(h.run("hc").meta, {documents: {[kind]: "訪問報告書"}, open_documents: enabled ? [kind] : []});
+      for (const created of [121, 120]) {
+        current.workTarget = {patient: 1, visit: 2, created, section: "reports", current};
+        const page = sandbox.pharmacyReports(1, current, async () => ({records: [second, record]}), read).node;
+        document.body.append(page);
+        await page.registerReady;
+        button(page, "＋ 訪問の報告書を作る").click();
+        await settle();
+        const forms = page.querySelectorAll(".visit-report-form");
+        if (created === 120) {
+          assert.equal(forms.length, 1, content(page));
+          assert.equal(forms[0].classList.contains("report-form"), !enabled);
+          assert.equal(page.querySelector('[name="record_id"]').value, "7");
+        } else {
+          assert.equal(forms.length, 0);
+          assert.match(content(page), /選んだ訪問の確定記録を特定できません/);
+        }
+        assert.deepEqual(materials, enabled && created === 120 ? [7] : []);
+        page.remove();
+      }
+    }
   } finally {sandbox.hcPost = post; h.restore();}
 }
 
@@ -1160,6 +1260,7 @@ module.exports = [
   whenPharmacy(collected("1084-2 checkPrescriptionKindDecision", checkPrescriptionKindDecision)),
   whenPharmacy(collected("1084-2 checkPrescriptionOldData", checkPrescriptionOldData)),
   whenPharmacy(collected("1084-2 checkPrescriptionMarksAndImport", checkPrescriptionMarksAndImport)),
+  whenPharmacy(collected("checkFixedReportLivePaper", checkFixedReportLivePaper)),
   whenPharmacy(collected("checkReportDraftCount", checkReportDraftCount)),
   whenPharmacy(collected("checkReportOperatorChosen", checkReportOperatorChosen)),
   whenPharmacy(collected("checkSavedReport", checkSavedReport)),

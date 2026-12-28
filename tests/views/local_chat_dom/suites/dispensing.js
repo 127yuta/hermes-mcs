@@ -801,7 +801,7 @@ async function checkEpisodeNavigation() {
   const reads = [], calls = [], root = document.createElement("div");
   document.body.append(root);
   try {
-    Object.assign(model, {mode: "pharmacy.episode", enabled: true, scope: "all", chartOrigin: null});
+    Object.assign(model, {mode: "pharmacy.episode", patient: 17, enabled: true, scope: "all", chartOrigin: null});
     sandbox.api = async (route, params) => {
       reads.push([route, params.patient_id]);
       return {records: [], reports: []};
@@ -813,9 +813,18 @@ async function checkEpisodeNavigation() {
     root.append(episode);
     const [first, records, reports] = episode.children;
     await Promise.all([records.registerReady, reports.registerReady]);
-    assert.deepEqual(reads.sort(), [["hc/pharmacy/reports", 17], ["hc/pharmacy/visit-records", 17]]);
+    assert.deepEqual(reads, [["hc/pharmacy/visit-records", 17]]);
     assert.match(content(records), /この患者の訪問記録はまだありません/);
-    assert.match(content(reports), /この患者の報告はまだありません/);
+    button(reports, "報告書を開く").click();
+    const opened = calls.pop();
+    assert.equal(opened.section, "reports");
+    const reportTurn = Object.assign(sandbox.careScopeGuard(), {workTarget: opened.workTarget});
+    const page = model.modules.pharmacy.patientTab.render(17, reportTurn);
+    root.append(page);
+    await page.children[2].registerReady;
+    assert.deepEqual(reads.filter(([route]) => route.endsWith("/reports")), [["hc/pharmacy/reports", 17]]);
+    assert.match(content(page.children[2]), /この患者の報告はまだありません/);
+    page.remove();
     const menu = active => {
       assert.equal(episode.querySelectorAll(".pharmacy-flow").length, 1);
       const nav = episode.firstElementChild;
@@ -830,8 +839,8 @@ async function checkEpisodeNavigation() {
     sandbox.documentOpener = () => () => {};
     button(first, "報告書").click();
     const report = calls.pop();
-    assert.equal(report.section, "records");
-    assert.equal(report.workTarget.forReport, true);
+    assert.equal(report.section, "reports");
+    assert.equal(report.workTarget.section, "reports");
     const target = {...report.workTarget, visit: 41, created: 125, prescription: 23, order: 9};
     sandbox.pharmacySelectWork(turn, target);
     const updated = menu("報告書");
@@ -839,8 +848,8 @@ async function checkEpisodeNavigation() {
     assert.equal(calls.length, 0, "the previous menu cannot navigate after a new selection");
     button(updated, "訪問記録").click();
     const next = calls.pop().workTarget;
-    assert.deepEqual([next.patient, next.visit, next.created, next.prescription, next.order, next.forReport],
-      [17, 41, 125, 23, 9, false]);
+    assert.deepEqual([next.patient, next.visit, next.created, next.prescription, next.order, next.section],
+      [17, 41, 125, 23, 9, "records"]);
     const visit = {patient_id: 17, visit_id: 41, visit_date: "2026-11-24", start_time: "10:00"};
     assert.ok(sandbox.pharmacySelectVisit(visit, turn, 126, true, "reports"));
     button(menu("報告書"), "調剤").click();
@@ -999,19 +1008,19 @@ async function checkPharmacyWorkflow() {
       assert.equal(visitRecord.workTarget.prescription, 23);
       button(flow, "報告書").click();
       const report = calls.pop();
-      assert.equal(report.section, "records");
-      assert.equal(report.workTarget.forReport, true);
+      assert.equal(report.section, "reports");
+      assert.equal(report.workTarget.section, "reports");
       const record = {...visit, visit_created_at: origin.created, visit_kind: visit.kind, visit_status: "done", status: "confirmed", record_id: 9};
       const patientFlow = sandbox.pharmacyFlow("dispensing", {patient: 17}, chart);
       root.append(patientFlow);
       button(patientFlow, "報告書").click();
       const unselected = Object.assign(() => true, {workTarget: calls.pop().workTarget});
       assert.equal(unselected.workTarget.visit, undefined);
-      assert.equal(unselected.workTarget.forReport, true);
+      assert.equal(unselected.workTarget.section, "reports");
       patientFlow.remove();
       for (const status of ["draft", "confirmed"]) {
         assert.ok(sandbox.pharmacySelectVisit({...record, status}, unselected, origin.created, true, "records"));
-        assert.equal(unselected.workTarget.forReport, true);
+        assert.equal(unselected.workTarget.section, "records");
       }
       const records = [{...record, visit_id: 42, record_id: 10}, record];
       const chartTurn = Object.assign(() => true, {workTarget: visitRecord.workTarget});
@@ -1019,7 +1028,15 @@ async function checkPharmacyWorkflow() {
       await visitCard.registerReady;
       const visitEntry = visitCard.querySelector(".pharmacy-selected").querySelector("details");
       assert.equal(visitEntry.open, true);
-      assert.equal(visitEntry.documentsForVisit, undefined);
+      root.append(visitCard);
+      model.patient = 17;
+      visitEntry.ontoggle();
+      assert.equal(visitEntry.querySelector(".visit-report-form"), null);
+      button(visitEntry, "報告書を開く").click();
+      const fromRecord = calls.pop();
+      assert.deepEqual([fromRecord.section, fromRecord.patient, fromRecord.workTarget.visit, fromRecord.workTarget.created],
+        ["reports", 17, 41, origin.created]);
+      visitCard.remove();
       const recordMenu = sandbox.pharmacyRegisterFlow(visitCard, 17, chartTurn, "records");
       assert.equal(active(recordMenu).textContent, "訪問記録");
       assert.ok(button(recordMenu, "報告書"));
@@ -1027,15 +1044,22 @@ async function checkPharmacyWorkflow() {
         async () => ({records}), () => {});
       await card.registerReady;
       const selected = card.querySelector(".pharmacy-selected").querySelector("details");
-      assert.equal(selected.documentsForVisit, 41);
+      assert.match(content(selected.querySelector("summary")), /訪問番号 41 ・ 記録ID 9/);
+      assert.equal(selected.matchesWorkTarget({...unselected.workTarget, created: origin.created + 1}), false);
+      assert.equal(selected.matchesWorkTarget(unselected.workTarget), true);
       assert.equal(selected.open, true);
       assert.equal(card.querySelectorAll(".pharmacy-entry").length, 2);
       sandbox.documentOpener = () => null;
       button(flow, "報告書").click();
       assert.equal(calls.pop().section, "reports");
       const data = {kinds: {}, reports: [], recipient_limit: 50};
-      const draft = (id, created = origin.created) => sandbox.reportDraft(17, data, records, () => {},
-        {patient: 17, visit: id, created}).querySelector('[name="record_id"]');
+      const draft = (id, created = origin.created) => {
+        const target = {patient: 17, visit: id, created};
+        const visit = sandbox.visitReportSource(records, target);
+        return sandbox.visitReportForm(17, null, {
+          fixed: options => sandbox.fixedReportFields({...options, data, reload: () => {}}), source: {records, target, visit}})
+          .querySelector('[name="record_id"]');
+      };
       assert.equal(draft(41).value, "9");
       assert.equal(draft(41, origin.created + 1).value, "");
       assert.equal(draft(43).value, "");

@@ -169,6 +169,16 @@ textarea { resize: vertical; }
 input:is([type="checkbox"], [type="radio"]) { flex: none; width: var(--size-24); height: var(--size-24); min-height: var(--size-24); padding: 0; accent-color: var(--accent); }
 input:is([type="date"], [type="time"], [type="datetime-local"]) { min-inline-size: 0; }
 select { text-overflow: ellipsis; }
+/* Give text entry the remaining width and size short choices to the selected value. */
+@media (min-width: 900px) {
+  .sidebar .filter-fields select, .chat-col-head .chat-density, .notif-drawer-controls select {
+    field-sizing: content; width: fit-content; justify-self: start;
+  }
+  .notif-drawer .notif-drawer-controls { grid-template-columns: fit-content(50%) minmax(0, 1fr); }
+  @container care-search (width > 30rem) {
+    .care-search .search-kind select { flex: 0 1 auto; field-sizing: content; width: fit-content; }
+  }
+}
 /* WebKit ignores min-height on native menus. Keep the picker and reserve space for its text. */
 select:where(:not([size], [multiple])) { height: max(var(--control), 2.625em); }
 :where(input, textarea, select):disabled { color: var(--muted-ink); background: var(--muted-bg); opacity: 1; }
@@ -996,10 +1006,11 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .pin-site #site-header { position: sticky; top: 0; z-index: 11; }
   .pin-site .page-head { top: var(--head-top); }
   .app-bar:has(#hc-tools:not([hidden])) {
-    gap: 0; min-height: var(--size-44); padding: 0; flex-wrap: wrap;
+    position: relative; gap: 0; min-height: var(--size-44); padding: 0; flex-wrap: wrap;
   }
   .app-bar .hc-modes {
-    flex: 1 1 calc(6 * var(--size-44)); position: relative; inset: auto;
+    /* Anchor Other to the entire bar, even when navigation wraps. */
+    flex: 1 1 calc(6 * var(--size-44)); position: static; inset: auto;
     padding: 0; border: 0; min-height: var(--size-44); background: transparent;
   }
   .hc-modes > button, .hc-modes > .nav-collab, .nav-other {
@@ -1017,7 +1028,7 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   }
   .app-bar .hc-modes > :focus-visible, .app-bar .nav-other > summary:focus-visible { --focus: inherit; }
   .app-bar .nav-other-list {
-    top: calc(100% + var(--space-4)); bottom: auto; right: 0;
+    top: calc(100% + var(--space-4)); bottom: auto; right: var(--space-4);
     max-height: calc(100dvh - var(--site-height) - var(--space-12));
   }
   .app-bar .hc-profile:has(.hc-account:not([hidden])) { flex: 0 1 auto; }

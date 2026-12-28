@@ -1,4 +1,13 @@
 "use strict";
+// A focused field must stay in its own pane when the visit switches to a narrow layout.
+const PHARMACY_VISIT_LAYOUT = {
+  className: "visit-run-pharmacy",
+  panes: [["events", "到着・受取"], ["rx", "処方"], ["notes", "聞き取り"]],
+  defaultPane: "rx",
+  paneForTarget: target => target?.closest(".visit-run-side") ? "events"
+    : target?.closest(".visit-run-main") ? (target.closest(".visit-run-rx") ? "rx" : "notes") : undefined,
+};
+
 // Server episodes own progress. A step can be visited without asserting that an event took place.
 async function pharmacyVisitRun(row, current, stop) {
   if (!row.kind.startsWith("pharmacy.")) return null;
@@ -64,26 +73,21 @@ async function pharmacyVisitRun(row, current, stop) {
   function summary() {
     const names = {entry: "入力", dispensing: "調剤・監査", delivery: "配達", drug_history: "薬歴", report: "報告書"};
     const states = {none: ["なし", "muted"], open: ["まだ", ""], done: ["済み", "done"], blocked: ["中断", "warn"]};
-    // A report ID can refer to either form. The visit record identifies the right visit in both cases.
+    // Report numbers can overlap. Open the visit, never an untyped report number.
     const history = run.followup.find(item => item.kind === "drug_history");
     const workTarget = {...params, date: row.visit_date, time: row.start_time, created: row.created_at, current: careRangeGuard()};
     const register = section => pharmacyOpenRegister(workTarget, section);
-    const record = documents => {
+    const record = () => {
       if (history?.ids?.length !== 1) return register("records");
       return openRegisterSearchHit({source: "records", patient_id: row.patient_id, record_id: history.ids[0]}, "records",
-        {caption: "この訪問の記録", documentsForVisit: documents ? row.visit_id : null, workTarget});
+        {caption: "この訪問の記録", workTarget});
     };
     const orders = run.followup.find(item => item.kind === "dispensing")?.ids;
     const open = {entry: () => register("prescriptions"),
       dispensing: () => setScreen("pharmacy.dispensing", {...params, workTarget,
         order: orders?.length === 1 ? orders[0] : null}),
       delivery: () => openVisitTasks(row),
-      drug_history: () => record(false), report: () => {
-        const kind = "pharmacy.visit_report";
-        const existing = run.followup.some(item => item.kind === "report" && item.ids.length);
-        if (documentOpener(kind) || (existing && hc.meta?.documents?.[kind])) return record(true);
-        return register("reports");
-      }};
+      drug_history: record, report: () => register("reports")};
     follow.replaceChildren();
     for (const item of run.followup) {
       const parts = [el("span", names[item.kind]), chip(...states[item.state])];
@@ -277,14 +281,7 @@ async function pharmacyVisitRun(row, current, stop) {
     initial: ["onsite", "departed"].includes(phase()) ? "onsite" : "prepare",
     depart, departNow: after => write("progress", {to: "departed"}, after),
     next: slot => slot === "prepare" ? depart() ? "出発を記録して訪問中へ" : "訪問中へ" : null,
-    className: "visit-run-pharmacy",
-    panes: [["events", "到着・受取"], ["rx", "処方"], ["notes", "聞き取り"]],
-    defaultPane: "rx",
-    paneForTarget(target) {
-      if (target?.closest(".visit-run-events")) return "events";
-      if (target?.closest(".visit-run-extras")) return "notes";
-      return "rx";
-    },
+    ...PHARMACY_VISIT_LAYOUT,
     stage(slot, go) {
       navigate = go;
       if (slot === "onsite") return el("div", null, "visit-run-events", ixNotice, arrival, joining.box, receiving.box);

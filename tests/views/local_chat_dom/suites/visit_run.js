@@ -2237,7 +2237,10 @@ async function checkPharmacyRun() {
     for (const name of ["indexedDB", "caches"]) Object.defineProperty(sandbox, name, {configurable: true,
       get() {uses.push(name); throw new Error(name);}});
     Object.assign(hc, {readOnly: false, actor: 1, scope: "all", staff: [{staff_id: 1, active: true, qualifications: []}],
-      modules: {pharmacy: {visitRun: {open: sandbox.pharmacyVisitRun}}},
+      modules: {pharmacy: {visitRun: {open: sandbox.pharmacyVisitRun,
+        onsite: () => sandbox.el("div", null, "visit-run-record",
+          sandbox.el("div", null, "visit-run-rx", sandbox.el("button", "今回")),
+          sandbox.el("div", null, "record-checklist", sandbox.el("textarea"), sandbox.el("input", null, "", {name: "quantity"})))}}},
       meta: {modules: [{name: "pharmacy"}], visit_kinds: {[row.kind]: "合成訪問"}, write_level: "clinical_confirm"}});
     sandbox.visitWork = () => null;
     sandbox.visitVoiceBorrow = () => ({node: document.createElement("div"), giveBack() {}});
@@ -2283,6 +2286,17 @@ async function checkPharmacyRun() {
     assert.equal(split.dataset.visitPane, "notes");
     assert.equal(visitShell.scrollTop, 0);
     assert.equal(visitBody.scrollTop, 0);
+    // Focus follows a tap or the Tab key. The narrow layout hides every pane other than the selected one.
+    const focusIn = (field, pane) => {
+      field.dispatchEvent(new sandbox.Event("focusin", {bubbles: true}));
+      assert.equal(split.dataset.visitPane, pane);
+      assert.equal([...views().children].findIndex(tab => tab.getAttribute("aria-pressed") === "true"),
+        ["events", "rx", "notes"].indexOf(pane));
+    };
+    focusIn(split.querySelector(".record-checklist").querySelector("textarea"), "notes");
+    focusIn(split.querySelector(".visit-run-rx").querySelector("button"), "rx");
+    focusIn(split.querySelector('[name="quantity"]'), "notes");
+    focusIn(folds[0].querySelector("summary"), "events");
     await views().children[0].onclick();
     assert.equal(split.dataset.visitPane, "events");
     assert.equal(host.querySelectorAll(".visit-run-fold")[1], folds[1]);
@@ -2310,15 +2324,18 @@ async function checkPharmacyRun() {
     assert.equal(workTarget.date, row.visit_date);
     assert.equal(workTarget.created, sample.visit.created_at);
     assert.ok(workTarget.current());
-    sandbox.setScreen = (screen, options) => actions.push([screen, options.patient, options.section]);
+    sandbox.setScreen = (screen, options) => actions.push([screen, options.patient, options.section,
+      options.workTarget.visit, options.workTarget.created]);
     sandbox.openRegisterSearchHit = (item, section, context) =>
-      actions.push([item.source, item.patient_id, item.record_id, section, context?.documentsForVisit]);
+      actions.push([item.source, item.patient_id, item.record_id, section, context?.workTarget.visit, context?.workTarget.created]);
     sandbox.documentOpener = () => null;
     await step("報告書").onclick();
-    assert.deepEqual(actions.pop(), ["patients", 7, "reports"]);
+    assert.deepEqual(actions.pop(), ["patients", 7, "reports", 41, sample.visit.created_at]);
     sandbox.documentOpener = kind => kind === "pharmacy.visit_report" ? () => {} : null;
+    await step("報告書").onclick();
+    assert.deepEqual(actions.pop(), ["patients", 7, "reports", 41, sample.visit.created_at]);
     await step("薬歴").onclick();
-    assert.deepEqual(actions.pop(), ["records", 7, 9, "records", null]);
+    assert.deepEqual(actions.pop(), ["records", 7, 9, "records", 41, sample.visit.created_at]);
     assert.match(content(host), /足りない記録/);
     assert.equal(button(host, "実施として記録").disabled, true);
     const form = button(host, "実施として記録").closest("form");
@@ -2344,7 +2361,7 @@ async function checkPharmacyRun() {
     assert.ok(!Object.hasOwn(writes[1].body.values, "status"));
     assert.match(content(host), /実施済み/);
     await step("報告書").onclick();
-    assert.deepEqual(actions.pop(), ["records", 7, 9, "records", 41]);
+    assert.deepEqual(actions.pop(), ["patients", 7, "reports", 41, sample.visit.created_at]);
     await tap("閉じる");
     // A report can predate completion, or belong to a visit changed back to planned.
     // Read the set for that visit even if the office has since disabled new-form creation.
@@ -2355,7 +2372,7 @@ async function checkPharmacyRun() {
     for (const enabled of [false, true]) {
       sandbox.documentOpener = () => enabled ? () => {} : null;
       await step("報告書").onclick();
-      assert.deepEqual(actions.pop(), ["records", 7, 9, "records", 41]);
+      assert.deepEqual(actions.pop(), ["patients", 7, "reports", 41, sample.visit.created_at]);
     }
     await tap("閉じる");
     // Never treat an untyped report number as a document or another visit's record.
@@ -2365,7 +2382,7 @@ async function checkPharmacyRun() {
       await open();
       await tap("訪問を終える");
       await step("報告書").onclick();
-      assert.deepEqual(actions.pop(), ["patients", 7, "records"]);
+      assert.deepEqual(actions.pop(), ["patients", 7, "reports", 41, sample.visit.created_at]);
       await tap("閉じる");
     }
     run = {...sample, episode: null, accompany: {...sample.accompany, state: "unknown"}};

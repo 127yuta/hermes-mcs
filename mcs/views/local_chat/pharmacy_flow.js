@@ -1,6 +1,5 @@
 "use strict";
 // Patient-scoped navigation between prescription, dispensing, schedule, visit record and report.
-// A new-form report and the visit itself share a register section but open different panels.
 
 // Keep the source of a visit separate from the prescription. A trip through the
 // register is not evidence that the prescription has been linked to that visit.
@@ -20,14 +19,14 @@ function pharmacyDispensingTarget(target) {
   return setScreen("pharmacy.dispensing", options);
 }
 
-function pharmacyOpenRegister(target, section, forReport = false) {
+function pharmacyOpenRegister(target, section) {
   const {patient, prescription} = target;
   // The all-period document list belongs to the sheet, outside the register and its visit selection.
   if (section === "documents") {
     if (!Number.isSafeInteger(patient) || patient < 1 || !scopeAllowsPatient(patient)) return;
     return openPatient(patient, {tab: "sheet", workTarget: {patient, section, current: careScopeGuard()}});
   }
-  const workTarget = {...target, section, forReport, current: careRangeGuard()};
+  const workTarget = {...target, section, current: careRangeGuard()};
   if (section === "prescriptions" && prescription) {
     return openRegisterSearchHit({source: "prescriptions", patient_id: patient, prescription_id: prescription},
       section, {caption: "選んだ処方", workTarget});
@@ -35,11 +34,22 @@ function pharmacyOpenRegister(target, section, forReport = false) {
   return setScreen("patients", {patient, tab: "edit", section, workTarget});
 }
 
+function reportRecordButton(target, turn = null) {
+  const current = careRangeGuard();
+  return el("button", "訪問記録を開く", "text-button", {type: "button",
+    onclick: () => current() && scopeAllowsPatient(target.patient) && (!turn || turn()) &&
+      pharmacyOpenRegister(turn ? pharmacyTarget(target.patient, turn) : target, "records")});
+}
+function reportPageButton(patientId, current, target = null) {
+  const allowed = patientWriteGuard(patientId);
+  return el("button", "報告書を開く", "button", {type: "button", onclick: () => current() && allowed() &&
+    pharmacyOpenRegister(target || pharmacyTarget(patientId, current), "reports")});
+}
+
 function pharmacyPatientFlow(patient, current, step = "") {
   const target = pharmacyTarget(patient, current);
   if (step === "episode") step = target.section === "reports" ? "reports" : "records";
-  const report = step === "records" && target.section === "records" && target.forReport;
-  return pharmacyFlow(report ? "reports" : step, target, current);
+  return pharmacyFlow(step, target, current);
 }
 
 // The register index keeps each card mounted, including hidden ones with unsaved input.
@@ -98,9 +108,6 @@ function pharmacySelectVisit(row, current, created, active, section) {
   const previous = pharmacyTarget(patient, current);
   if (!active && !pharmacyMatchesVisit(previous, row, created)) return false;
   const next = active ? pharmacyVisitTarget(row, current, created) : {patient, prescription: previous.prescription};
-  if (active && section === "records" && previous.section === "records" && previous.forReport) {
-    next.forReport = true;
-  }
   pharmacyUpdateReturn(active ? next.back : previous.back, row, active);
   pharmacySelectWork(current, {...next, section: section ?? next.section, current: careRangeGuard()});
   return true;
@@ -247,8 +254,7 @@ function pharmacyFlow(active, target, current) {
     ["dispensing", "調剤", () => pharmacyDispensingTarget(target)],
     ["schedule", "スケジュール", schedule],
     ["records", "訪問記録", () => pharmacyOpenRegister(target, "records")],
-    ["reports", "報告書", () => documentOpener("pharmacy.visit_report")
-      ? pharmacyOpenRegister(target, "records", true) : pharmacyOpenRegister(target, "reports")],
+    ["reports", "報告書", () => pharmacyOpenRegister(target, "reports")],
   ];
   for (const [key, label, open] of steps) {
     links.append(key === active ? el("span", label, "", {"aria-current": "step"}) :

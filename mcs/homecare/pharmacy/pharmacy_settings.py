@@ -17,7 +17,7 @@ CONTACT_DOC_TRIGGERS = (
 SETTINGS = {
     DOCUMENT_FORM: {
         "label": "訪問の報告書に新しい様式を使う", "type": "bool", "default": False,
-        "description": "有効にすると「報告を作る」が新しい様式に替わります。保存済みの報告は引き続き閲覧・確定でき、提供を記録できます。変更後は画面を再読み込みしてください。",
+        "description": "患者の「報告書」で次に作る下書きに、宛先ごとに本文を編集できる様式を使います。保存済みの報告は元の様式のまま閲覧・確定でき、提供も記録できます。設定の変更後は画面を更新してください。",
         "admin_only": True, "implemented": True, "reload": True,
     },
     "pharmacy.hearing_organize.enabled": {

@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "予定と訪問記録の入力欄を整理し、一覧を広く表示",
+  "summary": "PCでは予定や連絡の絞り込み欄を表示内容に合わせて並べ、訪問記録の本文欄を広げました。スマートフォンでは残薬の増減ボタンを押しやすくし、横向きでもメニューと注意事項を確認できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "訪問中に聞き取りへ進んだ後、処方の読み込みが終わっても選んだ工程を保ちます。",
+    "予定の選択欄は、長い表示名やタッチ操作に合わせて幅と高さを調整します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/style.css",
+    "mcs/views/local_chat/pharmacy_visit_run.js"
+  ]
+}

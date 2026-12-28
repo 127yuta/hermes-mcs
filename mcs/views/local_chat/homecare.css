@@ -596,6 +596,9 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 }
 @container today-board (min-width: 57rem) {
   .hc-today:has(.hc-notices) { grid-template-columns: minmax(0, 1.35fr) minmax(22rem, 1fr); }
+  .hc-today { row-gap: var(--space-8); }
+  .today-filter { flex-wrap: wrap; }
+  .today-filter select { flex: 0 1 auto; width: fit-content; field-sizing: content; }
   .hc-today .today-jump, .hc-today .today-return { display: none; }
   .hc-today .today-controls:not(:has(.button, .today-quick:not([hidden]), .today-notice-band:not([hidden]))) { display: none; }
 }
@@ -967,12 +970,39 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .visit-choice-results select { width: 100%; min-width: 0; }
 .note-confirm .pharmacy-record-text { margin-bottom: var(--space-12); }
 .note-revisions .hc-note { margin-bottom: var(--space-12); }
-.report-new, .report-source, .report-form .note-group { min-width: 0; }
+.report-source, .report-form .note-group { min-width: 0; }
 .report-form select { text-overflow: ellipsis; overflow: hidden; }
 .report-form select, .report-form input, .report-form textarea { min-width: 0; max-width: 100%; width: 100%; }
 .report-source:not(:empty) { display: grid; gap: var(--space-10); }
 .report-entry .kv dd { white-space: pre-wrap; overflow-wrap: anywhere; }
 .report-entry .note-confirm > .button { justify-self: start; }
+.report-workspace { container: report-page / inline-size; }
+.report-workspace .hc-adder { margin: 0; padding: var(--space-6); }
+.report-workspace :is(.hc-adder, .report-history, .report-visit, .visit-report-make, .visit-report-form) {
+  min-width: 0; overflow-wrap: anywhere;
+}
+.report-workspace .visit-report-maker > :empty { display: none; }
+.report-history-tools {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-8);
+  min-width: 0; min-height: var(--size-44);
+}
+.report-history-tools [aria-pressed="true"] {
+  background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent); box-shadow: inset 0 -3px var(--accent);
+}
+.report-visit { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-8); border-top: 1px solid var(--line); }
+.report-visit > h5 { font-size: var(--fs-sm); margin: var(--space-6) 0; }
+.report-set-panel { min-width: 0; max-width: 100%; }
+.report-set-panel[open] { flex-basis: 100%; }
+.report-set-panel > summary { width: fit-content; min-height: var(--size-44); max-width: 100%; }
+.report-visit-rows { flex: 1 1 100%; min-width: 0; padding: 0; margin: 0; list-style: none; }
+.report-visit-rows > .document-row { padding-block: var(--space-4); }
+.report-existing { margin: 0; padding-inline-start: var(--space-16); }
+@container report-page (min-width: 36rem) {
+  .visit-report-maker .hc-field:has(> select) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); }
+  .visit-report-maker .hc-field > select { width: fit-content; field-sizing: content; max-width: 100%; }
+  .visit-report-form .visit-report-recipients ul { grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); }
+  .visit-report-recipient { min-width: 0; }
+}
 @media (min-width: 1101px) {
   .report-entry .pharmacy-entry-head { grid-template-columns: minmax(8rem, 1fr) minmax(8rem, 1fr) minmax(0, 1.4fr) auto 16px; }
 }
@@ -984,6 +1014,17 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 }
 .plan-compare .hc-note, .plan-change dd { white-space: pre-wrap; overflow-wrap: anywhere; }
 .plan-form .note-group textarea { min-height: 4.5rem; }
+.plan-reference { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-12); }
+.plan-review-materials { display: contents; }
+.plan-reference :is(.review-evidence, .visit-context) { margin: 0; min-width: 0; }
+.plan-reference > :not(details, .plan-review-materials), .plan-reference .review-evidence[open] { flex-basis: 100%; }
+.plan-reference .review-evidence > summary, .hc-details.visit-report-reading > summary, .document-materials > summary {
+  min-height: var(--size-44); align-content: center;
+}
+.visit-report-form .visit-report-reading { padding-block: 0; }
+.visit-report-form .visit-report-reading > summary { align-items: center; }
+.plan-form .note-group:has(textarea) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 23rem), 1fr)); }
+.plan-form .note-group > .hc-field:has(textarea) { grid-column: auto; }
 @media (max-width: 1100px) {
   .pharmacy-entry-head { grid-template-columns: minmax(0, 1fr) auto 14px; }
   .pharmacy-entry-head > strong { grid-area: 1 / 2; }
@@ -1204,6 +1245,10 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
   .pharmacy-flow-links { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-2); }
   .pharmacy-flow-links > * { flex: 1 1 auto; min-inline-size: var(--size-44); padding-inline: var(--space-2); }
 }
+@container pharmacy-flow (min-width: 36rem) {
+  .pharmacy-flow-links { display: flex; flex: 0 1 auto; flex-wrap: wrap; }
+  .pharmacy-flow-links > * { flex: 0 1 auto; min-inline-size: var(--size-44); padding-inline: var(--space-12); }
+}
 .pharmacy-day-flow { min-width: 0; }
 .pharmacy-day-flow[open] { flex: 1 1 100%; }
 .pharmacy-day-flow > summary {
@@ -1244,6 +1289,7 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 }
 /* ---------- 台帳を編集 ---------- */
 .hc-register { display: grid; gap: var(--space-12); grid-template-columns: minmax(0, 1fr); }
+.register-expand { justify-self: start; width: fit-content; max-width: 100%; }
 .ledger-index {
   position: sticky; top: var(--ledger-index-top, 0px); z-index: 3;
   border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--bg);
@@ -3408,7 +3454,56 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
   .care-paper + .care-paper { break-before: page; }
 }
 .sheet-related > .sheet-tools:has(.document-detail:not(:empty)) { grid-column: 1 / -1; }
-.document-editor { display: grid; gap: var(--space-12); min-width: 0; }
+.document-editor { display: grid; gap: var(--space-8); min-width: 0; container: paper-editor / inline-size; }
+/* Share the print renderer, never the print controls. A collapsed preview takes no editing width. */
+.live-paper { container: paper-workspace / inline-size; min-width: 0; }
+.live-paper-grid, .live-paper-input {
+  display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--space-8); min-width: 0;
+}
+.live-paper-toggle { justify-self: start; min-height: var(--size-44); }
+.live-paper-panel {
+  min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm); background: var(--bg); max-height: 65dvh;
+}
+.live-paper-heading {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-8); min-width: 0;
+  background: var(--bg-soft); border-bottom: 1px solid var(--line); padding: var(--space-6) var(--space-8);
+  font-size: var(--fs-sm); overflow-wrap: anywhere;
+}
+.live-paper-heading select { max-width: 100%; min-width: 0; min-height: var(--size-44); field-sizing: content; }
+.live-paper-state { color: var(--ink-2); }
+.live-paper-sheet { min-width: 0; overflow: auto; padding: var(--space-12); scrollbar-gutter: stable; }
+.live-paper-sheet:focus-visible { outline-offset: calc(-1 * var(--space-4)); }
+.live-paper-sheet :is(.care-paper, .pharmacy-document) { font-size: var(--fs-sm); }
+.live-paper-sheet h1 { margin: 0; font-size: var(--fs); }
+.live-paper-sheet :is(.care-paper, .pharmacy-document) :is(th, td) { padding: var(--space-6) var(--space-8); }
+.live-paper-sheet > p { margin: 0; }
+.live-paper-input .document-head {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-8); min-width: 0;
+}
+.live-paper-input .document-head > :is(.kv, p) { flex-basis: 100%; margin: 0; }
+.live-paper-input .document-head .kv {
+  display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-12); overflow-wrap: anywhere;
+}
+.live-paper-input .document-head .kv > div { display: flex; min-width: 0; align-items: baseline; gap: var(--space-4); }
+.live-paper-input .document-head .kv dt { flex: none; }
+.live-paper-input .document-head .kv dd { margin: 0; }
+.live-paper-input .document-layout .hc-group-fields > :has(textarea) { grid-column: 1 / -1; }
+.live-paper-input .document-notice:empty { display: none; }
+@container paper-workspace (width < 56rem) {
+  .live-paper-toggle[aria-expanded="false"] + .live-paper-panel { display: none; }
+}
+@container paper-workspace (min-width: 56rem) {
+  .live-paper-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--space-12); }
+  .live-paper-toggle { display: none; }
+  .live-paper-panel {
+    position: sticky; top: max(var(--ledger-after-index, 0px), var(--size-48));
+    grid-column: 2; grid-row: 1; max-height: calc(100dvh - 4 * var(--size-48));
+  }
+  .live-paper-input { grid-column: 1; grid-row: 1; }
+  .live-paper-input > .note-confirm > .pharmacy-record-text { display: none; }
+}
+@media print { .live-paper-panel, .live-paper-toggle { display: none; } }
 /* Making the visit reports of one visit record: one column, the recipients and results as plain lists. */
 .visit-report-form > * { grid-column: 1 / -1; }
 .visit-report-form :is(.visit-report-recipients ul, .visit-report-prescriptions), .visit-report-results, .visit-report-excluded { display: grid; gap: var(--space-8); margin: 0; padding: 0; list-style: none; }
@@ -3431,15 +3526,26 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 .document-rule-help > div { flex: 1 1 32em; min-width: 0; }
 .document-rule-help strong { color: var(--warn-ink); }
 .document-rule-help p { margin: var(--space-4) 0 0; }
-.document-layout { display: grid; grid-template-columns: minmax(14rem, 1fr) minmax(0, 2fr); gap: var(--space-16); align-items: start; }
+.document-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-6); align-items: start; }
+@container paper-editor (min-width: 48rem) {
+  .document-layout:where(:not(.live-paper-input *)):has(> .document-materials[open]) {
+    grid-template-columns: minmax(14rem, 1fr) minmax(0, 2fr); gap: var(--space-12);
+  }
+}
+.document-layout > .document-materials { min-width: 0; overflow-wrap: anywhere; }
+.document-layout .hc-group-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); }
 .document-materials ul { margin: var(--space-8) 0 0; padding-left: 1.2em; }
 .document-materials li { display: grid; gap: var(--space-2); margin-bottom: var(--space-8); overflow-wrap: anywhere; }
 .document-value { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .document-source { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-8); }
-.document-editor .text-button, .document-row .text-button { justify-self: start; min-height: var(--size-44); }
+.document-editor .text-button, .document-row .text-button { justify-self: start; min-height: var(--size-44); min-width: var(--size-44); }
 .patient-documents { display: grid; gap: var(--space-8); min-width: 0; }
 .document-list { margin: 0; padding: 0; list-style: none; }
-.document-makers { display: grid; gap: var(--space-6); justify-items: start; }
+.document-makers, .document-period-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-8); }
+.document-period-bar > label { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); }
+.document-period-bar :is(input, select) { field-sizing: content; width: fit-content; max-width: 100%; }
+.document-makers > .hc-adder { flex: 1 1 100%; min-width: 0; margin: 0; }
+.patient-documents > :is(.document-bundle, .document-detail, .hc-quiet, .document-list):empty { display: none; }
 .document-makers p { margin: 0; }
 .document-detail:not(:empty) { border-top: 1px solid var(--line); padding-top: var(--space-12); }
 .document-checks:empty { display: none; }
@@ -3457,9 +3563,6 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 .document-provision > div:first-child { flex: 1 1 16rem; min-width: 0; }
 .document-provision p { margin: 0; }
 @media screen { .print-sheet .care-paper + .care-paper { margin-top: var(--space-24); } }
-@media (max-width: 899px) {
-  .document-layout { grid-template-columns: minmax(0, 1fr); }
-}
 .print-sheet { position: fixed; inset: 0; z-index: 70; overflow: auto; overscroll-behavior: contain; padding: 0 var(--gutter) var(--space-24); background: var(--bg); color: var(--ink); }
 .print-sheet h1 { margin: var(--space-20) 0 0; font-size: var(--fs-xl); }
 .print-head { font-weight: 650; }
@@ -3718,6 +3821,65 @@ button.board-mark { min-height: 38px; min-width: var(--size-44); color: var(--ac
 }
 @media (max-width: 369px) {
   .visit-move { grid-template-columns: minmax(0, 1fr); gap: var(--space-8); }
+}
+
+/* The month view has room for the selected name, even below the desktop breakpoint. */
+.calendar-moves > .day-staff { min-width: 0; max-width: 100%; }
+.calendar-moves > .day-staff > select { field-sizing: content; width: fit-content; max-width: 100%; }
+
+.event-add .day-staff-event > .hc-form { margin-block-start: var(--space-8); }
+
+/* Wrap each schedule field with its label. Keep notes, warnings and confirmation on separate lines. */
+@media (min-width: 700px) {
+  :is(.patient-visit-form, .series-form, .day-staff-event > .hc-form, .event-editor > .hc-form, .visit-move) {
+    display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-8) var(--space-12);
+    & > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+    & > :not(label.hc-field, button), & > .hc-field:has(> textarea) { flex-basis: 100%; }
+    & > .hc-field:has(> input[type="text"]) { flex-grow: 1; }
+    & > .hc-field:has(> select) { overflow: visible; }
+    & > .hc-field > :is(select, input[type="date"], input[type="time"]) {
+      width: fit-content; justify-self: start;
+    }
+    & > .hc-field > :is(select, input[type="number"]) { field-sizing: content; }
+    & > .hc-field > :is(select, input:not([type="checkbox"])), & > .hc-check, & > .hc-checks label,
+    & > button, & > .exception-picker :is(input, button) { --control: var(--size-44); min-height: var(--control); }
+  }
+  .series-form .exception-picker > .hc-field, .visit-history-date, .visit-history-date input {
+    flex: 0 1 auto; min-width: 0; max-width: 100%; width: fit-content;
+  }
+
+  /* Opening filters or the add menu should take another line only when it cannot fit. */
+  :is(.day-nav, .day-filters, .calendar-moves) > .board-options {
+    --control: var(--size-44);
+    &[open] { display: flex; flex: 0 1 auto; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-8); }
+    &[open]::details-content { min-width: 0; max-width: 100%; }
+    & .board-tools-content { padding-block: 0; }
+    & .hc-field { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); }
+    & select { field-sizing: content; width: fit-content; }
+  }
+  .day-nav > .day-date { flex: 0 1 auto; width: fit-content; }
+  .day-filters .day-tools { display: flex; flex-wrap: wrap; width: fit-content; }
+  .day-filters .day-openings-toggle { min-height: var(--size-44); }
+  .visit-slot-tools > .button { flex: 0 1 auto; }
+  .event-add :is(.day-staff-event, .day-conference) > summary { width: fit-content; max-width: 100%; }
+  .event-add .day-conference :is(.button, .hc-checks label) { min-height: var(--size-44); }
+  .event-add .day-conference .map-tools > .hc-field:has(> :is(select, input[type="time"], input[type="number"])) {
+    flex: 0 1 auto; max-width: 100%;
+  }
+  .event-add .day-conference .map-tools > .hc-field > :is(select, input[type="time"]),
+  .day-slot-params .hc-field > :is(select, input[type="time"]) { width: fit-content; justify-self: start; }
+  .event-add .day-conference .map-tools select, .day-slot-params .hc-field > select { field-sizing: content; }
+  .time-grid-actions > .time-grid-picker {
+    field-sizing: content; flex: 0 1 auto; width: fit-content; max-width: 100%;
+  }
+
+  .patient-calendar > summary, .patient-calendar > div > .hc-details > summary { width: fit-content; max-width: 100%; }
+  @supports selector(details::details-content) {
+    .patient-calendar[open] { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-12); }
+    .patient-calendar[open]::details-content { display: contents; }
+    .patient-calendar[open] > .calendar-moves, .patient-calendar[open] > :empty { margin-block: 0; }
+    .patient-calendar[open] > :not(summary, .calendar-moves) { min-width: 0; flex-basis: 100%; }
+  }
 }
 
 .stats-office { min-width: 0; overflow-wrap: anywhere; }
@@ -4234,6 +4396,12 @@ button.is-loading > .icon { display: none; }
 .feed-groups .board-tools-content select { max-width: 100%; }
 .inbox-toolbar .board-tools-content { align-items: end; }
 .inbox-toolbar .board-tools-content .chips { flex-basis: 100%; }
+@container inbox (min-width: 69rem) {
+  .inbox-toolbar:has(.board-options[open]) { align-items: start; }
+  .inbox-toolbar .board-options[open] { flex: 1 1 50%; }
+  .inbox-toolbar .board-tools-content .chips { flex-basis: auto; }
+  .inbox-toolbar .collab-inline-select select { width: fit-content; field-sizing: content; }
+}
 .feed-groups .chip[aria-pressed=false] { border-color: transparent; }
 .feed-groups .chip[aria-pressed=true] { border-color: currentColor; font-weight: 700; color: var(--accent-ink); background: var(--accent-soft); }
 .feed-count { font-size: var(--fs-xs); font-variant-numeric: tabular-nums; font-weight: 700; }
@@ -4385,6 +4553,8 @@ button.is-loading > .icon { display: none; }
     gap: var(--space-10);
   }
   .feed-controls:has(.board-options[open]) { align-items: start; }
+  .feed-groups .board-tools-content :is(.feed-filters, .feed-options) { flex: 0 1 auto; }
+  .feed-groups .feed-status { width: fit-content; field-sizing: content; }
 }
 @container feed (max-width: 54rem) {
   .feed-controls:has(.collab-composer[open]) { grid-template-areas: "create" "search" "filters"; grid-template-columns: minmax(0, 1fr); }
@@ -4948,7 +5118,19 @@ main:has(.collab-form:focus-within) { scroll-padding-block-end: max(12px, var(--
 div.visit-run-work { padding-inline: var(--space-12); }
 .visit-run-foot { display: flex; flex-wrap: wrap; gap: var(--space-8); border-top: 1px solid var(--line); }
 .visit-run-foot .record-result:not(:empty) { width: 100%; }
-.visit-run-foot .button-primary, .visit-run .record-actions > .button-primary { flex: 1; width: 100%; }
+@media (min-width: 900px) {
+  .visit-run .record-actions > .button-primary { justify-self: start; }
+  .pharmacy-note-form .note-group:has(> div [name=condition_change]) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    & > .note-memo-draft { grid-column: 1 / -1; }
+  }
+  .visit-choice-results select, .pharmacy-note-form:has(> .visit-record-index) .note-group select,
+  .visit-run :is(.record-check-fields, .hc-form, .work-fields) .hc-field select,
+  .visit-run .hc-form .hc-field input[type=time], .record-visit-times input[type=time],
+  .visit-run .residual-counter input[name=unit] {
+    width: fit-content; field-sizing: content; min-width: var(--size-44); min-height: var(--size-44);
+  }
+}
 .visit-run :is(button,summary,select,textarea,input:not([type=checkbox]),.hc-check), .button.visit-run-start { min-height: var(--size-44); }
 .visit-run :is(.note-group,.visit-actual-fields,.hc-form,.record-actions) { grid-template-columns: minmax(0,1fr); min-width: 0; }
 .visit-run :is(textarea,select,input) { font-size: var(--type-16); max-width: 100%; }
@@ -5017,10 +5199,6 @@ div.visit-run-work { padding-inline: var(--space-12); }
   .dispensing-remand { display: flex; flex-wrap: wrap; align-items: center; }
   .dispensing-remand .hc-field { display: flex; align-items: center; gap: var(--space-4); }
 }
-@container pharmacy-flow (min-width: 36rem) {
-  .dispensing-board .pharmacy-flow-links { display: flex; flex: 0 1 auto; flex-wrap: wrap; }
-  .dispensing-board .pharmacy-flow-links > * { min-inline-size: var(--size-44); padding-inline: var(--space-12); }
-}
 @container dispensing (min-width: 64rem) {
   .button.dispensing-entry { padding: var(--space-6) var(--space-8); gap: var(--space-4); }
   .dispensing-entry .dispensing-line { gap: var(--space-2) var(--space-4); }
@@ -5071,7 +5249,7 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .page-sub:has(.dispensing-toolbar) {
   padding: var(--space-2) var(--gutter); min-width: 0;
 }
-.heading-actions:has(.dispensing-toolbar) { width: 100%; }
+.heading-actions:has(.dispensing-toolbar) { width: 100%; container: dispensing / inline-size; }
 .heading-actions .dispensing-toolbar {
   --control: var(--size-44); min-width: 0; width: 100%; overflow-wrap: anywhere;
 }
@@ -5173,7 +5351,7 @@ div.visit-run-work { padding-inline: var(--space-12); }
     }
   }
 }
-@container patient-layout (min-width: 40rem) {
+@container dispensing (min-width: 40rem) {
   .heading-actions .dispensing-toolbar, .dispensing-toolbar .board-tools-content {
     gap: var(--space-8); align-items: center;
   }
@@ -5194,9 +5372,18 @@ div.visit-run-work { padding-inline: var(--space-12); }
   }
 }
 .visit-run .residual-counter { border-top: 1px solid var(--line); padding-block: var(--space-10); }
-.visit-run .residual-counter .work-fields { grid-template-columns: minmax(0, 1fr) minmax(4rem, 22%); align-items: end; gap: var(--space-8); }
-.residual-stepper { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: end; gap: var(--space-4); }
-.residual-stepper .button { padding-inline: 0; }
+.visit-run .residual-counter .work-fields { align-items: end; gap: var(--space-8); }
+@media (min-width: 900px) {
+  .visit-run .residual-counter .work-fields { display: flex; flex-wrap: wrap; }
+  .visit-run .residual-counter .work-fields > span { flex-basis: 100%; }
+  .visit-run .residual-stepper { min-width: 0; max-width: 100%; }
+}
+@media (max-width: 899px) {
+  .visit-run .residual-counter .work-fields { grid-template-columns: minmax(0, 1fr) minmax(4rem, 22%); }
+  .visit-run .residual-counter[data-autosave] .work-fields { grid-template-columns: minmax(0, 1fr); }
+}
+.residual-stepper { display: grid; grid-template-columns: var(--size-44) minmax(0, 1fr) var(--size-44); align-items: end; gap: var(--space-4); }
+.residual-stepper .button { justify-self: stretch; padding-inline: 0; }
 .residual-stepper input { text-align: center; width: 100%; }
 /* The adjacent controls already step the count. Scrolling to the next medicine must not step it too. */
 .residual-stepper input::-webkit-inner-spin-button { display: none; }
@@ -5385,8 +5572,6 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .record-check[open] .record-check-brief { white-space: normal; overflow-wrap: anywhere; }
 .record-check-fields { display: grid; gap: var(--space-10); min-width: 0; min-inline-size: 0; margin: 0; padding: 0; border: 0; }
 .record-check-rows > .record-check:last-child { border-bottom: 1px solid var(--line); }
-/* A count that saves by itself has one column, as in the form it replaces. */
-.visit-run .residual-counter[data-autosave] .work-fields { grid-template-columns: minmax(0, 1fr); }
 .residual-counter[data-autosave] input { min-height: var(--size-44); }
 /* Going along and the prescription: folded during the visit, with what is recorded so far in the heading. */
 .visit-run-fold > summary { align-items: center; min-height: var(--size-44); gap: var(--space-8); }
@@ -5503,7 +5688,7 @@ div.visit-run-work { padding-inline: var(--space-12); }
   outline: var(--space-2) solid var(--focus); outline-offset: calc(-1 * var(--space-2));
 }
 .visit-run-steps { margin-block-end: var(--space-6); }
-.visit-run-steps .tab, .visit-run-rx .tab { flex: 1 1 auto; min-width: 0; padding-inline: var(--space-4); white-space: normal; }
+.visit-run-steps .tab, .visit-run-rx .tab { flex-shrink: 1; min-width: var(--size-44); white-space: normal; }
 .visit-run-steps .tab[aria-disabled="true"] { color: var(--muted); cursor: default; }
 .visit-run-record { display: grid; min-width: 0; gap: var(--space-12) var(--space-16); }
 .visit-run-record > *, .visit-run-rx .tabbed-panel, .visit-run-rx .tabbed-panel > div { min-width: 0; }
@@ -5537,6 +5722,8 @@ div.visit-run-work { padding-inline: var(--space-12); }
 }
 /* Narrow and short visit editors reserve the space actually left by the two application bars. */
 @media (max-width: 899px) {
+  .visit-run-foot .button-primary, .visit-run .record-actions > .button-primary { flex: 1; width: 100%; }
+  .visit-run-steps .tab, .visit-run-rx .tab { flex-grow: 1; padding-inline: var(--space-4); }
   .day-visits .visit-run-pharmacy {
     height: calc(100dvh - var(--mobile-nav-height) - var(--visit-toolbar-height, var(--name-height)) - var(--space-8));
     max-width: none;
@@ -5547,6 +5734,18 @@ div.visit-run-work { padding-inline: var(--space-12); }
   .visit-run-pharmacy .visit-run-safety { padding: var(--space-2) var(--space-6); }
   .visit-run-pharmacy .visit-run-foot .record-result { margin: 0; padding: var(--space-2) var(--space-6); font-size: var(--fs-sm); }
   .visit-run-pharmacy .visit-run-foot { min-height: var(--size-44); }
+}
+/* Keep the warning and the destination control visible above the tabs on a short phone. */
+@media (max-width: 699px) and (max-height: 500px) {
+  @container visit-shell (width >= 24rem) {
+    .visit-run-pharmacy .visit-run-head:not(:has(> details[open])) {
+      grid-template-columns: minmax(0, 1fr) auto auto; padding-block: 0;
+      & > button { grid-column: 3; }
+      & > strong { grid-column: 1 / 3; }
+      & > details { grid-area: 2 / 2; font-size: var(--fs-sm); }
+      & > .visit-run-safety { grid-row: 3; display: flex; flex-wrap: wrap; column-gap: var(--space-8); padding-block: 0; }
+    }
+  }
 }
 /* The timeline has its own scroller on tablets. The site toolbar stays on screen there. */
 @media (min-width: 700px) and (max-width: 899px) and (min-height: 601px) {

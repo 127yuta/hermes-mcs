@@ -26,7 +26,10 @@ hc.deniedCodes = [...(hc.deniedCodes || []), "pharmacist_required"];
 function pharmacyFollowupCards(patientId, current, changed, readPart = api, deferHistory = false) {
   const readRecords = recordId => readPart("hc/pharmacy/visit-records",
     recordId == null ? {patient_id: patientId} : {patient_id: patientId, record_id: recordId});
-  const reports = pharmacyReports(patientId, current, readRecords, readPart, () => visitRecords.refresh());
+  // A shortcut opens the one working page. Other sections need no document or recipient reads.
+  const reports = current.workTarget?.section === "reports"
+    ? pharmacyReports(patientId, current, readRecords, readPart, () => visitRecords.refresh())
+    : {node: registerCard("報告書", [reportPageButton(patientId, current)]), refresh: () => {}};
   const visitRecords = pharmacyVisitRecords(patientId, current, readRecords, () => {
     changed?.();
     reports.refresh();
@@ -472,11 +475,7 @@ hc.registerModule("pharmacy", {
   },
   reportOutputs: pharmacyReportOutputs,
   visitRun: {
-    className: "visit-run-pharmacy",
-    panes: [["events", "到着・受取"], ["rx", "処方"], ["notes", "聞き取り"]],
-    defaultPane: "rx",
-    paneForTarget: target => target?.closest(".visit-run-side") ? "events"
-      : target?.closest(".visit-run-main") ? (target.closest(".visit-run-rx") ? "rx" : "notes") : undefined,
+    ...PHARMACY_VISIT_LAYOUT,
     open: pharmacyVisitRun,
     prepare: (row, current) => previsitReview(row.patient_id, current, api, row).node,
     onsite: (row, current, _reload, voice) => row.kind.startsWith("pharmacy.") ?
@@ -506,7 +505,7 @@ hc.registerModule("pharmacy", {
     prescriptions: {label: "処方", section: "prescriptions", records: {prescription_id: "処方"},
       titleLabel: "処方薬", shortcut: true},
     records: {label: "訪問記録", section: "records", records: {record_id: "訪問記録"}},
-    reports: {label: "報告書", section: "reports", records: {report_id: "報告書", document_id: "報告書"}},
+    reports: {label: "報告書", section: "reports", workspace: true, records: {report_id: "報告書", document_id: "報告書"}},
     plans: {label: "指導計画", section: "plans", records: {plan_id: "指導計画"}},
     work: {label: "訪問業務", section: "visits", id: "work_item_id", visitWork: true},
     cooperation: {label: "連携", section: "cooperation",

@@ -206,7 +206,7 @@ function documentEditor(documentId, {patientId, read = (params, options) => api(
   onChanged = null, selection, ...target} = {}) {
   const box = el("section", null, "document-editor actor-restricted", {"aria-label": "文書"});
   const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
-  let actor = hc.actor, retireReview;
+  let actor = hc.actor, retireReview, retirePaper;
   const intent = () => documentIntent(patientId, selection);
   const belongs = record => record?.document_id === documentId && record.patient_id === patientId && documentMatches(record, target) &&
     Array.isArray(record.form) && record.values && typeof record.values === "object";
@@ -220,6 +220,7 @@ function documentEditor(documentId, {patientId, read = (params, options) => api(
     return typing && (hasEditors(typing) || typing.querySelector("form[aria-busy]")) ? typing : null;
   };
   async function load({focus = null, suggestion = null, reconcile = false} = {}) {
+    retirePaper = null;
     actor = hc.actor;
     const inScope = intent();
     const {current, signal} = reads.begin(() => here());
@@ -265,6 +266,7 @@ function documentEditor(documentId, {patientId, read = (params, options) => api(
       redraw: (latest, values) => draw(latest, "heading", {kept: typingProvision(), compared: values, signal}),
       readFresh: () => read({id: documentId}), belongs, here, intent, signal});
     retireReview = parts.retireReview;
+    retirePaper = parts.retirePaper;
     box.replaceChildren(...parts.nodes);
     if (focus === "heading") parts.heading.focus();
     else if (focus === "save") parts.save?.focus();
@@ -273,6 +275,7 @@ function documentEditor(documentId, {patientId, read = (params, options) => api(
   box.refreshActor = () => {
     if (actor === hc.actor) return;
     retireReview?.();
+    retirePaper?.("操作者が変わりました。報告書を開き直してください。");
     if (!preserveEditors(box, () => load(), "文書")) load();
   };
   // Another editor or a batch can confirm the same paper. Never erase new input during that request.
@@ -280,10 +283,39 @@ function documentEditor(documentId, {patientId, read = (params, options) => api(
     if (!here() || actor !== hc.actor) return;
     if (!hasEditors(box.querySelector(".document-form"))) return load();
     retireReview?.();
+    retirePaper?.("別の画面で確定されました。確定内容は報告書を開き直して確認してください。");
     box.querySelector(".document-notice").textContent = "書面は確定済みです。確定中に入力した内容は保存されていません。書き留めてから書面を開き直してください。";
   };
   load();
   return box;
+}
+
+// Read the same inputs and staged quotation removals as save. Never mutate the saved revision
+// or use the previous confirmed version to preview a correction.
+function documentLivePaper(live, editors, removals, nodes, here) {
+  const view = paperWorkspace(nodes);
+  let retired = false;
+  const retire = message => {retired = true; view.hold(message);};
+  const draw = (dirty = false) => {
+    if (retired) return;
+    if (view.node.isConnected && !here()) return retire("表示の範囲が変わりました。画面を更新してください。");
+    const record = live.record;
+    if (record.problems?.length) return view.hold("元の記録や宛先を確認してから、書面を更新してください。");
+    const values = {...record.values};
+    for (const [item, {entry, input}] of editors) {
+      if (documentInputIssue(entry, input)) return view.hold(`「${documentLabel(entry)}」の入力内容を確認してください。`);
+      const text = removals ? removals.text(item, input) : input.value;
+      if (entry.paper === "none") {
+        if (text !== documentControlText(entry, values[item])) {
+          return view.hold("書面に載せる項目の選択を変更しました。保存後に最新の内容を確認してください。");
+        }
+        continue;
+      }
+      values[item] = documentInputValue(entry, text);
+    }
+    view.display(documentPaper({...record, values}), documentStage(record) + (dirty ? "・未保存" : ""));
+  };
+  return {node: view.node, draw, retire};
 }
 
 function documentEditorParts(record, {load, onChanged, kept, suggestion, compared, redraw, readFresh, belongs, here, intent, signal}) {
@@ -405,12 +437,21 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
   };
   const {onDirty, retireReview} = documentOperations(live, {action, readFresh, belongs, load, onDetached, markMissing, hold, dirty, suggestion, here, intent,
     editors, sources, recovery});
+  const preview = documentKinds[record.kind]?.paper?.live && (draft || record.status === "confirmed") ?
+    documentLivePaper(live, editors, removals, nodes, here) : null;
+  if (preview) {
+    nodes.length = 0;
+    nodes.push(preview.node);
+  }
   if (editable && editors.size) {
-    head.append(el("p", "書面に反映するには「変更を保存」を押してください。", "hc-quiet"));
+    head.append(el("p", preview ? "プレビューは入力に合わせて変わります。編集を終えたら「変更を保存」を押してください。" :
+      "書面に反映するには「変更を保存」を押してください。", "hc-quiet"));
     save = el("button", "変更を保存", "button button-primary", {type: "button"});
     form.append(save);
-    documentSaving({live, form, editors, removals, recovery, save, problems, outputs, load, onDirty, readFresh, here, intent, compared, redraw});
+    documentSaving({live, form, editors, removals, recovery, save, problems, outputs, load,
+      onDirty: dirty => {onDirty(dirty); preview?.draw(dirty);}, readFresh, here, intent, compared, redraw});
   }
+  preview?.draw(dirty());
   nodes.push(action.box);
   // A document confirmed at least once can be printed and handed over, also while its next version is being written.
   if (record.confirmed_version > 0 && ["confirmed", "correcting"].includes(record.status)) {
@@ -418,7 +459,7 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
     const history = documentKinds[record.kind]?.history;
     if (history) nodes.push(history(record, onChanged, intent));
   } else if (kept) nodes.push(kept);
-  return {nodes, heading, save, retireReview};
+  return {nodes, heading, save, retireReview, retirePaper: preview?.retire};
 }
 
 // A way of writing the draft was made with, and the version of the rule behind it (#1114).
@@ -479,8 +520,8 @@ function documentEvidenceCheck(record) {
 // Materials: the records each item came from, as the answer's evidence lists them.
 function documentMaterials(record, sources, editable) {
   const details = el("details", null, "document-materials", el("summary", "元の記録"));
-  // Beside the form on a wide screen; folded ahead of it on a phone, where it would push the form down.
-  details.open = Boolean(globalThis.matchMedia?.("(min-width: 900px)")?.matches);
+  // The report already has a second column for its paper. Keep the sources at hand above the form.
+  details.open = !documentKinds[record.kind]?.paper?.live && Boolean(globalThis.matchMedia?.("(min-width: 900px)")?.matches);
   const list = el("ul");
   const kind = documentKinds[record.kind]?.evidence || {};
   const check = documentEvidenceCheck(record);

@@ -7,7 +7,7 @@ const VISIT_REPORT_SET_STAGES = {draft: "下書き", correcting: "訂正中"};
 function visitReportSetStage(row) {
   if (row.status !== "confirmed") return VISIT_REPORT_SET_STAGES[row.status] || "状態を確認できない";
   if (row.provided_on) return `提供した（${row.provided_on}）`;
-  return row.output_version === row.confirmed_version ? "出力した" : "確定済み";
+  return row.confirmed_version > 0 && row.output_version === row.confirmed_version ? "出力した" : "確定済み";
 }
 function visitReportSetName(row) {
   const name = row.recipient || (row.organization_id ? `事業所ID ${row.organization_id}` : "宛先の名称未入力");
@@ -37,7 +37,7 @@ function refreshVisitReportHistory(id) {
   for (const editor of documentEditors(id)) editor.querySelector(".document-provisions")?.refresh();
 }
 
-function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
+function visitReportSet({patientId, visitId, visitDate, changed = () => {}, openReport = null}) {
   const box = el("section", null, "visit-report-set", {"aria-label": "この訪問の報告書"}, el("h4", "この訪問の報告書"));
   const status = el("div", "", "hc-quiet", {role: "status"});
   const list = el("ul", null, "visit-report-set-list");
@@ -148,18 +148,27 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
 
   function draw(rows, drafts) {
     const current = rows.filter(row => row.document_id);
-    // Legacy reports keep their own register even after the office starts using the new form.
+    // The visit may include immutable reports. Their identifiers are independent of document identifiers.
     box.hidden = !rows.length;
     status.replaceChildren();
     list.replaceChildren(...rows.map(row => {
       if (!row.document_id) {
+        const open = el("button", "報告を開く", "text-button", {type: "button", "aria-label": `報告 ${row.report_id} を開く`});
+        open.onclick = () => {
+          if (!valid() || !open.isConnected) return;
+          if (openReport) {
+            if (!openReport(row.report_id)) message.textContent = "報告を照合できません。報告書の一覧を更新してください。";
+            return;
+          }
+          return openRegisterSearchHit({source: "reports", patient_id: patientId, report_id: row.report_id}, "reports",
+            {caption: "この訪問の報告", workTarget: {patient: patientId, visit: visitId}});
+        };
         return el("li", null, "visit-report-set-row", el("strong", `${visitReportSetName(row)}　旧い様式 ・ 報告 ${row.report_id}`),
-          el("button", "従来の報告を開く", "text-button", {type: "button", "aria-label": `従来の報告を開く（報告 ${row.report_id}）`, onclick: () =>
-            openRegisterSearchHit({source: "reports", patient_id: patientId, report_id: row.report_id}, "reports",
-              {caption: "この訪問の報告"})}));
+          el("span", visitReportSetStage(row)), open);
       }
       const record = drafts.get(row.document_id);
-      const version = row.confirmed_version > 0 ? `確定 第${row.confirmed_version}版` : "未確定";
+      const version = row.confirmed_version > 0 ?
+        `${row.status === "correcting" ? "前の確定" : "確定"} 第${row.confirmed_version}版` : "未確定";
       const reasons = row.status === "confirmed" ? (row.message ? [row.message] : []) : visitReportSetReasons(row, record);
       return el("li", null, "visit-report-set-row", {"data-document-id": String(row.document_id)},
         el("strong", visitReportSetName(row)), el("span", `${visitReportSetStage(row)} ・ ${version} ・ 文書 ${row.document_id}`),

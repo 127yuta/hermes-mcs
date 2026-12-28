@@ -523,20 +523,16 @@ function pharmacyRecordEntry(record, limits, reload) {
         visitRecordForm(record.patient_id, record, record, limits, reload, null, null, choices ? entry : null)]);
     }
     if (!draft) panels.set("revisions", ["訂正履歴", () => recordCorrections(record)]);
-    if (!draft && documentsEnabled()) {
-      panels.set("documents", ["この訪問の文書", () => {
-        const at = {visitId: record.visit_id};
-        if (!hc.meta?.documents?.["pharmacy.visit_report"]) return patientDocuments(record.patient_id, at).node;
-        // The maker and the list share one set of confirmation, print and provision controls for this visit.
-        const set = visitReportSet({...at, patientId: record.patient_id, visitDate: record.visit_date,
-          changed: () => part.refresh()});
-        const part = patientDocuments(record.patient_id, {...at, group: {kind: "pharmacy.visit_report", node: set},
-          onChanged: set.follow});
-        return part.node;
-      }]);
+    if (!draft) {
+      const target = {patient: record.patient_id, visit: record.visit_id, date: record.visit_date,
+        time: record.start_time, created: record.visit_created_at};
+      body.append(reportPageButton(record.patient_id, () => entry.isConnected, target));
+      if (Object.keys(hc.meta?.documents || {}).some(kind => !documentKinds[kind]?.workspace)) {
+        panels.set("documents", ["この訪問の文書", () =>
+          patientDocuments(record.patient_id, {visitId: record.visit_id}).node]);
+      }
     }
-    const documents = entry.documentsForVisit && entry.documentsForVisit === record.visit_id && panels.has("documents");
-    recordTasks(body, `訪問記録 ${record.record_id}`, "pharmacy-note", panels, documents ? "documents" : "read", reload);
+    recordTasks(body, `訪問記録 ${record.record_id}`, "pharmacy-note", panels, "read", reload);
   };
   return registerRecord(entry, record, "record_id");
 }
@@ -562,10 +558,6 @@ function pharmacyVisitRecords(patientId, current, read, changed, deferHistory = 
       if (pending) pending.retry = true;
       if (allowed()) changed();
     };
-    const useDocuments = documentOpener("pharmacy.visit_report");
-    const reports = useDocuments ?
-      el("button", "従来の報告を確認", "text-button", {type: "button",
-        onclick: () => allowed() && pharmacyOpenRegister(pharmacyTarget(patientId, current), "reports")}) : null;
     if (data === closed) {
       const list = el("div", null, "pharmacy-notes", {"data-history-field": "record_id"});
       list.showOlderRecord = async ({id, key}, active) => {
@@ -585,7 +577,7 @@ function pharmacyVisitRecords(patientId, current, read, changed, deferHistory = 
       };
       const writer = canDraftClinical() ?
         el("button", writeLabel, "button", {type: "button", onclick: () => open(true)}) : visitRecordLogin();
-      return el("div", null, "pharmacy-notes-wrap", writer, reports, list,
+      return el("div", null, "pharmacy-notes-wrap", writer, list,
         el("button", "訪問の記録を表示", "button", {type: "button", onclick: () => open(false)}));
     }
     // Consume the selection only after a successful read. A newer choice in a sibling card takes priority.
@@ -607,20 +599,14 @@ function pharmacyVisitRecords(patientId, current, read, changed, deferHistory = 
       if (saved.retry) changed();
     }
     const direct = !saved && target.section === "records" && target.visit && !matches.length && canDraftClinical();
-    const forReport = target.section === "records" && target.forReport && useDocuments;
     const choose = () => chooseRecordVisit(patientId, data, save, target);
     const add = !direct && canDraftClinical() ? adder(writeLabel, choose, writing) : null;
     writing = false;
     let lead;
     if (selected) {
       const entry = pharmacyRecordEntry(selected, data.limits, save);
-      const documents = forReport && selected.status === "confirmed";
-      if (current.workTarget?.section === "records") {
-        if (documents) entry.documentsForVisit = target.visit;
-        entry.open = true;
-      }
-      const label = selected.status === "draft" ? "報告書を作るには、この訪問記録の確定が必要です。" :
-        documents ? "この訪問の報告書" : "選んだ訪問の記録";
+      if (current.workTarget?.section === "records") entry.open = true;
+      const label = selected.status === "draft" ? "報告書を作るには、この訪問記録の確定が必要です。" : "選んだ訪問の記録";
       lead = el("div", null, "pharmacy-selected", el("strong", label), entry);
     } else if (direct) {
       lead = el("div", null, "pharmacy-selected", el("strong", "報告書の作成には訪問記録の確定が必要です。"), choose());
@@ -631,17 +617,13 @@ function pharmacyVisitRecords(patientId, current, read, changed, deferHistory = 
         !matches.length ? "選んだ訪問の記録が見つかりません。報告書の作成には確定した訪問記録が必要です。" :
         "選んだ訪問の記録を特定できませんでした。訪問番号を確認してください。";
       lead = el("p", message, "state-note");
-    } else if (forReport) {
-      const confirmed = data.records.some(record => record.patient_id === patientId && record.status === "confirmed");
-      lead = el("p", confirmed ? "確定した訪問記録を開き、「この訪問の文書」で報告書を作成してください。" :
-        "報告書を作るには、訪問記録を作成し、薬剤師が確定してください。", "state-note");
     }
     if (!target.visit && !data.records.length) list.append(el("p", "この患者の訪問記録はまだありません。", "hc-quiet"));
     for (const record of data.records) {
       if (record.patient_id === patientId && record !== selected) list.append(pharmacyRecordEntry(record, data.limits, save));
     }
     const writer = add ? [add.button, add.area] : canDraftClinical() ? null : visitRecordLogin();
-    return el("div", null, "pharmacy-notes-wrap", lead, writer, reports, list);
+    return el("div", null, "pharmacy-notes-wrap", lead, writer, list);
   });
   const card = registerCard(title, [part.box], part.ready);
   card.refresh = part.refresh;
