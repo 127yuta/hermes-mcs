@@ -10,6 +10,34 @@ const installTopics = {
 };
 const installDictionaryTitle = "投稿の薬剤名を照合（医薬品辞書）";
 const installModes = {on: "照合する", reference: "参照のみ", off: "使わない", invalid: "要確認"};
+const installRefusals = new Map([
+  ["settings_changed", "別の変更がありました。最新の設定を確認し、変更を選び直してください。"],
+  ["settings_ocr_not_configured", "配信元のMacで文字読み取りの実行環境を設定してください。"],
+  ["settings_notification_not_configured", "配信元のMacで通知の接続と送り先を確認してください。"],
+  ["settings_cooldown_required", "再確認には同じ送り先への間隔が必要です。分単位で入力してください。"],
+  ["settings_invalid", "この設定の組み合わせは保存できません。内容を確認し、変更を選び直してください。"],
+  ["access_log_unavailable", "操作を記録できず、依頼を受け付けませんでした。配信元のMacの状況を確認してください。"],
+  ["enqueue_failed", "変更の依頼を受け付けられませんでした。時間をおいてもう一度お試しください。"],
+  ["forbidden", "管理者の権限とログインを確認してから、設定を開き直してください。"],
+  ["unknown", "理由を確認できません。配信元のMacの状況を確認してから、設定を開き直してください。"],
+]);
+function installRefusalCode(error) {
+  return installRefusals.has(error) ? error : "unknown";
+}
+
+// The read belongs to the request. Each visiting panel checks its own
+// lifetime before handling the result, including a refusal of the read.
+function readInstallAccessReceipt(request) {
+  if (!request.reading) {
+    let denied = false;
+    request.reading = readOpsReceipt(request.receipt, () => {denied = true;}).then(result => {
+      if (denied) return {denied: true};
+      if (result.outcome === "rejected") return {error: installRefusalCode(result.error)};
+      return {applied: result.outcome === "applied"};
+    }).finally(() => {request.reading = null;});
+  }
+  return request.reading;
+}
 
 function installMacSteps(rows) {
   const content = el("dl", null, "install-steps");
@@ -196,6 +224,7 @@ function installSettingsPanel(current, shortcuts) {
   const {user, actor, csrf, login} = hc;
   const box = el("section", null, "install-settings", {hidden: true, "aria-label": "導入・運用"});
   const notice = el("p", "", "state-note", {role: "status", tabIndex: -1});
+  const waiting = el("p", "", "state-note", {role: "status"});
   const navigation = el("nav", null, "install-nav", {"aria-label": "運用設定の項目"});
   const select = pickList([]);
   select.setAttribute("aria-label", "運用設定の項目");
@@ -207,7 +236,7 @@ function installSettingsPanel(current, shortcuts) {
   const fixed = el("div", null, "install-identity",
     el("span", "テナント種別　薬局"), el("span", "操作する管理者　" + user.name),
     el("span", "このMacの事業所・種別・共有MCSアカウントは登録後に変更できません。", "hc-quiet"));
-  box.append(fixed, notice, frame);
+  box.append(fixed, notice, waiting, frame);
   const sameLogin = () => !revoked && user === hc.user && login === hc.login && actor === hc.actor && csrf === hc.csrf &&
     actor === user.staff_id && officeAdminOpsAvailable();
   const allowed = () => current() && sameLogin();
@@ -383,58 +412,99 @@ function installSettingsPanel(current, shortcuts) {
     return [...(pendingInstallAccess()?.values() || [])].some(request => request.id === id);
   }
   function awaitAccess(id, changes) {
-    const switches = pendingInstallAccess() || new Map();
+    const state = installAccessState() || {login, switches: new Map(), failures: new Map()};
     const key = Object.hasOwn(changes, "stamps.enabled") ? "stamps.enabled" : "periodic_summary.enabled";
     const request = {id, key, changes, checking: true};
-    switches.set(key, request);
-    installAccessChanges.set(user, {login, switches});
+    state.switches.set(key, request);
+    installAccessChanges.set(user, state);
     suspendAccess(changes);
     return request;
   }
-  function finishAccess(request, confirmed) {
-    const waiting = pendingInstallAccess();
-    if (!sameLogin() || waiting?.get(request.key) !== request) return false;
-    request.published = confirmed;
-    waiting.delete(request.key);
-    if (!waiting.size) installAccessChanges.delete(user);
-    return true;
+  function rejectEditor(editor, error) {
+    editor.inputs.disabled = false;
+    editor.form.removeAttribute("aria-busy");
+    if (error === "settings_changed") return editor.stale();
+    editor.feedback.textContent = installRefusals.get(installRefusalCode(error));
+  }
+  function finishAccess(resolved) {
+    if (!resolved.length || !sameLogin()) return;
+    const state = installAccessState();
+    const requests = resolved.filter(request => state?.switches.get(request.key) === request);
+    if (!requests.length) return;
+    for (const request of requests) {
+      request.published = !request.refusal;
+      if (request.refusal) state.failures.set(request.id, request.refusal);
+      state.switches.delete(request.key);
+    }
+    // Supersede every pre-publication session read in the same turn as
+    // releasing the holds, before any other receipt, render or navigation.
+    const session = checkResidentSession({fresh: true});
+    if (!state.switches.size && !state.failures.size) installAccessChanges.delete(user);
+    if (current()) for (const request of requests) {
+      const editor = editors.get(request.id);
+      if (request.refusal && editor?.access === request) rejectEditor(editor, request.refusal);
+    }
+    return {keys: new Set(requests.map(request => request.key)), session};
+  }
+  function refusalMessage() {
+    if (!allowed() || box.hidden) return "";
+    const state = installAccessState();
+    if (!state) return "";
+    const messages = [];
+    for (const [id, error] of state.failures) {
+      messages.push(installTopics[id] + "の変更は拒否されました。" + installRefusals.get(error));
+    }
+    state.failures.clear();
+    if (!state.switches.size) installAccessChanges.delete(user);
+    return messages.join(" ");
+  }
+  // A returning panel has no original form or inline retry. Keep this
+  // action independent of the latest save message in another section.
+  function showWaiting() {
+    const outstanding = [...(pendingInstallAccess()?.values() || [])]
+      .filter(request => editors.get(request.id)?.access !== request);
+    if (!outstanding.length) return waiting.replaceChildren();
+    const topics = outstanding.map(request => installTopics[request.id]).join("、");
+    const text = topics + "の変更結果はまだ確認できません。再送せず、時間をおいて再確認してください。";
+    if (waiting.firstChild) {
+      waiting.firstChild.textContent = text;
+      return;
+    }
+    const button = el("button", "保存状態を確認", "text-button", {type: "button"});
+    button.onclick = () => {
+      if (!valid() || pending || loading || waiting.querySelector("button") !== button) return;
+      return recheckAction(button, () => load());
+    };
+    waiting.append(text, button);
   }
   async function resumeAccess(data) {
-    const resolved = {}, failures = [];
+    const resolved = [];
     for (const request of [...(pendingInstallAccess()?.values() || [])]) {
       if (!valid() || request.checking) continue;
       const {id, receipt, changes, key} = request;
-      if (receipt && !request.applied) {
-        const result = await readOpsReceipt(receipt, denied);
-        if (!valid() || request.checking || pendingInstallAccess()?.get(key) !== request) continue;
-        if (result.outcome === "rejected") {
-          if (finishAccess(request, false)) {
-            failures.push(installTopics[id]);
-            resolved[key] = changes[key];
-            const editor = editors.get(id);
-            if (editor?.access === request) editor.reject(result.error);
-          }
-          continue;
-        }
-        if (result.outcome !== "applied") continue;
-        request.applied = true;
+      if (receipt && !request.applied && !request.refusal) {
+        const result = await readInstallAccessReceipt(request);
+        if (!sameLogin() || request.checking || pendingInstallAccess()?.get(key) !== request) continue;
+        if (result.denied) {denied(); break;}
+        if (result.error) request.refusal = result.error;
+        else if (result.applied) request.applied = true;
+        else continue;
       }
-      if (published(data, id, changes) && finishAccess(request, true)) resolved[key] = changes[key];
+      if (request.refusal || published(data, id, changes)) resolved.push(request);
     }
-    return {resolved, failures};
+    return resolved;
   }
-  async function savedMessage(note, changes) {
-    if (!sameLogin()) return;
-    const stamps = Object.hasOwn(changes, "stamps.enabled");
-    const summaries = Object.hasOwn(changes, "periodic_summary.enabled");
-    if (!stamps && !summaries) return message(note);
+  async function savedMessage(note, access) {
+    if (!allowed()) return access?.session;
+    if (!access) return message(note);
     // A matching settings file confirms the write, not this login's privileges.
-    suspendAccess(changes);
+    const stamps = access.keys.has("stamps.enabled");
+    const summaries = access.keys.has("periodic_summary.enabled");
     const saved = snapshot;
-    const check = async () => {
-      if (!sameLogin() || saved !== snapshot) return;
-      if (current()) message(note + " この画面で使える機能を確認しています。");
-      const checked = await checkResidentSession({fresh: true});
+    const check = async session => {
+      if (!allowed() || saved !== snapshot) return;
+      message(note + " この画面で使える機能を確認しています。");
+      const checked = await (session || checkResidentSession({fresh: true}));
       if (!valid() || saved !== snapshot) return;
       if (checked && (!summaries || typeof hc.summary === "boolean") && (!stamps || hc.stamps != null)) {
         message(note);
@@ -442,7 +512,7 @@ function installSettingsPanel(current, shortcuts) {
         message(note + " この画面で使える機能を確認できません。", check, "利用可否を確認");
       }
     };
-    await check();
+    await check(access.session);
   }
   function load(after = null) {
     // The reader may leave this page after confirming a change. Finish only
@@ -462,27 +532,24 @@ function installSettingsPanel(current, shortcuts) {
         message("");
       }
       if (!after) {
-        const resumed = pendingInstallAccess()?.size ? await resumeAccess(data) : null;
+        const resumed = pendingInstallAccess() ? await resumeAccess(data) : [];
         if (!valid()) return;
+        const access = finishAccess(resumed);
         await update(data);
+        if (!valid()) return;
         shownRevision = started;
-        if (resumed && affectsAccess(resumed.resolved)) {
-          const note = resumed.failures.length ?
-            resumed.failures.join("、") + "の依頼は拒否されました。現在の設定を確認してください。" : "現在の設定を確認しました。";
-          await savedMessage(note, resumed.resolved);
-        }
-        if (valid() && pendingInstallAccess()?.size) {
-          message("変更の反映を待っています。再送せず、時間をおいて再確認してください。", () => load(), "保存状態を確認");
-        }
+        const wasWaiting = Boolean(waiting.firstChild);
+        showWaiting();
+        const confirmed = access || (wasWaiting && !waiting.firstChild);
+        const note = refusalMessage() || (confirmed ? "現在の設定を確認しました。" : "");
+        if (note) await savedMessage(note, access);
         return;
       }
       const {editor, applied} = after;
       const {matches, dictionary} = await readBack(data, after);
-      if (reconcile && matches && !finishAccess(editor.access, true)) return;
-      if (reconcile && !current()) {
-        if (matches) await savedMessage("", after.changes);
-        return;
-      }
+      const access = reconcile && matches && finishAccess([editor.access]);
+      if (reconcile && matches && !access) return;
+      if (!current()) return access?.session;
       if (!valid() || editors.get(editor.id) !== editor) return;
       // The receipt commits before the configuration file. Neither a receipt nor
       // a lost response is evidence that the submitted values are visible yet.
@@ -494,7 +561,7 @@ function installSettingsPanel(current, shortcuts) {
       if (!readable()) return;
       const note = applied ? "今回の変更は保存しました。" + editor.section.impact + (data.restart_notice || "") :
         "現在の設定は依頼した内容と一致します。誰の操作で保存されたかは確認できません。";
-      await savedMessage(note, after.changes);
+      await savedMessage(note, access);
     }).catch(error => {
       if (!valid()) return;
       if (failure(error)) {denied(); return;}
@@ -649,26 +716,12 @@ function installSettingsPanel(current, shortcuts) {
       inputs.disabled = true;
       form.setAttribute("aria-busy", "true");
     };
-    function ready() {
-      inputs.disabled = false;
-      form.removeAttribute("aria-busy");
-    }
-    function rejected(error) {
-      ready();
-      if (error === "settings_changed") {editor.stale(); return;}
-      feedback.textContent = ({
-        settings_ocr_not_configured: "配信元のMacで文字読み取りの実行環境を設定してください。",
-        settings_notification_not_configured: "配信元のMacで通知の接続と送り先を確認してください。",
-        settings_cooldown_required: "再確認には同じ送り先への間隔が必要です。分単位で入力してください。",
-        settings_invalid: "設定の組み合わせを確認してください。入力は残っています。",
-        access_log_unavailable: "操作の記録ができず、依頼を受け付けませんでした。",
-        enqueue_failed: "変更の依頼を受け付けられませんでした。入力は残っています。時間をおいてもう一度お試しください。",
-      })[error] || "設定を変更できません。配信元のMacの状況を確認してください。";
-    }
-    editor.reject = rejected;
-    async function reject(error) {
-      if (current()) rejected(error);
-      if (access && finishAccess(access, false)) await savedMessage("変更の依頼は受け付けられませんでした。", changes);
+    function reject(error, forbidden = false) {
+      if (access) access.refusal = installRefusalCode(error);
+      const checked = access && finishAccess([access]);
+      if (forbidden) {denied(); return checked?.session;}
+      if (!access) return rejectEditor(editor, error);
+      if (checked) return savedMessage(refusalMessage(), checked);
     }
     function recheck(receipt) {
       form.removeAttribute("aria-busy");
@@ -723,6 +776,9 @@ function installSettingsPanel(current, shortcuts) {
       await settle(final, receipt);
     } catch (error) {
       if (!mayFollow()) return;
+      // A definite refusal of the POST precedes acceptance. A later 403
+      // only denies the receipt read and must leave the request on hold.
+      if (!receipt && !error?.unknown && failure(error)) return reject("forbidden", true);
       if (failure(error)) {denied(); return;}
       if (receipt || error?.unknown) {
         if (current()) recheck(receipt);
@@ -744,7 +800,7 @@ function installSettingsPanel(current, shortcuts) {
     const returning = box.hidden;
     box.hidden = false;
     if (!valid()) return;
-    if (returning && (shortcuts.stampPending?.() || pendingInstallAccess()?.size)) rosterRevision++;
+    if (returning && (shortcuts.stampPending?.() || installAccessState() || waiting.firstChild)) rosterRevision++;
     if (!snapshot) return load();
     if (shownRevision !== rosterRevision) return refreshOperators();
     toolbar.hidden = false;

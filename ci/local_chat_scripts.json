@@ -3847,8 +3847,11 @@
     "installFields",
     "installMacSteps",
     "installModes",
+    "installRefusalCode",
+    "installRefusals",
     "installSettingsPanel",
-    "installTopics"
+    "installTopics",
+    "readInstallAccessReceipt"
    ],
    "needs": {
     "ui_kit.js": [
@@ -3885,6 +3888,7 @@
     "resident_session.js": [
      "checkResidentSession",
      "installAccessChanges",
+     "installAccessState",
      "pendingInstallAccess"
     ]
    },
@@ -4868,6 +4872,7 @@
     "idleTimer",
     "idleUntil",
     "installAccessChanges",
+    "installAccessState",
     "installDeviceButton",
     "isSharedPC",
     "pendingInstallAccess",

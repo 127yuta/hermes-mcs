@@ -976,8 +976,210 @@ async function checkInstallSettings() {
         assert.equal(field(key).closest(".install-section").querySelector("fieldset").disabled, false);
         assert.equal(posts.length, before + 1);
         assert.equal(run("pendingInstallAccess()"), undefined);
-        if (outcome === "rejected") assert.match(content(panel()), /拒否/);
+        if (outcome === "rejected") assert.match(content(panel()), /拒否.*別の変更.*選び直/);
       }
+    }
+    const enterSettings = async () => {
+      await run("showOfficeSettings()");
+      await open().onclick(); await settle();
+    };
+    const disable = async (name, key) => {
+      await select(name);
+      edit(field(key), false);
+      await submit(field(key)); await settle();
+    };
+    const enableBoth = () => {
+      stamps = periodic = hc.stamps = true;
+      run("hcNav.syncSummaryAvailability(true)");
+    };
+    // Two switches can be outstanding. A read started before publication
+    // must not slip between resolving the first and looking up the second.
+    {
+      enableBoth();
+      const before = posts.length, checks = sessionReads;
+      sandbox.awaitOpsReceipt = async () => ({outcome: "unknown"});
+      await enterSettings();
+      await disable("stamps", "stamps.enabled");
+      await disable("periodic", "periodic_summary.enabled");
+      run("hcTurn()");
+      const lookups = [];
+      let releaseSession, releaseReceipt;
+      sandbox.api = async (kind, ...args) => {
+        if (kind === "session" && !releaseSession) {
+          const old = await accessApi(kind, ...args);
+          return new Promise(resolve => {releaseSession = () => resolve(old);});
+        }
+        if (kind !== "ops/receipt") return accessApi(kind, ...args);
+        const key = args[0].command_id;
+        lookups.push(key);
+        if (key === posts[before][1].command_id) return {receipt: {outcome: "applied"}};
+        return new Promise(resolve => {releaseReceipt = resolve;});
+      };
+      const background = run("checkResidentSession({fresh:true})");
+      await settle();
+      stamps = false; version = "1".repeat(64);
+      const first = enterSettings();
+      await settle();
+      assert.deepEqual(lookups, posts.slice(before).map(([, body]) => body.command_id));
+      const retired = panel(), original = content(retired);
+      run("hcTurn()");
+      releaseSession(); await background;
+      assert.equal(hc.stamps, null, "leaving during the second receipt cannot unmask a pre-publication session");
+      assert.equal(hc.summary, null);
+      const next = enterSettings();
+      await settle();
+      assert.equal(lookups.length, 2, "both visits share the in-flight receipt read");
+      releaseReceipt({receipt: {outcome: "rejected", error: "settings_notification_not_configured"}});
+      await Promise.all([first, next]);
+      assert.equal(content(retired), original);
+      assert.equal(sessionReads, checks + 2, "one fresh session reconciles the two resolved changes");
+      assert.equal(hc.stamps, "sending_disabled");
+      assert.equal(hc.summary, true);
+      assert.match(content(panel()), /まとめ配信.*拒否.*通知の接続と送り先/);
+      await select("periodic");
+      assert.equal(field("periodic_summary.enabled").closest("fieldset").disabled, false);
+      assert.equal(run("pendingInstallAccess()"), undefined);
+      assert.equal(posts.length, before + 2);
+    }
+    // Only a definite refusal of the POST releases the hold. A refusal
+    // while looking up an accepted request says nothing about its outcome.
+    {
+      enableBoth();
+      const before = posts.length, checks = sessionReads;
+      sandbox.api = accessApi;
+      sandbox.opsPost = async (route, body) => {
+        posts.push([route, body]);
+        throw Object.assign(new Error("forbidden"), {status: 403});
+      };
+      await enterSettings();
+      await disable("stamps", "stamps.enabled");
+      assert.match(content(panel()), /管理者の権限/);
+      assert.equal(field("stamps.enabled"), null, "the refused panel stays closed");
+      assert.equal(run("pendingInstallAccess()"), undefined);
+      assert.equal(sessionReads, checks + 1);
+      assert.equal(hc.stamps, true, "the fresh session decides access after a refused POST");
+      await enterSettings();
+      assert.match(content(panel()), /スタンプ.*拒否.*管理者の権限とログイン/);
+      await select("stamps");
+      assert.equal(field("stamps.enabled").closest("fieldset").disabled, false);
+      sandbox.opsPost = queue;
+      sandbox.awaitOpsReceipt = (receipt, read) => read(receipt);
+      let response = "forbidden", lookups = 0;
+      sandbox.api = async (kind, ...args) => {
+        if (kind !== "ops/receipt") return accessApi(kind, ...args);
+        lookups++;
+        if (response === "forbidden") throw Object.assign(new Error("forbidden"), {status: 403});
+        return {receipt: {outcome: response}};
+      };
+      await disable("stamps", "stamps.enabled");
+      assert.match(content(panel()), /管理者の権限/);
+      await enterSettings();
+      assert.match(content(panel()), /管理者の権限/);
+      assert.equal(hc.stamps, null);
+      assert.equal(sessionReads, checks + 1);
+      response = "unknown";
+      await enterSettings();
+      await select("stamps");
+      assert.equal(field("stamps.enabled").closest("fieldset").disabled, true);
+      assert.ok(button(panel(), "保存状態を確認"));
+      // Saving another section must leave the outstanding read reachable.
+      sandbox.awaitOpsReceipt = async () => ({outcome: "applied"});
+      await select("team");
+      edit(teamBox(), !team);
+      team = !team; version = "2".repeat(64);
+      await submit(teamBox()); await settle();
+      assert.match(content(panel()), /今回の変更は保存しました/);
+      assert.equal(lookups, 3, "an unrelated save does not poll another request");
+      await select("stamps");
+      const retry = button(panel(), "保存状態を確認");
+      assert.ok(retry && !retry.disabled, "the disabled editor still has a working recheck");
+      assert.equal(field("stamps.enabled").closest("fieldset").disabled, true);
+      response = "applied"; stamps = false; version = "3".repeat(64);
+      retry.focus();
+      await retry.onclick(); await settle();
+      assert.equal(document.activeElement.getAttribute("role"), "status");
+      assert.match(content(document.activeElement), /現在の設定を確認/);
+      assert.equal(button(panel(), "保存状態を確認"), null);
+      assert.equal(field("stamps.enabled").closest("fieldset").disabled, false);
+      assert.equal(hc.stamps, "sending_disabled");
+      assert.equal(lookups, 4);
+      assert.equal(posts.length, before + 3);
+    }
+    // No receipt was returned. Until the values can be verified, keep the
+    // same recovery control and leave another field's focus and draft alone.
+    {
+      enableBoth();
+      const before = posts.length;
+      sandbox.api = accessApi;
+      sandbox.opsPost = async (route, body) => {
+        posts.push([route, body]);
+        throw Object.assign(new Error("connection_lost"), {unknown: true});
+      };
+      await enterSettings();
+      await disable("periodic", "periodic_summary.enabled");
+      run("hcTurn()");
+      await run("checkResidentSession({fresh:true})");
+      assert.equal(hc.summary, null);
+      await enterSettings();
+      await select("periodic");
+      assert.equal(field("periodic_summary.enabled").closest("fieldset").disabled, true);
+      const retry = button(panel(), "保存状態を確認");
+      retry.focus();
+      await retry.onclick();
+      assert.equal(button(panel(), "保存状態を確認"), retry);
+      assert.equal(document.activeElement, retry);
+      await select("collection");
+      const other = field("self_posts");
+      edit(other, true);
+      late = true;
+      retry.focus();
+      const checking = retry.onclick();
+      await settle();
+      other.focus();
+      periodic = false; version = "4".repeat(64);
+      late(settings()); late = null;
+      await checking; await settle();
+      assert.equal(hc.summary, false);
+      assert.equal(field("self_posts"), other);
+      assert.equal(other.checked, true);
+      assert.equal(document.activeElement, other);
+      assert.equal(button(panel(), "保存状態を確認"), null);
+      assert.equal(posts.length, before + 1);
+      edit(other, false);
+      sandbox.opsPost = queue;
+    }
+    // A detached editor cannot deliver its own rejection. Carry only a
+    // known reason to the same login, even if another login visits first.
+    for (const error of ["settings_invalid", "synthetic-unlisted-message"]) {
+      enableBoth();
+      const before = posts.length, login = hc.login;
+      let resolveReceipt;
+      sandbox.api = accessApi;
+      sandbox.awaitOpsReceipt = () => new Promise(resolve => {resolveReceipt = resolve;});
+      await enterSettings();
+      await select("periodic");
+      edit(field("periodic_summary.enabled"), false);
+      const writing = submit(field("periodic_summary.enabled"));
+      await settle();
+      const retired = panel(), original = content(retired);
+      run("hcTurn()");
+      resolveReceipt({outcome: "rejected", error});
+      await writing;
+      assert.equal(content(retired), original);
+      assert.equal(hc.summary, true);
+      assert.deepEqual([...run("installAccessState()").failures.values()],
+        [error === "settings_invalid" ? error : "unknown"], "retain only recognized codes across screens");
+      hc.login = "synthetic-other-login";
+      await enterSettings();
+      assert.doesNotMatch(content(panel()), /拒否|synthetic-unlisted-message/);
+      hc.login = login;
+      await enterSettings();
+      assert.match(content(panel()), error === "settings_invalid" ?
+        /まとめ配信.*拒否.*設定の組み合わせ/ : /まとめ配信.*拒否.*配信元のMac/);
+      assert.doesNotMatch(content(panel()), /synthetic-unlisted-message|合成の変更理由|入力は残っています/);
+      await select("periodic");
+      assert.equal(field("periodic_summary.enabled").closest("fieldset").disabled, false);
+      assert.equal(posts.length, before + 1);
     }
     sandbox.api = originalApi;
     sandbox.awaitOpsReceipt = async () => ({outcome: "applied"});

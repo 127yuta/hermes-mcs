@@ -73,12 +73,16 @@ let checkingSession = null, sessionRevision = 0, sessionUnreachable = false;
 // between the receipt and publication must not restore the old send buttons.
 const stampOperatorChanges = new WeakMap();
 // Both the receipt and publication can lag behind a settings request. Keep
-// only the closed settings and receipt identifiers for this login, never a
-// form, free text, reason or authentication token.
+// only the closed settings, receipt identifiers, in-flight receipt read and
+// fixed refusal codes for this login. Never store a form, free text or token.
 const installAccessChanges = new WeakMap();
-function pendingInstallAccess() {
+function installAccessState() {
   const entry = installAccessChanges.get(hc.user);
-  return entry?.login === hc.login ? entry?.switches : undefined;
+  return entry?.login === hc.login ? entry : undefined;
+}
+function pendingInstallAccess() {
+  const switches = installAccessState()?.switches;
+  return switches?.size ? switches : undefined;
 }
 function sessionStampPermission(value) {
   if (pendingInstallAccess()?.has("stamps.enabled")) return null;
