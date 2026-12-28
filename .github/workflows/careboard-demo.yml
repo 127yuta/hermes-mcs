@@ -404,7 +404,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.14.11"
-      - name: Verify PR target, fork isolation, and Access protection
+      # Hand off reviewed, non-secret JSON only. No PR checkout or downloads from a different run.
+      - name: Check the prepared preview and Access inventory without deploying
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -416,27 +417,43 @@ jobs:
           PREVIEW_URL: ${{ vars.CAREBOARD_PREVIEW_URL }}
           ACCESS_APP_ID: ${{ vars.CAREBOARD_PREVIEW_ACCESS_APP_ID }}
           ACCESS_ENABLED: ${{ vars.CAREBOARD_PREVIEW_ACCESS_ENABLED }}
+          ARTIFACT: ${{ vars.CAREBOARD_PREVIEW_ARTIFACT }}
+          POLICY: ${{ vars.CAREBOARD_PREVIEW_POLICY }}
+          LEDGER: ${{ vars.CAREBOARD_PREVIEW_LEDGER }}
+          TTL_HOURS: ${{ vars.CAREBOARD_PREVIEW_TTL_HOURS }}
           APPLY: ${{ inputs.apply }}
         run: |
           set -euo pipefail
+          umask 077
+          [[ -z "$ARTIFACT" ]] || printf '%s' "$ARTIFACT" > "$RUNNER_TEMP/input-artifact.json"
+          [[ -z "$POLICY" ]] || printf '%s' "$POLICY" > "$RUNNER_TEMP/input-policy.json"
+          [[ -z "$LEDGER" ]] || printf '%s' "$LEDGER" > "$RUNNER_TEMP/input-ledger.json"
           args=(--repo "$GH_REPO" --pr "$PR_NUMBER" --head-sha "$HEAD_SHA" --actor "$ACTOR"
                 --merge-sha "$MERGE_SHA" --approved-sha "$APPROVED_SHA"
                 --preview-url "${PREVIEW_URL:-}" --access-app-id "${ACCESS_APP_ID:-}"
-                --ledger "$RUNNER_TEMP/preview-ledger.json")
+                --artifact "$RUNNER_TEMP/input-artifact.json" --policy "$RUNNER_TEMP/input-policy.json"
+                --ledger "$RUNNER_TEMP/input-ledger.json" --ledger-out "$RUNNER_TEMP/preview-ledger.json")
+          [[ -z "$TTL_HOURS" ]] || args+=(--ttl-hours "$TTL_HOURS")
           [[ "${ACCESS_ENABLED:-}" != "true" ]] || args+=(--access-enabled)
           [[ "${APPLY:-}" != "true" ]] || args+=(--apply)
-          python3 -IB scripts/development/careboard_demo/cloudflare/preview.py plan "${args[@]}" > "$RUNNER_TEMP/preview-plan.json"
+          status=0
+          python3 -IB scripts/development/careboard_demo/cloudflare/preview.py plan "${args[@]}" > "$RUNNER_TEMP/preview-plan.json" || status=$?
+          echo '手元での確認に限定しています。配備は行いません。台帳は確認後に手動で引き継ぎます。' >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.reason // .state' "$RUNNER_TEMP/preview-plan.json" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - name: Keep the preview verification record
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: careboard-preview-plan-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/preview-*.json
+          path: |
+            ${{ runner.temp }}/preview-plan.json
+            ${{ runner.temp }}/preview-ledger.json
           retention-days: 30
           if-no-files-found: ignore
 
   cleanup:
-    # Check the job-local ledger on main. No previous job's ledger or deletion credentials are loaded.
+    # Only the reviewed ledger handed over by the operator. No deletion or Access changes.
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.action == 'preview-cleanup'))
@@ -457,18 +474,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ inputs.pr_number }}
+          LEDGER: ${{ vars.CAREBOARD_PREVIEW_LEDGER }}
           APPLY: ${{ inputs.apply }}
         run: |
           set -euo pipefail
-          args=(--repo "$GH_REPO" --ledger "$RUNNER_TEMP/preview-ledger.json")
+          umask 077
+          [[ -z "$LEDGER" ]] || printf '%s' "$LEDGER" > "$RUNNER_TEMP/input-ledger.json"
+          args=(--repo "$GH_REPO" --ledger "$RUNNER_TEMP/input-ledger.json" --ledger-out "$RUNNER_TEMP/preview-ledger.json")
           [[ -z "${PR_NUMBER:-}" ]] || args+=(--pr "$PR_NUMBER")
           [[ "${APPLY:-}" != "true" ]] || args+=(--apply)
-          python3 -IB scripts/development/careboard_demo/cloudflare/preview.py cleanup "${args[@]}" > "$RUNNER_TEMP/preview-cleanup.json"
+          status=0
+          python3 -IB scripts/development/careboard_demo/cloudflare/preview.py cleanup "${args[@]}" > "$RUNNER_TEMP/preview-cleanup.json" || status=$?
+          echo '失効候補の照合だけを行います。Worker の削除や Access の変更は行いません。' >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.reason // .state' "$RUNNER_TEMP/preview-cleanup.json" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - name: Keep the preview cleanup record
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: careboard-preview-cleanup-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/preview-cleanup.json
+          path: |
+            ${{ runner.temp }}/preview-cleanup.json
+            ${{ runner.temp }}/preview-ledger.json
           retention-days: 30
           if-no-files-found: ignore
