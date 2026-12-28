@@ -164,7 +164,7 @@ def changes(db, patient_id, limit=20, *, start=None, end=None):
     headers = prescriptions.history_headers(db, patient_id)
     _, pairs = change_pairs(headers, start, end)
     keys = {key for pair in pairs for key in pair}
-    stored, groups, mixes = prescriptions.stored_course_parts(db, tuple(keys))
+    stored, groups, mixes = prescriptions.stored_course_parts(db, tuple(keys), positions=True)
     lines = {key: [] for key in keys}
     marked = {key for key in keys if groups[key] or mixes[key]}
     for row in stored:
@@ -178,6 +178,7 @@ def changes(db, patient_id, limit=20, *, start=None, end=None):
     for header in headers:
         key = header["prescription_id"]
         if key in detailed:
+            prescriptions.index_prep_members(lines[key], groups[key])
             courses[key] = {"issued_on": header["issued_on"], "prep_groups": groups[key], "mixes": mixes[key],
                             "lines": [prescriptions._line(row, for_review=True) for row in lines.pop(key)]}
     # A plain course still contributes to the warning, even when both neighbours are plain.
@@ -194,7 +195,7 @@ def _plain_unreadable(courses):
     for lines in courses:
         readable = bool(lines)
         for row in lines:
-            signature = row[1:]  # All stored line fields, excluding only prescription_id.
+            signature = row[2:]  # Exclude prescription_id and the stored position.
             if signature not in checked:
                 checked[signature] = copying.comparable(prescriptions._line(row, for_review=True))
             if not checked[signature]:

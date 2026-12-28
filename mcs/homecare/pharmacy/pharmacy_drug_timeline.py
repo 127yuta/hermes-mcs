@@ -230,7 +230,9 @@ def _course_changes(previous, current, renames):
                                           current_groups=current["prep_groups"], ignored=IGNORED,
                                           include_line_pairs=compare_instructions)
     texts, marks = iter(found["differences"]), found["marks"]
-    by_position = {line["position"]: [] for line in current["lines"]}
+    # Comparison marks use row numbers. The timeline links to the stored keys, which can have gaps.
+    keys = {i: line["position"] for i, line in enumerate(current["lines"], 1)}
+    by_position = {key: [] for key in keys.values()}
     for key, after in renames.items():
         old = next(line for line in previous["lines"] if drug_key(line) == key)
         after_key = drug_key(after)
@@ -244,10 +246,10 @@ def _course_changes(previous, current, renames):
         text = next(texts)
         position = mark["position"]
         if mark["state"] == "added":
-            added.add(position)
+            added.add(keys[position])
         # A newly seen drug already has its own label. Keep additions of another usage and uncertain matches.
         if mark["state"] != "added" or drug_key(current["lines"][position - 1]) in prior_keys:
-            by_position[position].append(text)
+            by_position[keys[position]].append(text)
     for mark in marks["missing"]:
         text = next(texts)
         index = mark["position"] - 1
@@ -261,7 +263,7 @@ def _course_changes(previous, current, renames):
         if not mark["positions"]:
             current["course_changes"].append(_restore_previous_names(text, mark, before, previous["lines"]))
         for position in mark["positions"]:
-            by_position[position].append(text)
+            by_position[keys[position]].append(text)
     if compare_instructions:
         # A manual join allows the bars to share a row, not the prescriptions to inherit each other's orders.
         pairs = {old: new for old, new in found["line_pairs"].items()
@@ -273,7 +275,7 @@ def _course_changes(previous, current, renames):
             if not notice["current_positions"]:
                 current["course_changes"].append(notice["summary"])
             for position in notice["current_positions"]:
-                by_position[position].append(notice["summary"])
+                by_position[keys[position]].append(notice["summary"])
     return by_position, added
 
 

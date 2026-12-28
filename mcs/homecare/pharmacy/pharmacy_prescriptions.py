@@ -223,22 +223,40 @@ def public_record(record):
             if key in _PUBLIC_FIELDS or (key in _PROVENANCE_FIELDS and value is not None)}
 
 
+def index_prep_members(lines, groups):
+    """Replace stored member keys in freshly read groups with the row numbers used in forms and comparisons."""
+    if not groups:
+        return
+    numbers = {line["position"]: index for index, line in enumerate(lines, 1)}
+    for group in groups:
+        try:
+            group["positions"] = [numbers[key] for key in group["positions"]]
+        except KeyError:
+            # A missing member must never select a different drug at the same ordinal.
+            raise InvalidFields([f"prep_groups.{group['group_no']}.positions"]) from None
+
+
 def _with_lines(db, rows, *, for_review=False, positions=False):
     """Prescription rows with their lines, groups and mixes, each read in one query for all of them.
 
     ``rp_numbers`` is the rp of each line as read (stored, or grouped for old data); it is never written back.
-    ``positions`` adds each line's stored position for readers that match lines to groups or bars by it (the
-    timeline); every other reply keeps its shape and digest."""
+    ``positions`` also exposes the stored key for links and timeline bars. Preparation groups always index
+    the ordered lines, including in prescriptions with gaps in their stored keys."""
     rows = [dict(row) for row in rows]
     instruction_store.attach(db, "prescription", rows)
     paper_lifecycle.attach_paper_origins(db, rows)
     rows = [public_record(row) for row in rows]
     ids = tuple(row["prescription_id"] for row in rows)
     lines = {key: [] for key in ids}
-    stored, groups, mixes = stored_course_parts(db, ids, positions=positions)
+    stored, groups, mixes = stored_course_parts(db, ids, positions=True)
     for line in stored:
         decoded = _line(line, for_review=for_review)
         lines[decoded.pop("prescription_id")].append(decoded)
+    for key, course in lines.items():
+        index_prep_members(course, groups[key])
+        if not positions:
+            for line in course:
+                del line["position"]
     return [{**row, "lines": lines[key], "prep_groups": groups[key], "mixes": mixes[key],
              "rp_numbers": rp.rp_numbers(lines[key])} for row, key in zip(rows, ids)]
 

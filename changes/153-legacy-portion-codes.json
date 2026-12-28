@@ -6,12 +6,14 @@
   "details": [
     "同じ薬が紙の処方箋に複数回載っている場合は、行の除外で変わる剤番号に頼らず、服用日数や用法、各回の量を照合します。",
     "明細や原本を訂正するときの確認手順は変わりません。",
-    "旧形式の処方の行番号を振り直した場合も服用時点を保ちます。行番号が変わった調剤資料は、従来どおり再照合が必要です。",
+    "旧形式の処方で行番号が飛んでいても、訂正時に服用時点と粉砕や一包化の対象を保ちます。年表でも、該当する薬に変更点を表示します。行番号が変わった調剤資料は、従来どおり再照合が必要です。",
     "登録時に原本との対応を保存した処方では、これまでどおりその対応を使います。"
   ],
   "refs": [
     "mcs/homecare/pharmacy/pharmacy_paper_lifecycle.py",
     "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_prep.py",
+    "mcs/homecare/pharmacy/pharmacy_drug_timeline.py",
     "tests/homecare/test_pharmacy_legacy_portion_codes.py"
   ]
 }

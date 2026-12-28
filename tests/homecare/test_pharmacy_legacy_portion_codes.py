@@ -13,7 +13,9 @@ from homecare_testkit import REGISTRY, connect, staff, staff_and_patient
 import pharmacy_api
 import pharmacy_copy as copying
 import pharmacy_dispensing_comparison as comparison
+import pharmacy_drug_timeline as timeline
 import pharmacy_paper_lifecycle as paper
+import pharmacy_prep as prep
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rx_products as products
 import pharmacy_sources as sources
@@ -116,6 +118,85 @@ class TestLegacyPortionCodes(TestCase):
 
     def test_note_keeps_stored_codes_even_when_the_paper_row_is_ambiguous(self):
         self._clerk_memo(_origin(first_days=14))
+
+    def _gaps(self):
+        values = {"patient_id": self.pid, "issued_on": "2026-12-01", "institution": "合成診療所",
+                  "prescription_kind": "regular",
+                  "lines": [line("合成薬A", days=14), line("合成薬B", drug_code="690000002", days=14)]}
+        prescriptions.create(self.db, values, actor=self.actor)
+        values.update(issued_on="2026-12-17", prep_groups=[
+            {"group_no": 1, "kind": "crush", "positions": [1]},
+            {"group_no": 2, "kind": "one_pack", "positions": [2]}])
+        saved = prescriptions.create(self.db, values, actor=self.actor)
+        key = saved["prescription_id"]
+        with transaction(self.db):
+            for table in ("pharmacy_prescription_lines", "pharmacy_prescription_prep_members"):
+                self.db.execute(f"UPDATE {table} SET position=3 WHERE prescription_id=? AND position=2", (key,))
+                self.db.execute(f"UPDATE {table} SET position=2 WHERE prescription_id=? AND position=1", (key,))
+        return saved
+
+    def _group_drugs(self, key):
+        return [tuple(row) for row in self.db.execute(
+            "SELECT group_no, position, drug_name FROM pharmacy_prescription_prep_members "
+            "JOIN pharmacy_prescription_lines USING (prescription_id, position) "
+            "WHERE prescription_id=? ORDER BY group_no", (key,))]
+
+    def _check_timeline(self, key, first):
+        report = timeline.timeline(self.db, self.pid, start="2026-12-01", end="2026-12-31", today="2026-12-24")
+        changes = {item["position"]: " ".join(item["changes"] or [])
+                   for row in report["rows"] for item in row["items"] if item["prescription_id"] == key}
+        self.assertIn("粉砕", changes[first])
+        self.assertNotIn("粉砕", changes[first + 1])
+        self.assertIn("一包化", changes[first + 1])
+        self.assertNotIn("一包化", changes[first])
+        self.assertEqual(report["prep_changes"], prep.changes(
+            self.db, self.pid, start="2026-12-01", end="2026-12-31")["items"])
+
+    def test_note_cannot_move_a_crush_mark_to_the_next_drug(self):
+        key = self._gaps()["prescription_id"]
+        with transaction(self.db):
+            for table in ("pharmacy_prescription_prep_members", "pharmacy_prescription_prep_groups"):
+                self.db.execute(f"DELETE FROM {table} WHERE prescription_id=? AND group_no=2", (key,))
+        self.assertEqual(self._group_drugs(key), [(1, 2, "合成薬A")])
+        prescriptions.update(self.db, key, {"note": "合成メモ"}, expected_version=1, actor=self.actor)
+        self.assertEqual(self._group_drugs(key), [(1, 1, "合成薬A")])
+
+    def test_gaps_follow_the_same_drugs_through_preview_and_save(self):
+        saved = self._gaps()
+        key = saved["prescription_id"]
+        values = {"note": "合成メモ"}
+        shown = prescriptions.draft(self.db, values, prescription_id=key)
+        self.assertEqual(shown["prep_groups"], saved["prep_groups"])
+        self.assertEqual(self._group_drugs(key), [(1, 2, "合成薬A"), (2, 3, "合成薬B")])
+        result = prescriptions.update(self.db, key, values, expected_version=1, actor=self.actor,
+                                      expected_digest=shown["digest"])
+        self.assertEqual(self._group_drugs(key), [(1, 1, "合成薬A"), (2, 2, "合成薬B")])
+        self.assertEqual(result["lines"], saved["lines"])
+        self._check_timeline(key, 1)
+
+    def test_gapped_history_and_editor_agree_with_the_original_timeline(self):
+        saved = self._gaps()
+        key = saved["prescription_id"]
+        self._check_timeline(key, 2)
+        current = prescriptions.prescription(self.db, key)
+        self.assertEqual(current["prep_groups"], saved["prep_groups"])
+        self.assertTrue(all("position" not in row for row in current["lines"]))
+        echoed = {k: current[k] for k in ("lines", "prep_groups", "mixes")}
+        draft = prescriptions.draft(self.db, echoed, prescription_id=key)
+        self.assertEqual(draft["prep_groups"], saved["prep_groups"])
+        prescriptions.update(self.db, key, echoed, expected_version=1, actor=self.actor,
+                             expected_digest=draft["digest"])
+        self.assertEqual(self._group_drugs(key), [(1, 1, "合成薬A"), (2, 2, "合成薬B")])
+
+    def test_missing_group_member_is_not_reassigned_to_a_different_drug(self):
+        key = self._gaps()["prescription_id"]
+        with transaction(self.db):
+            self.db.execute("UPDATE pharmacy_prescription_prep_members SET position=1 "
+                            "WHERE prescription_id=? AND group_no=1", (key,))
+        with self.assertRaises(InvalidFields) as missing:
+            prescriptions.update(self.db, key, {"note": "合成メモ"}, expected_version=1, actor=self.actor)
+        self.assertIn("prep_groups.1.positions", missing.exception.fields)
+        self.assertEqual(self._group_drugs(key), [(2, 3, "合成薬B")])
 
     def test_replacing_noncontiguous_positions_keeps_the_stored_times(self):
         before = self._history(_origin(first_days=14), stored=True)
