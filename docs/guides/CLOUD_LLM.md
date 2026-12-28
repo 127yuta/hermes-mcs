@@ -10,9 +10,13 @@
 
 | サービス | `.env` の変数名 | キーがある場合の追加処理 | 処理対象 |
 |---|---|---|---|
-| Jev | `TYPESAFE_API_KEY` | 意味解析はキーなしでもローカル（既定 `semantic.judge=local`）で `semantic.mode=assist`。キーを登録すると `semantic.judge` 省略時は外部Jevの確認を使用（`semantic.judge=local` 明示時は外部送信しない） | 外部Jevによる意味チェック |
-| Anthropic | `MCS_ANTHROPIC_API_KEY` | `cloud_llm.mode=on` | 患者コンテキストの作成・更新と、その品質修復（[保存済み投稿の初回抽出・再抽出と意味解析](#stored-post-extraction)も、必要な費用上限がある間は既定で送る。`semantic.judge=local` の間は意味解析とその要約を新たに送らない） |
+| Jev | `TYPESAFE_API_KEY` | `semantic.mode` の既定は `assist`。`semantic.judge` と `semantic.mode` を両方省略すると、利用できるJevキーがあればJev、なければこのMacで判定 | 外部Jevによる意味チェック |
+| Anthropic | `MCS_ANTHROPIC_API_KEY` | `cloud_llm.mode=on` | 患者コンテキストの作成・更新と品質修復。必要な費用上限がある間は[保存済み投稿の初回抽出・再抽出](#stored-post-extraction)も既定で送信。意味解析の未処理分と要約は判定先がJevの場合に限る |
 | OpenAI | `MCS_OPENAI_API_KEY` | `cloud_llm.mode=on` | 選択した場合、Anthropicと同じ処理対象 |
+
+`semantic.judge` を指定すると、その判定先を使います。`semantic.mode` だけを指定した場合の判定先はJevです。Jevキーがなければ外部での判定を省略します。`semantic.mode=off` は意味解析全体を止めます。
+
+判定先と動作モードを両方省略した状態でJevキーを追加しても、実行中のローカル判定はこのMacで続けます。次の処理からの判定先はJevです。送信範囲や費用上限などの条件を満たすと、過去の投稿や要約のうち未処理のものもAnthropicまたはOpenAIに送られることがあります。`mcs setup api-keys` ではキーの入力前にこの点を案内します。
 
 キーはMCSの導入先にある `.env` に保存し、所有者だけが読み書きできる権限 `0600` にしてください。
 通常ファイル・所有者・権限・サイズを確認して読み取ります。同じキーの行が複数ある場合や、値に空白・制御文字がある場合も読みません。プロセス環境やHermesのキーは流用しません。
@@ -54,7 +58,7 @@ Jevキーの追加は `summary_mode`、`loop_mode`、`extract_qc`、canonicalへ
 
 `mcs setup api-keys` の「1」でキーを非表示入力し、「5」で利用先・優先順位・API別予算を設定できます。
 新規導入・更新後のキー設定でもOpenAIを登録できます。キーは既存の認証情報と同じMCS専用 `.env` に保存します。
-OpenAIでモデルもprofileも指定していない場合の既定は、背景抽出・意味解析・患者コンテキストに `gpt-6-luna`（推論 `medium`）、正式な品質確認で必要になった有限の修復に `gpt-6.2-sol`（`high`）です。`cloud_llm.model` にモデルを明示し、用途別のprofileを指定しない場合はその明示モデルを保持します（`gpt-6-luna` は従来の推論 `low`、`gpt-6.2-sol` は `sol62-medium`、`gpt-6.1-sol` は `sol-medium`）。上位モデルの `gpt-6.2-sol`（`medium`）や以前の `gpt-6.1-sol` は profile `sol62-medium`・`sol-medium`・`sol-high` でも選べます。新着投稿の抽出と意味解析はローカルで処理し、保存済みの過去分は費用上限がある間、既定でクラウドへ送ります。添付OCRの新規クラウド送信は再開しません。過去のクラウド記録の読み取り・回復も維持します。
+OpenAIでモデルもprofileも指定していない場合の既定は、背景抽出・意味解析・患者コンテキストに `gpt-6-luna`（推論 `medium`）、正式な品質確認で必要になった有限の修復に `gpt-6.2-sol`（`high`）です。`cloud_llm.model` にモデルを明示し、用途別のprofileを指定しない場合はその明示モデルを保持します（`gpt-6-luna` は従来の推論 `low`、`gpt-6.2-sol` は `sol62-medium`、`gpt-6.1-sol` は `sol-medium`）。上位モデルの `gpt-6.2-sol`（`medium`）や以前の `gpt-6.1-sol` は profile `sol62-medium`・`sol-medium`・`sol-high` でも選べます。新着投稿の抽出と意味解析にはAnthropic・OpenAIを使いません。保存済み投稿の抽出は必要な費用上限がある間、既定でクラウドに送ります。意味解析の未処理分と要約には、判定先がJevであることも必要です。添付OCRの新規クラウド送信は再開しません。過去のクラウド記録の読み取り・回復も維持します。
 用途別の最大出力は順に8192・16384・32768トークンで、推論トークンも含みます。用途別のprofile指定があればその設定を優先します。Anthropicでは用途別profileが常に適用され、profileを設定していない用途は `cloud_llm.model` の指定有無にかかわらず既定値（再抽出・意味解析・患者コンテキストがHaiku 5.5 medium、品質修復がSonnet 5.6 high）になります。Anthropicのprofileは `haiku-medium`・`sonnet56-medium`・`sonnet56-high`（Sonnet 5.6）と `sonnet-medium`・`sonnet-high`（Sonnet 5.5）から選べます。`sonnet-medium`・`sonnet-high` を明示した設定はSonnet 5.5のまま動きます。
 提供元別の設定に分けていない `config.json` で `auto` を使う場合、`cloud_llm.model` の指定はそのモデルの提供元だけに適用し、もう一方の提供元は自分の既定のモデルを使います。`provider` に別の提供元を明示した場合と、`auto` で `provider_order` にない提供元のモデルを指定した場合は、設定の誤りとして送信を止めます。
 
@@ -185,7 +189,9 @@ AnthropicとOpenAIを合わせた費用上限の既定値は、1日40ドル・1�
 - 終了日時を過ぎると新しい送信を始めません。送信中の要求は最後まで処理し、保存条件を満たす結果を保存します。
 - 期間予算の期間は、開始から61日までです。使用額の記録は62日で削除されるため、開始から61日を過ぎると使用額を確かめられないとして送信を止め、`check` に `window_history_unverified` と表示します。
 - `cloud-llm plan`・`estimate` の `period_budget` に、期間の開始・予算・その時点の使用額（予約中の最大額を含む）を表示します。
-- `budget`・`plan`・`estimate` の `reextract_backlog_blockers`・`semantic_backlog_blockers` には、送信を妨げる設定上の理由（項目がなく費用上限が足りない場合の `spending_caps_missing` など）を表示します。`null` で止めた場合は何も表示しません。`budget` は、項目がない場合の終了日時を `default` と表示します。APIキーや現在の会計状態を含む送信可否の確認は `check` を使います。
+- `budget`・`plan`・`estimate` の `reextract_backlog_blockers`・`semantic_backlog_blockers` には、送信を妨げる設定上の理由（項目がなく費用上限が足りない場合の `spending_caps_missing` など）を表示します。`null` で止めた場合は、その経路の理由欄は空です。`budget` は、項目がない場合の終了日時を `default` と表示します。APIキーや現在の会計状態を含む送信可否の確認は `check` を使います。
+- 判定先がJevキーの有無で決まり、設定上は意味解析の送信を妨げる条件がない場合は `semantic_backlog_condition` に `semantic_judge_depends_on_jev_key` と表示します。この表示だけではキーの有無は分かりません。
+- `plan`・`estimate` で意味解析の見積りが0件のときは、`routes.semantic_backlog.estimate_basis` で集計の有無を確認できます。ローカル判定で集計を省いたときは、自動選択なら `semantic_judge_depends_on_jev_key`、`semantic.judge=local` を指定した場合は `semantic_judge_local` と表示します。実際に集計した場合は `two_calls_per_pending_job_before_cache_repairs_and_thread_context` です。
 
 費用の上限は、次のコマンドで表示・設定できます。CodexやClaude Codeからもそのまま実行でき、共通の費用設定は認証された設定変更経路で保存されます。
 
@@ -236,7 +242,7 @@ AnthropicとOpenAIを合わせた費用上限の既定値は、1日40ドル・1�
 手動で有効なmodeを指定する場合は、対象も明示してください。`project_ids` はMCSのチャットルームのID（部屋ID）の一覧です。
 `null` はすべての部屋、`[]` は対象なしです。`exclude_project_ids` に部屋IDを指定すると、その部屋をクラウドへの送信対象から外します。既定では除外の指定はありません。
 「LLM稼働状況」とAPIキーの確認画面に表示する「除外指定」は、設定にある部屋IDの件数です。患者数や送信実績とは別に数えます。同じ患者の部屋が複数ある場合も、送信範囲は部屋ごとに決まります。
-`routes` では `patient_context`、`reextract`、`semantic_backlog` を選べます。省略時はすべてを対象にします。クラウドへの新規送信は、`patient_context` の患者コンテキスト作成・更新とその品質修復のほか、`reextract`・`semantic_backlog` でも行います。`reextract`・`semantic_backlog` の新規送信は、上記の費用上限があり、それぞれの終了日時を過ぎておらず `null` で止めていない間だけです。これらのroute指定は過去のクラウド結果・送信結果不明の要求・会計記録を読み取り、回復できるか確認する対象範囲でもあります。モデルは利用先と用途に応じて選びます。OpenAIの既定は上記の用途別モデルです。
+`routes` では `patient_context`、`reextract`、`semantic_backlog` を選べます。省略時はすべてを対象にします。クラウドへの新規送信は、`patient_context` の患者コンテキスト作成・更新とその品質修復のほか、`reextract`・`semantic_backlog` でも行います。`reextract`・`semantic_backlog` の新規送信は、上記の費用上限があり、それぞれの終了日時を過ぎておらず `null` で止めていない間だけです。`semantic_backlog` では、実際の判定先がJevの場合に限り、要約を含む未処理分を新たに送ります。これらのroute指定は過去のクラウド結果・送信結果不明の要求・会計記録を読み取り、回復できるか確認する対象範囲でもあります。モデルは利用先と用途に応じて選びます。OpenAIの既定は上記の用途別モデルです。
 
 リアルタイム枠の投稿抽出と意味解析はローカルで処理します。取り込み・通知・編集を観測してから10分未満の処理対象は、即時処理用にローカルへ残します。背景枠に回った過去分の個別抽出と意味解析は、費用上限がない間と、終了日時や `null` で止めた間はローカルで継続します。クラウドでは患者コンテキストを作成・更新し、送信できる間は保存済み投稿の初回抽出・再抽出と意味解析も処理します。品質修復、人承認、再試行、保留の既存条件は維持します。
 

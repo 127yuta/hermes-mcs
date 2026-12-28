@@ -65,7 +65,7 @@ v1.5.2で画面から予約した場合は、先に「更新の管理」で受�
 - 抽出監査（`extraction_audit`）の参照統計では、要約の読み取りに使う `mcs_queries.py` も定義の一部です。更新後は承認済みの参照名を `NAME` に設定して `"$PY" "$REPO/mcs/ops/mcs_refstats.py" verify --name "$NAME"` で確認します。`definition_changed` なら数値は比較できません。[開発手順書](../development/DEVELOPMENT.md)の「承認済み参照セットによる統計検証」に沿って同じ条件で `capture` し直し、担当者が内容を確認して再承認します。
 - 抽出評価の対象を固定している場合も、旧版の記録では `audit_cohort.py compare` が `definition_changed` で止まります。更新後の `mcs/extract/eval/audit_cohort.py` で、比較元のスナップショットから評価対象を固定し直してください（`pin`）。`pin` と `compare` には同じ推論版を使います。
 - 投稿の抽出・意味解析・抽出チェックで失敗が続いた項目は、同じ入力での最後の失敗から6時間以上たつと定期処理が確認します。試行回数や記録の条件を満たすものだけを順に処理待ちに戻します。旧版で失敗した新着の意味解析は、元のスレッド、入力、未使用の通知記録を照合できる場合に限ります。保留中の要約通知は自動で再送しません。
-- `semantic.judge=local` の間は意味解析やその要約を新たにクラウドへ送りません。要約の入力が以前の要求と一致する場合は、保存済みの回答から復旧できることがあります。[保存済み投稿の初回抽出と再抽出の送信](CLOUD_LLM.md#stored-post-extraction)は別の設定です。
+- このMacで判定する間は、意味解析やその要約を新たにクラウドへ送りません。`semantic.judge=local` を指定した場合と、`semantic.judge`・`semantic.mode` を両方省略してJevキーがない場合が該当します。要約の入力が以前の要求と一致すれば、保存済みの回答から復旧できることがあります。[保存済み投稿の初回抽出と再抽出の送信](CLOUD_LLM.md#stored-post-extraction)は別の設定です。
 
 <a id="recovery-tool-153"></a>
 
