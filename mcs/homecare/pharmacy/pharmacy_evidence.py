@@ -8,9 +8,6 @@ import pharmacy_prescriptions
 from pharmacy_record_fields import LABELS, TEXT_LIMITS
 from site_time import JST
 
-# Do not search linked source snapshots, which have independent permissions.
-_PROBLEM_FIELDS = {"title": "薬学的課題", "assessment": "評価"}
-
 
 def window(params):
     """Require two explicit dates and apply the drug timeline's inclusive two-year limit."""
@@ -45,13 +42,6 @@ def rows(db, patient, source, start, end, position, *, detail):
                    l.*
             FROM pharmacy_prescriptions p JOIN pharmacy_prescription_lines l USING(prescription_id)
             WHERE p.patient_id=? AND p.{pharmacy_prescriptions.EFFECTIVE} AND p.issued_on BETWEEN ? AND ?"""
-    elif source == "problems":
-        # A month or an unknown start date must not turn into an invented event on the first.
-        labels = _PROBLEM_FIELDS
-        start, end = timestamps(start, end)
-        sql = """
-            SELECT created_at at_key,problem_id evidence_id,0 line_no,version,updated_at,title,assessment
-            FROM pharmacy_problems WHERE patient_id=? AND created_at>=? AND created_at<?"""
     else:
         raise ValueError("bad_search_filter")
     sql += f" {where} ORDER BY at_key DESC,evidence_id DESC,line_no DESC"

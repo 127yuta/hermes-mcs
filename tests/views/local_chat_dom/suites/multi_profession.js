@@ -459,8 +459,11 @@ async function checkActiveEntries() {
       assert.equal(buttons.includes("処方箋の受取画面を開く"), active.includes(pharmacy));
       assert.equal(buttons.includes("看護記録へ"), active.includes(nursing));
       const sources = content(sandbox.patientEvidenceSection(patient, () => true, () => {}).box.querySelector("select"));
+      assert.equal(sources.includes("訪問記録"), active.includes(pharmacy));
       assert.equal(sources.includes("処方行"), active.includes(pharmacy));
+      assert.doesNotMatch(sources, /薬学的課題/);
       assert.equal(sources.includes("看護記録"), active.includes(nursing));
+      assert.ok(sources.includes("MCS投稿"));
       const groups = sandbox.careSearchGroups();
       assert.equal(groups.includes("prescriptions"), active.includes(pharmacy));
       assert.equal(groups.includes("nursing_notes"), active.includes(nursing));

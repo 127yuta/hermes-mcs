@@ -412,10 +412,10 @@ hc.registerModule("pharmacy", {
   },
   sectionSummary: "訪問・処方・書類",
   sheetJumpLabel: "処方",
-  evidenceSources: {records: "訪問記録", prescriptions: "処方行", problems: "薬学的課題"},
+  evidenceSources: {records: "訪問記録", prescriptions: "処方行"},
   evidenceSearch: {
     placeholder: "薬の名前や中止理由",
-    prompt: "空白で区切ると、すべての語を含む記録を探します。期間は最長731日です。訪問日、処方の発行日、課題の登録日、投稿日で絞ります。",
+    prompt: "確定した訪問記録、取り消していない処方、本人の部屋で閲覧できるMCS投稿が対象です。訪問日、処方の発行日、投稿日で絞ります（最長731日）。空白で区切ると、すべての語を含む記録を探します。",
   },
   outcomeSection: (patientId, current, carryoverIds) => el("div", null, "care-reviews",
     proposalOutcomeList(patientId, current, carryoverIds), recordOutcomeList(patientId, current, carryoverIds)),
