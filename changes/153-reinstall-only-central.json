@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "v1.5.3 を新規導入・Mac再導入専用の正式版に限定",
+  "summary": "v1.5.3 は新規導入と Mac への再導入に使う正式版です。中央の自動更新には登録せず、既存の環境には自動配信しません。",
+  "upgrade": "既存の環境で追加の操作は不要です。v1.5.3 を導入する場合は新規導入または Mac 再導入の手順を使ってください。",
+  "details": [
+    "タグ CI の成功後に読み取り専用のジョブで対象を確認し、v1.5.3 では中央の受入登録と発行を開始しません。署名済み受入票を使う手動復旧でも同じ版を除外します。",
+    "ほかの版で中央へ渡す発行要求の作成時刻を、契約どおり Unix ミリ秒に修正しました。再試行時の要求 ID は変わりません。"
+  ],
+  "refs": [
+    ".github/workflows/release-publish.yml",
+    "scripts/development/build_request.py",
+    "scripts/development/collect_release_acceptance.py"
+  ]
+}

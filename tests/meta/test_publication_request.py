@@ -91,68 +91,141 @@ def test_hint_needs_checkout_and_succeeds_from_synthetic_workspace(tmp_path):
     assert hint["repository_id"] == int(ENV["REPOSITORY_ID"])
 
 
-def test_identify_requires_each_upstream_artifact_and_registered_dispatch_source(tmp_path):
+def _publish_step(name):
+    import re
     import textwrap
 
     workflow = (ROOT / ".github/workflows/release-publish.yml").read_text()
-    step = workflow.split("      - name: fetch upstream hint and acceptance artifacts\n", 1)[1]
-    script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("      - name:", 1)[0])
+    step = workflow.split(f"      - name: {name}\n", 1)[1]
+    script = step.split("        run: |\n", 1)[1]
+    return textwrap.dedent(re.split(r"\n {0,9}\S", script, maxsplit=1)[0])
+
+
+def test_route_downloads_hint_once_and_excludes_only_install_release(tmp_path):
+    from scripts.development.release_install_only import TAG
+
+    script = _publish_step("select central publication target")
     gh = tmp_path / "gh"
     gh.write_text("""#!/bin/sh
 set -eu
-[ "$1 $2 $3 $4 $6 $8 $9" = "run download 42 -n -D --repo synthetic/repo" ]
-[ "$5" != "$FAIL_DOWNLOAD" ] || exit 7
+[ "$*" = "run download 42 -n publication-request -D hint --repo synthetic/repo" ]
+echo attempt >> attempts
+[ "$FAIL_DOWNLOAD" != yes ] || exit 7
 mkdir -p "$7"
-case "$5" in
-    publication-request) file=publication-request.json ;;
-    release-acceptance) file=acceptance.json ;;
-    *) exit 8 ;;
-esac
-[ "$5" = "$EMPTY_DOWNLOAD" ] || echo '{}' > "$7/$file"
+printf '%s' "$HINT" > "$7/publication-request.json"
 """)
     gh.chmod(0o700)
     sleep = tmp_path / "sleep"
     sleep.write_text("#!/bin/sh\nexit 0\n")
     sleep.chmod(0o700)
+    (tmp_path / "python3").symlink_to(sys.executable)
+    assert TAG == "v1.5.3"
+    cases = [
+        ("workflow_run", "yes", "", "publication-request"),
+        ("workflow_run", "", "", "hint/publication-request.json"),
+        ("workflow_run", "", "{}", "publication-request tag missing"),
+        ("workflow_run", "", " " * 4097, "publication-request exceeds 4 KiB"),
+        ("workflow_dispatch", "", "", ""),
+        ("workflow_run", "", json.dumps({"tag": TAG}), ""),
+        ("workflow_run", "", json.dumps({"tag": "v1.5.4", "value": "x\nhint=other"}, indent=2), ""),
+        ("workflow_run", "", json.dumps({"tag": "v1.5.30"}), ""),
+    ]
+    for index, (event, fail, hint, diagnostic) in enumerate(cases):
+        work = tmp_path / str(index)
+        work.mkdir()
+        output = work / "output"
+        output.touch()
+        result = subprocess.run(["bash", "-c", script], cwd=work, timeout=10, capture_output=True, text=True,
+                                env={"PATH": str(tmp_path) + os.pathsep + os.defpath,
+                                     "GITHUB_EVENT_NAME": event, "REPO": "synthetic/repo", "UPSTREAM_RUN_ID": "42",
+                                     "GITHUB_OUTPUT": str(output), "FAIL_DOWNLOAD": fail, "HINT": hint})
+        assert (result.returncode == 0) == (not diagnostic), result
+        if event == "workflow_dispatch":
+            assert not (work / "attempts").exists()
+        else:
+            assert len((work / "attempts").read_text().splitlines()) == (6 if fail else 1)
+        if diagnostic and not hint:
+            assert "::error::" in result.stdout and diagnostic in result.stdout
+        elif diagnostic:
+            assert diagnostic in result.stderr
+        if not diagnostic and hint and json.loads(hint)["tag"] != TAG:
+            line, = output.read_text().splitlines()
+            assert line.startswith("hint=") and json.loads(line[5:]) == json.loads(hint)
+        else:
+            assert not output.read_bytes()
+
+
+def test_identify_uses_only_the_routed_hint_or_signed_dispatch_source(tmp_path):
+    script = _publish_step("fetch upstream hint and acceptance artifacts")
     python3 = tmp_path / "python3"
     python3.write_text("""#!/bin/sh
 set -eu
+case "$1" in
+    -c) exec "$PYTHON" "$@" ;;
+    scripts/development/check_release_publish_config.py) echo check >> calls; exit 0 ;;
+    scripts/development/fetch_release_acceptance.py)
+        [ "$2 $3 $4 $5 $6 $7" = "--acceptance-id aid --request-id rid --pins deployment/release-publisher/pins.json" ]
+        echo fetch >> calls ;;
+    scripts/development/collect_release_acceptance.py)
+        [ "$2 $3 $4 $5 $6 $7" = "--tag v1.5.4 --run-id 42 --run-attempt 1" ]
+        echo collect >> calls ;;
+    *) exit 8 ;;
+esac
 mkdir -p acceptance
 echo '{}' > acceptance/acceptance.json
 """)
     python3.chmod(0o700)
-    cases = [
-        ("workflow_run", "publication-request", "", "publication-request"),
-        ("workflow_run", "", "publication-request", "hint/publication-request.json"),
-        ("workflow_dispatch", "", "", ""),
-        ("workflow_run", "", "", ""),
-    ]
-    for index, (event, fail, empty, diagnostic) in enumerate(cases):
-        work = tmp_path / str(index)
+    for event in ("workflow_dispatch", "workflow_run"):
+        work = tmp_path / event
         work.mkdir()
+        hint = json.dumps({"tag": "v1.5.4", "source_sha": "a" * 40})
         result = subprocess.run(["bash", "-c", script], cwd=work, timeout=10, capture_output=True, text=True,
-                                env={**os.environ, "PATH": str(tmp_path) + os.pathsep + os.defpath,
-                                     "GITHUB_EVENT_NAME": event, "REPO": "synthetic/repo", "UPSTREAM_RUN_ID": "42",
+                                env={"PATH": str(tmp_path) + os.pathsep + os.defpath, "PYTHON": sys.executable,
+                                     "GITHUB_EVENT_NAME": event, "PUBLICATION_HINT": hint, "UPSTREAM_RUN_ID": "42",
                                      "INPUT_REQUEST_ID": "rid", "INPUT_ACCEPTANCE_ID": "aid",
                                      "UPSTREAM_RUN_ATTEMPT": "1", "REPOSITORY_ID": "12345",
-                                     "REPOSITORY_OWNER_ID": "777", "MCS_RELEASE_POLICY_SHA256": "f" * 64,
-                                     "FAIL_DOWNLOAD": fail, "EMPTY_DOWNLOAD": empty})
-        assert (result.returncode == 0) == (not diagnostic), result
-        if diagnostic:
-            assert "::error::" in result.stdout
-            assert diagnostic in result.stdout
+                                     "REPOSITORY_OWNER_ID": "777", "MCS_RELEASE_POLICY_SHA256": "f" * 64})
+        assert result.returncode == 0, result
+        assert (work / "acceptance/acceptance.json").exists()
+        calls = (work / "calls").read_text().splitlines()
         if event == "workflow_dispatch":
-            assert (work / "acceptance/acceptance.json").exists()
             assert not (work / "hint").exists()
+            assert calls == ["check", "fetch"]
+        else:
+            assert json.loads((work / "hint/publication-request.json").read_text()) == json.loads(hint)
+            assert calls == ["check", "collect"]
+
+
+def test_resolve_ignores_a_leftover_hint_on_manual_recovery(tmp_path):
+    script = 'python3() { printf "%s\\n" "$@"; }\n' + _publish_step("resolve build request (PUB10)")
+    (tmp_path / "hint").mkdir()
+    (tmp_path / "hint/publication-request.json").write_text('{"tag":"v1.5.4"}')
+    for event in ("workflow_dispatch", "workflow_run"):
+        result = subprocess.run(["bash", "-c", script], cwd=tmp_path, timeout=10, capture_output=True, text=True,
+                                env={"GITHUB_EVENT_NAME": event, "REQUEST_ID": "rid", "ACCEPTANCE_ID": "aid"})
+        assert result.returncode == 0, result
+        args = result.stdout.splitlines()
+        assert args[:2] == ["scripts/development/build_request.py", "--from-env"]
+        assert args[2:args.index("--expect-request-id")] == (
+            ["--hint", "hint/publication-request.json"] if event == "workflow_run" else [])
+        assert args[args.index("--expect-request-id") + 1] == "rid"
+        assert args[args.index("--expect-acceptance-id") + 1] == "aid"
 
 
 def test_identify_does_not_gate_or_bind_tag_to_unreliable_workflow_run_head_branch():
     workflow = (ROOT / ".github/workflows/release-publish.yml").read_text()
+    route = workflow.split("  route:\n", 1)[1].split("\n  identify:", 1)[0]
     identify = workflow.split("  identify:\n", 1)[1].split("\n  package:", 1)[0]
-    condition = identify.split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0]
+    condition = route.split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0]
     assert "github.event.workflow_run.conclusion == 'success'" in condition
     assert "github.event.workflow_run.event == 'push'" in condition
     assert "workflow_run.head_branch" not in condition
+    assert "permissions:\n      actions: read\n" in route
+    assert all(word not in route for word in ("environment:", "id-token:", "secrets.", "checkout@", "MCS_PUBLISH_"))
+    assert "hint: ${{ steps.target.outputs.hint }}" in route
+    assert "needs: route\n    if: github.event_name == 'workflow_dispatch' || needs.route.outputs.hint != ''" in identify
+    assert "PUBLICATION_HINT: ${{ needs.route.outputs.hint }}" in identify
+    assert "workflow_run.head_branch" not in identify
     resolve = identify.split("      - name: resolve build request (PUB10)\n", 1)[1]
     assert "TAG:" not in resolve.split("        run: |\n", 1)[0]
     assert "--hint hint/publication-request.json" in resolve
@@ -289,7 +362,8 @@ def test_release_acceptance_collector_is_inside_trusted_publish_identify_job():
     assert "collect_release_acceptance.py" in fetch
     assert "--register" in fetch
     assert "check_release_publish_config.py" in fetch
-    assert fetch.index("check_release_publish_config.py") < fetch.index("gh run download")
+    assert fetch.index("check_release_publish_config.py") < fetch.index("collect_release_acceptance.py")
+    assert fetch.index("check_release_publish_config.py") < fetch.index("fetch_release_acceptance.py")
     assert "vars.MCS_RELEASE_POLICY_SHA256 || secrets.MCS_RELEASE_POLICY_SHA256" in fetch
     assert "vars.MCS_PUBLISH_API_BASE || secrets.MCS_PUBLISH_API_BASE" in fetch
     assert "UPSTREAM_RUN_ATTEMPT" in fetch
