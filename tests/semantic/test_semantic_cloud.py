@@ -27,6 +27,7 @@ import cloud_history_scope
 import cloud_policy
 import cloud_profile_contract
 import cloud_request_guard
+import cloud_usage_record
 import cloud_usage_tally
 import extract_llm
 import cloud_inference
@@ -1408,6 +1409,48 @@ def test_local_judge_restarts_only_settled_prior_generation(cloud, monkeypatch, 
     ended = [json.loads(row['meta']) for row in rows(led, 'cloud_usage_disposition')]
     assert [(item['reservation_id'], item['disposition']) for item in ended] == [
         (json.loads(row['meta'])['reservation_id'], 'superseded_local') for row in rows(led, 'cloud_usage_reserve')]
+
+
+@pytest.mark.parametrize('blocker', [None, 'current', 'paused', 'persisted_prefix'])
+def test_local_judge_leaves_verified_earlier_scope_discards_intact(cloud, monkeypatch, blocker):
+    led, cfg, _, calls = cloud
+    phases = ('facts', 'summary')
+    job, generation = _paid_before_local_default(cloud, monkeypatch, phases)
+    reservations = [json.loads(row['meta']) for row in rows(led, 'cloud_usage_reserve')]
+    with led.db:
+        led.db.execute('BEGIN IMMEDIATE')
+        for reservation in reservations:
+            cloud_usage_record.record_disposition_tx(led, reservation, 'discarded_scope')
+        # A change detected during the call also leaves the same disposition on the result.
+        led.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.disposition','discarded_scope') "
+                       "WHERE kind='cloud_usage_result' AND json_extract(meta,'$.reservation_id')=?",
+                       (reservations[1]['reservation_id'],))
+    if blocker == 'current':
+        generation = reservations[0]['owner']['semantic_generation']
+    if blocker == 'paused':
+        cloud_policy.stop(led)
+
+    def receipts():
+        return [tuple(row) for kind in ('cloud_usage_reserve', 'cloud_usage_result', 'cloud_usage_disposition')
+                for row in rows(led, kind)]
+
+    before, charges, local = receipts(), cloud_usage_tally.usage_report(led), []
+    with transport.inference_targets(generation), transport.backlog_inference(
+            led, cfg, job, time.monotonic() + 120, lambda: True, direct, local_only=True, restart_facts=True,
+            local_fallback=lambda prompt, **kw: local.append(prompt) or 'local',
+            fallback_current=lambda mid: blocker != 'persisted_prefix') as chat:
+        for phase in phases:
+            transport.set_inference_target(1, phase)
+            if blocker:
+                reason = 'cloud_fallback_unavailable' if blocker == 'persisted_prefix' else 'cloud_unit_unresolved'
+                with pytest.raises(transport.runtime.LLMNotSent, match=f'^{reason}$'):
+                    chat('synthetic ' + phase)
+            else:
+                assert transport.inference_contract() is None
+                assert chat('synthetic ' + phase) == 'local'
+    assert local == ([] if blocker else ['synthetic ' + phase for phase in phases])
+    assert len(calls) == len(phases)
+    assert receipts() == before and cloud_usage_tally.usage_report(led) == charges
 
 
 def test_local_judge_recovers_current_generation_among_prior_answers(cloud, monkeypatch):

@@ -547,13 +547,15 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     def member_unbound(mid):
         # The closed-route member may take the existing local() only when its
         # non-ownership is proven in one snapshot: a valid tally, the unit's
-        # whole reservation/result history verified, and no reservation
-        # provably bound to it. Unverifiable accounting never releases it.
+        # whole reservation/result history verified, and no live reservation
+        # bound to it. Only local work can leave an already discarded phase behind.
+        local_transition = local_judge and local_fallback is not None and mid not in possibly_sent_targets
         return cloud_request_guard.unbound_member_history(
             ledger, route="semantic_backlog", project_id=job["project_id"],
             message_id=job["message_id"],
             unit_key=f"semantic:{job['job_id']}:{pl.get('generation', '')}", target_id=mid,
-            identity=current_unit_identity(mid))
+            identity=current_unit_identity(mid),
+            local_generation=_inference_generation.get() if local_transition else None)
 
     def stays_local(mid):
         return switch_key(mid) in switched and not target_owned(mid)
@@ -624,9 +626,10 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         # member, its non-ownership proven on a closed route, no persisted cloud prefix.
         # Read-only on ledger.db, so it can also judge inside the replacement transaction.
         sent = mid in possibly_sent_targets if sent is None else sent
-        return not (sent or target_owned(mid)
-                    or (not send_capable() and not member_unbound(mid))
-                    or fallback_current is not None and not fallback_current(mid))
+        if sent:
+            return False
+        unbound = not target_owned(mid) if send_capable() else member_unbound(mid)
+        return unbound and (fallback_current is None or fallback_current(mid))
 
     def replace_refused(provider, *, sent=None):
         # On a judge transition only the whole-phase check may retire old work.
