@@ -116,7 +116,7 @@ def test_a_local_judge_keeps_every_semantic_phase_local_under_the_open_default(m
         monkeypatch.setenv(cloud_policy.BACKLOG_WORKER_ENV, "1")
     else:
         monkeypatch.delenv(cloud_policy.BACKLOG_WORKER_ENV, raising=False)
-    cfg = _cfg(**CAPS)
+    cfg = {**_cfg(**CAPS), "semantic": {"judge": "jev"}}
     assert cloud_policy.semantic_summary_route_open(cfg)
     assert semantic_transport.cloud_send_capabilities(cfg) == {"worker": worker, "summary": True, "any": True}
     local = {**cfg, "semantic": {"judge": "local"}}
@@ -125,10 +125,28 @@ def test_a_local_judge_keeps_every_semantic_phase_local_under_the_open_default(m
         local, settings=cloud_policy.cloud_config(cfg)[0]) == {"worker": False, "summary": False, "any": False}
 
 
+@pytest.mark.parametrize("initial, live", [({}, {"judge": "jev"}), ({"judge": "jev"}, {}), ({}, {})])
+def test_no_key_and_implicit_judge_stop_new_sends_before_reservation_and_dispatch(monkeypatch, initial, live):
+    from types import SimpleNamespace
+    import cloud_inference
+    import semantic_jev
+    import semantic_transport
+
+    monkeypatch.setattr(semantic_jev, "api_key", lambda root=None: None)
+    monkeypatch.setenv(cloud_policy.BACKLOG_WORKER_ENV, "1")
+    cfg = _cfg(**CAPS)
+    assert not any(semantic_transport.cloud_send_capabilities(cfg).values())
+    guard = SimpleNamespace(route="semantic_backlog", unit=SimpleNamespace(_profile_cfg={**cfg, "semantic": initial}))
+    with pytest.raises(cloud_inference.CloudFallback, match="cloud_send_blocked"):
+        cloud_inference._UnitGuard._check_semantic_send(guard, {**cfg, "semantic": live})
+    monkeypatch.setattr(semantic_jev, "api_key", lambda root=None: "synthetic-key")
+    cloud_inference._UnitGuard._check_semantic_send(guard, {**cfg, "semantic": live})
+
+
 def test_a_local_judge_starts_no_backlog_worker_and_shows_no_semantic_send(monkeypatch, tmp_path):
     import cloud_backlog_pool
     import cloud_budget_cli
-    cfg = _cfg(**CAPS, reextract_backlog_until=None)
+    cfg = {**_cfg(**CAPS, reextract_backlog_until=None), "semantic": {"judge": "jev"}}
     local = {**cfg, "semantic": {"judge": "local"}}
     settings = cloud_policy.cloud_config(cfg)[0]
     assert not cloud_policy.semantic_kept_local(cfg) and cloud_policy.semantic_kept_local(local)

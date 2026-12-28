@@ -22,6 +22,7 @@ import cloud_provider_cli
 import failure_scope
 import mcs_util
 import provider_registry
+from provider_settings import local_judge_selected
 import semantic_jev as jev
 
 READ_SECONDS = 5.0
@@ -381,8 +382,8 @@ def _route_counts(db, cfg, settings, deadline):
                 item["basic_requests_estimate"] += 1
                 item["chunk_extra_requests_estimate"] += requests - 1
                 item["requests_estimate"] += requests
-    # semantic_planned names the contract; judge=local still sends nothing.
-    if policy.semantic_planned(cfg) and not policy.semantic_kept_local(cfg):
+    # Estimate potential scope with keys present, independent of live credentials.
+    if policy.semantic_planned(cfg) and not local_judge_selected(cfg.get("semantic")):
         scope, params = _source_scope(settings, "j")
         rows = db.execute(
             "SELECT j.project_id,j.message_id,length(m.body_text) AS body_length FROM fetch_jobs j "

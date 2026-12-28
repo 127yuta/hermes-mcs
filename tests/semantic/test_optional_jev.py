@@ -574,12 +574,14 @@ def test_off_cause_follows_the_semantic_config_decision(semantic, key, held, cau
     ({}, False, False, True),
     ({}, True, False, False),
 ])
-def test_configured_and_resolved_settings_agree_on_the_local_judge(semantic, key, configured_local, effective_local):
+def test_configured_and_resolved_settings_agree_on_the_local_judge(monkeypatch, semantic, key, configured_local, effective_local):
     import cloud_policy
     import semantic_policy
 
     cfg = {"semantic": semantic}
-    assert cloud_policy.semantic_kept_local(cfg) is semantic_policy.local_judge(semantic) is configured_local
+    monkeypatch.setattr(semantic_policy.jev, "api_key", lambda root: "synthetic" if key else None)
+    assert semantic_policy.local_judge(semantic) is configured_local
+    assert cloud_policy.semantic_kept_local(cfg) is effective_local
     resolved, errors = semantic_policy.semantic_config(cfg, key_present=key, transfer_status=_no_review)
     assert not errors
     assert semantic_policy.local_judge(semantic, key_present=key) is effective_local

@@ -9,7 +9,6 @@ import time
 
 import access_log
 import api_key_setup
-import cloud_llm_status
 import cloud_policy
 import external_transfer
 import local_chat_llm
@@ -100,7 +99,7 @@ def _configuration(root, present):
     # profiles for the provider that would actually be chosen after this change.
     selected = cloud_policy.select_settings(common, present.__contains__, lambda: review)[0]
     cfg = mcs_util.load_config_checked(path, provider=selected["provider"], wait=False)
-    policy = cloud_llm_status.destinations(cfg, present, review, time.time())
+    policy = local_chat_llm.destinations(root, cfg, present, review, time.time())
     if policy is None or review.get("state") == "unreadable":
         raise ValueError("config_unreadable")
     # The digest and file identities stay in this process. Neither settings nor the key are echoed.

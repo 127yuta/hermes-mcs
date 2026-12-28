@@ -1299,10 +1299,10 @@ def _quality_scope(st):
 
     if ledger.db.in_transaction:
         raise RuntimeError("patient_summary_transaction_active")
-    if cloud_policy.stopped(ledger) and not cloud_policy.semantic_kept_local(cfg):
+    st.key = semantic_jev.api_key()
+    if cloud_policy.stopped(ledger) and not semantic_policy.local_judge(cfg.get("semantic", {}), key_present=bool(st.key)):
         _note("cloud_stopped")
         return "deferred", None   # `cloud-llm stop` also stops sends to Jev without sticking after resume
-    st.key = semantic_jev.api_key()
     st.cloud_key = cloud_policy.selected_key(extract_llm.HOME, cfg)
     st.scfg, errors = semantic_policy.semantic_config(cfg, key_present=bool(st.key))
     st.judge_local = semantic_policy.local_judge(st.scfg)
