@@ -916,6 +916,13 @@ async function checkInstructionPrescriptionVersion() {
       const summary = {prescription_id: 23, prescription_version: 3, previous_prescription_id: 21,
         previous_prescription_version: 2, report: {items}};
       const source = sandbox.rxWorkInstructionSource({summary, items}, {patient: 17, visit: 41});
+      const unresolved = {status: "uncomparable", reason: "missing_previous_target", targets: [],
+        summary: "比較元の処方で指示の対象薬を特定できません。原本を確認してください。"};
+      const unavailable = sandbox.reportInstructionAlert({patient_id: 17, instruction_summary:
+        {...summary, report: {items: [unresolved]}}});
+      assert.match(content(unavailable), /比較元の処方で指示の対象薬を特定できません/);
+      assert.ok(button(unavailable, "処方ID 21 第2版を確認") && button(unavailable, "処方ID 23 第3版を確認"));
+      assert.doesNotMatch(content(unavailable), /行目を開く|変更あり/);
       const report = sandbox.reportInstructionAlert({patient_id: 17, instruction_summary: summary});
       sandbox.api = async (...args) => {
         const data = await api(...args);

@@ -233,6 +233,46 @@ def test_scoped_visit_and_reports_show_only_review_context_without_rewriting_a_c
     assert read("report-document", selected)["document"] == saved
 
 
+def test_missing_target_keeps_the_current_check_visible_only_to_the_staff_member(world):
+    w, db = world, world.db
+    homecare_links.link(db, w.pid, 11, actor=w.pharmacist)
+    record = w.record(w.visit())
+    visit = w.visit("2026-12-11", "planned")
+    with transaction(db):
+        report = reports.draft_report_tx(db, REGISTRY, record["record_id"], "physician",
+                                         recipient="合成診療所", actor=w.pharmacist)
+        report = reports.confirm_report_tx(db, REGISTRY, report["report_id"], expected_version=report["version"],
+                                           actor=w.pharmacist)
+
+    def read(route, params, allowed=11):
+        return pharmacy_api.read(db, route, params, registry=REGISTRY, allowed={allowed})
+
+    selected = {"id": report["report_id"], "patient_id": w.pid, "version": report["version"]}
+    saved = read("report-document", selected)["document"]
+    pack = {"kind": "packing", "origin": {"kind": "manual"}, "status": "confirmed",
+            "targets": [{"scope": "line", "number": 1}], "value": {"method": "one_pack"}}
+    _save(w, issued_on="2026-12-08", instructions=[pack])
+    check = {**_processing(w), "targets": [{"scope": "line", "number": 2}]}
+    current = _save(w, lines=[line(days=7), line("合成薬B", 2, days=7, drug_code="690000002")],
+                    instructions=[pack, check])
+    with transaction(db):
+        db.execute("DELETE FROM pharmacy_prescription_lines WHERE prescription_id=? AND position=1",
+                   (current["prescription_id"],))
+    day = {"from": VISIT_DAY, "to": VISIT_DAY}
+    run = read("visit-run", {"patient": w.pid, "visit": visit["visit_id"]})["instruction_summary"]
+    row, = read("report-status", day)["items"]
+    doc = read("report-document", selected)["document"]
+    context = doc.pop("instruction_summary")
+    assert doc == saved and row["instruction_summary"]["report"] == context["report"]
+    assert run["visit_sheet"] == context["visit_sheet"] and context["report"]["has_unconfirmed"]
+    for key in ("visit_sheet", "report"):
+        items = context[key]["items"]
+        assert [x["reason"] for x in items] == ["processing_unconfirmed", "missing_target"]
+        assert all(not x["targets"] for x in items)
+    assert "合成の内部メモ" not in str(context) and not context["has_changes"]
+    assert read("report-status", day, 12)["items"] == []
+
+
 def test_same_source_changes_are_staff_context_only_after_provision(world, monkeypatch):
     w, db = world, world.db
     monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)

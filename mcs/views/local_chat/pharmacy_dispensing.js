@@ -83,7 +83,7 @@ function rxWorkInstructionSource({summary, items}, target) {
     return rxInstructionLink(work) || el("span", label + "の版を確認できません。表示を更新してください。", "hc-caution");
   };
   const compare = summary.previous_prescription_id && items.some(item => item.status === "different" ||
-    item.reason === "prescribed_only" || item.reason === "dispensed_only");
+    item.reason === "prescribed_only" || item.reason === "dispensed_only" || item.reason === "missing_previous_target");
   const issued = summary.issued_on;
   return el("div", "訪問日までの直近" + (issued ? "・" + dayLabel(issued) + "交付" : "") + " ", "", source(false),
     compare ? el("div", "比較元 ", "", source(true)) : null);

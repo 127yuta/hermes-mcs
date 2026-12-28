@@ -22,6 +22,8 @@ __all__ = [
     "required_detail_sections",
     "summarize_instruction_changes",
     "summarize_prior_instructions",
+    "review_needs_lines",
+    "summarize_staff_review",
 ]
 
 SECTION_ORDER = (
@@ -1025,6 +1027,45 @@ def summarize_instruction_changes(before_instructions, after_instructions, *, li
     after = _as_instruction_list(after_instructions, "after_instructions")
     diff = compare_instructions(before, after, line_pairs=line_pairs)
     return {**_summaries(after, diff["items"]), "diff": diff}
+
+
+def review_needs_lines(course, *, comparing):
+    """One-sided reviews only link to rows for an addition, a removal or an outstanding check."""
+    for item in course.get("instructions", ()):
+        if not comparing and not _unconfirmed_reason(item):
+            continue
+        value = item.get("value") or {}
+        if (any(ref["scope"] == "line" for ref in item["targets"]) or
+                value.get("components") or value.get("diluent")):
+            return True
+    return False
+
+
+def summarize_staff_review(previous, current, sealed):
+    """A missing reference cannot establish a change, but does not clear outstanding checks."""
+    missing = current.get("unreadable_targets")
+    prior_missing = (previous or {}).get("unreadable_targets")
+    if not (missing or prior_missing or current.get("instructions") or (previous or {}).get("instructions")):
+        return None
+    # An unreadable edition is neither an empty seal nor evidence of an addition or removal.
+    # Keep outstanding checks from the current seal but never link its original row numbers.
+    if missing:
+        current = {**current, "instructions": [{**item, "targets": []} for item in sealed.get("instructions", ())]}
+    partner = None if missing or prior_missing else previous
+    summary = summarize_prior_instructions(partner, current)
+    for failed, reason, label in ((missing, "missing_target", "今回の処方"),
+                                  (prior_missing, "missing_previous_target", "比較元の処方")):
+        if not failed:
+            continue
+        notice = {"kind": "instruction", "status": "uncomparable", "reason": reason, "targets": [],
+                  "changed_axes": [], "unconfirmed": True, "label": label,
+                  "summary": f"{label}で指示の対象薬を特定できません。原本を確認してください。"}
+        summary["visit_sheet"]["requires_attention"] = True
+        summary["visit_sheet"]["items"].append({**notice, "check_required": True})
+        summary["report"]["items"].append({**notice, "preserves_past_records": True})
+        summary["report"]["has_unconfirmed"] = summary["has_unconfirmed"] = True
+        summary["unconfirmed_items"].append(notice)
+    return summary
 
 
 def summarize_prior_instructions(previous, current):

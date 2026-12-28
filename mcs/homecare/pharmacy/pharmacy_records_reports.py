@@ -506,10 +506,10 @@ def reports_of_patient(db, patient_id, *, summary=False):
         "SELECT * FROM pharmacy_reports WHERE patient_id=? ORDER BY created_at DESC,report_id DESC", (patient_id,))]
 
 
-def _instruction_summary(current, previous):
-    if not current.get("instructions") and not (previous or {}).get("instructions"):
+def _instruction_summary(current, previous, sealed):
+    summary = instruction_diff.summarize_staff_review(previous, current, sealed)
+    if summary is None:
         return None
-    summary = instruction_diff.summarize_prior_instructions(previous, current)
     return {
         "prescription_id": current["prescription_id"],
         "prescription_version": current["version"],
@@ -545,15 +545,19 @@ def instruction_summaries_for_visits(db, dates, *, section=None):
         f"SELECT prescription_id,patient_id,version,issued_on,instruction_version FROM pharmacy_prescriptions "
         f"WHERE prescription_id IN ({marks})", args)}
     instruction_store.attach(db, "prescription", loaded.values())
-    # An empty seal is a removal. Read rows only for genuine pairs, reusing the attached editions.
-    paired = {key for new, old in previous.items()
+    # Resolve comparison partners and visible line links in one bounded read, including single-sided checks.
+    sealed = loaded.copy()
+    comparing = previous.keys() | set(previous.values())
+    needed = {key for new, old in previous.items()
               if loaded[new].get("instructions") and loaded[old].get("instructions") for key in (new, old)}
-    if paired:
-        courses = prescriptions._with_lines(db, (loaded[key] for key in paired), for_review=True)
+    needed.update(key for key, row in loaded.items()
+                  if instruction_diff.review_needs_lines(row, comparing=key in comparing))
+    if needed:
+        courses = prescriptions._with_lines(db, (loaded[key] for key in needed), for_review=True)
         loaded.update((course["prescription_id"], course) for course in courses)
     summaries = {}
     for key in ids:
-        summary = _instruction_summary(loaded[key], loaded.get(previous.get(key)))
+        summary = _instruction_summary(loaded[key], loaded.get(previous.get(key)), sealed[key])
         if not summary or (section and not summary[section]["items"]):
             continue
         # List reads expose only the requested section, never the full comparison or device settings.

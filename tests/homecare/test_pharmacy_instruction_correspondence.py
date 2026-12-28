@@ -394,6 +394,45 @@ class TestStoredInstructionCorrespondence(TestCase):
             removed = reports.instruction_summary_for_visit(case.db, case.pid, day)
         assert [i["reason"] for i in removed["report"]["items"]] == ["prescribed_only"] * 2
 
+    def test_missing_prior_blocks_comparison_but_not_a_current_check_on_a_known_line(self):
+        case, day = self.case, "2026-12-12"
+        prior = case.save(self.request("2026-12-01", _course("BA", _packing(1))))
+        check = {"kind": "processing", "origin": {"kind": "manual"}, "status": "confirmed",
+                 "targets": [{"scope": "line", "number": 2}],
+                 "value": {"method": "crush", "confirmation": {"status": "unconfirmed"}}}
+        current = case.save(self.request(day, _course("AB", _packing(1), check)))
+        for rx in (prior, current):
+            with transaction(case.db):
+                case.db.execute("DELETE FROM pharmacy_prescription_lines WHERE prescription_id=? AND position=1",
+                                (rx["prescription_id"],))
+            with _line_reads(case.db, 1):
+                summaries = reports.instruction_summaries_for_visits(case.db, {(case.pid, day), (case.pid, "2026-12-14")})
+            summary = summaries[case.pid, day]
+            assert summary["has_unconfirmed"] and not summary["has_changes"]
+            assert summary["previous_prescription_id"] == prior["prescription_id"]
+            assert summary["visit_sheet"]["requires_attention"]
+            expected = ["processing_unconfirmed", "missing_previous_target"]
+            if rx is current:
+                expected.insert(1, "missing_target")
+            for items in (summary["unconfirmed_items"], summary["visit_sheet"]["items"], summary["report"]["items"]):
+                assert [i["reason"] for i in items] == expected
+                assert items[0]["targets"] == (check["targets"] if rx is prior else [])
+                assert all(not i["targets"] for i in items[1:])
+
+    def test_unpaired_check_follows_the_remaining_drug_not_its_old_number(self):
+        case = self.case
+        check = {"kind": "processing", "origin": {"kind": "manual"}, "status": "confirmed",
+                 "targets": [{"scope": "line", "number": 2}],
+                 "value": {"method": "crush", "confirmation": {"status": "unconfirmed"}}}
+        rx = case.save(self.request("2026-12-01", _course("AB", check)))
+        with transaction(case.db):
+            case.db.execute("DELETE FROM pharmacy_prescription_lines WHERE prescription_id=? AND position=1",
+                            (rx["prescription_id"],))
+        summary = reports.instruction_summary_for_visit(case.db, case.pid)
+        for section in ("report", "visit_sheet"):
+            item, = summary[section]["items"]
+            assert item["reason"] == "processing_unconfirmed" and item["targets"] == _packing(1)["targets"]
+
     def test_unconfirmed_instruction_stays_visible_without_a_partner_and_hides_its_note(self):
         case = self.case
         item = {"kind": "processing", "origin": {"kind": "manual"}, "status": "confirmed",
