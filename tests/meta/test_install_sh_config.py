@@ -1018,7 +1018,7 @@ def test_interactive_resume_can_choose_mode_after_noninteractive_failure(tmp_pat
     assert not hermes_home.joinpath('plugins/mcs-discord-commands').exists()
 
 
-@pytest.mark.parametrize('outcome', ['save', 'cancel', 'preview_race', 'race'])
+@pytest.mark.parametrize('outcome', ['save', 'cancel', 'preview_race', 'first_lock_race', 'race'])
 def test_interactive_bootstrap_runtime_choice_uses_checked_snapshot(tmp_path, outcome):
     import errno
     import pty
@@ -1033,6 +1033,10 @@ def test_interactive_bootstrap_runtime_choice_uses_checked_snapshot(tmp_path, ou
     providers = data / 'provider_settings'
     providers.mkdir(mode=0o700, parents=True)
     data.chmod(0o700)
+    # An existing lock file makes the installer lock before the first read.
+    # Without it, the first locked recheck catches the edit before bootstrap apply.
+    if outcome == 'race':
+        (data / 'update.lock').touch(mode=0o600)
     common = {'install_args': SAVED_FLAGS, 'synthetic_unknown': {'keep': True}}
     config = root / 'config.json'
     config.write_text(json.dumps(common))
@@ -1077,7 +1081,7 @@ def test_interactive_bootstrap_runtime_choice_uses_checked_snapshot(tmp_path, ou
 
     try:
         # Edit while the installer is blocked on a prompt, never concurrently
-        # with its reads. Both the preview and the locked apply must refuse.
+        # with its reads. Verify the refusal at each snapshot check.
         winner = {**common, 'synthetic_unknown': {'keep': False}}
         wait_for('選択 [1・推奨 / 2 / 0'.encode())
         if outcome == 'preview_race':
@@ -1085,7 +1089,7 @@ def test_interactive_bootstrap_runtime_choice_uses_checked_snapshot(tmp_path, ou
         os.write(master, b'1\n')
         if outcome != 'preview_race':
             wait_for('この内容で導入する（推奨）'.encode())
-            if outcome == 'race':
+            if outcome in ('first_lock_race', 'race'):
                 config.write_text(json.dumps(winner))
             os.write(master, b'2\n' if outcome == 'cancel' else b'1\n')
         wait_for()  # Drain the refusal reason even after the child exits.
@@ -1108,6 +1112,8 @@ def test_interactive_bootstrap_runtime_choice_uses_checked_snapshot(tmp_path, ou
         if outcome == 'preview_race':
             assert '以前の追加ソフトの導入設定を確認できません'.encode() in output
             assert 'この内容で導入する'.encode() not in output
+        elif outcome == 'first_lock_race':
+            assert '導入前の確認中に設定が変更されました'.encode() in output
         else:
             assert '初回設定が変更されたため停止しました'.encode() in output
     assert not any('mcs_setup.py services' in call for call in _calls(stub))
