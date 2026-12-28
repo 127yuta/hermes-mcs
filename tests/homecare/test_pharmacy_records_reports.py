@@ -642,7 +642,7 @@ def test_report_confirmation_and_provision_reject_a_reused_visit_at_the_same_ver
 
     def write(action, body, created_at):
         request = {**body, "expected_visit_created_at": created_at}
-        return homecare_api.write(db, "pharmacy/" + action, request, registry=REGISTRY)["record"]
+        return homecare_api.write(db, "pharmacy/" + action, request, registry=REGISTRY, allowed=None)["record"]
 
     for action, version in (("report.confirm", 1), ("report.provided", 2)):
         doc = read(version)
