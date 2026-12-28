@@ -370,6 +370,34 @@ async function checkPrepRegisterMissingTarget() {
   });
 }
 
+async function checkPrepRegisterOmittedSource() {
+  await withPrepRegister(async ({h, state, open, reads}) => {
+    const {items, previous, history_revision} = state.page;
+    const prior = items[1];
+    const omitted = rxPreviousRecord({prescription_id: 8, institution: "合成別院", unreadable_targets: ["instructions.1.targets"]});
+    const voided = Array.from({length: 20}, (_, i) => ({...items[0], prescription_id: 40 - i}));
+    h.answers[historyRoute] = {items: [prior], more: false, history_revision};
+    for (const page of [{items: voided, previous, more: true}, {items: voided, previous: [], more: true},
+      {items: [omitted, prior], previous, more: false}]) {
+      state.page = {...page, history_revision, previous_omitted: "latest"};
+      const section = await open();
+      assert.equal(reads(historyRoute).length, 0, "never look up an older hospital in place of the omitted latest prescription");
+      assert.ok(!button(section, copyTitle) && button(section, "新しく作る"));
+      assert.match(content(section), /直近の処方からは写せません。指示の対象の薬を特定できません。原本を確認してください/);
+      assert.doesNotMatch(content(section), /直近の処方を確認できません/);
+    }
+    // A different source was omitted. The latest prescription is still available, even off page one.
+    for (const first of [[prior, omitted], voided]) {
+      state.page = {items: first, previous, more: first === voided, history_revision, previous_omitted: "other"};
+      const section = await open();
+      button(section, copyTitle).click();
+      assert.equal(section.querySelector('[name="pack_label"]').value, "合成の初回");
+    }
+    assert.deepEqual(reads(historyRoute), [{patient: 1, id: 7, revision: "1"}]);
+    assert.deepEqual(h.posts, []);
+  });
+}
+
 async function checkPrepRegisterOlderSource() {
   await withPrepRegister(async ({h, state, open, reads}) => {
     const latest = state.page.items.pop();
@@ -578,7 +606,8 @@ async function checkPrepRegisterPendingActorChange() {
 
 module.exports = [checkRxDefaults, checkPrepHistoryCoverage, checkPrepHistoryResponses,
   checkPrepRegisterReferences, checkPrepRegisterMissingPage,
-  checkPrepRegisterHistoryUpdates, checkPrepRegisterMissingTarget, checkPrepRegisterOlderSource, checkPrepRegisterOlderSourceRevision,
+  checkPrepRegisterHistoryUpdates, checkPrepRegisterMissingTarget, checkPrepRegisterOmittedSource,
+  checkPrepRegisterOlderSource, checkPrepRegisterOlderSourceRevision,
   checkPrepRegisterPaginationDuringRefresh, checkPrepRegisterScope, checkPrepRegisterProfileFallback,
   checkPrepRegisterChangesActor, checkPrepRegisterPendingActorChange]
   .map(test => whenPharmacy(collected("1426 " + test.name, test)));

@@ -130,6 +130,53 @@ async function checkUnreadableTargets() {
   } finally {history.remove(); h.restore();}
 }
 
+async function checkOmittedPreviousSource() {
+  const h = rxWorkspaceHarness();
+  const makeForm = sandbox.rxForm;
+  const source = rxPreviousRecord({prescription_id: 6, institution: "合成別院"});
+  const header = {patient_id: 1, prescription_id: 6, institution: source.institution, department: source.department,
+    issued_on: source.issued_on, version: source.version};
+  const route = "hc/pharmacy/prescriptions";
+  try {
+    for (const omitted of ["latest", "other", null]) {
+      let opening;
+      sandbox.rxForm = (patient, record, saved, options) => {
+        opening = options;
+        return makeForm(patient, record, saved, options);
+      };
+      const page = {items: [source], previous: [header], more: false};
+      if (omitted) {
+        page.previous_omitted = omitted;
+        const missing = rxPreviousRecord({unreadable_targets: ["instructions.1.targets"],
+          issued_on: omitted === "latest" ? "2026-11-20" : "2026-11-18"});
+        page.items = omitted === "latest" ? [missing, source] : [source, missing];
+      }
+      h.answers[route] = ({id}) => id ? {...page, items: [source]} : page;
+      const history = h.run("rxHistory")(1, () => true);
+      document.body.append(history);
+      try {
+        await history.registerReady;
+        const launch = history.querySelector(".rx-open-do");
+        const reads = h.reads.length;
+        launch.click();
+        if (omitted) {
+          assert.ok(!opening && !history.querySelector(".rx-workspace"), "a surviving hospital needs an explicit choice");
+          assert.equal(h.reads.length, reads);
+          assert.equal(launch.getAttribute("aria-haspopup"), "menu");
+          const menu = history.querySelector(".rx-do-menu");
+          assert.match(content(menu), /合成別院/);
+          menu.querySelector(".rx-menu-item").click();
+        }
+        await settle();
+        assert.equal(opening.doFrom.prescription_id, source.prescription_id);
+        assert.equal(opening.onlyPrevious, omitted ? undefined : true);
+        assert.equal(history.querySelector('[name="institution"]').value, source.institution);
+      } finally {history.remove();}
+    }
+    assert.deepEqual(h.posts, []);
+  } finally {sandbox.rxForm = makeForm; h.restore();}
+}
+
 async function checkPrescriptionLatestDo() {
   const h = rxWorkspaceHarness();
   try {
@@ -1544,6 +1591,7 @@ module.exports = [
   whenPharmacy(collected("Electronic history", checkElectronicHistory)),
   whenPharmacy(collected("Unreadable prescription direction", checkUnreadableDirection)),
   whenPharmacy(collected("Unreadable instruction targets", checkUnreadableTargets)),
+  whenPharmacy(collected("Omitted previous source", checkOmittedPreviousSource)),
   whenPharmacy(collected("1084-2 checkPrescriptionLatestDo", checkPrescriptionLatestDo)),
   whenPharmacy(collected("1084-2 checkPrescriptionConfirmOnRegister", checkPrescriptionConfirmOnRegister)),
   whenPharmacy(collected("1084-2 checkPrescriptionUsageLookup", checkPrescriptionUsageLookup)),

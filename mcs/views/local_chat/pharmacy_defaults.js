@@ -211,8 +211,8 @@ function rxPrepChangeNotes(prep, scope, empty) {
   return notes;
 }
 
-// Only the first prescription page establishes the latest non-voided source. If all its rows are void,
-// previous[0] can point further back; that row has no lines, so read just that prescription by ID.
+// Only the first page establishes the latest non-voided source. If all its rows are void,
+// previous[0] identifies that source only when the server did not omit the latest prescription.
 function rxDefaultCopy(patientId, readPart, writable, editor, origin) {
   const slot = el("div");
   async function draw() {
@@ -223,6 +223,9 @@ function rxDefaultCopy(patientId, readPart, writable, editor, origin) {
     const retry = () => slot.replaceChildren(readProblem("直近の処方を確認できません。先頭から表示を更新してください。",
       null, () => writable() && held === origin() && refreshAfterWrite(held.reload, false)));
     if (held.unavailable) return retry();
+    const missingTarget = () => slot.replaceChildren(
+      el("p", "直近の処方からは写せません。" + RX_MISSING_TARGET_NOTICE, "hc-caution"));
+    if (held.latestOmitted) return missingTarget();
     let source = held.source;
     const previous = held.previous;
     if (!source && !previous) return;
@@ -239,10 +242,7 @@ function rxDefaultCopy(patientId, readPart, writable, editor, origin) {
         previous && (previous.prescription_id !== source.prescription_id || previous.version !== source.version)) {
       return retry();
     }
-    if (source.unreadable_targets || previous?.unreadable_targets) {
-      slot.replaceChildren(el("p", "直近の処方からは写せません。" + RX_MISSING_TARGET_NOTICE, "hc-caution"));
-      return;
-    }
+    if (source.unreadable_targets || previous?.unreadable_targets) return missingTarget();
     const add = editor("直近の処方から写して作る", source);
     const toggle = add.button.onclick;
     add.button.onclick = () => {
@@ -331,7 +331,7 @@ function rxDefaultsSection(patientId, current, readPart, patient = null) {
   section.historyChanged = (page, reload) => {
     origin = page === null ? {unavailable: true, reload} : page && {
       source: page.items.find(row => row.voided_at == null), previous: page.previous?.[0],
-      revision: page.history_revision, reload};
+      latestOmitted: page.previous_omitted === "latest", revision: page.history_revision, reload};
     copy?.refresh();
   };
   return section;

@@ -1094,7 +1094,7 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
   };
   copy.onclick = () => {
     if (copy.hidden || !previous.length || !allow()) return;
-    if (!needsChoice) return start({doFrom: previous[0]});
+    if (!needsChoice) return start({doFrom: previous[0], onlyPrevious: true});
     rxPreviousMenu(menu, actions, copy, previous,
       source => [dayLabel(source.issued_on), rxSourceName(source)].join(" "),
       source => previous.includes(source) && start({doFrom: source}));
@@ -1114,13 +1114,13 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
     }
   };
   return {allow, idle, canFocusReceipt, refresh, parkEntry, resumeEntry, resume: resume.onclick,
-    hasEntry: () => Boolean(entryForm()), hasPrevious: () => previous.length > 0, sources(rows, records = []) {
+    hasEntry: () => Boolean(entryForm()), hasPrevious: () => previous.length > 0, sources(rows, records = [], omitted = false) {
     menu.close(false);
     missingTargets.clear();
     for (const rx of records) if (rx.unreadable_targets) missingTargets.add(rx.prescription_id);
     previous = (rows || []).filter(canCopy);
-    // Never start a different source automatically when there was a choice.
-    needsChoice = previous.length > 0 && rows.length > 1;
+    // Keep the choice explicit when the server or this page filtered out another source.
+    needsChoice = previous.length > 0 && (rows.length > 1 || omitted);
     if (needsChoice) copy.setAttribute("aria-haspopup", "menu");
     else copy.removeAttribute("aria-haspopup");
     refresh();
@@ -1213,7 +1213,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
       const more = historyPages(list, data, rx => rxEntry(rx, afterEntry, "read", invalidate, current), continued, "以前の処方を表示",
         sameChart, reload, "prescription_id");
       box.replaceChildren(list, more, rxSourceManagement(readPart), rxAdoptedEntry(), rxUsagePresetsEntry());
-      section.rxStart?.sources(data.previous, data.items);
+      section.rxStart?.sources(data.previous, data.items, Boolean(data.previous_omitted));
       historyChanged?.(data, reload);
     } catch (error) {
       if (!live()) return;
