@@ -96,6 +96,7 @@ import run_derive
 import run_check_housekeeping
 import run_snapshot_gate
 import session_recovery
+import tenant_database
 from run_stage_budget import (
     RUN_DEADLINE_S, TickTransactionOpen, _defer_stage, _final_hold, _lock_window,
     _note_snapshot_window, _require_closed_transaction, _run_stage, _stage_timer)
@@ -1025,10 +1026,14 @@ def _fail_run(ledger, args, result, run_id, status, error, detail,
     the detail, then best-effort alert + pending flush. A failed alert
     must never mask the original failure; the caller still writes
     health and prints the result."""
+    # Only the ledger needs to distinguish a pristine setup from a failed account check.
+    waiting = result.pop("_initial_account_wait", False)
+    run_error = (tenant_database.INITIAL_ACCOUNT_WAIT
+                 if waiting and detail == "account_unverified" and not result["errors"] else detail)
     result["errors"].append(detail)
     result["stop"] = collection_diagnostics.stop_point(error, detail)
     try:
-        ledger.finish_run(run_id, status, detail)
+        ledger.finish_run(run_id, status, run_error)
     except Exception as e:  # health + exit code must still report the failure
         result["errors"].append(f"run_record_failed: {type(e).__name__}")
         if ledger.db.in_transaction:

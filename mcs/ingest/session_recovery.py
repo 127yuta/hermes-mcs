@@ -75,8 +75,13 @@ def check_tenant_session(adapter, cfg, result, *, root):
         state = mcs_account.tenant_session_check(
             adapter, cfg, root=root, was_required="tenant_session_verified" in result)
         if state == "legacy" and _needs_initial_setup(cfg):
+            stamps = cfg.get("stamps", {})
             if isinstance(cfg, mcs_util.UnreadableConfig):
                 result["errors"].append("config: config_unreadable")
+            elif ("mcs_login_id" not in cfg and "mcs_account_user_id" not in cfg
+                  and isinstance(stamps, dict) and "account_user_id" not in stamps):
+                # Invalid account fields also stop collection, but cannot prove a first setup.
+                result["_initial_account_wait"] = True
             state = "unverified"
     except Exception as error:
         result["tenant_session_verified"] = False

@@ -7,6 +7,8 @@ import sqlite3
 import time
 
 
+# Plain account_unverified also covers unreadable settings and failed identity checks.
+INITIAL_ACCOUNT_WAIT = "account_unverified: initial_setup_pending"
 _ERROR = "tenant_database_mismatch"
 _LEDGER_KIND = "tenant_binding_v1"
 # No module declares this key. It is neither visible nor writable through the settings API.
@@ -238,8 +240,11 @@ def _startup_failures_only(db):
             "SELECT run_id,kind,status,error,started_at,finished_at,snapshot_ts FROM main.runs ORDER BY run_id"):
         if (snapshot is not None or type(run_id) is not int or run_id <= 0
                 or not isinstance(started, (int, float)) or not isinstance(finished, (int, float))
-                or not 0 < started <= finished):
+                or not 0 < started <= finished < 1e12):
             return False
+        if kind in ("tick", "deep") and status == "failed" and error == INITIAL_ACCOUNT_WAIT:
+            # Stopped before discovery or delivery. No retry or alert belongs to this run.
+            continue
         if kind == "tick" and status == "failed" and error in (
                 "bootstrap_error: token bootstrap failed: MCSError",
                 "bootstrap_error: token bootstrap failed: BootstrapError"):

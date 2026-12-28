@@ -241,6 +241,38 @@ def test_initial_failure_never_exempts_acquisition_or_unverified_notifications(f
         db.execute("RELEASE cases")
 
 
+def test_initial_account_wait_requires_only_proven_precollection_runs():
+    with closing(sqlite3.connect(":memory:")) as db:
+        _initialize(db, "ledger")
+        db.executemany("INSERT INTO runs(kind,status,error,started_at,finished_at) VALUES(?,'failed',?,1,2)",
+                       [(kind, tenant.INITIAL_ACCOUNT_WAIT) for kind in ("tick", "deep", "tick")])
+        assert tenant.check_legacy(db, "ledger", None)
+        assert not tenant.has_collection(db, None)
+        assert not tenant.check_legacy(db, "ledger", 123, require_profile=True)
+        for mutation in (
+            "UPDATE runs SET error='account_unverified' WHERE run_id=2",
+            "UPDATE runs SET error='account_mismatch' WHERE run_id=1",
+            "UPDATE runs SET kind='other' WHERE run_id=1",
+            "UPDATE runs SET status='partial' WHERE run_id=2",
+            "UPDATE runs SET status='ok' WHERE run_id=3",
+            "UPDATE runs SET snapshot_ts=1 WHERE run_id=1",
+            "UPDATE runs SET finished_at=NULL WHERE run_id=2",
+            "UPDATE runs SET finished_at=1e999 WHERE run_id=3",
+            "INSERT INTO patients(project_id) VALUES(1)",
+            "INSERT INTO messages(message_id) VALUES(1)",
+            "INSERT INTO message_acquisition(message_id) VALUES(1)",
+            "INSERT INTO fetch_jobs(kind,project_id) VALUES('discovery',0)",
+            "INSERT INTO notify_outbox(kind,route,payload) VALUES('run_failed','text',"
+            "json_object('run_id',1,'detail',(SELECT error FROM runs WHERE run_id=1),"
+            "'stop',json_object('stage','account','category','login')))",
+        ):
+            db.execute("SAVEPOINT mutation")
+            assert db.execute(mutation).rowcount == 1
+            assert not tenant.check_legacy(db, "ledger", None), mutation
+            db.execute("ROLLBACK TO mutation")
+            db.execute("RELEASE mutation")
+
+
 def test_jobs_only_before_login_requires_a_matching_empty_discovery_retry(tmp_path):
     adapter = mcs_adapter.MCSAdapter(worker=_unavailable)
     with closing(ledger.Ledger(str(tmp_path / "ledger.db"))) as log:

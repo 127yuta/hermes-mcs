@@ -1,6 +1,8 @@
 """Synthetic account proofs at the collection, relogin and cached-import boundaries."""
 import base64
+from contextlib import closing
 import json
+import sqlite3
 import sys
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -19,19 +21,29 @@ import run_check
 import session_recovery
 
 
-@pytest.mark.parametrize("layout", ["missing", "single", "split", "broken"])
+@pytest.mark.parametrize("layout", ["missing", "single", "split", "broken", "invalid_id"])
 @pytest.mark.parametrize("flags", [["--download-files", "--mark-read"], ["--jobs-only"]])
 def test_scheduler_before_initial_setup_stops_without_login_or_delivery(tmp_path, monkeypatch, capsys, layout, flags):
     import cloud_policy
     import config_edit
+    import host_clock
+    import mcs_tenant
     import provider_settings
+    import tenant_database
+    import tenant_enrollment
+    import tenant_record
     from run_check_stage_testkit import _point_run_check_at
 
     data = _point_run_check_at(tmp_path, monkeypatch)
+    monkeypatch.setattr(host_clock, "read_only_query", lambda *a, **kw: None)
+    monkeypatch.setattr(tenant_record, "device_directory", lambda root: tmp_path / "device")
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
     config = tmp_path / "config.json"
     monkeypatch.setattr(run_check, "CONF_PATH", str(config))
     if layout == "broken":
         config.write_text("{")
+    elif layout == "invalid_id":
+        config.write_text(json.dumps({"mcs_account_user_id": False}))
     elif layout != "missing":
         tmp_path.chmod(0o700)
         data.chmod(0o700)
@@ -51,7 +63,7 @@ def test_scheduler_before_initial_setup_stops_without_login_or_delivery(tmp_path
     adapter = SimpleNamespace(set_deadline=lambda deadline: None, auto_login=forbidden,
                               self_profile=forbidden, _token="synthetic-session")
     monkeypatch.setattr(run_check, "MCSAdapter", lambda **kw: adapter)
-    monkeypatch.setattr(run_check, "_semantic_enabled", lambda *a: False)
+    monkeypatch.setattr(run_check.semantic_policy, "runtime_key_present", lambda cfg, root: False)
     monkeypatch.setattr(run_check.local_backup, "backup_overdue", lambda: False)
     monkeypatch.setattr(run_check, "_rotate_logs", lambda result: None)
     for name in ("_drain_human_commands", "_drain_tick_commands", "_run_stage", "_flush_notifications"):
@@ -60,7 +72,7 @@ def test_scheduler_before_initial_setup_stops_without_login_or_delivery(tmp_path
     monkeypatch.setattr(sys, "argv", ["run_check", "--json", *flags])
     assert run_check._main() == 1
     raw = capsys.readouterr().out
-    assert adapter._token not in raw
+    assert adapter._token not in raw and "_initial_account_wait" not in raw
     result = json.loads(raw)
     assert result["collection_skipped"] == "account_unverified"
     assert result["tenant_session_verified"] is False and "relogin_attempts" not in result
@@ -73,6 +85,25 @@ def test_scheduler_before_initial_setup_stops_without_login_or_delivery(tmp_path
         expected.insert(0, "config: config_unreadable")
     assert health["errors"] == result["errors"] == expected
     assert health["collection_diagnostics"]["errors"]["total"] == len(expected)
+
+    configured = {"mcs_login_id": "synthetic-login", "homecare": {"modules": ["pharmacy"]}}
+    with closing(sqlite3.connect((data / "ledger.db").as_uri() + "?mode=ro", uri=True)) as db:
+        assert db.execute("SELECT 1 FROM notify_outbox").fetchone() is None
+        kind = "deep" if "--jobs-only" in flags else "tick"
+        error = "account_unverified" if layout in ("broken", "invalid_id") else tenant_database.INITIAL_ACCOUNT_WAIT
+        assert db.execute("SELECT run_id,kind,status,error FROM runs").fetchall() == [
+            (result["run_id"], kind, "failed", error)]
+        if layout in ("broken", "invalid_id"):
+            with pytest.raises(mcs_tenant.TenantError):
+                mcs_tenant.preflight(tmp_path, {}, configured)
+            assert not mcs_tenant.registration_started(tmp_path)
+            return
+        assert mcs_tenant.should_enroll(tmp_path, {}, configured)
+        mcs_tenant.preflight(tmp_path, {}, configured)
+        tenant_enrollment.enroll(tmp_path, configured)
+        assert tenant_database.verify(db, "ledger", mcs_tenant.tenant_id(tmp_path))
+        with pytest.raises(mcs_tenant.TenantError):
+            tenant_enrollment.enroll(tmp_path, {"mcs_login_id": "other-login"})
 
 
 @pytest.mark.parametrize("cfg,expected", [
