@@ -869,6 +869,105 @@ def test_a_promise_from_a_corrected_statement_is_checked_again_when_its_words_ch
         db.close()
 
 
+def test_speaker_changes_are_checked_again_only_when_made_after_the_statement_was_confirmed(tmp_path):
+    db, _ = _connect_db(tmp_path, "speaker-before-fact.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        _enable_transcript_reuse(db, actor)
+        visit_id = visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )["visit_id"]
+        raw = "合成薬GGを毎朝飲んでいます。"
+        aid = _seed_transcript(db, actor, patient, visit_id, raw)
+        ctx = {"staff_id": actor, "auth_method": "session"}
+
+        def assign(version, role):
+            with homecare_store.transaction(db):
+                curation.set_segment_speaker_tx(
+                    db, patient_id=patient, visit_id=visit_id, audio_id=aid, transcript_version=1, segment_n=0,
+                    role=role, expected_version=version, operation_id=f"op-speaker-order-{version}",
+                    actor=actor, actor_context=ctx,
+                )
+
+        def to_check():
+            return {(item["target_kind"], item["target_field"]): item["reasons"]
+                    for item in followup.compute_change_reconfirmations(
+                        db, patient_id=patient, visit_id=visit_id, audio_id=aid, actor_context=ctx, allowed=None,
+                    )["items"]}
+
+        with homecare_store.transaction(db):
+            rec = visit_records.create_tx(db, {"patient_id": patient, "visit_id": visit_id}, actor=actor)
+        assign(0, "patient")
+        time.sleep(0.01)
+        fact = _insert_fact(db, actor, patient, visit_id, source_id=aid, body=raw)
+        with homecare_store.transaction(db):
+            followup.record_selective_reuse_tx(
+                db, kit.REGISTRY, patient_id=patient, visit_id=visit_id, fact_id=fact["fact_id"],
+                purpose="record", target_id=rec["record_id"], target_version=rec["version"],
+                field="adherence", start=0, end=len(raw),
+                operation_id="op-speaker-order-use", actor=actor, actor_context=ctx,
+            )
+            followup.find_or_create_promise_link_tx(
+                db, patient_id=patient, visit_id=visit_id, fact_id=fact["fact_id"], target_kind="carryover",
+                summary="毎朝服用の確認", operation_id="op-speaker-order-promise", actor=actor, actor_context=ctx,
+            )
+            # 聞き取りの事実を経ずに引用した箇所は、出典を保存した時刻と比べる。
+            ts.record_provenance_tx(
+                db, patient_id=patient, visit_id=visit_id, target_kind="record", target_id=rec["record_id"],
+                target_version=1, field="patient_specific", origin_kind="transcript_direct", actor=actor, excerpt=raw,
+                audio_id=aid, transcript_version=1, segment_n=0, correction_version=0,
+            )
+        # 事実を保存する前の割当ては確認済みなので、再確認を求めない。
+        assert to_check() == {}
+
+        time.sleep(0.01)
+        assign(1, "family")
+        changed = ["segment_speaker_changed"]
+        assert to_check() == {
+            ("record", "adherence"): changed, ("record", "patient_specific"): changed, ("promise", "carryover"): changed,
+        }
+    finally:
+        db.close()
+
+
+def test_a_speaker_change_between_confirming_and_adopting_a_statement_is_checked_again(tmp_path):
+    db, _ = _connect_db(tmp_path, "speaker-before-use.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        _enable_transcript_reuse(db, actor)
+        visit_id = visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )["visit_id"]
+        raw = "合成薬HHを毎朝飲んでいます。"
+        aid = _seed_transcript(db, actor, patient, visit_id, raw)
+        ctx = {"staff_id": actor, "auth_method": "session"}
+        fact = _insert_fact(db, actor, patient, visit_id, source_id=aid, body=raw)
+        with homecare_store.transaction(db):
+            rec = visit_records.create_tx(db, {"patient_id": patient, "visit_id": visit_id}, actor=actor)
+            curation.set_segment_speaker_tx(
+                db, patient_id=patient, visit_id=visit_id, audio_id=aid, transcript_version=1, segment_n=0,
+                role="family", expected_version=0, operation_id="op-speaker-between-0", actor=actor, actor_context=ctx,
+            )
+        time.sleep(0.01)
+        with homecare_store.transaction(db):
+            followup.record_selective_reuse_tx(
+                db, kit.REGISTRY, patient_id=patient, visit_id=visit_id, fact_id=fact["fact_id"],
+                purpose="record", target_id=rec["record_id"], target_version=rec["version"],
+                field="adherence", start=0, end=len(raw),
+                operation_id="op-speaker-between-use", actor=actor, actor_context=ctx,
+            )
+        items = followup.compute_change_reconfirmations(
+            db, patient_id=patient, visit_id=visit_id, audio_id=aid, actor_context=ctx, allowed=None,
+        )["items"]
+        assert [(item["target_field"], item["reasons"]) for item in items] == [("adherence", ["segment_speaker_changed"])]
+    finally:
+        db.close()
+
+
 def test_va47_next_questions_aggregation_manual_completion_and_no_auto_close(tmp_path):
     db, _ = _connect_db(tmp_path, "va47.db")
     try:

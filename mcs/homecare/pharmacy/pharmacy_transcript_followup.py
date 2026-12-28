@@ -1625,6 +1625,19 @@ def _spans_overlap(a_start: int | None, a_end: int | None, b_start: int | None, 
     return a_start < b_end and b_start < a_end
 
 
+def _changed_since(impact: dict, segment_n: int, correction_version: int | None, confirmed_at: float) -> bool:
+    """人が確かめた後に、その発言へ加わった変更か。
+
+    訂正は版で比べる。話者の変更は訂正の版を持たないので、聞き取りの事実（無ければ出典）を保存した時刻で比べる。
+    採用の時刻は使わない。事実の保存から採用までの話者の変更は、採用のときに確かめていないため。同時刻は変更ありとする。
+    """
+    if impact["segment_n"] is not None and impact["segment_n"] != segment_n:
+        return False
+    if impact["correction_version"] is None:
+        return impact["created_at"] >= confirmed_at
+    return correction_version is None or impact["correction_version"] > correction_version
+
+
 def _raw_span(db, curation, fact: dict, start: int, end: int, *, allowed, now: float) -> tuple[int | None, int | None]:
     """事実の本文の位置を認識原文の位置へ直す。直せないときは範囲不明とし、発言全体の変更を再確認の対象にする。"""
     if not fact["correction_version"]:
@@ -1924,13 +1937,10 @@ def compute_change_reconfirmations(
         )
 
         for idx, imp in enumerate(raw_impacts):
-            if imp["segment_n"] is not None and imp["segment_n"] != seg_n:
+            if not _changed_since(imp, seg_n, fact["correction_version"], fact["created_at"]):
                 continue
             if not _spans_overlap(imp["char_start"], imp["char_end"], use_start, use_end):
                 continue
-            if imp["correction_version"] is not None and fact["correction_version"] is not None:
-                if imp["correction_version"] <= fact["correction_version"]:
-                    continue
             _add_hit(seg_n, tk, t_id, t_field, t_ver, _action_to_reason(imp["action"]), fact["fact_id"], idx)
 
         if fact["withdrawn"]:
@@ -1947,13 +1957,10 @@ def compute_change_reconfirmations(
         seg_n = fact["segment_n"]
         fact_start, fact_end = _raw_span(db, curation, fact, fact["start"], fact["end"], allowed=allowed, now=now_val)
         for idx, imp in enumerate(raw_impacts):
-            if imp["segment_n"] is not None and imp["segment_n"] != seg_n:
+            if not _changed_since(imp, seg_n, fact["correction_version"], fact["created_at"]):
                 continue
             if not _spans_overlap(imp["char_start"], imp["char_end"], fact_start, fact_end):
                 continue
-            if imp["correction_version"] is not None and fact["correction_version"] is not None:
-                if imp["correction_version"] <= fact["correction_version"]:
-                    continue
             _add_hit(seg_n, "promise", pl["promise_link_id"], pl["target_kind"], 1, _action_to_reason(imp["action"]), fact["fact_id"], idx)
         if fact["withdrawn"]:
             _add_hit(seg_n, "promise", pl["promise_link_id"], pl["target_kind"], 1, "fact_withdrawn", fact["fact_id"])
@@ -1966,12 +1973,11 @@ def compute_change_reconfirmations(
         seg_n = prov["segment_n"]
         if seg_n is None:
             continue
+        source_fact = facts_by_id.get(prov["hearing_fact_id"])
+        confirmed_at = prov["created_at"] if source_fact is None else source_fact["created_at"]
         for idx, imp in enumerate(raw_impacts):
-            if imp["segment_n"] is not None and imp["segment_n"] != seg_n:
+            if not _changed_since(imp, seg_n, prov["correction_version"], confirmed_at):
                 continue
-            if imp["correction_version"] is not None and prov["correction_version"] is not None:
-                if imp["correction_version"] <= prov["correction_version"]:
-                    continue
             _add_hit(
                 seg_n,
                 prov["target_kind"],
