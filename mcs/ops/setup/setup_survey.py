@@ -7,7 +7,7 @@ import sys
 from cli_args import print_guidance
 import install_options_contract
 import member_epoch
-from setup_sections import SECTIONS
+from setup_sections import SECTIONS, parse_sections
 
 _INTRO = ("1台のMacに登録できるのは1テナントです。現在のテナント種別は「薬局」のみです。"
           "登録後はテナント種別・事業所・共有MCSアカウントを変更できません。"
@@ -54,6 +54,72 @@ _FOLLOW_UP = {
     "accounts": ("職員と端末の登録", "在宅管理台帳を使う場合は、本人が固定URLと職員登録を確認します。"),
     "backup": ("バックアップ", "保存先、暗号化と鍵の保管方法を本人が確認します。"),
 }
+
+# Keep this list closed. A stored parent key alone says nothing about a new
+# question, an omitted default or an outstanding consent decision.
+_KEEP_OFF = {
+    "stamps": {"stamps": {"enabled": False}, "metadata_shadow": False,
+               "metadata_refresh_publish": False, "metadata_actors": False},
+    "periodic": {"periodic_summary": {"enabled": False}, "daily_digest": {"enabled": False}},
+    "ocr": {"attachment_ocr": {"enabled": False}},
+    "maintenance": {"update": {"mode": "off"}, "auto_recovery": {"enabled": False},
+                    "drug_info_watch": False},
+}
+_COLLECTION_KEYS = {"self_posts", "clinical_metadata", "deep_history", "discover_archived",
+                    "trickle_pages", "job_budget_seconds"}
+
+
+def _keep_candidates(rows, cfg):
+    """Allow only complete, reviewed settings, never a new section or an inferred default."""
+    import mcs_config
+    from mcs_util import canonical
+
+    for row in rows:
+        key = row["id"]
+        if key not in SECTIONS or "default" in row or row["choices"] != _CONFIGURE:
+            continue
+        roots = SECTIONS[key][1]
+        if key == "collection" and set(roots) == _COLLECTION_KEYS:
+            if all(k in cfg and mcs_config.CONFIG_RULES[k][1](cfg[k]) is None for k in roots):
+                yield key
+        elif key == "local" and roots == ("local_llm",):
+            local = cfg.get("local_llm")
+            if isinstance(local, dict) and local.keys() == {"url", "model"} and not mcs_config._validate_llm(local):
+                yield key
+        elif key in _KEEP_OFF and set(roots) == _KEEP_OFF[key].keys():
+            # Canonical JSON distinguishes false from 0, including inside a block.
+            if canonical({root: cfg.get(root) for root in roots}) == canonical(_KEEP_OFF[key]):
+                yield key
+
+
+def _quick_selection(options, eligible):
+    """Validate named choices against this snapshot. Never select a future item by wildcard."""
+    if len(options) != 1:
+        raise ValueError
+    selected = options[0].split(",") if options[0] else []
+    if len(set(selected)) != len(selected) or not set(selected).issubset(eligible):
+        raise ValueError
+    return [key for key in eligible if key in selected]
+
+
+def _choose_kept(eligible):
+    print_guidance("\n今の設定をそのまま使う機能をまとめて選べます。"
+                   "更新で条件が変わる機能は選ばず、個別に確認してください。")
+    for number, (key, (title, _)) in enumerate(SECTIONS.items(), 1):
+        if key in eligible:
+            print_guidance(f"  {number}. {title}（{'オフ' if key in _KEEP_OFF else '設定済み'}）")
+    print_guidance("設問番号をカンマで区切って入力します。「a」で表示中の機能をすべて維持します。"
+                   "Enterで1問ずつ確認し、「q」で中止します。")
+    while True:
+        answer = input("今のまま使う機能 > ").strip()
+        if answer == "q":
+            return None
+        if not answer:
+            return []
+        selected = set(eligible) if answer == "a" else parse_sections(answer)
+        if selected and selected.issubset(eligible):
+            return [key for key in eligible if key in selected]
+        print_guidance("表示された設問番号から選んでください。")
 
 
 def _questions(mode, cfg):
@@ -154,8 +220,8 @@ def _plan(mode, answers, resume_install):
             "deferred": later, "notes": notes}
 
 
-def _parse_answers(values, choices):
-    answers = {}
+def _parse_answers(values, choices, kept=()):
+    answers = dict.fromkeys(kept, "keep")
     for item in values:
         key, _, value = item.partition("=")
         if key in answers or value not in choices.get(key, {}):
@@ -164,14 +230,26 @@ def _parse_answers(values, choices):
     return answers
 
 
-def _interview(rows):
+def _interview(rows, eligible=None, kept=None):
     answers = {}
     print_guidance(_INTRO + "\n番号で回答します。Enterは指定がなければ保留、bは1つ戻る、qは中止です。")
-    while len(answers) < len(rows):
+    if eligible == []:
+        print_guidance("まとめて維持できる機能がないため、1問ずつ確認します。")
+    if kept:
+        print_guidance("今の設定を維持する機能\n  " + "、".join(SECTIONS[key][0] for key in kept))
+    while True:
+        if not answers:
+            if eligible and kept is None:
+                kept = _choose_kept(eligible)
+                if kept is None:
+                    return None
+            pending = [row for row in rows if row["id"] not in kept] if kept else rows
         index = len(answers)
-        row = rows[index]
+        if index == len(pending):
+            return {**dict.fromkeys(kept or (), "keep"), **answers}
+        row = pending[index]
         options = list(row["choices"].items())
-        print_guidance(f"\n{index + 1}/{len(rows)}  {row['title']}\n{row['current']}\n{row['note']}")
+        print_guidance(f"\n{index + 1}/{len(pending)}  {row['title']}\n{row['current']}\n{row['note']}")
         for number, (_, label) in enumerate(options, 1):
             print_guidance(f"  {number}. {label}")
         if "default" in row:
@@ -182,6 +260,8 @@ def _interview(rows):
         if answer == "b":
             if answers:
                 answers.popitem()
+            elif eligible:
+                kept = None
             continue
         if not answer:
             choice = row.get("default", "later")
@@ -191,7 +271,6 @@ def _interview(rows):
             print_guidance("表示された番号を選んでください。")
             continue
         answers[row["id"]] = choice
-    return answers
 
 
 def _show_plan(plan, rows, answers, mode):
@@ -238,6 +317,9 @@ def _show_plan(plan, rows, answers, mode):
 def _survey(args):
     from setup_config_snapshot import _init_config_snapshot, resume_install_token, saved_install_args, setup_configured
     mode = args.mode
+    if args.quick is not None and mode != "update":
+        print("--quick は更新前の質問票だけで使えます。", file=sys.stderr)
+        return 2
     resume_install = None
     try:
         cfg, state = _init_config_snapshot()
@@ -258,22 +340,34 @@ def _survey(args):
         print("現在の設定を確認できません。導入・更新の前に設定を確認してください。", file=sys.stderr)
         return 1
     rows = list(_questions(mode, cfg))
+    eligible = None
+    kept = []
+    if args.quick is not None:
+        try:
+            eligible = list(_keep_candidates(rows, cfg))
+            kept = _quick_selection(args.quick, eligible)
+        except (ValueError, TypeError, RecursionError):
+            print("まとめて維持する機能を確認できません。mcs update survey --quick で選び直してください。", file=sys.stderr)
+            return 2
     if args.json:
         try:
-            answers = _parse_answers(args.answer, {row["id"]: row["choices"] for row in rows})
+            answers = _parse_answers(args.answer, {row["id"]: row["choices"] for row in rows}, kept)
         except ValueError:
             print("回答が重複しているか、設問または選択肢が正しくありません。", file=sys.stderr)
             return 2
-        next_id = next((row["id"] for row in rows if row["id"] not in answers), None)
-        plan = None if next_id else _plan(mode, answers, resume_install)
-        print(json.dumps({"mode": args.mode, "resume": mode == "resume", "notice": _INTRO, "questions": rows,
-                          "next": next_id, "plan": plan}, ensure_ascii=False))
+        remaining = [row["id"] for row in rows if row["id"] not in answers]
+        result = {"mode": args.mode, "resume": mode == "resume", "notice": _INTRO, "questions": rows,
+                  "next": remaining[0] if remaining else None,
+                  "plan": None if remaining else _plan(mode, answers, resume_install)}
+        if eligible is not None:
+            result["quick"] = {"eligible": eligible, "kept": kept, "remaining": remaining}
+        print(json.dumps(result, ensure_ascii=False))
         return 0
     if args.answer:
         print("--answer は --json と一緒に指定してください。", file=sys.stderr)
         return 2
     try:
-        answers = _interview(rows)
+        answers = _interview(rows, eligible, kept or None)
     except (EOFError, KeyboardInterrupt):
         answers = None
     if answers is None:
@@ -291,4 +385,6 @@ def add_parser(sub):
     parser.add_argument("--json", action="store_true", help="設問と選択肢をAI向けに表示します。ログインIDや秘密情報は表示しません")
     parser.add_argument("--answer", action="append", default=[], metavar="設問=選択肢",
                         help="--jsonで確認した識別子を指定します。繰り返し指定できます")
+    parser.add_argument("--quick", action="append", nargs="?", const="", metavar="機能名,...",
+                        help="更新前に今の設定を維持する機能をまとめて選びます。例 --quick=local,ocr")
     parser.set_defaults(fn=_survey, yes=True)

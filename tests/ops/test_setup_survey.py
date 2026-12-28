@@ -13,6 +13,7 @@ import mcs_setup
 import mcs_util
 import setup_config_snapshot
 import setup_sections
+import setup_survey
 
 from test_setup_selected_init import _connected, _select
 
@@ -29,8 +30,10 @@ def config(monkeypatch, tmp_path):
     return path
 
 
-def _json(capsys, mode, *values, rc=0):
+def _json(capsys, mode, *values, rc=0, quick=None):
     argv = ["setup", "survey", mode, "--json"]
+    if quick is not None:
+        argv.append("--quick=" + quick if quick else "--quick")
     for value in values:
         argv.extend(["--answer", value])
     assert mcs_cli.main(argv) == rc
@@ -383,6 +386,117 @@ def test_update_preserves_existing_choices_and_private_values(config, capsys, cf
         assert "停止中や未登録のサービス" in "".join(plan["notes"])
     assert config.read_text() == raw
     assert list(config.parent.iterdir()) == [config]
+
+
+def _quick_config():
+    return {**_connected(), "self_posts": False, "clinical_metadata": False, "deep_history": True,
+            "discover_archived": False, "job_budget_seconds": 120,
+            "stamps": {"enabled": False}, "metadata_shadow": False, "metadata_refresh_publish": False,
+            "metadata_actors": False, "periodic_summary": {"enabled": False}, "daily_digest": {"enabled": False},
+            "local_llm": {"url": "http://127.0.0.1:8080/v1/chat/completions", "model": "synthetic-model"},
+            "attachment_ocr": {"enabled": False}, "auto_recovery": {"enabled": False},
+            "update": {"mode": "off"}, "drug_info_watch": False}
+
+
+def test_quick_update_keeps_only_selected_answers_and_matches_the_regular_plan(config, capsys):
+    raw = json.dumps(_quick_config())
+    config.write_text(raw)
+    usual = _json(capsys, "update")
+    preview = _json(capsys, "update", quick="")
+    keys = [q["id"] for q in usual["questions"]]
+    eligible = ["collection", "stamps", "periodic", "local", "ocr", "maintenance"]
+    assert preview.pop("quick") == {"eligible": eligible, "kept": [], "remaining": keys}
+    assert preview == usual and usual["plan"] is None
+    selected = ["collection", "local", "ocr"]
+    partial = _json(capsys, "update", "dictionary=later", quick="ocr,local,collection")
+    assert partial["quick"]["kept"] == selected
+    assert partial["quick"]["remaining"] == [k for k in keys if k not in selected + ["dictionary"]]
+    assert partial["next"] == "team" and partial["plan"] is None
+    values = _answers(usual["questions"], team="off", notifications="configure", dictionary="later",
+                      semantic="later", backup="configure")
+    rest = [a for a in values if a.split("=")[0] not in selected]
+    short = _json(capsys, "update", *rest, quick=",".join(selected))
+    assert short.pop("quick")["remaining"] == []
+    assert short == _json(capsys, "update", *values)
+    assert short["plan"]["before_update"] == ["mcs settings plan --set care_team_metadata=false"]
+    assert short["plan"]["after"] == ["mcs setup init --sections notifications", "mcs setup guide backup"]
+    assert config.read_text() == raw and list(config.parent.iterdir()) == [config]
+
+
+@pytest.mark.parametrize("key,change", [
+    ("collection", {"trickle_pages": True}), ("collection", {"job_budget_seconds": None}),
+    ("local", {"local_llm": {"url": "http://localhost"}}),
+    ("local", {"local_llm": {"url": "https://synthetic.invalid", "model": "synthetic"}}),
+    ("stamps", {"metadata_actors": True}), ("periodic", {"daily_digest": {"enabled": True}}),
+    ("ocr", {"attachment_ocr": {"enabled": 0}}), ("ocr", {"attachment_ocr": {"enabled": False, "new": 1}}),
+    ("maintenance", {"update": {"mode": "notify"}}),
+])
+def test_quick_update_rechecks_eligibility_and_refuses_stale_lists(config, capsys, key, change):
+    config.write_text(json.dumps(_quick_config()))
+    assert key in _json(capsys, "update", quick="")["quick"]["eligible"]
+    config.write_text(json.dumps({**_quick_config(), **change}))
+    preview = _json(capsys, "update", quick="")["quick"]
+    assert key not in preview["eligible"] and key in preview["remaining"]
+    _json(capsys, "update", quick=key, rc=2)
+
+
+def test_quick_update_never_infers_a_new_question_or_an_omitted_setting(config, capsys, monkeypatch):
+    config.write_text("{}")
+    assert _json(capsys, "update", quick="")["quick"]["eligible"] == []
+    cfg = _quick_config()
+    del cfg["clinical_metadata"]
+    config.write_text(json.dumps({**cfg, "future_setting": False}))
+    monkeypatch.setitem(setup_sections.SECTIONS, "future", ("追加の設問", ("future_setting",)))
+    monkeypatch.setitem(setup_survey._HINTS, "future", "追加の説明")
+    monkeypatch.setitem(setup_sections.SECTIONS, "ocr", ("画像", ("attachment_ocr", "future_setting")))
+    quick = _json(capsys, "update", quick="")["quick"]
+    for key in ("future", "ocr", "collection"):
+        assert key not in quick["eligible"] and key in quick["remaining"]
+
+
+@pytest.mark.parametrize("selection", [
+    "team", "notifications", "semantic", "dictionary", "keys", "backup", "accounts", "synthetic",
+    "all", "ocr,", "local,local", "ocr,team",
+])
+def test_quick_update_rejects_unsafe_or_ambiguous_groups_without_echo(config, capsys, selection):
+    config.write_text(json.dumps(_quick_config()))
+    _json(capsys, "update", quick=selection, rc=2)
+
+
+def test_quick_update_rejects_a_second_answer_for_a_kept_item(config, capsys):
+    config.write_text(json.dumps(_quick_config()))
+    for value in ("later", "configure", "keep"):
+        _json(capsys, "update", f"ocr={value}", quick="local,ocr", rc=2)
+
+
+def test_quick_interview_skips_only_the_confirmed_questions(config, capsys, monkeypatch):
+    config.write_text(json.dumps(_quick_config()))
+
+    def interview(options, answers):
+        prompt = Mock(side_effect=answers)
+        monkeypatch.setattr("builtins.input", prompt)
+        assert mcs_cli.main(["setup", "survey", "update", *options]) == 0
+        output = capsys.readouterr().out
+        assert "synthetic" not in output and "回答のまとめ" in output
+        return prompt.call_count, output.split("回答のまとめ", 1)[1]
+
+    count, summary = interview([], ["1"] * 16)
+    assert count == 16
+    assert interview(["--quick"], ["a"] + ["1"] * 10) == (11, summary)
+    assert interview(["--quick"], ["１、７"] + ["1"] * 14) == (15, summary)
+    assert interview(["--quick"], [""] + ["1"] * 16) == (17, summary)
+    assert interview(["--quick=local,ocr"], ["1"] * 14) == (14, summary)
+
+
+def test_quick_interview_can_reselect_or_cancel_without_a_plan(config, capsys, monkeypatch):
+    raw = json.dumps(_quick_config())
+    config.write_text(raw)
+    prompt = Mock(side_effect=["2", "a", "b", "1,7", "q"])
+    monkeypatch.setattr("builtins.input", prompt)
+    assert mcs_cli.main(["setup", "survey", "update", "--quick"]) == 130
+    out = capsys.readouterr().out
+    assert "表示された設問番号" in out and "1/10" in out and "1/14" in out
+    assert "回答のまとめ" not in out and "中止" in out and config.read_text() == raw
 
 
 @pytest.mark.parametrize("bad", [None, "{", "[]", '{"care_team_metadata":0}', '{"care_team_metadata":null}'])

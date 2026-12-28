@@ -48,6 +48,33 @@ def test_shortcut_uses_the_same_read_only_questions(readonly, capsys, entry, ans
     assert {p: p.read_bytes() for p in readonly.parent.iterdir()} == before
 
 
+def test_update_quick_shortcut_uses_only_the_listed_features(readonly, capsys):
+    raw = json.dumps({"attachment_ocr": {"enabled": False}, "extra": "synthetic-private"})
+    readonly.write_text(raw)
+    options = ["--quick=ocr", "--json", "--answer", "collection=keep"]
+    assert mcs_cli.main(["update", "survey", *options]) == 0
+    result = capsys.readouterr()
+    assert not result.err and "synthetic" not in result.out
+    assert mcs_cli.main(["setup", "survey", "update", *options]) == 0
+    assert capsys.readouterr() == result
+    preview = json.loads(result.out)
+    assert preview["quick"]["kept"] == ["ocr"] and preview["next"] == "team"
+    assert preview["plan"] is None and readonly.read_text() == raw
+    assert list(readonly.parent.iterdir()) == [readonly]
+
+
+@pytest.mark.parametrize("args", [
+    ["install", "--survey", "--quick"], ["setup", "survey", "install", "--quick=ocr", "--json"],
+    ["update", "survey", "--quick=ocr", "--quick=synthetic-private", "--json"],
+])
+def test_quick_is_a_single_update_only_selection(readonly, capsys, args):
+    readonly.write_text("{}")
+    assert mcs_cli.main(args) == 2
+    output = capsys.readouterr()
+    assert not output.out and output.err and "synthetic" not in output.err
+    assert readonly.read_text() == "{}"
+
+
 @pytest.mark.parametrize("argv", [
     ["install", "--survey", "--mode", "standalone"],
     ["install", "--survey", "--yes"],
