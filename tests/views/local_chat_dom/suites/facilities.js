@@ -1105,6 +1105,93 @@ async function checkInstallSettings() {
       assert.equal(lookups, 4);
       assert.equal(posts.length, before + 3);
     }
+    // A restart can rotate the token without changing the signed-in
+    // operator. A refused POST cannot have a receipt to look up later.
+    for (const [name, key] of [["stamps", "stamps.enabled"], ["periodic", "periodic_summary.enabled"]]) {
+      enableBoth();
+      const before = posts.length, checks = sessionReads;
+      sandbox.api = accessApi;
+      sandbox.opsPost = async (route, body) => {
+        posts.push([route, body]);
+        hc.csrf += "-rotated";
+        throw new Error("screen_changed");
+      };
+      await enterSettings();
+      await disable(name, key);
+      assert.equal(field(key), null, "the form with the old token was closed");
+      await enterSettings();
+      await select(name);
+      assert.match(content(panel()), /拒否/);
+      assert.equal(run("pendingInstallAccess()"), undefined);
+      assert.equal(field(key).closest("fieldset").disabled, false);
+      assert.equal(sessionReads, checks + 1);
+      assert.equal(posts.length, before + 1);
+      assert.equal(hc.stamps, true);
+      assert.equal(hc.summary, true);
+    }
+    // If the server accepted instead, keep the actual receipt for the
+    // same login. An old screen never polls using the new token.
+    {
+      enableBoth();
+      const before = posts.length;
+      let lookups = 0;
+      sandbox.opsPost = async (route, body) => {
+        hc.csrf += "-renewed";
+        return queue(route, body);
+      };
+      sandbox.api = async (kind, ...args) => {
+        if (kind !== "ops/receipt") return accessApi(kind, ...args);
+        lookups++;
+        assert.equal(args[0].command_id, posts[before][1].command_id);
+        return {receipt: {outcome: "rejected", error: "settings_invalid"}};
+      };
+      await enterSettings();
+      await disable("periodic", "periodic_summary.enabled");
+      assert.equal(lookups, 0);
+      assert.equal(hc.summary, null);
+      await enterSettings();
+      assert.equal(lookups, 1);
+      assert.match(content(panel()), /拒否.*組み合わせ/);
+      assert.equal(posts.length, before + 1);
+      assert.equal(hc.summary, true);
+    }
+    // Showing a refusal on return must preserve the separate retry for
+    // session availability. A retry reads only the session, never the POST.
+    for (const [name, key] of [["stamps", "stamps.enabled"], ["periodic", "periodic_summary.enabled"]]) {
+      enableBoth();
+      const before = posts.length, checks = sessionReads;
+      let failSession;
+      sandbox.api = async (kind, ...args) => {
+        if (kind !== "session" || failSession) return accessApi(kind, ...args);
+        return new Promise((resolve, reject) => {
+          failSession = () => reject(Object.assign(new Error("unavailable"), {status: 503}));
+        });
+      };
+      sandbox.opsPost = async (route, body) => {
+        posts.push([route, body]);
+        throw new Error("settings_invalid");
+      };
+      await enterSettings();
+      await select(name);
+      edit(field(key), false);
+      const writing = submit(field(key));
+      await settle();
+      await button(hc.page, "業務設定").onclick();
+      failSession();
+      await writing;
+      await open().onclick(); await settle();
+      assert.match(content(panel()), /拒否.*組み合わせ/);
+      assert.equal(name === "stamps" ? hc.stamps : hc.summary, null);
+      const retry = button(panel(), "利用可否を確認");
+      assert.ok(retry, "a hidden failed session is still actionable");
+      await retry.onclick(); await settle();
+      assert.equal(hc.stamps, true);
+      assert.equal(hc.summary, true);
+      assert.equal(posts.length, before + 1);
+      assert.equal(sessionReads, checks + 1);
+      assert.equal(button(panel(), "利用可否を確認"), null);
+    }
+    sandbox.opsPost = queue;
     // A settings tab round trip can invalidate the view while the receipt
     // is in flight. Only the current view may consume a refusal.
     {

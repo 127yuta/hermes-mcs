@@ -18,6 +18,7 @@ const installRefusals = new Map([
   ["settings_invalid", "この設定の組み合わせは保存できません。内容を確認し、変更を選び直してください。"],
   ["access_log_unavailable", "操作を記録できず、依頼を受け付けませんでした。配信元のMacの状況を確認してください。"],
   ["enqueue_failed", "変更の依頼を受け付けられませんでした。時間をおいてもう一度お試しください。"],
+  ["screen_changed", "画面の有効期限が切れました。設定を開き直してから、変更を選び直してください。"],
   ["forbidden", "管理者の権限とログインを確認してから、設定を開き直してください。"],
   ["unknown", "理由を確認できません。配信元のMacの状況を確認してから、設定を開き直してください。"],
 ]);
@@ -237,8 +238,9 @@ function installSettingsPanel(current, shortcuts) {
     el("span", "テナント種別　薬局"), el("span", "操作する管理者　" + user.name),
     el("span", "このMacの事業所・種別・共有MCSアカウントは登録後に変更できません。", "hc-quiet"));
   box.append(fixed, notice, waiting, frame);
-  const sameLogin = () => !revoked && user === hc.user && login === hc.login && actor === hc.actor && csrf === hc.csrf &&
+  const sameOperator = () => user === hc.user && login === hc.login && actor === hc.actor &&
     actor === user.staff_id && officeAdminOpsAvailable();
+  const sameLogin = () => !revoked && sameOperator() && csrf === hc.csrf;
   const allowed = () => current() && sameLogin();
   const affectsAccess = changes => Object.hasOwn(changes, "stamps.enabled") || Object.hasOwn(changes, "periodic_summary.enabled");
   const finder = shortcuts.finder("導入・運用の設定を検索", () => {
@@ -459,7 +461,10 @@ function installSettingsPanel(current, shortcuts) {
     editor.feedback.textContent = installRefusals.get(installRefusalCode(error));
   }
   function finishAccess(resolved) {
-    if (!resolved.length || !sameLogin()) return;
+    if (!resolved.length || !sameOperator()) return;
+    // A negative acknowledgement belongs to the original request even
+    // when the same login has already received a fresh token.
+    if (!sameLogin() && resolved.some(request => !request.refusal)) return;
     const state = installAccessState();
     const requests = resolved.filter(request => state?.switches.get(request.key) === request);
     if (!requests.length) return;
@@ -472,7 +477,7 @@ function installSettingsPanel(current, shortcuts) {
     // releasing the holds, before any other receipt, render or navigation.
     const session = checkResidentSession({fresh: true});
     if (!state.switches.size && !state.failures.size) installAccessChanges.delete(user);
-    if (current()) for (const request of requests) {
+    if (allowed()) for (const request of requests) {
       const editor = editors.get(request.id);
       if (request.refusal && editor?.access === request) rejectEditor(editor, request.refusal);
     }
@@ -486,7 +491,16 @@ function installSettingsPanel(current, shortcuts) {
     const note = failures.map(([id, error]) =>
       installTopics[id] + "の変更は拒否されました。" + installRefusals.get(error)).join(" ") || fallback;
     if (!note) return access?.session;
-    const shown = await savedMessage(note, access);
+    // The previous view may already have consumed the refusal but lost
+    // the session response. Rebuild its retry without issuing another GET.
+    const keys = new Set(access?.keys);
+    for (const [id] of failures) {
+      const key = id === "stamps" ? "stamps.enabled" : "periodic_summary.enabled";
+      if (!state.switches.has(key)) keys.add(key);
+    }
+    const shown = await savedMessage(note, keys.size ? {
+      keys, session: access?.session || checkingSession,
+    } : null);
     // Do not acknowledge an intermediate message that a pending refresh
     // will immediately replace, or an outcome received by a different view.
     if (!failures.length || !allowed() || box.hidden || started !== rosterRevision || shownRevision !== started ||
@@ -542,7 +556,9 @@ function installSettingsPanel(current, shortcuts) {
     const check = async session => {
       if (!allowed() || saved !== snapshot) return;
       message(note + " この画面で使える機能を確認しています。");
-      const checked = await (session || checkResidentSession({fresh: true}));
+      // null reuses the current session state on return. Only the button
+      // (no argument) asks for another read.
+      const checked = session === null || await (session || checkResidentSession({fresh: true}));
       if (!valid() || saved !== snapshot) return;
       if (checked && (!summaries || typeof hc.summary === "boolean") && (!stamps || hc.stamps != null)) {
         message(note);
@@ -806,23 +822,30 @@ function installSettingsPanel(current, shortcuts) {
     let receipt;
     try {
       const result = await opsPost("api/hc/install-settings", body);
-      if (!mayFollow()) {denied(); return;}
       if (result?.command_id !== key || !["queued", "unknown"].includes(result.outcome) ||
           !/^[a-f0-9]{64}$/.test(result.payload_hash)) {
+        if (!mayFollow()) {denied(); return;}
         if (current()) recheck(null);
         return;
       }
       receipt = {command_id: key, payload_hash: result.payload_hash};
       if (access) access.receipt = receipt;
+      if (!mayFollow()) {denied(); return;}
       if (current()) feedback.textContent = "依頼を受け付けました。保存結果を確認しています…";
       const final = await awaitOpsReceipt(receipt, request =>
         mayFollow() ? readOpsReceipt(request, denied) : Promise.resolve({outcome: "rejected"}));
       await settle(final, receipt);
     } catch (error) {
-      if (!mayFollow()) return;
       // A definite refusal of the POST precedes acceptance. A later 403
       // only denies the receipt read and must leave the request on hold.
-      if (!receipt && !error?.unknown && failure(error)) return reject("forbidden", true);
+      if (!receipt && !error?.unknown && (failure(error) || error?.message === "screen_changed")) {
+        return reject(error?.message === "screen_changed" ? "screen_changed" : "forbidden", true);
+      }
+      if (!mayFollow()) {
+        if (access && !receipt && !error?.unknown && installRefusals.has(error?.message)) return reject(error.message, true);
+        denied();
+        return;
+      }
       if (failure(error)) {denied(); return;}
       if (receipt || error?.unknown) {
         if (current()) recheck(receipt);
