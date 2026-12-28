@@ -83,6 +83,50 @@ def _light_lines(db, patient_id):
     return rows
 
 
+def _display_dose(value, *, narrowed):
+    """An explicit single dose still describes one dose. Never apportion a count, daily amount or total."""
+    if not narrowed:
+        return value
+    result = dict(value)
+    if "per_day" in result:
+        del result["per_day"]
+        result["per_day_unknown"] = True
+    if "quantity" in result and result["quantity"].get("meaning") != "single":
+        del result["quantity"]
+        result["quantity_unknown"] = True
+    return result
+
+
+def _line_schedule(inst, slots):
+    """Project a shared instruction onto the line without changing its source or renumbering steps."""
+    timings = inst.get("timings") or []
+    selected = [t for t in timings if t in slots] if slots else timings
+    if timings and not selected:
+        return None
+    narrowed = selected != timings
+    if narrowed:
+        inst = {**inst, "timings": selected}
+    if inst.get("status") != "confirmed" or not isinstance(inst.get("value"), dict):
+        return inst
+    value = _display_dose(inst["value"], narrowed=narrowed)
+    allowed = selected or slots
+    if allowed and value.get("steps"):
+        steps = []
+        for step in value["steps"]:
+            own = step.get("timings")
+            if not own:
+                steps.append(_display_dose(step, narrowed=narrowed))
+                continue
+            kept = [t for t in own if t in allowed]
+            if not kept:
+                # Only the position belongs in this line's display, never another timing's dates or dose.
+                steps.append({"not_applicable": True})
+                continue
+            steps.append({**_display_dose(step, narrowed=kept != own), "timings": kept})
+        value = {**value, "steps": steps}
+    return {**inst, "value": value}
+
+
 def _schedule_display(schedules, *, bounded_line):
     """Keep the instruction's own dates, quantities and timing order. Never assign dates to undated steps."""
     entries = []
@@ -92,6 +136,7 @@ def _schedule_display(schedules, *, bounded_line):
         if inst.get("status") == "confirmed" and isinstance(val, dict):
             for key in ("pattern", "start_basis", "weekdays", "dates", "on_days", "off_days", "cycles", "phase",
                         "direction", "calendar_days", "dose_days", "quantity", "per_day", "steps",
+                        "quantity_unknown", "per_day_unknown",
                         "condition", "max_times", "max_per_day", "min_interval_hours"):
                 if key in val:
                     entry[key] = val[key]
@@ -119,7 +164,8 @@ def _daily_periods(line, schedules, slots):
         if inst["value"]["pattern"] == "daily":
             start, detail = pharmacy_expected._schedule_dates(line, inst)
             if start and detail:
-                dose = {key: inst["value"][key] for key in ("quantity", "per_day") if key in inst["value"]}
+                dose = {key: inst["value"][key] for key in ("quantity", "per_day", "quantity_unknown", "per_day_unknown")
+                        if key in inst["value"]}
                 periods.append({"start": start, "end": detail["end"].isoformat(), "timings": inst.get("timings", []), **dose})
     # A line with an interval and an entered end has bounds but does not establish daily dosing.
     if uncovered and line.get("started_on") and not any(pharmacy_directions.spacing(line)):
@@ -138,16 +184,10 @@ def _item(line, header):
             "line_kind": line["line_kind"] or "", "mark": found["mark"], "start": None, "end": None,
             "derivation": None, "reason": found.get("reason"), "start_substituted": False, "switched_from": None}
     if schedules := line.get("schedule_instructions"):
-        slots = pharmacy_expected.line_timings(line) if any(s.get("timings") for s in schedules) else []
-        applicable = []
-        for inst in schedules:
-            if slots and inst.get("timings"):
-                timings = [t for t in inst["timings"] if t in slots]
-                if not timings:
-                    continue
-                # Prescription and RP instructions are shared. Narrow the display copy only.
-                inst = {**inst, "timings": timings}
-            applicable.append(inst)
+        timed = any(s.get("timings") or (isinstance(s.get("value"), dict) and s["value"].get("steps"))
+                    for s in schedules)
+        slots = pharmacy_expected.line_timings(line) if timed else []
+        applicable = [projected for inst in schedules if (projected := _line_schedule(inst, slots)) is not None]
         if applicable:
             item["schedules"] = _schedule_display(applicable, bounded_line=line if found.get("non_daily") else None)
         if found.get("non_daily") and (daily := _daily_periods(line, applicable, slots)):

@@ -125,6 +125,83 @@ class TimelineSchedule(TestCase):
             self.assertEqual(schedule["dates"], [LEAP, LATER])
             self.assertNotIn("daily_periods", items[pos])
 
+    def test_shared_steps_use_their_own_timings_preserve_stage_numbers_and_leave_the_original_intact(self):
+        taper = _schedule(None, pattern="titration", timings=["morning", "evening"])
+        taper["value"].update(direction="decrease", steps=[
+            _step("2", "morning", starts_on="2028-02-28", ends_on=LEAP),
+            _step("0.5", "evening", starts_on=LATER, ends_on="2028-03-06")])
+        self.save([taper], line(days=2, per_day=1, timings=["morning"]),
+                  line("合成薬B", 2, drug_code="690000002", days=3, per_day=1, timings=["evening"]))
+        data = timeline.timeline(self.db, self.patient, start=LEAP, end=LATER, today="2028-03-02")
+        items = {i["position"]: i for row in data["rows"] for i in row["items"]}
+        original, = data["prescriptions"][0]["instructions"]
+        steps = taper["value"]["steps"]
+        self.assertEqual(original["value"]["steps"], steps)
+        self.assertCountEqual(original["timings"], ["morning", "evening"])
+        excluded = {"not_applicable": True}
+        self.assertEqual(items[1]["schedules"][0]["steps"], [steps[0], excluded])
+        self.assertEqual(items[2]["schedules"][0]["steps"], [excluded, steps[1]])
+        self.assertEqual(expected.expected_next(self.db, self.patient), "2028-03-07")
+
+    def test_multi_rp_date_does_not_assign_the_combined_frequency_to_either_line(self):
+        dates = _dates(timings=["morning", "evening"])
+        dates["targets"] = [{"scope": "rp", "number": i} for i in (1, 2)]
+        quantity = _step("1", "morning")["quantity"]
+        dates["value"].update(quantity=quantity, per_day=2)
+        self.save([dates], line(days=2, per_day=1, timings=["morning"]),
+                  line("合成薬B", 2, drug_code="690000002", days=2, per_day=1, timings=["evening"]))
+        data = timeline.timeline(self.db, self.patient, start=LEAP, end=LATER, today="2028-03-02")
+        original, = data["prescriptions"][0]["instructions"]
+        self.assertEqual(original["value"]["per_day"], 2)
+        for row in data["rows"]:
+            item, = row["items"]
+            schedule, = item["schedules"]
+            self.assertEqual(schedule["timings"], [["morning"], ["evening"]][item["position"] - 1])
+            self.assertEqual(schedule["quantity"], quantity)
+            self.assertNotIn("per_day", schedule)
+            self.assertTrue(schedule["per_day_unknown"])
+
+    def test_steps_without_an_outer_timing_are_filtered_and_shared_totals_are_not_divided(self):
+        alternating = _schedule("specified_date", pattern="alternating", starts_on=LEAP, ends_on=LATER)
+        shared = _step("3", "morning")
+        shared.update(timings=["morning", "evening"], per_day=2)
+        shared["quantity"]["meaning"] = "day"
+        alternating["value"]["steps"] = [shared, _step("0.5", "evening")]
+        self.save([alternating], line(days=5, per_day=1, timings=["morning"]))
+        schedule, = self.read()[0]["items"][0]["schedules"]
+        self.assertEqual(schedule["steps"], [
+            {"timings": ["morning"], "per_day_unknown": True, "quantity_unknown": True},
+            {"not_applicable": True}])
+
+    def test_multi_rp_steps_inherit_the_parent_scope_without_splitting_doses_or_rewriting_other_lines(self):
+        taper = _schedule(None, pattern="titration", timings=["morning", "evening"])
+        taper["targets"] = [{"scope": "rp", "number": i} for i in (1, 2)]
+        day = {"amount": "3", "unit": "錠", "basis": "product", "meaning": "day"}
+        single = {**day, "amount": "1/2", "meaning": "single"}
+        taper["value"]["steps"] = [
+            {"starts_on": "2028-02-28", "ends_on": LEAP, "quantity": day, "per_day": 2},
+            {"starts_on": LATER, "ends_on": "2028-03-06", "quantity": single, "per_day": 2}]
+        self.save([taper], line(days=5, per_day=1, timings=["morning"]),
+                  line("合成薬B", 2, drug_code="690000002", days=5, amount="2", per_day=2,
+                       timings=["morning", "evening"]))
+        steps = {i["position"]: i["schedules"][0]["steps"] for row in self.read() for i in row["items"]}
+        self.assertEqual(steps[1], [
+            {"starts_on": "2028-02-28", "ends_on": LEAP, "quantity_unknown": True, "per_day_unknown": True},
+            {"starts_on": LATER, "ends_on": "2028-03-06", "quantity": single, "per_day_unknown": True}])
+        self.assertEqual(steps[2], taper["value"]["steps"])
+
+    def test_daily_period_does_not_copy_a_shared_total_or_count_but_keeps_its_dates(self):
+        daily = _schedule("first_dose", timings=["noon", "evening"])
+        daily["value"].update(per_day=2, quantity={"amount": "6", "unit": "錠", "basis": "product", "meaning": "total"})
+        self.save([_dates(timings=["morning"]), daily],
+                  line(days=3, started_on=LEAP, per_day=2, amount="2", timings=["morning", "evening"]))
+        item, = self.read()[0]["items"]
+        period, = item["daily_periods"]
+        self.assertEqual(period, {"start": LEAP, "end": "2028-03-02", "timings": ["evening"],
+                                  "quantity_unknown": True, "per_day_unknown": True})
+        self.assertEqual((item["start"], item["end"]), (LEAP, LATER))
+
+
     def test_mixed_daily_and_unresolved_periods_keep_their_own_calculated_end(self):
         alternate = _schedule("first_dose", pattern="every_other_day", timings=["evening"],
                               target={"scope": "line", "number": 1})

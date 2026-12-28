@@ -63,8 +63,18 @@ const dtUnknownReason = item => DT_UNKNOWN[item.reason] || "終わりの日を�
 // are dosing marks. An alternating sequence or a number of days does not locate a step on the calendar.
 const dtVaries = item => item.schedules?.some(s => s.status === "confirmed" && s.pattern && s.pattern !== "daily" &&
   (item.mark !== "point" || s.pattern === "prn_conditional"));
+function dtDoseNote(s) {
+  const fields = [s.quantity_unknown && "用量", s.per_day_unknown && "回数"].filter(Boolean);
+  return fields.length ? "この薬の" + fields.join("・") + "は原本で確認" : "";
+}
 const dtScheduleDose = s => rxInstructionLine(rxTimings(s.timings), s.quantity && rxInstructionDose(s.quantity),
-  s.per_day && "1日" + s.per_day + "回");
+  s.per_day && "1日" + s.per_day + "回", dtDoseNote(s));
+// Format before omitting inapplicable steps: the visible numbers must match the original prescription.
+function dtScheduleSteps(s) {
+  const labels = rxInstructionSchedule(s).slice(1);
+  return s.steps.flatMap((step, i) => step.not_applicable ? [] :
+    [{...step, label: rxInstructionLine(labels[i], dtDoseNote(step))}]);
+}
 const dtDailyText = daily => rxInstructionLine("毎日", dtScheduleDose(daily), dtSpanText(daily.start, daily.end));
 function dtScheduleText(item) {
   if (!dtVaries(item)) return "";
@@ -73,8 +83,17 @@ function dtScheduleText(item) {
     if (s.status !== "confirmed") continue;
     // Keep the prescribed number of days distinct from a record of doses actually taken.
     const {dose_days, ...value} = s;
+    const projected = s.steps?.some(step => step.not_applicable || step.quantity_unknown || step.per_day_unknown);
+    if (projected) delete value.steps;
     lines.push(rxInstructionSummary({kind: "schedule", status: s.status, starts_on: s.starts_on,
       ends_on: s.ends_on, timings: s.timings, value}, {}));
+    const note = dtDoseNote(s);
+    if (note) lines.push(note);
+    if (projected) {
+      const visible = dtScheduleSteps(s);
+      if (visible.length) lines.push(...visible.map(step => step.label));
+      else lines.push("この薬に該当する段階は原本で確認");
+    }
     if (dose_days) lines.push(`指示上の服用日数 ${dose_days}日`);
   }
   for (const daily of item.daily_periods || []) {
@@ -97,10 +116,14 @@ function dtDisplayItems(view, item) {
     if (s.pattern === "specific_dates" && s.dates?.length) {
       for (const day of s.dates) add(day, day, rxInstructionLine("指定日 " + dayLabel(day), dtScheduleDose(s)));
       if (ranges.length > before) continue;
-    } else if (s.pattern === "titration" && s.steps?.length) {
-      const labels = rxInstructionSchedule(s).slice(1);
-      s.steps.forEach((step, i) => add(step.starts_on, step.ends_on, rxInstructionLine(rxTimings(s.timings), labels[i])));
-      if (ranges.length - before === s.steps.length) continue;
+    } else if (s.steps?.length) {
+      const visible = dtScheduleSteps(s);
+      if (!visible.length) continue;
+      if (s.pattern === "titration") {
+        for (const step of visible) add(step.starts_on, step.ends_on,
+          rxInstructionLine(!step.timings?.length && rxTimings(s.timings), step.label));
+        if (ranges.length - before === visible.length) continue;
+      }
     }
     // A second timing can remain unresolved even on a day with a recorded dose.
     const start = s.starts_on || s.bounds?.start || item.start, end = s.ends_on || s.bounds?.end || item.end;
