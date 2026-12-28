@@ -298,7 +298,9 @@ def comparison_lines(rx, positions, originals):
 
 
 def compare_instructions(db, rx, document, pairs):
-    """History already loaded this edition. An absent instructions key also represents an empty edition."""
+    """Compare the loaded editions in line order. A missing target must never look like an empty edition."""
+    if rx.get("unreadable_targets"):
+        raise InvalidFields(rx["unreadable_targets"])
     paper_book = instruction_diff.compare_paper_and_book_instructions(
         {"instructions": rx.get("instructions") or [], "lines": rx.get("lines", ())},
         {"instructions": document.get("instructions") or [], "lines": document.get("lines", ()),
@@ -352,6 +354,12 @@ def compare(db, registry, patient_id, *, actor, allowed, expected_patient_versio
             proposals, unmatched = _proposals(prescribed, dispensed)
         matched = [(row["prescription_position"], row["source_position"]) for row in reviewed or proposals
                    if row["prescription_position"] is not None and row["source_position"] is not None]
+        # Prescription instructions already use one-based line order. Translate all matched edges
+        # before paging, leaving the stored positions intact for review, confirmation and history.
+        ordered = {position: number for number, position in enumerate(target, 1)}
+        instruction_pairs = ({"prescription_position": ordered[stored], "source_position": source}
+                             for stored, source in matched)
+        instruction_comparison = compare_instructions(db, rx, document, instruction_pairs)
         page = {}
         if comparison_page is not None:
             offset, limit = comparison_page
@@ -363,7 +371,6 @@ def compare(db, registry, patient_id, *, actor, allowed, expected_patient_versio
             matched = matched[offset:offset + limit]
         comparisons = [{"prescription_position": i, "source_position": j,
                         "fields": _differences(prescribed[i], dispensed[j])} for i, j in matched]
-        instruction_comparison = compare_instructions(db, rx, document, reviewed or proposals)
         source = {k: document[k] for k in (*sources._HEADER, "read_source_id", "read_source_kind",
                                             "read_source_version", "state", "version")}
         prescription = {k: rx[k] for k in ("prescription_id", "version", "issued_on", "dispensed_on")}

@@ -92,10 +92,15 @@ def attach_correction_reviews(db, draft, ctx):
 
 
 def _attach_reviews(db, patient_id, records, ctx, actor, *, detail, editing=False):
+    if actor is not None:
+        documents._access(db, patient_id, actor, ctx.allowed)
+    # Keep the prescription visible, but never project a link against an incomplete course.
+    records = [record for record in records if not record.get("unreadable_targets")]
+    if not records:
+        return
     reviews = []
     recheck = set()
     if actor is not None:
-        documents._access(db, patient_id, actor, ctx.allowed)
         targets = {record["prescription_id"]: record for record in records}
         editions = documents.linked_editions(db, patient_id, prescription_ids=tuple(targets))
         if not detail:
