@@ -152,9 +152,14 @@ def verified_backup_versions(db) -> dict[str, int] | None:
     return versions
 
 
-def verified_migration_versions(db, modules) -> dict[str, int] | None:
-    """Validate a snapshot against an unbroken prefix of each shipped module's migrations."""
-    return recorded_versions(db, dict(_migration_signature(_migration_plan(modules))))
+def verified_migration_versions(db, modules, *, require_current=()) -> dict[str, int] | None:
+    """Validate all shipped histories and, for live jobs, require their enabled schemas in full."""
+    shipped = dict(_migration_signature(_migration_plan(modules)))
+    versions = recorded_versions(db, shipped)
+    if versions is None or any(name not in shipped or versions.get(name, 0) != len(shipped[name])
+                               for name in require_current):
+        return None
+    return versions
 
 
 def shipped_migrations(files) -> dict[str, list[tuple[int, str, str]]]:

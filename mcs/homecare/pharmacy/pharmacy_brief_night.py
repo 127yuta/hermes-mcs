@@ -140,8 +140,6 @@ def _one(db, registry, cfg, root, visit, target, material, previous):
 
 def prepare(db, registry, cfg, root, deadline):
     """Create tomorrow's and the following day's indexes at night. Revisit existing work after a daytime edit."""
-    if contract.readiness(db, registry, CODE, cfg, root=root) != "ready":
-        return
     minimum = inference.call_budget(PURPOSE, "") + FINISH_SECONDS
     if time.monotonic() + minimum >= deadline:
         return

@@ -78,7 +78,7 @@ def scene(tmp_path, monkeypatch):
             actor_context=who, allowed=allowed)
 
     def prepare(budget=470):
-        runs.prepare_brief_digests({}, tmp_path, time.monotonic() + budget)
+        runs.prepare_background_inferences({}, tmp_path, time.monotonic() + budget)
 
     def ready(db, registry, code, cfg, **kwargs):
         return "ready" if code == CODE and state["ready"] and organize.enabled(db, registry) else "off"

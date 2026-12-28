@@ -1578,8 +1578,8 @@ def _main() -> int:
             and all(collection_diagnostics.classify(error) == "deferred" for error in result["errors"])):
         try:
             if writer_lock.code_stamp() == _CODE_STAMP:
-                from homecare_inference_runs import prepare_brief_digests
-                prepare_brief_digests(cfg, HOME, deadline)
+                from homecare_inference_runs import prepare_background_inferences
+                prepare_background_inferences(cfg, HOME, deadline)
         except (OSError, RuntimeError, sqlite3.Error, ValueError):
             result["brief_digest"] = "unavailable"
     result["elapsed_s"] = round(time.time() - started, 1)
