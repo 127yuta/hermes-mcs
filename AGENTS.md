@@ -1,4 +1,4 @@
-# AGENTS.md — hermes-mcs
+# AGENTS.md — machisoi
 
 MCS の医療・介護チャットを収集・解析するローカルシステム。概要は `README.md`・`SECURITY.md`、構成と責務は `docs/development/REPOSITORY_STRUCTURE.md`、
 文書の一覧は `docs/README.md`。このMacへの導入・更新・復旧の依頼は開発作業ではない。`docs/guides/AGENT_START.md` の分岐から

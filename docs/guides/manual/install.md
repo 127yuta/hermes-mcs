@@ -46,7 +46,7 @@ CodexやClaude Codeに新規導入や更新を依頼すると、必要な機能�
 1. 職場で案内された配布元とバージョンを使います。次の例では、GitHubの「Releases」でv1.5.3が正式に公開されていることを確かめてから、タグ `v1.5.3` を指定して取得します。職場の指定が違う場合は、その版のマニュアルを使います。取得先の `~/hermes-mcs` がすでにある場合や配布元に接続できない場合は、移動や削除、別の場所への取得をせずに管理担当者に確認します。
 
    ```sh
-   git clone --branch v1.5.3 https://github.com/127yuta/hermes-mcs.git ~/hermes-mcs
+   git clone --branch v1.5.3 https://github.com/127yuta/machisoi.git ~/hermes-mcs
    ```
 
 2. 取得に成功したら、ソフトのフォルダへ移ります。`~/hermes-mcs` は運用中も使います。設定や収集データは別のフォルダ `~/.mcs` に保存されます。

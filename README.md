@@ -20,7 +20,7 @@
 
 Claude CodeやCodexを使う方は「[インストールするためのプロンプトを作る](docs/guides/manual/README.md#インストールするためのプロンプトを作る)」を開いてください。Macの状況を選ぶと、そのまま貼り付けられる依頼文ができます。
 
-> AIエージェントで導入・更新・復旧する場合は、最初に [docs/guides/AGENT_START.md](docs/guides/AGENT_START.md)（[raw](https://raw.githubusercontent.com/127yuta/hermes-mcs/main/docs/guides/AGENT_START.md)）を読んでください。
+> AIエージェントで導入・更新・復旧する場合は、最初に [docs/guides/AGENT_START.md](docs/guides/AGENT_START.md)（[raw](https://raw.githubusercontent.com/127yuta/machisoi/main/docs/guides/AGENT_START.md)）を読んでください。
 
 <a name="homecare"></a>
 
@@ -365,10 +365,10 @@ LINE WORKSでは共有トークルームへ連続投稿し、入力や確認は�
 
 **Claude CodeやCodexに任せる場合**は「[インストールするためのプロンプトを作る](docs/guides/manual/README.md#インストールするためのプロンプトを作る)」でMacの状況を選び、依頼文をコピーしてください。パスワードや患者情報は入力しないでください。
 
-**自分で導入する場合**は、[GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)で職場が指定した版の正式公開を確認します。以下はv1.5.3の例です。導入済みの場合は[更新手順](#upgrade)へ進んでください。
+**自分で導入する場合**は、[GitHub Releases](https://github.com/127yuta/machisoi/releases)で職場が指定した版の正式公開を確認します。以下はv1.5.3の例です。導入済みの場合は[更新手順](#upgrade)へ進んでください。
 
 ```sh
-git clone --branch v1.5.3 https://github.com/127yuta/hermes-mcs.git ~/hermes-mcs &&
+git clone --branch v1.5.3 https://github.com/127yuta/machisoi.git ~/hermes-mcs &&
   cd ~/hermes-mcs &&
   git tag --list --points-at HEAD
 ```
@@ -400,7 +400,9 @@ sh scripts/mcs install --mode standalone
 
 ## v1.5.3へ更新する
 
-[GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)でv1.5.3の正式公開を確認し、[現在の版に合う更新手順](docs/guides/UPGRADE_AGENT.md#v153-へ更新するとき)を開きます。
+[GitHub Releases](https://github.com/127yuta/machisoi/releases)でv1.5.3の正式公開を確認し、[現在の版に合う更新手順](docs/guides/UPGRADE_AGENT.md#v153-へ更新するとき)を開きます。
+
+GitHubのリポジトリ名は `machisoi` に変わりました。旧版で公開版を確認できないときは[取得元を確認](docs/guides/UPGRADE_AGENT.md#repository-rename)します。導入済みのフォルダー名と台帳の場所はそのまま使えます。
 
 1. [更新前の設定](docs/guides/UPGRADE_AGENT.md#更新前に確認する設定)と[バックアップ](docs/guides/BACKUP.md)を確認します。手動で起動したまちそいは終了してください。
 2. **MCS単独で使っている場合は、Macで更新します。** Slackを使っていなくても、接続用のソフトウェアを入れ直すため、v1.5.2からの更新は画面で予約できません。Hermes連携のv1.5.2で更新ボタンが表示された場合、登録した開発者は導入先の了承を得て[画面から更新を予約](docs/guides/LOCAL_CHAT.md#画面から更新する)できます。予約済みならMacで重ねて更新しないでください。
@@ -456,7 +458,7 @@ v1.5.1以前から更新する場合は、[v1.5.2で変わった設定や再解�
 
 <!-- BEGIN GENERATED:release -->
 
-対象版 **v1.5.3**。[今回の変更と更新時の注意](docs/releases/v1.5.3/changelog-1.5.3.md) · [全変更履歴](CHANGELOG.md) · [GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)
+対象版 **v1.5.3**。[今回の変更と更新時の注意](docs/releases/v1.5.3/changelog-1.5.3.md) · [全変更履歴](CHANGELOG.md) · [GitHub Releases](https://github.com/127yuta/machisoi/releases)
 
 <!-- END GENERATED:release -->
 

@@ -39,7 +39,7 @@ const intents = [
 const directAccess = /端末名.*DNS名.*公開の証明書台帳.*全患者.*編集権限.*事前に説明してください。Tailscaleが未導入なら本人が導入します。.*管理者本人.*接続と同意が必要です。.*本人専用の端末でパスキーを登録します。/;
 
 function checkLimits(text, ceiling) {
-  assert.ok(text.includes("https://github.com/127yuta/hermes-mcs の docs/guides/AGENT_START.md"));
+  assert.ok(text.includes("https://github.com/127yuta/machisoi の docs/guides/AGENT_START.md"));
   assert.match(text, /対象のMac.*恒久的な導入先.*実際の版のコードと手順.*mainやマニュアルと同じ版とは限りません/);
   assert.match(text, /別の環境で代行せず本人に安全な確認方法/);
   assert.match(text, /既定値.*回答.*依頼文の表示・コピー・貼り付け.*手順書の例は、通信・設定変更・起動・収集などの承認になりません。/);
@@ -206,12 +206,14 @@ test("the example is never an implicit fallback and unused answers are not read"
 test("new installations use the release tag even after the default branch has moved", () => {
   const read = file => readFileSync(new URL("../../../" + file, import.meta.url), "utf8");
   const version = /^## \[(\d+\.\d+\.\d+)\]/m.exec(read("CHANGELOG.md"))[1];
-  const expected = "git clone --branch v" + version + " https://github.com/127yuta/hermes-mcs.git";
+  const expected = "git clone --branch v" + version + " https://github.com/127yuta/machisoi.git ";
   for (const file of ["README.md", "docs/guides/EASY_SETUP.md", "docs/guides/manual/install.md",
     "docs/guides/INSTALLATION.md", "docs/guides/SETUP_AGENT.md"]) {
     const guide = read(file);
-    const copies = guide.match(/git clone [^\n]*?https:\/\/github\.com\/127yuta\/hermes-mcs\.git/g);
-    assert.deepEqual(copies, Array(file.endsWith("/INSTALLATION.md") ? 2 : 1).fill(expected), file);
+    const dir = /\/(?:INSTALLATION|SETUP_AGENT)\.md$/.test(file) ? "hermes-mcs" : "~/hermes-mcs";
+    const copies = guide.match(/git clone [^\n]*?https:\/\/github\.com\/[^\s`]+(?: [^\s`]+)?/g);
+    assert.deepEqual(copies, Array(file.endsWith("/INSTALLATION.md") ? 2 : 1).fill(expected + dir), file);
+    assert.ok(guide.includes("cd " + dir), file);
     assert.ok(guide.includes("git tag --list --points-at HEAD"), file);
   }
 });
@@ -220,7 +222,7 @@ test("the trusted guides and runtime still document the same choices, version an
   /** @type {Array<[string, ...RegExp[]]>} */
   const sources = [
     ["README.md", /docs\/guides\/AGENT_START\.md/],
-    ["docs/guides/AGENT_START.md", /https:\/\/github\.com\/127yuta\/hermes-mcs/, /SETUP_AGENT\.md/, /UPGRADE_AGENT\.md/,
+    ["docs/guides/AGENT_START.md", /https:\/\/github\.com\/127yuta\/machisoi\s/, /SETUP_AGENT\.md/, /UPGRADE_AGENT\.md/,
       /--mode standalone.*固定URL.*パスキー/, /同じ導入コマンド.*同じ引数/, /本人.*端末.*専用Chrome/, /mcs setup postinstall/],
     ["docs/guides/LOCAL_AGENT_INSTALL.md", /恒久的な置き場所/, /導入先の版/, /確認だけ/],
     ["docs/guides/SETUP_AGENT.md", /--with-tailscale.*--without-tailscale/, /導入済みの Hermes.*連携/,

@@ -53,15 +53,17 @@ printf '%s\n' "$out/site/index.html"
 
 「過去のマニュアル」から公開時の本文を、「変更点」から直前の正式版との違いを開けます。過去版の検索対象は開いているページです。v1.5.2では章を組み直したため、スマホの操作、全体検索、訪問ルート、処方登録の4項目を選び、新旧の手順を対応付けました。ほかの版では[見出しごとの比較](revisions.mjs)で最初に違う箇所の前後を表示します。
 
-新しい版を出すときは、CHANGELOGの先頭に対象の版を追加します。正式公開の前に、READMEと導入ガイドの新規取得例（`git clone --branch`）も対象のタグにそろえてください。`npm test` で対象版と一致するか確認できます。
+新しい版を出すときは、CHANGELOGの先頭に対象の版を追加します。正式公開の前に、READMEと導入ガイドの新規取得例（`git clone --branch`）も対象のタグにそろえてください。`npm test` で対象版と取得先を確認できます。
+
+インストール用の依頼文と「詳しい資料」のリンクには `127yuta/machisoi` を使います。公開済みの原稿に旧名が残っていても書き換えません。過去版の表示と新旧の比較では、配布先のURLを省略します。
 
 リポジトリのルートで、公開済みの正式版一覧とタグを照合してください。比較するのは今回の候補を除く全版です。
 
 ```sh
 private=$(mktemp -d)
 git fetch origin --tags
-git ls-remote --tags https://github.com/127yuta/hermes-mcs.git > "$private/refs.tsv"
-gh api --hostname github.com --paginate --slurp 'repos/127yuta/hermes-mcs/releases?per_page=100' |
+git ls-remote --tags https://github.com/127yuta/machisoi.git > "$private/refs.tsv"
+gh api --hostname github.com --paginate --slurp 'repos/127yuta/machisoi/releases?per_page=100' |
   python3 -I -c '
 import json, sys
 print(json.dumps([

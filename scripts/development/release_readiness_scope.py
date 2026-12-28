@@ -39,7 +39,7 @@ _PR_LINK = re.compile(
 _LOCAL_ISSUE = re.compile(
     r"(?<![\w/])(?:https://github\.com/)?(?:"
     + "|".join(re.escape(name.lstrip("/")) for name in (
-        release_notes.REPOSITORY_PATH, release_notes.FORMER_REPOSITORY_PATH,
+        release_notes.REPOSITORY_PATH, release_notes.PREVIOUS_REPOSITORY_PATH, release_notes.FORMER_REPOSITORY_PATH,
     )) + r")(?:/issues/|#)([1-9][0-9]{0,9})(?!\d)", re.I,
 )
 _TASK = re.compile(r"^\s*[-*+]\s+\[([ xX])\]\s+\S")

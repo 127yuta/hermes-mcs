@@ -1,6 +1,6 @@
 # v1.5.2で体験版とマニュアルを初めて公開する
 
-リリース担当者は[GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)でv1.5.2を公開した後、同じコミットから作った2サイトを順に配備します。タグだけの版、下書き、プレリリースでは配備しません。
+リリース担当者は[GitHub Releases](https://github.com/127yuta/machisoi/releases)でv1.5.2を公開した後、同じコミットから作った2サイトを順に配備します。タグだけの版、下書き、プレリリースでは配備しません。
 
 | 公開先 | 公開後に確かめること |
 | --- | --- |
@@ -25,7 +25,7 @@
 公開対象のコミットを取り出した、変更のない作業ツリーで実行します。GitHub CLIにはリリース、Actionsの結果と配布物、リポジトリ変数、Issueを読む権限が必要です。
 
 ```sh
-repo=127yuta/hermes-mcs
+repo=127yuta/machisoi
 commit=$(git rev-parse --verify 'refs/tags/v1.5.2^{commit}')
 git rev-parse HEAD
 git status --short

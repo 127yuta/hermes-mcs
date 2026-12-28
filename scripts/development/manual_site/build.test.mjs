@@ -15,6 +15,8 @@ const root = fileURLToPath(new URL("../../../", import.meta.url));
 const demo = "scripts/development/careboard_demo/cloudflare/site.json";
 const index = "index.html";
 const demoUrl = "https://machisoi-demo.phcs.workers.dev/";
+const origin = "https://github.com/127yuta/machisoi";
+const oldOrigins = ["https://github.com/127yuta/hermes-mcs", "https://github.com/yusuketakuma/hermes-mcs"];
 const chapters = "digest practice prepare install access today chat patients handoff visits map prescriptions reports settings maintenance help errors".split(" ");
 const files = render();
 const log = readFileSync(join(root, "CHANGELOG.md"), "utf8");
@@ -77,7 +79,8 @@ test("digest leads the handbook and troubleshooting codes work without a client 
     assert.ok(errors.sections.some(section => section.text.includes(code)));
     assert.ok(files.get("errors/index.html").includes(`<code>${code}</code>`));
   }
-  const link = "https://github.com/127yuta/hermes-mcs/blob/main/docs/guides/UPGRADE_AGENT.md";
+  const link = origin + "/blob/main/docs/guides/UPGRADE_AGENT.md";
+  assert.ok(files.get("references/index.html").includes(`href="${link}"`));
   for (const path of [link + "?extra", link.replace("UPGRADE_AGENT", "OTHER"), link.replace("main", "other")]) {
     assert.throws(() => checkReferences(path, "references/index.html"), /Unexpected repository/);
   }
@@ -118,7 +121,7 @@ test("every chapter, section and screenshot is reachable offline", () => {
     for (const [, kind, link] of page.matchAll(/\s(href|src)="([^"]+)"/g)) {
       if (kind === "href" && link === demoUrl && file === "practice/index.html") continue;
       if (file === "references/index.html" && kind === "href" && link.startsWith("https://github.com/")) {
-        assert.match(link, /^https:\/\/github\.com\/127yuta\/hermes-mcs\/blob\/main\/docs\/guides\/[A-Z_]+\.md$/);
+        assert.match(link, /^https:\/\/github\.com\/127yuta\/machisoi\/blob\/main\/docs\/guides\/[A-Z_]+\.md$/);
         assert.ok(readFileSync(join(root, link.split("/main/")[1]), "utf8").length);
         continue;
       }
@@ -231,6 +234,7 @@ test("the four revised operations have links in both directions, including the o
   assert.ok(page.includes("v1.5.1 → v1.5.2"));
   if (archived) {
     const book = files.get("archive/v1.5.2/index.html");
+    assert.match(book, /git clone --branch v1\.5\.2 〈当時の配布先は省略〉 ~\/hermes-mcs/);
     assert.equal((book.match(/class="diagram /g) ?? []).length, 19);
     assert.equal(new Set([...book.matchAll(/<img src="(\.\.\/\.\.\/archive\/images\/[^"]+)"/g)].map(m => m[1])).size, 50);
     assert.doesNotMatch(page, /class="examples-link"/);
@@ -275,6 +279,18 @@ test("archive volumes switch at a validated tag and retain the Git checks in the
     assert.throws(() => readEditions([catalog[0], {...catalog[1], ...invalid}], early,
       () => assert.fail("invalid file name was read")), /Invalid archived/);
   }
+});
+
+test("the comparison hides both distribution names without changing the installation steps", () => {
+  const sample = url => readGuide({"docs/guides/manual/install.md":
+    "# 導入\n\n    git clone --branch v1.5.2 " + url + ".git ~/hermes-mcs"})[0];
+  const current = sample(origin);
+  assert.match(current.text, /git clone --branch v1\.5\.2 〈当時の配布先は省略〉 ~\/hermes-mcs/);
+  for (const previous of oldOrigins) assert.deepEqual(sample(previous), current);
+  for (const other of [origin + "-other", "https://github.com/example/hermes-mcs"]) {
+    assert.ok(sample(other).text.includes(other + ".git"));
+  }
+  assert.ok(files.get("install/index.html").includes(origin + ".git ~/hermes-mcs"));
 });
 
 test("archive sources are immutable data and an edition cannot run markup or use another edition's links", () => {
@@ -526,8 +542,8 @@ test("a release uses that edition's chapters and changelog while its programs st
   const bundle = render({source, tag, commit});
   assert.deepEqual(JSON.parse(bundle.get("version.json")), {tag, commit});
   const reference = bundle.get("references/index.html");
-  assert.ok(reference.includes(`https://github.com/127yuta/hermes-mcs/blob/${commit}/docs/guides/NOTIFICATION_RECOVERY.md`));
-  assert.ok(reference.includes(`https://github.com/127yuta/hermes-mcs/blob/${commit}/docs/guides/CLOUD_LLM.md`));
+  assert.ok(reference.includes(`${origin}/blob/${commit}/docs/guides/NOTIFICATION_RECOVERY.md`));
+  assert.ok(reference.includes(`${origin}/blob/${commit}/docs/guides/CLOUD_LLM.md`));
   assert.ok(!reference.includes("/blob/main/"));
   const setup = bundle.get("setup/index.html");
   assert.ok(setup.includes("マニュアルの対象版（" + tag + "）のタグ"));
@@ -805,11 +821,10 @@ test("repository addresses stay out of public summaries, code, image labels and 
   const address = "https://github.com/example/only-for-editors";
   for (const line of [address, "`" + address + "`", "https://raw.githubusercontent.com/example/page",
     "資料は www.github.com/example/manual です。", "`www.github.com/example/manual`", "github.com/example/manual",
-    "https://github.com/127yuta/hermes-mcs/blob/main/file.md"]) {
+    origin + "/blob/main/file.md", ...oldOrigins]) {
     writeFileSync(log, releaseWithBooks.replace("確認が済むまで待つ", line));
     assert.throws(() => render({source}), /Unexpected repository URL/, line);
   }
-  const origin = "https://github.com/127yuta/hermes-mcs";
   const note = `入手先 (${origin}) と「${origin}.git」を確認。`;
   const publicNote = releaseWithBooks.replace("確認が済むまで待つ", note);
   writeFileSync(log, publicNote);
@@ -831,11 +846,15 @@ test("repository addresses stay out of public summaries, code, image labels and 
 });
 
 test("only the exact installation origin is allowed on repository hosts", () => {
-  const origin = "https://github.com/127yuta/hermes-mcs";
-  for (const link of ["//github.com/127yuta/hermes-mcs", "github.com/127yuta/hermes-mcs",
+  for (const link of ["//github.com/127yuta/machisoi", "github.com/127yuta/machisoi",
+    ...oldOrigins, ...oldOrigins.map(url => url + ".git"),
     "raw.githubusercontent.com/example/file", origin + ".git/doc", origin + "-other",
     origin + ".gitx", origin + "?tab=readme", origin + "#notes"]) {
     assert.throws(() => checkReferences(link, "index-data.js"), /Unexpected repository URL/, link);
+  }
+  for (const previous of oldOrigins) {
+    assert.throws(() => checkReferences(previous + "/blob/main/docs/guides/UPGRADE_AGENT.md",
+      "references/index.html"), /Unexpected repository URL/);
   }
   checkReferences(`(${origin}.git), ${origin}. 取得元は${origin}です。`, "index-data.js");
   checkReferences("originがgithub.com以外の導入先", "updates/index.html");

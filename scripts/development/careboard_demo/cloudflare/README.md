@@ -36,7 +36,7 @@
 自動公開は、次の設定が終わるまで動きません。
 
 ```bash
-R=127yuta/hermes-mcs
+R=127yuta/machisoi
 # main からの実行だけが認証情報を読める environment
 gh api -X PUT repos/$R/environments/careboard-public --input - <<'JSON'
 {"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
@@ -55,7 +55,7 @@ gh variable set CAREBOARD_PUBLIC --body on --repo $R
 
 ## 止める、戻す、復旧訓練
 
-- **自動公開を止める**: `gh variable set CAREBOARD_PUBLIC --body frozen --repo 127yuta/hermes-mcs`
+- **自動公開を止める**: `gh variable set CAREBOARD_PUBLIC --body frozen --repo 127yuta/machisoi`
 - **前の版へ戻す**: Actionsの `careboard-demo` を `main` で開き、`action` に `rollback` を選んで実行する（`frozen` のまま実行できる）。直前の正常な版へ戻り、戻す前の版は自動では公開されなくなる。
 - **再開する**: 直した版は自動で公開される。同じ版をもう一度公開するときは、保留を書いたIssueを閉じる。
 
@@ -68,7 +68,7 @@ demo=scripts/development/careboard_demo
 (cd "$demo" && npm ci --ignore-scripts --no-audit --no-fund)
 (cd "$demo/cloudflare" && npm ci --ignore-scripts --no-audit --no-fund)
 (cd "$demo/cloudflare" && node node_modules/cf/bin/cf workers deployments list --worker machisoi-demo --per-page 100)
-GH_REPO=127yuta/hermes-mcs python3 -IB "$demo/cloudflare/deploy.py" rollback \
+GH_REPO=127yuta/machisoi python3 -IB "$demo/cloudflare/deploy.py" rollback \
   --version "<戻す版のUUID>" --evidence "$(mktemp -d)/rollback.json"
 ```
 
@@ -96,7 +96,7 @@ GH_REPO=127yuta/hermes-mcs python3 -IB "$demo/cloudflare/deploy.py" rollback \
 ```bash
 demo=scripts/development/careboard_demo
 work=$(mktemp -d)
-export GH_REPO=127yuta/hermes-mcs
+export GH_REPO=127yuta/machisoi
 gh workflow run careboard-demo.yml --ref "$(git branch --show-current)" -f action=build
 # 実行が終わったら、実行番号を入れて成果物を取り出す
 gh run download RUN_ID --pattern 'careboard-site-*' --dir "$work"

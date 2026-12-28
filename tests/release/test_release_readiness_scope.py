@@ -116,13 +116,22 @@ class ReleaseReadinessScopeTest(unittest.TestCase):
     def test_open_candidate_pull_and_local_issue_urls(self):
         self.facts["pulls"][0] = {
             "number": 11, "state": "open", "head": {"sha": self.sha},
-            "body": "Fixes https://github.com/127yuta/hermes-mcs/issues/10\n"
+            "body": "Fixes https://github.com/127yuta/machisoi/issues/10\n"
                     "Related: other/project#52\nCloses yusuketakuma/hermes-mcs#12",
         }
         result = self.check()
         self.assertEqual(result["pulls"], [11])
         self.assertEqual(result["issues"][0]["pulls"], [{"number": 11, "link": "closes"}])
         self.assertIn("scope_linked_issue_missing", result["blockers"])
+
+    def test_repository_rename_preserves_issue_links_only_in_this_project(self):
+        for path in ("127yuta/machisoi", "127yuta/hermes-mcs", "yusuketakuma/hermes-mcs"):
+            with self.subTest(path=path):
+                self.facts["pulls"][0]["body"] = (
+                    f"Fixes {path}#10\nRelated: other/machisoi#42\nCloses 127yuta/hermes-mcs-other#43")
+                result = self.check()
+                self.assertEqual(result["issues"][0]["pulls"], [{"number": 11, "link": "closes"}])
+                self.assertNotIn("scope_linked_issue_missing", result["blockers"])
 
     def test_proof_must_match_current_issue_candidate_and_test(self):
         for fields, expected in [

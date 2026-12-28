@@ -20,7 +20,7 @@ _FIXTURE_SPEC = importlib.util.spec_from_file_location("careboard_fixture", Path
 fixture = importlib.util.module_from_spec(_FIXTURE_SPEC)
 _FIXTURE_SPEC.loader.exec_module(fixture)
 
-REPO = "127yuta/hermes-mcs"
+REPO = "127yuta/machisoi"
 HEAD = "a" * 40
 MERGE = "b" * 40
 OTHER_SHA = "c" * 40
