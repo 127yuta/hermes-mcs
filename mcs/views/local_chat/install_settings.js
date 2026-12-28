@@ -253,8 +253,20 @@ function installSettingsPanel(current, shortcuts) {
     return [401, 403].includes(error?.status) || ["forbidden", "error_401", "error_403"].includes(error?.message);
   }
   function message(text, action, name = "設定を更新") {
-    notice.textContent = text;
-    if (action) notice.append(el("button", name, "text-button", {type: "button", onclick: action}));
+    notice.replaceChildren(...(text ? [text] : []));
+    if (!action) return;
+    const button = el("button", name, "text-button", {type: "button"});
+    button.onclick = async () => {
+      if (notice.querySelector("button") !== button || !valid()) return;
+      const finish = document.activeElement === button && watchActionFocus(button, {reading: true});
+      try {return await action();}
+      finally {
+        if (finish && finish() && !box.hidden && allowed() && notice.firstChild && notice.querySelector("button") !== button) {
+          notice.focus({preventScroll: true});
+        }
+      }
+    };
+    notice.append(button);
   }
   function mark(id, dirty) {
     const button = buttons.get(id);

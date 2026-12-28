@@ -813,7 +813,10 @@ async function checkInstallSettings() {
         assert.match(content(panel()), /今回の変更は保存しました/);
         const count = posts.length;
         unavailable = false;
-        await button(panel(), "利用可否を確認").onclick();
+        const verify = button(panel(), "利用可否を確認"), notice = verify.parentNode;
+        verify.focus();
+        await verify.onclick();
+        assert.equal(document.activeElement, notice, "announce the result when the retry button is gone");
         assert.equal(posts.length, count, "only retry the session read");
       }
       assert.equal(hc.stamps, value || "sending_disabled");

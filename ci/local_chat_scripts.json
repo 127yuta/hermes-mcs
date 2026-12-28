@@ -3853,7 +3853,8 @@
    "needs": {
     "ui_kit.js": [
      "el",
-     "reviewAction"
+     "reviewAction",
+     "watchActionFocus"
     ],
     "homecare_registry.js": [
      "hc",
