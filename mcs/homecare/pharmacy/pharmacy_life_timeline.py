@@ -4,7 +4,9 @@ import homecare_records as records
 from homecare_store import Conflict
 import homecare_visits
 from mcs_util import payload_hash
-import pharmacy_drug_timeline as timeline
+import pharmacy_directions
+from pharmacy_drug_links import drug_key
+import pharmacy_expected as expected
 import pharmacy_home_observations as home
 import pharmacy_life
 import pharmacy_outcomes
@@ -14,8 +16,8 @@ import pharmacy_usage_master as usage
 _SCENES = {"morning": "breakfast", "noon": "lunch", "evening": "dinner", "bedtime": "bedtime", "waking": "waking"}
 
 
-def _slots(line, period):
-    """Follow rxDoseSlots for structured times. Keep a course with an uncertain start off the daily schedule."""
+def _slots(line):
+    """Follow rxDoseSlots for structured times before checking each timing's course."""
     direction = line.get("direction") or {}
     if line.get("unreadable_direction"):
         return [], "用法を読み取れません"
@@ -23,14 +25,10 @@ def _slots(line, period):
         return ["prn"], "頓用"
     if line["line_kind"] != "regular" or direction and direction["form"] != "1":
         return [], "定時の内服以外"
-    if (line["interval_days"] or 0) > 1 or any(s["kind"] == "3" for s in direction.get("supplements", [])):
+    if any(pharmacy_directions.spacing(line)):
         return [], "隔日・間隔指定"
     if (line.get("dosage") or {}).get("portions"):
         return [], "不均等量"
-    if not line["started_on"]:
-        return [], "開始日不明"
-    if period["mark"] != "period":
-        return [], "対象期間未確認"
     slots = line["timings"] if direction or line["usage_read"] == "manual" else None
     if not slots and direction.get("code") != usage.DUMMY_CODE:
         entry = usage.direction_masters([line]).get(direction.get("code"))
@@ -40,26 +38,65 @@ def _slots(line, period):
                 slots = None
     if (not slots or not all(s in _SCENES for s in slots) or len(set(slots)) != len(slots)
             or line["per_day"] not in (None, len(slots))):
-        return [], "服用時点未確認"
+        return [], ""
     return slots, ""
+
+
+def _periods(line, issued_on, slots):
+    """A morning-only instruction cannot set the evening boundary, or vice versa."""
+    schedules = line.get("schedule_instructions", ())
+    if not slots or not any(item.get("timings") for item in schedules):
+        yield slots, expected.line_period(line, issued_on)
+        return
+    for slot in slots:
+        matched = [item for item in schedules if not item.get("timings") or slot in item["timings"]]
+        yield [slot], expected.line_period(dict(line, schedule_instructions=matched), issued_on)
+
+
+def _daily_period(line, period):
+    """Neither the issue date nor an end calculated from it establishes a dosing day."""
+    if period["mark"] == "period" and not period.get("start_substituted"):
+        return period["start"], period["end"].isoformat(), "服用時点未確認" if period.get("non_daily") else ""
+    start, end = line["started_on"], line["ended_on"]
+    if period.get("reason") in ("schedule_uncertain", "schedule_unconfirmed"):
+        start = period.get("start")
+        if boundary := period.get("recorded_end"):
+            end = boundary.isoformat()
+    if start or period.get("reason") == "schedule_unconfirmed" or period.get("mixed_schedule_first_end"):
+        return start, end, "対象期間未確認"
+    return start, end, "開始日不明"
+
+
+def _day_slots(line, issued_on, day):
+    slots, reason = _slots(line)
+    unknown = set()
+    for timings, period in _periods(line, issued_on, slots):
+        start, end, problem = _daily_period(line, period)
+        if (start and start > day) or (end and end < day):
+            continue
+        if timings and (line["line_kind"] == "prn" or not problem):
+            for slot in timings:
+                yield slot, reason, start, end
+        else:
+            unknown.add((reason or problem or "服用時点未確認", start, end))
+    # An unresolved line has one event key. Different bounds cannot stand in for each other.
+    if len(unknown) == 1:
+        yield "unknown", *unknown.pop()
+    elif unknown:
+        yield "unknown", "対象期間未確認", None, None
 
 
 def _orders(db, patient, day):
     ids = [r[0] for r in db.execute(f"""SELECT prescription_id FROM pharmacy_prescriptions
         WHERE patient_id=? AND {prescriptions.EFFECTIVE} AND issued_on<=?""", (patient, day))]
     for rx in prescriptions.courses_by_id(db, ids, positions=True).values():
-        for line in rx["lines"]:
-            period = timeline._item(line, rx)
-            start = line["started_on"]
-            end = line["ended_on"] or (period["end"] if start else None)
-            if (start and start > day) or (end and end < day):
-                continue
-            slots, reason = _slots(line, period)
-            for slot in slots or ["unknown"]:
+        for original in rx["lines"]:
+            line = expected.scheduled_line(original, rx.get("instructions"))
+            for slot, reason, start, end in _day_slots(line, rx["issued_on"], day):
                 yield dict(prescription_id=rx["prescription_id"], prescription_version=rx["version"],
                            position=line["position"], issued_on=rx["issued_on"], institution=rx["institution"],
                            day=day, timing=slot, scene=_SCENES.get(slot, slot), reason=reason, start=start, end=end,
-                           drug_key=period["drug_key"], **{k: line[k] for k in (
+                           drug_key=drug_key(line), **{k: line[k] for k in (
                                "drug_name", "drug_code", "code_system", "usage", "dose", "dosage", "direction")})
 
 

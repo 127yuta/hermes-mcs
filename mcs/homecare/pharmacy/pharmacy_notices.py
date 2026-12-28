@@ -24,7 +24,10 @@ GRACE = "pharmacy.notices.rx_grace_days"
 # The age of a forecast says nothing about whether a prescription feed is running.
 STOPPED_AFTER_DAYS = 14
 _DERIVED = {"entered_end": "入力された服用終了日から計算", "started_days": "服用開始日と日数から計算",
-            "issue_day_substituted": "服用開始日の記録がなく、交付日から計算"}
+            "issue_day_substituted": "服用開始日の記録がなく、交付日から計算",
+            "schedule_end": "服用スケジュールの終了日から計算", "schedule_specific_dates": "最後の指定日から計算",
+            "schedule_titration_end": "漸増・漸減の最終段階の終了日から計算",
+            "schedule_calendar_days": "服用開始日と暦日数から計算"}
 # The pharmacy's own visits and deliveries, and the shared kinds; another occupation's visit brings no medicine.
 _VISITS = f"{CARE_VISITS} WHERE (kind GLOB 'pharmacy.*' OR kind GLOB 'core.*')"
 
