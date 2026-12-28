@@ -204,6 +204,7 @@ def test_review_summary_scope_staff_filter_distinctions_and_no_leak(world):
     assert s1["mark_count"] == 1
     assert s1["resume_target"] == {
         "audio_id": a1_1, "transcript_version": 1, "last_segment_n": None, "last_mark_id": None,
+        "review_version": 0,
     }
 
     s2 = summary_mine["by_visit"][v2]
@@ -251,6 +252,7 @@ def test_review_summary_scope_staff_filter_distinctions_and_no_leak(world):
     assert after_defer["by_visit"][v1]["ready_unreviewed"] is False
     assert after_defer["by_visit"][v1]["resume_target"] == {
         "audio_id": a1_1, "transcript_version": 1, "last_segment_n": 0, "last_mark_id": mark1["mark_id"],
+        "review_version": 1,
     }
 
 

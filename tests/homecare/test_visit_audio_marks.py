@@ -382,9 +382,10 @@ def test_resolve_marks_matched_boundary_unresolvable_and_strict_version(world):
     assert silent_res["marks"][0]["guidance"] == projections.MANUAL_ENTRY_GUIDANCE
 
     # 音声削除・期限切れでは visit_audio に従属して印・再生とも非表示になる。
+    expired_now = 1000.0 + (audio.KEEP_DAYS + 1) * DAY
     with transaction(db):
-        retention.discard_tx(db, reason="expired", visit_id=visit_id, actor=actor, now=1030.0)
-    after_del = projections.resolve_marks_for_transcript(db, visit_id, patient, audio_id, 1, now=1035.0)
+        retention.discard_tx(db, reason="expired", visit_id=visit_id, actor=actor, now=expired_now)
+    after_del = projections.resolve_marks_for_transcript(db, visit_id, patient, audio_id, 1, now=expired_now + 5.0)
     assert after_del["playable"] is False
     assert after_del["marks_visible"] is False
     assert after_del["marks"] == []

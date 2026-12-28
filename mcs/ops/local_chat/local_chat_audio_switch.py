@@ -144,6 +144,19 @@ def _public_pointer(ref: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
+def has_pending_switch(root: Path | str) -> bool:
+    """確定待ち（reserved / committing）または復旧照合が必要な切替状態がディスクにあるか軽く確認する。"""
+    root_path = Path(root)
+    path = root_path / SWITCH_STATE_REL
+    if not path.exists() and not path.is_symlink():
+        return False
+    try:
+        raw = _load_switch_state_raw(root_path)
+    except AudioSwitchError:
+        return True
+    return raw.get("status") in ("reserved", "committing")
+
+
 def switch_state(root: Path | str, *, now: float | None = None) -> dict[str, Any]:
     """音声構成切替の現在状態を安全に照会する（LLM の restore.json とは完全に独立）。"""
     root_path = Path(root)
@@ -893,7 +906,7 @@ def commit_if_ready(
         try:
             effective_host_ctx = host_lock_ctx
             if effective_host_ctx is None and synthetic_checker is None:
-                effective_host_ctx = lambda: audio_locks.acquire_audio_host_lock(  # noqa: E731
+                effective_host_ctx = lambda: audio_pipeline.default_host_lock_context(  # noqa: E731
                     "audio_switch",
                     data_dir=audio.root_for(db).parent,
                     runtime_home=root_path,

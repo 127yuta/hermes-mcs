@@ -267,12 +267,19 @@ def _read_private_report(path: Path) -> dict[str, Any]:
     return parsed
 
 
-def _verify_registry_entity_if_present(root: Path, config_digest: str, diarizer_mode: str) -> None:
+def _verify_registry_entity_if_present(
+    root: Path,
+    config_digest: str,
+    diarizer_mode: str,
+    *,
+    macos_version: str | None = None,
+    arch: str | None = None,
+) -> None:
     """v2 構成台帳が存在する場合は、承認・有効化対象が利用可能な実体と一致することを照合する。"""
     reg_path = root / audio_registry.V2_REGISTRY_REL
     if not reg_path.exists():
         return
-    inspection = audio_registry.inspect(root)
+    inspection = audio_registry.inspect(root, macos_version=macos_version, arch=arch)
     if inspection.registry_broken:
         raise ValueError("candidate_artifact_mismatch")
     matched = next(
@@ -282,7 +289,9 @@ def _verify_registry_entity_if_present(root: Path, config_digest: str, diarizer_
     )
     if matched is None or matched.status != audio_registry.STATUS_AVAILABLE:
         raise ValueError("candidate_artifact_mismatch")
-    verified, _reason = audio_registry.verify_runtime_entity(root, config_digest)
+    verified, _reason = audio_registry.verify_runtime_entity(
+        root, config_digest, macos_version=macos_version, arch=arch,
+    )
     if not verified:
         raise ValueError("candidate_artifact_mismatch")
 
@@ -454,6 +463,8 @@ def accept_v2_approval(
     activate: bool = False,
     now: float | None = None,
     report_filename_digest: str | None = None,
+    macos_version: str | None = None,
+    arch: str | None = None,
 ) -> ApprovalRecord:
     """所有者手動経路のみで本番承認の不変報告と受領記録を作成する。"""
     if confirm_human is not True:
@@ -498,7 +509,13 @@ def accept_v2_approval(
     receipt_digest = payload_hash(receipt)
 
     root_path = Path(root)
-    _verify_registry_entity_if_present(root_path, approved_report["config_digest"], approved_report["diarizer_mode"])
+    _verify_registry_entity_if_present(
+        root_path,
+        approved_report["config_digest"],
+        approved_report["diarizer_mode"],
+        macos_version=macos_version,
+        arch=arch,
+    )
     report_path = root_path / REPORTS_DIR_REL / f"{report_digest}.json"
     receipt_path = root_path / RECEIPTS_DIR_REL / f"{report_digest}.json"
 
@@ -515,6 +532,8 @@ def accept_v2_approval(
             expected_diarizer_mode=approved_report["diarizer_mode"],
             criteria_path=criteria_path,
             now=ts,
+            macos_version=macos_version,
+            arch=arch,
         )
         activated = True
 
@@ -628,6 +647,8 @@ def activate_v2(
     expected_diarizer_mode: str | None = None,
     criteria_path: Path | None = None,
     now: float | None = None,
+    macos_version: str | None = None,
+    arch: str | None = None,
 ) -> dict[str, Any]:
     """検証済みの不変報告・受領記録だけを現行参照 active.json へ原子的に反映する。"""
     root_path = Path(root)
@@ -641,7 +662,13 @@ def activate_v2(
     )
     if not checked.ready:
         raise ValueError("invalid_fields")
-    _verify_registry_entity_if_present(root_path, checked.config_digest, checked.diarizer_mode)
+    _verify_registry_entity_if_present(
+        root_path,
+        checked.config_digest,
+        checked.diarizer_mode,
+        macos_version=macos_version,
+        arch=arch,
+    )
     receipt_path = root_path / RECEIPTS_DIR_REL / f"{report_digest}.json"
     receipt = _read_private_report(receipt_path)
     ts = int(time.time() if now is None else now)

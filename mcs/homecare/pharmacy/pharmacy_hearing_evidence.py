@@ -63,12 +63,8 @@ def _filtered(source, facts, uses):
 
 
 def report_fields(db, key, source):
-    """Exclude internal adoptions, direct statements, and transcript-derived content from every automatic copy and shortening input."""
-    import pharmacy_transcript_sources as transcript_sources
-
-    base = _filtered(source, origins.classified(db, [key]), record_uses(db, key))
-    filtered = transcript_sources.filter_for_cloud_or_share(db, key, base, destination="cloud_shorten")
-    return filtered["fields"]
+    """Exclude internal adoptions and direct statements from every automatic copy and shortening input."""
+    return _filtered(source, origins.classified(db, [key]), record_uses(db, key))
 
 
 def _safe_excerpt(value, safe):

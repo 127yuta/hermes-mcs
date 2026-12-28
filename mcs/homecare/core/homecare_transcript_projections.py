@@ -716,7 +716,12 @@ def resolve_marks_for_transcript(
 
     segs = transcription.segments(db, visit_id, audio_id, version)
     ordered_segs = sorted(segs, key=lambda s: (s["start_sample"], s["end_sample"], s["n"]))
-    can_play = audio.playable(db, audio_row, now=now_ts)
+    can_play = (
+        audio_row["state"] != "deleted"
+        and audio_row["deleted_at"] is None
+        and audio_row["delete_after"] > now_ts
+        and bool(audio.playable(db, audio_row, now=now_ts))
+    )
     marks_visible = _marks_retained(db, visit, audio_row, now_ts)
     audio_samples = int(audio_row["samples"])
     has_gap = bool(audio_row["has_gap"])

@@ -504,10 +504,8 @@ def _verify_artifacts_on_disk(
             continue
         if actual_size != art.size:
             reasons.append("artifact_size_mismatch")
-            continue
         if verify_hashes and actual_hash != art.sha256:
             reasons.append("artifact_hash_mismatch")
-            continue
         if art.executable and not (mode & stat.S_IXUSR):
             reasons.append("artifact_not_executable")
     return sorted(set(reasons))

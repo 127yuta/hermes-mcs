@@ -288,6 +288,7 @@ class AsrCandidateSpec:
     quantization: str
     weight_revision: str
     dictionary_version: str
+    runtime_version: str = ADAPTER_VERSION
     language: str = FIXED_LANGUAGE
     weight_filename: str = "model.safetensors"
     weight_sha256: str = ""

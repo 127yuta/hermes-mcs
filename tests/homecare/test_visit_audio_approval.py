@@ -331,11 +331,11 @@ def test_crash_mid_approval_preserves_existing_active_pointer(tmp_path, monkeypa
     real_write = approval._write_immutable_json
     writes = []
 
-    def fail_on_receipt(path, payload):
+    def fail_on_receipt(path, payload, **kwargs):
         writes.append(path.parent.name)
         if path.parent.name == "receipts":
             raise OSError("simulated mid-approval crash")
-        real_write(path, payload)
+        real_write(path, payload, **kwargs)
 
     monkeypatch.setattr(approval, "_write_immutable_json", fail_on_receipt)
     with pytest.raises(OSError):

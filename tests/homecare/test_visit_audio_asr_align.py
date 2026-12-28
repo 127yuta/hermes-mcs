@@ -982,6 +982,8 @@ def test_va26_fp16_approval_and_jobs_not_inherited_and_cache_not_reused_after_as
         criteria_path=criteria_path,
         activate=True,
         now=1700000100,
+        macos_version="15.0",
+        arch="arm64",
     )
     assert asr.check_production_asr_gate(
         tmp_path, fp16_spec, config_digest=full_fp16_digest,

@@ -960,14 +960,22 @@ class ChatServer(ThreadingHTTPServer):
             hc.background_sync(self)
         except Exception:
             self.record_service_error()
-        if self.homecare is not None and self.transcription is not None:
+        homecare_path = getattr(self, "homecare", None)
+        homecare_registry = getattr(self, "homecare_registry", None)
+        if (
+            homecare_path is not None
+            and getattr(self, "transcription", None) is not None
+            and homecare_registry is not None
+            and Path(homecare_path).is_file()
+        ):
             try:
                 import mcs_util as _mcs_util
-                db_sw = homecare_store.connect(self.homecare, self.homecare_registry.modules, migrate=False)
-                try:
-                    local_chat_audio_switch.commit_if_ready(_mcs_util.HOME, db_sw)
-                finally:
-                    db_sw.close()
+                if local_chat_audio_switch.has_pending_switch(_mcs_util.HOME):
+                    db_sw = homecare_store.connect(homecare_path, homecare_registry.modules, migrate=False)
+                    try:
+                        local_chat_audio_switch.commit_if_ready(_mcs_util.HOME, db_sw)
+                    finally:
+                        db_sw.close()
             except Exception:
                 self.record_service_error()
         after = (self.patient_import.state or {}).get("state")
