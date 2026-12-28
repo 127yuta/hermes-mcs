@@ -35,6 +35,7 @@ def _world(tmp_path, count=1):
                 assert query["timestamp"] == ["91"]
             member = {"id": page, "type": "staff", "first_name": "OMIT_NAME",
                       "last_name": "OMIT_NAME", "photo": "OMIT_PHOTO", "contact": "OMIT_CONTACT",
+                      "phone": "OMIT_PHONE", "tel": "OMIT_TEL",
                       "station": {"name": "Synthetic"}, "specialist_categories": [{"name": "A"}, {"name": "B"}]}
             body = {"users": [] if state.empty else [member],
                     "paginate": {"timestamp": 91, "current_page": page, "has_next": page < state.pages}}
@@ -67,6 +68,31 @@ def _world(tmp_path, count=1):
 
 def _attempts(store, pid=1):
     return [json.loads(row["content"]) for row in store.iter_artifacts(CARE_TEAM_DIRECTORY_KIND, project_id=pid, descending=True)]
+
+
+def test_scheduled_default_uses_only_the_proven_session_and_respects_opt_out(tmp_path, monkeypatch):
+    import run_check
+
+    monkeypatch.setattr(run_check, "HOME", str(tmp_path))
+    for name in ("_drain_tick_commands", "_run_stage", "_drain_after_jobs"):
+        monkeypatch.setattr(run_check, name, lambda *args, **kwargs: None)
+    with _world(tmp_path) as (store, client, state, run):
+        monkeypatch.setattr(client, "self_profile", lambda: {"sender_id": 50})
+
+        def tick(cfg):
+            result = {"errors": []}
+            members = run_check._directory_enabled(store.db, cfg, result)
+            session = run_check._collect_or_drain(
+                client, store, SimpleNamespace(jobs_only=True), cfg, result, 300, 1, False, None)
+            assert client._token not in json.dumps(result)
+            return run(members=members, session=session)
+
+        assert tick({})["care_team_metadata"]["held"] == "account_unverified"
+        assert tick({"mcs_account_user_id": 50, "care_team_metadata": False}) == {}
+        assert not state.calls and not _attempts(store)
+        assert tick({"mcs_account_user_id": 50})["care_team_metadata"]["complete"] == 1
+        assert len(state.calls) == 1 and state.calls[0].endswith("/1/members")
+        assert "OMIT_" not in json.dumps(_attempts(store))
 
 
 def test_directory_daily_attempts_paging_failure_and_empty(tmp_path):

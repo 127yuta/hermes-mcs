@@ -209,6 +209,7 @@ def test_init_rejects_stale_canonical_on_unrelated_set(monkeypatch, tmp_path):
 def test_wizard_defaults_and_gates(monkeypatch, tmp_path):
     """Enter keeps defaults; saving alone needs yes, and gated blocks stay out."""
     import json
+    import member_epoch
     _init_env(monkeypatch, tmp_path,
               {"mcs_login_id": "u1", "notify_target": "slack"})
     monkeypatch.setattr("builtins.input", lambda prompt="": "はい" if "setup.save" in prompt else "")
@@ -218,6 +219,7 @@ def test_wizard_defaults_and_gates(monkeypatch, tmp_path):
     cfg = json.loads((tmp_path / "c.json").read_text())
     assert cfg["self_posts"] is False
     assert "metadata_shadow" not in cfg
+    assert "care_team_metadata" not in cfg and member_epoch.enabled(cfg)
     assert cfg["deep_history"] is True
     assert "trickle_pages" not in cfg
     # interactive defaults to off -> discord/card keys never asked
@@ -236,6 +238,7 @@ def test_wizard_defaults_and_gates(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("care_team", [None, False, True], ids=["unset", "off", "on"])
 def test_recommended_wizard_preserves_unasked_values_and_asks_changed_defaults(monkeypatch, care_team):
+    import member_epoch
     import setup_wizard
 
     cfg = {
@@ -258,6 +261,7 @@ def test_recommended_wizard_preserves_unasked_values_and_asks_changed_defaults(m
     monkeypatch.setattr(setup_wizard, "ask", answer)
     setup_wizard.wizard(cfg)
     assert "care_team_metadata" not in asked
+    assert member_epoch.enabled(cfg) is (care_team is not False)
     if care_team is None:
         assert "care_team_metadata" not in cfg
     else:

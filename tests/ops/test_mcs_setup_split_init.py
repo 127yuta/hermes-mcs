@@ -72,8 +72,12 @@ def test_split_roster_toggle_invalidates_before_init_and_settings_publication(sp
     monkeypatch.setattr(mcs_util, 'CONF_PATH', str(root / 'config.json'))
     monkeypatch.setattr(mcs_util, 'HOME', str(root))
     path = root / 'data' / 'ledger.db'
+    cfg, initial = mcs_setup._init_config_snapshot()
+    assert 'care_team_metadata' not in cfg and member_epoch.enabled(cfg)
+    mcs_setup._init_save_config(cfg, initial, SimpleNamespace())
+    assert member_epoch._read(path) is None
     for via_init in (True, False):
-        for enabled in (True, False):
+        for enabled in (False, True):
             before = member_epoch._read(path)
             if via_init:
                 cfg, initial = mcs_setup._init_config_snapshot()

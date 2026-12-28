@@ -610,7 +610,10 @@ class TeamSourceIntegrationTest(unittest.TestCase):
 
         def enable():
             member_epoch.invalidate(case.path)
-            cfg["care_team_metadata"] = True
+            if initially_enabled:
+                cfg.pop("care_team_metadata")  # Use the default until the explicit opt-out.
+            else:
+                cfg["care_team_metadata"] = True
             member_epoch.synchronize(world.store.db, enabled=True)
 
         if initially_enabled:

@@ -241,7 +241,6 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
             raise ConfigConflict("config_changed")
         home = Path(mcs_util.CONF_PATH).absolute().parent
         before = dict(cfg)  # Edits below replace nested sections rather than mutating them.
-        had_directory = cfg.get("care_team_metadata") is True
         touched = set()
         for dotted, value in changes.items():
             if "." not in dotted:
@@ -298,7 +297,7 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
         import member_epoch
 
         def before_save():
-            member_epoch.before_settings_save(mcs_util.CONF_PATH, had_directory, cfg)
+            member_epoch.before_settings_save(mcs_util.CONF_PATH, member_epoch.enabled(before), cfg)
             if confirm:
                 mcs_tenant.confirm_account(home, cfg)
 

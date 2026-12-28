@@ -87,6 +87,7 @@ import health_heartbeat
 import health_report
 import local_backup
 import maintenance
+import member_epoch
 import notify_flush
 import run_interrupt
 import command_drain
@@ -1283,7 +1284,7 @@ def _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
         return
     # A later job may reauthenticate. Keep the proven session local to this
     # tick, never in the result or a persisted account diagnostic.
-    cache_bound = (cfg.get("care_team_metadata") is True or
+    cache_bound = (member_epoch.enabled(cfg) or
                    (cfg.get("clinical_metadata") is True and result.get("tenant_session_verified") is True))
     checked_session = (adapter._token if cache_bound
                        and result.get("collection_account_check") == "matched" else None)
@@ -1310,11 +1311,10 @@ def _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
 
 
 def _directory_enabled(db, cfg, result):
-    """Isolate a failed opt-in marker from ordinary collection and independent clinical work."""
-    import member_epoch
+    """Isolate a failed directory marker from ordinary collection and independent clinical work."""
     if isinstance(cfg, UnreadableConfig):
         return False
-    enabled = cfg.get("care_team_metadata") is True
+    enabled = member_epoch.enabled(cfg)
     try:
         member_epoch.synchronize(db, enabled=enabled)
     except (OSError, sqlite3.Error):

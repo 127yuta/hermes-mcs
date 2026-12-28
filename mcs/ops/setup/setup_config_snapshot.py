@@ -406,8 +406,8 @@ def _init_save_config(cfg, initial, args, *, origin='setup_init'):
             # interrupted init can never leave a fresh config without it (a rerun sees an
             # existing config and would not add it).
             _require_review(parent)
-        # An unreadable previous configuration cannot establish a stable opt-in.
-        had_directory = None if kind == 'invalid_backup' else previous.get("care_team_metadata") is True
+        # Replacing unreadable settings always invalidates the previous publication.
+        had_directory = None if kind == 'invalid_backup' else member_epoch.enabled(previous)
         member_epoch.before_settings_save(CONF_PATH, had_directory, cfg)
         if enroll:
             mcs_tenant.enroll(parent, cfg)
