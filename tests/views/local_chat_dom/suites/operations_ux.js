@@ -1970,6 +1970,12 @@ async function checkPeriodReport() {
   // The staff report has four values beside the row heading. In narrow rows each needs its own label.
   const staff = cardOf("職員別の負荷（期間内）");
   assert.match(content(staff), /職員ID 17/);
+  const staffTable = staff.querySelector("table"), staffRow = staffTable.querySelector("tbody").querySelector("tr");
+  assert.equal(staffTable.getAttribute("role"), "table");
+  assert.equal(staffTable.getAttribute("aria-label"), "期間内の職員別負荷");
+  assert.equal(staffRow.getAttribute("role"), "row");
+  assert.equal(staffRow.querySelector("th").getAttribute("role"), "rowheader");
+  assert.deepEqual(staffRow.querySelectorAll("td").map(td => td.getAttribute("role")), ["cell", "cell", "cell", "cell"]);
   assert.deepEqual(staff.querySelectorAll("td").map(td => [td.dataset.label, td.textContent]),
     [["訪問件数", "26"], ["緊急対応", "1"], ["記録確定", "20"], ["タスク完了", "対象なし"]]);
   // A pinned section leads its group, ahead of the unpinned ones; the current sections render after their heading.

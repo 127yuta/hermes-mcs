@@ -645,20 +645,19 @@ function renderPeriod(output, data, filter, detail = "") {
   const staffRows = selected.tables?.staff_load || [];
   if (staffRows.length) {
     const staffNames = new Map((hc.staff || []).map(person => [person.staff_id, person.name]));
-    const {table, body} = rowTable(["職員", "訪問件数", "緊急対応", "記録確定", "タスク完了"],
-      {label: "期間内の職員別負荷", className: "period-table"});
+    const columns = ["訪問件数", "緊急対応", "記録確定", "タスク完了"];
+    const {table, body} = rowTable(["職員", ...columns], {label: "期間内の職員別負荷", className: "period-table"});
     for (const row of staffRows) {
       const label = row.staff_id == null ? "担当未定"
         : (staffNames.get(row.staff_id) || `職員ID ${row.staff_id}`);
-      const th = el("th", label, "", {scope: "row"});
+      const th = el("th", label, "", {scope: "row", role: "rowheader"});
       if (row.staff_id != null && staffNames.has(row.staff_id)) th.append(el("small", `職員ID ${row.staff_id}`));
       // A blank here has nothing to count: no visit-record or task ledger in use, or tasks under a facility filter.
       const fmt = v => Number.isFinite(v) ? String(v) : "対象なし";
-      body.append(el("tr", null, "", th,
-        el("td", fmt(row.visits), "", {"data-label": "訪問件数"}),
-        el("td", fmt(row.emergency), "", {"data-label": "緊急対応"}),
-        el("td", fmt(row.records_confirmed), "", {"data-label": "記録確定"}),
-        el("td", fmt(row.tasks_done), "", {"data-label": "タスク完了"})));
+      const tr = el("tr", null, "", {role: "row"}, th);
+      const values = [row.visits, row.emergency, row.records_confirmed, row.tasks_done];
+      values.forEach((value, i) => tr.append(el("td", fmt(value), "", {role: "cell", "data-label": columns[i]})));
+      body.append(tr);
     }
     const staffBox = card("職員別の負荷（期間内）", [
       el("p", "同一の施設巡回は1件にまとめて数えています。印刷とCSVには含めません。", "hc-quiet"),
