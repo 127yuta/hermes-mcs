@@ -415,13 +415,13 @@ def _directory_projects(db, view, allowed, projects):
 
 
 def _directory_generation(source):
-    """A previously published comparison cannot outlive its account or the collection opt-in."""
+    """A previously published comparison cannot outlive its account or collection setting."""
     import mcs_account
     from mcs_util import DB, load_config_checked
-    from member_epoch import matches
+    from member_epoch import enabled, matches
     from member_observations import account_generation
     cfg = load_config_checked(wait=False)
-    if not cfg or cfg.get("care_team_metadata") is not True or not matches(source, DB):
+    if not enabled(cfg) or not matches(source, DB):
         return ""
     return account_generation(mcs_account.resolve_account(cfg)[0]) or ""
 

@@ -20,7 +20,7 @@ function brief(link = LINK, sections = null, generation = "a") {
 }
 async function withCheck(check) {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc"), host = document.createElement("div");
-  const kept = Object.fromEntries(["meta", "scope", "scopeResolved", "enabled", "patient", "actor", "user", "readOnly"].map(key => [key, hc[key]]));
+  const kept = Object.fromEntries(["modules", "meta", "scope", "scopeResolved", "enabled", "patient", "actor", "user", "readOnly"].map(key => [key, hc[key]]));
   const stubs = {api: sandbox.api, openLinkedMessage: sandbox.openLinkedMessage};
   const calls = [], opened = [], answers = {
     "hc/sheet-brief": ({visit}) => brief(visit ? {...LINK, comparison_visit: {visit_id: visit, version: 1}} : LINK),
@@ -686,6 +686,8 @@ const checkPrevisitAnswerIsChecked = () => withCheck(async ({show}) => {
 });
 
 const checkBriefDigest = () => withCheck(async ({hc, answers, show, calls}) => {
+  hc.modules = {pharmacy: {deferBriefDigest: hc.modules.pharmacy.deferBriefDigest}};
+  hc.meta.modules = [{name: "pharmacy"}];
   const quote = "合成薬Aを1錠使用しました。", same = row(2, LINK.since + 10, quote);
   const answer = brief(LINK, [card("changes", [same]), card("replies", [same]), card("signals", [])]);
   answer.data.digest_at = 1768300000;

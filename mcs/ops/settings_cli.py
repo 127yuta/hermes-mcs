@@ -572,16 +572,9 @@ def _capability_notes(cfg, changes):
     return notes
 
 
-def _screen_note(cfg, changes, enable):
+def _screen_note(trial, enable):
     if not enable:
         return "このMacのまちそいを停止すると、登録済みの全端末で固定URLが使えなくなります。"
-    import settings_ops
-    # Publication runs after the approved settings are saved. Reflect a viewer
-    # change from the same command using the ledger's ordering and deletion rules.
-    try:
-        trial = settings_ops.edit_copy(cfg, changes)
-    except (TypeError, ValueError, RecursionError):
-        return "まちそいの利用範囲を確認できません。設定内容を確認してください。"
     remote = remote_access(trial)
     if trial.get("remote_access") and not remote:
         return "まちそいの設定に誤りがあります。利用範囲を確認できません。"
@@ -596,6 +589,7 @@ def _settings_snapshot():
 
 
 def plan(args):
+    import settings_ops
     try:
         _persistent, cfg, expected_hash = _settings_snapshot()
     except (OSError, ValueError, TypeError, RecursionError, mcs_util.ProviderSettingsUnreadable) as exc:
@@ -603,15 +597,22 @@ def plan(args):
         return 1
     try:
         changes, effects = collect_changes(args, cfg)
+        trial = settings_ops.edit_copy(cfg, changes)
+        problem = config_edit.tenant_problem(cfg, trial)
+        if problem is not None:
+            raise ValueError(problem)
     except ValueError as exc:
         print(json.dumps({"error": str(exc), "changed": False}, ensure_ascii=False))
+        return 2
+    except (TypeError, RecursionError):
+        print(json.dumps({"error": "settings_invalid", "changed": False}))
         return 2
     before = state(cfg)
     notes = _capability_notes(cfg, changes)
     if args.local_screen is not None:
         action = _on_off(args.local_screen, "--local-screen")
         effects.append("local_screen_on" if action else "local_screen_off")
-        notes.append(_screen_note(cfg, changes, action))
+        notes.append(_screen_note(trial, action))
         if action and before["local_screen"]["tailscale_capability"] != "selected":
             notes.append("導入時に --with-tailscale が選択されていません。このMacでTailscaleに接続できるか確認してください。")
     report = {
@@ -794,6 +795,10 @@ def apply_settings(args):
         return 3
     if receipt is not None and receipt.get("outcome") != "applied":
         receipt_error = receipt.get("error")
+        if receipt_error == "settings_tenant_unverified":
+            _tell("この端末の事業所か共有MCSアカウントを確認できないため、設定変更を拒否しました。"
+                  f"初期設定の登録内容を確認してください。command_id={command_id}")
+            return 1
         receipt = None
     effect_changes = changes
     retry_previous = None

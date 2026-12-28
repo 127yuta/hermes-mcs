@@ -113,16 +113,6 @@ def brief_supplement(db, ctx, patient, channel, data, *, scope="all", digest=Non
         pharmacy_state_review.supplement(db, ctx, patient, channel, data)
 
 
-def prepare_brief_digest(db, registry, cfg, root, deadline):
-    import pharmacy_brief_night
-    return pharmacy_brief_night.prepare(db, registry, cfg, root, deadline)
-
-
-def prepare_hearing_organize(db, registry, cfg, root, deadline):
-    import pharmacy_hearing_night
-    return pharmacy_hearing_night.prepare(db, registry, cfg, root, deadline)
-
-
 def visit_prescription_exists(db, patient_id, prescription_id):
     """Only link a visit to a prescription owned by that patient."""
     return db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE patient_id=? AND prescription_id=?",

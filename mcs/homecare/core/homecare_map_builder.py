@@ -1,13 +1,11 @@
 """公開地図の線と自動車用の有向道路を、患者情報を含まない新しい地域ファイルにまとめる。"""
 from contextlib import closing, contextmanager
 import math
-import os
 import sqlite3
 
 import homecare_osm as osm
 from homecare_map_source import MapError, check_space
 import homecare_store as store
-from safe_io import create_exclusive
 
 SCALE = osm.SCALE
 CELL = SCALE // 100  # one hundredth of a degree
@@ -253,10 +251,7 @@ def _capacity(folder):
 
 def build(path, center, radius, load, report):
     """Construct and validate a fresh private SQLite file. Never open a downloaded database."""
-    # Reserve the name exclusively. The shared opener verifies the empty file
-    # before any writes and refuses a ledger or snapshot from another source.
-    os.close(create_exclusive(path))
-    with _capacity(path.parent), closing(store.connect(path, (), migrate=False)) as db:
+    with _capacity(path.parent), closing(store.connect(path, (), migrate=False, create_map=True)) as db:
         db.execute("PRAGMA journal_mode=OFF")  # the uncommitted staging file is always disposable
         db.execute("PRAGMA cache_size=-32000")
         db.execute(f"PRAGMA max_page_count={MAX_BYTES // db.execute('PRAGMA page_size').fetchone()[0]}")

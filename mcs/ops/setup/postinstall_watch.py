@@ -72,21 +72,27 @@ def _collection_converging(collection) -> bool:
     Every incomplete patient also records its fetch reason (unread_capped,
     thread_incomplete, ...) in the shared 'incomplete' bucket, which a first
     import fills. That bucket also holds stops that need a person, so this
-    never passes the check: it only waits for the next cycle or the deadline."""
+    never passes the check: it only waits for the next cycle or the deadline.
+    A rate limit also needs another observation, never a healthy verdict."""
     from collection_diagnostics import CATEGORIES
-    return _warning_within(collection, _backlog_buckets() | {CATEGORIES["incomplete"][1]})
+    waiting = {CATEGORIES["incomplete"][1], CATEGORIES["rate_limit"][1]}
+    return _warning_within(collection, _backlog_buckets() | waiting)
+
+
+def _sign_in_buckets():
+    from collection_diagnostics import CATEGORIES
+    return {CATEGORIES["login"][1], CATEGORIES["browser"][1]}
 
 
 def _collection_login_only(collection) -> bool:
     """Whether a collection warning names authentication or the browser besides the first-import backlog.
 
-    The services run before the first sign-in, so the health record they leave
-    holds session_expired, or bootstrap_error when neither the dedicated Chrome
-    nor a saved token is there yet. The shared buckets of both also hold
+    The services can run before the shared account is registered or signed in.
+    The shared authentication and connection buckets also hold
     failures no sign-in clears; the caller waits only while no collection has
     ever succeeded and the record's own codes rule those out."""
     from collection_diagnostics import CATEGORIES
-    signed_out = {CATEGORIES["login"][1], CATEGORIES["browser"][1]}
+    signed_out = _sign_in_buckets()
     errors = collection.get("errors") if isinstance(collection, dict) else None
     reasons = errors.get("reasons") if isinstance(errors, dict) else None
     return (isinstance(reasons, dict)
@@ -162,8 +168,8 @@ def _first_collection_pending(home: str, probe: dict) -> bool:
 
     A new install has no health record and no ledger until its first run ends,
     so collection reads 'unknown' and the restore hold cannot be read. The
-    services also run before the first sign-in and record session_expired or
-    bootstrap_error with no unread fetch and no success; that record waits too
+    services can record account_unverified, session_expired or bootstrap_error
+    with no unread fetch and no success before registration. That record waits too
     while the first collection after sign-in runs. Waiting is never success:
     the probe still fails and the deadline still applies."""
     if probe["name"] != "doctor" or probe["reason"] not in ("collection", "restore_delivery"):
@@ -195,11 +201,9 @@ def _healthy_without_collection(home: str, result: dict) -> bool:
 def _signed_out_only(health: Path) -> bool:
     """Whether the health record's authentication and connection errors only mean nobody has signed in yet.
 
-    account_mismatch (signed in to another MCS account) shares the doctor's
-    authentication bucket with session_expired, and a real network failure
-    shares the connection bucket with bootstrap_error. No first collection
-    clears either, so neither waits. Only the fixed error codes are compared;
-    nothing is shown."""
+    An unregistered shared account can leave account_unverified. A different
+    account, denied permission or network failure shares one of the same
+    buckets but must not wait. Only fixed codes are compared."""
     from collection_diagnostics import CATEGORIES, classify, login_codes
     try:
         record = safe_io.read_json_nofollow(str(health), 1024 * 1024)
@@ -209,9 +213,10 @@ def _signed_out_only(health: Path) -> bool:
     codes = login_codes(errors)
     if codes is None or not isinstance(errors, list):
         return False
-    connection = {category for category in map(classify, errors)
-                  if CATEGORIES[category][1] == CATEGORIES["browser"][1]}
-    return bool(codes or connection) and codes <= {"session_expired"} and connection <= {"browser"}
+    buckets = _sign_in_buckets()
+    categories = {category for category in map(classify, errors) if CATEGORIES[category][1] in buckets}
+    return (bool(categories) and categories <= {"login", "browser"}
+            and codes <= {"session_expired", "account_unverified"})
 
 
 def _probe_commands(repo: Path) -> list[tuple[str, list[str]]]:
@@ -293,8 +298,8 @@ _REASON_NOTES = {
     "diagnosis_unverified": "診断結果を読み取れませんでした",
     "deadline": "確認時間内に、連続して正常になりませんでした",
     # Waiting reasons reach the brief only at the deadline: first check the sign-in, then give it time.
-    "first_collection_pending": "初回の収集がまだ完了していません。専用ChromeでMCSにログイン済みか"
-                                "（`~/.local/bin/mcs setup browser`）を確認し、ログイン済みなら時間を置いて再実行してください",
+    "first_collection_pending": "初回の収集がまだ完了していません。`~/.local/bin/mcs setup browser` で"
+                                "薬局の共有MCSアカウントへのログインと登録を確認し、時間を置いて再実行してください",
     "first_collection_converging": "初回の取込みが続いている可能性があります。時間を置いて再実行し、"
                                    "変わらなければ `~/.local/bin/mcs doctor` で収集の状態を確認してください",
 }

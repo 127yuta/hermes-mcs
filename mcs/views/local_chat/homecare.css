@@ -3746,7 +3746,8 @@ button.board-mark { min-height: 38px; min-width: var(--size-44); color: var(--ac
 .stats-office .hc-statistics .rows :is(th, td):last-child { width: 35%; }
 .hc-period { margin-block: var(--space-12); }
 .hc-period h2 { font-size: var(--fs-lg); }
-.period-inputs { display: grid; align-items: end; min-width: 0; gap: var(--space-8) var(--space-12); grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr)); }
+/* Leave room for the whole date and the calendar button when entry text grows. */
+.period-inputs { display: grid; align-items: end; min-width: 0; gap: var(--space-8) var(--space-12); grid-template-columns: repeat(auto-fit, minmax(min(max(185px, 10 * var(--fs-field)), 100%), 1fr)); }
 .period-inputs :is(select, input), .hc-period-controls select { width: 100%; max-width: 100%; min-width: 0; font-size: var(--fs-field); min-height: var(--size-44); }
 .period-inputs .button { min-height: var(--size-44); justify-self: start; }
 .period-inputs :is(.field-problem, .period-candidates) { grid-column: 1 / -1; margin: 0; }
@@ -3770,13 +3771,15 @@ button.board-mark { min-height: 38px; min-width: var(--size-44); color: var(--ac
   .stats-office .stats-nav .button { min-width: 0; flex: 1 0 auto; padding: var(--space-4); font-size: var(--fs-sm); }
   .stats-office .rows :is(td, th) { font-size: var(--fs-sm); }
   .stats-office :is(.overview-table, .period-table, .hc-statistics table) :is(th, td) { padding: var(--space-8) var(--space-4); }
-  .period-inputs { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-6); }
+  .period-inputs { container: period-fields / inline-size; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-6); }
+  @container period-fields (width < 17.5rem) {
+    .review-reason { grid-column: 1 / -1; }
+  }
   .period-inputs .button, .period-inputs .review-reason:nth-of-type(n + 5) { grid-column: 1 / -1; width: 100%; }
   .period-inputs :is(select, input) { padding-inline: var(--space-6); }
   .stats-lookup { grid-template-columns: minmax(0, 1fr) auto; }
   .stats-lookup label { grid-column: 1 / -1; }
   .stats-office .hc-period .card-head { flex-wrap: wrap; }
-  .hc-period .period-table :is(td, th):not(:first-child) { white-space: nowrap; }
   .hc-period .period-table thead th:not(:first-child) { min-width: 2.8em; }
   .stats-office .period-table thead { position: sticky; top: 0; }
   .hc-period .period-heading { font-size: var(--fs); text-wrap: balance; }
@@ -3784,12 +3787,29 @@ button.board-mark { min-height: 38px; min-width: var(--size-44); color: var(--ac
   .hc-period .period-table { max-width: 100%; }
   .hc-period .period-table tbody th { overflow-wrap: anywhere; }
   .hc-period .period-table :is(td, th) { padding-inline: var(--space-4); }
-  .hc-period .period-large, .hc-period .period-large tbody { display: block; }
-  .hc-period .period-large thead { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); }
-  .hc-period .period-large tbody tr { display: grid; grid-template-columns: minmax(0, 1fr); padding-block: var(--space-6); border-top: 1px solid var(--line); }
+  .hc-period .period-large { display: block; container: period-stack / inline-size; }
+  .hc-period .period-large tbody tr { padding-block: var(--space-6); border-top: 1px solid var(--line); }
   .hc-period .period-large tbody th { padding: var(--space-6); background: var(--bg-soft); border: 0; }
   .hc-period .period-large tbody td { display: flex; flex-wrap: wrap; gap: var(--space-4); justify-content: space-between; border: 0; padding: var(--space-4) var(--space-6); }
-  .hc-period .period-large td::before { content: attr(data-label); color: var(--muted); font-size: var(--fs-sm); }
+}
+@media screen {
+  /* Keep figures intact, but let 取得できない and 計算できない wrap before they crowd out the item name. */
+  .hc-period .card { container: period-section / inline-size; }
+  .hc-period .period-table td { overflow-wrap: normal; text-wrap: balance; }
+  @container period-section (width < 17.5rem) {
+    .period-table { display: block; container: period-stack / inline-size; }
+  }
+  /* Allow more room for long amounts and the five columns of the on-screen staff report. */
+  @container period-section (width < 32rem) {
+    .period-large, .period-table:has(thead th:nth-child(5)) { display: block; container: period-stack / inline-size; }
+  }
+  @container period-stack (inline-size) {
+    .hc-period .period-table thead { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); }
+    tbody { display: block; }
+    tbody tr { display: grid; grid-template-columns: minmax(0, 1fr); }
+    .hc-period .period-table tbody td { padding-block: var(--space-4); }
+    td::before { content: attr(data-label); float: inline-start; color: var(--muted); font-size: var(--fs-sm); }
+  }
 }
 @media screen and (max-width: 374px) {
   .period-inputs .review-reason:has(input[type=date]) { grid-column: 1 / -1; }

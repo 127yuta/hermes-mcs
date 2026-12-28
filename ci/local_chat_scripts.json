@@ -1282,7 +1282,8 @@
      "scheduledStaffName",
      "visitActionLabel",
      "visitIdentity",
-     "visitWork"
+     "visitWork",
+     "visitWorkModules"
     ],
     "homecare.js": [
      "pendingBadges"
@@ -2672,7 +2673,8 @@
      "visitReviewTokens",
      "visitTimeReview",
      "visitTimeSpec",
-     "visitWork"
+     "visitWork",
+     "visitWorkModules"
     ],
     "patient_sheet.js": [
      "carryoverOrder",
@@ -4586,6 +4588,7 @@
     "visitTimeReview",
     "visitTimeSpec",
     "visitWork",
+    "visitWorkModules",
     "watchScheduleRotation",
     "weekStrip",
     "writeVisitPeriod"
@@ -4677,6 +4680,7 @@
     ],
     "record_forms.js": [
      "VISIT_ACTUAL_SPEC",
+     "canChangeDoneVisit",
      "directoryKey",
      "editingControls",
      "field",
@@ -4686,6 +4690,7 @@
      "leaveEditors",
      "recordForm",
      "requiredField",
+     "restrictToActor",
      "saveRecord",
      "staffLabel",
      "staffOptionLabel",
@@ -5472,7 +5477,7 @@
      "visitPurposeText"
     ],
     "schedule.js": [
-     "visitWork"
+     "visitWorkModules"
     ],
     "homecare.js": [
      "drawPatient",
@@ -8136,9 +8141,6 @@
      "pharmacyOpenRegister",
      "pharmacyReferenceDenied"
     ],
-    "pharmacy_editor.js": [
-     "rxProfession"
-    ],
     "pharmacy_outcomes.js": [
      "proposalOutcomes"
     ],
@@ -8601,11 +8603,13 @@
     "CONTACT_DELIVERY_METHODS",
     "buildingReview",
     "contactDocDeliveryControl",
+    "contactDocDisplay",
     "contactDocumentSection",
     "jointMultiConfirmationControl",
     "jointMultiSection",
     "pharmacyRequirements",
-    "requirementFacts"
+    "requirementFacts",
+    "validContactDocVersion"
    ],
    "needs": {
     "ui_kit.js": [
@@ -9893,6 +9897,7 @@
      "registerRecord",
      "scopeAllowsPatient",
      "setScreen",
+     "siteToday",
      "visitWhen"
     ],
     "app_runtime.js": [
@@ -9945,6 +9950,9 @@
     ],
     "pharmacy_history.js": [
      "rxComparisonLabel"
+    ],
+    "pharmacy_requirements.js": [
+     "contactDocDisplay"
     ],
     "pharmacy_documents.js": [
      "planDocumentAction",
@@ -10146,7 +10154,8 @@
      "scopeAllowsPatient",
      "scopeAllowsProject",
      "setScreen",
-     "showHcPatient"
+     "showHcPatient",
+     "siteToday"
     ],
     "app_runtime.js": [
      "api"
@@ -10162,6 +10171,9 @@
     ],
     "pharmacy_parts.js": [
      "rxPatient"
+    ],
+    "pharmacy_requirements.js": [
+     "contactDocDisplay"
     ]
    },
    "needs_at_load": {
@@ -10378,6 +10390,9 @@
     "pharmacy_visit_handoff.js": [
      "pharmacyVisitHandoff"
     ],
+    "pharmacy_editor.js": [
+     "rxProfession"
+    ],
     "pharmacy_history.js": [
      "rxReviewEvents"
     ],
@@ -10501,13 +10516,13 @@
   {
    "name": "search_all.js",
    "provides": [
-    "CARE_SEARCH_GROUPS",
-    "MODULE_SEARCH",
     "careSearchGroups",
+    "careSearchLabels",
     "careSearchSection",
     "checkCareSearchScope",
     "focusRegisterHit",
     "installCareSearch",
+    "moduleSearchKinds",
     "openCareSearch",
     "openCollabSearchHit",
     "openRegisterSearchHit",
@@ -10605,7 +10620,6 @@
    },
    "needs_at_load": {
     "homecare_registry.js": [
-     "hc",
      "hcNav"
     ]
    }

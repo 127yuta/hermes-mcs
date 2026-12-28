@@ -731,6 +731,9 @@ class ChatServer(ThreadingHTTPServer):
     def __init__(self, snapshot, allowed, port=0, homecare=None, modules=None, route_settings=None,
                  tailnet_host=None, access_log_dir=None, socket_path=None, cmd_int=None,
                  command_inbox=None, live_ledger=None, read_only=False, viewer_login=None, https_identity=None):
+        fixed_modules = homecare_catalog.configured(None)
+        if modules is not None and modules not in (fixed_modules, list(fixed_modules)):
+            raise ValueError("homecare_modules_invalid")
         resident = tailnet_host is not None
         if read_only and (not resident or any(v is not None for v in
                                              (route_settings, cmd_int, command_inbox, live_ledger))):
@@ -790,8 +793,7 @@ class ChatServer(ThreadingHTTPServer):
         self.denials = DenialRecords()
         self.llm_key_reviews = local_chat_llm_keys.Reviews()
         self.homecare = None if homecare is None else Path(homecare)
-        # None is the catalog's default list; main() passes the configured list or the --homecare-module override.
-        self.homecare_registry = homecare_catalog.registry(homecare_catalog.configured(None) if modules is None else modules)
+        self.homecare_registry = homecare_catalog.registry(fixed_modules)
         self.route_settings = route_settings
         self.inference_runs = (homecare_inference_runs.Runs(self.homecare, self.homecare_registry)
                                if self.homecare is not None and not read_only else None)
@@ -1810,7 +1812,7 @@ def resident_argv(cfg, root):
 
 
 def configured_modules():
-    """The modules ``config.json`` enables, for a start without ``--homecare-module``; exits when it cannot be used."""
+    """Validate the saved occupation for a manual ledger start, including one with --homecare-module."""
     import mcs_util
     cfg = mcs_util.load_config_checked(missing_ok=True)
     if cfg is None:
@@ -1835,7 +1837,8 @@ def _refuse_unfinished_return(ledger=None):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     https_identity = None
-    if argv == ["--resident"]:
+    resident = argv == ["--resident"]
+    if resident:
         # The LaunchAgent form: every setting comes from config.json, so the agent's plist stays fixed.
         import mcs_util
         _refuse_unfinished_return()
@@ -1862,8 +1865,9 @@ def main(argv=None):
     parser.add_argument("--my-devices", action="store_true",
                         help="このMacと同じTailscaleアカウントで閲覧します。通常は --read-only が必要です。"
                              "Tailscale専用HTTPSでの常駐時は、管理者が承認した個人端末や共用PCでも編集できます")
-    parser.add_argument("--homecare-module", action="append", choices=sorted(homecare_catalog.AVAILABLE),
-                        help="--homecare-db で有効にする職種。複数指定できます。省略時は config.json の homecare.modules を使います")
+    fixed_modules = homecare_catalog.configured(None)
+    parser.add_argument("--homecare-module", action="append", choices=fixed_modules,
+                        help="初期設定と同じ職種を1回だけ指定できます。起動時に職種は変更できません")
     parser.add_argument("--route-settings", type=Path,
                         help="端末内での訪問ルート計算に使う非公開のJSONファイル（権限600）")
     parser.add_argument("--socket", type=Path,
@@ -1879,6 +1883,10 @@ def main(argv=None):
     parser.add_argument("--live-ledger", type=Path,
                         help="依頼の処理結果を確認する原本の ledger.db を明示します。読み取り専用です")
     args = parser.parse_args(argv)
+    # resident_argv already validated the saved configuration. A viewer without a ledger does not need it.
+    modules = configured_modules() if args.homecare_db and not resident else fixed_modules
+    if args.homecare_module and tuple(args.homecare_module) != modules:
+        parser.guidance_error("--homecare-module は初期設定と同じ職種を1回だけ指定してください。")
     if args.read_only and (not args.tailnet_host or args.cmd_int or args.command_inbox
                            or args.live_ledger or args.route_settings):
         parser.guidance_error("--read-only には --tailnet-host が必要です。操作受付、原本の台帳、訪問ルートは指定できません。")
@@ -1928,13 +1936,11 @@ def main(argv=None):
         print("訪問ルートの設定を確認できません。移動時間は手入力してください。", file=sys.stderr)
     if routes is not None and not routes.local:
         print("外部サービス用の設定は無効です。端末内計算用の設定を別に作成してください。", file=sys.stderr)
-    # Without a home-care ledger no module is used, so an unusable config.json does not stop the chat viewer.
-    modules = args.homecare_module or (configured_modules() if args.homecare_db else None)
     if args.homecare_db:
         _refuse_unfinished_return(args.homecare_db)     # last, right before the ledger is opened and migrated
     try:
         server = ChatServer(args.snapshot, args.project, args.port, homecare=args.homecare_db,
-                            modules=modules, route_settings=routes,
+                            modules=modules if args.homecare_db else None, route_settings=routes,
                             tailnet_host=args.tailnet_host, access_log_dir=args.access_log_dir,
                             socket_path=args.socket, cmd_int=args.cmd_int,
                             command_inbox=args.command_inbox, live_ledger=args.live_ledger,

@@ -1,0 +1,179 @@
+"""Read-only setup planning for humans and agents, including the selective setup handoff."""
+import json
+import os
+import shlex
+import sys
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+import mcs_cli
+import mcs_setup
+import setup_config_snapshot
+import setup_sections
+
+from test_setup_selected_init import _connected, _select
+
+
+@pytest.fixture
+def config(monkeypatch, tmp_path):
+    path = tmp_path / "config.json"
+    monkeypatch.setattr(setup_config_snapshot, "CONF_PATH", str(path))
+    monkeypatch.delenv("MCS_LIFECYCLE_PINNED", raising=False)
+    for module, name in ((os, "execv"), (mcs_cli, "load_config"), (mcs_setup, "cmd_init"),
+                         (mcs_setup, "cmd_check"), (mcs_setup.getpass, "getpass")):
+        monkeypatch.setattr(module, name, Mock(side_effect=AssertionError(name)))
+    monkeypatch.setattr("builtins.input", Mock(side_effect=AssertionError("unexpected prompt")))
+    return path
+
+
+def _json(capsys, mode, *values, rc=0):
+    argv = ["setup", "survey", mode, "--json"]
+    for value in values:
+        argv.extend(["--answer", value])
+    assert mcs_cli.main(argv) == rc
+    capture = capsys.readouterr()
+    assert "synthetic" not in capture.out + capture.err
+    if rc:
+        assert not capture.out and capture.err
+    else:
+        assert not capture.err
+        return json.loads(capture.out)
+
+
+def _answers(rows, **changes):
+    return [row["id"] + "=" + changes.get(row["id"], next(iter(row["choices"]))) for row in rows]
+
+
+def test_first_install_answers_generate_only_selected_steps(config, capsys):
+    data = _json(capsys, "install")
+    rows = data["questions"]
+    assert len(rows) == 21 and data["next"] == "access" and data["plan"] is None
+    assert [row["id"] for row in rows[5:-2]] == list(setup_sections.SECTIONS)
+    assert "未指定" in rows[6]["current"] and "オン" in rows[6]["current"]
+    assert _json(capsys, "install", "access=on", "team=off")["next"] == "model"
+    result = _json(capsys, "install", *_answers(rows, team="off", ocr="configure", backup="configure"))
+    assert result["next"] is None
+    plan = result["plan"]
+    assert not plan["before_update"] and not plan["deferred"]
+    assert plan["install_options"] == ["--mode", "standalone", "--with-tailscale", "--without-yomitoku"]
+    assert plan["after"] == ["mcs setup init --sections team,ocr --set care_team_metadata=false",
+                             "mcs setup guide backup"]
+    assert "ログインする前" in "".join(plan["notes"])
+    assert not list(config.parent.iterdir())
+
+
+def test_review_options_do_not_assume_consent(config, capsys):
+    rows = _json(capsys, "install")["questions"]
+    for options in ({"services": "later"}, {"access": "off", "accounts": "configure"}):
+        plan = _json(capsys, "install", *_answers(rows, **options))["plan"]
+        assert not plan["install_options"] and plan["notes"]
+    plan = _json(capsys, "install", *_answers(rows, model="off", services="off", recovery="off", access="off"))["plan"]
+    assert plan["install_options"] == ["--mode", "standalone", "--without-tailscale", "--no-llm",
+                                       "--without-yomitoku", "--no-services", "--no-recovery"]
+    assert plan["after"] == ["mcs setup init --sections basic"]
+
+
+@pytest.mark.parametrize("cfg,expected", [({}, "未指定"), ({"care_team_metadata": False}, "指定済み オフ"),
+                                           ({"care_team_metadata": True}, "指定済み オン")])
+def test_update_preserves_existing_choices_and_private_values(config, capsys, cfg, expected):
+    raw = json.dumps({**_connected(), **cfg, "spare": "synthetic-private-do-not-show"})
+    config.write_text(raw)
+    result = _json(capsys, "update")
+    rows = result["questions"]
+    assert len(rows) == 16
+    assert rows[1]["id"] == "team" and expected in rows[1]["current"]
+    assert result["next"] == "collection" and result["plan"] is None
+    for choice in ("keep", "later"):
+        plan = _json(capsys, "update", *_answers(rows, team=choice))["plan"]
+        assert not plan["before_update"] and not plan["after"] and not plan["install_options"]
+        assert plan["deferred"] == (["team"] if choice == "later" else [])
+    if cfg.get("care_team_metadata") is False:
+        plan = _json(capsys, "update", *_answers(rows, team="on"))["plan"]
+        assert plan["after"] == ["mcs setup init --sections team --set care_team_metadata=true"]
+        assert not plan["before_update"]
+    else:
+        plan = _json(capsys, "update", *_answers(rows, team="off", notifications="configure"))["plan"]
+        assert plan["before_update"] == ["mcs settings plan --set care_team_metadata=false"]
+        assert plan["after"] == ["mcs setup init --sections notifications"]
+        assert "予約・適用より先" in "".join(plan["notes"])
+    assert config.read_text() == raw
+    assert list(config.parent.iterdir()) == [config]
+
+
+@pytest.mark.parametrize("bad", [None, "{", "[]", '{"care_team_metadata":0}', '{"care_team_metadata":null}'])
+def test_update_does_not_substitute_defaults_for_unreadable_settings(config, capsys, bad):
+    if bad is not None:
+        config.write_text(bad)
+    _json(capsys, "update", rc=1)
+    assert (config.read_text() if config.exists() else None) == bad
+
+
+def test_split_config_uses_effective_view_only(config, monkeypatch, capsys):
+    monkeypatch.setattr(setup_config_snapshot, "_init_config_snapshot",
+                        lambda: ({"care_team_metadata": False}, ("split", {"synthetic": "synthetic-private"})))
+    assert "オフ" in _json(capsys, "update")["questions"][1]["current"]
+
+
+@pytest.mark.parametrize("bad", [("team=off", "team=off"), ("access=on",), ("team=synthetic",),
+                                 ("synthetic=value",), ("ocr=",), ("ocr=configure;synthetic",)])
+def test_answers_are_closed_values_and_never_echoed(config, capsys, bad):
+    config.write_text("{}")
+    _json(capsys, "update", *bad, rc=2)
+
+
+def test_interview_back_invalid_and_deferred(monkeypatch, capsys, config):
+    config.write_text("{}")
+    answers = iter(["synthetic", "2", "b", "1", "2", *([""] * 14)])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    assert mcs_cli.main(["setup", "survey", "update"]) == 0
+    out = capsys.readouterr().out
+    assert "synthetic" not in out and "表示された番号" in out
+    assert "mcs settings plan --set care_team_metadata=false" in out
+    assert "mcs setup init" not in out and "保留した項目" in out
+    assert config.read_text() == "{}"
+
+
+@pytest.mark.parametrize("width", [40, 80])
+def test_interactive_plan_keeps_the_entire_command_on_one_copyable_line(config, monkeypatch, capsys, width):
+    monkeypatch.setenv("COLUMNS", str(width))
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", Mock(side_effect=["1"] * 5 + ["2"] * 14 + ["1", "1"]))
+    assert mcs_cli.main(["setup", "survey", "install"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "  --mode standalone --with-tailscale --without-yomitoku" in lines
+    sections = ",".join(setup_sections.SECTIONS)
+    assert f"  mcs setup init --sections {sections} --set care_team_metadata=false" in lines
+    assert not config.exists()
+
+
+@pytest.mark.parametrize("stop", ["q", EOFError(), KeyboardInterrupt()])
+def test_interview_cancellation_never_produces_a_plan(config, monkeypatch, capsys, stop):
+    monkeypatch.setattr("builtins.input", Mock(side_effect=["1", stop]))
+    assert mcs_cli.main(["setup", "survey", "install"]) == 130
+    out = capsys.readouterr().out
+    assert "中止" in out and "mcs setup init" not in out
+    assert not config.exists()
+
+
+@pytest.mark.parametrize("answer,expected", [("はい", True), ("いいえ", False)])
+def test_agent_handoff_reuses_answer_but_still_requires_save(monkeypatch, tmp_path, capsys, answer, expected):
+    cfg = {**_connected(), "care_team_metadata": False}
+    path = _select(monkeypatch, tmp_path, cfg, "team", answer=answer)
+    rows = _json(capsys, "update")["questions"]
+    command, = _json(capsys, "update", *_answers(rows, team="on"))["plan"]["after"]
+    assert mcs_setup.main(shlex.split(command)[2:]) == (0 if expected else 130)
+    assert json.loads(path.read_text()) == {**cfg, "care_team_metadata": expected}
+    assert "オン（設定で指定）" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("params", [["--sections", "basic", "--yes"], ["--sections", "team,synthetic"],
+                                     ["--sections", "basic", "--set", "care_team_metadata=false"],
+                                     ["--sections", "team", "--set", "care_team_metadata=false",
+                                      "--set", "trickle_pages=6"]])
+def test_selective_init_rejects_cross_scope_and_unattended_changes(monkeypatch, tmp_path, params):
+    path = _select(monkeypatch, tmp_path, _connected(), "team")
+    before = Path(path).read_bytes()
+    assert mcs_setup.main(["init", *params]) == 1
+    assert path.read_bytes() == before

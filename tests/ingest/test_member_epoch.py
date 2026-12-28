@@ -9,6 +9,17 @@ import member_epoch
 from test_member_observations import _person, _source
 
 
+def test_only_readable_settings_with_an_omitted_or_true_choice_enable_the_directory():
+    from mcs_util import UnreadableConfig
+
+    assert member_epoch.enabled({})
+    assert member_epoch.enabled({"care_team_metadata": True})
+    for cfg in (None, [], False, UnreadableConfig(), UnreadableConfig(care_team_metadata=True)):
+        assert not member_epoch.enabled(cfg)
+    for value in (False, None, 0, 1, "true", "false", {}, []):
+        assert not member_epoch.enabled({"care_team_metadata": value})
+
+
 def test_disable_invalidates_even_an_open_copy_until_publication(tmp_path):
     path = tmp_path / "source.db"
     with _source(tmp_path) as (store, clock, run, read):
@@ -57,7 +68,7 @@ def test_settings_toggle_without_intervening_run_cannot_revive_old_snapshot(tmp_
     root = tmp_path / "data"
     root.mkdir()
     settings = tmp_path / "config.json"
-    settings.write_text('{"mcs_login_id":"synthetic","notify_target":"slack:C11111111","care_team_metadata":true}', encoding="utf-8")
+    settings.write_text('{"mcs_login_id":"synthetic","notify_target":"slack:C11111111"}', encoding="utf-8")
     path = root / "ledger.db"
     with _source(root) as (store, clock, run, read), patch.object(mcs_util, "CONF_PATH", str(settings)), \
             patch.object(mcs_util, "HOME", str(tmp_path)):
@@ -126,9 +137,9 @@ def test_bad_epoch_holds_only_the_directory(tmp_path):
         run([_person(1)])
         path = tmp_path / "source.db"
         member_epoch._marker(path).write_bytes(b"bad")
-        for enabled in (False, True):
+        for cfg in ({}, {"care_team_metadata": False}, {"care_team_metadata": True}):
             result = {"errors": []}
-            assert not run_check._directory_enabled(store.db, {"care_team_metadata": enabled}, result)
+            assert not run_check._directory_enabled(store.db, cfg, result)
             assert result["errors"] == ["care_team_metadata: epoch_unavailable"]
             assert not member_epoch.matches(store.db, path)
             assert not store.db.in_transaction
@@ -142,7 +153,7 @@ def test_failed_opt_out_write_is_rolled_back_and_does_not_stop_collection(tmp_pa
         run([_person(1)])
         result = {"errors": []}
         with patch.object(member_epoch, "mark_snapshot_dirty", side_effect=sqlite3.OperationalError):
-            assert not run_check._directory_enabled(store.db, {}, result)
+            assert not run_check._directory_enabled(store.db, {"care_team_metadata": False}, result)
         assert result["errors"] == ["care_team_metadata: epoch_unavailable"]
         assert not store.db.in_transaction
         assert not member_epoch.matches(store.db, tmp_path / "source.db")

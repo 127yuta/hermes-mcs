@@ -23,7 +23,8 @@ _EARLIER = ContextVar("homecare_settings_earlier", default=None)
 CORE_SCHEMA = {
     "core.office.name": {
         "label": "事業所名", "type": "str", "default": "", "max_length": 120,
-        "description": "新しい様式の訪問報告書の見出しに表示します。作成には事業所名が必要です。",
+        "description": "新しい様式の訪問報告書の見出しに表示します。作成には事業所名が必要です。"
+                       "変更すると、事業所名に連動する交付文書の版が進みます。",
         "admin_only": True, "implemented": True,
     },
     "core.office.address": {
@@ -33,7 +34,8 @@ CORE_SCHEMA = {
     },
     "core.office.phone": {
         "label": "事業所の電話番号", "type": "str", "default": "", "max_length": 20,
-        "description": "新しい様式の訪問報告書の見出しに事業所の電話番号を表示します。空欄なら表示しません。",
+        "description": "新しい様式の訪問報告書の見出しに表示します。空欄なら表示しません。"
+                       "変更すると、この番号に連動する交付文書の版が進み、旧版を渡した患者が渡し直しの候補になります。",
         "admin_only": True, "implemented": True,
     },
     "core.office.fax": {
@@ -287,6 +289,26 @@ def write_rights(db, actor, actor_context):
     return {"admin": records.actor_is_admin(db, actor), "resident": context.get("resident") is True}
 
 
+def _check_template_version(db, registry, key, row, previous, default, value):
+    """Reject reuse after a legacy rollback or repair, including versions on reversed deliveries."""
+    # 壊れた保存値は版の下限に使わず、既定値・実際に設定した版・交付した版をすべて超える値だけで直す。
+    current = default if previous.get("invalid") else previous["value"]
+    if type(value) is not int or not max(default, current) < value < 2**63:
+        raise ValueError("invalid_fields")
+    if row and db.execute(
+        "SELECT 1 FROM audit_events WHERE kind='settings.update' AND entity_id=? "
+        "AND json_extract(after_json,'$.key')=? AND json_type(after_json,'$.value')='integer' "
+        "AND json_extract(after_json,'$.value')>=? LIMIT 1", (row["setting_id"], key, value),
+    ).fetchone():
+        raise ValueError("invalid_fields")
+    kinds = [name for name, kind in registry.delivered_kinds.items() if kind.version_setting == key]
+    if db.execute(
+        "SELECT 1 FROM delivered_documents WHERE doc_kind IN (SELECT value FROM json_each(?)) "
+        "AND template_version>=? LIMIT 1", (json.dumps(kinds), value),
+    ).fetchone():
+        raise ValueError("invalid_fields")
+
+
 def update_tx(db, registry, actor, changes, *, reason, admin, resident):
     """Atomically apply every ``{key, value, expected_version}``; one failure rolls back all. Audit per key.
 
@@ -301,10 +323,29 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
     declared = schema_for(registry)
     enabled = {m.name for m in registry.modules}
     declarations = {key: declaration for module in registry.modules for key, declaration in module.settings.items()}
+    version_triggers = {}
+    for kind in registry.delivered_kinds.values():
+        if kind.version_setting:
+            version_triggers.setdefault(kind.version_setting, set()).update(kind.version_triggers)
     now = time.time()
     results = []
-    explicit_keys = set()
     actually_changed = set()
+
+    def save(key, row, previous, value, why):
+        if key in version_triggers:
+            _check_template_version(db, registry, key, row, previous, declarations[key]["default"], value)
+        if row:
+            setting_id = row["setting_id"]
+            db.execute("UPDATE homecare_settings SET value_json=?,version=version+1,updated_by=?,updated_at=? "
+                       "WHERE setting_id=?", (json.dumps(value), actor, now, setting_id))
+        else:
+            setting_id = db.execute(
+                "INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at) "
+                "VALUES(?,?,?,?,?,?)", (key, declared[key]["module"], json.dumps(value), actor, now, now)
+            ).lastrowid
+        audit(db, actor, "settings.update", setting_id, {"key": key, **previous},
+              {"key": key, "value": value, "reason": why})
+
     for change in changes:
         if not isinstance(change, dict) or not isinstance(change.get("key"), str):
             raise ValueError("bad_request")
@@ -331,57 +372,27 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
         current = row if row else {"version": 0}
         records.require_same_version(current, change.get("expected_version"))
         before, invalid = _stored_state(row, declaration)
-        if row:
-            db.execute("UPDATE homecare_settings SET value_json=?,version=version+1,updated_by=?,updated_at=? "
-                       "WHERE setting_id=?", (json.dumps(value), actor, now, row["setting_id"]))
-            setting_id = row["setting_id"]
-        else:
-            cur = db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at) "
-                             "VALUES(?,?,?,?,?,?)", (key, meta["module"], json.dumps(value), actor, now, now))
-            setting_id = cur.lastrowid
-        previous = {"key": key, "value": before}
+        previous = {"value": before}
         if invalid:
             previous["invalid"] = True
         if key == "core.tasks.default_due_days":
             # 最初の保存前はスキーマ上の値が7でも、作成画面は当日を使う。
             previous["version"] = current["version"]
-        audit(db, actor, "settings.update", setting_id, previous,
-              {"key": key, "value": value, "reason": reason})
+        save(key, row, previous, value, reason)
         results.append({"key": key, "version": current["version"] + 1})
-        explicit_keys.add(key)
         if invalid or before != value:
             actually_changed.add(key)
-    # 連絡先・様式等の設定値が変わったら、対応する交付文書の版番号を同一トランザクションで自動的に進める（#1344）。
-    bumped = set()
-    for dk in getattr(registry, "delivered_kinds", {}).values():
-        vkey = dk.version_setting
-        if not vkey or vkey in explicit_keys or vkey in bumped:
+    # 明示的に進めた版を除き、同じ版を共有する文書はまとめて1回だけ進める（#1344）。
+    # 自動更新も監査に残し、応答は設定画面が送ったキーだけにする。
+    for key, triggers in version_triggers.items():
+        if key in actually_changed or triggers.isdisjoint(actually_changed):
             continue
-        if not (actually_changed & set(dk.version_triggers)):
-            continue
-        vmeta = declared.get(vkey)
-        vdecl = declarations.get(vkey)
-        if vmeta is None or vdecl is None:
-            continue
-        vrow = db.execute("SELECT setting_id,version,value_json FROM homecare_settings WHERE key=?", (vkey,)).fetchone()
-        vbefore, vinvalid = _stored_state(vrow, vdecl)
-        base = vbefore if isinstance(vbefore, int) and not isinstance(vbefore, bool) and not vinvalid else vdecl["default"]
-        vnext = base + 1
-        max_v = vdecl.get("max")
-        if max_v is not None and vnext > max_v:
-            continue
-        if vrow:
-            db.execute("UPDATE homecare_settings SET value_json=?,version=version+1,updated_by=?,updated_at=? "
-                       "WHERE setting_id=?", (json.dumps(vnext), actor, now, vrow["setting_id"]))
-            vsid = vrow["setting_id"]
-        else:
-            vsid = db.execute(
-                "INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at) "
-                "VALUES(?,?,?,?,?,?)", (vkey, vmeta["module"], json.dumps(vnext), actor, now, now)
-            ).lastrowid
-        audit(db, actor, "settings.update", vsid, {"key": vkey, "value": base},
-              {"key": vkey, "value": vnext, "reason": "連絡先・様式設定の変更に伴う自動更新"})
-        bumped.add(vkey)
+        row = db.execute("SELECT setting_id,version,value_json FROM homecare_settings WHERE key=?", (key,)).fetchone()
+        before, invalid = _stored_state(row, declarations[key])
+        if invalid or type(before) is not int:
+            raise ValueError("invalid_fields")
+        validate(declarations[key], before + 1)
+        save(key, row, {"value": before}, before + 1, "連絡先・様式設定の変更に伴う自動更新")
     return {"updated": results}
 
 

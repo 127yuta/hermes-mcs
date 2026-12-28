@@ -9,7 +9,7 @@ from datetime import date, datetime
 import sqlite3
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -233,11 +233,11 @@ def nursing_module(folder):
 # ---- 画面と同じ入口 ----
 
 class Office:
-    """One office's ledger behind the browser's own routes, under the modules its configuration names."""
+    """One office's ledger behind the browser's own routes, with a synthetic set of enabled modules."""
 
     def __init__(self, root, names):
         self.path, self.names = homecare_store.default_path(root), names
-        self.registry = homecare_catalog.registry(homecare_catalog.configured({"homecare": {"modules": list(names)}}))
+        self.registry = homecare_catalog.registry(names)
         self.db = homecare_store.connect(self.path, self.registry.modules)
         self.actor = None
 
@@ -399,19 +399,39 @@ def walk_document_and_report(office, ids):
     return final
 
 
-def walk_import(office, source):
-    """定期の導出が、宣言した取込みを自分の表へ反映する。"""
+def add_order(source, message_id):
     with source.db as db:
-        db.execute("INSERT INTO patients(project_id,project_type,patient_name) VALUES(?,'patient','合成 花子')", (ROOM,))
         db.execute("INSERT INTO messages(message_id,project_id,posted_at_ts,body_text,body_state,content_hash) "
-                   "VALUES(1,?,?,'合成の指示','full',?)", (ROOM, int(NOW.timestamp()), "0" * 64))
-    path, names, skipped = run_derive._homecare_cooperation_target({"homecare": {"modules": list(office.names)}})
-    assert (path, skipped) == (office.path, None)
+                   "VALUES(?,?,?,'合成の指示','full',?)", (message_id, ROOM, int(NOW.timestamp()), "0" * 64))
+
+
+def derive_imports(office, source, target):
+    path, names, skipped = target
+    assert (path, names, skipped) == (office.path, office.names, None)
     result: dict = {"errors": []}
     run_derive._derive_homecare_cooperation(source, result, time.monotonic() + 60, path, names)
     assert result["errors"] == [] and not result.get("deferred_stages"), result
-    outcome = result["homecare_cooperation"]
-    assert (outcome if len(office.registry.importers) == 1 else outcome["nursing.posts"])["imported"] == 1
+    return result["homecare_cooperation"]
+
+
+def import_order(office, source):
+    """有効職種の決定だけを合成環境に置き換え、定期の導出で新しい指示を1件取り込む。"""
+    codes = {"pharmacy": "pharmacy.cooperation_import", "nursing": "nursing.posts"}
+    assert list(office.registry.importers) == [codes[name] for name in office.names]
+    with patch.object(homecare_catalog, "configured", return_value=office.names):
+        target = run_derive._homecare_cooperation_target({})
+    outcome = derive_imports(office, source, target)
+    if len(office.registry.importers) > 1:
+        assert list(outcome) == list(office.registry.importers)
+        outcome = outcome["nursing.posts"]
+    assert outcome["imported"] == 1
+
+
+def walk_import(office, source):
+    with source.db as db:
+        db.execute("INSERT INTO patients(project_id,project_type,patient_name) VALUES(?,'patient','合成 花子')", (ROOM,))
+    add_order(source, 1)
+    import_order(office, source)
     assert office.db.execute("SELECT count(*) FROM nursing_orders").fetchone()[0] == 1
 
 
@@ -511,11 +531,16 @@ def assert_visits_keep_their_names(office, ids):
         "patient_id": ids.patient, "staff_id": ids.nurse, "kind": "nursing.regular", "visit_date": "2026-06-25"})
 
 
-def walk_disabled(root, ids, plan, final):
+def walk_disabled(root, ids, plan, final, source):
     """合成のモジュールを外しても記録は残り、表示名つきで読める。書込みは断り、戻すと続きから使える。"""
     office = Office(root, ("pharmacy",))
     office.actor = ids.nurse
     with closing(office.db):
+        add_order(source, 2)
+        assert list(office.registry.importers) == ["pharmacy.cooperation_import"]
+        outcome = derive_imports(office, source, run_derive._homecare_cooperation_target({}))
+        assert outcome["imported"] == 0
+        assert [row[0] for row in office.db.execute("SELECT request_message_id FROM nursing_orders")] == [1]
         assert "nursing" not in {module["name"] for module in office.read("meta")["modules"]}
         assert audit_labels(office) == AUDITED
         assert_visits_keep_their_names(office, ids)
@@ -542,6 +567,9 @@ def walk_disabled(root, ids, plan, final):
     office = Office(root, ("pharmacy", "nursing"))
     office.actor = ids.nurse
     with closing(office.db):
+        import_order(office, source)
+        orders = office.db.execute("SELECT patient_id, request_message_id FROM nursing_orders ORDER BY request_message_id")
+        assert [tuple(row) for row in orders] == [(ids.patient, 1), (ids.patient, 2)]
         assert office.saved("workflow.advance", id=plan["workflow_id"], expected_version=2,
                             values={"state": "delivered"})["state"] == "delivered"
 
@@ -577,12 +605,13 @@ def source(tmp_path, monkeypatch):
         yield ledger
 
 
-@pytest.mark.parametrize("names", [("nursing",), ("pharmacy", "nursing")], ids=["nursing-only", "beside-pharmacy"])
+@pytest.mark.parametrize("names", [("nursing",), ("pharmacy", "nursing"), ("nursing", "pharmacy")],
+                         ids=["nursing-only", "beside-pharmacy", "nursing-first"])
 def test_a_second_occupation_runs_an_office_by_declaration_alone(tmp_path, source, names):
     office, ids, plan, final = walk(tmp_path, names, tmp_path, source)
     office.db.close()
     if "pharmacy" in names:
-        walk_disabled(tmp_path, ids, plan, final)
+        walk_disabled(tmp_path, ids, plan, final, source)
 
 
 def test_a_shipped_module_that_is_not_enabled_adds_no_tables_and_counts_zero(tmp_path, source):

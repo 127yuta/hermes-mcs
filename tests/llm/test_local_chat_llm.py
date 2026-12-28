@@ -144,11 +144,11 @@ def test_unknown_counts_must_not_look_like_zero_or_turn_off_key_reporting(office
 
 def test_review_and_scope_follow_send_configuration():
     pending = {"state": "pending", "auto_enable": False}
-    assert cloud.destinations({}, {"openai"}, pending, NOW)["state"] == "review"
+    assert cloud.destinations({}, {"openai"}, pending, NOW, jev_key_present=True)["state"] == "review"
     allowed = {"state": "acknowledged", "acknowledged": {"services": ["openai"]}}
-    assert cloud.destinations({}, set(cloud.PROVIDERS), allowed, NOW)["providers"] == ["openai"]
+    assert cloud.destinations({}, set(cloud.PROVIDERS), allowed, NOW, jev_key_present=True)["providers"] == ["openai"]
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [30], "exclude_project_ids": [30]}}
-    report = cloud.destinations(cfg, {"openai"}, allowed, NOW)
+    report = cloud.destinations(cfg, {"openai"}, allowed, NOW, jev_key_present=True)
     assert report["state"] == "no_scope" and report["providers"] == []
     assert report["scope_count"] == 0 and report["excluded_count"] == 1
 
@@ -159,71 +159,77 @@ def test_review_and_scope_follow_send_configuration():
 def test_room_scope_reports_distinct_configured_ids_without_exposing_them(targets, excluded, scope, removed):
     cfg = {"cloud_llm": {"project_ids": targets, "exclude_project_ids": excluded}}
     review = {"state": "not_required", "auto_enable": True}
-    report = cloud.destinations(cfg, {"openai"}, review, NOW)
+    report = cloud.destinations(cfg, {"openai"}, review, NOW, jev_key_present=True)
     assert (report["scope_count"], report["excluded_count"]) == (scope, removed)
     assert "project_ids" not in report and "exclude_project_ids" not in report
 
 
-@pytest.mark.parametrize("semantic,count", [
-    ({"mode": "off"}, 0), ({"mode": "assist"}, 0), ({"judge": "local"}, 0),
-    ({"summary_mode": "off", "loop_mode": "off"}, 0),
-    ({"summary_mode": "assist", "loop_mode": "off"}, 2),
-    ({"summary_mode": "off", "loop_mode": "assist"}, 2),
-    ({"project_ids": [2, 4]}, 0), ({"project_ids": [1, 2, 4]}, 1), ({}, 2)])
-def test_semantic_route_requires_an_enabled_mode_and_shared_scope(semantic, count):
+@pytest.mark.parametrize("semantic,without_key,with_key", [
+    ({}, 0, 2), ({"judge": "local"}, 0, 0), ({"judge": "jev"}, 2, 2),
+    ({"mode": "off"}, 0, 0), ({"mode": "assist"}, 0, 0),
+    ({"mode": "assist", "project_ids": [1, 2, 4]}, 1, 1),
+    ({"summary_mode": "off", "loop_mode": "off"}, 0, 0),
+    ({"summary_mode": "assist", "loop_mode": "off"}, 0, 2),
+    ({"summary_mode": "off", "loop_mode": "assist"}, 0, 2),
+    ({"project_ids": [2, 4]}, 0, 0), ({"project_ids": [1, 2, 4]}, 0, 1)])
+def test_semantic_route_requires_an_enabled_mode_and_shared_scope(semantic, without_key, with_key):
     review = {"state": "not_required", "auto_enable": True}
     budget = {"daily_cost_limit_usd": 3, "monthly_cost_limit_usd": 22}
     cfg = {"cloud_llm": {"provider": "anthropic", "provider_budgets": {"anthropic": budget},
                          "routes": ["semantic_backlog"], "project_ids": [1, 2, 3], "exclude_project_ids": [2]},
            "semantic": semantic}
-    result = cloud.destinations(cfg, {"anthropic"}, review, NOW)
-    assert result["routes"] == (["semantic_backlog"] if count else [])
-    assert result["providers"] == (["anthropic"] if count else [])
-    assert result["semantic_count"] == (count or None)
+    for present, count in ((False, without_key), (True, with_key)):
+        result = cloud.destinations(cfg, {"anthropic"}, review, NOW, jev_key_present=present)
+        assert result["routes"] == (["semantic_backlog"] if count else [])
+        assert result["providers"] == (["anthropic"] if count else [])
+        assert result["semantic_count"] == (count or None)
+        assert result["state"] == ("on" if count else "no_scope")
 
 
 @pytest.mark.parametrize("scope,expected", [({}, None), ({"project_ids": [41]}, 1)])
 def test_missing_current_key_blocks_resume_but_allows_a_running_unit_to_check_its_pin(scope, expected):
     review = {"state": "not_required", "auto_enable": True}
     cfg = {"cloud_llm": {"provider": "anthropic", **scope}}
-    result = cloud.destinations(cfg, {"openai"}, review, NOW)
+    result = cloud.destinations(cfg, {"openai"}, review, NOW, jev_key_present=True)
     assert result["providers"] == result["continuing"] == []
     assert result["in_flight_only"] == ["openai"]
     assert result["scope_count"] == expected
     denied = {"state": "acknowledged", "acknowledged": {"services": ["anthropic"]}}
-    blocked = cloud.destinations(cfg, {"openai"}, denied, NOW)
+    blocked = cloud.destinations(cfg, {"openai"}, denied, NOW, jev_key_present=True)
     assert blocked["continuing"] == blocked["in_flight_only"] == []
     for stop in ({"mode": "off"}, {"daily_cost_limit_usd": 0}, {"project_ids": []},
                  {"routes": ["reextract"]}, {"mode": "shadow", "project_ids": [41]}):
         stopped = {"cloud_llm": {**cfg["cloud_llm"], **stop}}
-        blocked = cloud.destinations(stopped, {"openai"}, review, NOW)
+        blocked = cloud.destinations(stopped, {"openai"}, review, NOW, jev_key_present=True)
         assert blocked["continuing"] == blocked["in_flight_only"] == []
 
 
 def test_missing_cost_limit_is_a_send_stop_and_not_an_unreadable_configuration():
     review = {"state": "not_required", "auto_enable": True}
     block = {"daily_cost_limit_usd": None, "monthly_cost_limit_usd": None}
-    automatic = cloud.destinations({"cloud_llm": block}, {"openai"}, review, NOW)
+    automatic = cloud.destinations({"cloud_llm": block}, {"openai"}, review, NOW, jev_key_present=True)
     assert automatic["state"] == "cost_limit_required"
     assert not automatic["providers"] and not automatic["continuing"]
-    explicit = cloud.destinations({"cloud_llm": {**block, "mode": "on", "project_ids": None}}, {"openai"}, review, NOW)
+    cfg = {"cloud_llm": {**block, "mode": "on", "project_ids": None}}
+    explicit = cloud.destinations(cfg, {"openai"}, review, NOW, jev_key_present=True)
     assert explicit["state"] == "on" and explicit["providers"] == ["openai"]
     assert explicit["daily_usd"] is explicit["monthly_usd"] is explicit["window_usd"] is None
-    assert cloud.destinations({"cloud_llm": {**block, "mode": "invalid"}}, {"openai"}, review, NOW) is None
+    invalid = {"cloud_llm": {**block, "mode": "invalid"}}
+    assert cloud.destinations(invalid, {"openai"}, review, NOW, jev_key_present=True) is None
 
 
 def test_preview_respects_zero_limits_backlog_only_and_continuing_contexts():
     review = {"state": "not_required", "auto_enable": True}
     both = set(cloud.PROVIDERS)
-    stopped = cloud.destinations({"cloud_llm": {"daily_cost_limit_usd": 0}}, both, review, NOW)
+    stopped = cloud.destinations({"cloud_llm": {"daily_cost_limit_usd": 0}}, both, review, NOW, jev_key_present=True)
     assert stopped["state"] == "zero_cap" and not stopped["providers"]
     budgets = {"anthropic": {"daily_cost_limit_usd": 1, "monthly_cost_limit_usd": 3},
                "openai": {"daily_cost_limit_usd": 0, "monthly_cost_limit_usd": 1}}
     cfg = {"cloud_llm": {"provider_budgets": budgets, "routes": ["reextract", "semantic_backlog"]},
            "semantic": {"judge": "local"}}
-    preview = cloud.destinations(cfg, both, review, NOW)
+    preview = cloud.destinations(cfg, both, review, NOW, jev_key_present=True)
     assert preview["providers"] == ["anthropic"] and preview["routes"] == ["reextract"]
-    pinned = cloud.destinations({"cloud_llm": {"provider": "anthropic"}}, both, review, NOW)
+    pinned = cloud.destinations({"cloud_llm": {"provider": "anthropic"}}, both, review, NOW, jev_key_present=True)
     assert pinned["providers"] == ["anthropic"] and pinned["continuing"] == ["openai"]
     assert pinned["in_flight_only"] == []
 
@@ -306,6 +312,60 @@ def _post(h, route, body, *, status=200, query=""):
 def _confirmation(preview, value="sk-" + PRIVATE):
     return {"provider": preview["provider"], "ticket": preview["ticket"],
             "reason": preview["reason"], "confirm_human": True, "api_key": value}
+
+
+@pytest.mark.parametrize("jev_value,enabled", [(None, False), ("", False), (PRIVATE, True)])
+def test_cloud_key_preview_matches_status_after_save_without_exposing_jev(key_board, monkeypatch, jev_value, enabled):
+    import semantic_transport
+
+    handler, root = key_board
+    budget = {"daily_cost_limit_usd": 3, "monthly_cost_limit_usd": 22}
+    cfg = {"cloud_llm": {"provider": "openai", "provider_budgets": {"openai": budget},
+                         "project_ids": [1, 2]}, "semantic": {"project_ids": [2]}}
+    (root / "config.json").write_text(json.dumps(cfg))
+    if jev_value is not None:
+        env = root / ".env"
+        env.write_text(f"TYPESAFE_API_KEY={jev_value}\n")
+        env.chmod(0o600)
+    assert _read(handler)["policy"]["state"] == "no_key"
+    preview = _post(handler, keys.PREVIEW, {"provider": "openai"})
+    policy = preview["policy"]
+    assert policy["routes"] == ["patient_context", "reextract"] + (["semantic_backlog"] if enabled else [])
+    assert policy["semantic_count"] == (1 if enabled else None)
+    assert policy["providers"] == ["openai"] and policy["scope_count"] == 2
+    assert policy["provider_budgets"] == {"openai": budget}
+    assert _post(handler, keys.SAVE, _confirmation(preview))["state"] == "saved"
+    result = _read(handler)
+    assert result["policy"] == policy
+    assert result["keys"] == {"anthropic": "missing", "openai": "saved"}
+    assert set(preview) == {"provider", "reason", "ticket", "current", "policy"}
+    assert "jev" not in json.dumps(result).lower()
+    # The same installation must follow its preview, including summaries outside the backlog worker.
+    monkeypatch.setattr(semantic_transport, "HOME", root)
+    monkeypatch.delenv(cloud_policy.BACKLOG_WORKER_ENV, raising=False)
+    assert semantic_transport.cloud_send_capabilities(cfg) == {"worker": False, "summary": enabled, "any": enabled}
+    monkeypatch.setenv(cloud_policy.BACKLOG_WORKER_ENV, "1")
+    assert semantic_transport.cloud_send_capabilities(cfg) == {"worker": enabled, "summary": enabled, "any": enabled}
+
+
+def test_cloud_key_save_rechecks_jev_availability_on_the_reviewed_installation(key_board, monkeypatch):
+    handler, root = key_board
+    budget = {"daily_cost_limit_usd": 3, "monthly_cost_limit_usd": 22}
+    cfg = {"cloud_llm": {"provider": "openai", "provider_budgets": {"openai": budget},
+                         "routes": ["semantic_backlog"]}}
+    (root / "config.json").write_text(json.dumps(cfg))
+    available = False
+
+    def key_present(config, installation):
+        assert installation == root
+        return available
+
+    monkeypatch.setattr(screen.semantic_policy, "runtime_key_present", key_present)
+    preview = _post(handler, keys.PREVIEW, {"provider": "openai"})
+    assert preview["policy"]["state"] == "no_scope"
+    available = True
+    assert _post(handler, keys.SAVE, _confirmation(preview), status=409) == "review_changed"
+    assert not (root / ".env").exists()
 
 
 @pytest.mark.parametrize("extra,state", [({}, "cost_limit_required"),

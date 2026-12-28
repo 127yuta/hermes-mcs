@@ -325,7 +325,7 @@ class ProfessionalTest(unittest.TestCase):
                 self.roster(11, **{"rows": [_member(2)], "attempted_at": now, **change})
                 self.assertEqual(list(directory_rosters(self.source, rooms, generation=account_generation(50), now=now)), [("failed", None, ())])
 
-    def test_roles_require_current_opt_in_account_and_confirmed_counts(self):
+    def test_roles_require_current_account_and_confirmed_counts_even_by_default(self):
         now = time.time() - 60
         self.acquire(11, [_member(1)], attempted_at=now - 86400)
         self.acquire(11, [], attempted_at=now)
@@ -335,8 +335,14 @@ class ProfessionalTest(unittest.TestCase):
         result = self.roles()
         self.assertEqual(result["rooms"], dict(complete=1, empty=0, stale=0, failed=2, unknown=0))
         self.assertEqual(result["items"], [{"organization": "合成 事業所", "profession": "看護師"}])
+        with patch("mcs_util.load_config_checked", return_value={"mcs_account_user_id": 50}):
+            default = self.roles()
+            self.assertEqual(default["items"], result["items"])
+            self.assertEqual(default["rooms"], result["rooms"])
         for config in (dict(care_team_metadata=False, mcs_account_user_id=50),
-                       dict(care_team_metadata=True, mcs_account_user_id=99), {}):
+                       dict(care_team_metadata=1, mcs_account_user_id=50),
+                       dict(care_team_metadata=True, mcs_account_user_id=99),
+                       dict(mcs_account_user_id=99), {}, None):
             with patch("mcs_util.load_config_checked", return_value=config):
                 result = self.roles()
                 self.assertEqual(result["items"], [])

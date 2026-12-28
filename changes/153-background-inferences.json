@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "訪問準備と聞き取り整理の開始前に台帳と承認を再確認",
+  "summary": "収集後に端末内で訪問準備と聞き取り整理を行うとき、使える台帳があり、用途ごとの承認が有効で、時間が残っている場合だけ処理を始めます。先の処理中に承認が取り消された場合は、次の処理を始めません。",
+  "upgrade": "追加の設定は不要です。各用途の初期値は引き続き無効です。自動で台帳を新設したり移行したりすることはありません。",
+  "details": [
+    "準備できる用途がないときは台帳を書き込み用に開きません。処理に使うモデルと送信先、費用の上限に変更はありません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_inference_contract.py",
+    "mcs/homecare/core/homecare_inference_runs.py",
+    "mcs/homecare/core/homecare_store.py",
+    "mcs/ingest/run_check.py"
+  ]
+}

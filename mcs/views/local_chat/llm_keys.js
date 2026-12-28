@@ -112,7 +112,9 @@ async function reviewLLMKey(preview, selected) {
   observer?.observe(document.body, {childList: true, subtree: true});
   try {
     return await reviewAction({title: provider + "のAPIキーを" + action, fields: [["現在", state]],
-      description: "保存後に患者情報が外部へ送られ、費用が発生する場合があります。在宅台帳はMCSの施設確認とは別に、キーの登録だけでクラウドを利用できます。",
+      description: "保存後に患者情報が外部へ送られ、費用が発生する場合があります。" +
+        "在宅台帳の送信にもMCSと同じ施設確認の条件が適用されます。" +
+        "キーの登録に加え、台帳の送信設定と用途ごとの有効化・評価の承認が必要です。",
       controls: [el("strong", "保存後のMCS送信設定"), llmPolicySummary(preview.policy), controls],
       accept: action + "して保存", collect: () => {
         if (!selected() || !confirm.checked || !key.value) return null;

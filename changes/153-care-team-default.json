@@ -1,0 +1,19 @@
+{
+  "category": "changed",
+  "title": "MCSに参加するメンバーの事業所と職種を既定で取得",
+  "summary": "新規に導入する場合も更新する場合も、参加メンバーの取得は未設定ならオンです。以前にオフにしていた場合は自動でオンになりません。投稿者の情報は引き続き、名簿の取得をオフにしたままでも確認できます。",
+  "upgrade": "日次取得を希望しない場合は、最初の収集より前に care_team_metadata を false に設定してください。稼働中のMacでは更新の予約や実行の前に設定を確かめてください。",
+  "details": [
+    "本人IDを照合できた場合だけ、個人の部屋ごとに前回の試行から24時間以上あけて取得します。失敗した部屋も同じ間隔をあけます。日次取得で氏名や電話番号は保存しません。",
+    "事業所を固定していない従来の端末でログインIDだけが設定されている場合は、名簿の取得を保留します。薬剤・検査値の取得は有効にしてあれば継続します。",
+    "既存の通信枠と閲覧権限を引き続き適用します。オフからオンに戻しても以前の名簿や電話確認は引き継ぎません。"
+  ],
+  "refs": [
+    "mcs/core/ledger/member_epoch.py",
+    "mcs/ingest/project_metadata.py",
+    "mcs/ingest/run_check.py",
+    "mcs/ops/local_chat/local_chat_homecare.py",
+    "mcs/ops/setup/config_edit.py",
+    "mcs/ops/setup/setup_config_snapshot.py"
+  ]
+}

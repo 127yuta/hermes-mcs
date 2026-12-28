@@ -298,7 +298,7 @@ async function checkTopicHandoffsAndSeparateBox() {
   ];
   const visitCalls = [], moduleCalls = [];
   Object.assign(hc, {patient: 1, actor: 1, resident: true, scope: "all", readOnly: false, editorDrafts: false,
-    meta: {write_level: "nonclinical_write"}, topicHandoff: null});
+    meta: {write_level: "nonclinical_write", modules: [{name: "syntheticMod"}]}, topicHandoff: null});
   hc.openPatientVisits = (pid, vid, handoff) => {hc.topicHandoff = handoff; visitCalls.push([pid, vid, handoff]);};
   hc.modules = {
     syntheticMod: {

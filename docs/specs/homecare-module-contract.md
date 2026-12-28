@@ -4,12 +4,10 @@
 
 ## 有効なモジュール
 
-- 使えるモジュールの一覧は `mcs/homecare/homecare_catalog.py` の `AVAILABLE` だけが持つ。
-- 有効にするモジュールは `config.json` の `homecare.modules` に文字列の並びで書く。未設定では `("pharmacy",)` で、従来の既定と同じである。
-- 空・重複・文字列以外・`AVAILABLE` にない名前は、`homecare_catalog.problem` が設定の検査（`mcs_config`）でも起動時（`configured`）でも同じ規則で拒む。起動と職員登録コマンドは誤った名前を示して止まり、薬局だけへ黙って戻さない。読めない `config.json` も止める。
-- この一覧は台帳を開く前に必要なので、台帳内の設定には置かない。
-- `homecare_catalog.configured(cfg)` が正本であり、まちそいの起動引数・職員登録コマンド・`--homecare-module` を付けない手動起動は同じ一覧を読む。手動起動の `--homecare-module` はその起動だけの上書きである。
-- モジュールを外しても表とデータは消えない。再度有効にすると続きから使える。
+- v1.5.3 で使える事業所は、1台につき1つの薬局です。初期設定後に事業所や職種を切り替える操作はありません。同じ薬局の職員は交代できます。
+- `mcs_config.INSTALLATION_MODULE` は `pharmacy` です。従来の `config.json` で `homecare.modules` を省略した場合も、`["pharmacy"]` を指定した場合も同じです。空の一覧や重複、ほかの職種、複数の職種を指定すると、起動や職員登録を止めます。
+- 常駐起動、台帳を使う手動起動、職員登録は `homecare_catalog.configured(cfg)` で確かめます。手動起動で `--homecare-module` を付ける場合は `pharmacy` を1回だけ指定できます。設定を上書きすることはできません。
+- `homecare_catalog.AVAILABLE` に新しい職種を追加しても、利用できる職種は増えません。共通基盤の試験では `Registry` に複数の合成職種を渡し、過去の記録を読み取れることと、職種をまたいで操作できないことを確かめます。
 
 ## モジュールが宣言するもの
 
@@ -63,7 +61,7 @@
 
 バックアップで数える表は、各モジュールの表の宣言の `BACKUP_TABLES` に書き、新しいモジュールは `mcs/homecare/homecare_backup_tables.py` の `DECLARED` に1行足す。更新ツールとヘルスチェックが画面や経路を読み込まずに済むよう、ここだけは `homecare_catalog` を通さず直接並べている。
 
-`Registry` は、有効なモジュールとは別に、この版に同梱する全モジュール（`homecare_catalog.AVAILABLE`）を `bundled` として受け取る。無効にしたモジュールの設定キーは `module_disabled` で拒み、その過去の変更の履歴には宣言の表示名を出す。`bundled` を渡さずに作った `Registry` は、渡されたモジュールの宣言だけを知る。core は職種のモジュールを import しない。同梱の全モジュールの宣言が要るバックアップの確認（`homecare_store`）・復元後の担当の引継ぎ（`homecare_sessions`）・推論の作業プロセス（`homecare_inference_worker`）だけは、関数の中で `homecare_catalog` を import する。バックアップの確認は、数える表の一覧の `homecare_backup_tables` も import する。`ci/gates.py` の `homecare_core_neutral` は、`core/` のファイルに書かれた import 文を調べ、`mcs/homecare/` のうち `core/`・`eval/` とこの2ファイル以外（下位フォルダーを含む）の import を不合格にする。`importlib` による import と、`mcs/homecare/` の外のファイルを経由した import は検査しない。エラーコードは、core の `ERRORS` に加えて、有効なモジュールが宣言したものを `homecare_api.read`・`write` がブラウザへ返し、それ以外は従来どおり `bad_request` に伏せる。
+`Registry` は、有効なモジュールとは別に、この版に同梱する全モジュール（`homecare_catalog.AVAILABLE`）を `bundled` として受け取る。無効にしたモジュールの設定キーは `module_disabled` で拒み、その過去の変更の履歴には宣言の表示名を出す。`bundled` を渡さずに作った `Registry` は、渡されたモジュールの宣言だけを知る。core は職種のモジュールを import しない。同梱の全モジュールの宣言が要るバックアップの確認（`homecare_store`）・復元後の担当の引継ぎ（`homecare_sessions`）・推論の準備と実行（`homecare_inference_runs`・`homecare_inference_worker`）は、関数の中で `homecare_catalog` を import する。バックアップの確認は、数える表の一覧の `homecare_backup_tables` も import する。`ci/gates.py` の `homecare_core_neutral` は、`core/` のファイルに書かれた import 文を調べ、`mcs/homecare/` のうち `core/`・`eval/` とこの2ファイル以外（下位フォルダーを含む）の import を不合格にする。`importlib` による import と、`mcs/homecare/` の外のファイルを経由した import は検査しない。エラーコードは、core の `ERRORS` に加えて、有効なモジュールが宣言したものを `homecare_api.read`・`write` がブラウザへ返し、それ以外は従来どおり `bad_request` に伏せる。
 
 `documents` の解決は1つの契約に集約する（#1101）。`Registry` は同梱の全モジュール（`bundled`）の文書スキーマを `homecare_document_contract.Contract` へ載せ、`document_contract` として持つ。これは `bundled` を渡した構築に限る — `bundled` を省略した Registry は与えられたモジュールの宣言だけを知り、無効なモジュールの確定済み文書は解決できないので、本番の構築は常に同梱モジュールを `bundled` に渡す。無効にしたモジュールの確定済み文書は種別と版の読み方を失わない（データは消えない）一方、新しく書ける種別の一覧である `describe` の `documents` には有効なモジュールの種別と版だけが出る。同じ種別の対象（`subjects`）は、最も新しい版の宣言を `document_subjects` に出す。確定の条件（`confirmation`）と項目の資格（`Field.qualification`）は、同梱のいずれかのモジュールが宣言する資格・役割だけを名指せ、未知のものを名指す宣言は登録時に拒む。名前空間の検査で別モジュールは同じ種別を宣言できないので、種別+版の重複は1つのモジュールの内側でだけ起こりうる。登録と解決はこの経路だけを通し、core が職種固有の文書を import して直接知ることはない。文書の生成・確定・訂正・出力の経路自体は、後続の文書 issue（B系列以降）がこの契約の上に実装する。
 
@@ -352,6 +350,13 @@ write の op は、患者の見つけ方で分類する。分類の表はコー�
 `subject` で患者を特定し、`collect` でその患者の材料と根拠の版を集めます。
 `fields` には必須の文字列・整数・真偽値だけを列挙します。行全体や入れ子の値は渡せません。
 文の分け方や答えの検査（`accept`）を変えたときは `version` を上げ、評価をやり直します。
+
+収集後に端末内で準備する用途には `BackgroundPurpose` を使います。
+職種側が `prepare` に処理を登録し、共通部分が有効な用途だけを順に呼びます。
+この用途は画面から開始できません。外部への送信もできません。
+共通部分は、既存の台帳を読み取り専用で確認し、準備できる用途がある場合だけ書き込み用に開きます。
+移行が済んでいない台帳は使いません。各処理の直前に承認と残り時間を確かめます。
+実行できなかった場合も、収集をきっかけに台帳を作成したり移行したりしません。
 
 ## 出力前の点検（#719）
 

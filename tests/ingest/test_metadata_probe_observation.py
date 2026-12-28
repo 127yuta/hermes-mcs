@@ -558,6 +558,49 @@ def test_cli_uses_independent_observations_and_keeps_first_viewed_effect_unprove
     assert_safe_report(report)
 
 
+@pytest.mark.parametrize("usage", [False, True])
+@pytest.mark.parametrize("identity, error", [
+    (42, None), (77, "account_mismatch"), (None, "account_unverified"),
+    ("expired", "account_unverified"), ("no_cache", "cached_session_required"),
+])
+def test_cli_requires_a_cached_account_match_before_any_diagnostic(
+        probe_module, monkeypatch, tmp_path, capsys, usage, identity, error):
+    import mcs_tenant
+    import mcs_util
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    monkeypatch.setattr(mcs_tenant, "binding_required", lambda root: root == str(tmp_path))
+    monkeypatch.setattr(mcs_tenant, "validate_config", lambda root, cfg: None)
+    monkeypatch.setattr(mcs_util, "load_config_checked", lambda path: {"mcs_account_user_id": 42})
+    adapter = ObservationAdapter(probe_sequence())
+    if identity == "no_cache":
+        adapter._read_cache = lambda: None
+
+    def profile(*, cached_only):
+        adapter.events.append(("self", cached_only))
+        if identity == "expired":
+            raise SessionExpired(BODY, status=401)
+        return {"sender_id": identity}
+
+    def counts(client):
+        client.events.append(("counts",))
+        return {"datasets": {"synthetic": {"complete": True}}}
+
+    adapter.self_profile = profile
+    monkeypatch.setattr(probe_module, "MCSAdapter", lambda **kwargs: adapter)
+    monkeypatch.setattr(probe_module, "usage_counts", counts)
+    args = ["--usage-counts"] if usage else ["--project-id", str(PROJECT_ID), "--message-id", str(ROOT_ID)]
+    monkeypatch.setattr(sys, "argv", ["probe", "--read-only-target", *args])
+    assert probe_module.main() == (1 if error else 0)
+    report = json.loads(capsys.readouterr().out)
+    if error:
+        assert report == {"error": error}
+        assert adapter.events == ([] if identity == "no_cache" else [("self", True)])
+    else:
+        assert adapter.events[0] == ("self", True)
+        assert adapter.events[1][0] == ("counts" if usage else "get")
+        assert adapter.events.count(("self", True)) == 1
+
+
 def test_cli_error_output_retains_only_safe_error_kind(probe_module, monkeypatch, capsys):
     adapter = ObservationAdapter([project_page(), SessionExpired(BODY, status=401)])
     monkeypatch.setattr(probe_module, "MCSAdapter", lambda **kwargs: adapter)

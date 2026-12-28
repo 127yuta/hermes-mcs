@@ -382,18 +382,21 @@ function coopPatientSection(patientId, current, readPart = api) {
     }
     const contactDoc = enrollmentAnswer.contact_document;
     if (contactDoc) {
+      const {version: templateVersion, label, caution} = contactDocDisplay(contactDoc);
       const line = el("div", null, "hc-inline coop-contact-delivery",
-        el("span", `連絡先文書: ${contactDoc.label}`, contactDoc.level === "confirm" ? "visit-caution" : "hc-quiet"));
+        el("span", label, caution ? "visit-caution" : "hc-quiet"));
       const btn = el("button", contactDoc.status === "redelivery_candidate" ? "渡し直しを記録" : "交付を記録", "text-button", {type: "button"});
+      btn.disabled = !templateVersion;
       btn.onclick = async () => {
-        const day = el("input", null, "", {type: "date", value: new Date().toISOString().slice(0, 10)});
+        if (btn.disabled) return;
+        const day = el("input", null, "", {type: "date", value: siteToday()});
         const method = el("select");
         for (const [val, text] of [["hand", "手渡し"], ["bag", "薬袋に記載"], ["mail", "郵送"], ["other", "その他"]]) {
           method.append(el("option", text, "", {value: val}));
         }
         const ok = await reviewAction({
           title: "連絡先文書の交付を記録",
-          fields: [rxPatient(patientId), ["記録される版", `第${contactDoc.current_version || 1}版`]],
+          fields: [rxPatient(patientId), ["記録される版", `第${templateVersion}版`]],
           controls: [reviewField("渡した日（必須）", day), reviewField("渡し方", method)],
           accept: "交付を記録",
         });
@@ -401,7 +404,7 @@ function coopPatientSection(patientId, current, readPart = api) {
         try {
           await hcPost("delivered-document.record", {values: {
             patient_id: patientId, doc_kind: contactDoc.doc_kind || "pharmacy.emergency_contact_doc",
-            delivered_on: day.value, method: method.value || "hand", recipient: "", note: "",
+            template_version: templateVersion, delivered_on: day.value, method: method.value || "hand", recipient: "", note: "",
           }});
           if (current()) reload();
         } catch (error) {fail(error);}

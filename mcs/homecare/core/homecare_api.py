@@ -2672,9 +2672,12 @@ def _write_visit_create(db, body, op, ctx):
             request = body["visit_tasks"]
             if not isinstance(request, dict) or not isinstance(request.get("module"), str):
                 raise records.InvalidFields(["visit_tasks"])
-            tasks = getattr(ctx.registry.module(request["module"]).api, "visit_tasks", None)
+            module = ctx.registry.module(request["module"])
+            tasks = getattr(module.api, "visit_tasks", None)
             if tasks is None:
                 raise ValueError("module_disabled")
+            if created["kind"] not in visits.task_kinds(module):
+                raise records.InvalidFields(["visit_tasks"])
             created["visit_tasks"] = tasks.at_creation(db, created, request.get("values"), actor=actor)
     return {"record": created, "warnings": warnings}
 

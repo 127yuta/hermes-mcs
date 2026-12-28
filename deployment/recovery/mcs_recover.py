@@ -52,7 +52,7 @@ import types
 import linecache
 
 # The entrypoint and each retained .prev select only their own complete generation.
-SUPPORT_FILES = {'mcs_recovery_gateway.py': 'c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148', 'mcs_recovery_core.py': '672b311548479b66464db7beffabd54b603c5078ef55dc66a7ee300d94a74214', 'mcs_recovery_services.py': '5aedc768cba1396703fb4cab5cc2098306c852e59852d594def238985f6279bb', 'mcs_recovery_database.py': 'a891eff94a7ceddcdbc0d1bcc0345276519c266b260172f98eb6ef8ec1d045c8'}
+SUPPORT_FILES = {'mcs_recovery_gateway.py': 'c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148', 'mcs_recovery_core.py': '672b311548479b66464db7beffabd54b603c5078ef55dc66a7ee300d94a74214', 'mcs_recovery_services.py': '5aedc768cba1396703fb4cab5cc2098306c852e59852d594def238985f6279bb', 'mcs_recovery_database.py': '8708ad5275572fbbd2edf846e447ac065439e4b7e4add7cf332a5ed67bc82acc'}
 
 
 class _PinnedSourceLoader(importlib.abc.SourceLoader):
@@ -306,12 +306,17 @@ def _recovery_explanation(detail):
                                     "単一形式（v3）の巻戻しには更新ツールが必要です。起動できないときは修復してから "
                                     "mcs_update.py recover を実行してください。" + mcs_recovery_database.RESTORE_LOSS_NOTICE,
         "restore_failed:": "データベースを復元できません。保留を維持して復旧結果の記録を確認してください。",
+        "restore_database_unverifiable": "復元に使う台帳を読み取れません。保留を維持し、現在の台帳とバックアップを確認してください。",
+        "restore_tenant_unverified": "台帳と復元先が同じ事業所のものか確認できません。"
+                                     "保留を維持し、導入先の登録情報とバックアップの取得元を確認してください。",
+        "homecare_put_back_unverifiable": "在宅台帳を巻戻し前の状態に復旧できません。"
+                                          "現在の台帳と data/backups/ の内容を確認してから、mcs_update.py recover を実行してください。",
         "restore_verify_failed": "復元後のデータベースを確認できません。復旧結果の記録を確認してください。",
         "restore_marker_adopted": "バックアップを採用した導入先では、更新の巻戻しでデータベースを戻しません。保留を維持し、戻すかどうかを担当者が判断してください。",
         "apply failed after merge": "更新の適用に失敗し、更新前の版への巻戻しも完了していません。適用済みとは扱わず、mcs_update.py recover で状態を確認してください。",
     }
-    if detail.startswith("rollback db restore: "):
-        detail = detail[len("rollback db restore: "):]
+    if detail.startswith(("rollback db restore: ", "homecare put back: ")):
+        detail = detail.partition(": ")[2]
     for prefix, explanation in reasons.items():
         if detail.startswith(prefix):
             return explanation
@@ -482,18 +487,18 @@ def _file_identity(value):
             value.st_size, value.st_mtime_ns, value.st_ctime_ns)
 
 
-def _private_bytes(parent_fd, name, private=True):
+def _private_bytes(parent_fd, name, private=True, *, owner=None, limit=_PROVIDER_FILE_MAX_BYTES):
     """= provider_settings._read_file: stable bytes of a regular (0600 when private) file."""
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent_fd)
     try:
         before = os.fstat(fd)
-        if (not stat.S_ISREG(before.st_mode) or before.st_size > _PROVIDER_FILE_MAX_BYTES
-                or private and (before.st_uid != os.getuid()
+        if (not stat.S_ISREG(before.st_mode) or before.st_size > limit
+                or private and (before.st_uid != (os.getuid() if owner is None else owner)
                                 or stat.S_IMODE(before.st_mode) != 0o600 or before.st_nlink != 1)):
             raise ValueError("provider_file_invalid")
         raw = b""
-        while len(raw) <= _PROVIDER_FILE_MAX_BYTES:
-            chunk = os.read(fd, _PROVIDER_FILE_MAX_BYTES + 1 - len(raw))
+        while len(raw) <= limit:
+            chunk = os.read(fd, limit + 1 - len(raw))
             if not chunk:
                 break
             raw += chunk
@@ -501,7 +506,7 @@ def _private_bytes(parent_fd, name, private=True):
         named = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
     finally:
         os.close(fd)
-    if (len(raw) > _PROVIDER_FILE_MAX_BYTES or _file_identity(before) != _file_identity(after)
+    if (len(raw) > limit or _file_identity(before) != _file_identity(after)
             or _file_identity(after) != _file_identity(named)):
         raise ValueError("provider_file_changed")
     return raw, _file_identity(after)
@@ -783,7 +788,81 @@ def _verified_developers():
     return developers
 
 
-mcs_recovery_database.configure(_verified_developers)
+def _device_directory(root):
+    """= tenant_record.device_directory. Neither HOME nor MCS_ROOT identifies the OS account."""
+    if sys.platform == "darwin":
+        import pwd
+        try:
+            standard = Path(pwd.getpwuid(os.geteuid()).pw_dir) / ".mcs"
+            if root.absolute() == standard or root.samefile(standard):
+                return Path("/Users/Shared/.machisoi-tenant")
+        except FileNotFoundError:
+            return None
+        except (KeyError, OSError):
+            raise ValueError("restore_tenant_unverified") from None
+    return None
+
+
+def _device_tenant(root, tenant_id):
+    """Recovery can verify the device reservation, never create or repair it."""
+    directory = _device_directory(root)
+    if directory is None:
+        return tenant_id
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        if tenant_id is None:
+            return None
+        raise
+    try:
+        info = os.fstat(fd)
+        if (tenant_id is None or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700):
+            raise ValueError("restore_tenant_unverified")
+        slot, _ = _private_bytes(fd, "installation", owner=os.geteuid(), limit=32)
+        if slot != tenant_id.encode("ascii") or _file_identity(info) != _file_identity(directory.lstat()):
+            raise ValueError("restore_tenant_unverified")
+        return tenant_id
+    finally:
+        os.close(fd)
+
+
+def _verified_tenant():
+    """Read the installation's private record without depending on a working checkout."""
+    mcs_recovery_core._check_recovery_root()
+    pin = mcs_recovery_core._RECOVERY_ROOT
+    root = Path(mcs_recovery_core.DATA).absolute().parent
+    directory = os.dup(pin.fd) if pin is not None else os.open(
+        root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        try:
+            os.stat(".machisoi-tenant.pending", dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError("restore_tenant_unverified")
+        name = ".machisoi-tenant.json"
+        try:
+            os.stat(name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            return _device_tenant(root, None)
+        raw, _ = _private_bytes(directory, name, owner=os.geteuid(), limit=4096)
+    finally:
+        os.close(directory)
+        mcs_recovery_core._check_recovery_root()
+    value = _strict_json(raw)
+    if (not isinstance(value, dict)
+            or value.keys() != {"schema_version", "tenant_id", "profession", "login_sha256", "account_id"}
+            or type(value["schema_version"]) is not int or value["schema_version"] != 1
+            or value["profession"] != "pharmacy"
+            or not isinstance(value["tenant_id"], str) or not re.fullmatch(r"[0-9a-f]{32}", value["tenant_id"])
+            or not isinstance(value["login_sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", value["login_sha256"])
+            or value["account_id"] is not None and (
+                type(value["account_id"]) is not int or not 0 < value["account_id"] < 2**63)):
+        raise ValueError("restore_tenant_unverified")
+    return _device_tenant(root, value["tenant_id"])
+
+
+mcs_recovery_database.configure(_verified_developers, _verified_tenant, _strict_json)
 
 
 def _rendered_wrapper(head, path):
@@ -1010,6 +1089,13 @@ def _versions_clear(applying):
     return (isinstance(previous, str) and isinstance(target, str)
             and all(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) for sha in (previous, target))
             and len(previous) == len(target) and previous != target and _direction_clear(applying))
+
+
+def _homecare_failure(error):
+    """Keep private OS and SQLite details out of reports, including failures while replacing the file."""
+    reason = ("restore_tenant_unverified" if str(error) == "restore_tenant_unverified"
+              else "homecare_put_back_unverifiable")
+    return "homecare put back: " + reason
 
 
 def _put_back_records(state, *, classified_head=None):
@@ -1370,13 +1456,25 @@ def _recover_legacy(if_stale=False):
                 return 0  # A fresh journal stays untouched even if it ages during this pass.
             record = False  # A damaged journal cannot establish that the ledger was never exchanged.
             return _hold("rollback_direction_unverified", 2)
+        first_failure = None
         if not (if_stale and _journal_fresh(state)):
-            with suppress(OSError, ValueError, TypeError):
+            try:
                 current = _put_back_records(state)    # before the program and provider holds below
                 if current is not None:
                     state, applying = current, current.get("applying")
+            except (OSError, ValueError, TypeError) as error:
+                first_failure = _homecare_failure(error)
 
-        def provider_migration_hold(result="provider_migration_pending"):
+        def provider_hold(result="provider_migration_pending", *, homecare=None):
+            if homecare:
+                # This hold prevents the normal second check under a classified HEAD.
+                with suppress(OSError, ValueError):
+                    print(_recovery_explanation(homecare))
+            if result == "provider_checkout_hold":
+                # Keep an existing marker but never create one: an apply that
+                # died before quiesce left writers running, and no tool would
+                # remove a new marker on a tree the updater also refuses.
+                return _hold(result, 1)
             # The marker prevents new launches; it is not stop evidence.
             try:
                 mcs_recovery_core._ensure_recovery_marker()
@@ -1397,7 +1495,7 @@ def _recover_legacy(if_stale=False):
                         or not isinstance(prev, str) or not prev
                         or not head or head != prev or head == target)
             if hold:
-                return provider_migration_hold()
+                return provider_hold(homecare=first_failure)
         if if_stale and _journal_fresh(state):
             return 0                        # newest locked journal is still fresh
         if isinstance(applying, dict) and "runtime_migration" in applying:
@@ -1412,13 +1510,8 @@ def _recover_legacy(if_stale=False):
         if provider_state in ("split", "single"):
             provider_head = mcs_recovery_core._head()
             reason = _split_checkout_hold(applying, single=provider_state == "single", head=provider_head)
-            if reason == "provider_checkout_hold":
-                # Keep an existing marker but never create one: an apply that
-                # died before quiesce left writers running, and no tool would
-                # remove a new marker on a tree the updater also refuses.
-                return _hold(reason, 1)
             if reason is not None:
-                return provider_migration_hold(reason)
+                return provider_hold(reason, homecare=first_failure)
         _clear_hold()
         schema_rollback = (isinstance(applying, dict) and applying.get("rollback")
                            and applying.get("schema_bump") is not False
@@ -1546,23 +1639,29 @@ def _recover_legacy(if_stale=False):
             try:
                 current = _put_back_records(state, classified_head=classified_head)
             except (OSError, ValueError, TypeError) as error:
-                return escalate("homecare put back: " + str(error))
-            if current is not None:
-                state, applying = current, current["applying"]
-                return None
-            if provider_head is not None:
-                return _hold("provider_checkout_hold", 1)
+                # Never consume the receipt, remove the marker or restart drainers
+                # while the set-aside ledger may still need to be returned.
+                detail = _homecare_failure(error)
+                if provider_head is not None and provider_head != classified_head:
+                    return provider_hold("provider_checkout_hold", homecare=detail)
+                explanation = _recovery_explanation(detail)
+            else:
+                if current is not None:
+                    state, applying = current, current["applying"]
+                    return None
+                if provider_head is not None:
+                    return provider_hold("provider_checkout_hold")
+                detail = "homecare checkout unverified"
+                explanation = ("在宅台帳に対応するプログラムの版を確認できず、復旧は完了していません。"
+                               "導入先の版を更新記録と照らし合わせてから、mcs_update.py recover を実行してください。")
+            with suppress(OSError, ValueError):
+                print(explanation)
             if "provider_settings_migration_required" in applying and applying.get("rollback") is not True:
-                return provider_migration_hold()
-            detail = "homecare checkout unverified"
+                return provider_hold()
             if held():
                 mcs_recovery_core._report("restore_consent_blocked", detail + " — hold kept, retried next pass")
             elif applying.get("restore_incomplete"):
                 mcs_recovery_core._report("escalate", detail, alert_key=mcs_recovery_core._alert_key(state, detail))
-            else:
-                with suppress(OSError, ValueError):
-                    print("在宅台帳に対応するプログラムの版を確認できず、復旧は完了していません。"
-                          "導入先の版を更新記録と照らし合わせてから、mcs_update.py recover を実行してください。")
             return 1
 
         if held() and not rollback_shaped:
@@ -1678,7 +1777,7 @@ def _recover_legacy(if_stale=False):
         if ("provider_settings_migration_required" in applying
                 and applying.get("rollback") is not True
                 and (not head or head != prev or head == target)):
-            return provider_migration_hold()
+            return provider_hold()
         if applying.get("restore_incomplete") and head != target:
             # A pre-reset rollback failure may leave HEAD at prev. It is
             # not an interrupted forward merge and must keep writers frozen.

@@ -3,6 +3,7 @@ import datetime
 import json
 
 import homecare_links as links
+from homecare_profile_fields import FIELDS as PROFILE_FIELDS
 import homecare_records as records
 from mcs_util import positive
 
@@ -134,12 +135,16 @@ def kind_label(kind, registry=None):
     return f"{noun}の{action}" if noun and action else "その他の操作"
 
 
-def field_label(key, registry=None):
-    """The staff-facing name of an audited field; unknown keys keep their column name.
-
-    ``registry`` adds the field labels every shipped module declares, enabled or not."""
-    declared = getattr(registry, "audit_field_labels", None) or {}
-    return FIELD_LABELS.get(key) or declared.get(key) or key
+def field_label(key, registry=None, *, kind=None):
+    """The patient profile names its own answers. Other fields use shared names before the writer's labels."""
+    if kind == "patient.profile" and key in PROFILE_FIELDS:
+        return PROFILE_FIELDS[key]["label"]
+    if registry is None or key in FIELD_LABELS:
+        return FIELD_LABELS.get(key, key)
+    if kind is None:
+        return registry.audit_field_labels.get(key, key)
+    owner = kind.partition(".")[0]
+    return registry.audit_field_labels_by_module.get(owner, {}).get(key, key)
 
 
 SYSTEM_ACTOR_LABEL = "仕組み"
@@ -163,7 +168,7 @@ def _row(entry, *, visible_visits=None, registry=None):
             side["companions"] = "、".join(entry["name"] + (f"（{entry['role']}）" if entry["role"] else "")
                                           for entry in side["companions"])
         if side and isinstance(side.get("filled"), list):
-            side["filled"] = "、".join(field_label(key, registry) for key in side["filled"])
+            side["filled"] = "、".join(field_label(key, registry, kind=entry["kind"]) for key in side["filled"])
     changed = []
     if before is None and after is not None:
         changed = list(after)
@@ -175,7 +180,7 @@ def _row(entry, *, visible_visits=None, registry=None):
     for key in sorted(changed):
         if key in ("version", "updated_at"):
             continue
-        label = field_label(key, registry)  # 知らない列は落とさず列名のまま
+        label = field_label(key, registry, kind=entry["kind"])  # 知らない列は落とさず列名のまま
         if key in ("note", "purpose_note", "request_note", "outcome"):
             if before is not None or after.get(key):
                 fields.append({"field": label, "changed": True})
@@ -313,7 +318,7 @@ def _audit_summary(entry, registry=None):
         changed = [k for k in sorted(set(before) | set(after))
                    if k not in ("version", "updated_at", "created_at") and before.get(k) != after.get(k)]
         if changed:
-            labels = [field_label(k, registry) for k in changed[:8]]
+            labels = [field_label(k, registry, kind=entry["kind"]) for k in changed[:8]]
             suffix = f" ほか{len(changed) - 8}項目" if len(changed) > 8 else ""
             parts.append("変更: " + "・".join(labels) + suffix)
     return " ／ ".join(parts)

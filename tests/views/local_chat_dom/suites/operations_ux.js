@@ -1946,6 +1946,9 @@ async function checkPeriodReport() {
               sections: {"利用中の患者・現在": [["利用中", 5, "人"]], "訪問予定・今日を除く": [["今後7日間", 4]]}},
     choices: {}, favorites: ["投稿・削除済みを除く"], favorite_actors: {"投稿・削除済みを除く": "合成登録者"},
     snapshot: {generation_id: "g1", generated_at: 1797000000}};
+  const meeting = "地域包括ケアに関する会議への参加";
+  payload.selected.sections["地域連携薬局"] = [[meeting, null, "回"]];
+  payload.selected.tables = {staff_load: [{staff_id: 17, visits: 26, emergency: 1, records_confirmed: 20, tasks_done: null}]};
   sandbox.api = async kind => {
     if (kind === "ops/statistics.period") return payload;
     throw new Error(`unexpected ${kind}`);
@@ -1964,6 +1967,17 @@ async function checkPeriodReport() {
   const cardOf = title => output.querySelectorAll(".card").find(node => node.querySelector("h3").textContent === title);
   const visitTds = cardOf("訪問日別の実績").querySelectorAll("tr")[1].querySelectorAll("td").map(node => node.textContent);
   assert.deepEqual(visitTds, ["10", "8", "+2"]);
+  // The staff report has four values beside the row heading. In narrow rows each needs its own label.
+  const staff = cardOf("職員別の負荷（期間内）");
+  assert.match(content(staff), /職員ID 17/);
+  const staffTable = staff.querySelector("table"), staffRow = staffTable.querySelector("tbody").querySelector("tr");
+  assert.equal(staffTable.getAttribute("role"), "table");
+  assert.equal(staffTable.getAttribute("aria-label"), "期間内の職員別負荷");
+  assert.equal(staffRow.getAttribute("role"), "row");
+  assert.equal(staffRow.querySelector("th").getAttribute("role"), "rowheader");
+  assert.deepEqual(staffRow.querySelectorAll("td").map(td => td.getAttribute("role")), ["cell", "cell", "cell", "cell"]);
+  assert.deepEqual(staff.querySelectorAll("td").map(td => [td.dataset.label, td.textContent]),
+    [["訪問件数", "26"], ["緊急対応", "1"], ["記録確定", "20"], ["タスク完了", "対象なし"]]);
   // A pinned section leads its group, ahead of the unpinned ones; the current sections render after their heading.
   const titles = () => output.querySelectorAll(".card").map(node => node.querySelector("h3").textContent);
   const lookup = output.querySelector(".stats-lookup");
@@ -1998,8 +2012,15 @@ async function checkPeriodReport() {
   assert.equal(copy.querySelectorAll("button").length, 0, "no interactive control reaches the paper");
   assert.equal(copy.querySelectorAll(".card-actions").length, 0);
   assert.match(content(copy), /訪問（件）/);
+  // A narrow preview repeats each column heading next to its value. Keep the same order as on paper.
+  const cells = cardOf("地域連携薬局").querySelectorAll("td");
+  const paper = copy.querySelectorAll(".card").find(node => node.querySelector("h3").textContent === "地域連携薬局");
+  assert.deepEqual(cells.map(td => [td.dataset.label, td.textContent]),
+    [["対象", "対象なし"], ["比較", "取得できない"], ["差", "計算できない"]]);
+  assert.deepEqual(paper.querySelectorAll("th").map(th => th.textContent), ["項目", "対象", "比較", "差", meeting + "（回）"]);
+  assert.deepEqual(paper.querySelectorAll("td").map(td => td.textContent), cells.map(td => td.textContent));
   assert.match(content(sheet), /個人の名前は出ません/);
-  assert.doesNotMatch(content(sheet), /登録: |合成登録者/);
+  assert.doesNotMatch(content(sheet), /登録: |合成登録者|職員別の負荷|職員ID 17/);
   assert.match(content(output), /登録: 合成登録者/);
   sheet.querySelectorAll("button").find(node => node.textContent === "閉じる").onclick();
   assert.equal(document.body.classList.contains("printing"), false);
@@ -2010,7 +2031,7 @@ async function checkPeriodReport() {
   assert.match(csvText, /^\uFEFF"集計期間","比較期間","分類","項目","単位","対象","比較","差"/);
   assert.match(csvText, /"訪問日別の実績","訪問","件","10","8","2"/);
   assert.match(csvText, /\r\n/);
-  assert.doesNotMatch(csvText, /合成 患者|合成 薬剤師|分類へ|合成登録者|登録: /);
+  assert.doesNotMatch(csvText, /合成 患者|合成 薬剤師|分類へ|合成登録者|登録: |職員別の負荷|職員ID 17/);
   // Small monetary differences are significant when the source reports six decimal places.
   const precision = run('el("div")');
   run("renderPeriod")(precision, {...payload,

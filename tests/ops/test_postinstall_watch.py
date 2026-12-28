@@ -211,6 +211,12 @@ def test_waiting_for_restore_hold_never_hides_blocked_services():
 
 
 @pytest.mark.parametrize("errors,waiting", [
+    (["unread: http_error(status=429)"], True),
+    (["rate_limited", "project 7: unread_capped", "deadline_exceeded"], True),
+    (["rate_limit", "account_mismatch"], False),
+    (["rate_limit", "unread: network_error"], False),
+    (["rate_limit", "import 7: window_stalled"], False),
+    (["rate_limit", "unknown_failure"], False),
     (["project 7: unread_capped"], True),            # every incomplete patient records its reason
     (["project 7: thread_incomplete", "deadline_exceeded"], True),
     (["probe 7: history_incomplete"], True),
@@ -276,6 +282,7 @@ def test_first_collection_wait_still_fails_at_deadline(tmp_path):
     assert "first_collection_pending" in brief and "deadline" in brief
     # A wait that ran out names the sign-in to check instead of a repair.
     assert "`~/.local/bin/mcs setup browser`" in brief
+    assert "薬局の共有MCSアカウント" in brief and "登録" in brief
 
 
 def test_default_runner_does_not_accept_unverified_success(tmp_path, monkeypatch):
@@ -406,7 +413,7 @@ def test_writable_resolved_root_is_rejected_before_data_is_created(tmp_path):
     assert not (target / "data").exists()
 
 
-def _pre_login_doctor(tmp_path, errors, *, fetched=False):
+def _pre_login_doctor(tmp_path, errors, *, fetched=False, succeeded=False):
     """The shared doctor report from the health record the services leave before the first sign-in."""
     import time
     from collection_diagnostics import FETCH_LABELS, error_counts
@@ -417,7 +424,7 @@ def _pre_login_doctor(tmp_path, errors, *, fetched=False):
                   "parent_bodies": 0, "oldest_observed_age_s": None, "age_unknown": 0}
     health = tmp_path / "data" / "health.json"
     health.parent.mkdir(parents=True, exist_ok=True)
-    health.write_text(json.dumps({"at": at, "unread_at": at if fetched else None, "last_ok_at": None,
+    health.write_text(json.dumps({"at": at, "unread_at": at if fetched else None, "last_ok_at": at if succeeded else None,
                                   "overall": "failed" if errors else "degraded",
                                   "errors": list(errors), "collection_diagnostics": {
                                       "observed_at": at, "errors": error_counts(errors),
@@ -432,6 +439,15 @@ def _pre_login_doctor(tmp_path, errors, *, fetched=False):
     (["unread: session_expired"], False, True),       # first collection after sign-in still running
     (["unread: session_expired"], True, False),       # a collection once fetched: a real expiry
     (["unread: session_expired", "db 7: write_failed"], False, False),
+    # The first scheduled check can precede registration of the pharmacy's shared account.
+    (["account_unverified"], False, True),
+    (["account_unverified", "bootstrap_error", "unread: session_expired"], False, True),
+    (["account_unverified"], True, False),
+    (["account_unverified", "account_mismatch"], False, False),
+    (["account_unverified", "unread: network_error"], False, False),
+    (["account_unverified", "unread: http_error(status=503)"], False, False),
+    (["account_unverified", "unread: http_error(status=403)"], False, False),
+    (["unread: session_expired", "forbidden"], False, False),
     # signed in to another MCS account: the same doctor bucket, but no first collection clears it
     (["account_mismatch"], False, False),
     (["unread: session_expired", "account_mismatch"], False, False),
@@ -459,6 +475,35 @@ def test_pre_login_session_expired_waits_for_first_collection(tmp_path, errors, 
     brief = tmp_path / "data/postinstall-watch/agent-repair-brief.md"
     assert brief.exists() is not waiting
     assert ("初回収集の完了待ち" in messages[-1]) is waiting
+
+
+def test_rate_limit_before_first_fetch_waits_without_passing_and_reports_at_deadline(tmp_path):
+    report = _pre_login_doctor(tmp_path, ["unread: http_error(status=429)"], fetched=False)
+    probe = postinstall_watch._doctor_result(json.dumps(report).encode())
+    assert probe == {"rc": 1, "reason": "collection", "waiting": True}
+    now = [0.0]
+    folder = tmp_path / "data/postinstall-watch"
+    brief = folder / "agent-repair-brief.md"
+
+    def sleep(seconds):
+        assert not brief.exists()
+        status = json.loads((folder / "status.json").read_text())
+        assert status["healthy"] is False and status["healthy_streak"] == 0
+        now[0] += seconds
+
+    assert postinstall_watch.run(home=str(tmp_path), repo="/synthetic", duration=10, interval=5,
+                                 runner=lambda argv, timeout: {"rc": 0} if argv[2] == "check" else probe,
+                                 clock=lambda: now[0], sleep=sleep, out=lambda _: None) == 1
+    assert now == [10.0]
+    text = brief.read_text()
+    assert "first_collection_converging" in text and "deadline" in text
+
+
+def test_unverified_account_after_a_previous_success_never_waits(tmp_path):
+    report = _pre_login_doctor(tmp_path, ["account_unverified"], succeeded=True)
+    result = postinstall_watch._doctor_result(json.dumps(report).encode())
+    assert result == {"rc": 1, "reason": "collection", "login_only": True}
+    assert not postinstall_watch._first_collection_pending(str(tmp_path), {"name": "doctor", **result})
 
 
 @pytest.mark.parametrize("errors,fetched,waiting", [

@@ -14,7 +14,7 @@ const data = {patient_id: 7, items: [observation], rooms: {11: {analysis_label: 
 async function withReview(check) {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc"), host = document.createElement("div");
   const before = Object.fromEntries(["meta", "enabled", "user", "actor", "staff", "resident", "readOnly", "patient", "scope",
-    "scopeResolved", "editorDrafts"].map(key => [key, hc[key]]));
+    "scopeResolved", "editorDrafts", "modules"].map(key => [key, hc[key]]));
   const stubs = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
   const calls = [], writes = [];
   let answer = () => structuredClone(data);
@@ -137,7 +137,9 @@ const checkVisit = () => withReview(async ({hc, writes}) => {
     state_comparison: comparison, sections: ["changes", "signals", "replies"].map(fixed)}};
   document.body.append(host);
   try {
-    hc.meta = {modules: [], visit_kinds: {care: "訪問"}};
+    const {stateBrief, deferBriefDigest} = hc.modules.pharmacy;
+    hc.modules = {pharmacy: {stateBrief, deferBriefDigest}};
+    hc.meta = {modules: [{name: "pharmacy"}], visit_kinds: {care: "訪問"}};
     let fail = false;
     sandbox.api = async (kind, params) => {
       if (hc.scope === "mine") assert.equal(params.scope, "mine");

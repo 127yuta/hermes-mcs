@@ -1,4 +1,5 @@
 """地域データの取得、世代の切替、端末内の訪問経路を合成の OSM スナップショットで検証する。"""
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import hashlib
 import io
@@ -378,6 +379,76 @@ class DownloadsTest(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 builder.build(path, BASE, 25, lambda: (), lambda stage: None)
             self.assertEqual(path.read_bytes(), original)
+
+    def test_registered_office_builds_a_new_map_without_a_homecare_ledger(self):
+        import mcs_tenant
+        import tenant_enrollment
+        import mcs_util
+
+        root = self.path.parent / "registered"
+        root.mkdir(mode=0o700)
+        with patch.object(mcs_util, "HOME", str(root)):
+            tenant_enrollment.enroll(root, {"mcs_login_id": "synthetic", "mcs_account_user_id": 123})
+            maps = files.Files(store.default_path(root), self.registry)
+            maps.directory(create=True)
+            path = maps.path("a" * 32)
+            counts = builder.build(path, BASE, 25, lambda: [io.BytesIO(synthetic_pbf())], lambda *a, **kw: None)
+            self.assertFalse(store.default_path(root).exists())
+            with closing(files._connect(path)) as graph:
+                self.assertEqual({row[0] for row in graph.execute("SELECT name FROM sqlite_master WHERE type='table'")},
+                                 {"lines", "nodes", "arcs", "turns"})
+                self.assertEqual(counts, tuple(graph.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                                               for table in ("lines", "arcs")))
+                self.assertTrue(all(counts))
+            original = path.read_bytes()
+            with self.assertRaises(FileExistsError):
+                builder.build(path, BASE, 25, lambda: (), lambda stage: None)
+            self.assertEqual(path.read_bytes(), original)
+            with self.assertRaises(mcs_tenant.TenantError):
+                store.connect_readonly(self.path).close()
+
+    def test_new_map_cannot_open_or_create_a_ledger(self):
+        for name, modules, options in (
+            ("ledger.db", (), {}),
+            ("homecare.db", (), {}),
+            ("migration.sqlite", (), {"migrate": True}),
+            ("module.sqlite", self.registry.modules, {}),
+            ("existing.sqlite", (), {"existing_only": True}),
+            ("enroll.sqlite", (), {"enrollment": {}}),
+        ):
+            path = self.path.parent / name
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                store.connect(path, modules, create_map=True, **{"migrate": False, **options}).close()
+            self.assertFalse(path.exists())
+
+    def test_map_creation_refuses_a_changed_reservation_before_writing(self):
+        import os
+        import safe_io
+
+        reserve = safe_io.create_exclusive
+        original = self.path.read_bytes()
+        for change in ("other_file", "hardlink", "writable", "nonempty", "journal"):
+            path = self.path.parent / (change + ".sqlite")
+
+            def changed(name):
+                fd = reserve(name)
+                if change == "other_file":
+                    path.unlink()
+                    os.link(self.path, path)
+                elif change == "hardlink":
+                    os.link(path, path.with_suffix(".link"))
+                elif change == "writable":
+                    path.chmod(0o666)
+                elif change == "nonempty":
+                    os.write(fd, b"occupied")
+                else:
+                    path.with_name(path.name + "-journal").touch()
+                return fd
+
+            with self.subTest(change=change), patch.object(safe_io, "create_exclusive", changed):
+                with self.assertRaises(ValueError):
+                    builder.build(path, BASE, 25, lambda: self.fail("read map input"), lambda stage: None)
+                self.assertEqual(self.path.read_bytes(), original)
 
     def test_two_regions_use_one_common_date_and_publish_together(self):
         self.position()

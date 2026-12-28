@@ -10,6 +10,7 @@ import session_recovery
 import ledger
 import mcs_contract
 from ingest_testkit import _ledger, _message, _unread_patient
+from run_check_stage_testkit import legacy_relogin as legacy_relogin
 
 
 class FakeAdapter:
@@ -143,6 +144,7 @@ def test_failed_patient_is_excluded_before_thread_candidate_limit(tmp_path):
         db.close()
 
 
+@pytest.mark.usefixtures("legacy_relogin")
 def test_relogin_keeps_exclusion_after_successful_replay_without_result_field(tmp_path):
     db, base = _world(tmp_path, True)
     db.ensure_patient(2)

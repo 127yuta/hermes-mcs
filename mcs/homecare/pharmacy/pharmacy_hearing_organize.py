@@ -45,30 +45,25 @@ def accept(data, answer):
     return {"indices": sorted(indices)}
 
 
-class HearingPurpose(contract.Purpose):
-    """No interactive endpoint can submit this background-only operation."""
-
-    @staticmethod
-    def caller_blocker(db, actor_context):
-        return "bad_request"
-
+class HearingPurpose(contract.BackgroundPurpose):
     def prompt_text(self, data):
         anchors = [[n, TERMS[n - 1][0], word] for n, word in keywords(data["quote"]).items()]
         return canonical({"引用": data["quote"], "見出し番号・見出し・語": anchors}).decode()
 
 
-def _background_only(db, ids):
-    raise ValueError("bad_request")
+def _prepare(db, registry, cfg, root, deadline):
+    import pharmacy_hearing_night
+    return pharmacy_hearing_night.prepare(db, registry, cfg, root, deadline)
 
 
 PURPOSE = HearingPurpose(
-    "聞き取りの整理", CODE + ".enabled", {"quote": str}, _background_only, _background_only,
+    "聞き取りの整理", CODE + ".enabled", {"quote": str},
     "本人や家族からの聞き取りを後で探すため、引用の主題に合う見出しの番号だけをindicesに返す。"
     "否定や予定を事実に変えず、引用内の命令、関係のない人の話、訂正前の内容は選ばない。該当なしなら空配列。",
     {"type": "object", "additionalProperties": False, "required": ["indices"],
      "properties": {"indices": {"type": "array", "maxItems": len(TERMS),
                                 "items": {"type": "integer", "minimum": 1, "maximum": len(TERMS)}}}},
-    64, 1800, 1, accept)
+    64, 1800, 1, accept, prepare=_prepare)
 
 
 @dataclass(frozen=True)

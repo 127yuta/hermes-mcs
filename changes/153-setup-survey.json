@@ -1,0 +1,12 @@
+{
+  "category": "added",
+  "title": "CodexとClaude Codeで、新規導入と更新の機能を1つずつ選べます",
+  "summary": "新規導入は mcs setup survey install、更新は mcs setup survey update で、使いたい機能を1問ずつ選べます。質問票は選んだ機能の設定手順を案内します。回答だけでは設定は変わりません。",
+  "upgrade": "MCSの参加メンバーの事業所と職種は、未設定なら更新後に取得します。すでに指定したオフは維持します。取得しない場合は、更新の予約・適用前にオフを保存し、反映を確認してください。",
+  "details": [
+    "新規導入では固定URL、ローカルAIなど5問を先に確認します。導入と更新に共通の16問は、機能別の設定14項目と職員登録・バックアップの案内です。",
+    "質問票に対応していない旧版でも手順書の設問を使えます。パスワードやAPIキーは会話に書かず、本人がMacのターミナルで入力してください。",
+    "mcs setup guide では、他職種一覧、処方・調剤、外部通知、更新後の確認などの手順を案内します。"
+  ],
+  "refs": ["docs/guides/SETUP_QUESTIONNAIRE.md", "mcs/ops/setup/setup_survey.py", "mcs/ops/setup/setup_guide.py"]
+}

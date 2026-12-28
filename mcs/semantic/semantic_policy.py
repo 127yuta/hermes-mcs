@@ -328,6 +328,11 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
 def off_cause(cfg: dict, *, key_present, root=None, transfer_status=None) -> str | None:
     """Why semantic_config resolves semantic to off ("invalid" or "explicit"), or None while on."""
     scfg, errors = semantic_config(cfg, key_present=key_present, root=root, transfer_status=transfer_status)
+    return resolved_off_cause(scfg, errors)
+
+
+def resolved_off_cause(scfg: dict, errors) -> str | None:
+    """Classify the same settings and validation results used to display the active judge."""
     if scfg["mode"] != "off":
         return None
     if errors:

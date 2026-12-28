@@ -1,6 +1,8 @@
 """#1346: 体制基準に関わる年間実績の集計と基準並列表示 — 完全合成。"""
 from __future__ import annotations
 
+from contextlib import closing
+
 import pytest
 
 import homecare_catalog
@@ -8,6 +10,7 @@ import homecare_facilities as facilities
 import homecare_meetings as meetings
 import homecare_records as records
 import homecare_store
+import homecare_testkit as kit
 import homecare_visits as visits
 import pharmacy_api
 import pharmacy_facility_standards as standards
@@ -88,7 +91,9 @@ def test_annual_counts_exclusions_same_day_and_untracked_items(world):
     assert s2["counted"] == 3 and s2["ratio_percent"] == 75.0 and s2["min_ratio_percent"] == 20.0
 
     # 地域連携薬局: 会議2回、報告1回
-    assert by_key[("regional_cooperation", "regional_meetings")]["counted"] == 2
+    regional = by_key[("regional_cooperation", "regional_meetings")]
+    assert regional["counted"] == 2
+    assert "出席0件、出欠未定2件" in regional["record_kind_label"]
     assert by_key[("regional_cooperation", "reports_and_contacts")]["counted"] == 1
 
     # 未記録項目は0回にせず「台帳に記録がありません」
@@ -104,6 +109,65 @@ def test_annual_counts_exclusions_same_day_and_untracked_items(world):
     assert "満たしています" not in text and "届出できます" not in text
     assert "staff_id" not in result and "per_staff" not in result
     assert "目安" in result["note"] and "レセコン" in result["note"]
+
+
+def test_meetings_count_once_with_a_registered_pharmacist_and_separate_unknown_attendance(world):
+    db, actor, pid, _ = world
+    colleague = kit.staff(db, actor, "合成 薬剤師2", ("pharmacy.pharmacist",))["staff_id"]
+    other = kit.staff(db, actor)["staff_id"]
+
+    def add(staff, attendance, *, day="2026-04-01", kind="core.care_team_meeting"):
+        meetings.create_tx(db, REGISTRY, pid, {"kind": kind, "meeting_date": day,
+                                               "staff_ids": staff, "attendance": attendance}, actor=actor)
+
+    with homecare_store.transaction(db):
+        add([actor, colleague, other], "attend")
+        add([actor], "", kind="core.discharge_conference")  # 同じ日の別会議
+        add([colleague], "attend", day="2027-03-31")
+        add([actor], "absent")
+        add([actor], "absent_with_reply")
+        add([other], "attend")
+        add([other], "")
+        add([], "attend")
+        add([actor], "attend", kind="core.death_conference")
+        add([actor], "attend", day="2027-04-01")
+    # 退職後も出席者欄と資格の登録は残る。
+    records.update(db, "staff", colleague, {"active": False}, expected_version=1, actor=actor, registry=REGISTRY)
+    queries = []
+    db.set_trace_callback(queries.append)
+    try:
+        result = pharmacy_api.read(db, "facility-standards", {"end": "2027-03-31"}, registry=REGISTRY)["standards"]
+    finally:
+        db.set_trace_callback(None)
+    assert sum("patient_meeting_staff" in sql.lower() for sql in queries) == 1
+    assert sum("staff_qualifications" in sql.lower() for sql in queries) == 1
+    item = next(i for i in result["items"] if i["code"] == "regional_meetings")
+    assert (item["counted"], item["threshold"], item["difference"]) == (3, 3, 0)
+    assert "出席2件、出欠未定1件" in item["record_kind_label"]
+    assert "現在の登録" in item["label"] and "出欠未定を含む" in item["label"]
+    assert "会議当時の資格は未確認" in item["note"]
+    # 月報の比較には、期間ごとの件数を含まない共通の項目名を使う。
+    earlier = standards.evaluate(db, end_date="2026-03-31")
+    previous = next(i for i in earlier["items"] if i["code"] == "regional_meetings")
+    assert previous["counted"] == 0 and previous["label"] == item["label"]
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_old_ledger_distinguishes_missing_meeting_table_from_unrecorded_attendance(tmp_path, before):
+    core = kit.through(REGISTRY.modules[0], "patient_meetings", tmp_path / "core", before=before)
+    with closing(homecare_store.connect(tmp_path / "old.db", [core])) as db:
+        if not before:
+            actor = kit.first_staff(db)["staff_id"]
+            pid = kit.old_row(db, "patients", name="合成 患者")
+            mid = kit.old_row(db, "patient_meetings", patient_id=pid, kind="core.discharge_conference",
+                              meeting_date="2026-04-01")
+            db.execute("INSERT INTO patient_meeting_staff(meeting_id,staff_id) VALUES(?,?)", (mid, actor))
+        result = standards.evaluate(db, end_date="2026-12-31")
+        item = next(i for i in result["items"] if i["code"] == "regional_meetings")
+        if before:
+            assert item["status"] == "not_recorded" and item["counted"] is None and item["difference"] is None
+        else:
+            assert item["counted"] == 1 and "出席0件、出欠未定1件" in item["record_kind_label"]
 
 
 def test_past_fiscal_year_uses_historical_effective_definition(world):

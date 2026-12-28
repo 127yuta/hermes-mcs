@@ -83,12 +83,13 @@ def mark_restored(root: str, backup_path=None, by="manual",
     return publish_file(root, RESTORE_MARKER, canonical(marker))
 
 
-def restore_awaiting_consent(root: str) -> dict | None:
+def restore_awaiting_consent(root: str, *, enrollment=None) -> dict | None:
     """Hold writers for pending consent or an unreadable restore phase."""
     marker = restore_pending(root)
     if isinstance(marker, dict) and marker.get("by") == "mcs_backup_restore":
         from mcs_restore import writers_resumed
-        if writers_resumed(root):
+        resumed = writers_resumed(root) if enrollment is None else writers_resumed(root, enrollment=enrollment)
+        if resumed:
             # Adoption does not authorize delivery or reconciliation. Keep the
             # awaiting_consent marker intact for both of those independent gates.
             return None
@@ -99,7 +100,7 @@ def restore_awaiting_consent(root: str) -> dict | None:
     return None
 
 
-def restore_writer_hold(root: str) -> dict | None:
+def restore_writer_hold(root: str, *, enrollment=None) -> dict | None:
     """Writers must stay stopped while a restore is unresolved: an
     awaiting_consent or unreadable restore phase, or an updater/recover-owned
     unfinished restore witness. An adopted backup restore resumes writers
@@ -111,7 +112,8 @@ def restore_writer_hold(root: str) -> dict | None:
         return {"unreadable": True}
     if "restore_consent" in state or (state.get("applying") or {}).get("restore_incomplete"):
         return {"journal_hold": True}
-    marker = restore_awaiting_consent(root)
+    marker = (restore_awaiting_consent(root) if enrollment is None
+              else restore_awaiting_consent(root, enrollment=enrollment))
     if marker is not None:
         return marker
     marker = restore_pending(root)

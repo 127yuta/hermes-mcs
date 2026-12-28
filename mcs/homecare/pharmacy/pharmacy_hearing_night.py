@@ -104,7 +104,7 @@ def _process(db, registry, cfg, root, target, item, previous):
 
 def prepare(db, registry, cfg, root, deadline):
     """No UI dispatch. No queue for unapproved or unselected spans; each input version can retry once."""
-    if not organize.enabled(db, registry) or contract.readiness(db, registry, CODE, cfg, root=root) != "ready":
+    if not organize.enabled(db, registry):
         return
     minimum = inference.call_budget(PURPOSE, "") + FINISH_SECONDS
     if time.monotonic() + minimum >= deadline:

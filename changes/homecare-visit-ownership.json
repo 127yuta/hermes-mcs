@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "職種を無効にした後も訪問実績の記録に必要な資格を確認",
+  "summary": "実績の記録に資格が必要な訪問では、職種を無効にした後も実施の記録・訂正・取り消しの際に資格とサインインを確認します。予定表と訪問歴では、他職種の訪問に薬局の集金・請求などの用件を表示しません。",
+  "upgrade": "追加操作は不要です。薬局の訪問と「その他の訪問」には引き続き薬局の用件を登録できます。未完了の用件を残したまま他職種の訪問には変更できません。",
+  "details": [
+    "実施済みの訪問で同行者にも資格が必要な場合は、職種を無効にした後も同じ条件を適用します。",
+    "他職種の訪問には薬局の用件を新しく登録できません。以前の用件は薬局のAPIで履歴を確認でき、未集金分の精算もできます。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_modules.py",
+    "mcs/homecare/core/homecare_visits.py",
+    "mcs/homecare/core/homecare_visit_history.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/pharmacy/pharmacy_visit_tasks.py"
+  ]
+}

@@ -64,7 +64,7 @@ function collectionFields(data, visitDate) {
   })};
 }
 
-function newVisitTasks(form) {
+function newVisitTasks(form, selected) {
   const select = key => form.querySelector('[name="' + key + '"]');
   const collection = field(["collect_money", "集金", "checkbox"], false, "new-visit");
   const pickup = PICKUPS.map(([key, name]) => field([key, name + "回収", "checkbox"], false, "new-visit"));
@@ -74,33 +74,57 @@ function newVisitTasks(form) {
   const section = el("fieldset", null, "visit-task-create", el("legend", "訪問時の用件"),
     el("div", null, "work-checks", collection, pickup, claim), payment.box, hint);
   form.append(section);
-  const collect = collection.querySelector("input"), kind = select("kind");
-  let optionalCollection = collect.checked;
+  const collect = collection.querySelector("input"), kind = select("kind"), status = select("status");
+  const fields = [...section.querySelectorAll("input, select")];
+  // These choices request work on a planned visit. They never record a payment or submit a claim.
+  for (const input of fields) if (input.type === "checkbox") input.setAttribute("data-draft-choice", "");
+  collect.setAttribute("data-draft-change", "");
+  const accepts = (input, values) => {
+    const proposed = values?.get(kind) ?? kind.value;
+    if (!selected(proposed) || (values?.get(status) ?? status.value) === "cancelled") return false;
+    const separate = COLLECTION_KINDS.includes(proposed);
+    if (input.name === "service_on") return separate;
+    if (input.name === "record_claim") return !proposed.includes(".task.");
+    if (input.type === "checkbox") return !separate;
+    return separate || (values ? values.get(collect) === true : collect.checked);
+  };
+  let optionalCollection = false, separate = false;
+  // A mandatory collection can have been checked at form creation. Only an explicit choice is recoverable.
+  collect.draftChanged = () => collect.checked;
   const sync = () => {
-    const separate = COLLECTION_KINDS.includes(kind.value);
-    section.disabled = section.hidden = select("status").value === "cancelled";
-    collect.disabled = separate;
+    if (!separate) optionalCollection = collect.checked;
+    separate = COLLECTION_KINDS.includes(kind.value);
+    section.disabled = section.hidden = !selected() || status.value === "cancelled";
     collect.checked = separate || optionalCollection;
     for (const entry of pickup) entry.hidden = separate;
     claim.hidden = kind.value.includes(".task.");
     payment.show(collect.checked, separate);
+    // The fieldset alone locks an inactive section. Within an active one only visible, editable choices count.
+    for (const input of fields) {
+      input.disabled = !section.disabled && !accepts(input);
+      const toggle = input.name === "method" || input.name === "amount_yen" ? collect : null;
+      input.draftEnabledBy = {select: kind, container: section.disabled ? section : null, toggle,
+        allows: values => accepts(input, values)};
+    }
     hint.textContent = kind.value === "pharmacy.task.bereavement" ?
       "ご逝去後の集金です。訪問先は個別に確認して申し送りに記入してください。以前の住所はルートに使いません。" :
       "印を付けた用件は予定に表示します。訪問の実施と入金は別に記録します。";
   };
-  collect.onchange = () => {optionalCollection = collect.checked; sync();};
+  collect.addEventListener("change", sync);
   kind.addEventListener("change", sync);
   select("visit_date").addEventListener("input", sync);
-  select("status").addEventListener("change", sync);
+  status.addEventListener("change", sync);
   sync();
-  return () => {
-    if (section.hidden) return null;
+  const read = () => {
+    if (section.hidden || !selected()) return null;
     const values = {collection: collect.checked ? "pending" : "none", ...payment.values(),
       claim: !claim.hidden && select("record_claim").checked ? "pending" : "none"};
     for (const [key] of PICKUPS) values[key] = !COLLECTION_KINDS.includes(kind.value) && select(key).checked ? "pending" : "none";
     if (!hasTask(values)) return null;
     return {request: {module: "pharmacy", values}, text: taskText(values)};
   };
+  read.draftAccept = values => fields.every(input => !values.has(input) || accepts(input, values));
+  return read;
 }
 
 // A received payment or a submitted claim already stops the cancellation on the server.
@@ -692,7 +716,8 @@ async function advanceVisit(visit, to) {
   return run;
 }
 
-const pharmacyVisitWork = {today: todayVisitWork, advance: advanceVisit, historyMarks: "hc/pharmacy/visit-marks", missingMarks: "hc/pharmacy/visits-missing-marks",
+const pharmacyVisitWork = {sharedKinds: ["core.other"], today: todayVisitWork, advance: advanceVisit,
+  historyMarks: "hc/pharmacy/visit-marks", missingMarks: "hc/pharmacy/visits-missing-marks",
   supportsFlow: pharmacyWorkVisit, dayFlow: pharmacyDayFlow, patientFlow: pharmacyPatientFlow, visitFlow: pharmacyVisitFlow,
   updatedVisit: pharmacyVisitUpdated, effort: pharmacyVisitEffort,
   marks: visit => visitTaskMarks(visit), control: visitTaskControl, create: newVisitTasks,

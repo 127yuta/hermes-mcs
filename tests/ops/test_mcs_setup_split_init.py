@@ -8,6 +8,8 @@ import pytest
 
 import cloud_policy
 import mcs_setup
+import mcs_tenant
+import tenant_enrollment
 import openai_client
 import provider_settings
 import semantic_jev
@@ -71,8 +73,12 @@ def test_split_roster_toggle_invalidates_before_init_and_settings_publication(sp
     monkeypatch.setattr(mcs_util, 'CONF_PATH', str(root / 'config.json'))
     monkeypatch.setattr(mcs_util, 'HOME', str(root))
     path = root / 'data' / 'ledger.db'
+    cfg, initial = mcs_setup._init_config_snapshot()
+    assert 'care_team_metadata' not in cfg and member_epoch.enabled(cfg)
+    mcs_setup._init_save_config(cfg, initial, SimpleNamespace())
+    assert member_epoch._read(path) is None
     for via_init in (True, False):
-        for enabled in (True, False):
+        for enabled in (False, True):
             before = member_epoch._read(path)
             if via_init:
                 cfg, initial = mcs_setup._init_config_snapshot()
@@ -388,9 +394,11 @@ def test_split_init_never_treats_provider_failure_as_legacy_corruption(split, da
     assert {p: p.read_bytes() for p in root.rglob('*') if p.is_file()} == before
 
 
-def test_init_command_edits_split_without_touching_credentials(split, monkeypatch, capsys):
+@pytest.mark.parametrize("register", [False, True])
+def test_init_command_edits_split_without_touching_credentials(split, monkeypatch, capsys, register):
     import mcs_drug
     import safe_io
+    import tenant_record
 
     root, providers, owners = split
     monkeypatch.setattr(mcs_setup, '_init_store_secrets', lambda *_: None)
@@ -398,10 +406,23 @@ def test_init_command_edits_split_without_touching_credentials(split, monkeypatc
     monkeypatch.setattr(mcs_setup, 'cmd_check', lambda *_: 0)
     monkeypatch.setattr(mcs_drug, 'BUNDLE', root / 'absent-bundle')
     monkeypatch.setattr(safe_io, 'atomic_write', lambda *args, **kwargs: pytest.fail('legacy atomic write'))
-    monkeypatch.setattr(safe_io, 'publish_new_bytes', lambda *args, **kwargs: pytest.fail('legacy new write'))
-    assert mcs_setup.main(['init', '--yes', '--set', 'self_posts=true',
+    publish = safe_io.publish_new_bytes
+    markers = [root / tenant_record.PENDING, root / tenant_record.NAME]
+    published = []
+
+    def publish_binding(path, raw):
+        if path not in markers:
+            pytest.fail('legacy new write')
+        publish(path, raw)
+        published.append(path)
+
+    monkeypatch.setattr(safe_io, 'publish_new_bytes', publish_binding)
+    flags = ['--register-device'] if register else []
+    assert mcs_setup.main(['init', '--yes', *flags, '--set', 'self_posts=true',
                            '--set', 'semantic.daily_request_budget=5',
                            '--set', 'cloud_llm.provider="anthropic"']) == 0
+    assert published == (markers if register else [])
+    assert mcs_tenant.binding_required(root) is register
     saved = _read(root, owners)
     assert saved['common']['self_posts'] is True
     assert saved['common']['cloud_llm']['provider'] == 'anthropic'
@@ -450,6 +471,7 @@ def test_new_config_is_published_only_after_the_external_ai_hold(tmp_path, monke
     monkeypatch.setattr(mcs_setup, 'HOME', str(tmp_path))
     cfg, initial = mcs_setup._init_config_snapshot()
     assert initial[0] == 'missing'
+    monkeypatch.setattr(tenant_enrollment, 'enroll', lambda *_: pytest.fail('Cannot enroll without a login'))
     publish = safe_io.publish_new_bytes
 
     def interrupted_config(path, raw, *args, **kwargs):
@@ -463,13 +485,16 @@ def test_new_config_is_published_only_after_the_external_ai_hold(tmp_path, monke
     assert external_transfer.status(tmp_path)['state'] == 'pending'
 
 
-@pytest.mark.parametrize('origin', [None, 'setup_slack_channels'])
-def test_split_setup_save_records_the_saving_command(split, origin):
+@pytest.mark.parametrize('origin', [None, 'setup_slack_channels', 'settings'])
+def test_split_setup_save_records_the_saving_command(split, monkeypatch, origin):
     root, _, _ = split
     cfg, initial = mcs_setup._init_config_snapshot()
     cfg['cloud_llm']['daily_cost_limit_usd'] = 4
+    enrolled = []
+    monkeypatch.setattr(tenant_enrollment, 'enroll', lambda folder, after: enrolled.append((str(folder), after)))
     options = {} if origin is None else {'origin': origin}
     mcs_setup._init_save_config(cfg, initial, SimpleNamespace(_config_publication_started=False), **options)
+    assert enrolled == ([(str(root), cfg)] if origin is None else [])
     record, = provider_settings.change_records(root, 1)['records']
     assert record['origin'] == (origin or 'setup_init')
     assert record['changed'] == ['cloud_llm.daily_cost_limit_usd']

@@ -1063,6 +1063,107 @@ async function checkPharmacyStateControls() {
   } finally {h.restore();}
 }
 
+async function checkContactDeliveryReviewedVersion() {
+  const h = rxWorkspaceHarness(), realNow = h.run("Date.now");
+  try {
+    h.run("Date.now = () => Date.UTC(2026, 6, 9, 15, 5)"); // 日本時間の7月10日 0:05
+    const doc = {doc_kind: "pharmacy.emergency_contact_doc", status: "redelivery_candidate", level: "confirm",
+      label: "合成の渡し直し候補", current_version: 2, delivered_version: 1};
+    const read = async kind => kind.endsWith("/enrollment")
+      ? {record: {patient_id: 1, status: "active"}, contact_document: doc} : {record: null, items: [], more: false};
+    h.writes["delivered-document.record"] = ({values}) => ({ok: true, data: {record: {...values, delivery_id: 1}}});
+    const screens = [
+      ["新しい版の渡し直しを記録", () => h.run("contactDocumentSection")(1, doc, () => {})],
+      ["連絡先文書の渡し直しを記録", () => h.run("planContactDeliveryStatus")(1, doc, () => {})],
+      ["渡し直しを記録", () => h.run("coopPatientSection")(1, () => true, read)],
+    ];
+    for (const [label, open] of screens) {
+      const version = doc.current_version, section = open();
+      document.body.append(section);
+      await section.registerReady;
+      h.review(({fields, collect}) => {
+        assert.equal(fields.find(([key]) => key === "記録される版")[1], `第${version}版`);
+        doc.current_version++;  // 確認中に連絡先が変わっても、表示した版で交付を記録する。
+        return collect ? collect() : true;
+      });
+      await button(section, label).onclick();
+      await settle();
+      section.remove();
+      assert.equal(h.posts.length, 1);
+      const [path, {values}] = h.posts.pop();
+      assert.equal(path, "api/hc/delivered-document.record");
+      assert.equal(values.patient_id, 1);
+      assert.equal(values.doc_kind, doc.doc_kind);
+      assert.equal(values.template_version, version);
+      assert.equal(values.delivered_on, "2026-07-10");
+    }
+    Object.assign(doc, {current_version: 0, status: "version_unknown", delivered_version: 4, delivered_on: "2026-07-09",
+      recipient: "合成の受取人", label: "連絡先の版を確認できません。事業所設定で版番号を確認してください。"});
+    const reviewed = h.reviews.length;
+    for (const [, open] of screens) {
+      const section = open();
+      document.body.append(section);
+      await section.registerReady;
+      const record = button(section, section.querySelector(".coop-contact-delivery") ? "交付を記録" : "連絡先文書の交付を記録");
+      assert.equal(record.disabled, true);
+      assert.match(content(section), /版を確認できません/);
+      assert.doesNotMatch(content(section), /第1版|合成の受取人/);
+      if (section.classList.contains("contact-doc-section")) {
+        assert.match(content(section), /交付時の版[\s\S]*第4版/);
+        assert.equal(section.querySelector("details"), null);
+      }
+      await record.onclick();
+      section.remove();
+    }
+    assert.equal(h.reviews.length, reviewed);
+    assert.equal(h.posts.length, 0);
+  } finally {sandbox.__realNow = realNow; h.run("Date.now = __realNow; delete globalThis.__realNow"); h.restore();}
+}
+
+async function checkContactDraftVersion() {
+  const h = rxWorkspaceHarness(), show = h.run("contactDocumentSection");
+  const doc = {doc_kind: "pharmacy.emergency_contact_doc", current_version: 3, label: "合成の文書"};
+  const label = "連絡先文書の交付を記録";
+  try {
+    h.writes["delivered-document.record"] = ({values}) => ({ok: true, data: {record: {...values, delivery_id: 1}}});
+    const missing = show(1, {...doc, current_version: undefined}, () => {});
+    assert.equal(button(missing, label).disabled, true);
+    assert.match(content(missing), /連絡先の版を確認できません/);
+    for (const version of [4, undefined, "3", null, 3]) {
+      let resolve, refreshed = 0;
+      h.answers["hc/pharmacy/contact-document-draft"] = () => new Promise(done => {resolve = done;});
+      const section = show(1, doc, () => {refreshed++;});
+      document.body.append(section);
+      const details = section.querySelector("details"), record = button(section, label);
+      details.open = true;
+      const loading = details.ontoggle();
+      assert.equal(record.disabled, true);
+      await record.onclick();
+      assert.equal(h.reviews.length, 0);
+      resolve(version === null ? Promise.reject(new Error("合成の取得失敗")) :
+        {draft: {doc_kind: doc.doc_kind, template_version: version, office_name: "合成事業所"}});
+      await loading;
+      if (version === 3) {
+        assert.match(content(details), /下書きの版[\s\S]*第3版[\s\S]*合成事業所/);
+        assert.equal(record.disabled, false);
+        await record.onclick();
+        assert.equal(h.posts[0][1].values.template_version, 3);
+      } else {
+        if (version === 4) assert.match(content(details), /下書きの版[\s\S]*第4版/);
+        assert.doesNotMatch(content(details), /合成事業所/);
+        details.open = false;
+        await details.ontoggle();
+        assert.equal(record.disabled, true);
+        await record.onclick();
+        assert.equal(h.posts.length, 0);
+        button(section, "画面を更新する").onclick();
+        assert.equal(refreshed, 1);
+      }
+      section.remove();
+    }
+  } finally {h.restore();}
+}
+
 async function checkPharmacyRulesDom() {
   const run = code => vm.runInContext(code, sandbox);
   const savedApi = sandbox.api, savedFetch = sandbox.fetch, savedReview = sandbox.reviewAction;
@@ -1176,6 +1277,8 @@ module.exports = [
   direct(checkPlanRegistrationSummary),
   direct(checkPrescriptionAndPlanAccess),
   whenPharmacy(collected("状態の表にない薬局の操作を出さない", checkPharmacyStateControls)),
+  whenPharmacy(collected("連絡先文書の交付は算定要件・計画・協力薬局で確認した版を記録する", checkContactDeliveryReviewedVersion)),
+  whenPharmacy(collected("連絡先文書の下書きが表示と同じ版か確認できなければ、交付を止めて更新を案内する", checkContactDraftVersion)),
   whenPharmacy(collected("連絡先文書交付・同時複数名確認・体制基準年間実績の表示と記録導線", checkPharmacyRulesDom)),
   direct(checkRxMobileGate),
   direct(checkRxPatientCaution),

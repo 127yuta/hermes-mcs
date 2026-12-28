@@ -2001,15 +2001,19 @@ async function checkVisitTargetFirstRow() {
 async function checkScheduleFromOrder() {
   const run = code => vm.runInContext(code, sandbox), model = run("hc"), prior = {...model};
   const previous = {patientVisitForm: sandbox.patientVisitForm, loadHcPatients: sandbox.loadHcPatients,
-    setScreen: sandbox.setScreen, visitWork: sandbox.visitWork};
+    setScreen: sandbox.setScreen};
   const host = document.createElement("div"), parts = visitParts();
   document.body.append(host);
   try {
     visitTimesSetup(run);
     Object.assign(model, {scope: "all", readOnly: false, patient: 4});
     let save, update, destination;
-    sandbox.visitWork = () => ({patientFlow: sandbox.pharmacyPatientFlow, supportsFlow: sandbox.pharmacyWorkVisit,
-      visitFlow: sandbox.pharmacyVisitFlow, updatedVisit: sandbox.pharmacyVisitUpdated, marks: () => null, control: () => null});
+    const updates = [];
+    model.meta.modules = [{name: "pharmacy"}];
+    model.modules = {pharmacy: {visitWork: {patientFlow: sandbox.pharmacyPatientFlow, supportsFlow: sandbox.pharmacyWorkVisit,
+      visitFlow: sandbox.pharmacyVisitFlow, marks: () => null, control: () => null,
+      updatedVisit: (...args) => {updates.push("pharmacy"); return sandbox.pharmacyVisitUpdated(...args);}}},
+      nursing: {visitWork: {updatedVisit: () => {updates.push("nursing"); return false;}}}};
     sandbox.loadHcPatients = async () => {};
     sandbox.setScreen = (screen, options) => {destination = {screen, ...options};};
     sandbox.patientVisitForm = (patient, record, saved) => {
@@ -2020,7 +2024,8 @@ async function checkScheduleFromOrder() {
     const created = {patient_id: 4, visit_id: 19, visit_date: "2026-12-17", kind: "pharmacy.home_visit",
       start_time: "13:00", status: "planned", version: 1, created_at: 125};
     const moved = {...created, visit_date: "2026-12-18", start_time: "15:45", version: 2, staff_id: 2};
-    for (const standalone of [false, true]) {
+    for (const [standalone, transfer] of [[false, false], [true, false], [false, true], [true, true]]) {
+      model.meta.modules = transfer ? [{name: "pharmacy"}, {name: "nursing"}] : [{name: "pharmacy"}];
       const turn = sandbox.careScopeGuard();
       const back = {screen: "visits", patientId: 4, visitId: 19, date: created.visit_date, staff: 2, created: 125, current: turn};
       turn.workTarget = {patient: 4, visit: 19, prescription: 23, order: 9, time: created.start_time, back, current: turn};
@@ -2043,7 +2048,9 @@ async function checkScheduleFromOrder() {
         assert.match(content(menu()), /13:00/);
       }
       latest = moved;
+      updates.length = 0;
       await update(moved);
+      assert.deepEqual(updates, ["pharmacy"], "a change within the same profession runs its handler once");
       parts.keep(section.card);
       assert.match(content(menu()), /12\/18.*15:45/);
       assert.equal(section.card.querySelector(".visit-history-date").querySelector("input").value, moved.visit_date);
@@ -2055,12 +2062,19 @@ async function checkScheduleFromOrder() {
       await update(latest);
       parts.keep(section.card);
       assert.equal(turn.workTarget.back.staff, "all");
-      latest = {...latest, status: "cancelled", version: 4};
+      latest = {...latest, version: 4, ...transfer ?
+        {kind: "nursing.home_visit", visit_date: "2026-12-19", start_time: "16:30"} : {status: "cancelled"}};
+      updates.length = 0;
       await update(latest);
       parts.keep(section.card);
+      assert.deepEqual(updates, transfer ? ["pharmacy", "nursing"] : ["pharmacy"]);
+      assert.equal(section.card.querySelector(".visit-history-date").querySelector("input").value, latest.visit_date);
+      assert.equal(turn.workTarget.visit, undefined);
+      assert.equal(turn.workTarget.order, undefined);
       assert.doesNotMatch(content(menu()), /訪問ID 19|指図 9/);
       assert.match(content(menu()), /処方ID 23/);
     }
+    model.meta.modules = [{name: "pharmacy"}];
     for (const variation of [{created_at: 126}, {patient_id: 5}, {status: "cancelled"}, {}]) {
       const current = sandbox.careScopeGuard();
       current.workTarget = {patient: 4, prescription: 23, order: 9, current};

@@ -324,6 +324,9 @@ async function checkModuleCheckRules() {
       assert.equal(explain("pharmacy_no_coverage"), "", "the pharmacy wording lives in the pharmacy script");
       return;
     }
+    run("hc.meta.modules = []");
+    assert.equal(explain("pharmacy_weekly_limit"), "", "disabled modules cannot explain a finding");
+    run('hc.meta.modules = [{name: "pharmacy"}]');
     assert.equal(explain("pharmacy_weekly_limit"), `${run('dayLabel("2026-01-12")')}からの週に期間内で3件 ・ 目安 2件`);
     assert.match(run('hc.modules.pharmacy.checkHelp({label: "薬局"})'), /医療保険の患者の週の回数は日曜〜土曜[\s\S]*期間内の訪問だけを数えます/);
     assert.match(run('hc.modules.pharmacy.checkHelp({label: "薬局"})'), /訪問日ごとの保険の別や回数の例外/);

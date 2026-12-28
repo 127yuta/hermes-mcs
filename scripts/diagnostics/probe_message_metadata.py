@@ -9,6 +9,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcs"))
 import _mcs_path  # noqa: F401
+import mcs_account
+import mcs_util
 from mcs_adapter import MCSAdapter
 from mcs_reaction_actors import walk_reaction_actors
 from mcs_read_api import UNREAD_SCREEN_CAP
@@ -442,6 +444,10 @@ def main():
     adapter._token = adapter._read_cache()
     if not adapter._token:
         print(json.dumps({"error": "cached_session_required"}))
+        return 1
+    proof = mcs_account.tenant_session_check(adapter, root=mcs_util.HOME, cached_only=True)
+    if proof not in ("legacy", "matched"):
+        print(json.dumps({"error": "account_" + proof}))
         return 1
     try:
         report = (usage_counts(adapter) if args.usage_counts else

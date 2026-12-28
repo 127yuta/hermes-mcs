@@ -242,26 +242,41 @@ function draftRestoreValues(form, fields, entries) {
     const [i, text] = pair, field = fields[i];
     if (!field || values.has(field) ||
         (field.type === "checkbox" ? typeof text !== "boolean" : typeof text !== "string") ||
-        (field.draftAccept && !field.draftAccept(text)) ||
-        (field.options && ![...field.options].find(o => o.value === text)?.matches(":enabled"))) return null;
+        (field.draftAccept && !field.draftAccept(text))) return null;
+    if (field.options) {
+      const option = [...field.options].find(o => o.value === text);
+      if (!option || option.closest("optgroup[disabled]")) return null;
+      // Only the designated option can depend on another proposed choice. The form must
+      // approve it below, and once selected it must actually be enabled on revalidation.
+      const pending = option.disabled && option === field.draftDynamicOption && form.draftAccept && field.value !== text;
+      if (!pending && (option.disabled || !field.matches(":disabled") && !option.matches(":enabled"))) return null;
+    }
     values.set(field, text);
   }
   if (form.draftAccept && !form.draftAccept(values)) return null;
   for (const field of values.keys()) {
     if (!field.matches(":disabled")) continue;
-    const {select, container, allows} = field.draftEnabledBy || {};
-    if (!select?.matches("select[data-draft-change]:enabled") || !values.has(select) || !allows?.(values)) return null;
+    const {select, container, toggle, allows} = field.draftEnabledBy || {};
+    if (!select?.matches("select[data-draft-change]:enabled") || !allows?.(values)) return null;
     const group = field.closest("fieldset:disabled");
     if (container) {
-      if (group !== container || field.disabled || container.parentElement.closest("fieldset:disabled")) return null;
-    } else if (group || !field.disabled) return null;
+      if (!values.has(select) || group !== container || field.disabled || container.parentElement.closest("fieldset:disabled")) return null;
+    } else {
+      const checked = toggle?.matches("input[type=checkbox][data-draft-change]:enabled") && values.get(toggle) === true;
+      if (group || !field.disabled || !(values.has(select) || checked)) return null;
+    }
   }
   return values;
 }
 
 function applyDraftValues(form, values, current, valid, choose) {
   const pending = new Set([...values.keys()].filter(f => f.matches(":disabled")));
-  const controls = new Set([...pending].map(field => field.draftEnabledBy.select));
+  const controls = new Set(), toggles = new Set();
+  for (const field of values.keys()) {
+    const {select, toggle} = field.draftEnabledBy || {};
+    if (pending.has(field) && values.has(select)) controls.add(select);
+    if (values.get(toggle) === true) toggles.add(toggle);
+  }
   const before = pending.size || form.draftAccept ? new Map() : null;
   const assign = (field, text) => {
     if (field.type === "checkbox") field.checked = text;
@@ -283,19 +298,26 @@ function applyDraftValues(form, values, current, valid, choose) {
   }
   // Only the editor's own change handler may enable a dependent field.
   for (const field of controls) signal(field);
+  // A choice inside the newly enabled group can in turn unlock its detail fields.
+  for (const field of toggles) {
+    if (!current() || !field.isConnected || !field.matches("input[type=checkbox][data-draft-change]:enabled")) continue;
+    assign(field, values.get(field));
+    signal(field);
+  }
   const enabled = !pending.size || ready();
   if (enabled) {
-    for (const field of pending) assign(field, values.get(field));
-    for (const field of values.keys()) if (!controls.has(field)) signal(field);
+    for (const field of pending) if (!toggles.has(field)) assign(field, values.get(field));
+    for (const field of values.keys()) if (!controls.has(field) && !toggles.has(field)) signal(field);
   }
   if (!before || (enabled && ready() && [...values].every(([f, text]) => draftValue(f) === text) && choose("restore"))) return true;
   for (const [field, text] of before) assign(field, text);
   for (const field of before.keys()) signal(field);
   return false;
 }
-function draftFieldSignature(field) {
+function draftFieldSignature(field, initialLocks) {
   return [field.tagName, field.type, field.name, field.type === "checkbox" && field.value, field.getAttribute("aria-label"), field.placeholder,
-    field.name ? null : field.closest("label")?.firstChild?.textContent, field.options && [...field.options].map(o => [o.value, o.disabled])];
+    field.name ? null : field.closest("label")?.firstChild?.textContent,
+    field.options && [...field.options].map(o => [o.value, initialLocks.get(o) ?? o.disabled])];
 }
 async function draftDigest(value) {
   const bytes = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
@@ -359,7 +381,12 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
     const fields = draftFields(form);
     if (!fields.length) return;
     const initial = fields.map(draftValue);
-    const signature = JSON.stringify(fields.map(draftFieldSignature));
+    // Keep the original key even when an option is locked on first focus.
+    // Only the structure check uses this snapshot. Restore still checks live permissions.
+    const initialLocks = new Map();
+    for (const {draftDynamicOption: option} of fields) if (option) initialLocks.set(option, option.disabled);
+    const signatureOf = controls => JSON.stringify(controls.map(field => draftFieldSignature(field, initialLocks)));
+    const signature = signatureOf(fields);
     const key = draftDigest(JSON.stringify([1, identity, actor, patient, mode, scope, assignmentRevision, signature,
       initial.map((v, i) => fields[i].hasAttribute("data-draft-clock") ? null : v)]));
     const sameOwner = () => allowed() && permitted() && level === hc.meta?.write_level &&
@@ -367,7 +394,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
     const structure = () => {
       const now = draftFields(form);
       return now.length === fields.length && fields.every((f, i) => now[i] === f) &&
-        signature === JSON.stringify(now.map(draftFieldSignature));
+        signature === signatureOf(now);
     };
     const audience = /^(message|task)/.test(identity[0]) ? {audience: true} : {};
     let id, refreshChoice, deferred = false, pendingRemoval = false;

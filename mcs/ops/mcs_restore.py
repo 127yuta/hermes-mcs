@@ -9,7 +9,7 @@ verification, journal reconciliation, notification replay or service start.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import fcntl
 import hashlib
 import json
@@ -24,6 +24,8 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import _mcs_path  # noqa: E402,F401
 import backup_evidence
+import mcs_tenant
+import mcs_util
 from stats_math import finite_number  # noqa: E402
 from mcs_util import valid_text  # noqa: E402
 from mcs_requests import MAX_COMMAND_BYTES, parse_command  # noqa: E402
@@ -55,6 +57,7 @@ class Binding(TypedDict):
     marker_identity: dict[str, int]
     members_sha256: str | None
     homecare_identity: NotRequired[dict[str, int]]
+    registration: NotRequired[dict]
 
 
 class Plan(TypedDict):
@@ -394,7 +397,41 @@ def _expired_override_ok(value) -> bool:
             and missing["through_preview_at"] == value["preview_at"])
 
 
-def _binding(path, fd, source_sha256, *, static=True) -> Binding:
+def verify_restore_tenant(root, path, kind, *, static, enrollment=None, transfer=None):
+    """Check a candidate for adoption without migrating or binding a previously unmarked database."""
+    # A live ledger may have a newer binding in its WAL. Only a verified, static
+    # copy is immutable and must never acquire SQLite side files at inspection.
+    try:
+        path = Path(path).resolve()
+        with closing(sqlite3.connect(f"{path.as_uri()}?immutable={int(static)}&mode=ro",
+                                     uri=True, timeout=1)) as db:
+            if static and transfer is not None:
+                import tenant_handover
+                tenant_handover.verify_database(db, kind, transfer)
+                return
+            if not static and enrollment is not None:
+                mcs_tenant.verify_pending_database(root, path, db, kind, enrollment)
+                return
+            mcs_tenant.verify_database(root, db, kind)
+            # An operator may invoke the CLI from another checkout against a fixed destination.
+            if (path.name == kind + ".db" and path.parent.name == "data" and path.parent.parent != root
+                    and mcs_tenant.binding_required(path.parent.parent)):
+                mcs_tenant.verify_database(path.parent.parent, db, kind)
+    except (mcs_tenant.TenantError, sqlite3.Error, OSError, RuntimeError):
+        raise RestoreConsentError("restore_tenant_unverified") from None
+
+
+def _registration(path, source):
+    """Review the exact copy outside the restore and the destination's current settings."""
+    import tenant_handover
+    try:
+        return tenant_handover.inspect(Path(mcs_util.HOME), path, source)
+    except (OSError, ValueError, RuntimeError):
+        raise RestoreConsentError("restore_tenant_unverified") from None
+
+
+def _binding(path, fd, source_sha256, *, static=True, enrollment=None,
+             inherit_registration=None, active_registration=None) -> Binding:
     if not valid_hash(source_sha256):
         raise RestoreConsentError("restore_source_sha256_required")
     report, report_hash, report_identity = _read(fd, "restore.json")
@@ -458,6 +495,30 @@ def _binding(path, fd, source_sha256, *, static=True) -> Binding:
         raise RestoreConsentError("restore_metadata_mismatch")
     if report.get("backup_format") == 1 and report["attachment_payloads_included"] is not False:
         raise RestoreConsentError("restore_metadata_mismatch")
+    transfer = None
+    registration = None
+    if inherit_registration is not None:
+        if not static or enrollment is not None or active_registration is not None:
+            raise RestoreConsentError("restore_tenant_unverified")
+        transfer, registration = _registration(path, inherit_registration)
+    elif active_registration is not None:
+        import tenant_handover
+        try:
+            tenant_handover.verify_active(Path(mcs_util.HOME), path, active_registration)
+        except (OSError, ValueError, RuntimeError):
+            raise RestoreConsentError("restore_tenant_unverified") from None
+        registration = active_registration
+    # The source may have been verified in isolation on a different installation.
+    # The grant, including a previously issued grant, belongs to this installation.
+    for kind, expected in (("ledger", db_identity), ("homecare", homecare_identity)):
+        if expected is None:
+            continue
+        filename = kind + ".db"
+        verify_restore_tenant(Path(mcs_util.HOME), path / filename, kind, static=static,
+                              enrollment=enrollment, transfer=transfer)
+        # sqlite3 opens the path by name. It must still identify the file we just checked.
+        if _identity(os.stat(filename, dir_fd=fd, follow_symlinks=False)) != expected:
+            raise RestoreConsentError("restore_member_identity_mismatch")
     _same_directory(path, fd)
     binding = {
         "purpose": PURPOSE, "destination": str(path),
@@ -471,6 +532,8 @@ def _binding(path, fd, source_sha256, *, static=True) -> Binding:
     }
     if homecare_identity is not None:
         binding["homecare_identity"] = homecare_identity
+    if registration is not None:
+        binding["registration"] = registration
     return binding
 
 
@@ -487,10 +550,10 @@ def _compatible_binding(current, approved) -> bool:
     return current == approved
 
 
-def plan(destination: str, *, source_sha256: str) -> Plan:
+def plan(destination: str, *, source_sha256: str, inherit_registration: str | None = None) -> Plan:
     """Read the exact static restoration to be reviewed, without writing it."""
     with _directory(destination) as (path, fd):
-        binding = _binding(path, fd, source_sha256)
+        binding = _binding(path, fd, source_sha256, inherit_registration=inherit_registration)
         return {"binding": binding, "plan_sha256": payload_hash(binding)}
 
 
@@ -520,11 +583,11 @@ def _publish(fd, name, value):
 
 def approve(destination: str, *, source_sha256: str, plan_sha256: str,
             confirm_human: bool, actor: str, reason: str, custody_ref: str,
-            delivery_policy: str) -> ApprovalResult:
+            delivery_policy: str, inherit_registration: str | None = None) -> ApprovalResult:
     """Commit a dedicated human receipt; do not release even the writer hold."""
     _human(confirm_human, actor, reason, custody_ref, delivery_policy)
     with _directory(destination, lock=True) as (path, fd):
-        binding = _binding(path, fd, source_sha256)
+        binding = _binding(path, fd, source_sha256, inherit_registration=inherit_registration)
         if payload_hash(binding) != plan_sha256:
             raise RestoreConsentError("restore_plan_changed")
         command_id = str(uuid.uuid4())
@@ -553,7 +616,7 @@ def approve(destination: str, *, source_sha256: str, plan_sha256: str,
             if not exists:
                 raise                               # some other name collided: unchanged
             raise RestoreConsentError("restore_approval_exists") from None
-        if _binding(path, fd, source_sha256) != binding:
+        if _binding(path, fd, source_sha256, inherit_registration=inherit_registration) != binding:
             raise RestoreConsentError("restore_changed_during_approval")
         return {"receipt_sha256": payload_hash(receipt),
                 "command_id": command_id}
@@ -569,6 +632,8 @@ def _receipt(fd, receipt_sha256):
             or type(receipt["version"]) is not int or receipt["version"] != 1
             or receipt["cmd"] != PURPOSE or receipt["outcome"] != "applied"
             or not valid_uuid(receipt["command_id"])
+            or not isinstance(receipt["binding"], dict)
+            or not valid_hash(receipt["binding"].get("source_sha256"))
             or payload_hash(receipt["binding"]) != receipt["plan_sha256"]):
         raise RestoreConsentError("restore_bound_receipt_required")
     _human(receipt["human_confirmed"], receipt["actor"], receipt["reason"],
@@ -576,8 +641,41 @@ def _receipt(fd, receipt_sha256):
     return receipt
 
 
+def _adopted_binding(path, fd, receipt, *, enrollment=None):
+    """A consumed decision is pinned to the installed registration, never to removable media."""
+    approved = receipt["binding"]
+    return _binding(path, fd, approved["source_sha256"], static=False, enrollment=enrollment,
+                    active_registration=approved.get("registration"))
+
+
+def _activate(path, fd, binding, activation, inherit_registration):
+    # Persist the hold BEFORE publishing the registration or grant. Only
+    # this exact decision removes it. A partial claim never enables writers.
+    _publish(fd, BLOCKED, {"v": 1, "purpose": PURPOSE})
+    if inherit_registration is not None:
+        import tenant_handover
+
+        if (_receipt(fd, activation["receipt_sha256"])["binding"] != binding
+                or _binding(path, fd, binding["source_sha256"], inherit_registration=inherit_registration) != binding):
+            raise RestoreConsentError("restore_changed_during_resume")
+        record, proof = _registration(path, inherit_registration)
+        if proof != binding["registration"]:
+            raise RestoreConsentError("restore_changed_during_resume")
+        _same_directory(path, fd)
+        try:
+            tenant_handover.claim(Path(mcs_util.HOME), record)
+        except (ValueError, OSError):
+            raise RestoreConsentError("restore_tenant_unverified") from None
+    _publish(fd, RESUMED, activation)
+    if (_binding(path, fd, binding["source_sha256"], active_registration=binding.get("registration")) != binding
+            or _receipt(fd, activation["receipt_sha256"])["plan_sha256"] != activation["plan_sha256"]):
+        raise RestoreConsentError("restore_changed_during_resume")
+    os.unlink(BLOCKED, dir_fd=fd)
+    os.fsync(fd)
+
+
 def resume(destination: str, *, receipt_sha256: str, confirm_human: bool,
-           actor: str, reason: str) -> ResumeResult:
+           actor: str, reason: str, inherit_registration: str | None = None) -> ResumeResult:
     """Validate a separately pinned receipt and permit writers, never delivery."""
     with _directory(destination, lock=True) as (path, fd):
         if os.path.lexists(path / BLOCKED):
@@ -598,28 +696,24 @@ def resume(destination: str, *, receipt_sha256: str, confirm_human: bool,
             # the marker after review.
             if _read(fd, RESUMED)[0] != activation:
                 raise RestoreConsentError("restore_already_resumed")
-            if not _compatible_binding(
-                    _binding(path, fd, receipt["binding"]["source_sha256"], static=False),
-                    receipt["binding"]):
+            if not _compatible_binding(_adopted_binding(path, fd, receipt), receipt["binding"]):
                 raise RestoreConsentError("restore_receipt_stale")
             return {"writers_resumed": True, "delivery_policy": "hold_all",
                     "command_id": receipt["command_id"]}
-        binding = _binding(path, fd, receipt["binding"]["source_sha256"])
+        binding = _binding(path, fd, receipt["binding"]["source_sha256"], inherit_registration=inherit_registration)
         if not _compatible_binding(binding, receipt["binding"]):
             raise RestoreConsentError("restore_receipt_stale")
-        # Persist the hold BEFORE publishing the grant. Only this exact bound
-        # decision removes it; failures and crashes retain it for owner review.
-        _publish(fd, BLOCKED, {"v": 1, "purpose": PURPOSE})
-        _publish(fd, RESUMED, activation)
-        if _binding(path, fd, binding["source_sha256"]) != binding:
-            raise RestoreConsentError("restore_changed_during_resume")
-        os.unlink(BLOCKED, dir_fd=fd)
-        os.fsync(fd)
+        lock = nullcontext()
+        if inherit_registration is not None:
+            import config_edit
+            lock = config_edit._edit_lock(path.parent / "config.json")
+        with lock:
+            _activate(path, fd, binding, activation, inherit_registration)
         return {"writers_resumed": True, "delivery_policy": "hold_all",
                 "command_id": receipt["command_id"]}
 
 
-def writers_resumed(destination: str) -> bool:
+def writers_resumed(destination: str, *, enrollment=None) -> bool:
     """Validate persistent adoption while allowing subsequent normal DB writes.
 
     Initial bytes are checked under run.lock at consent consumption. Thereafter
@@ -638,9 +732,8 @@ def writers_resumed(destination: str) -> bool:
                 return False
             receipt = _receipt(fd, activation["receipt_sha256"])
             return (receipt["plan_sha256"] == activation["plan_sha256"]
-                    and _compatible_binding(
-                        _binding(path, fd, receipt["binding"]["source_sha256"], static=False),
-                        receipt["binding"]))
+                    and _compatible_binding(_adopted_binding(path, fd, receipt, enrollment=enrollment),
+                                            receipt["binding"]))
     except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError,
             backup_evidence.BackupError, sqlite3.Error):
         return False
@@ -653,8 +746,10 @@ def main(argv: list[str] | None = None) -> int:
     check = sub.add_parser("resumed", help="read-only: exit 0 only while an adopted backup has verifiably resumed writers")
     check.add_argument("--destination", required=True)
     for action in ("plan", "approve", "resume"):
-        p = sub.add_parser(action)
+        p = sub.add_parser(action, allow_abbrev=False)
         p.add_argument("--destination", required=True)
+        p.add_argument("--inherit-registration", metavar="PATH",
+                       help="未登録の新しいMacに同じ薬局の登録を引き継ぐ場合だけ、登録証の控えの絶対パスを指定")
         if action != "resume":
             p.add_argument("--source-sha256", required=True)
         if action != "plan":

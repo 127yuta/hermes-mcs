@@ -1,0 +1,217 @@
+"""Exercise selected setup through init and its real config publication, with synthetic destinations."""
+import json
+from unittest.mock import Mock
+
+import pytest
+
+import api_key_setup
+import lifecycle_io
+import mcs_setup
+import mcs_tenant
+import tenant_enrollment
+import mcs_util
+import notify_spool
+import service_management
+import setup_wizard
+import slack_channel_setup
+import slack_summary_channel
+from mcs_setup_testkit import _init_env
+
+
+def _connected():
+    return {"runtime_mode": "standalone", "mcs_login_id": "synthetic-login", "mcs_account_user_id": 77,
+            "notify_target": "slack:C000000098", "notify_system_target": "slack:C000000099",
+            "notify": {"interactive": "slack", "slack": {
+                "profile": "synthetic", "application_id": "A000000001", "team_id": "T000000001",
+                "channel_id": "C000000098", "allowed_user_ids": ["U000000001"], "project_ids": [1]}},
+            "optional_features": {"csdc": True}, "trickle_pages": 7}
+
+
+def _select(monkeypatch, tmp_path, cfg, *sections, answer="はい", through_menu=False):
+    """Use the real save prompt and isolate interactive follow-ups from the host."""
+    _init_env(monkeypatch, tmp_path, cfg or {})
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    path = tmp_path / "c.json"
+    if cfg is None:
+        path.unlink()
+    for name, _label in api_key_setup.KEYS:
+        monkeypatch.delenv(name, raising=False)
+
+    def select(draft):
+        if cfg is None:
+            draft.update(mcs_login_id="synthetic-login", notify_target="off")
+        if "collection" in sections:
+            draft["trickle_pages"] = 9
+        return setup_wizard.Selection(step=1, sections=frozenset(sections))
+
+    def confirm(prompt):
+        if "setup.save" in prompt:
+            return answer
+        assert through_menu
+        name = prompt.split("設定項目: ", 1)[1].split()[0].rstrip(":")
+        if name == "setup_detail":
+            return "3"
+        if name == "setup_sections":
+            return ",".join(str(tuple(setup_wizard.SECTIONS).index(section) + 1) for section in sections)
+        assert name in setup_wizard.SECTIONS["collection"][1]
+        return "9" if name == "trickle_pages" else ""
+
+    if not through_menu:
+        monkeypatch.setattr(setup_wizard, "wizard", select)
+    monkeypatch.setattr("builtins.input", confirm)
+    monkeypatch.setattr(mcs_setup.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(mcs_setup.sys.stdout, "isatty", lambda: True)
+    for module, names in (
+        (setup_wizard, ("wizard_drug_map", "wizard_optional_features", "offer_sdc_enrollment")),
+        (mcs_setup.getpass, ("getpass",)),
+        (lifecycle_io, ("store_keychain",)),
+        (api_key_setup, ("run",)),
+        (slack_channel_setup, ("run_setup", "stage_config", "applied", "finish_runtime")),
+        (slack_summary_channel, ("run_setup", "applied")),
+        (mcs_setup, ("_apply_plugin_integration", "_init_standalone_connectors", "_finish_summary_channel",
+                     "_offer_browser_sign_in", "_offer_account_flow", "cmd_accounts", "cmd_browser")),
+        (notify_spool, ("publish_flags",)),
+        (service_management, ("sync_gateway",)),
+    ):
+        for name in names:
+            monkeypatch.setattr(module, name, Mock(side_effect=AssertionError(f"unexpected {name} during selected init")))
+    return path
+
+
+@pytest.mark.parametrize("mode, environment, registered", [
+    ("standalone", False, False), ("standalone", True, False), ("standalone", True, True), ("hermes", True, False)])
+def test_collection_keeps_connected_slack_and_existing_credentials(
+        monkeypatch, tmp_path, capsys, mode, environment, registered):
+    cfg = _connected()
+    cfg.update(runtime_mode=mode, self_posts=False, clinical_metadata=False, deep_history=True, discover_archived=False)
+    path = _select(monkeypatch, tmp_path, cfg, "collection", through_menu=True)
+    if mode == "hermes":
+        monkeypatch.setattr(mcs_util, "hermes_exe", lambda cfg: "synthetic-hermes")
+        monkeypatch.setattr(mcs_setup.runtime_inspection, "executable_available", lambda exe: True)
+    if registered:
+        tenant_enrollment.enroll(tmp_path, cfg)
+    tenant = mcs_tenant.tenant_id(tmp_path)
+    env = tmp_path / ".env"
+    original = b"MCS_PASSWORD=synthetic-saved\nTYPESAFE_API_KEY=synthetic-saved-key\n"
+    env.write_bytes(original)
+    env.chmod(0o600)
+    if environment:
+        monkeypatch.setenv("MCS_SETUP_PASSWORD", "synthetic-new-password")
+        for name, _label in api_key_setup.KEYS:
+            monkeypatch.setenv(name, "synthetic-new-key")
+    assert mcs_setup.main(["init"]) == 0
+    assert json.loads(path.read_text()) == {**cfg, "trickle_pages": 9}
+    assert env.read_bytes() == original
+    assert mcs_tenant.tenant_id(tmp_path) == tenant
+    output = capsys.readouterr().out
+    assert "mcs setup guide" in output and "mcs setup postinstall" in output
+    assert "mcs setup browser" not in output and "synthetic-new" not in output
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_first_login_only_stores_the_confirmed_password(monkeypatch, tmp_path, capsys, confirmed):
+    path = _select(monkeypatch, tmp_path, None, "collection")
+    monkeypatch.setenv("TYPESAFE_API_KEY", "invalid unselected key")
+    monkeypatch.setenv("MCS_OPENAI_API_KEY", "synthetic-new-key")
+    password = Mock(return_value="synthetic-password")
+    keychain = Mock(return_value=True)
+    monkeypatch.setattr(setup_wizard, "confirm_login_id", lambda login: confirmed)
+    monkeypatch.setattr(mcs_setup.getpass, "getpass", password)
+    monkeypatch.setattr(lifecycle_io, "store_keychain", keychain)
+    result = mcs_setup.main(["init"])
+    output = capsys.readouterr().out
+    assert "synthetic-password" not in output and "synthetic-new-key" not in output
+    env = tmp_path / ".env"
+    if not confirmed:
+        assert result == 1 and not path.exists() and not env.exists()
+        assert not mcs_tenant.registration_started(tmp_path)
+        password.assert_not_called()
+        keychain.assert_not_called()
+        return
+    assert result == 0 and mcs_tenant.binding_required(tmp_path)
+    assert json.loads(path.read_text())["trickle_pages"] == 9
+    password.assert_called_once()
+    keychain.assert_called_once_with("synthetic-login", "synthetic-password")
+    assert mcs_util.env_value("MCS_PASSWORD", paths=[env], check_env=False) == "synthetic-password"
+    assert all(name not in env.read_text() for name, _label in api_key_setup.KEYS)
+    assert "mcs setup browser" in output
+
+
+@pytest.mark.parametrize("section", ["dictionary", "keys", "guidance", "notifications"])
+def test_only_selected_follow_up_runs(monkeypatch, tmp_path, capsys, section):
+    cfg = _connected()
+    cfg["install_args"] = ["--with-tailscale"]
+    path = _select(monkeypatch, tmp_path, cfg, "collection", section)
+    monkeypatch.setenv("MCS_OPENAI_API_KEY", "synthetic-new-key")
+    action = Mock(return_value=0)
+    if section == "dictionary":
+        monkeypatch.setattr(setup_wizard, "wizard_drug_map", action)
+    elif section == "keys":
+        monkeypatch.setattr(api_key_setup, "run", action)
+    elif section == "guidance":
+        monkeypatch.setattr(setup_wizard, "wizard_optional_features", Mock())
+        monkeypatch.setattr(setup_wizard, "offer_sdc_enrollment", action)
+    else:
+        monkeypatch.setattr(slack_channel_setup, "run_setup", Mock(side_effect=lambda home, draft, args: draft))
+        for name in ("stage_config", "applied", "finish_runtime"):
+            monkeypatch.setattr(slack_channel_setup, name, Mock())
+        monkeypatch.setattr(mcs_setup, "_apply_plugin_integration", lambda cfg, args: True)
+        action.return_value = True
+        monkeypatch.setattr(mcs_setup, "_init_standalone_connectors", action)
+        monkeypatch.setattr(notify_spool, "publish_flags", Mock())
+    assert mcs_setup.main(["init"]) == 0
+    action.assert_called_once()
+    if section == "guidance":
+        setup_wizard.wizard_optional_features.assert_called_once()
+    if section == "notifications":
+        slack_channel_setup.run_setup.assert_called_once()
+        slack_channel_setup.finish_runtime.assert_called_once()
+        notify_spool.publish_flags.assert_called_once()
+    assert json.loads(path.read_text()) == {**cfg, "trickle_pages": 9}
+    assert "mcs setup accounts" in capsys.readouterr().out.partition("設定ファイルを保存しました")[2]
+    env = tmp_path / ".env"
+    if section == "keys":
+        assert mcs_util.env_value("MCS_OPENAI_API_KEY", paths=[env], check_env=False) == "synthetic-new-key"
+    else:
+        assert not env.exists()
+
+
+@pytest.mark.parametrize("flags", [[], ["--notify-target", "off"], ["--set", "notify.slack.project_ids=[2]"]])
+def test_notification_changes_require_selecting_notifications(monkeypatch, tmp_path, capsys, flags):
+    cfg = _connected()
+    if not flags:
+        del cfg["notify_system_target"]  # Slack must create a separate operations channel.
+    path = _select(monkeypatch, tmp_path, cfg, "collection")
+    before = path.read_bytes()
+    assert mcs_setup.main(["init", *flags]) == 1
+    output = capsys.readouterr().out
+    assert "外部通知" in output and "保存前の確認" not in output
+    assert path.read_bytes() == before and not (tmp_path / ".env").exists()
+
+
+def test_declining_save_cancels_even_selected_steps(monkeypatch, tmp_path):
+    path = _select(monkeypatch, tmp_path, _connected(), "collection", "keys", "dictionary", "notifications", answer="")
+    before = path.read_bytes()
+    monkeypatch.setenv("MCS_OPENAI_API_KEY", "synthetic-new-key")
+    assert mcs_setup.main(["init"]) == 130
+    assert path.read_bytes() == before and not (tmp_path / ".env").exists()
+
+
+def test_selected_init_cannot_switch_existing_login(monkeypatch, tmp_path, capsys):
+    path = _select(monkeypatch, tmp_path, _connected(), "collection")
+    before = path.read_bytes()
+    assert mcs_setup.main(["init", "--login-id", "synthetic-other-login"]) == 1
+    assert path.read_bytes() == before and not (tmp_path / ".env").exists()
+    assert "保存前の確認" not in capsys.readouterr().out
+
+
+def test_stopping_at_the_key_prompt_preserves_the_already_saved_config(monkeypatch, tmp_path):
+    cfg = _connected()
+    path = _select(monkeypatch, tmp_path, cfg, "collection", "keys", "notifications")
+    for name in ("stage_config", "applied"):
+        monkeypatch.setattr(slack_channel_setup, name, Mock())
+    monkeypatch.setattr(slack_channel_setup, "run_setup", lambda home, draft, args: draft)
+    monkeypatch.setattr(api_key_setup, "run", lambda home: 130)
+    assert mcs_setup.main(["init"]) == 130
+    assert json.loads(path.read_text()) == {**cfg, "trickle_pages": 9}
+    assert not (tmp_path / ".env").exists()

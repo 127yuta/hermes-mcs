@@ -2,19 +2,24 @@
 // One search surface for the top bar and まとめ配信. The server remains authoritative for
 // available groups, visibility, counts and ranking. Never persist a search or reuse old rows on return.
 // An occupation's module declares the kinds of its own records in hc.modules.<name>.search.
-const MODULE_SEARCH = Object.fromEntries(Object.entries(hc.modules).flatMap(([module, {search}]) =>
-  Object.entries(search || {}).map(([source, kind]) => [source, {...kind, module}])));
-const CARE_SEARCH_GROUPS = {
-  patients: "患者台帳", rooms: "MCSルーム", chat: "MCS投稿", attachments: "添付ファイル",
-  attachment_ocr: "添付の文字起こし", messages: "連絡", tasks: "タスク", notifications: "通知",
-  visits: "訪問・予定", meetings: "会議", profiles: "患者情報", contacts: "患者の関係先", files: "写真・書類",
-  ...Object.fromEntries(Object.entries(MODULE_SEARCH).map(([source, {label}]) => [source, label])),
-  requests: "MCSの依頼", followups: "確認事項",
-  summaries: "まとめ配信", handoffs: "連携サマリー", background: "患者の背景", measurements: "MCSの測定値",
-  signals: "未解消のシグナル", registered: "MCS登録データ",
-  facilities: "施設", organizations: "関係機関",
-  staff: "職員", events: "職員の予定", drugs: "薬剤辞書", screens: "画面・設定"
-};
+// A module can register after this script. Read the declarations when opening a search.
+function moduleSearchKinds() {
+  return Object.fromEntries(hc.enabledModules({allowUnloadedMeta: true}).flatMap(({name: module, search}) =>
+    Object.entries(search || {}).map(([source, kind]) => [source, {...kind, module}])));
+}
+function careSearchLabels() {
+  return {
+    patients: "患者台帳", rooms: "MCSルーム", chat: "MCS投稿", attachments: "添付ファイル",
+    attachment_ocr: "添付の文字起こし", messages: "連絡", tasks: "タスク", notifications: "通知",
+    visits: "訪問・予定", meetings: "会議", profiles: "患者情報", contacts: "患者の関係先", files: "写真・書類",
+    ...Object.fromEntries(Object.entries(moduleSearchKinds()).map(([source, {label}]) => [source, label])),
+    requests: "MCSの依頼", followups: "確認事項",
+    summaries: "まとめ配信", handoffs: "連携サマリー", background: "患者の背景", measurements: "MCSの測定値",
+    signals: "未解消のシグナル", registered: "MCS登録データ",
+    facilities: "施設", organizations: "関係機関",
+    staff: "職員", events: "職員の予定", drugs: "薬剤辞書", screens: "画面・設定"
+  };
+}
 function careSearchGroups() {
   const groups = ["chat", "rooms", "attachments", "attachment_ocr", "followups", "registered", "drugs",
     "handoffs", "signals", "background", "measurements", "screens"];
@@ -31,7 +36,7 @@ function careSearchGroups() {
     if (hc.officeWide) groups.push("events");
   }
   // A kind that opens an office-wide screen is not a patient's record: only the whole scope lists it.
-  for (const [source, {module, screen}] of Object.entries(MODULE_SEARCH)) {
+  for (const [source, {module, screen}] of Object.entries(moduleSearchKinds())) {
     if (hc.meta?.modules?.some(({name}) => name === module) && (!screen || hc.scope === "all")) groups.push(source);
   }
   return groups;
@@ -227,7 +232,7 @@ function openCollabSearchHit(section, id, reply) {
 function searchRegisterField(item) {
   if (item.source === "meetings") return "meeting_id";
   // One kind may cover several record types, each with its own number. A row names exactly one.
-  const fields = Object.keys(MODULE_SEARCH[item.source]?.records || {}).filter(field => item[field] != null);
+  const fields = Object.keys(moduleSearchKinds()[item.source]?.records || {}).filter(field => item[field] != null);
   return fields.length === 1 ? fields[0] : null;
 }
 function searchHitHeading(target, text, found) {
@@ -245,9 +250,9 @@ function searchListTarget(source, id, created) {
   if (source === "events" && !Number.isFinite(created)) return null;
   const current = careScopeGuard();
   const active = () => current() && canFocusCareTarget();
-  return {id, created, active, current, show(list, row, heading, missing = "") {
+  return {id, created, module: moduleSearchKinds()[source]?.module, active, current, show(list, row, heading, missing = "") {
     if (!active() || !list?.isConnected) return;
-    const label = "検索した" + CARE_SEARCH_GROUPS[source];
+    const label = "検索した" + careSearchLabels()[source];
     if (!row || !heading) {
       const note = searchHitHeading(list, missing || label + "を現在の一覧で確認できませんでした。", false);
       list.prepend(note);
@@ -330,7 +335,7 @@ function openRegisterSearchHit(item, section, {caption, documentsForVisit, openD
     const active = () => current() && (!sheet || intent === scopeRequest) &&
       hc.mode === "patients" && hc.patient === patient &&
       hc.patientIdentity?.patient_id === patient;
-    const label = MODULE_SEARCH[item.source]?.records[field] || CARE_SEARCH_GROUPS[item.source];
+    const label = moduleSearchKinds()[item.source]?.records[field] || careSearchLabels()[item.source];
     const record = {key, field, label, id: item[field], caption, documentsForVisit, openDocument, workTarget};
     options.onShown = tab => {
       if (tab !== options.tab || !active()) return;
@@ -346,7 +351,7 @@ function openRegisterSearchHit(item, section, {caption, documentsForVisit, openD
 }
 function searchHitAction(item) {
   const {source, patient_id: patient, project_id: project, message_id: message} = item;
-  const kind = MODULE_SEARCH[source];
+  const kind = moduleSearchKinds()[source];
   if (source === "screens") return () => setScreen(item.screen, {section: item.section});
   if (source === "messages" || source === "tasks" || source === "notifications") {
     if (item.root_id) return () => openCollabSearchHit("messages", item.root_id,
@@ -439,7 +444,7 @@ function searchHitState(item) {
   if (item.source === "requests" && item.status) return requestStatusLabel(item.status);
   const labels = {patients: PATIENT_STATUS, visits: VISIT_STATUS, tasks: TASK_STATUSES};
   // An occupation's module words the statuses of its own records. It is absent on MCS-only boards.
-  for (const module of Object.values(hc.modules)) Object.assign(labels, module.searchStatus);
+  for (const module of hc.enabledModules({allowUnloadedMeta: true})) Object.assign(labels, module.searchStatus);
   const states = labels[item.source] || {draft: "下書き", confirmed: "確定", cancelled: "取消", done: "完了"};
   return Object.hasOwn(states, item.status) ? states[item.status] : undefined;
 }
@@ -451,7 +456,7 @@ function searchHitKey(item) {
     attachment_ocr: "artifact", messages: "message", tasks: "task", notifications: "notification",
     requests: "request", visits: "visit", files: "file", facilities: "facility",
     staff: "staff", organizations: "organization", events: "event"}[item.source];
-  const number = item[id ? id + "_id" : MODULE_SEARCH[item.source]?.id];
+  const number = item[id ? id + "_id" : moduleSearchKinds()[item.source]?.id];
   if (!Number.isSafeInteger(number)) return null;
   if (item.source === "events") return Number.isFinite(item.event_created_at) ?
     JSON.stringify(["events", number, item.event_created_at]) : null;
@@ -461,8 +466,8 @@ function searchHitKey(item) {
 function searchHitRow(item, terms, follow) {
   const {source, patient_id: patient, project_id: project, title, patient_name: name} = item;
   const date = searchHitDate(item);
-  const heading = title || name || item.author || CARE_SEARCH_GROUPS[source];
-  const kind = MODULE_SEARCH[source];
+  const heading = title || name || item.author || careSearchLabels()[source];
+  const kind = moduleSearchKinds()[source];
   // The amounts a source located are already marked. A digit of the query must not also mark a patient's number.
   const {highlight} = item, words = highlight ? terms.filter(term => !/\d/u.test(term)) : terms;
   const headingText = highlight && title ? searchAmountText(title, highlight.title, "hit-title") :
@@ -541,7 +546,7 @@ function searchReadingNotes(data, picked, retryTypes) {
     unavailable: "利用できません", interrupted: "時間内に検索を完了できませんでした",
     incomplete: "未取得または確認できない情報があります", limited: "候補の一部を表示しています"
   })) {
-    const labels = data.groups.filter(g => g.problem === key && !retryTypes.has(g.source)).map(g => CARE_SEARCH_GROUPS[g.source]);
+    const labels = data.groups.filter(g => g.problem === key && !retryTypes.has(g.source)).map(g => careSearchLabels()[g.source]);
     if (labels.length) notes.push(labels.join("・") + "は" + description + "。");
   }
   return notes;
@@ -560,7 +565,7 @@ function searchResultSummary(data, count, {picked, groups, retry, filter}) {
     notes.length ? "検索できた範囲では一致する記録がありません。" : "一致する記録はありません。";
   const limit = picked !== "all" && data.groups.some(g => g.more) ? "（上位" + data.items.length + "件を表示）" : "";
   // For one selected type the total is also the group count, including any limit.
-  const heading = count && picked !== "all" ? el("h3", CARE_SEARCH_GROUPS[picked], "search-group-label") : null;
+  const heading = count && picked !== "all" ? el("h3", careSearchLabels()[picked], "search-group-label") : null;
   const info = el("div", null, "search-summary", heading, el("span", message + limit, "search-count", {role: "status"}));
   if (partial) {
     const pending = retryTypes.size ? `（未完了${retryTypes.size}種類）` : "";
@@ -570,7 +575,7 @@ function searchResultSummary(data, count, {picked, groups, retry, filter}) {
     if (retryTypes.size) {
       const choices = el("div", null, "search-shortcuts", {role: "group", "aria-label": "未完了の種類を選んで再検索"});
       for (const source of retryTypes) {
-        const name = CARE_SEARCH_GROUPS[source];
+        const name = careSearchLabels()[source];
         const button = el("button", name, "search-filter search-retry-kind", {type: "button",
           "aria-label": name + "だけを検索し直す", onclick: () => filter(source, "retry")});
         button.dataset.source = source;
@@ -588,7 +593,7 @@ function searchResultSummary(data, count, {picked, groups, retry, filter}) {
 }
 function searchResultGroup(group, rows, {terms, follow, filter, all}) {
   const {source, count, more} = group;
-  const label = CARE_SEARCH_GROUPS[source];
+  const label = careSearchLabels()[source];
   const shown = all ? rows.slice(0, 3) : rows;
   const box = el("section", null, "search-group", {"aria-label": label});
   if (all) {
@@ -614,7 +619,7 @@ function validSearchPage(data, picked, groups) {
       !data.groups.length && !data.missing?.length) return false;
   const counts = new Map();
   for (const group of data.groups) {
-    if (!group || group.source === "screens" || !Object.hasOwn(CARE_SEARCH_GROUPS, group.source) ||
+    if (!group || group.source === "screens" || !Object.hasOwn(careSearchLabels(), group.source) ||
         counts.has(group.source) || picked !== "all" && picked !== group.source ||
         !Number.isSafeInteger(group.count) || group.count < 0 ||
         group.problem && !["unavailable", "incomplete", "interrupted", "limited"].includes(group.problem)) return false;
@@ -708,7 +713,7 @@ function careSearchSection(current, close = null) {
     scope.title = scope.textContent;
     groups = new Set(careSearchGroups());
     group.replaceChildren(new Option("すべての種類", "all"),
-      ...Object.entries(CARE_SEARCH_GROUPS).filter(([source]) => groups.has(source))
+      ...Object.entries(careSearchLabels()).filter(([source]) => groups.has(source))
         .map(([source, label]) => new Option(label, source)));
     group.value = "all"; order.value = "relevance"; input.value = "";
     syncGroup();
@@ -719,9 +724,10 @@ function careSearchSection(current, close = null) {
     submit.disabled = !input.value.trim();
     const links = el("div", null, "search-shortcuts");
     if (group.value === "all") {
-      const common = Object.keys(MODULE_SEARCH).filter(source => MODULE_SEARCH[source].shortcut);
+      const kinds = moduleSearchKinds();
+      const common = Object.keys(kinds).filter(source => kinds[source].shortcut);
       for (const source of ["patients", "chat", "messages", "tasks", "visits", ...common, "attachment_ocr", "screens"]) {
-        if (groups.has(source)) links.append(el("button", CARE_SEARCH_GROUPS[source], "search-filter",
+        if (groups.has(source)) links.append(el("button", careSearchLabels()[source], "search-filter",
           {type: "button", onclick: () => filter(source)}));
       }
     }
@@ -838,9 +844,9 @@ function careSearchSection(current, close = null) {
       chips = el("div", null, "search-filters", {role: "group", "aria-label": "結果の種類で絞り込む"});
       for (const source of bySource.keys()) {
         const {count} = data.groups.find(g => g.source === source);
-        const chip = el("button", CARE_SEARCH_GROUPS[source], "search-filter", {type: "button", onclick: () => select(source, "chip")},
+        const chip = el("button", careSearchLabels()[source], "search-filter", {type: "button", onclick: () => select(source, "chip")},
           el("span", count.toLocaleString("ja-JP")));
-        chip.setAttribute("aria-label", CARE_SEARCH_GROUPS[source] + " " + count.toLocaleString("ja-JP") + "件に絞り込む");
+        chip.setAttribute("aria-label", careSearchLabels()[source] + " " + count.toLocaleString("ja-JP") + "件に絞り込む");
         chips.append(chip);
         if (restore?.origin === "chip" && restore.source === source) opener = chip;
       }

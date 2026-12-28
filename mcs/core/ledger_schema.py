@@ -9,6 +9,8 @@ static recovery contract in ledger_static_contract.
 """
 
 import sqlite3
+from contextlib import contextmanager
+from functools import partial
 
 import ledger_migrations
 from ledger_migrations import MigrationError
@@ -111,6 +113,20 @@ def initialize(db, *, schema_version: int) -> bool:
         db.execute(f"PRAGMA legacy_alter_table={legacy}")
 
 
+@contextmanager
+def create(db, *, schema_version: int):
+    """Commit the first schema and the caller's installation mark together."""
+    if db.in_transaction:
+        raise MigrationError("schema creation requires an idle connection")
+    with db:
+        # BEGIN IMMEDIATE itself allocates page 1. Pin the empty read first so
+        # a concurrent creator cannot leave us marking an existing database.
+        db.execute("BEGIN")
+        if db.execute("PRAGMA main.page_count").fetchone()[0]:
+            raise MigrationError("ledger is no longer empty")
+        yield _initialize(db, schema_version=schema_version, creating=True)
+
+
 def _team_post_ddl():
     """Track effective sender attributes, not message volume or body edits.
 
@@ -167,8 +183,9 @@ def _team_post_ddl():
     return "".join(ddl)
 
 
-def _initialize(db, *, schema_version: int) -> bool:
-    db.executescript("""
+def _initialize(db, *, schema_version: int, creating=False) -> bool:
+    script = partial(ledger_migrations._script, db) if creating else db.executescript
+    script("""
         CREATE TABLE IF NOT EXISTS runs(
           run_id INTEGER PRIMARY KEY AUTOINCREMENT,
           started_at REAL, finished_at REAL,
@@ -232,7 +249,8 @@ def _initialize(db, *, schema_version: int) -> bool:
     ).fetchone() is not None
     # A newly created FTS table and its backfill must commit together.
     # Otherwise a failed backfill looks already initialized on reopen.
-    db.execute("BEGIN IMMEDIATE")
+    if not creating:
+        db.execute("BEGIN IMMEDIATE")
     try:
         db.execute("""
               CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts
@@ -241,8 +259,9 @@ def _initialize(db, *, schema_version: int) -> bool:
     except sqlite3.OperationalError:
         fts = False
     # adds v3 columns first — indexes/triggers depend on them
-    ledger_migrations._migrate(db, schema_version=schema_version, fts=fts, fts_created=fts and not had_fts)
-    db.executescript(f"""
+    ledger_migrations._migrate(db, schema_version=schema_version, fts=fts,
+                               fts_created=fts and not had_fts, commit=not creating)
+    script(f"""
           CREATE INDEX IF NOT EXISTS idx_patients_name ON patients(patient_name) WHERE patient_name IS NOT NULL;
           CREATE INDEX IF NOT EXISTS idx_messages_project_time
             ON messages(project_id, posted_at_ts);
@@ -360,7 +379,7 @@ def _initialize(db, *, schema_version: int) -> bool:
             WHERE state IN ('granted','unknown');
         """)
     if fts:
-        db.executescript("""
+        db.execute("""
               CREATE TRIGGER IF NOT EXISTS messages_ai
               AFTER INSERT ON messages BEGIN
                 INSERT INTO messages_fts(rowid, body_text, sender_name)
@@ -368,7 +387,7 @@ def _initialize(db, *, schema_version: int) -> bool:
               END;
             """)
         _install_fts_update_trigger(db)
-    # only _migrate moves user_version, inside its own commit (Oracle F03)
+    # Only _migrate moves user_version, within the migration transaction.
     return fts
 
 
@@ -387,12 +406,14 @@ def _install_fts_update_trigger(db) -> None:
             "AND name='messages_au'").fetchone()
     if row is not None and _FTS_AU_MARK in (row[0] or ""):
         return
-    if not db.in_transaction:
+    own_transaction = not db.in_transaction
+    if own_transaction:
         db.execute("BEGIN IMMEDIATE")
     try:
         db.execute("DROP TRIGGER IF EXISTS messages_au")
         db.execute(_FTS_AU_SQL)
-        db.commit()
+        if own_transaction:
+            db.commit()
     except BaseException:
         db.rollback()
         raise

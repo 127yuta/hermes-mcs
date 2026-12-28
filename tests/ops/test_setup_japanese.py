@@ -63,8 +63,28 @@ def test_enter_keeps_registration_without_echoing_login_or_terminal_controls(mon
         assert setup_wizard.ask(key, kind, None, "設定", value, present=True) == value
         assert "Enter で保持" in prompts[-1]
         assert value not in prompts[-1]
-    assert "登録済み（非表示）" in prompts[0]
+    assert "入力済み（非表示）" in prompts[0]
     assert "\x1b" not in prompts[1] and "\u202e" not in prompts[1]
+
+
+def test_login_never_falls_back_to_visible_terminal_input(monkeypatch, capsys):
+    import getpass
+    import sys
+    import warnings
+
+    def unsafe(_):
+        warnings.warn("synthetic", getpass.GetPassWarning)
+        pytest.fail("visible login")
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(getpass, "getpass", unsafe)
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("visible login"))
+    with pytest.raises(EOFError):
+        setup_wizard.ask("mcs_login_id", "req", None, "ログインID", "synthetic-login")
+    with pytest.raises(EOFError):
+        setup_wizard.confirm_login_id("synthetic-login")
+    out = capsys.readouterr().out
+    assert "非表示で入力できません" in out and "synthetic-login" not in out
 
 
 def test_terminal_wraps_the_question_and_retains_the_answer_contract(monkeypatch):
@@ -191,6 +211,11 @@ def test_noninteractive_help_explains_hidden_password_environment(capsys):
     assert "export MCS_SETUP_PASSWORD" in output
     assert "unset MCS_SETUP_PASSWORD" in output
     assert "パスワードをコマンドへ直接書かず" in output
+    assert "read -r -s MCS_SETUP_LOGIN_ID" in output and '--login-id "$MCS_SETUP_LOGIN_ID"' in output
+    assert 'read -r -s MCS_SETUP_LOGIN_CHECK' in output
+    assert '"$MCS_SETUP_LOGIN_ID" != "$MCS_SETUP_LOGIN_CHECK"' in output
+    assert "--notify-target off" in output and "元と同じ共有MCSログインID" in output
+    assert "--register-device" in output
 
 
 @pytest.mark.parametrize("answer,consented", [("はい", True), ("いいえ", False),

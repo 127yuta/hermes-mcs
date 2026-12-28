@@ -100,7 +100,7 @@ def test_overdue_backup_makes_housekeeping_run_past_the_deadline(
     data.mkdir()
     clock = [100.0]
     monkeypatch.setattr(run_check.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(run_check, "_config", lambda: {})
+    monkeypatch.setattr(run_check, "_config", lambda: {"mcs_login_id": "synthetic-login"})
     monkeypatch.setattr(run_check, "_semantic_enabled", lambda *a: False)
     monkeypatch.setattr(run_check, "_code_changed", lambda *a: False)
     monkeypatch.setattr(health_report, 'attachment_free_mb', lambda path=None: 10000)

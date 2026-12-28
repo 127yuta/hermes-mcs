@@ -64,6 +64,7 @@ def test_real_tick_keeps_extraction_and_semantic_pending_on_budget_wait(
     (data / "cmd").mkdir()
     config = tmp_path / "config.json"
     config.write_text(json.dumps({
+        "mcs_login_id": "synthetic-login",
         "deep_history": False,
         "semantic": {
             "mode": "shadow", "summary_mode": "shadow",
