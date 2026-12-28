@@ -12,7 +12,7 @@ import shutil
 import sqlite3
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import DEFAULT, Mock
 
 import pytest
 
@@ -650,14 +650,16 @@ def test_unverified_return_holds_the_receipt_without_restarting_or_sending(
     assert "private-failure" not in output and kept.name not in output and "git unverifiable" not in output
 
 
-@pytest.mark.parametrize("recovery_pass", ["watchdog"], indirect=True)
-@pytest.mark.parametrize("observed,final,abort,tenant", [
-    (None, NEW_COMMIT, False, False), (OTHER_COMMIT, OTHER_COMMIT, False, True),
-    (NEW_COMMIT, OLD_COMMIT, False, True), (None, NEW_COMMIT, True, False),
+@pytest.mark.parametrize("observed,final,abort,fault", [
+    (None, NEW_COMMIT, False, "unreadable"), (OTHER_COMMIT, OTHER_COMMIT, False, "tenant"),
+    (NEW_COMMIT, OLD_COMMIT, False, "tenant"), (None, NEW_COMMIT, True, "unreadable"),
+    (NEW_COMMIT, NEW_COMMIT, False, "invalid"),
 ])
-def test_watchdog_keeps_a_failed_return_when_the_checkout_becomes_uncertain(
-        recovery_pass, updater, rec, recovery_ledgers, monkeypatch, capsys, observed, final, abort, tenant):
+def test_recovery_keeps_a_failed_return_when_the_checkout_becomes_uncertain(
+        recovery_pass, updater, rec, recovery_ledgers, monkeypatch, capsys, observed, final, abort, fault):
     live, kept, record = recovery_ledgers
+    if fault == "invalid":
+        record.pop("restored_last")
     state = updater.journal_store.default_state()
     state["applying"] = {"sha": OLD_COMMIT, "prev_sha": NEW_COMMIT, "rollback": True, "schema_bump": False,
                          "homecare_set_aside": record, "command_id": "undo"}
@@ -665,32 +667,41 @@ def test_watchdog_keeps_a_failed_return_when_the_checkout_becomes_uncertain(
     updater.journal_store.save_state(updater.STATE_PATH, state)
     marker = Path(updater.MARKER_PATH)
     marker.write_text("held")
-    if tenant:
+    if fault == "tenant":
+        monkeypatch.setattr(update_homecare.mcs_tenant, "tenant_id", lambda _root: "a" * 32)
         monkeypatch.setattr(rec.mcs_recovery_database, "_read_tenant", lambda: "a" * 32)
-    else:
+    elif fault == "unreadable":
         live.write_bytes(b"synthetic invalid database")
     if abort:
         recovery_pass.merge.parent.mkdir(parents=True, exist_ok=True)
         recovery_pass.merge.write_text(NEW_COMMIT)
     board = Mock(return_value=[])
-    monkeypatch.setattr(rec.mcs_recovery_services, "_start_care_board", board)
+    if recovery_pass.main:
+        patch_updater(monkeypatch, "start_care_board", board)
+    else:
+        monkeypatch.setattr(rec.mcs_recovery_services, "_start_care_board", board)
     paths = (live, kept, marker, updater.STATE_PATH)
     before = [mcs_util.file_sha256(path) for path in paths]
-    recovery_pass.heads.extend([NEW_COMMIT, observed, final])
+    recovery_pass.heads.extend([NEW_COMMIT, observed])
+    # The updater raises on an unreadable HEAD. The watchdog returns an empty string and reads again.
+    if observed is not None or not recovery_pass.main:
+        recovery_pass.heads.append(final)
     assert recovery_pass.recover() == 1
     assert not recovery_pass.heads and not recovery_pass.actions
     board.assert_called_once_with()
     assert [mcs_util.file_sha256(path) for path in paths] == before
     assert not Path(updater.REPORT_PATH).exists()
     output = capsys.readouterr().out
-    assert ("同じ事業所" in output) == tenant and ("data/backups/" in output) != tenant
+    assert ("同じ事業所" in output) == (fault == "tenant")
+    assert ("data/backups/" in output) == (fault != "tenant")
     assert kept.name not in output and "synthetic" not in output
 
 
-@pytest.mark.parametrize("recovery_pass", ["watchdog"], indirect=True)
 @pytest.mark.parametrize("rollback", [True, False])
-def test_watchdog_resumes_when_a_failed_return_succeeds_or_is_no_longer_needed(
+def test_recovery_resumes_when_a_failed_return_succeeds_or_is_no_longer_needed(
         recovery_pass, updater, rec, recovery_ledgers, monkeypatch, rollback):
+    import update_recovery
+
     live, kept, record = recovery_ledgers
     previous, target = (NEW_COMMIT, OLD_COMMIT) if rollback else (OLD_COMMIT, NEW_COMMIT)
     state = updater.journal_store.default_state()
@@ -699,16 +710,15 @@ def test_watchdog_resumes_when_a_failed_return_succeeds_or_is_no_longer_needed(
     updater.journal_store.save_state(updater.STATE_PATH, state)
     marker = Path(updater.MARKER_PATH)
     marker.write_text("held")
-    database = rec.mcs_recovery_database
-    put_back = database._put_back_homecare
-
-    def fail_once(applying):
-        monkeypatch.setattr(database, "_put_back_homecare", put_back)
-        raise OSError("synthetic read failure")
-
-    monkeypatch.setattr(database, "_put_back_homecare", fail_once)
+    if recovery_pass.main:
+        module, name, error = update_recovery, "put_back_homecare", updater.UpdateError("homecare_put_back_failed")
+    else:
+        module, name, error = rec.mcs_recovery_database, "_put_back_homecare", OSError("synthetic read failure")
+    put_back = Mock(wraps=getattr(module, name), side_effect=[error, DEFAULT])
+    monkeypatch.setattr(module, name, put_back)
     recovery_pass.heads.extend([NEW_COMMIT, previous, previous, previous])
     assert recovery_pass.recover() == 0 and not recovery_pass.heads
+    assert put_back.call_count == (2 if rollback else 1)
     assert not marker.exists() and updater.journal_store.load_state(updater.STATE_PATH)["applying"] is None
     assert recovery_pass.actions.count("restart") == 1
     assert _count(live) == (3 if rollback else 2) and mcs_util.file_sha256(kept) == record["sha256"]
