@@ -8,6 +8,7 @@ import time
 from homecare_records import InvalidFields, calendar_date, get, require_actor, text_field, unknown_fields
 from homecare_store import Conflict, audit, in_values, transaction
 import pharmacy_copy as copying
+import pharmacy_instruction_store as instruction_store
 import pharmacy_prescriptions as prescriptions
 import pharmacy_usage
 import pharmacy_rp as rp
@@ -155,6 +156,19 @@ def change_pairs(headers, start, end, *, also_compare=()):
     return partners, pairs
 
 
+def _pair_instructions(db, patient_id, keys):
+    """Read only the instruction editions of the selected pairs, including a prior outside the window."""
+    if not keys:
+        return {}
+    marks, args = in_values(keys)
+    rows = [dict(row) for row in db.execute(
+        "SELECT prescription_id,patient_id,version,instruction_version FROM pharmacy_prescriptions "
+        f"WHERE patient_id=? AND prescription_id IN ({marks}) AND instruction_version IS NOT NULL",
+        (patient_id, *args))]
+    instruction_store.attach(db, "prescription", rows)
+    return {row["prescription_id"]: row["instructions"] for row in rows if "instructions" in row}
+
+
 def changes(db, patient_id, limit=20, *, start=None, end=None):
     """期間内の変更を新しい順に返す。比較相手は期間外でも、読めない処方でも飛び越さない。"""
     if (type(limit) is not int or not 1 <= limit <= 100
@@ -173,13 +187,18 @@ def changes(db, patient_id, limit=20, *, start=None, end=None):
         if row["pack_exclusion"] or row["pack_exclusion_note"]:
             marked.add(key)
     relevant = [(key, prior) for key, prior in pairs if key in marked or prior in marked]
-    detailed = {key for pair in relevant for key in pair}
+    # A missing target counts even if neither neighbour has a preparation change to display.
+    orders = _pair_instructions(db, patient_id, keys)
+    detailed = {key for pair in relevant for key in pair}.union(orders)
     courses = {}
     for header in headers:
         key = header["prescription_id"]
         if key in detailed:
-            course = {"issued_on": header["issued_on"], "prep_groups": groups[key], "mixes": mixes[key],
+            course = {"patient_id": patient_id, "issued_on": header["issued_on"],
+                      "prep_groups": groups[key], "mixes": mixes[key],
                       "lines": [prescriptions._line(row, for_review=True) for row in lines.pop(key)]}
+            if key in orders:
+                course["instructions"] = orders[key]
             prescriptions.bind_course_members(course, course["lines"], groups[key], for_review=True)
             courses[key] = course
     # A plain course still contributes to the warning, even when both neighbours are plain.
