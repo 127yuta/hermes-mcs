@@ -1,4 +1,4 @@
-## [1.5.3] — 2026-12-28
+## [1.5.3] — 2026-12-29
 
 **訪問前の確認から処方入力、報告書の作成までを患者ごとに**
 
@@ -10,7 +10,9 @@
 | 処方の入力方法ごとに操作が分かれる | 患者の処方欄にQR・手入力・前回Doを集約 | 読み取れなかった欄や前回からの変更点 |
 | 報告書の入力と仕上がりを別々に確認 | PCでは左に編集欄、右に入力に合わせて変わる書面を表示 | 確定前の宛先や記載内容 |
 
-> **更新前にご確認ください**
+> **新規導入・Macでの再導入専用の正式版です**
+>
+> 台帳の形式が変わるため、自動更新の対象外です。
 > - v1.5.2からはMCS単独・Hermes連携ともに[配信元のMacで再導入](https://github.com/127yuta/machisoi/blob/v1.5.3/docs/guides/UPGRADE_AGENT.md#v153-へ更新するとき)します。画面からは予約できません。旧名で公開版を確認できない場合は[取得元を確認](https://github.com/127yuta/machisoi/blob/v1.5.3/docs/guides/UPGRADE_AGENT.md#repository-rename)してください。
 > - [在宅台帳の検査](https://github.com/127yuta/machisoi/blob/v1.5.3/docs/guides/UPGRADE_AGENT.md#homecare-153)と、添付を含むバックアップ、空き容量の確認が必要です。移行後の台帳は旧版で開けません。更新前のコピーに戻すと、その後の入力が失われます。
 > - 参加メンバーの事業所と職種は、未設定なら更新後に取得を始めます。取得しない場合は[更新前にオフを保存](https://github.com/127yuta/machisoi/blob/v1.5.3/docs/guides/SETUP_QUESTIONNAIRE.md)してください。すでにオフの場合はそのままです。
@@ -111,7 +113,7 @@
 - MCS単独の標準構成では、設定ファイルの変更を検知すると、収集や通知の常駐処理が再起動します。その間は通知が遅れることがあります。保存後に次の収集や通知で反映を確かめてください。
 - 意味解析の判定条件が第4版から第6版に変わります。開発中の第5版を含め、以前の承認は引き継ぎません。`canonical` では再承認が必要です。`shadow` では結果と品質確認を取り直します。`legacy` に再承認は不要です。
 - 独立復旧ツールを使う場合は、更新後に本体と復旧ツールの版を確認してください。古い版が残るときは、承認を得て[復旧ツールを再導入](https://github.com/127yuta/machisoi/blob/v1.5.3/docs/guides/UPGRADE_AGENT.md#recovery-tool-153)します。更新時に再導入済みなら繰り返しません。
-- Slack・Discordのカード通知を使っている場合は、利用中の独立アダプターかHermes gatewayを再起動してください。LINE WORKSでは接続の点検後に独立アダプターを再起動してください。
+- カード通知を使う場合、MCS単独では独立ホストを再起動します。LINE WORKSのアダプターは子プロセスとして起動するので、稼働を確認してください。Hermes連携では使用中の各プロファイルのgatewayを再起動し、LINE WORKSを使う場合は接続を点検してアダプターも別に再起動してください。
 - 巡回操作を受け付けるすべての処理を更新してから「やり直す」を使ってください。旧版の処理が残ると現在の担当が外れることがあります。更新前に記録した担当は新版の「やり直す」では取り消せません。
 - 取り下げた添付は、原本が消えると復元できないことがあります。期限前に `data/backups/` が読めることを確認してください。保管物を手で消したり、空き容量の下限を下げたりせずに空きを確保し、拒否された登録はやり直して結果を確認してください。
 - 版を確認できない場合は、導入先の版と更新記録を照合してから復旧してください。保留が続く場合は `data/` の中を変えずに管理担当者へ相談してください。復旧後は端末から再起動してください。常駐のまちそいは登録が有効なら自動で再試行します。
@@ -122,6 +124,700 @@
 
 <details>
 <summary>技術詳細・根拠を表示</summary>
+
+#### 配布物を添付した直後に応答が途切れても、同じファイルを再送しません
+
+- 対象の版やファイルの内容を確認できない場合は公開作業を止めます。受信した応答の番号が添付成功を示す201以外の場合や、返されたデータに不一致、項目の重複、形式の誤りがある場合も、添付一覧だけで成功とは判定しません。
+- 応答の途中で接続が切れても、受信済みの添付番号は一覧と照合します。番号の一部しか届いていない場合や、受信した内容に形式の誤りがあれば、公開を止めます。
+- 添付や公開が成功したことを示す応答で、本文の最初の値を受け取る前に接続が切れた場合は、同じ操作中にGitHubで結果を確かめます。
+- 根拠: scripts/development/prepare_install_release.py、scripts/development/release_publish_api.py
+
+#### 未解消のシグナルを51件目以降も確認できるように修正
+
+- 初回は従来どおり、部屋ごとに新しい順で最大50件を表示します。統合した部屋では閲覧できる部屋の件数を合計し、読み終えた部屋の投稿を次のページで繰り返しません。
+- 「連絡・返答の確認」で統合した部屋の続きを開いたときに、先頭からの件数が誤って表示される問題も修正しました。
+- 公開済みの記録を使います。MCSの取得範囲、解析、通知、既読化、承認条件に変更はありません。
+- 根拠: mcs/views/patient_brief.py、mcs/views/local_chat_view.py、mcs/views/local_chat/panels.js、mcs/views/local_chat/patient_sheet.js
+
+#### 報告書の点検から同じ訪問の宛先欄を開けるように修正
+
+- 患者、訪問番号と訪問の作成時刻を照合し、該当する確定記録と宛先をそれぞれ1件に絞れる場合だけ移動します。
+- 作成欄が表示されているときも、訪問を切り替えて読み込んでいる途中でも、移動前に宛先を照合し直します。事業所や担当者が変わっていたら、入力を残して移動を止めます。
+- 下書きを作成できたか分からないときは「作成状況を更新する」を残します。
+- 別の訪問の入力が残っているときは切り替えません。複数の宛先が不足していても、点検の回答は承認済みの行ごとに1つです。
+- 根拠: mcs/homecare/pharmacy/pharmacy_checklist_rules.py、mcs/views/local_chat/document_review.js、mcs/views/local_chat/pharmacy_documents.js、mcs/views/local_chat/pharmacy_reports.js、tests/homecare/test_pharmacy_checklist_rules.py、tests/views/local_chat_dom/suites/document_review.js
+
+#### 混合指示の仕上がり量と注射の交付量・混注の対象を照合
+
+- 外用薬の配合量を省いても、市販チューブの1本分の量と使用本数が分かれば全量を照合します。チューブの内容量を全量で入力した場合は本数を掛けず、製剤の配合本数と使用本数は別に照合します。配合量とチューブの量を両方入力しても二重に加算しません。同じ単位と基準で、調製量がチューブ全量と合わない場合や1回量がチューブ全量を超える場合は止めます。原薬量と製剤量を同じ量として比べません。
+- 「等量」では各製剤の量や指定した比率が等しいかを確かめます。質量比や体積比を指定したときは、配合量がその比率に合うかを確かめます。単位・基準・量の意味が同じものだけを比べ、分かっている分だけで指定量を超えた場合も登録を止めます。
+- 1回の包数が総包数を超える指示は登録できません。均等分包では1包の量と包数から全量を求め、1回の包数が分かれば1回量も照合します。不均等な分包では1包の量から全量や1回量を求めません。
+- 散剤や液剤の1日量と全量は、服用日数が同じで適用期間や服用時点の限定がない場合に照合します。定時の内服で1日の回数も共通し、均等に分ける場合は、1回量や1回の包数も全量や総包数と照合します。
+- 別包の薬は混合量に含めず、すべて別包のときは賦形剤だけで全量を決めません。製剤量が分からない場合も、加える賦形剤だけで仕上がり量を超えていれば登録を止めます。
+- 原薬量や力価だけの行も含めて溶解前後の指定を確かめ、溶解前と溶解後の量は合算しません。両方の指定があるときは、溶解後の量に賦形剤がすでに含まれる場合があるため、それぞれが仕上がり量を超えないかを別々に確かめます。別の行で溶解前や溶解後を指定しても、溶解区分を指定していない製剤の量は照合します。服用回数と1回の包数から総包数を確かめられる場合は照合します。
+- 散剤・液剤は、対象の薬ごとに製剤量か原薬量・力価が必要です。規格だけの行も数量の不足として扱います。
+- 同じ剤を指定した混合は、服用時に混ぜる場合も対象の薬が同じ剤にあるかを確認します。注射の希釈液は、加える量と仕上がりの液量を区別します。採取量が一部しか分からないときも、分かっている分が仕上がりの液量を超えないかを確かめます。
+- 調製量と仕上がり量は、単位、量の区分、対象が同じなら互いに照合します。希釈液を追加する場合は、成分欄に入力した希釈液も採取量と合わせて検算します。
+- 以前の指示に矛盾や数量の不足があっても、対象と指示を変えずにメモを訂正できます。指示を訂正するまで、調剤では包装以降の工程を止めます。
+- 根拠: mcs/homecare/pharmacy/pharmacy_instruction_complex.py、mcs/homecare/pharmacy/pharmacy_instructions.py、mcs/homecare/pharmacy/pharmacy_dispensing.py、tests/homecare/test_pharmacy_mixture_quantities.py
+
+#### 在宅協力薬局の初回文書の確認と集計に交付台帳の記録を反映
+
+- 同じ患者の連絡先文書だけを対象にします。取り消した交付と取消の行を除き、台帳に有効な記録がなければ計画書と在宅協力薬局の旧欄を参照します。
+- 交付の記録が見つからない場合も、訪問の確定や記録の保存を妨げません。
+- 根拠: #1344、mcs/homecare/core/homecare_delivered_documents.py、mcs/homecare/pharmacy/pharmacy_requirements.py、mcs/homecare/pharmacy/pharmacy_cooperation.py、mcs/homecare/pharmacy/pharmacy_api.py、mcs/homecare/pharmacy/pharmacy_statistics.py、mcs/views/local_chat/pharmacy_cooperation.js
+
+#### v1.5.3の体験版を切り替える前に正式版の配布物と検査結果を照合
+
+- 更新の準備時、アップロード前、配信の切り替え前に、変更できない正式版の添付ファイルと、同じタグで実行したCIと新規導入の検査結果を照合します。
+- 根拠: scripts/development/careboard_demo/cloudflare/deploy.py、scripts/development/release_install_only.py
+
+#### 端末への保存が制限されていても体験版を起動できるように修正
+
+- 空き容量の推定値だけで保存を諦めたり、保存済みの地図を削除したりしません。
+- 開発用の検査では、見本データと地図の再転送をファイルごとに確認します。
+- メモリ計測時だけ、端末内で配信するページと地図を展開するWorkerを隔離し、両方の隔離状態と展開開始の通知を確認します。地図の展開中に観測した最大値と表示後の使用量を分け、値を取得できなければ未計測とします。公開版の配信設定は変わりません。
+- 根拠: scripts/development/careboard_demo/worker.js、scripts/development/careboard_demo/site_server.mjs、scripts/development/careboard_demo/measure_browser.mjs、scripts/development/careboard_demo/measure_probe.mjs、scripts/development/careboard_demo/measure_results.mjs、scripts/development/careboard_demo/update_check.mjs
+
+#### 体験版で状態監視の設定を読み込めるように修正
+
+- 体験版と本体で自動復旧の既定値を共有し、体験版には常駐サービスを含めません。
+- 根拠: mcs/core/runtime/health_policy.py、mcs/ingest/health_recovery.py、mcs/ops/setup/install_monitoring.py
+
+#### 体験版の自動配信で中央に登録した版を照合
+
+- 登録に成功したジョブと同じ試行の記録を確認し、Release ID、タグ、タグの参照先、コミットを照合します。
+- 配信計画の作成時、アップロード前、配信先の切り替え前に同じ条件で確認します。
+- 根拠: scripts/development/careboard_demo/cloudflare/deploy.py、tests/meta/test_careboard_deploy.py
+
+#### 体験版で見つからないファイルの応答を長期保存しないよう修正
+
+- 長期保存の対象を、内容に応じてURLが決まる配布済みのファイルに限定しました。
+- 旧GitHub Pagesの案内と地図・出典・版情報への直リンクを、保存済みの旧配布物と照合する検査を追加しました。旧配布物を確認できない場合は未確認として扱います。
+- 根拠: scripts/development/careboard_demo/site_layout.py、scripts/development/careboard_demo/http_check.mjs、scripts/development/careboard_demo/cloudflare/legacy_check.py
+
+#### 投稿の詳細と患者の経過で、選び直したときの読み込みを整理
+
+- 投稿の照合、添付と背景情報、投稿や返信ごとの薬剤、患者の経過から開く原文に共通の読み込み処理を使い、選び直す前の応答が遅れて届いても表示しません。
+- 根拠: #1295、mcs/views/local_chat/panels.js、mcs/views/local_chat/app.js、mcs/views/local_chat/chat_patient.js
+
+#### 退院から初回訪問までの未照合と担当未定を退院ごとに集計
+
+- 実際の退院日以降に同じ患者を訪問した薬局の実績を対象とします。予定、中止、配達、オンライン対応は初回訪問に含めません。
+- handoff_counts の unchecked は未照合の件数、unassigned は未解決のうち担当が未設定か当時無効だった件数です。薬剤名、職員名、本文は含めません。
+- 初回訪問前は現在の記録を使います。訪問後は訪問終了時点の退院記録と薬剤の版、担当の在籍状況を使います。退院記録の現在の版は transition_version、集計に使った版は counted_version で確認できます。
+- 処方、退院時の会議、照会、訪問先での現物確認とその対象について、照合時に参照した版が訪問終了時に有効だったかを確認します。訪問後の訂正や担当変更は過去の件数に反映しません。
+- 終了と同じ分の変更など、先後が分からない薬剤は unknown に数えます。照会の元の記録、投稿の変更履歴、台帳復旧時の在籍履歴などがなく、当時の状態を確かめられない場合も同様です。未照合と分かる薬剤は、担当だけが不明でも unchecked に含めます。
+- 再入院などで対象の訪問を特定できない場合は件数を空欄にして理由を区別します。
+- 根拠: #929、mcs/homecare/pharmacy/pharmacy_discharge.py、tests/homecare/test_pharmacy_discharge.py
+
+#### 追加指示から開く処方の版を照合
+
+- 今回の処方と比較元のリンクには、それぞれ追加指示が参照する版を指定します。
+- 指定した版と登録画面の候補の版が異なる場合は、処方の詳細を開きません。
+- 根拠: mcs/views/local_chat/pharmacy_dispensing.js、mcs/views/local_chat/search_all.js
+
+#### 古い処方とお薬手帳の照合で、一包化などの指示を別の薬と取り違える問題を修正
+
+- 指示を比較するときだけ、処方の保存番号を明細の表示順に読み替えます。画面に表示しているページの外にある対応も含めます。
+- 指示や調製グループの対象行が失われた処方は、履歴の一覧と詳細に照合結果を表示せず、照合の確定を止めます。
+- 根拠: mcs/homecare/pharmacy/pharmacy_dispensing_comparison.py、mcs/homecare/pharmacy/pharmacy_dispensing_api.py、tests/homecare/test_pharmacy_dispensing_ordered_pairs.py、changes/153-dispensing-ordered-pairs.json
+
+#### 薬の年表で指定日の間や漸増・漸減の段階の間まで塗られる問題を修正
+
+- 年表・日別一覧・詳細・比較表・印刷では原本の段階番号と明記された1回量を保ちます。複数の薬に共通する指示で服用時点が省かれている場合も、薬ごとに分けられない1日量・総量・回数は原本での確認を促します。
+- 段階の開始日か終了日だけが分かる場合は、その日付で表示範囲を区切ります。表示期間中に交付され、その薬の段階が期間の後に始まる場合は、交付日の印から開始予定を確認できます。
+- 漸増・漸減の暦日数は指示全体の開始日から数えます。途中の段階で数え直さず、同じ薬で別の指示が続く場合も、それぞれの指示の期間を区別します。
+- 指定日と毎日の指示がある場合、詳細・比較表・印刷でも毎日分の期間を示します。開始日と日数から求めた終了日も表示します。
+- 日数や交互投与の順序から服用日を補いません。別の処方の同じ薬をまとめたり、空白の日を休薬とみなしたりしません。
+- 表示には処方の指示を使います。服用実績の記録、薬切れの見込み、残薬の計算、薬剤師が服用期間を確定する条件は変更しません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_drug_timeline.py、mcs/views/local_chat/pharmacy_drug_timeline.js、tests/homecare/test_pharmacy_timeline_schedule.py、tests/views/local_chat_dom/suites/rx_drug_timeline.js
+
+#### 処方の記録がない場合と、プロフィールに未着と記録した場合を区別
+
+- 「発行済・未着」は患者ごとの記録です。処方元ごとの受取を判定する根拠には使いません。プロフィールの記録を変更すると人数に反映します。
+- 取込で登録した処方からは、現在の取込が止まっているかは分かりません。経過日数や会計の有無で取込停止や未着を判定しません。
+- 処方の版や見込み日が変わると、変更前の確認済みの記録は引き継ぎません。従来のお知らせに対する返信待ちの連絡は、同じ患者の同じ処方について確認が続く間は残ります。
+- 根拠: #627、mcs/homecare/pharmacy/pharmacy_notices.py、mcs/homecare/core/homecare_notices.py
+
+#### 訪問前や施設の1枚、処方の履歴で追加指示だけの変更も表示
+
+- 処方行の変更点と追加指示の比較結果を分けて表示します。追加指示の本文や確認者の情報をこの案内に載せません。報告書の指示欄は変わりません。
+- 同じ薬が複数行にある場合は、日数も含めて対応する行を探します。全行の日数が変わっても、用量や用法で区別できれば追加指示を比較します。用法や用法補足の数字が全角か半角かという違いだけで対応を決めません。補足の原文や順序は変えずに表示します。行を特定できない場合は確認を促します。交互服用の一部や混合の成分に変更と記載漏れがあれば、変更と確認が必要な項目を両方示します。
+- 薬の年表では、薬を並べ替えても対象の薬に変更点を表示します。前回にしかない指示は別の薬に結び付けず、処方全体の確認事項とします。変更を確認できた項目と、比べられない項目があれば、どちらも表示します。
+- 根拠: mcs/homecare/pharmacy/pharmacy_copy.py、mcs/homecare/pharmacy/pharmacy_previsit.py、mcs/homecare/pharmacy/pharmacy_facility_sheet.py、mcs/homecare/pharmacy/pharmacy_drug_timeline.py、mcs/homecare/pharmacy/pharmacy_instruction_diff.py、tests/homecare/test_pharmacy_prior_instructions.py、tests/homecare/test_pharmacy_facility_instructions.py
+
+#### 薬局の台帳の件数と施設基準の数字を分けて表示
+
+- 会議の出席と出欠未定、オンライン指導と同じ患者の同日2件目以降を内訳で示します。提供済みの訪問報告書は新旧の様式を通じて1通ずつ数えます。
+- 月報では各期間の末日までの12か月の台帳記録を比較します。統計では基準の適用日、出典、初回と届出後の実績期間を区別し、地域連携薬局の新しい回数は施行前に表示しません。
+- 更新前から開いている統計画面でも割合の条件と未確認の値を区別します。文書の下書きだけに対応した旧台帳でも、従来の訪問報告書を検索・集計できます。移行後に確定版の表が欠けている場合は、旧様式だけを使った不完全な集計を防ぎます。
+- 根拠: mcs/homecare/pharmacy/pharmacy_facility_standards.py、mcs/homecare/pharmacy/pharmacy_statistics.py、mcs/homecare/pharmacy/pharmacy_api.py、mcs/homecare/pharmacy/pharmacy_visit_report.py、mcs/views/local_chat/pharmacy_interventions.js
+
+#### 処方履歴と調剤で追加指示を表示し、注射の内容量と交付総量を確認できるように修正
+
+- 訂正後はその処方に記録された指示を表示し、未確認の指示や取消し済みの処方はその状態を明記します。入力のない数量は計算して補いません。
+- 根拠: mcs/views/local_chat/pharmacy_history.js、mcs/views/local_chat/pharmacy_lines.js、tests/views/local_chat_dom/suites/rx_issue_history.js
+
+#### 注射薬の1容器分と交付総量を区別
+
+- 保存前の確認、処方履歴、調剤ボードでは、内容量の欄に記録された全量を1本分と表示せず、「要確認」と示します。
+- 交付総量だけを入力する場合は、内容量の各欄を空にしてください。片方の数量からもう片方を自動入力することはありません。
+- 根拠: mcs/views/local_chat/pharmacy_lines.js、mcs/views/local_chat/pharmacy_preparation_fields.js
+
+#### Macで導入する正式版と自動更新の公開条件を分けて確認
+
+- GitHub Actions が作成した下書きの本文と配布元を照合します。担当者が添付した画像と検証記録の2点がそろい、内容が一致したら、公開後に変更できない設定で公開します。
+- 添付時に返ったIDと内容の照合値を記録します。その後に通信が途切れても、次の添付操作で両方が一致すれば残りのファイルだけを送ります。添付と公開の操作記録を同じ場所に残し、結果が分からない間は書き込みを止めます。体験版とマニュアルの配信結果は別々に確認します。
+- マニュアルの自動公開設定が未設置と確認できた場合に限り、承認とアカウントの照合を経て担当者が配信します。明示的に無効にしている場合や設定を確認できない場合は配信を保留します。
+- 根拠: scripts/development/prepare_install_release.py、scripts/development/release_publish_api.py、scripts/development/release_readiness.py、scripts/development/release_readiness_github.py、scripts/development/release_readiness_policy.py、scripts/development/release_readiness_publication.py
+
+#### ローカルAIのモデル取得を再開するときの通信を削減
+
+- 取得途中のファイルが別のファイルへのリンクなどの場合は、書き込まずに停止します。
+- 照合用のハッシュを明示的に上書きした場合は、従来どおり配布元に容量を問い合わせます。
+- 根拠: install.sh、deployment/install/runtime.sh
+
+#### 薬の並びや服用時点が変わったときの追加指示の照合を修正
+
+- 各剤に含まれる行を版ごとに確かめ、対象の全行が一対一で対応する場合に指示を比較します。
+- 訪問票と報告書は比較対象の前回処方、調剤ボードは各指図の作業を始めた時点の処方と比べます。薬と指示が一緒に移動しただけなら、指示の変更とは扱いません。
+- 訪問報告書の根拠には、原本と一意に対応する明細に補った時点コードを各回の順に含めます。薬局のメモや原本の有効期限だけの訂正では、下書きの作り直しは不要です。
+- 指示の記録がない調剤資料でも、履歴の取得後に同じ指示を読み直さないようにしました。
+- 根拠: mcs/homecare/pharmacy/pharmacy_instruction_diff.py、mcs/homecare/pharmacy/pharmacy_dispensing_comparison.py、mcs/homecare/pharmacy/pharmacy_dispensing.py、mcs/homecare/pharmacy/pharmacy_records_reports.py、mcs/homecare/pharmacy/pharmacy_visit_report.py
+
+#### 処方の保存前に追加指示も照合できるよう修正
+
+- 追加指示がない場合や、訂正で全件を削除した場合は、従来どおり応答に追加指示の項目を含めません。
+- 処方のメモだけを訂正するときは、保存済みの指示を引き継ぎます。薬剤師の確認条件や保存形式は変わりません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_api.py、tests/homecare/test_pharmacy_instruction_preview.py
+
+#### 処方の登録前確認と履歴で追加指示の一部が抜ける問題を修正
+
+- 1回量・1日量・全量・1調製分・1容器分を区別し、記録された数値と単位を換算せずに表示します。
+- PCAの指示や、同じ薬で適用期間と服用時点が重なる注射指示が変わると、薬剤師の再確認を案内します。同じ薬剤師が同じ根拠の版と確認日で確認し直すには、いったん未確認で保存してください。
+- 調剤グループが見つからないときも先頭の薬の操作に戻れます。希釈液の加え方や対象の薬が指示と合わない場合は、確認する項目を表示します。
+- 根拠: mcs/views/local_chat/pharmacy_lines.js、mcs/views/local_chat/pharmacy_prep.js、mcs/views/local_chat/pharmacy_history.js
+
+#### 処方の確認から、選んだ調剤方法や追加指示を直接開けるように変更
+
+- 指示が7件以上あるときは一覧で選びます。戻るだけでは登録されません。
+- 根拠: mcs/views/local_chat/pharmacy_editor.js、mcs/views/local_chat/pharmacy_prep.js
+
+#### メモを訂正してもお薬手帳から登録した処方を照合候補に表示
+
+- お薬手帳の調剤日を交付日に使い、その日が紙の処方箋の交付日より後で使用期限内の場合が対象です。
+- 患者や処方元、施設コードの一致を確かめる条件は変わりません。処方内容が変わって照合が失効した場合は候補に出しません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_prescriptions.py
+
+#### 行番号が飛んだ処方でも調剤開始時の指示と比較
+
+- 保存された行番号が飛んでいる場合に、表示順との対応をその時点の監査記録に残します。過去の記録や調剤の進行状況は書き換えません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_prescriptions.py、mcs/homecare/pharmacy/pharmacy_receipts.py、mcs/homecare/pharmacy/pharmacy_dispensing.py、tests/homecare/test_pharmacy_legacy_portion_codes.py
+
+#### 旧形式の処方で、履歴や写す前の確認に時点コードが出ない問題を修正
+
+- 「この処方から作る」で薬を並べ替えても、元の行に対応する時点コードを引き継ぎます。
+- 旧形式の処方で詳細の照合が必要なときは、照合が済んでから写す操作や下書き作成に進めます。
+- 「訪問候補」などの別の作業から戻ったときや、操作者が変わった後に処方の内容を開いたり写したりするときは、詳細を読み直します。
+- 根拠: mcs/views/local_chat/pharmacy_history.js、tests/views/local_chat_dom/suites/rx_dose_table.js
+
+#### 追加指示の対象が見つからない処方をほかの処方から分けて表示
+
+- 行の対応が分からないまま、別の薬に指示を付け替えたり、さらに古い処方を前回Doに選んだりしません。
+- 明細を確認できない処方は、訂正や服用期間の確認、取消の撤回も止めます。閲覧だけでは保存内容は変わりません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_dispensing.py、mcs/homecare/pharmacy/pharmacy_drug_timeline.py、mcs/homecare/pharmacy/pharmacy_life_timeline.py、mcs/homecare/pharmacy/pharmacy_prep.py、mcs/homecare/pharmacy/pharmacy_prescriptions.py、mcs/homecare/pharmacy/pharmacy_sources.py、tests/homecare/test_pharmacy_legacy_portion_codes.py
+
+#### 旧形式の処方で、メモの訂正や転記の際に服用時点が変わる問題を修正
+
+- 同じ薬が紙の処方箋に複数回載っている場合は、行の除外で変わる剤番号に頼らず、服用日数や用法、各回の量を照合します。
+- 明細や原本を訂正するときの確認手順は変わりません。
+- 旧形式の処方で行番号が飛んでいても、訂正時に服用時点と粉砕や一包化の対象を保ちます。年表でも、該当する薬に変更点を表示します。行番号が変わった調剤資料は、従来どおり再照合が必要です。
+- 服用スケジュールや混注の成分、希釈液も元の薬に対応させます。追加指示が指す薬の行が見つからないときは、別の薬に割り当てず訂正を止めます。
+- 登録時に原本との対応を保存した処方では、これまでどおりその対応を使います。
+- 根拠: mcs/homecare/pharmacy/pharmacy_paper_lifecycle.py、mcs/homecare/pharmacy/pharmacy_prescriptions.py、mcs/homecare/pharmacy/pharmacy_prep.py、mcs/homecare/pharmacy/pharmacy_drug_timeline.py、mcs/homecare/pharmacy/pharmacy_expected.py、mcs/homecare/pharmacy/pharmacy_instructions.py、mcs/homecare/pharmacy/pharmacy_life_timeline.py、tests/homecare/test_pharmacy_legacy_portion_codes.py
+
+#### 追加指示の対象薬が分からない処方に原本確認の案内を表示
+
+- 対象の薬を推測して表示しません。該当する処方は訂正、服用期間の確定、複製、書き写し、調剤指図の作成ができず、取り消した後は元に戻せません。
+- 前回Doの候補から対象薬が分からない処方を除いたときは、候補が1件でも処方元を選んでから写します。
+- 直近の処方で対象薬が分からないときは、いつもの調剤方法を古い処方から写せないようにしました。直近の処方が履歴の最初のページにない場合も、原本の確認を案内します。
+- 該当する指図では入力を含む工程の進行、再開、確認表の出力を止めます。差し戻し、予定変更、取消し、抜薬の条件は変わりません。
+- 根拠: mcs/views/local_chat/pharmacy_history.js、mcs/views/local_chat/pharmacy_dispensing.js、mcs/views/local_chat/pharmacy_defaults.js、tests/views/local_chat_dom/suites/rx_copy_usage.js、tests/views/local_chat_dom/suites/dispensing.js、tests/views/local_chat_dom/suites/rx_defaults.js
+
+#### 新規導入・Mac再導入専用のv1.5.3に合わせて公開マニュアルを更新できるように
+
+- 公式リポジトリで指定されたRelease IDが最新の正式版v1.5.3と一致した場合だけ、公開された導入用の記録を検証します。
+- 配備先を既存の利用者マニュアルに限定し、切り替えの直前にも配布物、配備先、公開中の版を照合します。書き込みの結果が不明な場合は再送しません。
+- 根拠: .github/workflows/machisoi-manual.yml、scripts/development/manual_site/publish.py、scripts/development/manual_site/install_operator.py
+
+#### 配信停止中にv1.5.3のマニュアルを手動で公開できる問題を修正
+
+- アップロードと切り替えの直前にそれぞれ変数を確認します。off、on、その他の値が設定されている場合や、設定の有無を確認できない場合は処理を止めます。
+- 変数の一覧に不正な名前があれば、配信の設定を確かめられないため停止します。配信の準備と公開済みの内容の確認は引き続き実行できます。
+- 根拠: scripts/development/manual_site/install_operator.py
+
+#### 前回の処方で対象薬が分からないときも新しい処方を入力
+
+- 古い処方を代わりに選んだり、対象が分からない指示を写したりしません。登録前に比較の相手が変わった場合は、もう一度確認が必要です。
+- 同日の別の処方との照合、前回Doの転記元の確認、登録済みの処方を訂正するときの確認は変わりません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_copy.py、mcs/views/local_chat/pharmacy_history.js、mcs/views/local_chat/pharmacy_editor.js、tests/homecare/test_pharmacy_missing_target_prep.py、tests/views/local_chat_dom/suites/rx_registration.js
+
+#### 施設の申し送りとチャットで、処方の指示の対象薬が不明なときに原本の確認を案内
+
+- 同じ処方元の直前の処方を読み取れなくても、さらに古い処方に置き換えません。チャットでは読めない行を含む処方も前回との比較から外します。
+- 根拠: mcs/homecare/pharmacy/pharmacy_facility_sheet.py、mcs/homecare/pharmacy/pharmacy_prescriptions.py、mcs/homecare/pharmacy/pharmacy_copy.py、mcs/views/local_chat/pharmacy_history.js
+
+#### 追加指示の対象行が欠けた処方を前回Doと調製変更の比較から除外
+
+- 同じ処方元の古い処方を代わりに選ぶことはありません。ほかの処方元の候補や、比較できる処方同士の変更は引き続き確認できます。
+- 処方履歴の先頭がすべて取消済みでも、直近の処方を写せるかどうかは、対象薬が分からない処方を候補から外す前に確認します。
+- 根拠: mcs/homecare/pharmacy/pharmacy_sources.py、mcs/homecare/pharmacy/pharmacy_api.py、mcs/homecare/pharmacy/pharmacy_prep.py、tests/homecare/test_pharmacy_missing_target_prep.py
+
+#### 狭い画面で使える処方の入力方法を案内します
+
+- 広い画面で入力を始めた後に端末を回転しても、入力内容や下書きはそのまま表示します。
+- 読取設定や処方を登録できる職員の条件は変わりません。
+- 根拠: mcs/views/local_chat/pharmacy_history.js
+
+#### 通知先を --set で変えたときも通知経路の世代を更新
+
+- 同じ項目を複数回指定した場合は最後の --set を使います。notify 全体とその中の項目に異なる値を指定した場合は保存前に止めます。保存済みの通知先に戻した場合や、表示や許可リストの並び順だけを変更した場合は世代を増やしません。
+- 外部AI、ローカルAI、文字認識の設定を専用のオプションと --set の両方で指定しても、保存前に最終的な変更の影響を確認できます。
+- plan と apply で通知先が空でない文字列かを確認します。運用通知の送信先は削除できます。患者通知の送信先は必須のため、通知を止める場合は --notify-text off を指定してください。
+- 保存済みの世代が不正な場合や上限に達している場合は、plan と apply のどちらでも通知先の変更を止めます。
+- 通知の反映が中断した場合は、同じ操作IDと引数で再開できます。実行者、承認理由と設定を台帳で照合し、後から別の設定変更が承認されていれば反映を止めます。まちそいの切替で設定が変わった後は、同じ承認で再開できません。
+- 根拠: mcs/ops/settings_cli.py、mcs/ops/settings_ops.py、tests/ops/test_settings_cli.py、tests/ops/test_settings_ops.py
+
+#### 外部AIの未精算分を照合するときの読取り上限を明記
+
+- 照合の上限、送信の条件、費用の上限は変わりません。
+- 根拠: mcs/ops/cloud_cli.py
+
+#### 調剤ボードから開く処方の版と、訂正後の照合状態を正しく表示
+
+- 調剤資料履歴を開くと一覧を読み込みます。詳細で再照合が必要と分かった資料には「要再照合」と表示し、当時の照合先と区別します。
+- 根拠: mcs/views/local_chat/pharmacy_dispensing.js、mcs/views/local_chat/pharmacy_flow.js、mcs/views/local_chat/pharmacy_history.js、mcs/views/local_chat/pharmacy_read_matches.js、mcs/views/local_chat/pharmacy_read_review.js
+
+#### 紙の処方箋の訂正とお薬手帳の再照合を修正
+
+- 照合した時点の紙の指示と現在の指示を比べ、分割回などが変わっている場合は、以前の行の対応を引き継ぎません。
+- 同じ手帳をいったん解除して再び関連付けた場合も、訂正前の確認を使って保存できません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_dispensing_api.py、mcs/homecare/pharmacy/pharmacy_dispensing_sources.py、mcs/homecare/pharmacy/pharmacy_dispensing_comparison.py、mcs/homecare/pharmacy/pharmacy_dispensing_lifecycle.py、mcs/homecare/pharmacy/pharmacy_prescriptions.py
+
+#### 処方箋とお薬手帳の照合で追加指示の違いを表示
+
+- 不均等用量には空欄を含む時点コードを添えます。登録時の行の対応が保存されている場合は、並べ替えた行の元の位置、追加した行、除外した原本の行も表示します。
+- 旧方式の照合値だけが一致する登録済み処方は、交付日が異なる場合も両方の日付を示し、別処方として登録する理由を確認します。
+- 根拠: mcs/views/local_chat/pharmacy_read_matches.js、mcs/views/local_chat/pharmacy_read_review.js、mcs/views/local_chat/pharmacy_registration.js
+
+#### 紙の処方箋QRの試験で、2ページの連接と訂正後の値を確認できます
+
+- 印刷用の正解を解析処理から分け、分割調剤の今回量、薬品ごとの変更制限、重複や版の混在を検査します。
+- 紙と手帳の試験票を分け、読み取りを止めた後の手入力と再照合の手順を記載しました。
+- 根拠: scripts/development/check_pharmacy_qr.py、scripts/development/pharmacy_qr_answers.py、docs/guides/PHARMACY_QR_FIELD_TRIAL.md
+
+#### 紙の処方箋と登録処方の比較で分割回や変更制限の誤判定を修正
+
+- 登録前の確認と保存後の表示で、登録側の版にある指示と実際の処方明細を照合します。対象の薬を特定できない場合や、登録側に紙の記録がない場合は、原指示から補いません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_paper_lifecycle.py
+
+#### 紙の処方箋で採用・除外した薬と服用時点を登録後も確認できるように修正
+
+- 前回の処方を複写する際は、指定した薬の各回の量と用法を再確認し、対応する服用時点を引き継ぎます。
+- 紙とお薬手帳を一緒に登録する際と履歴の両方で、追加指示のどの項目が異なるか、または比べられないかを確認できます。訂正により再確認が必要なときは以前の照合結果を表示しません。
+- 旧方式でのみ一致する候補も、別の受付として登録した理由と対象件数を監査履歴に残します。
+- 根拠: mcs/homecare/pharmacy/pharmacy_paper_lifecycle.py、mcs/homecare/pharmacy/pharmacy_prescriptions.py、mcs/homecare/pharmacy/pharmacy_read_matches.py、mcs/homecare/pharmacy/pharmacy_dispensing_comparison.py、mcs/homecare/pharmacy/pharmacy_dispensing_api.py
+
+#### 患者や職員を切り替えた後の接続案内と、曜日別の分担の再表示を修正
+
+- 分担の追加や訂正履歴の表示では、ほかの期間も読み込みます。表示後に分担や根拠が変わった場合は、最新の記録を確認できます。
+- 前日から続く変更と、期間を短くする前に登録した例外を引き続き表示します。保存時には患者ごとに全期間の版を照合します。
+- 根拠: mcs/views/local_chat/pharmacy_parts.js、mcs/views/local_chat/pharmacy_home_observations.js、mcs/views/local_chat/pharmacy_onsite_checks.js、mcs/views/local_chat/ui_kit.js、mcs/views/local_chat/pharmacy_life.js、mcs/homecare/pharmacy/pharmacy_life.py
+
+#### 持続注射や混注を変更したときにPCAの確認も見直す
+
+- 登録前と保存時に照合します。別の薬や期間の重ならない指示を変更しても、元の確認は維持します。
+- 根拠: #1642、mcs/homecare/pharmacy/pharmacy_instructions.py、tests/homecare/test_pharmacy_pca_confirmation.py
+
+#### 同じ薬の別の行にPCAや加工の確認が移る問題を修正
+
+- 薬を並べ替えたときは、紙の処方箋の同じ行を特定できるかを確かめます。薬を削除して別の行に同じ番号が付いても、行番号の一致だけでは以前の確認を引き継ぎません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_instructions.py、mcs/homecare/pharmacy/pharmacy_prescriptions.py、tests/homecare/test_pharmacy_pca_transfer.py
+
+#### 不均等な用量の時点コードだけが変わった場合も、前回の処方との差を表示
+
+- 一部のコードが空欄でも、量との対応を保ちます。すべて空欄のときは従来どおり量と単位だけを示します。旧形式の処方では、同じ版の紙の記録と一意に照合できた内訳だけにコードを添えます。
+- 処方の履歴で変更が表示上限を超えるときは、追加指示の案内と時点コードの変更を優先し、変更の総件数も示します。
+- 根拠: mcs/homecare/pharmacy/pharmacy_copy.py、mcs/homecare/pharmacy/pharmacy_prescriptions.py、mcs/homecare/pharmacy/pharmacy_drug_timeline.py、tests/homecare/test_pharmacy_portion_compare.py
+
+#### 処方を写す前に各回の用量と時点コードを確認できます
+
+- 一部にコードがなければ、その回に「空欄」と表示します。登録した処方で全回ともコードがなければ、従来どおり量と単位だけを表示します。
+- 根拠: mcs/views/local_chat/pharmacy_history.js、mcs/views/local_chat/pharmacy_lines.js、mcs/views/local_chat/pharmacy_read_review.js
+
+#### 追加指示の数量を補い、処方の変更に合わせて再確認できるように修正
+
+- 画面に表示できない項目を含む指示は、内容が欠けたまま反映されないよう引き続き保護します。
+- 前回の処方や調剤記録から引き継いだ指示は、今回の用法や日数などに合わせて確認し直すと、訂正した指示として扱います。
+- 根拠: mcs/views/local_chat/pharmacy_prep.js、mcs/views/local_chat/pharmacy_preparation_fields.js、tests/views/local_chat_dom/suites/rx_preparation_routes.js
+
+#### 散剤・液剤の仕上がり量と注射経路の矛盾を保存前に確認
+
+- 別包を除く各薬の製剤量と、加える賦形剤の量を照合します。1日量と全量の比較には、対象の内服薬に共通する服用日数を使います。期間や服用時点を限定した指示、溶解前後の指定、単位の異なる量、原薬量だけの記録では全量を推定しません。
+- 以前の指示で一部の薬の量が省略されていても、対象の処方行と指示が変わらなければ、元の記録を維持できます。注射経路の記載がない処方行には経路を自動で補いません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_instruction_complex.py、mcs/homecare/pharmacy/pharmacy_instructions.py
+
+#### 薬を入れ替えたときに以前の薬剤師確認が残る問題を修正
+
+- 加工と麻薬の追加投与の指示で、新たな薬剤師確認は保存する操作者本人に限ります。未確認の間は調剤を進められません。
+- 薬の並べ替えでは、登録時と今回の処方で対象の薬、分量、投与経路、服用時点などを照合します。新たに指定する由来は従来どおり患者と版を確認します。
+- 根拠: mcs/homecare/pharmacy/pharmacy_instructions.py、mcs/homecare/pharmacy/pharmacy_prescriptions.py、tests/homecare/test_pharmacy_instructions.py
+
+#### 処方の確認画面と編集欄で混合と追加指示の番号を統一
+
+- 解除の確認が必要な組には「元の混合」と元の番号を表示し、今回の混合と区別します。
+- 訂正欄を開いても入力内容は変わりません。混合の解除や薬剤師の再確認に必要な操作は従来どおりです。
+- 根拠: mcs/views/local_chat/pharmacy_prep.js、mcs/views/local_chat/pharmacy_rp_table.js、mcs/views/local_chat/pharmacy_rx_batches.js、mcs/views/local_chat/pharmacy_editor.js、mcs/views/local_chat/homecare.css、tests/views/local_chat_dom/suites/rx_prep.js、tests/views/local_chat_dom/suites/rx_review.js、tests/views/local_chat_dom/suites/rx_batches.js
+
+#### 処方の追加指示を開いても次の履歴と重ならないように修正
+
+- 追加指示を反映できないときは、直す欄に移動します。キーボードで操作するときも、同じ欄で理由を確認できます。
+- 根拠: mcs/views/local_chat/pharmacy_prep.js、mcs/views/local_chat/homecare.css、tests/views/local_chat_dom/suites/rx_preparation_routes.js
+
+#### 散剤の対象追加と注射の投与経路を指示の反映前に確認
+
+- 入力済みの分数や指示は保持します。前回の処方から複写した場合は、過去に省略された成分も再確認します。
+- 既存の注射指示で経路が食い違う場合は、指示を開いたまま経路を訂正できます。
+- 根拠: mcs/views/local_chat/pharmacy_prep.js、mcs/views/local_chat/pharmacy_preparation_fields.js、mcs/views/local_chat/pharmacy_infusion_fields.js、tests/views/local_chat_dom/suites/rx_preparation_routes.js
+
+#### 調剤グループを変更したときに以前の薬剤師確認が別の薬に移る問題を修正
+
+- グループ番号が同じでも、グループごとに対象の薬と服用時点を照合します。
+- 処方履歴にも、投与速度が体重あたりの指定なら「/kg」を表示します。加工方法や確認状態も入力時と同じ日本語で表示します。
+- 確認画面では、1容器分や1調製分と全量を区別します。配合順、比率の基準、希釈液量、仕上がり量、段階ごとの日数と服用時点も表示します。
+- 前回の処方から引き継いだ指示を再確認し、登録後にメモだけを直すときは、元の処方と版を維持します。
+- 根拠: mcs/views/local_chat/pharmacy_prep.js、mcs/views/local_chat/pharmacy_lines.js、mcs/views/local_chat/pharmacy_history.js、tests/views/local_chat_dom/suites/rx_prep.js
+
+#### 処方を訂正したときや前回の処方を使ったときも、服用時点を元の薬と照合
+
+- 複写した処方に元の処方箋の原本を添付しません。服用時点は、対応する元の行と用法・用量を照合して引き継ぎます。
+- 根拠: mcs/views/local_chat/pharmacy_editor.js、mcs/views/local_chat/pharmacy_rp_table.js
+
+#### 処方の登録結果と操作欄が重なる問題を修正
+
+- 案内があるときは、内容に合わせて処方入力欄の高さを調整します。登録や再送の条件は変わりません。
+- 根拠: mcs/views/local_chat/homecare.css
+
+#### 体験版のPRプレビューで承認した版と最新の変更を再確認
+
+- Cloudflare Accessの保護を調べる前後に、リポジトリとPR番号、現在の先頭とマージ候補のSHAをGitHubの応答と照合します。
+- 承認したSHAが先頭と異なる場合や、マージできるか判定できない場合は停止します。
+- 根拠: #1470、.github/workflows/careboard-demo.yml、scripts/development/careboard_demo/cloudflare/preview.py
+
+#### 体験版のPRプレビューで準備と失効候補の照合を手元で試せます
+
+- main からの手動確認で、PR番号、承認した先頭コミット、マージ候補と照合記録を突き合わせます。保護の確認後にもPRを調べ直します。
+- 有効期間は既定24時間、最長72時間です。上限は同時に3件、1件25 MiB、合計60 MiBです。
+- PRを閉じたときや定期確認では、引き継いだ台帳から期限切れ、終了、コミット変更の候補を調べます。Accessの設定は変更しません。
+- 根拠: #1470、scripts/development/careboard_demo/cloudflare/preview.py、.github/workflows/careboard-demo.yml
+
+#### 前回Doの転記前に追加指示の対象を確認
+
+- 用法にも確認が必要な場合は、まず対象の薬を特定できないことを知らせます。
+- 対象の薬が分からない処方を除いて候補が1件になったときは、処方元を選んでから写します。読み込み中に別の処方元が増えた場合も、勝手に転記せず選び直すように案内します。
+- 根拠: mcs/views/local_chat/pharmacy_editor.js、tests/views/local_chat_dom/suites/rx_previous_do.js
+
+#### 前回の処方から追加指示だけが変わったときも、保存前に違いを表示
+
+- 処方プレビューのAPIは、前回の処方を選べて、前回か今回に追加指示がある場合に限り、比較結果と対象行、比較した項目名を返します。前回の指示本文や確認者の情報は比較結果に含めません。
+- 剤、調製の組、混合は、それぞれの処方で対象の薬を確かめてから照合します。
+- 根拠: #1658、#1643、#1644、mcs/homecare/pharmacy/pharmacy_prescriptions.py、mcs/homecare/pharmacy/pharmacy_copy.py、mcs/homecare/pharmacy/pharmacy_instruction_diff.py、mcs/homecare/pharmacy/pharmacy_api.py、tests/homecare/test_pharmacy_prior_instructions.py
+
+#### 課題の原文で処方の該当行と変更理由を確認できるように修正
+
+- 関連付けた後に追加した評価は当時の変更理由に含めません。
+- 引用元を訂正した場合や理由を撤回した場合は、以前の引用文を表示しません。
+- 根拠: #1580、mcs/homecare/pharmacy/pharmacy_problems.py、mcs/views/local_chat/pharmacy_problems.js
+
+#### 公開結果が分からないときに同じ実行から照合を再開
+
+- 公開前の記録と公開結果を中央登録に引き継ぎます。再取得した各添付ファイルを、署名済みの計画とGitHubの証明の両方で照合します。
+- 保存記録がない再試行では、それまで一度も公開処理を始めていないことをGitHubの実行履歴で確認できる場合だけ、下書きの作成や公開に進みます。
+- 根拠: .github/workflows/release-publish.yml、scripts/development/release_publish.py、scripts/development/release_publish_artifacts.py
+
+#### 正式版の公開後に中断した検証と中央登録を再開できるよう修正
+
+- 下書きの全添付を確認し、署名済みの計画と予約にRelease IDを結び付けてから公開します。公開結果が不明な場合は、そのIDを1回だけ読み直します。公開を拒否された場合は停止します。
+- タグ、コミット、公開状態とすべての添付ファイルの名前・ID・サイズ・SHA-256を照合します。注釈付きタグは8段までたどり、循環や参照先の変更を拒否します。
+- 正式版と下書きの一覧を10件ずつ取得し、5,000件まで同じタグの重複を調べます。上限を超えた場合は停止します。
+- 確認結果に含まれる計画のハッシュ、予約ID、Release ID、確認時刻を中央登録の前に照合し、中央から返された登録記録も照合してから保存します。
+- Gitの作業ディレクトリが切り替わっても、作成時と検証時に同じ配布用ファイルを参照します。
+- 根拠: scripts/development/release_publish.py、scripts/development/release_publish_api.py、tests/meta/test_release_publish.py
+
+#### 処方箋とお薬手帳の本人確認を分け、調剤資料を選び直せるように修正
+
+- 処方箋を訂正する際も、関連付け済みの手帳を確認できます。調剤に関わる内容が変わる場合は、訂正前の薬の対応を新しい処方に引き継がず、再確認を案内します。
+- 根拠: mcs/homecare/pharmacy/pharmacy_dispensing_api.py、mcs/views/local_chat/pharmacy_registration.js
+
+#### 紙の原指示・登録処方・お薬手帳の調剤内容を分けて照合
+
+- 候補だけでは登録できません。薬剤師が対応する行と未対応の理由を選び、再表示した内容を確認すると、処方と調剤資料をまとめて保存します。
+- 後から紙を読み取った場合は、患者・処方元・手帳の出所を照合し、紙に明記された期限内に調剤日を交付日として登録した処方も候補に示します。日付の変更や自動の関連付けは行いません。
+- 分割調剤の回数は原指示の記載から確認し、手帳内の区切り番号からは推定しません。紙の原指示が変わらない訂正では原指示の版を増やしません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_api.py、mcs/homecare/pharmacy/pharmacy_dispensing_api.py、mcs/homecare/pharmacy/pharmacy_paper_lifecycle.py、mcs/homecare/pharmacy/pharmacy_read_matches.py
+
+#### 処方箋とお薬手帳の違いを確認して一緒に登録
+
+- 未照合の患者は原本で本人を確認します。事務職員による処方の転記と調剤資料の関連付けを区別します。
+- 処方履歴では関連する調剤資料ごとに対象の版と違いを表示します。後から届いた紙と同じ処方は、履歴から訂正するよう案内します。
+- 根拠: mcs/views/local_chat/pharmacy_editor.js、mcs/views/local_chat/pharmacy_registration.js、mcs/views/local_chat/pharmacy_history.js
+
+#### 処方箋QRの1回量・服用ごとの内訳と調剤の対象を登録前に確認
+
+- 1回量と回数の積、服用ごとの量の合計を分数も含めて正確に照合します。1回量と1日量を同時に変更した場合も、原本の1日量と回数に合わなければ登録を止めます。服用時点や回数を内訳の並びから推測しません。
+- 薬を並べ替えたり除外したりした後も、元の明細と照合します。粉砕の可否を確認する条件は変わりません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_jahis_rx.py、mcs/homecare/pharmacy/pharmacy_read_context.py、mcs/homecare/pharmacy/pharmacy_read_session.py
+
+#### QR読み取り後の確認で、追加指示とグループの不足を辿れるように変更
+
+- 確認中に削除した指示や、同じ位置に新しく入れた別の指示には、前の指摘を表示しません。
+- 根拠: mcs/views/local_chat/pharmacy_read_focus.js、mcs/views/local_chat/pharmacy_prep.js
+
+#### 処方量と薬価単位に換算した量を併記
+
+- 登録する用量に単位変換係数を1回だけ掛けます。分割調剤の今回数量や日数は重ねて掛けません。
+- 紙の原指示に換算先の単位がない場合は係数だけを示します。お薬手帳の調剤結果には処方の換算を適用しません。
+- 根拠: mcs/views/local_chat/pharmacy_lines.js、mcs/views/local_chat/pharmacy_history.js、mcs/views/local_chat/pharmacy_read_review.js、mcs/views/local_chat/pharmacy_editor.js、mcs/views/local_chat/pharmacy_registration.js
+
+#### v1.5.3 を新規導入・Mac再導入専用の正式版に限定
+
+- タグ CI の成功後に読み取り専用のジョブで対象を確認し、v1.5.3 では中央の受入登録と発行を開始しません。署名済み受入票を使う手動復旧でも同じ版を除外します。
+- ほかの版で中央へ渡す発行要求の作成時刻を、契約どおり Unix ミリ秒に修正しました。再試行時の要求 ID は変わりません。
+- 根拠: .github/workflows/release-publish.yml、scripts/development/build_request.py、scripts/development/collect_release_acceptance.py
+
+#### GitHubの正式公開に合わせて体験版とマニュアルを更新
+
+- タグだけの作成やプレリリースでは配信しません。同じ版を配信済みのマニュアルは再配信しません。
+- 体験版では、更新の計画時と配信を切り替える直前に、公開通知のRelease IDと最新の正式版のIDを照合します。GitHubのAPIに公開情報がまだ反映されていない場合も、旧版を再配信しません。
+- v1.5.3 の中央登録を省いたという通知だけでは、両サイトとも旧版を再配信しません。体験版を旧リポジトリ名で更新する場合も、現在の配布元で v1.5.3 の公開を確認します。
+- 根拠: .github/workflows/careboard-demo.yml、.github/workflows/machisoi-manual.yml、scripts/development/careboard_demo/cloudflare/deploy.py、scripts/development/release_site_publisher.py、scripts/development/manual_site/publish.py、docs/development/RELEASE_SITES.md
+
+#### 既存処方との照合で、選び直した行の差を確認画面に表示
+
+- 行の対応や理由を選び直すと前の比較結果を消し、すべての行を照合し直してから確認画面を開きます。患者や照合先が変わった場合は、前の確認内容で記録しません。
+- 根拠: mcs/views/local_chat/pharmacy_read_matches.js
+
+#### 報告書の下書きで点検前の案内を表示し、緊急訪問の依頼の空欄を両方確認できるように修正
+
+- 依頼の空欄が2つでも、出力時の回答は承認した行ごとに1つです。
+- 根拠: mcs/homecare/pharmacy/pharmacy_report_review.py、mcs/homecare/pharmacy/pharmacy_checklist_rules.py、mcs/views/local_chat/document_review.js
+
+#### 処方の対象薬を特定できないときも訪問と報告書で未確認の指示を表示
+
+- 対象を特定できない場合は指示の追加や削除を断定しません。比較元の対象が不明なときは比較元の処方も開けます。
+- 一包化などの調製グループで構成薬の行が欠けた場合も、原本の確認を促します。
+- 初回の処方で指示の対象薬が分からないときも、訪問画面、日別・月別の報告一覧、報告書の詳細に同じ注意を表示します。
+- 比較元のない処方でも、未確認の指示が指す行を表示順に合わせます。
+- 根拠: mcs/homecare/pharmacy/pharmacy_records_reports.py、mcs/homecare/pharmacy/pharmacy_instruction_diff.py、mcs/views/local_chat/pharmacy_dispensing.js、tests/homecare/test_pharmacy_instruction_correspondence.py、tests/homecare/test_pharmacy_work_instructions.py、tests/views/local_chat_dom/suites/dispensing.js
+
+#### 患者の範囲を切り替えられなかったときも、元の処方を開けます
+
+- 範囲の確認中は移動を待ちます。確認が終わった後に改めて押すと、職員、表示範囲、画面と対象の処方を確かめてから開きます。
+- 根拠: #1645、mcs/views/local_chat/homecare_registry.js、mcs/views/local_chat/homecare.js、mcs/views/local_chat/pharmacy_dispensing.js、tests/views/local_chat_dom/suites/dispensing.js
+
+#### 処方入力の比較で未測定の時間を空欄に
+
+- 推計と明示した時間は中央値やP90の対象から外し、試行の結果と安全上の問題は集計に残します。
+- 実機試験と職員の試行を分け、同じ条件で測った職員の正答時間だけを短縮目標と照合します。
+- 根拠: scripts/development/compare_rx_entry_ui.mjs、scripts/development/score_rx_entry.py
+
+#### 処方の剤ごとの要入力件数と、文字拡大時のタブの重なりを修正
+
+- 登録前に確認する欄を剤ごとに数えます。交付日など処方全体の欄は、各剤の件数に含めません。
+- 「候補にない薬」を選ぶと、コード種別と薬品コードをすぐに要入力に数え、F8で移動できます。
+- 処方を訂正するとき、医療機関や同じ薬のコメントを変えても、分量のエラーは消えません。分量を直しても日数が空欄なら、エラー一覧から日数の欄に移動できます。
+- 登録できる「不明（要確認）」の追加指示は、要確認の表示を残し、要入力には数えません。
+- 幅が足りないときは、タブの下で薬剤数と要入力の内訳をまとめて表示し、服用時点の表や原本を開く操作を次の行に移します。
+- 処方履歴の「直す」で文字を拡大したときも、「処方内容」などのタブと「服用時点の表」を重ねずに表示します。入力エラーをすべて直して一覧が閉じた後も、同じ配置を保ちます。
+- 根拠: mcs/views/local_chat/pharmacy_editor.js、mcs/views/local_chat/pharmacy_lines.js、mcs/views/local_chat/pharmacy_prep.js、mcs/views/local_chat/pharmacy_read_focus.js、mcs/views/local_chat/pharmacy_rp_table.js、mcs/views/local_chat/homecare.css、tests/views/local_chat_dom/suites/rx_read_focus.js
+
+#### 処方の入力中に、薬ごとの追加指示の変更点を表示
+
+- 数量の変更と比較できない項目が同じ薬にあれば、両方を表示します。処方日を消したり入力を変えたりしたら、古い比較結果を消します。
+- 入力した追加指示が確認結果から欠けていたら、登録へ進まず、入力内容を残します。
+- 狭い画面で一つの薬の欄が表示領域より高いときは、入力欄と変更理由が収まる範囲で表示位置をそろえます。
+- 根拠: mcs/views/local_chat/pharmacy_editor.js、mcs/views/local_chat/pharmacy_prep.js、mcs/views/local_chat/pharmacy_lines.js、mcs/views/local_chat/pharmacy_dispensing.js、mcs/views/local_chat/homecare.css、tests/views/local_chat_dom/rx_support.js、tests/views/local_chat_dom/suites/rx_prep.js、tests/views/local_chat_dom/suites/rx_marks.js、tests/views/local_chat_dom/suites/rx_review.js、tests/views/local_chat_dom/suites/rx_pagination.js、mcs/views/local_chat/pharmacy_rp_table.js
+
+#### QRから読み取った処方の入力不足と再確認を区別
+
+- 力価区分が読み取り時から空欄のままの場合や、手動で空欄にした場合は「不足」に数えます。
+- 薬品の変更で入力済みの力価区分が消えた場合は「再確認」に数えます。
+- 入力不足が0件でも、再確認が残っている間は登録できません。
+- 根拠: mcs/views/local_chat/pharmacy_editor.js、mcs/views/local_chat/pharmacy_lines.js、mcs/views/local_chat/pharmacy_read_focus.js、tests/views/local_chat_dom/suites/rx_read_focus.js
+
+#### 手入力とQR読み取りを切り替えたときに、選んだ処方だけを表示
+
+- 「手入力に戻る」「訂正に戻る」「下書きに戻る」「QR読み取りに戻る」で、再開する入力を区別します。手入力をたたんだときに、同じ処方に戻るボタンが二つ並ぶ問題を修正しました。
+- 入力を中断している間は、カメラが使えなくても、新しい手入力や前回Doへの切り替えを案内しません。中断した入力がない場合は手入力を選べます。前回の処方があれば前回Doも選べます。
+- QRで読み取った処方がまだ残っているときは、次に入力する処方を選べます。最後の1件を登録すると「登録した処方を調剤ボードで開く」に移ります。登録を待つ間に「訂正に戻る」や「下書きに戻る」に移った場合は、そのボタンにフォーカスを残します。
+- 手入力で登録すると、QR読み取りを中断しているときも、続けて前回Doを使えるときも、登録結果にフォーカスを移します。登録を待つ間に「手入力に戻る」などへ移った場合は、そのボタンにフォーカスを残します。
+- 根拠: mcs/views/local_chat/pharmacy_history.js、mcs/views/local_chat/pharmacy_scan.js、tests/views/local_chat_dom/suites/register_prescriptions.js、tests/views/local_chat_dom/suites/rx_reception.js、tests/views/local_chat_dom/suites/rx_u09_u12.js
+
+#### 処方の数量と単位を入力後も読みやすく
+
+- 狭い画面でも、剤形、用法、日数や回数の並びをTabキーで移る順にそろえました。横向きでは選んだ入力欄の下端まで見える高さを確保します。
+- 文字を拡大したときは処方日と入力欄を折り返し、工程タブと薬剤の操作が重ならないようにしました。狭い画面では訂正の案内も欄の下で折り返します。登録する値や確認手順は変わりません。
+- 根拠: mcs/views/local_chat/homecare.css、mcs/views/local_chat/pharmacy_lines.js、tests/views/local_chat_dom/suites/rx_usage_flow.js
+
+#### 持続注射の流量を比較できない理由を処方確認と履歴に表示
+
+- 入力した流量、単位、適用日時、出典はそのまま表示します。体重の推定や単位の自動換算は行いません。
+- 根拠: mcs/views/local_chat/pharmacy_lines.js、tests/views/local_chat_dom/suites/rx_prep.js
+
+#### 服用開始日が未確定の追加指示で交付日から日数を数える問題を修正
+
+- 保存前の確認、保存後の見込みと補正、薬の年表、残薬の計算、薬の照合で、処方全体・処方グループ・薬ごとの追加指示を同じ条件で参照します。
+- 服用日程の追加指示がない通常の処方は、これまでどおり開始日がなければ交付日を代用し、その旨を示します。
+- 根拠: #1633、mcs/homecare/pharmacy/pharmacy_expected.py、tests/homecare/test_pharmacy_schedule_period.py
+
+#### 服用スケジュールがある薬のお知らせと訪問時の申し送りを修正
+
+- 服用スケジュールの終了日、最後の指定日、漸増・漸減の最終段階の終了日、服用開始日と暦日数のいずれを使った場合も、薬局のお知らせを取得できます。
+- 朝と夕で服用期間が違うときは、それぞれの開始日と終了日を使います。同じ朝の指示が複数の期間に分かれている場合も、期間の合間には朝の予定を表示しません。
+- 朝の指示がない日も、夕の分が残る薬は確認できます。朝夕で量が違う薬や夕だけの外用薬は、引き続き確認が必要な薬として表示します。
+- 同じ日に朝と夕の頓用指示が確定していても、薬は処方行ごとに1件だけ表示し、その日の使用記録と照合します。
+- 頓用の指示に開始日と終了日があれば、両日を含む期間に表示します。未確定の指示に日付がなければ、処方行に記録した期間外に確認を求めません。開始日が分からない薬は、交付日から服用予定を補いません。
+- 根拠: #1633、mcs/homecare/pharmacy/pharmacy_notices.py、mcs/homecare/pharmacy/pharmacy_life_timeline.py、tests/homecare/test_pharmacy_schedule_notices.py
+
+#### 服用スケジュールに基づく見込み日と訪問候補の計算外表示を修正
+
+- 同じ薬の朝と夕で計算した終了日と記録上の終了日が重なったときは、指示の順序にかかわらず記録上の終了日を優先します。開始日が不明な期間を年表や残薬の計算に補いません。
+- 服用スケジュールが未確定の行や終了日を特定できない行を除いた見込みでは、訪問日を自動で提案しません。薬剤師が補正した日付の扱いは従来どおりです。
+- 根拠: #1633、mcs/homecare/pharmacy/pharmacy_expected.py、mcs/homecare/pharmacy/pharmacy_visit_candidates.py、mcs/views/local_chat/pharmacy.js、mcs/views/local_chat/pharmacy_routes.js、mcs/views/local_chat/pharmacy_drug_timeline.js
+
+#### 朝夕で服用期間が異なる薬の年表・見込み日・残薬の計算を修正
+
+- 年表では服用が続く範囲を最初の開始日から表示し、服用期間が離れている場合は間の日を含めません。各時点の終了日が分かる場合は、最後の終了日の翌日を次回処方の見込みに使います。
+- 開始日が「不明」の指示には処方行の開始日を当てはめません。朝夕で早い方の終了日が分かり、別の薬だけで残薬を計算すると薬切れの見込みが遅くなる場合は、その日を表示せず、残薬に基づく補正にも使いません。
+- 夕の指示が未確認でも、朝の終了日が分かれば、その日を残薬の計算に反映します。朝夕の服用期間が同じ場合は、従来どおり残薬の計算でその期間を一度だけ数えます。
+- 朝の開始日が分からなくても、夕の開始日と日数から期間が分かるときは、その期間を年表で空白と扱いません。計算した終了日は入力した日付と区別します。
+- 根拠: #1633、mcs/homecare/pharmacy/pharmacy_expected.py、mcs/homecare/pharmacy/pharmacy_matching.py、mcs/homecare/pharmacy/pharmacy_supply_observations.py、mcs/homecare/pharmacy/pharmacy_drug_timeline.py、tests/homecare/test_pharmacy_schedule_spans.py、tests/homecare/test_pharmacy_schedule_period.py
+
+#### 薬の年表で交付日と服用開始日を区別
+
+- 日付別の一覧では、開始日が不明な薬を服用期間が分かる薬と分け、記録上の終了日を過ぎたら表示しません。
+- 残薬から見込みを計算できない理由として、服用スケジュールが未確定の場合と、服用期間を特定できない場合を区別します。
+- 根拠: #1633、mcs/views/local_chat/pharmacy_drug_timeline.js、mcs/views/local_chat/pharmacy_previsit.js
+
+#### リリース前の照合で、履歴のIssue番号とPR番号を区別
+
+- 履歴の照合にはGitHubの issueOrPullRequest が返す __typename、number、url を使います。対象リポジトリや番号との不一致、重複、照合資料との矛盾があればリリース判定を止めます。
+- 履歴のために調べたIssueを今回の対象一覧に追加したり、今回の変更やレビューの根拠に使ったりしません。
+- 根拠: scripts/development/release_readiness_scope.py、scripts/development/release_readiness_git.py、tests/release/test_release_readiness_scope.py
+
+#### 設定の保存後に、常駐処理の稼働状態を確かめる方法を案内
+
+- 通知の接続を更新する場合は、再起動が終わったかどうかをまだ確認していないことも表示します。診断だけで試験通知を送ることはありません。
+- 根拠: mcs/ops/settings_cli.py、tests/ops/test_settings_cli.py
+
+#### 設定を保存したときの案内を一度だけ表示します
+
+- 通知の再起動を確認する手順や、保存後の反映に失敗したときの案内は引き続き表示します。
+- 根拠: mcs/ops/settings_cli.py
+
+#### スタンプ送信やまとめ配信の設定が画面移動後に反映された場合も利用可否を更新
+
+- 反映を確認した項目だけ未保存の表示を消し、ほかの項目の入力は残します。別の項目を保存しても、確認が済んでいない変更は「保存状態を確認」で引き続き確かめられます。
+- 結果の確認中にタブを切り替えても、設定に戻ると拒否された理由と次の操作が分かります。受付後に結果を取得できない間は、同じ項目への再送を防ぎます。
+- 配信元の再起動で変更を受け付けられなかった場合は、設定を開き直して選び直せます。利用可否の確認に失敗した場合は「利用可否を確認」で設定を再送せずに確かめられます。
+- 変更の結果をキーボードで再確認すると、結果の案内に移動します。確認中に辞書などの別の欄に移った場合は、そちらで操作を続けられます。
+- 根拠: mcs/views/local_chat/install_settings.js、mcs/views/local_chat/resident_session.js
+
+#### スタンプとまとめ配信の設定を再確認できるように修正
+
+- 同じ管理者がログインしている間に画面の有効期限が更新されても、配信元が変更を拒否したときは、設定を開き直して選び直せます。
+- 利用可否を確認しても、保存結果が分からない別の項目は保留のままです。入力内容を残し、その項目の結果を確認するまで再送を防ぎます。
+- 根拠: mcs/views/local_chat/install_settings.js
+
+#### 導入・運用のテナント種別を、初期設定で固定した職種の表示名に統一
+
+- 種別の表示名を設定一覧と一緒に取得し、共通画面に職種固有の名称を持たせないようにしました。
+- 根拠: mcs/ops/local_chat/local_chat_install_settings.py、mcs/views/local_chat/install_settings.js、tests/views/test_local_chat_install_settings.py、tests/views/local_chat_dom/suites/facilities.js
+
+#### 同じ薬が複数の処方元から出た場合も、年表にそれぞれの終了日を残します
+
+- 追加指示の開始日が不明なときは、別の欄の開始日で埋めず、服用期間の長さも推定しません。別の処方が先に終わっても、記録された終了日までの期間に重なる空白を年表に描きません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_drug_timeline.py
+
+#### 「今日」の詳細から依頼やシグナルの元の投稿を開けるように修正
+
+- 一覧の項目と照合でき、現在の閲覧範囲にある投稿だけを開きます。詳細を表示する権限がないときは、元の行に案内を表示します。
+- 記録する前に操作を取り消すと、元の状態を再び表示します。記録の結果が分からないときは、一覧での確認を案内します。
+- 狭い画面で文字を拡大しても本文を広く読めるよう、職員名と閲覧範囲を上下に並べ、下部メニューの6項目を1段にまとめました。長い職員名は名前を押すと全文を確認できます。
+- 「自分の担当」などに絞ると、「今日の対応」の見出しに範囲外の緊急件数を表示します。集計できないときはその状況を知らせます。狭い画面で文字を拡大すると、緊急件数とMCSの投稿に未取得がある部屋の数を見出しの下にまとめて表示します。
+- MCSからの取得範囲、解析、通知、既読化、記録の承認条件に変更はありません。
+- 根拠: mcs/views/local_chat/today.js、mcs/views/local_chat/boot.js、mcs/views/local_chat/homecare.css、mcs/views/local_chat/homecare.js
+
+#### 「今日」の一覧でMCSの確認項目と訪問業務の詳細を表示
+
+- 詳細を閉じたときや職員を交代したときは、その詳細から開いた長い見出しの全文も閉じます。
+- 患者名や用件を押すと、これまでどおり元の投稿やMCSの部屋、訪問の記録を直接開けます。記録の結果が分からない間は、行から別の画面へ移る前に結果の確認を促します。
+- MCSの根拠は「詳細」を押したときだけ保存済みの情報から読み込みます。詳細を見ても既読や対応済みにはなりません。MCSからの取得範囲、解析、通知、承認条件に変更はありません。
+- 根拠: mcs/views/local_chat/today.js、mcs/views/local_chat/pharmacy_visit_tasks.js、mcs/views/local_chat/homecare.css、mcs/views/local_chat/boot.js
+
+#### Macでの更新準備にかかる時間を短縮
+
+- 一度に読み込む量は合計2MiB、件数は256件までです。2MiBを超えるファイルは1件ずつ読み込みます。
+- 更新の計画時、適用時、適用後にそれぞれファイルを検証します。
+- 根拠: mcs/ops/update/update_preflight.py、scripts/mcs_upgrade.py
+
+#### 更新前の質問票で今の設定を維持する機能をまとめて選択
+
+- 既存の設定を確認できた機能だけを候補にします。他職種情報の取得、外部通知の送り先、外部AIや医薬品辞書の利用は引き続き個別に確認します。
+- CodexやClaude Codeでも候補は同じです。本人が選んだ項目だけを引き継ぎます。更新や外部送信、費用が発生する処理に必要な確認は変わりません。
+- 根拠: mcs/ops/setup/setup_survey.py、tests/ops/test_setup_survey.py、tests/ops/test_survey_entry.py
+
+#### 調剤の追加指示で、薬ごとの量と根拠を確認してから反映
+
+- 指定日、交互投与、漸増・漸減の段階、別包の理由と服用時点を入力できます。処方の行を並べ替えても薬と配合量の対応を保ちます。
+- 持続注射の時間単位、濃度、体重あたりの指定と、麻薬の追加投与量・間隔・交付形態を区別して表示します。
+- 加工や麻薬の追加投与で確認済みの指示を変更する場合は、薬剤師の確認状態を選び直します。前回の処方から薬剤師の確認や交付時の安全確認を引き継ぎません。
+- 根拠: mcs/views/local_chat/pharmacy_prep.js、mcs/views/local_chat/pharmacy_preparation_fields.js、mcs/views/local_chat/pharmacy_schedule_fields.js、mcs/views/local_chat/pharmacy_infusion_fields.js
+
+#### 訪問回数の集計対象を職種ごとの宣言と照合
+
+- 週と月の集計区分、その対象となる訪問の種類を職種モジュールの登録時に確認します。
+- 根拠: mcs/homecare/core/homecare_modules.py、tests/homecare/test_homecare_modules.py
+
+#### 患者情報が変わったときは、古い画面から訪問の進みを保存しない
+
+- 薬剤師の訪問で、出発・到着・中断・再開や、往診への同行、処方箋の「受け取りなし」、訪問の実施を記録するときに患者情報の変更を確かめます。「今日の訪問」から出発や到着を記録するときも同じです。
+- 患者情報が変わって保存できなかったときは、「保存しています…」の表示を消し、訪問の画面に入力内容を残します。保存の結果を確かめられないときは、未保存と断定しません。
+- 根拠: #435、mcs/homecare/pharmacy/pharmacy_visit_run.py、mcs/views/local_chat/pharmacy_flow.js、docs/specs/pharmacy-visit-run.md
+
+#### 追加指示から処方の該当行を開く
+
+- 患者、処方ID、版、行番号が一致する場合に限り、該当行に移動します。訂正後の別の版や、比較元と同じ位置にある今回の薬には移動しません。
+- 処方を開いても、薬剤師による確認や調剤の工程は記録されません。
+- 根拠: mcs/views/local_chat/pharmacy_dispensing.js、mcs/views/local_chat/pharmacy_history.js、mcs/views/local_chat/search_all.js
+
+#### 紙の処方箋の訂正と追加指示の確認漏れを防ぐ
+
+- 使用期限だけの訂正では再監査を求めません。紙の原指示を持たない処方の変更判定と、記録済みの工程・監査の履歴を維持します。
+- 訪問日までに交付された直近の有効な処方から、担当者用の確認事項を表示します。確定済みの報告書や提供記録は書き換えず、確認欄の内容は印刷に加えません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_dispensing.py、mcs/homecare/pharmacy/pharmacy_records_reports.py、mcs/views/local_chat/pharmacy_report_outputs.js
+
+#### 自局の調剤記録と旧版で関連付けた紙の処方箋の照合を修正
+
+- 関連付けたときに有効だった紙の原指示と、現在の原指示を照合します。各薬の行が一致することと、処方の版・取消状態を引き続き確認します。
+- 根拠: mcs/homecare/pharmacy/pharmacy_dispensing_comparison.py、mcs/homecare/pharmacy/pharmacy_dispensing_lifecycle.py
+
+#### 旧版で着手した調剤指図に不要な再監査を求める問題を修正
+
+- 旧版の調剤指図、残薬利用、疑義照会の反映先は、登録内容に加えて、その時点で有効だった紙の原指示と照合します。当時の指示を確認できない場合、現在の指示で補いません。
+- 取消済みの指図を含む履歴で同じ追加指示を参照している場合は、その版をまとめて読み込みます。
+- 根拠: mcs/homecare/pharmacy/pharmacy_dispensing.py、mcs/homecare/pharmacy/pharmacy_change_impact.py
 
 #### 設定画面を離れた後もスタンプ送信とまとめ配信の利用可否を確認
 
@@ -215,11 +911,11 @@
 - http_check.test.mjs と cloudflare_config.test.mjs に更新後の新規200・Content-Encoding異常・固定版CLI/lockfile整合のNode単体テストを追加。
 - 根拠: #1467、scripts/development/careboard_demo/http_check.mjs、scripts/development/careboard_demo/http_check.test.mjs、scripts/development/careboard_demo/cloudflare/local.mjs、scripts/development/careboard_demo/cloudflare_config.test.mjs
 
-#### 体験版の認証付きPRプレビュー検証と終了後の自動片付け経路を追加
+#### 体験版のPRプレビューで認証と片付け対象を事前確認
 
-- scripts/development/careboard_demo/cloudflare/preview.py を追加し、head/merge候補SHAと外部forkの拒否、Cloudflare Access 保護前提検証、private/no-store + noindex のプレビュー生成、上限付き管理台帳、close/merge/期限切れの自動削除を実装した。
+- scripts/development/careboard_demo/cloudflare/preview.py で対象のコミットと認証を確認します。外部のフォークは除外します。管理台帳の件数には上限があります。
 - site_layout.py と asset_store.js・worker.js・demo.js にプレビュー専用の Cache-Control: private, no-store、Cache Storage無効化、同一origin資格情報（認証失効・ログインHTMLの拒否を含む）を追加した。
-- .github/workflows/careboard-demo.yml に手動起動の preview・preview-cleanup ジョブと、同一repo PR close 時の main 向けリレーおよび schedule 掃除ジョブを追加した（本番シークレットは分離）。
+- .github/workflows/careboard-demo.yml の preview と preview-cleanup は事前確認に限ります。PRを閉じたときと定期実行時にも、候補を調べるだけで削除しません。
 - 根拠: #1470、.github/workflows/careboard-demo.yml、scripts/development/careboard_demo/cloudflare/preview.py、scripts/development/careboard_demo/cloudflare/deploy.py、scripts/development/careboard_demo/site_layout.py、scripts/development/careboard_demo/asset_store.js
 
 #### 体験版で入院の候補を採用するか判断できます
@@ -1666,7 +2362,7 @@
 #### 薬の変更理由を当時の処方行と根拠に結ぶ
 
 - 現在の処方行で「変更理由を追加」を選びます。訪問や照会を根拠にする場合は、先に年表の「変化のあった回」でその記録を結び付けます。
-- 「この処方の旧版に記録した理由（全行）」では、以前の版に記録した理由をまとめて確認できます。
+- 「この処方の旧版の理由と経過（全行）」では、旧版の処方行に結び付いた変更理由と実施確認・再評価の記録をまとめて確認できます。
 - 根拠: mcs/homecare/pharmacy/pharmacy_change_reasons.py、mcs/homecare/pharmacy/pharmacy_change_causes.py、mcs/views/local_chat/pharmacy_change_reasons.js
 
 #### 薬の変更理由で用法の補足を表示し、閲覧を拒否されたときは関連する表示を閉じる
@@ -2533,7 +3229,7 @@
 #### 急な訪問で空き時間の検索結果から職員を選びやすくしました
 
 - 検索した日付や時間の条件と合わない回答を受け取ったときは、空きがないと表示せず、もう一度読み込めるようにしました。
-- 根拠: #665、mcs/views/local_chat/urgent.js、tests/views/local_chat_dom/suites/coordination.js
+- 根拠: deaff64c3db891deba7814e0eaeb3beb8a33808f、mcs/views/local_chat/urgent.js、tests/views/local_chat_dom/suites/coordination.js
 
 #### 判定先を切り替えたときの患者概要の再利用と、意味解析の再試行を修正
 
@@ -2849,9 +3545,9 @@
 - 患者や職員を切り替えると検索語と結果を消します。検索語はURLや端末の履歴に残しません。検索に追加の推論や外部送信はありません。
 - 根拠: #1582、mcs/views/local_chat/patient_evidence_search.js
 
-#### 選んだ患者の訪問記録・処方・課題・投稿を検索
+#### 選んだ患者の訪問記録・処方・投稿を検索
 
-- 期間は最長731日です。訪問日、処方の発行日、課題の登録日、投稿日時で絞ります。情報を取得できないときは、一致する記録がない場合と区別します。
+- 期間は最長731日です。訪問日、処方の発行日、投稿日時で絞ります。薬学的課題は「登録内容」の「薬学的課題」で確認できます。情報を取得できないときは、一致する記録がない場合と区別します。
 - 検索語はURLや履歴に残しません。検索に推論や外部送信は使いません。患者との対応や記録の版が変わったときは、検索し直す必要があります。
 - 根拠: #1582、mcs/ops/local_chat/local_chat_evidence.py、mcs/homecare/pharmacy/pharmacy_evidence.py
 
@@ -3244,10 +3940,10 @@
 - 取込みが2つ以上のとき、実行記録の run.elapsed_s と run.overshoot_s を、取込みごとの割り当てではなく導出全体の期限から計算します。取込みが1つのときの値は変わりません。
 - 根拠: #1019、mcs/homecare/core/homecare_post_imports.py、mcs/ingest/run_stage_budget.py、mcs/ingest/run_derive.py
 
-#### 複数の職種の定型投稿の取込みを同時に動かせる仕組みに変更
+#### 複数の職種の定型投稿を順に取り込めるように変更
 
 - この版に入っている取込みは、薬局の1つだけです。
-- 取込みが2つ以上のときは、1回に読む投稿の上限（最大200件）と残り時間を等分し、結果・エラー・持ち越しを取込みの符号ごとに記録します。
+- 取込みが2つ以上のときは、残り時間から求めた件数（最大200件）を取込みの総数で割り、各取込みが読む投稿の上限を決めます（最低1件）。取込みを始めるたびに残り時間を残りの取込みで等分し、余った時間は後の取込みに回します。結果・エラー・持ち越しは取込みの符号ごとに記録します。
 - 取込みの宣言が無い構成で飛ばす理由 pharmacy_module_disabled は変わりません。
 - 根拠: #1019、mcs/ingest/run_derive.py、mcs/homecare/core/homecare_modules.py
 
@@ -3338,9 +4034,9 @@
 - 訪問日には範囲に入り、今日は範囲外の患者を一覧で押したときは、画面を移さず、その行に理由と「患者の範囲」を「全体」にすると開けることを表示します。時間表・巡回・会議・薬局業務・訪問の後工程・ほかの未集金の訪問から開くときも同じです。
 - 根拠: mcs/homecare/core/homecare_scope.py、mcs/homecare/core/homecare_api.py、mcs/homecare/core/homecare_outputs.py、mcs/homecare/core/homecare_visits.py、mcs/views/local_chat/schedule.js、mcs/views/local_chat/chat.js、mcs/views/local_chat/homecare.js、mcs/views/local_chat/pharmacy_parts.js、mcs/views/local_chat/pharmacy_visit_run.js、mcs/views/local_chat/pharmacy_visit_tasks.js
 
-#### ほかの職種の投稿から訪問の候補が出ないように修正
+#### 訪問の職種に応じて「実施」「中止」の候補を絞り込むように修正
 
-- 「その他の訪問」には、これまでどおり有効な全職種の語を使う。
+- 有効な職種に報告の語が1つもない場合、「その他の訪問」では職種の語で投稿を絞り込まない。
 - 日付・部屋・「実施」「中止」の判定と、候補を人が採用する手順は変わらない。
 - 根拠: mcs/homecare/core/homecare_post_suggestions.py、mcs/homecare/core/homecare_modules.py
 
@@ -3374,7 +4070,7 @@
 
 #### 外から受け取った文書の台帳を、職種モジュールが使えるように追加
 
-- 記録は追記だけで残します。新しい版を記録しても前の版は一覧に残り、誤りは打ち消しの記録で取り消します。打ち消すと前の版が今の版に戻り、期限のお知らせも、以前に確認済みにしていてもあらためて出ます。
+- 記録は追記だけで残します。新しい版を記録しても前の版は一覧に残り、誤りは打ち消しの記録で取り消します。新しい版を打ち消すと前の版が今の版に戻ります。前の版が通知の対象なら、以前に確認済みにしていても期限のお知らせが再び出ます。
 - 相手の名称は受け取ったときのものを残します。あとから事業所の名称を変えても変わりません。
 - 起動の範囲外の患者の記録は、読取りも追加も打ち消しもできません。版の名前・メモ・相手の名称は監査ログに写さず、版の名前とメモは記入の有無だけを残します。
 - 残すのは写しの記録だけです。正本の作成や外部への送信はしません。
