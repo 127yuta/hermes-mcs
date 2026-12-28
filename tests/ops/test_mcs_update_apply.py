@@ -1187,6 +1187,8 @@ def test_provider_rollback_block_after_reinstall_reports_forward_or_manual_recov
         updater, monkeypatch, completed, migration_stage):
     """A completed reinstall may resume forward; an interrupted one gets exact completion steps."""
     repo = _apply_env(updater, monkeypatch, cfg={"runtime_mode": "standalone"})
+    Path(mcs_util.CONF_PATH).write_text(json.dumps({"runtime_mode": "standalone",
+                                                   "install_args": ["--no-llm", "--no-plugin"]}))
     _git(repo, "reset", "-q", "--hard", "v1.0.0")
     target = _git(repo, "rev-parse", "v1.1.0^{commit}").stdout.strip()
     monkeypatch.setattr(update_discovery, "remote_tag_sha", lambda tag, **_kwargs: target)
@@ -1274,17 +1276,58 @@ def test_provider_rollback_block_after_reinstall_reports_forward_or_manual_recov
         steps = report["recovery_steps"]
         assert steps[0].endswith("mcs/ops/mcs_update.py status")
         assert "失敗原因" in steps[1]
-        assert "./install.sh --no-llm --no-services" in steps[2]
+        assert "./install.sh --no-llm --no-plugin --no-services" in steps[2]
         assert steps[3].endswith("mcs/ops/mcs_setup.py services")
         assert steps[4].endswith("mcs/ops/mcs_update.py reinstall-done")
         assert steps[5].endswith("mcs/ops/mcs_setup.py check")
         assert Path(updater.MARKER_PATH).exists()
 
 
-def test_reinstall_manual_steps_include_the_verified_saved_install_args(updater):
-    Path(mcs_util.CONF_PATH).write_text(json.dumps({"install_args": ["--no-brew"]}))
-    steps = update_apply._reinstall_manual_completion_steps({"install_args": ["--no-llm"]})
-    assert "./install.sh --no-brew --no-llm --no-services" in steps[2]
+@pytest.mark.parametrize("requested", [[], ["--no-llm"], ["--no-llm", "--no-brew"]])
+def test_reinstall_manual_steps_include_the_verified_saved_install_args(updater, requested):
+    Path(mcs_util.CONF_PATH).write_text(json.dumps({"install_args": ["--no-brew", "--no-llm"]}))
+    base, _ = updater._install_options_snapshot()
+    steps = update_apply._reinstall_manual_completion_steps({"install_args": requested, "install_options_base": base})
+    assert steps[2].endswith("./install.sh --no-brew --no-llm --no-services")
+
+
+@pytest.mark.parametrize("mode, saved, allowed", [
+    ("hermes", [], True), ("standalone", [], False), ("standalone", ["--no-llm"], False),
+    ("standalone", ["--no-plugin"], True), ("unknown", ["--no-plugin"], False),
+    ("hermes", ["--no-llm", "--no-brew"], False),
+])
+def test_manual_reinstall_accounts_for_implicit_flags_and_option_order(updater, mode, saved, allowed):
+    config = Path(mcs_util.CONF_PATH)
+    config.write_text(json.dumps({"runtime_mode": mode, "install_args": saved}))
+    before = config.read_bytes()
+    base, _ = updater._install_options_snapshot()
+    steps = update_apply._reinstall_manual_completion_steps({"install_args": [], "install_options_base": base})
+    assert ("./install.sh" in steps[2]) is allowed
+    assert ("reinstall-done" in " ".join(steps)) is allowed
+    assert config.read_bytes() == before
+
+
+@pytest.mark.parametrize("case", ["--no-llm", "--no-recovery", "changed", "missing", "invalid", "legacy", "no_base"])
+def test_reinstall_manual_steps_hold_when_direct_install_could_change_settings(updater, case):
+    config = Path(mcs_util.CONF_PATH)
+    saved = json.dumps({"install_args": ["--no-brew"]})
+    config.write_text("{}" if case in ("missing", "legacy") else saved)
+    if case == "legacy":
+        (Path(updater.DATA) / "install_options.json").write_text(saved)
+    base, _ = updater._install_options_snapshot()
+    entry = {"install_args": [case] if case.startswith("--") else []}
+    if case != "no_base":
+        entry["install_options_base"] = base
+    if case == "changed":
+        config.write_text('{"install_args": []}')
+    if case == "invalid":
+        config.write_text("{")
+    before = config.read_bytes()
+    steps = update_apply._reinstall_manual_completion_steps(entry)
+    assert steps[0].endswith("mcs/ops/mcs_update.py status")
+    assert "変更せず保持" in steps[1] and "担当者" in steps[2] and "照合" in steps[2]
+    assert not any(command in " ".join(steps) for command in ("install.sh", "mcs_setup.py", "reinstall-done"))
+    assert config.read_bytes() == before
 
 
 def test_reinstall_incomplete_escalation_preserves_manual_recovery_steps(updater):
