@@ -233,7 +233,7 @@ def _session_valid(db, actor_context, now):
         if not positive(session_id) or not _has_table(db, "staff_sessions"):
             return False
         row = db.execute(
-            "SELECT 1 FROM staff_sessions WHERE session_id=? AND staff_id=? "
+            "SELECT 1 FROM staff_sessions WHERE rowid=? AND staff_id=? "
             "AND revoked_at IS NULL AND expires_at>? AND (idle_deadline IS NULL OR idle_deadline>?)",
             (session_id, actor_context.get("staff_id"), now, now),
         ).fetchone()

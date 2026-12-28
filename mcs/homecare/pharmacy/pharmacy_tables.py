@@ -28,6 +28,12 @@ TABLES = {
     "pharmacy_state_reviews": Table(APPEND_ONLY),
     "pharmacy_hearing_facts": Table(APPEND_ONLY),
     "pharmacy_transcript_provenance": Table(APPEND_ONLY),
+    "pharmacy_transcript_claim_resolutions": Table(APPEND_ONLY),
+    "pharmacy_transcript_night_links": Table(APPEND_ONLY),
+    "pharmacy_transcript_promise_links": Table(APPEND_ONLY),
+    "pharmacy_transcript_reconfirmations": Table(APPEND_ONLY),
+    "pharmacy_transcript_next_questions": Table(APPEND_ONLY),
+    "pharmacy_transcript_candidate_decisions": Table(APPEND_ONLY),
     "pharmacy_brief_digests": Table(PROJECTION),
     "pharmacy_discharge_entries": Table(APPEND_ONLY),
     "pharmacy_problems": Table(MUTABLE_ROOT, audit="audited as pharmacy.problem.*"),
@@ -181,6 +187,12 @@ BACKUP_TABLES = {
     "pharmacy_paper_prescriptions": 80,
     "pharmacy_joint_multi_confirmations": 81,
     "pharmacy_transcript_provenance": 82,
+    "pharmacy_transcript_claim_resolutions": 83,
+    "pharmacy_transcript_night_links": 83,
+    "pharmacy_transcript_promise_links": 84,
+    "pharmacy_transcript_reconfirmations": 84,
+    "pharmacy_transcript_next_questions": 84,
+    "pharmacy_transcript_candidate_decisions": 85,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

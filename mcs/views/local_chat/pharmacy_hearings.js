@@ -529,6 +529,9 @@ function hearingPanel(row, current) {
       addon = hearingOrganization(patient, row, sourceCurrent, work.activeRows);
       choices.append(addon);
     }
+    if (typeof transcriptClinicalWorkspace === "function" && loaded.transcript_clinical) {
+      choices.append(transcriptClinicalWorkspace(loaded.transcript_clinical));
+    }
     if (latest) {
       const editor = el("details", null, "hc-details hearing-memo", el("summary", "保存した訪問メモ"), memo);
       editor.open = true;

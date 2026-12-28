@@ -308,6 +308,18 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
     ? "確定後や中止した訪問ではメモを振り分けられません。"
     : "振り分けの設定か準備が整っていません。メモを見ながら入力できます。";
   if (!conversation || ready) box.append(status, list);
+  if (conversation && typeof transcriptCandidatesPanel === "function") {
+    const candWrap = el("details", null, "hc-details", el("summary", "会話から確認候補を見る"));
+    const candBody = el("div");
+    candWrap.append(candBody);
+    let mounted = false;
+    candWrap.ontoggle = () => {
+      if (!candWrap.open || mounted) return;
+      mounted = true;
+      candBody.replaceChildren(transcriptCandidatesPanel(patient, visit, null, {guard: () => current()}));
+    };
+    box.append(candWrap);
+  }
   if (transcript && !existing) box.append(transcript.box);
   if (conversation && !ready && existing) box.hidden = true;
   return {box, related, decision, recoverMemo};

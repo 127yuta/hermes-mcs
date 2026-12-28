@@ -749,7 +749,7 @@ def test_va46_lifecycle_modes_va39_block_and_scope_guards(tmp_path):
             actor=actor,
         )["visit_id"]
         raw_seg = "合成薬DDはS1が朝に飲んだと述べました。"
-        aid = _seed_transcript(db, actor, patient, visit_id, raw_seg)
+        _seed_transcript(db, actor, patient, visit_id, raw_seg)
         ctx = {"staff_id": actor, "auth_method": "session"}
 
         # 1) VA45: 確定記録に会話原文・話者ラベル（S1）が混入していると VA39 検査で外部宛先を拒否

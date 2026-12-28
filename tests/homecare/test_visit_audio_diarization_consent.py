@@ -271,7 +271,7 @@ def test_device_session_revocation_and_missing_signin_block_diarization(world):
     now = time.time()
     with transaction(db):
         raw_token = sessions.create_session(db, actor, "staff@example", now=now)
-    session_id = db.execute("SELECT session_id FROM staff_sessions ORDER BY session_id DESC LIMIT 1").fetchone()[0]
+    session_id = db.execute("SELECT rowid FROM staff_sessions ORDER BY rowid DESC LIMIT 1").fetchone()[0]
     tag = sessions.recording_tag(raw_token)
 
     # 有効なサインイン端末は許可。
@@ -280,7 +280,7 @@ def test_device_session_revocation_and_missing_signin_block_diarization(world):
     assert diarization.allowed(db, inside, actor_context={"staff_id": actor, "auth_method": "none"}, now=now) is False
 
     # 端末取消（session revoked）後は即時不可。
-    db.execute("UPDATE staff_sessions SET revoked_at=? WHERE session_id=?", (now + 1, session_id))
+    db.execute("UPDATE staff_sessions SET revoked_at=? WHERE rowid=?", (now + 1, session_id))
     assert diarization.allowed(db, inside, actor_context=_session_ctx(actor, tag=tag, session_id=session_id), now=now + 2) is False
 
 

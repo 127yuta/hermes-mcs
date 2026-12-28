@@ -426,6 +426,16 @@ async function showOfficeSettings(savedKey = null) {
     models.type = "button";
     models.onclick = () => setScreen("office", {section: "local-ai"});
     sections.unshift(card("LLM稼働状況", [el("p", "ローカルAI・クラウドLLMの稼働状況、患者の処理状況、モデル切替と比較", "hc-quiet"), models]));
+    if (typeof buildAudioOpsPanel === "function") {
+      const openAudio = el("button", "訪問録音の稼働状況・比較・切替を開く", "text-button", {
+        type: "button",
+        onclick: () => setScreen("office", {section: "local-ai"}),
+      });
+      sections.splice(1, 0, card("訪問録音の運用管理", [
+        el("p", "音声モデルの稼働状況、固定合成比較、承認済み構成の切替を確認します。", "hc-quiet"),
+        openAudio,
+      ]));
+    }
   }
   if (canManageStampOperators()) sections.unshift(stampOperatorSettings(current));
   const mapSettings = isAdmin && hc.actor && hc.officeWide && hc.visitMap && !hc.readOnly &&

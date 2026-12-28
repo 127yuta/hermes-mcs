@@ -12,6 +12,44 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
   const details = el("details", null, "hc-details hearing-reuse", el("summary", "使う欄を選ぶ"));
   const body = el("div"), status = el("p", "", "state-note", {role: "status", tabIndex: -1});
   details.append(body, status);
+  if (fact?.source_kind === "transcript") {
+    if (typeof pharmacyTranscriptPromisePanel === "function") {
+      const wrap = el("details", null, "hc-details", el("summary", "約束を既存用件として登録"));
+      const inner = el("div");
+      wrap.append(inner);
+      let mounted = false;
+      wrap.ontoggle = () => {
+        if (!wrap.open || mounted) return;
+        mounted = true;
+        inner.replaceChildren(pharmacyTranscriptPromisePanel({patient, visit, fact, guard: () => current(), onSaved: refresh}));
+      };
+      details.append(wrap);
+    }
+    if (typeof pharmacyTranscriptSelectiveReusePanel === "function") {
+      const wrap = el("details", null, "hc-details", el("summary", "宛先別に必要範囲を個別再利用"));
+      const inner = el("div");
+      wrap.append(inner);
+      let mounted = false;
+      wrap.ontoggle = () => {
+        if (!wrap.open || mounted) return;
+        mounted = true;
+        inner.replaceChildren(pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds: [fact.fact_id], guard: () => current(), onSaved: refresh}).panel);
+      };
+      details.append(wrap);
+    }
+    if (typeof pharmacyTranscriptReconfirmationPanel === "function") {
+      const wrap = el("details", null, "hc-details", el("summary", "変更時の影響範囲を再確認"));
+      const inner = el("div");
+      wrap.append(inner);
+      let mounted = false;
+      wrap.ontoggle = () => {
+        if (!wrap.open || mounted) return;
+        mounted = true;
+        inner.replaceChildren(pharmacyTranscriptReconfirmationPanel({patient, visit, audioId: fact.source_id, guard: () => current()}).panel);
+      };
+      details.append(wrap);
+    }
+  }
   const params = {patient, visit: visit.visit_id, id: fact.fact_id};
   // A new visit version can still verify the old receipt. Only the submitting version may retry.
   const key = JSON.stringify([patient, visit.visit_id, visit.visit_date, fact.fact_id, fact.version]);

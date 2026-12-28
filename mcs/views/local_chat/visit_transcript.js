@@ -179,6 +179,47 @@ function visitTranscript(visit, patient) {
       item.legend = el("p", "波線の語は処方と辞書に見つからない語です。", "hc-quiet", {hidden: true});
       item.ol = el("ol", null, "transcript-segments");
       section.append(item.legend, item.ol);
+      if (typeof transcriptTriageBar === "function" || typeof speakerRoleAssignmentPanel === "function") {
+        const tools = el("details", null, "hc-details transcript-review-tools", el("summary", "要確認箇所・話者の確認"));
+        const toolsBody = el("div");
+        tools.append(toolsBody);
+        let mounted = false;
+        tools.ontoggle = () => {
+          if (!tools.open || mounted) return;
+          mounted = true;
+          const nodes = [];
+          if (typeof transcriptTriageBar === "function") {
+            nodes.push(transcriptTriageBar({
+              visit,
+              patient,
+              audioId: row.audio_id,
+              version: row.version,
+              segments: item.items,
+              speakerData: item.speakerPage || null,
+              hasGap: row.has_gap,
+              hasMorePages: item.next != null,
+              playable: row.playable,
+              onJumpSegment: ref => {
+                const seg = item.rows.get(ref.segment_n);
+                seg?.focus?.();
+                seg?.scrollIntoView?.({block: "nearest"});
+              },
+            }));
+          }
+          if (typeof speakerRoleAssignmentPanel === "function") {
+            nodes.push(speakerRoleAssignmentPanel({
+              visit,
+              patient,
+              audioId: row.audio_id,
+              version: row.version,
+              playable: row.playable,
+              onUpdated: () => reload(),
+            }));
+          }
+          toolsBody.replaceChildren(...nodes);
+        };
+        section.append(tools);
+      }
     }
     return section;
   }
@@ -202,12 +243,20 @@ function visitTranscript(visit, patient) {
       return false;
     };
     let page;
+    const pageAfter = item.items.length ? item.items[item.items.length - 1].n : null;
     try {
       page = await api("hc/transcript-segments", params({audio: item.row.audio_id, version: item.row.version,
-        after: item.items.length ? item.items[item.items.length - 1].n : null}), {signal: item.signal});
+        after: pageAfter}), {signal: item.signal});
     } catch (error) {return failed(error);}
     if (!current()) return false;
     if (!Array.isArray(page?.items)) return failed();
+    if (typeof fetchPageSpeakers === "function" && item.row.diarization_state && item.row.diarization_state !== "none") {
+      item.speakerPage = await fetchPageSpeakers(
+        params({audio: item.row.audio_id, version: item.row.version, after: pageAfter, limit: 100}),
+        {signal: item.signal},
+      );
+      if (!current()) return false;
+    }
     if (item.marks === null) item.marks = await transcriptMarks(item.row);
     if (!current()) return false;
     item.items.push(...page.items);
@@ -239,7 +288,17 @@ function visitTranscript(visit, patient) {
     const ranges = focus ? [{...focus, focus: true}, ...marks] : marks;
     const li = el("li", null, "transcript-segment", {tabIndex: -1});
     li.dataset.n = String(segment.n);
-    li.append(el("span", transcriptTime(segment.start_sample), "transcript-time"), transcriptText(segment.text, ranges));
+    li.append(el("span", transcriptTime(segment.start_sample), "transcript-time"));
+    if (typeof audioSpeakerBadge === "function" && item.speakerPage) {
+      const badge = audioSpeakerBadge(item.speakerPage.spans_by_segment?.[segment.n] || null, {
+        recordingIndex: item.index ?? 0,
+        diarizationState: item.speakerPage.diarization_state,
+        hasGap: item.row.has_gap,
+        host: li,
+      });
+      if (badge) li.append(badge);
+    }
+    li.append(transcriptText(segment.text, ranges));
     if (item.row.playable) {
       const play = el("button", `${transcriptTime(segment.start_sample)} から聞く`, "text-button transcript-play", {type: "button"});
       play.onclick = () => listen(item, segment, play);

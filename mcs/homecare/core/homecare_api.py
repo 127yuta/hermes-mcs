@@ -1849,7 +1849,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
         homecare_auth.require_level(entry["level"])
         return registry.module(module).api.write(db, sub_op, body, actor=body.get("actor"), registry=registry,
                                                  staff_id=(actor_context or {}).get("staff_id"), allowed=allowed,
-                                                 care_events=care_events)
+                                                 actor_context=actor_context, care_events=care_events)
 
 
 def _write_declaration(registry, op):

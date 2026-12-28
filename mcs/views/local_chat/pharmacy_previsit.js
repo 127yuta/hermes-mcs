@@ -298,10 +298,27 @@ function previsitContactDocument(sheet) {
 }
 function previsitDetails(patientId, current, sheet) {
   const contact = previsitContactDocument(sheet);
+  const nextQuestions = typeof pharmacyTranscriptNextQuestionsPanel === "function" ? (() => {
+    const panel = el("details", null, "hc-details", el("summary", "前回からの聞き残し・次回確認質問"));
+    const body = el("div");
+    panel.append(body);
+    let mounted = false;
+    panel.ontoggle = () => {
+      if (!panel.open || mounted) return;
+      mounted = true;
+      body.replaceChildren(pharmacyTranscriptNextQuestionsPanel({
+        patient: patientId,
+        targetVisit: sheet.comparison_visit || null,
+        guard: current,
+      }).panel);
+    };
+    return panel;
+  })() : null;
   return el("div", null, "previsit-lines", ...(contact ? [contact] : []), rxMentionReview(patientId),
     pharmacyHomeObservations(patientId, current), pharmacyLifeTimeline(patientId, current),
     pharmacyDischarge(patientId, current, sheet.discharge),
-    pharmacySymptoms(patientId, current));
+    pharmacySymptoms(patientId, current),
+    ...(nextQuestions ? [nextQuestions] : []));
 }
 async function previsitPrescription(patientId, source) {
   if (!Number.isSafeInteger(source.prescription_id) || source.prescription_id < 1 ||

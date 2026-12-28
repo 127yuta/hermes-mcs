@@ -1419,12 +1419,36 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const contacts = contactsEnabled() ? contactFollowups(signal, header.read) : null;
   if (contacts) queue.before(contacts);
   if (typeof attachTodayCollabStrip === "function") attachTodayCollabStrip(host, signal, header.read);
-  let board = null;
-  const visits = hc.enabled ? todayVisitLine(signal, header.read, (rows, date) => board?.show(rows, date)) : null;
+  let board = null, todayRows = [];
+  const visits = hc.enabled ? todayVisitLine(signal, header.read, (rows, date) => {
+    todayRows = Array.isArray(rows) ? rows : [];
+    board?.show(rows, date);
+  }) : null;
   const visitContacts = visits && contactsEnabled() ? visitContactPanel(signal, header.read, contactTarget?.visitContact) : null;
+  const audioResume = visits && typeof visitAudioReviewResumeCard === "function" ? (() => {
+    const panel = el("details", null, "hc-details today-audio-resume", el("summary", "録音の確認再開"));
+    const body = el("div");
+    panel.append(body);
+    let mountedKey = "";
+    panel.ontoggle = () => {
+      if (!panel.open) return;
+      const ids = todayRows.map(v => v.visit_id).filter(id => Number.isSafeInteger(id) && id > 0);
+      const key = ids.join(",");
+      if (mountedKey === key && body.childNodes.length) return;
+      mountedKey = key;
+      const meta = Object.fromEntries(todayRows.map(v => [v.visit_id, {patient_id: v.patient_id, name: v.patient_name || ""}]));
+      body.replaceChildren(visitAudioReviewResumeCard({
+        visitIds: ids,
+        staffId: hc.actor,
+        visitMeta: meta,
+        onOpenVisit: (item, target) => setScreen("visits", {date: item.visit_date, audioResume: {visitId: item.visit_id, ...target}}),
+      }));
+    };
+    return panel;
+  })() : null;
   if (visits) {
     board = todayBoard(signal, visits.reread, boardTarget, contacts);
-    host.prepend(visits.line, board.box, ...(visitContacts ? [visitContacts] : []));
+    host.prepend(visits.line, board.box, ...(audioResume ? [audioResume] : []), ...(visitContacts ? [visitContacts] : []));
   }
   host.prepend(staleBand());
   hcMain(host);

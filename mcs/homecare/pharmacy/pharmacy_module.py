@@ -53,6 +53,9 @@ INFERENCE_CONTRACTS = {
         extra_fields=frozenset({"retention", "review"}),
         validate_report=_validate_visit_conversation_report,
         check_level=_check_visit_conversation_level),
+    "pharmacy.transcript_candidates": inference_contract.InferenceContract(
+        corpus=("homecare_transcript_candidates_cases.json",
+                "fa48641f44fdf994d4a7751287650131a2dbc34813c7b0b8e8902216d2aedadb")),
 }
 
 AUDIT_FIELD_LABELS = {
@@ -197,6 +200,13 @@ MODULE = Module(
         "pharmacy.report-copy.mark": "報告書を薬歴へ写した印の記録",
         "pharmacy.report-copy.reverse": "報告書を薬歴へ写した印の打ち消し",
         "pharmacy.joint_multi.confirm": "同時訪問・複数名訪問の確認記録",
+        "pharmacy.transcript.claim_resolution": "訪問会話の申告差異の判断記録",
+        "pharmacy.transcript.night_link": "訪問会話の夜間・頓用情報の関連付け",
+        "pharmacy.transcript.promise_link": "訪問会話の約束からの既存用件登録",
+        "pharmacy.transcript.selective_reuse": "訪問会話の宛先別個別再利用",
+        "pharmacy.transcript.reconfirmation": "訪問会話由来情報の変更影響再確認",
+        "pharmacy.transcript.next_question": "次回訪問前の確認質問の記録",
+        "pharmacy.transcript_candidate.decide": "訪問会話の確認候補の採否記録",
     },
     audit_nouns={
         "pharmacy": "薬局の記録",

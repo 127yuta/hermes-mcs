@@ -271,10 +271,13 @@ function audioBand() {
   const button = (text, tone, onclick) => el("button", text, tone === "primary" ? "button button-primary" : "text-button",
     {type: "button", onclick});
   audioBandState = {node,
-    recording({stop, revoke}) {
+    recording({stop, revoke, visit = null, patient = null, getAudioState = null}) {
       node.hidden = false; node.classList.add("is-recording");
       title.textContent = "会話を録音中"; clock.textContent = audioClock(0); notice.textContent = "";
       buttons.replaceChildren(button("録音を止める", "primary", stop), button("同意を取り消す", "text", revoke));
+      if (typeof audioBandMarkControl === "function" && visit && patient && getAudioState) {
+        audioBandMarkControl({visit, patient, getAudioState}).mountInto(buttons);
+      }
       buttons.firstChild.focus({preventScroll: true});
     },
     tick(seconds) {clock.textContent = audioClock(seconds);},
@@ -501,7 +504,13 @@ function visitRecorder(visit, patient) {
     document.addEventListener("visibilitychange", away);
     globalThis.addEventListener?.("pagehide", away);
     const band = audioBand();
-    band.recording({stop: () => end("stopped"), revoke});
+    band.recording({
+      stop: () => end("stopped"),
+      revoke,
+      visit,
+      patient,
+      getAudioState: () => live ? {audio_id: live.audioId, samples: live.samples, visit_version: data.visit_version, recording: !live.closing} : null,
+    });
     // The row closed, the visit run closed or the patient's screen was left: what was recorded is sent, then it stops
     // as a person's stop. Asked when the screen changes, and every half second with the clock.
     live.watch = () => {if (live && !live.closing && !audioShown(box)) end("closed");};
@@ -605,6 +614,28 @@ function visitRecorder(visit, patient) {
     audioBand().ended(status.textContent);
     current.done();
     audioChanged(visit.visit_id, {released: true});
+    if (typeof audioStopSummaryView === "function" && box.isConnected && current.audioId) {
+      box.querySelector(".visit-audio-stop-summary")?.remove();
+      const summaryPanel = el("details", null, "hc-details visit-audio-stop-summary", el("summary", "停止後の録音状態・印を確認"));
+      const summaryBody = el("div");
+      summaryPanel.append(summaryBody);
+      let loadedSummary = false;
+      summaryPanel.ontoggle = async () => {
+        if (!summaryPanel.open || loadedSummary) return;
+        loadedSummary = true;
+        const summary = await audioRead("hc/audio-stop-summary", {
+          patient: visit.patient_id,
+          visit: visit.visit_id,
+          audio: current.audioId,
+          client_sent_samples: current.samples,
+        });
+        if (!summaryPanel.isConnected) return;
+        summaryBody.replaceChildren(summary
+          ? audioStopSummaryView(summary)
+          : el("p", "停止後の録音状態を読み込めませんでした。", "hc-quiet"));
+      };
+      status.after(summaryPanel);
+    }
     if (box.isConnected) draw().catch(() => {});
   }
   // Ends the recording; resolves once the Mac has been told. "stopped" and "closed" send what was recorded first.
