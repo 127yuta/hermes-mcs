@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 with patch.object(sys, "path", [str(ROOT / "scripts/development"), str(ROOT / "tests/meta"), *sys.path]):
+    import release_readiness_policy as policy
     import release_readiness_publication as check
     from test_manual_publish import COMMIT, HEAD, OID, registration
 
@@ -247,6 +248,13 @@ class PublicationTest(unittest.TestCase):
         self.assertTrue(report["first_delivery_verified"])
         self.assertFalse(report["publication_verified"])
         self.assertFalse(report["publish_eligible"])
+        pins = dict(merged_sha=COMMIT, release_sha=COMMIT, published_sha=COMMIT)
+
+        def follow_up(result):
+            accepted = policy.decide(technical=True, production=True, final=COMMIT, publication=result)
+            return policy.next_steps("operate", accepted, pins, {}, {}, prepared=True, publication=result)
+
+        self.assertEqual(follow_up(report), ["review_post_publication_health"])
         for field, change in (("build", {"prepared": False}), ("build", {"both_sites_verified": False}),
                               ("run", {"head_sha": HEAD}), ("deploy", {"conclusion": "success"}),
                               ("artifact", {"name": "careboard-site-53-1"})):
@@ -263,6 +271,7 @@ class PublicationTest(unittest.TestCase):
         self.assertTrue(state["demo_verified"])
         self.assertFalse(state["manual_verified"])
         self.assertFalse(state["first_delivery_verified"])
+        self.assertEqual(follow_up(state), ["verify_first_delivery"])
         later = observations()
         later["build"] = facts["build"]
         del later["publisher"]

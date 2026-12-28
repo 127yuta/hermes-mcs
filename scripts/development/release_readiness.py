@@ -175,13 +175,50 @@ def _publication_history(result, prior, online):
         if online and not result["tag_exists"]:
             raise ValueError("tag_mismatch")
         result["tag_exists"] = True
-    for key in ("tag_object", "release_id"):
+    for key in ("tag_object", "release_id", "install_receipt"):
         old = previous.get("refs", {}).get(key)
         if old is None:
             continue
         if online and result["refs"].get(key) != old:
             raise ValueError("historical_pin_changed")
         result["refs"][key] = old
+
+
+def _install_sequence(pins, approvals, log, production, publication, observations, *, online, now):
+    """Bind both push runs to the verified production window and the GitHub publication time."""
+    if not online or not pins["merged_sha"] or not pins["release_sha"]:
+        production["blockers"].append("production_main_unconfirmed")
+    if "production" not in approvals:
+        production["blockers"].append("production_scope_unconfirmed")
+    if "production" in log and log["production"]["sha"] != pins["release_sha"]:
+        production["blockers"].append("production_target")
+    end = production["after_update"].get("after_end_at")
+    published = production["published_at"]
+    if published and ((end or 0) > published or (production["applied_at"] or 0) >= published):
+        production["blockers"].append("production_after_publication")
+    production["blockers"] = sorted(set(production["blockers"]))
+
+    pending = []
+    if publication["tag_exists"] and "tag" not in approvals:
+        pending.append("tag_scope_unconfirmed")
+    for action, exists in (("tag", publication["tag_exists"]), ("publish", pins["published_sha"])):
+        if action in log and log[action]["status"] != ("verified" if exists else "absent"):
+            pending.append("reconcile_" + action)
+    if publication["tag_checks"]:
+        try:
+            # created_at belongs to the original push, even when the selected attempt is a rerun.
+            for key in ("ci", "install"):
+                run = observations[key]["run"]
+                start, finish = (datetime.fromisoformat(run[k]) for k in ("created_at", "updated_at"))
+                if not (start.utcoffset() is not None and finish.utcoffset() is not None and end
+                        and end <= start.timestamp() <= finish.timestamp() <= (published or now.timestamp())):
+                    raise ValueError("tag_check_time")
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            pending.append("tag_check_time")
+    publication["blockers"].extend(pending)
+    if pending or production["blockers"]:
+        for key in ("reinstall_eligible", "reinstall_verified", "demo_verified", "manual_verified"):
+            publication[key] = False
 
 
 def assess(repo, version, candidate, facts, *, mode, previous_tag=None, online=False, prior=None, now=None):
@@ -263,10 +300,15 @@ def assess(repo, version, candidate, facts, *, mode, previous_tag=None, online=F
     _publication_history(publication, prior, online)
     publication["immutable_enabled"] = observations.get("immutable_enabled") if online else None
     publication["site_settings"] = {k: observations[k]["enabled"] if online else None for k in ("demo", "manual")}
+    if publication["install_only"]:
+        publication["site_settings"]["manual_missing"] = observations["manual"].get("missing") if online else None
+        _install_sequence(pins, approvals, log, production, publication, observations, online=online, now=now)
     if not released or pins["published_sha"] != pins["release_sha"]:
         for key in ("publication_verified", "github_verified", "reinstall_verified", "demo_verified", "manual_verified",
                     "first_delivery_verified"):
             publication[key] = False
+        if released or pins["published_sha"]:
+            publication["reinstall_eligible"] = False
     acceptance = policy.decide(technical=not technical, production=not production["blockers"],
                                final=online and pins["release_sha"], publication=publication)
     blockers = technical + data["blockers"] + production["blockers"] + publication["blockers"]

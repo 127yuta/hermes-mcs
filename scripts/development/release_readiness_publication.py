@@ -19,6 +19,7 @@ finally:
     sys.path.pop(0)
 
 PUBLISH_INPUTS = ("release-core.json", "compatibility-payloads.json")
+ACTIONS_BOT_ID = 41898282
 SITE_OPERATIONS = {
     "demo": ("register_patient", "visit_map", "save_memo", "prescription_history", "reset"),
     "manual": ("contents", "search", "zoom", "copy_prompt", "archive", "updates"),
@@ -33,6 +34,39 @@ def _object(value):
 
 def _passed(results, keys):
     return all(_object(results).get(key) is True for key in keys)
+
+
+def _check_author(document):
+    # release-notes.yml creates the draft. The repository owner uploads the two files.
+    author = document["author"]["id"]
+    install.require(type(author) is int and author == ACTIONS_BOT_ID, "unexpected release author")
+
+
+def install_draft(api, commit, ci_id, install_id, *, checks=None):
+    """Resolve the unique draft by ID. The public tag endpoint can return 404 for a draft."""
+    number = None
+    for page in range(1, 101):
+        rows = api(f"releases?per_page=100&page={page}")
+        install.require(isinstance(rows, list) and len(rows) <= 100, "invalid release list")
+        for row in rows:
+            install.require(isinstance(row["tag_name"], str) and row["tag_name"], "invalid release tag")
+            if row["tag_name"] == install.TAG:
+                install.require(number is None and row["draft"] is True and install.positive(row["id"]),
+                                "ambiguous draft")
+                number = row["id"]
+        if len(rows) < 100:
+            break
+    else:
+        raise ValueError("incomplete release list")
+    install.require(number is not None, "missing draft")
+    tagged = api(f"releases/tags/{install.TAG}", allow_missing=True)
+    install.require(tagged is None or tagged["draft"] is True and tagged["id"] == number, "conflicting release")
+    pin = published_release._pin(api, install.TAG, commit, number, None)
+    document = api(f"releases/{number}")
+    _check_author(document)
+    files = install.assets(api, pin, document, ci_id, install_id, draft=True, checks=checks)
+    # Empty or interrupted uploads may be completed by the operator. Public proof requires both files.
+    return number, install.uploaded(document["assets"], files, partial=True)
 
 
 def _registration(snapshot, record, release, now):
@@ -90,10 +124,14 @@ def _site(name, site, tag, commit, first, blockers, *, manual_approved=False):
     target = demo.settings() if name == "demo" else {"worker": manual.WORKER, "url": f"https://{manual.HOST}/"}
     checks = ("content", "headers", "marker") + (("not_found",) if name == "manual" else ())
     version_id = site.get("version_id")
-    operator = tag == install.TAG and name == "manual" and site.get("route") == "operator"
     enabled = site.get("enabled") is True
-    if operator:
-        enabled = manual_approved and site.get("enabled") is False and _passed(site.get("checks"), ("account",))
+    if tag == install.TAG and name == "manual":
+        operator = site.get("route") == "operator"
+        missing = site.get("enabled") is False and site.get("missing") is True
+        if not missing and (operator or not enabled):
+            blockers.append("manual_route_unavailable")
+        if operator:
+            enabled = manual_approved and missing and _passed(site.get("checks"), ("account",))
     valid = True
     for check, result in (
         ("settings", first and name == "manual" or enabled),
@@ -157,7 +195,8 @@ def check_publication(version: str, release_sha: str, facts: dict, *, now: datet
     settings = _passed(config, ("main_only", *REQUIRED_VARS))
     inputs = _passed(config, PUBLISH_INPUTS)
     immutable_ready = facts.get("immutable_enabled") is True
-    approved = dedicated and facts.get("distribution") == install.DISTRIBUTION and facts.get("approved") is True
+    declared = dedicated and facts.get("distribution") == install.DISTRIBUTION
+    approved = declared and facts.get("approved") is True
     if dedicated and not approved:
         blockers.append("install_only_scope")
     if not first and not immutable_ready:
@@ -178,12 +217,19 @@ def check_publication(version: str, release_sha: str, facts: dict, *, now: datet
         pass
     if not release:
         blockers.append("github_release")
+        if declared and tag_checks:
+            try:
+                refs["release_id"], refs["draft_asset_ids"] = install_draft(
+                    read, release_sha, refs["ci"]["run_id"], refs["install"]["run_id"], checks=refs)
+            except _INVALID:
+                blockers.append("install_draft")
     verified = _passed(facts.get("github_checks"), ("title", "body", "assets", "display"))
     if not verified:
         blockers.append("github_checks")
 
     if dedicated and immutable:
         try:
+            _check_author(document)
             refs["install_receipt"] = install.verify_public(read, release, document, checks=refs)
         except _INVALID:
             blockers.append("install_receipt")
@@ -214,16 +260,17 @@ def check_publication(version: str, release_sha: str, facts: dict, *, now: datet
 
     registered = "publisher" in refs
     eligible = tag_checks and immutable_ready and (release is None or immutable)
-    reinstall = approved and eligible and verified and "install_receipt" in refs
+    reinstall_eligible = approved and eligible and ("draft_asset_ids" in refs or "install_receipt" in refs)
+    reinstall = reinstall_eligible and verified and "install_receipt" in refs
     # A partially completed launch may have left one healthy Worker. Preserve that observation.
     delivered = release is not None and (not first or (tag_checks and "build" in refs)) and (not dedicated or reinstall)
     demo_verified = delivered and "demo" in refs
     manual_verified = delivered and "manual" in refs and (first or registered or reinstall)
     return {
-        "install_only": dedicated,
+        "install_only": dedicated, "first_delivery": first,
         "tag_exists": _object(facts.get("github")).get(f"git/ref/tags/{tag}") is not None,
         "tag_checks": tag_checks, "publish_eligible": not dedicated and eligible and settings and inputs,
-        "reinstall_eligible": approved and eligible, "reinstall_verified": reinstall,
+        "reinstall_eligible": reinstall_eligible, "reinstall_verified": reinstall,
         "github_verified": release is not None and verified, "publication_verified": registered,
         "demo_verified": demo_verified, "manual_verified": manual_verified,
         "first_delivery_verified": first and demo_verified and manual_verified and "first_delivery" not in blockers,

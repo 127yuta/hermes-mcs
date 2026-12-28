@@ -327,13 +327,16 @@ class StateTest(unittest.TestCase):
         pin = {"tag": "v1.5.2", "commit": OLD, "release_id": 1, "tag_object": OLD}
         prior["inventory"]["previous"] = pin
         prior["publication"]["tag_exists"] = True
-        prior["publication"]["refs"] = {"tag_object": FINAL, "release_id": 2}
+        receipt = {"asset_ids": {"image": 10, "receipt": 11}, "receipt_sha256": "a" * 64}
+        prior["publication"]["refs"] = {"tag_object": FINAL, "release_id": 2, "install_receipt": receipt}
         disconnected = {"tag_exists": False, "refs": {}, "tag_checks": False}
         ready._publication_history(disconnected, prior, False)
         self.assertTrue(disconnected["tag_exists"])
         self.assertEqual(disconnected["refs"], prior["publication"]["refs"])
         self.assertFalse(disconnected["tag_checks"])
-        for key, changed in (("tag_object", OLD), ("release_id", 3)):
+        for key, changed in (("tag_object", OLD), ("release_id", 3),
+                             ("install_receipt", dict(receipt, receipt_sha256="b" * 64)),
+                             ("install_receipt", dict(receipt, asset_ids={"image": 10, "receipt": 12}))):
             replacement = dict(disconnected, refs=disconnected["refs"] | {key: changed})
             with self.assertRaisesRegex(ValueError, "historical_pin_changed"):
                 ready._publication_history(replacement, prior, True)
@@ -434,7 +437,8 @@ class StateTest(unittest.TestCase):
 class ResolverTest(unittest.TestCase):
     def test_previous_release_after_publication(self):
         responses = {"tags?per_page=100&page=1": [], "immutable-releases": {"enabled": False}}
-        for n, (version, sha) in enumerate((("1.5.2", OLD), (VERSION, NEW)), start=1):
+        current = "1.5.4"
+        for n, (version, sha) in enumerate((("1.5.2", OLD), (current, NEW)), start=1):
             tag = "v" + version
             responses["tags?per_page=100&page=1"].append({"name": tag, "commit": {"sha": sha}})
             responses["releases/tags/" + tag] = {"id": n, "tag_name": tag, "draft": False, "prerelease": False}
@@ -442,23 +446,23 @@ class ResolverTest(unittest.TestCase):
 
         def read(path, **_):
             return responses.get(path)
-        prior, published, facts = ready.github.capture(VERSION, {"publication": {"ci": "untrusted"}}, read=read)
+        prior, published, facts = ready.github.capture(current, {"publication": {"ci": "untrusted"}}, read=read)
         self.assertEqual((prior["commit"], published["commit"]), (OLD, NEW))
         self.assertNotIn("ci", facts)
         self.assertFalse(facts["immutable_enabled"])
-        responses["releases/tags/v" + VERSION]["draft"] = True
-        previous, released, _ = ready.github.capture(VERSION, {}, read=read)
+        responses["releases/tags/v" + current]["draft"] = True
+        previous, released, _ = ready.github.capture(current, {}, read=read)
         self.assertEqual(previous, prior)
         self.assertIsNone(released)
         responses["git/ref/heads/main"] = {"ref": "refs/heads/main", "object": {"type": "commit", "sha": FINAL}}
         inputs = {"pins": {"release_sha": NEW}}
         with (patch.object(ready.git, "commit", return_value=FINAL),
               patch.object(ready.git, "is_ancestor", return_value=True) as ancestor):
-            ready.github.capture(VERSION, inputs, read=read, repo=ROOT)
+            ready.github.capture(current, inputs, read=read, repo=ROOT)
             ancestor.assert_called_once_with(ROOT, NEW, FINAL)
             ancestor.return_value = False
             with self.assertRaisesRegex(ValueError, "main_release_mismatch"):
-                ready.github.capture(VERSION, inputs, read=read, repo=ROOT)
+                ready.github.capture(current, inputs, read=read, repo=ROOT)
 
     def test_actual_production_requires_bounded_windows(self):
         facts = {"recovery": {"method": "C", "phase": "after_update", "loss_scope": "none", "backup_at": 501,

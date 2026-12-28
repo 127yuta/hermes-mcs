@@ -3,23 +3,25 @@ from __future__ import annotations
 
 import release_readiness_git as git
 from release_readiness_policy import positive
-from release_readiness_publication import REPO, install, published_release
+from release_readiness_publication import REPO, install, install_draft, published_release
+
+_MISSING = object()
 
 
 def _read(path, **options):
     return published_release.gh_api(f"repos/{REPO}/{path}", **options)
 
 
-def _setting(read, path, key, expected, *, explicit_off=False):
+def _setting(read, path, key, expected, *, missing=None):
     try:
         response = read(path, allow_missing=True)
     except (published_release.GitHubError, OSError, ValueError):
         return None
     if response is None:
-        return False if explicit_off else None
+        return missing
     if not isinstance(response, dict) or type(response.get(key)) is not type(expected):
         return None
-    if explicit_off and response[key] not in ("on", "off"):
+    if expected == "on" and response[key] not in ("on", "off"):
         return None
     return response[key] == expected
 
@@ -62,26 +64,22 @@ def capture(version, facts, *, repo=None, read=_read):
     publication["immutable_enabled"] = _setting(read, "immutable-releases", "enabled", True)
     for key, name in (("demo", "CAREBOARD_PUBLIC"), ("manual", "MACHISOI_MANUAL_PUBLIC")):
         publication[key] = dict(source.get(key, {}))
-        publication[key]["enabled"] = _setting(read, "actions/variables/" + name, "value", "on",
-                                                explicit_off=dedicated and key == "manual")
+        # Only gh_api's confirmed 404 allows the operator route. Never trust a supplied flag.
+        setting = _setting(read, "actions/variables/" + name, "value", "on",
+                           missing=_MISSING if dedicated and key == "manual" else None)
+        publication[key]["missing"] = setting is _MISSING
+        publication[key]["enabled"] = False if setting is _MISSING else setting
     publication["github"] = cache
-    if dedicated and published:
-        # Preserve only GitHub responses in the transient cache. The verdict
-        # is recomputed against the two operator-selected workflow attempts.
-        try:
-            install.verify_public(api, published, document)
-        except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
-            pass
-    if facts.get("pins", {}).get("release_sha") and not published:
+    target = facts.get("pins", {}).get("release_sha")
+    if target and (not published or tag == install.TAG):
         main = read("git/ref/heads/main")
-        target = facts["pins"]["release_sha"]
         head = main["object"]["sha"]
         if main["ref"] != "refs/heads/main" or main["object"]["type"] != "commit":
             raise ValueError("main_release_mismatch")
         if head != target:
             # After tagging, the publisher accepts a newer main that contains the tag.
-            # The first two-site build specifically requires main to remain at v1.5.2.
-            if (not ref or repo is None or version == "1.5.2" or dedicated
+            # Both the first two-site build and the install-only release require the exact main.
+            if (not ref or repo is None or version == "1.5.2" or tag == install.TAG
                     or not git.is_ancestor(repo, target, git.commit(repo, head))):
                 raise ValueError("main_release_mismatch")
             published_release._pin(api, tag, target, None, None)
@@ -107,4 +105,13 @@ def capture(version, facts, *, repo=None, read=_read):
             for field in ("prepared", "both_sites_verified"):
                 snapshot[field] = source.get(key, {}).get(field) is True
         publication[key] = snapshot
+    if dedicated:
+        # Cache only the responses. The offline assessment replays them with the selected attempts.
+        try:
+            if published:
+                install.verify_public(api, published, document)
+            elif target and ref and "ci" in publication and "install" in publication:
+                install_draft(api, target, publication["ci"]["run"]["id"], publication["install"]["run"]["id"])
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
+            pass
     return previous, published, publication

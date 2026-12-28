@@ -1,6 +1,8 @@
 """Offline publication decisions for the Mac reinstall release, separate from central registration."""
 from collections import Counter
 from copy import deepcopy
+from datetime import datetime
+from functools import partial
 import json
 from pathlib import Path
 import sys
@@ -9,24 +11,38 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 with patch.object(sys, "path", [str(Path(__file__).resolve().parent), str(ROOT / "scripts/development"), *sys.path]):
+    import release_readiness as ready
     import release_readiness_github as github
     import release_readiness_policy as policy
     import release_readiness_publication as check
-    from test_install_only_release import COMMIT, PIN, TAG, Source, install
+    from test_install_only_release import COMMIT, PIN, TAG, Source, attachment, contents, install
+    from test_release_readiness_health import _window
     import test_release_readiness_publication as central
+
+PREVIOUS = "d" * 40
+PUBLISHED = int(datetime.fromisoformat("2026-01-02T00:00:00Z").timestamp())
+MANUAL = "actions/variables/MACHISOI_MANUAL_PUBLIC"
+LIST = "releases?per_page=100&page=1"
+DRAFT = f"releases/{PIN['release_id']}"
 
 
 def observations(*, published=True):
     source = Source()
+    source.release["author"] = {"id": 41898282}
+    for number in (75, 76):
+        source.data[f"actions/runs/{number}"].update(created_at="2026-01-01T23:30:00Z",
+                                                    updated_at="2026-01-01T23:50:00Z")
     if published:
         source.publish()
+    else:
+        source.data.update({f"releases/tags/{TAG}": None, LIST: [source.release], DRAFT: source.release})
     sites = central.observations(TAG)
     facts = {name: sites[name] for name in ("demo", "manual", "github_checks")}
     facts.update(distribution="mac-reinstall", approved=True, manual_approved=True,
                  immutable_enabled=True, github=source.data)
     for site in ("demo", "manual"):
         facts[site]["commit"] = COMMIT
-    facts["manual"].update(enabled=False, route="operator")
+    facts["manual"].update(enabled=False, missing=True, route="operator")
     facts["manual"]["checks"]["account"] = True
     # The operator-selected attempts and the API responses used to rebuild the receipt
     # must be independent. Changing one should not update the other through aliasing.
@@ -36,6 +52,17 @@ def observations(*, published=True):
                                "run": source.api(prefix),
                                "jobs": source.api(prefix + "/attempts/2/jobs?per_page=100")})
     return source, facts
+
+
+def endpoints(source, setting=None):
+    source.data["tags?per_page=100&page=1"].append({"name": "v1.5.2", "commit": {"sha": PREVIOUS}})
+    source.data.update({
+        "releases/tags/v1.5.2": {"tag_name": "v1.5.2", "id": 64, "draft": False, "prerelease": False},
+        "git/ref/tags/v1.5.2": {"ref": "refs/tags/v1.5.2", "object": {"type": "commit", "sha": PREVIOUS}},
+        "git/ref/heads/main": {"ref": "refs/heads/main", "object": {"type": "commit", "sha": COMMIT}},
+        "immutable-releases": {"enabled": True},
+        "actions/variables/CAREBOARD_PUBLIC": {"value": "on"}, MANUAL: setting,
+    })
 
 
 def inspect(facts):
@@ -59,6 +86,8 @@ class InstallReadinessTest(unittest.TestCase):
         self.assertTrue(report["install_only"])
         self.assertTrue(report["tag_checks"] and report["reinstall_eligible"])
         self.assertEqual(report["refs"]["tag_object"], PIN["tag_object"])
+        self.assertEqual(report["refs"]["release_id"], PIN["release_id"])
+        self.assertEqual(report["refs"]["draft_asset_ids"], {})
         for name, number, workflow in (("ci", 75, install.POLICY["ci_workflow_id"]),
                                        ("install", 76, install.INSTALL_WORKFLOW_ID)):
             ref = report["refs"][name]
@@ -78,6 +107,65 @@ class InstallReadinessTest(unittest.TestCase):
         self.assertTrue(report["install_only"])
         self.assertEqual(report["blockers"], ["publication_target"])
         self.assertFalse(decide(report, final=None)["PUBLICATION_VERIFIED"])
+
+    def test_draft_identity_sources_and_attachment_list_are_all_required(self):
+        source, facts = observations(published=False)
+        files = source.prepare()
+        rows = [attachment(n, name, raw) for n, (name, raw) in enumerate(files.items(), 81)]
+        for length in range(3):
+            trial = deepcopy(facts)
+            trial["github"][DRAFT]["assets"] = rows[:length]
+            report = inspect(trial)
+            self.assertTrue(decide(report)["MAC_REINSTALL_ELIGIBLE"])
+            self.assertEqual(report["refs"]["draft_asset_ids"], {r["name"]: r["id"] for r in rows[:length]})
+            self.assertFalse(report["reinstall_verified"])
+        for changes in ({"name": "other"}, {"body": "other"}, {"author": {"id": 42}}, {"author": {}},
+                        {"author": {"id": 41898282.0}}, {"target_commitish": "main"}, {"draft": False},
+                        {"immutable": True}, {"prerelease": True}, {"assets": None}, {"assets": rows + [rows[0]]},
+                        {"assets": [rows[0], rows[0]]}, {"assets": [dict(rows[0], name="extra")]},
+                        {"assets": [dict(rows[0], digest="sha256:" + "0" * 64)]},
+                        {"assets": [dict(rows[0], uploader={"id": 41898282})]}):
+            with self.subTest(changes=changes):
+                trial = deepcopy(facts)
+                trial["github"][DRAFT] = dict(trial["github"][DRAFT], **changes)
+                report = inspect(trial)
+                self.assertIn("install_draft", report["blockers"])
+                self.assertFalse(decide(report)["MAC_REINSTALL_ELIGIBLE"])
+                self.assertEqual(next_steps(report, published=False), ["check_install_draft"])
+
+    def test_ambiguous_tag_or_draft_never_enables_distribution(self):
+        _, facts = observations(published=False)
+        for fault in ("branch", "branch_unknown", "same_job", "unobserved", "missing", "duplicate", "later_page",
+                      "other_id", "missing_source", "public_conflict"):
+            with self.subTest(fault=fault):
+                trial = deepcopy(facts)
+                api = trial["github"]
+                if fault == "branch":
+                    api[f"git/ref/heads/{TAG}"] = {"ref": f"refs/heads/{TAG}"}
+                elif fault == "branch_unknown":
+                    del api[f"git/ref/heads/{TAG}"]
+                elif fault == "same_job":
+                    job_id = trial["ci"]["jobs"]["jobs"][0]["id"]
+                    trial["install"]["jobs"]["jobs"][0]["id"] = job_id
+                    api["actions/runs/76/attempts/2/jobs?per_page=100"]["jobs"][0]["id"] = job_id
+                elif fault == "unobserved":
+                    del api[DRAFT]
+                elif fault == "missing":
+                    api[LIST] = []
+                elif fault == "duplicate":
+                    api[LIST].append(dict(api[DRAFT], id=66))
+                elif fault == "later_page":
+                    api[LIST].extend({"tag_name": f"other-{n}"} for n in range(99))
+                    api["releases?per_page=100&page=2"] = [dict(api[DRAFT], id=66)]
+                elif fault == "other_id":
+                    api[DRAFT] = dict(api[DRAFT], id=66)
+                elif fault == "missing_source":
+                    del api[f"contents/{install.NOTES}?ref={COMMIT}"]
+                else:
+                    api[f"releases/tags/{TAG}"] = dict(api[DRAFT], draft=False)
+                report = inspect(trial)
+                self.assertFalse(report["reinstall_eligible"] or decide(report)["MAC_REINSTALL_ELIGIBLE"])
+                self.assertNotIn("review_publish_preconditions", next_steps(report, published=False))
 
     def test_before_publication_scope_settings_and_both_tag_runs_still_gate_the_release(self):
         _, facts = observations(published=False)
@@ -108,6 +196,11 @@ class InstallReadinessTest(unittest.TestCase):
     def test_verified_reinstall_still_needs_production_checks_and_separate_site_permissions(self):
         _, facts = observations()
         report = inspect(facts)
+        for key in ("technical", "production"):
+            result = policy.decide(final=COMMIT, publication=report,
+                                   **{"technical": True, "production": True, key: False})
+            self.assertFalse(result["MAC_REINSTALL_ELIGIBLE"] or result["PUBLICATION_VERIFIED"]
+                             or result["REINSTALL_VERIFIED"])
         self.assertEqual(next_steps(report, TECHNICAL_ACCEPTED=False), ["resolve_technical_checks"])
         self.assertEqual(next_steps(report, PRODUCTION_VERIFIED=False), ["confirm_production_scope"])
         self.assertEqual(next_steps(report, PUBLICATION_VERIFIED=False), ["verify_install_release"])
@@ -153,7 +246,7 @@ class InstallReadinessTest(unittest.TestCase):
                 self.assertFalse(report["publish_eligible"] or report["publication_verified"])
                 self.assertFalse(report["reinstall_eligible"] or report["reinstall_verified"])
         report = central.inspect({**facts, "approved": True, "distribution": "mac-reinstall"}, TAG)
-        self.assertTrue(report["reinstall_eligible"])
+        self.assertFalse(report["reinstall_eligible"])
         self.assertFalse(report["publish_eligible"] or report["publication_verified"] or report["reinstall_verified"])
 
     def test_missing_or_invalid_observations_never_enable_reinstallation(self):
@@ -220,7 +313,8 @@ class InstallReadinessTest(unittest.TestCase):
     def test_neither_an_unverified_release_nor_a_supplied_receipt_counts(self):
         source, facts = observations()
         facts["install_receipt"] = source.verify()
-        for defect in ("mutable", "missing_branch_observation", "wrong_tag", "missing_receipt", "uploader", "digest"):
+        for defect in ("mutable", "missing_branch_observation", "wrong_tag", "missing_receipt", "uploader", "digest",
+                       "author"):
             with self.subTest(defect=defect):
                 trial = deepcopy(facts)
                 api = trial["github"]
@@ -235,13 +329,14 @@ class InstallReadinessTest(unittest.TestCase):
                     release["assets"].pop()
                 elif defect == "uploader":
                     release["assets"][-1]["uploader"]["id"] = 901
+                elif defect == "author":
+                    release["author"]["id"] = 901
                 else:
                     release["assets"][-1]["digest"] = "sha256:" + "0" * 64
                 report = inspect(trial)
                 self.assertNotIn("install_receipt", report["refs"])
                 self.assertFalse(report["reinstall_verified"] or report["manual_verified"] or report["demo_verified"])
-                if defect in ("mutable", "wrong_tag"):
-                    self.assertFalse(report["reinstall_eligible"])
+                self.assertFalse(report["reinstall_eligible"])
         for key in facts["github_checks"]:
             trial = deepcopy(facts)
             del trial["github_checks"][key]
@@ -252,7 +347,7 @@ class InstallReadinessTest(unittest.TestCase):
     def test_operator_manual_requires_its_own_approval_account_and_every_live_check(self):
         _, facts = observations()
         manual = facts["manual"]
-        for section, keys in ((None, ("manual_approved",)), ("manual", ("enabled", "route", "worker", "version_id")),
+        for section, keys in ((None, ("manual_approved",)), ("manual", ("enabled", "missing", "route", "worker", "version_id")),
                               ("checks", tuple(manual["checks"])), ("operations", check.SITE_OPERATIONS["manual"])):
             for key in keys:
                 with self.subTest(section=section, key=key):
@@ -300,32 +395,162 @@ class InstallReadinessTest(unittest.TestCase):
         self.assertFalse(decide(central.inspect(facts))["PUBLICATION_VERIFIED"])
 
 
+class InstallAssessmentTest(unittest.TestCase):
+    """Use the real assessment, policy, recovery and health checks against a synthetic official repository."""
+
+    def inputs(self, *, published=True, applied=PUBLISHED - 3600):
+        source, publication = observations(published=published)
+        endpoints(source)
+        checks = {name: {"kind": "measured", "sha": COMMIT, "ref": "run:7", "result": "passed",
+                         "run_id": 7, "attempt": 1} for name in policy.BASE_CHECKS | policy.LIVE | {"main_sync"}}
+        checks["independent_review"].update(different_model=True, different_thread=True, reviewer="review:7")
+
+        def health(phase, stamp):
+            return dict(sha=COMMIT, phase=phase, same_conditions=True, before=_window(stamp - 10),
+                        after=_window(stamp + 110), cycle_seconds=60)
+
+        facts = {
+            "distribution": install.DISTRIBUTION, "official_confirmed": True, "price_days": 45,
+            "pins": dict(production_before_sha=PREVIOUS, production_verified_sha=COMMIT, merged_sha=COMMIT,
+                         release_sha=COMMIT),
+            "approvals": {name: {"sha": COMMIT, "ref": f"issue:{n}"} for n, name in enumerate(
+                ("production", "tag", "publish", "manual"), 1)},
+            "evidence": checks, "production_at": applied, "after_update": health("after_update", applied),
+            "recovery": dict(method="C", phase="after_update", loss_scope="none", backup_at=applied - 10,
+                             update_started_at=applied - 20, max_rpo_seconds=300, post_update_inputs=0,
+                             production_before_sha=PREVIOUS, target_sha=COMMIT, restorable=True, foreign_keys_ok=True,
+                             external_sends=0),
+            "runs": {"ci": 75, "install": 76}, "publication": publication,
+        }
+        if published:
+            facts["after_publish"] = health("after_publish", PUBLISHED)
+        return source, facts
+
+    def assess(self, source, facts, *, prior=None):
+        capture = partial(github.capture, read=source.api)
+        with (patch("subprocess.Popen", side_effect=AssertionError("process")),
+              patch("socket.create_connection", side_effect=AssertionError("network")),
+              patch.object(ready.github, "capture", side_effect=capture),
+              patch.object(ready.git, "commit", side_effect=lambda _, ref: PREVIOUS if ref.endswith("v1.5.2") else COMMIT),
+              patch.object(ready.git, "files", return_value=set()),
+              patch.object(ready.git, "blob", return_value=b"## [1.5.3]\n"),
+              patch.object(ready, "inventory", return_value={"blockers": [], "comparisons": {}}),
+              patch.object(ready, "check_migrations", return_value={"blockers": []}),
+              patch.object(ready, "_scope", return_value={"blockers": []})):
+            return ready.assess(ROOT, "1.5.3", COMMIT, facts, mode="operate", online=True, prior=prior, now=central.NOW)
+
+    def test_official_production_then_tag_runs_then_publication_then_sites(self):
+        draft = self.assess(*self.inputs(published=False))
+        self.assertEqual(draft["next"], ["review_publish_preconditions"])
+        self.assertIsNone(draft["pins"]["published_sha"])
+        self.assertEqual(draft["publication"]["refs"]["release_id"], PIN["release_id"])
+        self.assertTrue(draft["acceptance"]["MAC_REINSTALL_ELIGIBLE"])
+        self.assertFalse(draft["acceptance"]["PUBLICATION_VERIFIED"] or draft["acceptance"]["PUBLISH_ELIGIBLE"])
+        source, facts = self.inputs()
+        result = self.assess(source, facts, prior=draft)
+        self.assertEqual(result["blockers"], [])
+        self.assertEqual(result["next"], ["review_post_publication_health"])
+        self.assertEqual(result["publication"]["refs"]["install_receipt"], source.verify())
+        self.assertTrue(result["acceptance"]["PRODUCTION_VERIFIED"] and result["acceptance"]["REINSTALL_VERIFIED"]
+                        and result["acceptance"]["PUBLICATION_VERIFIED"])
+        self.assertTrue(result["publication"]["demo_verified"] and result["publication"]["manual_verified"])
+
+    def test_each_missing_permission_holds_the_release_even_with_valid_public_assets(self):
+        for published in (False, True):
+            for action, reason in (("production", "production_scope_unconfirmed"), ("tag", "tag_scope_unconfirmed"),
+                                   ("publish", "install_only_scope")):
+                with self.subTest(published=published, action=action):
+                    source, facts = self.inputs(published=published)
+                    del facts["approvals"][action]
+                    result = self.assess(source, facts)
+                    self.assertIn(reason, result["blockers"])
+                    self.assertFalse(result["acceptance"]["MAC_REINSTALL_ELIGIBLE"]
+                                     or result["acceptance"]["PUBLICATION_VERIFIED"])
+                    self.assertFalse(result["publication"]["demo_verified"] or result["publication"]["manual_verified"])
+                    self.assertNotIn(result["next"], (["review_publish_preconditions"], ["review_post_publication_health"]))
+
+    def test_tag_and_checks_come_before_the_request_to_approve_publication(self):
+        source, facts = self.inputs(published=False)
+        del facts["approvals"]["publish"], facts["approvals"]["tag"]
+        del facts["runs"]["ci"]
+        with patch.dict(source.data, {f"git/ref/tags/{TAG}": None}):
+            self.assertEqual(self.assess(source, facts)["next"], ["confirm_tag_scope"])
+        facts["approvals"]["tag"] = {"sha": COMMIT, "ref": "issue:2"}
+        self.assertEqual(self.assess(source, facts)["next"], ["check_tag_ci_and_install"])
+        facts["runs"]["ci"] = 75
+        self.assertEqual(self.assess(source, facts)["next"], ["confirm_install_only_scope"])
+
+    def test_conflicting_operation_receipts_never_suggest_replaying_publication(self):
+        for published, action, status in ((False, "publish", "verified"), (False, "publish", "unknown"),
+                                          (True, "publish", "absent"), (True, "tag", "absent")):
+            with self.subTest(published=published, action=action, status=status):
+                source, facts = self.inputs(published=published)
+                facts["operations"] = {action: {"status": status, "sha": COMMIT, "ref": "receipt:2"}}
+                result = self.assess(source, facts)
+                self.assertIn("reconcile_" + action, result["blockers"])
+                self.assertEqual(result["next"], ["reconcile_" + action])
+                self.assertFalse(result["acceptance"]["MAC_REINSTALL_ELIGIBLE"])
+
+    def test_production_and_both_push_attempts_must_precede_publication(self):
+        for applied, reason in ((PUBLISHED + 3600, "production_after_publication"),
+                                (PUBLISHED - 60, "production_after_publication"),
+                                (PUBLISHED - 1850, "tag_check_time")):
+            with self.subTest(applied=applied):
+                result = self.assess(*self.inputs(applied=applied))
+                self.assertIn(reason, result["blockers"])
+                self.assertFalse(result["acceptance"]["PUBLICATION_VERIFIED"])
+                self.assertNotIn("review_production_preconditions", result["next"])
+        for number in (75, 76):
+            for field, stamp in (("created_at", None), ("created_at", "2026-01-01T23:20:00"),
+                                 ("updated_at", "2026-01-02T00:00:01Z"), ("updated_at", "2026-01-01T22:00:00Z")):
+                with self.subTest(number=number, field=field, stamp=stamp):
+                    source, facts = self.inputs()
+                    source.data[f"actions/runs/{number}"][field] = stamp
+                    result = self.assess(source, facts)
+                    self.assertIn("tag_check_time", result["blockers"])
+                    self.assertFalse(result["acceptance"]["MAC_REINSTALL_ELIGIBLE"])
+
+    def test_draft_and_published_commit_must_match_official_main(self):
+        for published in (False, True):
+            source, facts = self.inputs(published=published)
+            source.data["git/ref/heads/main"]["object"]["sha"] = PREVIOUS
+            with self.subTest(published=published), self.assertRaisesRegex(ValueError, "main_release_mismatch"):
+                self.assess(source, facts)
+
+    def test_changed_ids_or_rebuilt_receipt_cannot_replace_the_publication_record(self):
+        for change in ("image_id", "receipt_id", "receipt_digest"):
+            with self.subTest(change=change):
+                source, facts = self.inputs()
+                saved = self.assess(source, facts)
+                if change == "receipt_digest":
+                    source.data.update(contents("deployment/sdc-release-owner.json", b'{"changed":true}'))
+                    source.release.update(draft=True, immutable=False, published_at=None)
+                    source.publish()
+                else:
+                    source.release["assets"][int(change == "receipt_id")]["id"] = 99
+                self.assertNotEqual(source.verify(), saved["publication"]["refs"]["install_receipt"])
+                with self.assertRaisesRegex(ValueError, "historical_pin_changed"):
+                    self.assess(source, facts, prior=saved)
+
+
 class InstallCaptureTest(unittest.TestCase):
-    def capture(self, setting, *, dedicated=True):
-        source, facts = observations()
-        prior = "d" * 40
-        manual = "actions/variables/MACHISOI_MANUAL_PUBLIC"
-        source.data["tags?per_page=100&page=1"].append({"name": "v1.5.2", "commit": {"sha": prior}})
-        source.data.update({
-            "releases/tags/v1.5.2": {"tag_name": "v1.5.2", "id": 64, "draft": False, "prerelease": False},
-            "git/ref/tags/v1.5.2": {"ref": "refs/tags/v1.5.2", "object": {"type": "commit", "sha": prior}},
-            "immutable-releases": {"enabled": True},
-            "actions/variables/CAREBOARD_PUBLIC": {"value": "on"}, manual: setting,
-        })
+    def capture(self, setting, *, dedicated=True, draft=False):
+        source, facts = observations(published=not draft)
+        endpoints(source, setting)
         reads = Counter()
 
         def read(path, **options):
             reads[path] += 1
-            if path == manual and isinstance(setting, OSError):
+            if path == MANUAL and isinstance(setting, OSError):
                 raise setting
             return source.api(path, **options)
 
-        supplied = {"runs": {"ci": 75, "install": 76}, "publication": facts}
+        supplied = {"runs": {"ci": 75, "install": 76}, "publication": facts, "pins": {"release_sha": COMMIT}}
         if dedicated:
             supplied["distribution"] = "mac-reinstall"
         previous, published, snapshot = github.capture("1.5.3", supplied, read=read)
         self.assertEqual(previous["tag"], "v1.5.2")
-        self.assertEqual(published, PIN)
+        self.assertEqual(published, None if draft else PIN)
         self.assertTrue(snapshot.keys().isdisjoint(("approved", "manual_approved", "distribution", "install_receipt")))
         self.assertFalse(inspect(snapshot)["reinstall_verified"])
         return snapshot, reads
@@ -336,6 +561,7 @@ class InstallCaptureTest(unittest.TestCase):
         for path in install.FILES:
             self.assertIn(f"contents/{path}?ref={COMMIT}", snapshot["github"])
         self.assertIs(snapshot["manual"]["enabled"], False)
+        self.assertIs(snapshot["manual"]["missing"], True)
         report = inspect(dict(snapshot, distribution="mac-reinstall", approved=True, manual_approved=True))
         self.assertTrue(report["manual_verified"] and report["reinstall_verified"])
         other, reads = self.capture(None, dedicated=False)
@@ -343,12 +569,28 @@ class InstallCaptureTest(unittest.TestCase):
         self.assertFalse(any(path.startswith("contents/") for path in reads))
         self.assertFalse(inspect(dict(other, distribution="mac-reinstall", approved=True))["reinstall_verified"])
 
-    def test_an_unknown_automation_setting_is_not_a_confirmed_manual_route(self):
-        for setting, expected in (({"value": "off"}, True), ({"value": "on"}, False), (OSError(), False),
-                                  ({}, False), ({"value": False}, False), ({"value": ""}, False),
-                                  ({"value": "unknown"}, False)):
+    def test_draft_uses_the_unique_release_id_and_captures_sources_once(self):
+        snapshot, reads = self.capture(None, draft=True)
+        self.assertEqual(set(reads.values()), {1})
+        self.assertTrue({LIST, DRAFT, f"git/ref/heads/{TAG}"} <= reads.keys())
+        report = inspect(dict(snapshot, distribution=install.DISTRIBUTION, approved=True))
+        self.assertTrue(report["reinstall_eligible"])
+        self.assertFalse(report["reinstall_verified"] or report["manual_verified"] or report["demo_verified"])
+        self.assertEqual(report["refs"]["release_id"], PIN["release_id"])
+
+    def test_explicit_off_and_unknown_settings_cannot_use_the_operator_route(self):
+        for setting in ({"value": "off"}, {"value": "on"}, OSError(), {}, {"value": False},
+                        {"value": ""}, {"value": "unknown"}):
             with self.subTest(setting=setting):
                 snapshot, _ = self.capture(setting)
+                self.assertIs(snapshot["manual"]["missing"], False)
                 report = inspect(dict(snapshot, distribution="mac-reinstall", approved=True, manual_approved=True))
                 self.assertTrue(report["reinstall_verified"])
-                self.assertIs(report["manual_verified"], expected)
+                self.assertFalse(report["manual_verified"])
+                self.assertEqual(next_steps(report, permissions={"manual": {"sha": COMMIT, "ref": "issue:1"}}),
+                                 ["check_manual_settings"])
+                if setting != {"value": "on"}:
+                    del snapshot["manual"]["route"]
+                    automatic = inspect(dict(snapshot, distribution="mac-reinstall", approved=True))
+                    self.assertFalse(automatic["manual_verified"])
+                    self.assertEqual(next_steps(automatic), ["check_manual_settings"])
