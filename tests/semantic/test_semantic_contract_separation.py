@@ -175,8 +175,10 @@ def test_lp6_keyless_default_is_local_and_external_is_never_a_fallback(monkeypat
     assert context_state._quality_schedule_key(cfg) == context_state._quality_schedule_key(
         cfg, context_state._quality_assessment(policy_keyed),
     )
-    dest = cloud_llm_status.destinations(cfg, {"anthropic"}, review, 1_800_000_000)
+    dest = cloud_llm_status.destinations(cfg, {"anthropic"}, review, 1_800_000_000, jev_key_present=True)
     assert dest is not None and "semantic_backlog" in dest["routes"]
+    local = cloud_llm_status.destinations(cfg, {"anthropic"}, review, 1_800_000_000, jev_key_present=False)
+    assert local is not None and local["routes"] == [] and local["providers"] == []
 
     monkeypatch.setattr(semantic_jev, "api_key", lambda root=None: "synthetic-key-a")
     tag_a = context_state.quality_credential_tag({})

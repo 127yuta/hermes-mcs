@@ -494,7 +494,9 @@ async function checkLLMRegistration() {
     sandbox.api = async () => ({keys: {openai: changed ? "saved" : "missing"}, policy});
     sandbox.reviewAction = async review => {
       assert.match(review.title, /OpenAIのAPIキーを登録/);
-      assert.match(review.description, /在宅台帳/);
+      assert.match(review.description, /患者情報が外部へ送られ、費用が発生する場合/);
+      assert.match(review.description, /在宅台帳の送信にもMCSと同じ施設確認の条件/);
+      assert.match(review.description, /キーの登録に加え、台帳の送信設定と用途ごとの有効化・評価の承認が必要/);
       assert.match(content(review.controls[1]), accept ? /日 上限なし.*月 上限なし/s : /日 2 USD/);
       const controls = review.controls.at(-1);
       key = find(controls, item => item.type === "password");
