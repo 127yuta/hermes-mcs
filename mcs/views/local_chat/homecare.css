@@ -3790,6 +3790,16 @@ button.board-mark { min-height: 38px; min-width: var(--size-44); color: var(--ac
   .hc-period .period-large tbody th { padding: var(--space-6); background: var(--bg-soft); border: 0; }
   .hc-period .period-large tbody td { display: flex; flex-wrap: wrap; gap: var(--space-4); justify-content: space-between; border: 0; padding: var(--space-4) var(--space-6); }
   .hc-period .period-large td::before { content: attr(data-label); color: var(--muted); font-size: var(--fs-sm); }
+  /* Keep figures intact, but let 取得できない and 計算できない wrap before they crowd out the item name. */
+  .print-sheet .hc-period .card { container: period-preview / inline-size; }
+  .print-sheet .hc-period .period-table:not(.period-large) td { white-space: normal; overflow-wrap: normal; text-wrap: balance; }
+  /* With enlarged text, three six-digit figures and a row heading no longer fit side by side. */
+  @container period-preview (width < 17.5rem) {
+    .period-table:not(.period-large) thead { position: absolute; clip-path: inset(50%); }
+    .period-table:not(.period-large) tbody tr { display: grid; grid-template-columns: minmax(0, 1fr); }
+    .period-table:not(.period-large) td { padding-block: var(--space-4); }
+    .period-table:not(.period-large) td::before { content: attr(data-label); float: inline-start; color: var(--muted); font-size: var(--fs-sm); }
+  }
 }
 @media screen and (max-width: 374px) {
   .period-inputs .review-reason:has(input[type=date]) { grid-column: 1 / -1; }
