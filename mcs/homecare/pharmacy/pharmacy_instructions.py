@@ -72,6 +72,7 @@ __all__ = [
     "PACKING_SEPARATE_REASONS",
     "PROCESSING_ROUTES",
     "SCHEDULE_PATTERNS",
+    "check_confirmations",
     "clean",
     "is_narcotic_pca_confirmed",
     "is_processing_confirmed",
@@ -91,6 +92,79 @@ def positions(targets, lines, groups):
         return {p for group in groups if group["group_no"] in numbers for p in group["positions"]}
     field = "mix_no" if scope == "mix" else "rp_no"
     return {pos for pos, line in enumerate(lines, 1) if line.get(field) in numbers}
+
+
+def _line_identity(line):
+    # A row move, renumbering or comment edit is not a new clinical target.
+    return json.dumps([line.get(k) for k in (
+        "drug_name", "code_system", "drug_code", "line_kind", "dosage", "dose", "route",
+        "administration", "usage", "direction", "timings", "per_day", "interval_days",
+        "days", "times", "started_on", "ended_on")], sort_keys=True)
+
+
+def _binding(item, lines, groups, mixes):
+    """Resolve numbers within their own edition, preserving membership and repeated products."""
+    scope = item["targets"][0]["scope"]
+    bound = []
+    for target in item["targets"]:
+        details = ()
+        if scope == "group":
+            group = groups[target["number"] - 1]
+            details = (group["kind"], tuple(group["timings"]))
+        elif scope == "mix":
+            details = (mixes[target["number"] - 1]["ratio_text"],)
+        members = [_line_identity(lines[pos - 1]) for pos in positions([target], lines, groups)]
+        bound.append((details, tuple(sorted(members))))
+    return scope, tuple(sorted(bound))
+
+
+def _signature(item, lines, groups, mixes):
+    """Compare a retained origin or confirmation with the corresponding sealed edition."""
+    def component(part):
+        if "line_no" not in part:
+            return part
+        return {**part, "line_no": _line_identity(lines[part["line_no"] - 1])}
+
+    body = {k: v for k, v in item.items() if k != "targets"}
+    if "value" in body:
+        value = body["value"] = dict(item["value"])
+        if "components" in value:
+            value["components"] = [component(part) for part in value["components"]]
+        if "diluent" in value:
+            value["diluent"] = component(value["diluent"])
+    return _binding(item, lines, groups, mixes), json.dumps(body, sort_keys=True)
+
+
+def check_confirmations(lines, prep, *, before, actor, copying=False):
+    """Only the saving pharmacist can make a new judgement. Never move an old one to another drug."""
+    def evidence(item):
+        check = item.get("value", {}).get("confirmation", {})
+        if "confirmed_by" in check:
+            return check["confirmed_by"], check["evidence_version"], check["evidence_date"]
+
+    prior, held, recorded = {}, set(), set()
+    for old in (before or {}).get("instructions", ()):
+        if old["kind"] not in ("processing", "narcotic_pca"):
+            continue
+        signature = _signature(old, before["lines"], before["prep_groups"], before["mixes"])
+        if key := evidence(old):
+            prior.setdefault(key, set()).add(signature[0])
+            recorded.add(signature)
+        elif not copying:
+            # An explicitly saved unconfirmed target can now be checked, even when the
+            # same pharmacist and evidence remain in use on another line.
+            held.add((old["kind"], _detail_key(old), signature[0]))
+    for index, item in enumerate(prep.get("instructions", ()), 1):
+        key = evidence(item)
+        if not key:
+            continue
+        signature = _signature(item, lines, prep["prep_groups"], prep["mixes"])
+        if not copying and signature in recorded:
+            continue
+        if key in prior and signature[0] not in prior[key] and (item["kind"], _detail_key(item), signature[0]) not in held:
+            raise InvalidFields([f"instructions.{index}.reconfirm"])
+        if actor is not None and key[0] != actor:
+            raise InvalidFields([f"instructions.{index}.confirmed_by"])
 
 
 def is_processing_confirmed(item):
@@ -116,8 +190,6 @@ def _origin(value, before, copied_from, read):
         # The reader, never the submitted form, supplies an unedited original.
         raise FieldValueError("origin")
     if any(type(value[field]) is not int or not 0 < value[field] < 2**63 for field in ("id", "version")):
-        raise FieldValueError("origin")
-    if kind == "prescription" and value["id"] not in (copied_from, (before or {}).get("prescription_id")):
         raise FieldValueError("origin")
     return dict(value)
 
@@ -479,7 +551,14 @@ def _one(raw, lines, groups, mixes, before, copied_from, read):
         elif kind == "processing":
             item["value"] = _processing(raw_value, scope, selected, groups, targets)
         else:
-            item["value"] = clean_complex(kind, raw_value, scope, selected, lines, groups, targets)
+            # Only the same stored mixture on the same rows can retain an old omitted component.
+            unchanged = bool(kind == "powder_liquid_mix" and before and raw in before.get("instructions", ())
+                             and selected == positions(targets, before["lines"], before["prep_groups"])
+                             and all(_line_identity(lines[n - 1]) == _line_identity(before["lines"][n - 1]) for n in selected)
+                             and _binding(raw, lines, groups, mixes) == _binding(
+                                 raw, before["lines"], before["prep_groups"], before["mixes"]))
+            item["value"] = clean_complex(kind, raw_value, scope, selected, lines, groups, targets,
+                                          unchanged=unchanged, period=period)
     elif "value" in raw:
         raise FieldValueError("value")
     return item, selected
@@ -548,6 +627,9 @@ def clean(db, raw, patient_id, lines, groups, mixes, *, before=None, copied_from
     if not isinstance(raw, list) or len(raw) > MAX_INSTRUCTIONS:
         raise InvalidFields(["instructions"])
     result, accepted, seen, sources, pharmacist_checks = [], [], set(), set(), []
+    recorded = {_signature(old, before["lines"], before["prep_groups"], before["mixes"])
+                for old in (before or {}).get("instructions", ()) if "id" in old["origin"]
+                or "confirmed_by" in old.get("value", {}).get("confirmation", {})}
     for index, entry in enumerate(raw, 1):
         try:
             item, selected = _one(entry, lines, groups, mixes, before, copied_from, read)
@@ -559,9 +641,14 @@ def clean(db, raw, patient_id, lines, groups, mixes, *, before=None, copied_from
             _check_conflicts(accepted, item, selected)
             seen.add(key)
             origin = item["origin"]
-            if "id" in origin:
+            # A retained reference is historical evidence. A new or changed one must belong
+            # to the permitted source and pass the live patient and version check.
+            retained = bool(recorded) and _signature(item, lines, groups, mixes) in recorded
+            if "id" in origin and not retained:
+                if origin["kind"] == "prescription" and origin["id"] not in (copied_from, (before or {}).get("prescription_id")):
+                    raise FieldValueError("origin")
                 sources.add((origin["kind"], origin["id"], origin["version"]))
-            if item["kind"] in ("processing", "narcotic_pca") and item["status"] == "confirmed":
+            if not retained and item["kind"] in ("processing", "narcotic_pca") and item["status"] == "confirmed":
                 confirmation = item["value"].get("confirmation")
                 if confirmation and "confirmed_by" in confirmation:
                     pharmacist_checks.append((index, confirmation["confirmed_by"]))

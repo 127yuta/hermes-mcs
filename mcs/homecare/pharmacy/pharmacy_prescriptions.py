@@ -456,7 +456,7 @@ def _check_copy_source(db, patient_id, values, *, expected_source_version, expec
 
 def _registration(db, values, row, lines, prep, read, selected, *, expected_source_version,
                   expected_previous_key, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
-                  documents=(), preview=True, expected_digest=UNREVIEWED):
+                  documents=(), preview=True, expected_digest=UNREVIEWED, actor=None):
     """Run the very same decision in a read snapshot and under the final write lock."""
     patient_id = row["patient_id"]
     terms, result, fields = _read_terms(db, read, row, lines, documents=documents)
@@ -465,6 +465,7 @@ def _registration(db, values, row, lines, prep, read, selected, *, expected_sour
                               bind=bool(conflicts))
     origin = _check_copy_source(db, patient_id, values, expected_source_version=expected_source_version,
                                 expected_previous_key=expected_previous_key)
+    instructions.check_confirmations(lines, prep, before=origin, actor=actor, copying=True)
     copied_from = origin["prescription_id"] if origin else None
     method = "read" if read is not None else "copy" if origin else "manual"
     if not preview and (conflicts and selected is None
@@ -513,7 +514,7 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
     copied_from, method, fields, checked = _registration(
         db, values, row, lines, prep, read, selected, expected_source_version=expected_source_version,
         expected_previous_key=expected_previous_key, expected_allergies_digest=expected_allergies_digest,
-        expected_patient_version=expected_patient_version, expected_digest=expected_digest, preview=False)
+        expected_patient_version=expected_patient_version, expected_digest=expected_digest, preview=False, actor=actor)
     row["entry_method"] = method
     now = time.time()
     if fields is not None:
@@ -564,7 +565,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     require_actor(db, actor)
     before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
                                     expected_allergies_digest=expected_allergies_digest)
-    row, lines, prep = _clean_correction(db, before, values)
+    row, lines, prep = _clean_correction(db, before, values, actor=actor)
     if (("instructions" in values and (before.get("instructions") or prep.get("instructions"))
          or "paper_origin" in values and (before.get("paper_origin") or prep.get("paper_origin")))
             and expected_digest is UNREVIEWED):
@@ -819,10 +820,12 @@ def _pack_members(groups):
             for position in group["positions"]}
 
 
-def _clean_correction(db, before, values):
+def _clean_correction(db, before, values, *, actor=None):
     """Only a correction with explicit rows can transfer their one-pack marks."""
     _check_carry_over(before, values)
     row, lines, prep = _clean(db, {field: before[field] for field in FIELDS} | values, before=before)
+    if "instructions" in values:
+        instructions.check_confirmations(lines, prep, before=before, actor=actor)
     read_sources.check_issue_date(row["issued_on"], before.get("dispensed_on"))
     if row["issued_on"] != before["issued_on"]:
         row["issued_on_basis"] = "corrected"
@@ -980,8 +983,9 @@ def headers_by_patient(db, patient_ids, *, issued_dates=None, for_matching=False
     fields = joins = ""
     fallback = None
     if for_matching:
-        # Only the immutable origin can attest to the institution. Never borrow the code of a
-        # later reconciliation or follow an old link to a different prescription or edition.
+        # Use only the original document, pending or currently linked to this prescription.
+        # prescription_changed_tx expires the link on content or line changes, but keeps
+        # the reviewed prescription version when only metadata (e.g. a note) changes.
         fields = """,target.name AS merged_institution,p.dispensed_on,p.issued_on_basis,
             CASE WHEN r.read_source_id IS NOT NULL THEN p.read_source_kind END AS read_source_kind,
             CASE WHEN d.state='pending' OR v.prescription_id IS NOT NULL
@@ -998,7 +1002,7 @@ def headers_by_patient(db, patient_ids, *, issued_dates=None, for_matching=False
                 AND coalesce(d.source_department,'')=coalesce(p.department,'')
             LEFT JOIN pharmacy_dispensing_source_versions v ON d.state='linked' AND v.state='linked'
                 AND v.read_source_id=d.read_source_id AND v.version=d.version
-                AND v.prescription_id=p.prescription_id AND v.prescription_version=p.version
+                AND v.prescription_id=p.prescription_id AND v.prescription_version<=p.version
             """
         fallback = (",target.name AS merged_institution, NULL AS source_institution_code",
                     "LEFT JOIN pharmacy_rx_sources target ON target.source_id=s.merged_into AND target.merged_into IS NULL ")

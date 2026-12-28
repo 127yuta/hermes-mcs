@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 from contextlib import closing
+from copy import deepcopy
 import sqlite3
 
 import pytest
 
 from homecare_records import InvalidFields
 from homecare_store import Conflict
-from homecare_testkit import connect, first_staff, patient, staff
+from homecare_testkit import REGISTRY, connect, first_staff, patient, staff
+import pharmacy_api
 import pharmacy_dispensing as dispensing
 import pharmacy_instructions as instructions
 import pharmacy_prescriptions as prescriptions
@@ -436,6 +438,126 @@ def _processing_item(target_no, value, *, timings=None):
     if timings is not None:
         item["timings"] = timings
     return item
+
+
+def _checked_group(pid, actor):
+    proof = dict(status="confirmed", evidence_version="合成版1", evidence_date="2026-12-20", confirmed_by=actor)
+    item = _processing_item(1, {"method": "crush", "confirmation": proof})
+    item["targets"] = [{"scope": "group", "number": 1}]
+    return _two_lines(pid, instructions=[item], prep_groups=[{"group_no": 1, "kind": "crush", "positions": [1]}])
+
+
+def _save_edit(db, before, values, actor):
+    key = before["prescription_id"]
+    preview = prescriptions.draft(db, values, prescription_id=key, expected_version=before["version"])
+    return pharmacy_api.write(db, "prescription.update", {
+        "id": key, "values": values, "expected_version": before["version"], "expected_digest": preview["digest"]},
+        registry=REGISTRY, actor=actor)["record"]
+
+
+def test_changed_group_cannot_transfer_confirmation_to_another_drug(env):
+    db, actor, pid = env["db"], env["actor"], env["patient"]
+    values = _checked_group(pid, actor)
+    original = _create_confirmed(db, values, actor=actor)
+    key = original["prescription_id"]
+    changed = deepcopy(values)
+    del changed["patient_id"]
+    changed["prep_groups"][0]["positions"] = [2]
+    with pytest.raises(InvalidFields) as preview:
+        prescriptions.draft(db, changed, prescription_id=key)
+    with pytest.raises(InvalidFields) as save:
+        pharmacy_api.write(db, "prescription.update", {
+            "id": key, "values": changed, "expected_version": 1, "expected_digest": "合成の旧確認"},
+            registry=REGISTRY, actor=actor)
+    assert preview.value.fields == save.value.fields == ["instructions.1.reconfirm"]
+    assert prescriptions.prescription(db, key) == original
+    changed["instructions"][0]["value"]["confirmation"] = {"status": "unconfirmed"}
+    held = _save_edit(db, original, changed, actor)
+    assert dispensing._instruction_blockers(held) == [
+        {"kind": "processing", "reason": "processing_unconfirmed", "targets": [{"scope": "group", "number": 1}]}]
+    changed["instructions"] = values["instructions"]
+    checked = _save_edit(db, held, changed, actor)
+    assert not dispensing._instruction_blockers(checked)
+    assert checked["version"] == 3
+
+
+def test_current_actor_may_keep_an_equivalent_confirmation_but_not_make_one_for_someone_else(env):
+    db, actor, pid = env["db"], env["actor"], env["patient"]
+    other = staff(db, actor, codes=("pharmacy.pharmacist",))["staff_id"]
+    values = _checked_group(pid, actor)
+    with pytest.raises(InvalidFields) as new:
+        _create_confirmed(db, values, actor=other)
+    assert new.value.fields == ["instructions.1.confirmed_by"]
+    original = _create_confirmed(db, values, actor=actor)
+    reordered = deepcopy(values)
+    del reordered["patient_id"]
+    reordered["lines"] = [dict(row, rp_no=n) for n, row in enumerate(reversed(values["lines"]), 1)]
+    reordered["prep_groups"][0]["positions"] = [2]
+    retained = _save_edit(db, original, reordered, other)
+    assert retained["instructions"] == original["instructions"]
+    proof = reordered["instructions"][0]["value"]["confirmation"]
+    proof["evidence_version"] = "合成版2"
+    with pytest.raises(InvalidFields) as changed:
+        _save_edit(db, retained, reordered, other)
+    assert changed.value.fields == ["instructions.1.confirmed_by"]
+    proof["confirmed_by"] = other
+    assert _save_edit(db, retained, reordered, other)["instructions"] == reordered["instructions"]
+
+
+def test_saved_unconfirmed_target_can_be_checked_with_a_siblings_evidence(env):
+    db, actor, pid = env["db"], env["actor"], env["patient"]
+    values = _checked_group(pid, actor)
+    sibling = _processing_item(2, {"method": "crush", "confirmation": {"status": "unconfirmed"}})
+    values["instructions"].append(sibling)
+    held = _create_confirmed(db, values, actor=actor)
+    sibling["value"]["confirmation"] = deepcopy(values["instructions"][0]["value"]["confirmation"])
+    checked = _save_edit(db, held, {"instructions": values["instructions"]}, actor)
+    assert not dispensing._instruction_blockers(checked)
+
+
+@pytest.mark.parametrize("scope", ["line", "rp", "group", "prescription"])
+def test_same_number_with_substituted_product_cannot_reuse_confirmation_on_edit_or_copy(env, scope):
+    db, actor, pid = env["db"], env["actor"], env["patient"]
+    values = _checked_group(pid, actor)
+    item = values["instructions"][0]
+    item["targets"] = [{"scope": scope}] if scope == "prescription" else [{"scope": scope, "number": 1}]
+    original = _create_confirmed(db, values, actor=actor)
+    del values["patient_id"]
+    values["lines"][0]["drug_name"] = "合成薬の変更"
+    with pytest.raises(InvalidFields) as edit:
+        _save_edit(db, original, values, actor)
+    copied = dict(values, patient_id=pid, issued_on="2026-12-28", copied_from=original["prescription_id"])
+    item["origin"] = {"kind": "prescription", "id": original["prescription_id"], "version": 1}
+    with pytest.raises(InvalidFields) as copy:
+        prescriptions.draft(db, copied)
+    assert edit.value.fields == copy.value.fields == ["instructions.1.reconfirm"]
+
+
+def test_copy_origin_survives_full_memo_resubmission_but_not_a_forged_reference(env):
+    db, actor, pid = env["db"], env["actor"], env["patient"]
+    values = _checked_group(pid, actor)
+    first = _create_confirmed(db, values, actor=actor)
+    copied = deepcopy(values)
+    copied.update(issued_on="2026-12-27", copied_from=first["prescription_id"])
+    item = copied["instructions"][0]
+    item["origin"] = {"kind": "prescription", "id": first["prescription_id"], "version": first["version"]}
+    item["value"]["confirmation"] = {"status": "unconfirmed"}
+    second = _create_confirmed(db, copied, actor=actor)
+    prescriptions.update(db, first["prescription_id"], {"note": "合成の追記"}, expected_version=1, actor=actor)
+    del copied["patient_id"], copied["copied_from"]
+    copied["note"] = "合成のメモ訂正"
+    retained = _save_edit(db, second, copied, actor)
+    assert retained["instructions"] == second["instructions"]
+    assert retained["note"] == copied["note"]
+    for changed in ({"prep_groups": [{"group_no": 1, "kind": "crush", "positions": [2]}]},
+                    {"instructions": [{**item, "origin": {**item["origin"], "version": 2}}]},
+                    {"instructions": [{**item, "value": {**item["value"], "note": "合成の変更"}}]}):
+        with pytest.raises(InvalidFields) as err:
+            _save_edit(db, retained, {**copied, **changed}, actor)
+        assert err.value.fields == ["instructions.1.origin"]
+    item["origin"] = {"kind": "corrected"}
+    item["value"]["note"] = "合成の変更"
+    assert _save_edit(db, retained, copied, actor)["instructions"] == [item]
 
 
 def test_x05_processing_separates_instruction_from_pharmacist_confirmation(env):
