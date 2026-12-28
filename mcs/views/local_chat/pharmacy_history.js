@@ -18,19 +18,34 @@ function rxShownForm(line) {
   const form = RX_EP_FORMS[dir.form] || "未設定";
   return dir.form_name ? `${form}（${dir.form_name}）` : form;
 }
-function rxDoseParts(line, source, position) {
+function rxPortionLabel(line, source, position) {
+  const dose = line.dosage;
+  if (!Array.isArray(dose?.portions) || !dose.portions.length) return "";
+  // Only the registered projection for this row may supply codes missing on a legacy line.
+  const registered = source?.three_layer?.layers?.registered?.lines?.[position - 1];
+  let codes = line.portion_codes;
+  if (codes == null && registered && registered.drug_name === line.drug_name &&
+      registered.usage === line.usage && registered.unit === dose.unit &&
+      registered.portions?.length === dose.portions.length && dose.portions.every((q, i) => q === registered.portions[i])) {
+    codes = registered.portion_codes;
+  }
+  const amounts = dose.portions.map(part => rxRecordedQuantity(part, dose.unit));
+  return "不均等 " + rxPortionText(amounts, Array.isArray(codes) && codes.some(Boolean) ? codes : null);
+}
+function rxDoseParts(line, source, position, copyFormat = "") {
   const dose = line.dosage;
   const total = line.total_quantity == null ? "" : rxQuantity(line.total_quantity, line.total_unit);
   if (!dose) return line.direction ? [] : [line.dose, total && "総量 " + total].filter(Boolean);
-  const {amount, unit, single, portions} = dose;
+  const {amount, unit, single} = dose;
   const form = line.direction?.form;
   const quantity = rxRecordedQuantity(amount, unit);
   const same = form === "1" && single && single === amount;
   const label = same ? "1日量・1回量" : RX_EP_FORMS[form] ? RX_EP_BASIS(form) : "用量";
   const parts = [`${label} ${quantity}${dose.potency === "2" ? "（力価）" : ""}`];
   if (single && !same) parts.push("1回量 " + rxRecordedQuantity(single, unit));
-  if (Array.isArray(portions) && portions.length) parts.push("不均等 " + portions.map(part => rxRecordedQuantity(part, unit)).join("・"));
-  parts.push(...rxConversionDetails(dose, source, position));
+  const portions = rxPortionLabel(line, source, position);
+  if (portions) parts.push(portions);
+  parts.push(...rxConversionDetails(dose, copyFormat ? null : source, position));
   if (form === "2" && total && !(Number(line.times) === 1 && total === quantity)) parts.push("総量 " + total);
   return parts;
 }
@@ -115,7 +130,7 @@ function rxTable(lines, prep = {}, copyFormat = "") {
   lines.forEach((line, position) => {
     const row = el("tr", null, "", {role: "row"});
     const period = rxPeriodText(line.started_on, line.ended_on);
-    const [amount, ...doseDetails] = rxDoseParts(line, copyFormat ? null : prep, position + 1);
+    const [amount, ...doseDetails] = rxDoseParts(line, prep, position + 1, copyFormat);
     const details = [[], rxPrepDetails(line, position + 1, prep, copyFormat), doseDetails, rxUsageDetails(line)];
     const first = position === 0 || numbers[position - 1] !== numbers[position];
     const shared = [line.usage, rxLineCount(line), period, rxShownForm(line)];
@@ -289,7 +304,7 @@ function rxRestore(rx, reload) {
   return actions.box;
 }
 
-const RX_DIFF_FIELDS = "薬剤名・薬剤コード（両方に同じ体系のコードがある場合）・区分・用量・1日量・1回量・不均等量・力価・換算・用法・用法コード・用法補足・服用時点・1日の回数・間隔・日数・頓用回数・総量・経路・投与方法・包外の理由と補足・混合する薬と順序、比率、指示・調剤グループ（種類・組み合わせ・服用時点・指示・名前）";
+const RX_DIFF_FIELDS = "薬剤名・薬剤コード（両方に同じ体系のコードがある場合）・区分・用量・1日量・1回量・不均等量（時点コードを含む）・力価・換算・用法・用法コード・用法補足・服用時点・1日の回数・間隔・日数・頓用回数・総量・経路・投与方法・包外の理由と補足・混合する薬と順序、比率、指示・調剤グループ（種類・組み合わせ・服用時点・指示・名前）";
 const RX_DIFF_EXCLUDED = "グループに入らない薬剤の旧形式の一包化や混合の印・服用開始日と終了日・コメント";
 
 function rxComparisonLabel(other, state) {
@@ -333,7 +348,8 @@ function rxReviewEvents(data, target) {
   }}));
 }
 function rxLineLabel(line, i, rx = {}) {
-  return [`${i + 1}行目　${line.drug_name}`, rxDose(line), line.direction && rxShownForm(line), line.usage, ...rxUsageDetails(line), rxLineCount(line),
+  const dose = rxDoseParts(line, rx, i + 1, "line").join(" ／ ");
+  return [`${i + 1}行目　${line.drug_name}`, dose, line.direction && rxShownForm(line), line.usage, ...rxUsageDetails(line), rxLineCount(line),
     ...rxPrepDetails(line, i + 1, rx, "line")].filter(Boolean).join(" ・ ");
 }
 function rxCopyButtons(rx, reload) {
@@ -480,7 +496,7 @@ function rxDoseTable(read) {
       if (reason) {outside.append(el("li", [name, reason, exclusion].filter(Boolean).join("　"))); continue;}
       const packs = (rx.prep_groups || []).filter(group => group.kind === "one_pack" && group.positions.includes(position));
       const dose = line.dosage;
-      const parts = dose?.portions?.length ? "不均等 " + dose.portions.map(value => rxRecordedQuantity(value, dose.unit)).join("・") : "";
+      const parts = rxPortionLabel(line, rx, position);
       const heading = el("span", name);
       for (const note of [fromCode && "用法コードの時点", parts, exclusion, !packs.length && line.one_pack && "一包化（包みの記録なし）"]) {
         if (note) heading.append(el("small", note));

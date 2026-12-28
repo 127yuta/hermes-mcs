@@ -394,6 +394,14 @@ const RX_EP_ERRORS = {
 function rxRecordedQuantity(value, unit = "") {
   return String(value === "" || value == null ? "—" : value) + (/^[\p{N}.．,，]/u.test(unit) ? " " : "") + (unit || "");
 }
+// The paper view preserves even wholly blank 221 slots. The prescription and its copy omit an empty series.
+function rxPortionText(amounts, codes) {
+  if (!Array.isArray(codes) || codes.length !== amounts.length) return amounts.join("・");
+  return amounts.map((amount, i) => {
+    const label = codes[i] === "空欄" ? "「空欄」" : " " + (codes[i] || "空欄");
+    return amount + "（時点コード" + label + "）";
+  }).join("・");
+}
 // The server validates the numbers. Allow only its spelling changes and the prescribed
 // rounding of 211. Compare as strings, including each of the doses and both sides of a fraction.
 function rxReviewedAmount(value, coefficient = false) {

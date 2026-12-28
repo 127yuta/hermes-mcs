@@ -6,6 +6,32 @@ const {RX_TEST_AM, RX_TEST_MEALS, RX_TEST_PRN, rxOfficial, rxElectronicLine, rxF
   rxWorkspaceHarness, rxRps, rxPreviousRecord} = require("../rx_support");
 const {direct, collected, whenPharmacy} = require("../registry");
 
+function checkPortionCodesAtCopy() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const line = rxElectronicLine("合成薬Ａ", {unit: "錠", amount: "2"});
+    line.dosage.portions = ["1.5", "0.5"];
+    const codes = ["", "C2"];
+    const row = {...line, ...line.dosage, portion_codes: codes};
+    const legacy = {lines: [line], three_layer: {layers: {registered: {lines: [row]}}}};
+    const dose = h.run("rxDose"), table = h.run("rxTable"), label = h.run("rxLineLabel");
+    const slots = "不均等 1.5錠（時点コード 空欄）・0.5錠（時点コード C2）";
+    assert.ok(dose({...line, portion_codes: codes}).includes(slots));
+    assert.ok(label(line, 0, legacy).includes(slots));
+    for (const format of ["", "full"]) assert.ok(content(table([line], legacy, format)).includes(slots));
+    const coded = {...line, portion_codes: ["空欄", "C1"]};
+    assert.match(label(coded, 0, legacy), /時点コード「空欄」.*時点コード C1/);
+    assert.doesNotMatch(label({...line, portion_codes: ["", ""]}, 0, legacy), /時点コード/);
+    for (const other of [{...line, drug_name: "合成薬Ｂ"}, {...line, usage: "別の指示"},
+      {...line, dosage: {...line.dosage, portions: ["0.5", "1.5"]}}]) {
+      assert.doesNotMatch(label(other, 0, legacy), /時点コード/);
+    }
+    assert.doesNotMatch(label(line, 1, legacy), /時点コード/);
+    assert.doesNotMatch(dose({...line, portion_codes: ["C2"]}), /時点コード/);
+    assert.match(h.run("RX_DIFF_FIELDS"), /不均等量（時点コードを含む）/);
+  } finally { h.restore(); }
+}
+
 async function checkPaperRowIdentity() {
   for (const mode of ["edit", "draft", "prior", "copied", "legacy"]) {
     const h = rxWorkspaceHarness({pharmacist: true});
@@ -866,6 +892,7 @@ async function checkPrescriptionConfirmationAccess() {
 
 module.exports = [
   whenPharmacy(direct(checkPaperRowIdentity)),
+  whenPharmacy(direct(checkPortionCodesAtCopy)),
   whenPharmacy(direct(checkReviewTargets)),
   whenPharmacy(collected("服用期間の確定に届く条件と理由", checkPrescriptionConfirmationAccess)),
   whenPharmacy(collected("処方の入力・確認・保存の一致", checkPrescriptionReviewConsistency)),

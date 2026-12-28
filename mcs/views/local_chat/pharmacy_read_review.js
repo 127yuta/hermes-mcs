@@ -162,10 +162,7 @@ function rxThreeLayerView(view, preview = false, checked = null) {
     const parts = [line.drug_name || "薬名なし"];
     if (line.amount || line.unit) parts.push(line.amount ? rxRecordedQuantity(line.amount, line.unit) : line.unit);
     if (Array.isArray(line.portions) && line.portions.length) {
-      const codes = line.portion_codes;
-      const portions = Array.isArray(codes) && codes.length === line.portions.length
-        ? line.portions.map((amount, i) => `${amount}（時点コード ${codes[i] || "空欄"}）`) : line.portions;
-      parts.push(`不均等 ${portions.join("・")}`);
+      parts.push("不均等 " + rxPortionText(line.portions, line.portion_codes));
     }
     if (line.single) parts.push(`1回量 ${line.single}`);
     if (source) parts.push(...rxConversionDetails(line, source, position));
