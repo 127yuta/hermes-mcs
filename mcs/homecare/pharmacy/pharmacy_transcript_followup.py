@@ -1007,7 +1007,7 @@ def _verify_and_apply_reuse_target_tx(
         if decision == "saved":
             updated = records.update_tx(
                 db, "patient", patient_id, {"profile": {field: next_val}},
-                expected_version=target_version, actor=actor,
+                expected_version=target_version, actor=actor, registry=registry,
             )
             next_ver = updated["version"]
         return patient_id, next_ver, next_val, None, None, None
@@ -1559,6 +1559,8 @@ def record_selective_reuse_tx(
     eff_org = doc_org if doc_org is not None else recipient_organization_id
     eff_contact = doc_contact if doc_contact is not None else recipient_contact_id
     eff_rel = doc_rel if doc_rel is not None else recipient_relation
+    # 既存の文に追記した場合も、受領記録と由来台帳が同じ保存先の範囲を指すようにする。
+    offset = max(0, len(full_field_val) - len(inserted))
     ins_digest = hearing_spans.digest(inserted)
     fld_digest = hearing_spans.digest(full_field_val)
     use_id = db.execute(
@@ -1587,7 +1589,7 @@ def record_selective_reuse_tx(
             eff_contact,
             eff_rel,
             decision,
-            max(0, len(full_field_val) - len(inserted)),
+            offset,
             len(inserted),
             ins_digest,
             fld_digest,
@@ -1625,8 +1627,8 @@ def record_selective_reuse_tx(
             segment_n=seg_n,
             correction_version=corr_v,
             hearing_fact_id=fact_id,
-            span_start=0,
-            span_end=len(inserted),
+            span_start=offset,
+            span_end=offset + len(inserted),
             now=now_val,
         )
         provenance_id = prov["provenance_id"]

@@ -1691,6 +1691,68 @@ def test_va46_lifecycle_modes_va39_block_and_scope_guards(tmp_path):
         db.close()
 
 
+def test_selective_profile_save_preserves_existing_text_and_pins_the_appended_range(db):
+    actor, patient = kit.staff_and_patient(db)
+    _enable_transcript_reuse(db, actor)
+    visit = visits.create(db, kit.REGISTRY, {
+        "patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY,
+    }, actor=actor)["visit_id"]
+    text = "次回は手袋をお願いします。"
+    aid = _seed_transcript(db, actor, patient, visit, text)
+    fact = _insert_fact(db, actor, patient, visit, source_id=aid, body=text, purposes=["profile"])
+    before = {"supplies": "合成の既存メモ", "pending": "別の確認事項"}
+    current = records.update(db, "patient", patient, {"profile": before},
+                             expected_version=records.get(db, "patient", patient)["version"], actor=actor, registry=kit.REGISTRY)
+    context = {"staff_id": actor, "resident": True, "auth_method": "session"}
+    api = {"registry": kit.REGISTRY, "allowed": None, "actor_context": context}
+
+    def plan():
+        data = homecare_api.read(db, "pharmacy/transcript-followup", {
+            "part": "selective-plan", "patient": patient, "visit": visit, "fact_ids": str(fact["fact_id"]),
+        }, **api)
+        return data["items"][0]
+
+    destination, = plan()["destinations"]
+    target, = destination["targets"]
+    assert destination["purpose"] == "profile" and destination["allowed"]
+    assert (target["target_id"], target["target_version"]) == (patient, current["version"])
+    assert "supplies" in {f["field"] for f in target["fields"]}
+    start = text.index("手袋")
+    payload = {
+        "actor": actor, "patient": patient, "visit": visit, "fact_id": fact["fact_id"], "purpose": "profile",
+        "target_id": target["target_id"], "target_version": target["target_version"], "field": "supplies",
+        "start": start, "end": len(text), "addition": "次回持参", "decision": "saved", "operation_id": "op-profile-save-001",
+    }
+
+    def save_profile(body):
+        return homecare_api.write(db, "pharmacy/transcript-followup.reuse", body, **api)["record"]
+
+    saved = save_profile(payload)
+    assert saved["status"] == "saved" and saved["target_version"] == current["version"] + 1
+    assert save_profile(payload)["use_id"] == saved["use_id"]
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        save_profile(dict(payload, field="pending", operation_id="op-profile-save-002"))
+
+    fresh = homecare_api.read(db, "patient", {"patient": patient, "profile": "1"}, **api)["patient"]
+    inserted = text[start:] + "\n" + payload["addition"]
+    prefix = before["supplies"] + "\n"
+    assert fresh["profile"] == before | {"supplies": prefix + inserted}
+    assert fresh["version"] == saved["target_version"]
+    reread = plan()
+    assert reread["destinations"][0]["targets"][0]["target_version"] == fresh["version"]
+    use, = reread["history"]
+    assert (use["use_id"], use["field"], use["target_version"]) == (saved["use_id"], "supplies", fresh["version"])
+    row, = db.execute(
+        "SELECT u.offset,u.length,p.span_start,p.span_end,p.excerpt_digest FROM pharmacy_hearing_uses u "
+        "JOIN pharmacy_transcript_provenance p ON p.hearing_fact_id=u.fact_id AND p.target_kind=u.purpose "
+        "AND p.target_id=u.target_id AND p.target_version=u.target_version AND p.field=u.field WHERE u.use_id=?",
+        (saved["use_id"],),
+    )
+    assert row["span_start"] == row["offset"] == len(prefix)
+    assert row["span_end"] == row["offset"] + row["length"] == len(prefix + inserted)
+    assert row["excerpt_digest"] == hashlib.sha256(inserted.encode()).hexdigest()
+
+
 def test_a_reuse_plan_names_the_drafts_it_can_be_saved_to(tmp_path):
     db, _ = _connect_db(tmp_path, "va45-targets.db")
     try:
