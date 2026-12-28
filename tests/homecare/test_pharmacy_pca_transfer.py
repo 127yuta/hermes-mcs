@@ -24,6 +24,8 @@ def _drug(rp, name="合成甲注"):
 
 def _pca(number, proof=None, *, scope="line", concentration="10"):
     item = _instruction("narcotic_pca", number, narcotic_status="narcotic", route="continuous_sc",
+                        applied_at="2026-12-20T09:00", device_kind="合成ポンプ",
+                        basal_rate={"amount": "0.5", "numerator_unit": "mL", "time_unit": "hour"},
                         pca_status="enabled", concentration=_concentration(concentration), lockout_minutes=15,
                         bolus={"amount": "0.5", "unit": "mL", "basis": "product"},
                         delivery_form={"container": "tamper_evident_pump", "recipient": "patient_or_family",

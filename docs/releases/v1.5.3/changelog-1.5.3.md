@@ -809,9 +809,10 @@
 
 #### 紙の処方箋の訂正と追加指示の確認漏れを防ぐ
 
+- 処方箋QRから対象を確定できた粉砕の指示は未確認として取り込みます。以前に登録した処方も、粉砕する薬や服用時点が確認の範囲から外れていれば、調剤工程を先に進めません。
 - 使用期限だけの訂正では再監査を求めません。紙の原指示を持たない処方の変更判定と、記録済みの工程・監査の履歴を維持します。
 - 訪問日までに交付された直近の有効な処方から、担当者用の確認事項を表示します。確定済みの報告書や提供記録は書き換えず、確認欄の内容は印刷に加えません。
-- 根拠: mcs/homecare/pharmacy/pharmacy_dispensing.py、mcs/homecare/pharmacy/pharmacy_records_reports.py、mcs/views/local_chat/pharmacy_report_outputs.js
+- 根拠: #1635、#1647、mcs/views/local_chat/pharmacy_editor.js、tests/homecare/test_pharmacy_crush_dispensing.py、mcs/homecare/pharmacy/pharmacy_dispensing.py、mcs/homecare/pharmacy/pharmacy_records_reports.py、mcs/views/local_chat/pharmacy_report_outputs.js
 
 #### 自局の調剤記録と旧版で関連付けた紙の処方箋の照合を修正
 
@@ -2654,6 +2655,7 @@
 
 #### 調剤資料の履歴・1画面選択UIと手帳全経路の通し検証
 
+- 調剤資料の履歴から、交付日と調剤日が異なる処方も開けます。関連付けた後に処方が変わったときは、当時の処方IDと版を表示します。
 - rxReconcileActions に最終確認ダイアログ（目的と増える件数の明示）、crypto.randomUUID() ベースの同一 request_key 保持と再送保護、左右比較・多対多行対応エディタ、および解除/取消/復元の理由選択 UI を実装し、pharmacy_scan.js へ配線しました。
 - GET api/hc/pharmacy/dispensing-sources を使った調剤資料履歴パネル（rxDispensingSourcesPanel）を追加し、読取停止中でも既存履歴の閲覧・解除・取消・復元を行えます。
 - 完全合成バイナリ POST からの通し試験・全経路件数検証・応答喪失・職員無効化・再起動検証と、Q21 実機試験手順書（docs/guides/PHARMACY_QR_FIELD_TRIAL.md）を整備しました。
@@ -2685,6 +2687,7 @@
 
 #### 追加指示に混合・軟膏・散液・注射・混注・持続注射・麻薬PCAの詳細検証を追加
 
+- 混合する薬の分量・単位・用法・服用時点・期間を変えると、元の比率をそのまま使わず、原本の確認を求めます。麻薬持続注射では、適用日時・機器の種類・基礎流量・濃度が欠けた指示を確認済みにできません。
 - X06 (#1636): kind='mixing' を拡張し、同一RP内混合の構成薬（components）・配合比・仕上がり量（finish_quantity）・混合範囲（same_rp / explicit_split / single_agent）の整合検証と質量比/容量比混算の拒否を追加した。
 - X07 (#1637): kind='topical_mix' を追加し、軟膏・クリーム混合の成分別量・規格・市販チューブ本数、基剤（base）、塗布部位・左右（site）、容器数と1容器量（containers）の照合を実装した。
 - X08 (#1638): kind='powder_liquid_mix' を追加し、散剤・顆粒・ドライシロップ・液剤の製剤量（product）と原薬量（ingredient/potency）の区別、賦形（excipient）、溶解前後、不均等分包を含む分包数・計量単位（packets）を分離検証した。
@@ -2692,7 +2695,7 @@
 - X10 (#1640): kind='injection_mix' を追加し、混注・溶解後一部採取・希釈・単剤充填の1バッグ組成（components）・希釈液（diluent）・バッグ数（bags）・最終液量（total_volume）の照合を実装した。
 - X11 (#1641): kind='continuous_infusion' を追加し、持続皮下注・持続静注の流量（rate）・濃度（concentration）・総量・時間単位（duration）の厳密照合と暗黙の単位換算（mg/μg・時/日等）禁止を実装した。
 - X12 (#1642): kind='narcotic_pca' を追加し、麻薬持続注射の基礎流量・PCA追加量（bolus）・ロックアウト間隔（lockout_minutes）・時間上限（hourly_limit）・交付形態（delivery_form）と薬剤師資格確認（confirmation）の区別およびアンプル直接交付の自動承認禁止を実装した。
-- 根拠: #1636、#1637、#1638、#1639、#1640、#1641、#1642、mcs/homecare/pharmacy/pharmacy_instruction_complex.py、mcs/homecare/pharmacy/pharmacy_instructions.py、mcs/homecare/pharmacy/pharmacy_instruction_fields.py
+- 根拠: mcs/views/local_chat/pharmacy_rp_table.js、mcs/views/local_chat/pharmacy_lines.js、mcs/views/local_chat/pharmacy_prep.js、mcs/views/local_chat/pharmacy_infusion_fields.js、mcs/views/local_chat/pharmacy_preparation_fields.js、#1636、#1637、#1638、#1639、#1640、#1641、#1642、mcs/homecare/pharmacy/pharmacy_instruction_complex.py、mcs/homecare/pharmacy/pharmacy_instructions.py、mcs/homecare/pharmacy/pharmacy_instruction_fields.py
 
 #### 薬局QR 複雑処方の版別差分照合・詳細欄投影・変更要約・紙処方せん抽出を追加
 

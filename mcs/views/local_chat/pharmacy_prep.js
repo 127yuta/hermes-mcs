@@ -101,7 +101,8 @@ function rxPrepEditor(grid, unmark) {
       controls.append(rxLabeled(label, input));
       return input;
     };
-    const identity = () => JSON.stringify(named().map(drug => [grid.mixMember(drug), grid.rpOf(drug).number]));
+    const memberIdentity = mix ? grid.mixComponent : grid.mixMember;
+    const identity = () => JSON.stringify(named().map(drug => [memberIdentity(drug), grid.rpOf(drug).number]));
     const original = identity();
     const members = [], timings = [];
     panel.append(el("legend", mixLabel ? mixLabel + "を編集" : title));
@@ -958,7 +959,7 @@ function rxApplyPrep(grid, plan) {
     }
     if (remove) mixes.splice(mixes.indexOf(item), 1);
     else {
-      Object.assign(mix, values, {members: rows.map(grid.mixMember)});
+      Object.assign(mix, values, {members: rows.map(grid.mixComponent)});
       if (!item) mixes.push(mix);
       for (const drug of rows) {drug.line.mix_no = mix.mix_no; drug.line.mixing = true;}
     }

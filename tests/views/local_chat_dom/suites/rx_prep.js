@@ -138,6 +138,65 @@ async function checkPrepUndoAndSupplement() {
   } finally {h.restore();}
 }
 
+async function checkMixDoseAndCourse() {
+  const h = rxWorkspaceHarness();
+  try {
+    const record = rxPreviousRecord();
+    record.mixes[0].ratio_text = "等量（原文）";
+    const {form, grid, edit, field, apply} = workspace(h, record);
+    await settle();
+    const row = grid.rows()[2], rp = grid.rpOf(row);
+    const kept = () => assert.equal(grid.collect().mixes[0].ratio_text, "等量（原文）");
+    const pending = () => {
+      assert.ok(grid.mixPlan().changes.has(1));
+      assert.equal(grid.collect().mixes.length, 0);
+      assert.ok(grid.collect().lines.slice(2).every(line => line.mix_no === null && line.mixing === null));
+      assert.equal(grid.prep.mixes[0].ratio_text, "等量（原文）");
+    };
+    h.type(form, "合成の補足", row.more.comment);
+    h.type(form, "9", grid.rows()[0].inputs.amount);
+    kept();
+    h.type(form, "1", grid.rows()[0].inputs.amount);
+    for (const [input, value] of [[row.inputs.amount, "75"], [row.inputs.unit, "mg"], [row.inputs.potency, "2"],
+      [row.more.single, "0.5"], [row.portions[0], "1"], [row.more.standard_unit, "mg"], [row.more.conversion, "2"],
+      [rp.inputs.days, "7"], [rp.inputs.started_on, "2026-12-01"]]) {
+      const prior = input.value;
+      h.type(form, value, input);
+      pending();
+      h.type(form, prior, input);
+      kept();
+    }
+    const timing = rp.timingBoxes[0];
+    timing.checked = !timing.checked;
+    pending();
+    timing.checked = !timing.checked;
+    kept();
+    h.type(form, "75", row.inputs.amount);
+    h.type(form, "75", grid.rows()[3].inputs.amount);
+    pending();
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    const review = h.reviews.at(-1);
+    assert.ok(review, h.run("rxProblems")(form).map(issue => issue.text).join(" "));
+    assert.match(JSON.stringify(review.fields), /分量か単位.*等量（原文）/);
+    assert.ok(review.controls.some(node => node.querySelector('[name="release_mixes"]')?.required));
+    assert.equal(h.updated().length, 0);
+    edit("元の混合1");
+    assert.equal(field("ratio").value, "等量（原文）");
+    apply();
+    kept();
+    h.type(form, "50", row.inputs.amount);
+    pending();
+    h.type(form, "75", row.inputs.amount);
+    kept();
+    const usage = rp.inputs.usage.value;
+    h.type(form, "変更後の合成用法", rp.inputs.usage);
+    pending();
+    h.type(form, usage, rp.inputs.usage);
+    pending(); // Retyping the label does not restore the original direction code.
+  } finally {h.restore();}
+}
+
 async function checkMixDisplayNumbers() {
   const {content} = require("../runtime");
   const h = rxWorkspaceHarness({pharmacist: true});
@@ -672,7 +731,7 @@ async function checkInstructionFields() {
     edit(reversed);
     apply();
     assert.deepEqual(collect(), [reversed]);
-    edit(instruction("narcotic_pca", [8], pca));
+    edit(instruction("narcotic_pca", [8], {...pca, applied_at, device_kind: "合成ポンプ", basal_rate: rate, concentration}));
     set("confirm_status", "confirmed");
     set("evidence_version", "合成版");
     set("evidence_date", "2026-11-19");
@@ -739,6 +798,7 @@ async function checkPcaReconfirmation() {
     const rate = {amount: "0.25", numerator_unit: "mL", time_unit: "hour"};
     const proof = {status: "confirmed", evidence_version: "合成第2版", evidence_date: "2026-12-19", confirmed_by: 1};
     const pca = {...item("narcotic_pca", {route: "continuous_sc", narcotic_status: "narcotic", pca_status: "disabled",
+      applied_at: "2026-12-20T09:00", device_kind: "合成ポンプ",
       basal_rate: rate, concentration: {numerator_amount: "1.25", numerator_unit: "mg", denominator_amount: "5", denominator_unit: "mL"},
       delivery_form: {container: "bag", recipient: "pharmacy_to_nurse", prescriber_order_confirmed: true}, confirmation: proof}),
       starts_on: "2026-12-20", ends_on: "2026-12-22", timings: ["morning"]};
@@ -918,6 +978,7 @@ module.exports = [
   whenPharmacy(collected("x03_x15 checkInstructionFields", checkInstructionFields)),
   whenPharmacy(collected("1426 checkPrepEntry", checkPrepEntry)),
   whenPharmacy(collected("1426 checkPrepUndoAndSupplement", checkPrepUndoAndSupplement)),
+  whenPharmacy(collected("x06 checkMixDoseAndCourse", checkMixDoseAndCourse)),
   whenPharmacy(collected("checkMixDisplayNumbers", checkMixDisplayNumbers)),
   whenPharmacy(collected("x03_x15 checkComplexInstructionsUIAndDownstream", checkComplexInstructionsUIAndDownstream)),
 ];

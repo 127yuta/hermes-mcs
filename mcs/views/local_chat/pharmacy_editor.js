@@ -216,15 +216,6 @@ function rxProblems(form, serverFields = []) {
   }
   return [...issues.values()];
 }
-// Compare the actual data, not JSON member order. The receipt is read back from the ledger.
-function rxEqual(left, right) {
-  if (left === right) return true;
-  if (!left || !right || typeof left !== "object" || typeof right !== "object" ||
-      Array.isArray(left) !== Array.isArray(right)) return false;
-  const fields = Object.keys(left);
-  return fields.length === Object.keys(right).length &&
-    fields.every(key => Object.hasOwn(right, key) && rxEqual(left[key], right[key]));
-}
 function rxSameHeader(header, input, patientId) {
   return header?.patient_id === patientId && RX_FORM.every(([key]) => {
     const value = input[key];
@@ -698,8 +689,23 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (stage === "lines") lines.parentNode.append(comparison);
     else if (comparison.parentNode !== rail) rail.insertBefore(comparison, after);
   };
-  if (record?.instructions?.length) {
-    grid.loadInstructions?.(record.instructions, {
+  let initialInstructions = record?.instructions;
+  if (!initialInstructions && !current && !copiedFrom && options.read?.source_kind === "rx") {
+    // 81/181/281 can mark the same drug. The reader has already resolved their
+    // overlap into groups whose members follow row keys, including unnamed rows.
+    const crush = record.instruction_drafts?.filter(item => item.kind === "processing" &&
+      item.status === "confirmed" && item.value?.method === "crush") || [];
+    initialInstructions = [];
+    for (const group of record.prep_groups || []) {
+      if (group.kind !== "crush" || !group.positions.length) continue;
+      const draft = crush.find(item => item.targets.some(t => group.positions.every(pos =>
+        t.scope === "line" ? t.number === pos : t.scope === "rp" && t.number === record.lines[pos - 1]?.rp_no)));
+      if (draft) initialInstructions.push({...draft, targets: [{scope: "group", number: group.group_no}],
+        value: {method: "crush", confirmation: {status: "unconfirmed"}}});
+    }
+  }
+  if (initialInstructions?.length) {
+    grid.loadInstructions?.(initialInstructions, {
       mode: current ? "edit" : copiedFrom ? "copy" : "create",
       source: copiedFrom,
     });
@@ -1821,7 +1827,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
           const instruction = [mix.members.map(member => member.name).join("、"), mix.ratio_text, mix.note].filter(Boolean).join("　");
           details.push([`元の混合${mix.mix_no}`, `${reason}${instruction}`]);
         }
-        controls.unshift(el("p", `混合を続けるには「${decision?.cancel || "戻る"}」を押し、元の薬剤を同じ剤に元の順で並べてください。`),
+        controls.unshift(el("p", `混合を続けるには「${decision?.cancel || "戻る"}」を押し、元の混合を開いてください。対象の薬・分量・服用時点と比率を原本と照合してください。`),
           el("label", null, "rx-confirm-periods", release, el("span", "上記の混合指示を解除し、対象薬の混合の印も外す")));
       }
       const prepReason = el("input", null, "", {name: "prep_reason", maxLength: 200});

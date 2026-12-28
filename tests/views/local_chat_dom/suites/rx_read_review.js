@@ -505,6 +505,48 @@ async function checkReadMappings() {
   } finally {h.restore();}
 }
 
+async function checkPaperCrush() {
+  const h = rxWorkspaceHarness({readBasis: "rx_51"}), area = document.createElement("div");
+  try {
+    const item = draft("paper-crush");
+    Object.assign(item, {source_kind: "rx", source_version: "11", date_basis: "issued", dispensed_on: null});
+    item.record.issued_on = "2026-12-20";
+    item.record.prep_groups = ["one_pack", "crush"].map((kind, i) =>
+      ({group_no: i + 1, kind, label: "", timings: [], note: "", positions: [1]}));
+    const crush = {kind: "processing", status: "confirmed", origin: {kind: "manual"},
+      value: {method: "crush", confirmation: {status: "unconfirmed"}}};
+    item.record.instruction_drafts = [
+      {...crush, targets: [{scope: "rp", number: 1}]}, {...crush, targets: [{scope: "line", number: 1}]},
+      {kind: "processing", status: "unknown", targets: [{scope: "prescription"}]},
+      {kind: "packing", status: "confirmed", targets: [{scope: "line", number: 1}], value: {method: "one_pack"}},
+    ];
+    item.checks = [{kind: "instruction", line: 1, read: "粉砕"}];
+    const original = JSON.stringify(item.record);
+    h.run("rxReadQueue")(area, [item], () => {}, () => true, 1);
+    await settle();
+    const form = area.querySelector("form");
+    assert.match(content(form.querySelector(".rx-ix-chip")), /粉砕　未確認　1薬/);
+    assert.match(content(form.grid.rows()[0].querySelector(".rx-c-name")), /読取 粉砕/);
+    h.writes["pharmacy/prescription.create"] = ({values}) => saved(values, {dispensed_on: null,
+      issued_on_basis: "rx_51", read_source_kind: "rx", read_source_version: "11"});
+    await submit(form);
+    await settle();
+    const expected = [{...crush, targets: [{scope: "group", number: 2}]}];
+    assert.equal(h.created().length, 1);
+    assert.deepEqual(h.created()[0][1].values.instructions, expected);
+    assert.deepEqual(h.posts.find(([p]) => p.endsWith("prescription.preview"))[1].values.instructions, expected);
+    assert.equal(JSON.stringify(item.record), original);
+    const book = draft("book");
+    book.record.instruction_drafts = item.record.instruction_drafts;
+    book.record.prep_groups = item.record.prep_groups;
+    const probe = h.run("rxForm")(1, book.record, () => {}, {read: book});
+    assert.equal(probe.grid.collectInstructions().length, 0);
+    const unresolved = {...item, record: {...item.record, instruction_drafts: [item.record.instruction_drafts[2]]}};
+    const pending = h.run("rxForm")(1, unresolved.record, () => {}, {read: unresolved});
+    assert.equal(pending.grid.collectInstructions().length, 0);
+  } finally {h.restore();}
+}
+
 // 処方箋のコード（#1424）: 交付日はコードの値で、調剤日は無い。調剤グループの初期値は入力欄に入り、
 // 薬名の違い・総量の式・指示は、読んだ文字のまま入力欄のそばに出る。
 async function checkPrescriptionCode() {
@@ -893,6 +935,7 @@ module.exports = [whenPharmacy(collected("1600 checkReadOriginLines", checkReadO
   whenPharmacy(collected("1605 checkReadDrugChoice", checkReadDrugChoice)),
   whenPharmacy(collected("1429 checkReadMappings", checkReadMappings)),
   whenPharmacy(collected("1424 checkPrescriptionCode", checkPrescriptionCode)),
+  whenPharmacy(collected("1635 1647 checkPaperCrush", checkPaperCrush)),
   whenPharmacy(collected("1429 checkReadRegister", checkReadRegister)),
   whenPharmacy(collected("1429 checkReadFailure", checkReadFailure)),
   whenPharmacy(collected("1429 checkReadRows", checkReadRows))];

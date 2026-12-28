@@ -738,6 +738,86 @@ async function reconcileSourcesPanelHistoryAndReasonChoice() {
   }
 }
 
+async function linkedDispensingPrescription() {
+  await withScannedMatch("techo", async ({h, card, panel, shown}) => {
+    const item = {read_source_id: 42, patient_id: 1, dispensed_on: book.dispensed_on,
+      source_institution: "合成の調剤資料", state: "linked", version: 3};
+    const linked = {version: 3, state: "linked", prescription_id: 7, prescription_version: 3, reason: "linked"};
+    const record = {...item, lines: [], versions: [linked, {...linked, version: 1, prescription_version: 2}]};
+    h.answers["hc/pharmacy/dispensing-sources"] = params => params.id ? {record} : {items: [item]};
+    const detail = (issued = match.issued_on, dispensed = null) => {
+      const header = {prescription_id: 7, version: 3, issued_on: issued};
+      const source = {read_source_id: 42, version: 3, dispensed_on: item.dispensed_on};
+      const link = {...linked, read_source_id: 42, layer: {present: true, header: source, lines: []},
+        fields: {dispensed_on: {prescription: dispensed, source: item.dispensed_on}}};
+      return {...saved, issued_on: issued, dispensed_on: dispensed,
+        ...(dispensed ? {entry_method: "read", read_source_kind: "techo"} : {}),
+        three_layer: {layers: {registered: {present: true, header, lines: []}}, dispensing_sources: [link]}};
+    };
+    const writes = h.posts.length;
+    for (const [toggle, host] of [[card.querySelector(".rx-open-dispensing-sources"), card.querySelector(".rx-dispensing-entry")],
+      [panel.querySelector(".rx-dispensing-history-toggle"), panel]]) {
+      toggle.click();
+      await settle();
+      host.querySelector(".rx-dispensing-open").click();
+      await settle();
+      assert.match(content(host), /当時の照合先.*処方ID 7（第2版）/);
+      const buttons = host.querySelectorAll("button").filter(b => b.textContent === "関連先の処方を見る");
+      assert.equal(buttons.length, 1);
+      const open = async rx => {
+        h.answers[route] = {items: [rx]};
+        const start = h.reads.length;
+        buttons[0].click();
+        await settle();
+        assert.deepEqual(h.reads.slice(start), [[route, {patient: 1, id: 7, actor: 1}]]);
+        assert.ok(shown().open);
+        return shown();
+      };
+      for (const rx of [detail(), detail(book.dispensed_on), detail(match.issued_on, book.dispensed_on),
+        detail(match.issued_on, "2026-12-19")]) {
+        const dialog = await open(rx);
+        assert.match(content(dialog.querySelector(".rx-read")), /見本錠A/);
+        assert.match(content(dialog), /処方ID 7　合成医院/);
+        assert.doesNotMatch(content(dialog), /合成の調剤資料|登録確認に戻る/);
+        const info = content(dialog.querySelector(".rx-entry-info"));
+        assert.ok(info.includes("交付日　" + h.run("dayLabel")(rx.issued_on)));
+        if (rx.dispensed_on) assert.ok(info.includes("調剤日　" + h.run("dayLabel")(rx.dispensed_on)));
+        else assert.doesNotMatch(info, /調剤日/);
+        button(dialog, "履歴に戻る").click();
+        assert.equal(document.activeElement, buttons[0]);
+      }
+      const changed = detail(), removed = detail(), duplicate = detail(), wrongDate = detail(), wrongEdition = detail();
+      changed.three_layer.dispensing_sources[0].version++;
+      removed.three_layer.dispensing_sources = [];
+      duplicate.three_layer.dispensing_sources.push(duplicate.three_layer.dispensing_sources[0]);
+      wrongDate.three_layer.dispensing_sources[0].fields.dispensed_on.source = match.issued_on;
+      wrongEdition.three_layer.dispensing_sources[0].prescription_version--;
+      for (const rx of [changed, removed, duplicate, wrongDate, wrongEdition, detail("2026-12-19"), detail("2026-02-30"),
+        detail(match.issued_on, "2026-12-16"),
+        ...[{patient_id: 2}, {prescription_id: 8}, {version: 4}, {voided_at: 1}, {issued_on: book.dispensed_on},
+          {dispensed_on: book.dispensed_on}, {three_layer: null}].map(change => ({...detail(), ...change}))]) {
+        const dialog = await open(rx);
+        assert.match(content(dialog), /関連先の処方を照合できません/);
+        assert.equal(dialog.querySelector(".rx-read"), null);
+        dialog.close();
+      }
+      assert.equal(h.posts.length, writes);
+      let finish;
+      h.answers[route] = () => new Promise(resolve => {finish = resolve;});
+      buttons[0].click();
+      h.model.actor = 2;
+      finish({items: [detail()]});
+      await settle();
+      assert.ok(!shown().open);
+      assert.doesNotMatch(content(shown()), /見本錠A/);
+      h.model.actor = 1;
+      toggle.click();
+    }
+    // The scan queue drops its draft when its owner changes.
+    assert.deepEqual(h.posts.slice(writes).map(([path]) => path), ["api/hc/pharmacy/prescription.scan-discard"]);
+  });
+}
+
 async function staleDispensingSourceHistory() {
   const h = rxWorkspaceHarness({pharmacist: true}), prior = globalThis.connectByParent;
   let panel;
@@ -766,6 +846,7 @@ async function staleDispensingSourceHistory() {
       assert.match(content(panel), /要再照合（処方変更あり）/);
       assert.doesNotMatch(content(panel), /照合済み/);
       assert.match(content(panel), /第2版.*当時の照合先.*処方ID 7（第3版）/);
+      assert.equal(button(panel, "関連先の処方を見る"), null);
       assert.ok(panel.querySelector(".rx-reconcile-link"));
       assert.equal(panel.querySelector(".rx-reconcile-unlink"), null);
       assert.equal(linked.state, "linked");
@@ -819,5 +900,5 @@ module.exports = [matchSummaries, matchReadOnly, matchRejected, lateMatch, previ
   invalidMatchSummary, prescriptionScanMatch, bookScanMatch, switchedChartDuringMatch,
   reconcileHoldRequiresReviewAndKeepsRequestKey, reconcileLinkManyToManyCompareAndReview,
   reconcileLinkRequiresCompleteCurrentComparison, reconcileSourcesPanelHistoryAndReasonChoice, staleDispensingSourceHistory,
-  dispensingLinkCombinedReviewHelper]
+  linkedDispensingPrescription, dispensingLinkCombinedReviewHelper]
   .map(test => whenPharmacy(collected("1609 " + test.name, test)));

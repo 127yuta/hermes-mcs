@@ -359,7 +359,7 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
   }
 
   const kit = {area, value, kind, section, common, optional, reject, checkInjectionRoute, startsOn, endsOn, patterns, weekdays,
-    confirm: initial => confirm(initial, () => checking), selected};
+    confirm: initial => confirm(initial, () => checking), checking: () => checking, selected};
   const read = kind === "injection" ? injection() :
     ["mixing", "injection_mix", "topical_mix", "powder_liquid_mix"].includes(kind) ? mixture() :
     ["continuous_infusion", "narcotic_pca"].includes(kind) ? rxInfusionFields(kit) : rxScheduleFields(kit);

@@ -1,7 +1,7 @@
 "use strict";
 
 // Continuous and PCA doses share the rate and concentration formats, not their units or safety gates.
-function rxInfusionFields({area, value, kind, section, common, optional, reject, checkInjectionRoute, confirm}) {
+function rxInfusionFields({area, value, kind, section, common, optional, reject, checkInjectionRoute, confirm, checking}) {
   const pca = kind === "narcotic_pca", baseKey = pca ? "basal_rate" : "rate";
   const drug = {mg: "mg", "μg": "μg", g: "g", "単位": "単位"};
   const time = {hour: "時間", day: "日", minute: "分"};
@@ -103,6 +103,13 @@ function rxInfusionFields({area, value, kind, section, common, optional, reject,
       }
       if (form.recipient === "pharmacy_to_nurse" && !form.prescriber_order_confirmed) {
         reject("薬局から看護師への引渡しは医師指示を確認してください。", delivery.inputs.prescriber_order_confirmed);
+      }
+      // Loading a prior, incomplete confirmation must still allow correction or transcription.
+      if (!checking()) {
+        main.required(out, "applied_at", "薬剤師確認に必要な適用日時");
+        main.required(out, "device_kind", "薬剤師確認に必要な機器の種類");
+        if (!out.basal_rate) reject("薬剤師確認には基礎流量と単位を入力してください。", rate.inputs.amount);
+        if (!out.concentration) reject("薬剤師確認には濃度の成分量・単位と液量を入力してください。", concentration.inputs.numerator_amount);
       }
     }
     return out;

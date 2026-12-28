@@ -89,6 +89,31 @@ def attach_content_changes(db, rows, id_field, version_field):
         row["content_changed"] = bool(saved and (row[id_field], row[version_field], saved) in changed)
 
 
+def _uncovered_crush_lines(rx):
+    """Older registrations can carry a crush group without an additional processing instruction."""
+    groups = rx.get("prep_groups") or ()
+    pending = {(group["group_no"], pos, timing) for group in groups if group["kind"] == "crush"
+               for pos in group["positions"] for timing in group.get("timings") or (None,)}
+    if not pending:
+        return []
+    for item in rx.get("instructions") or ():
+        if (not isinstance(item, dict) or item.get("kind") != "processing"
+                or (item.get("value") or {}).get("method") != "crush" or not item.get("targets")):
+            continue
+        targets = item["targets"]
+        positions = instruction_rules.positions(targets, rx["lines"], groups)
+        selected = {t["number"] for t in targets} if targets[0]["scope"] == "group" else None
+        # An unchecked instruction already blocks its own targets below. A limited check
+        # cannot authorize another group, time of day or an unrestricted course.
+        timings = item.get("timings")
+        if instruction_rules.is_processing_confirmed(item) and (
+                item.get("starts_on") or item.get("ends_on") or item["value"].get("quantity")):
+            continue
+        pending = {(group, pos, timing) for group, pos, timing in pending
+                   if pos not in positions or (selected and group not in selected) or (timings and timing not in timings)}
+    return sorted({pos for _, pos, _ in pending})
+
+
 def _instruction_blockers(rx):
     """Return unconfirmed or conflicting complex instructions that must block dispensing progress."""
     if rx.get("unreadable_targets"):
@@ -108,6 +133,9 @@ def _instruction_blockers(rx):
             blockers.append({"kind": kind, "reason": f"status_{status}", "targets": targets})
         elif status == "conflict" or instruction_rules.mixture_conflicts(item, rx):
             blockers.append({"kind": kind, "reason": "status_conflict", "targets": targets})
+    if missing := _uncovered_crush_lines(rx):
+        blockers.append({"kind": "processing", "reason": "processing_unconfirmed",
+                         "targets": [{"scope": "line", "number": pos} for pos in missing]})
     return blockers
 
 

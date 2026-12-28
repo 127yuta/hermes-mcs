@@ -1125,6 +1125,16 @@ function rxLineRow(line = {}) {
   row.parts = {marks, prep, codes, detail};
   return row;
 }
+// Compare the actual data, not JSON member order.
+function rxEqual(left, right) {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object" ||
+      Array.isArray(left) !== Array.isArray(right)) return false;
+  const fields = Object.keys(left);
+  return fields.length === Object.keys(right).length &&
+    fields.every(key => Object.hasOwn(right, key) && rxEqual(left[key], right[key]));
+}
+
 // Preserve a hole in the middle. The validator must report it, not shift a later dose to an earlier slot.
 function rxPortions(row) {
   const parts = row.portions.map(input => input.value.trim());

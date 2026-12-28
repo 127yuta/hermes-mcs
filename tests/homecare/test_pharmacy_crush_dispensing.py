@@ -1,0 +1,138 @@
+"""紙と手入力の粉砕指示を、薬剤師の確認と調剤工程まで合成処方で照合する。"""
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+from unittest import TestCase
+from unittest.mock import patch
+
+import homecare_settings
+from homecare_store import Conflict, transaction
+from homecare_testkit import REGISTRY, connect, first_staff, patient, staff
+import pharmacy_api
+import pharmacy_copy
+import pharmacy_dispensing as dispensing
+import pharmacy_prescriptions as prescriptions
+import pharmacy_read_session as session
+import pharmacy_rx_products as products
+import rx_origin_cases as origin
+from techo_testkit import encode
+from test_pharmacy_read_quantities import HEAD
+
+
+class CrushDispensing(TestCase):
+    def setUp(self):
+        folder = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(products, "_lookup", origin.lookup))
+        self.enterContext(patch.object(pharmacy_copy, "generic_resolver", lambda: None))
+        self.enterContext(patch.object(session, "_candidate_lookup", lambda codes, names: {}))
+        self.enterContext(patch.object(session, "STORE", session.Store()))
+        self.db = self.enterContext(closing(connect(Path(folder) / "synthetic.db")))
+        self.pharmacist = first_staff(self.db)["staff_id"]
+        self.clerk = staff(self.db, self.pharmacist)["staff_id"]
+        self.pid = patient(self.db, self.pharmacist, birth_date="1955-01-01")["patient_id"]
+        with transaction(self.db):
+            homecare_settings.update_tx(self.db, REGISTRY, self.pharmacist, [
+                {"key": session.SETTING_ENABLED, "value": True, "expected_version": 0},
+                {"key": session.SETTING_CODE, "value": "1349000001", "expected_version": 0},
+            ], reason="合成試験", admin=True, resident=True)
+
+    def tearDown(self):
+        session.STORE.discard_staff(self.clerk)
+        if timer := session.STORE._timer:
+            timer.cancel()
+            timer.join()
+
+    def write(self, op, **body):
+        return pharmacy_api.write(self.db, op, body, actor=self.clerk, staff_id=self.clerk, registry=REGISTRY)
+
+    def register(self, mark, *, transfer=False):
+        rows = [*HEAD, *(["81,1,2,合成備考"] if mark == 81 else []),
+                "101,1,1,,14", f"111,1,1,,{origin.USAGE},2", *(["181,1,1,4,粉砕,,"] if mark == 181 else []),
+                "201,1,1,1,2,690000011,合成先発錠５ｍｇ,2,1,錠", *(["281,1,1,1,2,粉砕,"] if mark == 281 else [])]
+        draft, = self.write("prescription.scan", patient_id=self.pid, symbols=[(encode(rows, eof=True), None)])["drafts"]
+        record = draft["record"]
+        self.assertTrue(any(c.get("reason") == "processing_unconfirmed" for c in draft["checks"]))
+        values = {k: record[k] for k in prescriptions.FIELDS if k in record}
+        values["patient_id"] = self.pid
+        if transfer:
+            draft_item, = record["instruction_drafts"]
+            values["instructions"] = [{**draft_item, "targets": [{"scope": "group", "number": 1}]}]
+        body = {"values": values, "read": {"id": draft["read_id"], "row_ids": [1]}}
+        preview = self.write("prescription.preview", **body)
+        saved = self.write("prescription.create", **body, expected_digest=preview["digest"],
+                           request_key=f"{int(time.time() * 1000)}-synthetickey0001")["record"]
+        self.assertEqual(saved["paper_origin"]["lines"][0]["amount"], "2")
+        self.assertEqual(saved["prep_groups"][0]["positions"], [1])
+        self.assertEqual(saved["prep_groups"][0]["kind"], "crush")
+        order, = pharmacy_api.read(self.db, "dispensing.board", {})["items"]
+        self.assertEqual(order["step"], "packaging")
+        self.assertFalse(order["ready"])
+        self.assertEqual(len(order["blocked_reasons"]), 1)
+        self.assertEqual(order["blocked_reasons"][0]["reason"], "processing_unconfirmed")
+        for action in ("start", "done", "not_applicable"):
+            with self.assertRaisesRegex(Conflict, "unconfirmed_instruction"):
+                self.write("dispensing.step", id=order["order_id"], expected_version=order["version"],
+                           step=order["step"], action=action, reason="合成理由")
+        detail = pharmacy_api.read(self.db, "dispensing.order", {"id": order["order_id"]})["record"]
+        self.assertEqual(detail["blocked_reasons"], order["blocked_reasons"])
+        self.assertEqual([e["step"] for e in detail["events"]], ["input"])
+        return saved
+
+    def test_legacy_note_group_only(self):
+        saved = self.register(81)
+        self.assertEqual(saved["paper_origin"]["note_prep"], [{"seq": 1, "kind": "crush"}])
+        self.assertFalse(saved.get("instructions"))
+
+    def test_legacy_rp_group_only(self):
+        self.assertFalse(self.register(181).get("instructions"))
+
+    def test_legacy_drug_group_only(self):
+        self.assertFalse(self.register(281).get("instructions"))
+
+    def test_clerk_transfer_does_not_confirm_or_duplicate_the_warning(self):
+        saved = self.register(281, transfer=True)
+        item, = saved["instructions"]
+        self.assertEqual(item["value"]["confirmation"], {"status": "unconfirmed"})
+        item["value"]["confirmation"] = {"status": "confirmed", "confirmed_by": self.pharmacist,
+                                         "evidence_version": "合成版", "evidence_date": "2026-12-28"}
+        body = {"id": saved["prescription_id"], "expected_version": 1, "values": {"instructions": [item]}}
+        preview = self.write("prescription.preview", **body)
+        body["expected_digest"] = preview["digest"]
+        with self.assertRaisesRegex(ValueError, "invalid_fields"):
+            self.write("prescription.update", **body)
+        pharmacy_api.write(self.db, "prescription.update", body, actor=self.pharmacist, registry=REGISTRY)
+        order, = pharmacy_api.read(self.db, "dispensing.board", {})["items"]
+        self.assertEqual(order["blocked_reasons"], [])
+        self.assertEqual(order["step"], "packaging")
+        advanced = self.write("dispensing.step", id=order["order_id"], expected_version=order["version"],
+                              step=order["step"], action="done")["record"]
+        self.assertEqual(advanced["step"], "audit")
+
+    def test_only_the_matching_method_members_and_time_are_covered(self):
+        rx = {"lines": [{"rp_no": 1}, {"rp_no": 2}], "prep_groups": [
+            {"kind": "crush", "group_no": 1, "positions": [1, 2], "timings": ["evening"]}]}
+        item = {"kind": "processing", "status": "confirmed", "targets": [{"scope": "rp", "number": 1}],
+                "value": {"method": "divide", "confirmation": {"status": "confirmed"}}}
+        rx["instructions"] = [item]
+
+        def missing():
+            return [t["number"] for b in dispensing._instruction_blockers(rx) for t in b["targets"]]
+
+        self.assertEqual(missing(), [1, 2])
+        item["value"]["method"] = "crush"
+        item["timings"] = ["morning"]
+        self.assertEqual(missing(), [1, 2])
+        item["timings"] = ["evening"]
+        self.assertEqual(missing(), [2])
+        item["targets"] = [{"scope": "group", "number": 1}]
+        self.assertEqual(missing(), [])
+        item["starts_on"] = "2026-12-29"
+        self.assertEqual(missing(), [1, 2])
+        del item["starts_on"]
+        item["targets"] = [{"scope": "line", "number": 1}]
+        item["value"]["quantity"] = {"amount": "1/2", "unit": "錠", "basis": "product", "meaning": "single"}
+        self.assertEqual(missing(), [1, 2])
+        rx["prep_groups"][0]["kind"] = "one_pack"
+        rx["instructions"] = []
+        self.assertEqual(missing(), [])

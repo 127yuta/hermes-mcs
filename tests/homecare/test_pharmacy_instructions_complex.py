@@ -857,6 +857,11 @@ def test_x12_narcotic_pca_separates_basal_pca_delivery_form_and_pharmacist_confi
             "narcotic_status": "narcotic",
             "route": "continuous_iv",
             "applied_at": "2026-12-20T12:00",
+            "device_kind": "合成持続注入器",
+            "basal_rate": {"amount": "1", "numerator_unit": "mL", "time_unit": "hour"},
+            "concentration": {
+                "numerator_amount": "5", "numerator_unit": "mg", "denominator_amount": "1", "denominator_unit": "mL",
+            },
             "pca_status": "disabled",
             "delivery_form": {
                 "container": "prefilled_syringe",
@@ -898,6 +903,14 @@ def test_x12_narcotic_pca_rejects_clerk_direct_ampoule_and_pca_contradictions(en
         "tamper_evident_checked": True,
         "flow_lock_checked": True,
     }
+    settings = {
+        "applied_at": "2026-12-20T09:00",
+        "device_kind": "合成ポンプ",
+        "basal_rate": {"amount": "0.5", "numerator_unit": "mL", "time_unit": "hour"},
+        "concentration": {
+            "numerator_amount": "10", "numerator_unit": "mg", "denominator_amount": "1", "denominator_unit": "mL",
+        },
+    }
     invalid_cases = [
         # 事務職員による薬剤師確認の成立を拒否
         [_inst("narcotic_pca", [{"scope": "line", "number": 1}], {
@@ -905,6 +918,7 @@ def test_x12_narcotic_pca_rejects_clerk_direct_ampoule_and_pca_contradictions(en
             "route": "continuous_sc",
             "pca_status": "disabled",
             "delivery_form": pump_ok,
+            **settings,
             "confirmation": {**confirm_ok, "confirmed_by": clerk_id},
         })],
         # アンプルの患者・家族への直接交付を通常交付として確認確定させない
@@ -913,6 +927,7 @@ def test_x12_narcotic_pca_rejects_clerk_direct_ampoule_and_pca_contradictions(en
             "route": "continuous_sc",
             "pca_status": "disabled",
             "delivery_form": {"container": "ampoule", "recipient": "patient_or_family"},
+            **settings,
             "confirmation": confirm_ok,
         })],
         # ポンプの取り出し不可・流量制限確認なしで患者家族交付を確定させない
@@ -921,6 +936,7 @@ def test_x12_narcotic_pca_rejects_clerk_direct_ampoule_and_pca_contradictions(en
             "route": "continuous_sc",
             "pca_status": "disabled",
             "delivery_form": {"container": "tamper_evident_pump", "recipient": "patient_or_family"},
+            **settings,
             "confirmation": confirm_ok,
         })],
         # 看護師持参で患者依頼未確認のまま確定させない
@@ -933,6 +949,7 @@ def test_x12_narcotic_pca_rejects_clerk_direct_ampoule_and_pca_contradictions(en
                 "recipient": "nurse_proxy",
                 "prescriber_order_confirmed": True,
             },
+            **settings,
             "confirmation": confirm_ok,
         })],
         # PCAありなのにロックアウト時間が欠落（0で補完しない）
@@ -981,6 +998,7 @@ def test_x12_narcotic_pca_rejects_clerk_direct_ampoule_and_pca_contradictions(en
             "route": "continuous_sc",
             "pca_status": "disabled",
             "delivery_form": pump_ok,
+            **settings,
             "confirmation": confirm_ok,
         })],
     ]

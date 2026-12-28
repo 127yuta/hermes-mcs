@@ -78,11 +78,12 @@ def is_narcotic_pca_confirmed(item):
     """Return True only when a narcotic PCA instruction has an explicit pharmacist confirmation."""
     if not isinstance(item, dict) or item.get("kind") != "narcotic_pca" or item.get("status") != "confirmed":
         return False
-    value = item.get("value")
-    if not isinstance(value, dict):
+    # A sealed older edition remains readable, but its status alone cannot authorize dispensing.
+    try:
+        value = _clean_narcotic_value(item.get("value"))
+    except FieldValueError:
         return False
-    confirmation = value.get("confirmation")
-    return isinstance(confirmation, dict) and confirmation.get("status") == "confirmed"
+    return value.get("confirmation", {}).get("status") == "confirmed"
 
 
 def _same_rp(positions, lines):
@@ -1020,11 +1021,12 @@ def _clean_delivery_form(raw):
     return result
 
 
-def _check_narcotic_confirmation_gates(narcotic_status, pca_status, delivery_form):
-    if narcotic_status != "narcotic":
+def _check_narcotic_confirmation_gates(value):
+    if value["narcotic_status"] != "narcotic":
         raise FieldValueError("narcotic_status")
-    if pca_status == "unknown":
+    if value["pca_status"] == "unknown":
         raise FieldValueError("pca_status")
+    delivery_form = value["delivery_form"]
     recipient = delivery_form["recipient"]
     if recipient == "unknown":
         raise FieldValueError("delivery_form")
@@ -1039,11 +1041,21 @@ def _check_narcotic_confirmation_gates(narcotic_status, pca_status, delivery_for
     elif recipient == "pharmacy_to_nurse":
         if not delivery_form.get("prescriber_order_confirmed"):
             raise FieldValueError("delivery_form")
+    # The continuous dose needs its own settings even when no additional bolus is ordered.
+    for field in ("applied_at", "device_kind", "basal_rate", "concentration"):
+        if field not in value:
+            raise FieldValueError(field)
 
 
 def _clean_narcotic_pca(value, scope, selected, lines, _groups, _targets):
     if scope not in ("line", "rp", "mix"):
         raise FieldValueError("targets")
+    result = _clean_narcotic_value(value)
+    _check_injection_targets(selected, lines, result["route"])
+    return result
+
+
+def _clean_narcotic_value(value):
     allowed = {
         "narcotic_status", "route", "device_kind", "applied_at", "basal_rate", "concentration",
         "pca_status", "bolus", "lockout_minutes", "hourly_limit", "delivery_form", "confirmation", "note",
@@ -1051,7 +1063,7 @@ def _clean_narcotic_pca(value, scope, selected, lines, _groups, _targets):
     if not isinstance(value, dict) or value.keys() - allowed:
         raise FieldValueError("value")
     narcotic_status = clean_choice(value.get("narcotic_status"), "narcotic_status", NARCOTIC_STATUSES)
-    route = _injection_route(value, NARCOTIC_ROUTES, selected, lines)
+    route = clean_choice(value.get("route"), "route", NARCOTIC_ROUTES)
     pca_status = clean_choice(value.get("pca_status"), "pca_status", PCA_STATUSES)
     delivery_form = _clean_delivery_form(value.get("delivery_form"))
 
@@ -1086,7 +1098,7 @@ def _clean_narcotic_pca(value, scope, selected, lines, _groups, _targets):
     if "confirmation" in value:
         confirmation = clean_confirmation(value["confirmation"])
         if confirmation["status"] == "confirmed":
-            _check_narcotic_confirmation_gates(narcotic_status, pca_status, delivery_form)
+            _check_narcotic_confirmation_gates(result)
         result["confirmation"] = confirmation
     if "note" in value:
         result["note"] = clean_text(value["note"], "note", max_length=200)
