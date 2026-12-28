@@ -312,7 +312,7 @@ def test_the_benchmark_and_the_job_merge_with_the_approved_values(tmp_path, stag
         "candidate": bench._normalize_candidate({
             "candidate_id": "synthetic", "mode": bench.MODE_END_TO_END, "config_digest": "1" * 64,
             "asr_profile": "whisper_cpp", "aligner_profile": "mlx_aligner",
-            "diarizer_profile": "fluidaudio_standard"}),
+            "diarizer_profile": "fluidaudio_diarizer"}),
         "mode": bench.MODE_END_TO_END, "pcm_bytes": b"\x05\x00" * RATE, "sample_rate": RATE, "work_dir": tmp_path})
     assert result["ok"] is True, result
     assert [head["stage"] for head in stage_log()] == ["asr", "align", "diarize"]

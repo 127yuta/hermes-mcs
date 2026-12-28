@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訪問録音の比較で指定した文字起こしと時刻補正を使用",
+  "summary": "全工程を比べる標準候補2件で、台帳に登録できる Qwen3-ASR 1.7B（MLX FP16）と Qwen3-ForcedAligner 0.6B を使います。基準の測定でも指定した時刻補正に合う構成を選びます。管理画面の比較では FluidAudio の標準設定と短発話用の設定を区別します。",
+  "upgrade": "以前の方式名で作成した測定計画は作り直してください。比較しても本番の設定は変わりません。",
+  "details": ["指定した文字起こしと時刻補正に合う構成が見つからない場合や、指定した構成の話者分離の設定が計画と異なる場合は、その組み合わせを測定しません。"],
+  "refs": ["#1677", "#1678", "mcs/homecare/eval/homecare_audio_series_bench.py", "mcs/ops/local_chat/local_chat_audio_runs.py"]
+}

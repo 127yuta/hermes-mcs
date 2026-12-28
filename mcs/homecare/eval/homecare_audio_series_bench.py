@@ -44,6 +44,7 @@ import error_codes
 import homecare_audio_diarization_corpus as corpus
 import homecare_audio_diarization_score as diar_score
 import homecare_audio_locks as audio_locks
+import homecare_audio_registry as audio_registry
 from mcs_util import canonical, payload_hash, strict_json
 import safe_io
 
@@ -97,13 +98,7 @@ DIARIZER_PROFILE_TO_GROUP: dict[str, str] = {
     "fluidaudio_short_turn": STAGE_GROUP_FLUID_SHORT_TURN,
 }
 
-# 測定名が指す話者分離の方式と設定値（homecare_audio_diarizer の各設定と同じ値）。
-DIARIZER_PROFILE_SPECS: dict[str, tuple[str, dict[str, float]]] = {
-    "none": ("none", {}),
-    "pyannote_community_1": ("pyannote_local", {}),
-    "fluidaudio_standard": ("fluidaudio_diarizer", {"step_ratio": 0.2, "min_duration_s": 1.0}),
-    "fluidaudio_short_turn": ("fluidaudio_diarizer", {"step_ratio": 0.1, "min_duration_s": 0.0}),
-}
+DIARIZER_PROFILE_SPECS = audio_registry.DIARIZER_PROFILE_SPECS
 
 DIARIZATION_STAGE_GROUPS = frozenset(DIARIZER_PROFILE_TO_GROUP.values())
 END_TO_END_STAGE_GROUPS = frozenset({STAGE_GROUP_ASR_SWAP, STAGE_GROUP_FULL_COMBINATION})
@@ -530,6 +525,8 @@ def order_candidates(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def default_series_candidates() -> list[dict[str, Any]]:
     """規定順の標準候補セット（段階別分離 4 件 + ASR 差替え 1 件 + 全体組合せ 1 件）を返す。"""
+    import homecare_audio_asr as audio_asr
+
     return [
         {
             "candidate_id": "none",
@@ -572,8 +569,8 @@ def default_series_candidates() -> list[dict[str, Any]]:
             "display_name": "ASR 差替え候補（全工程）",
             "stage_group": STAGE_GROUP_ASR_SWAP,
             "mode": MODE_END_TO_END,
-            "asr_profile": "qwen3_asr_mlx",
-            "aligner_profile": "forced_aligner_mlx",
+            "asr_profile": audio_asr.BASELINE_CANDIDATE_ID,
+            "aligner_profile": audio_asr.ALIGNER_FIXED_SPEC["aligner_id"],
             "diarizer_profile": "none",
         },
         {
@@ -581,8 +578,8 @@ def default_series_candidates() -> list[dict[str, Any]]:
             "display_name": "全体組合せ（全工程）",
             "stage_group": STAGE_GROUP_FULL_COMBINATION,
             "mode": MODE_END_TO_END,
-            "asr_profile": "qwen3_asr_mlx",
-            "aligner_profile": "forced_aligner_mlx",
+            "asr_profile": audio_asr.BASELINE_CANDIDATE_ID,
+            "aligner_profile": audio_asr.ALIGNER_FIXED_SPEC["aligner_id"],
             "diarizer_profile": "fluidaudio_short_turn",
         },
     ]
@@ -916,7 +913,6 @@ def build_default_runners(
     import homecare_audio_isolation as isolation
     import homecare_audio_merge as audio_merge
     import homecare_audio_pipeline as audio_pipeline
-    import homecare_audio_registry as audio_registry
 
     root_path = Path(root)
 
@@ -926,32 +922,28 @@ def build_default_runners(
             return []
         return [cand for cand in inspection.candidates if cand.status == audio_registry.STATUS_AVAILABLE]
 
-    def _find_baseline(asr_profile: str | None):
-        for cand in _available_candidates():
-            if asr_profile and asr_profile != "baseline_asr" and cand.asr.get("method") != asr_profile:
-                continue
-            return cand
-        return None
+    def _matches_asr(cand, plan: dict[str, Any]) -> bool:
+        return (
+            plan.get("asr_profile", "baseline_asr") in ("baseline_asr", cand.asr.get("method"))
+            and plan.get("aligner_profile", "baseline_aligner") in ("baseline_aligner", cand.aligner.get("method", "none"))
+        )
 
     def _find_candidate(plan: dict[str, Any]):
         """計画が指す構成だけを返す。別の構成の測定結果を、計画の候補の結果として残さない。"""
         available = _available_candidates()
+        # 話者分離だけの測定では、候補の文字起こしと時刻補正を使わない。
+        if plan["mode"] == MODE_END_TO_END:
+            available = [cand for cand in available if _matches_asr(cand, plan)]
         digest = plan["config_digest"]
         if digest != _profile_digest(plan):
-            return next((cand for cand in available if cand.config_digest == digest), None)
-        spec = DIARIZER_PROFILE_SPECS.get(plan["diarizer_profile"])
-        if spec is None:
-            return None
-        method, thresholds = spec
+            # 台帳から作った個別設定は方式名と指紋で識別する。標準候補の名前で別設定を測定しない。
+            return next((
+                cand for cand in available if cand.config_digest == digest
+                and (audio_registry.diarizer_profile(cand.diarizer) or cand.diarizer["method"]) == plan["diarizer_profile"]
+            ), None)
         matches = [
             cand for cand in available
-            if cand.diarizer.get("method") == method
-            and all((cand.diarizer.get("thresholds") or {}).get(key) == value for key, value in thresholds.items())
-            # 話者分離だけの測定では、候補の文字起こしと位置合わせを使わない。
-            and (plan["mode"] == MODE_DIARIZATION_STAGE or (
-                cand.asr.get("method") == plan["asr_profile"]
-                and cand.aligner.get("method", "none") == plan["aligner_profile"]
-            ))
+            if audio_registry.diarizer_profile(cand.diarizer) == plan["diarizer_profile"]
         ]
         return matches[0] if len(matches) == 1 else None
 
@@ -983,7 +975,7 @@ def build_default_runners(
 
     def _baseline_asr_runner(ctx: dict[str, Any]) -> dict[str, Any]:
         base_cfg = ctx.get("baseline_asr") or {}
-        cand = _find_baseline(base_cfg.get("asr_profile"))
+        cand = next((item for item in _available_candidates() if _matches_asr(item, base_cfg)), None)
         if cand is None:
             return {"ok": False, "error_code": "not_available"}
         pcm_bytes = ctx["pcm_bytes"]
@@ -1034,6 +1026,8 @@ def build_default_runners(
         mode = ctx["mode"]
 
         if mode == MODE_DIARIZATION_STAGE and diar_profile == "none":
+            if cand_plan["config_digest"] != _profile_digest(cand_plan) and _find_candidate(cand_plan) is None:
+                return {"ok": False, "error_code": "not_available"}
             base_out = ctx.get("baseline_asr_output")
             if not isinstance(base_out, dict):
                 return {"ok": False, "error_code": "not_available"}

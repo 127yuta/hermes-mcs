@@ -709,24 +709,16 @@ def _current_active_summary(root: Path) -> dict[str, Any] | None:
 
 
 def _map_registry_candidate(cand: audio_registry.AudioCandidate, *, mode: str) -> dict[str, Any]:
-    diar_method = str(cand.diarizer.get("method") or "none")
     asr_method = str(cand.asr.get("method") or "baseline_asr")
     aligner_method = str(cand.aligner.get("method") or "none")
-
-    if diar_method == "none":
-        diar_profile = "none"
-        stage_group = "diarization_none" if mode == "diarization_stage" else "asr_swap"
-    elif diar_method == "pyannote_local":
-        diar_profile = "pyannote_community_1"
-        stage_group = "diarization_pyannote_community_1" if mode == "diarization_stage" else "full_combination"
-    elif diar_method == "fluidaudio_diarizer":
-        diar_profile = "fluidaudio_standard"
-        stage_group = "diarization_fluidaudio_standard" if mode == "diarization_stage" else "full_combination"
-    else:
-        diar_profile = "none"
-        stage_group = "asr_swap" if mode == "end_to_end" else "diarization_none"
-
+    # 個別の設定値は構成指紋で固定し、標準設定と同じ順で測定する。
+    profile = audio_registry.diarizer_profile(cand.diarizer)
+    diar_profile = profile or cand.diarizer["method"]
     depends = mode == "diarization_stage"
+    if depends:
+        stage_group = "diarization_" + (profile or "fluidaudio_standard")
+    else:
+        stage_group = "asr_swap" if diar_profile == "none" else "full_combination"
     return {
         "candidate_id": cand.candidate_id,
         "display_name": _sanitize_label(cand.display_name) or cand.candidate_id,

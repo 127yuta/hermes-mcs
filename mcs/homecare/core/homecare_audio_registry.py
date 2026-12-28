@@ -58,6 +58,26 @@ _DIARIZER_RUNTIME = {
     "fluidaudio_diarizer": "fluidaudio_coreml",
 }
 
+# 比較画面の計画と評価ランナーで、同じ設定を同じ測定名に対応させる。
+DIARIZER_PROFILE_SPECS: dict[str, tuple[str, dict[str, float]]] = {
+    "none": ("none", {}),
+    "pyannote_community_1": ("pyannote_local", {}),
+    "fluidaudio_standard": ("fluidaudio_diarizer", {"step_ratio": 0.2, "min_duration_s": 1.0}),
+    "fluidaudio_short_turn": ("fluidaudio_diarizer", {"step_ratio": 0.1, "min_duration_s": 0.0}),
+}
+
+
+def diarizer_profile(diarizer: dict[str, Any]) -> str | None:
+    """台帳の方式と設定値に合う比較用の測定名。個別設定には測定名を割り当てない。"""
+    thresholds = diarizer.get("thresholds") or {}
+    for name, (method, expected) in DIARIZER_PROFILE_SPECS.items():
+        if diarizer.get("method") == method and all(
+            type(thresholds.get(key)) in (int, float) and thresholds[key] == value for key, value in expected.items()
+        ):
+            return name
+    return None
+
+
 FORBIDDEN_KEYS = frozenset({
     "command", "cmd", "argv", "shell", "exec", "url", "download_url",
     "endpoint", "repo_url", "hf_url", "token", "secret", "api_key",

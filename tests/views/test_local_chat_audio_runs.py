@@ -160,6 +160,24 @@ def test_runs_module_has_zero_eval_imports():
             assert node.module.split(".")[0] not in eval_mods
 
 
+def test_plan_identifies_fluid_audio_by_its_registered_thresholds():
+    for step, duration, profile, group in (
+        (0.2, 1.0, "fluidaudio_standard", "diarization_fluidaudio_standard"),
+        (0.1, 0.0, "fluidaudio_short_turn", "diarization_fluidaudio_short_turn"),
+        (0.1, 0.5, "fluidaudio_diarizer", "diarization_fluidaudio_standard"),
+    ):
+        cand = SimpleNamespace(
+            candidate_id="a-" + "1" * 20, display_name="合成", config_digest="1" * 64,
+            asr={"method": "mlx_whisper"}, aligner={"method": "mlx_aligner"},
+            diarizer={"method": "fluidaudio_diarizer", "thresholds": {"step_ratio": step, "min_duration_s": duration}},
+        )
+        for mode, expected_group in (("diarization_stage", group), ("end_to_end", "full_combination")):
+            plan = runs._map_registry_candidate(cand, mode=mode)
+            assert (plan["diarizer_profile"], plan["stage_group"]) == (profile, expected_group)
+            assert (plan["asr_profile"], plan["aligner_profile"]) == ("mlx_whisper", "mlx_aligner")
+            assert plan["config_digest"] == cand.config_digest
+
+
 def test_runs_flag_isolation_and_forbidden_inputs(tmp_path, monkeypatch):
     env = _setup_office(tmp_path, monkeypatch, benchmark_enabled=False, switch_enabled=True)
     handler = _make_handler(env.server, user=env.admin_user, cookie=env.admin_cookie)

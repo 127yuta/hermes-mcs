@@ -1114,6 +1114,67 @@ def test_host_lock_exclusion_recovery_recheck_and_public_sanitization(tmp_path):
     assert rechecked["succeeded"] is False
 
 
+def test_default_benchmarks_and_baseline_use_registered_asr_and_aligner(tmp_path, monkeypatch):
+    import homecare_audio_asr as asr
+    import homecare_audio_pipeline as pipeline
+    import homecare_audio_registry as registry
+    from test_visit_audio_registry import _make_entry, _write_registry
+
+    method = asr.BASELINE_CANDIDATE_ID
+    aligner = asr.ALIGNER_FIXED_SPEC["aligner_id"]
+
+    def entry(name, *, recognize=method, align=aligner, diarize="none"):
+        return _make_entry(tmp_path, entry_id=name, generation_id=name, asr_method=recognize,
+                           quantization="fp16", aligner_method=align, diarizer_method=diarize)
+
+    short = entry("short", diarize="fluidaudio_diarizer")
+    short["diarizer"]["thresholds"] = {"step_ratio": 0.1, "min_duration_s": 0.0}
+    _write_registry(tmp_path, [
+        entry("wrong-aligner", align="none"), entry("wrong-asr", recognize="mlx_whisper"),
+        entry("matching"), short,
+    ])
+    installed = registry.inspect(tmp_path, macos_version="15.0", arch="arm64")
+    assert all(c.status == registry.STATUS_AVAILABLE for c in installed.candidates)
+    monkeypatch.setattr(registry, "inspect", lambda *_args, **_kwargs: installed)
+    used = []
+
+    def run_stage(_root, stage, cand, *, total_samples, **kwargs):
+        used.append((cand.generation_id, stage))
+        bounds = {"start_sample": 0, "end_sample": total_samples}
+        if stage == "asr":
+            return pipeline.StageOutput([{"n": 0, "text": "合成", **bounds}])
+        if stage == "align":
+            assert kwargs["asr_rows"][0]["text"] == "合成"
+            return pipeline.StageOutput([{"word_index": 0, "segment_n": 0, "char_start": 0, "char_end": 2,
+                                         "status": "aligned", **bounds}])
+        return pipeline.StageOutput([{"speaker_label": "S1", **bounds}])
+
+    monkeypatch.setattr(pipeline, "run_candidate_stage", run_stage)
+    baseline, measure = bench.build_default_runners(tmp_path)
+    ctx = {"pcm_bytes": b"\x05\x00" * 16000, "sample_rate": 16000, "work_dir": tmp_path}
+    profiles = {"asr_profile": method, "aligner_profile": aligner}
+    plan = _default_plan(baseline_asr=profiles)
+    assert baseline({**ctx, "baseline_asr": plan["baseline_asr"]})["ok"]
+    assert used == [("matching", "asr"), ("matching", "align")]
+    used.clear()
+    missing = {**profiles, "aligner_profile": "ctc_aligner"}
+    assert baseline({**ctx, "baseline_asr": missing}) == {"ok": False, "error_code": "not_available"}
+    assert used == []
+
+    swap, combo = [c for c in plan["candidates"] if c["mode"] == bench.MODE_END_TO_END]
+    for candidate, generation, stages in (
+        (swap, "matching", ["asr", "align"]), (combo, "short", ["asr", "align", "diarize"]),
+    ):
+        used.clear()
+        assert measure({**ctx, "candidate": candidate, "mode": bench.MODE_END_TO_END})["ok"]
+        assert used == [(generation, stage) for stage in stages]
+    # 指紋があっても、計画に明記した時刻補正を持たない構成は使わない。
+    used.clear()
+    conflict = {**swap, "config_digest": installed.candidates[0].config_digest}
+    assert measure({**ctx, "candidate": conflict, "mode": bench.MODE_END_TO_END})["error_code"] == "not_available"
+    assert used == []
+
+
 def test_default_runner_measures_only_the_planned_configuration(tmp_path, monkeypatch):
     import types
 
@@ -1159,6 +1220,8 @@ def test_default_runner_measures_only_the_planned_configuration(tmp_path, monkey
 
     unavailable = (False, "not_available", [])
     assert _measure("fluidaudio_standard", "b") == (True, None, ["b"])
+    assert _measure("fluidaudio_short_turn", "b") == unavailable
+    assert _measure("none", "b") == unavailable
     # 指定した構成が台帳に無いときは、同じ方式の別の構成でも代わりに測定しない。
     assert _measure("pyannote_community_1", "c") == unavailable
     # 識別値の指定が無いときは、方式と設定値が一致する構成が1つだけのときに測定する。
