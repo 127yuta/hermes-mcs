@@ -384,7 +384,7 @@ async function checkInstallSettings() {
   let version = "a".repeat(64), team = false, answer = false, finish, late, readFailure, hasOperator = false;
   let periodic = false, stamps = false;
   const revision = "b".repeat(64);
-  const settings = () => ({version, restart_notice: "収集と通知が一時停止します。", sections: [
+  const settings = () => ({version, tenant_label: "合成の種別", restart_notice: "収集と通知が一時停止します。", sections: [
     {id: "collection", title: "投稿の取得", impact: "次の収集から使います。", fields: [
       {key: "self_posts", type: "bool", label: "自分の投稿", value: false, specified: true, help: "自分の投稿も取得します。"}]},
     {id: "team", title: "参加メンバーの取得", impact: "次の収集から使います。", fields: [
@@ -495,6 +495,8 @@ async function checkInstallSettings() {
     assert.equal(officeBar, office.closest("form").querySelector(".settings-actions"));
     await open().onclick(); await settle();
     assert.deepEqual(reads, [{}]);
+    assert.ok(content(panel().querySelector(".install-identity")).includes("テナント種別　合成の種別"));
+    assert.equal(panel().querySelector(".install-identity").querySelector("select"), null);
     const adminSearch = hc.page.querySelectorAll(".settings-find").find(
       input => input.getAttribute("aria-label") === "導入・運用の設定を検索");
     const matches = panel().querySelector(".settings-matches");

@@ -236,8 +236,9 @@ function installSettingsPanel(current, shortcuts) {
   let active = "collection", snapshot = null, loading = null, pending = null, dictionaryRead = null, revoked = false;
   let rosterRevision = 0, shownRevision = 0;
   const frame = el("div", null, "install-layout", navigation, select, pages);
+  const tenant = el("span", "テナント種別　未取得");
   const fixed = el("div", null, "install-identity",
-    el("span", "テナント種別　薬局"), el("span", "操作する管理者　" + user.name),
+    tenant, el("span", "操作する管理者　" + user.name),
     el("span", "このMacの事業所・種別・共有MCSアカウントは登録後に変更できません。", "hc-quiet"));
   box.append(fixed, notice, waiting, frame);
   const sameOperator = () => user === hc.user && login === hc.login && actor === hc.actor &&
@@ -405,6 +406,7 @@ function installSettingsPanel(current, shortcuts) {
       if (!buttons.has(active)) active = data.sections[0].id;
     }
     if (snapshot && snapshot.version !== data.version) shortcuts.settingsChanged?.();
+    tenant.textContent = "テナント種別　" + (data.tenant_label || "確認できません");
     snapshot = data;
     toolbar.hidden = box.hidden;
     if (!box.hidden) finder.refresh();

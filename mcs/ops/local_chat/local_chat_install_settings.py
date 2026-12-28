@@ -3,6 +3,7 @@ from contextlib import closing
 import sqlite3
 
 import config_edit
+import homecare_catalog
 import homecare_store
 import install_dictionary
 import install_settings
@@ -54,8 +55,14 @@ def read(handler, query):
         with closing(homecare_store.connect(handler.server.homecare, (), existing_only=True, migrate=False)) as db:
             with homecare_store.transaction(db):
                 _, cfg, _, _, version = _review(handler, db)
-        view = ({"dictionary": install_dictionary.view(cfg)} if query
-                else {"sections": install_settings.sections(cfg)})
+        if query:
+            view = {"dictionary": install_dictionary.view(cfg)}
+        else:
+            # Historical modules and the current operator do not determine the installation type.
+            module = homecare_catalog.AVAILABLE.get(mcs_config.INSTALLATION_MODULE)
+            if module is None:
+                return handler._error(503, "settings_unavailable")
+            view = {"sections": install_settings.sections(cfg), "tenant_label": module.label}
         if not query and mcs_runtime.standalone(cfg):
             view["restart_notice"] = ("MCS単独の構成では、設定ファイルの変更を検知すると収集と通知が一時停止します。"
                                       "標準構成では配信元のMacが自動で起動し直します。")

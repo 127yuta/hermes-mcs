@@ -60,9 +60,17 @@ def submit(site, body, **kwargs):
     return call(site.server, "POST", PATH, body, cookie=site.cookie, **kwargs)
 
 
+def test_install_type_is_read_only_and_does_not_fall_back_to_a_historical_module(site, monkeypatch):
+    data = view(site)
+    assert data["tenant_label"] == "薬局"
+    assert not any(field["key"] == "tenant_label" for s in data["sections"] for field in s["fields"])
+    monkeypatch.setattr(api.mcs_config, "INSTALLATION_MODULE", "missing")
+    assert call(site.server, "GET", PATH, cookie=site.cookie)[0] == 503
+
+
 def test_review_queue_apply_and_replay(site):
     data = view(site)
-    assert set(data) == {"version", "sections"}
+    assert set(data) == {"version", "sections", "tenant_label"}
     notifications = next(item for item in data["sections"] if item["id"] == "notifications")
     assert any(field["key"] == "notify.card_thread" and field["value"] is True for field in notifications["fields"])
     body = approval(site)
