@@ -348,8 +348,15 @@ def test_changing_diarization_consent_during_live_recording_keeps_pcm_intact(wor
 
 
 def test_reagree_never_auto_reprocesses_past_audio_and_off_setting_allows_revoke_and_delete(world):
-    db, actor, inside, _outside = world
+    db, actor, inside, outside = world
     reg = _diarization_registry()
+
+    def pending(patient):
+        return homecare_api.read(
+            db, "audio-diarization-consent", {"patient": str(patient)},
+            registry=reg, allowed={11, 12}, actor_context=_session_ctx(actor),
+        )["pending_diarizations"]
+
     _set_flag(db, audio.ENABLED_KEY, True, actor)
     _set_flag(db, diarization.DIARIZATION_ENABLED_KEY, True, actor)
     _agree_recording(db, actor, inside)
@@ -399,11 +406,15 @@ def test_reagree_never_auto_reprocesses_past_audio_and_off_setting_allows_revoke
     # 設定を OFF にした後でも、撤回と物理削除が可能。
     _set_flag(db, diarization.DIARIZATION_ENABLED_KEY, False, actor)
     assert diarization.allowed(db, inside) is False
+    assert pending(inside) == 0
     with transaction(db):
         revoked, _ = diarization.revoke_tx(db, inside, revoked_on=_today(), expected_version=1, actor=actor)
+    assert pending(inside) == 1 and pending(outside) == 0
+    with transaction(db):
         purged = diarization.purge_diarization_spans_tx(db, registry=reg, now=now + 3)
     assert revoked["decision"] == "revoked"
     assert purged["purged"] == 1 and purged["deleted_spans"] == 1
+    assert pending(inside) == 0
     # 録音と文字は既存規則どおり維持される。
     assert db.execute("SELECT state FROM visit_audio WHERE audio_id=?", (audio_id,)).fetchone()[0] == "sealed"
     assert homecare_transcription.segments(db, visit_id, audio_id, 1)[0]["text"] == "合成の会話"

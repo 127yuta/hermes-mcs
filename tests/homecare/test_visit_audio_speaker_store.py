@@ -391,6 +391,7 @@ def test_purge_failure_retry_never_revives_keeps_text_and_separates_audit(world,
     with transaction(db):
         failed = diarization.purge_diarization_spans_tx(db, registry=reg, now=now + 31 * DAY + 1)
     assert failed == {"purged": 0, "deleted_spans": 0, "failed": 1}
+    assert diarization.pending_diarizations(db, patient) == 1
     assert diarization.visible_spans(db, audio_id, 1, now=now + 10)["visible"] is False
     assert homecare_transcription.segments(db, visit_id, audio_id, 1)[0]["text"] == "合成の発言です"
     assert db.execute("SELECT count(*) FROM audit_events WHERE kind='audio.diarization.purged'").fetchone()[0] == 0
@@ -401,6 +402,7 @@ def test_purge_failure_retry_never_revives_keeps_text_and_separates_audit(world,
         retried = diarization.purge_diarization_spans_tx(db, registry=reg, now=now + 31 * DAY + 2)
         second = diarization.purge_diarization_spans_tx(db, registry=reg, now=now + 31 * DAY + 3)
     assert retried == {"purged": 1, "deleted_spans": 1, "failed": 0}
+    assert diarization.pending_diarizations(db, patient) == 0
     assert second == {"purged": 0, "deleted_spans": 0, "failed": 0}
     assert db.execute(
         "SELECT count(*) FROM visit_transcript_speaker_spans WHERE diarization_id=?",

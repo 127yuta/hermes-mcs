@@ -991,6 +991,21 @@ def _delete_spans(db, diarization_id):
     ).rowcount
 
 
+_PENDING_PURGE = (
+    "FROM visit_transcript_diarizations d JOIN visit_audio a ON a.audio_id=d.audio_id "
+    "WHERE d.deleted_at IS NOT NULL AND d.purged_at IS NULL"
+)
+
+
+def pending_diarizations(db, patient_id):
+    """Count the patient's logically deleted rows still awaiting physical removal."""
+    if not _has_table(db, "visit_transcript_diarizations"):
+        return 0
+    return db.execute(
+        f"SELECT count(*) {_PENDING_PURGE} AND a.patient_id=?", (patient_id,),
+    ).fetchone()[0]
+
+
 def purge_diarization_spans_tx(db, *, registry=None, now=None, patient_id=None):
     """Physically delete speaker spans of logically deleted diarizations and stamp ``purged_at``.
 
@@ -1006,19 +1021,11 @@ def purge_diarization_spans_tx(db, *, registry=None, now=None, patient_id=None):
         return counts
     now = time.time() if now is None else float(now)
     reg = registry or _core_registry()
-    if patient_id is not None:
-        pending = db.execute(
-            "SELECT d.diarization_id,d.audio_id,d.deleted_at,d.deleted_reason,a.visit_id "
-            "FROM visit_transcript_diarizations d JOIN visit_audio a ON a.audio_id=d.audio_id "
-            "WHERE d.deleted_at IS NOT NULL AND d.purged_at IS NULL AND a.patient_id=? ORDER BY d.diarization_id",
-            (patient_id,),
-        ).fetchall()
-    else:
-        pending = db.execute(
-            "SELECT d.diarization_id,d.audio_id,d.deleted_at,d.deleted_reason,a.visit_id "
-            "FROM visit_transcript_diarizations d JOIN visit_audio a ON a.audio_id=d.audio_id "
-            "WHERE d.deleted_at IS NOT NULL AND d.purged_at IS NULL ORDER BY d.diarization_id"
-        ).fetchall()
+    scope, args = (" AND a.patient_id=?", (patient_id,)) if patient_id is not None else ("", ())
+    pending = db.execute(
+        "SELECT d.diarization_id,d.audio_id,d.deleted_at,d.deleted_reason,a.visit_id "
+        f"{_PENDING_PURGE}{scope} ORDER BY d.diarization_id", args,
+    ).fetchall()
     for row in pending:
         sp = f"diar_purge_{row['diarization_id']}"
         db.execute(f"SAVEPOINT {sp}")

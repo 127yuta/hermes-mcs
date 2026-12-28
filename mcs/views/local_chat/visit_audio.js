@@ -97,7 +97,12 @@ function audioSavedConsent(data) {
 }
 // Recording and speaker separation have independent decisions, revisions and withdrawal effects.
 function audioDiarizationConsent(patient, current) {
-  const summary = el("summary", "話者分離の同意");
+  const pending = el("span", null, "", {role: "status"});
+  const summary = el("summary", "話者分離の同意", "", pending);
+  const showPending = count => {
+    if (count > 0) pending.textContent = "（区分の削除待ち）";
+    else if (count === 0) pending.textContent = "";
+  };
   const body = el("div");
   const section = el("details", null, "hc-expand", summary, body);
   const id = patient.patient_id;
@@ -120,6 +125,7 @@ function audioDiarizationConsent(patient, current) {
       body.replaceChildren(readProblem("話者分離の同意を読み込めませんでした。", null, reload, current));
       return;
     }
+    showPending(data.pending_diarizations);
     const state = row ? AUDIO_STATE[row.decision] : "未記録";
     const pairs = [["話者分離", state]];
     if (row) pairs.push(["説明した日", longDay(row.explained_on)], ["説明文の版", row.explanation_version],
@@ -135,6 +141,7 @@ function audioDiarizationConsent(patient, current) {
       verify: result => result.record?.patient_id === id && result.record.version === target.expected_version + 1,
       warning: result => {
         if (!result.pending_diarizations) return null;
+        showPending(result.pending_diarizations);
         audioChanged();
         body.replaceChildren(kv([["話者分離", AUDIO_STATE[result.record.decision]]]), actions.box);
         return "話者を分けた情報は削除待ちです。";

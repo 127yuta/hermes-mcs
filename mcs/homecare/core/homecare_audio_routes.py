@@ -81,6 +81,7 @@ def read_diarization_consent(db, params, ctx):
         "patient_id": patient_id,
         "consent": diarization.latest(db, patient_id),
         "history": diarization.history(db, patient_id),
+        "pending_diarizations": diarization.pending_diarizations(db, patient_id),
         "diarization_enabled": diarization.diarization_enabled(db),
         "allowed": diarization.allowed(
             db, patient_id, actor_context=ctx.actor_context, allowed_projects=ctx.allowed,
