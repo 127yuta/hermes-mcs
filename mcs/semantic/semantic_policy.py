@@ -399,6 +399,24 @@ def jev_scope_policy(cfg: dict) -> tuple[dict, list]:
     return semantic_config(cfg, key_present=True, transfer_status=_review_not_required)
 
 
+def observation_policy_fingerprint(cfg: dict, *, key_present: bool) -> str | None:
+    """Identify a sealed observation, without live credentials or a runnable policy."""
+    from semantic_candidate import evaluation_fingerprint
+    block = cfg.get("semantic", {})
+    if not isinstance(block, dict) or block.get("fact_source", "legacy") not in FACT_SOURCES:
+        return None
+    # Resolve models, thresholds and defaults exactly as at runtime. Defer
+    # the candidate binding to avoid asking for a promotion before evaluation.
+    config = {**cfg, "semantic": {**block, "fact_source": "legacy"}}
+    policy, errors = semantic_config(config, key_present=key_present, transfer_status=_review_not_required)
+    if errors:
+        return None
+    policy["fact_source"] = block.get("fact_source", "legacy")
+    if policy["fact_source"] != "legacy":
+        policy["candidate_fingerprint"] = evaluation_fingerprint(cfg)
+    return policy_fingerprint(policy)
+
+
 def jev_scope_excludes(scope_policy: dict, project_id) -> bool:
     """Whether a policy from jev_scope_policy leaves this patient out of Jev's scope."""
     scope = scope_policy["project_ids"]

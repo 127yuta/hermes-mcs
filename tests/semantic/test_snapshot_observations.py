@@ -20,7 +20,7 @@ from semantic_testkit import _record, MANIFEST, CRITERIA
 from test_semantic_lifecycle import _chain, _receipt, v2_fact
 
 
-def fixture(tmp_path, cfg=None, full=False, multi=False):
+def fixture(tmp_path, cfg=None, full=False, multi=False, *, observed_policy=None):
     cfg = cfg or {}
     facts = [v2_fact('f1', evidence_ids=['e1'])]
     if full:
@@ -35,7 +35,7 @@ def fixture(tmp_path, cfg=None, full=False, multi=False):
             patient.messages = [root, _message(2, parent=1, body='合成の返信文脈')]
             ledger.save_patient(patient)
         bundle = thread_bundle(ledger.db, 1, 1, target_ids=[1] if multi else None)
-        fp, policy = bundle['source_fingerprint'], observations.policy_identity(cfg)
+        fp, policy = bundle['source_fingerprint'], observed_policy or observations.policy_identity(cfg)
         _receipt(ledger, event_id, 'accepted', len(chunks))
         doc = json.loads(ledger.db.execute("SELECT content FROM artifacts WHERE kind='semantic_facts_v2'").fetchone()[0])
         doc['source'].update(source_fingerprint=fp, message_id='1', revision=bundle['members'][0]['revision'])
@@ -101,6 +101,56 @@ def fixture(tmp_path, cfg=None, full=False, multi=False):
         return record, [{'doc': doc}], cfg
     finally:
         ledger.close()
+
+
+@pytest.mark.parametrize("key_present", [False, True])
+@pytest.mark.parametrize("selection", [
+    {}, {"judge": "local"}, {"judge": "jev"}, {"mode": "assist", "project_ids": [1]},
+])
+def test_observations_match_the_runtime_judge_without_reading_credentials(
+        tmp_path, monkeypatch, selection, key_present):
+    import external_transfer
+    import provider_settings
+    import semantic_policy
+    import semantic_jev
+    retired = sorted(provider_settings.JEV_RETIRED_PINS)[0]
+    cfg = {"local_llm": {"model": "synthetic-local"},
+           "semantic": {**selection, "model": retired, "fact_source": "shadow"}}
+    runtime, errors = semantic_policy.semantic_config(
+        cfg, key_present=key_present, transfer_status=lambda: {"state": "not_required", "auto_enable": True})
+    assert not errors and runtime["model"] == semantic_jev.default_model()
+    actual = semantic_policy.policy_fingerprint(runtime)
+    record, docs, _ = fixture(tmp_path, cfg, observed_policy=actual)
+
+    def no_live_access(*args, **kwargs):
+        pytest.fail("checking the export must not consult the installation")
+
+    monkeypatch.setattr(semantic_jev, "api_key", no_live_access)
+    monkeypatch.setattr(external_transfer, "status", no_live_access)
+    assert observations.policy_identity(cfg, key_present=key_present) == actual
+    assert observations.source_bundle(record, cfg) == record["sealed_observations"]["bundle"]
+    assert observations.attach(record, docs, {}, cfg)[1] is not None
+    # Changing only the claimed judge cannot make the same recorded artifacts eligible.
+    other = {**runtime, "judge": "jev" if runtime["judge"] == "local" else "local",
+             "_judge_model": "synthetic-local"}
+    record["sealed_observations"]["policy_fingerprint"] = semantic_policy.policy_fingerprint(other)
+    if selection:
+        with pytest.raises(EvaluationError, match="observation_policy_mismatch"):
+            observations.source_bundle(record, cfg)
+    else:
+        with pytest.raises(EvaluationError):
+            observations.attach(record, docs, {}, cfg)
+
+
+def test_unapproved_candidate_identifies_observations_but_cannot_publish():
+    import semantic_policy
+    from candidate_testkit import approved_config
+    cfg = {"semantic": {"mode": "assist", "project_ids": [1], "fact_source": "canonical"}}
+    assert semantic_policy.semantic_config(cfg)[0]["mode"] == "off"
+    exported = observations.policy_identity(cfg)
+    approved, errors = semantic_policy.semantic_config(approved_config(cfg))
+    assert not errors and exported == semantic_policy.policy_fingerprint(approved)
+    assert semantic_policy.semantic_config(cfg)[0]["mode"] == "off"
 
 
 def test_generated_chain_seals_imported_receipts_and_rejects_later_change(tmp_path, monkeypatch):
