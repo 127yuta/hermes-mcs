@@ -403,7 +403,7 @@ function canDraftClinical() {
   return !hc.readOnly && ["clinical_draft", "clinical_confirm"].includes(hc.meta?.write_level);
 }
 // Incremented as soon as a scope switch is requested, before the range is resolved.
-let scopeRequest = 0;
+let scopeRequest = 0, settledScopeRequest = 0;
 function careRangeGuard() {
   const {scope, scopeResolved, user, enabled, readOnly, assignmentRevision} = hc;
   return () => !closingSession && hc.user === user && hc.scope === scope &&

@@ -881,6 +881,37 @@ async function checkInstructionPrescriptionVersion() {
       sandbox.trackEditor(draft, false);
       let destination;
       sandbox.setScreen = (screen, options) => {destination = options;};
+      // A failed scope lookup keeps the report. A fresh click can use that unchanged page again.
+      const sourceLine = button(report, "2行目を開く"), beforeLookup = sandbox.api;
+      const reject = [];
+      sandbox.api = (name, ...args) => name === "hc/scope"
+        ? new Promise((resolve, stop) => reject.push(stop)) : beforeLookup(name, ...args);
+      const attempt = () => sandbox.applyScope("mine", {fromPicker: true});
+      try {
+        const first = attempt(), second = attempt();
+        reject[0](new Error("synthetic"));
+        assert.equal(await first, false);
+        sourceLine.click();
+        assert.equal(destination, undefined, "the newer request is still pending");
+        reject[1](new Error("synthetic"));
+        assert.equal(await second, false);
+        sourceLine.click();
+        assert.equal(destination?.workTarget?.prescription, 23);
+        destination = undefined;
+        const later = attempt();
+        sourceLine.click();
+        assert.equal(destination, undefined);
+        reject[2](new Error("synthetic"));
+        assert.equal(await later, false);
+        sandbox.trackEditor(draft, true, "予定の変更");
+        assert.equal(await sandbox.applyScope("all", {fromPicker: true}), false);
+        assert.ok(sandbox.hasEditors(root));
+        sandbox.trackEditor(draft, false);
+        sourceLine.click();
+        const target = destination.workTarget;
+        assert.deepEqual([target.patient, target.prescription, target.prescriptionVersion], [17, 23, 3]);
+        assert.equal(typeof destination.onShown, "function");
+      } finally {sandbox.api = beforeLookup;}
       const routes = [
         [button(source, "処方ID 23 第3版を確認"), 23, 3, false, true],
         [button(source, "処方ID 21 第2版を確認"), 21, 2, true, true],

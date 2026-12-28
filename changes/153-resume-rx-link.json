@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "患者の範囲を切り替えられなかったときも、元の処方を開けます",
+  "summary": "「患者の範囲」の切替に失敗したときや、未保存の入力を残して切替を取りやめたときに、報告書や調剤の画面から処方の該当行を開き直せます。",
+  "upgrade": "追加の設定やデータ移行は不要です。",
+  "details": [
+    "範囲の確認中は移動を待ちます。確認が終わった後に改めて押すと、職員、表示範囲、画面と対象の処方を確かめてから開きます。"
+  ],
+  "refs": [
+    "#1645",
+    "mcs/views/local_chat/homecare_registry.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/pharmacy_dispensing.js",
+    "tests/views/local_chat_dom/suites/dispensing.js"
+  ]
+}

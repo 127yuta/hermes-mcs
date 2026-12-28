@@ -1747,10 +1747,19 @@ hcNav.scopeLeavePending = function(control) {
 };
 // Resolve before changing the displayed scope. A late lookup or a failed read
 // cannot relabel a previous list. The outside count is advisory and never blocks navigation.
-hcNav.applyScope = async function(scope, {initial = false, fromPicker = false} = {}) {
+hcNav.applyScope = async function(scope, options) {
+  const request = ++scopeRequest;
+  try {
+    return await resolveScopeRequest(request, scope, options);
+  } finally {
+    // Closing an older lookup must not unlock links during the newer one.
+    if (request === scopeRequest) settledScopeRequest = request;
+  }
+};
+async function resolveScopeRequest(request, scope, {initial = false, fromPicker = false} = {}) {
   // The picker can return to the displayed scope while a previous lookup is still pending.
   const changing = !initial && (fromPicker || scope !== hc.scope);
-  const request = ++scopeRequest, assignments = assignmentRead, select = $("hc-scope");
+  const assignments = assignmentRead, select = $("hc-scope");
   let resolved = null;
   if (scope !== "all") {
     scopeNote("切り替え中です。表示は変更前の範囲です。");

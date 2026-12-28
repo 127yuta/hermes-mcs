@@ -31,11 +31,11 @@ function rxInstructionSourceTarget(summary, target, previous) {
 function rxInstructionLink(target, line = null, previous = false) {
   const {patient, prescription, prescriptionVersion: version} = target || {};
   if (![patient, prescription, version].every(value => Number.isSafeInteger(value) && value > 0)) return null;
-  const current = careScopeGuard(), request = scopeRequest, view = hc.view;
+  const current = careScopeGuard(), view = hc.view;
   const source = "処方ID " + prescription + " 第" + version + "版";
   const label = line ? (previous ? "比較元の" : "") + line + "行目を開く" : source + "を確認";
   const link = el("button", label, "text-button", {type: "button", onclick: () =>
-    link.isConnected && current() && view === hc.view && request === scopeRequest && !explainPatientScope(link.parentNode, patient) &&
+    link.isConnected && current() && view === hc.view && settledScopeRequest === scopeRequest && !explainPatientScope(link.parentNode, patient) &&
     pharmacyOpenRegister(target, "prescriptions", line)});
   if (line) link.setAttribute("aria-label", label + "（" + source + "）");
   return link;
