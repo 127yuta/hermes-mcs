@@ -60,13 +60,23 @@ MCS ID 103の投稿9が見本の内容と一致するときだけ、あらかじ
 
 `main` で `careboard-demo.yml` を手動実行し、`action=preview` を選ぶと、GitHubとプレビュー用のURLに接続して配備前の条件を調べます。PR番号（`pr_number`）、現在の先頭コミット（`head_sha`）、マージ候補（`merge_sha`）、検証対象として承認された先頭コミット（`approved_sha`）を指定してください。SHAはそれぞれ小文字の16進数40桁で入力します。承認の対象はこの確認だけです。GitHubのレビュー承認や公開権限は確認しません。
 
+1. 検証する版の合成サイトをビルドし、次のコマンドでプレビュー用ファイルを新しいディレクトリに作ります。`Cache-Control: private, no-store` と `noindex` を設定し、Cache Storageには保存しません。
+
+   ```sh
+   python3 -IB scripts/development/careboard_demo/cloudflare/preview.py prepare \
+     --source "$site" --output "$new_dir" --repo "$repo" --pr "$pr_number" \
+     --head-sha "$head_sha" --merge-sha "$merge_sha"
+   ```
+
+2. コマンドが標準出力に返した照合用のJSONを、リポジトリ変数 `CAREBOARD_PREVIEW_ARTIFACT` に設定します。`CAREBOARD_PREVIEW_URL` と `CAREBOARD_PREVIEW_ACCESS_APP_ID` には保護するURLとAccessのアプリIDを指定し、保護を有効にした後で `CAREBOARD_PREVIEW_ACCESS_ENABLED` を `true` にします。
+3. `CAREBOARD_PREVIEW_POLICY` には秘密値を含まないJSONを設定します。URLは `workers_dev_url` と `versioned_url`、別名の一覧は `aliases`（なければ `[]`）に入れます。追加費用がなく、有料プラン、席の追加課金、Workerでの動的認証がどれも不要だと確認できた場合だけ、`no_additional_cost` を `true`、`paid_tier_required`、`additional_seat_billing`、`dynamic_worker_auth` をすべて `false` にします。
+4. `CAREBOARD_PREVIEW_LEDGER` に前回の台帳を指定します。初回は `{"schema":1,"entries":[]}` です。期限は既定で24時間です。`CAREBOARD_PREVIEW_TTL_HOURS` で1〜72時間を指定できます。
+
 Cloudflare Accessの保護を調べる前後に、同じリポジトリで開いているPRの番号と両方のコミットを照合します。フォークからのPRは対象外です。マージできると確認できない場合や、承認したSHAと現在の先頭が異なる場合は検証を中止します。PRが変わったら対象を確認し直してください。保護を確認できない場合は手元での確認にとどめます。
 
-既定のドライランでは計画だけを返します。`apply=true` でも計画をそのジョブの一時ファイルに記録するだけです。
+既定では計画を確認するだけです。`apply=true` で実行すると、更新後の台帳をジョブの成果物に `preview-ledger.json` として残します。内容を確認し、次の実行前に `CAREBOARD_PREVIEW_LEDGER` に手動で反映してください。Workerの配備や削除、Access設定の変更は行いません。
 
-同じリポジトリのPRを閉じるかマージすると、`preview-cleanup` がそのPRだけを失効候補として調べます。定期実行では期限が切れた記録と終了したPRが対象です。どちらも前のジョブの記録を引き継ぎません。`already_deleted` と表示されても、Workerの削除やAccess設定の変更は行いません。
-
-`preview.py prepare` で手元に作るプレビュー用ファイルには `Cache-Control: private, no-store` と `noindex` を設定し、Cache Storageには保存しません。
+同じリポジトリのPRを閉じるかマージすると、`preview-cleanup` がそのPRを調べます。定期実行では台帳全体を調べます。期限切れ、PRの終了、先頭コミットやマージ候補の変更が失効の対象です。すでに失効している場合は `already_retired` と表示します。
 
 ### 案内なしで操作を比べるとき
 
