@@ -525,15 +525,19 @@ def test_new_config_is_published_only_after_the_external_ai_hold(tmp_path, monke
 
 
 @pytest.mark.parametrize('origin', [None, 'setup_slack_channels', 'settings'])
-def test_split_setup_save_records_the_saving_command(split, monkeypatch, origin):
+@pytest.mark.parametrize('register', [False, True])
+def test_split_setup_save_records_the_saving_command(split, monkeypatch, origin, register):
     root, _, _ = split
     cfg, initial = mcs_setup._init_config_snapshot()
     cfg['cloud_llm']['daily_cost_limit_usd'] = 4
     enrolled = []
     monkeypatch.setattr(tenant_enrollment, 'enroll', lambda folder, after: enrolled.append((str(folder), after)))
     options = {} if origin is None else {'origin': origin}
-    mcs_setup._init_save_config(cfg, initial, SimpleNamespace(_config_publication_started=False), **options)
-    assert enrolled == ([(str(root), cfg)] if origin is None else [])
+    args = SimpleNamespace(_config_publication_started=False, register_device=register)
+    mcs_setup._init_save_config(cfg, initial, args, **options)
+    # This installation already has a login. Only explicit migration during
+    # setup can enroll the device, never a notification or budget edit.
+    assert enrolled == ([(str(root), cfg)] if register and origin is None else [])
     record, = provider_settings.change_records(root, 1)['records']
     assert record['origin'] == (origin or 'setup_init')
     assert record['changed'] == ['cloud_llm.daily_cost_limit_usd']

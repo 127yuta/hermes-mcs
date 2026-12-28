@@ -55,7 +55,7 @@ def requested_sections(raw: str) -> frozenset[str]:
         return frozenset()
     sections = parse_sections(raw) or frozenset(raw.split(","))
     if not sections or not sections.issubset(SECTIONS):
-        raise ValueError("unknown_setup_section")
+        raise ValueError("unknown_section")
     return sections
 
 
