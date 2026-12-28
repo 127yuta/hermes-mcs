@@ -289,3 +289,23 @@ def test_clerk_can_verify_only_their_own_record_request_after_visit_change(db):
     fresh = choice(db, args, "record", "support")
     assert fresh["operation_id"] != pending["operation_id"]
     assert save(db, fresh)["visit_version"] == 2
+
+
+def test_carryover_can_request_a_future_change_without_applying_it_to_visit(db):
+    actor, patient, visit = scene(db)
+    memo, = sources(db, patient, visit)["sources"]
+    fact, = post(db, actor, patient, visit, facts=[select(memo, 0, len(BODY),
+        starts_on="2027-01-01", ends_on="2027-01-31", purposes=["record", "carryover", "schedule"])])
+    args = actor, patient, visit, fact
+    target, = read(db, *args)["targets"]
+    assert target["purpose"] == "carryover" and "2027-01-01" in target["label"]
+    save(db, choice(db, args, "carryover"))
+    assert db.execute("SELECT body FROM visit_carryovers").fetchone()[0] == BODY
+
+
+def test_carryover_excludes_expired_fact(db):
+    actor, patient, visit = scene(db)
+    memo, = sources(db, patient, visit)["sources"]
+    fact, = post(db, actor, patient, visit, facts=[select(memo, 0, len(BODY),
+        ends_on="2026-12-09", purposes=["carryover"])])
+    assert not read(db, actor, patient, visit, fact)["targets"]

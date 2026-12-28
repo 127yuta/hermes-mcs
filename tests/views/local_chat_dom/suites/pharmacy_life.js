@@ -143,7 +143,37 @@ async function focusAndDeferredRefresh() {
   } finally {sandbox.newRequestKey = key; h.restore();}
 }
 
-module.exports = [whenPharmacy(collected("1590 keeps daily assignments independent of the patient profile", living)),
+async function overlapReview() {
+  const h = rxWorkspaceHarness({pharmacist: true}), key = sandbox.newRequestKey;
+  try {
+    sandbox.newRequestKey = () => "synthetic-life-overlap";
+    h.review(() => false);
+    const day = "2026-12-21";
+    const rule = {patient_id: 1, rule_id: 1, version: 1, current: true, starts_on: day, ends_on: day,
+      weekdays: [0], scene: "lunch", time_band: "noon", place: "合成施設", role: "carry",
+      supporter_kind: "unknown", source: "家族から"};
+    const next = {...rule, rule_id: 2, starts_on: "2026-12-28", ends_on: "", place: "合成通所先"};
+    const rules = [rule, next, {...next, rule_id: 3, current: false}, {...next, rule_id: 4, weekdays: [1]},
+      {...next, rule_id: 5, scene: "dinner"}, {...next, rule_id: 6, starts_on: "2026-12-29"}];
+    h.answers["hc/pharmacy/life-support"] = {patient_id: 1, day, revision: 6, rules, items: [rule],
+      supporters: [], facts: [], external: [], changes: [], exceptions: []};
+    const panel = run("pharmacyLife")(1, () => true);
+    panel.open = true; await panel.ontoggle();
+    find(panel, n => n.tagName === "button" && n.textContent === "分担を訂正").onclick();
+    await settle();
+    find(panel, n => n.name === "ends_on").value = "2026-12-28";
+    await find(panel, n => n.tagName === "form").onsubmit({preventDefault() {}});
+    await settle();
+    const fields = h.reviews.at(-1).fields;
+    const overlaps = fields.filter(([label]) => label === "期間が重なる分担");
+    assert.equal(overlaps.length, 1);
+    assert.match(overlaps[0][1], /合成通所先.*2026-12-28.*月/);
+    assert.deepEqual(h.posts, []);
+  } finally {sandbox.newRequestKey = key; h.restore();}
+}
+
+module.exports = [whenPharmacy(collected("1590 compares overlapping assignments before correction", overlapReview)),
+  whenPharmacy(collected("1590 keeps daily assignments independent of the patient profile", living)),
   whenPharmacy(collected("1590 separates the registered helper from an outdated assignment", movedSchedule)),
   whenPharmacy(collected("1590 cancels the original exception after the assignment period closes", closedPeriod)),
   whenPharmacy(collected("1590 restores day-control focus and discloses deferred refresh", focusAndDeferredRefresh))];

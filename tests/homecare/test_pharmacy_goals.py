@@ -54,3 +54,20 @@ def test_plan_accepts_only_a_direct_patient_statement_with_explicit_use(db):
         with pytest.raises(ValueError, match="version_conflict"):
             w.goal(**invalid)
     assert not w.goals()["items"]
+
+
+def test_unknown_use_date_excluded_from_new_links_and_feedback(db, monkeypatch):
+    w = GoalWorld(db)
+    use = w.outcome(w.proposal(), precision="unknown", observed_at="")
+    assert not w.goals(**w.scope, select="1")["uses"]
+    with pytest.raises(ValueError, match="version_conflict"):
+        w.goal(use)
+    # Recreate a link written by the previous version, retaining the original undated use.
+    with monkeypatch.context() as patch:
+        patch.setattr(pharmacy_goals, "_dated_use", lambda row: True)
+        legacy = w.goal(use)
+    row, = w.goals()["items"]
+    assert row["stale"] and row["use"]["observed_at"] == ""
+    with pytest.raises(ValueError, match="version_conflict"):
+        w.report(legacy, 0, "patient", "使用時点を特定できない")
+    assert not w.goals()["items"][0]["reports"]

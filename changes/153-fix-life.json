@@ -1,0 +1,7 @@
+{
+  "category": "fixed",
+  "title": "生活の分担、使用後の評価、次回確認で対象日を確認しやすくしました",
+  "summary": "同じ生活場面で期間と曜日が重なる分担を保存前に比較できます。使用日が分からない使用回は目標への新しい関連付けと経過の追記を止め、以前の記録は要再確認として残します。訪問後に始まる支援変更も適用期間を見て次回確認に選べます。",
+  "upgrade": "追加操作は不要です。",
+  "refs": ["mcs/views/local_chat/pharmacy_life.js", "mcs/homecare/pharmacy/pharmacy_goals.py", "mcs/homecare/pharmacy/pharmacy_reuse.py"]
+}
