@@ -187,13 +187,13 @@ SHARED_ERROR_CODES = frozenset({
 
 HOMECARE_ERROR_CODES = frozenset({
     "bad_project_ids", "bad_route_data", "bad_transition", "billing_on_hold", "block_size_must_be_positive", "coverage_migration_pending", "episode_closed",
-    "invalid_cooperation_history", "invalid_period", "not_available", "notify_level_changed", "route_busy",
+    "invalid_cooperation_history", "invalid_period", "no_applicable_rule", "not_available", "notify_level_changed", "route_busy",
     "route_plan_expired", "route_timeout", "unknown_output_kind", "urgent_already_booked", "visit_settled", "visit_warnings_changed",
 })
 UPDATE_ERROR_CODES = frozenset({
-    "agreed_on_required", "agreed_with_required", "developer_login_invalid", "model_lock_missing",
+    "agreed_on_required", "agreed_with_required", "developer_login_invalid", "invalid_notices_document", "model_lock_missing",
     "legacy_archive_changed", "legacy_archive_exists", "legacy_archive_missing", "legacy_archive_scan_limit",
-    "legacy_archive_unverified", "release_unconfirmed", "update_completion_unverified", "update_lock_changed",
+    "legacy_archive_unverified", "notices_changed", "notices_too_large", "release_unconfirmed", "update_completion_unverified", "update_lock_changed",
     "update_offer_too_large",
 })
 # Why a model comparison, a model switch or an update did not start (llm_operation.MESSAGES).

@@ -24,7 +24,7 @@ WITHHELD = frozenset({
     # configuration and local data
     # The office report marks cooperating pharmacy statistics as unavailable.
     "invalid_cooperation_history",
-    "bad_route_data", "unknown_importer", "unknown_module", "unknown_output_kind", "unknown_system_actor",
+    "bad_route_data", "no_applicable_rule", "unknown_importer", "unknown_module", "unknown_output_kind", "unknown_system_actor",
 })
 
 
