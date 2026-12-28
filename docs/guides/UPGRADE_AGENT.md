@@ -210,7 +210,7 @@ v1.5.2以前のプログラムは、GitHubの転送先で公開版を確認で�
 - HTTPS の場合は `git -C "$REPO" remote set-url origin https://github.com/127yuta/machisoi.git`
 - SSH の場合は `git -C "$REPO" remote set-url origin git@github.com:127yuta/machisoi.git`
 
-別の配布元、認証情報を含むURL、複数の取得元を設定した環境では、この例を使わず管理担当者に確認します。公式の旧名を新しいURLに読み替えた後、Git の `insteadOf` 設定が取得先をさらに置き換える場合は、通信前に更新を保留します。設定を自動で変更せず、管理担当者が実際の取得先と正式公開を確認します。
+別の配布元、認証情報を含むURL、複数の取得元を設定した環境では、この例を使わず管理担当者に確認します。公式の旧名を新しいURLに読み替えた後、Git の `insteadOf` 設定が取得先をさらに置き換える場合は、その取得先には接続しません。設定を自動で変更せず、管理担当者が実際の取得先と正式公開を確認します。
 
 公式の旧名を読み替える場合を除き、更新ツールはユーザー名、認証情報、クエリ、フラグメントを含む HTTP(S) の URL からタグを取得しません。予約済みの更新で取得元を確認できなければ、通常の承認は保留します。期限付きの一回限りの承認はここで終了します。
 
@@ -254,14 +254,17 @@ v1.5.2へ更新する場合は、[現在の版に応じた手順](#v152-へ更�
 fetch_machisoi_tags() {
   local source_url
   source_url=$(git -C "$REPO" remote get-url --all origin) || return 1
-  case "$source_url" in
-    https://github.com/127yuta/machisoi.git|https://github.com/127yuta/machisoi|\
-    git@github.com:127yuta/machisoi.git|ssh://git@github.com/127yuta/machisoi.git)
-      git -C "$REPO" -c http.followRedirects=false \
-        -c http.https://github.com/127yuta/machisoi.git.followRedirects=false \
-        -c http.https://github.com/127yuta/machisoi.followRedirects=false fetch --tags origin ;;
-    *) echo "取得元を確認できません。手順1で取得元を確認してください。" >&2; return 1 ;;
-  esac
+  if [ "$source_url" = https://github.com/127yuta/machisoi.git ] ||
+     [ "$source_url" = https://github.com/127yuta/machisoi ] ||
+     [ "$source_url" = git@github.com:127yuta/machisoi.git ] ||
+     [ "$source_url" = ssh://git@github.com/127yuta/machisoi.git ]; then
+    git -C "$REPO" -c http.followRedirects=false \
+      -c http.https://github.com/127yuta/machisoi.git.followRedirects=false \
+      -c http.https://github.com/127yuta/machisoi.followRedirects=false fetch --tags origin
+  else
+    echo "取得元を確認できません。手順1で取得元を確認してください。" >&2
+    return 1
+  fi
 }
 fetch_machisoi_tags &&
 WORK=$(mktemp -d) &&

@@ -19,6 +19,7 @@ import service_management
 import update_discovery
 import json
 import os
+import subprocess
 import time
 from pathlib import Path
 import pytest
@@ -128,6 +129,57 @@ def test_apply_unreachable_origin_keeps_receipt_and_attempts(updater, tmp_path, 
     assert "cid-offline" not in after.get("executed", {})
     assert "v1.1.0" not in after.get("attempts", {})
     assert after["stages"] == []
+
+
+@pytest.mark.parametrize("failure,reserved,detail", [
+    ("probe", False, None),
+    ("probe", True, "git_failed: fetch (origin_unverified)"),
+    ("fetch", False, "git_failed: fetch (exit=128)"),
+    ("partial", False, "git_failed: rev-parse (exit=128)"),
+])
+def test_apply_rechecks_origin_after_the_approved_tag_matches(updater, monkeypatch, failure, reserved, detail):
+    """A refused destination precedes fetch. A one-time reservation still ends on this attempt."""
+    verify = update_discovery.remote_tag_sha
+    _apply_env(updater, monkeypatch)
+    monkeypatch.setattr(update_discovery, "remote_tag_sha", verify)
+    tag, sha = "v1.1.0", "a" * 40
+    origin = "https://github.com/127yuta/hermes-mcs.git"
+    target = "https://github.com/127yuta/machisoi.git"
+    lookup = ["remote", "get-url", "origin"]
+    probe = ["ls-remote", "--get-url", target]
+    remote = ["ls-remote", target, f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"]
+    fetch = ["fetch", "--tags", target]
+    calls = []
+
+    def run(argv, timeout, environment):
+        command = argv[3:]
+        calls.append(command)
+        if command == lookup:
+            return subprocess.CompletedProcess(argv, 0, origin + "\n", "")
+        if command == remote:
+            return subprocess.CompletedProcess(argv, 0, f"{sha}\trefs/tags/{tag}\n", "")
+        if command == probe and (failure != "probe" or remote not in calls):
+            return subprocess.CompletedProcess(argv, 0, target + "\n", "")
+        if command == fetch and failure == "fetch":
+            raise subprocess.CalledProcessError(128, argv, stderr="CANARY")
+        return subprocess.CompletedProcess(argv, 128, "", "CANARY")
+
+    monkeypatch.setattr(update_discovery.owned_process, "run_owned", run)
+    rc = updater.apply(tag, sha, "cid-fetch", not_after=int(time.time()) + 600 if reserved else None)
+    after = updater.journal_store.load_state(updater.STATE_PATH)
+    expected = [lookup, probe, remote, lookup, probe]
+    if failure != "probe":
+        expected.append(fetch)
+    if failure == "partial":
+        # Fetch can partially succeed. The selected tag is unavailable locally in this case.
+        expected.append(["rev-parse", f"refs/tags/{tag}^{{commit}}"])
+    assert calls == expected
+    assert after["stages"] == [] and not after.get("applying")
+    if detail is None:
+        assert rc == 2 and "cid-fetch" not in after.get("executed", {}) and tag not in after.get("attempts", {})
+    else:
+        assert rc == 1 and after["executed"]["cid-fetch"]["result"] == after["attempts"][tag]["result"] == "failed"
+        assert after["executed"]["cid-fetch"]["detail"] == after["attempts"][tag]["detail"] == detail
 
 
 @pytest.mark.parametrize("head", ["target", "other"])

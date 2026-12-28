@@ -234,9 +234,10 @@ _TRANSIENT_BAIL = {
     update_developers.UNVERIFIED: "承認した人の開発者登録を確認できないため",
     "update_disabled": "設定で更新を止めているため",
 }
-# Network failures of the remote tag lookup, before any local change: the tag
-# did not fail, the check could not reach origin (IA-116).
-_NETWORK_BAIL = frozenset({"git_timeout", "git_spawn_failed", "git_failed: ls-remote"})
+# A failed tag lookup or destination check has not disproved the tag (IA-116).
+# Match the destination refusal specifically, never a general fetch failure.
+_NETWORK_BAIL = frozenset({"git_timeout", "git_spawn_failed", "git_failed: ls-remote",
+                           "git_failed: fetch (origin_unverified)"})
 _PRE_CHANGE_STAGES = frozenset({"local_checks", "candidate_verify", "remote_verify", "fetch"})
 
 
