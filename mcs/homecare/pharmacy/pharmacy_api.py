@@ -1695,8 +1695,9 @@ def _write_prescription_preview(db, body, op, ctx):
     selection = draft["selection"]
     previous = selection["previous"]
     shown = read_matches.display(draft) if "matches" in draft else {}
-    if "registration" in draft:
-        shown["registration"] = draft["registration"]
+    for field in ("registration", "instructions"):
+        if field in draft:
+            shown[field] = draft[field]
     if read is not None:
         shown.update(duplicate=draft["duplicate"], remember=read_mappings.upcoming(db, read["remember"]))
     if "paper_origin" in draft:

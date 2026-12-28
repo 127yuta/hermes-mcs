@@ -1,0 +1,132 @@
+"""処方プレビューの追加指示を、同じ確認内容で保存した合成台帳の応答と照合する。"""
+import pytest
+
+from homecare_records import InvalidFields
+from homecare_testkit import REGISTRY, staff_and_patient
+import pharmacy_api
+import pharmacy_rx_products as products
+from test_pharmacy_instructions import _crush, _packing_item, _qty, _schedule_item, _two_lines
+import test_pharmacy_read_register as reads
+from test_pharmacy_read_register import desk as desk
+import test_pharmacy_rx_complex_cases as x01
+from test_pharmacy_x16_acceptance import _complex_instructions, _previous
+
+
+def _preview(db, request, *, allowed=None):
+    before = db.total_changes
+    shown = pharmacy_api.write(db, "prescription.preview", request, actor=None, registry=REGISTRY, allowed=allowed)
+    assert db.total_changes == before
+    return shown
+
+
+def _save(db, actor, request, shown):
+    op = "prescription.update" if "id" in request else "prescription.create"
+    return pharmacy_api.write(db, op, {**request, "expected_digest": shown["digest"]},
+                              actor=actor, registry=REGISTRY)["record"]
+
+
+@pytest.mark.parametrize("name,count", [("crush_mix_pack", 4), ("two_sites", 2), ("continuous_rescue", 2)])
+def test_x16_preview_and_previous_do_match_their_own_saved_instructions(db, monkeypatch, name, count):
+    monkeypatch.setattr(products, "_lookup", x01._lookup)
+    actor, pid = staff_and_patient(db)
+    values = x01._manual(x01.CASES[name], pid)
+    values["instructions"] = _complex_instructions(name)
+    request = {"values": values}
+    shown = _preview(db, request)
+    assert len(shown["instructions"]) == count
+    saved = _save(db, actor, request, shown)
+    assert shown["instructions"] == values["instructions"] == saved["instructions"]
+
+    previous = _previous(saved)
+    checked = _preview(db, previous)
+    copied = _save(db, actor, previous, checked)
+    assert checked["instructions"] == previous["values"]["instructions"] == copied["instructions"]
+
+
+def test_preview_normalizes_values_but_preserves_instruction_and_target_order(db):
+    actor, pid = staff_and_patient(db)
+    targets = [{"scope": "line", "number": n} for n in (2, 1)]
+    packing = _packing_item(targets, {"method": "one_pack", "group_label": "　合成包 "}, timings=["morning", "evening"])
+    schedule = _schedule_item(1, {"pattern": "weekdays", "weekdays": ["sun", "mon"], "quantity": _qty("０００．５０")})
+    request = {"values": _two_lines(pid, instructions=[schedule, packing])}
+    shown = _preview(db, request)
+    assert shown["instructions"] == [
+        _schedule_item(1, {"pattern": "weekdays", "weekdays": ["mon", "sun"], "quantity": _qty("0.5")}),
+        _packing_item(targets, {"method": "one_pack", "group_label": "合成包"}, timings=["evening", "morning"]),
+    ]
+    assert _save(db, actor, request, shown)["instructions"] == shown["instructions"]
+    duplicate = _preview(db, request)
+    assert duplicate["registration"]["count"] == 1
+    assert duplicate["instructions"] == shown["instructions"]
+    assert not {"selection", "source_id", "instruction_version", "instruction_drafts"} & duplicate.keys()
+
+
+def test_preview_rejects_conflicting_instructions_before_registration(db):
+    _, pid = staff_and_patient(db)
+    target = [{"scope": "line", "number": 1}]
+    items = [_packing_item(target, {"method": method}, timings=["morning"]) for method in ("one_pack", "excluded")]
+    before = db.total_changes
+    with pytest.raises(InvalidFields) as error:
+        _preview(db, {"values": _two_lines(pid, instructions=items)})
+    assert error.value.fields == ["instructions.2.conflict"]
+    assert db.total_changes == before
+
+
+def test_correction_carries_over_only_in_scope_and_requires_review_of_changes(db):
+    actor, pid = staff_and_patient(db)
+    paper = {"issued_on": "2026-12-20", "split": {"total": 2, "current": 1}}
+    request = {"values": _two_lines(pid, instructions=[_crush(1)], paper_origin=paper)}
+    saved = _save(db, actor, request, _preview(db, request))
+    edit = {"id": saved["prescription_id"], "expected_version": saved["version"]}
+    header = {**edit, "values": {"note": "合成訂正"}}
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _preview(db, header, allowed=set())
+    shown = _preview(db, header)
+    assert shown["instructions"] == saved["instructions"]
+    assert shown["paper_origin"]["split"] == paper["split"]
+    assert shown["three_layer"]["layers"]["paper_origin"]["present"]
+    rows = {key: saved[key] for key in ("lines", "prep_groups", "mixes")}
+    with pytest.raises(ValueError, match="stale_client"):
+        _preview(db, {**edit, "values": rows})
+    previous = _previous(saved)
+    del previous["values"]["instructions"]
+    with pytest.raises(ValueError, match="stale_client"):
+        _preview(db, previous)
+
+    change = {**edit, "values": {**header["values"], "instructions": [_crush(2, amount="０１／０２")]}}
+    revised = _preview(db, change)
+    assert revised["instructions"] == [_crush(2, amount="1/2")]
+    with pytest.raises(InvalidFields) as error:
+        _save(db, actor, change, shown)
+    assert error.value.fields == ["expected_digest"]
+    updated = _save(db, actor, change, revised)
+    assert updated["instructions"] == revised["instructions"]
+    clear = {**edit, "expected_version": updated["version"], "values": {"instructions": []}}
+    empty = _preview(db, clear)
+    assert "instructions" not in empty
+    assert "instructions" not in _save(db, actor, clear, empty)
+
+
+def test_no_instructions_keeps_the_optional_response_field_absent(db):
+    actor, pid = staff_and_patient(db)
+    request = {"values": _two_lines(pid)}
+    shown = _preview(db, request)
+    assert "instructions" not in shown
+    assert _preview(db, {"values": _two_lines(pid, instructions=[])}) == shown
+    with pytest.raises(InvalidFields) as error:
+        _preview(db, {"values": _two_lines(pid, instructions=None)})
+    assert error.value.fields == ["instructions"]
+    assert "instructions" not in _save(db, actor, request, shown)
+
+
+def test_book_supplements_do_not_replace_an_explicit_omitted_status_or_its_receipt(desk):
+    values, read = reads.reviewed(desk, reads.scanned(desk))
+    plain = reads.preview(desk, values, read)
+    assert "instructions" not in plain
+    values["instructions"] = [_schedule_item(1, None, status="omitted")]
+    shown = reads.preview(desk, values, read)
+    assert shown["digest"] != plain["digest"]
+    request = {"values": values, "read": read, "expected_digest": shown["digest"], "request_key": reads.key()}
+    saved = reads.write(desk, "prescription.create", request)["record"]
+    assert shown["instructions"] == values["instructions"] == saved["instructions"]
+    assert reads.write(desk, "prescription.create", request)["record"] == saved
