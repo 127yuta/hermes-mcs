@@ -163,7 +163,19 @@ def standing_ids(db, registry, today, ids, *, unavailable):
     The key of core.no_next_visit names a module only while several have visit kinds. An id kept from before that
     number changed is judged by what it said, so the change of modules alone never makes its notice look gone.
     An id of core.visit_contact is judged by its appointment: another member of staff leaves it to be settled."""
-    shown = {ident for row in compute(db, registry, today, unavailable=unavailable) for ident in answered_ids(row)}
+    shown = set()
+    for row in compute(db, registry, today, unavailable=unavailable):
+        shown.update(answered_ids(row))
+        # A producer can name the original contact key as <version>/<due>/revision-of:<key>.
+        # Keep that matter open only. Do not transfer its acknowledgement, attach the new details
+        # to the old call, or treat two different revisions as equivalent.
+        revision, marker, original = row.get("key", "").partition("/revision-of:")
+        if not marker or not original.startswith(f"patient:{row['patient_id']}/"):
+            continue
+        version, _, due = revision.partition("/")
+        if (version.isascii() and version.isdecimal() and not version.startswith("0")
+                and calendar_date(due) and due == row.get("due")):
+            shown.add(f"{row['module']}:{row['rule']}:{original}")
     prefix, modules = "core:core.no_next_visit:patient:", {module.name for module in _visit_modules(registry)}
 
     def other_form(ident):
