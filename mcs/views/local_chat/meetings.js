@@ -220,8 +220,166 @@ function meetingModuleFacts(meeting) {
   return meeting.module_part ? (hc.meta.meeting_forms?.[meeting.kind] || []).map(item => [item.label, text(item, meeting.module_part[item.key])]) : [];
 }
 
+// 厚生労働省「退院時共同指導・退院前カンファレンス」および居宅サービス計画書第4表「サービス担当者会議の要点」
+// に準拠した標準記録テンプレート（職種中立・既存文字数上限内・手入力済み欄は上書きしない）。
+const MEETING_TEMPLATES = {
+  "core.discharge_conference": {
+    label: "退院前カンファレンス用",
+    basis: "退院時共同指導・在宅移行の標準項目（病状/ADL・医療管理・役割分担・文書交付）",
+    fields: {
+      conveyed_note: "【在宅側の受入体制・提案】\n・管理支援：\n・本人・家族の希望・不安：\n・緊急時の連絡・連携体制：",
+      decided_note: "【病状・ADL・生活環境】\n・退院時の状態・ADL：\n【医療管理・役割分担】\n・医療処置・管理方針：\n・多職種の役割分担：",
+      discharge_rx_note: "退院時処方：　日分／入院前からの変更点：",
+      medication_handover: "【管理方法】一包化・カレンダー・介助者：\n【留意点・副作用観察】\n【残薬・持参薬の扱い】",
+      next_steps: "・初回訪問（日時・確認事項）：\n・本人・家族への文書交付（方法・時期）：\n・多職種への共有事項：",
+      note: "【出席者】\n・医療機関（主治医・病棟・相談員等）：\n・在宅側（ケアマネ・訪看・在宅専門職等）：\n・本人・家族（続柄）：",
+    },
+    snippets: [
+      {label: "出席者欄をメモへ追記", field: "note", text: "【出席者】医療機関：　／在宅側：　／本人・家族："},
+      {label: "文書交付を次へ追記", field: "next_steps", text: "・本人・家族への指導文書交付（手渡し／郵送・日付）："},
+      {label: "緊急連絡体制を追記", field: "conveyed_note", text: "・緊急時連絡体制（夜間・休日含む）："},
+    ],
+  },
+  "core.care_team_meeting": {
+    label: "担当者会議（第4表）用",
+    basis: "居宅サービス計画書 第4表「サービス担当者会議の要点」（検討項目・検討内容・結論・残された課題）",
+    fields: {
+      conveyed_note: "【専門的見地からの意見・現状報告】\n・心身状況・生活上の留意点：\n・サービス提供上の配慮事項：",
+      decided_note: "【検討した項目】\n【検討内容（各職種の意見）】\n【結論・合意事項（開始日・頻度等）】",
+      next_steps: "【残された課題・見送り事項】\n【次回開催時期・モニタリング予定】\n【欠席者への照会・共有予定】",
+      note: "【開催回数・出席者】第　回\n・本人・家族（続柄）：\n・出席職種・事業所：\n・欠席者（理由・照会日）：",
+    },
+    snippets: [
+      {label: "第4表4項目を結論欄へ追記", field: "decided_note", text: "【検討した項目】\n【検討内容】\n【結論】"},
+      {label: "欠席者照会をメモへ追記", field: "note", text: "・欠席者照会（年月日／照会内容／回答）："},
+      {label: "次回開催時期を次へ追記", field: "next_steps", text: "・次回開催時期（モニタリング予定）："},
+    ],
+  },
+};
+
+function meetingTemplateBar(form, kindSelect, ensureGroupVisible, {autoApplyOnOpen = false} = {}) {
+  const bar = el("div", null, "meeting-template-bar", {role: "region", "aria-label": "会議記録テンプレート"});
+  const head = el("div", null, "meeting-template-head",
+    el("strong", "記録テンプレート"),
+    el("span", "会議の種類を選ぶと空欄へ自動セットします（入力済みの内容は上書きしません）", "hc-quiet"));
+  const buttons = el("div", null, "meeting-template-actions");
+  const snippetsRow = el("div", null, "meeting-template-snippets");
+  const status = el("p", "", "hc-quiet meeting-template-status", {role: "status"});
+  const templateBtns = new Map();
+  // Track exact strings placed automatically so switching meeting kinds swaps unedited templates cleanly
+  // without ever touching human-typed or previously saved content.
+  const autoFilled = new Map();
+
+  function notifyInput(ctrl) {
+    if (typeof ctrl.dispatchEvent === "function") {
+      try {ctrl.dispatchEvent(new Event("input", {bubbles: true}));} catch {/* mock */}
+    }
+  }
+
+  function isUneditedAuto(name, ctrl) {
+    return autoFilled.has(name) && String(ctrl.value || "") === autoFilled.get(name);
+  }
+
+  function clearStaleAuto(keepFields, silent = false) {
+    for (const [name] of [...autoFilled]) {
+      if (keepFields && Object.hasOwn(keepFields, name)) continue;
+      const ctrl = form.querySelector(`[name="${name}"]`);
+      if (ctrl && !ctrl.disabled && isUneditedAuto(name, ctrl)) {
+        ctrl.value = "";
+        if (!silent) notifyInput(ctrl);
+      }
+      autoFilled.delete(name);
+    }
+  }
+
+  function applyTemplate(templateKey, {auto = false, silent = false} = {}) {
+    const tpl = MEETING_TEMPLATES[templateKey];
+    if (!tpl) {
+      if (auto) clearStaleAuto(null, silent);
+      return;
+    }
+    if (typeof ensureGroupVisible === "function") ensureGroupVisible(templateKey);
+    clearStaleAuto(tpl.fields, silent);
+    let filled = 0, skipped = 0;
+    for (const [name, text] of Object.entries(tpl.fields)) {
+      const ctrl = form.querySelector(`[name="${name}"]`);
+      if (!ctrl || ctrl.disabled) continue;
+      const cur = String(ctrl.value || "");
+      const canReplace = !cur.trim() || isUneditedAuto(name, ctrl);
+      if (!canReplace) {
+        autoFilled.delete(name);
+        skipped += 1;
+        continue;
+      }
+      const limit = Number(ctrl.maxLength);
+      const nextVal = Number.isInteger(limit) && limit > 0 ? text.slice(0, limit) : text;
+      ctrl.value = nextVal;
+      autoFilled.set(name, nextVal);
+      if (!silent) notifyInput(ctrl);
+      filled += 1;
+    }
+    status.textContent = filled
+      ? `${tpl.label}テンプレートを ${filled} 欄へ${auto ? "自動セット" : "挿入"}しました${skipped ? `（入力済みの ${skipped} 欄は保持）` : ""}。`
+      : auto
+        ? ""
+        : `対象欄はすでに入力済みのため、上書きせず保持しました（${tpl.label}）。`;
+  }
+
+  function appendSnippet(snippet) {
+    const ctrl = form.querySelector(`[name="${snippet.field}"]`);
+    if (!ctrl || ctrl.disabled) return;
+    const currentText = String(ctrl.value || "");
+    const joined = currentText.trim() ? `${currentText.replace(/\s+$/, "")}\n${snippet.text}` : snippet.text;
+    const limit = Number(ctrl.maxLength);
+    if (Number.isInteger(limit) && limit > 0 && joined.length > limit) {
+      status.textContent = "文字数上限を超えるため追記できませんでした。";
+      return;
+    }
+    ctrl.value = joined;
+    autoFilled.delete(snippet.field);
+    notifyInput(ctrl);
+    ctrl.focus?.();
+    status.textContent = `「${snippet.label}」を反映しました。`;
+  }
+
+  for (const [key, tpl] of Object.entries(MEETING_TEMPLATES)) {
+    const btn = el("button", `${tpl.label}を適用`, "button meeting-template-btn", {
+      type: "button",
+      title: tpl.basis,
+      onclick: () => applyTemplate(key),
+    });
+    btn.dataset.templateKind = key;
+    templateBtns.set(key, btn);
+    buttons.append(btn);
+  }
+
+  function syncActive({applyForKind = false, silent = false} = {}) {
+    const chosen = kindSelect?.value || "";
+    const activeKey = MEETING_TEMPLATES[chosen] ? chosen : "core.discharge_conference";
+    for (const [key, btn] of templateBtns) {
+      const match = chosen === key;
+      btn.classList.toggle("is-recommended", match);
+      btn.setAttribute("aria-pressed", String(match));
+    }
+    const tpl = MEETING_TEMPLATES[activeKey];
+    snippetsRow.replaceChildren(
+      el("span", "部分追記:", "hc-quiet"),
+      ...(tpl?.snippets || []).map(sn => el("button", `+ ${sn.label}`, "text-button meeting-snippet-btn", {
+        type: "button",
+        onclick: () => appendSnippet(sn),
+      })),
+    );
+    if (applyForKind) applyTemplate(chosen, {auto: true, silent});
+  }
+
+  bar.append(head, buttons, snippetsRow, status);
+  bar.syncActive = syncActive;
+  syncActive({applyForKind: autoApplyOnOpen && Boolean(MEETING_TEMPLATES[kindSelect?.value]), silent: true});
+  return bar;
+}
+
 // Meetings belong to a single patient. Adding a meeting never ends a hospital stay or schedules a visit.
-function meetingForm(patientId, record, saved) {
+function meetingForm(patientId, record, saved, {autoTemplateOnOpen = false} = {}) {
   const held = record?.caremanager_organization_id;
   const organizations = {"": "未選択"};
   if (held) organizations[held] = `事業所ID ${held}（登録済み）`;
@@ -294,8 +452,19 @@ function meetingForm(patientId, record, saved) {
     expanded = true; sync(); next?.focus();
   };
   fieldFor("next_steps").closest(".hc-group").append(more);
+  const templateBar = meetingTemplateBar(form, kind, templateKey => {
+    const groupIndex = templateKey === "core.care_team_meeting" ? 1 : templateKey === "core.discharge_conference" ? 2 : -1;
+    if (groupIndex >= 0) {
+      const firstKey = groups[groupIndex][1][0][0];
+      const set = fieldFor(firstKey)?.closest(".hc-group");
+      if (set) set.hidden = false;
+    }
+  }, {autoApplyOnOpen: autoTemplateOnOpen});
+  form.prepend(templateBar);
   kind.setAttribute("data-draft-change", "");
-  kind.onchange = sync; sync();
+  kind.onchange = () => {sync(); templateBar.syncActive({applyForKind: true});};
+  sync();
+  templateBar.syncActive();
   form.querySelector('[name="discharge_planned_on"]').closest(".hc-group").append(
     el("p", "入院期間や訪問予定への反映は、会議を保存した後で選べます。", "hc-quiet"));
   return form;
@@ -534,7 +703,7 @@ function meetingRunButton(patient, meeting, refresh) {
       voice.giveBack();
       openBtn.hidden = false;
       refresh("meeting");
-    });
+    }, {autoTemplateOnOpen: true});
     const mainPane = el("div", null, "meeting-run-main", editorHeading, form);
     const split = el("div", null, "meeting-run-split", sidePane, mainPane);
     split.dataset.meetingPane = "form";

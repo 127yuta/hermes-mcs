@@ -75,7 +75,7 @@ async function checkContextBannerAndBandIdentification() {
 async function checkMeetingVoiceIntegrationAndLegacyHide() {
   const hc = run("hc");
   const prior = {meta: hc.meta, staff: hc.staff, actor: hc.actor};
-  const savedApi = sandbox.api, savedPost = sandbox.hcPost;
+  const savedApi = sandbox.api, savedPost = sandbox.hcPost, savedReview = sandbox.reviewAction;
   const apiCalls = [];
   let entry = null;
   try {
@@ -497,7 +497,7 @@ async function checkTranscriptPlaybackRateAndSavedCorrections() {
 async function checkMeetingRunWorkspaceIntegration() {
   const hc = run("hc");
   const prior = {meta: hc.meta, staff: hc.staff, actor: hc.actor, view: hc.view, patient: hc.patient, readOnly: hc.readOnly};
-  const savedApi = sandbox.api, savedPost = sandbox.hcPost;
+  const savedApi = sandbox.api, savedPost = sandbox.hcPost, savedReview = sandbox.reviewAction;
   let entry = null;
   try {
     hc.staff = [];
@@ -571,14 +571,51 @@ async function checkMeetingRunWorkspaceIntegration() {
     assert.equal(runEl.querySelector(".meeting-voice"), voiceBefore, "borrows existing meeting-voice without duplicating recorder");
     const formEl = runEl.querySelector("form");
     assert.ok(formEl && formEl.classList.contains("meeting-form"), "renders live meetingForm alongside recording");
+    assert.ok(button(runEl, "退院前カンファレンス用を適用"), "renders discharge conference template button");
+    assert.ok(button(runEl, "担当者会議（第4表）用を適用"), "renders care team meeting template button");
+
+    // Opening conference workspace auto-sets discharge template into empty fields while preserving pre-filled decided_note
+    const decidedInput = formEl.querySelector('[name="decided_note"]');
+    const conveyedInput = formEl.querySelector('[name="conveyed_note"]');
+    const handoverInput = formEl.querySelector('[name="medication_handover"]');
+    const nextInput = formEl.querySelector('[name="next_steps"]');
+    assert.equal(decidedInput.value, "退院当日に初回訪問を実施", "never overwrites already-saved field");
+    assert.match(conveyedInput.value, /在宅側の受入体制・提案/, "auto-sets discharge template on open");
+    assert.match(handoverInput.value, /管理方法/, "auto-sets discharge medication_handover on open");
+
+    // Switching meeting kind auto-swaps unedited template fields to care team (第4表) template & clears discharge-only auto fields
+    const kindInput = formEl.querySelector('[name="kind"]');
+    kindInput.value = "core.care_team_meeting";
+    kindInput.onchange();
+    assert.match(conveyedInput.value, /専門的見地からの意見/, "auto-swaps unedited field on kind change");
+    assert.match(nextInput.value, /残された課題/, "auto-swaps next_steps to care team template");
+    assert.equal(handoverInput.value, "", "clears unedited discharge-only auto field when switching to care team");
+    assert.equal(decidedInput.value, "退院当日に初回訪問を実施", "existing user input stays intact");
+
+    // Human-edited field is never overwritten on subsequent kind switch
+    conveyedInput.value = "手入力した専門職コメント";
+    kindInput.value = "core.discharge_conference";
+    kindInput.onchange();
+    assert.equal(conveyedInput.value, "手入力した専門職コメント", "human-edited field is preserved");
+    kindInput.value = "core.care_team_meeting";
+    kindInput.onchange();
+    button(runEl, "+ 欠席者照会をメモへ追記").onclick();
+    assert.match(formEl.querySelector('[name="note"]').value, /欠席者照会/);
     assert.match(content(runEl), /合成 太郎/);
     assert.match(content(runEl), /退院前カンファレンス/);
     assert.match(content(runEl), /1月4日退院予定/);
     assert.match(content(runEl), /1月4日の退院予定です/);
 
+    // Unsaved template edits are protected by leaveEditors; confirming discard closes cleanly
+    sandbox.reviewAction = async () => false;
     await runEl.closeRun();
     await settle();
-    assert.equal(entry.querySelector(".meeting-run"), null, "workspace closes cleanly");
+    assert.ok(entry.querySelector(".meeting-run"), "unsaved template edits block accidental close");
+
+    sandbox.reviewAction = async () => true;
+    await runEl.closeRun();
+    await settle();
+    assert.equal(entry.querySelector(".meeting-run"), null, "workspace closes cleanly after confirm");
     assert.equal(entry.querySelector(".meeting-voice"), voiceBefore, "restores meeting-voice via giveBack");
   } finally {
     entry?.querySelector(".meeting-audio")?.remove();
@@ -588,6 +625,7 @@ async function checkMeetingRunWorkspaceIntegration() {
     Object.assign(hc, prior);
     sandbox.api = savedApi;
     sandbox.hcPost = savedPost;
+    sandbox.reviewAction = savedReview;
   }
 }
 

@@ -4449,6 +4449,7 @@
   {
    "name": "meetings.js",
    "provides": [
+    "MEETING_TEMPLATES",
     "MEETING_TRAVEL",
     "firstVisitReview",
     "initMeetingTravel",
@@ -4461,6 +4462,7 @@
     "meetingRunButton",
     "meetingRunSummaryCard",
     "meetingSection",
+    "meetingTemplateBar",
     "meetingTravelText",
     "meetingTravelTotal",
     "meetingTravelValues",
