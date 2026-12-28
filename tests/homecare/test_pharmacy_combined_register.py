@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import json
 from threading import Barrier
 
 import pytest
@@ -15,6 +16,7 @@ from homecare_store import Conflict
 import homecare_testkit as kit
 import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_api as dispensing_api
+import pharmacy_paper_lifecycle as paper_lifecycle
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_session as session
 import pharmacy_rx_products as products
@@ -23,7 +25,7 @@ from rx_testkit import line
 from techo_testkit import encode
 import test_pharmacy_dispensing_sources as data
 from test_pharmacy_read_register import key
-from test_pharmacy_read_session import scan
+from test_pharmacy_read_session import scan, setting
 
 
 @pytest.fixture
@@ -44,6 +46,14 @@ def _write(w, op, body, *, staff=None, db=None):
     actor = w["actor"] if staff is None else staff
     return homecare_api.write(w["db"] if db is None else db, "pharmacy/" + op, {"actor": actor, **body},
                               registry=w["registry"], allowed=w.get("allowed"), actor_context=_ctx(w, actor))
+
+
+def _history(w, prescription_id=None, *, signed=True, **params):
+    if prescription_id is not None:
+        params["id"] = str(prescription_id)
+    return homecare_api.read(w["db"], "pharmacy/prescriptions", {"patient": str(w["patient"]), **params},
+                             registry=w["registry"], allowed=w.get("allowed"),
+                             actor_context=_ctx(w) if signed else None)["items"]
 
 
 def _rx_values(w, *, issued_on="2026-12-17", started_on=None):
@@ -141,11 +151,28 @@ def test_pending_dispensing_source_links_with_new_prescription_in_one_transactio
     suggested = _write(world, "prescription.preview", base_body)
     assert suggested["digest"] is None and "dispensing_link" in suggested
     assert suggested["dispensing_link"]["source"]["read_source_id"] == source_id
+    assert suggested["three_layer"]["comparisons"]["registered_vs_dispensed"] is None
+    assert suggested["three_layer"]["workflow"]["projected_counts"] == {
+        "prescriptions": 1, "orders": 1, "dispensing_documents": 0}
+    with pytest.raises(InvalidFields) as err:
+        _write(world, "prescription.create", {**base_body, "expected_digest": "a" * 64, "request_key": key()})
+    assert err.value.fields == ["dispensing_link.pairs"]
 
     linked_body = {**base_body, "dispensing_link": {**base_body["dispensing_link"], "pairs": _two_pairs()}}
     before_changes = db.total_changes
     preview = _write(world, "prescription.preview", linked_body)
     assert db.total_changes == before_changes and len(preview["digest"]) == 64
+    # Even a valid alternative cannot reuse the first reviewed selection.
+    moved = _two_pairs()
+    moved[0]["prescription_position"], moved[1]["prescription_position"] = 2, 1
+    different = {**base_body, "dispensing_link": {**base_body["dispensing_link"], "pairs": moved}}
+    other = _write(world, "prescription.preview", different)
+    assert other["digest"] != preview["digest"]
+    first = other["three_layer"]["comparisons"]["registered_vs_dispensed"]["rows"][0]
+    assert (first["source_position"], first["prescription_position"]) == (1, 2)
+    with pytest.raises(InvalidFields) as err:
+        _write(world, "prescription.create", {**different, "expected_digest": preview["digest"], "request_key": key()})
+    assert err.value.fields == ["expected_digest"]
 
     # request_key なしの一括登録は拒否される。
     with pytest.raises(InvalidFields) as err:
@@ -182,6 +209,27 @@ def test_pending_dispensing_source_links_with_new_prescription_in_one_transactio
         _write(world, "prescription.create", req)
 
 
+def test_separate_registration_requires_the_selected_reason_with_the_reviewed_edges(world):
+    db = world["db"]
+    prescriptions.create(db, _rx_values(world), actor=world["actor"])
+    link = {"read_id": _scan_book(world)["read_id"], "pairs": _two_pairs()}
+    body = {"values": _rx_values(world), "expected_patient_version": 1, "dispensing_link": link}
+    initial = _write(world, "prescription.preview", body)
+    assert initial["digest"] is None and initial["registration"]["count"] == 1
+    choice = {"action": "separate", "reason": "distinct", "review": initial["registration"]["review"]}
+    explicit = {**body, "registration_choice": choice}
+    checked = _write(world, "prescription.preview", explicit)
+    assert checked["digest"] and checked["digest"] != initial["registration"]["digests"]["distinct"]
+    for changed in (body, {**body, "registration_choice": {**choice, "reason": "additional"}}):
+        with pytest.raises(InvalidFields) as err:
+            _write(world, "prescription.create", {**changed, "expected_digest": checked["digest"], "request_key": key()})
+        assert err.value.fields == ["expected_digest"]
+    assert db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == 1
+    assert db.execute("SELECT count(*) FROM pharmacy_dispensing_sources").fetchone()[0] == 0
+    _write(world, "prescription.create", {**explicit, "expected_digest": checked["digest"], "request_key": key()})
+    assert db.execute("SELECT count(*) FROM pharmacy_dispensing_sources").fetchone()[0] == 1
+
+
 def test_combined_registration_with_read_id_and_confirm_periods_binds_confirmed_version(world):
     db = world["db"]
     read_id = _scan_book(world)["read_id"]
@@ -195,6 +243,14 @@ def test_combined_registration_with_read_id_and_confirm_periods_binds_confirmed_
     preview = _write(world, "prescription.preview", body)
     assert len(preview["digest"]) == 64
     assert read_id in world["store"]._reads
+    with pytest.raises(InvalidFields) as err:
+        _write(world, "prescription.preview", {
+            **body, "dispensing_link": {**body["dispensing_link"], "patient_confirmed": False}})
+    assert err.value.fields == ["dispensing_link.patient_confirmed"]
+    with pytest.raises(InvalidFields) as err:
+        _write(world, "prescription.create", {
+            **body, "confirm_periods": False, "expected_digest": preview["digest"], "request_key": key()})
+    assert err.value.fields == ["expected_digest"]
 
     saved = _write(world, "prescription.create", {**body, "expected_digest": preview["digest"], "request_key": key()})
     rx = saved["record"]
@@ -202,6 +258,8 @@ def test_combined_registration_with_read_id_and_confirm_periods_binds_confirmed_
     # 期間確定で処方が版2になり、調剤資料も版2へ関連付く。
     assert rx["version"] == 2 and rx["period_confirmed_by"] == world["actor"]
     assert src["state"] == "linked" and src["prescription_id"] == rx["prescription_id"] and src["prescription_version"] == 2
+    linked, = _history(world, rx["prescription_id"])[0]["three_layer"]["dispensing_sources"]
+    assert linked["prescription_version"] == 2 and linked["read_source_id"] == src["read_source_id"]
     # コミット後に read_id が消費されている。
     assert read_id not in world["store"]._reads
     assert db.execute("SELECT count(*) FROM pharmacy_dispensing_sources").fetchone()[0] == 1
@@ -223,6 +281,10 @@ def test_techo_standalone_new_registration_shares_read_source_id(world):
         "dispensing_link": {"read_id": rid,
                             "pairs": [{"source_position": i, "prescription_position": i} for i in range(1, 5)]},
     }
+    other = _scan_book(world, date="R081221")
+    with pytest.raises(InvalidFields) as err:
+        _write(world, "prescription.preview", {**body, "dispensing_link": {"read_id": other["read_id"]}})
+    assert err.value.fields == ["dispensing_link"]
     preview = _write(world, "prescription.preview", body)
     assert len(preview["digest"]) == 64
     saved = _write(world, "prescription.create", {**body, "expected_digest": preview["digest"], "request_key": key()})
@@ -235,6 +297,29 @@ def test_techo_standalone_new_registration_shares_read_source_id(world):
     assert db.execute("SELECT count(*) FROM pharmacy_dispensing_orders").fetchone()[0] == 1
     assert db.execute("SELECT count(*) FROM pharmacy_dispensing_sources").fetchone()[0] == 1
     assert rid not in world["store"]._reads
+    assert preview["three_layer"]["layers"]["dispensed"]["present"]
+    assert not preview["three_layer"]["layers"]["paper_origin"]["present"]
+    assert preview["three_layer"]["layers"]["registered"]["source_kind"] == "techo"
+    assert preview["three_layer"]["workflow"]["projected_counts"] == {
+        "prescriptions": 1, "orders": 1, "dispensing_documents": 1}
+
+    # 後着の紙では同じ患者・処方元・施設コード・明示された期限が揃っても候補に限る。
+    def candidates(expires, institution=b"9100001", issued="5081217"):
+        raw = _paper_raw(issued).replace(b"9100001", institution)
+        if expires:
+            raw = raw.replace(b"82,1", b"52," + expires + b"\r\n82,1")
+        entry, = scan(world, [raw], staff=world["actor"])["drafts"]
+        return entry["matches"]
+
+    before = db.total_changes
+    later, = candidates(b"5081220")
+    assert later["id"] == rx["prescription_id"] and later["version"] == rx["version"]
+    assert later["read_source_kind"] == "techo" and later["reason"] == "later_dispensed" and not later["conflict"]
+    assert not candidates(b"5081219") and not candidates(None)
+    assert not candidates(b"5081224", b"9100002")
+    same, = candidates(None, issued="5081220")
+    assert same["read_source_kind"] == "techo" and same["conflict"]
+    assert db.total_changes == before
 
 
 def test_paper_read_and_issued_techo_read_consume_both_reads_with_distinct_sources(world):
@@ -252,6 +337,16 @@ def test_paper_read_and_issued_techo_read_consume_both_reads_with_distinct_sourc
         "dispensing_link": {"read_id": book["read_id"], "pairs": _one_line_pairs()},
     }
     preview = _write(world, "prescription.preview", body)
+    view = preview["three_layer"]
+    assert view["workflow"]["projected_counts"] == {"prescriptions": 1, "orders": 1, "dispensing_documents": 1}
+    assert view["layers"]["paper_origin"]["lines"][0]["days"] == 14
+    assert view["layers"]["registered"]["source_kind"] == "rx"
+    assert view["layers"]["dispensed"]["lines"][0]["days"] == 10
+    assert view["layers"]["dispensed"]["header"]["institution"] == "合成医療法人 合成病院"
+    forged = {**body["values"], "paper_origin": {**preview["paper_origin"], "issued_on": "2026-12-01"}}
+    with pytest.raises(InvalidFields) as err:
+        _write(world, "prescription.preview", {**body, "values": forged})
+    assert err.value.fields == ["paper_origin"]
     saved = _write(world, "prescription.create", {**body, "expected_digest": preview["digest"], "request_key": key()})
     paper_src = db.execute("SELECT read_source_id FROM pharmacy_read_prescriptions WHERE prescription_id=?",
                            (saved["record"]["prescription_id"],)).fetchone()[0]
@@ -261,6 +356,57 @@ def test_paper_read_and_issued_techo_read_consume_both_reads_with_distinct_sourc
     assert db.execute("SELECT count(*) FROM pharmacy_dispensing_orders").fetchone()[0] == 1
     assert paper["read_id"] not in world["store"]._reads
     assert book["read_id"] not in world["store"]._reads
+
+    rid = saved["record"]["prescription_id"]
+    # A metadata-only correction retains the original edition and the actual reviewed prescription version.
+    values = {"note": "合成訂正", "paper_origin": saved["record"]["paper_origin"]}
+    edit = {"id": rid, "expected_version": 1, "values": values}
+    review = _write(world, "prescription.preview", edit)
+    assert review["paper_origin"] == preview["paper_origin"]
+    corrected = _write(world, "prescription.update", {**edit, "expected_digest": review["digest"]})["record"]
+    assert corrected["version"] == 2 and corrected["paper_origin"]["version"] == 1
+    assert len(paper_lifecycle.history_for_prescription(db, rid)) == 1
+    setting(db, world["actor"], session.SETTING_ENABLED, False)
+    changes = db.total_changes
+    item, = _history(world)
+    assert item["has_linked_dispensing"] and "three_layer" not in item
+    detail, = _history(world, rid)
+    view = detail["three_layer"]
+    assert view["workflow"]["projected_counts"] == {"prescriptions": 0, "orders": 0, "dispensing_documents": 0}
+    assert view["layers"]["registered"]["header"]["version"] == 2
+    source, = view["dispensing_sources"]
+    assert source["read_source_id"] == saved["dispensing_source"]["read_source_id"]
+    assert source["version"] == 2 and source["prescription_id"] == rid and source["prescription_version"] == 1
+    assert source["pairs"] == _one_line_pairs() and source["layer"] == view["layers"]["dispensed"]
+    assert source["comparisons"] == preview["dispensing_link"]["comparisons"]
+    assert not any(text in json.dumps(detail, ensure_ascii=False) for text in
+                   (paper["read_id"], book["read_id"], "Q17ADDR", "Q17MEMBER", "Q13ADDR", "read_key", "line_digest"))
+    assert _history(world, rid, signed=False, actor=str(world["actor"])) == [detail]
+    anonymous, = _history(world, rid, signed=False)
+    assert not anonymous["three_layer"]["dispensing_sources"] and "has_linked_dispensing" not in anonymous
+    with pytest.raises(ValueError, match="not_found"):
+        _history(world, rid, patient=str(world["other"]))
+    assert db.total_changes == changes
+
+
+def test_history_never_auto_selects_between_current_documents_or_follows_an_unlinked_one(world):
+    source_id = _hold_book(world)
+    link = {"read_source_id": source_id, "expected_version": 1, "pairs": _two_pairs()}
+    body = {"values": _rx_values(world), "expected_patient_version": 1, "dispensing_link": link}
+    preview = _write(world, "prescription.preview", body)
+    saved = _write(world, "prescription.create", {**body, "expected_digest": preview["digest"], "request_key": key()})
+    rid = saved["record"]["prescription_id"]
+    other = _hold_book(world, date="R081219")
+    data._append(world, other, 1, "linked", prescription_id=rid, prescription_version=1, pairs=_two_pairs())
+    view = _history(world, rid)[0]["three_layer"]
+    assert not view["layers"]["dispensed"]["present"]
+    assert [entry["read_source_id"] for entry in view["dispensing_sources"]] == [source_id, other]
+    data._append(world, other, 2, "pending")
+    remaining, = _history(world, rid)[0]["three_layer"]["dispensing_sources"]
+    assert remaining["read_source_id"] == source_id
+    data._append(world, source_id, 2, "stale")
+    record, = _history(world, rid)
+    assert "has_linked_dispensing" not in record and "three_layer" not in record
 
 
 def test_paper_read_with_pending_dispensing_source_keeps_source_count_and_consumes_paper(world):

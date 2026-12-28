@@ -133,7 +133,14 @@ def from_read(record, origin, *, checks=()):
         record = {**record, "lines": [
             {**line, "unknown_reasons": (*line.get("unknown_reasons", ()), "usage")} if pos in supplemented else line
             for line, pos in zip(lines, positions, strict=True)]}
-    return {**record, "dispensed_on": origin.get("dispensed_on"), "source_institution_code": verified, "checks": checks}
+    # Only the paper itself can set a range. A changed date, unknown identity or missing expiry cannot.
+    expiry = (origin.get("paper_origin") or {}).get("expires_on")
+    if (origin.get("source_kind") != "rx" or origin.get("patient_match") != "match" or not verified
+            or origin.get("source_issued_on") != record.get("issued_on") or not calendar_date(expiry)):
+        expiry = None
+    return {**record, "dispensed_on": origin.get("dispensed_on"), "source_institution_code": verified,
+            "paper_expiry": expiry,
+            "source_kind": origin.get("source_kind"), "checks": checks}
 
 
 def documents_for(db, patient_id, records, *, actor, allowed):
@@ -178,6 +185,13 @@ def _candidates(record, headers):
     if calendar_date(day):
         for header in reversed(headers):
             if header["issued_on"] > day:
+                if (record.get("paper_expiry") and header["issued_on"] <= record["paper_expiry"]
+                        and header.get("read_source_kind") == "techo"
+                        and header.get("issued_on_basis") == "same_as_dispensed"
+                        and header["issued_on"] == header.get("dispensed_on")
+                        and record["source_institution_code"] == header.get("source_institution_code")
+                        and _source_reason(record, header) == "same_source"):
+                    selected.append((header, "later_dispensed"))
                 continue
             same_day = header["issued_on"] == day
             if issued and not same_day:
@@ -251,6 +265,8 @@ def _compare(record, candidates, more, courses, documents):
                 continue
             reason = "same_drugs"
         identity = {"id": rx_id, "version": header["version"], "reason": reason}
+        if record.get("source_kind") == "rx" and header.get("read_source_kind") == "techo":
+            identity["read_source_kind"] = "techo"
         conflict = reason in _CONFLICTS
         if conflict:
             conflicts.append({**identity, "source_key": header["source_key"]})
@@ -300,9 +316,10 @@ def compare_many(db, patient_id, records, *, documents=()):
     with nullcontext() if db.in_transaction else read_snapshot(db):
         identities = sources.match_identities(db, map(_spelling, records))
         issued = {r.get("issued_on") for r in records}
-        # A completed draft only needs headers for its actual issue dates. A handbook with no
-        # issue date may refer to an earlier entry in the same institution.
-        dates = sorted(issued) if all(calendar_date(day) for day in issued) else None
+        # A notebook with no issue date can refer to a previous entry. Dated paper can cover a
+        # later fill only within its explicit expiry. Both are suggestions, never automatic links.
+        dates = (sorted(issued) if all(calendar_date(day) for day in issued)
+                 and not any(r.get("paper_expiry") for r in records) else None)
         headers = [dict(row) for row in prescriptions.history_headers(
             db, patient_id, issued_dates=dates, for_matching=True)]
         inputs = [{**record, **identities[_spelling(record)]} for record in records]

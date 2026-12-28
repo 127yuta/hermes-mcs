@@ -727,7 +727,9 @@ def _extract_dispensed_layer(dispensed):
 
     # pharmacy_techo.parse の戻り値形式
     if "prescriptions" in dispensed and isinstance(dispensed["prescriptions"], list):
-        rx = dispensed["prescriptions"][0] if dispensed["prescriptions"] else {}
+        if len(dispensed["prescriptions"]) != 1:
+            raise InvalidFields(["read"])
+        rx, = dispensed["prescriptions"]
         lines = []
         pos = 0
         for rp_idx, block in enumerate(rx.get("rps") or (), 1):
@@ -770,6 +772,7 @@ def _extract_dispensed_layer(dispensed):
     lines = []
     for idx, row in enumerate(dispensed.get("lines") or (), 1):
         dosage = row.get("dosage") if isinstance(row.get("dosage"), dict) else {}
+        qty, label = row.get("quantity"), row.get("quantity_unit") or ""
         lines.append({
             "position": row.get("position") or idx,
             "rp_no": row.get("rp_no") or 1,
@@ -781,10 +784,12 @@ def _extract_dispensed_layer(dispensed):
             "unit": row.get("unit", dosage.get("unit", "")) or "",
             "usage": row.get("usage") or "",
             "form": row.get("form") or "",
-            "days": row.get("days"),
-            "times": row.get("times"),
-            "quantity": row.get("quantity"),
-            "quantity_unit": row.get("quantity_unit") or "",
+            "days": row.get("days", qty if label == "日分" else None),
+            "times": row.get("times", qty if label == "回分" else None),
+            "quantity": qty,
+            "quantity_unit": label,
+            **{key: row[key] for key in ("generic_name", "strength", "amount_basis", "potency", "unknown_reasons")
+               if key in row},
         })
     return {
         "present": True,
@@ -792,8 +797,10 @@ def _extract_dispensed_layer(dispensed):
         "header": {
             "dispensed_on": dispensed.get("dispensed_on"),
             "dispensing_no": dispensed.get("dispensing_no"),
-            "institution": _institution_name(dispensed.get("institution")),
-            "department": dispensed.get("department") or "",
+            "institution": _institution_name(dispensed.get("source_institution") or dispensed.get("institution")),
+            "department": dispensed.get("source_department") or dispensed.get("department") or "",
+            **{key: dispensed[key] for key in ("read_source_id", "version", "source_position", "read_source_version")
+               if key in dispensed},
             "prescriber": dispensed.get("prescriber") or "",
             "pharmacy": _institution_name(dispensed.get("pharmacy")),
         },
@@ -829,7 +836,7 @@ def _extract_paper_layer(paper_data):
         isinstance(paper_data, dict) and paper_data.get("format") == "rx" and "prescriptions" in paper_data
     ) else _normalize_snapshot(paper_data)
     if "header" in origin:
-        header = {**origin["header"], "expires_on": origin["meta"].get("expires_on")}
+        header = {**origin["header"], "version": origin["version"], "expires_on": origin["meta"].get("expires_on")}
         lines = origin["lines"]
     else:
         header = {
@@ -899,7 +906,25 @@ def _compare_with_dispensed(left_lines, dispensed_lines):
     }
 
 
-def three_layer_view(paper, registered, dispensed):
+def _reviewed_comparison(review, left_lines, dispensed_lines):
+    """A proposal never establishes row identity. Use the checked, potentially many-to-many edges."""
+    if not review["pairs"]:
+        return None
+    rows = []
+    for result in review["comparisons"]:
+        changed = [name for name, value in result["fields"].items() if value["status"] == "different"]
+        unknown = any(value["status"] == "unknown" for value in result["fields"].values())
+        rows.append({"prescription_position": result["prescription_position"],
+                     "source_position": result["source_position"], "changed_fields": changed,
+                     "status": "different" if changed else "unknown" if unknown else "same"})
+    for edge in review["pairs"]:
+        if edge.get("unmatched_reason"):
+            rows.append({**edge, "status": "dispensed_only" if edge.get("source_position") else "not_in_dispensed"})
+    return {"has_differences": any(row["status"] not in ("same", "unknown") for row in rows),
+            "line_count_diff": len(dispensed_lines) - len(left_lines), "rows": rows}
+
+
+def three_layer_view(paper, registered, dispensed, *, review=None, creating=False, saved=False):
     """紙と手帳を同時に読んでも、原指示・登録処方・調剤結果の3層を混ぜずに構造化して返す（R08）。"""
     origin_layer = _extract_paper_layer(paper)
     registered_layer = _extract_registered_layer(registered)
@@ -911,12 +936,13 @@ def three_layer_view(paper, registered, dispensed):
             if origin_layer["present"] and registered_layer["present"] else None
         ),
         "registered_vs_dispensed": (
-            _compare_with_dispensed(registered_layer["lines"], dispensed_layer["lines"])
+            _reviewed_comparison(review, registered_layer["lines"], dispensed_layer["lines"]) if review is not None
+            else _compare_with_dispensed(registered_layer["lines"], dispensed_layer["lines"])
             if registered_layer["present"] and dispensed_layer["present"] else None
         ),
         "origin_vs_dispensed": (
             _compare_with_dispensed(origin_layer["lines"], dispensed_layer["lines"])
-            if origin_layer["present"] and dispensed_layer["present"] else None
+            if review is None and origin_layer["present"] and dispensed_layer["present"] else None
         ),
     }
 
@@ -924,7 +950,16 @@ def three_layer_view(paper, registered, dispensed):
     has_reg = registered_layer["present"]
     has_disp = dispensed_layer["present"]
 
-    if not has_reg:
+    if creating:
+        mode = "simultaneous" if has_paper and has_disp else "paper_first" if has_paper else "techo_first"
+        action = "register_and_link_dispensed" if has_disp else "register_paper"
+        counts = {"prescriptions": 1, "orders": 1,
+                  "dispensing_documents": int(has_disp and dispensed.get("read_source_id") is None)}
+    elif saved:
+        mode = "registered_with_both" if has_paper and has_disp else "view_registered"
+        action = "review_three_layers" if has_paper and has_disp else "view_only"
+        counts = {"prescriptions": 0, "orders": 0, "dispensing_documents": 0}
+    elif not has_reg:
         if has_paper and has_disp:
             mode, action = "simultaneous", "register_paper_and_link_dispensed"
             counts = {"prescriptions": 1, "orders": 1, "dispensing_documents": 1}
@@ -1213,7 +1248,17 @@ def history_for_prescription(db, prescription_id):
     return [_decode_paper_row(row) for row in rows]
 
 
-def three_layer_view_for_prescription(db, prescription_id, registered, *, dispensed=None, paper=None):
+def three_layer_view_for_prescription(db, prescription_id, registered, *, dispensed=None, paper=None, reviews=()):
     """DB保存済みの紙原指示（第1版）・登録処方・調剤結果から3層分離投影を返す（R08）。"""
     paper_src = paper if paper is not None else original_paper_origin(db, prescription_id)
-    return three_layer_view(paper_src, registered, dispensed)
+    # Multiple dispensing documents are independent. Never silently select one or combine their rows.
+    single = reviews[0] if len(reviews) == 1 else None
+    view = three_layer_view(paper_src, registered, single["source"] if single else dispensed,
+                            review=single, saved=True)
+    view["dispensing_sources"] = [
+        {"read_source_id": review["source"]["read_source_id"], "version": review["source"]["version"],
+         "prescription_id": prescription_id, "prescription_version": review["relation"]["prescription_version"],
+         "layer": _extract_dispensed_layer(review["source"]), "pairs": review["pairs"],
+         "fields": review["fields"], "comparisons": review["comparisons"]}
+        for review in reviews]
+    return view

@@ -9,12 +9,13 @@ from homecare_auth import require_level
 from homecare_document_contract import ContractError
 import homecare_links as links
 from homecare_records import InvalidFields, get, page, page_offset, record_id, require_actor, require_same_version
-from homecare_store import Conflict, read_snapshot, transaction
+from homecare_store import Conflict, in_values, read_snapshot, transaction
 import homecare_write_requests as receipts
 from mcs_util import payload_hash, positive
 import pharmacy_dispensing_comparison as comparison
 import pharmacy_dispensing_lifecycle as lifecycle
 import pharmacy_dispensing_sources as documents
+import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_matches as matching
 import pharmacy_read_session as session
@@ -68,14 +69,61 @@ def _revision(params, current):
     return str(current)
 
 
+def _history_actor(params, ctx):
+    actor = (ctx.actor_context or {}).get("staff_id")
+    if actor is None and "actor" in params:
+        actor = record_id(params["actor"])
+    return actor
+
+
+def attach_prescription_reviews(db, patient_id, records, params, ctx):
+    """Summarize the page, but load reviewed rows only for an explicitly opened prescription."""
+    if not records:
+        return
+    actor = _history_actor(params, ctx)
+    detail = "id" in params
+    reviews = []
+    if actor is not None:
+        documents._access(db, patient_id, actor, ctx.allowed)
+        targets = {record["prescription_id"]: record for record in records}
+        patient_version = get(db, "patient", patient_id)["version"] if detail else None
+        marks, args = in_values(tuple(targets))
+        rows = db.execute(f"""
+            SELECT v.prescription_id,d.read_source_id,d.version FROM pharmacy_dispensing_sources d
+            JOIN pharmacy_read_sources r USING(read_source_id,patient_id)
+            JOIN pharmacy_dispensing_source_versions v ON v.read_source_id=d.read_source_id
+                AND v.version=d.version AND v.state=d.state
+            JOIN pharmacy_prescriptions p ON p.prescription_id=v.prescription_id AND p.patient_id=d.patient_id
+            WHERE d.patient_id=? AND d.state='linked' AND r.released_at IS NULL AND r.read_source_kind='techo'
+              AND p.voided_at IS NULL AND p.issued_on<=d.dispensed_on AND v.prescription_version<=p.version
+              AND v.prescription_id IN ({marks}) ORDER BY d.read_source_id""", (patient_id, *args))
+        for rx_id, source_id, version in rows:
+            record = targets[rx_id]
+            if detail:
+                links.require_row_patient_scope(db, "pharmacy_dispensing_sources", "read_source_id", source_id, ctx.allowed)
+                _check_links(db, patient_id, source_id)
+                review = comparison.compare(
+                    db, ctx.registry, patient_id, actor=actor, allowed=ctx.allowed,
+                    expected_patient_version=patient_version,
+                    prescription_id=rx_id, prescription_version=record["version"],
+                    read_source_id=source_id, expected_version=version)
+                if review["relation"]["status"] not in ("current", "same_content"):
+                    continue
+                review["pairs"] = _compact(review["pairs"])
+                reviews.append(review)
+            record["has_linked_dispensing"] = True
+    if detail and (records[0].get("paper_origin") or reviews):
+        record, = records
+        record["three_layer"] = paper.three_layer_view_for_prescription(
+            db, record["prescription_id"], record, reviews=reviews)
+
+
 def read(db, params, ctx):
     """Serve this patient's retained history, including voids, even when new scans are disabled."""
     if params.keys() - {"patient", "actor", "id", "offset", "revision"}:
         raise ValueError("bad_request")
     patient_id = record_id(params.get("patient"))
-    actor = (ctx.actor_context or {}).get("staff_id")
-    if actor is None and "actor" in params:
-        actor = record_id(params["actor"])
+    actor = _history_actor(params, ctx)
     with nullcontext() if db.in_transaction else read_snapshot(db):
         require_actor(db, actor)
         links.require_patient_scope(db, patient_id, ctx.allowed)
@@ -343,6 +391,8 @@ def validate_combined(body, *, saving):
             raise InvalidFields(["dispensing_link.pairs"])
     if not positive(body.get("expected_patient_version")):
         raise InvalidFields(["expected_patient_version"])
+    if type(body.get("confirm_periods", False)) is not bool:
+        raise InvalidFields(["confirm_periods"])
     if saving and (not isinstance(body.get("expected_digest"), str)
                    or not re.fullmatch("[0-9a-f]{64}", body["expected_digest"])):
         raise InvalidFields(["expected_digest"])
@@ -369,6 +419,8 @@ def review_combined(db, body, draft, read, ctx, *, saving=False):
     access = _combined_access(db, body, patient, ctx)
     short = "read_id" in link
     same_read = short and read is not None and link["read_id"] == read["id"]
+    if read is not None and read.get("source_kind") == "techo" and not same_read:
+        raise InvalidFields(["dispensing_link"])
     evidence = {"actor": ctx.actor, "allowed": _scope(ctx), "patient": patient,
                 "patient_version": access["expected_patient_version"],
                 "confirm_periods": bool(body.get("confirm_periods", False)), "same_read": same_read}
@@ -428,9 +480,11 @@ def review_combined(db, body, draft, read, ctx, *, saving=False):
     facts = [{pos: {k: v for k, v in row.items() if k != "measure"} for pos, row in side.items()}
              for side in (prescribed, dispensed)]
     evidence["line_facts"] = payload_hash(facts)
-    shown = {"source": {**source, "lines": originals}, "proposals": proposals, "pairs": reviewed,
+    shown = {"source": {**source, "lines": originals}, "fields": comparison.document_fields(draft, source),
+             "proposals": proposals, "pairs": reviewed,
              "unmatched": _compact(unmatched), "comparisons": comparisons}
-    digest = None if "pairs" not in link else payload_hash([draft["digest"], shown, evidence])
+    ready = "pairs" in link and ("registration" not in draft or "registration_choice" in body)
+    digest = payload_hash([draft["digest"], shown, evidence]) if ready else None
     if saving and digest != body.get("expected_digest"):
         raise InvalidFields(["expected_digest"])
     return {"dispensing_link": shown, "digest": digest}

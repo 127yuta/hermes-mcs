@@ -11,6 +11,7 @@ from homecare_records import InvalidFields, calendar_date, get as records_get, p
 from homecare_store import Conflict, in_values, read_snapshot, transaction
 import pharmacy_conversation
 import pharmacy_dispensing_api as dispensing_api
+import pharmacy_paper_lifecycle as paper_lifecycle
 import pharmacy_adopted as adopted
 import pharmacy_directions as directions
 import pharmacy_drug_search as drug_search
@@ -797,6 +798,7 @@ def _read_prescriptions(db, params, ctx):
         result["history_revision"] = str(db.execute(
             "SELECT COALESCE(SUM(version),0) FROM pharmacy_prescriptions WHERE patient_id=?",
             (patient_id,)).fetchone()[0])
+    dispensing_api.attach_prescription_reviews(db, patient_id, result["items"], params, ctx)
     inquiries.attach_counts(db, patient_id, result["items"])
     rx_products.attach_product_units(result["items"])
     # Keep the original lines round-trippable. Do not attach hints to the saved instruction.
@@ -1694,8 +1696,13 @@ def _write_prescription_preview(db, body, op, ctx):
         shown["registration"] = draft["registration"]
     if read is not None:
         shown.update(duplicate=draft["duplicate"], remember=read_mappings.upcoming(db, read["remember"]))
+    if "paper_origin" in draft:
+        shown["paper_origin"] = draft["paper_origin"]
+        shown["three_layer"] = draft["three_layer"]
     if combined is not None:
-        shown["dispensing_link"] = combined["dispensing_link"]
+        review = shown["dispensing_link"] = combined["dispensing_link"]
+        shown["three_layer"] = paper_lifecycle.three_layer_view(
+            draft.get("paper_origin"), draft, review["source"], review=review, creating=True)
     return {**shown, "lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
             "header": {field: draft[field] for field in (*prescriptions.HEADER_FIELDS, "issued_on_basis")
                        if field in draft}, "digest": combined["digest"] if combined is not None else draft["digest"],
@@ -1718,6 +1725,8 @@ def _prescription_review(body):
 def _write_prescription_update(db, body, op, ctx):
     if "registration_choice" in body:
         raise InvalidFields(["registration_choice"])
+    if body.get("dispensing_link") is not None:
+        raise InvalidFields(["dispensing_link"])
     if "read" in body:
         raise InvalidFields(["read"])  # 読み取りは新しい登録だけに付く
     _use_dispensed_on(body)

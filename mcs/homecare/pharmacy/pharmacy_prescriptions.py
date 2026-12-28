@@ -103,13 +103,20 @@ def _clean(db, values, *, before=None, read=None, copied_from=None):
     elif before and before.get("instructions"):
         # _check_carry_over has established that the target rows were not resubmitted.
         prep["instructions"] = before["instructions"]
-    if "paper_origin" in values:
+    if read is not None and read.get("paper_origin") is not None:
+        # A first edition must be the server-held original. Edit the prescription, or correct a saved edition.
+        prep["paper_origin"] = paper_lifecycle.clean_paper_origin(read["paper_origin"])
+        if ("paper_origin" in values
+                and paper_lifecycle.clean_paper_origin(values["paper_origin"]) != prep["paper_origin"]):
+            raise InvalidFields(["paper_origin"])
+    elif "paper_origin" in values:
+        if ((read is not None and values["paper_origin"] is not None)
+                or (values["paper_origin"] is None and before and before.get("paper_origin"))):
+            raise InvalidFields(["paper_origin"])
         if copied_from is not None:
             paper_lifecycle.check_not_copied_ephemeral(values["paper_origin"])
         if values["paper_origin"] is not None:
             prep["paper_origin"] = paper_lifecycle.clean_paper_origin(values["paper_origin"])
-    elif read is not None and read.get("paper_origin") is not None:
-        prep["paper_origin"] = paper_lifecycle.clean_paper_origin(read["paper_origin"])
     elif before and before.get("paper_origin") and copied_from is None:
         # _check_carry_over has established that the edit does not drop line-dependent paper instructions.
         prep["paper_origin"] = before["paper_origin"]
@@ -363,6 +370,9 @@ def _read_terms(db, read, row, lines, *, documents=()):
     fields = read_sources.prescription_fields(read, row["issued_on"])
     terms = {**read["terms"], "origin": fields, "source_issued_on": read.get("source_issued_on"),
              "duplicate": result["duplicate"]}
+    later = [(item["id"], item["version"]) for item in result["matches"] if item["reason"] == "later_dispensed"]
+    if later:
+        terms["later_dispensed"] = later
     return terms, result, fields
 
 
@@ -571,7 +581,9 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     if before.get("instructions") or prep.get("instructions"):
         instruction_store.append_tx(db, "prescription", prescription_id, expected_version + 1,
                                     row["patient_id"], actor, prep.get("instructions", []))
-    if prep.get("paper_origin") and "paper_origin" in values:
+    if (prep.get("paper_origin") and "paper_origin" in values
+            and (not before.get("paper_origin")
+                 or prep["paper_origin"] != paper_lifecycle.clean_paper_origin(before["paper_origin"]))):
         paper_lifecycle.save_paper_origin_tx(db, prescription_id, expected_version + 1, row["patient_id"], actor,
                                              prep["paper_origin"], basis="corrected")
     # Reading an old as-needed count as times changes no period.
@@ -890,26 +902,28 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
         source_id, selection = _draft_comparison(db, prescription_id, row, lines, prep)
         digest = _review_digest(prescription_id, None, row, lines, prep, selection, before=before)
         shown = {"source_id": source_id, "selection": selection, "digest": digest, "duplicate": None}
+        origin = before
     else:
         row, lines, prep = _clean_new(db, values, read)
         _, _, fields, shown = _registration(
             db, values, row, lines, prep, read, selected, expected_source_version=expected_source_version,
             expected_previous_key=expected_previous_key, documents=documents)
         row["issued_on_basis"] = fields["issued_on_basis"] if fields is not None else "manual"
+        origin = fields or {}
+    if origin.get("read_source_kind"):
+        shown.update(read_source_kind=origin["read_source_kind"], dispensed_on=origin.get("dispensed_on"))
     if "instructions" in prep:
         shown["instructions"] = prep["instructions"]
+    result = {**row, **shown, "prescription_id": prescription_id, "lines": lines,
+              "prep_groups": prep["prep_groups"], "mixes": prep["mixes"], "unverified_products": prep["unverified_products"],
+              "rp_numbers": rp.rp_numbers(lines)}
     if "paper_origin" in prep:
-        shown["paper_origin"] = prep["paper_origin"]
-        paper_base = (read.get("paper_origin") if read is not None
-                      else paper_lifecycle.original_paper_origin(db, prescription_id) if prescription_id is not None
-                      else None)
-        if paper_base is not None:
-            candidate = {**row, "lines": lines, "prep_groups": prep["prep_groups"], "mixes": prep["mixes"],
-                         "prescription_id": prescription_id}
-            shown["three_layer"] = paper_lifecycle.three_layer_view(paper_base, candidate, None)
-    return {**row, **shown, "prescription_id": prescription_id, "lines": lines,
-            "prep_groups": prep["prep_groups"], "mixes": prep["mixes"], "unverified_products": prep["unverified_products"],
-            "rp_numbers": rp.rp_numbers(lines)}
+        result["paper_origin"] = prep["paper_origin"]
+        original = (paper_lifecycle.original_paper_origin(db, prescription_id)
+                    if prescription_id is not None else prep["paper_origin"])
+        result["three_layer"] = paper_lifecycle.three_layer_view(
+            original, result, None, creating=prescription_id is None)
+    return result
 
 
 def three_layer_view(db, prescription_id, *, dispensed=None, paper=None):
@@ -968,7 +982,8 @@ def headers_by_patient(db, patient_ids, *, issued_dates=None, for_matching=False
     if for_matching:
         # Only the immutable origin can attest to the institution. Never borrow the code of a
         # later reconciliation or follow an old link to a different prescription or edition.
-        fields = """,target.name AS merged_institution,
+        fields = """,target.name AS merged_institution,p.dispensed_on,p.issued_on_basis,
+            CASE WHEN r.read_source_id IS NOT NULL THEN p.read_source_kind END AS read_source_kind,
             CASE WHEN d.state='pending' OR v.prescription_id IS NOT NULL
                  THEN d.source_institution_code END AS source_institution_code"""
         joins = """

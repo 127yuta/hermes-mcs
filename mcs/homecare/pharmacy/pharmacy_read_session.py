@@ -760,7 +760,8 @@ def _responses(db, patient_id, completed, result, prescribers):
             eligible.append(draft)
         drafts.append(draft)
     if eligible:
-        records = [read_matches.from_read(draft["record"], read.origin(), checks=draft["checks"])
+        records = [read_matches.from_read(draft["record"], {**read.origin(), "paper_origin": read.paper_origin()},
+                                          checks=draft["checks"])
                    for draft, read in zip(eligible, reads, strict=True)]
         owner = reads[0]
         documents = read_matches.documents_for(db, patient_id, records, actor=owner.staff_id, allowed=owner.allowed)

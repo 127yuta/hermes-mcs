@@ -73,6 +73,20 @@ def test_book_before_and_after_storage_shows_both_brand_and_duration_without_acc
     assert not stored["pairs"] and stored["source"]["state"] == "pending"
 
 
+def test_split_number_needs_explicit_fill_evidence_on_each_side(world):
+    values = {"patient_id": world["patient"], "issued_on": origin.ISSUED, "lines": [line("合成薬A錠５ｍｇ", days=14)],
+              "paper_origin": {"split": {"total": 3, "current": 2}}}
+    preview = prescriptions.draft(world["db"], values)
+    rx = prescriptions.create(world["db"], values, actor=world["actor"], expected_digest=preview["digest"])
+    result = _compare(world, rx, read_id=data._scan(world))
+    assert result["source"]["dispensing_no"] == 1
+    assert result["fields"]["split_number"] == {
+        "prescription": 2, "source": None, "reason": "not_recorded", "status": "unknown"}
+    for fill, status in ((1, "different"), (2, "same")):
+        source = {**result["source"], "split_number": fill}
+        assert comparison.document_fields(rx, source)["split_number"]["status"] == status
+
+
 def test_split_and_combined_lines_are_reproducible_across_review_and_storage(world):
     w = world
     rx, rid = data._prescription(w), data._scan(w)

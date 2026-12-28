@@ -184,6 +184,13 @@ def _field(left, right, *, reason=None, equal=None, basis=None):
             "status": "unknown" if reason else "same" if equal else "different"}
 
 
+def document_fields(rx, source):
+    """Only a recorded fill number is comparable. dispensing_no numbers notebook sections."""
+    split = (rx.get("paper_origin") or {}).get("split") or {}
+    return {"dispensed_on": _field(rx.get("dispensed_on"), source["dispensed_on"]),
+            "split_number": _field(split.get("current"), source.get("split_number"))}
+
+
 def _amount(left, right, key, units):
     a, b = left[key], right[key]
     if not a or not b:
@@ -335,9 +342,7 @@ def compare(db, registry, patient_id, *, actor, allowed, expected_patient_versio
         source = {k: document[k] for k in (*sources._HEADER, "read_source_id", "read_source_kind",
                                             "read_source_version", "state", "version")}
         prescription = {k: rx[k] for k in ("prescription_id", "version", "issued_on", "dispensed_on")}
-        fields = {"dispensed_on": _field(rx["dispensed_on"], document["dispensed_on"]),
-                  # dispensing_no counts sections in a notebook, not the fill number of a divided prescription.
-                  "split_number": _field(None, None)}
+        fields = document_fields(rx, document)
         return {"prescription": {**prescription, "lines": entered}, "source": {**source, "lines": originals},
                 "relation": relation, "fields": fields, "proposals": proposals, "pairs": reviewed,
                 "unmatched": unmatched, "comparisons": comparisons,
