@@ -349,26 +349,39 @@ def _check_mixture_totals(sources, targets, *, fill_to, course=None):
             raise FieldValueError(field)
 
 
+def _check_tube_amount(quantity, available):
+    # Only a single application can take a fraction of the stated supply.
+    amount = Fraction(quantity["amount"])
+    if amount > available or (amount < available and quantity["meaning"] != "single"):
+        raise FieldValueError("components")
+
+
 def _topical_amounts(component):
     """Keep counted commercial tubes distinct from prepared containers and count each drug once."""
     quantity = component.get("quantity")
     tube = component.get("tube_size")
-    if not tube or (tube["meaning"] == "container" and "tube_count" not in component):
+    count = component.get("tube_count")
+    per_tube = tube and tube["meaning"] == "container"
+    total = None
+    if tube and (not per_tube or count):
+        total = _counted_quantity(tube, count if per_tube else 1)
+    # The explicit product count is comparable even when the tube contents are given in grams.
+    def stated_count(amount):
+        return count and amount and amount["unit"] == "本" and amount["basis"] == "product"
+
+    for stated in (quantity, total):
+        if stated_count(stated):
+            _check_tube_amount(stated, count)
+    if not total:
         return (quantity,) if quantity else ()
-    per_tube = tube["meaning"] == "container"
-    factor = component["tube_count"] if per_tube else 1
-    total = _counted_quantity(tube, factor)
     if not quantity:
         return (total,)
-    # Counted tubes supply the stated preparation. Only a single application can take a fraction of it.
-    same_basis = tube["unit"] == quantity["unit"] and tube["basis"] == quantity["basis"]
-    if quantity["meaning"] == "single":
-        if same_basis and Fraction(quantity["amount"]) > total["amount"]:
-            raise FieldValueError("components")
-    elif same_basis or (per_tube and quantity["meaning"] == "total"):
-        _check_counted_amount(tube, factor, quantity, "components")
+    if total["unit"] == quantity["unit"] and total["basis"] == quantity["basis"]:
+        _check_tube_amount(quantity, total["amount"])
         if quantity["meaning"] == "total":
             return (total,)
+    elif per_tube and quantity["meaning"] == "total" and not stated_count(quantity):
+        raise FieldValueError("components")
     return quantity, total
 
 
@@ -573,10 +586,11 @@ def _check_powder_finish(value, lines, period):
     if fill_to:
         targets.append(("excipient", excipient["quantity"]))
 
+    # An ingredient-only row still establishes its explicit stage, but supplies no product amount.
+    stages = {c.get("reconstitution") for c in mixed if "product_quantity" in c or "reconstitution" in c}
     # Packet counts are independent of reconstitution. Do not extrapolate quantities across stages.
-    if any("reconstitution" in c for c in mixed):
+    if any(stages):
         course = None
-    stages = {c.get("reconstitution") for c in mixed if "product_quantity" in c}
     if len(stages) > 1:
         # The finished amount cannot be smaller than the known post-reconstitution subtotal.
         # The excipient may already be present in that subtotal. Check it independently below.

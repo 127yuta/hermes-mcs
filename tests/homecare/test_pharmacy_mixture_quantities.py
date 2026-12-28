@@ -209,6 +209,32 @@ class TestMixtureQuantities(TestCase):
         self.check_correction(lines, item, "components",
                               components=[{**component, "tube_size": _q(6, meaning="container")}])
 
+    def test_product_tube_counts_are_checked_independently_of_weight(self):
+        lines = [line(form="3", amount="10", unit="g")]
+        component = {"line_no": 1, "tube_size": _q(10), "tube_count": 2, "quantity": _q(3, "本")}
+        item = _item("topical_mix", components=[component], finish_quantity=_q(10))
+        self.check_correction(lines, item, "components", components=[{**component, "quantity": _q(2, "本")}])
+        for quantity, error in (
+            (_q(1, "本"), "components"), (_q(2, "本", "preparation"), None),
+            (_q(1, "本", "preparation"), "components"), (_q("1/2", "本", "single"), None),
+            (_q(3, "本", "single"), "components"), ({**_q(3, "本", "preparation"), "basis": "ingredient"}, None),
+        ):
+            with self.subTest(quantity=quantity):
+                component["quantity"] = quantity
+                self.check(lines, item, error)
+        component["quantity"] = _q(3, "本")
+        component["tube_size"] = _q(5, meaning="container")
+        self.check(lines, item, "components")
+        component["quantity"] = _q(2, "本")
+        self.check(lines, item)
+        component["quantity"] = _q(3, "本")
+        del component["tube_size"]
+        self.check(lines, item, "components")
+        del component["tube_count"]
+        self.check(lines, item)
+        item["value"]["components"] = [{"line_no": 1, "tube_size": _q(3, "本"), "tube_count": 2}]
+        self.check(lines, item, "components")
+
     def test_equal_ratio_checks_individual_amounts_even_when_the_sum_matches(self):
         lines = [line(name, form="3", amount=str(n), unit="g") for name, n in (("合成外用A", 1), ("合成外用B", 9))]
         components = [{"line_no": 1, "quantity": _q(1)}, {"line_no": 2, "quantity": _q(9)}]
@@ -332,6 +358,32 @@ class TestMixtureQuantities(TestCase):
         self.check(lines, {**item, "timings": ["morning"]})
         packets["uneven"] = True
         self.check(lines, item)
+
+    def test_ingredient_only_row_preserves_its_reconstitution_stage(self):
+        lines = [line("合成液A", unit="g", days=2), line("合成液B", unit="mL", days=2)]
+        before = {"line_no": 1, "reconstitution": "before",
+                  "ingredient_quantity": {**_q(1, "mg"), "basis": "ingredient"}}
+        after = {"line_no": 2, "reconstitution": "after", "product_quantity": _q(3, "mL")}
+        addition = {"name": "合成賦形剤", "mode": "added", "quantity": _q(2, "mL")}
+        item = _item("powder_liquid_mix", dosage_form="dry_syrup", components=[before, after],
+                     excipient=addition, finish_quantity=_q(4, "mL"))
+        self.check(lines, item)
+        self.check_legacy_can_advance(lines, item)
+        before["product_quantity"] = _q(1)
+        self.check(lines, item)
+        del before["product_quantity"]
+        item["value"]["finish_quantity"] = _q(2, "mL")
+        self.check(lines, item, "finish_quantity")  # The dissolved product alone exceeds the yield.
+        item["value"]["finish_quantity"] = _q(4, "mL")
+        addition["quantity"] = _q(5, "mL")
+        self.check(lines, item, "finish_quantity")
+        addition["quantity"] = _q(2, "mL")
+        before["reconstitution"] = "after"
+        self.check(lines, item, "finish_quantity")  # Same stage, so the known amounts are additive.
+        del before["reconstitution"]
+        self.check(lines, item, "finish_quantity")  # No evidence of a different stage.
+        before.update(reconstitution="before", separate_pack=True)
+        self.check(lines, item, "finish_quantity")
 
     def test_equal_ratio_does_not_hide_the_topical_sum(self):
         lines = [line(name, form="3", amount="6", unit="g", total_quantity=6, total_unit="g")
@@ -551,6 +603,9 @@ class TestMixtureQuantities(TestCase):
                      components=[{"line_no": 1, "product_quantity": _q(3)}],
                      excipient={"name": "合成賦形剤", "mode": "q_s_to_total", "quantity": _q(4)},
                      packets={"count": 2, "per_packet": _q(1, meaning="preparation"), "uneven": True})
+        self.check_legacy_can_advance(lines, item)
+
+    def check_legacy_can_advance(self, lines, item):
         rx = self.seed(lines, item)
         order = dispensing.write(self.db, {"prescription": rx["prescription_id"], "expected_version": rx["version"]},
                                  "dispensing.create", self.ctx)["record"]
