@@ -671,10 +671,16 @@ def _instruction_pairs(before, after, same_fold, exact):
                   if same_fold(old, line) and all(old.get(key) == line.get(key)
                                                  for key in ("code_system", "drug_code"))]
     pairs = {}
+    def same_dose(old, line):
+        # Only regular and PRN oral courses multiply a dose by the duration or count.
+        # Topical and injected amounts are independent totals, even when a duration is recorded.
+        multiplied = all((row.get("direction") or {}).get("form") in ("1", "2") for row in (old, line))
+        return exact(old, line, COURSE_LENGTH_FIELDS if multiplied else ("days", "times"))
+
     # Resolve whole courses first, even on a timeline with separately drawn durations.
     # Then prefer the unchanged dose to wording that differs only in typography.
     for matches in (lambda a, b: exact(a, b, ()),
-                    lambda a, b: exact(a, b, COURSE_LENGTH_FIELDS),
+                    same_dose,
                     lambda a, b: _same_direction(a, b, normalize_usage=True),
                     lambda a, b: True):
         if not candidates:

@@ -186,6 +186,21 @@ class TestPriorInstructions(TestCase):
         assert notice["previous_positions"] == notice["current_positions"] == [1]
         assert notice["changed_axes"] == ["quantity"] and not notice["uncomparable_axes"]
 
+    def test_topical_total_distinguishes_rows_when_days_and_positions_change(self):
+        def ointment(rp, amount, days, usage):
+            return line("合成外用甲", rp, form="3", amount=str(amount), unit="g", days=days, usage=usage,
+                        total_quantity=amount, total_unit="g")
+
+        doses = _schedule(1, "0.5", unit="g"), _schedule(2, "1", unit="g")
+        self.save(*doses, lines=[ointment(1, 10, 14, "合成朝1回塗布"), ointment(2, 20, 14, "合成朝１回塗布")])
+        rows = [ointment(1, 20, 7, "合成朝１回塗布"), ointment(2, 10, 7, "合成朝1回塗布")]
+        comparison = self.preview(self.values(*doses, lines=rows))["instruction_comparison"]
+        saved = self.save(*doses, lines=rows, issued_on="2026-12-22")
+        _, course = self.timeline(saved)
+        for changes in (comparison["items"], course["instruction_changes"]):
+            assert sorted((c["previous_positions"], c["current_positions"], c["changed_axes"])
+                          for c in changes) == [([1], [2], ["quantity"]), ([2], [1], ["quantity"])]
+
     def test_typography_must_not_override_the_dose_when_days_change(self):
         def dated(days, doses):
             return [line("合成薬甲", i, amount=amount, usage=usage, days=days)
