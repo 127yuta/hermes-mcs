@@ -1323,6 +1323,20 @@ def _directory_enabled(db, cfg, result):
     return enabled
 
 
+def _legacy_login_only(cfg, result):
+    """Only an older installation with no account id can keep its independent clinical reads."""
+    import mcs_account
+    import mcs_tenant
+    if ("tenant_session_verified" in result or "collection_account_check" in result
+            or not mcs_account.has_login_identity(cfg)):
+        return False
+    try:
+        # Reject malformed ids and a registration started since the first account check.
+        return mcs_tenant.configured_account(cfg) is None and not mcs_tenant.binding_required(HOME)
+    except (OSError, ValueError):
+        return False
+
+
 def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
                      lock_fd, db_baseline):
     """Stage ORDER of one tick after its run row exists: fetch, periodic-summary
@@ -1396,6 +1410,7 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
         result.update(project_metadata.sync_scheduled_metadata(
             ledger, adapter, clinical=clinical, members=members, deadline=deadline,
             account_id=mcs_account.resolve_account(cfg)[0] if checked_session else None,
+            legacy_login_only=clinical and members and checked_session is None and _legacy_login_only(cfg, result),
             checked_session=checked_session, current=lambda: not _code_changed(result)))
     _require_closed_transaction(ledger, result)
     # optional, but a slow MCS can spend every tick's budget on unread

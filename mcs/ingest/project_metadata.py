@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in bounded project/group metadata acquisition and local artifact sync.
+"""Bounded project/group metadata acquisition and local artifact sync.
 
 Contract evidence: docs/roadmap/mcs-api-survey.md and official public chunks
 HB7B2UZS / 3X6DIYSL (members), UHQUQDWW / 5QYZEKQD (medication),
@@ -8,8 +8,9 @@ M2MZSSUK (observation services at 23700..25300, value formatter at 180200),
 not proof of server-side read/session preservation.
 
 No publication, extraction or patient-group association. The only
-scheduled caller is run_check's jobs-only run. Clinical and directory reads
-have separate opt-ins, storage and a shared transport budget.
+scheduled caller is run_check's jobs-only run. Clinical reads require explicit
+opt-in. Directory reads default on and require a verified account. The two
+have separate storage and a shared transport budget.
 sync_metadata requires enabled=True and resolves project/karte from the ledger.
 Names require separate owner opt-in; photos/contact fields are never retained.
 CLI: project_metadata.py sync|view --database PATH --project-id ID --dataset NAME
@@ -601,7 +602,8 @@ def _sync_directory(ledger, adapter, checked_session, current, until, cap, accou
     return stats
 
 
-def sync_scheduled_metadata(ledger, adapter, *, clinical, members, deadline, checked_session, current, account_id=None):
+def sync_scheduled_metadata(ledger, adapter, *, clinical, members, deadline, checked_session, current,
+                            account_id=None, legacy_login_only=False):
     """Share one transport envelope, reserving a full five-page clinical walk when both are on."""
     result = {}
     start = time.monotonic()
@@ -615,6 +617,11 @@ def sync_scheduled_metadata(ledger, adapter, *, clinical, members, deadline, che
         remaining -= directory["requests"]
     if clinical is True and current():
         hold = result.get("care_team_metadata", {}).get("held")
+        # Missing proof alone cannot distinguish an older login-only setup from
+        # an unsuccessful account check. Keep the directory held in both cases.
+        if (hold == "account_unverified" and legacy_login_only is True
+                and checked_session is None and account_id is None):
+            hold = None
         if hold in ("account_unverified", "cached_session_required", "session_changed",
                     "session_expired", "rate_limited", "code_changed", "read_only_boundary"):
             result["clinical_metadata"] = _clinical_stats(True, hold)
