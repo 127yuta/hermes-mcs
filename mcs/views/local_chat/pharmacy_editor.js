@@ -1134,9 +1134,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
   form.addEventListener("input", entryInput);
 
   // ---- 前回Do: every rp, group, mix and comment of the previous prescription from one source (design 3.6).
-  let sources = [], selectedSource = null, retrySources = false;
+  let sources = [], selectedSource = null, retrySources = false, sourceOmitted = false;
   const availableSources = () => sources.filter(source => source !== selectedSource &&
     !usedSources.has(source.prescription_id) && !usedSources.has(rxDoSourceKey(source)));
+  const onlyAvailable = open => open.length === 1 && !sourceOmitted;
   const rememberSource = source => {
     usedSources.add(source.prescription_id);
     usedSources.add(rxDoSourceKey(source));
@@ -1172,6 +1173,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (!Array.isArray(data.previous)) throw new Error();
     for (const item of data.items || []) if (item.patient_id === patientId) records.set(item.prescription_id, item);
     sources = data.previous.filter(source => source.patient_id === patientId);
+    sourceOmitted = Boolean(data.previous_omitted);
     for (const source of sources) if (usedSources.has(source.prescription_id)) rememberSource(source);
   };
   const loadSources = async startFrom => {
@@ -1190,7 +1192,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "読み込むあいだに入力が変わったので、前回の処方を写していません。";
       } else if (startFrom && !busy) {
         const start = availableSources().find(source => sameDoSource(source, startFrom));
-        if (start) await doFrom(start);
+        if (start && (!options.onlyPrevious || onlyAvailable(availableSources()))) await doFrom(start, options.onlyPrevious);
         else message.textContent = "前回の処方が変わりました。" + sourceAdvice();
       }
     } catch {
@@ -1207,7 +1209,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const none = !sources.length && !usedSources.size ? "前回の処方はありません" : "前回の処方はすべて写しました";
     doButton.disabled = !open.length;
     doButton.hidden = !open.length;
-    doButton.lastChild.textContent = !open.length ? none : open.length === 1 ? doLabel(open[0]) : `処方元 ${open.length}か所から選ぶ`;
+    doButton.lastChild.textContent = !open.length ? none : onlyAvailable(open) ? doLabel(open[0]) :
+      open.length === 1 ? "写せる処方元を選ぶ" : `処方元 ${open.length}か所から選ぶ`;
     doButton.setAttribute("aria-label", open.length ? `前回Do　${doButton.lastChild.textContent}` : `前回Do（${none}）`);
   };
   // A continuation can still be loading its source list when a manual registration finishes.
@@ -1247,7 +1250,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     starts.replaceChildren(...items);
   };
-  const doFrom = async source => {
+  const doFrom = async (source, requireOnly = false) => {
     if (!canCopy()) return;
     const scope = rxWriteScope(form, patientId);
     // Anything typed by hand is asked about first: the drugs, and the heading 前回Do writes over (the received time
@@ -1292,7 +1295,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
       allergies.updatePatient(patient);
       setSources(found);
       if (selectedSource) selectedSource = sources.find(item => sameDoSource(item, selectedSource)) || selectedSource;
-      const latest = availableSources().find(item => sameDoSource(item, source));
+      // Even a named source must not be copied implicitly if a second institution appeared while loading.
+      const open = availableSources();
+      const latest = (!requireOnly || onlyAvailable(open)) && open.find(item => sameDoSource(item, source));
       if (!latest || !previous || previous.prescription_id !== source.prescription_id || previous.patient_id !== patientId ||
           previous.version !== source.version || previous.voided_at) {
         message.textContent = "前回の処方が変わったため写していません。" + sourceAdvice(); return;
@@ -1350,7 +1355,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (doButton.disabled) return;
     if (retrySources) return loadSources();
     const open = availableSources();
-    if (open.length === 1) return doFrom(open[0]);
+    if (onlyAvailable(open)) return doFrom(open[0], true);
     rxPreviousMenu(menu, band, doButton, open, doLabel, doFrom);
   };
   if (!doButton.hidden) loadSources(options.doFrom);
