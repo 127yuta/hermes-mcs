@@ -41,6 +41,8 @@ echo "$*" >> calls
 case "$*" in
   "api --hostname github.com repos/synthetic/repo/actions/runs/61/artifacts?name=publish-binding-61-2&per_page=100")
     cat artifacts.json ;;
+  "api --hostname github.com repos/synthetic/repo/actions/runs/61/artifacts?name=publish-binding-61-1&per_page=100")
+    cat history/artifacts-1.json ;;
   "api --hostname github.com repos/synthetic/repo/actions/workflows/release-publish.yml")
     cat history/workflow.json ;;
   "api --hostname github.com repos/synthetic/repo/actions/runs/61/attempts/1") cat history/run-1.json ;;
@@ -114,7 +116,7 @@ esac
         calls = (work / "calls").read_text().splitlines() if (work / "calls").exists() else []
         return result, work, calls
 
-    def restore(self, *, items=None, jobs=None, accepted=False, marker=False, **env):
+    def restore(self, *, items=None, jobs=None, older=(), accepted=False, marker=False, **env):
         items = [self.item] if items is None else items
         jobs = [self.job] if jobs is None else jobs
         for label, rows in (("artifacts", items), ("jobs", jobs)):
@@ -123,6 +125,7 @@ esac
         history.mkdir(exist_ok=True)
         (history / "workflow.json").write_text(json.dumps(self.workflow))
         (history / "jobs-1.json").write_text(json.dumps(self.earlier))
+        (history / "artifacts-1.json").write_text(json.dumps({"total_count": len(older), "artifacts": older}))
         for attempt, data in self.runs.items():
             (history / f"run-{attempt}.json").write_text(json.dumps(data))
         result, work, calls = self.run_step("restore previous publish binding", **env)
@@ -216,6 +219,21 @@ esac
         self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
         self.assertEqual(list(target.parent.iterdir()), [target])
         self.assertEqual(len(calls), 3)
+
+    def test_recover_most_recent_binding_only_across_proven_unstarted_attempts(self):
+        self.earlier["jobs"] = [dict(self.job, run_attempt=1)]
+        older = [dict(self.item, name="publish-binding-61-1")]
+        target, calls = self.restore(items=[], jobs=[self.not_started], older=older, accepted=True)
+        self.assertEqual(target.read_bytes(), json.dumps(self.binding).encode())
+        self.assertEqual(sum(call.endswith("/zip") for call in calls), 1)
+        for job in (self.job, dict(self.not_started, conclusion="cancelled"), dict(self.not_started, steps=[])):
+            target, calls = self.restore(items=[], jobs=[job], older=older, accepted=True)
+            self.assertFalse(target.exists())
+            self.assertFalse(any("publish-binding-61-1" in call for call in calls))
+        self.restore(items=[], jobs=[self.not_started], older=[dict(older[0], expired=True)])
+        self.restore(items=[], jobs=[self.not_started], older=older * 2)
+        self.archive(data=json.dumps(dict(self.binding, publisher_run_attempt=2)).encode())
+        self.restore(items=[], jobs=[self.not_started], older=older)
 
     def test_refuse_other_sources_attempts_and_tampered_artifacts(self):
         self.restore(GITHUB_WORKFLOW_REF="synthetic/repo/.github/workflows/other.yml@refs/heads/main")

@@ -85,27 +85,26 @@ class Publisher:
             require(same_number(repo["id"], self.repo_id) and same_number(repo["owner"]["id"], self.owner_id)
                     and repo["full_name"] == self.repo, "unexpected publisher repository")
 
-    def _unstarted(self):
-        # A skipped job has no steps. A failed job must explicitly show the publish step as skipped.
+    def _workflow_id(self):
         workflow = strict_json(self._get("workflows/release-publish.yml"))
         require(workflow["path"] == WORKFLOW and workflow["state"] == "active"
                 and type(workflow["id"]) is int and workflow["id"] > 0, "unexpected workflow")
-        for number in range(self.attempt - 1, 0, -1):
-            self._check_attempt(number, workflow["id"])
-            job = self._job(number)
-            steps = job["steps"]
-            if job["conclusion"] == "skipped" and not steps:
-                continue
-            release = [step for step in steps if step["name"] == PUBLISH_STEP]
-            if (job["conclusion"] != "failure" or len(release) != 1 or release[0]["conclusion"] != "skipped"
-                    or any(s["name"] == SAVE_STEP and s["conclusion"] != "skipped" for s in steps)
-                    or any(s["status"] != "completed" or s["conclusion"] not in ("success", "failure", "skipped")
-                           for s in steps)):
-                return False
-        return self.attempt > 1
+        return workflow["id"]
 
-    def _restore(self, item, name, folder):
-        previous = self.attempt - 1
+    def _unstarted(self, number, workflow_id):
+        # A skipped job has no steps. A failed job must explicitly show the publish step as skipped.
+        self._check_attempt(number, workflow_id)
+        job = self._job(number)
+        steps = job["steps"]
+        if job["conclusion"] == "skipped" and not steps:
+            return True
+        release = [step for step in steps if step["name"] == PUBLISH_STEP]
+        return (job["conclusion"] == "failure" and len(release) == 1 and release[0]["conclusion"] == "skipped"
+                and all(s["name"] != SAVE_STEP or s["conclusion"] == "skipped" for s in steps)
+                and all(s["status"] == "completed" and s["conclusion"] in ("success", "failure", "skipped")
+                        for s in steps))
+
+    def _restore(self, item, name, folder, previous):
         source = item["workflow_run"]
         require(item["name"] == name and type(item["id"]) is int and item["id"] > 0
                 and item["expired"] is False and type(item["size_in_bytes"]) is int
@@ -135,21 +134,26 @@ class Publisher:
         folder.mkdir(mode=0o700)
         if self.attempt == 1:
             return None
-        name = f"publish-binding-{self.run}-{self.attempt - 1}"
-        listing = strict_json(self._get(f"runs/{self.run}/artifacts?name={name}&per_page=100"))
-        items = listing["artifacts"]
-        require(type(items) is list and same_number(listing["total_count"], len(items)) and len(items) <= 1,
-                "ambiguous artifact")
-        if items:
-            self._restore(items[0], name, folder)
-            return None
-        # A missing proof still allows the publisher to inspect an already public, signed release ID.
-        try:
-            if self._unstarted():
-                return f"{self.run}:{self.attempt}:{self.commit}"
-        except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
-            print("::notice::公開処理を開始していないことを確認できません。再送は行いません。")
-        return None
+        workflow_id = None
+        for number in range(self.attempt - 1, 0, -1):
+            name = f"publish-binding-{self.run}-{number}"
+            listing = strict_json(self._get(f"runs/{self.run}/artifacts?name={name}&per_page=100"))
+            items = listing["artifacts"]
+            require(type(items) is list and same_number(listing["total_count"], len(items)) and len(items) <= 1,
+                    "ambiguous artifact")
+            if items:
+                self._restore(items[0], name, folder, number)
+                return None
+            # Only cross a gap if the publisher verifiably never ran in this attempt.
+            # Missing evidence still allows reading a signed ID, never another PATCH.
+            try:
+                workflow_id = workflow_id or self._workflow_id()
+                if not self._unstarted(number, workflow_id):
+                    return None
+            except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+                print("::notice::公開処理を開始していないことを確認できません。再送は行いません。")
+                return None
+        return f"{self.run}:{self.attempt}:{self.commit}"
 
 
 def main():
