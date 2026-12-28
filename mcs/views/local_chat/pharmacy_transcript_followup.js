@@ -306,10 +306,13 @@ function pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds, recordI
       return box;
     }
     const targetIdInput = followupInput("保存先の番号", "target_id", {
-      type: "number", min: "1", step: "1", value: String(dest.confirmed_record_id || recordId || 1),
+      type: "number", min: "1", step: "1", value: String(dest.target_id || (external ? "" : (recordId || 1))),
+    });
+    const targetVersionInput = followupInput("保存先の版", "target_version", {
+      type: "number", min: "1", step: "1", value: String(dest.target_version || 1),
     });
     const fieldInput = followupInput("保存先の欄名", "field", {
-      maxLength: 60, value: external ? "key_message" : (dest.purpose === "carryover" ? "body" : "consultation"),
+      maxLength: 60, value: dest.field || (external ? "key_message" : (dest.purpose === "carryover" ? "body" : "consultation")),
     });
     const additionCtrl = followupTextarea("職員の加筆（任意）", "addition", {maxLength: 500});
     const defaultRange = dest.ranges?.[0] || [0, [...(item.quote || "")].length];
@@ -429,8 +432,8 @@ function pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds, recordI
         visit: visit.visit_id,
         fact_id: item.fact_id,
         purpose: dest.purpose,
-        target_id: Number(targetIdInput.input.value || 1),
-        target_version: 1,
+        target_id: Number(targetIdInput.input.value || dest.target_id || 1),
+        target_version: Number(targetVersionInput.input.value || dest.target_version || 1),
         field: fieldInput.input.value.trim(),
         start,
         end,
@@ -454,7 +457,7 @@ function pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds, recordI
     saveBtn.onclick = () => submit("saved");
     rejectBtn.onclick = () => submit("rejected");
     box.append(
-      el("div", null, "work-fields", targetIdInput.node, fieldInput.node),
+      el("div", null, "work-fields", targetIdInput.node, targetVersionInput.node, fieldInput.node),
       el("div", null, "work-fields", startCtrl.node, endCtrl.node),
       additionCtrl.node,
       el("div", null, "hearing-actions", saveBtn, rejectBtn),

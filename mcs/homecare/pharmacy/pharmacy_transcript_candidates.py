@@ -638,7 +638,10 @@ def _require_audio_scope(db, *, patient_id, visit_id, audio_id, transcript_versi
     return visit, clip
 
 
-def _load_segments_and_marks(db, *, patient_id: int, visit_id: int, audio_id: int, transcript_version: int, marks=(), audio_row=None, now=None):
+def _load_segments_and_marks(
+    db, *, patient_id: int, visit_id: int, audio_id: int, transcript_version: int,
+    marks=(), audio_row=None, actor_context=None, allowed=None, now=None,
+):
     raw_segments = transcription.segments(db, visit_id, audio_id, transcript_version)
     correction_version = 0
     curation = _resolve_curation_module()
@@ -659,7 +662,10 @@ def _load_segments_and_marks(db, *, patient_id: int, visit_id: int, audio_id: in
                     audio_id=audio_id,
                     transcript_version=transcript_version,
                     segment_n=seg["n"],
-                    raw_text=seg["text"],
+                    actor_context=actor_context,
+                    allowed=allowed,
+                    now=now,
+                    internal_check=(actor_context is None),
                 )
                 confirmed.append({**seg, "text": view["confirmed_text"]})
             raw_segments = confirmed
@@ -799,6 +805,8 @@ def extract_rule_candidates(
         transcript_version=transcript_version,
         marks=marks,
         audio_row=clip,
+        actor_context=actor_context,
+        allowed=allowed,
     )
     drugs, values, _ = terms.prescription(db, patient_id, visit["visit_date"])
     extracted = extract_rule_candidates_from_segments(
@@ -1125,6 +1133,8 @@ def decide_candidate_tx(
         visit_id=visit_id,
         audio_id=audio_id,
         transcript_version=transcript_version,
+        actor_context=actor_context,
+        allowed=allowed,
         now=now,
     )
     seg = next((row for row in segments if row["n"] == segment_n), None)

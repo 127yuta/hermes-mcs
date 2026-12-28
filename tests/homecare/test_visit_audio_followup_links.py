@@ -658,6 +658,7 @@ def test_va46_reconfirmations_exclude_view_only_and_preserve_rx_reasons(tmp_path
             q_done = followup.record_reconfirmation_tx(
                 db, patient_id=patient, visit_id=visit_id, audio_id=aid, segment_n=0,
                 target_kind="record", target_id=rec["record_id"], target_field="adherence",
+                target_version=rec_item["target_version"],
                 reasons=["transcript_corrected", "prescription_changed"], status="resolved",
                 operation_id="op-rc-00004", actor=actor, actor_context=ctx,
             )

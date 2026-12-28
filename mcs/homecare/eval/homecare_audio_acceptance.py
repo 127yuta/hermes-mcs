@@ -583,9 +583,10 @@ def _validate_measurements(
             else None
         )
 
-        # 選択候補（または構成全体）の暫定目標判定
+        # 選択候補（または構成全体）の暫定目標判定（30分測定のみ比較完了として計上）
         if load_cond != "normal_ops_only":
-            covered_audio_pairs.add((profile_norm, load_cond))
+            if is_30m:
+                covered_audio_pairs.add((profile_norm, load_cond))
             if selected_candidate == profile_norm:
                 if meets_30m is False:
                     reasons.add("provisional_30m_time_exceeded")
@@ -688,11 +689,16 @@ def evaluate_acceptance_record(
     if voice_source != REQUIRED_VOICE_SOURCE:
         reasons.add("non_synthetic_voice_rejected")
 
-    # 環境メタ確認
+    # 環境メタ確認（VA28 は M4 / 16GB 実機受入を前提とする）
     raw_env = record.get("environment")
     env = raw_env if isinstance(raw_env, dict) else {}
-    if not env.get("hardware_model") or not env.get("os_version") or not _is_nonneg_number(env.get("memory_gb")):
+    hw_model = str(env.get("hardware_model") or "")
+    mem_gb = env.get("memory_gb")
+    if not hw_model or not env.get("os_version") or not _is_nonneg_number(mem_gb):
         reasons.add("environment_incomplete")
+    else:
+        if "m4" not in hw_model.casefold() or int(mem_gb) != 16:
+            reasons.add("condition_mismatch_environment")
 
     # 計測フラグ・有効期限検証
     record_measured = record.get("measured") is True

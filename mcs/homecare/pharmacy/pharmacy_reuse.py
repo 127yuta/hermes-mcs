@@ -116,6 +116,10 @@ def _targets(db, ctx, fact, actor, clinical, purpose=None):
         return
     if not uses.keys() & set(RELATIONS.values()):
         return
+    if fact["source_kind"] == "transcript":
+        # Raw transcript facts must never flow directly to external reports through pharmacy_reuse;
+        # external sharing requires confirmed-record manual reselection (VA39/VA45).
+        return
     entry = db.execute("SELECT * FROM visits WHERE visit_id=? AND patient_id=?", (visit, patient)).fetchone()
     ranges = confirmed_ranges(db, fact, record)
     if not ranges or report.visit_problem(db, entry):
@@ -160,11 +164,11 @@ def read(db, params, ctx):
                 # longer accept a delayed request for the old version. Absence alone proves nothing.
                 if requested < entry["version"]:
                     require_level("clinical_confirm")
-                    fact = _fact(db, patient, visit, ident)
+                    fact = _fact(db, patient, visit, ident, actor_context=ctx.actor_context, allowed=ctx.allowed)
                     result.update(status="not_applied", operation_id=params["operation_id"],
                                   requested_version=requested, version=fact["version"])
             return result
-        fact = _fact(db, patient, visit, ident)
+        fact = _fact(db, patient, visit, ident, actor_context=ctx.actor_context, allowed=ctx.allowed)
         history = [{k: v for k, v in writes.receipt(r).items() if k != "operation_id"} for r in db.execute(
             "SELECT * FROM pharmacy_hearing_uses WHERE patient_id=? AND fact_id=? AND visit_id=? ORDER BY use_id DESC",
             (patient, ident, visit)) if clinical or r["purpose"] not in (*RELATIONS.values(), "plan")]
@@ -206,7 +210,7 @@ def write(db, body, op, ctx):
         if previous:
             return {"record": previous}
         records.require_same_version(entry, body.get("expected_visit_version"))
-        fact = _fact(db, patient, visit, ident)
+        fact = _fact(db, patient, visit, ident, actor_context=ctx.actor_context, allowed=ctx.allowed)
         records.require_same_version(fact, body.get("expected_version"))
         for target in _targets(db, ctx, fact, ctx.actor, clinical):
             if target.get("link") or _token(fact, ctx.actor, target) != body.get("target"):
@@ -233,10 +237,16 @@ def _already_saved(db, patient, ident, target, body):
     return len(uses) != len(_removed(db, uses))
 
 
-def _fact(db, patient, visit, ident):
+def _fact(db, patient, visit, ident, *, actor_context=None, allowed=None):
     row = hearings.live_fact(db, patient, ident)
     if row["visit_id"] != visit:
         raise Conflict("version_conflict")
+    if row["source_kind"] == "transcript":
+        import pharmacy_transcript_sources as transcript_sources
+        if not transcript_sources.hearing_fact_reusable(
+            db, row, actor_context=actor_context, allowed=allowed,
+        ):
+            raise ValueError("copy_not_allowed")
     row["link_generation"] = links.history_heads(db, patient_id=patient).get(patient)
     return row
 

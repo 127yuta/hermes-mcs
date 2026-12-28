@@ -1755,7 +1755,16 @@ function transcriptTriageBar({
         else onJumpSegment?.({...item, audioId, version});
       },
     });
-    triageList.append(el("li", null, "transcript-segment", chip(item.kind, item.kind === "gap" || item.kind === "rx_mismatch" ? "warn" : "info"), jumpBtn));
+    const triageKindLabel = {
+      mark: "未確認の印",
+      gap: "録音欠け",
+      negation_or_correction: "否定・訂正",
+      rx_mismatch: "処方不一致",
+      number_unit: "数値・単位",
+      overlap: "重なり",
+      speaker_unknown: "話者不明",
+    }[item.kind] || item.kind;
+    triageList.append(el("li", null, "transcript-segment", chip(triageKindLabel, item.kind === "gap" || item.kind === "rx_mismatch" ? "warn" : "info"), jumpBtn));
   }
 
   // ---- 絞込コントロール ----

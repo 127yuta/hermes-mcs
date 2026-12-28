@@ -29,7 +29,14 @@ const transcriptTime = sample => audioClock(Math.max(0, Math.floor(sample / AUDI
 
 // Only one statement plays at a time. Stopping it invalidates pending reads and timers.
 const transcriptPlayer = {
-  turn: 0, context: null, sources: [], abort: null, owner: null, onStop: null, watch: null, check: null,
+  turn: 0, context: null, sources: [], abort: null, owner: null, onStop: null, watch: null, check: null, rate: 1,
+  lastPlay: null,
+  setRate(rate) {
+    this.rate = Number(rate) > 0 ? Number(rate) : 1;
+    for (const source of this.sources) {
+      try { if (source.playbackRate) source.playbackRate.value = this.rate; } catch {/* ended */}
+    }
+  },
   stop() {
     this.turn += 1;
     for (const source of this.sources) {try {source.stop();} catch {/* already ended */}}
@@ -193,9 +200,8 @@ function visitTranscript(visit, patient) {
             const btn = item.rows.get(n)?.querySelector(".transcript-play");
             if (seg && btn) listen(item, seg, btn);
           };
-          const [stopSummary, corrRes] = await Promise.all([
-            api("hc/audio-stop-summary", params({audio: row.audio_id})).catch(() => null),
-            api("hc/transcript-corrections", params({audio: row.audio_id, version: row.version})).catch(() => null),
+          const [marksRes] = await Promise.all([
+            api("hc/transcript-marks", params({audio: row.audio_id, version: row.version})).catch(() => null),
           ]);
           if (!item.current() || !tools.isConnected) return;
           if (typeof transcriptTriageBar === "function") {
@@ -206,8 +212,7 @@ function visitTranscript(visit, patient) {
               version: row.version,
               segments: item.items,
               speakerData: item.speakerPage || null,
-              marks: stopSummary?.marks || [],
-              corrections: corrRes?.items || [],
+              marks: marksRes?.marks || [],
               hasGap: row.has_gap,
               hasMorePages: item.next != null,
               playable: row.playable,
@@ -219,8 +224,14 @@ function visitTranscript(visit, patient) {
               onCorrected: () => reload(),
               playbackControl: {
                 playSegment,
-                seekBack: () => {},
-                setRate: () => {},
+                seekBack: () => {
+                  const last = transcriptPlayer.lastPlay;
+                  if (last && last.item === item && last.play.isConnected) {
+                    transcriptPlayer.stop();
+                    listen(last.item, last.segment, last.play);
+                  }
+                },
+                setRate: r => transcriptPlayer.setRate(r),
               },
             }));
           }
@@ -394,7 +405,7 @@ function visitTranscript(visit, patient) {
         observeMutations: false,
       })
       : null;
-    Object.assign(transcriptPlayer, {context, abort: controller, owner: play, check, onStop: () => {
+    Object.assign(transcriptPlayer, {context, abort: controller, owner: play, check, lastPlay: {item, segment, play}, onStop: () => {
       disposeGuard?.();
       release();
       if (play.isConnected) play.textContent = label;
@@ -419,6 +430,7 @@ function visitTranscript(visit, patient) {
         buffer.getChannelData(0).set(samples);
         const source = context.createBufferSource();
         source.buffer = buffer;
+        if (source.playbackRate && transcriptPlayer.rate !== 1) source.playbackRate.value = transcriptPlayer.rate;
         source.connect(context.destination);
         at = Math.max(at, context.currentTime);
         source.start(at);

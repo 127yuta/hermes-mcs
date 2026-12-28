@@ -879,11 +879,13 @@ _RELATION_FOR_PURPOSE = {
     "care_manager": frozenset({"care_manager", "caremanager"}),
 }
 _RECORD_EDIT_FIELDS = frozenset({
-    "adherence", "leftover", "storage", "condition_change", "side_effects",
-    "consultation", "support", "points", "guidance", "contact_physician", "contact_team",
+    "adherence", "storage", "leftover", "concurrent", "condition_change",
+    "interactions", "support", "guidance", "consultation", "points",
+    "patient_specific", "contact_physician", "contact_team",
 })
-_PLAN_EDIT_FIELDS = frozenset({"problem", "goal", "plan", "note"})
-_PROFILE_EDIT_FIELDS = frozenset({"life_notes", "notes", "care_notes"})
+_PLAN_EDIT_FIELDS = frozenset({"policy", "management", "guidance"})
+_PROFILE_EDIT_FIELDS = frozenset({"supplies", "pending", "request"})
+_REPORT_EDIT_FIELDS = frozenset({"key_message"})
 
 
 def _verify_and_apply_reuse_target_tx(
@@ -900,13 +902,13 @@ def _verify_and_apply_reuse_target_tx(
     actor: int,
     now_val: float,
 ) -> tuple[int, int, str, int | None, int | None, str | None]:
-    """保存先テーブルの所属・状態・版・欄を検証し、saved 時は下書き本文を実際に更新する（確定・提供しない）。"""
+    """保存先テーブルの所属・訪問一致・状態・版・欄を検証し、saved 時は下書き本文を実際に更新する（確定・提供しない）。"""
     if purpose == "record":
         if field not in _RECORD_EDIT_FIELDS:
             raise records.InvalidFields(["field"])
         row = db.execute(
-            "SELECT * FROM pharmacy_visit_records WHERE record_id=? AND patient_id=?",
-            (target_id, patient_id),
+            "SELECT * FROM pharmacy_visit_records WHERE record_id=? AND patient_id=? AND visit_id=?",
+            (target_id, patient_id, visit_id),
         ).fetchone()
         if row is None:
             raise ValueError("not_found")
@@ -919,8 +921,8 @@ def _verify_and_apply_reuse_target_tx(
             next_ver = target_version + 1
             cur = db.execute(
                 f'UPDATE pharmacy_visit_records SET "{field}"=?, version=?, updated_at=? '
-                "WHERE record_id=? AND patient_id=? AND version=? AND status='draft'",
-                (next_val, next_ver, now_val, target_id, patient_id, target_version),
+                "WHERE record_id=? AND patient_id=? AND visit_id=? AND version=? AND status='draft'",
+                (next_val, next_ver, now_val, target_id, patient_id, visit_id, target_version),
             )
             if cur.rowcount != 1:
                 raise Conflict("version_conflict")
@@ -968,39 +970,38 @@ def _verify_and_apply_reuse_target_tx(
     if purpose == "profile":
         if target_id != patient_id or field not in _PROFILE_EDIT_FIELDS:
             raise records.InvalidFields(["target_id", "field"])
-        row = db.execute(
-            "SELECT patient_id,version,profile_json FROM patients WHERE patient_id=?",
-            (patient_id,),
-        ).fetchone()
+        import homecare_profiles as profiles
+        row = records.get(db, "patient", patient_id)
         if row is None:
             raise ValueError("not_found")
         if row["version"] != target_version:
             raise Conflict("version_conflict")
-        prof = json.loads(row["profile_json"] or "{}") if row["profile_json"] else {}
+        prof = profiles.for_patient(db, patient_id)
         existing_val = str(prof.get(field) or "")
         next_val = f"{existing_val}\n{inserted}" if existing_val else inserted
         next_ver = target_version
         if decision == "saved":
-            prof[field] = next_val
-            next_ver = target_version + 1
-            cur = db.execute(
-                "UPDATE patients SET profile_json=?, version=?, updated_at=? WHERE patient_id=? AND version=?",
-                (json.dumps(prof, ensure_ascii=False), next_ver, now_val, patient_id, target_version),
+            updated = records.update_tx(
+                db, "patient", patient_id, {"profile": {field: next_val}},
+                expected_version=target_version, actor=actor,
             )
-            if cur.rowcount != 1:
-                raise Conflict("version_conflict")
+            next_ver = updated["version"]
         return patient_id, next_ver, next_val, None, None, None
 
     if purpose in EXTERNAL_PURPOSES:
+        if field not in _REPORT_EDIT_FIELDS:
+            raise records.InvalidFields(["field"])
         row = db.execute(
-            "SELECT document_id,patient_id,visit_id,version,status,draft_json,"
+            "SELECT document_id,patient_id,visit_id,kind,version,status,draft_json,"
             "recipient_organization_id,recipient_contact_id,recipient_relation "
-            "FROM documents WHERE document_id=? AND patient_id=?",
-            (target_id, patient_id),
+            "FROM documents WHERE document_id=? AND patient_id=? AND visit_id=?",
+            (target_id, patient_id, visit_id),
         ).fetchone()
         if row is None:
             raise ValueError("not_found")
-        if row["status"] != "draft" or row["version"] != target_version:
+        if row["kind"] != "pharmacy.visit_report":
+            raise ValueError("copy_not_allowed")
+        if row["status"] not in ("draft", "correcting") or row["version"] != target_version:
             raise Conflict("version_conflict")
         if row["recipient_relation"] not in _RELATION_FOR_PURPOSE[purpose]:
             raise ValueError("copy_not_allowed")
@@ -1015,8 +1016,8 @@ def _verify_and_apply_reuse_target_tx(
             next_ver = target_version + 1
             cur = db.execute(
                 "UPDATE documents SET draft_json=?, version=?, updated_at=? "
-                "WHERE document_id=? AND patient_id=? AND version=? AND status='draft'",
-                (json.dumps(draft_obj, ensure_ascii=False), next_ver, now_val, target_id, patient_id, target_version),
+                "WHERE document_id=? AND patient_id=? AND visit_id=? AND version=? AND status IN ('draft','correcting')",
+                (json.dumps(draft_obj, ensure_ascii=False), next_ver, now_val, target_id, patient_id, visit_id, target_version),
             )
             if cur.rowcount != 1:
                 raise Conflict("version_conflict")
@@ -2118,6 +2119,31 @@ def record_reconfirmation_tx(
             }
         clean_reasons = sorted(set(prev_reasons) | set(clean_reasons))
         reasons_json = json.dumps(clean_reasons, ensure_ascii=False)
+
+    # 3. resolved / dismissed 保存時は現在の影響・理由・保存先版を再照合し、古い画面からの誤解決を防ぐ
+    if status in ("resolved", "dismissed"):
+        current_reconf = compute_change_reconfirmations(
+            db,
+            patient_id=patient_id,
+            visit_id=visit_id,
+            audio_id=audio_id,
+            actor_context=actor_context,
+            allowed=allowed,
+            now=now_val,
+        )
+        matched = next(
+            (
+                item for item in current_reconf["items"]
+                if item["segment_n"] == segment_n
+                and item["target_kind"] == target_kind
+                and item["target_id"] == target_id
+                and item["target_field"] == target_field
+            ),
+            None,
+        )
+        if matched is not None:
+            if not set(matched["reasons"]).issubset(set(clean_reasons)) or int(matched["target_version"]) > int(target_version):
+                raise Conflict("version_conflict")
 
     reconfirm_id = db.execute(
         "INSERT INTO pharmacy_transcript_reconfirmations("

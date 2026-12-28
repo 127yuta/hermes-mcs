@@ -894,6 +894,17 @@ def test_offsite_removes_transcript_bytes_and_disables_reprocessing(world, monke
                        "updated_at) VALUES(?,1,?,?,?,1,1)", (key, "0" * 64, state, int(index == 0)))
             if index == 0:
                 db.execute("INSERT INTO visit_transcript_segments VALUES(?,0,0,16000,?)", (key, marker))
+                mark_id = db.execute(
+                    "INSERT INTO visit_audio_marks(audio_id,visit_id,patient_id,sample_offset,received_samples,label,operation_id,actor,created_at) "
+                    "VALUES(?,?,?,8000,16000,'要確認','op-offsite-mark-0001',?,1)",
+                    (key, visit, patient, actor),
+                ).lastrowid
+                db.execute(
+                    "INSERT INTO visit_transcript_reviews(staff_id,patient_id,visit_id,audio_id,transcript_version,"
+                    "state,last_segment_n,last_mark_id,version,created_at,updated_at) "
+                    "VALUES(?,?,?,?,1,'deferred',0,?,1,1,1)",
+                    (actor, patient, visit, key, mark_id),
+                )
         # Every new transcript detail table must declare its offsite policy (parent/job/review metadata tables hold no text).
         parents = {
             "visit_transcripts",
@@ -925,8 +936,10 @@ def test_offsite_removes_transcript_bytes_and_disables_reprocessing(world, monke
         assert backup.file_sha256(path) == member["sha256"] == receipt["member_sha256"]["homecare"]
         assert needle not in path.read_bytes()
         with closing(sqlite3.connect(path)) as restored:
+            assert restored.execute("PRAGMA foreign_key_check").fetchall() == []
             assert restored.execute("SELECT DISTINCT state,segment_count FROM visit_transcripts").fetchall() == [
                 ("offsite_excluded", 0)]
+            assert restored.execute("SELECT last_mark_id FROM visit_transcript_reviews").fetchall() == [(None,)]
             assert restored.execute("PRAGMA freelist_count").fetchone()[0] == 0
 
 

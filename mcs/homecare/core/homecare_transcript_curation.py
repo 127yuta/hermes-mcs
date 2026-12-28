@@ -1447,6 +1447,7 @@ def confirmed_segment_view(
     actor_context: dict | None = None,
     allowed: set[int] | None = None,
     now: float | None = None,
+    internal_check: bool = False,
 ) -> dict:
     """発言の原文・確認文・原文↔確認文の位置対応マップ・適用中訂正一覧・確認版を返す。"""
     now = time.time() if now is None else float(now)
@@ -1459,7 +1460,8 @@ def confirmed_segment_view(
         allowed=allowed,
         require_ready=True,
     )
-    _require_signed_in(db, actor_context, now=now)
+    if not internal_check:
+        _require_signed_in(db, actor_context, now=now)
     seg = _load_segment(db, audio_id=audio_id, transcript_row=transcript_row, segment_n=segment_n)
     raw_text = seg["text"]
 

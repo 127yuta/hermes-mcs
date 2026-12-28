@@ -201,7 +201,7 @@ OFFSITE_EXCLUDED = {
         "version=version+1 "
         "WHERE state IN ('none','ready','failed') OR (deleted_at IS NOT NULL AND purged_at IS NULL)"
     ),
-    "visit_audio_marks": "UPDATE visit_audio SET version=version WHERE 0",
+    "visit_audio_marks": "UPDATE visit_transcript_reviews SET last_mark_id=NULL WHERE last_mark_id IS NOT NULL",
     "visit_transcript_speaker_roles": "UPDATE visit_transcripts SET version=version WHERE 0",
     "visit_transcript_segment_speakers": "UPDATE visit_transcripts SET version=version WHERE 0",
     "visit_transcript_corrections": "UPDATE visit_transcripts SET version=version WHERE 0",

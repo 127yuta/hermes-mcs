@@ -1614,22 +1614,57 @@ def _reselect_gates_satisfied(reselect: dict | None) -> bool:
 def _visit_transcript_texts(db, visit_id: int) -> list[str]:
     if not table_exists(db, "visit_audio") or not table_exists(db, "visit_transcript_segments"):
         return []
-    return [
-        row["text"]
-        for row in db.execute(
-            "SELECT s.text FROM visit_audio a JOIN visit_transcript_segments s USING(audio_id) "
-            "WHERE a.visit_id=? ORDER BY a.audio_id,s.n",
-            (visit_id,),
-        )
-        if row["text"]
-    ]
+    texts: list[str] = []
+    curation = _resolve_curation_module()
+    has_corr = curation is not None and table_exists(db, "visit_transcript_corrections")
+    for row in db.execute(
+        "SELECT a.audio_id,t.version AS transcript_version,s.n,s.text "
+        "FROM visit_audio a JOIN visit_transcripts t USING(audio_id) "
+        "JOIN visit_transcript_segments s USING(audio_id) "
+        "WHERE a.visit_id=? ORDER BY a.audio_id,s.n",
+        (visit_id,),
+    ):
+        if row["text"]:
+            texts.append(row["text"])
+        if has_corr:
+            corr_rows = db.execute(
+                "SELECT * FROM visit_transcript_corrections "
+                "WHERE audio_id=? AND transcript_version=? AND segment_n=? ORDER BY version ASC",
+                (row["audio_id"], row["transcript_version"], row["n"]),
+            ).fetchall()
+            if corr_rows:
+                active_corr, _, _, _ = curation._replay_corrections(corr_rows)
+                try:
+                    confirmed_body, _ = curation._build_confirmed_text(row["text"], active_corr)
+                    if confirmed_body:
+                        texts.append(confirmed_body)
+                except ValueError:
+                    pass
+    return texts
 
 
-def _check_reselect_clean(db, visit_id: int, source: dict) -> list[dict]:
-    """manual_confirmed_record_reselect に会話原文・音声・会話要約・話者名・内部印が混入していないか検査する。"""
+def _check_reselect_clean(db, visit_id: int, source: dict, *, record_id: int | None = None) -> list[dict]:
+    """manual_confirmed_record_reselect に会話原文・訂正文抜粋・音声・会話要約・話者名・内部印が混入していないか検査する。"""
     violations = []
     raw_segments = [fold_map(t)[0].strip("。、,.!?") for t in _visit_transcript_texts(db, visit_id)]
     raw_segments = [seg for seg in raw_segments if len(seg) >= 4]
+    # 会話由来の採用範囲・由来台帳が付いた欄も検査対象にする。
+    tainted_fields: set[str] = set()
+    if record_id is not None:
+        if table_exists(db, "pharmacy_transcript_provenance"):
+            for prow in db.execute(
+                "SELECT field FROM pharmacy_transcript_provenance "
+                "WHERE target_kind='record' AND target_id=? AND field<>''",
+                (record_id,),
+            ):
+                tainted_fields.add(prow["field"])
+        if table_exists(db, "pharmacy_hearing_uses") and table_exists(db, "pharmacy_hearing_facts"):
+            for urow in db.execute(
+                "SELECT u.field FROM pharmacy_hearing_uses u JOIN pharmacy_hearing_facts f USING(fact_id) "
+                "WHERE u.purpose='record' AND u.target_id=? AND u.status='saved' AND f.source_kind='transcript'",
+                (record_id,),
+            ):
+                tainted_fields.add(urow["field"])
     for key, value in source.items():
         if key in _FORBIDDEN_RESELECT_KEYS:
             violations.append({"field": key, "reason": "forbidden_artifact_field", "scope": "field"})
@@ -1645,8 +1680,11 @@ def _check_reselect_clean(db, visit_id: int, source: dict) -> list[dict]:
         if _ANONYMOUS_SPEAKER_INLINE.search(value):
             violations.append({"field": key, "reason": "speaker_label_forbidden", "scope": "field"})
             continue
-        folded_val = fold_map(value)[0]
-        if any(seg in folded_val for seg in raw_segments):
+        if key in tainted_fields:
+            violations.append({"field": key, "reason": "raw_transcript_excerpt_forbidden", "scope": "field"})
+            continue
+        folded_val = fold_map(value)[0].strip("。、,.!?")
+        if any(seg in folded_val or (len(folded_val) >= 6 and folded_val in seg) for seg in raw_segments):
             violations.append({"field": key, "reason": "raw_transcript_excerpt_forbidden", "scope": "field"})
             continue
     return violations
@@ -1723,7 +1761,7 @@ def filter_for_cloud_or_share(
             )
         if audio.restored(db):
             return _exclude_all(source, "restored_hold", destination=destination, has_provenance=has_provenance)
-        violations = _check_reselect_clean(db, visit_id, source)
+        violations = _check_reselect_clean(db, visit_id, source, record_id=record_id)
         if violations:
             filtered = dict(source)
             reasons = []

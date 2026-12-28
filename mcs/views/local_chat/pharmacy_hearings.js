@@ -545,10 +545,15 @@ function hearingPanel(row, current) {
           try {
             const txIds = loaded.items.filter(i => i.source_kind === "transcript" && !i.withdrawn).map(i => i.fact_id);
             const firstTx = loaded.sources.find(s => s.source_kind === "transcript");
+            const firstSegMatch = firstTx?.field?.match(/^seg:(\d+):/);
+            const firstSegN = firstSegMatch ? Number(firstSegMatch[1]) : 0;
+            const firstLen = firstTx?.body ? [...firstTx.body].length : 0;
             const factParam = txIds.length ? txIds.join(",") : "";
             const [usage, claims, leftover, night] = await Promise.all([
-              firstTx ? api("hc/pharmacy/transcript-usage-context", {
+              firstTx && firstLen > 0 ? api("hc/pharmacy/transcript-usage-context", {
                 patient, visit, audio: firstTx.source_id, version: firstTx.source_version,
+                segment: firstSegN,
+                selections: JSON.stringify([{start: 0, end: firstLen, speaker: "unknown", subject: "patient"}]),
               }).catch(() => null) : Promise.resolve(null),
               factParam ? api("hc/pharmacy/transcript-claims", {patient, visit, fact_ids: factParam}).catch(() => null) : Promise.resolve(null),
               factParam ? api("hc/pharmacy/transcript-leftover", {patient, visit, fact_ids: factParam}).catch(() => null) : Promise.resolve(null),
@@ -556,7 +561,7 @@ function hearingPanel(row, current) {
             ]);
             if (!sourceCurrent() || !clinicalWrap.isConnected) return;
             clinicalBody.replaceChildren(transcriptClinicalWorkspace({
-              usageContext: usage, claimCompare: claims, leftoverLink: leftover, nightPrn: night,
+              usageContext: usage, claimCompare: claims, leftoverLink: leftover, nightTimeline: night,
               onSaved: () => refresh(),
             }));
           } catch {
