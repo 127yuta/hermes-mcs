@@ -1,6 +1,7 @@
 """Drive the delivery of the demo against synthetic GitHub, Cloudflare and HTTP answers. Nothing leaves this machine."""
 import contextlib
 import dataclasses
+from datetime import UTC, datetime, timedelta
 import importlib.util
 import io
 import json
@@ -55,6 +56,7 @@ class World:
         self.issues, self.runs, self.now = [], [], 0
         self.checkout = GENERATOR, INPUTS
         self.github = self.network = True
+        self.artifact = None
         self.refused, self.ignored = set(), set()
         self.checks = {}     # (script, live tag) -> exit code, or a list of them in order
         self.before = lambda arguments: None
@@ -149,7 +151,7 @@ class World:
 
     def tools(self, **changes):
         tools = delivery.Tools(self.api, self.fetch, self.cf, self.node, lambda site: True, lambda: self.checkout,
-                               clock=lambda: self.now, sleep=self.sleep)
+                               clock=lambda: self.now, sleep=self.sleep, artifact=self.artifact)
         return dataclasses.replace(tools, **changes)
 
 
@@ -497,6 +499,40 @@ class PublisherTest(DeliveryTest):
 
         self.world.api = github
 
+    def registered(self, tag="v1.5.4"):
+        with patch.object(sys, "path", [str(HERE.parent), *sys.path]):
+            from test_manual_publish import registration
+
+        for job in self.jobs:
+            job["conclusion"] = "success"
+        self.world.release = tag
+        self.record = registration()
+        for key in ("record", "verification"):
+            self.record[key]["source"].update(tag=tag, commit=COMMIT, tag_oid=COMMIT)
+        self.record["record"]["release"]["source_commit"] = COMMIT
+        self.public = {"tag_name": tag, "id": 42, "draft": False, "prerelease": False, "immutable": True}
+        now = datetime.now(UTC)
+        self.item = {"id": 162, "name": "publication-record", "expired": False,
+                     "created_at": (now - timedelta(hours=1)).isoformat(),
+                     "expires_at": (now + timedelta(days=1)).isoformat(),
+                     "workflow_run": {"id": 71, "head_branch": "main", "head_sha": GENERATOR,
+                                      "repository_id": 23, "head_repository_id": 23}}
+        self.responses.update({
+            "actions/runs/71/artifacts?name=publication-record&per_page=100": {"total_count": 1, "artifacts": [self.item]},
+            "actions/artifacts/162": self.item,
+            "releases/tags/" + tag: self.public,
+        })
+        self.pack_record()
+        self.world.artifact = self.download
+
+    def pack_record(self, **extra):
+        self.archive = fixture.zipped({"publication-record.json": json.dumps(self.record).encode(), **extra})
+        self.item.update(size_in_bytes=len(self.archive), digest="sha256:" + layout.digest(self.archive))
+
+    def download(self, repo, number):
+        self.assertEqual((repo, number), ("127yuta/machisoi", 162))
+        return self.archive
+
     def test_routing_only_does_not_compare_or_redeploy_the_previous_release(self):
         plan = self.plan(self.world, env=self.env)
         self.assertEnd(plan, "disabled", "registration_skipped")
@@ -522,17 +558,17 @@ class PublisherTest(DeliveryTest):
         self.assertEqual(self.world.commands, [])
 
     def test_registered_attempt_is_checked_again_before_switching(self):
-        for job in self.jobs:
-            job["conclusion"] = "success"
+        self.registered("v1.5.2")
         plan = self.plan(self.world, env=self.env)
         self.assertEnd(plan, "needed", "outdated")
+        self.assertEqual(plan["release"]["release_id"], 42)
         self.assertEnd(self.deliver(self.world, plan, env=self.env), "deployed", "verified")
         self.assertEqual(self.requests.count("actions/runs/71"), 3)
+        self.assertEqual(self.requests.count("actions/artifacts/162"), 3)
         self.assertEqual(self.world.changes, ["upload", "switch"])
 
     def test_publisher_rerun_during_upload_leaves_the_old_worker_in_place(self):
-        for job in self.jobs:
-            job["conclusion"] = "success"
+        self.registered()
         plan = self.plan(self.world, env=self.env)
         before = self.world.live
 
@@ -540,7 +576,65 @@ class PublisherTest(DeliveryTest):
             if arguments[0] == "upload":
                 self.run_info["run_attempt"] = 3
         self.world.before = rerun
-        self.assertEnd(self.deliver(self.world, plan, env=self.env), "refused", "github_answer")
+        self.assertEnd(self.deliver(self.world, plan, version_file("v1.5.4"), env=self.env), "refused", "github_answer")
+        self.assertEqual(self.world.changes, ["upload"])
+        self.assertEqual(self.world.live, before)
+
+    def test_pending_registered_release_never_selects_the_older_install_only_release(self):
+        self.registered()
+        self.responses["tags?per_page=100&page=1"] = [
+            {"name": "v1.5.4", "commit": {"sha": COMMIT}}, {"name": "v1.5.3", "commit": {"sha": OLD_COMMIT}},
+        ]
+        self.responses["releases/tags/v1.5.3"] = dict(self.public, tag_name="v1.5.3", id=41)
+        self.responses["git/ref/tags/v1.5.3"] = {"ref": "refs/tags/v1.5.3", "object": {"type": "commit", "sha": OLD_COMMIT}}
+        for answer in (None, dict(self.public, draft=True), dict(self.public, prerelease=True),
+                       dict(self.public, id=41), dict(self.public, immutable=False)):
+            with self.subTest(answer=answer):
+                self.responses["releases/tags/v1.5.4"] = answer
+                plan = self.plan(self.world, env=self.env)
+                self.assertEnd(plan, "refused", "unconfirmed_release")
+                self.assertEqual(plan["outputs"]["needed"], "false")
+                self.assertNotIn("candidate", plan)
+        self.assertNotIn("releases/tags/v1.5.3", self.requests)
+        self.assertEqual(self.world.commands, [])
+        self.responses["releases/tags/v1.5.4"] = self.public
+        plan = self.plan(self.world, env=self.env)
+        self.assertEnd(plan, "needed", "outdated")
+        self.assertEnd(self.deliver(self.world, plan, version_file("v1.5.4"), env=self.env), "deployed", "verified")
+        self.assertEqual(self.world.changes, ["upload", "switch"])
+
+    def test_registration_must_be_the_same_attempt_and_cannot_authorize_install_only(self):
+        self.registered()
+        for target, change in ((self.record["verification"], {"publisher_run_attempt": 1}),
+                               (self.record["record"], {"github_release_id": 43}),
+                               (self.record, {"dry_run": True})):
+            with self.subTest(change=change), patch.dict(target, change):
+                self.pack_record()
+                self.assertEnd(self.plan(self.world, env=self.env), "refused", "unconfirmed_release")
+        self.pack_record(**{"other.json": b"{}"})
+        self.assertEnd(self.plan(self.world, env=self.env), "refused", "unconfirmed_release")
+        self.pack_record()
+        self.item["digest"] = "sha256:" + "0" * 64
+        self.assertEnd(self.plan(self.world, env=self.env), "refused", "unconfirmed_release")
+        self.registered("v1.5.3")
+        self.assertEnd(self.plan(self.world, env=self.env), "refused", "unconfirmed_release")
+        self.assertEqual(self.world.commands, [])
+
+    def test_release_id_is_checked_again_before_upload_and_before_switch(self):
+        self.registered()
+        plan = self.plan(self.world, env=self.env)
+        site = version_file("v1.5.4")
+        before = self.world.live
+        with patch.dict(self.public, id=43):
+            self.assertEnd(self.deliver(self.world, plan, site, env=self.env), "refused", "unconfirmed_release")
+        self.assertEqual(self.world.commands, [])
+
+        def replace_release(arguments):
+            if arguments[0] == "upload":
+                self.public["id"] = 43
+
+        self.world.before = replace_release
+        self.assertEnd(self.deliver(self.world, plan, site, env=self.env), "refused", "unconfirmed_release")
         self.assertEqual(self.world.changes, ["upload"])
         self.assertEqual(self.world.live, before)
 
@@ -949,6 +1043,17 @@ class SettingsTest(unittest.TestCase):
 
 
 class CredentialTest(unittest.TestCase):
+    def test_publication_record_download_uses_only_the_github_credential_and_verified_id(self):
+        settings = {"GH_TOKEN": PRIVATE[0], "CLOUDFLARE_API_TOKEN": PRIVATE[1], "CLOUDFLARE_ACCOUNT_ID": PRIVATE[2]}
+        with patch.dict(delivery.os.environ, settings), patch.object(delivery, "_run", return_value=(0, b"zip")) as run:
+            self.assertEqual(delivery.real_tools().artifact(REPO, 162), b"zip")
+            self.assertEqual(run.call_args.args[0], ("gh", "api", "--hostname", "github.com",
+                                                     f"repos/{REPO}/actions/artifacts/162/zip"))
+            self.assertEqual(run.call_args.kwargs["env"].keys() & settings.keys(), {"GH_TOKEN"})
+            run.return_value = (1, b"")
+            with self.assertRaises(delivery.GitHubError):
+                delivery.real_tools().artifact(REPO, 162)
+
     def test_watchdog_timeout_in_public_check_is_undecided(self):
         with patch.object(delivery, "_run", lambda *args, **kwargs: (None, b"")):
             self.assertEqual(delivery._node("smoke.mjs", "--url", URL), delivery.UNDECIDED)
