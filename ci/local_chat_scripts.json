@@ -6978,6 +6978,60 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_schedule_fields.js",
+   "provides": [
+    "rxScheduleFields"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "pharmacy_lines.js": [
+     "RX_PACK_EXCLUSIONS",
+     "RX_TIMINGS"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_infusion_fields.js",
+   "provides": [
+    "rxInfusionFields"
+   ],
+   "needs": {},
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_preparation_fields.js",
+   "provides": [
+    "rxPreparationFields"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "pharmacy_lines.js": [
+     "RX_ROUTES",
+     "rxDoseUnits",
+     "rxReviewedAmount"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxLabeled",
+     "rxSelect"
+    ],
+    "pharmacy_schedule_fields.js": [
+     "rxScheduleFields"
+    ],
+    "pharmacy_infusion_fields.js": [
+     "rxInfusionFields"
+    ],
+    "pharmacy_editor.js": [
+     "rxEqual"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_prep.js",
    "provides": [
     "rxApplyPrep",
@@ -6990,13 +7044,21 @@
     "pharmacy_lines.js": [
      "RX_PACK_EXCLUSIONS",
      "RX_PREP_KINDS",
-     "RX_TIMINGS"
+     "RX_ROUTES",
+     "RX_TIMINGS",
+     "rxDrugValues"
     ],
     "pharmacy_rp_table.js": [
      "rxLabeled",
      "rxPrepHooks",
      "rxRowAction",
      "rxSelect"
+    ],
+    "pharmacy_preparation_fields.js": [
+     "rxPreparationFields"
+    ],
+    "pharmacy_editor.js": [
+     "rxEqual"
     ],
     "pharmacy_history.js": [
      "rxDoseTable"
