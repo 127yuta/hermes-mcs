@@ -379,7 +379,7 @@ class Runs:
                     # 最後の確認から保存までに資料が変わっていれば、古い資料の結果を最新として保存しない。
                     _, revision = _material(db, self.registry.inferences[job.code], job.patient, job.target, allowed)
                     if revision != job.revision:
-                        raise ValueError("stale")
+                        raise ValueError("version_conflict")
                     persist(db, job.target, job.patient, value, actor=job.actor, since=time.time() - elapsed)
                 except (sqlite3.Error, ValueError, TypeError):
                     db.execute("ROLLBACK TO inference_persist")
