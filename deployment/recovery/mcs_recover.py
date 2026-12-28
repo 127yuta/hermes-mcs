@@ -261,6 +261,7 @@ _watermark = mcs_recovery_database._watermark
 
 
 INTERACTIVE_GUIDE_VERSION = 1
+_HOMECARE_CHECKOUT_UNVERIFIED = "homecare checkout unverified"
 
 
 def _report_alert(result, state, detail, text, **extra):
@@ -311,8 +312,8 @@ def _recovery_explanation(detail):
                                      "保留を維持し、導入先の登録情報とバックアップの取得元を確認してください。",
         "homecare_put_back_unverifiable": "在宅台帳を巻戻し前の状態に復旧できません。"
                                           "現在の台帳と data/backups/ の内容を確認してから、mcs_update.py recover を実行してください。",
-        "homecare checkout unverified": "在宅台帳に対応するプログラムの版を確認できず、復旧は完了していません。"
-                                        "導入先の版を更新記録と照らし合わせてから、mcs_update.py recover を実行してください。",
+        _HOMECARE_CHECKOUT_UNVERIFIED: "在宅台帳に対応するプログラムの版を確認できず、復旧は完了していません。"
+                                       "導入先の版を更新記録と照らし合わせてから、mcs_update.py recover を実行してください。",
         "restore_verify_failed": "復元後のデータベースを確認できません。復旧結果の記録を確認してください。",
         "restore_marker_adopted": "バックアップを採用した導入先では、更新の巻戻しでデータベースを戻しません。保留を維持し、戻すかどうかを担当者が判断してください。",
         "apply failed after merge": "更新の適用に失敗し、更新前の版への巻戻しも完了していません。適用済みとは扱わず、mcs_update.py recover で状態を確認してください。",
@@ -1464,9 +1465,14 @@ def _recover_legacy(if_stale=False):
                     state, applying = current, current.get("applying")
             except (OSError, ValueError, TypeError) as error:
                 homecare_failure = _homecare_failure(error)
+        # An initial observation of the older program is provisional too. A failed
+        # merge abort can bypass the second observation that would confirm it.
+        if homecare_failure is None and (applying or {}).get("homecare_set_aside"):
+            homecare_failure = _HOMECARE_CHECKOUT_UNVERIFIED
 
         def provider_hold(result="provider_migration_pending"):
-            if homecare_failure:
+            # The provider hold already explains a checkout problem. Add only a distinct ledger failure.
+            if homecare_failure and homecare_failure != _HOMECARE_CHECKOUT_UNVERIFIED:
                 with suppress(OSError, ValueError):
                     print(_recovery_explanation(homecare_failure))
             if result == "provider_checkout_hold":
@@ -1587,7 +1593,7 @@ def _recover_legacy(if_stale=False):
         def homecare_hold():
             if "provider_settings_migration_required" in applying and applying.get("rollback") is not True:
                 return provider_hold()
-            detail = homecare_failure or "homecare checkout unverified"
+            detail = homecare_failure or _HOMECARE_CHECKOUT_UNVERIFIED
             with suppress(OSError, ValueError):
                 print(_recovery_explanation(detail))
             if held():
