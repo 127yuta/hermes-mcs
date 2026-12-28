@@ -387,91 +387,16 @@ jobs:
           gh run download "$GITHUB_RUN_ID" -n authorize-result \
             -D work --repo "$REPO"
       - name: restore previous publish binding
+        id: restore
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          mkdir -m 700 obs
-          if [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then exit 0; fi
-          # 前回の失敗で残した、公開直前の記録だけを復元する。取得失敗や不一致は欠落と区別する。
-          python3 -I - <<'PY'
-          from datetime import UTC, datetime
-          from hashlib import sha256
-          from io import BytesIO
-          import os, stat, subprocess, sys
-          from zipfile import ZipFile
-
-          env = os.environ
-          sys.path.insert(0, env["GITHUB_WORKSPACE"])
-          from adapters.sdc.protocol import strict_json
-
-          def require(ok, reason):
-              if not ok:
-                  raise SystemExit("publish binding: " + reason)
-
-          def api(path):
-              return subprocess.check_output(
-                  ["gh", "api", "--hostname", "github.com", f"repos/{repo}/actions/{path}"],
-                  stdin=subprocess.DEVNULL, timeout=60)
-
-          repo, commit = env["GITHUB_REPOSITORY"], env["GITHUB_SHA"]
-          repo_id, run = int(env["GITHUB_REPOSITORY_ID"]), int(env["GITHUB_RUN_ID"])
-          previous = int(env["GITHUB_RUN_ATTEMPT"]) - 1
-          require(previous > 0 and env["GITHUB_WORKFLOW_REF"] ==
-                  f"{repo}/.github/workflows/release-publish.yml@refs/heads/main", "unexpected publisher")
-          name = f"publish-binding-{run}-{previous}"
-          listing = strict_json(api(f"runs/{run}/artifacts?name={name}&per_page=100"))
-          items = listing["artifacts"]
-          require(type(items) is list and type(listing["total_count"]) is int
-                  and listing["total_count"] == len(items) <= 1, "ambiguous artifact")
-          if not items:
-              # 計画に署名済みの公開IDがあれば既存の照合へ。それ以外はpublishが作成前に拒否する。
-              sys.exit(0)
-          item = items[0]
-          source = item["workflow_run"]
-          require(item["name"] == name and type(item["id"]) is int and item["id"] > 0
-                  and item["expired"] is False and type(item["size_in_bytes"]) is int
-                  and 0 < item["size_in_bytes"] <= 65536
-                  and source["id"] == run and source["head_sha"] == commit and source["head_branch"] == "main"
-                  and source["repository_id"] == source["head_repository_id"] == repo_id,
-                  "unexpected artifact source")
-          jobs = strict_json(api(f"runs/{run}/attempts/{previous}/jobs?per_page=100"))
-          publishers = [j for j in jobs["jobs"] if j["name"] == "publish"]
-          require(jobs["total_count"] == len(jobs["jobs"]) <= 100 and len(publishers) == 1,
-                  "ambiguous publishing job")
-          job = publishers[0]
-          saved = [s for s in job["steps"] if s["name"] == "save failed publish binding"]
-          created = datetime.fromisoformat(item["created_at"])
-          require(job["run_id"] == run and type(job["run_attempt"]) is int and job["run_attempt"] == previous
-                  and job["head_sha"] == commit
-                  and job["status"] == "completed" and job["conclusion"] == "failure"
-                  and len(saved) == 1 and saved[0]["conclusion"] == "success"
-                  and datetime.fromisoformat(job["started_at"]) <= created <= datetime.fromisoformat(job["completed_at"])
-                  and created <= datetime.now(UTC) < datetime.fromisoformat(item["expires_at"]),
-                  "unconfirmed publishing attempt")
-          raw = api(f"artifacts/{item['id']}/zip")
-          require(len(raw) == item["size_in_bytes"] and item["digest"] == "sha256:" + sha256(raw).hexdigest(),
-                  "artifact digest mismatch")
-          filename = "publish-observation.binding.json"
-          with ZipFile(BytesIO(raw)) as archive:
-              require(len(archive.infolist()) == 1, "unexpected archive contents")
-              entry = archive.infolist()[0]
-              require(entry.filename == entry.orig_filename == filename and 0 < entry.file_size <= 16384
-                      and stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG)
-                      and not (entry.external_attr & 16 or entry.flag_bits & 1), "unexpected archive entry")
-              data = archive.read(entry)
-          binding = strict_json(data)
-          require(binding["schema_version"] == "mcs.release-publish-binding.local.v1"
-                  and type(binding["publisher_run_id"]) is int and binding["publisher_run_id"] == run
-                  and type(binding["publisher_run_attempt"]) is int and 1 <= binding["publisher_run_attempt"] <= previous,
-                  "mismatched binding")
-          # 再試行が続いても公開前の記録は書き換えない。署名済み計画と全添付はpublishが再照合する。
-          with os.fdopen(os.open("obs/" + filename, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as output:
-              output.write(data)
-          PY
+          python3 -I -B "$GITHUB_WORKSPACE/scripts/development/release_publish_artifacts.py"
       - name: github release draft/upload/publish
         id: release
         env:
+          MCS_PUBLISH_PROVEN_UNSTARTED: ${{ steps.restore.outputs.proven_unstarted }}
           MCS_PUBLISH_EXECUTE: "1"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MCS_PUBLISH_GITHUB_REPO: ${{ github.repository }}

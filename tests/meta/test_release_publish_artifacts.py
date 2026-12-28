@@ -19,6 +19,8 @@ WORKFLOW = (ROOT / ".github/workflows/release-publish.yml").read_text().split("\
 FILENAME = "publish-observation.binding.json"
 COMMIT = "a" * 40
 SAVED = "save failed publish binding"
+PUBLISH = "github release draft/upload/publish"
+PUBLISHER = ".github/workflows/release-publish.yml"
 
 
 def script(name):
@@ -39,6 +41,12 @@ echo "$*" >> calls
 case "$*" in
   "api --hostname github.com repos/synthetic/repo/actions/runs/61/artifacts?name=publish-binding-61-2&per_page=100")
     cat artifacts.json ;;
+  "api --hostname github.com repos/synthetic/repo/actions/workflows/release-publish.yml")
+    cat history/workflow.json ;;
+  "api --hostname github.com repos/synthetic/repo/actions/runs/61/attempts/1") cat history/run-1.json ;;
+  "api --hostname github.com repos/synthetic/repo/actions/runs/61/attempts/2") cat history/run-2.json ;;
+  "api --hostname github.com repos/synthetic/repo/actions/runs/61/attempts/1/jobs?per_page=100")
+    cat history/jobs-1.json ;;
   "api --hostname github.com repos/synthetic/repo/actions/runs/61/attempts/2/jobs?per_page=100")
     cat jobs.json ;;
   "api --hostname github.com repos/synthetic/repo/actions/artifacts/85/zip") cat archive.zip ;;
@@ -63,6 +71,18 @@ esac
                     "started_at": (now - timedelta(minutes=3)).isoformat(),
                     "completed_at": (now - timedelta(minutes=1)).isoformat(),
                     "steps": [{"name": SAVED, "conclusion": "success"}]}
+        self.workflow = {"id": 82, "path": PUBLISHER, "state": "active"}
+        repo = {"full_name": "synthetic/repo", "id": 30, "owner": {"id": 10}}
+        self.runs = {i: {"id": 61, "run_attempt": i, "path": PUBLISHER, "workflow_id": 82,
+                         "event": "workflow_run", "head_branch": "main", "head_sha": COMMIT,
+                         "status": "completed", "conclusion": "failure", "repository": repo, "head_repository": repo}
+                     for i in (1, 2)}
+        self.skipped = dict(self.job, run_attempt=1, conclusion="skipped", steps=[])
+        self.earlier = {"total_count": 1, "jobs": [self.skipped]}
+        self.not_started = dict(self.job, steps=[
+            {"name": "fetch authorize result", "status": "completed", "conclusion": "failure"},
+            {"name": PUBLISH, "status": "completed", "conclusion": "skipped"},
+        ])
         self.binding = {"schema_version": "mcs.release-publish-binding.local.v1", "publisher_run_id": 61,
                         "publisher_run_attempt": 1, "github_release_id": 901}
         self.archive()
@@ -80,11 +100,13 @@ esac
 
     def run_step(self, name, **overrides):
         work = Path(mkdtemp(dir=self.root))
-        for entry in ("archive.zip", "artifacts.json", "jobs.json", "work"):
+        for entry in ("archive.zip", "artifacts.json", "jobs.json", "work", "history"):
             if (self.root / entry).exists():
                 (work / entry).symlink_to(self.root / entry)
         env = {"PATH": str(self.root) + os.pathsep + os.defpath, "GITHUB_WORKSPACE": str(ROOT),
                "GITHUB_REPOSITORY": "synthetic/repo", "GITHUB_REPOSITORY_ID": "30", "GITHUB_SHA": COMMIT,
+               "GITHUB_REPOSITORY_OWNER_ID": "10", "GITHUB_EVENT_NAME": "workflow_run",
+               "GITHUB_OUTPUT": str(work / "outputs"),
                "GITHUB_WORKFLOW_REF": "synthetic/repo/.github/workflows/release-publish.yml@refs/heads/main",
                "GITHUB_RUN_ID": "61", "GITHUB_RUN_ATTEMPT": "3", **overrides}
         result = subprocess.run(["bash", "-c", script(name)], cwd=work, env=env, timeout=10,
@@ -92,13 +114,22 @@ esac
         calls = (work / "calls").read_text().splitlines() if (work / "calls").exists() else []
         return result, work, calls
 
-    def restore(self, *, items=None, jobs=None, accepted=False, **env):
+    def restore(self, *, items=None, jobs=None, accepted=False, marker=False, **env):
         items = [self.item] if items is None else items
         jobs = [self.job] if jobs is None else jobs
         for label, rows in (("artifacts", items), ("jobs", jobs)):
             (self.root / (label + ".json")).write_text(json.dumps({"total_count": len(rows), label: rows}))
+        history = self.root / "history"
+        history.mkdir(exist_ok=True)
+        (history / "workflow.json").write_text(json.dumps(self.workflow))
+        (history / "jobs-1.json").write_text(json.dumps(self.earlier))
+        for attempt, data in self.runs.items():
+            (history / f"run-{attempt}.json").write_text(json.dumps(data))
         result, work, calls = self.run_step("restore previous publish binding", **env)
         self.assertEqual(result.returncode == 0, accepted, result)
+        out = work / "outputs"
+        self.assertEqual(out.read_text() if out.exists() else "",
+                         f"proven_unstarted=61:3:{COMMIT}\n" if marker else "", result)
         target = work / "obs" / FILENAME
         if not accepted:
             self.assertFalse(target.exists())
@@ -107,6 +138,10 @@ esac
     def test_success_and_failure_keep_separate_artifacts(self):
         publish, verify = WORKFLOW.split("\n  verify-register:\n")
         self.assertLess(publish.index("restore previous publish binding"), publish.index("release_publish.py publish"))
+        self.assertIn("restore previous publish binding\n        id: restore", publish)
+        env = publish.split("      - name: " + PUBLISH + "\n", 1)[1].split("        run: |", 1)[0]
+        self.assertIn("MCS_PUBLISH_PROVEN_UNSTARTED: ${{ steps.restore.outputs.proven_unstarted }}", env)
+        self.assertEqual(WORKFLOW.count("MCS_PUBLISH_PROVEN_UNSTARTED"), 1)
         self.assertIn("--output obs/publish-observation.json", publish)
         self.assertIn("test -s obs/publish-observation.json", publish)
         normal, failure = publish.split("      - name: " + SAVED)
@@ -127,7 +162,53 @@ esac
         self.assertEqual(calls, [])
         target, calls = self.restore(items=[], accepted=True)
         self.assertFalse(target.exists())
-        self.assertEqual(len(calls), 1)
+        self.assertFalse(any("/zip" in call for call in calls))
+
+    def test_only_an_explicit_skip_in_every_attempt_proves_no_publish(self):
+        target, calls = self.restore(items=[], jobs=[self.not_started], accepted=True, marker=True)
+        self.assertFalse(target.exists())
+        for attempt in (1, 2):
+            self.assertTrue(any(call.endswith(f"/attempts/{attempt}") for call in calls))
+            self.assertTrue(any(call.endswith(f"/attempts/{attempt}/jobs?per_page=100") for call in calls))
+        for run in self.runs.values():
+            run["event"] = "workflow_dispatch"
+        self.restore(items=[], jobs=[self.not_started], accepted=True, marker=True, GITHUB_EVENT_NAME="workflow_dispatch")
+
+    def test_missing_or_untrusted_attempt_never_proves_no_publish(self):
+        earlier = self.runs[1]
+        for change in ({"id": 62}, {"run_attempt": True}, {"run_attempt": 2}, {"path": "other.yml"},
+                       {"workflow_id": 83}, {"head_sha": "b" * 40}, {"head_branch": "other"},
+                       {"status": "queued"}, {"conclusion": "cancelled"}, {"event": "push"},
+                       {"repository": dict(earlier["repository"], id=31)},
+                       {"head_repository": dict(earlier["head_repository"], owner={"id": 99})}):
+            with self.subTest(change=change):
+                self.runs[1] = {**earlier, **change}
+                self.restore(items=[], jobs=[self.not_started], accepted=True)
+        self.runs[1] = earlier
+        self.workflow["path"] = "other.yml"
+        self.restore(items=[], jobs=[self.not_started], accepted=True)
+        self.workflow["path"] = PUBLISHER
+        # The API fails for the earlier attempt. A signed ID can still be checked, without authorizing another PATCH.
+        del self.runs[1]
+        (self.root / "history/run-1.json").unlink()
+        self.restore(items=[], jobs=[self.not_started], accepted=True)
+
+    def test_started_cancelled_or_ambiguous_steps_in_an_older_attempt_block_resend(self):
+        old = dict(self.not_started, run_attempt=1)
+        released = {"name": PUBLISH, "status": "completed", "conclusion": "success"}
+        for change in ({"conclusion": "cancelled"}, {"steps": []}, {"steps": [released]},
+                       {"steps": [dict(released, conclusion="failure")]},
+                       {"steps": [dict(released, conclusion="cancelled")]},
+                       {"steps": [dict(released, status="queued", conclusion="skipped")]},
+                       {"steps": [*old["steps"], dict(released, name=SAVED)]},
+                       {"steps": [*old["steps"], released]}, {"steps": [*old["steps"], *old["steps"]]},
+                       {"run_attempt": 2}, {"run_id": 65}, {"head_sha": "b" * 40}):
+            with self.subTest(change=change):
+                self.earlier["jobs"] = [{**old, **change}]
+                self.restore(items=[], jobs=[self.not_started], accepted=True)
+        for jobs, total in (([], 0), ([old], 2), ([old, old], 2)):
+            self.earlier = {"jobs": jobs, "total_count": total}
+            self.restore(items=[], jobs=[self.not_started], accepted=True)
 
     def test_restore_preserves_the_original_attempt_and_only_the_complete_file(self):
         target, calls = self.restore(accepted=True)

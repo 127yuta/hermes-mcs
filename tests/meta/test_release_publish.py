@@ -924,9 +924,10 @@ def test_packaged_plan_cannot_adopt_a_published_release_by_name(tmp_path, monkey
     assert not case.registrations
 
 
-def _draft_case(tmp_path, monkeypatch, *, response='timeout', published=True):
+def _draft_case(tmp_path, monkeypatch, *, response='timeout', published=True, **plan_over):
     """全添付を持つ下書きから1回だけPATCHし、応答とGitHubの実際の状態を別に決める。"""
-    case = _published_case(tmp_path, monkeypatch, github_release_id=None)
+    plan_over.setdefault('github_release_id', None)
+    case = _published_case(tmp_path, monkeypatch, **plan_over)
     monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '1')
     for item in (case.release, case.detail):
         item.update(draft=True, immutable=False)
@@ -963,6 +964,39 @@ def _draft_case(tmp_path, monkeypatch, *, response='timeout', published=True):
 
     monkeypatch.setattr(api, 'github_request', github)
     return case
+
+
+@pytest.mark.parametrize('phase', ['packaged', 'draft_created', 'assets_complete'])
+def test_signed_id_cannot_resend_after_loss_of_response_and_binding(tmp_path, monkeypatch, phase):
+    case = _draft_case(tmp_path, monkeypatch, published=False, phase=phase, github_release_id=42)
+    with pytest.raises(SystemExit, match='PUBLISH_INCOMPLETE'):
+        case.publish()
+    case.binding.unlink()
+    monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '2')
+    with pytest.raises(SystemExit, match='RELEASE_CONFLICT'):
+        case.publish()
+    assert case.calls.count('PATCH') == 1 and not case.binding.exists() and not case.obs.exists()
+
+
+@pytest.mark.parametrize('release_id', [None, 42])
+def test_first_publish_allowed_after_proven_unstarted_attempts(tmp_path, monkeypatch, release_id):
+    case = _draft_case(tmp_path, monkeypatch, github_release_id=release_id)
+    monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '3')
+    monkeypatch.setenv('GITHUB_SHA', 'c' * 40)
+    monkeypatch.setenv('MCS_PUBLISH_PROVEN_UNSTARTED', '123:3:' + 'c' * 40)
+    assert case.publish()['github_release_id'] == 42
+    assert case.calls.count('PATCH') == 1
+
+
+@pytest.mark.parametrize('marker', ['', '124:2:' + 'c' * 40, '123:1:' + 'c' * 40, '123:2:' + 'a' * 40, '123:2:'])
+def test_unstarted_evidence_must_match_publisher_run_attempt_and_sha(tmp_path, monkeypatch, marker):
+    case = _draft_case(tmp_path, monkeypatch)
+    monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '2')
+    monkeypatch.setenv('GITHUB_SHA', 'c' * 40 if not marker.endswith(':') else '')
+    monkeypatch.setenv('MCS_PUBLISH_PROVEN_UNSTARTED', marker)
+    with pytest.raises(SystemExit, match='RELEASE_ID_UNBOUND'):
+        case.publish()
+    assert not case.calls and not case.binding.exists() and not case.obs.exists()
 
 
 @pytest.mark.parametrize('response', ['timeout', (502, None), (200, None)])

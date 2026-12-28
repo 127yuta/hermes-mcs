@@ -447,6 +447,15 @@ def _publish_identity(plan):
             'publisher_run_id': _env_positive('GITHUB_RUN_ID')}
 
 
+def _first_publish_step(run, attempt):
+    """再試行では全先行回で公開処理が未開始だったことを同じ実行の直前ステップで検証する。"""
+    if attempt == 1:
+        return True
+    publisher_sha = os.environ.get('GITHUB_SHA', '')
+    return bool(re.fullmatch('[a-f0-9]{40}', publisher_sha)
+                and os.environ.get('MCS_PUBLISH_PROVEN_UNSTARTED') == f'{run}:{attempt}:{publisher_sha}')
+
+
 def _check_evidence(doc, result, specs, *, schema):
     """公開前の固定記録と公開後の観測を、同じ計画・予約・workflow runに束縛する。"""
     plan = result['publish_plan']
@@ -539,7 +548,8 @@ def publish(authorize_path, assets_dir, pins_path, output):
     binding, complete = _read_binding(output, result, specs)
     pinned_id = binding['github_release_id'] if binding else plan['github_release_id']
     # 先行attemptのrunnerが消失した場合も、一覧から公開前のIDを推測しない。
-    _require(pinned_id is not None or attempt == 1, 'RELEASE_ID_UNBOUND')
+    can_start = _first_publish_step(identity['publisher_run_id'], attempt)
+    _require(pinned_id is not None or can_start, 'RELEASE_ID_UNBOUND')
     gh_token = os.environ.get('GITHUB_TOKEN') or os.environ.get('GH_TOKEN')
     _require(gh_token, 'GITHUB_TOKEN_MISSING')
     repo = _api.github_repo_slug()
@@ -572,7 +582,8 @@ def publish(authorize_path, assets_dir, pins_path, output):
     _check_release(release, source, pinned_id, draft=draft)
     release_id = release['id']
     if draft:
-        _require(binding is None and plan['phase'] not in ('published_unverified', 'registered'),
+        # A signed ID identifies the release but does not prove an earlier PATCH was never sent.
+        _require(can_start and binding is None and plan['phase'] not in ('published_unverified', 'registered'),
                  'RELEASE_CONFLICT')
         present = _github_assets(repo, release_id, gh_token, specs, partial=True)
         for name in sorted(specs.keys() - present.keys()):
