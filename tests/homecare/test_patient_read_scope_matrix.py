@@ -5,6 +5,7 @@ mix in office-wide rows, which neither the declaration nor the central guard not
 staff member, the day and the facility, and every text of the out-of-scope one carries a mark — fully synthetic."""
 import json
 import time
+from datetime import date
 
 import pytest
 
@@ -165,8 +166,10 @@ def _seed(db, actor, patient_id, facility_id, text):
                                actor=actor)
     absence = absences.create(db, {"patient_id": patient_id, "kind": "hospital", "started_on": TODAY, "note": text},
                               actor=actor)["absence_id"]
+    # Keep today's one planned visit per patient, even when the test runs on Monday.
+    next_weekday = (date.fromisoformat(TODAY).weekday() + 1) % 7
     series.create(db, REGISTRY, {"patient_id": patient_id, "kind": "pharmacy.home_visit", "staff_id": actor,
-                                 "rule": "weekly", "weekday": 0, "start_date": TODAY, "note": text}, actor=actor)
+                                 "rule": "weekly", "weekday": next_weekday, "start_date": TODAY, "note": text}, actor=actor)
     coverages.create(db, {"patient_id": patient_id, "kind": "medical", "started_on": TODAY, "confirmed_on": TODAY,
                           "confirmed_method": "card", "note": text}, actor=actor)
     organization = organizations.create(db, {"name": "合成医院", "kind": "medical", "phone": "000"},

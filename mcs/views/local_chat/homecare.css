@@ -1185,7 +1185,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .pharmacy-flow-context > :first-child { font-weight: 650; }
 .pharmacy-flow-note:not(:empty) { color: var(--warn-ink); }
 .pharmacy-flow-links {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; padding: 5px;
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--space-4); padding: var(--space-4);
 }
 .pharmacy-flow-links > * {
   display: grid; place-content: center; min-height: var(--size-44); padding: var(--space-4); text-align: center;
@@ -1197,7 +1197,8 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 -3px var(--accent);
 }
 @container pharmacy-flow (width < 27rem) {
-  .pharmacy-flow-links { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pharmacy-flow-links { display: flex; flex-wrap: wrap; }
+  .pharmacy-flow-links > * { flex: 1 1 30%; min-width: 0; }
 }
 .pharmacy-day-flow { min-width: 0; }
 .pharmacy-day-flow[open] { flex: 1 1 100%; }
@@ -3402,7 +3403,9 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 .visit-report-key-held { white-space: pre-wrap; color: var(--ink); }
 .visit-report-result { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-4) var(--space-12); }
 .visit-report-result > p { flex-basis: 100%; margin: 0; }
-.visit-report-set { display: grid; gap: var(--space-8); min-width: 0; }
+.visit-report-result-list, .visit-report-set { display: grid; gap: var(--space-8); min-width: 0; }
+.visit-report-result-list > button { justify-self: start; }
+.record-result:has(> .visit-report-run[data-tone="done"]) { color: var(--done-ink); background: var(--done-bg); }
 .visit-report-set h4 { margin: 0; }
 .visit-report-set-list, .visit-report-run { display: grid; gap: var(--space-8); margin: 0; padding: 0; list-style: none; }
 .visit-report-set-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-4) var(--space-12); }

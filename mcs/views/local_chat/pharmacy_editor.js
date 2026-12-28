@@ -618,7 +618,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
         ...[kind, grid.rps()[0].inputs.form, grid.rows()[0].inputs.potency].map(select => el("p", select.title))));
 
   // ---- The rail: the next step with the one green button, what will change, and what comes after.
-  const save = el("button", current ? "保存" : "登録", "button button-primary", {type: "submit"});
+  const editLabel = "保存前に確認";
+  const save = el("button", current ? editLabel : "登録前に確認", "button button-primary", {type: "submit"});
   const resend = el("button", "同じ内容で再送", "button button-primary rx-resend", {type: "button", hidden: true});
   const nextText = el("p", "", "rx-next-text hc-caution", {id: `rx-next-text-${++recordControlId}`});
   const outlook = el("section", null, "rx-outlook", {"aria-label": "前回との違い"});
@@ -1363,7 +1364,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     {label: "前回Do", hint: "P", keys: ["p", "P"], disabled: doButton.hidden || doButton.disabled, run: () => doButton.onclick()},
     {label: originalButton.textContent, hint: "G", keys: ["g", "G"], run: () => {stages.select("lines"); originalButton.focus(); originalButton.click();}},
     {label: "服用開始日をまとめて入れる", hint: "S", keys: ["s", "S"], run: () => focusField(startAll)},
-    {label: current ? "確かめて保存" : "確かめて登録", hint: "Ctrl+Enter", keys: [], run: () => submit()},
+    {label: save.textContent, hint: "Ctrl+Enter", keys: [], run: () => submit()},
   ], back);
 
   // ---- Keys: one listener for the whole workspace (design 3.4).
@@ -1954,7 +1955,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         showState();
         throw error;
       }
-    });
+    }, editLabel);
     lock(false);
   };
   form.onsubmit = event => {event.preventDefault(); return submit();};

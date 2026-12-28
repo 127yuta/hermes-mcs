@@ -271,7 +271,7 @@ async function checkReadFocusDatesAndStop() {
     h.writes["pharmacy/prescription.preview"] = () => ({ok: false, data: {error: "scan_expired"}});
     await submit(form);
     assert.match(content(form), /期限が切れました.*撮り直し/);
-    assert.ok(button(form, "登録").disabled && form.querySelector(".rx-read-next").disabled);
+    assert.ok(button(form, "登録前に確認").disabled && form.querySelector(".rx-read-next").disabled);
     assert.equal(h.press(form, "F8").defaultPrevented, false);
     assert.equal(h.created().length, 0);
   } finally {h.restore();}

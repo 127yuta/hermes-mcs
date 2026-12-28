@@ -950,7 +950,7 @@ async function checkPrescriptionPendingRegistration() {
       assert.ok(retry.hidden);
       if (change === "none") {
         assert.equal(form.querySelector(".rx-main-area").inert, false);
-        assert.equal(save.textContent, "保存");
+        assert.equal(save.textContent, "保存前に確認");
       }
     } finally {sandbox.crypto = crypto; h.restore();}
   }

@@ -56,7 +56,7 @@ async function checkReadRegister() {
     const form = area.querySelector("form"), issued = form.querySelector('[name="issued_on"]');
     const day = issued.closest(".rx-kind-field");
     assert.match(content(area), /未保存の処方が1件/);
-    assert.ok(!button(form, "登録").disabled);
+    assert.ok(!button(form, "登録前に確認").disabled);
     const rp = form.grid.rps()[0], usage = rp.inputs.usage;
     assert.equal(rp.directions.selected(), null);
     assert.equal(usage.getAttribute("aria-describedby"), rp.querySelector(".rx-read-text").id);
@@ -460,7 +460,7 @@ async function checkReadFailure() {
       h.writes["pharmacy/prescription.preview"] = () => ({ok: false, data: {error}});
       await submit(form);
       assert.match(content(form), pattern, error);
-      assert.equal(button(form, "登録").disabled, stopped, error);
+      assert.equal(button(form, "登録前に確認").disabled, stopped, error);
     }
     assert.equal(h.created().length, 0);
   } finally {h.restore();}

@@ -332,7 +332,7 @@ def test_the_copy_panels_guidance_and_clipboard_fallback_match_the_recorded_beha
     # is the shared copyOrSelect, which the visit record's chart copy uses too (#1418).
     assert "copyOrSelect(record.text" in script
     assert "クリップボードに入れられませんでした" in script and "出力は記録済みです" in script
-    fallback = shared[shared.index("async function copyOrSelect"):]
+    fallback = shared[shared.index("hcNav.copyOrSelect = async function"):]
     fallback = fallback[:fallback.index("\n}\n")]
     assert "navigator.clipboard.writeText" in fallback
     assert "readOnly: true" in fallback and "field.select()" in fallback
