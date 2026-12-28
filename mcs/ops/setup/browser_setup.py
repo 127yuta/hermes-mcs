@@ -37,7 +37,8 @@ def _verify_account(adapter, ask) -> bool:
         if required:
             mcs_tenant.validate_config(mcs_util.HOME, cfg)
     except (OSError, ValueError, mcs_util.ProviderSettingsUnreadable):
-        print("  設定した薬局のMCSアカウントを確認できません。設定を確認してからやり直してください。")
+        print("  設定した薬局のMCSアカウントを確認できません。"
+              "「~/.local/bin/mcs setup」で同じアカウントの設定を確認してからやり直してください。")
         return False
     bound, status = mcs_account.resolve_account(cfg)
     if status == "alias_conflict" or isinstance(cfg, mcs_util.UnreadableConfig):

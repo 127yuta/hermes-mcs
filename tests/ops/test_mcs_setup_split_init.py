@@ -389,7 +389,8 @@ def test_split_init_never_treats_provider_failure_as_legacy_corruption(split, da
     assert {p: p.read_bytes() for p in root.rglob('*') if p.is_file()} == before
 
 
-def test_init_command_edits_split_without_touching_credentials(split, monkeypatch, capsys):
+@pytest.mark.parametrize("register", [False, True])
+def test_init_command_edits_split_without_touching_credentials(split, monkeypatch, capsys, register):
     import mcs_drug
     import safe_io
     import tenant_record
@@ -411,10 +412,12 @@ def test_init_command_edits_split_without_touching_credentials(split, monkeypatc
         published.append(path)
 
     monkeypatch.setattr(safe_io, 'publish_new_bytes', publish_binding)
-    assert mcs_setup.main(['init', '--yes', '--set', 'self_posts=true',
+    flags = ['--register-device'] if register else []
+    assert mcs_setup.main(['init', '--yes', *flags, '--set', 'self_posts=true',
                            '--set', 'semantic.daily_request_budget=5',
                            '--set', 'cloud_llm.provider="anthropic"']) == 0
-    assert published == markers and mcs_tenant.binding_required(root)
+    assert published == (markers if register else [])
+    assert mcs_tenant.binding_required(root) is register
     saved = _read(root, owners)
     assert saved['common']['self_posts'] is True
     assert saved['common']['cloud_llm']['provider'] == 'anthropic'

@@ -167,7 +167,8 @@ WIZARD = [
         ("runtime_mode", "choice:hermes,standalone", "hermes",
          "MCSの実行方法を選んでください", None),
         ("mcs_login_id", "req", None,
-         "薬局で共有するMCSのログインID（パスワードはここに入力しません）", None),
+         "薬局で共有するMCSのログインID（入力は非表示です。パスワードはここに入力しません）"
+         "\n  保存後は別の共有MCSアカウントに変更できません。", None),
     ]),
     ("外部チャットへの通知（任意）", [
         ("notify.interactive", "choice:off,slack,discord,lineworks", "off",
@@ -714,6 +715,38 @@ OPTIONAL_FEATURES = {
 }
 
 
+def _login_input(prompt: str) -> str:
+    """Hide terminal input. Redirected answers already have no terminal echo."""
+    import getpass
+    import sys
+    import warnings
+
+    if not sys.stdin.isatty():
+        return input(prompt)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            return getpass.getpass(prompt)
+    except (getpass.GetPassWarning, OSError):
+        _tell("ログインIDを非表示で入力できません。本人のターミナルでやり直してください。")
+        raise EOFError from None
+
+
+def confirm_login_id(login_id: str) -> bool:
+    """Check the first interactive login before any account or settings are saved."""
+    answer = _login_input(terminal_text(
+        "  初回の登録後は共有MCSアカウントを変更できません。\n"
+        "  確認のため、同じログインIDをもう一度入力してください（非表示、Ctrl+Cで中止）。\n"
+        "    設定項目: setup.confirm_login_id") + ": ").strip()
+    if answer.lower() in ("q", "quit", "中止"):
+        raise KeyboardInterrupt
+    if answer == login_id.strip():
+        return True
+    _tell("ログインIDが一致しません。設定・辞書・認証情報は保存していません。"
+          "共有アカウントのログインIDを確認して、mcs setup をやり直してください。")
+    return False
+
+
 def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_back=False, choice_labels=None):
     """One wizard item. Returns the value to store, or UNSET.
     `present`: the key exists in cfg (so cur=None is an explicit null)."""
@@ -728,7 +761,7 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
         default_label = "推奨"
     def label(value):
         return ("はい" if value else "いいえ") if kind == "bool" and isinstance(value, bool) else _fmt(value)
-    value_label = ("登録済み（非表示）" if key == "mcs_login_id" and cur is not None
+    value_label = ("入力済み（非表示）" if key == "mcs_login_id" and cur is not None
                    else "MCS のログインID（非表示）" if key == "drug_map.confirmed_by" and eff
                    else label(eff))
     if keep_null:
@@ -762,7 +795,7 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
     prompt = terminal_text(f"  {question}\n{info}    設定項目: {key}") + ": "
     while True:
         try:
-            raw = input(prompt).strip()
+            raw = (_login_input(prompt) if key == "mcs_login_id" else input(prompt)).strip()
             raw.encode("utf-8")
         except UnicodeError:
             _tell("    読み取れない文字が含まれています。もう一度入力してください。")
@@ -1213,15 +1246,22 @@ def _preview_cloud_transfers(cfg, key_presence, transfer_status, semantic, shown
     _tell(f"  外部AI合計費用上限: 1日 {daily_cap} / 1か月 {monthly_cap}（両方の上限を適用）")
 
 
-def show_tenant_scope() -> None:
+def show_tenant_scope(*, tenant_bound=True) -> None:
     """Explain the same device and account boundary for interactive and unattended setup."""
+    if not tenant_bound:
+        _tell("  このMacは事業所の端末として未登録です。今回の設定変更では登録しません。"
+              "\n  未登録でも共有MCSアカウントは切り替えられません。"
+              "\n  同じアカウントで薬局専用の端末として登録すると、事業所も職種も変更できません。"
+              "\n  登録する場合だけ次のコマンドを実行してください。"
+              "\n    mcs setup init --register-device")
+        return
     _tell("  このMacは1つの薬局専用です。"
           "\n  初期設定後は事業所も職種も変更できません。"
           "\n  共有MCSアカウントも切り替えられません。"
           "\n  同じ職員の認証情報の更新も職員交代もできます。")
 
 
-def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installation=False) -> bool:
+def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installation=False, tenant_bound=True) -> bool:
     """Show the selected destinations and writes; require an explicit answer before saving.
 
     ``new_installation``: this save publishes the first config, which also
@@ -1264,7 +1304,7 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     import notify_sender
     system_target = notify_sender.target(cfg, 'run_failed')
     _tell("\n1. 実行方法と通知先")
-    show_tenant_scope()
+    show_tenant_scope(tenant_bound=tenant_bound)
     _tell(f"  実行方法: {shown(mode)}")
     if account_setup.direct_setup(cfg):
         if cfg.get("remote_access"):

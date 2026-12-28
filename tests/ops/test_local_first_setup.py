@@ -210,6 +210,11 @@ class LocalSetupCommandTests(unittest.TestCase):
             self.assertTrue(interactive, "non-interactive setup should not ask for consent")
             return "はい" if "設定項目: setup.save" in prompt else ""
         self.stack.enter_context(patch("builtins.input", side_effect=respond))
+        def hidden(prompt):
+            self.assertTrue(interactive)
+            self.assertNotIn("synthetic", prompt)
+            return "synthetic" if "setup.confirm_login_id" in prompt else ""
+        self.stack.enter_context(patch("getpass.getpass", side_effect=hidden))
         self.stack.enter_context(patch.object(slack_channel_setup, "run_setup",
                                               side_effect=AssertionError("unexpected Slack setup")))
         save = self.stack.enter_context(patch.object(mcs_setup, "_init_save_config"))

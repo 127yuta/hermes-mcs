@@ -5,16 +5,25 @@ from contextlib import closing
 import json
 import sqlite3
 from threading import Barrier
+import time
+from types import SimpleNamespace
 
 import pytest
 
+import collection_diagnostics
 import history_retention
 import homecare_modules
 import homecare_settings
 import homecare_store
+import job_ops
 import ledger
 import ledger_schema
+import mcs_adapter
+import mcs_contract
+import mcs_tenant
+import run_check
 import tenant_database as tenant
+import tenant_record
 
 
 FIRST = "ab" * 16
@@ -161,6 +170,94 @@ def test_parallel_first_bind_preserves_one_winner(tmp_path, kind):
     with closing(sqlite3.connect(path)) as db:
         assert results.count(None) == 1
         assert tenant.read(db, kind) == next(value for value in results if value is not None)
+
+
+def _unavailable(request, **kwargs):
+    assert request["operation"] == "cdp_json"
+    raise TimeoutError
+
+
+@pytest.fixture
+def first_tick(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setattr(tenant_record, "device_directory", lambda root: tmp_path / "device")
+    monkeypatch.setattr(run_check, "HOME", str(tmp_path))
+    adapter = mcs_adapter.MCSAdapter(worker=_unavailable)
+    with closing(ledger.Ledger(str(data / "ledger.db"))) as log:
+        run_id = log.begin_run(None)
+        with pytest.raises(mcs_contract.BootstrapError) as failure:
+            adapter.bootstrap_token()
+        error = failure.value
+        collection_diagnostics.mark_stage(error, "unread")
+        run_check._fail_run(log, SimpleNamespace(no_notify=True), {"errors": []}, run_id,
+                            "failed", error, mcs_contract.describe_error(error), time.monotonic() + 90,
+                            alert="run_failed")
+        assert log.db.execute("SELECT kind FROM notify_outbox").fetchone()[0] == "run_failed"
+        yield log
+
+
+def test_install_before_login_can_resume_with_unsent_system_alert(first_tick, tmp_path):
+    db = first_tick.db
+    before = db.total_changes
+    assert tenant.check_legacy(db, "ledger", None)
+    assert not tenant.check_legacy(db, "ledger", 123, require_profile=True)
+    mcs_tenant.preflight(tmp_path, {}, {"mcs_login_id": "synthetic", "homecare": {"modules": ["pharmacy"]}})
+    assert db.total_changes == before
+    # A throttled tick has no alert of its own. The first one is suppressed without a target.
+    run_id = first_tick.begin_run(None)
+    first_tick.finish_run(run_id, "failed", "bootstrap_error: token bootstrap failed: BootstrapError")
+    db.execute("UPDATE notify_outbox SET state='suppressed',next_try=NULL")
+    assert tenant.check_legacy(db, "ledger", None)
+    db.execute("UPDATE runs SET status='ok' WHERE run_id=?", (run_id,))
+    assert not tenant.check_legacy(db, "ledger", None)
+
+
+def test_initial_failure_never_exempts_acquisition_or_unverified_notifications(first_tick):
+    db = first_tick.db
+    for mutation in (
+        "UPDATE runs SET status='ok'", "UPDATE runs SET status='running'",
+        "UPDATE runs SET snapshot_ts=1", "UPDATE runs SET error='network_error'",
+        "INSERT INTO patients(project_id) VALUES(1)",
+        "INSERT INTO message_acquisition(message_id) VALUES(1)",
+        "INSERT INTO artifacts(kind,content) VALUES('self_profile_v1','{}')",
+        "INSERT INTO fetch_jobs(kind,project_id) VALUES('history',1)",
+        "UPDATE notify_outbox SET kind='new_messages'", "UPDATE notify_outbox SET project_id=1",
+        "UPDATE notify_outbox SET state='accepted'", "UPDATE notify_outbox SET progress='{}'",
+        "UPDATE notify_outbox SET payload='not-json'",
+        "UPDATE notify_outbox SET payload=json_set(payload,'$.run_id',99)",
+        "UPDATE notify_outbox SET payload=json_set(payload,'$.run_id',json('true'))",
+        "UPDATE notify_outbox SET payload=json_set(payload,'$.detail','other')",
+        "UPDATE notify_outbox SET payload=json_set(payload,'$.stop.stage','history')",
+        "UPDATE notify_outbox SET payload=json_set(payload,'$.message_ids',json('[1]'))",
+        "DELETE FROM runs",
+    ):
+        db.execute("SAVEPOINT cases")
+        db.execute(mutation)
+        assert not tenant.check_legacy(db, "ledger", None), mutation
+        db.execute("ROLLBACK TO cases")
+        db.execute("RELEASE cases")
+
+
+def test_jobs_only_before_login_requires_a_matching_empty_discovery_retry(tmp_path):
+    adapter = mcs_adapter.MCSAdapter(worker=_unavailable)
+    with closing(ledger.Ledger(str(tmp_path / "ledger.db"))) as log:
+        for _ in range(2):
+            run_id = log.begin_run(None, kind="deep")
+            job_ops.seed_discovery(log)
+            result = {"errors": []}
+            job_ops.run_discovery(adapter, log, result, time.monotonic() + 120)
+            with pytest.raises(mcs_contract.MCSError) as failure:
+                adapter.self_profile()
+            result["errors"].append(f"self_profile: {type(failure.value).__name__}")
+            log.finish_run(run_id, "partial", "; ".join(result["errors"]))
+            assert tenant.check_legacy(log.db, "ledger", None)
+        for mutation in ("UPDATE fetch_jobs SET payload='{\"patient\":1}'",
+                         "UPDATE fetch_jobs SET updated_at=1", "UPDATE fetch_jobs SET next_try=1",
+                         "DELETE FROM fetch_jobs", "DELETE FROM runs WHERE run_id=1"):
+            log.db.execute(mutation)
+            assert not tenant.check_legacy(log.db, "ledger", None), mutation
+            log.db.rollback()
 
 
 def test_legacy_requires_the_configured_direct_account_across_all_profiles():

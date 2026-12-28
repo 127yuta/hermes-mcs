@@ -52,11 +52,13 @@ def _read(db, kind):
     try:
         rows = db.execute(f"SELECT {projection} AND typeof(created_at) IN ('integer','real') "
                           f"AND created_at>0 {source} LIMIT 2", (key,)).fetchall()
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as error:
         # An early schema can lack columns. It must still prove the binding is absent.
+        if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_ERROR:
+            raise
         if db.execute(f"SELECT 1 {source} LIMIT 1", (key,)).fetchone() is None:
             return None
-        raise
+        raise ValueError(_ERROR) from None
     if not rows:
         return None
     if len(rows) != 1 or rows[0][1] != 1:
@@ -69,18 +71,24 @@ def _read(db, kind):
 
 
 def read(db, kind) -> str | None:
-    """Return the sole binding, None if absent, or a fixed error for an ambiguous or unreadable store."""
+    """Read the sole binding. Keep I/O and locking errors distinct from invalid ownership data."""
     try:
         return _read(db, kind)
-    except (ValueError, RecursionError, sqlite3.Error):
+    except (ValueError, RecursionError):
         raise ValueError(_ERROR) from None
+
+
+def require_binding_schema(db, kind):
+    """A legacy database must already have the columns needed to store and verify a mark."""
+    table, column, _, projection = _STORAGE[kind]
+    db.execute(f"SELECT {column},created_at,{projection} FROM main.{table} LIMIT 0")
 
 
 def verify(db, kind, tenant_id) -> bool:
     """Accept only a valid, existing binding for this tenant, without starting a write."""
     try:
         return _valid_id(tenant_id) and read(db, kind) == tenant_id
-    except ValueError:
+    except (ValueError, sqlite3.Error):
         return False
 
 
@@ -124,6 +132,66 @@ def bind(db, kind, tenant_id) -> None:
         raise ValueError(_ERROR) from None
 
 
+def _startup_discovery_matches(db, discovery, last_deep):
+    """Only the global retry deferred during the last failed discovery can be pending."""
+    if discovery is None:
+        return db.execute("SELECT 1 FROM main.fetch_jobs LIMIT 1").fetchone() is None
+    jobs = db.execute(
+        "SELECT kind='discovery' AND project_id=0 AND message_id=0 AND parent_id IS NULL "
+        "AND payload='{}' AND state='pending' AND attempts=0 AND reason_code IS NULL "
+        "AND updated_at BETWEEN ? AND ? AND typeof(next_try) IN ('integer','real') "
+        "AND next_try>updated_at AND next_try>? "
+        "FROM main.fetch_jobs LIMIT 2", (*discovery, last_deep)).fetchall()
+    return len(jobs) == 1 and jobs[0][0] == 1
+
+
+def _startup_failures_only(db):
+    """Recognize the scheduler's pre-login failures, including its unsent system alerts."""
+    failed_ticks = {}
+    discovery = None
+    last_deep = None
+    for run_id, kind, status, error, started, finished, snapshot in db.execute(
+            "SELECT run_id,kind,status,error,started_at,finished_at,snapshot_ts FROM main.runs ORDER BY run_id"):
+        if (snapshot is not None or type(run_id) is not int or run_id <= 0
+                or not isinstance(started, (int, float)) or not isinstance(finished, (int, float))
+                or not 0 < started <= finished):
+            return False
+        if kind == "tick" and status == "failed" and error in (
+                "bootstrap_error: token bootstrap failed: MCSError",
+                "bootstrap_error: token bootstrap failed: BootstrapError"):
+            failed_ticks[run_id] = error
+        elif kind == "deep" and status == "partial":
+            # A jobs-only run defers discovery before attempting the profile. Until the
+            # retry is due, only the profile failure recurs. Alone it proves nothing.
+            if error == "discovery: bootstrap_error; self_profile: MCSError":
+                discovery = (started, finished)
+            elif discovery is None or error != "self_profile: MCSError":
+                return False
+            last_deep = started
+        else:
+            return False
+
+    if not _startup_discovery_matches(db, discovery, last_deep):
+        return False
+
+    # Alerts are throttled, so not every failure has one. Never accept a patient,
+    # orphaned or already delivered event, even when its kind says "run_failed".
+    for raw, unsent_failure in db.execute(
+            "SELECT payload,kind='run_failed' AND project_id IS NULL AND route='text' "
+            "AND state IN ('pending','suppressed') AND attempts=0 AND progress IS NULL "
+            "AND accepted_ref IS NULL FROM main.notify_outbox"):
+        if not unsent_failure:
+            return False
+        alert = _document(raw)
+        run_id = alert.get("run_id")
+        if type(run_id) is not int or run_id not in failed_ticks:
+            return False
+        if alert != {"run_id": run_id, "detail": failed_ticks.pop(run_id),
+                     "stop": {"stage": "unread", "category": "browser"}}:
+            return False
+    return True
+
+
 def _legacy_account_matches(db, account_id, require_profile):
     tables = {row[0] for row in db.execute("SELECT name FROM main.sqlite_master WHERE type='table'")}
     matched = False
@@ -143,12 +211,19 @@ def _legacy_account_matches(db, account_id, require_profile):
         return True
     if require_profile:
         return False
-    # A fresh ledger has schema and bookkeeping rows, but no acquisition records.
-    for table in ("runs", "patients", "messages", "artifacts", "attachments", "notify_outbox",
-                  "read_marks", "fetch_jobs", "message_metadata"):
-        if table in tables and db.execute(f"SELECT 1 FROM main.{table} LIMIT 1").fetchone():
-            return False
-    return True
+
+    def populated(table):
+        return table in tables and db.execute(f"SELECT 1 FROM main.{table} LIMIT 1").fetchone() is not None
+
+    # A fresh ledger may have bookkeeping rows, but never acquisition records.
+    records = ("patients", "messages", "artifacts", "attachments", "read_marks", "message_metadata",
+               "message_acquisition", "thread_read_marks", "message_revisions", "message_reaction_actors",
+               "message_reaction_actor_fetch")
+    if any(populated(table) for table in records):
+        return False
+    if populated("runs"):
+        return _startup_failures_only(db)
+    return not populated("notify_outbox") and not populated("fetch_jobs")
 
 
 def check_legacy(db, kind, account_id, *, require_profile=False) -> bool:

@@ -20,20 +20,40 @@ def _setup(monkeypatch, tmp_path):
     return cfg, tmp_path / 'c.json'
 
 
-def test_unverified_legacy_pair_stops_before_secrets(monkeypatch, tmp_path):
+@pytest.mark.parametrize("verified", [False, True])
+def test_legacy_pair_only_needs_proof_for_explicit_registration(monkeypatch, tmp_path, verified):
+    from contextlib import closing
+    import sqlite3
     import homecare_modules
     import homecare_store
     import ledger
-    _cfg, path = _setup(monkeypatch, tmp_path)
-    before = path.read_bytes()
+    import tenant_database
+    cfg, path = _setup(monkeypatch, tmp_path)
     (tmp_path / 'data').mkdir(exist_ok=True)
-    ledger.Ledger(str(tmp_path / 'data' / 'ledger.db')).close()
+    with closing(ledger.Ledger(str(tmp_path / 'data' / 'ledger.db'))) as writer:
+        if verified:
+            path.write_text(json.dumps({**cfg, "mcs_account_user_id": 434521}))
+            profile = {"sender_id": 434521, "sender_id_source": "users/self"}
+            writer.db.execute("INSERT INTO artifacts(kind,content,created_at) VALUES('self_profile_v1',?,1)",
+                              (json.dumps(profile),))
+            writer.db.commit()
     homecare_store.connect(tmp_path / 'data' / 'homecare.db', [homecare_modules.CORE]).close()
-    monkeypatch.setattr(mcs_setup, '_init_store_secrets', lambda *_: pytest.fail('credential storage'))
-    assert mcs_setup.main(['init', '--yes']) == 1
-    assert path.read_bytes() == before
-    assert not (tmp_path / tenant_record.NAME).exists()
+    # A routine edit does not require or attempt to bind a pair lacking the account proof.
+    assert mcs_setup.main(['init', '--yes', '--set', 'self_posts=true']) == 0
+    before = path.read_bytes()
+    assert json.loads(before)['self_posts'] is True
+    assert not mcs_tenant.registration_started(tmp_path)
+    if not verified:
+        monkeypatch.setattr(mcs_setup, '_init_store_secrets', lambda *_: pytest.fail('credential storage'))
+    assert mcs_setup.main(['init', '--yes', '--register-device']) == (0 if verified else 1)
+    if not verified:
+        assert path.read_bytes() == before
+    assert mcs_tenant.binding_required(tmp_path) is verified
     assert not (tmp_path / tenant_record.PENDING).exists()
+    for kind in ("ledger", "homecare"):
+        source = tmp_path / "data" / (kind + ".db")
+        with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db:
+            assert tenant_database.read(db, kind) == mcs_tenant.tenant_id(tmp_path)
 
 
 def test_init_preserves_competing_edit_after_confirmation(monkeypatch, tmp_path, capsys):
@@ -182,7 +202,7 @@ def test_init_interrupt_during_enrollment_keeps_config_and_restricts_retry(monke
     args = ['init', '--yes', '--set', 'self_posts=true']
     with monkeypatch.context() as scoped:
         _fail_publication_sync(scoped, tmp_path / marker, KeyboardInterrupt())
-        assert mcs_setup.main(args) == 130
+        assert mcs_setup.main([*args, '--register-device']) == 130
     out = capsys.readouterr().out
     assert '今回の変更は設定ファイルに保存していません' in out
     assert '認証情報や辞書の準備が済んでいる場合があります' in out
@@ -300,6 +320,7 @@ def test_init_preview_knows_whether_this_save_writes_the_review(monkeypatch, tmp
         path.unlink()
     seen = []
     monkeypatch.setattr(mcs_setup.setup_wizard, 'wizard', lambda current: current.update(cfg) or 1)
+    monkeypatch.setattr(mcs_setup.setup_wizard, 'confirm_login_id', lambda login: not existing and login == cfg['mcs_login_id'])
     monkeypatch.setattr(mcs_setup.setup_wizard, 'wizard_optional_features', lambda *_a, **_k: None)
     monkeypatch.setattr(mcs_setup.setup_wizard, 'confirm_save',
                         lambda *_a, **k: seen.append(k['new_installation']) and False)
@@ -324,8 +345,9 @@ def test_a_fresh_config_is_published_with_the_pending_review(monkeypatch, tmp_pa
     record = tmp_path / external_transfer.FILE_NAME
     if kind == 'valid':
         # an existing readable config is an existing installation: no record is added
-        assert not record.exists()
+        assert not record.exists() and not mcs_tenant.registration_started(tmp_path)
         return
+    assert mcs_tenant.binding_required(tmp_path)
     assert external_transfer.status(tmp_path)['state'] == 'pending'
     assert json.loads(path.read_text())['notify_target'] == 'local'
     out = capsys.readouterr().out

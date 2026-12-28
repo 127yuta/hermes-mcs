@@ -133,6 +133,17 @@ def check_environment(cfg: dict) -> tuple[list[str], list[str]]:
 # Every settable config key, grouped for a beginner walkthrough.
 
 
+def _recover_confirmed_account(cfg):
+    """A missing config can regain its confirmed account after the wizard supplies the login."""
+    try:
+        if mcs_tenant.restore_confirmed_id(HOME, cfg):
+            print("この端末で確認済みの薬局のMCSアカウントを使って、初期設定を再開します。")
+    except mcs_tenant.TenantError as error:
+        print(f"初期設定: {error} 今回の設定は保存していません。")
+        return False
+    return True
+
+
 def cmd_init(args) -> int:
     # Only the user's own init (its prompts or an explicit --yes) may choose
     # the every-collected-patient plugin scope; internal setups never do.
@@ -150,7 +161,10 @@ def cmd_init(args) -> int:
         return 1
     if initial_config[0].startswith('invalid') and not args.yes:
         print('設定ファイルを読み取れないか、形式が不正です。保存していません。'
-              'ファイルを確認して修正してください。対応する場合は `mcs_setup.py init --yes` で退避できます')
+              'ファイルを確認して修正してください。\n'
+              '退避して設定し直す場合は mcs setup init --yes に、元と同じ共有MCSログインIDを'
+              ' --login-id で、通知先を --notify-target で指定してください（外部通知なしは off）。\n'
+              '履歴にログインIDを残さない入力方法と退避の条件は mcs setup init --help で確認できます。')
         return 1
     try:
         mode_before = mcs_runtime.mode(cfg)
@@ -176,11 +190,7 @@ def cmd_init(args) -> int:
 
     if _init_apply_set_overrides(cfg, args.set):
         return 1
-    try:
-        if mcs_tenant.restore_confirmed_id(HOME, cfg):
-            print("この端末で確認済みの薬局のMCSアカウントを使って、初期設定を再開します。")
-    except mcs_tenant.TenantError as error:
-        print(f"初期設定: {error} 今回の設定は保存していません。")
+    if not _recover_confirmed_account(cfg):
         return 1
 
     # before any secret reaches Keychain/.env
@@ -220,6 +230,8 @@ def cmd_init(args) -> int:
     if not args.yes:
         try:
             wizard_step = setup_wizard.wizard(cfg)
+            if not _recover_confirmed_account(cfg):
+                return 1
             setup_wizard.wizard_optional_features(cfg)
         except (KeyboardInterrupt, EOFError):
             print("\n設定を中止しました。設定ファイルやパスワードは保存していません。"
@@ -274,16 +286,25 @@ def cmd_init(args) -> int:
     except ValueError as error:
         return slack_channel_setup.report_problem(error, root=HOME, saved=False)
     try:
-        mcs_tenant.preflight(HOME, before, cfg)
+        enroll = mcs_tenant.should_enroll(HOME, before, cfg, explicit=args.register_device)
+        if enroll:
+            mcs_tenant.preflight(HOME, before, cfg)
+        else:
+            mcs_tenant.validate_change(HOME, before, cfg)
+        old_login = before.get("mcs_login_id")
+        first_login = (not args.yes and enroll and not (isinstance(old_login, str) and old_login.strip())
+                       and not mcs_tenant.registration_started(HOME))
     except mcs_tenant.TenantError as error:
         print(f"初期設定: {error} 今回の設定・辞書・認証情報は保存していません。")
         return 1
     if args.yes:
-        setup_wizard.show_tenant_scope()
+        setup_wizard.show_tenant_scope(tenant_bound=enroll)
     else:
         import cloud_cli
+        if first_login and not setup_wizard.confirm_login_id(cfg["mcs_login_id"]):
+            return 1
         # a missing config is published with the pending facility review (_init_save_config)
-        if not setup_wizard.confirm_save(cfg, plugin_profile=getattr(args, "plugin_profile", None),
+        if not setup_wizard.confirm_save(cfg, tenant_bound=enroll, plugin_profile=getattr(args, "plugin_profile", None),
                                          key_presence=cloud_cli.pending_key_presence(HOME),
                                          new_installation=initial_config[0] == "missing"):
             print("設定を中止しました。設定ファイル・辞書・認証情報は保存していません。")
@@ -904,15 +925,17 @@ class _SetupParser(JapaneseArgumentParser):
 
 
 _INIT_GUIDE = r"""対話なしで設定する場合（bash / zsh）
-パスワードをコマンドへ直接書かず、下の read で非表示入力してEnterを押します。
+ログインIDとパスワードをコマンドへ直接書かず、下の read で順に非表示入力してEnterを押します。
+入力した値はシェルのコマンド履歴に残りません。
 薬局で共有するMCSのログインIDを指定します。初期設定後は別のアカウントに切り替えられません。
 新規設定では外部チャットには通知しません。
 
+  read -r -s MCS_SETUP_LOGIN_ID
   read -r -s MCS_SETUP_PASSWORD
   export MCS_SETUP_PASSWORD
   mcs setup init --yes \
-    --login-id you@example.com
-  unset MCS_SETUP_PASSWORD
+    --login-id "$MCS_SETUP_LOGIN_ID"
+  unset MCS_SETUP_PASSWORD MCS_SETUP_LOGIN_ID
   mcs setup accounts
 
 --yes は固定URLの有効化や職員登録を行いません。続きは管理者本人が操作します。
@@ -920,6 +943,13 @@ _INIT_GUIDE = r"""対話なしで設定する場合（bash / zsh）
 
 設定ファイルが壊れているとき
 通常は処理を止めます。
+元と同じ共有MCSログインIDを上の read で入力し、通知先も --notify-target で指定します。
+外部通知を使わない場合は、上の mcs setup init の行を次に置き換えてください。
+
+  mcs setup init --yes \
+    --login-id "$MCS_SETUP_LOGIN_ID" \
+    --notify-target off
+
 --yes では元のファイルを config.json.corrupt-<日時> にコピーします。
 1 MiB超・読取不能・FIFO・複数ハードリンクのときは退避せず停止します。
 コピーや保存に失敗した場合は、案内に従って状態を確認してください。
@@ -939,10 +969,12 @@ def build_parser() -> argparse.ArgumentParser:
                     "  mcs setup remote-enroll --help  端末の追加方法を確認")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="操作")
     p = sub.add_parser(
-        "init", help="質問に答えて初期設定を保存します",
+        "init", help="質問に答えて初期設定を保存します", allow_abbrev=False,
         description="案内に沿って初期設定を保存します。mcs setup と同じ操作です。",
         epilog=_INIT_GUIDE)
     p.add_argument("--login-id", help="薬局で共有するMCSのログインID")
+    p.add_argument("--register-device", action="store_true",
+                   help="利用中の未登録のMacを同じMCSアカウントで薬局専用に登録します。登録後は事業所も職種も変更できません")
     p.add_argument("--runtime-mode", choices=("hermes", "standalone"),
                    help='実行方法を指定します（省略すると現在の設定を保持）')
     p.add_argument("--recovery-python",

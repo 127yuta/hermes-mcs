@@ -99,10 +99,10 @@ def test_interactive_slack_init_uses_the_wizard_profile_without_asking(monkeypat
     monkeypatch.setattr("builtins.input", lambda prompt="": pytest.fail("profile must not be asked again"))
     seen = []
     monkeypatch.setattr(setup_wizard, "confirm_save",
-                        lambda cfg, *, plugin_profile, key_presence=None, new_installation=False:
-                        seen.append((plugin_profile, new_installation)) or False)
+                        lambda cfg, *, plugin_profile, key_presence=None, new_installation=False, tenant_bound=True:
+                        seen.append((plugin_profile, new_installation, tenant_bound)) or False)
     assert mcs_setup.main(["init"]) == 130
-    assert seen == [("ops", False)]
+    assert seen == [("ops", False, False)]
 
 
 def test_init_profile_mismatch_stops_before_any_secret_write(monkeypatch, tmp_path, capsys):
@@ -492,7 +492,10 @@ def test_init_stops_on_invalid_config(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(mcs_setup.sys, "argv", ["mcs_setup", "init"])
     assert mcs_setup.main() == 1
     assert (tmp_path / "c.json").read_text() == '{"mcs_login_id": "u1",'
-    assert "init --yes" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "init --yes" in output and "元と同じ共有MCSログインID" in output
+    assert "--login-id" in output and "--notify-target" in output and "off" in output
+    assert "mcs setup init --help" in output and "u1" not in output
     assert not list(tmp_path.glob("c.json.corrupt-*"))
 
 

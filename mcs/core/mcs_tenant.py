@@ -1,7 +1,7 @@
 """Bind a pharmacy installation once. Staff, provider settings and the office display name are independent."""
 from __future__ import annotations
 
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 import os
 from pathlib import Path
 import secrets
@@ -15,6 +15,11 @@ from tenant_record import CHANGED, INVALID, NAME, PENDING, TenantError, login_di
 _DB_FILES = (("ledger", "ledger.db"), ("homecare", "homecare.db"))
 _WRONG_DATA = "この事業所の台帳と確認できません。初期設定と台帳の組み合わせを確認してください。"
 _INTERRUPTED = "事業所の初期設定が途中です。同じアカウントで初期設定を完了してください。"
+_BUSY = "台帳を使用中です。処理が終わってから初期設定をやり直してください。"
+
+
+class TenantDatabaseError(TenantError):
+    """An unreadable association or unrelated ledger, distinct from a damaged device record."""
 
 
 def _record(root):
@@ -33,6 +38,23 @@ def tenant_id(root):
 
 def binding_required(root):
     return tenant_id(root) is not None
+
+
+def registration_started(root):
+    """Check the two installation records without treating unfinished setup as a usable identity."""
+    root = Path(root)
+    return tenant_record.read(root / PENDING) is not None or tenant_record.read(root / NAME) is not None
+
+
+def should_enroll(root, before, after, *, explicit=False):
+    """Initial login binds the device. Ordinary edits of a legacy installation never opt it in."""
+    login = after.get("mcs_login_id")
+    if not isinstance(login, str) or not login.strip():
+        if explicit:
+            raise TenantError("登録する薬局の共有MCSアカウントを指定してください。")
+        return False
+    old = before.get("mcs_login_id")
+    return explicit or not (isinstance(old, str) and old.strip()) or registration_started(root)
 
 
 def _account(cfg):
@@ -74,7 +96,8 @@ def restore_confirmed_id(root, cfg):
     Only the already approved value for the same login can fill a missing field.
     Never replace a value supplied by the operator or by the legacy alias.
     """
-    if ("mcs_account_user_id" in cfg or not isinstance(cfg.get("stamps", {}), dict)
+    if (not isinstance(cfg.get("mcs_login_id"), str) or not cfg["mcs_login_id"].strip()
+            or "mcs_account_user_id" in cfg or not isinstance(cfg.get("stamps", {}), dict)
             or "account_user_id" in cfg.get("stamps", {})):
         return False
     root = Path(root)
@@ -106,12 +129,20 @@ def validate_change(root, before, after, *, confirm=False):
         new_login = after.get("mcs_login_id")
         if not isinstance(new_login, str) or old_login.strip() != new_login.strip():
             raise TenantError(CHANGED)
+    import mcs_account
+    if mcs_account.resolve_account(before)[1] == "alias_conflict":
+        # Only the canonical id may survive removal of a conflicting legacy alias.
+        if (mcs_account.resolve_account(after)[1] != "bound"
+                or _account(after) != before["mcs_account_user_id"]):
+            raise TenantError(CHANGED)
+        return
     previous = _account(before)
     if previous is not None and previous != _account(after):
         raise TenantError(CHANGED)
 
 
 def _check_old(db, kind, record, *, require_profile=False):
+    tenant_database.require_binding_schema(db, kind)
     existing = tenant_database.read(db, kind)
     if existing is not None:
         if existing != record["tenant_id"]:
@@ -120,26 +151,59 @@ def _check_old(db, kind, record, *, require_profile=False):
         raise TenantError(_WRONG_DATA)
 
 
+def _populated_file(path):
+    if path.parent.is_symlink():
+        raise TenantError(_WRONG_DATA)
+    if not os.path.lexists(path):
+        return False
+    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+        raise TenantError(_WRONG_DATA)
+    if path.stat().st_size:
+        return True
+    if any(os.path.lexists(str(path) + suffix) for suffix in ("-journal", "-wal", "-shm")):
+        raise TenantError(_WRONG_DATA)
+    return False
+
+
 def _candidates(root, record):
     """Reject an unrelated pair before writing an enrollment intent."""
     sources = {}
-    if (root / "data").is_symlink():
-        raise TenantError(_WRONG_DATA)
     for kind, filename in _DB_FILES:
         path = root / "data" / filename
-        if not os.path.lexists(path):
-            continue
-        if path.parent.is_symlink() or path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
-            raise TenantError(_WRONG_DATA)
-        if not path.stat().st_size:
-            continue
-        sources[kind] = path
+        if _populated_file(path):
+            sources[kind] = path
     if "homecare" in sources and "ledger" not in sources:
         raise TenantError(_WRONG_DATA)
     for kind, path in sources.items():
         with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
             _check_old(db, kind, record, require_profile="homecare" in sources)
     return sources
+
+
+@contextmanager
+def _registration_lock(root):
+    """Wait briefly for a collector, then check the update/restore fence while holding run.lock."""
+    import writer_lock
+    data = root / "data"
+    if data.is_symlink():
+        raise TenantError(_WRONG_DATA)
+    if not data.is_dir():
+        yield
+        return
+    lock, _ = writer_lock.poll_run_lock(1.0, acquire=lambda: writer_lock.acquire_run_lock(str(data / "run.lock")))
+    if lock is None:
+        raise TenantError(_BUSY)
+    try:
+        if writer_lock.writer_blocked(root=root):
+            raise TenantError("更新または復元が保留中です。完了後に初期設定をやり直してください。")
+        yield
+    finally:
+        os.close(lock)
+
+
+def _registration_error(error):
+    code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+    return TenantError(_BUSY if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) else _WRONG_DATA)
 
 
 def preflight(root, before, cfg):
@@ -152,11 +216,12 @@ def preflight(root, before, cfg):
     record = tenant_record.read(root / PENDING)
     try:
         # A previous interrupted registration is the only case in which either file may have a mark.
-        _candidates(root, record or {"account_id": _account(cfg), "tenant_id": None})
+        with _registration_lock(root):
+            _candidates(root, record or {"account_id": _account(cfg), "tenant_id": None})
     except TenantError:
         raise
-    except (OSError, sqlite3.Error, ValueError):
-        raise TenantError(_WRONG_DATA) from None
+    except (OSError, sqlite3.Error, ValueError) as error:
+        raise _registration_error(error) from None
 
 
 def verify_enrollment(path, db, kind, record):
@@ -168,7 +233,7 @@ def verify_enrollment(path, db, kind, record):
             or not record or tenant_record.read(root / PENDING) != record or os.path.lexists(root / NAME)):
         raise TenantError(_WRONG_DATA)
     tenant_record.check_device(root, record)
-    _check_old(db, kind, record, require_profile=(root / "data/homecare.db").exists())
+    _check_old(db, kind, record, require_profile=_populated_file(root / "data/homecare.db"))
 
 
 def _bind_existing(root, record, sources, stack):
@@ -207,17 +272,7 @@ def enroll(root, cfg):
                    "login_sha256": login_digest(cfg.get("mcs_login_id"), ident), "account_id": _account(cfg)}
     _check(pending, cfg)
     try:
-        with ExitStack() as stack:
-            if (root / "data").is_symlink():
-                raise TenantError(_WRONG_DATA)
-            if (root / "data").is_dir():
-                import writer_lock
-                lock = writer_lock.acquire_run_lock(str(root / "data" / "run.lock"))
-                if lock is None:
-                    raise TenantError("台帳を使用中です。処理が終わってから初期設定をやり直してください。")
-                stack.callback(os.close, lock)
-                if writer_lock.writer_blocked(root=root):
-                    raise TenantError("更新または復元が保留中です。完了後に初期設定をやり直してください。")
+        with _registration_lock(root), ExitStack() as stack:
             sources = _candidates(root, pending)
             if not os.path.lexists(root / PENDING):
                 tenant_record.save(root / PENDING, pending, new=True)
@@ -227,8 +282,8 @@ def enroll(root, cfg):
             _finish(root)
     except TenantError:
         raise
-    except (OSError, sqlite3.Error, ValueError, RuntimeError):
-        raise TenantError(_WRONG_DATA) from None
+    except (OSError, sqlite3.Error, ValueError, RuntimeError) as error:
+        raise _registration_error(error) from None
 
 
 def _finish(root):
@@ -297,12 +352,14 @@ def opening(path, db, kind, *, create=False):
             if ident is not None and assigned != ident:
                 raise TenantError(_WRONG_DATA)
             ident = assigned
-    if ident is None:
-        if root is not None and tenant_database.read(db, kind) is not None:
-            raise TenantError(_WRONG_DATA)
+    if ident is None and root is None:
         return None
-    if create and not db.execute("PRAGMA main.page_count").fetchone()[0]:
+    if ident is not None and create and not db.execute("PRAGMA main.page_count").fetchone()[0]:
         return ident
-    if not tenant_database.verify(db, kind, ident):
-        raise TenantError(_WRONG_DATA)
+    try:
+        assigned = tenant_database.read(db, kind)
+    except ValueError:
+        raise TenantDatabaseError(_WRONG_DATA) from None
+    if assigned != ident:
+        raise TenantDatabaseError(_WRONG_DATA)
     return None

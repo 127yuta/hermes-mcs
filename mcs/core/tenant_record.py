@@ -13,6 +13,7 @@ import safe_io
 
 NAME = ".machisoi-tenant.json"
 PENDING = ".machisoi-tenant.pending"
+_DEVICE_DIRECTORY = Path("/Users/Shared/.machisoi-tenant")
 LIMIT = 4096
 INVALID = "この端末の事業所を確認できません。初期設定の記録を確認してください。"
 CHANGED = "この端末では初期設定と異なる事業所やMCSアカウントに切り替えられません。"
@@ -74,8 +75,15 @@ def device_directory(root):
     """Only the supported macOS install under the account's real home can reserve this Mac."""
     if sys.platform == "darwin":
         import pwd
-        if root.absolute() == Path(pwd.getpwuid(os.geteuid()).pw_dir) / ".mcs":
-            return Path("/Users/Shared/.machisoi-tenant")
+        try:
+            standard = Path(pwd.getpwuid(os.geteuid()).pw_dir) / ".mcs"
+            # Setup resolves the installation path. Later commands can still use its symlink.
+            if root.absolute() == standard or root.samefile(standard):
+                return _DEVICE_DIRECTORY
+        except FileNotFoundError:
+            return None
+        except (KeyError, OSError):
+            raise TenantError(INVALID) from None
     return None
 
 

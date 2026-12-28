@@ -241,19 +241,100 @@ def test_consent_precedes_dictionary_secrets_config_and_integration(monkeypatch,
     assert json.loads((tmp_path / "c.json").read_text())["trickle_pages"] == 7
 
 
-def test_yes_preserves_no_new_questions_contract(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize("register", [False, True])
+def test_yes_preserves_no_new_questions_contract(monkeypatch, tmp_path, capsys, register):
     _init_env(monkeypatch, tmp_path, _existing_slack_settings())
     monkeypatch.setattr(setup_wizard, "wizard", lambda *a, **k: pytest.fail("wizard question"))
     monkeypatch.setattr(setup_wizard, "confirm_save", lambda *a, **k: pytest.fail("new consent question"))
     monkeypatch.setattr(setup_wizard, "wizard_drug_map", lambda *a, **k: pytest.fail("dictionary question"))
     monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("input question"))
-    assert mcs_setup.main(["init", "--yes"]) == 0
-    _assert_tenant_scope(capsys.readouterr().out)
+    flags = ["--register-device"] if register else []
+    assert mcs_setup.main(["init", "--yes", *flags]) == 0
+    assert mcs_tenant.binding_required(tmp_path) is register
+    output = capsys.readouterr().out
+    if register:
+        _assert_tenant_scope(output)
+    else:
+        assert "未登録" in output and "mcs setup init --register-device" in output
+        assert "このMacは1つの薬局専用" not in output
+
+
+def test_device_registration_cannot_be_abbreviated(capsys):
+    with pytest.raises(SystemExit) as error:
+        mcs_setup.build_parser().parse_args(["init", "--yes", "--register"])
+    assert error.value.code == 2
+    assert "認識できない引数" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("case", ["new", "mismatch", "recover", "wrong-recovery", "legacy", "register"])
+def test_interactive_initial_login_and_legacy_registration(monkeypatch, tmp_path, capsys, case):
+    import api_key_setup
+
+    login = "synthetic-private-login"
+    cfg = {"mcs_login_id": login, "mcs_account_user_id": 434521, "notify_target": "local"}
+    _init_env(monkeypatch, tmp_path, cfg)
+    path = tmp_path / "c.json"
+    if case in ("recover", "wrong-recovery"):
+        mcs_tenant.enroll(tmp_path, cfg)
+    if case not in ("legacy", "register"):
+        path.unlink()
+    previous = mcs_tenant.tenant_id(tmp_path)
+    prompts, writes = [], []
+
+    def hidden(prompt):
+        assert login not in prompt
+        confirm = "setup.confirm_login_id" in prompt
+        assert confirm or "mcs_login_id" in prompt
+        prompts.append("confirm" if confirm else "login")
+        if case == "wrong-recovery" or case == "mismatch" and confirm:
+            return "synthetic-wrong-login"
+        return "" if case in ("legacy", "register") else login
+
+    def answer(prompt):
+        assert "ログインID" not in prompt and login not in prompt
+        if "setup.save" in prompt:
+            prompts.append("save")
+            return "はい"
+        return ""
+
+    monkeypatch.setattr(mcs_setup.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(mcs_setup.getpass, "getpass", hidden)
+    monkeypatch.setattr("builtins.input", answer)
+    monkeypatch.setattr(setup_wizard, "wizard_optional_features", lambda _: None)
+    monkeypatch.setattr(setup_wizard, "wizard_drug_map", lambda *a, **k: writes.append("dictionary"))
+    monkeypatch.setattr(mcs_setup, "_init_store_secrets", lambda *_: writes.append("credentials"))
+    monkeypatch.setattr(api_key_setup, "is_terminal", lambda: False)
+    monkeypatch.setattr(mcs_setup, "_offer_browser_sign_in", lambda: None)
+    monkeypatch.setattr(mcs_setup, "_offer_account_flow", lambda cfg: None)
+    flags = ["--register-device"] if case == "register" else []
+    result = mcs_setup.main(["init", "--set", "self_posts=true", *flags])
+    output = capsys.readouterr().out
+    assert not any(private in output for private in (login, "synthetic-wrong-login", "434521"))
+    if case in ("mismatch", "wrong-recovery"):
+        assert result == 1 and not writes and not path.exists()
+        assert "保存していません" in output
+        assert prompts == (["login", "confirm"] if case == "mismatch" else ["login"])
+        assert mcs_tenant.tenant_id(tmp_path) == previous
+        return
+    assert result == 0 and writes == ["dictionary", "credentials"]
+    assert prompts == (["login", "confirm", "save"] if case == "new" else ["login", "save"])
+    saved = json.loads(path.read_text())
+    assert saved["mcs_login_id"] == login and saved["self_posts"] is True
+    assert mcs_tenant.binding_required(tmp_path) is (case != "legacy")
+    if case == "legacy":
+        assert "未登録" in output and "mcs setup init --register-device" in output
+    else:
+        _assert_tenant_scope(output)
+    if case == "recover":
+        assert saved["mcs_account_user_id"] == 434521
+        assert mcs_tenant.tenant_id(tmp_path) == previous
 
 
 @pytest.mark.parametrize("flags", [
     None,
     ["--login-id", "synthetic-other-login"],
+    ["--register-device", "--login-id", "synthetic-other-login"],
+    ["--register-device", "--set", "mcs_account_user_id=434522"],
     ["--set", 'mcs_login_id="synthetic-other-login"'],
     ["--set", "mcs_login_id=null"],
     ["--set", "mcs_account_user_id=434522"],

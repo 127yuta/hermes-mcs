@@ -133,6 +133,16 @@ def test_existing_settings_are_protected_even_before_enrollment(install):
     assert not (root / MARKER).exists()
 
 
+def test_conflicting_legacy_alias_can_only_be_removed_in_favour_of_the_canonical_account(install):
+    root = install(enrolled=False, mcs_account_user_id=USER, stamps={"account_user_id": OTHER_USER})
+    _reject(root, {"mcs_account_user_id": OTHER_USER})
+    _reject(root, {"mcs_account_user_id": None, "stamps.account_user_id": None})
+    _reject(root, {"stamps.account_user_id": None, "mcs_login_id": OTHER_LOGIN})
+    saved = _accept(root, {"stamps.account_user_id": None})
+    assert saved["mcs_account_user_id"] == USER and "account_user_id" not in saved.get("stamps", {})
+    assert not (root / MARKER).exists()
+
+
 def test_only_browser_setup_can_confirm_the_account_once(install):
     root = install()
     marker = root / MARKER

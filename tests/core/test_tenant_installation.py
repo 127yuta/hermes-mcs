@@ -145,6 +145,7 @@ def test_only_an_already_confirmed_id_can_be_recovered_after_config_save_failure
     mcs_tenant.enroll(tmp_path, BASE)
     assert not mcs_tenant.restore_confirmed_id(tmp_path, BASE.copy())
     mcs_tenant.confirm_account(tmp_path, BOUND)
+    assert not mcs_tenant.restore_confirmed_id(tmp_path, {})
     with pytest.raises(mcs_tenant.TenantError):
         mcs_tenant.validate_config(tmp_path, BASE)
     other = {"mcs_login_id": FOREIGN["mcs_login_id"]}
@@ -159,6 +160,65 @@ def test_only_an_already_confirmed_id_can_be_recovered_after_config_save_failure
     assert mcs_tenant.restore_confirmed_id(tmp_path, corrected)
     assert corrected == BOUND
     mcs_tenant.enroll(tmp_path, corrected)
+
+
+def test_enrollment_requires_first_login_or_the_specific_opt_in(tmp_path):
+    assert not mcs_tenant.should_enroll(tmp_path, {}, {})
+    with pytest.raises(mcs_tenant.TenantError):
+        mcs_tenant.should_enroll(tmp_path, BASE, {}, explicit=True)
+    assert mcs_tenant.should_enroll(tmp_path, {"notify_target": "off"}, BASE)
+    assert not mcs_tenant.should_enroll(tmp_path, BASE, BASE)
+    assert mcs_tenant.should_enroll(tmp_path, BASE, BASE, explicit=True)
+    mcs_tenant.enroll(tmp_path, BASE)
+    assert mcs_tenant.should_enroll(tmp_path, BASE, BASE)
+
+
+def test_preflight_and_save_treat_an_empty_homecare_file_identically(device):
+    root, _ = device
+    data = root / "data"
+    data.mkdir()
+    ledger.Ledger(str(data / "ledger.db")).db.close()
+    empty = data / "homecare.db"
+    empty.touch()
+    mcs_tenant.preflight(root, {}, BASE)
+    mcs_tenant.enroll(root, BASE)
+    assert mcs_tenant.tenant_id(root) and empty.stat().st_size == 0
+    assert not (root / tenant_record.PENDING).exists()
+
+
+def test_legacy_homecare_needing_migration_never_reserves_a_slot(device):
+    root, slot = device
+    _new_db(root)
+    with closing(sqlite3.connect(root / "data/homecare.db")) as db:
+        db.execute("DROP TABLE homecare_settings")
+        db.commit()
+    for save in (lambda: mcs_tenant.preflight(root, BOUND, BOUND), lambda: mcs_tenant.enroll(root, BOUND)):
+        with pytest.raises(mcs_tenant.TenantError):
+            save()
+        assert not mcs_tenant.registration_started(root) and not slot.exists()
+        assert _marks(root) == {"ledger": None, "homecare": None}
+
+
+def test_preflight_can_retry_a_transient_lock_before_saving_anything(device, monkeypatch):
+    root, slot = device
+    _new_db(root)
+    attempts = []
+    acquire = writer_lock.acquire_run_lock
+
+    def delayed(path):
+        attempts.append(path)
+        return acquire(path) if len(attempts) > 1 else None
+
+    monkeypatch.setattr(writer_lock, "acquire_run_lock", delayed)
+    mcs_tenant.preflight(root, BOUND, BOUND)
+    assert attempts == [str(root / "data/run.lock")] * 2
+    assert not mcs_tenant.registration_started(root) and not slot.exists()
+    with closing(sqlite3.connect(root / "data/homecare.db")) as db:
+        db.execute("PRAGMA journal_mode=DELETE")
+        db.execute("BEGIN EXCLUSIVE")
+        with pytest.raises(mcs_tenant.TenantError, match="使用中"):
+            mcs_tenant.preflight(root, BOUND, BOUND)
+    assert not mcs_tenant.registration_started(root) and not slot.exists()
 
 
 def test_lock_fence_and_repeat_registration_preserve_the_old_pair(device):
