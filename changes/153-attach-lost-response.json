@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "配布物を添付した直後に応答が途切れても、同じファイルを再送しません",
+  "summary": "新規導入・Mac再導入専用の配布物をGitHubが受け付けた後、応答本文を取得できない場合も、直後に添付一覧を取得して内容を照合します。",
+  "upgrade": "利用者の操作は不要です。",
+  "details": [
+    "対象の版と添付、ファイルの内容を確かめられない場合や、応答に明らかな不一致がある場合は公開作業を止めます。"
+  ],
+  "refs": ["scripts/development/prepare_install_release.py", "scripts/development/release_publish_api.py"]
+}

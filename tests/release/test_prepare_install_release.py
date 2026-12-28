@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -184,6 +185,51 @@ class OperatorTest(unittest.TestCase):
         self.assertTrue(response.with_suffix(".verified").is_file())
         self.assertFalse(self.run_action("publish")["draft"])
         self.assertEqual(self.client.writes, [first, second, "publish"])
+
+    def upload_with_body(self, body, status=201):
+        upload = self.client.upload
+
+        def send(document, name, data):
+            def opener(request, *, timeout):
+                self.assertEqual(request.get_method(), "POST")
+                upload(document, name, request.data)
+                response = BytesIO(body(name))
+                response.status = status
+                return response
+
+            url = f"https://uploads.github.com/repos/{operator.REPO}/releases/{document['id']}/assets"
+            with patch.object(operator.github, "github_repo_slug", return_value=operator.REPO):
+                return operator.github.github_upload_asset(dict(document, upload_url=url), name, data,
+                                                           "synthetic", opener=opener)
+
+        return patch.object(self.client, "upload", send)
+
+    def test_empty_and_truncated_created_bodies_use_the_immediate_listing_once(self):
+        self.refresh()
+        first, second = self.files
+        with self.upload_with_body({first: b"", second: b'{"id":'}.__getitem__):
+            result = self.run_action("attach")
+            self.assertEqual(result["asset_ids"], {first: 81, second: 82})
+            self.assertEqual(self.run_action("attach"), result)
+        self.assertEqual(self.client.writes, [first, second])
+        self.assertEqual(len(list(self.folder.glob("*.verified"))), 2)
+        self.assertFalse(list(self.folder.glob("*.response")))
+
+    def test_invalid_created_document_is_not_a_lost_body(self):
+        self.refresh()
+        with self.upload_with_body(lambda name: b'{"state":"uploaded","name":"other"}'):
+            with self.assertRaisesRegex(operator.github.PublishApiError, "GITHUB_UPLOAD_INVALID"):
+                self.run_action("attach")
+        with self.assertRaisesRegex(FileExistsError, "reconcile_first"):
+            self.run_action("attach")
+        self.assertEqual(self.client.writes, [next(iter(self.files))])
+
+    def test_wrong_http_status_is_not_a_lost_created_body(self):
+        self.refresh()
+        with self.upload_with_body(lambda name: b"", 502):
+            with self.assertRaisesRegex(operator.github.PublishApiError, "GITHUB_STATUS_502"):
+                self.run_action("attach")
+        self.assertFalse(list(self.folder.glob("*.verified")))
 
     def test_missing_response_and_missing_get_never_allow_recovery_from_a_later_listing(self):
         self.refresh()

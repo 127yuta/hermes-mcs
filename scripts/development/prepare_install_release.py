@@ -196,7 +196,8 @@ def _write_once(folder, report, reason, operation, before, send, read):
     try:
         response = send()
     except github.PublishApiError as error:
-        if error.code not in ("TRANSPORT_ERROR", "GITHUB_PUBLISH_RESPONSE_MISSING") or error.status is not None:
+        missing = "GITHUB_PUBLISH_RESPONSE_MISSING" if operation == "publish" else "GITHUB_UPLOAD_RESPONSE_MISSING"
+        if error.code not in ("TRANSPORT_ERROR", missing) or error.status is not None:
             raise
         response = None
     except OSError:

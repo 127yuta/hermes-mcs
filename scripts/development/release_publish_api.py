@@ -516,6 +516,8 @@ def github_upload_asset(release, name, data, token, *, opener=None):
         headers={'content-type': 'application/octet-stream',
                  'content-length': str(len(data))},
         opener=opener, expect=(201,))
+    if doc is None:
+        raise PublishApiError('GITHUB_UPLOAD_RESPONSE_MISSING')
     if not isinstance(doc, dict) or doc.get('state') != 'uploaded' \
             or doc.get('name') != name:
         raise PublishApiError('GITHUB_UPLOAD_INVALID')
