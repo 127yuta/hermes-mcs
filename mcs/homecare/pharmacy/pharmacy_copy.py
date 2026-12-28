@@ -665,6 +665,26 @@ def _uncertain_members(before, after, exact, partner, uncertain_before, uncertai
     return member_uncertain_before, member_uncertain_after
 
 
+def _instruction_pairs(before, after, same_fold, exact, partner, left, right, arbitrary):
+    """Fill in uniquely identifiable dose pairs only after resolving the full courses."""
+    def same_product(i, j):
+        # A brand or strength switch can be a useful line diff without identifying the same drug.
+        return (same_fold(before[i], after[j])
+                and all(before[i].get(key) == after[j].get(key) for key in ("code_system", "drug_code"))
+                and comparable(before[i]) and comparable(after[j]))
+
+    pairs = {i + 1: j + 1 for j, i in enumerate(partner)
+             if i is not None and i not in left and j not in right and j not in arbitrary and same_product(i, j)}
+    if len(pairs) < min(len(before), len(after)) and (left or right or arbitrary):
+        # Keep proven pairs. A stable dose can distinguish two courses whose durations both
+        # changed, but never take row order as evidence if the remaining courses are twins.
+        free = set(range(len(after))) - {pos - 1 for pos in pairs.values()}
+        candidates = [(i, j) for i, old in enumerate(before) if i + 1 not in pairs
+                      for j in free if exact(old, after[j], COURSE_LENGTH_FIELDS) and same_product(i, j)]
+        pairs.update((i + 1, j + 1) for i, j in _unique_pairs(candidates))
+    return pairs
+
+
 def _course_details(previous, current, generics, ignored=(), *, include_line_pairs=False):
     """Line-level difference: added / not written this time / changed (before → after).
 
@@ -877,23 +897,17 @@ def _course_details(previous, current, generics, ignored=(), *, include_line_pai
         before, after, exact, partner, uncertain_before, uncertain_after)
 
     if with_instructions or include_line_pairs:
-        # A brand, strength or product switch can be a useful line diff without identifying the same drug.
-        def same_product(i, j):
-            return (same_fold(before[i], after[j])
-                    and all(before[i].get(key) == after[j].get(key) for key in ("code_system", "drug_code"))
-                    and comparable(before[i]) and comparable(after[j]))
+        matches, left, right = partner, member_uncertain_before, member_uncertain_after
+        if ignored and any(repeated(rows, i) for rows in (before, after) for i in range(len(rows))):
+            # The timeline draws duration separately. Instructions still use the full courses
+            # so the same prescription has the same evidence here and in the preview.
+            def full(old, line):
+                return exact(old, line, ())
 
-        pairs = {i + 1: j + 1 for j, i in enumerate(partner)
-                 if i is not None and i not in member_uncertain_before and j not in member_uncertain_after
-                 and j not in arbitrary and same_product(i, j)}
-        if len(pairs) < min(len(before), len(after)) and (member_uncertain_before or member_uncertain_after or arbitrary):
-            # A duration can distinguish twins on the timeline; a stable dose can distinguish them
-            # when both durations changed. Keep proven pairs. Never use row order as evidence.
-            excluded = () if ignored else COURSE_LENGTH_FIELDS
-            free = set(range(len(after))) - {pos - 1 for pos in pairs.values()}
-            candidates = [(i, j) for i, old in enumerate(before) if i + 1 not in pairs
-                          for j in free if exact(old, after[j], excluded) and same_product(i, j)]
-            pairs.update((i + 1, j + 1) for i, j in _unique_pairs(candidates))
+            _, matches, lo, hi, arbitrary = _match_course_lines(
+                before, after, full, same_code, same_generic, same_fold, same_base)
+            left, right = _uncertain_members(before, after, full, matches, lo, hi)
+        pairs = _instruction_pairs(before, after, same_fold, exact, matches, left, right, arbitrary)
         if include_line_pairs:
             result["line_pairs"] = pairs
         if with_instructions:

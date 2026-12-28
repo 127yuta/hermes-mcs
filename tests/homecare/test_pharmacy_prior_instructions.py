@@ -186,6 +186,19 @@ class TestPriorInstructions(TestCase):
         assert notice["previous_positions"] == notice["current_positions"] == [1]
         assert notice["changed_axes"] == ["quantity"] and not notice["uncomparable_axes"]
 
+    def test_one_unchanged_course_identifies_the_other_after_a_reorder(self):
+        previous = [line("合成薬甲", i, days=d) for i, d in enumerate((14, 7), 1)]
+        current = [line("合成薬甲", i, days=d) for i, d in enumerate((10, 14), 1)]
+        self.save(_instruction("packing", "line", 2, method="one_pack"), lines=previous)
+        packed = _instruction("packing", "line", 1, method="separate")
+        comparison = self.preview(self.values(packed, lines=current))["instruction_comparison"]
+        saved = self.save(packed, lines=current, issued_on="2026-12-22")
+        _, course = self.timeline(saved)
+        for items in (comparison["items"], course["instruction_changes"]):
+            change, = items
+            assert change["previous_positions"] == [2] and change["current_positions"] == [1]
+            assert change["changed_axes"] == ["method"] and not change["uncomparable_axes"]
+
     def test_same_doses_stay_distinct_when_both_durations_change(self):
         def packing(pos, method):
             return _instruction("packing", "line", pos, method=method)
