@@ -214,8 +214,12 @@ export function board(page, version, release = version.tag) {
     const control = id => page.locator("#demo-" + id);
     if (!shows("practice", release) && !await control("course").isVisible()) return;
     await page.setViewportSize(narrow);
-    const advance = async (action, index) => {
-      await control(action).press("Enter");
+    const advance = async (action, index, fromFocus = false) => {
+      if (fromFocus) {
+        assert(await control(action).evaluate(node => node === document.activeElement),
+          "lost keyboard focus before step " + index);
+        await page.keyboard.press("Enter");
+      } else await control(action).press("Enter");
       await control("hint").filter({hasText: index + " / 5"}).waitFor();
       assert(await fits(), "the guide is wider than the phone");
     };
@@ -259,12 +263,13 @@ export function board(page, version, release = version.tag) {
     await advance("course", 2);
     await advance("prev", 1);
     await source.waitFor();
-    await advance("next", 2);
-    await advance("next", 3);
+    await advance("next", 2, true);
+    await advance("next", 3, true);
     await prescriptions(3);
-    await advance("next", 4);
+    await advance("next", 4, true);
     await page.locator(".day-entries .day-planned-target").filter({hasText: "デモ 花子"}).first().waitFor();
-    await advance("next", 5);
+    await advance("next", 5, true);
+    assert(await control("next").evaluate(node => node === document.activeElement), "cannot finish the guide by keyboard");
     await memo.fill(entered.memo);
     await control("pause").click();
     await help();
@@ -675,13 +680,32 @@ async function checkQrDraft(page) {
   assert(await preview.isHidden() && await make.isHidden(), "the draft still includes a rejected choice");
   await choose("訂正");
   const edit = text => card.locator("textarea").fill(text);
+  assert(await save.isDisabled(), "choosing to edit should not adopt the original");
+  await edit("   ");
+  assert(await save.isDisabled(), "a blank correction must not silently reject a candidate");
+  await card.getByText("訂正中", {exact: true}).waitFor();
   const revised = "見本の訂正した内容";
   await edit(revised);
   await save.click();
   await make.click();
   await preview.filter({hasText: revised}).waitFor();
+  const original = page.viewportSize();
+  await page.setViewportSize({...narrow, width: 320});
+  assert(await qr.locator(".demo-qr-content").evaluate(node => node.scrollWidth <= node.clientWidth),
+    "the document selector pushed the QR review past the phone width");
+  await qr.getByLabel("体験版ドラフトの種類").selectOption("pharmacy.plan");
+  assert(await preview.isHidden(), "a report is still visible after switching to the care plan");
+  await make.click();
+  await preview.filter({hasText: "計画書ドラフト"}).filter({hasText: revised}).waitFor();
+  await page.setViewportSize(original);
   await edit("見本の再訂正");
   assert(await preview.isHidden() && await make.isHidden(), "editing the text left the previous draft available");
+  await qr.getByRole("button", {name: "閉じる", exact: true}).click();
+  await qr.waitFor({state: "detached"});
+  await page.locator("#demo-help").click();
+  await page.locator("[data-path=qr]").click();
+  await preview.filter({hasText: "計画書ドラフト"}).waitFor();
+  assert.equal(await card.locator("textarea").inputValue(), revised, "the unsaved edit replaced a reviewed fact");
   await qr.getByRole("button", {name: "閉じる", exact: true}).click();
   await qr.waitFor({state: "detached"});
 }

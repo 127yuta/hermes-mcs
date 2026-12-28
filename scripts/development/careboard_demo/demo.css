@@ -202,8 +202,10 @@ body:has(.demo-panel[open]) { overflow: hidden; }
   padding: var(--space-12, .75rem);
   background: var(--bg-soft);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-8, .5rem);
 }
+.demo-qr-output:not([hidden]) { display: grid; gap: inherit; }
 .demo-watermark {
   padding: var(--space-6, .375rem) var(--space-10, .625rem);
   border: 1px solid var(--warn-line);

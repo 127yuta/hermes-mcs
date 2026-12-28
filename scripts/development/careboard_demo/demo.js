@@ -115,7 +115,9 @@ const fetch = (() => {
         ? "　訪問の会話を文字で読む機能がありません。" : "　会話から訪問記録の下書きを作る機能が見本に対応していません。";
     }
     if (!supported.qr) {
-      versionNote.textContent += "　合成QR解析と文書ドラフトの見本に対応していません。";
+      versionNote.textContent += example.qr_practice_unavailable === "qr_reader_unavailable"
+        ? "　処方箋とお薬手帳の両方のQRを読み取れる版で試せます。"
+        : "　合成QR解析と文書ドラフトの見本に対応していません。";
     }
     byId("demo-map").textContent = `「訪問マップ・ルート」で地図を表示（${size(mapBytes)}）`;
     byId("demo-retry").hidden = true;
@@ -608,30 +610,26 @@ const fetch = (() => {
 
     function renderReview(data) {
       active = data.request;
-      const selections = new Map(), editors = new Map(), badges = new Map();
+      const selections = new Map(), editors = new Map();
       const nodes = [
         el("p", data.synthetic_notice),
         el("p", "実際に処理していない範囲: " + data.not_executed.join("・"), "hc-quiet"),
       ];
-      const refresh = () => {
+      const refresh = (changed = false) => {
         const count = selections.size;
-        counter.textContent = `確認済み選択 ${count} / ${data.candidates.length} 件`;
-        save.disabled = !count || busy;
-      };
-      const revise = () => {
-        refresh();
-        if (!data.saved) return;
-        // The saved selection and its draft no longer describe the visible inputs.
-        handoff.replaceChildren();
-        handoff.hidden = true;
-        counter.textContent = "採否や内容を変更しました。下書きを作る前に、選んだ内容をもう一度確認してください。";
+        const editing = [...selections.values()].includes("editing");
+        const confirmed = data.saved && !changed;
+        save.disabled = !count || editing || busy || !!confirmed;
+        counter.textContent = editing ? "内容を訂正するか、「採用」または「見送り」を選んでください。" :
+          changed && data.saved ? "採否や内容を変更しました。下書きを作る前に、選んだ内容をもう一度確認してください。" :
+          `${confirmed ? "確認済み" : "選択済み"} ${count} / ${data.candidates.length} 件`;
+        if (changed && data.saved) handoff.remove();
       };
       for (const item of data.candidates) {
         const existingState = data.saved?.fields?.[item.id];
         const existingText = data.saved?.values?.[item.id] ?? item.proposed_text;
         if (existingState) selections.set(item.id, existingState);
         const badge = el("span", existingState ? decisionNames[existingState] : "未確認", "hc-quiet", {role: "status"});
-        badges.set(item.id, badge);
         const input = el("textarea", null, "", {
           rows: 2, maxLength: data.text_limit, autocomplete: "off", spellcheck: false,
           "aria-label": item.label + "の採用内容",
@@ -639,19 +637,15 @@ const fetch = (() => {
         input.value = existingText;
         input.hidden = existingState !== "edited";
         editors.set(item.id, input);
-        const setChoice = state => {
-          selections.set(item.id, state);
-          input.hidden = state !== "edited";
-          if (state === "accepted") input.value = item.proposed_text;
-          badge.textContent = decisionNames[state];
-          revise();
+        const setChoice = choice => {
+          input.hidden = choice !== "edited";
+          if (choice === "accepted") input.value = item.proposed_text;
+          const pending = choice === "edited" && (!input.value.trim() || input.value === item.proposed_text);
+          selections.set(item.id, pending ? "editing" : choice);
+          badge.textContent = pending ? "訂正中" : decisionNames[choice];
+          refresh(true);
         };
-        input.addEventListener("input", () => {
-          const state = input.value === item.proposed_text ? "accepted" : "edited";
-          selections.set(item.id, state);
-          badge.textContent = decisionNames[state];
-          revise();
-        });
+        input.addEventListener("input", () => setChoice("edited"));
         const card = el("div", null, "demo-qr-card", {"data-qr-id": item.id},
           el("strong", `${item.kind_label} — ${item.label}`),
           el("p", `出典（見本QR文字列）: ${item.source_quote}`, "hc-quiet"),
@@ -666,13 +660,13 @@ const fetch = (() => {
       }
 
       const adopted = data.saved?.adopted_facts || [];
-      const handoff = el("section", null, "demo-qr-draft", {"aria-label": "文書基盤ドラフトへの受け渡し"},
-        el("h3", "文書基盤（体験版ドラフト）への受け渡し"),
-        el("p", "記録に採用した事実だけを下書きへ渡します。見送り・未確認の候補は含まれません。作成・確定・出力は分離され、正式確定や実配送はできません。"));
+      const handoff = el("section", null, "demo-qr-draft", {"aria-labelledby": "demo-qr-draft-title"},
+        el("h3", "体験版の下書き", "", {id: "demo-qr-draft-title"}),
+        el("p", "確認済みの候補のうち、採用した内容だけをこのタブで下書きにします。本体の記録には反映されず、確定や送信もできません。"));
       if (adopted.length) {
         const docSelect = el("select", null, "", {"aria-label": "体験版ドラフトの種類"},
-          el("option", "報告書ドラフト（体験版）", "", {value: "pharmacy.report"}),
-          el("option", "計画書ドラフト（体験版）", "", {value: "pharmacy.plan"}));
+          el("option", "報告書", "", {value: "pharmacy.report"}),
+          el("option", "計画書", "", {value: "pharmacy.plan"}));
         if (data.draft?.doc_kind) docSelect.value = data.draft.doc_kind;
         const makeDraft = el("button", "採用した事実で体験版ドラフトを作成", "button button-primary", {
           type: "button",
@@ -681,45 +675,33 @@ const fetch = (() => {
           },
         });
         handoff.append(el("div", null, "demo-qr-actions", docSelect, makeDraft));
+        if (data.draft) {
+          const output = el("div", null, "demo-qr-output",
+            el("div", data.draft.watermark, "demo-watermark", {"data-watermark": "demo"}),
+            el("p", data.draft.disclaimer, "hc-quiet"),
+            el("pre", data.draft.preview_text, "demo-qr-preview-text"),
+            el("div", null, "demo-qr-actions",
+              el("button", "実配送・実送信を試す（拒否を確認）", "button", {
+                type: "button", onclick: () => apply("deliver", {}),
+              })));
+          if (refusalNote) output.append(el("p", refusalNote, "demo-refusal", {role: "alert"}));
+          docSelect.onchange = () => { output.hidden = docSelect.value !== data.draft.doc_kind; };
+          handoff.append(output);
+        }
       } else {
         handoff.append(el("p", "1件以上「採用」または「訂正」して確認済みにすると、体験版ドラフトを作成できます。", "hc-quiet"));
-      }
-      if (data.draft) {
-        const deliverButton = el("button", "実配送・実送信を試す（拒否を確認）", "button", {
-          type: "button",
-          onclick: () => apply("deliver", {}),
-        });
-        handoff.append(
-          el("div", data.draft.watermark, "demo-watermark", {"data-watermark": "demo"}),
-          el("p", data.draft.disclaimer, "hc-quiet"),
-          el("pre", data.draft.preview_text, "demo-qr-preview-text"),
-          el("div", null, "demo-qr-actions", deliverButton),
-        );
-      }
-      if (refusalNote) {
-        handoff.append(el("p", refusalNote, "demo-refusal", {role: "alert"}));
       }
       nodes.push(handoff);
       area.replaceChildren(...nodes);
       refresh();
 
       save.onclick = () => {
-        const fields = {}, values = {};
+        if (save.disabled) return;
+        const fields = Object.fromEntries(selections), values = {};
         for (const [id, state] of selections) {
-          if (state === "rejected") {
-            fields[id] = "rejected";
-            continue;
-          }
-          const text = editors.get(id).value;
-          if (!text.trim()) {
-            fields[id] = "rejected";
-            continue;
-          }
-          const candidate = data.candidates.find(item => item.id === id);
-          fields[id] = text === candidate.proposed_text ? "accepted" : "edited";
-          values[id] = text;
+          if (state !== "rejected") values[id] = editors.get(id).value;
         }
-        if (Object.keys(fields).length) apply("save", {fields, values});
+        apply("save", {fields, values});
       };
     }
 

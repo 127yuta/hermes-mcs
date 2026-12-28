@@ -32,6 +32,12 @@ if job["missing"] == "transcription":
 elif job["missing"] == "summary":
     import pharmacy_conversation
     pharmacy_conversation.PURPOSE.schema["properties"]["fields"]["items"]["properties"]["field"]["enum"].pop()
+elif job["missing"] == "qr":
+    import pharmacy_api
+    pharmacy_api.WRITES.pop("prescription.scan")
+elif job["missing"] == "notebook":
+    import pharmacy_api
+    del pharmacy_api.read_session.techo.parse
 gateway = board_gateway.Gateway(folder / job["root"], folder / "fictional.db", job["operations"])
 if job["broken"]:
     def fail(*args):
@@ -126,6 +132,21 @@ class GatewayTest(unittest.TestCase):
 
     def test_a_changed_record_schema_disables_the_example(self):
         self._unsupported("summary")
+
+    def _unsupported_qr(self, feature):
+        body = json.dumps({"sample": "rx-qr-review", "version": 1, "actor": 1, "patient": 1, "action": "open"})
+        found = self.answers(["qr_practice", "", None, body], ["GET", "api/chats", None, ""], missing=feature)
+        self.assertNotIn("qr_practice", found["example"])
+        self.assertEqual(found["example"]["qr_practice_unavailable"], "qr_reader_unavailable")
+        self.assertEqual([r["status"] for r in found["replies"]], [403, 200])
+        self.assertEqual(found["dispatched"], ["GET api/chats"])
+        self.assertEqual(found["opened"], [])
+
+    def test_prescriptions_without_a_scan_route_do_not_enable_qr_practice(self):
+        self._unsupported_qr("qr")
+
+    def test_a_prescription_reader_alone_cannot_offer_notebook_results(self):
+        self._unsupported_qr("notebook")
 
     def test_synthetic_qr_review_and_document_draft_handoff_refuse_real_delivery(self):
         base = {"sample": "rx-qr-review", "version": 1, "actor": 1, "patient": 1}

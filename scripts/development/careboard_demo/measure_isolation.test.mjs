@@ -6,6 +6,16 @@ import {locate, prepare, respond} from "./site_server.mjs";
 
 const coep = "cross-origin-embedder-policy";
 
+test("private previews cannot contribute traffic samples even with only one preview marker", () => {
+  for (const [file, marker] of [["index.html", '<script data-preview="true"></script>'],
+    ["_headers", "/*\n  Cache-Control: private, no-store\n"]]) {
+    const site = fromFiles(release());
+    site.files.set(file, Buffer.concat([site.files.get(file), Buffer.from(marker)]));
+    assert.doesNotThrow(() => prepare(site));
+    assert.throws(() => prepare(site, {measureMemory: true}), /private preview/);
+  }
+});
+
 test("only the measurement page and worker entry gain COEP, including on cache validation", () => {
   const original = fromFiles(release({contents: {ui: {"worker.js": "unrelated()"}}}));
   const headers = original.files.get("_headers").toString();
