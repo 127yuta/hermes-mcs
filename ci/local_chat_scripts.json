@@ -3891,7 +3891,6 @@
     "formatSettingValue",
     "inferenceStatus",
     "officeSettingsWorkspace",
-    "pendingStampSave",
     "placeSettingActions",
     "readSettingControl",
     "readSettingsHistory",
@@ -3900,6 +3899,7 @@
     "settingsHistoryCard",
     "showOfficeSettings",
     "stampAssignmentVisible",
+    "stampOperatorChanges",
     "stampOperatorSettings"
    ],
    "needs": {

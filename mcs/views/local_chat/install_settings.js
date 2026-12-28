@@ -593,8 +593,10 @@ function installSettingsPanel(current, shortcuts) {
     return refreshOperators();
   }
   function open() {
+    const returning = box.hidden;
     box.hidden = false;
     if (!valid()) return;
+    if (returning && shortcuts.stampPending?.()) rosterRevision++;
     if (!snapshot) return load();
     if (shownRevision !== rosterRevision) return refreshOperators();
     toolbar.hidden = false;

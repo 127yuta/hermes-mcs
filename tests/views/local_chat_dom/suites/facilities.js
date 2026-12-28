@@ -667,6 +667,24 @@ async function checkInstallSettings() {
     await roster.onOperatorChange(); await settle();
     assert.equal(field("stamps.enabled"), null, "last removal hides the obsolete switch");
     assert.equal(field("self_posts").checked, true);
+    // Publication may not have finished when the first operator list was
+    // read. Returning from the daily tab must recheck as long as it is pending.
+    const stampWork = run("stampOperatorChanges");
+    stampWork.set(hc.user, {staff_id: 2, allowed: true, applied: true});
+    try {
+      button(panel(), "スタンプ送信者の設定を開く").onclick();
+      hasOperator = true;
+      version = "6".repeat(64);
+      await open().onclick(); await settle();
+      assert.equal(field("stamps.enabled").checked, false);
+      assert.equal(field("self_posts"), draft);
+      button(panel(), "スタンプ送信者の設定を開く").onclick();
+      hasOperator = false;
+      version = "7".repeat(64);
+      await open().onclick(); await settle();
+      assert.equal(field("stamps.enabled"), null);
+      assert.equal(field("self_posts").checked, true);
+    } finally {stampWork.delete(hc.user);}
     edit(draft, false);
 
     // Revocation while reviewing must clear the old editor without contacting the write endpoint.
