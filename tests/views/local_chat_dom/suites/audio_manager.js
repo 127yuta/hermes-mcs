@@ -571,22 +571,27 @@ async function checkMeetingRunWorkspaceIntegration() {
     assert.equal(runEl.querySelector(".meeting-voice"), voiceBefore, "borrows existing meeting-voice without duplicating recorder");
     const formEl = runEl.querySelector("form");
     assert.ok(formEl && formEl.classList.contains("meeting-form"), "renders live meetingForm alongside recording");
-    assert.ok(button(runEl, "退院前カンファレンス用を適用"), "renders discharge conference template button");
-    assert.ok(button(runEl, "担当者会議（第4表）用を適用"), "renders care team meeting template button");
+    assert.equal(runEl.querySelector(".meeting-template-bar"), null, "does not render template picker UI in conference screen");
+    assert.equal(button(runEl, "退院前カンファレンス用を適用"), null, "no manual template picker button shown");
+    assert.equal(button(runEl, "担当者会議（第4表）用を適用"), null, "no care team template picker button shown");
 
-    // Opening conference workspace auto-sets discharge template into empty fields while preserving pre-filled decided_note
+    // Opening conference workspace auto-expands discharge template into empty fields while preserving pre-filled decided_note
     const decidedInput = formEl.querySelector('[name="decided_note"]');
+    const participantsInput = formEl.querySelector('[name="participants_note"]');
     const conveyedInput = formEl.querySelector('[name="conveyed_note"]');
     const handoverInput = formEl.querySelector('[name="medication_handover"]');
     const nextInput = formEl.querySelector('[name="next_steps"]');
+    assert.ok(participantsInput, "renders participants_note field in conference form");
     assert.equal(decidedInput.value, "退院当日に初回訪問を実施", "never overwrites already-saved field");
-    assert.match(conveyedInput.value, /在宅側の受入体制・提案/, "auto-sets discharge template on open");
-    assert.match(handoverInput.value, /管理方法/, "auto-sets discharge medication_handover on open");
+    assert.match(participantsInput.value, /医療機関/, "auto-expands discharge participants template on open");
+    assert.match(conveyedInput.value, /在宅側の受入体制・提案/, "auto-expands discharge template on open");
+    assert.match(handoverInput.value, /管理方法/, "auto-expands discharge medication_handover on open");
 
     // Switching meeting kind auto-swaps unedited template fields to care team (第4表) template & clears discharge-only auto fields
     const kindInput = formEl.querySelector('[name="kind"]');
     kindInput.value = "core.care_team_meeting";
     kindInput.onchange();
+    assert.match(participantsInput.value, /出席職種・事業所/, "auto-swaps participants_note template on kind change");
     assert.match(conveyedInput.value, /専門的見地からの意見/, "auto-swaps unedited field on kind change");
     assert.match(nextInput.value, /残された課題/, "auto-swaps next_steps to care team template");
     assert.equal(handoverInput.value, "", "clears unedited discharge-only auto field when switching to care team");
@@ -597,14 +602,60 @@ async function checkMeetingRunWorkspaceIntegration() {
     kindInput.value = "core.discharge_conference";
     kindInput.onchange();
     assert.equal(conveyedInput.value, "手入力した専門職コメント", "human-edited field is preserved");
-    kindInput.value = "core.care_team_meeting";
-    kindInput.onchange();
-    button(runEl, "+ 欠席者照会をメモへ追記").onclick();
-    assert.match(formEl.querySelector('[name="note"]').value, /欠席者照会/);
     assert.match(content(runEl), /合成 太郎/);
     assert.match(content(runEl), /退院前カンファレンス/);
     assert.match(content(runEl), /1月4日退院予定/);
     assert.match(content(runEl), /1月4日の退院予定です/);
+
+    // Creating a new meeting form expands the template automatically when schedule date/time is set
+    const freshForm = sandbox.meetingForm(7, null, () => {});
+    assert.equal(freshForm.querySelector(".meeting-template-bar"), null, "no template picker bar in fresh meetingForm");
+    const freshKind = freshForm.querySelector('[name="kind"]');
+    const freshDate = freshForm.querySelector('[name="meeting_date"]');
+    const freshDecided = freshForm.querySelector('[name="decided_note"]');
+    freshKind.value = "core.care_team_meeting";
+    freshKind.onchange();
+    assert.equal(freshDecided.value, "", "waits until date/time is set before auto-expanding");
+    freshDate.value = "2026-12-29";
+    freshDate.dispatchEvent(new sandbox.Event("change", {bubbles: true}));
+    assert.match(freshDecided.value, /検討した項目/, "auto-expands template when schedule date is set");
+
+    // Scheduling a conference from the calendar auto-expands the kind's template into the created values
+    const savedRecordActions = sandbox.recordActions, savedReadPatients = sandbox.readPatientRows;
+    const schedSubmitted = [];
+    try {
+      hc.staff = [{staff_id: 1, name: "合成 職員", active: true}];
+      hc.meta = {
+        ...hc.meta,
+        meeting_kinds: {
+          "core.discharge_conference": "退院前カンファレンス",
+          "core.care_team_meeting": "サービス担当者会議",
+        },
+      };
+      sandbox.readPatientRows = async () => [{patient_id: 7, name: "合成 太郎", status: "active"}];
+      sandbox.recordActions = (...args) => ({...savedRecordActions(...args), submit: req => schedSubmitted.push(req)});
+      const sched = sandbox.scheduleConference("2026-12-29", 1, () => {});
+      sched.open = true;
+      await sched.ontoggle();
+      const [schedKind, schedPatient] = sched.querySelectorAll("select");
+      const [schedStart, schedEnd] = sched.querySelectorAll("input").filter(i => i.type === "time");
+      for (const f of [sched.querySelector('[name="travel_before"]'), sched.querySelector('[name="travel_after"]')]) {
+        f.reportValidity = () => true;
+      }
+      schedKind.value = "core.discharge_conference";
+      schedPatient.value = "7";
+      schedStart.value = "10:00";
+      schedEnd.value = "10:45";
+      button(sched, "会議の予定を確認").onclick();
+      assert.equal(schedSubmitted.length, 1);
+      assert.match(schedSubmitted[0].body.values.participants_note, /医療機関/, "scheduleConference auto-expands discharge participants template");
+      assert.match(schedSubmitted[0].body.values.decided_note, /病状・ADL・生活環境/, "scheduleConference auto-expands discharge template");
+      assert.match(schedSubmitted[0].body.values.medication_handover, /管理方法/, "scheduleConference includes discharge handover template");
+    } finally {
+      sandbox.recordActions = savedRecordActions;
+      sandbox.readPatientRows = savedReadPatients;
+      hc.staff = [];
+    }
 
     // Unsaved template edits are protected by leaveEditors; confirming discard closes cleanly
     sandbox.reviewAction = async () => false;

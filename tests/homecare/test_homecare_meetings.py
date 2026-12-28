@@ -177,9 +177,12 @@ def test_meeting_answer_document_renders_and_records_the_output(world):
         meeting = meetings.create_tx(db, REGISTRY, pid,
                                      {"kind": "core.care_team_meeting", "meeting_date": "2026-01-08",
                                       "meeting_reason": "new", "attendance": "absent_with_reply",
+                                      "participants_note": "本人、長男、主治医、ケアマネ",
                                       "conveyed_note": "合成の服薬の状況を伝えた"}, actor=actor)
+    assert meeting["participants_note"] == "本人、長男、主治医、ケアマネ"
     document = meetings.issue_answer_document(db, meeting["meeting_id"], actor=actor)
     assert "合成の服薬の状況を伝えた" in document["html"] and "照会回答書" in document["html"]
+    assert "本人、長男、主治医、ケアマネ" in document["html"]
     rows = db.execute("SELECT * FROM output_events WHERE report='meeting-answer-document'").fetchall()
     assert len(rows) == 1
     # 読取りは何も書かない
@@ -193,7 +196,7 @@ def test_meeting_answer_document_renders_and_records_the_output(world):
     {"start_time": False}, {"start_time": "24:05"}, {"end_time": "00:60"}, {"start_time": "12:00", "end_time": "12:00"},
     {"staff_ids": [True]}, {"staff_ids": [[1]]}, {"staff_ids": [9999]}, {"staff_ids": [1, 1]},
     {"attendance": ["absent"]}, {"meeting_reason": "unknown"}, {"caremanager_organization_id": True},
-    {"discharge_rx_note": "長" * 201}, {"place": 4},
+    {"discharge_rx_note": "長" * 201}, {"participants_note": "長" * 501}, {"place": 4},
 ])
 def test_meeting_checks_before_storing(world, bad):
     db, actor, pid = world

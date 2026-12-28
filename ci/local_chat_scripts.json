@@ -4451,6 +4451,7 @@
    "provides": [
     "MEETING_TEMPLATES",
     "MEETING_TRAVEL",
+    "bindMeetingTemplateAutoFill",
     "firstVisitReview",
     "initMeetingTravel",
     "meetingEntry",
@@ -4462,7 +4463,7 @@
     "meetingRunButton",
     "meetingRunSummaryCard",
     "meetingSection",
-    "meetingTemplateBar",
+    "meetingTemplateFields",
     "meetingTravelText",
     "meetingTravelTotal",
     "meetingTravelValues",

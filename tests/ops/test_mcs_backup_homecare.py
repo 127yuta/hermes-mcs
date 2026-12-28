@@ -977,7 +977,7 @@ def test_0077_backup_restores_without_the_later_instruction_counts(world, monkey
     assert contents(restored) == contents(paired)
     assert mcs_restore.plan(str(target), source_sha256=receipt["sha256"])["plan_sha256"]
     saved = member["inventory"]
-    assert saved["migrations"] == {"core": 91, "pharmacy": 77}
+    assert saved["migrations"] == {"core": 92, "pharmacy": 77}
     assert len(saved["counts"]) == 103 and not set(INSTRUCTION_TABLES).intersection(saved["counts"])
     current = backup_evidence.homecare_inventory_snapshot(restored)
     assert current["counts"] == {**saved["counts"], **dict.fromkeys((
@@ -999,7 +999,7 @@ def test_an_instruction_table_before_0078_is_rejected(tmp_path, table):
     path = tmp_path / "before.db"
     modules = [homecare_modules.CORE, _pharmacy_through(tmp_path, 77)]
     with closing(homecare_store.connect(path, modules)) as db:
-        assert homecare_store.verified_backup_versions(db) == {"core": 91, "pharmacy": 77}
+        assert homecare_store.verified_backup_versions(db) == {"core": 92, "pharmacy": 77}
         db.execute(f'CREATE TABLE "{table}" (id INTEGER PRIMARY KEY)')
         assert homecare_store.verified_backup_versions(db) is None
 
@@ -1077,11 +1077,11 @@ def test_followup_upgrade_keeps_the_original_backup_verifiable(tmp_path, core, p
         finally:
             db.close()
     current = backup_evidence.homecare_inventory_snapshot(updated)
-    assert current["migrations"] == {"core": 91, "pharmacy": 85}
+    assert current["migrations"] == {"core": 92, "pharmacy": 85}
     assert len(current["counts"]) == 117
     if pharmacy >= 55:
         assert saved["counts"]["schema_migrations"] == core + pharmacy
-        assert current["counts"] == {**saved["counts"], "schema_migrations": 91 + 85, "pharmacy_hearing_facts": 0,
+        assert current["counts"] == {**saved["counts"], "schema_migrations": 92 + 85, "pharmacy_hearing_facts": 0,
                                      "meeting_audio_refusals": 0,
                                      "audio_diarization_consents": 0,
                                      "visit_transcript_diarizations": 0,
