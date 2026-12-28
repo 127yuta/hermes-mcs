@@ -1,0 +1,852 @@
+"""完全合成データで VA44〜VA47（約束用件化・宛先別再利用・変更時再確認・次回訪問質問戻し）を検証する（#1703〜#1706）。"""
+from __future__ import annotations
+
+from dataclasses import replace
+import hashlib
+import json
+from pathlib import Path
+import secrets
+import shutil
+import sqlite3
+import time
+
+import pytest
+
+import homecare_audio as audio
+import homecare_audio_consent as consent
+import homecare_records as records
+import homecare_schema_contract as schema_contract
+import homecare_store
+import homecare_testkit as kit
+import homecare_transcript_curation as curation
+import homecare_visits as visits
+import pharmacy_prescriptions as prescriptions
+import pharmacy_records_reports as visit_records
+import pharmacy_transcript_followup as followup
+import pharmacy_transcript_sources as ts
+
+DAY = "2026-12-10"
+NEXT_DAY = "2026-12-24"
+MIGRATION_0084 = Path(__file__).resolve().parents[2] / "mcs" / "homecare" / "pharmacy" / "migrations" / "0084_transcript_followup_links.sql"
+
+NEW_TABLES = {
+    "pharmacy_transcript_promise_links": schema_contract.Table(schema_contract.APPEND_ONLY),
+    "pharmacy_transcript_reconfirmations": schema_contract.Table(schema_contract.APPEND_ONLY),
+    "pharmacy_transcript_next_questions": schema_contract.Table(schema_contract.APPEND_ONLY),
+}
+
+
+def _modules_with_0084(tmp_path: Path):
+    """0083 未統合の独立ブランチでも 0084 移行とスキーマ契約を実ファイル DB で検証できるようモジュールを組み立てる。"""
+    core_mod, pharm_mod = kit.REGISTRY.modules
+    mig_dir = Path(pharm_mod.migrations)
+    has_0083 = any(p.name.startswith("0083_") for p in mig_dir.glob("*.sql"))
+    if has_0083:
+        extended_pharm = replace(pharm_mod, tables={**pharm_mod.tables, **NEW_TABLES})
+        return (core_mod, extended_pharm), False
+
+    staged = tmp_path / f"pharm_migs_{secrets.token_hex(4)}"
+    staged.mkdir(parents=True, exist_ok=True)
+    for sql_file in sorted(mig_dir.glob("*.sql")):
+        if sql_file.name.startswith("0084_"):
+            continue
+        shutil.copy2(sql_file, staged / sql_file.name)
+    # 0083 未統合時は欠番を詰めて 0084 の内容をそのまま適用・検証する。
+    shutil.copy2(MIGRATION_0084, staged / "0083_transcript_followup_links.sql")
+    extended_pharm = replace(
+        pharm_mod,
+        migrations=staged,
+        tables={**pharm_mod.tables, **NEW_TABLES},
+    )
+    return (core_mod, extended_pharm), True
+
+
+def _connect_db(tmp_path: Path, name: str = "homecare.db"):
+    modules, _ = _modules_with_0084(tmp_path)
+    db_path = tmp_path / name
+    db = homecare_store.connect(db_path, modules)
+    return db, modules
+
+
+def _seed_transcript(
+    db,
+    actor: int,
+    patient: int,
+    visit_id: int,
+    body: str,
+    *,
+    transcript_version: int = 1,
+    segment_n: int = 0,
+    delete_after_offset: float = 86400.0,
+    deleted_at: float | None = None,
+    state: str = "sealed",
+    created_at: float | None = None,
+):
+    now = time.time() if created_at is None else created_at
+    c_row = consent.recording_consent(db, patient)
+    if c_row is None:
+        with homecare_store.transaction(db):
+            c_row, _ = consent.record_tx(
+                db, patient, {"explained_on": DAY, "recipient": "self", "recording": "agreed"},
+                expected_version=0, actor=actor,
+            )
+    visit_day = db.execute("SELECT visit_date FROM visits WHERE visit_id=?", (visit_id,)).fetchone()[0]
+    with homecare_store.transaction(db):
+        aid = db.execute(
+            "INSERT INTO visit_audio(visit_id,patient_id,consent_id,actor,visit_date,session_tag,state,"
+            "storage_key,samples,has_gap,created_at,updated_at,delete_after,deleted_at) "
+            "VALUES(?,?,?,?,?,?,?,?,16000,0,?,?,?,?)",
+            (visit_id, patient, c_row["consent_id"], actor, visit_day, "a" * 32, state, secrets.token_hex(16),
+             now, now, now + delete_after_offset, deleted_at),
+        ).lastrowid
+        db.execute(
+            "INSERT INTO visit_transcripts(audio_id,audio_version,model_digest,state,version,segment_count,created_at,updated_at) "
+            "VALUES(?,1,?,'ready',?,1,?,?)",
+            (aid, "c" * 64, transcript_version, now, now),
+        )
+        db.execute(
+            "INSERT INTO visit_transcript_segments(audio_id,n,start_sample,end_sample,text) VALUES(?,?,0,16000,?)",
+            (aid, segment_n, body),
+        )
+    audio.open_root(db, create=True)
+    audio._write_mark(audio.open_root(db), str(audio.ledger_mark(db)))
+    return aid
+
+
+def _insert_fact(
+    db,
+    actor: int,
+    patient: int,
+    visit_id: int,
+    *,
+    source_kind: str = "transcript",
+    source_id: int,
+    source_version: int = 1,
+    field: str = "seg:0:c:0",
+    body: str,
+    start: int = 0,
+    end: int | None = None,
+    speaker: str = "patient",
+    subject: str = "patient",
+    kind: str = "statement",
+    certainty: str = "direct",
+    purposes: list[str] | None = None,
+    supersedes: int | None = None,
+    withdrawn: int = 0,
+    version: int = 1,
+    reason: str = "",
+):
+    import pharmacy_hearing_origins as origins
+
+    end = len(body) if end is None else end
+    purposes = purposes or ["record", "carryover"]
+    digest = origins.digest([source_kind, source_id, source_version, field, body])
+    ident_key = hashlib.sha256(
+        json.dumps([
+            patient, visit_id, source_kind, source_id, source_version, field,
+            start, end, speaker, subject, kind, certainty, version, withdrawn, supersedes, secrets.token_hex(4),
+        ]).encode("utf-8")
+    ).hexdigest()
+    visit_day = db.execute("SELECT visit_date FROM visits WHERE visit_id=?", (visit_id,)).fetchone()[0]
+    with homecare_store.transaction(db):
+        fact_id = db.execute(
+            "INSERT INTO pharmacy_hearing_facts("
+            "patient_id,visit_id,visit_date,visit_version,source_kind,source_id,source_version,field,"
+            "start,end,source_digest,speaker,speaker_name,subject,subject_name,kind,certainty,"
+            "observed_on,starts_on,ends_on,purposes,actor,created_at,supersedes,supplements,"
+            "version,withdrawn,reason,identity_key"
+            ") VALUES(?,?,?,1,?,?,?,?,?,?,?,?,'',?,'',?,?,?,'','',?,?,?, ?,NULL,?,?,?,?)",
+            (
+                patient, visit_id, visit_day, source_kind, source_id, source_version, field,
+                start, end, digest, speaker, subject, kind, certainty, visit_day,
+                json.dumps(sorted(set(purposes))), actor, time.time(), supersedes, version, withdrawn, reason, ident_key,
+            ),
+        ).lastrowid
+    return dict(db.execute("SELECT * FROM pharmacy_hearing_facts WHERE fact_id=?", (fact_id,)).fetchone())
+
+
+def _enable_transcript_reuse(db, actor: int):
+    now = time.time()
+    with homecare_store.transaction(db):
+        db.execute(
+            "INSERT INTO homecare_settings(key,module,value_json,version,updated_by,created_at,updated_at) "
+            "VALUES(?,'pharmacy',?,1,?,?,?)",
+            (ts.TRANSCRIPT_REUSE_SETTING, "true", actor, now, now),
+        )
+
+
+# ---- 1. Migration 0084 & Schema Contract ----
+
+def test_migration_0084_schema_contract_and_append_only(tmp_path):
+    db, modules = _connect_db(tmp_path, "schema_test.db")
+    try:
+        assert schema_contract.lint_migration_files(modules) == []
+        assert schema_contract.lint_tables(db, modules) == []
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+        actor, patient = kit.staff_and_patient(db)
+        visit_id = visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )["visit_id"]
+        aid = _seed_transcript(db, actor, patient, visit_id, "合成薬AAを来週確認する約束です。")
+        fact = _insert_fact(db, actor, patient, visit_id, source_id=aid, body="合成薬AAを来週確認する約束です。")
+        ctx = {"staff_id": actor, "auth_method": "session"}
+
+        with homecare_store.transaction(db):
+            pl = followup.find_or_create_promise_link_tx(
+                db, patient_id=patient, visit_id=visit_id, fact_id=fact["fact_id"],
+                target_kind="carryover", summary="合成薬AAを確認", operation_id="op-promise-0001",
+                actor=actor, actor_context=ctx,
+            )
+            rc = followup.record_reconfirmation_tx(
+                db, patient_id=patient, visit_id=visit_id, audio_id=aid, segment_n=0,
+                target_kind="record", target_id=1, target_field="consultation",
+                reasons=["transcript_corrected"], operation_id="op-reconf-0001",
+                actor=actor, actor_context=ctx,
+            )
+            nq = followup.save_next_question_tx(
+                db, patient_id=patient, source_visit_id=visit_id, fact_id=fact["fact_id"],
+                method="physical", drug_name="合成薬AA", storage_location="居間棚",
+                question_summary="残数を確認", operation_id="op-question-0001",
+                actor=actor, actor_context=ctx,
+            )
+
+        # 全3テーブルの append_only (BEFORE UPDATE / BEFORE DELETE) トリガーを検証
+        for sql, params in (
+            ("UPDATE pharmacy_transcript_promise_links SET status='answered' WHERE promise_link_id=?", (pl["promise_link_id"],)),
+            ("DELETE FROM pharmacy_transcript_promise_links WHERE promise_link_id=?", (pl["promise_link_id"],)),
+            ("UPDATE pharmacy_transcript_reconfirmations SET status='resolved' WHERE reconfirm_id=?", (rc["reconfirm_id"],)),
+            ("DELETE FROM pharmacy_transcript_reconfirmations WHERE reconfirm_id=?", (rc["reconfirm_id"],)),
+            ("UPDATE pharmacy_transcript_next_questions SET state='answered' WHERE question_id=?", (nq["question_id"],)),
+            ("DELETE FROM pharmacy_transcript_next_questions WHERE question_id=?", (nq["question_id"],)),
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="append_only"):
+                db.execute(sql, params)
+
+        # reasons_json が不正 JSON または配列でない場合は拒否
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(
+                "INSERT INTO pharmacy_transcript_reconfirmations("
+                "patient_id,visit_id,audio_id,segment_n,target_kind,target_id,target_field,target_version,"
+                "reasons_json,status,operation_id,actor,created_at"
+                ") VALUES(?,?,?,?, 'record', 1, 'points', 1, '{\"a\":1}', 'pending', 'op-badjson-01', ?, ?)",
+                (patient, visit_id, aid, 0, actor, time.time()),
+            )
+    finally:
+        db.close()
+
+
+# ---- 2. VA44 (#1703): 相対期日解決・約束→既存用件化 ----
+
+def test_va44_relative_due_date_resolution():
+    # 2026-12-10 は木曜日
+    assert followup.resolve_relative_due_date(DAY, "今日")["due_on"] == "2026-12-10"
+    assert followup.resolve_relative_due_date(DAY, "明日")["due_on"] == "2026-12-11"
+    assert followup.resolve_relative_due_date(DAY, "明後日")["due_on"] == "2026-12-12"
+    assert followup.resolve_relative_due_date(DAY, "3日後")["due_on"] == "2026-12-13"
+    assert followup.resolve_relative_due_date(DAY, "1週間後")["due_on"] == "2026-12-17"
+    assert followup.resolve_relative_due_date(DAY, "来週火曜")["due_on"] == "2026-12-15"
+    assert followup.resolve_relative_due_date(DAY, "次の月曜日")["due_on"] == "2026-12-14"
+    assert followup.resolve_relative_due_date(DAY, "月末")["due_on"] == "2026-12-31"
+    assert followup.resolve_relative_due_date(DAY, "1月5日")["due_on"] == "2027-01-05"
+    assert followup.resolve_relative_due_date(DAY, "2026-12-20")["due_on"] == "2026-12-20"
+
+    for vague in ("来週", "次回", "今度", "そのうち", "未定", ""):
+        res = followup.resolve_relative_due_date(DAY, vague)
+        assert res["due_on"] == "" and res["resolved"] is False
+
+    with pytest.raises(records.InvalidFields):
+        followup.resolve_relative_due_date("2026-99-99", "明日")
+
+
+def test_va44_promise_link_dedupe_idempotency_and_safety(tmp_path):
+    db, _ = _connect_db(tmp_path, "va44.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        visit_id = visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )["visit_id"]
+        verbatim = "先生が減量していいと言ったと本人が話していました。"
+        aid = _seed_transcript(db, actor, patient, visit_id, verbatim)
+        fact = _insert_fact(
+            db, actor, patient, visit_id, source_id=aid, body=verbatim,
+            speaker="patient", certainty="reported", kind="statement",
+        )
+        ctx = {"staff_id": actor, "auth_method": "session"}
+
+        # 伝聞を医師指示化・自動MCS投稿・自動通知するフラグはすべて拒否
+        for flag in ("is_doctor_order", "auto_post_mcs", "auto_call", "auto_notify", "auto_reschedule"):
+            with pytest.raises(records.InvalidFields):
+                with homecare_store.transaction(db):
+                    followup.find_or_create_promise_link_tx(
+                        db, patient_id=patient, visit_id=visit_id, fact_id=fact["fact_id"],
+                        target_kind="inquiry", summary="確認下書き", operation_id=f"op-bad-{flag}",
+                        details={flag: True}, actor=actor, actor_context=ctx,
+                    )
+
+        # 初回作成（相手不明→空欄・未定、伝聞→doctor_order_prohibited=True、inquiryは下書きのみ）
+        with homecare_store.transaction(db):
+            first = followup.find_or_create_promise_link_tx(
+                db, patient_id=patient, visit_id=visit_id, fact_id=fact["fact_id"],
+                target_kind="inquiry", counterparty="不明", assignee_kind="undecided",
+                relative_hint="来週火曜", summary="減量に関する確認事項",
+                operation_id="op-va44-000001", actor=actor, actor_context=ctx,
+            )
+        assert first["created"] is True
+        assert first["counterparty"] == ""
+        assert first["assignee_kind"] == "undecided"
+        assert first["due_on"] == "2026-12-15"
+        assert first["reported_only"] is True and first["doctor_order_prohibited"] is True
+        assert first["auto_actions_executed"] == 0
+        # 作成された照会は必ず draft（未送信）
+        inq = db.execute("SELECT status,sent_at FROM pharmacy_inquiries WHERE inquiry_id=?", (first["target_id"],)).fetchone()
+        assert inq["status"] == "draft" and inq["sent_at"] is None
+
+        # 同一 operation_id は冪等
+        with homecare_store.transaction(db):
+            replay = followup.find_or_create_promise_link_tx(
+                db, patient_id=patient, visit_id=visit_id, fact_id=fact["fact_id"],
+                target_kind="inquiry", counterparty="", assignee_kind="undecided",
+                due_on="2026-12-15", summary="減量に関する確認事項",
+                operation_id="op-va44-000001", actor=actor, actor_context=ctx,
+            )
+        assert replay["idempotent"] is True and replay["promise_link_id"] == first["promise_link_id"]
+
+        # 別 operation_id でも同一患者・訪問・出典・目的は既存用件を返して二重登録0
+        with homecare_store.transaction(db):
+            dup = followup.find_or_create_promise_link_tx(
+                db, patient_id=patient, visit_id=visit_id, fact_id=fact["fact_id"],
+                target_kind="inquiry", summary="二重登録テスト",
+                operation_id="op-va44-000002", actor=actor, actor_context=ctx,
+            )
+        assert dup["duplicate_prevented"] is True and dup["created"] is False
+        assert dup["promise_link_id"] == first["promise_link_id"]
+        assert db.execute("SELECT count(*) FROM pharmacy_transcript_promise_links").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM pharmacy_inquiries").fetchone()[0] == 1
+
+        # タスク作成しても staff_notifications 自動発火 0 件
+        with homecare_store.transaction(db):
+            task_link = followup.find_or_create_promise_link_tx(
+                db, patient_id=patient, visit_id=visit_id, fact_id=fact["fact_id"],
+                target_kind="task", assignee_kind="pharmacy_staff", assignee_staff_id=actor,
+                relative_hint="3日後", summary="処方元への確認準備",
+                operation_id="op-va44-task-01", actor=actor, actor_context=ctx,
+            )
+        assert task_link["created"] is True and task_link["due_on"] == "2026-12-13"
+        assert db.execute("SELECT count(*) FROM staff_notifications").fetchone()[0] == 0
+
+        # 監査に会話原文・話者名が入らない
+        audits = db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.transcript.promise_link'").fetchall()
+        assert len(audits) == 2
+        for row in audits:
+            assert verbatim not in (row["after_json"] or "")
+    finally:
+        db.close()
+
+
+# ---- 3. VA45 (#1704): 必要範囲の宛先別再利用 ----
+
+def test_va45_selective_reuse_defaults_va39_and_individual_operations(tmp_path):
+    db, _ = _connect_db(tmp_path, "va45.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        _enable_transcript_reuse(db, actor)
+        visit_id = visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )["visit_id"]
+        body_wish = "夜間は眠気が強いので変更を希望しています。"
+        body_family = "家族の仕事の都合で水曜の午後は留守になります。"
+        body_confirmed = "朝の服用タイミングを食後に統一して継続します。"
+        aid = _seed_transcript(db, actor, patient, visit_id, body_wish)
+
+        # 1) 本人希望（未確認・transcript） 2) 家族私事（伝聞） 3) 重複発話
+        f_wish = _insert_fact(
+            db, actor, patient, visit_id, source_id=aid, body=body_wish,
+            speaker="patient", certainty="direct", purposes=["record", "carryover", "doctor"],
+        )
+        f_dup = _insert_fact(
+            db, actor, patient, visit_id, source_id=aid, body=body_wish,
+            speaker="patient", certainty="reported", purposes=["record"],
+        )
+        # 確定済み業務記録（会話原文や話者ラベルを含まない清書テキスト）
+        with homecare_store.transaction(db):
+            rec = visit_records.create_tx(
+                db,
+                {
+                    "patient_id": patient,
+                    "visit_id": visit_id,
+                    "patient_specific": "朝の服薬状態を確認済み。",
+                    "consultation": body_confirmed,
+                    "support": body_family,
+                },
+                actor=actor,
+            )
+            rec = visit_records.confirm_tx(
+                db, kit.REGISTRY, rec["record_id"], expected_version=rec["version"], actor=actor,
+            )
+        f_family = _insert_fact(
+            db, actor, patient, visit_id, source_kind="record", source_id=rec["record_id"],
+            source_version=rec["version"], field="support", body=body_family,
+            speaker="family", subject="family", certainty="reported", purposes=["carryover", "doctor"],
+        )
+        f_clean = _insert_fact(
+            db, actor, patient, visit_id, source_kind="record", source_id=rec["record_id"],
+            source_version=rec["version"], field="consultation", body=body_confirmed,
+            speaker="patient", subject="patient", certainty="direct", purposes=["carryover", "doctor", "care_manager"],
+        )
+        ctx = {"staff_id": actor, "auth_method": "session"}
+
+        plan = followup.build_selective_reuse_plan(
+            db, patient_id=patient, visit_id=visit_id,
+            fact_ids=[f_wish["fact_id"], f_dup["fact_id"], f_family["fact_id"], f_clean["fact_id"]],
+            record_id=rec["record_id"], actor_context=ctx, allowed=None,
+        )
+        assert plan["all_default_selected"] is False
+        assert plan["bulk_confirm_allowed"] is False
+        assert plan["bulk_provide_allowed"] is False
+
+        by_id = {item["fact_id"]: item for item in plan["items"]}
+        for item in plan["items"]:
+            assert item["default_selected"] is False
+            for d in item["destinations"]:
+                assert d["default_selected"] is False
+                assert d["requires_individual_operation_id"] is True
+
+        assert "personal_wish" in by_id[f_wish["fact_id"]]["risk_flags"]
+        assert "duplicate_utterance" in by_id[f_dup["fact_id"]]["risk_flags"]
+        assert "unconfirmed" in by_id[f_dup["fact_id"]]["risk_flags"]
+        assert "family_private" in by_id[f_family["fact_id"]]["risk_flags"]
+
+        # transcript 出典から doctor 宛ては確定記録範囲外のため不可
+        wish_doctor = next(d for d in by_id[f_wish["fact_id"]]["destinations"] if d["purpose"] == "doctor")
+        assert wish_doctor["allowed"] is False
+
+        # 確定記録の清書範囲は doctor 宛て許可候補だが、reselect 検証なしでは書込み拒否（fail-closed）
+        clean_doctor = next(d for d in by_id[f_clean["fact_id"]]["destinations"] if d["purpose"] == "doctor")
+        assert clean_doctor["allowed"] is True
+        with pytest.raises(ValueError, match="copy_not_allowed"):
+            with homecare_store.transaction(db):
+                followup.record_selective_reuse_tx(
+                    db, patient_id=patient, visit_id=visit_id, fact_id=f_clean["fact_id"],
+                    purpose="doctor", target_id=10, field="key_message", start=0, end=len(body_confirmed),
+                    operation_id="op-ext-noreselect-01", actor=actor, actor_context=ctx,
+                    record_id=rec["record_id"], reselect=None,
+                )
+
+        # reselect 5ゲート全通過で個別保存成功（確定・提供はしない）
+        reselect_ok = {
+            "confirmed_record": True, "human_selected": True,
+            "recipient_reverified": True, "purpose_reverified": True, "procedure_reverified": True,
+        }
+        with homecare_store.transaction(db):
+            saved_doc = followup.record_selective_reuse_tx(
+                db, patient_id=patient, visit_id=visit_id, fact_id=f_clean["fact_id"],
+                purpose="doctor", target_id=10, field="key_message", start=0, end=len(body_confirmed),
+                operation_id="op-ext-doctor-0001", actor=actor, actor_context=ctx,
+                record_id=rec["record_id"], reselect=reselect_ok,
+            )
+        assert saved_doc["status"] == "saved" and saved_doc["confirmed"] is False and saved_doc["provided"] is False
+
+        # 結果照会と冪等再送・別 operation_id 二重実行防止
+        receipt = followup.lookup_selective_reuse_receipt(
+            db, patient_id=patient, visit_id=visit_id, fact_id=f_clean["fact_id"],
+            operation_id="op-ext-doctor-0001", actor=actor, actor_context=ctx,
+        )
+        assert receipt["found"] is True and receipt["status"] == "saved"
+
+        with homecare_store.transaction(db):
+            replay = followup.record_selective_reuse_tx(
+                db, patient_id=patient, visit_id=visit_id, fact_id=f_clean["fact_id"],
+                purpose="doctor", target_id=10, field="key_message", start=0, end=len(body_confirmed),
+                operation_id="op-ext-doctor-0001", actor=actor, actor_context=ctx,
+                record_id=rec["record_id"], reselect=reselect_ok,
+            )
+        assert replay["idempotent"] is True and replay["use_id"] == saved_doc["use_id"]
+
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            with homecare_store.transaction(db):
+                followup.record_selective_reuse_tx(
+                    db, patient_id=patient, visit_id=visit_id, fact_id=f_clean["fact_id"],
+                    purpose="doctor", target_id=10, field="key_message", start=0, end=len(body_confirmed),
+                    operation_id="op-ext-doctor-0002", actor=actor, actor_context=ctx,
+                    record_id=rec["record_id"], reselect=reselect_ok,
+                )
+
+        # ローカル carryover 再利用は provenance 台帳にも追記される
+        with homecare_store.transaction(db):
+            local_saved = followup.record_selective_reuse_tx(
+                db, patient_id=patient, visit_id=visit_id, fact_id=f_wish["fact_id"],
+                purpose="carryover", target_id=1, field="body", start=0, end=10,
+                operation_id="op-local-carry-001", actor=actor, actor_context=ctx,
+            )
+        assert local_saved["provenance_id"] is not None
+        audits = db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.transcript.selective_reuse'").fetchall()
+        for row in audits:
+            assert body_wish not in (row["after_json"] or "")
+            assert body_confirmed not in (row["after_json"] or "")
+    finally:
+        db.close()
+
+
+# ---- 4. VA46 (#1705): 変更時の影響範囲再確認 ----
+
+def test_va46_reconfirmations_exclude_view_only_and_preserve_rx_reasons(tmp_path):
+    db, _ = _connect_db(tmp_path, "va46.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        _enable_transcript_reuse(db, actor)
+        visit_id = visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )["visit_id"]
+        t0 = time.time() - 3600
+        raw_seg0 = "合成薬AAを毎朝1錠服用しています。"
+        raw_seg1 = "表示しただけで未採用の雑談内容です。"
+        aid = _seed_transcript(db, actor, patient, visit_id, raw_seg0, created_at=t0)
+        with homecare_store.transaction(db):
+            db.execute(
+                "INSERT INTO visit_transcript_segments(audio_id,n,start_sample,end_sample,text) VALUES(?,1,16000,32000,?)",
+                (aid, raw_seg1),
+            )
+            db.execute("UPDATE visit_transcripts SET segment_count=2 WHERE audio_id=?", (aid,))
+
+        # 記録（確定済み）と採用済み事実（seg 0 のみ採用、seg 1 は未採用）
+        with homecare_store.transaction(db):
+            rec = visit_records.create_tx(
+                db,
+                {"patient_id": patient, "visit_id": visit_id, "patient_specific": "服薬状況を確認済み。", "adherence": "毎朝継続中"},
+                actor=actor,
+            )
+            rec = visit_records.confirm_tx(db, kit.REGISTRY, rec["record_id"], expected_version=rec["version"], actor=actor)
+        fact_adopted = _insert_fact(
+            db, actor, patient, visit_id, source_id=aid, field="seg:0:c:0", body=raw_seg0, purposes=["record", "carryover"],
+        )
+        fact_unadopted = _insert_fact(
+            db, actor, patient, visit_id, source_id=aid, field="seg:1:c:0", body=raw_seg1, purposes=["record"],
+        )
+        ctx = {"staff_id": actor, "auth_method": "session"}
+
+        # seg 0 のみ record と promise に採用
+        with homecare_store.transaction(db):
+            followup.record_selective_reuse_tx(
+                db, patient_id=patient, visit_id=visit_id, fact_id=fact_adopted["fact_id"],
+                purpose="record", target_id=rec["record_id"], target_version=rec["version"],
+                field="adherence", start=0, end=len(raw_seg0),
+                operation_id="op-va46-adopt-0001", actor=actor, actor_context=ctx,
+            )
+            followup.find_or_create_promise_link_tx(
+                db, patient_id=patient, visit_id=visit_id, fact_id=fact_adopted["fact_id"],
+                target_kind="carryover", summary="毎朝服用の確認",
+                operation_id="op-va46-prom-0001", actor=actor, actor_context=ctx,
+            )
+
+        # 3C 訂正を seg 0（採用済み）と seg 1（表示のみ未採用）の両方に記録
+        with homecare_store.transaction(db):
+            curation.add_correction_tx(
+                db, patient_id=patient, visit_id=visit_id, audio_id=aid, transcript_version=1,
+                segment_n=0, char_start=5, char_end=10, action="correct", corrected_text="毎朝2錠",
+                expected_version=0, operation_id="op-corr-seg0-001", actor=actor, actor_context=ctx,
+            )
+            curation.add_correction_tx(
+                db, patient_id=patient, visit_id=visit_id, audio_id=aid, transcript_version=1,
+                segment_n=1, char_start=0, char_end=5, action="correct", corrected_text="確認のみ",
+                expected_version=0, operation_id="op-corr-seg1-001", actor=actor, actor_context=ctx,
+            )
+
+        # 処方変更も同時に存在させる
+        prescriptions.create(
+            db,
+            {"patient_id": patient, "issued_on": DAY, "institution": "合成医院",
+             "lines": [kit.rx_line("合成薬AA", days=14)]},
+            actor=actor,
+        )
+
+        # 通常音声期限切れを模擬（delete_after < now だが同意は有効）
+        with homecare_store.transaction(db):
+            db.execute("UPDATE visit_audio SET delete_after=? WHERE audio_id=?", (t0 + 60, aid))
+
+        report = followup.compute_change_reconfirmations(
+            db, patient_id=patient, visit_id=visit_id, audio_id=aid, actor_context=ctx, allowed=None,
+        )
+        # 通常期限切れは確定事実を否定しない
+        assert report["audio_retention_expired"] is True
+        assert report["invalidates_confirmed_facts"] is False
+        # 表示のみ未採用（seg 1）は除外され、unadopted に分類される
+        assert report["excluded_view_only_count"] >= 1
+        assert fact_unadopted["fact_id"] in report["discard_unadopted_fact_ids"]
+        assert all(item["segment_n"] == 0 for item in report["items"])
+
+        # 確定記録は confirmed_correction 経路＆文字訂正＋処方変更の両理由併記
+        rec_item = next(i for i in report["items"] if i["target_kind"] == "record")
+        assert rec_item["handling_mode"] == "confirmed_correction"
+        assert rec_item["auto_overwrite_allowed"] is False
+        assert "transcript_corrected" in rec_item["reasons"]
+        assert "prescription_changed" in rec_item["reasons"]
+
+        # 確定原文・確定記録は不変
+        assert db.execute("SELECT text FROM visit_transcript_segments WHERE audio_id=? AND n=0", (aid,)).fetchone()[0] == raw_seg0
+        assert db.execute("SELECT adherence FROM pharmacy_visit_records WHERE record_id=?", (rec["record_id"],)).fetchone()[0] == "毎朝継続中"
+
+        # 再確認キューへの重複防止・理由マージ・resolved 追記
+        with homecare_store.transaction(db):
+            q1 = followup.record_reconfirmation_tx(
+                db, patient_id=patient, visit_id=visit_id, audio_id=aid, segment_n=0,
+                target_kind="record", target_id=rec["record_id"], target_field="adherence",
+                reasons=["transcript_corrected"], status="pending",
+                operation_id="op-rc-00001", actor=actor, actor_context=ctx,
+            )
+            q_dup = followup.record_reconfirmation_tx(
+                db, patient_id=patient, visit_id=visit_id, audio_id=aid, segment_n=0,
+                target_kind="record", target_id=rec["record_id"], target_field="adherence",
+                reasons=["transcript_corrected"], status="pending",
+                operation_id="op-rc-00002", actor=actor, actor_context=ctx,
+            )
+            q_merged = followup.record_reconfirmation_tx(
+                db, patient_id=patient, visit_id=visit_id, audio_id=aid, segment_n=0,
+                target_kind="record", target_id=rec["record_id"], target_field="adherence",
+                reasons=["prescription_changed"], status="pending",
+                operation_id="op-rc-00003", actor=actor, actor_context=ctx,
+            )
+            q_done = followup.record_reconfirmation_tx(
+                db, patient_id=patient, visit_id=visit_id, audio_id=aid, segment_n=0,
+                target_kind="record", target_id=rec["record_id"], target_field="adherence",
+                reasons=["transcript_corrected", "prescription_changed"], status="resolved",
+                operation_id="op-rc-00004", actor=actor, actor_context=ctx,
+            )
+        assert q1["created"] is True
+        assert q_dup["duplicate_prevented"] is True and q_dup["reconfirm_id"] == q1["reconfirm_id"]
+        assert q_merged["created"] is True and q_merged["reasons"] == ["prescription_changed", "transcript_corrected"]
+        assert q_done["status"] == "resolved"
+    finally:
+        db.close()
+
+
+# ---- 5. VA47 (#1706): 聞き残しの次回訪問質問戻し ----
+
+def test_va47_next_questions_aggregation_manual_completion_and_no_auto_close(tmp_path):
+    db, _ = _connect_db(tmp_path, "va47.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        v1 = visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )["visit_id"]
+        v2 = visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": NEXT_DAY},
+            actor=actor,
+        )["visit_id"]
+
+        # 過去録音は期限切れ、今回訪問 v2 は録音拒否
+        _seed_transcript(db, actor, patient, v1, "合成薬BBの保管場所を確認し忘れました。", delete_after_offset=-3600.0)
+        with homecare_store.transaction(db):
+            audio.refuse_tx(db, v2, actor=actor)
+        ctx = {"staff_id": actor, "auth_method": "session"}
+
+        # 5つの確認方法を区別しつつ、同一用件の重複登録を1行に集約
+        with homecare_store.transaction(db):
+            q_phys = followup.save_next_question_tx(
+                db, patient_id=patient, source_visit_id=v1, target_visit_id=v2,
+                method="physical", drug_name="合成薬BB", storage_location="冷蔵庫",
+                question_summary="合成薬BBの残数と保管温度を確認", reason="前回不在の家族が管理",
+                operation_id="op-q-00001", actor=actor, actor_context=ctx,
+            )
+            q_same = followup.save_next_question_tx(
+                db, patient_id=patient, source_visit_id=v1, target_visit_id=v2,
+                method="physical", drug_name="合成薬BB", storage_location="冷蔵庫",
+                question_summary="合成薬BBの残数と保管温度を確認",
+                operation_id="op-q-00002", actor=actor, actor_context=ctx,
+            )
+            q_phone = followup.save_next_question_tx(
+                db, patient_id=patient, source_visit_id=v1, target_visit_id=v2,
+                method="phone_ok", drug_name="合成薬CC",
+                question_summary="朝の飲み忘れ回数を確認",
+                operation_id="op-q-00003", actor=actor, actor_context=ctx,
+            )
+        assert q_same["duplicate_prevented"] is True and q_same["question_id"] == q_phys["question_id"]
+
+        listed = followup.list_previsit_questions(db, patient_id=patient, target_visit_id=v2, actor_context=ctx, allowed=None)
+        assert listed["recording_refused"] is True
+        assert listed["manual_entry_available"] is True
+        assert len(listed["items"]) == 2
+        phys_row = next(i for i in listed["items"] if i["question_id"] == q_phys["question_id"])
+        assert phys_row["audio_expired"] is True and phys_row["can_manual_complete"] is True
+        assert phys_row["method_label"] == "現物を確認"
+
+        # 内容不一致のMCS返信では候補にもならず自動消込されない
+        no_match = followup.reconcile_question_candidates(
+            db, patient_id=patient, question_id=q_phys["question_id"],
+            mcs_replies=[{"id": 1, "body": "承知しました。ありがとうございます。"}, {"id": 2, "body": "合成薬ZZは問題ありません。"}],
+        )
+        assert no_match["auto_closed"] is False
+        assert no_match["candidates"] == [] and no_match["ignored_count"] == 2
+        assert db.execute("SELECT state FROM pharmacy_transcript_next_questions WHERE question_id=?", (q_phys["question_id"],)).fetchone()[0] == "open"
+
+        # 一致する返信・連絡は候補提示のみで自動消込しない
+        matched = followup.reconcile_question_candidates(
+            db, patient_id=patient, question_id=q_phys["question_id"],
+            mcs_replies=[{"id": 3, "body": "合成薬BBは冷蔵庫に3本残っています。"}],
+            contact_logs=[{"contact_id": 9, "memo": "家族から合成薬BBの保管状況を確認"}],
+        )
+        assert matched["auto_closed"] is False
+        assert matched["requires_human_confirmation"] is True
+        assert len(matched["candidates"]) == 2
+        assert db.execute("SELECT state FROM pharmacy_transcript_next_questions WHERE question_id=?", (q_phys["question_id"],)).fetchone()[0] == "open"
+
+        # 過去録音期限切れ＆今回録音拒否でも手入力で partial -> answered を追記保存できる
+        with homecare_store.transaction(db):
+            q_partial = followup.save_next_question_tx(
+                db, patient_id=patient, source_visit_id=v1, target_visit_id=v2,
+                method="physical", drug_name="合成薬BB", storage_location="冷蔵庫",
+                question_summary="合成薬BBの残数と保管温度を確認",
+                state="partial", resolution_note="本数は確認、温度は次回再確認",
+                supersedes=q_phys["question_id"], operation_id="op-q-00004",
+                actor=actor, actor_context=ctx,
+            )
+            q_answered = followup.save_next_question_tx(
+                db, patient_id=patient, source_visit_id=v1, target_visit_id=v2,
+                method="physical", drug_name="合成薬BB", storage_location="冷蔵庫",
+                question_summary="合成薬BBの残数と保管温度を確認",
+                state="answered", resolution_note="冷蔵庫で適切保管を確認完了",
+                supersedes=q_partial["question_id"], operation_id="op-q-00005",
+                actor=actor, actor_context=ctx,
+            )
+        assert q_partial["state"] == "partial" and q_answered["state"] == "answered"
+
+        # 回答済みは既定の未確認一覧から外れ、phone_ok の質問だけ残る
+        after = followup.list_previsit_questions(db, patient_id=patient, target_visit_id=v2, actor_context=ctx, allowed=None)
+        assert [i["question_id"] for i in after["items"]] == [q_phone["question_id"]]
+
+        # 二重 supersedes は競合エラー
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            with homecare_store.transaction(db):
+                followup.save_next_question_tx(
+                    db, patient_id=patient, source_visit_id=v1, target_visit_id=v2,
+                    method="physical", question_summary="競合テスト",
+                    state="carried_over", supersedes=q_phys["question_id"],
+                    operation_id="op-q-00006", actor=actor, actor_context=ctx,
+                )
+    finally:
+        db.close()
+
+
+def test_va46_lifecycle_modes_va39_block_and_scope_guards(tmp_path):
+    db, _ = _connect_db(tmp_path, "va46_modes.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        _enable_transcript_reuse(db, actor)
+        visit_id = visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )["visit_id"]
+        raw_seg = "合成薬DDはS1が朝に飲んだと述べました。"
+        aid = _seed_transcript(db, actor, patient, visit_id, raw_seg)
+        ctx = {"staff_id": actor, "auth_method": "session"}
+
+        # 1) VA45: 確定記録に会話原文・話者ラベル（S1）が混入していると VA39 検査で外部宛先を拒否
+        with homecare_store.transaction(db):
+            tainted_rec = visit_records.create_tx(
+                db,
+                {
+                    "patient_id": patient,
+                    "visit_id": visit_id,
+                    "patient_specific": "確認済み。",
+                    "consultation": raw_seg,
+                },
+                actor=actor,
+            )
+            tainted_rec = visit_records.confirm_tx(
+                db, kit.REGISTRY, tainted_rec["record_id"], expected_version=tainted_rec["version"], actor=actor,
+            )
+        f_tainted = _insert_fact(
+            db, actor, patient, visit_id, source_kind="record", source_id=tainted_rec["record_id"],
+            source_version=tainted_rec["version"], field="consultation", body=raw_seg,
+            purposes=["doctor"],
+        )
+        plan = followup.build_selective_reuse_plan(
+            db, patient_id=patient, visit_id=visit_id, fact_ids=[f_tainted["fact_id"]],
+            record_id=tainted_rec["record_id"], actor_context=ctx, allowed=None,
+        )
+        doc_dest = next(d for d in plan["items"][0]["destinations"] if d["purpose"] == "doctor")
+        assert doc_dest["allowed"] is False
+
+        # 2) VA46: 下書き記録→editing_diff、提供済み報告書→provided_historical_ref
+        v2 = visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": NEXT_DAY},
+            actor=actor,
+        )["visit_id"]
+        aid2 = _seed_transcript(db, actor, patient, v2, "合成薬EEの用量を次回確認します。")
+        with homecare_store.transaction(db):
+            draft_rec = visit_records.create_tx(
+                db, {"patient_id": patient, "visit_id": v2, "consultation": "下書き入力中"}, actor=actor,
+            )
+        f_draft = _insert_fact(
+            db, actor, patient, v2, source_id=aid2, field="seg:0:c:0",
+            body="合成薬EEの用量を次回確認します。", purposes=["record"],
+        )
+        now = time.time()
+        with homecare_store.transaction(db):
+            followup.record_selective_reuse_tx(
+                db, patient_id=patient, visit_id=v2, fact_id=f_draft["fact_id"],
+                purpose="record", target_id=draft_rec["record_id"], target_version=draft_rec["version"],
+                field="consultation", start=0, end=10,
+                operation_id="op-draft-adopt-01", actor=actor, actor_context=ctx,
+            )
+            org_id = db.execute(
+                "INSERT INTO organizations(name,kind,phone,active,version,created_at,updated_at) "
+                "VALUES('合成医院','medical','000',1,1,?,?)",
+                (now, now),
+            ).lastrowid
+            doc_id = db.execute(
+                "INSERT INTO documents(patient_id,kind,schema_version,visit_id,recipient_organization_id,"
+                "recipient_relation,status,draft_json,confirmed_version,created_by,version,created_at,updated_at) "
+                "VALUES(?,'pharmacy.visit_report',1,?,?,'physician','confirmed',NULL,1,?,1,?,?)",
+                (patient, v2, org_id, actor, now, now),
+            ).lastrowid
+            db.execute(
+                "INSERT INTO document_versions(document_id,confirmed_version,schema_version,values_json,header_json,"
+                "digest,draft_version,reason,confirmed_by,confirmed_at) "
+                "VALUES(?,1,1,'{}','{}',?,1,'',?,?)",
+                (doc_id, "e" * 64, actor, now),
+            )
+            db.execute(
+                "INSERT INTO document_provisions(document_id,confirmed_version,method,provided_on,note,actor,created_at) "
+                "VALUES(?,1,'fax',?,'',?,?)",
+                (doc_id, NEXT_DAY, actor, now),
+            )
+            ts.record_provenance_tx(
+                db, patient_id=patient, visit_id=v2, target_kind="report", target_id=doc_id,
+                target_version=1, field="key_message", origin_kind="reused_transcript", actor=actor,
+                excerpt="合成薬EEの用量を次回確認", audio_id=aid2, transcript_version=1,
+                segment_n=0, correction_version=0, hearing_fact_id=f_draft["fact_id"],
+            )
+            curation.add_correction_tx(
+                db, patient_id=patient, visit_id=v2, audio_id=aid2, transcript_version=1,
+                segment_n=0, char_start=0, char_end=5, action="correct", corrected_text="合成薬FF",
+                expected_version=0, operation_id="op-corr-v2-0001", actor=actor, actor_context=ctx,
+            )
+
+        reconf = followup.compute_change_reconfirmations(
+            db, patient_id=patient, visit_id=v2, audio_id=aid2, actor_context=ctx, allowed=None,
+        )
+        modes = {item["target_kind"]: item["handling_mode"] for item in reconf["items"]}
+        assert modes["record"] == "editing_diff"
+        assert modes["report"] == "provided_historical_ref"
+
+        # 3) 権限外スコープ・未サインインの fail-closed 確認
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            followup.list_previsit_questions(db, patient_id=patient, actor_context=ctx, allowed={999999})
+        with pytest.raises(ValueError, match="auth_required"):
+            followup.list_previsit_questions(db, patient_id=patient, actor_context=None, allowed=None)
+    finally:
+        db.close()

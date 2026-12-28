@@ -1,0 +1,303 @@
+"use strict";
+// VA44〜VA47（約束用件化・宛先別個別再利用・変更時影響再確認・次回訪問前質問戻し）の DOM 契約チェック。
+const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm"), assert = require("node:assert/strict");
+const {document, sandbox, content, find, findAll, button, settle, storageUses} = require("../runtime");
+const {collected, whenPharmacy} = require("../registry");
+
+function ensureLoaded() {
+  if (typeof sandbox.pharmacyTranscriptPromisePanel === "function") return;
+  const scriptPath = path.join(__dirname, "../../../../mcs/views/local_chat/pharmacy_transcript_followup.js");
+  vm.runInContext(fs.readFileSync(scriptPath, "utf8"), sandbox, {filename: "pharmacy_transcript_followup.js"});
+}
+
+const VISIT = {visit_id: 41, patient_id: 7, visit_date: "2026-12-10", version: 2};
+const TARGET_VISIT = {visit_id: 42, patient_id: 7, visit_date: "2026-12-24", version: 1};
+
+function saveGlobals() {
+  return {api: sandbox.api, hcPost: sandbox.hcPost, newRequestKey: sandbox.newRequestKey};
+}
+function restoreGlobals(saved) {
+  sandbox.api = saved.api;
+  sandbox.hcPost = saved.hcPost;
+  sandbox.newRequestKey = saved.newRequestKey;
+}
+
+async function checkPromisePanelHearsayDedupeAndUnknownRecovery() {
+  ensureLoaded();
+  const saved = saveGlobals();
+  const posts = [], reads = [];
+  let keySeq = 0;
+  try {
+    sandbox.newRequestKey = () => `synthetic-op-promise-${++keySeq}`;
+    sandbox.api = async (route, params) => {
+      reads.push({route, params: {...params}});
+      return {
+        items: [{
+          promise_link_id: 91,
+          target_kind: "carryover",
+          target_id: 301,
+          operation_id: posts[0]?.body?.operation_id,
+        }],
+      };
+    };
+    sandbox.hcPost = async (op, body) => {
+      posts.push({op, body: {...body}});
+      if (posts.length === 1) throw Object.assign(new Error("結果不明"), {code: "outcome_unknown"});
+      return {record: {promise_link_id: 92, target_kind: "inquiry", target_id: 401, duplicate_prevented: true}};
+    };
+
+    const panel = sandbox.pharmacyTranscriptPromisePanel({
+      patient: 7,
+      visit: VISIT,
+      fact: {fact_id: 11, speaker: "patient", kind: "statement", certainty: "reported"},
+      guard: () => true,
+    });
+    document.body.append(panel);
+    const text = content(panel);
+    assert.match(text, /伝聞です。医師の指示として扱わず/);
+    assert.match(text, /MCS投稿・電話発信・外部通知・予定変更は自動実行しません/);
+    assert.doesNotMatch(text, /AI判定/);
+
+    // 要点未入力では送信しない
+    await button(panel, "既存の用件として登録").onclick();
+    assert.equal(posts.length, 0);
+    assert.match(content(panel), /用件の要点を入力してください/);
+
+    // 送信 → outcome_unknown → 結果照会で完了確認（再送なし）
+    panel.querySelector('[name="summary"]').value = "合成薬AAの服用状況を次回確認";
+    panel.querySelector('[name="relative_hint"]').value = "来週火曜";
+    await button(panel, "既存の用件として登録").onclick();
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].op, "pharmacy/transcript-followup.promise");
+    assert.equal(posts[0].body.counterparty, "");
+    assert.equal(posts[0].body.assignee_kind, "undecided");
+    assert.match(content(panel), /登録結果が分かりません/);
+
+    await button(panel, "保存結果を確認する").onclick();
+    assert.equal(reads.length, 1);
+    assert.equal(posts.length, 1, "保存確認済みのため再送しない");
+    assert.match(content(panel), /登録済みです/);
+
+    // 二重登録防止応答の表示
+    panel.querySelector('[name="target_kind"]').value = "inquiry";
+    await button(panel, "既存の用件として登録").onclick();
+    assert.match(content(panel), /二重登録はしていません/);
+    panel.remove();
+  } finally {
+    restoreGlobals(saved);
+  }
+}
+
+async function checkSelectiveReusePanelNoBulkAndIndividualOps() {
+  ensureLoaded();
+  const saved = saveGlobals();
+  const posts = [], reads = [];
+  let keySeq = 0;
+  try {
+    sandbox.newRequestKey = () => `synthetic-op-reuse-000${++keySeq}`;
+    sandbox.api = async (route, params) => {
+      reads.push({route, params: {...params}});
+      if (params.part === "selective-receipt") {
+        return {found: true, status: "saved", record: {use_id: 55, status: "saved"}};
+      }
+      return {
+        patient_id: 7,
+        visit_id: 41,
+        all_default_selected: false,
+        bulk_confirm_allowed: false,
+        bulk_provide_allowed: false,
+        items: [{
+          fact_id: 12,
+          available: true,
+          default_selected: false,
+          quote: "合成薬AAを朝食後に継続します。",
+          risk_flags: ["personal_wish", "family_private", "unconfirmed", "duplicate_utterance"],
+          destinations: [
+            {purpose: "carryover", allowed: true, default_selected: false, ranges: [[0, 15]]},
+            {purpose: "doctor", allowed: true, default_selected: false, confirmed_record_id: 88, ranges: [[0, 15]]},
+            {purpose: "care_manager", allowed: false, default_selected: false, reason: "raw_transcript_excerpt_forbidden", ranges: []},
+          ],
+        }],
+      };
+    };
+    sandbox.hcPost = async (op, body) => {
+      posts.push({op, body: {...body}});
+      if (posts.length === 1) throw Object.assign(new Error("結果不明"), {code: "outcome_unknown"});
+      return {record: {use_id: 56, status: "saved", confirmed: false, provided: false}};
+    };
+
+    const {panel} = sandbox.pharmacyTranscriptSelectiveReusePanel({
+      patient: 7, visit: VISIT, factIds: [12], recordId: 88, guard: () => true,
+    });
+    document.body.append(panel);
+    await settle();
+
+    const text = content(panel);
+    assert.match(text, /初期選択はありません/);
+    assert.match(text, /本人希望（初期未選択）/);
+    assert.match(text, /家族の私事（初期未選択）/);
+    assert.match(text, /未確認（初期未選択）/);
+    assert.match(text, /重複発話（初期未選択）/);
+    assert.match(text, /会話原文の直送は禁止されています/);
+
+    // 一括確定・一括提供ボタンは存在しないこと
+    const buttons = findAll(panel, node => node.tagName === "button");
+    assert.equal(buttons.some(b => /一括|すべて確定|すべて提供|全選択/.test(b.textContent)), false);
+
+    // すべてのチェックボックスが初期未選択
+    const checks = findAll(panel, node => node.tagName === "input" && node.type === "checkbox");
+    assert.ok(checks.length >= 1);
+    assert.ok(checks.every(c => c.checked === false));
+
+    // 外部宛先（医師への報告）は再確認チェックなしで送信不可
+    await button(panel, "医師への報告へ個別保存").onclick();
+    assert.equal(posts.length, 0);
+    assert.match(content(panel), /再確認チェックを付けてください/);
+
+    // チェック後に個別保存 → outcome_unknown → 結果照会
+    checks[0].checked = true;
+    await button(panel, "医師への報告へ個別保存").onclick();
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].body.purpose, "doctor");
+    assert.equal(posts[0].body.reselect.confirmed_record, true);
+    await button(panel, "保存結果を確認する").onclick();
+    assert.ok(reads.some(r => r.params.part === "selective-receipt"));
+    assert.match(content(panel), /医師への報告へ保存済みです/);
+
+    // 別宛先（次回確認）は別個の operation_id で個別保存
+    await button(panel, "次回確認へ個別保存").onclick();
+    assert.equal(posts.length, 2);
+    assert.notEqual(posts[0].body.operation_id, posts[1].body.operation_id);
+    panel.remove();
+  } finally {
+    restoreGlobals(saved);
+  }
+}
+
+async function checkReconfirmationPanelShowsBothReasonsAndExpirySafety() {
+  ensureLoaded();
+  const saved = saveGlobals();
+  const posts = [];
+  try {
+    sandbox.api = async () => ({
+      patient_id: 7,
+      visit_id: 41,
+      audio_id: 5,
+      audio_retention_expired: true,
+      invalidates_confirmed_facts: false,
+      excluded_view_only_count: 2,
+      items: [{
+        segment_n: 0,
+        target_kind: "record",
+        target_id: 88,
+        target_field: "adherence",
+        target_version: 2,
+        handling_mode: "confirmed_correction",
+        handling_label: "確定済み：自動上書きせず訂正経路で再確認",
+        reasons: ["prescription_changed", "transcript_corrected"],
+        reason_labels: ["関連する処方が変更されました", "会話の文字が訂正されました"],
+        queue_status: "pending",
+      }],
+    });
+    sandbox.hcPost = async (op, body) => {
+      posts.push({op, body: {...body}});
+      return {record: {reconfirm_id: 7, status: body.status}};
+    };
+
+    const {panel} = sandbox.pharmacyTranscriptReconfirmationPanel({
+      patient: 7, visit: VISIT, audioId: 5, guard: () => true,
+    });
+    document.body.append(panel);
+    await settle();
+
+    const text = content(panel);
+    assert.match(text, /通常の音声保存期限が過ぎています。確定済みの記録・事実は否定されません/);
+    assert.match(text, /表示しただけの箇所（2件）は対象外です/);
+    assert.match(text, /確定済み：自動上書きせず訂正経路で再確認/);
+    assert.match(text, /関連する処方が変更されました/);
+    assert.match(text, /会話の文字が訂正されました/);
+
+    await button(panel, "確認済みにする").onclick();
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].op, "pharmacy/transcript-followup.reconfirm");
+    assert.equal(posts[0].body.status, "resolved");
+    assert.deepEqual(posts[0].body.reasons, ["prescription_changed", "transcript_corrected"]);
+    assert.match(content(panel), /確認済みとして記録しました/);
+    panel.remove();
+  } finally {
+    restoreGlobals(saved);
+  }
+}
+
+async function checkNextQuestionsPanelManualResolutionWithoutAutoClose() {
+  ensureLoaded();
+  const saved = saveGlobals();
+  const posts = [];
+  try {
+    sandbox.api = async () => ({
+      patient_id: 7,
+      target_visit_id: 42,
+      recording_refused: true,
+      manual_entry_available: true,
+      items: [{
+        question_id: 301,
+        patient_id: 7,
+        source_visit_id: 41,
+        source_visit_date: "2026-12-10",
+        method: "physical",
+        method_label: "現物を確認",
+        drug_name: "合成薬BB",
+        storage_location: "冷蔵庫",
+        question_summary: "合成薬BBの残数を確認",
+        reason: "前回家族不在",
+        state: "candidate_resolved",
+        state_label: "解決候補あり（要確認）",
+        audio_expired: true,
+        candidates: [{source_kind: "mcs_reply", summary: "合成薬BBは3本残っています"}],
+      }],
+    });
+    sandbox.hcPost = async (op, body) => {
+      posts.push({op, body: {...body}});
+      return {record: {question_id: 302, state: body.state}};
+    };
+
+    const {panel} = sandbox.pharmacyTranscriptNextQuestionsPanel({
+      patient: 7, visit: VISIT, targetVisit: TARGET_VISIT, guard: () => true,
+    });
+    document.body.append(panel);
+    await settle();
+
+    const text = content(panel);
+    assert.match(text, /過去録音の保存期限切れや今回訪問の録音拒否があっても、手入力で回答・一部回答・持越しを記録できます/);
+    assert.match(text, /現物を確認/);
+    assert.match(text, /解決候補（1件・自動消込なし）/);
+    assert.match(text, /合成薬BBの残数を確認/);
+
+    const note = find(panel, node => node.tagName === "input" && node.name === "resolution_note");
+    note.value = "冷蔵庫で3本確認済み";
+    await button(panel, "一部回答を記録").onclick();
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].op, "pharmacy/transcript-followup.question");
+    assert.equal(posts[0].body.state, "partial");
+    assert.equal(posts[0].body.supersedes, 301);
+    assert.equal(posts[0].body.resolution_note, "冷蔵庫で3本確認済み");
+
+    // 手入力追加フォーム（fact_id なしでも追加可能）
+    panel.querySelector('[name="question_summary"]').value = "朝薬のシート残数を確認";
+    await button(panel, "質問を追加").onclick();
+    assert.equal(posts.length, 2);
+    assert.equal(posts[1].body.state, "open");
+    assert.equal(posts[1].body.question_summary, "朝薬のシート残数を確認");
+    assert.deepEqual(storageUses, [], "browser storage must not be used");
+    panel.remove();
+  } finally {
+    restoreGlobals(saved);
+  }
+}
+
+module.exports = [
+  whenPharmacy(collected("va44_promise_panel", checkPromisePanelHearsayDedupeAndUnknownRecovery)),
+  whenPharmacy(collected("va45_selective_reuse_panel", checkSelectiveReusePanelNoBulkAndIndividualOps)),
+  whenPharmacy(collected("va46_reconfirmation_panel", checkReconfirmationPanelShowsBothReasonsAndExpirySafety)),
+  whenPharmacy(collected("va47_next_questions_panel", checkNextQuestionsPanelManualResolutionWithoutAutoClose)),
+];
