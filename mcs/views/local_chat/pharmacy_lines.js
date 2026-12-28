@@ -214,6 +214,7 @@ function rxInstructionInfusion(v) {
     pump_change: "機器変更", resume: "再開", hold: "一時中止"}[v.change_kind];
   const rate = v.rate || v.basal_rate;
   const lines = [
+    v.rate?.per_kg === true && !v.rate.weight_kg && "指示に体重の記載がないため、流量を比較できません。",
     rxInstructionLine(v.applied_at && "適用日時 " + v.applied_at.replace("T", " "), change, ({continuous: "持続", intermittent: "間欠"})[v.mode]),
     rxInstructionLine(v.target_ingredient && "対象成分 " + v.target_ingredient, v.device_kind && "機器 " + v.device_kind,
       rate?.weight_kg && "体重 " + rate.weight_kg + "kg", rate?.per_kg === false && "体重あたりの指定なし",

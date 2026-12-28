@@ -600,11 +600,27 @@ async function checkInstructionFields() {
     assert.doesNotMatch(shot, /交付総量|1日3回/);
     const applied_at = "2026-12-01T12:00:05+09:00";
     const concentration = {numerator_amount: "1.25", numerator_unit: "mg", denominator_amount: "5", denominator_unit: "mL"};
+    const rate = {amount: "0.025", numerator_unit: "mg", time_unit: "minute"};
     const flow = review(instruction("continuous_infusion", [7], {route: "continuous_iv", applied_at, change_kind: "rate_change",
-      concentration, rate: {amount: "0.025", numerator_unit: "mg", time_unit: "minute", per_kg: true, weight_kg: "50.5"},
+      concentration, rate: {...rate, per_kg: true, weight_kg: "50.5"},
       total_volume: q("20", "mL", "preparation"), total_drug: q("5", "mg", "preparation", "ingredient"), duration: {amount: "30", unit: "minute"}}));
     assert.match(flow, /流量 0\.025mg\/kg\/分.*\n適用日時 2026-12-01 12:00:05\+09:00　流量変更\n体重 50\.5kg　濃度 1\.25mg\/5mL/);
     assert.match(flow, /総液量 1調製 製剤量 20mL　総薬量 1調製 原薬量 5mg　予定時間 30分/);
+    assert.doesNotMatch(flow, /比較できません/);
+    const noWeight = instruction("continuous_infusion", [7], {route: "continuous_iv", applied_at,
+      rate: {...rate, per_kg: true}, duration: {amount: "24", unit: "hour"}});
+    edit(noWeight);
+    assert.equal(field("rate_weight_kg").value, "");
+    apply();
+    const missingWeight = readCurrent();
+    assert.match(missingWeight, /流量 0\.025mg\/kg\/分.*\n指示に体重の記載がないため、流量を比較できません。/);
+    assert.match(missingWeight, /予定時間 24時間\n根拠 調剤記録（第4版）/);
+    assert.deepEqual(collect(), [noWeight], "X11 preserves the original rate, time units and source without inferring a weight");
+    for (const fixedRate of [rate, {...rate, per_kg: false}]) {
+      const fixed = review(instruction("continuous_infusion", [8], {route: "continuous_sc", rate: fixedRate}));
+      assert.match(fixed, /流量 0\.025mg\/分/);
+      assert.doesNotMatch(fixed, /比較できません|体重の記載/);
+    }
     const pump = review(instruction("narcotic_pca", [8], {...pca, applied_at, concentration, device_kind: "合成ポンプ",
       basal_rate: {amount: "0.25", numerator_unit: "mL", time_unit: "hour"},
       hourly_limit: {...pca.hourly_limit, max_amount: q("1.2", "mL", "total")}}));
