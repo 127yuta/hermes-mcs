@@ -75,13 +75,26 @@ def test_default_and_explicit_pharmacy_both_remain_available(cfg):
     assert homecare_catalog.configured(cfg) == ("pharmacy",)
 
 
-def test_a_multi_module_list_keeps_its_order_in_the_resident_arguments(nursing):
-    cfg = {"remote_access": {"tailnet_host": HOST}, "homecare": {"modules": ["nursing", "pharmacy"]}}
-    assert mcs_config.validate_config({**cfg, "mcs_login_id": "u", "notify_target": "local"})[0] == []
-    argv = chat.resident_argv(cfg, "/合成/root")
-    assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "--homecare-module"] == ["nursing", "pharmacy"]
-    assert [module.name for module in homecare_catalog.registry(homecare_catalog.configured(cfg)).modules] == \
-        ["core", "nursing", "pharmacy"]
+def test_a_synthetic_registry_keeps_the_order_of_its_modules(nursing):
+    registry = homecare_catalog.registry(["nursing", "pharmacy"])
+    assert [module.name for module in registry.modules] == ["core", "nursing", "pharmacy"]
+
+
+@pytest.mark.parametrize("modules", [["nursing"], ["nursing", "pharmacy"], ["pharmacy", "pharmacy"]])
+def test_resident_rejects_switching_or_combining_even_known_modules(nursing, modules):
+    cfg = {"remote_access": {"tailnet_host": HOST}, "homecare": {"modules": modules}}
+    errors, _ = mcs_config.validate_config({**cfg, "mcs_login_id": "u", "notify_target": "local"})
+    assert any(error.startswith("homecare") for error in errors)
+    with pytest.raises(ValueError, match="homecare_modules_invalid|unknown_module"):
+        chat.resident_argv(cfg, "/合成/root")
+
+
+@pytest.mark.parametrize("modules", [[], ["nursing"], ("pharmacy", "nursing"), ["pharmacy", "pharmacy"], "pharmacy"])
+def test_direct_server_refuses_a_module_change_before_opening_the_ledger(nursing, modules, tmp_path):
+    ledger = tmp_path / "homecare.db"
+    with pytest.raises(ValueError, match="homecare_modules_invalid"):
+        chat.ChatServer(tmp_path / "snapshot.db", None, homecare=ledger, modules=modules)
+    assert not ledger.exists()
 
 
 def test_the_resident_start_names_a_bad_module_instead_of_blaming_remote_access(monkeypatch):
@@ -95,7 +108,7 @@ def test_the_resident_start_names_a_bad_module_instead_of_blaming_remote_access(
         chat.main(["--resident"])
 
 
-def test_a_manual_start_uses_the_configured_list_and_the_flag_only_overrides_it(monkeypatch, nursing, tmp_path):
+def test_a_manual_start_accepts_the_fixed_module_only_once(monkeypatch, nursing, tmp_path):
     started = []
 
     class Server:
@@ -105,30 +118,36 @@ def test_a_manual_start_uses_the_configured_list_and_the_flag_only_overrides_it(
 
     monkeypatch.setattr(chat, "View", lambda path: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(chat, "ChatServer", Server)
-    monkeypatch.setattr(mcs_util, "load_config_checked", lambda *a, **k: {"homecare": {"modules": ["nursing"]}})
+    monkeypatch.setattr(mcs_util, "load_config_checked", lambda *a, **k: {"homecare": {"modules": ["pharmacy"]}})
     plain = ["--snapshot", str(tmp_path / "snapshot.db"), "--all-patients"]
     argv = plain + ["--homecare-db", str(tmp_path / "homecare.db")]
     for extra in ([], ["--homecare-module", "pharmacy"]):
         with pytest.raises(SystemExit):
             chat.main(argv + extra)
-    assert started == [("nursing",), ["pharmacy"]]
-    monkeypatch.setattr(mcs_util, "load_config_checked", lambda *a, **k: {"homecare": False})
-    with pytest.raises(SystemExit, match="homecare"):
-        chat.main(argv)
-    with pytest.raises(SystemExit):
-        chat.main(argv + ["--homecare-module", "nursing"])
-    assert started == [("nursing",), ["pharmacy"], ["nursing"]]
-    monkeypatch.setattr(mcs_util, "load_config_checked", lambda *a, **k: {"homecare": {"modules": ["合成不明"]}})
-    with pytest.raises(SystemExit, match="合成不明"):
-        chat.main(argv)
+    for extra in (["--homecare-module", "nursing"], ["--homecare-module", "pharmacy"] * 2):
+        with pytest.raises(SystemExit) as stopped:
+            chat.main(argv + extra)
+        assert stopped.value.code == 2
+    assert started == [("pharmacy",), ("pharmacy",)]
+    # Without a home-care ledger no module is used, so an unreadable config does not stop the chat viewer.
     monkeypatch.setattr(mcs_util, "load_config_checked", lambda *a, **k: None)
-    with pytest.raises(SystemExit, match="config.json を読めない"):
-        chat.main(argv)
-    assert len(started) == 3
-    # Without a home-care ledger no module is used, so the same unusable config does not stop the chat viewer.
     with pytest.raises(SystemExit):
         chat.main(plain)
-    assert started[3:] == [None]
+    assert started[2:] == [None]
+
+
+@pytest.mark.parametrize("cfg, message", [({"homecare": False}, "homecare"),
+                                          ({"homecare": {"modules": ["合成不明"]}}, "合成不明"),
+                                          ({"homecare": {"modules": ["nursing"]}}, "homecare.modules"),
+                                          (None, "config.json を読めない")])
+def test_a_manual_module_flag_cannot_override_an_invalid_configuration(monkeypatch, nursing, tmp_path, cfg, message):
+    monkeypatch.setattr(mcs_util, "load_config_checked", lambda *a, **k: cfg)
+    monkeypatch.setattr(chat, "View", lambda path: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(chat, "ChatServer", lambda *a, **k: pytest.fail("invalid configuration started a server"))
+    argv = ["--snapshot", str(tmp_path / "snapshot.db"), "--all-patients", "--homecare-db", str(tmp_path / "homecare.db")]
+    for extra in ([], ["--homecare-module", "pharmacy"]):
+        with pytest.raises(SystemExit, match=message):
+            chat.main(argv + extra)
 
 
 def _enroll_ledger(tmp_path, monkeypatch, cfg):

@@ -187,6 +187,9 @@ def remote_access_problem(v):
     return None
 
 
+# The installation owns this choice. Registered modules can also be present for
+# historical reads and must not by themselves make another profession selectable.
+INSTALLATION_MODULE = "pharmacy"
 _homecare_module_validator = None
 
 
@@ -200,15 +203,17 @@ def homecare_module_list(v):
     """Read the list and report malformed outer blocks. Only an omitted list gets the historical default."""
     if not isinstance(v, dict) or set(v) - {"modules"}:
         return None, "modulesだけを持つJSONオブジェクトを指定してください"
-    return v.get("modules", ["pharmacy"]), None
+    return v.get("modules", [INSTALLATION_MODULE]), None
 
 
 def homecare_module_list_problem(names):
-    """Validate the list shape even without a catalog of installed modules."""
+    """Enforce the installation's profession even before the catalog is imported."""
     if not isinstance(names, list) or not names or any(not isinstance(name, str) or not name for name in names):
         return "modules: 有効にするモジュール名の文字列の並びを指定してください"
     if len(set(names)) != len(names):
         return "modules: 同じモジュールを重ねて指定しないでください"
+    if names != [INSTALLATION_MODULE]:
+        return "modules: この版で使えるのは薬局（pharmacy）だけです。別の職種に切り替えることはできません"
     return None
 
 

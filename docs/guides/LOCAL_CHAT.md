@@ -416,7 +416,7 @@ PCでは列の操作が使えます。
 
 このMacで事業所の患者情報や職員名簿を使うには、起動時に `--homecare-db` で台帳の場所を指定します。指定しなければ閲覧専用です。[Tailscale専用HTTPS](#自分のiphoneや別のmacから閲覧する)（`--tailnet-https`）の職員認証モードの固定URLでは、職員の権限に応じて訪問台帳の編集や訪問ルート設定（`mcs setup remote --tailnet-https --route-settings <設定ファイル>`）を使えます。転送方式の `--my-devices` や `--read-only` の固定URLでは、台帳の編集や訪問記録の入力はできません。
 
-使える職種モジュールは `config.json` の `homecare.modules`（例 `{"homecare": {"modules": ["pharmacy"]}}`）で決まります。指定がなければ薬局モジュール `pharmacy` だけです。まちそいの常駐起動、職員の登録リンクの発行、手動起動で同じ一覧を使います。一覧が空の場合や、この版にない名前を指定した場合は設定の検査で止まり、起動や登録リンクの発行ができません。手動起動の `--homecare-module pharmacy`（繰り返し指定可）で、その回だけ一覧を上書きできます。
+この版で使えるのは、1台につき1つの薬局です。初期設定後に別の事業所や職種へ切り替えることはできません。同じ薬局の職員は交代できます。`config.json` の `homecare.modules` は省略できます。既に `["pharmacy"]` と指定している場合はそのまま使えます。常駐起動、台帳を使う手動起動、職員の登録リンクの発行では同じ設定を確かめます。手動起動で `--homecare-module pharmacy` を1回だけ指定できますが、設定の上書きはできません。
 
 ```sh
 "$PY" mcs/ops/mcs_local_chat.py \

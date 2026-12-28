@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "初期設定で使う職種を薬局に固定",
+  "summary": "この版で使える職種は薬局だけです。台帳の設定や起動時の引数を変えて、ほかの職種や複数の職種を指定することはできません。同じ薬局の職員はこれまでどおり交代できます。",
+  "upgrade": "職種を指定していない場合と、pharmacy だけを指定している場合は変更不要です。手動起動の --homecare-module pharmacy は1回だけ指定できます。",
+  "details": [
+    "新しい職種の機能を共通基盤に組み込んでも、既存の端末で使える職種は変わりません。過去の台帳は削除しません。"
+  ],
+  "refs": [
+    "mcs/core/mcs_config.py",
+    "mcs/homecare/homecare_catalog.py",
+    "mcs/ops/mcs_local_chat.py"
+  ]
+}
