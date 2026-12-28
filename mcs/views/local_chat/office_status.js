@@ -186,7 +186,8 @@ function configSummaryCard(summary, notes) {
     ["収集間隔", Number.isInteger(summary.collection_interval_min) ? `${summary.collection_interval_min}分ごと` : "未確認"],
     ["通知の種別", NOTIFY_KIND[summary.notify_target_kind] || "未確認"],
     ["緊急の再確認通知", ESCALATION[summary.urgency_escalation] || "未確認"],
-    ["まとめ配信（構成）", summary.periodic_summary === true ? "有効" : summary.periodic_summary === false ? "無効" : "未確認"],
+    ["まとめ配信（構成）", summary.periodic_summary_record_only === true ? "記録のみ" :
+      summary.periodic_summary === true ? "有効" : summary.periodic_summary === false ? "無効" : "未確認"],
     ["有効な機能", mods],
     ["クラウドLLMの設定", mode || "未確認"],
     ...caps,
@@ -268,7 +269,7 @@ function systemDetails(data) {
       el("p", "日付と検証記録は台帳の写しに関する情報です。ファイル一覧だけでは添付ファイルの保存完了は確認できません。", "hc-quiet")]),
     card("この画面で使える機能", [kv([["まちそいの常駐", hc.resident ? "有効" : "無効"],
       ["職員のログイン", hc.user ? "ログイン済み" : "なし"],
-      ["スタンプ送信", stampSystemStatus()], ["まとめ配信", hc.summary ? "有効" : "無効"],
+      ["スタンプ送信", stampSystemStatus()], ["まとめ配信の閲覧", hc.summary ? "有効" : "無効"],
       ["訪問ルートの計算", !hc.visitMap ? "利用不可" : ROUTE_STATES[hc.routeState] || "状態を確認できません"]])]),
     configCard);
   const lines = Array.isArray(operation.lines) ? operation.lines : [];

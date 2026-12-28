@@ -12,6 +12,7 @@ from notify_digest import digest_destination_configured
 import settings_ops
 import setup_sections
 import setup_wizard
+import summary_schedule
 from semantic_jev import DAILY_REQUEST_LIMIT
 from signal_store import DIGEST_INTERVAL_H
 
@@ -57,7 +58,7 @@ _IMPACT = {
     "team": "次の収集から使います。取得を止めても投稿者の情報は表示します。",
     "stamps": "次の取得や送信から使います。送信のオン・オフは登録済みの全員に適用します。職員の追加と解除は「スタンプ送信者」で行います。",
     "notifications": "次の通知から使います。プレビューに患者名や本文が出たり、既読の返信も届いたりします。送り先と操作できる人は変わりません。",
-    "periodic": "次の配信判定から使います。設定に応じて配信回数や患者名の表示が変わります。朝のまとめ通知は患者通知の送り先に、まとめ配信は設定済みの専用の送り先に届きます。",
+    "periodic": "次の配信判定から使います。配信回数や患者名の表示が変わる場合があります。まとめ配信をオンにしても、専用の送り先がなければ記録のみです。朝のまとめ通知には患者通知の送り先を使います。",
     "local": "このMacで使うAIはモデルの専用画面で確認してください。",
     "ocr": "次の読取りから使います。あらかじめ配信元のMacでOCRの実行ファイルを設定してください。",
     "extract": "次の解析から使います。外部AIを使う設定では患者情報の送信や費用が発生する場合があります。",
@@ -235,13 +236,39 @@ def _field(cfg, key):
     return {**field, "value": value}
 
 
+def _summary_help(cfg: dict) -> dict:
+    """Describe what enabling the summary would do, including with a dormant destination."""
+    block = cfg.get("periodic_summary", {})
+    if not isinstance(block, dict):
+        return {}
+    enabled = {**cfg, "periodic_summary": {**block, "enabled": True}}
+    if summary_schedule.settings(enabled) is None:
+        return {"periodic_summary.enabled": "配信元のMacでまとめ配信の設定を確認してください。"}
+    if summary_schedule.target(enabled) is not None:
+        return {}
+    status = "現在は記録のみです。" if block.get("enabled") is True else "今の設定でオンにすると記録のみです。"
+    return {
+        "periodic_summary.enabled": status + "患者名や要約を含むまとめを配信元のMacに保存します。"
+                                             "外部に送る場合は「配信元のMacで行う設定」の手順で専用の送り先を設定してください。",
+        "periodic_summary.morning_brief": "午前の最初のまとめに、要対応と本日訪問の注意点も記録します。",
+        "periodic_summary.morning_brief_suppress_digest": "まとめ配信が記録のみの間は、この設定で朝のまとめ通知を止めることはありません。",
+        "periodic_summary.max_late_min": "予定時刻を過ぎても、この時間内なら直近の回を記録します。",
+    }
+
+
 def sections(cfg: dict) -> list[dict]:
     """Return only named fields, never a config block, a credential or a patient scope."""
     if not isinstance(cfg, dict):
         raise ValueError("settings_invalid")
-    return [{"id": name, "title": _TITLES[name], "impact": _IMPACT[name],
-             "fields": [field for key in keys if (field := _field(cfg, key)) is not None]}
-            for name, keys in _FIELDS.items()]
+    result = []
+    for name, keys in _FIELDS.items():
+        fields = [field for key in keys if (field := _field(cfg, key)) is not None]
+        if name == "periodic":
+            summary_help = _summary_help(cfg)
+            for field in fields:
+                field["help"] = summary_help.get(field["key"], field["help"])
+        result.append({"id": name, "title": _TITLES[name], "impact": _IMPACT[name], "fields": fields})
+    return result
 
 
 def changes_for(cfg: dict, section: str, changes: dict) -> dict:

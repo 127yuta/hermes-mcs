@@ -116,6 +116,7 @@ def _config_summary(handler):
         "notify_target_kind": _notify_target_kind(cfg),
         "urgency_escalation": esc_mode,
         "periodic_summary": periodic_on,
+        "periodic_summary_record_only": periodic is not None and not periodic_on,
         "cloud_llm_budget": _cloud_budget_summary(cfg),
         "homecare_modules": modules,
         "validation_warnings": len(warnings),

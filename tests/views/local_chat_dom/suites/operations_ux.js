@@ -2246,6 +2246,11 @@ async function checkAdminUx() {
   assert.deepEqual(config.querySelectorAll("dt").slice(0, 2).map(node => node.textContent), ["構成チェックのエラー", "構成チェックの警告"]);
   assert.match(text(config), /送信せずに試すだけ\s*月次の費用上限\s*\$150/);
   assert.doesNotMatch(text(config), /dry_run/);
+  const periodic = summary => text(run("configSummaryCard")({available: true, ...summary}, []));
+  assert.match(periodic({periodic_summary: false, periodic_summary_record_only: true}), /まとめ配信（構成）\s*記録のみ/);
+  assert.match(periodic({periodic_summary: true}), /まとめ配信（構成）\s*有効/);
+  assert.match(periodic({periodic_summary: false}), /まとめ配信（構成）\s*無効/);
+  assert.match(periodic({}), /まとめ配信（構成）\s*未確認/);
   const cloudSummary = budget => run("configSummaryCard")({available: true, cloud_llm_budget: budget}, []);
   const cloudCard = budget => text(cloudSummary(budget));
   const auto = {mode: "auto", daily_cost_limit_usd: 40, monthly_cost_limit_usd: 360,

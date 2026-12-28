@@ -291,6 +291,36 @@ def test_local_annotation_requires_both_local_judge_and_no_cloud_reextraction():
             install_settings.changes_for(trial, "semantic", {key: "annotate"})
 
 
+def test_summary_without_a_destination_explains_recording_and_preserves_the_setting():
+    key = "periodic_summary.enabled"
+    cfg = {"runtime_mode": "standalone", "notify_target": "off"}
+    assert "記録のみ" in _fields(cfg)[key]["help"]
+    change = install_settings.changes_for(cfg, "periodic", {key: True})
+    assert change == {key: True}
+    active = settings_ops.edit_copy(cfg, change)
+    section = next(row for row in install_settings.sections(active) if row["id"] == "periodic")
+    fields = {field["key"]: field for field in section["fields"]}
+    assert "記録のみ" in section["impact"]
+    assert fields[key]["value"] is True
+    assert "現在は記録のみ" in fields[key]["help"] and "専用の送り先" in fields[key]["help"]
+    assert "記録のみ" in fields["periodic_summary.morning_brief_suppress_digest"]["help"]
+    assert "配信します" not in fields["periodic_summary.morning_brief"]["help"]
+    assert install_settings.changes_for(active, "periodic", {key: True}) == {}
+    assert install_settings.changes_for(active, "periodic", {key: False}) == {key: False}
+    assert active == {**cfg, "periodic_summary": {"enabled": True}}
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_summary_help_recognizes_an_existing_dedicated_destination_without_naming_it(enabled):
+    cfg = {"periodic_summary": {"enabled": enabled, "target": "discord:34567890"}}
+    before = copy.deepcopy(cfg)
+    field = _fields(cfg)["periodic_summary.enabled"]
+    assert field["value"] is enabled
+    assert "記録のみ" not in field["help"] and "専用の送り先" in field["help"]
+    assert "34567890" not in json.dumps(field)
+    assert cfg == before
+
+
 def test_summary_reactivation_checks_dormant_connection_without_creating_destinations():
     enable = {"periodic_summary.enabled": True}
     assert install_settings.changes_for({}, "periodic", enable) == enable
