@@ -84,7 +84,7 @@ def test_preparation_tracks_only_linked_evidence_and_never_writes(db):
     check("delivery_done")
     # A second part for this prescription reopens work even when all delivery tasks were checked off.
     split = _write(db, actor, "create", prescription=rid, expected_version=version, episode_id=eid, kind="partial")
-    check("input")
+    check("input", split)
     _write(db, actor, "cancel", id=split["order_id"], expected_version=split["version"], reason="合成取消")
     check("delivery_done")
     order = _step(db, auditor, order, "remand", step="audit", reason="合成再確認")
@@ -258,7 +258,7 @@ def test_missing_receipt_precedes_unmatched_order_for_another_prescription_of_th
     first, second = (prescriptions.create(db, {"patient_id": patient, "issued_on": DAY,
                                               "lines": [line(name, days=7)]}, actor=actor)["prescription_id"]
                      for name in ("合成薬A", "合成薬B"))
-    _write(db, actor, "create", prescription=first, expected_version=1, episode_id=eid)
+    first_order = _write(db, actor, "create", prescription=first, expected_version=1, episode_id=eid)
     for rid, expected in ((second, "receipt_unknown"), (first, "unlinked")):
         with homecare_store.transaction(db):
             receipt = receipts.record_tx(db, dict(patient_id=patient, visit_id=vid, channel="visit_family",
@@ -266,5 +266,10 @@ def test_missing_receipt_precedes_unmatched_order_for_another_prescription_of_th
             receipts.link_tx(db, receipt["receipt_id"], rid, expected_version=1, actor=actor)
         assert _day(db)[0]["preparation"] == {"stage": expected}
     version = prescriptions.prescription(db, second)["version"]
-    _write(db, actor, "create", prescription=second, expected_version=version, episode_id=eid)
-    assert _day(db)[0]["preparation"] == {"stage": "input"}
+    second_order = _write(db, actor, "create", prescription=second, expected_version=version, episode_id=eid)
+    assert _day(db)[0]["preparation"] == {"stage": "input", "order_id": first_order["order_id"]}
+    _step(db, actor, first_order)
+    assert _day(db)[0]["preparation"] == {"stage": "input", "order_id": second_order["order_id"]}
+    prescriptions.update(db, first, {"lines": [line(days=9)], "prep_groups": [], "mixes": []},
+                         expected_version=prescriptions.prescription(db, first)["version"], actor=actor)
+    assert _day(db)[0]["preparation"] == {"stage": "corrected", "order_id": first_order["order_id"]}

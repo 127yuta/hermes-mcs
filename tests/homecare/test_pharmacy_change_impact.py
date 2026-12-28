@@ -348,3 +348,24 @@ def test_document_without_evidence_marks_document_unjudged_not_clean(db, monkeyp
     result = homecare_api.read(db, "pharmacy/change-impact", dict(patient=patient, prescription=key, version=1),
                                registry=kit.REGISTRY, actor_context=session(actor))
     assert "document" in result["unavailable"]
+
+
+def test_one_inquiry_keeps_both_editions_of_the_same_prescription(case):
+    db, actor, patient, key, _, write, read = case
+    inquiry = _proposal(write, patient, key)
+    write("inquiry.send", id=inquiry, expected_version=1, sent_at=DAY + "T10:00")
+    write("inquiry.answer", id=inquiry, expected_version=2, answered_at=DAY + "T11:00", answer="変更",
+          answer_source="合成の電話")
+    rx.update(db, key, dict(lines=_lines()[::-1], prep_groups=[], mixes=[]), expected_version=1, actor=actor)
+    write("inquiry.resolve", id=inquiry, expected_version=3, status="partial", reflected_prescription_id=key,
+          prescription_version=2, reflected_scope="合成薬A錠5mgのみ")
+    before = db.total_changes
+    result = read(2)
+    item, = result["items"]
+    assert item["roles"] == ["original", "reflected"]
+    assert item["sent_prescription_version"] == 1 and item["saved_version"] == 2
+    assert item["group"] == "review" and item["reasons"] == ["sent_edition", "same"]
+    detail = read(2, detail="inquiry", id=inquiry, revision=result["revision"])["detail"]
+    assert detail["inquiry"]["sent_prescription"]["lines"][0]["drug_name"] == "合成薬A錠5mg"
+    assert detail["saved"]["lines"][0]["drug_name"] == "合成薬A錠10mg"
+    assert db.total_changes == before

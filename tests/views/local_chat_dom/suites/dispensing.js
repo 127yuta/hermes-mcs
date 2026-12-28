@@ -76,6 +76,9 @@ async function checkVisitOrders(run, model, root, row) {
     await entry.onclick();
     assert.deepEqual(calls.at(-1), [detail, {id: 12}]);
     assert.match(content(panel()), /合成 花子/);
+    await open({...target, order: second.order_id});
+    assert.deepEqual(calls, [[visit, {visit_ids: "41"}], [detail, {id: 12}]]);
+    assert.match(content(panel()), /合成 花子/);
     rows = [second];
     await open();
     assert.equal(calls.length, 1, "do not auto-open a replacement order");
