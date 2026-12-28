@@ -220,7 +220,10 @@ export function board(page, version, release = version.tag) {
     await page.keyboard.press("Tab");
     await page.keyboard.press("Enter");
     await control("guide").waitFor({state: "hidden"});
-    if (await page.locator('#detail[aria-modal="true"]').count()) await page.keyboard.press("Escape");
+    if (await page.locator('#detail[aria-modal="true"]').count()) {
+      await page.locator("#close-detail:focus").waitFor();
+      await page.keyboard.press("Escape");
+    }
     await page.locator("#demo-help:focus").waitFor();
     await page.keyboard.press("Enter");
     await control("course").filter({hasText: "再開する（1 / 5）"}).waitFor();

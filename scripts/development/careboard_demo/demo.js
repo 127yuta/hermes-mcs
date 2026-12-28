@@ -813,7 +813,10 @@ const fetch = (() => {
     const closedPost = !moving && destinationView.post && destinationView.current() && !detail.classList.contains("open");
     if (!sameTarget() || !destinationView.toggle) forgetTarget();
     if (step >= 0) stopGuide(step, false);
-    if (closedPost && document.activeElement === document.body) help.focus({preventScroll: true});
+    // WebKit can still report the hidden close button until after this observer runs.
+    if (closedPost && (document.activeElement === document.body || detail.contains(document.activeElement))) {
+      help.focus({preventScroll: true});
+    }
   }
   function forgetTarget() {
     guideWatch?.disconnect();
