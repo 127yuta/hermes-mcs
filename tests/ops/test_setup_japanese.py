@@ -212,6 +212,8 @@ def test_noninteractive_help_explains_hidden_password_environment(capsys):
     assert "unset MCS_SETUP_PASSWORD" in output
     assert "パスワードをコマンドへ直接書かず" in output
     assert "read -r -s MCS_SETUP_LOGIN_ID" in output and '--login-id "$MCS_SETUP_LOGIN_ID"' in output
+    assert 'read -r -s MCS_SETUP_LOGIN_CHECK' in output
+    assert '"$MCS_SETUP_LOGIN_ID" != "$MCS_SETUP_LOGIN_CHECK"' in output
     assert "--notify-target off" in output and "元と同じ共有MCSログインID" in output
     assert "--register-device" in output
 

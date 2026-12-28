@@ -113,7 +113,9 @@ def main(argv: list[str] | None = None) -> int:
     # The bootstrap can start on either installed runtime. Configuration
     # selects the one that owns the jobs, never whichever Python is on PATH.
     # Installer shims pin their actual interpreter, including custom Hermes homes.
-    if not os.environ.get("MCS_LIFECYCLE_PINNED"):
+    # The shipped guidance also works before a runtime is selected.
+    guide = args.command == "setup" and rest[:1] in (["guide"], ["survey"])
+    if not guide and not os.environ.get("MCS_LIFECYCLE_PINNED"):
         try:
             python = mcs_runtime.python_executable(load_config())
         except (ValueError, ProviderSettingsUnreadable):

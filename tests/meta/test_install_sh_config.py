@@ -443,7 +443,7 @@ def test_split_runtime_switch_rerun_keeps_migration_guidance(tmp_path):
     assert second.returncode == 0, second.stdout + second.stderr
     assert '切り替えました' not in second.stdout
     assert '切替に関する確認' in second.stdout
-    assert '基本設定がまだの場合は' in second.stdout
+    assert '基本設定や接続先の設定をまだ保存していない場合は' in second.stdout
     # The channel preparation needs the missing credentials, so it must not run
     # — not even its --no-services skip note — while the debt is open.
     assert 'Slack専用チャンネル' not in second.stdout
@@ -466,7 +466,7 @@ def test_split_runtime_switch_with_complete_shared_scopes_still_offers_setup(tmp
     assert result.returncode == 0, result.stdout + result.stderr
     assert '切り替えました' in result.stdout
     assert '接続情報の登録が必要です' in result.stdout
-    assert '基本設定がまだの場合は' in result.stdout
+    assert '基本設定や接続先の設定をまだ保存していない場合は' in result.stdout
     assert 'Slack専用チャンネル' not in result.stdout
     # A later run no longer switches, but the bot credentials are still
     # missing: the debt probe keeps the setup guidance until init stores them.
@@ -474,7 +474,7 @@ def test_split_runtime_switch_with_complete_shared_scopes_still_offers_setup(tmp
     assert again.returncode == 0, again.stdout + again.stderr
     assert '切り替えました' not in again.stdout
     assert '接続情報の登録が必要です' in again.stdout
-    assert '基本設定がまだの場合は' in again.stdout
+    assert '基本設定や接続先の設定をまだ保存していない場合は' in again.stdout
     assert 'Slack専用チャンネル' not in again.stdout
 
 

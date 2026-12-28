@@ -8,6 +8,8 @@ import re
 from chat_destination import patient_delivery_off
 from cli_args import print_guidance as _tell, terminal_text, terminal_value
 from mcs_config import positive_number_problem, transport_enabled
+import member_epoch
+from setup_sections import SECTIONS, Selection, parse_sections, selected_entries
 from summary_schedule import configured_target as _summary_target
 
 # Item = (dotted key, kind, default, description, gate).
@@ -298,19 +300,19 @@ WIZARD = [
          "自分がMCSに投稿した内容も取り込んで通知しますか？（未読一覧には自分の投稿が含まれない"
          "ため、最新の投稿を別途確認します）", None),
         ("metadata_shadow", "bool", False,
-         "未読保持の実証・運用合意後のみスタンプを再取得（shadow・反応値は非公開）",
+         "未読のまま取得できることを確かめ、運用に合意したうえで、スタンプを定期的に取り直しますか？",
          None),
         ("metadata_refresh_publish", "bool", False,
-         "shadow再取得の成功結果を表示用の観測へ反映（未読保持と照合の確認後のみ）",
+         "未読のまま取得できることと照合結果を確認したうえで、取り直したスタンプを表示しますか？",
          None),
         ("metadata_actors", "bool", False,
-         "スタンプを押した人の氏名・所属・職種を取得してスレッドに表示（無期限保持）",
+         "スタンプを押した人の氏名・所属・職種を取得し、期限を設けずに保存しますか？",
          None),
-        ("care_team_metadata", "bool", False,
-         "他職種一覧のために、個人の部屋の参加メンバーを1日1回まで取得",
+        ("care_team_metadata", "bool", member_epoch.DEFAULT_ENABLED,
+         "他職種一覧に、投稿していない参加メンバーの職種も表示しますか？",
          None),
         ("clinical_metadata", "bool", False,
-         "deep runで登録薬剤・検査項目・観測値をGET取得（既読化操作は行わない）",
+         "詳しい情報を収集するときに、登録薬剤・検査項目・観測値も取り込みますか？",
          None),
         ("deep_history", "bool", True,
          "初回に過去の投稿もすべて取り込みますか？（件数によって時間がかかります）", None),
@@ -428,8 +430,9 @@ FEATURES = {
         "スタンプを押した人の氏名・所属・職種を取得してスレッドに表示します。氏名は期限を設けずに保存します。"
         "スタンプの再取得がオンのときに働きます。"),
     "care_team_metadata": ("参加メンバーの職種の取得",
-        "本人確認済みのMCSで、部屋ごとに24時間以上あけて参加メンバーを取得します。"
-        "他職種一覧には事業所と職種を表示します。この取得で氏名や連絡先は保存しません。"),
+        "新規導入でも更新でも、未指定ならオンです。オフにした設定は更新後も維持します。"
+        "本人確認済みのMCSで、個人の部屋ごとに24時間以上あけて参加メンバーを取得します。"
+        "他職種一覧には事業所と職種を表示します。この取得で氏名や連絡先は保存しません。投稿者の情報はオフでも表示します。"),
     "clinical_metadata": ("登録薬剤・検査値の取得",
         "MCSに登録されている薬剤・検査項目・観測値を取得して保存します。既読にする操作は行いません。"),
     "deep_history": ("初回の過去投稿の取込み",
@@ -475,6 +478,7 @@ RECOMMENDED_FEATURES = frozenset({
 # Features whose recommended value is the runtime default: keeping it on an unset
 # item stores nothing, so a later release that changes the default still applies.
 FOLLOWS_RELEASE_DEFAULT = frozenset({
+    "care_team_metadata",
     "notify.reply_cards", "daily_digest.enabled", "signals.notify",
     "signals.self_reaction_response", "stamps.enabled", "attachment_ocr.enabled",
     "periodic_summary.enabled", "periodic_summary.morning_brief",
@@ -632,6 +636,11 @@ def _fmt(v) -> str:
 
 def parse_answer(kind: str, raw: str):
     """Typed answer -> (ok, value|error message)."""
+    if kind == "reqsections":
+        sections = parse_sections(raw)
+        if not sections:
+            return False, f"1から{len(SECTIONS)}までの番号を入力してください。複数選ぶ例は 2,7 です。"
+        return True, sections
     if kind in ("req", "opt"):
         return True, raw
     if kind == "bool":
@@ -676,6 +685,7 @@ def parse_answer(kind: str, raw: str):
 _CHOICE_LABELS = {
     "recommended": "必要な項目だけ設定する",
     "detailed": "すべての設定を一つずつ確認する（収集範囲や通知の表示を調整したい方）",
+    "selected": "必要な機能を選ぶ（複数選択可）",
     "hermes": "Hermes と連携する（Hermes を導入済みの方）",
     "standalone": "MCS だけで動かす（推奨。Hermes は不要）",
     "notify.preview_privacy=full": "患者名・発信者名を表示。要約や原文の一部も表示（full）",
@@ -759,6 +769,9 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
     default_label = "初期値" if key in initial or kind.startswith("req") else "推奨"
     if key == "notify.interactive" and default == "local" and cur is None:
         default_label = "推奨"
+    if key == "care_team_metadata":
+        default_label = "既定"
+    invalid_team = key == "care_team_metadata" and present and type(cur) is not bool
     def label(value):
         return ("はい" if value else "いいえ") if kind == "bool" and isinstance(value, bool) else _fmt(value)
     value_label = ("入力済み（非表示）" if key == "mcs_login_id" and cur is not None
@@ -766,7 +779,9 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
                    else label(eff))
     if keep_null:
         marks.append("現在: null（全対象） / Enter で保持")
-    if cur is not None:
+    if invalid_team:
+        marks.append("設定値が正しくありません。1か2を選んでください")
+    elif cur is not None:
         marks.append(f"現在: {value_label}")
         if default is not None and kind == "bool" and cur != default:
             marks.append(f"{default_label}: {label(default)}")
@@ -804,7 +819,13 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
             return BACK
         if raw.lower() in ("q", "quit", "中止"):
             raise KeyboardInterrupt
+        if invalid_team and raw in ("", "-", "?", "わからない"):
+            _tell("    現在の設定は使えません。1（はい）か2（いいえ）を選んでください。")
+            continue
         if raw in ("?", "わからない"):
+            if kind == "reqsections":
+                _show_sections()
+                continue
             if key in ("notify_target", "notify_system_target"):
                 _tell("    Slack は投稿先チャンネルを開き、チャンネル名 → 詳細の最下部でIDを確認します。"
                       "\n    slack: に続けてそのIDを入力します（入力形式の例: slack:C0123456789）。"
@@ -824,7 +845,7 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
                 _tell("    必須項目です — 値を入力してください。わからない場合は ?、中止は q。")
                 continue
             return eff if eff is not None else UNSET
-        if raw == "-" and cur is not None and not kind.startswith("req"):
+        if raw == "-" and cur is not None and not kind.startswith("req") and key != "care_team_metadata":
             return UNSET
         ok, val = parse_answer(kind, raw)
         if ok:
@@ -832,20 +853,75 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
         _tell(f"    {val}")
 
 
-def wizard(cfg: dict):
-    """Walk every config key in sections — Enter accepts the shown
-    current/default value, so a beginner can step through safely.
-    Recommended setup skips advanced items while retaining existing values.
-    Items whose feature is off are skipped via their gate. ``b`` backs up
-    one answered item and restores the config as it was before that answer."""
+def _team_state(cfg):
+    """Distinguish a release default from an explicit choice in both question and review."""
+    if "care_team_metadata" in cfg and type(cfg["care_team_metadata"]) is not bool:
+        return "設定値が正しくないため取得を停止"
+    enabled = member_epoch.enabled(cfg)
+    if "care_team_metadata" not in cfg and enabled != member_epoch.DEFAULT_ENABLED:
+        return "設定を読み取れないため取得を停止"
+    value = "オン" if enabled else "オフ"
+    return value + ("（設定で指定）" if "care_team_metadata" in cfg else "（未指定のため既定値）")
+
+
+def _show_sections():
+    _tell("\n【設定する機能】選んだ機能と初期設定に必要な項目だけ質問します。"
+          "\n  選んだだけで外部送信や課金は始まりません。"
+          "\n  まとめ配信の送り先を設定・変更するときは「外部通知」も選んでください。")
+    for number, (title, _) in enumerate(SECTIONS.values(), 1):
+        _tell(f"  {number:2}. {title}")
+
+
+def _selected_titles(sections):
+    return "、".join(title for name, (title, _) in SECTIONS.items() if name in sections)
+
+
+def wizard(cfg: dict) -> int | Selection:
+    """Keep the next-step number for the full courses. Return explicit choices only for course 3."""
     _tell("\nMCS の設定を始めます。番号や値を入力し、Enter で進みます。"
           "\n設定済みの項目は Enter でそのまま使えます。未設定なら表示した初期値や推奨値を使います。"
           "\n「設定項目」の後の英字は項目名です。回答だけを入力してください。"
           "\n1つ前の項目へ戻るときは b、説明は ?、中止は q または Ctrl+C です。")
-    detailed = ask("setup_detail", "choice:recommended,detailed", "recommended",
-                    "設定の進め方を選んでください。初めての方は 1 をおすすめします。", None) == "detailed"
-    _tell("\n総数はここで入力する設定項目の質問部分だけの段階数です。選択に応じて変わります。"
-          "\nこの後にも追加機能の選択、保存前の確認、必要に応じた辞書・接続設定、診断があります。")
+    while True:
+        course = ask("setup_detail", "choice:recommended,detailed,selected", "recommended",
+                     "設定の進め方を選んでください。初めての方は 1 をおすすめします。"
+                     "\n  ログインや職員登録まで続けて進める場合は 1 か 2 を選びます。", None)
+        if course != "selected":
+            _tell("\n総数はここで入力する設定項目の質問部分だけの段階数です。選択に応じて変わります。"
+                  "\nこの後にも追加機能の選択、保存前の確認、必要に応じた辞書・接続設定、診断があります。")
+            return _wizard_items(cfg, detailed=course == "detailed")
+        while True:
+            _show_sections()
+            sections = ask("setup_sections", "reqsections", None,
+                           "番号を入力してください（例 2,7）。b で進め方に戻り、q で中止します。",
+                           None, allow_back=True)
+            if sections is BACK:
+                break
+            chosen = selected_wizard(cfg, sections)
+            if chosen is not BACK:
+                return chosen
+
+
+def selected_wizard(cfg, sections, *, team_answered=False):
+    """Use the same prompts and confirmation for the menu and the agent questionnaire."""
+    _tell(f"\n  選んだ機能は「{_selected_titles(sections) or '基本設定のみ'}」です。"
+          "\n  段階数は保存前の設定項目だけを数えます。回答に応じて変わります。")
+    # Backing out of the first question must also undo implicit initial defaults.
+    draft = copy.deepcopy(cfg)
+    if "notifications" not in sections and workspace_default(draft):
+        draft.setdefault("notify_target", "off")
+    # A survey answer is shown again in the final review, not requested twice.
+    questions = sections - {"team"} if team_answered else sections
+    step = _wizard_items(draft, detailed=False, sections=questions)
+    if step is BACK:
+        return BACK
+    cfg.clear()
+    cfg.update(draft)
+    return Selection(step, sections)
+
+
+def _wizard_items(cfg: dict, *, detailed: bool, sections=None):
+    """Ask visible questions and undo one answer at a time, including changes to dependent fields."""
     destinations = ("notify_target", "notify_system_target")
     basic = {"mcs_login_id", *destinations,
              "notify.interactive", "self_posts", "deep_history",
@@ -861,29 +937,43 @@ def wizard(cfg: dict):
             if get_key(cfg, key) == channel:
                 previous_system_key = key
                 basic.add(key)
-    if not detailed and cfg.get("runtime_mode") in ("hermes", "standalone"):
-        # the installer already built this runtime; switching it here alone
-        # would leave the jobs and connections on the other one
-        _tell(f"\n  実行方法（導入時に選択済み）: {_CHOICE_LABELS[cfg['runtime_mode']]}"
-              "\n  変更する場合は、導入コマンドに --mode を付けて実行し直します。")
+    if sections is not None:
+        required = set()
+        login = cfg.get("mcs_login_id")
+        if not isinstance(login, str) or not login.strip():
+            required.add("mcs_login_id")
+            if "runtime_mode" not in cfg:
+                required.add("runtime_mode")
+        entries = selected_entries(WIZARD, sections, required)
     else:
-        basic.add("runtime_mode")
-    entries = [(title, item) for title, items in WIZARD for item in items]
+        if not detailed and cfg.get("runtime_mode") in ("hermes", "standalone"):
+            # The installer already built this runtime. Changing it here alone would
+            # leave the jobs and connections on the previous one.
+            _tell(f"\n  実行方法（導入時に選択済み）: {_CHOICE_LABELS[cfg['runtime_mode']]}"
+                  "\n  変更する場合は、導入コマンドに --mode を付けて実行し直します。")
+        else:
+            basic.add("runtime_mode")
+        entries = [(title, item) for title, items in WIZARD for item in items]
 
     # A patient target of "off" can still be followed by a system-only route.
     # Only the explicit workspace choice skips both destination questions.
     board_only = workspace_only(cfg)
+    # A summary target grants that channel access to patient information, even
+    # if the service is already connected. Keep it outside a schedule-only edit.
+    keep_summary_target = sections is not None and "notifications" not in sections
 
     def visible(item):
         key, kind, _, _, when = item
         if key in destinations and board_only:
+            return False
+        if keep_summary_target and key == "periodic_summary.target":
             return False
         # A system-only Slack connection has no patient setup to supply the ID.
         recommended = (key in basic or kind.startswith("req")
                        or key.endswith(("project_ids", "project_ids_auto", "allowed_role_ids"))
                        or key == "notify.slack.channel_id" and cfg.get("runtime_mode") == "standalone"
                        and _system_channel_target(cfg, "slack") is not None)
-        return (detailed or recommended) and (when is None or when(cfg))
+        return (sections is not None or detailed or recommended) and (when is None or when(cfg))
 
     last_title = None
     history = []
@@ -902,6 +992,8 @@ def wizard(cfg: dict):
             if not detailed and step == 1:
                 _tell("  質問しない設定は現在の値を保持し、未設定ならその版の既定に従います。")
             last_title = title
+        if sections is not None and key == "runtime_mode":
+            default = "standalone"
         if key == "semantic.project_ids" and get_key(cfg, "semantic.mode") in ("shadow", "assist", "enforce"):
             kind = "reqintlist"
         stored = stored_key(cfg, key)
@@ -936,6 +1028,19 @@ def wizard(cfg: dict):
             default = False
         if key in FEATURES:
             _tell(f"\n  ［{FEATURES[key][0]}］{FEATURES[key][1]}")
+        if key == "periodic_summary.enabled" and keep_summary_target:
+            target = get_key(cfg, "periodic_summary.target")
+            if target == "slack:new":
+                _tell("  Slackの専用チャンネルは作成待ちです。今回は作成しません。")
+            elif target:
+                _tell(f"  オンにすると、設定済みの送り先 {terminal_value(target)} に患者名と要約を送ります。")
+            else:
+                _tell("  専用の送り先が未設定のため、オンにしても記録だけ残します。")
+            _tell("  送り先を設定・変更・解除するときは「外部通知」と「まとめ配信」を一緒に選んでください。")
+        if key == "care_team_metadata":
+            _tell(f"  参加メンバーの職種の取得は現在{_team_state(cfg)}です。")
+            if member_epoch.enabled(cfg):
+                _tell("  オフにすると、再びオンにしても以前の名簿や電話の確認結果は引き継ぎません。")
         ask_options = {"allow_back": True}
         if key == "notify.interactive" and (notice := private_previsit_notice(cfg)):
             _tell(f"  {notice}")
@@ -945,6 +1050,8 @@ def wizard(cfg: dict):
             answer = ask(stored, kind, default, desc, current, present, **ask_options)
             if answer is BACK:
                 if not history:
+                    if sections is not None:
+                        return BACK
                     _tell("    これ以上前の項目はありません。")
                     continue
                 # Restore the whole earlier structure in place: undoing only the
@@ -981,6 +1088,7 @@ def wizard(cfg: dict):
             index += 1
             break
     return len({entries[pos][0] for pos, *_ in history}) + 1
+
 
 def wizard_optional_features(cfg: dict, *, interactive: bool | None = None) -> None:
     """Choose per optional feature whether its setup guidance follows the release default.
@@ -1147,6 +1255,9 @@ def feature_summary(cfg: dict) -> list[str]:
         for key, kind, default, _desc, when in items:
             if key not in FEATURES or when is not None and not when(cfg):
                 continue
+            if key == "care_team_metadata":
+                parts.append(f"{FEATURES[key][0]}: {_team_state(cfg)}\n      {FEATURES[key][1]}")
+                continue
             stored = stored_key(cfg, key)
             value = get_key(cfg, stored) if has_key(cfg, stored) else (
                 default if key in FOLLOWS_RELEASE_DEFAULT else None)
@@ -1261,7 +1372,8 @@ def show_tenant_scope(*, tenant_bound=True) -> None:
           "\n  同じ職員の認証情報の更新も職員交代もできます。")
 
 
-def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installation=False, tenant_bound=True) -> bool:
+def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installation=False, tenant_bound=True,
+                 selection: Selection | None = None, first_login=False) -> bool:
     """Show the selected destinations and writes; require an explicit answer before saving.
 
     ``new_installation``: this save publishes the first config, which also
@@ -1286,6 +1398,7 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     patient_off = patient_delivery_off(cfg) and not ntf.get("routes")
     scope = ntf.get(interactive) or {}
     digest = cfg.get("daily_digest") or {}
+    connect = selection is None or "notifications" in selection.sections
 
     @cache
     def transfer_status():
@@ -1301,12 +1414,19 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
                         for name, module in provider_registry.PROVIDER_MODULES.items()}
     _tell("\n【保存前の確認】この設定で保存するか、最後に選んでください。"
           "\n  中止した場合、今回の設定・認証情報・辞書は保存しません。")
+    if selection is not None:
+        _tell(f"  今回選んだ機能は「{_selected_titles(selection.sections) or '基本設定のみ'}」です。"
+              "\n  以下では、すでに設定してある通知先や外部送信の条件、費用上限も確認できます。")
     import notify_sender
     system_target = notify_sender.target(cfg, 'run_failed')
     _tell("\n1. 実行方法と通知先")
     show_tenant_scope(tenant_bound=tenant_bound)
     _tell(f"  実行方法: {shown(mode)}")
-    if account_setup.direct_setup(cfg):
+    if selection is not None:
+        _tell("  固定URLや職員登録は変更しません。")
+        if account_setup.local_staff_path(cfg):
+            _tell("  ログインと職員登録は保存後に mcs setup accounts で進めます。")
+    elif account_setup.direct_setup(cfg):
         if cfg.get("remote_access"):
             _tell("  固定URLと職員登録を引き継ぎます。登録が途中の場合は保存後に再開できます。")
         else:
@@ -1341,9 +1461,13 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
         _tell("  朝のまとめ通知: 無効")
     summary = cfg.get("periodic_summary") or {}
     if summary.get("enabled") is True:
+        target = shown(summary.get("target") or "なし（記録だけ残す）")
+        if summary.get("target") == "slack:new":
+            new_channel = selection is None or {"notifications", "periodic"} <= selection.sections
+            target = ("Slackに専用チャンネル #mcs-matome を作成" if new_channel else
+                      "Slackの専用チャンネルは作成待ち（作成するときは「外部通知」と「まとめ配信」を選択）")
         _tell("  まとめ配信: 有効（患者名と要約を含みます） / 専用の送り先: "
-              + ("Slackに専用チャンネル #mcs-matome を作成" if summary.get("target") == "slack:new"
-                 else shown(summary.get("target") or "なし（記録だけ残す）")))
+              + target)
     else:
         _tell("  まとめ配信: 無効")
     _tell("\n2. 機能ごとの設定と推奨値")
@@ -1390,17 +1514,33 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     _tell("\n4. MCSへの操作と保存する内容")
     _tell("  MCSの既読: 定期収集には、取得完了と取得時刻を確認した対象を既読にする経路があります。")
     _tell(_stamp_summary(cfg))
-    _tell("  保存する操作: config.json、入力・環境で渡されたMCSパスワードのKeychainと本人用.env、"
-          "渡された追加解析キーの.env保存。辞書は続く専用手順で選択・承認後に作成します。")
-    if mode == "hermes" and interactive in ("slack", "discord"):
+    if selection is None:
+        _tell("  保存する操作: config.json、入力・環境で渡されたMCSパスワードのKeychainと本人用.env、"
+              "渡された追加解析キーの.env保存。辞書は続く専用手順で選択・承認後に作成します。")
+    else:
+        _tell("  設定を config.json に保存します。")
+        if first_login:
+            _tell("  入力または環境変数で渡されたMCSパスワードをKeychainと本人用の.envに保存します。")
+        if "dictionary" in selection.sections:
+            _tell("  設定済みの医薬品辞書を引き継ぎます。" if cfg.get("drug_map") is not None else
+                  "  医薬品辞書は続く手順で利用条件と採用方針を確認します。照合には承認が必要です。")
+        if "keys" in selection.sections:
+            _tell("  設定の保存後、環境変数や入力で渡されたAPIキーを本人用の.envに保存します。"
+                  "\n  登録すると施設の許可と設定に応じて、患者情報の外部送信や利用料金が発生する場合があります。")
+        if "guidance" in selection.sections:
+            _tell("  CSDCは案内の表示方法だけを保存します。登録と送信には別途同意が必要です。")
+    if not connect:
+        _tell("  外部通知の接続設定やチャンネル作成は行いません。")
+    elif mode == "hermes" and interactive in ("slack", "discord"):
         profile = "未確定（接続設定を確認してください）" if plugin_profile is None else plugin_profile or "既定"
         _tell(f"  Hermesへの接続設定・認証情報の保存先: {shown(profile)}"
               "。利用条件がそろった場合は通知gateway設定も反映します。")
     elif mode == "standalone" and not local_only:
         _tell("  独立接続: Slack・Discord・LINE WORKSの認証情報と接続設定は、"
               "\n    利用する接続について本人用の保存先へ保存します。")
-    _tell("  接続設定を中断しても、それまでに保存した内容は残ります。同じ手順で再開できます。"
-          "\n  この確認は個別のスタンプ操作の承認や、別サービスへの登録同意を作成しません。"
+    if connect:
+        _tell("  接続設定を中断しても、それまでに保存した内容は残ります。同じ手順で再開できます。")
+    _tell("  この確認は個別のスタンプ操作の承認や、別サービスへの登録同意を作成しません。"
           "\n\n  空欄のまま Enter で中止します。保存するときだけ「はい」か 1 を入力します。")
     return ask("setup.save", "bool", False, "表示した送り先と保存内容で続ける", None) is True
 
