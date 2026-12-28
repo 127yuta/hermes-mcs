@@ -138,6 +138,30 @@ def _signature(item, lines, groups, mixes):
     return _binding(item, lines, groups, mixes), json.dumps(body, sort_keys=True)
 
 
+def _confirmation_signature(item, lines, prep):
+    """Tie a PCA check to this order and all overlapping injections on its actual products."""
+    groups, mixes = prep["prep_groups"], prep["mixes"]
+    binding, body = _signature(item, lines, groups, mixes)
+    if item["kind"] != "narcotic_pca":
+        return binding, body
+
+    def clinical(order):
+        # A saved unconfirmed order can be checked again against the same source. A row
+        # renumbering or a different origin reference alone does not change the instructions.
+        order = dict(order)
+        order.pop("origin", None)
+        if "value" in order:
+            order["value"] = {k: v for k, v in order["value"].items() if k != "confirmation"}
+        return _signature(order, lines, groups, mixes)
+
+    selected = positions(item["targets"], lines, groups)
+    related = [clinical(other) for other in prep.get("instructions", ())
+               if other["kind"] in ("injection", "injection_mix", "continuous_infusion")
+               and selected & positions(other["targets"], lines, groups)
+               and _overlaps_period(item, other) and _overlaps_timings(item, other)]
+    return (clinical(item), tuple(sorted(related, key=json.dumps))), body
+
+
 def check_confirmations(lines, prep, *, before, actor, copying=False):
     """Only the saving pharmacist can make a new judgement. Never move an old one to another drug."""
     def evidence(item):
@@ -149,7 +173,7 @@ def check_confirmations(lines, prep, *, before, actor, copying=False):
     for old in (before or {}).get("instructions", ()):
         if old["kind"] not in ("processing", "narcotic_pca"):
             continue
-        signature = _signature(old, before["lines"], before["prep_groups"], before["mixes"])
+        signature = _confirmation_signature(old, before["lines"], before)
         if key := evidence(old):
             prior.setdefault(key, set()).add(signature[0])
             recorded.add(signature)
@@ -161,7 +185,7 @@ def check_confirmations(lines, prep, *, before, actor, copying=False):
         key = evidence(item)
         if not key:
             continue
-        signature = _signature(item, lines, prep["prep_groups"], prep["mixes"])
+        signature = _confirmation_signature(item, lines, prep)
         if not copying and signature in recorded:
             continue
         if key in prior and signature[0] not in prior[key] and (item["kind"], _detail_key(item), signature[0]) not in held:
