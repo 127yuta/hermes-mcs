@@ -1245,6 +1245,14 @@ def bind_paper_lines(origin, lines, *, before=None, editing_lines=False):
             raise InvalidFields(["paper_origin"])
     elif before and trace:
         raise InvalidFields(["paper_origin"])
+    if (prior and not old and origin["lines"] == prior["lines"]
+            and (not editing_lines or lines == [{k: v for k, v in row.items() if k != "portion_codes"}
+                                                for row in before["lines"]])):
+        # 旧版の保存済み時点は、現在の原行照合と異なることがある。明細を再送する画面でも再割当てしない。
+        for index, (line, saved) in enumerate(zip(lines, before["lines"], strict=True), 1):
+            if codes := saved.get("portion_codes"):
+                line["portion_codes"] = _checked_codes(line, index, codes, saved)
+        return
     previous = {}
     if prior:
         for line, target in zip(before["lines"], _paper_targets(prior, before["lines"]), strict=True):

@@ -1,13 +1,15 @@
 """紙の原行との対応を保存していなかった処方を合成台帳で再現する。"""
 from contextlib import closing
 from copy import deepcopy
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from homecare_store import transaction
-from homecare_testkit import REGISTRY, connect, staff_and_patient
+from homecare_records import InvalidFields
+from homecare_store import Conflict, transaction
+from homecare_testkit import REGISTRY, connect, staff, staff_and_patient
 import pharmacy_api
 import pharmacy_copy as copying
 import pharmacy_dispensing_comparison as comparison
@@ -40,16 +42,32 @@ class TestLegacyPortionCodes(TestCase):
         self.db = self.enterContext(closing(connect(Path(folder) / "synthetic.db")))
         self.actor, self.pid = staff_and_patient(self.db)
 
-    def _history(self, origin):
+    def _history(self, origin, *, stored=False, confirmed=False):
         # 旧版では原本の両行が残るが、登録明細には繰り上げたRP2の量だけが残る。
         values = {"patient_id": self.pid, "issued_on": "2026-12-17", "institution": "合成診療所",
                   "lines": [_row(14)]}
-        key = prescriptions.create(self.db, values, actor=self.actor)["prescription_id"]
+        if confirmed:
+            proof = {"status": "confirmed", "confirmed_by": self.actor,
+                     "evidence_date": values["issued_on"], "evidence_version": "合成原本1"}
+            values["instructions"] = [{"kind": "processing", "status": "confirmed", "origin": {"kind": "manual"},
+                                       "targets": [{"scope": "line", "number": 1}],
+                                       "value": {"method": "crush", "confirmation": proof}}]
+        digest = prescriptions.draft(self.db, values)["digest"]
+        saved = prescriptions.create(self.db, values, actor=self.actor, expected_digest=digest)
+        key = saved["prescription_id"]
         with transaction(self.db):
             paper.save_paper_origin_tx(self.db, key, 1, self.pid, self.actor, origin)
+            if stored:
+                # 対応表がなく、振り直したRP番号で取得した時点が明細に保存済みの旧版。
+                dosage = {**saved["lines"][0]["dosage"], "portion_codes": ["C1", "C2"]}
+                self.db.execute("UPDATE pharmacy_prescription_lines SET dosage=? WHERE prescription_id=?",
+                                (json.dumps(dosage), key))
         record, = pharmacy_api.read(self.db, "prescriptions", {"patient": str(self.pid), "id": str(key)},
                                      registry=REGISTRY)["items"]
-        self.assertNotIn("portion_codes", record["lines"][0])
+        if stored:
+            self.assertEqual(record["lines"][0]["portion_codes"], ["C1", "C2"])
+        else:
+            self.assertNotIn("portion_codes", record["lines"][0])
         return record
 
     def _previous_do(self, record, *, timed):
@@ -66,6 +84,101 @@ class TestLegacyPortionCodes(TestCase):
         self.assertEqual(actual["lines"], shown["lines"])
         self.assertNotIn("paper_origin", actual)
         return actual["lines"][0]
+
+    def _clerk_memo(self, origin, *, confirmed=False):
+        before = self._history(origin, stored=True, confirmed=confirmed)
+        clerk = staff(self.db, self.actor)["staff_id"]
+        key = before["prescription_id"]
+        body = {"id": key, "expected_version": 1, "values": {"note": "合成メモ"}}
+        shown = pharmacy_api.write(self.db, "prescription.preview", body, actor=clerk, registry=REGISTRY)
+        self.assertEqual(shown["lines"], before["lines"])
+        self.assertEqual(shown["three_layer"]["layers"]["registered"]["lines"][0]["portion_codes"], ["C1", "C2"])
+        # メモだけなら確認用の値を送らなくても保存でき、用量の保存形式も変わらない。
+        sql = "SELECT dosage FROM pharmacy_prescription_lines WHERE prescription_id=?"
+        raw = self.db.execute(sql, (key,)).fetchone()[0]
+        saved = pharmacy_api.write(self.db, "prescription.update", body, actor=clerk, registry=REGISTRY)["record"]
+        self.assertEqual(self.db.execute(sql, (key,)).fetchone()[0], raw)
+        self.assertEqual((saved["note"], saved["version"]), ("合成メモ", 2))
+        for field in ("lines", "paper_origin", "instructions"):
+            self.assertEqual(saved.get(field), before.get(field))
+        with self.assertRaises(Conflict):
+            pharmacy_api.write(self.db, "prescription.update", body, actor=clerk, registry=REGISTRY)
+        event, = self.db.execute("SELECT actor_staff_id,before_json,after_json FROM audit_events "
+                                 "WHERE kind='pharmacy.prescription.update' AND entity_id=?", (key,))
+        self.assertEqual(event["actor_staff_id"], clerk)
+        for field in ("before_json", "after_json"):
+            self.assertEqual(json.loads(event[field])["lines"], before["lines"])
+        return saved
+
+    def test_note_keeps_stored_codes_even_when_another_paper_row_now_matches(self):
+        saved = self._clerk_memo(_origin())
+        self.assertEqual(self._previous_do(saved, timed=True)["portion_codes"], ["C1", "C2"])
+
+    def test_note_keeps_stored_codes_even_when_the_paper_row_is_ambiguous(self):
+        self._clerk_memo(_origin(first_days=14))
+
+    def test_note_keeps_processing_confirmation_but_correcting_the_times_requires_review(self):
+        saved = self._clerk_memo(_origin(), confirmed=True)
+        key = saved["prescription_id"]
+        edited = deepcopy(saved["paper_origin"])
+        edited["lines"][1]["portion_codes"] = ["C3", "C4"]
+        with self.assertRaises(InvalidFields) as error:
+            prescriptions.draft(self.db, {"paper_origin": edited}, prescription_id=key)
+        self.assertEqual(error.exception.fields, ["instructions.1.reconfirm"])
+        self.assertEqual(prescriptions.prescription(self.db, key)["version"], 2)
+
+    def test_unchanged_editor_rows_keep_saved_codes_and_reject_forged_codes(self):
+        before = self._history(_origin(), stored=True)
+        key = before["prescription_id"]
+        values = {"note": "合成メモ", "paper_origin": before["paper_origin"], "prep_groups": [], "mixes": [],
+                  "lines": deepcopy(before["lines"])}
+        echoed = prescriptions.draft(self.db, values, prescription_id=key)
+        values["lines"][0].pop("portion_codes")
+        shown = prescriptions.draft(self.db, values, prescription_id=key)
+        self.assertEqual(shown["lines"], before["lines"])
+        self.assertEqual(echoed["digest"], shown["digest"])
+        with self.assertRaises(InvalidFields) as missing:
+            prescriptions.update(self.db, key, values, actor=self.actor, expected_version=1)
+        self.assertEqual(missing.exception.fields, ["expected_digest"])
+        checked = {"actor": self.actor, "expected_version": 1, "expected_digest": shown["digest"]}
+        forged = {**values, "lines": [{**values["lines"][0], "portion_codes": ["C2", "C1"]}]}
+        with self.assertRaises(InvalidFields) as error:
+            prescriptions.update(self.db, key, forged, **checked)
+        self.assertEqual(error.exception.fields, ["lines.1.portion_codes"])
+        saved = prescriptions.update(self.db, key, values, **checked)
+        self.assertEqual(saved["lines"], before["lines"])
+
+    def test_reordered_portions_still_require_the_original_and_matching_doses(self):
+        before = self._history(_origin(), stored=True)
+        key = before["prescription_id"]
+        rows = deepcopy(before["lines"])
+        rows[0].pop("portion_codes")
+        rows[0]["dosage"]["portions"].reverse()
+        values = {"lines": rows, "prep_groups": [], "mixes": []}
+        with self.assertRaisesRegex(ValueError, "^stale_client$"):
+            prescriptions.draft(self.db, values, prescription_id=key)
+        with self.assertRaises(InvalidFields) as error:
+            prescriptions.draft(self.db, {**values, "paper_origin": before["paper_origin"]}, prescription_id=key)
+        self.assertEqual(error.exception.fields, ["paper_origin"])
+
+    def test_only_a_reviewed_correction_can_replace_the_stored_times(self):
+        before = self._history(_origin(), stored=True)
+        key = before["prescription_id"]
+        old = prescriptions.draft(self.db, {"note": "合成メモ"}, prescription_id=key)
+        edited = deepcopy(before["paper_origin"])
+        edited["lines"][1]["portion_codes"] = ["C3", "C4"]
+        values = {"paper_origin": edited}
+        shown = prescriptions.draft(self.db, values, prescription_id=key)
+        self.assertEqual(shown["lines"][0]["portion_codes"], ["C3", "C4"])
+        for check in ({}, {"expected_digest": old["digest"]}):
+            with self.assertRaises(InvalidFields) as error:
+                prescriptions.update(self.db, key, values, expected_version=1, actor=self.actor, **check)
+            self.assertEqual(error.exception.fields, ["expected_digest"])
+        saved = prescriptions.update(self.db, key, values, expected_version=1, actor=self.actor,
+                                     expected_digest=shown["digest"])
+        self.assertEqual(saved["lines"], shown["lines"])
+        self.assertEqual(saved["paper_origin"]["version"], 2)
+        self.assertEqual(paper.original_paper_origin(self.db, key), before["paper_origin"])
 
     def test_renumbered_course_uses_its_own_codes_in_history_copy_comparison_and_do(self):
         record = self._history(_origin())

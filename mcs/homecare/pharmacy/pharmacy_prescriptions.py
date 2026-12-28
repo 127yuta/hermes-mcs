@@ -652,7 +652,8 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     db.execute(f"UPDATE pharmacy_prescriptions SET {','.join(f'{field}=?' for field in row)},source_id=?,"
                "version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
                (*row.values(), source_id, time.time(), prescription_id, expected_version))
-    _write_lines(db, prescription_id, lines, prep)
+    if lines != before["lines"] or any(prep[key] != before[key] for key in ("prep_groups", "mixes")):
+        _write_lines(db, prescription_id, lines, prep)
     if before.get("instructions") or prep.get("instructions"):
         instruction_store.append_tx(db, "prescription", prescription_id, expected_version + 1,
                                     row["patient_id"], actor, prep.get("instructions", []))
