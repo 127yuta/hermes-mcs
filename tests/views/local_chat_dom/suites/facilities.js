@@ -1133,6 +1133,33 @@ async function checkInstallSettings() {
       assert.equal(posts.length, before + 1);
       assert.equal(run("pendingInstallAccess()"), undefined);
     }
+    // Return to the panel before the original save receives its rejection.
+    // An older form still owns the screen until the pending read completes.
+    {
+      enableBoth();
+      const before = posts.length;
+      let rejectStamp, applied = false;
+      sandbox.api = async (kind, ...args) => kind === "ops/receipt" ?
+        {receipt: {outcome: applied ? "applied" : "unknown"}} : accessApi(kind, ...args);
+      sandbox.awaitOpsReceipt = async () => ({outcome: "unknown"});
+      await enterSettings();
+      await disable("periodic", "periodic_summary.enabled");
+      sandbox.awaitOpsReceipt = () => new Promise(resolve => {rejectStamp = resolve;});
+      const sending = disable("stamps", "stamps.enabled");
+      await settle(); await settle();
+      assert.equal(typeof rejectStamp, "function");
+      await button(hc.page, "業務設定").onclick();
+      await open().onclick(); await select("team");
+      rejectStamp({outcome: "rejected", error: "settings_changed"});
+      await sending; await settle();
+      assert.match(content(panel()), /拒否.*別の変更.*選び直/);
+      assert.equal(hc.summary, null);
+      assert.equal(hc.stamps, true);
+      applied = true; periodic = false;
+      await button(panel(), "保存状態を確認").onclick(); await settle();
+      assert.equal(posts.length, before + 2);
+      assert.equal(run("installAccessState()"), undefined);
+    }
     // A second hold keeps forcing fresh reads on return. Do not consume
     // the first refusal while the permission check still owns an older tab.
     {

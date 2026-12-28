@@ -489,7 +489,7 @@ function installSettingsPanel(current, shortcuts) {
     const shown = await savedMessage(note, access);
     // Do not acknowledge an intermediate message that a pending refresh
     // will immediately replace, or an outcome received by a different view.
-    if (!failures.length || !allowed() || box.hidden || started !== rosterRevision ||
+    if (!failures.length || !allowed() || box.hidden || started !== rosterRevision || shownRevision !== started ||
         state !== installAccessState() || !shown || shown !== notice.firstChild) return;
     for (const [id, error] of failures) {
       if (state.failures.get(id) === error) state.failures.delete(id);
