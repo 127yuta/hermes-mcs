@@ -11,6 +11,7 @@ import pharmacy_directions
 import pharmacy_discharge
 import pharmacy_expected as expected
 import pharmacy_records_reports as records_reports
+import pharmacy_requirements as requirements
 
 
 def _rx_source(rx):
@@ -86,6 +87,7 @@ def sheet(db, patient_id, *, diff_only=False, primary=False, target=None):
     return {"patient_id": patient_id,
             "prescription_diff": diff_section,
             "discharge": pharmacy_discharge.counts(db, patient_id),
+            "contact_document": requirements.contact_document_status(db, None, patient_id),
             **forecast,
             **({"comparison_visit": target} if target else {}),
             "carryover": carryover,

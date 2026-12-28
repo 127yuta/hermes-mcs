@@ -27,6 +27,7 @@ OPS = DOCUMENT_OUTPUTS | frozenset({
     "allergy.create", "communication.confirm", "communication.record", "condition.create", "duty.create", "external-visit.create", "facility.create",
     "facility-contact.create", "handover.record", "keyperson.create", "meeting.create", "message.create",
     "notice.ack", "organization.create", "organization-contact.create", "patient.create", "received-document.record",
+    "delivered-document.record",
     "round.create", "series.create", "staff-event.create", "task.comment", "task.create", "visit.create",
     "visit_carryover.add", "contact.topics",
 })

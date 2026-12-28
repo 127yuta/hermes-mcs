@@ -14,6 +14,7 @@ import homecare_catalog
 import homecare_carryovers
 import homecare_communications as communications
 import homecare_contacts as contacts
+import homecare_delivered_documents as delivered_docs
 import homecare_document_delivery as delivery
 import homecare_document_lifecycle as lifecycle
 import homecare_documents as documents
@@ -35,6 +36,7 @@ import pharmacy_count_exceptions as count_exceptions
 import pharmacy_coverages as coverages
 import pharmacy_episodes as episodes
 import pharmacy_records_reports as records_reports
+import pharmacy_requirements as pharmacy_reqs
 import scope_read_testkit as scoped
 from homecare_document_context import ContextRequest, Recipient
 from homecare_document_contract import Field, Schema
@@ -187,6 +189,13 @@ def _seed(db, actor, patient_id, facility_id, text):
         received.record_tx(db, REGISTRY, {"patient_id": patient_id, "kind": "nursing.copy", "received_on": TODAY,
                                           "organization_id": organization, "document_version": text, "note": text},
                            actor=actor)
+        delivered_docs.record_tx(db, REGISTRY, {"patient_id": patient_id, "doc_kind": "pharmacy.emergency_contact_doc",
+                                                "delivered_on": TODAY, "method": "hand", "recipient": text,
+                                                "note": text}, actor=actor)
+        pharmacy_reqs.confirm_joint_multi_tx(db, visit, {"confirmation_kind": "physician_joint", "consent_on": TODAY,
+                                                         "consent_recipient": text, "physician_name": text,
+                                                         "physician_visit_source": "manual", "note": text},
+                                             actor=actor)
         meetings.create_tx(db, REGISTRY, patient_id, {"meeting_date": TODAY, "kind": "core.discharge_conference",
                                                       "staff_ids": [actor], "note": text}, actor=actor)
         outside_visit = external.create_tx(db, REGISTRY, {"patient_id": patient_id, "kind": "house_call", "start_date": TODAY,

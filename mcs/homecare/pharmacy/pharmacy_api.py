@@ -261,6 +261,25 @@ def _read_filing(db, params, ctx):
     return {"filing": requirements.filing_state(db, ctx.registry)}
 
 
+def _read_contact_document_draft(db, params, ctx):
+    return {"draft": requirements.contact_document_draft(db, ctx.registry)}
+
+
+def _read_joint_multi_confirmations(db, params, ctx):
+    patient_id = _id(params.get("patient"))
+    visit_id = _optional_id(params.get("visit"))
+    if visit_id is not None:
+        homecare_links.require_row_patient_scope(db, "visits", "visit_id", visit_id, ctx.allowed)
+    return {"items": requirements.joint_multi_confirmations_for_patient(db, patient_id, visit_id=visit_id),
+            "sources": dict(requirements.PHYSICIAN_VISIT_SOURCES)}
+
+
+def _read_facility_standards(db, params, ctx):
+    end_date = params.get("end") or None
+    start_date = params.get("start") or None
+    return {"standards": pharmacy_statistics.facility_standards(db, end_date=end_date, start_date=start_date)}
+
+
 def _read_visit_counts(db, params, ctx):
     import pharmacy_module  # deferred: the module declaration imports this api
     return {"counts": counting.month_counts(db, pharmacy_module.MODULE, _id(params.get("patient")),
@@ -476,7 +495,8 @@ def _read_care_plans(db, params, ctx):
     pid = _id(patient_id)
     return {"plans": care_plans.of_patient(db, pid), "current": care_plans.current(db, pid),
             "limits": care_plans.TEXT_LIMITS,
-            "review": care_plans.review_status(db, pid)}
+            "review": care_plans.review_status(db, pid),
+            "contact_document": requirements.contact_document_status(db, ctx.registry, pid)}
 
 
 def _read_care_plan_revisions(db, params, ctx):
@@ -791,7 +811,9 @@ def _read_prescriptions(db, params, ctx):
 
 
 def _read_cooperation_enrollment(db, params, ctx):
-    return {"record": cooperation.enrollment_of(db, _id(params.get("patient")))}
+    pid = _id(params.get("patient"))
+    return {"record": cooperation.enrollment_of(db, pid),
+            "contact_document": requirements.contact_document_status(db, ctx.registry, pid)}
 
 
 def _read_cooperation_enrollments(db, params, ctx):
@@ -1023,6 +1045,9 @@ READS = {
     "requirements": homecare_registry.read(_read_requirements, subject="office"),
     "building-candidates": homecare_registry.read(_read_building_candidates, subject="office"),
     "filing": homecare_registry.read(_read_filing, subject="office"),
+    "contact-document-draft": homecare_registry.read(_read_contact_document_draft, subject="reference"),
+    "joint-multi-confirmations": homecare_registry.read(_read_joint_multi_confirmations, subject="patient"),
+    "facility-standards": homecare_registry.read(_read_facility_standards, subject="office"),
     "visit-counts": homecare_registry.read(_read_visit_counts, subject="patient"),
     "coverages": homecare_registry.read(_read_coverages, subject="patient"),
     "coverage-on": homecare_registry.read(_read_coverage_on, subject="patient"),
@@ -1196,6 +1221,7 @@ _WRITE_ROW_REFS = {
     "dispensing.cancel": (("id", "pharmacy_dispensing_orders", "order_id", False),),
     "dispensing.issue": (("id", "pharmacy_dispensing_orders", "order_id", False),),
     "external-visit.accompany": (("id", "external_visits", "external_id", False),),
+    "joint-multi.confirm": (("visit_id", "visits", "visit_id", False),),
     "visit-record.create": (("visit_id", "visits", "visit_id", True),),
     "visit-record.update": (("id", "pharmacy_visit_records", "record_id", False),),
     "visit-record.confirm": (("id", "pharmacy_visit_records", "record_id", False),),
@@ -1379,6 +1405,15 @@ def _write_building_confirm(db, body, op, ctx):
                                          expected_patient_versions=body.get("expected_patient_versions"),
                                          expected_version=body.get("expected_version"))
     return {"done": True}
+
+
+def _write_joint_multi_confirm(db, body, op, ctx):
+    with transaction(db):
+        record = requirements.confirm_joint_multi_tx(
+            db, _id(body.get("visit_id")), body.get("values"),
+            actor=ctx.actor, expected_version=body.get("expected_version"),
+        )
+    return {"record": record}
 
 
 def _save_visit_record(db, body, actor, write, *args, **kwargs):
@@ -2073,6 +2108,7 @@ WRITES = {
     "dispensing.issue": homecare_registry.write(dispensing.write, level="nonclinical_write", effect="output"),
     "external-visit.accompany": homecare_registry.write(_write_external_visit_accompany, level="nonclinical_write"),
     "building.confirm": homecare_registry.write(_write_building_confirm, level="nonclinical_write"),
+    "joint-multi.confirm": homecare_registry.write(_write_joint_multi_confirm, level="nonclinical_write"),
     "visit-record.create": homecare_registry.write(_write_visit_record_create, level="clinical_draft"),
     "visit-record.update": homecare_registry.write(_write_visit_record_update, level="clinical_draft"),
     "visit-record.confirm": homecare_registry.write(_write_visit_record_confirm, level="clinical_confirm"),

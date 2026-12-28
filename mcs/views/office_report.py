@@ -379,6 +379,7 @@ def build(view,path,parsed):
                         if not kind:
                             r.collect("患者",hc.patients,db,today,linked)
                             r.collect("協力薬局",hc.cooperation,db)
+                            r.collect("体制基準",hc.facility_standards,db)
                             for key in list(r.sections):
                                 if key.endswith("・現在"):
                                     now.sections[key]=r.sections.pop(key)

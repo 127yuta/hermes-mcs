@@ -99,6 +99,7 @@ def test_direct_patient_writes_are_refused_outside_the_scope(world):
                 ("communication.record", {"values": {"patient_id": target}}),
                 ("workflow.start", {"patient": target, "expected_round": 0, "values": {"kind": "sample.steps"}}),
                 ("received-document.record", {"values": {"patient_id": target, "kind": "sample.copy"}}),
+                ("delivered-document.record", {"values": {"patient_id": target, "doc_kind": "pharmacy.emergency_contact_doc"}}),
                 ("patient-tags.save", {"patient": target, "tag_ids": [1], "expected_revision": "4:"}),
                 ("facility.import", {"values": {"residents": [{"patient_id": p["inside"]}, {"patient_id": target}]}})):
             with pytest.raises(ValueError, match="project_not_allowed"):

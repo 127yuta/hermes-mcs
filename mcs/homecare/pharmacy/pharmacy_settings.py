@@ -1,6 +1,17 @@
 """薬局モジュールのシステム設定の宣言（形は homecare_settings の説明どおり）。registry を持たない薬局の処理も直接読む。"""
 
 DOCUMENT_FORM = "pharmacy.report.document_form"
+CONTACT_DOC_KIND = "pharmacy.emergency_contact_doc"
+CONTACT_DOC_VERSION_KEY = "pharmacy.contact_doc.template_version"
+# 事業所の番号・協力薬局の連絡先・注意事項のいずれかが変わると連絡先文書の版を自動で進める（個人名・個人電話番号は載せない）。
+CONTACT_DOC_TRIGGERS = (
+    "core.office.phone",
+    "pharmacy.contact_doc.office_phone",
+    "pharmacy.contact_doc.emergency_notes",
+    "pharmacy.cooperation.default_backup_pharmacy_name",
+    "pharmacy.cooperation.default_backup_pharmacy_address",
+    "pharmacy.cooperation.default_backup_pharmacy_phone",
+)
 
 SETTINGS = {
     DOCUMENT_FORM: {
@@ -110,7 +121,33 @@ SETTINGS = {
     },
     "pharmacy.cooperation.default_backup_pharmacy_name": {
         "label": "既定の協力薬局名", "type": "str", "default": "", "max_length": 100,
-        "description": "在宅薬学総合体制の協力薬局として既定で用いる薬局名",
+        "description": "在宅薬学総合体制の協力薬局として既定で用いる薬局名。変更すると連絡先文書の版が進みます",
+        "admin_only": True, "implemented": True,
+    },
+    "pharmacy.cooperation.default_backup_pharmacy_address": {
+        "label": "既定の協力薬局の所在地", "type": "str", "default": "", "max_length": 200,
+        "description": "患者へ渡す連絡先文書に記載する協力薬局の所在地。変更すると連絡先文書の版が進みます",
+        "admin_only": True, "implemented": True,
+    },
+    "pharmacy.cooperation.default_backup_pharmacy_phone": {
+        "label": "既定の協力薬局の連絡先電話番号", "type": "str", "default": "", "max_length": 30,
+        "description": "協力薬局の事業所の電話番号（個人の電話番号は載せません）。変更すると連絡先文書の版が進みます",
+        "admin_only": True, "implemented": True,
+    },
+    "pharmacy.contact_doc.office_phone": {
+        "label": "緊急時の連絡先電話番号（事業所）", "type": "str", "default": "", "max_length": 30,
+        "description": "患者・家族へ渡す文書に記載する事業所の連絡先番号（空欄時は事業所の電話番号を使います。個人の電話番号は載せません）",
+        "admin_only": True, "implemented": True,
+    },
+    "pharmacy.contact_doc.emergency_notes": {
+        "label": "緊急時の注意事項（文書記載用）", "type": "str", "default": "", "max_length": 1000,
+        "multiline": True,
+        "description": "患者・家族へ渡す連絡先文書に載せる緊急時の注意事項。変更すると連絡先文書の版が進みます",
+        "admin_only": True, "implemented": True,
+    },
+    CONTACT_DOC_VERSION_KEY: {
+        "label": "連絡先文書の版番号", "type": "int", "default": 1, "min": 1, "max": 100000,
+        "description": "事業所・協力薬局の連絡先や注意事項を変更すると自動で増えます。古い版で渡した患者を渡し直し候補に出します",
         "admin_only": True, "implemented": True,
     },
     # #1429: 実機で読めることを確かめてから管理者が有効にする。手入力の処方登録には関わらない。

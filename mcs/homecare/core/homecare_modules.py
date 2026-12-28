@@ -159,6 +159,25 @@ class ReceivedKind:
             raise ValueError("malformed received kind")
 
 
+@dataclass(frozen=True)
+class DeliveredKind:
+    """A kind of document handed to a patient or family whose deliveries the core keeps (#1344).
+
+    ``version_setting`` optionally names the module's own integer setting holding the current template
+    version. When any key in ``version_triggers`` changes value via ``homecare_settings.update_tx``,
+    the core increments ``version_setting`` automatically in the same transaction."""
+    label: str
+    version_setting: str | None = None
+    version_triggers: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        if (not isinstance(self.label, str) or not self.label
+                or self.version_setting is not None and not isinstance(self.version_setting, str)
+                or not isinstance(self.version_triggers, tuple)
+                or any(not isinstance(key, str) or not key for key in self.version_triggers)):
+            raise ValueError("malformed delivered kind")
+
+
 MEETING_FIELD_TYPES = ("text", "textarea", "date", "time", "select", "checkbox")
 
 
@@ -332,6 +351,8 @@ class Module:
     external_visit_kinds: dict[str, str] = field(default_factory=dict)
     # Documents of other offices whose received copies the core keeps: "<name>.<kind>" -> declaration (#1181).
     received_kinds: dict[str, ReceivedKind] = field(default_factory=dict)
+    # Documents handed to patients/families whose deliveries the core keeps: "<name>.<kind>" -> declaration (#1344).
+    delivered_kinds: dict[str, DeliveredKind] = field(default_factory=dict)
     # What staff contact someone about, with the text for it if any: "<name>.<purpose>" -> declaration (#655).
     contact_purposes: dict[str, contact_texts.ContactPurpose] = field(default_factory=dict)
     # What staff tell a facility or an office about, whose version a confirmation is compared with: code -> label.
@@ -347,7 +368,8 @@ class Module:
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
                     self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
                     self.settings, self.transitions, self.code_labels, self.visit_limits, self.record_retention,
-                    self.workflows, self.external_visit_kinds, self.received_kinds, self.contact_purposes,
+                    self.workflows, self.external_visit_kinds, self.received_kinds, self.delivered_kinds,
+                    self.contact_purposes,
                     self.communication_subjects, self.audit_kinds,
                     {code: noun for code, noun in self.audit_nouns.items() if code != self.name})
         for codes in declared:
@@ -414,6 +436,14 @@ class Module:
             if (warning.get("type") != "int" or type(low) is not int or type(high) is not int
                     or not 0 <= low <= high <= 366):
                 raise ValueError(f"{self.name} requires its own setting of 0 to 366 days for the warning: {kind}")
+        for kind, delivered in self.delivered_kinds.items():
+            if not isinstance(delivered, DeliveredKind) or not _LIMIT.fullmatch(kind.removeprefix(self.name + ".")):
+                raise ValueError(f"{self.name} declares a malformed delivered kind: {kind}")
+            if delivered.version_setting is None:
+                continue
+            ver_spec = self.settings.get(delivered.version_setting, {})
+            if ver_spec.get("type") != "int":
+                raise ValueError(f"{self.name} requires its own integer setting for template version: {kind}")
         if any(not isinstance(purpose, contact_texts.ContactPurpose) or len(code) > 60
                for code, purpose in self.contact_purposes.items()):
             raise ValueError(f"{self.name} declares a malformed contact purpose")
@@ -545,6 +575,10 @@ class Registry:
                                      for kind, value in module.received_kinds.items()}
         if self.received_kinds:
             self.outlook_kinds.update(RECEIVED_OUTLOOK)
+        # Delivered documents (#1344): recorded while the module is enabled, readable afterwards.
+        self.delivered_kinds = {kind: value for module in self.modules for kind, value in module.delivered_kinds.items()}
+        self.known_delivered_kinds = {kind: value for module in self.bundled
+                                      for kind, value in module.delivered_kinds.items()}
         # Told only while its module is enabled, named afterwards as well.
         self.communication_subjects = {k: v for m in self.modules for k, v in m.communication_subjects.items()}
         self.known_communication_subjects = {k: v for m in self.bundled for k, v in m.communication_subjects.items()}
@@ -722,6 +756,8 @@ class Registry:
                    if self.known_workflows else {}),
                 **({"received_kinds": {kind: value.label for kind, value in self.known_received_kinds.items()}}
                    if self.known_received_kinds else {}),
+                **({"delivered_kinds": {kind: value.label for kind, value in self.known_delivered_kinds.items()}}
+                   if self.known_delivered_kinds else {}),
                 "contact_purposes": contact_texts.described(self.contact_purposes),
                 "event_kinds": self.event_kinds,
                 "meeting_kinds": self.meeting_kinds,

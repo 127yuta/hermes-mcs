@@ -78,6 +78,8 @@ TABLES = {
     "patient_workflow_events": Table(APPEND_ONLY),
     # 他の事業所から受け取った文書の写しの受領（#1181）。
     "received_documents": Table(APPEND_ONLY),
+    # 患者・家族へ交付した文書の記録（#1344）。
+    "delivered_documents": Table(APPEND_ONLY),
     # そのうち指示書だけが持つ項目（#1182）。
     "received_orders": Table(APPEND_ONLY),
     # 連絡した事実の記録（#655）。誤りは打ち消しの行で直す。
@@ -216,6 +218,7 @@ BACKUP_TABLES = {
     "patient_professional_sources": 81,
     "contact_topic_links": 83,
     "visit_carryover_rechecks": 84,
+    "delivered_documents": 85,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

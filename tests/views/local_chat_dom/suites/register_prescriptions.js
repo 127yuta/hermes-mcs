@@ -1063,6 +1063,108 @@ async function checkPharmacyStateControls() {
   } finally {h.restore();}
 }
 
+async function checkPharmacyRulesDom() {
+  const run = code => vm.runInContext(code, sandbox);
+  const savedApi = sandbox.api, savedFetch = sandbox.fetch, savedReview = sandbox.reviewAction;
+  const savedActor = run("hc.actor"), savedCsrf = run("hc.csrf"), savedKinds = run("hc.meta.visit_kinds");
+  const posts = [];
+  sandbox.reviewAction = async review => {
+    const day = review.controls.map(c => c.querySelector?.('[name="delivered_on"]')).find(Boolean);
+    if (day) day.value = "2026-07-10";
+    const consent = review.controls.map(c => c.querySelector?.('[name="consent_on"]')).find(Boolean);
+    if (consent) consent.value = "2026-07-08";
+    const zaisokan = review.controls.map(c => c.querySelector?.('[name="zaisokan_confirmed_on"]')).find(Boolean);
+    if (zaisokan) zaisokan.value = "2026-07-09";
+    return review.collect ? review.collect() : true;
+  };
+  sandbox.fetch = async (path, init) => {
+    posts.push([path, JSON.parse(init.body)]);
+    return reply({record: {delivery_id: 1, confirmation_id: 1, version: 1}});
+  };
+  sandbox.api = async (kind) => {
+    if (kind === "hc/pharmacy/requirements") {
+      return {requirements: {
+        patient_id: 1, month: "2026-07", monthly_count: 1,
+        monthly_kinds: ["pharmacy.home_visit", "pharmacy.physician_joint"],
+        per_kind: {"pharmacy.physician_joint": 1},
+        has_count_exception: false,
+        filing: {filed: true, filed_on: "2026-01-01", destination: "合成厚生局", needs_review: false},
+        building_candidates: [], office_coordinates_configured: true, distance_km: 2.1, distance_status: "within",
+        contact_document: {
+          doc_kind: "pharmacy.emergency_contact_doc", status: "redelivery_candidate", level: "confirm",
+          label: "連絡先などの設定が変わっています。新しい版（第2版）の渡し直し候補です（前回の記録: 2026-06-01・第1版）",
+          current_version: 2, delivered_on: "2026-06-01", delivered_version: 1,
+          method: "hand", method_label: "手渡し", recipient: "本人",
+        },
+        joint_multi_checks: [{
+          check_kind: "physician_joint", visit_id: 42, visit_date: "2026-07-10",
+          visit_kind: "pharmacy.physician_joint", visit_status: "done", staff_name: "合成 薬剤師",
+          previous_joint_date: "2026-03-01", within_6_months: true, same_day_incompatible_kinds: [],
+          building: {confirmed_same_building_count: 1, unconfirmed_candidate_count: 0},
+          external_visits_on_day: [{external_id: 5, kind: "house_call"}],
+          confirmation: null,
+          findings: [
+            {code: "joint_within_6_months", level: "confirm", label: "6か月以内に同時訪問の記録があります（前回: 2026-03-01）。6月に1回の条件を確認してください"},
+            {code: "joint_consent_missing", level: "confirm", label: "患者・家族の同意の確認の記録が見つかりません"},
+          ],
+        }],
+        physician_visit_sources: {external_visit: "他事業所の訪問（往診予定）", mcs_post: "MCS の投稿", manual: "手入力"},
+        items: [],
+      }};
+    }
+    if (kind === "hc/pharmacy/facility-standards") {
+      return {standards: {
+        period: {start: "2026-04-01", end: "2027-03-31"},
+        note: "台帳の記録から数えた目安です。レセコンの算定回数と差が出ることがあります。届出や算定の可否は事業所が確認します。",
+        groups: [{
+          group: "homecare_system_1", label: "在宅薬学総合体制加算1（目安）",
+          items: [
+            {label: "訪問薬剤管理指導の実績（年）", counted: 12, threshold: 48, difference: -36, unit: "回",
+              ratio_percent: null, min_ratio_percent: null, status: "counted", status_label: "台帳から集計",
+              record_kind_label: "実施済みの薬局訪問", same_day_note: "同日重複訪問はありません", source: "令和8年度改定概要"},
+            {label: "医療用麻薬の指導実績（年）", counted: null, threshold: 10, difference: null, unit: "回",
+              ratio_percent: null, min_ratio_percent: null, status: "not_recorded", status_label: "台帳に記録がありません",
+              record_kind_label: "台帳に記録の種類なし", same_day_note: "", source: "令和8年度改定概要"},
+          ],
+        }],
+      }};
+    }
+    return {};
+  };
+  try {
+    run('hc.actor = 1; hc.csrf = "synthetic"; hc.meta.visit_kinds = {"pharmacy.home_visit": "定期の訪問", "pharmacy.physician_joint": "訪問診療同行（医師と同時の訪問）"}');
+    const reqPart = run("pharmacyRequirements(1, () => true)");
+    document.body.append(reqPart.node);
+    await settle();
+    const reqText = content(reqPart.node);
+    assert.match(reqText, /連絡先と緊急時の注意事項の文書[\s\S]*新しい版（第2版）の渡し直し候補です/);
+    assert.match(reqText, /医師との同時訪問・複数名での訪問の確認[\s\S]*6か月以内に同時訪問の記録があります/);
+    await button(reqPart.node, "新しい版の渡し直しを記録").onclick();
+    await settle();
+    await button(reqPart.node, "確認を記録").onclick();
+    await settle();
+    assert.equal(posts[0][0], "api/hc/delivered-document.record");
+    assert.equal(posts[0][1].values.doc_kind, "pharmacy.emergency_contact_doc");
+    assert.equal(posts[1][0], "api/hc/pharmacy/joint-multi.confirm");
+    assert.equal(posts[1][1].visit_id, 42);
+    assert.equal(posts[1][1].values.consent_on, "2026-07-08");
+    reqPart.node.remove();
+
+    const statsCard = run('facilityStandardsCard("2027-03-31")');
+    document.body.append(statsCard);
+    await settle();
+    const statsText = content(statsCard);
+    assert.match(statsText, /体制基準に関わる年間実績（目安）/);
+    assert.match(statsText, /レセコンの算定回数と差が出ることがあります/);
+    assert.match(statsText, /12回[\s\S]*48回以上[\s\S]*-36回/);
+    assert.match(statsText, /台帳に記録がありません/);
+    statsCard.remove();
+  } finally {
+    sandbox.api = savedApi; sandbox.fetch = savedFetch; sandbox.reviewAction = savedReview;
+    run(`hc.actor = ${JSON.stringify(savedActor)}; hc.csrf = ${JSON.stringify(savedCsrf)}; hc.meta.visit_kinds = ${JSON.stringify(savedKinds)}`);
+  }
+}
+
 module.exports = [
   direct(checkRegisterReads),
   direct(checkBulkLinkConfirmOnce),
@@ -1074,6 +1176,7 @@ module.exports = [
   direct(checkPlanRegistrationSummary),
   direct(checkPrescriptionAndPlanAccess),
   whenPharmacy(collected("状態の表にない薬局の操作を出さない", checkPharmacyStateControls)),
+  whenPharmacy(collected("連絡先文書交付・同時複数名確認・体制基準年間実績の表示と記録導線", checkPharmacyRulesDom)),
   direct(checkRxMobileGate),
   direct(checkRxPatientCaution),
 ];
