@@ -96,6 +96,36 @@ async function checkPowderScopeExpansion() {
 
 async function checkInjectionTargetsAndRoutes() {
   const lines = [inject(1, "continuous_iv"), inject(2, "continuous_sc"), rxElectronicLine("合成内服", {rp_no: 3})];
+  await withEditor(lines, ({edit, apply, field, set, collect}) => {
+    const quantity = (amount, meaning) => ({amount, unit: "mL", meaning, basis: "product"});
+    const supply = {count: 2, unit: "本", per_unit: quantity("1", "total"), total_quantity: quantity("1", "total")};
+    const original = item("injection", 1, {route: "continuous_iv", technique: "continuous", dispensed_units: supply});
+    edit(original);
+    assert.equal(field("inj_supply_per_unit_meaning").value, "total");
+    apply(/1容器分/, "inj_supply_per_unit_meaning");
+    assert.deepEqual(collect(), [original]);
+    set("inj_supply_per_unit_meaning", "container");
+    apply(/交付総量/, "inj_supply_total_quantity_amount");
+    set("inj_supply_per_unit_amount", "１／２");
+    set("inj_supply_total_quantity_unit", "mg");
+    apply(/単位/, "inj_supply_total_quantity_amount");
+    set("inj_supply_total_quantity_unit", "mL");
+    set("inj_supply_per_unit_basis", "potency");
+    apply(/量の基準/, "inj_supply_total_quantity_amount");
+    set("inj_supply_per_unit_basis", "product");
+    apply();
+    const corrected = collect()[0];
+    assert.deepEqual(corrected.value.dispensed_units, {...supply, per_unit: quantity("1/2", "container")});
+    edit(corrected);
+    assert.equal(field("inj_supply_per_unit_meaning"), null);
+    set("inj_supply_per_unit_amount", "0.5");
+    apply();
+    assert.equal(collect()[0].value.dispensed_units.per_unit.meaning, "container");
+    edit(original);
+    for (const key of ["amount", "unit", "basis", "meaning"]) set("inj_supply_per_unit_" + key, "");
+    apply();
+    assert.deepEqual(collect()[0].value.dispensed_units, {count: 2, unit: "本", total_quantity: supply.total_quantity});
+  });
   await withEditor(lines, ({edit, apply, select, set, collect}) => {
     for (const [kind, routeField, fields] of [
       ["continuous_infusion", "cont_route", {rate: {amount: "0.05", numerator_unit: "mL", time_unit: "hour"}}],

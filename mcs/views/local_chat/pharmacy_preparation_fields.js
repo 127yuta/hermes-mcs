@@ -22,7 +22,7 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
   const entries = (keys, labels = {}) => Object.fromEntries(keys.split(" ").map(k => [k, labels[k] || k]));
   const exact = (input, label, fraction = true) => {
     const amount = rxReviewedAmount(input.value.trim());
-    if (rxDoseUnits(amount) !== null || (fraction && /^[1-9]\d*\/[1-9]\d*$/.test(amount) && amount.length <= 12)) return amount;
+    if ((fraction ? rxDoseRatio(amount)[0] : rxDoseUnits(amount)) !== null) return amount;
     reject(label + "は正の数で入力してください。小数は先頭の0を省略せずに入力してください。", input);
   };
   function section(parent, title, prefix, source = {}, optional = false) {
@@ -86,6 +86,7 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
         if (span) q.meaning = span();
         return q;
       });
+      return options;
     };
     const read = () => {
       const result = {};
@@ -128,8 +129,25 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
     const supply = section(area, "交付する製品", "ix_inj_supply_", value.dispensed_units);
     supply.integer("count", "交付数");
     supply.pick("unit", "交付単位", entries("本 筒 袋 バッグ シリンジ アンプル バイアル ペン カートリッジ 個"));
-    supply.quantity("per_unit", "製品1本などの内容量", "mL mg μg g 単位", undefined, "container total");
+    const legacy = value.dispensed_units?.per_unit?.meaning === "total";
+    if (legacy) supply.block.append(el("p", "要確認：旧記録の内容量は「全量」です。原本で1容器分と交付総量を確認してください。", "hc-caution"));
+    const perFields = supply.quantity("per_unit", "製品1本などの内容量", "mL mg μg g 単位", undefined,
+      legacy ? "container total" : "container");
     supply.quantity("total_quantity", "交付総量", "mL mg μg g 単位", undefined, "total");
+    function checkSupply({count, per_unit: per, total_quantity: total}) {
+      if (!per) return;
+      if (per.meaning !== "container") {
+        reject("原本どおりの1容器分を指定してください。交付総量だけを記録する場合は、内容量の各欄を空にしてください。", perFields.meaning);
+      }
+      if (!total) return;
+      if (per.unit !== total.unit || per.basis !== total.basis) {
+        reject("内容量と交付総量の単位・量の基準をそろえてください。", supply.inputs.total_quantity);
+      }
+      const [each, divisor] = rxDoseRatio(per.amount), [sum, denominator] = rxDoseRatio(total.amount);
+      if (each * BigInt(count) * denominator !== sum * divisor) {
+        reject("1容器分の内容量と交付数から求めた量が交付総量と合いません。原本を確認してください。", supply.inputs.total_quantity);
+      }
+    }
     const use = common("使用する量", "ix_inj_");
     use.quantity("dose", "投与量", "単位 mL mg μg g 本 筒 アンプル バイアル", undefined, "single day");
     use.quantity("concentration", "濃度", "mg/mL μg/mL 単位/mL g/mL % mEq/mL", null, null, false);
@@ -145,6 +163,7 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
       checkInjectionRoute(main, out);
       main.required(out, "technique", "手技");
       optional(out, "dispensed_units", supply, {count: "交付数", unit: "交付単位"});
+      if (out.dispensed_units && !checking) checkSupply(out.dispensed_units);
       optional(out, "interval", interval, {pattern: "投与の間隔"});
       if (out.interval) {
         const pattern = out.interval.pattern;

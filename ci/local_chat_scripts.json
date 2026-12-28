@@ -6669,6 +6669,7 @@
     "rxByStaff",
     "rxControl",
     "rxDoseProblems",
+    "rxDoseRatio",
     "rxDoseUnits",
     "rxDrugValues",
     "rxEnter",
@@ -7025,6 +7026,7 @@
     ],
     "pharmacy_lines.js": [
      "RX_ROUTES",
+     "rxDoseRatio",
      "rxDoseUnits",
      "rxReviewedAmount"
     ],

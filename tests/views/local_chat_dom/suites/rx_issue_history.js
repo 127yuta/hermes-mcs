@@ -102,6 +102,13 @@ async function checkInjectionReview() {
     const summary = dispensed_units => h.run("rxInstructionSummary")({...item, value: {...item.value, dispensed_units}});
     assert.doesNotMatch(summary({count: 2, unit: "本", per_unit: supply.per_unit}), /交付総量|600単位/);
     assert.doesNotMatch(summary({count: 2, unit: "本", total_quantity: supply.total_quantity}), /1本|300単位/);
+    const legacy = {...supply, per_unit: supply.total_quantity};
+    assert.doesNotMatch(summary(legacy), /1本あたり/);
+    assert.match(summary(legacy), /要確認.*全量.*600単位.*交付総量.*600単位/);
+    const historic = {...item, value: {...item.value, dispensed_units: legacy}};
+    const prior = h.run("rxReadView")({...record, instructions: [historic]});
+    assert.doesNotMatch(content(prior.querySelector(".rx-history-instructions")), /1本あたり/);
+    assert.equal(legacy.per_unit.meaning, "total");
   } finally {form.remove(); h.restore();}
 }
 

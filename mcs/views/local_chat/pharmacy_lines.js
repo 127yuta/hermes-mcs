@@ -104,7 +104,11 @@ function rxInstructionSummary(item) {
     const supply = v.dispensed_units;
     if (supply) {
       parts.push(`交付${supply.count}${supply.unit}`);
-      if (supply.per_unit) parts.push(rxInstructionDose(supply.per_unit, `1${supply.unit}あたり`));
+      if (supply.per_unit) {
+        const label = supply.per_unit.meaning === "container" ? `1${supply.unit}あたり` :
+          supply.per_unit.meaning === "total" ? "要確認（内容量欄の全量）" : "要確認（内容量の区分不明）";
+        parts.push(rxInstructionDose(supply.per_unit, label));
+      }
       if (supply.total_quantity) parts.push(rxInstructionDose(supply.total_quantity, "交付総量"));
     }
     if (v.dose) parts.push(`${v.dose.meaning === "day" ? "1日" : "1回"}${v.dose.amount}${v.dose.unit}`);
@@ -519,6 +523,14 @@ function rxDoseUnits(value) {
   const [whole, decimals = ""] = text.split(".");
   return BigInt(whole + decimals.padEnd(5, "0"));
 }
+function rxDoseRatio(value) {
+  const text = rxReviewedAmount(value);
+  if (/^[1-9]\d*\/[1-9]\d*$/.test(text) && text.length <= 12) {
+    const [top, bottom] = text.split("/");
+    return [BigInt(top) * 100000n, BigInt(bottom)];
+  }
+  return [rxDoseUnits(text), 1n];
+}
 function rxDoseProblems(row) {
   const parts = rxPortions(row), single = row.more.single;
   const value = single.value.trim();
@@ -544,13 +556,7 @@ function rxDoseProblems(row) {
       }
     }
   } else if (value) {
-    const text = rxReviewedAmount(value);
-    let dose = rxDoseUnits(text), divisor = 1n;
-    if (/^[1-9]\d*\/[1-9]\d*$/.test(text) && text.length <= 12) {
-      const [top, bottom] = text.split("/");
-      dose = BigInt(top) * 100000n;
-      divisor = BigInt(bottom);
-    }
+    const [dose, divisor] = rxDoseRatio(value);
     if (!dose) issues.push([single, "1回量は正の数か、分子と分母を合わせて11桁までの分数で入力してください。"]);
     else if (total && (Number.isInteger(daily) && daily >= 1 && daily <= 99
       ? dose * BigInt(daily) !== total * divisor : dose > total * divisor)) {
