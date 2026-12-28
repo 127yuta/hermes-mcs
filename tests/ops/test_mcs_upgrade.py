@@ -1925,12 +1925,34 @@ def test_post_apply_low_disk_alone_does_not_fail_a_finished_update(monkeypatch, 
     assert ("空き容量" in output) is complete and ("完了を確認できません" in output) is not complete
 
 
+def test_launcher_cannot_ignore_a_failed_origin_lookup_as_a_partial_fetch(tmp_path, monkeypatch):
+    launcher = _launcher()
+
+    def refused(argv, **kwargs):
+        assert argv[3:] == ["remote", "get-url", "origin"]
+        return subprocess.CompletedProcess(argv, 128, "https://CANARY@github.com/127yuta/hermes-mcs", "CANARY")
+
+    monkeypatch.setattr(launcher.subprocess, "run", refused)
+    with pytest.raises(SystemExit, match="git remote") as failure:
+        launcher._git(str(tmp_path), "fetch", "--tags", "origin", check=False)
+    assert "CANARY" not in str(failure.value)
+
+
 def test_launcher_tolerates_a_refused_moved_tag_and_skips_withdrawn_tags(tmp_path, monkeypatch):
     """Regression: one moved tag made `git fetch --tags` exit 1 and stopped
     every update; a tag withdrawn from origin was offered as the newest."""
     launcher = _launcher()
-    monkeypatch.setattr(launcher.subprocess, "run", lambda *a, **kw:
-                        subprocess.CompletedProcess(a[0], 1, "", "would clobber existing tag"))
+    monkeypatch.setattr(launcher, "time", SimpleNamespace(monotonic=iter([10, 12]).__next__))
+
+    def run(argv, **kwargs):
+        if argv[3:] == ["remote", "get-url", "origin"]:
+            assert kwargs["timeout"] == 30
+            return subprocess.CompletedProcess(argv, 0, "/synthetic/remote.git\n", "")
+        assert argv[3:] == ["fetch", "--tags", "origin"]
+        assert kwargs["timeout"] == 118
+        return subprocess.CompletedProcess(argv, 1, "", "would clobber existing tag")
+
+    monkeypatch.setattr(launcher.subprocess, "run", run)
     assert launcher._git(str(tmp_path), "fetch", "--tags", "origin", check=False) is None
     listing = {"tag": "v1.2.0\nv1.3.0\n",
                "ls-remote": "a" * 40 + "\trefs/tags/v1.2.0\n" + "b" * 40 + "\trefs/tags/v1.1.0\n"}

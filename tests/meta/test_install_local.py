@@ -213,15 +213,21 @@ def test_history_less_clones_of_one_project_are_not_called_another_project(home,
     assert install_local.main(["--dest", str(dest)], source=str(newer)) == 2
     err = capsys.readouterr().err
     assert "別のプロジェクト" not in err and "初回導入の途中" in err
-    # One clone made before and one after the project's GitHub account was renamed;
+    # Clones made before and after the GitHub account and repository were renamed;
     # a local path that merely contains such an address is still its own project.
     https, scp, ssh = "https://github.com/", "git@github.com:", "ssh://git@github.com/"
-    for old, new in ((https, https), (scp, scp), (ssh, ssh), (https, scp), (ssh, https)):
+    for old, new in ((https, https), (scp, scp), (ssh, ssh), (https, scp), (ssh, https),
+                     ("https://GitHub.com:443/", "ssh://git@github.com:22/")):
         _git(dest, "remote", "set-url", "origin", old + "yusuketakuma/hermes-mcs.git")
-        _git(newer, "remote", "set-url", "origin", new + "127yuta/hermes-mcs")
+        _git(newer, "remote", "set-url", "origin", new + "127yuta/machisoi")
         assert install_local.main(["--dest", str(dest)], source=str(newer)) == 2
         assert "初回導入の途中" in capsys.readouterr().err
+        _git(dest, "remote", "set-url", "origin", old + "127yuta/hermes-mcs.git")
+        assert install_local._same_project(str(dest), str(newer))
+        assert _git(dest, "config", "remote.origin.url") == old + "127yuta/hermes-mcs.git"
     for other in ("/build/https://github.com/127yuta/hermes-mcs", "https://github.com/127yuta/another",
+                  "https://github.com:444/127yuta/machisoi", "https://github.com/yusuketakuma/machisoi",
+                  "https://github.com/127yuta/hermes-mcs-other", "git@github.com:another/machisoi.git",
                   "https://github.com/another/hermes-mcs", "https://example.invalid/127yuta/hermes-mcs"):
         _git(newer, "remote", "set-url", "origin", other)
         assert install_local.main(["--dest", str(dest)], source=str(newer)) == 2

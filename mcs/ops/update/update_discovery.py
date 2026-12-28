@@ -1,6 +1,7 @@
 """Observe checkout, origin tags and published releases through bounded, owned reads."""
 import re
 import subprocess
+import time
 import urllib.error
 import urllib.request
 
@@ -41,7 +42,8 @@ LOCAL_TIMEOUT_S = 30
 COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # scripts/mcs_upgrade.py keeps a self-contained copy of the release check (a test pins equality).
 GITHUB_REMOTE_RE = re.compile(
-    r"^(?:https://(?:[^/@]+@)?|(?:ssh://)?git@)github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+    r"^(?:https://(?:[^/@?#\\\s]+@)?github\.com(?::443)?/|ssh://git@github\.com(?::22)?/|git@github\.com:)"
+    r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$", re.ASCII | re.IGNORECASE)
 RELEASE_TIMEOUT_S = 15
 RELEASE_LIMIT = 1024 * 1024
 RELEASE_CHECKS = 10    # newest tags asked about before giving up for the day
@@ -57,16 +59,56 @@ def drop_git_variables(environment) -> None:
         del environment[key]
 
 
+def _github_origin(remote: str) -> tuple[str | None, str]:
+    """Return the Release repository and the Git target for this effective origin."""
+    match = GITHUB_REMOTE_RE.fullmatch(remote.removesuffix("\n"))
+    if not match:
+        return None, "origin"
+    repository = "/".join(match.groups())
+    if repository.lower() not in {"127yuta/hermes-mcs", "yusuketakuma/hermes-mcs"}:
+        return repository, "origin"
+    # insteadOf matches prefixes, including unrelated repositories such as hermes-mcs-tools.
+    # Rebuild only the exact old URLs, preserving the transport but never copying credentials.
+    prefix = {"https": "https://github.com/", "ssh": "ssh://git@github.com/",
+              "git@github.com": "git@github.com:"}[remote.partition(":")[0].lower()]
+    current = "127yuta/machisoi"
+    return current, prefix + current + ".git"
+
+
+def _run_git(args, timeout, run):
+    """Resolve origin locally within the same budget as the network command."""
+    if args[0] not in ("ls-remote", "fetch") or "origin" not in args:
+        return run(args, timeout)
+    deadline = time.monotonic() + timeout
+    origin = run(["remote", "get-url", "origin"], min(timeout, LOCAL_TIMEOUT_S))
+    if origin.returncode:
+        # A failed lookup is never a partial fetch, even when moved tags are tolerated.
+        raise subprocess.CalledProcessError(origin.returncode, args)
+    _, target = _github_origin(origin.stdout)
+    command = list(args)
+    command[command.index("origin")] = target
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(args, timeout)
+    return run(command, remaining)
+
+
 def git(args: list[str], timeout: int = LOCAL_TIMEOUT_S, *,
         checkout, environment) -> subprocess.CompletedProcess:
     env = {key: value for key, value in environment.items() if key not in _GIT_ENV_DENIED}
     drop_git_variables(env)
     env.update(GIT_ENV)
+
+    def run(command, budget):
+        return owned_process.run_owned(["/usr/bin/git", "-C", checkout, *command], budget, env)
+
     try:
-        result = owned_process.run_owned(["/usr/bin/git", "-C", checkout, *args], timeout, env)
+        result = _run_git(args, timeout, run)
         if result.returncode != 0:
             result.stderr = f"exit={result.returncode}"
         return result
+    except subprocess.CalledProcessError as e:
+        raise DiscoveryError(f"git_failed: {args[0]} (exit={e.returncode})") from None
     except subprocess.TimeoutExpired as e:
         raise DiscoveryError("git_timeout: " + " ".join(args[:1])) from e
     except OSError as e:
@@ -107,10 +149,10 @@ def remote_tag_sha(tag: str, *, checkout, environment) -> str | None:
 def github_repository(*, checkout, environment) -> str:
     """The origin's ``owner/name`` on github.com; any other origin cannot confirm a release."""
     remote = git_output(["remote", "get-url", "origin"], checkout=checkout, environment=environment)
-    match = GITHUB_REMOTE_RE.fullmatch(remote.strip())
-    if match is None:
+    repository, _ = _github_origin(remote)
+    if repository is None:
         raise DiscoveryError("release_unconfirmed: origin")
-    return "/".join(match.groups())
+    return repository
 
 
 def release_published(repository: str, tag: str, include_prerelease: bool = False) -> bool:

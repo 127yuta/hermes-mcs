@@ -21,7 +21,7 @@ CodexやClaude Codeに新規導入や更新を依頼すると、[機能ごとの
 すでに導入済みなら「4. 更新する」へ進んでください。既存の設定フォルダを削除してやり直す必要はありません。
 Apple siliconのMacでは、MCS単独で固定URLからまちそいを使うのが標準です。手順5でほかの方式も選べます。既存環境では設定済みの方式を引き継ぎます。
 
-AIへ任せる場合は、[AGENT_STARTの依頼文](AGENT_START.md#利用者へ提案する依頼文)を使えます。Codex・Claude Code・Devinなどへ依頼するときは、リポジトリURL（https://github.com/127yuta/hermes-mcs）を読み込ませ、初期設定と正常動作の確認が終わるまで同じセッションを維持してください。Mac上で操作する権限がないエージェントは導入を実行せず、本人の端末で行う手順を案内します。
+AIへ任せる場合は、[AGENT_STARTの依頼文](AGENT_START.md#利用者へ提案する依頼文)を使えます。Codex・Claude Code・Devinなどへ依頼するときは、リポジトリURL（https://github.com/127yuta/machisoi）を読み込ませ、初期設定と正常動作の確認が終わるまで同じセッションを維持してください。Mac上で操作する権限がないエージェントは導入を実行せず、本人の端末で行う手順を案内します。
 
 1. MacのSpotlight検索（⌘＋スペース）で「ターミナル」を検索して開きます。
 2. 初めて使うMacでは、次のコマンドを入力し、表示される画面に沿って開発用の基本ツールを入れます。インストーラの完了を確認してから次へ進みます。すでに入っていると表示された場合は次へ進みます。
@@ -37,10 +37,10 @@ AIへ任せる場合は、[AGENT_STARTの依頼文](AGENT_START.md#利用者へ�
    eval "$(/opt/homebrew/bin/brew shellenv)"
    ```
 
-4. [GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)で職場が指定した版の正式公開を確認します。以下はv1.5.3を取得し、作業用のフォルダに移る例です。このフォルダは運用中も使うので、移動・削除しないでください。
+4. [GitHub Releases](https://github.com/127yuta/machisoi/releases)で職場が指定した版の正式公開を確認します。以下はv1.5.3を取得し、作業用のフォルダに移る例です。このフォルダは運用中も使うので、移動・削除しないでください。
 
    ```sh
-   git clone --branch v1.5.3 https://github.com/127yuta/hermes-mcs.git ~/hermes-mcs &&
+   git clone --branch v1.5.3 https://github.com/127yuta/machisoi.git ~/hermes-mcs &&
      cd ~/hermes-mcs &&
      git tag --list --points-at HEAD
    ```
@@ -198,6 +198,8 @@ CSDCの案内を表示する設定にしていると、初期設定と診断が�
 ## 4. 更新する
 
 **v1.5.3へ更新する場合**は、正式公開を確認してから[現在の版に応じた手順](UPGRADE_AGENT.md#v153-へ更新するとき)を開いてください。v1.1.2以前からは直接更新できません。
+
+GitHubのリポジトリ名は `machisoi` に変わりました。旧版で公開版を確認できなければ、管理担当者に[取得元の確認](UPGRADE_AGENT.md#repository-rename)を依頼してください。既存のフォルダーや台帳は移動しません。
 
 更新後も、[他職種一覧](manual/patients.md)に使う参加メンバーの事業所と職種の取得は、未設定ならオンです。オフにしていればそのままです。取得しない場合は、[オフの設定手順](SETUP_QUESTIONNAIRE.md#他職種情報を取得しない場合)に沿って、更新を予約・適用する前に反映を確認してください。
 

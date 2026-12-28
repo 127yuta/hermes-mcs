@@ -57,6 +57,8 @@ Hermesの固定版はMCS companionのcommit `2c08ca7ade8f867d07e4bff6581be54405b
 
 正式公開を確認し、[在宅台帳の検査と更新時の注意点](#homecare-153)を読んでから、現在の版と導入形態に応じて計画を確認します。
 
+**更新元は `127yuta/machisoi` です。** 更新前のプログラムが旧名のまま公開版を確認できない場合は、[取得元の確認](#repository-rename)に進んでください。更新のために別のフォルダーに入れ直す必要はありません。
+
 v1.5.2で画面から予約した場合は、先に「更新の管理」で受付結果を確認します。Macからの更新に切り替える場合は、開始前に「この更新を取り消す」を選び、取消しを確認してください。実行中は終了を待ちます。結果が不明なときや更新の完了確認・復旧が保留中のときは、再予約や別の経路からの適用をせず、[§7](#update-completion-hold)で状態を確認します。
 
 - **v1.5.2のMCS単独（standalone）**では、Slackを使っていなくてもSDKの更新に再導入が必要です。画面からは予約できません。対応するMacでは§1-Aの `mcs update` で計画を確認し、前回の導入設定と除外項目を引き継いでください。再導入後、更新前のPython実行環境を退避していない場合は、自動で旧版に戻せません（`standalone_sdk_rollback_unsupported`）。
@@ -196,6 +198,20 @@ v1.5.1 以前から直接更新する場合は、上の「v1.5.2 へ更新する
 
 素の `python3`（macOS の 3.9 系）で更新処理を実行しない。
 
+<a id="repository-rename"></a>
+### GitHubでリポジトリ名が変わったとき
+
+v1.5.3の更新ツールは、公式の旧名 `127yuta/hermes-mcs` と `yusuketakuma/hermes-mcs` を `127yuta/machisoi` として扱います。保存済みの取得元、フォルダー名、台帳の場所は変えません。URLに含まれる認証情報は新しいURLに引き継ぎません。
+
+v1.5.2以前のプログラムは、GitHubの転送先で公開版を確認できないことがあります。予約や更新が進行中、結果が不明、または復旧が保留中なら、先に[更新の状態](#update-completion-hold)を確認します。更新を重ねないでください。
+
+取得元を管理する担当者が、§1の `$REPO` の `origin` を端末上で確認します。URLをチャット、画面共有、作業記録に出さないでください。既に新名なら変更は不要です。公式の旧名と完全に一致し、取得元の変更について承認を得た場合に限り、今の接続方式に合う次のどちらかを実行します。
+
+- HTTPS の場合は `git -C "$REPO" remote set-url origin https://github.com/127yuta/machisoi.git`
+- SSH の場合は `git -C "$REPO" remote set-url origin git@github.com:127yuta/machisoi.git`
+
+別の配布元、認証情報を含むURL、複数の取得元を設定した環境では、この例を使わず管理担当者に確認します。新しい取得元で正式公開を確認できるまで適用は保留します。
+
 ## 1-A. 対応する導入済みstandaloneの対話更新
 
 v1.5.2へ更新する場合は、[現在の版に応じた手順](#v152-へ更新するとき)から始めてください。
@@ -228,20 +244,10 @@ v1.5.2へ更新する場合は、[現在の版に応じた手順](#v152-へ更�
 共有の `/tmp` 直下に起動役を置かないでください。
 公開前の候補を調べる場合は、タグの代わりに[§2-A](#2-a-公開前の固定候補をこのmacへ適用する場合)の手順を使います。
 
-【実行】移行先タグ（ユーザー指定。無ければ最新リリース。以下 `$TAG`）から
-起動役を取り出し、計画を出す。次の `fetch` は、旧アカウント名の GitHub URL を今回の取得時だけ
-新しい名前に読み替える。HTTPS・SSH のどちらでも、保存済みの取得元や作業中のファイルは変わらない。
-
-旧名の HTTPS URL に認証情報を含めている場合は自動で読み替えられない。
-取得元を管理する担当者に、GitHub のアカウント名だけを `yusuketakuma` から `127yuta` に変更してもらう。
-認証情報を含む URL を画面に表示したり、コマンド履歴や作業記録に残したりしない。
+【実行】[取得元](#repository-rename)を確認してから、移行先タグ（ユーザー指定。無ければ最新リリース。以下 `$TAG`）から起動役を取り出し、計画を出します。
 
 ```bash
-git -C "$REPO" \
-  -c 'url.https://github.com/127yuta/.insteadOf=https://github.com/yusuketakuma/' \
-  -c 'url.git@github.com:127yuta/.insteadOf=git@github.com:yusuketakuma/' \
-  -c 'url.ssh://git@github.com/127yuta/.insteadOf=ssh://git@github.com/yusuketakuma/' \
-  fetch --tags origin &&
+git -C "$REPO" fetch --tags origin &&
 WORK=$(mktemp -d) &&
 git -C "$REPO" show "refs/tags/${TAG}:scripts/mcs_upgrade.py" > "$WORK/mcs_upgrade.py"
 ```

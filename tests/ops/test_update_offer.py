@@ -1,7 +1,9 @@
 """Published-release selection, release-note extraction and the offer the care board reads."""
+import inspect
 import io
 import json
 import os
+import subprocess
 import urllib.error
 
 import pytest
@@ -71,12 +73,14 @@ class _Answers:
 
     def __init__(self, answers):
         self.answers, self.asked, self.handlers = answers, [], []
+        self.urls = []
 
     def opener(self, *handlers):
         self.handlers.append(handlers)
         return self
 
     def open(self, request, timeout):
+        self.urls.append(request.full_url)
         tag = request.full_url.rpartition("/")[2]
         self.asked.append(tag)
         answer = self.answers.get(tag, 404)
@@ -149,9 +153,12 @@ def test_a_prerelease_is_offered_only_on_request(monkeypatch):
 
 def test_the_launcher_copy_matches_the_release_check():
     launcher = _grammar_launcher()
-    for name in ("RELEASE_TIMEOUT_S", "RELEASE_LIMIT", "RELEASE_CHECKS", "RENAMED_ORIGIN_ENV"):
+    for name in ("RELEASE_TIMEOUT_S", "RELEASE_LIMIT", "RELEASE_CHECKS", "RENAMED_ORIGIN_ENV", "LOCAL_TIMEOUT_S"):
         assert getattr(launcher, name) == getattr(update_discovery, name)
     assert launcher.GITHUB_REMOTE_RE.pattern == update_discovery.GITHUB_REMOTE_RE.pattern
+    assert launcher.GITHUB_REMOTE_RE.flags == update_discovery.GITHUB_REMOTE_RE.flags
+    for name in ("_github_origin", "_run_git"):
+        assert inspect.getsource(getattr(launcher, name)) == inspect.getsource(getattr(update_discovery, name))
 
 
 @pytest.mark.parametrize("remote,name", [
@@ -165,9 +172,10 @@ def test_only_a_github_origin_names_a_repository(remote, name):
 
 
 @pytest.mark.parametrize("remote,name", [
-    ("https://github.com/yusuketakuma/hermes-mcs.git", "127yuta/hermes-mcs"),
-    ("git@github.com:yusuketakuma/hermes-mcs.git", "127yuta/hermes-mcs"),
-    ("ssh://git@github.com/yusuketakuma/hermes-mcs", "127yuta/hermes-mcs"),
+    ("https://github.com/yusuketakuma/hermes-mcs.git", "127yuta/machisoi"),
+    ("git@github.com:yusuketakuma/hermes-mcs.git", "127yuta/machisoi"),
+    ("ssh://git@github.com/yusuketakuma/hermes-mcs", "127yuta/machisoi"),
+    ("https://github.com/yusuketakuma/hermes-mcs-tools.git", "127yuta/hermes-mcs-tools"),
     ("https://github.com/yusuketakuma-synthetic/hermes-mcs.git", "yusuketakuma-synthetic/hermes-mcs"),
 ])
 def test_an_origin_under_the_former_account_is_addressed_by_its_current_name(tmp_path, remote, name):
@@ -177,6 +185,67 @@ def test_an_origin_under_the_former_account_is_addressed_by_its_current_name(tmp
     assert update_discovery.github_repository(checkout=str(repo), environment=dict(os.environ)) == name
     assert launcher._github_repository(str(repo)) == name
     assert _git(repo, "config", "remote.origin.url").stdout.strip() == remote  # the checkout itself is not edited
+
+
+@pytest.mark.parametrize("owner", ["127yuta", "yusuketakuma"])
+@pytest.mark.parametrize("source,target", [
+    ("https://github.com/{}/hermes-mcs", "https://github.com/127yuta/machisoi.git"),
+    ("https://synthetic:CANARY@github.com/{}/hermes-mcs.git/", "https://github.com/127yuta/machisoi.git"),
+    ("git@github.com:{}/hermes-mcs.git", "git@github.com:127yuta/machisoi.git"),
+    ("ssh://git@github.com/{}/hermes-mcs/", "ssh://git@github.com/127yuta/machisoi.git"),
+])
+def test_old_project_uses_one_public_repository_for_releases_and_tags(monkeypatch, owner, source, target):
+    launcher = _grammar_launcher(stub_releases=False)
+    repo, tag, sha = "/synthetic", "v1.2.3", "a" * 40
+    remote = source.format(owner) + "\n"
+    answers = _Answers({tag: _release(tag)})
+    monkeypatch.setattr(mcs_util, "no_proxy_opener", answers.opener)
+    monkeypatch.setattr(launcher.urllib.request, "build_opener", answers.opener)
+    operations = []
+
+    def run(argv, *args, **kwargs):
+        assert all("CANARY" not in arg for arg in argv)
+        assert argv[:3] == ["/usr/bin/git", "-C", repo]
+        if argv[3:] == ["remote", "get-url", "origin"]:
+            out = remote
+        elif argv[3:] == ["tag", "--list"]:
+            out = tag
+        elif argv[3:] == ["rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"]:
+            out = sha
+        else:
+            operations.append(argv[3:])
+            out = f"{sha}\trefs/tags/{tag}\n"
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    monkeypatch.setattr(update_discovery.owned_process, "run_owned", run)
+    monkeypatch.setattr(launcher.subprocess, "run", run)
+    checkout = {"checkout": repo, "environment": {}}
+    assert update_discovery.detect_latest(**checkout) == (tag, sha)
+    assert update_discovery.still_published(tag, **checkout)
+    assert update_discovery.remote_tag_sha(tag, **checkout) == sha
+    assert update_discovery.git(["fetch", "--tags", "origin"], **checkout).returncode == 0
+    assert launcher.latest_tag(repo, launcher._origin_tags(repo)) == tag
+    assert launcher._verified_release_commit(repo, tag) == sha
+    assert launcher._git(repo, "fetch", "--tags", "origin", check=False) is not None
+    assert answers.urls == [f"https://api.github.com/repos/127yuta/machisoi/releases/tags/{tag}"] * 3
+    verify = ["ls-remote", target, f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"]
+    fetch = ["fetch", "--tags", target]
+    assert operations == [["ls-remote", "--tags", target], verify, fetch,
+                          ["ls-remote", "--tags", "--refs", target], verify, fetch]
+
+
+@pytest.mark.parametrize("remote,repository", [
+    ("https://github.com/127yuta/machisoi.git", "127yuta/machisoi"),
+    ("https://github.com/127yuta/hermes-mcs-tools.git", "127yuta/hermes-mcs-tools"),
+    ("git@github.com:127yuta/hermes-mcs.git-fork", "127yuta/hermes-mcs.git-fork"),
+    ("ssh://git@github.com/fork/hermes-mcs.git", "fork/hermes-mcs"),
+    ("https://github.com.invalid/127yuta/hermes-mcs.git", None),
+    ("https://example.invalid/?@github.com/127yuta/hermes-mcs.git", None),
+    ("git@github.com/127yuta/hermes-mcs.git", None),
+    ("/srv/github.com/127yuta/hermes-mcs.git", None),
+])
+def test_similar_origins_keep_their_own_git_target(remote, repository):
+    assert update_discovery._github_origin(remote + "\n") == (repository, "origin")
 
 
 def test_release_notes_keep_every_skipped_version_and_survive_missing_headings():

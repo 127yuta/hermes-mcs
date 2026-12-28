@@ -36,6 +36,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -52,7 +53,8 @@ INSTALL_ARGS = ("--no-llm", "--no-brew", "--no-plugin", "--no-recovery", "--with
 COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # Self-contained copies of update_discovery's release check (pinned by test).
 GITHUB_REMOTE_RE = re.compile(
-    r"^(?:https://(?:[^/@]+@)?|(?:ssh://)?git@)github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+    r"^(?:https://(?:[^/@?#\\\s]+@)?github\.com(?::443)?/|ssh://git@github\.com(?::22)?/|git@github\.com:)"
+    r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$", re.ASCII | re.IGNORECASE)
 RENAMED_ORIGIN_ENV = {
     "GIT_CONFIG_COUNT": "3",
     "GIT_CONFIG_KEY_0": "url.https://github.com/127yuta/.insteadOf",
@@ -62,6 +64,7 @@ RENAMED_ORIGIN_ENV = {
     "GIT_CONFIG_KEY_2": "url.ssh://git@github.com/127yuta/.insteadOf",
     "GIT_CONFIG_VALUE_2": "ssh://git@github.com/yusuketakuma/",
 }
+LOCAL_TIMEOUT_S = 30
 RELEASE_TIMEOUT_S = 15
 RELEASE_LIMIT = 1024 * 1024
 RELEASE_CHECKS = 10
@@ -183,11 +186,53 @@ def _git_environment():
     return env
 
 
+def _github_origin(remote: str) -> tuple[str | None, str]:
+    """Return the Release repository and the Git target for this effective origin."""
+    match = GITHUB_REMOTE_RE.fullmatch(remote.removesuffix("\n"))
+    if not match:
+        return None, "origin"
+    repository = "/".join(match.groups())
+    if repository.lower() not in {"127yuta/hermes-mcs", "yusuketakuma/hermes-mcs"}:
+        return repository, "origin"
+    # insteadOf matches prefixes, including unrelated repositories such as hermes-mcs-tools.
+    # Rebuild only the exact old URLs, preserving the transport but never copying credentials.
+    prefix = {"https": "https://github.com/", "ssh": "ssh://git@github.com/",
+              "git@github.com": "git@github.com:"}[remote.partition(":")[0].lower()]
+    current = "127yuta/machisoi"
+    return current, prefix + current + ".git"
+
+
+def _run_git(args, timeout, run):
+    """Resolve origin locally within the same budget as the network command."""
+    if args[0] not in ("ls-remote", "fetch") or "origin" not in args:
+        return run(args, timeout)
+    deadline = time.monotonic() + timeout
+    origin = run(["remote", "get-url", "origin"], min(timeout, LOCAL_TIMEOUT_S))
+    if origin.returncode:
+        # A failed lookup is never a partial fetch, even when moved tags are tolerated.
+        raise subprocess.CalledProcessError(origin.returncode, args)
+    _, target = _github_origin(origin.stdout)
+    command = list(args)
+    command[command.index("origin")] = target
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(args, timeout)
+    return run(command, remaining)
+
+
 def _git(repo: str, *args: str, binary: bool = False, check: bool = True, request: bytes | None = None):
+    env = _git_environment()
+
+    def run(command, budget):
+        lookup = command[0] != args[0]
+        return subprocess.run(["/usr/bin/git", "-C", repo, *command], capture_output=True,
+                              text=lookup or not binary, timeout=budget, input=None if lookup else request,
+                              env=env, **_lifetime_fds())
+
     try:
-        r = subprocess.run(["/usr/bin/git", "-C", repo, *args], capture_output=True,
-                           text=not binary, timeout=120, input=request,
-                           env=_git_environment(), **_lifetime_fds())
+        r = _run_git(args, 120, run)
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit(f"git remote に失敗しました。origin の設定を確認してください（終了コード {exc.returncode}）") from None
     except subprocess.TimeoutExpired:
         raise SystemExit(f"git {args[0]} が時間内に完了しませんでした。接続状況を確認してください") from None
     except OSError as exc:
@@ -216,10 +261,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def _github_repository(repo: str) -> str:
     """The origin's owner/name on github.com; any other origin cannot confirm a release."""
-    remote = GITHUB_REMOTE_RE.fullmatch(_git(repo, "remote", "get-url", "origin").strip())
-    if remote is None:
+    repository, _ = _github_origin(_git(repo, "remote", "get-url", "origin"))
+    if repository is None:
         raise SystemExit(RELEASE_UNCONFIRMED)
-    return "/".join(remote.groups())
+    return repository
 
 
 def _release_object(pairs):

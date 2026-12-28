@@ -7,11 +7,11 @@
 | このMacの状態 | 従う手順書 |
 |---|---|
 | Macの交換・故障・紛失で、同じ薬局の台帳を新しいMacに戻す（新しいMacが空でもこの行を優先） | 最初に[バックアップからの復元](BACKUP.md#lost-terminal)へ進む。`resume` が成功するまで `install.sh` も初期設定（`mcs setup`）も実行しない |
-| 薬局の登録がなく、`~/.mcs/config.json` も `~/.mcs-recovery/repo_path` も無い（新規） | [SETUP_AGENT.md](SETUP_AGENT.md)（[raw](https://raw.githubusercontent.com/127yuta/hermes-mcs/main/docs/guides/SETUP_AGENT.md)）。一時フォルダに取得した場合は [LOCAL_AGENT_INSTALL.md](LOCAL_AGENT_INSTALL.md) |
+| 薬局の登録がなく、`~/.mcs/config.json` も `~/.mcs-recovery/repo_path` も無い（新規） | [SETUP_AGENT.md](SETUP_AGENT.md)（[raw](https://raw.githubusercontent.com/127yuta/machisoi/main/docs/guides/SETUP_AGENT.md)）。一時フォルダに取得した場合は [LOCAL_AGENT_INSTALL.md](LOCAL_AGENT_INSTALL.md) |
 | 上の状態で、前回の導入が途中で止まっている（`~/.mcs` や前回の checkout が残っている） | 新しく clone せず、前回と同じ checkout で、同じ導入コマンドを同じ引数で再実行する。エラーで止まったときの次の操作は [SETUP_AGENT.md の「0. エージェントへの実行契約」](SETUP_AGENT.md#0-エージェントへの実行契約最初に読むこと)にある。`scripts/install_local.py` で導入していて1行のコマンドが表示された場合は、それを実行する（[LOCAL_AGENT_INSTALL.md](LOCAL_AGENT_INSTALL.md)）。`--dry-run` などの確認だけの指定では、導入は進まない。`~/.mcs` の中のファイルは削除・編集しない |
 | 設定ファイルはあるが、ソフトの準備が終わっていない（導入コマンドが `ソフトの準備が完了しました` を表示せずに止まった、または `~/.mcs/data/install_progress.json` の `status` が `running`） | 導入コマンドが実行中でないことを確かめ、上の行と同じように再実行する。記録の `invocation` が `update` の場合は、「更新が途中で止まった」の行に従う |
 | ソフトの準備は終わり、初期設定が未完了 | 同じ checkout で、[SETUP_AGENT.md](SETUP_AGENT.md) の初期設定から再開する。設定ファイルがあるだけでは、導入完了と判断しない |
-| 既存環境の更新・復旧 | [UPGRADE_AGENT.md](UPGRADE_AGENT.md)（[raw](https://raw.githubusercontent.com/127yuta/hermes-mcs/main/docs/guides/UPGRADE_AGENT.md)）。checkout は `repo_path` の場所（`--no-recovery` で導入して無い場合は [§1](UPGRADE_AGENT.md#1-対象と-python-の特定) の手順で特定）を使い、新しく clone しない |
+| 既存環境の更新・復旧 | [UPGRADE_AGENT.md](UPGRADE_AGENT.md)（[raw](https://raw.githubusercontent.com/127yuta/machisoi/main/docs/guides/UPGRADE_AGENT.md)）。checkout は `repo_path` の場所（`--no-recovery` で導入して無い場合は [§1](UPGRADE_AGENT.md#1-対象と-python-の特定) の手順で特定）を使い、新しく clone しない |
 | 更新が途中で止まった・`mcs/ops/mcs_update.py status` の `applying` が `null` でない | [UPGRADE_AGENT.md §7 失敗時・巻戻し](UPGRADE_AGENT.md#7-失敗時巻戻し) |
 
 ## 導入・更新の前に機能を1つずつ確認する
@@ -48,7 +48,7 @@
 AIに導入を任せる場合は、リポジトリを開いたエージェントに次のように依頼できます。デスクトップ版のClaude・Codexが一時フォルダへ取得した場合は、`python3 scripts/install_local.py` で恒久的な置き場所へ導入します（[手順](LOCAL_AGENT_INSTALL.md)）。
 
 ```text
-https://github.com/127yuta/hermes-mcs を読んで、このMacへスタンドアローンで導入してください。
+https://github.com/127yuta/machisoi を読んで、このMacへスタンドアローンで導入してください。
 SETUP_AGENT.mdに従い、必要な依存ソフトから初期設定まで、1段階ずつ結果と次の操作を案内してください。
 既存環境があれば新しくcloneせず、既存checkoutから更新または設定の再開として進めてください。
 導入・更新の前に、機能ごとの質問票に沿って1問ずつ確認してください。決めたことは引き継ぎ、未回答の項目は保留してください。

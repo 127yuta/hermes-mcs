@@ -83,7 +83,7 @@ MCS台帳に収集記録がある場合、MCSから直接取得した本人ID（
 > [SETUP_AGENT.md](SETUP_AGENT.md) にあります — その文書を
 > エージェントに読み込ませれば、前提確認→形態選択→設定投入→検証
 > までを対話的に実行します。Codex・Claude Code・Devinなどには
-> リポジトリURL（https://github.com/127yuta/hermes-mcs）を読み込ませ、
+> リポジトリURL（https://github.com/127yuta/machisoi）を読み込ませ、
 > 正常動作の継続確認が終わるまで同じセッションを維持してください。
 
 **LINE WORKS を使う場合（非推奨・既存の接続向け）:** 独自接続アダプターの
@@ -116,7 +116,7 @@ Hermes連携は新規導入では推奨していません。初めての方は[�
 1. 職場が指定した版の正式公開を確認し、そのタグを指定して取得する。以下はv1.5.3の例。最後に `v1.5.3` が表示されたら次へ進む。
 
    ```bash
-   git clone --branch v1.5.3 https://github.com/127yuta/hermes-mcs.git &&
+   git clone --branch v1.5.3 https://github.com/127yuta/machisoi.git hermes-mcs &&
      cd hermes-mcs &&
      git tag --list --points-at HEAD
    ```
@@ -276,7 +276,7 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 職場が指定した版の正式公開を確認し、そのタグを指定します。以下はv1.5.3の例です。最後に `v1.5.3` が表示されたら次へ進みます。
 
 ```bash
-git clone --branch v1.5.3 https://github.com/127yuta/hermes-mcs.git &&
+git clone --branch v1.5.3 https://github.com/127yuta/machisoi.git hermes-mcs &&
   cd hermes-mcs &&
   git tag --list --points-at HEAD
 ```

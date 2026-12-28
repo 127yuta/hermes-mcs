@@ -14,7 +14,7 @@ from typing import Callable
 
 import safe_io
 
-REPOSITORY_URL = "https://github.com/127yuta/hermes-mcs"
+REPOSITORY_URL = "https://github.com/127yuta/machisoi"
 COMMAND_TIMEOUT = 90
 
 
