@@ -12,6 +12,14 @@ import mcs_util
 from provider_settings import local_judge_selected
 
 
+def semantic_judge_condition(cfg):
+    """Name the unpinned judge without inspecting this installation's Jev key."""
+    block = cfg.get("semantic", {}) if isinstance(cfg, dict) else None
+    if isinstance(block, dict) and "judge" not in block and "mode" not in block:
+        return "semantic_judge_depends_on_jev_key"
+    return None
+
+
 def _backlog_setting_blockers(settings, route, cfg):
     """Report settings-only blockers, without claiming accounting or key availability.
 
@@ -36,6 +44,17 @@ def _backlog_setting_blockers(settings, route, cfg):
     if reason:
         reasons.append(reason)
     return reasons
+
+
+def backlog_diagnostics(settings, cfg):
+    """Keep a key-dependent default separate from definite settings blockers."""
+    semantic = _backlog_setting_blockers(settings, "semantic_backlog", cfg)
+    report = {"reextract_backlog_blockers": _backlog_setting_blockers(settings, "reextract", cfg),
+              "semantic_backlog_blockers": semantic}
+    condition = semantic_judge_condition(cfg)
+    if condition and not semantic and policy.backlog_until(settings, "semantic_backlog_until") is not None:
+        report["semantic_backlog_condition"] = condition
+    return report
 
 
 _BUDGET_KEYS = {"daily_usd": "daily_cost_limit_usd", "monthly_usd": "monthly_cost_limit_usd"}
@@ -243,7 +262,6 @@ def budget_command(args):
                       "period_start": settings["window_start"], "until": settings["until"],
                       **{key: policy.backlog_until(settings, key) for key in policy.BACKLOG_KEYS},
                       "provider_budgets": settings["provider_budgets"],
-                      "reextract_backlog_blockers": _backlog_setting_blockers(blocker_settings, "reextract", cfg),
-                      "semantic_backlog_blockers": _backlog_setting_blockers(blocker_settings, "semantic_backlog", cfg),
+                      **backlog_diagnostics(blocker_settings, cfg),
                       "saved": bool(changes), **_limit_audit(cfg, history)}, ensure_ascii=False))
     return 0

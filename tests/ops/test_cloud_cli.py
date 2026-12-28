@@ -159,6 +159,35 @@ def test_plan_is_readonly_keyless_and_outputs_only_estimates(world):
     assert "message_id" not in raw and "project_id" not in raw and str(root) not in raw
 
 
+def test_semantic_estimate_distinguishes_a_local_skip_from_an_empty_scan(world, monkeypatch):
+    import semantic_policy
+
+    root, _, config = world
+    config["cloud_llm"].update(routes=["semantic_backlog"], provider="anthropic", provider_budgets={
+        "anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}})
+    reads = []
+
+    def key_present(cfg, root):
+        reads.append(root)
+        return len(reads) > 1
+
+    monkeypatch.setattr(semantic_policy, "runtime_key_present", key_present)
+    condition = "semantic_judge_depends_on_jev_key"
+    for basis in (condition, "two_calls_per_pending_job_before_cache_repairs_and_thread_context"):
+        report = cli.observe(config, root=str(root))
+        assert report["semantic_backlog_blockers"] == []
+        assert report["semantic_backlog_condition"] == condition
+        item = report["routes"]["semantic_backlog"]
+        assert item["targets"] == item["requests_estimate"] == 0
+        assert item["estimate_basis"] == basis
+    config["semantic"] = {"judge": "local"}
+    pinned = cli.observe(config, root=str(root))
+    assert pinned["semantic_backlog_blockers"] == ["semantic_judge_local"]
+    assert "semantic_backlog_condition" not in pinned
+    assert pinned["routes"]["semantic_backlog"]["estimate_basis"] == "semantic_judge_local"
+    assert reads == [str(root), str(root)]
+
+
 def test_recent_target_is_excluded_from_background_estimate(world):
     root, path, config = world
     with closing(Ledger(str(path))) as db, db.db:

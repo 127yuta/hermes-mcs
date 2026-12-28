@@ -361,6 +361,33 @@ def test_budget_show_reports_an_omitted_backlog_end_as_the_default(conf, capsys)
     shown = json.loads(capsys.readouterr().out)
     assert shown["reextract_backlog_until"] == shown["semantic_backlog_until"] == cloud_policy.BACKLOG_DEFAULT
     assert shown["reextract_backlog_blockers"] == shown["semantic_backlog_blockers"] == ["spending_caps_missing"]
+    assert "semantic_backlog_condition" not in shown
+
+
+def test_budget_names_the_unpinned_judge_without_inspecting_keys(conf, capsys, monkeypatch):
+    def no_key_read(*args, **kwargs):
+        pytest.fail("budget needs settings only")
+
+    monkeypatch.setattr(semantic_jev, "api_key", no_key_read)
+    monkeypatch.setattr(cloud_policy, "provider_key", no_key_read)
+    cfg = json.loads(conf.read_text())
+    cfg["cloud_llm"].update(provider="anthropic", provider_budgets={
+        "anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}})
+
+    def show():
+        conf.write_text(json.dumps(cfg))
+        assert _run() == 0
+        return json.loads(capsys.readouterr().out)
+
+    shown = show()
+    assert shown["semantic_backlog_blockers"] == []
+    assert shown["semantic_backlog_condition"] == "semantic_judge_depends_on_jev_key"
+    cfg["semantic"] = {"mode": "shadow", "project_ids": [1]}
+    assert "semantic_backlog_condition" not in show()
+    cfg.pop("semantic")
+    cfg["cloud_llm"]["semantic_backlog_until"] = None
+    stopped = show()
+    assert stopped["semantic_backlog_blockers"] == [] and "semantic_backlog_condition" not in stopped
 
 
 def test_profile_cli_preserves_legacy_alias_and_other_purposes(conf, capsys):

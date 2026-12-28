@@ -381,8 +381,12 @@ def _route_counts(db, cfg, settings, deadline, *, root=None):
                 item["basic_requests_estimate"] += 1
                 item["chunk_extra_requests_estimate"] += requests - 1
                 item["requests_estimate"] += requests
-    # semantic_planned names the contract; judge=local still sends nothing.
-    if policy.semantic_planned(cfg) and not policy.semantic_kept_local(cfg, root=root):
+    # A local judge skips the scan. Distinguish this from a scan finding no jobs.
+    planned = policy.semantic_planned(cfg)
+    if planned and policy.semantic_kept_local(cfg, root=root):
+        out["semantic_backlog"]["estimate_basis"] = (
+            cloud_budget_cli.semantic_judge_condition(cfg) or "semantic_judge_local")
+    elif planned:
         scope, params = _source_scope(settings, "j")
         rows = db.execute(
             "SELECT j.project_id,j.message_id,length(m.body_text) AS body_length FROM fetch_jobs j "
@@ -770,8 +774,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
         **({"source_repair_evidence_holds": evidence_holds} if evidence_holds_wanted else {}),
         **({"retained_records_observation": retained_observation} if retained_observation is not None else {}),
         "period_budget": period, "until": settings["until"],
-        "reextract_backlog_blockers": cloud_budget_cli._backlog_setting_blockers(settings, "reextract", cfg),
-        "semantic_backlog_blockers": cloud_budget_cli._backlog_setting_blockers(settings, "semantic_backlog", cfg),
+        **cloud_budget_cli.backlog_diagnostics(settings, cfg),
         "days": days, "history_days_observed": len(counts),
         "new_posts": sum(row["posts"] for row in counts.values()),
         "daily_patient_context_requests_estimate": sum(row["patients"] for row in counts.values()) / days,
@@ -909,8 +912,7 @@ def _incomplete_report(settings, planning, *, cfg, key, stopped, completed, acco
                   "settled_cost_usd": None, "max_reserved_cost_usd": None,
                   "unresolved_requests": None, "pricing_unverified": True},
               "period_budget": period if 'period_budget' in completed else None,
-              "reextract_backlog_blockers": cloud_budget_cli._backlog_setting_blockers(settings, "reextract", cfg),
-              "semantic_backlog_blockers": cloud_budget_cli._backlog_setting_blockers(settings, "semantic_backlog", cfg),
+              **cloud_budget_cli.backlog_diagnostics(settings, cfg),
               "block_reason": reason if 'block_reason' in completed else None,
               "usage_calibration": ({key: str(value) if isinstance(value, Decimal) else value
                                      for key, value in calibration.items()}

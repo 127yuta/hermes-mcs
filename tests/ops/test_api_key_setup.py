@@ -42,6 +42,19 @@ def test_save_selected_key_preserves_other_credentials_and_never_prints_values(t
     assert 'synthetic-password' not in captured.out + captured.err
 
 
+def test_jev_warning_precedes_the_first_choice(tmp_path, terminal, capsys):
+    def cancel(_):
+        notice = capsys.readouterr().out
+        assert '判定先と動作モードがどちらも未指定' in notice
+        assert 'Jevキーを登録すると次の処理' in notice
+        assert '費用上限' in notice and '未処理のまま残っている過去の投稿や要約もAnthropicまたはOpenAI' in notice
+        return '0'
+
+    terminal.setattr('builtins.input', cancel)
+    assert api_key_setup.run(tmp_path) == 0
+    assert not (tmp_path / '.env').exists()
+
+
 def test_declining_save_preserves_file(tmp_path, terminal):
     path = tmp_path / '.env'
     path.write_text('MCS_PASSWORD=synthetic-password\n')
