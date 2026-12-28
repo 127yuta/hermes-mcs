@@ -4,7 +4,6 @@ from __future__ import annotations
 from contextlib import contextmanager, nullcontext
 import hashlib
 import io
-import json
 import math
 import os
 import sqlite3

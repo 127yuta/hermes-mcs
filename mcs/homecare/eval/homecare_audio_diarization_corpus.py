@@ -694,7 +694,6 @@ def assemble_session(
     all_unscored: list[dict] = []
     segments_meta: list[dict] = []
 
-    unique_case_ids = [case["id"] for case in cases]
     target_samples = int(round(target_duration_seconds * sample_rate)) if target_duration_seconds is not None else None
     max_samples = int(round(max_duration_seconds * sample_rate))
 

@@ -399,11 +399,6 @@ def _public_state_view(
             "candidate_id": cid,
             "display_name": _sanitize_label(item.get("display_name", cid)) or cid,
             "stage_group": item.get("stage_group") if item.get("stage_group") in STAGE_GROUP_ORDER else None,
-            "candidate_id": (
-                item.get("candidate_id")
-                if isinstance(item.get("candidate_id"), str) and _TOKEN_RE.fullmatch(item["candidate_id"])
-                else None
-            ),
             "mode": item.get("mode") if item.get("mode") in ("diarization_stage", "end_to_end") else None,
             "config_digest": item.get("config_digest") if (
                 type(item.get("config_digest")) is str and _SHA256_RE.fullmatch(item["config_digest"])
