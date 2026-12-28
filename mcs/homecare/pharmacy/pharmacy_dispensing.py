@@ -104,7 +104,7 @@ def _instruction_blockers(rx):
             blockers.append({"kind": kind, "reason": "narcotic_pca_unconfirmed", "targets": targets})
         elif kind in ("continuous_infusion", "injection_mix") and status != "confirmed":
             blockers.append({"kind": kind, "reason": f"status_{status}", "targets": targets})
-        elif status == "conflict":
+        elif status == "conflict" or instruction_rules.mixture_conflicts(item, rx):
             blockers.append({"kind": kind, "reason": "status_conflict", "targets": targets})
     return blockers
 

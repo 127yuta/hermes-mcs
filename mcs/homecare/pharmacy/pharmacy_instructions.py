@@ -7,6 +7,8 @@ from homecare_records import InvalidFields, calendar_date
 from homecare_store import Conflict
 from pharmacy_instruction_complex import (
     COMPLEX_KINDS,
+    MIXTURE_KINDS,
+    check_mixture,
     clean_complex,
     is_narcotic_pca_confirmed,
 )
@@ -76,6 +78,7 @@ __all__ = [
     "clean",
     "is_narcotic_pca_confirmed",
     "is_processing_confirmed",
+    "mixture_conflicts",
     "positions",
 ]
 
@@ -551,8 +554,8 @@ def _one(raw, lines, groups, mixes, before, copied_from, read):
         elif kind == "processing":
             item["value"] = _processing(raw_value, scope, selected, groups, targets)
         else:
-            # Only the same stored mixture on the same rows can retain an old omitted component.
-            unchanged = bool(kind == "powder_liquid_mix" and before and raw in before.get("instructions", ())
+            # Retain an older edition only on the same rows. Dispensing still rechecks it.
+            unchanged = bool(kind in MIXTURE_KINDS and before and raw in before.get("instructions", ())
                              and selected == positions(targets, before["lines"], before["prep_groups"])
                              and all(_line_identity(lines[n - 1]) == _line_identity(before["lines"][n - 1]) for n in selected)
                              and _binding(raw, lines, groups, mixes) == _binding(
@@ -562,6 +565,22 @@ def _one(raw, lines, groups, mixes, before, copied_from, read):
     elif "value" in raw:
         raise FieldValueError("value")
     return item, selected
+
+
+def mixture_conflicts(item, rx):
+    """Old sealed instructions remain readable. They cannot authorize contradictory dispensing."""
+    if item.get("kind") not in MIXTURE_KINDS or item.get("status") != "confirmed":
+        return False
+    lines = rx["lines"]
+    selected = positions(item["targets"], lines, rx.get("prep_groups", ()))
+    if not selected or not all(1 <= pos <= len(lines) for pos in selected):
+        return True
+    try:
+        period = any(name in item for name in ("starts_on", "ends_on", "timings"))
+        check_mixture(item["kind"], item["value"], selected, lines, period)
+    except FieldValueError:
+        return True
+    return False
 
 
 def _detail_key(item):

@@ -17,6 +17,7 @@ from pharmacy_instruction_fields import (
 import pharmacy_rp as rp
 
 MAX_COMPONENTS = 20
+MIXTURE_KINDS = ("topical_mix", "powder_liquid_mix", "injection_mix")
 COMPLEX_KINDS = (
     "mixing",
     "topical_mix",
@@ -280,7 +281,7 @@ def _clean_topical_site(raw):
     return result
 
 
-def _clean_topical_containers(raw, finish_qty):
+def _clean_topical_containers(raw):
     if not isinstance(raw, dict) or raw.keys() - {"count", "per_container", "kind", "dispensing_changed"}:
         raise FieldValueError("containers")
     count = clean_positive_int(raw.get("count"), "containers", maximum=999)
@@ -289,17 +290,48 @@ def _clean_topical_containers(raw, finish_qty):
         per = clean_quantity(
             raw["per_container"], units=_MIX_UNITS, bases=_BASES,
             meanings=("container", "preparation"), allow_fraction=True)
-        if finish_qty is not None:
-            if per["unit"] != finish_qty["unit"] or per["basis"] != finish_qty["basis"]:
-                raise FieldValueError("containers")
-            if Fraction(per["amount"]) * count != Fraction(finish_qty["amount"]):
-                raise FieldValueError("containers")
         result["per_container"] = per
     if "kind" in raw:
         result["kind"] = clean_choice(raw["kind"], "containers", TOPICAL_CONTAINERS)
     if "dispensing_changed" in raw:
         result["dispensing_changed"] = clean_bool(raw["dispensing_changed"], "containers")
     return result
+
+
+def _check_fill_to(target, finish, field="finish_quantity"):
+    # A quantity marked "make up to" states a final amount, not the amount added.
+    if target and target["meaning"] == finish["meaning"] and not _exact_sum_ok([target], finish):
+        raise FieldValueError(field)
+
+
+def _check_topical_finish(value):
+    containers = value.get("containers", {})
+    finish = value["finish_quantity"]
+    per = containers.get("per_container")
+    if per:
+        if per["unit"] != finish["unit"] or per["basis"] != finish["basis"]:
+            raise FieldValueError("containers")
+        factor = 1 if finish["meaning"] == "container" else containers["count"]
+        if Fraction(per["amount"]) * factor != Fraction(finish["amount"]):
+            raise FieldValueError("containers")
+    if finish["meaning"] == "container":
+        if not containers:
+            return  # The number of containers cannot be inferred from the commercial tubes.
+        finish = {**finish, "amount": Fraction(finish["amount"]) * containers["count"], "meaning": "total"}
+
+    base = value.get("base", {})
+    mode = value.get("finish_mode")
+    fill_to = mode == "q_s_to_total" or base.get("mode") == "q_s_to_total"
+    if base.get("mode") == "q_s_to_total":
+        _check_fill_to(base.get("quantity"), finish)
+    quantities = [c.get("quantity") for c in value["components"]]
+    if base and not fill_to:
+        quantities.append(base.get("quantity"))
+    if not all(q and q["meaning"] == finish["meaning"] for q in quantities):
+        return
+    if fill_to or mode in (None, "each_amount", "total_amount"):
+        if not _exact_sum_ok(quantities, finish, mode="le" if fill_to else "exact"):
+            raise FieldValueError("finish_quantity")
 
 
 def _clean_topical_mix(value, scope, selected, lines, _groups, _targets):
@@ -333,32 +365,14 @@ def _clean_topical_mix(value, scope, selected, lines, _groups, _targets):
     if finish_mode is not None:
         result["finish_mode"] = finish_mode
 
-    finish_qty = None
     if "finish_quantity" in value:
-        finish_qty = clean_quantity(
+        result["finish_quantity"] = clean_quantity(
             value["finish_quantity"], units=_MIX_UNITS, bases=_BASES,
             meanings=("preparation", "total", "container"), allow_fraction=False)
-        result["finish_quantity"] = finish_qty
-        if all("quantity" in c for c in components):
-            comp_qtys = [c["quantity"] for c in components]
-            base_mode = (base or {}).get("mode", "added")
-            if finish_mode == "q_s_to_total" or (base is not None and base_mode == "q_s_to_total"):
-                if not _exact_sum_ok(comp_qtys, finish_qty, mode="le"):
-                    raise FieldValueError("finish_quantity")
-            elif finish_mode in (None, "each_amount", "total_amount"):
-                sum_qtys = list(comp_qtys)
-                if base is not None:
-                    if "quantity" in base:
-                        sum_qtys.append(base["quantity"])
-                    else:
-                        sum_qtys = []
-                if sum_qtys and not _exact_sum_ok(sum_qtys, finish_qty, mode="exact"):
-                    raise FieldValueError("finish_quantity")
-
     if "site" in value:
         result["site"] = _clean_topical_site(value["site"])
     if "containers" in value:
-        result["containers"] = _clean_topical_containers(value["containers"], finish_qty)
+        result["containers"] = _clean_topical_containers(value["containers"])
     if "note" in value:
         result["note"] = clean_text(value["note"], "note", max_length=200)
     return result
@@ -435,39 +449,48 @@ def _clean_packets(raw, finish_qty):
     return result
 
 
+def _powder_totals(quantities, finish, mixed, lines, period):
+    """Only a complete, unrestricted oral course can relate daily and total amounts."""
+    meanings = {q["meaning"] for q in [*quantities, finish]}
+    if len(meanings) == 1:
+        return quantities, finish
+    if meanings != {"day", "total"} or not mixed or period or any("reconstitution" in c for c in mixed):
+        return None  # No inferred doses, batches, partial periods or amounts before/after dissolution.
+    rows = [lines[c["line_no"] - 1] for c in mixed]
+    days = rows[0].get("days")
+    if type(days) is not int or days <= 0 or any(
+        row.get("line_kind") != "regular" or row.get("days") != days for row in rows
+    ):
+        return None
+
+    def total(q):
+        if q["meaning"] == "day":
+            return {**q, "amount": Fraction(q["amount"]) * days, "meaning": "total"}
+        return q
+
+    return [total(q) for q in quantities], total(finish)
+
+
 def _check_powder_finish(components, excipient, finish, lines, period):
-    """Compare like quantities. Only a complete, unrestricted oral course can relate daily and total amounts."""
     mixed = [c for c in components if not c.get("separate_pack")]
+    fill_to = excipient is not None and excipient.get("mode") == "q_s_to_total"
+    if fill_to:
+        target = _powder_totals([excipient["quantity"]], finish, mixed, lines, period)
+        if target and not _exact_sum_ok(*target):
+            raise FieldValueError("finish_quantity")
+    if len({c.get("reconstitution") for c in mixed}) > 1:
+        return  # Before and after reconstitution are not additive, even in the same unit.
     if not mixed or any("product_quantity" not in c for c in mixed):
         return  # Ingredient amounts do not determine product amounts.
     quantities = [c["product_quantity"] for c in mixed]
-    fill_to = excipient is not None and excipient.get("mode") == "q_s_to_total"
     if excipient is not None and not fill_to:
         quantities.append(excipient["quantity"])
-
-    meanings = {q["meaning"] for q in [*quantities, finish]}
-    if len(meanings) > 1:
-        if meanings != {"day", "total"} or period or any("reconstitution" in c for c in mixed):
-            return  # No inferred doses, batches, partial periods or amounts before/after dissolution.
-        rows = [lines[c["line_no"] - 1] for c in mixed]
-        days = rows[0].get("days")
-        if type(days) is not int or days <= 0 or any(
-            row.get("line_kind") != "regular" or row.get("days") != days for row in rows
-        ):
-            return  # No common, explicit count of dosing days for the mixture.
-
-        def total(q):
-            if q["meaning"] == "day":
-                return {**q, "amount": Fraction(q["amount"]) * days, "meaning": "total"}
-            return q
-
-        quantities = [total(q) for q in quantities]
-        finish = total(finish)
-    if not _exact_sum_ok(quantities, finish, mode="le" if fill_to else "exact"):
+    totals = _powder_totals(quantities, finish, mixed, lines, period)
+    if totals and not _exact_sum_ok(*totals, mode="le" if fill_to else "exact"):
         raise FieldValueError("finish_quantity")
 
 
-def _clean_powder_liquid_mix(value, scope, selected, lines, _groups, _targets, *, unchanged, period):
+def _clean_powder_liquid_mix(value, scope, selected, _lines, _groups, _targets):
     if scope not in ("mix", "line", "rp"):
         raise FieldValueError("targets")
     allowed = {"dosage_form", "method", "components", "excipient", "finish_quantity", "packets", "note"}
@@ -481,8 +504,6 @@ def _clean_powder_liquid_mix(value, scope, selected, lines, _groups, _targets, *
     seen, components = set(), []
     for entry in raw_components:
         components.append(_clean_powder_component(entry, selected, seen, dosage_form))
-    if seen != selected and not unchanged:
-        raise FieldValueError("components")
 
     result = {"dosage_form": dosage_form, "components": components}
     if "method" in value:
@@ -497,8 +518,6 @@ def _clean_powder_liquid_mix(value, scope, selected, lines, _groups, _targets, *
             value["finish_quantity"], units=_MIX_UNITS, bases=("product",),
             meanings=("preparation", "total", "day", "single"), allow_fraction=True)
         result["finish_quantity"] = finish_qty
-        if seen == selected:  # A preserved legacy omission is not a zero quantity.
-            _check_powder_finish(components, excipient, finish_qty, lines, period)
 
     if "packets" in value:
         result["packets"] = _clean_packets(value["packets"], finish_qty)
@@ -553,14 +572,18 @@ def _clean_interval(raw):
     return result
 
 
-def _injection_route(value, allowed, selected, lines):
-    route = clean_choice(value.get("route"), "route", allowed)
+def _check_injection_targets(selected, lines, route=None):
     for pos in selected:
         line = lines[pos - 1]
         if line.get("line_kind") != "injection":
             raise FieldValueError("targets")
-        if line.get("route") and line["route"] != route:
+        if route and line.get("route") and line["route"] != route:
             raise FieldValueError("route")
+
+
+def _injection_route(value, allowed, selected, lines):
+    route = clean_choice(value.get("route"), "route", allowed)
+    _check_injection_targets(selected, lines, route)
     return route
 
 
@@ -968,10 +991,28 @@ _DISPATCH = {
 }
 
 
+def check_mixture(kind, value, selected, lines, period):
+    """Check the same normalized quantities on new writes and before advancing an older order."""
+    if kind == "injection_mix":
+        _check_injection_targets(selected, lines)
+        diluent = value.get("diluent")
+        if diluent and diluent["mode"] == "q_s_to_total" and "total_volume" in value:
+            _check_fill_to(diluent["volume"], value["total_volume"], "total_volume")
+    elif kind == "topical_mix" and "finish_quantity" in value:
+        _check_topical_finish(value)
+    elif kind == "powder_liquid_mix":
+        if {c["line_no"] for c in value["components"]} != selected:
+            raise FieldValueError("components")
+        if "finish_quantity" in value:
+            _check_powder_finish(value["components"], value.get("excipient"), value["finish_quantity"], lines, period)
+
+
 def clean_complex(kind, value, scope, selected, lines, groups, targets, *, unchanged=False, period=None):
     """Dispatch validation for mixing, topical, powder/liquid, injection and PCA instructions."""
     handler = _DISPATCH.get(kind)
     if handler is None:
         raise FieldValueError("kind")
-    options = {"unchanged": unchanged, "period": period} if kind == "powder_liquid_mix" else {}
-    return handler(value, scope, selected, lines, groups, targets, **options)
+    result = handler(value, scope, selected, lines, groups, targets)
+    if not unchanged and kind in MIXTURE_KINDS:
+        check_mixture(kind, result, selected, lines, period)
+    return result
