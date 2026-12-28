@@ -144,7 +144,7 @@ def _countable(lines, issued_on):
     None instead of the lines when one of them makes its whole prescription uncountable."""
     counted, skipped, uncertain = [], Counter(), []
     for line in lines:
-        period = expected.line_period(line, issued_on)
+        period = expected.supply_period(line, issued_on)
         if period["mark"] == "point":
             skipped["not_daily"] += 1
         elif period["mark"] == "unknown" or period.get("mixed_schedule_first_end"):

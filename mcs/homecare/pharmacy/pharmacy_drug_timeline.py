@@ -17,7 +17,6 @@ from homecare_store import Conflict, transaction
 import homecare_visits
 import pharmacy_change_causes as change_causes
 import pharmacy_copy
-import pharmacy_directions
 import pharmacy_drug_links as drug_links
 import pharmacy_expected
 import pharmacy_inquiries as inquiries
@@ -76,13 +75,11 @@ def _light_lines(db, patient_id):
     rows = []
     for row in db.execute(
             "SELECT l.prescription_id,l.position,l.rp_no,l.drug_name,l.code_system,l.drug_code,l.started_on,l.days,"
-            "l.ended_on,l.line_kind,l.interval_days,l.direction "
+            "l.ended_on,l.line_kind,l.interval_days,l.direction,l.timings,l.usage,l.usage_read,l.per_day "
             "FROM pharmacy_prescription_lines l JOIN pharmacy_prescriptions p USING(prescription_id) "
             f"WHERE p.patient_id=? AND p.{prescriptions.EFFECTIVE} ORDER BY l.prescription_id,l.position",
             (patient_id,)):
-        item = dict(row)
-        pharmacy_directions.read_line(item, allow_unreadable=True)
-        rows.append(item)
+        rows.append(pharmacy_expected.read_period_line(row))
     return rows
 
 
@@ -144,14 +141,19 @@ def gaps(items):
     covered = None
     estimated = False
     blocked = False
+    uncertain_until = datetime.date.min
     for item in sorted((i for i in items if i["mark"] in ("period", "unknown")), key=lambda i: (i["start"], i["mark"])):
         if item["mark"] == "unknown":
             blocked = True
+            # A shorter course from another prescriber cannot erase a later recorded end.
+            # Nor can the end alone establish a course from which to start drawing a gap.
+            if boundary := item.get("recorded_end"):
+                uncertain_until = max(uncertain_until, datetime.date.fromisoformat(boundary))
             continue
         start = datetime.date.fromisoformat(item["start"])
         end = datetime.date.fromisoformat(item["end"])
         substituted = item["start_substituted"]
-        if covered is not None and not blocked and start > covered + datetime.timedelta(days=1):
+        if covered is not None and not blocked and covered >= uncertain_until and (start - covered).days > 1:
             first, last = covered + datetime.timedelta(days=1), start - datetime.timedelta(days=1)
             out.append({"from": first.isoformat(), "to": last.isoformat(), "days": (last - first).days + 1,
                         "estimated": estimated or substituted})

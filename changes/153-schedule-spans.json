@@ -1,11 +1,12 @@
 {
   "category": "fixed",
-  "title": "朝夕で服用期間が異なる薬の年表と残薬の計算を修正",
-  "summary": "同じ処方行で朝と夕の服用期間が異なる場合、年表には服用が続く範囲を最初の開始日から表示し、残薬の自動計算からはその行を外します。開始日が「不明」の指示には、処方行の開始日を当てはめて終了日を推定しません。",
+  "title": "朝夕で服用期間が異なる薬の年表・見込み日・残薬の計算を修正",
+  "summary": "朝夕に飲む薬で朝だけ早く終了する場合も、夕の服用期間を年表と薬の照合に反映します。処方の下書きと保存後の見込み日、次の処方と訪問前の薬切れのお知らせ、訪問経路の提案にも夕の終了日を反映します。朝夕の服用期間が異なる行は残薬の自動計算から外します。",
   "upgrade": "追加の操作やデータ移行は不要です。保存済みの指示や薬剤師による確認記録は変更しません。",
   "details": [
-    "服用期間が離れている場合は、間の日も服用するとはみなしません。各指示の終了日が分かる場合は、最後の終了日の翌日を次回処方の見込みに使います。",
+    "年表では服用が続く範囲を最初の開始日から表示し、服用期間が離れている場合は間の日を含めません。各時点の終了日が分かる場合は、最後の終了日の翌日を次回処方の見込みに使います。",
+    "開始日が「不明」の指示には処方行の開始日を当てはめません。朝夕で早い方の終了日が分かり、別の薬だけで残薬を計算すると薬切れの見込みが遅くなる場合は、その日を表示せず、残薬に基づく補正にも使いません。",
     "朝夕の服用期間が同じ場合は、従来どおり残薬の計算でその期間を一度だけ数えます。"
   ],
-  "refs": ["#1633", "mcs/homecare/pharmacy/pharmacy_expected.py", "mcs/homecare/pharmacy/pharmacy_supply_observations.py", "tests/homecare/test_pharmacy_schedule_spans.py"]
+  "refs": ["#1633", "mcs/homecare/pharmacy/pharmacy_expected.py", "mcs/homecare/pharmacy/pharmacy_matching.py", "mcs/homecare/pharmacy/pharmacy_supply_observations.py", "tests/homecare/test_pharmacy_schedule_spans.py"]
 }

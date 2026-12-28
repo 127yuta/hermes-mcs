@@ -222,6 +222,19 @@ class StoredSchedulePeriod(TestCase):
                 self.assertEqual([(i["prescription_id"], i["recorded_end"], i["start_unknown"], i["end"])
                                   for i in items], expected_rows)
 
+    def test_a_shorter_course_cannot_reopen_a_gap_across_an_uncertain_period(self):
+        self.save([_schedule("first_dose", ends_on="2028-03-05")], line(days=7),
+                  issued="2028-02-15", institution="合成第一医院")
+        for i, start in enumerate(("2028-02-25", "2028-03-10", "2028-03-20"), 2):
+            self.save([], line(days=4, started_on=start), issued=start, institution=f"合成医院{i}")
+        result = timeline.timeline(self.db, self.pid, start="2028-02-01", end="2028-03-31", today="2028-03-21")
+        row, = result["rows"]
+        self.assertEqual([i["recorded_end"] for i in row["items"] if i.get("start_unknown")], ["2028-03-05"])
+        self.assertEqual([(gap["from"], gap["to"]) for gap in row["gaps"]], [("2028-03-14", "2028-03-19")])
+        # A viewport containing only the uncertain portion must not create a gap-only row.
+        clipped = timeline.timeline(self.db, self.pid, start="2028-03-01", end="2028-03-04", today="2028-03-21")
+        self.assertEqual(clipped["rows"][0]["gaps"], [])
+
     def test_explicitly_unknown_start_never_uses_the_line_start_for_a_timeline_mark(self):
         self.save([_schedule("unknown", ends_on="2028-03-10")], line(days=7, started_on="2028-02-29"))
         item = self.item()

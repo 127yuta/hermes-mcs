@@ -5,12 +5,15 @@
 決まった計算だけで行い、推論は使わない。"""
 from collections import Counter
 import datetime
+import json
 import statistics
 
 import pharmacy_directions
 import pharmacy_instruction_store as instruction_store
 from pharmacy_prescriptions import EFFECTIVE
 import pharmacy_sources as sources
+import pharmacy_usage
+import pharmacy_usage_master as usage
 
 # Only regular oral lines can set the expectation. A non-daily schedule needs a known end.
 # A line whose kind is not recorded yet ('') still counts, as before kinds existed.
@@ -105,6 +108,35 @@ def scheduled_line(line, instructions, *, position=None):
     return {**line, "schedule_instructions": schedules} if schedules else line
 
 
+def read_period_line(row):
+    """Decode the same direction and timing fields for the forecast, timeline and comparison."""
+    line = dict(row)
+    pharmacy_directions.read_line(line, allow_unreadable=True)
+    try:
+        line["timings"] = json.loads(line["timings"])
+    except (ValueError, TypeError, RecursionError):
+        line["timings"] = []
+        line["unreadable_direction"] = True
+    return line
+
+
+def line_timings(line):
+    """Use the line's explicit timings or the exact current usage entry, never a guess from free text."""
+    direction = line.get("direction") or {}
+    slots = line.get("timings") if direction or line.get("usage_read", "manual") == "manual" else None
+    code = direction.get("code")
+    if not slots and isinstance(code, str) and code != usage.DUMMY_CODE:
+        entry = usage.direction_masters([line]).get(code)
+        if entry and (not entry["forms"] or direction["form"] in entry["forms"]):
+            slots = entry["timings"]
+            if not slots or entry["per_day"] != len(slots):
+                return []
+    if (not slots or not all(isinstance(s, str) and s in pharmacy_usage.TIMING_WORDS for s in slots)
+            or len(set(slots)) != len(slots) or line.get("per_day") not in (None, len(slots))):
+        return []
+    return list(slots)
+
+
 def _schedule_start(line, inst):
     """An explicitly unknown start cannot inherit the date of another timing on this line."""
     if inst["value"].get("start_basis") == "unknown":
@@ -148,24 +180,30 @@ _END_EVIDENCE = ("started_days", "schedule_calendar_days", *_RECORDED_ENDS)
 
 def _schedule_span(resolved):
     """The start of continuous coverage, and the first end if the timings cover different dates."""
-    if not all(item["start"] for item in resolved):
-        return None, None
-    spans = sorted({(item["start"], item["end"]) for item in resolved})
-    start, covered = spans[0]
+    spans = {(item["start"], item["end"]) for item in resolved}
     if len(spans) == 1:
-        return start, None
+        return resolved[0]["start"], None
     first_end = min(end for _, end in spans)
-    for following, end in spans[1:]:
+    if not all(start for start, _ in spans):
+        return None, first_end
+    ordered = sorted(spans)
+    start, covered = ordered[0]
+    for following, end in ordered[1:]:
         if (datetime.date.fromisoformat(following) - covered).days > 1:
             return None, first_end
         covered = max(covered, end)
     return start, first_end
 
 
-def _schedule_period(line, issued_on, schedules, *, for_forecast):
+def _schedule_period(line, issued_on, schedules, *, purpose):
     """Resolve dosing period from X03 schedule instructions without inferring uncertain dates."""
+    slots = set(line_timings(line)) if any(inst.get("timings") for inst in schedules) else set()
+    uncovered = slots.copy()
     active = []
     for inst in schedules:
+        timings = inst.get("timings")
+        if slots and timings and slots.isdisjoint(timings):
+            continue
         status = inst.get("status")
         if status in ("none", "not_applicable"):
             continue
@@ -174,6 +212,7 @@ def _schedule_period(line, issued_on, schedules, *, for_forecast):
         if not isinstance(inst.get("value"), dict) or not inst["value"].get("pattern"):
             return {"mark": "unknown", "reason": "schedule_uncertain"}
         active.append(inst)
+        uncovered.difference_update(timings or slots)
     if not active:
         return None
 
@@ -181,32 +220,40 @@ def _schedule_period(line, issued_on, schedules, *, for_forecast):
         if inst["value"]["pattern"] == "prn_conditional":
             return {"mark": "point", "start": _schedule_start(line, inst) or issued_on}
 
-    resolved = []
-    for inst in active:
-        start, detail = _schedule_dates(line, inst)
-        if not detail or (start and detail["end"] < datetime.date.fromisoformat(start)):
-            # A known morning course cannot stand in for an undated evening course on the same line.
-            unknown = {"mark": "unknown", "reason": "schedule_uncertain"}
-            if start and len(active) == 1:
-                unknown["start"] = start
-            return unknown
-        resolved.append({"start": start, **detail})
+    periods = [_schedule_dates(line, inst) for inst in active]
+    if uncovered:
+        # All uncovered timings share the line's own dates. Never borrow a sibling's start or the issue day.
+        start = line.get("started_on")
+        periods.append((start, _line_end(line, start)))
+    resolved = [{"start": start, **detail} for start, detail in periods
+                if detail and (not start or detail["end"] >= datetime.date.fromisoformat(start))]
+    if len(resolved) != len(periods):
+        # A dated timing cannot replace an undated one, but it can still rule out a later runout.
+        unknown = {"mark": "unknown", "reason": "schedule_uncertain"}
+        if len(periods) == 1 and periods[0][0]:
+            unknown["start"] = periods[0][0]
+        if purpose == "supply" and resolved:
+            unknown["mixed_schedule_first_end"] = min(item["end"] for item in resolved)
+        return unknown
     # The evidence for the last day belongs to one instruction. Coverage belongs to all of them.
     longest = max(resolved, key=lambda item: (item["end"], _END_EVIDENCE.index(item["derivation"]),
                                              item["start"] or "", item["days"] or 0))
     if longest["end"] == datetime.date.max:
         return {"mark": "unknown", "reason": "out_of_range"}
     start, first_end = _schedule_span(resolved)
-    if not start and not for_forecast:
+    if not start and purpose != "forecast":
         # A missing start or a break prevents one continuous bar. Keep an entered end as a boundary.
         period = {"mark": "unknown", "reason": "schedule_uncertain"}
         if longest["derivation"] in _RECORDED_ENDS:
             period["recorded_end"] = longest["end"]
+        elif purpose == "course" and any(not item["start"] for item in resolved):
+            # No date to display. The earlier end still constrains a remaining-supply estimate.
+            return period
     else:
         period = {"mark": "period", **longest, "start": start}
         if any(inst["value"]["pattern"] != "daily" for inst in active):
             period["non_daily"] = True
-    if first_end and not for_forecast:
+    if first_end and purpose != "forecast":
         period["mixed_schedule_first_end"] = first_end
     return period
 
@@ -222,16 +269,25 @@ def line_period(line, issued_on, *, for_forecast=False):
     it stays unknown with ``recorded_end`` as a boundary, never a period for consumption or comparison.
     ``mixed_schedule_first_end`` means timings have different spans. Even continuous coverage then cannot
     be counted as a single daily supply, but its earliest end can rule out a later runout."""
+    return _line_period(line, issued_on, purpose="forecast" if for_forecast else "course")
+
+
+def supply_period(line, issued_on):
+    """Preserve an earlier runout bound even when no course date can be displayed."""
+    return _line_period(line, issued_on, purpose="supply")
+
+
+def _line_period(line, issued_on, *, purpose):
     if (line["line_kind"] or "") not in _COUNTED_KINDS:
         return {"mark": "point", "start": issued_on}
     # The user-entered end is evidence for the next issue, even if the direction is lost.
     # It cannot reconstruct a course for the timeline or justify drawing a gap.
-    if line.get("unreadable_direction") and not (for_forecast and line["ended_on"]):
+    if line.get("unreadable_direction") and not (purpose == "forecast" and line["ended_on"]):
         return {"mark": "unknown", "reason": "unreadable"}
     schedules = line.get("schedule_instructions")
     if schedules:
         try:
-            scheduled = _schedule_period(line, issued_on, schedules, for_forecast=for_forecast)
+            scheduled = _schedule_period(line, issued_on, schedules, purpose=purpose)
         except (ValueError, OverflowError):
             return {"mark": "unknown", "reason": "out_of_range"}
         if scheduled is not None:
@@ -291,11 +347,10 @@ def _forecast_rows(db, scope, args):
     by_id = {row["prescription_id"]: row for row in prescriptions}
     for line in db.execute(
             "SELECT l.prescription_id,l.position,l.rp_no,l.drug_name,l.started_on,l.days,l.ended_on,l.line_kind,"
-            "l.interval_days,l.direction "
+            "l.interval_days,l.direction,l.timings,l.usage,l.usage_read,l.per_day "
             "FROM pharmacy_prescription_lines l "
             f"JOIN pharmacy_prescriptions p USING(prescription_id) WHERE {where}", args):
-        item = dict(line)
-        pharmacy_directions.read_line(item, allow_unreadable=True)
+        item = read_period_line(line)
         owner = by_id[item["prescription_id"]]
         owner["lines"].append(scheduled_line(item, owner.get("instructions")))
     return prescriptions

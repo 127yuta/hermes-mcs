@@ -61,6 +61,10 @@ class ScheduleNotices(unittest.TestCase):
                                  allowed=None, actor_context=ctx)
         return read["handoff"]["support"]["items"]
 
+    def assert_daily_orders(self, day, expected):
+        self.assertEqual([(r["timing"], r["start"], r["end"]) for r in self.orders(day)], expected)
+        self.assertEqual([r["timing"] for r in self.handoff(day)], [timing for timing, _, _ in expected])
+
     def test_both_notices_explain_every_schedule_derivation_for_the_whole_office(self):
         with transaction(self.db):
             self.db.executemany("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at) "
@@ -104,6 +108,47 @@ class ScheduleNotices(unittest.TestCase):
             self.assertEqual([row["timing"] for row in self.orders(LATER)], [])
         with self.subTest(read="handoff"):
             self.assertEqual([row["timing"] for row in self.handoff(LATER)], [])
+
+    def test_prn_is_shown_only_during_its_inclusive_schedule_in_both_reads(self):
+        end = "2028-03-03"
+        self.save([_schedule(starts_on=LAST, ends_on=end,
+                             value={"pattern": "prn_conditional", "condition": "合成条件時"})],
+                  line(form="2", times=4))
+        for day in (FIRST, LAST, end, LATER):
+            with self.subTest(day=day):
+                self.assert_daily_orders(day, [("prn", LAST, end)] if day in (LAST, end) else [])
+
+    def test_prn_uses_calendar_days_only_with_a_known_start_and_never_uses_the_issue_date(self):
+        value = {"pattern": "prn_conditional", "condition": "合成条件時", "calendar_days": 2}
+        self.save([_schedule(starts_on=LAST, value=value)], line(form="2", times=4))
+        self.save([_schedule(value=dict(value, start_basis="unknown"), ends_on=LATER)],
+                  line(form="2", times=4, started_on=FIRST), institution="合成医院B")
+        self.save([], line(form="2", times=4), institution="合成医院C")
+        self.assert_daily_orders(LAST, [("prn", LAST, "2028-03-03"), ("prn", None, LATER), ("prn", None, None)])
+        self.assert_daily_orders(LATER, [("prn", None, LATER), ("prn", None, None)])
+
+    def test_a_morning_course_cannot_expire_an_unrelated_prn_on_the_prescription(self):
+        self.save([_schedule(timings=["morning"], ends_on=LAST)],
+                  _line(), line(form="2", times=4, rp_no=2, drug_name="合成薬B"))
+        self.assert_daily_orders(LATER, [("prn", None, None)])
+
+    def test_two_morning_courses_leave_a_gap_without_removing_the_evening(self):
+        gap, restart, end = "2028-03-03", "2028-03-04", "2028-03-07"
+        self.save([_schedule(timings=["morning"], starts_on=restart, ends_on=end),
+                   _schedule(timings=["morning"], starts_on=FIRST, ends_on=LAST)],
+                  _line(timings=["morning", "evening"], per_day=2, amount="2"))
+        first, second = [("morning", FIRST, LAST)], [("morning", restart, end)]
+        for day, morning in ((FIRST, first), (LAST, first), (gap, []), (restart, second), (LATER, second)):
+            with self.subTest(day=day):
+                self.assert_daily_orders(day, [("evening", FIRST, end)] + morning)
+
+    def test_a_whole_line_gap_is_empty_and_a_pending_instruction_is_never_a_daily_order(self):
+        pending = _schedule(status="unknown", starts_on="2028-03-04", ends_on=LATER)
+        del pending["value"]
+        self.save([_schedule(ends_on=LAST), pending])
+        self.assert_daily_orders(FIRST, [("morning", FIRST, LAST)])
+        self.assert_daily_orders("2028-03-03", [])
+        self.assert_daily_orders(LATER, [("unknown", None, None)])
 
     def test_morning_end_keeps_the_evening_course_and_respects_line_and_rp_targets(self):
         twice = dict(timings=["morning", "evening"], per_day=2, amount="2")

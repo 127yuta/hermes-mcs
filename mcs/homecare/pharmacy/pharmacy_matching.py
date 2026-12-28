@@ -13,7 +13,6 @@ from homecare_store import Conflict, audit, transaction
 from mcs_util import loads_dict, payload_hash, valid_hash
 import inquiry_reply_view
 import patient_post_matching as matching
-import pharmacy_directions
 import pharmacy_expected
 import pharmacy_prescriptions as prescriptions
 from pharmacy_staff import require_pharmacist
@@ -44,13 +43,12 @@ def _course(db, patient):
     lines = []
     for row in db.execute(
             "SELECT l.prescription_id,l.position,l.rp_no,l.drug_name AS name,l.dose,l.drug_code,l.code_system,l.route,"
-            "l.line_kind,l.started_on,l.ended_on,l.days,l.direction,l.interval_days "
+            "l.line_kind,l.started_on,l.ended_on,l.days,l.direction,l.interval_days,l.timings,l.usage,l.usage_read,l.per_day "
             "FROM pharmacy_prescription_lines l JOIN pharmacy_prescriptions p USING(prescription_id) "
             f"WHERE p.patient_id=? AND p.{prescriptions.EFFECTIVE} AND p.issued_on<=? "
             "ORDER BY p.issued_on DESC,l.prescription_id DESC,l.position", (patient, day)):
-        line = dict(row)
+        line = pharmacy_expected.read_period_line(row)
         header = by_id[line["prescription_id"]]
-        pharmacy_directions.read_line(line, allow_unreadable=True)
         scheduled = pharmacy_expected.scheduled_line(line, instructions.get(line["prescription_id"]))
         period = pharmacy_expected.line_period(scheduled, header["issued_on"])
         boundary = period.get("end") or period.get("recorded_end")
@@ -59,8 +57,8 @@ def _course(db, patient):
             continue
         if header["issued_on"] < day and period["mark"] == "point":
             continue
-        line.pop("direction")
-        line.pop("rp_no")
+        for field in ("direction", "rp_no", "timings", "usage", "usage_read", "per_day"):
+            line.pop(field)
         lines.append({**line, "start": period.get("start"), "end": end, "mark": period["mark"],
                       "institution": header["institution"], "issued_on": header["issued_on"],
                       "version": header["version"]})
