@@ -179,7 +179,7 @@ const RX_DISPENSING_AUDIT_REASONS = {
 };
 
 const RX_UNMATCHED_REASONS = {
-  unmatched: "対応先なし（未対応）",
+  unmatched: "対応先なし（未照合）",
   ambiguous: "候補が複数あり（要確認）",
   added: "調剤にのみ記載",
   missing: "処方にのみ記載",
@@ -252,7 +252,7 @@ function rxFormatFieldValue(value) {
   return String(value);
 }
 
-// Q18: 同一薬の朝夕・規格差・未対応・片側のみ・比較不能を差と未対応優先で示し、
+// Q18: 同一薬の朝夕・規格差・未照合・片側のみ・比較不能を差と未照合優先で示し、
 // 多対多の行対応を人が明示的に選択・修正できる比較エディタ。
 function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange = null} = {}) {
   const rxLines = Array.isArray(previewData?.prescription?.lines) ? previewData.prescription.lines : [];
@@ -262,7 +262,7 @@ function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange =
   const comparisons = Array.isArray(previewData?.comparisons) ? previewData.comparisons : [];
   const root = el("div", null, "rx-reconcile-compare");
 
-  // 1. 差と未対応を最初に見せ、一致項目は折りたたみにまとめる（色だけで示さない）。
+  // 1. 差と未照合を最初に見せ、一致項目は折りたたみにまとめる（色だけで示さない）。
   const diffItems = [], sameItems = [];
   for (const item of comparisons) {
     const label = `処方${item.prescription_position}行目 ↔ 調剤${item.source_position}行目`;
@@ -284,12 +284,12 @@ function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange =
   }
   for (const row of unmatched) {
     const side = row.source_position != null ? `調剤${row.source_position}行目` : `処方${row.prescription_position}行目`;
-    const why = RX_UNMATCHED_REASONS[row.unmatched_reason] || row.unmatched_reason || "未対応";
+    const why = RX_UNMATCHED_REASONS[row.unmatched_reason] || row.unmatched_reason || "対応先なし";
     diffItems.push(el("li", `${side}：${why}`));
   }
   if (diffItems.length) {
     root.append(el("div", null, "rx-reconcile-diffs",
-      el("h4", `確認が必要な差分・未対応（${diffItems.length}件）`),
+      el("h4", `確認が必要な差分・未照合（${diffItems.length}件）`),
       el("ul", null, "hc-list", ...diffItems)));
   } else if (comparisons.length) {
     root.append(el("p", "確認対象の比較項目に相違はありません。", "hc-quiet"));
@@ -321,7 +321,7 @@ function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange =
   const rxReasonSelects = new Map();
   const rxStatusLabels = new Map();
   const sourceReasonChoices = [
-    ["", "未対応の理由を選択"],
+    ["", "対応先なしの理由を選択"],
     ...["unmatched", "ambiguous", "added", "incomparable", "unlisted", "partial"].map(k => [k, RX_UNMATCHED_REASONS[k]]),
   ];
   const rxReasonChoices = [
@@ -383,7 +383,7 @@ function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange =
   const guide = el("p", "処方と調剤資料の対応を1行ずつ確認してください。1対多・多対多は複数チェックできます。確定するまで保存しません。", "hc-quiet");
   const columns = el("div", null, "rx-reconcile-columns");
 
-  // 左側：処方行（未対応理由）
+  // 左側：処方行（対応先なしの理由）
   const rxPane = el("section", null, "rx-reconcile-pane", {"aria-label": "処方の行"},
     el("h4", `処方の行（${rxLines.length}行）`));
   for (const line of rxLines) {
@@ -391,7 +391,7 @@ function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange =
     const status = el("span", "", "hc-quiet");
     const select = pickList(rxReasonChoices, rxUnmatched.get(pos) || "");
     select.name = `rx-unmatched-${pos}`;
-    select.setAttribute("aria-label", `処方${pos}行目の未対応理由`);
+    select.setAttribute("aria-label", `処方${pos}行目の対応先なしの理由`);
     select.onchange = () => onChange?.();
     rxStatusLabels.set(pos, status);
     rxReasonSelects.set(pos, select);
@@ -402,7 +402,7 @@ function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange =
       reviewField("処方のみの理由", select)));
   }
 
-  // 右側：調剤資料行（処方行チェックボックス＋未対応理由）
+  // 右側：調剤資料行（処方行チェックボックス＋対応先なしの理由）
   const srcPane = el("section", null, "rx-reconcile-pane", {"aria-label": "調剤資料の行"},
     el("h4", `調剤資料の行（${sourceLines.length}行）`));
   for (const line of sourceLines) {
@@ -421,7 +421,7 @@ function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange =
     sourceBoxes.set(pos, boxes);
     const select = pickList(sourceReasonChoices, sourceUnmatched.get(pos) || "");
     select.name = `source-unmatched-${pos}`;
-    select.setAttribute("aria-label", `調剤${pos}行目の未対応理由`);
+    select.setAttribute("aria-label", `調剤${pos}行目の対応先なしの理由`);
     select.onchange = () => onChange?.();
     sourceReasonSelects.set(pos, select);
     srcPane.append(el("div", null, "rx-reconcile-row",
@@ -456,7 +456,7 @@ function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange =
       } else {
         const reason = sourceReasonSelects.get(pos)?.value || "";
         if (!Object.hasOwn(RX_UNMATCHED_REASONS, reason)) {
-          errors.push(`調剤${pos}行目の対応先または未対応の理由を選んでください。`);
+          errors.push(`調剤${pos}行目の対応先または対応先なしの理由を選んでください。`);
         } else {
           pairs.push({source_position: pos, unmatched_reason: reason});
         }

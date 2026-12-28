@@ -421,6 +421,8 @@ def linked_story(office):
     if "admission" in example:
         destinations["admission"] = 3
     destinations["conversation"] = {"sample": "visit-conversation", "version": 1}
+    if "qr_practice" in example:
+        destinations["qr_practice"] = {"sample": "rx-qr-review", "version": 1}
     equal(example, destinations, "practice destinations")
     office.post("visit.update", id=visit["visit_id"], expected_version=visit["version"],
                 values={"cause": "core.cause.mcs_post", "cause_ref": f"mcs:101:{REQUEST}"})

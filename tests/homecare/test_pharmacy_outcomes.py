@@ -397,7 +397,8 @@ def test_confirmed_visit_record_anchored_interventions_and_rounds_stay_scoped(db
         db.execute("DELETE FROM pharmacy_record_intervention_outcomes")
     # 訪問記録を訂正すると旧版に結んだ履歴は stale（要再確認）になる
     with homecare_store.transaction(db):
-        records_reports.correct_tx(db, confirmed["record_id"], {"guidance": "合成の訂正指導"},
+        records_reports.correct_tx(db, confirmed["record_id"],
+                                   {"patient_specific": "合成の初回確認", "guidance": "合成の訂正指導"},
                                    reason="合成の訂正理由", expected_version=confirmed["version"], actor=actor)
     rechecked = read(db, pid, record=confirmed["record_id"])["items"][0]
     assert all(e["stale"] for e in rechecked["history"])

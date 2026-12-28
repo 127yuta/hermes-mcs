@@ -241,7 +241,7 @@ def test_care_plan_review_reads_problems_and_pending_outcomes_only_when_requeste
         plan = care_plans.create_tx(db, {"patient_id": pid}, actor=pharmacist)
     session = {"staff_id": pharmacist, "auth_method": "session", "resident": True}
     homecare_api.write(db, "pharmacy/problem.create", {
-        "actor": pharmacist, "patient": pid,
+        "actor": pharmacist, "patient_id": pid,
         "values": {"title": "合成の残薬課題", "assessment": "服用忘れあり", "started_on": "2026-01-10",
                    "precision": "day", "assignee": pharmacist},
     }, registry=REGISTRY, allowed=None, actor_context=session)

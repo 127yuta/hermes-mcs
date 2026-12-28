@@ -933,7 +933,7 @@ def test_summary_click_answers_ephemeral(world):
                          message_id=msg.id)
     asyncio.run(world.interact(act, ix))
     sent = "\n".join(m["content"] for m in ix.followup.sent)
-    assert "患者の記録まとめ" in sent and "暫定集約" not in sent and "集約なし" in sent
+    assert "患者さんの全体像" in sent and "暫定集約" not in sent and "履歴取得: 未完了（完了記録なし）" in sent
     assert all(m["ephemeral"] for m in ix.followup.sent)
 
 

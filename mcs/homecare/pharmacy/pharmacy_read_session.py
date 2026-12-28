@@ -966,18 +966,18 @@ def _verify_paper_unresolved(held, lines, row_ids):
 
         if src.portions_unresolved or src.has_portions:
             portions = dose.get("portions")
+            amt = dosage._number(dose.get("amount"))
+            if not amt:
+                bad.append(f"lines.{index}.dosage.amount")
             if form == "1":
                 if not isinstance(portions, list) or not 2 <= len(portions) <= 5:
                     bad.append(f"lines.{index}.dosage.portions")
                 else:
                     norm = [dosage._number(p) for p in portions]
-                    amt = dosage._number(dose.get("amount"))
                     per_day = line.get("per_day")
                     if (not all(norm) or (per_day is not None and len(norm) != per_day)
-                            or not amt or sum(map(Fraction, norm)) != Fraction(amt)):
+                            or (amt and sum(map(Fraction, norm)) != Fraction(amt))):
                         bad.append(f"lines.{index}.dosage.portions")
-            elif src.portions_unresolved and not dosage._number(dose.get("amount")):
-                bad.append(f"lines.{index}.dosage.amount")
     if bad:
         raise InvalidFields(list(dict.fromkeys(bad)))
 
