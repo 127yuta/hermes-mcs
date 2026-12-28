@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "GitHubの正式公開に合わせて体験版とマニュアルを更新",
+  "summary": "正式版の公開時に、体験版とマニュアルの両方で配信中の版を確認し、必要なサイトを更新します。マニュアルは中央登録が確認できるまで現在の版を保ちます。",
+  "upgrade": "利用中の設定を変える必要はありません。公開担当者は両サイトの自動更新設定と配信結果を確認してください。",
+  "details": [
+    "タグだけの作成やプレリリースでは配信しません。同じ版を配信済みのマニュアルは再配信しません。"
+  ],
+  "refs": [
+    ".github/workflows/careboard-demo.yml",
+    ".github/workflows/machisoi-manual.yml",
+    "scripts/development/manual_site/publish.py",
+    "docs/development/RELEASE_SITES.md"
+  ]
+}

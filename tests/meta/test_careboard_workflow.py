@@ -114,6 +114,20 @@ class DeliveryBoundaryTest(unittest.TestCase):
         self.assertEqual(len(report_uses), 1)
         self.assertRegex(report_uses[0], r"^actions/download-artifact@[a-f0-9]{40}$")
 
+    def test_stable_releases_also_ask_main_to_reconcile_the_manual_without_tag_code(self):
+        request = self.jobs["request"]
+        self.assertIn("types: [released]", DEMO)
+        self.assertIn("github.event_name == 'release' && github.event.action == 'released'", request)
+        self.assertIn("github.event.release.draft == false && github.event.release.prerelease == false", request)
+        delivery, = (step for step in steps(request) if "machisoi-manual.yml" in step)
+        self.assertIn("!cancelled() && github.event.release.tag_name != 'v1.5.2'", delivery)
+        self.assertIn("RELEASE_ID: ${{ github.event.release.id }}", delivery)
+        self.assertIn('gh workflow run machisoi-manual.yml --ref main -f "release_id=$RELEASE_ID"', delivery)
+        self.assertNotIn("RELEASE_TAG", delivery)
+        self.assertNotIn("environment:", request)
+        self.assertIn("::warning::体験版の自動更新が停止", self.jobs["resolve"])
+        self.assertIn("::warning::マニュアルの自動更新が停止", self.jobs["resolve"])
+
     def test_the_first_release_only_builds_both_sites_from_the_same_commit(self):
         request, build = self.jobs["request"], self.jobs["build"]
         self.assertIn('RELEASE_TAG: ${{ github.event.release.tag_name }}', request)

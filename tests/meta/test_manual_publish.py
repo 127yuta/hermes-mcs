@@ -289,6 +289,85 @@ class ManualTest(unittest.TestCase):
         self.assertEqual(self.active, AFTER)
         self.assertEqual(self.events.count("worker"), 2)
 
+    def released(self):
+        os.environ.update(GITHUB_EVENT_NAME="workflow_dispatch", PUBLISHER_RUN_ID="",
+                          PUBLISHER_RUN_ATTEMPT="", REQUESTED_RELEASE_ID="42")
+        self.answers[f"releases/tags/{TAG}"]["published_at"] = (self.now - timedelta(days=2)).isoformat()
+        records = deepcopy(self.results)
+        self.answers["actions/artifacts?name=publication-record&per_page=100"] = records
+        return records
+
+    def test_release_notification_routes_only_the_current_registered_release_to_both_checks(self):
+        records = self.released()
+        old = dict(self.artifact, created_at=(self.now - timedelta(days=3)).isoformat())
+        fork = dict(self.artifact, workflow_run=dict(self.artifact["workflow_run"], head_repository_id=33))
+        records.update(total_count=4, artifacts=[old, fork, self.artifact, dict(self.artifact, expired=True)])
+        self.build()
+        self.assertEqual(json.loads(os.environ["PUBLISHER"])["requested_release_id"], 42)
+        self.step("deploy")
+        self.assertEqual(self.active, AFTER)
+        self.assertEqual([op[0] for op in self.writes], ["upload", "switch"])
+        self.assertEqual(self.step("prepare"), {})
+        self.assertEqual(self.requests.count("actions/artifacts?name=publication-record&per_page=100"), 3)
+
+    def test_release_lookup_cannot_replace_a_successful_register_job_or_pin_a_different_record(self):
+        records = self.released()
+        for bad in ({"PUBLISHER_RUN_ID": "71"}, {"GITHUB_EVENT_NAME": "workflow_run"},
+                    {"REQUESTED_RELEASE_ID": "0042"}, {"REQUESTED_RELEASE_ID": "42\n"}):
+            with self.subTest(bad=bad), patch.dict(os.environ, bad), self.assertRaises(manual.Refused):
+                self.step("identify")
+        self.get.assert_not_called()
+        for target, values in (
+            (self.answers[f"releases/tags/{TAG}"], {"id": 43, "immutable": False,
+                                                  "published_at": (self.now - timedelta(days=91)).isoformat()}),
+            (self.job, {"conclusion": "skipped"}),
+            (self.upstream, {"conclusion": "failure"}),
+            (records, {"total_count": 2}),
+            (records["artifacts"][0], {"expired": True, "id": 163,
+                                      "created_at": (self.now - timedelta(days=3)).isoformat(),
+                                      "expires_at": self.now.isoformat()}),
+            (records["artifacts"][0]["workflow_run"], {"head_sha": "a" * 40, "repository_id": 999,
+                                                      "head_branch": "topic"}),
+        ):
+            for field, value in values.items():
+                with self.subTest(field=field), patch.dict(target, {field: value}), self.assertRaises(manual.Refused):
+                    self.step("identify")
+        for rows in ([], [self.artifact, dict(self.artifact, id=163)]):
+            with patch.dict(records, total_count=len(rows), artifacts=rows), self.assertRaises(manual.Refused):
+                self.step("identify")
+        self.identify()
+        other = registration()
+        for key in ("record", "verification"):
+            other[key]["github_release_id"] = 43
+        self.record.write_text(json.dumps(other))
+        with self.assertRaisesRegex(manual.Refused, "registration mismatch"):
+            self.step("prepare")
+        self.cli.assert_not_called()
+
+    def test_duplicate_delivery_after_build_checks_the_live_worker_before_skipping(self):
+        self.released()
+        self.build()
+        self.current, self.active, self.label = CANDIDATE, AFTER, AFTER_TAG
+        self.step("deploy")
+        self.assertEqual(self.events, ["account", "live", "worker"])
+        self.assertEqual(self.writes, [])
+
+    def test_delivery_never_accepts_an_unverified_competing_worker(self):
+        self.released()
+        self.build()
+        self.current = CANDIDATE
+        with self.assertRaisesRegex(manual.Refused, "Worker does not match"):
+            self.step("deploy")
+        self.assertEqual(self.writes, [])
+
+    def test_release_becomes_stale_after_build(self):
+        self.released()
+        self.build()
+        self.answers[f"releases/tags/{TAG}"]["id"] = 43
+        with self.assertRaises(manual.Refused):
+            self.step("deploy")
+        self.cli.assert_not_called()
+
     def test_disabled_non_main_local_or_invalid_input_never_connects(self):
         for key, value in (("MACHISOI_MANUAL_PUBLIC", ""), ("MACHISOI_MANUAL_PUBLIC", "ON"),
                            ("GITHUB_REF", "refs/tags/v2.10.0"), ("GITHUB_EVENT_NAME", "pull_request"),
@@ -764,6 +843,8 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("workflows: [release-publish]", build)
         self.assertIn("github.event.workflow_run.conclusion == 'success'", build)
         self.assertIn("workflow_dispatch:", build)
+        self.assertIn("REQUESTED_RELEASE_ID: ${{ inputs.release_id }}", build)
+        self.assertIn("PUBLISHER_RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}", build)
         self.assertIn("permissions: {}", build)
         self.assertNotRegex(workflow, r": write|pull_request|schedule:|\n  release:|actions/cache|id-token:")
         self.assertNotIn("secrets.", build)

@@ -126,9 +126,39 @@ def check_route(env):
             and str(policy["repository_owner_id"]) == env["GITHUB_REPOSITORY_OWNER_ID"], "wrong repository")
 
 
+def _release_artifact(env, api, now, requested):
+    """Find a registration candidate, never a substitute for identify() or verify_record()."""
+    require(env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and not env.get("PUBLISHER_RUN_ID")
+            and re.fullmatch(r"[1-9][0-9]{0,15}", requested) and _positive(int(requested)),
+            "supply either the publisher run ID or the release ID")
+    pin, release = resolve_public_release(api)
+    require(pin["release_id"] == int(requested) and release.get("immutable") is True
+            and version(pin["tag"]) > version("v1.5.2"), "not the latest immutable release after launch")
+    published = datetime.fromisoformat(release["published_at"])
+    require(now - timedelta(days=90) < published <= now, "release outside the registration window")
+    records = api("actions/artifacts?name=publication-record&per_page=100")
+    items = records["artifacts"]
+    require(isinstance(items, list) and type(records["total_count"]) is int and len(items) == records["total_count"] <= 100,
+            "incomplete registration list; specify the publisher run ID")
+    repo_id = int(env["GITHUB_REPOSITORY_ID"])
+    candidates = []
+    for item in items:
+        source = item.get("workflow_run") or {}
+        if (item["name"] == "publication-record" and item["expired"] is False and _positive(item["id"])
+                and published <= datetime.fromisoformat(item["created_at"]) <= now
+                and now < datetime.fromisoformat(item["expires_at"])
+                and source.get("head_branch") == "main" and _positive(source.get("id"))
+                and source.get("repository_id") == source.get("head_repository_id") == repo_id):
+            candidates.append(item)
+    require(len(candidates) == 1, "no unique registration yet; check verify-register and the publisher run ID")
+    return candidates[0]
+
+
 def identify(env, api, now):
     """Bind a successful main publisher attempt to one immutable artifact, including on manual retry."""
-    run_id = env["PUBLISHER_RUN_ID"]
+    requested = env.get("REQUESTED_RELEASE_ID")
+    candidate = _release_artifact(env, api, now, requested) if requested else None
+    run_id = str(candidate["workflow_run"]["id"]) if candidate else env["PUBLISHER_RUN_ID"]
     require(re.fullmatch(r"[1-9][0-9]{0,15}", run_id) and _positive(int(run_id)), "invalid run ID")
     workflow = api("actions/workflows/release-publish.yml")
     run = api(f"actions/runs/{run_id}")
@@ -166,8 +196,13 @@ def identify(env, api, now):
             and source["id"] == run["id"] and source["repository_id"] == source["head_repository_id"] == repo_id
             and source["head_branch"] == "main" and source["head_sha"] == run["head_sha"],
             "expired or mismatched publication record")
-    return {"run_id": run["id"], "attempt": run["run_attempt"], "workflow_id": workflow["id"], "job_id": job["id"],
-            "artifact_id": artifact["id"], "head_sha": run["head_sha"], "repo_id": repo_id, "owner_id": owner_id}
+    publisher = {"run_id": run["id"], "attempt": run["run_attempt"], "workflow_id": workflow["id"], "job_id": job["id"],
+                 "artifact_id": artifact["id"], "head_sha": run["head_sha"], "repo_id": repo_id, "owner_id": owner_id}
+    if candidate:
+        require(artifact["id"] == candidate["id"] and source["head_sha"] == candidate["workflow_run"]["head_sha"]
+                and artifact["created_at"] == candidate["created_at"], "registration changed since release lookup")
+        publisher["requested_release_id"] = int(requested)
+    return publisher
 
 
 def version(tag):
@@ -203,6 +238,7 @@ def verify_record(raw, publisher):
     source = record["source"]
     require(record["suspended"] is False and record["publication_id"] == proof["publication_id"]
             and record["github_release_id"] == proof["github_release_id"]
+            and ("requested_release_id" not in publisher or record["github_release_id"] == publisher["requested_release_id"])
             and source == proof["source"] and source["repository_id"] == publisher["repo_id"]
             and source["repository_owner_id"] == publisher["owner_id"]
             and source["commit"] == record["release"]["source_commit"]
@@ -390,20 +426,24 @@ def deploy(stage, plan, digest):
     with settings.open("xb") as output:
         output.write(config())
 
-    def recheck():
+    def recheck(*, allow_current=False):
         require(verify_site(stage, plan) == digest and settings.read_bytes() == config(), "changed candidate")
         require(identify(os.environ, github, datetime.now(UTC)) == plan["publisher"], "publisher changed")
         confirm_release(github, release)
-        require(public_version() == current, "public version changed")
+        observed = public_version()
+        require(observed == current or (allow_current and observed == candidate), "public version changed")
         require(subdomain(workers).get("subdomain") == SUBDOMAIN, "wrong workers.dev account")
-        active = live(stage, current)
+        active = live(stage, observed)
         domain = subdomain(script)
         require(domain.get("name", WORKER) == WORKER and domain.get("enabled") is True
                 and domain.get("previews_enabled") is False,
                 "manual workers.dev must be enabled without previews")
-        return active
+        return None if observed == candidate else active
 
-    before = recheck()
+    before = recheck(allow_current=True)
+    if before is None:
+        print("Another delivery already published the registered manual.")
+        return
     print(f"Previous manual version {before}", flush=True)
     uploaded = cf(stage, "upload", marker(candidate), release["tag"])
     require(uploaded != before, "upload did not produce a new version")

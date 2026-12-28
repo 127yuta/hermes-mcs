@@ -82,7 +82,13 @@ python3 -IB "$tool" check --work "$private/sites"
 - 片方が一致し、もう片方が未作成で送信の記録もない場合は、原因を取り除いて同じ作業先で `publish` を再開します。
 - 実行のやり直しやタグの移動で根拠が変わった場合は、古い計画を使えません。配備済みの内容と今回の対象を確定してから、対応を判断してください。
 
-## 次の版から
+## v1.5.3以降は正式公開時に両サイトを更新する
 
-- [体験版の更新](../../scripts/development/careboard_demo/cloudflare/README.md)は公開中の版を照合し、更新が必要なときに検査と配備を行います。
-- [マニュアルの自動更新](../../scripts/development/manual_site/README.md#自動更新の承認を得た後の準備)には変更できない正式なリリース、中央登録の成功、期限内の登録記録、専用の公開設定が必要です。初回公開ではこれらの条件を変更しません。
+GitHubで正式版を公開すると、[体験版のワークフロー](../../.github/workflows/careboard-demo.yml)が `main` に両サイトの更新を依頼します。タグの作成、下書き、プレリリースでは配信しません。`release-publish` で公開したときは、正式公開の通知が届かなくても、中央登録まで成功すると両サイトがそれぞれ更新を始めます。v1.5.2専用の初回公開手順は繰り返しません。
+
+| 公開先 | 更新の条件 | 更新されないとき |
+|---|---|---|
+| [体験版](../../scripts/development/careboard_demo/cloudflare/README.md) | `CAREBOARD_PUBLIC=on` で、正式版と現在の配信内容が異なる | 公開先と直前の処理を確認し、必要な場合だけ `main` で `action=reconcile` を実行します。 |
+| [マニュアル](../../scripts/development/manual_site/README.md#自動更新の承認を得た後の準備) | `MACHISOI_MANUAL_PUBLIC=on` で、変更できない正式版と期限内の中央登録記録が一致する | `verify-register` の結果を確認し、必要な場合だけ `main` で登録に成功した実行の `run_id` を指定します。 |
+
+公開後は[体験版の版情報](https://machisoi-demo.phcs.workers.dev/version.json)と[マニュアルの版情報](https://machisoi-manual.phcs.workers.dev/version.json)を別々に開きます。正式版のタグとコミット、配信中の版のID、配分100%、プレビューの無効化、本文とヘッダーを確認し、各サイトで主な操作を試してください。片方だけ更新された場合は、未更新のサイトと原因を記録します。配備の結果が分からないときは、先に配備履歴を調べてください。

@@ -12,6 +12,8 @@
 
 ## 公開済みの体験版を自動で更新する流れ
 
+v1.5.3以降の正式公開時には、体験版の更新と別に、[マニュアルの更新](../../manual_site/README.md#初回公開とその後の更新)も `main` に依頼します。一方の依頼に失敗しても、もう一方の依頼は続けます。公開後は[両サイトの配信結果](../../../../docs/development/RELEASE_SITES.md)を確認してください。
+
 [careboard-demo](../../../../.github/workflows/careboard-demo.yml) が次の順に動きます。
 
 1. 最新の正式版と公開中の版を比べる。正式版の公開時、`release-publish` の成功時、6時間ごとに調べる。

@@ -56,7 +56,9 @@ concurrency:
 jobs:
   request:
     # The files of a release tag are older than main. Never deliver with them.
-    if: github.event_name == 'release'
+    if: >-
+      github.event_name == 'release' && github.event.action == 'released' &&
+      github.event.release.draft == false && github.event.release.prerelease == false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -71,6 +73,17 @@ jobs:
           action=reconcile
           if [[ "$RELEASE_TAG" == v1.5.2 ]]; then action=build; fi
           gh workflow run careboard-demo.yml --ref main -f "action=$action"
+      # A GitHub release made outside release-publish has no workflow_run
+      # for the manual. Forward only its ID. Main must still prove registration.
+      - name: Ask main to reconcile the existing manual independently
+        if: ${{ !cancelled() && github.event.release.tag_name != 'v1.5.2' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          [[ "$RELEASE_ID" =~ ^[1-9][0-9]{0,15}$ ]] || exit 1
+          gh workflow run machisoi-manual.yml --ref main -f "release_id=$RELEASE_ID"
 
   previewclose:
     # A closed same-repo PR never runs with delivery credentials or PR checkout; it only asks main to clean up.
@@ -109,6 +122,17 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       FULL: ${{ inputs.action == 'check' || github.event.schedule == '53 18 * * 5' }}
     steps:
+      - name: Report paused or unconfigured sites when checking a publication
+        if: github.event_name == 'workflow_run' || inputs.action == 'reconcile'
+        env:
+          MANUAL_ENABLED: ${{ vars.MACHISOI_MANUAL_PUBLIC == 'on' }}
+        run: |
+          if [[ "$CAREBOARD_PUBLIC" != on ]]; then
+            echo "::warning::体験版の自動更新が停止しています。CAREBOARD_PUBLIC と配信中の版を確認してください。"
+          fi
+          if [[ "$MANUAL_ENABLED" != true ]]; then
+            echo "::warning::マニュアルの自動更新が停止しています。MACHISOI_MANUAL_PUBLIC と配信中の版を確認してください。"
+          fi
       - name: Refuse a rollback while delivery is switched off
         if: inputs.action == 'rollback' && vars.CAREBOARD_PUBLIC != 'on' && vars.CAREBOARD_PUBLIC != 'frozen'
         run: |

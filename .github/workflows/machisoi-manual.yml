@@ -1,6 +1,7 @@
 name: machisoi-manual
 
-# First publication is a separate, manual operation. Both triggers below only update an existing site.
+# First publication is separate. A release event is only a hint forwarded
+# by careboard-demo to main. Both routes require the same registration proof.
 on:
   workflow_run:
     workflows: [release-publish]
@@ -9,9 +10,13 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: 登録に成功した release-publish の実行 ID
+        description: 再開には中央登録に成功した release-publish の実行IDを指定
         type: string
-        required: true
+        required: false
+      release_id:
+        description: GitHub正式公開時の照合用Release ID（実行IDとの併用不可）
+        type: string
+        required: false
 
 permissions: {}
 
@@ -19,6 +24,7 @@ env:
   MACHISOI_MANUAL_PUBLIC: ${{ vars.MACHISOI_MANUAL_PUBLIC }}
   PUBLISHER_RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
   PUBLISHER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+  REQUESTED_RELEASE_ID: ${{ inputs.release_id }}
 
 jobs:
   build:
