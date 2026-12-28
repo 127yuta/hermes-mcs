@@ -312,39 +312,71 @@ def _check_counted_amount(per, count, total, field):
         raise FieldValueError(field)
 
 
+def _counted_quantity(per, count, meaning="total"):
+    return {**per, "amount": Fraction(per["amount"]) * count, "meaning": meaning}
+
+
+def _measure(quantity, days=None):
+    """Keep the unit, basis and time span attached to every exact amount."""
+    meaning = quantity["meaning"]
+    amount = Fraction(quantity["amount"])
+    if days and meaning == "day":
+        meaning, amount = "total", amount * days
+    return (quantity["unit"], quantity["basis"], meaning), amount
+
+
+def _check_mixture_totals(quantities, targets, *, fill_to, days=None):
+    """Compare every stated yield, then check complete sums or directly known lower bounds."""
+    if not targets:
+        return
+    stated = {}
+    for field, target in targets:
+        key, amount = _measure(target, days)
+        source, expected = stated.setdefault(key, (field, amount))
+        if amount != expected:
+            raise FieldValueError(source)
+
+    # Relate daily inputs to a course only when the entire product sum is known.
+    # A missing product amount or a different basis must not erase a same-kind subtotal.
+    inputs = [_measure(q, days) for q in quantities if q]
+    if days and (len(inputs) != len(quantities) or len({key for key, _ in inputs}) != 1):
+        days = None
+        inputs = [_measure(q) for q in quantities if q]
+    for field, target in targets:
+        key, amount = _measure(target, days)
+        comparable = [value for kind, value in inputs if kind == key]
+        if not comparable:
+            continue
+        subtotal = sum(comparable)
+        exact = not fill_to and len(comparable) == len(quantities)
+        if subtotal > amount or (exact and subtotal != amount):
+            raise FieldValueError(field)
+
+
 def _check_topical_finish(value):
     containers = value.get("containers", {})
     finish = value.get("finish_quantity")
     per = containers.get("per_container")
     base = value.get("base", {})
-    target = base.get("quantity") if base.get("mode") == "q_s_to_total" else None
     if per and finish:
         factor = 1 if finish["meaning"] == "container" else containers["count"]
         _check_counted_amount(per, factor, finish, "containers")
 
-    # Compare only explicit totals. Never infer the jar count from the commercial tubes.
-    field = "finish_quantity"
-    if not finish or finish["meaning"] == "container":
-        each = finish or per
-        if each and containers:
-            field = "finish_quantity" if finish else "containers"
-            finish = {**each, "amount": Fraction(each["amount"]) * containers["count"], "meaning": "total"}
-        elif target:
-            finish, field = target, "base"
-        else:
-            return
-
-    mode = value.get("finish_mode")
-    fill_to = mode == "q_s_to_total" or base.get("mode") == "q_s_to_total"
-    _check_fill_to(target, finish, field)
+    # A commercial tube count cannot supply a missing count of prepared jars.
+    targets = []
+    if finish and finish["meaning"] == "container":
+        finish = _counted_quantity(finish, containers["count"]) if containers else None
+    if finish:
+        targets.append(("finish_quantity", finish))
+    if per:
+        targets.append(("containers", _counted_quantity(per, containers["count"])))
+    fill_to = value.get("finish_mode") == "q_s_to_total" or base.get("mode") == "q_s_to_total"
     quantities = [c.get("quantity") for c in value["components"]]
-    if base and not fill_to:
+    if base.get("mode") == "q_s_to_total" and "quantity" in base:
+        targets.append(("base", base["quantity"]))
+    elif base and (not fill_to or base.get("mode") == "added"):
         quantities.append(base.get("quantity"))
-    if not all(q and q["meaning"] == finish["meaning"] for q in quantities):
-        return
-    if fill_to or mode in (None, "each_amount", "total_amount"):
-        if not _exact_sum_ok(quantities, finish, mode="le" if fill_to else "exact"):
-            raise FieldValueError(field)
+    _check_mixture_totals(quantities, targets, fill_to=fill_to)
 
 
 def _clean_topical_mix(value, scope, selected, lines, _groups, _targets):
@@ -433,77 +465,64 @@ def _clean_excipient(raw):
     return result
 
 
-def _clean_packets(raw, finish_qty):
+def _clean_packets(raw):
     allowed = {"count", "per_packet", "packets_per_dose", "uneven", "measure_unit"}
     if not isinstance(raw, dict) or raw.keys() - allowed:
         raise FieldValueError("packets")
     count = clean_positive_int(raw.get("count"), "packets", maximum=999)
     result = {"count": count}
-    uneven = False
     if "uneven" in raw:
-        uneven = clean_bool(raw["uneven"], "packets")
-        result["uneven"] = uneven
+        result["uneven"] = clean_bool(raw["uneven"], "packets")
     if "packets_per_dose" in raw:
         result["packets_per_dose"] = clean_positive_int(raw["packets_per_dose"], "packets", maximum=20)
     if "measure_unit" in raw:
         result["measure_unit"] = clean_choice(raw["measure_unit"], "packets", MEASURE_UNITS)
     if "per_packet" in raw:
-        per = clean_quantity(
+        result["per_packet"] = clean_quantity(
             raw["per_packet"], units=_MIX_UNITS, bases=("product",),
             meanings=("preparation", "container", "single"), allow_fraction=True)
-        if finish_qty is not None and not uneven and finish_qty["meaning"] in ("preparation", "total"):
-            if per["unit"] != finish_qty["unit"]:
-                raise FieldValueError("packets")
-            if Fraction(per["amount"]) * count != Fraction(finish_qty["amount"]):
-                raise FieldValueError("packets")
-        result["per_packet"] = per
     return result
 
 
-def _powder_totals(quantities, finish, mixed, lines, period):
+def _powder_days(mixed, lines, period):
     """Only a complete, unrestricted oral course can relate daily and total amounts."""
-    meanings = {q["meaning"] for q in [*quantities, finish]}
-    if len(meanings) == 1:
-        return quantities, finish
-    if meanings != {"day", "total"} or not mixed or period or any("reconstitution" in c for c in mixed):
-        return None  # No inferred doses, batches, partial periods or amounts before/after dissolution.
+    if not mixed or period or any("reconstitution" in c for c in mixed):
+        return None
     rows = [lines[c["line_no"] - 1] for c in mixed]
     days = rows[0].get("days")
     if type(days) is not int or days <= 0 or any(
         row.get("line_kind") != "regular" or row.get("days") != days for row in rows
     ):
         return None
-
-    def total(q):
-        if q["meaning"] == "day":
-            return {**q, "amount": Fraction(q["amount"]) * days, "meaning": "total"}
-        return q
-
-    return [total(q) for q in quantities], total(finish)
+    return days
 
 
-def _check_powder_finish(components, excipient, finish, lines, period):
-    mixed = [c for c in components if not c.get("separate_pack")]
-    fill_to = excipient is not None and excipient.get("mode") == "q_s_to_total"
-    field = "finish_quantity"
-    if not finish:
-        if not fill_to:
-            return
-        finish, field = excipient["quantity"], "excipient"
-    elif fill_to:
-        target = _powder_totals([excipient["quantity"]], finish, mixed, lines, period)
-        if target and not _exact_sum_ok(*target):
-            raise FieldValueError("finish_quantity")
-    if len({c.get("reconstitution") for c in mixed}) > 1:
-        return  # Before and after reconstitution are not additive, even in the same unit.
-    if not mixed or any("product_quantity" not in c for c in mixed):
-        return  # Ingredient amounts do not determine product amounts.
-    quantities = [c["product_quantity"] for c in mixed]
-    if excipient is not None and not fill_to:
-        quantities.append(excipient["quantity"])
-    totals = _powder_totals(quantities, finish, mixed, lines, period)
-    if totals and not _exact_sum_ok(*totals, mode="le" if fill_to else "exact"):
-        raise FieldValueError(field)
+def _check_powder_finish(value, lines, period):
+    mixed = [c for c in value["components"] if not c.get("separate_pack")]
+    finish = value.get("finish_quantity")
+    packets = value.get("packets", {})
+    excipient = value.get("excipient", {})
+    fill_to = excipient.get("mode") == "q_s_to_total"
+    targets = []
+    if finish:
+        targets.append(("finish_quantity", finish))
+    if "per_packet" in packets and not packets.get("uneven"):
+        per = packets["per_packet"]
+        if finish and finish["meaning"] in ("preparation", "total"):
+            _check_counted_amount(per, packets["count"], finish, "packets")
+        targets.append(("packets", _counted_quantity(per, packets["count"])))
+        if "packets_per_dose" in packets:
+            targets.append(("packets", _counted_quantity(per, packets["packets_per_dose"], "single")))
+    if fill_to:
+        targets.append(("excipient", excipient["quantity"]))
+
+    # Distinct stages cannot be added, but the stated yields still constrain each other.
+    quantities = []
+    if len({c.get("reconstitution") for c in mixed}) == 1:
+        quantities = [c.get("product_quantity") for c in mixed]
+        if excipient and not fill_to:
+            quantities.append(excipient["quantity"])
+    _check_mixture_totals(quantities, targets, fill_to=fill_to, days=_powder_days(mixed, lines, period))
 
 
 def _clean_powder_liquid_mix(value, scope, selected, _lines, _groups, _targets):
@@ -528,15 +547,13 @@ def _clean_powder_liquid_mix(value, scope, selected, _lines, _groups, _targets):
     if excipient is not None:
         result["excipient"] = excipient
 
-    finish_qty = None
     if "finish_quantity" in value:
-        finish_qty = clean_quantity(
+        result["finish_quantity"] = clean_quantity(
             value["finish_quantity"], units=_MIX_UNITS, bases=("product",),
             meanings=("preparation", "total", "day", "single"), allow_fraction=True)
-        result["finish_quantity"] = finish_qty
 
     if "packets" in value:
-        result["packets"] = _clean_packets(value["packets"], finish_qty)
+        result["packets"] = _clean_packets(value["packets"])
     if "note" in value:
         result["note"] = clean_text(value["note"], "note", max_length=200)
     return result
@@ -1028,7 +1045,7 @@ def check_mixture(kind, value, selected, lines, period):
             "product_quantity" not in c and "ingredient_quantity" not in c for c in components
         ):
             raise FieldValueError("components")
-        _check_powder_finish(components, value.get("excipient"), value.get("finish_quantity"), lines, period)
+        _check_powder_finish(value, lines, period)
 
 
 def clean_complex(kind, value, scope, selected, lines, groups, targets, *, unchanged=False, period=None):
