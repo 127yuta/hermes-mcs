@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import install_monitoring
+from install_reminders import PERIODIC_FIELDS, URGENT_FIELDS, reminder_field, reminder_problem
 import mcs_config
 import notify_batch
 import notify_scope
@@ -15,12 +17,12 @@ from signal_store import DIGEST_INTERVAL_H
 
 
 # A new wizard question is never an implicit grant to read or change a setting.
-# Only closed choices, booleans and bounded integers cross this boundary.
+# Only closed choices, booleans and bounded numbers cross this boundary.
 _FIELDS = {
     "collection": ("self_posts", "clinical_metadata", "deep_history", "discover_archived",
                    "trickle_pages"),
     "team": ("care_team_metadata",),
-    "stamps": ("metadata_shadow", "metadata_refresh_publish", "metadata_actors"),
+    "stamps": ("metadata_shadow", "metadata_refresh_publish", "metadata_actors", "stamps.enabled"),
     "notifications": ("notify.card_thread", "notify.reply_cards", "notify.card_thread_archive_min",
                       "notify.preview_privacy", "notify_max_age_h", "notify_all_replies",
                       "notify.batch.enabled", "notify.batch.window_minutes",
@@ -28,29 +30,63 @@ _FIELDS = {
     "periodic": ("periodic_summary.enabled", "periodic_summary.morning_brief",
                  "periodic_summary.morning_brief_suppress_digest", "daily_digest.enabled",
                  "daily_digest.hour_jst", "daily_digest.include_names",
-                 "daily_digest.compact_with_periodic", "daily_digest.skip_when_quiet"),
+                 "daily_digest.homecare_notices", "daily_digest.compact_with_periodic",
+                 "daily_digest.skip_when_quiet", *PERIODIC_FIELDS),
     "local": (),
-    "ocr": ("attachment_ocr.enabled",),
+    "ocr": ("attachment_ocr.enabled", "attachment_ocr.timeout_seconds"),
     "extract": ("extract.patient_context.enabled", "extract.patient_context.publication",
                 "extract.patient_state_context"),
-    "signals": ("signals.notify", "signals.digest", "signals.digest_interval_h",
-                "signals.self_reaction_response", "urgency_escalation.mode",
-                "urgency_escalation.room_cooldown_min"),
-    "semantic": ("semantic.extract_qc", "semantic.daily_request_budget"),
-    "maintenance": ("update.mode", "auto_recovery.enabled", "drug_info_watch"),
+    "signals": ("signals.notify", "signals.digest", "signals.digest_interval_h", "signals.self_reaction_response"),
+    "urgent": URGENT_FIELDS,
+    "semantic": ("semantic.extract_qc", "semantic.delayed_notice_seconds", "semantic.daily_request_budget",
+                 "cloud_llm.usd_jpy"),
+    "monitoring": ("health.tick_interval_s", "health.max_missed_runs", "health.attachment_ocr_retained_warn_days",
+                   "backup.verify_interval_s", "backup.drill_interval_s"),
+    "maintenance": ("update.mode", "update.include_prerelease", "auto_recovery.enabled",
+                    "auto_recovery.max_attempts", "auto_recovery.window_s", "drug_info_watch"),
+}
+_TITLES = {
+    **{key: title for key, (title, _) in setup_sections.SECTIONS.items()},
+    "signals": "確認が必要な候補の表示と通知",
+    "urgent": "緊急の投稿と依頼の再確認",
+    "monitoring": "状態監視とバックアップの点検",
+    "semantic": "意味解析・通知の遅れ・外部AIの利用",
 }
 _IMPACT = {
     "collection": "次の収集から使います。取り込む範囲を広げると、今の設定に従って通知や解析の対象も増えます。",
     "team": "次の収集から使います。取得を止めても投稿者の情報は表示します。",
-    "stamps": "次のスタンプ取得から使います。送信できる職員は別に設定します。",
+    "stamps": "次の取得や送信から使います。送信のオン・オフは登録済みの全員に適用します。職員の追加と解除は「スタンプ送信者」で行います。",
     "notifications": "次の通知から使います。プレビューに患者名や本文が出たり、既読の返信も届いたりします。送り先と操作できる人は変わりません。",
     "periodic": "次の配信判定から使います。設定に応じて配信回数や患者名の表示が変わります。朝のまとめ通知は患者通知の送り先に、まとめ配信は設定済みの専用の送り先に届きます。",
     "local": "このMacで使うAIはモデルの専用画面で確認してください。",
     "ocr": "次の読取りから使います。あらかじめ配信元のMacでOCRの実行ファイルを設定してください。",
     "extract": "次の解析から使います。外部AIを使う設定では患者情報の送信や費用が発生する場合があります。",
-    "signals": "次の判定から使います。候補の表示には通知カード、緊急投稿の再確認には配信元のMacで通知間隔の設定が必要です。",
+    "signals": "次の判定から使います。候補を外部に通知するには、通知カードの設定が必要です。",
+    "urgent": "緊急の投稿と自事業所宛ての依頼を、夜間も同じ条件で再確認します。まちそいと通知カードの上限は別々に数えます。",
     "semantic": "次の解析から使います。外部Jevへの依頼上限の引き上げや対象の変更は配信元のMacで確認してください。",
+    "monitoring": "次の点検から警告の基準が変わります。収集やバックアップの実行間隔、原本の保存期間は変わりません。",
     "maintenance": "次の定期確認から使います。新しい版の適用には別途承認が必要です。",
+}
+_OPTIONS = {
+    **install_monitoring.MONITORING,
+    "notify_max_age_h": ("number", "通知対象の期間（時間）",
+                         "空欄なら期間を制限しません。期間内に新しく取り込んだ投稿は既読でも通知します。",
+                         None, 0, 10**9),
+    "signals.digest_interval_h": ("number", "候補をまとめる間隔（時間）",
+                                  "候補のまとめ通知がオンのときに使います。30分なら0.5と入力します。",
+                                  DIGEST_INTERVAL_H, 0, 10**9),
+    "daily_digest.homecare_notices": ("bool", "朝のまとめに台帳のお知らせを含める",
+                                      "患者や職員などの範囲を絞っていない場合に、種類ごとの件数を載せます。この欄に患者名や薬名は載りません。",
+                                      False, None, None),
+    "attachment_ocr.timeout_seconds": ("number", "文字読み取りの制限時間（秒）",
+                                       "1件の処理を待つ上限です。短くすると、時間のかかる添付ファイルを読み取れない場合があります。",
+                                       120, 1, 600),
+    "semantic.delayed_notice_seconds": ("int", "新着の通知が遅れたと知らせるまで（秒）",
+                                        "解析を待っている新着の通知がこの時間を過ぎると、先に新着だけを知らせます。",
+                                        900, 60, 86400),
+    "cloud_llm.usd_jpy": ("number", "費用の見積もりに使う円換算（1ドルあたりの円）",
+                          "配信元のMacで見る費用の試算に使います。空欄なら円換算しません。請求やドル建ての上限は変わりません。",
+                          None, 0, 10**9),
 }
 _NUMBERS = {
     "trickle_pages": ("1回にさかのぼるページ数", 1, 40),
@@ -59,9 +95,6 @@ _NUMBERS = {
     "notify.batch.window_minutes": ("まとめる時間（分）", 15, 720),
     "notify.batch.night_start_hour": ("まとめた通知の保留開始（日本時間）", 0, 23),
     "notify.batch.night_end_hour": ("まとめた通知の保留終了（日本時間）", 0, 23),
-    "notify_max_age_h": ("通知対象の期間（時間）", 1, 10**9),
-    "signals.digest_interval_h": ("候補をまとめる間隔（時間）", 1, 10**9),
-    "urgency_escalation.room_cooldown_min": ("同じ送り先への再確認の間隔（分）", 1, 10**9),
     "semantic.daily_request_budget": ("外部Jevへの1日の依頼上限", 0, DAILY_REQUEST_LIMIT),
 }
 _QUESTIONS = {item[0]: item for _, group in setup_wizard.WIZARD for item in group}
@@ -100,8 +133,6 @@ def _default(cfg, key, proposed):
         return False
     if key == "signals.digest":
         return True
-    if key == "signals.digest_interval_h":
-        return DIGEST_INTERVAL_H
     if key == "periodic_summary.morning_brief_suppress_digest":
         return setup_wizard.get_key(cfg, "periodic_summary.morning_brief") is not False
     if key == "semantic.daily_request_budget":
@@ -110,14 +141,42 @@ def _default(cfg, key, proposed):
 
 
 def _valid(field, value):
+    if value is None:
+        return field.get("nullable") is True
     if field["type"] == "bool":
         return type(value) is bool
     if field["type"] == "int":
         return type(value) is int and field["min"] <= value <= field["max"]
+    if field["type"] == "number":
+        return (type(value) in (int, float) and field["min"] <= value <= field["max"]
+                and (not field.get("minExclusive") or value > field["min"]))
     return isinstance(value, str) and any(value == choice["value"] for choice in field["choices"])
 
 
+def _option_field(cfg, key):
+    if key in install_monitoring.MONITORING and not install_monitoring.available(cfg, key):
+        return None
+    block, _, leaf = key.rpartition(".")
+    parent = cfg.get(block, {}) if block else cfg
+    if not isinstance(parent, dict):
+        return None
+    kind, label, help_text, default, low, high = _OPTIONS[key]
+    value = parent.get(leaf, default)
+    field = {"key": key, "type": kind, "label": label, "help": help_text, "specified": leaf in parent}
+    if low is not None:
+        field.update(min=low, max=high)
+    if kind == "number" and low == 0:
+        field["minExclusive"] = True
+    if key in ("notify_max_age_h", "cloud_llm.usd_jpy"):
+        field["nullable"] = True
+    return {**field, "value": value} if _valid(field, value) else None
+
+
 def _field(cfg, key):
+    if key in _OPTIONS:
+        return _option_field(cfg, key)
+    if key in URGENT_FIELDS or key in PERIODIC_FIELDS:
+        return reminder_field(cfg, key)
     if key.startswith(_BATCH + "."):
         return _batch_field(cfg, key)
     semantic = cfg.get("semantic", {})
@@ -138,8 +197,12 @@ def _field(cfg, key):
     block = stored.rpartition(".")[0]
     if block and setup_wizard.has_key(cfg, block) and not isinstance(setup_wizard.get_key(cfg, block), dict):
         return None
-    if key == "urgency_escalation.mode" and not setup_wizard.has_key(cfg, "urgency_escalation.room_cooldown_min"):
-        return None
+    if key == "stamps.enabled":
+        # Use the sender's actual account and operator checks, including an
+        # enabled trial so an administrator can lift an explicit stop.
+        import stamp_write
+        if not stamp_write.configured({**cfg, "stamps": {**cfg.get("stamps", {}), "enabled": True}}):
+            return None
     specified = setup_wizard.has_key(cfg, stored)
     value = setup_wizard.get_key(cfg, stored) if specified else _default(cfg, key, proposed)
     if key == "update.mode" and value == "auto":
@@ -173,9 +236,9 @@ def sections(cfg: dict) -> list[dict]:
     """Return only named fields, never a config block, a credential or a patient scope."""
     if not isinstance(cfg, dict):
         raise ValueError("settings_invalid")
-    return [{"id": name, "title": title, "impact": _IMPACT[name],
-             "fields": [field for key in _FIELDS[name] if (field := _field(cfg, key)) is not None]}
-            for name, (title, _) in setup_sections.SECTIONS.items() if name in _FIELDS]
+    return [{"id": name, "title": _TITLES[name], "impact": _IMPACT[name],
+             "fields": [field for key in keys if (field := _field(cfg, key)) is not None]}
+            for name, keys in _FIELDS.items()]
 
 
 def changes_for(cfg: dict, section: str, changes: dict) -> dict:
@@ -200,6 +263,8 @@ def changes_for(cfg: dict, section: str, changes: dict) -> dict:
             result.setdefault(block, dict(current))[leaf] = value
         else:
             result[key] = value
+    if problem := reminder_problem(cfg, result):
+        raise ValueError(problem)
     if result.get("attachment_ocr.enabled"):
         from attachment_ocr import config_error
         if config_error(settings_ops.edit_copy(cfg, result)):

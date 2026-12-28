@@ -49,6 +49,40 @@ def _dictionary(flow, review, mode):
     })
 
 
+def test_admin_operating_settings_flow(flow):
+    # One approved section at a time. Read the published values through the same
+    # endpoint the screen uses and preserve the account, recipients and operators.
+    initial = json.loads(flow.config.read_bytes())
+    snapshot = view(flow)
+    assert "自動で起動し直します" in snapshot["restart_notice"]
+    for section, key, value in (
+        ("monitoring", "health.tick_interval_s", 45.5),
+        ("maintenance", "auto_recovery.max_attempts", 5),
+        ("notifications", "notify_max_age_h", 0.25),
+        ("notifications", "notify_max_age_h", None),
+        ("signals", "signals.digest_interval_h", 2.75),
+        ("urgent", "urgency_escalation.room_cooldown_min", 12.5),
+        ("urgent", "urgency_escalation.mode", "shadow"),
+        ("periodic", "periodic_summary.first_window_h", 2.5),
+        ("periodic", "daily_digest.homecare_notices", True),
+        ("ocr", "attachment_ocr.timeout_seconds", 130.5),
+        ("semantic", "semantic.delayed_notice_seconds", 600),
+        ("semantic", "cloud_llm.usd_jpy", 147.5),
+    ):
+        answer = _queue(flow, snapshot, section, {key: value})
+        assert _apply(flow, answer, key) == value
+        current = view(flow)
+        assert current["version"] != snapshot["version"]
+        fields = next(group["fields"] for group in current["sections"] if group["id"] == section)
+        field = next(f for f in fields if f["key"] == key)
+        assert field["value"] == value and field["specified"] == (value is not None)
+        snapshot = current
+    saved = json.loads(flow.config.read_bytes())
+    assert "notify_max_age_h" not in saved
+    assert all(saved[k] == v for k, v in initial.items())
+    assert saved["cloud_llm"] == {"usd_jpy": 147.5}
+
+
 def test_admin_collection_and_dictionary_flow(flow, tmp_path, monkeypatch):
     monkeypatch.setattr(mcs_drug, "BUNDLE", _bundle(tmp_path))
     initial = view(flow)

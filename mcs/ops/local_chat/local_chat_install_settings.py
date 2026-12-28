@@ -10,6 +10,7 @@ import local_chat_admin as admin
 from local_chat_requests import staff_actor
 import mcs_config
 import mcs_requests
+import mcs_runtime
 import mcs_util
 import settings_ops
 
@@ -55,6 +56,9 @@ def read(handler, query):
                 _, cfg, _, _, version = _review(handler, db)
         view = ({"dictionary": install_dictionary.view(cfg)} if query
                 else {"sections": install_settings.sections(cfg)})
+        if not query and mcs_runtime.standalone(cfg):
+            view["restart_notice"] = ("MCS単独の構成では、設定ファイルの変更を検知すると収集と通知が一時停止します。"
+                                      "標準構成では配信元のMacが自動で起動し直します。")
     except _Refused as error:
         return handler._error(*error.args)
     except _UNAVAILABLE:
@@ -83,7 +87,8 @@ def _command(handler, body, db, changes):
             try:
                 changes = install_settings.changes_for(cfg, body["section"], body["changes"])
             except ValueError as error:
-                if str(error) in ("settings_ocr_not_configured", "settings_notification_not_configured"):
+                if str(error) in ("settings_ocr_not_configured", "settings_notification_not_configured",
+                                  "settings_cooldown_required"):
                     raise _Refused(400, str(error)) from None
                 raise
         if not changes:

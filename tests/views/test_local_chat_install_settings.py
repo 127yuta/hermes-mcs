@@ -132,6 +132,19 @@ def test_exact_request_and_server_owned_fields(site):
     assert not list(site.inbox.glob("*.json"))
 
 
+def test_reminder_needs_an_explicit_interval_and_configured_card_before_delivery(site):
+    body = dict(approval(site), section="urgent")
+    for changes, code in (
+        ({"urgency_escalation.mode": "shadow"}, "settings_cooldown_required"),
+        ({"urgency_escalation.mode": "on", "urgency_escalation.room_cooldown_min": 15},
+         "settings_notification_not_configured"),
+        ({"urgency_escalation.room_cooldown_min": 0}, "settings_invalid"),
+    ):
+        status, raw = submit(site, dict(body, changes=changes))
+        assert status == 400 and json.loads(raw) == {"error": code}
+    assert not list(site.inbox.glob("*.json"))
+
+
 def test_review_follows_one_login_and_one_config(site, monkeypatch):
     body = approval(site, dictionary=True)
     assert submit(site, body, csrf="stale")[0] == 403

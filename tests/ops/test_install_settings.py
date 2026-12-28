@@ -17,9 +17,13 @@ def _fields(cfg):
 
 def test_install_settings_follow_setup_order_and_do_not_pin_defaults():
     rows = install_settings.sections({})
-    assert [row["id"] for row in rows] == list(setup_sections.SECTIONS)[:11]
+    wizard = list(setup_sections.SECTIONS)[:11]
+    ids = [row["id"] for row in rows]
+    assert ids == [*wizard[:9], "urgent", wizard[9], "monitoring", wizard[10]]
     for row in rows:
-        assert row["title"] == setup_sections.SECTIONS[row["id"]][0] and row["impact"]
+        assert row["title"] and row["impact"]
+        if row["id"] in wizard and row["id"] not in ("signals", "semantic"):
+            assert row["title"] == setup_sections.SECTIONS[row["id"]][0]
         shown = {}
         for field in row["fields"]:
             assert field["label"] and field["help"] and not field["specified"]
@@ -34,7 +38,7 @@ def test_install_settings_follow_setup_order_and_do_not_pin_defaults():
     assert fields["signals.digest"]["value"] is True
     assert fields["signals.digest_interval_h"]["value"] == 24
     assert fields["semantic.daily_request_budget"]["value"] == 10000
-    assert "notify_max_age_h" not in fields
+    assert fields["notify_max_age_h"]["value"] is None and fields["notify_max_age_h"]["nullable"]
 
 
 def test_install_settings_preserve_effective_values_and_legacy_update_mode():
@@ -45,7 +49,53 @@ def test_install_settings_preserve_effective_values_and_legacy_update_mode():
     assert fields["semantic.daily_request_budget"]["value"] == 0
     assert fields["update.mode"]["specified"] and fields["update.mode"]["value"] == "notify"
     assert install_settings.changes_for(cfg, "maintenance", {"update.mode": "notify"}) == {}
-    assert "signals.digest_interval_h" not in fields
+    assert fields["signals.digest_interval_h"]["value"] == 0.5
+    assert install_settings.changes_for(cfg, "signals", {"signals.digest_interval_h": 0.5}) == {}
+
+
+@pytest.mark.parametrize("section,key,low,high,sample", [
+    ("notifications", "notify_max_age_h", 0, 10**9, 0.5),
+    ("signals", "signals.digest_interval_h", 0, 10**9, 1.5),
+    ("ocr", "attachment_ocr.timeout_seconds", 1, 600, 42.5),
+    ("semantic", "cloud_llm.usd_jpy", 0, 10**9, 135.25),
+    ("semantic", "semantic.delayed_notice_seconds", 60, 86400, 90),
+])
+def test_install_numbers_round_trip_with_only_explicitly_optional_resets(section, key, low, high, sample):
+    initial = _fields({})[key]
+    assert (initial["min"], initial["max"]) == (low, high)
+    assert bool(initial.get("minExclusive")) == (low == 0)
+    for bad in [True, "1", -1, high + 1, float("nan"), float("inf"), low if not low else low - 0.5]:
+        with pytest.raises(ValueError):
+            install_settings.changes_for({}, section, {key: bad})
+        assert key not in _fields(settings_ops.edit_copy({}, {key: bad}))
+    saved = settings_ops.edit_copy({}, install_settings.changes_for({}, section, {key: sample}))
+    assert _fields(saved)[key]["value"] == sample
+    assert install_settings.changes_for(saved, section, {key: sample}) == {}
+    if key in ("notify_max_age_h", "cloud_llm.usd_jpy"):
+        patch = install_settings.changes_for(saved, section, {key: None})
+        assert patch == {key: None}
+        assert _fields(settings_ops.edit_copy(saved, patch))[key] == initial
+    else:
+        with pytest.raises(ValueError):
+            install_settings.changes_for(saved, section, {key: None})
+
+
+def test_stamp_switch_changes_no_identities_and_requires_a_matching_account_and_operator():
+    import stamp_write
+    key = "stamps.enabled"
+    cfg = {"mcs_account_user_id": 123, "stamps": {"operators": ["homecare:77"], "enabled": False}}
+    assert _fields(cfg)[key]["value"] is False
+    assert "homecare:77" not in json.dumps(_fields(cfg))
+    assert install_settings.changes_for(cfg, "stamps", {key: True}) == {key: True}
+    after = settings_ops.edit_copy(cfg, {key: True})
+    assert stamp_write.enabled_local(after, "homecare:77") and not stamp_write.enabled_local(after, "homecare:78")
+    assert settings_ops.edit_copy(after, install_settings.changes_for(after, "stamps", {key: False})) == cfg
+    for trial in ({"stamps": cfg["stamps"]}, {**cfg, "stamps": {}},
+                  {**cfg, "stamps": {**cfg["stamps"], "account_user_id": 555}},
+                  {**cfg, "stamps": {"operators": ["discord:555"]}}):
+        assert key not in _fields(trial)
+        with pytest.raises(ValueError):
+            install_settings.changes_for(trial, "stamps", {key: True})
 
 
 @pytest.mark.parametrize("section,changes", [
