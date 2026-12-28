@@ -11,7 +11,7 @@
 
 ## モジュールが宣言するもの
 
-`homecare_modules.Module` は次の宣言を持つ。符号はすべて `<module>.` で始める。core が職種名や職種固有の意味を持たないようにするため、名前空間の外の符号は登録時に拒む。符号の宣言のうち例外は `errors`・`check_rules` と、core の共通資格を指す `shared_qualifications` である。
+`homecare_modules.Module` は次の宣言を持つ。符号はすべて `<module>.` で始める。core が職種名や職種固有の意味を持たないようにするため、名前空間の外の符号は登録時に拒む。例外は `errors` と `check_rules`、core の共通資格を指す `shared_qualifications`、モジュール全体の名前を表す `audit_nouns` の `<module>` である。
 
 | 宣言 | 用途 |
 | --- | --- |
