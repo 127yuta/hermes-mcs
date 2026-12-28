@@ -1372,8 +1372,28 @@ def show_tenant_scope(*, tenant_bound=True) -> None:
           "\n  同じ職員の認証情報の更新も職員交代もできます。")
 
 
+def selected_login_step(cfg) -> tuple[str, str] | None:
+    """Keep login guidance identical before and after a selective save."""
+    import account_setup
+    import mcs_account
+
+    if account_setup.local_staff_path(cfg):
+        return "ログインと職員登録", "mcs setup accounts"
+    if mcs_account.account_user_id(cfg) is None:
+        return "MCSの共有アカウントの確認", "mcs setup browser"
+    return None
+
+
+def preview_transfer_review(new_installation, *, root=None):
+    """A first publication creates a pending review unless a facility record exists."""
+    import external_transfer
+
+    state = external_transfer.status() if root is None else external_transfer.status(root)
+    return external_transfer.PENDING if new_installation and state["state"] == "not_required" else state
+
+
 def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installation=False, tenant_bound=True,
-                 selection: Selection | None = None, first_login=False) -> bool:
+                 selection: Selection | None = None, first_login=False, transfer_review=None) -> bool:
     """Show the selected destinations and writes; require an explicit answer before saving.
 
     ``new_installation``: this save publishes the first config, which also
@@ -1402,8 +1422,7 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
 
     @cache
     def transfer_status():
-        state = external_transfer.status()
-        return external_transfer.PENDING if new_installation and state["state"] == "not_required" else state
+        return transfer_review if transfer_review is not None else preview_transfer_review(new_installation)
     jev_key = (semantic_policy.runtime_key_present(cfg, None) if key_presence is None
                else key_presence.get("jev") is True)
     semantic, _ = semantic_config(cfg, key_present=jev_key, transfer_status=transfer_status)
@@ -1424,10 +1443,9 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     _tell(f"  実行方法: {shown(mode)}")
     if selection is not None:
         _tell("  固定URLや職員登録は変更しません。")
-        if account_setup.local_staff_path(cfg):
-            _tell("  ログインと職員登録は保存後に mcs setup accounts で進めます。")
-        else:
-            _tell("  MCSへのログインが必要な場合は保存後に mcs setup browser で進めます。")
+        if step := selected_login_step(cfg):
+            label, command = step
+            _tell(f"  {label}は保存後に {command} で進めます。")
     elif account_setup.direct_setup(cfg):
         if cfg.get("remote_access"):
             _tell("  固定URLと職員登録を引き継ぎます。登録が途中の場合は保存後に再開できます。")

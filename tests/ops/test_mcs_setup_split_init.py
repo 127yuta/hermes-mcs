@@ -67,6 +67,7 @@ def _set_split(root, common, providers):
 @pytest.mark.parametrize('change_budget', [False, True])
 def test_selected_keys_guard_split_budgets_but_allow_automatic_provider_switch(split, monkeypatch, change_budget):
     import api_key_setup
+    import external_transfer
     import mcs_util
 
     root, providers, owners = split
@@ -93,7 +94,7 @@ def test_selected_keys_guard_split_budgets_but_allow_automatic_provider_switch(s
         return 'sk-proj-synthetic-entered'
 
     monkeypatch.setattr(api_key_setup.getpass, 'getpass', enter)
-    assert mcs_setup._run_selected_api_keys(cfg) == (1 if change_budget else 0)
+    assert mcs_setup._run_selected_api_keys(cfg, external_transfer.status(root)) == (1 if change_budget else 0)
     assert (root / 'config.json').read_bytes() == common
     assert _read(root, owners)['providers'] == providers
     if change_budget:

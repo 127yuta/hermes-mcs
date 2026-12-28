@@ -172,11 +172,14 @@ def test_summary_and_notifications_use_the_existing_slack_scope_questions(monkey
 
 
 @pytest.mark.parametrize("access", [False, True])
-def test_review_distinguishes_existing_transfers_from_new_writes(monkeypatch, capsys, access):
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_review_distinguishes_existing_transfers_from_new_writes(monkeypatch, capsys, access, confirmed):
     cfg = {**LOCAL, "notify_target": "slack:C1234567890",
            "periodic_summary": {"enabled": True, "target": "slack:new"}}
     if access:
         cfg["install_args"] = ["--with-tailscale"]
+    if confirmed:
+        cfg["mcs_account_user_id"] = 77
     monkeypatch.setattr("builtins.input", lambda _: "")
     plan = setup_wizard.Selection(2, frozenset({"team"}))
     assert not setup_wizard.confirm_save(cfg, plugin_profile=None, key_presence={}, selection=plan)
@@ -185,7 +188,7 @@ def test_review_distinguishes_existing_transfers_from_new_writes(monkeypatch, ca
     assert "外部通知の接続設定やチャンネル作成は行いません" in text
     assert "固定URLや職員登録は変更しません" in text
     assert ("mcs setup accounts" in text) is access
-    assert ("mcs setup browser" in text) is not access
+    assert ("mcs setup browser" in text) is (not access and not confirmed)
     for word in ("Keychain", "独立接続", "専用チャンネル #mcs-matome を作成", "専用Chrome", "辞書は続く"):
         assert word not in text
     for word in ("slack:C1234567890", "外部AI合計費用上限", "個別のスタンプ操作", "1つの薬局専用"):

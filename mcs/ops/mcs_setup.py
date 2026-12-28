@@ -159,15 +159,12 @@ def _select_setup(cfg, args):
 
 def _selected_next_steps(cfg, selection, result):
     """Never sign in, access the Keychain or run a diagnostic as a side effect of a choice."""
-    import account_setup
-    import mcs_account
     from mcs_config import feature_enabled
 
     print("選んだ設定を保存しました。ログインや動作確認は別の手順です。")
-    if account_setup.local_staff_path(cfg):
-        print("  ログインや職員登録の続き\n    mcs setup accounts")
-    elif mcs_account.account_user_id(cfg) is None:
-        print("  MCSの共有アカウントの確認\n    mcs setup browser")
+    if step := setup_wizard.selected_login_step(cfg):
+        label, command = step
+        print(f"  {label}\n    {command}")
     print("  導入後の確認\n    mcs setup postinstall\n  機能別の手順\n    mcs setup guide")
     if not result and "guidance" in selection.sections and feature_enabled(cfg, "csdc"):
         setup_wizard.offer_sdc_enrollment(cfg)
@@ -357,6 +354,7 @@ def cmd_init(args) -> int:
     except mcs_tenant.TenantError as error:
         print(f"初期設定: {error} 今回の設定・辞書・認証情報は保存していません。")
         return 1
+    key_review = None
     if args.yes:
         setup_wizard.show_tenant_scope(tenant_bound=enroll)
     else:
@@ -364,12 +362,21 @@ def cmd_init(args) -> int:
         if first_login and not setup_wizard.confirm_login_id(cfg["mcs_login_id"]):
             return 1
         # a missing config is published with the pending facility review (_init_save_config)
+        new_installation = initial_config[0] == "missing"
         choices = {} if selection is None else {"selection": selection, "first_login": needs_login}
+        if selection is not None and "keys" in selection.sections:
+            key_review = setup_wizard.preview_transfer_review(new_installation, root=HOME)
+            choices["transfer_review"] = key_review
         if not setup_wizard.confirm_save(cfg, tenant_bound=enroll, plugin_profile=getattr(args, "plugin_profile", None),
                                          key_presence=cloud_cli.pending_key_presence(HOME) if selection is None else None,
-                                         new_installation=initial_config[0] == "missing", **choices):
+                                         new_installation=new_installation, **choices):
             print("設定を中止しました。設定ファイル・辞書・認証情報は保存していません。")
             return 130
+        if key_review is not None and (key_review["state"] == "unreadable" or
+                                       setup_wizard.preview_transfer_review(new_installation, root=HOME) != key_review):
+            print("施設の確認状況が変わったか、読み取れません。設定・辞書・認証情報は保存していません。"
+                  "外部送信の条件を確認してから、もう一度設定してください。")
+            return 1
         if selection is None or "dictionary" in selection.sections:
             args._init_side_effects_started = True
             setup_wizard.wizard_drug_map(cfg, wizard_step or 1, home=HOME)
@@ -449,7 +456,7 @@ def cmd_init(args) -> int:
         return 1
     args._config_saved = True
     print(f"設定ファイルを保存しました: {CONF_PATH}")
-    api_key_result = _finish_api_keys(args, selection, cfg)
+    api_key_result = _finish_api_keys(args, selection, cfg, key_review)
     if api_key_result == 130 or (selection is not None and api_key_result):
         return api_key_result
     integration_ok, connection_result = True, 0
@@ -475,7 +482,7 @@ def cmd_init(args) -> int:
     return _finish_setup(cfg, args, result)
 
 
-def _run_selected_api_keys(cfg) -> int:
+def _run_selected_api_keys(cfg, review) -> int:
     """Bind key entry to the saved review, including separate provider budgets."""
     import api_key_setup
     import external_transfer
@@ -487,8 +494,8 @@ def _run_selected_api_keys(cfg) -> int:
         split = None
         if mcs_util._provider_config_active(CONF_PATH):
             saved, (_, split) = _init_split_snapshot()
-        review = external_transfer.status(HOME)
-        if mcs_util.canonical(saved) != mcs_util.canonical(cfg) or review["state"] == "unreadable":
+        if (mcs_util.canonical(saved) != mcs_util.canonical(cfg) or review["state"] == "unreadable"
+                or external_transfer.status(HOME) != review):
             raise ValueError("configuration_changed")
     except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable):
         print("保存した設定や外部送信の条件を確認できないため、APIキーは保存していません。現在の設定を確認してください。")
@@ -507,19 +514,30 @@ def _run_selected_api_keys(cfg) -> int:
     return api_key_setup.run(HOME, admission=current)
 
 
-def _finish_api_keys(args, selection, cfg) -> int:
+def _finish_api_keys(args, selection, cfg, key_review) -> int:
     """Selected setup saves only keys confirmed in the per-provider prompts."""
-    if selection is not None and "keys" not in selection.sections:
-        return 0
+    if selection is not None:
+        if "keys" not in selection.sections:
+            return 0
+        result = _run_selected_api_keys(cfg, key_review)
+        if result:
+            names = ",".join(name for name in setup_wizard.SECTIONS if name in selection.sections)
+            print("設定は保存済みですが、初期設定は途中です。")
+            if "notifications" in selection.sections:
+                print("  続く外部通知の接続設定には進んでいません。")
+            print("  選んだ機能の初期設定を再開し、外部送信の条件をもう一度確認してください。"
+                  f"\n    ~/.local/bin/mcs setup init --sections {names}"
+                  "\n  APIキーの登録状況だけを確認する場合は ~/.local/bin/mcs setup api-keys です。")
+        return result
     api_key_result = 0
-    if selection is None and _init_store_api_keys():
+    if _init_store_api_keys():
         api_key_result = 1
         print('初期設定: 設定は保存済みですが、APIキーの保存を確認できていません。'
               '上の表示を確認し、mcs setup api-keys で続けてください。')
     elif not args.yes:
         import api_key_setup
         if api_key_setup.is_terminal():
-            api_key_result = api_key_setup.run(HOME) if selection is None else _run_selected_api_keys(cfg)
+            api_key_result = api_key_setup.run(HOME)
             if api_key_result == 130:   # the sign-in and account steps after this one have not run
                 print('初期設定: 設定は保存済みですが、初期設定は途中です。続きは ~/.local/bin/mcs setup で再開してください。'
                       '\n  APIキーだけを後から設定する場合は ~/.local/bin/mcs setup api-keys です。')

@@ -114,7 +114,11 @@ def test_collection_keeps_connected_slack_and_existing_credentials(
 def test_first_login_only_stores_the_confirmed_password(monkeypatch, tmp_path, capsys, confirmed, sections):
     path = _select(monkeypatch, tmp_path, None, *sections)
     if "keys" in sections:
-        monkeypatch.setattr(api_key_setup, "run", Mock(return_value=0))
+        def keep_keys(home, *, admission):
+            assert external_transfer.status(home) == external_transfer.PENDING
+            assert admission()
+            return 0
+        monkeypatch.setattr(api_key_setup, "run", keep_keys)
     monkeypatch.setenv("TYPESAFE_API_KEY", "invalid unselected key")
     monkeypatch.setenv("MCS_OPENAI_API_KEY", "synthetic-new-key")
     password = Mock(return_value="synthetic-password")
@@ -204,6 +208,47 @@ def test_selected_keys_only_save_confirmed_provider_input(monkeypatch, tmp_path,
     assert "AI利用先: openai" in out and "環境変数のAPIキーは取り込みません" in out
     for secret in ("synthetic-original", "synthetic-retained", "synthetic-ambient", "synthetic-entered"):
         assert secret not in out
+
+
+@pytest.mark.parametrize("when", ["confirmation", "after_publication"])
+def test_facility_approval_after_preview_cannot_authorize_selected_keys(monkeypatch, tmp_path, capsys, when):
+    cfg = _connected()
+    path = _select(monkeypatch, tmp_path, cfg, "collection", "keys")
+    before = path.read_bytes()
+    env = tmp_path / ".env"
+    original = b"MCS_OPENAI_API_KEY=synthetic-original\n"
+    env.write_bytes(original)
+    env.chmod(0o600)
+    external_transfer.require(tmp_path)
+
+    def approve():
+        external_transfer.acknowledge(by="synthetic-reviewer", reason="synthetic-review", services=["openai"],
+                                      confirm_human=True, root=tmp_path)
+
+    if when == "confirmation":
+        def confirm(prompt):
+            assert "setup.save" in prompt
+            approve()
+            return "はい"
+        monkeypatch.setattr("builtins.input", confirm)
+    else:
+        save = mcs_setup._init_save_config
+        def approve_after_save(*args, **kwargs):
+            save(*args, **kwargs)
+            approve()
+        monkeypatch.setattr(mcs_setup, "_init_save_config", approve_after_save)
+
+    assert mcs_setup.main(["init"]) == 1
+    out = capsys.readouterr().out
+    assert external_transfer.HOLD_CODE in out and "synthetic-review" not in out
+    assert env.read_bytes() == original and "synthetic-original" not in out
+    if when == "confirmation":
+        assert path.read_bytes() == before
+        assert "設定・辞書・認証情報は保存していません" in out
+    else:
+        assert json.loads(path.read_text()) == {**cfg, "trickle_pages": 9}
+        assert "APIキーは保存していません" in out
+        assert "mcs setup init --sections collection,keys" in out
 
 
 @pytest.mark.parametrize("change", ["before_prompt", "during_input", "facility_review", "after_replace"])
@@ -300,7 +345,7 @@ def test_selected_init_cannot_switch_existing_login(monkeypatch, tmp_path, capsy
 
 
 @pytest.mark.parametrize("status", [1, 130])
-def test_stopping_at_the_key_prompt_preserves_the_already_saved_config(monkeypatch, tmp_path, status):
+def test_stopping_at_the_key_prompt_preserves_the_already_saved_config(monkeypatch, tmp_path, capsys, status):
     cfg = _connected()
     path = _select(monkeypatch, tmp_path, cfg, "collection", "keys", "notifications")
     for name in ("stage_config", "applied"):
@@ -313,3 +358,7 @@ def test_stopping_at_the_key_prompt_preserves_the_already_saved_config(monkeypat
     assert mcs_setup.main(["init"]) == status
     assert json.loads(path.read_text()) == {**cfg, "trickle_pages": 9}
     assert not (tmp_path / ".env").exists()
+    out = capsys.readouterr().out
+    assert "外部通知の接続設定には進んでいません" in out and "初期設定は途中です" in out
+    assert "mcs setup init --sections collection,notifications,keys" in out
+    assert "APIキーの登録状況だけ" in out and "mcs setup api-keys" in out
