@@ -86,7 +86,7 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
       if (!active()) return;
       if (input) revealEditorField(input);
       (input || button).focus();
-      return transcript.open(ref, active);
+      return transcript.open({...ref, confirmed: true}, active); // the draft is made from the confirmed text
     };
     return button;
   };

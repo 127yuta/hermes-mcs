@@ -13,11 +13,13 @@ import homecare_audio as audio
 import homecare_audio_diarization_store as diarization
 import homecare_audio_retention as retention
 import homecare_catalog
+import homecare_inference_runs as runs
 import homecare_links as links
 import homecare_records as records
 import homecare_transcript_curation as curation
 import homecare_transcription
 import homecare_visits as visits
+import pharmacy_conversation as conversation
 from homecare_store import Conflict, transaction
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -256,6 +258,35 @@ def test_correction_position_map_emoji_nfd_revert_and_origin_flags(db):
     assert v4["confirmed_text"] == raw
     assert v4["is_corrected"] is False
     assert v4["origin"] == "machine_asr"
+
+
+def test_a_correction_outdates_the_conversation_draft_and_the_next_one_uses_it(db):
+    db, actor, patient = _world(db)
+    visit_id = _new_visit(db, actor, patient)
+    now = time.time() - 10.0
+    audio_id = _recorded(db, actor, visit_id, now=now, statements=(
+        (0, 4000, "合成薬を1錠飲みました。"), (4000, 8000, "合成の雑音です。")))
+
+    def material():
+        data, revision = runs._material(db, conversation.PURPOSE, patient, visit_id, None)
+        return [(row["text"], row["length"]) for row in json.loads(data["turns"])], revision
+
+    def add(segment_n, action, **extra):
+        with transaction(db):
+            curation.add_correction_tx(
+                db, patient_id=patient, visit_id=visit_id, audio_id=audio_id, transcript_version=1,
+                segment_n=segment_n, action=action, expected_version=0, operation_id=f"op-draft-{segment_n}",
+                actor=actor, actor_context=_session(actor), now=now + 4, **extra)
+
+    turns, first = material()
+    assert turns[0] == ("合成薬を1錠飲みました。", 12) and material()[1] == first
+    add(0, "correct", char_start=4, char_end=5, corrected_text="12")
+    turns, second = material()
+    assert turns[0] == ("合成薬を12錠飲みました。", 13) and second != first
+    # 聞き取れない印は文を変えないが、前の下書きは古くなる。
+    add(1, "inaudible", char_start=3, char_end=5)
+    after, third = material()
+    assert after == turns and third != second
 
 
 def test_the_statement_list_carries_saved_corrections(db):

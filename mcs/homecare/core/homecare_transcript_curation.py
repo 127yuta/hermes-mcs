@@ -20,6 +20,7 @@ import homecare_links as links
 from homecare_records import InvalidFields, require_actor
 from homecare_store import Conflict, audit, system_audit
 from mcs_util import positive
+from snapshot_access import table_exists
 
 SYSTEM = "core.audio_retention"
 
@@ -1255,6 +1256,25 @@ def _build_confirmed_text(raw_text: str, active_correct: list[dict]) -> tuple[st
         })
 
     return "".join(parts), position_map
+
+
+def apply_corrections(db, audio_id: int, transcript_version: int, segments: list[dict]) -> tuple[list[dict], int]:
+    """発言の一覧の本文を人の訂正後の確認文に替え、最後の訂正番号（無ければ0）とともに返す。"""
+    if not table_exists(db, "visit_transcript_corrections"):
+        return segments, 0
+    by_segment: dict[int, list] = {}
+    latest = 0
+    for row in db.execute(
+        "SELECT * FROM visit_transcript_corrections WHERE audio_id=? AND transcript_version=? ORDER BY correction_id",
+        (audio_id, transcript_version),
+    ):
+        by_segment.setdefault(row["segment_n"], []).append(row)
+        latest = row["correction_id"]
+    return [
+        {**seg, "text": _build_confirmed_text(seg["text"], _replay_corrections(by_segment[seg["n"]])[0])[0]}
+        if seg["n"] in by_segment else seg
+        for seg in segments
+    ], latest
 
 
 def raw_range_of_confirmed(position_map: list[dict], start: int, end: int) -> tuple[int, int] | None:

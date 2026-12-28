@@ -127,6 +127,7 @@ _MID_CORRECTION_RE = re.compile(
     r"(?:訂正します|訂正いたします|訂正です|間違いです|間違いでした|間違えました|違います|違いました|違う|違った))"
     r"[。、,！!\s]+"
 )
+_EXPLICIT_CORRECTION_RE = re.compile(r"訂正|間違えました|間違いでした")
 _SENTENCE_END_RE = re.compile(r"[。！？!?]")
 _RESOLVED_LATER_RE = re.compile(
     r"(?:もう|すでに)?(?:解決しました|解決した|解決済み|分かりました|わかりました|確認できました|確認済み|大丈夫になりました|助かりました|それで大丈夫です)"
@@ -437,8 +438,8 @@ def _correction_spans(text: str) -> tuple[list[tuple[int, int, bool]], list[tupl
             break  # 言い直した内容がこの発言に無い。
         old = text[start:match.start()].rstrip("。！？!?、, \t\n　")
         old_start = start + max((m.end() for m in _SENTENCE_END_RE.finditer(old)), default=0)
-        if _QUESTION_RE.search(text[old_start:match.start()]):
-            continue  # 質問への「違います」は答えで、言い直しではない。
+        if not _EXPLICIT_CORRECTION_RE.search(match.group()) and _QUESTION_RE.search(text[old_start:match.start()]):
+            continue  # 質問への「違います」は答えで、言い直しではない。「訂正します」は質問そのものの言い直し。
         if old:
             spans.append((*_trim_span(text, start, old_start), corrected))
             replaced.append(_trim_span(text, old_start, match.start()))

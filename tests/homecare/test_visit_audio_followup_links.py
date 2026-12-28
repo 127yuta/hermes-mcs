@@ -802,10 +802,17 @@ def test_prescription_change_reason_is_measured_from_the_recording(tmp_path):
         # 録音の前に済んだ改訂は、録音後の変更として扱わない。
         assert followup._prescription_change_affected_targets(db, patient, rx["updated_at"] + 1, set()) == (False, set())
         recorded_at = time.time()
-        prescriptions.update(
+        rx = prescriptions.update(
             db, rx["prescription_id"], {"institution": "合成医院"}, expected_version=rx["version"], actor=actor,
         )
         assert followup._prescription_change_affected_targets(db, patient, recorded_at, set()) == (True, set())
+        # 録音後の取り消しも変更に数え、録音前に済んだ取り消しは数えない。
+        recorded_at = time.time()
+        voided = prescriptions.void(
+            db, rx["prescription_id"], "entry_error", "", expected_version=rx["version"], actor=actor,
+        )
+        assert followup._prescription_change_affected_targets(db, patient, recorded_at, set()) == (True, set())
+        assert followup._prescription_change_affected_targets(db, patient, voided["voided_at"] + 1, set()) == (False, set())
     finally:
         db.close()
 

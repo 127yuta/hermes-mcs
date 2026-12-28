@@ -57,7 +57,7 @@ _STRENGTH_SUFFIX_RE = re.compile(
     r"(?:[\s　]*[0-9]+(?:\.[0-9]+)?\s*(?:mg|mcg|μg|ug|g|ml|mL|L|%|％|単位|IU|錠|包|カプセル|枚|本|袋|滴|回))+[\s　]*$"
     r"|[\s　]+[0-9]+(?:\.[0-9]+)?$"
 )
-_NIGHT_TIME_RE = re.compile(r"(?:(午前|午後|深夜|夜間|夜|未明|夕方|朝)\s*の?\s*)?([0-9０-９]{1,2})\s*(?:[:：時])\s*([0-9０-９]{1,2})?(?:分)?")
+_NIGHT_TIME_RE = re.compile(r"(?:(午前|午後|深夜|夜間|夜|未明|夕方|朝)\s*の?\s*)?([0-9０-９]{1,2})\s*(?:[:：時])\s*(?:([0-9０-９]{1,2})分?|(半)(?![錠包量分日]))?")
 
 
 def _is_int(value) -> bool:
@@ -1572,9 +1572,9 @@ def _parse_event_clock_minutes(event_time_text: str, time_certainty: str) -> int
     match = _NIGHT_TIME_RE.search(norm)
     if match is None:
         return 9999
-    period, hour_s, minute_s = match.groups()
+    period, hour_s, minute_s, half = match.groups()
     hour = int(hour_s)
-    minute = int(minute_s) if minute_s is not None else 0
+    minute = 30 if half else int(minute_s or 0)
     if not (0 <= hour <= 29 and 0 <= minute <= 59):
         return 9999
     if period in ("午後", "夕方") and 1 <= hour <= 11:

@@ -239,6 +239,7 @@ def test_synthetic_corpus_and_rule_based_extraction_pass_stop_criteria():
     ("合成薬AAの残薬が前回より増えています。明日電話します。すみません、間違えました。明後日電話します。",
      ["合成薬AAの残薬が前回より増えています。", "明後日電話します。"], ["明日電話します。"]),
     ("明日電話します。いや、違います。訂正します、明後日電話します。", ["明後日電話します。"], ["明日電話します。"]),
+    ("明日電話できますか？訂正します、明後日電話できますか？", ["明後日電話できますか？"], ["明日電話できますか？"]),
 ])
 def test_correction_inside_one_utterance_drops_only_the_replaced_sentence(text, quotes, replaced):
     found = tc.extract_rule_candidates_from_segments([{"n": 0, "text": text}])

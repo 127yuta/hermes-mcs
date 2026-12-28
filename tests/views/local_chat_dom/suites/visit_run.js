@@ -787,7 +787,8 @@ async function checkConversationDraft() {
     assert.doesNotMatch(content(editor), /録音 2/);
     assert.doesNotMatch(content(editor), /除外/);
     button(editor, "元の発言").click();
-    assert.equal(opened, ref);
+    // The draft is made from the corrected text, so its positions are not converted again.
+    assert.equal(JSON.stringify(opened), JSON.stringify({...ref, confirmed: true}));
     assert.equal(origin, storage);
     button(editor, "この欄に入れる").click();
     assert.equal(storage.value, "箱に保管");
