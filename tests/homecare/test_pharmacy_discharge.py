@@ -1,12 +1,16 @@
 """退院の延期・再入院・同名薬の引継ぎ（#929）。記録はすべて合成。"""
+from contextlib import closing
 from datetime import datetime
 import sqlite3
+import time
 from unittest.mock import patch
 
 import pytest
 
 import homecare_auth
 import homecare_links
+import homecare_meetings
+import homecare_sessions
 import homecare_store
 import homecare_testkit as kit
 import pharmacy_api
@@ -37,6 +41,200 @@ def _at(when):
 def _visit(db, actor, pid, day, *, kind="pharmacy.home_visit", status="done", **times):
     return kit.visits.create(db, kit.REGISTRY, dict(patient_id=pid, staff_id=actor, kind=kind,
                                                     visit_date=day, status=status, **times), actor=actor)
+
+
+def _totals(item):
+    return item["unchecked"], item["unassigned"], item["unknown"]
+
+
+def test_d05_first_invalidating_version_before_during_or_after_completion(db):
+    with _at("2025-01-01T08:00"):
+        actor = kit.first_staff(db)["staff_id"]
+    for when, unassigned, unknown in (("09:59:59", 1, 0), ("10:00:00", 0, 1), ("10:00:59", 0, 1), ("10:01:00", 0, 0)):
+        with _at("2025-01-01T09:00"):
+            pid = kit.patient(db, actor)["patient_id"]
+            with homecare_store.transaction(db):
+                meeting = homecare_meetings.create_tx(db, kit.REGISTRY, pid, {
+                    "kind": "core.discharge_conference", "meeting_date": "2025-01-01"}, actor=actor)
+            header = _save(db, actor, pid, hospital="合成病院", discharged_on="2025-01-01",
+                           meeting_id=meeting["meeting_id"], meeting_version=1)
+            rx = pharmacy_prescriptions.create(db, dict(patient_id=pid, issued_on="2025-01-01",
+                                                        lines=[line(days=7)]), actor=actor)
+            _save(db, actor, pid, header=header, drug="合成錠", state="confirmed", evidence="合成資料",
+                  observed="合成錠", observed_source="合成職員", used="未使用", use_source="本人",
+                  prescription_id=rx["prescription_id"], prescription_version=1, position=1)
+            _save(db, actor, pid, header=header, drug="合成薬", state="excluded", reason="対象外")
+            _visit(db, actor, pid, "2025-01-02", actual_start_time="09:30", actual_end_time="10:00")
+        with _at("2025-01-02T" + when):
+            pharmacy_prescriptions.void(db, rx["prescription_id"], "duplicate", "", expected_version=1, actor=actor)
+        result = _read(db, pid)
+        assert result["counts"] == {"pending": 1, "unassigned": 1}
+        assert _totals(result["handoff_counts"][0]) == (0, unassigned, unknown)
+        with _at("2025-01-02T" + when), homecare_store.transaction(db):
+            homecare_meetings.update_tx(db, kit.REGISTRY, meeting["meeting_id"], {"place": "合成会場"},
+                                        expected_version=1, actor=actor)
+        before = _read(db, pid)
+        # The confirmed line has two changed references but is counted just once.
+        assert _totals(before["handoff_counts"][0]) == (0, 2 * unassigned, 2 * unknown)
+        with _at("2025-01-03T09:00"):
+            pharmacy_prescriptions.restore(db, rx["prescription_id"], "合成の取消訂正", expected_version=2, actor=actor)
+            with homecare_store.transaction(db):
+                homecare_meetings.update_tx(db, kit.REGISTRY, meeting["meeting_id"], {"place": "合成別室"},
+                                            expected_version=2, actor=actor)
+        after = _read(db, pid)
+        assert after["counts"] == discharge.counts(db, pid) == {"pending": 2, "unassigned": 2}
+        assert after["handoff_counts"] == before["handoff_counts"]
+
+
+def test_d05_rollback_carries_access_end_without_a_dated_staff_change(db):
+    with _at("2025-01-01T09:00"):
+        actor, pid = kit.staff_and_patient(db)
+        owner = kit.staff(db, actor)["staff_id"]
+        first = _save(db, actor, pid, hospital="合成病院", discharged_on="2025-01-01", readmitted_on="2025-01-03")
+        _save(db, actor, pid, header=first, drug="合成錠", owner_id=owner)
+        _visit(db, actor, pid, "2025-01-02", actual_start_time="09:30", actual_end_time="10:00")
+    assert _totals(_read(db, pid)["handoff_counts"][0]) == (1, 0, 0)
+    with _at("2025-01-02T11:00"), closing(sqlite3.connect(":memory:", isolation_level=None)) as newer:
+        db.backup(newer)
+        newer.row_factory = sqlite3.Row
+        kit.records.update(newer, "staff", owner, {"active": False}, expected_version=1, actor=actor, registry=kit.REGISTRY)
+        homecare_sessions.carry_access_ends(db, newer)
+    restored = _read(db, pid)
+    assert restored["counts"] == {"pending": 1, "unassigned": 1}
+    assert _totals(restored["handoff_counts"][0]) == (1, 0, 1)
+    with _at("2025-01-04T09:00"):
+        kit.records.update(db, "staff", owner, {"active": True}, expected_version=2, actor=actor, registry=kit.REGISTRY)
+        second = _save(db, actor, pid, hospital="合成病院", discharged_on="2025-01-04")
+        _save(db, actor, pid, header=second, drug="合成錠", owner_id=owner)
+        _visit(db, actor, pid, "2025-01-04", actual_start_time="09:30", actual_end_time="10:00")
+    assert [_totals(r) for r in _read(db, pid)["handoff_counts"]] == [(1, 0, 1), (1, 0, 0)]
+    with _at("2025-01-04T10:00:30"):
+        for version, active in ((3, False), (4, True)):
+            kit.records.update(db, "staff", owner, {"active": active}, expected_version=version, actor=actor, registry=kit.REGISTRY)
+    assert [_totals(r) for r in _read(db, pid)["handoff_counts"]] == [(1, 0, 1), (1, 0, 1)]
+
+
+def test_d05_inquiry_correction_uses_record_time_and_original_line_after_readmission(db):
+    def inquiry(op, **fields):
+        return pharmacy_api.write(db, "inquiry." + op, fields, actor=actor, staff_id=actor, registry=kit.REGISTRY)["record"]
+
+    with _at("2025-01-01T09:00"):
+        actor, pid = kit.staff_and_patient(db)
+        first = _save(db, actor, pid, hospital="合成病院", discharged_on="2025-01-01", readmitted_on="2025-01-03")
+        draft = inquiry("save", values=dict(patient_id=pid, kind="inquiry", category="other", target_drug="合成錠",
+                        content="合成照会", rationale="合成資料", channel="phone", to_whom="合成病院"))
+        ident = draft["inquiry_id"]
+        inquiry("send", id=ident, expected_version=1, sent_at="2025-01-01T08:00")
+        reply = dict(id=ident, answered_at="2025-01-01T08:30", answer_source="合成病院")
+        inquiry("answer", expected_version=2, answer="合成回答", **reply)
+        med = _save(db, actor, pid, header=first, drug="合成錠", state="confirmed", instruction="合成指示",
+                    evidence="合成資料", observed="合成錠", observed_source="合成職員", used="未使用", use_source="本人",
+                    inquiry_id=ident, inquiry_version=3, reflection="合成記録")
+        _visit(db, actor, pid, "2025-01-02")
+    with _at("2025-01-02T09:00"):
+        inquiry("answer", expected_version=3, answer="合成訂正", reason="合成理由", **reply)
+    with _at("2025-01-04T09:00"):
+        inquiry("withdraw", id=ident, expected_version=4, reason="合成取下げ")
+        _save(db, actor, pid, med, header=first, drug="合成錠", state="excluded", reason="合成理由")
+        second = _save(db, actor, pid, hospital="合成病院", discharged_on="2025-01-04")
+        _save(db, actor, pid, header=second, drug="合成錠")
+        _visit(db, actor, pid, "2025-01-05")
+    result = _read(db, pid)
+    assert result["counts"] == {"pending": 1, "unassigned": 1}
+    assert [_totals(r) for r in result["handoff_counts"]] == [(0, 0, 1), (1, 1, 0)]
+
+
+def test_d05_observation_targets_cancellation_and_reopened_visit(db):
+    import pharmacy_home_observations
+    import pharmacy_visit_tasks
+
+    def observe(visit, key, targets, **changes):
+        values = dict(patient_id=pid, visit_id=visit["visit_id"], visit_version=visit["version"])
+        if not changes:
+            values.update(source="direct", precision="day", observed_at="2025-01-01", place_kind="bag",
+                          place="合成薬袋", timing="morning", result="set", targets=targets)
+        body = dict(actor=actor, request_key=f"{int(time.time() * 1000)}-synthetic-handoff-{key}",
+                    values=values, expected_version=int(bool(changes)), **changes)
+        return pharmacy_api.write(db, "home-observation.save", body, actor=actor, staff_id=actor, registry=kit.REGISTRY)["record"]
+
+    with _at("2025-01-01T09:00"):
+        actor, pid = kit.staff_and_patient(db)
+        header = _save(db, actor, pid, hospital="合成病院", discharged_on="2025-01-01")
+        rx = pharmacy_prescriptions.create(db, dict(patient_id=pid, issued_on="2025-01-01", lines=[line(days=7)]), actor=actor)
+        residual = pharmacy_api.write(db, "residual.save", dict(values=dict(patient_id=pid, drug_name="合成残薬")),
+                                      actor=actor, registry=kit.REGISTRY)["record"]
+        targets = pharmacy_api.read(db, "home-observations", {"patient": pid}, registry=kit.REGISTRY)["targets"]
+        selected = [{k: t[k] for k in (*pharmacy_home_observations._IDS, "digest")} for t in targets]
+        origin = _visit(db, actor, pid, "2025-01-01", status="planned")
+        other = _visit(db, actor, pid, "2025-01-01", status="planned")
+        saved = []
+        for index, links in enumerate(([selected[0]], [selected[1]], [], [], [])):
+            observation = observe(other if index == 3 else origin, index, links)
+            saved.append(observation["observation_id"])
+            _save(db, actor, pid, header=header, drug="合成錠", state="excluded", reason="合成理由",
+                  observation_id=saved[-1], observation_version=1)
+        _visit(db, actor, pid, "2025-01-02", actual_start_time="09:30", actual_end_time="10:00")
+    with _at("2025-01-02T09:59:59"):
+        pharmacy_prescriptions.void(db, rx["prescription_id"], "duplicate", "", expected_version=1, actor=actor)
+        kit.visits.update(db, kit.REGISTRY, other["visit_id"], {"status": "cancelled"}, expected_version=1, actor=actor)
+    with _at("2025-01-02T10:00:00"):
+        pharmacy_api.write(db, "residual.remove", dict(item_key=residual["item_key"], expected_version=1, reason="合成理由"),
+                           actor=actor, registry=kit.REGISTRY)
+        observe(origin, "cancel", [], supersedes=saved[2], cancelled=True, reason="合成理由")
+        pharmacy_visit_tasks.save(db, origin["visit_id"], {"paperwork": "done"}, actor=actor, expected_version=1, expected_review=None)
+    with _at("2025-01-02T10:01:00"):
+        kit.visits.update(db, kit.REGISTRY, other["visit_id"], {"status": "planned"}, expected_version=2, actor=actor)
+        kit.visits.update(db, kit.REGISTRY, origin["visit_id"], {"visit_date": "2025-01-03"}, expected_version=2, actor=actor)
+    result = _read(db, pid)
+    assert result["counts"] == discharge.counts(db, pid) == {"pending": 4, "unassigned": 4}
+    assert _totals(result["handoff_counts"][0]) == (0, 2, 2)
+
+
+def test_d05_batched_reads_do_not_grow_with_the_number_of_links_or_visits(db):
+    def read_count(expected):
+        reads = []
+        db.set_trace_callback(lambda sql: reads.append(1) if sql.lstrip().startswith(("SELECT", "WITH")) else None)
+        try:
+            result = _read(db, pid)
+        finally:
+            db.set_trace_callback(None)
+        assert [_totals(r) for r in result["handoff_counts"]] == [(0, 0, 0)] * expected
+        return len(reads)
+
+    with _at("2025-01-01T08:00"):
+        actor, pid = kit.staff_and_patient(db)
+        for day in range(1, 9):
+            date = f"2025-01-{day:02}"
+            header = _save(db, actor, pid, hospital="合成病院", discharged_on=date)
+            rx = pharmacy_prescriptions.create(db, dict(patient_id=pid, issued_on=date, lines=[line(days=7)]), actor=actor)
+            owner = kit.staff(db, actor)["staff_id"]
+            _save(db, actor, pid, header=header, drug="合成錠", state="excluded", reason="合成理由", owner_id=owner,
+                  prescription_id=rx["prescription_id"], prescription_version=1, position=1)
+            _visit(db, actor, pid, date, actual_start_time="09:30", actual_end_time="10:00")
+            with _at("2025-01-09T09:00"):
+                pharmacy_prescriptions.void(db, rx["prescription_id"], "duplicate", "", expected_version=1, actor=actor)
+                pharmacy_prescriptions.restore(db, rx["prescription_id"], "合成の取消訂正", expected_version=2, actor=actor)
+                kit.records.update(db, "staff", owner, {"active": False}, expected_version=1, actor=actor, registry=kit.REGISTRY)
+                if day == 1:
+                    single = read_count(1)
+    assert read_count(8) == single > 0
+
+
+def test_d05_missing_source_history_does_not_guess_from_the_current_edition(db):
+    with _at("2025-01-01T09:00"):
+        actor, pid = kit.staff_and_patient(db)
+        header = _save(db, actor, pid, hospital="合成病院", discharged_on="2025-01-01")
+        rx = pharmacy_prescriptions.create(db, dict(patient_id=pid, issued_on="2025-01-01", lines=[line(days=7)]), actor=actor)
+        _save(db, actor, pid, header=header, drug="合成錠", state="excluded", reason="合成理由",
+              prescription_id=rx["prescription_id"], prescription_version=1, position=1)
+        _visit(db, actor, pid, "2025-01-02", actual_start_time="09:30", actual_end_time="10:00")
+    # A legacy ledger may lack the edit that tells us when version 2 replaced version 1.
+    with _at("2025-01-03T09:00"):
+        db.execute("UPDATE pharmacy_prescriptions SET version=3,updated_at=? WHERE prescription_id=?",
+                   (time.time(), rx["prescription_id"]))
+    result = _read(db, pid)
+    assert result["counts"] == {"pending": 1, "unassigned": 1}
+    assert _totals(result["handoff_counts"][0]) == (0, 0, 1)
 
 
 def test_d05_first_visit_uses_line_and_staff_versions_at_completion(db):
@@ -280,8 +478,6 @@ def test_discharge_migration_reopen_and_rollback(tmp_path):
 def test_conference_and_post_are_version_bound_and_do_not_load_with_sheet(db):
     from types import SimpleNamespace
 
-    import homecare_meetings
-
     actor, pid = kit.staff_and_patient(db)
     with homecare_store.transaction(db):
         meeting = homecare_meetings.create_tx(db, kit.REGISTRY, pid, {
@@ -309,17 +505,25 @@ def test_conference_and_post_are_version_bound_and_do_not_load_with_sheet(db):
     assert options["meetings"][0]["meeting_id"] == meeting["meeting_id"]
     source = options["posts"]["items"][0]
     ref = {k: source[k] for k in ("kind", "source_id", "row_key", "source_version")}
-    header = save(hospital="合成病院", meeting_id=meeting["meeting_id"], meeting_version=meeting["version"], post=ref)
-    line = dict(transition_id=header["root_id"], transition_version=1, state="excluded", reason="合成対象外", drug="合成薬")
-    save(**line)
+    with _at("2026-12-27T09:00"):
+        header = save(hospital="合成病院", discharged_on="2026-12-27", meeting_id=meeting["meeting_id"],
+                      meeting_version=meeting["version"], post=ref)
+        line = dict(transition_id=header["root_id"], transition_version=1, state="excluded", reason="合成対象外", drug="合成薬")
+        save(**line)
+        _visit(db, actor, pid, "2026-12-27", actual_start_time="10:00", actual_end_time="10:30")
     calls.clear()
     assert pharmacy_previsit.sheet(db, pid)["discharge"] == {"pending": 0, "unassigned": 0, "verify_posts": 1}
     assert not calls
-    assert read()["counts"]["pending"] == 0
+    with _at("2026-12-27T11:00"):
+        current = read()
+    assert current["counts"]["pending"] == 0
+    assert _totals(current["handoff_counts"][0]) == (0, 0, 1)
     assert read(post=header["root_id"], version=1)["text"] == "合成の原文"
     binding = "synthetic-correction"
-    revised = read()
+    with _at("2026-12-27T11:00"):
+        revised = read()
     assert revised["counts"]["pending"] == 1
+    assert revised["handoff_counts"] == current["handoff_counts"]
     assert "post" not in revised["items"][-1]["details"]
     with pytest.raises(homecare_store.Conflict):
         save(**line)

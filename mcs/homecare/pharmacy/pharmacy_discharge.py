@@ -23,14 +23,17 @@ _LINE = ("drug", "before", "instruction", "observed", "used", "strength", "form"
 _LINKS = ("prescription_id", "prescription_version", "position", "inquiry_id", "inquiry_version")
 _CURRENT = """NOT EXISTS (SELECT 1 FROM pharmacy_discharge_entries newer WHERE newer.previous_id=e.entry_id)"""
 # Recompute on every read. A linked inquiry changing, even to answered, cannot confirm a line.
-_JOINS = """
- FROM pharmacy_discharge_entries e
- LEFT JOIN pharmacy_prescriptions p ON p.prescription_id=e.prescription_id AND p.patient_id=e.patient_id
- LEFT JOIN pharmacy_discharge_entries origin ON origin.entry_id=(
+_INQUIRY_JOIN = """
+ LEFT JOIN pharmacy_discharge_entries origin ON origin.entry_id=CASE WHEN e.inquiry_id IS NOT NULL THEN (
     SELECT first.entry_id FROM pharmacy_discharge_entries first
-    WHERE first.patient_id=e.patient_id AND first.inquiry_id=e.inquiry_id ORDER BY first.entry_id LIMIT 1)
+    WHERE first.patient_id=e.patient_id AND first.inquiry_id=e.inquiry_id ORDER BY first.entry_id LIMIT 1) END
  LEFT JOIN pharmacy_inquiries i ON i.inquiry_id=e.inquiry_id AND i.patient_id=e.patient_id
     AND origin.transition_id=e.transition_id AND coalesce(origin.original_id,origin.entry_id)=coalesce(e.original_id,e.entry_id)
+"""
+_JOINS = f"""
+ FROM pharmacy_discharge_entries e
+ LEFT JOIN pharmacy_prescriptions p ON p.prescription_id=e.prescription_id AND p.patient_id=e.patient_id
+ {_INQUIRY_JOIN}
  LEFT JOIN staff s ON s.staff_id=e.owner_id
  LEFT JOIN pharmacy_discharge_entries h ON h.entry_id=CASE
    WHEN e.transition_id IS NULL THEN e.entry_id WHEN e.transition_version=1 THEN e.transition_id
@@ -160,23 +163,24 @@ def _handoff_counts(db, patient, rows):
     return list(result.values())
 
 
-def _count_at_handoff(db, patient, windows, result):
-    # The writer checks an active owner on each revision. A later staff change must not
-    # retroactively turn an assigned handoff into an unassigned one (or vice versa).
-    for row in db.execute("""
+def _handoff_rows(db, patient, windows):
+    """Read only the revisions in the visit windows, including links retired since then."""
+    return db.execute(f"""
         WITH windows AS (
             SELECT json_extract(value,'$[0]') AS root,json_extract(value,'$[1]') AS earliest,
                    json_extract(value,'$[2]') AS latest FROM json_each(?))
-        SELECT w.root,h.version AS at_version,h.created_at>=w.earliest AS header_uncertain,
-               e.state,e.transition_version,e.created_at>=w.earliest AS uncertain,
-               CASE WHEN e.owner_id IS NULL THEN 0 WHEN s.updated_at<w.earliest THEN s.active
-                    WHEN EXISTS (SELECT 1 FROM audit_events a WHERE a.kind='staff.update' AND a.entity_id=e.owner_id
-                                 AND a.at>=w.earliest AND a.at<w.latest
-                                 AND json_extract(a.before_json,'$.active') IS NOT json_extract(a.after_json,'$.active'))
-                    THEN NULL
-                    ELSE (SELECT json_extract(a.before_json,'$.active') FROM audit_events a
-                          WHERE a.kind='staff.update' AND a.entity_id=e.owner_id AND a.at>=w.earliest
-                          ORDER BY a.at,a.event_id LIMIT 1) END AS active
+        SELECT w.*,h.version AS at_version,h.created_at>=w.earliest AS header_uncertain,
+               json_extract(h.details,'$.meeting_id') AS meeting_id,json_extract(h.details,'$.meeting_version') AS meeting_version,
+               json_type(h.details,'$.post')='object' AS linked_post,
+               e.state,e.transition_version,e.created_at,e.created_at>=w.earliest AS uncertain,
+               e.owner_id,s.version AS staff_version,s.active,e.prescription_id,e.prescription_version,
+               e.inquiry_id,e.inquiry_version,e.inquiry_id IS NOT NULL AND i.inquiry_id IS NULL AS inquiry_mismatch,
+               json_extract(e.details,'$.observation_id') AS observation_id,n.created_at AS superseded_at,
+               (SELECT json_group_array(json_array(json_extract(t.value,'$.prescription_id'),
+                          json_extract(t.value,'$.prescription_version'),json_extract(t.value,'$.item_key'),
+                          json_extract(t.value,'$.item_version'))) FROM json_each(o.targets) t) AS targets,
+               o.visit_id,o.visit_version,o.recorded_visit_date,v.version AS current_visit_version,
+               CASE WHEN v.status='cancelled' THEN '' ELSE v.visit_date END AS eligible_date
         FROM windows w
         LEFT JOIN pharmacy_discharge_entries h ON h.patient_id=? AND h.created_at<w.latest AND h.entry_id=coalesce((
             SELECT r.entry_id FROM pharmacy_discharge_entries r WHERE r.original_id=w.root
@@ -184,7 +188,155 @@ def _count_at_handoff(db, patient, windows, result):
         LEFT JOIN pharmacy_discharge_entries e ON e.patient_id=? AND e.transition_id=w.root AND e.created_at<w.latest
             AND NOT EXISTS (SELECT 1 FROM pharmacy_discharge_entries n
                             WHERE n.previous_id=e.entry_id AND n.created_at<w.latest)
-        LEFT JOIN staff s ON s.staff_id=e.owner_id""", (json.dumps(windows), patient, patient)):
+        LEFT JOIN staff s ON s.staff_id=e.owner_id
+        {_INQUIRY_JOIN}
+        LEFT JOIN pharmacy_home_observations o ON o.observation_id=json_extract(e.details,'$.observation_id')
+            AND o.patient_id=e.patient_id AND o.version=json_extract(e.details,'$.observation_version') AND o.cancelled=0
+        LEFT JOIN pharmacy_home_observations n ON n.supersedes=o.observation_id AND n.patient_id=e.patient_id
+        LEFT JOIN visits v ON v.visit_id=o.visit_id AND v.patient_id=e.patient_id""",
+                      (json.dumps(windows), patient, patient))
+
+
+# Only the first change to a pinned edition matters, even if a void was later undone.
+_SOURCES = {
+    "meeting": ("patient_meetings", "meeting_id", "kind='core.discharge_conference'", ("meeting.update",)),
+    "prescription": ("pharmacy_prescriptions", "prescription_id", "voided_at IS NULL",
+                     ("pharmacy.prescription.update", "pharmacy.prescription.void", "pharmacy.prescription.restore",
+                      "pharmacy.prescription.confirm-periods")),
+    "inquiry": ("pharmacy_inquiries", "inquiry_id", "status!='withdrawn'",
+                ("pharmacy.inquiry.save", "pharmacy.inquiry.send", "pharmacy.inquiry.answer",
+                 "pharmacy.inquiry.withdraw", "pharmacy.inquiry.resolve")),
+    "item": ("pharmacy_residual_items", "item_key", "removed=0",
+             ("pharmacy.residual.save", "pharmacy.residual.take-back", "pharmacy.residual.remove", "pharmacy.residual.balance")),
+}
+
+
+def _editions(row):
+    for kind in ("meeting", "prescription", "inquiry"):
+        if ident := row[kind + "_id"]:
+            yield kind, ident, row[kind + "_version"]
+    if row["observation_id"]:
+        for rx, version, item, item_version in json.loads(row["targets"]):
+            if rx:
+                yield "prescription", rx, version
+            if item:
+                yield "item", item, item_version
+
+
+def _first_changes(db, patient, editions):
+    """The first replacement is either current or preserved by the following edit's audit.
+
+    Return infinity for an unchanged edition and no timestamp for an untraceable change.
+    """
+    wanted = defaultdict(set)
+    for kind, ident, version in editions:
+        wanted[kind].add((ident, version))
+    changed = {}
+    for kind, pairs in wanted.items():
+        table, key, valid, events = _SOURCES[kind]
+        marks, args = in_values(events)
+        for row in db.execute(f"""
+            WITH refs AS (SELECT json_extract(value,'$[0]') AS id,json_extract(value,'$[1]') AS pinned FROM json_each(?))
+            SELECT id,pinned,version=pinned AND {valid} AS unchanged,
+                   CASE WHEN version=pinned+1 THEN updated_at WHEN version>pinned+1 THEN (
+                       SELECT CASE WHEN count(*)=1 THEN max(json_extract(a.before_json,'$.updated_at')) END
+                       FROM audit_events a WHERE a.kind IN ({marks}) AND a.entity_id=refs.id
+                         AND CASE WHEN json_valid(a.before_json) THEN
+                           json_extract(a.before_json,'$.patient_id')=s.patient_id
+                           AND json_extract(a.before_json,'$.version')=refs.pinned+1 END) END AS changed_at
+            FROM refs CROSS JOIN {table} s WHERE s.{key}=refs.id AND s.patient_id=?""",
+                              (json.dumps(list(pairs)), *args, patient)):
+            changed[kind, row["id"], row["pinned"]] = float("inf") if row["unchanged"] else row["changed_at"]
+    return changed
+
+
+def _status_changes(db, owners, visits):
+    """Only eligibility can change back. Read staff activity and observation visit dates in batches."""
+    changes = defaultdict(list)
+    for kind, ids in (("staff.update", owners), ("visit.update", visits)):
+        if not ids:
+            continue
+        marks, args = in_values(ids)
+        if kind == "staff.update":
+            events = ("staff.update",)
+            field = "json_extract({0},'$.active')"
+        else:
+            events = ("visit.update", "pharmacy.visit-tasks.save")
+            field = "CASE WHEN json_extract({0},'$.status')='cancelled' THEN '' ELSE json_extract({0},'$.visit_date') END"
+        kinds, params = in_values(events)
+        for event in db.execute(f"""
+            SELECT entity_id,kind='pharmacy.visit-tasks.save' AS task_only,json_extract(after_json,'$.updated_at') AS changed_at,
+                   json_extract(before_json,'$.version') AS old_version,json_extract(after_json,'$.version') AS version,
+                   {field.format('before_json')} AS old_value,{field.format('after_json')} AS value
+            FROM audit_events WHERE kind IN ({kinds}) AND entity_id IN ({marks})
+                AND json_valid(before_json) AND json_valid(after_json)
+            ORDER BY event_id""", (*params, *args)):
+            changes[kind, event["entity_id"]].append(event)
+    return changes
+
+
+def _status_at_visit(row, changes, initial, current):
+    """A restore can advance staff.version with neither an audit event nor a new updated_at."""
+    known = initial
+    for event in changes:
+        if event["version"] is None and event["task_only"]:
+            # Tasks recorded on creation do not advance the visit version.
+            continue
+        if type(event["version"]) is not int or event["old_version"] != event["version"] - 1:
+            return None
+        if event["version"] <= initial[0]:
+            continue
+        # A task edit advances the visit version without changing eligibility or date.
+        if event["task_only"]:
+            if event["old_version"] != known[0]:
+                return None
+            known = event["version"], known[1]
+            continue
+        if not isinstance(event["changed_at"], (float, int)):
+            return None
+        if event["changed_at"] >= row["earliest"]:
+            if known != (event["old_version"], event["old_value"]):
+                return None
+            if event["changed_at"] >= row["latest"]:
+                return known[1]
+            if event["old_value"] != event["value"]:
+                return None
+        known = event["version"], event["value"]
+    return known[1] if known == current else None
+
+
+def _pending_at_visit(row, editions, changed, statuses):
+    """A known invalid link reopens the line. A post has no local version timeline."""
+    if (row["state"] not in ("confirmed", "excluded") or row["transition_version"] != row["at_version"]
+            or row["inquiry_mismatch"]):
+        return True
+    stamps = [changed.get(key) for key in editions]
+    uncertain = row["linked_post"]
+    if row["observation_id"] and not row["visit_id"]:
+        uncertain = True
+    elif row["observation_id"]:
+        if row["superseded_at"] is not None:
+            stamps.append(row["superseded_at"])
+        day = _status_at_visit(row, statuses["visit.update", row["visit_id"]],
+                               (row["visit_version"], row["recorded_visit_date"]),
+                               (row["current_visit_version"], row["eligible_date"]))
+        if day is None or not row["recorded_visit_date"]:
+            uncertain = True
+        elif day != row["recorded_visit_date"]:
+            return True
+    for stamp in stamps:
+        if not isinstance(stamp, (float, int)) or stamp < row["created_at"]:
+            uncertain = True
+        elif stamp < row["earliest"]:
+            return True
+        elif stamp < row["latest"]:
+            uncertain = True
+    return None if uncertain else False
+
+
+def _count_at_handoff(db, patient, windows, result):
+    lines = []
+    for row in _handoff_rows(db, patient, windows):
         item = result[row["root"]]
         if row["at_version"] is None or row["header_uncertain"]:
             item.update(status="not_recorded" if row["at_version"] is None else "unknown_time",
@@ -195,10 +347,25 @@ def _count_at_handoff(db, patient, windows, result):
             continue
         if row["uncertain"]:
             item["unknown"] += 1
-        elif row["state"] not in ("confirmed", "excluded") or row["transition_version"] != row["at_version"]:
+        else:
+            lines.append((row, tuple(_editions(row)) if row["state"] in ("confirmed", "excluded") else ()))
+    changed = _first_changes(db, patient, (key for _, refs in lines for key in refs))
+    statuses = _status_changes(db, {r["owner_id"] for r, _ in lines if r["owner_id"] and r["staff_version"] != 1},
+                               {r["visit_id"] for r, _ in lines if r["visit_version"] != r["current_visit_version"]})
+    for row, refs in lines:
+        item = result[row["root"]]
+        pending = _pending_at_visit(row, refs, changed, statuses)
+        if pending is None:
+            item["unknown"] += 1
+        elif pending:
+            # Every assignment was checked against an active staff record when the line was written.
+            active = 0
+            if row["owner_id"]:
+                active = _status_at_visit(row, statuses["staff.update", row["owner_id"]], (1, 1),
+                                          (row["staff_version"], row["active"]))
             item["unchecked"] += row["state"] == "unchecked"
-            item["unassigned"] += row["active"] == 0
-            item["unknown"] += row["active"] is None
+            item["unassigned"] += active == 0
+            item["unknown"] += active is None
 
 
 def _rows(db, patient_id, *, history=None):
