@@ -150,7 +150,7 @@ def test_only_an_already_confirmed_id_can_be_recovered_after_config_save_failure
     with pytest.raises(mcs_tenant.TenantError):
         mcs_tenant.validate_config(tmp_path, BASE)
     other = {"mcs_login_id": FOREIGN["mcs_login_id"]}
-    with pytest.raises(mcs_tenant.TenantError):
+    with pytest.raises(mcs_tenant.TenantError, match="テナント種別・事業所・共有MCSアカウント"):
         mcs_tenant.restore_confirmed_id(tmp_path, other)
     assert "mcs_account_user_id" not in other
     for value in ({"mcs_account_user_id": 91002}, {"stamps": {"account_user_id": 91002}}):

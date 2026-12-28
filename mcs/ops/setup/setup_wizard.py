@@ -169,7 +169,7 @@ WIZARD = [
         ("runtime_mode", "choice:hermes,standalone", "hermes",
          "MCSの実行方法を選んでください", None),
         ("mcs_login_id", "req", None,
-         "薬局で共有するMCSのログインID（入力は非表示です。パスワードはここに入力しません）"
+         "事業所で共有するMCSのログインID（入力は非表示です。パスワードはここに入力しません）"
          "\n  保存後は別の共有MCSアカウントに変更できません。", None),
     ]),
     ("外部チャットへの通知（任意）", [
@@ -1359,17 +1359,16 @@ def _preview_cloud_transfers(cfg, key_presence, transfer_status, semantic, shown
 
 def show_tenant_scope(*, tenant_bound=True) -> None:
     """Explain the same device and account boundary for interactive and unattended setup."""
+    _tell("  1台のMacに登録できるのは1テナントです。"
+          "\n  現在のテナント種別は「薬局」のみです。"
+          "\n  登録後はテナント種別・事業所・共有MCSアカウントを変更できません。")
     if not tenant_bound:
-        _tell("  このMacは事業所の端末として未登録です。今回の設定変更では登録しません。"
+        _tell("  このMacはテナント未登録です。今回の設定変更では登録しません。"
               "\n  未登録でも共有MCSアカウントは切り替えられません。"
-              "\n  同じアカウントで薬局専用の端末として登録すると、事業所も職種も変更できません。"
-              "\n  登録する場合だけ次のコマンドを実行してください。"
+              "\n  同じアカウントで登録する場合だけ次のコマンドを実行してください。"
               "\n    mcs setup init --register-device")
         return
-    _tell("  このMacは1つの薬局専用です。"
-          "\n  初期設定後は事業所も職種も変更できません。"
-          "\n  共有MCSアカウントも切り替えられません。"
-          "\n  同じ職員の認証情報の更新も職員交代もできます。")
+    _tell("  同じ職員の認証情報の更新も職員交代もできます。")
 
 
 def selected_login_step(cfg) -> tuple[str, str] | None:
@@ -1536,20 +1535,21 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     _tell(_stamp_summary(cfg))
     if selection is None:
         _tell("  保存する操作: config.json、入力・環境で渡されたMCSパスワードのKeychainと本人用.env、"
-              "渡された追加解析キーの.env保存。辞書は続く専用手順で選択・承認後に作成します。")
+              "渡された追加解析キーの.env保存。")
     else:
         _tell("  設定を config.json に保存します。")
         if first_login:
             _tell("  入力または環境変数で渡されたMCSパスワードをKeychainと本人用の.envに保存します。")
-        if "dictionary" in selection.sections:
-            _tell("  設定済みの医薬品辞書を引き継ぎます。" if cfg.get("drug_map") is not None else
-                  "  医薬品辞書は続く手順で利用条件と採用方針を確認します。照合には承認が必要です。")
         if "keys" in selection.sections:
             _tell("  設定の保存後、提供元ごとにAPIキーを入力できます。保存を確認したキーだけを本人用の.envに保存します。"
                   "\n  環境変数のAPIキーは取り込みません。"
                   "\n  登録すると施設の許可と設定に応じて、患者情報の外部送信や利用料金が発生する場合があります。")
         if "guidance" in selection.sections:
             _tell("  CSDCは案内の表示方法だけを保存します。登録と送信には別途同意が必要です。")
+    if selection is None or "dictionary" in selection.sections:
+        _tell("  設定済みの医薬品辞書を引き継ぎます。" if cfg.get("drug_map") is not None else
+              "  医薬品辞書の照合は既定でオンです。続く手順で利用条件と採用方針を確認します。"
+              "照合には承認が必要です。辞書を作らない選択もできます。")
     if not connect:
         _tell("  外部通知の接続設定やチャンネル作成は行いません。")
     elif mode == "hermes" and interactive in ("slack", "discord"):
@@ -1581,11 +1581,11 @@ def wizard_drug_map(cfg: dict, step: int, *, home) -> None:
     except (ValueError, OSError):
         _tell(f"\n【手順 {step}】医薬品辞書\n  同梱の公式医薬品マスターを読めないため、辞書の設定は省略します。")
         return
-    _tell(f"\n【手順 {step}】医薬品辞書（同梱の公式医薬品マスターで薬剤名を照合）"
-          f"\n  同梱の公式医薬品マスター（版 {manifest['edition']}）から私有辞書を作成し、"
-          "投稿に書かれた薬剤名を辞書と照合して候補を表示します。"
+    _tell(f"\n【手順 {step}】医薬品辞書（薬剤名の照合は既定でオン）"
+          f"\n  出典は厚生労働省の医薬品マスター（{manifest['edition']}版、{manifest['rows']:,}件）です。"
+          "\n  まちそいがこのMacで原本を加工して辞書を作り、投稿の薬剤名と照合して候補を表示します。"
           "\n  利用条件の確認と採用の承認は運用者の入力として記録します。自動では埋めません。"
-          f"\n  利用条件: {manifest['terms']['url']}")
+          f"\n  利用条件: {terminal_value(manifest['terms']['url'])}")
     if not ask("drug_map.bundled", "bool", True,
                 "同梱の公式医薬品マスターで薬剤名を照合する", None):
         _tell("  辞書は設定しません。後から ~/.local/bin/mcs setup init で辞書の設定を選べます。")
@@ -1612,8 +1612,13 @@ def wizard_drug_map(cfg: dict, step: int, *, home) -> None:
     args = SimpleNamespace(terms_checked_on=checked, confirmed_by=confirmed,
                            approved_by=confirmed if approve else None, terms_record=None)
     try:
-        out = mcs_drug.install_bundled(args, directory=mcs_drug.BUNDLE, home=home)
+        out = mcs_drug.install_bundled(args, directory=mcs_drug.BUNDLE, home=home,
+                                       reviewed_manifest=manifest)
     except (ValueError, OSError) as error:
+        if getattr(error, "code", None) == "bundle_changed_during_review":
+            _tell("  確認中に同梱の医薬品マスターの情報が変わりました。辞書は作成せず、照合も始めません。"
+                  "\n  更新が完了した後に mcs setup init --sections dictionary で再確認してください。")
+            return
         _tell(f"  辞書を作成できませんでした（{error}）。照合は有効になっていません。"
               "\n  設定は変更せず続行します。原因を確認してから ~/.local/bin/mcs setup をもう一度実行し、"
               "医薬品辞書の質問に答えてください。")

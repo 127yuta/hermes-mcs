@@ -779,7 +779,7 @@ def main(argv: list[str] | None = None) -> int:
         p = sub.add_parser(action, allow_abbrev=False)
         p.add_argument("--destination", required=True)
         p.add_argument("--inherit-registration", metavar="PATH",
-                       help="未登録の新しいMacに同じ薬局の登録を引き継ぐ場合だけ、登録証の控えの絶対パスを指定")
+                       help="未登録の新しいMacに同じテナントの登録を引き継ぐ場合だけ、登録証の控えの絶対パスを指定")
         if action != "resume":
             p.add_argument("--source-sha256", required=True)
         if action != "plan":

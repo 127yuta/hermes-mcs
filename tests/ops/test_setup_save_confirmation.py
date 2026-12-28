@@ -12,10 +12,20 @@ import setup_wizard
 from test_mcs_setup import _init_env
 
 
-def _assert_tenant_scope(output):
-    for line in ("このMacは1つの薬局専用", "初期設定後は事業所も職種も変更できません",
-                 "共有MCSアカウントも切り替えられません", "同じ職員の認証情報の更新も職員交代もできます"):
+def _assert_tenant_scope(output, *, registered=True):
+    for line in ("1台のMacに登録できるのは1テナントです", "現在のテナント種別は「薬局」のみです",
+                 "登録後はテナント種別・事業所・共有MCSアカウントを変更できません"):
         assert output.count(line) == 1
+    assert "このMacは1つの薬局専用" not in output
+    assert "事業所も職種も変更できません" not in output
+    if registered:
+        assert output.count("同じ職員の認証情報の更新も職員交代もできます") == 1
+        assert "今回の設定変更では登録しません" not in output
+    else:
+        assert "未登録" in output and "今回の設定変更では登録しません" in output
+        assert "未登録でも共有MCSアカウントは切り替えられません" in output
+        assert "mcs setup init --register-device" in output
+        assert "同じ職員の認証情報の更新も職員交代もできます" not in output
 
 
 @pytest.mark.parametrize("answer,expected", [("", False), ("2", False), ("いいえ", False),
@@ -259,12 +269,7 @@ def test_yes_preserves_no_new_questions_contract(monkeypatch, tmp_path, capsys, 
     flags = ["--register-device"] if register else []
     assert mcs_setup.main(["init", "--yes", *flags]) == 0
     assert mcs_tenant.binding_required(tmp_path) is register
-    output = capsys.readouterr().out
-    if register:
-        _assert_tenant_scope(output)
-    else:
-        assert "未登録" in output and "mcs setup init --register-device" in output
-        assert "このMacは1つの薬局専用" not in output
+    _assert_tenant_scope(capsys.readouterr().out, registered=register)
 
 
 def test_device_registration_cannot_be_abbreviated(capsys):
@@ -329,10 +334,7 @@ def test_interactive_initial_login_and_legacy_registration(monkeypatch, tmp_path
     saved = json.loads(path.read_text())
     assert saved["mcs_login_id"] == login and saved["self_posts"] is True
     assert mcs_tenant.binding_required(tmp_path) is (case != "legacy")
-    if case == "legacy":
-        assert "未登録" in output and "mcs setup init --register-device" in output
-    else:
-        _assert_tenant_scope(output)
+    _assert_tenant_scope(output, registered=case != "legacy")
     if case == "recover":
         assert saved["mcs_account_user_id"] == 434521
         assert mcs_tenant.tenant_id(tmp_path) == previous

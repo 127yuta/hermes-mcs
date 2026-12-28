@@ -222,6 +222,9 @@ def test_noninteractive_help_explains_hidden_password_environment(capsys, monkey
     assert '"$MCS_SETUP_LOGIN_ID" != "$MCS_SETUP_LOGIN_CHECK"' in re.sub(r"\\\n[ \t]*", "", script)
     assert "--notify-target off" in output and "元と同じ共有MCSログインID" in output
     assert "--register-device" in output
+    help_text = "".join(output.split())
+    assert "現在のテナント種別は「薬局」のみです" in help_text
+    assert "登録後はテナント種別・事業所・共有MCSアカウントを変更できません" in help_text
 
     # Run the actual wrapped text. An unintended newline can break a test or
     # turn the rest of a command into a separate command when pasted.

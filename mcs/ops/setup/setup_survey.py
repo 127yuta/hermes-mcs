@@ -5,10 +5,12 @@ import json
 import sys
 
 from cli_args import print_guidance
+import install_options_contract
 import member_epoch
 from setup_sections import SECTIONS
 
-_INTRO = ("このMacは1薬局専用です。登録後は事業所と共有MCSアカウントを変更できません。"
+_INTRO = ("1台のMacに登録できるのは1テナントです。現在のテナント種別は「薬局」のみです。"
+          "登録後はテナント種別・事業所・共有MCSアカウントを変更できません。"
           "回答は保存しません。導入、更新、外部送信、費用の発生にはそれぞれ別の確認が必要です。")
 _LATER = "後で決める"
 _CONFIGURE = {"keep": "現在の設定・未設定の項目の既定値を使う",
@@ -43,7 +45,8 @@ _HINTS = {
     "signals": "確認する投稿の候補や再通知の条件を設定します。",
     "semantic": "Jevを使う場合は本文の外部送信と費用が伴います。未処理分や要約の外部送信先と上限も確認します。",
     "maintenance": "更新を確認する項目と自動復旧の条件を選びます。",
-    "dictionary": "薬剤名の照合に使います。本番辞書の承認は別の手順です。",
+    "dictionary": "同梱の医薬品マスターをこのMacで加工し、投稿の薬剤名と照合します。"
+                  "初期設定で利用条件を確認し、本人が承認してから照合を始めます。",
     "keys": "外部AIを使う場合だけ、本人の端末で入力します。キーは質問票や会話に入力しません。",
     "guidance": "遠隔支援への参加と登録には別の手順が必要です。",
 }
@@ -60,11 +63,25 @@ def _questions(mode, cfg):
             yield _question(key, title, note, "新規導入の選択", {**choices, "later": _LATER})
     for key, (title, roots) in SECTIONS.items():
         choices = _CONFIGURE
+        if key == "dictionary" and mode != "update" and not any(
+                k in cfg for k in ("drug_map", "mcs_login_id", "mcs_account_user_id")):
+            # Enter only includes the dictionary in the interactive handoff.
+            # It cannot approve a dictionary or imply consent on a later update.
+            row = _question(key, title, _HINTS[key], "新規導入の既定はオン",
+                            {"configure": "オンにする（初期設定で確認）",
+                             "keep": "オフのまま辞書を作らずに進む", "later": _LATER})
+            yield {**row, "default": "configure"}
+            continue
         if key == "team":
             value = "オン" if member_epoch.enabled(cfg) else "オフ"
             current = ("指定済み " if "care_team_metadata" in cfg else "未指定、この版の既定は") + value
             choices = {"keep": f"{value}のまま使う", "off" if value == "オン" else "on":
                        "オフにする" if value == "オン" else "オンにする", "later": _LATER}
+        elif key == "dictionary":
+            if "drug_map" in cfg:
+                current = "設定済みの辞書を保持します。照合の状態は mcs drug status で確認できます。"
+            else:
+                current = "未設定。利用する場合は「この機能を設定する」を選んでください。"
         elif not roots:
             current = "本人の端末で確認"
         elif any(root in cfg for root in roots):
@@ -120,7 +137,7 @@ def _plan(mode, answers):
             notes.append("初めてMCSにログインする前に、本人が初期設定の一覧で「参加メンバーの職種の取得」が"
                          "オフになっていることを確かめて保存し、反映を確認してください。")
     after = []
-    if selected or mode == "install":
+    if selected or mode != "update":
         names = ",".join(key for key in SECTIONS if key in selected) or "basic"
         after.append(" ".join(["mcs", "setup", "init", "--sections", names, *preset]))
     for key in _FOLLOW_UP:
@@ -147,7 +164,7 @@ def _parse_answers(values, choices):
 
 def _interview(rows):
     answers = {}
-    print_guidance(_INTRO + "\n番号で回答します。Enterは保留、bは1つ戻る、qは中止です。")
+    print_guidance(_INTRO + "\n番号で回答します。Enterは指定がなければ保留、bは1つ戻る、qは中止です。")
     while len(answers) < len(rows):
         index = len(answers)
         row = rows[index]
@@ -155,6 +172,8 @@ def _interview(rows):
         print_guidance(f"\n{index + 1}/{len(rows)}  {row['title']}\n{row['current']}\n{row['note']}")
         for number, (_, label) in enumerate(options, 1):
             print_guidance(f"  {number}. {label}")
+        if "default" in row:
+            print_guidance(f"  Enterで「{row['choices'][row['default']]}」を選びます。")
         answer = input("選択 > ").strip()
         if answer == "q":
             return None
@@ -163,7 +182,7 @@ def _interview(rows):
                 answers.popitem()
             continue
         if not answer:
-            choice = "later"
+            choice = row.get("default", "later")
         elif answer in {str(n) for n in range(1, len(options) + 1)}:
             choice = options[int(answer) - 1][0]
         else:
@@ -173,12 +192,12 @@ def _interview(rows):
     return answers
 
 
-def _show_plan(plan, rows, answers):
+def _show_plan(plan, rows, answers, mode):
     print_guidance("\n回答のまとめ\n質問票では設定の変更やコマンドの実行はありません。費用もかかりません。")
     kept = []
     for row in rows:
         value = answers[row["id"]]
-        if value == "keep" and row["id"] != "team":
+        if value == "keep" and row["id"] != "team" and "default" not in row:
             kept.append(row["title"])
         elif value != "later":
             print_guidance(f"  {row['title']}　{row['choices'][value]}")
@@ -203,6 +222,8 @@ def _show_plan(plan, rows, answers):
         print_guidance("3. 導入に成功したら、本人がターミナルで次の初期設定に進みます。")
     elif "access" in answers:
         print_guidance("導入は保留です。回答を見直してから、もう一度質問票を開いてください。")
+    elif mode == "resume":
+        print_guidance("保存済みの導入方法をそのまま使います。ソフトの準備が済んでいれば、次の初期設定だけを行います。")
     elif plan["after"]:
         print_guidance("更新が成功した後、本人のターミナルで確認する手順")
     else:
@@ -214,16 +235,26 @@ def _show_plan(plan, rows, answers):
 
 def _survey(args):
     from setup_config_snapshot import _init_config_snapshot
+    mode = args.mode
     try:
         cfg, state = _init_config_snapshot()
         if (state[0] not in ("missing", "valid", "split")
                 or state[0] == "missing" and args.mode == "update"
+                or "install_args" in cfg and not install_options_contract.valid(cfg["install_args"])
                 or "care_team_metadata" in cfg and type(cfg["care_team_metadata"]) is not bool):
             raise ValueError
     except (ValueError, OSError, RecursionError):
         print("現在の設定を確認できません。導入・更新の前に設定を確認してください。", file=sys.stderr)
         return 1
-    rows = list(_questions(args.mode, cfg))
+    if mode == "install":
+        configured = all(isinstance(cfg.get(key), str) and cfg[key].strip()
+                         for key in ("mcs_login_id", "notify_target"))
+        if cfg.get("mcs_account_user_id") or configured:
+            print("設定済みです。変更する項目は mcs update survey で確認してください。", file=sys.stderr)
+            return 1
+        if "install_args" in cfg:
+            mode = "resume"
+    rows = list(_questions(mode, cfg))
     if args.json:
         try:
             answers = _parse_answers(args.answer, {row["id"]: row["choices"] for row in rows})
@@ -231,8 +262,8 @@ def _survey(args):
             print("回答が重複しているか、設問または選択肢が正しくありません。", file=sys.stderr)
             return 2
         next_id = next((row["id"] for row in rows if row["id"] not in answers), None)
-        plan = None if next_id else _plan(args.mode, answers)
-        print(json.dumps({"mode": args.mode, "notice": _INTRO, "questions": rows,
+        plan = None if next_id else _plan(mode, answers)
+        print(json.dumps({"mode": args.mode, "resume": mode == "resume", "notice": _INTRO, "questions": rows,
                           "next": next_id, "plan": plan}, ensure_ascii=False))
         return 0
     if args.answer:
@@ -245,7 +276,7 @@ def _survey(args):
     if answers is None:
         print_guidance("質問を中止しました。設定は変わっていません。")
         return 130
-    _show_plan(_plan(args.mode, answers), rows, answers)
+    _show_plan(_plan(mode, answers), rows, answers, mode)
     return 0
 
 

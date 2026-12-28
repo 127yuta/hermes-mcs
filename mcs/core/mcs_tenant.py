@@ -50,7 +50,7 @@ def should_enroll(root, before, after, *, explicit=False):
     login = after.get("mcs_login_id")
     if not isinstance(login, str) or not login.strip():
         if explicit:
-            raise TenantError("登録する薬局の共有MCSアカウントを指定してください。")
+            raise TenantError("登録する事業所の共有MCSアカウントを指定してください。")
         return False
     if explicit or registration_started(root):
         return True

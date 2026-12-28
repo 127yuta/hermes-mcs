@@ -16,7 +16,7 @@ PENDING = ".machisoi-tenant.pending"
 _DEVICE_DIRECTORY = Path("/Users/Shared/.machisoi-tenant")
 LIMIT = 4096
 INVALID = "この端末の事業所を確認できません。初期設定の記録を確認してください。"
-CHANGED = "この端末では初期設定と異なる事業所やMCSアカウントに切り替えられません。"
+CHANGED = "この端末では初期設定と異なるテナント種別・事業所・共有MCSアカウントに切り替えられません。"
 
 
 class TenantError(ValueError):

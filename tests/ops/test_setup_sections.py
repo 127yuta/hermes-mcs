@@ -191,7 +191,8 @@ def test_review_distinguishes_existing_transfers_from_new_writes(monkeypatch, ca
     assert ("mcs setup browser" in text) is (not access and not confirmed)
     for word in ("Keychain", "独立接続", "専用チャンネル #mcs-matome を作成", "専用Chrome", "辞書は続く"):
         assert word not in text
-    for word in ("slack:C1234567890", "外部AI合計費用上限", "個別のスタンプ操作", "1つの薬局専用"):
+    for word in ("slack:C1234567890", "外部AI合計費用上限", "個別のスタンプ操作",
+                 "1台のMacに登録できるのは1テナント", "テナント種別は「薬局」のみ"):
         assert word in text
     plan = setup_wizard.Selection(2, frozenset({"keys", "notifications", "dictionary", "guidance"}))
     assert not setup_wizard.confirm_save(cfg, plugin_profile=None, key_presence={}, selection=plan, first_login=True)

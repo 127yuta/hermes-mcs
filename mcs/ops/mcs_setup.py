@@ -137,7 +137,7 @@ def _recover_confirmed_account(cfg):
     """A missing config can regain its confirmed account after the wizard supplies the login."""
     try:
         if mcs_tenant.restore_confirmed_id(HOME, cfg):
-            print("この端末で確認済みの薬局のMCSアカウントを使って、初期設定を再開します。")
+            print("この端末で確認済みの共有MCSアカウントを使って、初期設定を再開します。")
     except mcs_tenant.TenantError as error:
         print(f"初期設定: {error} 今回の設定は保存していません。")
         return False
@@ -1118,12 +1118,14 @@ _INIT_GUIDE = r"""対話なしで設定する場合（bash / zsh）
 ログインIDとパスワードをコマンドへ直接書かず、本人が端末でログインIDを2回、パスワードを1回入力します。
 入力中の値は表示されません。入力のたびにEnterを押してください。
 入力した値はシェルのコマンド履歴に残りません。
-薬局で共有するMCSのログインIDを指定します。初期設定後は別のアカウントに切り替えられません。
+1台のMacに登録できるのは1テナントです。現在のテナント種別は「薬局」のみです。
+事業所で共有するMCSのログインIDを指定します。
+登録後はテナント種別・事業所・共有MCSアカウントを変更できません。
 新規設定では外部チャットには通知しません。
 
 (
   set +x
-  printf '薬局の共有MCSログインID\n'
+  printf '事業所の共有MCSログインID\n'
   IFS= read -r -s MCS_SETUP_LOGIN_ID ||
     exit 1
   printf '\n同じIDをもう一度入力\n'
@@ -1197,11 +1199,12 @@ def build_parser() -> argparse.ArgumentParser:
         description="mcs setup と同じ操作です。1 推奨、2 詳細、3 必要な機能を選ぶ、から進め方を選びます。"
                     "\n機能の説明と導入後の手順\n  mcs setup guide",
         epilog=_INIT_GUIDE)
-    p.add_argument("--login-id", help="薬局で共有するMCSのログインID")
+    p.add_argument("--login-id", help="事業所で共有するMCSのログインID")
     p.add_argument("--sections", metavar="機能", help="質問票で選んだ機能に絞って対話設定します（例 team,ocr）。"
                    "基本設定だけなら basic。選ばなかった機能は現在の設定を引き継ぎます")
     p.add_argument("--register-device", action="store_true",
-                   help="利用中の未登録のMacを同じMCSアカウントで薬局専用に登録します。登録後は事業所も職種も変更できません")
+                   help="利用中の未登録のMacに、同じ共有MCSアカウントでテナントを登録します。"
+                        "登録後はテナント種別・事業所・共有MCSアカウントを変更できません")
     p.add_argument("--runtime-mode", choices=("hermes", "standalone"),
                    help='実行方法を指定します（省略すると現在の設定を保持）')
     p.add_argument("--recovery-python",

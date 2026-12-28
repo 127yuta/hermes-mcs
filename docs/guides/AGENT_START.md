@@ -2,12 +2,12 @@
 
 導入・更新・復旧を頼まれたAIエージェントは、まず次の表でこのMacの状態を確かめてください。新規導入と通常の更新では、該当する手順書を最初から読み、実行前に[機能ごとの質問票](SETUP_QUESTIONNAIRE.md)を使います。途中からの再開や復旧では、前回の記録を確かめて該当する手順に戻ります。
 
-初期設定で使える業態は薬局だけです。**1台のMacを1つの薬局（テナント）に固定します。** 登録後に別の事業所、業態、共有MCSアカウントへ切り替えることはできません。同じ薬局の職員が交代しても、薬局の登録はそのまま使います。更新や復旧で所属を確認できない場合は、登録記録を消したり別の薬局として初期設定をやり直したりしないでください。
+**1台のMacに登録できるのは1テナントです。** 現在のテナント種別は「薬局」のみです。登録後はテナント種別・事業所・共有MCSアカウントを変更できません。同じ事業所で職員が交代しても、テナントの登録はそのまま使います。更新や復旧で所属を確認できない場合は、登録記録を消したり別のテナントとして初期設定をやり直したりしないでください。
 
 | このMacの状態 | 従う手順書 |
 |---|---|
-| Macの交換・故障・紛失で、同じ薬局の台帳を新しいMacに戻す（新しいMacが空でもこの行を優先） | 最初に[バックアップからの復元](BACKUP.md#lost-terminal)へ進む。`resume` が成功するまで `install.sh` も初期設定（`mcs setup`）も実行しない |
-| 薬局の登録がなく、`~/.mcs/config.json` も `~/.mcs-recovery/repo_path` も無い（新規） | [SETUP_AGENT.md](SETUP_AGENT.md)（[raw](https://raw.githubusercontent.com/127yuta/machisoi/main/docs/guides/SETUP_AGENT.md)）。一時フォルダに取得した場合は [LOCAL_AGENT_INSTALL.md](LOCAL_AGENT_INSTALL.md) |
+| Macの交換・故障・紛失で、同じテナントの台帳を新しいMacに戻す（新しいMacが空でもこの行を優先） | 最初に[バックアップからの復元](BACKUP.md#lost-terminal)へ進む。`resume` が成功するまで `install.sh` も初期設定（`mcs setup`）も実行しない |
+| テナントの登録がなく、`~/.mcs/config.json` も `~/.mcs-recovery/repo_path` も無い（新規） | [SETUP_AGENT.md](SETUP_AGENT.md)（[raw](https://raw.githubusercontent.com/127yuta/machisoi/main/docs/guides/SETUP_AGENT.md)）。一時フォルダに取得した場合は [LOCAL_AGENT_INSTALL.md](LOCAL_AGENT_INSTALL.md) |
 | 上の状態で、前回の導入が途中で止まっている（`~/.mcs` や前回の checkout が残っている） | 新しく clone せず、前回と同じ checkout で、同じ導入コマンドを同じ引数で再実行する。エラーで止まったときの次の操作は [SETUP_AGENT.md の「0. エージェントへの実行契約」](SETUP_AGENT.md#0-エージェントへの実行契約最初に読むこと)にある。`scripts/install_local.py` で導入していて1行のコマンドが表示された場合は、それを実行する（[LOCAL_AGENT_INSTALL.md](LOCAL_AGENT_INSTALL.md)）。`--dry-run` などの確認だけの指定では、導入は進まない。`~/.mcs` の中のファイルは削除・編集しない |
 | 設定ファイルはあるが、ソフトの準備が終わっていない（導入コマンドが `ソフトの準備が完了しました` を表示せずに止まった、または `~/.mcs/data/install_progress.json` の `status` が `running`） | 導入コマンドが実行中でないことを確かめ、上の行と同じように再実行する。記録の `invocation` が `update` の場合は、「更新が途中で止まった」の行に従う |
 | ソフトの準備は終わり、初期設定が未完了 | 同じ checkout で、[SETUP_AGENT.md](SETUP_AGENT.md) の初期設定から再開する。設定ファイルがあるだけでは、導入完了と判断しない |

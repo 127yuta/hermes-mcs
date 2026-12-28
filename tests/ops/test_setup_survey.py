@@ -59,7 +59,7 @@ def test_first_install_answers_generate_only_selected_steps(config, capsys):
     assert not plan["before_update"] and not plan["deferred"]
     assert plan["install_options"] == ["--mode", "standalone", "--with-tailscale", "--without-yomitoku",
                                        "--defer-setup"]
-    assert plan["after"] == ["mcs setup init --sections team,ocr --set care_team_metadata=false",
+    assert plan["after"] == ["mcs setup init --sections team,ocr,dictionary --set care_team_metadata=false",
                              "mcs setup guide backup"]
     assert "ログインする前" in "".join(plan["notes"])
     assert "「参加メンバーの職種の取得」がオフ" in "".join(plan["notes"])
@@ -74,7 +74,58 @@ def test_review_options_do_not_assume_consent(config, capsys):
     plan = _json(capsys, "install", *_answers(rows, model="off", services="off", recovery="off", access="off"))["plan"]
     assert plan["install_options"] == ["--mode", "standalone", "--without-tailscale", "--no-llm",
                                        "--without-yomitoku", "--no-services", "--no-recovery", "--defer-setup"]
+    assert plan["after"] == ["mcs setup init --sections dictionary"]
+
+
+@pytest.mark.parametrize("choice", ["keep", "later"])
+def test_optional_dictionary_is_never_added_after_declining_or_deferring(config, capsys, choice):
+    rows = _json(capsys, "install")["questions"]
+    assert [row["id"] for row in rows if row.get("default") == "configure"] == ["dictionary"]
+    incomplete = _answers([row for row in rows if row["id"] != "dictionary"])
+    pending = _json(capsys, "install", *incomplete)
+    assert pending["next"] == "dictionary" and pending["plan"] is None
+    plan = _json(capsys, "install", *incomplete, f"dictionary={choice}")["plan"]
     assert plan["after"] == ["mcs setup init --sections basic"]
+    assert plan["deferred"] == (["dictionary"] if choice == "later" else [])
+    assert not config.exists()
+
+
+@pytest.mark.parametrize("args", [[], ["--no-plugin", "--no-llm"]])
+def test_install_survey_resumes_setup_without_reinstall_or_implicit_save(config, capsys, monkeypatch, args):
+    original = json.dumps({"runtime_mode": "standalone", "install_args": args})
+    config.write_text(original)
+    data = _json(capsys, "install")
+    rows = data["questions"]
+    assert data["resume"] and len(rows) == 16 and data["next"] == "collection"
+    plan = _json(capsys, "install", *_answers(rows, team="off"))["plan"]
+    assert not plan["install_options"] and not plan["before_update"]
+    assert plan["after"] == ["mcs setup init --sections team,dictionary --set care_team_metadata=false"]
+    _json(capsys, "install", "services=on", rc=2)
+    monkeypatch.setattr("builtins.input", Mock(side_effect=[""] * len(rows)))
+    assert mcs_cli.main(["setup", "survey", "install"]) == 0
+    out = capsys.readouterr().out
+    assert "保存済みの導入方法" in out and "mcs setup init --sections dictionary" in out
+    assert "sh scripts/mcs install" not in out
+    assert config.read_text() == original and list(config.parent.iterdir()) == [config]
+
+
+@pytest.mark.parametrize("cfg", [_connected(), {"install_args": ["--synthetic"]},
+                                 {"mcs_login_id": "synthetic-user", "notify_target": "off"}])
+def test_install_survey_does_not_offer_fresh_install_on_configured_or_invalid_recipe(config, capsys, cfg):
+    original = json.dumps(cfg)
+    config.write_text(original)
+    _json(capsys, "install", rc=1)
+    assert config.read_text() == original
+
+
+def test_dictionary_pin_is_preserved_on_resume_and_update(config, capsys):
+    config.write_text(json.dumps({"install_args": [], "drug_map": {"path": "/synthetic"}}))
+    for mode in ("install", "update"):
+        rows = _json(capsys, mode)["questions"]
+        question = next(row for row in rows if row["id"] == "dictionary")
+        assert "default" not in question and "保持" in question["current"]
+        plan = _json(capsys, mode, *_answers(rows))["plan"]
+        assert plan["after"] == (["mcs setup init --sections basic"] if mode == "install" else [])
 
 
 def test_undecided_install_option_withholds_commands_even_with_selected_settings(config, capsys, monkeypatch):
@@ -185,7 +236,8 @@ def test_interactive_plan_keeps_the_entire_command_on_one_copyable_line(config, 
                                                                        choices, options):
     monkeypatch.setenv("COLUMNS", str(width))
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
-    monkeypatch.setattr("builtins.input", Mock(side_effect=choices + ["2"] * 14 + ["1", "1"]))
+    sections = ["" if key == "dictionary" else "2" for key in setup_sections.SECTIONS]
+    monkeypatch.setattr("builtins.input", Mock(side_effect=choices + sections + ["1", "1"]))
     assert mcs_cli.main(["setup", "survey", "install"]) == 0
     lines = capsys.readouterr().out.splitlines()
     flags = "--mode standalone " + options + " --defer-setup"
