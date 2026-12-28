@@ -440,8 +440,9 @@ def _csv(value, name, *, integer=False):
     return items
 
 
-def _scope_value(key, value):
-    """ID list order is not a routing decision. Leave the saved lists untouched."""
+def _scope_value(scope, key):
+    """Use the connector's default for manual projects and ignore ID order."""
+    value = scope.get(key, False if key == "project_ids_auto" else _MISSING)
     if key.endswith("_ids") and isinstance(value, list):
         return sorted(value, key=mcs_util.canonical)
     return value
@@ -472,7 +473,7 @@ def _scope_changes(cfg, changes, effects, transport, args, overrides):
     if "notify" in overrides or key in overrides:
         explicit = overrides.get(key, _current(overrides, key))
         if not isinstance(explicit, dict) or any(
-                _scope_value(k, explicit.get(k)) != _scope_value(k, value) for k, value in values.items()):
+                _scope_value(explicit, k) != _scope_value(values, k) for k in values):
             raise ValueError(f"{key} と接続範囲の指定が一致しません")
         return
     if _put(changes, cfg, key, {**scope, **values}):
@@ -496,7 +497,7 @@ def _notification_route(cfg):
             fields = (*notify_scope.scope_fields(transport), "allowed_user_ids", "project_ids", "project_ids_auto")
             if transport == "discord":
                 fields += ("allowed_chat_ids", "allowed_role_ids")
-            route[transport] = {key: _scope_value(key, scope[key]) for key in fields if key in scope}
+            route[transport] = {key: _scope_value(scope, key) for key in fields}
     return route
 
 
@@ -529,7 +530,7 @@ def _set_values(items):
     return values
 
 
-def _notify_options(args, overrides):
+def _notify_options(args, overrides, cfg):
     """Resolve explicit member options against an explicit section before filtering no-ops."""
     options = {"notify.interactive": args.notify_card, "notify.preview_privacy": args.preview_privacy,
                "notify.card_thread": _on_off(args.card_thread, "--card-thread") if args.card_thread is not None else None}
@@ -547,6 +548,11 @@ def _notify_options(args, overrides):
         if value is not None:
             notify[member] = value
         overrides.pop(key, None)
+    # The generation belongs to the saved route. Replacing the section without
+    # a counter must not reset it when the effective destination is unchanged.
+    saved_epoch = _current(cfg, "notify.route_epoch")
+    if isinstance(notify, dict) and saved_epoch is not _MISSING:
+        notify.setdefault("route_epoch", saved_epoch)
     return {}
 
 
@@ -555,7 +561,7 @@ def collect_changes(args, cfg):
     changes = {}
     effects = []
     overrides = _set_values(args.set)
-    for key, value in _notify_options(args, overrides).items():
+    for key, value in _notify_options(args, overrides, cfg).items():
         if _put(changes, cfg, key, value, NOTIFY_ABSENT[key.removeprefix("notify.")]):
             effects.append("notification_worker" if key == "notify.interactive" else "notification_cards")
     if args.semantic_mode is not None and "semantic.mode" not in overrides:

@@ -193,6 +193,46 @@ def test_reordering_scope_preserves_epoch_and_requested_order(conf, capsys, epoc
     assert json.loads(conf.read_text())["notify"] == cfg["notify"]
 
 
+@pytest.mark.parametrize("epoch", [4, 10**9])
+@pytest.mark.parametrize("method", ["projects", "section", "both"])
+def test_reordering_manual_projects_with_implicit_defaults_keeps_saved_epoch(receipt_conf, capsys, epoch, method):
+    import settings_ops
+    cfg = json.loads(receipt_conf.read_text())
+    notify = cfg["notify"]
+    notify["route_epoch"] = epoch
+    del notify["slack"]["project_ids_auto"]
+    notify["slack"]["project_ids"] = [101, 102]
+    receipt_conf.write_text(json.dumps(cfg))
+    notify["slack"]["project_ids"].reverse()
+    options = {}
+    if method != "section":
+        options["slack_projects"] = "102,101"
+    if method != "projects":
+        options["set"] = ["notify=" + json.dumps({k: v for k, v in notify.items() if k != "route_epoch"})]
+    args = _args(**options, command_id="11111111-1111-4111-8111-111111111111")
+    assert settings_cli.plan(args) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert "route_epoch" not in plan["effects"]
+    args.expected_config_hash = plan["expected_config_hash"]
+    assert settings_cli.apply_settings(args) == 0
+    saved = json.loads(receipt_conf.read_text())["notify"]
+    assert saved["route_epoch"] == epoch
+    assert saved["slack"]["project_ids"] == [102, 101]
+    assert saved["slack"].get("project_ids_auto", False) is False
+    assert settings_ops.stored_receipt(args.command_id)["settings_apply"]["changes"] == plan["changes"]
+
+
+def test_whole_notify_without_epoch_still_advances_on_effective_project_change(conf):
+    cfg = json.loads(conf.read_text())
+    scope = cfg["notify"]["slack"]
+    del scope["project_ids_auto"]
+    scope["project_ids"] = [101, 102]
+    conf.write_text(json.dumps(cfg))
+    replacement = {"slack": {**scope, "project_ids": [102, 103]}, "interactive": "slack"}
+    assert settings_cli.apply_settings(_args(set=["notify=" + json.dumps(replacement)])) == 0
+    assert json.loads(conf.read_text())["notify"] == {**replacement, "route_epoch": 5}
+
+
 @pytest.mark.parametrize("option,assignment,impact", [
     ({"semantic_mode": "off"}, 'semantic.mode="off"', "external_ai"),
     ({"ocr": "off"}, "attachment_ocr.enabled=false", "ocr"),
