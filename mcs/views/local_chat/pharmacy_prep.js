@@ -542,14 +542,18 @@ function rxPrepEditor(grid, unmark) {
   };
 
   const courseWarning = "用法、日数、回数または服用期間が変わりました。今回の原本で指示を再確認してください。";
+  const unsupported = item => !Object.hasOwn(RX_IX_KINDS, item.kind) || !Object.hasOwn(RX_IX_STATES, item.status);
+  const unreadableWarning = "指示の種類か状態を確認できません。元の指示を残したまま、原本を確認してください。";
+  const targetWarning = "対象の薬・分量・服用時点を原本と照合してください。「やめる」で戻り、変更した内容を確認してから指示を入力し直してください。";
   grid.instructionProblems = (issue, serverFields = []) => {
     if (grid.instructionInput) {
       issue(grid.instructionInput, "複雑な調製・投与指示を「指示を反映」するか、「やめる」を選んでください。");
     }
     grid.instructions.forEach((item, index) => {
       const change = changedTarget(item, namedRows());
-      if (change === "target" || !Object.hasOwn(RX_IX_KINDS, item.kind) || !Object.hasOwn(RX_IX_STATES, item.status)) {
-        issue(itemButtons.get(index + 1) || addButton, "対象の薬や分量が変わったか、服用時点や指示の内容を確認できません。原本に戻すか、指示を外して入力し直してください。",
+      if (change === "target" || unsupported(item)) {
+        issue(itemButtons.get(index + 1) || addButton, unsupported(item) ? unreadableWarning :
+          "対象の薬や分量が変わったか、服用時点を確認できません。原本に戻すか、指示を外して入力し直してください。",
           `追加指示${index + 1}　`, () => open(item.kind, null, item));
       } else if (change === "pca") {
         issue(itemButtons.get(index + 1) || addButton, pcaMessage(item), `追加指示${index + 1}　`, () => open(item.kind, null, item, "reconfirm"));
@@ -633,9 +637,7 @@ function rxPrepEditor(grid, unmark) {
     const openingRows = rows.map(identity);
     const openingGroups = grid.prep.groups.map(group => groupState(group, rows));
     const change = existing && changedTarget(existing, rows);
-    const blocked = existing && (change === "target" || !Object.hasOwn(RX_IX_KINDS, existing.kind) ||
-      !Object.hasOwn(RX_IX_STATES, existing.status));
-    const targetWarning = "対象の薬・分量・服用時点が変わったか、未対応の指示です。原本に戻すか、指示を外して入力し直してください。";
+    const blocked = existing && (unsupported(existing) ? unreadableWarning : change === "target" ? targetWarning : "");
     const scopeSelect = rxSelect("ix_scope", {
       prescription: "処方全体", rp: "剤を指定", line: "薬品行を一括指定",
       ...(grid.prep.groups.length ? {group: "調剤グループ"} : {}),
@@ -766,7 +768,7 @@ function rxPrepEditor(grid, unmark) {
       fields = null;
       collectValue = () => null;
       detailArea.replaceChildren();
-      if (blocked) {warn(targetWarning); return;}
+      if (blocked) {warn(blocked); return;}
       const kind = kindSelect.value;
       if (statusSelect.value !== "confirmed") {
         if (!statusSelect.value) detailArea.append(el("p", (change === "course" ? courseWarning : "原本の指示を確認してください。") +
@@ -818,7 +820,7 @@ function rxPrepEditor(grid, unmark) {
     const apply = () => {
       clearWarning();
       if (blocked || !rxEqual(openingRows, namedRows().map(identity)) || (existing && changedTarget(existing, rows) !== change)) {
-        return warn(targetWarning, scopeSelect);
+        return warn(blocked || targetWarning, scopeSelect);
       }
       if (existing && details.get(existing.kind)?.supported === false) return warn("元の指示をすべて表示できません。「やめる」で戻り、原本を確認してください。");
       if (!statusSelect.value) return warn("原本を確認して指示の状態を選んでください。", statusSelect);

@@ -362,7 +362,10 @@ def test_docs_keep_meta_and_installation_guides_without_running_the_installer_ma
     assert "tests/meta/test_installation_docs.py" in files
     assert "tests/meta/test_install_local.py" in files  # names a guide
     assert "tests/meta/test_install_config_matrix.py" not in files
-    assert not any(name.startswith("tests/meta/test_install_sh") for name in files)
+    # Only the config checks name the local chat guide in the installer's output.
+    assert {name for name in files if name.startswith("tests/meta/test_install_sh")} == {
+        "tests/meta/test_install_sh_config.py",
+    }
     # a docs-only run must stay far smaller than the suite
     everything = [path for path in (ROOT / "tests").rglob("test_*.py")]
     assert len(files) < len(everything) / 4

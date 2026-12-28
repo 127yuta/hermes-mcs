@@ -869,6 +869,22 @@ async function checkPreparationTargetChanges() {
     const editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
     const problem = () => h.run("rxProblems")(form).some(issue => /対象の薬や分量が変わった/.test(issue.text));
     assert.equal(problem(), false);
+    for (const field of ["kind", "status"]) {
+      const saved = grid.instructions[0];
+      const original = saved[field];
+      saved[field] = "future";
+      const warning = /指示の種類か状態を確認できません。元の指示を残したまま/;
+      assert.ok(h.run("rxProblems")(form).some(issue => warning.test(issue.text)));
+      grid.openInstruction(saved.kind, null, saved);
+      assert.match(content(editor), warning);
+      button(editor, "指示を反映").click();
+      assert.equal(editor.hidden, false);
+      assert.match(content(editor), warning);
+      button(editor, "やめる").click();
+      assert.equal(grid.instructions[0], saved);
+      assert.equal(saved[field], "future");
+      saved[field] = original;
+    }
     grid.openInstruction(item.kind, null, grid.instructions[0]);
     edit("合成加工");
     members()[0].checked = false;

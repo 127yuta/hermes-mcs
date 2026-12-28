@@ -67,13 +67,14 @@ def test_homecare_refusals_are_safe_to_log_but_not_patient_summary_diagnostics()
     assert refresh.bounded_quality_detail("bad_request") == "bad_request"
 
 
-def test_patient_view_refusals_are_loggable_only_as_exact_codes():
+def test_patient_view_and_settings_refusals_are_loggable_only_as_exact_codes():
     import mcs_util
     import patient_context_refresh_state as refresh
-    from error_codes import PATIENT_VIEW_ERROR_CODES, SHARED_ERROR_CODES
+    from error_codes import PATIENT_VIEW_ERROR_CODES, SETTINGS_ERROR_CODES, SHARED_ERROR_CODES
 
-    assert SHARED_ERROR_CODES.isdisjoint(PATIENT_VIEW_ERROR_CODES)
-    for code in PATIENT_VIEW_ERROR_CODES:
+    refusals = PATIENT_VIEW_ERROR_CODES | SETTINGS_ERROR_CODES
+    assert SHARED_ERROR_CODES.isdisjoint(refusals)
+    for code in refusals:
         assert mcs_util.safe_error_code(ValueError(code)) == code
         assert mcs_util.safe_error_code(ValueError(code + ": synthetic")) == "ValueError"
         assert refresh.bounded_quality_detail(code) == "unclassified"

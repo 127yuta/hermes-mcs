@@ -228,10 +228,16 @@ CLOUD_ACCOUNTING_ERROR_CODES = frozenset({"cloud_local_restart_refused"})
 PATIENT_VIEW_ERROR_CODES = frozenset({
     "bad_role", "patient_context_link_unverified", "patient_context_read_changed", "patient_context_scope_changed",
 })
+SETTINGS_ERROR_CODES = frozenset({
+    "dictionary_not_confirmed", "invalid_dictionary_settings", "settings_change_required", "settings_key_forbidden",
+    "settings_notification_not_configured", "settings_ocr_not_configured",
+})
 KNOWN_ERROR_CODES = (SHARED_ERROR_CODES | HOMECARE_ERROR_CODES | UPDATE_ERROR_CODES | LLM_OPERATION_CODES
                      | LLM_PLAN_CODES | LLM_TRANSITION_CODES | LLM_RUN_CODES | AI_PROGRESS_ERROR_CODES
-                     | INGEST_ERROR_CODES | CLOUD_ACCOUNTING_ERROR_CODES | PATIENT_VIEW_ERROR_CODES)
+                     | INGEST_ERROR_CODES | CLOUD_ACCOUNTING_ERROR_CODES | PATIENT_VIEW_ERROR_CODES
+                     | SETTINGS_ERROR_CODES)
 
 __all__ = ["KNOWN_ERROR_CODES", "SHARED_ERROR_CODES", "HOMECARE_ERROR_CODES", "UPDATE_ERROR_CODES",
            "LLM_OPERATION_CODES", "LLM_PLAN_CODES", "LLM_RUN_CODES", "LLM_TRANSITION_CODES",
-           "AI_PROGRESS_ERROR_CODES", "INGEST_ERROR_CODES", "CLOUD_ACCOUNTING_ERROR_CODES", "PATIENT_VIEW_ERROR_CODES"]
+           "AI_PROGRESS_ERROR_CODES", "INGEST_ERROR_CODES", "CLOUD_ACCOUNTING_ERROR_CODES", "PATIENT_VIEW_ERROR_CODES",
+           "SETTINGS_ERROR_CODES"]
