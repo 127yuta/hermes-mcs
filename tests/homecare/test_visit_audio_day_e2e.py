@@ -797,9 +797,6 @@ def test_va51_edge_cases_privacy_expiry_reconfirmation_concurrency_and_fault_con
                 },
                 actor=staff_a,
             )
-            rec_am = visit_records.confirm_tx(
-                db, REGISTRY, rec_am["record_id"], expected_version=rec_am["version"], actor=staff_a,
-            )
         ctx_am = tc.prepare_transcript_usage_context(
             db, patient_id=patient_a, visit_id=v_am["visit_id"],
             audio_id=audio_am, transcript_version=1, segment_n=0,
@@ -818,11 +815,14 @@ def test_va51_edge_cases_privacy_expiry_reconfirmation_concurrency_and_fault_con
                 }],
                 operation_id="op-edge-fam-001", actor=staff_a, actor_context=ctx_a, allowed={101}, registry=REGISTRY,
             )["fact_ids"][0]
-            followup.record_selective_reuse_tx(
+            adopted_am = followup.record_selective_reuse_tx(
                 db, patient_id=patient_a, visit_id=v_am["visit_id"], fact_id=f_am,
                 purpose="record", target_id=rec_am["record_id"], target_version=rec_am["version"],
                 field="adherence", start=0, end=len(raw_am),
                 operation_id="op-edge-reuse-am", actor=staff_a, actor_context=ctx_a, allowed={101},
+            )
+            rec_am = visit_records.confirm_tx(
+                db, REGISTRY, rec_am["record_id"], expected_version=adopted_am["target_version"], actor=staff_a,
             )
 
         # (B) 未確定離脱（午後訪問は deferred のまま離脱）＋ 他端末追記の楽観ロック競合
@@ -878,9 +878,10 @@ def test_va51_edge_cases_privacy_expiry_reconfirmation_concurrency_and_fault_con
         assert reconf["invalidates_confirmed_facts"] is False
         rec_reconf = next(i for i in reconf["items"] if i["target_kind"] == "record")
         assert rec_reconf["auto_overwrite_allowed"] is False
-        assert db.execute(
+        adherence_am = db.execute(
             "SELECT adherence FROM pharmacy_visit_records WHERE record_id=?", (rec_am["record_id"],)
-        ).fetchone()[0] == "朝1錠服用中。"
+        ).fetchone()[0]
+        assert adherence_am == f"朝1錠服用中。\n{raw_am}" and "朝2錠" not in adherence_am
 
         # (E) 低メモリ・モデル未導入・音声欠け・役割撤回時の旧業務継続
         # 1) 話者分離同意撤回＋役割クリア
@@ -926,8 +927,9 @@ def test_va51_edge_cases_privacy_expiry_reconfirmation_concurrency_and_fault_con
         assert rec_pm["status"] == "confirmed"
         assert q_next["state"] == "open"
         # 午前確定記録は午後確定によって一切上書きされていない
-        assert db.execute(
+        adherence_am = db.execute(
             "SELECT adherence FROM pharmacy_visit_records WHERE record_id=?", (rec_am["record_id"],)
-        ).fetchone()[0] == "朝1錠服用中。"
+        ).fetchone()[0]
+        assert adherence_am == f"朝1錠服用中。\n{raw_am}" and "朝2錠" not in adherence_am
     finally:
         db.close()
