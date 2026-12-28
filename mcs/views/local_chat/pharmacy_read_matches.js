@@ -6,6 +6,8 @@ function rxMatchSummary(match, issued) {
   const reasons = {
     same_source: "交付日と処方元が同じ",
     same_institution: "交付日と医療機関が同じ（診療科は未確認）",
+    legacy_projection_only: "旧方式の照合値が一致" + (isDayValue(issued) && issued !== match.issued_on
+      ? `（今回の交付日 ${dayLabel(issued)} とは別日）` : ""),
     recent_source: "同じ処方元の処方（調剤日以前）",
     later_dispensed: "紙の交付後に同じ処方元の手帳から登録",
     same_drugs: issued ? "交付日と薬が同じ" : "調剤日と同じ日に交付・薬が同じ",
@@ -43,7 +45,7 @@ function rxMatchButton(patientId, data, current) {
   trigger.updateMatches = next => {
     const matches = Array.isArray(next?.matches) ? next.matches : [];
     const comparison = {matches, more: next?.more_matches, reading: Boolean(next?.record),
-      issued: Boolean(next?.record?.issued_on || next?.header?.issued_on)};
+      issued: next?.record?.issued_on || next?.header?.issued_on};
     trigger.hidden = !matches.length;
     trigger.textContent = matches.some(match => match?.conflict) ? "候補を確認" : "候補を見る";
     const valid = rxMatchScope(patientId, trigger, current);
@@ -225,6 +227,33 @@ const RX_COMPARE_REASONS = {
   unit_conversion: "単位換算で一致",
   product_code: "薬品コード一致",
   usage_and_code: "用法とコード一致",
+  prescribed_only: "処方にのみ記載",
+  dispensed_only: "手帳にのみ記載",
+  ambiguous_target_mapping: "行の対応を特定できません",
+  status_mismatch: "指示の状態が異なります",
+  unconfirmed_processing: "加工の薬剤師確認が未完了",
+  unconfirmed_narcotic_pca: "麻薬PCAの薬剤師確認が未完了",
+  value_mismatch: "記載内容が異なります",
+  amount_mismatch: "数量が異なります",
+  concentration_mismatch: "濃度が異なります",
+  rate_mismatch: "流量が異なります",
+  weight_mismatch: "体重が異なります",
+  bolus_mismatch: "追加投与量が異なります",
+  component_set_mismatch: "構成薬の組み合わせが異なります",
+  component_mismatch: "構成薬の内容が異なります",
+  step_count_mismatch: "段階の数が異なります",
+  different_unit: "単位が異なります",
+  different_time_unit: "時間の単位が異なります",
+  different_basis: "量の基準が異なります",
+  different_rate_basis: "体重あたりの指定が異なります",
+  different_meaning: "数量の意味が異なります",
+  different_representation: "濃度の表し方が異なります",
+  invalid_number: "数値を確認できません",
+  invalid_quantity: "数量を確認できません",
+  invalid_amount: "量を確認できません",
+  invalid_rate: "流量を確認できません",
+  invalid_bolus: "追加投与量を確認できません",
+  invalid_concentration: "濃度を確認できません",
 };
 
 function rxCanConfirmDispensing(explicit = null) {
@@ -254,6 +283,55 @@ function rxFormatFieldValue(value) {
   if (value === null || value === undefined || value === "") return "記載なし";
   if (typeof value === "boolean") return value ? "力価" : "製剤";
   return String(value);
+}
+
+// Single and linked reviews share the target positions and reasons. Never render raw instruction payloads.
+function rxDispensingInstructionItems(comparison, diffItems, sameItems) {
+  if (!comparison) return;
+  const before = diffItems.length;
+  const target = (side, label) => {
+    if (!side) return "";
+    const parts = (side.targets || []).map(({scope, number}) => {
+      if (scope === "prescription") return "全体";
+      if (!Number.isSafeInteger(number) || number < 1) return "対象未確認";
+      const names = {line: `${number}行目`, rp: `剤${number}`, group: `調製グループ${number}`, mix: `混合${number}`};
+      return Object.hasOwn(names, scope) ? names[scope] : "対象未確認";
+    });
+    return label + (["rp", "group", "mix"].includes(side.targets?.[0]?.scope) ? " " : "") + parts.join("・");
+  };
+  const why = reason => {
+    if (Object.hasOwn(RX_COMPARE_REASONS, reason)) return RX_COMPARE_REASONS[reason];
+    const state = reason?.match(/^unconfirmed_status_(\w+)$/)?.[1];
+    return Object.hasOwn(RX_IX_STATES, state) ? RX_IX_STATES[state] : "原本を確認してください";
+  };
+  for (const item of comparison.items || []) {
+    const kind = Object.hasOwn(RX_IX_KINDS, item.kind) ? "　" + RX_IX_KINDS[item.kind].split("（")[0] : "";
+    const where = [target(item.prescribed, "処方"), target(item.dispensed, "調剤")].filter(Boolean).join(" ／ ");
+    const row = lines => el("li", null, "", el("strong", "追加指示" + kind), where && `（${where}）`,
+      lines.map(text => el("div", text)));
+    const changed = [], same = [];
+    // Presence and ambiguous targets have an item-level reason and no axis payload.
+    const keys = new Set([...Object.keys(item.axes || {}), ...(item.changed_axes || []), ...(item.uncomparable_axes || [])]);
+    for (const key of keys) {
+      const axis = item.axes?.[key];
+      const name = rxInstructionAxes([key]);
+      const status = axis?.status || (item.changed_axes?.includes(key) ? "different" : "uncomparable");
+      if (status === "same") {
+        same.push(name);
+        continue;
+      }
+      // The item's reason describes just one axis when several fields differ.
+      const reason = axis?.reason || (keys.size === 1 ? item.reason : null);
+      changed.push(`${name} ${status === "different" ? "相違" : "比較不能"}（${why(reason)}）`);
+    }
+    if (!changed.length && item.status !== "same") changed.push(`要確認（${why(item.reason)}）`);
+    if (changed.length) diffItems.push(row(changed));
+    if (same.length || !changed.length) sameItems.push(row([same.length ? same.join("・") + " 一致" : "一致"]));
+  }
+  if (comparison.has_unresolved_paper) diffItems.push(el("li", "原本の追加指示に未確認の項目があります。"));
+  if (diffItems.length === before && comparison.status !== "same") {
+    diffItems.push(el("li", "追加指示の比較結果を原本で確認してください。"));
+  }
 }
 
 // Q18: 同一薬の朝夕・規格差・未照合・片側のみ・比較不能を差と未照合優先で示し、
@@ -289,6 +367,7 @@ function rxDispensingDifferences(previewData) {
     if (changed.length) diffItems.push(el("li", `${label}：${changed.join("、")}`));
     if (same.length) sameItems.push(el("li", `${label}：${same.join("、")}`));
   }
+  rxDispensingInstructionItems(previewData?.instruction_comparison, diffItems, sameItems);
   for (const row of unmatched) {
     const side = row.source_position != null ? `調剤${row.source_position}行目` : `処方${row.prescription_position}行目`;
     const why = RX_UNMATCHED_REASONS[row.unmatched_reason] || row.unmatched_reason || "対応先なし";

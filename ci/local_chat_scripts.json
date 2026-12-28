@@ -7222,6 +7222,7 @@
     "rxCanConfirmDispensing",
     "rxDispensingCompareEditor",
     "rxDispensingDifferences",
+    "rxDispensingInstructionItems",
     "rxDispensingLineText",
     "rxDispensingSourcesPanel",
     "rxFormatFieldValue",
@@ -7264,8 +7265,14 @@
      "staffLabel"
     ],
     "pharmacy_parts.js": [
+     "isDayValue",
      "rxPatient",
      "rxSourceName"
+    ],
+    "pharmacy_lines.js": [
+     "RX_IX_KINDS",
+     "RX_IX_STATES",
+     "rxInstructionAxes"
     ],
     "pharmacy_history.js": [
      "rxReadView"
@@ -7368,11 +7375,16 @@
     ],
     "homecare_registry.js": [
      "careScopeGuard",
+     "dayOf",
      "hc",
-     "scopeAllowsPatient"
+     "scopeAllowsPatient",
+     "shiftDay"
     ],
     "app_runtime.js": [
      "api"
+    ],
+    "pharmacy_parts.js": [
+     "isDayValue"
     ],
     "pharmacy_rp_table.js": [
      "rxLabeled",

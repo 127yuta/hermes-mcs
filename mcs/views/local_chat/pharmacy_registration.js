@@ -4,25 +4,32 @@
 // review covers *all* conflicts, including those outside the displayed sample.
 function rxRegistrationReview(patientId, checked, current) {
   const {registration, matches = [], more_matches: more, header} = checked;
-  const invalid = () => {throw new Error("同じ交付日の処方を照合できません。入力を残しています。もう一度確認してください。");};
+  const legacy = Array.isArray(matches) && matches.some(match => match?.reason === "legacy_projection_only");
+  const invalid = () => {
+    const subject = legacy ? "登録済みの処方" : "同じ交付日の処方";
+    throw new Error(subject + "を照合できません。入力を残しています。もう一度確認してください。");
+  };
   if (!Array.isArray(matches)) invalid();
   const conflicts = matches.filter(match => {
-    const conflict = ["same_source", "same_institution"].includes(match?.reason);
+    const conflict = ["same_source", "same_institution", "legacy_projection_only"].includes(match?.reason);
     if (!match || conflict !== match.conflict) invalid();
     return conflict;
   });
   if (!conflicts.length && registration === undefined) return null;
 
-  const reasons = {additional: "追加処方", other_department: "別診療科", distinct: "同日交付の別処方"};
   const {count, review, digests} = registration || {};
+  // A hidden candidate may also be a paper registered under a corrected issue date.
+  const sameDay = !legacy && count === conflicts.length;
+  const reasons = {additional: "追加処方", other_department: "別診療科", distinct: sameDay ? "同日交付の別処方" : "別の処方箋"};
   const choices = Object.keys(reasons).map(key => digests?.[key]);
   const digest = value => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+  const validDay = day => isDayValue(day) && Number.isFinite(dayOf(day).getTime()) && shiftDay(day, 0) === day;
   if (!Number.isSafeInteger(count) || count < 1 || conflicts.length !== Math.min(count, 5) ||
-      (count > conflicts.length && more !== true) || !digest(review) ||
+      (count > conflicts.length && more !== true) || !digest(review) || !validDay(header?.issued_on) ||
       !choices.every(digest) || new Set(choices).size !== choices.length ||
       new Set(conflicts.map(match => match.id)).size !== conflicts.length ||
       conflicts.some(match => match.kind !== "prescription" || match.date_basis !== "issued" ||
-        !header.issued_on || match.issued_on !== header.issued_on ||
+        (match.reason === "legacy_projection_only" ? !validDay(match.issued_on) : match.issued_on !== header.issued_on) ||
         ![match.id, match.version].every(id => Number.isSafeInteger(id) && id > 0))) invalid();
 
   const reason = rxSelect("registration_reason", {"": "理由を選択", ...reasons});
@@ -31,7 +38,7 @@ function rxRegistrationReview(patientId, checked, current) {
   const active = rxMatchScope(patientId, field, current);
   const total = count === conflicts.length ? count + "件" : count + "件のうち" + conflicts.length + "件を表示";
   const summary = el("p", null, "rx-registration-count",
-    el("strong", "同じ交付日の処方　要確認 " + total),
+    el("strong", (sameDay ? "同じ交付日の処方" : "登録済みの処方") + "　要確認 " + total),
     el("span", "別処方として登録すると処方と調剤作業が各1件増えます。"));
   if (conflicts.some(item => item.read_source_kind === "techo")) summary.append(el("span",
     "手帳から登録済みの処方があります。同じ処方なら「既存を開く」で比較し、訂正は処方履歴から行ってください。", "hc-caution"));
@@ -45,7 +52,7 @@ function rxRegistrationReview(patientId, checked, current) {
   };
   const rows = conflicts.map(match => {
     const row = el("button", null, "lookup-row rx-registration-match", {type: "button", "aria-haspopup": "dialog"},
-      rxMatchSummary(match, true), el("span", "既存を開く", "lookup-id"));
+      rxMatchSummary(match, header.issued_on), el("span", "既存を開く", "lookup-id"));
     row.onclick = () => {
       if (viewer?.open || reason.disabled) return;
       if (!active()) {stale(); return;}
