@@ -10,6 +10,7 @@ import pytest
 
 import mcs_cli
 import mcs_setup
+import mcs_util
 import setup_config_snapshot
 import setup_sections
 
@@ -44,6 +45,11 @@ def _json(capsys, mode, *values, rc=0):
 
 def _answers(rows, **changes):
     return [row["id"] + "=" + changes.get(row["id"], next(iter(row["choices"]))) for row in rows]
+
+
+def _resume_step(options, runtime, flags):
+    token = mcs_util.payload_hash({"runtime_mode": runtime, "install_args": sorted(set(flags))})
+    return f"mcs setup init --sections {options} --resume-install {token}"
 
 
 def test_first_install_answers_generate_only_selected_steps(config, capsys):
@@ -99,12 +105,12 @@ def test_install_survey_resumes_setup_without_reinstall_or_implicit_save(config,
     assert data["resume"] and len(rows) == 16 and data["next"] == "collection"
     plan = _json(capsys, "install", *_answers(rows, team="off"))["plan"]
     assert not plan["install_options"] and not plan["before_update"]
-    assert plan["after"] == ["mcs setup init --sections team,dictionary --set care_team_metadata=false"]
+    assert plan["after"] == [_resume_step("team,dictionary --set care_team_metadata=false", "standalone", args)]
     _json(capsys, "install", "services=on", rc=2)
     monkeypatch.setattr("builtins.input", Mock(side_effect=[""] * len(rows)))
     assert mcs_cli.main(["setup", "survey", "install"]) == 0
     out = capsys.readouterr().out
-    assert "保存済みの導入方法" in out and "mcs setup init --sections dictionary" in out
+    assert "保存済みの導入方法" in out and _resume_step("dictionary", "standalone", args) in out
     assert "sh scripts/mcs install" not in out
     assert config.read_text() == original and list(config.parent.iterdir()) == [config]
 
@@ -113,19 +119,20 @@ def test_install_survey_resumes_setup_without_reinstall_or_implicit_save(config,
     (None, ["--no-llm"]),
     ({}, []),
     ({"runtime_mode": "standalone"}, ["--no-plugin", "--no-llm"]),
-    ({"install_args": ["--no-plugin", "--no-llm"]}, ["--no-llm", "--no-plugin"]),
+    ({"install_args": ["--no-plugin", "--no-llm"]}, ["--no-llm", "--no-plugin", "--no-llm"]),
 ])
 def test_install_survey_resumes_from_legacy_choices_without_rewriting_them(config, capsys, cfg, args):
     if cfg is not None:
         config.write_text(json.dumps(cfg))
     legacy = config.parent / "data" / "install_options.json"
     legacy.parent.mkdir()
-    legacy.write_text(json.dumps({"v": 1, "install_args": args}))
+    legacy.write_text(json.dumps({"v": 1, "install_args": args, "extra": "synthetic-private"}))
     before = {p: p.read_bytes() for p in config.parent.rglob("*") if p.is_file()}
     data = _json(capsys, "install")
     assert data["resume"] and data["next"] == "collection" and len(data["questions"]) == 16
     plan = _json(capsys, "install", *_answers(data["questions"]))["plan"]
-    assert not plan["install_options"] and plan["after"] == ["mcs setup init --sections dictionary"]
+    runtime = (cfg or {}).get("runtime_mode", "hermes")
+    assert not plan["install_options"] and plan["after"] == [_resume_step("dictionary", runtime, args)]
     assert {p: p.read_bytes() for p in config.parent.rglob("*") if p.is_file()} == before
 
 
@@ -156,6 +163,94 @@ def test_resume_saves_the_installed_runtime(monkeypatch, tmp_path, capsys, cfg, 
     assert json.loads(path.read_text())["runtime_mode"] == expected
     assert legacy.read_text() == record
     assert "./install.sh --mode" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("change", ["removed", "options", "invalid", "runtime", "configured", "account"])
+def test_resume_refuses_changed_handoff_before_setup(monkeypatch, tmp_path, capsys, change):
+    path = _select(monkeypatch, tmp_path, None, "dictionary")
+    legacy = tmp_path / "data" / "install_options.json"
+    legacy.parent.mkdir(exist_ok=True)
+    legacy.write_text('{"v":1,"install_args":[]}')
+    rows = _json(capsys, "install")["questions"]
+    command, = _json(capsys, "install", *_answers(rows))["plan"]["after"]
+    if change == "removed":
+        legacy.unlink()
+    elif change == "options":
+        legacy.write_text('{"v":1,"install_args":["--no-llm"]}')
+    elif change == "invalid":
+        legacy.write_text('{"install_args":["synthetic-private"]}')
+    else:
+        cfg = {"runtime": {"runtime_mode": "standalone"},
+               "configured": {"mcs_login_id": "synthetic-login", "notify_target": "off"},
+               "account": {"mcs_account_user_id": 77}}[change]
+        path.write_text(json.dumps(cfg))
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    monkeypatch.setattr(mcs_setup, "_select_setup", Mock(side_effect=AssertionError("stale survey")))
+    assert mcs_setup.main(shlex.split(command)[2:]) == 1
+    out = capsys.readouterr().out
+    assert ("設定済み" if change in ("account", "configured") else "導入時の選択を確認できません") in out
+    assert "synthetic" not in out
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize("stage", ["confirmation", "dictionary", "lock", "lock_without_survey"])
+def test_explicit_runtime_rechecks_the_legacy_record_before_each_write(monkeypatch, tmp_path, capsys, stage):
+    from contextlib import contextmanager
+
+    import config_edit
+    import setup_wizard
+
+    path = _select(monkeypatch, tmp_path, {"runtime_mode": "standalone", "install_args": []}, "dictionary")
+    before = path.read_bytes()
+    legacy = tmp_path / "data" / "install_options.json"
+    legacy.parent.mkdir(exist_ok=True)
+    legacy.write_text('{"v":1,"install_args":[]}')
+    if stage == "lock_without_survey":
+        command = "mcs setup init --sections dictionary"
+        stage = "lock"
+    else:
+        rows = _json(capsys, "install")["questions"]
+        command, = _json(capsys, "install", *_answers(rows))["plan"]["after"]
+
+    def change(where):
+        if where == stage:
+            legacy.write_text('{"v":1,"install_args":["--no-llm"]}')
+
+    lock = config_edit._edit_lock
+
+    @contextmanager
+    def edit_lock(*args, **kwargs):
+        with lock(*args, **kwargs) as fd:
+            change("lock")
+            yield fd
+
+    monkeypatch.setattr(config_edit, "_edit_lock", edit_lock)
+    monkeypatch.setattr(setup_wizard, "_login_input", lambda prompt: "synthetic-login")
+    monkeypatch.setattr(setup_wizard, "confirm_login_id", lambda login: True)
+    monkeypatch.setattr(setup_wizard, "confirm_save", lambda *a, **kw: change("confirmation") or True)
+    dictionary = Mock(side_effect=lambda *a, **kw: change("dictionary"))
+    secrets = Mock(return_value=None)
+    monkeypatch.setattr(setup_wizard, "wizard_drug_map", dictionary)
+    monkeypatch.setattr(mcs_setup, "_init_store_secrets", secrets)
+    assert mcs_setup.main(shlex.split(command)[2:]) == 1
+    assert "競合" in capsys.readouterr().out
+    assert dictionary.call_count == (stage != "confirmation")
+    assert secrets.call_count == (stage == "lock")
+    assert path.read_bytes() == before and json.loads(legacy.read_text())["install_args"] == ["--no-llm"]
+
+
+@pytest.mark.parametrize("options", [[], ["--yes"], ["--sections", "basic", "--yes"],
+                                     ["--sections", "basic", "--runtime-mode", "hermes"]])
+def test_resume_is_only_for_interactive_survey_steps(monkeypatch, tmp_path, capsys, options):
+    cfg = {"runtime_mode": "standalone", "install_args": []}
+    path = _select(monkeypatch, tmp_path, cfg)
+    rows = _json(capsys, "install")["questions"]
+    command, = _json(capsys, "install", *_answers(rows))["plan"]["after"]
+    flag, token = shlex.split(command)[-2:]
+    assert flag == "--resume-install"
+    assert mcs_setup.main(["init", flag, token, *options]) == 1
+    assert "本人の端末" in capsys.readouterr().out
+    assert json.loads(path.read_text()) == cfg
 
 
 def test_resume_rechecks_the_installation_record_before_saving(monkeypatch, tmp_path, capsys):
@@ -222,7 +317,7 @@ def test_dictionary_pin_is_preserved_on_resume_and_update(config, capsys):
         question = next(row for row in rows if row["id"] == "dictionary")
         assert "default" not in question and "保持" in question["current"]
         plan = _json(capsys, mode, *_answers(rows))["plan"]
-        assert plan["after"] == (["mcs setup init --sections basic"] if mode == "install" else [])
+        assert plan["after"] == ([_resume_step("basic", "hermes", [])] if mode == "install" else [])
 
 
 def test_undecided_install_option_withholds_commands_even_with_selected_settings(config, capsys, monkeypatch):

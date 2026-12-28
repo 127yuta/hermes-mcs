@@ -12,6 +12,12 @@ import mcs_util
 from mcs_util import CONF_PATH
 
 
+def setup_configured(cfg):
+    """A survey handoff is only for an installation awaiting its first setup."""
+    return bool(cfg.get("mcs_account_user_id")) or all(
+        isinstance(cfg.get(key), str) and cfg[key].strip() for key in ("mcs_login_id", "notify_target"))
+
+
 def saved_install_args(cfg):
     """Use the same validated installation choices for the survey and its handoff."""
     import install_options
@@ -20,6 +26,15 @@ def saved_install_args(cfg):
     if "install_args" in cfg and saved != sorted(set(cfg["install_args"])):
         raise ValueError("install_options_changed")
     return saved
+
+
+def resume_install_token(cfg, saved):
+    """Bind the handoff only to the installed runtime and normalized, allowlisted choices."""
+    import mcs_runtime
+
+    if saved is None:
+        return None
+    return mcs_util.payload_hash({"runtime_mode": mcs_runtime.mode(cfg), "install_args": saved})
 
 
 def _config_problem() -> str | None:
@@ -390,6 +405,23 @@ def _require_review(root):
               '（設定で mode を指定しても同じです。docs/guides/COMPLIANCE.md）')
 
 
+def _reviewed_init_snapshot(initial, args):
+    """Recheck both the reviewed settings and any separate legacy installation record."""
+    import config_edit
+
+    previous, current = _init_config_snapshot()
+    if not (_init_split_matches(initial, current) if initial[0] == 'split' else current == initial):
+        raise config_edit.ConfigConflict('config_changed')
+    if hasattr(args, '_initial_install_args'):
+        try:
+            saved = saved_install_args(previous)
+        except (OSError, ValueError, TypeError, RecursionError):
+            raise config_edit.ConfigConflict('install_options_changed') from None
+        if saved != args._initial_install_args:
+            raise config_edit.ConfigConflict('install_options_changed')
+    return previous, current
+
+
 def _init_save_config(cfg, initial, args, *, origin='setup_init'):
     """Publish the reviewed config under the shared short-lived edit lock."""
     import config_backup
@@ -402,12 +434,7 @@ def _init_save_config(cfg, initial, args, *, origin='setup_init'):
     parent = os.path.dirname(CONF_PATH) or '.'
     os.makedirs(parent, exist_ok=True)
     with config_edit._edit_lock(CONF_PATH) as lock_fd:
-        previous, current = _init_config_snapshot()
-        if not (_init_split_matches(initial, current) if initial[0] == 'split' else current == initial):
-            raise config_edit.ConfigConflict('config_changed')
-        if (origin == 'setup_init' and hasattr(args, '_initial_install_args')
-                and saved_install_args(previous) != args._initial_install_args):
-            raise config_edit.ConfigConflict('install_options_changed')
+        previous, current = _reviewed_init_snapshot(initial, args if origin == 'setup_init' else None)
         enroll = origin == 'setup_init' and mcs_tenant.should_enroll(
             parent, previous, cfg, explicit=getattr(args, 'register_device', False))
         if origin == 'setup_init' and enroll != getattr(args, '_reviewed_enrollment', enroll):

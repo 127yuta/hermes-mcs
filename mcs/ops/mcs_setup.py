@@ -93,7 +93,10 @@ from setup_config_snapshot import (
     _init_legacy_snapshot as _init_legacy_snapshot,
     _init_split_snapshot as _init_split_snapshot,
     _init_config_snapshot as _init_config_snapshot,
+    _reviewed_init_snapshot,
+    resume_install_token,
     saved_install_args,
+    setup_configured,
     _init_split_matches as _init_split_matches,
     _init_split_changes as _init_split_changes,
     _publish_split_config as _publish_split_config,
@@ -172,6 +175,54 @@ def _selected_next_steps(cfg, selection, result):
     return result
 
 
+def _review_installation(cfg, initial, args):
+    """Pin the installation choices independently of whether the runtime needs a default."""
+    resume = getattr(args, "resume_install", None)
+    explicit_mode = getattr(args, "runtime_mode", None)
+    pending = initial[0] in ("missing", "valid", "split") and not setup_configured(cfg)
+    if resume is not None:
+        if not pending:
+            print("初期設定: 設定済みです。変更する項目は mcs update survey で確認してください。")
+            return False
+        if args.yes or args.sections is None or explicit_mode:
+            print("初期設定: 再開するには質問票が示した行をそのまま使い、本人の端末で保存内容を確認してください。")
+            return False
+    infer_mode = (initial[0] in ("missing", "valid") and "runtime_mode" not in cfg
+                  and not cfg.get("mcs_login_id") and not cfg.get("mcs_account_user_id")
+                  and not args.notify_target and not explicit_mode)
+    if infer_mode or (pending and not args.yes and not explicit_mode):
+        try:
+            saved = saved_install_args(cfg)
+            if resume is not None and resume != resume_install_token(cfg, saved):
+                raise ValueError("install_options_changed")
+        except (OSError, ValueError, TypeError, RecursionError):
+            print("初期設定: 導入時の選択を確認できません。設定は保存していません。"
+                  "導入記録を確認してから mcs setup survey install を開き直してください。")
+            return False
+        args._initial_install_args = saved
+    if infer_mode:
+        # install.sh treats a pre-config installation record as Hermes, even an empty list.
+        if saved is not None:
+            cfg["runtime_mode"] = "hermes"
+        elif initial[0] == "missing":
+            cfg["runtime_mode"] = "standalone"
+    if explicit_mode:
+        cfg["runtime_mode"] = explicit_mode
+    return True
+
+
+def _installation_current(initial, args):
+    """Stop before preparing a dictionary or credentials if the reviewed base changed."""
+    if hasattr(args, "_initial_install_args"):
+        try:
+            _reviewed_init_snapshot(initial, args)
+        except (OSError, ValueError, RecursionError):
+            print("初期設定: 導入記録または設定が変わったか、別の保存と競合しました。"
+                  "設定を保存せずに中止します。現在の状態を確認してからやり直してください。")
+            return False
+    return True
+
+
 def cmd_init(args) -> int:
     # Only the user's own init (its prompts or an explicit --yes) may choose
     # the every-collected-patient plugin scope; internal setups never do.
@@ -198,22 +249,8 @@ def cmd_init(args) -> int:
         mode_before = mcs_runtime.mode(cfg)
     except ValueError:
         mode_before = None  # an explicit --runtime-mode may repair it
-    if (initial_config[0] in ("missing", "valid") and "runtime_mode" not in cfg
-            and not cfg.get("mcs_login_id") and not cfg.get("mcs_account_user_id")
-            and not args.notify_target and not getattr(args, "runtime_mode", None)):
-        # install.sh treats a pre-config installation record as Hermes. Even
-        # an empty option list means setup was deferred, not a new install.
-        try:
-            args._initial_install_args = saved_install_args(cfg)
-        except (OSError, ValueError, TypeError, RecursionError):
-            print("初期設定: 導入時の選択を確認できません。設定は保存していません。")
-            return 1
-        if args._initial_install_args is not None:
-            cfg["runtime_mode"] = "hermes"
-        elif initial_config[0] == "missing":
-            cfg["runtime_mode"] = "standalone"
-    if getattr(args, "runtime_mode", None):
-        cfg["runtime_mode"] = args.runtime_mode
+    if not _review_installation(cfg, initial_config, args):
+        return 1
     if getattr(args, "recovery_python", None) is not None:
         cfg["recovery_python"] = args.recovery_python
     def pick(flag, key):
@@ -393,10 +430,14 @@ def cmd_init(args) -> int:
                   "外部送信の条件を確認してから、もう一度設定してください。")
             return 1
         if selection is None or "dictionary" in selection.sections:
+            if not _installation_current(initial_config, args):
+                return 1
             args._init_side_effects_started = True
             setup_wizard.wizard_drug_map(cfg, wizard_step or 1, home=HOME)
     login_id = cfg.get("mcs_login_id")
 
+    if not _installation_current(initial_config, args):
+        return 1
     args._init_side_effects_started = True
     try:
         if selection is None:
@@ -1215,6 +1256,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--login-id", help="事業所で共有するMCSのログインID")
     p.add_argument("--sections", metavar="機能", help="質問票で選んだ機能に絞って対話設定します（例 team,ocr）。"
                    "基本設定だけなら basic。選ばなかった機能は現在の設定を引き継ぎます")
+    p.add_argument("--resume-install", metavar="照合値",
+                   help="質問票から初期設定を再開するときに、保存済みの導入方法が変わっていないか確認します")
     p.add_argument("--register-device", action="store_true",
                    help="利用中の未登録のMacに、同じ共有MCSアカウントでテナントを登録します。"
                         "登録後はテナント種別・事業所・共有MCSアカウントを変更できません")

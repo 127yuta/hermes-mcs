@@ -98,7 +98,7 @@ def _question(key, title, note, current, choices):
     return {"id": key, "title": title, "note": note, "current": current, "choices": choices}
 
 
-def _plan(mode, answers):
+def _plan(mode, answers, resume_install):
     """Produce only allowlisted argv. A deferred installation choice is never implied consent."""
     selected = [key for key in SECTIONS if answers.get(key) == "configure"]
     later = [key for key, value in answers.items() if value == "later"]
@@ -136,6 +136,8 @@ def _plan(mode, answers):
         if team == "off":
             notes.append("初めてMCSにログインする前に、本人が初期設定の一覧で「参加メンバーの職種の取得」が"
                          "オフになっていることを確かめて保存し、反映を確認してください。")
+    if mode == "resume":
+        preset.extend(["--resume-install", resume_install])
     after = []
     if selected or mode != "update":
         names = ",".join(key for key in SECTIONS if key in selected) or "basic"
@@ -234,8 +236,9 @@ def _show_plan(plan, rows, answers, mode):
 
 
 def _survey(args):
-    from setup_config_snapshot import _init_config_snapshot, saved_install_args
+    from setup_config_snapshot import _init_config_snapshot, resume_install_token, saved_install_args, setup_configured
     mode = args.mode
+    resume_install = None
     try:
         cfg, state = _init_config_snapshot()
         if (state[0] not in ("missing", "valid", "split")
@@ -244,13 +247,12 @@ def _survey(args):
                 or "care_team_metadata" in cfg and type(cfg["care_team_metadata"]) is not bool):
             raise ValueError
         if mode == "install":
-            configured = all(isinstance(cfg.get(key), str) and cfg[key].strip()
-                             for key in ("mcs_login_id", "notify_target"))
-            if cfg.get("mcs_account_user_id") or configured:
+            if setup_configured(cfg):
                 print("設定済みです。変更する項目は mcs update survey で確認してください。", file=sys.stderr)
                 return 1
             # Older installs may have saved only the legacy recipe. An empty list is a saved choice too.
-            if saved_install_args(cfg) is not None:
+            resume_install = resume_install_token(cfg, saved_install_args(cfg))
+            if resume_install is not None:
                 mode = "resume"
     except (ValueError, OSError, TypeError, RecursionError):
         print("現在の設定を確認できません。導入・更新の前に設定を確認してください。", file=sys.stderr)
@@ -263,7 +265,7 @@ def _survey(args):
             print("回答が重複しているか、設問または選択肢が正しくありません。", file=sys.stderr)
             return 2
         next_id = next((row["id"] for row in rows if row["id"] not in answers), None)
-        plan = None if next_id else _plan(mode, answers)
+        plan = None if next_id else _plan(mode, answers, resume_install)
         print(json.dumps({"mode": args.mode, "resume": mode == "resume", "notice": _INTRO, "questions": rows,
                           "next": next_id, "plan": plan}, ensure_ascii=False))
         return 0
@@ -277,7 +279,7 @@ def _survey(args):
     if answers is None:
         print_guidance("質問を中止しました。設定は変わっていません。")
         return 130
-    _show_plan(_plan(mode, answers), rows, answers, mode)
+    _show_plan(_plan(mode, answers, resume_install), rows, answers, mode)
     return 0
 
 
