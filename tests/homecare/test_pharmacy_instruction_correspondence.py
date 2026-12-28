@@ -9,9 +9,11 @@ from homecare_document_context import ContextError
 import homecare_document_lifecycle as lifecycle
 import homecare_document_pipeline as pipeline
 import homecare_documents
+import homecare_links
 import homecare_organizations as organizations
 from homecare_store import Conflict, audit, transaction
 from homecare_testkit import REGISTRY, staff
+import homecare_visits
 import pharmacy_api
 import pharmacy_change_documents as change_documents
 import pharmacy_dispensing as dispensing
@@ -27,6 +29,7 @@ import pharmacy_visit_report as visit_report
 from rx_testkit import line
 from scope_read_testkit import confirmed_report
 from techo_testkit import encode, example, oral_rp
+from test_pharmacy_missing_target_prep import _injection
 import test_pharmacy_paper_trace as trace
 
 
@@ -393,6 +396,114 @@ class TestStoredInstructionCorrespondence(TestCase):
         with _line_reads(case.db, 0):
             removed = reports.instruction_summary_for_visit(case.db, case.pid, day)
         assert [i["reason"] for i in removed["report"]["items"]] == ["prescribed_only"] * 2
+
+    def test_missing_group_member_is_neither_an_addition_nor_a_removal(self):
+        case = self.case
+        first, last = "2026-12-10", "2026-12-14"
+        case.save(self.request("2026-12-01", _course("AB")))
+        course = _course("AB", _packing(1, scope="group"))
+        course["prep_groups"] = [{"group_no": 1, "kind": "one_pack", "positions": [1]}]
+        rx = case.save(self.request("2026-12-08", course))
+        case.save(self.request("2026-12-13", _course("AB")))
+        dates = {(case.pid, day) for day in (first, last)}
+        with _line_reads(case.db, 0):
+            valid = reports.instruction_summaries_for_visits(case.db, dates)
+        for day, reason in ((first, "dispensed_only"), (last, "prescribed_only")):
+            review = valid[case.pid, day]
+            assert review["has_changes"] and not review["has_unconfirmed"]
+            assert [i["reason"] for i in review["report"]["items"]] == [reason]
+
+        doc_id = self.confirmed_visit_report(first)
+        saved = homecare_documents.version(case.db, REGISTRY, doc_id, 1)
+        with transaction(case.db):
+            case.db.execute("DELETE FROM pharmacy_prescription_lines WHERE prescription_id=? AND position=1",
+                            (rx["prescription_id"],))
+        broken = prescriptions.prescription(case.db, rx["prescription_id"], for_review=True)
+        assert broken["unreadable_targets"] == ["prep_groups.1.positions"]
+        with _line_reads(case.db, 1):
+            reviews = reports.instruction_summaries_for_visits(case.db, dates)
+        for day, reason in ((first, "missing_target"), (last, "missing_previous_target")):
+            review = reviews[case.pid, day]
+            assert review == reports.instruction_summary_for_visit(case.db, case.pid, day)
+            assert not review["has_changes"] and review["has_unconfirmed"]
+            assert review["report"]["has_unconfirmed"] and review["visit_sheet"]["requires_attention"]
+            for items in (review["unconfirmed_items"], review["visit_sheet"]["items"], review["report"]["items"]):
+                item, = items
+                assert item["reason"] == reason and not item["targets"] and item["status"] == "uncomparable"
+        current = homecare_documents.version(case.db, REGISTRY, doc_id, 1)
+        assert current["changed"] == [[visit_report.PRESCRIPTION.code, rx["prescription_id"]]]
+        assert current["problems"] == ["evidence_corrected"]
+        for field in ("values", "evidence", "header", "digest"):
+            assert current[field] == saved[field]
+
+    def test_first_missing_target_is_identical_in_daily_and_monthly_staff_views(self):
+        case, first, last = self.case, "2026-12-10", "2026-12-14"
+        homecare_links.link(case.db, case.pid, 11, actor=case.actor)
+
+        def read(route, params, allowed=11):
+            return pharmacy_api.read(case.db, route, params, registry=REGISTRY, allowed={allowed})
+
+        def report(day):
+            visit = homecare_visits.create(case.db, REGISTRY, {"patient_id": case.pid, "staff_id": case.actor,
+                                            "visit_date": day, "kind": "pharmacy.home_visit", "status": "done",
+                                            "start_time": "08:00"}, actor=case.actor)
+            with transaction(case.db):
+                record = reports.create_tx(case.db, {"visit_id": visit["visit_id"], "patient_id": case.pid,
+                                           "patient_specific": "合成の所見", "guidance": "合成の指導"}, actor=case.actor)
+                reports.confirm_tx(case.db, REGISTRY, record["record_id"], expected_version=record["version"], actor=case.actor)
+                draft = reports.draft_report_tx(case.db, REGISTRY, record["record_id"], "physician",
+                                                recipient="合成医院", actor=case.actor)
+                return reports.confirm_report_tx(case.db, REGISTRY, draft["report_id"], expected_version=draft["version"],
+                                                 actor=case.actor)
+
+        paper = report(first)
+        report(last)
+        selected = {"id": paper["report_id"], "patient_id": case.pid, "version": paper["version"]}
+        saved = read("report-document", selected)["document"]
+        rx = case.save(self.request("2026-12-08", _course("AB", _packing(1))))
+        case.save(self.request("2026-12-13", _course("AB")))
+        with transaction(case.db):
+            case.db.execute("DELETE FROM pharmacy_prescription_lines WHERE prescription_id=? AND position=1",
+                            (rx["prescription_id"],))
+        daily, = read("report-status", {"from": first, "to": first})["items"]
+        month = {"from": "2026-12-01", "to": "2026-12-31"}
+        same, later = read("report-status", month)["items"]
+        assert same == daily
+        assert later["instruction_summary"]["report"]["items"][0]["reason"] == "missing_previous_target"
+        run = read("visit-run", {"patient": case.pid, "visit": daily["visit_id"]})["instruction_summary"]
+        doc = read("report-document", selected)["document"]
+        context = doc.pop("instruction_summary")
+        assert doc == saved and context["previous_prescription_id"] is None
+        assert context["has_unconfirmed"] and not context["has_changes"]
+        assert run["visit_sheet"] == context["visit_sheet"] and daily["instruction_summary"]["report"] == context["report"]
+        for section in ("report", "visit_sheet"):
+            item, = context[section]["items"]
+            assert item["reason"] == "missing_target" and not item["targets"]
+        with _line_reads(case.db, 0):
+            assert read("report-status", month, 12)["items"] == []
+            assert "instruction_summary" not in read("report-document", {"id": paper["report_id"]})["document"]
+            with self.assertRaisesRegex(Conflict, "version_conflict"):
+                read("report-document", {**selected, "version": paper["version"] - 1})
+
+    def test_only_current_references_matter_even_without_a_partner(self):
+        case = self.case
+        old = case.save(self.request("2026-12-01", _course("AB", _packing(1))))
+        moved = self.correct(old, {"instructions": [_packing(2)]})
+        cleared = case.save(self.request("2026-12-02", _course("AB", _packing(1)), institution="合成別院"))
+        cleared = self.correct(cleared, {"instructions": []})
+        with patch("pharmacy_rx_products._lookup", return_value={}):
+            injection = case.save(self.request("2026-12-03", _injection(), institution="合成注射薬"))
+        with transaction(case.db):
+            for rx, pos in ((moved, 1), (cleared, 1), (injection, 2)):
+                case.db.execute("DELETE FROM pharmacy_prescription_lines WHERE prescription_id=? AND position=?",
+                                (rx["prescription_id"], pos))
+        with _line_reads(case.db, 0):
+            assert not reports.instruction_summaries_for_visits(
+                case.db, {(case.pid, rx["issued_on"]) for rx in (moved, cleared)}, section="report")
+        with _line_reads(case.db, 1):
+            review = reports.instruction_summary_for_visit(case.db, case.pid, injection["issued_on"])
+        item, = review["report"]["items"]
+        assert item["reason"] == "missing_target" and not item["targets"] and not review["has_changes"]
 
     def test_missing_prior_blocks_comparison_but_not_a_current_check_on_a_known_line(self):
         case, day = self.case, "2026-12-12"

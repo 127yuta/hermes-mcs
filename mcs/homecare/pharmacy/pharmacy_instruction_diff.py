@@ -1030,13 +1030,12 @@ def summarize_instruction_changes(before_instructions, after_instructions, *, li
 
 
 def review_needs_lines(course, *, comparing):
-    """One-sided reviews only link to rows for an addition, a removal or an outstanding check."""
+    """Resolve embedded line references even when there is no partner or outstanding check."""
     for item in course.get("instructions", ()):
-        if not comparing and not _unconfirmed_reason(item):
-            continue
         value = item.get("value") or {}
-        if (any(ref["scope"] == "line" for ref in item["targets"]) or
-                value.get("components") or value.get("diluent")):
+        if value.get("components") or value.get("diluent"):
+            return True
+        if (comparing or _unconfirmed_reason(item)) and any(ref["scope"] == "line" for ref in item["targets"]):
             return True
     return False
 

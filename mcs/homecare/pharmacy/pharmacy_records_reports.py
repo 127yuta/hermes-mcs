@@ -524,6 +524,31 @@ def _instruction_summary(current, previous, sealed):
     }
 
 
+def _review_editions(db, ids):
+    """Check stored keys with the selected seals, even when a first prescription has no partner.
+
+    Probe only the keys of group members and direct targets here. The prescription
+    reader resolves the actual references, including components and diluents.
+    """
+    marks, args = in_values(ids)
+    loaded = {row["prescription_id"]: dict(row) for row in db.execute(f"""
+        SELECT p.prescription_id,p.patient_id,p.version,p.issued_on,p.instruction_version,
+               CASE WHEN p.instruction_version IS NOT NULL THEN EXISTS (
+                   SELECT 1 FROM (
+                       SELECT position FROM pharmacy_prescription_prep_members WHERE prescription_id=p.prescription_id
+                       UNION ALL
+                       SELECT number FROM pharmacy_instruction_targets
+                       WHERE owner_kind='prescription' AND owner_id=p.prescription_id
+                         AND version=p.instruction_version AND scope='line'
+                   ) required LEFT JOIN pharmacy_prescription_lines l
+                     ON l.prescription_id=p.prescription_id AND l.position=required.position
+                   WHERE l.position IS NULL
+               ) END AS missing_position
+        FROM pharmacy_prescriptions p WHERE p.prescription_id IN ({marks})""", args)}
+    instruction_store.attach(db, "prescription", loaded.values())
+    return loaded
+
+
 def instruction_summaries_for_visits(db, dates, *, section=None):
     """Latest effective prescription by visit day. Batch only the scoped patients and selected instruction editions."""
     if not dates or not table_exists(db, "pharmacy_instruction_versions"):
@@ -540,18 +565,15 @@ def instruction_summaries_for_visits(db, dates, *, section=None):
     ids = set(selected.values())
     previous = {key: partner for history in histories.values()
                 for key, (_, partner, _) in prescriptions.comparison_partners(history, ids).items() if partner}
-    marks, args = in_values(ids.union(previous.values()))
-    loaded = {row["prescription_id"]: dict(row) for row in db.execute(
-        f"SELECT prescription_id,patient_id,version,issued_on,instruction_version FROM pharmacy_prescriptions "
-        f"WHERE prescription_id IN ({marks})", args)}
-    instruction_store.attach(db, "prescription", loaded.values())
+    loaded = _review_editions(db, ids.union(previous.values()))
     # Resolve comparison partners and visible line links in one bounded read, including single-sided checks.
     sealed = loaded.copy()
     comparing = previous.keys() | set(previous.values())
     needed = {key for new, old in previous.items()
               if loaded[new].get("instructions") and loaded[old].get("instructions") for key in (new, old)}
     needed.update(key for key, row in loaded.items()
-                  if instruction_diff.review_needs_lines(row, comparing=key in comparing))
+                  if row.get("instructions") and (row["missing_position"]
+                                                 or instruction_diff.review_needs_lines(row, comparing=key in comparing)))
     if needed:
         courses = prescriptions._with_lines(db, (loaded[key] for key in needed), for_review=True)
         loaded.update((course["prescription_id"], course) for course in courses)
