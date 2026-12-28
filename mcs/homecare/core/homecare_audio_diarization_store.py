@@ -18,6 +18,7 @@ import time
 
 import homecare_audio as audio
 import homecare_audio_consent as consent
+from homecare_audio_isolation import MAX_SPEAKER_CANDIDATES
 import homecare_links as links
 import homecare_settings
 import homecare_visits as visits
@@ -45,7 +46,7 @@ DECISIONS = {"agreed": "同意する", "declined": "同意しない"}
 ALL_DECISIONS = ("agreed", "declined", "revoked")
 EXPLANATION_VERSION_MAX_LENGTH = 40
 SPEAKER_LABEL_MAX_LENGTH = 32
-MAX_CANDIDATES = 8
+MAX_CANDIDATES = MAX_SPEAKER_CANDIDATES
 
 DIARIZATION_STATES = ("none", "ready", "failed", "withdrawn", "expired", "offsite_excluded")
 SAVEABLE_STATES = ("none", "ready", "failed")

@@ -123,6 +123,20 @@ def test_simultaneous_speech_keeps_candidates_and_never_duplicates_text():
     assert reconstructed == text
 
 
+@pytest.mark.parametrize("count", [diar_store.MAX_CANDIDATES, diar_store.MAX_CANDIDATES + 1])
+def test_many_simultaneous_speakers_keep_the_text_and_fit_the_store(count):
+    segments = [{"n": 0, "start_sample": 0, "end_sample": SR, "text": "合成"}]
+    speakers = [(f"S{i + 1}", 0.0, 1.0) for i in range(count)]
+    result = merge.merge_words_with_diarization(segments, [_word(0, 0, 0, 2, 0.0, 1.0)], _diar_dict(speakers), SR)
+    assert merge.verify_text_invariance(segments, result)
+    span, = result.spans
+    if count == diar_store.MAX_CANDIDATES:
+        assert span.kind == "overlap" and len(span.candidates) == count
+    else:
+        assert (span.kind, span.speaker_label, span.candidates) == ("unknown", "unknown", ())
+    diar_store._validate_candidates(span.to_store_dict())
+
+
 def test_silence_boundary_missing_timestamp_reappearance_and_interrupted_recording():
     # 無音境界・話者再登場・時刻欠測（unaligned）・途中切断を 1 録音内で検証する。
     segments = [

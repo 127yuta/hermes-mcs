@@ -25,6 +25,7 @@ import homecare_audio_registry as reg
 import homecare_audio_retention as retention
 import homecare_audio_series_bench as series_bench
 import homecare_audio_staging as staging
+from visit_audio_testkit import synthetic_engine
 import homecare_catalog
 import homecare_inference_contract as contract
 import homecare_links as links
@@ -95,7 +96,7 @@ def _make_bundle(
     diar_data: bytes = b"synthetic-e2e-diar-weights",
 ) -> dict:
     source_dir.mkdir(parents=True, exist_ok=True)
-    artifacts = []
+    artifacts = [synthetic_engine(source_dir)]
 
     def put(rel: str, data: bytes, role: str) -> None:
         fp = source_dir / rel

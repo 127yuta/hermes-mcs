@@ -9,6 +9,7 @@ import re
 import pytest
 
 import homecare_audio_registry as reg
+from visit_audio_testkit import synthetic_engine
 
 
 def _write_file(path: Path, data: bytes, mode: int = 0o400) -> dict:
@@ -45,7 +46,7 @@ def _make_entry(
     gen_dir = root / reg.V2_GENERATIONS_REL / generation_id
     gen_dir.mkdir(parents=True, exist_ok=True)
     gen_dir.chmod(0o700)
-    artifacts = []
+    artifacts = [synthetic_engine(gen_dir)]
     w = _write_file(gen_dir / "asr/weights.bin", weights_bytes)
     artifacts.append({"role": "asr_weights", "relpath": "asr/weights.bin", **w})
     if aligner_method != "none":
@@ -164,6 +165,34 @@ def test_fingerprint_distinguishes_quantization_and_excludes_display_name_and_ti
     assert res.by_digest(d_fp16).matches_running is True
     public_text = json.dumps(res.public(), ensure_ascii=False)
     assert str(tmp_path) not in public_text
+
+
+@pytest.mark.parametrize("role", [None, "asr_engine", "aligner_engine", "python_runtime"])
+def test_a_weight_or_another_stages_executable_cannot_start_a_missing_engine(tmp_path, role):
+    entry = _make_entry(tmp_path, diarizer_method="fluidaudio_diarizer")
+    folder = tmp_path / reg.V2_GENERATIONS_REL / entry["generation_id"]
+    entry["artifacts"] = [a for a in entry["artifacts"] if a["role"] != "engine"]
+    if role:
+        entry["artifacts"].append(synthetic_engine(folder, role))
+    _write_registry(tmp_path, [entry])
+    candidate, = reg.inspect(tmp_path, macos_version="15.0", arch="arm64").candidates
+    assert candidate.status == reg.STATUS_UNAVAILABLE and "missing_required_artifact" in candidate.reasons
+
+
+def test_each_stage_uses_its_own_engine_including_the_separate_probe(tmp_path):
+    entry = _make_entry(tmp_path, diarizer_method="fluidaudio_diarizer")
+    folder = tmp_path / reg.V2_GENERATIONS_REL / entry["generation_id"]
+    entry["artifacts"] = [a for a in entry["artifacts"] if a["role"] != "engine"]
+    roles = {"diarize": "diarizer_engine", "align": "aligner_engine", "asr": "asr_engine", "probe": "probe_engine"}
+    entry["artifacts"].extend(synthetic_engine(folder, role) for role in roles.values())
+    _write_registry(tmp_path, [entry])
+    candidate, = reg.inspect(tmp_path, macos_version="15.0", arch="arm64").candidates
+    assert candidate.status == reg.STATUS_AVAILABLE
+    for stage, role in roles.items():
+        assert reg.stage_engine(candidate.artifacts, stage).role == role
+    engines = tuple(a for a in candidate.artifacts if a.role != "probe_engine")
+    assert reg.stage_engine(engines, "probe").role == "asr_engine"
+    assert reg.stage_engine(engines + engines, "asr") is None
 
 
 def test_fault_isolation_for_dict_swap_missing_weight_unknown_method_dup_id_and_forbidden(tmp_path):

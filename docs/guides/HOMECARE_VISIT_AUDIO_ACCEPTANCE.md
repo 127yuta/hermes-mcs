@@ -117,12 +117,15 @@
 ### 導入手順
 
 1. 対象 Mac の空き容量、OS バージョン、CPU（arm64）を確認し、事前配置（`homecare_audio_staging`）で構成を配置します。事前配置だけでは設定は有効になりません。構成には次の条件があり、満たさない構成は配置を断ります。
+   - 文字起こし（`asr_engine`）、時刻補正（`aligner_engine`）、話者分離（`diarizer_engine`）のうち、使う工程ごとに実行ファイルを指定します。複数の工程を兼ねる場合は共通の `engine` を指定できます。
+   - 切替前の環境検査には `probe_engine` を指定します。省略する場合は、文字起こしの実行ファイルが[環境検査の呼び出し](../specs/homecare-local-inference.md#工程別の実行物の契約v3)も受け付けることを確認してください。
    - 時刻補正を使う構成には重み（`aligner_weights`）と辞書（`aligner_dictionary`）の両方を入れます。各工程の重みと辞書は実行ファイルに指定しません。
    - 統合の規則（`merge_rule`）は `asr_only`（話者を付けない）か `overlap_weighted` で、版は `1.0` です。話者分離を使う構成では `overlap_weighted` にします。
    - `params` で値を指定できるのは `overlap_weighted` の3項目だけです。`min_coverage_ratio` と `min_overlap_ratio` は0より大きく1以下、`min_dominance_margin` は0以上1以下にします。
    - 文字起こしの分割の長さ（`segmentation.window_sec`）を指定する場合は、2〜300秒にします。
 2. 再検査（`homecare_audio_registry.inspect`）を実行し、配置した候補の整合性と利用条件の確認状態（`available`）を確認します。
 3. 同一合成 PCM で診断比較（`homecare_audio_series_bench`）と M4 16GB 実機受入チェックを実施し、証跡検証器で保留要因がないことを確認します。
+   各工程に専用の一時領域を割り当てる変更を含むため、変更前の測定や承認は使えません。更新時も測定と承認をやり直します。
 4. 所有者が実測報告を確認し、`homecare_audio_approval.accept_v2_approval` に `confirm_human=True` と理由（`reason`）を指定して手動で承認記録を発行します。専用の対話 CLI はまだありません。
 5. 管理者が承認済み構成を明示的に有効化（`homecare_audio_approval.activate_v2` または管理画面の構成切替予約）し、録音設定と文字起こし設定を有効にします。
 

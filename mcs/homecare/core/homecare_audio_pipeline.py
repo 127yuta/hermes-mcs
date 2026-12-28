@@ -11,7 +11,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
-import json
 import os
 from pathlib import Path
 import re
@@ -30,6 +29,7 @@ import homecare_audio_diarization_store as diarization_store
 import homecare_audio_isolation as isolation
 import homecare_audio_locks as locks
 import homecare_audio_merge as audio_merge
+import homecare_audio_probe as audio_probe
 import homecare_audio_registry as audio_registry
 import homecare_settings as settings
 import homecare_store as store
@@ -1040,7 +1040,7 @@ def _asr_aligner_compatible(
         items = [
             (a.role, a.relpath, a.sha256, a.size, a.executable)
             for a in cand.artifacts
-            if a.role.startswith(("asr", "aligner"))
+            if not a.role.startswith("diarizer_")
         ]
         items.sort()
         return tuple(items)
@@ -1095,17 +1095,15 @@ def _generation_stage_command(
     *,
     sandbox: str | None = None,
     platform_name: str | None = None,
-) -> list[str]:
-    """登録世代ディレクトリ内の検証済み実行物・モデルから deny-default サンドボックスコマンドを組む。"""
+) -> Callable[[Path], list[str]]:
+    """世代の実行物・モデルを照合し、子ごとの作業領域が決まってから隔離コマンドを組む。"""
     target_platform = sys.platform if platform_name is None else platform_name
     sandbox_bin = transcription_engine.SANDBOX if sandbox is None else sandbox
     if stage not in isolation.STAGE_LIMITS or target_platform != "darwin" or not os.access(sandbox_bin, os.X_OK):
         raise ValueError("invalid_fields")
 
     role_prefix = {"diarize": "diarizer", "asr": "asr", "align": "aligner"}[stage]
-    engine_art = next((a for a in candidate.artifacts if a.executable and a.role.startswith(role_prefix)), None)
-    if engine_art is None:
-        engine_art = next((a for a in candidate.artifacts if a.executable), None)
+    engine_art = audio_registry.stage_engine(candidate.artifacts, stage)
     model_art = _stage_artifact(candidate, stage, f"{role_prefix}_weights")
     if engine_art is None:
         raise isolation.AudioIsolationError("audio_entity_changed", stage=stage)
@@ -1115,31 +1113,25 @@ def _generation_stage_command(
         raise isolation.AudioIsolationError("audio_entity_changed", stage=stage)
 
     gen_dir = _generation_dir(root, candidate)
-    engine_path = (gen_dir / engine_art.relpath).resolve()
-    model_path = (gen_dir / model_art.relpath).resolve()
-    if gen_dir not in engine_path.parents or gen_dir not in model_path.parents:
-        raise isolation.AudioIsolationError("audio_entity_changed", stage=stage)
-    for target in (engine_path, model_path):
-        if target.is_symlink() or not target.is_file():
+    engine_path = gen_dir / engine_art.relpath
+    model_path = gen_dir / model_art.relpath
+    readonly = []
+    for artifact in candidate.artifacts:
+        target = gen_dir / artifact.relpath
+        if gen_dir not in target.parents or target.resolve() != target or not target.is_file():
             raise isolation.AudioIsolationError("audio_entity_changed", stage=stage)
+        if target != engine_path:
+            readonly.append(str(target))
 
-    engine_str, model_str = str(engine_path), str(model_path)
-    extra_reads = "".join(
-        f' (literal {json.dumps(str((gen_dir / a.relpath).resolve()), ensure_ascii=False)})'
-        for a in candidate.artifacts
-        if (gen_dir / a.relpath).resolve() not in (engine_path, model_path)
-        and gen_dir in (gen_dir / a.relpath).resolve().parents
-    )
-    profile = (
-        '(version 1)(deny default)(deny network*)'
-        '(allow file-read* (subpath "/System/Library") (subpath "/usr/lib")'
-        f' (literal {json.dumps(engine_str, ensure_ascii=False)})'
-        f' (literal {json.dumps(model_str, ensure_ascii=False)})'
-        f'{extra_reads})'
-        f'(allow process-exec (literal {json.dumps(engine_str, ensure_ascii=False)}))'
-        '(allow sysctl-read)'
-    )
-    return [sandbox_bin, "-p", profile, engine_str, model_str, *isolation.stage_arguments(stage)]
+    def command(workdir: Path) -> list[str]:
+        if workdir.resolve().is_relative_to(gen_dir):
+            raise ValueError("invalid_fields")
+        profile = audio_probe.build_sandbox_profile(
+            str(engine_path), tuple(readonly), workdir, allow_readonly_dirs=False,
+        )
+        return [sandbox_bin, "-p", profile, str(engine_path), str(model_path), *isolation.stage_arguments(stage)]
+
+    return command
 
 
 def stage_settings(stage: str, candidate: audio_registry.AudioCandidate) -> dict[str, Any]:

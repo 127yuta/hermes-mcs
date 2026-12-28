@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -96,6 +97,46 @@ def _run(root, stage, candidate, samples, **kwargs):
     return pipeline.run_candidate_stage(
         root, stage, candidate, total_samples=samples, budget=isolation.StageBudget.start(), temp_root=None,
         pcm_source=b"\x05\x00" * samples, **kwargs)
+
+
+@pytest.mark.parametrize(("stage", "role"), [("asr", "asr"), ("align", "aligner"), ("diarize", "diarizer")])
+def test_only_the_current_child_workdir_is_writable(tmp_path, monkeypatch, stage, role):
+    candidate = _candidate(tmp_path, diarizer="fluidaudio_diarizer", rule="overlap_weighted")
+    generation = pipeline._generation_dir(tmp_path, candidate)
+    artifacts = list(candidate.artifacts)
+    for prefix in ("asr", "aligner", "diarizer"):
+        for suffix in ("engine", "weights"):
+            path = generation / f"{prefix}_{suffix}"
+            path.write_bytes(b"synthetic")
+            executable = suffix == "engine"
+            path.chmod(0o500 if executable else 0o400)
+            artifacts.append(registry.ArtifactSpec(
+                role=path.name, relpath=path.name, size=9, sha256=hashlib.sha256(b"synthetic").hexdigest(),
+                executable=executable))
+    candidate = replace(candidate, artifacts=tuple(artifacts))
+    monkeypatch.setattr(registry, "verify_runtime_entity", lambda *_args: (True, ""))
+    command = pipeline._generation_stage_command(
+        tmp_path, stage, candidate, sandbox=sys.executable, platform_name="darwin")
+    workdir = tmp_path.resolve() / "scratch"
+    workdir.mkdir(mode=0o700)
+    sandbox, flag, profile, engine, model, *args = command(workdir)
+    dictionary = generation / "dict.txt"
+    assert (sandbox, flag, args) == (sys.executable, "-p", isolation.stage_arguments(stage))
+    assert engine == str(generation / f"{role}_engine") and model == str(generation / f"{role}_weights")
+    assert profile.startswith("(version 1)(deny default)(deny network*)")
+    assert profile.count("(allow file-write*") == 1 and f'(allow file-write* (subpath "{workdir}"))' in profile
+    assert f'(allow process-exec (literal "{engine}"))' in profile
+    assert f'(literal "{model}")' in profile and f'(literal "{dictionary}")' in profile
+    assert f'(subpath "{generation}")' not in profile
+    nested = generation / "scratch"
+    nested.mkdir(mode=0o700)
+    with pytest.raises(ValueError, match="invalid_fields"):
+        command(nested)
+    # 入れ替わったディレクトリに読取範囲を広げない。
+    dictionary.unlink()
+    dictionary.mkdir(mode=0o700)
+    with pytest.raises(ValueError, match="invalid_fields"):
+        command(workdir)
 
 
 def test_the_approved_settings_reach_every_stage(tmp_path, stage_log):
@@ -244,6 +285,7 @@ def test_a_configuration_must_be_complete_and_consistent():
     artifacts = tuple(
         registry.ArtifactSpec(role=role, relpath=role, size=1, sha256="1" * 64, executable=False)
         for role in ("asr_weights", "aligner_dictionary", "aligner_weights", "diarizer_weights"))
+    artifacts += (registry.ArtifactSpec(role="engine", relpath="engine", size=1, sha256="2" * 64, executable=True),)
     assert registry._configuration_problem(asr, aligner, diarizer, weighted, artifacts) == ""
     without_weights = tuple(a for a in artifacts if a.role != "aligner_weights")
     assert registry._configuration_problem(
@@ -281,7 +323,7 @@ def test_the_benchmark_and_the_job_merge_with_the_approved_values(tmp_path, stag
     assert used == [audio_merge.MergeConfig(min_overlap_ratio=0.4)] * 2
 
 
-def test_an_approval_measured_with_the_previous_stage_contract_is_refused(tmp_path):
+def test_an_approval_measured_with_the_previous_stage_contract_is_refused(monkeypatch):
     level = {"corpus": contract.VISIT_SCRIPT, "cases": 80, "maximum": dict.fromkeys(contract.METRICS, 0.05),
              "scoring_version": "v2.0"}
     report = approval.build_v2_report(
@@ -295,10 +337,14 @@ def test_an_approval_measured_with_the_previous_stage_contract_is_refused(tmp_pa
         "scoring_schema": "v2"})
     assert approval._check_report_against_level(
         {**report, "contract": previous}, level, "") == ("contract_changed", "contract_changed")
+    # 同じ ProtocolV3 でも、子ごとの作業領域を渡していない時点の測定は使えない。
+    with monkeypatch.context() as old:
+        old.setattr(isolation, "payload_hash", lambda data: payload_hash({k: v for k, v in data.items() if k != "workdir"}))
+        previous_v3 = approval.ProtocolV3.digest()
+    assert approval._check_report_against_level(
+        {**report, "contract": previous_v3}, level, "") == ("contract_changed", "contract_changed")
 
 
 def test_the_runtime_version_is_part_of_the_recognition_digest():
-    from dataclasses import replace
-
     spec = next(iter(audio_asr.ASR_CANDIDATE_SPECS.values()))
     assert replace(spec, runtime_version="9.9.9").config_digest() != spec.config_digest()

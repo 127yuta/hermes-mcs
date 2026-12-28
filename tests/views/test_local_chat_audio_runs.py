@@ -23,6 +23,7 @@ import local_chat_audio_ops as ops
 import local_chat_audio_runs as runs
 import local_chat_homecare as hc
 import mcs_util
+from visit_audio_testkit import synthetic_engine
 
 
 def _setup_office(tmp_path: Path, monkeypatch, *, benchmark_enabled: bool = True, switch_enabled: bool = False):
@@ -125,7 +126,8 @@ def _install_registry(root: Path):
             "diarizer": {"method": "none"},
             "merge_rule": {"rule": "asr_only", "version": "1.0"},
             "device_policy": "auto_local",
-            "artifacts": [{"role": "asr_weights", "relpath": "asr.bin", "size": 9, "sha256": sha1}],
+            "artifacts": [synthetic_engine(gen1),
+                          {"role": "asr_weights", "relpath": "asr.bin", "size": 9, "sha256": sha1}],
         },
         {
             "entry_id": "cand-b",
@@ -136,7 +138,8 @@ def _install_registry(root: Path):
             "diarizer": {"method": "none"},
             "merge_rule": {"rule": "asr_only", "version": "1.0"},
             "device_policy": "auto_local",
-            "artifacts": [{"role": "asr_weights", "relpath": "asr.bin", "size": 9, "sha256": sha2}],
+            "artifacts": [synthetic_engine(gen2),
+                          {"role": "asr_weights", "relpath": "asr.bin", "size": 9, "sha256": sha2}],
         },
     ]
     ops.write_private_json_atomic(root / audio_registry.V2_REGISTRY_REL, {"version": 2, "candidates": entries})

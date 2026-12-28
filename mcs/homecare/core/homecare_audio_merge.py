@@ -434,6 +434,9 @@ def _classify_word_intersections(
             spk for spk, cov in speaker_cov.items()
             if (cov / word_len) >= config.min_overlap_ratio
         )
+        if len(overlap_speakers) > iso.MAX_SPEAKER_CANDIDATES:
+            # 全員を保存できないときは一部だけを採らず、元の発言を話者不明で残す。
+            return "unknown", "unknown", (), None, comparisons
         if len(overlap_speakers) >= 2:
             conf = round(min(1.0, total_cov_ratio), 6)
             return "overlap", "overlap", tuple(overlap_speakers), conf, comparisons

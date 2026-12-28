@@ -14,6 +14,7 @@ import homecare_audio_approval as audio_approval
 import homecare_audio_asr as asr
 import homecare_audio_isolation as isolation
 import homecare_inference_contract as contract
+from visit_audio_testkit import synthetic_engine
 
 
 def _tone_pcm(samples: int, amplitude: int = 2000) -> bytes:
@@ -937,7 +938,7 @@ def test_va26_fp16_approval_and_jobs_not_inherited_and_cache_not_reused_after_as
         "diarizer": {"method": "none"},
         "merge_rule": {"rule": "asr_only", "version": "1.0"},
         "device_policy": "metal",
-        "artifacts": [{
+        "artifacts": [synthetic_engine(gen_dir), {
             "role": "asr_weights",
             "relpath": "asr/weights.bin",
             "size": len(weight_bytes),

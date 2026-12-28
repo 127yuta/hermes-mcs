@@ -360,6 +360,24 @@ def _normalize_merge_rule(raw: Any) -> tuple[dict[str, Any] | None, str | None]:
     return normalized, None
 
 
+_STAGE_ENGINES = {
+    "asr": "asr_engine",
+    "align": "aligner_engine",
+    "diarize": "diarizer_engine",
+}
+
+
+def stage_engine(artifacts: tuple[ArtifactSpec, ...], stage: str) -> ArtifactSpec | None:
+    """Use the declared stage engine or the common engine, never an unrelated executable."""
+    roles = (("probe_engine", "asr_engine", "engine") if stage == "probe"
+             else (_STAGE_ENGINES[stage], "engine"))
+    for role in roles:
+        matches = [a for a in artifacts if a.role == role]
+        if matches:
+            return matches[0] if len(matches) == 1 and matches[0].executable else None
+    return None
+
+
 def _configuration_problem(
     asr: dict[str, Any],
     aligner: dict[str, Any],
@@ -383,6 +401,13 @@ def _configuration_problem(
     # 同じ役割のデータが別にある場合も、使わない工程のデータも、実行物にはできない。
     if any(a.executable and a.role in data_roles for a in artifacts):
         return "invalid_artifacts"
+    stages = ["probe", "asr"]
+    if aligner["method"] != "none":
+        stages.append("align")
+    if diarizer["method"] != "none":
+        stages.append("diarize")
+    if any(stage_engine(artifacts, stage) is None for stage in stages):
+        return "missing_required_artifact"
     return ""
 
 

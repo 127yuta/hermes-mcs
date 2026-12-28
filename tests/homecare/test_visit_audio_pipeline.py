@@ -19,6 +19,7 @@ import homecare_audio_isolation as isolation
 import homecare_audio_locks as locks
 import homecare_audio_pipeline as pipeline
 import homecare_audio_registry as reg
+from visit_audio_testkit import synthetic_engine
 import homecare_catalog
 import homecare_inference_contract as contract
 import homecare_links as links
@@ -79,7 +80,7 @@ def _make_candidate_entry(
     gen_dir.mkdir(parents=True, exist_ok=True)
     gen_dir.chmod(0o700)
 
-    artifacts = []
+    artifacts = [synthetic_engine(gen_dir)]
     w = _write_artifact(gen_dir / "asr/weights.bin", weights_bytes)
     artifacts.append({"role": "asr_weights", "relpath": "asr/weights.bin", **w})
     if aligner_method != "none":
@@ -1270,6 +1271,16 @@ def test_default_host_lock_context_allows_idle_defers_busy_and_fails_closed(env)
         assert exc_adm.value.code == locks.DEFER_UNVERIFIABLE
     finally:
         cfg_path.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("role", ["engine", "tokenizer", "mlx_runtime", "diarizer_weights"])
+def test_reusing_recognition_requires_the_same_shared_artifacts(role):
+    def candidate(digest):
+        artifact = reg.ArtifactSpec(role=role, relpath="file", size=12, sha256=digest, executable=role == "engine")
+        return SimpleNamespace(asr={}, aligner={}, device_policy="cpu", artifacts=(artifact,))
+
+    assert pipeline._asr_aligner_compatible(candidate("a" * 64), candidate("a" * 64))
+    assert pipeline._asr_aligner_compatible(candidate("a" * 64), candidate("b" * 64)) is (role == "diarizer_weights")
 
 
 def test_a_stage_gets_its_weights_and_never_another_artifact_instead():

@@ -355,20 +355,20 @@ def _default_synthetic_check(
     entity_ok, _reason = audio_registry.verify_runtime_entity(root, cand.config_digest)
     if not entity_ok:
         return False, "candidate_entity_mismatch"
-    # 実行ファイルが配置されている候補は隔離プローブ（固定合成入力・deny-default）を実行し、未解放も検証する。
+    # 専用の環境検査があればそれを使い、省略時は文字起こしの実行物が兼ねる。
     gen_dir = Path(root).resolve() / audio_registry.V2_GENERATIONS_REL / cand.generation_id
-    exec_art = next((a for a in cand.artifacts if a.executable), None)
-    if exec_art is not None:
-        exec_path = (gen_dir / exec_art.relpath).resolve()
-        probe_cand = audio_probe.ProbeCandidate(
-            candidate_id=cand.candidate_id,
-            runtime=audio_registry._ASR_RUNTIME.get(cand.asr.get("method"), ""),
-            executable=str(exec_path),
-            readonly_paths=(str(gen_dir),),
-        )
-        probe_res = audio_probe.run_probe(probe_cand, measured=True)
-        if not probe_res.promotable:
-            return False, "audio_stage_failed"
+    exec_art = audio_registry.stage_engine(cand.artifacts, "probe")
+    if exec_art is None:
+        return False, "candidate_artifact_mismatch"
+    probe_cand = audio_probe.ProbeCandidate(
+        candidate_id=cand.candidate_id,
+        runtime=audio_registry._ASR_RUNTIME.get(cand.asr.get("method"), ""),
+        executable=str((gen_dir / exec_art.relpath).resolve()),
+        readonly_paths=(str(gen_dir),),
+    )
+    probe_res = audio_probe.run_probe(probe_cand, measured=True)
+    if not probe_res.promotable:
+        return False, "audio_stage_failed"
     try:
         audio_pipeline.check_candidate_stages(
             Path(root), cand, audio_probe.FIXED_PROBE_INPUT, timeout_s=audio_probe.DEFAULT_TIMEOUT_SECONDS,

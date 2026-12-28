@@ -1281,7 +1281,7 @@ def run_asr(
     silence_peak_threshold: int = DEFAULT_SILENCE_PEAK_THRESHOLD,
     read_samples: Callable[[int, int], bytes] | None = None,
     speech_spans: Sequence[tuple[int, int]] | None = None,
-    command_for_chunk: Callable[[AudioChunkPlan, AsrCandidateSpec], list[str]] | None = None,
+    command_for_chunk: Callable[[AudioChunkPlan, AsrCandidateSpec], isolation.StageCommand] | None = None,
     stage_settings: dict[str, Any] | None = None,
     output_limit: int | None = None,
     budget: isolation.StageBudget | None = None,

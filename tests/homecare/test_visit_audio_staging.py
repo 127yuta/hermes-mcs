@@ -11,6 +11,7 @@ import pytest
 import homecare_audio_approval as approval
 import homecare_audio_registry as registry
 import homecare_audio_staging as staging
+from visit_audio_testkit import synthetic_engine
 import homecare_inference_contract as contract
 from mcs_util import payload_hash
 
@@ -34,7 +35,7 @@ def _make_bundle(
     safety_margin_bytes: int = 1024,
 ) -> dict:
     source_dir.mkdir(parents=True, exist_ok=True)
-    artifacts = []
+    artifacts = [synthetic_engine(source_dir)]
 
     def put(rel: str, data: bytes, role: str, executable: bool = False):
         fp = source_dir / rel

@@ -340,19 +340,24 @@ def _check_workdir(workdir: Path, readonly_paths: tuple[Path, ...]) -> Path:
     return workdir
 
 
-def _sandbox_path_rule(path: Path) -> str:
+def _sandbox_path_rule(path: Path, *, allow_directory: bool) -> str:
     quoted = json.dumps(str(path), ensure_ascii=False)
-    return f"(subpath {quoted})" if path.is_dir() else f"(literal {quoted})"
+    if path.is_dir():
+        if not allow_directory:
+            raise ValueError("invalid_fields")
+        return f"(subpath {quoted})"
+    return f"(literal {quoted})"
 
 
-def build_sandbox_profile(executable: str, readonly_paths: tuple[str, ...], workdir: str | Path) -> str:
+def build_sandbox_profile(executable: str, readonly_paths: tuple[str, ...], workdir: str | Path, *,
+                          allow_readonly_dirs: bool = True) -> str:
     """ネット禁止・モデル読取専用・作業領域限定の sandbox-exec プロファイルを組み立てる。"""
     exe_path = _check_readonly_target(executable, require_exec=True)
     ro_paths = tuple(_check_readonly_target(p, require_exec=False) for p in readonly_paths)
     wd_path = _check_workdir(Path(workdir), (exe_path, *ro_paths))
     exe_q = json.dumps(str(exe_path), ensure_ascii=False)
     wd_q = json.dumps(str(wd_path), ensure_ascii=False)
-    ro_rules = " ".join(_sandbox_path_rule(p) for p in ro_paths)
+    ro_rules = " ".join(_sandbox_path_rule(p, allow_directory=allow_readonly_dirs) for p in ro_paths)
     ro_clause = f" {ro_rules}" if ro_rules else ""
     return (
         "(version 1)"
@@ -387,7 +392,7 @@ def build_probe_command(
     return [sbx, "-p", profile, candidate.executable, *candidate.args]
 
 
-def _probe_env(workdir: Path) -> dict[str, str]:
+def sandbox_env(workdir: Path) -> dict[str, str]:
     """自動ダウンロード・外部通信を抑止し、書込先を作業領域内に限定する最小環境。"""
     wd = str(workdir)
     return {
@@ -589,7 +594,7 @@ def run_probe(
                 measured=False,
             )
 
-        env = _probe_env(workdir)
+        env = sandbox_env(workdir)
         raw_out = b""
         timed_out = False
         launch_error = ""

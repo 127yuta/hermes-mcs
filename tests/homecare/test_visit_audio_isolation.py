@@ -620,6 +620,53 @@ def test_full_v2_pipeline_three_stages_success(tmp_path):
     assert list(temp_root.iterdir()) == []
 
 
+@pytest.mark.parametrize("probe", [False, True])
+def test_each_child_gets_a_private_offline_cache_that_is_removed(tmp_path, monkeypatch, probe):
+    parent = tmp_path.resolve() / "scratch"
+    monkeypatch.setattr(iso.tempfile, "gettempdir", lambda: str(parent))
+    monkeypatch.setenv("SYNTHETIC_PARENT_ONLY", "not-for-child")
+    workdirs = []
+
+    def command(workdir):
+        assert workdir.parent == parent and workdir.stat().st_mode & 0o777 == 0o700
+        assert not any(workdir.iterdir())
+        workdirs.append(workdir)
+        return [*_python_stub("""
+import os, sys
+from pathlib import Path
+sys.stdin.buffer.read()
+wd = Path(sys.argv[1])
+assert all(os.environ[key] == str(wd) for key in ("TMPDIR", "HOME", "XDG_CACHE_HOME"))
+assert os.environ["HF_HUB_OFFLINE"] == os.environ["TRANSFORMERS_OFFLINE"] == "1"
+assert os.environ["NO_PROXY"] == "*" and "SYNTHETIC_PARENT_ONLY" not in os.environ
+(wd / "cache").write_bytes(b"synthetic")
+print('[{"n":0,"start_sample":0,"end_sample":1000,"text":"synthetic"}]')
+"""), str(workdir)]
+
+    budget = iso.StageBudget.start(timeout_s=10)
+    for _ in range(2):
+        before = budget.output_left
+        rows, size = iso.run_stage(
+            "asr", _nonzero_pcm(1000), 1000, command, deadline=budget.deadline, budget=budget,
+            current=lambda: True, launch_guard=nullcontext, temp_root=None if probe else parent)
+        assert rows[0]["text"] == "synthetic" and budget.output_left == before - size
+        assert not workdirs[-1].exists()
+    assert len(set(workdirs)) == 2
+
+
+def test_a_refused_sandbox_is_cleaned_up_before_launch(tmp_path, monkeypatch):
+    def refuse(workdir):
+        (workdir / "partial").write_bytes(b"synthetic")
+        raise ValueError("invalid_fields")
+
+    monkeypatch.setattr(iso.subprocess, "Popen", lambda *_a, **_kw: pytest.fail("unexpected launch"))
+    with pytest.raises(ValueError, match="invalid_fields"):
+        iso.run_stage(
+            "asr", _nonzero_pcm(1000), 1000, refuse, deadline=time.monotonic() + 5,
+            current=lambda: True, launch_guard=nullcontext, temp_root=tmp_path)
+    assert not any(tmp_path.iterdir()) and iso.clear_unreleased_handles().released
+
+
 def test_the_child_process_group_is_reported_until_its_release_is_confirmed():
     script = (
         "import json, sys; sys.stdin.buffer.read(); "

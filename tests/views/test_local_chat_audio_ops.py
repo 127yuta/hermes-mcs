@@ -22,6 +22,7 @@ import homecare_store
 import local_chat_audio_ops as ops
 import local_chat_homecare as hc
 import mcs_util
+from visit_audio_testkit import synthetic_engine
 
 
 def _make_office(tmp_path: Path, monkeypatch, *, tailnet_host: str | None = "synthetic.example.ts.net",
@@ -157,7 +158,8 @@ def _install_v2_candidate(root: Path, *, active: bool = True):
         "diarizer": {"method": "none"},
         "merge_rule": {"rule": "asr_only", "version": "1.0"},
         "device_policy": "auto_local",
-        "artifacts": [{"role": "asr_weights", "relpath": "asr.bin", "size": 21, "sha256": w_sha}],
+        "artifacts": [synthetic_engine(gen_dir),
+                      {"role": "asr_weights", "relpath": "asr.bin", "size": 21, "sha256": w_sha}],
     }
     reg_path = root / audio_registry.V2_REGISTRY_REL
     ops.write_private_json_atomic(reg_path, {"version": 2, "candidates": [entry]})

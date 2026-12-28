@@ -1,7 +1,7 @@
-"""訪問録音の工程別隔離プロトコルv3と確実な終了・解放確認を提供する。
+"""訪問録音の各工程を隔離し、終了と作業領域の解放を確認する。
 
 既存 homecare_transcription_engine の v1 Protocol.digest / validate はそのまま保持し、
-v2 の認識（asr）・単語時刻（align）・話者分離（diarize）を 16kHz mono s16le の
+音声プロトコル v3 で v2 構成の認識（asr）・単語時刻（align）・話者分離（diarize）を 16kHz mono s16le の
 半開区間 [start_sample, end_sample) で厳密に検証する。どの工程にも、承認済み構成の設定を
 標準入力の先頭のヘッダーで渡す（encode_stage_header）。60 分 PCM を工程ごとに複製せず
 チャンク読取りで供給し、stderr 遮断・出力上限・実体再照合・子孫プロセス群解放確認を強制する。
@@ -29,6 +29,7 @@ import tempfile
 import threading
 import time
 
+import homecare_audio_probe as audio_probe
 import homecare_transcription_engine as engine
 from mcs_util import payload_hash, strict_json
 
@@ -41,6 +42,7 @@ MAX_INPUT_BYTES = MAX_SAMPLES * SAMPLE_BYTES
 DEFAULT_PCM_CHUNK_BYTES = 64 * 1024
 
 STAGES = ("asr", "align", "diarize")
+MAX_SPEAKER_CANDIDATES = 8
 ALIGN_STATUSES = frozenset({"aligned", "unaligned"})
 ANONYMOUS_SPEAKER_RE = re.compile(r"^(?:SPEAKER_[0-9]{2,4}|spk_[0-9]{1,4}|S[0-9]{1,4})$")
 _HEX64_RE = re.compile(r"^[a-f0-9]{64}$")
@@ -54,6 +56,9 @@ TOTAL_OUTPUT_LIMIT = 4 * 1024 * 1024
 ALIGN_WINDOW_MAX_SAMPLES = 300 * SAMPLE_RATE
 ALIGN_PAD_SAMPLES = SAMPLE_RATE // 4
 LANGUAGE = "ja"
+
+# 登録済み構成のコマンドは、子ごとに作業領域を確保してから組み立てる。
+StageCommand = list[str] | Callable[[Path], list[str]]
 
 
 @dataclass(frozen=True)
@@ -157,6 +162,7 @@ class ProtocolV3:
             "total_seconds": TOTAL_TIMEOUT,
             "total_output": TOTAL_OUTPUT_LIMIT,
             "isolation": "deny-default-v2",
+            "workdir": "private-per-child-v1",
             "input": STAGE_INPUT_MAGIC.decode("ascii").strip(),
             "language": LANGUAGE,
             "align_window": {"max_samples": ALIGN_WINDOW_MAX_SAMPLES, "pad_samples": ALIGN_PAD_SAMPLES},
@@ -931,7 +937,7 @@ def _exchange_stream(stage: str, child, chunks: Iterator[memoryview | bytes],
     return parsed, len(output)
 
 
-def run_stage(stage: str, pcm_source, total_samples: int, argv: list[str], *,
+def run_stage(stage: str, pcm_source, total_samples: int, argv: StageCommand, *,
               deadline: float,
               current: Callable[[], bool],
               launch_guard: Callable,
@@ -987,17 +993,22 @@ def run_stage(stage: str, pcm_source, total_samples: int, argv: list[str], *,
         if time.monotonic() >= stage_deadline:
             raise AudioStageTimeout("audio_deadline_exceeded", stage=stage)
 
-        temp_dir = None
-        if temp_root is not None:
-            Path(temp_root).mkdir(parents=True, exist_ok=True)
-            temp_dir = Path(tempfile.mkdtemp(prefix=f"audio_{stage}_", dir=str(temp_root)))
-            os.chmod(temp_dir, 0o700)
-
-        handle = StageProcessHandle(stage=stage, child=None, pgid=0, temp_dir=temp_dir)
+        handle = StageProcessHandle(stage=stage, child=None, pgid=0)
         primary_error: BaseException | None = None
         rows: list[dict] = []
         out_bytes = 0
         try:
+            if temp_root is not None or callable(argv):
+                # 切替前の合成音声検査にはジョブの親ディレクトリがない。
+                parent = Path(temp_root) if temp_root is not None else Path(tempfile.gettempdir())
+                parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                handle.temp_dir = Path(tempfile.mkdtemp(prefix=f"audio_{stage}_", dir=parent.resolve()))
+                os.chmod(handle.temp_dir, 0o700)
+            env = {}
+            if callable(argv):
+                assert handle.temp_dir is not None
+                env = audio_probe.sandbox_env(handle.temp_dir)
+                argv = argv(handle.temp_dir)
             with launch_guard():
                 if not current():
                     raise AudioStageTimeout("audio_cancelled", stage=stage)
@@ -1009,7 +1020,7 @@ def run_stage(stage: str, pcm_source, total_samples: int, argv: list[str], *,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     cwd="/",
-                    env={},
+                    env=env,
                     close_fds=True,
                     start_new_session=True,
                     bufsize=0,
@@ -1020,7 +1031,7 @@ def run_stage(stage: str, pcm_source, total_samples: int, argv: list[str], *,
                     child=child,
                     pgid=pgid,
                     started_at=None,
-                    temp_dir=temp_dir,
+                    temp_dir=handle.temp_dir,
                     pipes=(child.stdin, child.stdout),
                 )
                 with _ACTIVE_LOCK:
@@ -1080,7 +1091,7 @@ def run_pipeline(stages: tuple[str, ...] | list[str],
                  pcm_source,
                  total_samples: int,
                  *,
-                 command_for_stage: Callable[[str], list[str]],
+                 command_for_stage: Callable[[str], StageCommand],
                  current: Callable[[], bool],
                  launch_guard: Callable,
                  verify_entity: Callable[[str], None] | None = None,

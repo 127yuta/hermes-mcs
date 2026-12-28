@@ -76,7 +76,7 @@ PACKAGE_CATALOG: dict[str, dict[str, Any]] = {
         "test_audio_bytes": 64 * 1024 * 1024,
         "safety_margin_bytes": 512 * 1024 * 1024,
         "requires_license_acknowledgement": False,
-        "required_roles": ("asr_weights", "aligner_dictionary"),
+        "required_roles": ("asr_weights", "aligner_weights", "aligner_dictionary"),
         "recovery_steps": (
             "未完ステージは staging/ 配下に隔離されたままなので現行世代・旧承認へ影響しない。",
             "容量確保後に stage --resume で検証可能段階から再開するか、needs_check なら staging 対象を再配置する。",

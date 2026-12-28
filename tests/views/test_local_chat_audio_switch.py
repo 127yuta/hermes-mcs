@@ -27,6 +27,7 @@ import local_chat_audio_ops as ops
 import local_chat_audio_switch as switch
 import local_chat_homecare as hc
 import mcs_util
+from visit_audio_testkit import synthetic_engine
 
 
 def _make_criteria(tmp_path: Path, *, max_age_days: int = 365) -> tuple[Path, dict]:
@@ -164,7 +165,8 @@ def _install_two_candidates_and_approve(root: Path, criteria_path: Path, level: 
             "diarizer": {"method": "none"},
             "merge_rule": {"rule": "asr_only", "version": "1.0"},
             "device_policy": "auto_local",
-            "artifacts": [{"role": "asr_weights", "relpath": "asr.bin", "size": 13, "sha256": sha_a}],
+            "artifacts": [synthetic_engine(gen_a),
+                          {"role": "asr_weights", "relpath": "asr.bin", "size": 13, "sha256": sha_a}],
         },
         {
             "entry_id": "cand-b",
@@ -176,7 +178,7 @@ def _install_two_candidates_and_approve(root: Path, criteria_path: Path, level: 
             "merge_rule": {"rule": "overlap_weighted", "version": "1.0"},
             "device_policy": "auto_local",
             "artifacts": [
-                {"role": "asr_weights", "relpath": "asr.bin", "size": 12, "sha256": sha_b},
+                synthetic_engine(gen_b), {"role": "asr_weights", "relpath": "asr.bin", "size": 12, "sha256": sha_b},
                 {"role": "diarizer_weights", "relpath": "diar.bin", "size": 9, "sha256": sha_db},
             ],
         },
@@ -411,16 +413,23 @@ def test_reservation_expiry_cancel_and_restore_rules(tmp_path, monkeypatch):
             now=10121.0,
             criteria_path=criteria_path,
         )
-        # この試験の構成は実行ファイルを持たないので、本番でも動かせない。検査を差し替えない限り切り替えない。
+        # 合成ファイルは実行せず、実測検査と工程検査の両方が排他の中にあることを確認する。
         checks = []
 
-        def check_stages(*_args, **_kwargs):
-            checks.append(set(switch.audio_locks.held_lock_levels()))
+        def check_probe(probed, *, measured):
+            assert measured and Path(probed.executable).name == "engine"
+            checks.append(("probe", set(switch.audio_locks.held_lock_levels())))
+            return SimpleNamespace(promotable=True)
 
+        def check_stages(*_args, **_kwargs):
+            checks.append(("stages", set(switch.audio_locks.held_lock_levels())))
+
+        monkeypatch.setattr(audio_probe, "run_probe", check_probe)
         monkeypatch.setattr(switch.audio_pipeline, "check_candidate_stages", check_stages)
         c3 = switch.commit_if_ready(env.root, db, now=10122.0, criteria_path=criteria_path)
         # モデルを読み込む検査は、ほかの重い処理と重ならない排他の中で行う。
-        assert len(checks) == 1 and "host" in checks[0]
+        assert [step for step, _ in checks] == ["probe", "stages"]
+        assert all("host" in held for _, held in checks)
         assert c3["committed"] is True and c3["active"]["config_digest"] == cand_b.config_digest
 
         switch.change(handler, {"action": "restore"}, now=10130.0, criteria_path=criteria_path)
@@ -469,16 +478,19 @@ def test_reservation_expiry_cancel_and_restore_rules(tmp_path, monkeypatch):
         ({"stages": ()}, (False, "audio_stage_failed")),
     ],
 )
-def test_the_check_before_a_switch_passes_only_a_measured_complete_probe(tmp_path, monkeypatch, changed, expected):
+@pytest.mark.parametrize("dedicated", [True, False])
+def test_the_check_before_a_switch_passes_only_a_measured_complete_probe(tmp_path, monkeypatch, changed, expected, dedicated):
     root = tmp_path.resolve()
     generation = root / audio_registry.V2_GENERATIONS_REL / "gen-a"
     generation.mkdir(parents=True, mode=0o700)
-    engine = generation / "engine"
-    engine.write_bytes(b"synthetic")
-    engine.chmod(0o700)
+    roles = ["aligner_engine", "asr_engine"]
+    if dedicated:
+        roles.append("probe_engine")
+    artifacts = tuple(audio_registry.ArtifactSpec(**synthetic_engine(generation, role)) for role in roles)
+    engine = generation / ("probe_engine" if dedicated else "asr_engine")
     candidate = SimpleNamespace(
         candidate_id="a-" + "1" * 20, config_digest="1" * 64, generation_id="gen-a", asr={"method": "qwen3_asr_mlx"},
-        artifacts=(audio_registry.ArtifactSpec(role="asr_engine", relpath="engine", size=9, sha256="2" * 64, executable=True),))
+        artifacts=artifacts)
     monkeypatch.setattr(switch, "_resolve_approved_target", lambda *_a, **_kw: (None, candidate))
     monkeypatch.setattr(audio_registry, "verify_runtime_entity", lambda *_a, **_kw: (True, None))
     monkeypatch.setattr(audio_isolation, "clear_unreleased_handles", lambda: SimpleNamespace(released=True))
@@ -488,6 +500,7 @@ def test_the_check_before_a_switch_passes_only_a_measured_complete_probe(tmp_pat
     def run_probe(probed, *, measured):
         # 検査に渡す構成は、本物の検査がそのまま受け取れる形にする。
         assert measured is True and probed.runtime in audio_probe.RUNTIME_REQUIREMENTS
+        assert probed.executable == str(engine)
         assert str(engine) in audio_probe.build_sandbox_profile(probed.executable, probed.readonly_paths, workdir)
         return audio_probe.ProbeResult(**{
             "candidate_id": probed.candidate_id, "runtime": probed.runtime, "macos_version": "15.0", "arch": "arm64",
