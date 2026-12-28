@@ -311,6 +311,8 @@ def _recovery_explanation(detail):
                                      "保留を維持し、導入先の登録情報とバックアップの取得元を確認してください。",
         "homecare_put_back_unverifiable": "在宅台帳を巻戻し前の状態に復旧できません。"
                                           "現在の台帳と data/backups/ の内容を確認してから、mcs_update.py recover を実行してください。",
+        "homecare checkout unverified": "在宅台帳に対応するプログラムの版を確認できず、復旧は完了していません。"
+                                        "導入先の版を更新記録と照らし合わせてから、mcs_update.py recover を実行してください。",
         "restore_verify_failed": "復元後のデータベースを確認できません。復旧結果の記録を確認してください。",
         "restore_marker_adopted": "バックアップを採用した導入先では、更新の巻戻しでデータベースを戻しません。保留を維持し、戻すかどうかを担当者が判断してください。",
         "apply failed after merge": "更新の適用に失敗し、更新前の版への巻戻しも完了していません。適用済みとは扱わず、mcs_update.py recover で状態を確認してください。",
@@ -1105,11 +1107,9 @@ def _put_back_records(state, *, classified_head=None):
         return state
     head = mcs_recovery_core._head()
     previous, target = applying.get("prev_sha"), applying.get("sha")
-    if classified_head is not None:
-        if not classified_head or classified_head not in (previous, target):
-            return state  # Leave an unclassifiable checkout to the existing diagnostics.
-        if head != classified_head:
-            return None
+    if classified_head is not None and (
+            not classified_head or classified_head not in (previous, target) or head != classified_head):
+        return None  # An unknown checkout cannot prove that the set-aside is no longer needed.
     if not _versions_clear(applying):
         return state if classified_head is None else None
     if not head or head != (previous if applying.get("rollback") else target):
@@ -1456,20 +1456,19 @@ def _recover_legacy(if_stale=False):
                 return 0  # A fresh journal stays untouched even if it ages during this pass.
             record = False  # A damaged journal cannot establish that the ledger was never exchanged.
             return _hold("rollback_direction_unverified", 2)
-        first_failure = None
+        homecare_failure = None
         if not (if_stale and _journal_fresh(state)):
             try:
                 current = _put_back_records(state)    # before the program and provider holds below
                 if current is not None:
                     state, applying = current, current.get("applying")
             except (OSError, ValueError, TypeError) as error:
-                first_failure = _homecare_failure(error)
+                homecare_failure = _homecare_failure(error)
 
-        def provider_hold(result="provider_migration_pending", *, homecare=None):
-            if homecare:
-                # This hold prevents the normal second check under a classified HEAD.
+        def provider_hold(result="provider_migration_pending"):
+            if homecare_failure:
                 with suppress(OSError, ValueError):
-                    print(_recovery_explanation(homecare))
+                    print(_recovery_explanation(homecare_failure))
             if result == "provider_checkout_hold":
                 # Keep an existing marker but never create one: an apply that
                 # died before quiesce left writers running, and no tool would
@@ -1495,7 +1494,7 @@ def _recover_legacy(if_stale=False):
                         or not isinstance(prev, str) or not prev
                         or not head or head != prev or head == target)
             if hold:
-                return provider_hold(homecare=first_failure)
+                return provider_hold()
         if if_stale and _journal_fresh(state):
             return 0                        # newest locked journal is still fresh
         if isinstance(applying, dict) and "runtime_migration" in applying:
@@ -1511,7 +1510,7 @@ def _recover_legacy(if_stale=False):
             provider_head = mcs_recovery_core._head()
             reason = _split_checkout_hold(applying, single=provider_state == "single", head=provider_head)
             if reason is not None:
-                return provider_hold(reason, homecare=first_failure)
+                return provider_hold(reason)
         _clear_hold()
         schema_rollback = (isinstance(applying, dict) and applying.get("rollback")
                            and applying.get("schema_bump") is not False
@@ -1585,7 +1584,22 @@ def _recover_legacy(if_stale=False):
             return mcs_recovery_services._restart_drainers() if bounce \
                 else mcs_recovery_services._restart_drainers(bounce=False)
 
+        def homecare_hold():
+            if "provider_settings_migration_required" in applying and applying.get("rollback") is not True:
+                return provider_hold()
+            detail = homecare_failure or "homecare checkout unverified"
+            with suppress(OSError, ValueError):
+                print(_recovery_explanation(detail))
+            if held():
+                mcs_recovery_core._report("restore_consent_blocked", detail + " — hold kept, retried next pass")
+            elif applying.get("restore_incomplete"):
+                mcs_recovery_core._report("escalate", detail, alert_key=mcs_recovery_core._alert_key(state, detail))
+            return 1
+
         def escalate(detail):
+            # A failed merge abort can reach this point before confirm_homecare.
+            if homecare_failure:
+                return homecare_hold()
             # Canonical policy: mcs_update.recover_interrupted's
             # escalate — keep the two in sync. Inside a restore-consent
             # hold (journal record, or the awaiting_consent marker when
@@ -1635,34 +1649,22 @@ def _recover_legacy(if_stale=False):
             return escalate("git unverifiable: " + what)
 
         def confirm_homecare(classified_head):
-            nonlocal state, applying
+            nonlocal state, applying, homecare_failure
             try:
                 current = _put_back_records(state, classified_head=classified_head)
             except (OSError, ValueError, TypeError) as error:
-                # Never consume the receipt, remove the marker or restart drainers
-                # while the set-aside ledger may still need to be returned.
-                detail = _homecare_failure(error)
+                homecare_failure = _homecare_failure(error)
                 if provider_head is not None and provider_head != classified_head:
-                    return provider_hold("provider_checkout_hold", homecare=detail)
-                explanation = _recovery_explanation(detail)
+                    return provider_hold("provider_checkout_hold")
             else:
                 if current is not None:
+                    # Only a confirmed return or a confirmed older program resolves the failure.
                     state, applying = current, current["applying"]
+                    homecare_failure = None
                     return None
                 if provider_head is not None:
                     return provider_hold("provider_checkout_hold")
-                detail = "homecare checkout unverified"
-                explanation = ("在宅台帳に対応するプログラムの版を確認できず、復旧は完了していません。"
-                               "導入先の版を更新記録と照らし合わせてから、mcs_update.py recover を実行してください。")
-            with suppress(OSError, ValueError):
-                print(explanation)
-            if "provider_settings_migration_required" in applying and applying.get("rollback") is not True:
-                return provider_hold()
-            if held():
-                mcs_recovery_core._report("restore_consent_blocked", detail + " — hold kept, retried next pass")
-            elif applying.get("restore_incomplete"):
-                mcs_recovery_core._report("escalate", detail, alert_key=mcs_recovery_core._alert_key(state, detail))
-            return 1
+            return homecare_hold()
 
         if held() and not rollback_shaped:
             # A held schema-bump DB replace must reach _restore_db
