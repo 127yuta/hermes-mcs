@@ -5518,6 +5518,20 @@ div.visit-run-work { padding-inline: var(--space-12); }
             & .dispensing-board > .dispensing-release { margin-block-start: 0; }
           }
         }
+        /* Beside eight touch targets, leave room for the title and a wrapping patient ID. */
+        @media (max-height: 22rem) and (width < 33rem) {
+          @container patient-layout (width >= max(480px, 30rem)) {
+            &:has(.dispensing-filters:not([open])) {
+              & > .page-head {
+                grid-column: 2; margin-block-start: 0; block-size: var(--size-44);
+                inline-size: var(--size-32); justify-content: center;
+              }
+              & .dispensing-board > .pharmacy-flow { grid-column: 1; grid-template-columns: minmax(0, 1fr) calc(4 * var(--size-44)); }
+              & .pharmacy-flow-context { grid-row: 1; margin-inline-start: calc(3 * var(--size-44) + var(--size-32)); line-height: 1.25; }
+              & .dispensing-board .pharmacy-flow-links { grid-column: 2; margin-inline: 0; }
+            }
+          }
+        }
         @media (max-height: 22rem), (min-width: 33rem) {
           & .dispensing-columns > section { gap: var(--space-4); }
           & .dispensing-entry { display: flex; flex-wrap: wrap; justify-content: start; gap: var(--space-4) var(--space-8); padding: var(--space-6) var(--space-8); }
