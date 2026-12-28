@@ -440,6 +440,13 @@ def _csv(value, name, *, integer=False):
     return items
 
 
+def _scope_value(key, value):
+    """ID list order is not a routing decision. Leave the saved lists untouched."""
+    if key.endswith("_ids") and isinstance(value, list):
+        return sorted(value, key=mcs_util.canonical)
+    return value
+
+
 def _scope_changes(cfg, changes, effects, transport, args, overrides):
     values = {
         "channel_id": getattr(args, transport + "_channel", None),
@@ -464,7 +471,8 @@ def _scope_changes(cfg, changes, effects, transport, args, overrides):
         raise ValueError(f"{key} の接続設定がまだありません。先に mcs setup init で接続設定を作成してください")
     if "notify" in overrides or key in overrides:
         explicit = overrides.get(key, _current(overrides, key))
-        if not isinstance(explicit, dict) or any(explicit.get(k) != value for k, value in values.items()):
+        if not isinstance(explicit, dict) or any(
+                _scope_value(k, explicit.get(k)) != _scope_value(k, value) for k, value in values.items()):
             raise ValueError(f"{key} と接続範囲の指定が一致しません")
         return
     if _put(changes, cfg, key, {**scope, **values}):
@@ -488,7 +496,7 @@ def _notification_route(cfg):
             fields = (*notify_scope.scope_fields(transport), "allowed_user_ids", "project_ids", "project_ids_auto")
             if transport == "discord":
                 fields += ("allowed_chat_ids", "allowed_role_ids")
-            route[transport] = {key: scope[key] for key in fields if key in scope}
+            route[transport] = {key: _scope_value(key, scope[key]) for key in fields if key in scope}
     return route
 
 
@@ -550,28 +558,22 @@ def collect_changes(args, cfg):
     for key, value in _notify_options(args, overrides).items():
         if _put(changes, cfg, key, value, NOTIFY_ABSENT[key.removeprefix("notify.")]):
             effects.append("notification_worker" if key == "notify.interactive" else "notification_cards")
-    if args.semantic_mode is not None and "semantic.mode" not in overrides and _put(
-            changes, cfg, "semantic.mode", None if args.semantic_mode == "auto" else args.semantic_mode):
-        effects.append("external_ai")
+    if args.semantic_mode is not None and "semantic.mode" not in overrides:
+        _put(changes, cfg, "semantic.mode", None if args.semantic_mode == "auto" else args.semantic_mode)
     if args.ocr is not None:
         enabled = _on_off(args.ocr, "--ocr")
         if enabled and not (args.ocr_executable or (cfg.get("attachment_ocr") or {}).get("executable")):
             raise ValueError("OCRをonにするには --ocr-executable を指定するか、既存の実行ファイル設定が必要です")
         if "attachment_ocr.enabled" not in overrides:
             changes["attachment_ocr.enabled"] = enabled
-            effects.append("ocr")
     if args.ocr_executable and "attachment_ocr.executable" not in overrides:
         changes["attachment_ocr.executable"] = args.ocr_executable
-        effects.append("ocr")
     if args.local_llm_url is not None and "local_llm.url" not in overrides:
         changes["local_llm.url"] = args.local_llm_url or None
-        effects.append("local_ai")
     if args.local_llm_model is not None and "local_llm.model" not in overrides:
         changes["local_llm.model"] = args.local_llm_model or None
-        effects.append("local_ai")
     if args.local_llm_admission is not None and "local_llm.admission" not in overrides:
         changes["local_llm.admission"] = _on_off(args.local_llm_admission, "--local-llm-admission")
-        effects.append("local_ai")
     for option, key in _MORNING_OPTIONS.items():
         attr = option.removeprefix("--").replace("-", "_")
         raw = getattr(args, attr, None)
@@ -604,6 +606,14 @@ def collect_changes(args, cfg):
             effects.append("notification_worker")
             if key in overrides:
                 effects.append("config")
+    # Derive the approval preview from the surviving assignments, regardless of
+    # whether they came from a named option or a final --set.
+    if changes.keys() & {"semantic", "semantic.mode"}:
+        effects.append("external_ai")
+    if changes.keys() & {"attachment_ocr", "attachment_ocr.enabled", "attachment_ocr.executable"}:
+        effects.append("ocr")
+    if changes.keys() & {"local_llm", "local_llm.url", "local_llm.model", "local_llm.admission"}:
+        effects.append("local_ai")
     # A member-only edit must not silently opt into suppressing the digest.
     # A whole-section replacement or explicit reset owns its own defaults.
     if (_BRIEF in changes and changes[_BRIEF] in (True, None) and _current(cfg, _BRIEF) is False

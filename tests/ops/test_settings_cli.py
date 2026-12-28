@@ -175,6 +175,39 @@ def test_last_set_restores_generation_scope_and_card_without_restart(conf, monke
     assert json.loads(conf.read_text()) == {**before, "notify_max_age_h": 24}
 
 
+@pytest.mark.parametrize("epoch", [4, 10**9])
+@pytest.mark.parametrize("field", ["allowed_user_ids", "project_ids"])
+def test_reordering_scope_preserves_epoch_and_requested_order(conf, capsys, epoch, field):
+    cfg = json.loads(conf.read_text())
+    cfg["notify"]["route_epoch"] = epoch
+    scope = cfg["notify"]["slack"]
+    scope.update(allowed_user_ids=["U1", "U2"], project_ids=[101, 102], project_ids_auto=False)
+    conf.write_text(json.dumps(cfg))
+    scope[field].reverse()
+    args = _args(set=["notify.slack=" + json.dumps(scope)])
+    assert settings_cli.plan(args) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert "route_epoch" not in plan["effects"]
+    assert plan["changes"] == {"notify.slack": scope}
+    assert settings_cli.apply_settings(args) == 0
+    assert json.loads(conf.read_text())["notify"] == cfg["notify"]
+
+
+@pytest.mark.parametrize("option,assignment,impact", [
+    ({"semantic_mode": "off"}, 'semantic.mode="off"', "external_ai"),
+    ({"ocr": "off"}, "attachment_ocr.enabled=false", "ocr"),
+    ({"local_llm_admission": "off"}, "local_llm.admission=false", "local_ai"),
+])
+def test_approval_plan_reports_effect_of_final_set(conf, capsys, option, assignment, impact):
+    cfg = json.loads(conf.read_text())
+    cfg.update(semantic={"mode": "assist"}, local_llm={"admission": True}, attachment_ocr={"enabled": True})
+    conf.write_text(json.dumps(cfg))
+    for args in (_args(**option, set=[assignment]), _args(set=[assignment])):
+        assert settings_cli.plan(args) == 0
+        plan = json.loads(capsys.readouterr().out)
+        assert plan["effects"] == ["config", impact]
+
+
 def test_last_set_can_restore_other_options_without_leaving_effects(conf):
     cfg = json.loads(conf.read_text())
     cfg.update(semantic={"mode": "assist"}, local_llm={"admission": True}, attachment_ocr={"enabled": True})
