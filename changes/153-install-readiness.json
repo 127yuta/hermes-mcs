@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "Macで導入する正式版と自動更新の公開条件を分けて確認",
+  "summary": "v1.5.3 は新規導入とMacでの再導入に限ります。公開担当者は、本人の承認、タグの試験、新規導入の試験、配布物の照合を順に確認できます。自動更新の登録済みとは表示しません。",
+  "upgrade": "すでにお使いの場合は、画面で更新を予約せず、配信元のMacで再導入してください。",
+  "details": [
+    "公開後は、体験版とマニュアルの配信結果をそれぞれ確認します。マニュアルの自動公開を設定していない場合は、承認とアカウントの照合を経て担当者が配信します。"
+  ],
+  "refs": [
+    "scripts/development/release_readiness.py",
+    "scripts/development/release_readiness_github.py",
+    "scripts/development/release_readiness_policy.py",
+    "scripts/development/release_readiness_publication.py"
+  ]
+}

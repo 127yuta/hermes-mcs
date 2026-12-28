@@ -16,13 +16,13 @@ from release_readiness_health import check_health, check_recovery  # noqa: E402
 from release_readiness_inventory import PINS, inventory, reuse_blockers  # noqa: E402
 from release_readiness_migrations import check_migrations  # noqa: E402
 import release_readiness_policy as policy  # noqa: E402
-from release_readiness_publication import PUBLISH_INPUTS, check_publication, published_release  # noqa: E402
+from release_readiness_publication import PUBLISH_INPUTS, check_publication, install, published_release  # noqa: E402
 from release_readiness_scope import check_scope  # noqa: E402
 import release_readiness_state as state  # noqa: E402
 
 FIELDS = {"pins", "approvals", "operations", "evidence", "references", "scope", "publication", "runs",
           "official_confirmed", "price_days", "exception_version", "recovery", "after_update", "after_publish",
-          "production_at", "published_at", "ddl_extraction"}
+          "production_at", "published_at", "ddl_extraction", "distribution"}
 
 _DIAGNOSTICS = frozenset({
     "invalid_version", "invalid_request", "invalid_approval_target", "invalid_origin", "invalid_pin",
@@ -188,6 +188,8 @@ def assess(repo, version, candidate, facts, *, mode, previous_tag=None, online=F
     now = now or datetime.now(UTC)
     if not git.VERSION.fullmatch(version) or len(version) > 32 or facts.keys() - FIELDS:
         raise ValueError("invalid_request")
+    if "distribution" in facts and (facts["distribution"] != install.DISTRIBUTION or "v" + version != install.TAG):
+        raise ValueError("invalid_request")
     if mode == "notes":
         return {"version": version, "mode": mode, "next": ["review_existing_notes"]}
     extra = facts.get("pins", {})
@@ -221,6 +223,10 @@ def assess(repo, version, candidate, facts, *, mode, previous_tag=None, online=F
             raise ValueError("conflicting_pin")
         pins[key] = value
     approvals = policy.permissions(facts.get("approvals", {}), pins)
+    # A saved publication snapshot cannot supply its own permission. An operator
+    # must specify this edition and show a receipt tied to the exact release SHA.
+    observations.update(distribution=facts.get("distribution"), approved=online and "publish" in approvals,
+                        manual_approved=online and "manual" in approvals)
     log = policy.operations(facts.get("operations", {}), prior["operations"] if prior else {}, pins)
     if (log.get("restore", {}).get("status") in ("verified", "in_progress", "unknown")
             or log.get("production", {}).get("status") in ("in_progress", "unknown", "absent")):
@@ -258,7 +264,8 @@ def assess(repo, version, candidate, facts, *, mode, previous_tag=None, online=F
     publication["immutable_enabled"] = observations.get("immutable_enabled") if online else None
     publication["site_settings"] = {k: observations[k]["enabled"] if online else None for k in ("demo", "manual")}
     if not released or pins["published_sha"] != pins["release_sha"]:
-        for key in ("publication_verified", "github_verified", "demo_verified", "manual_verified", "first_delivery_verified"):
+        for key in ("publication_verified", "github_verified", "reinstall_verified", "demo_verified", "manual_verified",
+                    "first_delivery_verified"):
             publication[key] = False
     acceptance = policy.decide(technical=not technical, production=not production["blockers"],
                                final=online and pins["release_sha"], publication=publication)

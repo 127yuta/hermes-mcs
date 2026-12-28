@@ -13,7 +13,7 @@ with patch.object(sys, "path", [str(ROOT / "scripts/development"), str(ROOT / "t
     from test_manual_publish import COMMIT, HEAD, OID, registration
 
 NOW = datetime(2030, 1, 2, tzinfo=UTC)
-TAG = "v1.5.3"
+TAG = "v1.5.4"
 REPO = {"id": check.POLICY["repository_id"], "owner": {"id": check.POLICY["repository_owner_id"]},
         "full_name": check.REPO}
 
@@ -107,6 +107,7 @@ class PublicationTest(unittest.TestCase):
             report = inspect(facts)
         self.assertEqual(before, facts)
         self.assertEqual(report["blockers"], [])
+        self.assertFalse(report["install_only"])
         self.assertTrue(all(report[key] for key in ("tag_checks", "publish_eligible", "github_verified",
                                                     "publication_verified", "demo_verified", "manual_verified")))
         self.assertFalse(report["first_delivery_verified"])
@@ -176,8 +177,8 @@ class PublicationTest(unittest.TestCase):
                 github = facts["github"]
                 release = github["releases/tags/" + TAG]
                 if "newer" in change:
-                    github["tags?per_page=100&page=1"].append({"name": "v1.5.4", "commit": {"sha": HEAD}})
-                    github["releases/tags/v1.5.4"] = dict(release, tag_name="v1.5.4")
+                    github["tags?per_page=100&page=1"].append({"name": "v1.5.5", "commit": {"sha": HEAD}})
+                    github["releases/tags/v1.5.5"] = dict(release, tag_name="v1.5.5")
                 else:
                     release.update(change)
                 report = inspect(facts)
@@ -242,6 +243,7 @@ class PublicationTest(unittest.TestCase):
         facts = observations(tag)
         report = inspect(facts, tag)
         self.assertEqual(report["blockers"], [])
+        self.assertFalse(report["install_only"])
         self.assertTrue(report["first_delivery_verified"])
         self.assertFalse(report["publication_verified"])
         self.assertFalse(report["publish_eligible"])

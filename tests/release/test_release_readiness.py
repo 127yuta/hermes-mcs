@@ -102,6 +102,32 @@ class PolicyTest(unittest.TestCase):
         self.assertFalse(result["PUBLISH_ELIGIBLE"])
         self.assertFalse(result["PUBLICATION_VERIFIED"])
 
+    def test_publication_proofs_and_eligibility_cannot_cross_routes(self):
+        for dedicated in (True, False):
+            with self.subTest(install_only=dedicated):
+                # Only the other route has positive evidence.
+                publication = {"install_only": dedicated, "github_verified": True,
+                               "publish_eligible": dedicated, "publication_verified": dedicated,
+                               "reinstall_eligible": not dedicated, "reinstall_verified": not dedicated}
+                result = policy.decide(technical=True, production=True, final=FINAL, publication=publication)
+                self.assertFalse(result["PUBLISH_ELIGIBLE"] or result["MAC_REINSTALL_ELIGIBLE"])
+                self.assertFalse(result["PUBLICATION_VERIFIED"] or result["REINSTALL_VERIFIED"])
+
+    def test_older_results_without_blockers_keep_distinct_follow_up_steps(self):
+        pins = dict(PINS, published_sha=FINAL)
+        for publication, expected in (
+            ({"refs": {"install_receipt": {}}}, ["verify_install_release"]),
+            ({"reinstall_eligible": True}, ["verify_install_release"]),
+            ({"refs": {}, "demo_verified": True, "manual_verified": True}, ["verify_release_and_registration"]),
+        ):
+            with self.subTest(publication=publication):
+                result = policy.decide(technical=True, production=True, final=FINAL, publication=publication)
+                self.assertEqual(policy.next_steps("operate", result, pins, {}, {}, prepared=True,
+                                                   publication=publication), expected)
+        legacy = {"TECHNICAL_ACCEPTED": True, "PRODUCTION_VERIFIED": True, "MAC_REINSTALL_ELIGIBLE": True}
+        self.assertEqual(policy.next_steps("operate", legacy, pins, {}, {}, prepared=True, publication={}),
+                         ["verify_install_release"])
+
     def test_production_only(self):
         accepted = {"TECHNICAL_ACCEPTED": True, "PRODUCTION_VERIFIED": True}
         allowed = policy.permissions({"production": {"sha": FINAL, "ref": "issue:1"}}, PINS)

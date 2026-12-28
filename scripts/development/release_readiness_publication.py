@@ -6,6 +6,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from scripts.development import release_install_only as install  # noqa: E402
 from scripts.development.careboard_demo.cloudflare import deploy as demo  # noqa: E402
 from scripts.development.check_release_publish_config import REQUIRED_VARS  # noqa: E402
 from scripts.development.manual_site import publish as manual  # noqa: E402
@@ -84,14 +85,18 @@ def _first_build(snapshot, commit, now):
             "jobs": {"build": build["jobs"]["build"]}, "artifact_id": artifact["id"]}
 
 
-def _site(name, site, tag, commit, first, blockers):
+def _site(name, site, tag, commit, first, blockers, *, manual_approved=False):
     """Only the live address, version, traffic, content and operations can establish delivery."""
     target = demo.settings() if name == "demo" else {"worker": manual.WORKER, "url": f"https://{manual.HOST}/"}
     checks = ("content", "headers", "marker") + (("not_found",) if name == "manual" else ())
     version_id = site.get("version_id")
+    operator = tag == install.TAG and name == "manual" and site.get("route") == "operator"
+    enabled = site.get("enabled") is True
+    if operator:
+        enabled = manual_approved and site.get("enabled") is False and _passed(site.get("checks"), ("account",))
     valid = True
     for check, result in (
-        ("settings", first and name == "manual" or site.get("enabled") is True),
+        ("settings", first and name == "manual" or enabled),
         ("worker", target["url"] and site.get("worker") == target["worker"] and site.get("url") == target["url"]
          and isinstance(version_id, str) and manual.UUID.fullmatch(version_id) and site.get("percentage") == 100
          and site.get("preview_urls") is False),
@@ -112,14 +117,16 @@ def check_publication(version: str, release_sha: str, facts: dict, *, now: datet
     tag = f"v{version}"
     blockers, refs = [], {}
     first = tag == "v1.5.2"
+    dedicated = tag == install.TAG
     try:
         if (not manual.SHA.fullmatch(release_sha) or now.utcoffset() is None
                 or manual.version(tag) < manual.version("v1.5.2")):
             raise ValueError("target")
     except _INVALID:
         return dict.fromkeys(("tag_exists", "tag_checks", "publish_eligible", "github_verified", "publication_verified",
+                              "reinstall_eligible", "reinstall_verified",
                               "demo_verified", "manual_verified", "first_delivery_verified"), False) | {
-                                  "blockers": ["publication_target"], "refs": {}}
+                                  "install_only": dedicated, "blockers": ["publication_target"], "refs": {}}
 
     now = now.astimezone(UTC)
 
@@ -132,7 +139,7 @@ def check_publication(version: str, release_sha: str, facts: dict, *, now: datet
             result = tag_run(facts[key], workflow, tag, release_sha, lanes)
         except _INVALID:
             result = None
-        if result:
+        if result and not (dedicated and key == "install" and result["workflow_id"] != install.INSTALL_WORKFLOW_ID):
             refs[key] = result
         else:
             blockers.append(f"tag_{key}")
@@ -150,11 +157,14 @@ def check_publication(version: str, release_sha: str, facts: dict, *, now: datet
     settings = _passed(config, ("main_only", *REQUIRED_VARS))
     inputs = _passed(config, PUBLISH_INPUTS)
     immutable_ready = facts.get("immutable_enabled") is True
+    approved = dedicated and facts.get("distribution") == install.DISTRIBUTION and facts.get("approved") is True
+    if dedicated and not approved:
+        blockers.append("install_only_scope")
     if not first and not immutable_ready:
         blockers.append("immutable_setting_unconfirmed")
-    if not first and not settings:
+    if not first and not dedicated and not settings:
         blockers.append("publisher_config")
-    if not first and not inputs:
+    if not first and not dedicated and not inputs:
         blockers.append("publisher_inputs")
 
     release, immutable = None, False
@@ -172,7 +182,12 @@ def check_publication(version: str, release_sha: str, facts: dict, *, now: datet
     if not verified:
         blockers.append("github_checks")
 
-    if immutable:
+    if dedicated and immutable:
+        try:
+            refs["install_receipt"] = install.verify_public(read, release, document, checks=refs)
+        except _INVALID:
+            blockers.append("install_receipt")
+    elif immutable:
         try:
             refs["publisher"] = _registration(facts["publisher"], facts["record"], release, now)
         except _INVALID:
@@ -190,21 +205,25 @@ def check_publication(version: str, release_sha: str, facts: dict, *, now: datet
             blockers.append("first_delivery")
     for name in SITE_OPERATIONS:
         try:
-            site = _site(name, _object(facts.get(name)), tag, release_sha, first, blockers)
+            site = _site(name, _object(facts.get(name)), tag, release_sha, first, blockers,
+                         manual_approved=approved and facts.get("manual_approved") is True)
             if site:
                 refs[name] = site
         except (*_INVALID, OSError, demo.Stop):
             blockers.append(f"{name}_settings")
 
     registered = "publisher" in refs
+    eligible = tag_checks and immutable_ready and (release is None or immutable)
+    reinstall = approved and eligible and verified and "install_receipt" in refs
     # A partially completed launch may have left one healthy Worker. Preserve that observation.
-    delivered = release is not None and (not first or (tag_checks and "build" in refs))
+    delivered = release is not None and (not first or (tag_checks and "build" in refs)) and (not dedicated or reinstall)
     demo_verified = delivered and "demo" in refs
-    manual_verified = delivered and "manual" in refs and (first or registered)
+    manual_verified = delivered and "manual" in refs and (first or registered or reinstall)
     return {
+        "install_only": dedicated,
         "tag_exists": _object(facts.get("github")).get(f"git/ref/tags/{tag}") is not None,
-        "tag_checks": tag_checks, "publish_eligible": tag_checks and settings and inputs and immutable_ready
-        and (release is None or immutable),
+        "tag_checks": tag_checks, "publish_eligible": not dedicated and eligible and settings and inputs,
+        "reinstall_eligible": approved and eligible, "reinstall_verified": reinstall,
         "github_verified": release is not None and verified, "publication_verified": registered,
         "demo_verified": demo_verified, "manual_verified": manual_verified,
         "first_delivery_verified": first and demo_verified and manual_verified and "first_delivery" not in blockers,
