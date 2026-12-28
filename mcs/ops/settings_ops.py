@@ -393,6 +393,22 @@ def published_request(req: dict, persistent: dict, current_hash: str) -> dict | 
     return original
 
 
+def _check_approval(db, receipt, persistent, cfg, meta, binding):
+    """A newer approval supersedes the CLI request even if it left the same settings."""
+    if (mcs_requests.newest_applied_receipt(getattr(db, "db", db), CMD) != receipt
+            or approval_hash(persistent, cfg, meta) != receipt["settings_apply"].get(binding)):
+        raise ValueError("settings_changed")
+
+
+def approved_settings(db, receipt: dict) -> dict:
+    """Recheck the published CLI approval under the writer lock before running its effects."""
+    persistent, cfg, meta = read_current()
+    if state_hash(persistent) != receipt.get("settings_apply", {}).get("after"):
+        raise ValueError("settings_changed")
+    _check_approval(db, receipt, persistent, cfg, meta, "after_approval_hash")
+    return cfg
+
+
 def replay_tx(db, receipt: dict, filesystem_changes) -> None:
     """Finish the newest approved config write that did not reach config.json."""
     if receipt.get("outcome") != "applied" or receipt.get("cmd") != CMD:
@@ -410,12 +426,12 @@ def replay_tx(db, receipt: dict, filesystem_changes) -> None:
     published = current == info["after"]
     if published and "after_approval_hash" not in info:
         return
-    # A later approval supersedes a CLI retry even when the saved settings are identical.
-    if (not published and current != info["before"]
-            or mcs_requests.newest_applied_receipt(getattr(db, "db", db), CMD) != receipt):
+    if not published and current != info["before"]:
         raise ValueError("settings_changed")
     binding = "after_approval_hash" if published else "expected_config_hash"
-    if binding in info and approval_hash(persistent, cfg, meta) != info[binding]:
+    if binding in info:
+        _check_approval(db, receipt, persistent, cfg, meta, binding)
+    elif mcs_requests.newest_applied_receipt(getattr(db, "db", db), CMD) != receipt:
         raise ValueError("settings_changed")
     if published:
         return

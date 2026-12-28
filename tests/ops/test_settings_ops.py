@@ -87,14 +87,19 @@ def test_cli_replay_rechecks_selection_and_newest_approval_under_lock(conf, tmp_
         first = _req(json.loads(conf.read_text()), {"notify_target": "off"}, cli_args_hash="a" * 64)
         receipt = mcs_requests.apply_command(db, first)
         assert receipt["outcome"] == "applied"
+        assert settings_ops.approved_settings(db.db, receipt) == json.loads(conf.read_text())
         with monkeypatch.context() as changed:
             changed.setattr(settings_ops, "selection_fingerprint", lambda cfg, meta: {"synthetic_change": True})
             with pytest.raises(ValueError, match="settings_changed"):
                 mcs_requests.apply_command(db, first)
+            with pytest.raises(ValueError, match="settings_changed"):
+                settings_ops.approved_settings(db.db, receipt)
         second = _req(json.loads(conf.read_text()), {}, local_screen=False)
         assert mcs_requests.apply_command(db, second)["outcome"] == "applied"
         with pytest.raises(ValueError, match="settings_changed"):
             mcs_requests.apply_command(db, first)
+        with pytest.raises(ValueError, match="settings_changed"):
+            settings_ops.approved_settings(db.db, receipt)
         assert db.db.execute("SELECT count(*) FROM command_receipts").fetchone()[0] == 2
 
 
