@@ -7,6 +7,7 @@ import homecare_api
 import homecare_catalog
 import homecare_history
 from homecare_modules import Module, Registry
+import homecare_profiles
 import homecare_store
 import homecare_testkit
 import homecare_visits
@@ -87,6 +88,26 @@ def test_audit_field_names_follow_the_writer_even_after_disabling_a_module(db, w
     result = homecare_history.audit_log(db, registry=REGISTRY, kind="nursing.observation.update")
     assert result["items"][0]["summary"] == "変更: residual_instruction・状態"
     assert db.total_changes == before
+
+
+def test_patient_profile_audit_uses_the_form_labels_even_when_modules_share_keys(db, world):
+    actor, patient = world
+    with homecare_store.transaction(db):
+        homecare_profiles.save_tx(db, patient, {
+            "institution": "合成の医療機関", "received_by": "合成の受付者", "requester": "合成の依頼元",
+            "decision": "accepted", "visit_date": "2026-12-29",
+        }, actor=actor)
+    pharmacy = REGISTRY.modules[1]
+    nursing = Module("nursing", "合成看護", audit_field_labels={"received_by": "看護の担当者"})
+    registry = Registry([nursing], bundled=[pharmacy])
+    for modules in (REGISTRY, registry, Registry([])):
+        result = homecare_api.read(db, "audit-log", {"actor": str(actor), "kind": "patient.profile"}, registry=modules)
+        assert [row["summary"] for row in result["items"]] == [
+            "変更: 受け入れ判断・医療機関・受付者・依頼元・初回訪問希望日"]
+    assert homecare_history.field_label("received_by", registry, kind="pharmacy.receipt.record") == "受領者"
+    assert homecare_history.field_label("received_by", registry, kind="nursing.observation.update") == "看護の担当者"
+    assert homecare_history.field_label("visit_date", registry, kind="visit.update") == "日付"
+    assert homecare_history.field_label("prescriber", registry, kind="patient.profile") == "prescriber"
 
 
 def test_history_and_filled_fields_use_the_same_names_and_keep_notes_private():
