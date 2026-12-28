@@ -266,6 +266,29 @@ class TestMixtureQuantities(TestCase):
         components[1]["ratio"] = "1/1"
         self.check(lines, item)
 
+    def test_single_application_cannot_exceed_the_same_products_tube_total(self):
+        lines = [line(form="3", amount="12", unit="g")]
+        component = {"line_no": 1, "quantity": _q(13, meaning="single"),
+                     "tube_size": _q(6, meaning="container"), "tube_count": 2}
+        item = _item("topical_mix", components=[component], finish_quantity=_q(12))
+        self.check_correction(lines, item, "components", components=[{**component, "quantity": _q(1, meaning="single")}])
+        for quantity in (_q(12, meaning="single"), _q(1, meaning="preparation"), _q(13, "mL", "single"),
+                         {**_q(13, meaning="single"), "basis": "ingredient"}):
+            component["quantity"] = quantity
+            self.check(lines, item)
+        component["tube_size"] = _q(12)
+        component["quantity"] = _q("25/2", meaning="preparation")
+        self.check(lines, item, "components")
+
+    def test_all_separate_packs_leave_the_excipient_as_only_a_minimum(self):
+        lines = [line(unit="g", days=2)]
+        item = _item("powder_liquid_mix", dosage_form="powder", finish_quantity=_q(2),
+                     components=[{"line_no": 1, "product_quantity": _q(1), "separate_pack": True}],
+                     excipient={"name": "合成賦形剤", "mode": "added", "quantity": _q(1)})
+        self.check(lines, item)
+        item["value"]["finish_quantity"] = _q("1/2")
+        self.check(lines, item, "finish_quantity")
+
     def test_tube_total_is_not_a_single_application_amount(self):
         lines = [line(form="3", amount="12", unit="g")]
         component = {"line_no": 1, "quantity": _q(1, meaning="single"),

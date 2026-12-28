@@ -360,11 +360,14 @@ def _topical_amounts(component):
     total = _counted_quantity(tube, factor)
     if not quantity:
         return (total,)
-    same_measure = _measure(quantity)[0] == _measure(total)[0]
-    # A tube count specifies a total, never a single application or a single preparation.
-    if same_measure or (per_tube and quantity["meaning"] == "total"):
+    # A tube count constrains, but does not determine, the amount in one application or preparation.
+    same_basis = tube["unit"] == quantity["unit"] and tube["basis"] == quantity["basis"]
+    if quantity["meaning"] == "total" and (same_basis or per_tube):
         _check_counted_amount(tube, factor, quantity, "components")
-    return (total,) if same_measure else (quantity, total)
+        return (total,)
+    if same_basis and Fraction(quantity["amount"]) > total["amount"]:
+        raise FieldValueError("components")
+    return quantity, total
 
 
 def _topical_sources(value):
@@ -578,9 +581,8 @@ def _check_powder_finish(value, lines, period):
         dissolved = [(c["product_quantity"],) for c in mixed
                      if c.get("reconstitution") == "after" and "product_quantity" in c]
         _check_mixture_totals(dissolved, targets, fill_to=True)
-        sources = [()]
-    else:
-        sources = [(c.get("product_quantity"),) for c in mixed]
+    # An empty or incomparable set of products must not make an excipient the entire product.
+    sources = [(c.get("product_quantity"),) for c in mixed] if len(stages) == 1 else [()]
     if excipient and not fill_to:
         sources.append((excipient["quantity"],))
     _check_mixture_totals(sources, targets, fill_to=fill_to, course=course)
