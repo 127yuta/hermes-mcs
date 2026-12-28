@@ -209,6 +209,22 @@ def test_critical_error_is_never_offset_by_large_time_savings(critical_kind):
     assert cmp["approval"] is None
 
 
+@pytest.mark.parametrize("manual_scenarios,draft_scenarios", [
+    (["wf-01-routine-visit"], ["wf-02-initial-leftover"]),
+    (["wf-01-routine-visit", "wf-02-initial-leftover"], ["wf-01-routine-visit"]),
+])
+def test_modes_measured_on_different_scenarios_are_not_compared(manual_scenarios, draft_scenarios):
+    baseline, _ = wf.load_workflow_baseline()
+    trials = [
+        *(_make_trial(baseline, scenario_id=sid, mode="manual", active_seconds=200.0) for sid in manual_scenarios),
+        *(_make_trial(baseline, scenario_id=sid, mode="with_draft", active_seconds=20.0) for sid in draft_scenarios),
+    ]
+    cmp = wf.compare_modes(trials, baseline_mode="manual", candidate_mode="with_draft", baseline=baseline)
+    assert (cmp["passed"], cmp["gate_status"]) == (False, "condition_mismatch")
+    assert "scenario_set_mismatch" in cmp["reasons"]
+    assert cmp["candidate"]["workflow_conditions"]["scenario_ids"] == draft_scenarios
+
+
 def test_counterbalanced_order_swap_interrupt_resume_and_handoff():
     baseline, _ = wf.load_workflow_baseline()
     plan = wf.build_counterbalanced_plan(

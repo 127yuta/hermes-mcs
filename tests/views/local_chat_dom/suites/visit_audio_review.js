@@ -709,7 +709,52 @@ async function checkVa37TriageFiltersPlaybackCorrectionAndImeGuard() {
   }
 }
 
+async function checkReviewMarksCanBeCleared() {
+  const posts = [];
+  const mark = (correction_id, action, char_start, char_end) => ({correction_id, action, char_start, char_end});
+  const corrections = {0: {raw_text: "朝の薬は飲んでいません", confirmed_text: "朝の薬は飲んでいます", is_corrected: true,
+    active_corrections: [mark(20, "correct", 4, 11)], inaudible_spans: [mark(21, "inaudible", 0, 1)],
+    needs_check_spans: [mark(22, "needs_check", 2, 3)], latest_correction_version: 3}};
+  const bar = sandbox.transcriptTriageBar({
+    visit: VISIT, patient: PATIENT, audioId: 5, version: 2, segments: [{n: 0, text: "朝の薬は飲んでいません"}],
+    marks: [], segmentMarks: {}, corrections,
+    onCorrectionSave: async payload => {
+      posts.push(payload);
+      return {correction_id: 30 + posts.length, version: payload.expected_version + 1};
+    },
+  });
+  document.body.append(bar);
+  try {
+    const select = find(bar, n => n.getAttribute?.("aria-label") === "訂正の種別");
+    const clears = () => select.options.filter(o => o.value.startsWith("clear:")).map(o => o.textContent);
+    assert.deepEqual([...clears()], ["「聞取不能」の印を消す（朝）", "「要確認」の印を消す（薬）"]);
+    select.value = "clear:21";
+    select.onchange();
+    await button(bar, "訂正を保存").onclick();
+    const {action, char_start, char_end, reverts_correction_id, expected_version} = posts[0];
+    assert.deepEqual([action, char_start, char_end, reverts_correction_id, expected_version], ["revert", 0, 1, 21, 3]);
+    // 訂正ともう一方の印は残る。
+    assert.deepEqual([...clears()], ["「要確認」の印を消す（薬）"]);
+    assert.match(content(bar), /印を消しました。/);
+    assert.match(content(bar), /確認文（訂正後）: 朝の薬は飲んでいます/);
+    assert.equal(select.value, "correct");
+    // 付けたばかりの印も消せる。
+    select.value = "inaudible";
+    select.onchange();
+    await button(bar, "訂正を保存").onclick();
+    assert.equal(posts[1].action, "inaudible");
+    assert.equal(clears().length, 2);
+    select.value = "clear:32";
+    await button(bar, "訂正を保存").onclick();
+    assert.deepEqual([posts[2].action, posts[2].reverts_correction_id, posts[2].expected_version], ["revert", 32, 5]);
+  } finally {
+    bar.remove();
+    await runTimers();
+  }
+}
+
 module.exports = [
+  collected("VA37-2 transcriptTriageBar clears inaudible and needs-check marks", checkReviewMarksCanBeCleared),
   collected("VA24-1 speaker badges, overlap, gap separation and deduplication", checkVa24SpeakerBadgesAndDeduplication),
   collected("VA24-2 fetchPageSpeakers 100/101 pagination, fallback and demo", checkVa24FetchPageSpeakers100101AndFallback),
   collected("VA24-3 guardPlaybackLifecycle fold, switch, expiry, revoke, reload, demo", checkVa24GuardPlaybackLifecycle),

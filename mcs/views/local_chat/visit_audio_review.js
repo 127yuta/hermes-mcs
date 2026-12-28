@@ -1974,13 +1974,28 @@ function transcriptTriageBar({
   const rawView = el("p", "", "hc-memo-old");
   const confirmedView = el("p", "", "");
   const actionSelect = el("select", null, "", {"aria-label": "訂正の種別"});
-  actionSelect.append(
-    new Option("訂正を記録", "correct"),
-    new Option("聞取不能として印", "inaudible"),
-    new Option("要確認として印", "needs_check"),
-    new Option("元の原文に戻す", "revert")
-  );
-  actionSelect.value = "correct";
+  const markLabels = {inaudible: "聞取不能", needs_check: "要確認"};
+  // この発言に付いている印。1件ずつ選んで消せるように、操作の選択肢へ並べる。
+  const markSpans = () => {
+    const corr = corrections?.[currentSegN];
+    return [...(corr?.inaudible_spans || []), ...(corr?.needs_check_spans || [])];
+  };
+  function renderActionOptions(rawText = "") {
+    const selected = actionSelect.value || "correct";
+    actionSelect.replaceChildren(
+      new Option("訂正を記録", "correct"),
+      new Option("聞取不能として印", "inaudible"),
+      new Option("要確認として印", "needs_check"),
+      new Option("元の原文に戻す", "revert"),
+      ...markSpans().map(mark => {
+        const quote = audioReviewCharSlice(rawText, mark.char_start, mark.char_end);
+        const short = audioReviewCharLen(quote) > 12 ? audioReviewCharSlice(quote, 0, 12) + "…" : quote;
+        return new Option(`「${markLabels[mark.action]}」の印を消す（${short}）`, `clear:${mark.correction_id}`);
+      })
+    );
+    actionSelect.value = [...actionSelect.options].some(option => option.value === selected) ? selected : "correct";
+    syncActionFields();
+  }
   const corrStartInput = el("input", null, "", {type: "number", min: "0", value: "0", "aria-label": "訂正開始位置"});
   const corrEndInput = el("input", null, "", {type: "number", min: "1", value: "1", "aria-label": "訂正終了位置"});
   const corrTextInput = el("textarea", null, "", {
@@ -2004,6 +2019,7 @@ function transcriptTriageBar({
   function renderComparison() {
     const seg = currentSegN != null ? segByN.get(currentSegN) : null;
     if (!seg) {
+      renderActionOptions();
       rawView.textContent = "比較する発言を選択してください。";
       confirmedView.textContent = "";
       saveCorrBtn.disabled = true;
@@ -2011,6 +2027,7 @@ function transcriptTriageBar({
     }
     const corr = corrections?.[currentSegN] || null;
     const rawText = corr?.raw_text ?? seg.text ?? "";
+    renderActionOptions(rawText);
     const confText = corr?.confirmed_text ?? rawText;
     rawView.textContent = `認識原文（不変）: ${rawText}`;
     confirmedView.textContent = corr?.is_corrected ? `確認文（訂正後）: ${confText}` : "確認文: 認識原文のまま";
@@ -2025,7 +2042,8 @@ function transcriptTriageBar({
     if (savingCorr || currentSegN == null) return;
     const seg = segByN.get(currentSegN);
     if (!seg) return;
-    const action = actionSelect.value;
+    const clearedMark = markSpans().find(mark => actionSelect.value === `clear:${mark.correction_id}`) || null;
+    const action = clearedMark ? "revert" : actionSelect.value;
     const charStart = Number(corrStartInput.value);
     const charEnd = Number(corrEndInput.value);
     const rawText = corrections?.[currentSegN]?.raw_text ?? seg.text ?? "";
@@ -2040,7 +2058,7 @@ function transcriptTriageBar({
       return;
     }
     const activeList = corrections?.[currentSegN]?.active_corrections || [];
-    const revertTarget = action === "revert" ? activeList[activeList.length - 1] : null;
+    const revertTarget = action === "revert" ? clearedMark || activeList[activeList.length - 1] : null;
     if (action === "revert" && !revertTarget?.correction_id) {
       corrFeedback.textContent = "取り消せる訂正がありません。";
       return;
@@ -2081,6 +2099,11 @@ function transcriptTriageBar({
           const nextActive = [...(prev.active_corrections || []),
             ...(saved?.correction_id ? [{correction_id: saved.correction_id, char_start: charStart, char_end: charEnd, corrected_text: correctedText}] : [])];
           corrections[currentSegN] = {...prev, confirmed_text: nextConfirmed, is_corrected: true, active_corrections: nextActive, latest_correction_version: nextVer, correction_version: nextVer};
+        } else if (clearedMark || markLabels[action]) {
+          const key = (clearedMark?.action || action) + "_spans";
+          const kept = (prev[key] || []).filter(mark => mark !== clearedMark);
+          const added = !clearedMark && saved?.correction_id ? [{correction_id: saved.correction_id, action, char_start: charStart, char_end: charEnd}] : [];
+          corrections[currentSegN] = {...prev, [key]: [...kept, ...added], latest_correction_version: nextVer, correction_version: nextVer};
         } else if (action === "revert") {
           const remaining = (prev.active_corrections || []).filter(c => c.correction_id !== revertTarget.correction_id);
           corrections[currentSegN] = {...prev, confirmed_text: remaining.length ? prev.confirmed_text : rawText, is_corrected: Boolean(remaining.length), active_corrections: remaining, latest_correction_version: nextVer, correction_version: nextVer};
@@ -2088,7 +2111,7 @@ function transcriptTriageBar({
           corrections[currentSegN] = {...prev, latest_correction_version: nextVer, correction_version: nextVer};
         }
       }
-      corrFeedback.textContent = "訂正を保存しました（認識原文は保持されています）。";
+      corrFeedback.textContent = clearedMark ? "印を消しました。" : "訂正を保存しました（認識原文は保持されています）。";
       renderComparison();
       onCorrected?.(saved);
     } catch (error) {

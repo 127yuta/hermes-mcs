@@ -348,6 +348,7 @@ def _aggregate_subset(trials: list[dict], *, expected_endpoints: dict[str, str])
                 if handoff_trials
                 else None
             ),
+            "scenario_ids": sorted({str(t["scenario_id"]) for t in trials}),
             "order_groups": sorted({str(t.get("order_group")) for t in trials if t.get("order_group")}),
             "metadata_complete_trials": metadata_complete_count,
             "target_shas": sorted({str(t["target_sha"]) for t in trials if t.get("target_sha")}),
@@ -479,9 +480,9 @@ def compare_modes(
     if cand_data["counts"]["endpoint_mismatched_trials"] > 0 or base_data["counts"]["endpoint_mismatched_trials"] > 0:
         reasons.append("endpoint_mismatch")
 
-    base_scenarios = set(base_data["workflow_conditions"].get("scenario_ids", []))
-    cand_scenarios = set(cand_data["workflow_conditions"].get("scenario_ids", []))
-    scenario_mismatch = bool(base_scenarios and cand_scenarios and base_scenarios != cand_scenarios)
+    scenario_mismatch = (
+        base_data["workflow_conditions"]["scenario_ids"] != cand_data["workflow_conditions"]["scenario_ids"]
+    )
     if scenario_mismatch:
         reasons.append("scenario_set_mismatch")
 

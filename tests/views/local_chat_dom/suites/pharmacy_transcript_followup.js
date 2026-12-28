@@ -1,7 +1,7 @@
 "use strict";
 // VA44〜VA47（約束用件化・宛先別個別再利用・変更時影響再確認・次回訪問前質問戻し）の DOM 契約チェック。
 const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, sandbox, content, find, findAll, button, settle, storageUses} = require("../runtime");
+const {document, sandbox, content, find, findAll, button, settle, storageUses, StubEvent} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
 
 function ensureLoaded() {
@@ -82,6 +82,37 @@ async function checkPromisePanelHearsayDedupeAndUnknownRecovery() {
     panel.querySelector('[name="target_kind"]').value = "inquiry";
     await button(panel, "既存の用件として登録").onclick();
     assert.match(content(panel), /二重登録はしていません/);
+    panel.remove();
+  } finally {
+    restoreGlobals(saved);
+  }
+}
+
+async function checkPromiseTargetNumberIsNotCarriedToAnotherKind() {
+  ensureLoaded();
+  const saved = saveGlobals();
+  const posts = [];
+  try {
+    sandbox.newRequestKey = () => "synthetic-op-promise-kind";
+    sandbox.hcPost = async (op, body) => {
+      posts.push({...body});
+      return {record: {promise_link_id: 93, target_kind: body.target_kind, target_id: 9, duplicate_prevented: false}};
+    };
+    const panel = sandbox.pharmacyTranscriptPromisePanel({patient: 7, visit: VISIT, fact: {fact_id: 11}, guard: () => true});
+    document.body.append(panel);
+    const kind = panel.querySelector('[name="target_kind"]'), number = panel.querySelector('[name="target_id"]');
+    const change = value => {kind.value = value; kind.dispatchEvent(new StubEvent("change"));};
+    panel.querySelector('[name="summary"]').value = "合成薬AAの服用状況を次回確認";
+    change("contact");
+    number.value = "17";
+    change("task");
+    await button(panel, "既存の用件として登録").onclick();
+    assert.equal(posts[0].target_kind, "task");
+    assert.equal("target_id" in posts[0], false, "連絡記録の番号を別の種類へ送らない");
+    change("contact");
+    number.value = "18";
+    await button(panel, "既存の用件として登録").onclick();
+    assert.equal(posts[1].target_id, 18);
     panel.remove();
   } finally {
     restoreGlobals(saved);
@@ -344,6 +375,7 @@ async function checkQuestionListIsReadAgainAfterRecording() {
 
 module.exports = [
   whenPharmacy(collected("va44_promise_panel", checkPromisePanelHearsayDedupeAndUnknownRecovery)),
+  whenPharmacy(collected("va44_promise_target_number", checkPromiseTargetNumberIsNotCarriedToAnotherKind)),
   whenPharmacy(collected("va45_selective_reuse_panel", checkSelectiveReusePanelNoBulkAndIndividualOps)),
   whenPharmacy(collected("va46_reconfirmation_panel", checkReconfirmationPanelShowsBothReasonsAndExpirySafety)),
   whenPharmacy(collected("va47_next_questions_panel", checkNextQuestionsPanelManualResolutionWithoutAutoClose)),

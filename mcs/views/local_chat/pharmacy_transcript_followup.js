@@ -136,6 +136,8 @@ function pharmacyTranscriptPromisePanel({patient, visit, fact, guard = () => tru
   const actions = el("div", null, "hearing-actions", submitBtn);
 
   const toggleTargetId = () => {
+    // 番号は登録先の種類ごとに別のものを指すので、種類を変えたら引き継がない。
+    targetIdCtrl.input.value = "";
     targetIdCtrl.node.hidden = kindCtrl.select.value !== "contact";
   };
   kindCtrl.select.addEventListener("change", toggleTargetId);
