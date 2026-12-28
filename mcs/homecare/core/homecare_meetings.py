@@ -11,7 +11,7 @@ import homecare_visits as visits
 from homecare_store import Conflict, audit, in_values
 from mcs_util import positive
 
-LIMITS = {"place": 100, "participants_note": 500, "discharge_rx_note": 200, "medication_handover": 500, "next_steps": 500,
+LIMITS = {"place": 100, "participants_note": 2000, "discharge_rx_note": 200, "medication_handover": 500, "next_steps": 500,
           "note": 500, "conveyed_note": 500, "decided_note": 500}
 FIELDS = ("kind", "meeting_date", "start_time", "end_time", "place", "participants_note",
           "discharge_planned_on", "discharge_rx_note",

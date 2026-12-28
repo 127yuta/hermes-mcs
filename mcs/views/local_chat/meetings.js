@@ -229,7 +229,6 @@ const MEETING_TEMPLATES = {
     label: "退院前カンファレンス用",
     basis: "退院時共同指導・在宅移行の標準項目（病状/ADL・医療管理・役割分担・文書交付）",
     fields: {
-      participants_note: "・本人・家族（続柄）：\n・医療機関（主治医・病棟・相談員等）：\n・在宅側（ケアマネ・訪看・在宅専門職等）：",
       conveyed_note: "【在宅側の受入体制・提案】\n・管理支援：\n・本人・家族の希望・不安：\n・緊急時の連絡・連携体制：",
       decided_note: "【病状・ADL・生活環境】\n・退院時の状態・ADL：\n【医療管理・役割分担】\n・医療処置・管理方針：\n・多職種の役割分担：",
       discharge_rx_note: "退院時処方：　日分／入院前からの変更点：",
@@ -241,7 +240,6 @@ const MEETING_TEMPLATES = {
     label: "担当者会議（第4表）用",
     basis: "居宅サービス計画書 第4表「サービス担当者会議の要点」（検討項目・検討内容・結論・残された課題）",
     fields: {
-      participants_note: "・本人・家族（続柄）：\n・出席職種・事業所：\n・欠席者（理由・照会日）：",
       conveyed_note: "【専門的見地からの意見・現状報告】\n・心身状況・生活上の留意点：\n・サービス提供上の配慮事項：",
       decided_note: "【検討した項目】\n【検討内容（各職種の意見）】\n【結論・合意事項（開始日・頻度等）】",
       next_steps: "【残された課題・見送り事項】\n【次回開催時期・モニタリング予定】\n【欠席者への照会・共有予定】",
@@ -249,6 +247,158 @@ const MEETING_TEMPLATES = {
     },
   },
 };
+
+const MEETING_PARTICIPANT_ROLES = [
+  "本人",
+  "家族",
+  "主治医",
+  "病棟看護師",
+  "相談員（MSW）",
+  "ケアマネジャー",
+  "訪問看護師",
+  "訪問介護・ヘルパー",
+  "リハビリ職",
+  "薬剤師",
+  "歯科医師・衛生士",
+  "管理栄養士",
+  "その他",
+];
+
+function parseMeetingParticipants(text) {
+  if (!text || typeof text !== "string") return [];
+  const items = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim().replace(/^[・•\-]\s*/, "");
+    if (!line) continue;
+    const sep = line.search(/[：:]/);
+    if (sep >= 0) {
+      const role = line.slice(0, sep).trim();
+      const name = line.slice(sep + 1).trim();
+      if (role || name) items.push({role, name});
+    } else {
+      items.push({role: "", name: line});
+    }
+  }
+  return items;
+}
+
+function formatMeetingParticipants(entries) {
+  const lines = [];
+  for (const item of entries || []) {
+    const role = String(item?.role || "").trim();
+    const name = String(item?.name || "").trim();
+    if (!role && !name) continue;
+    lines.push(role && name ? `${role}：${name}` : (role || name));
+  }
+  return lines.join("\n");
+}
+
+function meetingParticipantsEditor(initialText = "", {onChange = null} = {}) {
+  const wrap = el("div", null, "meeting-participants-editor");
+  const rowsBox = el("div", null, "meeting-participant-rows");
+  const rowHandles = [];
+
+  function emit() {
+    if (typeof onChange === "function") onChange(getText(), getEntries());
+  }
+
+  function addRow(initial = {role: "", name: ""}, {focus = false} = {}) {
+    const presetRole = initial.role || "";
+    const isPreset = !presetRole || MEETING_PARTICIPANT_ROLES.includes(presetRole);
+    const roleSelect = pickList([
+      ["", "職種を選択"],
+      ...MEETING_PARTICIPANT_ROLES.map(r => [r, r]),
+    ]);
+    roleSelect.value = isPreset ? presetRole : "その他";
+    const customRole = el("input", null, "meeting-participant-role-custom", {
+      type: "text",
+      maxLength: 40,
+      autocomplete: "off",
+      placeholder: "職種・立場を入力",
+      value: isPreset ? "" : presetRole,
+      hidden: roleSelect.value !== "その他",
+    });
+    const nameInput = el("input", null, "", {
+      type: "text",
+      maxLength: 80,
+      autocomplete: "off",
+      placeholder: "氏名（例：合成 太郎／長男）",
+      value: initial.name || "",
+    });
+    const removeBtn = el("button", "削除", "text-button meeting-participant-remove", {type: "button"});
+    const roleWrap = el("label", "職種", "hc-field", roleSelect, customRole);
+    const nameWrap = el("label", "氏名", "hc-field", nameInput);
+    const rowEl = el("div", null, "meeting-participant-row", roleWrap, nameWrap, removeBtn);
+
+    const handle = {
+      rowEl,
+      read() {
+        const role = roleSelect.value === "その他" ? (customRole.value.trim() || "その他") : roleSelect.value;
+        return {role, name: nameInput.value.trim()};
+      },
+    };
+    roleSelect.onchange = () => {
+      const other = roleSelect.value === "その他";
+      customRole.hidden = !other;
+      if (other) customRole.focus?.();
+      emit();
+    };
+    customRole.oninput = emit;
+    nameInput.oninput = emit;
+    removeBtn.onclick = () => {
+      const idx = rowHandles.indexOf(handle);
+      if (idx >= 0) rowHandles.splice(idx, 1);
+      rowEl.remove();
+      if (!rowHandles.length) addRow({role: "", name: ""});
+      emit();
+    };
+    rowHandles.push(handle);
+    rowsBox.append(rowEl);
+    if (focus) roleSelect.focus?.();
+    return handle;
+  }
+
+  function getEntries() {
+    return rowHandles.map(h => h.read()).filter(item => item.role || item.name);
+  }
+  function getText() {
+    return formatMeetingParticipants(getEntries());
+  }
+
+  const parsed = parseMeetingParticipants(initialText);
+  if (parsed.length) parsed.forEach(item => addRow(item));
+  else addRow({role: "", name: ""});
+
+  const addBtn = el("button", "＋ 参加者を追加", "button", {
+    type: "button",
+    onclick: () => {addRow({role: "", name: ""}, {focus: true}); emit();},
+  });
+  wrap.append(rowsBox, el("div", null, "schedule-buttons", addBtn));
+  return {node: wrap, entries: getEntries, text: getText, addRow};
+}
+
+function meetingParticipantsCard(text, {onEdit = null} = {}) {
+  const entries = parseMeetingParticipants(text);
+  const title = el("h3", entries.length ? `参加者一覧（${entries.length}名）` : "参加者一覧");
+  const head = el("div", null, "card-head", title);
+  if (typeof onEdit === "function") {
+    head.append(el("button", entries.length ? "参加者を編集" : "参加者を登録", "text-button", {
+      type: "button",
+      onclick: onEdit,
+    }));
+  }
+  let body;
+  if (entries.length) {
+    body = el("ul", null, "meeting-participants-list", ...entries.map(item =>
+      el("li", null, "meeting-participant-item",
+        item.role ? chip(item.role, item.role === "本人" || item.role === "家族" ? "done" : "info") : null,
+        el("span", item.name || "氏名未入力", "meeting-participant-name"))));
+  } else {
+    body = el("p", "参加者はまだ登録されていません。", "hc-quiet");
+  }
+  const box = el("section", null, "card meeting-participants-card", head, body);
+  return box;
+}
 
 function meetingTemplateFields(kind) {
   const tpl = MEETING_TEMPLATES[kind];
@@ -334,19 +484,22 @@ function bindMeetingTemplateAutoFill(form, kindSelect, ensureGroupVisible, {auto
 }
 
 // Meetings belong to a single patient. Adding a meeting never ends a hospital stay or schedules a visit.
-function meetingForm(patientId, record, saved, {autoTemplateOnOpen = false} = {}) {
+function meetingForm(patientId, record, saved, {autoTemplateOnOpen = false, hideParticipants = false} = {}) {
   const held = record?.caremanager_organization_id;
   const organizations = {"": "未選択"};
   if (held) organizations[held] = `事業所ID ${held}（登録済み）`;
+  let latestVersion = Number.isInteger(record?.version) ? record.version : null;
+  let latestParticipants = typeof record?.participants_note === "string" ? record.participants_note : "";
+  const scheduleFields = [
+    ["kind", "会議の種類（必須）", "select", {"": "選択してください", ...hc.meta.meeting_kinds}],
+    ["meeting_date", "開催日（必須）", "date"], ["place", "開催場所"],
+    ["start_time", "開始", "time"], ["end_time", "終了", "time"],
+    ...MEETING_TRAVEL,
+    ["staff_ids", "出席する職員（会議の時間は訪問の空き時間から除外）", "attendees"],
+  ];
+  if (!hideParticipants) scheduleFields.push(["participants_note", "参加者（職種・氏名）", "textarea"]);
   const groups = [
-    ["会議の日程", [
-      ["kind", "会議の種類（必須）", "select", {"": "選択してください", ...hc.meta.meeting_kinds}],
-      ["meeting_date", "開催日（必須）", "date"], ["place", "開催場所"],
-      ["start_time", "開始", "time"], ["end_time", "終了", "time"],
-      ...MEETING_TRAVEL,
-      ["staff_ids", "出席する職員（会議の時間は訪問の空き時間から除外）", "attendees"],
-      ["participants_note", "参加者（本人・家族・多職種）", "textarea"],
-    ]],
+    ["会議の日程", scheduleFields],
     ["照会とケアプラン", [
       ["meeting_reason", "開催の理由", "select", {"": "未選択", ...hc.meta.meeting_reasons}],
       ["caremanager_organization_id", "主催の居宅介護支援事業所", "organization", organizations],
@@ -364,10 +517,32 @@ function meetingForm(patientId, record, saved, {autoTemplateOnOpen = false} = {}
   groups.splice(3, 0, ...added.forms.map(({kind, fields}) => [hc.meta.meeting_kinds[kind], fields]));
   const form = recordForm("meeting", groups.flatMap(([, fields]) => fields), record && {...record, ...added.stored}, saved,
     {groups, fixed: {patient: patientId},
-      request: (current, values) => recordWrite("meeting", current, added.collect(current, meetingTravelValues(values)))});
+      request: (current, values) => {
+        const synced = current && latestVersion != null ? {...current, version: latestVersion} : current;
+        const nextValues = hideParticipants ? {...values, participants_note: latestParticipants} : values;
+        return recordWrite("meeting", synced, added.collect(synced, meetingTravelValues(nextValues)));
+      }});
+  form.syncParticipants = updated => {
+    if (!updated) return;
+    if (Number.isInteger(updated.version)) latestVersion = updated.version;
+    if (typeof updated.participants_note === "string") latestParticipants = updated.participants_note;
+  };
   initMeetingTravel(form);
   form.classList.add("meeting-form");
   const fieldFor = name => form.querySelector(`[name="${name}"]`);
+  const partCtrl = fieldFor("participants_note");
+  if (partCtrl && !hideParticipants) {
+    partCtrl.hidden = true;
+    const editor = meetingParticipantsEditor(partCtrl.value, {
+      onChange: text => {
+        partCtrl.value = text;
+        if (typeof partCtrl.dispatchEvent === "function") {
+          try {partCtrl.dispatchEvent(new Event("input", {bubbles: true}));} catch {/* mock */}
+        }
+      },
+    });
+    partCtrl.after(editor.node);
+  }
   meetingOrganizations(fieldFor("caremanager_organization_id"));
   const kind = fieldFor("kind");
   if (record?.kind) kind.dataset.held = record.kind;  // read by recordIssueText
@@ -642,15 +817,17 @@ function meetingRunButton(patient, meeting, refresh) {
       ? meetingVoiceBorrow(host, meeting, patient)
       : {node: typeof meetingVoice === "function" ? meetingVoice(meeting, patient) : el("div"), giveBack() {}};
 
-    const infoPairs = meetingFacts(meeting).filter(([, value]) => Boolean(value));
+    const liveMeeting = {...meeting};
+    const infoPairs = meetingFacts(liveMeeting).filter(([, value]) => Boolean(value));
     const infoCard = el("details", null, "hc-details meeting-run-info",
       el("summary", "会議の基本情報・登録済みメモを確認"),
       infoPairs.length ? kv(infoPairs) : el("p", "まだ記録された項目はありません。右の入力欄に記録できます。", "hc-quiet"));
-    summaryCard = meetingRunSummaryCard(patient, meeting, voice.node, current);
-    const sidePane = el("div", null, "meeting-run-side", summaryCard, infoCard);
+    summaryCard = meetingRunSummaryCard(patient, liveMeeting, voice.node, current);
+    const participantsSlot = el("div", null, "meeting-participants-slot");
+    const sidePane = el("div", null, "meeting-run-side", participantsSlot, summaryCard, infoCard);
 
     const editorHeading = el("h3", "会議の記録を入力（録音しながら記入できます）", "meeting-run-editor-title");
-    const form = meetingForm(patient.patient_id, meeting, () => {
+    const form = meetingForm(patient.patient_id, liveMeeting, () => {
       root.hidden = true;
       summaryCard?.dispose?.();
       if (typeof audioRecheck === "function") audioRecheck();
@@ -658,8 +835,79 @@ function meetingRunButton(patient, meeting, refresh) {
       voice.giveBack();
       openBtn.hidden = false;
       refresh("meeting");
-    }, {autoTemplateOnOpen: true});
-    const mainPane = el("div", null, "meeting-run-main", editorHeading, form);
+    }, {autoTemplateOnOpen: true, hideParticipants: true});
+
+    const setupSlot = el("div", null, "meeting-participants-setup-slot");
+    let setupOpen = parseMeetingParticipants(liveMeeting.participants_note).length === 0;
+
+    function renderParticipantsArea() {
+      participantsSlot.replaceChildren(meetingParticipantsCard(liveMeeting.participants_note, {
+        onEdit: () => {
+          setupOpen = true;
+          renderParticipantsArea();
+        },
+      }));
+      if (!setupOpen) {
+        setupSlot.replaceChildren();
+        return;
+      }
+      const editor = meetingParticipantsEditor(liveMeeting.participants_note);
+      const saveMsg = el("p", "", "hc-quiet", {role: "status"});
+      const saveBtn = el("button", "参加者を保存", "button button-primary", {type: "button"});
+      const cancelBtn = el("button", parseMeetingParticipants(liveMeeting.participants_note).length ? "閉じる" : "後で入力する", "text-button", {
+        type: "button",
+        onclick: () => {setupOpen = false; renderParticipantsArea();},
+      });
+      saveBtn.onclick = async () => {
+        if (saveBtn.disabled || !current()) return;
+        const text = editor.text();
+        if (text.length > 2000) {
+          saveMsg.textContent = "参加者の入力が長すぎます（2000文字以内にしてください）。";
+          return;
+        }
+        saveBtn.disabled = true;
+        saveMsg.textContent = "参加者を保存しています…";
+        try {
+          const data = await hcPost("meeting.update", {
+            id: liveMeeting.meeting_id,
+            expected_version: liveMeeting.version,
+            values: {participants_note: text},
+          }, {quiet: true});
+          if (!current()) return;
+          const updated = data?.record;
+          if (updated) {
+            if (Number.isInteger(updated.version)) {
+              liveMeeting.version = updated.version;
+              meeting.version = updated.version;
+            }
+            liveMeeting.participants_note = updated.participants_note ?? text;
+            meeting.participants_note = liveMeeting.participants_note;
+            form.syncParticipants?.(updated);
+          } else {
+            liveMeeting.participants_note = text;
+            meeting.participants_note = text;
+            form.syncParticipants?.({participants_note: text});
+          }
+          setupOpen = false;
+          renderParticipantsArea();
+          status.textContent = "参加者を保存しました。別枠の参加者一覧に表示しています。";
+        } catch (error) {
+          if (!current()) return;
+          saveMsg.textContent = error?.message || "参加者を保存できませんでした。もう一度お試しください。";
+          saveBtn.disabled = false;
+        }
+      };
+      const setupCard = el("section", null, "card meeting-participants-setup",
+        el("h3", "参加者を登録（カンファレンス開始時）"),
+        el("p", "職種と氏名を入力し、必要に応じて「＋ 参加者を追加」で増やせます。保存するとこのフォームは閉じ、別枠の参加者一覧に表示します。", "hc-quiet"),
+        editor.node,
+        el("div", null, "schedule-buttons", saveBtn, cancelBtn),
+        saveMsg);
+      setupSlot.replaceChildren(setupCard);
+    }
+
+    renderParticipantsArea();
+    const mainPane = el("div", null, "meeting-run-main", setupSlot, editorHeading, form);
     const split = el("div", null, "meeting-run-split", sidePane, mainPane);
     split.dataset.meetingPane = "form";
 

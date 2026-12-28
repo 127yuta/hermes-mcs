@@ -3644,6 +3644,7 @@
     "audioManagerContextOf",
     "audioManagerDurationSeconds",
     "audioManagerProgressSteps",
+    "audioManagerSpeakerInput",
     "audioManagerStageMeta",
     "audioManagerStageOf",
     "audioManagerStepStates",
@@ -4449,10 +4450,12 @@
   {
    "name": "meetings.js",
    "provides": [
+    "MEETING_PARTICIPANT_ROLES",
     "MEETING_TEMPLATES",
     "MEETING_TRAVEL",
     "bindMeetingTemplateAutoFill",
     "firstVisitReview",
+    "formatMeetingParticipants",
     "initMeetingTravel",
     "meetingEntry",
     "meetingFacts",
@@ -4460,6 +4463,8 @@
     "meetingModuleFacts",
     "meetingModuleForms",
     "meetingOrganizations",
+    "meetingParticipantsCard",
+    "meetingParticipantsEditor",
     "meetingRunButton",
     "meetingRunSummaryCard",
     "meetingSection",
@@ -4467,6 +4472,7 @@
     "meetingTravelText",
     "meetingTravelTotal",
     "meetingTravelValues",
+    "parseMeetingParticipants",
     "scheduleConference",
     "scheduledPatientPicker"
    ],

@@ -196,7 +196,7 @@ def test_meeting_answer_document_renders_and_records_the_output(world):
     {"start_time": False}, {"start_time": "24:05"}, {"end_time": "00:60"}, {"start_time": "12:00", "end_time": "12:00"},
     {"staff_ids": [True]}, {"staff_ids": [[1]]}, {"staff_ids": [9999]}, {"staff_ids": [1, 1]},
     {"attendance": ["absent"]}, {"meeting_reason": "unknown"}, {"caremanager_organization_id": True},
-    {"discharge_rx_note": "長" * 201}, {"participants_note": "長" * 501}, {"place": 4},
+    {"discharge_rx_note": "長" * 201}, {"participants_note": "長" * 2001}, {"place": 4},
 ])
 def test_meeting_checks_before_storing(world, bad):
     db, actor, pid = world

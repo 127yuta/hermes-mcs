@@ -182,8 +182,8 @@ async function checkAudioManagerPanelAndLocalSummaryFlow() {
       {
         audio_id: 101, context_kind: "visit", visit_id: 41, patient_id: 7, patient_name: "合成 花子",
         date: "2026-12-28", start_time: "10:00", kind: "regular", kind_label: "定期訪問",
-        samples: 16000 * 125, state: "sealed", transcript_state: "ready", progress_stage: "ready",
-        has_gap: false, playable: true, review_state: "unreviewed", summary_status: "ready", version: 1,
+        samples: 16000 * 125, state: "sealed", transcript_state: "ready", job_stage: "done", progress_stage: "done",
+        has_gap: false, playable: true, review_state: "unreviewed", summary_status: "interrupted", version: 1,
       },
       {
         audio_id: 102, context_kind: "meeting", meeting_id: 55, patient_id: 9, patient_name: "合成 太郎",
@@ -574,16 +574,50 @@ async function checkMeetingRunWorkspaceIntegration() {
     assert.equal(runEl.querySelector(".meeting-template-bar"), null, "does not render template picker UI in conference screen");
     assert.equal(button(runEl, "退院前カンファレンス用を適用"), null, "no manual template picker button shown");
     assert.equal(button(runEl, "担当者会議（第4表）用を適用"), null, "no care team template picker button shown");
+    assert.equal(formEl.querySelector('[name="participants_note"]'), null, "main conference form hides participants input");
+
+    // Start-of-conference structured participants form (role + name, dynamic add) -> save -> disappears from main & moves to separate list card
+    const setupCard = runEl.querySelector(".meeting-participants-setup");
+    assert.ok(setupCard, "shows start-of-conference participants setup form when unrecorded");
+    const firstRow = setupCard.querySelector(".meeting-participant-row");
+    firstRow.querySelector("select").value = "主治医";
+    firstRow.querySelector("select").onchange();
+    firstRow.querySelectorAll("input")[1].value = "合成 医師";
+    button(setupCard, "＋ 参加者を追加").onclick();
+    const rows = setupCard.querySelectorAll(".meeting-participant-row");
+    assert.equal(rows.length, 2, "dynamically adds participant rows");
+    rows[1].querySelector("select").value = "家族";
+    rows[1].querySelector("select").onchange();
+    rows[1].querySelectorAll("input")[1].value = "長男";
+
+    const meetingUpdates = [];
+    sandbox.hcPost = async (op, body) => {
+      meetingUpdates.push({op, body});
+      if (op === "meeting.update") {
+        return {record: {...meeting, version: 3, participants_note: body.values.participants_note}};
+      }
+      return {};
+    };
+    await button(setupCard, "参加者を保存").onclick();
+    await settle();
+    assert.equal(meetingUpdates.length, 1);
+    assert.equal(meetingUpdates[0].op, "meeting.update");
+    assert.equal(meetingUpdates[0].body.values.participants_note, "主治医：合成 医師\n家族：長男");
+    assert.equal(runEl.querySelector(".meeting-participants-setup"), null, "participants setup form disappears from main pane after saving");
+    const listCard = runEl.querySelector(".meeting-participants-card");
+    assert.ok(listCard, "renders separate participants list card");
+    assert.match(content(listCard), /参加者一覧（2名）/);
+    assert.match(content(listCard), /主治医/);
+    assert.match(content(listCard), /合成 医師/);
+    assert.match(content(listCard), /家族/);
+    assert.match(content(listCard), /長男/);
 
     // Opening conference workspace auto-expands discharge template into empty fields while preserving pre-filled decided_note
     const decidedInput = formEl.querySelector('[name="decided_note"]');
-    const participantsInput = formEl.querySelector('[name="participants_note"]');
     const conveyedInput = formEl.querySelector('[name="conveyed_note"]');
     const handoverInput = formEl.querySelector('[name="medication_handover"]');
     const nextInput = formEl.querySelector('[name="next_steps"]');
-    assert.ok(participantsInput, "renders participants_note field in conference form");
     assert.equal(decidedInput.value, "退院当日に初回訪問を実施", "never overwrites already-saved field");
-    assert.match(participantsInput.value, /医療機関/, "auto-expands discharge participants template on open");
     assert.match(conveyedInput.value, /在宅側の受入体制・提案/, "auto-expands discharge template on open");
     assert.match(handoverInput.value, /管理方法/, "auto-expands discharge medication_handover on open");
 
@@ -591,7 +625,6 @@ async function checkMeetingRunWorkspaceIntegration() {
     const kindInput = formEl.querySelector('[name="kind"]');
     kindInput.value = "core.care_team_meeting";
     kindInput.onchange();
-    assert.match(participantsInput.value, /出席職種・事業所/, "auto-swaps participants_note template on kind change");
     assert.match(conveyedInput.value, /専門的見地からの意見/, "auto-swaps unedited field on kind change");
     assert.match(nextInput.value, /残された課題/, "auto-swaps next_steps to care team template");
     assert.equal(handoverInput.value, "", "clears unedited discharge-only auto field when switching to care team");
@@ -648,7 +681,7 @@ async function checkMeetingRunWorkspaceIntegration() {
       schedEnd.value = "10:45";
       button(sched, "会議の予定を確認").onclick();
       assert.equal(schedSubmitted.length, 1);
-      assert.match(schedSubmitted[0].body.values.participants_note, /医療機関/, "scheduleConference auto-expands discharge participants template");
+      assert.equal(schedSubmitted[0].body.values.participants_note, undefined, "participants are entered at conference start");
       assert.match(schedSubmitted[0].body.values.decided_note, /病状・ADL・生活環境/, "scheduleConference auto-expands discharge template");
       assert.match(schedSubmitted[0].body.values.medication_handover, /管理方法/, "scheduleConference includes discharge handover template");
     } finally {
