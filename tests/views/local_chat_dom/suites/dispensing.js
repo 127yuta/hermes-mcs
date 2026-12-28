@@ -843,6 +843,67 @@ async function withDispensingDraft(test) {
   }
 }
 
+async function checkMissingInstructionTarget() {
+  await withDispensingDraft(async h => {
+    const {root, row, rx, posts, model} = h;
+    const missing = {kind: "instruction", reason: "missing_target", targets: []};
+    const warning = /指示の対象の薬を特定できません。原本を確認してください/;
+    const old = {...rx(23), unreadable_targets: ["instructions.1.targets"]};
+    const read = sandbox.api;
+    let prescription = {...rx(23), lines: [{drug_name: "合成薬"}], instructions: [{kind: "processing",
+      status: "confirmed", targets: [{scope: "line", number: 1}], value: {method: "crush"}}]};
+    sandbox.api = async (route, params) => {
+      if (route.endsWith(".board") && params.focus_prescription) return {items: [], focus_order_id: null};
+      const data = await read(route, params);
+      if (data.prescription) data.prescription = prescription;
+      return data;
+    };
+    Object.assign(row, {step: "input", current_version: 3, blocked_reasons: [missing],
+      instruction_summary: {items: [{label: "合成の旧対象", targets: [{scope: "line", number: 1}]}]}});
+    const display = async (options = {}) => {
+      sandbox.showDispensingBoard(options);
+      await settle();
+      return root.querySelector(".dispensing-detail");
+    };
+    const open = async () => {
+      const detail = await display();
+      const item = root.querySelector(".dispensing-entry");
+      if (row.blocked_reasons.length) assert.match(content(item), /指示の対象薬が不明/);
+      await item.onclick();
+      await settle();
+      assert.match(content(detail), warning);
+      assert.doesNotMatch(content(detail), /合成の旧対象|1行目を開く|粉砕|missing_target|薬剤師確認が完了するまで|再開/);
+      for (const label of ["始める", "完了", "一包化なし・対象外", "新しい内容で続ける", "作業確認表", "セット確認表"]) {
+        assert.equal(button(detail, label), null, label);
+      }
+      return detail;
+    };
+    const input = await open();
+    assert.ok(button(input, "差し戻す"));
+    assert.ok(button(input, "調剤しない（指図を取り消す）"));
+    assert.match(content(input), /関連訪問と配達予定を変更/);
+    await button(input, "一覧に戻る").onclick();
+    assert.equal(document.activeElement, root.querySelector(".dispensing-entry"));
+    Object.assign(row, {step: "set", changed: true, stale: true});
+    const changed = await open();
+    assert.ok(button(changed, "取り外しを記録"));
+    model.staff = [{...model.staff[0], qualifications: ["core.clerk"]}];
+    assert.equal(button(await open(), "取り外しを記録"), null);
+    Object.assign(row, {step: "packaging", blocked_reasons: [], stale: false, changed: false});
+    prescription = old;
+    assert.ok(button(await open(), "調剤しない（指図を取り消す）"));
+    model.readOnly = true;
+    assert.equal(button(await open(), "調剤しない（指図を取り消す）"), null);
+    model.readOnly = false;
+    h.page = () => ({items: [old], more: false});
+    const direct = await display({patient: 17, prescription: 23, workTarget: {patient: 17, current: sandbox.careScopeGuard()}});
+    assert.match(content(direct), warning);
+    assert.equal(button(direct, "指図を作成"), null);
+    assert.ok(button(direct, "一覧に戻る"));
+    assert.deepEqual(posts, []);
+  });
+}
+
 async function checkInstructionPrescriptionVersion() {
   await withDispensingDraft(async ({model, root, rx, row, detail, posts, reviews}) => {
     const {setScreen, api} = sandbox;
@@ -1808,7 +1869,7 @@ async function checkOrderDraft() {
 async function checkOlderDispensingPrescriptions() {
   await withDispensingDraft(async h => {
     const skipped = Array.from({length: 20}, (_, i) => ({...h.rx(i + 30),
-      ...(i % 2 ? {voided_at: 1} : {lines: [{unreadable_direction: true}]})}));
+      ...(i % 2 ? {voided_at: 1} : i % 4 ? {unreadable_targets: ["instructions.1.targets"]} : {lines: [{unreadable_direction: true}]})}));
     let finish;
     h.page = offset => offset ? new Promise(resolve => {finish = resolve;}) :
       {items: skipped, more: true, history_revision: "40"};
@@ -1927,6 +1988,7 @@ async function checkChangeImpactDispensingRegression() {
 }
 
 module.exports = [whenPharmacy(direct(checkDispensingBoard)), whenPharmacy(direct(checkRegistrationLink)),
-  ...[checkInstructionPrescriptionVersion, checkEpisodeNavigation, checkPharmacyWorkflow, checkSelectedVisit, checkOtherOrderVisit, checkResumeOrder, checkAuditDraft, checkOrderDraft,
-    checkSavedOrder, checkOlderDispensingPrescriptions, checkDispensingPageChanges, checkChangeImpactDispensingRegression]
+  ...[checkMissingInstructionTarget, checkInstructionPrescriptionVersion, checkEpisodeNavigation, checkPharmacyWorkflow,
+    checkSelectedVisit, checkOtherOrderVisit, checkResumeOrder, checkAuditDraft, checkOrderDraft, checkSavedOrder,
+    checkOlderDispensingPrescriptions, checkDispensingPageChanges, checkChangeImpactDispensingRegression]
     .map(check => whenPharmacy(collected(check.name, check)))];

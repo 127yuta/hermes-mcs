@@ -16,6 +16,7 @@ function rxWorkInstructionNotice(row, section) {
   const extra = blocked.filter(reason => !items.some(item => item.unconfirmed && item.kind === reason.kind &&
     JSON.stringify(item.targets) === JSON.stringify(reason.targets)));
   return {summary, items: [...items, ...extra], blocked: blocked.length > 0,
+    missingTarget: blocked.some(item => item?.reason === "missing_target"),
     unconfirmed: blocked.length > 0 || items.some(item => item.unconfirmed) || summary?.has_unconfirmed,
     changed: detail?.changed ?? summary?.has_changes ?? items.length > 0};
 }
@@ -196,7 +197,8 @@ function showDispensingBoard(options = {}) {
   }
   function entry(row, inList = true) {
     const ix = rxWorkInstructionNotice(row, "dispensing_board");
-    const ixChip = ix.unconfirmed ? chip("追加指示の確認待ち", "warn") : ix.changed ?
+    const ixChip = ix.missingTarget ? chip(RX_MISSING_TARGET_LABEL, "warn") :
+      ix.unconfirmed ? chip("追加指示の確認待ち", "warn") : ix.changed ?
       chip("追加指示の変更あり", "warn") : ix.items.length ? chip("追加指示を確認", "warn") : null;
     const open = el("button", null, "button dispensing-entry", {type: "button", onclick: () => leave(() => {
       origin = open;
@@ -561,12 +563,12 @@ function showDispensingBoard(options = {}) {
       }
       const count = rows.size;
       for (const rx of page.items) {
-        if (rows.has(rx.prescription_id) || rx.voided_at != null || rx.lines.some(line => line.unreadable_direction)) continue;
+        if (rows.has(rx.prescription_id) || rx.voided_at != null || !rxCanReusePrescription(rx)) continue;
         rows.set(rx.prescription_id, rx);
         const label = [rx.issued_on, kinds[rx.prescription_kind], "処方ID " + rx.prescription_id, rx.institution, rx.department];
         select.append(el("option", label.filter(Boolean).join(" ・ "), "", {value: String(rx.prescription_id)}));
       }
-      // The server's offset includes voided prescriptions and those with unreadable directions.
+      // The server's offset includes all prescriptions, even those excluded from the picker.
       offset += page.items.length;
       picker.hidden = !rows.size;
       if (!page.more) more.remove();
@@ -581,6 +583,9 @@ function showDispensingBoard(options = {}) {
     if (prescription && first.items.some(rx => rx.voided_at != null)) {
       if (target?.prescription === prescription) selectTarget(pharmacyWithoutPrescription(target));
       notice.textContent = "処方が取り消されました。";
+    } else if (prescription && first.items.some(rx => rx.unreadable_targets)) {
+      notice.className = "hc-caution";
+      notice.textContent = "処方ID " + prescription + " は起票できません。" + RX_MISSING_TARGET_NOTICE;
     }
     const beforePick = target;
     const emptyFlow = beforePick && pharmacyFlow("dispensing", beforePick, current);
@@ -650,6 +655,10 @@ function showDispensingBoard(options = {}) {
   function render(data, {audit = null, present = panel} = {}) {
     const row = data.record, id = row.order_id;
     const ix = rxWorkInstructionNotice(row.instruction_summary ? row : {...data, ...row}, "dispensing_board");
+    const missingTarget = ix.missingTarget || Boolean(data.prescription.unreadable_targets);
+    // Unlike a pending pharmacist check, an unknown target also blocks input and output.
+    const canProceed = !row.stale && !missingTarget;
+    const canRestart = row.changed && !row.voided && !missingTarget;
     const sameScope = careRangeGuard();
     const writable = () => current() && sameScope() && (!byVisit || target.visit) &&
       scopeAllowsPatient(row.patient_id) && canWriteNonclinical();
@@ -720,7 +729,8 @@ function showDispensingBoard(options = {}) {
       // Only some steps need a signed-in pharmacist. Scheduling and ordinary work stay available.
       const pharmacist = canConfirmClinical() && rxProfession();
       if (!pharmacist && (needsPharmacist || row.step === "set")) {
-        const operations = row.changed ? "訂正後の再開と差し戻し" : row.step === "set" ? "抜薬の確認と差し戻し" : "監査と差し戻し";
+        const operations = canRestart ? "訂正後の再開と差し戻し" :
+          row.step === "set" ? "抜薬の確認と差し戻し" : missingTarget ? "差し戻し" : "監査と差し戻し";
         controls.append(el("p", operations + (canConfirmClinical() ? "は薬剤師が行います。" :
           "は、薬剤師が常駐モードでログインして行います。"), "hc-caution"));
       }
@@ -771,12 +781,12 @@ function showDispensingBoard(options = {}) {
         editor.append(saveSchedule);
         return editor;
       }
-      if (row.changed && !row.voided && (!needsPharmacist || pharmacist)) {
+      if (canRestart && (!needsPharmacist || pharmacist)) {
         controls.append(button("新しい内容で続ける", () => save("新しい内容で続ける", {action: "restart"},
           data.prescription.lines.map((line, i) => ["訂正後", rxLineLabel(line, i, data.prescription)]),
           {description: "これまでの履歴を残し、入力からやり直します。監査も再度必要です。"})));
       }
-      if (row.status === "open" && !row.stale && (!ix.blocked || row.step === "input") && (row.step !== "audit" || pharmacist)) {
+      if (row.status === "open" && canProceed && (!ix.blocked || row.step === "input") && (row.step !== "audit" || pharmacist)) {
         if (!row.started) controls.append(button("始める", () => save("始める", {action: "start"})));
         if (row.step === "audit") {
           if (!audit) {
@@ -819,7 +829,7 @@ function showDispensingBoard(options = {}) {
             inquiry_id: Number(proposal.querySelector("select").value) || null}})});
         }));
       }
-      if (!row.stale) for (const [sheet, title] of [["work", "作業確認表"], ["set", "セット確認表"]]) {
+      if (canProceed) for (const [sheet, title] of [["work", "作業確認表"], ["set", "セット確認表"]]) {
         const print = button(title, () => scheduleSaved() && action.submit({op: "pharmacy/dispensing.issue", body: {...common, sheet},
           review: {title, fields: [...identity, ["関連訪問", row.visit_id ? "訪問ID " + row.visit_id : "なし"],
             ["配達予定日", row.due_on || "未定"]], description: "印刷を取り消しても出力記録は残ります。", accept: "記録して印刷画面へ"},
@@ -836,7 +846,7 @@ function showDispensingBoard(options = {}) {
     if (readOnly) controls.append(el("p", "閲覧のみです。指図の内容と工程の記録を確認できます。", "hc-quiet"));
     else if (row.status !== "cancelled") controls.append(button("調剤しない（指図を取り消す）", () => save("指図を取り消す", {action: "cancel"}, [], required)));
     const progress = el("ol", null, "dispensing-steps", {"aria-label": "調剤の工程"});
-    if (row.status === "open" && !row.stale) {
+    if (row.status === "open" && canProceed) {
       for (const [key, name] of Object.entries(steps)) {
         const item = el("li", name.split("（")[0]);
         if (key === row.step) item.setAttribute("aria-current", "step");
@@ -850,7 +860,7 @@ function showDispensingBoard(options = {}) {
     }
     const work = workSelection(row, row.current_version ?? data.prescription.version);
     let ixSection = null;
-    if (ix.items.length) {
+    if (missingTarget || ix.items.length) {
       const rx = data.prescription;
       const matched = !rx.voided_at && work.patient === rx.patient_id && work.prescription === rx.prescription_id &&
         row.current_version === rx.version && (ix.summary?.prescription_id == null || ix.summary.prescription_id === work.prescription) &&
@@ -859,10 +869,11 @@ function showDispensingBoard(options = {}) {
         "（処方ID " + row.prescription_id + " 第" + row.current_version + "版）" : "";
       ixSection = el("section", null, "rx-instruction-changes", {"aria-label": "追加指示の変更と確認待ち"},
         el("h3", "追加指示の確認" + edition),
-        row.changed && row.content_version ? el("p", "作業時の第" + row.content_version + "版と比較", "hc-quiet") : null,
-        rxWorkInstructionList(ix, matched ? work : null, rx),
-        ix.blocked ? el("p", "薬剤師確認が完了するまで、一包化（ピッキング含む）以降は進められません。「処方登録」で確認してください。",
-          "hc-caution", {role: "status"}) : null);
+        missingTarget ? el("p", RX_MISSING_TARGET_NOTICE, "hc-caution", {role: "status"}) : [
+          row.changed && row.content_version ? el("p", "作業時の第" + row.content_version + "版と比較", "hc-quiet") : null,
+          rxWorkInstructionList(ix, matched ? work : null, rx),
+          ix.blocked ? el("p", "薬剤師確認が完了するまで、一包化（ピッキング含む）以降は進められません。「処方登録」で確認してください。",
+            "hc-caution", {role: "status"}) : null]);
     }
     present([subject(row), el("span", state(row), "dispensing-state" + (row.voided || row.changed ? " state-note" : ""))],
       workflow(work),
@@ -870,7 +881,8 @@ function showDispensingBoard(options = {}) {
       kv([["優先度", flag(row) || priorities[row.priority]], ["配達予定", due(row) || "未定"],
         ["担当", row.assignee && staffLabel(row.assignee)], ["種別", kinds[row.kind]], ["交付日", dayLabel(row.issued_on)],
         ["関連訪問", row.visit_id && "訪問ID " + row.visit_id], ["指図", row.order_id]]),
-      el("details", null, "", {open: Boolean(row.changed)}, el("summary", "処方の内容"), rxReadView(data.prescription)), action.box,
+      el("details", null, "", {open: Boolean(row.changed)}, el("summary", "処方の内容"),
+        rxReadView(data.prescription, {targetWarningShown: missingTarget})), action.box,
       el("h3", "工程の記録"), el("ol", null, "", row.events.map(event => el("li", eventText(event), "", ...removalTargets(row.patient_id, event.removal)))));
   }
   function showSaved(record, patient, prescription, kind, id = record?.order_id) {

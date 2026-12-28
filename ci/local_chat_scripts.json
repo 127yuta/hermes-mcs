@@ -7217,6 +7217,7 @@
      "rxApplyPrep"
     ],
     "pharmacy_history.js": [
+     "RX_MISSING_TARGET_NOTICE",
      "rxDoseSlots"
     ]
    },
@@ -8167,11 +8168,14 @@
    "provides": [
     "RX_DIFF_EXCLUDED",
     "RX_DIFF_FIELDS",
+    "RX_MISSING_TARGET_LABEL",
+    "RX_MISSING_TARGET_NOTICE",
     "RX_MOBILE_NOTE",
     "rxAdministration",
     "rxAppendInstructions",
     "rxAsNeeded",
     "rxCanEnter",
+    "rxCanReusePrescription",
     "rxChangeImpact",
     "rxComparisonLabel",
     "rxCopyButtons",
@@ -11064,6 +11068,9 @@
      "residualDescription"
     ],
     "pharmacy_history.js": [
+     "RX_MISSING_TARGET_LABEL",
+     "RX_MISSING_TARGET_NOTICE",
+     "rxCanReusePrescription",
      "rxIdentity",
      "rxLineLabel",
      "rxReadView"

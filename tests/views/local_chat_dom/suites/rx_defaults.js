@@ -327,6 +327,49 @@ async function checkPrepRegisterHistoryUpdates() {
   });
 }
 
+async function checkPrepRegisterMissingTarget() {
+  await withPrepRegister(async ({h, open, state, reload, reads}) => {
+    const page = prepPage("合成の対象不明");
+    const source = page.items[1];
+    source.unreadable_targets = ["instructions.1.targets"];
+    page.items.push(rxPreviousRecord({prescription_id: 6}));
+    page.previous = [];
+    const blocked = section => {
+      assert.equal(button(section, copyTitle), null);
+      assert.match(content(section), /直近の処方からは写せません。指示の対象の薬を特定できません。原本を確認してください/);
+      assert.ok(button(section, "新しく作る"));
+    };
+    h.answers[historyRoute] = page;
+    for (const refresh of [true, false]) {
+      const section = await open();
+      const copy = button(section, copyTitle);
+      copy.click();
+      const label = section.querySelector('[name="pack_label"]');
+      h.type(label.closest("form"), "合成の書きかけ", label);
+      copy.click();
+      await reload["処方"]();
+      copy.click();
+      assert.equal(section.querySelector('[name="pack_label"]').value, "合成の書きかけ");
+      if (refresh) await button(section, "直近の処方の表示を更新する").onclick();
+      else {
+        await button(label.closest(".hc-adder"), "取り消す").onclick();
+        copy.click();
+      }
+      blocked(section);
+    }
+    assert.equal(reads(historyRoute).length, 2, "never fall through to an older, readable prescription");
+    state.page.previous[0].unreadable_targets = true;
+    blocked(await open());
+    delete state.page.previous[0].unreadable_targets;
+    state.page.items.pop();
+    state.page.more = true;
+    h.answers[historyRoute] = {items: [source], more: false, history_revision: state.page.history_revision};
+    blocked(await open());
+    assert.deepEqual(reads(historyRoute).at(-1), {patient: 1, id: 7, revision: "1"});
+    assert.deepEqual(h.posts, []);
+  });
+}
+
 async function checkPrepRegisterOlderSource() {
   await withPrepRegister(async ({h, state, open, reads}) => {
     const latest = state.page.items.pop();
@@ -535,7 +578,7 @@ async function checkPrepRegisterPendingActorChange() {
 
 module.exports = [checkRxDefaults, checkPrepHistoryCoverage, checkPrepHistoryResponses,
   checkPrepRegisterReferences, checkPrepRegisterMissingPage,
-  checkPrepRegisterHistoryUpdates, checkPrepRegisterOlderSource, checkPrepRegisterOlderSourceRevision,
+  checkPrepRegisterHistoryUpdates, checkPrepRegisterMissingTarget, checkPrepRegisterOlderSource, checkPrepRegisterOlderSourceRevision,
   checkPrepRegisterPaginationDuringRefresh, checkPrepRegisterScope, checkPrepRegisterProfileFallback,
   checkPrepRegisterChangesActor, checkPrepRegisterPendingActorChange]
   .map(test => whenPharmacy(collected("1426 " + test.name, test)));

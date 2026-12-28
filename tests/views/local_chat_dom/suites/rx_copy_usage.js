@@ -66,6 +66,70 @@ async function checkUnreadableDirection() {
   } finally {h.restore();}
 }
 
+async function checkUnreadableTargets() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const instructions = [{kind: "processing", status: "confirmed", targets: [{scope: "line", number: 1}],
+    value: {method: "crush"}}];
+  const source = rxPreviousRecord({instructions, period_confirmed_at: null, period_confirmed_by: null,
+    unreadable_targets: ["instructions.1.targets"], instruction_changes: {items: [{summary: "合成の旧対象"}]}});
+  const valid = rxPreviousRecord({prescription_id: 8, institution: "合成病院", instructions});
+  const voided = {...source, prescription_id: 9, void_kind: "entry_error", voided_at: 123};
+  const warning = /指示の対象の薬を特定できません。原本を確認してください/;
+  const header = {patient_id: source.patient_id, prescription_id: source.prescription_id, version: source.version};
+  h.answers["hc/pharmacy/prescriptions"] = {items: [source, valid, voided], previous: [header], more: false};
+  const history = h.run("rxHistory")(1, () => true);
+  document.body.append(history);
+  const open = entry => {entry.open = true; entry.ontoggle(); return entry;};
+  try {
+    await history.registerReady;
+    const [broken, normal, cancelled] = history.querySelectorAll(".rx-record").map(open);
+    for (const view of [broken, cancelled, h.run("rxSummary")(source), h.run("rxSheetEntry")(source, true)]) {
+      assert.match(content(view), warning);
+      assert.match(content(view), /見本錠A/);
+      assert.doesNotMatch(content(view), /粉砕|合成の旧対象|instructions\.1|服用期間を確定|この処方で調剤|取消しを戻す/);
+      for (const label of ["直す", "写す", "この処方から作る", "訪問候補"]) assert.equal(button(view, label), null);
+    }
+    assert.equal(history.rxStart.hasPrevious(), false);
+    history.openPrevious(header);
+    assert.ok(!history.querySelector(".rx-workspace"));
+    history.rxStart.sources([source, valid]);
+    history.querySelector(".rx-open-do").click();
+    const menu = history.querySelector(".rx-do-menu");
+    assert.ok(menu && !menu.hidden && !history.querySelector(".rx-workspace"));
+    assert.match(content(menu), /合成病院/);
+    assert.doesNotMatch(content(menu), /合成クリニック/);
+    history.rxStart.sources([]);
+    assert.match(content(cancelled), /取消し済み/);
+    assert.equal(button(cancelled, "取り消す"), null);
+    assert.match(content(normal), /1行目 見本錠A.*粉砕/);
+    assert.ok(button(normal, "写す") && button(normal, "直す") && button(normal, "この処方で調剤"));
+    assert.equal(h.posts.length, 0);
+    h.writes["pharmacy/prescription.void"] = () => ({ok: true, data: {record: {...voided,
+      prescription_id: source.prescription_id, version: source.version + 1, voided_by: 1, void_note: "", superseded_by: null}}});
+    await button(broken, "取り消す").onclick();
+    const form = broken.querySelector(".rx-reason");
+    form.querySelector("select").value = "entry_error";
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.posts.length, 1);
+    const [[path, body]] = h.posts;
+    assert.equal(path, "api/hc/pharmacy/prescription.void");
+    assert.equal(body.id, source.prescription_id);
+    assert.equal(body.expected_version, source.version);
+    assert.equal(body.expected_patient_version, h.patient.version);
+    const latest = {...source, lines: [{...source.lines[0], unreadable_direction: true}]};
+    const reopened = open(h.run("rxEntry")(latest, () => {}, "edit"));
+    assert.match(content(reopened), /一部の用法を読み取れません/);
+    assert.match(content(reopened), warning);
+    assert.doesNotMatch(content(reopened), /「直す」|取消しを戻す/);
+    assert.equal(reopened.querySelector(".rx-workspace"), null);
+    h.model.readOnly = true;
+    assert.equal(button(open(h.run("rxEntry")(source, () => {})), "取り消す"), null);
+    h.model.readOnly = false;
+    h.model.meta.transitions = {"pharmacy.prescription": {effective: []}};
+    assert.equal(button(open(h.run("rxEntry")(source, () => {})), "取り消す"), null);
+  } finally {history.remove(); h.restore();}
+}
+
 async function checkPrescriptionLatestDo() {
   const h = rxWorkspaceHarness();
   try {
@@ -1479,6 +1543,7 @@ module.exports = [
   whenPharmacy(collected("1084-2 checkPrescriptionDoPrevious", checkPrescriptionDoPrevious)),
   whenPharmacy(collected("Electronic history", checkElectronicHistory)),
   whenPharmacy(collected("Unreadable prescription direction", checkUnreadableDirection)),
+  whenPharmacy(collected("Unreadable instruction targets", checkUnreadableTargets)),
   whenPharmacy(collected("1084-2 checkPrescriptionLatestDo", checkPrescriptionLatestDo)),
   whenPharmacy(collected("1084-2 checkPrescriptionConfirmOnRegister", checkPrescriptionConfirmOnRegister)),
   whenPharmacy(collected("1084-2 checkPrescriptionUsageLookup", checkPrescriptionUsageLookup)),

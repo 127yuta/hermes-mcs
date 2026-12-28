@@ -239,6 +239,10 @@ function rxDefaultCopy(patientId, readPart, writable, editor, origin) {
         previous && (previous.prescription_id !== source.prescription_id || previous.version !== source.version)) {
       return retry();
     }
+    if (source.unreadable_targets || previous?.unreadable_targets) {
+      slot.replaceChildren(el("p", "直近の処方からは写せません。" + RX_MISSING_TARGET_NOTICE, "hc-caution"));
+      return;
+    }
     const add = editor("直近の処方から写して作る", source);
     const toggle = add.button.onclick;
     add.button.onclick = () => {
