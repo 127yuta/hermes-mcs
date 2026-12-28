@@ -18,7 +18,7 @@ _TOPICS = {
     "notify": ("外部通知の設定は不要", "患者情報と運用通知", "mcs doctor --probe services"),
     "local": ("mcs doctor --probe llm", "添付", "OCR", "--with-yomitoku", "非商用専用"),
     "cloud": ("外部AIは任意", "患者情報", "費用", "mcs cloud-llm budget", "mcs setup api-keys"),
-    "backup": ("暗号化", "鍵", "mcs setup backup", "mcs setup services --dry-run", "初回の実行結果"),
+    "backup": ("暗号化", "鍵", "mcs setup backup", "mcs setup services --dry-run", "起動の承認", "初回の実行結果"),
     "check": ("未確認", "mcs setup check", "mcs doctor pipelines", "mcs update status"),
 }
 

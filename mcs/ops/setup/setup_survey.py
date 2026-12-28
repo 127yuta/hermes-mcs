@@ -122,6 +122,9 @@ def _plan(mode, answers):
     for key in _FOLLOW_UP:
         if answers[key] == "configure":
             after.append("mcs setup guide " + key)
+    if answers["backup"] == "configure" and answers.get("services") != "on":
+        notes.append("バックアップの定期実行を反映すると、投稿の収集などの常駐サービスも起動する場合があります。"
+                     "起動を承認するまでは変更予定の確認で止めてください。")
     if mode == "install" and not install_options:
         after = []
     return {"install_options": install_options, "before_update": before, "after": after,

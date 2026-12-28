@@ -75,6 +75,20 @@ def test_review_options_do_not_assume_consent(config, capsys):
     assert plan["after"] == ["mcs setup init --sections basic"]
 
 
+@pytest.mark.parametrize("mode", ["install", "update"])
+def test_backup_guide_keeps_service_start_separate_from_review(config, capsys, mode):
+    if mode == "update":
+        config.write_text(json.dumps(_connected()))
+    rows = _json(capsys, mode)["questions"]
+    answers = _answers(rows, access="off", services="off", backup="configure")
+    plan = _json(capsys, mode, *answers)["plan"]
+    assert plan["after"][-1] == "mcs setup guide backup"
+    assert all("setup services" not in cmd for cmd in plan["after"])
+    assert "起動を承認するまでは変更予定の確認で止めて" in "".join(plan["notes"])
+    if mode == "install":
+        assert "--no-services" in plan["install_options"]
+
+
 def test_fixed_url_cannot_silently_enable_periodic_collection(config, capsys, monkeypatch):
     rows = _json(capsys, "install")["questions"]
     plan = _json(capsys, "install", *_answers(rows, services="off", ocr="configure"))["plan"]

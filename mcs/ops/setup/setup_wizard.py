@@ -1426,6 +1426,8 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
         _tell("  固定URLや職員登録は変更しません。")
         if account_setup.local_staff_path(cfg):
             _tell("  ログインと職員登録は保存後に mcs setup accounts で進めます。")
+        else:
+            _tell("  MCSへのログインが必要な場合は保存後に mcs setup browser で進めます。")
     elif account_setup.direct_setup(cfg):
         if cfg.get("remote_access"):
             _tell("  固定URLと職員登録を引き継ぎます。登録が途中の場合は保存後に再開できます。")
