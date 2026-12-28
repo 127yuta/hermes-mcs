@@ -102,7 +102,7 @@ def _schedule_display(schedules):
 
 def _item(line, header):
     """One line placed on the time axis by the rule the expectation uses."""
-    found = pharmacy_expected.line_period(line, header["issued_on"])
+    found, boundary = pharmacy_expected.course_bounds(line, header["issued_on"])
     item = {"prescription_id": header["prescription_id"], "position": line["position"],
             "drug_key": drug_key(line), "drug_name": line["drug_name"],
             "issued_on": header["issued_on"], "temporary": header["prescription_kind"] == "temporary",
@@ -127,7 +127,14 @@ def _item(line, header):
             item["start_unknown"] = True
             if found.get("recorded_end"):
                 item["recorded_end"] = found["recorded_end"].isoformat()
+            elif boundary:
+                item["_calculated_end"] = boundary.isoformat()
     return item
+
+
+def _unknown_end(item):
+    """A limit for inclusion in a date range, never a date to draw a bar to."""
+    return item.get("recorded_end") or item.get("_calculated_end")
 
 
 def _shown_end(item):
@@ -147,7 +154,7 @@ def gaps(items):
             blocked = True
             # A shorter course from another prescriber cannot erase a later recorded end.
             # Nor can the end alone establish a course from which to start drawing a gap.
-            if boundary := item.get("recorded_end"):
+            if boundary := _unknown_end(item):
                 uncertain_until = max(uncertain_until, datetime.date.fromisoformat(boundary))
             continue
         start = datetime.date.fromisoformat(item["start"])
@@ -321,14 +328,14 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     for key, items in per_drug.items():
         # A course issued in the window belongs to it even when it starts after it (issued in December,
         # taken from January): its prescription is a column of the compare view and its row is listed.
-        # An entered end keeps its own mark in range even when a newer course of the same drug
+        # A known limit keeps its own mark in range even when a newer course of the same drug
         # ended earlier. It cannot extend the mark into a bar or establish a start.
         inside = [i for i in items if start <= i["issued_on"] <= end
-                  or (i["start"] <= end and (i.get("recorded_end") or _shown_end(i)) >= start)]
+                  or (i["start"] <= end and (_unknown_end(i) or _shown_end(i)) >= start)]
         before = [i for i in items if _shown_end(i) < start]
         latest = max(before, key=lambda i: (i["start"], i["issued_on"]), default=None)
         if (latest is not None and latest["mark"] == "unknown" and latest not in inside
-                and (not latest.get("recorded_end") or latest["recorded_end"] >= start)):
+                and (not _unknown_end(latest) or _unknown_end(latest) >= start)):
             # The latest course may still be active. Its issue date can already have included it.
             inside.append(latest)
         # Two courses outside the window can bracket it. Only gaps() decides whether the interval is known.
@@ -356,6 +363,8 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
         for item in items:
             _attach_changes(item, courses, partners, joined, compared)
         visible_gaps = [gap for gap in gaps(per_drug[key]) if gap["from"] <= end and gap["to"] >= start]
+        for item in items:
+            item.pop("_calculated_end", None)
         # Use the newest spelling drawn. For a gap alone use the course that ran up to the gap,
         # without including either outside prescription in the comparison or drawing an extra bar.
         labels = items

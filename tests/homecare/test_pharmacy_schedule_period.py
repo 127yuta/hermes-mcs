@@ -235,6 +235,30 @@ class StoredSchedulePeriod(TestCase):
         clipped = timeline.timeline(self.db, self.pid, start="2028-03-01", end="2028-03-04", today="2028-03-21")
         self.assertEqual(clipped["rows"][0]["gaps"], [])
 
+    def test_a_calculated_evening_end_guards_gaps_but_is_not_an_entered_end(self):
+        early = _schedule("unknown", timings=["morning"], ends_on="2028-03-02")
+        late = _schedule("specified_date", timings=["evening"], starts_on="2028-03-01")
+        rx, forecast = self.save([early, late], line(days=7, started_on="2028-03-01",
+                                                    timings=["morning", "evening"], per_day=2, amount="2"),
+                                 issued="2028-03-01")
+        self.assertEqual(forecast, "2028-03-08")
+        for start in ("2028-03-02", "2028-03-08", "2028-03-14"):
+            self.save([], line(days=2, started_on=start), issued=start, institution="合成別医院" + start)
+        key = rx["prescription_id"]
+        result = timeline.timeline(self.db, self.pid, start="2028-03-01", end="2028-03-22", today="2028-03-22")
+        row, = result["rows"]
+        item = next(i for i in row["items"] if i["prescription_id"] == key)
+        self.assertEqual((item["mark"], item["start_unknown"], item["end"]), ("unknown", True, None))
+        self.assertNotIn("recorded_end", item)
+        self.assertNotIn("_calculated_end", item)
+        self.assertEqual([(gap["from"], gap["to"]) for gap in row["gaps"]], [("2028-03-10", "2028-03-13")])
+        for day, present in (("2028-03-06", True), ("2028-03-07", True), ("2028-03-08", False)):
+            with self.subTest(day=day), patch.object(matching.homecare_visits, "site_today", return_value=day):
+                _, matches = matching._course(self.db, self.pid)
+                self.assertEqual(any(line["prescription_id"] == key for line in matches), present)
+                window = timeline.timeline(self.db, self.pid, start=day, end=day, today=day)
+                self.assertEqual(any(i["prescription_id"] == key for r in window["rows"] for i in r["items"]), present)
+
     def test_explicitly_unknown_start_never_uses_the_line_start_for_a_timeline_mark(self):
         self.save([_schedule("unknown", ends_on="2028-03-10")], line(days=7, started_on="2028-02-29"))
         item = self.item()

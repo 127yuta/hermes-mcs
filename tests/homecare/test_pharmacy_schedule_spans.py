@@ -112,29 +112,44 @@ class StoredScheduleSpans(TestCase):
         for basis, later in ((None, [evening]), ("unknown", [evening]), ("unknown", [])):
             with self.subTest(basis=basis, evening=bool(later)):
                 morning = _schedule(basis, target=target, timings=["morning"], ends_on=EARLY)
-                rx, preview = self.save([*later, morning],
-                                        line(days=7, started_on=FIRST, timings=["morning", "evening"], per_day=2, amount="2"),
-                                        line("合成薬B", 2, drug_code="690000002", days=5, started_on=FIRST, timings=["morning"]))
-                self.assertEqual(preview, NEXT)
-                visit = self.visit(FIRST, "done")
-                source, = observations.of_visit(self.db, self.pid, visit["visit_id"])
-                self.assertEqual((source["longest_days"], source["skipped"]), (5, {"schedule_uncertain": 1}))
-                saved = pharmacy_api.write(self.db, "supply-observation.save", {
-                    "expected_version": 0, "expected_basis_version": rx["version"], "confirm": True,
-                    "values": {"patient_id": self.pid, "visit_id": visit["visit_id"],
-                               "basis_prescription_id": rx["prescription_id"], "remaining_days": 1,
-                               "includes_visit_day": True, "covers": "previous"}},
-                    actor=self.actor, registry=REGISTRY)["record"]
-                reading, = expected.correctable(self.db, self.pid)
-                self.assertEqual(reading["observed"]["dates"], {"next": LAST, "runout": None})
-                with self.assertRaises(InvalidFields) as refused:
-                    pharmacy_api.write(self.db, "supply.adjust", {
-                        "patient": self.pid, "kind": "runout", "date": LAST, "reason": "合成の残薬",
-                        "basis_prescription": rx["prescription_id"], "expected_basis_version": rx["version"],
-                        "observation": saved["observation_id"], "expected_observation_version": saved["version"]},
-                        actor=self.actor, registry=REGISTRY)
-                self.assertEqual(refused.exception.fields, ["observation_id"])
-                self.assertIsNone(self.db.execute("SELECT 1 FROM pharmacy_supply_adjustments").fetchone())
+                self.assert_short_limit([*later, morning], NEXT, "schedule_uncertain")
+
+    def test_unconfirmed_evening_cannot_erase_a_known_earlier_morning_end(self):
+        target = {"scope": "line", "number": 1}
+        morning = _schedule(None, target=target, timings=["morning"], ends_on=EARLY)
+        evening = _schedule(None, target=target, timings=["evening"], status="unknown")
+        del evening["value"]
+        for order in ([morning, evening], [evening, morning]):
+            with self.subTest(first=order[0]["status"]):
+                self.assert_short_limit(order, "2028-03-06", "schedule_unconfirmed")
+                needs = candidates.route_needs(self.db, [self.pid])[self.pid]
+                self.assertTrue(needs["partial"])
+                self.assertEqual(needs["runout"], "2028-03-06")
+
+    def assert_short_limit(self, instructions, forecast, reason):
+        rx, preview = self.save(instructions,
+                                line(days=7, started_on=FIRST, timings=["morning", "evening"], per_day=2, amount="2"),
+                                line("合成薬B", 2, drug_code="690000002", days=5, started_on=FIRST, timings=["morning"]))
+        self.assertEqual(preview, forecast)
+        visit = self.visit(FIRST, "done")
+        source, = observations.of_visit(self.db, self.pid, visit["visit_id"])
+        self.assertEqual((source["longest_days"], source["skipped"]), (5, {reason: 1}))
+        saved = pharmacy_api.write(self.db, "supply-observation.save", {
+            "expected_version": 0, "expected_basis_version": rx["version"], "confirm": True,
+            "values": {"patient_id": self.pid, "visit_id": visit["visit_id"],
+                       "basis_prescription_id": rx["prescription_id"], "remaining_days": 1,
+                       "includes_visit_day": True, "covers": "previous"}},
+            actor=self.actor, registry=REGISTRY)["record"]
+        reading, = expected.correctable(self.db, self.pid)
+        self.assertEqual(reading["observed"]["dates"], {"next": LAST, "runout": None})
+        with self.assertRaises(InvalidFields) as refused:
+            pharmacy_api.write(self.db, "supply.adjust", {
+                "patient": self.pid, "kind": "runout", "date": LAST, "reason": "合成の残薬",
+                "basis_prescription": rx["prescription_id"], "expected_basis_version": rx["version"],
+                "observation": saved["observation_id"], "expected_observation_version": saved["version"]},
+                actor=self.actor, registry=REGISTRY)
+        self.assertEqual(refused.exception.fields, ["observation_id"])
+        self.assertIsNone(self.db.execute("SELECT 1 FROM pharmacy_supply_adjustments").fetchone())
 
     def test_earlier_days_stay_visible_but_neither_span_is_a_single_daily_supply(self):
         morning = _daily("morning", "2028-03-01", "2028-03-07")

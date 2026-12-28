@@ -200,6 +200,7 @@ def _schedule_period(line, issued_on, schedules, *, purpose):
     slots = set(line_timings(line)) if any(inst.get("timings") for inst in schedules) else set()
     uncovered = slots.copy()
     active = []
+    unresolved = None
     for inst in schedules:
         timings = inst.get("timings")
         if slots and timings and slots.isdisjoint(timings):
@@ -207,17 +208,20 @@ def _schedule_period(line, issued_on, schedules, *, purpose):
         status = inst.get("status")
         if status in ("none", "not_applicable"):
             continue
-        if status != "confirmed":
-            return {"mark": "unknown", "reason": "schedule_unconfirmed"}
-        if not isinstance(inst.get("value"), dict) or not inst["value"].get("pattern"):
-            return {"mark": "unknown", "reason": "schedule_uncertain"}
-        active.append(inst)
         uncovered.difference_update(timings or slots)
-    if not active:
+        if status != "confirmed":
+            unresolved = "schedule_unconfirmed"
+        elif not isinstance(inst.get("value"), dict) or not inst["value"].get("pattern"):
+            unresolved = unresolved or "schedule_uncertain"
+        else:
+            active.append(inst)
+    if unresolved and purpose != "supply":
+        return {"mark": "unknown", "reason": unresolved}
+    if not active and not unresolved:
         return None
 
     for inst in active:
-        if inst["value"]["pattern"] == "prn_conditional":
+        if not unresolved and inst["value"]["pattern"] == "prn_conditional":
             return {"mark": "point", "start": _schedule_start(line, inst) or issued_on}
 
     periods = [_schedule_dates(line, inst) for inst in active]
@@ -227,10 +231,10 @@ def _schedule_period(line, issued_on, schedules, *, purpose):
         periods.append((start, _line_end(line, start)))
     resolved = [{"start": start, **detail} for start, detail in periods
                 if detail and (not start or detail["end"] >= datetime.date.fromisoformat(start))]
-    if len(resolved) != len(periods):
+    if unresolved or len(resolved) != len(periods):
         # A dated timing cannot replace an undated one, but it can still rule out a later runout.
-        unknown = {"mark": "unknown", "reason": "schedule_uncertain"}
-        if len(periods) == 1 and periods[0][0]:
+        unknown = {"mark": "unknown", "reason": unresolved or "schedule_uncertain"}
+        if not unresolved and len(periods) == 1 and periods[0][0]:
             unknown["start"] = periods[0][0]
         if purpose == "supply" and resolved:
             unknown["mixed_schedule_first_end"] = min(item["end"] for item in resolved)
@@ -246,8 +250,10 @@ def _schedule_period(line, issued_on, schedules, *, purpose):
         period = {"mark": "unknown", "reason": "schedule_uncertain"}
         if longest["derivation"] in _RECORDED_ENDS:
             period["recorded_end"] = longest["end"]
+        elif purpose == "bounds":
+            # A known outer limit can exclude a later day, but is not an entered date or a continuous course.
+            period["calculated_end"] = longest["end"]
         elif purpose == "course" and any(not item["start"] for item in resolved):
-            # No date to display. The earlier end still constrains a remaining-supply estimate.
             return period
     else:
         period = {"mark": "period", **longest, "start": start}
@@ -270,6 +276,12 @@ def line_period(line, issued_on, *, for_forecast=False):
     ``mixed_schedule_first_end`` means timings have different spans. Even continuous coverage then cannot
     be counted as a single daily supply, but its earliest end can rule out a later runout."""
     return _line_period(line, issued_on, purpose="forecast" if for_forecast else "course")
+
+
+def course_bounds(line, issued_on):
+    """Return the display period and the last possible day for overlap checks only."""
+    period = _line_period(line, issued_on, purpose="bounds")
+    return period, period.get("end") or period.get("recorded_end") or period.get("calculated_end")
 
 
 def supply_period(line, issued_on):

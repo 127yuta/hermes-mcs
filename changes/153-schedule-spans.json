@@ -6,7 +6,8 @@
   "details": [
     "年表では服用が続く範囲を最初の開始日から表示し、服用期間が離れている場合は間の日を含めません。各時点の終了日が分かる場合は、最後の終了日の翌日を次回処方の見込みに使います。",
     "開始日が「不明」の指示には処方行の開始日を当てはめません。朝夕で早い方の終了日が分かり、別の薬だけで残薬を計算すると薬切れの見込みが遅くなる場合は、その日を表示せず、残薬に基づく補正にも使いません。",
-    "朝夕の服用期間が同じ場合は、従来どおり残薬の計算でその期間を一度だけ数えます。"
+    "夕の指示が未確認でも、朝の終了日が分かれば、その日を残薬の計算に反映します。朝夕の服用期間が同じ場合は、従来どおり残薬の計算でその期間を一度だけ数えます。",
+    "朝の開始日が分からなくても、夕の開始日と日数から期間が分かるときは、その期間を年表で空白と扱いません。計算した終了日は入力した日付と区別します。"
   ],
-  "refs": ["#1633", "mcs/homecare/pharmacy/pharmacy_expected.py", "mcs/homecare/pharmacy/pharmacy_matching.py", "mcs/homecare/pharmacy/pharmacy_supply_observations.py", "tests/homecare/test_pharmacy_schedule_spans.py"]
+  "refs": ["#1633", "mcs/homecare/pharmacy/pharmacy_expected.py", "mcs/homecare/pharmacy/pharmacy_matching.py", "mcs/homecare/pharmacy/pharmacy_supply_observations.py", "mcs/homecare/pharmacy/pharmacy_drug_timeline.py", "tests/homecare/test_pharmacy_schedule_spans.py", "tests/homecare/test_pharmacy_schedule_period.py"]
 }

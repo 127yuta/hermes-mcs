@@ -50,16 +50,15 @@ def _course(db, patient):
         line = pharmacy_expected.read_period_line(row)
         header = by_id[line["prescription_id"]]
         scheduled = pharmacy_expected.scheduled_line(line, instructions.get(line["prescription_id"]))
-        period = pharmacy_expected.line_period(scheduled, header["issued_on"])
-        boundary = period.get("end") or period.get("recorded_end")
-        end = boundary.isoformat() if boundary else None
-        if end and end < day:
+        period, boundary = pharmacy_expected.course_bounds(scheduled, header["issued_on"])
+        if boundary and boundary.isoformat() < day:
             continue
         if header["issued_on"] < day and period["mark"] == "point":
             continue
         for field in ("direction", "rp_no", "timings", "usage", "usage_read", "per_day"):
             line.pop(field)
-        lines.append({**line, "start": period.get("start"), "end": end, "mark": period["mark"],
+        end = period.get("end") or period.get("recorded_end")
+        lines.append({**line, "start": period.get("start"), "end": end.isoformat() if end else None, "mark": period["mark"],
                       "institution": header["institution"], "issued_on": header["issued_on"],
                       "version": header["version"]})
     return headers, lines
