@@ -538,6 +538,50 @@ async function checkReadEnteredPotency() {
   } finally {h.restore();}
 }
 
+async function checkReadBlankCrushTarget() {
+  for (const wholeRp of [false, true]) {
+    const h = rxWorkspaceHarness();
+    try {
+      const item = missing(), positions = wholeRp ? [4, 5] : [4];
+      item.record.prep_groups = [{kind: "crush", group_no: 1, positions, timings: []}];
+      item.record.instruction_drafts = [{kind: "processing", status: "confirmed", origin: {kind: "manual"},
+        targets: [wholeRp ? {scope: "rp", number: 2} : {scope: "line", number: 4}],
+        value: {method: "crush", confirmation: {status: "unconfirmed"}}}];
+      const form = await open(h, item), grid = form.grid, row = grid.rows()[3];
+      const problems = () => {
+        const messages = [];
+        grid.instructionProblems((_, message) => messages.push(message));
+        return messages;
+      };
+      assert.equal(problems().length, 1);
+      if (!wholeRp) assert.equal(grid.collectInstructions().length, 0, "do not shift to the next named drug");
+      const amount = row.inputs.amount.value;
+      h.type(form, "3", row.inputs.amount);
+      row.inputs.drug_name.focus();
+      await chooseReadStrength(h, form, row);
+      assert.ok(row.amountCheck);
+      h.type(form, "1", row.inputs.potency);
+      row.amountCheck.click();
+      assert.equal(problems().length, 1, "picking the drug must not accept a changed dose");
+      h.type(form, amount, row.inputs.amount);
+      assert.deepEqual(problems(), []);
+      grid.instructionTarget(1).click();
+      const editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
+      button(editor, "指示を反映").click();
+      assert.ok(editor.hidden);
+      const [instruction] = grid.collectInstructions();
+      assert.equal(instruction.value.method, "crush");
+      assert.equal(instruction.value.confirmation.status, "unconfirmed");
+      assert.deepEqual(Array.from(grid.collect().prep_groups[0].positions), positions);
+      assert.equal(instruction.targets[0].scope, "group");
+      assert.equal(instruction.targets[0].number, 1);
+      grid.removeRow(row);
+      assert.equal(problems().length, 1, "a remaining neighbour cannot replace the original row");
+      assert.equal(h.created().length, 0);
+    } finally {h.restore();}
+  }
+}
+
 async function checkReadCarriedInstructions() {
   const h = rxWorkspaceHarness();
   try {
@@ -860,6 +904,6 @@ module.exports = [checkManualDrugFields, checkCorrectionServerCount, checkCorrec
   checkIndependentDoseErrors,
   checkCorrectionComment, checkCorrectionRemainingDays, checkReadAdvisoryInstruction, checkCopiedInstructionCount,
   checkReadMovedDirections, checkEditedHeadCounts, checkReadFocusCounts, checkReadRechecks, checkReadMissingPotency,
-  checkReadEnteredPotency, checkReadCarriedInstructions, checkReadClearedPotency, checkReadFocusFirstTap, checkReadFocusReorder,
+  checkReadEnteredPotency, checkReadBlankCrushTarget, checkReadCarriedInstructions, checkReadClearedPotency, checkReadFocusFirstTap, checkReadFocusReorder,
   checkReadFocusServer, checkReadFocusComparison, checkReadFocusDelayedResponse,
   checkReadFocusDatesAndStop, checkReadFocusSharedNotes, checkReadMissingAndAdditional, checkTwoReadDays].map(check => whenPharmacy(collected("1650 " + check.name, check)));

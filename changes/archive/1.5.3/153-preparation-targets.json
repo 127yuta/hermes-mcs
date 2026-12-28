@@ -4,6 +4,7 @@
   "summary": "追加指示を開いている間や反映後に対象の薬や服用時点が変わると、以前の確認を引き継がずに登録を止めます。開始日や終了日の入力が途中の場合も、元の日付を消さずに入力欄へ戻ります。",
   "upgrade": "移行操作は不要です。対象が変わった場合は原本を確かめ、元の指示を外して入力し直してください。",
   "details": [
+    "以前の麻薬持続注射の指示に開始日時、器具、基礎流量、濃度のいずれかがない場合は、当時の記録を残したまま、調剤には薬剤師の再確認が必要と表示します。",
     "追加指示を入力している間に処方が変わった場合は、「やめる」で戻り、原本と照合してから指示を開き直す手順を案内します。",
     "グループ番号が同じでも、グループごとに対象の薬と服用時点を照合します。",
     "指示の種類や状態を読み取れないときは、元の指示を残して原本を確認するよう案内します。対象の薬や分量が変わったときとは案内を分けます。",
@@ -11,5 +12,6 @@
     "確認画面では、1容器分や1調製分と全量を区別します。配合順、比率の基準、希釈液量、仕上がり量、段階ごとの日数と服用時点も表示します。",
     "前回の処方から引き継いだ指示を再確認し、登録後にメモだけを直すときは、元の処方と版を維持します。"
   ],
-  "refs": ["mcs/views/local_chat/pharmacy_prep.js", "mcs/views/local_chat/pharmacy_lines.js", "mcs/views/local_chat/pharmacy_history.js", "tests/views/local_chat_dom/suites/rx_prep.js"]
+  "refs": [
+    "#1642","mcs/views/local_chat/pharmacy_prep.js", "mcs/views/local_chat/pharmacy_lines.js", "mcs/views/local_chat/pharmacy_history.js", "tests/views/local_chat_dom/suites/rx_prep.js"]
 }

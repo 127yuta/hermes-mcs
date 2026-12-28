@@ -238,6 +238,16 @@ function rxInstructionInfusion(v) {
   return lines;
 }
 
+// Keep the original evidence visible, but apply the current dispensing requirements
+// to the PCA instruction itself, even when additional doses are disabled.
+function rxInstructionConfirmation(item) {
+  if (item.status !== "confirmed" || !["processing", "narcotic_pca"].includes(item.kind)) return null;
+  const status = item.value?.confirmation?.status || "unconfirmed";
+  const missing = item.kind === "narcotic_pca" && status === "confirmed"
+    ? ["applied_at", "device_kind", "basal_rate", "concentration"].filter(key => !item.value[key]) : [];
+  return {status: missing.length ? "unconfirmed" : status, missing};
+}
+
 // Without a prescription this is the short edit button. Review and history
 // supply the same saved shape, including the resolved positions of this version.
 function rxInstructionSummary(item, rx) {
@@ -311,8 +321,12 @@ function rxInstructionSummary(item, rx) {
   } else if (item.kind === "mixing") {
     if (v.ratio_text) parts.push("原本の比率 " + v.ratio_text);
   }
-  if (item.status === "confirmed" && (item.kind === "processing" || item.kind === "narcotic_pca")) {
-    const status = v.confirmation?.status || "unconfirmed";
+  const confirmation = rxInstructionConfirmation(item);
+  if (confirmation?.missing.length) {
+    parts.push("調剤には薬剤師の再確認が必要");
+    if (rx) details.unshift("確認記録はありますが、" + rxInstructionAxes(confirmation.missing) + "の記載がありません。");
+  } else if (confirmation) {
+    const {status} = confirmation;
     const states = {unconfirmed: "薬剤師未確認（要確認）", unknown: "薬剤師の確認状態不明"};
     parts.push(rx && states[status] || RX_IX_CONFIRM_STATES[status]);
   }

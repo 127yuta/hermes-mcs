@@ -57,9 +57,9 @@ function rxMatchButton(patientId, data, current) {
   return trigger;
 }
 
-// A history row names an edition, not the prescription's dates. Use the reviewed
-// link in the prescription detail, keeping the two documents' dispensing dates separate.
-function rxLinkedPrescriptionDates(rx, source) {
+// The server projects only current or same_content links. The link keeps the edition
+// reviewed in history, while the registered header describes the current prescription.
+function rxLinkedPrescriptionMatch(rx, source, reviewedVersion) {
   const header = rx?.three_layer?.layers?.registered?.header;
   const links = rx?.three_layer?.dispensing_sources;
   if (!header || !Array.isArray(links)) return null;
@@ -67,14 +67,15 @@ function rxLinkedPrescriptionDates(rx, source) {
   if (found.length !== 1) return null;
   const [link] = found, documentHeader = link.layer?.header, dates = link.fields?.dispensed_on;
   const validDay = day => isDayValue(day) && Number.isFinite(dayOf(day).getTime()) && shiftDay(day, 0) === day;
-  if (!dates || !documentHeader || header.prescription_id !== rx.prescription_id || header.version !== rx.version ||
+  if (!dates || !documentHeader || header.prescription_id !== rx.prescription_id ||
+      !Number.isSafeInteger(header.version) || header.version < reviewedVersion ||
       (header.patient_id != null && header.patient_id !== rx.patient_id) ||
-      link.version !== source.version || link.prescription_id !== rx.prescription_id || link.prescription_version !== rx.version ||
+      link.version !== source.version || link.prescription_id !== rx.prescription_id || link.prescription_version !== reviewedVersion ||
       documentHeader.read_source_id !== source.read_source_id || documentHeader.version !== source.version ||
       !validDay(source.dispensed_on) || dates.source !== source.dispensed_on || documentHeader.dispensed_on !== source.dispensed_on ||
       !validDay(header.issued_on) || header.issued_on > source.dispensed_on ||
       (dates.prescription !== null && (!validDay(dates.prescription) || header.issued_on > dates.prescription))) return null;
-  return {issued_on: header.issued_on, dispensed_on: dates.prescription};
+  return {version: header.version, issued_on: header.issued_on, dispensed_on: dates.prescription};
 }
 
 function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, onMismatch, source}, trigger, valid) {
@@ -115,16 +116,20 @@ function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, 
         const data = await api("hc/pharmacy/prescriptions", {patient: patientId, id: match.id, actor: hc.actor}, {signal});
         if (!fresh()) return;
         const rx = data?.items?.[0];
-        const dates = source ? rxLinkedPrescriptionDates(rx, source) : match;
+        const expected = source ? rxLinkedPrescriptionMatch(rx, source, match.version) : match;
         if (!Array.isArray(data?.items) || data.items.length !== 1 || rx?.patient_id !== patientId ||
-            rx.prescription_id !== match.id || rx.version !== match.version || rx.voided_at !== null ||
-            !dates || rx.issued_on !== dates.issued_on || (rx.dispensed_on ?? null) !== (dates.dispensed_on ?? null)) {
+            rx.prescription_id !== match.id || rx.voided_at !== null || !expected || rx.version !== expected.version ||
+            rx.issued_on !== expected.issued_on || (rx.dispensed_on ?? null) !== (expected.dispensed_on ?? null)) {
           onMismatch?.();
           view.replaceChildren(readProblem(source ? "関連先の処方を照合できません。調剤資料履歴を更新してください。" :
             "候補の処方を照合できません。最新の処方歴を確認してください。"));
           return;
         }
-        if (source) heading.textContent = "処方ID " + match.id + "　" + rxSourceName(rx);
+        if (source) {
+          heading.textContent = "処方ID " + match.id + "　" + rxSourceName(rx);
+          if (rx.version !== match.version) heading.append(el("small",
+            `現在の処方は第${rx.version}版（照合時は第${match.version}版）`, "hc-quiet"));
+        }
         view.replaceChildren(rxReadView(rx));
         if (match.read_source_kind === "techo") view.prepend(el("p",
           "同じ処方なら新規登録は不要です。訂正する場合は入力を閉じ、処方履歴の「直す」を選んでください。", "hc-caution"));

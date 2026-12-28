@@ -690,7 +690,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     else if (comparison.parentNode !== rail) rail.insertBefore(comparison, after);
   };
   let initialInstructions = record?.instructions;
-  if (!initialInstructions && !current && !copiedFrom && options.read?.source_kind === "rx") {
+  const paperCrush = !initialInstructions && !current && !copiedFrom && options.read?.source_kind === "rx";
+  if (paperCrush) {
     // 81/181/281 can mark the same drug. The reader has already resolved their
     // overlap into groups whose members follow row keys, including unnamed rows.
     const crush = record.instruction_drafts?.filter(item => item.kind === "processing" &&
@@ -706,7 +707,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   }
   if (initialInstructions?.length) {
     grid.loadInstructions?.(initialInstructions, {
-      mode: current ? "edit" : copiedFrom ? "copy" : "create",
+      mode: current ? "edit" : copiedFrom ? "copy" : paperCrush ? "paperCrush" : "create",
       source: copiedFrom,
     });
   }

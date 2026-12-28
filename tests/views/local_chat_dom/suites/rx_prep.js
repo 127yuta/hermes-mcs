@@ -777,7 +777,8 @@ async function checkPcaReconfirmation() {
   const {content} = require("../runtime");
   const h = rxWorkspaceHarness({pharmacist: true});
   const lines = [1, 2].map(i => sampleInjection("continuous_sc", 1, "61000000" + i));
-  const {form, grid} = workspace(h, rxPreviousRecord({lines, rp_numbers: [1, 1], prep_groups: [], mixes: []}));
+  const record = rxPreviousRecord({lines, rp_numbers: [1, 1], prep_groups: [], mixes: []});
+  const {form, grid} = workspace(h, record);
   document.body.append(form);
   try {
     await settle();
@@ -804,6 +805,34 @@ async function checkPcaReconfirmation() {
       starts_on: "2026-12-20", ends_on: "2026-12-22", timings: ["morning"]};
     const flow = item("continuous_infusion", {route: "continuous_sc", rate});
     const load = (...items) => grid.loadInstructions(items, {mode: "edit"});
+    // A separate infusion cannot fill gaps in the original pharmacist's PCA record.
+    const settings = {applied_at: "適用日時", device_kind: "器具の種類", basal_rate: "基礎流量", concentration: "濃度"};
+    const infusion = item("continuous_infusion", {...flow.value, applied_at: pca.value.applied_at, concentration: pca.value.concentration});
+    for (const extra of [{}, {pca_status: "enabled", bolus: {amount: "0.2", unit: "mL", basis: "product"}, lockout_minutes: 15}]) {
+      const complete = {...pca, value: {...pca.value, ...extra}};
+      load(complete);
+      const rp = grid.rps()[0];
+      assert.equal(grid.instructionUnconfirmedForRp(rp), 0);
+      assert.match(content(grid.instructionPanel.querySelector(".rx-ix-chip")), /薬剤師確認済み/);
+      for (const [key, label] of Object.entries(settings)) {
+        const old = {...complete, value: {...complete.value}};
+        delete old.value[key];
+        load(old, infusion);
+        const chip = grid.instructionPanel.querySelector(".rx-ix-chip");
+        const review = grid.instructionReviewFields()[0][1];
+        const history = content(h.run("rxSummary")({...record, instructions: [old, infusion]}));
+        for (const text of [content(chip), review, history]) {
+          assert.match(text, /調剤には薬剤師の再確認が必要/, key);
+          assert.doesNotMatch(text, /薬剤師確認済み/);
+        }
+        assert.ok(chip.className.split(" ").includes("chip-warn"));
+        assert.equal(grid.instructionUnconfirmedForRp(rp), 1);
+        assert.equal(grid.instructionSummaryForRp(rp)[0], "麻薬PCA要確認");
+        assert.ok(review.includes(label + "の記載がありません。"));
+        assert.match(history, /根拠の版 合成第2版　確認日 2026-12-19/);
+        assert.deepEqual(collect(), [old, infusion]);
+      }
+    }
     const stale = expected => {
       const label = content(grid.instructionPanel.querySelector(".rx-ix-chip"));
       const review = grid.instructionReviewFields()[0][1];

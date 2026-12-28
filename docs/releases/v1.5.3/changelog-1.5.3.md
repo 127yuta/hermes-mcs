@@ -495,13 +495,14 @@
 
 #### 調剤グループを変更したときに以前の薬剤師確認が別の薬に移る問題を修正
 
+- 以前の麻薬持続注射の指示に開始日時、器具、基礎流量、濃度のいずれかがない場合は、当時の記録を残したまま、調剤には薬剤師の再確認が必要と表示します。
 - 追加指示を入力している間に処方が変わった場合は、「やめる」で戻り、原本と照合してから指示を開き直す手順を案内します。
 - グループ番号が同じでも、グループごとに対象の薬と服用時点を照合します。
 - 指示の種類や状態を読み取れないときは、元の指示を残して原本を確認するよう案内します。対象の薬や分量が変わったときとは案内を分けます。
 - 処方履歴にも、投与速度が体重あたりの指定なら「/kg」を表示します。加工方法や確認状態も入力時と同じ日本語で表示します。
 - 確認画面では、1容器分や1調製分と全量を区別します。配合順、比率の基準、希釈液量、仕上がり量、段階ごとの日数と服用時点も表示します。
 - 前回の処方から引き継いだ指示を再確認し、登録後にメモだけを直すときは、元の処方と版を維持します。
-- 根拠: mcs/views/local_chat/pharmacy_prep.js、mcs/views/local_chat/pharmacy_lines.js、mcs/views/local_chat/pharmacy_history.js、tests/views/local_chat_dom/suites/rx_prep.js
+- 根拠: #1642、mcs/views/local_chat/pharmacy_prep.js、mcs/views/local_chat/pharmacy_lines.js、mcs/views/local_chat/pharmacy_history.js、tests/views/local_chat_dom/suites/rx_prep.js
 
 #### 処方を訂正したときや前回の処方を使ったときも、服用時点を元の薬と照合
 
@@ -810,10 +811,11 @@
 
 #### 紙の処方箋の訂正と追加指示の確認漏れを防ぐ
 
+- 粉砕を確認した期間や服用時点を明記しても、処方の対象範囲をすべて確認できれば包装へ進めます。確認が一部に限られる場合や、量・単位の対応が分からない場合は止まります。QRの薬名が空欄なら、該当する行の品目を選び、量を照合した後で粉砕指示を確認できます。
 - 処方箋QRから対象を確定できた粉砕の指示は未確認として取り込みます。以前に登録した処方も、粉砕する薬や服用時点が確認の範囲から外れていれば、調剤工程を先に進めません。
 - 使用期限だけの訂正では再監査を求めません。紙の原指示を持たない処方の変更判定と、記録済みの工程・監査の履歴を維持します。
 - 訪問日までに交付された直近の有効な処方から、担当者用の確認事項を表示します。確定済みの報告書や提供記録は書き換えず、確認欄の内容は印刷に加えません。
-- 根拠: #1635、#1647、mcs/views/local_chat/pharmacy_editor.js、tests/homecare/test_pharmacy_crush_dispensing.py、mcs/homecare/pharmacy/pharmacy_dispensing.py、mcs/homecare/pharmacy/pharmacy_records_reports.py、mcs/views/local_chat/pharmacy_report_outputs.js
+- 根拠: tests/views/local_chat_dom/suites/rx_read_focus.js、mcs/views/local_chat/pharmacy_prep.js、#1635、#1647、mcs/views/local_chat/pharmacy_editor.js、tests/homecare/test_pharmacy_crush_dispensing.py、mcs/homecare/pharmacy/pharmacy_dispensing.py、mcs/homecare/pharmacy/pharmacy_records_reports.py、mcs/views/local_chat/pharmacy_report_outputs.js
 
 #### 自局の調剤記録と旧版で関連付けた紙の処方箋の照合を修正
 
@@ -2657,11 +2659,12 @@
 
 #### 調剤資料の履歴・1画面選択UIと手帳全経路の通し検証
 
+- 調剤資料と照合した後、服用期間を確定して処方の版が進んでも、照合が有効なら履歴からその処方を開けます。現在の版と照合時の版を併記します。
 - 調剤資料の履歴から、交付日と調剤日が異なる処方も開けます。関連付けた後に処方が変わったときは、当時の処方IDと版を表示します。
 - rxReconcileActions に最終確認ダイアログ（目的と増える件数の明示）、crypto.randomUUID() ベースの同一 request_key 保持と再送保護、左右比較・多対多行対応エディタ、および解除/取消/復元の理由選択 UI を実装し、pharmacy_scan.js へ配線しました。
 - GET api/hc/pharmacy/dispensing-sources を使った調剤資料履歴パネル（rxDispensingSourcesPanel）を追加し、読取停止中でも既存履歴の閲覧・解除・取消・復元を行えます。
 - 完全合成バイナリ POST からの通し試験・全経路件数検証・応答喪失・職員無効化・再起動検証と、Q21 実機試験手順書（docs/guides/PHARMACY_QR_FIELD_TRIAL.md）を整備しました。
-- 根拠: mcs/views/local_chat/pharmacy_read_matches.js、mcs/views/local_chat/pharmacy_scan.js、mcs/views/local_chat/pharmacy_registration.js、tests/homecare/test_pharmacy_q20_e2e.py、docs/guides/PHARMACY_QR_FIELD_TRIAL.md
+- 根拠: tests/views/local_chat_dom/suites/rx_read_matches.js、mcs/views/local_chat/pharmacy_read_matches.js、mcs/views/local_chat/pharmacy_scan.js、mcs/views/local_chat/pharmacy_registration.js、tests/homecare/test_pharmacy_q20_e2e.py、docs/guides/PHARMACY_QR_FIELD_TRIAL.md
 
 #### 紙の院外処方箋QR（JAHIS11）の期限・リフィル・分割・単位換算・不均等・1回量・調剤方法範囲を構造化し画面とサーバー再検証へ接続
 

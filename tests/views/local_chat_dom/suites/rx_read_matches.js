@@ -741,16 +741,17 @@ async function reconcileSourcesPanelHistoryAndReasonChoice() {
 async function linkedDispensingPrescription() {
   await withScannedMatch("techo", async ({h, card, panel, shown}) => {
     const item = {read_source_id: 42, patient_id: 1, dispensed_on: book.dispensed_on,
-      source_institution: "合成の調剤資料", state: "linked", version: 3};
-    const linked = {version: 3, state: "linked", prescription_id: 7, prescription_version: 3, reason: "linked"};
+      source_institution: "合成の調剤資料", state: "linked", version: 5};
+    const linked = {version: item.version, state: "linked", prescription_id: 7, prescription_version: 3, reason: "linked"};
     const record = {...item, lines: [], versions: [linked, {...linked, version: 1, prescription_version: 2}]};
     h.answers["hc/pharmacy/dispensing-sources"] = params => params.id ? {record} : {items: [item]};
-    const detail = (issued = match.issued_on, dispensed = null) => {
-      const header = {prescription_id: 7, version: 3, issued_on: issued};
-      const source = {read_source_id: 42, version: 3, dispensed_on: item.dispensed_on};
-      const link = {...linked, read_source_id: 42, layer: {present: true, header: source, lines: []},
+    const detail = (issued = match.issued_on, dispensed = null, version = saved.version) => {
+      const header = {prescription_id: 7, version, issued_on: issued};
+      const source = {read_source_id: 42, version: item.version, dispensed_on: item.dispensed_on};
+      const link = {read_source_id: 42, version: item.version, prescription_id: 7, prescription_version: linked.prescription_version,
+        layer: {present: true, header: source, lines: []},
         fields: {dispensed_on: {prescription: dispensed, source: item.dispensed_on}}};
-      return {...saved, issued_on: issued, dispensed_on: dispensed,
+      return {...saved, version, issued_on: issued, dispensed_on: dispensed,
         ...(dispensed ? {entry_method: "read", read_source_kind: "techo"} : {}),
         three_layer: {layers: {registered: {present: true, header, lines: []}}, dispensing_sources: [link]}};
     };
@@ -773,10 +774,14 @@ async function linkedDispensingPrescription() {
         assert.ok(shown().open);
         return shown();
       };
+      // Period confirmation advances only the registered edition. The server retains the reviewed reference.
+      const confirmed = () => detail(match.issued_on, null, 4);
       for (const rx of [detail(), detail(book.dispensed_on), detail(match.issued_on, book.dispensed_on),
-        detail(match.issued_on, "2026-12-19")]) {
+        detail(match.issued_on, "2026-12-19"), confirmed()]) {
         const dialog = await open(rx);
         assert.match(content(dialog.querySelector(".rx-read")), /見本錠A/);
+        if (rx.version === 4) assert.match(content(dialog.querySelector("h3")), /現在の処方は第4版（照合時は第3版）/);
+        else assert.doesNotMatch(content(dialog.querySelector("h3")), /照合時/);
         assert.match(content(dialog), /処方ID 7　合成医院/);
         assert.doesNotMatch(content(dialog), /合成の調剤資料|登録確認に戻る/);
         const info = content(dialog.querySelector(".rx-entry-info"));
@@ -787,13 +792,19 @@ async function linkedDispensingPrescription() {
         assert.equal(document.activeElement, buttons[0]);
       }
       const changed = detail(), removed = detail(), duplicate = detail(), wrongDate = detail(), wrongEdition = detail();
+      const rebound = confirmed(), stale = confirmed(), wrongSource = confirmed(), wrongRx = confirmed();
+      rebound.three_layer.dispensing_sources[0].prescription_version = 4;
+      stale.three_layer.dispensing_sources = [];
+      wrongSource.three_layer.dispensing_sources[0].layer.header.read_source_id++;
+      wrongRx.three_layer.dispensing_sources[0].prescription_id++;
       changed.three_layer.dispensing_sources[0].version++;
       removed.three_layer.dispensing_sources = [];
       duplicate.three_layer.dispensing_sources.push(duplicate.three_layer.dispensing_sources[0]);
       wrongDate.three_layer.dispensing_sources[0].fields.dispensed_on.source = match.issued_on;
       wrongEdition.three_layer.dispensing_sources[0].prescription_version--;
       for (const rx of [changed, removed, duplicate, wrongDate, wrongEdition, detail("2026-12-19"), detail("2026-02-30"),
-        detail(match.issued_on, "2026-12-16"),
+        detail(match.issued_on, "2026-12-16"), rebound, stale, wrongSource, wrongRx,
+        detail(match.issued_on, null, 2), detail(match.issued_on, null, "4"),
         ...[{patient_id: 2}, {prescription_id: 8}, {version: 4}, {voided_at: 1}, {issued_on: book.dispensed_on},
           {dispensed_on: book.dispensed_on}, {three_layer: null}].map(change => ({...detail(), ...change}))]) {
         const dialog = await open(rx);

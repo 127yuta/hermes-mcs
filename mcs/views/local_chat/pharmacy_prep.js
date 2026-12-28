@@ -209,10 +209,8 @@ function rxPrepEditor(grid, unmark) {
       if (!item) return false;
       if (item._needsReconfirm || flaggedTargets.has(item)) return true;
       if (item.status !== "confirmed") return ["unknown", "conflict"].includes(item.status);
-      if (item.kind === "processing" || item.kind === "narcotic_pca") {
-        return item.value?.confirmation?.status !== "confirmed";
-      }
-      return false;
+      const check = rxInstructionConfirmation(item);
+      return !!check && check.status !== "confirmed";
     };
     const box = el("section", null, "rx-instructions-box", {"aria-label": "複雑な調製・投与指示"});
   const bar = el("div", null, "rx-instructions-bar");
@@ -255,8 +253,7 @@ function rxPrepEditor(grid, unmark) {
     return [...needed];
   };
 
-  const resolveTargets = item => {
-    const rows = namedRows();
+  const resolveTargets = (item, rows = namedRows()) => {
     const rps = grid.rps().filter(rp => grid.rowsOf(rp).some(r => r.inputs.drug_name.value.trim()));
     if (item._scope === "prescription") return [{scope: "prescription"}];
     if (item._scope === "line") {
@@ -421,7 +418,8 @@ function rxPrepEditor(grid, unmark) {
     grid.clearInstructionEditor();
     const listItems = Array.isArray(items) ? items : [];
     hadSavedInstructions = mode === "edit" && listItems.length > 0;
-    const rows = namedRows();
+    // Paper crush groups refer to original row keys even before product selection.
+    const rows = mode === "paperCrush" ? grid.rows() : namedRows();
     const rps = grid.rps().filter(rp => grid.rowsOf(rp).some(r => r.inputs.drug_name.value.trim()));
     grid.instructions = listItems.map(raw => {
       const cloned = JSON.parse(JSON.stringify(raw));
@@ -435,7 +433,7 @@ function rxPrepEditor(grid, unmark) {
         _needsReconfirm: false,
       };
       remember(entry, rows);
-      entry._missingTarget = !cloned.targets?.length || resolveTargets(entry).length !== cloned.targets.length ||
+      entry._missingTarget = !cloned.targets?.length || resolveTargets(entry, rows).length !== cloned.targets.length ||
         cloned.targets.some(t => t.scope !== scope) || !["line", "rp", "prescription", "mix", "group"].includes(scope);
       if (mode === "copy") {
         if (entry.status === "confirmed") entry._needsReconfirm = true;
@@ -520,8 +518,18 @@ function rxPrepEditor(grid, unmark) {
     list.hidden = !nodes.length;
   };
   // Update the live list only when an edit changes which instructions need review.
-  grid.table.addEventListener("input", () => {
+  grid.table.addEventListener("input", ({target}) => {
     if (!grid.instructions.length) return;
+    // Only an unresolved paper row can have a blank binding. Fill its product once,
+    // keeping the original dose, course, group members and pharmacist check intact.
+    const row = target.closest?.(".rx-drug");
+    if (row?.selectedProduct && target === row.inputs.drug_name) {
+      const {drug_name, drug_code, code_system} = rxDrugValues(row);
+      for (const item of grid.instructions) {
+        const drug = item._binding.drugs.find(d => d.key === row.dataset.key && !d.drug_name);
+        if (drug) Object.assign(drug, {drug_name, drug_code, code_system});
+      }
+    }
     const rows = namedRows();
     if (grid.instructions.some(item => Boolean(changedTarget(item, rows)) !== flaggedTargets.has(item))) {
       grid.drawInstructions();
