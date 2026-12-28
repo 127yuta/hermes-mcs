@@ -7,6 +7,7 @@ function rxMatchSummary(match, issued) {
     same_source: "交付日と処方元が同じ",
     same_institution: "交付日と医療機関が同じ（診療科は未確認）",
     recent_source: "同じ処方元の処方（調剤日以前）",
+    later_dispensed: "紙の交付後に同じ処方元の手帳から登録",
     same_drugs: issued ? "交付日と薬が同じ" : "調剤日と同じ日に交付・薬が同じ",
     same_dispensed_on: "調剤日が同じ",
   };
@@ -19,7 +20,7 @@ function rxMatchSummary(match, issued) {
     .filter(([fields]) => fields.length).map(([fields, text]) => fields.join("・") + text);
   const dates = [match.date_basis === "issued" && "交付日 " + dayLabel(match.issued_on),
     match.dispensed_on && "調剤日 " + dayLabel(match.dispensed_on)].filter(Boolean);
-  const kind = match.kind === "dispensing" ? "調剤資料" : "処方";
+  const kind = match.kind === "dispensing" ? "調剤資料" : match.read_source_kind === "techo" ? "手帳から登録した処方" : "処方";
   const reason = Object.hasOwn(reasons, match.reason) ? reasons[match.reason] : "理由を確認できません";
   return el("span", null, "lookup-name",
     el("strong", dates.join(" ／ ") + "　" + rxSourceName(match)),
@@ -87,7 +88,7 @@ function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, 
       const {signal, current: fresh} = reads.begin(active);
       view.replaceChildren(el("p", "処方を読み込んでいます…", "state-note", {role: "status"}));
       try {
-        const data = await api("hc/pharmacy/prescriptions", {patient: patientId, id: match.id}, {signal});
+        const data = await api("hc/pharmacy/prescriptions", {patient: patientId, id: match.id, actor: hc.actor}, {signal});
         if (!fresh()) return;
         const rx = data?.items?.[0];
         if (!Array.isArray(data?.items) || data.items.length !== 1 || rx?.patient_id !== patientId ||
@@ -98,6 +99,8 @@ function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, 
           return;
         }
         view.replaceChildren(rxReadView(rx));
+        if (match.read_source_kind === "techo") view.prepend(el("p",
+          "同じ処方なら新規登録は不要です。訂正する場合は入力を閉じ、処方履歴の「直す」を選んでください。", "hc-caution"));
       } catch {
         if (fresh()) view.replaceChildren(readProblem("処方を読み込めませんでした。", null, load, active));
       }
@@ -197,6 +200,7 @@ const RX_COMPARE_FIELDS = {
   usage: "用法",
   per_day: "1日回数",
   days: "日数",
+  split_number: "今回の分割調剤回",
   times: "頓用回数",
   unit: "単位",
   potency: "力価",
@@ -254,16 +258,19 @@ function rxFormatFieldValue(value) {
 
 // Q18: 同一薬の朝夕・規格差・未照合・片側のみ・比較不能を差と未照合優先で示し、
 // 多対多の行対応を人が明示的に選択・修正できる比較エディタ。
-function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange = null} = {}) {
-  const rxLines = Array.isArray(previewData?.prescription?.lines) ? previewData.prescription.lines : [];
-  const sourceLines = Array.isArray(previewData?.source?.lines) ? previewData.source.lines : [];
-  const proposals = Array.isArray(previewData?.proposals) ? previewData.proposals : [];
+function rxDispensingDifferences(previewData) {
   const unmatched = Array.isArray(previewData?.unmatched) ? previewData.unmatched : [];
   const comparisons = Array.isArray(previewData?.comparisons) ? previewData.comparisons : [];
-  const root = el("div", null, "rx-reconcile-compare");
+  const root = el("div");
 
   // 1. 差と未照合を最初に見せ、一致項目は折りたたみにまとめる（色だけで示さない）。
   const diffItems = [], sameItems = [];
+  const split = previewData?.fields?.split_number;
+  if (split && split.prescription != null) {
+    const book = split.source != null ? `手帳は${split.source}回目` : "手帳に回数の記載なし";
+    const list = split.status === "same" ? sameItems : diffItems;
+    list.push(el("li", `分割調剤　処方は${split.prescription}回目 ／ ${book}`));
+  }
   for (const item of comparisons) {
     const label = `処方${item.prescription_position}行目 ↔ 調剤${item.source_position}行目`;
     const fields = item.fields || {};
@@ -300,6 +307,16 @@ function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange =
       el("ul", null, "hc-list", ...sameItems)));
   }
 
+  return root;
+}
+
+function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange = null} = {}) {
+  const rxLines = Array.isArray(previewData?.prescription?.lines) ? previewData.prescription.lines : [];
+  const sourceLines = Array.isArray(previewData?.source?.lines) ? previewData.source.lines : [];
+  const proposals = Array.isArray(previewData?.proposals) ? previewData.proposals : [];
+  const unmatched = Array.isArray(previewData?.unmatched) ? previewData.unmatched : [];
+  const differences = el("div", null, "", rxDispensingDifferences(previewData));
+  const root = el("div", null, "rx-reconcile-compare", differences);
   // 2. 多対多の行対応選択（左右／狭幅で縦積み）
   const seed = Array.isArray(initialPairs) && initialPairs.length ? initialPairs : [...proposals, ...unmatched];
   const checkedBySource = new Map();
@@ -389,7 +406,8 @@ function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange =
   for (const line of rxLines) {
     const pos = line.position;
     const status = el("span", "", "hc-quiet");
-    const select = pickList(rxReasonChoices, rxUnmatched.get(pos) || "");
+    const select = pickList(rxReasonChoices);
+    select.value = rxUnmatched.get(pos) || "";
     select.name = `rx-unmatched-${pos}`;
     select.setAttribute("aria-label", `処方${pos}行目の対応先なしの理由`);
     select.onchange = () => onChange?.();
@@ -419,7 +437,8 @@ function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange =
         el("span", `処方${rxLine.position}行目（${rxLine.drug_name || "薬品"}）`)));
     }
     sourceBoxes.set(pos, boxes);
-    const select = pickList(sourceReasonChoices, sourceUnmatched.get(pos) || "");
+    const select = pickList(sourceReasonChoices);
+    select.value = sourceUnmatched.get(pos) || "";
     select.name = `source-unmatched-${pos}`;
     select.setAttribute("aria-label", `調剤${pos}行目の対応先なしの理由`);
     select.onchange = () => onChange?.();
@@ -474,7 +493,7 @@ function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange =
     }
     return {pairs, errors};
   };
-  return {node: root, collect};
+  return {node: root, collect, differences};
 }
 
 // Q18: 既存処方を開く（純粋閲覧）・調剤資料として保留・既存処方へ照合記録・資料履歴からの解除/取消/復元を

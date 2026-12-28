@@ -447,8 +447,8 @@ function registered({values}, id = 61) {
     read_source_kind: "rx", read_source_version: "11"}}};
 }
 const submitRead = form => form.onsubmit({preventDefault() {}});
-async function withReads(drafts, check) {
-  const h = rxWorkspaceHarness({readBasis: "rx_51"}), crypto = sandbox.crypto;
+async function withReads(drafts, check, pharmacist = false) {
+  const h = rxWorkspaceHarness({pharmacist, readBasis: "rx_51"}), crypto = sandbox.crypto;
   try {
     let serial = 0;
     sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-" + String(++serial).padStart(12, "0")};
@@ -855,7 +855,107 @@ async function checkScanTechoOneScreenSelectionAndHistory() {
   } finally {h.restore();}
 }
 
-module.exports = [whenPharmacy(collected("1429 checkScan", checkScan)),
+async function joinedReadReview() {
+  const paper = scanDraft("B"), book = scanDraft("C", "techo");
+  paper.record.lines[0].days = 14;
+  book.record.lines[0].days = 10;
+  for (const mode of ["single", "unknown", "mixed", "held", "stale", "changed", "receipt"]) {
+    const alone = ["single", "unknown"].includes(mode), held = mode === "held";
+    const drafts = alone ? [{...book, patient: mode === "unknown" ? "unknown" : "match"}] :
+      held ? [paper] : [book, paper, scanDraft("A", "techo")];
+    await withReads(drafts, async ({h, panel, open}) => {
+      const form = alone ? await open("C") : panel.querySelector(".rx-workspace");
+      if (alone) h.type(form, "2026-12-17", form.querySelector('[name="issued_on"]'));
+      if (mode === "unknown") {
+        await submitRead(form);
+        assert.equal(h.created().length + h.reviews.length, 0);
+        const checkbox = form.querySelector(".rx-confirm-periods").querySelector("input");
+        assert.equal(checkbox.checked, false);
+        checkbox.checked = true;
+        checkbox.onchange();
+      }
+      if (!alone) {
+        const select = form.querySelector(".rx-dispensing-choice");
+        assert.equal(select.value, "");
+        if (held) {
+          h.answers["hc/pharmacy/dispensing-sources"] = {items: [{patient_id: 1, read_source_id: 81,
+            version: 4, state: "pending", source_institution: "合成医院", dispensed_on: "2026-12-18"}], revision: "4", more: false};
+          select.value = "load";
+          await select.onchange();
+          assert.match(content(select), /資料ID 81・第4版/);
+        }
+        select.value = held ? "held-81" : "scan-0";
+        await select.onchange();
+      }
+      const source = {read_source_id: held ? 81 : null, version: held ? 4 : null, read_source_kind: "techo",
+        state: held ? "pending" : "preview", dispensed_on: "2026-12-18", source_institution: "合成医院",
+        lines: [{position: 1, drug_name: "合成後発錠", amount: "2", unit: "錠", quantity: 10, quantity_unit: "日分"}]};
+      const pairs = [{source_position: 1, prescription_position: 1}];
+      const previews = [];
+      h.writes["pharmacy/prescription.preview"] = body => {
+        previews.push(body);
+        const chosen = body.dispensing_link.pairs;
+        const result = rxChecked(body, {digest: chosen ? "c".repeat(64) : null,
+          dispensing_link: {source: chosen && mode === "stale" ? {...source, version: 3} : source,
+            proposals: chosen ? [] : pairs, pairs: chosen || [], unmatched: [], comparisons: []},
+          three_layer: {layers: {dispensed: {present: true, lines: source.lines}}}});
+        if (!alone) result.data.header.issued_on_basis = "rx_51";
+        return result;
+      };
+      let checked = false;
+      h.review(async opts => {
+        const root = document.createElement("div"), accept = document.createElement("button");
+        root.append(...opts.decision.evidence, opts.decision.field, accept);
+        document.body.append(root);
+        try {
+          opts.decision.bind(accept);
+          assert.equal(accept.disabled, true);
+          await settle();
+          assert.equal(accept.disabled, mode === "stale");
+          if (mode === "changed") {
+            const box = root.querySelector('[name="pair-1-1"]');
+            box.checked = false;
+            box.onchange();
+            assert.equal(accept.disabled, true);
+          }
+          const choice = opts.collect();
+          checked = true;
+          return choice;
+        } finally {root.remove();}
+      });
+      h.writes["pharmacy/prescription.create"] = body => {
+        const result = registered(body);
+        if (alone) Object.assign(result.data.record, {read_source_kind: "techo", read_source_version: "08",
+          dispensed_on: book.dispensed_on, issued_on_basis: "manual"});
+        result.data.dispensing_source = {read_source_id: 81, patient_id: 1, version: held ? 5 : 2,
+          state: "linked", prescription_id: 61, prescription_version: mode === "receipt" ? 2 : 1};
+        return result;
+      };
+      await submitRead(form);
+      assert.ok(checked, mode);
+      assert.equal(h.reviews.length, 1);
+      assert.equal(previews[0].actor, 1);
+      assert.equal(previews[0].expected_patient_version, 2);
+      assert.equal(previews[0].dispensing_link.pairs, undefined);
+      assert.deepEqual(previews[1].dispensing_link.pairs, pairs);
+      if (["stale", "changed"].includes(mode)) {
+        assert.equal(h.created().length, 0);
+        return;
+      }
+      assert.equal(h.created().length, 1);
+      const body = h.created()[0][1];
+      assert.equal(body.read.id, alone ? book.read_id : paper.read_id);
+      assert.deepEqual(body.dispensing_link, held ? {read_source_id: 81, expected_version: 4, pairs} :
+        {read_id: book.read_id, ...(mode === "unknown" ? {patient_confirmed: true} : {}), pairs});
+      assert.equal(body.expected_digest, "c".repeat(64));
+      if (mode === "receipt") assert.equal(form.dataset.rxStatus, "unknown");
+      else assert.equal(panel.querySelector(".rx-workspace"), null);
+    }, true);
+  }
+}
+
+module.exports = [whenPharmacy(collected("1628 joinedReadReview", joinedReadReview)),
+  whenPharmacy(collected("1429 checkScan", checkScan)),
   whenPharmacy(collected("1603 checkScanStart", checkScanStart)),
   whenPharmacy(collected("1603 checkScanReset", checkScanReset)),
   whenPharmacy(collected("1603 checkScanLateResponse", checkScanLateResponse)),

@@ -145,10 +145,6 @@ function rxTable(lines, prep = {}, copyFormat = "") {
   });
   return table;
 }
-function rxIssueBasisLabel(basis) {
-  return {manual: "手入力", same_as_dispensed: "調剤日と同日を指定", rx_51: "処方箋のコード",
-    corrected: "訂正"}[basis] || "由来の記録なし";
-}
 function rxEntryInfo(rx) {
   // A matching date on a legacy row says nothing about the original source or the operator's choice.
   const details = [`交付日　${dayLabel(rx.issued_on)}（${rxIssueBasisLabel(rx.issued_on_basis)}）`];
@@ -520,6 +516,29 @@ function rxReadView(rx, dispense = null) {
   const header = dispense ? el("div", null, "rx-dispense", el("div", null, "",
     el("strong", "処方ID " + rx.prescription_id), info), dispense) : info;
   const view = el("div", null, "rx-read", header, rxTable(rx.lines, rx), rxDoseTable(() => rx));
+  if (rx.three_layer) view.append(rxThreeLayerView(rx.three_layer));
+  else if (rx.paper_origin || rx.has_linked_dispensing) {
+    const comparison = el("div", "原指示と調剤資料を読み込んでいます。", "rx-source-comparison", {role: "status"});
+    view.append(comparison);
+    const scope = careScopeGuard();
+    const load = async () => {
+      if (!scope()) return;
+      try {
+        const page = await api("hc/pharmacy/prescriptions", {patient: rx.patient_id, id: rx.prescription_id, actor: hc.actor});
+        if (!scope() || !comparison.isConnected) return;
+        const record = page?.items?.[0];
+        if (page?.items?.length !== 1 || record?.patient_id !== rx.patient_id ||
+            record.prescription_id !== rx.prescription_id || record.version !== rx.version || !record.three_layer) {
+          comparison.textContent = "原指示と調剤資料を照合できません。処方履歴を更新してください。";
+          return;
+        }
+        comparison.replaceChildren(rxThreeLayerView(record.three_layer));
+      } catch {
+        if (scope()) comparison.replaceChildren(readProblem("原指示と調剤資料を読み込めませんでした。", null, load, scope));
+      }
+    };
+    load();
+  }
   // The patient's own cautions sit on the same screen as every prescription detail:
   // a note about the person changes how the lines are read.
   const person = ledgerPatient(rx.patient_id);
@@ -972,8 +991,9 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
   let generation = 0, reading = false;
   const invalidate = () => {generation++; reading = false; section.rxStart?.sources([]); historyChanged?.(null, redraw);};
   const fetchPage = async (offset, id) => {
-    const data = await readPart("hc/pharmacy/prescriptions",
-      id ? {patient: patientId, id} : {patient: patientId, offset, previous: offset ? null : "1"});
+    // Resident pages already carry the signed-in staff context, including the prefetched register page.
+    const data = await readPart("hc/pharmacy/prescriptions", id ? {patient: patientId, id, actor: hc.actor} :
+      {patient: patientId, offset, previous: offset ? null : "1", ...(!hc.resident && hc.actor ? {actor: hc.actor} : {})});
     if ([...data.items, ...(data.previous || [])].some(rx => rx.patient_id !== patientId)) {
       throw new Error("患者と処方を照合できませんでした。");
     }

@@ -7181,6 +7181,7 @@
     "RX_UNMATCHED_REASONS",
     "rxCanConfirmDispensing",
     "rxDispensingCompareEditor",
+    "rxDispensingDifferences",
     "rxDispensingLineText",
     "rxDispensingSourcesPanel",
     "rxFormatFieldValue",
@@ -7237,6 +7238,7 @@
     "RX_READ_DRUG",
     "RX_READ_HEADER",
     "RX_READ_TEXT",
+    "rxIssueBasisLabel",
     "rxIssueChoice",
     "rxReadDates",
     "rxReadDrug",
@@ -7267,8 +7269,8 @@
     "pharmacy_drugs.js": [
      "rxDrugKey"
     ],
-    "pharmacy_history.js": [
-     "rxIssueBasisLabel"
+    "pharmacy_read_matches.js": [
+     "rxDispensingDifferences"
     ]
    },
    "needs_at_load": {}
@@ -7311,22 +7313,39 @@
   {
    "name": "pharmacy_registration.js",
    "provides": [
+    "rxCheckedDispensing",
+    "rxDispensingChoice",
     "rxDispensingLinkReview",
+    "rxDispensingReceipt",
+    "rxJoinedDecision",
     "rxRegistrationReview"
    ],
    "needs": {
     "ui_kit.js": [
      "el"
     ],
+    "homecare_registry.js": [
+     "careScopeGuard",
+     "hc",
+     "scopeAllowsPatient"
+    ],
+    "app_runtime.js": [
+     "api"
+    ],
     "pharmacy_rp_table.js": [
      "rxLabeled",
      "rxSelect"
     ],
     "pharmacy_read_matches.js": [
+     "rxCanConfirmDispensing",
      "rxDispensingCompareEditor",
+     "rxDispensingDifferences",
      "rxMatchDialog",
      "rxMatchScope",
      "rxMatchSummary"
+    ],
+    "pharmacy_read_review.js": [
+     "rxThreeLayerView"
     ]
    },
    "needs_at_load": {}
@@ -7347,6 +7366,7 @@
     "rxFitWorkspace",
     "rxForm",
     "rxMatchesReview",
+    "rxPaperValues",
     "rxPatientHeading",
     "rxPatientMatches",
     "rxPatientReview",
@@ -7476,16 +7496,23 @@
      "rxDefaultBar"
     ],
     "pharmacy_read_matches.js": [
-     "rxMatchButton"
+     "rxCanConfirmDispensing",
+     "rxMatchButton",
+     "rxMatchSummary"
     ],
     "pharmacy_read_review.js": [
      "rxReadDates",
-     "rxReadNotes"
+     "rxReadNotes",
+     "rxThreeLayerView"
     ],
     "pharmacy_read_focus.js": [
      "rxReadFocus"
     ],
     "pharmacy_registration.js": [
+     "rxCheckedDispensing",
+     "rxDispensingChoice",
+     "rxDispensingReceipt",
+     "rxJoinedDecision",
      "rxRegistrationReview"
     ],
     "pharmacy_history.js": [
@@ -8041,7 +8068,6 @@
     "rxHistory",
     "rxHistoryAction",
     "rxIdentity",
-    "rxIssueBasisLabel",
     "rxLineCount",
     "rxLineLabel",
     "rxPrepDetails",
@@ -8072,6 +8098,7 @@
      "PATIENT_OUT_OF_SCOPE",
      "canFocusCareTarget",
      "careRangeGuard",
+     "careScopeGuard",
      "copyOrSelect",
      "dayLabel",
      "dayOf",
@@ -8161,6 +8188,10 @@
     "pharmacy_scan.js": [
      "rxReadQueue",
      "rxScanEntry"
+    ],
+    "pharmacy_read_review.js": [
+     "rxIssueBasisLabel",
+     "rxThreeLayerView"
     ],
     "pharmacy_editor.js": [
      "RX_KINDS",

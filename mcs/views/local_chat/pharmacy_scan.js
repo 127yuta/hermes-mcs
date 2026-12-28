@@ -432,7 +432,7 @@ function openScan(patientId, onDraft, current, onClose) {
 function rxReadQueue(area, drafts, close, active, patientId, reload) {
   const book = draft => draft.source_kind ? draft.source_kind === "techo" : Boolean(draft.dispensed_on);
   const paper = drafts.some(draft => !book(draft));
-  const pending = new Map(), references = [];
+  const pending = new Map(), references = new Map();
   for (const draft of drafts) {
     const {record, read_id: id} = draft;
     const origin = book(draft) ? "お薬手帳" : "処方箋";
@@ -440,7 +440,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
     const source = [record.institution || "処方元の記載なし", record.department, record.prescriber].filter(Boolean).join("　");
     const rps = draft.rp_count ?? new Set(record.lines.map(line => line.rp_no)).size;
     const detail = [origin, date, `RP${rps}・薬品${draft.line_count ?? record.lines.length}行`];
-    if (paper && book(draft)) references.push([source, ...detail]);
+    if (paper && book(draft)) references.set(id, {draft, label: [source, ...detail].join("　")});
     else pending.set(id, {draft, source, detail, id, form: null, state: "", uncertain: false});
   }
   const list = el("div", null, "rx-read-queue");
@@ -653,10 +653,8 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
         await reload?.(rx);
       };
       const origin = {kind: "read", label: book(draft) ? "お薬手帳" : "処方箋のコード"};
-      const dispensingLink = book(draft)
-        ? {read_id: draft.read_id, patient_confirmed: draft.patient === "unknown"}
-        : null;
-      const form = entry.form = rxForm(patientId, draft.record, saved, {origin, read: draft, dispensingLink,
+      const form = entry.form = rxForm(patientId, draft.record, saved, {origin, read: draft,
+        dispensingReads: references, onLinkedRead: id => references.delete(id),
         canEnterRead: () => current === entry && live(entry) && !document.hidden && (entry.uncertain || available(entry)),
         onReadState: state => update(entry, state)});
       if (entry.row) trackEditor(entry.row, false);
@@ -667,11 +665,9 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
       }});
       const context = form.querySelector(".rx-context");
       if (pending.size > 1 || book(draft)) context.append(note, back);
-      if (references.length === 1) context.append(metadata(["参照のみ", ...references[0]]));
-      if (references.length > 1) context.append(el("details", null, "hc-details",
-        el("summary", `お薬手帳${references.length}件（参照のみ）`), ...references.map(metadata)));
     }
     editor.append(entry.form);
+    entry.form.refreshDispensing?.();
     describe(entry);
     resume();
   }

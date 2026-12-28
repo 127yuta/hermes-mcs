@@ -33,6 +33,8 @@ function rxRegistrationReview(patientId, checked, current) {
   const summary = el("p", null, "rx-registration-count",
     el("strong", "同じ交付日の処方　要確認 " + total),
     el("span", "別処方として登録すると処方と調剤作業が各1件増えます。"));
+  if (conflicts.some(item => item.read_source_kind === "techo")) summary.append(el("span",
+    "手帳から登録済みの処方があります。同じ処方なら「既存を開く」で比較し、訂正は処方履歴から行ってください。", "hc-caution"));
   let viewer = null;
   const selected = () => !viewer?.open && !reason.disabled && Object.hasOwn(reasons, reason.value);
   const stale = () => {
@@ -56,8 +58,8 @@ function rxRegistrationReview(patientId, checked, current) {
   });
   return {
     evidence: [summary, ...rows], field, cancel: "中止",
-    bind(send) {
-      reason.onchange = () => {send.disabled = !selected();};
+    bind(send, changed) {
+      reason.onchange = () => {send.disabled = !selected(); changed?.();};
       reason.onchange();
     },
     // No registration data lives in values, the QR draft or the next review.
@@ -72,7 +74,7 @@ function rxRegistrationReview(patientId, checked, current) {
 
 // Q17/Q18: 処方の新規受付（prescription.preview/create）へ任意の dispensing_link を束ねる際の
 // 共通確認・送信契約ヘルパー。pharmacy_editor.js の確認経路へそのまま差し込める。
-function rxDispensingLinkReview(patientId, checked, linkSpec, current) {
+function rxDispensingLinkReview(patientId, checked, linkSpec, current, onChange) {
   const linked = checked?.dispensing_link;
   if (!linked || !linkSpec) return null;
   const fromRead = typeof linkSpec.read_id === "string" && linkSpec.read_id.length > 0;
@@ -84,16 +86,16 @@ function rxDispensingLinkReview(patientId, checked, linkSpec, current) {
   const rxLines = (checked.lines || []).map((line, index) => ({...line, position: index + 1}));
   const editor = rxDispensingCompareEditor(
     {...linked, prescription: {lines: rxLines}},
-    {initialPairs: Array.isArray(linkSpec.pairs) && linkSpec.pairs.length ? linkSpec.pairs : linked.pairs},
+    {initialPairs: Array.isArray(linkSpec.pairs) && linkSpec.pairs.length ? linkSpec.pairs : linked.pairs, onChange},
   );
   const summary = el("p", null, "rx-dispensing-link-summary",
-    el("strong", "新規処方と調剤資料を同時に確定します"),
+    el("strong", "処方と調剤資料を一緒に登録します。"),
     el("span", fromRead
-      ? "処方 +1 ／ 調剤作業 +1 ／ 調剤資料 +1（確定後に読取を消費します）"
+      ? "処方 +1 ／ 調剤作業 +1 ／ 調剤資料 +1"
       : `処方 +1 ／ 調剤作業 +1 ／ 調剤資料 +0（調剤資料ID ${linkSpec.read_source_id} の版を更新します）`));
   const active = rxMatchScope(patientId, summary, current);
   return {
-    evidence: [summary, editor.node],
+    evidence: [summary, editor.node], differences: editor.differences,
     collect(problems = null) {
       if (!active()) return null;
       const {pairs, errors} = editor.collect();
@@ -107,4 +109,185 @@ function rxDispensingLinkReview(patientId, checked, linkSpec, current) {
       return {dispensing_link};
     },
   };
+}
+// Keep the paper as the only prescription draft. A book can be chosen once, never by list order.
+function rxDispensingChoice(patientId, draft, books, changed) {
+  const book = draft?.source_kind === "techo", canLink = rxCanConfirmDispensing();
+  const container = el("div", null, "rx-field rx-field-wide", {"data-no-draft": "true"});
+  const actor = hc.actor, scope = careScopeGuard();
+  const active = () => scope() && hc.patient === patientId && scopeAllowsPatient(patientId) && rxCanConfirmDispensing();
+  const advice = el("div", "", "hc-quiet", {role: "status"});
+  const choices = new Map();
+  const select = rxSelect("dispensing_choice", {"": "処方のみ登録"});
+  select.className = "rx-dispensing-choice";
+  const identity = book && draft.patient === "unknown" ? el("input", null, "", {type: "checkbox"}) : null;
+  if (book) {
+    if (identity) {
+      identity.onchange = () => changed();
+      container.append(el("label", null, "rx-confirm-periods", identity, el("span", "原本でこの患者の手帳と確認しました")));
+    }
+    advice.textContent = canLink ? "手帳の調剤内容も登録します。" : "処方のみ登録します。調剤資料との照合は薬剤師が行います。";
+  } else {
+    if (!canLink && !books?.size) return null;
+    if (canLink) container.append(rxLabeled("一緒に登録する調剤資料", select));
+    for (const [id, {draft: item, label}] of books || []) {
+      if (!canLink || item.patient !== "match" || draft?.patient !== "match") continue;
+      const key = "scan-" + choices.size;
+      const text = `手帳${choices.size + 1}　${label}　${item.record.lines[0]?.drug_name || "薬品名なし"}`;
+      select.append(el("option", text, "", {value: key}));
+      choices.set(key, {link: {read_id: id}, label: text});
+    }
+    if (!canLink) advice.textContent = "参照のみ（照合は薬剤師が行います）　" + [...books.values()].map(x => x.label).join(" ／ ");
+    else if (books?.size) advice.textContent = choices.size === books.size ? "選ばなかった手帳は保存しません。" :
+      "患者情報が一致した手帳だけを選べます。未照合の手帳は原本で本人を確認し、個別に読み取ってください。";
+    const load = el("option", "保留中の調剤資料を探す", "", {value: "load"});
+    select.append(load);
+    let offset = 0, revision;
+    select.onchange = async () => {
+      changed();
+      if (select.value !== "load") {
+        advice.textContent = choices.get(select.value)?.label || "調剤資料は保存しません。";
+        return;
+      }
+      select.disabled = true;
+      advice.textContent = "保留中の調剤資料を確認しています。";
+      try {
+        const data = await api("hc/pharmacy/dispensing-sources", {patient: patientId, actor,
+          ...(offset ? {offset, revision} : {})});
+        if (!active() || !container.isConnected) return;
+        if (!Array.isArray(data.items) || !data.revision || offset && data.revision !== revision ||
+            data.items.some(row => row.patient_id !== patientId)) throw new Error();
+        for (const row of data.items) {
+          if (row.state !== "pending") continue;
+          const key = "held-" + row.read_source_id;
+          const label = `調剤日 ${row.dispensed_on}　${row.source_institution}　資料ID ${row.read_source_id}・第${row.version}版`;
+          select.insertBefore(el("option", label, "", {value: key}), load);
+          choices.set(key, {label, link: {read_source_id: row.read_source_id, expected_version: row.version}});
+        }
+        offset += data.items.length;
+        revision = data.revision;
+        load.textContent = data.more ? "続きを探す" : "登録する資料を選択";
+        load.disabled = !data.more;
+        advice.textContent = "対象を選んでください。該当する資料がなければ「処方のみ登録」を選べます。";
+      } catch {
+        advice.textContent = "調剤資料を確認できません。選び直してください。";
+      } finally {
+        select.disabled = false;
+      }
+    };
+  }
+  container.append(advice);
+  const selected = () => {
+    if (identity && !identity.checked) return undefined;
+    if (book) return canLink ? {read_id: draft.read_id, ...(identity ? {patient_confirmed: true} : {})} : null;
+    const link = choices.get(select.value)?.link;
+    if (link?.read_id && !books.has(link.read_id)) return undefined;
+    return select.value ? link : null;
+  };
+  const problem = () => {
+    if (identity && !identity.checked) return {input: identity, text: "原本で患者を確認してください。"};
+    if (selected() === undefined) return {input: select, text: "登録する調剤資料か「処方のみ登録」を選んでください。"};
+    if (selected() && !active()) return {input: book ? container : select, text: "薬剤師と患者を確認できません。登録を中止しました。"};
+    return null;
+  };
+  const refresh = () => {
+    for (const [key, {link}] of choices) {
+      if (!link.read_id || books.has(link.read_id)) continue;
+      const option = [...select.children].find(option => option.value === key);
+      if (select.value === key) advice.textContent = "選んだ手帳は登録済みです。対象を選び直してください。";
+      option.disabled = true;
+    }
+  };
+  return {container, selected, problem, refresh};
+}
+
+// The same dialog owns the correspondence, the optional separate-registration reason,
+// the period choice and the one approval. An earlier response can never enable a later choice.
+function rxJoinedDecision(patientId, checked, link, registration, box, current, inspect, equal) {
+  const status = el("span", "", "hc-quiet", {role: "status"});
+  const layers = el("div");
+  let send, turn = 0, approved = null;
+  const review = rxDispensingLinkReview(patientId, checked, link, current, () => refresh());
+  const inputs = problems => {
+    const separate = registration?.collect();
+    if (registration && !separate) return null;
+    const chosen = review.collect(problems);
+    if (!chosen) return null;
+    return {...chosen, ...(separate ? {registration_choice: separate.registration_choice} : {}),
+      ...(box?.checked ? {confirm_periods: true} : {})};
+  };
+  async function refresh() {
+    if (!send) return;
+    const token = ++turn;
+    send.disabled = true;
+    approved = null;
+    const pending = inputs();
+    layers.replaceChildren();
+    review.differences.replaceChildren();
+    if (!pending) {
+      status.textContent = "行の対応と、必要な理由を選んでください。";
+      return;
+    }
+    status.textContent = "処方と調剤資料を照合しています。";
+    try {
+      const data = await inspect(pending);
+      if (token !== turn || !send.isConnected) return;
+      const dl = data.dispensing_link;
+      const same = ["header", "lines", "prep_groups", "mixes", "instructions", "paper_origin", "matches",
+        "registration", "previous", "differences", "remember", "duplicate", "unverified_products"];
+      if (!equal(inputs(), pending) || !same.every(k => equal(data[k], checked[k])) ||
+          !equal(dl.source, checked.dispensing_link.source) || !data.three_layer?.layers?.dispensed?.present) {
+        throw new Error("照合中に対象が変わりました。入力に戻り、もう一度確認してください。");
+      }
+      review.differences.replaceChildren(rxDispensingDifferences(dl));
+      layers.replaceChildren(rxThreeLayerView(data.three_layer, true));
+      approved = {pending, digest: data.digest};
+      status.textContent = "処方と調剤資料の対応を確認してください。";
+      send.disabled = false;
+    } catch (error) {
+      if (token === turn) status.textContent = error.message || "照合できません。入力に戻ってください。";
+    }
+  }
+  return {
+    evidence: [...(registration?.evidence || []), el("section", null, "rx-joined-review", ...review.evidence), layers],
+    field: el("div", null, "", ...(registration ? [registration.field] : []), status),
+    cancel: registration?.cancel || "戻る",
+    bind(button) {
+      send = button;
+      if (box) {
+        const update = box.onchange;
+        box.onchange = () => {update(); refresh();};
+      }
+      // reviewAction attaches the dialog immediately after binding its controls.
+      button.disabled = true;
+      if (registration) registration.bind(button, refresh);
+      else Promise.resolve().then(refresh);
+    },
+    collect(problems) {
+      if (!approved || !equal(approved.pending, inputs(problems))) return null;
+      return {...approved.pending, expected_digest: approved.digest};
+    },
+  };
+}
+
+function rxDispensingReceipt(source, record, link) {
+  return Number.isSafeInteger(source?.read_source_id) && source.read_source_id > 0 &&
+    (!link.read_source_id || source.read_source_id === link.read_source_id) &&
+    source.patient_id === record.patient_id && source.prescription_id === record.prescription_id &&
+    source.prescription_version === record.version && source.state === "linked" &&
+    source.version === (link.expected_version ?? 1) + 1;
+}
+
+function rxCheckedDispensing(data, link, equal) {
+  const source = data?.source;
+  if (source?.read_source_kind !== "techo" || !source.dispensed_on || !Array.isArray(source.lines) ||
+      !source.lines.length || source.lines.some((line, index) => line.position !== index + 1) ||
+      !["pairs", "proposals", "unmatched", "comparisons"].every(key => Array.isArray(data[key]))) return false;
+  if (link.read_id ? source.state !== "preview" || source.read_source_id !== null || source.version !== null :
+      !["pending", "stale"].includes(source.state) || source.read_source_id !== link.read_source_id ||
+      source.version !== link.expected_version) return false;
+  if (!link.pairs) return !data.pairs.length;
+  const sorted = pairs => [...pairs].sort((a, b) => (a.source_position || 0) - (b.source_position || 0) ||
+    (a.prescription_position || 0) - (b.prescription_position || 0));
+  return equal(sorted(data.pairs), sorted(link.pairs));
 }

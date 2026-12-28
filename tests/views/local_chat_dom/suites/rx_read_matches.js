@@ -102,7 +102,7 @@ async function matchReadOnly() {
     const first = row(dialog);
     first.click();
     await settle();
-    assert.deepEqual(h.reads, [[route, {patient: 1, id: 7}]]);
+    assert.deepEqual(h.reads, [[route, {patient: 1, id: 7, actor: 1}]]);
     const view = dialog.querySelector(".rx-read");
     assert.match(content(view), /見本錠A 5mg/);
     assert.match(content(view), /合成のメモ/);
@@ -183,7 +183,7 @@ async function previewDuringMatch() {
     assert.ok(trigger.hidden);
     assert.ok(dialog.open);
     assert.match(content(dialog.querySelector(".rx-read")), /見本錠A 5mg/);
-    assert.deepEqual(h.reads, [[route, {patient: 1, id: 7}]]);
+    assert.deepEqual(h.reads, [[route, {patient: 1, id: 7, actor: 1}]]);
     dialog.close();
     assert.equal(document.activeElement.name, "issued_on");
     trigger.click();

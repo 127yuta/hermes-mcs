@@ -260,29 +260,54 @@ async function checkU10ConfirmReturnAndStates() {
     const sixty = Array.from({length: 60}, (_, i) => rxElectronicLine("合成大処方" + (i + 1), {
       rp_no: Math.floor(i / 2) + 1, drug_code: String(690000701 + i), amount: "1", days: 14,
     }));
-    const dl = {read_source_id: 88, expected_version: 2, pairs: [{prescription_position: 1, source_position: 1}]};
+    const dl = {read_source_id: 88, expected_version: 2};
+    const pairs = [{prescription_position: 1, source_position: 1},
+      ...sixty.slice(1).map((line, i) => ({prescription_position: i + 2, unmatched_reason: "missing"}))];
+    h.model.staff[0].qualifications = ["pharmacy.pharmacist"];
+    h.writes["pharmacy/prescription.preview"] = body => rxChecked(body, {
+      digest: body.dispensing_link.pairs ? "c".repeat(64) : null,
+      dispensing_link: {source: {read_source_id: 88, version: 2, state: "pending", read_source_kind: "techo",
+        dispensed_on: "2026-12-21", lines: [{position: 1, drug_name: "合成大処方1"}]},
+        proposals: body.dispensing_link.pairs ? [] : [pairs[0]], pairs: body.dispensing_link.pairs || [],
+        unmatched: pairs.slice(1), comparisons: []},
+      three_layer: {layers: {dispensed: {present: true}}},
+    });
+    h.writes["pharmacy/prescription.create"] = body => ({ok: true, data: {
+      record: {...body.values, prescription_id: 50, version: 1},
+      dispensing_source: {patient_id: 1, read_source_id: 88, version: 3, state: "linked", prescription_id: 50, prescription_version: 1},
+    }});
     const bigForm = h.run("rxForm")(1, {
       issued_on: "2026-12-20", institution: "合成医院", department: "", prescriber: "", prescription_kind: "regular",
       lines: sixty, rp_numbers: sixty.map(l => l.rp_no), prep_groups: [], mixes: [],
     }, () => {}, {dispensingLink: dl});
     document.body.append(bigForm);
     await settle();
-    let bigJumps = null, bigFields = null;
+    let bigJumps = null, bigFields = null, failure = null;
     const origReview2 = sandbox.reviewAction;
     sandbox.reviewAction = async opts => {
       bigJumps = opts.controls.find(c => c?.className?.includes("rx-review-jumps"));
       bigFields = opts.fields;
-      return opts.collect ? opts.collect() : true;
+      const owner = document.createElement("div"), submit = document.createElement("button");
+      owner.append(...opts.decision.evidence, opts.decision.field, submit);
+      document.body.append(owner);
+      try {
+        opts.decision.bind(submit);
+        await settle();
+        assert.equal(submit.disabled, false, content(opts.decision.field));
+        return opts.collect();
+      } catch (error) {failure = error; throw error;} finally {owner.remove();}
     };
     try {
       await bigForm.onsubmit({preventDefault() {}});
       await settle();
     } finally {sandbox.reviewAction = origReview2;}
+    if (failure) throw failure;
     assert.ok(bigJumps && bigJumps.querySelectorAll("button").length <= 10, "60-drug review jumps do not bloat");
     assert.ok(bigJumps.querySelector(".rx-review-jump-select"), "60-drug review offers compact select jump");
-    assert.ok(bigFields.some(([k, v]) => k === "調剤資料の関連付け" && /照合 1件/.test(v)), "review shows dispensingLink summary");
+    assert.ok(bigFields.some(([k, v]) => k === "調剤資料の関連付け" && /資料ID 88・第2版/.test(v)), "review shows dispensingLink summary");
     const lastCreate = h.created().at(-1)[1];
-    assert.deepEqual(lastCreate.dispensing_link, dl, "prescription.create carries dispensing_link");
+    assert.deepEqual(lastCreate.dispensing_link, {...dl, pairs}, "all 60 lines have a reviewed decision");
+    assert.equal(lastCreate.expected_digest, "c".repeat(64));
     bigForm.remove();
   } finally {h.restore();}
 }

@@ -113,7 +113,7 @@ async function openExistingRegistration() {
     row.focus(); row.click();
     await settle();
     const view = dialogs.at(-1);
-    assert.deepEqual(h.reads.slice(before), [[history, {patient: 1, id: 21}]]);
+    assert.deepEqual(h.reads.slice(before), [[history, {patient: 1, id: 21, actor: 1}]]);
     assert.match(content(view), /見本錠A 5mg/);
     assert.equal(view.querySelector("form"), null);
     assert.equal(review.reason.value, "");
@@ -255,6 +255,23 @@ async function referenceOnlyRegistration() {
   });
 }
 
-module.exports = [separateRegistration, openExistingRegistration, changedRegistration, registrationEvidence,
+async function laterDispensedRegistration() {
+  await withRegistration(async ({h, open}) => {
+    const later = {...match, issued_on: "2026-12-20", dispensed_on: "2026-12-20", read_source_kind: "techo",
+      reason: "later_dispensed", conflict: false};
+    h.writes[preview] = sent => rxChecked(sent, {matches: [later], more_matches: false});
+    const review = await open();
+    assert.match(content(review.dialog), /手帳から登録した処方.*処方履歴から訂正/s);
+    review.confirm();
+    assert.ok(review.dialog.open);
+    assert.equal(h.created().length, 0);
+    review.dialog.querySelector('[name="separate_prescription"]').checked = true;
+    review.confirm();
+    await review.done;
+    assert.equal(h.created().length, 1);
+  });
+}
+
+module.exports = [separateRegistration, openExistingRegistration, changedRegistration, registrationEvidence, laterDispensedRegistration,
   registrationPeriods, lateRegistrationRead, referenceOnlyRegistration]
   .map(test => whenPharmacy(collected("1610 " + test.name, test)));
