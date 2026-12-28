@@ -58,7 +58,7 @@ MCS台帳に収集記録がある場合、MCSから直接取得した本人ID（
 | 操作の一覧を見る | `mcs --help` |
 | 設定できる項目を調べる | `mcs setup --help`。初期設定の引数と入力例は `mcs setup init --help` で確認できます。 |
 | 導入や機能の使い方を読む | `mcs setup guide` で9項目を表示。番号（1〜9）か英字の項目名を付けます。たとえば `mcs setup guide 2` と `mcs setup guide accounts` は「職員と端末」です。設定や台帳を読み書きしません。 |
-| 導入・更新で見直す機能を選ぶ | 対応版では `mcs setup survey install`（新規）か `mcs setup survey update`（更新）。[質問票](SETUP_QUESTIONNAIRE.md)に沿って選ぶと、最後に必要な手順を表示します。この時点では設定を保存せず、外部送信の承認も行いません。 |
+| 導入・更新で見直す機能を選ぶ | 新規導入前は `sh scripts/mcs install --survey`、ソフトの準備後で初期設定の保存前なら `mcs setup survey install`、設定済みなら `mcs update survey`（`mcs setup survey update` と同じ）。[質問票](SETUP_QUESTIONNAIRE.md)の最後に必要な手順を表示します。回答は自動保存されず、設定の変更や外部送信の承認も行いません。 |
 | 導入する | `mcs install` |
 | 対話形式で初期設定する | `mcs setup`（`mcs setup init` と同じ）。登録済みのMCSログインIDは表示しません。 |
 | 動作に必要な条件を確かめる | `mcs setup check` |
@@ -162,7 +162,7 @@ LLM・復旧設定のファイル配置や一時ファイルの削除に失敗�
 
 1. `設定を保存し、動作条件を確認しました。` と出たら、続いて専用のChromeでMCSにログインし、ターミナルで薬局の共有アカウントを確認してください。後で行う場合は `~/.local/bin/mcs setup browser` で開きます。収集には、MCSにログインしたプロファイルとCDPポート `:9333` が必要です（§A-5）。
 2. `設定は保存しましたが、利用開始に必要な確認が残っています。` と出たら、画面の指摘を読んでください。`mcs doctor` で残っている項目を調べ、`mcs setup` で設定を再開します。更新を中断したときだけ `mcs recover` を使います。
-3. `--no-services` で導入した場合や、更新後に常駐処理の配置が設定と一致しない場合は、§A-4の `services`、`check` の順に実行してください。
+3. `--no-services` で登録を省いた場合は、本人が登録と起動を承認したときだけ、§A-4の `services`、`check` の順に実行してください。更新後に常駐処理の配置が設定と一致しない場合も同じ順で実行してください。
 4. LINE WORKSを使う場合は、[接続ガイド](LINEWORKS.md)で接続を確認します。カードや操作を使う場合はCallbackと独立した常駐処理を設定してから、もう一度診断します。
 
 `check` の結果だけでは、ログインや収集、選んだ通知先への到着は確認できません。§A-5でそれぞれ確かめてください。
@@ -299,6 +299,7 @@ git clone --branch v1.5.3 https://github.com/127yuta/machisoi.git hermes-mcs &&
 |---|---|
 | `--preflight`（別名 `--check-only`） | 前提条件を読取り専用で確認し `正常`/`注意`/`要対処` を表示。要対処には `対処:` 行で直し方が付く。要対処が1つでもあれば exit 1。何も書き込まない |
 | `--dry-run` | preflight に加えて、各ステージが何を作成・変更するか（`[新規]`/`[既存]`）を表示。何も書き込まない。要対処があれば exit 1 |
+| `--defer-setup` | [Path Bの新規導入](#b-1-導入設定)で今回だけ初期設定を後回しにする。質問票が示す事前確認と導入の両方に付く。常駐処理の登録を省く指定は別の `--no-services`。Path A、初期設定の保存後、更新時には使えない |
 | `--mode hermes\|standalone` | 実行方式。省略時は既存 `config.json` の `runtime_mode` を引き継ぐ。初回の対話実行と、初期設定（`mcs setup`）を終える前の対話での再実行では、保存済みの方式があっても尋ねる（Enter=standalone）。Hermes連携を続ける場合は `--mode hermes` を付けるか「2」を選ぶ。設定のない初回の非対話実行は standalone。既存データだけがある場合は安全側に hermes を保持。standalone では位置引数 `HERMES_HOME` は指定不可（[STANDALONE.md](STANDALONE.md)） |
 | `--recovery-python PATH` | 復旧 watchdog（stage 6）を実行する既存の独立 Python の絶対パス。何かを書き込む前に Python ≥3.14 と SQLite の WAL-reset 修正を検証し、更新されるチェックアウト内の実行ファイルは拒否する。私有 `config.json` の `recovery_python` に保存される（後から `mcs_setup.py init --yes --recovery-python <絶対パス>` でも変更可）。未指定時は `/opt/homebrew/bin/python3.14`・`/usr/local/bin/python3.14`・`/usr/bin/python3.14` の順で最初に実行できるもの。代替 Python の自動選択・導入はしない |
 | `--force-repo` | 別の checkout から導入済みの環境（plugin symlink・`~/.mcs-recovery/repo_path`・services）を、この checkout に切り替えることを許可する（§A-7） |
@@ -322,7 +323,7 @@ git clone --branch v1.5.3 https://github.com/127yuta/machisoi.git hermes-mcs &&
 | `--no-llm` | 自前の LLM サーバを使う（MCS は `127.0.0.1:8080` の OpenAI 互換エンドポイントを期待） |
 | `--no-plugin` | プラグイン導入を自分で管理する（`interactive=off` のテキスト通知のみなら不要） |
 | `--no-brew` | brew 管理外の依存を自前で用意済み（standalone の新規導入は固定URLが既定。Tailscale を使わないなら `--without-tailscale` も付ける） |
-| `--no-services` | launchd/cron 登録を後で行う |
+| `--no-services` | 今回のlaunchd/cron登録を省く。後で登録するときは本人に登録と起動の承認を得る |
 | `--no-recovery` | 復旧 watchdog を導入しない |
 
 フラグ無しでも検出ベースで skip する: `:8080` で OpenAI 互換
@@ -358,7 +359,7 @@ checkout はそのまま残る。`:8080` を占有する自前サーバがある
 
 「ソフトの準備が完了しました」と6段階の結果が出たら、初期設定が必要か確認します。対話できる端末では、`1` で初期設定を始め、`2` で後回しにできます。`--no-services` を指定した場合は後で設定してください。
 
-「次にすること」に従い、未完了の基本設定は `mcs setup`、専用Chromeでのログインは `mcs setup browser`、固定URLや職員の登録は `mcs setup accounts` で続けます。最後に `mcs setup postinstall` で初回の収集などを確認します。
+「次にすること」に従い、未完了の基本設定は `mcs setup`、専用Chromeでのログインは `mcs setup browser`、固定URLや職員の登録は `mcs setup accounts` で続けます。定期収集を登録して起動した後に `mcs setup postinstall` で初回の収集などを確認します。
 
 対話を省く場合は[セットアップ実行手順書の「5-1. 設定ウィザード実行」](SETUP_AGENT.md#5-1-設定ウィザード実行)にある `init --yes` の例を参照してください。
 
@@ -405,7 +406,7 @@ macOS 標準の `/usr/bin/python3` は3.9系で古い）
 - **2「すべての設定を一つずつ確認する（収集範囲や通知の表示を調整したい方）」** では、収集範囲や通知の表示なども調整できます。ロック画面に患者名や本文を出したくない場合は、カードを使う設定で `notify.preview_privacy` を確認してください。
 - **3「必要な機能を選ぶ（複数選択可）」** では、14項目から1つ以上を選びます。`2,7` なら他職種一覧用の参加メンバーの取得と画像・PDFの文字読み取りを設定します。新しい通知先を作る場合は `4`「外部通知の送り先・接続・表示」も選んでください。まとめ配信の送り先を変更する場合は `4` と `5` を一緒に選びます。
 
-質問票に回答済みなら、本人がターミナルで案内されたコマンドを実行します。`mcs setup init --sections team,ocr` は、`3` で `2,7` を選ぶ場合と同じです。新規導入で参加メンバーの取得をオフにすると答えていれば、この例に `--set care_team_metadata=false` が加わります。取得の質問は繰り返しません。初回ログイン前にオフで保存されたことを確認してください。
+質問票を使った場合は、本人がターミナルで案内されたコマンドを実行します。`mcs setup init --sections team,ocr` は `3` で `2,7` を選ぶ場合と同じです。参加メンバーの取得は未設定ならオンです。新規導入でオフを選んだ場合は、この例に `--set care_team_metadata=false` が加わり、取得の質問は繰り返しません。保存前の一覧で「参加メンバーの職種の取得」がオフであることを確かめ、初回ログイン前に保存して反映を確認してください。
 
 基本設定だけなら `--sections basic` を指定します。保存前に本人が内容を確認するため、`--yes` は併用できません。
 
@@ -709,7 +710,11 @@ Hermesが導入済みでも`runtime_mode=standalone`を明示すれば独立モ�
 
 ### B-1. 導入・設定
 
-同じcheckoutのルートで実行します。macOSの共通前提条件は§1を参照してください。 以下は標準構成の例です。質問票で導入方法を決めた場合は、事前確認と導入に同じオプションを使います。
+同じcheckoutのルートで実行します。macOSの共通前提条件は§1を参照してください。
+
+[質問票](SETUP_QUESTIONNAIRE.md)で導入方法を決めた場合は、最後に表示された事前確認と導入のコマンドを1行ずつ使います。事前確認の実行には本人の承認が必要です。事前確認に成功し、本人が導入を承認したら、導入の行を実行してください。どちらの行にも `--defer-setup` が付き、インストーラーは今回だけ初期設定を後回しにします。回答は自動で保存されません。
+
+質問票を使わず、標準構成で新規導入する場合の例です。
 
 ```bash
 ./install.sh --mode standalone --preflight
@@ -719,7 +724,12 @@ Hermesが導入済みでも`runtime_mode=standalone`を明示すれば独立モ�
 ./install.sh --mode standalone
 ```
 
-初期設定を後回しにした場合は、質問票で案内されたコマンドか `~/.local/bin/mcs setup` で設定を保存してください。[設定の進め方](#setup-wizard)で `1` を選ぶと、初回のログインまで続けて進めます。固定URL・管理者登録だけを再開するコマンドは `~/.local/bin/mcs setup accounts` です。導入と初期設定が終わったら、次のコマンドで確認します。
+- 質問票を使った場合は、本人が初回ログイン前に `mcs setup init --sections` で始まる行を実行し、内容を確認して保存します。コマンドを控えていなければ `~/.local/bin/mcs setup survey install` で質問票を開き直せます。ソフトの再導入は不要です。
+- 通常の新規導入で初期設定を始めるか聞かれたら、`1` で続けるか、`2` で後回しにします。後から始める場合は `~/.local/bin/mcs setup` を使います。[設定の進め方](#setup-wizard)で `1` を選ぶと、初回のログインまで続けて進めます。
+
+設定を保存した後、ログインだけなら `~/.local/bin/mcs setup browser`、固定URLや管理者の登録も行う場合は `~/.local/bin/mcs setup accounts` で続けます。
+
+`--no-services` で定期処理の登録を省いた場合は、本人が登録と起動を承認したときだけ `~/.local/bin/mcs setup services` を実行してください。定期処理を登録して起動したら、次のコマンドで設定と稼働状況を確認し、`mcs setup postinstall` で初回の収集を確認します。
 
 ```bash
 PY="$HOME/.mcs/venv/bin/python3"
