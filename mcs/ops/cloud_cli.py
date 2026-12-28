@@ -1187,7 +1187,7 @@ def add_parsers(sub):
         q.set_defaults(fn=command)
     q = actions.add_parser("outstanding", help="未精算の外部AI利用記録を確認（送信しない）")
     q.add_argument("--full", action="store_true",
-                   help="既定の上限（5秒・10万件）では確認しきれないとき、上限を広げて全件を確認（最長5分）")
+                   help="既定の上限（5秒・10万件・16MiB）で確認しきれないとき、5分・200万件・8GiBまで広げて照合")
     q.set_defaults(fn=command, cloud_action="outstanding")
     q = actions.add_parser("providers", help="AI利用先・優先順位・API別予算を表示・設定します")
     q.add_argument("--provider", choices=(*provider_registry.CLOUD_PROVIDERS, "auto"))
