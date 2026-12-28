@@ -99,11 +99,11 @@ def positions(targets, lines, groups):
 
 
 def _line_identity(line):
-    # A row move, renumbering or comment edit is not a new clinical target.
+    # The reviewed source row can move. Each timing code stays paired with its ordered dose.
     return json.dumps([line.get(k) for k in (
         "drug_name", "code_system", "drug_code", "line_kind", "dosage", "dose", "route",
         "administration", "usage", "direction", "timings", "per_day", "interval_days",
-        "days", "times", "started_on", "ended_on")], sort_keys=True)
+        "days", "times", "started_on", "ended_on", "origin_position", "portion_codes")], sort_keys=True)
 
 
 def _line_keys(lines):

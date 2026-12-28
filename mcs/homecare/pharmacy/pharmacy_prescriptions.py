@@ -95,14 +95,6 @@ def _clean(db, values, *, before=None, read=None, copied_from=None):
         raise InvalidFields(bad)
     prep = {"prep_groups": groups, "mixes": mixes, "unverified_products": unverified,
             "product_identities": identities}
-    if "instructions" in values:
-        items = instructions.clean(db, values["instructions"], row["patient_id"], cleaned, groups, mixes,
-                                   before=before, copied_from=copied_from, read=read)
-        if items:
-            prep["instructions"] = items
-    elif before and before.get("instructions"):
-        # _check_carry_over has established that the target rows were not resubmitted.
-        prep["instructions"] = before["instructions"]
     if read is not None and read.get("paper_origin") is not None:
         # A first edition must be the server-held original. Edit the prescription, or correct a saved edition.
         prep["paper_origin"] = paper_lifecycle.read_origin(read)
@@ -502,6 +494,39 @@ def _bind_portion_codes(values, lines, prep, *, before=None, copied=None):
             raise InvalidFields([f"lines.{index}.portion_codes"])
 
 
+def _instruction_lines(lines, prep, row_ids):
+    """Project verified origins and ordered doses for comparison without changing either saved edition."""
+    paper = prep.get("paper_origin")
+    if not paper and row_ids is None:
+        return lines
+    if row_ids is None:
+        row_ids = paper.get("trace", {}).get("row_ids", [None] * len(lines))
+    codes = paper_lifecycle.registered_codes({"lines": lines, "paper_origin": paper})
+    return [{**line, "origin_position": pos, "portion_codes": slots if any(slots) else None}
+            for line, pos, slots in zip(lines, row_ids, codes, strict=True)]
+
+
+def _bind_instructions(db, values, patient_id, lines, prep, *, actor, before=None, copied=None, read=None):
+    """Validate retained sources, qualifications and confirmations against the same finalized targets."""
+    _bind_portion_codes(values, lines, prep, before=before, copied=copied)
+    prior = before or copied
+    if prior and prior.get("instructions") and (before or "copy_row_ids" in prep):
+        # A copy names positions in its immediate source. Paper corrections use each edition's own trace.
+        row_ids = prep.get("copy_row_ids")
+        previous_ids = range(1, len(prior["lines"]) + 1) if row_ids is not None else None
+        prior = {**prior, "lines": _instruction_lines(prior["lines"], prior, previous_ids)}
+        lines = _instruction_lines(lines, prep, row_ids)
+    if "instructions" in values:
+        items = instructions.clean(db, values["instructions"], patient_id, lines, prep["prep_groups"], prep["mixes"],
+                                   before=prior if before else None, copied_from=values.get("copied_from"), read=read)
+        if items:
+            prep["instructions"] = items
+    elif before and before.get("instructions"):
+        # A paper-only edit can change a target without resubmitting any instruction.
+        prep["instructions"] = before["instructions"]
+    instructions.check_confirmations(lines, prep, before=prior, actor=actor, copying=before is None)
+
+
 def _registration(db, values, row, lines, prep, read, selected, *, expected_source_version,
                   expected_previous_key, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
                   documents=(), preview=True, expected_digest=UNREVIEWED, actor=None):
@@ -513,8 +538,7 @@ def _registration(db, values, row, lines, prep, read, selected, *, expected_sour
                               bind=bool(conflicts))
     origin = _check_copy_source(db, patient_id, values, expected_source_version=expected_source_version,
                                 expected_previous_key=expected_previous_key)
-    _bind_portion_codes(values, lines, prep, copied=origin)
-    instructions.check_confirmations(lines, prep, before=origin, actor=actor, copying=True)
+    _bind_instructions(db, values, patient_id, lines, prep, actor=actor, copied=origin, read=read)
     copied_from = origin["prescription_id"] if origin else None
     method = "read" if read is not None else "copy" if origin else "manual"
     if not preview and (conflicts and selected is None
@@ -874,9 +898,7 @@ def _clean_correction(db, before, values, *, actor=None):
     """Only a correction with explicit rows can transfer their one-pack marks."""
     _check_carry_over(before, values)
     row, lines, prep = _clean(db, {field: before[field] for field in FIELDS} | values, before=before)
-    _bind_portion_codes(values, lines, prep, before=before)
-    if "instructions" in values:
-        instructions.check_confirmations(lines, prep, before=before, actor=actor)
+    _bind_instructions(db, values, row["patient_id"], lines, prep, actor=actor, before=before)
     read_sources.check_issue_date(row["issued_on"], before.get("dispensed_on"))
     if row["issued_on"] != before["issued_on"]:
         row["issued_on_basis"] = "corrected"

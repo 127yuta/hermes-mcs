@@ -7,12 +7,15 @@ from unittest import TestCase
 
 import homecare_records as records
 from homecare_records import InvalidFields
+from homecare_store import transaction
 from homecare_testkit import REGISTRY, connect, first_staff, patient, staff
 import pharmacy_dispensing as dispensing
 import pharmacy_instructions as instructions
+import pharmacy_paper_lifecycle as paper_lifecycle
 import pharmacy_prescriptions as prescriptions
 from rx_testkit import line
 from test_pharmacy_pca_confirmation import _concentration, _instruction
+from test_pharmacy_portion_compare import _origin, _row
 
 
 def _drug(rp, name="合成甲注"):
@@ -30,6 +33,10 @@ def _pca(number, proof=None, *, scope="line", concentration="10"):
     return item
 
 
+def _crush(number, proof=None):
+    return _instruction("processing", number, method="crush", confirmation=proof or {"status": "unconfirmed"})
+
+
 class TestPcaTransfer(TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
@@ -41,12 +48,23 @@ class TestPcaTransfer(TestCase):
         self.proof = {"status": "confirmed", "evidence_date": "2026-12-19",
                       "evidence_version": "合成原本1", "confirmed_by": self.actor}
 
-    def create(self, lines, *items):
+    def create(self, lines, *items, paper_codes=None):
         pid = patient(self.db, self.actor)["patient_id"]
         values = {"patient_id": pid, "issued_on": "2026-12-20", "institution": "合成病院",
                   "lines": lines, "prep_groups": [], "mixes": [], "instructions": list(items)}
-        digest = prescriptions.draft(self.db, values)["digest"]
-        return prescriptions.create(self.db, values, actor=self.actor, expected_digest=digest)
+        if paper_codes is None:
+            digest = prescriptions.draft(self.db, values)["digest"]
+            return prescriptions.create(self.db, values, actor=self.actor, expected_digest=digest)
+        original = [dict(origin_position=i, rp_no=row["rp_no"], seq=1, drug_name=row["drug_name"],
+                         code_system=row["code_system"], drug_code=row["drug_code"], usage=row["usage"],
+                         **row["dosage"], portion_codes=codes)
+                    for i, (row, codes) in enumerate(zip(lines, paper_codes, strict=True), 1)]
+        read = {"source_kind": "rx", "source_version": "11", "read_key": f"{pid:064x}",
+                "source_issued_on": values["issued_on"], "dispensed_on": None, "paper_origin": {"lines": original},
+                "terms": {"row_ids": list(range(1, len(lines) + 1)), "excluded": []}}
+        digest = prescriptions.draft(self.db, values, read=read)["digest"]
+        with transaction(self.db):
+            return prescriptions.create_tx(self.db, values, actor=self.actor, expected_digest=digest, read=read)
 
     def update(self, before, values, actor):
         rid = before["prescription_id"]
@@ -112,6 +130,92 @@ class TestPcaTransfer(TestCase):
                                     "instructions": [_pca(1)]}, self.other)
         checked = self.update(held, {"instructions": [first]}, self.actor)
         self.assertEqual(checked["instructions"], [first])
+
+    def test_pca_follows_the_paper_row_across_reordering_but_not_replacement(self):
+        first, pending = _pca(1, self.proof), _pca(2)
+        lines = [_drug(1), _drug(2)]
+        before = self.create(lines, first, pending, paper_codes=[[], []])
+        rid = before["prescription_id"]
+        order = dispensing.write(self.db, {"prescription": rid, "expected_version": before["version"]},
+                                 "dispensing.create", SimpleNamespace(actor=self.actor))["record"]
+        blocked = [{"kind": "narcotic_pca", "reason": "narcotic_pca_unconfirmed", "targets": pending["targets"]}]
+        self.assertEqual(order["blocked_reasons"], blocked)
+        edit = {"lines": lines, "prep_groups": [], "mixes": [], "instructions": [first]}
+        paper = deepcopy(before["paper_origin"])
+        for ids, excluded, reason in (([2, None], [1], "confirmed_by"), ([None, 2], [1], "reconfirm"),
+                                      ([2, 1], [], "confirmed_by")):
+            with self.subTest(ids=ids):
+                paper["trace"] = {"row_ids": ids, "excluded": excluded}
+                with self.assertRaises(InvalidFields) as error:
+                    self.update(before, {**edit, "paper_origin": paper}, self.other)
+                self.assertEqual(error.exception.fields, [f"instructions.1.{reason}"])
+                saved = prescriptions.prescription(self.db, rid)
+                self.assertEqual(saved, before)
+                self.assertEqual(dispensing.for_prescription(self.db, saved)[0]["blocked_reasons"], blocked)
+        paper["trace"] = {"row_ids": [2, 1], "excluded": []}
+        records.update(self.db, "staff", self.actor, {"qualifications": ["core.clerk"]},
+                       expected_version=1, actor=self.actor, registry=REGISTRY)
+        with self.assertRaises(InvalidFields) as disqualified:
+            prescriptions.draft(self.db, {**edit, "paper_origin": paper}, prescription_id=rid)
+        self.assertEqual(disqualified.exception.fields, ["instructions.1.confirmed_by"])
+        moved = [_pca(1), _pca(2, self.proof)]
+        saved = self.update(before, {**edit, "paper_origin": paper, "instructions": moved}, self.other)
+        self.assertEqual(saved["instructions"], moved)
+        self.assertEqual(dispensing.for_prescription(self.db, saved)[0]["blocked_reasons"][0]["targets"],
+                         moved[0]["targets"])
+
+    def timed_paper(self):
+        lines = [line("合成甲錠", n, days=7, amount="2", per_day=2, portions=["1.5", "0.5"]) for n in (1, 2)]
+        codes = [["C1", "C2"], ["C2", "C1"]]
+        before = self.create(lines, _crush(1, self.proof), _crush(2), paper_codes=codes)
+        self.assertEqual([row["portion_codes"] for row in before["lines"]], codes)
+        return before, lines
+
+    def test_timing_only_paper_correction_checks_even_an_omitted_instruction(self):
+        before, _ = self.timed_paper()
+        memo = self.update(before, {"note": "合成訂正"}, self.other)
+        self.assertEqual(memo["lines"], before["lines"])
+        self.assertEqual(memo["instructions"], before["instructions"])
+        paper = deepcopy(memo["paper_origin"])
+        paper["lines"][0]["portion_codes"].reverse()
+        for changes in ({}, {"instructions": memo["instructions"]}):
+            with self.subTest(resubmitted=bool(changes)):
+                self.require_review(memo, {"paper_origin": paper, **changes}, 1)
+        held = self.update(memo, {"paper_origin": paper, "instructions": [_crush(1), _crush(2)]}, self.other)
+        self.assertEqual(held["lines"][0]["portion_codes"], ["C2", "C1"])
+        checked = self.update(held, {"instructions": before["instructions"]}, self.actor)
+        self.assertEqual(checked["instructions"], before["instructions"])
+
+    def test_copy_correction_moves_processing_only_with_the_confirmed_portions(self):
+        before, lines = self.timed_paper()
+        edit = {"lines": lines, "prep_groups": [], "mixes": [], "instructions": before["instructions"]}
+        copy = dict(edit, patient_id=before["patient_id"], issued_on="2026-12-27",
+                    copied_from=before["prescription_id"], copy_row_ids=[1, 2])
+        digest = prescriptions.draft(self.db, copy)["digest"]
+        copied = prescriptions.create(self.db, copy, actor=self.actor, expected_digest=digest)
+        memo = self.update(copied, {"note": "合成訂正"}, self.other)
+        self.assertEqual(memo["lines"], before["lines"])
+        self.assertEqual(memo["instructions"], before["instructions"])
+        reordered = {**edit, "copy_row_ids": [2, 1]}
+        with self.assertRaises(InvalidFields) as error:
+            self.update(memo, reordered, self.other)
+        self.assertEqual(error.exception.fields, ["instructions.1.confirmed_by"])
+        self.assertEqual(prescriptions.prescription(self.db, memo["prescription_id"]), memo)
+        moved = [_crush(1), _crush(2, self.proof)]
+        after = self.update(memo, {**reordered, "instructions": moved}, self.other)
+        self.assertEqual([row["portion_codes"] for row in after["lines"]], [["C2", "C1"], ["C1", "C2"]])
+        self.assertEqual(after["instructions"], moved)
+
+    def test_legacy_paper_checks_resolved_codes_without_rewriting_the_stored_line(self):
+        saved = self.create([_row()], _crush(1, self.proof))
+        rid = saved["prescription_id"]
+        with transaction(self.db):
+            paper_lifecycle.save_paper_origin_tx(self.db, rid, 1, saved["patient_id"], self.actor,
+                                                 _origin(["C1", "C2"]))
+        before = prescriptions.prescription(self.db, rid)
+        memo = self.update(before, {"instructions": before["instructions"], "note": "合成訂正"}, self.other)
+        self.assertNotIn("portion_codes", memo["lines"][0])
+        self.require_review(memo, {"paper_origin": _origin(["C2", "C1"])}, 1)
 
     def test_concentration_and_overlapping_infusion_cannot_be_exchanged_between_rows(self):
         def infusion(number, amount):
