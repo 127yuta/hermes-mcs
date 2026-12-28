@@ -13,6 +13,7 @@ from datetime import date, timedelta
 from homecare_facilities import RESIDENT_ON_VISIT
 import homecare_records as records
 from homecare_visits import site_today
+from pharmacy_staff import PHARMACIST
 from snapshot_access import table_exists
 
 # 訪問薬剤管理指導の実績に数える訪問種別（配薬のみ・集金等の用件・中止・予定は除外）。
@@ -161,15 +162,15 @@ CRITERIA: tuple[StandardCriterion, ...] = (
         code="regional_meetings",
         group="regional_cooperation",
         group_label="地域連携薬局の目安基準",
-        label="地域包括ケアに関する会議への参加（年）",
+        label="地域包括ケアに関する会議への参加（出欠未定を含む。薬剤師の資格は現在の登録を参照）",
         since=None,
         planned_effective_on="2027-05-20",
         threshold=3,
         unit="回",
         record_kind="regional_meetings",
-        record_kind_label="退院前カンファレンス・サービス担当者会議の記録",
+        record_kind_label="退院前カンファレンス・サービス担当者会議",
         source="医薬発0630第1号（令和9年5月20日施行・都道府県知事が定める回数以上の但し書きあり）",
-        note="都道府県の運用および対象会議の範囲を確認してください。",
+        note="会議当時の資格は未確認です。都道府県の運用および対象会議の範囲を確認してください。",
     ),
     StandardCriterion(
         code="reports_and_contacts",
@@ -323,15 +324,23 @@ def _count_reports_and_contacts(db, start_date: str, end_date: str) -> int:
     return total
 
 
-def _count_meetings(db, start_date: str, end_date: str) -> int:
-    if not table_exists(db, "patient_meetings"):
-        return 0
+def _count_meetings(db, start_date: str, end_date: str) -> tuple[int, int] | None:
+    """Count meetings listing a currently registered pharmacist, split by recorded and unknown attendance."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(patient_meetings)")}
+    if not columns:
+        return None
+    # 0033 added the roster. Until 0034 there was no attendance field.
+    attendance = "m.attendance" if "attendance" in columns else "''"
     marks = ",".join("?" for _ in REGIONAL_MEETING_KINDS)
     row = db.execute(
-        f"SELECT COUNT(*) FROM patient_meetings WHERE kind IN ({marks}) AND meeting_date BETWEEN ? AND ?",
-        (*REGIONAL_MEETING_KINDS, start_date, end_date),
+        f"SELECT COUNT(*) FILTER (WHERE {attendance}='attend'), COUNT(*) FILTER (WHERE {attendance}='') "
+        "FROM patient_meetings m "
+        f"WHERE m.kind IN ({marks}) AND m.meeting_date BETWEEN ? AND ? "
+        "AND EXISTS (SELECT 1 FROM patient_meeting_staff ms JOIN staff_qualifications q USING(staff_id) "
+        "WHERE ms.meeting_id=m.meeting_id AND q.code=?)",
+        (*REGIONAL_MEETING_KINDS, start_date, end_date, PHARMACIST),
     ).fetchone()
-    return row[0] if row else 0
+    return row[0], row[1]
 
 
 def evaluate(db, *, end_date: str | None = None, start_date: str | None = None) -> dict:
@@ -349,12 +358,13 @@ def evaluate(db, *, end_date: str | None = None, start_date: str | None = None) 
 
     visits_tally = _count_visits(db, start_date, end_date)
     reports_count = _count_reports_and_contacts(db, start_date, end_date)
-    meetings_count = _count_meetings(db, start_date, end_date)
+    meeting_counts = _count_meetings(db, start_date, end_date)
 
     criteria = applicable_criteria(end_date)
     groups_map: dict[str, dict] = {}
     items = []
     for crit in criteria:
+        record_kind_label = crit.record_kind_label
         if not crit.tracked:
             counted = None
             diff = None
@@ -404,8 +414,10 @@ def evaluate(db, *, end_date: str | None = None, start_date: str | None = None) 
             same_day_note = ""
             status = "counted"
             status_label = "台帳から集計"
-        elif crit.record_kind == "regional_meetings":
-            counted = meetings_count
+        elif crit.record_kind == "regional_meetings" and meeting_counts is not None:
+            attended, unknown = meeting_counts
+            counted = attended + unknown
+            record_kind_label = f"{crit.record_kind_label}（出席{attended}件、出欠未定{unknown}件）"
             diff = counted - crit.threshold
             ratio_percent = None
             same_day_note = ""
@@ -438,7 +450,7 @@ def evaluate(db, *, end_date: str | None = None, start_date: str | None = None) 
                 else None
             ),
             "record_kind": crit.record_kind,
-            "record_kind_label": crit.record_kind_label,
+            "record_kind_label": record_kind_label,
             "same_day_rule": crit.same_day_rule,
             "same_day_note": same_day_note,
             "status": status,
