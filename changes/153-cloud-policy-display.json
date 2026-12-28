@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "クラウドLLMの自動設定と既定の費用上限を正しく表示",
+  "summary": "「システムの状態」で、クラウドLLMの利用方法を指定していない場合は「自動」と表示します。日次・月次の費用上限を省略した場合は、既定の金額を示します。",
+  "upgrade": "追加の操作は不要です。外部への送信条件、費用上限、閲覧権限は変わりません。",
+  "details": ["管理者は「LLM稼働状況」で送信先と適用中の上限を確認できます。"],
+  "refs": ["mcs/ops/local_chat/local_chat_system.py", "mcs/views/local_chat/office_status.js"]
+}

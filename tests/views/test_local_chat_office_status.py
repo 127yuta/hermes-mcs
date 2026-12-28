@@ -7,6 +7,22 @@ from local_chat_ops_testkit import call
 from local_chat_ops_testkit import env as env  # noqa: F401
 
 
+def test_cloud_budget_summary_distinguishes_automatic_defaults_and_explicit_caps():
+    from local_chat_system import _cloud_budget_summary
+
+    automatic = {"mode": "auto", "daily_cost_limit_usd": 40, "monthly_cost_limit_usd": 360,
+                 "default_caps": ["daily_cost_limit_usd", "monthly_cost_limit_usd"], "usd_jpy": None}
+    assert _cloud_budget_summary({}) == automatic
+    assert _cloud_budget_summary({"cloud_llm": {}}) == automatic
+    assert _cloud_budget_summary({"cloud_llm": {"mode": "off", "daily_cost_limit_usd": 0}}) == {
+        **automatic, "mode": "off", "daily_cost_limit_usd": 0, "default_caps": ["monthly_cost_limit_usd"]}
+    assert _cloud_budget_summary({"cloud_llm": {
+        "mode": "on", "project_ids": [73], "daily_cost_limit_usd": 1.25, "monthly_cost_limit_usd": None}}) == {
+        **automatic, "mode": "on", "daily_cost_limit_usd": 1.25, "monthly_cost_limit_usd": None, "default_caps": []}
+    for broken in (None, {"mode": "private-value"}, {"daily_cost_limit_usd": False}):
+        assert _cloud_budget_summary({"cloud_llm": broken}) == {"mode": "unknown"}
+
+
 def test_system_status_returns_counts_and_operational_lines_without_patient_names(env):
     now = time.time()
     (env.server.access_log_dir / "health.json").write_text(json.dumps({

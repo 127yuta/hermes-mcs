@@ -136,7 +136,8 @@ function fileRows(info) {
 function configSummaryCard(summary, notes) {
   const NOTIFY_KIND = {slack: "Slack", discord: "Discord", lineworks: "LINE WORKS", off: "無効", configured: "設定済み"};
   const ESCALATION = {on: "有効", shadow: "比較のみ", off: "無効"};
-  const CLOUD_MODE = {on: "有効", shadow: "比較のみ", dry_run: "送信せずに試すだけ"};
+  const cloudModes = new Map([["auto", "自動"], ["on", "有効"], ["off", "無効"],
+    ["shadow", "比較のみ"], ["dry_run", "送信せずに試すだけ"]]);
   const moduleNames = names => [...new Set(names.map(name =>
     (hc.meta.modules || []).find(module => module.name === name)?.label || "名称を確認できない機能"))].join("、");
   const cli = el("details", null, "system-cli",
@@ -157,14 +158,17 @@ function configSummaryCard(summary, notes) {
     return card("運用構成のサマリ", [kv(fallbackRows), cli]);
   }
   const budget = summary.cloud_llm_budget || {};
-  let cloudText = "無効";
-  if (budget.mode && budget.mode !== "off") {
-    const parts = [];
-    if (budget.daily_cost_limit_usd != null) parts.push(`日次 $${budget.daily_cost_limit_usd}`);
-    if (budget.monthly_cost_limit_usd != null) parts.push(`月次 $${budget.monthly_cost_limit_usd}`);
-    const mode = CLOUD_MODE[budget.mode] || "利用状態は未確認";
-    cloudText = parts.length ? `${mode}（${parts.join(" / ")}）` : `${mode}（上限未設定）`;
+  // Older responses collapsed omitted fields into off/null, so neither is conclusive there.
+  const defaults = Array.isArray(budget.default_caps) ? budget.default_caps : null;
+  const mode = budget.mode === "off" && !defaults ? null : cloudModes.get(budget.mode);
+  const parts = [];
+  for (const [key, period] of [["daily_cost_limit_usd", "日次"], ["monthly_cost_limit_usd", "月次"]]) {
+    if (Number.isFinite(budget[key])) parts.push(`${period} $${budget[key]}${defaults?.includes(key) ? "（既定）" : ""}`);
+    else if (defaults && budget[key] === null) parts.push(period + "上限なし");
   }
+  const cloudText = mode ? [mode, ...parts].join("・") : "未確認";
+  const cloudHelp = localAIAllowed() ? "送信先と適用中の上限は「LLM稼働状況」で確認できます。"
+    : "送信先と適用中の上限は管理者に確認してください。";
   const warnCount = Number.isInteger(summary.validation_warnings) ? summary.validation_warnings : null;
   const errCount = Number.isInteger(summary.validation_errors) ? summary.validation_errors : null;
   // The check names config.json entries, which this board neither shows nor edits: the count leads, and the
@@ -180,10 +184,10 @@ function configSummaryCard(summary, notes) {
     ["通知の種別", NOTIFY_KIND[summary.notify_target_kind] || "未確認"],
     ["緊急の再確認通知", ESCALATION[summary.urgency_escalation] || "未確認"],
     ["まとめ配信（構成）", summary.periodic_summary === true ? "有効" : summary.periodic_summary === false ? "無効" : "未確認"],
-    ["クラウドLLMの費用上限", cloudText],
+    ["クラウドLLMの設定", cloudText],
     ["有効な機能", mods],
   ];
-  return card("運用構成のサマリ", [kv(rows), cli]);
+  return card("運用構成のサマリ", [kv(rows), el("p", cloudHelp, "hc-quiet"), cli]);
 }
 
 // The people who can repair the office Mac read what stops the stamps and where to look; others read whom to ask.
