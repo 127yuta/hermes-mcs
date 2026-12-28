@@ -424,6 +424,35 @@ def test_a_failed_text_is_asked_for_again_once(world, monkeypatch):
         ask(2)
 
 
+def test_a_visit_needs_a_configuration_usable_for_this_patient_before_recording(world, monkeypatch):
+    db, actor, (patient, _) = world
+    visit = new_visit(db, actor, patient)
+    db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at)"
+               " VALUES('core.audio.transcription_enabled','core','true',?,1,1)", (actor,))
+    pipeline = homecare_transcription._pipeline_v2()
+    monkeypatch.setattr(homecare_transcription, "ready", READY)
+    monkeypatch.setattr(homecare_transcription, "_v2_selected", lambda _root: True)
+    monkeypatch.setattr(homecare_transcription.engine, "approved", lambda _root: {"engine": "a" * 64})
+    active = SimpleNamespace(diarizer_mode="fluidaudio_diarizer")
+    monkeypatch.setattr(pipeline, "resolve_active_config", lambda *_a, **_kw: (active, None))
+    monkeypatch.setattr(pipeline, "find_approved_fallback_none", lambda *_a, **_kw: None)
+    shown = audio.status(db, visit, actor_context=session(actor))
+    assert shown["blocked"] == "transcription_not_ready" and not shown["can_start"]
+
+    def start():
+        with transaction(db):
+            return audio.start_tx(db, visit, actor=actor, actor_context=session(actor),
+                                  expected_version=shown["visit_version"], consent_id=shown["consent_id"])
+
+    with pytest.raises(Conflict, match="audio_not_allowed"):
+        start()
+    assert not db.execute("SELECT 1 FROM visit_audio WHERE visit_id=?", (visit,)).fetchone()
+    fallback = SimpleNamespace(diarizer_mode="none")
+    monkeypatch.setattr(pipeline, "find_approved_fallback_none", lambda *_a, **_kw: (fallback, None))
+    assert audio.status(db, visit, actor_context=session(actor))["can_start"]
+    assert start()["state"] == "recording"
+
+
 def test_a_visit_the_new_way_refuses_is_not_sent_to_the_old_way(world, monkeypatch):
     db, actor, (patient, _) = world
     db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at)"
