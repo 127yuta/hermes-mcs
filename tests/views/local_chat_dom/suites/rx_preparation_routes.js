@@ -252,7 +252,8 @@ async function checkDoCourseCorrection() {
     assert.deepEqual(problems(), []);
     grid.rows()[0].inputs.drug_name.value = "別の薬";
     open();
-    assert.match(content(editor), /指示を外して入力し直して/);
+    assert.match(content(editor), /対象の薬・分量・服用時点を原本と照合してください。「やめる」で戻り、変更した内容を確認してから指示を入力し直してください。/);
+    assert.doesNotMatch(content(editor), /指示を外して|指示の種類か状態を確認できません/);
   });
 }
 
