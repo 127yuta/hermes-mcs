@@ -319,7 +319,7 @@ def _source_scope(settings, alias="m"):
     return sql, params
 
 
-def _route_counts(db, cfg, settings, deadline):
+def _route_counts(db, cfg, settings, deadline, *, root=None):
     out = {route: {"targets": 0, "requests_estimate": 0, "input_chars": 0,
                    "basic_requests_estimate": 0, "chunk_extra_requests_estimate": 0, "invalid_rows": 0}
            for route in policy.ROUTES}
@@ -382,7 +382,7 @@ def _route_counts(db, cfg, settings, deadline):
                 item["chunk_extra_requests_estimate"] += requests - 1
                 item["requests_estimate"] += requests
     # semantic_planned names the contract; judge=local still sends nothing.
-    if policy.semantic_planned(cfg) and not policy.semantic_kept_local(cfg):
+    if policy.semantic_planned(cfg) and not policy.semantic_kept_local(cfg, root=root):
         scope, params = _source_scope(settings, "j")
         rows = db.execute(
             "SELECT j.project_id,j.message_id,length(m.body_text) AS body_length FROM fetch_jobs j "
@@ -679,7 +679,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
             if calibration is not None:
                 completed.append("usage_calibration")
         with section("routes") as deadline:
-            routes = _route_counts(db, cfg, planning, deadline)
+            routes = _route_counts(db, cfg, planning, deadline, root=root)
             completed.append("routes")
         with section("history_days") as deadline:
             counts = {}

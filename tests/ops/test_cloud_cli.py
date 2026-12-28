@@ -998,6 +998,10 @@ def test_route_estimate_rechecks_the_reader_after_the_last_source_match(world, m
         return result
 
     monkeypatch.setattr(context, "pending_estimate", limit_next_read)
+    # Without an external judge this installation must not scan semantic jobs.
+    local = cli.observe(config, root=str(root))
+    assert local["section_reasons"]["routes"] == "observation_budget_exceeded"
+    config["semantic"] = {"judge": "jev"}
     later = cli.observe(config, root=str(root))
     assert later["section_reasons"]["routes"] == "value_too_large"
 

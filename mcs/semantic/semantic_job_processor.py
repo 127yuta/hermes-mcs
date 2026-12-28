@@ -13,7 +13,7 @@ from semantic_policy import (KIND_DRAIN_RUN, KIND_FACT_PROJ,
                              KIND_LOOP, KIND_LOOP_EVENT,
                              KIND_PLAN, KIND_USAGE,
                              SCHED_KIND,
-                             runtime_config)
+                             local_judge, runtime_config)
 
 from semantic_summary_stages import (
     _why,
@@ -171,7 +171,7 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                     ledger, load_config() if cfg_path is None else load_config(cfg_path),
                     job, runtime.job_deadline(scfg, deadline), current, cloud_transport,
                     local_fallback=local_llm_fn if not cloud_only else None,
-                    fallback_current=fallback_current, restart_facts=True))
+                    fallback_current=fallback_current, restart_facts=True, local_only=local_judge(scfg)))
                 if cloud_only and cloud is None:
                     raise runtime.LLMNotSent("cloud_scope_or_budget")
                 if cloud is not None:

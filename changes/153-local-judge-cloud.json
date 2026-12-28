@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "ローカル判定を使うときは意味解析の未処理分もこのMacで処理",
+  "summary": "Jevキーがなく、意味解析の判定先と動作モードをどちらも指定していないときは、未処理の投稿や要約をAnthropic・OpenAIへ新たに送りません。ローカル判定を明示したときと同じ動作です。",
+  "upgrade": "追加操作は不要です。キーの有無にかかわらずローカル判定を使うには、semantic.judge に local を指定してください。投稿の抽出と患者コンテキストの送信設定は別です。",
+  "details": [
+    "ローカル判定で始めた処理は、途中でJevキーを登録しても送信に切り替わりません。",
+    "過去の要求と入力が一致し、参照できる範囲にある保存済みの回答は、再送せずに復旧できます。施設の確認、送信先、費用上限と承認条件は変わりません。"
+  ],
+  "refs": [
+    "#851",
+    "mcs/llm/cloud_policy.py",
+    "mcs/llm/cloud_backlog_pool.py",
+    "mcs/llm/cloud_inference.py",
+    "mcs/semantic/semantic_transport.py",
+    "tests/semantic/test_semantic_cloud.py"
+  ],
+  "meaning_contract": "unchanged"
+}

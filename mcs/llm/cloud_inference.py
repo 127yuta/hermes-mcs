@@ -432,8 +432,8 @@ class _UnitGuard:
         # A paid answer may still be adopted. Neither reopening the route nor
         # an old reservation authorizes a new prompt under a local judge.
         if self.route == "semantic_backlog" and (
-                cloud_policy.semantic_kept_local(self.unit._profile_cfg)
-                or cloud_policy.semantic_kept_local(live)):
+                self.unit._semantic_send_blocked
+                or cloud_policy.semantic_kept_local(live, root=HOME)):
             raise CloudFallback("cloud_send_blocked")
 
     def current_settings(self, *, reserving=False):
@@ -550,7 +550,7 @@ class CloudInferenceUnit:
                  current, dispatch, message_id=None, owner=None, discard_reason=None,
                  max_attempts=None, on_reserved_tx=None, reserve_dispatch=None, transport=None,
                  purpose=None, selection=None, cache_heads=(), input_binding=None, dispatch_current=None,
-                 changed=None, pin=None, scan_snapshot=None):
+                 changed=None, pin=None, scan_snapshot=None, semantic_send_open=True):
         purpose = purpose or ("patient_context" if route == "patient_context" else "backlog")
         raw_cfg = copy.deepcopy(cfg)
 
@@ -558,6 +558,10 @@ class CloudInferenceUnit:
         self.route, self.project_id, self.unit_key = route, project_id, unit_key
         self.purpose = purpose
         self._profile_cfg = raw_cfg
+        # Preserve the original decision across credential changes. Live settings
+        # are still checked before reserving costs and again before transmission.
+        self._semantic_send_blocked = route == "semantic_backlog" and (
+            not semantic_send_open or cloud_policy.semantic_kept_local(raw_cfg, root=HOME))
         history = None
         if input_binding is not None and ledger is not None and (purpose != "quality_repair" or pin is None):
             # Caller selections describe new work. A matching reservation takes precedence

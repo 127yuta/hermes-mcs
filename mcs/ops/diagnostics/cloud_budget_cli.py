@@ -9,6 +9,7 @@ import re
 
 import cloud_policy as policy
 import mcs_util
+from provider_settings import local_judge_selected
 
 
 def _backlog_setting_blockers(settings, route, cfg):
@@ -29,7 +30,8 @@ def _backlog_setting_blockers(settings, route, cfg):
         # An omitted end is open by default, closed only without spending caps.
         ("window_ended" if configured else "spending_caps_missing", not window(settings)),
         ("project_scope_empty", settings["project_ids"] == []),
-        ("semantic_judge_local", route == "semantic_backlog" and policy.semantic_kept_local(cfg))) if blocked]
+        ("semantic_judge_local", route == "semantic_backlog" and isinstance(cfg, dict)
+         and local_judge_selected(cfg.get("semantic")))) if blocked]
     reason = policy.setting_block_reason(settings)
     if reason:
         reasons.append(reason)

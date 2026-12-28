@@ -689,6 +689,49 @@ def test_lost_run_lock_does_not_write_results_or_disposition(cloud):
     assert not rows(led, "cloud_usage_disposition")
 
 
+@pytest.mark.parametrize("key_arrives", [False, True])
+def test_local_default_keeps_the_job_local_even_if_a_key_arrives(cloud, monkeypatch, key_arrives):
+    import semantic_policy
+    led, cfg, job, calls = cloud
+    cfg.pop("semantic")
+    monkeypatch.setattr(semantic_policy, "runtime_key_present", lambda cfg, root: False)
+    initial, errors = semantic_policy.runtime_config(cfg)
+    assert not errors and initial["judge"] == "local"
+    local = []
+
+    def stages(ledger, scfg, selected, jev, llm, deadline, **kw):
+        assert llm("synthetic summary", timeout=10) == "local"
+        return "done"
+
+    monkeypatch.setattr(semantic_job_processor, "_process_job_inner", stages)
+    monkeypatch.setattr(semantic_drain.semantic_store, "refresh_cards_allowed", lambda *a: False)
+    monkeypatch.setattr(semantic_policy, "runtime_key_present", lambda cfg, root: key_arrives)
+    with legacy_cloud_routes():
+        assert semantic_drain._process_job(
+            led, initial, job, None, lambda prompt, **kw: local.append(prompt) or "local",
+            time.monotonic() + 120, lane="backlog", diagnostics={}, cloud_transport=direct) == "done"
+    assert local == ["synthetic summary"]
+    assert not calls and not rows(led, "cloud_usage_reserve")
+
+
+def test_jev_key_removed_before_reservation_blocks_a_new_semantic_request(cloud, monkeypatch):
+    import semantic_policy
+    led, cfg, job, calls = cloud
+    cfg.pop("semantic")
+    monkeypatch.setattr(semantic_policy, "runtime_key_present", lambda cfg, root: True)
+    local = []
+    with legacy_cloud_routes():
+        with transport.backlog_inference(
+                led, cfg, job, time.monotonic() + 120, lambda: True, direct,
+                local_fallback=lambda prompt, **kw: local.append(prompt) or "local",
+                fallback_current=lambda mid: True) as chat:
+            assert callable(chat)
+            monkeypatch.setattr(semantic_policy, "runtime_key_present", lambda cfg, root: False)
+            assert chat("synthetic prompt") == "local"
+    assert local == ["synthetic prompt"]
+    assert not calls and not rows(led, "cloud_usage_reserve")
+
+
 def test_real_process_wrapper_selects_cloud_and_resets_model(cloud, monkeypatch):
     led, cfg, job, calls = cloud
 
@@ -1280,7 +1323,8 @@ def _member_targets(led, job):
     job['payload'] = json.dumps(payload)
 
 
-def test_owned_member_reservation_recovers_paid_under_closed_route(cloud):
+@pytest.mark.parametrize("local_default", [False, True])
+def test_owned_member_reservation_recovers_paid_under_closed_route(cloud, monkeypatch, local_default):
     led, cfg, job, calls = cloud
     _member_targets(led, job)
     with transport.inference_targets('synthetic-gen'):
@@ -1290,6 +1334,10 @@ def test_owned_member_reservation_recovers_paid_under_closed_route(cloud):
                 transport.set_inference_target(2)
                 assert json.loads(chat('synthetic member prompt')) == {'facts': []}
         assert len(calls) == len(rows(led, 'cloud_usage_reserve')) == 1
+        if local_default:
+            import semantic_policy
+            cfg.pop("semantic")
+            monkeypatch.setattr(semantic_policy, "runtime_key_present", lambda cfg, root: False)
         with transport.backlog_inference(led, cfg, job, time.monotonic() + 120,
                                          lambda: True, direct,
                                          local_fallback=lambda *a, **kw: pytest.fail('paid local fallback')) as chat:

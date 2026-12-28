@@ -332,12 +332,12 @@ class CloudLaneAdmission(NamedTuple):
     errors: tuple
 
 
-def cloud_send_capabilities(cfg, *, settings=None) -> dict:
+def cloud_send_capabilities(cfg, *, settings=None, local_only=False) -> dict:
     """Which semantic cloud phases this process may send, from one configuration.
 
     ``semantic.judge=local`` keeps every semantic phase local, the summary stage included."""
     import cloud_policy
-    if cloud_policy.semantic_kept_local(cfg):
+    if local_only or cloud_policy.semantic_kept_local(cfg, root=HOME):
         return {"worker": False, "summary": False, "any": False}
     cfg_dict = settings if isinstance(settings, dict) else cfg if isinstance(cfg, dict) else {}
     worker = cloud_policy.route_open("semantic_backlog", cfg_dict)
@@ -387,7 +387,7 @@ def facts_restarted_at(db, project_id, message_id):
 
 @contextmanager
 def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_fallback=None,
-                      fallback_current=None, restart_facts=False):
+                      fallback_current=None, restart_facts=False, local_only=False):
     """Route historical semantic inference through the existing cloud budget guards.
 
     ``restart_facts``: the caller runs a member's facts stage again from the first chunk when
@@ -402,7 +402,9 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     import writer_lock
     pl = runtime.parse_payload(job)
     cfg_dict = cfg if isinstance(cfg, dict) else {}
-    send_open = cloud_send_capabilities(cfg_dict)["any"]
+    # A key arriving mid-job must not enable a send the original judge excluded.
+    send_capabilities = cloud_send_capabilities(cfg_dict, local_only=local_only)
+    send_open = send_capabilities["any"]
     targets = pl.get("targets") or [job["message_id"]]
     # Ownership is decided on the job's payload targets: reservations bind
     # the member target, never the thread root, so a root-only check misses
@@ -420,6 +422,9 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         cfg, route="semantic_backlog", project_id=job["project_id"], owned=reserved,
         off_reason=cloud_loss, progress=True, history=True)
     owned = reserved and decision.keeps_cloud
+    if not send_open and not owned:
+        yield None
+        return
     scope_snapshot = None
     if (cloud_policy.history_target_ready(ledger.db, job["project_id"], job["message_id"])
             and cloud_policy.history_thread_ready(ledger.db, job["project_id"], job["message_id"])):
@@ -463,6 +468,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             import semantic_summary_chunks
             providers[purpose] = cloud_inference.CloudInferenceUnit(
                 ledger, cfg, route="semantic_backlog", purpose=purpose, project_id=job["project_id"],
+                semantic_send_open=send_open,
                 message_id=job["message_id"], unit_key=f"semantic:{job['job_id']}:{pl.get('generation', '')}",
                 deadline=deadline, current=scoped_current, dispatch=dispatch, transport=request,
                 cache_heads=(*semantic_llm._CLOUD_CACHE_HEADS,
@@ -480,7 +486,6 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
 
     switched = set()
     possibly_sent_targets = set()
-    send_capabilities = cloud_send_capabilities(cfg_dict)
 
     def send_capable():
         if send_capabilities["worker"]:

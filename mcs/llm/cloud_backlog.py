@@ -411,7 +411,7 @@ def worker(parent, *, index=None, context_only=False):
                     continue
                 settings = cloud_inference.resolve_cloud_settings(cfg)
                 _note_provider(provider_seen, settings)
-                routes = cloud_backlog_pool.backlog_routes(cfg, settings, worker=True)
+                routes = cloud_backlog_pool.backlog_routes(cfg, settings, worker=True, root=HOME)
                 if last_held_route not in routes:
                     last_held_route = None
                 if index is not None:
