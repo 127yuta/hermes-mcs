@@ -17,6 +17,7 @@ import pharmacy_directions as directions
 import pharmacy_dosage
 from pharmacy_dosage import with_unit
 import pharmacy_instruction_diff as instruction_diff
+import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
 import pharmacy_sources as sources
@@ -57,6 +58,27 @@ def _supplements(direction):
     return "、".join(map(shown, direction["supplements"]))
 
 
+def registered_lines(rx):
+    """旧版は同じ版の紙と一意に照合できた内訳だけに、保存行を変えずに時点を添える。"""
+    lines = rx["lines"]
+    if not rx.get("paper_origin"):
+        return lines
+    return [{**line, "portion_codes": codes} if any(codes) and not line.get("portion_codes") else line
+            for line, codes in zip(lines, paper.registered_codes(rx), strict=True)]
+
+
+def _portion_codes(line):
+    codes = line.get("portion_codes") or ()
+    return tuple(codes) if any(codes) and (line.get("dosage") or {}).get("portions") else ()
+
+
+def _portion_text(amount, code):
+    # A literal code may itself be the word we use to mark an empty slot.
+    if code == "空欄":
+        return f"{amount}（時点コード「空欄」）"
+    return f"{amount}（時点コード {code or '空欄'}）"
+
+
 def _dose_fields(line):
     """Keep the recorded decimal/fraction and unit together. Do not infer anything from the usage text."""
     dosage = line["dosage"]
@@ -67,7 +89,11 @@ def _dose_fields(line):
     if dosage["single"]:
         fields["single"] = with_unit(dosage["single"], unit)
     if dosage["portions"]:
-        fields["portions"] = "・".join(with_unit(part, unit) for part in dosage["portions"])
+        amounts = [with_unit(part, unit) for part in dosage["portions"]]
+        # 221 の各欄は同じ位置の量に対応する。空欄を詰めたり用法から時点名を推定したりしない。
+        if codes := _portion_codes(line):
+            amounts = [_portion_text(amount, code) for amount, code in zip(amounts, codes, strict=True)]
+        fields["portions"] = "・".join(amounts)
     if dosage["potency"] == "2":
         fields["potency"] = "力価"
     if dosage["conversion"]:
@@ -259,10 +285,10 @@ def _number_duplicates(lines):
             for pos, line in enumerate(lines, 1)]
 
 
-def _rps(rx):
+def _rps(rx, lines):
     """The rp-form lines grouped by rp, prepared and with duplicates numbered, and those numbered lines."""
     # Keep references in preparation instructions and the corresponding drug rows identical.
-    named = _number_duplicates(rx["lines"])
+    named = _number_duplicates(lines)
     rps = {}
     for pos, line in enumerate(named, 1):
         rps.setdefault(line["rp_no"], []).append(_prepared_line(rx, pos, line))
@@ -271,10 +297,10 @@ def _rps(rx):
 
 def _body_texts(rx):
     """The drug part: rp by rp for the rp form, else one drug per line as before 0020."""
-    lines = rx["lines"]
+    lines = registered_lines(rx)
     if not rp.is_rp_form(lines):
         return [_line_text(_prepared_line(rx, pos, line)) for pos, line in enumerate(lines, 1)]
-    rps, named = _rps(rx)
+    rps, named = _rps(rx, lines)
     return [_rp_text(number, lines) for number, lines in rps.items()] + _prep_texts({**rx, "lines": named})
 
 
@@ -313,9 +339,10 @@ def document_lines(rx):
 
     The note is left out: it is the pharmacy's own memo, not part of what was prescribed."""
     out = _head_texts(rx)
-    if not rp.is_rp_form(rx["lines"]):
-        return out + [_line_text(_prepared_line(rx, pos, line)) for pos, line in enumerate(rx["lines"], 1)]
-    rps, named = _rps(rx)
+    lines = registered_lines(rx)
+    if not rp.is_rp_form(lines):
+        return out + [_line_text(_prepared_line(rx, pos, line)) for pos, line in enumerate(lines, 1)]
+    rps, named = _rps(rx, lines)
     for number, lines in rps.items():
         out.extend(_rp_document_lines(number, lines))
     groups, kept_out, mixes = _prep_parts({**rx, "lines": named})
@@ -334,7 +361,7 @@ def _selected_line(rx, position):
 def line_text(rx, position):
     """One drug line of the prescription as copyable text; ``position`` counts the lines from 1."""
     _selected_line(rx, position)
-    line = _number_duplicates(rx["lines"])[position - 1]
+    line = _number_duplicates(registered_lines(rx))[position - 1]
     text = _line_text(_prepared_line(rx, position, line, single=True))
     return f"{_voided_head(rx)}\n{text}" if rx["voided_at"] is not None else text
 
@@ -455,7 +482,7 @@ def _same_direction(old, line, *, normalize_usage=False):
         left, right = _comparison_key(left), _comparison_key(right)
         prior = {**prior, "supplements": _instruction_supplements(prior)}
         current = {**current, "supplements": _instruction_supplements(current)}
-    return (prior == current
+    return (prior == current and _portion_codes(old) == _portion_codes(line)
             and left == right and all(old.get(key) == line.get(key) for key in
                                      ("timings", "per_day", "interval_days", "route", "administration")))
 
@@ -726,7 +753,7 @@ def _course_details(previous, current, generics, ignored=(), *, include_line_pai
     The folded name pairs before the base surface: it is strictly stronger evidence, and pairing a
     strength variant first would invent a false change. For electronic rows, prefer unique matching
     instructions within a stage. Show the unresolved alternatives instead of guessing a change."""
-    before, after = list(previous["lines"]), list(current["lines"])
+    before, after = list(registered_lines(previous)), list(registered_lines(current))
     previous_mixes, current_mixes = previous.get("mixes", ()), current.get("mixes", ())
     previous_groups, current_groups = previous.get("prep_groups", ()), current.get("prep_groups", ())
     with_instructions = (previous.get("patient_id") == current.get("patient_id")
@@ -1061,6 +1088,26 @@ def compared_courses(db, patient_id, limit):
                    for rx, key, previous, other in page)
 
 
+def _history_differences(previous, current, comparison, limit=8):
+    """履歴の上限を超えるときも、追加指示の案内と各回の時点の変更を優先して残す。"""
+    texts = display_differences(comparison)
+    count = len(texts)
+    if count <= limit:
+        return texts, count
+    # Only select rows for this short view. The complete review keeps one text per mark in its original order.
+    offset = count - len(comparison["differences"])
+    keep = set(range(offset))
+    before, after = registered_lines(previous), registered_lines(current)
+    for i, mark in enumerate(comparison["marks"]["lines"], offset):
+        if any(field["key"] == "portions" for field in mark["fields"]):
+            old = before[mark["previous_position"] - 1]
+            new = after[mark["position"] - 1]
+            if _portion_codes(old) != _portion_codes(new):
+                keep.add(i)
+    selected = sorted(range(count), key=lambda i: i not in keep)[:limit]
+    return [texts[i] for i in sorted(selected)], count
+
+
 def timeline_events(db, patient_id, *, limit=14):
     """A patient's prescription history as date-precision events for a chronological care-board view.
 
@@ -1076,7 +1123,7 @@ def timeline_events(db, patient_id, *, limit=14):
             selection = select_comparison(db, rx)
         else:
             selection = _selection_result(key, previous, other)
-        differences = display_differences(comparison)
+        differences, difference_count = _history_differences(previous, rx, comparison)
         body = _body_texts(rx)
         events.append({
             "kind": "prescription",
@@ -1097,8 +1144,8 @@ def timeline_events(db, patient_id, *, limit=14):
             "previous": reference(previous),
             "unchosen": selection["unchosen"],
             "comparison_caution": _comparison_caution(previous, rx),
-            "differences": differences[:8],
-            "difference_count": len(differences),
+            "differences": differences,
+            "difference_count": difference_count,
             "lines": body[:3] if selection["state"] != "ok" or not differences else [],
             "body_line_count": len(body),
         })

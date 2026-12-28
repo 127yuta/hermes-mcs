@@ -209,12 +209,13 @@ def _course_changes(previous, current, renames):
     if any(line.get("unreadable_direction") for line in previous["lines"] + current["lines"]):
         return None
     before = []
-    for line in previous["lines"]:
+    # Resolve legacy 221 slots against each edition's own product before applying a display-only switch.
+    for line in pharmacy_copy.registered_lines(previous):
         after = renames.get(drug_key(line))
         before.append(line if after is None else
                       {**line, **{field: after.get(field) for field in ("drug_name", "code_system", "drug_code")}})
     compare_instructions = bool(previous.get("instructions") or current.get("instructions"))
-    found = pharmacy_copy.compare_details(before, current["lines"], previous_mixes=previous["mixes"],
+    found = pharmacy_copy.compare_details(before, pharmacy_copy.registered_lines(current), previous_mixes=previous["mixes"],
                                           current_mixes=current["mixes"], previous_groups=previous["prep_groups"],
                                           current_groups=current["prep_groups"], ignored=IGNORED,
                                           include_line_pairs=compare_instructions)
