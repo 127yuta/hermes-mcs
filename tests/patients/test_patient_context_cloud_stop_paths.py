@@ -291,9 +291,16 @@ def test_local_continuation_never_redoes_a_unit_whose_checkpoint_was_lost(runtim
                           (json.dumps({**content, 'cursor': 1}, ensure_ascii=False), row['artifact_id']))
     chunks = [tuple(item) for item in ledger.db.execute(
         'SELECT artifact_id,content,meta FROM artifacts WHERE kind=? ORDER BY artifact_id', (state.CHUNK,))]
+    usage = _usage(ledger)
     outcome = step(runtime, cfg=cfg)
     # A stored unit is not a new right to run it again: the source is held for a person.
     assert (outcome['status'], outcome['reason']) == ('failed', 'patient_context_original_unit_unverified'), outcome
+    held, binding = _scan_rows(ledger)[-1]
+    assert held['held'] and binding['local_fallback'] is True
+    assert binding['route_provider'] == meta['route_provider']
+    step(runtime, cfg=cfg)
+    assert _scan_rows(ledger)[-1] == (held, binding)
+    assert _usage(ledger) == usage
     assert len(_local_sources(local_calls)) == 2
     assert [tuple(item) for item in ledger.db.execute(
         'SELECT artifact_id,content,meta FROM artifacts WHERE kind=? ORDER BY artifact_id', (state.CHUNK,))] == chunks
