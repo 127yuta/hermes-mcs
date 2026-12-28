@@ -108,6 +108,81 @@ async function checkPharmacyProblems() {
 
 module.exports = [whenPharmacy(collected("1580 課題の根拠を開いて戻り、患者・職員の切替で破棄する", checkPharmacyProblems))];
 
+async function linkedPrescription() {
+  const model = vm.runInContext("hc", sandbox), previous = {...model}, api = sandbox.patientApi;
+  const problem = {problem_id: 4, title: "合成の服用時点", version: 5, status: "tracking"};
+  const ref = {kind: "prescription", source_id: 6, row_key: 2, source_version: "3"};
+  const link = {...ref, link_id: 9, relation: "prescription", situation: "合成薬", occurred: "2026-01-01"};
+  const line = {position: 2, drug_name: "合成薬", dose: "2錠", usage: "夕食後", days: 14};
+  const original = {patient_id: 1, prescription_id: 6, version: 3, issued_on: "2026-01-01", institution: "合成医院",
+    lines: [{...line, position: 1, usage: "朝食後"}, line], rp_numbers: [1, 2]};
+  const target = {...original, position: 2, line};
+  const item = {change_kind: "stop", reason_kind: "explicit", confirmation: "confirmed", state: "current",
+    prescription_version: 3, position: 2, pair: {before: target, after: null}, created_at: 1795018700, recorder: "合成記録者",
+    cause_id: 8, target_version: 4, source_field: "note", source_quote: "合成の変更理由", speaker: "合成話者", stated_on: "2026-01-01"};
+  const reasons = {items: [item], sources: [{cause_id: 8, version: 4, visit_id: 7, visit_date: "2026-01-01",
+    fields: {note: "合成の変更理由を確認した。"}}]};
+  const source = {...ref, original, linked_at: 1795018702, change_reasons: reasons};
+  const reads = [];
+  let answer = source;
+  sandbox.patientApi = async (route, params) => {
+    reads.push({route, ...params});
+    if (route === "hc/pharmacy/problems") return {items: [problem], closed_count: 0};
+    if (route === "hc/pharmacy/problem") return {problem, items: [link], confirmed_at: 1795018702};
+    return {source: answer};
+  };
+  Object.assign(model, {patient: 1, actor: 1, scope: "all", resident: true, readOnly: true,
+    staff: [{staff_id: 1, active: true, qualifications: ["pharmacy.pharmacist"]}],
+    patientIdentity: {patient_id: 1, caution_note: "現在だけの注意"}});
+  const box = sandbox.pharmacyProblems(1, () => true);
+  document.body.append(box);
+  try {
+    await button(box, "課題を開く").onclick();
+    await button(box, problem.title).onclick();
+    assert.match(content(box), /処方6・第3版・2行目/);
+    assert.doesNotMatch(content(box), /合成の変更理由/);
+    const open = button(box, "原文を開く");
+    await open.onclick();
+    assert.equal(reads.length, 3);
+    assert.deepEqual(reads[2], {route: "hc/pharmacy/problem-sources", patient: 1, id: 4, version: 5, link: 9});
+    const detail = box.querySelector(".hc-form-row");
+    assert.match(content(detail), /関連付けた処方行.*第3版.*2行目.*夕食後.*変更理由.*関連付け時.*合成の変更理由.*合成話者/s);
+    assert.match(content(detail), /訪問メモの原文.*変更理由に戻る.*現在の患者の注意事項.*現在だけの注意.*朝食後/s);
+    assert.equal(button(detail, "変更理由を追加"), null);
+    assert.equal(button(detail, "この理由を撤回"), null);
+    button(detail, "経過に戻る").onclick();
+    assert.equal(document.activeElement, open);
+    assert.doesNotMatch(content(box), /合成の変更理由/);
+    for (const [change_reasons, expected] of [[{items: [], sources: []}, /変更理由.*記録なし/s],
+      [{...reasons, items: [{...item, reason_kind: "related", source_field: null, source_quote: null}]},
+        /変更理由.*記録なし.*関連する出来事のみ/s],
+      [null, /変更理由を参照できません/], [{...reasons, items: [{...item, state: "unavailable"}]}, /再確認が必要/],
+      [{...reasons, items: [{...item, state: "withdrawn"}]}, /撤回済み/]]) {
+      answer = {...source, change_reasons};
+      await open.onclick();
+      const row = content(box.querySelector(".hc-form-row"));
+      assert.match(row, expected);
+      assert.doesNotMatch(row, /合成の変更理由|合成話者|訪問メモの原文/);
+      button(box, "経過に戻る").onclick();
+    }
+    answer = source;
+    await open.onclick();
+    model.staff[0].qualifications = [];
+    box.refreshActorRead();
+    assert.doesNotMatch(content(box), /合成の変更理由|合成話者/);
+    model.staff[0].qualifications = ["pharmacy.pharmacist"];
+    for (const patch of [{row_key: 1}, {original: {...original, patient_id: 2}}, {original: {...original, version: 4}},
+      {change_reasons: {...reasons, items: [{...item, created_at: source.linked_at + 1}]}}]) {
+      assert.throws(() => sandbox.problemOriginal({...source, ...patch}, 1, link), {code: "version_conflict"});
+    }
+  } finally {
+    box.remove();
+    sandbox.patientApi = api;
+    Object.assign(model, previous);
+  }
+}
+module.exports.push(whenPharmacy(collected("1580 処方の同じ版・行で関連付け時の理由と未記録、参照不可を分ける", linkedPrescription)));
+
 async function lateProblemRead(mode) {
   const model = vm.runInContext("hc", sandbox), previous = {...model}, api = sandbox.patientApi;
   const problem = {problem_id: 3, title: "合成の課題", version: 2, status: "tracking"};

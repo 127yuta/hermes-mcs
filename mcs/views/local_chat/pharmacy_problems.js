@@ -18,10 +18,42 @@ function problemRevision(item) {
   return changes.join("");
 }
 
-function problemOriginal(source, patient) {
+function problemOriginal(source, patient, linked = null) {
   const original = source.original;
   if (source.kind === "record") return pharmacyRecordContents(original);
-  if (source.kind === "prescription") return el("div", null, "", el("strong", `関連する薬は${source.row_key}行目`), rxReadView(original));
+  if (source.kind === "prescription") {
+    const line = original?.lines?.find(row => row.position === source.row_key);
+    if (!line || original.patient_id !== (patient ?? hc.patient) || original.prescription_id !== source.source_id ||
+        String(original.version) !== source.source_version || original.voided_at != null ||
+        (linked && (linked.source_id !== source.source_id || linked.row_key !== source.row_key ||
+          linked.source_version !== source.source_version))) throw Object.assign(new Error(), {code: "version_conflict"});
+    const selected = {...original, position: source.row_key, line};
+    const detail = el("div", null, "rx-change-reasons",
+      el("h5", linked ? "関連付けた処方行" : "選択した処方行"), el("p", rxChangeLine(selected), "hc-note"));
+    if (linked) {
+      const data = source.change_reasons;
+      detail.append(el("h5", `変更理由（${postTime(source.linked_at)}の関連付け時）`));
+      if (!hc.resident || !rxProfession() || !data) detail.append(problemNote("変更理由を参照できません。"));
+      else {
+        if (data.items.every(item => item.reason_kind === "related" && ["current", "historical"].includes(item.state))) {
+          detail.append(el("p", "記録なし"));
+        }
+        for (const item of data.items) {
+          const target = item.pair.after || item.pair.before;
+          if (item.prescription_version !== original.version || item.position !== source.row_key ||
+              target.prescription_id !== source.source_id || target.version !== original.version ||
+              target.position !== source.row_key || !Number.isFinite(item.created_at) ||
+              !Number.isFinite(source.linked_at) || item.created_at > source.linked_at) {
+            throw Object.assign(new Error(), {code: "version_conflict"});
+          }
+          detail.append(rxReasonEntry({...data, selected}, item, null, null, false));
+        }
+      }
+    }
+    const view = rxReadView(original);
+    detail.append(el("h5", view.querySelector(".rx-patient-caution") ? "処方全体と現在の患者の注意事項" : "処方全体"), view);
+    return detail;
+  }
   if (source.kind === "visit") return kv([["訪問", recordVisitLabel(original)], ["目的", visitPurposeText(original)], ["メモ", original.note || "記録なし"]]);
   if (source.kind === "post") return el("p", source.situation, "post-body");
   const details = kv([[source.kind === "inquiry" ? "根拠" : "申し送り", source.situation || "記録なし"],
@@ -37,7 +69,9 @@ function pharmacyProblems(patientId, current) {
   section.dataset.registerSection = "problems";
   section.classList.add("actor-restricted");
   let generation = 0, owner = hc.actor, listOffset = 0, closed = false;
-  const canEdit = () => hc.resident && !hc.readOnly && rxProfession();
+  const pharmacist = () => hc.resident && rxProfession();
+  let qualified = pharmacist();
+  const canEdit = () => !hc.readOnly && pharmacist();
   const reset = () => {
     generation++;
     listOffset = 0;
@@ -45,7 +79,7 @@ function pharmacyProblems(patientId, current) {
     body.replaceChildren(problemButton("課題を開く", () => list()));
   };
   section.refreshActor = section.refreshActorRead = () => {
-    if (owner !== hc.actor) {owner = hc.actor; reset();}
+    if (owner !== hc.actor || qualified !== pharmacist()) {owner = hc.actor; qualified = pharmacist(); reset();}
   };
   const active = () => current() && section.isConnected && hc.patient === patientId && scopeAllowsPatient(patientId);
   const guard = () => {
@@ -339,7 +373,8 @@ function pharmacyProblems(patientId, current) {
           const readOriginal = () => load(original,
             () => read("problem-sources", {id, version: problem.version, link: item.link_id}),
             answer => {
-              original.replaceChildren(heading(type + "の原文"), back, problemOriginal(answer.source, patientId));
+              if (answer.source.kind !== item.kind) throw Object.assign(new Error(), {code: "version_conflict"});
+              original.replaceChildren(heading(type + "の原文"), back, problemOriginal(answer.source, patientId, item));
               if (document.activeElement === open) back.focus();
             }, readOriginal);
           open.focus({preventScroll: true});
@@ -351,6 +386,7 @@ function pharmacyProblems(patientId, current) {
           operation(problem, "unlink", "関連付けを解除", [], {}, () => ({link_id: item.link_id, expected_link_version: item.version}),
             [["根拠", [type, relation, item.occurred, item.situation].filter(Boolean).join("　")]], item.stale ? item.kind : null)), "text-button"));
         const date = el("div", null, "", el("strong", type === relation ? type : type + "・" + relation),
+          !item.stale && item.kind === "prescription" ? problemNote(`処方${item.source_id}・第${item.source_version}版・${item.row_key}行目`) : null,
           item.stale ? null : [problemNote(`発生　${problemWhen(item.occurred)}`), problemNote(`記録　${problemWhen(item.recorded)}`)]);
         const cells = item.stale ? [date, problemRevision(item), "", "", actions] :
           [date, item.situation || "記録なし", item.action || "記録なし", item.result || "記録なし", actions];

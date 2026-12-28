@@ -9099,6 +9099,10 @@
     "pharmacy_history.js": [
      "rxReadView"
     ],
+    "pharmacy_change_reasons.js": [
+     "rxChangeLine",
+     "rxReasonEntry"
+    ],
     "pharmacy_records.js": [
      "pharmacyRecordContents",
      "recordVisitLabel"
