@@ -1,7 +1,7 @@
 "use strict";
 const vm = require("node:vm"), assert = require("node:assert/strict");
 const {Element, document, sandbox, content, button, tick, storageUses} = require("../runtime");
-const {collected} = require("../registry");
+const {collected, whenPharmacy} = require("../registry");
 
 const version = id => ({document_id: id, patient_id: 3, kind: "nursing.note", status: "confirmed",
   confirmed_version: 1, version: 4, digest: "合成の版", current: true, form: [{item: "memo", label: "所見"}],
@@ -370,7 +370,10 @@ async function checkUnjudgedVisitReportAndViewerLink() {
   });
 }
 
-module.exports = [checkDocumentReviewAnswers, checkDocumentReviewRetryAndConflict,
-  checkBundleNamesExcludedDocuments, checkOutputReceiptAndRetry, checkDraftPosition, checkScheduleBeforeIssue,
-  checkRecipientOutputPrecheckFlow, checkDailyVisitsPrecheckFlow, checkUnjudgedVisitReportAndViewerLink]
-  .map(test => collected("719 " + test.name, test));
+module.exports = [
+  ...[checkDocumentReviewAnswers, checkDocumentReviewRetryAndConflict,
+    checkBundleNamesExcludedDocuments, checkOutputReceiptAndRetry, checkDraftPosition, checkScheduleBeforeIssue,
+    checkRecipientOutputPrecheckFlow, checkDailyVisitsPrecheckFlow]
+    .map(test => collected("719 " + test.name, test)),
+  whenPharmacy(collected("719 " + checkUnjudgedVisitReportAndViewerLink.name, checkUnjudgedVisitReportAndViewerLink)),
+];

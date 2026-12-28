@@ -3,12 +3,12 @@
 Object.assign(HC_ERRORS, {
   coverage_migration_pending: "薬局の記録の移行が済んでいません。薬局を有効にすると登録できます。",
 });
-const PHARMACY_COVERAGE = {...COVERAGE_PERIOD, request: coverageRequest("pharmacy/coverage"),
+const PHARMACY_COVERAGE = {...COVERAGE_PERIOD, draftScope: "pharmacy", request: coverageRequest("pharmacy/coverage"),
   effects: (row, next) => row.kind === "care" && ["kind", "care_level", "started_on", "cert_valid_until"].some(key => next[key] !== row[key]) ?
     [["請求・集金", next.kind === "care"
       ? "確認済みの証と内容が変わると、この期間の請求と回収を保留します。訂正後に証を再確認してください。"
       : "この期間は、介護保険証を確認しなくても請求と回収を記録できます。申請日・区分変更日以降の分は、その後に証を確認するまで保留のままです。"]] : []};
-const COUNT_EXCEPTION = {name: "回数の例外", add: "＋ 回数の例外を付ける", insurance: false,
+const COUNT_EXCEPTION = {name: "回数の例外", add: "＋ 回数の例外を付ける", insurance: false, draftScope: "pharmacy",
   status: active => active ? "あり" : "登録なし",
   request: ({patientId, row, values, endOnly}) => {
     if (!row) return {op: "pharmacy/count-exception.create", body: {patient: patientId, values}};

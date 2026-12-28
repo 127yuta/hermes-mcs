@@ -1052,3 +1052,43 @@ async function afterSave(save, message, refresh) {
     message.dataset.tone = "warn"; message.textContent = "保存しました。画面を更新できませんでした。もう一度更新して記録を確かめてください。";
   } finally {save.disabled = false;}
 }
+
+// A "＋ …" button and its new-record form. The form is built on first open; collapsing only hides it, so a draft
+// survives; a successful save (close) or 「取り消す」 discards it.
+function adder(label, makeForm, open = false) {
+  const area = el("div", null, "hc-adder"), button = el("button", label, "button"); button.type = "button";
+  const show = visible => {
+    if (visible && !area.firstChild) {
+      const discard = el("button", "取り消す", "text-button", {type: "button"});
+      discard.onclick = () => leaveEditors(area, () => {close(); button.focus();}, {closing: true});
+      area.append(makeForm(), discard);
+    }
+    area.hidden = !visible; button.setAttribute("aria-expanded", String(visible));
+  };
+  const close = () => {area.replaceChildren(); show(false);};
+  area.reveal = () => show(true);
+  area.close = close;
+  button.onclick = () => {
+    show(area.hidden);
+    // Only a deliberate open moves focus. Mounting a saved draft must not interrupt typing elsewhere.
+    if (!area.hidden) area.firstChild?.focusEntry?.();
+  };
+  show(open);
+  return {button, area, close};
+}
+// A person can discard a pending form and start another during either the write or the read-back.
+function sectionAdder(label, makeForm, reload) {
+  let generation = 0;
+  const add = adder(label, () => {
+    const opened = ++generation;
+    return makeForm(async record => {
+      const refreshed = await reload(record);
+      if (opened !== generation || refreshed === false) return;
+      // Saving took the focus off the form that goes now. A reader who has moved on is left alone.
+      const held = document.activeElement === document.body || add.area.contains(document.activeElement);
+      add.close();
+      if (held) add.button.focus({preventScroll: true});
+    });
+  });
+  return add;
+}

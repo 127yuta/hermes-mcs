@@ -2374,3 +2374,6 @@ function postCollabButtons(row, room) {
   wrap.append(msgBtn, taskBtn);
   return wrap;
 }
+state.onPollNotifications = (...args) => pollNotifications(...args);
+hcNav.startNotificationCenter = (...args) => startNotificationCenter(...args);
+hcNav.notifUnread = () => notifState.actor === hc.actor && notifState.unreadTotal;

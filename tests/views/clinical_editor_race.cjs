@@ -33,7 +33,7 @@ const ctx = vm.createContext({
   sharedPdfNotice: () => "", fileForm: (_, rules, saved) => form(saved),
 });
 for (const [file, names] of Object.entries({
-  homecare: ["adder", "sectionAdder"], record_forms: ["preserveEditors", "patientRecordSection"],
+  record_forms: ["adder", "sectionAdder", "preserveEditors", "patientRecordSection"],
   clinical: ["renderAllergies", "refreshAllergyGroups", "clinicalSections"], patient_files: ["filesCard"],
 })) for (const name of names) vm.runInContext(extract(file, name), ctx);
 

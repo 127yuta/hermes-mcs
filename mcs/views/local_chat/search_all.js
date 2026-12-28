@@ -993,3 +993,5 @@ function careSearchSection(current, close = null) {
   start();
   return {box, input, cancel, reset: start, resume};
 }
+hcNav.checkCareSearchScope = (...args) => checkCareSearchScope(...args);
+hcNav.installCareSearch = (...args) => installCareSearch(...args);

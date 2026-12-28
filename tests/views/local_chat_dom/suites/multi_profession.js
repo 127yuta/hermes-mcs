@@ -1,0 +1,430 @@
+"use strict";
+// Multi-profession extensibility proof: registers a synthetic second profession ("nursing")
+// exclusively via hc.registerModule(...) and verifies that core JS modules (homecare_registry,
+// homecare, patient_sheet, visit_run, document_review, document_editor, patient_profile,
+// statistics, staff) operate without pharmacy JS loaded and without editing core files.
+const vm = require("node:vm"), assert = require("node:assert/strict");
+const {Element, document, sandbox, content, button, tick, settle, reply} = require("../runtime");
+const {collected} = require("../registry");
+
+async function withSyntheticNursing(body) {
+  const run = code => vm.runInContext(code, sandbox);
+  const hc = run("hc");
+  const saved = {
+    modules: {...hc.modules},
+    meta: hc.meta,
+    actor: hc.actor,
+    patient: hc.patient,
+    scope: hc.scope,
+    officeWide: hc.officeWide,
+    resident: hc.resident,
+    enabled: hc.enabled,
+    mode: hc.mode,
+    view: hc.view,
+    csrf: hc.csrf,
+    staff: hc.staff,
+    deniedCodes: hc.deniedCodes && [...hc.deniedCodes],
+    api: sandbox.api,
+    patientApi: sandbox.patientApi,
+    hcPost: sandbox.hcPost,
+    fetch: sandbox.fetch,
+    lookups: new Set(run("LOOKUPS")),
+    datedOps: new Set(run("DATED_OPS")),
+    countsKept: new Set(run("COUNTS_KEPT")),
+    legacyModes: {...run("LEGACY_MODE_MAP")},
+    errors: {...run("HC_ERRORS")},
+    auditReports: {...run("hcAuditOutputs.reports")},
+    auditCopies: {...run("hcAuditOutputs.copies")},
+    auditFieldsets: {...run("hcAuditOutputs.fieldsets")},
+  };
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    // Isolate hc.modules completely so even in full mode, NO pharmacy module is present.
+    hc.modules = {};
+    hc.meta = {
+      modules: [{name: "nursing", label: "訪問看護"}],
+      qualifications: {"core.nurse": "看護師"},
+      roles: {"nursing.primary_nurse": {label: "主担当看護師"}},
+      visit_kinds: {"nursing.home_visit": "訪問看護", "core.other": "その他の訪問"},
+      visit_purposes: {"core.purpose.check": "状態観察"},
+      purpose_labels: {"core.purpose.check": "状態観察"},
+      drafters: {"nursing.visit_report": "訪問看護報告書"},
+      write_level: "clinical_confirm",
+    };
+    hc.enabled = true;
+    hc.actor = 1;
+    hc.patient = 701;
+    hc.scope = "all";
+    hc.officeWide = true;
+    hc.resident = true;
+    hc.csrf = "synthetic-nursing";
+    hc.staff = [{staff_id: 1, name: "合成 看護", active: true, qualifications: ["core.nurse"]}];
+    return await body({hc, run, host});
+  } finally {
+    host.remove();
+    hc.modules = saved.modules;
+    hc.meta = saved.meta;
+    hc.actor = saved.actor;
+    hc.patient = saved.patient;
+    hc.scope = saved.scope;
+    hc.officeWide = saved.officeWide;
+    hc.resident = saved.resident;
+    hc.enabled = saved.enabled;
+    hc.mode = saved.mode;
+    hc.view = saved.view;
+    hc.csrf = saved.csrf;
+    hc.staff = saved.staff;
+    hc.deniedCodes = saved.deniedCodes;
+    sandbox.api = saved.api;
+    sandbox.patientApi = saved.patientApi;
+    sandbox.hcPost = saved.hcPost;
+    sandbox.fetch = saved.fetch;
+    for (const [name, original] of [["LOOKUPS", saved.lookups], ["DATED_OPS", saved.datedOps], ["COUNTS_KEPT", saved.countsKept]]) {
+      const set = run(name);
+      set.clear();
+      for (const item of original) set.add(item);
+    }
+    for (const [name, original] of [
+      ["LEGACY_MODE_MAP", saved.legacyModes],
+      ["HC_ERRORS", saved.errors],
+      ["hcAuditOutputs.reports", saved.auditReports],
+      ["hcAuditOutputs.copies", saved.auditCopies],
+      ["hcAuditOutputs.fieldsets", saved.auditFieldsets],
+    ]) {
+      const target = run(name);
+      for (const key of Object.keys(target)) delete target[key];
+      Object.assign(target, original);
+    }
+  }
+}
+
+async function checkRegistryAndAuditHooks() {
+  await withSyntheticNursing(async ({hc, run}) => {
+    const el = sandbox.el;
+    hc.registerModule("nursing", {
+      label: "訪問看護",
+      officeLabel: "訪問看護ステーション",
+      errors: {nursing_order_missing: "訪問看護指示書が未登録です。"},
+      deniedCodes: ["nursing_order_missing"],
+      lookupOps: ["nursing/care.preview"],
+      datedOps: ["nursing/report.issue"],
+      legacyTabs: {nursing: {screen: "patients"}},
+      auditReports: {"nursing.report": "訪問看護報告書"},
+      auditCopyFormatters: {nursing_vital: v => `バイタル: ${v}`},
+      auditFieldsets: {nursing_plan: [["goal", "看護目標"]]},
+    });
+
+    assert.deepEqual(hc.enabledModules().map(m => m.name), ["nursing"]);
+    assert.equal(hc.moduleForKind("nursing.home_visit")?.name, "nursing");
+    assert.equal(hc.moduleForKind("nursing.visit_report")?.name, "nursing");
+    assert.equal(hc.moduleForKind("other.visit"), null);
+    assert.equal(hc.officeLabel(), "訪問看護ステーション");
+    assert.equal(run('LOOKUPS.has("nursing/care.preview")'), true);
+    assert.equal(run('COUNTS_KEPT.has("nursing/care.preview")'), true);
+    assert.equal(run('DATED_OPS.has("nursing/report.issue")'), true);
+    assert.equal(run('COUNTS_KEPT.has("nursing/report.issue")'), true);
+    assert.deepEqual(run('LEGACY_MODE_MAP.nursing'), {screen: "patients"});
+    assert.equal(run('HC_ERRORS.nursing_order_missing'), "訪問看護指示書が未登録です。");
+    assert.equal(run('hcAuditOutputs.reports["nursing.report"]'), "訪問看護報告書");
+    assert.equal(run('hcAuditOutputs.copies.nursing_vital("36.5℃")'), "バイタル: 36.5℃");
+
+    // Without officeLabel override on module or meta, default is neutral "事業所".
+    delete hc.modules.nursing.officeLabel;
+    assert.equal(hc.officeLabel(), "事業所");
+    assert.ok(el);
+  });
+}
+
+async function checkPatientSheetAndPrevisitHooks() {
+  await withSyntheticNursing(async ({hc, run, host}) => {
+    const el = sandbox.el;
+    const calls = [];
+    hc.registerModule("nursing", {
+      label: "訪問看護",
+      sheetJumpLabel: "看護記録",
+      sheet(part) {
+        calls.push(["sheet", part.order_status]);
+        return el("section", `看護指示状況: ${part.order_status}`, "nursing-sheet");
+      },
+      stateReview(patientId) {
+        calls.push(["stateReview", patientId]);
+        return el("button", "看護状態を照合", "button", {type: "button"});
+      },
+      evidenceSources: {nursing_record: "看護記録"},
+      evidenceSearch: {placeholder: "看護記録・MCS投稿を検索", prompt: "看護記録とMCS投稿から探します。"},
+      sectionSummary(data) {
+        calls.push(["sectionSummary", data.kind]);
+        return el("p", "看護サマリー: 異常なし", "nursing-summary");
+      },
+      stateBrief(patientId, comparison) {
+        calls.push(["stateBrief", patientId, comparison.summary]);
+        return el("p", `看護比較: ${comparison.summary}`, "nursing-state-brief");
+      },
+      deferBriefDigest(box, data) {
+        calls.push(["deferBriefDigest", data.digest_state]);
+        box.append(el("p", `看護ダイジェスト: ${data.digest_state}`, "nursing-digest"));
+      },
+      onsiteChecks(patient, visit) {
+        calls.push(["onsiteChecks", patient.patient_id, visit.visit_id]);
+        return el("div", "看護確認項目: 創部観察", "onsite-checks nursing-checks");
+      },
+      outcomeSection(patientId, _current, carryoverIds) {
+        calls.push(["outcomeSection", patientId, carryoverIds.length]);
+        return el("p", `看護フォロー結果 (${carryoverIds.length}件)`, "nursing-outcome");
+      },
+      previsit(patientId) {
+        calls.push(["previsit", patientId]);
+        return {
+          title: "訪問看護の事前確認",
+          nodes: [el("p", "指示書期限: 有効")],
+          check: el("p", "バイタル変動なし"),
+          carry: el("p", "前回からの継続処置あり"),
+        };
+      },
+    });
+
+    // 1. patient_sheet: sheetOverview + completeSheet integrate sheetJumpLabel, sheet, stateReview, evidenceSearch.
+    const sheetData = {
+      patient: {patient_id: 701, name: "合成 看護太郎", status: "active", version: 1, conditions: [], allergies: {items: [], none: {}}},
+      mcs: {}, team: [], keypersons: [], visits: [], next_visits: [], recent_visits: [], absences: [], files: [], file_rules: {limit: 5},
+      modules: {nursing: {order_status: "有効（今月末まで）"}},
+    };
+    const shell = run("sheetOverview")(sheetData, () => true);
+    run("completeSheet")(shell, sheetData, () => true, {on_hold: 0}, null);
+    host.append(shell.grid);
+    await tick();
+    const sheetText = content(shell.grid);
+    assert.match(sheetText, /看護記録/);
+    assert.match(sheetText, /看護指示状況: 有効（今月末まで）/);
+    assert.match(sheetText, /看護状態を照合/);
+    assert.match(sheetText, /この患者の記録を検索/);
+
+    // 2. patient_sheet: previsitCheck integrates previsit, onsiteChecks, stateBrief, deferBriefDigest, outcomeSection.
+    const briefCard = key => ({key, title: `合成 — ${key}`, items: [], notes: [], page: 0, pages: 1,
+      total: 0, shown: 0, empty: "該当なし"});
+    sandbox.patientApi = async kind => {
+      if (kind === "hc/sheet-brief") {
+        return {
+          patient_id: 701,
+          mcs: {project_id: 901, kind: "patient_room", since: 1793490000, comparison_visit: {visit_id: 88, version: 1}},
+          data: {
+            since: 1793490000,
+            snapshot: {generation_id: "g1", generated_at: 1793491200},
+            sections: [briefCard("changes"), briefCard("replies"), briefCard("signals")],
+            state_comparison: {summary: "SpO2安定"},
+            digest: [{id: 1}],
+            digest_state: "ready",
+          },
+        };
+      }
+      if (kind === "hc/visit-carryovers") {
+        return {items: [
+          {carryover_id: 55, patient_id: 701, state: "open", from_visit_id: 4, from_visit_date: "2026-12-20",
+            body: "褥瘡処置を確認", target_id: 88, target_version: 1, order: "earlier"},
+        ]};
+      }
+      return {items: []};
+    };
+    sandbox.api = sandbox.patientApi;
+    const pre = run("previsitCheck")(
+      {patient_id: 701, name: "合成 看護太郎"},
+      {visit_id: 88, patient_id: 701, kind: "nursing.home_visit", visit_date: "2026-12-28", version: 1},
+      901, () => true, "訪問前の確認", null,
+    );
+    host.append(pre);
+    pre.open = true;
+    await pre.ontoggle();
+    await settle();
+    const preText = content(pre);
+    assert.match(preText, /訪問看護の事前確認/);
+    assert.match(preText, /指示書期限: 有効/);
+    assert.match(preText, /看護確認項目: 創部観察/);
+    assert.match(preText, /看護比較: SpO2安定/);
+    assert.match(preText, /看護ダイジェスト: ready/);
+    assert.match(preText, /看護フォロー結果 \(1件\)/);
+    assert.ok(calls.some(([k]) => k === "stateReview"));
+    assert.ok(calls.some(([k]) => k === "onsiteChecks"));
+    assert.ok(calls.some(([k]) => k === "outcomeSection"));
+  });
+}
+
+async function checkVisitRunDynamicResolution() {
+  await withSyntheticNursing(async ({hc, run, host}) => {
+    const el = sandbox.el;
+    const hooksHit = [];
+    hc.registerModule("nursing", {
+      label: "訪問看護",
+      visitRun: {
+        className: "visit-run-nursing",
+        panes: [["events", "到着・確認"], ["care", "看護処置"], ["notes", "申し送り"]],
+        defaultPane: "care",
+        paneForTarget(target) {
+          if (target?.closest(".visit-run-events")) return "events";
+          return "care";
+        },
+        handoff(_person, row) {
+          hooksHit.push(["handoff", row.visit_id]);
+          return el("p", "看護申し送り: バイタル測定優先", "nursing-handoff");
+        },
+        onsiteChecks(_patient, row) {
+          hooksHit.push(["onsiteChecks", row.visit_id]);
+          return el("div", "看護現場チェック: バルーン確認", "onsite-checks nursing-onsite-checks");
+        },
+        async open(row) {
+          hooksHit.push(["open", row.kind]);
+          return {
+            initial: "prepare",
+            steps: [["prepare", "出発前"], ["onsite", "訪問中"], ["followup", "終了"]],
+            stage(slot) {
+              if (slot === "onsite") return el("div", "看護到着チェック", "visit-run-events");
+              return null;
+            },
+            after(slot) {
+              if (slot === "onsite") return el("div", "看護追加所見", "visit-run-extras");
+              return null;
+            },
+            shown() {},
+            saving: () => false,
+            sending: () => false,
+            progressed: () => false,
+            incomplete: () => false,
+            depart: () => false,
+            next: () => null,
+            bindFinish() {},
+            completed: () => el("p", "完了"),
+          };
+        },
+        onsite(row) {
+          hooksHit.push(["onsite", row.visit_id]);
+          return el("div", "看護ケア入力欄", "nursing-care-form");
+        },
+      },
+    });
+    sandbox.patientApi = async () => ({earlier: [], unknown: [], items: []});
+    sandbox.api = sandbox.patientApi;
+
+    const wrap = el("div", null, "visit-wrap");
+    const visit = {
+      visit_id: 901, patient_id: 701, patient_name: "合成 看護太郎",
+      kind: "nursing.home_visit", visit_date: "2026-12-28", start_time: "10:00",
+      status: "planned", staff_id: 1, version: 1, created_at: 1793491200,
+    };
+    const start = run("visitRunButton")(visit, () => {}, {patient_id: 701, name: "合成 看護太郎"});
+    wrap.append(start);
+    host.append(wrap);
+
+    await start.onclick();
+    await tick();
+    const root = wrap.querySelector(".visit-run");
+    assert.ok(root, "visit-run root rendered");
+    assert.ok(root.classList.contains("visit-run-nursing"), "applies module-declared className");
+    assert.match(content(root), /看護申し送り: バイタル測定優先/);
+
+    // Advance from prepare -> onsite step and verify module-declared panes + onsiteChecks + onsite body.
+    const nextBtn = button(root, "訪問中へ");
+    assert.ok(nextBtn, "advance button present");
+    await nextBtn.onclick();
+    await tick();
+    const onsiteText = content(root);
+    assert.match(onsiteText, /看護現場チェック: バルーン確認/);
+    assert.match(onsiteText, /看護ケア入力欄/);
+    assert.match(onsiteText, /到着・確認/);
+    assert.match(onsiteText, /看護処置/);
+    assert.match(onsiteText, /申し送り/);
+    assert.ok(hooksHit.some(([k, v]) => k === "open" && v === "nursing.home_visit"));
+    assert.ok(hooksHit.some(([k]) => k === "handoff"));
+    assert.ok(hooksHit.some(([k]) => k === "onsiteChecks"));
+  });
+}
+
+async function checkDocumentReviewAndEditorHooks() {
+  await withSyntheticNursing(async ({hc, run, host}) => {
+    const el = sandbox.el;
+    let removalArgs = null;
+    hc.registerModule("nursing", {
+      label: "訪問看護",
+      reviewImpactPanel(record, _current, removals) {
+        return [el("section", `看護報告書照合: 文書#${record.document_id} (removals=${Boolean(removals)})`, "nursing-impact-panel")];
+      },
+      editorRemovals(_form, record) {
+        removalArgs = record.kind;
+        return {removed: () => []};
+      },
+    });
+    sandbox.api = async () => ({digest: "b".repeat(64), notices: [], unread_dates: 0, issues: []});
+
+    const record = {
+      document_id: 42, patient_id: 701, kind: "nursing.visit_report",
+      status: "draft", version: 1, generated: true, current: true,
+      digest: "合成看護版", form: [{item: "memo", label: "看護経過"}], values: {memo: "合成の看護記録"},
+      header: {patient: {name: "合成 看護太郎"}, recipient: {organization: "合成クリニック"}},
+    };
+    const removals = hc.moduleForKind(record.kind).editorRemovals(el("form"), record);
+    assert.equal(removalArgs, "nursing.visit_report");
+    const panel = run("documentReview").draft(record, () => true, removals);
+    host.append(panel);
+    await tick();
+    assert.match(content(panel), /看護報告書照合: 文書#42 \(removals=true\)/);
+  });
+}
+
+async function checkProfileExtrasAndStatisticsHooks() {
+  await withSyntheticNursing(async ({hc, run, host}) => {
+    const el = sandbox.el;
+    let guardChecked = false;
+    hc.registerModule("nursing", {
+      label: "訪問看護",
+      profileExtras(patient) {
+        const panel = el("details", null, "nursing-profile-extra",
+          el("summary", "看護特記を閉じる"),
+          el("p", `看護指示メモ: 患者#${patient.patient_id}`));
+        return {page: "living", label: "看護特記を編集", node: panel};
+      },
+      statisticsGuard(data) {
+        guardChecked = Boolean(data?.date);
+        return guardChecked;
+      },
+      statisticsCard(data) {
+        return el("section", `訪問看護統計 (${data.date})`, "hc-card nursing-stats-card");
+      },
+    });
+
+    // 1. patient_profile: patientEditor mounts profileExtras on the "living" tab.
+    const schema = {
+      pages: [
+        {key: "basic", title: "基本", groups: [
+          {title: "依頼元", rows: [[{key: "requester_phone", label: "依頼元の電話", kind: "tel"}]]},
+        ]},
+        {key: "living", title: "生活・療養", groups: []},
+      ],
+    };
+    const editor = run("patientEditor")(
+      {patient_id: 701, name: "合成 看護太郎", version: 1, status: "active", profile: {}, conditions: [], allergies: {items: [], none: {}}},
+      schema, () => true, "living",
+    );
+    host.append(editor);
+    const openExtra = button(editor, "看護特記を編集");
+    assert.ok(openExtra, "nursing profileExtras button mounted on living tab");
+    openExtra.onclick();
+    const extraPanel = editor.querySelector(".nursing-profile-extra");
+    assert.ok(extraPanel && !extraPanel.hidden, "nursing profileExtras panel opens on click");
+    assert.match(content(extraPanel), /看護指示メモ: 患者#701/);
+
+    // 2. statistics: overviewCards invokes statisticsGuard & statisticsCard.
+    const cards = run("overviewCards")({
+      date: "2026-12-28",
+      visits: {}, patients: {}, records: {}, outputs: {}, notices: {}, staff_load: {}, collaboration: {},
+    });
+    assert.equal(guardChecked, true);
+    assert.ok(cards.some(node => /訪問看護統計 \(2026-12-28\)/.test(content(node))), "nursing statistics card appended");
+  });
+}
+
+module.exports = [
+  collected("multi_profession registry and audit hooks", checkRegistryAndAuditHooks),
+  collected("multi_profession patient_sheet and previsit hooks", checkPatientSheetAndPrevisitHooks),
+  collected("multi_profession visit_run dynamic resolution", checkVisitRunDynamicResolution),
+  collected("multi_profession document_review and editor hooks", checkDocumentReviewAndEditorHooks),
+  collected("multi_profession profileExtras and statistics hooks", checkProfileExtrasAndStatisticsHooks),
+];

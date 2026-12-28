@@ -6,7 +6,7 @@ const SETTING_ENUM_LABELS = {
   read_only: "閲覧のみ",
   nonclinical_write: "非臨床の記録まで",
   clinical_draft: "臨床の下書きまで",
-  shift_return: "時間をずらして薬局に戻る",
+  shift_return: "時間をずらして事業所に戻る",
   near_stop: "直前の訪問先付近で休憩する",
 };
 
@@ -480,7 +480,7 @@ function stampOperatorSettings(current) {
       if (staff.some(p => typeof p.active !== "boolean" || !Number.isSafeInteger(p.staff_id) || typeof p.allowed !== "boolean" || !p.name)) throw new Error();
       const configured = data.account_configured === true;
       const stopped = data.enabled === false ? "送信は停止中です。送信者を登録しても再開しません。" : "";
-      const setup = configured ? "" : "送信者を変更するには、導入先のMacで初期設定を開き、薬局共有のMCSアカウントを確認・登録してください。";
+      const setup = configured ? "" : "送信者を変更するには、導入先のMacで初期設定を開き、" + hc.officeLabel() + "共有のMCSアカウントを確認・登録してください。";
       const full = data.registration_full === true;
       status.textContent = note + setup + stopped + (configured && full && note !== limit ? limit : "") +
         (staff.length ? "" : "対象の職員はいません。");

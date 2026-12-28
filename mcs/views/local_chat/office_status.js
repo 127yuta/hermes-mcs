@@ -423,22 +423,34 @@ const LOCAL_AI_REASONS = {
 function showModelPanels(host, current) {
   return mountLocalAI(host, current, {loadPanel: loadModelPanel, reasons: LOCAL_AI_REASONS, csrf: () => hc.csrf});
 }
-const modelPanelRequests = new WeakMap();
+const modelPanelRuntimes = new WeakMap();
+function modelPanelRuntime(panel) {
+  let runtime = modelPanelRuntimes.get(panel);
+  if (!runtime) {
+    runtime = sectionRuntime({turn: 0}, "turn");
+    modelPanelRuntimes.set(panel, runtime);
+  }
+  return runtime;
+}
 
 async function loadModelPanel(panel, current) {
   if (!current()) return;
   modelPolls.cancel(panel);
-  const request = Symbol();
-  modelPanelRequests.set(panel, request);
-  const latest = () => current() && modelPanelRequests.get(panel) === request;
+  const read = modelPanelRuntime(panel).begin(current);
+  const latest = read.current;
+  const merged = typeof combineSignals === "function"
+    ? combineSignals(current.signal, read.signal)
+    : {signal: read.signal || current.signal || null, release() {}};
   const fmt = (v, unit = "") => Number.isFinite(v) ? v.toFixed(2) + unit : "未計測";
   const gib = value => fmt(value / 1073741824, " GiB");
   const reload = () => loadModelPanel(panel, current);
   let data;
-  try {data = await api("ops/model.status", {}, {signal: current.signal});}
+  try {data = await api("ops/model.status", {}, {signal: merged.signal});}
   catch {
     if (latest()) panel.replaceChildren(el("p", "ローカルAIの状態を取得できません。", "hc-quiet"));
     return;
+  } finally {
+    merged.release();
   }
   if (!latest()) return;
   const {active, job, metrics: m, results} = data;

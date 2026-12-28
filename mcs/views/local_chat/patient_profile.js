@@ -198,9 +198,11 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
   const keypersons = patient ? null : keypersonsEditor();
   const conditions = patientConditionsEditor(patient);
   const profile = profileEditor(schema, patient?.profile);
-  // A rule has its own draft, version and save. Keep the editor outside the patient form.
-  const life = patient && hc.meta?.modules?.some(m => m.name === "pharmacy") && hc.modules.pharmacy &&
-    pharmacyLife(patient.patient_id, current);
+  // A module's extra profile panel keeps its own draft, version and save outside the patient form.
+  const extras = patient ? hc.enabledModules().flatMap(mod => {
+    const items = mod.profileExtras?.(patient, current);
+    return Array.isArray(items) ? items : items ? [items] : [];
+  }).filter(item => item?.node) : [];
   let panels;
   function arrange(form) {
     const base = [...form.querySelectorAll(":scope > .hc-group")];
@@ -210,18 +212,20 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
     if (allergies) clinical.push(allergies);
     const pages = profile.pages.map(({key, title, groups}) => {
       const core = key === "basic" ? base : key === "clinical" ? clinical : [];
-      if (life && key === "living") {
-        const open = el("button", "曜日別の分担を見る", "button", {type: "button", onclick: () => {
-          life.hidden = false;
+      for (const extra of extras) {
+        if (extra.page !== key) continue;
+        const {node} = extra;
+        const open = el("button", extra.label, "button", {type: "button", onclick: () => {
+          node.hidden = false;
           form.hidden = true;
-          life.open = true;
-          life.firstChild.focus();
-          life.scrollIntoView({block: "start"});
+          node.open = true;
+          node.firstChild.focus();
+          node.scrollIntoView({block: "start"});
         }});
-        life.hidden = true;
-        life.addEventListener("toggle", () => {
-          if (life.open || life.hidden) return;
-          life.hidden = true;
+        node.hidden = true;
+        node.addEventListener("toggle", () => {
+          if (node.open || node.hidden) return;
+          node.hidden = true;
           form.hidden = false;
           open.focus();
         });
@@ -354,7 +358,7 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
   }
   if (patient) patientEditHints(form, patient, profile.entries, restored);
   return el("section", null, "card patient-create", {"aria-label": patient ? "患者情報の編集" : "患者の登録"},
-    operatorPrompt(), life || null, form);
+    operatorPrompt(), ...extras.map(item => item.node), form);
 }
 
 function profileAnswer(item) {
@@ -416,3 +420,6 @@ function patientProfileSections(patient, sections, reported = new Map()) {
   }
   return results.length ? [card("患者情報", results, {wide: true})] : [];
 }
+hcNav.loadProfileFields = (...args) => loadProfileFields(...args);
+hcNav.patientEditor = (...args) => patientEditor(...args);
+hcNav.profileMatches = (...args) => profileMatches(...args);

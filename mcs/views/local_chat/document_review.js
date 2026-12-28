@@ -43,28 +43,8 @@ const documentReview = (() => {
   }
 
   function sources(record, current, removals) {
-    if (record.kind !== "pharmacy.visit_report") return [];
-    const hasEvidence = Object.values(record.evidence || {}).flat()
-      .some(([code]) => ["pharmacy.hearing", "pharmacy.prescription"].includes(code));
-    const openDocuments = () => {
-      if (!current()) return;
-      hc.modules?.pharmacy?.openDocuments?.(record.patient_id);
-    };
-    if (!hasEvidence) {
-      return [el("section", null, "document-check",
-        el("strong", "処方・聞き取りとの照合　未判定"),
-        el("p", "この文書には処方や聞き取りの根拠が紐付いていないため未判定です。既存の文書検索から元の記録を確認してください。", "hc-quiet"),
-        el("button", "この患者の文書を探す", "button", {type: "button", onclick: openDocuments}))];
-    }
-    if (typeof hearingImpacts === "function" && canConfirmClinical() && rxProfession()) {
-      const confirmed = record.status === "confirmed" || "current" in record;
-      return [hearingImpacts(record.patient_id, {document: record.document_id, version: record.version,
-        ...(confirmed ? {confirmed_version: record.confirmed_version} : {})}, current, removals)];
-    }
-    return [el("section", null, "document-check",
-      el("strong", "処方・聞き取りとの照合（閲覧）"),
-      el("p", "この文書には処方または聞き取りの根拠が紐付いています。変更の詳細な照合は薬剤師が確認します。", "hc-quiet"),
-      el("button", "この患者の文書を探す", "button", {type: "button", onclick: openDocuments}))];
+    const mod = hc.moduleForKind(record.kind);
+    return mod?.reviewImpactPanel?.(record, current, removals) || [];
   }
 
   function draft(record, here, removals) {

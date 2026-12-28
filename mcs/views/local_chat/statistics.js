@@ -127,54 +127,6 @@ function statsPatientList(summary, rows, total, note = "", detail = () => "", to
   return box;
 }
 
-function facilityStandardsCard(defaultEnd) {
-  const body = el("div", null, "facility-standards-body", el("p", "年間実績を集計しています…", "hc-quiet", {role: "status"}));
-  const endInput = el("input", null, "", {type: "date", value: defaultEnd || "", name: "standards_end"});
-  const run = el("button", "12か月を集計", "button", {type: "button"});
-  const controls = el("div", null, "hc-inline", reviewField("基準日（この日までの12か月）", endInput), run);
-  const load = async () => {
-    body.replaceChildren(el("p", "年間実績を集計しています…", "hc-quiet", {role: "status"}));
-    try {
-      const params = endInput.value ? {end: endInput.value} : {};
-      const {standards} = await api("hc/pharmacy/facility-standards", params);
-      if (!body.isConnected) return;
-      if (!standards) {body.replaceChildren(el("p", "体制基準の集計を取得できませんでした。", "hc-quiet")); return;}
-      const nodes = [
-        el("p", `対象期間　${standards.period.start} 〜 ${standards.period.end}（12か月）`, "hc-quiet"),
-        el("p", standards.note, "hc-quiet"),
-      ];
-      for (const group of standards.groups || []) {
-        const {table, body: tbody} = rowTable(["項目", "台帳から数えた件数", "基準の数字", "差"],
-          {label: group.label, className: "overview-table"});
-        for (const item of group.items || []) {
-          const countedText = item.status === "not_recorded"
-            ? item.status_label
-            : item.ratio_percent != null
-              ? `${item.counted}${item.unit}（${item.ratio_percent}%）`
-              : `${item.counted}${item.unit}`;
-          const thresholdText = item.min_ratio_percent != null
-            ? `${item.threshold}${item.unit}以上・${item.min_ratio_percent}%以上`
-            : `${item.threshold}${item.unit}以上`;
-          const diffText = item.difference == null
-            ? "—"
-            : `${item.difference > 0 ? "+" : ""}${item.difference}${item.unit}`;
-          const labelCell = el("th", item.label, "", {scope: "row"});
-          const detailParts = [item.record_kind_label, item.same_day_note, item.source].filter(Boolean);
-          if (detailParts.length) labelCell.append(el("small", detailParts.join(" ／ ")));
-          tbody.append(el("tr", null, "", labelCell, el("td", countedText), el("td", thresholdText), el("td", diffText)));
-        }
-        nodes.push(el("h4", group.label), table);
-      }
-      body.replaceChildren(...nodes);
-    } catch (error) {
-      if (body.isConnected) body.replaceChildren(readProblem("体制基準に関わる年間実績を読み込めませんでした。", error, load));
-    }
-  };
-  run.onclick = () => load();
-  load();
-  return card("体制基準に関わる年間実績（目安）", [controls, body], {wide: true});
-}
-
 function overviewCards(data) {
   const patients = data.patients || {}, records = data.records || {}, output = data.outputs || {}, notices = data.notices || {};
   const noNext = statsPatientList("次の訪問予定がない患者の一覧", patients.no_next_patients, patients.no_next);
@@ -206,10 +158,12 @@ function overviewCards(data) {
     card("記録と文書（今月）", documents), card("出力とお知らせ", [el("h4", "今月の予定表"), kv(issued),
       el("h4", notices.unavailable ? "現在のお知らせ（取得分のみ）" : "現在のお知らせ"), kv(count), ...contacts]), staffOverview(data.staff_load || {}, data.date),
     collabOverview(data.collaboration),
-    ...(hc.officeWide && hc.meta?.modules?.some(m => m.name === "pharmacy") && data.date
-      ? [facilityStandardsCard(data.date)] : []),
-    ...(hc.officeWide && hc.resident && hc.meta?.modules?.some(m => m.name === "pharmacy") && rxProfession() && data.date
-      ? [myInterventions(data.date)] : [])];
+    ...(hc.officeWide && data.date
+      ? hc.enabledModules().flatMap(mod => {
+        if (mod.statisticsGuard && !mod.statisticsGuard(data)) return [];
+        const extra = mod.statisticsCards?.(data) ?? mod.statisticsCard?.(data);
+        return Array.isArray(extra) ? extra : extra ? [extra] : [];
+      }) : [])];
 }
 
 function statsLookup(title, sections) {

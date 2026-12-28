@@ -2322,3 +2322,9 @@ hcScreens.register("collab", {
   available: () => Boolean(hc.enabled && !hc.readOnly),
   listKind: "none",
 });
+hcNav.collabHash = params => {
+  params.set("section", collabState.tab || "notifications");
+  if (collabState.focusId != null) params.set("id", String(collabState.focusId));
+};
+hcNav.reloadCollab = () => showCollab({section: collabState.tab});
+hcNav.patientComposeAction = (...args) => patientComposeAction(...args);

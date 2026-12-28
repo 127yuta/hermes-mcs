@@ -141,12 +141,14 @@ function visitRunSteps(steps, stages, body, foot) {
   };
 }
 // Multiple views of a single mounted visit. The full layout needs no additional navigation.
-function visitRunPane(target) {
+function visitRunPane(target, spec = null) {
+  if (spec?.paneForTarget) return spec.paneForTarget(target);
   if (target?.closest(".visit-run-side")) return "events";
-  if (target?.closest(".visit-run-main")) return target.closest(".visit-run-rx") ? "rx" : "notes";
+  return undefined;
 }
-function visitRunViews(section, resetPosition, proceed) {
-  const views = [["events", "到着・受取"], ["rx", "処方"], ["notes", "聞き取り"]];
+function visitRunViews(section, resetPosition, proceed, spec) {
+  const views = spec?.panes || [];
+  if (!views.length) return null;
   const group = el("div", null, "visit-run-views", {role: "group", "aria-label": "訪問中の表示"});
   const select = key => {
     section.dataset.visitPane = key;
@@ -161,11 +163,11 @@ function visitRunViews(section, resetPosition, proceed) {
   }));
   // Shrinking the desktop layout keeps the panel containing the field in focus.
   if (!section.selectPane) section.addEventListener("focusin", event => {
-    const key = visitRunPane(event.target);
+    const key = visitRunPane(event.target, spec);
     if (key && section.dataset.visitPane !== key) section.selectPane(key);
   });
   section.selectPane = select;
-  select(section.dataset.visitPane || "rx");
+  select(section.dataset.visitPane || spec.defaultPane || views[0][0]);
   return group;
 }
 // No editor or DOM node survives the trip to the post. The day board will verify the visit again.
@@ -328,7 +330,9 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       else if (active()) stop("訪問の進みを確認できませんでした。");
       return;
     }
-    if (flow && row.kind.startsWith("pharmacy.")) root.classList.add("visit-run-pharmacy");
+    const kindModule = hc.moduleForKind(row.kind);
+    const kindRun = flow?.panes || flow?.className ? flow : (kindModule?.visitRun || null);
+    if (flow && kindRun?.className) root.classList.add(kindRun.className);
     const steps = flow?.steps || VISIT_RUN_STEPS;
     const stages = steps.map(([slot, label], i) => {
       const heading = el("h3", `${i+1} / ${steps.length}　${label}`, "", {tabIndex: -1});
@@ -380,8 +384,10 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
           if (review) section.append(review);
           const posts = visitPreparationPosts(row.patient_id, patient, active);
           if (posts) section.append(posts);
-          const handoff = hc.modules.pharmacy?.handoff?.(person, row, active);
-          if (handoff) section.append(handoff);
+          for (const mod of hc.registeredModules()) {
+            const handoff = (mod.visitRun?.handoff || mod.handoff)?.(person, row, active);
+            if (handoff) section.append(handoff);
+          }
           const project = person.project_id || ledgerPatients().find(item => item.patient_id === row.patient_id)?.project_id;
           const resumable = hc.mode === "visits" && Number.isSafeInteger(row.version) && row.version > 0 &&
             Number.isFinite(row.created_at);
@@ -399,11 +405,17 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
         if (part) side.append(part);
         if (onsite && hc.meta.visit_purposes) {
           const previous = visitRunCarryovers(row, active);
-          const checks = hc.modules.pharmacy?.onsiteChecks?.(
-            {patient_id: row.patient_id, name: row.patient_name}, row, active, {handoff: true, fallback: previous});
-          if (checks) side.append(checks);
+          let hasChecks = false;
+          for (const mod of hc.registeredModules()) {
+            const checks = (mod.visitRun?.onsiteChecks || mod.onsiteChecks)?.(
+              {patient_id: row.patient_id, name: row.patient_name}, row, active, {handoff: true, fallback: previous});
+            if (checks) {
+              hasChecks = true;
+              side.append(checks);
+            }
+          }
           // The assigned clinician's panel reconciles this list itself.
-          section.resumeCarryovers = checks ? null : previous.resumeCarryovers;
+          section.resumeCarryovers = hasChecks ? null : previous.resumeCarryovers;
           side.append(el("h4", "今日確かめること"), previous);
         }
         for (const module of modules) {
@@ -451,7 +463,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       if (slot === "followup") completion?.arrived?.();
       // Returning from the site may have closed a handover.
       if (!index && handovers) handovers.replaceChildren(visitRunCarryovers(row, active, true));
-      section.revealField = () => show(index, visitRunPane(editingControls(section)[0]));
+      section.revealField = () => show(index, visitRunPane(editingControls(section)[0], kindRun));
       foot.replaceChildren(status);
       settling?.disconnect();
       status.textContent = "";
@@ -469,8 +481,10 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
         }
         if (canMove()) return move();
       });
-      if (slot === "onsite" && root.classList.contains("visit-run-pharmacy"))
-        foot.append(visitRunViews(section, resetPosition, proceed));
+      if (slot === "onsite" && flow && kindRun?.panes?.length) {
+        const views = visitRunViews(section, resetPosition, proceed, kindRun);
+        if (views) foot.append(views);
+      }
       const advance = recordDeparture => proceed(() => {
         if (recordDeparture && !index && flow?.depart()) return flow.departNow(() => show(index+1));
         show(index+1);
@@ -487,7 +501,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
     go(back && steps.some(([slot]) => slot === back.run.slot) ? back.run.slot : flow?.initial || "prepare");
     root.scrollIntoView({block: "nearest"});
     // A narrow screen scrolls the document. A wide screen scrolls the visit list instead.
-    if (globalThis.ResizeObserver && root.classList.contains("visit-run-pharmacy")) {
+    if (globalThis.ResizeObserver && flow && kindRun?.className) {
       const strip = navigation.strip;
       const size = new ResizeObserver(() => {
         if (!root.isConnected || !strip.isConnected) {size.disconnect(); return;}

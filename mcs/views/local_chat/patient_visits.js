@@ -347,12 +347,14 @@ function previousCarryovers(form, patient, record, changed) {
     !VISIT_ACTUAL_SPEC.some(([key]) => form.querySelector(`[name="${key}"]`)?.validity?.badInput) &&
     JSON.stringify(visitActualRead(form)) === JSON.stringify(visitActualValues(record));
   let items = [], checks = null, turn = 0;
-  const assigned = () => record?.status === "done" && canConfirmClinical() &&
-    hc.modules.pharmacy?.onsiteAssigned?.(patient.patient_id, record);
+  const onsiteModule = () => hc.registeredModules().find(mod =>
+    mod.onsiteAssigned?.(patient.patient_id, record) && mod.onsiteChecks);
+  const assigned = () => record?.status === "done" && canConfirmClinical() && Boolean(onsiteModule());
   const openChecks = () => {
-    if (!assigned() || !current() || !sameVisit()) return;
+    const mod = assigned() && current() && sameVisit() ? onsiteModule() : null;
+    if (!mod) return;
     if (!checks) {
-      checks = hc.modules.pharmacy.onsiteChecks(patient, record, () => current() && sameVisit(), {
+      checks = mod.onsiteChecks(patient, record, () => current() && sameVisit(), {
         onSaved: (row, result) => {
           if (row.source === "carryover" && result.action !== "plan") refresh();
         },

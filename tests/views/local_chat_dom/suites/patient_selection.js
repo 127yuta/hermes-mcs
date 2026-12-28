@@ -1,7 +1,7 @@
 "use strict";
 // MCS data, the patient list and search, opening a patient, and the screen registry with its hash.
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, document, sandbox, realApi, content, find, findAll, button} = require("../runtime");
+const {Element, document, sandbox, realApi, content, find, findAll, button, pharmacyLoaded} = require("../runtime");
 const {direct} = require("../registry");
 
 async function checkMcsData() {
@@ -847,7 +847,7 @@ async function checkOpenMcsPatientSelection() {
     if (params.q === "22") return new Promise(resolve => {resolveRoom = resolve;});
     return {items: [p33]};
   };
-  await run('setMode("pharmacy")');
+  await run(pharmacyLoaded ? 'setMode("pharmacy")' : 'setMode("patients")');
   assert.equal(byId("patient-name").textContent, "患者一覧");
   assert.equal(document.body.dataset.listKind, "unified");
   const sort = byId("patient-sort"), previousSort = sort.value;
@@ -1173,7 +1173,7 @@ async function checkPatientSearchSelection() {
   search.value = "切替前"; submit();
   run("hc.enabled = true");
   sandbox.api = async kind => kind === "people" ? {items: []} : {};
-  await run('setMode("pharmacy")');
+  await run(pharmacyLoaded ? 'setMode("pharmacy")' : 'setMode("patients")');
   answer({items: [patient(66)], next_cursor: "abandoned-page"}); await new Promise(setImmediate);
   assert.equal(byId("patient-name").textContent, "患者一覧");
   assert.doesNotMatch(content(rows), /合成 患者66/);

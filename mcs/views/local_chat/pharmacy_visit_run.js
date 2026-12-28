@@ -277,6 +277,14 @@ async function pharmacyVisitRun(row, current, stop) {
     initial: ["onsite", "departed"].includes(phase()) ? "onsite" : "prepare",
     depart, departNow: after => write("progress", {to: "departed"}, after),
     next: slot => slot === "prepare" ? depart() ? "出発を記録して訪問中へ" : "訪問中へ" : null,
+    className: "visit-run-pharmacy",
+    panes: [["events", "到着・受取"], ["rx", "処方"], ["notes", "聞き取り"]],
+    defaultPane: "rx",
+    paneForTarget(target) {
+      if (target?.closest(".visit-run-events")) return "events";
+      if (target?.closest(".visit-run-extras")) return "notes";
+      return "rx";
+    },
     stage(slot, go) {
       navigate = go;
       if (slot === "onsite") return el("div", null, "visit-run-events", ixNotice, arrival, joining.box, receiving.box);

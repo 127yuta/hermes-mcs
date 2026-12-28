@@ -125,7 +125,8 @@ async function drawSheet(data, current, pending, full) {
   hc.page.reloadForActor = () => showHcPatient(id, "sheet");
   if (full) return completeSheet(layout, data, current, pending);
   const loading = el("div", null, "sheet-loading card");
-  const sections = hc.modules.pharmacy?.sheet ? "訪問・処方・書類" : "訪問・担当・書類";
+  const summary = hc.registeredModules().map(mod => mod.sectionSummary).find(Boolean);
+  const sections = summary || "訪問・担当・書類";
   layout.overview.append(loading);
   const active = () => grid.isConnected && sameReader();
   async function read() {
@@ -278,8 +279,12 @@ function sheetOverview(data, current) {
   const sections = data.profile_sections || [], reported = reportedPatientAlerts(sections);
   const alerts = patientAlerts(patient, sections, reported);
   if (alerts) grid.append(alerts);
-  if (hc.meta?.modules?.some(module => module.name === "pharmacy") && hc.modules.pharmacy?.stateReview)
-    grid.append(hc.modules.pharmacy.stateReview(patient.patient_id, patientReader(patient.patient_id, current)));
+  for (const mod of hc.enabledModules()) {
+    if (mod.stateReview) {
+      const review = mod.stateReview(patient.patient_id, patientReader(patient.patient_id, current));
+      if (review) grid.append(review);
+    }
+  }
   const flow = visitWork()?.patientFlow?.(patient.patient_id, current);
   const toolbar = el("div", null, "sheet-toolbar");
   if (flow) toolbar.append(flow);
@@ -297,7 +302,7 @@ function sheetOverview(data, current) {
     jumps.append(button);
   };
   toolbar.append(el("div", null, "sheet-navigation", jumps, sheetStamp(patient.patient_id, current)));
-  if (hc.meta?.modules?.some(module => module.name === "pharmacy"))
+  if (hc.enabledModules().some(mod => mod.evidenceSearch || mod.evidenceSources))
     toolbar.append(patientEvidenceSearch(patient, patientReader(patient.patient_id, current), current.signal));
   grid.append(toolbar);
   grid.append(...patientProfileSections(patient, sections, reported));
@@ -399,9 +404,10 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
   }
   const related = el("div", null, "sheet-related");
   for (const [name, part] of Object.entries(data.modules)) {
-    if (!hc.modules[name]?.sheet) continue;
-    const section = hc.modules[name].sheet(part, go);
-    if (name === "pharmacy") jump("処方", section);
+    const mod = hc.modules[name];
+    if (!mod?.sheet) continue;
+    const section = mod.sheet(part, go);
+    if (mod.sheetJumpLabel) jump(mod.sheetJumpLabel, section);
     related.append(section);
   }
   if (hc.meta?.workflows) related.append(patientWorkflowsCard(patient, current));
@@ -425,10 +431,6 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
   related.append(tools);
   grid.append(related);
 }
-// A facility group room is shared by its residents: it is never drawn as one person's own room.
-const groupLabel = residents => Number.isSafeInteger(residents) ? `施設グループ（入居者${residents}名）` : "施設グループ";
-// A room whose MCS name has not been read yet is still named, never shown as "null".
-const roomName = room => room?.patient_name || "名称を確認できない部屋";
 function mcsRoomNotices(link) {
   const notice = [];
   if (link.kind === "facility_group") notice.push(el("p", `この MCS の部屋は${groupLabel(link.residents)}で共有しています。ほかの入居者についての投稿も含まれます。`, "state-note"));
@@ -735,8 +737,13 @@ function previsitCarryovers(patientId, visit, current, onError) {
           "未確認の申し送りはありません。", "hc-quiet"), ...earlier.map(row));
       if (unknown.length) box.append(el("h4", carryoverOrderHeading(unknown, visit)),
         ...unknown.map(item => el("div", null, "", row(item), carryoverReason(item))));
-      if (hc.meta?.modules?.some(module => module.name === "pharmacy"))
-        box.append(proposalOutcomeList(patientId, current, items.map(item => item.carryover_id)));
+      const carryoverIds = items.map(item => item.carryover_id);
+      for (const mod of hc.enabledModules()) {
+        if (mod.outcomeSection) {
+          const node = mod.outcomeSection(patientId, current, carryoverIds);
+          if (node) box.append(node);
+        }
+      }
     } catch (error) {
       if (request !== turn) return;
       onError(error);
@@ -858,16 +865,23 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
           pages: same ? {[back.section]: back.page} : {},
           open: (row, view) => leave({section: view.key, page: view.page || 0, post: rowPost(row)},
             () => openLinkedMessage(row.project_id ?? link.project_id, row.message_id, {patient: id, room: link}))});
-      if (shown && live() && link && data?.state_comparison && hc.modules.pharmacy?.stateBrief) {
-        const comparison = hc.modules.pharmacy.stateBrief(id, data.state_comparison, live);
-        // Closing the check cancels rendering. A denial still belongs to this visit until a new read replaces it.
-        comparison.onReferenceInvalid = (_error, denied) => {
-          if (denied && (!box.open || live())) onDenied();
-        };
-        notices.append(comparison);
+      if (shown && live() && link && data?.state_comparison) {
+        for (const mod of hc.registeredModules()) {
+          if (!mod.stateBrief) continue;
+          const comparison = mod.stateBrief(id, data.state_comparison, live);
+          if (!comparison) continue;
+          // Closing the check cancels rendering. A denial still belongs to this visit until a new read replaces it.
+          comparison.onReferenceInvalid = (_error, denied) => {
+            if (denied && (!box.open || live())) onDenied();
+          };
+          notices.append(comparison);
+        }
       }
-      if (shown && live() && link && (data?.digest?.length || data?.digest_state))
-        hc.modules.pharmacy?.deferBriefDigest?.(box, data, places, sections, live, {id, link, signal, onError: rejected});
+      if (shown && live() && link && (data?.digest?.length || data?.digest_state)) {
+        for (const mod of hc.registeredModules()) {
+          mod.deferBriefDigest?.(box, data, places, sections, live, {id, link, signal, onError: rejected});
+        }
+      }
       if (shown && live() && link?.guidance_key) {
         const guided = link.from_guidance || link.guidance_missing;
         const choice = link.guidance_unavailable ? "直近7日から" : "前回の指導記録から";
@@ -890,11 +904,18 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
     };
     const modules = (hc.meta?.modules || []).map(module => hc.modules[module.name]?.previsit?.(id, active, onError, visit)).filter(Boolean);
     const carryovers = hc.meta?.visit_purposes ? previsitCarryovers(id, visit, active, onError) : null;
-    const onsite = visit && hc.meta?.modules?.some(module => module.name === "pharmacy") &&
-      hc.modules.pharmacy?.onsiteChecks?.(patient, visit, active, {fallback: carryovers?.box});
-    if (onsite) onsite.onReferenceInvalid = onDenied;
+    const onsiteNodes = [];
+    if (visit) {
+      for (const mod of hc.registeredModules()) {
+        const node = mod.onsiteChecks?.(patient, visit, active, {fallback: carryovers?.box});
+        if (node) {
+          node.onReferenceInvalid = onDenied;
+          onsiteNodes.push(node);
+        }
+      }
+    }
     const carried = [carryovers?.box, ...modules.map(module => module.carry)].filter(Boolean);
-    box.append(el("div", null, "previsit-parts", head, notices, onsite || null, status,
+    box.append(el("div", null, "previsit-parts", head, notices, ...onsiteNodes, status,
       part("要確認・食い違い", el("div", null, "brief-grid", places.signals.target, places.replies.target), ...modules.map(module => module.check)),
       changeSection, ...modules.map(module => part(module.title, ...module.nodes)),
       carried.length ? part("前回の持越し", ...carried) : null));
@@ -925,3 +946,5 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
   if (resume) box.open = true;
   return box;
 }
+hcNav.drawSheet = (...args) => drawSheet(...args);
+hcNav.readSheetBrief = (...args) => readSheetBrief(...args);

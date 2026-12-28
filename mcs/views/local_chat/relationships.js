@@ -220,3 +220,5 @@ function careTeam(box, {patient, team}, reload) {
     });
   };
 }
+hcNav.mcsLink = (...args) => mcsLink(...args);
+hcNav.relationshipSection = (...args) => relationshipSection(...args);
