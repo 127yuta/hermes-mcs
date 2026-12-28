@@ -201,6 +201,8 @@ def test_install_before_login_can_resume_with_unsent_system_alert(first_tick, tm
     db = first_tick.db
     before = db.total_changes
     assert tenant.check_legacy(db, "ledger", None)
+    assert not tenant.has_collection(db, None)
+    assert mcs_tenant.should_enroll(tmp_path, {}, {"mcs_login_id": "synthetic"})
     assert not tenant.check_legacy(db, "ledger", 123, require_profile=True)
     mcs_tenant.preflight(tmp_path, {}, {"mcs_login_id": "synthetic", "homecare": {"modules": ["pharmacy"]}})
     assert db.total_changes == before
@@ -252,6 +254,7 @@ def test_jobs_only_before_login_requires_a_matching_empty_discovery_retry(tmp_pa
             result["errors"].append(f"self_profile: {type(failure.value).__name__}")
             log.finish_run(run_id, "partial", "; ".join(result["errors"]))
             assert tenant.check_legacy(log.db, "ledger", None)
+            assert not tenant.has_collection(log.db, None)
         for mutation in ("UPDATE fetch_jobs SET payload='{\"patient\":1}'",
                          "UPDATE fetch_jobs SET updated_at=1", "UPDATE fetch_jobs SET next_try=1",
                          "DELETE FROM fetch_jobs", "DELETE FROM runs WHERE run_id=1"):
@@ -277,11 +280,17 @@ def test_legacy_requires_the_configured_direct_account_across_all_profiles():
         assert not tenant.check_legacy(db, "ledger", 456)
         profile(123)
         profile("123")
+        assert tenant.has_collection(db, None)
+        assert tenant.has_collection(db, 123)
+        with pytest.raises(ValueError, match="^tenant_database_mismatch$"):
+            tenant.has_collection(db, 456)
         assert tenant.check_legacy(db, "ledger", 123)
         for invalid in (None, False, 0, 456, "123", 2**63):
             assert not tenant.check_legacy(db, "ledger", invalid)
         profile(456)
         profile(123)
+        with pytest.raises(ValueError, match="^tenant_database_mismatch$"):
+            tenant.has_collection(db, None)
         assert not tenant.check_legacy(db, "ledger", 123)
         db.execute("INSERT INTO artifacts VALUES('tenant_binding_v1','{}')")
         _closed(db, "ledger")

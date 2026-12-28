@@ -287,6 +287,7 @@ def cmd_init(args) -> int:
         return slack_channel_setup.report_problem(error, root=HOME, saved=False)
     try:
         enroll = mcs_tenant.should_enroll(HOME, before, cfg, explicit=args.register_device)
+        args._reviewed_enrollment = enroll
         if enroll:
             mcs_tenant.preflight(HOME, before, cfg)
         else:

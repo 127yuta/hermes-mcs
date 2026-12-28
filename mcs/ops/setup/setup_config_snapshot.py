@@ -396,6 +396,8 @@ def _init_save_config(cfg, initial, args, *, origin='setup_init'):
             raise config_edit.ConfigConflict('config_changed')
         enroll = origin == 'setup_init' and mcs_tenant.should_enroll(
             parent, previous, cfg, explicit=getattr(args, 'register_device', False))
+        if origin == 'setup_init' and enroll != getattr(args, '_reviewed_enrollment', enroll):
+            raise config_edit.ConfigConflict('device_registration_changed')
         mcs_tenant.validate_change(parent, previous, cfg)
         kind = initial[0]
         if kind == 'split':

@@ -1,11 +1,15 @@
 """Synthetic init conflicts, including the side effects preceding publication."""
+from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
+
 import pytest
 import config_edit
 import lifecycle_io
 import mcs_setup
 import mcs_tenant
+import tenant_database
 import tenant_enrollment
 import external_transfer
 import safe_io
@@ -21,24 +25,26 @@ def _setup(monkeypatch, tmp_path):
     return cfg, tmp_path / 'c.json'
 
 
-@pytest.mark.parametrize("verified", [False, True])
-def test_legacy_pair_only_needs_proof_for_explicit_registration(monkeypatch, tmp_path, verified):
-    from contextlib import closing
-    import sqlite3
+def _legacy_pair(tmp_path, *, verified=True):
     import homecare_modules
     import homecare_store
     import ledger
-    import tenant_database
-    cfg, path = _setup(monkeypatch, tmp_path)
     (tmp_path / 'data').mkdir(exist_ok=True)
     with closing(ledger.Ledger(str(tmp_path / 'data' / 'ledger.db'))) as writer:
         if verified:
-            path.write_text(json.dumps({**cfg, "mcs_account_user_id": 434521}))
             profile = {"sender_id": 434521, "sender_id_source": "users/self"}
             writer.db.execute("INSERT INTO artifacts(kind,content,created_at) VALUES('self_profile_v1',?,1)",
                               (json.dumps(profile),))
             writer.db.commit()
     homecare_store.connect(tmp_path / 'data' / 'homecare.db', [homecare_modules.CORE]).close()
+
+
+@pytest.mark.parametrize("verified", [False, True])
+def test_legacy_pair_only_needs_proof_for_explicit_registration(monkeypatch, tmp_path, verified):
+    cfg, path = _setup(monkeypatch, tmp_path)
+    _legacy_pair(tmp_path, verified=verified)
+    if verified:
+        path.write_text(json.dumps({**cfg, "mcs_account_user_id": 434521}))
     # A routine edit does not require or attempt to bind a pair lacking the account proof.
     assert mcs_setup.main(['init', '--yes', '--set', 'self_posts=true']) == 0
     before = path.read_bytes()
@@ -55,6 +61,48 @@ def test_legacy_pair_only_needs_proof_for_explicit_registration(monkeypatch, tmp
         source = tmp_path / "data" / (kind + ".db")
         with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db:
             assert tenant_database.read(db, kind) == mcs_tenant.tenant_id(tmp_path)
+
+
+@pytest.mark.parametrize("missing", ["file", "broken", "login"])
+def test_recreating_settings_does_not_register_an_existing_collection(monkeypatch, tmp_path, missing):
+    cfg, path = _setup(monkeypatch, tmp_path)
+    _legacy_pair(tmp_path)
+    if missing == "file":
+        path.unlink()
+    elif missing == "broken":
+        path.write_text("{")
+    else:
+        path.write_text(json.dumps({"notify_target": "local", "mcs_account_user_id": 434521}))
+    assert mcs_setup.main(["init", "--yes", "--login-id", cfg["mcs_login_id"], "--notify-target", "local"]) == 0
+    saved = json.loads(path.read_text())
+    assert saved["mcs_login_id"] == cfg["mcs_login_id"]
+    assert saved.get("mcs_account_user_id") == (434521 if missing == "login" else None)
+    assert not mcs_tenant.registration_started(tmp_path)
+    for name in ("ledger", "homecare"):
+        source = tmp_path / "data" / (name + ".db")
+        with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db:
+            assert tenant_database.read(db, name) is None
+    # Recreating a file must never fill the missing account ID from the ledger.
+    assert mcs_setup.main(["init", "--yes", "--register-device"]) == (0 if missing == "login" else 1)
+    assert mcs_tenant.binding_required(tmp_path) is (missing == "login")
+
+
+@pytest.mark.parametrize("collected", [False, True])
+def test_init_stops_if_collection_changes_the_registration_decision(monkeypatch, tmp_path, collected):
+    cfg, path = _setup(monkeypatch, tmp_path)
+    path.unlink()
+    if collected:
+        _legacy_pair(tmp_path)
+
+    def change_after_review(*_args):
+        if collected:
+            (tmp_path / "data").rename(tmp_path / "previous")
+        else:
+            _legacy_pair(tmp_path)
+
+    monkeypatch.setattr(mcs_setup, "_init_store_secrets", change_after_review)
+    assert mcs_setup.main(["init", "--yes", "--login-id", cfg["mcs_login_id"], "--notify-target", "local"]) == 1
+    assert not path.exists() and not mcs_tenant.registration_started(tmp_path)
 
 
 def test_init_preserves_competing_edit_after_confirmation(monkeypatch, tmp_path, capsys):

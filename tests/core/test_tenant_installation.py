@@ -174,6 +174,53 @@ def test_enrollment_requires_first_login_or_the_specific_opt_in(tmp_path):
     assert mcs_tenant.should_enroll(tmp_path, BASE, BASE)
 
 
+def test_collected_rooms_without_a_direct_profile_only_allow_unregistered_setup(device):
+    root, slot = device
+    data = root / "data"
+    data.mkdir()
+    with closing(ledger.Ledger(str(data / "ledger.db"))) as writer:
+        assert mcs_tenant.should_enroll(root, {}, BASE)
+        writer.ensure_patient(123)
+    assert not mcs_tenant.should_enroll(root, {}, BASE)
+    assert not mcs_tenant.should_enroll(root, {}, BOUND)
+    assert mcs_tenant.should_enroll(root, {}, BOUND, explicit=True)
+    with pytest.raises(mcs_tenant.TenantError):
+        mcs_tenant.preflight(root, {}, BOUND)
+    assert not slot.exists() and not mcs_tenant.registration_started(root)
+
+
+@pytest.mark.parametrize("problem", ["other_account", "conflict", "invalid", "marked", "foreign_schema",
+                                     "symlink", "hardlink", "unpaired"])
+def test_settings_loss_never_turns_an_unsafe_source_into_a_legacy_installation(device, problem):
+    root, slot = device
+    _new_db(root)
+    main = root / "data/ledger.db"
+    if problem in ("symlink", "hardlink", "unpaired"):
+        other = main.rename(root / "elsewhere")
+        if problem == "symlink":
+            main.symlink_to(other)
+        elif problem == "hardlink":
+            os.link(other, main)
+    elif problem == "invalid":
+        with closing(sqlite3.connect(root / "data/homecare.db")) as db:
+            tenant_database.bind(db, "homecare", "a" * 32)
+            db.execute("UPDATE homecare_settings SET value_json='{}' WHERE module='internal'")
+            db.commit()
+    else:
+        with closing(sqlite3.connect(main)) as db:
+            if problem == "conflict":
+                db.execute("INSERT INTO artifacts(kind,content) VALUES('self_profile_v1',?)",
+                           (json.dumps({"sender_id_source": "users/self", "sender_id": 91002}),))
+            elif problem == "marked":
+                tenant_database.bind(db, "ledger", "a" * 32)
+            elif problem == "foreign_schema":
+                db.execute("DROP TABLE patients")
+            db.commit()
+    with pytest.raises(mcs_tenant.TenantError):
+        mcs_tenant.should_enroll(root, {}, FOREIGN if problem == "other_account" else BASE)
+    assert not slot.exists() and not mcs_tenant.registration_started(root)
+
+
 def test_preflight_and_save_treat_an_empty_homecare_file_identically(device):
     root, _ = device
     data = root / "data"
@@ -181,6 +228,7 @@ def test_preflight_and_save_treat_an_empty_homecare_file_identically(device):
     ledger.Ledger(str(data / "ledger.db")).db.close()
     empty = data / "homecare.db"
     empty.touch()
+    assert mcs_tenant.should_enroll(root, {}, BASE)
     mcs_tenant.preflight(root, {}, BASE)
     tenant_enrollment.enroll(root, BASE)
     assert mcs_tenant.tenant_id(root) and empty.stat().st_size == 0
@@ -296,6 +344,7 @@ def test_enrollment_retries_only_the_same_identity_when_publication_fails(device
     expected = None if failure == "homecare_bind" else ident
     assert _marks(root) == {"ledger": expected, "homecare": expected}
     assert (root / tenant_record.PENDING).is_file()
+    assert mcs_tenant.should_enroll(root, {}, BOUND)
     with pytest.raises(mcs_tenant.TenantError):
         mcs_tenant.tenant_id(root)
     with pytest.raises(mcs_tenant.TenantError):

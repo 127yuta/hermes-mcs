@@ -1,7 +1,7 @@
 """Bind a pharmacy installation once. Staff, provider settings and the office display name are independent."""
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 import os
 from pathlib import Path
 import sqlite3
@@ -46,14 +46,30 @@ def registration_started(root):
 
 
 def should_enroll(root, before, after, *, explicit=False):
-    """Initial login binds the device. Ordinary edits of a legacy installation never opt it in."""
+    """Recovering lost settings for a collected ledger is not a first login."""
     login = after.get("mcs_login_id")
     if not isinstance(login, str) or not login.strip():
         if explicit:
             raise TenantError("登録する薬局の共有MCSアカウントを指定してください。")
         return False
+    if explicit or registration_started(root):
+        return True
     old = before.get("mcs_login_id")
-    return explicit or not (isinstance(old, str) and old.strip()) or registration_started(root)
+    if isinstance(old, str) and old.strip():
+        return False
+    root = Path(root)
+    try:
+        with registration_lock(root), _read_sources(root) as (_, databases):
+            for kind, db in databases.items():
+                tenant_database.require_binding_schema(db, kind)
+                if tenant_database.read(db, kind) is not None:
+                    raise TenantError(_WRONG_DATA)
+            return "ledger" not in databases or not tenant_database.has_collection(
+                databases["ledger"], configured_account(after))
+    except TenantError:
+        raise
+    except (OSError, sqlite3.Error, ValueError, RecursionError) as error:
+        raise registration_error(error) from None
 
 
 def configured_account(cfg):
@@ -164,8 +180,9 @@ def _populated_file(path):
     return False
 
 
-def registration_sources(root, record):
-    """Reject an unrelated pair before writing an enrollment intent."""
+@contextmanager
+def _read_sources(root):
+    """Inspect the same regular files and pinned SQLite snapshots for setup and registration."""
     sources = {}
     for kind, filename in _DB_FILES:
         path = root / "data" / filename
@@ -173,10 +190,22 @@ def registration_sources(root, record):
             sources[kind] = path
     if "homecare" in sources and "ledger" not in sources:
         raise TenantError(_WRONG_DATA)
-    for kind, path in sources.items():
-        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+    with ExitStack() as stack:
+        databases = {}
+        for kind, path in sources.items():
+            db = stack.enter_context(closing(sqlite3.connect(
+                path.absolute().as_uri() + "?mode=ro", uri=True, timeout=1)))
+            db.execute("BEGIN")
+            databases[kind] = db
+        yield sources, databases
+
+
+def registration_sources(root, record):
+    """Reject an unrelated pair before writing an enrollment intent."""
+    with _read_sources(root) as (sources, databases):
+        for kind, db in databases.items():
             _check_old(db, kind, record, require_profile="homecare" in sources)
-    return sources
+        return sources
 
 
 @contextmanager

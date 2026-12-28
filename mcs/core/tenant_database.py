@@ -82,6 +82,12 @@ def require_binding_schema(db, kind):
     """A legacy database must already have the columns needed to store and verify a mark."""
     table, column, _, projection = _STORAGE[kind]
     db.execute(f"SELECT {column},created_at,{projection} FROM main.{table} LIMIT 0")
+    if kind == "ledger":
+        from ledger_static_contract import STATIC_SOURCE_COLUMNS
+        tables = {row[0] for row in db.execute("SELECT name FROM main.sqlite_master WHERE type='table'")}
+        for name, required in STATIC_SOURCE_COLUMNS.items():
+            if name not in tables or not required <= {row[1] for row in db.execute(f'PRAGMA main.table_info("{name}")')}:
+                raise ValueError(_ERROR)
 
 
 def verify(db, kind, tenant_id) -> bool:
@@ -192,9 +198,10 @@ def _startup_failures_only(db):
     return True
 
 
-def _legacy_account_matches(db, account_id, require_profile):
+def _collection_history(db):
+    """Separate an empty startup ledger from collected data and its optional direct proof."""
     tables = {row[0] for row in db.execute("SELECT name FROM main.sqlite_master WHERE type='table'")}
-    matched = False
+    direct = None
     if "artifacts" in tables:
         for row in db.execute("SELECT content FROM main.artifacts WHERE kind='self_profile_v1'"):
             profile = _document(row[0])
@@ -204,26 +211,48 @@ def _legacy_account_matches(db, account_id, require_profile):
             # Same direct-ID domain as self_identity.normalize_sender_id. Never infer it from a roster.
             if isinstance(sender, str) and re.fullmatch(r"[0-9]{1,19}", sender.strip()):
                 sender = int(sender)
-            if type(sender) is not int or sender != account_id:
-                return False
-            matched = True
-    if matched:
-        return True
-    if require_profile:
-        return False
+            if (type(sender) is not int or not 0 < sender < 2**63
+                    or direct is not None and sender != direct):
+                raise ValueError(_ERROR)
+            direct = sender
+    if direct is not None:
+        return True, direct
 
     def populated(table):
         return table in tables and db.execute(f"SELECT 1 FROM main.{table} LIMIT 1").fetchone() is not None
 
+    # Older ledgers can predate direct self IDs. Their records justify preserving
+    # the unregistered state, never assigning the supplied login to their owner.
+    if populated("patients") or populated("messages"):
+        return True, None
+
     # A fresh ledger may have bookkeeping rows, but never acquisition records.
-    records = ("patients", "messages", "artifacts", "attachments", "read_marks", "message_metadata",
+    records = ("artifacts", "attachments", "read_marks", "message_metadata",
                "message_acquisition", "thread_read_marks", "message_revisions", "message_reaction_actors",
                "message_reaction_actor_fetch")
     if any(populated(table) for table in records):
-        return False
+        raise ValueError(_ERROR)
     if populated("runs"):
-        return _startup_failures_only(db)
-    return not populated("notify_outbox") and not populated("fetch_jobs")
+        if not _startup_failures_only(db):
+            raise ValueError(_ERROR)
+    elif populated("notify_outbox") or populated("fetch_jobs"):
+        raise ValueError(_ERROR)
+    return False, None
+
+
+def has_collection(db, account_id):
+    """Detect earlier use without deriving a new account setting from ledger content."""
+    collected, direct = _collection_history(db)
+    if account_id is not None and direct is not None and account_id != direct:
+        raise ValueError(_ERROR)
+    return collected
+
+
+def _legacy_account_matches(db, account_id, require_profile):
+    collected, direct = _collection_history(db)
+    if collected:
+        return direct is not None and direct == account_id
+    return not require_profile
 
 
 def check_legacy(db, kind, account_id, *, require_profile=False) -> bool:
