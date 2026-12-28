@@ -2244,9 +2244,10 @@ async function checkAdminUx() {
   assert.match(text(head), /エラーが2件[\s\S]*構成チェック/);
   const config = sections.querySelectorAll(".card").at(-1);
   assert.deepEqual(config.querySelectorAll("dt").slice(0, 2).map(node => node.textContent), ["構成チェックのエラー", "構成チェックの警告"]);
-  assert.match(text(config), /送信せずに試すだけ・月次 \$150/);
+  assert.match(text(config), /送信せずに試すだけ\s*月次の費用上限\s*\$150/);
   assert.doesNotMatch(text(config), /dry_run/);
-  const cloudCard = budget => text(run("configSummaryCard")({available: true, cloud_llm_budget: budget}, []));
+  const cloudSummary = budget => run("configSummaryCard")({available: true, cloud_llm_budget: budget}, []);
+  const cloudCard = budget => text(cloudSummary(budget));
   const auto = {mode: "auto", daily_cost_limit_usd: 40, monthly_cost_limit_usd: 360,
     default_caps: ["daily_cost_limit_usd", "monthly_cost_limit_usd"]};
   const office = run("hc");
@@ -2254,18 +2255,31 @@ async function checkAdminUx() {
     localAI: office.localAI, tenantAdmin: office.tenantAdmin};
   try {
     Object.assign(office, {enabled: true, resident: true, readOnly: false, localAI: true, tenantAdmin: true});
-    assert.match(cloudCard(auto), /自動・日次 \$40（既定）・月次 \$360（既定）[\s\S]*「LLM稼働状況」/);
+    const active = cloudSummary(auto);
+    assert.deepEqual(active.querySelectorAll("dt").slice(-3).map(node => node.textContent),
+      ["クラウドLLMの設定", "日次の費用上限", "月次の費用上限"]);
+    assert.deepEqual(active.querySelectorAll("dd").slice(-3).map(node => node.textContent),
+      ["自動", "$40（既定）", "$360（既定）"]);
+    const checkCloud = active.querySelector("button");
+    assert.match(checkCloud.textContent, /LLM稼働状況/);
+    sandbox.setScreen = (key, options) => opened.push([key, options.section]);
+    checkCloud.onclick();
+    assert.deepEqual(opened.pop(), ["office", "local-ai"]);
     assert.match(cloudCard({...auto, mode: "on", daily_cost_limit_usd: 0, monthly_cost_limit_usd: null,
-      default_caps: []}), /有効・日次 \$0・月次上限なし/);
-    assert.match(cloudCard({mode: "off", default_caps: []}), /クラウドLLMの設定\s*無効/);
+      default_caps: []}), /有効\s*日次の費用上限\s*\$0\s*月次の費用上限\s*上限なし/);
+    const off = cloudSummary({mode: "off", default_caps: [], daily_cost_limit_usd: null, monthly_cost_limit_usd: null});
+    assert.match(text(off), /クラウドLLMの設定\s*無効/);
+    assert.deepEqual(off.querySelectorAll("dd").slice(-3).map(node => node.textContent),
+      ["無効", "上限なし", "上限なし"]);
     for (const budget of [undefined, {mode: "unknown"}, {mode: "off", daily_cost_limit_usd: null}]) {
       assert.match(cloudCard(budget), /クラウドLLMの設定\s*未確認/);
       assert.doesNotMatch(cloudCard(budget), /上限未設定|上限なし/);
     }
     office.tenantAdmin = false;
     assert.match(cloudCard(auto), /管理者に確認/);
-    assert.doesNotMatch(cloudCard(auto), /「LLM稼働状況」/);
-  } finally {Object.assign(office, permissions);}
+    assert.doesNotMatch(cloudCard(auto), /LLM稼働状況/);
+    assert.equal(cloudSummary(auto).querySelector("button"), null);
+  } finally {Object.assign(office, permissions); sandbox.setScreen = saved.setScreen;}
   // Attachments: the original opens in a new tab, and one that cannot be opened here points to its MCS room.
   const entry = file => run("attachmentEntry")(file, 1);
   const linkOf = node => find(node, item => item.tagName === "a");
