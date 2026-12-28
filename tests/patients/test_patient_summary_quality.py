@@ -36,6 +36,7 @@ import cloud_inference
 import semantic_jev
 import semantic_runtime as semantic_runtime
 from test_patient_context_refresh import runtime as runtime, seed, finish, step, document, CFG
+from test_patient_context_refresh import live_quality_config as live_quality_config
 from semantic_jev import JevError
 from extract_testkit import _ledger, _message
 from common_testkit import follow_cloud_mode
@@ -581,7 +582,7 @@ def test_same_input_failure_keeps_the_overview_out_of_publication(runtime):
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
 
 
-def test_changed_input_publishes_without_waiting_for_an_old_input_failure(runtime):
+def test_changed_input_publishes_without_waiting_for_an_old_input_failure(runtime, live_quality_config):
     led, clock, _ = runtime
     seed(led, body='生活環境: 合成の初回記録。')
     finish(runtime)
