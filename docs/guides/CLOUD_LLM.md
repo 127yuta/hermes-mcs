@@ -183,7 +183,7 @@ AnthropicとOpenAIを合わせた費用上限の既定値は、1日40ドル・1�
   ```
 
 - 2回目の自動再抽出をまだ終えていない投稿は `followup_state` に `second_reextract_pending`（2回目の再抽出待ち）と表示します。再開できるクラウドの2回目が開いている間は、ローカル処理がその有料の試行を横取りしません。終わったクラウドの2回目や、現在の抽出・revisionに結び付かず再開できない記録は、2回目の終了の証拠です。途中まで送った回の間に監査の指摘内容が変わった場合は、保存済みの応答を確かめられないため、何も送らずにその回を終えて確認候補にします。指摘によるローカルの再抽出を済ませた投稿は、送信できる間でも通常の再抽出としては送りません（同じ投稿を何度も有料で送らないため）。人の ⚠ 誤り報告による再抽出と、抽出世代の更新による再抽出は従来どおりです。
-- 添付ページの解析は、保存済み投稿を送れる間もクラウドへ送りません。旧抽出を保持する保留が有効な投稿も送りません。外部判定を選んだ意味解析の未処理分（`semantic_backlog`）も同じ費用条件で送り、終了日時と停止は独立した `--semantic-backlog-until` で指定します。再抽出の終了日時や停止は意味解析には及びません。ローカル判定の間は意味解析の未処理分も要約の段もクラウドへ新たに送りません。`semantic.judge=local` を指定した場合と、`semantic.judge`・`semantic.mode` の指定も Jev キーもない場合が該当します。以前の要求と入力が一致する場合は保存済みの回答から復旧することがあります。投稿の初回抽出・再抽出の送信はこの設定では止まりません。意味解析の対象範囲と既存の同意・停止条件も維持します。
+- 添付ページの解析は、保存済み投稿を送れる間もクラウドへ送りません。旧抽出を保持する保留が有効な投稿も送りません。外部判定を選んだ意味解析の未処理分（`semantic_backlog`）も同じ費用条件で送り、終了日時と停止は独立した `--semantic-backlog-until` で指定します。再抽出の終了日時や停止は意味解析には及びません。ローカル判定の間は意味解析の未処理分も要約の段もクラウドへ新たに送りません。`semantic.judge=local` を指定した場合と、`semantic.judge`・`semantic.mode` の指定も Jev キーもない場合が該当します。保存済みの回答から復旧できるのは、処理世代が同じで、以前の要求と入力が一致し、回答が現在の参照範囲にある場合だけです。投稿の初回抽出・再抽出の送信はこの設定では止まりません。意味解析の対象範囲と既存の同意・停止条件も維持します。
 - Anthropic・OpenAIに送る意味解析の未処理分と要約は、`--semantic-backlog-until none` で新たな送信を止めます。TypeSafe Jev による判定の期限は別に設定します。再抽出の `--reextract-backlog-until none` と同じく、設定項目を削除せず明示的な `null` を保存します。`mcs settings apply --set` で `null` を指定した場合も同じです。項目を削除すると既定の送信に戻るためです。意味解析では、保存済み回答の解釈に使う契約も保ちます。項目の初回追加と削除は契約の変更として処理中にも検知し、承認の再照合が必要になる場合があります。
 - 投稿の抽出と意味解析の事実抽出の新しい送信は、送信できる間だけ起動する保存済み投稿用のクラウドworkerが行います。意味解析の要約の段は、このworker以外の背景処理からも、同じ送信期間と費用上限の範囲で送ります（ローカル判定の間は送りません）。定期収集と常駐処理の通常の抽出はローカルのままです。
 - 終了日時を過ぎると新しい送信を始めません。送信中の要求は最後まで処理し、保存条件を満たす結果を保存します。
@@ -191,7 +191,7 @@ AnthropicとOpenAIを合わせた費用上限の既定値は、1日40ドル・1�
 - `cloud-llm plan`・`estimate` の `period_budget` に、期間の開始・予算・その時点の使用額（予約中の最大額を含む）を表示します。
 - `budget`・`plan`・`estimate` の `reextract_backlog_blockers`・`semantic_backlog_blockers` には、送信を妨げる設定上の理由（項目がなく費用上限が足りない場合の `spending_caps_missing` など）を表示します。`null` で止めた場合は、その経路の理由欄は空です。`budget` は、項目がない場合の終了日時を `default` と表示します。APIキーや現在の会計状態を含む送信可否の確認は `check` を使います。
 - 判定先がJevキーの有無で決まり、設定上は意味解析の送信を妨げる条件がない場合は `semantic_backlog_condition` に `semantic_judge_depends_on_jev_key` と表示します。この表示だけではキーの有無は分かりません。
-- `plan`・`estimate` で意味解析の見積りが0件のときは、`routes.semantic_backlog.estimate_basis` で集計の有無を確認できます。ローカル判定で集計を省いたときは、自動選択なら `semantic_judge_depends_on_jev_key`、`semantic.judge=local` を指定した場合は `semantic_judge_local` と表示します。実際に集計した場合は `two_calls_per_pending_job_before_cache_repairs_and_thread_context` です。
+- `plan`・`estimate` で意味解析の見積りが0件のときは、`routes.semantic_backlog.estimate_basis` で集計の有無を確認できます。意味解析を停止しているとき（`semantic.mode=off`）は `semantic_off` と表示します。ローカル判定で集計を省いたときは、自動選択なら `semantic_judge_depends_on_jev_key`、`semantic.judge=local` を指定した場合は `semantic_judge_local` と表示します。実際に集計した場合は `two_calls_per_pending_job_before_cache_repairs_and_thread_context` です。`semantic_backlog` が見積りの対象外なら `estimate_basis` は表示されません。
 
 費用の上限は、次のコマンドで表示・設定できます。CodexやClaude Codeからもそのまま実行でき、共通の費用設定は認証された設定変更経路で保存されます。
 
