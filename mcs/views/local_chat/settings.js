@@ -662,9 +662,21 @@ function stampOperatorSettings(current) {
     status, list);
   let busy = false, expected = null, rosterVersion = null;
   const limit = "送信者の登録数が上限に達しました。追加するには、外部チャットを含む登録済みの送信者を確認し、不要な登録を解除してください。";
+  function retryButton(label, note = "") {
+    const retry = el("button", label, "button", {type: "button"});
+    retry.onclick = async () => {
+      if (!valid() || busy || !list.contains(retry)) return;
+      const finish = document.activeElement === retry && watchActionFocus(retry, {reading: true});
+      try {await load(note);}
+      finally {
+        if (finish && finish() && valid() && panel.open) status.focus({preventScroll: true});
+      }
+    };
+    return retry;
+  }
   function recheck(reason) {
     status.textContent = reason + "再送せず、時間をおいて送信権限を確認してください。";
-    list.replaceChildren(el("button", "送信権限を確認", "button", {type: "button", onclick: () => load()}));
+    list.replaceChildren(retryButton("送信権限を確認"));
   }
   async function load(note = "") {
     if (!valid() || busy) return;
@@ -783,7 +795,7 @@ function stampOperatorSettings(current) {
         return recheck("変更後の職員一覧を取得できません。");
       }
       status.textContent = note + "職員一覧を取得できません。";
-      list.replaceChildren(el("button", "再読み込み", "button", {type: "button", onclick: () => load(note)}));
+      list.replaceChildren(retryButton("再読み込み", note));
     } finally {busy = false;}
   }
   panel.ontoggle = () => {if (panel.open) load();};
