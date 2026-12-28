@@ -957,6 +957,7 @@ async function checkPrescriptionPrepFollows() {
     const release = review => review.controls.map(node => node.querySelector('[name="release_mixes"]')).find(Boolean);
     const review = h.reviews.at(-1);
     assert.ok(release(review).required && !release(review).checked);
+    assert.match(review.controls.map(content).join(" "), /元の混合を開いてください。対象の薬・分量・服用時点と比率を原本と照合/);
     assert.match(JSON.stringify(review.fields), /見本軟膏L 0.1%.*見本クリームM.*1:1/);
     assert.match(form.grid.legend.querySelectorAll(".chip").map(node => node.textContent).join(" "), /混合1.*確認/);
     form.grid.undo();

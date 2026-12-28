@@ -247,11 +247,16 @@ AUDIO_OPS_CODES = frozenset({
     "production_telemetry_forbidden", "size_limit_exceeded", "trial_must_be_dict", "unexpected_corpus_kind",
     "unexpected_wav_format", "unsupported_corpus_version", "voiceprint_matching_must_remain_disabled",
 })
+SETTINGS_ERROR_CODES = frozenset({
+    "dictionary_not_confirmed", "invalid_dictionary_settings", "settings_change_required", "settings_key_forbidden",
+    "settings_notification_not_configured", "settings_ocr_not_configured",
+})
 KNOWN_ERROR_CODES = (SHARED_ERROR_CODES | HOMECARE_ERROR_CODES | UPDATE_ERROR_CODES | LLM_OPERATION_CODES
                      | LLM_PLAN_CODES | LLM_TRANSITION_CODES | LLM_RUN_CODES | AI_PROGRESS_ERROR_CODES
-                     | INGEST_ERROR_CODES | CLOUD_ACCOUNTING_ERROR_CODES | PATIENT_VIEW_ERROR_CODES | AUDIO_OPS_CODES)
+                     | INGEST_ERROR_CODES | CLOUD_ACCOUNTING_ERROR_CODES | PATIENT_VIEW_ERROR_CODES
+                     | AUDIO_OPS_CODES | SETTINGS_ERROR_CODES)
 
 __all__ = ["KNOWN_ERROR_CODES", "SHARED_ERROR_CODES", "HOMECARE_ERROR_CODES", "UPDATE_ERROR_CODES",
            "LLM_OPERATION_CODES", "LLM_PLAN_CODES", "LLM_RUN_CODES", "LLM_TRANSITION_CODES",
            "AI_PROGRESS_ERROR_CODES", "INGEST_ERROR_CODES", "CLOUD_ACCOUNTING_ERROR_CODES", "PATIENT_VIEW_ERROR_CODES",
-           "AUDIO_OPS_CODES"]
+           "AUDIO_OPS_CODES", "SETTINGS_ERROR_CODES"]

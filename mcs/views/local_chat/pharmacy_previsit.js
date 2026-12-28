@@ -295,7 +295,8 @@ function previsitForecast(patientId, sheet, current, readPart, refresh = null) {
 function previsitContactDocument(sheet) {
   const doc = sheet?.contact_document;
   if (!doc || doc.status === "delivered") return null;
-  return el("p", doc.label, doc.level === "confirm" ? "hc-caution" : "hc-quiet");
+  const label = doc.status === "before_first_visit" ? "緊急時の連絡先文書　" + doc.label : doc.label;
+  return el("p", label, doc.level === "confirm" ? "hc-caution" : "hc-quiet");
 }
 function previsitDetails(patientId, current, sheet) {
   const contact = previsitContactDocument(sheet);

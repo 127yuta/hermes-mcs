@@ -4,7 +4,7 @@ import {refused} from "./http_check.mjs";
 
 // The first release whose screen has each of these. A check of HEAD always includes them.
 const since = {search: "v1.5.2", weekday: "v1.5.2", narrowNavigation: "v1.5.2", narrowLayout: "v1.5.2", mcsChat: "v1.5.3",
-  practice: "v1.5.3", conversation: "v1.5.2"};
+  practice: "v1.5.3", conversation: "v1.5.2", qrDraft: "v1.5.3"};
 const number = tag => tag.slice(1).split(".").reduce((total, part) => total * 1000 + Number(part), 0);
 export const shows = (feature, tag) => tag === "HEAD" || number(tag) >= number(since[feature]);
 
@@ -659,6 +659,33 @@ export async function storage(page, ...sites) {
   }).sort();
 }
 
+async function checkQrDraft(page) {
+  const qr = page.locator("#demo-qr");
+  const card = qr.locator(".demo-qr-card").first();
+  const choose = name => card.getByRole("button", {name, exact: true}).click();
+  const save = qr.getByRole("button", {name: "選んだ内容を確認済みにする"});
+  const make = qr.getByRole("button", {name: "採用した事実で体験版ドラフトを作成"});
+  const preview = qr.locator(".demo-qr-preview-text");
+  await page.locator("[data-path=qr]").click();
+  await choose("採用");
+  await save.click();
+  await make.click();
+  await preview.waitFor();
+  await choose("見送り");
+  assert(await preview.isHidden() && await make.isHidden(), "the draft still includes a rejected choice");
+  await choose("訂正");
+  const edit = text => card.locator("textarea").fill(text);
+  const revised = "見本の訂正した内容";
+  await edit(revised);
+  await save.click();
+  await make.click();
+  await preview.filter({hasText: revised}).waitFor();
+  await edit("見本の再訂正");
+  assert(await preview.isHidden() && await make.isHidden(), "editing the text left the previous draft available");
+  await qr.getByRole("button", {name: "閉じる", exact: true}).click();
+  await qr.waitFor({state: "detached"});
+}
+
 /**
  * The start screen must be ready. `reset` can wrap the restart, for example to time it.
  * `requests` counts the requests of a role; leave it out when the map may have been opened before.
@@ -679,6 +706,10 @@ export async function exercise(page, {site, home, reset = work => work(), reques
   });
 
   await demo.ready();
+  if (shows("qrDraft", version.tag)) {
+    await checkQrDraft(page);
+    await demo.help();
+  }
   await demo.registerPatient();
   if (shows("search", version.tag)) await demo.searchPatient();
   await demo.help();

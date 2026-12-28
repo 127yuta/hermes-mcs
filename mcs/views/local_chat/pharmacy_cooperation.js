@@ -30,11 +30,10 @@ const COOP_ENROLLMENT_FORM = [
   ["patient_explained", "患者・家族への説明と事前同意", "checkbox", false],
   ["professions_explained", "関係職種への説明", "checkbox", false],
   ["professions_explained_detail", "説明した職種"],
+  ["initial_document_delivered", "協力薬局の初回文書を交付", "checkbox", false],
+  ["initial_document_delivered_on", "初回文書の交付日", "date"],
   ["ended_on", "連携終了日", "date"], ["end_reason", "終了理由"],
   ["backup_pharmacy_name", "協力薬局"], ["note", "メモ", "textarea"]];
-const COOP_LEGACY_DOCUMENT_FORM = [
-  ["initial_document_delivered", "初回文書の交付記録（旧欄）", "checkbox", false],
-  ["initial_document_delivered_on", "初回交付日（旧欄）", "date"]];
 const COOP_CASE_FORM = [
   ["status", "状態", "select", COOP_CASE_STATUS], ["requested_at", "依頼日時"], ["needed_by", "希望日時"],
   ["reason", "依頼理由", "textarea"], ["request_details", "依頼内容", "textarea"],
@@ -160,12 +159,8 @@ function coopEnrollmentValues(values) {
   }
   return values;
 }
-const coopLegacyDelivery = record => Boolean(record?.initial_document_delivered || record?.initial_document_delivered_on);
-function coopEnrollmentForm(patientId, record, onSaved, contactDoc) {
-  // Keep old entries editable, but never copy a ledger delivery into the enrollment on save.
-  const fields = contactDoc && !coopLegacyDelivery(record)
-    ? COOP_ENROLLMENT_FORM : [...COOP_ENROLLMENT_FORM, ...COOP_LEGACY_DOCUMENT_FORM];
-  const form = recordForm("cooperation-enrollment", fields, record, onSaved, {
+function coopEnrollmentForm(patientId, record, onSaved) {
+  const form = recordForm("cooperation-enrollment", COOP_ENROLLMENT_FORM, record, onSaved, {
     createLabel: "制度利用を登録", defaults: {backup_pharmacy_name: ""},
     idField: "enrollment_id", request: coopSave("enrollment", patientId, coopEnrollmentValues)});
   if (!record) fillBackupPharmacy(form.querySelector('[name="backup_pharmacy_name"]'));
@@ -262,13 +257,13 @@ function coopTemplateButton(label, params) {
   box.append(button, area);
   return box;
 }
-function coopChecklist(record, {separateContact = false} = {}) {
+function coopChecklist(record) {
   const missing = [];
   if (!record?.contracted && !record?.contracted_on) missing.push("契約");
   if (!record?.patient_explained) missing.push("患者説明");
   if (!record?.professions_explained) missing.push("職種説明");
-  // The patient section shows the full contact-document status on its own line.
-  if (!separateContact && !record?.contact_document_recorded && !coopLegacyDelivery(record)) missing.push("初回文書");
+  // Older responses can include emergency contact deliveries in contact_document_recorded.
+  if (!record?.initial_document_delivered && !record?.initial_document_delivered_on) missing.push("初回文書");
   return missing;
 }
 const coopMissingText = items => `記録が見つかりません（${items.join("・")}）`;
@@ -379,12 +374,12 @@ function coopPatientSection(patientId, current, readPart = api) {
       blockNewCase(saved.status === "ended");
       return reload();
     };
+    const enrollmentForm = () => coopEnrollmentForm(patientId, enrollment, savedEnrollment);
     if (enrollment) {
-      const summary = el("div", null, "hc-inline"), missing = coopChecklist(enrollment, {separateContact: Boolean(contactDoc)});
-      const complete = contactDoc ? "契約と説明の記録あり" : "開始手続きの記録あり";
+      const summary = el("div", null, "hc-inline"), missing = coopChecklist(enrollment);
       summary.append(chip(COOP_STATUS[enrollment.status] || enrollment.status, enrollment.status === "active" ? "info" : "muted"),
-        el("span", missing.length ? coopMissingText(missing) : complete, missing.length ? "visit-caution" : "hc-quiet"));
-      nodes.push(summary);
+        el("span", missing.length ? coopMissingText(missing) : "開始手続きの記録あり（初回文書を含む）", missing.length ? "visit-caution" : "hc-quiet"));
+      nodes.push(summary, ...coopToggle("制度利用を編集", enrollmentForm));
     } else {
       nodes.push(el("p", "制度利用はまだ登録されていません。", "hc-quiet"));
     }
@@ -392,7 +387,7 @@ function coopPatientSection(patientId, current, readPart = api) {
       const {version: templateVersion, label, caution} = contactDocDisplay(contactDoc);
       const line = el("div", null, "hc-inline coop-contact-delivery",
         el("span", label, caution ? "visit-caution" : "hc-quiet"));
-      const btn = el("button", contactDoc.status === "redelivery_candidate" ? "渡し直しを記録" : "交付を記録", "text-button", {type: "button"});
+      const btn = el("button", contactDoc.status === "redelivery_candidate" ? "連絡先文書の渡し直しを記録" : "連絡先文書の交付を記録", "text-button", {type: "button"});
       btn.disabled = !templateVersion;
       btn.onclick = async () => {
         if (btn.disabled) return;
@@ -419,9 +414,7 @@ function coopPatientSection(patientId, current, readPart = api) {
       line.append(btn);
       nodes.push(line);
     }
-    const enrollmentForm = () => coopEnrollmentForm(patientId, enrollment, savedEnrollment, contactDoc);
-    if (enrollment) nodes.push(...coopToggle("制度利用を編集", enrollmentForm));
-    else nodes.push(enrollmentForm());
+    if (!enrollment) nodes.push(enrollmentForm());
     const notices = (eventAnswer.items || []).filter(event => !event.case_id).slice(0, 3);
     for (const event of notices)
       nodes.push(el("p", `${COOP_EVENT_KIND[event.event_kind] || "MCS投稿"}・${event.posted_at ? coopTime(event.posted_at) : "日時不明"}`, event.event_kind === "urgent" ? "visit-caution" : "hc-note"));

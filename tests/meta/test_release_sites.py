@@ -32,7 +32,7 @@ def version(tag):
     return {"format": demo.site_layout.FORMAT, "tag": tag, "commit": COMMIT,
             "generator": {"commit": COMMIT, "inputs": INPUTS},
             "manifest": "assets/manifest/" + "c" * 64 + ".json",
-            "map": {"edition": "fixture"}, "files": {"index.html": sha256(tag.encode()).hexdigest()}}
+            "map": {"edition": "2026-10-20"}, "files": {"index.html": sha256(tag.encode()).hexdigest()}}
 
 
 def answers():

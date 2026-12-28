@@ -246,6 +246,11 @@ function rxGrid(record, options = {}) {
   // preparation controls outside the drug table do not belong to a single Rp.
   const requiredByRp = new Map(), requiredInputs = new Set();
   grid.refreshHeads = issues => {
+    // Redraw the live legend only on a change of review state, including a restored dose or period.
+    if (prep.mixes.length) {
+      const plan = grid.mixPlan();
+      if (prep.mixes.some(({mix_no}) => plan.changes.has(mix_no) !== shownChanges.has(mix_no))) drawPreparation(plan);
+    }
     requiredByRp.clear();
     requiredInputs.clear();
     for (const {input} of issues) {
@@ -302,10 +307,11 @@ function rxGrid(record, options = {}) {
     rp.remove();
   };
 
-  // A ratio is free text. Only the original drugs, in order and still in the same rp, can take it over.
-  const mixMember = row => ({key: row.dataset.key, name: row.inputs.drug_name.value.trim(),
+  // Group edits and the undo of preparation defaults depend only on the product.
+  grid.mixMember = row => ({key: row.dataset.key, name: row.inputs.drug_name.value.trim(),
     code: row.dataset.code, system: row.dataset.system});
-  grid.mixMember = mixMember;
+  // Keep the ratio as text. Bind it to the same dosage and shared instructions as registration.
+  grid.mixComponent = row => ({...grid.mixMember(row), dosage: rxDrugValues(row).dosage, course: grid.rpOf(row).values()});
   grid.prepStarted = () => options.edited?.();
   grid.prepEdited = () => {
     // A removed row still carries its original instructions and local mix number.
@@ -320,9 +326,11 @@ function rxGrid(record, options = {}) {
     const rp = grid.rpOf(members[0]);
     if (members.some(row => grid.rpOf(row) !== rp)) return "対象の薬剤が別の剤に分かれました。";
     for (const [index, row] of members.entries()) {
-      const now = mixMember(row), was = mix.members[index];
+      const now = grid.mixComponent(row), was = mix.members[index];
       if (now.key !== was.key) return "薬剤の並び順が変わりました。";
       if (now.name !== was.name || now.code !== was.code || now.system !== was.system) return "薬剤名かコードが変わりました。";
+      if (!rxEqual(now.dosage, was.dosage)) return "薬の分量か単位が変わりました。";
+      if (!rxEqual(now.course, was.course)) return "用法・服用時点・期間のいずれかが変わりました。";
     }
     return "";
   }
@@ -376,8 +384,9 @@ function rxGrid(record, options = {}) {
     drawPreparation();
     for (const rp of list) rp.refreshHead();
   }
-  function drawPreparation() {
-    const plan = grid.mixPlan();
+  let shownChanges = new Map();
+  function drawPreparation(plan = grid.mixPlan()) {
+    shownChanges = plan.changes;
     for (const row of allRows()) drawPrep(row, plan);
     drawLegend(plan);
   }
@@ -825,7 +834,7 @@ function rxGrid(record, options = {}) {
     const rows = allRows(), keys = rows.map(row => row.dataset.key);
     if (lines.length) for (const row of rows) row.recordedDrug = true;
     prep.groups = (groups || []).map(group => ({...group, keys: (group.positions || []).map(position => keys[position - 1]).filter(Boolean)}));
-    prep.mixes = (mixes || []).map(mix => ({...mix, members: rows.filter(row => row.line.mix_no === mix.mix_no).map(mixMember)}));
+    prep.mixes = (mixes || []).map(mix => ({...mix, members: rows.filter(row => row.line.mix_no === mix.mix_no).map(grid.mixComponent)}));
     notify();
   };
   grid.reset = () => {
@@ -1561,7 +1570,7 @@ function rxDraftRows(form, grid) {
       grid.prep.mixes = mixes.map(([ratio_text, note, changed], index) => ({
         mix_no: index + 1, ratio_text, note,
         // A mixture that needed review when saved must still need review on return.
-        members: changed ? [] : rows.filter(row => row.line.mix_no === index + 1).map(grid.mixMember),
+        members: changed ? [] : rows.filter(row => row.line.mix_no === index + 1).map(grid.mixComponent),
       }));
     });
   }

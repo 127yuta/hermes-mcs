@@ -70,6 +70,25 @@ def test_enter_keeps_registration_without_echoing_login_or_terminal_controls(mon
     assert "\x1b" not in prompts[1] and "\u202e" not in prompts[1]
 
 
+def test_hidden_login_is_not_an_answer_or_error_for_the_general_parser(monkeypatch, capsys):
+    answers = iter(["?", "", "  synthetic-login  ", "戻る", "q", ""])
+    prompts = []
+    monkeypatch.setattr(setup_wizard, "_login_input", lambda prompt: prompts.append(prompt) or next(answers))
+    monkeypatch.setattr(setup_wizard, "parse_answer", lambda *_: pytest.fail("general answer parser"))
+
+    def ask_login(default=None):
+        return setup_wizard.ask("mcs_login_id", "req", default, "ログインID", None, allow_back=True)
+
+    assert ask_login() == "synthetic-login"
+    assert ask_login() is setup_wizard.BACK
+    with pytest.raises(KeyboardInterrupt):
+        ask_login()
+    assert ask_login("synthetic-login") == "synthetic-login"
+    out, err = capsys.readouterr()
+    assert "必須項目" in out and "管理者に確認" in out
+    assert "synthetic-login" not in out + err + "".join(prompts)
+
+
 def test_login_never_falls_back_to_visible_terminal_input(monkeypatch, capsys):
     import getpass
     import sys

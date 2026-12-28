@@ -23,6 +23,7 @@ from summary_schedule import configured_target as _summary_target
 # shown above its question.
 UNSET = object()
 BACK = object()
+_USE_LOGIN_ID = object()
 
 def _discord_on(cfg):
     return transport_enabled(cfg, "discord")
@@ -757,9 +758,51 @@ def confirm_login_id(login_id: str) -> bool:
     return False
 
 
-def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_back=False, choice_labels=None):
-    """One wizard item. Returns the value to store, or UNSET.
-    `present`: the key exists in cfg (so cur=None is an explicit null)."""
+def _go_back(answer: str, allow_back: bool) -> bool:
+    """Handle the same navigation commands for visible and hidden answers."""
+    if answer.lower() in ("q", "quit", "中止"):
+        raise KeyboardInterrupt
+    return allow_back and answer.lower() in ("b", "back", "戻る")
+
+
+def _ask_login_id(desc: str, cur, default=None, present=False, *, allow_back=False):
+    """Read the shared MCS login ID through hidden input only, separate from visible questions."""
+    eff = cur if cur is not None else default
+    marks = []
+    if cur is not None:
+        marks.extend(["現在: 入力済み（非表示）", "Enter で保持"])
+    elif default is not None:
+        marks.append("初期値: 入力済み（非表示）（Enter で選択）")
+    elif not present:
+        marks.append("必須")
+    info = f"    {' / '.join(marks)}\n" if marks else ""
+    prompt = terminal_text(f"  {desc}\n{info}    設定項目: mcs_login_id") + ": "
+    while True:
+        try:
+            login = _login_input(prompt).strip()
+            login.encode("utf-8")
+            if _go_back(login, allow_back):
+                return BACK
+        except UnicodeError:
+            _tell("    読み取れない文字が含まれています。もう一度入力してください。")
+            continue
+        if login in ("?", "わからない"):
+            if eff is None:
+                _tell("    この項目は施設ごとに異なるため、自動で決められません。"
+                      "管理者に確認してください。q で保存せず中止できます。")
+            else:
+                _tell("    Enter で現在の設定を保持します。未設定なら表示した初期値や推奨値を使います。")
+            continue
+        if not login:
+            if eff is None:
+                _tell("    必須項目です — 値を入力してください。わからない場合は ?、中止は q。")
+                continue
+            return eff
+        return login
+
+
+def _ask_visible(key: str, kind: str, default, desc: str, cur, present=False, *, allow_back=False, choice_labels=None):
+    """One visible wizard item using standard terminal input (never hidden credentials)."""
     eff = cur if cur is not None else default
     # explicit null on a required item is a valid stored value (e.g.
     # semantic.project_ids: null = all projects) — Enter keeps it
@@ -775,8 +818,7 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
     invalid_team = key == "care_team_metadata" and present and type(cur) is not bool
     def label(value):
         return ("はい" if value else "いいえ") if kind == "bool" and isinstance(value, bool) else _fmt(value)
-    value_label = ("入力済み（非表示）" if key == "mcs_login_id" and cur is not None
-                   else "MCS のログインID（非表示）" if key == "drug_map.confirmed_by" and eff
+    value_label = ("MCS のログインID（非表示）" if eff is _USE_LOGIN_ID or (key == "drug_map.confirmed_by" and eff)
                    else label(eff))
     if keep_null:
         marks.append("現在: null（全対象） / Enter で保持")
@@ -797,13 +839,13 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
     elif kind.startswith("choice:"):
         _tell(f"\n  {desc}")
         for number, option in enumerate(kind.split(":", 1)[1].split(","), 1):
-            label = (choice_labels or {}).get(option) or choice_label(key, option)
+            option_label = (choice_labels or {}).get(option) or choice_label(key, option)
             suffix = "（現在の設定・Enter で保持）" if option == cur else (
                 f"（{default_label}・Enter で選択）" if cur is None and option == default
                 else f"（{default_label}）" if option == default else "")
             if option == cur == default:
                 suffix = f"（現在の設定・{default_label}・Enter で保持）"
-            _tell(f"    {number}. {label}{suffix}")
+            _tell(f"    {number}. {option_label}{suffix}")
     if cur is not None and kind in ("opt", "num", "csv", "intlist"):
         marks.append("`-` で削除")
     question = "番号を選んでください（設定名でも可）" if kind.startswith("choice:") else desc
@@ -811,15 +853,13 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
     prompt = terminal_text(f"  {question}\n{info}    設定項目: {key}") + ": "
     while True:
         try:
-            raw = (_login_input(prompt) if key == "mcs_login_id" else input(prompt)).strip()
+            raw = input(prompt).strip()
             raw.encode("utf-8")
+            if _go_back(raw, allow_back):
+                return BACK
         except UnicodeError:
             _tell("    読み取れない文字が含まれています。もう一度入力してください。")
             continue
-        if allow_back and (raw.lower() in ("b", "back") or raw == "戻る"):
-            return BACK
-        if raw.lower() in ("q", "quit", "中止"):
-            raise KeyboardInterrupt
         if invalid_team and raw in ("", "-", "?", "わからない"):
             _tell("    現在の設定は使えません。1（はい）か2（いいえ）を選んでください。")
             continue
@@ -852,6 +892,14 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
         if ok:
             return val
         _tell(f"    {val}")
+
+
+def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_back=False, choice_labels=None):
+    """One wizard item. Returns the value to store, or UNSET.
+    `present`: the key exists in cfg (so cur=None is an explicit null)."""
+    if key == "mcs_login_id":
+        return _ask_login_id(desc, cur, default, present, allow_back=allow_back)
+    return _ask_visible(key, kind, default, desc, cur, present, allow_back=allow_back, choice_labels=choice_labels)
 
 
 def _team_state(cfg):
@@ -1604,12 +1652,18 @@ def wizard_drug_map(cfg: dict, step: int, *, home) -> None:
     _tell("  採用方針（install-bundled と同じ）: 変更区分 0/3/5 の行だけを候補にし、抹消 1・廃止 9 と"
           "\n    収載日・変更日が今日より後の行は除外します。終了日 0・廃止日 99999999 は期限なしです。"
           "\n    辞書は薬剤名の照合候補を示すだけで、成分や治療上の同等性は確定しません。")
-    confirmed = ask("drug_map.confirmed_by", "req", cfg.get("mcs_login_id"),
-                     "利用条件と採用方針を確認した人（氏名またはID）。次の質問で承認者を確認します", None)
-    approver = "MCS のログインID（非表示）" if confirmed == cfg.get("mcs_login_id") else terminal_value(confirmed)
-    approve = ask("drug_map.approve", "bool", True,
-                   f"辞書の照合を有効にする（承認者として「{approver}」を記録。いいえなら参照のみで照合しない）",
-                   None)
+    entered = _ask_visible(
+        "drug_map.confirmed_by", "req", _USE_LOGIN_ID if cfg.get("mcs_login_id") else None,
+        "利用条件と採用方針を確認した人（氏名またはID）。次の質問で承認者を確認します", None)
+    use_login = entered is _USE_LOGIN_ID
+    approver = ("MCS のログインID（非表示）"
+                if use_login or entered == cfg.get("mcs_login_id")
+                else terminal_value(entered))
+    approve = _ask_visible(
+        "drug_map.approve", "bool", True,
+        f"辞書の照合を有効にする（承認者として「{approver}」を記録。いいえなら参照のみで照合しない）",
+        None)
+    confirmed = cfg.get("mcs_login_id") if use_login else entered
     args = SimpleNamespace(terms_checked_on=checked, confirmed_by=confirmed,
                            approved_by=confirmed if approve else None, terms_record=None)
     try:

@@ -1,5 +1,6 @@
 """処方ごとの調剤指図。現在の工程は一覧用に保持し、実施者と確認内容は追記した履歴から読む。"""
 from collections import defaultdict
+from fractions import Fraction
 import hashlib
 from itertools import zip_longest
 import json
@@ -11,6 +12,7 @@ import homecare_settings
 from homecare_records import (InvalidFields, calendar_date, clock_time, page, record_id, require_actor,
                               require_same_version, text_field)
 from homecare_store import Conflict, audit, in_values, transaction
+import pharmacy_expected
 import pharmacy_instruction_complex as instruction_complex
 import pharmacy_instruction_diff as instruction_diff
 import pharmacy_instruction_store as instruction_store
@@ -89,6 +91,106 @@ def attach_content_changes(db, rows, id_field, version_field):
         row["content_changed"] = bool(saved and (row[id_field], row[version_field], saved) in changed)
 
 
+def _whole_crush_quantity(line, quantity):
+    """Only an exact product or potency match covers the whole recorded amount. Never convert units."""
+    dosage = line.get("dosage") or {}
+    form = (line.get("direction") or {}).get("form")
+    basis = {"1": "product", "2": "potency"}.get(dosage.get("potency"))
+    active_schedule = any(inst.get("status") not in ("none", "not_applicable")
+                          for inst in line.get("schedule_instructions") or ())
+    if (not basis or quantity.get("basis") != basis or quantity.get("unit") != dosage.get("unit")
+            or active_schedule or line.get("unreadable_direction")):
+        return False
+    meaning = quantity.get("meaning")
+    try:
+        amount = Fraction(dosage["amount"])
+        checked = Fraction(quantity["amount"])
+        if checked <= 0 or amount <= 0:
+            return False
+        if meaning == "single" and form == "1":
+            if dosage.get("portions"):
+                parts = [Fraction(part) for part in dosage["portions"]]
+                return sum(parts) == amount and all(part == checked for part in parts)
+            # A daily total alone does not establish equal portions at multiple times.
+            if line.get("per_day") != 1 and not dosage.get("single"):
+                return False
+            return checked * (line.get("per_day") or 0) == amount and (
+                not dosage.get("single") or Fraction(dosage["single"]) == checked)
+        if meaning == "total":
+            if form == "1":
+                return checked == amount * (line.get("days") or 0)
+            if form == "2":
+                return checked == amount * (line.get("times") or 0)
+            return form in ("3", "4", "5", "6", "9") and checked == amount
+        return (form, meaning) in (("1", "day"), ("2", "single")) and checked == amount
+    except (TypeError, ValueError, KeyError, ZeroDivisionError):
+        return False
+
+
+def _crush_line_timings(line):
+    """Use line timings only when readable and matched to an explicit daily count."""
+    if line.get("unreadable_direction"):
+        return ()
+    slots = pharmacy_expected.line_timings(line)
+    if not slots or type(line.get("per_day")) is not int or line["per_day"] != len(slots):
+        return ()
+    dosage = line.get("dosage") or {}
+    portions = dosage.get("portions")
+    if portions and len(portions) != len(slots):
+        return ()
+    if dosage.get("single") and dosage.get("amount") and (line.get("direction") or {}).get("form") in (None, "1"):
+        try:
+            if Fraction(dosage["single"]) * len(slots) != Fraction(dosage["amount"]):
+                return ()
+        except (TypeError, ValueError, ZeroDivisionError):
+            return ()
+    return slots
+
+
+def _whole_crush_scope(rx, position, item):
+    """Resolve explicit limits against this line, never against another member of the group."""
+    start, end = item.get("starts_on"), item.get("ends_on")
+    quantity = item["value"].get("quantity")
+    if not (start or end or quantity):
+        return True
+    line = pharmacy_expected.scheduled_line(rx["lines"][position - 1], rx["instructions"], position=position)
+    if start or end:
+        if not rx.get("issued_on") or "line_kind" not in line:
+            return False
+        period = pharmacy_expected.line_period(line, rx["issued_on"])
+        if (period["mark"] != "period" or not period.get("start")
+                or period["end"].isoformat() < period["start"]
+                or (start and start != period["start"])
+                or (end and end != period["end"].isoformat())):
+            return False
+    return not quantity or _whole_crush_quantity(line, quantity)
+
+
+def _uncovered_crush_lines(rx):
+    """Older registrations can carry a crush group without an additional processing instruction."""
+    groups = rx.get("prep_groups") or ()
+    pending = {(group["group_no"], pos, timing) for group in groups if group["kind"] == "crush"
+               for pos in group["positions"]
+               for timing in group.get("timings") or _crush_line_timings(rx["lines"][pos - 1]) or (None,)}
+    if not pending:
+        return []
+    for item in rx.get("instructions") or ():
+        if (not isinstance(item, dict) or item.get("kind") != "processing"
+                or (item.get("value") or {}).get("method") != "crush" or not item.get("targets")):
+            continue
+        targets = item["targets"]
+        positions = instruction_rules.positions(targets, rx["lines"], groups)
+        selected = {t["number"] for t in targets} if targets[0]["scope"] == "group" else None
+        # An unchecked instruction already blocks its own targets below. A limited check
+        # cannot authorize another group, time of day or an unrestricted course.
+        timings = item.get("timings")
+        if instruction_rules.is_processing_confirmed(item):
+            positions = {pos for pos in positions if _whole_crush_scope(rx, pos, item)}
+        pending = {(group, pos, timing) for group, pos, timing in pending
+                   if pos not in positions or (selected and group not in selected) or (timings and timing not in timings)}
+    return sorted({pos for _, pos, _ in pending})
+
+
 def _instruction_blockers(rx):
     """Return unconfirmed or conflicting complex instructions that must block dispensing progress."""
     if rx.get("unreadable_targets"):
@@ -108,6 +210,9 @@ def _instruction_blockers(rx):
             blockers.append({"kind": kind, "reason": f"status_{status}", "targets": targets})
         elif status == "conflict" or instruction_rules.mixture_conflicts(item, rx):
             blockers.append({"kind": kind, "reason": "status_conflict", "targets": targets})
+    if missing := _uncovered_crush_lines(rx):
+        blockers.append({"kind": "processing", "reason": "processing_unconfirmed",
+                         "targets": [{"scope": "line", "number": pos} for pos in missing]})
     return blockers
 
 

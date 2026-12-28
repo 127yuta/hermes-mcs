@@ -6,7 +6,7 @@ with account IDs, mail addresses or request details, so their own words never le
 import argparse
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from http.client import HTTPException
 from io import BytesIO
 import json
@@ -32,7 +32,7 @@ try:
     from pr_branch_sync import GitHubError, gh_api
     from published_release import stable_release
     from scripts.development import release_install_only, release_notes
-    from scripts.development.careboard_demo import site_layout
+    from scripts.development.careboard_demo import map_input, site_layout
     from scripts.development.careboard_demo.cloudflare import cf_cli
 finally:
     del sys.path[:2]
@@ -204,11 +204,13 @@ def _github(call, *arguments):
 def _identity(version):
     """Keep only checked fields, whoever wrote the file."""
     generator = version["generator"]
+    edition = version["map"]["edition"]
     if (not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version["tag"])
             or any(not re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (version["commit"], generator["commit"]))
-            or not re.fullmatch(r"[0-9a-f]{64}", generator["inputs"])):
+            or not re.fullmatch(r"[0-9a-f]{64}", generator["inputs"])
+            or not isinstance(edition, str) or date.fromisoformat(edition).isoformat() != edition):
         raise ValueError("unexpected identity")
-    return {"tag": version["tag"], "commit": version["commit"],
+    return {"tag": version["tag"], "commit": version["commit"], "map_edition": edition,
             "generator": {"commit": generator["commit"], "inputs": generator["inputs"]}}
 
 
@@ -216,6 +218,11 @@ def candidate_key(identity):
     """Known before a build. The commit of an unrelated change on main does not make a new candidate."""
     return site_layout.digest(site_layout.canonical(
         [identity["tag"], identity["commit"], identity["generator"]["inputs"]]))
+
+
+def _same_candidate(actual, wanted):
+    # Compare the edition separately to keep the keys stored in existing rollback holds valid.
+    return actual["map_edition"] == wanted.get("map_edition") and candidate_key(actual) == candidate_key(wanted)
 
 
 def read_public(url, tools):
@@ -358,7 +365,12 @@ def plan(tools, env, *, folder=HERE):
     if launch and _numbers(release["tag"]) < _numbers(LAUNCH_TAG):
         raise Stop("disabled", "before_launch")
     commit, inputs = tools.checkout()
-    mine = {"tag": release["tag"], "commit": release["commit"], "generator": {"commit": commit, "inputs": inputs}}
+    try:
+        edition = map_input.pinned()["edition"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        raise Stop("refused", "map_input") from None
+    mine = {"tag": release["tag"], "commit": release["commit"], "map_edition": edition,
+            "generator": {"commit": commit, "inputs": inputs}}
     public = read_public(url, tools)
     if launch and not public and env.get("GITHUB_ACTIONS") == "true":
         # Only the operator can create the new Worker. Keep scheduled and explicit health
@@ -368,7 +380,7 @@ def plan(tools, env, *, folder=HERE):
             raise Stop("disabled", "awaiting_first_delivery")
         raise Stop("held", "worker_missing")
     result = {"release": release, "candidate": mine, "public": public, "tag": release["tag"]}
-    if public and candidate_key(public) == candidate_key(mine):
+    if public and _same_candidate(public, mine):
         return {**result, "state": "noop", "reason": "current"}
     state, reason = (_objection(mine, public, read_issue(repo, tools.api), repo, tools.api)
                      or (("frozen", "frozen") if mode == "frozen" else ("needed", "outdated" if public else "absent")))
@@ -472,14 +484,13 @@ def _verified(site, digest, tools):
         version = site_layout.read_version(body)
         mine = _identity(version)
         found = site_layout.site_digest(version)
-        edition = str(version["map"]["edition"])
     except (OSError, ValueError, KeyError, TypeError):
         raise Stop("refused", "artifact_invalid") from None
     if found != digest:
         raise Stop("refused", "digest_mismatch")
     if "ci_only" in version or not tools.inspect(site):
         raise Stop("refused", "artifact_invalid")
-    return {**mine, "digest": found, "sha256": site_layout.digest(body), "map_edition": edition}
+    return {**mine, "digest": found, "sha256": site_layout.digest(body)}
 
 
 def confirms_worker(tools, stage, url, version, label):
@@ -534,6 +545,9 @@ def deploy(tools, env, site, expected, digest, *, route, dry_run=False, folder=H
         mine = _verified(_stage(site, stage, folder), digest, tools)
         evidence.update(candidate=mine, settings=site_layout.digest((stage / cf_cli.CONFIG).read_bytes()),
                         release=expected["release"], tag=mine["tag"], url=url)
+        if (not _same_candidate(mine, wanted)
+                or route == "ci" and mine["generator"]["commit"] != env.get("GITHUB_SHA")):
+            raise Stop("refused", "candidate_mismatch")
 
         def still_wanted():
             # Another run, a release or the owner may have been faster since the plan and since the last look.
@@ -554,9 +568,6 @@ def deploy(tools, env, site, expected, digest, *, route, dry_run=False, folder=H
             return public
 
         evidence["before"] = still_wanted()
-        if (candidate_key(mine) != candidate_key(wanted)
-                or route == "ci" and mine["generator"]["commit"] != env.get("GITHUB_SHA")):
-            raise Stop("refused", "candidate_mismatch")
         if tools.node is _node and not (DEMO / "node_modules/playwright-core/package.json").is_file():
             raise Stop("refused", "playwright_not_installed")
         message = f"{mine['tag']} {mine['generator']['commit'][:12]}"
@@ -693,7 +704,10 @@ def _look(url, tools):
             raise Stop("broken", "manifest")
         if "immutable" not in headers.get("cache-control", ""):
             raise Stop("broken", "headers")
-        name, asset = min(json.loads(body)["assets"].items(), key=lambda item: item[1]["bytes"])
+        manifest = json.loads(body)
+        if manifest["map"]["edition"] != version["map"]["edition"]:
+            raise Stop("broken", "manifest")
+        name, asset = min(manifest["assets"].items(), key=lambda item: item[1]["bytes"])
         status, _, body = get(name)
         if status != 200 or site_layout.digest(body) != asset["sha256"]:
             raise Stop("broken", "asset")

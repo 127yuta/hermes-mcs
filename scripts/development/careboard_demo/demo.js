@@ -155,8 +155,19 @@ const fetch = (() => {
       syncFloating();
       active?.focus({preventScroll: true});
     };
-    compact.addEventListener("change", placeBar);
-    new ResizeObserver(placeBar).observe(heading);
+    // Moving the bar changes the measured heading itself. Read the current
+    // state on the next frame, outside WebKit's resize notification cycle.
+    let pending = false;
+    const scheduleBar = () => {
+      if (pending) return;
+      pending = true;
+      requestAnimationFrame(() => {
+        pending = false;
+        placeBar();
+      });
+    };
+    compact.addEventListener("change", scheduleBar);
+    new ResizeObserver(scheduleBar).observe(heading);
     placeBar();
   }
   if (bar && typeof IntersectionObserver === "function") {
@@ -607,6 +618,14 @@ const fetch = (() => {
         counter.textContent = `確認済み選択 ${count} / ${data.candidates.length} 件`;
         save.disabled = !count || busy;
       };
+      const revise = () => {
+        refresh();
+        if (!data.saved) return;
+        // The saved selection and its draft no longer describe the visible inputs.
+        handoff.replaceChildren();
+        handoff.hidden = true;
+        counter.textContent = "採否や内容を変更しました。下書きを作る前に、選んだ内容をもう一度確認してください。";
+      };
       for (const item of data.candidates) {
         const existingState = data.saved?.fields?.[item.id];
         const existingText = data.saved?.values?.[item.id] ?? item.proposed_text;
@@ -625,13 +644,13 @@ const fetch = (() => {
           input.hidden = state !== "edited";
           if (state === "accepted") input.value = item.proposed_text;
           badge.textContent = decisionNames[state];
-          refresh();
+          revise();
         };
         input.addEventListener("input", () => {
           const state = input.value === item.proposed_text ? "accepted" : "edited";
           selections.set(item.id, state);
           badge.textContent = decisionNames[state];
-          refresh();
+          revise();
         });
         const card = el("div", null, "demo-qr-card", {"data-qr-id": item.id},
           el("strong", `${item.kind_label} — ${item.label}`),
@@ -657,7 +676,9 @@ const fetch = (() => {
         if (data.draft?.doc_kind) docSelect.value = data.draft.doc_kind;
         const makeDraft = el("button", "採用した事実で体験版ドラフトを作成", "button button-primary", {
           type: "button",
-          onclick: () => apply("draft", {doc_kind: docSelect.value}),
+          onclick: () => {
+            if (handoff.isConnected && !handoff.hidden) apply("draft", {doc_kind: docSelect.value});
+          },
         });
         handoff.append(el("div", null, "demo-qr-actions", docSelect, makeDraft));
       } else {
@@ -713,13 +734,17 @@ const fetch = (() => {
         if (action === "deliver" && reply.status === 403 && reply.body?.error === "demo_delivery_refused") {
           refusalNote = reply.body.message || "体験版では実配送・実送信・正式確定はできません。";
           const refreshed = await request({action: "open"});
-          if (refreshed.status === 200) renderReview(refreshed.body);
+          if (!current()) return;
+          if (refreshed.status !== 200) throw Object.assign(new Error("qr_practice"), {status: refreshed.status});
+          busy = false;
+          renderReview(refreshed.body);
           return;
         }
         if (reply.status !== 200) {
           throw Object.assign(new Error("qr_practice"), {status: reply.status});
         }
         if (action === "save" || action === "draft") refusalNote = "";
+        busy = false;
         renderReview(reply.body);
       } catch (error) {
         if (!current()) return;

@@ -6644,7 +6644,7 @@
      "pharmacyReadPanel",
      "rxPatient"
     ],
-    "pharmacy_editor.js": [
+    "pharmacy_lines.js": [
      "rxEqual"
     ],
     "pharmacy_receipts.js": [
@@ -6993,10 +6993,12 @@
     "rxDoseUnits",
     "rxDrugValues",
     "rxEnter",
+    "rxEqual",
     "rxEquivalentQuantity",
     "rxInput",
     "rxInstructionAxes",
     "rxInstructionComponent",
+    "rxInstructionConfirmation",
     "rxInstructionDose",
     "rxInstructionFlag",
     "rxInstructionInfusion",
@@ -7266,6 +7268,7 @@
      "rxDoseUnits",
      "rxDrugValues",
      "rxEnter",
+     "rxEqual",
      "rxLineRow",
      "rxMenuButton",
      "rxNotify",
@@ -7361,6 +7364,7 @@
      "RX_ROUTES",
      "rxDoseRatio",
      "rxDoseUnits",
+     "rxEqual",
      "rxReviewedAmount"
     ],
     "pharmacy_rp_table.js": [
@@ -7372,9 +7376,6 @@
     ],
     "pharmacy_infusion_fields.js": [
      "rxInfusionFields"
-    ],
-    "pharmacy_editor.js": [
-     "rxEqual"
     ]
    },
    "needs_at_load": {}
@@ -7403,6 +7404,8 @@
      "RX_ROUTES",
      "RX_TIMINGS",
      "rxDrugValues",
+     "rxEqual",
+     "rxInstructionConfirmation",
      "rxInstructionSummary",
      "rxPriorInstructionLabel"
     ],
@@ -7415,9 +7418,6 @@
     ],
     "pharmacy_preparation_fields.js": [
      "rxPreparationFields"
-    ],
-    "pharmacy_editor.js": [
-     "rxEqual"
     ],
     "pharmacy_history.js": [
      "rxDoseTable"
@@ -7547,6 +7547,7 @@
     "rxDispensingLineText",
     "rxDispensingSourcesPanel",
     "rxFormatFieldValue",
+    "rxLinkedPrescriptionMatch",
     "rxMatchButton",
     "rxMatchDialog",
     "rxMatchScope",
@@ -7567,10 +7568,12 @@
     "homecare_registry.js": [
      "careScopeGuard",
      "dayLabel",
+     "dayOf",
      "hc",
      "hcPost",
      "pickList",
-     "scopeAllowsPatient"
+     "scopeAllowsPatient",
+     "shiftDay"
     ],
     "app_runtime.js": [
      "api"
@@ -7741,7 +7744,6 @@
     "rxDoSourceKey",
     "rxDrawMarks",
     "rxEntryCounter",
-    "rxEqual",
     "rxFitWorkspace",
     "rxForm",
     "rxMatchesReview",
@@ -7848,6 +7850,7 @@
      "RX_IX_WEEKDAYS",
      "rxByStaff",
      "rxEnter",
+     "rxEqual",
      "rxInput",
      "rxNotify",
      "rxPriorInstructionLabel",
@@ -8561,6 +8564,7 @@
      "RX_ROUTES",
      "RX_TIMINGS",
      "rxConversionDetails",
+     "rxEqual",
      "rxInstructionSummary",
      "rxPortionText",
      "rxPublicDrugCode",
@@ -8600,7 +8604,6 @@
      "RX_METHODS",
      "RX_PATIENT_CHANGED",
      "rxConfirmation",
-     "rxEqual",
      "rxForm",
      "rxPatientMatches",
      "rxPatientReview",
@@ -11023,7 +11026,6 @@
     "COOP_INCIDENT_KIND",
     "COOP_INCIDENT_SCENE",
     "COOP_INSURANCE",
-    "COOP_LEGACY_DOCUMENT_FORM",
     "COOP_PROFILE_FORM",
     "COOP_PROFILE_TRISTATE",
     "COOP_REPORT_STATE",
@@ -11047,7 +11049,6 @@
     "coopEventList",
     "coopGroups",
     "coopIncidentForm",
-    "coopLegacyDelivery",
     "coopMissingText",
     "coopOfferScopeReturn",
     "coopPatientButton",

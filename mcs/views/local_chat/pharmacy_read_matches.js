@@ -57,11 +57,33 @@ function rxMatchButton(patientId, data, current) {
   return trigger;
 }
 
-function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, onMismatch}, trigger, valid) {
-  // In a registration review the candidates are already listed. Open one directly for reading only.
+// The server projects only current or same_content links. The link keeps the edition
+// reviewed in history, while the registered header describes the current prescription.
+function rxLinkedPrescriptionMatch(rx, source, reviewedVersion) {
+  const header = rx?.three_layer?.layers?.registered?.header;
+  const links = rx?.three_layer?.dispensing_sources;
+  if (!header || !Array.isArray(links)) return null;
+  const found = links.filter(link => link?.read_source_id === source.read_source_id);
+  if (found.length !== 1) return null;
+  const [link] = found, documentHeader = link.layer?.header, dates = link.fields?.dispensed_on;
+  const validDay = day => isDayValue(day) && Number.isFinite(dayOf(day).getTime()) && shiftDay(day, 0) === day;
+  if (!dates || !documentHeader || header.prescription_id !== rx.prescription_id ||
+      !Number.isSafeInteger(header.version) || header.version < reviewedVersion ||
+      (header.patient_id != null && header.patient_id !== rx.patient_id) ||
+      link.version !== source.version || link.prescription_id !== rx.prescription_id || link.prescription_version !== reviewedVersion ||
+      documentHeader.read_source_id !== source.read_source_id || documentHeader.version !== source.version ||
+      !validDay(source.dispensed_on) || dates.source !== source.dispensed_on || documentHeader.dispensed_on !== source.dispensed_on ||
+      !validDay(header.issued_on) || header.issued_on > source.dispensed_on ||
+      (dates.prescription !== null && (!validDay(dates.prescription) || header.issued_on > dates.prescription))) return null;
+  return {version: header.version, issued_on: header.issued_on, dispensed_on: dates.prescription};
+}
+
+function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, onMismatch, source}, trigger, valid) {
+  // Registration review and dispensing history already list their targets.
   const title = target ? "既存の処方" : reading ? "読み取り時の内容と比較" : "入力内容と比較";
   const dialog = el("dialog", null, "action-review patient-lookup rx-match-dialog", {"aria-label": title});
-  const close = el("button", target ? "登録確認に戻る" : "閉じる", "text-button", {type: "button", onclick: () => dialog.close()});
+  const closeLabel = source ? "履歴に戻る" : target ? "登録確認に戻る" : "閉じる";
+  const close = el("button", closeLabel, "text-button", {type: "button", onclick: () => dialog.close()});
   const patient = rxPatient(patientId)[1];
   const head = el("div", null, "lookup-head", el("h2", title), el("p", patient, "state-note"), close);
   const list = el("div", null, "lookup-list", {role: "group", "aria-label": "候補一覧"});
@@ -84,6 +106,7 @@ function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, 
       list.hidden = false;
       row.focus();
     }});
+    const heading = el("h3", "処方ID " + match.id + (source ? "" : "　" + rxSourceName(match)), "lookup-name");
     const view = el("div");
     const load = async () => {
       if (!active() || detail.hidden) return;
@@ -93,12 +116,19 @@ function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, 
         const data = await api("hc/pharmacy/prescriptions", {patient: patientId, id: match.id, actor: hc.actor}, {signal});
         if (!fresh()) return;
         const rx = data?.items?.[0];
+        const expected = source ? rxLinkedPrescriptionMatch(rx, source, match.version) : match;
         if (!Array.isArray(data?.items) || data.items.length !== 1 || rx?.patient_id !== patientId ||
-            rx.prescription_id !== match.id || rx.version !== match.version || rx.voided_at !== null ||
-            rx.issued_on !== match.issued_on || (rx.dispensed_on ?? null) !== (match.dispensed_on ?? null)) {
+            rx.prescription_id !== match.id || rx.voided_at !== null || !expected || rx.version !== expected.version ||
+            rx.issued_on !== expected.issued_on || (rx.dispensed_on ?? null) !== (expected.dispensed_on ?? null)) {
           onMismatch?.();
-          view.replaceChildren(readProblem("候補の処方を照合できません。最新の処方歴を確認してください。"));
+          view.replaceChildren(readProblem(source ? "関連先の処方を照合できません。調剤資料履歴を更新してください。" :
+            "候補の処方を照合できません。最新の処方歴を確認してください。"));
           return;
+        }
+        if (source) {
+          heading.textContent = "処方ID " + match.id + "　" + rxSourceName(rx);
+          if (rx.version !== match.version) heading.append(el("small",
+            `現在の処方は第${rx.version}版（照合時は第${match.version}版）`, "hc-quiet"));
         }
         view.replaceChildren(rxReadView(rx));
         if (match.read_source_kind === "techo") view.prepend(el("p",
@@ -109,8 +139,7 @@ function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, 
     };
     list.hidden = true;
     detail.hidden = false;
-    detail.replaceChildren(el("div", null, "hc-inline", back,
-      el("h3", "処方ID " + match.id + "　" + rxSourceName(match), "lookup-name")), view);
+    detail.replaceChildren(el("div", null, "hc-inline", back, heading), view);
     detail.scrollTop = 0;
     (back || close).focus();
     load();
@@ -1077,19 +1106,21 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
           const actorName = ver.actor_staff_id ? staffLabel(ver.actor_staff_id) : "";
           const parts = [`第${ver.version}版`, stateText, rxRef, reasonText, actorName].filter(Boolean);
           const li = el("li", parts.join(" ／ "));
-          if (ver.prescription_id && ver.state === "linked") {
+          if (ver.state === "linked" && !pastLink && record.dispensed_on === item.dispensed_on &&
+              [record.read_source_id, ver.version, ver.prescription_id, ver.prescription_version]
+                .every(n => Number.isSafeInteger(n) && n > 0)) {
             const viewBtn = el("button", "関連先の処方を見る", "text-button", {
               type: "button",
               onclick: () => {
+                if (!valid()) return;
                 if (typeof openPrescription === "function") openPrescription(ver.prescription_id, ver.prescription_version);
                 else {
-                  const target = {kind: "prescription", id: ver.prescription_id, version: ver.prescription_version,
-                    date_basis: "issued", issued_on: record.dispensed_on, dispensed_on: null,
-                    institution: record.source_institution, department: record.source_department || ""};
-                  rxMatchDialog(patientId, {target}, viewBtn, active);
+                  const target = {id: ver.prescription_id, version: ver.prescription_version};
+                  rxMatchDialog(patientId, {target, source: record}, viewBtn, valid);
                 }
               },
             });
+            const valid = rxMatchScope(patientId, viewBtn, fresh);
             li.append(" ", viewBtn);
           }
           historyList.append(li);

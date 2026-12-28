@@ -6,6 +6,8 @@ from unittest import TestCase
 
 from homecare_records import InvalidFields
 from homecare_testkit import connect, first_staff, patient
+import pharmacy_dispensing as dispensing
+import pharmacy_instructions as instructions
 import pharmacy_prescriptions as prescriptions
 from rx_testkit import line
 
@@ -28,7 +30,9 @@ class TestPcaConfirmation(TestCase):
         self.actor = first_staff(self.db)["staff_id"]
         pid = patient(self.db, self.actor)["patient_id"]
         self.pca = _instruction("narcotic_pca", 1, narcotic_status="narcotic", route="continuous_sc",
-                                applied_at="2026-12-20T09:00", concentration=_concentration("10"), pca_status="enabled",
+                                applied_at="2026-12-20T09:00", device_kind="合成ポンプ",
+                                basal_rate={"amount": "0.5", "numerator_unit": "mL", "time_unit": "hour"},
+                                concentration=_concentration("10"), pca_status="enabled",
                                 bolus={"amount": "0.5", "unit": "mL", "basis": "product"}, lockout_minutes=15,
                                 delivery_form={"container": "tamper_evident_pump", "recipient": "patient_or_family",
                                                "tamper_evident_checked": True, "flow_lock_checked": True},
@@ -62,6 +66,28 @@ class TestPcaConfirmation(TestCase):
                                  expected_version=self.record["version"], expected_digest="0" * 64)
         self.assertEqual(write.exception.fields, error.exception.fields)
         self.assertEqual(prescriptions.prescription(self.db, self.rid)["version"], self.record["version"])
+
+    def test_incomplete_continuous_settings_cannot_authorize_dispensing(self):
+        for status in ("enabled", "disabled"):
+            for field in ("device_kind", "applied_at", "basal_rate", "concentration"):
+                with self.subTest(status=status, missing=field):
+                    old = deepcopy(self.pca)
+                    value = old["value"]
+                    if status == "disabled":
+                        value.update(pca_status=status)
+                        del value["bolus"], value["lockout_minutes"]
+                    del value[field]
+                    with self.assertRaises(InvalidFields) as error:
+                        self.preview(old, self.infusion)
+                    self.assertEqual(error.exception.fields, [f"instructions.1.{field}"])
+                    # A sealed legacy record is still readable. A separate infusion is not a default.
+                    self.assertFalse(instructions.is_narcotic_pca_confirmed(old))
+                    self.assertEqual(dispensing._instruction_blockers({**self.record, "instructions": [old, self.infusion]}),
+                                     [{"kind": "narcotic_pca", "reason": "narcotic_pca_unconfirmed",
+                                       "targets": old["targets"]}])
+                    self.assertEqual(value["confirmation"]["status"], "confirmed")
+                    value["confirmation"] = {"status": "unconfirmed"}
+                    self.assertEqual(self.preview(old)["instructions"], [old])
 
     def test_same_drug_new_concentration_or_removed_infusion_needs_new_evidence(self):
         self.refused(self.pca)

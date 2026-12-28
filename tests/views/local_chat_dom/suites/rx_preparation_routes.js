@@ -164,6 +164,27 @@ async function checkInjectionCorrectionAndReconfirmation() {
     const pca = item("narcotic_pca", 1, {route: "continuous_iv", narcotic_status: "narcotic", pca_status: "disabled",
       delivery_form: {container: "bag", recipient: "pharmacy_to_nurse", prescriber_order_confirmed: true},
       confirmation: {status: "confirmed", confirmed_by: 1, evidence_version: "合成版", evidence_date: "2026-11-19"}});
+    // A prior incomplete confirmation can be viewed and corrected, but cannot be renewed as-is.
+    edit(pca);
+    set("confirm_status", "confirmed");
+    apply(/適用日時/, "pca_applied_at");
+    set("pca_applied_at", "2026-11-19T10:00");
+    apply(/機器の種類/, "pca_device_kind");
+    set("pca_device_kind", "合成ポンプ");
+    apply(/基礎流量/, "basal_amount");
+    set("basal_amount", "0.5");
+    set("basal_numerator_unit", "mL");
+    set("basal_time_unit", "hour");
+    apply(/濃度/, "conc_numerator_amount");
+    assert.deepEqual(collect(), [pca]);
+    set("confirm_status", "unconfirmed");
+    apply();
+    assert.equal(collect()[0].value.confirmation.status, "unconfirmed");
+    assert.ok(!Object.hasOwn(collect()[0].value, "concentration"));
+
+    Object.assign(pca.value, {applied_at: "2026-11-19T10:00", device_kind: "合成ポンプ",
+      basal_rate: {amount: "0.5", numerator_unit: "mL", time_unit: "hour"},
+      concentration: {numerator_amount: "1", numerator_unit: "mg", denominator_amount: "2", denominator_unit: "mL"}});
     edit(pca);
     select(2);
     apply(/確認状態を選び直し/, "confirm_status");
@@ -250,9 +271,20 @@ async function checkDoCourseCorrection() {
     assert.equal(grid.instructionUnconfirmedForRp(rp), 0);
     grid.rows()[0].more.comment.value = "合成の補足だけ";
     assert.deepEqual(problems(), []);
+    grid.openInstruction("processing", grid.rows()[0]);
+    const amount = grid.rows()[0].inputs.amount;
+    const original = amount.value;
+    amount.value = "9";
+    apply(/指示の入力中に処方が変わりました。.*「やめる」.*開き直してください/, "scope");
+    assert.doesNotMatch(content(editor), /この指示を外す/);
+    button(editor, "やめる").click();
+    amount.value = original;
+    assert.equal(grid.instructions.length, 1);
     grid.rows()[0].inputs.drug_name.value = "別の薬";
     open();
-    assert.match(content(editor), /指示を外して入力し直して/);
+    assert.match(content(editor), /対象の薬・分量・服用時点を原本と照合してください。.*「やめる」で戻り、対象を元に戻します。.*「この指示を外す」を選び、指示を入力し直してください。/);
+    assert.doesNotMatch(content(editor), /指示の種類か状態を確認できません/);
+    assert.ok(button(editor, "この指示を外す"));
   });
 }
 

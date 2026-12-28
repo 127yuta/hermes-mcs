@@ -1452,7 +1452,7 @@ raise SystemExit(0 if mcs_runtime.sqlite_wal_safe(sqlite3.sqlite_version_info) e
 _sqlite_problem="まちそいで使うPythonのSQLiteがデータ保存の安全条件を満たすか確認できません"
 _sqlite_action="既存の実行環境は削除せず、Python 3.14とSQLiteを更新して事前確認をやり直してください"
 require_app_sqlite() {
-    py_sqlite_ok "$1" || die "$_sqlite_problem（$1）。$_sqlite_action"
+    py_sqlite_ok "$1" || die "${_sqlite_problem}（${1}）。${_sqlite_action}"
 }
 
 # When an approved Hermes migration would keep the old environment as a
@@ -1957,12 +1957,12 @@ preflight() {
     if ! replacing_hermes_venv "${MCS_UPDATE_RUNTIME_BACKUP:-}" && py_ok "$VENV_PY" 14 15; then
         _using_venv=1
         if py_sqlite_ok "$VENV_PY"; then pf_ok "既存の実行環境のSQLiteを確認しました"
-        else pf_ng "$_sqlite_problem（$VENV_PY）" "$_sqlite_action"; fi
+        else pf_ng "${_sqlite_problem}（${VENV_PY}）" "$_sqlite_action"; fi
     elif [ -n "$_py" ] && ! py_sqlite_ok "$_py"; then
         if [ "$OS" = Darwin ] && [ "$_brew_fills" -eq 1 ] && ! brew list --versions python@3.14 >/dev/null 2>&1; then
-            pf_warn "$_sqlite_problem（$_py）" "段階1で追加するPythonを段階2の開始時に確認します"
+            pf_warn "${_sqlite_problem}（${_py}）" "段階1で追加するPythonを段階2の開始時に確認します"
         else
-            pf_ng "$_sqlite_problem（$_py）" "$_sqlite_action"
+            pf_ng "${_sqlite_problem}（${_py}）" "$_sqlite_action"
         fi
     fi
     if [ "$RUNTIME_MODE" = standalone ]; then
