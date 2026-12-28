@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "監査ログに別の職種の項目名が出る問題を修正",
+  "summary": "複数の職種が同じ項目に異なる名前を付けていても、監査ログとCSVには操作を記録した職種の項目名が表示されます。同梱の職種を無効にした後も、過去の記録にはその職種の項目名が表示されます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "「状態」「備考」など全職種に共通の項目名は変わりません。保存済みの記録や閲覧できる範囲も変わりません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_history.py",
+    "mcs/homecare/core/homecare_modules.py"
+  ]
+}

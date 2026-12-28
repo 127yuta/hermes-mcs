@@ -576,8 +576,14 @@ class Registry:
         # The audit log outlives a module's being enabled, so its names come from every shipped module.
         self.audit_kinds = {kind: label for module in self.bundled for kind, label in module.audit_kinds.items()}
         self.audit_nouns = {code: noun for module in self.bundled for code, noun in module.audit_nouns.items()}
-        self.audit_field_labels = {key: label for module in self.bundled
-                                   for key, label in module.audit_field_labels.items()}
+        # Column names are local to the module that wrote the event. For callers without an event,
+        # keep only labels on which all declarations of that column agree.
+        self.audit_field_labels_by_module = {m.name: dict(m.audit_field_labels) for m in self.bundled}
+        field_labels = {}
+        for fields in self.audit_field_labels_by_module.values():
+            for key, label in fields.items():
+                field_labels.setdefault(key, set()).add(label)
+        self.audit_field_labels = {key: next(iter(labels)) for key, labels in field_labels.items() if len(labels) == 1}
         self.visit_limit_rules = {module.name: module.visit_limit_rules
                                   for module in self.modules if module.visit_limit_rules}
         self.known_visit_limit_rules = {module.name: module.visit_limit_rules
