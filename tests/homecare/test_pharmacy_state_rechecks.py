@@ -82,3 +82,12 @@ def test_recheck_never_uses_another_drug_from_the_same_post_or_page(db):
         check, = data["reviews"]
         assert check["rows"] == [a["key"]]
         assert check["status"] == ("due" if edition == 1 else "stale")
+
+
+@pytest.mark.parametrize("end,expected", [("00:00", False), ("07:00", True), ("06:00", False)])
+def test_overnight_absence_overlaps_next_day_until_exclusive_end(db, end, expected):
+    world = _world(db)
+    world.confirm(1, "2026-01-03T06:00", "持参", scene="daycare", role="carry", target="合成薬A",
+                  starts_on="2026-01-03", ends_on="2026-01-03")
+    life_change(world, "absent", day="2026-01-02", starts_at="2026-01-02T21:00", ends_at="2026-01-03T" + end)
+    assert [r["item"] for r in world.read()["reviews"]] == (["medication"] if expected else [])

@@ -91,7 +91,8 @@ def _content(rows, decision):
         if (len(rows) < 2 or len(occurrences) != len(rows) or len(moments) != len(rows)
                 or any(len(stamp) > 10 and stamp[:10] in moments for stamp in moments)):
             raise records.InvalidFields(["observations"])
-    if len({conditions(r) for r in rows}) > 1 or len({(c["method"], c["informant"]) for c in checks}) > 1:
+    scopes = {(c["method"], c["informant"], c["starts_on"], c["ends_on"]) for c in checks}
+    if len({conditions(r) for r in rows}) > 1 or len(scopes) > 1:
         raise records.InvalidFields(["condition"])
     if all(measured(row) for row in rows):
         values = sorted((c["value"] for c in checks), key=number)
