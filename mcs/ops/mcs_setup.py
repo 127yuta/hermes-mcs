@@ -79,7 +79,6 @@ from setup_integration import (
     _reset_section as _reset_section,
     _init_apply_section_flags as _init_apply_section_flags,
     _init_standalone_grants as _init_standalone_grants,
-    _init_api_key_updates,
     _init_store_secrets as _init_store_secrets,
     _init_store_api_keys as _init_store_api_keys,
     _init_standalone_connectors as _init_standalone_connectors,
@@ -146,13 +145,10 @@ def _recover_confirmed_account(cfg):
 
 
 def _select_setup(cfg, args):
-    """Open exactly the reviewed sections, or let a person choose their own course."""
+    """Open exactly the sections specified by the questionnaire handoff."""
     import setup_sections
-    raw = getattr(args, "sections", None)
-    if raw is None:
-        return setup_wizard.wizard(cfg)
     try:
-        sections = setup_sections.requested_sections(raw)
+        sections = setup_sections.requested_sections(args.sections)
     except ValueError:
         print("機能の指定を確認してください。mcs setup で一覧から選べます。")
         return None
@@ -262,13 +258,19 @@ def cmd_init(args) -> int:
 
     selection = None
     wizard_step = 1
-    if args.yes and getattr(args, "sections", None) is not None:
+    explicit_sections = getattr(args, "sections", None) is not None
+    if args.yes and explicit_sections:
         print("機能を選んで設定する場合は --yes を外し、本人の端末で保存内容を確認してください。")
         return 1
     if not args.yes:
+        import api_key_setup
         try:
-            chosen = _select_setup(cfg, args)
-            if getattr(args, "sections", None) is not None:
+            chosen = None if explicit_sections else setup_wizard.wizard(cfg)
+            if (explicit_sections or isinstance(chosen, setup_wizard.Selection)) and not api_key_setup.is_terminal():
+                print("機能を選んで設定する場合は、本人のターミナルで入力と表示を行ってください。設定は保存していません。")
+                return 1
+            if explicit_sections:
+                chosen = _select_setup(cfg, args)
                 if chosen is None:
                     return 1
                 if chosen is setup_wizard.BACK:
@@ -297,7 +299,6 @@ def cmd_init(args) -> int:
     import slack_channel_setup
     import slack_summary_channel
     connect = selection is None or "notifications" in selection.sections
-    keys = selection is None or "keys" in selection.sections
     try:
         if selection is not None:
             import setup_sections
@@ -365,7 +366,7 @@ def cmd_init(args) -> int:
         # a missing config is published with the pending facility review (_init_save_config)
         choices = {} if selection is None else {"selection": selection, "first_login": needs_login}
         if not setup_wizard.confirm_save(cfg, tenant_bound=enroll, plugin_profile=getattr(args, "plugin_profile", None),
-                                         key_presence=cloud_cli.pending_key_presence(HOME) if keys else None,
+                                         key_presence=cloud_cli.pending_key_presence(HOME) if selection is None else None,
                                          new_installation=initial_config[0] == "missing", **choices):
             print("設定を中止しました。設定ファイル・辞書・認証情報は保存していません。")
             return 130
@@ -379,9 +380,9 @@ def cmd_init(args) -> int:
         if selection is None:
             secret_result = _init_store_secrets(args, login_id)
         elif needs_login:
-            secret_result = _init_store_secrets(args, login_id, include_api_keys=keys)
+            secret_result = _init_store_secrets(args, login_id, include_api_keys=False)
         else:
-            secret_result = keys and _init_api_key_updates() is None
+            secret_result = None
     except OSError:
         print('初期設定: 認証情報の保存結果を確認できません。config.jsonは保存していません。'
               '認証情報や辞書の現在の状態を確認してください')
@@ -448,7 +449,7 @@ def cmd_init(args) -> int:
         return 1
     args._config_saved = True
     print(f"設定ファイルを保存しました: {CONF_PATH}")
-    api_key_result = _finish_api_keys(args) if keys else 0
+    api_key_result = _finish_api_keys(args, selection)
     if api_key_result == 130:
         return 130
     integration_ok, connection_result = True, 0
@@ -474,10 +475,12 @@ def cmd_init(args) -> int:
     return _finish_setup(cfg, args, result)
 
 
-def _finish_api_keys(args) -> int:
-    """Only a requested step may import environment keys or prompt for new keys."""
+def _finish_api_keys(args, selection) -> int:
+    """Selected setup saves only keys confirmed in the per-provider prompts."""
+    if selection is not None and "keys" not in selection.sections:
+        return 0
     api_key_result = 0
-    if _init_store_api_keys():
+    if selection is None and _init_store_api_keys():
         api_key_result = 1
         print('初期設定: 設定は保存済みですが、APIキーの保存を確認できていません。'
               '上の表示を確認し、mcs setup api-keys で続けてください。')

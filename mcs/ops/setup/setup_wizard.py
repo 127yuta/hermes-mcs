@@ -1525,7 +1525,8 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
             _tell("  設定済みの医薬品辞書を引き継ぎます。" if cfg.get("drug_map") is not None else
                   "  医薬品辞書は続く手順で利用条件と採用方針を確認します。照合には承認が必要です。")
         if "keys" in selection.sections:
-            _tell("  設定の保存後、環境変数や入力で渡されたAPIキーを本人用の.envに保存します。"
+            _tell("  設定の保存後、提供元ごとにAPIキーを入力できます。保存を確認したキーだけを本人用の.envに保存します。"
+                  "\n  環境変数のAPIキーは取り込みません。"
                   "\n  登録すると施設の許可と設定に応じて、患者情報の外部送信や利用料金が発生する場合があります。")
         if "guidance" in selection.sections:
             _tell("  CSDCは案内の表示方法だけを保存します。登録と送信には別途同意が必要です。")

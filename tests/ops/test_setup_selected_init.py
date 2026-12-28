@@ -108,9 +108,12 @@ def test_collection_keeps_connected_slack_and_existing_credentials(
     assert "mcs setup browser" not in output and "synthetic-new" not in output
 
 
-@pytest.mark.parametrize("confirmed", [False, True])
-def test_first_login_only_stores_the_confirmed_password(monkeypatch, tmp_path, capsys, confirmed):
-    path = _select(monkeypatch, tmp_path, None, "collection")
+@pytest.mark.parametrize("confirmed,sections", [
+    (False, ("collection",)), (True, ("collection",)), (True, ("collection", "keys"))])
+def test_first_login_only_stores_the_confirmed_password(monkeypatch, tmp_path, capsys, confirmed, sections):
+    path = _select(monkeypatch, tmp_path, None, *sections)
+    if "keys" in sections:
+        monkeypatch.setattr(api_key_setup, "run", Mock(return_value=0))
     monkeypatch.setenv("TYPESAFE_API_KEY", "invalid unselected key")
     monkeypatch.setenv("MCS_OPENAI_API_KEY", "synthetic-new-key")
     password = Mock(return_value="synthetic-password")
@@ -169,11 +172,53 @@ def test_only_selected_follow_up_runs(monkeypatch, tmp_path, capsys, section):
         notify_spool.publish_flags.assert_called_once()
     assert json.loads(path.read_text()) == {**cfg, "trickle_pages": 9}
     assert "mcs setup accounts" in capsys.readouterr().out.partition("設定ファイルを保存しました")[2]
+    assert not (tmp_path / ".env").exists()
+
+
+@pytest.mark.parametrize("answers,status,saved", [
+    (["2", "2", "2"], 0, False),
+    (["1", "0"], 0, False),
+    (["1", "2", "2", "2"], 0, False),
+    (["1", "2", "2", KeyboardInterrupt()], 130, False),
+    (["1", "2", "2", "1"], 0, True),
+])
+def test_selected_keys_only_save_confirmed_provider_input(monkeypatch, tmp_path, capsys, answers, status, saved):
+    cfg = _connected()
+    run = api_key_setup.run
+    path = _select(monkeypatch, tmp_path, cfg, "keys")
+    monkeypatch.setattr(api_key_setup, "run", run)
     env = tmp_path / ".env"
-    if section == "keys":
-        assert mcs_util.env_value("MCS_OPENAI_API_KEY", paths=[env], check_env=False) == "synthetic-new-key"
-    else:
-        assert not env.exists()
+    original = (b"MCS_PASSWORD=synthetic-password\nMCS_OPENAI_API_KEY=synthetic-retained\n"
+                b"TYPESAFE_API_KEY=synthetic-original\n")
+    env.write_bytes(original)
+    env.chmod(0o600)
+    for name, _label in api_key_setup.KEYS:
+        monkeypatch.setenv(name, "synthetic-ambient")
+    monkeypatch.setattr("builtins.input", Mock(side_effect=["はい", *answers]))
+    monkeypatch.setattr(api_key_setup.getpass, "getpass", Mock(return_value="synthetic-entered"))
+    assert mcs_setup.main(["init", "--sections", "keys"]) == status
+    assert json.loads(path.read_text()) == cfg
+    assert env.read_bytes() == (original.replace(b"synthetic-original", b"synthetic-entered") if saved else original)
+    out = capsys.readouterr().out
+    assert "AI利用先: openai" in out and "環境変数のAPIキーは取り込みません" in out
+    for secret in ("synthetic-original", "synthetic-retained", "synthetic-ambient", "synthetic-entered"):
+        assert secret not in out
+
+
+@pytest.mark.parametrize("stream", ["stdin", "stdout"])
+@pytest.mark.parametrize("via_menu", [False, True])
+def test_selected_save_requires_interactive_input_and_output(monkeypatch, tmp_path, capsys, stream, via_menu):
+    cfg = {**_connected(), "care_team_metadata": True}
+    path = _select(monkeypatch, tmp_path, cfg, "team", through_menu=True)
+    before = path.read_bytes()
+    monkeypatch.setattr(getattr(mcs_setup.sys, stream), "isatty", lambda: False)
+    # The menu answers select course 3, team, off and save. The handoff only needs save.
+    monkeypatch.setattr("builtins.input", Mock(side_effect=["3", "2", "2", "1"] if via_menu else ["1"]))
+    args = [] if via_menu else ["--sections", "team", "--set", "care_team_metadata=false"]
+    assert mcs_setup.main(["init", *args]) == 1
+    out = capsys.readouterr().out
+    assert "本人のターミナル" in out and "保存前の確認" not in out
+    assert path.read_bytes() == before and not (tmp_path / ".env").exists()
 
 
 @pytest.mark.parametrize("flags", [[], ["--notify-target", "off"], ["--set", "notify.slack.project_ids=[2]"]])
