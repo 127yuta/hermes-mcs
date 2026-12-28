@@ -343,7 +343,30 @@ function installSettingsPanel(current, shortcuts) {
     editors.delete(editor.id);
     mark(editor.id, false);
   }
-  function update(data, saved = null, dictionary = null) {
+  async function update(data, saved = null, dictionary = null) {
+    const id = active, editor = editors.get(id), field = document.activeElement;
+    if (!editor || editor === saved || !field?.name || box.hidden || !editor.form.contains(field)) {
+      return rebuild(data, saved, dictionary);
+    }
+    // The dictionary has its own asynchronous read. A replaced field can
+    // recover focus only if the user has not moved on during that read.
+    const revision = rosterRevision;
+    const finish = watchActionFocus(field, {reading: true, owner: box});
+    let stayed;
+    try {await rebuild(data, saved, dictionary);}
+    finally {stayed = finish();}
+    if (!stayed || !allowed() || box.hidden || id !== active || revision !== rosterRevision) return;
+    const replacement = editors.get(id);
+    if (!replacement || replacement === editor) return;
+    const input = [...replacement.form.querySelectorAll("input, select")].find(node => node.name === field.name);
+    const target = input && !input.disabled && !replacement.inputs?.disabled && !input.closest("[hidden]") ?
+      input : replacement.form.querySelector("h3");
+    if (target) {
+      target.focus({preventScroll: true});
+      target.scrollIntoView({block: "nearest", inline: "nearest"});
+    }
+  }
+  function rebuild(data, saved, dictionary) {
     if (!valid()) return;
     if (!data?.version || !Array.isArray(data.sections) || !data.sections.length ||
         data.sections.some(s => !Object.hasOwn(installTopics, s.id) || !Array.isArray(s.fields))) throw new Error();
@@ -455,17 +478,23 @@ function installSettingsPanel(current, shortcuts) {
     }
     return {keys: new Set(requests.map(request => request.key)), session};
   }
-  function refusalMessage() {
-    if (!allowed() || box.hidden) return "";
+  async function showAccessResult(access, fallback = "") {
+    if (!allowed() || box.hidden) return access?.session;
+    const started = rosterRevision;
     const state = installAccessState();
-    if (!state) return "";
-    const messages = [];
-    for (const [id, error] of state.failures) {
-      messages.push(installTopics[id] + "の変更は拒否されました。" + installRefusals.get(error));
+    const failures = [...(state?.failures || [])];
+    const note = failures.map(([id, error]) =>
+      installTopics[id] + "の変更は拒否されました。" + installRefusals.get(error)).join(" ") || fallback;
+    if (!note) return access?.session;
+    const shown = await savedMessage(note, access);
+    // Do not acknowledge an intermediate message that a pending refresh
+    // will immediately replace, or an outcome received by a different view.
+    if (!failures.length || !allowed() || box.hidden || started !== rosterRevision ||
+        state !== installAccessState() || !shown || shown !== notice.firstChild) return;
+    for (const [id, error] of failures) {
+      if (state.failures.get(id) === error) state.failures.delete(id);
     }
-    state.failures.clear();
-    if (!state.switches.size) installAccessChanges.delete(user);
-    return messages.join(" ");
+    if (!state.switches.size && !state.failures.size) installAccessChanges.delete(user);
   }
   // A returning panel has no original form or inline retry. Keep this
   // action independent of the latest save message in another section.
@@ -505,7 +534,7 @@ function installSettingsPanel(current, shortcuts) {
   }
   async function savedMessage(note, access) {
     if (!allowed()) return access?.session;
-    if (!access) return message(note);
+    if (!access) {message(note); return notice.firstChild;}
     // A matching settings file confirms the write, not this login's privileges.
     const stamps = access.keys.has("stamps.enabled");
     const summaries = access.keys.has("periodic_summary.enabled");
@@ -520,8 +549,9 @@ function installSettingsPanel(current, shortcuts) {
       } else {
         message(note + " この画面で使える機能を確認できません。", check, "利用可否を確認");
       }
+      return notice.firstChild;
     };
-    await check(access.session);
+    return check(access.session);
   }
   function load(after = null) {
     // The reader may leave this page after confirming a change. Finish only
@@ -552,8 +582,7 @@ function installSettingsPanel(current, shortcuts) {
         const wasWaiting = Boolean(waiting.firstChild);
         showWaiting();
         const confirmed = access || (wasWaiting && !waiting.firstChild);
-        const note = refusalMessage() || (confirmed ? "現在の設定を確認しました。" : "");
-        if (note) await savedMessage(note, access);
+        await showAccessResult(access, confirmed ? "現在の設定を確認しました。" : "");
         return;
       }
       const {editor, applied} = after;
@@ -732,7 +761,7 @@ function installSettingsPanel(current, shortcuts) {
       const checked = access && finishAccess([access]);
       if (forbidden) {denied(); return checked?.session;}
       if (!access) return rejectEditor(editor, error);
-      if (checked) return savedMessage(refusalMessage(), checked);
+      if (checked) return showAccessResult(checked);
     }
     function recheck(receipt) {
       form.removeAttribute("aria-busy");

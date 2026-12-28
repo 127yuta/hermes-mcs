@@ -1133,9 +1133,52 @@ async function checkInstallSettings() {
       assert.equal(posts.length, before + 1);
       assert.equal(run("pendingInstallAccess()"), undefined);
     }
+    // A second hold keeps forcing fresh reads on return. Do not consume
+    // the first refusal while the permission check still owns an older tab.
+    {
+      enableBoth();
+      const before = posts.length;
+      let releaseSession, applied = false;
+      sandbox.awaitOpsReceipt = async () => ({outcome: "unknown"});
+      sandbox.api = async (kind, ...args) => {
+        if (kind === "ops/receipt") {
+          if (args[0].command_id === posts[before][1].command_id) {
+            return {receipt: {outcome: "rejected", error: "settings_changed"}};
+          }
+          return {receipt: {outcome: applied ? "applied" : "unknown"}};
+        }
+        if (kind === "session" && !releaseSession) {
+          return new Promise(resolve => {releaseSession = () => resolve(accessApi(kind, ...args));});
+        }
+        return accessApi(kind, ...args);
+      };
+      await enterSettings();
+      await disable("stamps", "stamps.enabled");
+      await disable("periodic", "periodic_summary.enabled");
+      run("hcTurn()");
+      const checking = enterSettings();
+      await settle();
+      assert.equal(typeof releaseSession, "function");
+      await button(hc.page, "業務設定").onclick();
+      const returning = open().onclick();
+      await settle();
+      releaseSession();
+      await Promise.all([checking, returning]); await settle();
+      assert.ok(/拒否.*別の変更.*選び直/.test(content(panel())), "the next view must keep the first refusal");
+      assert.equal(hc.summary, null);
+      assert.equal(hc.stamps, true);
+      applied = true; periodic = false;
+      await button(panel(), "保存状態を確認").onclick(); await settle();
+      assert.equal(posts.length, before + 2);
+      assert.equal(run("installAccessState()"), undefined);
+    }
     // No receipt was returned. Until the values can be verified, keep the
     // same recovery control and leave another field's focus and draft alone.
-    for (const dirty of [false, true]) {
+    for (const [section, key, dirty, moveAway] of [
+      ["collection", "self_posts", false], ["collection", "self_posts", true],
+      ["dictionary", "mode", false], ["dictionary", "mode", false, true],
+      ["urgent", "urgency_escalation.mode", false],
+    ]) {
       enableBoth();
       const before = posts.length;
       sandbox.api = accessApi;
@@ -1156,8 +1199,8 @@ async function checkInstallSettings() {
       await retry.onclick();
       assert.equal(button(panel(), "保存状態を確認"), retry);
       assert.equal(document.activeElement, retry);
-      await select("collection");
-      const other = field("self_posts");
+      await select(section);
+      const other = field(key);
       if (dirty) edit(other, true);
       late = true;
       retry.focus();
@@ -1165,12 +1208,26 @@ async function checkInstallSettings() {
       await settle();
       other.focus();
       periodic = false; version = "4".repeat(64);
-      late(settings()); late = null;
+      const latest = settings();
+      if (section === "urgent") latest.sections.find(s => s.id === section).fields[1].value = 42;
+      late(latest); late = moveAway ? true : null;
+      const away = panel().querySelector('button[data-section="team"]');
+      if (moveAway) {
+        await settle();
+        assert.equal(typeof late, "function");
+        away.focus();
+        late(dictionary()); late = null;
+      }
       await checking; await settle();
       assert.equal(hc.summary, false);
-      assert.ok(field("self_posts") === other, "another focused control must survive the receipt check");
-      assert.equal(other.checked, dirty);
-      assert.equal(document.activeElement, other);
+      if (section === "collection") {
+        assert.ok(field(key) === other, "another focused control must survive the receipt check");
+        assert.equal(other.checked, dirty);
+      } else {
+        assert.equal(field(key).value, "off");
+        if (section === "urgent") assert.equal(Number(field("urgency_escalation.room_cooldown_min").value), 42);
+      }
+      assert.ok(document.activeElement === (moveAway ? away : field(key)), section + " must retain the reader's focus");
       assert.equal(button(panel(), "保存状態を確認"), null);
       assert.equal(posts.length, before + 1);
       if (dirty) edit(other, false);
