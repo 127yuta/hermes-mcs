@@ -5,7 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from homecare_records import InvalidFields
-from homecare_testkit import REGISTRY, connect, staff_and_patient
+from homecare_testkit import REGISTRY, connect, patient, staff_and_patient
 import pharmacy_api
 import pharmacy_copy
 import pharmacy_drug_timeline as timeline
@@ -15,6 +15,7 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_rx_products
 import pharmacy_supply
 import pharmacy_supply_observations as observations
+import pharmacy_visit_candidates as candidates
 from rx_testkit import line
 
 ISSUED = "2028-02-26"
@@ -93,6 +94,39 @@ class SchedulePeriod(TestCase):
         course = _course(_schedule("first_dose", starts_on="2028-03-05"), ended_on="2028-03-02")
         self.assertIsNone(expected.expected_after([course], ISSUED))
         self.assertEqual(observations._countable([course], ISSUED), ([], {"schedule_uncertain": 1}, []))
+
+    def test_exclusions_count_each_unknown_line_once_across_the_issue_day(self):
+        dates = _schedule(None, pattern="specific_dates")
+        dates["value"]["dates"] = ["2028-02-29", "2028-03-04"]
+        first = [_course(dates, days=None), _course(days=None), _course(interval_days=2),
+                 _course({"status": "unknown"}, ended_on="2028-04-02"), _course(line_kind="prn", days=None)]
+        second = [_course(_schedule("first_dose"), interval_days=2), _course(_schedule("after_current_finish")),
+                  _course(_schedule("first_dose", ends_on="2028-03-08"), days=None, interval_days=2)]
+        rows = [{"issued_on": ISSUED, "prescription_id": n, "lines": lines}
+                for n, lines in enumerate((first, second), 1)]
+        with patch.object(expected, "line_period", wraps=expected.line_period) as decide:
+            day, basis = expected._next_detail(rows)
+        self.assertEqual(decide.call_count, len(first) + len(second))
+        self.assertEqual((day, basis["prescription_id"], basis["derivation"]), ("2028-03-09", 2, "schedule_end"))
+        self.assertEqual((basis["first_runout"]["date"], basis["first_runout"]["derivation"]),
+                         ("2028-03-05", "schedule_specific_dates"))
+        self.assertEqual((basis["counted_without_days"], basis["interval_without_end"],
+                          basis["schedule_unconfirmed"], basis["schedule_uncertain"]), (1, 1, 1, 2))
+        for invalid in (_course(unreadable_direction=True), _course(ended_on="9999-12-31")):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(expected._next_detail([*rows, {"issued_on": ISSUED, "lines": [invalid]}]),
+                                 (None, None))
+
+    def test_an_earlier_recorded_end_cannot_replace_a_later_calculation(self):
+        morning = _schedule("specified_date", starts_on="2028-02-29", timings=["morning"])
+        morning["value"]["calendar_days"] = 7
+        evening = _schedule("first_dose", ends_on="2028-03-05", timings=["evening"])
+        for order in ((morning, evening), (evening, morning)):
+            course = _course(*order)
+            self.assertEqual(expected.line_period(course, ISSUED), {"mark": "unknown", "reason": "schedule_uncertain"})
+            forecast = expected.line_period(course, ISSUED, for_forecast=True)
+            self.assertEqual((forecast["start"], forecast["end"].isoformat(), forecast["derivation"]),
+                             (None, "2028-03-06", "schedule_calendar_days"))
 
 
 class StoredSchedulePeriod(TestCase):
@@ -173,6 +207,55 @@ class StoredSchedulePeriod(TestCase):
         expired = timeline.timeline(self.db, self.pid, start="2028-03-11", end="2028-03-31", today="2028-03-12")
         self.assertEqual(expired["rows"], [])
 
+    def test_equal_ends_keep_the_recorded_boundary_in_either_instruction_order(self):
+        morning = _schedule("specified_date", starts_on="2028-02-29", timings=["morning"])
+        evening = _schedule("first_dose", ends_on="2028-03-06", timings=["evening"])
+        for order in ([morning, evening], [evening, morning]):
+            with self.subTest(first=order[0]["timings"]):
+                self.pid = patient(self.db, self.actor)["patient_id"]
+                _, preview = self.save(order, line(days=7))
+                width = expected.expected_with_width(self.db, self.pid)
+                self.assertEqual((preview, width["expected"], width["basis"]["derivation"],
+                                  width["first_runout"]["derivation"]),
+                                 ("2028-03-07", "2028-03-07", "schedule_end", "schedule_end"))
+                item = self.item()
+                self.assertEqual((item["mark"], item["start_unknown"], item["recorded_end"], item["end"]),
+                                 ("unknown", True, "2028-03-06", None))
+                expired = timeline.timeline(self.db, self.pid, start="2028-03-07", end="2028-03-31", today="2028-03-07")
+                self.assertEqual(expired["rows"], [])
+                _, (match,) = matching._course(self.db, self.pid)
+                self.assertEqual((match["mark"], match["start"], match["end"]), ("unknown", None, "2028-03-06"))
+                series, = expected.series_many(self.db, [self.pid])[self.pid].values()
+                later = _course(started_on="2028-02-29", days=10)
+                counted, skipped, (bound,) = observations._countable([*series[0]["lines"], later], ISSUED)
+                self.assertEqual((len(counted), skipped), (1, {"schedule_uncertain": 1}))
+                self.assertEqual([day.isoformat() for day in bound], ["2028-03-06", "2028-03-06"])
+                remaining = observations._dates({"visit_date": ISSUED, "remaining_days": 1, "includes_visit_day": True,
+                                                 "covers": "previous"}, counted, [bound])
+                self.assertEqual(remaining, {"next": "2028-03-10", "runout": None})
+
+    def test_an_interval_with_a_schedule_end_is_a_complete_route_forecast(self):
+        schedule = _schedule("first_dose", pattern="every_other_day", ends_on="2028-03-06")
+        rx, preview = self.save([schedule], line(days=4, interval_days=2, supplements=[{"kind": "3", "text": "隔日"}]))
+        width = expected.expected_with_width(self.db, self.pid)
+        self.assertEqual(preview, "2028-03-07")
+        self.assertEqual(width["basis"]["counted_without_days"], 0)
+        self.assertNotIn("interval_without_end", width["basis"])
+        self.assertEqual(candidates.route_needs(self.db, [self.pid])[self.pid],
+                         {"runout": preview, "source": "schedule_end", "basis": rx["prescription_id"], "partial": False})
+
+    def test_an_unconfirmed_schedule_with_a_line_end_makes_the_route_partial(self):
+        pending = _schedule(None, target={"scope": "line", "number": 2}, status="unknown")
+        del pending["value"]
+        dates = _schedule(None, target={"scope": "line", "number": 1}, pattern="specific_dates")
+        dates["value"]["dates"] = ["2028-02-29", "2028-03-04"]
+        _, preview = self.save([dates, pending], line(days=2), line("合成薬B", 2, days=5, ended_on="2028-03-02"))
+        width = expected.expected_with_width(self.db, self.pid)
+        self.assertEqual((preview, width["basis"]["schedule_unconfirmed"]), ("2028-03-05", 1))
+        self.assertEqual(width["by_source"][0]["basis"], width["basis"])
+        need = candidates.route_needs(self.db, [self.pid])[self.pid]
+        self.assertEqual((need["runout"], need["source"], need["partial"]), (preview, "schedule_specific_dates", True))
+
     def test_only_the_target_line_is_skipped_and_an_entered_end_bounds_remaining_supply(self):
         instructions = [_schedule("first_dose", target={"scope": "line", "number": n}) for n in (1, 3)]
         _, preview = self.save(instructions, line(days=28), line("合成薬B", 2, days=10, started_on="2028-02-29"),
@@ -180,6 +263,8 @@ class StoredSchedulePeriod(TestCase):
         width = expected.expected_with_width(self.db, self.pid)
         self.assertEqual((preview, width["expected"], width["first_runout"]["date"]),
                          ("2028-03-10", "2028-03-10", "2028-03-03"))
+        self.assertEqual(width["basis"]["schedule_uncertain"], 1)
+        self.assertTrue(candidates.route_needs(self.db, [self.pid])[self.pid]["partial"])
         self.assertEqual(self.item(3)["recorded_end"], "2028-03-02")
         series, = expected.series_many(self.db, [self.pid])[self.pid].values()
         counted, skipped, uncertain = observations._countable(series[0]["lines"], ISSUED)

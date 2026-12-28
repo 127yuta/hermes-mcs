@@ -28,8 +28,7 @@ def _need(width, readings):
         bases.append(newest)  # it also counts the lines of a source that has no date of its own
     return {"runout": first["date"], "source": "adjusted" if lead["corrected"] else first["derivation"],
             "basis": first["human_adjustment"]["adjustment_id"] if lead["corrected"] else first["prescription_id"],
-            "partial": not newest or any(basis.get("interval_without_end") or basis["counted_without_days"]
-                                        for basis in bases)}
+            "partial": not newest or any(pharmacy_expected.has_skipped_lines(basis) for basis in bases)}
 
 
 def route_needs(db, patients):

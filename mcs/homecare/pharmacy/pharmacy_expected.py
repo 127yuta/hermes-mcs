@@ -3,6 +3,7 @@
 見込み日は、取消しと臨時を除いた直近の処方の服用が終わる翌日。区別が未入力の処方は従来どおり計算する。
 差は過去の見込みと実際の処方日を患者ごとに数え、中央値を「幅」として添える。
 決まった計算だけで行い、推論は使わない。"""
+from collections import Counter
 import datetime
 import statistics
 
@@ -11,7 +12,7 @@ import pharmacy_instruction_store as instruction_store
 from pharmacy_prescriptions import EFFECTIVE
 import pharmacy_sources as sources
 
-# Only lines taken every day set the expectation: a long prn, topical or injection line is not a supply that runs out.
+# Only regular oral lines can set the expectation. A non-daily schedule needs a known end.
 # A line whose kind is not recorded yet ('') still counts, as before kinds existed.
 _COUNTED_KINDS = ("regular", "")
 FORECAST = f"{EFFECTIVE} AND prescription_kind <> 'temporary'"
@@ -58,6 +59,14 @@ def _expected_after(lines, issued_on):
 # A line that cannot be counted either stops its whole prescription (an instruction may have been lost, or a
 # date is out of range: a shorter line from the same day must never stand in) or is only skipped by itself.
 WHOLE_UNKNOWN = frozenset({"unreadable", "out_of_range"})
+# Keep the existing public keys for ordinary courses. A skipped line has exactly one reason.
+_SKIPPED_FIELDS = {"no_days": "counted_without_days", "spacing": "interval_without_end",
+                   "schedule_unconfirmed": "schedule_unconfirmed", "schedule_uncertain": "schedule_uncertain"}
+
+
+def has_skipped_lines(basis):
+    """Whether the forecast omits lines whose dosing period still needs clarification."""
+    return any(basis.get(field) for field in _SKIPPED_FIELDS.values())
 
 
 def instructions_by_prescription(db, patient_id, *, through=None):
@@ -125,6 +134,11 @@ def _schedule_dates(line, inst):
     return start, None
 
 
+# On the same last day a recorded date outranks a calculation, even when its start is unknown.
+_RECORDED_ENDS = ("schedule_titration_end", "schedule_specific_dates", "entered_end", "schedule_end")
+_END_EVIDENCE = ("started_days", "schedule_calendar_days", *_RECORDED_ENDS)
+
+
 def _schedule_period(line, issued_on, schedules, *, for_forecast):
     """Resolve dosing period from X03 schedule instructions without inferring uncertain dates."""
     active = []
@@ -154,14 +168,16 @@ def _schedule_period(line, issued_on, schedules, *, for_forecast):
                 unknown["start"] = start
             return unknown
         resolved.append({"start": start, **detail})
-    longest = max(resolved, key=lambda item: item["end"])
+    # Break remaining ties on the same instruction's own dates and days, never on its position.
+    longest = max(resolved, key=lambda item: (item["end"], _END_EVIDENCE.index(item["derivation"]),
+                                             item["start"] or "", item["days"] or 0))
     if longest["end"] == datetime.date.max:
         return {"mark": "unknown", "reason": "out_of_range"}
     if not all(item["start"] for item in resolved):
         # An entered end can support the next issue without establishing a course or a gap.
         if not for_forecast:
             unknown = {"mark": "unknown", "reason": "schedule_uncertain"}
-            if longest["derivation"] in ("entered_end", "schedule_end", "schedule_specific_dates", "schedule_titration_end"):
+            if longest["derivation"] in _RECORDED_ENDS:
                 unknown["recorded_end"] = longest["end"]
             return unknown
         longest["start"] = None
@@ -207,8 +223,8 @@ def line_period(line, issued_on, *, for_forecast=False):
     return {"mark": "period", "start": start, "start_substituted": substituted, **found}
 
 
-def _counted_ends(lines, issued_on):
-    """Every counted line's end with its derivation; uncountable lines (no period) are absent, never zero."""
+def _counted_ends(lines, issued_on, *, skipped=None):
+    """Collect ends and, when requested, count exclusions from the same forecast decision."""
     ends = []
     for line in lines:
         found = line_period(line, issued_on, for_forecast=True)
@@ -217,6 +233,8 @@ def _counted_ends(lines, issued_on):
         if found["mark"] == "unknown":
             if found["reason"] in WHOLE_UNKNOWN:
                 return None
+            if skipped is not None:
+                skipped[_SKIPPED_FIELDS[found["reason"]]] += 1
             continue
         ends.append({"end": found["end"], "derivation": found["derivation"], "days": found["days"],
                      "drug_name": line.get("drug_name") or "", "position": line.get("position")})
@@ -289,7 +307,7 @@ def expected_after(lines, issued_on, *, instructions=None):
 
 
 def expected_next(db, patient_id):
-    """The day after the latest non-voided, non-temporary prescription's longest daily dosing period ends.
+    """The day after the last countable end on the latest non-voided, non-temporary issue day.
 
     Lines without a period, and as-needed, topical or injection lines, don't count. No expectation without a
     computable line."""
@@ -307,7 +325,7 @@ def _next_detail(prescriptions):
     """The expectation and its provenance: which prescription and which derivation the day comes from.
 
     The meta items answer how the number was counted and how much it can be leaned on: the derivation, whether
-    a pharmacist confirmed the periods, and how many counted lines carry no days at all."""
+    a pharmacist confirmed the periods, and how many lines were skipped for each reason."""
     if not prescriptions:
         return None, None
     latest = prescriptions[-1]
@@ -317,8 +335,9 @@ def _next_detail(prescriptions):
     # every line of that day, but the provenance belongs to the prescription the longest line came from —
     # never the day's other prescription wearing an end date it did not write.
     ends = []
+    skipped = Counter(counted_without_days=0)
     for row in latest_rows:
-        counted = _counted_ends(row["lines"], latest_issued)
+        counted = _counted_ends(row["lines"], latest_issued, skipped=skipped)
         if counted is None:
             return None, None
         ends.extend((item, row) for item in counted)
@@ -326,24 +345,11 @@ def _next_detail(prescriptions):
         return None, None
     longest, owner = max(ends, key=lambda pair: pair[0]["end"])
     expected = longest["end"] + datetime.timedelta(days=1)
-    # Keep missing day counts distinct from interval courses excluded for lack of an end date.
-    counted_without_days = interval_without_end = 0
-    for row in latest_rows:
-        for line in row["lines"]:
-            if (line["line_kind"] or "") not in _COUNTED_KINDS or line["ended_on"]:
-                continue
-            if _interval_without_end(line):
-                interval_without_end += 1
-            elif type(line["days"]) is not int:
-                counted_without_days += 1
     basis = {"prescription_id": owner["prescription_id"], "issued_on": latest["issued_on"],
              "institution": owner.get("institution") or "", "end": longest["end"].isoformat(),
              "derivation": longest["derivation"], "days": longest["days"],
              "period_confirmed": owner.get("period_confirmed_by") is not None,
-             "counted_without_days": counted_without_days,
-             "first_runout": _first_runout(ends)}
-    if interval_without_end:
-        basis["interval_without_end"] = interval_without_end
+             "first_runout": _first_runout(ends), **skipped}
     return expected.isoformat(), basis
 
 

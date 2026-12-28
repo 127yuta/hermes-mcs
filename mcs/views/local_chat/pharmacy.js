@@ -85,7 +85,7 @@ function expectedNextNodes(width, computed = width?.expected) {
   const derivation = source => {
     if (source.derivation === "entered_end") return "入力された服用終了日";
     if (source.derivation === "issue_day_substituted") return "開始日の入力がないため交付日から計算";
-    return source.derivation === "started_days" ? "服用開始日と日数から計算" : "";
+    return source.derivation === "started_days" ? "服用開始日と日数から計算" : RX_SCHEDULE_DERIVATION[source.derivation] || "";
   };
   // The day is never bare: the prescription and the derivation it comes from are named next to it.
   const provenance = () => {
@@ -110,6 +110,12 @@ function expectedNextNodes(width, computed = width?.expected) {
     }
     if (basis.interval_without_end) {
       lines.push(el("p", "間隔指定のある" + basis.interval_without_end + "件は終了日未入力のため計算外です。", "hc-caution rx-expected-basis"));
+    }
+    if (basis.schedule_unconfirmed) {
+      lines.push(el("p", `服用スケジュールが未確定の${basis.schedule_unconfirmed}件は計算外です。`, "hc-caution rx-expected-basis"));
+    }
+    if (basis.schedule_uncertain) {
+      lines.push(el("p", `服用スケジュールから期間を特定できない${basis.schedule_uncertain}件は計算外です。`, "hc-caution rx-expected-basis"));
     }
     const where = [basis.issued_on ? dayLabel(basis.issued_on) : null, inScope && basis.institution].filter(Boolean).join(" ");
     const how = derivation(basis);

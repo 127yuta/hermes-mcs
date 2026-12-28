@@ -415,6 +415,35 @@ async function checkDrugTimelineSkippedSchedules() {
   assert.doesNotMatch(text, /undefined|schedule_/);
 }
 
+function checkScheduleForecastProvenance() {
+  const expected = "2028-03-10", runout = "2028-03-05";
+  const methods = {
+    schedule_end: "服用スケジュールの終了日", schedule_specific_dates: "最後の指定日",
+    schedule_titration_end: "漸増・漸減の最終段階の終了日", schedule_calendar_days: "服用開始日と暦日数から計算",
+  };
+  for (const [derivation, label] of Object.entries(methods)) {
+    const basis = {issued_on: "2028-02-26", end: "2028-03-09", derivation, counted_without_days: 0};
+    const first_runout = {date: runout, position: 1, drug_name: "合成薬", derivation};
+    const nodes = sandbox.expectedNextNodes({expected, basis, first_runout});
+    const details = nodes.find(node => node.tagName === "details");
+    assert.ok(!details.open && content(details).includes(`（${label}）`));
+    assert.ok(content(nodes.find(node => node.matches(".rx-early"))).includes(`合成薬（${label}）`));
+    assert.doesNotMatch(nodes.map(content).join(" "), /計算外|交付日を代用|schedule_|undefined/);
+    const route = sandbox.routeNeedText({runout, source: derivation, partial: false});
+    assert.ok(route.includes(label));
+    assert.doesNotMatch(route, /計算外|schedule_|undefined/);
+    assert.ok(sandbox.dtPeriodDetail(dtItem(1, 1, "2028-02-29", basis.end, {derivation})).includes(label));
+  }
+  const basis = {end: "2028-03-09", derivation: "schedule_end", schedule_unconfirmed: 1, schedule_uncertain: 2};
+  const notes = sandbox.expectedNextNodes({expected, basis}).filter(node => node.matches(".hc-caution"));
+  assert.equal(notes.length, 2);
+  assert.match(content(notes[0]), /服用スケジュールが未確定の1件は計算外/);
+  assert.match(content(notes[1]), /服用スケジュールから期間を特定できない2件は計算外/);
+  assert.match(sandbox.routeNeedText({runout, source: "schedule_end", partial: true, preferred_weekdays: "0,3"}),
+    /服用スケジュールの終了日.*一部計算外.*月木曜/);
+  assert.match(sandbox.routeNeedText({runout, source: "adjusted", partial: true}), /薬剤師の補正.*一部計算外/);
+}
+
 async function checkDrugTimelinePrintsOnlyWhatWasRecorded() {
   const h = dtHarness([dtData(), dtData({history_revision: "r2"})]);
   const originalPost = sandbox.hcPost, originalPreview = sandbox.showPrintPreview;
@@ -1552,6 +1581,7 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineDayAndViews", checkDrugTimelineDayAndViews)),
   whenPharmacy(collected("1633 checkDrugTimelineScheduleDates", checkDrugTimelineScheduleDates)),
   whenPharmacy(collected("1633 checkDrugTimelineSkippedSchedules", checkDrugTimelineSkippedSchedules)),
+  whenPharmacy(collected("1633 checkScheduleForecastProvenance", checkScheduleForecastProvenance)),
   whenPharmacy(collected("1425 checkDrugTimelinePrintsOnlyWhatWasRecorded", checkDrugTimelinePrintsOnlyWhatWasRecorded)),
   whenPharmacy(collected("1425 checkDrugTimelineDoesNotPrintAcrossReads", checkDrugTimelineDoesNotPrintAcrossReads)),
   whenPharmacy(collected("1425 checkDrugTimelineKeepsOpenInquiry", checkDrugTimelineKeepsOpenInquiry)),

@@ -8515,6 +8515,7 @@
     "DT_SHORT_DAYS",
     "DT_SPANS",
     "DT_UNKNOWN",
+    "RX_SCHEDULE_DERIVATION",
     "drugTimeline",
     "dtBands",
     "dtBar",
@@ -9509,6 +9510,9 @@
      "changeScheduleDay",
      "visitIdentity",
      "visitTimeSpec"
+    ],
+    "pharmacy_drug_timeline.js": [
+     "RX_SCHEDULE_DERIVATION"
     ]
    },
    "needs_at_load": {}
@@ -10750,6 +10754,7 @@
      "rxSheetEntry"
     ],
     "pharmacy_drug_timeline.js": [
+     "RX_SCHEDULE_DERIVATION",
      "drugTimeline"
     ],
     "pharmacy_care_reviews.js": [

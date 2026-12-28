@@ -13,9 +13,12 @@ const DT_UNKNOWN = {
   out_of_range: "日付が扱える範囲を超えるため、終わりの日を計算できません",
   end_before_start: "終了日が交付日より前のため、期間を描けません",
 };
-const DT_DERIVATION = {entered_end: "入力された終了日", started_days: "服用開始日と日数から計算",
+// The timeline, next prescription and route candidates use the same schedule evidence.
+const RX_SCHEDULE_DERIVATION = {
   schedule_end: "服用スケジュールの終了日", schedule_specific_dates: "最後の指定日",
   schedule_titration_end: "漸増・漸減の最終段階の終了日", schedule_calendar_days: "服用開始日と暦日数から計算",
+};
+const DT_DERIVATION = {...RX_SCHEDULE_DERIVATION, entered_end: "入力された終了日", started_days: "服用開始日と日数から計算",
   issue_day_substituted: "開始日が未入力のため、交付日から数えた目安"};
 const DT_COMPARE_COLUMNS = 6;
 const DT_NEAR_VISIT_DAYS = 14;
