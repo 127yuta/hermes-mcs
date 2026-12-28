@@ -757,6 +757,13 @@ def confirm_login_id(login_id: str) -> bool:
     return False
 
 
+def _go_back(answer: str, allow_back: bool) -> bool:
+    """Handle the same navigation commands for visible and hidden answers."""
+    if answer.lower() in ("q", "quit", "中止"):
+        raise KeyboardInterrupt
+    return allow_back and answer.lower() in ("b", "back", "戻る")
+
+
 def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_back=False, choice_labels=None):
     """One wizard item. Returns the value to store, or UNSET.
     `present`: the key exists in cfg (so cur=None is an explicit null)."""
@@ -775,7 +782,7 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
     invalid_team = key == "care_team_metadata" and present and type(cur) is not bool
     def label(value):
         return ("はい" if value else "いいえ") if kind == "bool" and isinstance(value, bool) else _fmt(value)
-    value_label = ("入力済み（非表示）" if key == "mcs_login_id" and cur is not None
+    value_label = ("入力済み（非表示）" if key == "mcs_login_id" and eff is not None
                    else "MCS のログインID（非表示）" if key == "drug_map.confirmed_by" and eff
                    else label(eff))
     if keep_null:
@@ -811,15 +818,23 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
     prompt = terminal_text(f"  {question}\n{info}    設定項目: {key}") + ": "
     while True:
         try:
-            raw = (_login_input(prompt) if key == "mcs_login_id" else input(prompt)).strip()
-            raw.encode("utf-8")
+            if key == "mcs_login_id":
+                # Never pass a hidden value to a parser whose error result is printed.
+                login = _login_input(prompt).strip()
+                login.encode("utf-8")
+                if _go_back(login, allow_back):
+                    return BACK
+                if login and login not in ("?", "わからない"):
+                    return login
+                raw = "?" if login else ""
+            else:
+                raw = input(prompt).strip()
+                raw.encode("utf-8")
+                if _go_back(raw, allow_back):
+                    return BACK
         except UnicodeError:
             _tell("    読み取れない文字が含まれています。もう一度入力してください。")
             continue
-        if allow_back and (raw.lower() in ("b", "back") or raw == "戻る"):
-            return BACK
-        if raw.lower() in ("q", "quit", "中止"):
-            raise KeyboardInterrupt
         if invalid_team and raw in ("", "-", "?", "わからない"):
             _tell("    現在の設定は使えません。1（はい）か2（いいえ）を選んでください。")
             continue

@@ -1602,12 +1602,13 @@
 
 #### 薬局の共有アカウントを確認してから収集を始める
 
+- 初期設定のログインIDは、エラー時に案内文を表示する一般の回答処理に渡しません。利用件数の診断では、患者を確認できない部屋と種類が分からない部屋を件数だけで区別します。
 - 導入後の設定確認が済み、共有アカウントを確認する前の記録だけが残っている場合は、診断で初回収集の完了を待ちます。制限時間を過ぎると確認手順を案内します。
 - 共有アカウントの確認中に収集が止まった場合は、どの段階で止まったかを診断に表示します。通信障害、取得制限、MCS側のエラー、ブラウザーの準備待ちは原因に応じて案内します。
 - 初回取込、手動同期、保存済みの接続情報を使う診断でも、必要なときはMCSの本人情報（/users/self）を照会します。診断では自動ログインしません。
 - 専用ブラウザーに別のログインIDが入力されている場合は、自動でパスワードを入力したりログインを進めたりしません。
 - 収集中に本人確認が失効した場合は、その処理での失敗通知と保留分の送信を止めます。再試行の上限、既読化の条件、費用上限は変わりません。
-- 根拠: mcs/core/mcs_account.py、mcs/core/mcs_config.py、mcs/ingest/collection_diagnostics.py、mcs/ingest/init_data.py、mcs/ingest/run_check.py、mcs/ingest/session_recovery.py、mcs/ops/setup/postinstall_watch.py、mcs/ingest/mcs_authentication.py、scripts/diagnostics/probe_message_metadata.py
+- 根拠: mcs/core/mcs_account.py、mcs/core/mcs_config.py、mcs/ingest/collection_diagnostics.py、mcs/ingest/init_data.py、mcs/ingest/run_check.py、mcs/ingest/session_recovery.py、mcs/ops/setup/postinstall_watch.py、mcs/ingest/mcs_authentication.py、scripts/diagnostics/probe_message_metadata.py、mcs/ops/setup/setup_wizard.py
 
 #### 復元前に、現在の台帳とバックアップが同じ薬局のものかを確かめる
 
