@@ -37,7 +37,9 @@ def call_budget(purpose, prompt):
 
 
 def ask(db, registry, code, material, cfg, *, root, source=None, checkpoint=None, spawn_guard=None, cache=None):
-    """Blocking call for a background worker only. No ledger writes or transaction while waiting."""
+    """Blocking call for a background worker only. No transaction is held while waiting.
+
+    The only ledger writes are the per-part results of a ``long_run`` purpose, through ``cache``."""
     root = Path(root).resolve()
     try:
         if contract.readiness(db, registry, code, cfg, root=root) != "ready":

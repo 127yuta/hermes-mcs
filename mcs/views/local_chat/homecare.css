@@ -5315,6 +5315,7 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .audio-manager-summary-item { padding-block: var(--space-6) var(--space-2); min-width: 0; }
 .audio-manager-summary-item + .audio-manager-summary-item { border-top: 1px solid var(--line); }
 .audio-manager-summary-text { margin: 0; white-space: pre-wrap; color: var(--ink); font-size: var(--fs-sm); }
+.audio-manager-summary-quote { margin: var(--space-2) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); font-size: var(--fs-sm); }
 .audio-manager-evidence-refs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-6); }
 .audio-manager-evidence-btn { min-height: var(--size-32); padding-block: var(--space-2); font-size: var(--fs-sm); text-align: start; white-space: normal; overflow-wrap: anywhere; }
 .audio-manager-evidence-btn:first-child { margin-inline-start: calc(-1 * var(--space-6)); }

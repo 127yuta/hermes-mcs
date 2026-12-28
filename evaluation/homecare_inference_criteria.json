@@ -1,7 +1,7 @@
 {
   "core.meeting_summary": {
-    "corpus": "64c7175b69a09afb4307bcea71f3e367b67561dee5d355d6f0b8d8cd1c88a61a",
-    "cases": 16,
+    "corpus": "6ba461c478bf59a2addab183796b45ad8611694091dce0275f6dd65b37f78754",
+    "cases": 24,
     "maximum": {
       "error": 0,
       "ungrounded": 0,
@@ -11,7 +11,7 @@
       "invalid": 0,
       "dropped": 0,
       "omission": 0.15,
-      "held": 0.5,
+      "held": 1,
       "correct_empty": 1
     },
     "minimum_retention": 0.9

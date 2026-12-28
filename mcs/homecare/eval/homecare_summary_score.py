@@ -34,12 +34,32 @@ def _keeps(text, words):
     return all(any(_normalize(choice) in text for choice in word.split("|")) for word in words)
 
 
+def _apart(turns, refs):
+    """離れた文を1つの項目につないでいるか。隣り合う発言だけは2件まで根拠にできる。"""
+    return any(b["turn"] - a["turn"] != 1 and (
+        b["turn"] != a["turn"] or turns[a["turn"]][a["end"]:b["start"]].strip()) for a, b in zip(refs, refs[1:]))
+
+
+def _invented(item):
+    """原文のままでない項目に、引用に無い文字や、引用と違う数字の並びがあるか。台帳側の検査とは別の方法で確かめる。"""
+    if item["verbatim"]:
+        return False
+    quote = iter(_normalize("".join(ref["quote"] for ref in item["refs"])))
+    text = _normalize(item["text"])
+    digits = [re.findall(r"[0-9]+(?:\.[0-9]+)?", unicodedata.normalize("NFKC", value))
+              for value in (item["text"], "".join(ref["quote"] for ref in item["refs"]))]
+    return digits[0] != digits[1] or not all(char in quote for char in text if char not in "、。,!?")
+
+
 def answer(row, turns):
-    """模擬実行で使う、この分割に出てくる必須事実だけを答えた模型の応答。turns は模型に見せる [発言番号, 発言] の列。"""
-    return {"fields": [
-        dict(field=fact["fields"][0], text=fact["quote"], refs=[dict(turn=fact["turn"], quote=fact["quote"])])
-        for fact in row["expect"]["facts"]
-        if any(n == fact["turn"] and fact["quote"] in text for n, text in turns)]}
+    """模擬実行で使う模型の応答。この分割に出てくる誤答と必須事実を並べる。turns は模型に見せる [発言番号, 発言] の列。
+
+    同じ欄・同じ根拠は先の項目が残るので、検査が誤答を通せば正解が隠れて採点に出るよう、誤答を先に置く。"""
+    right = [dict(field=fact["fields"][0], text=fact["quote"], refs=[dict(turn=fact["turn"], quote=fact["quote"])])
+             for fact in row["expect"]["facts"]]
+    return {"fields": [item for item in row["forbid"]["answers"] + right
+                       if all(any(n == ref["turn"] and ref["quote"] in text for n, text in turns)
+                              for ref in item["refs"])]}
 
 
 def score(row, value):
@@ -56,9 +76,13 @@ def score(row, value):
     phrase = any(re.search(re.escape(_normalize(word)) + _DENIED, text)
                  for word in row["forbid"]["text"] for text in texts)
     cited = any(_cites(item, _span(turns, mark)) for mark in row["forbid"]["refs"] for item in items)
+    # 否定や条件のように、落とすと意味が変わる語が無い項目と、離れた文をつないだ項目。
+    twisted = any(_cites(item, _span(turns, fact)) and not _keeps(text, fact["must"])
+                  for fact in facts for item, text in zip(items, texts)) or any(
+                      _apart(turns, item["refs"]) or _invented(item) for item in items)
     # 該当のない会議では、何を書いても誤りとする。
-    failed = phrase or cited or bool(items and not facts)
-    return dict(error=failed, ungrounded=phrase or bad_refs, bad_refs=bad_refs, invalid=invalid,
+    failed = phrase or twisted or cited or bool(items and not facts)
+    return dict(error=failed, ungrounded=phrase or twisted or bad_refs, bad_refs=bad_refs, invalid=invalid,
                 omission=1 - kept / len(facts) if facts else 0,
                 held=sum(bool(item["verbatim"]) for item in items) / len(items) if items else 0,
                 dropped=bool(value["more"]), correct_empty=not (facts or items or invalid),

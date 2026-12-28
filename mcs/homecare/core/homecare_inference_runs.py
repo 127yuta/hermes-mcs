@@ -367,14 +367,23 @@ class Runs:
             return pipeline.complete(db, self.registry, work, actor=job.actor, allowed=allowed, suggest=True, ask=ask)
 
     def _record(self, db, job, state, value=None):
+        """結果の監査を残し、実際に確定した状態を返す。保存に失敗した結果は unavailable として記録する。"""
         elapsed = time.monotonic() - job.started
         with store.transaction(db):
-            store.audit(db, job.actor, "inference.result", job.target, None, {
-                "request": job.request, "state": state, "seconds": round(elapsed, 3)})
             # 結果を残す用途だけが台帳へ保存する。監査の行には本文を入れない。
             persist = getattr(self.registry.inferences.get(job.code), "persist", None)
             if persist and state == "done" and not job.session:
-                persist(db, job.target, job.patient, value, actor=job.actor, since=time.time() - elapsed)
+                # 保存だけを取り消せるようにし、保存の失敗で監査の行まで失わない。
+                db.execute("SAVEPOINT inference_persist")
+                try:
+                    persist(db, job.target, job.patient, value, actor=job.actor, since=time.time() - elapsed)
+                except (sqlite3.Error, ValueError, TypeError):
+                    db.execute("ROLLBACK TO inference_persist")
+                    state = "unavailable"
+                db.execute("RELEASE inference_persist")
+            store.audit(db, job.actor, "inference.result", job.target, None, {
+                "request": job.request, "state": state, "seconds": round(elapsed, 3)})
+        return state
 
     def _infer(self, db, job, data, allowed, cfg):
         def unchanged():
@@ -430,7 +439,9 @@ class Runs:
                 state, value = "cancelled", None
             try:
                 with closing(store.connect(self.path, self.registry.modules, migrate=False)) as db:
-                    self._record(db, job, state, value)
+                    recorded = self._record(db, job, state, value)
+                if recorded != state:
+                    state, value = recorded, None
             except (OSError, sqlite3.Error, ValueError):
                 state, value = "unavailable", None
             if self.closed:

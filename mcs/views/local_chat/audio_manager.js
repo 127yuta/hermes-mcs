@@ -91,12 +91,18 @@ function localSummaryNotices(summary) {
   if (ready && !summary.fields?.length) notes.push(summary.parts ? "要点になる発言は見つかりませんでした。" : "要約の内容を読み込めませんでした。");
   return notes;
 }
-function localSummaryRef(ref, verbatim, jump) {
+function localSummaryRef(ref, jump) {
   const n = ref.segment ?? ref.segment_n ?? ref.turn;
   const at = Number.isInteger(ref.start_sample) ? ` ${transcriptTime(ref.start_sample)}` : "";
   return el("button", `発言 #${n ?? "?"}${at}`, "text-button audio-manager-evidence-btn", {
-    type: "button", title: ref.quote && !verbatim ? `「${ref.quote}」` : "この発言を開く", onclick: () => jump(ref),
+    type: "button", title: "この発言を開く", onclick: () => jump(ref),
   });
+}
+// A reworded point always shows the words it came from, in full, so they are read before the point is used.
+function localSummaryQuotes(item) {
+  if (item.verbatim) return [];
+  const quotes = (Array.isArray(item.refs) ? item.refs : []).map(ref => ref.quote).filter(Boolean);
+  return [...new Set(quotes)].map(quote => el("p", `「${quote}」`, "audio-manager-summary-quote"));
 }
 // One block per kind of point, in the order of a meeting record; kinds this list does not know keep their own order.
 function localSummaryGroups(fields, jump, itemAction) {
@@ -111,9 +117,10 @@ function localSummaryGroups(fields, jump, itemAction) {
       el("summary", `${items[0].label || key || "要点"}（${items.length}件）`),
       el("ul", null, "", items.map(item => el("li", null, "audio-manager-summary-item",
         el("p", item.text || "", "audio-manager-summary-text"),
+        localSummaryQuotes(item),
         el("div", null, "audio-manager-evidence-refs",
           item.verbatim ? chip("原文", "muted") : null,
-          (Array.isArray(item.refs) ? item.refs : []).map(ref => localSummaryRef(ref, item.verbatim, jump)),
+          (Array.isArray(item.refs) ? item.refs : []).map(ref => localSummaryRef(ref, jump)),
           itemAction?.(item)))))));
   return el("div", null, "audio-manager-summary-fields", blocks);
 }

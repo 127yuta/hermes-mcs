@@ -581,7 +581,7 @@ def test_meeting_summary_local_only_contract_and_grounding(tmp_path):
         part = prepared["parts"][0]
         assert len(meeting_summary.PURPOSE.prompt_text(part)) <= meeting_summary.PURPOSE.max_chars
 
-        # 正当項目 + 根拠外数値 + 捏造引用 + 否定反転 + 問いのみ
+        # 根拠に無い語の言い換え + 正当項目（抜き出し） + 根拠外数値 + 捏造引用 + 否定反転 + 問いのみ
         answer = {
             "fields": [
                 {
@@ -591,7 +591,7 @@ def test_meeting_summary_local_only_contract_and_grounding(tmp_path):
                 },
                 {
                     "field": "conveyed",
-                    "text": "家族へ緊急連絡先を伝達。",
+                    "text": "家族へ緊急連絡先を伝えました",
                     "refs": [{"turn": 1, "quote": lines[1]}],
                 },
                 {
@@ -622,9 +622,9 @@ def test_meeting_summary_local_only_contract_and_grounding(tmp_path):
         }
         accepted = meeting_summary.accept(part, answer)
         assert [(f["field"], f["text"], f["verbatim"]) for f in accepted["fields"]] == [
-            ("decided", "退院予定日は5月12日に決定。", False),
+            ("decided", lines[0], True),
             ("issues", lines[0], True),
-            ("conveyed", "家族へ緊急連絡先を伝達。", False),
+            ("conveyed", "家族へ緊急連絡先を伝えました", False),
             ("next_steps", lines[2], True),
         ]
         assert [(ref["turn"], ref["start"], ref["end"], ref["quote"], ref["audio_id"])

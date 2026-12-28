@@ -312,6 +312,16 @@ async function keepsThePointsWhileRemaking() {
   });
 }
 
+async function showsEverySourceOfAPoint() {
+  const long = "合成の長い発言です。".repeat(20) + "使わないことにします。", source = point("decided", "決まったこと", "合成の決定。", 1);
+  source.refs = [{...source.refs[0], quote: long}, {...source.refs[0], segment: 2, quote: "二つ目の発言。"}, {...source.refs[0], segment: 3, quote: long}];
+  await withSummaryCard({status: "ready", fields: [source]}, async ({card, notes}) => {
+    assert.deepEqual(card.querySelectorAll(".audio-manager-summary-quote").map(node => node.textContent), [`「${long}」`, "「二つ目の発言。」"]);
+    button(card, "決まったことに追記").onclick();
+    assert.equal(notes("decided_note").value, "・合成の決定。", "only the point goes into the record");
+  });
+}
+
 async function namesOnlyKnownGaps() {
   const failed = {state: "part_failed", reason: "invalid", turn_from: 1, turn_to: 20};
   const told = "届いていない音声か、文字になっていない録音があります。", other = "要約に含まれていない部分があります。";
@@ -336,6 +346,9 @@ async function groupsThePointsOfASummary() {
     assert.deepEqual(groups.map(node => node.children[0].textContent), ["会議の要点（1件）", "決まったこと（2件）", "次にすること（1件）"]);
     const items = groups[1].querySelectorAll(".audio-manager-summary-item");
     assert.deepEqual(items.map(node => /^原文$/m.test(content(node))), [false, true]);
+    // A reworded point shows its source without a hover; a verbatim one is not repeated.
+    assert.deepEqual(items.map(node => node.querySelectorAll(".audio-manager-summary-quote").map(quote => quote.textContent)),
+      [["「合成の発言です。」"], []]);
     assert.ok(button(items[1], "発言 #4 01:05"), "the number is the one the transcript shows");
     assert.deepEqual(card.querySelectorAll(".state-note"), []);
   });
@@ -393,6 +406,7 @@ module.exports = [
   collected("a conference summary is offered only when it can start, and says why not", offersASummaryOnlyWhenItCanStart),
   collected("a long conference summary shows its progress here and for a colleague's run", followsALongSummary),
   collected("the earlier points stay while a summary is made again or when that fails", keepsThePointsWhileRemaking),
+  collected("a reworded point shows every source in full", showsEverySourceOfAPoint),
   collected("the gaps of a summary are told in words the page knows", namesOnlyKnownGaps),
   collected("the points of a conference summary are grouped, with what is missing or outdated", groupsThePointsOfASummary),
   collected("a point of the summary is added once to its note and left for the staff to save", addsPointsToTheRecord),

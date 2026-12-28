@@ -573,11 +573,19 @@ async function checkMeetingRunWorkspaceIntegration() {
     assert.ok(voiceBefore);
     const startBtn = button(entry, "カンファレンスを始める（録音・入力）");
     assert.ok(startBtn, "meetingEntry offers live conference run button");
-    await startBtn.onclick();
-    await settle();
+    // The summary card reads only while it is on the page, so it must be asked after the workspace is attached.
+    // connectByParent makes the fake DOM keep a part disconnected until then, as a browser does.
+    try {
+      globalThis.connectByParent = true;
+      await startBtn.onclick();
+      await settle();
+    } finally {
+      globalThis.connectByParent = false;
+    }
 
     const runEl = entry.querySelector(".meeting-run");
     assert.ok(runEl, "meeting-run workspace opens inside entry");
+    assert.equal(runEl.querySelector(".audio-manager-summary-text")?.textContent, "1月4日退院予定。", "the summary is read once the workspace is on the page");
     assert.equal(runEl.querySelector(".meeting-voice"), voiceBefore, "borrows existing meeting-voice without duplicating recorder");
     const formEl = runEl.querySelector("form");
     assert.ok(formEl && formEl.classList.contains("meeting-form"), "renders live meetingForm alongside recording");

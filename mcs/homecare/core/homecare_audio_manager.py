@@ -1043,7 +1043,7 @@ _SUMMARY_REASONS = {
     "setting_disabled": "要約は事業所の設定で無効になっています。",
     "audio_not_allowed": "録音の同意がないため、要約を作成できません。",
     "not_evaluated": "このMacのローカルAIは、要約の評価がまだ承認されていません。",
-    "evaluation_outdated": "ローカルAIのモデルか要約の仕様が変わりました。評価をやり直すと使えます。",
+    "evaluation_outdated": "要約の評価をやり直すと使えます。",
     "unavailable": "今はローカルAIを使えません。",
 }
 _READINESS_REASONS = {"off": "setting_disabled", "no_report": "not_evaluated", "below_level": "not_evaluated",

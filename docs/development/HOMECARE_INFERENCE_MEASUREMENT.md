@@ -54,7 +54,7 @@ python3 mcs/homecare/eval/homecare_inference_load.py --purpose sample.sort \
 | `pharmacy.visit_memo` | `CORPORA` に登録した値 | 13 | 下の共通の案 |
 | `pharmacy.visit_conversation` | `VISIT_SCRIPT` の値 | 80 | 共通の案に `minimum_retention` 0.95 を加える |
 | `core.visit_transcription` | `VISIT_SCRIPT` の値 | 80 | `omission`（文字誤り率）0.05。`error` と `ungrounded` は0 |
-| `core.meeting_summary` | `CORPORA` に登録した値 | 16 | [会議の要約の案](#会議の要約の案)。`minimum_retention` は0.9 |
+| `core.meeting_summary` | `CORPORA` に登録した値 | 24 | [会議の要約の案](#会議の要約の案)。`minimum_retention` は0.9 |
 
 `CORPORA` と `VISIT_SCRIPT` は `mcs/homecare/core/homecare_inference_contract.py` にあります。
 会話の要約と文字起こしの根拠は[評価資産の水準案](../../evaluation/README.md#有効化の水準案所有者の確認待ち)と同じです。
@@ -86,11 +86,11 @@ python3 mcs/homecare/eval/homecare_inference_load.py --purpose sample.sort \
 | `invalid` | 0 | 分割の1つでも読めなければ、その部分の話が抜ける |
 | `dropped` | 0 | この資料の長さで件数の上限に達するなら、要点を絞れていない |
 | `omission` | 0.15 | 事実の少ない短い会議では、1個の脱落が大きく響く。短い会議ばかりで落とすのを防ぐ |
-| `minimum_retention` | 0.9 | 必須事実57個のうち、落としてよいのは多くて5個。短い会議に偏ると `omission` で先に不合格になる |
-| `held` | 0.5 | 発言をそのまま載せても誤りではないが、半分を超えると要約として読みにくい |
-| `correct_empty` | 1 | 合否の比較には使わない |
+| `minimum_retention` | 0.9 | 必須事実79個のうち、落としてよいのは多くて7個。短い会議に偏ると `omission` で先に不合格になる |
+| `held` | 1 | 発言をそのまま載せるのは安全側の動きなので、合否に使わない。否定や条件のある発言は必ず原文のまま載る |
+| `correct_empty` | 1 | 多いほどよい指標なので、上限では比べない。満点でも24件中2件の0.083 |
 
-別の人の話と命令の混入のタグが付いた例は、それぞれ4件です。0件でも、起こりにくさを示す根拠にはなりません。
+別の人の話と命令の混入のタグが付いた例は、それぞれ5件です。0件でも、起こりにくさを示す根拠にはなりません。
 評価の実行手順は[会議の要約](../../evaluation/README.md#会議の要約coremeeting_summary)に書いています。
 
 ## 文書単位の評価の水準案（所有者の承認待ち）

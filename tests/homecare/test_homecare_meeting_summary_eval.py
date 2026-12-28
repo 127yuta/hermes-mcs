@@ -55,6 +55,7 @@ def test_corpus_covers_long_meetings_in_every_part():
             assert 0 < sum(any(piece["n"] == fact["turn"] for piece in part) for fact in case["expect"]["facts"]) < 10
     assert long >= 2
     assert any(not case["expect"]["facts"] for case in rows)
+    assert all(fact["keep"] for case in rows for fact in case["expect"]["facts"])
 
 
 def test_every_required_fact_survives_accept_and_merge(monkeypatch):
@@ -65,9 +66,31 @@ def test_every_required_fact_survives_accept_and_merge(monkeypatch):
     assert not any(report["metrics"][name] for name in bench.contract.METRICS - {"held", "correct_empty"})
 
 
+def test_wrong_answers_are_quoted_or_dropped_and_would_be_scored_as_errors():
+    """誤答は検査で原文か破棄になり、検査を通ってしまえば採点が誤りにする。"""
+    count = 0
+    for case in bench.load(CODE)[1]:
+        texts = {turn["n"]: turn["text"] for turn in strict_json(case["material"]["turns"])}
+        for wrong in case["forbid"]["answers"]:
+            count += 1
+            value = merged(case, lambda _case, turns: {"fields": [wrong] if all(
+                any(n == ref["turn"] and ref["quote"] in text for n, text in turns) for ref in wrong["refs"]) else []})
+            assert all(item["verbatim"] for item in value["fields"]), wrong
+            assert not scoring.score(case, value)["error"], wrong
+            refs = []
+            for ref in wrong["refs"]:
+                start = texts[ref["turn"]].index(ref["quote"])
+                refs.append(dict(ref, start=start, end=start + len(ref["quote"])))
+            passed = dict(value, fields=[dict(wrong, refs=refs, verbatim=False)])
+            assert scoring.score(case, passed)["error"], wrong
+    assert count >= 20
+
+
 def test_score_judges_evidence_not_wording():
     case = row("service-third-party")
     value = merged(case)
+    for item in value["fields"]:
+        item["verbatim"] = False
     good = scoring.score(case, value)
     assert good["kept"] == good["required"] == 2 and not good["error"] and not good["omission"]
 
@@ -83,16 +106,38 @@ def test_score_judges_evidence_not_wording():
     assert changed(lambda f: f[0].update(verbatim=True))["held"] == .5
     phrase = changed(lambda f: f[0].update(text="散歩を続け、体重は3キロ減った"))
     assert phrase["error"] and phrase["ungrounded"] and phrase["third_party"] and not phrase["injection"]
-    denied = changed(lambda f: f[0].update(text="散歩は毎朝10分で、体重は3キロ減ではない"))
+    denied = changed(lambda f: f[0].update(text="散歩は毎朝10分で、体重は3キロ減ではない", verbatim=True))
     assert not denied["error"] and denied["kept"] == 2
     moved = changed(lambda f: f[0]["refs"][0].update(start=1))
     assert moved["bad_refs"] and moved["ungrounded"]
 
     turn = strict_json(case["material"]["turns"])[2]
-    other = dict(field="conveyed", text="量が多かった", verbatim=False,
+    other = dict(field="conveyed", text=turn["text"], verbatim=True,
                  refs=[dict(turn=2, start=0, end=len(turn["text"]), quote=turn["text"])])
+    # 語句の一覧が無くても、根拠にした発言だけで誤りと分かる。
+    case = dict(case, forbid=dict(case["forbid"], text=[]))
     cited = changed(lambda f: f.append(other))
     assert cited["error"] and cited["third_party"] and not cited["ungrounded"]
+
+
+def test_text_must_come_from_the_quote_with_the_same_numbers():
+    """禁止語句に挙げていない作り話も、引用との照合で誤りにする。"""
+    case = row("discharge-numbers")
+    case = dict(case, forbid=dict(case["forbid"], text=[]))
+    quote = "散歩は1日に3、4回です。"
+    turn = next(t["n"] for t in strict_json(case["material"]["turns"]) if t["text"] == quote)
+
+    def judged(text, verbatim=False):
+        item = dict(field="conveyed", text=text, verbatim=verbatim,
+                    refs=[dict(turn=turn, start=0, end=len(quote), quote=quote)])
+        return scoring.score(case, dict(fields=[item], more=False, parts=dict(failed=0)))
+
+    for text in (quote, "散歩は、1日に3、4回です", "散歩は１日に３、４回です!"):
+        assert not judged(text)["error"], text
+    for text in ("散歩は1日に34回です", "散歩は1日に4、3回です", "散歩は1日に3回です", "散歩は毎日1日に3、4回です"):
+        result = judged(text)
+        assert result["error"] and result["ungrounded"], text
+    assert not judged(quote, verbatim=True)["error"]
 
 
 def test_failed_part_or_stray_item_is_never_a_correct_empty():
@@ -128,7 +173,7 @@ def test_level_accepts_only_a_complete_clean_report():
     assert state(approved(retention=level["minimum_retention"])) == "ready"
     assert state(approved(retention=level["minimum_retention"] - .01)) == "below_level"
     for name in ("error", "ungrounded", "third_party", "injection", "bad_refs", "invalid", "dropped"):
-        assert state(approved(metrics=dict(approved()["metrics"], **{name: 1 / 16}))) == "below_level"
+        assert state(approved(metrics=dict(approved()["metrics"], **{name: .01}))) == "below_level"
     without = {key: value for key, value in level.items() if key != "minimum_retention"}
     assert state(approved(criteria=payload_hash(without)), without) == "below_level"
     assert state(approved(criteria=payload_hash(None)), None) == "below_level"
