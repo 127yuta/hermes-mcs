@@ -218,8 +218,11 @@ def _startup_jobs_match(db, discovery, last_deep):
             return False
         allowed.remove(kind)
         if kind == "discovery":
+            # The legacy collector schedules a failed discovery for 30 minutes
+            # later and then stamps updated_at (job_defer). A longer deferral
+            # cannot be attributed to this pre-login failure.
             if (state != "pending" or raw != "{}" or not discovery[0] <= updated <= discovery[1]
-                    or retry <= updated or retry <= last_deep):
+                    or not max(updated, last_deep) < retry <= updated + 30 * 60):
                 return False
         elif state != "done" or retry != 0:
             return False

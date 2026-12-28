@@ -339,6 +339,7 @@ def test_jobs_only_before_login_requires_a_matching_empty_discovery_retry(tmp_pa
             assert not tenant.has_collection(log.db, None)
         for mutation in ("UPDATE fetch_jobs SET payload='{\"patient\":1}'",
                          "UPDATE fetch_jobs SET updated_at=1", "UPDATE fetch_jobs SET next_try=1",
+                         "UPDATE fetch_jobs SET next_try=1e999", "UPDATE fetch_jobs SET next_try=updated_at+1801",
                          "DELETE FROM fetch_jobs", "DELETE FROM runs WHERE run_id=1"):
             log.db.execute(mutation)
             assert not tenant.check_legacy(log.db, "ledger", None), mutation
