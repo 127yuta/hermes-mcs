@@ -59,7 +59,13 @@ function settingControl(key, meta, disabled) {
   } else {
     control = el("input", null, "", {id, name: key, type: "text", maxLength: meta.max_length || 500, value: meta.value || "", disabled});
   }
-  control.addEventListener("input", () => control.setCustomValidity?.(""));
+  control.addEventListener("input", () => {
+    control.setCustomValidity?.("");
+    // Clearing a validation message also shrinks the summary above the field.
+    if (control.getAttribute("aria-invalid")) globalThis.requestAnimationFrame?.(() => {
+      if (control === document.activeElement) control.scrollIntoView({block: "center", inline: "nearest"});
+    });
+  });
   return control;
 }
 
@@ -456,7 +462,31 @@ async function showOfficeSettings(savedKey = null) {
     feedback.textContent = "";
     saveBtn.disabled = !dirty;
     resetBtn.disabled = !dirty;
+    if (!dirty && canEdit && formBar.parentNode !== actions.controls) actions.controls.append(formBar);
   });
+  // When the sticky footer would cover the editor, keep the same actions in
+  // the tab order just after the last input. Moving on focus can steal a tap.
+  const sticky = globalThis.matchMedia?.("(min-height: 531px), (min-width: 620px) and (height > 380px)");
+  if (canEdit && sticky) {
+    function placeActions(field) {
+      const input = field?.closest(".settings-input");
+      const focused = document.activeElement;
+      if (!sticky.matches && input && form.dataset.unsaved) {
+        if (input.nextElementSibling === formBar) return;
+        input.after(formBar);
+        if (field === focused) {
+          formBar.scrollIntoView({block: "nearest", inline: "nearest"});
+          field.scrollIntoView({block: "nearest", inline: "nearest"});
+        }
+      } else if (formBar.parentNode !== actions.controls) actions.controls.append(formBar);
+      if (formBar.contains(focused) && focused !== document.activeElement) focused.focus();
+    }
+    form.addEventListener("input", event => placeActions(event.target));
+    sticky.addEventListener("change", () => {
+      const active = document.activeElement;
+      placeActions(form.contains(active) && active.closest(".settings-input") ? active : changedField.get(form));
+    }, {signal: current.signal});
+  }
   if (canEdit) bindEditorDraft(form, ["officeSettings", [...controls]
     .filter(([, item]) => item.editable && !item.meta.security_sensitive).map(([key, item]) => [key, item.meta.version])]);
 

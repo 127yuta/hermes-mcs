@@ -507,6 +507,7 @@ body:not([data-mode="chats"], [data-view="mcs"]) main#timeline-panel {
 @container (min-width: 620px) {
   .settings-row { grid-template: auto 1fr / minmax(0, 3fr) minmax(0, 2fr); column-gap: var(--space-20); }
   .settings-input { grid-column: 2; grid-row: 1 / 3; align-self: center; }
+  .settings-row > .settings-actions { grid-column: 1 / -1; grid-row: 3; }
   .settings-row .hc-quiet { grid-column: 1; }
 }
 @media (max-width: 760px) {
