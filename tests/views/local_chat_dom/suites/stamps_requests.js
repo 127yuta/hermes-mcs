@@ -19,7 +19,7 @@ async function checkStampOperatorSettings() {
   ];
   const reads = [], posts = [], checks = [], reviews = [], queued = [];
   const view = {operators: people, version: "revision-1", enabled: true, account_configured: true};
-  let answer = null, hold, fail = false, whileSaving = null;
+  let answer = null, hold, fail = false, whileSaving = null, publish = true, failList = false, revision = 1;
   const panel = () => run("stampOperatorSettings")(() => true);
   const open = async box => {box.open = true; box.ontoggle(); await tick();};
   try {
@@ -31,12 +31,16 @@ async function checkStampOperatorSettings() {
       if (!options.method || options.method === "GET") {
         if (route.startsWith("api/ops/receipt")) {
           const applied = queued.shift() || {};
-          people.find(person => person.staff_id === applied.staff_id).allowed = applied.allowed;
-          view.version = "revision-2";
+          if (publish) {
+            people.find(person => person.staff_id === applied.staff_id).allowed = applied.allowed;
+            view.version = "revision-" + ++revision;
+          }
           return reply(200, {receipt: {outcome: "applied"}});
         }
         reads.push(route);
-        return reply(200, view);
+        if (failList) return reply(503, {error: "settings_unavailable"});
+        return reply(200, {...view, all_local_operators_listed: true,
+          operators: people.filter(person => person.active || person.allowed)});
       }
       assert.equal(options.headers["X-MCS-CSRF"], "synthetic");
       const data = JSON.parse(options.body);
@@ -118,6 +122,49 @@ async function checkStampOperatorSettings() {
     await leave;
     assert.equal(last.querySelectorAll(".stamp-operator-row").length, 1);
     assert.equal(document.activeElement, last.querySelector(".state-note"), "a person who left the list hands the focus to the result");
+    assert.match(content(last), /解除しました/);
+    // A committed receipt precedes publication, which can be delayed, fail or
+    // be superseded by another change. None of those should invite a replay.
+    people[0].allowed = true;
+    view.registration_full = false;
+    publish = false;
+    const slow = panel();
+    let changes = 0;
+    slow.onOperatorChange = () => {changes++;};
+    await open(slow);
+    const saving = slow.querySelector("button").onclick();
+    await tick();
+    hold();
+    await saving;
+    const submitted = posts.length;
+    assert.doesNotMatch(content(slow), /解除しました/);
+    assert.match(content(slow), /現在の権限と一致しません/);
+    assert.deepEqual(slow.querySelectorAll("button").map(b => b.textContent), ["送信権限を確認"]);
+    failList = true;
+    await slow.querySelector("button").onclick();
+    assert.doesNotMatch(content(slow), /解除しました/);
+    assert.match(content(slow), /一覧を取得できません/);
+    failList = false;
+    view.version = "changed-other-operator";
+    people[2].allowed = true;
+    await slow.querySelector("button").onclick();
+    assert.doesNotMatch(content(slow), /解除しました/);
+    slow.open = false; slow.ontoggle();
+    await open(slow);
+    assert.match(content(slow), /現在の権限と一致しません/);
+    people[0].allowed = false;
+    view.version = "removal-visible";
+    await slow.querySelector("button").onclick();
+    assert.match(content(slow), /解除しました/);
+    assert.ok(changes > 0);
+    assert.equal(posts.length, submitted, "only GETs while reconciling a delayed removal");
+    const visible = run("stampAssignmentVisible");
+    const removed = {staff_id: 2, allowed: false, active: false, version: "before"};
+    assert.equal(visible({...view, operators: []}, removed), false);
+    assert.equal(visible({...view, operators: [], all_local_operators_listed: false}, removed), false);
+    assert.equal(visible({...view, operators: [], all_local_operators_listed: true}, removed), true);
+    assert.equal(visible({...view, version: "before", operators: people}, removed), false);
+    assert.equal(visible({...view, account_configured: false, operators: people}, removed), false);
     view.account_configured = false;
     const unbound = panel();
     await open(unbound);

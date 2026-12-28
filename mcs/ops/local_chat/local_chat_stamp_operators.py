@@ -27,7 +27,12 @@ def _state(db):
     rows = [{"staff_id": sid, "name": name, "active": bool(active), "allowed": f"homecare:{sid}" in actors}
             for sid, name, active in db.execute("SELECT staff_id, name, active FROM staff ORDER BY staff_id")
             if active or f"homecare:{sid}" in actors]
+    # Inactive staff drop out of this projection on removal. Absence alone
+    # cannot prove removal when an operator has no matching staff row.
+    listed = {f"homecare:{row['staff_id']}" for row in rows if row["allowed"]}
+    complete = all(actor in listed for actor in actors if actor.startswith("homecare:"))
     return cfg, approval, {"operators": rows, "version": mcs_util.payload_hash([approval, rows]),
+                           "all_local_operators_listed": complete,
                            "enabled": options.get("enabled", True),
                            "registration_full": len(actors) >= stamp_contract.OPERATORS_MAX,
                            "account_configured": mcs_account.account_user_id(cfg) is not None}

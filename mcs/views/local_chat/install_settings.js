@@ -202,6 +202,7 @@ function installSettingsPanel(current, shortcuts) {
   const pages = el("div", null, "install-pages");
   const editors = new Map(), buttons = new Map();
   let active = "collection", snapshot = null, loading = null, pending = null, dictionaryRead = null, revoked = false;
+  let rosterRevision = 0, shownRevision = 0;
   const frame = el("div", null, "install-layout", navigation, select, pages);
   const fixed = el("div", null, "install-identity",
     el("span", "テナント種別　薬局"), el("span", "操作する管理者　" + user.name),
@@ -347,13 +348,19 @@ function installSettingsPanel(current, shortcuts) {
   function load(after = null) {
     if (!valid()) return;
     if (loading) return after ? loading.then(() => load(after)) : loading;
-    if (!snapshot) frame.hidden = true;
+    const started = rosterRevision;
+    if (!snapshot || (!after && shownRevision !== started)) frame.hidden = toolbar.hidden = true;
     message("配信元の設定を確認しています…");
     loading = api("hc/install-settings", {}, {signal: current.signal}).then(async data => {
       if (!valid()) return;
+      if (!after && started !== rosterRevision) return;
       frame.hidden = false;
       message("");
-      if (!after) return update(data);
+      if (!after) {
+        const result = update(data);
+        shownRevision = started;
+        return result;
+      }
       const {editor, applied} = after;
       const {matches, dictionary} = await readBack(data, after);
       if (!valid() || editors.get(editor.id) !== editor) return;
@@ -363,6 +370,7 @@ function installSettingsPanel(current, shortcuts) {
         "受付記録がありますが、現在の設定と一致しません。再送せず、時間をおいて再確認してください。" :
         "依頼した内容を確認できません。再送せず、時間をおいて再確認してください。");
       await update(data, editor, dictionary);
+      shownRevision = started;
       if (!valid()) return;
       if (applied) {
         message("今回の変更は保存しました。" + editor.section.impact + (data.restart_notice || ""));
@@ -374,7 +382,10 @@ function installSettingsPanel(current, shortcuts) {
       if (failure(error)) {denied(); return;}
       if (after) return awaitingPublication(after, "保存後の設定を取得できません。再送せず、設定を確認してください。", "もう一度読み込む");
       message("運用設定を確認できません。接続を確認してください。", () => load(), "もう一度読み込む");
-    }).finally(() => {loading = null;});
+    }).finally(() => {
+      loading = null;
+      if (started !== rosterRevision) refreshOperators();
+    });
     return loading;
   }
   function showDictionary(dictionary, version) {
@@ -502,7 +513,7 @@ function installSettingsPanel(current, shortcuts) {
           return;
         }
         await submit(editor, selection.changes, key, reason.trim());
-      } finally {pending = null;}
+      } finally {pending = null; refreshOperators();}
     };
   }
 
@@ -541,7 +552,7 @@ function installSettingsPanel(current, shortcuts) {
           checking();
           feedback.textContent = "保存結果を確認しています…";
           await settle(await readOpsReceipt(receipt, denied), receipt);
-        } finally {pending = null;}
+        } finally {pending = null; refreshOperators();}
       };
     }
     async function settle(result, receipt) {
@@ -572,12 +583,22 @@ function installSettingsPanel(current, shortcuts) {
       else rejected(error?.message);
     }
   }
+  // Stamp registration determines whether the send switch exists. Use the
+  // normal read/merge path so an edit in another section survives the change.
+  function refreshOperators() {
+    if (shownRevision !== rosterRevision && !box.hidden && !loading && !pending) return load();
+  }
+  function operatorsChanged() {
+    rosterRevision++;
+    return refreshOperators();
+  }
   function open() {
     box.hidden = false;
     if (!valid()) return;
     if (!snapshot) return load();
+    if (shownRevision !== rosterRevision) return refreshOperators();
     toolbar.hidden = false;
     finder.refresh();
   }
-  return {box, open, toolbar};
+  return {box, open, toolbar, operatorsChanged};
 }

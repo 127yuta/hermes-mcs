@@ -383,6 +383,7 @@ function officeSettingsWorkspace(current, daily, links, controls, stamp) {
       open, finder: settingFinder, stamps: stamp && (() => {showDaily(); go(stamp);}),
       dirty: dirty => {setup.textContent = dirty ? "導入・運用　未保存" : "導入・運用";},
     });
+    if (stamp) stamp.onOperatorChange = admin.operatorsChanged;
     work.onclick = showDaily;
     daily.revealField = showDaily;
     setup.onclick = open;
@@ -642,6 +643,14 @@ async function showOfficeSettings(savedKey = null) {
 
 // A reopened settings screen must read after the previous write settles.
 let pendingStampSave = null;
+function stampAssignmentVisible(data, change) {
+  if (data.version === change.version || data.account_configured !== true) return false;
+  const rows = data.operators.filter(p => p.staff_id === change.staff_id);
+  if (rows.length === 1) return rows[0].allowed === change.allowed;
+  // Inactive staff disappear from the list on removal, but only a complete
+  // projection can distinguish this case from a missing staff row.
+  return !rows.length && !change.active && !change.allowed && data.all_local_operators_listed === true;
+}
 function stampOperatorSettings(current) {
   const user = hc.user;
   const valid = () => current() && user === hc.user && canManageStampOperators();
@@ -651,8 +660,12 @@ function stampOperatorSettings(current) {
     el("summary", "スタンプ送信者の設定"),
     el("p", "職員ごとにスタンプの送信を許可します。MCSの共有アカウント自体は変更しません。", "hc-quiet"),
     status, list);
-  let busy = false;
+  let busy = false, expected = null, rosterVersion = null;
   const limit = "送信者の登録数が上限に達しました。追加するには、外部チャットを含む登録済みの送信者を確認し、不要な登録を解除してください。";
+  function recheck(reason) {
+    status.textContent = reason + "再送せず、時間をおいて送信権限を確認してください。";
+    list.replaceChildren(el("button", "送信権限を確認", "button", {type: "button", onclick: () => load()}));
+  }
   async function load(note = "") {
     if (!valid() || busy) return;
     busy = true;
@@ -666,8 +679,20 @@ function stampOperatorSettings(current) {
       const data = await api("hc/stamp-operators");
       if (!valid()) return;
       if (typeof data.version !== "string" || !data.version || !Array.isArray(data.operators)) throw new Error();
-      const staff = data.operators.filter(person => person.active === true || person.allowed === true);
-      if (staff.some(p => typeof p.active !== "boolean" || !Number.isSafeInteger(p.staff_id) || typeof p.allowed !== "boolean" || !p.name)) throw new Error();
+      if (data.operators.some(p => typeof p.active !== "boolean" || !Number.isSafeInteger(p.staff_id) || typeof p.allowed !== "boolean" || !p.name)) throw new Error();
+      const staff = data.operators.filter(person => person.active || person.allowed);
+      if (rosterVersion !== null && rosterVersion !== data.version) panel.onOperatorChange?.();
+      rosterVersion = data.version;
+      if (expected) {
+        if (!stampAssignmentVisible(data, expected)) return recheck("受付記録がありますが、現在の権限と一致しません。");
+        if (!await checkResidentSession({fresh: true})) {
+          if (valid()) recheck("現在のログイン情報を確認できません。");
+          return;
+        }
+        if (!valid()) return;
+        note = expected.success;
+        expected = null;
+      }
       const configured = data.account_configured === true;
       const stopped = data.enabled === false ? "送信は停止中です。送信者を登録しても再開しません。" : "";
       const setup = configured ? "" : "送信者を変更するには、導入先のMacで初期設定を開き、" + hc.officeLabel() + "共有のMCSアカウントを確認・登録してください。";
@@ -689,7 +714,7 @@ function stampOperatorSettings(current) {
         button.dataset.staff = String(person.staff_id);
         button.setAttribute("aria-label", title + "のスタンプ送信を" + action);
         button.onclick = async () => {
-          if (!valid() || busy || button.disabled || !list.contains(button)) return;
+          if (!valid() || busy || pendingStampSave || button.disabled || !list.contains(button)) return;
           busy = true;
           let message = "", restore, from;
           try {
@@ -699,7 +724,7 @@ function stampOperatorSettings(current) {
               description: stopped || "MCSの共有アカウント自体は変更しません。",
               reason: {label: "変更の理由（必須）", limit: 200}, accept: action + "する",
             });
-            if (!valid() || typeof reason !== "string" || !reason.trim()) return;
+            if (!valid() || pendingStampSave || typeof reason !== "string" || !reason.trim()) return;
             const command_id = newRequestKey();
             if (!command_id) {status.textContent = "操作番号を作成できないため変更できません。"; return;}
             restore = holdFocus(list); from = document.activeElement;
@@ -709,14 +734,17 @@ function stampOperatorSettings(current) {
               pendingStampSave = opsPost("api/hc/stamp-operators", {
                 staff_id: person.staff_id, allowed: !person.allowed, version: data.version,
                 command_id, reason: reason.trim(), confirm_human: true,
+              }).then(result => {
+                if ((result.outcome !== "queued" && result.outcome !== "unknown") || result.command_id !== command_id
+                    || typeof result.payload_hash !== "string" || !result.payload_hash) throw new Error();
+                status.textContent = "受理されました。保存結果を確認しています。";
+                return awaitOpsReceipt({command_id, payload_hash: result.payload_hash}, receipt =>
+                  user === hc.user && canManageStampOperators() ? readOpsReceipt(receipt) : {outcome: "rejected"});
               });
-              const result = await pendingStampSave;
-              if ((result.outcome !== "queued" && result.outcome !== "unknown") || result.command_id !== command_id
-                  || typeof result.payload_hash !== "string" || !result.payload_hash) throw new Error();
-              status.textContent = "受理されました。保存結果を確認しています。";
-              const final = await awaitOpsReceipt({command_id, payload_hash: result.payload_hash});
+              const final = await pendingStampSave;
               if (final.outcome === "applied") {
-                message = title + "を" + action + "しました。";
+                expected = {staff_id: person.staff_id, active: person.active, allowed: !person.allowed,
+                  version: data.version, success: title + "を" + action + "しました。"};
               } else {
                 const rejected = new Map([
                   ["settings_changed", "別の変更がありました。最新の一覧を確認してください。"],
@@ -740,7 +768,7 @@ function stampOperatorSettings(current) {
               hc.stamps = null;
               syncStampControls(document);
             }
-            if (!await checkResidentSession({fresh: true})) message += "送信権限を再確認できません。画面を更新してください。";
+            if (!expected && !await checkResidentSession({fresh: true})) message += "送信権限を再確認できません。画面を更新してください。";
           } finally {busy = false;}
           await load(message);
           if (!valid() || ![from, document.body, null].includes(document.activeElement)) return;
@@ -750,6 +778,10 @@ function stampOperatorSettings(current) {
       }
     } catch {
       if (!valid()) return;
+      if (expected) {
+        panel.onOperatorChange?.();
+        return recheck("変更後の職員一覧を取得できません。");
+      }
       status.textContent = note + "職員一覧を取得できません。";
       list.replaceChildren(el("button", "再読み込み", "button", {type: "button", onclick: () => load(note)}));
     } finally {busy = false;}

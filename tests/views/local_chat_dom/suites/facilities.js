@@ -381,7 +381,7 @@ async function checkInstallSettings() {
   const admin = {enabled: true, mode: "office", view: 1, actor: user.staff_id, user, resident: true,
     officeWide: true, readOnly: false, staffAdmin: true, csrf: "synthetic",
     staff: [{...user, admin: true, active: true, qualifications: []}], meta: {...hc.meta}};
-  let version = "a".repeat(64), team = false, answer = false, finish, late, readFailure;
+  let version = "a".repeat(64), team = false, answer = false, finish, late, readFailure, hasOperator = false;
   const revision = "b".repeat(64);
   const settings = () => ({version, restart_notice: "収集と通知が一時停止します。", sections: [
     {id: "collection", title: "投稿の取得", impact: "次の収集から使います。", fields: [
@@ -397,6 +397,8 @@ async function checkInstallSettings() {
         choices: [{value: "off", label: "オフ"}, {value: "shadow", label: "記録だけ"}]},
       {key: "urgency_escalation.room_cooldown_min", type: "number", label: "同じ送り先への間隔", value: null,
         min: 0, minExclusive: true, max: 1e9, nullable: true}]},
+    {id: "stamps", title: "送信者", impact: "次の送信から使います。", fields: hasOperator ? [
+      {key: "stamps.enabled", type: "bool", label: "送信", value: false, specified: true, help: "送信の有無"}] : []},
     {id: "monitoring", title: "状態監視", impact: "警告の基準が変わります。", fields: [
       {key: "health.tick_interval_s", type: "number", label: "状態監視の基準間隔", value: 600,
         min: 0, minExclusive: true, max: 86400, specified: false}]},
@@ -642,6 +644,30 @@ async function checkInstallSettings() {
     await button(conflict, "最新の設定を確認").onclick(); await settle();
     assert.equal(field("mode").value, "off");
     assert.ok(hc.page.contains(office) && office.value === "2", "discarding one edit does not discard daily settings");
+
+    await select("collection");
+    const draft = field("self_posts");
+    edit(draft, true);
+    await select("stamps");
+    const roster = hc.page.querySelector(".stamp-operators");
+    const beforeOperator = reads.length;
+    assert.equal(field("stamps.enabled"), null);
+    button(panel(), "スタンプ送信者の設定を開く").onclick();
+    version = "8".repeat(64);
+    hasOperator = true;
+    roster.onOperatorChange();
+    assert.equal(reads.length, beforeOperator, "do not fetch settings in the background");
+    await open().onclick(); await settle();
+    assert.equal(field("stamps.enabled").checked, false);
+    assert.equal(reads.length, beforeOperator + 1);
+    assert.equal(field("self_posts"), draft);
+    assert.equal(draft.checked, true);
+    hasOperator = false;
+    version = "9".repeat(64);
+    await roster.onOperatorChange(); await settle();
+    assert.equal(field("stamps.enabled"), null, "last removal hides the obsolete switch");
+    assert.equal(field("self_posts").checked, true);
+    edit(draft, false);
 
     // Revocation while reviewing must clear the old editor without contacting the write endpoint.
     await select("team");
