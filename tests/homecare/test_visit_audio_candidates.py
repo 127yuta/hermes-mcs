@@ -232,6 +232,35 @@ def test_synthetic_corpus_and_rule_based_extraction_pass_stop_criteria():
     assert report["counts"]["existing_duplicate"] == 0
 
 
+@pytest.mark.parametrize("text,quotes,replaced", [
+    ("明日電話します。訂正します、明後日電話します。", ["明後日電話します。"], ["明日電話します。"]),
+    ("明日電話します、いや、違います、明後日電話します。", ["明後日電話します。"], ["明日電話します、"]),
+    # 置き換わるのは直前の1文だけで、前にある別の話は残す。
+    ("合成薬AAの残薬が前回より増えています。明日電話します。すみません、間違えました。明後日電話します。",
+     ["合成薬AAの残薬が前回より増えています。", "明後日電話します。"], ["明日電話します。"]),
+    ("明日電話します。いや、違います。訂正します、明後日電話します。", ["明後日電話します。"], ["明日電話します。"]),
+])
+def test_correction_inside_one_utterance_drops_only_the_replaced_sentence(text, quotes, replaced):
+    found = tc.extract_rule_candidates_from_segments([{"n": 0, "text": text}])
+    assert [c["quote"] for c in found["candidates"]] == quotes
+    assert all(text[c["char_start"]:c["char_end"]] == c["quote"] for c in found["candidates"])
+    assert "post_correction" in found["candidates"][-1]["source_signals"]
+    assert [(e["quote"], e["reason"]) for e in found["excluded"]] == [(q, "self_corrected") for q in replaced]
+
+
+@pytest.mark.parametrize("text", [
+    "朝ではなく夜に飲めるか確認します。",
+    "手帳の記載を訂正します。明日電話します。",
+    "明日電話します。いや、違う薬の件も確認します。",
+    "痛み止めですか？いや、違います。胃薬なので確認します。",
+    "明日電話します。訂正します。",
+])
+def test_ordinary_wording_is_not_taken_as_a_correction(text):
+    found = tc.extract_rule_candidates_from_segments([{"n": 0, "text": text}])
+    assert [c["quote"] for c in found["candidates"]] == [text]
+    assert found["excluded"] == []
+
+
 def test_purpose_accept_strictly_rejects_unsafe_outputs():
     base_material = {
         "segments": canonical([

@@ -714,6 +714,29 @@ def test_leftover_words_are_not_added_beside_the_no_leftover_mark(tmp_path):
 
 # ---- 4. VA46 (#1705): 変更時の影響範囲再確認 ----
 
+def test_prescription_change_reason_is_measured_from_the_recording(tmp_path):
+    db, _ = _connect_db(tmp_path, "rx_since.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        lines = [kit.rx_line("合成薬AA", days=14)]
+        rx = prescriptions.create(
+            db, {"patient_id": patient, "issued_on": DAY, "institution": "合成医院", "lines": lines}, actor=actor,
+        )
+        rx = prescriptions.update(
+            db, rx["prescription_id"], {"institution": "合成内科"}, expected_version=rx["version"], actor=actor,
+        )
+        assert rx["version"] == 2
+        # 録音の前に済んだ改訂は、録音後の変更として扱わない。
+        assert followup._prescription_change_affected_targets(db, patient, rx["updated_at"] + 1, set()) == (False, set())
+        recorded_at = time.time()
+        prescriptions.update(
+            db, rx["prescription_id"], {"institution": "合成医院"}, expected_version=rx["version"], actor=actor,
+        )
+        assert followup._prescription_change_affected_targets(db, patient, recorded_at, set()) == (True, set())
+    finally:
+        db.close()
+
+
 def test_va46_reconfirmations_exclude_view_only_and_preserve_rx_reasons(tmp_path):
     db, _ = _connect_db(tmp_path, "va46.db")
     try:

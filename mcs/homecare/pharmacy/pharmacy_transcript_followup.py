@@ -1774,8 +1774,7 @@ def _prescription_change_affected_targets(
     visit_has_rx_change = False
     if table_exists(db, "pharmacy_prescriptions"):
         rx_count = db.execute(
-            "SELECT count(*) FROM pharmacy_prescriptions WHERE patient_id=? AND voided_at IS NULL "
-            "AND (version > 1 OR updated_at >= ?)",
+            "SELECT count(*) FROM pharmacy_prescriptions WHERE patient_id=? AND voided_at IS NULL AND updated_at>=?",
             (patient_id, audio_created_at),
         ).fetchone()[0]
         visit_has_rx_change = rx_count > 0

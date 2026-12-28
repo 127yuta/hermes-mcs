@@ -119,6 +119,15 @@ _SELF_CORRECTION_PREFIX_RE = re.compile(
 _SELF_CORRECTION_SPLIT_RE = re.compile(
     r"(?:訂正します|訂正いたします|間違いでした|ではなく|じゃなく(?:て)?)[。、\s]*"
 )
+# 発言の途中の言い直し。普通の対比や作業の話（「ではなく」「違う薬」「記載を訂正します」）は区切りにしない。
+_MID_CORRECTION_RE = re.compile(
+    r"(?:(?<=[。！？!?])\s*(?:(?:いや|いえ|すみません|あ)[、,\s]*)?(?:(?:さっき|先ほど|今)のは[、,\s]*)?"
+    r"(?:訂正します|訂正いたします|訂正です|間違いです|間違いでした|間違えました)"
+    r"|(?<=[。！？!?、,])\s*(?:いや|いえ|すみません)[、,\s]*(?:(?:さっき|先ほど|今)のは[、,\s]*)?"
+    r"(?:訂正します|訂正いたします|訂正です|間違いです|間違いでした|間違えました|違います|違いました|違う|違った))"
+    r"[。、,！!\s]+"
+)
+_SENTENCE_END_RE = re.compile(r"[。！？!?]")
 _RESOLVED_LATER_RE = re.compile(
     r"(?:もう|すでに)?(?:解決しました|解決した|解決済み|分かりました|わかりました|確認できました|確認済み|大丈夫になりました|助かりました|それで大丈夫です)"
 )
@@ -416,6 +425,28 @@ def _post_correction_span(text: str) -> tuple[int, int, bool]:
     return start, end, True
 
 
+def _correction_spans(text: str) -> tuple[list[tuple[int, int, bool]], list[tuple[int, int]]]:
+    """候補にする範囲と、同じ発言の中で言い直されて置き換わった文の範囲を返す。
+
+    置き換わったとみなすのは訂正の直前の1文だけ。それより前の別の話は候補の範囲に残す。
+    """
+    start, end, corrected = _post_correction_span(text)
+    spans, replaced = [], []
+    for match in _MID_CORRECTION_RE.finditer(text, start, end):
+        if match.end() >= end:
+            break  # 言い直した内容がこの発言に無い。
+        old = text[start:match.start()].rstrip("。！？!?、, \t\n　")
+        old_start = start + max((m.end() for m in _SENTENCE_END_RE.finditer(old)), default=0)
+        if _QUESTION_RE.search(text[old_start:match.start()]):
+            continue  # 質問への「違います」は答えで、言い直しではない。
+        if old:
+            spans.append((*_trim_span(text, start, old_start), corrected))
+            replaced.append(_trim_span(text, old_start, match.start()))
+        start, corrected = match.end(), True
+    spans.append((*_trim_span(text, start, end), corrected))
+    return [span for span in spans if span[0] < span[1]], replaced
+
+
 def _hold_reason_for(quote: str) -> str:
     if _HEARSAY_RE.search(quote):
         return "hearsay_or_uncertain"
@@ -513,77 +544,83 @@ def extract_rule_candidates_from_segments(
             })
             continue
 
-        # 4. 言い直し後の発言は訂正後の範囲だけに絞る。
-        span_start, span_end, had_self_correction = _post_correction_span(text)
-        quote = text[span_start:span_end]
-        if not quote.strip():
-            continue
-
-        # 5. 取り消し・否定（「電話するつもりだったが不要」等）は候補から外す。
-        if _CANCEL_NEGATE_RE.search(quote):
-            excluded.append({
-                "segment_n": seg_n,
-                "char_start": span_start,
-                "char_end": span_end,
-                "quote": quote,
-                "reason": "cancelled_or_negated",
-            })
-            continue
-
-        # 6. 後続発言で解決済みの依頼・質問は除外する。
-        if _is_resolved_by_later_segment(idx, norm_segments, drugs):
-            excluded.append({
-                "segment_n": seg_n,
-                "char_start": span_start,
-                "char_end": span_end,
-                "quote": quote,
-                "reason": "resolved_later",
-            })
-            continue
-
-        marked = _segment_has_mark(seg, norm_marks)
-        target_kind, target_id = _match_existing_target(quote, norm_unresolved, drugs)
-        kind, signals = _classify_span(quote, marked=marked, has_existing=target_id is not None, drugs=drugs)
-        if kind is None:
-            continue
-        if had_self_correction:
-            signals.append("post_correction")
-
-        span_key = (kind, seg_n, span_start, span_end)
-        if span_key in seen_spans:
-            continue
-        seen_spans.add(span_key)
-
-        hold_reason = _hold_reason_for(quote)
-        digest = compute_candidate_digest(
-            patient_id=patient_id,
-            visit_id=visit_id,
-            audio_id=audio_id,
-            transcript_version=transcript_version,
-            candidate_kind=kind,
-            segment_n=seg_n,
-            char_start=span_start,
-            char_end=span_end,
-            quote=quote,
-        )
-        candidates.append({
-            "candidate_digest": digest,
-            "candidate_kind": kind,
-            "candidate_kind_label": CANDIDATE_KIND_LABELS[kind],
+        # 4. 言い直しで置き換わった文は除き、残る範囲ごとに判定する。
+        spans, replaced = _correction_spans(text)
+        excluded.extend({
             "segment_n": seg_n,
-            "char_start": span_start,
-            "char_end": span_end,
-            "quote": quote,
-            "existing_target_kind": target_kind,
-            "existing_target_id": target_id,
-            "hold_reason": hold_reason,
-            "hold_label": HOLD_REASON_LABELS[hold_reason],
-            "source_signals": signals,
-            "source_digest": src_digest,
-            "transcript_version": transcript_version,
-            "inference_used": False,
-            "manual_only": True,
-        })
+            "char_start": old_start,
+            "char_end": old_end,
+            "quote": text[old_start:old_end],
+            "reason": "self_corrected",
+        } for old_start, old_end in replaced)
+        for span_start, span_end, had_self_correction in spans:
+            quote = text[span_start:span_end]
+
+            # 5. 取り消し・否定（「電話するつもりだったが不要」等）は候補から外す。
+            if _CANCEL_NEGATE_RE.search(quote):
+                excluded.append({
+                    "segment_n": seg_n,
+                    "char_start": span_start,
+                    "char_end": span_end,
+                    "quote": quote,
+                    "reason": "cancelled_or_negated",
+                })
+                continue
+
+            # 6. 後続発言で解決済みの依頼・質問は除外する。
+            if _is_resolved_by_later_segment(idx, norm_segments, drugs):
+                excluded.append({
+                    "segment_n": seg_n,
+                    "char_start": span_start,
+                    "char_end": span_end,
+                    "quote": quote,
+                    "reason": "resolved_later",
+                })
+                continue
+
+            marked = _segment_has_mark(seg, norm_marks)
+            target_kind, target_id = _match_existing_target(quote, norm_unresolved, drugs)
+            kind, signals = _classify_span(quote, marked=marked, has_existing=target_id is not None, drugs=drugs)
+            if kind is None:
+                continue
+            if had_self_correction:
+                signals.append("post_correction")
+
+            span_key = (kind, seg_n, span_start, span_end)
+            if span_key in seen_spans:
+                continue
+            seen_spans.add(span_key)
+
+            hold_reason = _hold_reason_for(quote)
+            digest = compute_candidate_digest(
+                patient_id=patient_id,
+                visit_id=visit_id,
+                audio_id=audio_id,
+                transcript_version=transcript_version,
+                candidate_kind=kind,
+                segment_n=seg_n,
+                char_start=span_start,
+                char_end=span_end,
+                quote=quote,
+            )
+            candidates.append({
+                "candidate_digest": digest,
+                "candidate_kind": kind,
+                "candidate_kind_label": CANDIDATE_KIND_LABELS[kind],
+                "segment_n": seg_n,
+                "char_start": span_start,
+                "char_end": span_end,
+                "quote": quote,
+                "existing_target_kind": target_kind,
+                "existing_target_id": target_id,
+                "hold_reason": hold_reason,
+                "hold_label": HOLD_REASON_LABELS[hold_reason],
+                "source_signals": signals,
+                "source_digest": src_digest,
+                "transcript_version": transcript_version,
+                "inference_used": False,
+                "manual_only": True,
+            })
         if len(candidates) >= MAX_CANDIDATES:
             break
 
@@ -593,7 +630,7 @@ def extract_rule_candidates_from_segments(
         "audio_id": audio_id,
         "transcript_version": transcript_version,
         "source_digest": src_digest,
-        "candidates": candidates,
+        "candidates": candidates[:MAX_CANDIDATES],
         "excluded": excluded,
         "mode": "rule_only",
         "manual_selection_available": True,
