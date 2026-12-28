@@ -247,6 +247,26 @@ function rxPaperValues(origin) {
   const {version, basis, work_digest, ...values} = origin;
   return values;
 }
+// Corrections keep the original paper row IDs. A copy only identifies the
+// selected rows of the version it was made from, never the source paper.
+function rxSavedRowLinks(current, copied, positions) {
+  if (current?.paper_origin) {
+    const paper = rxPaperValues(current.paper_origin);
+    if (paper.trace) {
+      const {row_ids, excluded} = paper.trace;
+      const retained = new Set(positions);
+      const removed = row_ids.filter((id, i) => id != null && !retained.has(i + 1));
+      paper.trace = {row_ids: positions.map(pos => pos == null ? null : row_ids[pos - 1]),
+        excluded: [...excluded, ...removed].sort((a, b) => a - b)};
+    }
+    return {paper_origin: paper};
+  }
+  const source = current || copied;
+  const registered = source?.three_layer?.layers?.registered?.lines;
+  const timed = source?.lines.some((line, i) =>
+    (line.portion_codes || registered?.[i]?.portion_codes)?.some(Boolean));
+  return timed ? {copy_row_ids: positions} : {};
+}
 // The preview canonicalizes only set-valued fields, free text, and exact amounts.
 // Targets, components and steps stay ordered. Never rewrite the saved response to make it match.
 function rxReviewInstruction(value, key) {
@@ -576,6 +596,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const context = el("div", null, "rx-context");
   const {opened, allergies} = rxSafetyBand(form, patientId, copiedFrom?.patient, context);
   let current = record?.prescription_id && !copiedFrom ? record : null;
+  let copySource = copiedFrom ? record : null;
   const usedSources = new Set(options.used || []);
   const counter = current || options.origin ? null : rxEntryCounter(form, copiedFrom ? "copy" : "blank");
   // The table reports changes while it is built; the rail listens once it exists.
@@ -911,10 +932,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return current ? null : options.dispensingLink || linkage?.selected();
   }
   const values = plan => {
-    const base = {...formValues(form, RX_FORM), ...grid.collect(plan)};
+    const positions = [];
+    const base = {...formValues(form, RX_FORM), ...grid.collect(plan, positions),
+      ...rxSavedRowLinks(current, copySource, positions)};
     const instructions = grid.collectInstructions?.() || [];
     if (instructions.length || grid.hasSavedInstructions?.()) base.instructions = instructions;
-    if (current?.paper_origin) base.paper_origin = rxPaperValues(current.paper_origin);
     return base;
   };
   const asRequest = (input, linkOverride = null) => {
@@ -1264,6 +1286,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       note.value = previous.note || "";
       memo.open = Boolean(note.value);
       issued.value = "";
+      copySource = previous;
       grid.load(rxStoredLines(previous).map(line => ({...line, started_on: null, ended_on: null})), previous.prep_groups, previous.mixes, previous.rp_numbers);
       grid.loadInstructions?.(previous.instructions, {mode: "copy", source: {id: previous.prescription_id, version: previous.version}});
       for (const row of grid.rows()) if (row.more.comment.value.trim()) {row.copiedComment = true; row.refreshMarks();}
@@ -1950,6 +1973,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
           record.read_source_version === options.read.source_version) &&
         (!body.confirm_periods || rxPeriodConfirmed(record, approved.actor))));
       current = result.record;
+      copySource = null;
       if (body.dispensing_link?.read_id) options.onLinkedRead?.(body.dispensing_link.read_id);
       linkage?.container.remove();
       pending = null;

@@ -6,6 +6,54 @@ const {RX_TEST_AM, RX_TEST_MEALS, RX_TEST_PRN, rxOfficial, rxElectronicLine, rxF
   rxWorkspaceHarness, rxRps, rxPreviousRecord} = require("../rx_support");
 const {direct, collected, whenPharmacy} = require("../registry");
 
+async function checkPaperRowIdentity() {
+  for (const mode of ["edit", "draft", "prior", "copied", "legacy"]) {
+    const h = rxWorkspaceHarness({pharmacist: true});
+    try {
+      const lines = ["合成薬A", "合成薬B", "合成薬C"].map(name => rxElectronicLine(name));
+      const trace = {row_ids: [3, null, 1], excluded: [2]};
+      const source = rxPreviousRecord({lines, rp_numbers: [1, 1, 1], prep_groups: [], mixes: [],
+        paper_origin: {basis: "rx_original", version: 1, work_digest: "a".repeat(64), trace}});
+      if (mode === "copied") delete source.paper_origin;
+      if (mode === "legacy") {
+        delete source.paper_origin.trace;
+        source.three_layer = {layers: {registered: {lines: [{}, {}, {portion_codes: ["C1", "C2"]}]}}};
+      } else lines[2].portion_codes = ["C1", "C2"];
+      const copy = ["draft", "legacy"].includes(mode);
+      h.answers["hc/pharmacy/prescriptions"] = {items: [source], previous: [source], more: false};
+      const form = h.run("rxForm")(1, mode === "prior" ? null : source, () => assert.fail("preview only"),
+        mode === "prior" ? {doFrom: source} : copy ? {copiedFrom: {id: 7, version: 3, patient: h.patient}} : {});
+      await settle();
+      const [a, b, c] = form.grid.rows();
+      assert.ok(c, mode);
+      a.before(c);
+      form.grid.removeRow(a);
+      const fresh = form.grid.insertRow(form.grid.rpOf(b), null, b);
+      for (const k of ["drug_name", "drug_code", "code_system"]) h.type(form, rxElectronicLine("合成追加")[k], fresh.inputs[k]);
+      for (const [key, value] of [["unit", "錠"], ["amount", "1"], ["potency", "1"]]) h.type(form, value, fresh.inputs[key]);
+      h.type(form, "2026-12-24", form.querySelector('[name="issued_on"]'));
+      h.review(() => false);
+      h.writes["pharmacy/prescription.preview"] = request => rxChecked(request,
+        request.values.paper_origin ? {paper_origin: request.values.paper_origin} : {});
+      await form.onsubmit({preventDefault() {}});
+      const sent = h.posts.filter(([path]) => path.endsWith("prescription.preview")).at(-1)?.[1];
+      assert.ok(sent, mode + " did not reach preview");
+      const input = JSON.parse(JSON.stringify(sent.values));
+      assert.equal(input.lines[0].drug_name, "合成薬C");
+      if (mode === "edit") {
+        assert.deepEqual(input.paper_origin, {trace: {row_ids: [1, null, null], excluded: [2, 3]}});
+        assert.ok(!("copy_row_ids" in input));
+      } else {
+        assert.ok(!("paper_origin" in input));
+        assert.deepEqual(input.copy_row_ids, input.lines.map(line =>
+          line.drug_name === "合成薬C" ? 3 : line.drug_name === "合成薬B" ? 2 : null), mode);
+      }
+      assert.deepEqual(trace, {row_ids: [3, null, 1], excluded: [2]});
+      assert.equal(h.created().length + h.updated().length, 0);
+    } finally {h.restore();}
+  }
+}
+
 async function checkPrescriptionReviewConsistency() {
   const h = rxWorkspaceHarness();
   try {
@@ -761,6 +809,7 @@ async function checkPrescriptionConfirmationAccess() {
 }
 
 module.exports = [
+  whenPharmacy(direct(checkPaperRowIdentity)),
   whenPharmacy(collected("服用期間の確定に届く条件と理由", checkPrescriptionConfirmationAccess)),
   whenPharmacy(collected("処方の入力・確認・保存の一致", checkPrescriptionReviewConsistency)),
   whenPharmacy(collected("同じ剤に薬品を追加・単位とキーボード操作", checkPrescriptionAddDrugKeys)),

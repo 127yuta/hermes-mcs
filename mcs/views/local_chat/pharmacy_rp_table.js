@@ -815,12 +815,16 @@ function rxGrid(record, options = {}) {
     for (const rp of rps()) removeRp(rp);
     const numbers = rpNumbers?.length === lines.length ? rpNumbers : rxRpNumbers(lines);
     const byRp = new Map();
-    lines.forEach((line, index) => {
-      const number = numbers[index];
+    numbers.forEach((number, index) => {
       if (!byRp.has(number)) byRp.set(number, []);
-      byRp.get(number).push(line);
+      byRp.get(number).push(index);
     });
-    const bodies = [...byRp.values()].map(group => rpBody(group));
+    const bodies = [...byRp.values()].map(indices => {
+      const body = rpBody(indices.map(i => lines[i]));
+      // Moves, undo and draft recovery reuse the row node. An inserted row has no source.
+      rowsOf(body).forEach((row, i) => {row.loadedPosition = indices[i] + 1;});
+      return body;
+    });
     for (const body of bodies) fresh.before(body);
     if (!bodies.length) fresh.before(rpBody([]));
     const rows = allRows(), keys = rows.map(row => row.dataset.key);
@@ -1051,7 +1055,7 @@ function rxGrid(record, options = {}) {
   };
 
   // ---- Saving: lines with their rp numbers, and the groups and mixes resolved to positions.
-  grid.collect = ({changes, numbers} = grid.mixPlan()) => {
+  grid.collect = ({changes, numbers} = grid.mixPlan(), sourceRows) => {
     const lines = [], keys = [];
     let number = 0;
     for (const rp of rps()) {
@@ -1063,6 +1067,7 @@ function rxGrid(record, options = {}) {
         const own = rxDrugValues(row);
         lines.push({...own, ...shared, rp_no: number});
         keys.push(row.dataset.key);
+        sourceRows?.push(row.loadedPosition ?? null);
       }
     }
     const prep_groups = [];
