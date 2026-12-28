@@ -170,6 +170,7 @@ function buildAudioManagerPanel(options = {}) {
   let counts = {};
   let selectedAudioId = Number.isSafeInteger(Number(initialAudio)) && Number(initialAudio) > 0 ? Number(initialAudio) : null;
   let activeDetail = null;
+  let activeJumpToEvidence = null;
   let summaryPollTimer = null;
   let summaryPollGen = 0;
   let activePlayBtn = null;
@@ -254,9 +255,9 @@ function buildAudioManagerPanel(options = {}) {
 
   const refreshBtn = el("button", "更新", "button", {type: "button"});
   const toolbarControls = [
-    el("label", null, "audio-manager-filter", el("span", "種別"), contextSelect),
-    el("label", null, "audio-manager-filter", el("span", "進捗"), stateSelect),
-    el("label", null, "audio-manager-filter audio-manager-search", el("span", "患者検索"), searchInput),
+    el("label", null, "audio-manager-filter", el("span", "種別", "audio-manager-filter-label"), contextSelect),
+    el("label", null, "audio-manager-filter", el("span", "進捗", "audio-manager-filter-label"), stateSelect),
+    el("label", null, "audio-manager-filter audio-manager-search", el("span", "患者検索", "audio-manager-filter-label"), searchInput),
     refreshBtn,
   ];
   const canOpenLocalAI = typeof onOpenLocalAI === "function" ||
@@ -559,7 +560,7 @@ function buildAudioManagerPanel(options = {}) {
     const reviewStatusLine = el("p", "", "hc-quiet", {role: "status"});
     const headerButtons = el("div", null, "schedule-buttons", openOriginalBtn);
 
-    if (stage === "ready" && transcriptVersion != null && !hc.readOnly) {
+    if (!isMeeting && stage === "ready" && transcriptVersion != null && !hc.readOnly) {
       const saveReview = async (nextState, btn) => {
         if (btn.disabled || !isAlive()) return;
         btn.disabled = true;
@@ -618,10 +619,11 @@ function buildAudioManagerPanel(options = {}) {
     if (progress.failure_reason || progress.error_message) {
       progressPairs.push(["エラー詳細", progress.failure_reason || progress.error_message]);
     }
-    const progressNodes = [
+    const progressStrip = el("div", null, "audio-manager-progress-strip",
+      el("span", "処理進捗", "audio-manager-strip-label"),
       audioManagerProgressSteps(stage, progress),
-      kv(progressPairs),
-    ];
+      kv(progressPairs));
+    const progressExtras = [];
     const retryStatus = el("p", "", "hc-quiet", {role: "status"});
     if (progress.retryable && !hc.readOnly) {
       const retryBtn = el("button", stage === "unprocessed" ? "文字にする" : "もう一度文字にする", "button", {
@@ -646,15 +648,15 @@ function buildAudioManagerPanel(options = {}) {
           }
         },
       });
-      progressNodes.push(el("div", null, "schedule-buttons", retryBtn), retryStatus);
+      progressExtras.push(el("div", null, "schedule-buttons", retryBtn), retryStatus);
     }
-    const progressCard = card("処理進捗", progressNodes, {wide: true});
-    progressCard.classList.add("audio-manager-progress-card");
+    const overviewCard = el("section", null, "card audio-manager-overview",
+      headerBlock, progressStrip, ...progressExtras);
 
     // 4 (built before 3 so evidence jump buttons can reference segment rows)
     const segRows = new Map();
     const loadedSegments = Array.isArray(transcriptData.items) ? [...transcriptData.items] : [];
-    let nextAfter = transcriptData.next ?? null;
+    let nextAfter = transcriptData.next_cursor ?? transcriptData.next ?? null;
     const segListEl = el("ol", null, "transcript-segments audio-manager-segments");
     const transcriptStatus = el("p", "", "hc-quiet", {role: "status"});
     const moreSegsWrap = el("div", null, "audio-manager-more");
@@ -732,15 +734,27 @@ function buildAudioManagerPanel(options = {}) {
     }
 
     async function jumpToEvidence(ref) {
-      const targetTurn = ref?.turn ?? ref?.segment ?? ref?.segment_n;
-      if (!Number.isInteger(targetTurn) || targetTurn < 0) return;
-      while (!segRows.has(targetTurn) && nextAfter != null && nextAfter < targetTurn) {
+      const refAudioId = Number(ref?.audio_id);
+      if (Number.isSafeInteger(refAudioId) && refAudioId > 0 && refAudioId !== rec.audio_id) {
+        await selectRecording(refAudioId);
+        if (!isAlive() || selectedAudioId !== refAudioId) return;
+        await activeJumpToEvidence?.({...ref, audio_id: refAudioId});
+        return;
+      }
+      const refVersion = Number(ref?.version);
+      if (Number.isSafeInteger(refVersion) && refVersion > 0 && transcriptVersion != null && refVersion !== Number(transcriptVersion)) {
+        transcriptStatus.textContent = `この根拠は別の版（録音 #${rec.audio_id}・版 ${refVersion}）を参照しています。`;
+        return;
+      }
+      const targetSeg = ref?.segment ?? ref?.segment_n ?? ref?.turn;
+      if (!Number.isInteger(targetSeg) || targetSeg < 0) return;
+      while (!segRows.has(targetSeg) && nextAfter != null && nextAfter < targetSeg) {
         const ok = await loadMoreSegments();
         if (!ok) break;
       }
-      const seg = loadedSegments.find(s => s.n === targetTurn);
+      const seg = loadedSegments.find(s => s.n === targetSeg);
       if (!seg) {
-        transcriptStatus.textContent = `発言 #${targetTurn} は現在の文字起こしに見つかりませんでした。`;
+        transcriptStatus.textContent = `発言 #${targetSeg} は現在の文字起こしに見つかりませんでした。`;
         return;
       }
       if (highlightedSegEl) highlightedSegEl.classList.remove("is-evidence-hit");
@@ -750,10 +764,11 @@ function buildAudioManagerPanel(options = {}) {
         : {start: 0, end: Array.from(seg.confirmed_text ?? seg.text ?? "").length});
       li.classList.add("is-evidence-hit");
       highlightedSegEl = li;
-      transcriptStatus.textContent = `根拠の発言 #${targetTurn} を表示しています。`;
+      transcriptStatus.textContent = `根拠の発言 #${targetSeg} を表示しています。`;
       li.scrollIntoView?.({block: "center"});
       li.focus?.({preventScroll: true});
     }
+    activeJumpToEvidence = jumpToEvidence;
 
     // 3. Summary section (local AI only, never cloud)
     const sumKey = summary.status || "none";
@@ -884,7 +899,7 @@ function buildAudioManagerPanel(options = {}) {
     const transcriptCard = card("文字起こし文字列", transcriptNodes);
     transcriptCard.classList.add("audio-manager-transcript-card");
     const workspaceSplit = el("div", null, "audio-manager-split", summaryCard, transcriptCard);
-    detailPane.replaceChildren(headerBlock, progressCard, workspaceSplit);
+    detailPane.replaceChildren(overviewCard, workspaceSplit);
   }
 
   async function loadDetail(audioId) {

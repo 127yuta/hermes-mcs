@@ -429,7 +429,7 @@ LATER_TABLES = tuple(table for table, (module, introduced) in homecare_backup_ta
 def test_homecare_inventory_counts_the_added_pharmacy_tables(world, monkeypatch):
     _live, paired = _paired_homecare(world, monkeypatch)
     inventory = backup_evidence.homecare_inventory_snapshot(paired)
-    assert len(inventory["counts"]) == 116
+    assert len(inventory["counts"]) == 117
     assert {table: inventory["counts"][table] for table in backup_evidence.HOMECARE_COUNT_TABLES_ADDED} == {
         "pharmacy_patient_prep_defaults": 0, "pharmacy_prep_reasons": 0, "pharmacy_rx_entry_stats": 0,
         "pharmacy_prescription_prep_groups": 0, "pharmacy_prescription_prep_members": 0,
@@ -448,6 +448,7 @@ def test_homecare_inventory_counts_the_added_pharmacy_tables(world, monkeypatch)
         "audio_consents": 0,
         "visit_audio": 0,
         "visit_audio_refusals": 0,
+        "meeting_audio_refusals": 0,
         "visit_transcripts": 0,
         "visit_transcript_segments": 0,
         "patient_workflows": 0,
@@ -651,7 +652,7 @@ def test_grouped_restore_accepts_complete_older_inventories(world, monkeypatch, 
     saved = json.loads((target / "bundle_members.json").read_text())["members"][1]["inventory"]
     assert len(saved["counts"]) == size and saved["migrations"]["pharmacy"] == version
     current = backup_evidence.homecare_inventory_snapshot(paired)
-    assert len(current["counts"]) == 116
+    assert len(current["counts"]) == 117
     assert all(current["counts"][table] is None for table in LATER_TABLES)
     assert current["counts"][USAGE_PRESETS] == {24: None, 25: 22, 30: 28}[version]
     for wrong in ({**saved["counts"], "patients": 1},
@@ -976,8 +977,8 @@ def test_0077_backup_restores_without_the_later_instruction_counts(world, monkey
     assert contents(restored) == contents(paired)
     assert mcs_restore.plan(str(target), source_sha256=receipt["sha256"])["plan_sha256"]
     saved = member["inventory"]
-    assert saved["migrations"] == {"core": 90, "pharmacy": 77}
-    assert len(saved["counts"]) == 102 and not set(INSTRUCTION_TABLES).intersection(saved["counts"])
+    assert saved["migrations"] == {"core": 91, "pharmacy": 77}
+    assert len(saved["counts"]) == 103 and not set(INSTRUCTION_TABLES).intersection(saved["counts"])
     current = backup_evidence.homecare_inventory_snapshot(restored)
     assert current["counts"] == {**saved["counts"], **dict.fromkeys((
         *INSTRUCTION_TABLES, *RECORD_INTERVENTION_TABLES, *PAPER_PRESCRIPTION_TABLES, *JOINT_MULTI_TABLES,
@@ -998,7 +999,7 @@ def test_an_instruction_table_before_0078_is_rejected(tmp_path, table):
     path = tmp_path / "before.db"
     modules = [homecare_modules.CORE, _pharmacy_through(tmp_path, 77)]
     with closing(homecare_store.connect(path, modules)) as db:
-        assert homecare_store.verified_backup_versions(db) == {"core": 90, "pharmacy": 77}
+        assert homecare_store.verified_backup_versions(db) == {"core": 91, "pharmacy": 77}
         db.execute(f'CREATE TABLE "{table}" (id INTEGER PRIMARY KEY)')
         assert homecare_store.verified_backup_versions(db) is None
 
@@ -1054,7 +1055,7 @@ def test_pharmacy_followup_counts_follow_the_saved_schema(tmp_path, version):
 @pytest.mark.parametrize(("core", "pharmacy"), [
     (66, 48), (80, 51), (82, 55), (82, 56), (83, 60), (83, 64), (84, 65), (84, 68), (84, 69),
     (84, 70), (84, 71), (84, 72), (84, 73), (84, 74), (84, 75), (84, 76), (84, 77), (84, 78), (84, 79), (84, 80),
-    (90, 82), (90, 83), (90, 84),
+    (90, 82), (90, 83), (90, 84), (90, 85),
 ])
 def test_followup_upgrade_keeps_the_original_backup_verifiable(tmp_path, core, pharmacy):
     prior, updated = tmp_path / "before.db", tmp_path / "updated.db"
@@ -1076,11 +1077,12 @@ def test_followup_upgrade_keeps_the_original_backup_verifiable(tmp_path, core, p
         finally:
             db.close()
     current = backup_evidence.homecare_inventory_snapshot(updated)
-    assert current["migrations"] == {"core": 90, "pharmacy": 85}
-    assert len(current["counts"]) == 116
+    assert current["migrations"] == {"core": 91, "pharmacy": 85}
+    assert len(current["counts"]) == 117
     if pharmacy >= 55:
         assert saved["counts"]["schema_migrations"] == core + pharmacy
-        assert current["counts"] == {**saved["counts"], "schema_migrations": 90 + 85, "pharmacy_hearing_facts": 0,
+        assert current["counts"] == {**saved["counts"], "schema_migrations": 91 + 85, "pharmacy_hearing_facts": 0,
+                                     "meeting_audio_refusals": 0,
                                      "audio_diarization_consents": 0,
                                      "visit_transcript_diarizations": 0,
                                      "visit_transcript_speaker_spans": 0,

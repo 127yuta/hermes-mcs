@@ -343,13 +343,15 @@ function meetingRunSummaryCard(patient, meeting, voiceNode, active) {
   }
 
   function jumpTranscript(ref, rec) {
-    const turn = ref?.turn ?? ref?.segment ?? ref?.segment_n;
+    const seg = ref?.segment ?? ref?.segment_n ?? ref?.turn;
+    const audioId = Number(ref?.audio_id) > 0 ? Number(ref.audio_id) : rec?.audio_id;
+    const version = Number(ref?.version) > 0 ? Number(ref.version) : (rec?.version ?? rec?.transcript_version ?? 1);
     const handle = voiceNode?.querySelector(".meeting-transcript")?.visitTranscript;
-    if (!handle || !Number.isInteger(turn) || !rec?.audio_id) return;
+    if (!handle || !Number.isInteger(seg) || !audioId) return;
     handle.open({
-      audio_id: rec.audio_id,
-      version: rec.version ?? rec.transcript_version ?? 1,
-      segment: turn,
+      audio_id: audioId,
+      version,
+      segment: seg,
       start: ref.start,
       end: ref.end,
     }, active);
@@ -517,11 +519,11 @@ function meetingRunButton(patient, meeting, refresh) {
       : {node: typeof meetingVoice === "function" ? meetingVoice(meeting, patient) : el("div"), giveBack() {}};
 
     const infoPairs = meetingFacts(meeting).filter(([, value]) => Boolean(value));
-    const infoCard = card("会議の基本情報", [
-      infoPairs.length ? kv(infoPairs) : el("p", "まだ記録された項目はありません。右の入力欄に記録できます。", "hc-quiet"),
-    ]);
+    const infoCard = el("details", null, "hc-details meeting-run-info",
+      el("summary", "会議の基本情報・登録済みメモを確認"),
+      infoPairs.length ? kv(infoPairs) : el("p", "まだ記録された項目はありません。右の入力欄に記録できます。", "hc-quiet"));
     summaryCard = meetingRunSummaryCard(patient, meeting, voice.node, current);
-    const sidePane = el("div", null, "meeting-run-side", infoCard, summaryCard);
+    const sidePane = el("div", null, "meeting-run-side", summaryCard, infoCard);
 
     const editorHeading = el("h3", "会議の記録を入力（録音しながら記入できます）", "meeting-run-editor-title");
     const form = meetingForm(patient.patient_id, meeting, () => {

@@ -547,6 +547,28 @@ def _validate_span(span, *, audio_id, audio_samples, seg_map):
     )
 
 
+def _audio_target_status(db, audio_row):
+    """Validate visit or conference target attached to a ``visit_audio`` row.
+    Returns ``(ok, reason)`` where ``reason`` is ``None`` when allowed."""
+    visit_id = audio_row["visit_id"]
+    meeting_id = audio_row["meeting_id"] if "meeting_id" in audio_row.keys() else None
+    if visit_id is not None:
+        if audio_row["visit_patient_id"] is None or audio_row["patient_id"] != audio_row["visit_patient_id"]:
+            return False, "corrupted"
+        if audio_row["visit_status"] == "cancelled":
+            return False, "visit_cancelled"
+        if audio.refused(db, visit_id):
+            return False, "refused"
+        return True, None
+    if meeting_id is not None:
+        if audio_row["meeting_patient_id"] is None or audio_row["patient_id"] != audio_row["meeting_patient_id"]:
+            return False, "corrupted"
+        if audio.meeting_refused(db, meeting_id):
+            return False, "refused"
+        return True, None
+    return False, "corrupted"
+
+
 def save_diarization_tx(
     db,
     *,
@@ -584,21 +606,23 @@ def save_diarization_tx(
         raise ValueError("module_disabled")
 
     audio_row = db.execute(
-        "SELECT a.*, v.status AS visit_status, v.patient_id AS visit_patient_id "
-        "FROM visit_audio a JOIN visits v ON v.visit_id=a.visit_id "
+        "SELECT a.*, v.status AS visit_status, v.patient_id AS visit_patient_id, "
+        "m.patient_id AS meeting_patient_id "
+        "FROM visit_audio a "
+        "LEFT JOIN visits v ON v.visit_id=a.visit_id "
+        "LEFT JOIN patient_meetings m ON m.meeting_id=a.meeting_id "
         "WHERE a.audio_id=?",
         (audio_id,),
     ).fetchone()
     if audio_row is None:
         raise ValueError("not_found")
+    target_ok, _target_reason = _audio_target_status(db, audio_row)
     if (
-        audio_row["patient_id"] != audio_row["visit_patient_id"]
+        not target_ok
         or audio_row["state"] not in ("sealed", "interrupted")
         or audio_row["deleted_at"] is not None
         or audio_row["purged_at"] is not None
         or audio_row["delete_after"] <= now
-        or audio_row["visit_status"] == "cancelled"
-        or audio.refused(db, audio_row["visit_id"])
     ):
         raise Conflict("audio_not_allowed")
     rec_holder = consent.recording_consent(db, audio_row["patient_id"])
@@ -759,11 +783,20 @@ def visible_spans(db, audio_id, transcript_version, *, segment_ns=None, now=None
         )
 
     audio_row = db.execute(
-        "SELECT a.*, v.status AS visit_status, v.patient_id AS visit_patient_id "
-        "FROM visit_audio a JOIN visits v ON v.visit_id=a.visit_id WHERE a.audio_id=?",
+        "SELECT a.*, v.status AS visit_status, v.patient_id AS visit_patient_id, "
+        "m.patient_id AS meeting_patient_id "
+        "FROM visit_audio a "
+        "LEFT JOIN visits v ON v.visit_id=a.visit_id "
+        "LEFT JOIN patient_meetings m ON m.meeting_id=a.meeting_id "
+        "WHERE a.audio_id=?",
         (audio_id,),
     ).fetchone()
-    if audio_row is None or audio_row["patient_id"] != audio_row["visit_patient_id"]:
+    if audio_row is None:
+        return _visibility_result(
+            audio_id, transcript_version, row, state="hidden", visible=False, reason="corrupted",
+        )
+    target_ok, target_reason = _audio_target_status(db, audio_row)
+    if not target_ok and target_reason == "corrupted":
         return _visibility_result(
             audio_id, transcript_version, row, state="hidden", visible=False, reason="corrupted",
         )
@@ -793,13 +826,9 @@ def visible_spans(db, audio_id, transcript_version, *, segment_ns=None, now=None
         return _visibility_result(
             audio_id, transcript_version, row, state="hidden", visible=False, reason="withdrawn",
         )
-    if audio_row["visit_status"] == "cancelled":
+    if not target_ok:
         return _visibility_result(
-            audio_id, transcript_version, row, state="hidden", visible=False, reason="visit_cancelled",
-        )
-    if audio.refused(db, audio_row["visit_id"]):
-        return _visibility_result(
-            audio_id, transcript_version, row, state="hidden", visible=False, reason="refused",
+            audio_id, transcript_version, row, state="hidden", visible=False, reason=target_reason or "corrupted",
         )
     rec_holder = consent.recording_consent(db, audio_row["patient_id"])
     if rec_holder is None or rec_holder["consent_id"] != audio_row["consent_id"]:
@@ -1043,22 +1072,22 @@ def reevaluate_after_restore_tx(db, *, registry=None, now=None, restored_state=N
     expired_ids = discard_diarization_tx(db, reason="expired", registry=reg, now=now)
     withdrawn_ids = []
     active = db.execute(
-        "SELECT d.diarization_id,d.audio_id,a.visit_id,a.patient_id,a.consent_id,"
+        "SELECT d.diarization_id,d.audio_id,a.visit_id,a.meeting_id,a.patient_id,a.consent_id,"
         "a.state AS audio_state,a.deleted_at AS audio_deleted_at,a.deleted_reason AS audio_deleted_reason,"
-        "v.status AS visit_status "
+        "v.status AS visit_status,v.patient_id AS visit_patient_id,m.patient_id AS meeting_patient_id "
         "FROM visit_transcript_diarizations d "
         "JOIN visit_audio a ON a.audio_id=d.audio_id "
-        "JOIN visits v ON v.visit_id=a.visit_id "
+        "LEFT JOIN visits v ON v.visit_id=a.visit_id "
+        "LEFT JOIN patient_meetings m ON m.meeting_id=a.meeting_id "
         "WHERE d.deleted_at IS NULL ORDER BY d.diarization_id"
     ).fetchall()
     for row in active:
         reason = None
+        target_ok, target_reason = _audio_target_status(db, row)
         if row["audio_state"] == "deleted" or row["audio_deleted_at"] is not None:
             reason = row["audio_deleted_reason"] if row["audio_deleted_reason"] in DELETE_REASONS else "revoked"
-        elif row["visit_status"] == "cancelled":
-            reason = "visit_cancelled"
-        elif audio.refused(db, row["visit_id"]):
-            reason = "refused"
+        elif not target_ok:
+            reason = target_reason if target_reason in DELETE_REASONS else "revoked"
         else:
             rec_holder = consent.recording_consent(db, row["patient_id"])
             if rec_holder is None or rec_holder["consent_id"] != row["consent_id"]:

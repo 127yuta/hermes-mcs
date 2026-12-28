@@ -310,6 +310,7 @@ function createTranscript(target, patient, isMeeting) {
               segments: item.items,
               speakerData: item.speakerPage || null,
               marks: marksRes?.marks || [],
+              segmentMarks: item.marks || {},
               corrections,
               hasGap: row.has_gap,
               hasMorePages: item.next != null,

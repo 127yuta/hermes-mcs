@@ -246,6 +246,9 @@ def after_rollback(db, newer, *, staged=False):
             discard_tx(db, reason="revoked", patient_id=patient_id, actor=actor)
         for visit_id, actor in refused:
             discard_tx(db, reason="refused", visit_id=visit_id, actor=actor)
+        meeting_refused = consent.carry_meeting_refusals(db, newer)
+        for meeting_id, actor in meeting_refused:
+            discard_tx(db, reason="refused", meeting_id=meeting_id, actor=actor)
         diar_patients = diarization.carry_withdrawals(db, newer)
         for patient_id, actor in diar_patients:
             diarization.discard_diarization_tx(
