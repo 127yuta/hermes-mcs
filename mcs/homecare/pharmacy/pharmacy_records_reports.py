@@ -8,6 +8,7 @@ import json
 import time
 
 import homecare_audio_retention as audio_retention
+import homecare_links
 import homecare_records as records
 import homecare_settings
 import homecare_states
@@ -69,9 +70,10 @@ def _snapshot(row):
     return {field: row[field] for field in (*RECORD_FIELDS, "leftover_none")}
 
 
-def _report_snapshot(row):
+def _report_snapshot(db, row):
     """The record as an old-form report copies and compares it."""
-    return {field: row[field] for field in (*REPORT_FIELDS, "leftover_none")}
+    values = report_fields(db, row["record_id"], row)
+    return {field: values[field] for field in (*REPORT_FIELDS, "leftover_none")}
 
 
 def _record(db, record_id):
@@ -393,7 +395,7 @@ def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", ac
                            (record_id, recipient_kind)).fetchone()[0]
         if type(expected_report_count) is not int or count != expected_report_count:
             raise Conflict("version_conflict")
-    snapshot = _report_snapshot(report_fields(db, record_id, row))
+    snapshot = _report_snapshot(db, row)
     now = time.time()
     cursor = db.execute(
         "INSERT INTO pharmacy_reports(record_id,patient_id,recipient_kind,recipient,snapshot_json,created_by,created_at,"
@@ -514,16 +516,12 @@ def instruction_summary_for_visit(db, patient_id, visit_date=None):
     }
 
 
-def render_report_html(db, report_id, *, patient_id=None, expected_version=None):
-    """Use the saved draft text, including notes on residual medication. Name comes from the patient's ledger."""
-    row = _report(db, report_id, expected_version, patient_id)
-    snapshot = _shareable_snapshot(db, row)
-    patient = db.execute("SELECT name FROM patients WHERE patient_id=?", (row["patient_id"],)).fetchone()
+def _report_document(db, patient_id, snapshot, *, recipient, title, draft):
+    """Use the same labels, missing values and live office note before and after saving."""
+    patient = db.execute("SELECT name FROM patients WHERE patient_id=?", (patient_id,)).fetchone()
     if patient is None:
         raise ValueError("not_found")
-    source = _source(db, row["record_id"], row["patient_id"])
-    title = f"訪問結果の報告（{RECIPIENTS[row['recipient_kind']]}宛）"
-    fields = [("患者", patient["name"]), ("宛先", row["recipient"])]
+    fields = [("患者", patient["name"]), ("宛先", recipient)]
     for field in REPORT_FIELDS:
         value = snapshot.get(field) or ""
         if field == "leftover" and snapshot.get("leftover_none"):
@@ -532,9 +530,46 @@ def render_report_html(db, report_id, *, patient_id=None, expected_version=None)
     footer_note = homecare_settings.stored_value(db, pharmacy_settings.SETTINGS, "pharmacy.report.footer_note") or ""
     if isinstance(footer_note, str) and footer_note.strip():
         fields.append(("事業所からの連絡・注記", footer_note.strip()))
-    rendered = document(title, fields, draft=row["status"] != "confirmed", missing="—")
+    return document(title, fields, draft=draft, missing="—")
+
+
+def preview_report(db, record_id, *, patient_id, expected_record_version, expected_visit_version, allowed):
+    """Read only the selected old-form draft's printable rows. No recipient has been chosen yet."""
+    if not positive(record_id) or not positive(patient_id):
+        raise ValueError("not_found")
+    homecare_links.require_patient_scope(db, patient_id, allowed)
+    if not positive(expected_record_version) or not positive(expected_visit_version):
+        raise Conflict("version_conflict")
+    row = confirmed_record(db, record_id, patient_id=patient_id, document_form=False,
+                           expected_record_version=expected_record_version)
+    visit = db.execute(
+        f"SELECT version,created_at,status FROM {homecare_visits.CARE_VISITS} "
+        "WHERE visit_id=? AND patient_id=? AND kind GLOB 'pharmacy.*'", (row["visit_id"], patient_id)).fetchone()
+    if visit is None:
+        raise ValueError("not_found")
+    records.require_same_version(visit, expected_visit_version)
+    if visit["status"] != "done":
+        raise Conflict("visit_not_done")
+    snapshot = _report_snapshot(db, row)
+    # A later choice of recipient must never enable a quotation in this automatic copy.
+    if not shareable(db, record_id, patient_id, None, snapshot, generating=True, source_version=row["version"]):
+        raise Conflict("evidence_missing")
+    rendered = _report_document(db, patient_id, snapshot, recipient="", title="訪問結果の報告", draft=True)
+    return {"patient_id": patient_id, "record_id": record_id, "record_version": row["version"],
+            "visit_id": row["visit_id"], "visit_version": visit["version"], "visit_created_at": visit["created_at"],
+            "fields": rendered["fields"], "watermark": rendered["watermark"]}
+
+
+def render_report_html(db, report_id, *, patient_id=None, expected_version=None):
+    """Use the saved draft text, including notes on residual medication. Name comes from the patient's ledger."""
+    row = _report(db, report_id, expected_version, patient_id)
+    snapshot = _shareable_snapshot(db, row)
+    source = _source(db, row["record_id"], row["patient_id"])
+    title = f"訪問結果の報告（{RECIPIENTS[row['recipient_kind']]}宛）"
+    rendered = _report_document(db, row["patient_id"], snapshot, recipient=row["recipient"], title=title,
+                                draft=row["status"] != "confirmed")
     identity = {key: row[key] for key in ("report_id", "patient_id", "record_id", "version", "status")}
-    changed = any(snapshot.get(key) != value for key, value in _report_snapshot(report_fields(db, row["record_id"], source)).items())
+    changed = any(snapshot.get(key) != value for key, value in _report_snapshot(db, source).items())
     result = {**rendered, **identity, "source_changed": changed, "source_version": source["version"],
               "digest": review_digest(identity, rendered)}
     # The live visit is review context only for a selected patient and report version.

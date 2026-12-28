@@ -416,11 +416,20 @@ def _read_visit_record_revisions(db, params, ctx):
 def _read_visit_report_materials(db, params, ctx):
     key = _id(params.get("record_id"))
     homecare_links.require_row_patient_scope(db, "pharmacy_visit_records", "record_id", key, ctx.allowed)
-    return visit_report_set.materials(db, ctx.registry, key, allowed=ctx.allowed)
+    options = {}
+    if params.get("preview") == "1":
+        options["preview_actor"] = _document_action_actor(db, ctx, params.get("actor"), "visit-report.prepare")
+    return visit_report_set.materials(db, ctx.registry, key, allowed=ctx.allowed, **options)
 
 
 def _read_reports(db, params, ctx):
     patient_id = _id(params.get("patient_id"))
+    if params.get("preview") == "1":
+        _document_action_actor(db, ctx, params.get("actor"), "report.draft")
+        return {"preview": records_reports.preview_report(
+            db, _id(params.get("record_id")), patient_id=patient_id, allowed=ctx.allowed,
+            expected_record_version=_id(params.get("record_version")),
+            expected_visit_version=_id(params.get("visit_version")))}
     summary = params.get("summary") == "1"
     data = {"reports": records_reports.reports_of_patient(db, patient_id, summary=summary)}
     if summary:
@@ -437,21 +446,25 @@ def _read_report_document(db, params, ctx):
         expected_version=_id(params.get("version")) if selected else None)}
 
 
-def _plan_print_actor(db, params, ctx):
-    """Use the issue route's live launch ceiling and staff rule on the paper's read snapshot."""
+def _document_action_actor(db, ctx, selected, action):
+    """Check the corresponding action's launch ceiling and operator on the paper's read snapshot."""
     import homecare_api
     import homecare_auth
 
-    if "issue_key" in params or "plan_id" not in params or "version" not in params:
-        raise ValueError("bad_request")
-    actor = _id(params["print_actor"])
+    actor = _id(selected)
     session = ctx.actor_context or {}
     if session.get("auth_method") == "session" and session.get("staff_id") != actor:
         raise ValueError("actor_required")
     with homecare_auth.bounded(homecare_api.launch_level(db, ctx.registry, ctx.actor_context)):
-        homecare_auth.require_level(WRITES["care-plan-document.issue"]["level"])
+        homecare_auth.require_level(WRITES[action]["level"])
     require_actor(db, actor)
     return actor
+
+
+def _plan_print_actor(db, params, ctx):
+    if "issue_key" in params or "plan_id" not in params or "version" not in params:
+        raise ValueError("bad_request")
+    return _document_action_actor(db, ctx, params["print_actor"], "care-plan-document.issue")
 
 
 def _read_care_plan_document(db, params, ctx):

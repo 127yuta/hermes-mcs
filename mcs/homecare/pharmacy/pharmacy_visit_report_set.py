@@ -37,7 +37,7 @@ def _record_and_visit(db, record_id, allowed):
         raise ValueError("not_found")
     row = db.execute(
         "SELECT r.record_id,r.patient_id,r.version AS record_version,r.status AS record_status,"
-        "v.visit_id,v.version,v.visit_date,v.status,v.kind,v.staff_id "
+        "v.visit_id,v.version,v.visit_date,v.status,v.kind,v.staff_id,v.created_at "
         "FROM pharmacy_visit_records r JOIN visits v ON v.visit_id=r.visit_id AND v.patient_id=r.patient_id "
         "WHERE r.record_id=?", (record_id,)).fetchone()
     if row is None or not links.patient_in_scope(db, row["patient_id"], allowed):
@@ -121,9 +121,40 @@ def _prescription_rows(db, ids):
             for row_id in ids]
 
 
-def materials(db, registry, record_id, *, allowed=None, today=None):
+def _request(record, visit, recipient):
+    return ContextRequest(record["patient_id"], visit_report.KIND, visit_report.SCHEMA.version,
+                          visit_id=visit["visit_id"], recipient=recipient)
+
+
+def _add_previews(db, registry, record, visit, candidates, *, actor, allowed, today):
+    """宛先の引継ぎや旧様式の照合を要しない、新規の書面だけを組み立てる。"""
+    try:
+        records_reports.confirmed_record(db, record["record_id"], patient_id=record["patient_id"],
+                                         expected_record_version=record["version"], expected_visit_version=visit["version"])
+    except Conflict:
+        return
+    for entry in candidates:
+        if entry["document"] or entry["former"] or entry["old_reports"]:
+            continue
+        recipient = Recipient(entry["organization_id"], entry["contact_id"], entry["relation"])
+        try:
+            paper = pipeline.preview(db, registry, _request(record, visit, recipient),
+                                     actor=actor, allowed=allowed, today=today)
+        except _GENERATION_REFUSALS:
+            # 作成前に根拠や開示範囲を確かめられない宛先には、本文も途中の値も返さない。
+            continue
+        # 処方の確認案内は材料の欄にあり、紙面には載らない。
+        paper["header"].get("drafter", {}).pop("confirmation_notice", None)
+        entry["preview"] = paper
+
+
+def materials(db, registry, record_id, *, allowed=None, today=None, preview_actor=None):
     """作成の前に見せる材料。宛先の候補と初期の選択・その理由、既にある文書と旧い様式の報告、作れない宛先、
-    載る処方（外す候補）、今の訪問と保険、作成を止める理由と事業所の設定の不足。台帳には書かない。"""
+    載る処方（外す候補）、今の訪問と保険、作成を止める理由と事業所の設定の不足。台帳には書かない。
+    作成権限を確かめた職員が初稿を求めたときは、宛先の候補と本文を同じ時点の台帳から読む。"""
+    if preview_actor is not None and not db.in_transaction:
+        with homecare_store.read_snapshot(db):
+            return materials(db, registry, record_id, allowed=allowed, today=today, preview_actor=preview_actor)
     record, visit = _record_and_visit(db, record_id, allowed)
     today = today or visits.site_today()
     coverage = coverages.on_day(db, record["patient_id"], visit["visit_date"])
@@ -159,9 +190,12 @@ def materials(db, registry, record_id, *, allowed=None, today=None):
                            "selected": link["relation"] in selected and not former and not blocked, "former": former,
                            "document": document,
                            "old_reports": _old_reports(db, record, (link["relation"],))})
+    if preview_actor is not None and not blockers:
+        _add_previews(db, registry, record, visit, candidates, actor=preview_actor, allowed=allowed, today=today)
     chosen["items"] = _prescription_rows(db, chosen.pop("prescription_ids"))
     return {"record": record,
-            "visit": {key: visit[key] for key in ("visit_id", "version", "visit_date", "status", "kind")}, "coverage": None if coverage is None else {
+            "visit": {key: visit[key] for key in ("visit_id", "version", "visit_date", "status", "kind", "created_at")},
+            "coverage": None if coverage is None else {
                 key: coverage[key] for key in ("coverage_id", "kind", "care_level")},
             "selection_reason": reason, "recipients": candidates, "unsupported": unsupported,
             "prescriptions": chosen,
@@ -224,8 +258,7 @@ def _open_tx(db, registry, record_id, wanted, transfers, *, expected_record_vers
     if not documents.office(db)["name"]:
         raise Conflict("office_profile_missing")
     # 既にある文書の宛先も含めて、全部の宛先を今の結びつきで確かめてから開く。1件でも合わなければ1件も開かない。
-    requests = [ContextRequest(record["patient_id"], visit_report.KIND, visit_report.SCHEMA.version,
-                               visit_id=visit["visit_id"], recipient=recipient) for recipient in wanted]
+    requests = [_request(record, visit, recipient) for recipient in wanted]
     for request in requests:
         context.validate_request(db, registry.document_contract, request, actor=actor, allowed=allowed, today=today)
     # 宛先は、材料の読取りが見せる今の候補と、事業所・担当者・関係が完全に一致するものだけ。共通の基盤（上の検査。

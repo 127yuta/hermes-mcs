@@ -263,29 +263,34 @@ def office(db):
 
 
 def header(db, registry, row):
+    """保存済みの文書が指す用途から、今の見出しを読む。"""
+    return _request_header(db, registry, request_of(row))
+
+
+def _request_header(db, registry, request):
     """見出しに出す、今の台帳の表示名。患者の氏名・生年月日・性別・住所・電話、事業所の名前と連絡先、
     提供先の事業所・担当者の名前。性別が未登録なら「未登録」と出し、決め込まない。
 
     種別の作り手が見出しの関数（Drafter.header）を持てば、その値を drafter の下に足す。作り手が無い
-    （モジュールが無効な）ときは、その分なしで返す。確定の前と後で同じ値になるよう、文書の行だけから決める。"""
+    （モジュールが無効な）ときは、その分なしで返す。作成前から確定後まで、同じ用途と台帳から決める。"""
     patient = db.execute("SELECT name,birth_date,sex,postal_code,address,phone FROM patients WHERE patient_id=?",
-                         (row["patient_id"],)).fetchone()
+                         (request.patient_id,)).fetchone()
     recipient = None
-    if row["recipient_organization_id"] is not None:
+    if request.recipient is not None:
         organization = db.execute("SELECT name FROM organizations WHERE organization_id=?",
-                                  (row["recipient_organization_id"],)).fetchone()
+                                  (request.recipient.organization_id,)).fetchone()
         contact = db.execute("SELECT name,role FROM organization_contacts WHERE contact_id=?",
-                             (row["recipient_contact_id"],)).fetchone()
+                             (request.recipient.contact_id,)).fetchone()
         recipient = {"organization": organization["name"], "contact": contact["name"] if contact else "",
                      "contact_role": contact["role"] if contact else ""}
     shown = {"patient": {"name": patient["name"], "birth_date": patient["birth_date"] or "",
                          "sex": records.SEX_LABELS[patient["sex"]], "postal_code": patient["postal_code"],
                          "address": patient["address"], "phone": patient["phone"]},
              "office": office(db), "recipient": recipient}
-    drafter = registry.document_drafters.get(row["kind"])
+    drafter = registry.document_drafters.get(request.kind)
     own = getattr(drafter, "header", None)
     if own is not None:
-        shown["drafter"] = own(db, request_of(row))
+        shown["drafter"] = own(db, request)
     return shown
 
 
@@ -330,12 +335,28 @@ def operable(db, registry, document_id, *, actor, allowed=None):
     return held, registry.document_schema(held["kind"], held["schema_version"])
 
 
+def draft_schema(registry, request):
+    """初稿の作成と事前表示で、同じ様式・提供先の組を確かめる。"""
+    schema = registry.document_schema(request.kind, request.version)
+    _check_recipient(schema, request.recipient)
+    return schema
+
+
+def preview_paper(db, registry, request, schema, items, values):
+    """開示の点検が済んだ初稿から、紙面の項目だけを返す。文書番号や保存用の束縛は作らない。"""
+    _draft_text(values)
+    form = [entry for entry in schema.form(items) if entry["paper"] != "none"]
+    return {"kind": request.kind, "schema_version": request.version, "patient_id": request.patient_id,
+            "visit_id": request.visit_id, "recipient": dataclasses.asdict(request.recipient) if request.recipient else None,
+            "status": "draft", "form": form, "header": _request_header(db, registry, request),
+            "values": {f["item"]: values[f["item"]] for f in form if f["item"] in values}}
+
+
 def open_draft_tx(db, registry, request, *, actor, allowed=None, today=None):
     """用途の文書を開く。同じ用途の文書があればそれを返し、無ければ空の下書きを作る。"""
     _require_transaction(db)
     context.validate_request(db, registry.document_contract, request, actor=actor, allowed=allowed, today=today)
-    schema = registry.document_schema(request.kind, request.version)
-    _check_recipient(schema, request.recipient)
+    draft_schema(registry, request)
     start, end = request.period or (None, None)
     recipient = request.recipient
     organization_id, contact_id, relation = (
