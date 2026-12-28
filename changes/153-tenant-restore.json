@@ -10,7 +10,7 @@
     "中断した更新からの復旧では、在宅台帳を読み取れない場合と、事業所の一致を確認できない場合を区別して案内します。復旧は保留のままです。"
   ],
   "refs": [
-    "mcs/core/tenant_handover.py",
+    "mcs/ops/setup/tenant_handover.py",
     "mcs/ops/mcs_restore.py",
     "mcs/ops/update/update_restore.py",
     "mcs/ops/update/update_homecare.py",
