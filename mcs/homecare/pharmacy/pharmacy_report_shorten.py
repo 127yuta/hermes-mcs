@@ -4,6 +4,7 @@ import unicodedata
 
 import clinical_medication_text as medication
 import homecare_document_checks as checks
+from homecare_precheck import DOSE_UNIT
 from homecare_inference_contract import Purpose
 from homecare_store import Conflict
 import pharmacy_cloud_sources
@@ -15,7 +16,8 @@ CODE = "pharmacy.report_shorten"
 FIELDS = ("guidance", "consultation", "points")
 EXCERPTS = {key: key + "_excerpt" for key in FIELDS}
 _MEDICATION = re.compile(
-    rf"(?:\d|半)\s*(?:mg|μg|mcg|g|ml|錠|包|枚|本|カプセル|単位|%|回|日分|日間)|[一-龠々ァ-ヶーa-z0-9](?:{medication.MED_FORMS})",
+    rf"(?:\d|半)\s*(?:{DOSE_UNIT}|本|単位|回|日分|日間|吸入|T(?![a-z]))"
+    rf"|[一-龠々ァ-ヶーa-z0-9](?:{medication.MED_FORMS})|湿布|増量|減量|中止",
     re.I)
 
 

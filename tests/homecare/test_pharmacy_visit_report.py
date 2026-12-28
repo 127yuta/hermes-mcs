@@ -921,7 +921,10 @@ def test_the_key_message_opens_the_body_and_the_selection_stays_off_paper():
     assert visit_report.SCHEMA.provided_items("caremanager") == visit_report.CAREMANAGER_ITEMS
 
 
-@pytest.mark.parametrize("omitted", ["合成薬A錠。", "テストミンを中止。", "朝は０．５ｍｇに変更。"])
+@pytest.mark.parametrize("omitted", [
+    "合成薬A錠。", "テストミンを中止。", "朝は０．５ｍｇに変更。", "5ミリグラムを継続。", "朝に2吸入。", "一回２Ｔ。",
+    "湿布を貼付。", "血圧の薬が増量。", "夕方から減量。", "本日より中止。",
+])
 def test_report_holds_omitted_medication_with_the_pinned_original(world, omitted):
     kept = "用紙を整理。"
     original = omitted + kept

@@ -103,10 +103,10 @@ def compare_output(output_kind: str, texts, material: Material) -> Result:
 
 
 _SENTENCE = re.compile(r"[^。！？!?\r\n]+")
-_DOSE_UNIT = r"ミリグラム|㎎|mg|mcg|μg|g|ml|%|錠|包|枚|カプセル"
-_AMOUNT_UNIT = rf"{_DOSE_UNIT}|回|日分|日間|日"
+DOSE_UNIT = r"ミリグラム|㎎|mg|mcg|μg|g|ml|%|錠|包|枚|カプセル"
+_AMOUNT_UNIT = rf"{DOSE_UNIT}|回|日分|日間|日"
 _UNIT = re.compile(rf"\s*({_AMOUNT_UNIT})")
-_CHANGE = re.compile(rf"前回|→|変更|増量|減量|中止|\d(?:{_DOSE_UNIT}|回|日分)から")
+_CHANGE = re.compile(rf"前回|→|変更|増量|減量|中止|\d(?:{DOSE_UNIT}|回|日分)から")
 _RATIO = re.compile(r"\s*/\s*(?:dl|ml|l|kg|g)(?![a-z])")
 _DAILY = re.compile(r"\s*/\s*日")
 _REMAINDER = re.compile(r"残(?:薬|り)?(?:は|が|の|:)?(?:あと)?(?:約|およそ)?$")
@@ -122,10 +122,10 @@ _BEFORE = re.compile(
 _AFTER = re.compile(rf"\s*(?:に|から)?({_ROLE.pattern})")
 _DATE = re.compile(
     r"(?<![\d./])((?:(?:(?:明治|大正|昭和|平成|令和)(?:元|\d{1,3})|\d{4})年)?\d{1,2}月\d{1,2}日"
-    rf"|(?:\d{{4}}/)?\d{{1,2}}/\d{{1,2}}(?![\d/]|\s*(?:{_DOSE_UNIT}))"
+    rf"|(?:\d{{4}}/)?\d{{1,2}}/\d{{1,2}}(?![\d/]|\s*(?:{DOSE_UNIT}))"
     r"|\d{4}-\d{1,2}-\d{1,2}(?!\d))"
     r"\s*(?:\(([月火水木金土日])(?:曜(?:日)?)?\)|([月火水木金土日])曜(?:日)?)?", re.I)
-_FRACTION_AFTER_UNIT = re.compile(rf"(?:{_DOSE_UNIT})\s*\(\s*$", re.I)
+_FRACTION_AFTER_UNIT = re.compile(rf"(?:{DOSE_UNIT})\s*\(\s*$", re.I)
 _WEEK = "月火水木金土日"
 
 _NAME = re.compile(r"[一-龠々ァ-ヶーa-z][一-龠々ァ-ヶーa-z0-9]{0,38}?(?:"
