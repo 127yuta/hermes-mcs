@@ -5,13 +5,7 @@ import {operations} from "./operations.js";
 import {createGate} from "./request_gate.js";
 
 const root = new URL("../../../", import.meta.url);
-const baseFetch = self.fetch.bind(self);
-const baseCaches = self.caches;
-const baseLocks = navigator.locks;
-const baseSubtle = crypto.subtle;
-let assets = assetStore(root, {
-  fetch: baseFetch, caches: baseCaches, locks: baseLocks, subtle: baseSubtle,
-});
+let assets;
 const gate = createGate(operations);
 // These exercise messages have their own destinations. Never make a clinical route available through them.
 const conversationGate = createGate({...operations, allow: ["POST api/demo/conversation"]});
@@ -24,6 +18,20 @@ const NETWORK = [
   "RTCPeerConnection", "Notification", "webkitRequestFileSystem", "webkitRequestFileSystemSync",
   "webkitResolveLocalFileSystemURL", "webkitResolveLocalFileSystemSyncURL",
 ];
+
+// The getter itself can throw, before the store gets a chance to try open() or request().
+function optional(read) {
+  try { return read(); } catch { return undefined; }
+}
+
+// A hint for the measurement report only. Never wait for it, skip a hit or discard an older asset on its account.
+async function estimateRoom(bytes) {
+  try {
+    const {quota, usage} = await navigator.storage.estimate();
+    if (Number.isFinite(quota) && quota >= 0 && Number.isFinite(usage) && usage >= 0) return quota - usage >= bytes;
+  } catch { /* The browser need not provide an estimate. */ }
+  return null;
+}
 
 async function readManifest(url) {
   const digest = MANIFEST.exec(url)?.[1];
@@ -54,6 +62,8 @@ const unpacked = packed => new ReadableStream({
 // Unpack into one buffer of the declared size, which the Pyodide filesystem adopts without a copy.
 async function inflate(packed, size) {
   const reader = unpacked(packed).getReader(), bytes = new Uint8Array(size);
+  // Mark the actual overlap of the download and output buffers, independently of network latency.
+  if (self.crossOriginIsolated) postMessage({type: "map-inflate"});
   let at = 0;
   for (;;) {
     const {done, value} = await reader.read();
@@ -181,13 +191,15 @@ function serve(py, loadMap) {
   };
 }
 
-async function start(url, options = {}) {
-  if (options.preview === true) {
-    assets = assetStore(root, {
-      fetch: baseFetch, caches: undefined, locks: undefined, subtle: baseSubtle, preview: true,
-    });
-  }
+async function start(url, {preview}) {
+  assets = assetStore(root, {
+    fetch: self.fetch.bind(self), subtle: crypto.subtle, preview,
+    caches: preview ? undefined : optional(() => self.caches),
+    locks: preview ? undefined : optional(() => navigator.locks),
+  });
   const {runtime, office, seed, map, map_region: region} = await readManifest(url);
+  let estimatedRoom = null;
+  if (!preview) estimateRoom(seed.bytes + map.bytes).then(room => { estimatedRoom = room; });
   const initialBytes = [...runtime.values(), office, seed].reduce((total, asset) => total + asset.bytes, 0);
   postMessage({type: "progress", stage: "download", initialBytes, mapBytes: map.bytes});
   const [py, code, ledger] = await Promise.all([loadRuntime(runtime), assets.download(office), assets.kept(seed)]);
@@ -198,7 +210,7 @@ async function start(url, options = {}) {
   py.runPython("import sys; sys.path.insert(0, '/app'); import browser");
   self.onmessage = serve(py, mapLoader(py, map, region));
   postMessage({type: "ready", actor: py.runPython("browser.actor"), example: JSON.parse(py.runPython("browser.example")),
-    mapBytes: map.bytes});
+    mapBytes: map.bytes, estimatedRoom});
 }
 
 self.onmessage = ({data}) => {

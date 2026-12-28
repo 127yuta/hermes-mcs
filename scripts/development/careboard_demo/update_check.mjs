@@ -11,11 +11,13 @@ import {startServer} from "./site_server.mjs";
 
 // The role whose files each variant changes. Its own release label is all that "tag" changes.
 const VARIANTS = {ui: "ui", python: "office", seed: "seed", map: "map", runtime: "runtime", tag: null};
-const LARGE = ["seed", "map", "runtime"];
+const KEPT = ["seed", "map"];
+const LARGE = [...KEPT, "runtime"];
+const missingFiles = (before, after) => [...after.assets].filter(([name]) => !before?.assets.has(name));
 
 /** Roles of the files that a browser holding `before` still lacks for `after`. */
 export function changedRoles(before, after) {
-  return [...new Set([...after.assets].filter(([name]) => !before.assets.has(name)).map(([, asset]) => asset.role))].sort();
+  return [...new Set(missingFiles(before, after).map(([, asset]) => asset.role))].sort();
 }
 
 /** Large files may be sent only when they changed; what changed must really have been sent. */
@@ -24,6 +26,30 @@ export function judge(cost, changed, large = LARGE) {
     if (changed.includes(role)) assert(cost[role].bodyBytes > 0, `${role} was not downloaded again`);
     else assert.equal(cost[role].bodyBytes, 0, `${role} was downloaded again`);
   }
+}
+
+// A role total alone cannot tell a changed file from a second delivery of its unchanged neighbour.
+// The current site has one map. If a build has several, each immutable URL must pass independently.
+export function judgeKept(entries, retained, site, large = LARGE) {
+  const checked = role => KEPT.includes(role) && large.includes(role);
+  const missing = new Map(missingFiles(retained, site).filter(([, asset]) => checked(asset.role)));
+  for (const {name, method, outcome, status, bodyBytes} of entries) {
+    const role = site.assets.get(name)?.role;
+    if (!checked(role)) continue;
+    assert(method === "GET" && outcome === "completed", `${role} transfer incomplete`);
+    if (status === 304 && bodyBytes === 0) continue;
+    assert(missing.has(name), `${role} file was downloaded again`);
+    assert(status === 200 && bodyBytes === missing.get(name).bytes, `${role} file was not delivered in full`);
+    missing.delete(name);
+  }
+  assert.equal(missing.size, 0, "missing initial data or map files were not delivered");
+}
+
+// storage() verifies the digest of every stored URL. Also require every expected file, including the rollback copy.
+async function checkStorage(page, ...sites) {
+  const assets = new Map(sites.flatMap(site => [...site.assets]));
+  const expected = [...assets.values()].map(asset => asset.role).filter(role => KEPT.includes(role));
+  assert.deepEqual(await storage(page, ...sites), expected.sort(), "the verified initial assets were not retained");
 }
 
 async function open(profile, name) {
@@ -45,7 +71,7 @@ async function run(base, variants, browser, report) {
   const demo = (target = page) => board(target, server.site.version, base.version.tag);
   const goto = target => target.goto(server.home, {timeout: 95000});
   // Every visit opens the map, because a visit that never needs it proves nothing about reuse.
-  const visit = async (name, navigate, {target = page, changed = [], large = LARGE, work} = {}) => {
+  const visit = async (name, navigate, {target = page, retained = base, large = LARGE, work} = {}) => {
     const from = server.entries.length;
     try {
       await navigate(target);
@@ -54,9 +80,10 @@ async function run(base, variants, browser, report) {
       await actions.isInitial();
       await actions.showMap();
       await actions.help();
-      const cost = usage(server.entries.slice(from), server.site);
+      const entries = server.entries.slice(from), cost = usage(entries, server.site);
       report.visits.push({name, roles: cost});
-      judge(cost, changed, large);
+      judge(cost, changedRoles(retained, server.site), large);
+      judgeKept(entries, retained, server.site, large);
       await work?.(actions);
       healthy();
     } catch (error) {
@@ -77,7 +104,8 @@ async function run(base, variants, browser, report) {
 
   try {
     await start("main");
-    await visit("初回", goto, {changed: LARGE, work: async actions => {
+    await visit("初回", goto, {retained: null, work: async actions => {
+      await checkStorage(page, base);
       await actions.addPrescription();
       await actions.saveMemo();
     }});
@@ -92,23 +120,22 @@ async function run(base, variants, browser, report) {
 
     for (const [name, site] of Object.entries(variants)) {
       const changed = changedRoles(base, site), expected = VARIANTS[name];
-      assert(expected ? changed.includes(expected) : !changed.some(role => LARGE.includes(role)), `${name} is not the expected variant`);
+      assert.deepEqual(changed.filter(role => role !== "manifest"), expected ? [expected] : [],
+        `${name} is not the expected variant`);
       server.switchTo(site);
-      await visit(`更新: ${name}`, goto, {changed});
+      await visit(`更新: ${name}`, goto);
       server.switchTo(base);
       await visit(`戻す: ${name}`, goto);
     }
 
     await damage(page, base, "map");
     // The browser may still hold an intact copy, so the server need not see the repair.
-    await visit("保存した地図の破損", goto, {large: ["seed", "runtime"], work: async () => {
-      const kept = await storage(page, base, variants.seed, variants.map);
-      assert(kept.includes("map") && kept.includes("seed") && kept.length <= 4, "the damaged file was not replaced");
-    }});
+    await visit("保存した地図の破損", goto, {large: ["seed", "runtime"],
+      work: () => checkStorage(page, base, variants.seed, variants.map)});
     await context.close();
 
     await start("other");
-    await visit("別の端末", goto, {changed: LARGE});
+    await visit("別の端末", goto, {retained: null});
     await context.close();
 
     // The release changes while a visitor who has not opened the map yet is still using the previous one.
@@ -119,9 +146,11 @@ async function run(base, variants, browser, report) {
     await page.locator("[data-path=visit]").click();
     await page.locator(".visit-map-panel:visible summary").first().click();
     await page.locator("#demo-notice[data-kind=map-missing]").waitFor({timeout: 30000});
+    // This profile never received the old map. Even a file shared by both versions would be missing.
+    const retained = {assets: new Map([...base.assets].filter(([, asset]) => asset.role === "seed"))};
     await visit("利用中の更新", async () => {
       await Promise.all([page.waitForEvent("load", {timeout: 95000}), page.locator("#demo-notice-action").click()]);
-    }, {changed: ["map"], large: ["seed", "map"]});
+    }, {retained, large: KEPT});
   } finally {
     await context?.close();
     await server.close();

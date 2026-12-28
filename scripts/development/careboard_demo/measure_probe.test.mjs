@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {setImmediate} from "node:timers/promises";
 import {navigateAndObserve, observation, observeStartup} from "./measure_probe.mjs";
 
 test("an interrupted reload cannot reuse timings from the previous document", async () => {
@@ -11,6 +12,8 @@ test("an interrupted reload cannot reuse timings from the previous document", as
     assert.equal(row.chatsMs, null);
     assert.equal(row.interactiveMs, null);
     assert.equal(row.mapMs, null);
+    assert.equal(row.mapPeakMemoryBytes, null);
+    assert.equal(row.mapMemorySamples, 0);
     assert(row.failureMs >= 0);
   }
 });
@@ -30,7 +33,7 @@ function probe(t) {
   const stubs = {
     window: globalThis, location: {href: "https://demo.invalid/"}, crossOriginIsolated: false,
     document: {getElementById(id) {return elements[id] ??= {};}},
-    performance: {timeOrigin: 0, now: () => time}, __boardSample: null,
+    performance: {timeOrigin: 0, now: () => time}, __boardSample: null, __boardMemory: null,
     Worker: class extends EventTarget {
       postMessage() {}
       terminate() {}
@@ -59,7 +62,7 @@ function probe(t) {
   observeStartup();
   const worker = new Worker(`assets/worker/${"a".repeat(64)}/worker.js`);
   return {
-    worker, sample: window.__boardSample,
+    page, worker, sample: window.__boardSample,
     // Opening the map is what makes the worker report it.
     result: (states = []) => observation(page, async () => {
       for (const [ms, data] of states) {
@@ -101,7 +104,104 @@ test("worker, matching chats reply, enabled UI and map are separate milestones",
   assert.deepEqual(await p.result([[40, {state: "loading"}], [65, {state: "ready"}]]), {
     startedAt: "1970-01-01T00:00:00.000Z", startMs: 0, startup: "ready", map: "ready",
     workerReadyMs: 10, chatsMs: 20, interactiveMs: 30, mapMs: 25, failureMs: null, memoryBytes: null,
+    estimatedRoom: null, mapPeakMemoryBytes: null, mapMemorySamples: 0,
   });
+});
+
+test("the in-flight peak is distinct from memory after the map opens", async t => {
+  const p = probe(t);
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  crossOriginIsolated = true;
+  const readings = [100, 500, 200, 90];
+  performance.measureUserAgentSpecificMemory = async () => ({bytes: readings.shift()});
+  p.worker.emit({type: "ready", estimatedRoom: false});
+  p.display();
+  const row = await observation(p.page, async () => {
+    p.worker.emit({type: "map", state: "loading"});
+    await setImmediate();
+    assert.equal(readings.length, 4, "time spent fetching is not time spent inflating the file");
+    p.worker.emit({type: "map-inflate"});
+    await setImmediate();
+    for (let i = 0; i < 2; i++) {
+      t.mock.timers.tick(50);
+      await setImmediate();
+    }
+    p.worker.emit({type: "map", state: "ready"});
+    t.mock.timers.tick(500);
+    await setImmediate();
+    assert.deepEqual(readings, [90], "polling stopped when the worker was ready");
+  });
+  assert.equal(row.estimatedRoom, false);
+  assert.equal(row.mapMemorySamples, 3);
+  assert.equal(row.mapPeakMemoryBytes, 500);
+  assert.equal(row.memoryBytes, 90);
+});
+
+test("a late reading cannot supply a missing peak or leak into a retry", async t => {
+  const p = probe(t);
+  crossOriginIsolated = true;
+  const first = Promise.withResolvers();
+  let calls = 0;
+  performance.measureUserAgentSpecificMemory = async () => ++calls === 1 ? first.promise : {bytes: 40};
+  p.display();
+  const row = await observation(p.page, async () => {
+    p.worker.emit({type: "map", state: "loading"});
+    p.worker.emit({type: "map-inflate"});
+    p.worker.emit({type: "map", state: "failed"});
+    p.worker.emit({type: "map", state: "loading"});
+    p.worker.emit({type: "map-inflate"});
+    p.worker.emit({type: "map", state: "ready"});
+    first.resolve({bytes: 500});
+    await setImmediate();
+  });
+  assert.equal(row.mapPeakMemoryBytes, null);
+  assert.equal(row.mapMemorySamples, 0);
+  assert.equal(row.memoryBytes, 40);
+});
+
+test("denied measurements and a map timeout keep the peak unmeasured", async t => {
+  const p = probe(t);
+  crossOriginIsolated = true;
+  performance.measureUserAgentSpecificMemory = async () => { throw new DOMException("blocked", "SecurityError"); };
+  p.display();
+  const row = await p.result([[30, {state: "loading"}], [32, {type: "map-inflate"}]]);
+  assert.equal(row.map, "map_timeout");
+  assert.equal(row.mapPeakMemoryBytes, null);
+  assert.equal(row.mapMemorySamples, 0);
+  assert.equal(row.memoryBytes, null);
+});
+
+test("a stalled measurement cannot keep a finished observation pending", async t => {
+  const p = probe(t);
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  crossOriginIsolated = true;
+  performance.measureUserAgentSpecificMemory = () => new Promise(() => {});
+  p.display();
+  const result = p.result([[30, {state: "loading"}], [31, {type: "map-inflate"}], [32, {state: "ready"}]]);
+  await setImmediate();
+  t.mock.timers.tick(2000);
+  const row = await result;
+  assert.equal(row.map, "ready");
+  assert.equal(row.mapPeakMemoryBytes, null);
+  assert.equal(row.memoryBytes, null);
+});
+
+test("an interrupted map action stops polling even without a final worker message", async t => {
+  const p = probe(t);
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  crossOriginIsolated = true;
+  let readings = 0;
+  performance.measureUserAgentSpecificMemory = async () => ({bytes: ++readings});
+  p.display();
+  await assert.rejects(observation(p.page, async () => {
+    p.worker.emit({type: "map", state: "loading"});
+    p.worker.emit({type: "map-inflate"});
+    await setImmediate();
+    throw new Error("interrupted");
+  }), /interrupted/);
+  t.mock.timers.tick(1000);
+  await setImmediate();
+  assert.equal(readings, 1);
 });
 
 test("offering a reload on a slow connection is not a failure while the worker continues", async t => {
