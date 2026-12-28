@@ -125,6 +125,11 @@ def uploaded(observed, expected, *, partial=False):
     return ids
 
 
+def attachment_pins(rows):
+    """Retain the identity and bytes of each asset already validated by uploaded()."""
+    return {row["name"]: {"id": row["id"], "digest": row["digest"]} for row in rows}
+
+
 def verify_public(api, pin, release, *, checks=None):
     """Bind approved files to this immutable version. Never trust a receipt supplied by the caller."""
     _release(pin, release, draft=False)

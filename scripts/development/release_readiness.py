@@ -183,11 +183,53 @@ def _publication_history(result, prior, online):
             raise ValueError("historical_pin_changed")
         result["refs"][key] = old
 
+    # An interrupted draft can gain files, but cannot lose or exchange a checked
+    # file. Keep the observed identities even across an offline checkpoint.
+    old_refs = previous.get("refs", {})
+    assets = old_refs.get("attachment_pins") or {
+        name: {"id": number} for name, number in old_refs.get("draft_asset_ids", {}).items()}
+    if assets:
+        if not online:
+            result["refs"]["attachment_pins"] = assets
+        else:
+            current = result["refs"].get("attachment_pins", {})
+            for name, pin in assets.items():
+                if not pin.items() <= current.get(name, {}).items():
+                    raise ValueError("historical_pin_changed")
 
-def _install_sequence(pins, approvals, log, production, publication, observations, *, online, now):
-    """Bind both push runs to the verified production window and the GitHub publication time."""
-    if not online or not pins["merged_sha"] or not pins["release_sha"]:
+
+def _main_before_production(pins, log, production, prior, *, online, now):
+    """A later merge must not retroactively legitimize a pre-merge deployment."""
+    merge = log.get("merge")
+    prior_production = (prior or {}).get("production", {})
+    early = prior_production.get("unmerged_at")
+    receipt = prior_production.get("unmerged_receipt")
+    application = log.get("production", {})
+    if prior and (not prior["pins"]["merged_sha"] or not prior["pins"]["release_sha"]
+                  or prior["operations"].get("merge", {}).get("status", "verified") != "verified"):
+        early = datetime.fromisoformat(prior["updated_at"]).timestamp()
+        previous = prior["operations"].get("production", {})
+        if previous.get("status") == "verified":
+            receipt = previous
+    if not pins["merged_sha"] or not pins["release_sha"] or merge and (
+            merge["status"] != "verified" or merge["sha"] not in (pins["candidate_sha"], pins["merged_sha"])):
+        early = now.timestamp()
+        if application.get("status") == "verified":
+            receipt = application
         production["blockers"].append("production_main_unconfirmed")
+    elif not online:
+        production["blockers"].append("production_main_unconfirmed")
+    if early is not None:
+        production["unmerged_at"] = int(early)
+        if receipt:
+            production["unmerged_receipt"] = receipt
+        if receipt == application or (production["applied_at"] and production["applied_at"] <= early):
+            production["blockers"].append("production_before_main")
+
+
+def _install_sequence(pins, approvals, log, production, publication, observations, *, online, now, prior):
+    """Bind both push runs to the verified production window and the GitHub publication time."""
+    _main_before_production(pins, log, production, prior, online=online, now=now)
     if "production" not in approvals:
         production["blockers"].append("production_scope_unconfirmed")
     if "production" in log and log["production"]["sha"] != pins["release_sha"]:
@@ -302,7 +344,8 @@ def assess(repo, version, candidate, facts, *, mode, previous_tag=None, online=F
     publication["site_settings"] = {k: observations[k]["enabled"] if online else None for k in ("demo", "manual")}
     if publication["install_only"]:
         publication["site_settings"]["manual_missing"] = observations["manual"].get("missing") if online else None
-        _install_sequence(pins, approvals, log, production, publication, observations, online=online, now=now)
+        _install_sequence(pins, approvals, log, production, publication, observations, online=online, now=now,
+                          prior=prior)
     if not released or pins["published_sha"] != pins["release_sha"]:
         for key in ("publication_verified", "github_verified", "reinstall_verified", "demo_verified", "manual_verified",
                     "first_delivery_verified"):

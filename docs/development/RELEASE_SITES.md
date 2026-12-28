@@ -89,6 +89,8 @@ GitHubで正式版を公開すると、[体験版のワークフロー](../../.g
 | 公開先 | 更新の条件 | 更新されないとき |
 |---|---|---|
 | [体験版](../../scripts/development/careboard_demo/cloudflare/README.md) | `CAREBOARD_PUBLIC=on` で、正式版と現在の配信内容が異なる | 公開先と直前の処理を確認し、必要な場合だけ `main` で `action=reconcile` を実行します。 |
-| [マニュアル](../../scripts/development/manual_site/README.md#自動更新の承認を得た後の準備) | `MACHISOI_MANUAL_PUBLIC=on` で、変更できない正式版と期限内の中央登録記録が一致する | `verify-register` の結果を確認し、必要な場合だけ `main` で登録に成功した実行の `run_id` を指定します。 |
+| [マニュアル](../../scripts/development/manual_site/README.md#自動更新の承認を得た後の準備) | `MACHISOI_MANUAL_PUBLIC=on` で、変更できない正式版と検証記録が一致する | v1.5.3は正式版の `release_id`、中央登録を使う版は `verify-register` に成功した実行の `run_id` で照合します。 |
+
+v1.5.3は新規導入とMacでの再導入に限ります。両サイトとも、同じタグとコミットに対するCI・新規導入の結果と、正式版に添付した画像・検証記録を確認します。中央登録済みとは扱いません。マニュアルの自動配信設定が未設置の場合に限り、[担当者による配信](../../scripts/development/manual_site/README.md#v153のマニュアルを担当者が配信する)を使えます。
 
 公開後は[体験版の版情報](https://machisoi-demo.phcs.workers.dev/version.json)と[マニュアルの版情報](https://machisoi-manual.phcs.workers.dev/version.json)を別々に開きます。正式版のタグとコミット、配信中の版のID、配分100%、プレビューの無効化、本文とヘッダーを確認し、各サイトで主な操作を試してください。片方だけ更新された場合は、未更新のサイトと原因を記録します。配備の結果が分からないときは、先に配備履歴を調べてください。

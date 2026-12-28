@@ -470,7 +470,7 @@ def github_create_draft(repo, *, tag_name, target_commitish, token,
     status, doc = _github_call(
         'POST', GITHUB_API + '/repos/' + repo + '/releases', token,
         body={'tag_name': tag_name, 'target_commitish': target_commitish,
-              'draft': True, 'prerelease': False, 'make_latest': False},
+              'draft': True, 'prerelease': False, 'make_latest': 'false'},
         opener=opener, expect=(201,))
     if not isinstance(doc, dict) or type(doc.get('id')) is not int:
         raise PublishApiError('GITHUB_RESPONSE_INVALID')
@@ -527,7 +527,7 @@ def github_publish_release(repo, release_id, token, *, opener=None):
     status, doc = _github_call(
         'PATCH', GITHUB_API + '/repos/' + repo + '/releases/'
         + str(release_id), token,
-        body={'draft': False, 'prerelease': False, 'make_latest': False},
+        body={'draft': False, 'prerelease': False, 'make_latest': 'false'},
         opener=opener, expect=(200,))
     if doc is None:
         raise PublishApiError('GITHUB_PUBLISH_RESPONSE_MISSING')

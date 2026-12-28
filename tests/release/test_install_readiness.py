@@ -517,6 +517,56 @@ class InstallAssessmentTest(unittest.TestCase):
             with self.subTest(published=published), self.assertRaisesRegex(ValueError, "main_release_mismatch"):
                 self.assess(source, facts)
 
+    def test_premerge_application_never_becomes_proof_when_main_is_updated(self):
+        source, facts = self.inputs(published=False)
+        applied = {"status": "verified", "sha": COMMIT, "ref": "receipt:7"}
+        facts["operations"] = {"merge": dict(applied, status="absent"), "production": applied}
+        early = self.assess(source, facts)
+        self.assertIn("production_main_unconfirmed", early["production"]["blockers"])
+        self.assertFalse(early["acceptance"]["PRODUCTION_VERIFIED"])
+        self.assertEqual(early["next"], ["reconcile_merge"])
+        facts["operations"]["merge"] = dict(applied, ref="receipt:8")
+        later = self.assess(source, facts, prior=early)
+        for attempt in (later, self.assess(*self.inputs(), prior=later)):
+            self.assertIn("production_before_main", attempt["production"]["blockers"])
+            self.assertFalse(attempt["acceptance"]["MAC_REINSTALL_ELIGIBLE"])
+            self.assertFalse(attempt["acceptance"]["PUBLICATION_VERIFIED"])
+
+        # Changing a timestamp cannot turn the same early receipt into a new application.
+        earlier = dict(early, updated_at="2026-01-01T00:01:00+00:00")
+        retried = self.assess(source, facts, prior=earlier)
+        self.assertLess(retried["production"]["unmerged_at"], retried["production"]["applied_at"])
+        self.assertIn("production_before_main", retried["production"]["blockers"])
+        self.assertFalse(retried["acceptance"]["MAC_REINSTALL_ELIGIBLE"])
+
+    def test_only_new_files_can_be_added_after_a_partial_upload(self):
+        source, facts = self.inputs(published=False)
+        rows = [attachment(n, name, raw) for n, (name, raw) in enumerate(source.prepare().items(), 81)]
+        source.release["assets"] = rows[:1]
+        partial = self.assess(source, facts)
+        source.release["assets"] = []
+        with self.assertRaisesRegex(ValueError, "historical_pin_changed"):
+            self.assess(source, facts, prior=partial)
+        source.release["assets"] = rows
+        complete = self.assess(source, facts, prior=partial)
+        self.assertEqual(complete["next"], ["review_publish_preconditions"])
+        self.assertTrue(self.assess(*self.inputs(), prior=complete)["acceptance"]["PUBLICATION_VERIFIED"])
+        for published in (False, True):
+            for changed in ("image", "receipt", "receipt_content"):
+                with self.subTest(published=published, changed=changed):
+                    other, fresh = self.inputs(published=False)
+                    if changed == "receipt_content":
+                        other.data.update(contents("deployment/sdc-release-owner.json", b'{"other":true}'))
+                    other.release["assets"] = [attachment(n, name, raw)
+                                               for n, (name, raw) in enumerate(other.prepare().items(), 81)]
+                    if published:
+                        other.publish()
+                        other.data[f"releases/tags/{TAG}"] = other.release
+                    if changed != "receipt_content":
+                        other.release["assets"][int(changed == "receipt")]["id"] = 91
+                    with self.assertRaisesRegex(ValueError, "historical_pin_changed"):
+                        self.assess(other, fresh, prior=complete)
+
     def test_changed_ids_or_rebuilt_receipt_cannot_replace_the_publication_record(self):
         for change in ("image_id", "receipt_id", "receipt_digest"):
             with self.subTest(change=change):

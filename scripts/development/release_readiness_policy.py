@@ -213,6 +213,8 @@ def next_steps(mode, acceptance, pins, permissions, log, *, prepared, publicatio
             return allowed("merge")
         if not pins["release_sha"]:
             return ["verify_main_sync"]
+        if dedicated and "merge" in log and "merge" not in verified:
+            return ["reconcile_merge"]
     if not acceptance["PRODUCTION_VERIFIED"]:
         if not prepared:
             return ["verify_recovery_plan"]

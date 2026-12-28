@@ -66,7 +66,8 @@ def install_draft(api, commit, ci_id, install_id, *, checks=None):
     _check_author(document)
     files = install.assets(api, pin, document, ci_id, install_id, draft=True, checks=checks)
     # Empty or interrupted uploads may be completed by the operator. Public proof requires both files.
-    return number, install.uploaded(document["assets"], files, partial=True)
+    rows = document["assets"]
+    return number, install.uploaded(rows, files, partial=True), install.attachment_pins(rows)
 
 
 def _registration(snapshot, record, release, now):
@@ -219,7 +220,7 @@ def check_publication(version: str, release_sha: str, facts: dict, *, now: datet
         blockers.append("github_release")
         if declared and tag_checks:
             try:
-                refs["release_id"], refs["draft_asset_ids"] = install_draft(
+                refs["release_id"], refs["draft_asset_ids"], refs["attachment_pins"] = install_draft(
                     read, release_sha, refs["ci"]["run_id"], refs["install"]["run_id"], checks=refs)
             except _INVALID:
                 blockers.append("install_draft")
@@ -231,6 +232,7 @@ def check_publication(version: str, release_sha: str, facts: dict, *, now: datet
         try:
             _check_author(document)
             refs["install_receipt"] = install.verify_public(read, release, document, checks=refs)
+            refs["attachment_pins"] = install.attachment_pins(document["assets"])
         except _INVALID:
             blockers.append("install_receipt")
     elif immutable:
