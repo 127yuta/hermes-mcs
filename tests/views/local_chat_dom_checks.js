@@ -8,7 +8,8 @@
 // A check belongs to the suite of its feature under local_chat_dom/suites/, listed in that file's exports.
 const fs = require("node:fs"), path = require("node:path"), assert = require("node:assert/strict");
 
-// The run order. All suites share one page, so a later suite sees what the earlier ones left.
+// Suites share one page in this order. Between suites only the body and implicit page roots
+// keep their subtrees indexed by ID. Reinserting a detached subtree restores its IDs.
 const SUITES = [
   "staff_enrollment", "timeline_detail", "patient_selection", "chat_screen", "chat_workflow", "chat_channels",
   "chat_defects", "chat_units", "chat_periods", "chat_focus", "visits", "facilities", "resident_session",
@@ -57,7 +58,7 @@ function takeOptions() {
 }
 
 const {list, partial, selected} = takeOptions();
-const {pharmacyLoaded, storageUses} = require("./local_chat_dom/runtime");
+const {pharmacyLoaded, releaseDetachedIds, storageUses} = require("./local_chat_dom/runtime");
 const {collectCheck, collectedFailures, reportFailure} = require("./local_chat_dom/registry");
 const suites = selected.map(name => ({name, checks: require(`./local_chat_dom/suites/${name}`)}));
 
@@ -77,6 +78,7 @@ async function main() {
         }
       }
     }
+    releaseDetachedIds();
   }
   assert.deepEqual(collectedFailures, [], "collected DOM checks failed");
   assert.deepEqual(storageUses, [], "browser storage used");
