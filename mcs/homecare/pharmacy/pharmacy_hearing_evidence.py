@@ -225,6 +225,8 @@ class HearingEvidence(EvidenceReader):
 
     def batch(self, db, patient, uses, *, allowed):
         """A snapshot-local reader for edition comparisons. It cannot outlive the calling read transaction."""
+        import pharmacy_transcript_sources as transcript_sources
+
         homecare_links.require_patient_scope(db, patient, allowed)
         uses = [use for use in uses if use["purpose"] in RELATIONS.values() and use["patient_id"] == patient]
         facts = {f["fact_id"]: f for f in hearings.adopted_facts(db, patient, {u["fact_id"] for u in uses})}
@@ -254,7 +256,8 @@ class HearingEvidence(EvidenceReader):
             ranges = confirmed_ranges(db, fact, record, uses=evidence[record["record_id"], use["fact_id"]],
                                       permits=internal_permits)
             ranges = permitted_ranges(ranges, portions, use["purpose"], use["fact_id"])
-            if any(a <= use["start"] < use["end"] <= b for a, b in ranges):
+            if (any(a <= use["start"] < use["end"] <= b for a, b in ranges)
+                    and transcript_sources.report_excerpt_allowed(db, fact, use["start"], use["end"])):
                 observations[use["use_id"]] = Observation(patient, use["fact_version"], "confirmed", fact["visit_date"])
         return HearingEvidence(observations)
 

@@ -1651,7 +1651,7 @@ def _visit_transcript_texts(db, visit_id: int) -> list[str]:
 def _check_reselect_clean(
     db, visit_id: int, source: dict, *, record_id: int | None = None, excerpts: tuple[str, ...] = (),
 ) -> list[dict]:
-    """manual_confirmed_record_reselect に会話原文・訂正文抜粋・音声・会話要約・話者名・内部印が混入していないか検査する。
+    """外部向けに選んだ文に会話原文・訂正文抜粋・音声・会話要約・話者名・内部印が混入していないか検査する。
 
     excerpts は欄の文のうち引用した範囲。職員が加筆しても、会話原文の一部なら除外する。
     """
@@ -1705,6 +1705,15 @@ def _check_reselect_clean(
             violations.append({"field": key, "reason": "raw_transcript_excerpt_forbidden", "scope": "field"})
             continue
     return violations
+
+
+def report_excerpt_allowed(db, fact, start, end, *, inserted=None):
+    """確定記録の由来を照合した後、実際に選んだ範囲を加筆前の文でも照合する。"""
+    excerpt = fact["quote"][start:end]
+    field = fact["field"] if fact["source_kind"] == "record" else "key_message"
+    return not _check_reselect_clean(
+        db, fact["visit_id"], {field: inserted if inserted is not None else excerpt}, excerpts=(excerpt,),
+    )
 
 
 def _exclude_all(source: dict, reason: str, *, destination: str, has_provenance: bool) -> dict:

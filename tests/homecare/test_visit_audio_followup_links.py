@@ -28,9 +28,9 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as visit_records
 import pharmacy_transcript_followup as followup
 import pharmacy_transcript_sources as ts
-from test_pharmacy_hearings import BODY as HEARING_BODY, post
-from test_pharmacy_reuse import reports as generated_reports
-from test_pharmacy_visit_report import TODAY
+from test_pharmacy_hearings import BODY as HEARING_BODY, post, select
+from test_pharmacy_reuse import choice, reports as generated_reports, save
+from test_pharmacy_visit_report import TODAY, world as world
 
 DAY = "2026-12-10"
 NEXT_DAY = "2026-12-24"
@@ -546,7 +546,8 @@ def test_va45_selective_reuse_defaults_va39_and_individual_operations(tmp_path):
         db.close()
 
 
-def test_life_support_and_timeline_only_show_transcript_quotes_to_signed_in_staff(db):
+@pytest.mark.parametrize("kind", ["transcript", "record"])
+def test_life_support_and_timeline_only_show_transcript_quotes_to_signed_in_staff(db, kind):
     actor, patient = kit.staff_and_patient(db)
     _enable_transcript_reuse(db, actor)
     visit = visits.create(db, kit.REGISTRY, {
@@ -554,13 +555,29 @@ def test_life_support_and_timeline_only_show_transcript_quotes_to_signed_in_staf
     }, actor=actor)["visit_id"]
     text = "朝の用意は自分でできます。"
     aid = _seed_transcript(db, actor, patient, visit, text)
-    fact = _insert_fact(db, actor, patient, visit, source_id=aid, body=text, purposes=["profile"])
     signed_in = {"staff_id": actor, "resident": True, "auth_method": "session"}
+    own = "服薬時刻を説明した。"
+    if kind == "record":
+        with homecare_store.transaction(db):
+            visit_records.create_tx(db, {
+                "patient_id": patient, "visit_id": visit, "consultation": text, "guidance": own,
+            }, actor=actor, transcript_refs=[{
+                "field": "consultation", "origin_kind": "transcript_direct", "audio_id": aid,
+                "transcript_version": 1, "segment_n": 0, "span_start": 0, "span_end": len(text), "excerpt": text,
+            }])
+
+    def sources(context):
+        return homecare_api.read(db, "pharmacy/hearings", {
+            "patient": patient, "visit": visit, "actor": actor, "sources": "1",
+        }, registry=kit.REGISTRY, allowed=None, actor_context=context)
+
+    src = next(s for s in sources(signed_in)["sources"] if s["source_kind"] == kind and s["body"] == text)
+    fact_id, = post(db, actor, patient, visit, facts=[select(src, 0, len(text), purposes=["profile"])])
     homecare_api.write(db, "pharmacy/life-rule.save", {
         "actor": actor, "expected_version": 0, "revision": 0, "request_key": f"{int(time.time() * 1000)}-{secrets.token_hex(16)}",
         "values": {"patient_id": patient, "starts_on": DAY, "ends_on": DAY, "weekdays": [],
                    "scene": "breakfast", "time_band": "morning", "role": "none", "place": "合成の食卓",
-                   "supporter_kind": "none", "fact_id": fact["fact_id"], "fact_version": 1},
+                   "supporter_kind": "none", "fact_id": fact_id, "fact_version": 1},
     }, registry=kit.REGISTRY, allowed=None, actor_context=signed_in)
 
     def read(route, context):
@@ -568,14 +585,49 @@ def test_life_support_and_timeline_only_show_transcript_quotes_to_signed_in_staf
                                  registry=kit.REGISTRY, allowed=None, actor_context=context)
 
     assert hearings.available(db, patient, "profile") == []
-    assert hearings.adopted_facts(db, patient, [fact["fact_id"]])[0]["quote"] == text
+    assert hearings.adopted_facts(db, patient, [fact_id])[0]["quote"] == text
     assert read("life-support", signed_in)["facts"][0]["quote"] == text
     assert read("life-timeline", signed_in)["rules"][0]["fact"]["quote"] == text
     for context in (None, {"staff_id": actor, "resident": True}, dict(signed_in, session_id=999999)):
+        offered = sources(context)
+        assert text not in json.dumps(offered, ensure_ascii=False)
+        if kind == "record":
+            assert [s["body"] for s in offered["sources"]] == [own]
         for route in ("life-support", "life-timeline"):
             result = read(route, context)
             assert text not in json.dumps(result, ensure_ascii=False)
             assert result["rules"][0]["fact"] is None and result["rules"][0]["stale"]
+
+
+@pytest.mark.parametrize("purpose,relation", [("doctor", "physician"), ("care_manager", "caremanager")])
+def test_regular_report_reuse_checks_the_selected_excerpt_before_the_staff_addition(world, purpose, relation):
+    db, actor, patient = world.db, world.pharmacist, world.pid
+    world.setting("core.office.name", "合成 薬局")
+    world.setting("pharmacy.report.document_form", True)
+    visit = world.visit()
+    vid = visit["visit_id"]
+    world.coverage()
+    _seed_transcript(db, actor, patient, vid, "今朝からめまいが続きました。")
+    # 由来台帳のない確定記録から、同じ長さの会話の一部と職員の記載をそれぞれ選ぶ。
+    quote, own = "めまい", "説明済"
+    world.record(visit, consultation=f"{quote}。{own}。合成の相談。")
+    context = {"staff_id": actor, "resident": True, "auth_method": "session"}
+    offered = homecare_api.read(db, "pharmacy/hearings", {"patient": patient, "visit": vid, "sources": "1"},
+                                registry=kit.REGISTRY, allowed=None, actor_context=context)
+    src = next(s for s in offered["sources"] if s["field"] == "consultation")
+    first, second = post(db, actor, patient, vid, facts=[
+        select(src, 0, len(quote), purposes=[purpose]),
+        select(src, len(quote) + 1, len(quote) + 1 + len(own), purposes=[purpose]),
+    ])
+    draft = world.generate(world.open(visit, relation))
+    addition = "職員の加筆です。"
+    blocked = choice(db, (actor, patient, vid, first), purpose, end=len(quote), addition=addition)
+    with pytest.raises(ValueError, match="copy_not_allowed"):
+        save(db, blocked)
+    assert world.get(draft)["version"] == draft["version"]
+    assert not db.execute("SELECT 1 FROM pharmacy_hearing_uses WHERE fact_id=?", (first,)).fetchone()
+    save(db, choice(db, (actor, patient, vid, second), purpose, end=len(own), addition=addition))
+    assert world.get(draft)["values"]["key_message"] == own + "\n" + addition
 
 
 def test_short_transcript_and_edited_record_fields_cannot_be_copied_to_a_report(db):

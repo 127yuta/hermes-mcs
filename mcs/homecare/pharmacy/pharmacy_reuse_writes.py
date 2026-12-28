@@ -83,6 +83,10 @@ def apply(db, ctx, body, fact, target):
     inserted = "\n".join(filter(None, (fact["quote"][start:end], addition.strip())))
     value = prefix + inserted
     if decision == "saved":
+        if item["purpose"] in RELATIONS.values():
+            import pharmacy_transcript_sources as transcript_sources
+            if not transcript_sources.report_excerpt_allowed(db, fact, start, end, inserted=inserted):
+                raise ValueError("copy_not_allowed")
         item["target_id"], item["target_version"] = _store(db, ctx, target, item, value)
     item.update(offset=len(prefix), length=len(inserted), inserted_digest=digest(inserted), field_digest=digest(value))
     key = db.execute(f"INSERT INTO pharmacy_hearing_uses ({','.join(item)}) VALUES ({','.join('?' for _ in item)})",
