@@ -223,9 +223,9 @@ def public_record(record):
             if key in _PUBLIC_FIELDS or (key in _PROVENANCE_FIELDS and value is not None)}
 
 
-def index_prep_members(lines, groups):
-    """Replace stored member keys in freshly read groups with the row numbers used in forms and comparisons."""
-    if not groups:
+def index_course_members(lines, groups, orders=()):
+    """Use row numbers for both preparation and additional instructions in a freshly read course."""
+    if not groups and not orders:
         return
     numbers = {line["position"]: index for index, line in enumerate(lines, 1)}
     for group in groups:
@@ -234,6 +234,8 @@ def index_prep_members(lines, groups):
         except KeyError:
             # A missing member must never select a different drug at the same ordinal.
             raise InvalidFields([f"prep_groups.{group['group_no']}.positions"]) from None
+    if orders:
+        return instructions.ordered_targets(orders, numbers)
 
 
 def _with_lines(db, rows, *, for_review=False, positions=False):
@@ -252,8 +254,11 @@ def _with_lines(db, rows, *, for_review=False, positions=False):
     for line in stored:
         decoded = _line(line, for_review=for_review)
         lines[decoded.pop("prescription_id")].append(decoded)
-    for key, course in lines.items():
-        index_prep_members(course, groups[key])
+    for record, key in zip(rows, ids, strict=True):
+        course = lines[key]
+        orders = index_course_members(course, groups[key], record.get("instructions"))
+        if orders:
+            record["instructions"] = orders
         if not positions:
             for line in course:
                 del line["position"]

@@ -137,8 +137,8 @@ def _orders(db, patient, day):
     ids = [r[0] for r in db.execute(f"""SELECT prescription_id FROM pharmacy_prescriptions
         WHERE patient_id=? AND {prescriptions.EFFECTIVE} AND issued_on<=?""", (patient, day))]
     for rx in prescriptions.courses_by_id(db, ids, positions=True).values():
-        for original in rx["lines"]:
-            line = expected.scheduled_line(original, rx.get("instructions"))
+        for number, original in enumerate(rx["lines"], 1):
+            line = expected.scheduled_line(original, rx.get("instructions"), position=number)
             for slot, reason, start, end in _day_slots(line, rx["issued_on"], day):
                 yield dict(prescription_id=rx["prescription_id"], prescription_version=rx["version"],
                            position=line["position"], issued_on=rx["issued_on"], institution=rx["institution"],

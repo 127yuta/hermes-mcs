@@ -104,7 +104,9 @@ def line_schedules(instructions, position, rp_no):
 
 def scheduled_line(line, instructions, *, position=None):
     """Bind instructions without adding internal fields to the draft, saved line or matching reply."""
-    schedules = line_schedules(instructions, line.get("position", position), line.get("rp_no"))
+    # Editors and fully assembled courses use ordered rows. Raw period queries use the stored key.
+    target = position if position is not None else line.get("position")
+    schedules = line_schedules(instructions, target, line.get("rp_no"))
     return {**line, "schedule_instructions": schedules} if schedules else line
 
 

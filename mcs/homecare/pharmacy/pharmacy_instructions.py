@@ -80,6 +80,7 @@ __all__ = [
     "is_narcotic_pca_confirmed",
     "is_processing_confirmed",
     "mixture_conflicts",
+    "ordered_targets",
     "positions",
 ]
 
@@ -134,20 +135,43 @@ def _binding(item, lines, groups, mixes, line_keys=None):
     return scope, tuple(sorted(bound))
 
 
-def _signature(item, lines, groups, mixes, line_keys):
-    """Compare a retained origin or confirmation with the corresponding sealed edition."""
+def _map_components(value, resolve):
+    """Component and diluent references follow the same line identity as the instruction."""
     def component(part):
         if "line_no" not in part:
             return part
-        return {**part, "line_no": line_keys[part["line_no"] - 1]}
+        return {**part, "line_no": resolve(part["line_no"])}
+
+    result = dict(value)
+    if "components" in value:
+        result["components"] = [component(part) for part in value["components"]]
+    if "diluent" in value:
+        result["diluent"] = component(value["diluent"])
+    return result
+
+
+def ordered_targets(items, numbers):
+    """Bind a sealed edition to its ordered rows for editing and comparisons. Never change the seal."""
+    ordered = []
+    for index, item in enumerate(items, 1):
+        try:
+            refs = [{**ref, "number": numbers[ref["number"]]} if ref["scope"] == "line" else ref
+                    for ref in item["targets"]]
+            current = {**item, "targets": refs}
+            if "value" in item:
+                current["value"] = _map_components(item["value"], numbers.__getitem__)
+        except KeyError:
+            raise InvalidFields([f"instructions.{index}.targets"]) from None
+        ordered.append(current)
+    return ordered
+
+
+def _signature(item, lines, groups, mixes, line_keys):
+    """Compare a retained origin or confirmation with the corresponding sealed edition."""
 
     body = {k: v for k, v in item.items() if k != "targets"}
     if "value" in body:
-        value = body["value"] = dict(item["value"])
-        if "components" in value:
-            value["components"] = [component(part) for part in value["components"]]
-        if "diluent" in value:
-            value["diluent"] = component(value["diluent"])
+        body["value"] = _map_components(item["value"], lambda number: line_keys[number - 1])
     return _binding(item, lines, groups, mixes, line_keys), json.dumps(body, sort_keys=True)
 
 

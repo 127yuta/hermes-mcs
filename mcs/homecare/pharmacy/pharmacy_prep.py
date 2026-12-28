@@ -178,7 +178,7 @@ def changes(db, patient_id, limit=20, *, start=None, end=None):
     for header in headers:
         key = header["prescription_id"]
         if key in detailed:
-            prescriptions.index_prep_members(lines[key], groups[key])
+            prescriptions.index_course_members(lines[key], groups[key])
             courses[key] = {"issued_on": header["issued_on"], "prep_groups": groups[key], "mixes": mixes[key],
                             "lines": [prescriptions._line(row, for_review=True) for row in lines.pop(key)]}
     # A plain course still contributes to the warning, even when both neighbours are plain.

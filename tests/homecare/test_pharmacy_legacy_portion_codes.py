@@ -14,6 +14,7 @@ import pharmacy_api
 import pharmacy_copy as copying
 import pharmacy_dispensing_comparison as comparison
 import pharmacy_drug_timeline as timeline
+import pharmacy_life_timeline as life
 import pharmacy_paper_lifecycle as paper
 import pharmacy_prep as prep
 import pharmacy_prescriptions as prescriptions
@@ -134,6 +135,85 @@ class TestLegacyPortionCodes(TestCase):
                 self.db.execute(f"UPDATE {table} SET position=3 WHERE prescription_id=? AND position=2", (key,))
                 self.db.execute(f"UPDATE {table} SET position=2 WHERE prescription_id=? AND position=1", (key,))
         return saved
+
+    def _schedule_gap(self, number):
+        drugs = [line("合成薬A", days=14), line("合成薬B", drug_code="690000002", days=14)]
+        values = {"patient_id": self.pid, "issued_on": "2026-12-01", "institution": "合成診療所",
+                  "lines": drugs}
+        prescriptions.create(self.db, values, actor=self.actor)
+        values.update(issued_on="2026-12-17", lines=[line("合成旧薬", drug_code="690000003", days=14), *drugs],
+                      instructions=[{"kind": "schedule", "status": "confirmed", "origin": {"kind": "manual"},
+                                     "targets": [{"scope": "line", "number": number}],
+                                     "starts_on": "2026-12-20", "value": {"pattern": "daily",
+                                                                          "start_basis": "specified_date"}}])
+        digest = prescriptions.draft(self.db, values)["digest"]
+        key = prescriptions.create(self.db, values, actor=self.actor, expected_digest=digest)["prescription_id"]
+        with transaction(self.db):
+            self.db.execute("DELETE FROM pharmacy_prescription_lines WHERE prescription_id=? AND position=1", (key,))
+        return key
+
+    def _assert_schedule(self, key, name, stored):
+        report = timeline.timeline(self.db, self.pid, start="2026-12-01", end="2026-12-31", today="2026-12-24")
+        items = [item for row in report["rows"] for item in row["items"] if item["prescription_id"] == key]
+        self.assertEqual([(i["drug_name"], i["position"]) for i in items if i.get("schedules")], [(name, stored)])
+        self.assertEqual([i["drug_name"] for i in items if "服用スケジュール" in " ".join(i["changes"] or [])], [name])
+        self.assertEqual([i["drug_name"] for i in items if i["start"] == "2026-12-20"], [name])
+        active = {item["drug_name"] for item in life._orders(self.db, self.pid, "2026-12-18")
+                  if item["prescription_id"] == key}
+        self.assertEqual(active, {"合成薬A", "合成薬B"} - {name})
+
+    def _check_schedule_gap(self, target, name):
+        key = self._schedule_gap(target)
+        self._assert_schedule(key, name, target)
+        values = {"note": "合成メモ"}
+        shown = prescriptions.draft(self.db, values, prescription_id=key)
+        self.assertEqual(shown["instructions"][0]["targets"], [{"scope": "line", "number": target - 1}])
+        result = prescriptions.update(self.db, key, values, expected_version=1, actor=self.actor,
+                                      expected_digest=shown["digest"])
+        self.assertEqual(result["instructions"], shown["instructions"])
+        self._assert_schedule(key, name, target - 1)
+
+    def test_schedule_on_first_remaining_drug_does_not_move_to_the_second(self):
+        self._check_schedule_gap(2, "合成薬A")
+
+    def test_schedule_on_last_remaining_drug_keeps_its_timeline(self):
+        self._check_schedule_gap(3, "合成薬B")
+
+    def test_missing_schedule_target_cannot_be_reassigned_to_a_new_first_drug(self):
+        key = self._schedule_gap(1)
+        with self.assertRaises(InvalidFields):
+            prescriptions.update(self.db, key, {"note": "合成メモ"}, expected_version=1, actor=self.actor)
+        self.assertEqual(self.db.execute("SELECT version FROM pharmacy_prescriptions WHERE prescription_id=?",
+                                         (key,)).fetchone()[0], 1)
+
+    def test_gapped_mix_keeps_components_diluent_and_original_seal(self):
+        volume = {"amount": "1", "unit": "mL", "basis": "product", "meaning": "preparation"}
+        drugs = [line("合成注射薬" + name, form="5", unit="本", total_quantity=1, total_unit="本",
+                      drug_code=f"69000000{n}", route="intravenous") for n, name in enumerate("甲乙丙", 1)]
+        mixture = {"kind": "injection_mix", "status": "confirmed", "origin": {"kind": "manual"},
+                   "targets": [{"scope": "rp", "number": 1}],
+                   "value": {"prep_mode": "single_fill", "bags": 1,
+                             "components": [{"line_no": 3, "role": "active", "withdraw_volume": volume}],
+                             "diluent": {"line_no": 2, "name": "合成溶解液", "volume": volume, "mode": "added"}}}
+        values = {"patient_id": self.pid, "issued_on": "2026-12-17", "institution": "合成診療所",
+                  "lines": drugs, "instructions": [mixture]}
+        digest = prescriptions.draft(self.db, values)["digest"]
+        key = prescriptions.create(self.db, values, actor=self.actor, expected_digest=digest)["prescription_id"]
+        with transaction(self.db):
+            self.db.execute("DELETE FROM pharmacy_prescription_lines WHERE prescription_id=? AND position=1", (key,))
+        values = {"note": "合成メモ"}
+        shown = prescriptions.draft(self.db, values, prescription_id=key)
+        current = prescriptions.update(self.db, key, values, expected_version=1, actor=self.actor,
+                                       expected_digest=shown["digest"])
+        for rx in (shown, current):
+            order = rx["instructions"][0]
+            self.assertEqual(order["targets"], mixture["targets"])
+            self.assertEqual(order["value"]["components"][0]["line_no"], 2)
+            self.assertEqual(order["value"]["diluent"]["line_no"], 1)
+        seals = [json.loads(r[0]) for r in self.db.execute(
+            "SELECT details FROM pharmacy_instructions WHERE owner_kind='prescription' AND owner_id=? ORDER BY version",
+            (key,))]
+        self.assertEqual([(v["components"][0]["line_no"], v["diluent"]["line_no"]) for v in seals], [(3, 2), (2, 1)])
 
     def _group_drugs(self, key):
         return [tuple(row) for row in self.db.execute(
