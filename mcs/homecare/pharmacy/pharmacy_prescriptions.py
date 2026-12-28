@@ -12,7 +12,7 @@ import homecare_states
 from homecare_records import (InvalidFields, calendar_date, clock_time, get, require_actor, require_same_version,
                               text_field, unknown_fields)
 from homecare_store import Conflict, audit, in_values, transaction
-from mcs_util import positive
+from mcs_util import loads_dict, positive
 import pharmacy_directions as directions
 import pharmacy_episodes as episodes
 import pharmacy_instruction_store as instruction_store
@@ -219,8 +219,33 @@ def period_end(started_on, days):
 
 def public_record(record):
     """Allow the same fields in live and audited editions. Older prescriptions keep their original shape."""
-    return {key: value for key, value in dict(record).items()
-            if key in _PUBLIC_FIELDS or (key in _PROVENANCE_FIELDS and value is not None)}
+    record = dict(record)
+    result = {key: value for key, value in record.items()
+              if key in _PUBLIC_FIELDS or (key in _PROVENANCE_FIELDS and value is not None)}
+    origin = record.get("copy_origin")
+    if (record.get("entry_method") == "copy" and positive(record.get("copied_from"))
+            and isinstance(origin, dict) and origin.keys() == {"kind", "source_version"}
+            and origin["kind"] in ("previous_do", "history") and positive(origin["source_version"])):
+        result["copy_origin"] = origin
+    return result
+
+
+def _attach_copy_origins(db, rows):
+    """Read the immutable creation event once per batch. Never infer a route from the current latest record."""
+    copies = {row["prescription_id"]: row for row in rows
+              if row.get("entry_method") == "copy" and row.get("copied_from")}
+    if not copies:
+        return
+    marks, args = in_values(copies)
+    for key, raw in db.execute(
+            "SELECT entity_id,after_json FROM audit_events WHERE kind='pharmacy.prescription.create' "
+            f"AND entity_id IN ({marks}) GROUP BY entity_id HAVING count(*)=1", args):
+        saved = loads_dict(raw)
+        row = copies[key]
+        if (saved and saved.get("entry_method") == "copy" and saved.get("version") == 1 and "copy_origin" in saved
+                and all(positive(saved.get(field)) and saved[field] == row[field]
+                        for field in ("patient_id", "prescription_id", "copied_from"))):
+            row["copy_origin"] = saved["copy_origin"]
 
 
 def index_course_members(lines, groups, orders=()):
@@ -262,6 +287,7 @@ def _with_lines(db, rows, *, for_review=False, positions=False):
     rows = [dict(row) for row in rows]
     instruction_store.attach(db, "prescription", rows)
     paper_lifecycle.attach_paper_origins(db, rows)
+    _attach_copy_origins(db, rows)
     rows = [public_record(row) for row in rows]
     ids = tuple(row["prescription_id"] for row in rows)
     lines = {key: [] for key in ids}
@@ -374,14 +400,14 @@ def _draft_comparison(db, prescription_id, row, lines, prep):
     return source_id, selection
 
 
-def _review_digest(prescription_id, copied_from, row, lines, prep, selection, read=None, *, before=None, links=()):
+def _review_digest(prescription_id, copy_source, row, lines, prep, selection, read=None, *, before=None, links=()):
     """Bind the normalized draft and the products still needing manual verification to one review.
 
     Include the origin and the duplicate warning for a new read. Corrections also bind the previous dates
     and their provenance, without copying source fields into editable values."""
     previous = selection["previous"]
     partner = [previous["prescription_id"], previous["version"]] if previous else None
-    reviewed = [prescription_id, copied_from, row, lines, prep, selection["state"], partner,
+    reviewed = [prescription_id, copy_source, row, lines, prep, selection["state"], partner,
                 selection["differences"], selection["unchosen"]]
     if read is not None:
         reviewed.append(read)
@@ -586,9 +612,14 @@ def _registration(db, values, row, lines, prep, read, selected, *, expected_sour
     if selected is not None and not conflicts:
         raise InvalidFields(["expected_digest"])
     shown = {}
+    if origin and expected_source_version is not None:
+        shown["copy_origin"] = {"kind": "previous_do" if expected_previous_key is not None else "history",
+                                "source_version": origin["version"]}
     if preview or expected_digest is not UNREVIEWED or conflicts:
         source_id, selection = _draft_comparison(db, None, row, lines, prep)
-        base = _review_digest(None, copied_from, row, lines, prep, selection, terms)
+        # Even when no same-day conflict is found, bind the review to the checked version and latest-source key.
+        copy_source = [copied_from, expected_source_version, expected_previous_key] if origin else None
+        base = _review_digest(None, copy_source, row, lines, prep, selection, terms)
         alternatives = None
         if conflicts:
             alternatives = registration.options(base, result, patient=patient, method=method,
@@ -647,6 +678,8 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
         paper_lifecycle.save_paper_origin_tx(db, prescription_id, 1, row["patient_id"], actor, prep["paper_origin"],
                                              basis="rx_original" if read is not None else "corrected")
     created = prescription(db, prescription_id)
+    if "copy_origin" in checked:
+        created["copy_origin"] = checked["copy_origin"]
     audit(db, actor, "pharmacy.prescription.create", prescription_id, None, created)
     if selected is not None:
         audit(db, actor, "pharmacy.prescription.separate", prescription_id, None,
