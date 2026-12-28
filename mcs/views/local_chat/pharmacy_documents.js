@@ -958,7 +958,8 @@ function visitReportMaker({patientId, visitId = null, target = null, readRecords
     // A finding can overtake the normal open while its record list is still pending.
     wantFocus = false;
     if (!records.length) target = destination;
-    const retained = area.querySelector(".visit-report-make");
+    // The selected record's materials may already be in flight, even if its form is not mounted yet.
+    const selectedAtClick = chosenId;
     if (loading) await loading;
     const valid = () => box.isConnected && current() && permit() && !scopeLeavePending(box);
     if (!valid()) return;
@@ -977,7 +978,7 @@ function visitReportMaker({patientId, visitId = null, target = null, readRecords
     if (!valid() || chosenId !== row.record_id) return;
     const shown = area.querySelector(".visit-report-make");
     if (!shown) return;
-    if (shown !== retained) return {entry: shown.recipientEntry(destination)};
+    if (row.record_id !== selectedAtClick) return {entry: shown.recipientEntry(destination)};
     // Recheck the current contact without replacing the form, its edits or the outcome of a save.
     const {current: displayed, signal} = reads.begin(() => box.isConnected && permit() &&
       area.contains(shown) && chosenId === row.record_id);

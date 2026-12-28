@@ -87,12 +87,14 @@ async function withMissingRecipient(test, {readOnly = false, open = true, lost =
       if (path === "hc/document-version") return {record};
       if (path !== "hc/pharmacy/visit-report-materials") return api(path, params);
       h.reads.push(params.record_id);
-      await h.pending;
-      if (h.readError) throw h.readError;
       const chosen = h.records.find(r => r.record_id === params.record_id);
-      return structuredClone({record: chosen, visit: {visit_id: chosen.visit_id, visit_date: chosen.visit_date,
+      // An answer may already have been assembled when another terminal changes the contact.
+      const answer = structuredClone({record: chosen, visit: {visit_id: chosen.visit_id, visit_date: chosen.visit_date,
         kind: "pharmacy.transition_initial", version: 5, created_at: chosen.visit_created_at, status: "done"},
         recipients: h.recipients, blockers: [], prescriptions: {items: []}});
+      await h.pending;
+      if (h.readError) throw h.readError;
+      return answer;
     };
     try {
       hc.readOnly = readOnly;
@@ -239,22 +241,43 @@ async function checkReportRecipientUnknownOutcome() {
   }, {lost: true});
 }
 
+async function followPendingReportSelection(h, change) {
+  button(h.page, "＋ 訪問の報告書を作る").click();
+  await tick();
+  let release;
+  h.pending = new Promise(resolve => {release = resolve;});
+  const select = h.page.querySelector('[name="record_id"]');
+  select.value = "70";
+  const selection = select.onchange();
+  await tick();
+  assert.deepEqual(h.reads, [71, 70]);
+  if (change) {
+    change(h.recipients[1]);
+    await h.draw();
+  }
+  const moving = h.jump();
+  await tick();
+  assert.doesNotMatch(content(h.panel), /宛先欄を開けません/);
+  release();
+  await Promise.all([selection, moving]);
+}
+
+async function checkReportRecipientPendingRecheck() {
+  for (const change of [
+    entry => {entry.contact_id++;},
+    entry => {entry.organization_id++; entry.contact_id++;},
+  ]) await withMissingRecipient(async h => {
+    await followPendingReportSelection(h, change);
+    assert.equal(document.activeElement, button(h.panel, careLink));
+    assert.match(content(h.panel), /現在の宛先と照合できません/);
+    assert.deepEqual(h.reads, [71, 70, 70]);
+  });
+}
+
 async function checkReportRecipientPendingSelection() {
   await withMissingRecipient(async h => {
-    button(h.page, "＋ 訪問の報告書を作る").click();
-    await tick();
-    let release;
-    h.pending = new Promise(resolve => {release = resolve;});
-    const select = h.page.querySelector('[name="record_id"]');
-    select.value = "70";
-    const selection = select.onchange();
-    await tick();
-    const moving = h.jump();
-    await tick();
-    assert.doesNotMatch(content(h.panel), /宛先欄を開けません/);
-    release();
-    await Promise.all([selection, moving]);
-    assert.deepEqual(h.reads, [71, 70]);
+    await followPendingReportSelection(h);
+    assert.deepEqual(h.reads, [71, 70, 70]);
     assert.equal(document.activeElement, h.page.querySelectorAll('[name="recipient"]')[1]);
     assert.equal(document.activeElement.value, "caremanager");
   });
@@ -694,6 +717,7 @@ module.exports = [
   whenPharmacy(collected("1417 checkReportRecipientRecheck", checkReportRecipientRecheck)),
   whenPharmacy(collected("1417 checkReportRecipientUnknownOutcome", checkReportRecipientUnknownOutcome)),
   whenPharmacy(collected("1417 checkReportRecipientPendingSelection", checkReportRecipientPendingSelection)),
+  whenPharmacy(collected("1417 checkReportRecipientPendingRecheck", checkReportRecipientPendingRecheck)),
   ...[checkDocumentReviewAnswers, checkDocumentReviewRetryAndConflict,
     checkBundleNamesExcludedDocuments, checkOutputReceiptAndRetry, checkDraftPosition, checkScheduleBeforeIssue,
     checkRecipientOutputPrecheckFlow, checkDailyVisitsPrecheckFlow]
