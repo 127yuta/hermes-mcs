@@ -15,6 +15,7 @@ import urllib.parse
 import urllib.request
 
 from adapters.sdc import release_auto_contract as contract
+from adapters.sdc.protocol import strict_json
 
 API_BASE_ENV = 'MCS_PUBLISH_API_BASE'
 OIDC_AUDIENCE_ENV = 'MCS_PUBLISH_OIDC_AUDIENCE'
@@ -162,10 +163,9 @@ def _post(base, path, token, body, definition, *, opener=None, timeout_s=30):
     raw = api_request('POST', base + path, token=token, body=body,
                       opener=opener, timeout_s=timeout_s)
     try:
-        doc = json.loads(raw)
-    except Exception:
+        return contract.parse_document(raw, definition, max_bytes=MAX_RESPONSE_BYTES)
+    except contract.ContractError:
         raise PublishApiError('RESPONSE_INVALID') from None
-    return _parse(definition, doc)
 
 
 def sha256_bytes(data):
@@ -328,6 +328,8 @@ GITHUB_API = 'https://api.github.com'
 GITHUB_UPLOAD = 'https://uploads.github.com'
 _GITHUB_HOSTS = frozenset({'api.github.com', 'uploads.github.com'})
 MAX_GITHUB_PAGES = 20
+# Release一覧は本文と添付の詳細を含む。100件では2MiBの応答上限を超える。
+RELEASES_PER_PAGE = 10
 
 
 def _github_url_ok(url):
@@ -381,7 +383,7 @@ def github_request(method, url, *, token, body=None, raw=None,
     except Exception:
         raise PublishApiError('TRANSPORT_ERROR') from None
     try:
-        doc = json.loads(payload) if payload else None
+        doc = strict_json(payload) if payload else None
     except Exception:
         doc = None
     return status, doc
@@ -397,46 +399,53 @@ def github_repo_slug(env=None):
 
 
 def github_get_tag_ref(repo, tag, token, *, opener=None):
-    """GET /git/ref/tags/{tag} → object{sha,type}。404はNone。"""
+    """GET /git/ref/tags/{tag} → refとobjectのsha/type。404はNone。"""
     status, doc = _github_call(
         'GET', GITHUB_API + '/repos/' + repo + '/git/ref/tags/' + tag,
-        token, opener=opener, not_found_none=True)
+        token, opener=opener, not_found_none=True, expect=(200,))
     if doc is None:
         return None
     obj = doc.get('object') if isinstance(doc, dict) else None
     if not isinstance(obj, dict) or not isinstance(obj.get('sha'), str):
         raise PublishApiError('GITHUB_RESPONSE_INVALID')
-    return {'sha': obj['sha'], 'type': obj.get('type')}
+    return {'ref': doc.get('ref'), 'sha': obj['sha'], 'type': obj.get('type')}
 
 
-def github_get_tag(repo, sha, token, *, opener=None):
+def github_get_tag(repo, sha, token, *, expected_tag=None, opener=None):
     """annotated tag objectのpeeled commitを返す。"""
     status, doc = _github_call(
         'GET', GITHUB_API + '/repos/' + repo + '/git/tags/' + sha,
-        token, opener=opener)
+        token, opener=opener, expect=(200,))
     obj = doc.get('object') if isinstance(doc, dict) else None
-    if not isinstance(obj, dict) or obj.get('type') != 'commit' \
+    if not isinstance(obj, dict) or doc.get('sha') != sha or obj.get('type') != 'commit' \
+            or (expected_tag is not None and doc.get('tag') != expected_tag) \
             or not isinstance(obj.get('sha'), str):
         raise PublishApiError('GITHUB_RESPONSE_INVALID')
     return obj['sha']
 
 
 def github_find_release_by_tag(repo, tag, token, *, opener=None):
-    """GET /releases 全pageからtag一致を返す。
+    """GET /releases 全pageでtag一致が一意と確認できた場合だけ返す。
 
     `/releases/tags/{tag}` はpublished release専用でdraftを返さないため、
     中断後のdraft復旧にはpush権限で見えるlist endpointを使う。"""
+    found = None
     for page in range(1, MAX_GITHUB_PAGES + 1):
         status, doc = _github_call(
-            'GET', GITHUB_API + '/repos/' + repo + '/releases?per_page=100&page='
-            + str(page), token, opener=opener)
-        if not isinstance(doc, list):
+            'GET', GITHUB_API + '/repos/' + repo
+            + f'/releases?per_page={RELEASES_PER_PAGE}&page={page}',
+            token, opener=opener, expect=(200,))
+        if not isinstance(doc, list) or len(doc) > RELEASES_PER_PAGE:
             raise PublishApiError('GITHUB_RESPONSE_INVALID')
         for release in doc:
-            if isinstance(release, dict) and release.get('tag_name') == tag:
-                return release
-        if len(doc) < 100:
-            return None
+            if not isinstance(release, dict) or not isinstance(release.get('tag_name'), str):
+                raise PublishApiError('GITHUB_RESPONSE_INVALID')
+            if release['tag_name'] == tag:
+                if found is not None:
+                    raise PublishApiError('RELEASE_CONFLICT')
+                found = release
+        if len(doc) < RELEASES_PER_PAGE:
+            return found
     raise PublishApiError('GITHUB_PAGINATION_LIMIT')
 
 
@@ -460,8 +469,8 @@ def github_list_assets(repo, release_id, token, *, opener=None):
         status, doc = _github_call(
             'GET', GITHUB_API + '/repos/' + repo + '/releases/'
             + str(release_id) + '/assets?per_page=100&page=' + str(page),
-            token, opener=opener)
-        if not isinstance(doc, list):
+            token, opener=opener, expect=(200,))
+        if not isinstance(doc, list) or len(doc) > 100:
             raise PublishApiError('GITHUB_RESPONSE_INVALID')
         out.extend(doc)
         if len(doc) < 100:
@@ -513,7 +522,7 @@ def github_publish_release(repo, release_id, token, *, opener=None):
 def github_get_release(repo, release_id, token, *, opener=None):
     status, doc = _github_call(
         'GET', GITHUB_API + '/repos/' + repo + '/releases/' + str(release_id),
-        token, opener=opener)
+        token, opener=opener, expect=(200,))
     if not isinstance(doc, dict):
         raise PublishApiError('GITHUB_RESPONSE_INVALID')
     return doc
