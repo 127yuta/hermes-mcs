@@ -22,6 +22,7 @@ import homecare_links as links
 import homecare_records as records
 from homecare_auth import require_level
 from homecare_store import Conflict, audit, read_snapshot, transaction
+from homecare_visits import site_today
 from mcs_util import payload_hash, positive
 import pharmacy_change_documents as change_documents
 import pharmacy_hearing_evidence as hearing_evidence
@@ -1034,6 +1035,27 @@ def _verify_and_apply_reuse_target_tx(
     raise records.InvalidFields(["purpose"])
 
 
+def _applies_to_target(db, patient_id: int, fact: dict, purpose: str, *, target_id: int | None = None) -> bool:
+    """適用期間が保存先の日に掛かるか。日の決め方は pharmacy_reuse の保存先と同じ。計画書を指定しないときは、使える下書きが1件でもあればよい。"""
+    if purpose == "profile":
+        days = [site_today()]
+    elif purpose == "plan":
+        days = [
+            row["valid_from"] or site_today()
+            for row in db.execute(
+                "SELECT valid_from FROM pharmacy_care_plans "
+                "WHERE patient_id=? AND status='draft' AND (? IS NULL OR plan_id=?)",
+                (patient_id, target_id, target_id),
+            )
+        ] or [site_today()]
+    elif purpose == "carryover":
+        # 申し送りは、適用が始まる日以降の訪問で使う。
+        days = [max(fact["visit_date"], fact["starts_on"] or fact["visit_date"])]
+    else:
+        days = [fact["visit_date"]]
+    return any(hearing_evidence.applicable(fact, day) for day in days)
+
+
 def build_selective_reuse_plan(
     db,
     *,
@@ -1097,6 +1119,16 @@ def build_selective_reuse_plan(
         destinations = []
         for purpose in SELECTIVE_PURPOSES:
             if purpose not in fact["purposes"]:
+                continue
+            if not _applies_to_target(db, patient_id, fact, purpose):
+                destinations.append({
+                    "purpose": purpose,
+                    "allowed": False,
+                    "default_selected": False,
+                    "reason": "outside_period",
+                    "requires_individual_operation_id": True,
+                    "ranges": [],
+                })
                 continue
             if purpose in INTERNAL_PURPOSES:
                 permits = wishes.permissions(db, patient_id, purpose, [fact])
@@ -1383,6 +1415,9 @@ def record_selective_reuse_tx(
         ).fetchone()
         if dup is not None:
             raise Conflict("version_conflict")
+        # 期間外の採用を保存すると、訪問記録を確定できなくなる。
+        if not _applies_to_target(db, patient_id, fact, purpose, target_id=target_id):
+            raise ValueError("copy_not_allowed")
 
     is_pharmacist = PHARMACIST in roles
     wish_id = 0
@@ -1575,6 +1610,28 @@ def _spans_overlap(a_start: int | None, a_end: int | None, b_start: int | None, 
     if a_start is None or a_end is None or b_start is None or b_end is None:
         return True
     return a_start < b_end and b_start < a_end
+
+
+def _raw_span(db, curation, fact: dict, start: int, end: int, *, allowed, now: float) -> tuple[int | None, int | None]:
+    """事実の本文の位置を認識原文の位置へ直す。直せないときは範囲不明とし、発言全体の変更を再確認の対象にする。"""
+    if not fact["correction_version"]:
+        return start, end
+    try:
+        view = curation.confirmed_segment_view(
+            db,
+            patient_id=fact["patient_id"],
+            visit_id=fact["visit_id"],
+            audio_id=fact["source_id"],
+            transcript_version=fact["source_version"],
+            segment_n=fact["segment_n"],
+            correction_version=fact["correction_version"],
+            allowed=allowed,
+            now=now,
+            internal_check=True,
+        )
+    except ValueError:
+        return None, None
+    return curation.raw_range_of_confirmed(view["position_map"], start, end) or (None, None)
 
 
 def _target_lifecycle(db, patient_id: int, target_kind: str, target_id: int) -> dict:
@@ -1849,8 +1906,9 @@ def compute_change_reconfirmations(
         t_field = use["field"]
         t_id = use["target_id"]
         t_ver = use["target_version"]
-        use_start = fact["start"] + use["start"]
-        use_end = fact["start"] + use["end"]
+        use_start, use_end = _raw_span(
+            db, curation, fact, fact["start"] + use["start"], fact["start"] + use["end"], allowed=allowed, now=now_val,
+        )
 
         for idx, imp in enumerate(raw_impacts):
             if imp["segment_n"] is not None and imp["segment_n"] != seg_n:
@@ -1874,10 +1932,11 @@ def compute_change_reconfirmations(
         if fact is None or fact["segment_n"] is None:
             continue
         seg_n = fact["segment_n"]
+        fact_start, fact_end = _raw_span(db, curation, fact, fact["start"], fact["end"], allowed=allowed, now=now_val)
         for idx, imp in enumerate(raw_impacts):
             if imp["segment_n"] is not None and imp["segment_n"] != seg_n:
                 continue
-            if not _spans_overlap(imp["char_start"], imp["char_end"], fact["start"], fact["end"]):
+            if not _spans_overlap(imp["char_start"], imp["char_end"], fact_start, fact_end):
                 continue
             if imp["correction_version"] is not None and fact["correction_version"] is not None:
                 if imp["correction_version"] <= fact["correction_version"]:

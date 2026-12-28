@@ -445,6 +445,33 @@ async function clearDateErrorOnStartChange() {
   });
 }
 
-module.exports = [reservedRecord, reservedDuringReview, reservedAfterRead, peopleScopeAndReturn, clearDateErrorOnStartChange, pickTwo, compareTwo,
+async function comparesOnlyTwoOrMoreStatements() {
+  for (const [facts, expected] of [[[31], []], [[31, 32], ["31,32"]]]) {
+    await withHearing(async ({h, panel, visit}) => {
+      const compared = [];
+      h.answers["hc/pharmacy/transcript-claims"] = params => {compared.push(String(params.fact_ids)); return null;};
+      h.answers["hc/pharmacy/transcript-usage-context"] = () => null;
+      h.answers["hc/pharmacy/transcript-leftover"] = () => null;
+      h.answers["hc/pharmacy/transcript-night-prn"] = () => null;
+      const details = [...panel.querySelectorAll("details")].find(node => content(node).trim().startsWith("会話からの臨床整理"));
+      details.open = true;
+      await details.ontoggle();
+      await settle();
+      assert.deepEqual(compared, expected);
+      assert.doesNotMatch(content(details), /読み込めませんでした/);
+    }, (source, data) => {
+      data.items = facts.map(id => ({fact_id: id, version: 1, visit_id: 7, patient_id: 1, visit_date: "2026-12-10",
+        source_kind: "transcript", source_id: 8, source_version: 1, field: "seg:0:c:0", quote: "合成の発言", start: 0, end: 5,
+        speaker: "patient", speaker_name: "", subject: "patient", subject_name: "", kind: "statement", certainty: "direct",
+        observed_on: "", starts_on: "", ends_on: "", purposes: ["record"], withdrawn: 0, targets: []}));
+      // The read also returns earlier versions, which cannot be compared any more.
+      const old = {fact_id: 21, version: 1, visit_id: 7, patient_id: 1, source_kind: "transcript", source_id: 8,
+        source_version: 1, field: "seg:0:c:0", start: 0, end: 5, withdrawn: 0, stale: true};
+      data.items.push({...old, replaced_by: 31}, {...old, fact_id: 22, replaced_by: null});
+    });
+  }
+}
+
+module.exports = [comparesOnlyTwoOrMoreStatements, reservedRecord, reservedDuringReview, reservedAfterRead, peopleScopeAndReturn, clearDateErrorOnStartChange, pickTwo, compareTwo,
   correctionPurposes, missingReply, retireHearing, memoChanged, memoOwnsSources, foldedUncertainSave].map(test =>
   whenPharmacy(collected("聞き取りの部分選択・再確認 " + test.name, test)));

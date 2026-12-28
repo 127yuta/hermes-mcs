@@ -33,6 +33,7 @@ const TRANSCRIPT_FOLLOWUP_BLOCK_REASONS = {
   confirmed_record_required: "確定した訪問記録が必要です。",
   pharmacist_required: "この宛先は薬剤師のみ保存できます。",
   wish_restricted: "共有許可を確認できません。",
+  outside_period: "適用期間の外のため、この宛先では使えません。",
   outside_confirmed_record: "確定した訪問記録の許容範囲外です。",
   transcript_reuse_disabled: "文字起こし出典の再利用設定が無効です。",
   reselect_verification_required: "確定記録からの再確認チェックが必要です。",

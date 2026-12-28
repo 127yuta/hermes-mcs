@@ -135,6 +135,8 @@ def _insert_fact(
     withdrawn: int = 0,
     version: int = 1,
     reason: str = "",
+    starts_on: str = "",
+    ends_on: str = "",
 ):
     import pharmacy_hearing_origins as origins
 
@@ -155,10 +157,11 @@ def _insert_fact(
             "start,end,source_digest,speaker,speaker_name,subject,subject_name,kind,certainty,"
             "observed_on,starts_on,ends_on,purposes,actor,created_at,supersedes,supplements,"
             "version,withdrawn,reason,identity_key"
-            ") VALUES(?,?,?,1,?,?,?,?,?,?,?,?,'',?,'',?,?,?,'','',?,?,?, ?,NULL,?,?,?,?)",
+            ") VALUES(?,?,?,1,?,?,?,?,?,?,?,?,'',?,'',?,?,?,?,?,?,?,?, ?,NULL,?,?,?,?)",
             (
                 patient, visit_id, visit_day, source_kind, source_id, source_version, field,
                 start, end, digest, speaker, subject, kind, certainty, visit_day,
+                starts_on, ends_on,
                 json.dumps(sorted(set(purposes))), actor, time.time(), supersedes, version, withdrawn, reason, ident_key,
             ),
         ).lastrowid
@@ -534,6 +537,60 @@ def test_va45_selective_reuse_defaults_va39_and_individual_operations(tmp_path):
         db.close()
 
 
+def test_a_fact_outside_its_period_is_not_put_into_the_visit_record(tmp_path):
+    db, _ = _connect_db(tmp_path, "period.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        _enable_transcript_reuse(db, actor)
+        visit_id = visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )["visit_id"]
+        body = "来年から朝の準備を家族が手伝います。"
+        aid = _seed_transcript(db, actor, patient, visit_id, body)
+        ctx = {"staff_id": actor, "auth_method": "session"}
+        later, ended, inside = (
+            _insert_fact(db, actor, patient, visit_id, source_id=aid, body=body, starts_on=start, ends_on=end)["fact_id"]
+            for start, end in (("2027-01-01", ""), ("2026-11-01", "2026-12-09"), (DAY, DAY))
+        )
+        with homecare_store.transaction(db):
+            rec = visit_records.create_tx(
+                db, {"patient_id": patient, "visit_id": visit_id, "patient_specific": "合成の記録"}, actor=actor,
+            )
+
+        plan = followup.build_selective_reuse_plan(
+            db, patient_id=patient, visit_id=visit_id, fact_ids=[later, ended, inside], actor_context=ctx, allowed=None,
+        )
+        reasons = [{d["purpose"]: d["reason"] for d in item["destinations"]} for item in plan["items"]]
+        # これから始まる内容は、申し送りとしては残せる。
+        assert reasons == [
+            {"record": "outside_period", "carryover": None},
+            {"record": "outside_period", "carryover": "outside_period"},
+            {"record": None, "carryover": None},
+        ]
+
+        def save(fact_id):
+            with homecare_store.transaction(db):
+                return followup.record_selective_reuse_tx(
+                    db, patient_id=patient, visit_id=visit_id, fact_id=fact_id, purpose="record",
+                    target_id=rec["record_id"], target_version=rec["version"], field="adherence", start=0, end=len(body),
+                    operation_id=f"op-period-save-{fact_id:04d}", actor=actor, actor_context=ctx,
+                )
+
+        for fact_id in (later, ended):
+            with pytest.raises(ValueError, match="copy_not_allowed"):
+                save(fact_id)
+        saved = save(inside)
+        with homecare_store.transaction(db):
+            confirmed = visit_records.confirm_tx(
+                db, kit.REGISTRY, rec["record_id"], expected_version=saved["target_version"], actor=actor,
+            )
+        assert confirmed["status"] == "confirmed"
+    finally:
+        db.close()
+
+
 # ---- 4. VA46 (#1705): 変更時の影響範囲再確認 ----
 
 def test_va46_reconfirmations_exclude_view_only_and_preserve_rx_reasons(tmp_path):
@@ -671,6 +728,53 @@ def test_va46_reconfirmations_exclude_view_only_and_preserve_rx_reasons(tmp_path
 
 
 # ---- 5. VA47 (#1706): 聞き残しの次回訪問質問戻し ----
+
+def test_a_promise_from_a_corrected_statement_is_checked_again_when_its_words_change(tmp_path):
+    db, _ = _connect_db(tmp_path, "corrected-promise.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        _enable_transcript_reuse(db, actor)
+        visit_id = visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )["visit_id"]
+        prefix, promise, tail = "えっと" * 6 + "では", "明日電話します。", "以上です。"
+        raw = prefix + promise + tail
+        aid = _seed_transcript(db, actor, patient, visit_id, raw)
+        ctx = {"staff_id": actor, "auth_method": "session"}
+
+        def correct(version, start, end, text):
+            with homecare_store.transaction(db):
+                curation.add_correction_tx(
+                    db, patient_id=patient, visit_id=visit_id, audio_id=aid, transcript_version=1, segment_n=0,
+                    char_start=start, char_end=end, action="correct", corrected_text=text, expected_version=version,
+                    operation_id=f"op-promise-corr-{version}", actor=actor, actor_context=ctx,
+                )
+
+        def to_check():
+            return [item["target_kind"] for item in followup.compute_change_reconfirmations(
+                db, patient_id=patient, visit_id=visit_id, audio_id=aid, actor_context=ctx, allowed=None,
+            )["items"]]
+
+        correct(0, 0, len(prefix), "では、")
+        fact = _insert_fact(
+            db, actor, patient, visit_id, source_id=aid, field="seg:0:c:1", body="では、" + promise + tail,
+            start=3, end=3 + len(promise),
+        )
+        with homecare_store.transaction(db):
+            followup.find_or_create_promise_link_tx(
+                db, patient_id=patient, visit_id=visit_id, fact_id=fact["fact_id"], target_kind="carryover",
+                summary="電話の約束", operation_id="op-promise-link-01", actor=actor, actor_context=ctx,
+            )
+        # 約束の外の訂正では、再確認を求めない。
+        correct(1, len(prefix + promise), len(raw), "終わりです。")
+        assert to_check() == []
+        correct(2, len(prefix), len(prefix) + 2, "来週")
+        assert to_check() == ["promise"]
+    finally:
+        db.close()
+
 
 def test_va47_next_questions_aggregation_manual_completion_and_no_auto_close(tmp_path):
     db, _ = _connect_db(tmp_path, "va47.db")

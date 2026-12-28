@@ -544,7 +544,7 @@ function hearingPanel(row, current) {
           loadingClinical = true;
           clinicalBody.replaceChildren(el("p", "会話由来の臨床照合を読み込んでいます…", "hc-quiet", {role: "status"}));
           try {
-            const txIds = loaded.items.filter(i => i.source_kind === "transcript" && !i.withdrawn).map(i => i.fact_id);
+            const txIds = loaded.items.filter(i => i.source_kind === "transcript" && !i.withdrawn && !i.replaced_by && !i.stale).map(i => i.fact_id);
             const firstTx = loaded.sources.find(s => s.source_kind === "transcript");
             const firstSegMatch = firstTx?.field?.match(/^seg:(\d+):/);
             const firstSegN = firstSegMatch ? Number(firstSegMatch[1]) : 0;
@@ -556,7 +556,7 @@ function hearingPanel(row, current) {
                 segment: firstSegN,
                 selections: JSON.stringify([{start: 0, end: firstLen, speaker: "unknown", subject: "patient"}]),
               }) : null],
-              ["claimCompare", "申告差異の比較", factParam ? () => api("hc/pharmacy/transcript-claims", {patient, visit, fact_ids: factParam}) : null],
+              ["claimCompare", "申告差異の比較", new Set(txIds).size > 1 ? () => api("hc/pharmacy/transcript-claims", {patient, visit, fact_ids: factParam}) : null],
               ["leftoverLink", "残薬の照合", txIds.length ? () => api("hc/pharmacy/transcript-leftover", {patient, visit, fact: txIds[0]}) : null],
               ["nightTimeline", "夜間頓用の時系列照合", factParam ? () => api("hc/pharmacy/transcript-night-prn", {patient, visit, fact_ids: factParam}) : null],
             ];
