@@ -1150,6 +1150,7 @@
 
 #### 導入前に前回のソフト選択と実際に使うPythonのSQLiteを確認
 
+- MacでSQLiteの安全条件を満たさないときは、導入を止め、対象のPythonの場所と対処方法を表示します。
 - 事前確認と本導入で同じ追加ソフトを対象にします。確認中に記録された選択が変われば、ソフトの準備を始めません。
 - 既存のPythonを使い続けるときはその環境を確認します。環境を作り直すときは退避前と作成後に確認し、本体と同じSQLiteの判定を使います。
 - 根拠: install.sh、deployment/install/runtime.sh、tests/meta/test_install_sh_standalone.py
