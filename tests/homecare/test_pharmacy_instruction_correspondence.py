@@ -2,18 +2,24 @@
 from contextlib import contextmanager
 from copy import deepcopy
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+import homecare_auth
+from homecare_document_context import ContextError
+import homecare_document_lifecycle as lifecycle
+import homecare_document_pipeline as pipeline
 import homecare_documents
 import homecare_organizations as organizations
 from homecare_store import Conflict, audit, transaction
-from homecare_testkit import REGISTRY
+from homecare_testkit import REGISTRY, staff
 import pharmacy_api
+import pharmacy_change_documents as change_documents
 import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_comparison as comparison
 import pharmacy_dispensing_sources as documents
 import pharmacy_instruction_diff as diff
 from pharmacy_instructions import MAX_INSTRUCTIONS
+import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_session as session
 import pharmacy_records_reports as reports
@@ -40,15 +46,35 @@ def _course(order, *instructions):
     return {"lines": rows, "prep_groups": [], "mixes": [], "instructions": list(instructions)}
 
 
+def _timed_packing():
+    # 用法の全角・半角は比較では同じ。旧原本との照合では各行の表記が一致し、時点で2行を区別できる。
+    rows = [line("合成薬A錠５ｍｇ", pos, usage=usage, days=7, per_day=2, amount="2", portions=["1.5", "0.5"])
+            for pos, usage in enumerate(("合成用法１", "合成用法1"), 1)]
+    origin = {"lines": [dict(rp_no=row["rp_no"], drug_name=row["drug_name"], drug_code=row["drug_code"],
+                             code_system=row["code_system"], usage=row["usage"], days=row["days"],
+                             **row["dosage"], portion_codes=codes)
+                        for row, codes in zip(rows, (["C1", "C2"], ["C2", "C1"]), strict=True)]}
+    return {"lines": rows, "instructions": [_packing(1), _packing(2, method="excluded")]}, origin
+
+
 @contextmanager
-def _line_reads(db, expected):
-    before, reads = db.total_changes, []
-    db.set_trace_callback(lambda sql: reads.append(1) if "FROM pharmacy_prescription_lines " in sql else None)
+def _line_reads(db, expected, *, origins=None):
+    before, reads, papers = db.total_changes, [], []
+
+    def count(sql):
+        if "FROM pharmacy_prescription_lines " in sql:
+            reads.append(1)
+        if "FROM pharmacy_paper_prescriptions " in sql:
+            papers.append(1)
+
+    db.set_trace_callback(count)
     try:
         yield
     finally:
         db.set_trace_callback(None)
     assert db.total_changes == before and len(reads) == expected
+    if origins is not None:
+        assert len(papers) == origins
 
 
 _UNMATCHED = [{"prescription_position": 1, "unmatched_reason": "missing"},
@@ -154,6 +180,14 @@ class TestStoredInstructionCorrespondence(TestCase):
             "id": order["order_id"], "expected_version": order["version"], "step": order["step"], "action": "start"},
             actor=self.case.actor, registry=REGISTRY)["record"]
 
+    def confirmed_visit_report(self, day):
+        case = self.case
+        org = organizations.create(case.db, {"name": "合成医院", "kind": "medical"}, actor=case.actor)["organization_id"]
+        with transaction(case.db):
+            organizations.link_tx(case.db, {"patient_id": case.pid, "organization_id": org,
+                                  "relation": "physician", "started_on": day}, actor=case.actor)
+        return confirmed_report(case.db, REGISTRY, case.actor, case.pid, org, "合成の記録", day)["id"]
+
     def test_changed_drugs_agree_in_preview_visit_and_report_and_do_not_rewrite_a_confirmed_report(self):
         case, day = self.case, "2026-12-12"
         items = [_packing(1), _packing(2, method="excluded")]
@@ -174,11 +208,7 @@ class TestStoredInstructionCorrespondence(TestCase):
             changes, _, _ = visit_report._prescription_lines(case.db, Mock(), rx["prescription_id"], ("prescription_changes",))
         assert visit_report.NO_CHANGE not in changes and sum("変更あり" in row for row in changes) == 2
 
-        org = organizations.create(case.db, {"name": "合成医院", "kind": "medical"}, actor=case.actor)["organization_id"]
-        with transaction(case.db):
-            organizations.link_tx(case.db, {"patient_id": case.pid, "organization_id": org,
-                                  "relation": "physician", "started_on": day}, actor=case.actor)
-        key = confirmed_report(case.db, REGISTRY, case.actor, case.pid, org, "合成の記録", day)["id"]
+        key = self.confirmed_visit_report(day)
 
         def frozen():
             return case.db.execute("SELECT values_json,binding_json,header_json,digest FROM document_versions "
@@ -193,6 +223,85 @@ class TestStoredInstructionCorrespondence(TestCase):
         assert reports.instruction_summary_for_visit(case.db, case.pid, day, section="visit_sheet") is None
         status, = pharmacy_api.read(case.db, "report-status", {"from": day, "to": day}, registry=REGISTRY)["items"]
         assert "instruction_summary" not in status and frozen() == saved
+
+    def legacy_packing(self, day):
+        case = self.case
+        course, origin = _timed_packing()
+        rx = case.save(self.request(day, course))
+        key = rx["prescription_id"]
+        with transaction(case.db):
+            paper.save_paper_origin_tx(case.db, key, 1, case.pid, case.actor, origin)
+        assert all("portion_codes" not in row for row in rx["lines"])
+        return prescriptions.prescription(case.db, key)
+
+    def test_stored_timings_need_no_paper_read_and_ambiguous_paper_rows_do_not_change_evidence(self):
+        case = self.case
+        course, origin = _timed_packing()
+        modern = case.save(self.request("2026-12-01", course, paper_origin=origin))
+        assert all(row.get("portion_codes") for row in modern["lines"])
+        plain = case.save(self.request("2026-12-02", _course("B")))
+        ids = {rx["prescription_id"] for rx in (modern, plain)}
+        with _line_reads(case.db, 1, origins=0):
+            assert set(visit_report.prescription_contents(case.db, ids)) == ids
+
+        # 原本のどちらの行か決められなければ、その時点は書面にも根拠にも使わない。
+        key = case.save(self.request("2026-12-03", {"lines": course["lines"][:1]}))["prescription_id"]
+        before = visit_report.PRESCRIPTION.observe(case.db, key)
+        origin["lines"][1]["usage"] = origin["lines"][0]["usage"]
+        with transaction(case.db):
+            paper.save_paper_origin_tx(case.db, key, 1, case.pid, case.actor, origin)
+        with _line_reads(case.db, 1, origins=1):
+            assert visit_report.PRESCRIPTION.observe(case.db, key) == before
+
+    def test_paper_only_timing_changes_on_either_side_block_confirmation_until_regenerated(self):
+        case, day = self.case, "2026-12-12"
+        self.enterContext(patch("pharmacy_drug_search.config", return_value={}))
+        prior, current = self.legacy_packing("2026-12-01"), self.legacy_packing(day)
+        key = self.confirmed_visit_report(day)
+        saved = homecare_documents.version(case.db, REGISTRY, key, 1)
+        assert visit_report.NO_CHANGE in saved["values"]["prescription_changes"]
+        with transaction(case.db):
+            draft = lifecycle.start_correction_tx(case.db, REGISTRY, key, "合成の訂正",
+                                                  expected_version=saved["version"], actor=case.actor)
+
+        def confirm(document, *, actor=case.actor, allowed=None):
+            with transaction(case.db):
+                return lifecycle.confirm_tx(case.db, REGISTRY, key, expected_version=document["version"],
+                                            expected_digest=document["digest"], actor=actor, allowed=allowed)
+
+        current = self.correct(current, {"note": "合成の内部メモ"})
+        current = self.correct(current, {"paper_origin": {**current["paper_origin"], "expires_on": "2026-12-20"}})
+        assert homecare_documents.get(case.db, REGISTRY, key)["changed"] == []
+        for rx, fields, expected in ((current, {"prescription_changes", "prescription_list"}, 2),
+                                     (prior, {"prescription_changes"}, 0)):
+            edited = deepcopy(rx["paper_origin"])
+            for row in edited["lines"]:
+                row["portion_codes"].reverse()
+            updated = self.correct(rx, {"paper_origin": edited})
+            assert updated["lines"] == rx["lines"] and updated["instructions"] == rx["instructions"]
+            stale = homecare_documents.get(case.db, REGISTRY, key)
+            assert stale["changed"] == [[visit_report.PRESCRIPTION.code, rx["prescription_id"]]]
+            assert stale["problems"] == ["evidence_corrected"]
+            with self.assertRaisesRegex(ContextError, "evidence_corrected"):
+                confirm(draft)
+            with _line_reads(case.db, 1, origins=1):
+                reasons = change_documents.document_reasons(case.db, case.pid, [key])
+            assert {(r["field"], r["prescription_id"]) for r in reasons} == {(f, rx["prescription_id"]) for f in fields}
+            draft = pipeline.generate(case.db, REGISTRY, key, actor=case.actor)["document"]
+            changes = draft["values"]["prescription_changes"]
+            assert (visit_report.NO_CHANGE in changes) == (expected == 0)
+            assert sum("一包化" in text and "変更あり" in text for text in changes) == expected
+
+        clerk = staff(case.db, case.actor)["staff_id"]
+        with self.assertRaisesRegex(ValueError, "not_qualified"):
+            confirm(draft, actor=clerk)
+        with homecare_auth.bounded("clinical_draft"), self.assertRaisesRegex(ValueError, "auth_required"):
+            confirm(draft)
+        with _line_reads(case.db, 0, origins=0), self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            confirm(draft, allowed=set())
+        assert confirm(draft)["confirmed_version"] == 2
+        original = homecare_documents.version(case.db, REGISTRY, key, 1)
+        assert original["digest"] == saved["digest"] and original["values"] == saved["values"]
 
     def test_each_order_compares_its_own_working_edition_after_a_move_and_a_correction(self):
         case = self.case

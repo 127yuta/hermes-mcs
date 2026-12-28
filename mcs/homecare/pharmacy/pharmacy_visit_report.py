@@ -18,6 +18,7 @@ import pharmacy_directions as directions
 from pharmacy_hearing_evidence import HEARING, report_fields, shareable
 import pharmacy_instruction_diff as instruction_diff
 import pharmacy_instruction_store as instruction_store
+import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as records_reports
 import pharmacy_report_shorten as shorten
@@ -76,8 +77,30 @@ def _visit_day(db, visit_id):
 _CONTENT_LINE_FIELDS = tuple(field for field in prescriptions.LINE_FIELDS if field not in ("started_on", "ended_on"))
 
 
+def _include_paper_timings(db, contents):
+    """旧形式の明細にない時点だけを、書面と同じ行の対応で根拠に加える。"""
+    dosage_index = _CONTENT_LINE_FIELDS.index("dosage")
+
+    def needs_origin(row):
+        raw = row[dosage_index]
+        dose = json.loads(raw) if raw else None
+        return dose and dose.get("portions") and not dose.get("portion_codes")
+
+    ids = [key for key, (_, _, content) in contents.items() if any(map(needs_origin, content["lines"]))]
+    for key, origin in paper.load_paper_origins(db, ids).items():
+        content = contents[key][2]
+        # 同じ薬が複数行あるときの曖昧さも判定するため、照合には処方の全行を渡す。
+        lines = [prescriptions._line(dict(zip(_CONTENT_LINE_FIELDS, row, strict=True)), for_review=True)
+                 for row in content["lines"]]
+        codes = paper.registered_codes({"lines": lines, "paper_origin": origin})
+        additions = [[pos, slots] for pos, (line, slots) in enumerate(zip(lines, codes, strict=True), 1)
+                     if not line.get("portion_codes") and any(slots)]
+        if additions:
+            content["paper_timings"] = additions
+
+
 def prescription_contents(db, ids):
-    """書面に関わる保存列だけを処方ごとにまとめる。メモ、服用期間の確定、書面の組立ては含めない。"""
+    """書面に関わる保存列と紙から補った時点を処方ごとにまとめる。メモや服用期間の確定は含めない。"""
     if not ids:
         return {}
     args = (json.dumps(sorted(ids)),)
@@ -107,6 +130,7 @@ def prescription_contents(db, ids):
         for row in db.execute(f"SELECT prescription_id,{columns} FROM pharmacy_prescription_{table} "
                               f"{scope} ORDER BY prescription_id,{order}", args):
             result[row[0]][2][field].append(list(row[1:]))
+    _include_paper_timings(db, result)
     return result
 
 
