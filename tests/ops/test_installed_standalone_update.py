@@ -12,6 +12,7 @@ import sys
 import pytest
 
 import mcs_util
+import service_runtime_gate
 import update_apply
 import update_discovery
 import update_planning
@@ -204,16 +205,20 @@ def test_installed_guide_runs_real_apply_and_reinstall_with_fixed_sha(
     assert config.read_bytes() == before
 
 
-@pytest.mark.parametrize('entry,options', [
-    ('plan', []),
-    ('guide', []),
-    ('apply', []),
-    ('apply', ['--reinstall']),
-    ('apply', ['--reinstall', '--install-arg=--no-recovery']),
+@pytest.mark.parametrize('route,entry,options', [
+    ('reinstall', 'plan', []),
+    ('reinstall', 'guide', []),
+    ('reinstall', 'apply', []),
+    ('reinstall', 'apply', ['--reinstall']),
+    ('reinstall', 'apply', ['--reinstall', '--install-arg=--no-recovery']),
+    ('apply', 'plan', []),
+    ('apply', 'apply', ['--reinstall']),
+    ('apply', 'apply', ['--reinstall', '--install-arg=--no-recovery']),
 ])
 def test_installed_reinstall_requires_recovery_python_repair_before_apply(
-        updater, monkeypatch, tmp_path, capsys, entry, options):
-    launcher, repo, base, _, config, installs, seen = _guide_world(updater, monkeypatch, tmp_path, True)
+        updater, monkeypatch, tmp_path, capsys, route, entry, options):
+    launcher, repo, base, _, config, installs, seen = _guide_world(
+        updater, monkeypatch, tmp_path, route == 'reinstall')
     before = config.read_bytes()
     monkeypatch.setattr(update_planning.service_management, 'recovery_repair_pending', lambda *_a, **_kw: True)
     monkeypatch.setattr(launcher, '_run_updater', lambda *_a, **_kw: pytest.fail('must stop before apply'))
@@ -224,13 +229,39 @@ def test_installed_reinstall_requires_recovery_python_repair_before_apply(
     output = capsys.readouterr().out
     if entry == 'plan':
         report = json.loads(output)
-        assert rc == 0 and report['route'] == 'reinstall'
+        assert rc == 0 and report['route'] == route
         assert report['reinstall_requires_recovery_repair'] is True
         assert 'mcs update plan' in str(report['notes'])
     else:
         assert rc == 1
     assert '復旧用 Python 修復手順' in output and '--no-recovery' not in output
     assert [argv[2] for argv in seen] == ['plan'] and not installs
+    assert _git(repo, 'rev-parse', 'HEAD').stdout.strip() == base and config.read_bytes() == before
+
+
+@pytest.mark.parametrize('install_args', [(), ('--no-recovery',)])
+@pytest.mark.parametrize('reinstall_required', [False, True])
+def test_installed_reinstall_rechecks_recovery_python_after_plan(
+        updater, monkeypatch, tmp_path, capsys, reinstall_required, install_args):
+    _launcher, repo, base, target, config, installs, _seen = _guide_world(
+        updater, monkeypatch, tmp_path, reinstall_required)
+    report = updater.plan('v1.2.0')
+    assert report['route'] == ('reinstall' if reinstall_required else 'apply')
+    assert report['reinstall_requires_recovery_repair'] is False
+
+    # The fixture's synthetic watchdog still selects the previous Python.
+    cfg = json.loads(config.read_text())
+    cfg['recovery_python'] = str(tmp_path / 'replacement/bin/python3')
+    config.write_text(json.dumps(cfg))
+    before = config.read_bytes()
+    monkeypatch.setattr(service_runtime_gate, 'recovery_owned', lambda **_kwargs: True)
+    assert update_apply._apply_runtime_gate_errors(cfg, False, ()) == []
+    monkeypatch.setattr(update_apply, 'acquire_update_lock', lambda: pytest.fail('reached update lock'))
+    assert updater.apply('v1.2.0', target, None, base_sha=base, reinstall=True, install_args=install_args) == 1
+    output = capsys.readouterr().out
+    assert '復旧用 Python 修復手順' in output and 'mcs update plan' in output
+    assert '--no-recovery' not in output
+    assert not Path(updater.STATE_PATH).exists() and not installs
     assert _git(repo, 'rev-parse', 'HEAD').stdout.strip() == base and config.read_bytes() == before
 
 
@@ -243,6 +274,16 @@ def test_external_standalone_plan_keeps_the_explicit_recovery_repair_option(upda
     assert 'installed_standalone_update' not in report and report['route'] == 'reinstall'
     assert report['reinstall_requires_recovery_repair'] is True
     assert '--install-arg=--no-recovery' in str(report['notes'])
+    cfg = mcs_util.load_config()
+    assert '--install-arg=--no-recovery' in str(update_apply._apply_runtime_gate_errors(cfg, True, ()))
+    assert update_apply._apply_runtime_gate_errors(cfg, True, ('--no-recovery',)) == []
+
+
+def test_installed_reinstall_keeps_explicit_opt_out_without_watchdog(updater, monkeypatch, tmp_path):
+    monkeypatch.delenv('MCS_UPDATE_REPO', raising=False)
+    cfg = {'runtime_mode': 'standalone', 'recovery_python': str(tmp_path / 'recovery/bin/python3')}
+    (tmp_path / 'runtime/agents/org.mcs.recovery.plist').unlink()
+    assert update_apply._apply_runtime_gate_errors(cfg, True, ('--no-recovery',)) == []
 
 
 @pytest.mark.parametrize('extra', [[], ['--install-arg=--no-recovery']])

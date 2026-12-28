@@ -57,6 +57,7 @@ from update_lifecycle_context import (
     _service_paths,
     _stop_update_child,
 )
+from update_planning import INSTALLED_REINSTALL_REPAIR_GUIDANCE
 from update_preflight import (
     _candidate_args_valid,
     _check_environment,
@@ -476,12 +477,17 @@ def _apply_runtime_gate_errors(cfg: dict, reinstall: bool,
                                install_args: tuple) -> list:
     """Return the runtime gate errors that block apply before any mutation."""
     # the old interpreter is allowed here: post-merge migrates it (1.0.18)
-    runtime_errors = service_management.runtime_gate_errors(cfg, repair_recovery=True, update_repo=REPO, allow_runtime_migration=True, paths=_service_paths())
-    if reinstall and "--no-recovery" not in install_args \
-            and service_management.recovery_repair_pending(cfg, paths=_service_paths()):
-        # install.sh stops on that drift after merge; services repairs it
-        runtime_errors.append("recovery_runtime: selection repair pending — "
-                              "add --install-arg=--no-recovery")
+    paths = _service_paths()
+    runtime_errors = service_management.runtime_gate_errors(
+        cfg, repair_recovery=True, update_repo=REPO, allow_runtime_migration=True, paths=paths)
+    if reinstall and service_management.recovery_repair_pending(cfg, paths=paths):
+        # Recheck at apply time. Only the external standalone updater can defer
+        # an existing watchdog's repair to post-merge services with --no-recovery.
+        if cfg.get("runtime_mode") == "standalone" and not os.environ.get("MCS_UPDATE_REPO"):
+            runtime_errors.append("recovery_runtime: " + INSTALLED_REINSTALL_REPAIR_GUIDANCE)
+        elif "--no-recovery" not in install_args:
+            runtime_errors.append("recovery_runtime: selection repair pending — "
+                                  "add --install-arg=--no-recovery")
     return runtime_errors
 
 

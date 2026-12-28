@@ -55,6 +55,11 @@ from update_repository import (
 )
 
 INSTALLED_STANDALONE_UPDATE_VERSION = 2
+INSTALLED_REINSTALL_REPAIR_GUIDANCE = (
+    "復旧監視に使う Python が設定と一致するか確認できません。"
+    "再導入する場合は、担当者に docs/guides/UPGRADE_AGENT.md の復旧用 Python 修復手順を依頼し、"
+    "修復後に mcs update plan で再確認してください。"
+)
 
 
 def _installed_standalone_contract(cfg):
@@ -239,7 +244,9 @@ def _plan(tag, cfg, state, current, target_sha, *, candidate: bool = False) -> d
     recovery_changed = not noop and _git(
         ["diff", "--quiet", "HEAD", tag, "--", "deployment/recovery"]
     ).returncode != 0
-    repair_pending = bool(reinstall and service_management.recovery_repair_pending(cfg, paths=_service_paths()))
+    # The installed launcher also accepts an explicit --reinstall on an apply plan.
+    repair_pending = bool((reinstall or installed)
+                          and service_management.recovery_repair_pending(cfg, paths=_service_paths()))
     return {
         "route": route, "current": current,
         "target": {"tag": tag, "sha": target_sha},
@@ -292,9 +299,7 @@ def _recovery_notes(cfg, blockers, repair_pending, installed=False) -> list[str]
                      " merge 後の services が置き換えます")
     if repair_pending:
         if installed:
-            notes.append("復旧監視に使う Python が設定と一致するか確認できません。"
-                         "担当者に docs/guides/UPGRADE_AGENT.md の復旧用 Python 修復手順を依頼し、"
-                         "修復後に mcs update plan で再確認してください。")
+            notes.append(INSTALLED_REINSTALL_REPAIR_GUIDANCE)
         else:
             notes.append("recovery_python と配備済み watchdog が不一致 — apply に"
                          " --install-arg=--no-recovery を付けます（merge 後の services が置き換えます）")
