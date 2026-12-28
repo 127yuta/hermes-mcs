@@ -476,6 +476,12 @@ const checkIndependentForecast = () => withCheck(async ({hc, calls, show, answer
   answers[trend] = () => ({patient_id: 7, expected: null, correctable: [], comparison_basis: basis});
   assert.doesNotMatch(content(await show()), /処方が変わったため|次回処方の見込みを読み込めませんでした/);
   sheet.prescription_diff.evidence = [];
+  sheet.prescription_diff.state = "unreadable_direction";
+  sheet.prescription_diff.comparison_basis = basis;
+  const unreadable = await show();
+  assert.doesNotMatch(content(unreadable), /処方が変わったため|次回処方の見込みを読み込めませんでした/);
+  answers[trend] = () => ({patient_id: 7, expected: null, comparison_basis: null});
+  assert.match(content(await show()), /処方が変わったため/);
   answers[trend] = () => {throw Object.assign(new Error(), {code: "bad_scope"});};
   const revoked = await show();
   assert.match(content(revoked), /閲覧範囲が変わりました/);

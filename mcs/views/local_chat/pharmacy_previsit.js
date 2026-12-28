@@ -273,7 +273,7 @@ function previsitForecast(patientId, sheet, current, readPart, refresh = null) {
       return {sheet, expected_failed: error};
     }
     if (data?.patient_id !== patientId || !Object.hasOwn(data, "expected")) throw new Error();
-    const basis = sheet.prescription_diff.evidence[0];
+    const basis = sheet.prescription_diff.comparison_basis ?? sheet.prescription_diff.evidence[0];
     const hasBasis = Object.hasOwn(data, "comparison_basis");
     const source = hasBasis ? data.comparison_basis :
       basis && data.correctable?.find(row => row.prescription_id === basis.prescription_id);

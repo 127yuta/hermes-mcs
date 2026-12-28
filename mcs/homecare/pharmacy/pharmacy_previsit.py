@@ -57,7 +57,8 @@ def sheet(db, patient_id, *, diff_only=False, primary=False, target=None):
     try:
         diff_section = _prescription_diff(db, patient_id)
     except pharmacy_directions.UnreadableDirection:
-        diff_section = {"items": [], "state": "unreadable_direction", "evidence": [], "unchosen": None}
+        diff_section = {"items": [], "state": "unreadable_direction", "evidence": [], "unchosen": None,
+                        "comparison_basis": copying.comparison_basis(db, patient_id)}
     if diff_only:
         return {"patient_id": patient_id, "prescription_diff": diff_section}
     # The interactive view reads forecast_details independently. The original complete API

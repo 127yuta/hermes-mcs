@@ -87,6 +87,8 @@ def test_unreadable_directions_are_not_daily_courses(desk, stored):
     assert days[pid] is None and days[other]["expected"] == "2026-12-04"
     sheet = previsit.sheet(db, pid)
     assert sheet["prescription_diff"]["state"] == "unreadable_direction" and sheet["expected_next"] is None
+    assert sheet["prescription_diff"]["comparison_basis"] == {"prescription_id": rid, "version": 1}
+    assert expected.forecast_details(db, pid)["comparison_basis"] == sheet["prescription_diff"]["comparison_basis"]
     listing = prep.overdue(db, "2026-12-05")
     assert [item["patient_id"] for item in listing["patients"]] == [other]
     assert [item["patient_id"] for item in listing["uncomputable"]] == [pid]
