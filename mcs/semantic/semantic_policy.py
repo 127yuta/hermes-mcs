@@ -93,8 +93,8 @@ RETIRE_PROGRESS_KINDS = tuple(sorted(LOCAL_MODEL_GATED_KINDS | {
     KIND_COVERAGE, KIND_REPAIR, KIND_SUMMARY_FORMAT_REPAIR}))
 
 MODES = ("off", "shadow", "assist", "enforce")
-# Judge implementations for the Jev-shaped checks. ``jev`` is the TypeSafe
-# external API; ``local`` is the opt-in local LLM evaluator (LP7).
+# Judge implementations for the Jev-shaped checks. TypeSafe's Jev is external.
+# With no explicit judge, mode or Jev key, default_judge selects the local LLM.
 JUDGES = ("jev", "local")
 # Which extraction path produces the fact set consumed downstream.
 # "legacy" keeps the v1 extractor authoritative; "shadow" runs the
