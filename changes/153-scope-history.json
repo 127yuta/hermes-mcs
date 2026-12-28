@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "リリース前の照合で、履歴のIssue番号とPR番号を区別",
+  "summary": "コミットの件名末尾にある番号がGitHubのIssueを指すと確認できた場合、その番号を未確認のPRとして扱わなくなります。明示的なマージと既知のPRは引き続き照合が必要です。",
+  "upgrade": "既存の入力形式をそのまま使えます。過去のIssueを区別する場合だけ、scope.historical_references にGitHubで取得した型・番号・URLを指定してください。確認できない番号は従来どおりPRの照合対象に残ります。",
+  "details": [
+    "履歴の照合にはGitHubの issueOrPullRequest が返す __typename、number、url を使います。対象リポジトリや番号との不一致、重複、照合資料との矛盾があればリリース判定を止めます。",
+    "履歴のために調べたIssueを今回の対象一覧に追加したり、今回の変更やレビューの根拠に使ったりしません。"
+  ],
+  "refs": [
+    "scripts/development/release_readiness_scope.py",
+    "scripts/development/release_readiness_git.py",
+    "tests/release/test_release_readiness_scope.py"
+  ]
+}
