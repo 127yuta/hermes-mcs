@@ -493,6 +493,27 @@ async function usageFollowsTheLatestCorrection() {
   });
 }
 
-module.exports = [usageFollowsTheLatestCorrection, comparesOnlyTwoOrMoreStatements, reservedRecord, reservedDuringReview, reservedAfterRead, peopleScopeAndReturn, clearDateErrorOnStartChange, pickTwo, compareTwo,
+async function unavailableNightFactIsReadAgain() {
+  await withHearing(async ({h, panel}) => {
+    h.answers["hc/pharmacy/transcript-leftover"] = () => null;
+    h.answers["hc/pharmacy/transcript-night-prn"] = () => ({timeline: [], unavailable: [{fact_id: 31, reason: "source_unavailable"}]});
+    const details = [...panel.querySelectorAll("details")].find(node => content(node).trim().startsWith("会話からの臨床整理"));
+    details.open = true;
+    await details.ontoggle();
+    await settle();
+    const lists = () => h.reads.filter(read => JSON.stringify(read).includes('"hc/pharmacy/hearings"')).length;
+    const before = lists();
+    await button(details, "最新の内容を読み込む").onclick();
+    await settle();
+    assert.equal(lists(), before + 1);
+  }, (source, data) => {
+    data.items = [{fact_id: 31, version: 1, visit_id: 7, patient_id: 1, visit_date: "2026-12-10",
+      source_kind: "transcript", source_id: 8, source_version: 1, field: "seg:0:c:0", quote: "合成の発言", start: 0, end: 5,
+      speaker: "patient", speaker_name: "", subject: "patient", subject_name: "", kind: "statement", certainty: "direct",
+      observed_on: "", starts_on: "", ends_on: "", purposes: ["record"], withdrawn: 0, targets: []}];
+  });
+}
+
+module.exports = [unavailableNightFactIsReadAgain, usageFollowsTheLatestCorrection, comparesOnlyTwoOrMoreStatements, reservedRecord, reservedDuringReview, reservedAfterRead, peopleScopeAndReturn, clearDateErrorOnStartChange, pickTwo, compareTwo,
   correctionPurposes, missingReply, retireHearing, memoChanged, memoOwnsSources, foldedUncertainSave].map(test =>
   whenPharmacy(collected("聞き取りの部分選択・再確認 " + test.name, test)));

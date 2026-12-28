@@ -670,10 +670,22 @@ function transcriptNightPrnPanel(data, options = {}) {
     body.append(tr);
   }
 
-  const nodes = [summaryBox, safetyNote, status];
-  if ((data?.timeline || []).length) {
+  const unavailableCount = (data?.unavailable || []).length;
+  const hasRows = Boolean((data?.timeline || []).length);
+  const nodes = [];
+  if (unavailableCount) {
+    // 確認できない聞き取りを「0回」「記録なし」と見せない。
+    nodes.push(el("div", null, "state-note", {role: "status"},
+      el("p", `確認できない聞き取りが${unavailableCount}件あります。訂正・撤回されたか、元の会話を確認できません。${hasRows ? "次の回数と件数には含まれていません。" : ""}`),
+      typeof options.onRefresh === "function"
+        ? el("button", "最新の内容を読み込む", "text-button", {type: "button", onclick: () => options.onRefresh()})
+        : null));
+  }
+  if (hasRows || !unavailableCount) nodes.push(summaryBox);
+  nodes.push(safetyNote, status);
+  if (hasRows) {
     nodes.push(table);
-  } else {
+  } else if (!unavailableCount) {
     nodes.push(el("p", "照合対象の夜間頓用・症状記録はまだありません。", "hc-quiet"));
   }
 

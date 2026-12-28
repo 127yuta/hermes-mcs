@@ -603,6 +603,7 @@ function hearingPanel(row, current) {
                 leftoverLink: resolved.leftoverLink,
                 nightTimeline: resolved.nightTimeline,
                 onSaved: () => refresh(),
+                nightOptions: {onRefresh: () => refresh()},
               }));
             } else if (!failedLabels.length) {
               nodes.push(el("p", "表示できる会話由来の臨床照合はありません。", "hc-quiet"));

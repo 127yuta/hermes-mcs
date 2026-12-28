@@ -264,7 +264,32 @@ async function checkNightPrnTimelinePanel() {
   }
 }
 
+async function checkNightPanelTellsUnavailableFromEmpty() {
+  let refreshed = 0;
+  const night = (timeline, unavailable) => sandbox.transcriptNightPrnPanel({
+    patient_id: 7, visit_id: 41, timeline, unavailable,
+    usage_summary: {reported_usage_count: timeline.length, repost_count: 0, deferred_count: 0, unlinked_count: 0},
+  }, {onRefresh: () => {refreshed++;}});
+  const row = {fact_id: 30, link_id: 12, speaker: "patient", quote: "午前2時に合成頓用BBを1錠飲んだ",
+    category: "usage_report", link_state: "linked", event_key: "night-1", time_certainty: "unknown", counts_as_usage: true};
+  const gone = [{fact_id: 31, reason: "source_unavailable"}];
+
+  const none = night([], gone);
+  assert.match(content(none), /確認できない聞き取りが1件あります/);
+  assert.doesNotMatch(content(none), /まだありません|0回/);
+  button(none, "最新の内容を読み込む").onclick();
+  assert.equal(refreshed, 1);
+
+  const some = content(night([row], gone));
+  assert.match(some, /確認できない聞き取りが1件あります[\s\S]*含まれていません[\s\S]*1回/);
+
+  const empty = content(night([], []));
+  assert.match(empty, /0回[\s\S]*まだありません/);
+  assert.doesNotMatch(empty, /確認できない聞き取り/);
+}
+
 module.exports = [
+  whenPharmacy(collected("VA43 transcriptNightPrnPanel unavailable facts", checkNightPanelTellsUnavailableFromEmpty)),
   whenPharmacy(collected("VA40 transcriptUsageContextPanel", checkUsageContextPanel)),
   whenPharmacy(collected("VA41 transcriptClaimComparePanel ready and held", checkClaimComparePanelReadyAndHeld)),
   whenPharmacy(collected("VA42 transcriptLeftoverLinkCard separation", checkLeftoverLinkCardSeparation)),
