@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 
-from ledger_semantic_sources import DISPATCH_RECHECK_KEY, UNSENT_DEFERS_KEY as PAYLOAD_KEY, reset_unsent_defers as reset
+from ledger_semantic_sources import DISPATCH_RECHECK_KEY, UNSENT_DEFERS_KEY as PAYLOAD_KEY, reset_unsent_defers
 from mcs_util import loads_dict, payload_hash
 import semantic_transport
 
@@ -94,6 +94,11 @@ def binding_digest(payload: dict) -> str:
     payload_hash と同じ値になる。"""
     return payload_hash({key: value for key, value in payload.items()
                          if key not in (PAYLOAD_KEY, DISPATCH_RECHECK_KEY)})
+
+
+def reset(payload: dict) -> None:
+    """Reset both defer markers for a new retry command."""
+    reset_unsent_defers(payload)
 
 
 def recheck_available(payload: dict, execution: str) -> bool:
