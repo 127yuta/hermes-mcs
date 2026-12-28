@@ -449,11 +449,16 @@ async function checkInstallSettings() {
       search.value = "文書の表し方";
       search.oninput();
       assert.equal(found.querySelector("button"), null, "a hidden card is not a search destination");
-      search.oncompositionstart();
+      search.value = "訪問予定";
+      search.oninput();
+      assert.match(content(found), /訪問予定/);
+      search.dispatchEvent(new StubEvent("compositionstart"));
       search.value = "電話";
       search.oninput({isComposing: true});
       assert.equal(found.hidden, true);
-      search.oncompositionend();
+      search.dispatchEvent(new StubEvent("compositionend"));
+      assert.equal(found.hidden, false);
+      assert.doesNotMatch(content(found), /訪問予定/);
       assert.match(content(found), /事業所情報　代表電話/);
       assert.match(content(jump), /事業所情報.*訪問予定/s);
       assert.equal([...jump.querySelectorAll("option")].filter(item => item.textContent === "事業所情報").length, 1);

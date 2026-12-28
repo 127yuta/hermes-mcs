@@ -290,8 +290,8 @@ function officeSettingsWorkspace(current, daily, links, controls, stamp) {
     for (const [, node] of choices) visibility.observe(node, {attributes: true, attributeFilter: ["hidden"]});
     current.signal?.addEventListener("abort", () => visibility.disconnect(), {once: true});
   }
-  search.oncompositionstart = () => {composing = true; found.hidden = true;};
-  search.oncompositionend = () => {composing = false; find();};
+  search.addEventListener("compositionstart", () => {composing = true; found.hidden = true;});
+  search.addEventListener("compositionend", () => {composing = false; find();});
   search.oninput = event => {if (!event?.isComposing) find();};
   search.onkeydown = event => {
     if (event.key === "Enter" && !composing && !event.isComposing && event.keyCode !== 229) {
