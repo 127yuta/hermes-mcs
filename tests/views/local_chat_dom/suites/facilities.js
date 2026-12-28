@@ -1160,9 +1160,9 @@ async function checkInstallSettings() {
       assert.equal(posts.length, before + 2);
       assert.equal(run("installAccessState()"), undefined);
     }
-    // A second hold keeps forcing fresh reads on return. Do not consume
-    // the first refusal while the permission check still owns an older tab.
-    {
+    // Only outstanding changes need a fresh read on return. It must not
+    // hide a field the user has already focused in the meantime.
+    for (const outstanding of [false, true]) {
       enableBoth();
       const before = posts.length;
       let releaseSession, applied = false;
@@ -1182,20 +1182,32 @@ async function checkInstallSettings() {
       await enterSettings();
       await disable("stamps", "stamps.enabled");
       await disable("periodic", "periodic_summary.enabled");
+      if (!outstanding) {applied = true; periodic = false;}
       run("hcTurn()");
       const checking = enterSettings();
       await settle();
       assert.equal(typeof releaseSession, "function");
       await button(hc.page, "業務設定").onclick();
       const returning = open().onclick();
-      await settle();
+      await select("team");
+      const other = field("care_team_metadata");
+      other.focus();
+      late = true;
       releaseSession();
+      await settle();
+      assert.equal(panel().querySelector(".install-layout").hidden, false);
+      assert.equal(typeof late === "function", outstanding);
+      if (outstanding) late(settings());
+      late = null;
       await Promise.all([checking, returning]); await settle();
       assert.ok(/拒否.*別の変更.*選び直/.test(content(panel())), "the next view must keep the first refusal");
-      assert.equal(hc.summary, null);
+      assert.ok(other === document.activeElement && other === field("care_team_metadata"));
+      assert.equal(hc.summary, outstanding ? null : false);
       assert.equal(hc.stamps, true);
-      applied = true; periodic = false;
-      await button(panel(), "保存状態を確認").onclick(); await settle();
+      if (outstanding) {
+        applied = true; periodic = false;
+        await button(panel(), "保存状態を確認").onclick(); await settle();
+      }
       assert.equal(posts.length, before + 2);
       assert.equal(run("installAccessState()"), undefined);
     }

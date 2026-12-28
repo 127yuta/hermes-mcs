@@ -561,7 +561,11 @@ function installSettingsPanel(current, shortcuts) {
     if (!readable()) return;
     if (loading) return after ? loading.then(() => load(after)) : loading;
     const started = rosterRevision;
-    if (!snapshot || (!after && shownRevision !== started)) frame.hidden = toolbar.hidden = true;
+    // A queued refresh can start after the operator has already moved to
+    // another field. Let update() reconcile it without hiding its ancestor.
+    if (!snapshot || (!after && shownRevision !== started && !frame.contains(document.activeElement))) {
+      frame.hidden = toolbar.hidden = true;
+    }
     if (current()) message("配信元の設定を確認しています…");
     loading = api("hc/install-settings", {}, {signal: reconcile ? undefined : current.signal}).then(async data => {
       if (!readable()) return;
@@ -840,11 +844,13 @@ function installSettingsPanel(current, shortcuts) {
     const returning = box.hidden;
     box.hidden = false;
     if (!valid()) return;
-    if (returning && (shortcuts.stampPending?.() || installAccessState() || waiting.firstChild)) rosterRevision++;
+    if (returning && (shortcuts.stampPending?.() || pendingInstallAccess() || waiting.firstChild)) rosterRevision++;
     if (!snapshot) return load();
     if (shownRevision !== rosterRevision) return refreshOperators();
     toolbar.hidden = false;
     finder.refresh();
+    // A refusal already resolved in a hidden tab needs only its message.
+    if (returning && !loading && installAccessState()?.failures.size) return showAccessResult();
   }
   return {box, open, toolbar, operatorsChanged};
 }
