@@ -5,6 +5,10 @@
 # 初めて薬局でまちそいを使うとき
 #   このMacは1つの薬局専用です。初期設定で薬局の共有MCSアカウントを登録します。
 #   登録後は事業所・職種・共有MCSアカウントを切り替えられません。
+#   sh scripts/mcs install --survey  導入前に使う機能を1問ずつ選ぶ
+#   質問票は導入や設定の保存を行いません。導入用のオプションとは別に使います。
+#   CodexやClaude Codeで質問を読むときは --survey --json を指定します。
+#   Python 3.14 以上がない場合は docs/guides/SETUP_QUESTIONNAIRE.md を使ってください。
 #   sh scripts/mcs install --mode standalone --preflight  変更せずに事前確認
 #   sh scripts/mcs install --mode standalone --dry-run    事前確認と導入予定を表示
 #   sh scripts/mcs install --mode standalone              導入する
@@ -104,6 +108,18 @@ usage() {
         'AIエージェントに導入を依頼するときは、リポジトリURLを読み込ませた' \
         'セッションを動作確認まで維持してください。'
 }
+
+# Route the questionnaire before parsing install options or choosing a runtime.
+if [ "${1:-}" = --survey ]; then
+    shift
+    exec /bin/sh "$(dirname -- "$0")/scripts/mcs" setup survey install "$@"
+fi
+for _arg in "$@"; do
+    if [ "$_arg" = --survey ] || [ "$1" = survey ]; then
+        printf '%s\n' '質問票は sh scripts/mcs install --survey で開きます。導入用の指定は外してください。' >&2
+        exit 2
+    fi
+done
 
 # EOF is cancellation, never acceptance of a recommended action.
 choose() {

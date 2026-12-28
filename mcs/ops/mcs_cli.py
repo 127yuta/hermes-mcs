@@ -56,7 +56,10 @@ def _parser():
     parser = _JapaneseParser(
         prog="mcs", usage="mcs 操作 [オプション]",
         description="操作ごとの説明は mcs 操作 --help で確認できます。\n"
-                    "たとえば mcs setup --help で設定項目の一覧を表示します。\n\n" + guide)
+                    "たとえば mcs setup --help で設定項目の一覧を表示します。\n\n"
+                    "使う機能を1問ずつ選ぶ（変更なし）\n"
+                    "  mcs install --survey  新規導入前\n"
+                    "  mcs update survey     更新前\n\n" + guide)
     parser.add_argument("command", choices=tuple(name for group in _COMMANDS.values() for name in group),
                         metavar="操作", help=argparse.SUPPRESS)
     return parser
@@ -68,6 +71,14 @@ def main(argv: list[str] | None = None) -> int:
     forwarded = list(sys.argv[1:] if argv is None else argv)
     args = ap.parse_args(forwarded[:1])
     rest = forwarded[1:]
+    # A questionnaire never selects an installed runtime or starts the updater.
+    if args.command == "install" or (args.command == "update" and rest[:1] != ["developers"]):
+        survey = "--survey" if args.command == "install" else "survey"
+        if rest[:1] == [survey]:
+            import mcs_setup
+            return mcs_setup.main(["survey", args.command, *rest[1:]])
+        if "--survey" in rest or rest[:1] == ["survey"] or (args.command == "update" and "survey" in rest):
+            ap.guidance_error(f"質問票は mcs {args.command} {survey} で開きます。導入・更新用の指定は外してください。")
     if args.command == "install":
         os.execv("/bin/sh", ["/bin/sh", str(REPO / "install.sh"), *rest])
 
@@ -114,7 +125,8 @@ def main(argv: list[str] | None = None) -> int:
     # selects the one that owns the jobs, never whichever Python is on PATH.
     # Installer shims pin their actual interpreter, including custom Hermes homes.
     # The shipped guidance also works before a runtime is selected.
-    guide = args.command == "setup" and rest[:1] in (["guide"], ["survey"])
+    guide = ((args.command == "setup" and rest[:1] in (["guide"], ["survey"]))
+             or (args.command == "update" and rest in (["-h"], ["--help"])))
     if not guide and not os.environ.get("MCS_LIFECYCLE_PINNED"):
         try:
             python = mcs_runtime.python_executable(load_config())
@@ -181,10 +193,12 @@ def main(argv: list[str] | None = None) -> int:
             return developer_cli.main(rest[1:])
         case "update":
             update = _JapaneseParser(
-                prog="mcs update", description="更新する前に mcs update plan で変更内容を確認できます。")
+                prog="mcs update", description="mcs update survey で使う機能を1問ずつ選べます。設定の保存や更新は行いません。\n"
+                                               "更新する前に mcs update plan で変更内容を確認できます。")
             update.add_argument("phase", nargs="?", default="guide",
                                 choices=("guide", "status", "plan", "apply", "rollback"), metavar="操作",
                                 help="guide    対話形式の更新案内（既定）\n"
+                                     "survey   更新前の質問票を開く\n"
                                      "status   現在の版と更新履歴をこのMacで確認（JSON出力）\n"
                                      "plan     変更せず更新内容を確認（JSON出力）\n"
                                      "apply    更新を実行\n"
