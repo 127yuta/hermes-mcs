@@ -187,8 +187,37 @@ def approval_hash(state: dict, cfg: dict, meta) -> str:
     return payload_hash({"settings": state, "selection": selection_fingerprint(cfg, meta)})
 
 
+def _dictionary_admission(cfg, changes, actor):
+    """Recheck only staff dictionary selections, including an explicit detach.
+
+    The terminal already parsed the old and new files. Compare private bytes
+    with those exact pins without parsing two large dictionaries under lock.
+    A local CLI repair may still replace a broken manual selection.
+    """
+    if not isinstance(actor, str) or not actor.startswith("homecare:") or "drug_map" not in changes:
+        return None
+    import hashlib
+    import drug_map
+    import safe_io
+
+    pins = [pin for pin in (cfg.get("drug_map"), changes["drug_map"]) if pin is not None]
+
+    def check(*_):
+        try:
+            for pin in pins:
+                if drug_map.config_error(pin):
+                    raise ValueError
+                raw = safe_io.read_private_bytes(pin["path"], drug_map.MAX_BYTES)
+                if hashlib.sha256(raw).hexdigest() != pin["sha256"]:
+                    raise ValueError
+        except (OSError, ValueError):
+            raise ValueError("settings_changed") from None
+
+    return check
+
+
 def _publish(before_cfg: dict, after_hash: str, changes: dict, command_id: str,
-             model_provider=None) -> None:
+             model_provider=None, *, admission=None) -> None:
     """Save ``changes`` only over the approved base; an already published result is done."""
     import config_edit
     persistent, cfg, meta = read_current()
@@ -199,7 +228,8 @@ def _publish(before_cfg: dict, after_hash: str, changes: dict, command_id: str,
         return
     if current_hash != state_hash(before_cfg):
         raise ValueError("settings_changed")
-    _, errors = config_edit.apply(ordered_changes(changes), expected=cfg, origin="settings", command_id=command_id)
+    _, errors = config_edit.apply(ordered_changes(changes), expected=cfg, origin="settings",
+                                  command_id=command_id, admission=admission)
     if errors:
         raise ValueError("settings_config_invalid")
     published, _view, _meta = read_current()
@@ -209,10 +239,11 @@ def _publish(before_cfg: dict, after_hash: str, changes: dict, command_id: str,
 
 @contextmanager
 def _published_after_commit(before_cfg: dict, after_hash: str, changes: dict, command_id: str,
-                            model_provider=None):
+                            model_provider=None, *, admission=None):
     """Publish only once the receipt has committed; replay can finish an interrupted publish."""
     yield
-    _publish(before_cfg, after_hash, changes, command_id, model_provider)
+    checks = {"admission": admission} if admission is not None else {}
+    _publish(before_cfg, after_hash, changes, command_id, model_provider, **checks)
 
 
 def validated_state_and_view(cfg: dict, changes: dict, meta) -> tuple[dict, dict]:
@@ -271,6 +302,12 @@ def apply_tx(db, req: dict, filesystem_changes) -> tuple[str | None, dict]:
         return "settings_tenant_unverified", {}
     if changes and validate_config(trial)[0]:
         return "settings_invalid", {}
+    admission = _dictionary_admission(cfg, changes, req.get("actor"))
+    if admission is not None:
+        try:
+            admission()
+        except ValueError:
+            return "settings_changed", {}
     after_hash = state_hash(after_state)
     model_provider = None
     if meta is not None and changes.get("cloud_llm.model", object()) is None \
@@ -287,7 +324,8 @@ def apply_tx(db, req: dict, filesystem_changes) -> tuple[str | None, dict]:
                              "channel_id": scope.get("channel_id")}
     if changes:
         filesystem_changes.enter_context(
-            _published_after_commit(persistent, after_hash, changes, req["command_id"], model_provider))
+            _published_after_commit(persistent, after_hash, changes, req["command_id"], model_provider,
+                                    admission=admission))
     return None, {
         "cmd": CMD,
         "reason": req["reason"],
@@ -356,4 +394,5 @@ def replay_tx(db, receipt: dict, filesystem_changes) -> None:
         raise ValueError("settings_changed")
     filesystem_changes.enter_context(
         _published_after_commit(persistent, info["after"], info["changes"], receipt["command_id"],
-                                   info.get("model_unset_provider")))
+                                info.get("model_unset_provider"),
+                                admission=_dictionary_admission(cfg, info["changes"], receipt.get("actor"))))
