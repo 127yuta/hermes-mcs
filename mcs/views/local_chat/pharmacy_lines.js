@@ -1,4 +1,9 @@
 "use strict";
+
+function rxPeriodText(start, end) {
+  if (!start && !end) return "";
+  return `${start ? dayLabel(start) : ""}〜${end ? dayLabel(end) : ""}`;
+}
 // The prescription form and the product dictionary use different form codes.
 // Pharmacy collections still group lines by the existing kind for visit and period calculations.
 const RX_LINE_KINDS = {regular: "内服", prn: "頓用", topical: "外用", injection: "注射", other: "その他"};
@@ -101,7 +106,7 @@ const rxInstructionFlag = (label, value) => typeof value === "boolean" ? label +
 
 // Read the stored line references in this revision. Neither a repeated name nor a
 // component's array index identifies its prescription line.
-function rxInstructionTargets(targets, {lines = [], prep_groups = [], rp_numbers}, value) {
+function rxTargetLines(targets, {lines = [], prep_groups = [], rp_numbers}) {
   const labels = [], positions = new Set();
   for (const {scope, number} of targets) {
     if (scope === "line") {positions.add(number); continue;}
@@ -116,6 +121,12 @@ function rxInstructionTargets(targets, {lines = [], prep_groups = [], rp_numbers
       });
     }
   }
+  return {labels, positions};
+}
+
+function rxInstructionTargets(targets, rx, value) {
+  const {labels, positions} = rxTargetLines(targets, rx);
+  const {lines = []} = rx;
   const components = new Map((value.components || []).map(c => [c.line_no, c]));
   const drugs = [];
   for (const number of [...positions].sort((a, b) => a - b)) {

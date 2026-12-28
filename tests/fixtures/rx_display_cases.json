@@ -1,0 +1,147 @@
+{
+  "synthetic": true,
+  "baseline_sha": "b2ff21fd8104fd0458ec3d832ed0510e3f110cf5",
+  "legacy": {
+    "complex": {
+      "sha256": "eef5b99ffcec96fc663d1f3fa4073bff073dd145b5aaf8a841efe46aef3e4bf0",
+      "test": "tests/homecare/test_pharmacy_rx_complex_cases.py",
+      "ids": ["crush","half","decapsulate","tube","one_pack","separate","ointment","powder","liquid",
+        "self_injection","intermittent","infusion","home_nutrition","continuous","pca","alternate_days",
+        "weekdays","pause","alternating","increase_then_taper","unequal","prn","crush_mix_pack","two_sites","continuous_rescue"]
+    },
+    "entry": {
+      "sha256": "9f8585d217d137d9649460fdd3e1bde446db7adc0fa2e0b5731a182a2a39f549",
+      "test": "tests/homecare/test_rx_entry_comparison.py",
+      "ids": ["A","B","C","D","E7","E14","F","G","H","I","J"],
+      "conditions": 14, "observations": 56, "paired_trials": 0, "before_elapsed_ms": null
+    }
+  },
+  "conditions": {
+    "test": "node tests/views/local_chat_dom_checks.js --suite=rx_u09_u12",
+    "clock": "2026-12-20T10:15:00+09:00", "viewport": [1440,900], "version": 3,
+    "key": "L番号は各合成原本の通し行。名称や規格で再採番しない。修正先は対象行と欄で示す。",
+    "period": "明示のない開始日・終了日は未記載。日分や交付日で補わない。",
+    "counts": "同じ患者の処方件数、調剤作業件数の順。再送は同じ要求の結果。照合時に増える関連付けは別集計。",
+    "measurement": "スタブDOMの登録内容と指示を検査する。画面の幅は再現条件。折返し、実機の操作時間、DB件数はDOMでは未測定。失敗した検査は未測定に含めない。"
+  },
+  "writes_before_submit": 0,
+  "counts": {
+    "create": {"before":[0,0], "after":[1,1]},
+    "edit": {"before":[1,1], "after":[1,1]},
+    "link": {"before":[1,1], "after":[1,1]},
+    "resend": {"before":[1,1], "after":[1,1]},
+    "blocked": {"before":[1,1], "after":[1,1]}
+  },
+  "cases": {
+    "single": {
+      "profile":"tablet", "source":"manual", "role":"clerk", "goal":"create",
+      "steps":["1薬を手入力","時点の記載なしを確認","登録"], "fix":"L1.amount",
+      "rows":{"L1":{"rp":1,"slots":[],"show":["合成錠A","1日量 1錠","3日分"],"hide":["1回量","一包化"]}}
+    },
+    "sparse": {
+      "source":"manual", "role":"pharmacist", "goal":"edit",
+      "steps":["時点の異なる処方を開く","服用・投与で1回量と時点の記載を確認","調剤別から処方順に戻る"], "fix":"L2.single",
+      "manual_lines":[
+        {"name":"合成起床錠","amount":"0.5","single":"0.5","timings":["waking"]},
+        {"name":"合成夕錠","amount":"1","single":"1","timings":["evening"]},
+        {"name":"合成眠前錠","amount":"2","single":"","timings":["bedtime"]}
+      ],
+      "rows":{"L1":{"rp":1,"slots":["waking"],"single":"0.5錠","show":["合成起床錠","1日量・1回量 0.5錠"],"hide":["合成夕錠"]},
+              "L2":{"rp":2,"slots":["evening"],"single":"1錠","show":["合成夕錠","1日量・1回量 1錠"],"hide":["0.5錠"]},
+              "L3":{"rp":3,"slots":["bedtime"],"show":["合成眠前錠","1日量 2錠"],"hide":["1回量"]}}
+    },
+    "six": {
+      "entry":"D", "source":"manual", "role":"clerk", "goal":"create",
+      "steps":["3剤6薬を手入力","6行を確認","登録"], "fix":"L6.days",
+      "rows":{"L6":{"rp":3,"slots":["morning"],"show":["見本錠06 5mg","7日分"],"hide":["14日分"]}}
+    },
+    "partial": {
+      "entry":"B", "source":"handbook", "role":"clerk", "goal":"edit",
+      "steps":["登録済みの12薬を開く","4行目の規格を訂正","中断","復帰","訂正を保存"], "fix":"L4.drug_name",
+      "rows":{"L4":{"rp":2,"slots":["morning"],"show":["見本錠04 5mg"],"hide":["10mg"]},
+              "L9":{"rp":4,"slots":["morning"],"show":["14日分"],"hide":["7日分"]}}
+    },
+    "long": {
+      "entry":"F", "source":"handbook", "role":"pharmacist", "goal":"create",
+      "steps":["60薬を読む","2行目を包外","末尾2薬の混合を確認","登録"], "fix":"L2.pack_exclusion",
+      "groups":{"一包化1":[1],"包外（全時点）":[2],"混合1":[59,60]},
+      "rows":{"L1":{"rp":1,"slots":["morning"],"show":["一包化1"],"hide":["包外"]},
+              "L2":{"rp":1,"slots":["morning"],"show":["包外","吸湿"],"hide":["一包化"]},
+              "L60":{"rp":30,"slots":["morning"],"show":["0.125mg","混合1","1:1"],"hide":["包外"]}}
+    },
+    "crossRp": {
+      "entry":"E7", "source":"copy", "role":"pharmacist", "goal":"create",
+      "steps":["前回Do","別剤の2薬を同じ包に指定","対象を確認","登録"], "fix":"L3.one_pack",
+      "groups":{"一包化1　合成包甲":[1,3],"調剤グループの指定なし":[2,4,5,6]},
+      "rows":{"L1":{"rp":1,"slots":["morning"],"show":["合成包甲"],"hide":["別包"]},
+              "L2":{"rp":1,"slots":["morning"],"show":["見本錠02"],"hide":["合成包甲"]},
+              "L3":{"rp":2,"slots":["morning"],"show":["合成包甲"],"hide":["別包"]}}
+    },
+    "scoped": {
+      "complex":"unequal", "source":"rx", "role":"pharmacist", "goal":"create",
+      "steps":["処方箋を読む","別紙で時点を指定","朝の粉砕の未確認と夕の別包を確認","受付保存"], "fix":"L1.processing",
+      "rows":{"L1":{"rp":1,"slots":["morning","evening"],"show":["3錠","不均等 1錠・2錠"],"hide":["1回量 3錠"],
+        "marks":{"morning":{"show":["粉砕","未確認","2026-12-20","2026-12-22"],"hide":["別包","確認済み"]},
+                 "evening":{"show":["別包"],"hide":["粉砕","未確認","2026-12-20","2026-12-22"]}}}},
+      "instructions":[
+        {"show":["1行目 合成錠A","粉砕","薬剤師未確認","朝","適用開始 2026-12-20","適用終了 2026-12-22"],"hide":["夕","薬剤師確認済み"]},
+        {"show":["1行目 合成錠A","別包","夕"],"hide":["朝","粉砕"]}
+      ],
+      "baseline_gap":"旧時点表では加工・別包の時点を読めない。登録内容の指示ごとに対象、時点と期間を照合する。"
+    },
+    "strength": {
+      "entry":"A", "source":"handbook", "role":"clerk", "goal":"create",
+      "steps":["同じ名前の異なる規格を読む","規格と行順を照合","登録"], "fix":"L2.drug_name",
+      "rows":{"L1":{"rp":1,"slots":["morning"],"show":["合成同名錠 5mg"],"hide":["10mg"]},
+              "L2":{"rp":1,"slots":["morning"],"show":["合成同名錠 10mg"],"hide":[" 5mg"]}}
+    },
+    "sites": {
+      "complex":"two_sites", "source":"rx", "role":"pharmacist", "goal":"create",
+      "steps":["処方箋を読む","左右の部位とそれぞれの混合を照合","登録"], "fix":"L3.site",
+      "groups":{"混合1":[1,2],"混合2":[3,4]},
+      "rows":{"L1":{"rp":1,"slots":[],"show":["左腕","混合1","10g"],"hide":["右脚","混合2"],"caption":["左腕","10g"]},
+              "L3":{"rp":2,"slots":[],"show":["右脚","混合2","20g"],"hide":["左腕","混合1"],"caption":["右脚","20g"]}}
+    },
+    "powder": {
+      "complex":"powder", "source":"handbook", "role":"pharmacist", "goal":"create",
+      "steps":["手帳を読む","別紙の賦形量と仕上がり量を照合","登録"], "fix":"L2.excipient",
+      "rows":{"L2":{"rp":1,"slots":[],"show":["混合1","0.6g"],"hide":["0.3g"]}},
+      "instructions":[{"show":["賦形剤","0.3g","仕上がり","3.0g"],"hide":["3包"]}]
+    },
+    "prn": {
+      "complex":"prn", "source":"manual", "role":"clerk", "goal":"create",
+      "steps":["頓用を入力","使用条件と交付回数を確認","登録"], "fix":"L1.times",
+      "rows":{"L1":{"rp":1,"slots":[],"show":["1回量 1錠","合成条件Aの時","3回分"],"hide":["3日分","3時間"],
+        "caption":["合成条件Aの時","3回分","1回量 1錠"]}}
+    },
+    "pca": {
+      "complex":"continuous_rescue", "source":"rx", "role":"pharmacist", "goal":"edit",
+      "steps":["登録済みの持続注射を開く","別紙のPCAを追加","別剤の頓服と区別","訂正を保存"], "fix":"L1.basal_rate",
+      "rows":{"L1":{"rp":1,"slots":[],"show":["合成注射B","全量 1本"],"hide":["1回量"]},
+              "L3":{"rp":2,"slots":[],"show":["合成頓用F","3回分"],"hide":["PCA","流量"]}},
+      "instructions":[{"show":["1行目 合成注射B","持続静注","流量 0.4mL/時間"],"hide":["合成頓用F"]},
+                      {"show":["1行目 合成注射B","PCAあり","ロックアウト時間 15分"],"hide":["合成頓用F","PCAなし"]}]
+    },
+    "missing": {
+      "complex":"crush", "source":"copy", "role":"pharmacist", "goal":"blocked",
+      "steps":["前回Do","対象行を消失","原本に戻る"], "fix":"L1.targets",
+      "rows":{"L1":{"rp":1,"slots":[],"show":["合成錠A"],"hide":["確認済み"]}},
+      "notice":"指示の対象の薬を特定できません", "baseline_gap":"履歴は対象不明を表示。編集中の送信阻止は別の試験で検証する。"
+    },
+    "stale": {
+      "entry":"J", "source":"manual", "role":"clerk", "goal":"blocked",
+      "steps":["訂正中に旧版の詳細が到着","旧版を破棄","現行版を再取得"], "fix":"L1.version",
+      "rows":{"L1":{"rp":1,"slots":["morning"],"show":["見本錠01"],"hide":["旧版"]}}, "detail_version":2
+    },
+    "retry": {
+      "entry":"H", "source":"handbook", "role":"clerk", "goal":"resend",
+      "steps":["登録","応答消失","同一要求で再送"], "fix":"L1.drug_name",
+      "rows":{"L1":{"rp":1,"slots":["morning"],"show":["見本錠01 5mg"],"hide":["10mg"]}}
+    },
+    "link": {
+      "entry":"I", "source":"handbook", "role":"pharmacist", "goal":"link",
+      "steps":["登録済みの処方に手帳を照合","処方と調剤記録を保つ"], "fix":"L1.link",
+      "rows":{"L1":{"rp":1,"slots":[],"show":["2錠","14日分"],"hide":["10日分"]}}
+    }
+  }
+}

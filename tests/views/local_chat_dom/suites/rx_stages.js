@@ -74,16 +74,51 @@ async function checkCorrectionStages() {
     assert.equal(JSON.stringify(form.grid.collect()), data);
     const amount = form.grid.rows()[0].inputs.amount;
     h.type(form, "", amount);
+    form.querySelector('[data-rx-view="dose"]').click();
+    assert.equal(form.querySelector(".rx-view-body").hidden, false);
     tabs.children[2].click();
     await form.onsubmit({preventDefault() {}});
     const error = form.querySelector(".form-problems").querySelector("button");
     assert.ok(error);
     error.click();
     assert.equal(document.activeElement, amount);
+    assert.equal(form.querySelector(".rx-view-body").hidden, true);
     checkStage(form, "lines", 1);
     assert.equal(h.updated().length, 0);
     assert.equal(h.reviews.length, 0);
   } finally {h.restore();}
 }
 
-module.exports = [checkPrescriptionStages, checkCorrectionStages].map(check => whenPharmacy(collected(check.name, check)));
+async function checkDoseReviewReturn() {
+  for (const changedActor of [false, true]) {
+    const h = rxWorkspaceHarness({pharmacist: true});
+    try {
+      const form = h.run("rxForm")(1, rxPreviousRecord(), () => assert.fail("no save"));
+      document.body.append(form);
+      await settle();
+      h.type(form, "合成の訂正", form.querySelector('[name="note"]'));
+      form.querySelector('[data-rx-view="prep"]').click();
+      const expected = form.grid.rows()[1].inputs.drug_name;
+      h.review(options => {
+        const panel = options.controls.find(c => c.className === "rx-dose-table");
+        panel.open = true;
+        panel.ontoggle();
+        panel.querySelector('[data-rx-view="prep"]').click();
+        panel.querySelectorAll(".rx-view-drug").find(b => content(b).includes("2行目")).click();
+        if (changedActor) h.model.actor = 2;
+        return null;
+      });
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(h.reviews.length, 1);
+      assert.equal(h.updated().length, 0);
+      if (changedActor) assert.notEqual(document.activeElement, expected);
+      else {
+        assert.equal(document.activeElement, expected);
+        assert.equal(form.querySelector(".rx-view-body").hidden, true);
+      }
+    } finally {h.restore();}
+  }
+}
+
+module.exports = [checkPrescriptionStages, checkCorrectionStages, checkDoseReviewReturn].map(check => whenPharmacy(collected(check.name, check)));

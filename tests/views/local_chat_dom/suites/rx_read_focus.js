@@ -378,7 +378,7 @@ async function checkReadAdvisoryInstruction() {
     state.onchange?.();
     button(editor, "指示を反映").click();
     assert.ok(editor.hidden, content(editor).slice(-140));
-    assert.match(content(grid.rps()[0].head), /服用スケジュール要確認/);
+    assert.equal(content(grid.rps()[0].head.querySelector(".chip-warn")), "服用スケジュール・不明（要確認）");
     assert.match(status(form), /^要入力0件/);
     assert.deepEqual(headCounts(grid), [0]);
     h.review(() => false);

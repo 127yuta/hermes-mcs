@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const {StubEvent, document, sandbox, content, button, settle, listeners} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxFillLine, rxChecked, RX_TEST_AM} = require("../rx_support");
+const {checkDisplaySources, checkDisplayCases, checkDisplayEditor} = require("../rx_display_cases");
 const {whenPharmacy, collected} = require("../registry");
 
 const fixture = require("../../../fixtures/rx_read_scan.json");
@@ -636,4 +637,7 @@ module.exports = [
   whenPharmacy(collected("u10_confirm_return_and_states", checkU10ConfirmReturnAndStates)),
   whenPharmacy(collected("u11_mobile_unified_and_equivalence", checkU11MobileUnifiedAndEquivalence)),
   whenPharmacy(collected("u12_synthetic_comparison_and_a11y", checkU12SyntheticComparisonAndA11y)),
+  whenPharmacy(collected("rx_display_sources", checkDisplaySources)),
+  whenPharmacy(collected("rx_display_cases", checkDisplayCases)),
+  whenPharmacy(collected("rx_display_editor", checkDisplayEditor)),
 ];
