@@ -14,6 +14,7 @@
 | 初めて使う・日常の操作を知る | [利用者マニュアル](guides/manual/README.md) · [インストールするためのプロンプトを作る](guides/manual/README.md#インストールするためのプロンプトを作る) · [初めての導入・更新](guides/EASY_SETUP.md) · [利用者ガイド](guides/USER_GUIDE.md) |
 | 導入や接続を設定する | [詳細な導入手順](guides/INSTALLATION.md) · [MCS単独の導入と運用（推奨の構成）](guides/STANDALONE.md) · [LINE WORKS接続（非推奨・既存の接続向け）](guides/LINEWORKS.md) |
 | AIエージェントに新規導入を依頼する | [エージェントの入口](guides/AGENT_START.md) · [新規導入の手順](guides/SETUP_AGENT.md) · [一時フォルダから導入する場合](guides/LOCAL_AGENT_INSTALL.md) |
+| 導入・更新で必要な機能を1つずつ選ぶ | [Codex・Claude Codeと使う質問票](guides/SETUP_QUESTIONNAIRE.md) |
 | 薬局のMacで訪問・処方を記録する | [まちそい](guides/LOCAL_CHAT.md) · [訪問時の録音と要約（準備中）](guides/HOMECARE_VISIT_AUDIO.md) · [まちそいの合成デモ](guides/HOMECARE_DEMO_SCREENS.md) · [職員の予定（訪問以外）](specs/homecare-staff-events.md) |
 | 既存環境を更新・復旧する | [更新と中断時の復旧](guides/UPGRADE_AGENT.md) · [通知の個別復旧](guides/NOTIFICATION_RECOVERY.md) |
 | バックアップや端末喪失に備える | [鍵の保管と復元](guides/BACKUP.md) · [事業継続計画と停止訓練](guides/BCP.md) |

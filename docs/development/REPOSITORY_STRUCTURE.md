@@ -24,6 +24,8 @@
 | 担当 | コードの場所 | 役割 |
 |---|---|---|
 | 端末への登録と照合 | `mcs/ops/setup/tenant_enrollment.py`・`mcs/core/mcs_tenant.py`・`mcs/core/tenant_record.py` | `tenant_enrollment` が初期設定で各台帳の書き込み手順を呼び、薬局を登録する。`mcs_tenant` は設定の変更時や台帳を開くとき、復元するときに所属を確認する。`tenant_record` が非公開の登録記録とMac上の事業所識別子を管理する |
+| 同じ薬局のMacの交換 | `mcs/ops/setup/tenant_handover.py`・`mcs/ops/mcs_restore.py` | 復元時に登録証と台帳を照合する。責任者が承認した同じ薬局の登録だけを、登録先が空のMacに引き継ぐ |
+| 導入・更新時の機能選択 | `mcs/ops/setup/setup_sections.py`・`setup_survey.py`・`setup_wizard.py` | `setup_sections` が14項目の名前と設定の範囲を定める。`setup_survey` は回答から手順を組み立て、設定を書き込まない。機能別の入力と確認は `setup_wizard`、保存と接続は `mcs_setup` が担う |
 | 台帳の所属 | `mcs/core/tenant_database.py` | `ledger.db` の `artifacts` と `homecare.db` の `homecare_settings` に、事業所識別子と業態だけを記録する。職員やMCS利用者のIDは所属の記録に含めない |
 | 職種共通の処理 | `mcs/homecare/core/` | `homecare_modules.py` の `Module` が職種ごとの宣言を定め、`Registry` が共通機能と組み合わせる。設定の保存や版の更新は `homecare_settings.py`、文書の交付記録は `homecare_delivered_documents.py` が扱う |
 | 薬局の処理 | `mcs/homecare/pharmacy/` | `pharmacy_module.py` に薬局の資格、訪問の種類、文書、APIを登録する。処方や算定の確認は薬局側で行い、連絡先文書の版を進める条件は `pharmacy_settings.py` に置く |
