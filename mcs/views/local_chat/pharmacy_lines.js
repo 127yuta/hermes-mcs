@@ -1,4 +1,9 @@
 "use strict";
+
+function rxPeriodText(start, end) {
+  if (!start && !end) return "";
+  return `${start ? dayLabel(start) : ""}〜${end ? dayLabel(end) : ""}`;
+}
 // The prescription form and the product dictionary use different form codes.
 // Pharmacy collections still group lines by the existing kind for visit and period calculations.
 const RX_LINE_KINDS = {regular: "内服", prn: "頓用", topical: "外用", injection: "注射", other: "その他"};
@@ -101,7 +106,7 @@ const rxInstructionFlag = (label, value) => typeof value === "boolean" ? label +
 
 // Read the stored line references in this revision. Neither a repeated name nor a
 // component's array index identifies its prescription line.
-function rxInstructionTargets(targets, {lines = [], prep_groups = [], rp_numbers}, value) {
+function rxTargetLines(targets, {lines = [], prep_groups = [], rp_numbers}) {
   const labels = [], positions = new Set();
   for (const {scope, number} of targets) {
     if (scope === "line") {positions.add(number); continue;}
@@ -116,6 +121,12 @@ function rxInstructionTargets(targets, {lines = [], prep_groups = [], rp_numbers
       });
     }
   }
+  return {labels, positions};
+}
+
+function rxInstructionTargets(targets, rx, value) {
+  const {labels, positions} = rxTargetLines(targets, rx);
+  const {lines = []} = rx;
   const components = new Map((value.components || []).map(c => [c.line_no, c]));
   const drugs = [];
   for (const number of [...positions].sort((a, b) => a - b)) {
@@ -208,13 +219,17 @@ function rxInstructionInjection(v) {
   return rxInstructionLine(...parts);
 }
 
+function rxRateNeedsWeight(rate) {
+  return rate?.per_kg === true && !rate.weight_kg;
+}
+
 function rxInstructionInfusion(v) {
+  const rate = v.rate || v.basal_rate;
   const {concentration: c, duration, hourly_limit: limit, delivery_form: form} = v;
   const change = {initial: "新規開始", rate_change: "流量変更", concentration_change: "濃度変更",
     pump_change: "機器変更", resume: "再開", hold: "一時中止"}[v.change_kind];
-  const rate = v.rate || v.basal_rate;
   const lines = [
-    v.rate?.per_kg === true && !v.rate.weight_kg && "指示に体重の記載がないため、流量を比較できません。",
+    rxRateNeedsWeight(rate) && "指示に体重の記載がないため、流量を比較できません。",
     rxInstructionLine(v.applied_at && "適用日時 " + v.applied_at.replace("T", " "), change, ({continuous: "持続", intermittent: "間欠"})[v.mode]),
     rxInstructionLine(v.target_ingredient && "対象成分 " + v.target_ingredient, v.device_kind && "機器 " + v.device_kind,
       rate?.weight_kg && "体重 " + rate.weight_kg + "kg", rate?.per_kg === false && "体重あたりの指定なし",
@@ -286,6 +301,7 @@ function rxInstructionSummary(item, rx) {
     else if (v.pca_status === "enabled" && v.bolus) {
       parts.push("追加 " + rxRecordedQuantity(v.bolus.amount, v.bolus.unit), v.lockout_minutes && "ロックアウト " + v.lockout_minutes + "分");
     } else if (item.kind === "continuous_infusion" && v.applied_at) parts.push(v.applied_at.replace("T", " "));
+    if (!rx && rxRateNeedsWeight(v.rate || v.basal_rate)) parts.push("体重未記載・流量比較不可");
   } else if (item.kind === "injection") {
     if (v.route) parts.push(RX_ROUTES[v.route] || v.route);
     if (v.technique) parts.push(({single: "単回", intermittent: "間欠", drip: "点滴", continuous: "持続", self_injection: "自己注射"})[v.technique]);

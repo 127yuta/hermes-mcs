@@ -525,7 +525,7 @@ async function checkPaperCrush() {
     h.run("rxReadQueue")(area, [item], () => {}, () => true, 1);
     await settle();
     const form = area.querySelector("form");
-    assert.match(content(form.querySelector(".rx-ix-chip")), /粉砕　未確認　1薬/);
+    assert.equal(content(form.querySelector(".rx-ix-chip")), "追加指示1　粉砕・薬剤師未確認　1薬　1行目");
     assert.match(content(form.grid.rows()[0].querySelector(".rx-c-name")), /読取 粉砕/);
     h.writes["pharmacy/prescription.create"] = ({values}) => saved(values, {dispensed_on: null,
       issued_on_basis: "rx_51", read_source_kind: "rx", read_source_version: "11"});

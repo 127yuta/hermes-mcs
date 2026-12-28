@@ -49,11 +49,6 @@ function rxSelect(name, choices, value) {
   }
   return select;
 }
-function rxPeriodText(start, end) {
-  if (!start && !end) return "";
-  return `${start ? dayLabel(start) : ""}〜${end ? dayLabel(end) : ""}`;
-}
-
 // The menu of a row, the rp's source of 前回Do, or the screen: one at a time, keyboard first.
 function rxMenu(form) {
   let open = null;
@@ -319,7 +314,6 @@ function rxGrid(record, options = {}) {
     grid.history?.clear();
     edited();
   };
-  RX_PREP.init?.(grid, options.unmark);
   function mixChange(mix, members) {
     if (!members.length) return "対象の薬剤をすべて外しました。";
     if (members.length < 2 || members.length !== mix.members.length) return "対象の薬剤が変わりました。";
@@ -344,18 +338,21 @@ function rxGrid(record, options = {}) {
     }
     return {changes, numbers};
   };
-  function drawPrep(row, {changes, numbers}) {
+  function drawPrep(projected, {changes, numbers}, shared) {
+    const {source: row, groups, line} = projected;
     const cell = row.parts.prep;
     if (RX_PREP.cell) {RX_PREP.cell(row, grid); return;}
-    const marks = [];
-    for (const group of prep.groups) {
-      if (group.keys.includes(row.dataset.key)) marks.push(chip(group.label || `${RX_PREP_KINDS[group.kind] || "グループ"}${group.group_no}`, "info"));
+    // Mixtures have live edit numbers, and the common pack already appears in the heading.
+    const needs = new Set();
+    const details = {...projected, mix: null, groups: groups.filter(group => group !== shared)};
+    const labels = rxDoseMarks(details, null, (label, number) => {
+      if (grid.instructionNeedsCheck(number)) needs.add(label);
+    });
+    const marks = labels.map(label => chip(label, needs.has(label) ? "warn" : "info"));
+    if (Number.isInteger(line.mix_no)) {
+      const changed = changes.has(line.mix_no) || !projected.mix;
+      marks.push(chip(rxMixLabel(line.mix_no, numbers) + (changed ? " 要確認" : ""), changed ? "warn" : "muted"));
     }
-    if (Number.isInteger(row.line.mix_no)) {
-      const changed = changes.has(row.line.mix_no);
-      marks.push(chip(rxMixLabel(row.line.mix_no, numbers) + (changed ? " 要確認" : ""), changed ? "warn" : "muted"));
-    }
-    if (row.line.pack_exclusion) marks.push(chip(`包外（${RX_PACK_EXCLUSIONS[row.line.pack_exclusion] || "その他"}）`, "muted"));
     cell.replaceChildren(...marks);
   }
   function drawLegend({changes, numbers}) {
@@ -387,10 +384,25 @@ function rxGrid(record, options = {}) {
   let shownChanges = new Map();
   function drawPreparation(plan = grid.mixPlan()) {
     shownChanges = plan.changes;
-    for (const row of allRows()) drawPrep(row, plan);
     drawLegend(plan);
   }
+  // Only a single shared wrapping group may move to the RP heading. A label alone is not a group.
+  grid.drawMethodCells = (model, plan = grid.mixPlan()) => {
+    for (const rp of rps()) {
+      const rows = model.rows.filter(row => row.rp === rp.number);
+      const group = rows[0]?.groups.find(g => g.kind === "one_pack");
+      const shared = rows.length > 1 && group && !model.missing &&
+        !model.instructions.some(({item, stale}) => stale && item.kind === "packing") &&
+        rows.every(row => !row.line.pack_exclusion && row.groups.includes(group) &&
+          row.groups.every(g => g === group || g.kind === "crush") &&
+          !row.instructions.some(({item}) => item.kind === "packing" ||
+            item.targets.some(t => t.scope === "group" && t.number === group.group_no))) ? group : null;
+      rp.sharedPack = shared && rxInstructionLine(rxGroupName(shared), rxScopeText(shared));
+      for (const row of rows) drawPrep(row, plan, shared);
+    }
+  };
   grid.full = () => allRows().length >= RX_MAX_LINES;
+  RX_PREP.init?.(grid, options.unmark);
 
   function drugRow(line = {}) {
     const row = rxLineRow(line);
@@ -432,10 +444,13 @@ function rxGrid(record, options = {}) {
       if (row.amountCheck || row.closest("form")?.readOriginal?.(row)) return amount;
       return doseTarget(row) || instructionTarget(grid.rpOf(row));
     };
-    row.wasNamed = Boolean(row.inputs.drug_name.value.trim());
+    let named = Boolean(name.value.trim());
+    row.wasNamed = named;
     row.drugChanged = () => {
-      if (row.inputs.drug_name.value.trim()) row.wasNamed = true;
-      if (row.line.mix_no) drawPreparation();
+      const wasNamed = named;
+      named = Boolean(name.value.trim());
+      if (named) row.wasNamed = true;
+      if (row.line.mix_no || named !== wasNamed && prep.groups.some(g => g.keys.includes(row.dataset.key))) drawPreparation();
       grid.rpOf(row)?.checkInstructions();
     };
     name.addEventListener("input", () => {
@@ -554,26 +569,29 @@ function rxGrid(record, options = {}) {
       rpHead.hidden = false;
       const drugs = rowsOf(rp);
       const title = "剤" + rp.number + "・" + drugs.length + "薬";
-      const flags = [];
+      const methods = [], checks = [];
       for (const item of directions.direction().supplements || []) {
-        if (item?.text) flags.push((RX_EP_SUPPLEMENTS[item.kind] ? RX_EP_SUPPLEMENTS[item.kind] + " " : "") + item.text);
+        if (item?.text) methods.push(rxSupplementText(item));
       }
-      if (rp.hasSpacing()) flags.push("間隔指定");
-      if (rp.periodWarning.textContent) flags.push("期間を確認");
-      if (drugs.some(row => row.line.pack_exclusion)) flags.push("包外あり");
-      if (drugs.some(row => row.line.mix_no)) flags.push("混合あり");
-      for (const extra of grid.instructionSummaryForRp?.(rp) || []) flags.push(extra);
+      if (rp.hasSpacing()) methods.push("間隔指定");
+      if (rp.periodWarning.textContent) checks.push("期間を確認");
+      if (rp.sharedPack) methods.push(rp.sharedPack);
+      if (drugs.some(row => row.line.pack_exclusion)) methods.push("包外あり");
+      if (drugs.some(row => shownChanges.has(row.line.mix_no))) checks.push("混合の解除を確認");
+      else if (drugs.some(row => row.line.mix_no)) methods.push("混合あり");
+      for (const {label, needs} of grid.instructionSummaryForRp?.(rp) || []) (needs ? checks : methods).push(label);
       const missing = (requiredByRp.get(rp) || 0) + (grid.instructionUnconfirmedForRp?.(rp, requiredInputs) || 0);
       const summary = [usage.value.trim() || RX_EP_FORMS[form.value] || "用法未入力",
         days.value && days.value + "日", times.value && times.value + "回分"].filter(Boolean).join("　");
-      const key = JSON.stringify([title, summary, flags, missing]);
+      const key = JSON.stringify([title, summary, methods, checks, missing]);
       if (key === lastHeadKey) return;
       lastHeadKey = key;
       rpHead.setAttribute("aria-label", title + "の要約");
       rpHeadTitle.textContent = title;
       const nodes = [];
       if (summary) nodes.push(el("span", summary, "rx-rp-head-usage"));
-      if (flags.length) nodes.push(chip("例外" + flags.length + "件（" + flags.join("・") + "）", "warn"));
+      if (methods.length) nodes.push(el("span", methods.join("　"), "rx-rp-head-methods"));
+      if (checks.length) nodes.push(chip(checks.join("・"), "warn"));
       nodes.push(chip("要入力" + missing + "件", missing ? "warn" : "muted"));
       rpHeadMeta.replaceChildren(...nodes);
     };
@@ -1137,6 +1155,8 @@ function rxGrid(record, options = {}) {
       {label: "ここから下を新しい剤に分ける", hint: "S", keys: ["s", "S"], disabled: index < 1, run: () => {grid.split(row); back.focus();}},
       {label: "別の剤へ移す", hint: "M", keys: ["m", "M"], run: () => openMoveMenu(row, back)},
       {label: "詳細を開く", hint: "D", keys: ["d", "D"], run: () => {row.openMore();}},
+      grid.viewDrug && {label: "この薬を調剤別で見る", run: () => grid.viewDrug("prep", row, back)},
+      grid.viewDrug && {label: "この薬の服用・投与を見る", run: () => grid.viewDrug("dose", row, back)},
       ...RX_ROW_ACTIONS.map(action => ({label: action.label, hint: action.hint || action.key,
         keys: action.keys || (action.key ? [action.key] : []), disabled: action.disabled?.(row, grid),
         run: () => action.run(row, grid)})),
