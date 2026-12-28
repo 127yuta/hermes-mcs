@@ -1546,7 +1546,9 @@ def test_account_menu_actions_restore_keyboard_focus():
     root = Path(__file__).resolve().parents[2]
     homecare = (root / "mcs/views/local_chat/homecare.js").read_text(encoding="utf-8")
     resident = (root / "mcs/views/local_chat/resident_session.js").read_text(encoding="utf-8")
-    assert "function openMenuScreen" in homecare and '$("patient-name").focus({preventScroll: true});' in homecare
+    menu = homecare.split("hcNav.openMenuScreen = function", 1)[1].split("\n}", 1)[0]
+    assert "setScreen(key, {...options, focusHeading: true})" in menu
+    assert 'if (options.focusHeading) $("patient-name").focus({preventScroll: true});' in homecare
     assert 'button.closest(".hc-account, .viewer-account")?.querySelector("summary")' in resident
 
 
