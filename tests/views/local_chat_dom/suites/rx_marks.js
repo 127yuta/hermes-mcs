@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {content, settle} = require("../runtime");
+const {content, settle, button} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord, rxChecked} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
@@ -29,6 +29,47 @@ async function checkRxMarks() {
     h.flush(); await settle();
     assert.equal(form.querySelectorAll(".rx-diff").length, 0);
     assert.doesNotMatch(content(form.querySelector(".rx-outlook")), /変更なし/);
+
+    // An instruction-only difference stays on its own drug, as well as in the single review panel.
+    const box = grid.instructionComparisonBox;
+    const earlier = {issued_on: "2026-11-01"};
+    const loneChange = {kind: "schedule", status: "different", changed_axes: ["quantity"],
+      current_positions: [2], previous_positions: [1], uncomparable_axes: []};
+    const missing = {kind: "processing", status: "uncomparable", changed_axes: [], uncomparable_axes: ["confirmation"],
+      previous_positions: [3], current_positions: []};
+    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, {previous: earlier,
+      marks: {lines: [], missing: [], groups: [], mixes: []}, differences: [],
+      instruction_comparison: {status: "different", items: [loneChange, missing]}});
+    h.type(form, "合成の変更", amount);
+    h.flush(); await settle();
+    assert.doesNotMatch(content(form.querySelector(".rx-outlook")), /変更なし/);
+    assert.match(content(box), /服用スケジュール（数量）/);
+    assert.match(content(box), /前回1行目 → 今回2行目/);
+    assert.doesNotMatch(content(first.querySelector(".rx-c-name")), /数量/);
+    assert.match(content(second.querySelector(".rx-c-name")), /変更あり（数量）/);
+    assert.match(content(grid.missing), /加工.*要確認.*薬剤師確認/);
+    const comparison = form.querySelector(".rx-comparison");
+    assert.equal(comparison.parentNode, form.querySelector(".rx-lines").parentNode);
+    button(form, "差分・確認").click();
+    assert.equal(comparison.parentNode, form.querySelector(".rx-rail"));
+    assert.equal(form.querySelectorAll(".rx-comparison").length, 1);
+    button(form, "処方内容").click();
+    assert.equal(comparison.parentNode, form.querySelector(".rx-lines").parentNode);
+    loneChange.uncomparable_axes.push("per_day");
+    h.type(form, "併存", amount);
+    h.flush(); await settle();
+    assert.match(content(box), /数量、要確認 1日の回数/);
+    assert.match(content(second.querySelector(".rx-c-name")), /変更あり（数量、要確認 1日の回数）/);
+    const issued = form.querySelector('[name="issued_on"]');
+    h.type(form, "", issued);
+    h.flush(); await settle();
+    assert.ok(box.hidden);
+    assert.doesNotMatch(content(form.querySelector(".rx-outlook")), /11\/01|変更なし/);
+    h.type(form, "次の入力", amount);
+    assert.ok(box.hidden);
+    assert.equal(content(box), "");
+    assert.equal(form.querySelectorAll(".rx-diff").length, 0);
+    assert.equal(h.created().length, 0);
   } finally {h.restore();}
 }
 module.exports = [whenPharmacy(collected("1423 checkRxMarks", checkRxMarks))];

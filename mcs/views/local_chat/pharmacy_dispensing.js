@@ -21,9 +21,6 @@ function rxWorkInstructionNotice(row, section) {
 }
 
 function rxWorkInstructionList(notice) {
-  const fields = {period: "期間", timings: "服用時点", method: "方法", quantity: "数量", route: "経路",
-    pattern: "服用パターン", components: "構成薬", dose: "用量", concentration: "濃度", diluent: "溶解液",
-    rate: "流量", basal_rate: "基礎流量", bolus: "追加投与", duration: "投与時間", total_volume: "総液量"};
   const target = ({scope, number}) => ({line: number + "行目", rp: "剤" + number, group: "調製グループ" + number,
     mix: "混合" + number, prescription: "処方全体"})[scope];
   return el("ul", null, "rx-ix-changes-list", notice.items.map(item => {
@@ -34,9 +31,9 @@ function rxWorkInstructionList(notice) {
       processing_unconfirmed: "薬剤師未確認", narcotic_pca_unconfirmed: "薬剤師未確認",
       status_conflict: "指示の矛盾を確認してください", status_unknown: "指示の内容を確認してください",
       status_omitted: "記載を確認してください", status_none: "指示なし", status_not_applicable: "対象外"}[item.reason];
-    const changes = [...new Set((item.changed_axes || []).map(key => fields[key] || "内容"))];
+    const changes = rxInstructionAxes(item.changed_axes);
     const text = reason ? label + "：" + reason : changes.length ?
-      label + "：" + changes.join("・") + "に変更あり" : item.summary || label + "：要確認";
+      label + "：" + changes + "に変更あり" : item.summary || label + "：要確認";
     return el("li", null, "", where && chip((item.reason === "prescribed_only" ? "比較元 " : "") + where, "warn"),
       el("span", text));
   }));

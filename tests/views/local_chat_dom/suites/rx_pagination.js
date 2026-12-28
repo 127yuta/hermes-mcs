@@ -131,6 +131,18 @@ function checkSplitRpPages() {
     port.scrollTop = 500;
     port.dispatchEvent(new StubEvent("scroll"));
     assert.equal(port.scrollTop, 220);
+    const notice = new Element("span"), input = huge.inputs.amount;
+    notice.className = "rx-diff";
+    huge.querySelector(".rx-c-name").append(notice);
+    let start = 228;
+    notice.getBoundingClientRect = () => ({top: start - port.scrollTop, bottom: start + 40 - port.scrollTop});
+    input.getBoundingClientRect = () => ({top: 280 - port.scrollTop, bottom: 324 - port.scrollTop});
+    focus(input);
+    assert.equal(port.scrollTop, 208, "keep the wrapped change above the amount in view");
+    start = 100;
+    port.scrollTop = 220;
+    api.refresh(input);
+    assert.equal(port.scrollTop, 220, "a long notice must not displace the focused field");
     measure();
     api.refresh(huge);
     assert.equal(port.dataset.rxPages, "fit");

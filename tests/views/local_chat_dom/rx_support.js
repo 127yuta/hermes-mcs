@@ -64,6 +64,7 @@ function rxChecked({values, read, use_dispensed_on}, fields = {}) {
   }
   return {ok: true, data: {header, digest: "b".repeat(64), lines: values.lines.map(line => ({...line, timings: [...line.timings].sort()})),
     prep_groups: values.prep_groups, mixes: values.mixes,
+    ...(values.instructions?.length ? {instructions: values.instructions} : {}),
     rp_numbers: values.lines.map(line => line.rp_no), unverified_products: [], expected_next: null,
     comparison_state: "none", unchosen: [], previous: null, differences: [], ...fields}};
 }

@@ -22,6 +22,8 @@ async function checkPrescriptionReviewConsistency() {
       data => {data.lines[0].direction.supplements = [{kind: "6", text: "左"}];},
       data => {data.lines[0].dosage.single = "1/2";}, data => {data.lines[0].dosage.portions = ["1", "1"];},
       data => {data.prep_groups = [{kind: "one_pack", positions: [1]}];}, data => {data.mixes = null;},
+      data => {data.instructions = [{kind: "schedule"}];}, data => {data.instructions = null;},
+      data => {data.instructions = {};},
     ]) {
       h.writes["pharmacy/prescription.preview"] = sent => {
         const reply = rxChecked(sent);
@@ -51,6 +53,28 @@ async function checkPrescriptionReviewConsistency() {
     assert.match(content(note), /登録できたか確認できません|登録結果が不明/);
     assert.ok(h.run("hasEditors")(form));
 
+    const canonical = h.run("rxReviewInstruction"), match = h.run("rxSameInstructions");
+    const targets = [{scope: "line", number: 2}, {scope: "line", number: 1}];
+    const raw = [{kind: "schedule", targets, timings: ["morning", "evening"], value: {
+      weekdays: ["sun", "tue"], dates: ["2026-12-26", "2026-12-25"],
+      steps: [{quantity: {amount: "　０００．５０"}}, {quantity: {amount: "０２／０３"}}],
+      note: " ０２．００ "}}];
+    const expected = [{kind: "schedule", targets, timings: ["evening", "morning"], value: {
+      weekdays: ["tue", "sun"], dates: ["2026-12-25", "2026-12-26"],
+      steps: [{quantity: {amount: "0.5"}}, {quantity: {amount: "2/3"}}], note: "０２．００"}}];
+    assert.ok(match(expected, canonical(raw)));
+    assert.deepEqual(raw[0].timings, ["morning", "evening"]);
+    assert.ok(!match(undefined, expected));
+    assert.ok(!match(expected, undefined));
+    assert.ok(!match(null, []));
+    assert.ok(!match([], {}));
+    assert.ok(match(undefined, []) && match([], undefined));
+    const changed = canonical(raw);
+    changed[0].targets.reverse();
+    assert.ok(!match(expected, changed));
+    changed[0].targets.reverse();
+    changed[0].value.steps.reverse();
+    assert.ok(!match(expected, changed));
     const same = h.run("rxSamePrescriptionLine");
     const input = rxElectronicLine("合成散", {amount: "０２．００", unit: "ｍｇ", single: "０２／０３"});
     input.dosage.conversion = "000.0123450";

@@ -560,26 +560,21 @@ function rxPrepEditor(grid, unmark) {
     }
   };
 
-  grid.renderInstructionComparison = comparison => {
-    if (!comparison || !Array.isArray(comparison.items) || !comparison.items.length) {
-      comparisonBox.hidden = true;
-      comparisonBox.replaceChildren();
-      return null;
-    }
-    const statusLabel = {same: "変更なし", different: "変更あり", uncomparable: "照合不能・要確認"};
+  grid.instructionComparisonList = comparison => {
     const rows = comparison.items.map(entry => {
-      const kind = (RX_IX_KINDS[entry.kind] || entry.kind).split("（")[0];
-      const st = statusLabel[entry.status] || entry.status;
-      const axes = entry.changed_axes?.length ? `（${entry.changed_axes.join("・")}）` : "";
+      const {kind, status, axes} = rxPriorInstructionLabel(entry);
+      const positions = (values, prefix) => values?.length ? prefix + values.join("・") + "行目" : "";
+      const where = [positions(entry.previous_positions, "前回"), positions(entry.current_positions, "今回")].filter(Boolean).join(" → ");
       const tone = entry.status === "same" ? "muted" : "warn";
-      return el("li", null, "rx-ix-diff-item", ixChip(st, tone), el("span", `${kind}${axes}`));
+      return el("li", null, "rx-ix-diff-item", ixChip(status, tone),
+        el("span", kind + axes), where && el("span", where, "hc-quiet"));
     });
-    comparisonBox.replaceChildren(
-      el("h3", "追加指示の比較"),
-      el("ul", null, "rx-ix-diff-list", ...rows),
-    );
-    comparisonBox.hidden = false;
-    return comparisonBox;
+    return el("ul", null, "rx-ix-diff-list", ...rows);
+  };
+  grid.renderInstructionComparison = comparison => {
+    comparisonBox.hidden = !comparison?.items?.length;
+    if (comparisonBox.hidden) comparisonBox.replaceChildren();
+    else comparisonBox.replaceChildren(el("h3", "追加指示の比較"), grid.instructionComparisonList(comparison));
   };
 
   function open(initialKind = "schedule", row = null, existing = null, part = null) {

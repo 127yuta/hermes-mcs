@@ -247,11 +247,32 @@ function rxPaperValues(origin) {
   const {version, basis, work_digest, ...values} = origin;
   return values;
 }
+// The preview canonicalizes only set-valued fields, free text, and exact amounts.
+// Targets, components and steps stay ordered. Never rewrite the saved response to make it match.
+function rxReviewInstruction(value, key) {
+  if (Array.isArray(value)) {
+    if (key === "dates" || key === "timings") return [...value].sort();
+    if (key === "weekdays") {
+      const order = Object.keys(RX_IX_WEEKDAYS);
+      return [...value].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    }
+    return value.map(item => rxReviewInstruction(item));
+  }
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, rxReviewInstruction(item, name)]));
+  }
+  if (typeof value !== "string") return value;
+  return ["amount", "ratio", "weight_kg", "numerator_amount", "denominator_amount"].includes(key) ?
+    rxReviewedAmount(value.trim()) : value.trim();
+}
+function rxSameInstructions(received = [], expected = []) {
+  return Array.isArray(received) && Array.isArray(expected) && rxEqual(received, expected);
+}
 function rxMatchesReview(record, checked) {
   return rxSameHeader(checked.header, record, record.patient_id) &&
     (record.issued_on_basis ?? null) === (checked.header.issued_on_basis ?? null) &&
     ["lines", "prep_groups", "mixes"].every(key => rxEqual(record[key], checked[key])) &&
-    (checked.instructions === undefined || rxEqual(record.instructions || [], checked.instructions || [])) &&
+    rxSameInstructions(record.instructions, checked.instructions) &&
     (checked.paper_origin === undefined || rxEqual(rxPaperValues(record.paper_origin), rxPaperValues(checked.paper_origin)));
 }
 
@@ -408,6 +429,14 @@ function rxDrawMarks(grid, data) {
         rp.querySelector(".rx-c-usagefield");
       show(target, mark.state, "変更 " + describe(field));
     }
+  }
+  for (const entry of data.instruction_comparison?.items || []) {
+    if (entry.status === "same") continue;
+    const {kind, status, axes} = rxPriorInstructionLabel(entry);
+    const text = kind + "　" + status + axes;
+    const state = entry.status === "different" && !entry.uncomparable_axes?.length ? "changed" : "uncertain";
+    if (!entry.current_positions?.length) show(grid.missing, state, text);
+    else for (const pos of entry.current_positions) show(rows[pos - 1]?.querySelector(".rx-c-name"), state, text);
   }
   for (const mark of marks.missing) show(grid.missing, mark.state, "前回" + mark.position + "行目　" + mark.text);
   for (const [kind, items] of [["prep_groups", marks.groups], ["mixes", marks.mixes]]) {
@@ -629,7 +658,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const save = el("button", current ? editLabel : "登録前に確認", "button button-primary", {type: "submit"});
   const resend = el("button", "同じ内容で再送", "button button-primary rx-resend", {type: "button", hidden: true});
   const nextText = el("p", "", "rx-next-text hc-caution", {id: `rx-next-text-${++recordControlId}`});
-  const outlook = el("section", null, "rx-outlook", {"aria-label": "前回との違い"});
+  const outlook = el("section", null, "rx-outlook", {"aria-label": "前回との違い"},
+    el("h3", "前回との違い"), el("p", current ? "訂正すると、同じ処方元の前回と比べます。" :
+      "処方日と必要な欄がそろうと、前回との違いを表示します。", "hc-quiet"));
   const after = el("div", null, "rx-after");
   const toInputs = el("button", "入力に戻る", "text-button rx-jump", {type: "button"});
   const next = el("section", null, "rx-next", {tabIndex: -1, "aria-label": "処方の登録・保存"},
@@ -638,7 +669,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
   toReview.onclick = () => {stages.select("review"); next.focus({preventScroll: true});};
   toInputs.onclick = () => form.focusEntry();
   band.append(toReview);
-  const rail = el("div", null, "rx-rail", extras, outlook, ...(grid.instructionComparisonBox ? [grid.instructionComparisonBox] : []), after);
+  const comparison = el("div", null, "rx-comparison", outlook, grid.instructionComparisonBox);
+  const rail = el("div", null, "rx-rail", extras, comparison, after);
+  // Share the live result across stages. Container queries handle resizing without moving focus.
+  const placeComparison = stage => {
+    if (stage === "lines") lines.parentNode.append(comparison);
+    else if (comparison.parentNode !== rail) rail.insertBefore(comparison, after);
+  };
   if (record?.instructions?.length) {
     grid.loadInstructions?.(record.instructions, {
       mode: current ? "edit" : copiedFrom ? "copy" : "create",
@@ -655,12 +692,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (form.dataset.stage === stage) return;
     menu.close(false);
     form.dataset.stage = stage;
+    placeComparison(stage);
     tools.hidden = stage !== "lines";
     form.fitWorkspace?.();
     if (stage === "lines") paging?.refresh();
     if (stage === "review") readFocus?.review();
   }});
   form.dataset.stage = begin;
+  placeComparison(begin);
   const main = stages.node;
   main.className += " rx-main-area rx-tabs";
   main.insertBefore(tools, main.children[1]);
@@ -912,7 +951,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
           (input.paper_origin && !rxEqual(input.paper_origin, rxPaperValues(data.paper_origin))) ||
           (body.read && !read?.matchesDate(data.header, body)) ||
           !rxEqual(data.prep_groups, input.prep_groups) || !rxEqual(data.mixes, input.mixes) ||
-          (data.instructions !== undefined && !rxEqual(data.instructions || [], input.instructions || [])) ||
+          !rxSameInstructions(data.instructions, rxReviewInstruction(input.instructions)) ||
           !Array.isArray(data.lines) || data.lines.length !== input.lines.length ||
           !Array.isArray(data.unverified_products) || data.unverified_products.some(index =>
             !Number.isInteger(index) || index < 1 || index > input.lines.length) ||
@@ -933,11 +972,17 @@ function rxForm(patientId, record, onSaved, options = {}) {
       parts.push(el("h3", "前回との違い", "", el("small", "　" + source, "hc-quiet")));
       const list = items => el("ul", null, "rx-differences", ...items.map(text => el("li", text)));
       const shown = reviewing ? changes.length : 5;
-      parts.push(changes.length ? list(changes.slice(0, shown)) : el("p", "比較項目の変更なし", "hc-quiet"));
+      if (changes.length) parts.push(list(changes.slice(0, shown)));
+      else if (!data.instruction_comparison) parts.push(el("p", "薬剤・調製欄に変更なし", "hc-quiet"));
       if (changes.length > shown) parts.push(el("details", null, "", el("summary", `ほか${changes.length - shown}件`), list(changes.slice(shown))));
     } else parts.push(el("h3", "前回との違い"), el("p", rxComparisonLabel(null, data.comparison_state), "hc-quiet"));
     if (!reviewing && data.expected_next) parts.push(el("p", `次回の見込み　${dayLabel(data.expected_next)}`));
     return parts;
+  };
+  const drawComparison = data => {
+    rxDrawMarks(grid, data);
+    grid.renderInstructionComparison?.(data?.instruction_comparison);
+    if (data) outlook.replaceChildren(...comparisonParts(data));
   };
   const readError = error => {
     if (error.fields?.includes("dispensing_link.dispensed_on")) return RX_EARLY_DISPENSING;
@@ -973,11 +1018,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
       readFocus?.receive();
       read?.duplicate(data.duplicate);
       showMatches(data);
-      rxDrawMarks(grid, data);
-      outlook.replaceChildren(...comparisonParts(data));
-      grid.renderInstructionComparison?.(data.instruction_comparison);
+      drawComparison(data);
     } catch (error) {
       if (turn !== previewTurn || !scope.current()) return;
+      drawComparison(null);
       const reason = readError(error);
       if (!blocked) readFocus?.receive(error.positions, error.fields);
       if (reason) {
@@ -1016,11 +1060,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     batchStarts.refresh();
     refreshNext();
     readFocus?.refresh();
-    rxDrawMarks(grid);
+    drawComparison(null);
     if (grid.doseTable?.open) grid.doseTable.ontoggle();
     // An answer for the input before never stands for this one: the older comparison waits for the new answer.
     previewTurn++;
-    if (outlook.children.length) outlook.replaceChildren(el("h3", "前回との違い"), el("p", "入力に合わせて計算し直しています…", "hc-quiet", {role: "status"}));
+    outlook.replaceChildren(el("h3", "前回との違い"), el("p", "入力に合わせて計算し直しています…", "hc-quiet", {role: "status"}));
     if (previewTimer) clearTimeout(previewTimer);
     previewTimer = setTimeout(() => {previewTimer = null; if (form.isConnected) preview();}, 600);
   }
@@ -1627,9 +1671,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       readFocus?.receive();
       read?.duplicate(checked.duplicate);
       showMatches(checked);
-      rxDrawMarks(grid, checked);
-      outlook.replaceChildren(...comparisonParts(checked));
-      grid.renderInstructionComparison?.(checked.instruction_comparison);
+      drawComparison(checked);
       const method = current ? current.entry_method : copiedFrom ? "copy" : options.origin?.kind || "manual";
       const rpTotal = new Set(input.lines.map(line => line.rp_no)).size;
       const dated = read ? options.read : current?.entry_method === "read" || current?.dispensed_on ? current : null;
@@ -1717,17 +1759,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }
       const prepReason = el("input", null, "", {name: "prep_reason", maxLength: 200});
       controls.push(rxLabeled("調剤方法を変えた理由（任意・200字まで）", prepReason));
-      if (checked.instruction_comparison?.items?.length && !grid.instructionComparisonBox.hidden) {
-        const ixSummary = el("div", null, "rx-instruction-comparison-review",
-          el("h3", "追加指示の比較"),
-          el("ul", null, "rx-ix-diff-list", ...checked.instruction_comparison.items.map(entry => {
-            const st = ({same: "変更なし", different: "変更あり", uncomparable: "照合不能・要確認"})[entry.status] || entry.status;
-            const axes = entry.changed_axes?.length ? `（${entry.changed_axes.join("・")}）` : "";
-            return el("li", null, "rx-ix-diff-item",
-              el("span", st, `chip chip-${entry.status === "same" ? "muted" : "warn"}`),
-              el("span", `${entry.kind}${axes}`));
-          })));
-        controls.push(ixSummary);
+      if (checked.instruction_comparison?.items?.length) {
+        controls.push(el("div", null, "rx-instruction-comparison-review",
+          el("h3", "追加指示の比較"), grid.instructionComparisonList(checked.instruction_comparison)));
       }
       let editTarget = null;
       const jumps = el("div", null, "rx-review-jumps", {role: "group", "aria-label": "該当欄を直す"});
@@ -1854,6 +1888,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     entryPhase = conflict ? "conflict" : error.fields?.length ? "invalid" : "";
     showState();
     if (conflict && !active()) {lock(false); return;}
+    drawComparison(null);
+    outlook.replaceChildren(el("h3", "前回との違い"), el("p", "もう一度確認すると、比較結果を表示します。", "hc-quiet"));
     saveFailed(error, save, message, !current);
     blocked = save.disabled;
     if (!current && selectedSource && error.code === "version_conflict") {

@@ -6649,6 +6649,7 @@
     "RX_EP_KINDS",
     "RX_EP_SUPPLEMENTS",
     "RX_INPUT",
+    "RX_IX_AXES",
     "RX_IX_CONFIRM_STATES",
     "RX_IX_CONT_ROUTES",
     "RX_IX_KINDS",
@@ -6674,6 +6675,7 @@
     "rxDrugValues",
     "rxEnter",
     "rxInput",
+    "rxInstructionAxes",
     "rxInstructionDose",
     "rxInstructionRateLabel",
     "rxInstructionSummary",
@@ -6683,6 +6685,7 @@
     "rxNumber",
     "rxPortions",
     "rxPrescriptionChoice",
+    "rxPriorInstructionLabel",
     "rxPublicDrugCode",
     "rxQuantity",
     "rxRecordedQuantity",
@@ -7071,7 +7074,8 @@
      "RX_TIMINGS",
      "rxDrugValues",
      "rxInstructionDose",
-     "rxInstructionSummary"
+     "rxInstructionSummary",
+     "rxPriorInstructionLabel"
     ],
     "pharmacy_rp_table.js": [
      "rxLabeled",
@@ -7404,9 +7408,11 @@
     "rxReceiptReference",
     "rxReceivedNow",
     "rxResolveConflict",
+    "rxReviewInstruction",
     "rxRpCount",
     "rxSafetyBand",
     "rxSameHeader",
+    "rxSameInstructions",
     "rxSamePrescriptionLine",
     "rxServerProblem",
     "rxSourceLabel",
@@ -7490,10 +7496,12 @@
     "pharmacy_lines.js": [
      "RX_EP_BASIS",
      "RX_EP_ERRORS",
+     "RX_IX_WEEKDAYS",
      "rxByStaff",
      "rxEnter",
      "rxInput",
      "rxNotify",
+     "rxPriorInstructionLabel",
      "rxPublicDrugCode",
      "rxReviewedAmount",
      "rxRpNumbers",
@@ -10889,6 +10897,9 @@
      "pharmacyOpenRegister",
      "pharmacyUpdateReturn",
      "pharmacyWithoutPrescription"
+    ],
+    "pharmacy_lines.js": [
+     "rxInstructionAxes"
     ],
     "pharmacy_editor.js": [
      "rxProfession"

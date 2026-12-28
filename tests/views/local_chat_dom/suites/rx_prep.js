@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {document, button, settle} = require("../runtime");
-const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine} = require("../rx_support");
+const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 function workspace(h, record) {
@@ -204,7 +204,24 @@ async function checkComplexInstructionsUIAndDownstream() {
       items: [{kind: "continuous_infusion", status: "different", changed_axes: ["rate"]}],
     });
     assert.ok(!grid.instructionComparisonBox.hidden);
-    assert.match(content(grid.instructionComparisonBox), /持続注射（rate）/);
+    assert.match(content(grid.instructionComparisonBox), /持続注射（流量）/);
+
+    // A partial response must neither publish the previous comparison nor reach the confirmation.
+    for (const truncate of [data => {delete data.instructions;}, data => data.instructions.pop()]) {
+      h.writes["pharmacy/prescription.preview"] = sent => {
+        const reply = rxChecked(sent);
+        truncate(reply.data);
+        return reply;
+      };
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(h.reviews.length, 0);
+      assert.equal(h.updated().length, 0);
+      assert.match(content(form), /確認結果が入力と一致しません/);
+      assert.ok(grid.instructionComparisonBox.hidden);
+      assert.equal(grid.collectInstructions().length, 2);
+    }
+    delete h.writes["pharmacy/prescription.preview"];
 
     // 5. Submitting sends values.instructions cleanly.
     await form.onsubmit({preventDefault() {}});

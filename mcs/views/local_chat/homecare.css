@@ -2401,6 +2401,18 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-next:has(.rx-resend:not([hidden])) { border-color: var(--warn-line, var(--line-strong)); background: var(--warn-bg); }
 .rx-next:has(.rx-resend:not([hidden])) .state-note { order: -1; }
 .rx-next-text.hc-caution { color: var(--warn-ink); }
+.rx-comparison { display: grid; align-content: start; min-width: 0; gap: var(--space-8); overflow-wrap: anywhere; }
+.rx-lines + .rx-comparison { display: none; }
+@container rx-editor (min-width: 70rem) {
+  .rx-main-area > .tabbed-panel:has(.rx-lines) {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: var(--space-8);
+  }
+  .rx-lines { container: rx-main / inline-size; }
+  .rx-lines + .rx-comparison { display: grid; min-height: 0; overflow: auto; }
+}
 .rx-outlook:empty, .rx-after:empty { display: none; }
 .rx-outlook { padding: 9px 13px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
 .rx-outlook h3 { font-size: var(--fs-sm); margin: 0 0 var(--space-4); }
@@ -2450,6 +2462,8 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 @media (max-width: 899px) {
   .rx-workspace { padding-bottom: max(var(--space-12), env(safe-area-inset-bottom)); }
   .rx-workspace :is(input, select, textarea, button) { scroll-margin-bottom: calc(var(--size-48) + env(safe-area-inset-bottom)); }
+  /* The scrollable table is already inside the safe area. Reserve just the focus ring here. */
+  .rx-workspace .rx-grid-scroll[data-rx-pages="scroll"] :is(input, select, textarea, button) { scroll-margin-bottom: var(--space-4); }
   .rx-main-area > .tabs { flex-wrap: wrap; gap: var(--space-4); }
   .rx-main-area > .tabs .tab { min-height: var(--size-44); }
   .rx-read-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-8); }

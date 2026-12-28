@@ -1337,7 +1337,11 @@ function rxTablePages(form, grid, controls) {
     } else if (wanted && upper > lower) {
       const top = port.getBoundingClientRect().top + port.clientTop + head;
       const box = target.getBoundingClientRect();
-      if (box.top < top) port.scrollTop -= top - box.top;
+      // After reflow the notice above the quantity may be partly outside the page.
+      // Keep both in view only when the focused field will still fit.
+      const notice = wanted.querySelector(".rx-c-name")?.querySelector(".rx-diff")?.getBoundingClientRect();
+      const start = notice && notice.top < box.top && box.bottom - notice.top <= room ? notice.top : box.top;
+      if (start < top) port.scrollTop -= Math.ceil(top - start);
       else if (box.bottom > top + room) port.scrollTop += box.bottom - top - room;
       align();
     }

@@ -1,0 +1,24 @@
+{
+  "category": "fixed",
+  "title": "処方の入力中に、薬ごとの追加指示の変更点を表示",
+  "summary": "服用スケジュールなどの追加指示だけが変わった場合も、薬名の下と「差分・確認」に変更点を表示します。幅が広い画面では入力欄の右側に前回の処方との違いを並べます。",
+  "upgrade": "追加の操作は不要です。処方を登録する前の確認と、職員の権限は変わりません。",
+  "details": [
+    "数量の変更と比較できない項目が同じ薬にあれば、両方を表示します。処方日を消したり入力を変えたりしたら、古い比較結果を消します。",
+    "入力した追加指示が確認結果から欠けていたら、登録へ進まず、入力内容を残します。",
+    "狭い画面で一つの薬の欄が表示領域より高いときは、入力欄と変更理由が収まる範囲で表示位置をそろえます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_prep.js",
+    "mcs/views/local_chat/pharmacy_lines.js",
+    "mcs/views/local_chat/pharmacy_dispensing.js",
+    "mcs/views/local_chat/homecare.css",
+    "tests/views/local_chat_dom/rx_support.js",
+    "tests/views/local_chat_dom/suites/rx_prep.js",
+    "tests/views/local_chat_dom/suites/rx_marks.js",
+    "tests/views/local_chat_dom/suites/rx_review.js",
+    "tests/views/local_chat_dom/suites/rx_pagination.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js"
+  ]
+}

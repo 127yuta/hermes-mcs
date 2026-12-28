@@ -36,6 +36,35 @@ const RX_IX_KINDS = {
   continuous_infusion: "持続注射（流量・濃度・適用日時）",
   narcotic_pca: "麻薬PCA（基礎流量・ボーラス・交付形態）",
 };
+// The dispensing board and the prescription editor describe the same comparison axes.
+const RX_IX_AXES = {
+  period: "期間", timings: "服用時点", method: "方法", quantity: "数量", route: "経路",
+  pattern: "服用パターン", components: "構成薬", dose: "用量", concentration: "濃度", diluent: "溶解液",
+  rate: "流量", basal_rate: "基礎流量", bolus: "追加投与", duration: "投与時間", total_volume: "総液量",
+  administrator: "投与者", applied_at: "適用日時", bags: "調製数", base: "基剤", calendar_days: "暦日数",
+  change_kind: "変更区分", confirmation: "薬剤師確認", container: "容器", containers: "容器",
+  cycle: "周期", dates: "指定日", delivery_form: "交付形態", device: "器具", device_kind: "器具の種類",
+  direction: "用法", dispensed_units: "交付数", dosage_form: "剤形", dose_days: "服用日数",
+  excipient: "賦形剤", exclusion_reason: "除外理由", finish_mode: "仕上げ方", finish_quantity: "仕上がり量",
+  group_label: "包の名称", hourly_limit: "時間あたり上限", interval: "間隔", lockout_minutes: "追加投与の間隔",
+  mix_scope: "混合の範囲", mode: "指示方法", narcotic_status: "麻薬の区分", packets: "分包",
+  pca_status: "PCAの使用", per_day: "1日の回数", prep_mode: "調製方法", prn: "頓用条件",
+  product_digest: "製品", ratio_text: "配合比", reason: "理由", site: "部位", start_basis: "開始の基準",
+  status: "指示の状態", steps: "投与の順序", target_ingredient: "対象成分", technique: "手技",
+  total_drug: "薬剤の総量", value: "内容", weekdays: "曜日", note: "指示の補足", exclusion_note: "包外の補足",
+  presence: "指示の有無", targets: "対象",
+};
+function rxInstructionAxes(axes = []) {
+  return [...new Set(axes.map(key => Object.hasOwn(RX_IX_AXES, key) ? RX_IX_AXES[key] : "内容"))].join("・");
+}
+function rxPriorInstructionLabel(entry) {
+  const kind = (RX_IX_KINDS[entry.kind] || "追加指示").split("（")[0];
+  const changed = rxInstructionAxes(entry.changed_axes);
+  const uncertain = rxInstructionAxes(entry.uncomparable_axes);
+  const status = entry.status === "different" ? "変更あり" : entry.status === "same" ? "変更なし" : "照合できず・要確認";
+  const fields = [changed, uncertain && "要確認 " + uncertain].filter(Boolean);
+  return {kind, status, axes: fields.length ? "（" + fields.join("、") + "）" : ""};
+}
 const RX_IX_STATES = {
   confirmed: "確定指示",
   unknown: "不明（要確認）",
