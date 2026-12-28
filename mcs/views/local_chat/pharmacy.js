@@ -447,22 +447,16 @@ hc.registerModule("pharmacy", {
   },
   recordOutcomes: record => pharmacyInquiries.recordOutcomes(record),
   openDocuments: patient => setScreen("patients", {patient, tab: "edit", section: "documents"}),
-  contactTopicHandoffs({patient, recipient, recipientVersion, common, inquiry, guard, place}) {
-    const go = (section, liveCommon, extra = {}) => {
-      if (!guard()) return;
-      const shared = liveCommon || common;
-      hc.topicHandoff = {patient_id: patient.patient_id, patient_version: patient.version,
-        recipient: recipient ? {kind: recipient.kind, id: recipient.id, name: recipient.name} : null,
-        recipient_version: recipientVersion || "", common: shared ? {...shared} : null, ...extra, guard};
-      return setScreen("patients", {patient: patient.patient_id, tab: "edit", section});
+  contactTopicHandoffs({patient, inquiry, guard, place}) {
+    const go = section => {
+      if (guard()) return setScreen("patients", {patient: patient.patient_id, tab: "edit", section});
     };
     const actions = [];
     if (inquiry || place === "form") {
-      actions.push({label: "提案・照会の画面で記録", open: liveCommon => go("inquiries", liveCommon,
-        inquiry ? {inquiry_id: inquiry.inquiry_id, inquiry_version: inquiry.version} : {})});
+      actions.push({label: "提案・照会の画面で記録", open: () => go("inquiries")});
     }
     if (place === "form") {
-      actions.push({label: "処方箋の受取画面を開く", open: liveCommon => go("receipts", liveCommon)});
+      actions.push({label: "処方箋の受取画面を開く", open: () => go("receipts")});
     }
     return actions;
   },

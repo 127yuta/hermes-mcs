@@ -41,6 +41,15 @@ def test_filter_by_patient_and_current_office_before_paging(calls):
     changes = c.db.total_changes
     first = c.read(allowed={11})
     second = c.read(offset=25, allowed={11}, selected=str(early["thread_id"]))
+    assert first["separate_topics"] == second["separate_topics"]
+    pages = [first, c.read(separate_offset="25"), c.read(separate_offset=50)]
+    assert [page["separate_more"] for page in pages] == [True, True, False]
+    separate = [item for page in pages for item in page["separate_topics"]]
+    assert len({item["thread_id"] for item in separate}) == len(separate) == 52
+    assert other["thread_id"] not in {item["thread_id"] for item in separate}
+    assert all(page["items"] == first["items"] for page in pages)
+    with pytest.raises(ValueError, match="bad_request"):
+        c.read(separate_offset=-1)
     rows = first["items"] + second["items"]
     assert len(first["items"]) == 25 and first["more"] and not second["more"]
     assert [row["thread_id"] for row in rows[:2]] == [early["thread_id"], late["thread_id"]]
