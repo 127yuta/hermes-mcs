@@ -8,6 +8,11 @@ const since = {search: "v1.5.2", weekday: "v1.5.2", narrowNavigation: "v1.5.2", 
 const number = tag => tag.slice(1).split(".").reduce((total, part) => total * 1000 + Number(part), 0);
 export const shows = (feature, tag) => tag === "HEAD" || number(tag) >= number(since[feature]);
 
+// The compact bar shows MCS. The visually hidden チャット can add a space to the accessible name.
+export const chatLabels = release => shows("mcsChat", release)
+  ? {button: /^MCS ?チャット$/, heading: "MCSチャット"}
+  : {button: /^チャット$/, heading: "チャット"};
+
 const entered = {name: "見本 つばさ", phone: "000-0000-0000", memo: "見本の訪問メモ", clinic: "見本外来クリニック"};
 export const contextOptions = {viewport: {width: 1366, height: 850}, locale: "ja-JP", timezoneId: "Asia/Tokyo", serviceWorkers: "block"};
 const narrow = {width: 390, height: 844};
@@ -544,9 +549,9 @@ export function board(page, version, release = version.tag) {
       const checkFits = async label => {
         assert(await fits(), `${label} is wider than the phone`);
       };
-      const mcsChat = shows("mcsChat", release);
-      await nav.getByRole("button", {name: mcsChat ? /^MCSチャット/ : /^チャット/}).click();
-      await page.getByRole("heading", {name: mcsChat ? "MCSチャット" : "チャット", exact: true}).waitFor();
+      const chat = chatLabels(release);
+      await nav.getByRole("button", {name: chat.button}).click();
+      await page.getByRole("heading", {name: chat.heading, exact: true}).waitFor();
       await checkFits("chats");
       await chatColumns();
       await checkFits("chats after resizing");
