@@ -272,7 +272,7 @@ def test_x08_powder_liquid_mix_separates_product_ingredient_excipient_and_packet
     ]
     mixes = [{"mix_no": 1, "rp_no": 1, "ratio_text": "", "note": ""}]
     items = [
-        # 製剤A 0.9g + B 1.8g = 2.7g に賦形 0.3g → 仕上がり 3.0g（9包×1/3g）、原薬量は別項目で保持
+        # 製剤A 0.9g + B 1.8g = 2.7g に賦形 0.3g → 仕上がり 3.0g（6包×0.5g）、原薬量は別項目で保持
         _inst("powder_liquid_mix", [{"scope": "mix", "number": 1}], {
             "dosage_form": "powder",
             "method": "compound",
