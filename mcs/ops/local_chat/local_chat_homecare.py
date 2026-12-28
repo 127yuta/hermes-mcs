@@ -1373,6 +1373,22 @@ _READ_FIELDS = {
     }),
     # A usage field's candidates: the search word, the patient, the drug, the rp position, the prescription being corrected.
     "pharmacy/usage-candidates": frozenset({"q", "patient_id", "code_system", "drug_code", "rp_index", "exclude_id", "master", "form"}),
+    # v1.5.3 visit audio projection, curation, clinical & followup read routes.
+    "transcript-segment-speakers": frozenset({"patient", "visit", "audio", "version", "after", "limit", "actor"}),
+    "audio-stop-summary": frozenset({"patient", "visit", "audio", "client_sent_samples", "actor"}),
+    "transcript-review-summary": frozenset({"visits", "visit_ids", "all_staff", "include_all_staff", "staff", "actor"}),
+    "transcript-speaker-roles": frozenset({"patient", "visit", "audio", "version", "actor"}),
+    "transcript-corrections": frozenset({"patient", "visit", "audio", "version", "segment", "actor"}),
+    "pharmacy/transcript-usage-context": frozenset({"patient", "visit", "audio", "version", "selections", "actor"}),
+    "pharmacy/transcript-claims": frozenset({"patient", "visit", "fact_ids", "actor"}),
+    "pharmacy/transcript-leftover": frozenset({"patient", "visit", "fact_ids", "prescription_id", "actor"}),
+    "pharmacy/transcript-night-prn": frozenset({"patient", "visit", "fact_ids", "actor"}),
+    "pharmacy/transcript-followup": frozenset({
+        "patient", "visit", "part", "fact_ids", "record_id", "audio", "target_visit_id", "operation_id", "actor",
+    }),
+    "pharmacy/transcript-candidates": frozenset({
+        "patient", "visit", "audio", "transcript_version", "version", "include_deferred", "use_inference", "actor",
+    }),
 }
 
 

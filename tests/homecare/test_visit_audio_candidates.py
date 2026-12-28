@@ -119,7 +119,8 @@ def test_migration_0085_schema_contract_and_append_only(tmp_path):
         assert schema_contract.lint_tables(db, modules) == []
 
         actor, patient = kit.staff_and_patient(db)
-        visit_id, audio_id = _seed_visit_transcript(db, actor, patient, ["合成薬AAを明日確認します。"])
+        quote_text = "合成薬AAを明日確認します。"
+        visit_id, audio_id = _seed_visit_transcript(db, actor, patient, [quote_text])
         digest = tc.compute_candidate_digest(
             patient_id=patient,
             visit_id=visit_id,
@@ -128,8 +129,8 @@ def test_migration_0085_schema_contract_and_append_only(tmp_path):
             candidate_kind="promise",
             segment_n=0,
             char_start=0,
-            char_end=13,
-            quote="合成薬AAを明日確認します。",
+            char_end=len(quote_text),
+            quote=quote_text,
         )
         with homecare_store.transaction(db):
             res = tc.decide_candidate_tx(
@@ -142,7 +143,7 @@ def test_migration_0085_schema_contract_and_append_only(tmp_path):
                 candidate_kind="promise",
                 segment_n=0,
                 char_start=0,
-                char_end=13,
+                char_end=len(quote_text),
                 decision="defer",
                 operation_id="op-append-only-001",
                 actor=actor,

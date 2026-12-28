@@ -185,6 +185,7 @@ def test_migration_0084_schema_contract_and_append_only(tmp_path):
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
         actor, patient = kit.staff_and_patient(db)
+        _enable_transcript_reuse(db, actor)
         visit_id = visits.create(
             db, kit.REGISTRY,
             {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
@@ -277,6 +278,16 @@ def test_va44_promise_link_dedupe_idempotency_and_safety(tmp_path):
             speaker="patient", certainty="reported", kind="statement",
         )
         ctx = {"staff_id": actor, "auth_method": "session"}
+
+        # 再利用設定が OFF のままでは会話由来から用件作成を拒否する（VA39 境界強制）
+        with pytest.raises(ValueError, match="copy_not_allowed"):
+            with homecare_store.transaction(db):
+                followup.find_or_create_promise_link_tx(
+                    db, patient_id=patient, visit_id=visit_id, fact_id=fact["fact_id"],
+                    target_kind="inquiry", summary="設定OFF拒否確認", operation_id="op-va44-off-0001",
+                    actor=actor, actor_context=ctx,
+                )
+        _enable_transcript_reuse(db, actor)
 
         # 伝聞を医師指示化・自動MCS投稿・自動通知するフラグはすべて拒否
         for flag in ("is_doctor_order", "auto_post_mcs", "auto_call", "auto_notify", "auto_reschedule"):
@@ -427,6 +438,21 @@ def test_va45_selective_reuse_defaults_va39_and_individual_operations(tmp_path):
         wish_doctor = next(d for d in by_id[f_wish["fact_id"]]["destinations"] if d["purpose"] == "doctor")
         assert wish_doctor["allowed"] is False
 
+        # 実在する医師向け下書き文書を作成し、未登録 target_id や reselect なしを拒否することを確認
+        with homecare_store.transaction(db):
+            now_doc = time.time()
+            org_id = db.execute(
+                "INSERT INTO organizations(name,kind,phone,active,version,created_at,updated_at) "
+                "VALUES('合成診療所','medical','000',1,1,?,?)",
+                (now_doc, now_doc),
+            ).lastrowid
+            doc_id = db.execute(
+                "INSERT INTO documents(patient_id,visit_id,kind,schema_version,status,recipient_organization_id,"
+                "recipient_relation,draft_json,version,created_by,created_at,updated_at) "
+                "VALUES(?,?,'pharmacy.visit_report',1,'draft',?,'physician','{}',1,?,?,?)",
+                (patient, visit_id, org_id, actor, now_doc, now_doc),
+            ).lastrowid
+
         # 確定記録の清書範囲は doctor 宛て許可候補だが、reselect 検証なしでは書込み拒否（fail-closed）
         clean_doctor = next(d for d in by_id[f_clean["fact_id"]]["destinations"] if d["purpose"] == "doctor")
         assert clean_doctor["allowed"] is True
@@ -434,24 +460,38 @@ def test_va45_selective_reuse_defaults_va39_and_individual_operations(tmp_path):
             with homecare_store.transaction(db):
                 followup.record_selective_reuse_tx(
                     db, patient_id=patient, visit_id=visit_id, fact_id=f_clean["fact_id"],
-                    purpose="doctor", target_id=10, field="key_message", start=0, end=len(body_confirmed),
+                    purpose="doctor", target_id=doc_id, field="key_message", start=0, end=len(body_confirmed),
                     operation_id="op-ext-noreselect-01", actor=actor, actor_context=ctx,
                     record_id=rec["record_id"], reselect=None,
                 )
 
-        # reselect 5ゲート全通過で個別保存成功（確定・提供はしない）
+        # reselect 5ゲート全通過でも存在しない target_id は拒否
         reselect_ok = {
             "confirmed_record": True, "human_selected": True,
             "recipient_reverified": True, "purpose_reverified": True, "procedure_reverified": True,
         }
+        with pytest.raises(ValueError, match="not_found"):
+            with homecare_store.transaction(db):
+                followup.record_selective_reuse_tx(
+                    db, patient_id=patient, visit_id=visit_id, fact_id=f_clean["fact_id"],
+                    purpose="doctor", target_id=999999, field="key_message", start=0, end=len(body_confirmed),
+                    operation_id="op-ext-missing-0001", actor=actor, actor_context=ctx,
+                    record_id=rec["record_id"], reselect=reselect_ok,
+                )
+
+        # reselect 5ゲート全通過で実文書下書きへ個別保存成功（確定・提供はせず draft_json が更新される）
         with homecare_store.transaction(db):
             saved_doc = followup.record_selective_reuse_tx(
                 db, patient_id=patient, visit_id=visit_id, fact_id=f_clean["fact_id"],
-                purpose="doctor", target_id=10, field="key_message", start=0, end=len(body_confirmed),
+                purpose="doctor", target_id=doc_id, field="key_message", start=0, end=len(body_confirmed),
                 operation_id="op-ext-doctor-0001", actor=actor, actor_context=ctx,
                 record_id=rec["record_id"], reselect=reselect_ok,
             )
         assert saved_doc["status"] == "saved" and saved_doc["confirmed"] is False and saved_doc["provided"] is False
+        assert saved_doc["target_version"] == 2
+        doc_row = db.execute("SELECT status,version,draft_json FROM documents WHERE document_id=?", (doc_id,)).fetchone()
+        assert doc_row["status"] == "draft" and doc_row["version"] == 2
+        assert body_confirmed in json.loads(doc_row["draft_json"])["key_message"]
 
         # 結果照会と冪等再送・別 operation_id 二重実行防止
         receipt = followup.lookup_selective_reuse_receipt(
@@ -463,7 +503,7 @@ def test_va45_selective_reuse_defaults_va39_and_individual_operations(tmp_path):
         with homecare_store.transaction(db):
             replay = followup.record_selective_reuse_tx(
                 db, patient_id=patient, visit_id=visit_id, fact_id=f_clean["fact_id"],
-                purpose="doctor", target_id=10, field="key_message", start=0, end=len(body_confirmed),
+                purpose="doctor", target_id=doc_id, field="key_message", start=0, end=len(body_confirmed),
                 operation_id="op-ext-doctor-0001", actor=actor, actor_context=ctx,
                 record_id=rec["record_id"], reselect=reselect_ok,
             )
@@ -473,7 +513,7 @@ def test_va45_selective_reuse_defaults_va39_and_individual_operations(tmp_path):
             with homecare_store.transaction(db):
                 followup.record_selective_reuse_tx(
                     db, patient_id=patient, visit_id=visit_id, fact_id=f_clean["fact_id"],
-                    purpose="doctor", target_id=10, field="key_message", start=0, end=len(body_confirmed),
+                    purpose="doctor", target_id=doc_id, target_version=2, field="key_message", start=0, end=len(body_confirmed),
                     operation_id="op-ext-doctor-0002", actor=actor, actor_context=ctx,
                     record_id=rec["record_id"], reselect=reselect_ok,
                 )
@@ -517,14 +557,13 @@ def test_va46_reconfirmations_exclude_view_only_and_preserve_rx_reasons(tmp_path
             )
             db.execute("UPDATE visit_transcripts SET segment_count=2 WHERE audio_id=?", (aid,))
 
-        # 記録（確定済み）と採用済み事実（seg 0 のみ採用、seg 1 は未採用）
+        # 記録（下書きへ採用後に確定）と採用済み事実（seg 0 のみ採用、seg 1 は未採用）
         with homecare_store.transaction(db):
             rec = visit_records.create_tx(
                 db,
                 {"patient_id": patient, "visit_id": visit_id, "patient_specific": "服薬状況を確認済み。", "adherence": "毎朝継続中"},
                 actor=actor,
             )
-            rec = visit_records.confirm_tx(db, kit.REGISTRY, rec["record_id"], expected_version=rec["version"], actor=actor)
         fact_adopted = _insert_fact(
             db, actor, patient, visit_id, source_id=aid, field="seg:0:c:0", body=raw_seg0, purposes=["record", "carryover"],
         )
@@ -533,14 +572,15 @@ def test_va46_reconfirmations_exclude_view_only_and_preserve_rx_reasons(tmp_path
         )
         ctx = {"staff_id": actor, "auth_method": "session"}
 
-        # seg 0 のみ record と promise に採用
+        # seg 0 のみ record（下書き）と promise に採用し、その後で記録を確定する
         with homecare_store.transaction(db):
-            followup.record_selective_reuse_tx(
+            adopted = followup.record_selective_reuse_tx(
                 db, patient_id=patient, visit_id=visit_id, fact_id=fact_adopted["fact_id"],
                 purpose="record", target_id=rec["record_id"], target_version=rec["version"],
                 field="adherence", start=0, end=len(raw_seg0),
                 operation_id="op-va46-adopt-0001", actor=actor, actor_context=ctx,
             )
+            rec = visit_records.confirm_tx(db, kit.REGISTRY, rec["record_id"], expected_version=adopted["target_version"], actor=actor)
             followup.find_or_create_promise_link_tx(
                 db, patient_id=patient, visit_id=visit_id, fact_id=fact_adopted["fact_id"],
                 target_kind="carryover", summary="毎朝服用の確認",
@@ -592,7 +632,8 @@ def test_va46_reconfirmations_exclude_view_only_and_preserve_rx_reasons(tmp_path
 
         # 確定原文・確定記録は不変
         assert db.execute("SELECT text FROM visit_transcript_segments WHERE audio_id=? AND n=0", (aid,)).fetchone()[0] == raw_seg0
-        assert db.execute("SELECT adherence FROM pharmacy_visit_records WHERE record_id=?", (rec["record_id"],)).fetchone()[0] == "毎朝継続中"
+        adherence_after = db.execute("SELECT adherence FROM pharmacy_visit_records WHERE record_id=?", (rec["record_id"],)).fetchone()[0]
+        assert adherence_after == f"毎朝継続中\n{raw_seg0}" and "毎朝2錠" not in adherence_after
 
         # 再確認キューへの重複防止・理由マージ・resolved 追記
         with homecare_store.transaction(db):

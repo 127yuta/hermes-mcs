@@ -184,10 +184,20 @@ function visitTranscript(visit, patient) {
         const toolsBody = el("div");
         tools.append(toolsBody);
         let mounted = false;
-        tools.ontoggle = () => {
+        tools.ontoggle = async () => {
           if (!tools.open || mounted) return;
           mounted = true;
           const nodes = [];
+          const playSegment = n => {
+            const seg = item.items.find(s => s.n === n);
+            const btn = item.rows.get(n)?.querySelector(".transcript-play");
+            if (seg && btn) listen(item, seg, btn);
+          };
+          const [stopSummary, corrRes] = await Promise.all([
+            api("hc/audio-stop-summary", params({audio: row.audio_id})).catch(() => null),
+            api("hc/transcript-corrections", params({audio: row.audio_id, version: row.version})).catch(() => null),
+          ]);
+          if (!item.current() || !tools.isConnected) return;
           if (typeof transcriptTriageBar === "function") {
             nodes.push(transcriptTriageBar({
               visit,
@@ -196,6 +206,8 @@ function visitTranscript(visit, patient) {
               version: row.version,
               segments: item.items,
               speakerData: item.speakerPage || null,
+              marks: stopSummary?.marks || [],
+              corrections: corrRes?.items || [],
               hasGap: row.has_gap,
               hasMorePages: item.next != null,
               playable: row.playable,
@@ -203,6 +215,12 @@ function visitTranscript(visit, patient) {
                 const seg = item.rows.get(ref.segment_n);
                 seg?.focus?.();
                 seg?.scrollIntoView?.({block: "nearest"});
+              },
+              onCorrected: () => reload(),
+              playbackControl: {
+                playSegment,
+                seekBack: () => {},
+                setRate: () => {},
               },
             }));
           }
@@ -213,6 +231,7 @@ function visitTranscript(visit, patient) {
               audioId: row.audio_id,
               version: row.version,
               playable: row.playable,
+              onPlaySegment: ref => playSegment(ref?.segment_n ?? ref),
               onUpdated: () => reload(),
             }));
           }
@@ -367,7 +386,16 @@ function visitTranscript(visit, patient) {
     const turn = transcriptPlayer.turn;
     const controller = new AbortController();
     const {check, release} = watchPlayback(play, turn);
+    const disposeGuard = typeof guardPlaybackLifecycle === "function"
+      ? guardPlaybackLifecycle(box, {
+        onStop: () => transcriptPlayer.stop(),
+        patientId: visit.patient_id,
+        visitId: visit.visit_id,
+        observeMutations: false,
+      })
+      : null;
     Object.assign(transcriptPlayer, {context, abort: controller, owner: play, check, onStop: () => {
+      disposeGuard?.();
       release();
       if (play.isConnected) play.textContent = label;
     }});

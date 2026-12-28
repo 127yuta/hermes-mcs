@@ -312,11 +312,23 @@ function pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds, recordI
       maxLength: 60, value: external ? "key_message" : (dest.purpose === "carryover" ? "body" : "consultation"),
     });
     const additionCtrl = followupTextarea("職員の加筆（任意）", "addition", {maxLength: 500});
-    let reselectCheck = null;
+    const defaultRange = dest.ranges?.[0] || [0, [...(item.quote || "")].length];
+    const startCtrl = followupInput("引用開始文字位置", "start", {maxLength: 6, value: String(defaultRange[0])});
+    const endCtrl = followupInput("引用終了文字位置", "end", {maxLength: 6, value: String(defaultRange[1])});
+    const reselectChecks = {};
     if (external) {
-      reselectCheck = el("input", null, "", {type: "checkbox", checked: false});
-      box.append(el("label", null, "hc-check", reselectCheck,
-        el("span", "確定記録の許容範囲・宛先・目的を再確認しました（会話原文は直送しません）")));
+      const gateLabels = [
+        ["confirmed_record", "確定済みの業務記録から選んでいることを確認しました"],
+        ["human_selected", "引用する文字範囲を自分で確認・選択しました"],
+        ["recipient_reverified", "提供先の宛先（医師・ケアマネ）を再確認しました"],
+        ["purpose_reverified", "提供目的が適切であることを再確認しました"],
+        ["procedure_reverified", "会話原文を直送せず所定の手順で作成することを確認しました"],
+      ];
+      for (const [key, label] of gateLabels) {
+        const input = el("input", null, "", {type: "checkbox", checked: false});
+        reselectChecks[key] = input;
+        box.append(el("label", null, "hc-check", input, el("span", label)));
+      }
     }
     const rowStatus = el("p", "", "state-note", {role: "status", tabIndex: -1});
     const saveBtn = el("button", `${title}へ個別保存`, "button button-primary", {type: "button"});
@@ -395,13 +407,23 @@ function pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds, recordI
 
     function submit(decision) {
       if (!guard() || busy || pendingOp) return;
-      if (external && decision === "saved" && !reselectCheck?.checked) {
+      const missingGate = external && decision === "saved"
+        ? Object.values(reselectChecks).find(chk => !chk.checked)
+        : null;
+      if (missingGate) {
         rowStatus.className = "state-note";
-        rowStatus.textContent = "外部宛先へ保存する前に、確定記録の再確認チェックを付けてください。";
-        reselectCheck?.focus();
+        rowStatus.textContent = "外部宛先へ保存する前に、確定記録・範囲・宛先・目的・手順の5項目すべての再確認チェックを付けてください。";
+        missingGate.focus();
         return;
       }
-      const [start, end] = dest.ranges?.[0] || [0, [...(item.quote || "")].length];
+      const start = Number(startCtrl.input.value);
+      const end = Number(endCtrl.input.value);
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) {
+        rowStatus.className = "state-note";
+        rowStatus.textContent = "引用する文字範囲を正しく指定してください。";
+        startCtrl.input.focus();
+        return;
+      }
       const payload = {
         patient,
         visit: visit.visit_id,
@@ -416,13 +438,13 @@ function pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds, recordI
         addition: decision === "saved" ? additionCtrl.textarea.value.trim() : "",
         operation_id: followupOperationId("reuse"),
         ...(dest.confirmed_record_id ? {record_id: dest.confirmed_record_id} : {}),
-        ...(external && reselectCheck?.checked ? {
+        ...(external && decision === "saved" ? {
           reselect: {
-            confirmed_record: true,
-            human_selected: true,
-            recipient_reverified: true,
-            purpose_reverified: true,
-            procedure_reverified: true,
+            confirmed_record: Boolean(reselectChecks.confirmed_record?.checked),
+            human_selected: Boolean(reselectChecks.human_selected?.checked),
+            recipient_reverified: Boolean(reselectChecks.recipient_reverified?.checked),
+            purpose_reverified: Boolean(reselectChecks.purpose_reverified?.checked),
+            procedure_reverified: Boolean(reselectChecks.procedure_reverified?.checked),
           },
         } : {}),
       };
@@ -433,6 +455,7 @@ function pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds, recordI
     rejectBtn.onclick = () => submit("rejected");
     box.append(
       el("div", null, "work-fields", targetIdInput.node, fieldInput.node),
+      el("div", null, "work-fields", startCtrl.node, endCtrl.node),
       additionCtrl.node,
       el("div", null, "hearing-actions", saveBtn, rejectBtn),
       rowStatus,
@@ -735,11 +758,12 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
         answeredBtn.disabled = partialBtn.disabled = carryBtn.disabled = true;
         rowStatus.textContent = "記録しています。";
         try {
+          const nextTargetVisitId = nextState === "carried_over" ? null : (targetVisit?.visit_id || item.target_visit_id || null);
           const res = await hcPost("pharmacy/transcript-followup.question", {
             patient,
             source_visit_id: item.source_visit_id,
             ...(item.fact_id ? {fact_id: item.fact_id} : {}),
-            ...(targetVisit?.visit_id || item.target_visit_id ? {target_visit_id: targetVisit?.visit_id || item.target_visit_id} : {}),
+            ...(nextTargetVisitId ? {target_visit_id: nextTargetVisitId} : {}),
             method: item.method,
             drug_name: item.drug_name || "",
             storage_location: item.storage_location || "",

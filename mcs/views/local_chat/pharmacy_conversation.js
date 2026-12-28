@@ -313,10 +313,33 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
     const candBody = el("div");
     candWrap.append(candBody);
     let mounted = false;
-    candWrap.ontoggle = () => {
+    candWrap.ontoggle = async () => {
       if (!candWrap.open || mounted) return;
       mounted = true;
-      candBody.replaceChildren(transcriptCandidatesPanel(patient, visit, null, {guard: () => current()}));
+      candBody.replaceChildren(el("p", "録音を確認しています…", "hc-quiet", {role: "status"}));
+      try {
+        const data = await api("hc/transcript", {patient, visit: visitId});
+        if (!current() || !candWrap.isConnected) return;
+        const readyRecs = (data?.recordings || []).filter(r => r.state === "ready" && Number.isSafeInteger(r.audio_id));
+        if (!readyRecs.length) {
+          candBody.replaceChildren(el("p", "文字化済みの録音はまだありません。", "hc-quiet"));
+          return;
+        }
+        candBody.replaceChildren(...readyRecs.map(rec => transcriptCandidatesPanel(
+          patient,
+          {...visit, patient_id: visit.patient_id ?? patient},
+          {audio_id: rec.audio_id, transcript_version: rec.version ?? 1},
+          {
+            current: () => current(),
+            onOpenOriginal: ref => transcript?.open?.(ref, () => current()),
+          },
+        )));
+      } catch {
+        if (current() && candWrap.isConnected) {
+          mounted = false;
+          candBody.replaceChildren(el("p", "確認候補の録音一覧を読み込めませんでした。", "hc-quiet"));
+        }
+      }
     };
     box.append(candWrap);
   }

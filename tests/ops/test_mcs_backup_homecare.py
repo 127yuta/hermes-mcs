@@ -1041,6 +1041,7 @@ def test_pharmacy_followup_counts_follow_the_saved_schema(tmp_path, version):
 @pytest.mark.parametrize(("core", "pharmacy"), [
     (66, 48), (80, 51), (82, 55), (82, 56), (83, 60), (83, 64), (84, 65), (84, 68), (84, 69),
     (84, 70), (84, 71), (84, 72), (84, 73), (84, 74), (84, 75), (84, 76), (84, 77), (84, 78), (84, 79), (84, 80),
+    (90, 82), (90, 83), (90, 84),
 ])
 def test_followup_upgrade_keeps_the_original_backup_verifiable(tmp_path, core, pharmacy):
     prior, updated = tmp_path / "before.db", tmp_path / "updated.db"

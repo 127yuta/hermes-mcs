@@ -628,30 +628,50 @@ def _require_audio_scope(db, *, patient_id, visit_id, audio_id, transcript_versi
     if holder is None or audio.restored(db) or audio.refused(db, visit_id):
         raise ValueError("not_found")
     clip = db.execute(
-        "SELECT a.audio_id,a.visit_id,a.patient_id,a.consent_id,a.has_gap,t.version,t.state "
+        "SELECT a.*,t.version,t.state AS transcript_state "
         "FROM visit_audio a JOIN visit_transcripts t USING(audio_id) "
         "WHERE a.audio_id=? AND a.visit_id=? AND a.patient_id=? AND a.consent_id=? AND t.version=?",
         (audio_id, visit_id, patient_id, holder["consent_id"], transcript_version),
     ).fetchone()
-    if clip is None or clip["state"] not in ("ready", "silent"):
+    if clip is None or clip["transcript_state"] not in ("ready", "silent"):
         raise ValueError("not_found")
     return visit, clip
 
 
-def _load_segments_and_marks(db, *, patient_id: int, visit_id: int, audio_id: int, transcript_version: int, marks=()):
+def _load_segments_and_marks(db, *, patient_id: int, visit_id: int, audio_id: int, transcript_version: int, marks=(), audio_row=None, now=None):
     raw_segments = transcription.segments(db, visit_id, audio_id, transcript_version)
     correction_version = 0
     curation = _resolve_curation_module()
-    if curation is not None and table_exists(db, "visit_transcript_edits"):
+    if curation is not None and table_exists(db, "visit_transcript_corrections"):
         row = db.execute(
-            "SELECT MAX(edit_id) AS max_id FROM visit_transcript_edits "
+            "SELECT MAX(version) AS max_ver FROM visit_transcript_corrections "
             "WHERE audio_id=? AND transcript_version=?",
             (audio_id, transcript_version),
         ).fetchone()
-        if row is not None and row["max_id"]:
-            correction_version = int(row["max_id"])
-    merged_marks = list(_normalize_marks(marks))
-    if table_exists(db, "visit_audio_marks"):
+        if row is not None and row["max_ver"]:
+            correction_version = int(row["max_ver"])
+            confirmed = []
+            for seg in raw_segments:
+                view = curation.confirmed_segment_view(
+                    db,
+                    patient_id=patient_id,
+                    visit_id=visit_id,
+                    audio_id=audio_id,
+                    transcript_version=transcript_version,
+                    segment_n=seg["n"],
+                    raw_text=seg["text"],
+                )
+                confirmed.append({**seg, "text": view["confirmed_text"]})
+            raw_segments = confirmed
+    now_val = time.time() if now is None else float(now)
+    if audio_row is None:
+        audio_row = db.execute(
+            "SELECT * FROM visit_audio WHERE audio_id=? AND visit_id=? AND patient_id=?",
+            (audio_id, visit_id, patient_id),
+        ).fetchone()
+    audio_kept = audio_row is not None and audio.playable(db, audio_row, now=now_val)
+    merged_marks = list(_normalize_marks(marks)) if audio_kept else []
+    if audio_kept and table_exists(db, "visit_audio_marks"):
         for row in db.execute(
             "SELECT sample_offset,label FROM visit_audio_marks "
             "WHERE audio_id=? AND visit_id=? AND patient_id=? ORDER BY mark_id",
@@ -778,6 +798,7 @@ def extract_rule_candidates(
         audio_id=audio_id,
         transcript_version=transcript_version,
         marks=marks,
+        audio_row=clip,
     )
     drugs, values, _ = terms.prescription(db, patient_id, visit["visit_date"])
     extracted = extract_rule_candidates_from_segments(
@@ -1098,7 +1119,14 @@ def decide_candidate_tx(
     if bad:
         raise records.InvalidFields(bad)
 
-    segments = transcription.segments(db, visit_id, audio_id, transcript_version)
+    segments, _, _ = _load_segments_and_marks(
+        db,
+        patient_id=patient_id,
+        visit_id=visit_id,
+        audio_id=audio_id,
+        transcript_version=transcript_version,
+        now=now,
+    )
     seg = next((row for row in segments if row["n"] == segment_n), None)
     if seg is None:
         raise ValueError("not_found")
@@ -1107,6 +1135,19 @@ def decide_candidate_tx(
         raise records.InvalidFields(["char_end"])
     if decision == "adjust_range" and adjusted_end > seg_len:
         raise records.InvalidFields(["adjusted_end"])
+    expected_digest = compute_candidate_digest(
+        patient_id=patient_id,
+        visit_id=visit_id,
+        audio_id=audio_id,
+        transcript_version=transcript_version,
+        candidate_kind=candidate_kind,
+        segment_n=segment_n,
+        char_start=char_start,
+        char_end=char_end,
+        quote=seg["text"][char_start:char_end],
+    )
+    if candidate_digest != expected_digest:
+        raise Conflict("version_conflict")
 
     existing = db.execute(
         "SELECT * FROM pharmacy_transcript_candidate_decisions WHERE operation_id=?",

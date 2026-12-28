@@ -569,6 +569,19 @@ def find_or_create_promise_link_tx(
         raise ValueError("not_found")
     if fact["withdrawn"] or fact["replaced_by"] is not None:
         raise Conflict("version_conflict")
+    if fact["source_kind"] == "transcript":
+        reuse_check = transcript_sources.can_reuse_transcript_hearing(
+            db,
+            patient_id=patient_id,
+            visit_id=visit_id,
+            fact_id=fact_id,
+            destination="local_hearing_reuse",
+            actor_context=actor_context,
+            allowed=allowed,
+            reselect=_LOCAL_REUSE_RESELECT,
+        )
+        if not reuse_check["allowed"]:
+            raise ValueError("copy_not_allowed")
 
     reported_only = bool(
         fact["certainty"] != "direct"
@@ -808,6 +821,9 @@ def _external_destination_check(
     actor_context: dict | None,
     allowed: set[int] | None,
     reselect: dict | None = None,
+    selected_quote: str | None = None,
+    addition: str = "",
+    destination_field: str = "",
 ) -> dict:
     if not is_pharmacist:
         return {"allowed": False, "reason": "pharmacist_required", "ranges": []}
@@ -824,11 +840,18 @@ def _external_destination_check(
 
     # VA39: 外部向けは確定業務記録からの手動再選択・再検証を通過したものだけ許可する。
     effective_reselect = reselect
-    sample_source = {
+    confirmed_fields = {
         k: confirmed_record[k]
         for k in ("consultation", "support", "points", "guidance", "condition_change", "adherence")
         if k in confirmed_record and confirmed_record[k]
     }
+    if selected_quote is not None:
+        if not any(selected_quote in text for text in confirmed_fields.values()):
+            return {"allowed": False, "reason": "outside_confirmed_record", "ranges": []}
+        inserted_preview = "\n".join(filter(None, (selected_quote, addition.strip())))
+        sample_source = {destination_field or "selected": inserted_preview}
+    else:
+        sample_source = confirmed_fields
     va39 = transcript_sources.filter_for_cloud_or_share(
         db,
         confirmed_record["record_id"],
@@ -849,6 +872,164 @@ def _external_destination_check(
         "confirmed_record_id": confirmed_record["record_id"],
         "confirmed_record_version": confirmed_record["version"],
     }
+
+
+_RELATION_FOR_PURPOSE = {
+    "doctor": frozenset({"physician", "prescribing_physician", "doctor", "primary_physician", "attending_physician"}),
+    "care_manager": frozenset({"care_manager", "caremanager"}),
+}
+_RECORD_EDIT_FIELDS = frozenset({
+    "adherence", "leftover", "storage", "condition_change", "side_effects",
+    "consultation", "support", "points", "guidance", "contact_physician", "contact_team",
+})
+_PLAN_EDIT_FIELDS = frozenset({"problem", "goal", "plan", "note"})
+_PROFILE_EDIT_FIELDS = frozenset({"life_notes", "notes", "care_notes"})
+
+
+def _verify_and_apply_reuse_target_tx(
+    db,
+    *,
+    patient_id: int,
+    visit_id: int,
+    purpose: str,
+    target_id: int,
+    target_version: int,
+    field: str,
+    inserted: str,
+    decision: str,
+    actor: int,
+    now_val: float,
+) -> tuple[int, int, str, int | None, int | None, str | None]:
+    """保存先テーブルの所属・状態・版・欄を検証し、saved 時は下書き本文を実際に更新する（確定・提供しない）。"""
+    if purpose == "record":
+        if field not in _RECORD_EDIT_FIELDS:
+            raise records.InvalidFields(["field"])
+        row = db.execute(
+            "SELECT * FROM pharmacy_visit_records WHERE record_id=? AND patient_id=?",
+            (target_id, patient_id),
+        ).fetchone()
+        if row is None:
+            raise ValueError("not_found")
+        if row["status"] != "draft" or row["version"] != target_version:
+            raise Conflict("version_conflict")
+        existing_val = row[field] or ""
+        next_val = f"{existing_val}\n{inserted}" if existing_val else inserted
+        next_ver = target_version
+        if decision == "saved":
+            next_ver = target_version + 1
+            cur = db.execute(
+                f'UPDATE pharmacy_visit_records SET "{field}"=?, version=?, updated_at=? '
+                "WHERE record_id=? AND patient_id=? AND version=? AND status='draft'",
+                (next_val, next_ver, now_val, target_id, patient_id, target_version),
+            )
+            if cur.rowcount != 1:
+                raise Conflict("version_conflict")
+        return target_id, next_ver, next_val, None, None, None
+
+    if purpose == "carryover":
+        if field != "body":
+            raise records.InvalidFields(["field"])
+        if decision == "saved":
+            body_text = inserted.strip()
+            if not body_text or len(body_text) > 200:
+                raise records.InvalidFields(["start", "end"])
+            cid = db.execute(
+                "INSERT INTO visit_carryovers(patient_id,from_visit_id,body,actor,created_at) VALUES(?,?,?,?,?)",
+                (patient_id, visit_id, body_text, actor, now_val),
+            ).lastrowid
+            return cid, 1, body_text, None, None, None
+        return target_id, target_version, inserted, None, None, None
+
+    if purpose == "plan":
+        if field not in _PLAN_EDIT_FIELDS:
+            raise records.InvalidFields(["field"])
+        row = db.execute(
+            "SELECT * FROM pharmacy_care_plans WHERE plan_id=? AND patient_id=?",
+            (target_id, patient_id),
+        ).fetchone()
+        if row is None:
+            raise ValueError("not_found")
+        if row["status"] != "draft" or row["version"] != target_version:
+            raise Conflict("version_conflict")
+        existing_val = row[field] or ""
+        next_val = f"{existing_val}\n{inserted}" if existing_val else inserted
+        next_ver = target_version
+        if decision == "saved":
+            next_ver = target_version + 1
+            cur = db.execute(
+                f'UPDATE pharmacy_care_plans SET "{field}"=?, version=?, updated_at=? '
+                "WHERE plan_id=? AND patient_id=? AND version=? AND status='draft'",
+                (next_val, next_ver, now_val, target_id, patient_id, target_version),
+            )
+            if cur.rowcount != 1:
+                raise Conflict("version_conflict")
+        return target_id, next_ver, next_val, None, None, None
+
+    if purpose == "profile":
+        if target_id != patient_id or field not in _PROFILE_EDIT_FIELDS:
+            raise records.InvalidFields(["target_id", "field"])
+        row = db.execute(
+            "SELECT patient_id,version,profile_json FROM patients WHERE patient_id=?",
+            (patient_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("not_found")
+        if row["version"] != target_version:
+            raise Conflict("version_conflict")
+        prof = json.loads(row["profile_json"] or "{}") if row["profile_json"] else {}
+        existing_val = str(prof.get(field) or "")
+        next_val = f"{existing_val}\n{inserted}" if existing_val else inserted
+        next_ver = target_version
+        if decision == "saved":
+            prof[field] = next_val
+            next_ver = target_version + 1
+            cur = db.execute(
+                "UPDATE patients SET profile_json=?, version=?, updated_at=? WHERE patient_id=? AND version=?",
+                (json.dumps(prof, ensure_ascii=False), next_ver, now_val, patient_id, target_version),
+            )
+            if cur.rowcount != 1:
+                raise Conflict("version_conflict")
+        return patient_id, next_ver, next_val, None, None, None
+
+    if purpose in EXTERNAL_PURPOSES:
+        row = db.execute(
+            "SELECT document_id,patient_id,visit_id,version,status,draft_json,"
+            "recipient_organization_id,recipient_contact_id,recipient_relation "
+            "FROM documents WHERE document_id=? AND patient_id=?",
+            (target_id, patient_id),
+        ).fetchone()
+        if row is None:
+            raise ValueError("not_found")
+        if row["status"] != "draft" or row["version"] != target_version:
+            raise Conflict("version_conflict")
+        if row["recipient_relation"] not in _RELATION_FOR_PURPOSE[purpose]:
+            raise ValueError("copy_not_allowed")
+        draft_obj = json.loads(row["draft_json"] or "{}") if row["draft_json"] else {}
+        if not isinstance(draft_obj, dict):
+            draft_obj = {}
+        existing_val = str(draft_obj.get(field) or "")
+        next_val = f"{existing_val}\n{inserted}" if existing_val else inserted
+        next_ver = target_version
+        if decision == "saved":
+            draft_obj[field] = next_val
+            next_ver = target_version + 1
+            cur = db.execute(
+                "UPDATE documents SET draft_json=?, version=?, updated_at=? "
+                "WHERE document_id=? AND patient_id=? AND version=? AND status='draft'",
+                (json.dumps(draft_obj, ensure_ascii=False), next_ver, now_val, target_id, patient_id, target_version),
+            )
+            if cur.rowcount != 1:
+                raise Conflict("version_conflict")
+        return (
+            target_id,
+            next_ver,
+            next_val,
+            row["recipient_organization_id"],
+            row["recipient_contact_id"],
+            row["recipient_relation"],
+        )
+
+    raise records.InvalidFields(["purpose"])
 
 
 def build_selective_reuse_plan(
@@ -1195,7 +1376,7 @@ def record_selective_reuse_tx(
     if decision == "saved":
         dup = db.execute(
             "SELECT 1 FROM pharmacy_hearing_uses WHERE patient_id=? AND fact_id=? AND purpose=? "
-            "AND target_id=? AND field=? AND start=? AND end=? AND status='saved' LIMIT 1",
+            "AND (purpose='carryover' OR target_id=?) AND field=? AND start=? AND end=? AND status='saved' LIMIT 1",
             (patient_id, fact_id, purpose, target_id, field, start, end),
         ).fetchone()
         if dup is not None:
@@ -1203,6 +1384,7 @@ def record_selective_reuse_tx(
 
     is_pharmacist = PHARMACIST in roles
     wish_id = 0
+    selected_quote = fact["quote"][start:end]
     if purpose in EXTERNAL_PURPOSES:
         if not is_pharmacist:
             raise ValueError("pharmacist_required")
@@ -1218,6 +1400,9 @@ def record_selective_reuse_tx(
             actor_context=actor_context,
             allowed=allowed,
             reselect=reselect,
+            selected_quote=selected_quote,
+            addition=addition,
+            destination_field=field,
         )
         if not ext["allowed"]:
             if ext["reason"] == "pharmacist_required":
@@ -1247,8 +1432,27 @@ def record_selective_reuse_tx(
             if not reuse_check["allowed"]:
                 raise ValueError("copy_not_allowed")
 
-    inserted = "\n".join(filter(None, (fact["quote"][start:end], addition)))
+    inserted = "\n".join(filter(None, (selected_quote, addition)))
+    resolved_target_id, resolved_target_version, full_field_val, doc_org, doc_contact, doc_rel = (
+        _verify_and_apply_reuse_target_tx(
+            db,
+            patient_id=patient_id,
+            visit_id=visit_id,
+            purpose=purpose,
+            target_id=target_id,
+            target_version=target_version,
+            field=field,
+            inserted=inserted,
+            decision=decision,
+            actor=actor,
+            now_val=now_val,
+        )
+    )
+    eff_org = doc_org if doc_org is not None else recipient_organization_id
+    eff_contact = doc_contact if doc_contact is not None else recipient_contact_id
+    eff_rel = doc_rel if doc_rel is not None else recipient_relation
     ins_digest = hearing_spans.digest(inserted)
+    fld_digest = hearing_spans.digest(full_field_val)
     use_id = db.execute(
         "INSERT INTO pharmacy_hearing_uses("
         "operation_id,request_digest,patient_id,visit_id,visit_version,fact_id,fact_version,"
@@ -1268,17 +1472,17 @@ def record_selective_reuse_tx(
             start,
             end,
             purpose,
-            target_id,
-            target_version,
+            resolved_target_id,
+            resolved_target_version,
             field,
-            recipient_organization_id,
-            recipient_contact_id,
-            recipient_relation,
+            eff_org,
+            eff_contact,
+            eff_rel,
             decision,
-            0,
+            max(0, len(full_field_val) - len(inserted)),
             len(inserted),
             ins_digest,
-            ins_digest,
+            fld_digest,
             actor,
             now_val,
         ),
@@ -1296,8 +1500,8 @@ def record_selective_reuse_tx(
             patient_id=patient_id,
             visit_id=visit_id,
             target_kind=prov_target_kind,
-            target_id=target_id,
-            target_version=target_version,
+            target_id=resolved_target_id,
+            target_version=resolved_target_version,
             field=field,
             origin_kind="reused_transcript",
             actor=actor,
@@ -1319,8 +1523,8 @@ def record_selective_reuse_tx(
         "visit_id": visit_id,
         "fact_id": fact_id,
         "purpose": purpose,
-        "target_id": target_id,
-        "target_version": target_version,
+        "target_id": resolved_target_id,
+        "target_version": resolved_target_version,
         "field": field,
         "start": start,
         "end": end,
@@ -1336,8 +1540,8 @@ def record_selective_reuse_tx(
         "visit_id": visit_id,
         "fact_id": fact_id,
         "purpose": purpose,
-        "target_id": target_id,
-        "target_version": target_version,
+        "target_id": resolved_target_id,
+        "target_version": resolved_target_version,
         "field": field,
         "start": start,
         "end": end,
@@ -1762,16 +1966,34 @@ def compute_change_reconfirmations(
             k = (row["segment_n"], row["target_kind"], row["target_id"], row["target_field"])
             existing_by_key[k] = dict(row)
 
+    latest_change_at_by_seg: dict[int, float] = {}
+    for imp in raw_impacts:
+        ts = float(imp.get("created_at") or 0.0)
+        sn = imp.get("segment_n")
+        if sn is None:
+            latest_change_at_by_seg[-1] = max(latest_change_at_by_seg.get(-1, 0.0), ts)
+        else:
+            latest_change_at_by_seg[sn] = max(latest_change_at_by_seg.get(sn, 0.0), ts)
+
     items = []
     for key in sorted(grouped):
         item = grouped[key]
         item["reasons"] = sorted(item["reasons"])
         item["reason_labels"] = [RECONFIRM_REASON_LABELS.get(r, r) for r in item["reasons"]]
+        latest_event_at = max(
+            latest_change_at_by_seg.get(item["segment_n"], 0.0),
+            latest_change_at_by_seg.get(-1, 0.0),
+        )
         prev = existing_by_key.get(key)
         if prev is not None:
             prev_reasons = sorted(json.loads(prev["reasons_json"]))
-            # 新たな理由が増えた場合は再確認必要（pending）へ戻す
-            if prev["status"] in ("resolved", "dismissed") and set(item["reasons"]).issubset(set(prev_reasons)):
+            # 新たな理由増加・同一理由での再訂正・保存先版更新があれば再確認必要（pending）へ戻す
+            if (
+                prev["status"] in ("resolved", "dismissed")
+                and set(item["reasons"]).issubset(set(prev_reasons))
+                and int(prev["target_version"]) >= int(item["target_version"])
+                and float(prev["created_at"]) >= latest_event_at
+            ):
                 item["queue_status"] = prev["status"]
             else:
                 item["queue_status"] = "pending"
@@ -2425,7 +2647,7 @@ def read(db, params, ctx):
 
 def write(db, body, op, ctx):
     """POST api/hc/pharmacy/transcript-followup.* の共通書込口。"""
-    require_level("clinical_draft")
+    require_level("clinical_confirm" if op == "transcript-followup.reuse" else "clinical_draft")
     if (
         type(ctx.staff_id) is not int
         or ctx.staff_id != ctx.actor

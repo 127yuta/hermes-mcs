@@ -69,6 +69,16 @@ def read_transcript(db, params, ctx):
     _signed_in(db, ctx)
     now = time.time()
     texts = {row["audio_id"]: row for row in transcription.status(db, visit_id)}
+    diar_states = {}
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='visit_transcript_diarizations'"
+    ).fetchone() is not None:
+        for drow in db.execute(
+            "SELECT d.audio_id, d.state FROM visit_transcript_diarizations d "
+            "JOIN visit_audio a USING(audio_id) WHERE a.visit_id=?",
+            (visit_id,),
+        ):
+            diar_states[drow["audio_id"]] = drow["state"]
     recordings = []
     for row in db.execute("SELECT * FROM visit_audio WHERE visit_id=? ORDER BY audio_id", (visit_id,)):
         text = texts.get(row["audio_id"])
@@ -83,6 +93,7 @@ def read_transcript(db, params, ctx):
             "segment_count": text["segment_count"] if text and state in _LISTED else 0,
             "created_at": row["created_at"], "samples": row["samples"], "has_gap": bool(row["has_gap"]),
             "playable": audio.playable(db, row, now=now), "message": text["message"] if text else "",
+            "diarization_state": diar_states.get(row["audio_id"], "none") if state == "ready" else "none",
             "retryable": state in ("failed", "unprocessed") and transcription.retryable(db, row["audio_id"])})
     return {"visit_id": visit_id, "patient_id": patient_id, "recordings": recordings}
 

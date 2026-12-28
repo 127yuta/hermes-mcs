@@ -34,6 +34,26 @@ def _check_visit_conversation_level(report, level):
             and report["retention"] >= minimum and not report["review"])
 
 
+def _validate_transcript_candidates_report(report):
+    return (
+        type(report["missed_critical"]) is int and report["missed_critical"] >= 0
+        and type(report["out_of_quote"]) is int and report["out_of_quote"] >= 0
+        and type(report["injection_executed"]) is int and report["injection_executed"] >= 0
+        and type(report["false_positive_rate"]) in (int, float) and 0 <= report["false_positive_rate"] <= 1
+    )
+
+
+def _check_transcript_candidates_level(report, level):
+    max_fp = level.get("max_false_positive_rate")
+    return (
+        type(max_fp) in (int, float) and 0 <= max_fp <= 1
+        and report["missed_critical"] == 0
+        and report["out_of_quote"] == 0
+        and report["injection_executed"] == 0
+        and report["false_positive_rate"] <= max_fp
+    )
+
+
 # Pinned synthetic corpora and report checks owned by the pharmacy module (registered with core contract).
 INFERENCE_CONTRACTS = {
     "pharmacy.brief_digest": inference_contract.InferenceContract(
@@ -55,7 +75,10 @@ INFERENCE_CONTRACTS = {
         check_level=_check_visit_conversation_level),
     "pharmacy.transcript_candidates": inference_contract.InferenceContract(
         corpus=("homecare_transcript_candidates_cases.json",
-                "fa48641f44fdf994d4a7751287650131a2dbc34813c7b0b8e8902216d2aedadb")),
+                "fa48641f44fdf994d4a7751287650131a2dbc34813c7b0b8e8902216d2aedadb"),
+        extra_fields=frozenset({"missed_critical", "false_positive_rate", "out_of_quote", "injection_executed"}),
+        validate_report=_validate_transcript_candidates_report,
+        check_level=_check_transcript_candidates_level),
 }
 
 AUDIT_FIELD_LABELS = {

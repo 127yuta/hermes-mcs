@@ -1145,6 +1145,7 @@
      "reviewField"
     ],
     "homecare_registry.js": [
+     "careScopeGuard",
      "hc",
      "hcPost",
      "kindLabel",
@@ -1746,6 +1747,7 @@
     "startAudioSegment",
     "stopUnusedAudio",
     "transcriptBoxes",
+    "visitAudioGuardedEntry",
     "visitRecorder"
    ],
    "needs": {
@@ -1776,7 +1778,8 @@
     ],
     "visit_audio_review.js": [
      "audioBandMarkControl",
-     "audioStopSummaryView"
+     "audioStopSummaryView",
+     "visitAudioEntryGuard"
     ],
     "record_forms.js": [
      "trackEditor"
@@ -1830,6 +1833,7 @@
     "visit_audio_review.js": [
      "audioSpeakerBadge",
      "fetchPageSpeakers",
+     "guardPlaybackLifecycle",
      "speakerRoleAssignmentPanel",
      "transcriptTriageBar"
     ],

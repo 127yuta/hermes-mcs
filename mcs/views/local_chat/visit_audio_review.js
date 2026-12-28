@@ -447,6 +447,7 @@ function guardPlaybackLifecycle(panelEl, {
   visitId = null,
   demo = false,
   getContext = null,
+  observeMutations = true,
 } = {}) {
   const initialActor = typeof hc !== "undefined" ? hc.actor : undefined;
   let stopped = false;
@@ -516,7 +517,7 @@ function guardPlaybackLifecycle(panelEl, {
     return null;
   }
 
-  const observer = typeof MutationObserver === "function"
+  const observer = observeMutations && typeof MutationObserver === "function"
     ? new MutationObserver(records => {check(records);})
     : null;
 
@@ -993,6 +994,9 @@ function visitAudioReviewResumeCard({
   visitMeta = null,
 } = {}) {
   const uniqueIds = [...new Set((Array.isArray(visitIds) ? visitIds : []).filter(audioReviewPositiveId))];
+  const scopeGuard = typeof careScopeGuard === "function" ? careScopeGuard() : () => true;
+  const initialActor = typeof hc !== "undefined" ? hc.actor : null;
+  const stillCurrent = () => box.isConnected && scopeGuard() && (typeof hc === "undefined" || hc.actor === initialActor);
   let allStaff = Boolean(includeAllStaff);
   const reads = panelReads();
   const scopeToggle = el("button", "", "text-button", {type: "button"});
@@ -1120,7 +1124,7 @@ function visitAudioReviewResumeCard({
       body.replaceChildren(el("p", "確認対象の訪問はありません。", "hc-quiet"));
       return null;
     }
-    const {signal, current} = reads.begin(() => box.isConnected);
+    const {signal, current} = reads.begin(stillCurrent);
     statusLine.textContent = "録音の確認状態を読み込んでいます…";
     const query = {visits: uniqueIds.join(",")};
     if (allStaff) query.all_staff = "1";

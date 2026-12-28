@@ -1431,9 +1431,9 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     panel.append(body);
     let mountedKey = "";
     panel.ontoggle = () => {
-      if (!panel.open) return;
+      if (!panel.open || !scope()) return;
       const ids = todayRows.map(v => v.visit_id).filter(id => Number.isSafeInteger(id) && id > 0);
-      const key = ids.join(",");
+      const key = `${hc.actor ?? ""}:${ids.join(",")}`;
       if (mountedKey === key && body.childNodes.length) return;
       mountedKey = key;
       const meta = Object.fromEntries(todayRows.map(v => [v.visit_id, {patient_id: v.patient_id, name: v.patient_name || ""}]));
@@ -1441,7 +1441,11 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
         visitIds: ids,
         staffId: hc.actor,
         visitMeta: meta,
-        onOpenVisit: (item, target) => setScreen("visits", {date: item.visit_date, audioResume: {visitId: item.visit_id, ...target}}),
+        onOpenVisit: (item, target) => setScreen("visits", {
+          date: item.visit_date,
+          todayTarget: {visit: item.visit_id, patient: item.patient_id},
+          audioResume: {visitId: item.visit_id, patientId: item.patient_id, ...target},
+        }),
       }));
     };
     return panel;

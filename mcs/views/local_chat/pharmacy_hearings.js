@@ -529,8 +529,45 @@ function hearingPanel(row, current) {
       addon = hearingOrganization(patient, row, sourceCurrent, work.activeRows);
       choices.append(addon);
     }
-    if (typeof transcriptClinicalWorkspace === "function" && loaded.transcript_clinical) {
-      choices.append(transcriptClinicalWorkspace(loaded.transcript_clinical));
+    if (typeof transcriptClinicalWorkspace === "function") {
+      if (loaded.transcript_clinical) {
+        choices.append(transcriptClinicalWorkspace(loaded.transcript_clinical));
+      } else if (loaded.sources.some(src => src.source_kind === "transcript") ||
+          loaded.items.some(item => item.source_kind === "transcript")) {
+        const clinicalWrap = el("details", null, "hc-details", el("summary", "会話からの臨床整理・申告差異・残薬・夜間確認"));
+        const clinicalBody = el("div");
+        clinicalWrap.append(clinicalBody);
+        let loadedClinical = false;
+        clinicalWrap.ontoggle = async () => {
+          if (!clinicalWrap.open || loadedClinical) return;
+          loadedClinical = true;
+          clinicalBody.replaceChildren(el("p", "会話由来の臨床照合を読み込んでいます…", "hc-quiet", {role: "status"}));
+          try {
+            const txIds = loaded.items.filter(i => i.source_kind === "transcript" && !i.withdrawn).map(i => i.fact_id);
+            const firstTx = loaded.sources.find(s => s.source_kind === "transcript");
+            const factParam = txIds.length ? txIds.join(",") : "";
+            const [usage, claims, leftover, night] = await Promise.all([
+              firstTx ? api("hc/pharmacy/transcript-usage-context", {
+                patient, visit, audio: firstTx.source_id, version: firstTx.source_version,
+              }).catch(() => null) : Promise.resolve(null),
+              factParam ? api("hc/pharmacy/transcript-claims", {patient, visit, fact_ids: factParam}).catch(() => null) : Promise.resolve(null),
+              factParam ? api("hc/pharmacy/transcript-leftover", {patient, visit, fact_ids: factParam}).catch(() => null) : Promise.resolve(null),
+              factParam ? api("hc/pharmacy/transcript-night-prn", {patient, visit, fact_ids: factParam}).catch(() => null) : Promise.resolve(null),
+            ]);
+            if (!sourceCurrent() || !clinicalWrap.isConnected) return;
+            clinicalBody.replaceChildren(transcriptClinicalWorkspace({
+              usageContext: usage, claimCompare: claims, leftoverLink: leftover, nightPrn: night,
+              onSaved: () => refresh(),
+            }));
+          } catch {
+            if (sourceCurrent() && clinicalWrap.isConnected) {
+              loadedClinical = false;
+              clinicalBody.replaceChildren(el("p", "会話由来の臨床照合を読み込めませんでした。", "hc-quiet"));
+            }
+          }
+        };
+        choices.append(clinicalWrap);
+      }
     }
     if (latest) {
       const editor = el("details", null, "hc-details hearing-memo", el("summary", "保存した訪問メモ"), memo);

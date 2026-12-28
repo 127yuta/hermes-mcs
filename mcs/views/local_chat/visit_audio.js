@@ -710,3 +710,6 @@ if (typeof registerProcessor === "function") {
   });
 }
 if (typeof hcNav !== "undefined") hcNav.audioRecheck = (...args) => audioRecheck(...args);
+function visitAudioGuardedEntry(opts) {
+  return typeof visitAudioEntryGuard === "function" ? visitAudioEntryGuard(opts) : null;
+}

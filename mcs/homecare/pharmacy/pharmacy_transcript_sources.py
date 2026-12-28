@@ -905,6 +905,7 @@ def resolve_hearing_transcript_source(
     actor_context,
     allowed,
     resolver=None,
+    internal_check: bool = False,
 ) -> dict:
     """3C の resolve_transcript_reference を通じて聞き取り文字起こし出典の権限・版・指紋・同日訪問を検証する。"""
     if (
@@ -964,6 +965,8 @@ def resolve_hearing_transcript_source(
         "actor_context": actor_context,
         "allowed": allowed,
     }
+    if internal_check and resolver is None:
+        call_kwargs["internal_check"] = True
     if actor_context is None and resolver is None:
         import inspect
         if "internal_check" in inspect.signature(fn).parameters:
@@ -1304,11 +1307,12 @@ def can_reuse_transcript_hearing(
         actor_context=actor_context,
         allowed=allowed,
         resolver=resolver,
+        internal_check=(actor_context is None),
     )
     if not resolved["ok"] or resolved["stale"]:
         return {"allowed": False, "reason": resolved["reason"] or "transcript_stale"}
 
-    if not _reselect_gates_satisfied(reselect):
+    if destination != "local_hearing_reuse" and not _reselect_gates_satisfied(reselect):
         return {"allowed": False, "reason": "reselect_verification_required"}
     return {"allowed": True, "reason": None}
 

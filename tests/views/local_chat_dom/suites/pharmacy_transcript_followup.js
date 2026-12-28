@@ -144,22 +144,31 @@ async function checkSelectiveReusePanelNoBulkAndIndividualOps() {
     const buttons = findAll(panel, node => node.tagName === "button");
     assert.equal(buttons.some(b => /一括|すべて確定|すべて提供|全選択/.test(b.textContent)), false);
 
-    // すべてのチェックボックスが初期未選択
+    // すべてのチェックボックスが初期未選択（外部5項目）
     const checks = findAll(panel, node => node.tagName === "input" && node.type === "checkbox");
-    assert.ok(checks.length >= 1);
+    assert.equal(checks.length, 5);
     assert.ok(checks.every(c => c.checked === false));
 
-    // 外部宛先（医師への報告）は再確認チェックなしで送信不可
+    // 外部宛先（医師への報告）は5項目すべて揃わないと送信不可
     await button(panel, "医師への報告へ個別保存").onclick();
     assert.equal(posts.length, 0);
     assert.match(content(panel), /再確認チェックを付けてください/);
-
-    // チェック後に個別保存 → outcome_unknown → 結果照会
     checks[0].checked = true;
+    await button(panel, "医師への報告へ個別保存").onclick();
+    assert.equal(posts.length, 0);
+
+    // 5項目すべてチェック後に個別保存 → outcome_unknown → 結果照会
+    for (const chk of checks) chk.checked = true;
     await button(panel, "医師への報告へ個別保存").onclick();
     assert.equal(posts.length, 1);
     assert.equal(posts[0].body.purpose, "doctor");
-    assert.equal(posts[0].body.reselect.confirmed_record, true);
+    assert.deepEqual({...posts[0].body.reselect}, {
+      confirmed_record: true,
+      human_selected: true,
+      recipient_reverified: true,
+      purpose_reverified: true,
+      procedure_reverified: true,
+    });
     await button(panel, "保存結果を確認する").onclick();
     assert.ok(reads.some(r => r.params.part === "selective-receipt"));
     assert.match(content(panel), /医師への報告へ保存済みです/);

@@ -1170,6 +1170,16 @@ def review_summary_for_visits(
         else:
             primary_state = "none"
 
+        resume_target = _select_resume_target(reviewable_entries)
+        review_version = 0
+        if resume_target is not None:
+            target_rev = reviews_by_key.get(
+                (resume_target["audio_id"], resume_target["transcript_version"])
+            )
+            if target_rev is not None:
+                review_version = int(target_rev["version"])
+            resume_target["review_version"] = review_version
+
         summary_item = {
             "visit_id": vid,
             "patient_id": visit["patient_id"],
@@ -1193,6 +1203,7 @@ def review_summary_for_visits(
             "record_confirmed": record_confirmed,
             "record_confirmed_at": record_confirmed_at,
             "mark_count": mark_count,
+            "review_version": review_version,
             "segment_counts": {
                 "processing": processing_n,
                 "ready_unreviewed": ready_unreviewed_n,
@@ -1202,7 +1213,7 @@ def review_summary_for_visits(
                 "unused": unused_n,
                 "offsite_excluded": offsite_n,
             },
-            "resume_target": _select_resume_target(reviewable_entries),
+            "resume_target": resume_target,
         }
 
         by_visit[vid] = summary_item

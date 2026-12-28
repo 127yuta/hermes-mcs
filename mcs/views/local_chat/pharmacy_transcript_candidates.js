@@ -38,12 +38,15 @@ function transcriptCandidateOperationId(audioId, digest, decision) {
 
 function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
   const {
-    current = () => true,
+    current = options.guard || (() => true),
     onOpenOriginal = null,
     onNavigate = null,
     onManualSelect = null,
     segments = null,
   } = options;
+  if (!audioInfo || !Number.isSafeInteger(audioInfo.audio_id) || audioInfo.audio_id <= 0) {
+    return el("p", "確認候補を表示できる文字化済みの録音がありません。", "hc-quiet");
+  }
   const visitId = visit.visit_id;
   const audioId = audioInfo.audio_id;
   const transcriptVersion = audioInfo.transcript_version ?? audioInfo.version ?? 1;

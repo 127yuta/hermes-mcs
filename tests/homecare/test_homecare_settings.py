@@ -137,7 +137,8 @@ def test_the_pharmacy_keys_are_the_pharmacy_modules_declaration_and_keep_their_n
     pharmacy_keys = {key for key, meta in declared.items() if meta["module"] == "pharmacy"}
     assert pharmacy_keys == set(pharmacy_module.MODULE.settings) == {
         "pharmacy.inference.visit_conversation", "pharmacy.brief_digest.enabled",
-        "pharmacy.hearing_organize.enabled", "pharmacy.visit_memo.enabled",
+        "pharmacy.hearing_organize.enabled", "pharmacy.hearing.transcript_reuse_enabled",
+        "pharmacy.transcript_candidates.enabled", "pharmacy.visit_memo.enabled",
         "pharmacy.report_shorten.enabled",
         "pharmacy.visit_memo.cloud", "pharmacy.report_shorten.cloud",
         "pharmacy.spacing.six_days_for_all", "pharmacy.audit.allow_same_person_exception",
@@ -153,7 +154,12 @@ def test_the_pharmacy_keys_are_the_pharmacy_modules_declaration_and_keep_their_n
     assert {key for key, meta in declared.items() if meta["module"] == "core"} == set(homecare_modules.CORE.settings)
 
 
-@pytest.mark.parametrize("key", ["pharmacy.brief_digest.enabled", "pharmacy.hearing_organize.enabled"])
+@pytest.mark.parametrize("key", [
+    "pharmacy.brief_digest.enabled",
+    "pharmacy.hearing_organize.enabled",
+    "pharmacy.hearing.transcript_reuse_enabled",
+    "pharmacy.transcript_candidates.enabled",
+])
 def test_optional_organizing_is_off_until_a_resident_admin_explicitly_enables_it(db, staff, key):
     admin, plain = staff
     assert homecare_settings.value(db, REGISTRY, key) is False

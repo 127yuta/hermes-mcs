@@ -309,7 +309,13 @@ def read(db, params, ctx):
             homecare_links.require_row_patient_scope(db, _TABLE, "fact_id", ident, ctx.allowed)
         active = _visit(db, patient, visit) if visit else None
         rows = _facts(db, patient, visit=visit, ident=ident, history=editing)
-        kinds = {"memo", "record", "contact", "observation"} if editing else {r["source_kind"] for r in rows}
+        if editing:
+            kinds = {"memo", "record", "contact", "observation"}
+            import homecare_audio as _audio
+            if _audio.caller_blocker(db, ctx.actor_context) is None:
+                kinds.add("transcript")
+        else:
+            kinds = {r["source_kind"] for r in rows}
         sources = list(_sources(db, patient, {visit} if visit else {r["visit_id"] for r in rows}, kinds))
         result = {"items": _checked(rows, sources, purpose, editing), "patient_id": patient}
         if editing:
