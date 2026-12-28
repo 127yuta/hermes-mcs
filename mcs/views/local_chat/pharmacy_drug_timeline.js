@@ -85,8 +85,11 @@ function dtScheduleText(item) {
     const {dose_days, ...value} = s;
     const projected = s.steps?.some(step => step.not_applicable || step.quantity_unknown || step.per_day_unknown);
     if (projected) delete value.steps;
-    lines.push(rxInstructionSummary({kind: "schedule", status: s.status, starts_on: s.starts_on,
-      ends_on: s.ends_on, timings: s.timings, value}, {}));
+    const shared = s.steps?.some(step => step.not_applicable) && (s.starts_on || s.ends_on);
+    const period = shared ? {} : {starts_on: s.starts_on, ends_on: s.ends_on};
+    lines.push(rxInstructionSummary({kind: "schedule", status: s.status, ...period, timings: s.timings, value}, {}));
+    if (shared) lines.push(rxInstructionLine(s.starts_on && "全段階の適用開始 " + s.starts_on,
+      s.ends_on && "全段階の適用終了 " + s.ends_on));
     const note = dtDoseNote(s);
     if (note) lines.push(note);
     if (projected) {
@@ -104,11 +107,24 @@ function dtScheduleText(item) {
   }
   return lines.join("\n");
 }
+// The outer course still controls gaps and comparison. For a later issue mark the
+// server places its lane by the first applicable timing, which can start later.
+const dtWindowCourse = (view, item) => item.display_start > view.to && view.from <= item.issued_on && item.issued_on <= view.to ?
+  {...item, start: item.display_start} : item;
 function dtDisplayItems(view, item) {
+  item = dtWindowCourse(view, item);
   if (item.mark !== "period" || !dtVaries(item) || dtLater(view, item)) return [item];
   const ranges = [], references = [];
   const add = (start, end, text) => {
-    if (start && end && start <= end && item.start <= start && end <= item.end) ranges.push({start, end, text});
+    if (!start || !end || start > end || item.start > start || end > item.end) return false;
+    ranges.push({start, end, text});
+    return true;
+  };
+  const reference = (s, step = {}) => {
+    const start = step.starts_on || s.bounds?.start || s.starts_on || item.start;
+    const end = step.ends_on || s.bounds?.end || s.ends_on || item.end;
+    const instructionOnly = step.timings?.length ? {...s, timings: step.timings} : s;
+    if (start <= end && start <= view.to && end >= view.from) references.push({...item, start, end, instructionOnly});
   };
   for (const s of item.schedules) {
     if (s.status !== "confirmed" || s.pattern === "daily") continue;
@@ -120,14 +136,21 @@ function dtDisplayItems(view, item) {
       const visible = dtScheduleSteps(s);
       if (!visible.length) continue;
       if (s.pattern === "titration") {
-        for (const step of visible) add(step.starts_on, step.ends_on,
-          rxInstructionLine(!step.timings?.length && rxTimings(s.timings), step.label));
-        if (ranges.length - before === visible.length) continue;
+        // A one-sided date limits that step's reference. It cannot complete a dosing
+        // span, nor should a dated sibling extend that reference into a gap.
+        let needsReference = false;
+        for (const step of visible) {
+          if (step.starts_on && step.ends_on) {
+            const text = rxInstructionLine(!step.timings?.length && rxTimings(s.timings), step.label);
+            if (!add(step.starts_on, step.ends_on, text)) needsReference = true;
+          } else if (step.starts_on || step.ends_on) reference(s, step);
+          else needsReference = true;
+        }
+        if (!needsReference) continue;
       }
     }
     // A second timing can remain unresolved even on a day with a recorded dose.
-    const start = s.starts_on || s.bounds?.start || item.start, end = s.ends_on || s.bounds?.end || item.end;
-    if (start <= view.to && end >= view.from) references.push({...item, start, end, instructionOnly: s});
+    reference(s);
   }
   for (const daily of item.daily_periods || []) add(daily.start, daily.end, dtDailyText(daily));
   // Overlapping timings share a press target on the line's lane. Keep their own labels and bounds
@@ -281,7 +304,8 @@ function dtBar(view, row, item) {
 // A clipped bar cannot identify its drug. Keep separate courses separate, even for the same drug.
 function dtRuns(view, row) {
   const joined = row.members?.length > 1 || row.items.some(item => item.drug_name && item.drug_name !== row.name);
-  const items = row.items.filter(item => joined || dtLater(view, item) || item.mark === "unknown" || dtScheduled(item));
+  const items = row.items.map(item => dtWindowCourse(view, item))
+    .filter(item => joined || dtLater(view, item) || item.mark === "unknown" || dtScheduled(item));
   const drawn = item => dtLater(view, item) ? item.issued_on : item.start;
   return items.sort((a, b) => drawn(a) < drawn(b) ? -1 : drawn(a) > drawn(b) ? 1 : 0).map(item => {
     const name = joined ? `${item.drug_name || row.name} ` : "";
@@ -576,7 +600,8 @@ function dtOnDay(view) {
     for (const row of view.data.rows) {
       for (const item of view.bars.get(row)) {
         const {line} = dtLine(view, item);
-        const text = `${item.drug_name || row.name}${line ? "　" + (rxDose(line) || "") : ""}`;
+        const name = item.drug_name || row.name;
+        const text = name + (line ? "　" + (rxDose(line) || "") : "");
         const opens = hit => view.showDetail(row, item, hit);
         // Keep undated prescriptions separate from coverage, and stop listing them after a recorded end.
         if (item.start_unknown) {
@@ -584,9 +609,8 @@ function dtOnDay(view) {
             undated.push(entry(`${text}（${dtIssueMark(item)}）`, item, opens));
           }
         } else if (dtLater(view, item)) {
-          if (item.issued_on === day) issued.push(entry(`${text}（開始は${longDay(item.start)}）`, item, opens));
+          if (item.issued_on === day) issued.push(entry(`${dtVaries(item) ? name : text}（開始は${longDay(item.start)}）`, item, opens));
         } else if (item.mark === "period" && item.start <= day && item.end >= day) {
-          const name = item.drug_name || row.name;
           if (item.instructionOnly) uncertain.push(entry(`${name}（${dtPeriodDetail(item)}）`, item, opens));
           else if (item.parts) covered.push(entry(`${name}　${dtPartText(item, day)}`, item, opens));
           else covered.push(entry(`${text}（${dtSpanText(item.start, item.end)}）`, item, opens));

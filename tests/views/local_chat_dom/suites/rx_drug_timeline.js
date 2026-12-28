@@ -668,6 +668,97 @@ async function checkDrugTimelineSharedSteps() {
 }
 
 
+// The parent window includes another timing's stages. It cannot prolong a partial
+// reference or decide on which day a later drug's issue mark is shown.
+async function checkDrugTimelineLineWindows() {
+  const issued = "2028-02-26", first = "2028-02-28", leap = "2028-02-29", later = "2028-03-04", last = "2028-03-06";
+  const a = "合成薬A錠", b = "合成薬B錠", c = "合成薬C錠";
+  const excluded = {not_applicable: true};
+  const dose = amount => ({amount, unit: "錠", basis: "product", meaning: "single"});
+  const taper = {status: "confirmed", pattern: "titration", starts_on: first, direction: "decrease"};
+  const early = {ends_on: leap, timings: ["morning"], quantity: dose("2")};
+  const late = {starts_on: later, ends_on: last, timings: ["evening"], quantity: dose("0.5")};
+  const dates = {status: "confirmed", pattern: "specific_dates", dates: [leap, later],
+    quantity_unknown: true, per_day_unknown: true};
+  for (const february of [false, true]) {
+    const morning = {...taper, ends_on: last, timings: ["morning"], bounds: {start: first, end: leap},
+      steps: [february ? {...early, starts_on: first} : early, excluded]};
+    const evening = {...taper, timings: ["evening"], bounds: {start: later, end: last}, steps: [excluded, late]};
+    const data = dtData({from: february ? "2027-09-01" : "2027-10-01", to: february ? leap : "2028-03-31",
+      today: february ? first : "2028-03-02", visits: [], absences: [],
+      prescriptions: [dtRx(11, issued, [dtLine(1, a, "1"), dtLine(2, b, "1"), dtLine(3, c, "1")])],
+      rows: [
+        dtRow(DT_A, a, [dtItem(11, 1, first, last, {issued_on: issued, schedules: [morning]})]),
+        dtRow(DT_B, b, [dtItem(11, 2, first, last, {issued_on: issued, drug_key: DT_B, drug_name: b,
+          display_start: later, schedules: [evening]})]),
+        dtRow(DT_C, c, [dtItem(11, 3, leap, later, {issued_on: issued, drug_key: DT_C, drug_name: c, schedules: [dates]})]),
+      ]});
+    const both = {...taper, timings: ["morning", "evening"], steps: [early, late], bounds: {start: first, end: last}};
+    const combined = {...data, rows: [dtRow(DT_A, a, [dtItem(11, 1, first, last, {issued_on: issued, schedules: [both]})])]};
+    const h = dtHarness([data, combined], february ? Date.UTC(2028, 1, 28, 3) : Date.UTC(2028, 2, 2, 3));
+    const onDay = date => {
+      const input = h.box.querySelector(".dt-day").querySelector("input");
+      input.value = date;
+      input.onchange();
+      return h.box.querySelector(".dt-day-list");
+    };
+    try {
+      button(h.box, "年表を開く").onclick();
+      await settle();
+      const [firstMark, secondMark, specified] = marks(h.box);
+      const sheet = sandbox.dtPrintSheet({timeline: data, patient_name: "合成患者", printed_on: data.today}, 1);
+      const printed = findAll(sheet, node => node.className === "dt-print-drug").map(content);
+      if (february) {
+        assert.ok(kind(secondMark, "dt-later"));
+        assert.equal(secondMark.dataset.from, issued);
+        assert.equal(secondMark.dataset.to, issued);
+        assert.match(label(secondMark), /3月4日.*交付日 2\/26/);
+        assert.match(printed[1], /2\/26.*交付・開始予定[\s\S]*第2段階 開始 2028-03-04/);
+        assert.match(printed[1], /全段階の適用開始 2028-02-28/);
+        const point = find(sheet, node => String(node.className).split(" ").includes("dt-later"));
+        assert.equal(point.dataset.from, issued);
+        assert.equal(point.dataset.to, issued);
+        const list = onDay(issued);
+        assert.match(content(list), /表示期間の後に服用を始める薬[\s\S]*合成薬B錠.*3月4日/);
+        assert.doesNotMatch(content(list), /1日量/);
+        find(list, node => node.tagName === "button" && node.textContent.includes(b)).onclick();
+        const detail = h.box.querySelector(".dt-detail");
+        assert.match(content(detail), /指示の適用開始 2028年3月4日[\s\S]*第2段階.*0\.5錠/);
+        assert.doesNotMatch(content(detail), /第1段階/);
+        key(detail, "Escape");
+        assert.equal(document.activeElement, secondMark);
+        assert.doesNotMatch(content(onDay(leap)), /合成薬B錠/);
+      } else {
+        assert.ok(!kind(firstMark, "dt-period"));
+        assert.match(label(firstMark), /2\/28.*2\/29.*原本で確認/);
+        assert.match(content(onDay(leap)), /服用日を特定できない薬[\s\S]*合成薬A錠/);
+        assert.doesNotMatch(content(onDay("2028-03-01")), /合成薬|服用日を特定できない薬/);
+        assert.doesNotMatch(content(onDay(later)), /合成薬A錠/);
+        assert.equal(secondMark.dataset.from, later);
+        assert.equal(secondMark.dataset.to, last);
+        assert.doesNotMatch(content(onDay(issued)), /合成薬B錠/);
+      }
+      specified.onclick();
+      const compared = findAll(h.box.querySelector(".dt-compare-table"), node => node.tagName === "td").map(content);
+      for (const text of [label(specified), content(onDay(leap)), content(h.box.querySelector(".dt-detail")), compared[2], printed[2]]) {
+        assert.match(text, /この薬の用量・回数は原本で確認/);
+        assert.doesNotMatch(text, /1日2回|3錠/);
+      }
+      if (!february) {
+        // A partial step and a fully dated one can also apply to the same line.
+        h.box.refresh();
+        await settle();
+        assert.match(content(onDay(leap)), /合成薬A錠.*朝/);
+        assert.doesNotMatch(content(onDay(leap)), /夕|0\.5錠/);
+        assert.doesNotMatch(content(onDay("2028-03-01")), /合成薬/);
+        assert.match(content(onDay(later)), /合成薬A錠.*第2段階.*夕.*0\.5錠/);
+        assert.doesNotMatch(content(onDay(later)), /服用日を特定できない薬/);
+      }
+    } finally {h.leave();}
+  }
+}
+
+
 async function checkDrugTimelineSkippedSchedules() {
   const dates = {next: {correction: {adjusted_on: "2026-12-13"}}, runout: {correction: null}};
   const observed = {visit_id: 7, visit_date: "2026-11-22", remaining_days: 2, includes_visit_day: true, covers: "previous",
@@ -1846,6 +1937,7 @@ module.exports = [
   whenPharmacy(collected("1633 checkDrugTimelineRecordedDosingDays", checkDrugTimelineRecordedDosingDays)),
   whenPharmacy(collected("1633 checkDrugTimelineMixedTimings", checkDrugTimelineMixedTimings)),
   whenPharmacy(collected("1633 checkDrugTimelineSharedSteps", checkDrugTimelineSharedSteps)),
+  whenPharmacy(collected("1633 checkDrugTimelineLineWindows", checkDrugTimelineLineWindows)),
   whenPharmacy(collected("1633 checkDrugTimelineSkippedSchedules", checkDrugTimelineSkippedSchedules)),
   whenPharmacy(collected("1633 checkScheduleForecastProvenance", checkScheduleForecastProvenance)),
   whenPharmacy(collected("1425 checkDrugTimelinePrintsOnlyWhatWasRecorded", checkDrugTimelinePrintsOnlyWhatWasRecorded)),

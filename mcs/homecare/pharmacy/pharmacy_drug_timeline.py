@@ -6,6 +6,7 @@
 （同じ処方元・統合をたどる・臨時は比べない）で決める。決まった計算だけで行い、推論は使わない。
 同じ行にまとめるのはコード体系とコードが同じ薬と、薬剤師が「同じ薬の続き」として結んだ薬だけ
 （pharmacy_drug_links）。コードの無い古い行は名前ごとに別の行にし、銘柄の違う薬を推定でまとめない。"""
+from collections import Counter
 import datetime
 import hashlib
 import json
@@ -97,24 +98,26 @@ def _display_dose(value, *, narrowed):
     return result
 
 
-def _line_schedule(inst, slots):
+def _line_schedule(inst, slots, *, shared):
     """Project a shared instruction onto the line without changing its source or renumbering steps."""
     timings = inst.get("timings") or []
     selected = [t for t in timings if t in slots] if slots else timings
     if timings and not selected:
         return None
-    narrowed = selected != timings
-    if narrowed:
+    if selected != timings:
         inst = {**inst, "timings": selected}
     if inst.get("status") != "confirmed" or not isinstance(inst.get("value"), dict):
         return inst
+    # With no timing on an instruction shared by several lines, there is no recorded
+    # allocation of its daily amount, total or frequency to any one of those lines.
+    narrowed = selected != timings or (shared and not timings)
     value = _display_dose(inst["value"], narrowed=narrowed)
     allowed = selected or slots
-    if allowed and value.get("steps"):
+    if value.get("steps") and (allowed or narrowed):
         steps = []
         for step in value["steps"]:
             own = step.get("timings")
-            if not own:
+            if not own or not allowed:
                 steps.append(_display_dose(step, narrowed=narrowed))
                 continue
             kept = [t for t in own if t in allowed]
@@ -125,6 +128,27 @@ def _line_schedule(inst, slots):
             steps.append({**_display_dose(step, narrowed=kept != own), "timings": kept})
         value = {**value, "steps": steps}
     return {**inst, "value": value}
+
+
+def _display_bounds(line, inst):
+    """Limit a reference to this line's stages. Placeholders keep numbers, never dates."""
+    value = inst["value"]
+    steps = []
+    if value["pattern"] == "titration":
+        steps = [step for step in value.get("steps", ()) if not step.get("not_applicable")]
+        if not steps:
+            return None
+        inst = {**inst, "value": {**value, "steps": steps}}
+    start, detail = pharmacy_expected._schedule_dates(line, inst)
+    if not start or not detail:
+        return None
+    end = detail["end"].isoformat()
+    # Even an explicit parent window can include stages for other drugs.
+    if steps and all(step.get("starts_on") for step in steps):
+        start = max(start, min(step["starts_on"] for step in steps))
+    if steps and all(step.get("ends_on") for step in steps):
+        end = min(end, max(step["ends_on"] for step in steps))
+    return {"start": start, "end": end} if start <= end else None
 
 
 def _schedule_display(schedules, *, bounded_line):
@@ -143,10 +167,9 @@ def _schedule_display(schedules, *, bounded_line):
             # A timing may have a shorter application window than its siblings. Keep derived
             # bounds apart from the dates entered on the instruction or on its individual steps.
             if (bounded_line and val["pattern"] not in ("daily", "specific_dates")
-                    and not (inst.get("starts_on") and inst.get("ends_on"))):
-                start, detail = pharmacy_expected._schedule_dates(bounded_line, inst)
-                if start and detail:
-                    entry["bounds"] = {"start": start, "end": detail["end"].isoformat()}
+                    and (val["pattern"] == "titration" or not (inst.get("starts_on") and inst.get("ends_on")))):
+                if bounds := _display_bounds(bounded_line, inst):
+                    entry["bounds"] = bounds
         entries.append(entry)
     return entries
 
@@ -175,7 +198,22 @@ def _daily_periods(line, schedules, slots):
     return periods
 
 
-def _item(line, header):
+def _display_start(item):
+    """First applicable instruction on this line, solely for placing the issue-day mark."""
+    starts = [period["start"] for period in item.get("daily_periods", ())]
+    for entry in item.get("schedules", ()):
+        if entry["status"] != "confirmed" or entry["pattern"] == "daily":
+            continue
+        if entry.get("steps") and all(step.get("not_applicable") for step in entry["steps"]):
+            continue
+        if entry.get("dates"):
+            starts.append(min(entry["dates"]))
+        else:
+            starts.append(entry.get("bounds", {}).get("start") or entry.get("starts_on") or item["start"])
+    return min(starts, default=item["start"])
+
+
+def _item(line, header, target_counts):
     """One line placed on the time axis by the rule the expectation uses."""
     found, boundary = pharmacy_expected.course_bounds(line, header["issued_on"])
     item = {"prescription_id": header["prescription_id"], "position": line["position"],
@@ -187,7 +225,8 @@ def _item(line, header):
         timed = any(s.get("timings") or (isinstance(s.get("value"), dict) and s["value"].get("steps"))
                     for s in schedules)
         slots = pharmacy_expected.line_timings(line) if timed else []
-        applicable = [projected for inst in schedules if (projected := _line_schedule(inst, slots)) is not None]
+        applicable = [projected for inst in schedules
+                      if (projected := _line_schedule(inst, slots, shared=target_counts[id(inst)] > 1)) is not None]
         if applicable:
             item["schedules"] = _schedule_display(applicable, bounded_line=line if found.get("non_daily") else None)
         if found.get("non_daily") and (daily := _daily_periods(line, applicable, slots)):
@@ -200,6 +239,8 @@ def _item(line, header):
         else:
             item.update(start=found["start"], end=end, derivation=found["derivation"],
                         start_substituted=found.get("start_substituted", False))
+            if found.get("non_daily") and item["start"] < (first := _display_start(item)) <= end:
+                item["display_start"] = first
     else:
         uncertain = found.get("reason") in ("schedule_uncertain", "schedule_unconfirmed")
         start = found.get("start") or (None if uncertain else line["started_on"])
@@ -256,7 +297,7 @@ def gaps(items):
 
 def _drawn(item, start, end):
     """The days a mark covers on screen: clamped to the window, and a future course sits on its issue day."""
-    if item["start"] > end:
+    if item["start"] > end or (item.get("display_start", "") > end and start <= item["issued_on"] <= end):
         return item["issued_on"], item["issued_on"]
     first = max(item["start"], start)
     return first, max(_shown_end(item), first)
@@ -404,12 +445,16 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     per_drug = {}
     present = set()
     inst_by_rx = pharmacy_expected.instructions_by_prescription(db, patient_id)
-    for line in _light_lines(db, patient_id):
+    lines = [pharmacy_expected.scheduled_line(line, inst_by_rx.get(line["prescription_id"]))
+             for line in _light_lines(db, patient_id)]
+    # scheduled_line binds the original instruction objects. Count actual targets before
+    # clipping to the window, including multiple drugs in a single RP.
+    target_counts = Counter(id(inst) for line in lines for inst in line.get("schedule_instructions", ()))
+    for line in lines:
         header = by_id[line["prescription_id"]]
-        line = pharmacy_expected.scheduled_line(line, inst_by_rx.get(line["prescription_id"]))
         present.add(drug_key(line))
         key = joined.get(drug_key(line), drug_key(line))
-        per_drug.setdefault(key, []).append(_item(line, header))
+        per_drug.setdefault(key, []).append(_item(line, header, target_counts))
     shown = {}
     for key, items in per_drug.items():
         # A course issued in the window belongs to it even when it starts after it (issued in December,

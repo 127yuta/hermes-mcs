@@ -8662,7 +8662,8 @@
     "dtVaries",
     "dtVisitKind",
     "dtVisits",
-    "dtWindow"
+    "dtWindow",
+    "dtWindowCourse"
    ],
    "needs": {
     "ui_kit.js": [
