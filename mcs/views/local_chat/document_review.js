@@ -47,20 +47,23 @@ const documentReview = (() => {
     return mod?.reviewImpactPanel?.(record, current, removals) || [];
   }
 
-  function draft(record, here, removals) {
+  function draft(record, here, removals, {intent, onError, onSourceChanged} = {}) {
     const panel = el("div", null, "document-checks", {"aria-live": "polite"});
     const actor = hc.actor;
     const current = () => panel.isConnected && here() && actor === hc.actor;
     async function refresh() {
+      const active = intent?.();
       try {
         const result = await readCheck(record, api, {expected_version: record.version});
-        if (!current()) return;
+        if (!current() || active && !active()) return;
+        if (result.issues.some(issue => issue.kind === "source_changed")) onSourceChanged?.();
         panel.replaceChildren();
         if (result.issues.length) panel.append(el("details", null, "",
           el("summary", "保存した下書きの照合の指摘 " + result.issues.length + "件"), ...details(record, result)));
         panel.append(...sources(record, current, removals));
-      } catch {
-        if (current()) panel.replaceChildren(readProblem("下書きの照合結果を読み込めませんでした。", null, refresh));
+      } catch (error) {
+        if (!current() || active && !active() || onError?.(error)) return;
+        panel.replaceChildren(readProblem("下書きの照合結果を読み込めませんでした。", null, refresh));
       }
     }
     refresh();

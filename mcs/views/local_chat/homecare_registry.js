@@ -452,6 +452,13 @@ const WRITE_GUARD_MOVED = "表示する患者や範囲が変わったため、�
 function patientScopeDenied(error) {
   return ["bad_scope", "project_not_allowed"].includes(error?.code);
 }
+// A denied read retires the patient data already on screen, even if the response body was cut off.
+// A failed write alone does not establish that the operator lost read access.
+function patientReadDenied(error) {
+  return patientScopeDenied(error) || [401, 403].includes(error?.status) ||
+    ["auth_required", "actor_required", "actor_mismatch", "staff_inactive", "role_not_allowed",
+      "forbidden", "session_expired"].includes(error?.code);
+}
 const ledgerPatients = () => hc.enabled && hc.mode === "patients"
   ? hc.people.filter(person => person.patient_id != null) : hc.patients;
 function ledgerPatient(id) {

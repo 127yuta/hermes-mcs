@@ -31,7 +31,7 @@ function reportField(key, label, type, choices) {
   return {node, input: node.querySelector("[name]")};
 }
 // Only a record change needs a read. Recipient edits stay in the current form, outside the request.
-function fixedReportPreview(patientId, form, chosen, kind, name, kinds) {
+function fixedReportPreview(patientId, form, chosen, kind, name, kinds, onDenied) {
   const workspace = paperWorkspace(form);
   const reads = sectionRuntime({generation: 0}, "generation");
   const scope = careRangeGuard();
@@ -41,12 +41,17 @@ function fixedReportPreview(patientId, form, chosen, kind, name, kinds) {
     paper = null;
     workspace.hold(message);
   }
-  function draw(reset = false) {
-    if (!paper) return;
-    if (!valid() || chosen() !== source) return clear("対象が変わりました。画面を更新してください。");
+  function reviewed() {
+    if (!paper || !valid() || chosen() !== source) return null;
     const role = kinds[kind.value], title = role ? `訪問結果の報告（${role}宛）` : "訪問結果の報告";
     const fields = paper.fields.map(([label, value]) => [label, label === "宛先" ? name.value.trim() || "—" : value]);
-    workspace.display(pharmacyPaper({...paper, title, fields}), "作成前・未保存", {reset});
+    return {...paper, title, fields};
+  }
+  function draw(reset = false) {
+    if (!paper) return;
+    const doc = reviewed();
+    if (!doc) return clear("対象が変わりました。画面を更新してください。");
+    workspace.display(pharmacyPaper(doc), "作成前・未保存", {reset});
   }
   async function read() {
     paper = null;
@@ -57,18 +62,24 @@ function fixedReportPreview(patientId, form, chosen, kind, name, kinds) {
     }
     if (!hc.actor) return clear("操作者を選ぶと書面を確認できます。");
     const record = source;
-    const intent = documentIntent(patientId);
+    const allowed = patientWriteGuard(patientId), intent = documentIntent(patientId);
     const {current, signal} = reads.begin(() => form.isConnected && chosen() === record);
-    valid = () => current() && intent() && canDraftClinical();
+    valid = () => current() && allowed() && canDraftClinical();
     workspace.hold("書面を読み込んでいます…");
     try {
       const {preview} = await api("hc/pharmacy/reports", {preview: "1", patient_id: patientId, actor: hc.actor,
         record_id: record.record_id, record_version: record.version, visit_version: record.visit_version}, {signal});
       if (!current()) return;
+      if (valid() && !intent()) {
+        workspace.display(readProblem("表示範囲の切り替え中に取得したため、書面を更新してください。", null, read, valid), "表示待ち");
+        return;
+      }
       if (!valid() || preview?.patient_id !== patientId || preview.record_id !== record.record_id ||
           preview.record_version !== record.version || preview.visit_id !== record.visit_id ||
-          preview.visit_version !== record.visit_version || preview.visit_created_at !== record.visit_created_at ||
+          preview.visit_version !== record.visit_version || !Number.isFinite(record.visit_created_at) ||
+          preview.visit_created_at !== record.visit_created_at ||
           preview.watermark !== "下書き" || !Array.isArray(preview.fields) ||
+          !preview.fields.every(pair => Array.isArray(pair) && pair.length === 2) ||
           preview.fields[0]?.[0] !== "患者" || preview.fields[1]?.[0] !== "宛先") {
         return clear("訪問記録を照合できません。画面を更新してください。");
       }
@@ -76,7 +87,8 @@ function fixedReportPreview(patientId, form, chosen, kind, name, kinds) {
       draw(true);
     } catch (error) {
       if (!current()) return;
-      if (!valid() || patientScopeDenied(error)) return clear("表示範囲を確認して、画面を更新してください。");
+      if (valid() && pharmacyReferenceDenied(error) && onDenied) return onDenied(error);
+      if (!valid() || pharmacyReferenceDenied(error)) return clear("表示範囲を確認して、画面を更新してください。");
       workspace.display(readProblem("書面を表示できません。", error, read, valid), "表示待ち", {reset: true});
     }
   }
@@ -90,11 +102,11 @@ function fixedReportPreview(patientId, form, chosen, kind, name, kinds) {
     read();
   };
   name.addEventListener("input", () => draw());
-  return {node: workspace.node, read, draw: () => draw()};
+  return {node: workspace.node, read, draw: () => draw(), reviewed};
 }
 
 // The confirmed text is immutable for this storage format. The same maker supplies its record picker.
-function fixedReportFields({patientId, data, records, reload, target, visit, form}) {
+function fixedReportFields({patientId, data, records, reload, target, visit, form, onDenied}) {
   const guard = reportScope(patientId);
   form.classList.add("report-form");
   const issues = formProblems(form);
@@ -112,13 +124,13 @@ function fixedReportFields({patientId, data, records, reload, target, visit, for
     const record = chosen();
     if (!record) return;
     context.append(el("p", `${recordVisitLabel(record)} ・ 記録ID ${record.record_id}`, "visit-context"),
-      el("details", null, "review-evidence", el("summary", `報告に写す記録を見る（第${record.version}版）`), pharmacyRecordContents(record)));
+      el("details", null, "review-evidence", el("summary", `元の訪問記録を見る（第${record.version}版）`), pharmacyRecordContents(record)));
     const previous = existing();
     if (previous.length) context.append(el("p", `同じ記録から${data.kinds[kind.input.value]}宛の報告が${previous.length}件作成されています。`, "hc-caution"),
       el("ul", null, "report-existing", previous.map(row => el("li",
         `報告 ${row.report_id} ・ ${row.recipient || "名称未入力"} ・ ${reportState(row)}`))));
   };
-  const preview = fixedReportPreview(patientId, form, chosen, kind.input, name.input, data.kinds);
+  const preview = fixedReportPreview(patientId, form, chosen, kind.input, name.input, data.kinds, onDenied);
   visit.input.onchange = () => {showContext(); return preview.read();};
   kind.input.onchange = () => {showContext(); preview.draw();};
   visit.input.dataset.draftChange = kind.input.dataset.draftChange = "true";
@@ -130,7 +142,7 @@ function fixedReportFields({patientId, data, records, reload, target, visit, for
   form.append(action.box);
   const reset = guardForm(form, "報告の下書き");
   bindEditorDraft(form, ["reportDraft", patientId, target?.visit ?? null,
-    records.map(row => [row.visit_id, row.visit_version, row.visit_date, row.record_id, row.version])]);
+    records.map(row => [row.visit_id, row.visit_created_at, row.visit_version, row.visit_date, row.record_id, row.version])]);
   form.onsubmit = event => {
     event.preventDefault();
     const record = chosen();
@@ -139,18 +151,30 @@ function fixedReportFields({patientId, data, records, reload, target, visit, for
     const who = kind.input.value;
     if (!data.kinds[who]) problems.push({input: kind.input, text: "宛先の区分を選択してください。"});
     if (issues.show(problems)) return;
+    const doc = preview.reviewed();
+    if (!doc) {
+      action.message.textContent = !guard() ? WRITE_GUARD_MOVED : !hc.actor ? HC_ERRORS.actor_required :
+        "報告書の内容を照合できるまで下書きは作れません。書面の表示を確認してください。";
+      if (!hc.actor) focusOperator();
+      else action.message.focus();
+      return;
+    }
     const recipient = name.input.value.trim();
+    const intent = documentIntent(patientId);
     const fields = [...recordOverview(patientId, record, record), ["宛先の区分", data.kinds[who]], ["宛先の名称", recipient || "未入力"]];
     const count = existing().length;
     if (count) fields.push(["同じ記録と区分", `作成済み ${count}件 ・ 新しい報告を追加します`]);
     return action.submit({op: "pharmacy/report.draft",
       body: {patient_id: patientId, record_id: record.record_id, expected_record_version: record.version,
-        expected_visit_version: record.visit_version, expected_report_count: count, recipient_kind: who, recipient},
+        expected_visit_version: record.visit_version, expected_visit_created_at: record.visit_created_at,
+        expected_report_count: count, recipient_kind: who, recipient},
       staleNotice: "訪問や記録、報告の件数が変わったため、下書きは追加していません。画面を更新して、同じ宛先の報告がないか確認してください。",
-      review: {title: "この内容で報告を作りますか？", fields, controls: [pharmacyRecordContents(record)],
+      review: {title: "この内容で報告を作りますか？", fields, controls: [kv(doc.fields)],
         description: "宛先と本文は作成後に変更できません。元の記録を後から訂正しても、報告には反映されません。送信は行いません。",
         accept: "下書きを作成"},
-      onResult: pharmacyFollowupSaved(action, reload, record, "報告の下書きを作成しました。", reset)}, {guard});
+      onResult: pharmacyFollowupSaved(action, reload, record, "報告の下書きを作成しました。", reset)},
+      {guard: () => guard() && intent() && chosen() === record && kind.input.value === who &&
+        name.input.value.trim() === recipient && Boolean(preview.reviewed())});
   };
   Promise.resolve().then(() => {if (form.isConnected) preview.read();});
   return preview.node;
@@ -220,7 +244,7 @@ async function readSameReport(report, doc) {
     throw new Error("元の訪問記録、患者名、事業所の注記のいずれかが変わりました。表示を更新して内容を確認してください。");
   return fresh;
 }
-function reportDetails(report, data, doc, reload, reread) {
+function reportDetails(report, data, doc, reload, reread, denied) {
   const guard = reportScope(report.patient_id);
   const box = el("div", null, "note-confirm");
   const view = paperWorkspace(box);
@@ -263,9 +287,18 @@ function reportDetails(report, data, doc, reload, reread) {
       const current = careScopeGuard(), {view, patient} = hc, level = hc.meta?.write_level;
       const valid = () => current() && guard() && hc.view === view && hc.patient === patient &&
         hc.meta?.write_level === level && print.isConnected && box.closest("details")?.open !== false;
+      // A denial while the print dialog is open also retires the paper on the underlying page.
+      async function readForPrint(previous) {
+        try {return await readSameReport(report, previous);}
+        catch (error) {
+          if (!valid() || !pharmacyReferenceDenied(error) || !denied) throw error;
+          denied(error);
+          return null;
+        }
+      }
       try {
-        const fresh = await readSameReport(report, doc);
-        if (!valid()) {
+        const fresh = await readForPrint(doc);
+        if (!fresh || !valid()) {
           result.replaceChildren();
           return;
         }
@@ -273,11 +306,10 @@ function reportDetails(report, data, doc, reload, reread) {
         const sheet = pharmacyDocument(fresh, print);
         sheet?.requirePrintCheck?.(async () => {
           if (!valid() || !fresh.visit || !/^[a-f0-9]{64}$/.test(fresh.digest)) return false;
-          await readSameReport(report, fresh);
-          return valid();
+          return Boolean(await readForPrint(fresh)) && valid();
         }, "印刷を中止しました。元の記録と共有範囲を確認し、書面を開き直してください。");
       } catch (error) {
-        if (box.isConnected && guard()) result.replaceChildren(readProblem("書面を開けませんでした。", error,
+        if (valid()) result.replaceChildren(readProblem("書面を開けませんでした。", error,
           error.code === "version_conflict" ? reload : reread || reload));
       } finally {
         print.disabled = false;
@@ -287,7 +319,7 @@ function reportDetails(report, data, doc, reload, reread) {
   }
   return view.node;
 }
-function reportEntry(report, data, reload) {
+function reportEntry(report, data, reload, denied) {
   const entry = el("details", null, "pharmacy-entry report-entry");
   const header = el("summary", null, "pharmacy-entry-head",
     el("b", `報告 ${report.report_id} ・ ${data.kinds[report.recipient_kind]} ・ 第${report.version}版`),
@@ -301,17 +333,27 @@ function reportEntry(report, data, reload) {
   entry.matchesWorkTarget = target => pharmacyMatchesVisit(target, report);
   const current = reportScope(report.patient_id);
   const valid = () => entry.isConnected && current();
+  let generation = 0, actor;
   const read = async () => {
     if (!valid()) return;
+    actor = hc.actor;
+    const turn = ++generation;
+    const active = () => turn === generation && valid();
+    const changed = () => {
+      if (!active()) return true;
+      if (actor === hc.actor) return false;
+      body.replaceChildren(readProblem("操作者が変わりました。報告の内容を更新してください。", null, read));
+      return true;
+    };
     body.replaceChildren(el("p", "報告の内容を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
       const doc = await readReportDocument(report);
-      if (!valid()) return;
+      if (changed()) return;
       const by = hc.staff.find(person => person.staff_id === report.confirmed_by);
       const updated = [`第${report.version}版`, `作成　${postTime(report.created_at)}`];
       if (report.confirmed_at) updated.push(`確定　${postTime(report.confirmed_at)}　${by ? staffRef(by)[1] : "職員ID " + report.confirmed_by}`);
       body.replaceChildren(el("p", updated.join(" ・ "), "hc-quiet"));
-      const contents = () => reportDetails(report, data, doc, reload, read);
+      const contents = () => reportDetails(report, data, doc, reload, read, denied);
       if (report.provided_on) {
         body.append(kv([["提供日", report.provided_on], ["方法", data.methods[report.provided_method]], ["メモ", report.provided_note]]));
       }
@@ -322,19 +364,28 @@ function reportEntry(report, data, reload) {
         recordTasks(body, `報告 ${report.report_id}`, "pharmacy-note", panels, "read", reload);
       } else body.append(contents());
     } catch (error) {
-      if (!valid()) return;
+      if (changed()) return;
+      if (pharmacyReferenceDenied(error) && denied) return denied(error);
       const stale = ["version_conflict", "not_found"].includes(error.code);
       body.replaceChildren(readProblem("報告の内容を読み込めませんでした。", error, stale ? reload : read));
     }
+  };
+  entry.classList.add("actor-restricted");
+  entry.refreshActor = () => {
+    if (!valid() || actor === hc.actor || !body.childElementCount) return;
+    if (preserveEditors(body, read, "報告書")) return;
+    ++generation;
+    body.replaceChildren();
+    if (entry.open) return read();
   };
   entry.ontoggle = () => {if (entry.open && !body.childElementCount) read();};
   return registerRecord(entry, report, "report_id");
 }
 // Group only the summaries already read for this patient. Numbers in the two stores are independent.
 // Reuse the mounted rows and set controls across a document refresh, including pending provision forms.
-function reportHistory(patientId, data, target, opened, reload, current) {
+function reportHistory(patientId, data, opened, reload, current, denied) {
   const entries = data.reports.filter(row => row.patient_id === patientId).map(item => ({
-    item, node: el("li", null, "report-history-row", reportEntry(item, data, reload)),
+    item, node: el("li", null, "report-history-row", reportEntry(item, data, reload, denied)),
   }));
   const count = el("span", null, "hc-quiet", {role: "status"});
   const filter = el("button", "下書き・訂正中のみ", "button", {type: "button", "aria-pressed": "false"});
@@ -370,8 +421,9 @@ function reportHistory(patientId, data, target, opened, reload, current) {
     pendingOnly = !pendingOnly;
     show();
   };
-  function openFixed(reportId, visit) {
-    const found = entries.filter(({item}) => item.report_id === reportId && item.visit_id === visit);
+  const visitKey = item => [item.visit_id, item.visit_date, item.visit_created_at].join("/");
+  function openFixed(reportId, key) {
+    const found = entries.filter(({item}) => item.report_id === reportId && visitKey(item) === key);
     if (!current() || found.length !== 1 || !found[0].node.isConnected) return false;
     pendingOnly = false;
     show();
@@ -383,13 +435,13 @@ function reportHistory(patientId, data, target, opened, reload, current) {
   function setFor(item) {
     const visitId = item.visit_id, visitDate = item.visit_date;
     if (!Number.isSafeInteger(visitId) || !isDayValue(visitDate)) return null;
-    const key = visitId + "/" + visitDate;
+    const key = visitKey(item);
     if (!sets.has(key)) {
       const panel = el("details", null, "report-set-panel", el("summary", "宛先ごとに確認・印刷・提供", "button"));
       panel.ontoggle = () => {
         if (!panel.open || !current() || !panel.isConnected || panel.querySelector(".visit-report-set")) return;
-        panel.append(visitReportSet({patientId, visitId, visitDate, changed: () => documents.refresh(),
-          openReport: id => openFixed(id, visitId)}));
+        panel.append(visitReportSet({patientId, visitId, visitDate, visitCreatedAt: item.visit_created_at, changed: () => documents.refresh(),
+          openReport: id => openFixed(id, key), onDenied: denied}));
       };
       sets.set(key, panel);
     }
@@ -397,12 +449,11 @@ function reportHistory(patientId, data, target, opened, reload, current) {
   }
   function rows(items, loaded) {
     complete = loaded;
+    const target = pharmacyTarget(patientId, current);
     const byVisit = new Map();
     for (const row of [...items, ...entries]) {
       const {item} = row;
-      const unrelated = item.report_id && target.visit === item.visit_id && !pharmacyMatchesVisit(target, item);
-      const key = item.visit_id == null ? "unknown/" + (item.report_id ? "r" + item.report_id : "d" + item.document_id) :
-        item.visit_id + "/" + item.visit_date + (unrelated ? "/" + item.visit_created_at : "");
+      const key = item.visit_id == null ? "unknown/" + (item.report_id ? "r" + item.report_id : "d" + item.document_id) : visitKey(item);
       if (!byVisit.has(key)) byVisit.set(key, {date: item.visit_date || "", id: item.visit_id, rows: []});
       byVisit.get(key).rows.push(row);
     }
@@ -411,8 +462,8 @@ function reportHistory(patientId, data, target, opened, reload, current) {
       const saved = group.rows.find(row => row.item === opened);
       group.rows.sort((a, b) => Number(b === saved) - Number(a === saved) ||
         (b.item.updated_at ?? b.item.created_at ?? 0) - (a.item.updated_at ?? a.item.created_at ?? 0));
-      const selected = target.visit === group.id && group.rows.some(({item}) =>
-        item.document_id ? (!target.date || target.date === group.date) : pharmacyMatchesVisit(target, item));
+      const selected = target.visit === group.id && (!target.date || target.date === group.date) &&
+        pharmacyMatchesVisit(target, group.rows[0].item);
       group.order = saved ? 2 : selected ? 1 : 0;
       group.label = (saved ? "保存した報告 ・ " : "") + (selected ? "この訪問の報告 " : "");
       const visit = group.id ? "訪問番号 " + group.id : "訪問番号を確認できません";
@@ -437,7 +488,7 @@ function reportHistory(patientId, data, target, opened, reload, current) {
   if (!hc.meta?.documents?.[kind]) {
     return {node: el("div", null, "report-history", tools, el("ul", null, "document-list", rows([], true)))};
   }
-  documents = patientDocuments(patientId, {workspace: {kind, entries: rows},
+  documents = patientDocuments(patientId, {workspace: {kind, entries: rows, denied},
     covered: item => Number.isSafeInteger(item.visit_id) && isDayValue(item.visit_date),
     onChanged: update => {
       for (const panel of sets.values()) panel.querySelector(".visit-report-set")?.follow(update);
@@ -446,17 +497,30 @@ function reportHistory(patientId, data, target, opened, reload, current) {
     changed: documents.moved, made: id => documents.made(id, kind)};
 }
 
-function reportMakerButton(patientId, data, readRecords, reload, target, history, current) {
+function reportMakerButton(patientId, data, readRecords, reload, history, current, visitChanged, denied) {
   const kind = "pharmacy.visit_report";
   const opener = documentOpener(kind);
   const add = adder("＋ 訪問の報告書を作る", () => {
-    const intent = documentIntent(patientId);
-    const valid = () => intent() && current() && canDraftClinical() && documentOpener(kind) === opener;
+    const range = reportScope(patientId), target = pharmacyTarget(patientId, current);
+    const valid = () => range() && current() && hc.patient === patientId && canDraftClinical() && documentOpener(kind) === opener;
     if (!valid()) return el("p", "作成できる報告書を確認するため、画面を更新してください。", "hc-caution");
+    let previous = current.workTarget;
+    const select = record => {
+      if (!record || !valid() || !maker.isConnected || current.workTarget !== previous ||
+          record.patient_id !== patientId || record.visit_status === "cancelled") return;
+      const selected = pharmacyTarget(patientId, current);
+      if (pharmacyMatchesVisit(selected, record) && selected.created === record.visit_created_at &&
+          selected.date === record.visit_date && selected.time === record.start_time) return;
+      if (pharmacySelectVisit(record, current, record.visit_created_at, true, "reports")) {
+        previous = current.workTarget;
+        visitChanged?.();
+      }
+    };
     const maker = visitReportMaker({patientId, target, readRecords, grouped: true,
       fixed: opener ? null : options => fixedReportFields({...options, data, reload}),
-      onChanged: history.changed, done: id => {
+      onPrepared: select, onDenied: denied, onChanged: history.changed, done: (id, record) => {
         if (!valid() || !maker.isConnected || !add.area.contains(maker)) return;
+        select(record);
         add.close();
         history.made(id);
       }});
@@ -501,12 +565,20 @@ function pharmacyReports(patientId, current, readRecords, readPart = api, visitC
       } else lead.append(el("p", "保存した報告を照合できませんでした。一覧を確認してください。", "state-note"));
     }
     pending = null;
-    const history = reportHistory(patientId, data, target, opened, reload, current);
+    const page = el("div", null, "pharmacy-notes-wrap report-workspace");
+    const denied = () => {
+      if (!current() || !scope() || !page.isConnected || hc.patient !== patientId) return;
+      if (hc.page?.contains(page)) return invalidatePatient();
+      page.replaceChildren(readProblem("報告書を表示できません。患者と閲覧範囲を確認してください。"));
+    };
+    const history = reportHistory(patientId, data, opened, reload, current, denied);
     documentsReady = history.ready;
-    const start = canDraftClinical() ? reportMakerButton(patientId, data, readRecords, reload, target, history, current) :
+    const start = canDraftClinical() ? reportMakerButton(patientId, data, readRecords, reload, history, current, visitChanged, denied) :
       el("p", canWriteNonclinical() ? "報告の下書きを作るには、常駐モードでログインしてください。保存済みの報告書はここで確認できます。" :
         "閲覧のみです。保存済みの報告書を確認できます。", "hc-quiet");
-    return el("div", null, "pharmacy-notes-wrap report-workspace", lead.childElementCount ? lead : null, start, history.node);
+    if (lead.childElementCount) page.append(lead);
+    page.append(...(Array.isArray(start) ? start : [start]), history.node);
+    return page;
   });
   const ready = part.ready.then(() => documentsReady);
   return {node: registerCard(title, [part.box], ready), refresh: part.refresh};

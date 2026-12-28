@@ -37,7 +37,7 @@ function refreshVisitReportHistory(id) {
   for (const editor of documentEditors(id)) editor.querySelector(".document-provisions")?.refresh();
 }
 
-function visitReportSet({patientId, visitId, visitDate, changed = () => {}, openReport = null}) {
+function visitReportSet({patientId, visitId, visitDate, visitCreatedAt, changed = () => {}, openReport = null, onDenied = null}) {
   const box = el("section", null, "visit-report-set", {"aria-label": "この訪問の報告書"}, el("h4", "この訪問の報告書"));
   const status = el("div", "", "hc-quiet", {role: "status"});
   const list = el("ul", null, "visit-report-set-list");
@@ -82,7 +82,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}, open
     uncertain = {documentId, op};
     showTools(false);
   }
-  const provisions = visitReportProvisions({patientId, refresh, changed, valid, message, available, lock, unknown});
+  const provisions = visitReportProvisions({patientId, refresh, changed, valid, message, available, lock, unknown, onDenied});
   const matches = (record, row) => record?.document_id === row.document_id && record.patient_id === patientId &&
     documentMatches(record, {visitId, kind: "pharmacy.visit_report", recipient: {
       relation: row.recipient_kind, organization_id: row.organization_id, contact_id: row.contact_id}});
@@ -107,6 +107,9 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}, open
       }
       rows = answer.items.filter(row => row.visit_id === visitId && row.patient_id === patientId &&
         (row.document_id || row.report_id));
+      if (visitCreatedAt != null && rows.some(row => row.visit_created_at !== visitCreatedAt)) {
+        throw new Error("対象の訪問が変わりました。報告書の一覧を更新してください。");
+      }
       const open = rows.filter(row => row.document_id && row.status !== "confirmed");
       const records = await Promise.all(open.map(async row => {
         // Share only this operation's read-back, and only for the revision the list just returned.
@@ -124,6 +127,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}, open
       }
     } catch (error) {
       if (current()) {
+        if (onDenied && pharmacyReferenceDenied(error)) return onDenied(error);
         showTools(false);
         box.hidden = false;
         list.replaceChildren();
@@ -366,7 +370,7 @@ async function visitReportRun(targets, request, {message, here, action, progress
 // The provision of each confirmed document, recorded with its own method and day: nothing is carried over from one
 // recipient to another, and one press records them in order. Recording is a fact; nothing is sent.
 // The results go to the set's own message, which stays when the set is read again afterwards.
-function visitReportProvisions({patientId, refresh, changed, valid, message, available, lock, unknown}) {
+function visitReportProvisions({patientId, refresh, changed, valid, message, available, lock, unknown, onDenied}) {
   const root = el("details", null, "document-provision-sheet", el("summary", "提供したことをまとめて記録"));
   const form = el("form", null, "document-provision-form", {noValidate: true});
   const problems = formProblems(form);
@@ -379,14 +383,17 @@ function visitReportProvisions({patientId, refresh, changed, valid, message, ava
   root.ontoggle = async () => {
     if (!root.open || methods || loading || !rows.length) return;
     loading = true;
+    const scope = careScopeGuard();
     form.replaceChildren(el("p", "提供の方法を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
       const data = await api("hc/document-provisions", {id: rows[0].document_id});
       if (!valid()) return;
+      if (!scope()) throw new Error("操作者が変わりました。提供の方法を更新してください。");
       if (!data?.methods || typeof data.methods !== "object") throw new Error("提供の方法を照合できませんでした。");
       methods = data.methods;
     } catch (error) {
-      if (valid()) form.replaceChildren(readProblem("提供の方法を読み込めませんでした。", error, () => root.ontoggle()));
+      if (valid() && scope() && pharmacyReferenceDenied(error) && onDenied) return onDenied(error);
+      if (valid()) form.replaceChildren(readProblem("提供の方法を読み込めませんでした。", scope() ? error : null, () => root.ontoggle()));
       return;
     } finally {loading = false;}
     draw();

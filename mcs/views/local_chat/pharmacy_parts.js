@@ -105,9 +105,7 @@ function pharmacyEvidence(label, read, refresh) {
 }
 
 function pharmacyReferenceDenied(error) {
-  return patientScopeDenied(error) || [401, 403].includes(error?.status) ||
-    ["auth_required", "pharmacist_required", "actor_required", "actor_mismatch", "not_qualified", "staff_inactive",
-      "role_not_allowed", "forbidden", "session_expired"].includes(error?.code);
+  return patientReadDenied(error) || ["pharmacist_required", "not_qualified"].includes(error?.code);
 }
 
 // Lazy patient sections outlive neither a selection nor a change of operator. Keep focus on the

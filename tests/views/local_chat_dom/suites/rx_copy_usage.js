@@ -918,11 +918,17 @@ async function checkPrescriptionMarksAndImport() {
   } finally {h.restore();}
 }
 
+function draftPaper(record) {
+  return {preview: {...record, record_version: record.version, watermark: "下書き",
+    fields: [["患者", "合成 花子"], ["宛先", "—"], ["本文", "合成の本文" + record.record_id]]}};
+}
 function fixedReportForm(data, record) {
   const records = [record], target = {patient: record.patient_id, visit: record.visit_id, created: record.visit_created_at};
-  return sandbox.visitReportForm(record.patient_id, null, {
+  const page = sandbox.visitReportForm(record.patient_id, null, {
     fixed: options => sandbox.fixedReportFields({...options, data, reload: () => {}}),
-    source: {records, target, visit: sandbox.visitReportSource(records, target)}}).querySelector("form");
+    source: {records, target, visit: sandbox.visitReportSource(records, target)}});
+  document.body.append(page);
+  return page;
 }
 
 async function checkFixedReportLivePaper() {
@@ -933,8 +939,7 @@ async function checkFixedReportLivePaper() {
   const target = {patient: 1, visit: 2, created: 120};
   const data = {reports: [], kinds: {physician: "医師", caremanager: "ケアマネジャー"}, recipient_limit: 100};
   const route = "hc/pharmacy/reports";
-  const result = record => ({preview: {...record, record_version: record.version, watermark: "下書き",
-    fields: [["患者", "合成 花子"], ["宛先", "—"], ["本文", "合成の本文" + record.record_id]]}});
+  const result = draftPaper;
   let page;
   try {
     h.answers[route] = result(first);
@@ -964,6 +969,8 @@ async function checkFixedReportLivePaper() {
     visit.input.value = "9";
     const pending = visit.input.onchange();
     assert.doesNotMatch(content(sheet), /合成の本文7/, "the previous visit disappears immediately");
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.reviews.length, 0, "a pending read does not authorize a write");
     h.answers[route] = result(first);
     visit.input.value = "7";
     await visit.input.onchange();
@@ -976,16 +983,27 @@ async function checkFixedReportLivePaper() {
     await visit.input.onchange();
     assert.doesNotMatch(content(sheet), /合成の本文/);
     assert.match(content(sheet), /照合できません/);
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.reviews.length, 0, "the same visit id can belong to a different appointment after a restore");
+    assert.match(content(form), /照合できるまで下書きは作れません/);
+    h.answers[route] = result(first);
+    visit.input.value = "7";
+    await visit.input.onchange();
+    h.run("++scopeRequest");
+    h.type(form, "合成の別の宛先", name);
+    assert.match(content(sheet), /合成の別の宛先/, "cancelled scope switches do not retire the same patient's paper");
     assert.equal(h.posts.length, 0);
   } finally {page?.remove(); h.restore();}
 }
 
 async function checkReportDraftCount() {
   const h = rxWorkspaceHarness(), before = sandbox.hcPost;
+  const pages = [];
   try {
     const record = {patient_id: 1, visit_id: 2, visit_created_at: 120, record_id: 7, status: "confirmed",
       version: 3, visit_version: 2, visit_date: "2026-12-10",
       visit_kind: "pharmacy.home_visit", visit_status: "done", patient_specific: "合成の確認"};
+    h.answers["hc/pharmacy/reports"] = draftPaper(record);
     const sent = [];
     sandbox.hcPost = async (op, body) => {
       sent.push([op, body]);
@@ -994,7 +1012,10 @@ async function checkReportDraftCount() {
     };
     const submit = async reports => {
       const data = {reports, kinds: {physician: "医師", caremanager: "ケアマネジャー"}, recipient_limit: 100};
-      const form = fixedReportForm(data, record);
+      const page = fixedReportForm(data, record);
+      pages.push(page);
+      await settle();
+      const form = page.querySelector("form");
       h.type(form, "7", form.querySelector('[name="record_id"]'));
       h.type(form, "physician", form.querySelector('[name="recipient_kind"]'));
       h.type(form, "合成医院", form.querySelector('[name="recipient"]'));
@@ -1007,6 +1028,9 @@ async function checkReportDraftCount() {
     const stale = await submit(unrelated);
     assert.equal(sent[0][0], "pharmacy/report.draft");
     assert.equal(sent[0][1].expected_report_count, 0);
+    assert.equal(sent[0][1].expected_visit_created_at, 120);
+    assert.match(content(h.reviews[0].controls[0]), /合成の本文7/);
+    assert.doesNotMatch(content(h.reviews[0].controls[0]), /合成の確認/, "the review excludes notes absent from the actual paper");
     assert.match(content(stale.querySelector(".record-result")), /下書きは追加していません/);
     assert.ok(button(stale, "画面を更新する"));
     await stale.onsubmit({preventDefault() {}});
@@ -1014,7 +1038,7 @@ async function checkReportDraftCount() {
     await submit([...unrelated, {patient_id: 1, record_id: 7, recipient_kind: "physician"}]);
     assert.match(JSON.stringify(h.reviews.at(-1).fields), /作成済み 1件/);
     assert.equal(sent[1][1].expected_report_count, 1, "an explicit addition uses the reviewed count");
-  } finally {sandbox.hcPost = before; h.restore();}
+  } finally {for (const page of pages) page.remove(); sandbox.hcPost = before; h.restore();}
 }
 
 // An ordinary launch starts without an operator. Choosing one must not strand the typed report.
@@ -1027,28 +1051,70 @@ async function checkReportOperatorChosen() {
       version: 3, visit_version: 2, visit_date: "2026-12-10",
       visit_kind: "pharmacy.home_visit", visit_status: "done"};
     const data = {reports: [], kinds: {physician: "医師"}, recipient_limit: 100};
-    const draft = () => {
-      const form = fixedReportForm(data, record);
-      document.body.append(form);
+    h.answers["hc/pharmacy/reports"] = draftPaper(record);
+    const draft = async () => {
+      const page = fixedReportForm(data, record);
+      await settle();
+      const form = page.querySelector("form");
       h.type(form, "7", form.querySelector('[name="record_id"]'));
       h.type(form, "physician", form.querySelector('[name="recipient_kind"]'));
-      return form;
+      return {form, page};
     };
     const submit = form => form.onsubmit({preventDefault() {}});
-    const form = draft();
+    const {form, page} = await draft();
     await submit(form);
     assert.equal(sent.length, 0);
     model.actor = 1;
+    page.refreshActor();
+    await settle();
     await submit(form);
     assert.equal(sent.length, 1, content(form));
-    form.remove();
-    const moved = draft();
+    page.remove();
+    const moved = await draft();
     model.scope = "mine";
-    await submit(moved);
+    await submit(moved.form);
     assert.equal(sent.length, 1, "a changed viewing range still stops the write");
-    assert.match(content(moved), /表示する患者や範囲が変わった/);
-    moved.remove();
+    assert.match(content(moved.page), /表示する患者や範囲が変わった/);
+    moved.page.remove();
   } finally {sandbox.hcPost = before; h.restore();}
+}
+
+async function checkSavedReportReader() {
+  const h = rxWorkspaceHarness({pharmacist: true}), model = h.run("hc");
+  const report = {patient_id: 1, record_id: 7, report_id: 4, version: 2, status: "confirmed",
+    recipient_kind: "physician", created_at: 140, visit_id: 2, visit_created_at: 120, visit_date: "2026-12-10"};
+  const page = sandbox.pharmacyReports(1, () => true, async () => ({records: []}),
+    async () => ({reports: [report], kinds: {physician: "医師"}})).node;
+  document.body.append(page);
+  const show = sandbox.showPrintPreview;
+  try {
+    const paper = text => ({document: {...report, source_version: 3, fields: [["患者", text]], digest: "a".repeat(64),
+      visit: {visit_id: 2, created_at: 120, version: 2, visit_date: report.visit_date, status: "done"}}});
+    let finish, check;
+    const route = "hc/pharmacy/report-document";
+    h.answers[route] = () => new Promise(resolve => {finish = resolve;});
+    await page.registerReady;
+    const entry = page.querySelector(".report-entry");
+    entry.open = true;
+    entry.ontoggle();
+    model.actor = 2;
+    finish(paper("合成旧表示"));
+    await settle();
+    assert.doesNotMatch(content(entry), /合成旧表示|読み込んでいます/);
+    assert.match(content(entry), /操作者が変わりました/);
+    h.answers[route] = paper("合成再表示");
+    await button(entry, "もう一度読み込む").onclick();
+    await settle();
+    assert.match(content(entry), /合成再表示/);
+    sandbox.showPrintPreview = () => ({requirePrintCheck: verify => {check = verify;}});
+    await button(entry, "書面を確認").onclick();
+    assert.equal(await check(), true);
+    h.answers[route] = () => {throw Object.assign(new Error("合成の参照拒否"), {status: 403});};
+    assert.equal(await check(), false);
+    assert.doesNotMatch(content(page), /合成再表示/);
+    assert.match(content(page), /閲覧範囲/);
+    assert.deepEqual(h.posts, []);
+  } finally {page.remove(); sandbox.showPrintPreview = show; h.restore();}
 }
 
 async function checkSavedReport() {
@@ -1056,6 +1122,7 @@ async function checkSavedReport() {
   const record = {patient_id: 1, visit_id: 2, visit_created_at: 120, record_id: 7, version: 3, visit_version: 2,
     visit_date: "2026-12-10", visit_kind: "pharmacy.home_visit", visit_status: "done", status: "confirmed"};
   const draft = {...record, status: "draft", report_id: 4, recipient_kind: "physician", created_at: 140, version: 1};
+  h.answers["hc/pharmacy/reports"] = draftPaper(record);
   const other = {...draft, report_id: 5};
   const current = sandbox.careScopeGuard();
   current.workTarget = {patient: 1, visit: 2, created: 120, section: "reports", current};
@@ -1169,6 +1236,7 @@ async function checkSavedReport() {
     node.remove();
     // A report can be started from a different confirmed record on the same day.
     const second = {...record, record_id: 8, visit_id: 3, visit_created_at: 121, start_time: "14:30"};
+    h.answers["hc/pharmacy/reports"] = ({record_id}) => draftPaper(record_id === 8 ? second : record);
     const saved = {...draft, ...second, status: "draft", report_id: 6, version: 1};
     sandbox.hcPost = async () => {
       reports = [other, saved];
@@ -1186,6 +1254,7 @@ async function checkSavedReport() {
       const edit = card.querySelector(".visit-report-form");
       assert.ok(edit?.classList.contains("report-form"), content(card));
       h.type(edit, "8", edit.querySelector('[name="record_id"]'));
+      await edit.querySelector('[name="record_id"]').onchange();
       h.type(edit, "physician", edit.querySelector('[name="recipient_kind"]'));
       fail = newChoice;
       await submit(edit);
@@ -1264,4 +1333,5 @@ module.exports = [
   whenPharmacy(collected("checkReportDraftCount", checkReportDraftCount)),
   whenPharmacy(collected("checkReportOperatorChosen", checkReportOperatorChosen)),
   whenPharmacy(collected("checkSavedReport", checkSavedReport)),
+  whenPharmacy(collected("checkSavedReportReader", checkSavedReportReader)),
 ];

@@ -203,15 +203,26 @@ function documentTarget(record) {
 // editor itself changed are dropped. Returns the editor's node; it reads by itself. `onChanged` is called when a save
 // or an operation has changed the document, so a list beside it can read again.
 function documentEditor(documentId, {patientId, read = (params, options) => api("hc/document", params, options),
-  onChanged = null, selection, ...target} = {}) {
+  onChanged = null, onDenied = null, selection, ...target} = {}) {
   const box = el("section", null, "document-editor actor-restricted", {"aria-label": "文書"});
   const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
-  let actor = hc.actor, retireReview, retirePaper;
+  let actor = hc.actor, retireReview, retirePaper, revoked = false;
   const intent = () => documentIntent(patientId, selection);
   const belongs = record => record?.document_id === documentId && record.patient_id === patientId && documentMatches(record, target) &&
     Array.isArray(record.form) && record.values && typeof record.values === "object";
   // A save or comparison answer is used only while this patient is still shown and still in the range.
-  const here = () => box.isConnected && actor === hc.actor && hc.patient === patientId && scopeAllowsPatient(patientId);
+  const here = () => !revoked && box.isConnected && actor === hc.actor && hc.patient === patientId && scopeAllowsPatient(patientId);
+  // A denied write alone says nothing about the right to read this paper.
+  const denied = (error, reading = false) => {
+    if (!here() || !(reading ? patientReadDenied(error) : patientScopeDenied(error))) return false;
+    revoked = true;
+    reads.cancel();
+    retireReview = retirePaper = null;
+    box.replaceChildren(readProblem("表示範囲を確認し、一覧から患者を選び直してください。"));
+    if (onDenied) onDenied(error);
+    else if (hc.page?.contains(box)) invalidatePatient();
+    return true;
+  };
   // A provision being typed or sent lives in its own form. It is taken out before the editor shows 「読み込んでいます」
   // and put back after the read, failed or not; the part reads the confirmed version again when it sends, so it never
   // records against what the redraw replaced.
@@ -241,6 +252,7 @@ function documentEditor(documentId, {patientId, read = (params, options) => api(
       if (!belongs(record)) throw new Error("表示を始めた後に文書の対象が変わりました。");
     } catch (error) {
       if (current()) {
+        if (inScope() && denied(error, true)) return;
         const retry = () => load({focus, suggestion: stillAllowed?.() ? suggestion : null, reconcile: reconcile && inScope()});
         box.replaceChildren(readProblem("文書を読み込めませんでした。", error, retry), ...(kept ? [kept] : []));
       }
@@ -264,7 +276,7 @@ function documentEditor(documentId, {patientId, read = (params, options) => api(
     target = documentTarget(record);
     const parts = documentEditorParts(record, {load: changed, onChanged, kept, suggestion, compared,
       redraw: (latest, values) => draw(latest, "heading", {kept: typingProvision(), compared: values, signal}),
-      readFresh: () => read({id: documentId}), belongs, here, intent, signal});
+      read: () => read({id: documentId}), belongs, here, intent, signal, denied});
     retireReview = parts.retireReview;
     retirePaper = parts.retirePaper;
     box.replaceChildren(...parts.nodes);
@@ -273,7 +285,7 @@ function documentEditor(documentId, {patientId, read = (params, options) => api(
   }
   // Another operator: keep unsaved input behind the shared notice, otherwise read again for the new operator.
   box.refreshActor = () => {
-    if (actor === hc.actor) return;
+    if (revoked || actor === hc.actor) return;
     retireReview?.();
     retirePaper?.("操作者が変わりました。報告書を開き直してください。");
     if (!preserveEditors(box, () => load(), "文書")) load();
@@ -295,7 +307,10 @@ function documentEditor(documentId, {patientId, read = (params, options) => api(
 function documentLivePaper(live, editors, removals, nodes, here) {
   const view = paperWorkspace(nodes);
   let retired = false;
-  const retire = message => {retired = true; view.hold(message);};
+  const retire = (message = "書面が変わった可能性があります。最新の内容を確認してください。") => {
+    retired = true;
+    view.hold(message);
+  };
   const draw = (dirty = false) => {
     if (retired) return;
     if (view.node.isConnected && !here()) return retire("表示の範囲が変わりました。画面を更新してください。");
@@ -318,9 +333,11 @@ function documentLivePaper(live, editors, removals, nodes, here) {
   return {node: view.node, draw, retire};
 }
 
-function documentEditorParts(record, {load, onChanged, kept, suggestion, compared, redraw, readFresh, belongs, here, intent, signal}) {
+function documentEditorParts(record, {load, onChanged, kept, suggestion, compared, redraw, read, belongs, here, intent, signal, denied}) {
   const draft = EDITABLE_DOCUMENT.includes(record.status);
   const editable = draft && canDraftClinical();
+  const unmade = record.status === "draft" && record.generated === false && documentKinds[record.kind]?.paper?.live;
+  const unmadeText = "記録から作る本文は未作成です。" + (editable ? "「記録から下書きを作る」を押してください。" : "");
   const heading = el("h3", documentTitle(record), "", {tabIndex: -1});
   const patient = record.header?.patient?.name || "";
   const facts = [[`患者`, `${patient}（ID ${record.patient_id}）`], ["文書番号", record.document_id]];
@@ -374,6 +391,7 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
     const label = documentLabel(entry) + (entry.required && editable ? "（必須）" : "");
     const wrap = el("div", null, "hc-field document-field");
     const writer = documentMayWrite(entry);
+    const pending = unmade && entry.method === "rule" && documentBlank(value);
     if (editable && entry.method !== "rule" && writer) {
       const own = documentKinds[record.kind]?.inputs?.[entry.item]?.(entry, value, id, record);
       const input = own?.input || documentControl(entry, value, id);
@@ -383,7 +401,7 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
       editors.set(entry.item, {entry, input, node: own?.node, sync: own?.sync});
     } else {
       // A rule item is read, never typed: it changes when its record changes and the draft is made again.
-      const output = el("p", documentValueText(entry, value, record), "document-value", {id, tabIndex: -1});
+      const output = el("p", pending ? "未作成" : documentValueText(entry, value, record), "document-value", {id, tabIndex: -1});
       wrap.append(el("span", label, "", {id: `${id}-label`}), output);
       output.setAttribute("aria-labelledby", `${id}-label`);
       outputs.set(entry.item, output);
@@ -391,12 +409,29 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
     }
     const source = sources.get(entry.item);
     const editor = editors.get(entry.item);
-    if (draft) documentFieldOrigin(wrap.firstChild, entry, value, editor, source);
+    if (draft && !pending) documentFieldOrigin(wrap.firstChild, entry, value, editor, source);
     if (source) wrap.append(documentSourceLink(source, editor?.input));
     grid.append(wrap);
   }
   const layout = el("div", null, "document-layout", materials, form);
-  const live = {record, saving: false, operating: false};
+  const live = {record, saving: false, operating: false, unmade: unmade && unmadeText};
+  // Preserve typed values after a conflict. Only a fresh read or an accepted comparison creates a new paper.
+  live.onError = (error, reading = false) => {
+    if (!form.isConnected || !here()) return false;
+    if (denied(error, reading)) return true;
+    if ([404, 409].includes(error?.status) || ["version_conflict", "outcome_unknown", "not_found", "document_not_editable",
+      "evidence_corrected", "evidence_missing", "selection_changed", "adaptation_changed", "visit_changed",
+      "link_changed", "unlinked_recipient", "invalid_binding", "item_not_allowed"].includes(error?.code)) live.preview?.retire();
+    return false;
+  };
+  const readFresh = async () => {
+    const active = intent();
+    try {return await read();}
+    catch (error) {
+      if (active()) live.onError(error, true);
+      throw error;
+    }
+  };
   // Comparing an uncertain save can return a new object for the same document revision.
   const revisionHere = () => here() && live.record.version === record.version && live.record.digest === record.digest;
   const missing = record.missing || [];
@@ -406,7 +441,7 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
   const markMissing = (items = missing) => problems.show(items.map(item => {
     if (editors.has(item)) return {input: editors.get(item).input, text: "確定する前に入力してください。"};
     const output = outputs.get(item);
-    return output && {input: output, text: remedy?.item === item && !sources.get(item)?.warning ? remedy.detail :
+    return output && {input: output, text: unmade ? unmadeText : remedy?.item === item && !sources.get(item)?.warning ? remedy.detail :
       "記録から作る欄です。元の記録を確かめてから「下書きを作り直す」を押してください。"};
   }).filter(Boolean));
   missingJump.onclick = () => markMissing();
@@ -418,7 +453,9 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
     form, record, key => editors.get(key)?.input,
     () => revisionHere() && !live.saving && !live.operating && !save?.disabled
   ) || null : null;
-  if (draft && record.generated) nodes.push(documentReview.draft(record, here, removals));
+  if (draft && record.generated) nodes.push(documentReview.draft(record, revisionHere, removals, {
+    intent, onError: error => live.onError(error, true), onSourceChanged: () => live.preview?.retire()
+  }));
   nodes.push(jump, layout);
 
   // What the operations and the save share: the latest record either has seen, and which of them is running.
@@ -440,11 +477,16 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
   const preview = documentKinds[record.kind]?.paper?.live && (draft || record.status === "confirmed") ?
     documentLivePaper(live, editors, removals, nodes, here) : null;
   if (preview) {
+    live.preview = preview;
+    if (unmade) {
+      head.append(el("p", unmadeText, "hc-quiet"));
+      preview.retire(unmadeText);
+    }
     nodes.length = 0;
     nodes.push(preview.node);
   }
   if (editable && editors.size) {
-    head.append(el("p", preview ? "プレビューは入力に合わせて変わります。編集を終えたら「変更を保存」を押してください。" :
+    if (!unmade) head.append(el("p", preview ? "プレビューは入力に合わせて変わります。編集を終えたら「変更を保存」を押してください。" :
       "書面に反映するには「変更を保存」を押してください。", "hc-quiet"));
     save = el("button", "変更を保存", "button button-primary", {type: "button"});
     form.append(save);
@@ -687,6 +729,7 @@ function documentSaving({live, form, editors, removals, recovery, save, problems
       if (here() && allowed() && canDraftClinical()) return true;
       lock(false);
       save.disabled = true;
+      live.preview?.retire();
       message.dataset.tone = "warn";
       message.textContent = "表示の切り替え中に保存を送信しました。入力を控え、文書を開き直して結果を確認してください。";
       return false;
@@ -700,7 +743,7 @@ function documentSaving({live, form, editors, removals, recovery, save, problems
           saved.patient_id === current.patient_id && documentMatches(saved, documentTarget(current)) && saved.version > current.version});
     } catch (error) {
       live.saving = false; lock(false); save.disabled = false;
-      if (!retained()) return;
+      if (!retained() || live.onError?.(error)) return;
       message.dataset.tone = "warn";
       if (error.code === "version_conflict" || error.code === "outcome_unknown") {
         if (removal?.uses) {
@@ -777,8 +820,8 @@ async function documentCompare(held, draft, original, texts, readFresh, shown, r
   const values = await confirmPatientDifferences({name: held.header?.patient?.name || "", patient_id: held.patient_id},
     differences, "文書");
   if (!values || !active() || (recipient && !recipient.checked)) return null;
-  // Bind links and quote selections to precisely the revision reviewed above.
-  const rebind = revisionBound && (held.version !== latest.version || held.digest !== latest.digest);
+  // The previous paper was retired even if an uncertain save left the revision unchanged.
+  const rebind = documentKinds[held.kind]?.paper?.live || revisionBound && (held.version !== latest.version || held.digest !== latest.digest);
   if (recipient || rebind || held.form.some(entry => entry.method === "rule" &&
       JSON.stringify(held.values[entry.item]) !== JSON.stringify(latest.values[entry.item])) ||
       ["evidence", "changed", "problems", "form", "missing", "header", "generated"].some(key =>
@@ -980,7 +1023,7 @@ function documentCandidates(live, {action, belongs, load, guarded, dirty, unsave
       if (!current() || dirty()) {status.textContent = unsaved; return;}
       panel.inert = true;
       try {await saveChoices(apply, choices);}
-      catch (error) {if (current()) status.textContent = documentProblem(error);}
+      catch (error) {if (current() && !live.onError(error)) status.textContent = documentProblem(error);}
       finally {panel.inert = false;}
     });
     panel.append(apply);
@@ -1019,6 +1062,7 @@ function documentCandidates(live, {action, belongs, load, guarded, dirty, unsave
     try {
       await hcPost("document.save", {id, expected_version: record.version, values}, {quiet: true,
         verify: ({record: saved}) => belongs(saved) && saved.version > record.version});
+      live.preview?.retire();
       if (!await editorCanContinue(panel) || !ready()) {
         if (panel.isConnected) {
           apply.disabled = true;
@@ -1046,7 +1090,7 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
   const button = (text, primary = false) => el("button", text, primary ? "button button-primary" : "button", {type: "button"});
   const id = record.document_id;
   const patient = record.header?.patient?.name || `患者 ${record.patient_id}`;
-  const failure = error => documentProblem(error);
+  const errors = {failure: documentProblem, onDenied: live.onError};
   const unsaved = "先に「変更を保存」を押してください。確定と作り直しは保存した内容で行います。";
   const waitForSave = el("p", "", "hc-quiet");
   const controls = [];
@@ -1063,6 +1107,7 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
     hold(true);
     return Promise.resolve(start()).finally(() => {
       hold(false);
+      if (action.box.isConnected && action.controls.disabled) live.preview?.retire();
       const next = afterHold;
       afterHold = null;
       if (active()) next?.();
@@ -1079,9 +1124,13 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
   generate.onclick = guarded(() => action.submit(() => dirty() ? {notice: unsaved} : {op: "document.generate", body: {id},
     review: {title: generate.textContent, fields: [["患者", patient]],
       description: "記録から作る欄を、今の記録から作り直します。人が書いた欄はそのまま残ります。", accept: generate.textContent},
-    progress: "下書きを作っています…", failure,
+    progress: "下書きを作っています…", ...errors,
     onResult: async data => {
-      if (!belongs(data?.document)) {action.message.textContent = "作成の結果を確かめられません。画面を更新してください。"; return;}
+      if (!belongs(data?.document)) {
+        live.preview?.retire();
+        action.message.textContent = "作成の結果を確かめられません。画面を更新してください。";
+        return;
+      }
       await load({focus: "heading"});
     }}, scope()));
   const confirm = button("確定する", record.generated);
@@ -1090,6 +1139,7 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
   const blocked = () => {
     if (!mayConfirm()) return "文書を確定する権限が変わりました。確定していません。";
     if (dirty()) return unsaved;
+    if (live.unmade) return live.unmade;
     return documentConfirmationBlock(id);
   };
   // Each 確定 reads the document again and shows all of it as the paper will: the review is for this version only.
@@ -1106,7 +1156,8 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
       const check = documentEvidenceCheck(fresh);
       for (const source of sources.values()) source.invalidate?.(check);
     }
-    const replaced = !belongs(fresh) || fresh.version !== live.record.version || fresh.digest !== live.record.digest;
+    const replaced = !belongs(fresh) || fresh.version !== live.record.version || fresh.digest !== live.record.digest ||
+      fresh.generated !== live.record.generated || fresh.status !== live.record.status;
     if (replaced || JSON.stringify(fresh.changed) !== JSON.stringify(live.record.changed) ||
         JSON.stringify(fresh.problems || []) !== JSON.stringify(live.record.problems || []) ||
         (recovery && !recovery.matches(fresh))) {
@@ -1131,7 +1182,7 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
         ...(recipient ? [["宛先", documentRecipientText(recipient)]] : [])],
       controls,
       description: "確定した版は変えられません。直すときは「訂正する」で次の版を作ります。", accept: "確定する"},
-      progress: "確定しています…", failure, blocked, hold: () => holdDocumentConfirmations([fresh]),
+      progress: "確定しています…", ...errors, blocked, hold: () => holdDocumentConfirmations([fresh]),
       onResult: async data => {
         if (!belongs(data?.record) || data.record.status !== "confirmed") {
           action.message.textContent = "確定の結果を確かめられません。確定し直さず、画面を更新してください。";
@@ -1149,17 +1200,17 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
     review: {title: "訂正を始めますか", fields: [["患者", patient], ["文書", documentStage(record)]],
       description: "確定した版は残り、訂正の内容は次の版として確定します。", accept: "訂正を始める",
       reason: {label: "訂正の理由", limit: 200}},
-    failure, onResult: () => load({focus: "heading"})}, scope()));
+    ...errors, onResult: () => load({focus: "heading"})}, scope()));
   const cancel = button("訂正をやめる");
   cancel.onclick = guarded(() => action.submit({op: "document.correct-cancel", body: {id, expected_version: live.record.version},
     review: {title: "訂正をやめますか", fields: [["患者", patient]],
       description: "訂正の入力を捨てて、確定した版に戻します。", accept: "訂正をやめる"},
-    failure, onResult: () => load({focus: "heading"})}, scope()));
+    ...errors, onResult: () => load({focus: "heading"})}, scope()));
   const discard = button("取り下げる");
   discard.onclick = guarded(() => action.submit({op: "document.discard", body: {id, expected_version: live.record.version},
     review: {title: "この下書きを取り下げますか", fields: [["患者", patient]],
       description: "取り下げた下書きは元に戻せません。内容は記録に残ります。", accept: "取り下げる"},
-    failure, onResult: () => load({focus: "heading"})}, scope()));
+    ...errors, onResult: () => load({focus: "heading"})}, scope()));
 
   const movable = to => canChange("core.document", record.status, to);
   if (EDITABLE_DOCUMENT.includes(record.status)) {
