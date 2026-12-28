@@ -1089,15 +1089,20 @@ def test_results_made_with_another_chunk_plan_are_not_compared():
         macos_version="15.0", arch="arm64", residency_state="warm_after_resident",
     )
 
-    def _compare(left, right):
+    def _compare(left, right, expected=condition):
         report = asr.compare_asr_candidates(
-            left, right, baseline_condition=condition, candidate_condition=condition,
+            left, right, baseline_condition=expected, candidate_condition=expected,
             candidate_spec=asr.ASR_CANDIDATE_SPECS[asr.EIGHTBIT_CANDIDATE_ID])
         return report.comparable, report.reason
 
-    def _other_plan(result):
-        return replace(result, auxiliary={**result.auxiliary, "chunk_plan_digest": "e" * 64})
+    def _other_plan(result, digest):
+        return replace(result, auxiliary={**result.auxiliary, "chunk_plan_digest": digest})
 
     assert _compare(baseline, candidate)[0] is True
-    assert _compare(baseline, _other_plan(candidate)) == (False, "condition_mismatch")
-    assert _compare(_other_plan(baseline), candidate) == (False, "condition_mismatch")
+    assert _compare(baseline, _other_plan(candidate, "e" * 64)) == (False, "condition_mismatch")
+    assert _compare(_other_plan(baseline, "e" * 64), candidate) == (False, "condition_mismatch")
+    for digest in ([], {}, None, "a" * 63, "z" * 64):
+        left, right = _other_plan(baseline, digest), _other_plan(candidate, digest)
+        assert _compare(baseline, right) == (False, "condition_mismatch")
+        assert _compare(left, candidate) == (False, "condition_mismatch")
+        assert _compare(left, right, replace(condition, chunk_plan_digest=digest)) == (False, "condition_mismatch")

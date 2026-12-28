@@ -687,11 +687,11 @@ def commit_if_ready(
         if state["status"] != "reserved":
             return {"committed": False, "status": state["status"], "recovery_required": bool(state.get("recovery_required"))}
 
-        expires_at = state.get("expires_at")
-        if isinstance(expires_at, (int, float)) and now_ts >= expires_at:
+        def _expire_reservation(at: float) -> dict[str, Any]:
             state["status"] = "expired"
-            state["expired_at"] = now_ts
-            state["updated_at"] = now_ts
+            state["expired_at"] = at
+            state["last_error"] = "switch_reservation_expired"
+            state["updated_at"] = at
             state["version"] = int(state["version"]) + 1
             _save_switch_state(root_path, state)
             return {
@@ -699,8 +699,14 @@ def commit_if_ready(
                 "expired": True,
                 "status": "expired",
                 "reason": "reservation_expired",
+                "error_code": "switch_reservation_expired",
+                "recovery_required": False,
                 "version": state["version"],
             }
+
+        expires_at = state.get("expires_at")
+        if not isinstance(expires_at, (int, float)) or not now_ts < expires_at:
+            return _expire_reservation(now_ts)
 
         # 1. 長時間 DB ロックを取らずに消化待ちを確認する。
         active_work = _active_work_counts(db)
@@ -783,13 +789,13 @@ def commit_if_ready(
                 diarizer_mode=target["diarizer_mode"],
                 report_digest=target.get("report_digest"),
                 criteria_path=criteria_path,
-                now=now_ts,
+                now=now,
             )
         except AudioSwitchError as exc:
             state["status"] = "failed"
             state["last_error"] = exc.code
             state["recovery_required"] = False
-            state["updated_at"] = now_ts
+            state["updated_at"] = time.time() if now is None else float(now)
             state["version"] = int(state["version"]) + 1
             _save_switch_state(root_path, state)
             return {
@@ -811,18 +817,9 @@ def commit_if_ready(
             ):
                 with audio_locks.short_db_tx(db):
                     # 確定直前に期限・切替設定・復元保留・処理残数を再確認する。
-                    if now_ts > float(state.get("expires_at") or 0):
-                        state["status"] = "expired"
-                        state["last_error"] = "switch_reservation_expired"
-                        state["updated_at"] = now_ts
-                        state["version"] = int(state["version"]) + 1
-                        _save_switch_state(root_path, state)
-                        return {
-                            "committed": False,
-                            "status": "expired",
-                            "error_code": "switch_reservation_expired",
-                            "recovery_required": False,
-                        }
+                    now_ts = time.time() if now is None else float(now)
+                    if now_ts >= expires_at:
+                        return _expire_reservation(now_ts)
                     if settings.stored_value(db, settings.CORE_SCHEMA, ops.SWITCH_ENABLED_KEY) is not True:
                         return {
                             "committed": False,
@@ -874,8 +871,13 @@ def commit_if_ready(
                             expected_config_digest=prechecked.config_digest,
                             expected_diarizer_mode=prechecked.diarizer_mode,
                             criteria_path=criteria_path,
-                            now=now_ts,
+                            now=now,
+                            reservation_expires_at=expires_at,
                         )
+                    except audio_approval.ActivationExpired as exc:
+                        if str(exc) == "switch_reservation_expired":
+                            return _expire_reservation(time.time() if now is None else float(now))
+                        raise AudioSwitchError("approval_expired") from exc
                     except (OSError, ValueError):
                         after_ptr, after_state = _current_pointer_snapshot(root_path)
                         consistent = (
@@ -894,6 +896,7 @@ def commit_if_ready(
                             "error_code": "switch_commit_failed",
                             "recovery_required": not consistent,
                         }
+                    now_ts = time.time() if now is None else float(now)
                     verify_after = audio_approval.check_v2_readiness(
                         root_path,
                         config_digest=prechecked.config_digest,

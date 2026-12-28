@@ -383,10 +383,10 @@ def blocker(db, visit, *, starting, today=None):
     return None
 
 
-def _transcription_ready(db, *, meeting=False):
+def _transcription_ready(db, *, meeting_patient_id=None):
     """A recording is started only when what it is for can follow: the sound is turned into text on this Mac."""
     import homecare_transcription  # it reads this module's rows; imported here to keep the two apart
-    return homecare_transcription.ready(db, meeting=meeting)
+    return homecare_transcription.ready(db, meeting=meeting_patient_id is not None, patient_id=meeting_patient_id)
 
 
 def meeting_blocker(db, meeting, *, starting, today=None, transcription_ready=None):
@@ -400,7 +400,8 @@ def meeting_blocker(db, meeting, *, starting, today=None, transcription_ready=No
     if starting and meeting["meeting_date"] != (today or visits.site_today()):
         return "not_today"
     if starting:
-        ready = _transcription_ready(db, meeting=True) if transcription_ready is None else bool(transcription_ready)
+        ready = (_transcription_ready(db, meeting_patient_id=meeting["patient_id"])
+                 if transcription_ready is None else bool(transcription_ready))
         if not ready:
             return "transcription_not_ready"
     return None

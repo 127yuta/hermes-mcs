@@ -67,11 +67,11 @@ def _configuration(*, method="whisper_cpp", segmentation=None, diarizer="none", 
     return asr, aligner, diarizer_config, merge_rule
 
 
-def _candidate(root: Path, **kwargs) -> registry.AudioCandidate:
+def _candidate(root: Path, *, dictionary_bytes: bytes = "合成\n".encode(), **kwargs) -> registry.AudioCandidate:
     asr, aligner, diarizer, merge_rule = _configuration(**kwargs)
     dictionary = root.resolve() / registry.V2_GENERATIONS_REL / "g-1" / "dict.txt"
     dictionary.parent.mkdir(parents=True, exist_ok=True)
-    dictionary.write_text("合成\n", encoding="utf-8")
+    dictionary.write_bytes(dictionary_bytes)
     dictionary.chmod(0o600)
     data = dictionary.read_bytes()
     return registry.AudioCandidate(
@@ -115,7 +115,11 @@ def test_the_approved_settings_reach_every_stage(tmp_path, stage_log):
 def test_the_registered_window_length_splits_the_recognition_input(tmp_path, stage_log):
     method = next(iter(audio_asr.ASR_CANDIDATE_SPECS))
     candidate = _candidate(tmp_path, method=method, segmentation={"window_sec": 4})
-    output = _run(tmp_path, "asr", candidate, 10 * RATE)
+    budget = isolation.StageBudget.start()
+    output = pipeline.run_candidate_stage(
+        tmp_path, "asr", candidate, total_samples=10 * RATE, budget=budget, temp_root=None,
+        pcm_source=b"\x05\x00" * (10 * RATE))
+    assert budget.output_left == isolation.TOTAL_OUTPUT_LIMIT - output.output_bytes
     lengths = [head["total_samples"] for head in stage_log()]
     assert len(lengths) >= 3 and max(lengths) <= 4 * RATE
     assert output.rows[-1]["end_sample"] == 10 * RATE and output.output_bytes > 0
@@ -159,12 +163,44 @@ def test_an_unusable_dictionary_stops_alignment(tmp_path, stage_log):
 
 
 def test_the_check_before_a_switch_sends_the_same_settings(tmp_path, stage_log):
-    candidate = _candidate(tmp_path, diarizer="fluidaudio_diarizer", rule="overlap_weighted")
+    candidate = _candidate(tmp_path, diarizer="fluidaudio_diarizer", rule="overlap_weighted",
+                           dictionary_bytes="確\n認\n".encode())
     pipeline.check_candidate_stages(tmp_path, candidate, b"\x05\x00" * 4000, timeout_s=30.0)
     headers = stage_log()
     assert [head["stage"] for head in headers] == ["asr", "align", "diarize"]
+    assert headers[1]["tokens"] == [
+        {"segment_n": 0, "char_start": 0, "char_end": 1},
+        {"segment_n": 0, "char_start": 1, "char_end": 2},
+    ]
     for head in headers:
         assert head["settings"] == pipeline.stage_settings(head["stage"], candidate)
+
+
+def test_switch_rejects_an_undecodable_dictionary_even_when_its_hash_matches(tmp_path, stage_log):
+    candidate = _candidate(tmp_path, dictionary_bytes=b"\xff\xfe")
+    with pytest.raises(audio_asr.AudioAlignError) as stopped:
+        pipeline.check_candidate_stages(tmp_path, candidate, b"\x05\x00" * 4000, timeout_s=30.0)
+    assert stopped.value.code == "align_dictionary_missing"
+    assert [head["stage"] for head in stage_log()] == ["asr"]
+
+
+def test_failed_diarization_spends_output_before_fallback(tmp_path, stage_log, monkeypatch):
+    size = isolation.STAGE_LIMITS["diarize"].output_limit_bytes
+    budget = isolation.StageBudget.start(output_limit=size + 3)
+    pcm = b"\x05\x00" * RATE
+    candidate = _candidate(tmp_path, diarizer="fluidaudio_diarizer", rule="overlap_weighted")
+    stub = f"import sys; sys.stdin.buffer.read(); sys.stdout.write('x' * {size})"
+    with monkeypatch.context() as failed:
+        failed.setattr(pipeline, "_generation_stage_command", lambda *_args: [sys.executable, "-c", stub])
+        with pytest.raises(isolation.AudioIsolationError, match="audio_stage_eof"):
+            pipeline.run_candidate_stage(
+                tmp_path, "diarize", candidate, total_samples=RATE, budget=budget, temp_root=None, pcm_source=pcm)
+    assert budget.output_left == 3
+    # 失敗時の出力を戻すと、分離なしの構成でこの正常な応答を受け取れてしまう。
+    with pytest.raises(isolation.AudioIsolationError, match="audio_output_limit_exceeded"):
+        pipeline.run_candidate_stage(
+            tmp_path, "asr", _candidate(tmp_path), total_samples=RATE, budget=budget, temp_root=None, pcm_source=pcm)
+    assert [head["stage"] for head in stage_log()] == ["asr"]
 
 
 def test_all_stages_share_one_deadline_and_one_output_limit(tmp_path, stage_log):

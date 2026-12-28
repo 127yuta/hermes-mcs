@@ -296,6 +296,21 @@ def test_mid_stream_eof_on_stdin_and_stdout_rejected():
     assert exc_info2.value.code == "audio_stage_eof"
 
 
+@pytest.mark.parametrize("changed", [{"char_start": 1}, {"char_end": 3}, {"segment_n": 1}])
+def test_align_response_must_match_a_requested_token(changed):
+    # いずれも元の発言の範囲内だが、この組で時刻を求めてはいない。
+    returned = {**ALIGN_ROW, **changed}
+    script = f"import json, sys; sys.stdin.buffer.read(); print(json.dumps([{returned!r}]))"
+    requested = [{"segment_n": 0, "char_start": 0, "char_end": 2}]
+    with pytest.raises(ValueError, match="invalid_fields"):
+        iso.run_stage(
+            "align", _nonzero_pcm(), 16000, _python_stub(script),
+            deadline=time.monotonic() + 5, current=lambda: True, launch_guard=nullcontext,
+            asr_rows=[ASR_ROW, {**ASR_ROW, "n": 1, "start_sample": 1000, "end_sample": 2000}],
+            align_input={"tokens": requested},
+        )
+
+
 def test_output_limit_exceeded_aborts_immediately_and_stderr_never_leaks():
     pcm = _nonzero_pcm(1000)
     noisy = (

@@ -547,3 +547,51 @@ def test_a_server_of_another_ledger_leaves_the_reservation_untouched(tmp_path, m
         other.close()
     assert (env.root / switch.SWITCH_STATE_REL).read_bytes() == before
     assert not (env.root / audio_approval.ACTIVE_POINTER_REL).exists()
+
+
+@pytest.mark.parametrize("deadline", ["reservation", "approval"])
+@pytest.mark.parametrize("stage", ["probe", "activation"])
+def test_switch_deadlines_are_checked_again_before_writing_the_pointer(tmp_path, monkeypatch, deadline, stage):
+    criteria_path, level = _make_criteria(tmp_path, max_age_days=1)
+    env = _setup_office(tmp_path, monkeypatch)
+    cand, *_rest = _install_two_candidates_and_approve(env.root, criteria_path, level, now_ts=10000.0)
+    handler = _make_handler(env.server, user=env.admin_user, cookie=env.admin_cookie)
+    at = 10000.0 + 86400 - 10
+    switch.change(handler, {
+        "action": "plan", "target_config_digest": cand.config_digest, "target_diarizer_mode": "none",
+        "expected_version": 0, "ttl_seconds": 1 if deadline == "reservation" else 600,
+    }, now=at - 1, criteria_path=criteria_path)
+    code, planned = handler.responses[-1]
+    assert code == 200
+    switch.change(handler, {
+        "action": "reserve", "operation_id": planned["operation_id"], "expected_version": 0,
+        "plan_digest": planned["plan_digest"],
+    }, now=at, criteria_path=criteria_path)
+    assert handler.responses[-1][0] == 202
+
+    clock = SimpleNamespace(now=at)
+    expiry = at + (1 if deadline == "reservation" else 10)
+    monkeypatch.setattr(switch.time, "time", lambda: clock.now)
+    verify = audio_approval._verify_registry_entity_if_present
+
+    def probe(*_args):
+        if stage == "probe":
+            clock.now = expiry
+        return True, None
+
+    def verify_at_deadline(*args, **kwargs):
+        verify(*args, **kwargs)
+        if stage == "activation":
+            clock.now = expiry
+
+    monkeypatch.setattr(audio_approval, "_verify_registry_entity_if_present", verify_at_deadline)
+    db = homecare_store.connect(env.homecare, env.registry.modules)
+    try:
+        result = switch.commit_if_ready(env.root, db, criteria_path=criteria_path, synthetic_checker=probe)
+    finally:
+        db.close()
+    assert clock.now == expiry
+    assert result["committed"] is False
+    assert result["error_code"] == ("switch_reservation_expired" if deadline == "reservation" else "approval_expired")
+    assert switch.switch_state(env.root)["status"] == ("expired" if deadline == "reservation" else "failed")
+    assert not (env.root / audio_approval.ACTIVE_POINTER_REL).exists()

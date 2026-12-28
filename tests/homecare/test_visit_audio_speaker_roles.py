@@ -372,6 +372,9 @@ def test_an_assignment_belongs_to_the_separation_it_was_made_for(db):
             db, name, {"patient": str(patient), "visit": str(visit_id), "audio": str(audio_id), "version": "1"},
             registry=REGISTRY, allowed=None, actor_context=ctx)
 
+    # 分離前の版0は割当て可能な版ではない。
+    with pytest.raises(Conflict, match="version_conflict"):
+        save("S1", "family", 0, "op-sep-before-001", diarization_version=0)
     separate("1", ("S1", "S2"), now + 3)
     first = ask("transcript-speakers")
     assert (first["diarization_version"], first["roles_need_reassign"]) == (1, False)
@@ -448,15 +451,20 @@ def test_a_statement_keeps_its_role_but_not_its_voice_number_after_separating_ag
             actor_context=ctx, now=at)["segments"][0]["spans"]
         return span["source"], span["role"], span["speaker_label"]
 
+    def save(at):
+        with transaction(db):
+            return curation.set_segment_speaker_tx(
+                db, patient_id=patient, visit_id=visit_id, audio_id=audio_id, transcript_version=1, segment_n=0,
+                speaker_label="S1", role="family", expected_version=0, operation_id="op-seg-voice-001",
+                actor=actor, actor_context=ctx, now=at)
+
     separate("1", now + 3)
-    with transaction(db):
-        curation.set_segment_speaker_tx(
-            db, patient_id=patient, visit_id=visit_id, audio_id=audio_id, transcript_version=1, segment_n=0,
-            speaker_label="S1", role="family", expected_version=0, operation_id="op-seg-voice-001",
-            actor=actor, actor_context=ctx, now=now + 4)
+    first = save(now + 4)
+    assert first["speaker_label"] == "S1" and save(now + 5) == first
     assert shown(now + 5) == ("segment_override", "family", "S1")
     separate("2", now + 6)
     assert shown(now + 7) == ("segment_override", "family", "")
+    assert save(now + 7) == {**first, "speaker_label": ""}
 
 
 def test_segment_override_works_without_diarization(db):

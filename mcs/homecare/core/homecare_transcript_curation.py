@@ -390,7 +390,9 @@ def _public_role_event(row) -> dict:
     }
 
 
-def _public_segment_override(row, *, allow_display_name: bool = True, allow_speaker_label: bool = True) -> dict:
+def _public_segment_override(row, *, current_diar, allow_display_name: bool = True) -> dict:
+    # 役割は文字の範囲に残す。番号は表示できる現行の話者分離より後に付けたものに限る。
+    allow_speaker_label = current_diar is not None and row["created_at"] >= current_diar["created_at"]
     return {
         "override_id": row["override_id"],
         "audio_id": row["audio_id"],
@@ -463,6 +465,11 @@ def set_speaker_role_tx(
         allowed=allowed,
     )
 
+    current_diar = _current_diarization(db, audio_id, transcript_version)
+    resolved_diar_ver = current_diar["diarization_version"] if current_diar is not None else 0
+    if diarization_version is not None and (not resolved_diar_ver or diarization_version != resolved_diar_ver):
+        raise Conflict("version_conflict")
+
     existing = db.execute(
         "SELECT * FROM visit_transcript_speaker_roles WHERE operation_id=?",
         (operation_id,),
@@ -500,10 +507,6 @@ def set_speaker_role_tx(
     if expected_version != current_version:
         raise Conflict("version_conflict")
 
-    current_diar = _current_diarization(db, audio_id, transcript_version)
-    resolved_diar_ver = current_diar["diarization_version"] if current_diar is not None else 0
-    if diarization_version is not None and diarization_version != resolved_diar_ver:
-        raise Conflict("version_conflict")
     next_version = current_version + 1
     role_event_id = db.execute(
         "INSERT INTO visit_transcript_speaker_roles("
@@ -636,11 +639,13 @@ def set_segment_speaker_tx(
             and existing["certainty"] == certainty
             and existing["version"] - 1 == expected_version
         ):
-            diar_alive = _diarization_retention_alive(db, visit_row, audio_row, transcript_version, now=now)
+            diar_alive = diarization.diarization_enabled(db) and _diarization_retention_alive(
+                db, visit_row, audio_row, transcript_version, now=now
+            )
             return _public_segment_override(
                 existing,
                 allow_display_name=_display_names_alive(db, visit_row, audio_row, now=now),
-                allow_speaker_label=diar_alive,
+                current_diar=_current_diarization(db, audio_id, transcript_version) if diar_alive else None,
             )
         raise Conflict("version_conflict")
 
@@ -713,7 +718,10 @@ def set_segment_speaker_tx(
         "SELECT * FROM visit_transcript_segment_speakers WHERE override_id=?",
         (override_id,),
     ).fetchone()
-    return _public_segment_override(row)
+    return _public_segment_override(
+        row, current_diar=_current_diarization(db, audio_id, transcript_version)
+        if speaker_label and diarization.diarization_enabled(db) else None,
+    )
 
 
 def _coalesce_effective_spans(items: list[dict]) -> list[dict]:
@@ -978,9 +986,7 @@ def effective_speakers_for_segments(
                 _public_segment_override(
                     row,
                     allow_display_name=names_visible,
-                    # 役割は文字の範囲に付くので残す。匿名番号は、今の話者分離より後に付けたものだけを出す。
-                    allow_speaker_label=roles_visible and current_diar is not None
-                    and row["created_at"] >= current_diar["created_at"],
+                    current_diar=current_diar if roles_visible else None,
                 )
             )
 

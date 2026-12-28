@@ -371,7 +371,7 @@ def _configuration_problem(
     # 話者を付けない規則のまま話者分離を動かすと、承認した規則と違う統合になる。
     if merge_rule["rule"] == "asr_only" and diarizer["method"] != "none":
         return "merge_rule_mismatch"
-    if not _required_roles(asr, aligner, diarizer) <= {a.role for a in artifacts}:
+    if not _required_roles(asr, aligner, diarizer) <= {a.role for a in artifacts if not a.executable}:
         return "missing_required_artifact"
     return ""
 

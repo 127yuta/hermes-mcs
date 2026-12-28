@@ -203,6 +203,19 @@ def test_fault_isolation_for_dict_swap_missing_weight_unknown_method_dup_id_and_
     assert res.candidates[7].status == reg.STATUS_UNAVAILABLE and "duplicate_candidate_id" in res.candidates[7].reasons
 
 
+@pytest.mark.parametrize("role", ["asr_weights", "aligner_weights", "aligner_dictionary", "diarizer_weights"])
+def test_executable_cannot_stand_in_for_model_data(tmp_path, role):
+    entry = _make_entry(tmp_path, diarizer_method="fluidaudio_diarizer")
+    artifact = next(item for item in entry["artifacts"] if item["role"] == role)
+    artifact["executable"] = True
+    (tmp_path / reg.V2_GENERATIONS_REL / entry["generation_id"] / artifact["relpath"]).chmod(0o500)
+    _write_registry(tmp_path, [entry])
+
+    candidate = reg.inspect(tmp_path, macos_version="15.0", arch="arm64").candidates[0]
+    assert candidate.status == reg.STATUS_UNAVAILABLE
+    assert candidate.reasons == ("missing_required_artifact",)
+
+
 def test_post_inspection_entity_change_is_detected(tmp_path):
     entry = _make_entry(tmp_path, entry_id="live", generation_id="g-live", quantization="q4")
     _write_registry(tmp_path, [entry])

@@ -320,18 +320,46 @@ def find_approved_fallback_none(
     return None
 
 
+def _intake_config(
+    db, patient_id: int, visit_id: int | None, *, root: Path | str, now: float,
+    criteria_path: Path | None, macos_version: str | None, arch: str | None,
+) -> tuple[approval.ApprovalCheck, int | None] | None:
+    """録音開始・再試行・受付で共通の、患者に使える承認構成と話者分離同意の組。"""
+    active = resolve_active_config(
+        root, criteria_path=criteria_path, now=now, macos_version=macos_version, arch=arch,
+    )
+    if active is None:
+        return None
+    if active[0].diarizer_mode == "none":
+        return active[0], None
+    if diarization_store.allowed(db, patient_id, visit_id=visit_id, now=now):
+        holder = diarization_store.diarization_consent(db, patient_id)
+        if holder is not None:
+            return active[0], int(holder["diarization_consent_id"])
+    fallback = find_approved_fallback_none(
+        root, criteria_path=criteria_path, now=now, macos_version=macos_version, arch=arch,
+    )
+    return (fallback[0], None) if fallback is not None else None
+
+
 def ready_v2(
     db,
     *,
     root: Path | str = HOME,
+    patient_id: int | None = None,
     now: float | None = None,
     criteria_path: Path | None = None,
     macos_version: str | None = None,
     arch: str | None = None,
 ) -> bool:
-    """文字起こし設定が有効かつ v2 現行承認構成と実体が利用可能かどうか。"""
+    """文字起こし設定と v2 構成を確認する。患者の指定があれば話者分離の同意と代替構成も照合する。"""
     if settings.stored_value(db, settings.CORE_SCHEMA, ENABLED) is not True:
         return False
+    if patient_id is not None:
+        return _has_jobs_table(db) and _intake_config(
+            db, patient_id, None, root=root, now=time.time() if now is None else float(now),
+            criteria_path=criteria_path, macos_version=macos_version, arch=arch,
+        ) is not None
     return resolve_active_config(
         root,
         criteria_path=criteria_path,
@@ -364,29 +392,9 @@ def retryable_v2(
     ).fetchone()
     if existing_t is not None and existing_t["state"] != "failed":
         return False
-    active_pair = resolve_active_config(
-        root,
-        criteria_path=criteria_path,
-        now=now_ts,
-        macos_version=macos_version,
-        arch=arch,
-    )
-    if active_pair is None:
-        return False
-    active_check, _active_cand = active_pair
-    if active_check.diarizer_mode == "none":
-        return True
-    diar_permitted = diarization_store.allowed(
-        db, audio_row["patient_id"], visit_id=audio_row["visit_id"], now=now_ts,
-    )
-    if diar_permitted and diarization_store.diarization_consent(db, audio_row["patient_id"]) is not None:
-        return True
-    return find_approved_fallback_none(
-        root,
-        criteria_path=criteria_path,
-        now=now_ts,
-        macos_version=macos_version,
-        arch=arch,
+    return _intake_config(
+        db, audio_row["patient_id"], audio_row["visit_id"], root=root, now=now_ts,
+        criteria_path=criteria_path, macos_version=macos_version, arch=arch,
     ) is not None
 
 
@@ -484,54 +492,24 @@ def enqueue_v2(
         else:
             next_attempt = 1
 
-        active_pair = resolve_active_config(
-            root,
-            criteria_path=criteria_path,
-            now=now_ts,
-            macos_version=macos_version,
-            arch=arch,
+        intake = _intake_config(
+            db, audio_row["patient_id"], audio_row["visit_id"], root=root, now=now_ts,
+            criteria_path=criteria_path, macos_version=macos_version, arch=arch,
         )
-        if active_pair is None:
+        if intake is None:
             return False
-        active_check, _active_cand = active_pair
-
-        diar_permitted = diarization_store.allowed(
-            db, audio_row["patient_id"], visit_id=audio_row["visit_id"], now=now_ts,
-        )
-        diar_holder = (
-            diarization_store.diarization_consent(db, audio_row["patient_id"])
-            if diar_permitted
-            else None
-        )
-
-        if active_check.diarizer_mode == "none":
-            pinned_digest = active_check.config_digest
-            pinned_diarizer = "none"
-            pinned_diar_consent_id = None
-            fallback_none_digest = None
-            initial_diar_state = "none"
-        else:
+        selected, pinned_diar_consent_id = intake
+        pinned_digest = selected.config_digest
+        pinned_diarizer = selected.diarizer_mode
+        initial_diar_state = "none" if pinned_diarizer == "none" else "not_run"
+        fallback_none_digest = None
+        if pinned_diarizer != "none":
+            # 分離途中の失敗や同意撤回に備え、受付の時点で使える代替構成だけを固定する。
             fallback_pair = find_approved_fallback_none(
-                root,
-                criteria_path=criteria_path,
-                now=now_ts,
-                macos_version=macos_version,
-                arch=arch,
+                root, criteria_path=criteria_path, now=now_ts, macos_version=macos_version, arch=arch,
             )
-            if diar_holder is not None:
-                pinned_digest = active_check.config_digest
-                pinned_diarizer = active_check.diarizer_mode
-                pinned_diar_consent_id = int(diar_holder["diarization_consent_id"])
-                fallback_none_digest = fallback_pair[0].config_digest if fallback_pair is not None else None
-                initial_diar_state = "not_run"
-            else:
-                if fallback_pair is None:
-                    return False
-                pinned_digest = fallback_pair[0].config_digest
-                pinned_diarizer = "none"
-                pinned_diar_consent_id = None
-                fallback_none_digest = None
-                initial_diar_state = "none"
+            if fallback_pair is not None:
+                fallback_none_digest = fallback_pair[0].config_digest
 
         has_gap = 1 if (audio_row["has_gap"] or audio_row["state"] == "interrupted") else 0
 
@@ -1209,13 +1187,15 @@ def run_candidate_stage(
     launch_guard: Callable[[], Any] = nullcontext,
     verify_entity: Callable[[str], None] | None = None,
     on_child: Callable[[int | None], None] | None = None,
+    synthetic_probe: bool = False,
 ) -> StageOutput:
     """登録済み構成の 1 工程を、構成の設定と分割条件で実行する。評価と本番が同じ経路を通る。"""
     argv = _generation_stage_command(root, stage, candidate)
     deadline, output_limit = budget.limits(stage)
     stage_config = stage_settings(stage, candidate)
 
-    if stage == "asr" and candidate.asr.get("method") in audio_asr.ASR_CANDIDATE_SPECS:
+    # 短い合成音は発話区間に分けずに渡し、発言や話者が 0 件でも応答を検査する。
+    if stage == "asr" and not synthetic_probe and candidate.asr.get("method") in audio_asr.ASR_CANDIDATE_SPECS:
         window_sec = (candidate.asr.get("segmentation") or {}).get("window_sec")
         chunking = {} if window_sec is None else {"max_chunk_samples": round(window_sec * isolation.SAMPLE_RATE)}
         asr_res = audio_asr.run_asr(
@@ -1226,6 +1206,7 @@ def run_candidate_stage(
             command_for_chunk=lambda _plan, _spec: argv,
             stage_settings=stage_config,
             output_limit=output_limit,
+            budget=budget,
             deadline=deadline,
             current=current,
             launch_guard=launch_guard,
@@ -1260,6 +1241,7 @@ def run_candidate_stage(
                 verify_entity=verify_entity,
                 on_child=on_child,
                 output_limit=output_limit - spent,
+                budget=budget,
                 # 5 分を超える発言は分割の終わりで切る。はみ出した語は時刻なしで残る。
                 asr_rows=[
                     {
@@ -1305,6 +1287,8 @@ def run_candidate_stage(
         verify_entity=verify_entity,
         on_child=on_child,
         output_limit=output_limit,
+        budget=budget,
+        allow_empty=synthetic_probe,
         read_samples=read_samples,
         settings=stage_config,
         temp_root=temp_root,
@@ -1322,7 +1306,6 @@ def check_candidate_stages(
     """
     samples = len(pcm) // audio.SAMPLE_BYTES
     probe_rows = [{"n": 0, "start_sample": 0, "end_sample": samples, "text": "確認"}]
-    probe_tokens = [{"segment_n": 0, "char_start": 0, "char_end": len(probe_rows[0]["text"])}]
     stages = ["asr"]
     if candidate.aligner.get("method", "none") != "none":
         stages.append("align")
@@ -1330,23 +1313,11 @@ def check_candidate_stages(
         stages.append("diarize")
     budget = isolation.StageBudget.start(timeout_s=timeout_s)
     for stage in stages:
-        argv = _generation_stage_command(root, stage, candidate)
-        deadline, output_limit = budget.limits(stage)
-        _rows, size = isolation.run_stage(
-            stage,
-            pcm,
-            samples,
-            argv,
-            deadline=deadline,
-            current=lambda: True,
-            launch_guard=nullcontext,
-            output_limit=output_limit,
-            asr_rows=probe_rows if stage == "align" else None,
-            settings=stage_settings(stage, candidate),
-            align_input=_align_request(probe_tokens) if stage == "align" else None,
-            allow_empty=stage != "align",
+        run_candidate_stage(
+            root, stage, candidate, total_samples=samples, budget=budget, temp_root=None,
+            pcm_source=pcm, asr_rows=probe_rows if stage == "align" else None, synthetic_probe=True,
         )
-        budget.spend(stage, size)
+        budget.check_deadline(stage)
 
 
 def _default_stage_runner(root: Path, stage: str, ctx: StageContext) -> StageOutput:
@@ -1383,6 +1354,7 @@ def _invoke_stage(
     stage_runner: Callable[[str, StageContext], Any] | None,
 ) -> StageOutput:
     """1 工程を推論フェーズ内で実行し、終了後の解放確認までを完結させる。"""
+    output_before = ctx.budget.output_left
     with locks.inference_phase(db):
         raw = (
             _default_stage_runner(root, stage, ctx)
@@ -1402,7 +1374,9 @@ def _invoke_stage(
     release_report = isolation.clear_unreleased_handles()
     if not release_report.released:
         raise isolation.AudioReleasePending(release_report.pending_reasons, stage=stage)
-    ctx.budget.spend(stage, output.output_bytes)
+    # 隔離処理で受信時に計上した分を除き、差し替えたランナーが報告した残りだけを加える。
+    received = output_before - ctx.budget.output_left
+    ctx.budget.spend(stage, max(0, output.output_bytes - received))
     return output
 
 

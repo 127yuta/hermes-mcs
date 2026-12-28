@@ -453,7 +453,7 @@ def _validate_measurements(
         load_cond = item.get("load_condition")
         actual_device = _text_or_none(item.get("actual_device"))
         requested_device = item.get("requested_device")
-        item_status = item.get("status", "completed")
+        item_status = item.get("status")
         item_measured = item.get("measured") is True
         duration_minutes = item.get("duration_minutes", 30)
 

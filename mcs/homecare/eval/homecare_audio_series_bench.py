@@ -976,7 +976,7 @@ def build_default_runners(
             asr_rows=asr_rows,
             on_child=ctx.get("on_child"),
         )
-        budget.spend(stage, output.output_bytes)
+        budget.check_deadline(stage)
         if stage == "asr":
             isolation.validate_asr(output.rows, total_samples, allow_empty=False)
         return output.rows

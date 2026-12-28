@@ -701,6 +701,8 @@ def assemble_session(
     # 実サンプル数を検算しつつ、unique_case_count は絶対に増やさない。
     cycle = 0
     while True:
+        # 反復時は目標の長さを上限にし、収まらない症例の追加を合成中に止める。
+        cycle_limit = target_duration_seconds if cycle > 0 and target_duration_seconds is not None else max_duration_seconds
         for case in cases:
             offset = len(pcm_buffer) // SAMPLE_WIDTH
             try:
@@ -709,7 +711,7 @@ def assemble_session(
                     voice_assignment,
                     render,
                     sample_rate=sample_rate,
-                    max_duration_seconds=max_duration_seconds,
+                    max_duration_seconds=cycle_limit,
                     max_output_bytes=max_output_bytes,
                     base_offset_samples=offset,
                     repeat_cycle=cycle,

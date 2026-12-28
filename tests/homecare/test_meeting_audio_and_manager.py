@@ -883,6 +883,42 @@ def test_a_meeting_recording_starts_only_when_it_can_be_turned_into_text(tmp_pat
             start(False)
         assert db.execute("SELECT count(*) FROM visit_audio").fetchone()[0] == 0
         assert start(True)["state"] == "recording"
-        assert all(kw == {"meeting": True} for kw in asked) and asked
+        assert all(kw == {"meeting": True, "patient_id": p1} for kw in asked) and asked
+    finally:
+        db.close()
+
+
+def test_meeting_checks_the_patients_usable_configuration_before_recording(tmp_path, monkeypatch):
+    db, reg, admin, _staff2, p1, _p2, c1, _c2 = _seed_world(tmp_path)
+    try:
+        meeting = _create_meeting(db, reg, p1, admin, staff_ids=[admin])
+        mid = meeting["meeting_id"]
+        pipeline = transcription._pipeline_v2()
+        active = SimpleNamespace(diarizer_mode="fluidaudio_diarizer")
+        monkeypatch.setattr(pipeline, "resolve_active_config", lambda *_a, **_kw: (active, None))
+        monkeypatch.setattr(pipeline, "find_approved_fallback_none", lambda *_a, **_kw: None)
+        monkeypatch.setattr(engine, "approved", lambda _root: None)
+
+        def block():
+            return audio.meeting_status(db, mid, actor_context=_session(admin))["blocked"]
+
+        # 録音に同意済みでも、話者分離の同意も分離なし構成もなければ文字にできない。
+        assert block() == "transcription_not_ready"
+        with pytest.raises(Conflict, match="audio_not_allowed"):
+            with transaction(db):
+                audio.start_meeting_tx(db, reg, mid, meeting["version"], c1,
+                                       actor=admin, actor_context=_session(admin))
+        assert db.execute("SELECT count(*) FROM visit_audio").fetchone()[0] == 0
+        # 会議では旧方式の承認、または独立に承認した分離なし構成が使える。
+        monkeypatch.setattr(engine, "approved", lambda _root: {"engine": DIGEST64})
+        assert block() is None
+        monkeypatch.setattr(engine, "approved", lambda _root: None)
+        fallback = SimpleNamespace(diarizer_mode="none", config_digest=DIGEST64)
+        monkeypatch.setattr(pipeline, "find_approved_fallback_none", lambda *_a, **_kw: (fallback, None))
+        assert block() is None
+        with transaction(db):
+            started = audio.start_meeting_tx(db, reg, mid, meeting["version"], c1,
+                                             actor=admin, actor_context=_session(admin))
+        assert started["state"] == "recording"
     finally:
         db.close()

@@ -411,6 +411,15 @@ def test_only_a_completed_measurement_counts_as_finished(status):
     assert "midrun_failure" in result["reasons"]
 
 
+def test_missing_measurement_status_is_not_completion():
+    record = _make_complete_synthetic_record()
+    del record["measurements"][1]["status"]
+    result = acc.evaluate_acceptance_record(record, now=NOW_TS)
+    assert result["decision"] == "hold"
+    assert "midrun_failure" in result["reasons"]
+    assert result["candidate_matrix"][1]["status"] == "unknown"
+
+
 @pytest.mark.parametrize("field", ["actual_device", "memory_pressure_level"])
 @pytest.mark.parametrize("value", [[], {}, ["normal"]])
 def test_a_field_of_the_wrong_type_is_treated_as_missing(field, value):

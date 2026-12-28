@@ -187,10 +187,14 @@ class StageBudget:
         return min(self.deadline, now + limit.timeout_s), min(limit.output_limit_bytes, self.output_left)
 
     def spend(self, stage: str, output_bytes: int) -> None:
-        """工程が終わった時点の合計が、出力上限と期限の内側にあることを確かめる。"""
+        """受け取った出力をその場で計上する。工程が失敗しても残りは戻さない。"""
         self.output_left -= output_bytes
         if self.output_left < 0:
             raise AudioIsolationError("audio_output_limit_exceeded", stage=stage)
+        self.check_deadline(stage)
+
+    def check_deadline(self, stage: str) -> None:
+        """出力の受信中と工程終了後に全体の期限を確かめる。"""
         if time.monotonic() >= self.deadline:
             raise AudioStageTimeout("audio_deadline_exceeded", stage=stage)
 
@@ -279,6 +283,7 @@ def validate_asr(rows, samples: int, *, allow_empty: bool = False) -> list[dict]
 
 
 def validate_align(rows, samples: int, *, asr_rows: list[dict] | None = None,
+                   requested_tokens: list[dict] | None = None,
                    allow_empty: bool = False) -> list[dict]:
     """v2 単語時刻（align）を検証する。aligned は単調非重複、unaligned の時刻偽装は拒否。"""
     if not _valid_samples(samples) or type(rows) is not list:
@@ -291,6 +296,9 @@ def validate_align(rows, samples: int, *, asr_rows: list[dict] | None = None,
         raise ValueError("invalid_fields")
     expected_keys = {"word_index", "segment_n", "char_start", "char_end",
                      "start_sample", "end_sample", "status"}
+    requested = None if requested_tokens is None else {
+        (token["segment_n"], token["char_start"], token["char_end"]) for token in requested_tokens
+    }
     prev_aligned_end = 0
     prev_segment_n = -1
     prev_char_end = 0
@@ -303,6 +311,8 @@ def validate_align(rows, samples: int, *, asr_rows: list[dict] | None = None,
                 or not (0 <= row["char_start"] < row["char_end"])):
             raise ValueError("invalid_fields")
         seg_n = row["segment_n"]
+        if requested is not None and (seg_n, row["char_start"], row["char_end"]) not in requested:
+            raise ValueError("invalid_fields")
         if seg_n < prev_segment_n:
             raise ValueError("invalid_fields")
         if seg_n == prev_segment_n and row["char_start"] < prev_char_end:
@@ -368,12 +378,14 @@ def validate_diarize(rows, samples: int, *, allow_empty: bool = False) -> list[d
 
 def validate_stage(stage: str, rows, samples: int, *,
                    asr_rows: list[dict] | None = None,
+                   requested_tokens: list[dict] | None = None,
                    allow_empty: bool = False) -> list[dict]:
     """工程名に応じて v2 スキーマを検証する。"""
     if stage == "asr":
         return validate_asr(rows, samples, allow_empty=allow_empty)
     if stage == "align":
-        return validate_align(rows, samples, asr_rows=asr_rows, allow_empty=allow_empty)
+        return validate_align(rows, samples, asr_rows=asr_rows, requested_tokens=requested_tokens,
+                              allow_empty=allow_empty)
     if stage == "diarize":
         return validate_diarize(rows, samples, allow_empty=allow_empty)
     raise ValueError("invalid_fields")
@@ -825,7 +837,8 @@ def _iter_stage_stdin(stage: str, pcm_source, *, total_samples: int, chunk_bytes
 
 def _exchange_stream(stage: str, child, chunks: Iterator[memoryview | bytes],
                      deadline: float, current: Callable[[], bool],
-                     output_limit: int, *, check_interval_s: float = 0.25) -> tuple[object, int]:
+                     output_limit: int, *, budget: StageBudget | None = None,
+                     check_interval_s: float = 0.25) -> tuple[object, int]:
     """非ブロッキング双方向パイプで PCM チャンクを送り、stdout を上限付きで受け取る。"""
     output = bytearray()
     next_check = 0.0
@@ -888,7 +901,7 @@ def _exchange_stream(stage: str, child, chunks: Iterator[memoryview | bytes],
                             raise AudioIsolationError("audio_stage_eof", stage=stage) from None
                 else:
                     try:
-                        block = os.read(key.fd, 65536)
+                        block = os.read(key.fd, min(65536, output_limit - len(output) + 1))
                     except BlockingIOError:
                         continue
                     except OSError:
@@ -897,6 +910,8 @@ def _exchange_stream(stage: str, child, chunks: Iterator[memoryview | bytes],
                         with suppress(KeyError, ValueError):
                             selector.unregister(child.stdout)
                         continue
+                    if budget is not None:
+                        budget.spend(stage, len(block))
                     output.extend(block)
                     if len(output) > output_limit:
                         raise AudioIsolationError("audio_output_limit_exceeded", stage=stage)
@@ -922,6 +937,7 @@ def run_stage(stage: str, pcm_source, total_samples: int, argv: list[str], *,
               launch_guard: Callable,
               verify_entity: Callable[[str], None] | None = None,
               output_limit: int | None = None,
+              budget: StageBudget | None = None,
               chunk_bytes: int = DEFAULT_PCM_CHUNK_BYTES,
               read_samples: Callable[[int, int], bytes] | None = None,
               asr_rows: list[dict] | None = None,
@@ -950,6 +966,9 @@ def run_stage(stage: str, pcm_source, total_samples: int, argv: list[str], *,
     limit = STAGE_LIMITS[stage]
     effective_output_limit = limit.output_limit_bytes if output_limit is None else min(
         limit.output_limit_bytes, output_limit)
+    if budget is not None:
+        effective_output_limit = min(effective_output_limit, budget.output_left)
+        deadline = min(deadline, budget.deadline)
     if effective_output_limit <= 0:
         raise AudioIsolationError("audio_output_limit_exceeded", stage=stage)
     stage_deadline = min(deadline, time.monotonic() + limit.timeout_s)
@@ -1022,9 +1041,12 @@ def run_stage(stage: str, pcm_source, total_samples: int, argv: list[str], *,
             )
             parsed, out_bytes = _exchange_stream(
                 stage, handle.child, chunks, stage_deadline, current,
-                effective_output_limit, check_interval_s=check_interval_s,
+                effective_output_limit, budget=budget, check_interval_s=check_interval_s,
             )
-            rows = validate_stage(stage, parsed, total_samples, asr_rows=asr_rows, allow_empty=allow_empty)
+            rows = validate_stage(
+                stage, parsed, total_samples, asr_rows=asr_rows, allow_empty=allow_empty,
+                requested_tokens=align_input.get("tokens", []) if align_input is not None else None,
+            )
             if stage == "asr":
                 for row in rows:
                     if not span_has_nonzero(pcm_source, row["start_sample"], row["end_sample"],
@@ -1104,7 +1126,7 @@ def run_pipeline(stages: tuple[str, ...] | list[str],
             raise AudioStageTimeout("audio_cancelled", stage=stage)
         stage_deadline, stage_output = budget.limits(stage)
         argv = command_for_stage(stage)
-        rows, out_bytes = run_stage(
+        rows, _ = run_stage(
             stage,
             pcm_source,
             total_samples,
@@ -1114,6 +1136,7 @@ def run_pipeline(stages: tuple[str, ...] | list[str],
             launch_guard=launch_guard,
             verify_entity=verify_entity,
             output_limit=stage_output,
+            budget=budget,
             chunk_bytes=chunk_bytes,
             read_samples=read_samples,
             asr_rows=completed.get("asr"),
@@ -1125,7 +1148,7 @@ def run_pipeline(stages: tuple[str, ...] | list[str],
             started_at_fn=started_at_fn,
             process_lock_path=process_lock_path,
         )
-        budget.spend(stage, out_bytes)
+        budget.check_deadline(stage)
         completed[stage] = rows
 
     # 全工程が揃い、かつ最終時点でも取消されていない場合のみ成功を返す。

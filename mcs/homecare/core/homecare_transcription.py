@@ -47,11 +47,11 @@ def _v2_selected(root):
     return homecare_audio_approval.check_v2_readiness(root).reason != "no_active_approval"
 
 
-def ready(db, *, root=HOME, meeting=False):
+def ready(db, *, root=HOME, meeting=False, patient_id=None):
     """文字にする設定が有効で、承認済みの模型がこの Mac にある。録音はこれが真のときだけ始める。"""
     if settings.stored_value(db, settings.CORE_SCHEMA, ENABLED) is not True:
         return False
-    if _pipeline_v2().ready_v2(db, root=root):
+    if _pipeline_v2().ready_v2(db, root=root, patient_id=patient_id):
         return True
     # v2 を選んでいる間、訪問の録音は v1 で文字にしない（enqueue と同じ）。
     return (meeting or not _v2_selected(root)) and engine.approved(root) is not None

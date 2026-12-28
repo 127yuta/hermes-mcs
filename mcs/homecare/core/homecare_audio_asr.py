@@ -1284,6 +1284,7 @@ def run_asr(
     command_for_chunk: Callable[[AudioChunkPlan, AsrCandidateSpec], list[str]] | None = None,
     stage_settings: dict[str, Any] | None = None,
     output_limit: int | None = None,
+    budget: isolation.StageBudget | None = None,
     stage_runner: Callable[[AudioChunkPlan, bytes, AsrCandidateSpec], Mapping[str, Any] | list[dict[str, Any]]] | None = None,
     deadline: float | None = None,
     current: Callable[[], bool] = lambda: True,
@@ -1507,6 +1508,7 @@ def run_asr(
                     verify_entity=verify_entity,
                     on_child=on_child,
                     output_limit=remaining_bytes,
+                    budget=budget,
                     settings=stage_settings,
                     temp_root=temp_root,
                     release_poll_timeout_s=release_poll_timeout_s,
@@ -2510,8 +2512,10 @@ def compare_asr_candidates(
     ):
         return _non_comparable("uncomparable", "condition_mismatch")
     # 2 つの条件は上で一致を確かめたので、両方の結果を同じ分割の指紋と照合する。
-    plans = {result.auxiliary.get("chunk_plan_digest") for result in (baseline_result, candidate_result)}
-    if plans != {baseline_condition.chunk_plan_digest}:
+    expected_plan = baseline_condition.chunk_plan_digest
+    if type(expected_plan) is not str or not _SHA256_RE.fullmatch(expected_plan):
+        return _non_comparable("uncomparable", "condition_mismatch")
+    if any(result.auxiliary.get("chunk_plan_digest") != expected_plan for result in (baseline_result, candidate_result)):
         return _non_comparable("uncomparable", "condition_mismatch")
 
     base_residency = baseline_result.auxiliary.get("residency_state")

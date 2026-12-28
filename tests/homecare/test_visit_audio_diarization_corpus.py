@@ -360,7 +360,8 @@ def test_ci_never_invokes_system_say(monkeypatch, tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_the_last_cycle_that_does_not_fit_is_padded_to_the_target_length():
+@pytest.mark.parametrize("target_seconds, count", [(1800, 2), (3600, 5)])
+def test_the_last_cycle_that_does_not_fit_is_padded_to_the_target_length(target_seconds, count):
     case = {
         "id": "stub-uneven", "leading_silence_ms": 0, "trailing_silence_ms": 0,
         "turns": [{
@@ -368,18 +369,19 @@ def test_the_last_cycle_that_does_not_fit_is_padded_to_the_target_length():
             "text": "t", "gap_before_ms": 0, "overlap_ms": 0, "scorable": True, "keywords": [],
         }],
     }
-    # 700秒の症例は60分に5回入り、6回目は入らない。
+    # 700秒の症例は30分に2回、60分に5回入る。最後の1件は途中で切らない。
     session = corpus.assemble_session(
         [case], _stub_voice_assignment(), lambda _v, _t: _tone_pcm(7000, 100), sample_rate=10,
-        target_duration_seconds=3600, repeat_for_duration=True,
+        target_duration_seconds=target_seconds, repeat_for_duration=True,
     )
     manifest = session["manifest"]
-    assert manifest["duration_seconds"] == 3600.0
-    assert len(session["pcm"]) == 36000 * 2
-    assert manifest["playback_segment_count"] == 5
-    assert manifest["repeat_cycles"] == 4
-    assert [u["end_sample"] for u in manifest["utterances"]] == [7000, 14000, 21000, 28000, 35000]
-    assert session["pcm"][35000 * 2:] == bytes(1000 * 2)
+    assert manifest["duration_seconds"] == target_seconds
+    assert len(session["pcm"]) == target_seconds * 10 * 2
+    assert manifest["playback_segment_count"] == count
+    assert manifest["repeat_cycles"] == count - 1
+    assert [u["end_sample"] for u in manifest["utterances"]] == [7000 * i for i in range(1, count + 1)]
+    assert manifest["silences"][-1]["kind"] == "target_padding"
+    assert session["pcm"][7000 * count * 2:] == bytes((target_seconds * 10 - 7000 * count) * 2)
 
 
 def test_every_reference_quote_matches_its_position_in_the_script():

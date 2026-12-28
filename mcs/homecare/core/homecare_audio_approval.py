@@ -91,6 +91,7 @@ class ApprovalCheck:
     diarizer_mode: str = ""
     report_digest: str = ""
     diagnostic_only: bool = False
+    expires_at: int | None = None
 
     @property
     def ready(self) -> bool:
@@ -608,6 +609,7 @@ def _verify_stored_pair(
 
     level, level_err = _load_v2_level(criteria_path)
     current_ts = time.time() if now is None else now
+    expires_at = None
     if level and "max_age_days" in level:
         days = level["max_age_days"]
         if not positive(days) or receipt["at"] > current_ts:
@@ -618,7 +620,8 @@ def _verify_stored_pair(
                 diarizer_mode=report["diarizer_mode"],
                 report_digest=report_digest,
             )
-        if current_ts >= receipt["at"] + days * 86400:
+        expires_at = receipt["at"] + days * 86400
+        if current_ts >= expires_at:
             return ApprovalCheck(
                 "expired",
                 "expired",
@@ -640,7 +643,12 @@ def _verify_stored_pair(
         config_digest=report.get("config_digest", "") if isinstance(report.get("config_digest"), str) else "",
         diarizer_mode=report.get("diarizer_mode", "") if isinstance(report.get("diarizer_mode"), str) else "",
         report_digest=report_digest,
+        expires_at=expires_at,
     )
+
+
+class ActivationExpired(ValueError):
+    """実体照合が終わるまでに切替予約または承認の期限を過ぎた。"""
 
 
 def activate_v2(
@@ -651,6 +659,7 @@ def activate_v2(
     expected_diarizer_mode: str | None = None,
     criteria_path: Path | None = None,
     now: float | None = None,
+    reservation_expires_at: float | None = None,
     macos_version: str | None = None,
     arch: str | None = None,
 ) -> dict[str, Any]:
@@ -664,6 +673,8 @@ def activate_v2(
         criteria_path=criteria_path,
         now=now,
     )
+    if checked.state == "expired":
+        raise ActivationExpired("approval_expired")
     if not checked.ready:
         raise ValueError("invalid_fields")
     _verify_registry_entity_if_present(
@@ -675,14 +686,19 @@ def activate_v2(
     )
     receipt_path = root_path / RECEIPTS_DIR_REL / f"{report_digest}.json"
     receipt = _read_private_report(receipt_path)
-    ts = int(time.time() if now is None else now)
+    # 大きな実行物の照合に時間がかかっても、期限切れの参照を書き込まない。
+    activated_at = time.time() if now is None else now
+    if reservation_expires_at is not None and activated_at >= reservation_expires_at:
+        raise ActivationExpired("switch_reservation_expired")
+    if checked.expires_at is not None and activated_at >= checked.expires_at:
+        raise ActivationExpired("approval_expired")
     pointer = {
         "contract": CODE_V2,
         "config_digest": checked.config_digest,
         "diarizer_mode": checked.diarizer_mode,
         "report_digest": report_digest,
         "receipt_digest": payload_hash(receipt),
-        "activated_at": ts,
+        "activated_at": int(activated_at),
     }
     _write_active_pointer(root_path / ACTIVE_POINTER_REL, pointer)
     return pointer

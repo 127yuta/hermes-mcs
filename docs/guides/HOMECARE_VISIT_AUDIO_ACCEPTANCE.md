@@ -117,12 +117,13 @@
 ### 導入手順
 
 1. 対象 Mac の空き容量、OS バージョン、CPU（arm64）を確認し、事前配置（`homecare_audio_staging`）で構成を配置します。事前配置だけでは設定は有効になりません。構成には次の条件があり、満たさない構成は配置を断ります。
-   - 時刻補正を使う構成には、重み（`aligner_weights`）と辞書（`aligner_dictionary`）の両方を入れます。
-   - 統合の規則（`merge_rule`）は、`asr_only`（話者を付けない）か `overlap_weighted` で、版は `1.0` です。話者分離を使う構成では `overlap_weighted` にします。`params` に指定できるのは `overlap_weighted` の `min_coverage_ratio`・`min_overlap_ratio`・`min_dominance_margin`（0以上1以下）だけです。
+   - 時刻補正を使う構成には重み（`aligner_weights`）と辞書（`aligner_dictionary`）の両方を入れます。各工程の重みと辞書は実行ファイルに指定しません。
+   - 統合の規則（`merge_rule`）は `asr_only`（話者を付けない）か `overlap_weighted` で、版は `1.0` です。話者分離を使う構成では `overlap_weighted` にします。
+   - `params` で値を指定できるのは `overlap_weighted` の3項目だけです。`min_coverage_ratio` と `min_overlap_ratio` は0より大きく1以下、`min_dominance_margin` は0以上1以下にします。
    - 文字起こしの分割の長さ（`segmentation.window_sec`）を指定する場合は、2〜300秒にします。
 2. 再検査（`homecare_audio_registry.inspect`）を実行し、配置した候補の整合性と利用条件の確認状態（`available`）を確認します。
 3. 同一合成 PCM で診断比較（`homecare_audio_series_bench`）と M4 16GB 実機受入チェックを実施し、証跡検証器で保留要因がないことを確認します。
-4. 所有者が実測報告を確認し、人の承認操作（`homecare_audio_approval.approve_v2` に `confirm_human=True` と理由を指定する手動経路。専用の対話 CLI は現時点で未提供）で承認記録を発行します。
+4. 所有者が実測報告を確認し、`homecare_audio_approval.accept_v2_approval` に `confirm_human=True` と理由（`reason`）を指定して手動で承認記録を発行します。専用の対話 CLI はまだありません。
 5. 管理者が承認済み構成を明示的に有効化（`homecare_audio_approval.activate_v2` または管理画面の構成切替予約）し、録音設定と文字起こし設定を有効にします。
 
 ### 切戻しと手動復旧

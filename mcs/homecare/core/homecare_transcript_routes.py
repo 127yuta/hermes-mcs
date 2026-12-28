@@ -369,7 +369,7 @@ def write_speaker_role(db, body, op, ctx):
             audio_id=_id(body.get("audio")), transcript_version=_id(body.get("transcript_version")),
             speaker_label=body.get("speaker_label"), role=body.get("role"),
             display_name=body.get("display_name", ""),
-            # 版を送らない古い画面は版0とし、話者分離があれば照合で断る。
+            # 版を送らない古い画面は版0とし、現行版のない録音も含めて照合で断る。
             diarization_version=body.get("diarization_version") or 0,
             expected_version=body.get("expected_version", 0),
             operation_id=body.get("operation_id"),
