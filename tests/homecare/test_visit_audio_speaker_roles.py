@@ -383,6 +383,53 @@ def test_segment_override_works_without_diarization(db):
     ]
 
 
+def test_the_statement_list_carries_assigned_speakers(db):
+    db, actor, patient = _world(db)
+    visit_id = _new_visit(db, actor, patient)
+    now = time.time() - 60.0
+    audio_id = _recorded(db, actor, visit_id, now=now, statements=((0, 16000, "合成の発言"), (16000, 32000, "合成の返事")))
+    ctx = _session(actor)
+    target = dict(patient_id=patient, visit_id=visit_id, audio_id=audio_id, transcript_version=1, actor=actor, actor_context=ctx)
+    with transaction(db):
+        diarization.save_diarization_tx(
+            db, audio_id=audio_id, transcript_version=1, config_digest="1" * 64, state="ready",
+            spans=[{"segment_n": n, "char_start": 0, "char_end": 5, "start_sample": n * 16000, "end_sample": (n + 1) * 16000,
+                    "speaker_label": f"S{n + 1}", "kind": "single"} for n in range(2)],
+            actor=actor, registry=REGISTRY, now=now + 3)
+
+    def listed():
+        return homecare_api.read(
+            db, "transcript-segments",
+            {"patient": str(patient), "visit": str(visit_id), "audio": str(audio_id), "version": "1"},
+            registry=REGISTRY, allowed=None, actor_context=ctx)["items"]
+
+    def shown():
+        return [[(s["source"], s["role"]) for s in item.get("speakers", ())] for item in listed()]
+
+    plain = listed()
+    assert all(set(item) == {"n", "start_sample", "end_sample", "text"} for item in plain)
+    with transaction(db):
+        curation.set_speaker_role_tx(db, **target, speaker_label="S1", role="patient", expected_version=0,
+                                     operation_id="op-list-role-1", now=now + 4)
+    assert shown() == [[("speaker_role", "patient")], []]
+    assert listed()[1] == plain[1]
+    # 発言ごとの割当ては、話者の役割より優先する。
+    with transaction(db):
+        curation.set_segment_speaker_tx(db, **target, segment_n=0, role="family", expected_version=0,
+                                        operation_id="op-list-seg-1", now=now + 5)
+    assert shown() == [[("segment_override", "family")], []]
+    # 話者分離の同意を取り消すと、話者の役割は出さず、発言ごとの割当てだけを残す。
+    with transaction(db):
+        curation.set_segment_speaker_tx(db, **target, segment_n=0, role="cleared", expected_version=1,
+                                        operation_id="op-list-seg-2", now=now + 6)
+        curation.set_segment_speaker_tx(db, **target, segment_n=1, role="nurse", expected_version=0,
+                                        operation_id="op-list-seg-3", now=now + 7)
+    assert shown() == [[("speaker_role", "patient")], [("segment_override", "nurse")]]
+    with transaction(db):
+        diarization.revoke_tx(db, patient, revoked_on=visits.site_today(), expected_version=1, actor=actor)
+    assert shown() == [[], [("segment_override", "nurse")]]
+
+
 def test_idempotency_conflict_isolation_and_audit_privacy(db):
     db, actor, patient = _world(db)
     visit_id = _new_visit(db, actor, patient)

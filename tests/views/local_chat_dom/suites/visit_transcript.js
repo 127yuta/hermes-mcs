@@ -737,6 +737,57 @@ async function checkSavedCorrectionsAreListed() {
   }
 }
 
+async function checkAssignedSpeakersAreListed() {
+  const saved = keep(), reads = [];
+  try {
+    const span = (source, role, extra = {}) => ({source, role, char_start: 0, char_end: 3, speaker_label: "", display_name: "",
+      certainty: "direct", ...extra});
+    let speakers = null;
+    fakeBoard(reads);
+    const board = sandbox.api;
+    let state = "none";
+    sandbox.api = async (path, query, options) => {
+      if (path === "hc/transcript") return {visit_id: 41, patient_id: 7, recordings: [recording({diarization_state: state})]};
+      if (path === "hc/transcript-segments") {
+        reads.push({path, query: {...query}});
+        return {items: [speakers ? {...SEGMENTS[0], speakers} : SEGMENTS[0], SEGMENTS[1]], next: null};
+      }
+      if (path === "hc/transcript-segment-speakers") {
+        const machine = n => ({segment_n: n, char_start: 0, char_end: 3, speaker_label: "S1", kind: "single"});
+        return {diarization_visible: true, diarization_state: "ready", diarization_id: 3, spans_by_segment: {0: [machine(0)], 1: [machine(1)]}};
+      }
+      return board(path, query, options);
+    };
+    const {box} = await shown(saved);
+    const badge = n => {
+      const node = find(box, item => item.tagName === "li" && item.dataset.n === String(n)).querySelector(".transcript-speaker-badge");
+      return node && content(node);
+    };
+    const again = async () => {button(box, "会話の文字を更新する").onclick(); await settle();};
+    assert.deepEqual([badge(0), badge(1)], [null, null]);
+    // One statement was given a speaker by a person; no voices were told apart in this recording.
+    speakers = [span("segment_override", "family", {certainty: "reported"}), span("unassigned", "unknown", {char_start: 3, char_end: 7})];
+    await again();
+    assert.match(badge(0), /家族・伝聞/);
+    assert.doesNotMatch(badge(0), /話者不明|未実行/);
+    assert.equal(badge(1), null);
+    // A role saved for a voice is shown in place of its provisional name; the other statement keeps that name.
+    state = "ready";
+    speakers = [span("speaker_role", "patient", {speaker_label: "S1", display_name: "合成ご本人"})];
+    await again();
+    assert.match(badge(0), /本人（患者）（合成ご本人）/);
+    assert.doesNotMatch(badge(0), /話者A/);
+    assert.match(badge(1), /話者A/);
+    // Taken back: the provisional name returns.
+    speakers = null;
+    await again();
+    assert.match(badge(0), /話者A/);
+    box.remove();
+  } finally {
+    restore(saved, reads);
+  }
+}
+
 module.exports = [
   collected("V6-6 checkTranscriptLeavesWithVisit", checkTranscriptLeavesWithVisit),
   collected("V6-1 checkStatesSayWhatIsKnown", checkStatesSayWhatIsKnown),
@@ -750,4 +801,5 @@ module.exports = [
   collected("review tools retry", checkReviewToolsRetryReadsAgain),
   collected("review filter hides rows", checkReviewFilterHidesRows),
   collected("saved corrections in the list", checkSavedCorrectionsAreListed),
+  collected("assigned speakers in the list", checkAssignedSpeakersAreListed),
 ];

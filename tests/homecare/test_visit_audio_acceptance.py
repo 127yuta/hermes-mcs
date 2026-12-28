@@ -346,6 +346,22 @@ def test_provisional_targets_critical_examples_recovery_and_midrun_failure_trigg
     assert "warm_repeats_insufficient" in res_fail["reasons"]
 
 
+@pytest.mark.parametrize("field, value", [("max_seconds", 451.0), ("peak_memory_gb", 6.1)])
+def test_without_a_selection_one_candidate_must_meet_targets_under_coexistence_too(field, value):
+    record = _make_complete_synthetic_record(selected_candidate=None)
+    together = [row for row in record["measurements"] if row["load_condition"] == "coexistence"]
+    # 1候補でも音声単独・同居の両方で目標内なら、保留にしない。
+    for row in together[1:]:
+        row[field] = value
+    result = acc.evaluate_acceptance_record(record, now=NOW_TS)
+    assert (result["decision"], result["reasons"]) == ("review_ready", [])
+    # 音声単独では全候補が目標内でも、同居で全候補が超えれば保留にする。
+    together[0][field] = value
+    result = acc.evaluate_acceptance_record(record, now=NOW_TS)
+    assert result["decision"] == "hold"
+    assert "provisional_targets_unmet" in result["reasons"]
+
+
 def test_expiry_and_future_timestamp_trigger_hold():
     rec = _make_complete_synthetic_record(measured_at=NOW_TS - 31 * 86400, max_age_days=30)
     res_exp = acc.evaluate_acceptance_record(rec, now=NOW_TS)

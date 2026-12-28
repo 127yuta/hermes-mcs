@@ -58,7 +58,9 @@
     "夜間の時系列で、「夜10時半」の30分を並び順に反映するようにしました。",
     "会話の下書きを、職員が直した後の文から作るようにしました。下書きを作った後に文字を訂正すると、前の下書きは使えなくなり、作り直しを案内します。",
     "時刻補正などの工程へ渡すモデルは、辞書と重みの両方がある構成では重みを選びます。",
-    "作業時間の比較は、数値として扱えない値（非数・無限大）が入った試行があると、合格にせず入力エラーにします。"
+    "作業時間の比較は、数値として扱えない値（非数・無限大）が入った試行があると、合格にせず入力エラーにします。",
+    "会話の文字の一覧に、職員が割り当てた話者の役割と、発言ごとに直した話者を表示します。画面を読み込み直しても残ります。",
+    "音声方式の実機受入では、候補を選んでいないときも、通常業務と同時に動かした測定を含めて目標を満たす候補が1つも無ければ保留にします。"
   ],
   "refs": [
     "#1714",
@@ -84,6 +86,7 @@
     "mcs/homecare/pharmacy/pharmacy_reuse.py",
     "mcs/homecare/core/homecare_audio_pipeline.py",
     "mcs/homecare/pharmacy/pharmacy_conversation.py",
-    "mcs/views/local_chat/pharmacy_conversation.js"
+    "mcs/views/local_chat/pharmacy_conversation.js",
+    "mcs/homecare/eval/homecare_audio_acceptance.py"
   ]
 }

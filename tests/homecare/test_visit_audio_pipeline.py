@@ -1164,6 +1164,31 @@ def test_diarization_withdrawal_during_diarize_aborts_is_current(env):
     assert db.execute("SELECT model_digest FROM visit_transcripts WHERE audio_id=?", (audio_id,)).fetchone()[0] == env["digest_none"]
 
 
+def test_the_repeated_cancel_check_does_not_hash_the_models(env, monkeypatch):
+    db, root = env["db"], env["root"]
+    audio_id = _record_audio(db, env["actor"], _new_visit(db, env["actor"], env["patient"]))
+    assert pipeline.enqueue_v2(db, audio_id, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+    inspect, hashed, base = reg.inspect, [], _standard_stage_runner()
+
+    def recorded(*args, **kwargs):
+        hashed.append(kwargs.get("verify_hashes", True))
+        return inspect(*args, **kwargs)
+
+    def runner(stage: str, ctx: pipeline.StageContext) -> pipeline.StageOutput:
+        assert True in hashed  # 工程の起動前には実体を照合している。
+        hashed.clear()
+        assert ctx.is_current()
+        assert hashed and not any(hashed)
+        hashed.clear()
+        return base(stage, ctx)
+
+    monkeypatch.setattr(reg, "inspect", recorded)
+    result = pipeline.run_one_v2(db, root=root, stage_runner=runner, now_fn=lambda: NOW_BASE + 10,
+                                 criteria_path=env["criteria_path"])
+    assert result is not None and result["status"] == "ready"
+    assert True in hashed  # 保存前にも照合している。
+
+
 def test_v2_retryable_checks_eligibility_and_state(env):
     db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
     visit_id = _new_visit(db, actor, patient)

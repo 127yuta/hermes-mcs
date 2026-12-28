@@ -486,10 +486,12 @@ function createTranscript(target, patient, isMeeting) {
     const li = el("li", null, "transcript-segment", {tabIndex: -1});
     li.dataset.n = String(segment.n);
     li.append(el("span", transcriptTime(segment.start_sample), "transcript-time"));
-    if (typeof audioSpeakerBadge === "function" && item.speakerPage) {
-      const badge = audioSpeakerBadge(item.speakerPage.spans_by_segment?.[segment.n] || null, {
+    // Speakers a person assigned come with the statement, also when no voices were told apart.
+    const assigned = segment.speakers?.filter(span => span.source !== "unassigned");
+    if (typeof audioSpeakerBadge === "function" && (assigned || item.speakerPage)) {
+      const badge = audioSpeakerBadge(assigned || item.speakerPage.spans_by_segment?.[segment.n] || null, {
         recordingIndex: item.index ?? 0,
-        diarizationState: item.speakerPage.diarization_state,
+        diarizationState: assigned ? "ready" : item.speakerPage.diarization_state,
         hasGap: item.row.has_gap,
         host: li,
       });

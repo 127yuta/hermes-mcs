@@ -142,6 +142,21 @@ def _with_corrections(db, page, *, patient_id, visit_id, audio_id, version, allo
     return out
 
 
+def _with_assigned_speakers(db, page, *, patient_id, visit_id, audio_id, version, ctx):
+    """職員が話者の役割か発言ごとの話者を割り当てた発言に、いま有効な話者 ``speakers`` を足す。"""
+    if not page or not any(
+            table_exists(db, table) and db.execute(
+                f"SELECT 1 FROM {table} WHERE audio_id=? AND transcript_version=? LIMIT 1", (audio_id, version)).fetchone()
+            for table in ("visit_transcript_speaker_roles", "visit_transcript_segment_speakers")):
+        return page
+    view = curation.effective_speakers_for_segments(
+        db, patient_id=patient_id, visit_id=visit_id, audio_id=audio_id, transcript_version=version,
+        segment_ns=[item["n"] for item in page], actor_context=ctx.actor_context, allowed=ctx.allowed)
+    assigned = {seg["segment_n"]: seg["spans"] for seg in view["segments"]
+                if any(span["source"] in ("speaker_role", "segment_override") for span in seg["spans"])}
+    return [{**item, "speakers": assigned[item["n"]]} if item["n"] in assigned else item for item in page]
+
+
 def read_segments(db, params, ctx):
     """One page (at most 100) of one recording's statements after ``after``. A version that is no longer the
     current one reads as not found, as every other read of a changed record does."""
@@ -160,6 +175,8 @@ def read_segments(db, params, ctx):
     later = transcription.segments(db, visit_id, audio_id, version, after=after, limit=PAGE + 1)
     page = _with_corrections(db, later[:PAGE], patient_id=patient_id, visit_id=visit_id, audio_id=audio_id,
                              version=version, allowed=ctx.allowed)
+    page = _with_assigned_speakers(db, page, patient_id=patient_id, visit_id=visit_id, audio_id=audio_id,
+                                   version=version, ctx=ctx)
     return {"items": page, "next": page[-1]["n"] if len(later) > PAGE else None}
 
 

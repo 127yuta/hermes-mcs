@@ -436,7 +436,7 @@ def _validate_measurements(
 
     selected_candidate = record.get("selected_candidate")
     selected_30m_ok: bool | None = None
-    any_candidate_meets_targets = False
+    exceeded_profiles: set[str] = set()  # 音声単独・同居のどちらかで暫定目標を超えた候補
 
     for idx, item in enumerate(raw_items):
         if not isinstance(item, dict):
@@ -597,8 +597,8 @@ def _validate_measurements(
                 if meets_mem is False:
                     reasons.add("provisional_peak_memory_exceeded")
                     has_hold_trigger = True
-            if meets_30m is True and meets_mem is True:
-                any_candidate_meets_targets = True
+            if meets_30m is False or meets_mem is False:
+                exceeded_profiles.add(profile_norm)
         else:
             has_normal_ops_only = True
 
@@ -648,8 +648,9 @@ def _validate_measurements(
                 reasons.add(f"missing_comparison:{profile}:{load_cond}")
                 has_unmeasured = True
 
-    # 選択候補が指定されていない場合でも、全音声候補が暫定目標を超過していれば保留
-    if selected_candidate is None and covered_audio_pairs and not any_candidate_meets_targets:
+    # 選択候補が無いときも、選択候補と同じ基準で見る。測った全候補がどれかの負荷で目標を超えていれば保留。
+    # 片方の負荷を測っていない候補は、上の missing_comparison で未測定になる。
+    if selected_candidate is None and covered_audio_pairs and {p for p, _ in covered_audio_pairs} <= exceeded_profiles:
         reasons.add("provisional_targets_unmet")
         has_hold_trigger = True
 
