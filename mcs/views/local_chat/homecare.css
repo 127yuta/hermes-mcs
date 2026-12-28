@@ -5267,7 +5267,7 @@ div.visit-run-work { padding-inline: var(--space-12); }
   .workspace:has(.dispensing-detail:not(:empty)) .page-sub:has(.dispensing-toolbar) { display: none; }
 }
 @container patient-layout (20rem <= width < 64rem) {
-  body[data-mode="pharmacy.dispensing"] .workspace:has(.heading-actions .dispensing-filters:not([open])):not(:has(.dispensing-detail:not(:empty), #refresh.stale, #snapshot-update:not([hidden]))) {
+  body[data-mode="pharmacy.dispensing"] .workspace:has(.heading-actions .dispensing-filters:not([open]), .dispensing-release):not(:has(.dispensing-detail:not(:empty), #refresh.stale, #snapshot-update:not([hidden]))) {
     display: grid; grid-template-columns: max-content minmax(0, 1fr);
     grid-template-rows: repeat(4, auto) minmax(0, 1fr);
     & > .page-head {
@@ -5297,7 +5297,8 @@ div.visit-run-work { padding-inline: var(--space-12); }
     @media (min-height: 20rem) and (max-height: 28rem) {
       @container patient-layout (33rem <= width < 64rem) {
         &:not(:has(> :is(.error, .stale-band):not([hidden]))) {
-          grid-template-columns: 4rem minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
+          --dispensing-rail: 4rem;
+          grid-template-columns: var(--dispensing-rail) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
           & > .page-head, & > .page-sub {
             align-self: start; flex-direction: column; grid-column: 1; gap: var(--space-2);
             padding: var(--space-2); border: 0; position: static;
@@ -5310,6 +5311,12 @@ div.visit-run-work { padding-inline: var(--space-12); }
           & > .page-sub { grid-row: 2; padding-block-start: 0; }
           & .dispensing-toolbar { flex-flow: column; align-items: stretch; gap: var(--space-2); }
           & .dispensing-toolbar > .dispensing-filters { flex: none; }
+          /* Leave room for the 15rem fields and their insets without moving the toggle. */
+          &:where(:has(.dispensing-filters[open])) {
+            grid-template-columns: min(100%, 16rem) minmax(0, 1fr);
+            & > .page-head { width: var(--dispensing-rail); }
+            & .dispensing-filters > summary { width: calc(var(--dispensing-rail) - var(--space-4)); }
+          }
           & > .content { grid-column: 2; grid-row: 1 / -1; }
           & #timeline-panel { padding: 0 var(--space-2); }
         }
@@ -5318,14 +5325,15 @@ div.visit-run-work { padding-inline: var(--space-12); }
   }
 }
 @container patient-layout (20rem <= width < 64rem) {
-  .heading-actions .dispensing-toolbar:has(.dispensing-filters:not([open])) :is(button, summary) {
+  .heading-actions .dispensing-toolbar:has(.dispensing-filters:not([open])) :is(button, summary),
+  .workspace:has(.dispensing-release) .heading-actions .dispensing-toolbar :is(button, summary) {
     padding: var(--space-2); line-height: 1.23; gap: var(--space-2); text-wrap: balance; justify-content: center;
   }
-  .heading-actions .dispensing-filters:not([open]) {
+  .heading-actions .dispensing-filters:not([open]), .workspace:has(.dispensing-release) .heading-actions .dispensing-filters {
     & .icon:first-child { display: none; }
     & .board-tools-label { flex: 0 1 auto; text-align: center; }
   }
-  .workspace:has(.heading-actions .dispensing-filters:not([open])):not(:has(.dispensing-detail:not(:empty))) {
+  .workspace:has(.heading-actions .dispensing-filters:not([open]), .dispensing-release):not(:has(.dispensing-detail:not(:empty))) {
     & .dispensing-condition { display: none; }
     & .dispensing-page-count { display: flex; flex: 0 1 auto; flex-wrap: wrap; justify-content: end; gap: 0 var(--space-8); }
     & .dispensing-applied { display: inline; }
@@ -5410,13 +5418,34 @@ div.visit-run-work { padding-inline: var(--space-12); }
 @container dispensing (width < 40rem) {
   .dispensing-board:has(.dispensing-detail:not(:empty)) > .dispensing-release { display: none; }
 }
-/* Match the app bar docking at 33rem. The container also checks the text size:
-   a larger font must leave room for every label before controls can share a row. */
-@media (20rem <= width < 33rem) and (height < 49rem), (min-width: 33rem) and (max-width: 899px) and (max-height: 42rem) {
+/* Keep the toggle in its row. The fields may use the full width below the list controls. */
+@container patient-layout (20rem <= width < 64rem) {
+  @media (min-width: 700px) and (max-width: 899px) and (min-height: 601px) and (max-height: 42rem) {
+    .workspace:has(.dispensing-release):not(:has(.dispensing-detail:not(:empty))) #timeline-panel { padding-inline: 0; }
+  }
+  .workspace:has(.dispensing-release):has(.dispensing-filters[open]):not(:has(.dispensing-detail:not(:empty), #refresh.stale, #snapshot-update:not([hidden]))) {
+    & > .page-head { align-self: start; }
+    & .dispensing-toolbar { align-items: start; }
+    & .dispensing-filters { display: block; flex-basis: min(100%, 9rem); }
+    @container dispensing (min-width: 40rem) {
+      & .dispensing-filters { flex: 0 1 auto; }
+      & .dispensing-filters > summary { width: fit-content; }
+    }
+    & .dispensing-filters .board-tools-content { width: 100cqw; padding-inline: var(--space-4); }
+  }
+}
+/* Only share the patient's row when the page scrolls as a whole. Above both breakpoints
+   the list scrolls independently, so its first order must start below the toolbar. */
+@media (20rem <= width < 33rem) and (height < 49rem),
+       (min-width: 33rem) and (max-width: 699px) and (max-height: 42rem),
+       (min-width: 700px) and (max-width: 899px) and (max-height: 600px) {
   @container patient-layout (20rem <= width < 528px) or (33rem <= width < 900px) {
     body[data-mode="pharmacy.dispensing"]:not(.board-reading):has(.dispensing-release):not(:has(
       .dispensing-detail:not(:empty), #refresh.stale, #snapshot-update:not([hidden]), .workspace > :is(.error, .stale-band):not([hidden])
     )) {
+      @media (33rem <= width < 35rem) {
+        & .app-bar .hc-account-summary { font-size: var(--fs-xs); line-height: 1.15; }
+      }
       /* Reserve one touch target in each bar when navigation is at the bottom. */
       @media (width < 33rem) {
         & .app-bar { padding-inline: 0; }
@@ -5438,9 +5467,9 @@ div.visit-run-work { padding-inline: var(--space-12); }
         & #board-expand .icon { display: block; }
         & #board-expand { padding: 0; width: var(--size-44); position: fixed; inset-inline-end: 0; bottom: env(safe-area-inset-bottom); z-index: 41; }
       }
-      & .workspace:has(.heading-actions .dispensing-filters:not([open])):has(.dispensing-page-count) {
-        display: grid; grid-template-rows: auto;
-        & > .page-head, & > .page-sub { grid-row: 1; position: static; align-self: start; z-index: 1; padding: 0; border: 0; flex-direction: row; gap: 0; min-height: 0; }
+      & .workspace:has(.heading-actions .dispensing-filters):has(.dispensing-board > .dispensing-release) {
+        display: grid; grid-template-rows: auto; align-content: start;
+        & > .page-head, & > .page-sub { grid-row: 1; width: auto; position: static; align-self: start; z-index: 1; padding: 0; border: 0; flex-direction: row; gap: 0; min-height: 0; }
         & .page-title h1 { font-size: var(--type-12); letter-spacing: 0; line-height: 1.25; }
         & .dispensing-title-tail { position: absolute; clip-path: inset(50%); width: var(--space-2); height: var(--space-2); overflow: hidden; white-space: nowrap; }
         & > .content { grid-row: 1; grid-column: 1 / -1; }
@@ -5459,6 +5488,19 @@ div.visit-run-work { padding-inline: var(--space-12); }
           min-inline-size: var(--size-44); flex: 1 0 var(--size-44); padding: 0; font-size: var(--fs-xs); line-height: 1.15;
           @media (width >= 33rem) { flex: 0 0 var(--board-action); max-inline-size: var(--board-action); }
         }
+        &:has(.dispensing-filters[open]) {
+          grid-template-rows: auto auto;
+          & > .page-sub { grid-column-end: -1; }
+          & > .content { grid-row: 2; }
+          & .dispensing-toolbar { align-items: start; width: calc(3 * var(--board-action, var(--size-44))); }
+          @media (width < 33rem) {
+            & > .page-head { grid-row: 2; }
+            & .dispensing-board .pharmacy-flow-links { margin-inline-start: 0; }
+          }
+          @media (width >= 33rem) {
+            & .dispensing-board > .pharmacy-flow { margin-inline-start: 0; }
+          }
+        }
         @media (width < 33rem) {
           grid-template-columns: calc(3 * var(--size-44)) minmax(0, 1fr);
           & > .page-sub { grid-column: 1; }
@@ -5468,13 +5510,18 @@ div.visit-run-work { padding-inline: var(--space-12); }
           & .pharmacy-flow-context { grid-row: 2; margin-inline: var(--size-24) var(--size-44); }
           & .dispensing-board .pharmacy-flow-links { grid-row: 1; margin-inline-start: calc(3 * var(--size-44)); }
           & .dispensing-board > .dispensing-release { grid-area: 1 / 2; margin-block-start: var(--size-44); z-index: 1; }
-          & .dispensing-layout { grid-column: 1 / -1; }
+          & .dispensing-board > :is(.dispensing-layout, .dispensing-applied, [role="status"]) { grid-column: 1 / -1; }
           @container patient-layout (min-width: 352px) {
             & > .page-head { block-size: auto; min-height: var(--size-24); }
             & .pharmacy-flow-context { min-block-size: var(--size-24); margin-inline-end: 0; }
             & .dispensing-board .pharmacy-flow-links { margin-inline-end: var(--size-44); }
             & .dispensing-board > .dispensing-release { margin-block-start: 0; }
           }
+        }
+        @media (max-height: 22rem), (min-width: 33rem) {
+          & .dispensing-columns > section { gap: var(--space-4); }
+          & .dispensing-entry { display: flex; flex-wrap: wrap; justify-content: start; gap: var(--space-4) var(--space-8); padding: var(--space-6) var(--space-8); }
+          & .dispensing-entry .dispensing-line:first-child { flex-basis: 100%; }
         }
         @media (width >= 33rem) {
           /* Two shell actions, three list tools and five patient actions share one row. */
@@ -5488,9 +5535,6 @@ div.visit-run-work { padding-inline: var(--space-12); }
           & .dispensing-board > .pharmacy-flow { margin-inline-start: calc(var(--size-24) + 2 * var(--size-44) + 3 * var(--board-action)); border: 0; flex: 1 1 0; }
           & .pharmacy-flow-context { flex: 1 1 0; }
           & .dispensing-board .pharmacy-flow-links { display: flex; flex: 0 0 auto; flex-direction: row; }
-          & .dispensing-columns > section { gap: var(--space-4); }
-          & .dispensing-entry { display: flex; flex-wrap: wrap; justify-content: start; gap: var(--space-4) var(--space-8); padding: var(--space-6) var(--space-8); }
-          & .dispensing-entry .dispensing-line:first-child { flex-basis: 100%; }
         }
       }
     }
