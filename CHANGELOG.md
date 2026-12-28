@@ -131,6 +131,24 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### 延期した初期設定を保存しても旧版の実行方法を維持
+
+- 保存前に導入時の選択が変わった場合は、設定の書き込みを止めます。
+- 新規導入の既定は引き続きMCS単独です。
+- 根拠: mcs/ops/mcs_setup.py、mcs/ops/setup/setup_config_snapshot.py、mcs/ops/setup/setup_survey.py
+
+#### まとめ配信とスタンプ送信の設定をメニューにも反映
+
+- 設定が保存されたことと、ログイン中の職員が機能を使えることを別々に確認します。
+- 利用可否を確認できない場合は元の送信ボタンを残しません。再確認で設定を再送することはありません。
+- 根拠: mcs/views/local_chat/resident_session.js、mcs/views/local_chat/install_settings.js、mcs/views/local_chat/homecare.js、mcs/views/local_chat/office_status.js
+
+#### 確認中のスタンプ送信者の変更に、別の画面から戻れるように修正
+
+- 反映に時間がかかる場合も「導入・運用」に戻ると送信の設定を更新します。自分の送信権限を変更したときは設定画面を離れていても確認します。
+- 確認中の情報は画面を開いたタブのメモリーだけで扱い、別のログインに引き継ぎません。
+- 根拠: mcs/views/local_chat/settings.js、mcs/views/local_chat/install_settings.js
+
 #### 患者情報と月間予定表から対象期間を引き継いで文書を開ける入口を配線
 
 - patient_documents.js の patientDocumentsCard に対象月の切替・全期間復帰・入力中エディタの離脱保護・切替取消時の旧要求無効化を追加しました。
