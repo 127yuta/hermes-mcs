@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "旧形式の処方を写すときに、除外した薬の服用時点を引き継ぐ問題を修正",
+  "summary": "同じ薬が紙の処方箋に複数回載っていても、行の除外で剤番号が変わったときに、服用日数や用法、各回の量を照合します。原本の行を一つに特定できない場合は、処方の写しや前回Doに時点コードを補いません。",
+  "upgrade": "追加操作は不要です。保存済みの処方と原本は書き換えません。",
+  "details": [
+    "登録時に原本との対応を保存した処方では、これまでどおりその対応を使います。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_paper_lifecycle.py",
+    "tests/homecare/test_pharmacy_legacy_portion_codes.py"
+  ]
+}
