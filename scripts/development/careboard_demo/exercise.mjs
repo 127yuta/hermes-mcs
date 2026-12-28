@@ -213,10 +213,22 @@ export function board(page, version, release = version.tag) {
       await control("hint").filter({hasText: index + " / 5"}).waitFor();
       assert(await fits(), "the guide is wider than the phone");
     };
-    await advance("course", 1);
     const source = page.locator("#detail .post").filter({hasText: "次の訪問で朝の薬の残り"}).first();
-    await source.waitFor();
-    assert(await control("next").evaluate(node => node === document.activeElement), "lost keyboard focus on the first step");
+    const openPost = async () => {
+      await advance("course", 1);
+      await source.waitFor();
+      assert(await control("next").evaluate(node => node === document.activeElement), "lost keyboard focus on the first step");
+    };
+    const resumePost = async () => {
+      await page.locator("#demo-help:focus").waitFor();
+      await page.keyboard.press("Enter");
+      await control("course").filter({hasText: "再開する（1 / 5）"}).waitFor();
+      await openPost();
+    };
+    await openPost();
+    await page.keyboard.press("Escape");
+    await control("guide").waitFor({state: "hidden"});
+    await resumePost();
     await page.keyboard.press("Tab");
     await page.keyboard.press("Enter");
     await control("guide").waitFor({state: "hidden"});
@@ -224,10 +236,7 @@ export function board(page, version, release = version.tag) {
       await page.locator("#close-detail:focus").waitFor();
       await page.keyboard.press("Escape");
     }
-    await page.locator("#demo-help:focus").waitFor();
-    await page.keyboard.press("Enter");
-    await control("course").filter({hasText: "再開する（1 / 5）"}).waitFor();
-    await advance("course", 1);
+    await resumePost();
     await page.locator("#detail button").filter({hasText: "添付・記録の状態"}).first().click();
     await page.locator("#message-info").waitFor({state: "hidden"});
     assert(await control("guide").isVisible(), "folding the post details stopped the guide");

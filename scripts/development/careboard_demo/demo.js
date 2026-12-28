@@ -813,8 +813,9 @@ const fetch = (() => {
     const closedPost = !moving && destinationView.post && destinationView.current() && !detail.classList.contains("open");
     if (!sameTarget() || !destinationView.toggle) forgetTarget();
     if (step >= 0) stopGuide(step, false);
-    // WebKit can still report the hidden close button until after this observer runs.
-    if (closedPost && (document.activeElement === document.body || detail.contains(document.activeElement))) {
+    // The hidden close button or a guide control moved back to the bar can still have focus.
+    const focus = document.activeElement;
+    if (closedPost && (focus === document.body || detail.contains(focus) || guide.contains(focus))) {
       help.focus({preventScroll: true});
     }
   }
