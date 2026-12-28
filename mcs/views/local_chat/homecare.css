@@ -2259,7 +2259,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-unit { flex: none; font-size: var(--fs-xs); color: var(--ink-2); }
 .rx-product-codes { display: grid; grid-template-columns: minmax(7.2em, 2fr) minmax(0, 3fr); gap: 5px; margin-top: var(--space-4); }
 .rx-form .rx-product-codes :is(input:not([type=checkbox]), select) { font-size: var(--fs-sm); color: var(--ink-2); }
-.rx-amount { display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr) minmax(var(--size-44), .8fr) min(6.8em, 39%); gap: var(--space-4); }
+.rx-amount { display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr) minmax(5.6em, .8fr) min(6.8em, 39%); gap: var(--space-4); }
 .rx-amount-label { color: var(--ink-2); font-weight: 600; font-size: var(--fs-sm); }
 .rx-amount input, .rx-product-codes input, .rx-portions input { font-variant-numeric: tabular-nums; }
 .rx-amount-meta { display: flex; align-items: center; min-width: 0; }
@@ -2269,6 +2269,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   font-size: var(--fs-xs);
 }
 .rx-amount-summary { max-width: 8em; font-size: var(--fs-xs); color: var(--ink-2); overflow-wrap: anywhere; }
+.rx-grid .rx-amount input:not([type=checkbox]) { padding-inline: var(--space-2); }
 .rx-unit-box { min-width: 0; }
 .rx-master-unit { overflow-wrap: anywhere; font-size: var(--fs); font-variant-numeric: tabular-nums; }
 .rx-amount:has(.rx-long-unit) { grid-template-columns: auto minmax(3.5em, 1fr) fit-content(5.6em) minmax(3em, 1.35fr); }
@@ -2459,6 +2460,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-grid thead th { position: static; }
 }
 @container rx-editor (max-width: 60rem) {
+  .rx-grid thead .rx-c-qty { width: 36%; }
   .rx-main-area { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); }
   .rx-main-area > .tabbed-panel { grid-row: 3; }
   .rx-table-tools { grid-column: 1; }
@@ -2474,7 +2476,10 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-date input[type="date"] { padding-inline: var(--space-4); }
   .rx-context > :not(.rx-person, .rx-origin-note) { order: 2; }
   .rx-context .rx-allergies { flex-basis: 100%; gap: var(--space-2) var(--space-8); }
-  .rx-date { flex: 1 1 0; min-width: min-content; }
+  .rx-date { flex: 1 1 min-content; }
+  .rx-date .rx-field { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+  .rx-date .rx-field:has(.field-problem) { grid-template-columns: auto; }
+  .rx-date .rx-field input[type=date] { width: auto; max-width: 100%; flex: 1 1 auto; }
   .rx-date .rx-kind-field { gap: 0 var(--space-4); }
   .rx-date .rx-kind-note { margin-inline-start: auto; }
   .rx-table-tools { gap: 0 var(--space-6); align-items: center; }
@@ -2510,7 +2515,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-sheet-fields :is(.rx-field, .rx-kind-field) { flex: 1 1 11em; }
   .rx-usage-choices { position: static; width: auto; margin-top: var(--space-4); box-shadow: none; }
   .rx-instructions, .rx-instructions:has(.rx-days:not([hidden]) + .rx-times:not([hidden])) { grid-template-columns: 8em minmax(0, 1fr) auto; }
-  .rx-usage-picker { grid-column: 1 / -1; grid-row: 2; }
+  .rx-usage-picker { grid-column: 2 / -1; }
   .rx-more { grid-template-columns: minmax(0, 1fr); }
   .rx-name { flex-wrap: wrap; }
   .rx-name input { flex: 1 1 9rem; min-width: 0; }
@@ -2518,9 +2523,9 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-popup { right: 0; width: min(19em, 86vw); }
 }
 @container rx-main (width < 28rem) {
-  .rx-grid > tbody > tr { grid-template-columns: 2em minmax(0, 1fr) 5.6em var(--control); }
+  .rx-grid > tbody > tr { grid-template-columns: 2em minmax(0, 1fr) 2em var(--control); }
+  .rx-form .rx-grid .rx-c-potency select { padding-inline: var(--space-2); }
   .rx-grid .rx-product-codes { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
-  .rx-grid .rx-amount input:not([type=checkbox]) { padding-inline: 3px; }
   .rx-portions { grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(4.4em, 1fr)); }
   .rx-supplement-line { grid-template-columns: minmax(0, 1fr) auto; }
   .rx-supplement-line input { grid-column: 1 / -1; grid-row: 2; }
@@ -2533,6 +2538,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 }
 @container rx-main (width < 21rem) {
   .rx-grid .rx-product-codes, .rx-instructions, .rx-instructions:has(.rx-days:not([hidden]) + .rx-times:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
+  .rx-usage-picker { grid-column: auto; }
   .rx-portions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container rx-main (width < 15rem) {
@@ -2554,7 +2560,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-grid .rx-amount-summary.hc-caution { color: var(--warn-ink); }
 .rx-usage-number:empty, .rx-schedule-text:empty, .rx-grid .rx-amount-summary:empty { display: none; }
 @container rx-main (width >= 15rem) {
-  .rx-grid .rx-amount:not(:has(.rx-long-unit)) { grid-template-columns: auto minmax(0, 1fr) minmax(var(--size-44), .6fr) auto; }
+  .rx-grid .rx-amount:not(:has(.rx-long-unit)) { grid-template-columns: auto minmax(0, 1fr) minmax(5.6em, .6fr) auto; }
 }
 /* Leave room for the drug rows at high zoom. A long caution may still expand the editor. */
 @media screen and (min-width: 40rem) and (max-width: 899px) and (max-height: 600px) {
@@ -2579,7 +2585,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-shortcuts .rx-starts { gap: var(--space-4); }
   .rx-shortcuts .rx-default-bar { flex: 1 1 0; gap: var(--space-4); font-size: var(--fs-sm); }
   .rx-default-bar > span { flex: 1 1 0; min-width: 0; }
-  .rx-main-area .rx-grid-scroll { min-height: calc(var(--size-44) + var(--space-12)); }
+  .rx-main-area .rx-grid-scroll { min-height: calc(2 * var(--size-44)); }
   .rx-shortcuts:has(.rx-bulk-days:not(:empty)) { display: grid; grid-template-columns: auto auto auto minmax(0, 1fr); }
   .rx-shortcuts:has(.rx-bulk-days:not(:empty)) .rx-starts { display: contents; }
   .rx-shortcuts:has(.rx-bulk-days:not(:empty)) .rx-default-bar { grid-column: 4; grid-row: 1; }
@@ -2609,7 +2615,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
     .rx-grid > tbody > .rx-drug { grid-template-columns: 2.2em minmax(0, 1fr) minmax(0, 1fr) 7em var(--control); }
     .rx-grid .rx-drug > :is(.rx-c-name, .rx-c-qty, .rx-c-potency, .rx-c-op) { grid-area: auto; }
     .rx-drug > .rx-c-prep { grid-row: 2; }
-    .rx-grid .rx-amount:not(:has(.rx-long-unit)) { grid-template-columns: auto minmax(0, 1fr) minmax(var(--size-44), .8fr) fit-content(7em); }
+    .rx-grid .rx-amount:not(:has(.rx-long-unit)) { grid-template-columns: auto minmax(0, 1fr) minmax(5.6em, .8fr) fit-content(7em); }
     .rx-grid .rx-amount-meta { flex-wrap: wrap; }
     .rx-grid .rx-instructions { grid-template-columns: auto minmax(0, 1fr) minmax(0, 6em) auto; column-gap: var(--space-4); }
     .rx-form .rx-grid .rx-instructions > select { padding-inline: var(--space-2); }
@@ -2699,7 +2705,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   height: auto; min-height: var(--rx-room, auto);
   & .rx-grid-scroll { height: 0; }
 }
-@media (max-height: 600px) {
+@media (max-height: max(600px, 32rem)), (max-width: 16rem) {
   .rx-rail, .rx-grid thead th { position: static; }
   .rx-workspace { height: auto; min-height: var(--rx-room, auto); }
   .rx-main-area .rx-grid-scroll { height: 0; }

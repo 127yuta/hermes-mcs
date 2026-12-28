@@ -230,6 +230,12 @@ async function checkDoseBasisAndPrecision() {
       assert.equal(amount.getAttribute("aria-label"), "剤1 薬剤1 " + label);
       assert.equal(content(row.querySelector(".rx-amount-label")), label);
       assert.ok(h.run("rxDose")(expected).includes(label + " 0.5" + unit));
+      h.type(form, "100単位キット", row.inputs.unit);
+      assert.ok(content(summary).includes(label + " 0.5 100単位キット"));
+      h.type(form, "", amount);
+      assert.ok(content(summary).includes("単位 100単位キット"));
+      h.type(form, unit, row.inputs.unit);
+      assert.ok(!content(summary).includes("キット"));
       h.type(form, "", amount);
       assert.ok(h.run("rxProblems")(form).some(problem => problem.input === amount && problem.text.includes(label)));
       for (const value of ["1/2", "1000000", "0.000001", "０．５", "999999.99999"]) {

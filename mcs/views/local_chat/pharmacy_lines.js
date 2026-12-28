@@ -654,7 +654,9 @@ function rxAmountDetails(row, id, toggle, summary) {
     const stored = factor && rxDoseUnits(revised) && revised !== normalized
       ? "（登録時 " + rxRecordedQuantity(revised, target) + "）" : "";
     const details = [
-      raw.length > 5 && RX_EP_BASIS(row.epForm) + " " + amount(raw),
+      // Keep a long typed unit readable after focus moves. A master unit already wraps.
+      (raw.length > 5 || (!unitInput.hidden && unit.length > 4)) &&
+        (raw ? RX_EP_BASIS(row.epForm) + " " + amount(raw) : "単位 " + unit),
       value && "1回量 " + amount(value),
       parts.length && "不均等 " + parts.map(text => amount(text) || "—").join("・"),
       factor && "換算 " + rxRecordedQuantity("1", unit || "（単位未入力）") + "＝" +
