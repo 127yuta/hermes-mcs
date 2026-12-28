@@ -6,5 +6,5 @@
   "details": [
     "検索した日付や時間の条件と合わない回答を受け取ったときは、空きがないと表示せず、もう一度読み込めるようにしました。"
   ],
-  "refs": ["#665", "mcs/views/local_chat/urgent.js", "tests/views/local_chat_dom/suites/coordination.js"]
+  "refs": ["deaff64c3db891deba7814e0eaeb3beb8a33808f", "mcs/views/local_chat/urgent.js", "tests/views/local_chat_dom/suites/coordination.js"]
 }

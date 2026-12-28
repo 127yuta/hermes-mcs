@@ -40,6 +40,7 @@
 | 推論の呼出し・保存・資源所有を調べる | [推論経路と処理結果の所有者](development/LLM_RUNTIME.md) · [在宅台帳の待ち時間の測定](development/HOMECARE_INFERENCE_MEASUREMENT.md) · [レーンと起動構成](../deployment/launchagents/README.md#3レーン構成) · [OCR・ローカル・クラウド処理の連動](specs/ocr-processing.md) |
 | 抽出・意味解析を評価する | [意味解析の評価](specs/semantic-evaluation.md) · [封印候補の評価と昇格](specs/SEALED_CANDIDATE_EVALUATION.md) · [段階導入の記録](specs/semantic-facts-v2-rollout.md) · [評価基準と資産](../evaluation/README.md) · [人手ラベルの記入手順](../evaluation/annotation-guide.md) |
 | GitHub で計画・ラベル・PR を管理する | [GitHub の使い方](development/GITHUB_WORKFLOW.md) |
+| v1.5.3 の確認範囲と次に確かめることを知る | [実機・長期観測・回答待ち](roadmap/v1.5.3-remaining.md) · [変更記録に含まれる別の版の作業](roadmap/v1.5.3-related.md) |
 | 版の開始前にコードを整備する | [版の開始前の整備](development/VERSION_MAINTENANCE.md) |
 | homecare の基盤リファクタリングの順序を確認する | [基盤リファクタリングの依存関係](development/HOMECARE_REFACTOR_DEPENDENCIES.md) |
 | 薬局の文書機能の現状と正本を確認する | [文書機能の棚卸し（A01）](development/PHARMACY_DOCUMENTS_INVENTORY_A01.md) |
