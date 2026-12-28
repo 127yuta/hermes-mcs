@@ -272,6 +272,17 @@ function installSettingsPanel(current, shortcuts) {
     return {matches: Object.entries(changes).every(([key, value]) =>
       fields?.some(field => field.key === key && field.value === value))};
   }
+  function awaitingPublication(after, text, label = "保存状態を確認") {
+    const {editor} = after;
+    if (editors.get(editor.id) !== editor) return;
+    editor.feedback.textContent = text;
+    const retry = el("button", label, "button", {type: "button", onclick: () => {
+      if (pending || loading || editors.get(editor.id) !== editor) return;
+      return load(after);
+    }});
+    editor.feedback.append(retry);
+    if (active !== editor.id) message(editor.section.title + "の保存を確認してください。", () => activate(editor.id), "入力に戻る");
+  }
   function load(after = null) {
     if (!valid() || loading) return loading;
     if (!snapshot) frame.hidden = true;
@@ -284,26 +295,23 @@ function installSettingsPanel(current, shortcuts) {
       const {editor, applied} = after;
       const {matches, dictionary} = await readBack(data, after);
       if (!valid() || editors.get(editor.id) !== editor) return;
-      // A lost POST and an unchanged read-back can mean the request is still
-      // waiting. Keep the submitted fields locked until there is evidence.
-      if (!applied && !matches) {
-        editor.feedback.textContent = "依頼した内容を確認できません。再送せず、時間をおいて再確認してください。";
-        editor.feedback.append(el("button", "保存状態を確認", "button", {type: "button", onclick: () => load(after)}));
-        return;
-      }
+      // The receipt commits before the configuration file. Neither a receipt nor
+      // a lost response is evidence that the submitted values are visible yet.
+      if (!matches) return awaitingPublication(after, applied ?
+        "受付記録がありますが、現在の設定と一致しません。再送せず、時間をおいて再確認してください。" :
+        "依頼した内容を確認できません。再送せず、時間をおいて再確認してください。");
       await update(data, editor, dictionary);
       if (!valid()) return;
       if (applied) {
-        message(matches ? "今回の変更は保存しました。" + editor.section.impact :
-          "保存の記録がありますが、現在の設定と一致しません。内容を確認してください。");
+        message("今回の変更は保存しました。" + editor.section.impact);
       } else {
         message("現在の設定は依頼した内容と一致します。誰の操作で保存されたかは確認できません。");
       }
     }).catch(error => {
       if (!valid()) return;
       if (failure(error)) {denied(); return;}
-      message(after?.applied ? "保存後の設定を取得できません。再送せず、設定を確認してください。" :
-        "運用設定を確認できません。接続を確認してください。", () => load(after), "もう一度読み込む");
+      if (after) return awaitingPublication(after, "保存後の設定を取得できません。再送せず、設定を確認してください。", "もう一度読み込む");
+      message("運用設定を確認できません。接続を確認してください。", () => load(), "もう一度読み込む");
     }).finally(() => {loading = null;});
     return loading;
   }
@@ -377,15 +385,14 @@ function installSettingsPanel(current, shortcuts) {
     form.revealField = () => {shortcuts.open(); activate(id);};
     pages.append(form);
     if (!fields.editable) return;
-    const guard = guardForm(form, title, dirty => {
+    guardForm(form, title, dirty => {
       save.disabled = !dirty || Boolean(editor.conflict);
       reset.disabled = !dirty;
       if (!editor.conflict) feedback.textContent = "";
       mark(id, dirty);
     });
-    editor.clear = guard;
     reset.onclick = () => {
-      if (!valid() || pending || editors.get(id) !== editor) return;
+      if (!valid() || pending || inputs.disabled || editors.get(id) !== editor) return;
       const stale = editor.conflict;
       retire(editor);
       if (stale) return load();
@@ -466,9 +473,7 @@ function installSettingsPanel(current, shortcuts) {
       if (result.outcome === "rejected") {rejected(result.error); return;}
       if (result.outcome !== "applied") {recheck(receipt); return;}
       form.removeAttribute("aria-busy");
-      feedback.textContent = "保存済みです。設定を確認しています…";
-      editor.clear();
-      mark(id, false);
+      feedback.textContent = "受付記録を確認しました。保存した設定を確認しています…";
       await load({editor, changes, applied: true});
     }
     checking();
@@ -492,8 +497,8 @@ function installSettingsPanel(current, shortcuts) {
     }
   }
   function open() {
-    if (!valid()) return;
     box.hidden = false;
+    if (!valid()) return;
     if (!snapshot) return load();
   }
   return {box, open};

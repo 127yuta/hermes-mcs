@@ -414,7 +414,11 @@ async function checkInstallSettings() {
   };
   try {
     sandbox.api = async (kind, params = {}) => {
-      if (kind === "hc/settings") return {settings: {key: {label: "合成設定", type: "int", value: 1, version: 1}}};
+      if (kind === "hc/settings") return {settings: {
+        key: {label: "合成設定", topic: "事業所情報", type: "int", value: 1, version: 1},
+        other: {label: "訪問時間", topic: "訪問予定", type: "int", value: 10, version: 2},
+        same: {label: "代表電話", topic: "事業所情報", type: "str", value: "", version: 3},
+      }};
       if (kind !== "hc/install-settings") return {items: [], more: false};
       reads.push({...params});
       if (readFailure) {const error = readFailure; readFailure = null; throw error;}
@@ -438,7 +442,26 @@ async function checkInstallSettings() {
       await run("showOfficeSettings()");
       assert.equal(open(), null, "a selected operator, viewer or restricted session cannot open installation settings");
       assert.equal(panel(), null);
+      const search = hc.page.querySelector(".settings-find");
+      const found = hc.page.querySelector(".settings-matches");
+      const jump = hc.page.querySelector(".settings-index").querySelector("select");
+      assert.doesNotMatch(content(jump), /文書の表し方/);
+      search.value = "文書の表し方";
+      search.oninput();
+      assert.equal(found.querySelector("button"), null, "a hidden card is not a search destination");
+      search.oncompositionstart();
+      search.value = "電話";
+      search.oninput({isComposing: true});
+      assert.equal(found.hidden, true);
+      search.oncompositionend();
+      assert.match(content(found), /事業所情報　代表電話/);
+      assert.match(content(jump), /事業所情報.*訪問予定/s);
+      assert.equal([...jump.querySelectorAll("option")].filter(item => item.textContent === "事業所情報").length, 1);
     }
+    Object.assign(hc, admin, {resident: false, user: null, meta: {...admin.meta, write_level: "read_only"}});
+    await run("showOfficeSettings()");
+    assert.equal(hc.page.querySelector(".settings-form").querySelector("input").disabled, true);
+    assert.match(content(hc.page), /閲覧専用/);
     Object.assign(hc, admin);
     await run("showOfficeSettings()");
     assert.equal(open().tagName, "button");
@@ -489,11 +512,24 @@ async function checkInstallSettings() {
     await sending; await settle();
     assert.deepEqual(reads, [{}, {section: "dictionary"}, {}], "read the new settings after the receipt");
     assert.match(content(panel()), /保存後の設定を取得できません/);
+    const held = teamBox().closest(".install-section");
+    assert.ok(run("changedEditors").has(held) && held.dataset.unsaved && held.querySelector("fieldset").disabled);
     const again = teamBox().closest(".install-section").onsubmit({preventDefault() {}});
     await settle();
     assert.equal(posts.length, 1, "a failed refresh after approval must not repeat the approved change");
     await again;
+    team = false; // The inbox has a receipt but the write to the file is still outstanding.
     await button(panel(), "もう一度読み込む").onclick(); await settle();
+    assert.match(content(held), /現在の設定と一致しません/);
+    assert.ok(run("changedEditors").has(held) && held.dataset.unsaved && held.querySelector("fieldset").disabled);
+    assert.equal(teamBox().checked, true);
+    assert.match(open().textContent, /未保存/);
+    await button(held, "入力を元に戻す").onclick();
+    await held.onsubmit({preventDefault() {}});
+    assert.equal(posts.length, 1, "an applied receipt with the old value must not permit a duplicate write");
+    team = true;
+    await button(held, "保存状態を確認").onclick(); await settle();
+    assert.equal(run("changedEditors").has(held), false);
     assert.deepEqual(reads.at(-1), {});
     assert.match(content(panel()), /今回の変更は保存しました/);
     await select("team");
@@ -542,6 +578,13 @@ async function checkInstallSettings() {
     await open().onclick(); await settle();
     assert.equal(panel().querySelector(".install-section"), null);
     assert.match(content(panel()), /管理者の権限/);
+    const deniedAt = reads.length;
+    await button(hc.page, "業務設定").onclick();
+    assert.ok(panel().hidden);
+    await open().onclick(); await settle();
+    assert.equal(panel().hidden, false);
+    assert.match(content(panel()), /管理者の権限/);
+    assert.equal(reads.length, deniedAt, "switching back after denial keeps the notice without a retry");
     await run("showOfficeSettings()");
     await open().onclick(); await select("team");
     edit(teamBox(), false);

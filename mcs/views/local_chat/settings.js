@@ -230,16 +230,17 @@ function officeSettingsWorkspace(current, daily, links, controls, stamp) {
   const host = el("div", null, "settings-workspace");
   const bar = el("div", null, "settings-bar");
   const choices = links.filter(([label, node]) => label && node);
-  const jump = pickList([["", "項目へ移動"], ...choices.map(([label], i) => [String(i), label])]);
+  const jump = pickList([["", "項目へ移動"]]);
   jump.setAttribute("aria-label", "設定の項目へ移動");
   const search = el("input", null, "settings-find", {type: "search", autocomplete: "off",
     placeholder: "設定名で探す", "aria-label": "業務設定を検索"});
   const found = el("div", null, "settings-matches", {hidden: true});
   const dailyTools = el("div", null, "settings-index", search, jump);
   const groups = el("div", null, "settings-choices", {role: "group", "aria-label": "設定の種類"});
+  const available = node => !node.hidden && !node.closest("[hidden]");
   function go(node) {
-    if (!current() || !node?.isConnected || daily.hidden) return;
-    const summary = node.tagName === "DETAILS";
+    if (!current() || !node?.isConnected || daily.hidden || !available(node)) return;
+    const summary = node.tagName.toLowerCase() === "details";
     if (summary) node.open = true;
     const target = summary ? node.querySelector("summary") : node;
     const focus = target.disabled ? target.closest(".settings-row") : target;
@@ -254,25 +255,46 @@ function officeSettingsWorkspace(current, daily, links, controls, stamp) {
     jump.value = "";
     go(target);
   };
-  const names = [...controls.values()].map(({control, meta}) => [meta.label, control]);
+  const names = [...controls.values()].map(({control, meta}) => [meta.label, control, meta.topic]);
   const results = [...names, ...choices];
   const normalize = value => String(value).normalize("NFKC").trim().toLocaleLowerCase("ja");
+  let composing = false;
   function find() {
+    if (composing || daily.hidden) return;
     const phrase = normalize(search.value);
     found.hidden = !phrase;
     found.replaceChildren();
     if (!phrase) return;
-    const hits = results.filter(([label]) => normalize(label).includes(phrase));
+    const hits = results.filter(([label, target]) => available(target) && normalize(label).includes(phrase));
     found.append(el("span", hits.length ? hits.length + "件" : "該当する設定はありません。", "hc-quiet", {role: "status"}));
-    for (const [label, target] of hits) {
-      found.append(el("button", label, "text-button", {type: "button", onclick: () => {
+    for (const [label, target, topic] of hits) {
+      found.append(el("button", topic ? topic + "　" + label : label, "text-button", {type: "button", onclick: () => {
+        if (!available(target)) {find(); return;}
         search.value = ""; find(); go(target);
       }}));
     }
   }
-  search.oninput = find;
+  // Some cards appear only when their own read completes. They must be
+  // reachable then, but never offer a jump to an unavailable section.
+  function refreshIndex() {
+    if (daily.hidden) return;
+    const options = choices.flatMap(([label, target], i) =>
+      available(target) ? [el("option", label, "", {value: String(i)})] : []);
+    jump.replaceChildren(el("option", "項目へ移動", "", {value: ""}), ...options);
+    jump.value = "";
+    find();
+  }
+  refreshIndex();
+  if (typeof MutationObserver !== "undefined") {
+    const visibility = new MutationObserver(refreshIndex);
+    for (const [, node] of choices) visibility.observe(node, {attributes: true, attributeFilter: ["hidden"]});
+    current.signal?.addEventListener("abort", () => visibility.disconnect(), {once: true});
+  }
+  search.oncompositionstart = () => {composing = true; found.hidden = true;};
+  search.oncompositionend = () => {composing = false; find();};
+  search.oninput = event => {if (!event?.isComposing) find();};
   search.onkeydown = event => {
-    if (event.key === "Enter" && !event.isComposing) {
+    if (event.key === "Enter" && !composing && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault(); found.querySelector("button")?.click();
     }
   };
@@ -283,7 +305,7 @@ function officeSettingsWorkspace(current, daily, links, controls, stamp) {
     const setup = el("button", "導入・運用", "button settings-install-open", {type: "button", "aria-pressed": "false"});
     const showDaily = () => {
       daily.hidden = dailyTools.hidden = false;
-      found.hidden = !normalize(search.value);
+      refreshIndex();
       admin.box.hidden = true;
       work.textContent = "業務設定";
       work.setAttribute("aria-pressed", "true");
@@ -324,6 +346,7 @@ async function showOfficeSettings(savedKey = null) {
     return;
   }
   const isAdmin = hc.resident ? hc.staffAdmin === true : staffCanManage();
+  const canEdit = isAdmin && canWriteNonclinical();
   const history = isAdmin ? null : {admin_required: true};
   const settings = data.settings;
   hc.meta.visit_default = data.visit_default;
@@ -340,6 +363,8 @@ async function showOfficeSettings(savedKey = null) {
     intro.append(el("p", "閲覧専用で表示しています。設定を変更するには、管理者の操作者を選んでください。", "state-note"), operatorPrompt());
   } else if (!isAdmin) {
     intro.append(el("p", "閲覧専用で表示しています。設定を変更できるのは管理者のみです。", "state-note"));
+  } else if (!canEdit) {
+    intro.append(el("p", "閲覧専用で表示しています。設定の変更は、書き込みができる画面から行ってください。", "state-note"));
   }
   const exportBtn = el("button", "設定をJSONで書き出す", "button", {
     type: "button",
@@ -354,20 +379,24 @@ async function showOfficeSettings(savedKey = null) {
   const byModule = new Map();
   for (const [key, meta] of Object.entries(settings)) {
     const mod = meta.module || "core";
-    if (!byModule.has(mod)) byModule.set(mod, []);
-    byModule.get(mod).push([key, meta]);
+    if (!byModule.has(mod)) byModule.set(mod, new Map());
+    const topics = byModule.get(mod), topic = meta.topic || "";
+    if (!topics.has(topic)) topics.set(topic, []);
+    topics.get(topic).push([key, meta]);
   }
 
   const cards = [];
   const links = [];
-  for (const [mod, entries] of byModule) {
+  // Keep the controls map in display order: the draft identity must list
+  // exactly the editable keys in the same order as their form fields.
+  for (const [mod, topics] of byModule) for (const [topic, entries] of topics) {
     const list = el("div", null, "settings-list");
     for (const [key, entry] of entries) {
       // The schema returns 7 even before the office has ever selected a lead time.
       // Keep the original metadata for export. A blank here means no change, never a null write.
       const meta = key === TASK_DUE_SETTING && entry.version === 0 ? {...entry, value: null, nullable: true} : entry;
       const residentBlocked = Boolean(meta.resident_required && !hc.resident);
-      const editable = isAdmin && !residentBlocked;
+      const editable = canEdit && !residentBlocked;
       const control = settingControl(key, meta, !editable);
       const input = el("div", null, "settings-input", control);
       let unset = null;
@@ -411,23 +440,24 @@ async function showOfficeSettings(savedKey = null) {
       list.append(row);
     }
     const label = hc.meta.modules?.find(({name}) => name === mod)?.label || "その他の";
-    const group = card(label + "設定", [list], {wide: true});
+    const title = topic || label + "設定";
+    const group = card(title, [list], {wide: true, actions: topic ? [chip(label + "設定", "muted")] : []});
     cards.push(group);
-    links.push([label + "設定", group.querySelector("h3")]);
+    links.push([title, group.querySelector("h3")]);
   }
 
   const saveBtn = el("button", "変更を確認して保存", "button button-primary", {type: "submit", disabled: true});
   const resetBtn = el("button", "入力を元に戻す", "button", {type: "button", disabled: true});
   const feedback = el("p", null, "state-note", {role: "status", tabIndex: -1});
   const formBar = el("div", null, "hc-actions settings-actions", feedback, jump, saveBtn, resetBtn);
-  actions.controls.append(intro, problems.summary, ...cards, ...(isAdmin ? [formBar] : []));
+  actions.controls.append(intro, problems.summary, ...cards, ...(canEdit ? [formBar] : []));
 
   const resetGuard = guardForm(form, "事業所の設定", dirty => {
     feedback.textContent = "";
     saveBtn.disabled = !dirty;
     resetBtn.disabled = !dirty;
   });
-  if (isAdmin) bindEditorDraft(form, ["officeSettings", [...controls]
+  if (canEdit) bindEditorDraft(form, ["officeSettings", [...controls]
     .filter(([, item]) => item.editable && !item.meta.security_sensitive).map(([key, item]) => [key, item.meta.version])]);
 
   resetBtn.onclick = () => {
@@ -454,7 +484,7 @@ async function showOfficeSettings(savedKey = null) {
 
   form.onsubmit = async event => {
     event.preventDefault();
-    if (!isAdmin || actions.controls.disabled) return;
+    if (!canEdit || !canWriteNonclinical() || actions.controls.disabled) return;
     feedback.textContent = "";
     const changes = [];
     const diffFields = [];

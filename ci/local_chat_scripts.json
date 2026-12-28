@@ -3556,6 +3556,7 @@
      "hcMain",
      "hcScreen",
      "markPatient",
+     "setScreen",
      "shiftDay",
      "siteToday"
     ],
@@ -3943,6 +3944,7 @@
      "bindEditorDraft"
     ],
     "record_forms.js": [
+     "canWriteNonclinical",
      "changedField",
      "formProblems",
      "guardForm",
