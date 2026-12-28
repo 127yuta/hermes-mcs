@@ -1027,3 +1027,88 @@ def test_cli_entrypoint_contract_and_no_path_or_transcript_leak(tmp_path, capsys
     err_doc = json.loads(bad_proc.stderr)
     assert err_doc["ok"] is False
     assert err_doc["error_code"] == "bad_arguments"
+
+
+def test_host_lock_exclusion_recovery_recheck_and_public_sanitization(tmp_path):
+    """ホスト排他・復元待ち再評価・エラー/表示名/機器情報の公開サニタイズを検証する。"""
+    import fcntl
+    import homecare_audio_locks as audio_locks
+
+    # 1. 表示名や機器情報にパス・秘密値を含む計画は拒否される。
+    bad_cands = bench.default_series_candidates()[:1]
+    bad_cands[0]["display_name"] = "候補 /Users/secret/model.bin"
+    with pytest.raises(ValueError, match="bad_plan"):
+        _default_plan(candidates=bad_cands, warm_repeats=0)
+    with pytest.raises(ValueError, match="bad_plan"):
+        bench.build_series_plan(
+            candidates=bench.default_series_candidates()[:1],
+            device_profile={"host": "/Users/secret/path"},
+            warm_repeats=0,
+        )
+
+    # 2. 別 run がホスト排他を保持している間は別 run_id でも保留される。
+    plan = _default_plan(candidates=bench.default_series_candidates()[:1], warm_repeats=0)
+    synth, _ = _make_fixed_pcm_synthesizer()
+    base_runner, _ = _make_baseline_asr_runner()
+    host_lock_path = tmp_path / "data" / audio_locks.AUDIO_HOST_LOCK_NAME
+    host_lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(host_lock_path, "wb") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            res_busy = bench.run_series(
+                tmp_path,
+                "run-host-busy",
+                plan,
+                pcm_synthesizer=synth,
+                baseline_asr_runner=base_runner,
+                candidate_runner=lambda ctx: {
+                    "ok": True,
+                    "hyp_segments": _hyp_from_baseline(ctx["baseline_asr_output"], ctx["candidate"]["diarizer_profile"]),
+                },
+                load_observer=_ok_load_observer(),
+                disk_free_fn=lambda _p: 10 * 1024**3,
+            )
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+    assert res_busy["state"]["outcome"] == "deferred"
+    assert res_busy["state"]["error_code"] == audio_locks.DEFER_BUSY
+    assert res_busy["state"]["succeeded"] is False
+
+    # 3. ランナーが秘密値・パス混入の error_code を返しても公開状態には既知コードのみ出す。
+    res_leak = bench.run_series(
+        tmp_path,
+        "run-sanitize-err",
+        plan,
+        pcm_synthesizer=synth,
+        baseline_asr_runner=lambda _ctx: {"ok": False, "error_code": "/Users/secret/hf_1234567890 failed"},
+        load_observer=_ok_load_observer(),
+        disk_free_fn=lambda _p: 10 * 1024**3,
+    )
+    pub = bench.public_status_view(res_leak["state"])
+    serialized = json.dumps(pub, ensure_ascii=False)
+    assert "/Users/secret" not in serialized
+    assert "hf_1234567890" not in serialized
+    assert pub["baseline_asr"]["error_code"] == "audio_stage_failed"
+
+    # 4. finished + recovery_required=True の run を reconcile_run で再評価して復旧できる。
+    res_unrel = bench.run_series(
+        tmp_path,
+        "run-recheck-recovery",
+        plan,
+        pcm_synthesizer=synth,
+        baseline_asr_runner=base_runner,
+        candidate_runner=lambda ctx: {
+            "ok": True,
+            "hyp_segments": _hyp_from_baseline(ctx["baseline_asr_output"], ctx["candidate"]["diarizer_profile"]),
+        },
+        load_observer=_ok_load_observer(),
+        disk_free_fn=lambda _p: 10 * 1024**3,
+        release_verifier=lambda: (False, "audio_release_pending"),
+    )
+    assert res_unrel["state"]["phase"] == "finished"
+    assert res_unrel["state"]["recovery_required"] is True
+    assert res_unrel["state"]["recovery_verified"] is False
+    rechecked = bench.reconcile_run(tmp_path, "run-recheck-recovery", release_verifier=lambda: (True, None))
+    assert rechecked["recovery_verified"] is True
+    assert rechecked["recovery_required"] is False
+    assert rechecked["succeeded"] is False

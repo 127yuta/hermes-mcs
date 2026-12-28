@@ -22,6 +22,7 @@ import homecare_catalog
 import homecare_inference_contract as contract
 import homecare_links as links
 import homecare_records as records
+import homecare_store as store
 import homecare_transcription as transcription
 import homecare_visits as visits
 from homecare_store import transaction
@@ -385,7 +386,7 @@ def env(db, tmp_path, monkeypatch):
     )
     entry_none, digest_none = _make_candidate_entry(
         root, entry_id="none-a", generation_id="g-none-a", diarizer_method="none",
-        weights_bytes=b"asr-weights-none",
+        weights_bytes=b"asr-weights-a",
     )
 
     rec_diar = _approve_config(
@@ -541,14 +542,20 @@ def test_simultaneous_tick_prevents_concurrent_processing(env):
 
     second_result: list[object] = []
 
+    db_path = db.execute("PRAGMA database_list").fetchone()["file"]
+
     def worker_one():
-        pipeline.run_one_v2(
-            db,
-            root=root,
-            stage_runner=blocking_runner,
-            now_fn=lambda: NOW_BASE + 10,
-            criteria_path=env["criteria_path"],
-        )
+        t_db = store.connect(db_path, REGISTRY.modules, migrate=False)
+        try:
+            pipeline.run_one_v2(
+                t_db,
+                root=root,
+                stage_runner=blocking_runner,
+                now_fn=lambda: NOW_BASE + 10,
+                criteria_path=env["criteria_path"],
+            )
+        finally:
+            t_db.close()
 
     t1 = threading.Thread(target=worker_one)
     t1.start()
@@ -1021,3 +1028,82 @@ def test_defer_limit_stops_retrying_without_incrementing_failure_count(env):
     assert r2["defer_count"] == 2 and r2["failure_count"] == 0
     assert db.execute("SELECT stage,failure_count,defer_count FROM visit_transcript_jobs WHERE audio_id=?", (audio_id,)).fetchone()[:3] == ("failed", 0, 2)
 
+
+def test_diarization_withdrawal_with_mismatched_none_asr_reruns_or_rejects(env):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    # 異なる ASR 重みを持つ none 構成を独立承認し、旧 none 受領記録を置き換える。
+    (root / approval.RECEIPTS_DIR_REL / f"{env['rec_none'].report_digest}.json").unlink()
+    entry_none_diff, digest_none_diff = _make_candidate_entry(
+        root, entry_id="none-diff", generation_id="g-none-diff", diarizer_method="none",
+        weights_bytes=b"asr-weights-different",
+    )
+    criteria_path = env["criteria_path"]
+    level = json.loads(criteria_path.read_text(encoding="utf-8"))[approval.CODE_V2]
+    _approve_config(
+        root, criteria_path, level,
+        config_digest=digest_none_diff, diarizer_mode="none", activate=False,
+    )
+    reg_doc = json.loads((root / reg.V2_REGISTRY_REL).read_text(encoding="utf-8"))
+    reg_doc["candidates"].append(entry_none_diff)
+    _write_registry(root, reg_doc["candidates"])
+
+    visit_id = _new_visit(db, actor, patient)
+    audio_id = _record_audio(db, actor, visit_id)
+    assert pipeline.enqueue_v2(db, audio_id, root=root, now=NOW_BASE + 5, criteria_path=criteria_path) is True
+
+    base = _standard_stage_runner()
+
+    def withdraw_just_before_save(stage: str, ctx: pipeline.StageContext) -> pipeline.StageOutput:
+        out = base(stage, ctx)
+        if stage == "align":
+            _revoke_diarization_consent(db, actor, patient, expected_version=1)
+        return out
+
+    res = pipeline.run_one_v2(
+        db, root=root, stage_runner=withdraw_just_before_save,
+        now_fn=lambda: NOW_BASE + 10, criteria_path=criteria_path,
+    )
+    assert res is not None and res["status"] == "failed"
+    assert res["reason"] == "diarization_withdrawn_asr_mismatch"
+    assert db.execute("SELECT state FROM visit_transcripts WHERE audio_id=?", (audio_id,)).fetchone()[0] == "failed"
+    assert db.execute("SELECT count(*) FROM visit_transcript_segments WHERE audio_id=?", (audio_id,)).fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM visit_transcript_diarizations WHERE audio_id=?", (audio_id,)).fetchone()[0] == 0
+
+
+def test_diarization_withdrawal_during_diarize_aborts_is_current(env):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    visit_id = _new_visit(db, actor, patient)
+    audio_id = _record_audio(db, actor, visit_id)
+    assert pipeline.enqueue_v2(db, audio_id, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+
+    base = _standard_stage_runner()
+    observed_current: list[bool] = []
+
+    def check_current_during_diarize(stage: str, ctx: pipeline.StageContext) -> pipeline.StageOutput:
+        if stage == "diarize":
+            observed_current.append(ctx.is_current())
+            _revoke_diarization_consent(db, actor, patient, expected_version=1)
+            observed_current.append(ctx.is_current())
+            if not ctx.is_current():
+                raise isolation.AudioStageTimeout("audio_cancelled", stage="diarize")
+        return base(stage, ctx)
+
+    res = pipeline.run_one_v2(
+        db, root=root, stage_runner=check_current_during_diarize,
+        now_fn=lambda: NOW_BASE + 10, criteria_path=env["criteria_path"],
+    )
+    assert observed_current == [True, False]
+    assert res is not None and res["status"] == "ready"
+    assert res["diarization_state"] == "withdrawn"
+    assert db.execute("SELECT model_digest FROM visit_transcripts WHERE audio_id=?", (audio_id,)).fetchone()[0] == env["digest_none"]
+
+
+def test_v2_retryable_checks_eligibility_and_state(env):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    visit_id = _new_visit(db, actor, patient)
+    audio_id = _record_audio(db, actor, visit_id)
+    assert pipeline.retryable_v2(db, audio_id, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+    assert pipeline.retryable_v2(db, 999999, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is False
+    # 同意撤回後は retryable=False。
+    _revoke_recording_consent(db, actor, patient, expected_version=1)
+    assert pipeline.retryable_v2(db, audio_id, root=root, now=NOW_BASE + 6, criteria_path=env["criteria_path"]) is False

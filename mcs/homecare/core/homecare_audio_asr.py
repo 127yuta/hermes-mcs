@@ -572,7 +572,8 @@ def _normalize_actual_device(raw: Any) -> tuple[str, bool]:
     if cleaned == "cpu":
         return "cpu", True
     if cleaned == "ane":
-        return "ane", True
+        # ANE 使用は自己申告だけでは確認済みにしない（未確認扱い）。
+        return "ane", False
     return "unverified", False
 
 
@@ -720,7 +721,7 @@ def _split_long_span(
                     continue
                 if f_start >= hard_end:
                     break
-                if best_peak is None or peak < best_peak:
+                if best_peak is None or peak <= best_peak:
                     best_peak = peak
                     split_at = min(hard_end, max(cur + 1, f_end))
         if split_at <= cur:
@@ -1194,24 +1195,72 @@ def check_production_asr_gate(
     root: Path | str,
     candidate_spec: AsrCandidateSpec,
     *,
+    config_digest: str | None = None,
     diarizer_mode: str = "none",
     criteria_path: Path | None = None,
     now: float | None = None,
+    macos_version: str | None = None,
+    arch: str | None = None,
 ) -> tuple[bool, str]:
-    """本番起動前に事前配置・承認が対象候補の指紋と一致するか検証する。"""
+    """本番起動前に構成台帳の全工程指紋・配置実体・承認が対象候補と一致するか検証する。"""
     if not candidate_spec.supported:
         return False, candidate_spec.unsupported_reason or "unsupported_runtime_deferred"
-    digest = candidate_spec.config_digest()
-    readiness = audio_approval.check_v2_readiness(
-        root,
-        config_digest=digest,
-        diarizer_mode=diarizer_mode,
-        criteria_path=criteria_path,
-        now=now,
+    if config_digest is not None and (type(config_digest) is not str or not _SHA256_RE.fullmatch(config_digest)):
+        raise ValueError("invalid_fields")
+
+    root_path = Path(root)
+    inspection = audio_registry.inspect(
+        root_path,
+        verify_hashes=True,
+        macos_version=macos_version,
+        arch=arch,
     )
-    if not readiness.ready:
+    if inspection.registry_broken or not inspection.registry_present:
         return False, "unapproved_or_unstaged"
-    return True, ""
+
+    def _matches_spec(cand: audio_registry.AudioCandidate) -> bool:
+        if cand.status != audio_registry.STATUS_AVAILABLE:
+            return False
+        if cand.diarizer.get("method") != diarizer_mode:
+            return False
+        asr_block = cand.asr or {}
+        if asr_block.get("method") != candidate_spec.candidate_id:
+            return False
+        if asr_block.get("quantization") != candidate_spec.quantization:
+            return False
+        if asr_block.get("runtime_version") != candidate_spec.runtime_version:
+            return False
+        return True
+
+    if config_digest is not None:
+        cand = inspection.by_digest(config_digest)
+        if cand is None or not _matches_spec(cand):
+            return False, "unapproved_or_unstaged"
+        target_digests = [cand.config_digest]
+    else:
+        target_digests = [c.config_digest for c in inspection.candidates if _matches_spec(c)]
+        if not target_digests:
+            return False, "unapproved_or_unstaged"
+
+    for digest in target_digests:
+        entity_ok, _reason = audio_registry.verify_runtime_entity(
+            root_path,
+            digest,
+            macos_version=macos_version,
+            arch=arch,
+        )
+        if not entity_ok:
+            continue
+        readiness = audio_approval.check_v2_readiness(
+            root_path,
+            config_digest=digest,
+            diarizer_mode=diarizer_mode,
+            criteria_path=criteria_path,
+            now=now,
+        )
+        if readiness.ready:
+            return True, ""
+    return False, "unapproved_or_unstaged"
 
 
 def run_asr(
@@ -1301,10 +1350,13 @@ def run_asr(
     config_digest = spec.config_digest()
 
     if speech_spans is not None:
-        pcm_digest = payload_hash({
-            "synthetic_spans": [[s, e] for s, e in speech_spans],
-            "total_samples": total_samples,
-        })
+        if pcm_source is not None or read_samples is not None:
+            pcm_digest, _raw_nonzero = _sha256_pcm(pcm_source, total_samples, read_samples=read_samples)
+        else:
+            pcm_digest = payload_hash({
+                "synthetic_spans": [[s, e] for s, e in speech_spans],
+                "total_samples": total_samples,
+            })
         plans, skipped_silence, nonzero = plan_speech_chunks(
             pcm_source,
             total_samples,
@@ -1403,14 +1455,15 @@ def run_asr(
 
         if stage_runner is not None:
             reply = stage_runner(plan, chunk_pcm, spec)
+            chunk_devices: list[tuple[str, bool]] = []
             if isinstance(reply, Mapping):
                 if reply.get("error_code"):
                     raise AudioCandidateError(str(reply["error_code"]))
                 raw_rows = reply.get("segments")
                 if "actual_device" in reply:
-                    observed_devices.append(_normalize_actual_device(reply.get("actual_device")))
+                    chunk_devices.append(_normalize_actual_device(reply.get("actual_device")))
                 elif "device" in reply:
-                    observed_devices.append(_normalize_actual_device(reply.get("device")))
+                    chunk_devices.append(_normalize_actual_device(reply.get("device")))
             else:
                 raw_rows = reply
             if type(raw_rows) is not list:
@@ -1420,7 +1473,10 @@ def run_asr(
                 raise AudioAsrError("nonzero_pcm_empty_response")
             for row in raw_rows:
                 if isinstance(row, Mapping) and "device" in row:
-                    observed_devices.append(_normalize_actual_device(row.get("device")))
+                    chunk_devices.append(_normalize_actual_device(row.get("device")))
+            if not chunk_devices:
+                chunk_devices.append(("unverified", False))
+            observed_devices.extend(chunk_devices)
             chunk_outputs.append((plan, raw_rows))
         else:
             assert command_for_chunk is not None
@@ -1451,9 +1507,13 @@ def run_asr(
                     raise AudioAsrError("nonzero_pcm_empty_response") from exc
                 raise
             total_output_bytes += out_bytes
+            chunk_devices = []
             for row in rows:
                 if "device" in row:
-                    observed_devices.append(_normalize_actual_device(row.get("device")))
+                    chunk_devices.append(_normalize_actual_device(row.get("device")))
+            if not chunk_devices:
+                chunk_devices.append(("unverified", False))
+            observed_devices.extend(chunk_devices)
             chunk_outputs.append((plan, rows))
 
     if not current():
@@ -2204,7 +2264,11 @@ def run_forced_alignment(
                     abs_end = window.window_start_sample + local_end
 
             if not reason_bad and abs_start is not None and abs_end is not None:
-                if abs_start < prev_aligned_end or abs_end > total_samples:
+                seg_start_s = tok["segment_start_sample"]
+                seg_end_s = tok["segment_end_sample"]
+                if not (seg_start_s <= abs_start < abs_end <= seg_end_s):
+                    reason_bad = "out_of_segment_bounds"
+                elif abs_start < prev_aligned_end or abs_end > total_samples:
                     reason_bad = "non_monotonic"
                 elif (pcm_source is not None or read_samples is not None) and not isolation.span_has_nonzero(
                     pcm_source,
@@ -2420,6 +2484,32 @@ def compare_asr_candidates(
     # 条件一致チェック（PCM・分割・時刻補正・話者構成・OS/アーキテクチャ・常駐前後）。
     if baseline_condition != candidate_condition:
         return _non_comparable("uncomparable", "condition_mismatch")
+
+    # 実入力・実結果の指紋、候補 ID・構成指紋、常駐状態の整合を照合する。
+    base_pcm = baseline_result.auxiliary.get("pcm_sha256")
+    cand_pcm = candidate_result.auxiliary.get("pcm_sha256")
+    if (
+        not base_pcm
+        or not cand_pcm
+        or base_pcm != baseline_condition.pcm_sha256
+        or cand_pcm != candidate_condition.pcm_sha256
+        or base_pcm != cand_pcm
+    ):
+        return _non_comparable("uncomparable", "condition_mismatch")
+
+    base_residency = baseline_result.auxiliary.get("residency_state")
+    cand_residency = candidate_result.auxiliary.get("residency_state")
+    if (
+        base_residency != baseline_condition.residency_state
+        or cand_residency != candidate_condition.residency_state
+    ):
+        return _non_comparable("uncomparable", "condition_mismatch")
+
+    if candidate_spec is not None:
+        res_cid = str(candidate_result.auxiliary.get("candidate_id", ""))
+        res_digest = str(candidate_result.auxiliary.get("config_digest", ""))
+        if res_cid != candidate_spec.candidate_id or res_digest != candidate_spec.config_digest():
+            return _non_comparable("uncomparable", "condition_mismatch")
 
     # 実行デバイス実績の一致確認（未確認やデバイス差での比較を禁止する）。
     base_dev = baseline_result.auxiliary.get("actual_device", "unverified")

@@ -169,7 +169,8 @@ def write_transcribe(db, body, op, ctx):
             raise ValueError("not_found")
         if "expected_version" not in body or body["expected_version"] != row["version"]:
             raise Conflict("version_conflict")
-        if row["state"] not in (None, "failed") or not transcription.enqueue(db, audio_id):
+        if row["state"] not in (None, "failed") or not transcription.enqueue(
+                db, audio_id, retry=(row["state"] == "failed")):
             raise Conflict("audio_not_allowed")
         audit(db, actor, "audio.transcribe", audio_id, None, {"visit_id": visit_id})
     return {"audio_id": audio_id, "queued": True}

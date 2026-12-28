@@ -110,6 +110,12 @@ RUN_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 TOKEN_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _URL_SCHEME_RE = re.compile(r"(?:https?|ftp|ssh|file)://", re.IGNORECASE)
+_PATH_SEP_RE = re.compile(r"[/\\]")
+_SECRET_OR_PATH_RE = re.compile(
+    r"(?:^|\s)[/~]|[A-Za-z]:\\|\bhf_[A-Za-z0-9]{6,}|\bsk-[A-Za-z0-9]{6,}|"
+    r"Bearer\s+\S+|\b(?:token|secret|api_key|password)\s*[:=]",
+    re.IGNORECASE,
+)
 
 FORBIDDEN_PLAN_KEYS = frozenset({
     "audio_path", "audio_file", "wav_path", "wav_file", "pcm_path", "pcm_file",
@@ -151,6 +157,19 @@ def _safe_error_code(exc: BaseException, default: str = "audio_stage_failed") ->
     return default
 
 
+def _sanitize_error_code_str(raw: Any, default: str = "audio_stage_failed") -> str:
+    """ランナーや状態由来のエラー文字列を既知エラーコードのみへ制限し、パス・秘密値の漏洩を防ぐ。"""
+    if type(raw) is str and raw in error_codes.KNOWN_ERROR_CODES:
+        return raw
+    return default
+
+
+def _has_unsafe_text(value: str) -> bool:
+    if "\x00" in value or _URL_SCHEME_RE.search(value) or _PATH_SEP_RE.search(value) or _SECRET_OR_PATH_RE.search(value):
+        return True
+    return any(ord(ch) < 32 for ch in value)
+
+
 def _is_finite_number(value: Any) -> bool:
     return type(value) in (int, float) and math.isfinite(value)
 
@@ -167,6 +186,8 @@ def _sanitize_label(value: Any, *, max_len: int = 80) -> str:
     if type(value) is not str:
         return ""
     cleaned = " ".join(value.strip().split())
+    if not cleaned or _has_unsafe_text(cleaned):
+        return ""
     return cleaned[:max_len]
 
 
@@ -372,7 +393,7 @@ def check_condition_compatibility(
 def _normalize_device_profile(raw: Any) -> dict[str, Any] | str:
     if isinstance(raw, str):
         cleaned = raw.strip()
-        if not cleaned or len(cleaned) > 64 or _URL_SCHEME_RE.search(cleaned):
+        if not cleaned or len(cleaned) > 64 or _has_unsafe_text(cleaned):
             raise ValueError("bad_plan")
         return cleaned
     if type(raw) is not dict or not raw or len(raw) > 32:
@@ -385,7 +406,7 @@ def _normalize_device_profile(raw: Any) -> dict[str, Any] | str:
             raise ValueError("bad_plan")
         if isinstance(v, float) and not math.isfinite(v):
             raise ValueError("bad_plan")
-        if isinstance(v, str) and (not v.strip() or len(v) > 64 or _URL_SCHEME_RE.search(v)):
+        if isinstance(v, str) and (not v.strip() or len(v) > 64 or _has_unsafe_text(v.strip())):
             raise ValueError("bad_plan")
         out[k] = v.strip() if isinstance(v, str) else v
     return out
@@ -443,7 +464,10 @@ def _normalize_candidate(raw: Any) -> dict[str, Any]:
     else:
         unmeasurable_reason = None
 
-    display_name = _sanitize_label(raw.get("display_name", cid)) or cid
+    raw_display = raw.get("display_name", cid)
+    if type(raw_display) is not str or _has_unsafe_text(raw_display):
+        raise ValueError("bad_plan")
+    display_name = _sanitize_label(raw_display) or cid
     config_digest = raw.get("config_digest")
     if config_digest is None:
         config_digest = payload_hash({
@@ -754,7 +778,60 @@ def _cleanup_scoped_work_dir(run_dir: Path, expected_run_id: str) -> tuple[bool,
     return True, removed
 
 
-def _default_release_verifier() -> tuple[bool, str | None]:
+def _is_pgid_alive(pgid: int) -> bool:
+    if type(pgid) is not int or pgid <= 0:
+        return False
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _is_audio_host_lock_busy(root_path: Path) -> bool:
+    lock_path = root_path / "data" / audio_locks.AUDIO_HOST_LOCK_NAME
+    if not lock_path.exists() or lock_path.is_symlink():
+        return False
+    fd = safe_io.open_lock_file(str(lock_path))
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def _try_acquire_audio_host_file_lock(root_path: Path) -> int | None:
+    data_dir = root_path / "data"
+    safe_io.make_private_dirs(data_dir)
+    if data_dir.is_symlink():
+        raise ValueError("symlink_rejected")
+    lock_path = data_dir / audio_locks.AUDIO_HOST_LOCK_NAME
+    if lock_path.is_symlink():
+        raise ValueError("symlink_rejected")
+    fd = safe_io.open_lock_file(str(lock_path))
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _default_release_verifier(
+    *,
+    root_path: Path | None = None,
+    run_dir: Path | None = None,
+    check_host_lock: bool = False,
+) -> tuple[bool, str | None]:
     try:
         import homecare_audio_isolation as isolation
         with isolation._ACTIVE_LOCK:
@@ -762,21 +839,273 @@ def _default_release_verifier() -> tuple[bool, str | None]:
                 return False, "audio_release_pending"
     except ImportError:
         pass
+    if run_dir is not None:
+        wm_path = run_dir / WORK_DIRNAME / WORK_MANIFEST_FILENAME
+        if wm_path.exists() and not wm_path.is_symlink():
+            try:
+                wm = _read_private_json_file(wm_path, MAX_WORK_MANIFEST_BYTES)
+            except (OSError, ValueError, TypeError, RecursionError):
+                return False, "audio_release_pending"
+            if isinstance(wm, dict):
+                child_pgid = wm.get("child_pgid")
+                if type(child_pgid) is int and child_pgid > 0 and child_pgid != os.getpgrp():
+                    if _is_pgid_alive(child_pgid):
+                        return False, "audio_release_pending"
+    if check_host_lock and root_path is not None and _is_audio_host_lock_busy(root_path):
+        return False, "audio_release_pending"
     return True, None
 
 
-def _check_release(release_verifier: Callable[[], Any] | None) -> tuple[bool, str | None]:
-    fn = _default_release_verifier if release_verifier is None else release_verifier
+def _check_release(
+    release_verifier: Callable[[], Any] | None,
+    *,
+    root_path: Path | None = None,
+    run_dir: Path | None = None,
+    check_host_lock: bool = False,
+) -> tuple[bool, str | None]:
     try:
-        res = fn()
+        if release_verifier is None:
+            return _default_release_verifier(
+                root_path=root_path,
+                run_dir=run_dir,
+                check_host_lock=check_host_lock,
+            )
+        res = release_verifier()
     except Exception:  # noqa: BLE001
         return False, "audio_release_pending"
     if isinstance(res, tuple) and len(res) >= 1:
         ok = bool(res[0])
-        reason = res[1] if len(res) > 1 and isinstance(res[1], str) else (None if ok else "audio_release_pending")
+        reason = (
+            _sanitize_error_code_str(res[1], default="audio_release_pending")
+            if len(res) > 1 and isinstance(res[1], str)
+            else (None if ok else "audio_release_pending")
+        )
         return ok, reason
     ok = bool(res)
     return ok, (None if ok else "audio_release_pending")
+
+
+def build_default_runners(
+    root: str | Path,
+) -> tuple[Callable[[dict[str, Any]], dict[str, Any]], Callable[[dict[str, Any]], dict[str, Any]]]:
+    """構成台帳の検証済み実体から標準の基準 ASR / 候補比較ランナーを構築する。
+
+    対象候補の実体・実行物が導入されていない場合は ``{"ok": False, "error_code": "not_available"}`` を返し、
+    本番承認領域（``active.json`` / ``reports/`` / ``receipts/``）には一切触れない。
+    """
+    import homecare_audio_isolation as isolation
+    import homecare_audio_merge as audio_merge
+    import homecare_audio_pipeline as audio_pipeline
+    import homecare_audio_registry as audio_registry
+
+    root_path = Path(root)
+
+    def _find_candidate(config_digest: str | None = None, *, asr_profile: str | None = None, diarizer_profile: str | None = None):
+        inspection = audio_registry.inspect(root_path, verify_hashes=True)
+        if inspection.registry_broken or not inspection.registry_present:
+            return None
+        if isinstance(config_digest, str) and SHA256_RE.fullmatch(config_digest):
+            cand = inspection.by_digest(config_digest)
+            if cand is not None and cand.status == audio_registry.STATUS_AVAILABLE:
+                return cand
+        for cand in inspection.candidates:
+            if cand.status != audio_registry.STATUS_AVAILABLE:
+                continue
+            if asr_profile and asr_profile != "baseline_asr" and cand.asr.get("method") != asr_profile:
+                continue
+            if diarizer_profile == "none" and cand.diarizer.get("method") != "none":
+                continue
+            if diarizer_profile and diarizer_profile != "none" and cand.diarizer.get("method") == "none":
+                continue
+            return cand
+        return None
+
+    def _run_stage_with_candidate(
+        cand,
+        stage: str,
+        pcm_bytes: bytes,
+        total_samples: int,
+        *,
+        work_dir: Path,
+        asr_rows: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        argv = audio_pipeline._generation_stage_command(root_path, stage, cand)
+        rows, _out_bytes = isolation.run_stage(
+            stage,
+            pcm_bytes,
+            total_samples,
+            argv,
+            deadline=time.monotonic() + isolation.STAGE_LIMITS[stage].timeout_s,
+            asr_rows=asr_rows,
+            temp_root=work_dir,
+        )
+        return rows
+
+    def _baseline_asr_runner(ctx: dict[str, Any]) -> dict[str, Any]:
+        base_cfg = ctx.get("baseline_asr") or {}
+        cand = _find_candidate(asr_profile=base_cfg.get("asr_profile"))
+        if cand is None:
+            return {"ok": False, "error_code": "not_available"}
+        pcm_bytes = ctx["pcm_bytes"]
+        sample_rate = int(ctx["sample_rate"])
+        total_samples = len(pcm_bytes) // corpus.SAMPLE_WIDTH
+        work_dir = Path(ctx["work_dir"])
+        t0 = time.monotonic()
+        try:
+            asr_rows = _run_stage_with_candidate(cand, "asr", pcm_bytes, total_samples, work_dir=work_dir)
+            t_asr = time.monotonic()
+            align_rows: list[dict[str, Any]] = []
+            if cand.aligner.get("method", "none") != "none":
+                align_rows = _run_stage_with_candidate(
+                    cand, "align", pcm_bytes, total_samples, work_dir=work_dir, asr_rows=asr_rows,
+                )
+            t_align = time.monotonic()
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error_code": _safe_error_code(exc, default="not_available")}
+
+        asr_segments = [
+            {
+                "n": row["n"],
+                "start_sample": row["start_sample"],
+                "end_sample": row["end_sample"],
+                "start_sec": row["start_sample"] / sample_rate,
+                "end_sec": row["end_sample"] / sample_rate,
+                "text": row["text"],
+            }
+            for row in asr_rows
+        ]
+        return {
+            "ok": True,
+            "asr_segments": asr_segments,
+            "aligned_words": align_rows,
+            "elapsed_seconds": max(0.0, t_align - t0),
+            "stage_timings_seconds": {
+                "asr": max(0.0, t_asr - t0),
+                "align": max(0.0, t_align - t_asr),
+            },
+        }
+
+    def _candidate_runner(ctx: dict[str, Any]) -> dict[str, Any]:
+        cand_plan = ctx["candidate"]
+        sample_rate = int(ctx["sample_rate"])
+        pcm_bytes = ctx["pcm_bytes"]
+        total_samples = len(pcm_bytes) // corpus.SAMPLE_WIDTH
+        work_dir = Path(ctx["work_dir"])
+        diar_profile = cand_plan["diarizer_profile"]
+        mode = ctx["mode"]
+
+        if mode == MODE_DIARIZATION_STAGE and diar_profile == "none":
+            base_out = ctx.get("baseline_asr_output")
+            if not isinstance(base_out, dict):
+                return {"ok": False, "error_code": "not_available"}
+            hyp_segments = [
+                {
+                    "start_sec": float(seg["start_sec"]),
+                    "end_sec": float(seg["end_sec"]),
+                    "speaker": "S1",
+                    "text": str(seg["text"]),
+                }
+                for seg in base_out.get("asr_segments", [])
+            ]
+            return {
+                "ok": True,
+                "hyp_segments": hyp_segments,
+                "stage_timings_seconds": {"asr": None, "align": None, "diarize": 0.0, "merge": 0.0},
+            }
+
+        cand = _find_candidate(
+            cand_plan.get("config_digest"),
+            asr_profile=cand_plan.get("asr_profile"),
+            diarizer_profile=diar_profile,
+        )
+        if cand is None:
+            return {"ok": False, "error_code": "not_available"}
+
+        t0 = time.monotonic()
+        timings: dict[str, float | None] = {"asr": None, "align": None, "diarize": None, "merge": None}
+        try:
+            if mode == MODE_DIARIZATION_STAGE:
+                base_out = ctx.get("baseline_asr_output")
+                if not isinstance(base_out, dict):
+                    return {"ok": False, "error_code": "not_available"}
+                asr_rows = [
+                    {
+                        "n": int(seg.get("n", idx)),
+                        "start_sample": int(seg.get("start_sample", round(float(seg["start_sec"]) * sample_rate))),
+                        "end_sample": int(seg.get("end_sample", round(float(seg["end_sec"]) * sample_rate))),
+                        "text": str(seg["text"]),
+                    }
+                    for idx, seg in enumerate(base_out.get("asr_segments", []))
+                ]
+                align_rows = list(base_out.get("aligned_words") or [])
+            else:
+                t_a0 = time.monotonic()
+                asr_rows = _run_stage_with_candidate(cand, "asr", pcm_bytes, total_samples, work_dir=work_dir)
+                t_a1 = time.monotonic()
+                timings["asr"] = max(0.0, t_a1 - t_a0)
+                align_rows = []
+                if cand.aligner.get("method", "none") != "none":
+                    t_al0 = time.monotonic()
+                    align_rows = _run_stage_with_candidate(
+                        cand, "align", pcm_bytes, total_samples, work_dir=work_dir, asr_rows=asr_rows,
+                    )
+                    timings["align"] = max(0.0, time.monotonic() - t_al0)
+
+            diar_rows: list[dict[str, Any]] | None = None
+            if diar_profile != "none":
+                t_d0 = time.monotonic()
+                diar_rows = _run_stage_with_candidate(cand, "diarize", pcm_bytes, total_samples, work_dir=work_dir)
+                timings["diarize"] = max(0.0, time.monotonic() - t_d0)
+
+            t_m0 = time.monotonic()
+            if diar_rows is None:
+                hyp_segments = [
+                    {
+                        "start_sec": row["start_sample"] / sample_rate,
+                        "end_sec": row["end_sample"] / sample_rate,
+                        "speaker": "S1",
+                        "text": row["text"],
+                    }
+                    for row in asr_rows
+                ]
+            else:
+                words = align_rows or [
+                    {
+                        "word_index": idx,
+                        "segment_n": row["n"],
+                        "char_start": 0,
+                        "char_end": len(row["text"]),
+                        "start_sample": row["start_sample"],
+                        "end_sample": row["end_sample"],
+                        "status": "aligned",
+                    }
+                    for idx, row in enumerate(asr_rows)
+                ]
+                merged = audio_merge.merge_words_with_diarization(
+                    asr_rows, words, {"status": "ok", "segments": diar_rows}, total_samples,
+                )
+                seg_text_by_n = {row["n"]: row["text"] for row in asr_rows}
+                hyp_segments = [
+                    {
+                        "start_sec": sp.start_sample / sample_rate,
+                        "end_sec": sp.end_sample / sample_rate,
+                        "speaker": sp.speaker_label,
+                        "text": seg_text_by_n[sp.segment_n][sp.char_start:sp.char_end],
+                    }
+                    for sp in merged.spans
+                ]
+            timings["merge"] = max(0.0, time.monotonic() - t_m0)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error_code": _safe_error_code(exc, default="not_available")}
+
+        return {
+            "ok": True,
+            "hyp_segments": hyp_segments,
+            "elapsed_seconds": max(0.0, time.monotonic() - t0),
+            "stage_timings_seconds": timings,
+        }
+
+    return _baseline_asr_runner, _candidate_runner
 
 
 def _normalize_host_load(raw: Any) -> dict[str, Any]:
@@ -1144,8 +1473,10 @@ def reconcile_run(
         phase = state.get("phase")
 
         if phase in _NON_TERMINAL_PHASES:
+            rel_ok, _rel_reason = _check_release(
+                release_verifier, root_path=Path(root), run_dir=run_dir, check_host_lock=True,
+            )
             cleaned_ok, removed_count = _cleanup_scoped_work_dir(run_dir, valid_id)
-            rel_ok, _rel_reason = _check_release(release_verifier)
             recovered = cleaned_ok and rel_ok
 
             for cand in state.get("candidates") or []:
@@ -1158,7 +1489,7 @@ def reconcile_run(
             state["outcome"] = "interrupted"
             state["succeeded"] = False
             state["interrupted"] = True
-            state["error_code"] = state.get("error_code") or "audio_stage_eof"
+            state["error_code"] = _sanitize_error_code_str(state.get("error_code") or "audio_stage_eof")
             state["recovery_verified"] = recovered
             state["recovery_required"] = not recovered
             state["orphan_cleanup_performed"] = bool(work_present)
@@ -1168,19 +1499,23 @@ def reconcile_run(
             if state.get("summary_saved") is not True:
                 state["summary_saved"] = False
             _write_private_json_atomic(state_path, state, MAX_STATE_BYTES)
-        elif work_present:
-            # 終了済み run に残った自 run 所属の孤立作業物のみ掃除する（完了履歴や集計は変更しない）。
-            cleaned_ok, removed_count = _cleanup_scoped_work_dir(run_dir, valid_id)
-            if cleaned_ok:
+        elif work_present or state.get("recovery_required") is True:
+            # 終了済み run の残存作業物掃除と復元待ち（recovery_required）の再評価を行う。
+            rel_ok, _rel_reason = _check_release(
+                release_verifier, root_path=Path(root), run_dir=run_dir, check_host_lock=True,
+            )
+            cleaned_ok, removed_count = (
+                _cleanup_scoped_work_dir(run_dir, valid_id) if work_present else (True, 0)
+            )
+            recovered = cleaned_ok and rel_ok
+            if work_present and cleaned_ok:
                 state["orphan_cleanup_performed"] = True
                 state["cleaned_artifacts_count"] = int(state.get("cleaned_artifacts_count", 0)) + removed_count
-                state["updated_at"] = now
-                _write_private_json_atomic(state_path, state, MAX_STATE_BYTES)
-            else:
-                state["recovery_verified"] = False
-                state["recovery_required"] = True
-                state["updated_at"] = now
-                _write_private_json_atomic(state_path, state, MAX_STATE_BYTES)
+            if state.get("recovery_required") is True or not recovered:
+                state["recovery_verified"] = recovered
+                state["recovery_required"] = not recovered
+            state["updated_at"] = now
+            _write_private_json_atomic(state_path, state, MAX_STATE_BYTES)
 
         return {**state, "alive": False}
     finally:
@@ -1453,7 +1788,9 @@ def run_series(
     cancel_checker: Callable[[], bool] | None = None,
     summary_writer: Callable[[Path, dict[str, Any]], str | None] | None = None,
     before_trial_hook: Callable[[dict[str, Any], str, int, Path], None] | None = None,
-    strict_resource_guard: bool = False,
+    host_lock_ctx: Any = None,
+    acquire_host_lock: bool | None = None,
+    strict_resource_guard: bool | None = None,
     min_headroom_bytes: int = audio_locks.MIN_AUDIO_HEADROOM_BYTES,
     max_pressure: int = audio_locks.MAX_PRESSURE_LEVEL,
     max_swap_growth_bytes: int = audio_locks.MAX_SWAP_GROWTH_BYTES,
@@ -1469,9 +1806,100 @@ def run_series(
     run_dir = run_dir_for(root_path, valid_id)
     safe_io.make_private_dirs(run_dir)
 
+    use_full_host_lock = (
+        acquire_host_lock is True
+        or (
+            acquire_host_lock is None
+            and host_lock_ctx is None
+            and pcm_synthesizer is None
+            and baseline_asr_runner is None
+            and candidate_runner is None
+            and load_observer is None
+        )
+    )
+    effective_strict_guard = (
+        strict_resource_guard
+        if strict_resource_guard is not None
+        else bool(use_full_host_lock or host_lock_ctx is not None)
+    )
+
+    # 標準ランナー未指定時は構成台帳ベースのデフォルトランナーを接続する。
+    if baseline_asr_runner is None or candidate_runner is None:
+        default_base, default_cand = build_default_runners(root_path)
+        if baseline_asr_runner is None:
+            baseline_asr_runner = default_base
+        if candidate_runner is None:
+            candidate_runner = default_cand
+
     lock_fd = _try_acquire_run_lock(run_dir)
     if lock_fd is None:
         raise ValueError("run_busy")
+
+    host_lock_fd: int | None = None
+    entered_host_cm: Any = None
+    host_defer_code: str | None = None
+
+    if host_lock_ctx is not None:
+        try:
+            entered_host_cm = host_lock_ctx() if callable(host_lock_ctx) else host_lock_ctx
+            entered_host_cm.__enter__()
+        except audio_locks.AudioDeferred as exc:
+            entered_host_cm = None
+            host_defer_code = exc.code
+        except BaseException:
+            entered_host_cm = None
+            with suppress(OSError):
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                os.close(lock_fd)
+            raise
+    elif use_full_host_lock:
+        try:
+            entered_host_cm = audio_locks.acquire_audio_host_lock(
+                "audio_compare",
+                data_dir=root_path / "data",
+                runtime_home=root_path,
+                min_headroom_bytes=min_headroom_bytes,
+                max_pressure=max_pressure,
+                max_swap_growth_bytes=max_swap_growth_bytes,
+            )
+            entered_host_cm.__enter__()
+        except audio_locks.AudioDeferred as exc:
+            entered_host_cm = None
+            host_defer_code = exc.code
+        except BaseException:
+            entered_host_cm = None
+            with suppress(OSError):
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                os.close(lock_fd)
+            raise
+    else:
+        # スタブ実行でも異なる run_id 間の同時実行をホスト単位で排他する。
+        try:
+            host_lock_fd = _try_acquire_audio_host_file_lock(root_path)
+        except BaseException:
+            with suppress(OSError):
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                os.close(lock_fd)
+            raise
+        if host_lock_fd is None:
+            host_defer_code = audio_locks.DEFER_BUSY
+
+    def _release_locks() -> None:
+        nonlocal entered_host_cm, host_lock_fd
+        if entered_host_cm is not None:
+            with suppress(Exception):
+                entered_host_cm.__exit__(None, None, None)
+            entered_host_cm = None
+        if host_lock_fd is not None:
+            with suppress(OSError):
+                fcntl.flock(host_lock_fd, fcntl.LOCK_UN)
+            with suppress(OSError):
+                os.close(host_lock_fd)
+            host_lock_fd = None
+        with suppress(OSError):
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        with suppress(OSError):
+            os.close(lock_fd)
 
     state_path = run_dir / STATE_FILENAME
     plan_path = run_dir / PLAN_FILENAME
@@ -1484,22 +1912,16 @@ def run_series(
         try:
             existing_state = _read_private_json_file(state_path, MAX_STATE_BYTES)
         except (OSError, ValueError, TypeError, RecursionError) as exc:
-            with suppress(OSError):
-                fcntl.flock(lock_fd, fcntl.LOCK_UN)
-                os.close(lock_fd)
+            _release_locks()
             raise ValueError("bad_status") from exc
         existing_phase = existing_state.get("phase") if isinstance(existing_state, dict) else None
         if existing_phase in _NON_TERMINAL_PHASES:
             # ロックを一度解放して reconcile_run で自 run のみ中断復元してから拒否する。
-            with suppress(OSError):
-                fcntl.flock(lock_fd, fcntl.LOCK_UN)
-                os.close(lock_fd)
+            _release_locks()
             reconcile_run(root_path, valid_id, release_verifier=release_verifier)
             raise ValueError("stale_plan")
         if existing_phase != "planned":
-            with suppress(OSError):
-                fcntl.flock(lock_fd, fcntl.LOCK_UN)
-                os.close(lock_fd)
+            _release_locks()
             raise ValueError("bad_phase")
 
     # 計画の確定（渡された計画を保存、または既存 plan.json と照合）。
@@ -1515,9 +1937,7 @@ def run_series(
         else:
             resolved_plan = read_plan(root_path, valid_id)
     except BaseException:
-        with suppress(OSError):
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
-            os.close(lock_fd)
+        _release_locks()
         raise
 
     now = time.time()
@@ -1527,9 +1947,7 @@ def run_series(
     if work_dir.exists() or work_dir.is_symlink():
         cleaned_ok, removed_count = _cleanup_scoped_work_dir(run_dir, valid_id)
         if not cleaned_ok:
-            with suppress(OSError):
-                fcntl.flock(lock_fd, fcntl.LOCK_UN)
-                os.close(lock_fd)
+            _release_locks()
             raise ValueError("bad_plan")
         state["orphan_cleanup_performed"] = True
         state["cleaned_artifacts_count"] = removed_count
@@ -1595,7 +2013,7 @@ def run_series(
         if not disk_ok:
             return "failed", "disk_full", None, None
 
-        rel_ok, rel_code = _check_release(release_verifier)
+        rel_ok, rel_code = _check_release(release_verifier, root_path=root_path, run_dir=run_dir)
         if not rel_ok:
             return "deferred", rel_code or "audio_release_pending", None, None
 
@@ -1606,7 +2024,7 @@ def run_series(
             min_headroom_bytes=min_headroom_bytes,
             max_pressure=max_pressure,
             max_swap_growth_bytes=max_swap_growth_bytes,
-            strict_resource_guard=strict_resource_guard,
+            strict_resource_guard=effective_strict_guard,
         )
         if load_defer is not None:
             return "deferred", load_defer, host_sample, None
@@ -1634,16 +2052,27 @@ def run_series(
         work_manifest_path = work_dir / WORK_MANIFEST_FILENAME
         _write_private_json_atomic(
             work_manifest_path,
-            {"run_id": valid_id, "pid": os.getpid(), "created_at": time.time(), "pcm_sha256": None},
+            {
+                "run_id": valid_id,
+                "pid": os.getpid(),
+                "pgid": os.getpgrp(),
+                "child_pgid": None,
+                "created_at": time.time(),
+                "pcm_sha256": None,
+            },
             MAX_WORK_MANIFEST_BYTES,
         )
 
-        # 合成前の事前確認（停止要求・設定・容量・負荷・前工程解放）
-        pre_outcome, pre_err, pre_host, _ = _check_preconditions(
-            pcm_path=None,
-            expected_pcm_sha256=None,
-            baseline_swap_bytes=None,
-        )
+        # ホスト排他取得失敗時は即座に保留とする。
+        if host_defer_code is not None:
+            pre_outcome, pre_err, pre_host = "deferred", _sanitize_error_code_str(host_defer_code), None
+        else:
+            # 合成前の事前確認（停止要求・設定・容量・負荷・前工程解放）
+            pre_outcome, pre_err, pre_host, _ = _check_preconditions(
+                pcm_path=None,
+                expected_pcm_sha256=None,
+                baseline_swap_bytes=None,
+            )
         if pre_host is not None and pre_host.get("swap_bytes") is not None:
             baseline_swap_bytes = pre_host["swap_bytes"]
 
@@ -1694,7 +2123,14 @@ def run_series(
                 safe_io.atomic_write(str(pcm_path), lambda f: f.write(pcm_bytes), mode=0o600, binary=True, makedirs=False)
                 _write_private_json_atomic(
                     work_manifest_path,
-                    {"run_id": valid_id, "pid": os.getpid(), "created_at": now, "pcm_sha256": pcm_sha256},
+                    {
+                        "run_id": valid_id,
+                        "pid": os.getpid(),
+                        "pgid": os.getpgrp(),
+                        "child_pgid": None,
+                        "created_at": now,
+                        "pcm_sha256": pcm_sha256,
+                    },
                     MAX_WORK_MANIFEST_BYTES,
                 )
 
@@ -1750,10 +2186,8 @@ def run_series(
                             })
                             t1 = time.monotonic()
                             if not isinstance(base_res, dict) or base_res.get("ok") is not True:
-                                base_code = (
-                                    base_res.get("error_code")
-                                    if isinstance(base_res, dict) and isinstance(base_res.get("error_code"), str)
-                                    else "audio_stage_failed"
+                                base_code = _sanitize_error_code_str(
+                                    base_res.get("error_code") if isinstance(base_res, dict) else None
                                 )
                                 baseline_asr_failed = True
                                 state["baseline_asr"]["status"] = "failed"
@@ -1954,10 +2388,8 @@ def run_series(
                                 host_after = _observe_host()
 
                                 if not isinstance(res, dict) or res.get("ok") is not True:
-                                    err_code = (
-                                        res.get("error_code")
-                                        if isinstance(res, dict) and isinstance(res.get("error_code"), str)
-                                        else "audio_stage_failed"
+                                    err_code = _sanitize_error_code_str(
+                                        res.get("error_code") if isinstance(res, dict) else None
                                     )
                                     cand_failed = True
                                     cand_error_code = err_code
@@ -2104,7 +2536,7 @@ def run_series(
             "current_repeat_index": None,
         })
         cleaned_ok, removed_count = _cleanup_scoped_work_dir(run_dir, valid_id)
-        rel_ok, rel_code = _check_release(release_verifier)
+        rel_ok, rel_code = _check_release(release_verifier, root_path=root_path, run_dir=run_dir)
         recovery_ok = cleaned_ok and rel_ok
         state["recovery_verified"] = recovery_ok
         state["recovery_required"] = not recovery_ok
@@ -2213,10 +2645,7 @@ def run_series(
         with suppress(OSError, ValueError):
             _save_state()
 
-        with suppress(OSError):
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        with suppress(OSError):
-            os.close(lock_fd)
+        _release_locks()
 
     return {
         "state": state,
@@ -2348,8 +2777,55 @@ def _build_candidate_summary(
     }
 
 
+def _safe_public_code(raw: Any) -> str | None:
+    if raw is None:
+        return None
+    return _sanitize_error_code_str(raw)
+
+
+def _safe_public_device_profile(raw: Any) -> dict[str, Any] | str | None:
+    if raw is None:
+        return None
+    try:
+        return _normalize_device_profile(raw)
+    except ValueError:
+        return None
+
+
 def public_status_view(state: dict[str, Any]) -> dict[str, Any]:
-    """CLI・画面向けの安全な公開状態辞書を返す（会話本文・ファイルパス非含有）。"""
+    """CLI・画面向けの安全な公開状態辞書を返す（会話本文・ファイルパス・秘密値非含有）。"""
+    raw_synth = state.get("synthesis") or {}
+    raw_base = state.get("baseline_asr") or {}
+    raw_fixed = state.get("fixed_conditions") or {}
+    raw_prog = state.get("progress") or {}
+    raw_cands = state.get("candidates") or []
+
+    safe_cands = []
+    for item in raw_cands:
+        if not isinstance(item, dict):
+            continue
+        cid = str(item.get("candidate_id") or "")
+        safe_cands.append({
+            "position": item.get("position"),
+            "candidate_id": cid if TOKEN_RE.fullmatch(cid) else "",
+            "display_name": _sanitize_label(item.get("display_name", cid)) or (cid if TOKEN_RE.fullmatch(cid) else ""),
+            "stage_group": item.get("stage_group"),
+            "mode": item.get("mode"),
+            "reuses_baseline_asr": bool(item.get("reuses_baseline_asr", False)),
+            "depends_on_baseline_asr": bool(item.get("depends_on_baseline_asr", False)),
+            "asr_profile": item.get("asr_profile"),
+            "aligner_profile": item.get("aligner_profile"),
+            "diarizer_profile": item.get("diarizer_profile"),
+            "config_digest": item.get("config_digest"),
+            "status": item.get("status"),
+            "excluded_reason": _safe_public_code(item.get("excluded_reason")),
+            "error_code": _safe_public_code(item.get("error_code")),
+            "completed_trials": int(item.get("completed_trials", 0)),
+            "planned_trials": int(item.get("planned_trials", 0)),
+            "condition_key_cold": item.get("condition_key_cold"),
+            "condition_key_warm": item.get("condition_key_warm"),
+        })
+
     return {
         "schema_version": state.get("schema_version", SCHEMA_VERSION),
         "run_id": state.get("run_id"),
@@ -2359,7 +2835,7 @@ def public_status_view(state: dict[str, Any]) -> dict[str, Any]:
         "phase": state.get("phase"),
         "outcome": state.get("outcome"),
         "succeeded": bool(state.get("succeeded", False)),
-        "error_code": state.get("error_code"),
+        "error_code": _safe_public_code(state.get("error_code")),
         "plan_digest": state.get("plan_digest"),
         "settings_digest": state.get("settings_digest"),
         "created_at": state.get("created_at"),
@@ -2372,13 +2848,46 @@ def public_status_view(state: dict[str, Any]) -> dict[str, Any]:
         "recovery_verified": bool(state.get("recovery_verified", False)),
         "recovery_required": bool(state.get("recovery_required", False)),
         "summary_saved": bool(state.get("summary_saved", False)),
-        "summary_error_code": state.get("summary_error_code"),
+        "summary_error_code": _safe_public_code(state.get("summary_error_code")),
         "summary_sha256": state.get("summary_sha256"),
         "orphan_cleanup_performed": bool(state.get("orphan_cleanup_performed", False)),
         "cleaned_artifacts_count": int(state.get("cleaned_artifacts_count", 0)),
-        "synthesis": copy.deepcopy(state.get("synthesis") or {}),
-        "baseline_asr": copy.deepcopy(state.get("baseline_asr") or {}),
-        "fixed_conditions": copy.deepcopy(state.get("fixed_conditions") or {}),
-        "progress": copy.deepcopy(state.get("progress") or {}),
-        "candidates": copy.deepcopy(state.get("candidates") or []),
+        "synthesis": {
+            "status": raw_synth.get("status"),
+            "synthesis_count": int(raw_synth.get("synthesis_count", 0)),
+            "corpus_kind": raw_synth.get("corpus_kind"),
+            "corpus_sha256": raw_synth.get("corpus_sha256"),
+            "pcm_sha256": raw_synth.get("pcm_sha256"),
+            "ground_truth_sha256": raw_synth.get("ground_truth_sha256"),
+            "condition_fingerprint": raw_synth.get("condition_fingerprint"),
+            "duration_seconds": raw_synth.get("duration_seconds"),
+            "sample_rate": raw_synth.get("sample_rate"),
+            "unique_case_count": raw_synth.get("unique_case_count"),
+            "error_code": _safe_public_code(raw_synth.get("error_code")),
+            "unexecuted_reason": raw_synth.get("unexecuted_reason"),
+        },
+        "baseline_asr": {
+            "required": bool(raw_base.get("required", False)),
+            "status": raw_base.get("status"),
+            "asr_profile": raw_base.get("asr_profile"),
+            "aligner_profile": raw_base.get("aligner_profile"),
+            "output_sha256": raw_base.get("output_sha256"),
+            "elapsed_seconds": raw_base.get("elapsed_seconds"),
+            "stage_timings_seconds": copy.deepcopy(raw_base.get("stage_timings_seconds") or {}),
+            "error_code": _safe_public_code(raw_base.get("error_code")),
+        },
+        "fixed_conditions": {
+            "corpus_kind": raw_fixed.get("corpus_kind"),
+            "corpus_sha256": raw_fixed.get("corpus_sha256"),
+            "pcm_sha256": raw_fixed.get("pcm_sha256"),
+            "ground_truth_sha256": raw_fixed.get("ground_truth_sha256"),
+            "chunking_version": raw_fixed.get("chunking_version"),
+            "merge_version": raw_fixed.get("merge_version"),
+            "device_profile": _safe_public_device_profile(raw_fixed.get("device_profile")),
+            "warm_repeats": raw_fixed.get("warm_repeats"),
+            "duration_seconds": raw_fixed.get("duration_seconds"),
+            "sample_rate": raw_fixed.get("sample_rate"),
+        },
+        "progress": copy.deepcopy(raw_prog),
+        "candidates": safe_cands,
     }

@@ -23,6 +23,12 @@ def _pipeline_v2():
     return homecare_audio_pipeline
 
 
+def _has_jobs_table(db):
+    return db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='visit_transcript_jobs'"
+    ).fetchone() is not None
+
+
 def ready(db, *, root=HOME):
     """文字にする設定が有効で、承認済みの模型がこの Mac にある。録音はこれが真のときだけ始める。"""
     if settings.stored_value(db, settings.CORE_SCHEMA, ENABLED) is not True:
@@ -34,8 +40,7 @@ def retryable(db, audio_id, *, root=HOME):
     """未受付または失敗した録音を、いま受け付けられるか（設定・同意・音声が残っていること・承認済みの模型）。"""
     if _eligible(db, audio_id, root) is not None:
         return True
-    p2 = _pipeline_v2()
-    return p2.ready_v2(db, root=root) and p2.resolve_active_config(root=root) is not None
+    return _pipeline_v2().retryable_v2(db, audio_id, root=root)
 
 
 def _eligible(db, audio_id, root):
@@ -62,10 +67,10 @@ def _audit(db, audio_id, state, count=0):
                        None, {"state": state, "count": count})
 
 
-def enqueue(db, audio_id, *, root=HOME):
+def enqueue(db, audio_id, *, root=HOME, retry=False):
     """再試行は失敗した録音だけ。確定した発言と無音の判定は上書きしない。"""
     if _pipeline_v2().ready_v2(db, root=root):
-        return _pipeline_v2().enqueue_v2(db, audio_id, root=root)
+        return _pipeline_v2().enqueue_v2(db, audio_id, root=root, retry=retry)
     with store.transaction(db):
         eligible = _eligible(db, audio_id, root)
         if not eligible:
@@ -103,11 +108,25 @@ def _current(db, job, root):
 
 def _claim(db, root):
     # 呼出元が台帳ごとの排他ロックを保持する。前回の running は既に実行者を失っている。
+    # v2 が所有するジョブ行（visit_transcript_jobs）は v1 では取得も回収もしない。
+    has_v2 = _has_jobs_table(db)
     with store.transaction(db):
-        orphan = db.execute("SELECT * FROM visit_transcripts WHERE state='running'").fetchone()
+        if has_v2:
+            orphan = db.execute(
+                "SELECT t.* FROM visit_transcripts t LEFT JOIN visit_transcript_jobs j USING(audio_id) "
+                "WHERE t.state='running' AND j.audio_id IS NULL"
+            ).fetchone()
+        else:
+            orphan = db.execute("SELECT * FROM visit_transcripts WHERE state='running'").fetchone()
         if orphan:
             _state(db, orphan, "failed")
-        job = db.execute("SELECT * FROM visit_transcripts WHERE state='queued' ORDER BY updated_at,audio_id LIMIT 1").fetchone()
+        if has_v2:
+            job = db.execute(
+                "SELECT t.* FROM visit_transcripts t LEFT JOIN visit_transcript_jobs j USING(audio_id) "
+                "WHERE t.state='queued' AND j.audio_id IS NULL ORDER BY t.updated_at,t.audio_id LIMIT 1"
+            ).fetchone()
+        else:
+            job = db.execute("SELECT * FROM visit_transcripts WHERE state='queued' ORDER BY updated_at,audio_id LIMIT 1").fetchone()
         if not job:
             return None
         if not _current(db, job, root):
@@ -165,6 +184,17 @@ def run_one(db, *, root=HOME, stopped=lambda: False):
             _process(db, job, root, stopped)
 
 
+def _has_v1_work(db):
+    if _has_jobs_table(db):
+        return db.execute(
+            "SELECT 1 FROM visit_transcripts t LEFT JOIN visit_transcript_jobs j USING(audio_id) "
+            "WHERE j.audio_id IS NULL AND t.state IN ('queued','running') LIMIT 1"
+        ).fetchone() is not None
+    return db.execute(
+        "SELECT 1 FROM visit_transcripts WHERE state IN ('queued','running') LIMIT 1"
+    ).fetchone() is not None
+
+
 class Worker:
     def __init__(self, path, registry):
         self.path = Path(path)
@@ -176,10 +206,7 @@ class Worker:
         if (self.path.resolve() != store.default_path(HOME).resolve() or self.stop.is_set()
                 or (self.thread and self.thread.is_alive())):
             return
-        if (
-            _pipeline_v2().has_runnable_v2(db)
-            or db.execute("SELECT 1 FROM visit_transcripts WHERE state IN ('queued','running') LIMIT 1").fetchone()
-        ):
+        if _pipeline_v2().has_runnable_v2(db) or _has_v1_work(db):
             self.thread = threading.Thread(target=self._run, daemon=True)
             self.thread.start()
 

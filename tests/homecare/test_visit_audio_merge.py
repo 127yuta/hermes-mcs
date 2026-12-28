@@ -227,9 +227,9 @@ def test_long_recording_sweep_line_avoids_quadratic_complexity_and_measures_peak
         )
         for j in range(n_diar)
     ]
-    # 途中 2 箇所で短い重複区間を足す。
-    diar_rows.append(("S2", 10.0, 12.0))
-    diar_rows.append(("S1", 100.0, 102.0))
+    # 途中 2 箇所で短い重複区間を足す（10..12秒は既存S2なのでS1、100..102秒は既存S1なのでS2）。
+    diar_rows.append(("S1", 10.0, 12.0))
+    diar_rows.append(("S2", 100.0, 102.0))
 
     res = merge.merge_words_with_diarization(segments, words, _diar_dict(diar_rows), total)
     assert res.state == "ready"
@@ -498,4 +498,3 @@ def test_weak_coverage_boundary_tie_and_role_label_rejection():
     bad_role = _diar_dict([("本人", 0.0, 4.0)])
     with pytest.raises(ValueError, match="invalid_fields"):
         merge.merge_words_with_diarization(segments, words, bad_role, 4 * SR)
-

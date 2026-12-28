@@ -1046,9 +1046,6 @@ class PyannoteDiarizerAdapter:
                 interrupted=interrupted,
             )
 
-        if self.config.device == "cpu" and device_actual is None:
-            device_actual = "cpu"
-
         # exclusive 出力のみを正解扱いすることを禁止し、必ず speaker_diarization を採用する。
         if reply.get("exclusive_only") is True or reply.get("output_track") == "exclusive":
             return self._unavailable(

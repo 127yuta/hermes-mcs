@@ -907,7 +907,51 @@ def test_va26_fp16_approval_and_jobs_not_inherited_and_cache_not_reused_after_as
     ok_job, reason_job = asr.can_inherit_job(fp16_digest, int8_digest)
     assert ok_job is False and reason_job == "job_asr_digest_mismatch"
 
-    # 3. homecare_audio_approval に FP16 を承認しても、8bit の本番ゲートは必ず拒否する。
+    # 3. 構成台帳の全工程指紋と配置実体・承認を結び付けて照合し、FP16 承認で 8bit 本番ゲートを通さない。
+    gen_dir = tmp_path / "data/homecare_transcription/v2/generations/g-fp16"
+    gen_dir.mkdir(parents=True, exist_ok=True)
+    gen_dir.chmod(0o700)
+    weight_file = gen_dir / "asr/weights.bin"
+    weight_file.parent.mkdir(parents=True, exist_ok=True)
+    weight_file.parent.chmod(0o700)
+    weight_bytes = b"synth-qwen3-fp16-weights"
+    weight_file.write_bytes(weight_bytes)
+    weight_file.chmod(0o400)
+    weight_sha = hashlib.sha256(weight_bytes).hexdigest()
+
+    import homecare_audio_registry as reg
+
+    fp16_entry = {
+        "entry_id": "fp16-none",
+        "display_name": "Qwen3-ASR 1.7B FP16",
+        "acquired_at": 1700000000,
+        "generation_id": "g-fp16",
+        "asr": {
+            "method": fp16_spec.candidate_id,
+            "runtime_version": fp16_spec.runtime_version,
+            "quantization": fp16_spec.quantization,
+            "segmentation": {"window_sec": 30},
+            "thresholds": {"no_speech": 0.6},
+        },
+        "aligner": {"method": "none"},
+        "diarizer": {"method": "none"},
+        "merge_rule": {"rule": "asr_only", "version": "1.0"},
+        "device_policy": "metal",
+        "artifacts": [{
+            "role": "asr_weights",
+            "relpath": "asr/weights.bin",
+            "size": len(weight_bytes),
+            "sha256": weight_sha,
+        }],
+    }
+    reg_path = tmp_path / reg.V2_REGISTRY_REL
+    reg_path.parent.mkdir(parents=True, exist_ok=True)
+    reg_path.parent.chmod(0o700)
+    reg_path.write_text(json.dumps({"version": 2, "candidates": [fp16_entry]}, ensure_ascii=False), encoding="utf-8")
+    reg_path.chmod(0o600)
+    inspected = reg.inspect(tmp_path, verify_hashes=True, macos_version="15.0", arch="arm64")
+    full_fp16_digest = inspected.candidates[0].config_digest
+
     level = {
         "corpus": contract.VISIT_SCRIPT,
         "cases": 1,
@@ -917,7 +961,7 @@ def test_va26_fp16_approval_and_jobs_not_inherited_and_cache_not_reused_after_as
     criteria_path = tmp_path / "criteria.json"
     criteria_path.write_text(json.dumps({audio_approval.CODE_V2: level}), encoding="utf-8")
     report = audio_approval.build_v2_report(
-        config_digest=fp16_digest,
+        config_digest=full_fp16_digest,
         diarizer_mode="none",
         corpus=contract.VISIT_SCRIPT,
         criteria_level=level,
@@ -939,11 +983,21 @@ def test_va26_fp16_approval_and_jobs_not_inherited_and_cache_not_reused_after_as
         activate=True,
         now=1700000100,
     )
-    assert asr.check_production_asr_gate(tmp_path, fp16_spec, criteria_path=criteria_path, now=1700000105) == (True, "")
-    assert asr.check_production_asr_gate(tmp_path, int8_spec, criteria_path=criteria_path, now=1700000105) == (
-        False,
-        "unapproved_or_unstaged",
-    )
+    assert asr.check_production_asr_gate(
+        tmp_path, fp16_spec, config_digest=full_fp16_digest,
+        criteria_path=criteria_path, now=1700000105, macos_version="15.0", arch="arm64",
+    ) == (True, "")
+    assert asr.check_production_asr_gate(
+        tmp_path, int8_spec, criteria_path=criteria_path, now=1700000105, macos_version="15.0", arch="arm64",
+    ) == (False, "unapproved_or_unstaged")
+    # 配置実体が改ざんされたら FP16 でも即座に拒否されること。
+    weight_file.chmod(0o600)
+    weight_file.write_bytes(b"tampered-weights")
+    weight_file.chmod(0o400)
+    assert asr.check_production_asr_gate(
+        tmp_path, fp16_spec, config_digest=full_fp16_digest,
+        criteria_path=criteria_path, now=1700000105, macos_version="15.0", arch="arm64",
+    ) == (False, "unapproved_or_unstaged")
 
     # 4. ASR 変更後に古い認識結果キャッシュを再利用しないこと。
     sr = asr.SAMPLE_RATE

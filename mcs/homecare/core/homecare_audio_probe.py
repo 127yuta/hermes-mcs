@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import platform as _platform
 import re
+import selectors
 import shutil
 import signal
 import stat
@@ -614,20 +615,59 @@ def run_probe(
             else:
                 try:
                     if getattr(child, "stdin", None) is not None and getattr(child, "stdout", None) is not None:
-                        child.stdin.write(FIXED_PROBE_INPUT)
-                        child.stdin.close()
+                        deadline = time.monotonic() + float(timeout_seconds)
+                        stdin_fd = child.stdin.fileno()
+                        stdout_fd = child.stdout.fileno()
+                        os.set_blocking(stdin_fd, False)
+                        os.set_blocking(stdout_fd, False)
+                        in_buf = memoryview(FIXED_PROBE_INPUT)
+                        in_pos = 0
                         chunks = bytearray()
-                        while True:
-                            piece = child.stdout.read(min(8192, OUTPUT_LIMIT + 1 - len(chunks)))
-                            if not piece:
-                                break
-                            chunks.extend(piece)
-                            if len(chunks) > OUTPUT_LIMIT:
-                                launch_error = "output_too_large"
-                                break
+                        with selectors.DefaultSelector() as sel:
+                            sel.register(stdin_fd, selectors.EVENT_WRITE, "in")
+                            sel.register(stdout_fd, selectors.EVENT_READ, "out")
+                            while sel.get_map():
+                                remaining = deadline - time.monotonic()
+                                if remaining <= 0:
+                                    timed_out = True
+                                    break
+                                events = sel.select(timeout=min(0.1, remaining))
+                                for key, _mask in events:
+                                    if key.data == "in":
+                                        try:
+                                            written = os.write(stdin_fd, in_buf[in_pos:])
+                                            in_pos += written
+                                        except BlockingIOError:
+                                            continue
+                                        except BrokenPipeError:
+                                            in_pos = len(in_buf)
+                                        if in_pos >= len(in_buf):
+                                            sel.unregister(stdin_fd)
+                                            with suppress(OSError):
+                                                child.stdin.close()
+                                    else:
+                                        try:
+                                            piece = os.read(stdout_fd, min(8192, OUTPUT_LIMIT + 1 - len(chunks)))
+                                        except BlockingIOError:
+                                            continue
+                                        if not piece:
+                                            sel.unregister(stdout_fd)
+                                            with suppress(OSError):
+                                                child.stdout.close()
+                                            continue
+                                        chunks.extend(piece)
+                                        if len(chunks) > OUTPUT_LIMIT:
+                                            launch_error = "output_too_large"
+                                            sel.unregister(stdout_fd)
+                                            if stdin_fd in sel.get_map():
+                                                sel.unregister(stdin_fd)
+                                            break
+                                if launch_error:
+                                    break
                         raw_out = bytes(chunks)
-                        if not launch_error:
-                            child.wait(timeout=timeout_seconds)
+                        if not timed_out and not launch_error:
+                            wait_left = max(0.0, deadline - time.monotonic())
+                            child.wait(timeout=wait_left)
                     else:
                         raw_out, _ = child.communicate(FIXED_PROBE_INPUT, timeout=timeout_seconds)
                         if len(raw_out) > OUTPUT_LIMIT:

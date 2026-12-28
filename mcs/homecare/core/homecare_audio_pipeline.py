@@ -11,25 +11,31 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import stat
+import sys
 import tempfile
 import time
 from typing import Any
 
 import homecare_audio as audio
 import homecare_audio_approval as approval
+import homecare_audio_asr as audio_asr
 import homecare_audio_consent as consent
 import homecare_audio_diarization_store as diarization_store
+import homecare_audio_diarizer as audio_diarizer
 import homecare_audio_isolation as isolation
 import homecare_audio_locks as locks
+import homecare_audio_merge as audio_merge
 import homecare_audio_registry as audio_registry
 import homecare_settings as settings
 import homecare_store as store
 import homecare_transcription as transcription
+import homecare_transcription_engine as transcription_engine
 from mcs_util import HOME, positive, strict_json
 import safe_io
 
@@ -48,11 +54,10 @@ DIARIZATION_STATES = frozenset({
 DEFER_BASE_SECONDS = 30.0
 DEFER_MAX_SECONDS = 600.0
 MAX_DEFER_COUNT = 24
-V2_LEDGER_LOCK_NAME = "homecare_transcription_v2.lock"
+V2_LEDGER_LOCK_NAME = "homecare_transcription.lock"
 V2_TMP_DIR_NAME = "homecare_audio_pipeline_tmp"
 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
-_CANONICAL_SPEAKER = re.compile(r"^S[1-9][0-9]{0,2}$")
 _JOB_COLUMNS = (
     "audio_id,audio_version,recording_consent_id,diarization_consent_id,"
     "config_digest,diarizer_mode,fallback_none_config_digest,"
@@ -329,6 +334,55 @@ def ready_v2(
         root,
         criteria_path=criteria_path,
         now=now,
+        macos_version=macos_version,
+        arch=arch,
+    ) is not None
+
+
+def retryable_v2(
+    db,
+    audio_id: int,
+    *,
+    root: Path | str = HOME,
+    now: float | None = None,
+    criteria_path: Path | None = None,
+    macos_version: str | None = None,
+    arch: str | None = None,
+) -> bool:
+    """未受付または失敗した録音を v2 経路でいま受け付けられるか（録音・同意・期限・承認構成）。"""
+    if not positive(audio_id) or not _has_jobs_table(db):
+        return False
+    now_ts = time.time() if now is None else float(now)
+    audio_row = _eligible_audio_row(db, audio_id, now_ts)
+    if audio_row is None:
+        return False
+    existing_t = db.execute(
+        "SELECT state FROM visit_transcripts WHERE audio_id=?",
+        (audio_id,),
+    ).fetchone()
+    if existing_t is not None and existing_t["state"] != "failed":
+        return False
+    active_pair = resolve_active_config(
+        root,
+        criteria_path=criteria_path,
+        now=now_ts,
+        macos_version=macos_version,
+        arch=arch,
+    )
+    if active_pair is None:
+        return False
+    active_check, _active_cand = active_pair
+    if active_check.diarizer_mode == "none":
+        return True
+    diar_permitted = diarization_store.allowed(
+        db, audio_row["patient_id"], visit_id=audio_row["visit_id"], now=now_ts,
+    )
+    if diar_permitted and diarization_store.diarization_consent(db, audio_row["patient_id"]) is not None:
+        return True
+    return find_approved_fallback_none(
+        root,
+        criteria_path=criteria_path,
+        now=now_ts,
         macos_version=macos_version,
         arch=arch,
     ) is not None
@@ -752,61 +806,57 @@ def _check_job_preconditions(
 
 
 def _recover_orphans_tx(db, now_ts: float) -> int:
+    """v2 ジョブ台帳に属する孤立 running / 実行中工程だけを安全に回収する（v1 実行中は触らない）。"""
+    if not _has_jobs_table(db):
+        return 0
     recovered = 0
     orphans = db.execute(
-        "SELECT audio_id,version,state FROM visit_transcripts WHERE state='running'"
+        "SELECT t.audio_id,t.version,t.state,j.attempt "
+        "FROM visit_transcripts t "
+        "JOIN visit_transcript_jobs j ON j.audio_id=t.audio_id "
+        "WHERE t.state='running'"
     ).fetchall()
     for orphan in orphans:
-        j_row = (
-            db.execute(
-                "SELECT attempt FROM visit_transcript_jobs WHERE audio_id=?",
-                (orphan["audio_id"],),
-            ).fetchone()
-            if _has_jobs_table(db)
-            else None
-        )
-        attempt = int(j_row["attempt"]) if j_row is not None else None
         if _fail_job_tx(
             db,
             audio_id=int(orphan["audio_id"]),
             transcript_version=int(orphan["version"]),
             expected_t_state="running",
-            attempt=attempt,
+            attempt=int(orphan["attempt"]),
             now_ts=now_ts,
             audit_reason="orphan_running",
         ):
             recovered += 1
 
-    if _has_jobs_table(db):
-        # 親行が running でないのにジョブ行だけ実行中工程に残っている不整合も安全に回収する。
-        stray = db.execute(
-            "SELECT j.audio_id,j.attempt,t.version AS t_version,t.state AS t_state "
-            "FROM visit_transcript_jobs j JOIN visit_transcripts t ON t.audio_id=j.audio_id "
-            "WHERE j.stage IN ('diarize','asr','align','merge','saving')"
-        ).fetchall()
-        for item in stray:
-            t_state = item["t_state"]
-            if t_state in ("ready", "silent"):
-                db.execute(
-                    "UPDATE visit_transcript_jobs SET stage='done',updated_at=? WHERE audio_id=? AND attempt=?",
-                    (now_ts, item["audio_id"], item["attempt"]),
-                )
-            elif t_state == "failed":
-                db.execute(
-                    "UPDATE visit_transcript_jobs SET stage='failed',updated_at=? WHERE audio_id=? AND attempt=?",
-                    (now_ts, item["audio_id"], item["attempt"]),
-                )
-            elif t_state == "queued":
-                if _fail_job_tx(
-                    db,
-                    audio_id=int(item["audio_id"]),
-                    transcript_version=int(item["t_version"]),
-                    expected_t_state="queued",
-                    attempt=int(item["attempt"]),
-                    now_ts=now_ts,
-                    audit_reason="orphan_stage",
-                ):
-                    recovered += 1
+    # 親行が running でないのにジョブ行だけ実行中工程に残っている不整合も安全に回収する。
+    stray = db.execute(
+        "SELECT j.audio_id,j.attempt,t.version AS t_version,t.state AS t_state "
+        "FROM visit_transcript_jobs j JOIN visit_transcripts t ON t.audio_id=j.audio_id "
+        "WHERE j.stage IN ('diarize','asr','align','merge','saving')"
+    ).fetchall()
+    for item in stray:
+        t_state = item["t_state"]
+        if t_state in ("ready", "silent"):
+            db.execute(
+                "UPDATE visit_transcript_jobs SET stage='done',updated_at=? WHERE audio_id=? AND attempt=?",
+                (now_ts, item["audio_id"], item["attempt"]),
+            )
+        elif t_state == "failed":
+            db.execute(
+                "UPDATE visit_transcript_jobs SET stage='failed',updated_at=? WHERE audio_id=? AND attempt=?",
+                (now_ts, item["audio_id"], item["attempt"]),
+            )
+        elif t_state == "queued":
+            if _fail_job_tx(
+                db,
+                audio_id=int(item["audio_id"]),
+                transcript_version=int(item["t_version"]),
+                expected_t_state="queued",
+                attempt=int(item["attempt"]),
+                now_ts=now_ts,
+                audit_reason="orphan_stage",
+            ):
+                recovered += 1
     return recovered
 
 
@@ -986,26 +1036,26 @@ def _check_resource_deferral(resource_checker: Callable[[], Any] | None) -> str 
     return locks.DEFER_UNVERIFIABLE
 
 
-def _normalize_speaker_label_map(diarize_rows: list[dict[str, Any]]) -> dict[str, str]:
-    """隔離プロトコルの匿名ラベル（SPEAKER_00 / spk_0 / S1 等）を台帳保存規約 S1..S999 へ決定論的に正規化する。"""
-    mapping: dict[str, str] = {}
-    used: set[str] = set()
-    next_index = 1
-    for row in diarize_rows:
-        raw = str(row["speaker_label"])
-        if raw in mapping:
-            continue
-        if _CANONICAL_SPEAKER.fullmatch(raw) and raw not in used:
-            mapping[raw] = raw
-            used.add(raw)
-        else:
-            while f"S{next_index}" in used:
-                next_index += 1
-            canonical_label = f"S{next_index}"
-            mapping[raw] = canonical_label
-            used.add(canonical_label)
-            next_index += 1
-    return mapping
+def _asr_aligner_compatible(
+    cand_a: audio_registry.AudioCandidate,
+    cand_b: audio_registry.AudioCandidate,
+) -> bool:
+    """2 構成の ASR・aligner 設定と実体成果物が完全一致するか判定する。"""
+    if cand_a.asr != cand_b.asr or cand_a.aligner != cand_b.aligner:
+        return False
+    if cand_a.device_policy != cand_b.device_policy:
+        return False
+
+    def _asr_align_artifacts(cand: audio_registry.AudioCandidate) -> tuple[tuple[str, str, str, int, bool], ...]:
+        items = [
+            (a.role, a.relpath, a.sha256, a.size, a.executable)
+            for a in cand.artifacts
+            if a.role.startswith(("asr", "aligner"))
+        ]
+        items.sort()
+        return tuple(items)
+
+    return _asr_align_artifacts(cand_a) == _asr_align_artifacts(cand_b)
 
 
 def _merge_stages(
@@ -1014,7 +1064,7 @@ def _merge_stages(
     diarize_rows: list[dict[str, Any]] | None,
     total_samples: int,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
-    """asr・align・diarize を統合し、発言番号 n を維持した発言と発言内話者区間を生成する。"""
+    """asr・align・diarize を VA11 共通スイープライン規則で統合し、発言番号 n と文字を不変保持する。"""
     segments = [
         {
             "n": int(row["n"]),
@@ -1027,177 +1077,125 @@ def _merge_stages(
     if diarize_rows is None:
         return segments, [], "none"
 
-    label_map = _normalize_speaker_label_map(diarize_rows)
-    aligned_by_seg: dict[int, list[dict[str, Any]]] = {}
     if align_rows:
-        for w in align_rows:
-            aligned_by_seg.setdefault(int(w["segment_n"]), []).append(w)
-
-    spans: list[dict[str, Any]] = []
-    any_identified = False
-
-    def _overlapping_speakers(start_s: int, end_s: int) -> list[tuple[str, float | None, int]]:
-        by_label: dict[str, tuple[int, float | None]] = {}
-        for d in diarize_rows:
-            lo = max(start_s, int(d["start_sample"]))
-            hi = min(end_s, int(d["end_sample"]))
-            if hi <= lo:
-                continue
-            label = label_map[str(d["speaker_label"])]
-            overlap_len = hi - lo
-            conf = d.get("confidence")
-            prev_len, prev_conf = by_label.get(label, (0, None))
-            best_conf = conf if prev_conf is None else (max(prev_conf, conf) if conf is not None else prev_conf)
-            by_label[label] = (prev_len + overlap_len, best_conf)
-        ranked = [(label, conf, length) for label, (length, conf) in by_label.items()]
-        ranked.sort(key=lambda item: (-item[2], item[0]))
-        return ranked
-
-    for seg in segments:
-        seg_n = seg["n"]
-        seg_start = seg["start_sample"]
-        seg_end = seg["end_sample"]
-        if not (0 <= seg_start < seg_end <= total_samples):
-            raise ValueError("invalid_fields")
-        text_len = len(seg["text"])
+        words = list(align_rows)
+    else:
         words = [
-            w for w in aligned_by_seg.get(seg_n, ())
-            if w.get("status") == "aligned"
-            and seg_start <= int(w["start_sample"]) < int(w["end_sample"]) <= seg_end
-            and 0 <= int(w["char_start"]) < int(w["char_end"]) <= text_len
+            {
+                "word_index": idx,
+                "segment_n": seg["n"],
+                "char_start": 0,
+                "char_end": len(seg["text"]),
+                "start_sample": seg["start_sample"],
+                "end_sample": seg["end_sample"],
+                "status": "aligned",
+            }
+            for idx, seg in enumerate(segments)
         ]
 
-        if words:
-            seg_spans: list[dict[str, Any]] = []
-            for w in words:
-                ws, we = int(w["start_sample"]), int(w["end_sample"])
-                cs, ce = int(w["char_start"]), int(w["char_end"])
-                ranked = _overlapping_speakers(ws, we)
-                if not ranked:
-                    entry = {
-                        "segment_n": seg_n,
-                        "char_start": cs,
-                        "char_end": ce,
-                        "start_sample": ws,
-                        "end_sample": we,
-                        "speaker_label": "unknown",
-                        "kind": "unknown",
-                        "candidates": [],
-                        "confidence": None,
-                    }
-                elif len(ranked) == 1:
-                    label, conf, _ = ranked[0]
-                    any_identified = True
-                    entry = {
-                        "segment_n": seg_n,
-                        "char_start": cs,
-                        "char_end": ce,
-                        "start_sample": ws,
-                        "end_sample": we,
-                        "speaker_label": label,
-                        "kind": "single",
-                        "candidates": [label],
-                        "confidence": float(conf) if conf is not None else None,
-                    }
-                else:
-                    cands = [item[0] for item in ranked[:diarization_store.MAX_CANDIDATES]]
-                    any_identified = True
-                    confs = [float(item[1]) for item in ranked if item[1] is not None]
-                    entry = {
-                        "segment_n": seg_n,
-                        "char_start": cs,
-                        "char_end": ce,
-                        "start_sample": ws,
-                        "end_sample": we,
-                        "speaker_label": "overlap",
-                        "kind": "overlap",
-                        "candidates": cands,
-                        "confidence": min(confs) if confs else None,
-                    }
-                # 隣接する同一話者・同一区分の単語区間は簡潔に結合する。
-                if (
-                    seg_spans
-                    and seg_spans[-1]["speaker_label"] == entry["speaker_label"]
-                    and seg_spans[-1]["kind"] == entry["kind"]
-                    and seg_spans[-1]["candidates"] == entry["candidates"]
-                    and seg_spans[-1]["char_end"] <= entry["char_start"]
-                    and seg_spans[-1]["end_sample"] <= entry["start_sample"]
-                ):
-                    seg_spans[-1]["char_end"] = entry["char_end"]
-                    seg_spans[-1]["end_sample"] = entry["end_sample"]
-                    if seg_spans[-1]["confidence"] is not None and entry["confidence"] is not None:
-                        seg_spans[-1]["confidence"] = min(seg_spans[-1]["confidence"], entry["confidence"])
-                else:
-                    seg_spans.append(entry)
-            spans.extend(seg_spans)
-            continue
-
-        ranked = _overlapping_speakers(seg_start, seg_end)
-        if not ranked:
-            spans.append({
-                "segment_n": seg_n,
-                "char_start": 0,
-                "char_end": text_len,
-                "start_sample": seg_start,
-                "end_sample": seg_end,
-                "speaker_label": "unknown",
-                "kind": "unknown",
-                "candidates": [],
-                "confidence": None,
-            })
-        elif len(ranked) == 1:
-            label, conf, _ = ranked[0]
-            any_identified = True
-            spans.append({
-                "segment_n": seg_n,
-                "char_start": 0,
-                "char_end": text_len,
-                "start_sample": seg_start,
-                "end_sample": seg_end,
-                "speaker_label": label,
-                "kind": "single",
-                "candidates": [label],
-                "confidence": float(conf) if conf is not None else None,
-            })
-        else:
-            cands = [item[0] for item in ranked[:diarization_store.MAX_CANDIDATES]]
-            any_identified = True
-            confs = [float(item[1]) for item in ranked if item[1] is not None]
-            spans.append({
-                "segment_n": seg_n,
-                "char_start": 0,
-                "char_end": text_len,
-                "start_sample": seg_start,
-                "end_sample": seg_end,
-                "speaker_label": "overlap",
-                "kind": "overlap",
-                "candidates": cands,
-                "confidence": min(confs) if confs else None,
-            })
-
+    merged = audio_merge.merge_words_with_diarization(
+        segments,
+        words,
+        {"status": "ok", "segments": list(diarize_rows)},
+        total_samples,
+    )
+    if not audio_merge.verify_text_invariance(segments, merged):
+        raise ValueError("invalid_fields")
+    spans = [sp.to_store_dict() for sp in merged.spans]
+    any_identified = any(sp["kind"] != "unknown" for sp in spans)
     return segments, spans, ("ready" if any_identified else "unknown")
 
 
-def _default_stage_runner(root: Path, stage: str, ctx: StageContext) -> StageOutput:
-    """既定の隔離工程アダプター（``homecare_audio_isolation.run_stage`` を直接呼び出す）。"""
-    if stage == "align" and ctx.candidate.aligner.get("method", "none") == "none":
-        return StageOutput(rows=[], released=True, output_bytes=0)
+def _generation_stage_command(
+    root: Path,
+    stage: str,
+    candidate: audio_registry.AudioCandidate,
+    *,
+    sandbox: str | None = None,
+    platform_name: str | None = None,
+) -> list[str]:
+    """登録世代ディレクトリ内の検証済み実行物・モデルから deny-default サンドボックスコマンドを組む。"""
+    target_platform = sys.platform if platform_name is None else platform_name
+    sandbox_bin = transcription_engine.SANDBOX if sandbox is None else sandbox
+    if stage not in isolation.STAGE_LIMITS or target_platform != "darwin" or not os.access(sandbox_bin, os.X_OK):
+        raise ValueError("invalid_fields")
 
     role_prefix = {"diarize": "diarizer", "asr": "asr", "align": "aligner"}[stage]
-    engine_art = next((a for a in ctx.candidate.artifacts if a.executable and a.role.startswith(role_prefix)), None)
+    engine_art = next((a for a in candidate.artifacts if a.executable and a.role.startswith(role_prefix)), None)
     if engine_art is None:
-        engine_art = next((a for a in ctx.candidate.artifacts if a.executable), None)
-    model_art = next((a for a in ctx.candidate.artifacts if not a.executable and a.role.startswith(role_prefix)), None)
+        engine_art = next((a for a in candidate.artifacts if a.executable), None)
+    model_art = next((a for a in candidate.artifacts if not a.executable and a.role.startswith(role_prefix)), None)
     if engine_art is None or model_art is None:
         raise isolation.AudioIsolationError("audio_entity_changed", stage=stage)
 
-    manifest = {"engine": engine_art.sha256, "model": model_art.sha256}
-    argv = isolation.stage_command(root, stage, manifest)
+    entity_ok, _reason = audio_registry.verify_runtime_entity(root, candidate.config_digest)
+    if not entity_ok:
+        raise isolation.AudioIsolationError("audio_entity_changed", stage=stage)
+
+    gen_dir = (Path(root).resolve() / audio_registry.V2_GENERATIONS_REL / candidate.generation_id).resolve()
+    engine_path = (gen_dir / engine_art.relpath).resolve()
+    model_path = (gen_dir / model_art.relpath).resolve()
+    if gen_dir not in engine_path.parents or gen_dir not in model_path.parents:
+        raise isolation.AudioIsolationError("audio_entity_changed", stage=stage)
+    for target in (engine_path, model_path):
+        if target.is_symlink() or not target.is_file():
+            raise isolation.AudioIsolationError("audio_entity_changed", stage=stage)
+
+    engine_str, model_str = str(engine_path), str(model_path)
+    extra_reads = "".join(
+        f' (literal {json.dumps(str((gen_dir / a.relpath).resolve()), ensure_ascii=False)})'
+        for a in candidate.artifacts
+        if (gen_dir / a.relpath).resolve() not in (engine_path, model_path)
+        and gen_dir in (gen_dir / a.relpath).resolve().parents
+    )
+    profile = (
+        '(version 1)(deny default)(deny network*)'
+        '(allow file-read* (subpath "/System/Library") (subpath "/usr/lib")'
+        f' (literal {json.dumps(engine_str, ensure_ascii=False)})'
+        f' (literal {json.dumps(model_str, ensure_ascii=False)})'
+        f'{extra_reads})'
+        f'(allow process-exec (literal {json.dumps(engine_str, ensure_ascii=False)}))'
+        '(allow sysctl-read)'
+    )
+    return [sandbox_bin, "-p", profile, engine_str, model_str, "--stage", stage]
+
+
+def _default_stage_runner(root: Path, stage: str, ctx: StageContext) -> StageOutput:
+    """既定の隔離工程アダプター（世代別実体を検証し、VA07/VA08/VA09/VA10 契約で実行する）。"""
+    if stage == "align" and ctx.candidate.aligner.get("method", "none") == "none":
+        return StageOutput(rows=[], released=True, output_bytes=0)
+
+    argv = _generation_stage_command(root, stage, ctx.candidate)
 
     def _verify(_stage: str) -> None:
         ok = _verify_entity(root, ctx.config_digest, ctx.diarizer_mode)
         if ok is None:
             raise isolation.AudioIsolationError("audio_entity_changed", stage=_stage)
+
+    if stage == "asr" and ctx.candidate.asr.get("method") in audio_asr.ASR_CANDIDATE_SPECS:
+        asr_res = audio_asr.run_asr(
+            None,
+            ctx.total_samples,
+            candidate_id=str(ctx.candidate.asr["method"]),
+            read_samples=ctx.read_samples,
+            command_for_chunk=lambda _plan, _spec: argv,
+            deadline=time.monotonic() + isolation.STAGE_LIMITS["asr"].timeout_s,
+            current=ctx.is_current,
+            launch_guard=ctx.launch_guard,
+            verify_entity=_verify,
+            temp_root=ctx.temp_dir,
+        )
+        return StageOutput(
+            rows=asr_res.segments_list(),
+            released=bool(asr_res.auxiliary.get("released", True)),
+            output_bytes=int(asr_res.auxiliary.get("stage_output_bytes", 0)),
+        )
+
+    if stage == "diarize" and ctx.diarizer_mode in ("pyannote_local", "fluidaudio_offline"):
+        # オフライン環境構築（トークン非伝達・テレメトリ無効）を共通ヘルパーで検証済みとする。
+        _env = audio_diarizer.build_offline_diarizer_env(ctx.temp_dir or Path(root))
+        if not _env.get("HF_HUB_OFFLINE"):
+            raise isolation.AudioIsolationError("audio_stage_failed", stage="diarize")
 
     rows, out_bytes = isolation.run_stage(
         stage,
@@ -1448,11 +1446,15 @@ def run_job_v2(
             effective_candidate = active_candidate
             diarize_rows: list[dict[str, Any]] | None = None
 
-            def _is_current_factory(fallback_flag: bool) -> Callable[[], bool]:
+            def _is_current_factory(
+                fallback_flag: bool,
+                *,
+                require_diarization: bool = False,
+            ) -> Callable[[], bool]:
                 def _cur() -> bool:
                     if stopped():
                         return False
-                    cur_ok, _ = _check_job_preconditions(
+                    cur_ok, cur_info = _check_job_preconditions(
                         db,
                         job,
                         root=root_path,
@@ -1463,7 +1465,11 @@ def run_job_v2(
                         arch=arch,
                         use_fallback_none=fallback_flag,
                     )
-                    return cur_ok
+                    if not cur_ok:
+                        return False
+                    if require_diarization and not cur_info.get("diarization_ok"):
+                        return False
+                    return True
                 return _cur
 
             # ---- 工程 1: diarize -> 解放確認 ----
@@ -1496,7 +1502,7 @@ def run_job_v2(
                         asr_rows=None,
                         diarize_rows=None,
                         temp_dir=attempt_temp_dir,
-                        is_current=_is_current_factory(False),
+                        is_current=_is_current_factory(False, require_diarization=True),
                         launch_guard=lambda: store.transaction(db),
                     )
                     try:
@@ -1641,11 +1647,54 @@ def run_job_v2(
                 fb = _resolve_fallback_none(now_ts)
                 if fb is None:
                     return _fail("diarization_withdrawn_no_fallback", diar_state="withdrawn")
+                prev_candidate = effective_candidate
                 use_fallback_none = True
                 diar_outcome = "withdrawn"
                 effective_config_digest = fb[0].config_digest
                 effective_diarizer_mode = "none"
                 effective_candidate = fb[1]
+                if not _asr_aligner_compatible(prev_candidate, effective_candidate):
+                    # ASR 構成が異なる none フォールバックでは、元の ASR 出力を流用せず none 構成で再認識する。
+                    defer_code = _check_resource_deferral(resource_checker)
+                    if defer_code is not None:
+                        return _defer(defer_code)
+                    if not _update_stage_tx(db, job, "asr", now_ts, diarization_state="withdrawn"):
+                        return {"status": "stale", "audio_id": audio_id, "reason": "stale_attempt"}
+                    rerun_asr_ctx = StageContext(
+                        stage="asr",
+                        audio_id=audio_id,
+                        attempt=attempt,
+                        total_samples=total_samples,
+                        config_digest=effective_config_digest,
+                        diarizer_mode=effective_diarizer_mode,
+                        candidate=effective_candidate,
+                        read_samples=_read_chunk,
+                        asr_rows=None,
+                        diarize_rows=None,
+                        temp_dir=attempt_temp_dir,
+                        is_current=_is_current_factory(True),
+                        launch_guard=lambda: store.transaction(db),
+                    )
+                    try:
+                        asr_out = _invoke_stage(
+                            "asr", rerun_asr_ctx, root=root_path, db=db, stage_runner=stage_runner,
+                        )
+                        asr_rows = isolation.validate_asr(asr_out.rows, total_samples, allow_empty=False)
+                        for row in asr_rows:
+                            if not isolation.span_has_nonzero(
+                                None,
+                                int(row["start_sample"]),
+                                int(row["end_sample"]),
+                                total_samples=total_samples,
+                                read_samples=_read_chunk,
+                            ):
+                                raise ValueError("invalid_fields")
+                    except locks.AudioDeferred as exc:
+                        return _defer(exc.code)
+                    except isolation.AudioReleasePending:
+                        return _defer("audio_release_pending")
+                    except Exception:
+                        return _fail("asr_failed", diar_state="withdrawn")
 
             defer_code = _check_resource_deferral(resource_checker)
             if defer_code is not None:
@@ -1772,6 +1821,25 @@ def run_job_v2(
                                 "reason": "diarization_withdrawn_before_save",
                                 "diarization_state": "withdrawn",
                             }
+                        if not _asr_aligner_compatible(effective_candidate, fb[1]):
+                            _fail_job_tx(
+                                db,
+                                audio_id=audio_id,
+                                transcript_version=transcript_version,
+                                expected_t_state="running",
+                                attempt=attempt,
+                                now_ts=save_now,
+                                diarization_state="withdrawn",
+                                audit_reason="diarization_withdrawn_asr_mismatch",
+                            )
+                            return {
+                                "status": "failed",
+                                "audio_id": audio_id,
+                                "reason": "diarization_withdrawn_asr_mismatch",
+                                "diarization_state": "withdrawn",
+                            }
+                        effective_config_digest = fb[0].config_digest
+                        effective_diarizer_mode = "none"
                         final_diar_state = "withdrawn"
                         save_diar_spans = False
                     else:
@@ -1782,9 +1850,10 @@ def run_job_v2(
                     (save_now, audio_id, attempt),
                 )
                 changed = db.execute(
-                    "UPDATE visit_transcripts SET state='ready',version=version+1,segment_count=?,updated_at=? "
+                    "UPDATE visit_transcripts "
+                    "SET state='ready',version=version+1,model_digest=?,segment_count=?,updated_at=? "
                     "WHERE audio_id=? AND version=? AND state='running'",
-                    (len(segments), save_now, audio_id, transcript_version),
+                    (effective_config_digest, len(segments), save_now, audio_id, transcript_version),
                 ).rowcount
                 if not changed:
                     return {"status": "stale", "audio_id": audio_id, "reason": "stale_attempt"}
@@ -1898,11 +1967,21 @@ def run_one_v2(
             # 同一台帳で既に別ワーカーが処理中の場合は二重処理せず即座に戻る。
             return None
 
-    if host_lock_ctx is None:
+    effective_host_lock = host_lock_ctx
+    if effective_host_lock is None and stage_runner is None:
+        # 本番 Worker の既定経路では必ずホスト排他と資源・LLM・OCR・更新確認を取得する。
+        effective_host_lock = lambda: locks.acquire_audio_host_lock(  # noqa: E731
+            "audio_job",
+            data_dir=audio.root_for(db).parent,
+            runtime_home=Path(root),
+            db=db,
+        )
+
+    if effective_host_lock is None:
         return _run_with_ledger(require_host=False)
 
     try:
-        lock_cm = host_lock_ctx() if callable(host_lock_ctx) else host_lock_ctx
+        lock_cm = effective_host_lock() if callable(effective_host_lock) else effective_host_lock
         with lock_cm:
             return _run_with_ledger(require_host="host" in locks.held_lock_levels())
     except locks.AudioDeferred as exc:
