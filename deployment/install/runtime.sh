@@ -393,6 +393,7 @@ if [ "$RUNTIME_MODE" = standalone ]; then
     mkdir -p "$RUNTIME_HOME"
     if ! py_ok "$VENV_PY" 14 15; then
         PYBIN="$(find_py)" || die "Python 3.14 が必要です。brew install python@3.14 で導入してください"
+        require_app_sqlite "$PYBIN"
         preserve_old_venv
         if command -v uv >/dev/null 2>&1; then
             uv venv --python "$PYBIN" "$VENV"
@@ -401,6 +402,7 @@ if [ "$RUNTIME_MODE" = standalone ]; then
         fi
         : > "$PIP_MARK"
     fi
+    require_app_sqlite "$VENV_PY"
     REQUIREMENTS="$REPO/deployment/requirements-standalone.txt"
     [ -f "$REQUIREMENTS" ] || die "独立接続の依存一覧がありません。deployment/requirements-standalone.txt を確認してください"
     # The same pins with the sha256 of every published file: a download with other bytes is refused.
@@ -597,10 +599,10 @@ if [ ! -e "$VENV" ] && [ ! -L "$VENV" ] && { [ -e "$VENV_INSTALL_MARK" ] || [ -L
     rm -f "$VENV_INSTALL_MARK" \
         || die "Hermes 実行環境の再開記録を整理できません。既存環境は保持しました"
 fi
-if { [ -n "$_runtime_backup" ] && [ ! -e "$_runtime_backup" ] && [ ! -L "$_runtime_backup" ] \
-        && { [ -e "$VENV" ] || [ -L "$VENV" ]; }; } || ! py_ok "$VENV_PY" 14 15; then
+if replacing_hermes_venv "$_runtime_backup" || ! py_ok "$VENV_PY" 14 15; then
     PYBIN="$(find_py)" \
         || die "Hermes には Python 3.14 が必要です（3.15以降は対象外）。brew install python@3.14 を実行して install.sh を再実行してください"
+    require_app_sqlite "$PYBIN"
     if { [ -e "$VENV" ] || [ -L "$VENV" ]; } \
             && [ -z "${MCS_UPDATE_RUN_LOCK_FD:-}" ] && [ -z "${MCS_UPDATE_RUNTIME_BACKUP:-}" ]; then
         # Moving or replacing an existing environment is only allowed for a
@@ -642,6 +644,7 @@ if { [ -n "$_runtime_backup" ] && [ ! -e "$_runtime_backup" ] && [ ! -L "$_runti
 else
     _venv="Python 環境を保持"
 fi
+require_app_sqlite "$VENV_PY"
 if [ "$LOCKED_DEPENDENCIES" -eq 1 ]; then
     locked_dependencies "$VENV_PY" || die "固定依存の導入が未完了です。記録を削除せず確認してください"
     rm -f "$PIP_MARK"

@@ -260,7 +260,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="d062446ba15881aff9706f2931161f0dde112e0aa84a669ca17ef3f18731f3dd"
+INSTALL_RUNTIME_SHA256="485ca40b76e984da2e43a785efa880ac1657cb1d8400882d86acd7a8450b5ac1"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -1367,6 +1367,39 @@ tailscale_installed() {
     [ -x "$TAILSCALE_APP/Contents/MacOS/Tailscale" ] || command -v tailscale >/dev/null 2>&1
 }
 
+# Return just the two optional software choices. The same read-only check
+# runs before the preview and again under the install lock before stage 1.
+saved_additions() {
+    if [ ! -e "$MCS_ROOT/config.json" ] && [ ! -L "$MCS_ROOT/config.json" ] \
+            && [ ! -e "$MCS_DATA/install_options.json" ] && [ ! -L "$MCS_DATA/install_options.json" ]; then
+        printf '0 0\n'
+        return
+    fi
+    _added_py="${MODE_PY:-}"
+    [ -n "$_added_py" ] || _added_py="$(command -v python3)" || return 1
+    "$_added_py" -I - "$REPO/mcs" "$MCS_ROOT/config.json" "$MCS_DATA/install_options.json" <<'PYADDED'
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import _mcs_path
+import install_options
+try:
+    chosen = install_options.selection(sys.argv[2], sys.argv[3]) or []
+except (OSError, ValueError, TypeError, RecursionError):
+    raise SystemExit(1)
+print(*(int(option in chosen) for option in ('--with-yomitoku', '--with-tailscale')))
+PYADDED
+}
+if [ "$REPAIR_LLM" -eq 0 ]; then
+    _added_previous="$(saved_additions)" || die "以前の追加ソフトの導入設定を確認できません。変更は行っていません"
+    case "$_added_previous" in
+        [01]' '[01]) ;;
+        *) die "追加ソフトの選択を読み取れません。以前の導入設定を確認してください" ;;
+    esac
+    if [ "${_added_previous%% *}" = 1 ] && [ "$WITHOUT_YOMITOKU" -eq 0 ]; then WITH_YOMITOKU=1; fi
+    if [ "${_added_previous##* }" = 1 ] && [ "$WITHOUT_TAILSCALE" -eq 0 ]; then WITH_TAILSCALE=1; fi
+fi
+
 # Only a new standalone Mac (or its verified, uncommitted bootstrap) acquires this default.
 # An explicit choice, a saved selection and an update replay never need another prompt.
 if [ "$OS" = Darwin ] && [ "$RUNTIME_MODE" = standalone ] \
@@ -1406,6 +1439,19 @@ import _mcs_path
 import mcs_runtime
 raise SystemExit(0 if mcs_runtime.sqlite_wal_safe(sqlite3.sqlite_version_info) else 1)
 ' "$REPO" >/dev/null 2>&1
+}
+
+_sqlite_problem="まちそいで使うPythonのSQLiteがデータ保存の安全条件を満たすか確認できません"
+_sqlite_action="既存の実行環境は削除せず、Python 3.14とSQLiteを更新して事前確認をやり直してください"
+require_app_sqlite() {
+    py_sqlite_ok "$1" || die "$_sqlite_problem（$1）。$_sqlite_action"
+}
+
+# When an approved Hermes migration would keep the old environment as a
+# backup, test the replacement interpreter. Stage 2 verifies the lock itself.
+replacing_hermes_venv() {
+    [ "$RUNTIME_MODE" = hermes ] && [ -n "$1" ] && [ ! -e "$1" ] && [ ! -L "$1" ] \
+        && { [ -e "$VENV" ] || [ -L "$VENV" ]; }
 }
 
 # hermes-agent requires >=3.14,<3.15 — prefer an explicitly versioned
@@ -1737,8 +1783,7 @@ pf_net() {  # <label> <url> <needed: 1 = blocker when unreachable>
     fi
 }
 
-# The saved choices for additional software are checked under the install lock,
-# after the preview. Do not mistake an omitted option for an existing opt-out.
+# The preview and stage 1 use the same effective choices, including opt-outs.
 installation_scope() {
     if [ "$CONFIG_CONFIGURED" -eq 0 ]; then
         pf_info "新規導入では初期設定でこのMacを1つの薬局専用に登録します。"
@@ -1819,7 +1864,7 @@ preflight() {
                    "専用 Mac として使えるかは施設の管理担当者に相談してください。ユーザーの削除や安全確認の解除で回避しないでください" ;;
         esac
     fi
-    # Only a first install has no saved choice; a later run restores it after this check.
+    # Mention the optional URL on a first Hermes install only.
     if [ "$RUNTIME_MODE" = hermes ] && [ "$_fresh_install" -eq 1 ] && [ "$OS" = Darwin ] \
             && [ "$WITH_TAILSCALE" -eq 0 ] && [ "$WITHOUT_TAILSCALE" -eq 0 ]; then
         pf_info "まちそいの固定URL（Tailscale）を併用する場合は --with-tailscale を指定できます"
@@ -1896,14 +1941,28 @@ preflight() {
         # stage 2 under its own strict checks; blocking it here would wedge it.
         _venv_established=0
     fi
+    # Check the interpreter the service will actually run, including when
+    # the optional recovery tool uses another Python or was opted out.
+    _using_venv=0
+    if ! replacing_hermes_venv "${MCS_UPDATE_RUNTIME_BACKUP:-}" && py_ok "$VENV_PY" 14 15; then
+        _using_venv=1
+        if py_sqlite_ok "$VENV_PY"; then pf_ok "既存の実行環境のSQLiteを確認しました"
+        else pf_ng "$_sqlite_problem（$VENV_PY）" "$_sqlite_action"; fi
+    elif [ -n "$_py" ] && ! py_sqlite_ok "$_py"; then
+        if [ "$OS" = Darwin ] && [ "$_brew_fills" -eq 1 ] && ! brew list --versions python@3.14 >/dev/null 2>&1; then
+            pf_warn "$_sqlite_problem（$_py）" "段階1で追加するPythonを段階2の開始時に確認します"
+        else
+            pf_ng "$_sqlite_problem（$_py）" "$_sqlite_action"
+        fi
+    fi
     if [ "$RUNTIME_MODE" = standalone ]; then
         pf_info "MCS 単独接続の実行環境: ${VENV}（Hermes は不要です）"
-        if { [ -e "$VENV" ] || [ -L "$VENV" ]; } && ! py_ok "$VENV_PY" 14 15 && [ "$_venv_established" -eq 1 ]; then
+        if { [ -e "$VENV" ] || [ -L "$VENV" ]; } && [ "$_using_venv" -eq 0 ] && [ "$_venv_established" -eq 1 ]; then
             pf_ng "導入済みの実行環境で Python 3.14 を使用できません（段階2では作り直しません）" \
                 "動作する旧版の Python はリリースの更新手順で移行してください。$(venv_unusable_hint)"
         fi
         _need_pypi=1
-        if py_ok "$VENV_PY" 14 15 && cmp -s "$REPO/deployment/requirements-standalone.txt" "$VENV/.mcs-connector-requirements" 2>/dev/null \
+        if [ "$_using_venv" -eq 1 ] && cmp -s "$REPO/deployment/requirements-standalone.txt" "$VENV/.mcs-connector-requirements" 2>/dev/null \
                 && cmp -s "$REPO/deployment/requirements-standalone.lock" "$VENV/.mcs-connector-requirements.lock" 2>/dev/null; then
             _need_pypi=0
         fi
@@ -1925,7 +1984,8 @@ preflight() {
             pf_ng "$HERMES_DIR は存在しますが Git で取得したフォルダではありません" "mv $(shell_quote "$HERMES_DIR") $(shell_quote "$HERMES_DIR.bak")"
         fi
     else pf_info "Hermes は未取得です。段階2で $HERMES_PIN を取得します"; fi
-    if py_ok "$VENV_PY" 14 15; then pf_ok "Hermes 用 Python: $VENV_PY"
+    if [ "$_using_venv" -eq 1 ]; then pf_ok "Hermes 用 Python: $VENV_PY"
+    elif replacing_hermes_venv "${MCS_UPDATE_RUNTIME_BACKUP:-}"; then pf_info "段階2で更新用のロックを確認し、Hermes 用 Python 環境を移行します"
     elif { [ -e "$VENV" ] || [ -L "$VENV" ]; } && [ "$_venv_established" -eq 1 ]; then
         pf_ng "導入済みの Hermes 用 Python 3.14 を使用できません（段階2では作り直しません）" \
             "動作する旧版の Python はリリースの更新手順で移行してください。$(venv_unusable_hint)"
@@ -2322,6 +2382,9 @@ fi
 
 # Inspect the opt-out record before software, service or config changes.
 # The empty state needs no Python until the runtime has been installed.
+_added_current="$(saved_additions)" || die "以前の追加ソフトの導入設定を確認できません。設定を保持して中止しました"
+[ "$_added_current" = "$_added_previous" ] \
+    || die "追加ソフトの導入設定が変わりました。設定を保持して中止したため、事前確認からやり直してください"
 set --
 [ "$SKIP_BREW" -eq 0 ] || set -- "$@" --no-brew
 [ "$SKIP_LLM" -eq 0 ] || set -- "$@" --no-llm
@@ -2336,27 +2399,6 @@ if { [ -e "$MCS_ROOT/config.json" ] || [ -L "$MCS_ROOT/config.json" ] || [ -e "$
     OPTIONS_PY="${MODE_PY:-}"
     [ -n "$OPTIONS_PY" ] || OPTIONS_PY="$(command -v python3 || true)"
     [ -n "$OPTIONS_PY" ] || die "以前の導入設定の確認には Python が必要です。変更は行っていません"
-    # Added software (OCR, Tailscale) chosen once stays chosen on later runs that omit it.
-    _added_previous=$("$OPTIONS_PY" -I - "$REPO/mcs" "$MCS_ROOT/config.json" "$MCS_DATA/install_options.json" <<'PYADDED'
-import sys
-sys.path.insert(0, sys.argv[1])
-import _mcs_path
-import install_options
-install_options.inspect(sys.argv[2], sys.argv[3])
-chosen = install_options.selection(sys.argv[2], sys.argv[3]) or []
-print(*(int(option in chosen) for option in ('--with-yomitoku', '--with-tailscale')))
-PYADDED
-    ) || die "以前の追加ソフトの導入設定を確認できません。変更は行っていません"
-    _ocr_previous="${_added_previous%% *}"
-    _tailscale_previous="${_added_previous##* }"
-    if [ "$_ocr_previous" = 1 ] && [ "$WITH_YOMITOKU" -eq 0 ] && [ "$WITHOUT_YOMITOKU" -eq 0 ]; then
-        WITH_YOMITOKU=1
-        set -- "$@" --with-yomitoku
-    fi
-    if [ "$_tailscale_previous" = 1 ] && [ "$WITH_TAILSCALE" -eq 0 ] && [ "$WITHOUT_TAILSCALE" -eq 0 ]; then
-        WITH_TAILSCALE=1
-        set -- "$@" --with-tailscale
-    fi
     OPTIONS_BASE="$("$OPTIONS_PY" "$REPO/mcs/ops/install_options.py" "$OPTIONS_ACTION" "$MCS_ROOT/config.json" "$MCS_DATA/install_options.json" - "$@")" \
         || die "導入設定を変更せず中止しました。旧記録と設定を確認してください"
 fi

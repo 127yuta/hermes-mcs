@@ -23,6 +23,47 @@ def _hide_tools(stub, env, *names):
     env['PATH'] = str(stub / 'bin') + ':' + str(system)
 
 
+@pytest.mark.parametrize("mode", ["--preflight", "--dry-run"])
+@pytest.mark.parametrize("software, message", [
+    ("tailscale", "Tailscale が未導入"), ("yomitoku", "uv が未導入です（追加OCR"),
+])
+def test_preview_checks_saved_extras_and_respects_explicit_opt_out(tmp_path, software, message, mode):
+    home, _, stub, env = _world(tmp_path, configured=True, tailscale=False)
+    _hide_tools(stub, env, "uv")
+    config = home / ".mcs/config.json"
+    config.write_text(json.dumps({"runtime_mode": "standalone", "mcs_login_id": "synthetic",
+                                  "notify_target": "off", "install_args": ["--with-" + software]}))
+    before = config.read_bytes()
+    flags = ["--no-brew", "--no-llm", "--no-recovery", "--no-services", mode]
+    missing = _run(env, None, *flags)
+    assert missing.returncode == 1 and message in missing.stdout + missing.stderr
+    declined = _run(env, None, *flags, "--without-" + software)
+    assert declined.returncode == 0, declined.stdout + declined.stderr
+    assert message not in declined.stdout + declined.stderr
+    assert config.read_bytes() == before and not list((home / ".mcs/data").iterdir())
+    assert not any(call.startswith(("brew install", "uv ", "git clone")) for call in _calls(stub))
+
+
+def test_saved_additions_changed_after_preview_do_not_start_software_installation(tmp_path):
+    home, _, stub, env = _world(tmp_path, configured=True, tailscale=False)
+    root = home / ".mcs"
+    config = root / "config.json"
+    config.write_text(json.dumps({"runtime_mode": "standalone", "mcs_login_id": "synthetic",
+                                  "notify_target": "off"}))
+    legacy = root / "data/install_options.json"
+    legacy.write_text('{"install_args":[]}')
+    legacy.chmod(0o600)
+    probe = stub / "runtime-check.py"
+    marker = "    case = os.environ.get('STUB_RECOVERY_RUNTIME', 'safe')"
+    changed = '{"install_args":["--with-tailscale"]}'
+    assert marker in probe.read_text()
+    probe.write_text(probe.read_text().replace(marker, f"    Path({str(legacy)!r}).write_text({changed!r})\n" + marker))
+    result = _run(env, None, "--no-llm", "--no-services")
+    assert result.returncode == 1 and "追加ソフトの導入設定が変わりました" in result.stderr
+    assert legacy.read_text() == changed and "install_args" not in json.loads(config.read_text())
+    assert not any(call.startswith(("brew install", "uv ", "git clone")) for call in _calls(stub))
+
+
 @pytest.mark.parametrize('missing', ['uv', 'git'])
 @pytest.mark.parametrize('mode', ['--preflight', 'install'])
 def test_standalone_ocr_missing_tools_refuse_before_fresh_state(tmp_path, missing, mode):
@@ -69,6 +110,41 @@ def test_empty_home_standalone_installs_and_checks_sdk_with_uv_or_pip(tmp_path, 
     assert (home / '.mcs/venv/.mcs-connector-requirements').read_bytes() == (
         ROOT / 'deployment/requirements-standalone.txt').read_bytes()
     assert not (home / '.mcs/venv/.mcs-pip-incomplete').exists()
+
+
+@pytest.mark.parametrize("runtime", ["standalone", "hermes"])
+@pytest.mark.parametrize("mode", ["--preflight", "install"])
+def test_unsupported_app_sqlite_stops_before_install_even_without_recovery(tmp_path, runtime, mode):
+    home, _, stub, env = _world(tmp_path)
+    env["STUB_APP_SQLITE"] = "3.51.0"
+    args = [] if mode == "install" else [mode]
+    result = _run(env, None, "--mode", runtime, "--no-llm", "--no-brew", "--no-recovery", *args)
+    assert result.returncode == 1 and "SQLiteがデータ保存の安全条件" in result.stdout
+    assert list(home.iterdir()) == []
+    assert not any(c.startswith(("brew install", "uv ", "git clone")) for c in _calls(stub))
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_actual_venv_sqlite_is_checked_before_installing_dependencies(tmp_path, existing):
+    home, _, stub, env = _world(tmp_path, configured=True)
+    root = home / ".mcs"
+    config = root / "config.json"
+    config.write_text('{"runtime_mode":"standalone","install_args":["--no-plugin"]}')
+    before = config.read_bytes()
+    py = root / "venv/bin/python3" if existing else stub / "venv-python"
+    py.parent.mkdir(parents=True, exist_ok=True)
+    script = (stub / "venv-python").read_text().replace("#!/bin/sh", "#!/bin/sh\nexport STUB_APP_SQLITE=3.51.0")
+    py.write_text(script)
+    py.chmod(0o755)
+    flags = ["--no-brew", "--no-llm", "--no-recovery"]
+    preview = _run(env, None, "--preflight", *flags)
+    assert preview.returncode == int(existing), preview.stdout + preview.stderr
+    result = _run(env, None, *flags)
+    assert result.returncode == 1 and "SQLiteがデータ保存の安全条件" in result.stdout + result.stderr
+    assert (root / "venv/bin/python3").read_text() == script
+    assert config.read_bytes() == before
+    assert not any("uv pip install" in c or "mcs_setup.py services" in c for c in _calls(stub))
+    assert any(c.startswith("uv venv ") for c in _calls(stub)) is not existing
 
 
 @pytest.mark.parametrize('earlier', ['sqlite', 'shim', 'link'])
