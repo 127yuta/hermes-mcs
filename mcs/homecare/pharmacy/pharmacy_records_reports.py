@@ -439,12 +439,13 @@ def _for_write(db, report_id, expected_version):
 
 
 def confirm_report_tx(db, registry, report_id, *, expected_version, actor, expected_record_version=None,
-                      expected_digest=None, expected_visit_version=None):
+                      expected_digest=None, expected_visit_version=None, expected_visit_created_at=VISIT_TIME_UNSET):
     require_pharmacist(db, actor, registry)
     row = _for_write(db, report_id, expected_version)
     if not homecare_states.allows(TRANSITIONS, row["status"], "confirmed"):
         raise Conflict("already_confirmed")
-    _source(db, row["record_id"], row["patient_id"], expected_record_version, expected_visit_version)
+    _source(db, row["record_id"], row["patient_id"], expected_record_version, expected_visit_version,
+            expected_visit_created_at=expected_visit_created_at)
     _shareable_snapshot(db, row)
     # Name and footer come from the live ledger and can change without a new report version.
     if expected_digest is not None and render_report_html(db, report_id)["digest"] != expected_digest:
@@ -456,7 +457,8 @@ def confirm_report_tx(db, registry, report_id, *, expected_version, actor, expec
     return _report(db, report_id)
 
 
-def record_provided_tx(db, report_id, values, *, expected_version, actor, expected_visit_version=None):
+def record_provided_tx(db, report_id, values, *, expected_version, actor, expected_visit_version=None,
+                       expected_visit_created_at=VISIT_TIME_UNSET):
     """Store a single provision on a confirmed report. This does not send or mark anything read."""
     row = _for_write(db, report_id, expected_version)
     records.require_actor(db, actor)
@@ -465,8 +467,9 @@ def record_provided_tx(db, report_id, values, *, expected_version, actor, expect
     if row["provided_on"]:
         raise Conflict("already_provided")
     _shareable_snapshot(db, row)
-    if expected_visit_version is not None:
-        _source(db, row["record_id"], row["patient_id"], expected_visit_version=expected_visit_version)
+    if expected_visit_version is not None or expected_visit_created_at is not VISIT_TIME_UNSET:
+        _source(db, row["record_id"], row["patient_id"], expected_visit_version=expected_visit_version,
+                expected_visit_created_at=expected_visit_created_at)
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
     bad = []

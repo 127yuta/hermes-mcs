@@ -628,6 +628,43 @@ def test_report_review_uses_the_live_visit_without_changing_the_document(world):
     assert write("report.provided", refreshed, values=values)["version"] == 3
 
 
+def test_report_confirmation_and_provision_reject_a_reused_visit_at_the_same_version(world):
+    db, pharmacist, clerk, pid, visit_id = world
+    with homecare_store.transaction(db):
+        record = records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成所見"},
+                                           actor=pharmacist)
+        records_reports.confirm_tx(db, REGISTRY, record["record_id"], expected_version=1, actor=pharmacist)
+        report = records_reports.draft_report_tx(db, REGISTRY, record["record_id"], "physician", actor=clerk)
+
+    def read(version):
+        params = {"id": str(report["report_id"]), "patient_id": str(pid), "version": str(version)}
+        return homecare_api.read(db, "pharmacy/report-document", params, registry=REGISTRY)["document"]
+
+    def write(action, body, created_at):
+        request = {**body, "expected_visit_created_at": created_at}
+        return homecare_api.write(db, "pharmacy/" + action, request, registry=REGISTRY)["record"]
+
+    for action, version in (("report.confirm", 1), ("report.provided", 2)):
+        doc = read(version)
+        visit = doc["visit"]
+        body = {"id": report["report_id"], "expected_version": version, "expected_visit_version": visit["version"]}
+        if action == "report.confirm":
+            body.update(actor=pharmacist, expected_record_version=doc["source_version"], expected_digest=doc["digest"])
+        else:
+            body.update(actor=clerk, values={"provided_method": "hand", "provided_on": "2020-01-01"})
+        # Only the visit's creation time changes. The printed document and its digest still match.
+        current = math.nextafter(visit["created_at"], math.inf)
+        db.execute("UPDATE visits SET created_at=? WHERE visit_id=?", (current, visit_id))
+        assert read(version) == {**doc, "visit": {**visit, "created_at": current}}
+        for invalid in (visit["created_at"], None, True, str(current)):
+            with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+                write(action, body, invalid)
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            write(action, {**body, "expected_visit_version": None}, None)
+        assert not db.execute("SELECT 1 FROM audit_events WHERE kind=?", (action,)).fetchone()
+        assert write(action, body, current)["version"] == version + 1
+
+
 def test_a_field_added_to_the_record_leaves_old_form_reports_as_they_were(world):
     """訪問記録に欄が増えても、旧い様式の報告の写し・本文・digest・元との違いは11欄のまま。"""
     db, pharmacist, clerk, pid, visit_id = world

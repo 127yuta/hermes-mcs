@@ -1458,11 +1458,14 @@ def _write_visit_record_correct(db, body, op, ctx):
                               reason=body.get("reason") or "", expected_version=body.get("expected_version"))
 
 
-def _report_selection(body):
-    """The record and visit reviewed before creating either form of report."""
-    return {"expected_record_version": body.get("expected_record_version"),
-            "expected_visit_version": body.get("expected_visit_version"),
+def _report_visit(body):
+    """Keep an omitted visit timestamp distinct from an explicit null throughout report review."""
+    return {"expected_visit_version": body.get("expected_visit_version"),
             "expected_visit_created_at": body.get("expected_visit_created_at", records_reports.VISIT_TIME_UNSET)}
+
+
+def _report_selection(body):
+    return {"expected_record_version": body.get("expected_record_version"), **_report_visit(body)}
 
 
 def _write_visit_report_prepare(db, body, op, ctx):
@@ -1489,16 +1492,14 @@ def _write_report_confirm(db, body, op, ctx):
     with transaction(db):
         return {"record": records_reports.confirm_report_tx(
             db, ctx.registry, _id(body.get("id")), expected_version=body.get("expected_version"), actor=ctx.actor,
-            expected_visit_version=body.get("expected_visit_version"),
-            expected_digest=body.get("expected_digest"), expected_record_version=body.get("expected_record_version"))}
+            expected_digest=body.get("expected_digest"), **_report_selection(body))}
 
 
 def _write_report_provided(db, body, op, ctx):
-    actor = ctx.actor
     with transaction(db):
-        return {"record": records_reports.record_provided_tx(db, _id(body.get("id")), body.get("values"),
-                                                             expected_visit_version=body.get("expected_visit_version"),
-                                                             expected_version=body.get("expected_version"), actor=actor)}
+        return {"record": records_reports.record_provided_tx(
+            db, _id(body.get("id")), body.get("values"), expected_version=body.get("expected_version"),
+            actor=ctx.actor, **_report_visit(body))}
 
 
 def _write_care_plan_document_issue(db, body, op, ctx):
