@@ -113,14 +113,15 @@ async function checkReportMaterialsIdentity() {
   }
 }
 
-// One visit, two recipients. Reject only after the names and the sibling paper have reached the screen.
-async function batchDenial(route, failure, {move = null, ordinary = false, firstFails = false, print = false} = {}) {
+// Reject only after the recipients and the sibling paper have reached the screen.
+async function batchDenial(route, failure, {move = null, ordinary = false, firstFails = false, firstSaved = false, print = false} = {}) {
   const hc = vm.runInContext("hc", sandbox), previous = {...hc};
   const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
   const page = document.createElement("div"), paper = document.createElement("div");
   const denied = [], sent = [];
   const draft = !print && ["hc/document", "hc/document-review", "document.confirm"].includes(route);
-  const rows = ["physician", "caremanager"].map((recipient_kind, i) => ({
+  const recipients = firstSaved ? ["physician", "caremanager", "physician"] : ["physician", "caremanager"];
+  const rows = recipients.map((recipient_kind, i) => ({
     visit_id: 40, patient_id: 3, document_id: 401 + i, recipient_kind, organization_id: 5 + i, contact_id: null,
     recipient: "合成宛先" + i, version: 2, status: draft ? "draft" : "confirmed", confirmed_version: draft ? 0 : 1,
     digest: "a".repeat(64)}));
@@ -149,7 +150,12 @@ async function batchDenial(route, failure, {move = null, ordinary = false, first
         ...(draft ? {} : {current: true})}};
     };
     sandbox.hcPost = async (path, body) => {
-      sent.push(path);
+      sent.push(firstSaved ? body.id : path);
+      if (firstSaved && body.id === 401) {
+        rows[0] = {...rows[0], status: "confirmed", confirmed_version: 1,
+          ...(draft ? {version: 3} : {provided_on: body.values.provided_on})};
+        return {record: rows[0]};
+      }
       await reject(path, body.id);
       throw new Error("unexpected write");
     };
@@ -165,7 +171,7 @@ async function batchDenial(route, failure, {move = null, ordinary = false, first
     assert.match(content(page), /合成宛先0/);
     armed = true;
     if (route === "hc/pharmacy/report-status") await box.refresh();
-    else if (draft) await button(box, "確定前に確認（2通）").onclick();
+    else if (draft) await button(box, `確定前に確認（${rows.length}通）`).onclick();
     else if (print) await button(box, "確定した2件をまとめて印刷").onclick();
     else {
       const sheet = box.querySelector(".document-provision-sheet");
@@ -176,11 +182,30 @@ async function batchDenial(route, failure, {move = null, ordinary = false, first
           input.value = "hand";
           input.dispatchEvent({type: "change", bubbles: true});
         }
+        if (firstSaved) {
+          const days = sheet.querySelectorAll('[name="provided_on"]');
+          days[1].value = "2026-06-11";
+          days[2].value = "2026-06-12";
+        }
         await sheet.querySelector("form").onsubmit({preventDefault() {}});
       }
     }
     await settle();
-    if (ordinary || move) {
+    if (firstSaved) {
+      assert.deepEqual(denied, []);
+      assert.deepEqual(sent, [401, 402], "leave the third recipient unsent");
+      const stages = box.querySelectorAll(".visit-report-set-row");
+      assert.match(content(stages[0]), draft ? /確定済み/ : /提供した（/);
+      assert.match(content(box), draft ? /3通中1通の確定が完了/ : /3通中1通の提供記録が完了/);
+      assert.match(content(box), /画面の接続情報が変わり[\s\S]*操作はまだ行っていません/);
+      if (draft) assert.ok(button(box, "確定前に確認（2通）"));
+      else {
+        assert.deepEqual(Array.from(box.querySelectorAll('[name="method"]'), input => input.value), ["", "hand", "hand"]);
+        assert.deepEqual(Array.from(box.querySelectorAll('[name="provided_on"]'), input => input.value).slice(1),
+          ["2026-06-11", "2026-06-12"]);
+        assert.ok(sandbox.hasEditors(box));
+      }
+    } else if (ordinary || move) {
       assert.deepEqual(denied, []);
       assert.match(content(page), /合成の書面/);
       if (ordinary) {
@@ -219,6 +244,9 @@ async function checkReportBatchReadAccess() {
 async function checkReportBatchWriteAccess() {
   await batchDenial("document.confirm", {code: "project_not_allowed"});
   await batchDenial("document.provided", {status: 403});
+  for (const route of ["document.confirm", "document.provided"]) {
+    await batchDenial(route, {status: 403, code: "screen_changed"}, {firstSaved: true});
+  }
   await batchDenial("document.output-bundle", {code: "project_not_allowed"}, {print: true});
   for (const code of ["auth_required", "pharmacist_required", "not_qualified", "screen_changed"]) {
     await batchDenial("document.provided", {status: 403, code}, {ordinary: true});
