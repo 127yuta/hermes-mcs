@@ -309,6 +309,66 @@ _STARTUP_ROWS = {
 }
 
 
+def _empty_context_progress(progress):
+    """An empty scan advances the turn, never the activity or patient cursors."""
+    import patient_context_schedule
+
+    if not progress or progress.keys() - {"patient_scan", "patient_scan_local"}:
+        return False
+    initial = patient_context_schedule._bookmark(None)
+    for scan in progress.values():
+        # The scheduler treats a missing bookmark as a default, but never stores null.
+        if not isinstance(scan, dict):
+            return False
+        bookmark = patient_context_schedule._bookmark(scan)
+        if bookmark != {**initial, "turn": bookmark["turn"]}:
+            return False
+    return True
+
+
+def _empty_context_counts(report, created):
+    """A worker left running during setup can publish its first all-zero status count."""
+    from patient_context_status import WORK_COUNTS, valid_work_count_time
+
+    stamp = report.get("computed_at")
+    if type(stamp) not in (int, float) or not 0 < stamp < 1e12 or not valid_work_count_time(stamp, created):
+        return False
+    counts = dict.fromkeys(WORK_COUNTS, 0)
+    empty = {"computed_at": stamp, "patients": 0, "counts": counts, "archived": {"patients": 0, **counts}}
+    # JSON distinguishes zero from false and 0.0, unlike Python dictionary equality.
+    return json.dumps(report, sort_keys=True) == json.dumps(empty, sort_keys=True)
+
+
+def _startup_artifacts_match(db):
+    """Check global housekeeping records only. Each context writer replaces its single current row."""
+    from inference_version import CURRENT_VERSION, VERSION_KEY
+    from mcs_util import valid_hash
+
+    context = {"patient_context_progress_v1", "patient_context_work_counts_v1"}
+    for kind, project, raw, meta, created, valid in db.execute(
+            "SELECT kind,project_id,CASE WHEN length(CAST(content AS BLOB))<=4096 THEN content END,"
+            "CASE WHEN length(CAST(meta AS BLOB))<=256 THEN meta END,created_at,"
+            "typeof(artifact_id)='integer' AND artifact_id>0 AND message_id IS NULL AND model='' "
+            "AND typeof(created_at) IN ('integer','real') AND created_at>0 AND created_at<1e12 "
+            "FROM main.artifacts"):
+        if not valid:
+            return False
+        if kind == "semantic_policy":
+            if project is not None or meta != "{}" or not valid_hash(raw):
+                return False
+            continue
+        if (kind not in context or type(project) is not int or project != 0
+                or _document(meta) != {VERSION_KEY: CURRENT_VERSION}):
+            return False
+        context.remove(kind)
+        if kind == "patient_context_progress_v1":
+            if not _empty_context_progress(_document(raw)):
+                return False
+        elif not _empty_context_counts(_document(raw), created):
+            return False
+    return True
+
+
 def _collection_history(db):
     """Separate an empty startup ledger from collected data and its optional direct proof."""
     tables = {row[0] for row in db.execute("SELECT name FROM main.sqlite_master WHERE type='table'")}
@@ -347,13 +407,7 @@ def _collection_history(db):
     jobs = ("runs", "notify_outbox", "fetch_jobs")
     if any(populated(t) for t in tables - {"patients", "messages", "artifacts", *jobs, "sqlite_stat1", "sqlite_stat4"}):
         raise ValueError(_ERROR)
-    # An idle drain records the policy fingerprint even before it can select its first job.
-    if populated("artifacts") and db.execute(
-            "SELECT 1 FROM main.artifacts WHERE (kind='semantic_policy' AND artifact_id>0 "
-            "AND project_id IS NULL AND message_id IS NULL AND model='' AND meta='{}' "
-            "AND typeof(created_at) IN ('integer','real') AND created_at>0 AND created_at<1e12 "
-            "AND typeof(content)='text' AND length(CAST(content AS BLOB))=64 AND content GLOB ?) IS NOT 1 LIMIT 1",
-            ("[0-9a-f]" * 64,)).fetchone():
+    if populated("artifacts") and not _startup_artifacts_match(db):
         raise ValueError(_ERROR)
     if any(populated(t) for t in jobs) and not _startup_failures_only(db):
         raise ValueError(_ERROR)
