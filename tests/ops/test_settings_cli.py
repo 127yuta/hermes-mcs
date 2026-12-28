@@ -229,6 +229,63 @@ def test_morning_delivery_flags_can_be_changed_and_listed(conf, capsys):
     assert "mcs settings plan --digest-compact off" in out
 
 
+@pytest.mark.parametrize("summary,value,source", [
+    ({}, True, "default"),
+    ({"morning_brief": False}, False, "default"),
+    ({"morning_brief": True}, True, "default"),
+    ({"morning_brief": True, "morning_brief_suppress_digest": False}, False, "config"),
+    ({"morning_brief": True, "morning_brief_suppress_digest": True}, True, "config"),
+])
+def test_list_morning_suppression_matches_runtime_and_preserves_source(conf, capsys, summary, value, source):
+    import summary_schedule
+    cfg = json.loads(conf.read_text())
+    cfg["periodic_summary"] = {"enabled": True, **summary}
+    conf.write_text(json.dumps(cfg))
+    assert settings_cli.main(["list", "--json"]) == 0
+    shown = json.loads(capsys.readouterr().out)["periodic_summary"]["morning_brief_suppress_digest"]
+    assert shown == {"value": value, "source": source}
+    assert shown["value"] is summary_schedule.settings(cfg)["morning_brief_suppress_digest"]
+    if not value and source == "default":
+        assert settings_cli.main(["list"]) == 0
+        assert "periodic_summary.morning_brief_suppress_digest: off（既定）" in capsys.readouterr().out
+    assert json.loads(conf.read_text()) == cfg
+
+
+@pytest.mark.parametrize("options,expected", [
+    ({"morning_brief": "on"}, False),
+    ({"morning_brief": "on", "morning_brief_suppress_digest": "on"}, True),
+    ({"morning_brief": "on", "morning_brief_suppress_digest": "off"}, False),
+    ({"set": ["periodic_summary.morning_brief=true"]}, False),
+    ({"set": ["periodic_summary.morning_brief=true", "periodic_summary.morning_brief_suppress_digest=true"]}, True),
+])
+def test_morning_brief_only_suppresses_digest_on_request(options, expected):
+    cfg = {"periodic_summary": {"morning_brief": False}}
+    changes, effects = settings_cli.collect_changes(_args(**options), cfg)
+    assert changes == {"periodic_summary.morning_brief": True,
+                       "periodic_summary.morning_brief_suppress_digest": expected}
+    assert effects == ["config"]
+    assert cfg == {"periodic_summary": {"morning_brief": False}}
+
+
+def test_morning_brief_respects_saved_flags_and_explicit_resets():
+    cfg = {"periodic_summary": {"morning_brief": False}}
+    args = _args(morning_brief_suppress_digest="off")
+    assert settings_cli.collect_changes(args, cfg) == ({}, [])
+    args = _args(morning_brief="on", set=["periodic_summary.morning_brief_suppress_digest=null"])
+    assert settings_cli.collect_changes(args, cfg)[0] == {"periodic_summary.morning_brief": True}
+    cfg["periodic_summary"]["morning_brief_suppress_digest"] = False
+    assert settings_cli.collect_changes(_args(morning_brief="on"), cfg)[0] == {"periodic_summary.morning_brief": True}
+
+
+def test_morning_delivery_only_describes_a_configured_patient_route():
+    cfg = {"daily_digest": {"enabled": True}, "notify_system_target": "discord:1234"}
+    assert settings_cli.morning_delivery(cfg) == "なし"
+    cfg["notify"] = {"interactive": "discord", "discord": {"channel_id": "1"}}
+    assert settings_cli.morning_delivery(cfg) == "なし"
+    cfg["notify"]["discord"].update(profile="synthetic", application_id="2", guild_id="3")
+    assert settings_cli.morning_delivery(cfg) == "日次サマリーを単独で送信"
+
+
 def test_morning_delivery_line_names_the_actual_fallback(conf, capsys):
     cfg = json.loads(conf.read_text())
     cfg["daily_digest"] = {"enabled": True}

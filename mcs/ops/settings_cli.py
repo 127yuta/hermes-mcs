@@ -13,11 +13,13 @@ from cli_args import JapaneseArgumentParser, print_guidance as _tell, terminal_v
 from mcs_config import remote_access, remote_access_stopped, validate_config
 
 CARD_CHOICES = ("off", "slack", "discord", "lineworks")
+_BRIEF = "periodic_summary.morning_brief"
+_SUPPRESS = "periodic_summary.morning_brief_suppress_digest"
 _MORNING_OPTIONS = {
     "--digest-compact": "daily_digest.compact_with_periodic",
     "--digest-skip-quiet": "daily_digest.skip_when_quiet",
-    "--morning-brief": "periodic_summary.morning_brief",
-    "--morning-brief-suppress-digest": "periodic_summary.morning_brief_suppress_digest",
+    "--morning-brief": _BRIEF,
+    "--morning-brief-suppress-digest": _SUPPRESS,
 }
 _MISSING = object()
 # What the notification runtime does when a notify key is absent (it reads card_thread with `is True`).
@@ -135,16 +137,23 @@ def _local_ai_state(cfg):
             "disk_guard_mb": _sourced(guard, guard_source)}
 
 
-def _default_true(block, key):
-    return _sourced(block.get(key, True), _config_source(block, key))
+def _morning_default(cfg, dotted):
+    # summary_schedule.settings inherits suppression from the morning brief.
+    return dotted != _SUPPRESS or _current(cfg, _BRIEF) is not False
+
+
+def _morning_flag(cfg, dotted):
+    value = _current(cfg, dotted)
+    if value is _MISSING:
+        return _sourced(_morning_default(cfg, dotted), "default")
+    return _sourced(value, "config")
 
 
 def morning_delivery(cfg) -> str:
     """The chat form the next morning delivery takes, in one short operator-facing phrase."""
     import notify_digest
     import summary_schedule
-    from chat_destination import patient_delivery_off
-    digest_on = notify_digest.settings(cfg) is not None and not patient_delivery_off(cfg)
+    digest_on = notify_digest.settings(cfg) is not None and notify_digest.digest_destination_configured(cfg)
     summary = summary_schedule.settings(cfg)
     brief = bool(summary and summary.get("morning_brief") is True and summary_schedule.target(cfg) is not None)
     if brief and digest_on:
@@ -166,19 +175,17 @@ def state(cfg, *, root=None):
     notify = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
     remote = cfg.get("remote_access") if isinstance(cfg.get("remote_access"), dict) else {}
     ocr = cfg.get("attachment_ocr") if isinstance(cfg.get("attachment_ocr"), dict) else {}
-    digest = cfg.get("daily_digest") if isinstance(cfg.get("daily_digest"), dict) else {}
-    summary = cfg.get("periodic_summary") if isinstance(cfg.get("periodic_summary"), dict) else {}
     capabilities = _capabilities(cfg)
     return {
         "runtime_mode": cfg.get("runtime_mode", "hermes"),
         "morning_delivery": morning_delivery(cfg),
         "daily_digest": {
-            "compact_with_periodic": _default_true(digest, "compact_with_periodic"),
-            "skip_when_quiet": _default_true(digest, "skip_when_quiet"),
+            "compact_with_periodic": _morning_flag(cfg, "daily_digest.compact_with_periodic"),
+            "skip_when_quiet": _morning_flag(cfg, "daily_digest.skip_when_quiet"),
         },
         "periodic_summary": {
-            "morning_brief": _default_true(summary, "morning_brief"),
-            "morning_brief_suppress_digest": _default_true(summary, "morning_brief_suppress_digest"),
+            "morning_brief": _morning_flag(cfg, _BRIEF),
+            "morning_brief_suppress_digest": _morning_flag(cfg, _SUPPRESS),
         },
         "notification": {
             "card": notify.get("interactive", NOTIFY_ABSENT["interactive"]),
@@ -532,7 +539,7 @@ def collect_changes(args, cfg):
     for option, key in _MORNING_OPTIONS.items():
         attr = option.removeprefix("--").replace("-", "_")
         raw = getattr(args, attr, None)
-        if raw is not None and _put(changes, cfg, key, _on_off(raw, option), True):
+        if raw is not None and _put(changes, cfg, key, _on_off(raw, option), _morning_default(cfg, key)):
             effects.append("config")
     if args.runtime_mode is not None:
         raise ValueError("実行方式の切替はinstall.sh --mode と常駐サービス移行が必要なため、mcs settings では保存しません。"
@@ -555,6 +562,12 @@ def collect_changes(args, cfg):
             effects.extend(["route_epoch", "notification_worker", "notification_cards"])
         elif key.startswith("notify.") or key == "notify":
             effects.extend(["notification_worker", "notification_cards"])
+    # A member-only edit must not silently opt into suppressing the digest.
+    # A whole-section replacement or explicit reset owns its own defaults.
+    if (_BRIEF in changes and changes[_BRIEF] in (True, None) and _current(cfg, _BRIEF) is False
+            and _current(cfg, _SUPPRESS) is _MISSING and "periodic_summary" not in changes
+            and not any(item.startswith(_SUPPRESS + "=") for item in args.set or [])):
+        changes.setdefault(_SUPPRESS, False)
     if "route_epoch" in effects:
         epoch = ((cfg.get("notify") or {}).get("route_epoch") or 1) + 1
         changes["notify.route_epoch"] = epoch
