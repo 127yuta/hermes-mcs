@@ -15,6 +15,7 @@ from homecare_schema_contract import Table
 from homecare_settings import CORE_SCHEMA
 import homecare_states
 from homecare_tables import TABLES as CORE_TABLES
+import homecare_visit_limits as visit_limits_engine
 
 VISIT_CAUSES = {"core.cause.routine": "定期", "core.cause.physician_order": "医師の指示",
                 "core.cause.rx_change": "処方の変更", "core.cause.mcs_post": "MCS の投稿",
@@ -339,6 +340,12 @@ class Module:
     communication_subjects: dict[str, str] = field(default_factory=dict)
     # Qualifications of the staff who go along (#1188): on a done visit of a kind listed here, each of them holds one.
     companion_requires: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # Evaluation corpus and extra report verification rules for the module's inference purposes: code -> InferenceContract.
+    inference_contracts: dict[str, inference_contract.InferenceContract] = field(default_factory=dict)
+    # Staff-facing display labels for module-specific audited field keys: column_key -> label.
+    audit_field_labels: dict[str, str] = field(default_factory=dict)
+    # Dated visit-limit / spacing guideline rules contributed to the shared rule-table engine (#1343).
+    visit_limit_rules: tuple[visit_limits_engine.Rule, ...] = ()
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -348,7 +355,7 @@ class Module:
                     self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
                     self.settings, self.transitions, self.code_labels, self.visit_limits, self.record_retention,
                     self.workflows, self.external_visit_kinds, self.received_kinds, self.contact_purposes,
-                    self.communication_subjects, self.audit_kinds,
+                    self.communication_subjects, self.audit_kinds, self.inference_contracts,
                     {code: noun for code, noun in self.audit_nouns.items() if code != self.name})
         for codes in declared:
             for code in codes:
@@ -438,6 +445,27 @@ class Module:
             if (kind not in {schema.kind for schema in self.documents} or not isinstance(key, str)
                     or self.settings.get(key, {}).get("type") != "bool"):
                 raise ValueError(f"{self.name} requires its own document kind and boolean opening setting")
+        if not isinstance(self.inference_contracts, dict) or any(
+                not isinstance(spec, inference_contract.InferenceContract)
+                for spec in self.inference_contracts.values()):
+            raise ValueError(f"{self.name} declares a malformed inference contract")
+        if not isinstance(self.audit_field_labels, dict) or any(
+                not isinstance(key, str) or not _ERROR.fullmatch(key) or not isinstance(label, str) or not label
+                for key, label in self.audit_field_labels.items()):
+            raise ValueError(f"{self.name} declares a malformed audit field label")
+        if not isinstance(self.visit_limit_rules, (tuple, list)):
+            raise ValueError(f"{self.name} requires a sequence of visit limit rules")
+        object.__setattr__(self, "visit_limit_rules", tuple(self.visit_limit_rules))
+        seen_rules = set()
+        for rule in self.visit_limit_rules:
+            if not isinstance(rule, visit_limits_engine.Rule):
+                raise ValueError(f"{self.name} declares a malformed visit limit rule")
+            if rule.group and not rule.group.startswith(self.name + "."):
+                raise ValueError(f"{self.name} declares a visit limit rule group outside its namespace: {rule.group}")
+            slot = (rule.group, rule.unit, rule.coverage, rule.exception, rule.count_unit, rule.since)
+            if slot in seen_rules:
+                raise ValueError(f"{self.name} declares a duplicate dated visit limit rule: {rule.name}")
+            seen_rules.add(slot)
 
     def employed_qualifications(self):
         """The qualifications this module's staff may hold: its own, then the shared ones it declares."""
@@ -515,6 +543,12 @@ class Registry:
         # The audit log outlives a module's being enabled, so its names come from every shipped module.
         self.audit_kinds = {kind: label for module in self.bundled for kind, label in module.audit_kinds.items()}
         self.audit_nouns = {code: noun for module in self.bundled for code, noun in module.audit_nouns.items()}
+        self.audit_field_labels = {key: label for module in self.bundled
+                                   for key, label in module.audit_field_labels.items()}
+        self.visit_limit_rules = {module.name: module.visit_limit_rules
+                                  for module in self.modules if module.visit_limit_rules}
+        self.known_visit_limit_rules = {module.name: module.visit_limit_rules
+                                        for module in self.bundled if module.visit_limit_rules}
         self.dated_ops = frozenset(
             f"{module.name}/{op}" for module in self.modules
             for op, entry in getattr(module.api, "WRITES", {}).items() if entry.get("dated_request_key"))
@@ -591,7 +625,15 @@ class Registry:
                 if code is not None and (not isinstance(code, str) or code not in purposes[module.name]
                                          or not callable(getattr(drafter, "candidates", None))):
                     raise ValueError(f"{kind} requires its own module's inference purpose and candidate function")
+        for module in self.bundled:
+            for code in module.inference_contracts:
+                if code not in purposes[module.name]:
+                    raise ValueError(f"{module.name} declares an inference contract for an unknown purpose: {code}")
         self.inferences = {code: p for module in self.modules for code, p in purposes[module.name].items()}
+        self.inference_contracts = {code: spec for module in self.modules
+                                    for code, spec in module.inference_contracts.items()}
+        self.known_inference_contracts = {code: spec for module in self.bundled
+                                          for code, spec in module.inference_contracts.items()}
         self.document_drafters = {kind: drafter for module in self.modules
                                   for kind, drafter in self._drafters_of(module).items()}
         self.document_reviews = {}
@@ -757,6 +799,15 @@ class Registry:
         if actor is None or not actor.writes(kind):
             raise ValueError("unknown_system_actor")
         return actor.label
+
+    def applicable_visit_limit(self, module_name, period, day, *, coverage="", exception=False, group="",
+                               count_unit=None):
+        """Resolve an enabled module's effective dated visit-limit rule on ``day``."""
+        rules = self.visit_limit_rules.get(module_name)
+        if not rules:
+            raise ValueError("no_applicable_rule")
+        return visit_limits_engine.applicable(
+            rules, period, day, coverage=coverage, exception=exception, group=group, count_unit=count_unit)
 
     def module(self, name):
         """An enabled module that has its own routes; anything else is refused."""

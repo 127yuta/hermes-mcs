@@ -246,37 +246,17 @@ def _load_config(path, *, allow_provider_unavailable=False, provider=None, wait=
     active = _provider_config_active(path)
     if active:
         try:
-            import cloud_policy
-            import provider_settings
-            import semantic_jev
+            import provider_config_loader
 
-            owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-            root = os.path.dirname(os.path.abspath(path))
-            reader = (provider_settings.read_with_verified_common if allow_provider_unavailable
-                      else provider_settings.read)
-            for attempt in range(3):
-                try:
-                    state = reader(root, model_owners=owners, jev_model=semantic_jev.default_model())
-                    break
-                except ValueError as error:
-                    if str(error) not in _TRANSIENT_PROVIDER_READ or attempt == 2 or not wait:
-                        raise
-                    # A commit keeps readers closed for its whole write window:
-                    # wait briefly and re-verify rather than fail on the blip.
-                    time.sleep(0.15)
-            if state["mode"] == "provider_unavailable":
-                return _paid_routes_closed(state["common"])
-            if state["mode"] != "split":
-                raise ValueError("provider_settings_unverified")
-            selected, errors = cloud_policy.resolve_settings(state["common"], root)
-            if cloud_policy.blocking_errors(errors):
-                if allow_provider_unavailable:
-                    # Verified common settings whose only fault is inside cloud_llm: local work goes on.
-                    return _paid_routes_closed(state["common"])
-                raise ValueError("provider_settings_invalid")
-            return provider_settings.execution_view(state["common"], state["providers"],
-                selected_provider=selected["provider"] if provider is None else provider,
-                model_owners=owners, jev_model=semantic_jev.default_model())
+            return provider_config_loader.load_provider_config(
+                path,
+                allow_provider_unavailable=allow_provider_unavailable,
+                provider=provider,
+                wait=wait,
+                transient_errors=_TRANSIENT_PROVIDER_READ,
+                paid_routes_closed=_paid_routes_closed,
+                sleep=time.sleep,
+            )
         except (OSError, ValueError, TypeError, RecursionError) as error:
             raise ProviderSettingsUnreadable("provider_settings_unreadable") from error
     observed = ...

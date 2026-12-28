@@ -946,19 +946,43 @@ def gate_no_eval_import() -> list[str]:
 
 # The files directly under mcs/homecare/ that may join the core to the occupations' code.
 _HOMECARE_BRIDGES = {"homecare_catalog.py", "homecare_backup_tables.py"}
+# Minimal explicit allowlist for non-docstring string literals in mcs/homecare/core/
+# that legitimately mention "pharmacy" (migration compatibility and external org kinds).
+# Any "pharmacy." code literal or branch in core/ is strictly forbidden.
+_HOMECARE_CORE_LITERAL_ALLOWLIST = {
+    "homecare/core/homecare_coverages.py": frozenset({"pharmacy", "pharmacy_patient_coverages"}),
+    "homecare/core/homecare_organizations.py": frozenset({"pharmacy"}),
+}
+_HOMECARE_PHARMACY_LITERAL = re.compile(r"(?:^|[^a-z0-9_])pharmacy(?:[._]|$)", re.IGNORECASE)
 
 
 def gate_homecare_core_neutral() -> list[str]:
-    """The home-care core never imports an occupation's module (mcs/homecare/<module>/, at any depth).
+    """The home-care core never imports an occupation's module or hardcodes pharmacy literals.
 
-    It meets them only through _HOMECARE_BRIDGES; any other file outside core/ and eval/ counts as an
-    occupation's (gate_no_eval_import covers eval/). Only import statements written in core/ are read:
-    neither importlib nor an import made by a module elsewhere in mcs/ is followed."""
+    It meets occupation modules only through _HOMECARE_BRIDGES; any other file outside core/ and eval/
+    counts as an occupation's (gate_no_eval_import covers eval/). Non-docstring string literals in core/
+    referencing ``pharmacy.``/``pharmacy_``/``pharmacy`` are also forbidden unless explicitly allowlisted."""
     homecare = MCS / "homecare"
     names = {p.stem for p in _py_files(homecare)
              if p.relative_to(homecare).parts[0] not in {"core", "eval", *_HOMECARE_BRIDGES}}
-    return [f"{path.relative_to(MCS)}:{line} imports occupation module {name}"
-            for path in _py_files(homecare / "core") for line, name in _imports_among(path, names)]
+    bad = [f"{path.relative_to(MCS)}:{line} imports occupation module {name}"
+           for path in _py_files(homecare / "core") for line, name in _imports_among(path, names)]
+    for path in _py_files(homecare / "core"):
+        rel = path.relative_to(MCS).as_posix()
+        allowed = _HOMECARE_CORE_LITERAL_ALLOWLIST.get(rel, frozenset())
+        try:
+            source = _source(path)
+            docstrings = {id(node.value) for node in source.nodes(ast.Expr)
+                          if isinstance(node.value, ast.Constant)}
+            constants = source.nodes(ast.Constant)
+        except (SyntaxError, UnicodeDecodeError):
+            continue
+        for node in constants:
+            if (isinstance(node.value, str) and id(node) not in docstrings
+                    and _HOMECARE_PHARMACY_LITERAL.search(node.value)
+                    and node.value not in allowed):
+                bad.append(f"{rel}:{node.lineno} references pharmacy literal {node.value!r}")
+    return bad
 
 
 # Every agent session loads the whole file, so it holds rules and points to

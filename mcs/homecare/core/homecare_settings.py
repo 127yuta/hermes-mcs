@@ -99,9 +99,9 @@ CORE_SCHEMA = {
         "implemented": True,
     },
     "core.schedule.lunch_fallback": {
-        "label": "昼休憩に薬局へ戻れないとき", "type": "enum", "default": "shift_return",
+        "label": "昼休憩に事業所へ戻れないとき", "type": "enum", "default": "shift_return",
         "enum": ("shift_return", "near_stop"),
-        "description": "昼をまたぐ訪問ルートでは、原則12時〜13時に薬局で休憩します。"
+        "description": "昼をまたぐ訪問ルートでは、原則12時〜13時に事業所で休憩します。"
                        "訪問時刻や帰着期限を守って戻れない場合の対応を選んでください。手入力した休憩があれば優先します。",
         "admin_only": True, "implemented": True,
     },

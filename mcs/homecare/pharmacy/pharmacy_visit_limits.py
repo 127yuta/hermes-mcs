@@ -1,23 +1,18 @@
 """訪問日の回数・間隔の目安。制度上の算定可否は決めない。"""
+from __future__ import annotations
 
 from dataclasses import dataclass
 
+import homecare_visit_limits as visit_limits
+
+_DEFAULT_GROUP = "pharmacy.monthly"
+_DEFAULT_SOURCE = "まちそいの従来の目安（#646・#442）"
+
 
 @dataclass(frozen=True)
-class Rule:
-    name: str
-    unit: str
-    value: int
-    coverage: str = ""
-    exception: bool = False
-    group: str = "pharmacy.monthly"
-    # None means the inherited software baseline, not a claimed statutory start date.
-    since: str | None = None
-    source: str = "まちそいの従来の目安（#646・#442）"
-
-    def evidence(self):
-        return {"name": self.name, "unit": self.unit, "value": self.value,
-                "since": self.since, "source": self.source}
+class Rule(visit_limits.Rule):
+    group: str = _DEFAULT_GROUP
+    source: str = _DEFAULT_SOURCE
 
 
 RULES = (
@@ -31,12 +26,9 @@ RULES = (
 )
 
 
-def applicable(period, day, *, coverage="", exception=False, group="pharmacy.monthly"):
+def applicable(period, day, *, coverage="", exception=False, group=_DEFAULT_GROUP):
     """Choose the last effective revision, including a change between gap and weekly checks."""
-    units = ("gap", "week") if period == "spacing" else (period,)
-    return max((rule for rule in RULES if rule.group == group and rule.unit in units
-                and rule.coverage == coverage and rule.exception == exception
-                and (rule.since is None or rule.since <= day)), key=lambda rule: rule.since or "")
+    return visit_limits.applicable(RULES, period, day, coverage=coverage, exception=exception, group=group)
 
 
 # A patient's periods are non-overlapping. Read the two facts on the same date as each visit,

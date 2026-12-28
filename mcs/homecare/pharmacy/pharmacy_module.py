@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from homecare_contact_texts import ContactPurpose
+import homecare_inference_contract as inference_contract
 from homecare_modules import Module, Role, SystemActor
 import pharmacy_api
 import pharmacy_care_plans
@@ -15,10 +16,64 @@ import pharmacy_records_reports
 import pharmacy_settings
 import pharmacy_statistics
 import pharmacy_tables
+import pharmacy_visit_limits
 import pharmacy_visit_report
 
 TASKS = {"pharmacy.task.collection": "集金のみ", "pharmacy.task.contract": "契約",
          "pharmacy.task.correction": "過誤対応", "pharmacy.task.shortage": "不足薬対応"}
+
+
+def _validate_visit_conversation_report(report):
+    return (type(report["retention"]) in (int, float) and 0 <= report["retention"] <= 1
+            and type(report["review"]) is int and report["review"] >= 0)
+
+
+def _check_visit_conversation_level(report, level):
+    minimum = level.get("minimum_retention")
+    return (type(minimum) in (int, float) and 0 <= minimum <= 1
+            and report["retention"] >= minimum and not report["review"])
+
+
+# Pinned synthetic corpora and report checks owned by the pharmacy module (registered with core contract).
+INFERENCE_CONTRACTS = {
+    "pharmacy.brief_digest": inference_contract.InferenceContract(
+        corpus=("homecare_brief_digest_cases.json",
+                "f785e03c6f2e2a25ed4df17aea4697baf1a7965e2ad3011e267614abae566fbd")),
+    "pharmacy.hearing_organize": inference_contract.InferenceContract(
+        corpus=("homecare_hearing_organize_cases.json",
+                "2168f4d55cb4f1b2c03f96e3b2f83f5a938afe3a0b301d3c07ea6418e8442cd5")),
+    "pharmacy.report_shorten": inference_contract.InferenceContract(
+        corpus=("homecare_report_shorten_cases.json",
+                "750c30560e844b98ad45ca344f791a85a103136f7d3e93b05e449b63ad712497")),
+    "pharmacy.visit_memo": inference_contract.InferenceContract(
+        corpus=("homecare_visit_memo_cases.json",
+                "df44830728e79aba006cab1b99b071a1cac2c7d91f778b73740f237f39397395")),
+    "pharmacy.visit_conversation": inference_contract.InferenceContract(
+        visit_script=True,
+        extra_fields=frozenset({"retention", "review"}),
+        validate_report=_validate_visit_conversation_report,
+        check_level=_check_visit_conversation_level),
+}
+
+AUDIT_FIELD_LABELS = {
+    "episode_id": "訪問エピソード", "due_on": "配達予定日",
+    "receipt_id": "受取番号", "received_at": "受付日時", "received_by": "受領者", "channel": "経路",
+    "residual_instruction": "残薬確認時の指示", "reception_source": "受付日時の転記元", "next_source_id": "次の転記元",
+    "institution": "医療機関", "prescriber": "処方医", "issued_on": "交付日",
+    "prescription_id": "処方", "target_drug": "対象薬剤",
+    "rationale": "根拠", "to_whom": "相手", "sent_at": "実施日時",
+    "sent_by": "実施者", "answered_at": "回答日時", "answer": "回答", "answer_source": "回答元",
+    "reflected_scope": "反映範囲", "reflected_prescription_id": "反映先の処方", "reflected_version": "反映時の版",
+    "residual_item_key": "関連する残薬", "item_key": "残薬番号", "drug_name": "薬剤名", "drug_code": "薬剤コード",
+    "code_system": "コード体系", "storage": "保管状態",
+    "appearance": "外観", "reuse": "活用する", "taken_at": "持ち帰り・返納日時",
+    "taken_by": "持ち帰り・返納担当", "taken_quantity": "持ち帰り・返納数量", "disposition": "処分区分",
+    "disposition_to": "処分・返納・保管先", "removed": "取消済み", "removal_reason": "取消理由",
+    "use_id": "活用番号", "used_quantity": "活用数量", "suggested_days": "日数案", "suggested_end": "終了日案",
+    "drug_system": "薬剤コード体系", "drug_key": "薬剤識別子", "line_no": "処方の行",
+    "rp_no": "剤番号", "prescription_version": "処方の版", "prescription_digest": "調剤内容の照合値",
+    "declared": "申告結果", "conflict": "食い違い",
+}
 
 MODULE = Module(
     "pharmacy", "薬局",
@@ -154,4 +209,9 @@ MODULE = Module(
     document_open_settings={pharmacy_visit_report.KIND: pharmacy_settings.DOCUMENT_FORM},
     drafters={pharmacy_visit_report.KIND: "訪問の報告書"},
     api=pharmacy_api,
-    statistics=pharmacy_statistics)
+    statistics=pharmacy_statistics,
+    inference_contracts=INFERENCE_CONTRACTS,
+    audit_field_labels=AUDIT_FIELD_LABELS,
+    visit_limit_rules=pharmacy_visit_limits.RULES)
+
+inference_contract.register_contracts(INFERENCE_CONTRACTS)
