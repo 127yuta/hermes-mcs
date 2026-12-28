@@ -540,6 +540,12 @@ def _clips(db, meeting_id, patient_id, consent_id=None):
     ).fetchall()
 
 
+def has_transcript(db, meeting_id, patient_id, consent_id):
+    """要約の対象となる患者と録音同意の範囲に、発言を含む文字記録があるか。"""
+    return positive(consent_id) and any(
+        clip["state"] == "ready" for clip in _clips(db, meeting_id, patient_id, consent_id))
+
+
 def source_digest(db, meeting_id, patient_id):
     """要約のもとになる文字記録と契約の版。保存した要約が今の文字記録・今の検査に合っているかの照合に使う。"""
     # 契約（指示文・検査・版）も入れる。検査を変えた後は、前の検査で作った要約を古いものとして示す。

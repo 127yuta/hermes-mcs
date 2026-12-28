@@ -16,6 +16,7 @@ import homecare_audio_diarization_store as diarization
 import homecare_inference_contract as inference_contract
 import homecare_inference_runs as runs
 import homecare_links as links
+import homecare_meeting_summary as meeting_summary
 import homecare_settings as settings
 import homecare_transcript_curation as curation
 import homecare_transcript_projections as projections
@@ -1084,13 +1085,6 @@ _READINESS_REASONS = {"off": "setting_disabled", "no_report": "not_evaluated", "
                       "unavailable": "unavailable"}
 
 
-def _meeting_has_transcript(db, meeting_id) -> bool:
-    """会議の要約は会議単位。録音が複数あるときは、どれか1つの文字起こしが済んでいれば作成できる。"""
-    return db.execute(
-        "SELECT 1 FROM visit_audio a JOIN visit_transcripts t USING(audio_id) "
-        "WHERE a.meeting_id=? AND t.state='ready' LIMIT 1", (meeting_id,)).fetchone() is not None
-
-
 def _summary_readiness(db, registry, purpose_code, inference_runs) -> str:
     """要約の用途がこの Mac で動く状態か。評価の承認記録を読むだけで、評価は始めない。"""
     root = getattr(inference_runs, "root", None)
@@ -1130,8 +1124,7 @@ def _detail_summary(
         blocked_reason = "restored"
     elif item["transcript_state"] == "offsite_excluded":
         blocked_reason = "offsite_excluded"
-    elif item["transcript_state"] != "ready" and not (
-            item["context_kind"] == "meeting" and _meeting_has_transcript(db, row["meeting_id"])):
+    elif item["context_kind"] == "visit" and item["transcript_state"] != "ready":
         blocked_reason = "transcript_not_ready"
     elif not setting_enabled:
         blocked_reason = "setting_disabled"
@@ -1144,6 +1137,9 @@ def _detail_summary(
         )
         if holder is None or holder["consent_id"] != row["consent_id"] or refused_here:
             blocked_reason = "audio_not_allowed"
+        elif item["context_kind"] == "meeting" and not meeting_summary.has_transcript(
+                db, row["meeting_id"], row["patient_id"], holder["consent_id"]):
+            blocked_reason = "transcript_not_ready"
         else:
             # ボタンを出すのは、押せば実際に始められるときだけにする。
             readiness = _summary_readiness(db, registry, purpose_code, inference_runs)

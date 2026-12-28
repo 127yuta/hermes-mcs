@@ -12,6 +12,7 @@ import pytest
 
 import homecare_api as api
 import homecare_audio as audio
+import homecare_audio_consent as consent
 import homecare_audio_manager as manager
 import homecare_inference as inference
 import homecare_inference_contract as contract
@@ -397,11 +398,12 @@ def _waiting_clips(m, count):
     """文字起こしがまだ無い録音を、同じ会議へ足す。"""
     now = time.time()
     with transaction(m.db):
+        consent_id = consent.recording_consent(m.db, m.patient)["consent_id"]
         return [m.db.execute(
             "INSERT INTO visit_audio(meeting_id,patient_id,consent_id,actor,visit_date,session_tag,state,samples,"
-            "storage_key,created_at,updated_at,delete_after) SELECT meeting_id,patient_id,consent_id,actor,visit_date,"
+            "storage_key,created_at,updated_at,delete_after) SELECT meeting_id,patient_id,?,actor,visit_date,"
             "session_tag,'sealed',16000,?,?,?,? FROM visit_audio WHERE audio_id=?",
-            (f"{n:032x}", now, now, now + 86400, m.audio)).lastrowid for n in range(1, count + 1)]
+            (consent_id, f"{n:032x}", now, now, now + 86400, m.audio)).lastrowid for n in range(1, count + 1)]
 
 
 def test_many_waiting_recordings_are_counted_without_stopping_the_summary(meeting):
@@ -662,6 +664,27 @@ def test_one_finished_transcript_is_enough_to_start_for_the_whole_meeting(meetin
                      "WHERE audio_id=?", (m.audio,))
     shown = _detail(m, m.admin, clip=waiting)
     assert (shown["can_start"], shown["blocked_reason"]) == (False, "transcript_not_ready")
+
+
+def test_summary_waits_for_a_transcript_under_the_current_consent(meeting, monkeypatch):
+    m = meeting
+    monkeypatch.setattr(manager, "_summary_readiness", lambda *args: "ready")
+    previous = consent.recording_consent(m.db, m.patient)
+    with audio.consent_change(m.db, m.reg):
+        consent.record_tx(m.db, m.patient, {"explained_on": previous["explained_on"], "recipient": "family",
+                                           "recording": "agreed"}, expected_version=previous["version"], actor=m.admin)
+    [waiting] = _waiting_clips(m, 1)
+    shown = _detail(m, m.admin, clip=waiting)
+    assert (shown["can_start"], shown["blocked_reason"]) == (False, "transcript_not_ready")
+    with pytest.raises(ValueError, match="not_found"):
+        summary.prepare(m.db, m.id, allowed={101})
+
+    _insert_transcript(m.db, waiting, ["次回の会議は金曜です。"])
+    assert _detail(m, m.admin, clip=waiting)["can_start"] is True
+    prepared = summary.prepare(m.db, m.id, allowed={101})
+    assert [turn["audio_id"] for turn in json.loads(prepared["material"]["turns"])] == [waiting]
+    old = _detail(m, m.admin, clip=m.audio)
+    assert (old["can_start"], old["blocked_reason"]) == (False, "audio_not_allowed")
 
 
 @pytest.mark.parametrize("readiness,blocked,reason", [
