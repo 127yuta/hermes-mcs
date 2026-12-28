@@ -73,6 +73,20 @@ def test_book_before_and_after_storage_shows_both_brand_and_duration_without_acc
     assert not stored["pairs"] and stored["source"]["state"] == "pending"
 
 
+def test_split_number_needs_explicit_fill_evidence_on_each_side(world):
+    values = {"patient_id": world["patient"], "issued_on": origin.ISSUED, "lines": [line("合成薬A錠５ｍｇ", days=14)],
+              "paper_origin": {"split": {"total": 3, "current": 2}}}
+    preview = prescriptions.draft(world["db"], values)
+    rx = prescriptions.create(world["db"], values, actor=world["actor"], expected_digest=preview["digest"])
+    result = _compare(world, rx, read_id=data._scan(world))
+    assert result["source"]["dispensing_no"] == 1
+    assert result["fields"]["split_number"] == {
+        "prescription": 2, "source": None, "reason": "not_recorded", "status": "unknown"}
+    for fill, status in ((1, "different"), (2, "same")):
+        source = {**result["source"], "split_number": fill}
+        assert comparison.document_fields(rx, source)["split_number"]["status"] == status
+
+
 def test_split_and_combined_lines_are_reproducible_across_review_and_storage(world):
     w = world
     rx, rid = data._prescription(w), data._scan(w)
@@ -248,6 +262,40 @@ def test_both_sides_are_scoped_and_the_read_must_still_belong_to_this_session(wo
     setting(w["db"], w["actor"], session.SETTING_CODE, "1349000002")
     with pytest.raises(store.Conflict, match="version_conflict"):
         _compare(w, rx, read_id=rid)
+
+
+def test_legacy_link_compares_the_paper_in_force_at_link_time_even_after_an_old_split_edit(world, monkeypatch):
+    from test_pharmacy_dispensing_lifecycle import _update_paper
+    from test_pharmacy_work_instructions import _legacy_digest
+
+    w = world
+    original = _update_paper(w, data._prescription(w), 1)
+    key = data._create(w, data._scan(w))
+    with monkeypatch.context() as previous:
+        previous.setattr(comparison.dispensing, "content_digest", _legacy_digest)
+        data._link(w, key, original)
+    saved = data._history(w, key)
+    source = {"read_source_id": key, "expected_version": saved["version"]}
+    current = _compare(w, original, **source)
+    assert current["relation"] == {"status": "current", "prescription_version": original["version"]}
+    assert len(current["pairs"]) == len(data.PAIRS)
+    expiry = _update_paper(w, original, 1, "2026-12-25")
+    unchanged = _compare(w, expiry, pairs=data.PAIRS, **source)
+    assert unchanged["relation"] == {"status": "same_content", "prescription_version": original["version"]}
+    assert unchanged["pairs"] == current["pairs"]
+
+    # Older writers could leave the link active when only the paper's split number changed.
+    with monkeypatch.context() as previous:
+        previous.setattr(comparison.dispensing, "content_digest", _legacy_digest)
+        corrected = _update_paper(w, expiry, 2, "2026-12-25")
+    assert _legacy_digest(corrected) == _legacy_digest(original)
+    assert data._history(w, key) == saved
+    changed = _compare(w, corrected, **source)
+    assert changed["relation"] == {"status": "stale", "prescription_version": original["version"]}
+    assert not changed["pairs"]
+    with pytest.raises(store.Conflict, match="version_conflict"):
+        _compare(w, corrected, pairs=data.PAIRS, **source)
+    assert data._history(w, key) == saved
 
 
 def test_saved_reference_is_not_rebound_when_an_instruction_changes_or_is_cancelled(world):

@@ -23,7 +23,7 @@ def _green(sha=HEAD):
     return [_run(name, sha=sha) for name in ac.REQUIRED_JOBS]
 
 
-REPO = "127yuta/hermes-mcs"
+REPO = "127yuta/machisoi"
 
 
 def _pr(branch="agent/claude-issue-5", draft=False, body="Fixes #5", author="claude[bot]", head_repo=REPO, labels=()):

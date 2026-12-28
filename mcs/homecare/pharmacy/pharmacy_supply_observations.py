@@ -144,20 +144,23 @@ def _countable(lines, issued_on):
     None instead of the lines when one of them makes its whole prescription uncountable."""
     counted, skipped, uncertain = [], Counter(), []
     for line in lines:
-        period = expected.line_period(line, issued_on)
+        period = expected.supply_period(line, issued_on)
         if period["mark"] == "point":
             skipped["not_daily"] += 1
-        elif period["mark"] == "unknown":
-            skipped[period["reason"]] += 1
-        elif any(pharmacy_directions.spacing(line)):
+        elif period["mark"] == "unknown" or period.get("mixed_schedule_first_end"):
+            skipped[period.get("reason", "schedule_uncertain")] += 1
+            if end := period.get("mixed_schedule_first_end") or period.get("recorded_end"):
+                uncertain.append((end, end))
+        elif period.get("non_daily") or any(pharmacy_directions.spacing(line)):
             skipped["spacing"] += 1
             uncertain.append((period["end"], period["end"]))
-        elif not line["started_on"]:
+        elif period.get("start_substituted"):
             skipped["no_start"] += 1
             # An entered end stays where it is however late the course starts; days run on from the issue day at the earliest.
-            uncertain.append((period["end"] if line["ended_on"] else datetime.date.fromisoformat(issued_on), period["end"]))
+            earliest = period["end"] if period["derivation"] == "entered_end" else datetime.date.fromisoformat(period["start"])
+            uncertain.append((earliest, period["end"]))
         else:
-            counted.append((datetime.date.fromisoformat(line["started_on"]), period["end"]))
+            counted.append((datetime.date.fromisoformat(period["start"]), period["end"]))
     return None if expected.WHOLE_UNKNOWN & skipped.keys() else counted, dict(skipped), uncertain
 
 

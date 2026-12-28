@@ -415,11 +415,10 @@ def _stale_local_chunk_ids(db, pid, source, saved, route, occurrence, planned_sp
 def _retire_stray_local_unit(u, unit_key):
     """Take stale local chunks at or past the checkpoint out of every selection.
 
-    Only for local units (plain local or local fallback): those units are free to run
-    again, while a paid cloud unit's stored rows are never a new right to send it. The
-    run lock and one transaction cover the check that the source's checkpoint still stops
-    before those chunks and the retirement. Returns the pass's result: the next pass
-    scans cleanly from the checkpoint."""
+    An interrupted fallback that replaced cloud work cannot repeat a stored unit.
+    Recheck the checkpoint and cloud reservations under the same lock and transaction
+    as retirement. A purely local scan can then resume at its checkpoint."""
+    import cloud_request_guard
     ledger, cfg, pid, route = u.ledger, u.cfg, u.pid, u.snapshot["route"]
     if ledger.db.in_transaction:
         return {"status": "deferred", "done": 0, "reason": "transaction_active"}
@@ -443,6 +442,14 @@ def _retire_stray_local_unit(u, unit_key):
                 stale_ids = _stale_local_chunk_ids(
                     ledger.db, pid, source, saved, route, occurrence, planned_span, unit_key)
                 if stale_ids:
+                    prior_meta = saved.get("_source_meta", {})
+                    if prior_meta.get("local_fallback") is True and cloud_request_guard.unit_reserved(
+                            ledger, route="patient_context", project_id=pid, message_id=source["message_id"] or None,
+                            unit_key="scan:" + str(context_plan.source_key(source)), source_sig=u.scan_input,
+                            sent_only=True):
+                        # Keep the hold on the same fallback route so a later pass cannot start over.
+                        u.saved_route(prior_meta)
+                        raise ValueError("patient_context_original_unit_unverified")
                     placeholders = ",".join("?" for _ in stale_ids)
                     scope = (
                         f"WHERE artifact_id IN ({placeholders}) AND kind=? AND project_id=? AND "

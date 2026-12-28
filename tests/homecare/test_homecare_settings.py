@@ -1,5 +1,6 @@
 """System settings: schema-declared keys, atomic multi-key writes, versions, rights and audit — synthetic only."""
 import json
+from collections import Counter
 from contextlib import closing, contextmanager
 
 import pytest
@@ -132,6 +133,36 @@ def test_unknown_and_disabled_module_keys_are_refused_and_values_kept(db, staff)
     assert homecare_settings.stored_value(db, pharmacy_settings.SETTINGS, "core.office.name") is None
 
 
+def test_settings_api_includes_topics_in_declaration_order(db, staff):
+    admin, _ = staff
+    key = "pharmacy.report.footer_note"
+    _update(db, admin, [{"key": key, "value": "合成の固定文言", "expected_version": 0}])
+    entries = homecare_api.read(db, "settings", {}, registry=REGISTRY)["settings"]
+    assert list(entries) == [key for module in REGISTRY.modules for key in module.settings]
+    assert (entries[key]["topic"], entries[key]["value"], entries[key]["version"]) == ("報告書", "合成の固定文言", 1)
+    expected = {
+        "core": {"事業所情報": 8, "操作権限とファイル管理": 3, "タスクと患者の管理": 2, "訪問予定": 6,
+                 "訪問前の連絡": 3, "記録と帳票": 2, "録音と文字起こし": 2},
+        "pharmacy": {"報告書": 2, "記録・報告の支援": 7, "訪問の間隔と計画": 3, "処方・調剤・配達": 4,
+                     "処方のお知らせ": 4, "訪問薬剤管理の届出": 4, "協力薬局と連絡先": 6},
+    }
+    for name, counts in expected.items():
+        filtered = homecare_api.read(db, "settings", {"module": name}, registry=REGISTRY)["settings"]
+        assert filtered == {key: entry for key, entry in entries.items() if entry["module"] == name}
+        assert Counter(entry["topic"] for entry in filtered.values()) == counts
+
+
+def test_settings_topics_are_optional_and_supplied_by_the_module(db):
+    base = {"label": "合成の選択", "type": "bool", "default": False}
+    module = homecare_modules.Module("care", "合成職種", settings={
+        "care.first": base, "care.second": {**base, "topic": "独自の業務"},
+    })
+    registry = homecare_modules.Registry([module])
+    entries = homecare_api.read(db, "settings", {"module": "care"}, registry=registry)["settings"]
+    assert "topic" not in entries["care.first"]
+    assert entries["care.second"] == {**entries["care.first"], "topic": "独自の業務"}
+
+
 def test_the_pharmacy_keys_are_the_pharmacy_modules_declaration_and_keep_their_names():
     declared = homecare_settings.schema_for(REGISTRY)
     pharmacy_keys = {key for key, meta in declared.items() if meta["module"] == "pharmacy"}
@@ -145,9 +176,12 @@ def test_the_pharmacy_keys_are_the_pharmacy_modules_declaration_and_keep_their_n
         "pharmacy.plan.require_before_first_visit",
         "pharmacy.plan.block_review_overdue", "pharmacy.report.document_form", "pharmacy.report.footer_note", "pharmacy.filing.filed",
         "pharmacy.filing.filed_on", "pharmacy.filing.destination", "pharmacy.filing.reviewed_on",
-        "pharmacy.cooperation.default_backup_pharmacy_name", "pharmacy.delivery.default_confirmation_required",
-        "pharmacy.cooperation.default_backup_pharmacy_address", "pharmacy.cooperation.default_backup_pharmacy_phone",
-        "pharmacy.contact_doc.office_phone", "pharmacy.contact_doc.emergency_notes", "pharmacy.contact_doc.template_version",
+        "pharmacy.cooperation.default_backup_pharmacy_name",
+        "pharmacy.cooperation.default_backup_pharmacy_address",
+        "pharmacy.cooperation.default_backup_pharmacy_phone",
+        "pharmacy.contact_doc.office_phone", "pharmacy.contact_doc.emergency_notes",
+        "pharmacy.contact_doc.template_version",
+        "pharmacy.delivery.default_confirmation_required",
         "pharmacy.read.enabled", "pharmacy.read.institution_code",
         "pharmacy.notices.rx_overdue", "pharmacy.notices.rx_grace_days",
         "pharmacy.notices.runout_before_visit", "pharmacy.notices.rx_without_visit"}

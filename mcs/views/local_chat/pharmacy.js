@@ -23,21 +23,33 @@ Object.assign(HC_ERRORS, {
   unconfirmed_instruction: "未確認の追加指示があります。処方内容の確認を終えてから工程を進めてください。",
 });
 hc.deniedCodes = [...(hc.deniedCodes || []), "pharmacist_required"];
-function pharmacyFollowup(patientId, current, changed, readPart = api, deferHistory = false) {
+function pharmacyFollowupCards(patientId, current, changed, readPart = api, deferHistory = false) {
   const readRecords = recordId => readPart("hc/pharmacy/visit-records",
     recordId == null ? {patient_id: patientId} : {patient_id: patientId, record_id: recordId});
-  const reports = pharmacyReports(patientId, current, readRecords, readPart, () => visitRecords.refresh());
+  // A shortcut opens the one working page. Other sections need no document or recipient reads.
+  const reports = current.workTarget?.section === "reports"
+    ? pharmacyReports(patientId, current, readRecords, readPart, () => visitRecords.refresh())
+    : {node: registerCard("報告書", [reportPageButton(patientId, current)]), refresh: () => {}};
   const visitRecords = pharmacyVisitRecords(patientId, current, readRecords, () => {
     changed?.();
     reports.refresh();
   }, deferHistory);
-  pharmacyRegisterFlow(visitRecords, patientId, current, "records");
-  pharmacyRegisterFlow(reports.node, patientId, current, "reports");
   return [visitRecords, reports.node];
+}
+// The register can open either section on its own. The episode tab shows both in one chart turn.
+function pharmacyFollowup(patientId, current, ...options) {
+  const [records, reports] = pharmacyFollowupCards(patientId, current, ...options);
+  pharmacyRegisterFlow(records, patientId, current, "records");
+  pharmacyRegisterFlow(reports, patientId, current, "reports");
+  return [records, reports];
 }
 const EPISODE_TAB = {
   key: "pharmacy.episode", label: "訪問記録",
-  render: (patientId, current) => el("div", null, "cards hc-episode", pharmacyFollowup(patientId, current)),
+  render(patientId, current) {
+    const episode = el("div", null, "cards hc-episode", pharmacyFollowupCards(patientId, current));
+    pharmacyRegisterFlow(episode, patientId, current, "episode");
+    return episode;
+  },
 };
 hcScreens.register(EPISODE_TAB.key, {
   label: EPISODE_TAB.label, order: 65, navGroup: "care",
@@ -73,7 +85,7 @@ function expectedNextNodes(width, computed = width?.expected) {
   const derivation = source => {
     if (source.derivation === "entered_end") return "入力された服用終了日";
     if (source.derivation === "issue_day_substituted") return "開始日の入力がないため交付日から計算";
-    return source.derivation === "started_days" ? "服用開始日と日数から計算" : "";
+    return source.derivation === "started_days" ? "服用開始日と日数から計算" : RX_SCHEDULE_DERIVATION[source.derivation] || "";
   };
   // The day is never bare: the prescription and the derivation it comes from are named next to it.
   const provenance = () => {
@@ -98,6 +110,12 @@ function expectedNextNodes(width, computed = width?.expected) {
     }
     if (basis.interval_without_end) {
       lines.push(el("p", "間隔指定のある" + basis.interval_without_end + "件は終了日未入力のため計算外です。", "hc-caution rx-expected-basis"));
+    }
+    if (basis.schedule_unconfirmed) {
+      lines.push(el("p", `服用スケジュールが未確定の${basis.schedule_unconfirmed}件は計算外です。`, "hc-caution rx-expected-basis"));
+    }
+    if (basis.schedule_uncertain) {
+      lines.push(el("p", `服用スケジュールから期間を特定できない${basis.schedule_uncertain}件は計算外です。`, "hc-caution rx-expected-basis"));
     }
     const where = [basis.issued_on ? dayLabel(basis.issued_on) : null, inScope && basis.institution].filter(Boolean).join(" ");
     const how = derivation(basis);
@@ -400,10 +418,10 @@ hc.registerModule("pharmacy", {
   },
   sectionSummary: "訪問・処方・書類",
   sheetJumpLabel: "処方",
-  evidenceSources: {records: "訪問記録", prescriptions: "処方行", problems: "薬学的課題"},
+  evidenceSources: {records: "訪問記録", prescriptions: "処方行"},
   evidenceSearch: {
     placeholder: "薬の名前や中止理由",
-    prompt: "空白で区切ると、すべての語を含む記録を探します。期間は最長731日です。訪問日、処方の発行日、課題の登録日、投稿日で絞ります。",
+    prompt: "確定した訪問記録、取り消していない処方、本人の部屋で閲覧できるMCS投稿が対象です。訪問日、処方の発行日、投稿日で絞ります（最長731日）。空白で区切ると、すべての語を含む記録を探します。",
   },
   outcomeSection: (patientId, current, carryoverIds) => el("div", null, "care-reviews",
     proposalOutcomeList(patientId, current, carryoverIds), recordOutcomeList(patientId, current, carryoverIds)),
@@ -447,7 +465,7 @@ hc.registerModule("pharmacy", {
     return hearingRemovals(form, record, getInput, canEdit);
   },
   recordOutcomes: record => pharmacyInquiries.recordOutcomes(record),
-  openDocuments: patient => setScreen("patients", {patient, tab: "edit", section: "documents"}),
+  openDocuments: patient => pharmacyOpenRegister({patient}, "documents"),
   contactTopicHandoffs({patient, inquiry, guard, place}) {
     const go = section => {
       if (guard()) return setScreen("patients", {patient: patient.patient_id, tab: "edit", section});
@@ -463,11 +481,7 @@ hc.registerModule("pharmacy", {
   },
   reportOutputs: pharmacyReportOutputs,
   visitRun: {
-    className: "visit-run-pharmacy",
-    panes: [["events", "到着・受取"], ["rx", "処方"], ["notes", "聞き取り"]],
-    defaultPane: "rx",
-    paneForTarget: target => target?.closest(".visit-run-side") ? "events"
-      : target?.closest(".visit-run-main") ? (target.closest(".visit-run-rx") ? "rx" : "notes") : undefined,
+    ...PHARMACY_VISIT_LAYOUT,
     open: pharmacyVisitRun,
     prepare: (row, current) => previsitReview(row.patient_id, current, api, row).node,
     onsite: (row, current, _reload, voice) => row.kind.startsWith("pharmacy.") ?
@@ -478,6 +492,7 @@ hc.registerModule("pharmacy", {
   },
   previsit: pharmacyPrevisit,
   visitWork: pharmacyVisitWork,
+  canReadChangeWork: rxProfession,
   dayActions: ({patient, day, current, changed}) => supplyDayActions(patient, day, current, changed),
   routeSuggestions: pharmacyRouteSuggestions,
   reviewEvents: rxReviewEvents,
@@ -496,7 +511,7 @@ hc.registerModule("pharmacy", {
     prescriptions: {label: "処方", section: "prescriptions", records: {prescription_id: "処方"},
       titleLabel: "処方薬", shortcut: true},
     records: {label: "訪問記録", section: "records", records: {record_id: "訪問記録"}},
-    reports: {label: "報告書", section: "reports", records: {report_id: "報告書", document_id: "報告書"}},
+    reports: {label: "報告書", section: "reports", workspace: true, records: {report_id: "報告書", document_id: "報告書"}},
     plans: {label: "指導計画", section: "plans", records: {plan_id: "指導計画"}},
     work: {label: "訪問業務", section: "visits", id: "work_item_id", visitWork: true},
     cooperation: {label: "連携", section: "cooperation",

@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "追加指示から処方の該当行を開く",
+  "summary": "調剤ボード、訪問中の画面、報告書の確認欄で、追加指示の行番号から処方履歴の該当行を開けます。移動先には処方ID、版、行番号を表示します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "患者、処方ID、版、行番号が一致する場合に限り、該当行に移動します。訂正後の別の版や、比較元と同じ位置にある今回の薬には移動しません。",
+    "処方を開いても、薬剤師による確認や調剤の工程は記録されません。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_dispensing.js", "mcs/views/local_chat/pharmacy_history.js", "mcs/views/local_chat/search_all.js"]
+}

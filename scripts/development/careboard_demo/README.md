@@ -50,15 +50,37 @@ MCS ID 103の投稿9が見本の内容と一致するときだけ、あらかじ
 
 ### 体験版で使えない操作
 
-実際の録音とAIによる要約（[#1421](https://github.com/127yuta/hermes-mcs/issues/1421)・[#1422](https://github.com/127yuta/hermes-mcs/issues/1422)）、実カメラ・実ファイルからの処方箋とお薬手帳のコード読取（[#1424](https://github.com/127yuta/hermes-mcs/issues/1424)・[#1429](https://github.com/127yuta/hermes-mcs/issues/1429)）、報告書・計画書の正式確定と実配送（[#1416](https://github.com/127yuta/hermes-mcs/issues/1416)）は体験版の対象外です。合成済みの事前解析例で確認・訂正・採用と体験版ドラフトの透かし表示までは試せますが、実推論や実送信へのフォールバックは禁止しています。未提供の本番機能を有効化するには、対象タグの権限・同意・原本照合の契約が揃ったうえで、端末権限と外部通信を使わない再生契約を追加する必要があります。
+実際の録音とAIによる要約（[#1421](https://github.com/127yuta/machisoi/issues/1421)・[#1422](https://github.com/127yuta/machisoi/issues/1422)）、実カメラ・実ファイルからの処方箋とお薬手帳のコード読取（[#1424](https://github.com/127yuta/machisoi/issues/1424)・[#1429](https://github.com/127yuta/machisoi/issues/1429)）、報告書・計画書の正式確定と実配送（[#1416](https://github.com/127yuta/machisoi/issues/1416)）は体験版の対象外です。合成済みの事前解析例で確認・訂正・採用と体験版ドラフトの透かし表示までは試せますが、実推論や実送信へのフォールバックは禁止しています。未提供の本番機能を有効化するには、対象タグの権限・同意・原本照合の契約が揃ったうえで、端末権限と外部通信を使わない再生契約を追加する必要があります。
 
-### 認証付きPRプレビューと自動片付け
+### PRプレビューの事前確認
 
-通常のPRでは自動配備を行わず、`careboard-demo.yml` の手動起動（`action=preview`）で対象PR・head/merge SHA・fork除外・Cloudflare Access保護をすべて再照合した場合のみ検証します（初期はドライラン、`previewUrls: false` を維持）。プレビュー配信は `Cache-Control: private, no-store` と `noindex` を適用し、Cache Storageへの保存を無効化します。PRのclose/mergeおよび定期実行で、管理台帳の対象IDだけを自動失効・削除します（正式版と別PRは対象外、Access設定は先に外しません）。
+現在はPRプレビューを公開していません。通常のPRでは自動配備せず、`previewUrls: false` を維持します。
+
+画面を試すには[手元で確認する](#手元で確認する)の手順で、`build.py` に `--tag HEAD` を指定してコミット済みの変更をビルドしてください。通信せずに照合や期限切れの処理を試すには、稼働環境から切り離した作業用のリポジトリで `python3 -IB tests/meta/test_careboard_preview.py` を実行します。試験には合成データを使います。
+
+`main` で `careboard-demo.yml` を手動実行し、`action=preview` を選ぶと、GitHubとプレビュー用のURLに接続して配備前の条件を調べます。PR番号（`pr_number`）、現在の先頭コミット（`head_sha`）、マージ候補（`merge_sha`）、検証対象として承認された先頭コミット（`approved_sha`）を指定してください。SHAはそれぞれ小文字の16進数40桁で入力します。承認の対象はこの確認だけです。GitHubのレビュー承認や公開権限は確認しません。
+
+1. 検証する版の合成サイトをビルドし、次のコマンドでプレビュー用ファイルを新しいディレクトリに作ります。`Cache-Control: private, no-store` と `noindex` を設定し、Cache Storageには保存しません。
+
+   ```sh
+   python3 -IB scripts/development/careboard_demo/cloudflare/preview.py prepare \
+     --source "$site" --output "$new_dir" --repo "$repo" --pr "$pr_number" \
+     --head-sha "$head_sha" --merge-sha "$merge_sha"
+   ```
+
+2. コマンドが標準出力に返した照合用のJSONを、リポジトリ変数 `CAREBOARD_PREVIEW_ARTIFACT` に設定します。`CAREBOARD_PREVIEW_URL` と `CAREBOARD_PREVIEW_ACCESS_APP_ID` には保護するURLとAccessのアプリIDを指定し、保護を有効にした後で `CAREBOARD_PREVIEW_ACCESS_ENABLED` を `true` にします。
+3. `CAREBOARD_PREVIEW_POLICY` には秘密値を含まないJSONを設定します。URLは `workers_dev_url` と `versioned_url`、別名の一覧は `aliases`（なければ `[]`）に入れます。追加費用がなく、有料プラン、席の追加課金、Workerでの動的認証がどれも不要だと確認できた場合だけ、`no_additional_cost` を `true`、`paid_tier_required`、`additional_seat_billing`、`dynamic_worker_auth` をすべて `false` にします。
+4. `CAREBOARD_PREVIEW_LEDGER` に前回の台帳を指定します。初回は `{"schema":1,"entries":[]}` です。期限は既定で24時間です。`CAREBOARD_PREVIEW_TTL_HOURS` で1〜72時間を指定できます。
+
+Cloudflare Accessの保護を調べる前後に、同じリポジトリで開いているPRの番号と両方のコミットを照合します。フォークからのPRは対象外です。マージできると確認できない場合や、承認したSHAと現在の先頭が異なる場合は検証を中止します。PRが変わったら対象を確認し直してください。保護を確認できない場合は手元での確認にとどめます。
+
+既定では計画を確認するだけです。`apply=true` で実行すると、更新後の台帳をジョブの成果物に `preview-ledger.json` として残します。内容を確認し、次の実行前に `CAREBOARD_PREVIEW_LEDGER` に手動で反映してください。Workerの配備や削除、Access設定の変更は行いません。
+
+同じリポジトリのPRを閉じるかマージすると、`preview-cleanup` がそのPRを調べます。定期実行では台帳全体を調べます。期限切れ、PRの終了、先頭コミットやマージ候補の変更が失効の対象です。PR を指定したときは、失効済みの項目を結果ファイル `preview-cleanup.json` に `already_retired` と記録します。定期実行では失効済みの項目を省きます。ジョブの概要には確認結果の状態か停止理由が表示されます。
 
 ### 案内なしで操作を比べるとき
 
-[#585](https://github.com/127yuta/hermes-mcs/issues/585) の操作確認には「自由に試す」を使います。次の2例はどちらも当日9時30分の予定で、確認項目は同じです。患者と担当職員が違います。先に試す例を交互に替え、例ごとに初期化してください。参加者に伝えるのは患者IDと課題だけです。案内や近道を使った回は別に記録します。
+[#585](https://github.com/127yuta/machisoi/issues/585) の操作確認には「自由に試す」を使います。次の2例はどちらも当日9時30分の予定で、確認項目は同じです。患者と担当職員が違います。先に試す例を交互に替え、例ごとに初期化してください。参加者に伝えるのは患者IDと課題だけです。案内や近道を使った回は別に記録します。
 
 | 例 | 患者ID | 正解を照合する担当 | 注意事項 |
 | --- | --- | --- | --- |
@@ -71,7 +93,7 @@ MCS ID 103の投稿9が見本の内容と一致するときだけ、あらかじ
 | --- | --- | --- | --- | --- | --- |
 | | | | | | |
 
-個人を特定する情報は記録しません。体験版は操作を録画・追跡しません。この表は実施前の記録用です。2例の難易度は実務での聞き取りでは未確認です。自動試験の時間や [#607](https://github.com/127yuta/hermes-mcs/issues/607) の静止画での結果とは区別します。
+個人を特定する情報は記録しません。体験版は操作を録画・追跡しません。この表は実施前の記録用です。2例の難易度は実務での聞き取りでは未確認です。自動試験の時間や [#607](https://github.com/127yuta/machisoi/issues/607) の静止画での結果とは区別します。
 
 ## 北九州市内の訪問先と地図
 

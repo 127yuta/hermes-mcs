@@ -39,7 +39,7 @@ def _tick_world(tmp_path, monkeypatch, failure, *, overdue):
     data = tmp_path / "data"
     (data / "backups").mkdir(parents=True)
     config = tmp_path / "config.json"
-    config.write_text('{"deep_history":false}', encoding="utf-8")
+    config.write_text('{"mcs_login_id":"synthetic-login","deep_history":false}', encoding="utf-8")
     for name, value in {
         "HOME": tmp_path, "DB": data / "ledger.db",
         "ATTACH_DIR": data / "attachments", "LOCKFILE": data / "run.lock",

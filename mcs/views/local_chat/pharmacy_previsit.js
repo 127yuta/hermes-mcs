@@ -10,6 +10,7 @@ const supplyStale = error => ["supply_adjustment_exists", "already_cancelled"].i
   error.code === "invalid_fields" && ["basis_prescription_id", "observation_id"].some(key => error.fields.includes(key));
 const SUPPLY_COVERS = {previous: "前の薬だけ（今回の処方は未使用）", all: "今回の処方も含む手元の全部"};
 const SUPPLY_SKIPPED = {not_daily: "頓用・外用・注射など", no_start: "服用開始日が未入力", no_days: "日数が未入力",
+  schedule_uncertain: "服用スケジュールから期間を特定できない", schedule_unconfirmed: "服用スケジュールが未確定",
   spacing: "間隔指定あり", unreadable: "用法を読み取れない", out_of_range: "日付を計算できない"};
 const SUPPLY_COUNT_CHANGED = {recounted: "元にした残薬の記録が変わりました。", withdrawn: "元にした残薬の記録は使えなくなりました。"};
 const supplyCount = row => row.remaining_days == null ? "確かめていない" :

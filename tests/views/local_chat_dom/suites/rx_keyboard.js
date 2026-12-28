@@ -14,7 +14,10 @@ const product = number => ({name: "合成薬" + number, code: String(690000000 +
 
 async function enterPrescription(groups, keys) {
   const h = rxWorkspaceHarness();
+  const clock = h.run("Date"), now = clock.now;
   try {
+    // Both entry methods must start at the same reception time, even across a minute boundary.
+    clock.now = () => Date.UTC(2026, 11, 20, 1, 42, 59);
     const form = h.run("rxForm")(1, null, () => {}), {grid} = form;
     await settle();
     const steps = {insertRow: 0, removeRow: 0};
@@ -86,6 +89,7 @@ async function enterPrescription(groups, keys) {
     assert.equal(h.reviews.length, 1);
     assert.equal(h.created().length, 1);
     const request = h.created()[0][1];
+    assert.equal(request.values.received_at, "2026-12-20T10:42");
     assert.equal(request.read, undefined);
     assert.equal(request.values.copied_from, undefined);
     const expected = groups.flatMap((n, i) => Array(n).fill(i + 1));
@@ -97,7 +101,7 @@ async function enterPrescription(groups, keys) {
         prn ? "2" : "1", prn ? RX_TEST_PRN.code : RX_TEST_AM.code, prn ? null : 7, prn ? 7 : null]);
     }
     return {values: request.values, review: h.reviews[0].title, reads: h.reads.map(([path]) => path), posts: h.posts.map(([path]) => path)};
-  } finally {h.restore();}
+  } finally {clock.now = now; h.restore();}
 }
 
 async function checkPrescriptionKeysAndButtons() {

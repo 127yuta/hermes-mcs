@@ -62,6 +62,12 @@ def through(module, stem, folder, *, before=False):
     return replace(module, migrations=folder)
 
 
+def before_documents(folder):
+    """Use the actual core and pharmacy migrations preceding the first document drafts."""
+    return [through(REGISTRY.modules[0], "notification_system_notice", folder / "core"),
+            through(REGISTRY.modules[1], "usage_presets_more", folder / "pharmacy")]
+
+
 def pharmacy_before_core_coverages(folder):
     """The pharmacy as an older core runs with it: ``coverages_to_core`` writes the core's patient_coverages (#1186)."""
     return through(REGISTRY.modules[1], "coverages_to_core", folder / "pharmacy-before-coverages", before=True)

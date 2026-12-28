@@ -4,8 +4,18 @@ import stat
 import uuid
 
 from member_observations import disable_team
+from mcs_util import UnreadableConfig
 from safe_io import atomic_write
 from snapshot_generation import mark_snapshot_dirty
+
+
+DEFAULT_ENABLED = True
+
+
+def enabled(cfg):
+    """Apply the directory default only to an omitted choice in readable settings."""
+    return (isinstance(cfg, dict) and not isinstance(cfg, UnreadableConfig)
+            and cfg.get("care_team_metadata", DEFAULT_ENABLED) is True)
 
 
 def _marker(path):
@@ -66,7 +76,7 @@ def before_settings_save(config_path, was_enabled, cfg):
     Never roll back a published marker after a failed save. Readers cannot tell
     whether the new settings became visible before the error.
     """
-    if was_enabled == (cfg.get("care_team_metadata") is True):
+    if was_enabled == enabled(cfg):
         return
     ledger = Path(config_path).parent / "data" / "ledger.db"
     try:

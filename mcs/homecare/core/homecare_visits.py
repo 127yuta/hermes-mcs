@@ -53,6 +53,14 @@ def kind_allowed(registry, kind, held_kind):
     return isinstance(kind, str) and (kind == held_kind or kind in registry.visit_kinds)
 
 
+def task_kinds(module):
+    """A task provider owns its own visits. Only one provider may also serve the shared catch-all."""
+    kinds = set(module.visit_kinds)
+    if getattr(module.api.visit_tasks, "INCLUDE_CORE_OTHER", False):
+        kinds.add("core.other")
+    return kinds
+
+
 def staff_allowed(db, staff_id, held_staff):
     """An existing visit may retain its assignee after they have left."""
     return staff_id is None or db.execute(
@@ -329,15 +337,17 @@ def _require_clinical(db, registry, row, companions, actor, before=None):
     """A done visit of a restricted kind is written by, and names, staff holding the kind's qualification;
     once done, only such staff may change it (cancelling it included). Both need a signed-in session (#452).
     Those who go along need a qualification only on a kind that declares one for them."""
-    if any(record["status"] == "done" and registry.done_requires.get(record["kind"]) for record in (row, before) if record):
+    # A disabled kind may be kept on an existing visit. Its clinical requirements stay with it.
+    required = registry.known_done_requires
+    if any(record["status"] == "done" and required.get(record["kind"]) for record in (row, before) if record):
         require_level("clinical_confirm")
 
-    def holds(staff, kind, declared=registry.done_requires):
+    def holds(staff, kind, declared=required):
         needed = declared.get(kind)
         return not needed or bool(set(qualifications(db, staff)) & set(needed))
 
     if row["status"] == "done" and not (holds(actor, row["kind"]) and holds(row["staff_id"], row["kind"]) and all(
-            holds(entry["staff_id"], row["kind"], registry.companion_requires) for entry in companions)) \
+            holds(entry["staff_id"], row["kind"], registry.known_companion_requires) for entry in companions)) \
             or before is not None and before["status"] == "done" and not holds(actor, before["kind"]):
         raise ValueError("visit_not_qualified")
 
@@ -603,7 +613,8 @@ def _day(value):
 def for_day(db, visit_date):
     """Every visit on one date, in time order, with the patient's name, place and caution note."""
     return _with_companions(db, db.execute(
-        "SELECT v.*, s.name AS staff_name, p.name AS patient_name, p.address, p.residence, p.caution_note "
+        "SELECT v.*, s.name AS staff_name, p.name AS patient_name, p.version AS patient_version, "
+        "p.address, p.residence, p.caution_note "
         "FROM visits v JOIN patients p USING(patient_id) LEFT JOIN staff s USING(staff_id) WHERE v.visit_date=? "
         f"ORDER BY {_IN_DAY}", (_day(visit_date),)))
 
@@ -635,7 +646,7 @@ def day_board(db, registry, visit_date, *, patients):
     clause, ids = homecare_links.patients_clause(patients, "v.patient_id")
     rows = [dict(row) for row in db.execute(
         "SELECT v.visit_date, v.visit_id, v.patient_id, v.staff_id, v.start_time, v.kind, v.status, v.version, v.created_at, "
-        "v.time_confirmed, p.name AS patient_name, s.name AS staff_name "
+        "v.time_confirmed, p.name AS patient_name, p.version AS patient_version, s.name AS staff_name "
         f"FROM {CARE_VISITS} v JOIN patients p USING(patient_id) LEFT JOIN staff s USING(staff_id) "
         f"WHERE v.visit_date=? AND v.status!='cancelled'{clause} ORDER BY {_IN_DAY}", (_day(visit_date), *ids))]
     reached = progress(db, registry, [row["visit_id"] for row in rows])

@@ -151,7 +151,7 @@ def test_a_failed_generation_keeps_the_other_and_a_second_call_continues(world, 
     assert states(prepare(world, record)) == {"physician": "regenerated", "caremanager": "kept"}
 
 
-@pytest.mark.parametrize("stale", ["expected_record_version", "expected_visit_version"])
+@pytest.mark.parametrize("stale", ["expected_record_version", "expected_visit_version", "expected_visit_created_at"])
 def test_a_stale_record_or_visit_version_opens_nothing(world, stale):
     record = done_record(world)
     for wrong in (99, None, "1"):
@@ -262,17 +262,22 @@ def test_an_existing_document_does_not_skip_the_check_of_its_recipient(world):
     assert (count(world), versions(world)) == (2, before)
 
 
-def test_a_correction_between_two_generations_fails_the_rest_and_the_made_one(world, monkeypatch):
-    record = done_record(world)
+@pytest.mark.parametrize("change", ["record_version", "visit_created_at"])
+def test_a_correction_between_two_generations_fails_the_rest_and_the_made_one(world, monkeypatch, change):
+    visit = world.visit()
+    record = world.record(visit)
     complete = report_set.pipeline.complete
 
     def correcting(db, registry, job, **kwargs):
         made = complete(db, registry, job, **kwargs)
-        db.execute("UPDATE pharmacy_visit_records SET version=version+1 WHERE record_id=?", (record["record_id"],))
+        if change == "record_version":
+            db.execute("UPDATE pharmacy_visit_records SET version=version+1 WHERE record_id=?", (record["record_id"],))
+        else:
+            db.execute("UPDATE visits SET created_at=created_at+1 WHERE visit_id=?", (visit["visit_id"],))
         return made
 
     monkeypatch.setattr(report_set.pipeline, "complete", correcting)
-    result = prepare(world, record)
+    result = prepare(world, record, expected_visit_created_at=visit["created_at"])
     assert states(result) == {"caremanager": "failed", "physician": "failed"}
     assert [r["relation"] for r in result["results"] if r.get("attempted") is False] == ["caremanager"]
     codes = {entry["relation"]: entry["code"] for entry in result["results"]}
@@ -352,6 +357,8 @@ def test_materials_do_not_mix_another_patients_visit_or_another_offices_contact(
     world.db.execute("UPDATE patient_organizations SET contact_id=? WHERE organization_id=?",
                      (contact_of(world, world.manager), world.physician))
     shown = report_set.materials(world.db, REGISTRY, record["record_id"], today=TODAY)
+    created_at, = world.db.execute("SELECT created_at FROM visits WHERE visit_id=?", (record["visit_id"],)).fetchone()
+    assert shown["visit"]["created_at"] == created_at
     assert [candidate["relation"] for candidate in shown["recipients"]] == ["caremanager"]
     other = homecare_records.create(world.db, "patient", {"name": "合成 別人", "phone": "0"}, actor=world.pharmacist,
                                     registry=REGISTRY)["patient_id"]
@@ -421,8 +428,109 @@ def test_an_old_form_report_for_the_same_recipient_must_be_seen_first(world):
     assert blocked["old_reports"] == [{"report_id": old["report_id"], "recipient_kind": "physician", "status": "draft"}]
     shown = report_set.materials(world.db, REGISTRY, record["record_id"], today=TODAY)
     assert [len(entry["old_reports"]) for entry in shown["recipients"]] == [0, 1]  # 並びはケアマネジャー、医師
+    checked = report_set.materials(world.db, REGISTRY, record["record_id"], today=TODAY, preview_actor=world.clerk)
+    assert [entry["relation"] for entry in checked["recipients"] if "preview" in entry] == ["caremanager"]
     assert states(prepare(world, record, seen_old_reports=[old["report_id"]])) == {
         "physician": "created", "caremanager": "created"}
+
+
+# ---- 未保存の書面 ----
+
+def _read_preview(world, record, *, allowed=None, context=None):
+    params = {"record_id": str(record["record_id"]), "actor": str(world.clerk), "preview": "1"}
+    return homecare_api.read(world.db, "pharmacy/visit-report-materials", params, registry=REGISTRY, allowed=allowed,
+                             actor_context=context)
+
+
+def test_preview_matches_new_drafts_without_a_write_or_suggestion(world, monkeypatch):
+    monkeypatch.setattr(report_set.visits, "site_today", lambda: TODAY)
+    world.coverage()
+    world.rx("2026-12-01")
+    record = done_record(world)
+    homecare_links.link(world.db, world.pid, 11, actor=world.pharmacist)
+    params = {"record_id": str(record["record_id"])}
+    before = world.db.total_changes
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("a materials read must not start a job or ask for suggestions")
+
+    with monkeypatch.context() as held:
+        held.setattr(report_set.pipeline, "begin", forbidden)
+        held.setattr(report_set.pipeline, "_candidates", forbidden)
+        world.db.execute("PRAGMA query_only=ON")
+        try:
+            with monkeypatch.context() as default:
+                default.setattr(report_set.pipeline, "preview", forbidden)
+                normal = homecare_api.read(world.db, "pharmacy/visit-report-materials", params, registry=REGISTRY)
+                assert all("preview" not in entry for entry in normal["recipients"])
+            shown = _read_preview(world, record, allowed={11})
+        finally:
+            world.db.execute("PRAGMA query_only=OFF")
+    previews = {entry["relation"]: entry.pop("preview") for entry in shown["recipients"]}
+    assert shown == normal
+    assert world.db.total_changes == before and count(world) == 0
+    assert set(previews) == {"physician", "caremanager"}
+    for result in prepare(world, record)["results"]:
+        paper = previews[result["relation"]]
+        draft = documents.get(world.db, REGISTRY, result["document_id"], today=TODAY)
+        assert set(paper) == {"patient_id", "visit_id", "recipient", "status", "kind", "schema_version",
+                              "form", "values", "header"}
+        assert paper["form"] == [field for field in draft["form"] if field["paper"] != "none"]
+        assert [field["item"] for field in paper["form"] if field["paper"] == "lead"] == ["key_message"]
+        assert "key_message" not in paper["values"]
+        assert all(paper[key] == draft[key] for key in paper if key != "form")
+    assert all("preview" not in entry for entry in _read_preview(world, record)["recipients"])
+
+
+def test_preview_checks_scope_operator_and_clinical_draft_permission(world):
+    record = done_record(world)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _read_preview(world, record, allowed=set())
+    with pytest.raises(ValueError, match="actor_required"):
+        _read_preview(world, record, context={"auth_method": "session", "staff_id": world.pharmacist})
+    with pytest.raises(ValueError, match="auth_required"):
+        _read_preview(world, record, context={"auth_method": "none", "resident": False})
+    assert count(world) == 0
+
+
+def test_preview_excludes_blocked_and_disabled_forms(world, monkeypatch):
+    unconfirmed = world.record(world.visit(), confirm=False)
+    record = done_record(world, day="2026-12-11")
+    monkeypatch.setattr(report_set.pipeline, "preview", lambda *a, **kw: pytest.fail("ineligible draft"))
+    assert all("preview" not in e for e in _read_preview(world, unconfirmed)["recipients"])
+    world.setting("core.office.name", "")
+    assert all("preview" not in e for e in _read_preview(world, record)["recipients"])
+    world.setting("core.office.name", OFFICE)
+    world.setting("pharmacy.report.document_form", False)
+    assert all("preview" not in e for e in _read_preview(world, record)["recipients"])
+
+
+@pytest.mark.parametrize("purpose", [None, "doctor", "care_manager"])
+def test_preview_never_copies_a_personal_statement_even_to_a_permitted_recipient(world, purpose):
+    from test_pharmacy_record_disclosure import QUOTE, SAFE, register, setup_record
+
+    visit, key = setup_record(world)
+    register(world, visit, purpose)
+    shown = report_set.materials(world.db, REGISTRY, key, today=TODAY, preview_actor=world.clerk)
+    assert len(shown["recipients"]) == 2
+    for entry in shown["recipients"]:
+        assert entry["preview"]["values"]["consultation"] == SAFE
+        assert QUOTE not in str(entry["preview"])
+
+
+def test_preview_withholds_only_the_recipient_whose_disclosure_check_fails(world, monkeypatch):
+    record = done_record(world)
+    checked = []
+
+    def check(db, key, patient, relation, values, *, generating, source_version):
+        assert generating and patient == world.pid and key == record["record_id"]
+        checked.append(relation)
+        return relation == "physician"
+
+    monkeypatch.setattr(report_set.visit_report, "shareable", check)
+    shown = report_set.materials(world.db, REGISTRY, record["record_id"], today=TODAY, preview_actor=world.pharmacist)
+    assert sorted(checked) == ["caremanager", "physician"]
+    assert [entry["relation"] for entry in shown["recipients"] if "preview" in entry] == ["physician"]
 
 
 # ---- 材料 ----
@@ -592,6 +700,20 @@ def test_switch_only_controls_new_drafts(world, monkeypatch):
                                              "expected_digest": doc["digest"]})["status"] == "confirmed"
 
 
+def test_prepare_route_checks_visit_creation_time_before_opening(world, monkeypatch):
+    monkeypatch.setattr(report_set.visits, "site_today", lambda: TODAY)
+    visit = world.visit()
+    request = request_for(world, world.record(visit))
+    op = "pharmacy/visit-report.prepare"
+    world.db.execute("UPDATE visits SET created_at=1 WHERE visit_id=?", (visit["visit_id"],))
+    for wrong in (visit["created_at"], None, "1", True, {}):
+        with pytest.raises(Conflict, match="version_conflict"):
+            write(world, op, {**request, "expected_visit_created_at": wrong})
+    assert count(world) == 0
+    answer = write(world, op, {**request, "expected_visit_created_at": 1})
+    assert states(answer) == {"physician": "created", "caremanager": "created"}
+
+
 def test_prepare_route_scope_versions_sign_in_and_partial_retry(world, monkeypatch):
     monkeypatch.setattr(report_set.visits, "site_today", lambda: TODAY)
     request = request_for(world, done_record(world))
@@ -672,7 +794,9 @@ def test_each_recipient_confirms_the_current_period_and_exclusions_before_the_re
     first = str(world.rx("2026-12-02")["prescription_id"])
     world.rx("2026-12-09")
     record = done_record(world)
-    period = report_set.materials(world.db, REGISTRY, record["record_id"])["prescriptions"]
+    materials = report_set.materials(world.db, REGISTRY, record["record_id"], preview_actor=world.clerk)
+    assert all("confirmation_notice" not in entry["preview"]["header"]["drafter"] for entry in materials["recipients"])
+    period = materials["prescriptions"]
     assert period["previous_visit_on"] == "2026-12-01" and period["previous_done_on"] == "2026-12-07"
     assert [row["issued_on"] for row in period["items"]] == ["2026-12-02", "2026-12-09"]
     made = prepare(world, record)
@@ -726,6 +850,8 @@ def test_a_quote_for_a_former_contact_must_be_removed_before_retargeting(db, mon
     old = manager()
     assert old["document"]["remove_references_first"] and not old["selected"]
     assert not old["document"].get("retarget") and not old["document"]["key_message"]
+    checked = report_set.materials(db, REGISTRY, record["record_id"], today=TODAY, preview_actor=actor)
+    assert all("preview" not in entry for entry in checked["recipients"])
     with pytest.raises(Conflict, match="version_conflict"):
         prepare(world, record, recipients=[transfer(both(world)[1], old["document"])])
     assert documents.row(db, key)["recipient_contact_id"] != successor

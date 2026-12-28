@@ -1,10 +1,17 @@
 #!/bin/sh
-# 使い方: ./install.sh [オプション] [HERMES_HOME]
+# 使い方: sh scripts/mcs install [オプション] [HERMES_HOME]
+#   ./install.sh でも同じ手順で導入できます。
 #
-# 最初に、このMacで準備できているものを確認します。
-#   ./install.sh --preflight    変更せず、必要な準備と対処方法を表示
-#   ./install.sh --dry-run      変更せず、事前確認と導入予定を表示
-#   ./install.sh                導入する（対話画面では番号を選択）
+# 初めて薬局でまちそいを使うとき
+#   このMacには1テナントを登録します。現在のテナント種別は「薬局」のみです。
+#   登録後はテナント種別・事業所・共有MCSアカウントを切り替えられません。
+#   sh scripts/mcs install --survey  導入前に使う機能を1問ずつ選ぶ
+#   質問票は導入や設定の保存を行いません。導入用のオプションとは別に使います。
+#   CodexやClaude Codeで質問を読むときは --survey --json を指定します。
+#   Python 3.14 以上がない場合は docs/guides/SETUP_QUESTIONNAIRE.md を使ってください。
+#   sh scripts/mcs install --mode standalone --preflight  変更せずに事前確認
+#   sh scripts/mcs install --mode standalone --dry-run    事前確認と導入予定を表示
+#   sh scripts/mcs install --mode standalone              導入する
 #   --check-only は --preflight と同じです。導入できない場合は終了コード1です。
 #   通常のユーザーで実行します。sudo は使いません。
 #
@@ -16,26 +23,31 @@
 #   接続方法をもう一度尋ねます。HERMES_HOME は Hermes の保存先です。
 #   保存先の指定は Hermes 接続時のみ可能です（省略時 ~/.hermes）。
 #
-# このMacで使う機能
-#   --with-tailscale    iPhoneや別のMacからもまちそいを開く（新規のMacで単独利用する場合の推奨）。
+# まちそいの開き方
+#   --with-tailscale    固定URLで職員がログインし、在宅管理台帳も使う（新規のMacで単独利用する場合の標準）。
+#                       このMacのほか、登録したiPhoneや別のMacからも開けます。
 #                       TailscaleがなければHomebrewで導入します。導入済みならそのまま使います。
 #                       固定URLとテナント管理者の登録は、初期設定で本人が確認してから行います。
+#   --without-tailscale このMacで必要なときに閲覧専用の画面を開く。職員登録は後からできます。
+#                       有効な固定URLを停止するには mcs setup remote --off を使います。
+#
+# 添付ファイルの文字認識（任意）
 #   --with-yomitoku     非商用OCR専用の Python 3.13 環境とモデルを導入。
 #                       利用開始には attachment_ocr の設定が必要です。
-#   --without-tailscale / --without-yomitoku
-#                       今回は導入せず、次回にも引き継ぎません。導入済みのソフトは残ります。
-#                       遠隔接続の停止は mcs setup remote --off です。
+#   --without-yomitoku  Yomitokuの導入を省きます。
+#   TailscaleとYomitokuは前回の選択を引き継ぎます。導入を省くときは
+#   --without-tailscale または --without-yomitoku を指定します。導入済みのソフトは残ります。
 #
 # MCS の導入に必要なソフトを、次の6段階で準備します。
-#   1. Homebrew・Python・Google Chrome などの基本ソフト
-#   2. 実行環境（MCS 単独、または Hermes 経由）
+#   1. 基本ソフトとMCSログイン用のGoogle Chrome、選択した場合はTailscale
+#   2. Python実行環境（MCS 単独、または Hermes 経由）と任意の追加OCR
 #   3. Hermes の Slack／Discord 操作カード用プラグイン（MCS 単独では不要）
 #   4. この Mac で動かす AI（llama-server と性能に合わせたモデル）
 #   5. 定期収集などの常駐サービス
 #   6. 更新に失敗したときの復旧ツールと独立した監視
 #
 # 導入範囲を変える
-#   --no-* の指定は次回に引き継ぎません。再実行するときも同じものを付けます。
+#   手動で再実行するときは --no-* の指定を毎回付けます。
 #   --no-brew           導入済みの場合に基本ソフトの導入を省略。
 #   --no-plugin         Hermes の操作カード用プラグインの導入を省略。
 #                       Hermes の Slack／Discord 連携には必要です。
@@ -43,6 +55,8 @@
 #   --no-llm            段階4を省略。llama.cpp 本体は段階1で導入します。
 #                       OpenAI 互換サーバーを別途 127.0.0.1:8080 で起動。
 #   --no-services       定期収集などの常駐サービスの登録を省略。
+#   --defer-setup       新規のMCS単独導入で初期設定を後回しにする（今回だけ）。
+#                       質問票の回答に沿って設定した後、MCSにログインします。
 #   --no-recovery       復旧ツールと更新監視の導入を省略。
 #                       ログ処理と旧ログの取り込みは省略しません。
 #   --recovery-python PATH
@@ -71,7 +85,11 @@
 #                       Qwen のモデルと起動設定だけを直し、記録は残します。
 #                       AIサーバーなどのサービスは起動・停止しません。
 #
-# 導入後は mcs setup でログイン情報や通知先を設定します。
+# ソフトの準備後に行うこと（済んだ手順は省けます）
+#   mcs setup             テナントの基本設定を保存。外部通知と外部AIはそれぞれ任意です。
+#   mcs setup browser     専用Chromeで事業所の共有MCSアカウントを確認
+#   mcs setup accounts    固定URLを使う場合に、管理者本人の端末とパスキーを登録
+#   mcs setup postinstall 初回の収集など、導入後の動作を確認
 # パスワード・トークンは画面に表示しません。
 set -eu
 # files this script creates are the owner's only; existing modes are kept
@@ -92,6 +110,18 @@ usage() {
         'AIエージェントに導入を依頼するときは、リポジトリURLを読み込ませた' \
         'セッションを動作確認まで維持してください。'
 }
+
+# Route the questionnaire before parsing install options or choosing a runtime.
+if [ "${1:-}" = --survey ]; then
+    shift
+    exec /bin/sh "$(dirname -- "$0")/scripts/mcs" setup survey install "$@"
+fi
+for _arg in "$@"; do
+    if [ "$_arg" = --survey ] || [ "$1" = survey ]; then
+        printf '%s\n' '質問票は sh scripts/mcs install --survey で開きます。導入用の指定は外してください。' >&2
+        exit 2
+    fi
+done
 
 # EOF is cancellation, never acceptance of a recommended action.
 choose() {
@@ -123,6 +153,7 @@ WITHOUT_YOMITOKU=0
 WITHOUT_TAILSCALE=0
 FORCE_REPO=0
 REPAIR_LLM=0
+DEFER_SETUP=0
 OTHER_OPTIONS=0
 ARG_HOME=""
 while [ $# -gt 0 ]; do
@@ -141,6 +172,7 @@ while [ $# -gt 0 ]; do
         --no-llm)      SKIP_LLM=1 ;;
         --no-plugin)   SKIP_PLUGIN=1 ;;
         --no-services) SKIP_SERVICES=1 ;;
+        --defer-setup) DEFER_SETUP=1 ;;
         --no-recovery) SKIP_RECOVERY=1 ;;
         --force-repo)  FORCE_REPO=1 ;;
         --repair-llm)  REPAIR_LLM=1 ;;
@@ -228,7 +260,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="51a23a21a521f81f5e7ee2e0cba7bd02ed768c299e529d02c1af288ea884afa4"
+INSTALL_RUNTIME_SHA256="89b4b3333ee2f01e33fa0cd5d0ee69498609dab32a19032543d07812998d4a31"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -917,7 +949,7 @@ else
 fi
 if [ "$MODE" = install ] && [ "$REPAIR_LLM" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ -z "$ARG_HOME" ] \
         && { [ "$_choose_runtime" -eq 1 ] || { [ "$RUNTIME_EXPLICIT" -eq 0 ] && [ -n "$_bootstrap_runtime_token" ]; }; }; then
-    printf '%s\n' "MCS の導入を始めます。まちそいは、患者ごとの投稿や訪問予定を確認する画面です。" \
+    printf '%s\n' "まちそいを準備します。現在のテナント種別は「薬局」のみです。患者ごとの投稿や訪問予定を確認できます。" \
         "番号を入力して Enter で進みます。この質問では Enter だけで 1 を選べます。" \
         "" "MCSをどのように使いますか？" \
         "  1) MCS 単独で使う（推奨）" \
@@ -934,6 +966,10 @@ if [ "$MODE" = install ] && [ "$REPAIR_LLM" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [
     [ "$CONFIG_ABSENT" -eq 1 ] || RESUME_UNCONFIGURED=1
 fi
 DEFAULT_HERMES_HOME="$(abspath "$HOME")/.hermes"
+if [ "$DEFER_SETUP" -eq 1 ] && { [ "$RUNTIME_MODE" != standalone ] \
+        || [ "$CONFIG_CONFIGURED" -ne 0 ] || [ -n "${MCS_UPDATE_REINSTALL:-}" ]; }; then
+    die "--defer-setup はMCS単独の新規導入でのみ使えます。導入済みの場合は mcs update survey で設定を確認してください"
+fi
 ENV_HERMES_HOME="${HERMES_HOME:-}"
 if [ -n "$ARG_HOME" ]; then HERMES_HOME="$(abspath "$ARG_HOME")"
 else HERMES_HOME="$DEFAULT_HERMES_HOME"; fi
@@ -1211,13 +1247,21 @@ model_file_movable() {
         [ "$(wc -c < "$_mfm_prev/$1" 2>/dev/null | tr -d ' ')" = "$3" ]
     fi
 }
+# curl resumes by writing into this path. Never append through a link.
+model_part_usable() {
+    [ -f "$1" ] && [ ! -L "$1" ] && [ -n "$(find "$1" -prune -links 1 2>/dev/null)" ]
+}
 # [movable]: also count files stage 4 will move from the other mode's directory.
+# [complete_parts]: count pinned bytes awaiting stage 4 checksum verification.
 model_files_present() {
     _mfp_missing=0
     while IFS='|' read -r _mfp_file _mfp_url _mfp_sha _mfp_size; do
         [ -n "$_mfp_file" ] || continue
         if [ -f "$MODEL_DIR/$_mfp_file" ]; then continue; fi
         if [ "${1:-}" = movable ] && model_file_movable "$_mfp_file" "$_mfp_sha" "$_mfp_size"; then continue; fi
+        if [ "${2:-}" = complete_parts ] && [ -z "$MODEL_SHA256_OVERRIDE" ] \
+                && model_part_usable "$MODEL_DIR/$_mfp_file.part" \
+                && [ "$(wc -c < "$MODEL_DIR/$_mfp_file.part" | tr -d ' ')" = "$_mfp_size" ]; then continue; fi
         _mfp_missing=1
     done <<EOF_MODEL_SPECS
 $MODEL_SPECS
@@ -1234,7 +1278,7 @@ model_missing_bytes() {
         [ ! -f "$MODEL_DIR/$_mmb_file" ] || continue
         if [ "${1:-}" = movable ] && model_file_movable "$_mmb_file" "$_mmb_sha" "$_mmb_size"; then continue; fi
         _mmb_have=0
-        if [ -f "$MODEL_DIR/$_mmb_file.part" ] && [ ! -L "$MODEL_DIR/$_mmb_file.part" ]; then
+        if model_part_usable "$MODEL_DIR/$_mmb_file.part"; then
             _mmb_have="$(wc -c < "$MODEL_DIR/$_mmb_file.part" | tr -d ' ')"
             case "$_mmb_have" in ''|*[!0-9]*) _mmb_have=0 ;; esac
         fi
@@ -1331,6 +1375,39 @@ tailscale_installed() {
     [ -x "$TAILSCALE_APP/Contents/MacOS/Tailscale" ] || command -v tailscale >/dev/null 2>&1
 }
 
+# Return just the two optional software choices. The same read-only check
+# runs before the preview and again under the install lock before stage 1.
+saved_additions() {
+    if [ ! -e "$MCS_ROOT/config.json" ] && [ ! -L "$MCS_ROOT/config.json" ] \
+            && [ ! -e "$MCS_DATA/install_options.json" ] && [ ! -L "$MCS_DATA/install_options.json" ]; then
+        printf '0 0\n'
+        return
+    fi
+    _added_py="${MODE_PY:-}"
+    [ -n "$_added_py" ] || _added_py="$(command -v python3)" || return 1
+    "$_added_py" -I - "$REPO/mcs" "$MCS_ROOT/config.json" "$MCS_DATA/install_options.json" <<'PYADDED'
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import _mcs_path
+import install_options
+try:
+    chosen = install_options.selection(sys.argv[2], sys.argv[3]) or []
+except (OSError, ValueError, TypeError, RecursionError):
+    raise SystemExit(1)
+print(*(int(option in chosen) for option in ('--with-yomitoku', '--with-tailscale')))
+PYADDED
+}
+if [ "$REPAIR_LLM" -eq 0 ]; then
+    _added_previous="$(saved_additions)" || die "以前の追加ソフトの導入設定を確認できません。変更は行っていません"
+    case "$_added_previous" in
+        [01]' '[01]) ;;
+        *) die "追加ソフトの選択を読み取れません。以前の導入設定を確認してください" ;;
+    esac
+    if [ "${_added_previous%% *}" = 1 ] && [ "$WITHOUT_YOMITOKU" -eq 0 ]; then WITH_YOMITOKU=1; fi
+    if [ "${_added_previous##* }" = 1 ] && [ "$WITHOUT_TAILSCALE" -eq 0 ]; then WITH_TAILSCALE=1; fi
+fi
+
 # Only a new standalone Mac (or its verified, uncommitted bootstrap) acquires this default.
 # An explicit choice, a saved selection and an update replay never need another prompt.
 if [ "$OS" = Darwin ] && [ "$RUNTIME_MODE" = standalone ] \
@@ -1340,18 +1417,18 @@ if [ "$OS" = Darwin ] && [ "$RUNTIME_MODE" = standalone ] \
         && { [ "$_fresh_install" -eq 1 ] || [ -n "$_bootstrap_runtime_token" ]; }; then
     WITH_TAILSCALE=1
     if [ "$MODE" = install ] && [ "$SKIP_BREW" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
-        printf '\n%s\n' "iPhoneや別のMacからもまちそいを開きますか？"
+        printf '\n%s\n' "まちそいの開き方を選びます。このMacでも、職員のログインと在宅管理台帳には固定URLが必要です。" \
+            "iPhoneや別のMacからもまちそいを開きますか？"
         printf '%s\n' "  1) 固定URLを使う（推奨）" \
-            "     職場の端末をつなぐTailscaleを使い、同じURLをブックマークできます。" \
-            "     このMacの常駐まちそい（パスキー認証・在宅管理台帳）も固定URLで動きます。"
+            "     職場の端末をTailscaleでつなぎ、登録した端末からパスキーでログインします。"
         if tailscale_installed; then
             printf '%s\n' "     Tailscaleは導入済みです。今のものを使います。"
         else
             printf '%s\n' "     Tailscaleがないため、導入を確定するとHomebrewで自動インストールします。"
         fi
         printf '%s\n' "     固定URLは初期設定で本人が同意してから有効になります。職員のログインが必要です。" \
-            "  2) 今は固定URLを使わない" \
-            "     Tailscaleの導入と職員登録を省きます。固定URLのまちそいは使えません（このMacで開く閲覧専用の画面は使えます）。" \
+            "  2) このMacで閲覧専用の画面を開く" \
+            "     必要なときに対象の患者を指定して開きます。Tailscaleの導入と職員登録を省きます。" \
             "     固定URLは後から、今回と同じ指定に --with-tailscale を加えて install.sh を再実行すると追加できます。"
         choose '固定URLの選択 [1・推奨（Enter） / 2 / 0・中止]: '
         if [ "$_answer" = 2 ]; then
@@ -1370,6 +1447,21 @@ import _mcs_path
 import mcs_runtime
 raise SystemExit(0 if mcs_runtime.sqlite_wal_safe(sqlite3.sqlite_version_info) else 1)
 ' "$REPO" >/dev/null 2>&1
+}
+
+_sqlite_problem="まちそいで使うPythonのSQLiteがデータ保存の安全条件を満たすか確認できません"
+_sqlite_action="既存の実行環境は削除せず、Python 3.14とSQLiteを更新して事前確認をやり直してください"
+require_app_sqlite() {
+    py_sqlite_ok "$1" || die "$_sqlite_problem（$1）。$_sqlite_action"
+}
+
+# When an approved Hermes migration would keep the old environment as a
+# backup, test the replacement interpreter. Stage 2 verifies the lock itself.
+replacing_hermes_venv() {
+    # A retained checkout keeps its usable 3.14 venv even with a backup path.
+    [ "$RUNTIME_MODE" = hermes ] && [ -z "${MCS_UPDATE_KEEP_HERMES_CHECKOUT:-}" ] \
+        && [ -n "$1" ] && [ ! -e "$1" ] && [ ! -L "$1" ] \
+        && { [ -e "$VENV" ] || [ -L "$VENV" ]; }
 }
 
 # hermes-agent requires >=3.14,<3.15 — prefer an explicitly versioned
@@ -1701,9 +1793,27 @@ pf_net() {  # <label> <url> <needed: 1 = blocker when unreachable>
     fi
 }
 
+# The preview and stage 1 use the same effective choices, including opt-outs.
+installation_scope() {
+    if [ "$CONFIG_CONFIGURED" -eq 0 ]; then
+        pf_info "1台のMacに登録できるのは1テナントです。現在のテナント種別は「薬局」のみです。"
+        pf_info "登録後はテナント種別・事業所・共有MCSアカウントを切り替えられません。"
+    fi
+    if [ "$WITH_TAILSCALE" -eq 1 ]; then
+        pf_info "Tailscaleは固定URL用です。新規導入では、このMacでも職員のログインと在宅管理台帳に固定URLが必要です。"
+    elif [ "$_fresh_install" -eq 1 ]; then
+        pf_info "このMacで閲覧専用のまちそいを開きます。固定URLと職員登録は後から追加できます。"
+    fi
+    if [ "$_fresh_install" -eq 0 ]; then
+        pf_info "TailscaleとYomitokuの指定を省いた場合は、導入時に前回の選択を引き継ぎます。"
+    fi
+}
+
 preflight() {
     say "事前確認（設定やファイルは変更しません）"
     pf_info "接続方法: ${RUNTIME_MODE}（--mode hermes または --mode standalone で変更）"
+    installation_scope
+    printf '\n  実行環境と基本ソフト\n'
     if [ "$IS_ROOT" -eq 1 ]; then
         pf_ng "管理者 root で実行されています" "sudo を使わず、通常のユーザーで再実行してください"
     else
@@ -1734,6 +1844,9 @@ preflight() {
     if [ "$RUNTIME_MODE" = hermes ] && [ "$SKIP_BREW" -eq 1 ] && ! command -v uv >/dev/null 2>&1; then
         pf_ng "uv が未導入です（Hermes の導入に uv が必要です）" "brew install uv"
     fi
+    if [ "$WITH_YOMITOKU" -eq 1 ]; then
+        pf_info "追加OCRのYomitokuは非商用向けです。利用開始には別途 attachment_ocr の設定が必要です。"
+    fi
     if [ "$WITH_YOMITOKU" -eq 1 ] && [ "$_brew_fills" -eq 0 ] && ! command -v uv >/dev/null 2>&1; then
         pf_ng "uv が未導入です（追加OCRの導入に必要です）" "brew install uv"
     fi
@@ -1745,7 +1858,7 @@ preflight() {
         # The cask installs a system package: sudo has to ask at a terminal, which an agent's shell lacks.
         { [ -t 0 ] && [ -t 1 ]; } || printf '        対処: %s\n' "ターミナル以外（AIエージェントなど）から導入する場合は、先に本人がターミナルで brew install --cask tailscale-app を実行してください。固定URLを使わない場合は --without-tailscale を付けます"
     elif [ "$SKIP_BREW" -eq 0 ]; then pf_ng "Tailscaleを自動で導入するにはHomebrewが必要です" "上のHomebrewの準備を済ませてから、同じコマンドを実行してください"
-    else pf_ng "Tailscale が未導入です（他の端末から使うために必要です）" "自動で導入する場合は --no-brew を外します。手動なら https://tailscale.com/download を開いてください。固定URLを使わない場合は --with-tailscale を外し、--without-tailscale を付けて実行してください"
+    else pf_ng "Tailscale が未導入です（固定URLを使うために必要です）" "自動で導入する場合は --no-brew を外します。手動なら https://tailscale.com/download を開いてください。固定URLを使わない場合は --with-tailscale を外し、--without-tailscale を付けて実行してください"
     fi
     if _py="$(find_py)"; then pf_ok "Python 3.14: $_py"
     elif [ "$_brew_fills" -eq 1 ]; then pf_info "Python 3.14 は未導入です。段階1で python@3.14 を導入します"
@@ -1761,7 +1874,7 @@ preflight() {
                    "専用 Mac として使えるかは施設の管理担当者に相談してください。ユーザーの削除や安全確認の解除で回避しないでください" ;;
         esac
     fi
-    # Only a first install has no saved choice; a later run restores it after this check.
+    # Mention the optional URL on a first Hermes install only.
     if [ "$RUNTIME_MODE" = hermes ] && [ "$_fresh_install" -eq 1 ] && [ "$OS" = Darwin ] \
             && [ "$WITH_TAILSCALE" -eq 0 ] && [ "$WITHOUT_TAILSCALE" -eq 0 ]; then
         pf_info "まちそいの固定URL（Tailscale）を併用する場合は --with-tailscale を指定できます"
@@ -1779,6 +1892,7 @@ preflight() {
             pf_ng "Qwen4 には llama.cpp 1.1.1 以降が必要です（版を確認できない独自ビルドも含む）" "brew upgrade llama.cpp で更新するか、MCS_LOCAL_MODEL=qwen3.5-9b で軽量モデルを選んでから再実行してください"
         fi
     fi
+    printf '\n  更新時の復旧と導入先\n'
     _pf_loose_rec=0
     if recovery_wanted && recovery_dir_loose; then
         _pf_loose_rec=1
@@ -1803,6 +1917,7 @@ preflight() {
     elif [ "$_need_clone" -eq 1 ] || [ "$WITH_YOMITOKU" -eq 1 ]; then pf_ng "git が未導入です（brew install git でも導入できます）" "xcode-select --install"
     fi
 
+    printf '\n  空き容量とダウンロード先\n'
     # Binary KiB end to end: present files cost nothing and a .part only its
     # remainder, so a resumed or partial model is not charged twice.
     _need_kb=$((6 * 1024 * 1024))
@@ -1825,9 +1940,10 @@ preflight() {
     esac
     pf_net github.com https://github.com "$_need_clone"
     _need_hf=0
-    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && [ "$_llm_reused" -eq 0 ] && ! model_files_present movable; then _need_hf=1; fi
+    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && [ "$_llm_reused" -eq 0 ] && ! model_files_present movable complete_parts; then _need_hf=1; fi
     pf_net huggingface.co "$MODEL_URL" "$_need_hf"
 
+    printf '\n  Pythonの実行環境と起動コマンド\n'
     _venv_established=0
     if [ -e "$MCS_DATA/ledger.db" ] || [ -e "$MCS_DATA/service_manifest.json" ]; then _venv_established=1; fi
     if [ -n "${MCS_UPDATE_RUN_LOCK_FD:-}" ] || [ -n "${MCS_UPDATE_RUNTIME_BACKUP:-}" ] || [ -n "${MCS_UPDATE_REINSTALL:-}" ]; then
@@ -1835,14 +1951,28 @@ preflight() {
         # stage 2 under its own strict checks; blocking it here would wedge it.
         _venv_established=0
     fi
+    # Check the interpreter the service will actually run, including when
+    # the optional recovery tool uses another Python or was opted out.
+    _using_venv=0
+    if ! replacing_hermes_venv "${MCS_UPDATE_RUNTIME_BACKUP:-}" && py_ok "$VENV_PY" 14 15; then
+        _using_venv=1
+        if py_sqlite_ok "$VENV_PY"; then pf_ok "既存の実行環境のSQLiteを確認しました"
+        else pf_ng "$_sqlite_problem（$VENV_PY）" "$_sqlite_action"; fi
+    elif [ -n "$_py" ] && ! py_sqlite_ok "$_py"; then
+        if [ "$OS" = Darwin ] && [ "$_brew_fills" -eq 1 ] && ! brew list --versions python@3.14 >/dev/null 2>&1; then
+            pf_warn "$_sqlite_problem（$_py）" "段階1で追加するPythonを段階2の開始時に確認します"
+        else
+            pf_ng "$_sqlite_problem（$_py）" "$_sqlite_action"
+        fi
+    fi
     if [ "$RUNTIME_MODE" = standalone ]; then
         pf_info "MCS 単独接続の実行環境: ${VENV}（Hermes は不要です）"
-        if { [ -e "$VENV" ] || [ -L "$VENV" ]; } && ! py_ok "$VENV_PY" 14 15 && [ "$_venv_established" -eq 1 ]; then
+        if { [ -e "$VENV" ] || [ -L "$VENV" ]; } && [ "$_using_venv" -eq 0 ] && [ "$_venv_established" -eq 1 ]; then
             pf_ng "導入済みの実行環境で Python 3.14 を使用できません（段階2では作り直しません）" \
                 "動作する旧版の Python はリリースの更新手順で移行してください。$(venv_unusable_hint)"
         fi
         _need_pypi=1
-        if py_ok "$VENV_PY" 14 15 && cmp -s "$REPO/deployment/requirements-standalone.txt" "$VENV/.mcs-connector-requirements" 2>/dev/null \
+        if [ "$_using_venv" -eq 1 ] && cmp -s "$REPO/deployment/requirements-standalone.txt" "$VENV/.mcs-connector-requirements" 2>/dev/null \
                 && cmp -s "$REPO/deployment/requirements-standalone.lock" "$VENV/.mcs-connector-requirements.lock" 2>/dev/null; then
             _need_pypi=0
         fi
@@ -1864,7 +1994,8 @@ preflight() {
             pf_ng "$HERMES_DIR は存在しますが Git で取得したフォルダではありません" "mv $(shell_quote "$HERMES_DIR") $(shell_quote "$HERMES_DIR.bak")"
         fi
     else pf_info "Hermes は未取得です。段階2で $HERMES_PIN を取得します"; fi
-    if py_ok "$VENV_PY" 14 15; then pf_ok "Hermes 用 Python: $VENV_PY"
+    if [ "$_using_venv" -eq 1 ]; then pf_ok "Hermes 用 Python: $VENV_PY"
+    elif replacing_hermes_venv "${MCS_UPDATE_RUNTIME_BACKUP:-}"; then pf_info "段階2で更新用のロックを確認し、Hermes 用 Python 環境を移行します"
     elif { [ -e "$VENV" ] || [ -L "$VENV" ]; } && [ "$_venv_established" -eq 1 ]; then
         pf_ng "導入済みの Hermes 用 Python 3.14 を使用できません（段階2では作り直しません）" \
             "動作する旧版の Python はリリースの更新手順で移行してください。$(venv_unusable_hint)"
@@ -1894,6 +2025,7 @@ preflight() {
         pf_ng "導入設定の移行結果を確認できません" "保留記録と設定を保持し、担当者に確認してください"
     fi
 
+    printf '\n  MCSログイン用のChromeとローカルAI\n'
     if [ "$OS" = Darwin ]; then
         if [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then pf_ok "Google Chrome は導入済みです"
         elif [ "$_brew_fills" -eq 1 ]; then pf_info "Google Chrome は未導入です。段階1で導入します"
@@ -1930,20 +2062,36 @@ state() { if [ -e "$1" ] || [ -L "$1" ]; then printf '既存'; else printf '新�
 dry_run_plan() {
     say "導入予定（--dry-run: 以下の処理は実行しません）"
     plan_line "起動コマンド" "$HOME/.local/bin/mcs → 選択した実行環境 + $REPO/mcs/ops/mcs_cli.py"
-    if [ "$SKIP_BREW" -eq 1 ]; then plan_line "1/6 基本ソフト" "省略（--no-brew）"
-    else plan_line "1/6 基本ソフト" "git・python@3.14・uv・llama.cpp・Google Chrome の未導入分を Homebrew で導入"; fi
+    if [ "$SKIP_BREW" -eq 1 ]; then
+        plan_line "1/6 基本ソフト" "省略（--no-brew）。専用Chromeを含む基本ソフトは導入済みのものを使用"
+    else
+        plan_line "1/6 基本ソフト" "git・python@3.14・uv・llama.cpp の未導入分を Homebrew で導入"
+        if [ "$OS" = Darwin ]; then
+            plan_line "MCSログイン用" "Google Chrome がなければ導入。ログインは初期設定で行います"
+            if [ "$WITH_TAILSCALE" -eq 1 ]; then
+                plan_line "固定URL用" "Tailscale がなければ導入。サインインや固定URLの有効化は行いません"
+            fi
+        else
+            plan_line "MCSログイン用" "Chrome／Chromium は別途導入してください"
+        fi
+    fi
     if [ "$RUNTIME_MODE" = standalone ]; then
         plan_line "2/6 独立接続" "専用 Python 環境 $VENV と deployment/requirements-standalone.txt の公式 SDK を導入（runtime_mode=standalone）"
     else
-    plan_line "2/6 Hermes" "ソース $HERMES_DIR [$(state "$HERMES_DIR")] @ $HERMES_PIN （既存の取得済みソースは保持）"
-    plan_line "" "Python 環境 $VENV [$(state "$VENV_PY")] + uv pip install -e hermes-agent[messaging]（Hermes ディレクトリで実行）"
-    plan_line "" "起動コマンド $SHIM [$(state "$SHIM")] （MCS 以外の既存ファイルは保持）"
+        plan_line "2/6 Hermes" "ソース $HERMES_DIR [$(state "$HERMES_DIR")] @ $HERMES_PIN （既存の取得済みソースは保持）"
+        plan_line "" "Python 環境 $VENV [$(state "$VENV_PY")] + uv pip install -e hermes-agent[messaging]（Hermes ディレクトリで実行）"
+        plan_line "" "起動コマンド $SHIM [$(state "$SHIM")] （MCS 以外の既存ファイルは保持）"
+    fi
+    if [ "$WITH_YOMITOKU" -eq 1 ]; then
+        _yomitoku_ver="$(sed -n 's/^ENGINE_VERSION = "\([^"]*\)".*/\1/p' "$REPO/mcs/extract/ocr_model_contract.py" | head -1)"
+        plan_line "追加OCR" "$MCS_ROOT/ocr-venv に Python 3.13・Yomitoku ${_yomitoku_ver:-未検出}・CPUモデルを導入（非商用向け、利用開始は別途設定）"
     fi
     if [ "$RUNTIME_MODE" = standalone ]; then plan_line "3/6 プラグイン" "MCS 単独接続では使用しません"
     elif [ "$SKIP_PLUGIN" -eq 1 ]; then plan_line "3/6 プラグイン" "省略（--no-plugin。LINE WORKS では不要）"
     else plan_line "3/6 プラグイン" "リンク $PLUGIN_LINK [$(state "$PLUGIN_LINK")] -> $REPO/hermes_plugin; hermes plugins enable mcs-discord-commands"; fi
     plan_line "実行ログ" "ログ処理プログラムを $RECOVERY_DIR に配置し、既存の実行ログを取り込む（--no-recovery・--no-services・--no-llm でも実行）"
-    if [ "$SKIP_LLM" -eq 1 ] || [ "$OS" != Darwin ]; then plan_line "4/6 ローカルAI" "省略"
+    if [ "$SKIP_LLM" -eq 1 ] || [ "$OS" != Darwin ]; then
+        plan_line "4/6 ローカルAI" "省略。別途 127.0.0.1:8080 で OpenAI 互換サーバーを起動してください"
     else
         # mirror stage 4's order: a hermes-managed agent or a foreign
         # server on :8080 is kept — no second llama-server is planned
@@ -1957,6 +2105,8 @@ dry_run_plan() {
                 plan_line "4/6 ローカルAI" "AI モデル $MODEL_FILE [$(state "$MODEL_FILE")] （${MODEL_NAME}・全ファイル導入済み）"
             elif model_files_present movable; then
                 plan_line "4/6 ローカルAI" "AI モデル $MODEL_FILE [未配置] （${MODEL_NAME}・$(model_prev_dir) から移動。照合に失敗したファイルだけ取得）"
+            elif model_files_present movable complete_parts; then
+                plan_line "4/6 ローカルAI" "AI モデル $MODEL_FILE [未配置] （${MODEL_NAME}・取得済みのファイルを照合して配置）"
             else
                 _dr_missing_gb=$(( ($(model_missing_bytes movable) + 999999999) / 1000000000 ))
                 plan_line "4/6 ローカルAI" "AI モデル $MODEL_FILE [未取得] （${MODEL_NAME}・残り約 ${_dr_missing_gb} GBを取得）"
@@ -1972,17 +2122,23 @@ dry_run_plan() {
     if [ "$SKIP_RECOVERY" -eq 1 ]; then plan_line "6/6 復旧" "省略（--no-recovery）"
     else
         plan_line "6/6 復旧" "$RECOVERY_DIR/mcs_recover.py [$(state "$RECOVERY_DIR/mcs_recover.py")], repo_path = $REPO"
-        plan_line "" "起動設定 $WATCH_PLIST [$(state "$WATCH_PLIST")]; 変更があるか未起動の場合だけ org.mcs.recovery を起動・再起動"
+        if [ "$OS" = Darwin ]; then
+            plan_line "" "起動設定 $WATCH_PLIST [$(state "$WATCH_PLIST")]; 変更があるか未起動の場合だけ org.mcs.recovery を起動・再起動"
+        else
+            plan_line "" "復旧監視の自動登録は macOS 専用です"
+        fi
     fi
-    if [ "$WITH_YOMITOKU" -eq 1 ]; then
-        _yomitoku_ver="$(sed -n 's/^ENGINE_VERSION = "\([^"]*\)".*/\1/p' "$REPO/mcs/extract/ocr_model_contract.py" | head -1)"
-        plan_line "追加OCR" "$MCS_ROOT/ocr-venv に Python 3.13・Yomitoku ${_yomitoku_ver:-未検出}・CPUモデルを導入（非商用向け、利用開始は別途設定）"
+    plan_line "導入設定の記録" "$MCS_ROOT/config.json （更新計画の install_args に表示。旧記録は保持）"
+    say "ソフトの準備後に確認すること"
+    if [ "$DEFER_SETUP" -eq 1 ]; then
+        plan_line "初期設定" "質問票の設定手順を先に実行します。初期設定やMCSログインは自動で始まりません"
     fi
+    plan_line "テナントの基本設定" "専用Chromeで共有MCSアカウントを確認。外部通知と外部AIはそれぞれ任意です"
     if [ "$WITH_TAILSCALE" -eq 1 ]; then
-        plan_line "まちそい" "Tailscaleを準備。初期設定で同意した後に、組織のTailscale内だけの固定URLとテナント管理者の職員認証を設定します"
+        plan_line "職員の登録" "管理者本人が同意した後に、組織のTailscale内だけの固定URLと管理者のパスキーを設定します"
         plan_line "" "新規の専用HTTPSでは証明書台帳に端末名とtailnetのDNS名が公開されます。Tailscaleの導入を省く場合は --without-tailscale"
     fi
-    plan_line "省略項目の保存" "$MCS_ROOT/config.json （更新計画の install_args に表示。旧記録は保持）"
+    plan_line "動作確認" "初期設定と定期収集の登録後に mcs setup postinstall で初回の収集などを確認します"
 }
 
 if [ "$MODE" != install ]; then
@@ -2062,15 +2218,29 @@ if [ "$REPAIR_LLM" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
     elif [ "$_fresh_install" -eq 1 ]; then
         printf '  今回は固定URLと職員登録を省きます。\n'
     fi
-    if [ "$SKIP_SERVICES" -eq 0 ]; then printf '  MCSの投稿を定期的に取り込む仕組みを設定します。\n'; fi
-    if recovery_wanted; then printf '  更新に失敗したときの復旧ツールも準備します。\n'; fi
+    if [ "$SKIP_BREW" -eq 0 ] && [ "$OS" = Darwin ]; then
+        printf '  基本ソフトとMCSログイン用のGoogle Chromeを確認し、不足分を導入します。\n'
+    fi
+    if [ "$WITH_YOMITOKU" -eq 1 ]; then printf '  追加OCRのYomitokuを準備します。利用開始は別途設定します。\n'; fi
+    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ]; then
+        printf '  このMacで使うAIのモデルと起動設定を確認します。\n'
+    else
+        printf '  AIの常駐設定は省きます。別途 127.0.0.1:8080 でサーバーを起動してください。\n'
+    fi
     printf '  初回はインターネット接続が必要です。\n'
-    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && ! model_files_present movable \
+    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && ! model_files_present movable complete_parts \
             && ! llm_reused_without_model_fetch; then
         printf '  AI の取得は%sで時間がかかります。\n' "$MODEL_SIZE_TEXT"
     fi
+    if [ "$SKIP_SERVICES" -eq 0 ]; then printf '  MCSの投稿を定期的に取り込む仕組みを設定します。\n'
+    else printf '  定期収集などの常駐サービスの登録は省きます。\n'; fi
+    if [ "$SKIP_RECOVERY" -eq 0 ]; then printf '  更新に失敗したときの復旧ツールも準備します。\n'; fi
     if [ "$CONFIG_CONFIGURED" -eq 0 ]; then
-        printf '  初期設定では薬局で使うMCSのログインIDが必要です。外部チャットへの通知は任意です。\n'
+        printf '  初期設定では事業所の共有MCSアカウントを使用します。登録後の切り替えはできません。\n'
+        if [ "$DEFER_SETUP" -eq 1 ]; then
+            printf '  初期設定は後で行います。質問票の最後に表示された設定コマンドを手元に残してください。\n'
+        fi
+        printf '  外部チャットへの通知と外部AIの利用はそれぞれ任意です。\n'
     fi
     printf '  1) この内容で導入する（推奨）\n  2) 今は中止する\n'
     choose '選択 [1・推奨 / 2 / 0・中止]: '
@@ -2224,6 +2394,9 @@ fi
 
 # Inspect the opt-out record before software, service or config changes.
 # The empty state needs no Python until the runtime has been installed.
+_added_current="$(saved_additions)" || die "以前の追加ソフトの導入設定を確認できません。設定を保持して中止しました"
+[ "$_added_current" = "$_added_previous" ] \
+    || die "追加ソフトの導入設定が変わりました。設定を保持して中止したため、事前確認からやり直してください"
 set --
 [ "$SKIP_BREW" -eq 0 ] || set -- "$@" --no-brew
 [ "$SKIP_LLM" -eq 0 ] || set -- "$@" --no-llm
@@ -2238,27 +2411,6 @@ if { [ -e "$MCS_ROOT/config.json" ] || [ -L "$MCS_ROOT/config.json" ] || [ -e "$
     OPTIONS_PY="${MODE_PY:-}"
     [ -n "$OPTIONS_PY" ] || OPTIONS_PY="$(command -v python3 || true)"
     [ -n "$OPTIONS_PY" ] || die "以前の導入設定の確認には Python が必要です。変更は行っていません"
-    # Added software (OCR, Tailscale) chosen once stays chosen on later runs that omit it.
-    _added_previous=$("$OPTIONS_PY" -I - "$REPO/mcs" "$MCS_ROOT/config.json" "$MCS_DATA/install_options.json" <<'PYADDED'
-import sys
-sys.path.insert(0, sys.argv[1])
-import _mcs_path
-import install_options
-install_options.inspect(sys.argv[2], sys.argv[3])
-chosen = install_options.selection(sys.argv[2], sys.argv[3]) or []
-print(*(int(option in chosen) for option in ('--with-yomitoku', '--with-tailscale')))
-PYADDED
-    ) || die "以前の追加ソフトの導入設定を確認できません。変更は行っていません"
-    _ocr_previous="${_added_previous%% *}"
-    _tailscale_previous="${_added_previous##* }"
-    if [ "$_ocr_previous" = 1 ] && [ "$WITH_YOMITOKU" -eq 0 ] && [ "$WITHOUT_YOMITOKU" -eq 0 ]; then
-        WITH_YOMITOKU=1
-        set -- "$@" --with-yomitoku
-    fi
-    if [ "$_tailscale_previous" = 1 ] && [ "$WITH_TAILSCALE" -eq 0 ] && [ "$WITHOUT_TAILSCALE" -eq 0 ]; then
-        WITH_TAILSCALE=1
-        set -- "$@" --with-tailscale
-    fi
     OPTIONS_BASE="$("$OPTIONS_PY" "$REPO/mcs/ops/install_options.py" "$OPTIONS_ACTION" "$MCS_ROOT/config.json" "$MCS_DATA/install_options.json" - "$@")" \
         || die "導入設定を変更せず中止しました。旧記録と設定を確認してください"
 fi
@@ -2306,7 +2458,9 @@ _install_stage_label() {  # <stage-id>; fixed display names, never file text
         runtime)     if [ "$RUNTIME_MODE" = standalone ]; then
                          printf '%s' '【2/6】MCS 単独接続の実行環境'
                      else printf '%s' '【2/6】Hermes の実行環境'; fi ;;
-        plugin)      printf '%s' '【3/6】Slack／Discord の操作カード用プラグイン' ;;
+        plugin)      if [ "$RUNTIME_MODE" = standalone ]; then
+                         printf '%s' '【3/6】Hermes用プラグイン（単独接続では不要）'
+                     else printf '%s' '【3/6】Slack／Discord の操作カード用プラグイン'; fi ;;
         log_helper)  printf '%s' '実行ログの配置' ;;
         llm)         printf '%s' '【4/6】この Mac で動かす AI（llama-server、ポート8080）' ;;
         services)    printf '【5/6】定期収集などの常駐サービス（%s）' "$RUNTIME_MODE" ;;

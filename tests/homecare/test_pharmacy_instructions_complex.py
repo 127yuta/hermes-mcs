@@ -272,7 +272,7 @@ def test_x08_powder_liquid_mix_separates_product_ingredient_excipient_and_packet
     ]
     mixes = [{"mix_no": 1, "rp_no": 1, "ratio_text": "", "note": ""}]
     items = [
-        # 製剤A 0.9g + B 1.8g = 2.7g に賦形 0.3g → 仕上がり 3.0g（9包×1/3g）、原薬量は別項目で保持
+        # 製剤A 0.9g + B 1.8g = 2.7g に賦形 0.3g → 仕上がり 3.0g（6包×0.5g）、原薬量は別項目で保持
         _inst("powder_liquid_mix", [{"scope": "mix", "number": 1}], {
             "dosage_form": "powder",
             "method": "compound",
@@ -317,6 +317,97 @@ def test_x08_powder_liquid_mix_separates_product_ingredient_excipient_and_packet
     ]
     created = _create_confirmed(db, _rx(pid, lines, mixes=mixes, instructions_list=items), actor=actor)
     assert created["instructions"] == items
+
+
+@pytest.mark.parametrize("first,second,addition,finish,wrong", [
+    (("0.3", "day"), ("0.6", "day"), ("0.3", "total"), ("3", "total"), "1.2"),
+    (("3/10", "day"), ("1.8", "total"), ("0.1", "day"), ("3", "total"), "2.99999"),
+    (("0.9", "total"), ("1.8", "total"), ("0.3", "total"), ("1", "day"), "3"),
+])
+def test_x08_powder_checks_daily_and_total_without_rewriting_source(env, first, second, addition, finish, wrong):
+    db, actor, pid = env["db"], env["actor"], env["patient"]
+    lines = [line("合成散剤A", amount="0.3", unit="g", days=3), line("合成散剤B", amount="0.6", unit="g", days=3)]
+
+    def quantity(pair):
+        return _qty(pair[0], "g", meaning=pair[1])
+
+    value = {
+        "dosage_form": "powder",
+        "components": [{"line_no": 1, "product_quantity": quantity(first)},
+                       {"line_no": 2, "product_quantity": quantity(second)}],
+        "excipient": {"name": "合成乳糖", "mode": "added", "quantity": quantity(addition)},
+        "finish_quantity": quantity(finish),
+    }
+    item = _inst("powder_liquid_mix", [{"scope": "rp", "number": 1}], value)
+    bad = {**item, "value": {**value, "finish_quantity": quantity((wrong, finish[1]))}}
+    with pytest.raises(InvalidFields) as error:
+        prescriptions.draft(db, _rx(pid, lines, instructions_list=[bad]))
+    assert error.value.fields == ["instructions.1.finish_quantity"]
+    created = _create_confirmed(db, _rx(pid, lines, instructions_list=[item]), actor=actor)
+    assert created["instructions"] == [item]
+
+
+def test_x08_powder_only_checks_comparable_products_and_excludes_separate_packets(env):
+    db, pid = env["db"], env["patient"]
+    lines = [line("合成散剤A", amount="0.3", unit="g", days=3), line("合成散剤B", amount="0.6", unit="g", days=3)]
+    first = {"line_no": 1, "product_quantity": _qty("0.3", "g", meaning="day")}
+    second = {"line_no": 2, "product_quantity": _qty("0.6", "g", meaning="day"), "separate_pack": True}
+    value = {"dosage_form": "powder", "components": [first, second], "finish_quantity": _qty("0.9", "g", meaning="total")}
+    item = _inst("powder_liquid_mix", [{"scope": "rp", "number": 1}], value)
+    assert instructions.clean(db, [item], pid, lines, [], []) == [item]
+    short = {**value, "finish_quantity": _qty("0.3", "g", meaning="total")}
+    fill = {"name": "合成乳糖", "mode": "q_s_to_total", "quantity": short["finish_quantity"]}
+    for bad in (short, {**short, "excipient": fill}):
+        with pytest.raises(InvalidFields) as error:
+            instructions.clean(db, [{**item, "value": bad}], pid, lines, [], [])
+        assert error.value.fields == ["instructions.1.finish_quantity"]
+
+    # Keep the actual entry when there is no unambiguous conversion to a full course.
+    for source, values, period in (
+        ([{**lines[0], "days": None}, lines[1]], short, {}),
+        (lines, short, {"starts_on": "2026-12-22"}),
+        (lines, {**short, "finish_quantity": _qty("0.3", "g", meaning="preparation")}, {}),
+        (lines, {**short, "finish_quantity": _qty("300", "mg", meaning="total")}, {}),
+        (lines, {**short, "components": [first, {"line_no": 2,
+                 "ingredient_quantity": _qty("60", "mg", basis="ingredient", meaning="day")}]}, {}),
+    ):
+        entry = {**item, **period, "value": values}
+        assert instructions.clean(db, [entry], pid, source, [], []) == [entry]
+
+
+def test_x08_powder_keeps_an_old_omission_only_on_the_same_unchanged_targets(env):
+    from homecare_store import transaction
+    import pharmacy_instruction_store
+
+    db, actor, pid = env["db"], env["actor"], env["patient"]
+    lines = [line("合成散剤A", amount="0.3", unit="g", days=3), line("合成散剤B", amount="0.6", unit="g", days=3)]
+    value = {"dosage_form": "powder", "components": [
+        {"line_no": 1, "product_quantity": _qty("0.3", "g", meaning="day")},
+    ]}
+    item = _inst("powder_liquid_mix", [{"scope": "rp", "number": 1}], value)
+    prior = {"instructions": [item], "lines": lines[:1], "prep_groups": [], "mixes": []}
+    with pytest.raises(InvalidFields) as error:
+        instructions.clean(db, [item], pid, lines, [], [], before=prior)
+    assert error.value.fields == ["instructions.1.components"]
+    with pytest.raises(InvalidFields) as error:
+        prescriptions.draft(db, _rx(pid, lines, instructions_list=[item]))
+    assert error.value.fields == ["instructions.1.components"]
+
+    # Seed one pre-fix edition without relaxing the public write API.
+    created = _create_confirmed(db, _rx(pid, lines), actor=actor)
+    key = created["prescription_id"]
+    with transaction(db):
+        pharmacy_instruction_store.append_tx(db, "prescription", key, created["version"], pid, actor, [item])
+    preview = prescriptions.draft(db, {"note": "合成補足", "instructions": [item]}, prescription_id=key)
+    assert preview["instructions"] == [item]
+    for changed in (
+        {"instructions": [{**item, "value": {**value, "method": "compound"}}]},
+        {"instructions": [item], "lines": [*lines, line("合成散剤C", amount="1", unit="g", days=3)],
+         "prep_groups": [], "mixes": []},
+    ):
+        with pytest.raises(InvalidFields) as error:
+            prescriptions.draft(db, changed, prescription_id=key)
+        assert error.value.fields == ["instructions.1.components"]
 
 
 def test_x08_powder_liquid_mix_rejects_basis_confusion_and_double_counting(env):
@@ -376,6 +467,35 @@ def test_x08_powder_liquid_mix_rejects_basis_confusion_and_double_counting(env):
 
 
 # --- X09 (#1639): injection --------------------------------------------------
+
+
+@pytest.mark.parametrize("kind,fields", [
+    ("injection", {"technique": "continuous"}),
+    ("continuous_infusion", {"rate": {"amount": "0.5", "numerator_unit": "mL", "time_unit": "hour"}}),
+    ("narcotic_pca", {"narcotic_status": "unknown", "pca_status": "unknown",
+                      "delivery_form": {"container": "bag", "recipient": "unknown"},
+                      "confirmation": {"status": "unconfirmed"}}),
+])
+def test_injection_instructions_check_every_target_kind_and_explicit_route(env, kind, fields):
+    db, pid = env["db"], env["patient"]
+    lines = [
+        line("合成持続注A", 1, form="5", unit="袋", route="continuous_sc"),
+        line("合成持続注B", 2, form="5", unit="袋", route="continuous_iv"),
+        line("合成内服", 3, days=3),
+        line("合成持続注C", 4, form="5", unit="袋"),
+    ]
+    for number, error_field in ((2, "route"), (3, "targets"), (4, None)):
+        targets = [{"scope": "line", "number": n} for n in (1, number)]
+        item = _inst(kind, targets, {"route": "continuous_sc", **fields})
+        values = _rx(pid, lines, instructions_list=[item])
+        if error_field:
+            with pytest.raises(InvalidFields) as error:
+                prescriptions.draft(db, values)
+            assert error.value.fields == [f"instructions.1.{error_field}"]
+        else:
+            preview = prescriptions.draft(db, values)
+            assert preview["instructions"] == [item]
+            assert preview["lines"][3]["route"] == ""
 
 
 def test_x09_injection_separates_dispensed_units_dose_route_technique_and_interval(env):
@@ -576,6 +696,8 @@ def test_x11_continuous_infusion_exact_checks_and_preserves_leading_zero(env):
     lines = [
         line("合成持続注射液", 1, form="5", amount="1", unit="袋",
              total_quantity=1, total_unit="袋", route="continuous_sc"),
+        line("合成持続静注液", 2, form="5", amount="1", unit="袋",
+             total_quantity=1, total_unit="袋", route="continuous_iv"),
     ]
     items = [
         # 0.5 mL/hour × 24 hour = 12 mL、濃度 10 mg / 1 mL = 120 mg / 12 mL
@@ -604,7 +726,7 @@ def test_x11_continuous_infusion_exact_checks_and_preserves_leading_zero(env):
             "rate": {"amount": "0.8", "numerator_unit": "mL", "time_unit": "hour"},
         }),
         # 体重基準で根拠体重未記載でも推定補完せずそのまま保持
-        _inst("continuous_infusion", [{"scope": "line", "number": 1}], {
+        _inst("continuous_infusion", [{"scope": "line", "number": 2}], {
             "route": "continuous_iv",
             "applied_at": "2026-12-22T09:00",
             "rate": {"amount": "2", "numerator_unit": "μg", "time_unit": "minute", "per_kg": True},

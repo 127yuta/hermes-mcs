@@ -711,6 +711,7 @@ async function checkPostNavigation() {
   sandbox.api = () => new Promise(resolve => answers.push(resolve));
   const closed = go.onclick(); vm.runInContext("closeDetail()", sandbox); answers.shift()({message: {project_id: 101, message_id: 5}}); await closed;
   const moved = go.onclick(); vm.runInContext("state.project = 102", sandbox); answers.shift()({message: {project_id: 101, message_id: 5}}); await moved;
+  assert.equal(go.getAttribute("aria-busy"), null, "the lookup still releases its own button after a patient change");
   vm.runInContext("state.project = 101", sandbox);
   const other = vm.runInContext("renderPanel", sandbox)({title: "合成", items: [{text: "別の項目", message_id: 6}]});
   const first = go.onclick(), second = button(other, "投稿を開く").onclick();
@@ -772,6 +773,57 @@ async function checkDetailCancellation() {
   } finally {
     run("closeDetail()");
     Object.assign(sandbox, previous);
+  }
+}
+async function checkDetailPanelReads() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const saved = {api: sandbox.api, AbortController: sandbox.AbortController};
+  const root = {project_id: 101, message_id: 51, body_state: "full", body_text: "合成の投稿",
+    stored_replies: 1, reply_count: 1, attachments: [], patient_context: []};
+  const reply = {project_id: 101, parent_id: 51, message_id: 52, body_state: "full", body_text: "合成の返信"};
+  const pending = [];
+  try {
+    sandbox.AbortController = AbortController;
+    sandbox.api = (kind, {message}, {signal}) => kind === "thread" ? {items: [reply]} :
+      new Promise((resolve, reject) => pending.push({kind, message, signal, resolve, reject}));
+    await run("openDetail")(root, {fromEvidence: true});
+    const [postTools, replyTools] = byId("detail-content").querySelectorAll(".message-tools");
+    const files = button(replyTools, "添付・記録の状態"), meds = button(replyTools, "この返信の薬剤");
+    const first = files.onclick();
+    files.onclick(); // Collapse and reopen the same reply before either part has arrived.
+    const [oldFile, oldContext] = pending.splice(0);
+    assert.ok(oldFile.signal.aborted && oldContext.signal.aborted);
+    const next = files.onclick();
+    const [file, context] = pending.splice(0);
+    const earlier = meds.onclick(), other = button(postTools, "この投稿の薬剤を表示").onclick(), latest = meds.onclick();
+    const [oldMeds, postMeds, replyMeds] = pending.splice(0);
+    assert.deepEqual([file, context, postMeds, replyMeds].map(r => [r.kind, r.message]),
+      [["attachments", 52], ["evidence", 52], ["panel", 51], ["panel", 52]]);
+    assert.ok(oldMeds.signal.aborted);
+    assert.ok([file, context, postMeds, replyMeds].every(read => !read.signal.aborted));
+    replyMeds.resolve({panel: {title: "合成の返信薬", items: []}});
+    postMeds.resolve({panel: {title: "合成の投稿薬", items: []}});
+    file.resolve({items: [{name: "合成の新しい添付", state: "failed"}]});
+    context.resolve({message: {...reply, patient_context: [{text: "合成の新しい背景"}]}});
+    await Promise.all([next, latest, other]);
+    oldMeds.reject(new Error("合成の遅延エラー"));
+    oldFile.resolve({items: [{name: "合成の古い添付"}]});
+    oldContext.reject(new Error("合成の遅延エラー"));
+    await Promise.all([first, earlier]);
+    assert.match(content(postTools), /合成の投稿薬/);
+    assert.match(content(replyTools), /合成の返信薬[\s\S]*合成の新しい添付[\s\S]*合成の新しい背景/);
+    assert.doesNotMatch(content(replyTools), /合成の古い添付|取得できませんでした/);
+    assert.equal(document.activeElement, replyTools.querySelector("h2"));
+    const closing = meds.onclick();
+    const [last] = pending;
+    run("closeDetail()");
+    assert.ok(last.signal.aborted);
+    last.resolve({panel: {title: "合成の閉じた薬剤", items: []}});
+    await closing;
+    assert.doesNotMatch(content(replyTools), /合成の閉じた薬剤/);
+  } finally {
+    run("closeDetail()");
+    Object.assign(sandbox, saved);
   }
 }
 async function checkSearchSteps() {
@@ -961,6 +1013,17 @@ async function checkReviewFixes() {
   restore(); assert.equal(page.scrollTop, 330, "keep an active editor visible");
   assert.deepEqual(reveals.pop(), ["editor", "nearest", "nearest"]);
   field.remove();
+  const order = new Element("button");
+  order.setAttribute("data-reading-row", "true");
+  panel.append(order);
+  document.activeElement = order;
+  order.scrollIntoView = opts => reveals.push(["row", opts.block, opts.inline]);
+  restore();
+  assert.deepEqual(reveals.pop(), ["row", "nearest", "nearest"]);
+  document.querySelector = () => new Element("dialog");
+  restore();
+  assert.equal(reveals.some(([kind]) => kind === "row"), false);
+  order.remove();
   document.activeElement = document.body;
   document.querySelector = () => new Element("dialog");
   restore(); assert.equal(page.scrollTop, 330, "leave an open dialog in control");
@@ -1170,8 +1233,11 @@ async function checkDisplayGaps() {
   sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
   await assert.rejects(run("api")("timeline"), error => error.code === "connection_failed" &&
     error.message === "通信できませんでした。電波やネットワークの状態を確かめてください。");
+  const recovery = run("connection.recovery");
+  assert.ok(recovery);
   sandbox.fetch = async () => ({ok: true, json: async () => {throw new SyntaxError("Unexpected token <");}});
   await assert.rejects(run("api")("timeline"), /応答を読み取れませんでした/);
+  assert.equal(run("connection.recovery"), recovery, "a malformed response cannot finish recovery");
   // F3: dates and routine coverage notes live in the background, not above and below each timeline.
   run("state.generation = null");
   sandbox.fetch = async () => ({ok: true, json: async () => ({snapshot: {generation_id: "g", generated_at: Date.now() / 1000 - 600}, warnings: ["history_completeness_unverified", "synthetic_new_warning"], items: []})});
@@ -1183,6 +1249,10 @@ async function checkDisplayGaps() {
   background.append(dataNote);
   byId("patient-context").replaceChildren(background);
   run("snapshotNote()");
+  // This check renders the response directly. Complete the same read as the page,
+  // so its deferred recovery cannot reload a later suite's unrelated screen.
+  run("screenReadSucceeded")(recovery);
+  assert.equal(run("connection.recovery"), null);
   assert.equal(dataNote.textContent, "");
   background.open = true;
   run("snapshotNote()");
@@ -1619,6 +1689,7 @@ module.exports = [
   direct(checkPostSummaryFrame),
   direct(checkPostSummaryZones),
   direct(checkPostNavigation),
+  direct(checkDetailPanelReads),
   direct(checkSearchSteps),
   direct(checkSideStatus),
   direct(checkReviewFixes),

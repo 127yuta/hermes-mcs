@@ -101,7 +101,7 @@ REVIEWED = {
     # A fully rejected local pair can pause the page, without saving either answer.
     # The arrival lane changes only which waiting page is visited first.
     # A damaged scan cursor restarts the sweep. Page contents and held-post decisions do not change.
-    # Removed the unused checkpoint schema alias.
+    # Removing the unused _CHECKPOINT_SCHEMA alias leaves checkpoint validation unchanged.
     'attachment_inference': '4adbcde9e90390392175dccb6e7d8298aecd6868c086123f2927e30f65322675',
     'clinical_allergies': 'ad15fad18f19e153f607066f3634cd46b32e3597b3e5bccb70c1bba37df7f29b',
     'clinical_care_detail': '54c015cc26708059b452425121dced189fdac6bfb528d977f8d0fa080cb70d3a',
@@ -159,7 +159,7 @@ REVIEWED = {
     # Initial and correction prompts require the measurement trigger and separate stock from use.
     # Ask for the whole condition in a request's quote. If only descriptive attributes are lost,
     # a stored result keeps its hint coverage.
-    # Removed the unused selection version constant. Prompt bytes are identical.
+    # FEWSHOT_SELECTION_VERSION was unused. Selection and the bound prompt text are identical.
     'extract_llm_prompts': '48c7782a8a9ee67333d047434027206c6fad2a70e8c06be29dc1bfae7e49015a',
     # Generation 13: a medicine name is also placed where a note writes its usage or action right after it.
     # A count of remaining stock or a wish does not establish current use.

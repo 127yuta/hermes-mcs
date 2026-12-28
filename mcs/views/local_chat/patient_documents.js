@@ -27,7 +27,8 @@ function documentRowRecipient(row, organizations) {
   return `宛先　${name}${relation ? `（${relation}）` : ""}`;
 }
 function documentRowText(row, organizations) {
-  return [documentStage(row), documentRowRecipient(row, organizations), ...documentRowTarget(row),
+  const previous = row.status === "correcting" && row.confirmed_version > 0 ? `前の確定 第${row.confirmed_version}版` : "";
+  return [documentStage(row), previous, documentRowRecipient(row, organizations), ...documentRowTarget(row),
     `更新　${postTime(row.updated_at)}`, `文書 ${row.document_id}`].filter(Boolean).join(" ・ ");
 }
 
@@ -35,11 +36,25 @@ function documentRowText(row, organizations) {
 // The server alone decides whether a period (its first and last day) is a valid one.
 function documentMakers(patientId, {visitId, period, group}, made, onChanged) {
   const box = el("div", null, "document-makers");
+  let warned = false;
   for (const kind of Object.keys(hc.meta?.documents || {})) {
+    const workspace = documentKinds[kind]?.workspace;
+    if (workspace && documentFits(kind, visitId, period)) {
+      // A profession with a dedicated page owns the entire interaction, including saved drafts.
+      const current = careRangeGuard();
+      box.append(el("button", workspace.label, "button", {type: "button", onclick: () =>
+        box.isConnected && current() && hc.patient === patientId && scopeAllowsPatient(patientId) &&
+          workspace.open(patientId, visitId)}));
+      continue;
+    }
     const open = documentOpener(kind);
     if (!open || !documentFits(kind, visitId, period)) continue;
-    if (!canDraftClinical()) return el("p", canWriteNonclinical() ?
-      "下書きを作るには、常駐モードでログインしてください。" : "閲覧のみです。作成済みの文書を確認できます。", "hc-quiet");
+    if (!canDraftClinical()) {
+      if (!warned) box.append(el("p", canWriteNonclinical() ?
+        "下書きを作るには、常駐モードでログインしてください。" : "閲覧のみです。作成済みの文書を確認できます。", "hc-quiet"));
+      warned = true;
+      continue;
+    }
     const add = adder(`＋ ${documentTitle({kind})}を作る`, () => {
       const allowed = documentIntent(patientId);
       const valid = () => allowed() && canDraftClinical() && documentOpener(kind) === open && documentFits(kind, visitId, period);
@@ -64,23 +79,35 @@ function documentMakers(patientId, {visitId, period, group}, made, onChanged) {
 // answers that arrive after the patient changed, or after a newer read, are dropped. A profession that shows some of the
 // same documents beside the list supplies its controls (group), so printing them together is not offered twice, and hears what
 // was made or changed here (onChanged). Returns {node, refresh}.
-function patientDocuments(patientId, {visitId = null, period = null, read = api, group = null,
+function patientDocuments(patientId, {visitId = null, period = null, read = api, group = null, workspace = null,
     covered = item => group?.kind === item.kind, onChanged = null} = {}) {
   const box = el("div", null, "patient-documents");
   const status = el("p", null, "hc-quiet", {role: "status"});
+  const problem = el("div");
   const list = el("ul", null, "document-list"), detail = el("div", null, "document-detail");
   const bundle = el("div", null, "document-bundle");
   const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
   const empty = `この${visitId ? "訪問" : period ? "期間" : "患者"}の文書はまだありません。`;
-  const about = item => (visitId == null || item.visit_id === visitId) &&
+  const about = item => (!workspace || item.kind === workspace.kind) &&
+    (visitId == null || item.visit_id === visitId) &&
     (!period || JSON.stringify(item.period) === JSON.stringify(period));
   const pendingConfirmations = new Map();
   let shown = null, selection = 0, choosing = false;
   const valid = () => box.isConnected && hc.patient === patientId && scopeAllowsPatient(patientId);
+  const denied = (error, reading = true) => {
+    if (!valid() || !(reading ? patientReadDenied(error) : patientScopeDenied(error))) return false;
+    reads.cancel();
+    if (workspace?.denied) workspace.denied(error);
+    else if (hc.page?.contains(box)) invalidatePatient();
+    else box.replaceChildren(readProblem("表示範囲を確認し、一覧から患者を選び直してください。"));
+    return true;
+  };
   const toggle = id => list.querySelector(`button[data-document="${id}"]`);
   function open(item, button, origin = null) {
     const documentId = item.document_id;
     if (choosing || scopeLeavePending(box) || !valid() || (button && button !== toggle(documentId))) return;
+    const destination = documentKinds[item.kind]?.workspace;
+    if (!workspace && destination) return destination.open(patientId, item.visit_id, item, origin);
     // A delayed jump must not stack another discard question over an existing leave decision.
     choosing = hasEditors(detail);
     const intent = ++selection, allowed = documentIntent(patientId);
@@ -113,7 +140,7 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
         };
         links.push(returnToList);
       }
-      detail.replaceChildren(...links, documentEditor(documentId, {patientId, onChanged: moved,
+      detail.replaceChildren(...links, documentEditor(documentId, {patientId, onChanged: moved, onDenied: denied,
         selection: () => selection, ...documentTarget(item)}));
       if (button) focusRegisterSection(box, detail);
     }, {current: () => intent === selection && valid() && allowed() &&
@@ -134,6 +161,8 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
     const tone = EDITABLE_DOCUMENT.includes(item.status) ? "hc-caution" : "hc-quiet";
     const summary = el("div", null, "", el("h4", documentTitle(item)), el("p", documentRowText(item, organizations), tone));
     summary.matchesWorkTarget = target => target.patient === patientId && Number.isSafeInteger(target.visit) &&
+      (target.schemaVersion === undefined || target.schemaVersion === item.schema_version) &&
+      (target.created == null || target.created === item.visit_created_at) &&
       Number.isSafeInteger(target.organization) && Boolean(target.relation) && target.visit === item.visit_id &&
       target.documentKind === item.kind && target.organization === item.recipient?.organization_id &&
       target.contact === item.recipient?.contact_id && target.relation === item.recipient?.relation;
@@ -145,12 +174,17 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
     const intent = selection;
     const scope = careScopeGuard(), requested = documentIntent(patientId);
     if (uncertain != null) pendingConfirmations.set(uncertain, scope);
-    const {current, signal} = reads.begin(() => valid() && scope());
+    const range = careRangeGuard();
+    const {current, signal} = reads.begin(() => valid() && range());
     status.textContent = "文書を読み込んでいます…";
+    problem.replaceChildren();
     let rows, organizations;
     try {
       const [answer, register] = await Promise.all([read("hc/documents", {patient_id: patientId}, {signal}),
-        read("hc/organizations", {picker: "1"}, {signal}).catch(() => null)]);
+        read("hc/organizations", {picker: "1"}, {signal}).catch(error => {
+          if (patientScopeDenied(error)) throw error;
+          return null;
+        })]);
       if (!current()) return;
       if (!requested()) throw new Error("表示の切り替え中に取得したため、もう一度お試しください。");
       if (!Array.isArray(answer?.documents) || answer.documents.some(item => !Number.isSafeInteger(item?.document_id) ||
@@ -163,18 +197,26 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
     } catch (error) {
       if (!current()) return;
       status.textContent = "";
+      if (scope() && denied(error)) return;
       bundle.replaceChildren();
-      list.replaceChildren(el("li", null, "", readProblem("文書の一覧を読み込めませんでした。", error, () => refresh())));
+      // A failed refresh must not unmount a provision form or its leave guard. A new operator
+      // may retry, but neither the old response nor its error details belong to that operator.
+      const message = scope() ? "文書の一覧を読み込めませんでした。" : "操作者が変わりました。文書の一覧を更新してください。";
+      problem.append(readProblem(message, scope() ? error : null, () => refresh()));
+      if (!workspace) list.replaceChildren();
+      else if (!list.childElementCount && scope()) list.replaceChildren(...workspace.entries([], false));
       return;
     }
-    status.textContent = rows.length ? `${rows.length}件` : "";
+    status.textContent = !workspace && rows.length ? `${rows.length}件` : "";
     // Two or more confirmed documents print together, one output record each (up to 30, the route's limit).
     const printable = rows.filter(item => item.confirmed_version > 0 && item.status === "confirmed");
     bundle.replaceChildren(...(canWriteNonclinical() && printable.length >= 2 && printable.length <= 30 && !printable.every(covered) ?
-      [documentBundlePrint(printable, {load: () => refresh()})] : []));
+      [documentBundlePrint(printable, {load: () => refresh(), onReadError: denied})] : []));
     // The reader may have returned to a different row while a save was refreshing this list.
     const selected = list.contains(document.activeElement) && document.activeElement.closest(".document-row")?.dataset.documentId;
-    list.replaceChildren(...(rows.length ? rows.map(item => row(item, organizations)) : [el("li", empty, "hc-quiet")]));
+    const entries = rows.map(item => row(item, organizations));
+    list.replaceChildren(...(workspace ? workspace.entries(rows.map((item, i) => ({item, node: entries[i]})), true) :
+      entries.length ? entries : [el("li", empty, "hc-quiet")]));
     if (selected) toggle(selected)?.focus({preventScroll: true});
     // The sender closed before its receipt was lost. Only this patient's fresh list can establish confirmation.
     // Failed or superseded reads must leave this check to the next successful list read.
@@ -202,10 +244,10 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
     return refresh(null, update?.uncertain ? update.documentId : null);
   };
   const made = (documentId, kind) => {onChanged?.(); return refresh(documentId, null, kind);};
-  const makers = documentMakers(patientId, {visitId, period, group}, made, moved);
-  box.append(...(makers ? [makers] : []), ...(group ? [group.node] : []), status, bundle, list, detail);
+  const makers = workspace ? null : documentMakers(patientId, {visitId, period, group}, made, moved);
+  box.append(...(makers ? [makers] : []), ...(group ? [group.node] : []), status, problem, bundle, list, detail);
   const ready = refresh();
-  return {node: box, refresh, ready};
+  return {node: box, refresh, ready, made, moved};
 }
 function validDocumentPeriod(period) {
   return Array.isArray(period) && period.length === 2 &&

@@ -1,4 +1,4 @@
-"""Update an existing manual from a registered release without running any code from its tag."""
+"""Update an existing manual from a verified release without running any code from its tag."""
 import base64
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
@@ -18,14 +18,16 @@ sys.path.insert(0, str(ROOT / "mcs"))
 import _mcs_path  # noqa: E402,F401 — shared flat import roots in the trusted checkout
 from adapters.sdc.release_auto_contract import parse_document  # noqa: E402
 from mcs_util import strict_json as load  # noqa: E402
+from scripts.development import release_install_only as install  # noqa: E402
 from scripts.development.careboard_demo.cloudflare import cf_cli  # noqa: E402
+from scripts.development.release_site_publisher import PUBLISHER as PUBLISHER, Refused, registration, require  # noqa: E402
+from scripts.development.release_tag_checks import positive as _positive  # noqa: E402
 sys.path.insert(0, str(ROOT / "ci"))
 try:
     from published_release import Unverified, site_release, site_version
 finally:
     sys.path.pop(0)
 
-PUBLISHER = ".github/workflows/release-publish.yml"
 WORKER = "machisoi-manual"
 SUBDOMAIN = "phcs"
 HOST = f"{WORKER}.{SUBDOMAIN}.workers.dev"
@@ -59,15 +61,6 @@ SITE_FILES = {
 SHA = re.compile(r"[a-f0-9]{40}")
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 MIB = 1024 * 1024
-
-
-class Refused(ValueError):
-    """Only fixed, non-sensitive reasons may appear in the workflow log."""
-
-
-def require(condition, reason):
-    if not condition:
-        raise Refused(reason)
 
 
 def encode(value):
@@ -110,10 +103,6 @@ def github(path, *, allow_missing=False):
                token=os.environ["GH_TOKEN"], limit=limit * MIB, allow_missing=allow_missing)
 
 
-def _positive(value):
-    return type(value) is int and 0 < value <= 2**53 - 1
-
-
 def check_route(env):
     repo = env["GITHUB_REPOSITORY"]
     require(env.get("MACHISOI_MANUAL_PUBLIC") == "on" and env.get("GITHUB_ACTIONS") == "true"
@@ -126,32 +115,63 @@ def check_route(env):
             and str(policy["repository_owner_id"]) == env["GITHUB_REPOSITORY_OWNER_ID"], "wrong repository")
 
 
-def identify(env, api, now):
-    """Bind a successful main publisher attempt to one immutable artifact, including on manual retry."""
-    run_id = env["PUBLISHER_RUN_ID"]
-    require(re.fullmatch(r"[1-9][0-9]{0,15}", run_id) and _positive(int(run_id)), "invalid run ID")
-    workflow = api("actions/workflows/release-publish.yml")
-    run = api(f"actions/runs/{run_id}")
-    require(workflow["path"] == run["path"] == PUBLISHER and workflow["state"] == "active"
-            and _positive(workflow["id"]) and workflow["id"] == run["workflow_id"]
-            and run["event"] in ("workflow_run", "workflow_dispatch") and run["head_branch"] == "main"
-            and run["status"] == "completed" and run["conclusion"] == "success" and SHA.fullmatch(run["head_sha"])
-            and _positive(run["id"]) and run["id"] == int(run_id)
-            and _positive(run["run_attempt"]), "unconfirmed publisher run")
-    if env["GITHUB_EVENT_NAME"] == "workflow_run":
-        require(env["PUBLISHER_RUN_ATTEMPT"] == str(run["run_attempt"]), "stale publisher attempt")
-    repo_id, owner_id = int(env["GITHUB_REPOSITORY_ID"]), int(env["GITHUB_REPOSITORY_OWNER_ID"])
-    for repo in (run["repository"], run["head_repository"]):
-        require(repo["id"] == repo_id and repo["owner"]["id"] == owner_id
-                and repo["full_name"] == env["GITHUB_REPOSITORY"], "foreign publisher run")
+def requested_release(api, requested):
+    """A release ID is only a constraint on the highest published stable tag."""
+    require(re.fullmatch(r"[1-9][0-9]{0,15}", requested) and _positive(int(requested)), "invalid release ID")
+    pin, release = resolve_public_release(api)
+    require(pin["release_id"] == int(requested) and release.get("immutable") is True
+            and version(pin["tag"]) > version("v1.5.2"), "not the latest immutable release after launch")
+    return pin, release
 
-    jobs = api(f"actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs?per_page=100")
-    registered = [job for job in jobs["jobs"] if job["name"] == "verify-register"]
-    require(jobs["total_count"] == len(jobs["jobs"]) <= 100 and len(registered) == 1, "registration job missing")
-    job = registered[0]
-    require(job["status"] == "completed" and job["conclusion"] == "success" and _positive(job["id"])
-            and job["run_id"] == run["id"] and job["run_attempt"] == run["run_attempt"]
-            and job["head_sha"] == run["head_sha"], "registration did not succeed in this attempt")
+
+def install_publisher(api, pin, release):
+    """The exception is a verified receipt for one tag, never a fallback for failed registration."""
+    require(pin["tag"] == install.TAG, "not the install-only release")
+    publisher = install.verify_public(api, pin, release)
+    require(publisher["distribution"] == install.DISTRIBUTION and publisher["release"] == pin,
+            "install-only release mismatch")
+    return publisher
+
+
+def _release_artifact(env, api, now, release):
+    """Find a registration candidate, never a substitute for identify() or verify_record()."""
+    published = datetime.fromisoformat(release["published_at"])
+    require(now - timedelta(days=90) < published <= now, "release outside the registration window")
+    records = api("actions/artifacts?name=publication-record&per_page=100")
+    items = records["artifacts"]
+    require(isinstance(items, list) and type(records["total_count"]) is int and len(items) == records["total_count"] <= 100,
+            "incomplete registration list; specify the publisher run ID")
+    repo_id = int(env["GITHUB_REPOSITORY_ID"])
+    candidates = []
+    for item in items:
+        source = item.get("workflow_run") or {}
+        if (item["name"] == "publication-record" and item["expired"] is False and _positive(item["id"])
+                and published <= datetime.fromisoformat(item["created_at"]) <= now
+                and now < datetime.fromisoformat(item["expires_at"])
+                and source.get("head_branch") == "main" and _positive(source.get("id"))
+                and source.get("repository_id") == source.get("head_repository_id") == repo_id):
+            candidates.append(item)
+    require(len(candidates) == 1, "no unique registration yet; check verify-register and the publisher run ID")
+    return candidates[0]
+
+
+def identify(env, api, now):
+    """Bind a direct install-only request or one successful main registration to its evidence."""
+    requested = env.get("REQUESTED_RELEASE_ID")
+    candidate = None
+    if requested:
+        require(env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and not env.get("PUBLISHER_RUN_ID"),
+                "supply either the publisher run ID or the release ID")
+        pin, release = requested_release(api, requested)
+        if pin["tag"] == install.TAG:
+            require(env["GITHUB_REPOSITORY"] == install.REPO and not env.get("PUBLISHER_RUN_ATTEMPT"),
+                    "wrong install-only request")
+            return install_publisher(api, pin, release)
+        candidate = _release_artifact(env, api, now, release)
+    run_id = str(candidate["workflow_run"]["id"]) if candidate else env["PUBLISHER_RUN_ID"]
+    publisher = registration(env, api, run_id)
+    if publisher is None:
+        return None
 
     result = api(f"actions/runs/{run_id}/artifacts?name=publication-record&per_page=100")
     require(_positive(result["total_count"]) and result["total_count"] == len(result["artifacts"]) == 1,
@@ -163,11 +183,16 @@ def identify(env, api, now):
             and artifact["expired"] is False and now - timedelta(days=90) < created <= now
             and now < datetime.fromisoformat(artifact["expires_at"])
             and _positive(artifact["size_in_bytes"]) and artifact["size_in_bytes"] <= MIB
-            and source["id"] == run["id"] and source["repository_id"] == source["head_repository_id"] == repo_id
-            and source["head_branch"] == "main" and source["head_sha"] == run["head_sha"],
+            and source["id"] == publisher["run_id"]
+            and source["repository_id"] == source["head_repository_id"] == publisher["repo_id"]
+            and source["head_branch"] == "main" and source["head_sha"] == publisher["head_sha"],
             "expired or mismatched publication record")
-    return {"run_id": run["id"], "attempt": run["run_attempt"], "workflow_id": workflow["id"], "job_id": job["id"],
-            "artifact_id": artifact["id"], "head_sha": run["head_sha"], "repo_id": repo_id, "owner_id": owner_id}
+    publisher["artifact_id"] = artifact["id"]
+    if candidate:
+        require(artifact["id"] == candidate["id"] and source["head_sha"] == candidate["workflow_run"]["head_sha"]
+                and artifact["created_at"] == candidate["created_at"], "registration changed since release lookup")
+        publisher["requested_release_id"] = int(requested)
+    return publisher
 
 
 def version(tag):
@@ -178,7 +203,7 @@ def version(tag):
 
 
 def resolve_public_release(api, expected=None):
-    """Only automated updates bind the selected release to a verified registration."""
+    """Resolve the public release, optionally constrained by a previous observation."""
     try:
         return site_release(api, expected)
     except Unverified as exc:
@@ -186,7 +211,8 @@ def resolve_public_release(api, expected=None):
 
 
 def confirm_release(api, expected):
-    """Every automated update requires a verified registration and an immutable public release."""
+    """The central registration path cannot stand in for the install-only receipt."""
+    require(expected["tag"] != install.TAG, "install-only release requires its release ID")
     _, release = resolve_public_release(api, expected)
     require(release.get("immutable") is True, "different or unverified public release")
 
@@ -201,8 +227,10 @@ def verify_record(raw, publisher):
     record = parse_document(encode(doc["record"]), "PublicationRecord", max_bytes=128 * 1024)
     proof = parse_document(encode(doc["verification"]), "GithubVerification", max_bytes=128 * 1024)
     source = record["source"]
+    require(source["tag"] != install.TAG, "install-only release cannot use registration")
     require(record["suspended"] is False and record["publication_id"] == proof["publication_id"]
             and record["github_release_id"] == proof["github_release_id"]
+            and ("requested_release_id" not in publisher or record["github_release_id"] == publisher["requested_release_id"])
             and source == proof["source"] and source["repository_id"] == publisher["repo_id"]
             and source["repository_owner_id"] == publisher["owner_id"]
             and source["commit"] == record["release"]["source_commit"]
@@ -272,16 +300,29 @@ def marker(value):
     return "manual-" + sha256(f"{value['tag']}@{value['commit']}".encode("ascii")).hexdigest()[:16]
 
 
+def _confirm_publisher(publisher, release):
+    observed = identify(os.environ, github, datetime.now(UTC))
+    require(observed is not None and encode(observed) == encode(publisher), "publisher changed")
+    if observed.get("distribution") == install.DISTRIBUTION:
+        require(encode(observed["release"]) == encode(release), "install-only release changed")
+    else:
+        confirm_release(github, release)
+
+
 def prepare(work, publisher, generator):
-    directory = work / "manual-record"
-    path = directory / "publication-record.json"
-    require(list(directory.iterdir()) == [path] and path.is_file() and not path.is_symlink()
-            and path.stat().st_size <= 128 * 1024, "unexpected publication artifact")
-    release = verify_record(path.read_bytes(), publisher)
-    confirm_release(github, release)
+    if publisher.get("distribution") == install.DISTRIBUTION:
+        release = publisher["release"]
+        _confirm_publisher(publisher, release)
+    else:
+        directory = work / "manual-record"
+        path = directory / "publication-record.json"
+        require(list(directory.iterdir()) == [path] and path.is_file() and not path.is_symlink()
+                and path.stat().st_size <= 128 * 1024, "unexpected publication artifact")
+        release = verify_record(path.read_bytes(), publisher)
+        confirm_release(github, release)
     current = public_version()
     if current == identity(release):
-        print("The registered manual is already live.")
+        print("The verified manual is already live.")
         return {}
     require(version(release["tag"]) > version(current["tag"]), "older release or moved tag")
     select_sources(github, release["commit"], work / "manual-source")
@@ -376,41 +417,41 @@ def live(stage, expected):
     return active
 
 
-def deploy(stage, plan, digest):
-    """Upload to an existing managed Worker. Revalidate all inputs before changing visitor traffic."""
-    release, current = plan["release"], plan["current"]
-    candidate = identity(release)
-    require(plan["generator"] == os.environ["GITHUB_SHA"] and version(release["tag"]) > version(current["tag"]),
-            "stale plan")
-    account = os.environ["CLOUDFLARE_ACCOUNT_ID"]
-    require(re.fullmatch("[0-9a-f]{32}", account), "missing manual account")
-    workers = f"/client/v4/accounts/{account}/workers"
-    script = f"{workers}/scripts/{WORKER}"
-    settings = stage / cf_cli.CONFIG
-    with settings.open("xb") as output:
+def configure(stage):
+    with (stage / cf_cli.CONFIG).open("xb") as output:
         output.write(config())
 
-    def recheck():
-        require(verify_site(stage, plan) == digest and settings.read_bytes() == config(), "changed candidate")
-        require(identify(os.environ, github, datetime.now(UTC)) == plan["publisher"], "publisher changed")
-        confirm_release(github, release)
-        require(public_version() == current, "public version changed")
-        require(subdomain(workers).get("subdomain") == SUBDOMAIN, "wrong workers.dev account")
-        active = live(stage, current)
-        domain = subdomain(script)
-        require(domain.get("name", WORKER) == WORKER and domain.get("enabled") is True
-                and domain.get("previews_enabled") is False,
-                "manual workers.dev must be enabled without previews")
-        return active
 
-    before = recheck()
+def check_domain(domain):
+    require(domain.get("name", WORKER) == WORKER and domain.get("enabled") is True
+            and domain.get("previews_enabled") is False, "manual workers.dev must be enabled without previews")
+
+
+def deliver(stage, plan, digest, *, confirm_source, target, read_upload, write):
+    """Keep upload, last-minute checks and the one traffic switch identical for both callers."""
+    release, current = plan["release"], plan["current"]
+    candidate = identity(release)
+    require(version(release["tag"]) > version(current["tag"]), "stale plan")
+
+    def recheck(*, allow_current=False):
+        require(verify_site(stage, plan) == digest and (stage / cf_cli.CONFIG).read_bytes() == config(),
+                "changed candidate")
+        confirm_source()
+        observed = public_version()
+        require(observed == current or (allow_current and observed == candidate), "public version changed")
+        return observed, target(observed)
+
+    observed, before = recheck(allow_current=True)
+    if observed == candidate:
+        print("Another delivery already published the verified manual.")
+        return before
     print(f"Previous manual version {before}", flush=True)
-    uploaded = cf(stage, "upload", marker(candidate), release["tag"])
+    uploaded = write("upload", marker(candidate), release["tag"])
     require(uploaded != before, "upload did not produce a new version")
-    check_worker_version(uploaded_version(script, uploaded), uploaded, candidate)
-    require(recheck() == before, "deployment changed during upload")
+    check_worker_version(read_upload(uploaded), uploaded, candidate)
+    require(recheck() == (current, before), "deployment changed during upload")
     print(f"Switching to manual version {uploaded}", flush=True)
-    cf(stage, "switch", uploaded)
+    write("switch", uploaded)
     require(live(stage, candidate) == uploaded, "switch not confirmed")
     # Propagation can take time. Repeat only the public read, never the write.
     for delay in (0, 5, 15, 30, 60):
@@ -418,11 +459,32 @@ def deploy(stage, plan, digest):
             time.sleep(delay)
         try:
             if public_version() == candidate:
-                print(f"Confirmed {release['tag']} at https://{HOST}/")
-                return
+                print(f"Confirmed {release['tag']} at https://{HOST}/version.json")
+                return uploaded
         except (ValueError, OSError, HTTPException):
             continue
     raise Refused("public version not confirmed after switching")
+
+
+def deploy(stage, plan, digest):
+    """Actions always uses the dedicated account and rechecks the original trigger."""
+    require(plan["generator"] == os.environ["GITHUB_SHA"], "stale plan")
+    account = os.environ["CLOUDFLARE_ACCOUNT_ID"]
+    require(re.fullmatch("[0-9a-f]{32}", account), "missing manual account")
+    workers = f"/client/v4/accounts/{account}/workers"
+    script = f"{workers}/scripts/{WORKER}"
+    configure(stage)
+
+    def target(observed):
+        require(subdomain(workers).get("subdomain") == SUBDOMAIN, "wrong workers.dev account")
+        active = live(stage, observed)
+        check_domain(subdomain(script))
+        return active
+
+    deliver(stage, plan, digest, confirm_source=lambda: _confirm_publisher(plan["publisher"], plan["release"]),
+            target=target,
+            read_upload=lambda version_id: uploaded_version(script, version_id),
+            write=lambda action, *args: cf(stage, action, *args))
 
 
 def main(command):
@@ -432,7 +494,12 @@ def main(command):
     stage = work / "manual-stage"
     if command == "identify":
         publisher = identify(env, github, datetime.now(UTC))
-        outputs = {"publisher": encode(publisher), "run_id": publisher["run_id"], "artifact_id": publisher["artifact_id"]}
+        if publisher is None:
+            print("The install-only route skipped registration. No manual delivery requested.")
+            return
+        outputs = {"publisher": encode(publisher)}
+        if "artifact_id" in publisher:
+            outputs.update(run_id=publisher["run_id"], artifact_id=publisher["artifact_id"])
     elif command == "prepare":
         outputs = prepare(work, load(env["PUBLISHER"]), env["GITHUB_SHA"])
     elif command == "verify":

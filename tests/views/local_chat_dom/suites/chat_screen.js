@@ -24,7 +24,8 @@ async function checkChatScreen() {
   sandbox.location.hash = "";
   run('chatColumnState.clear(); chatWorkspace.columns = []; chatWorkspace.activeKey = "feed"; state.chatCols = []');
   run('fail(new Error("前の画面の合成エラー"))');
-  await run('setScreen("chats")');
+  await run('setScreen("chats", {focusHeading: true})');
+  assert.equal(document.activeElement, byId("patient-name"), "the visible heading receives focus after menu navigation");
   assert.equal(run("hc.mode"), "chats");
   assert.equal(byId("error").hidden, true);
   assert.equal(byId("error").textContent, "", "navigation removes the old screen's error");
@@ -35,6 +36,28 @@ async function checkChatScreen() {
   const timeline = byId("timeline");
   const feedCol = timeline.querySelector(".chat-feed");
   assert.ok(feedCol, "the mixed feed is the permanent first column");
+  function checkWarningFocus(column) {
+    const focused = document.activeElement;
+    const frame = byId("page-head"), height = frame.offsetHeight, previous = run("state.pipeline"), dismissed = run("pipelineDismissed");
+    try {
+      frame.offsetHeight = 0;
+      run('pipelineDismissed = null; state.pipeline = {collection_state: "partial", incomplete_rooms: 1}; syncPipelineBand()');
+      const title = column.querySelector(".chat-col-title-button"), close = byId("pipeline-band-close");
+      byId("pipeline-band-rooms").focus();
+      run('state.pipeline = {collection_state: "failed"}; syncPipelineBand()');
+      assert.equal(document.activeElement, title, "a removed warning action returns focus to the visible column title");
+      close.focus();
+      close.onclick();
+      assert.equal(byId("pipeline-band").hidden, true);
+      assert.equal(document.activeElement, title, "dismissing the warning skips the clipped page heading");
+    } finally {
+      frame.offsetHeight = height;
+      run("state").pipeline = previous;
+      run("value => {pipelineDismissed = value; syncPipelineBand();}")(dismissed);
+      focused.focus();
+    }
+  }
+  checkWarningFocus(feedCol);
   assert.match(content(feedCol), /合成 3[\s\S]*合成 2[\s\S]*合成 1/, "posts stay in the newest-first order the server sent");
   assert.equal(feedCol.querySelectorAll(".chat-patient").length, 3, "every feed card names its patient");
   assert.equal(feedCol.querySelectorAll(".date-divider").length, 1, "one day, one divider");
@@ -61,7 +84,8 @@ async function checkChatScreen() {
   }
   assert.equal(content(feedCol.querySelector(".chat-col-head").firstElementChild).trim(), "すべての患者", "the feed column never takes a patient name");
   assert.equal(params().get("screen"), "chats");
-  assert.ok(timeline.querySelector(".chat-invite"), "the empty width invites opening patient columns");
+  const invite = feedCol.querySelector(".chat-col-head").querySelector(".chat-invite");
+  assert.ok(invite, "the single feed keeps the add button in its heading");
 
   // The patient banner opens that patient's column beside the feed.
   calls.length = 0;
@@ -74,7 +98,7 @@ async function checkChatScreen() {
   assert.equal(col102.querySelectorAll(".chat-patient").length, 0, "no patient banners inside a patient column");
   assert.ok(col102.querySelector(".chat-col-close"), "a patient column closes");
   assert.match(content(col102.querySelector(".chat-col-head")), /タイムライン/);
-  assert.ok(timeline.querySelector(".chat-invite"), "the invite stays at the end of the deck");
+  assert.equal(timeline.lastElementChild, invite, "the add button follows the new patient column");
 
   // The sidebar row toggles a column in this screen, never the patient reader.
   calls.length = 0;
@@ -97,6 +121,23 @@ async function checkChatScreen() {
   assert.equal(rowButton.className, "patient selected", "the open column keeps its row marked");
   assert.equal(run('chatWorkspace.activeKey'), "p101", "the activation moves focus to the column");
 
+  // Expanding a patient on the phone hides both the page heading and the other columns.
+  const columnsMode = sandbox.mobileColumns;
+  try {
+    sandbox.mobileColumns = () => true;
+    run("syncChatMobileVisibility()");
+    const selected = timeline.querySelector('.chat-col[data-project="101"]');
+    const expand = selected.querySelector(".chat-read-toggle");
+    expand.onclick();
+    assert.ok(document.body.classList.contains("chat-reading"));
+    assert.ok(feedCol.inert && col102.inert && !selected.inert);
+    checkWarningFocus(selected);
+    expand.onclick();
+  } finally {
+    sandbox.mobileColumns = columnsMode;
+    run("syncChatMobileVisibility()");
+  }
+
   // Only the explicit close control removes a column.
   timeline.querySelector('.chat-col[data-project="101"]').querySelector('.chat-col-close').onclick();
   assert.ok(!timeline.querySelector('.chat-col[data-project="101"]'), "the close control removes the column");
@@ -106,6 +147,7 @@ async function checkChatScreen() {
   col102.querySelector('.chat-col-close').onclick();
   assert.equal(params().get("cols"), null);
   assert.ok(!timeline.querySelector('.chat-col[data-project="102"]'));
+  assert.equal(invite.parentNode, feedCol.querySelector(".chat-col-head"), "closing the last patient restores the same button");
 
   // Detail reading opens from a chat card. The deck has no selected patient, so the
   // card's own verified project is the guard; without it the open used to be a no-op.

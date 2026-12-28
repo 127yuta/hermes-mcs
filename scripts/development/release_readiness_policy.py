@@ -162,12 +162,27 @@ def required_checks(comparisons, merged):
     return required
 
 
+def _install_only(publication, acceptance=None):
+    """Only older assessments need their route inferred from the evidence they retained."""
+    if "install_only" in publication:
+        return publication["install_only"] is True
+    return ((acceptance or {}).get("MAC_REINSTALL_ELIGIBLE") is True
+            or publication.get("reinstall_eligible") is True or publication.get("reinstall_verified") is True
+            or "install_receipt" in (publication.get("refs") or {})
+            or bool({"install_only_scope", "install_receipt"} & set(publication.get("blockers") or ())))
+
+
 def decide(*, technical, production, final, publication):
     """Automatic eligibility and observed publication are independent of permission to act."""
+    dedicated = _install_only(publication)
+    eligible = bool(technical and production and final and dedicated and publication.get("reinstall_eligible") is True)
+    github = bool(final and publication.get("github_verified") is True)
+    reinstall = eligible and github and publication.get("reinstall_verified") is True
     return {"TECHNICAL_ACCEPTED": technical, "PRODUCTION_VERIFIED": production,
-            "PUBLISH_ELIGIBLE": bool(final and publication["publish_eligible"]),
-            "PUBLICATION_VERIFIED": bool(final and publication["github_verified"]
-                                         and publication["publication_verified"])}
+            "PUBLISH_ELIGIBLE": bool(final and not dedicated and publication.get("publish_eligible") is True),
+            "MAC_REINSTALL_ELIGIBLE": eligible,
+            "REINSTALL_VERIFIED": reinstall,
+            "PUBLICATION_VERIFIED": reinstall if dedicated else github and publication.get("publication_verified") is True}
 
 
 def next_steps(mode, acceptance, pins, permissions, log, *, prepared, publication):
@@ -181,6 +196,9 @@ def next_steps(mode, acceptance, pins, permissions, log, *, prepared, publicatio
     if not acceptance["TECHNICAL_ACCEPTED"]:
         return ["resolve_technical_checks"]
     verified = {k for k, row in log.items() if row["status"] == "verified"}
+    dedicated = _install_only(publication, acceptance)
+    blockers = set(publication.get("blockers") or ())
+    refs = publication.get("refs") or {}
 
     def allowed(action):
         approval = permissions.get(action)
@@ -189,30 +207,66 @@ def next_steps(mode, acceptance, pins, permissions, log, *, prepared, publicatio
                 "confirm_" + action + "_scope" if not bound or mode != "operate"
                 else "review_" + action + "_preconditions"]
 
+    # The install-only release must be applied from the official, synchronized main.
+    if dedicated or acceptance["PRODUCTION_VERIFIED"]:
+        if not pins["merged_sha"]:
+            return allowed("merge")
+        if not pins["release_sha"]:
+            return ["verify_main_sync"]
+        if dedicated and "merge" in log and "merge" not in verified:
+            return ["reconcile_merge"]
     if not acceptance["PRODUCTION_VERIFIED"]:
         if not prepared:
             return ["verify_recovery_plan"]
+        if dedicated and publication.get("tag_exists") and "production" in permissions:
+            return ["check_production_receipt"]
         if "restore" in verified or log.get("production", {}).get("sha") != _target("production", pins):
             verified.discard("production")
         return allowed("production")
-    if not pins["merged_sha"]:
-        return allowed("merge")
-    if not pins["release_sha"]:
-        return ["verify_main_sync"]
+    if dedicated:
+        for action in ("tag", "publish"):
+            if "reconcile_" + action in blockers:
+                return ["reconcile_" + action]
+        if "tag_scope_unconfirmed" in blockers:
+            return ["confirm_tag_scope"]
+        if "tag_check_time" in blockers:
+            return ["check_tag_ci_and_install"]
     if not pins["published_sha"]:
-        if not publication["refs"].get("tag_object"):
-            if "tag_reference" in publication["blockers"] and ("tag" in verified or publication.get("tag_exists")):
-                return ["reconcile_tag"]
-            if {"publisher_config", "publisher_inputs", "immutable_setting_unconfirmed"} & set(publication["blockers"]):
+        tagged = refs.get("tag_object")
+        if not tagged and "tag_reference" in blockers and ("tag" in verified or publication.get("tag_exists")):
+            return ["reconcile_tag"]
+        if dedicated and "immutable_setting_unconfirmed" in blockers:
+            return ["check_install_release_settings"]
+        if not tagged:
+            if not dedicated and {"publisher_config", "publisher_inputs", "immutable_setting_unconfirmed"} & blockers:
                 return ["check_publisher_settings"]
             return allowed("tag")
-        if not acceptance["PUBLISH_ELIGIBLE"]:
+        if dedicated and publication.get("tag_checks") is not True:
+            return ["check_tag_ci_and_install"]
+        if "install_draft" in blockers:
+            return ["check_install_draft"]
+        if "install_only_scope" in blockers:
+            return ["confirm_install_only_scope"]
+        if dedicated and acceptance.get("MAC_REINSTALL_ELIGIBLE") is not True:
+            return ["check_tag_ci_and_install"]
+        if not dedicated and acceptance.get("PUBLISH_ELIGIBLE") is not True:
             return ["check_tag_ci_and_publisher"]
         return allowed("publish")
     result = []
-    if not acceptance["PUBLICATION_VERIFIED"]:
+    if dedicated:
+        if "install_only_scope" in blockers:
+            return ["confirm_install_only_scope"]
+        if (publication.get("reinstall_verified") is not True or acceptance.get("REINSTALL_VERIFIED") is not True
+                or acceptance.get("PUBLICATION_VERIFIED") is not True):
+            return ["verify_install_release"]
+    elif publication.get("first_delivery") or publication.get("first_delivery_verified"):
+        if not publication.get("github_verified") or not publication.get("first_delivery_verified"):
+            return ["verify_first_delivery"]
+    elif acceptance.get("PUBLICATION_VERIFIED") is not True:
         result.append("verify_release_and_registration")
     for site in ("demo", "manual"):
-        if not publication[site + "_verified"]:
+        if site == "manual" and "manual_route_unavailable" in blockers:
+            result.append("check_manual_settings")
+        elif publication.get(site + "_verified") is not True:
             result.extend(allowed(site))
     return result or ["review_post_publication_health"]

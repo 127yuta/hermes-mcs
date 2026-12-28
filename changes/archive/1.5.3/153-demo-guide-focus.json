@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "体験版の訪問案内でEscキーを押すと投稿が閉じて「試し方」に戻れます",
+  "summary": "訪問の案内で「次へ」にフォーカスがあるとき、Escキーで投稿を閉じると「試し方」にフォーカスが戻ります。そのままEnterキーで「試し方」を開き、案内を再開できます。",
+  "upgrade": "追加の設定は不要です。体験版だけの変更です。",
+  "details": [
+    "投稿の詳細が画面を覆っているときは、案内を中断してからEscキーで投稿を閉じた場合も「試し方」に戻れます。",
+    "WebKitで投稿を閉じた直後に、非表示の「閉じる」ボタンにフォーカスが残る場合にも対応しました。"
+  ],
+  "refs": [
+    "scripts/development/careboard_demo/demo.js",
+    "scripts/development/careboard_demo/exercise.mjs"
+  ]
+}

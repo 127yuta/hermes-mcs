@@ -137,6 +137,10 @@ function rxIssueChoice(form, draft) {
     },
   };
 }
+function rxIssueBasisLabel(basis) {
+  return {manual: "手入力", same_as_dispensed: "調剤日と同日を指定", rx_51: "処方箋のコード",
+    corrected: "訂正"}[basis] || "由来の記録なし";
+}
 function rxReadDates(header, source) {
   const fields = [["交付日", header.issued_on], ["交付日の決め方", rxIssueBasisLabel(header.issued_on_basis)]];
   if (source.dispensed_on || (source.read_source_kind || source.source_kind) === "techo") {
@@ -146,7 +150,7 @@ function rxReadDates(header, source) {
 }
 
 // R08: 紙の原指示・登録処方・手帳の調剤結果を混ぜずに3層で分離表示する。
-function rxThreeLayerView(view) {
+function rxThreeLayerView(view, preview = false, checked = null) {
   const restrictionLabels = {
     generic_prohibited: "後発品変更不可",
     form_prohibited: "剤形変更不可",
@@ -154,15 +158,18 @@ function rxThreeLayerView(view) {
     form_and_strength_prohibited: "剤形・含量規格変更不可",
   };
   const diffFieldLabels = {drug: "薬品", amount: "用量", days: "日数", times: "回数", usage: "用法"};
-  const lineText = line => {
+  const lineText = (line, source, position) => {
     const parts = [line.drug_name || "薬名なし"];
-    if (line.amount || line.unit) parts.push(`${line.amount || ""}${line.unit || ""}`.trim());
-    if (Array.isArray(line.portions) && line.portions.length) parts.push(`不均等 ${line.portions.join("・")}`);
+    if (line.amount || line.unit) parts.push(line.amount ? rxRecordedQuantity(line.amount, line.unit) : line.unit);
+    if (Array.isArray(line.portions) && line.portions.length) {
+      parts.push("不均等 " + rxPortionText(line.portions, line.portion_codes));
+    }
     if (line.single) parts.push(`1回量 ${line.single}`);
-    if (line.conversion) parts.push(`換算 ${line.conversion}${line.standard_unit ? " " + line.standard_unit : ""}`);
+    if (source) parts.push(...rxConversionDetails(line, source, position));
     if (line.usage) parts.push(line.usage);
     if (line.days != null) parts.push(`${line.days}日分`);
     if (line.times != null) parts.push(`${line.times}回分`);
+    if (line.days == null && line.times == null && line.quantity != null) parts.push(`${line.quantity}${line.quantity_unit || ""}`);
     if (line.split_current != null && line.split_total != null) {
       parts.push(`分割 今回${line.split_current}／総数${line.split_total}`);
     }
@@ -180,11 +187,28 @@ function rxThreeLayerView(view) {
       return panel;
     }
     const meta = metaItems.filter(([, v]) => v != null && v !== "");
-    if (meta.length) panel.append(el("p", meta.map(([k, v]) => `${k} ${v}`).join(" ／ "), "hc-quiet"));
+    if (meta.length) panel.append(el("p", null, "hc-quiet rx-read-meta", meta.map(([k, v]) => el("span", `${k} ${v}`))));
     const list = el("ul", null, "rx-three-layer-lines");
-    for (const line of layer.lines || []) list.append(el("li", lineText(line)));
+    // Unverified positions belong to the reviewed prescription, never to the original paper.
+    const source = layerKey === "registered" && checked
+      ? {...layer, unverified_products: checked.unverified_products} : layer;
+    for (const [index, line] of (layer.lines || []).entries()) {
+      let label = "";
+      if (layerKey === "paper_origin") label = `原本${index + 1}行目　`;
+      if (layerKey === "registered") {
+        // A null row in a saved trace is an addition. Older editions may simply lack a mapping.
+        const traced = layer.trace?.row_ids?.[index];
+        const origin = traced === undefined ? line.origin_position : traced;
+        if (Number.isSafeInteger(origin) && origin > 0) label = `登録${index + 1}行目（原本${origin}行目）　`;
+        else if (traced === null) label = `登録${index + 1}行目（追加）　`;
+      }
+      list.append(el("li", label + lineText(line, layerKey === "dispensed" ? null : source, index + 1)));
+    }
     if (!list.children.length) list.append(el("li", "明細なし", "hc-quiet"));
     panel.append(list);
+    if (layerKey === "registered" && layer.trace?.excluded?.length) {
+      panel.append(el("p", `原本${layer.trace.excluded.join("・")}行目を除外`, "hc-quiet"));
+    }
     return panel;
   };
   const layers = view?.layers || {};
@@ -197,30 +221,42 @@ function rxThreeLayerView(view) {
   root.append(el("h3", "原指示・登録処方・調剤結果の比較"));
 
   const pHead = paper?.header || {};
-  const residualLabel = pHead.residual_instruction === "inquiry" ? "疑義照会の上調剤"
-    : pHead.residual_instruction === "reduce_inform" ? "減量後情報提供" : "";
-  const splitLabel = pHead.split ? `${pHead.split.total}回中${pHead.split.current}回目` : "";
+  const instructions = head => {
+    const {residual_instruction: residual, split, refill_count: refill} = head;
+    return [
+      ["使用期限", head.expires_on],
+      ["残薬時指示", residual === "inquiry" ? "疑義照会の上調剤" : residual === "reduce_inform" ? "減量後情報提供"
+        : residual === null && pHead.residual_instruction ? "登録値なし" : ""],
+      ["分割", split?.total && split.current ? `${split.total}回中${split.current}回目` : ""],
+      ["リフィル", refill ? `総使用${refill}回` : refill === null && pHead.refill_count ? "登録値なし" : ""],
+    ];
+  };
   root.append(panelOf("paper_origin", "1. 紙の原指示", paper, [
     ["交付日", pHead.issued_on],
-    ["使用期限", pHead.expires_on],
-    ["残薬時指示", residualLabel],
-    ["分割", splitLabel],
-    ["リフィル", pHead.refill_count ? `総使用${pHead.refill_count}回` : ""],
+    ...instructions(pHead),
   ], "紙の原指示はありません。"));
 
   const rHead = reg?.header || {};
-  root.append(panelOf("registered", "2. 登録処方（確定値）", reg, [
+  root.append(panelOf("registered", preview ? "2. 登録する処方（確認中）" : "2. 登録処方（確定値）", reg, [
     ["処方ID", rHead.prescription_id],
     ["版", rHead.version ? `第${rHead.version}版` : ""],
     ["交付日", rHead.issued_on],
     ["決め方", rHead.issued_on_basis ? rxIssueBasisLabel(rHead.issued_on_basis) : ""],
+    ...instructions(rHead),
   ], "未登録です。"));
 
-  const dHead = disp?.header || {};
-  root.append(panelOf("dispensed", "3. 手帳の調剤結果", disp, [
-    ["調剤日", dHead.dispensed_on],
-    ["薬局", dHead.pharmacy],
-  ], "手帳の調剤結果はありません。"));
+  const sources = view.dispensing_sources;
+  for (const source of sources?.length ? sources : [{layer: disp}]) {
+    const dHead = source.layer?.header || {};
+    root.append(panelOf("dispensed", "3. 手帳の調剤結果", source.layer, [
+      ["調剤日", dHead.dispensed_on], ["薬局", dHead.pharmacy],
+      ["資料ID", source.read_source_id && `${source.read_source_id}・第${source.version}版`],
+      ["照合先", source.prescription_id && `処方ID ${source.prescription_id}・第${source.prescription_version}版`],
+    ], "手帳の調剤結果はありません。"));
+    if (Array.isArray(source.comparisons) || source.instruction_comparison) root.append(rxDispensingDifferences({
+      ...source, unmatched: (source.pairs || []).filter(pair => pair.unmatched_reason),
+    }));
+  }
 
   const summary = el("div", null, "rx-three-layer-summary");
   const ovr = comps.origin_vs_registered;
@@ -230,7 +266,9 @@ function rxThreeLayerView(view) {
       : "原指示と登録処方の間に調剤作業へ影響する違いはありません。", ovr.recheck_required ? "hc-caution" : "hc-quiet"));
   }
   const dispComp = comps.registered_vs_dispensed || comps.origin_vs_dispensed;
-  if (dispComp) {
+  // Reviewed edges are already shown by rxDispensingDifferences. The legacy one-to-one view
+  // has explicit row indices only. An unknown field must never be called a match.
+  if (dispComp && !sources?.length && dispComp.rows?.every(row => row.index && row.status !== "unknown")) {
     const label = comps.registered_vs_dispensed ? "登録処方と調剤結果" : "紙の原指示と調剤結果";
     if (dispComp.has_differences) {
       const notes = (dispComp.rows || []).filter(r => r.status !== "same").map(r => {

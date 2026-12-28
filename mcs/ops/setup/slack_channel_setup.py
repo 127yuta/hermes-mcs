@@ -426,6 +426,11 @@ def _configured_channels(cfg):
             and all(role['state'] == 'existing' for role in roles.values()))
 
 
+def needs_provisioning(cfg):
+    """Whether a selective setup would need permission to create a channel."""
+    return required(cfg) and not _configured_channels(cfg)
+
+
 def _post_complete(state):
     if state['state'] != 'applied':
         return False

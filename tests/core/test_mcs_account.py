@@ -35,13 +35,26 @@ def test_conflict_is_an_error_and_binds_nothing():
     assert mcs_account.resolve_account(cfg) == (None, "alias_conflict")
     assert mcs_account.account_user_id(cfg) is None
     errors, _warnings = mcs_config.validate_config(cfg)
-    assert any("mcs_account_user_id" in e for e in errors)
+    problem, = (e for e in errors if e.startswith("mcs_account_user_id:"))
+    assert "mcs settings plan --set stamps.account_user_id=null" in problem
+    assert "固定済みの場合は設定を変更せず" in problem
 
 
 def test_unbound_stamps_enabled_is_an_error():
     errors, _w = mcs_config.validate_config(
         _cfg(stamps={"enabled": True, "operator": "slack:T1:U1"}))
     assert any("mcs_account_user_id" in e for e in errors)
+
+
+def test_unbound_warning_distinguishes_fixed_and_legacy_collection():
+    errors, warnings = mcs_config.validate_config(_cfg())
+    assert not errors
+    warning, = (w for w in warnings if w.startswith("mcs_account_user_id:"))
+    assert "事業所を固定した端末では登録が済むまで収集できません" in warning
+    assert "固定前の端末ではログインIDを設定していれば本人IDの登録前でも収集できます" in warning
+    assert "スタンプ送信" in warning and "登録が必要" in warning
+    assert "~/.local/bin/mcs setup browser" in warning and "薬局の共有MCSアカウント" in warning
+    assert "収集を止めません" not in warning
 
 
 def test_bound_stamps_enabled_validates():

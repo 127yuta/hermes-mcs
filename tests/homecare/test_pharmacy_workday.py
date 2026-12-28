@@ -347,9 +347,65 @@ def office(desk, tmp_path, monkeypatch):
             Member(desk, server, "合成 引継ぎ", "next@example.invalid", "pharmacy.pharmacist"))
 
 
-def test_three_staff_receive_confirm_and_hand_over_with_their_names_and_times(desk, office, tmp_path):
+@pytest.mark.parametrize("resident", [False, True])
+def test_report_preview_http_preserves_lists_and_checks_each_read(desk, office, resident):
+    """通常起動と常駐の HTTP 入口から、旧様式と新様式の一覧・初稿を読み分ける。"""
+    _, member, _ = office
+    server = member.server
+    if not resident:
+        server.tailnet_host = None
+
+    def get(path, expected=200):
+        if resident:
+            status, data = member.call("GET", path)
+        else:
+            status, raw = resident_request(server, "GET", f"/{server.token}/api/hc/{path}", login=None,
+                                           headers=[("Host", f"127.0.0.1:{server.server_port}")])
+            data = json.loads(raw)
+        assert status == expected, (path, data)
+        return data
+
+    desk.setting("pharmacy.report.document_form", False)
+    desk.coverage()
+    visit = desk.visit()
+    record = desk.record(visit)
+    reports = f"pharmacy/reports?patient_id={desk.pid}"
+    materials = f"pharmacy/visit-report-materials?record_id={record['record_id']}"
+    old = (f"{reports}&preview=1&record_id={record['record_id']}"
+           f"&record_version={record['version']}&visit_version={visit['version']}")
+    new = materials + "&preview=1"
+    actor = f"&actor={member.id}"
+    assert get(reports) == {"reports": []}
+    assert get(reports + "&summary=1")["methods"]
+    if not resident:
+        assert get(old + actor, 400) == {"error": "auth_required"}
+        desk.setting("core.security.normal_mode_write_level", "clinical_draft")
+    preview = get(old + actor)["preview"]
+    assert preview["record_id"] == record["record_id"] and preview["fields"]
+    if resident:
+        assert get(old)["preview"] == get(old + "&actor=0")["preview"] == preview
+
+    desk.setting("pharmacy.report.document_form", True)
+    assert all("preview" not in row for row in get(materials)["recipients"])
+    assert {row["relation"] for row in get(new + actor)["recipients"] if "preview" in row} == {"physician", "caremanager"}
+    if resident:
+        assert all("preview" in row for row in get(new)["recipients"])
+    for invalid in (reports + "&extra=1", reports + "&summary=1&summary=1", old + "&summary=1",
+                    old + actor + actor, materials + "&extra=1", materials + "&preview=1&preview=1",
+                    new + actor + "&extra=1"):
+        assert set(get(invalid, 400)) == {"error"}
+    server.allowed = {12}
+    for path in (old + actor, new + actor):
+        assert get(path, 400) == {"error": "project_not_allowed"}
+
+
+def test_three_staff_receive_confirm_and_hand_over_with_their_names_and_times(desk, office, tmp_path, monkeypatch):
     w = desk
     reception, pharmacist, successor = office
+    # This scenario measures the sequence across three sessions. A wall clock
+    # adjustment between their requests must not change the simulated shift.
+    epoch, start = time.time(), time.monotonic()
+    monkeypatch.setattr(time, "time", lambda: epoch + (time.monotonic() - start))
     began = time.time()
     receipt = reception.post("pharmacy/receipt.record", values={"patient_id": w.pid, "channel": "fax",
                                                                 "received_at": DAY + "T08:00"})
@@ -395,6 +451,7 @@ def test_three_staff_receive_confirm_and_hand_over_with_their_names_and_times(de
     assert began <= record["confirmed_at"] <= ended
     audit = [row for row in reversed(homecare_history.audit_log(w.db, registry=REGISTRY, limit=200)["items"])
              if row["at"] >= began]
+    assert [row["event_id"] for row in audit] == sorted(row["event_id"] for row in audit)
     steps = ("pharmacy.receipt.record", "pharmacy.receipt.link", "pharmacy.work_item.create", "visit_record.confirm",
              "pharmacy.work_item.assign", "pharmacy.work_item.transition")
     assert [(row["kind"], row["actor"], row["entity_id"]) for row in audit if row["kind"] in steps] == [

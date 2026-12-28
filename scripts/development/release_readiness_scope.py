@@ -39,7 +39,7 @@ _PR_LINK = re.compile(
 _LOCAL_ISSUE = re.compile(
     r"(?<![\w/])(?:https://github\.com/)?(?:"
     + "|".join(re.escape(name.lstrip("/")) for name in (
-        release_notes.REPOSITORY_PATH, release_notes.FORMER_REPOSITORY_PATH,
+        release_notes.REPOSITORY_PATH, release_notes.PREVIOUS_REPOSITORY_PATH, release_notes.FORMER_REPOSITORY_PATH,
     )) + r")(?:/issues/|#)([1-9][0-9]{0,9})(?!\d)", re.I,
 )
 _TASK = re.compile(r"^\s*[-*+]\s+\[([ xX])\]\s+\S")
@@ -130,6 +130,37 @@ def _pull_links(repo, sha, pulls, issues, blockers):
                         blockers.add("scope_linked_issue_missing")
                     linked.setdefault(issue, {})[n] = kind
     return included, linked
+
+
+def _historical_pulls(repo, base, sha, references, issues, pulls, blockers):
+    """An issueOrPullRequest result can disambiguate a suffix, never a merge or a known PR.
+
+    Historical issues need not belong to this release. Their type evidence does not add
+    them to its inventory or satisfy a change, link, or review requirement.
+    """
+    if references == []:
+        return git.pull_numbers(repo, base, sha)
+    merges, suffixes = git.pull_references(repo, base, sha)
+    required = merges | suffixes
+    errors = set()
+    verified_issues = set()
+    for number, row in _index(references, errors).items():
+        kind = row.get("__typename")
+        path = "issues" if kind == "Issue" else "pull"
+        if (row.keys() != {"__typename", "number", "url"} or kind not in ("Issue", "PullRequest")
+                or number not in required
+                or row["url"] != f"https://github.com{release_notes.REPOSITORY_PATH}/{path}/{number}"
+                or kind == "Issue" and (number in merges or number in pulls
+                                        or "pull_request" in issues.get(number, {})
+                                        or issues.get(number, {}).get("__typename", "Issue") != "Issue")
+                or kind == "PullRequest" and number in issues):
+            errors.add("scope_history_unverified")
+        elif kind == "Issue":
+            verified_issues.add(number)
+    if errors:
+        blockers.update(errors)
+        return required
+    return required - verified_issues
 
 
 def _changes(repo, version, sha, files, issues, included, blockers):
@@ -389,7 +420,8 @@ def check_scope(repo: Path, version: str, candidate_sha: str, facts: dict) -> di
                 or base == sha or not git.is_ancestor(repo, git.commit(repo, base), sha)):
             raise ValueError
         changed = git.changed(repo, base, sha)
-        missing_pulls = sorted(git.pull_numbers(repo, base, sha) - included)
+        required = _historical_pulls(repo, base, sha, facts.get("historical_references", []), issues, pulls, blockers)
+        missing_pulls = sorted(required - included)
         if missing_pulls:
             blockers.add("scope_historical_pull_missing")
         if not included and not issues and changed:

@@ -1,5 +1,15 @@
 "use strict";
 
+// single_conflicts checks the recorded unit first. A suffix alone is ambiguous
+// (g vs mg), and a package size starting with a digit needs a separating space.
+function rxDirectSupplement(text, unit) {
+  const dose = text.normalize("NFKC").trim(), suffix = unit.normalize("NFKC").trim();
+  if (!suffix || !dose.endsWith(suffix)) return false;
+  const prefix = dose.slice(0, -suffix.length);
+  if (/^[\d.]/.test(suffix) && !prefix.endsWith(" ")) return false;
+  return /^(?:1回量? *:? *)?\d+(?:[./]\d+)? *$/.test(prefix);
+}
+
 // A response names positions in the submitted prescription. Keep row, rp and preparation
 // identities inside this one form. A later row at the same position is never that target.
 function rxReadPositions(form, values, equal) {
@@ -10,23 +20,78 @@ function rxReadPositions(form, values, equal) {
     return {row, rp, drug: rxDrugValues(row), directions: rp.values()};
   });
   const prep = new Map([...grid.prepPositions()].map(([item, key]) => [key, {item, value: JSON.stringify(item)}]));
+  // An instruction without a resolved target is omitted from the submitted list.
+  // Only those sent may be matched to an error by its ordinal.
+  const references = [], instructions = grid.collectInstructions(references);
+  // Compare the value named by the response. A comment and a dose can be edited
+  // independently on the same row, but replacing the medicine invalidates both.
+  const sameField = (before, now, [key, part]) => {
+    if ((key === "dosage" || key === "direction") && Object.hasOwn(before[key], part)) {
+      return equal(before[key][part], now[key][part]);
+    }
+    return Object.hasOwn(before, key) ? equal(before[key], now[key]) : equal(before, now);
+  };
+  // Mirror pharmacy_dosage.clean and single_conflicts: the field carrying the
+  // message can be unchanged even when the values it was checked against changed.
+  const sameLineField = ({row, rp, drug, directions}, parts, rows) => {
+    const current = rxDrugValues(row);
+    if (["drug_name", "drug_code", "code_system", "selection_digest"].some(key => drug[key] !== current[key])) return false;
+    const [group, part] = parts;
+    const sameDose = (...keys) => keys.every(key => equal(drug.dosage[key], current.dosage[key]));
+    const sameUnits = () => sameDose("unit", "standard_unit", "conversion");
+    if (group === "dosage" && part === "conversion") return sameUnits();
+    const supplement = group === "direction" && part === "single";
+    const divided = group === "dosage" && (part === "single" || part === "portions");
+    if (supplement || divided) {
+      const currentRp = grid.rpOf(row), now = currentRp.values();
+      if (directions.per_day !== now.per_day || directions.direction.form !== now.direction.form ||
+          directions.direction.code !== now.direction.code || !sameDose("amount", "portions")) return false;
+      if (part === "single" && !sameDose("single")) return false;
+      if (divided) return true;
+      const supplements = directions.direction.supplements;
+      if (currentRp !== rp || rows.some(other => other !== row && grid.rpOf(other) === rp) ||
+          !sameDose("unit") || !equal(supplements, now.direction.supplements)) return false;
+      const item = supplements[Number(parts[2]) - 1];
+      return sameDose("standard_unit", "conversion") ||
+        (item?.kind === "7" && rxDirectSupplement(item.text, drug.dosage.unit));
+    }
+    if (Object.hasOwn(directions, group)) return grid.rpOf(row) === rp && sameField(directions, rp.values(), parts);
+    return sameField(drug, current, parts);
+  };
   const header = values();
   return fields => {
     const rows = named(), positions = grid.prepPositions(), current = values(), result = [];
+    let sameRows, latest;
+    const unchangedRows = () => sameRows ??= sent.length === rows.length &&
+      sent.every(({row, rp, drug, directions}, i) => row === rows[i] && grid.rpOf(row) === rp &&
+        equal(drug, rxDrugValues(row)) && equal(directions, rp.values()));
     for (const field of fields) {
       if (typeof field !== "string") continue;
       const [kind, index, ...parts] = field.split(".");
       if (kind === "lines") {
         const item = sent[Number(index) - 1], at = rows.indexOf(item?.row);
-        if (!item || at < 0) continue;
-        const {row, rp, drug, directions} = item;
-        if (!equal(drug, rxDrugValues(row))) continue;
-        if (Object.hasOwn(directions, parts[0]) &&
-            (grid.rpOf(row) !== rp || !equal(directions, rp.values()))) continue;
+        if (!item || at < 0 || !sameLineField(item, parts, rows)) continue;
         result.push(["lines", at + 1, ...parts].join("."));
       } else if (kind === "mixes" || kind === "prep_groups") {
         const item = prep.get(kind + "." + (index || 1)), key = positions.get(item?.item);
         if (key && JSON.stringify(item.item) === item.value) result.push(index ? [key, ...parts].join(".") : kind);
+        // A required group can be absent. Leave the link to the row operations
+        // available until a group is created, without pointing at a replacement.
+        else if (!item && index === "1" && !grid.prepTarget(kind, 1) && unchangedRows()) result.push(field);
+      } else if (kind === "instructions") {
+        const i = Number(index) - 1, item = references[i];
+        if (!unchangedRows()) continue;
+        if (!item) {
+          if ((!index || index === "1") && !instructions.length && !grid.instructions.length) result.push(field);
+          continue;
+        }
+        const at = grid.instructions.indexOf(item);
+        if (at < 0) continue;
+        if (!latest) {
+          const refs = [], collected = grid.collectInstructions(refs);
+          latest = new Map(refs.map((entry, j) => [entry, collected[j]]));
+        }
+        if (equal(instructions[i], latest.get(item))) result.push([kind, at + 1, ...parts].join("."));
       } else if (Object.hasOwn(header, kind) && header[kind] === current[kind]) result.push(field);
     }
     return result;
@@ -133,7 +198,7 @@ function rxReadComparison(form, source, focus, equal) {
 
 // Use the normal validator and error list for both the preview and the explicit attempt.
 // Only an explicit action may move focus. F8 follows display order, never source order.
-function rxReadFocus(form, source, problems, rail, {available, validate, header, equal}) {
+function rxReadFocus(form, source, problems, rail, {available, equal}) {
   const grid = form.grid, tools = grid.count.parentNode;
   const next = el("button", "", "text-button rx-read-next", {type: "button", "aria-keyshortcuts": "F8 Shift+F8"});
   next.append(el("span", "次の未入力へ", "rx-read-long"), el("span", "未入力へ", "rx-read-short"));
@@ -141,7 +206,7 @@ function rxReadFocus(form, source, problems, rail, {available, validate, header,
   const bar = el("div", null, "rx-read-bar");
   tools.insertBefore(bar, grid.count);
   bar.append(grid.count, status, next);
-  let issues = [], applicable = null, cursor = null, back = null, marked = false;
+  let issues = [], cursor = null, back = null, marked = false;
   const focus = ({input, open}, trigger) => {
     if (!available() || !form.contains(input) || input.disabled) return;
     back = trigger || next;
@@ -149,7 +214,7 @@ function rxReadFocus(form, source, problems, rail, {available, validate, header,
     revealEditorField(input);
     if (open) open();
     else input.focus({preventScroll: true});
-    const target = open ? grid.prepInput : input;
+    const target = open ? grid.prepInput || grid.instructionInput : input;
     target?.scrollIntoView?.({block: "nearest", inline: "nearest"});
     label();
   };
@@ -180,20 +245,28 @@ function rxReadFocus(form, source, problems, rail, {available, validate, header,
     marked = true;
     problems.show(issues, {focus: false, jump: focus});
   };
-  const refresh = () => {
+  const refresh = (current, jump = false) => {
     if (marked) problems.clear();
     source.relocate();
-    issues = validate(applicable?.());
+    issues = current;
     const {drugs, header} = comparison.refresh();
-    const text = "要入力" + issues.length + "件" + (drugs ? "・差を確認" + drugs + "薬" : "") +
-      (header ? "・受付の変更" + header + "件" : "");
+    const rechecks = issues.filter(issue => issue.recheck).length, missing = issues.length - rechecks;
+    const total = "要入力" + issues.length + "件";
+    const difference = (drugs ? "・差を確認" + drugs + "薬" : "") + (header ? "・受付の変更" + header + "件" : "");
+    const breakdown = `不足${missing}件・再確認${rechecks}件`;
+    const text = total + (rechecks ? "（" + breakdown + "）" : "") + difference;
     if (status.getAttribute("aria-label") !== text) {
       status.setAttribute("aria-label", text);
+      status.dataset.missingCount = String(missing);
+      status.dataset.recheckCount = String(rechecks);
       const short = "要" + issues.length + "件" + (drugs + header ? "・差" + (drugs + header) + "件" : "");
-      status.replaceChildren(el("span", text, "rx-read-long"), el("span", short, "rx-read-short"));
+      status.replaceChildren(el("span", total + difference, "rx-read-long", rechecks ? [el("br"), breakdown] : null),
+        el("span", short, "rx-read-short", rechecks ? [el("br"), `不足${missing} 再確認${rechecks}`] : null));
     }
     label();
-    if (marked) mark();
+    if (marked || (jump && issues.length)) mark();
+    if (jump && issues.length) focus(issues[0]);
+    return issues.length > 0;
   };
   const move = reverse => {
     if (!available() || !issues.length || form.rxComposing) return;
@@ -221,16 +294,6 @@ function rxReadFocus(form, source, problems, rail, {available, validate, header,
     back = null;
     return true;
   };
-  const receive = (positions, fields, jump = false) => {
-    if (!jump && !applicable && !fields?.length) return false;
-    applicable = positions && fields?.length ? () => positions(fields) : null;
-    refresh();
-    if (jump && issues.length) {
-      if (!marked) mark();
-      focus(issues[0]);
-    }
-    return issues.length > 0;
-  };
   const review = () => {
     comparison.show();
     if (issues.length && !marked) mark();
@@ -243,5 +306,5 @@ function rxReadFocus(form, source, problems, rail, {available, validate, header,
     bar.remove();
     comparison.node.remove();
   };
-  return {refresh, key, receive, review, remove, next, capture: () => rxReadPositions(form, header, equal)};
+  return {refresh, key, review, remove, next};
 }

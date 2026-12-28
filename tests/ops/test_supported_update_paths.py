@@ -116,8 +116,8 @@ class _Objects:
         elif command == "merge-base":
             assert args == ["merge-base", "--is-ancestor", "HEAD", self.target]
         elif command == "cat-file":
-            if args[1:] == ["--batch"]:
-                return subprocess.CompletedProcess(args, 0, _batch_response(self.blobs, kw["input"]), b"")
+            if args[1:] in (["--batch-check"], ["--batch"]):
+                return subprocess.CompletedProcess(args, 0, _batch_response(self.blobs, kw["input"], args[1]), b"")
             if args[1] == "blob":
                 return subprocess.CompletedProcess(args, 0, self.blobs[args[2]], b"")
             ref, name = args[2].split(":", 1)

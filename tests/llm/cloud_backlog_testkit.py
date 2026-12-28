@@ -78,6 +78,7 @@ def carry_worker(tmp_path, monkeypatch):
     monkeypatch.setattr(extract_llm_runner, '_writer_current', extract_llm._writer_current)
     monkeypatch.setattr(extract_llm_selection, '_writer_current', extract_llm._writer_current)
     monkeypatch.setattr(extract_llm_source_contract, '_writer_current', extract_llm._writer_current)
+    # The synthetic worker must be eligible for both stored-message routes.
     cfg = {"semantic": {"judge": "jev"}, "cloud_llm": {"mode": "on", "project_ids": [1]}}
     monkeypatch.setattr(mcs_util, "load_config", lambda: (
         {"cloud_llm": {"mode": "off"}} if state.block == "mode" else cfg))

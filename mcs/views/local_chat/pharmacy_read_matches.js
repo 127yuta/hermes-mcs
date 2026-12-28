@@ -6,7 +6,10 @@ function rxMatchSummary(match, issued) {
   const reasons = {
     same_source: "交付日と処方元が同じ",
     same_institution: "交付日と医療機関が同じ（診療科は未確認）",
+    legacy_projection_only: "旧方式の照合値が一致" + (isDayValue(issued) && issued !== match.issued_on
+      ? `（今回の交付日 ${dayLabel(issued)} とは別日）` : ""),
     recent_source: "同じ処方元の処方（調剤日以前）",
+    later_dispensed: "紙の交付後に同じ処方元の手帳から登録",
     same_drugs: issued ? "交付日と薬が同じ" : "調剤日と同じ日に交付・薬が同じ",
     same_dispensed_on: "調剤日が同じ",
   };
@@ -19,7 +22,7 @@ function rxMatchSummary(match, issued) {
     .filter(([fields]) => fields.length).map(([fields, text]) => fields.join("・") + text);
   const dates = [match.date_basis === "issued" && "交付日 " + dayLabel(match.issued_on),
     match.dispensed_on && "調剤日 " + dayLabel(match.dispensed_on)].filter(Boolean);
-  const kind = match.kind === "dispensing" ? "調剤資料" : "処方";
+  const kind = match.kind === "dispensing" ? "調剤資料" : match.read_source_kind === "techo" ? "手帳から登録した処方" : "処方";
   const reason = Object.hasOwn(reasons, match.reason) ? reasons[match.reason] : "理由を確認できません";
   return el("span", null, "lookup-name",
     el("strong", dates.join(" ／ ") + "　" + rxSourceName(match)),
@@ -42,7 +45,7 @@ function rxMatchButton(patientId, data, current) {
   trigger.updateMatches = next => {
     const matches = Array.isArray(next?.matches) ? next.matches : [];
     const comparison = {matches, more: next?.more_matches, reading: Boolean(next?.record),
-      issued: Boolean(next?.record?.issued_on || next?.header?.issued_on)};
+      issued: next?.record?.issued_on || next?.header?.issued_on};
     trigger.hidden = !matches.length;
     trigger.textContent = matches.some(match => match?.conflict) ? "候補を確認" : "候補を見る";
     const valid = rxMatchScope(patientId, trigger, current);
@@ -87,7 +90,7 @@ function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, 
       const {signal, current: fresh} = reads.begin(active);
       view.replaceChildren(el("p", "処方を読み込んでいます…", "state-note", {role: "status"}));
       try {
-        const data = await api("hc/pharmacy/prescriptions", {patient: patientId, id: match.id}, {signal});
+        const data = await api("hc/pharmacy/prescriptions", {patient: patientId, id: match.id, actor: hc.actor}, {signal});
         if (!fresh()) return;
         const rx = data?.items?.[0];
         if (!Array.isArray(data?.items) || data.items.length !== 1 || rx?.patient_id !== patientId ||
@@ -98,6 +101,8 @@ function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, 
           return;
         }
         view.replaceChildren(rxReadView(rx));
+        if (match.read_source_kind === "techo") view.prepend(el("p",
+          "同じ処方なら新規登録は不要です。訂正する場合は入力を閉じ、処方履歴の「直す」を選んでください。", "hc-caution"));
       } catch {
         if (fresh()) view.replaceChildren(readProblem("処方を読み込めませんでした。", null, load, active));
       }
@@ -197,6 +202,7 @@ const RX_COMPARE_FIELDS = {
   usage: "用法",
   per_day: "1日回数",
   days: "日数",
+  split_number: "今回の分割調剤回",
   times: "頓用回数",
   unit: "単位",
   potency: "力価",
@@ -221,6 +227,33 @@ const RX_COMPARE_REASONS = {
   unit_conversion: "単位換算で一致",
   product_code: "薬品コード一致",
   usage_and_code: "用法とコード一致",
+  prescribed_only: "処方にのみ記載",
+  dispensed_only: "手帳にのみ記載",
+  ambiguous_target_mapping: "行の対応を特定できません",
+  status_mismatch: "指示の状態が異なります",
+  unconfirmed_processing: "加工の薬剤師確認が未完了",
+  unconfirmed_narcotic_pca: "麻薬PCAの薬剤師確認が未完了",
+  value_mismatch: "記載内容が異なります",
+  amount_mismatch: "数量が異なります",
+  concentration_mismatch: "濃度が異なります",
+  rate_mismatch: "流量が異なります",
+  weight_mismatch: "体重が異なります",
+  bolus_mismatch: "追加投与量が異なります",
+  component_set_mismatch: "構成薬の組み合わせが異なります",
+  component_mismatch: "構成薬の内容が異なります",
+  step_count_mismatch: "段階の数が異なります",
+  different_unit: "単位が異なります",
+  different_time_unit: "時間の単位が異なります",
+  different_basis: "量の基準が異なります",
+  different_rate_basis: "体重あたりの指定が異なります",
+  different_meaning: "数量の意味が異なります",
+  different_representation: "濃度の表し方が異なります",
+  invalid_number: "数値を確認できません",
+  invalid_quantity: "数量を確認できません",
+  invalid_amount: "量を確認できません",
+  invalid_rate: "流量を確認できません",
+  invalid_bolus: "追加投与量を確認できません",
+  invalid_concentration: "濃度を確認できません",
 };
 
 function rxCanConfirmDispensing(explicit = null) {
@@ -252,18 +285,70 @@ function rxFormatFieldValue(value) {
   return String(value);
 }
 
+// Single and linked reviews share the target positions and reasons. Never render raw instruction payloads.
+function rxDispensingInstructionItems(comparison, diffItems, sameItems) {
+  if (!comparison) return;
+  const before = diffItems.length;
+  const target = (side, label) => {
+    if (!side) return "";
+    const parts = (side.targets || []).map(({scope, number}) => {
+      if (scope === "prescription") return "全体";
+      if (!Number.isSafeInteger(number) || number < 1) return "対象未確認";
+      const names = {line: `${number}行目`, rp: `剤${number}`, group: `調製グループ${number}`, mix: `混合${number}`};
+      return Object.hasOwn(names, scope) ? names[scope] : "対象未確認";
+    });
+    return label + (["rp", "group", "mix"].includes(side.targets?.[0]?.scope) ? " " : "") + parts.join("・");
+  };
+  const why = reason => {
+    if (Object.hasOwn(RX_COMPARE_REASONS, reason)) return RX_COMPARE_REASONS[reason];
+    const state = reason?.match(/^unconfirmed_status_(\w+)$/)?.[1];
+    return Object.hasOwn(RX_IX_STATES, state) ? RX_IX_STATES[state] : "原本を確認してください";
+  };
+  for (const item of comparison.items || []) {
+    const kind = Object.hasOwn(RX_IX_KINDS, item.kind) ? "　" + RX_IX_KINDS[item.kind].split("（")[0] : "";
+    const where = [target(item.prescribed, "処方"), target(item.dispensed, "調剤")].filter(Boolean).join(" ／ ");
+    const row = lines => el("li", null, "", el("strong", "追加指示" + kind), where && `（${where}）`,
+      lines.map(text => el("div", text)));
+    const changed = [], same = [];
+    // Presence and ambiguous targets have an item-level reason and no axis payload.
+    const keys = new Set([...Object.keys(item.axes || {}), ...(item.changed_axes || []), ...(item.uncomparable_axes || [])]);
+    for (const key of keys) {
+      const axis = item.axes?.[key];
+      const name = rxInstructionAxes([key]);
+      const status = axis?.status || (item.changed_axes?.includes(key) ? "different" : "uncomparable");
+      if (status === "same") {
+        same.push(name);
+        continue;
+      }
+      // The item's reason describes just one axis when several fields differ.
+      const reason = axis?.reason || (keys.size === 1 ? item.reason : null);
+      changed.push(`${name} ${status === "different" ? "相違" : "比較不能"}（${why(reason)}）`);
+    }
+    if (!changed.length && item.status !== "same") changed.push(`要確認（${why(item.reason)}）`);
+    if (changed.length) diffItems.push(row(changed));
+    if (same.length || !changed.length) sameItems.push(row([same.length ? same.join("・") + " 一致" : "一致"]));
+  }
+  if (comparison.has_unresolved_paper) diffItems.push(el("li", "原本の追加指示に未確認の項目があります。"));
+  if (diffItems.length === before && comparison.status !== "same") {
+    diffItems.push(el("li", "追加指示の比較結果を原本で確認してください。"));
+  }
+}
+
 // Q18: 同一薬の朝夕・規格差・未照合・片側のみ・比較不能を差と未照合優先で示し、
 // 多対多の行対応を人が明示的に選択・修正できる比較エディタ。
-function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange = null} = {}) {
-  const rxLines = Array.isArray(previewData?.prescription?.lines) ? previewData.prescription.lines : [];
-  const sourceLines = Array.isArray(previewData?.source?.lines) ? previewData.source.lines : [];
-  const proposals = Array.isArray(previewData?.proposals) ? previewData.proposals : [];
+function rxDispensingDifferences(previewData) {
   const unmatched = Array.isArray(previewData?.unmatched) ? previewData.unmatched : [];
   const comparisons = Array.isArray(previewData?.comparisons) ? previewData.comparisons : [];
-  const root = el("div", null, "rx-reconcile-compare");
+  const root = el("div");
 
   // 1. 差と未照合を最初に見せ、一致項目は折りたたみにまとめる（色だけで示さない）。
   const diffItems = [], sameItems = [];
+  const split = previewData?.fields?.split_number;
+  if (split && split.prescription != null) {
+    const book = split.source != null ? `手帳は${split.source}回目` : "手帳に回数の記載なし";
+    const list = split.status === "same" ? sameItems : diffItems;
+    list.push(el("li", `分割調剤　処方は${split.prescription}回目 ／ ${book}`));
+  }
   for (const item of comparisons) {
     const label = `処方${item.prescription_position}行目 ↔ 調剤${item.source_position}行目`;
     const fields = item.fields || {};
@@ -282,6 +367,7 @@ function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange =
     if (changed.length) diffItems.push(el("li", `${label}：${changed.join("、")}`));
     if (same.length) sameItems.push(el("li", `${label}：${same.join("、")}`));
   }
+  rxDispensingInstructionItems(previewData?.instruction_comparison, diffItems, sameItems);
   for (const row of unmatched) {
     const side = row.source_position != null ? `調剤${row.source_position}行目` : `処方${row.prescription_position}行目`;
     const why = RX_UNMATCHED_REASONS[row.unmatched_reason] || row.unmatched_reason || "対応先なし";
@@ -300,6 +386,16 @@ function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange =
       el("ul", null, "hc-list", ...sameItems)));
   }
 
+  return root;
+}
+
+function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange = null} = {}) {
+  const rxLines = Array.isArray(previewData?.prescription?.lines) ? previewData.prescription.lines : [];
+  const sourceLines = Array.isArray(previewData?.source?.lines) ? previewData.source.lines : [];
+  const proposals = Array.isArray(previewData?.proposals) ? previewData.proposals : [];
+  const unmatched = Array.isArray(previewData?.unmatched) ? previewData.unmatched : [];
+  const differences = el("div", null, "", rxDispensingDifferences(previewData));
+  const root = el("div", null, "rx-reconcile-compare", differences);
   // 2. 多対多の行対応選択（左右／狭幅で縦積み）
   const seed = Array.isArray(initialPairs) && initialPairs.length ? initialPairs : [...proposals, ...unmatched];
   const checkedBySource = new Map();
@@ -356,6 +452,9 @@ function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange =
           `調剤 ${matchedFrom.join("・")}行目と対応` : "対応する調剤行なし（理由を選択してください）";
       }
     }
+  };
+  const changePairs = () => {
+    syncStates();
     onChange?.();
   };
 
@@ -377,7 +476,7 @@ function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange =
       const select = rxReasonSelects.get(line.position);
       if (select) select.value = propRxReason.get(line.position) || "";
     }
-    syncStates();
+    changePairs();
   };
 
   const guide = el("p", "処方と調剤資料の対応を1行ずつ確認してください。1対多・多対多は複数チェックできます。確定するまで保存しません。", "hc-quiet");
@@ -389,7 +488,8 @@ function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange =
   for (const line of rxLines) {
     const pos = line.position;
     const status = el("span", "", "hc-quiet");
-    const select = pickList(rxReasonChoices, rxUnmatched.get(pos) || "");
+    const select = pickList(rxReasonChoices);
+    select.value = rxUnmatched.get(pos) || "";
     select.name = `rx-unmatched-${pos}`;
     select.setAttribute("aria-label", `処方${pos}行目の対応先なしの理由`);
     select.onchange = () => onChange?.();
@@ -413,13 +513,14 @@ function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange =
     for (const rxLine of rxLines) {
       const box = el("input", null, "", {type: "checkbox", value: String(rxLine.position),
         checked: chosen.has(rxLine.position), name: `pair-${pos}-${rxLine.position}`});
-      box.onchange = syncStates;
+      box.onchange = changePairs;
       boxes.push(box);
       checks.append(el("label", null, "rx-reconcile-check", box,
         el("span", `処方${rxLine.position}行目（${rxLine.drug_name || "薬品"}）`)));
     }
     sourceBoxes.set(pos, boxes);
-    const select = pickList(sourceReasonChoices, sourceUnmatched.get(pos) || "");
+    const select = pickList(sourceReasonChoices);
+    select.value = sourceUnmatched.get(pos) || "";
     select.name = `source-unmatched-${pos}`;
     select.setAttribute("aria-label", `調剤${pos}行目の対応先なしの理由`);
     select.onchange = () => onChange?.();
@@ -474,7 +575,47 @@ function rxDispensingCompareEditor(previewData, {initialPairs = null, onChange =
     }
     return {pairs, errors};
   };
-  return {node: root, collect};
+  return {node: root, collect, differences};
+}
+
+// A link preview pages matched rows, but returns every unmatched reason on the first page.
+// The digest covers all pages. Never review a subset or substitute the original proposals.
+async function rxReconcileComparison(base, current) {
+  const request = body => hcPost("pharmacy/prescription.reconcile-preview", body, {quiet: true});
+  const invalid = () => {throw new Error("選んだ対応の比較結果を確認できません。もう一度照合してください。");};
+  const preview = await request(base);
+  if (!current()) return null;
+  if (preview?.action !== "link" || preview.patient_id !== base.patient_id ||
+      preview.patient_version !== base.expected_patient_version ||
+      preview.prescription?.prescription_id !== base.prescription_id ||
+      preview.prescription.version !== base.prescription_version ||
+      preview.source?.read_source_id !== (base.read_source_id ?? null) ||
+      preview.source.version !== (base.expected_version ?? null) ||
+      !Array.isArray(preview.unmatched) || !Array.isArray(preview.comparisons)) invalid();
+  if (!base.pairs) return preview;
+  if (!/^[0-9a-f]{64}$/.test(preview.digest)) invalid();
+
+  const key = row => JSON.stringify([row.source_position, row.prescription_position, row.unmatched_reason]);
+  const remaining = new Set(base.pairs.map(key));
+  for (const row of preview.unmatched) {
+    if (!row?.unmatched_reason || !remaining.delete(key(row))) invalid();
+  }
+  const count = remaining.size, comparisons = [];
+  let page = preview;
+  while (true) {
+    if (page?.action !== "link" || page.digest !== preview.digest || page.comparison_count !== count ||
+        !Array.isArray(page.comparisons) || (remaining.size && !page.comparisons.length)) invalid();
+    for (const row of page.comparisons) {
+      const fields = Object.values(row?.fields || {});
+      if (!fields.length || fields.some(field => !["same", "different", "unknown"].includes(field?.status)) ||
+          !remaining.delete(key(row))) invalid();
+      comparisons.push(row);
+    }
+    if (page.more_comparisons !== (remaining.size > 0)) invalid();
+    if (!remaining.size) return {...preview, comparisons, more_comparisons: false};
+    page = await request({...base, offset: comparisons.length, expected_digest: preview.digest});
+    if (!current()) return null;
+  }
 }
 
 // Q18: 既存処方を開く（純粋閲覧）・調剤資料として保留・既存処方へ照合記録・資料履歴からの解除/取消/復元を
@@ -497,11 +638,19 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
   const resendBtn = el("button", "同じ受付番号で再送", "button button-primary rx-reconcile-resend", {type: "button", hidden: true});
   const confirmPatient = patientUnknown ? el("input", null, "", {type: "checkbox", name: "patient_confirmed"}) : null;
 
+  const lockedControls = new Set();
   const setBusy = flag => {
     busy = flag;
-    const locked = busy || Boolean(pending);
-    for (const btn of controls.querySelectorAll("button")) btn.disabled = locked;
-    for (const ctrl of workspace.querySelectorAll("button, select, input")) ctrl.disabled = locked;
+    if (busy || pending) {
+      for (const ctrl of box.querySelectorAll("button, select, input")) {
+        if (!ctrl.disabled) lockedControls.add(ctrl);
+        ctrl.disabled = true;
+      }
+    } else {
+      // A matched row's reason selector was already disabled before the request.
+      for (const ctrl of lockedControls) ctrl.disabled = false;
+      lockedControls.clear();
+    }
     resendBtn.disabled = busy;
   };
 
@@ -589,7 +738,8 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
     return commit(pending.action, pending.payload, pending.at);
   };
 
-  const confirmAndSubmit = async ({action, base, preview, title, fields, description, accept, extraControls = []}) => {
+  const confirmAndSubmit = async ({action, base, preview, title, fields, description, accept, extraControls = [],
+      current = active}) => {
     if (!preview?.digest) {
       status.textContent = "確認ダイジェストを取得できませんでした。内容を見直してください。";
       return;
@@ -598,7 +748,7 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
       title, fields: [rxPatient(patientId), ...fields], description, controls: extraControls, accept,
       owner: owner || box,
     });
-    if (!accepted || !active()) return;
+    if (!accepted || !current()) return;
     const uuid = newRequestKey();
     if (!uuid) {
       status.textContent = "この端末では安全な受付番号を発行できないため記録できません。";
@@ -654,6 +804,13 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
   // 既存処方への照合（左右比較＋多対多行対応選択 → 確定 preview → 最終確認ダイアログ → 確定送信）
   const prescriptionMatches = (Array.isArray(matches) ? matches : match ? [match] : [])
     .filter(item => item && item.kind === "prescription" && Number.isSafeInteger(item.id) && Number.isSafeInteger(item.version));
+  const linkChecks = sectionRuntime({turn: 0}, "turn");
+  let picker = null;
+  const resetLink = () => {
+    linkChecks.cancel();
+    workspace.replaceChildren();
+    status.textContent = "";
+  };
 
   const openLinkEditor = async target => {
     if (busy || pending || !active() || !clinicalAllowed || !target) return;
@@ -662,44 +819,56 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
       confirmPatient?.focus();
       return;
     }
+    const selected = () => active() && (!picker || prescriptionMatches[Number(picker.value)] === target) &&
+      (!readId || !patientUnknown || confirmPatient.checked);
+    const opening = linkChecks.follow(selected);
     setBusy(true);
     status.textContent = "既存処方との比較を読み込んでいます…";
     try {
       const version = await resolvePatientVersion();
-      if (!active()) return;
+      if (!opening()) return;
       const base = basePayload("link", version, {prescription_id: target.id, prescription_version: target.version});
-      const preview = await hcPost("pharmacy/prescription.reconcile-preview", base, {quiet: true});
-      if (!active()) return;
-      setBusy(false);
+      const preview = await rxReconcileComparison(base, opening);
+      if (!preview || !opening()) return;
       status.textContent = "";
-      const editor = rxDispensingCompareEditor(preview, {initialPairs: Array.isArray(target.pairs) ? target.pairs : null});
       const issueNote = el("p", "", "hc-caution", {role: "alert"});
+      const editing = () => selected() && workspace.querySelector(".rx-reconcile-compare") === editor.node;
+      const changed = () => {
+        if (!editing()) return;
+        linkChecks.cancel();
+        issueNote.textContent = "";
+        status.textContent = "";
+        editor.differences.replaceChildren(el("p", "対応を変更しました。記録前にもう一度照合します。", "hc-quiet"));
+      };
+      const editor = rxDispensingCompareEditor(preview, {initialPairs: target.pairs, onChange: changed});
       const confirmBtn = el("button", "この対応を確認して記録へ", "button button-primary rx-reconcile-link-confirm", {
         type: "button",
         onclick: async () => {
-          if (busy || pending || !active()) return;
+          if (busy || pending || !editing()) return;
           const {pairs, errors} = editor.collect();
-          if (errors.length) {
-            issueNote.textContent = errors[0];
+          editor.differences.replaceChildren();
+          if (errors.length || !pairs.length) {
+            issueNote.textContent = errors[0] || "照合する行を確認してください。";
             return;
           }
+          const selection = JSON.stringify(pairs);
+          const current = linkChecks.follow(() => editing() && JSON.stringify(editor.collect().pairs) === selection);
           issueNote.textContent = "";
           setBusy(true);
           status.textContent = "確定内容を確認しています…";
           try {
             const latestVersion = await resolvePatientVersion();
-            if (!active()) return;
+            if (!current()) return;
             const checkedBase = basePayload("link", latestVersion, {
               prescription_id: target.id, prescription_version: target.version, pairs,
             });
-            const finalPreview = await hcPost("pharmacy/prescription.reconcile-preview", checkedBase, {quiet: true});
-            if (!active()) return;
-            setBusy(false);
+            const finalPreview = await rxReconcileComparison(checkedBase, current);
+            if (!finalPreview || !current()) return;
             status.textContent = "";
-            const pairSummary = el("ul", null, "hc-list", ...pairs.map(p => el("li",
-              p.source_position != null && p.prescription_position != null
-                ? `調剤${p.source_position}行目 ↔ 処方${p.prescription_position}行目`
-                : `${p.source_position != null ? `調剤${p.source_position}行目` : `処方${p.prescription_position}行目`}：${RX_UNMATCHED_REASONS[p.unmatched_reason] || p.unmatched_reason}`)));
+            editor.differences.replaceChildren(rxDispensingDifferences(finalPreview));
+            const matched = pairs.filter(p => !p.unmatched_reason);
+            const pairSummary = el("ul", null, "hc-list", ...matched.map(p => el("li",
+              `調剤${p.source_position}行目 ↔ 処方${p.prescription_position}行目`)));
             await confirmAndSubmit({
               action: "link", base: checkedBase, preview: finalPreview,
               title: "既存処方へ調剤資料を関連付けますか？",
@@ -713,27 +882,34 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
               ],
               description: "処方の内容や調剤作業は変更・追加しません。関連付け後も履歴から解除・確認できます。",
               accept: "この内容で関連付ける",
-              extraControls: [pairSummary],
+              extraControls: [rxDispensingDifferences(finalPreview), ...(matched.length ? [pairSummary] : [])], current,
             });
           } catch (error) {
-            if (!active()) return;
+            if (!current()) return;
             status.textContent = error?.message || "照合の確認に失敗しました。";
-            setBusy(false);
+          } finally {
+            if (active()) {
+              setBusy(false);
+              // A longer comparison may have pushed the opener below the viewport.
+              if (!pending && current() && document.activeElement === document.body) confirmBtn.focus();
+            }
           }
         },
       });
       const cancelBtn = el("button", "比較を閉じる", "text-button", {type: "button", onclick: () => {
-        if (!busy && !pending) workspace.replaceChildren();
+        if (!busy && !pending) resetLink();
       }});
       workspace.replaceChildren(
         el("div", null, "rx-reconcile-panel",
           el("h3", `処方ID ${target.id}（交付日 ${target.issued_on ? dayLabel(target.issued_on) : "不明"}）との照合`),
           editor.node, issueNote,
           el("div", null, "hc-inline", confirmBtn, cancelBtn)));
+      if (target.pairs?.length) changed();
     } catch (error) {
-      if (!active()) return;
+      if (!opening()) return;
       status.textContent = error?.message || "比較を読み込めませんでした。";
-      setBusy(false);
+    } finally {
+      if (active()) setBusy(false);
     }
   };
 
@@ -800,6 +976,7 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
   };
 
   if (confirmPatient && (holdAllowed || clinicalAllowed)) {
+    confirmPatient.onchange = resetLink;
     box.append(el("label", null, "rx-reconcile-patient-confirm", confirmPatient,
       el("span", "患者情報が未照合のため、原本で本人であることを確認しました")));
   }
@@ -817,8 +994,9 @@ function rxReconcileActions({patientId, patientVersion = null, getPatientVersion
       type: "button", onclick: () => openLinkEditor(prescriptionMatches[0]),
     }));
   } else if (clinicalAllowed && prescriptionMatches.length > 1) {
-    const picker = pickList(prescriptionMatches.map((m, i) => [String(i),
+    picker = pickList(prescriptionMatches.map((m, i) => [String(i),
       `処方ID ${m.id}（交付日 ${dayLabel(m.issued_on)}・${rxSourceName(m)}）`]), "0");
+    picker.onchange = resetLink;
     picker.setAttribute("aria-label", "照合先の既存処方");
     controls.append(picker, el("button", "選んだ処方と照合して記録", "button rx-reconcile-link", {
       type: "button",
@@ -867,25 +1045,22 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
 
   let items = [], revision = null, more = false;
 
-  const openDetail = (item, host, trigger) => {
+  const openDetail = (item, host, trigger, updateSummary) => {
     const detailRuntime = sectionRuntime({turn: 0}, "turn");
     const loadDetail = async () => {
       if (!active()) return;
-      const {signal, current: fresh} = detailRuntime.begin(active);
+      const {signal, current: fresh} = detailRuntime.begin(() => active() && host.isConnected && !host.hidden);
       host.replaceChildren(el("p", "調剤資料の詳細を読み込んでいます…", "hc-quiet", {role: "status"}));
       try {
-        const [detailData, rxListData] = await Promise.all([
-          api("hc/pharmacy/dispensing-sources", {patient: patientId, id: item.read_source_id}, {signal}),
-          clinicalAllowed && (item.state === "pending" || item.state === "stale")
-            ? api("hc/pharmacy/prescriptions", {patient: patientId}, {signal}).catch(() => ({items: []}))
-            : Promise.resolve({items: []}),
-        ]);
+        const detailData = await api("hc/pharmacy/dispensing-sources", {patient: patientId, id: item.read_source_id}, {signal});
         if (!fresh()) return;
         const record = detailData?.record;
         if (!record || record.read_source_id !== item.read_source_id || record.patient_id !== patientId) {
           host.replaceChildren(readProblem("調剤資料の詳細を照合できませんでした。", null, loadDetail, active));
           return;
         }
+        // A corrected prescription can invalidate a link without changing the source's version.
+        updateSummary(record);
         const detail = el("div", null, "rx-dispensing-detail");
         const lines = Array.isArray(record.lines) ? record.lines : [];
         detail.append(
@@ -895,7 +1070,8 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
         const versions = Array.isArray(record.versions) ? record.versions : [];
         const historyList = el("ol", null, "hc-list");
         for (const ver of versions) {
-          const stateText = RX_DISPENSING_STATES[ver.state] || ver.state;
+          const pastLink = ver.state === "linked" && (record.state !== "linked" || ver.version !== record.version);
+          const stateText = pastLink ? "当時の照合先" : RX_DISPENSING_STATES[ver.state] || ver.state;
           const reasonText = RX_DISPENSING_AUDIT_REASONS[ver.reason] || ver.reason || "";
           const rxRef = ver.prescription_id ? `処方ID ${ver.prescription_id}（第${ver.prescription_version}版）` : "";
           const actorName = ver.actor_staff_id ? staffLabel(ver.actor_staff_id) : "";
@@ -920,6 +1096,12 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
         }
         detail.append(el("h4", `版の履歴（${versions.length}件）`), historyList);
 
+        let rxListData;
+        if (clinicalAllowed && (record.state === "pending" || record.state === "stale")) {
+          rxListData = await api("hc/pharmacy/prescriptions", {patient: patientId}, {signal}).catch(() => null);
+          if (!fresh()) return;
+          if (!rxListData) detail.append(readProblem("照合先の処方を読み込めませんでした。", null, loadDetail, fresh));
+        }
         const rxCandidates = (rxListData?.items || [])
           .filter(rx => rx && rx.patient_id === patientId && rx.voided_at === null && rx.issued_on <= record.dispensed_on)
           .map(rx => ({kind: "prescription", id: rx.prescription_id, version: rx.version,
@@ -927,7 +1109,7 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
             institution: rx.institution || "", department: rx.department || ""}));
         detail.append(rxReconcileActions({
           patientId, patientVersion, getPatientVersion, source: record,
-          matches: (record.state === "pending" || record.state === "stale") ? rxCandidates : [],
+          matches: rxCandidates,
           canClinical: clinicalAllowed, isCurrent: active, owner: trigger,
           onDone: (saved, action) => {
             onChanged?.(saved, action);
@@ -940,6 +1122,7 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
       }
     };
     loadDetail();
+    return detailRuntime.cancel;
   };
 
   const render = () => {
@@ -949,29 +1132,38 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
       return;
     }
     const list = el("ol", null, "rx-dispensing-items");
-    for (const item of items) {
-      const stateLabel = RX_DISPENSING_STATES[item.state] || item.state;
-      const tone = item.state === "stale" ? "warn" : item.state === "linked" ? "done" :
-        item.state === "voided" ? "cancelled" : "info";
-      const badge = el("span", stateLabel, `chip chip-${tone}`);
-      const summaryText = `${dayLabel(item.dispensed_on)}　${rxSourceName({
-        institution: item.source_institution, department: item.source_department,
-      })}　調剤資料ID ${item.read_source_id}・第${item.version}版`;
+    for (const [index, item] of items.entries()) {
+      const badge = el("span", null, "", {role: "status"}), summary = el("strong");
+      const updateSummary = ({state, version}) => {
+        items[index] = {...item, state, version};
+        const tone = state === "stale" ? "warn" : state === "linked" ? "done" :
+          state === "voided" ? "cancelled" : "info";
+        badge.className = `chip chip-${tone}`;
+        badge.textContent = RX_DISPENSING_STATES[state] || state;
+        summary.textContent = `${dayLabel(item.dispensed_on)}　${rxSourceName({
+          institution: item.source_institution, department: item.source_department,
+        })}　調剤資料ID ${item.read_source_id}・第${version}版`;
+      };
+      updateSummary(item);
       const detailHost = el("div", null, "rx-dispensing-item-detail", {hidden: true});
       const toggle = el("button", "詳細・履歴を開く", "text-button rx-dispensing-open", {
         type: "button", "aria-expanded": "false",
       });
+      let cancelDetail;
       toggle.onclick = () => {
         if (!active()) return;
         const opening = detailHost.hidden;
         detailHost.hidden = !opening;
         toggle.setAttribute("aria-expanded", String(opening));
         toggle.textContent = opening ? "詳細・履歴を閉じる" : "詳細・履歴を開く";
-        if (opening) openDetail(item, detailHost, toggle);
-        else detailHost.replaceChildren();
+        if (opening) cancelDetail = openDetail(item, detailHost, toggle, updateSummary);
+        else {
+          cancelDetail?.();
+          detailHost.replaceChildren();
+        }
       };
       list.append(el("li", null, "rx-dispensing-item",
-        el("div", null, "hc-inline", badge, el("strong", summaryText), toggle),
+        el("div", null, "hc-inline", badge, summary, toggle),
         detailHost));
     }
     body.append(list);
@@ -1002,6 +1194,7 @@ function rxDispensingSourcesPanel({patientId, patientVersion = null, getPatientV
 
   reloadBtn.onclick = () => load(0);
   root.reload = () => load(0);
-  load(0);
+  // The caller mounts this panel synchronously. Wait for its connection before applying the scope guard.
+  Promise.resolve().then(root.reload);
   return root;
 }

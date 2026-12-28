@@ -105,10 +105,13 @@ def test_visit_set_includes_legacy_before_completion_without_changing_daily_outp
 
     row, = selected({11})
     assert (row["report_id"], row["document_id"], row["organization_id"]) == (old["report_id"], None, None)
+    assert row["visit_created_at"] == visit["created_at"]
     with pytest.raises(ValueError, match="project_not_allowed"):
         selected({12})
     assert selected(patient_id=world.pid + 1) == []
-    assert [r["visit_id"] for r in read(world)["items"]] == [other["visit_id"]]
+    daily = read(world)["items"]
+    assert [r["visit_id"] for r in daily] == [other["visit_id"]]
+    assert "visit_created_at" not in daily[0]
     for key in ("patient_id", "visit_id"):
         broken = {k: v for k, v in params.items() if k != key}
         with pytest.raises(ValueError, match="bad_request"):

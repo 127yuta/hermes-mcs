@@ -17,7 +17,10 @@ def attach_tasks(db, items, registry):
     for module in registry.modules:
         tasks = getattr(module.api, "visit_tasks", None)
         if tasks is not None:
-            tasks.attach(db, items)
+            kinds = visits.task_kinds(module)
+            owned = [row for row in items if row["kind"] in kinds]
+            if owned:
+                tasks.attach(db, owned)
     return items
 
 

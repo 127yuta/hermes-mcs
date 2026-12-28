@@ -3,7 +3,7 @@ import {EventEmitter} from "node:events";
 import {readFileSync} from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
-import {assetName, explain, observe, shows} from "./exercise.mjs";
+import {assetName, chatLabels, explain, observe, shows} from "./exercise.mjs";
 import {fromFiles} from "./site.mjs";
 import {release} from "./site_fixture.test.mjs";
 
@@ -22,6 +22,22 @@ test("a screen is expected from the release that introduced it", () => {
   assert.deepEqual(["v1.5.1", "v1.5.2", "HEAD"].map(tag => shows("narrowLayout", tag)), [false, true, true]);
   assert.deepEqual(["v1.5.2", "v1.5.3", "v1.10.0", "HEAD"].map(tag => shows("mcsChat", tag)), [false, true, true, true]);
   assert.deepEqual(["v1.5.1", "v1.5.2", "HEAD"].map(tag => shows("conversation", tag)), [false, true, true]);
+});
+
+test("the compact chat button keeps its full accessible name and the heading follows the release", () => {
+  const previous = chatLabels("v1.5.2");
+  assert.match("チャット", previous.button);
+  assert.doesNotMatch("MCS チャット", previous.button);
+  assert.doesNotMatch("MCSチャット", previous.button);
+  assert.equal(previous.heading, "チャット");
+
+  for (const release of ["v1.5.3", "HEAD"]) {
+    const chat = chatLabels(release);
+    assert.match("MCS チャット", chat.button);
+    assert.match("MCSチャット", chat.button);
+    for (const other of ["チャット", "MCS", "MCSチャットで投稿を見る"]) assert.doesNotMatch(other, chat.button);
+    assert.equal(chat.heading, "MCSチャット");
+  }
 });
 
 test("only plain requests for published files have a name", () => {

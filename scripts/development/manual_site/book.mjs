@@ -1,3 +1,5 @@
+import {repository} from "./intake.cjs";
+
 // Page order is also the reading order for the back and forward links.
 /** @type {Array<[string, string, Array<[string, string]>]>} */
 export const parts = [
@@ -47,7 +49,7 @@ export const pages = [...chapters, ...extras];
 // The reviewed set is documented in docs/screenshots/careboard/README.md.
 export {default as screens} from "./screens.json" with {type: "json"};
 
-export const repository = "https://github.com/127yuta/hermes-mcs";
+export {repository};
 export const guideLink = (id, commit) => `${repository}/blob/${commit ?? "main"}/docs/guides/${id}.md`;
 
 // Link each guide back to the steps that use it.

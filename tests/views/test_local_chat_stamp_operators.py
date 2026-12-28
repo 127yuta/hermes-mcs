@@ -67,6 +67,20 @@ class StampOperators(unittest.TestCase):
             self.assertEqual(req["expected_config_hash"], "a" * 64)
             self.assertTrue(req["human_confirmed"])
 
+    def test_readback_only_confirms_an_omitted_inactive_operator_with_a_complete_list(self):
+        self.assertTrue(self.view["all_local_operators_listed"])
+        self.cfg["stamps"]["operators"] = ["discord:private"]
+        api.read(self.h, "")
+        view = self.h._json.call_args.args[1]
+        self.assertTrue(view["all_local_operators_listed"])
+        self.assertEqual([r["staff_id"] for r in view["operators"]], [1, 2])
+        self.cfg["stamps"]["operators"].append("homecare:9999")
+        api.read(self.h, "")
+        incomplete = self.h._json.call_args.args[1]
+        self.assertFalse(incomplete["all_local_operators_listed"])
+        self.assertEqual(view["operators"], incomplete["operators"])
+        self.assertNotIn("homecare:", str(incomplete))
+
     def test_full_roster_includes_external_operators_without_exposing_their_identities(self):
         limit = api.stamp_contract.OPERATORS_MAX
         self.cfg["stamps"]["operators"] = [f"discord:synthetic-{i}" for i in range(limit - 1)] + ["homecare:3"]

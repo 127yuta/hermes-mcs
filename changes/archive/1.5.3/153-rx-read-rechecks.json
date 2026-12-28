@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "QRから読み取った処方の入力不足と再確認を区別",
+  "summary": "QRで読み取った処方で再確認が必要になると、要入力の総数の下に「不足」と「再確認」の内訳が表示されます。「用量を確認」と「前の指示を引き継ぐ」だけが残っているときは「不足0件」と表示します。",
+  "upgrade": "追加の設定は不要です。次の欄へ移る操作と、登録に必要な確認は変わりません。",
+  "details": [
+    "力価区分が読み取り時から空欄のままの場合や、手動で空欄にした場合は「不足」に数えます。",
+    "薬品の変更で入力済みの力価区分が消えた場合は「再確認」に数えます。",
+    "入力不足が0件でも、再確認が残っている間は登録できません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_lines.js",
+    "mcs/views/local_chat/pharmacy_read_focus.js",
+    "tests/views/local_chat_dom/suites/rx_read_focus.js"
+  ]
+}

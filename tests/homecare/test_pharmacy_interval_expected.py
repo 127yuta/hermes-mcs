@@ -72,8 +72,8 @@ def test_unreadable_directions_are_not_daily_courses(desk, stored):
         db.execute("UPDATE pharmacy_prescription_lines SET direction=? WHERE prescription_id=?", (stored, rid))
     finally:
         db.execute("PRAGMA ignore_check_constraints=OFF")
-    page = pharmacy_api._read_prescriptions(db, {"patient": str(pid), "previous": "1"}, None)
-    detail = pharmacy_api._read_prescriptions(db, {"patient": str(pid), "id": str(rid)}, None)
+    page = pharmacy_api.read(db, "prescriptions", {"patient": str(pid), "previous": "1"})
+    detail = pharmacy_api.read(db, "prescriptions", {"patient": str(pid), "id": str(rid)})
     for item in (page["items"][0], detail["items"][0], rx.effective_for_patient(db, pid)[0]):
         unreadable = item["lines"][0]
         assert unreadable["direction"] is None and unreadable["unreadable_direction"] is True

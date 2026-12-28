@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "意味解析の判定先と外部への送信条件を設定時に確認できます",
+  "summary": "Jev のキーがなく、判定先と動作モードを指定していない場合は、この Mac で判定することと外部 Jev が未導入であることを保存前に表示します。ローカルで実行できる抽出の監査に、Jev のキー登録は求めません。",
+  "upgrade": "設定の変更は不要です。判定先と動作モードの明示設定、費用上限、送信の承認条件は変わりません。",
+  "details": [
+    "環境診断では、動作モードの停止理由と判定先、監査の可否を同じ設定の読み取り結果から確認します。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": [
+    "mcs/ops/setup/setup_wizard.py",
+    "mcs/ops/diagnostics/environment_diagnostics.py",
+    "mcs/semantic/semantic_policy.py"
+  ]
+}

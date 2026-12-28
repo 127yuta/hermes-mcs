@@ -1314,7 +1314,7 @@ def _context_derived_summaries(db, message, rows, cfg, *, proof_state=None,
 def _semantic_summary_config(db, cfg, pid, root):
     """The active semantic config when semantic summaries may be read for this root, else None."""
     # Both modes default to assist. Only an explicit pair can pass the send gate,
-    # so other borrowed reads need not resolve the local judge's active model.
+    # so other reads, including recheck previews, need not resolve the local model.
     block = cfg.get("semantic") if isinstance(cfg, dict) else None
     if not isinstance(block, dict) or block.get("mode") != "enforce" or block.get("summary_mode") != "enforce":
         return None

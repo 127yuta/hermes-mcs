@@ -172,10 +172,11 @@ def _seed(db, actor, patient_id, facility_id, text):
                                actor=actor)
     absence = absences.create(db, {"patient_id": patient_id, "kind": "hospital", "started_on": TODAY, "note": text},
                               actor=actor)["absence_id"]
-    # Keep today's one planned visit per patient, even when the test runs on Monday.
+    # Keep the weekly series off TODAY so each patient has exactly one planned visit on TODAY on every weekday.
     next_weekday = (date.fromisoformat(TODAY).weekday() + 1) % 7
     series.create(db, REGISTRY, {"patient_id": patient_id, "kind": "pharmacy.home_visit", "staff_id": actor,
-                                 "rule": "weekly", "weekday": next_weekday, "start_date": TODAY, "note": text}, actor=actor)
+                                 "rule": "weekly", "weekday": next_weekday, "start_date": TODAY, "note": text},
+                  actor=actor)
     coverages.create(db, {"patient_id": patient_id, "kind": "medical", "started_on": TODAY, "confirmed_on": TODAY,
                           "confirmed_method": "card", "note": text}, actor=actor)
     organization = organizations.create(db, {"name": "合成医院", "kind": "medical", "phone": "000"},

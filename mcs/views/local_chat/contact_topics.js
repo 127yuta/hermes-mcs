@@ -14,7 +14,7 @@ function topicStaff(row) {
 }
 function topicHandoffButtons(context, container = null) {
   const actions = [];
-  for (const mod of Object.values(hc.modules || {})) {
+  for (const mod of hc.enabledModules()) {
     const provided = mod?.contactTopicHandoffs?.(context);
     if (Array.isArray(provided)) actions.push(...provided);
   }

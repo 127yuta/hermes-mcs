@@ -1563,37 +1563,6 @@ def test_homecare_link_audit_uses_the_ledger_id_parser_and_never_marks_rejection
 
 
 def test_register_script_is_served_and_never_builds_html():
-    assert chat.FILES["homecare.js"][0] == "homecare.js"
-    assert chat.FILES["patient_sheet.js"][0] == "patient_sheet.js"
-    assert chat.FILES["patient_coverages.js"][0] == "patient_coverages.js"
-    assert chat.FILES["patient_register.js"][0] == "patient_register.js"
-    assert chat.FILES["clinical.js"][0] == "clinical.js"
-    assert chat.FILES["patient_profile.js"][0] == "patient_profile.js"
-    assert chat.FILES["visit_memos.js"][0] == "visit_memos.js"
-    assert chat.FILES["visit_audio.js"][0] == "visit_audio.js"
-    assert chat.FILES["series.js"][0] == "series.js"
-    assert chat.FILES["absences.js"][0] == "absences.js"
-    assert chat.FILES["coordination.js"][0] == "coordination.js"
-    assert chat.FILES["organizations.js"][0] == "organizations.js"
-    assert chat.FILES["relationships.js"][0] == "relationships.js"
-    assert chat.FILES["patient_files.js"][0] == "patient_files.js"
-    assert chat.FILES["state_actions.js"][0] == "state_actions.js"
-    assert chat.FILES["patient_visits.js"][0] == "patient_visits.js"
-    assert chat.FILES["facility_residents.js"][0] == "facility_residents.js"
-    assert chat.FILES["facilities.js"][0] == "facilities.js"
-    assert chat.FILES["round_planner.js"][0] == "round_planner.js"
-    assert chat.FILES["office_screens.js"][0] == "office_screens.js"
-    assert chat.FILES["staff.js"][0] == "staff.js"
-    assert chat.FILES["urgent.js"][0] == "urgent.js"
-    assert chat.FILES["suggestions.js"][0] == "suggestions.js"
-    assert chat.FILES["schedule_checks.js"][0] == "schedule_checks.js"
-    assert chat.FILES["office_status.js"][0] == "office_status.js"
-    assert chat.FILES["monthly_outputs.js"][0] == "monthly_outputs.js"
-    assert chat.FILES["recipient_output.js"][0] == "recipient_output.js"
-    assert chat.FILES["statistics.js"][0] == "statistics.js"
-    assert chat.FILES["meetings.js"][0] == "meetings.js"
-    assert chat.FILES["record_forms.js"][0] == "record_forms.js"
-    assert chat.FILES["schedule.js"][0] == "schedule.js"
     for asset in ("visit_map.js", "visit_route.js", "pharmacy_routes.js", "map_settings.js", "visit_map.css"):
         assert chat.FILES[asset][0] == asset
         contents = (chat.ASSETS / asset).read_text()
@@ -1601,8 +1570,21 @@ def test_register_script_is_served_and_never_builds_html():
                                                         "http://", "https://", "sendBeacon", "XMLHttpRequest")), asset
     map_script = (chat.ASSETS / "visit_map.js").read_text()
     assert "© OpenStreetMap contributors" in map_script and "Open Database License" in map_script
-    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "link_intake.js", "patient_tags.js", "patient_sheet.js", "patient_coverages.js", "patient_register.js", "resident_session.js", "schedule.js", "editor_drafts.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "visit_audio.js", "visit_transcript.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_workflows.js", "contact_topics.js", "contacts.js", "received_documents.js", "communications.js", "state_actions.js", "month_calendar.js", "visit_companions.js", "patient_visits.js", "visit_run.js", "facility_residents.js", "facility_sheet.js", "facilities.js", "round_planner.js", "office_screens.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "office_calendar.js", "document_adaptations.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js"))
-    js += (chat.ASSETS / "homecare_registry.js").read_text()
+    core_scripts = (
+        "homecare_registry.js", "app_runtime.js", "homecare.js", "link_intake.js", "patient_tags.js",
+        "patient_sheet.js", "patient_coverages.js", "patient_register.js", "resident_session.js", "schedule.js",
+        "editor_drafts.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js",
+        "visit_audio.js", "visit_transcript.js", "series.js", "absences.js", "coordination.js",
+        "organizations.js", "relationships.js", "patient_files.js", "patient_workflows.js", "contact_topics.js",
+        "contacts.js", "received_documents.js", "communications.js", "state_actions.js", "month_calendar.js",
+        "visit_companions.js", "patient_visits.js", "visit_run.js", "facility_residents.js", "facility_sheet.js",
+        "facilities.js", "round_planner.js", "office_screens.js", "staff.js", "urgent.js", "suggestions.js",
+        "schedule_checks.js", "office_status.js", "office_calendar.js", "document_adaptations.js",
+        "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js",
+    )
+    for name in core_scripts:
+        assert chat.FILES[name][0] == name
+    js = "".join((chat.ASSETS / name).read_text() for name in core_scripts)
     assert "innerHTML" not in js and "localStorage" not in js and "sessionStorage" not in js
     # the staff session is an HttpOnly cookie: it must ride same-origin requests (and only those)
     kit = (chat.ASSETS / "ui_kit.js").read_text()
@@ -1614,7 +1596,7 @@ def test_register_script_is_served_and_never_builds_html():
     assert '"application/octet-stream" : "application/json", "X-MCS-CSRF": csrf' in kit
     assert 'referrerPolicy: "no-referrer"' in kit and 'redirect: "error"' in kit
     assert "pharmacist" not in js, "the core screen must read occupation codes from api/hc/meta"
-    pharmacy_scripts = ("patient_evidence_search.js", "pharmacy_parts.js", "pharmacy_flow.js", "pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_prep.js", "pharmacy_defaults.js", "pharmacy_scan.js", "pharmacy_read_matches.js", "pharmacy_read_review.js", "pharmacy_read_focus.js", "pharmacy_registration.js", "pharmacy_editor.js", "pharmacy_receipts.js", "pharmacy_outcomes.js", "pharmacy_inquiries.js", "pharmacy_residuals.js", "pharmacy_matching.js", "pharmacy_history.js", "pharmacy_drug_timeline.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_brief_digest.js", "pharmacy_discharge.js", "pharmacy_problems.js", "pharmacy_symptoms.js", "pharmacy_previsit.js", "pharmacy_visit_run.js", "pharmacy_visit_choices.js", "pharmacy_record_checklist.js", "pharmacy_chart_copy.js", "pharmacy_report_outputs.js", "pharmacy_conversation.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_report_set.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "pharmacy_dispensing.js", "pharmacy_care_reviews.js", "pharmacy_visit_tasks.js",
+    pharmacy_scripts = ("patient_evidence_search.js", "pharmacy_parts.js", "pharmacy_flow.js", "pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_schedule_fields.js", "pharmacy_infusion_fields.js", "pharmacy_preparation_fields.js", "pharmacy_prep.js", "pharmacy_defaults.js", "pharmacy_scan.js", "pharmacy_read_matches.js", "pharmacy_read_review.js", "pharmacy_read_focus.js", "pharmacy_registration.js", "pharmacy_editor.js", "pharmacy_receipts.js", "pharmacy_outcomes.js", "pharmacy_inquiries.js", "pharmacy_residuals.js", "pharmacy_matching.js", "pharmacy_history.js", "pharmacy_drug_timeline.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_brief_digest.js", "pharmacy_discharge.js", "pharmacy_problems.js", "pharmacy_symptoms.js", "pharmacy_previsit.js", "pharmacy_visit_run.js", "pharmacy_visit_choices.js", "pharmacy_record_checklist.js", "pharmacy_chart_copy.js", "pharmacy_report_outputs.js", "pharmacy_conversation.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_report_set.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "pharmacy_dispensing.js", "pharmacy_care_reviews.js", "pharmacy_visit_tasks.js",
                         "pharmacy_interventions.js", "pharmacy_life.js", "pharmacy_visit_effort.js",
                         "pharmacy_onsite_checks.js", "pharmacy_visit_handoff.js", "pharmacy_home_observations.js",
                         "pharmacy_life_timeline.js", "pharmacy_wishes.js", "pharmacy_rounds.js",

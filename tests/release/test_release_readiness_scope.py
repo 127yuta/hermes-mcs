@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/development"))
 import release_readiness_scope as scope  # noqa: E402
@@ -16,6 +17,54 @@ TEST = "tests/test_sample.py"
 CHANGE = "changes/archive/1.6.0/item.json"
 VERSION = "1.6.0"
 DATE = "2026-10-01T00:00:00Z"
+
+
+def history_reference(number, kind="Issue"):
+    path = "issues" if kind == "Issue" else "pull"
+    return {"__typename": kind, "number": number, "url": f"https://github.com/127yuta/machisoi/{path}/{number}"}
+
+
+class HistoricalReferenceTest(unittest.TestCase):
+    subjects = (b"Merge pull request #12 from fixture/example\n"
+                b"fix: repeated issue (#13)\nfix: another reference (#13)\n"
+                b"feat: squash (#14)\nfix: same number as merge (#12)\n")
+
+    def required(self, rows, *, issues=None, pulls=None):
+        blockers = set()
+        with patch.object(scope.git, "_run", return_value=self.subjects):
+            required = scope._historical_pulls(Path("."), "a" * 40, "b" * 40, rows,
+                                                issues or {}, pulls or {}, blockers)
+        return required, blockers
+
+    def test_only_verified_issue_suffixes_are_removed(self):
+        issue = history_reference(13)
+        self.assertEqual(self.required([], issues={13: issue}), ({12, 13, 14}, set()))
+        self.assertEqual(self.required([issue, history_reference(14, "PullRequest")]), ({12, 14}, set()))
+        self.assertEqual(self.required([issue], issues={13: {"number": 13}}), ({12, 14}, set()))
+        self.assertEqual(self.required([history_reference(12, "PullRequest")]), ({12, 13, 14}, set()))
+
+    def test_ambiguous_or_contradictory_type_evidence_never_hides_a_pr(self):
+        issue = history_reference(13)
+        for rows in (
+            None, {}, [None], [issue, issue], [issue, history_reference(13, "PullRequest")],
+            [history_reference(12)], [history_reference(15)], [dict(issue, number=True)],
+            [dict(issue, number="13")], [dict(issue, number=14)], [dict(issue, __typename="PullRequest")],
+            [dict(issue, __typename="unknown")], [dict(issue, pull_request={})], [{"number": 13}],
+            [dict(issue, url="https://github.com/other/machisoi/issues/13")],
+            [dict(issue, url=issue["url"] + "?redirect=1")], [dict(issue, url=history_reference(13, "PullRequest")["url"])],
+        ):
+            with self.subTest(rows=rows):
+                required, blockers = self.required(rows)
+                self.assertTrue(blockers)
+                self.assertEqual(required, {12, 13, 14})
+        for rows, issues, pulls in (
+            ([issue], {}, {13: {"number": 13}}),
+            ([issue], {13: {"number": 13, "pull_request": {}}}, {}),
+            ([issue], {13: {"number": 13, "__typename": "PullRequest"}}, {}),
+            ([history_reference(13, "PullRequest")], {13: {"number": 13}}, {}),
+        ):
+            self.assertEqual(self.required(rows, issues=issues, pulls=pulls),
+                             ({12, 13, 14}, {"scope_history_unverified"}))
 
 
 class ReleaseReadinessScopeTest(unittest.TestCase):
@@ -56,8 +105,8 @@ class ReleaseReadinessScopeTest(unittest.TestCase):
             (cls.repo / path).parent.mkdir(exist_ok=True, parents=True)
             (cls.repo / path).write_text(body)
         cls.sha = snapshot("-p", cls.base)
-        merged = snapshot("-p", cls.sha, subject="Merge pull request #12 from fixture/example")
-        cls.omitted = snapshot("-p", merged, subject="feat: 合成例 (#13)")
+        cls.merged = snapshot("-p", cls.sha, subject="Merge pull request #12 from fixture/example")
+        cls.omitted = snapshot("-p", cls.merged, subject="feat: 合成例 (#13)")
         (cls.repo / CODE).unlink()
         (cls.repo / "changes/test.json").write_text(json.dumps(change | {"refs": ["no-such-file.py"]}))
         cls.bad_sha = snapshot("-p", cls.sha)
@@ -93,6 +142,21 @@ class ReleaseReadinessScopeTest(unittest.TestCase):
         empty = dict(self.facts, issues=[], reviews=[], pulls=[])
         self.assertIn("scope_inventory_empty", self.check(empty)["blockers"])
 
+    def test_historical_issue_neither_requires_current_review_nor_resolves_a_current_link(self):
+        for row in self.facts["reviews"] + self.facts["claims"]:
+            row["candidate_sha"] = self.omitted
+        self.facts["reviews"][0]["verification"]["head_sha"] = self.omitted
+        self.facts["historical_references"] = [history_reference(13)]
+        self.assertEqual(self.check(sha=self.omitted)["missing_pulls"], [12])
+        self.facts["pulls"].append({"number": 12, "merged_at": DATE, "merge_commit_sha": self.merged, "body": ""})
+        report = self.check(sha=self.omitted)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual([row["number"] for row in report["issues"]], [10])
+        self.assertEqual(report["pulls"], [11, 12])
+        self.assertNotIn("https://github.com", json.dumps(report))
+        self.facts["pulls"][-1]["body"] = "Closes #13"
+        self.assertIn("scope_linked_issue_missing", self.check(sha=self.omitted)["blockers"])
+
     def test_fixed_candidate_and_filtered_report(self):
         self.facts["issues"][0]["body"] += "合成の自由記述\n"
         self.facts["pulls"][0]["body"] += "合成の自由記述\n"
@@ -116,13 +180,22 @@ class ReleaseReadinessScopeTest(unittest.TestCase):
     def test_open_candidate_pull_and_local_issue_urls(self):
         self.facts["pulls"][0] = {
             "number": 11, "state": "open", "head": {"sha": self.sha},
-            "body": "Fixes https://github.com/127yuta/hermes-mcs/issues/10\n"
+            "body": "Fixes https://github.com/127yuta/machisoi/issues/10\n"
                     "Related: other/project#52\nCloses yusuketakuma/hermes-mcs#12",
         }
         result = self.check()
         self.assertEqual(result["pulls"], [11])
         self.assertEqual(result["issues"][0]["pulls"], [{"number": 11, "link": "closes"}])
         self.assertIn("scope_linked_issue_missing", result["blockers"])
+
+    def test_repository_rename_preserves_issue_links_only_in_this_project(self):
+        for path in ("127yuta/machisoi", "127yuta/hermes-mcs", "yusuketakuma/hermes-mcs"):
+            with self.subTest(path=path):
+                self.facts["pulls"][0]["body"] = (
+                    f"Fixes {path}#10\nRelated: other/machisoi#42\nCloses 127yuta/hermes-mcs-other#43")
+                result = self.check()
+                self.assertEqual(result["issues"][0]["pulls"], [{"number": 11, "link": "closes"}])
+                self.assertNotIn("scope_linked_issue_missing", result["blockers"])
 
     def test_proof_must_match_current_issue_candidate_and_test(self):
         for fields, expected in [

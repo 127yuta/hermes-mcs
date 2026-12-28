@@ -372,6 +372,131 @@ def test_r08_generic_one_line_to_two_strengths_dispensed():
     assert comp["rows"][1]["status"] == "dispensed_only"
 
 
+def _split_registration():
+    # 同じ薬が別の剤にもあり、最初の行は薬名を持たずレセプトコードだけ。
+    parsed = paper_rx.parse_rx(raw([
+        *HEAD, "52,5081224", "62,1", "63,3,1", "64,2",
+        "101,1,1,,42", "102,1,14,42", RP[1], RP[2],
+        "281,1,1,1,3,後発品変更不可,", "281,1,1,2,8,先発医薬品患者希望,",
+        "201,1,2,1,2,690000002,合成薬B錠５ｍｇ,2,1,錠",
+        "101,2,1,,30", "102,2,10,30", "111,2,1,,１日１回朝食後　服用,1",
+        "201,2,1,1,2,690000001,合成薬A錠５ｍｇ,1,1,錠",
+    ]))
+    known = origin.lookup({"690000001", "690000002"})
+    record = paper_rx.build(parsed, parsed["patient"], known, {})["drafts"][0]["record"]
+    values = {key: record[key] for key in ("issued_on", "institution", "department", "prescriber", "lines")}
+    return {**values, "paper_origin": lifecycle.extract_paper_origin(parsed)}
+
+
+def test_r06_r08_only_current_registered_paper_fields_change_the_comparison(tmp_path):
+    with closing(connect(tmp_path / "homecare.db")) as db:
+        actor, pid = staff_and_patient(db)
+        values = {"patient_id": pid, **_split_registration()}
+        preview = prescriptions.draft(db, values)
+        saved = prescriptions.create(db, values, actor=actor, expected_digest=preview["digest"])
+        rid, original = saved["prescription_id"], saved["paper_origin"]
+        for field in (None, "expires_on", "split", "change_restrictions", "split_current", "restore"):
+            current = deepcopy(original)
+            if field == "expires_on":
+                current["expires_on"] = "2026-12-25"
+            elif field == "split":
+                current["split"]["current"] = 2
+            elif field == "change_restrictions":
+                current["lines"][0]["change_restrictions"] = []
+            elif field == "split_current":
+                current["lines"][2]["split_current"] = 7
+            if field is not None:
+                edit = {"paper_origin": current}
+                preview = prescriptions.draft(db, edit, prescription_id=rid, expected_version=saved["version"])
+                saved = prescriptions.update(db, rid, edit, expected_version=saved["version"],
+                                             expected_digest=preview["digest"], actor=actor)
+            for view in (preview["three_layer"], prescriptions.three_layer_view(db, rid)):
+                paper, registered = (view["layers"][key] for key in ("paper_origin", "registered"))
+                assert paper["header"]["split"] == {"total": 3, "current": 1}
+                assert paper["lines"][0]["change_restrictions"] == ["generic_prohibited"]
+                assert paper["lines"][2]["split_current"] == 10
+                for key in ("expires_on", "residual_instruction", "split", "refill_count"):
+                    assert registered["header"][key] == current[key]
+                for actual, expected in zip(registered["lines"], current["lines"], strict=True):
+                    for key in ("origin_key", "change_restrictions", "brand_preference", "split_current", "split_total"):
+                        assert actual[key] == expected[key]
+                assert registered["lines"][2]["days"] == 10
+                assert registered["lines"][0]["usage_code"] == "1012040400000000"
+                diff = view["comparisons"]["origin_vs_registered"]
+                assert diff["recheck_required"] is (field in ("split", "change_restrictions", "split_current"))
+                if field in (None, "expires_on", "restore"):
+                    assert not diff["affected_targets"]
+                elif field == "split":
+                    change, = diff["affected_targets"]
+                    assert change["field"] == "split" and change["original"] == original["split"]
+                    assert change["revised"] == {"total": 3, "current": 2}
+                else:
+                    change, = diff["affected_targets"]
+                    assert change["origin_key"] == ("1:1" if field == "change_restrictions" else "2:1")
+                    assert change["changed_fields"] == [field]
+            if field == "split":
+                voided = prescriptions.void(db, rid, "entry_error", "", expected_version=saved["version"], actor=actor)
+                saved = prescriptions.restore(db, rid, "合成の復元", expected_version=voided["version"], actor=actor)
+                view = prescriptions.three_layer_view(db, rid)
+                assert view["layers"]["registered"]["header"]["version"] == saved["version"]
+                assert view["layers"]["registered"]["header"]["split"] == current["split"]
+                assert view["comparisons"]["origin_vs_registered"]["recheck_required"]
+        assert lifecycle.original_paper_origin(db, rid) == original
+
+
+def test_r08_registered_instructions_stay_with_the_target_drug_and_preserve_actual_edits():
+    record = _split_registration()
+    original = deepcopy(record["paper_origin"])
+    first, second, third = record["lines"]
+    record["lines"] = [second, first, third]
+    view = lifecycle.three_layer_view(original, record, None)
+    assert not view["comparisons"]["origin_vs_registered"]["recheck_required"]
+    lines = view["layers"]["registered"]["lines"]
+    assert [row["origin_key"] for row in lines] == ["1:2", "1:1", "2:1"]
+    assert [row["change_restrictions"] for row in lines] == [[], ["generic_prohibited"], []]
+    added = {**second, "drug_code": "690000012", "drug_name": "合成後発錠５ｍｇ"}
+    record["lines"] = [added, first, second, third]
+    view = lifecycle.three_layer_view(original, record, None)
+    change, = view["comparisons"]["origin_vs_registered"]["affected_targets"]
+    assert change["status"] == "added" and change["drug_name"] == added["drug_name"]
+    assert view["layers"]["registered"]["lines"][0]["split_current"] is None
+
+    record["lines"] = [first, second, third]
+    first["dosage"]["amount"] = "3"
+    first["days"] = None
+    first["direction"]["code"] = "0X0XXXXXXXXX0000"
+    view = lifecycle.three_layer_view(original, record, None)
+    changed, = view["comparisons"]["origin_vs_registered"]["affected_targets"]
+    assert changed["origin_key"] == "1:1" and changed["changed_fields"] == ["amount", "days", "usage_code"]
+    assert record["paper_origin"] == original
+
+
+def test_r08_missing_or_ambiguous_registration_never_borrows_the_original_instructions():
+    record = _split_registration()
+    paper = record.pop("paper_origin")
+    legacy = lifecycle.three_layer_view(paper, record, None)
+    assert legacy["layers"]["registered"]["header"]["split"] is None
+    assert legacy["layers"]["registered"]["lines"][0]["change_restrictions"] == []
+    assert legacy["comparisons"]["origin_vs_registered"]["recheck_required"]
+    record["paper_origin"] = deepcopy(paper)
+    record["paper_origin"]["split"] = None
+    first, second, third = record["lines"]
+    other = {**first, "drug_code": "690000012", "drug_name": "合成後発錠５ｍｇ"}
+    # 先頭の剤を削除して残りを繰り上げても、同一薬・別用法の指示を転用しない。
+    renumbered = {**third, "rp_no": 1}
+    for lines in ([other, second, third], [{**first, "drug_code": None}, second, third],
+                  [first, first, third], [renumbered]):
+        view = lifecycle.three_layer_view(paper, {**record, "lines": lines}, None)
+        registered = view["layers"]["registered"]
+        assert registered["header"]["split"] is None
+        assert registered["lines"][0]["drug_code"] == (lines[0]["drug_code"] or "")
+        assert registered["lines"][0]["split_current"] is None
+        assert not any(row["change_restrictions"] or row["brand_preference"] for row in registered["lines"])
+        assert view["comparisons"]["origin_vs_registered"]["recheck_required"]
+        assert view["comparisons"]["origin_vs_registered"]["impact_summary"]["drug"]
+    assert lifecycle.three_layer_view(None, record, None)["comparisons"]["origin_vs_registered"] is None
+
+
 # ---------------------------------------------------------------------------
 # R09 (#1629): 紙の合成印刷仕様（check_pharmacy_qr連携）と両形式の通し検証
 # ---------------------------------------------------------------------------
@@ -607,9 +732,11 @@ def test_r06_0080_persistence_old_client_guard_copy_non_duplication_and_x03_sche
         preview = prescriptions.draft(db, values, read=verified)
         assert preview["paper_origin"]["expires_on"] == "2026-12-24"
         assert preview["three_layer"]["layers"]["paper_origin"]["present"] is True
+        assert not preview["three_layer"]["comparisons"]["origin_vs_registered"]["recheck_required"]
         with store.transaction(db):
             saved = prescriptions.create_tx(db, values, actor=actor, read=verified, expected_digest=preview["digest"])
         rid = saved["prescription_id"]
+        assert not prescriptions.three_layer_view(db, rid)["comparisons"]["origin_vs_registered"]["recheck_required"]
         assert saved["paper_origin"]["expires_on"] == "2026-12-24"
         assert saved["paper_origin"]["split"] == {"total": 3, "current": 1}
         assert saved["paper_origin"]["refill_count"] == 2

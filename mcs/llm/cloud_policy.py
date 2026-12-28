@@ -696,17 +696,18 @@ def _backlog_window(cfg, key, now):
     return until is not None and (time.time() if now is None else now) < until_epoch(until)
 
 
-def semantic_kept_local(cfg):
-    """Whether the effective judge keeps every semantic phase off the cloud.
+def semantic_kept_local(cfg, *, root=None):
+    """Whether this installation's effective judge keeps every phase off the cloud.
 
-    Live admission and dispatch share this check. Settings-only estimates and
-    historical contracts must remain independent of credential changes."""
+    Send, worker and estimate decisions share this check. The cloud contract
+    (semantic_planned) is independent of the judge. A judge change can still
+    change the processing generation used to match stored answers."""
     import semantic_policy
     block = cfg.get("semantic", {}) if isinstance(cfg, dict) else None
     if not isinstance(block, dict):
         return False
     # Only an implicit judge and mode depend on the installation's Jev key.
-    present = "judge" not in block and "mode" not in block and semantic_policy.runtime_key_present(cfg, None)
+    present = "judge" not in block and "mode" not in block and semantic_policy.runtime_key_present(cfg, root)
     return semantic_policy.local_judge(block, key_present=present)
 
 

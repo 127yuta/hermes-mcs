@@ -462,7 +462,13 @@ async function checkSummaryScreen() {
     const searchState = run("searchHitState");
     assert.equal(searchState({source: "chat"}), undefined);
     assert.equal(searchState({source: "tasks", status: "in_progress"}), "進行中");
-    assert.equal(searchState({source: "cooperation", status: "accepted"}), pharmacyLoaded ? "引受け" : undefined);
+    const home = run("hc"), meta = home.meta;
+    try {
+      home.meta = {...meta, modules: [{name: "pharmacy"}]};
+      assert.equal(searchState({source: "cooperation", status: "accepted"}), pharmacyLoaded ? "引受け" : undefined);
+      home.meta.modules = [];
+      assert.equal(searchState({source: "cooperation", status: "accepted"}), undefined);
+    } finally {home.meta = meta;}
     assert.equal(searchState({source: "chat", status: "constructor"}), undefined);
     assert.equal(searchState({source: "handoffs", last_obtained: true}), "最新の取得に失敗・前回取得分");
     assert.equal(searchState({source: "measurements", historical: true}), "過去の記録");
@@ -1116,14 +1122,14 @@ async function checkModuleSearchKinds() {
   const offered = () => run("careSearchGroups()").filter(source => own.includes(source));
   try {
     Object.assign(hc, {enabled: true, readOnly: false, actor: 8, scope: "all", meta: {...hc.meta, modules: [{name: "pharmacy"}]}});
-    const labels = run("Object.entries(CARE_SEARCH_GROUPS)").filter(([source]) => own.includes(source));
+    const labels = run("Object.entries(careSearchLabels())").filter(([source]) => own.includes(source));
     if (!pharmacyLoaded) {
       assert.deepEqual([labels.length, offered().length], [0, 0]);
       return;
     }
     assert.equal(labels.map(([source, label]) => source + ":" + label).join(), "prescriptions:処方,records:訪問記録," +
       "reports:報告書,plans:指導計画,work:訪問業務,cooperation:連携,coverage:保険,adopted:採用薬");
-    const order = run("Object.keys(CARE_SEARCH_GROUPS)");
+    const order = run("Object.keys(careSearchLabels())");
     assert.equal(order[order.indexOf("files") + 1], "prescriptions");
     assert.equal(order[order.indexOf("adopted") + 1], "requests");
     assert.equal(offered().join(), own.join());
@@ -1131,6 +1137,8 @@ async function checkModuleSearchKinds() {
     assert.equal(offered().join(), own.slice(0, -1).join(), "the office's own drug list stays out of a narrowed scope");
     hc.scope = "all"; hc.meta = {...hc.meta, modules: []};
     assert.equal(offered().length, 0, "a module that is switched off offers nothing");
+    assert.equal(run("careSearchLabels().prescriptions"), undefined);
+    hc.meta.modules = [{name: "pharmacy"}];
     sandbox.setScreen = (screen, options) => {opened.push([screen, options.tab, options.section].join(":"));};
     const field = {prescriptions: "prescription_id", records: "record_id", reports: "report_id", plans: "plan_id",
       coverage: "coverage_id", cooperation: "case_id"};
@@ -1487,12 +1495,13 @@ async function checkTodayScreen() {
   };
   await run("showToday()");
   const page = byId("panel-view");
-  const todayText = content(page);
-  assert.ok(todayText.indexOf("依頼") < todayText.indexOf("合成 花子")
-    && todayText.indexOf("合成 花子") < todayText.indexOf("場所:")
+  const todayText = content(page.querySelector(".work-item-line"));
+  assert.ok(todayText.includes("合成 花子") && todayText.indexOf("合成 花子") < todayText.indexOf("依頼")
+    && todayText.indexOf("依頼") < todayText.indexOf("場所:")
     && todayText.indexOf("場所:") < todayText.indexOf("理由:")
     && todayText.indexOf("理由:") < todayText.indexOf("経過:")
-    && todayText.indexOf("経過:") < todayText.indexOf("状態:"), "work item fields keep their shared order");
+    && todayText.indexOf("経過:") < todayText.indexOf("状態:")
+    && todayText.indexOf("状態:") < todayText.indexOf("詳細"), "work item fields keep their shared order");
   // Patients whose fetch is incomplete are listed apart with the patient list's fetch label, never as zero.
   const uncountedRooms = page.querySelector(".today-uncounted").querySelector("details");
   uncountedRooms.open = true; uncountedRooms.ontoggle();

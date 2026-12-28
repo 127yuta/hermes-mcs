@@ -40,15 +40,17 @@ def _blob_id(content):
                         usedforsecurity=False).hexdigest()
 
 
-def _batch_response(blobs, request):
-    """Encode synthetic cat-file --batch records, including binary and duplicate blobs."""
+def _batch_response(blobs, request, option="--batch"):
+    """Encode synthetic cat-file sizes or contents, including binary and duplicate blobs."""
+    assert option in ("--batch-check", "--batch")
     assert request.endswith(b"\n")
     result = bytearray()
     for oid in request.decode("ascii").splitlines():
         blob = blobs[oid]
         result.extend(f"{oid} blob {len(blob)}\n".encode())
-        result.extend(blob)
-        result.extend(b"\n")
+        if option == "--batch":
+            result.extend(blob)
+            result.extend(b"\n")
     return bytes(result)
 
 

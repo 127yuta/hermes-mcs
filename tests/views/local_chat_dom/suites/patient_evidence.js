@@ -4,6 +4,8 @@ const vm = require("node:vm"), assert = require("node:assert/strict");
 const {sandbox, document, content, button, settle, Element} = require("../runtime");
 const {whenPharmacy, collected} = require("../registry");
 
+const sources = ["records", "prescriptions", "chat"];
+
 function answer({source, detail, cursor, q}, revision = "a") {
   const text = q + " 0.5mgは中止していません。";
   const row = {id: 1, version: 3, field: "確認結果", at: "2026-12-12", recorded_at: 1797033600,
@@ -16,7 +18,8 @@ async function withSearch(check) {
   const hc = vm.runInContext("hc", sandbox), previous = {...hc};
   const saved = {patientApi: sandbox.patientApi, invalidatePatient: sandbox.invalidatePatient};
   const calls = [], state = {answer, closed: false, invalidated: false, tab: "overview"};
-  Object.assign(hc, {patient: 7, actor: 1, scope: "all", enabled: true, user: null});
+  Object.assign(hc, {patient: 7, actor: 1, scope: "all", enabled: true, user: null,
+    meta: {...hc.meta, modules: [{name: "pharmacy"}]}});
   sandbox.patientApi = async (kind, params) => {
     calls.push([kind, params]);
     return state.answer(params);
@@ -47,16 +50,18 @@ async function navigate() {
     input.dispatchEvent(new sandbox.Event("compositionend"));
     assert.equal(calls.length, 0);
     await Promise.all([submit(), submit()]);
-    assert.equal(calls.length, 4);
+    assert.deepEqual(calls.map(([, params]) => params.source), sources);
     assert.ok(calls.every(([kind, values]) => kind === "search-all" && values.patient === 7 && values.actor === 1));
+    assert.deepEqual(output.querySelectorAll(".search-group").map(node => node.getAttribute("aria-label")),
+      ["訪問記録", "処方行", "MCS投稿"]);
     assert.match(content(output), /取得できません/);
     const first = output.querySelector(".search-hit");
     state.answer = answer;
     await button(output, "もう一度取得").onclick();
-    assert.equal(calls.length, 5);
+    assert.deepEqual(calls.map(([, params]) => params.source), [...sources, "chat"]);
     assert.equal(output.querySelector(".search-hit"), first);
     await button(output, "次のページ").onclick();
-    assert.equal(calls.length, 6);
+    assert.deepEqual(calls.map(([, params]) => params.source), [...sources, "chat", "records"]);
     assert.equal(calls.at(-1)[1].cursor, "second");
     const hit = output.querySelector(".search-hit");
     output.scrollTop = 80;
@@ -79,6 +84,9 @@ async function filters() {
   await withSearch(async ({state, box, output, calls, type, submit}) => {
     const [, from, to] = box.querySelectorAll("input");
     const kind = box.querySelector("select");
+    assert.deepEqual(kind.options.map(option => option.value), ["all", ...sources]);
+    assert.match(content(output), /確定した訪問記録.*取り消していない処方.*本人の部屋.*MCS投稿/);
+    assert.doesNotMatch(content(output), /課題/);
     type("　 ");
     await submit();
     type("合成薬 中止");
@@ -113,7 +121,7 @@ async function ledgerFailure() {
     type("合成の確認");
     await submit();
     assert.equal(output.querySelectorAll(".search-hit").length, 1);
-    assert.equal((content(output).match(/取得できませんでした/g) || []).length, 3);
+    assert.equal((content(output).match(/取得できませんでした/g) || []).length, 2);
     assert.doesNotMatch(content(output), /一致する記録はありません/);
     await output.querySelector(".search-hit").onclick();
     assert.equal(calls.at(-1)[1].detail, "chatfirst");
@@ -257,7 +265,7 @@ async function planSearch() {
     Element.prototype.showModal = function() {this.open = true;};
     Element.prototype.close = function() {this.open = false; this.onclose();};
     Object.assign(hc, {patient: 7, patientIdentity: {patient_id: 7, name: "合成 花子"},
-      scope: "all", enabled: true, actor: 1, user: null});
+      scope: "all", enabled: true, actor: 1, user: null, meta: {...hc.meta, modules: [{name: "pharmacy"}]}});
     sandbox.patientApi = async (route, params) => {calls.push(params); return answer(params);};
     for (const status of ["new", "draft", "confirmed"]) {
       const plan = status === "new" ? null : {plan_id: 1, version: 3, patient_id: 7, status};
@@ -275,7 +283,7 @@ async function planSearch() {
       query.value = "合成薬";
       query.oninput();
       await box.querySelector("form").onsubmit({preventDefault() {}});
-      assert.equal(calls.length, 4);
+      assert.deepEqual(calls.map(params => params.source), sources);
       assert.ok(calls.every(p => p.patient === 7 && p.actor === 1));
       calls.length = 0;
       hc.patient = 8;

@@ -6,6 +6,7 @@ import homecare_links as links
 import homecare_records as records
 import homecare_scope
 from homecare_visits import CARE_VISITS, SITE_TIME
+import pharmacy_records_reports as records_reports
 import pharmacy_visit_report as visit_report
 from pharmacy_visit_report_set import initial_recipients
 from snapshot_access import table_exists
@@ -75,7 +76,7 @@ def read(db, params, ctx):
                    AND c.started_on<=v.visit_date AND (c.ended_on='' OR c.ended_on>=v.visit_date)
                    ORDER BY c.started_on DESC LIMIT 1)""" if table_exists(db, "patient_coverages") else "NULL"
     rows = db.execute(f"""
-        SELECT v.visit_id,v.visit_date,v.start_time,v.patient_id,p.name AS patient_name,r.record_id,
+        SELECT v.visit_id,v.visit_date,v.start_time,v.created_at AS visit_created_at,v.patient_id,p.name AS patient_name,r.record_id,
                v.kind AS visit_kind,{coverage} AS coverage_kind,
                a.report_id,a.document_id,a.recipient_kind,a.recipient,a.organization_id,a.contact_id,
                a.status,a.version,a.confirmed_version,a.digest,a.provided_on,o.output_version,{mark} AS copied_at,
@@ -94,6 +95,8 @@ def read(db, params, ctx):
         if message:
             missing.add(row["visit_id"])
         item = dict(row)
+        if "visit_id" not in params:
+            del item["visit_created_at"]
         kind, insurance = item.pop("visit_kind"), item.pop("coverage_kind")
         if "visit_id" not in params and visit_report.PHARMACIST in ctx.registry.done_requires.get(kind, ()):
             _, _, _, present = visits.setdefault(item["visit_id"], (len(items), kind, insurance, set()))
@@ -114,4 +117,11 @@ def read(db, params, ctx):
             items[first]["recipient_check"] = {"reason": reason, "missing": absent}
         if absent:
             missing.add(visit)
+    # Only the monthly and daily staff lists display this context. The single-visit document set uses status alone.
+    if "visit_id" not in params:
+        dates = {(row["patient_id"], row["visit_date"]) for row in items}
+        summaries = records_reports.instruction_summaries_for_visits(db, dates, section="report")
+        for row in items:
+            if summary := summaries.get((row["patient_id"], row["visit_date"])):
+                row["instruction_summary"] = summary
     return {"from": start, "to": end, "items": items, "missing_visit_count": len(missing)}

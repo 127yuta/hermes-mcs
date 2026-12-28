@@ -165,9 +165,12 @@ class ReceivedKind:
 class DeliveredKind:
     """A kind of document handed to a patient or family whose deliveries the core keeps (#1344).
 
-    ``version_setting`` optionally names the module's own integer setting holding the current template
-    version. When any key in ``version_triggers`` changes value via ``homecare_settings.update_tx``,
-    the core increments ``version_setting`` automatically in the same transaction."""
+    ``version_setting`` names the module's own non-null integer setting. Its default must be within
+    its bounds, which must lie in 1..2**63-1 (the default range). Zero is reserved for unversioned
+    kinds and historical deliveries. For enabled kinds, changing any of ``version_triggers`` increments
+    the version once per settings update, even when several kinds share it. An explicit higher
+    version in the same update replaces that increment. At the upper bound the whole update fails
+    if a bump is needed."""
     label: str
     version_setting: str | None = None
     version_triggers: tuple[str, ...] = ()
@@ -376,7 +379,8 @@ class Module:
         declared = (self.qualifications, self.roles, self.visit_kinds, self.visit_purposes, self.outlook_kinds, self.done_requires,
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
                     self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
-                    self.settings, self.transitions, self.code_labels, self.visit_limits, self.record_retention,
+                    self.settings, self.transitions, self.code_labels, self.visit_counting, self.visit_limits,
+                    self.record_retention,
                     self.workflows, self.external_visit_kinds, self.received_kinds, self.delivered_kinds,
                     self.contact_purposes, self.communication_subjects, self.audit_kinds, self.inference_contracts,
                     {code: noun for code, noun in self.audit_nouns.items() if code != self.name})
@@ -406,6 +410,9 @@ class Module:
         if (not isinstance(self.shared_qualifications, tuple)
                 or not set(self.shared_qualifications) <= set(SHARED_QUALIFICATIONS)):
             raise ValueError(f"{self.name} uses an unknown shared qualification")
+        for kinds in self.visit_counting.values():
+            if not set(kinds) <= set(self.visit_kinds):
+                raise ValueError(f"{self.name} counts a visit kind it does not declare")
         for code, rule in self.visit_limits.items():
             if not isinstance(rule, CountRule) or not _LIMIT.fullmatch(code.removeprefix(self.name + ".")):
                 raise ValueError(f"{self.name} declares a malformed visit limit: {code}")
@@ -450,7 +457,10 @@ class Module:
             if delivered.version_setting is None:
                 continue
             ver_spec = self.settings.get(delivered.version_setting, {})
-            if ver_spec.get("type") != "int":
+            low, default, high = ver_spec.get("min", 1), ver_spec.get("default"), ver_spec.get("max", 2**63 - 1)
+            if (ver_spec.get("type") != "int" or ver_spec.get("nullable", False) is not False
+                    or any(type(v) is not int for v in (low, default, high))
+                    or not 1 <= low <= default <= high < 2**63):
                 raise ValueError(f"{self.name} requires its own integer setting for template version: {kind}")
         if any(not isinstance(purpose, contact_texts.ContactPurpose) or len(code) > 60
                for code, purpose in self.contact_purposes.items()):
@@ -561,6 +571,10 @@ class Registry:
         if len(set(names)) != len(names) or CORE.name in names:
             raise ValueError("duplicate or reserved module")
         self.modules = (CORE, *modules)
+        # The shared visit kind has no module prefix. Its tasks need a single active owner.
+        if sum(bool(getattr(getattr(module.api, "visit_tasks", None), "INCLUDE_CORE_OTHER", False))
+               for module in modules) > 1:
+            raise ValueError("two modules own tasks for core.other")
         known = {module.name: module for module in (*bundled, *self.modules)}
         self.bundled = (*self.modules, *(module for name, module in known.items() if name not in {CORE.name, *names}))
         errors = [code for module in self.bundled for code in module.errors]
@@ -583,8 +597,14 @@ class Registry:
         # The audit log outlives a module's being enabled, so its names come from every shipped module.
         self.audit_kinds = {kind: label for module in self.bundled for kind, label in module.audit_kinds.items()}
         self.audit_nouns = {code: noun for module in self.bundled for code, noun in module.audit_nouns.items()}
-        self.audit_field_labels = {key: label for module in self.bundled
-                                   for key, label in module.audit_field_labels.items()}
+        # Column names are local to the module that wrote the event. For callers without an event,
+        # keep only labels on which all declarations of that column agree.
+        self.audit_field_labels_by_module = {m.name: dict(m.audit_field_labels) for m in self.bundled}
+        field_labels = {}
+        for fields in self.audit_field_labels_by_module.values():
+            for key, label in fields.items():
+                field_labels.setdefault(key, set()).add(label)
+        self.audit_field_labels = {key: next(iter(labels)) for key, labels in field_labels.items() if len(labels) == 1}
         self.visit_limit_rules = {module.name: module.visit_limit_rules
                                   for module in self.modules if module.visit_limit_rules}
         self.known_visit_limit_rules = {module.name: module.visit_limit_rules
@@ -605,6 +625,9 @@ class Registry:
         self.done_requires = {kind: codes for module in self.modules for kind, codes in module.done_requires.items()}
         self.companion_requires = {kind: codes for module in self.modules
                                    for kind, codes in module.companion_requires.items()}
+        # An old visit keeps its qualification rules even when its module no longer offers new visits.
+        self.known_done_requires = {kind: codes for m in self.bundled for kind, codes in m.done_requires.items()}
+        self.known_companion_requires = {kind: codes for m in self.bundled for kind, codes in m.companion_requires.items()}
         for slot in ("outlook_kinds", "notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs",
                      "event_kinds", "meeting_kinds", "system_actors", "check_rules",
                      "transitions", "code_labels"):
@@ -790,6 +813,9 @@ class Registry:
                    else {}),
                 "manual_destinations": sorted(self.manual_destinations.intersection(self.visit_kinds)),
                 "done_requires": {kind: list(codes) for kind, codes in self.done_requires.items()},
+                # Stored visits keep their qualification rules without making disabled kinds selectable.
+                **({"known_done_requires": {kind: list(codes) for kind, codes in self.known_done_requires.items()}}
+                   if self.known_done_requires.keys() - self.done_requires.keys() else {}),
                 "outlook_kinds": self.outlook_kinds,
                 "notices": self.notices,
                 "schedule_checks": self.schedule_checks,

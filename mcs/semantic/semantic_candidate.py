@@ -294,7 +294,7 @@ def loaded_source_contract():
 # to this constant instead of the module code bytes, so such edits no longer
 # invalidate every stored candidate (owner-approved #899). ci/meaning_contract_gate.py forces an
 # explicit decision whenever the pipeline modules change.
-MEANING_CONTRACT_VERSION = 5
+MEANING_CONTRACT_VERSION = 6
 
 # Extract settings that only select which work runs, never how a fact is read.
 # Leaving them out of the fingerprint narrows when an owner-approved promotion
@@ -340,6 +340,11 @@ def _fingerprint(cfg: dict, omitted_extract: tuple, *, include_wiring: bool = Tr
     # The resolved Jev model, so an approval never carries over to another model:
     # no pin, the default and a retired pin all name the code default.
     defaults.update({key: value for key, value in sem.items() if key != 'model'})
+    # Bind the selection rule, never an installation's credentials. Automatic
+    # selection uses local without a Jev key and Jev with one. An explicit mode
+    # alone selects Jev. Neither fixed judge shares an automatic approval.
+    defaults['judge'] = tuple(semantic_policy.default_judge(sem, key_present=present)
+                              for present in (False, True))
     defaults['model'] = semantic_jev.resolve_model(sem.get('model')) or semantic_jev.default_model()
     defaults.pop('fact_source_gate', None)
     defaults.pop('fact_source_evidence', None)
@@ -556,6 +561,21 @@ def approval_matches(cfg: dict, report: dict, identity) -> bool:
         return strict_json(raw) == binding
     except (OSError, ValueError, TypeError):
         return False
+
+
+def approved_fingerprints(cfg: dict, report: dict, gate, identity) -> tuple[str, str] | None:
+    """Verify an existing canonical approval without changing the runnable policy."""
+    block = cfg['semantic']
+    problem = promotion_problem(cfg, report)
+    if problem == 'candidate_mismatch' and block.get('mode') == 'off' and 'judge' not in block:
+        # Pausing can replace either an explicit mode (Jev) or an omitted mode
+        # (automatic). Check the latter only for this paused receipt. Promotion
+        # and every active mode still require the exact configured rule.
+        cfg = {**cfg, 'semantic': {k: v for k, v in block.items() if k != 'mode'}}
+        problem = promotion_problem(cfg, report)
+    if problem or gate != token(cfg, report) or not approval_matches(cfg, report, identity):
+        return None
+    return report['candidate_fingerprint'], runtime_meaning_fingerprint(cfg)
 
 
 def strict_json(raw):

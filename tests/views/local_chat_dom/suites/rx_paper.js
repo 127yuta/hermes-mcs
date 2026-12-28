@@ -645,3 +645,49 @@ async function paperThreeLayerDisplay() {
   } finally {h.restore();}
 }
 module.exports.push(whenPharmacy(collected("1628 paper three layer display", paperThreeLayerDisplay)));
+
+async function paperCorrectionAndHistory() {
+  const {document} = require("../runtime");
+  const {rxWorkspaceHarness, rxPreviousRecord, rxChecked} = require("../rx_support");
+  const h = rxWorkspaceHarness();
+  const origin = {source_kind: "rx", source_version: "11", issued_on: "2026-11-19",
+    split: {total: 3, current: 2}, lines: [{drug_name: "合成原指示", change_restrictions: ["generic_prohibited"]}]};
+  const rx = rxPreviousRecord({paper_origin: {...origin, version: 1, basis: "rx_original", work_digest: "a".repeat(64)},
+    has_linked_dispensing: true});
+  const sources = [40, 42].map((id, i) => ({read_source_id: id, version: i + 2, prescription_id: 7,
+    prescription_version: 3, layer: {present: true, header: {dispensed_on: "2026-11-20"},
+      lines: [{drug_name: "合成調剤" + id, quantity: 10 + i, quantity_unit: "日分"}]},
+    fields: {split_number: {prescription: 2, source: null, status: "unknown"}}, pairs: [], comparisons: []}));
+  const three_layer = {layers: {paper_origin: {present: true, header: origin, lines: origin.lines},
+    registered: {present: true, header: rx, lines: rx.lines}}, dispensing_sources: sources};
+  const host = document.createElement("section");
+  document.body.append(host);
+  try {
+    h.answers["hc/pharmacy/prescriptions"] = {items: [{...rx, three_layer}]};
+    host.append(h.run("rxReadView")(rx));
+    await settle();
+    assert.deepEqual(h.reads[0][1], {patient: 1, id: 7, actor: 1});
+    const panels = host.querySelectorAll('[data-layer="dispensed"]');
+    assert.equal(panels.length, 2);
+    assert.match(content(panels[0]), /資料ID 40・第2版[\s\S]*合成調剤40[\s\S]*10日分/);
+    assert.doesNotMatch(content(panels[0]), /合成調剤42/);
+    assert.match(content(panels[1]), /資料ID 42・第3版[\s\S]*11日分/);
+    assert.match(content(host), /処方は2回目[\s\S]*手帳に回数の記載なし/);
+    assert.equal(h.posts.length, 0);
+    const form = h.run("rxForm")(1, rx, () => {});
+    host.replaceChildren(form);
+    await settle();
+    h.type(form, "合成訂正", form.querySelector('[name="note"]'));
+    for (const altered of [true, false]) {
+      h.writes["pharmacy/prescription.preview"] = body => rxChecked(body, {
+        paper_origin: altered ? {...origin, split: null} : origin, three_layer});
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(h.updated().length, altered ? 0 : 1);
+    }
+    assert.deepEqual(h.updated()[0][1].values.paper_origin, origin);
+    assert.equal(h.reviews.length, 1);
+    assert.ok(h.reviews[0].controls.some(control => content(control).includes("後発品変更不可")));
+  } finally {host.remove(); h.restore();}
+}
+module.exports.push(whenPharmacy(collected("1626 paper correction and linked history", paperCorrectionAndHistory)));

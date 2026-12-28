@@ -296,9 +296,20 @@ async function checkTopicHandoffsAndSeparateBox() {
       recipient_name: "合成B院", purpose: "core.other", purpose_label: "その他の連絡",
       result_label: "返事待ち", due_date: "", due_time: "", state: "undated", visit_id: null, subject: "別病院の件"},
   ];
-  const screens = [];
+  const screens = [], moduleCalls = [];
+  const modules = [{name: "syntheticMod"}];
+  if (hc.modules.pharmacy) modules.push({name: "pharmacy"});
   Object.assign(hc, {patient: 1, actor: 1, resident: true, scope: "all", readOnly: false, editorDrafts: false,
-    meta: {write_level: "nonclinical_write"}});
+    meta: {write_level: "nonclinical_write", modules}, modules: {...hc.modules}});
+  hc.registerModule("syntheticMod", {
+    contactTopicHandoffs({patient: p, recipient: r, recipientVersion, inquiry, place}) {
+      if (!inquiry && place !== "form") return [];
+      return [{label: "専用画面へ移動", open: (...args) => {
+        moduleCalls.push({place, patient: p.patient_id, recipient: r.id, recipientVersion,
+          inquiry: inquiry?.inquiry_id, args});
+      }}];
+    },
+  });
   sandbox.setScreen = (mode, options) => screens.push({mode, ...options});
   sandbox.AbortController = AbortController;
   sandbox.leaveEditors = async (_root, proceed) => {proceed(); return true;};
@@ -331,9 +342,15 @@ async function checkTopicHandoffsAndSeparateBox() {
     assert.equal(box.querySelectorAll(".topic-line").length, 1);
     button(sep, "訪問前の連絡画面を開く").onclick();
     assert.equal(screens.pop().section.visit, 42);
+    button(box.querySelector(".topic-handoffs"), "訪問前の連絡画面を開く").onclick();
+    assert.deepEqual(screens.pop(), {mode: "patients", patient: 1, tab: "visits"});
+    button(box, "最終連絡と根拠").onclick();
+    await settle();
+    button(box.querySelector(".topic-source"), "専用画面へ移動").onclick();
+    assert.deepEqual(moduleCalls, [
+      {place: "evidence", patient: 1, recipient: 5, recipientVersion: "r1", inquiry: 31, args: []},
+    ]);
     if (hc.modules.pharmacy) {
-      button(box, "最終連絡と根拠").onclick();
-      await settle();
       button(box.querySelector(".topic-source"), "提案・照会の画面で記録").onclick();
       assert.equal(screens.pop().section, "inquiries");
     }
@@ -351,6 +368,11 @@ async function checkTopicHandoffsAndSeparateBox() {
     button(box, "選んだ用件を記録").onclick();
     const form = box.querySelector("form");
     form.querySelector('[name="contacted_at"]').value = "2026-12-22T10:15";
+    // 専用画面では日時や手段を入力し直す。未保存の通話内容は他職種にも渡さない。
+    await button(form, "専用画面へ移動").onclick();
+    assert.deepEqual(moduleCalls[1], {
+      place: "form", patient: 1, recipient: 5, recipientVersion: "r1", inquiry: undefined, args: [],
+    });
     button(form, "訪問前の連絡画面を開く").onclick();
     assert.deepEqual(screens.pop(), {mode: "patients", patient: 1, tab: "visits"});
     assert.ok(!hc.topicHandoff);
@@ -362,6 +384,8 @@ async function checkTopicHandoffsAndSeparateBox() {
       }
     }
     box.refreshActorRead();
+    await button(form, "専用画面へ移動").onclick();
+    assert.equal(moduleCalls.length, 2);
     button(form, "訪問前の連絡画面を開く").onclick();
     assert.equal(screens.length, 0);
   } finally {

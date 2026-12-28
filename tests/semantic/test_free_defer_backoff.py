@@ -144,6 +144,24 @@ def test_paid_or_llm_unavailable_defer_keeps_minute_and_slot(jobs_db, monkeypatc
     assert row['next_try'] == row['updated_at'] + 60
 
 
+@pytest.mark.parametrize('last_reason, attempts', [('cloud_capacity', 0), ('summary_deadline', 1)])
+def test_first_hold_does_not_hide_a_later_model_deadline(jobs_db, monkeypatch, last_reason, attempts):
+    """Only a pass that accounted for both targets as held keeps the ordinary wait."""
+    held = _job(jobs_db, 100, targets=[100, 101])
+    _job(jobs_db, 999)
+    reasons = {100: 'audit_empty_unverified', 101: last_reason}
+    extra = {'target_codes': reasons}
+    if last_reason == 'cloud_capacity':
+        extra['held_target_codes'] = reasons
+    served = _processor(monkeypatch, code=reasons[100], model=True, extra=extra)
+    out = _run(jobs_db)
+    row = _row(jobs_db, held)
+    assert served == [100] and out['done'] == 0
+    assert row['state'] == 'pending' and row['attempts'] == attempts
+    assert row['next_try'] == row['updated_at'] + (300 if attempts else 60)
+    assert out['job_metrics'][0]['status'] == ('retry' if attempts else 'deferred')
+
+
 def _make_due(db, job_id):
     with db.db:
         db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE job_id=?", (job_id,))

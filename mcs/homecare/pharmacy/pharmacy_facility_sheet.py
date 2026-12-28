@@ -1,12 +1,14 @@
 """施設の1枚へ載せる処方の変更点（#1184）。決まった比較だけで作り、推論は使わない。
 
-比較相手と文は処方の詳細・訪問前の1枚と同じ規則（同じ処方元、統合をたどる、臨時は比べない）で決める。
+比較相手は処方の詳細・訪問前の1枚と同じ規則（同じ処方元、統合をたどる、臨時は比べない）で決める。
+追加指示は処方行の変更点と分け、変更があった種類と前回と比べられない種類を示す。
 入居者の数で問い合わせを増やさないため、見出しと処方の本体はまとめて読む。
 比べられない処方は「変わりはありません」とせず、確かめるよう書く。
 """
 from __future__ import annotations
 
 import pharmacy_copy as copying
+import pharmacy_instruction_diff as instruction_diff
 import pharmacy_prescriptions as prescriptions
 
 CHECK = "確かめてください。"
@@ -22,15 +24,18 @@ def _readable(course):
 
 
 def _changes(rx, previous, generics):
-    """One item per difference from the previous prescription, in the order of the comparison."""
+    """Keep the marked differences in order, followed by the separate instruction comparison."""
     label = f"処方の変更点（処方日 {rx['issued_on']}）"
     basis = [rx["prescription_id"], previous["prescription_id"]]
+    if rx.get("unreadable_targets") or previous.get("unreadable_targets"):
+        prior = f"前回（{previous['issued_on']}）"
+        which, other = ("今回", prior) if rx.get("unreadable_targets") else (prior, "今回")
+        return [_item(label, f"{which}の処方で指示の対象の薬を特定できず、{other}と比べられません。",
+                      basis, caution="原本を確認してください。")]
     if not (_readable(rx) and _readable(previous)):
         return [_item(label, f"読めない行があり、前回（{previous['issued_on']}）の処方と比べられません。", basis,
                       caution=CHECK)]
     comparison = copying.course_details(previous, rx, generics=generics)
-    if not comparison["differences"]:
-        return [_item(label, f"前回（{previous['issued_on']}）の処方から変わりはありません。", basis)]
     marks = comparison["marks"]
     fewer = copying._comparison_caution(previous, rx)
     items = []
@@ -49,7 +54,9 @@ def _changes(rx, previous, generics):
             if started_on is None:
                 caution += f"開始日の記録がありません。{CHECK if not caution else ''}"
         items.append(_item(label, text, basis, started_on=started_on, caution=caution))
-    return items
+    for notice, uncertain in instruction_diff.prior_notices(comparison):
+        items.append(_item(label, notice, basis, caution=CHECK if uncertain else ""))
+    return items or [_item(label, f"前回（{previous['issued_on']}）の処方から変わりはありません。", basis)]
 
 
 def _patient_items(plan, courses, generics):
@@ -63,8 +70,9 @@ def _patient_items(plan, courses, generics):
             items = _changes(rx, courses[prior], generics())
         else:
             selection = copying._selection_result(key, None, other)
+            caution = "指示の対象の薬を特定できません。原本を確認してください。" if rx.get("unreadable_targets") else CHECK
             items = [_item(f"処方の変更点（処方日 {rx['issued_on']}）", "".join(copying.diff_lines(rx, selection)[1:]),
-                           [rx["prescription_id"]], caution=CHECK)]
+                           [rx["prescription_id"]], caution=caution)]
     if temporary:
         items.append(_item(f"臨時の処方（処方日 {temporary[-1]['issued_on']}）",
                            f"臨時の処方が{len(temporary)}件あります。前回の処方とは比べていません。",

@@ -8,6 +8,7 @@ import time
 from homecare_records import InvalidFields, calendar_date, get, require_actor, text_field, unknown_fields
 from homecare_store import Conflict, audit, in_values, transaction
 import pharmacy_copy as copying
+import pharmacy_instruction_store as instruction_store
 import pharmacy_prescriptions as prescriptions
 import pharmacy_usage
 import pharmacy_rp as rp
@@ -155,6 +156,19 @@ def change_pairs(headers, start, end, *, also_compare=()):
     return partners, pairs
 
 
+def _pair_instructions(db, patient_id, keys):
+    """Read only the instruction editions of the selected pairs, including a prior outside the window."""
+    if not keys:
+        return {}
+    marks, args = in_values(keys)
+    rows = [dict(row) for row in db.execute(
+        "SELECT prescription_id,patient_id,version,instruction_version FROM pharmacy_prescriptions "
+        f"WHERE patient_id=? AND prescription_id IN ({marks}) AND instruction_version IS NOT NULL",
+        (patient_id, *args))]
+    instruction_store.attach(db, "prescription", rows)
+    return {row["prescription_id"]: row["instructions"] for row in rows if "instructions" in row}
+
+
 def changes(db, patient_id, limit=20, *, start=None, end=None):
     """期間内の変更を新しい順に返す。比較相手は期間外でも、読めない処方でも飛び越さない。"""
     if (type(limit) is not int or not 1 <= limit <= 100
@@ -164,7 +178,7 @@ def changes(db, patient_id, limit=20, *, start=None, end=None):
     headers = prescriptions.history_headers(db, patient_id)
     _, pairs = change_pairs(headers, start, end)
     keys = {key for pair in pairs for key in pair}
-    stored, groups, mixes = prescriptions.stored_course_parts(db, tuple(keys))
+    stored, groups, mixes = prescriptions.stored_course_parts(db, tuple(keys), positions=True)
     lines = {key: [] for key in keys}
     marked = {key for key in keys if groups[key] or mixes[key]}
     for row in stored:
@@ -173,13 +187,20 @@ def changes(db, patient_id, limit=20, *, start=None, end=None):
         if row["pack_exclusion"] or row["pack_exclusion_note"]:
             marked.add(key)
     relevant = [(key, prior) for key, prior in pairs if key in marked or prior in marked]
-    detailed = {key for pair in relevant for key in pair}
+    # A missing target counts even if neither neighbour has a preparation change to display.
+    orders = _pair_instructions(db, patient_id, keys)
+    detailed = {key for pair in relevant for key in pair}.union(orders)
     courses = {}
     for header in headers:
         key = header["prescription_id"]
         if key in detailed:
-            courses[key] = {"issued_on": header["issued_on"], "prep_groups": groups[key], "mixes": mixes[key],
-                            "lines": [prescriptions._line(row, for_review=True) for row in lines.pop(key)]}
+            course = {"patient_id": patient_id, "issued_on": header["issued_on"],
+                      "prep_groups": groups[key], "mixes": mixes[key],
+                      "lines": [prescriptions._line(row, for_review=True) for row in lines.pop(key)]}
+            if key in orders:
+                course["instructions"] = orders[key]
+            prescriptions.bind_course_members(course, course["lines"], groups[key], for_review=True)
+            courses[key] = course
     # A plain course still contributes to the warning, even when both neighbours are plain.
     unreadable = _plain_unreadable(lines.values())
     result = changes_for_pairs(db, patient_id, relevant, courses, limit, start=start, end=end)
@@ -194,7 +215,7 @@ def _plain_unreadable(courses):
     for lines in courses:
         readable = bool(lines)
         for row in lines:
-            signature = row[1:]  # All stored line fields, excluding only prescription_id.
+            signature = row[2:]  # Exclude prescription_id and the stored position.
             if signature not in checked:
                 checked[signature] = copying.comparable(prescriptions._line(row, for_review=True))
             if not checked[signature]:
@@ -211,7 +232,7 @@ def changes_for_pairs(db, patient_id, pairs, courses, limit, *, start, end):
               "text": _default_text(row["values"]), "reason": row["reason"] or missing}
              for row in defaults(db, patient_id, limit + 1, start=start, end=end)]
     unreadable = {key for key, rx in courses.items()
-                  if not rx["lines"] or not all(map(copying.comparable, rx["lines"]))}
+                  if rx.get("unreadable_targets") or not rx["lines"] or not all(map(copying.comparable, rx["lines"]))}
     generics = None
     resolved = False
     count = 0

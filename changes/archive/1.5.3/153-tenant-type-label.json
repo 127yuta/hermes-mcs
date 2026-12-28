@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "初期設定でテナント種別と登録後に変更できない項目を明示",
+  "summary": "1台のMacに登録できるのは1テナントです。現在のテナント種別は「薬局」のみです。登録後はテナント種別・事業所・共有MCSアカウントを変更できません。案内の表記を統一し、登録条件や職員の交代手順は変えていません。",
+  "upgrade": "追加の操作は不要です。登録済みの内容は変わりません。",
+  "details": [
+    "質問票と初期設定の案内に、現在のテナント種別と登録後に変更できない項目を明記しました。復元の案内では同じテナントの登録を引き継ぐ条件を示しました。"
+  ],
+  "refs": [
+    "mcs/ops/setup/setup_wizard.py",
+    "mcs/ops/setup/setup_survey.py",
+    "mcs/ops/setup/setup_guide.py",
+    "mcs/ops/mcs_setup.py",
+    "mcs/ops/mcs_restore.py",
+    "mcs/core/mcs_tenant.py",
+    "mcs/core/tenant_record.py"
+  ]
+}

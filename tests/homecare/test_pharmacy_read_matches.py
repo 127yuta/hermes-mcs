@@ -6,14 +6,19 @@ import json
 import pytest
 
 from homecare_records import InvalidFields
-from homecare_testkit import first_staff, patient
+from homecare_testkit import REGISTRY, first_staff, patient
 import pharmacy_copy
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_matches as matching
+import pharmacy_read_session as session
 import pharmacy_rx_products as products
 import pharmacy_sources as sources
 import rx_origin_cases as origin
 from rx_testkit import historical, line
+import test_pharmacy_combined_register as combined
+import test_pharmacy_dispensing_sources as data
+from test_pharmacy_read_register import key
+from test_pharmacy_read_session import scan
 
 
 def _drug(code="690000011", days=14, usage="合成 朝"):
@@ -53,6 +58,47 @@ def test_the_notebook_finds_the_prescribed_brand_before_entry_and_only_the_last_
     missing = {**book, "lines": [{"drug_name": "", "usage": "", "days": None}]}
     item = matching.compare(db, pid, missing)["matches"][0]
     assert item["id"] == first["id"] and set(item["differences"].values()) == {"unknown"}
+
+
+def test_later_dispensed_keeps_the_current_prescription_only_while_the_original_link_is_live(db, monkeypatch):
+    with data.synthetic_ledger(db, monkeypatch) as w:
+        monkeypatch.setattr(session, "STORE", w["store"])
+        w["registry"] = REGISTRY
+        book = combined._scan_book(w, date="R081220")
+        rid = book["read_id"]
+        header = {name: book["record"][name] for name in ("institution", "department", "prescriber")}
+        body = {
+            "values": {**header, "patient_id": w["patient"], "issued_on": "2026-12-20",
+                       "lines": combined._completed_lines(book)},
+            "read": {"id": rid, "row_ids": [1, 2, 3, 4], "excluded": []},
+            "use_dispensed_on": True, "expected_patient_version": 1,
+            "dispensing_link": {"read_id": rid,
+                                "pairs": [{"source_position": i, "prescription_position": i} for i in range(1, 5)]},
+        }
+        review = combined._write(w, "prescription.preview", body)
+        saved = combined._write(w, "prescription.create",
+                                {**body, "expected_digest": review["digest"], "request_key": key()})
+        ident = saved["record"]["prescription_id"]
+        source = saved["dispensing_source"]["read_source_id"]
+        paper = combined._paper_raw("5081217").replace(b"82,1", b"52,5081220\r\n82,1")
+
+        def candidates(raw=paper):
+            before = db.total_changes
+            entry, = scan(w, [raw], staff=w["actor"])["drafts"]
+            assert db.total_changes == before
+            return [(m["id"], m["version"], m["reason"], m["conflict"]) for m in entry["matches"]]
+
+        assert candidates() == [(ident, 1, "later_dispensed", False)]
+        prescriptions.update(db, ident, {"note": "合成メモの訂正"}, expected_version=1, actor=w["actor"])
+        link = data._history(w, source)
+        assert link["state"] == "linked" and link["versions"][-1]["prescription_version"] == 1
+        assert candidates() == [(ident, 2, "later_dispensed", False)]
+        assert not candidates(paper.replace(b"5081220", b"5081219"))
+        assert not candidates(paper.replace(b"9100001", b"9100002"))
+        assert data._counts(db, ("pharmacy_prescriptions", "pharmacy_dispensing_orders")) == (1, 1)
+        prescriptions.update(db, ident, {"prescriber": "別の合成医師"}, expected_version=2, actor=w["actor"])
+        assert data._history(w, source)["state"] == "stale"
+        assert not candidates()
 
 
 def test_the_oldest_same_day_match_is_ranked_before_limiting_notebook_results(desk):

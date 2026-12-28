@@ -2,7 +2,7 @@
 // A reminder points to the existing ledger. No independent completion state or timer.
 function canReadChangeWork() {
   return hc.enabled && !hc.readOnly && hc.resident && hc.meta?.write_level === "clinical_confirm" &&
-    typeof rxProfession === "function" && rxProfession();
+    hc.enabledModules().some(mod => mod.name === "pharmacy" && mod.canReadChangeWork?.());
 }
 function changeWorkKey(r) {
   return [r.patient_id, r.kind, r.id, r.version, r.kind === "handover" ? r.visit_id : "",

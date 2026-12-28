@@ -234,9 +234,10 @@ _TRANSIENT_BAIL = {
     update_developers.UNVERIFIED: "承認した人の開発者登録を確認できないため",
     "update_disabled": "設定で更新を止めているため",
 }
-# Network failures of the remote tag lookup, before any local change: the tag
-# did not fail, the check could not reach origin (IA-116).
-_NETWORK_BAIL = frozenset({"git_timeout", "git_spawn_failed", "git_failed: ls-remote"})
+# A failed tag lookup or destination check has not disproved the tag (IA-116).
+# Match the destination refusal specifically, never a general fetch failure.
+_NETWORK_BAIL = frozenset({"git_timeout", "git_spawn_failed", "git_failed: ls-remote",
+                           "git_failed: fetch (origin_unverified)"})
 _PRE_CHANGE_STAGES = frozenset({"local_checks", "candidate_verify", "remote_verify", "fetch"})
 
 
@@ -712,6 +713,12 @@ def _notify_or_defer(enqueue, state: dict, text: str, *, notice_code, tag, use_r
     return True
 
 
+def _reinstall_review_steps() -> list[str]:
+    """Safe operator guidance when no verified installer command is available."""
+    return ["導入設定が変わるおそれがあるため、手動での再導入は控えてください。設定と更新記録を変更せず保持してください。",
+            "担当者に、更新前の導入設定と更新時だけの指定を照合し、原因と復旧方法を確認するよう依頼してください。"]
+
+
 def _report(result: str, detail: str, **extra) -> None:
     """Atomic report write — a torn report must never mislead a human
     checking `status` after a crash."""
@@ -720,6 +727,10 @@ def _report(result: str, detail: str, **extra) -> None:
         for key in ("recovery_action", "recovery_steps"):
             if key not in extra and key in last:
                 extra[key] = last[key]
+        # A power loss can precede apply's manual completion report. Recovery
+        # has no proof the installer stopped safely, so never invent commands.
+        if detail.startswith("reinstall_incomplete") and not extra.get("recovery_steps"):
+            extra["recovery_steps"] = _reinstall_review_steps()
     with suppress(OSError):
         atomic_write(REPORT_PATH,
                      lambda f: json.dump({"result": result,

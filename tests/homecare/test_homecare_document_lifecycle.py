@@ -197,8 +197,9 @@ def test_confirming_fixes_the_values_the_header_the_schema_and_the_binding(world
     assert row["version"] == draft["version"] + 1
     assert document == get(db, document_id)
     [listed] = documents.of_patient(db, visit["patient_id"])
-    # 一覧だけが訪問日を持つ。ほかの項目は1件の読取りと同じ。
+    # 一覧だけが訪問日と訪問の作成時刻を持つ。ほかの項目は1件の読取りと同じ。
     assert listed.pop("visit_date") == visit["visit_date"]
+    assert listed.pop("visit_created_at") == visit["created_at"]
     assert document["generated"] and listed == {key: document[key] for key in listed}  # 束縛は確定版が持つ
     assert (document["values"], document["header"], document["digest"], document["evidence"]) == (
         draft["values"], draft["header"], draft["digest"], {"visit_day": [["core.visit", visit["visit_id"]]]})

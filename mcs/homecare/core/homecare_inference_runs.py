@@ -72,8 +72,8 @@ def _limit(db, code):
                       "AND json_extract(after_json,'$.purpose')=?", (start, start + 86400, code)).fetchone()[0] >= DAILY
 
 
-def prepare_brief_digests(cfg, root, deadline):
-    """Only a background tick may prepare indexes. Never create a ledger, migrate it or call a disabled module."""
+def prepare_background_inferences(cfg, root, deadline):
+    """Run approved local jobs in declaration order. Never create or migrate a ledger."""
     import homecare_catalog
 
     root = Path(root)
@@ -81,22 +81,26 @@ def prepare_brief_digests(cfg, root, deadline):
     if path.is_symlink() or not path.is_file() or time.monotonic() >= deadline:
         return
     registry = homecare_catalog.registry(homecare_catalog.configured(cfg))
-    for module in registry.modules:
-        jobs = [(module.name + "." + name, prepare) for name in ("brief_digest", "hearing_organize")
-                if (prepare := getattr(module.api, "prepare_" + name, None)) is not None]
-        if not jobs:
-            continue
-        with closing(store.connect_readonly(path)) as reader:
-            ready = [prepare for code, prepare in jobs
-                     if contract.readiness(reader, registry, code, cfg, root=root) == "ready"]
-            if not ready or not store.verified_migration_versions(reader, registry.modules):
-                continue
-        with closing(store.connect(path, registry.modules, migrate=False)) as db:
-            db.execute("PRAGMA busy_timeout=1000")
-            for prepare in ready:
-                if time.monotonic() >= deadline:
-                    return
-                prepare(db, registry, cfg, root, deadline)
+    jobs = [(code, purpose) for code, purpose in registry.inferences.items()
+            if isinstance(purpose, contract.BackgroundPurpose)]
+    if not jobs:
+        return
+    with closing(store.connect_readonly(path)) as reader:
+        ready = [(code, purpose) for code, purpose in jobs
+                 if contract.readiness(reader, registry, code, cfg, root=root) == "ready"]
+    if not ready or time.monotonic() >= deadline:
+        return
+    # Check the file actually used by the jobs. It may have changed after the read-only check.
+    with closing(store.connect(path, registry.modules, migrate=False, existing_only=True, timeout=1)) as db:
+        active = (module.name for module in registry.modules)
+        if not store.verified_migration_versions(db, registry.bundled, require_current=active):
+            return
+        for code, purpose in ready:
+            if time.monotonic() >= deadline:
+                return
+            # A previous job may have used the whole window or outlived its approval.
+            if contract.readiness(db, registry, code, cfg, root=root) == "ready" and time.monotonic() < deadline:
+                purpose.prepare(db, registry, cfg, root, deadline)
 
 
 def _recover(db):

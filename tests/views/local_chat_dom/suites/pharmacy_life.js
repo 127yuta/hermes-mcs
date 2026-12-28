@@ -1,6 +1,6 @@
 "use strict";
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {sandbox, document, content, settle, find, findAll} = require("../runtime");
+const {sandbox, document, content, settle, find, findAll, button} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
 const {rxWorkspaceHarness} = require("../rx_support");
 const run = code => vm.runInContext(code, sandbox);
@@ -143,6 +143,86 @@ async function focusAndDeferredRefresh() {
   } finally {sandbox.newRequestKey = key; h.restore();}
 }
 
+async function dailyRefresh() {
+  const h = rxWorkspaceHarness({pharmacist: true}), key = sandbox.newRequestKey;
+  try {
+    sandbox.newRequestKey = () => "synthetic-life-daily";
+    const route = "hc/pharmacy/life-support", day = "2026-12-21";
+    const rule = {patient_id: 1, rule_id: 3, version: 1, current: true, starts_on: day, ends_on: "", weekdays: [0],
+      scene: "lunch", time_band: "noon", place: "合成施設", role: "carry", supporter: "合成 一郎"};
+    const future = {...rule, rule_id: 7, starts_on: "2026-12-28", place: "合成の次の期間"};
+    const change = {day, rule_id: 3, rule_version: 1, exception_id: 8, version: 1, kind: "closed", current: true,
+      scene: "lunch", role: "carry", place: rule.place, status: "confirmed", reason: "合成の休業"};
+    const state = {patient_id: 1, day, revision: 15, facts: [], rules: [rule], exceptions: [change],
+      items: [{...rule, changed: true, supporter: "", exceptions: [change]}]};
+    h.answers[route] = params => params.view === "day" ? {...state, day_only: true} :
+      {...state, supporters: [], external: [], changes: state.exceptions, rules: [future, ...state.rules]};
+    const panel = sandbox.pharmacyLife(1, () => true);
+    const toggle = (node, open) => {node.open = open; return node.ontoggle();};
+    const history = () => find(panel, n => n.tagName === "details" && n.firstChild.textContent === "すべての期間と訂正履歴");
+    await toggle(panel, true);
+    assert.equal(h.reads.length, 1);
+    assert.equal(h.reads[0][1].view, "day");
+    assert.match(content(panel), /通所休業/);
+    assert.doesNotMatch(content(panel), /合成の次の期間/);
+    await toggle(history(), true);
+    assert.deepEqual(h.reads[1], [route, {day, patient: 1}]);
+    assert.match(content(history()), /合成の次の期間/);
+    await toggle(history(), false);
+    assert.doesNotMatch(content(panel), /合成の次の期間/);
+    h.writes["pharmacy/life-exception.save"] = () => {
+      Object.assign(state, {revision: 16, exceptions: [], items: [rule]});
+      return {ok: true, data: {record: {patient_id: 1, exception_id: 9, version: 2}}};
+    };
+    button(panel, "この変更を取り消す").onclick();
+    await settle();
+    find(panel, n => n.name === "reason").value = "合成の取消";
+    await panel.querySelector("form").onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.posts[0][1].revision, 15);
+    assert.match(content(panel), /保存しました/);
+    assert.doesNotMatch(content(panel), /通所休業/);
+    await toggle(panel, false);
+    Object.assign(state, {revision: 17, rules: [], items: []});
+    await toggle(panel, true);
+    assert.match(content(panel), /この日の分担は登録されていません/);
+    assert.doesNotMatch(content(panel), /合成 一郎|合成の次の期間|保存しました/);
+    assert.deepEqual(h.reads.map(([, params]) => params.view), ["day", undefined, "day", "day"]);
+    button(panel, "分担を追加").onclick();
+    await settle();
+    assert.equal(h.reads.at(-1)[1].view, undefined, "period comparison includes other days");
+    assert.equal(findAll(panel, n => n.name === "weekday").length, 7);
+    await toggle(panel, false);
+    await toggle(panel, true);
+    h.answers[route] = () => {throw Object.assign(new Error(), {status: 403});};
+    await toggle(history(), true);
+    assert.match(content(panel), /閲覧権限/);
+    assert.doesNotMatch(content(panel), /すべての期間|分担を追加|合成施設/);
+    assert.equal(h.posts.length, 1);
+  } finally {sandbox.newRequestKey = key; h.restore();}
+}
+
+async function changedDuringHistory() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const route = "hc/pharmacy/life-support", day = "2026-12-21";
+    const data = {patient_id: 1, day, revision: 2, facts: [], rules: [], items: [], exceptions: []};
+    for (const mismatch of [{revision: 3}, {patient_id: 2}, {day: "2026-12-22"}, {facts: [{quote: "合成の別の記録"}]}]) {
+      h.answers[route] = params => params.view === "day" ? {...data, day_only: true} :
+        {...data, ...mismatch, supporters: [], external: [], changes: []};
+      const panel = sandbox.pharmacyLife(1, () => true);
+      panel.open = true;
+      await panel.ontoggle();
+      button(panel, "分担を追加").onclick();
+      await settle();
+      assert.match(content(panel), /最新の記録を読み込んでください/);
+      assert.doesNotMatch(content(panel), /合成の別の記録|開始日（必須）/);
+      assert.equal(panel.querySelector("form"), null);
+    }
+    assert.deepEqual(h.posts, []);
+  } finally {h.restore();}
+}
+
 async function overlapReview() {
   const h = rxWorkspaceHarness({pharmacist: true}), key = sandbox.newRequestKey;
   try {
@@ -173,6 +253,8 @@ async function overlapReview() {
 }
 
 module.exports = [whenPharmacy(collected("1590 compares overlapping assignments before correction", overlapReview)),
+  whenPharmacy(collected("1590 rechecks the day on reopen and save, loads all periods only on demand", dailyRefresh)),
+  whenPharmacy(collected("1590 prevents mixing daily data with another history or source revision", changedDuringHistory)),
   whenPharmacy(collected("1590 keeps daily assignments independent of the patient profile", living)),
   whenPharmacy(collected("1590 separates the registered helper from an outdated assignment", movedSchedule)),
   whenPharmacy(collected("1590 cancels the original exception after the assignment period closes", closedPeriod)),

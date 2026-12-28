@@ -47,6 +47,7 @@ class SourceLine:
     portions_unresolved: bool = False  # R04: 221 内訳が未解決
     original_portions: tuple[str, ...] = ()
     original_portion_codes: tuple[str, ...] = ()
+    single_count: int | None = None  # 241 があるときだけ、111 または 241 に明記された回数。
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -77,6 +78,7 @@ class Read:
     read_key_version: int | None = None
     legacy_read_key: str | None = None
     paper_origin_json: str | None = None
+    pending_prep: tuple[str, ...] = ()  # 81 で対象を特定できなかった一包化・粉砕の種別だけ。
 
     @property
     def patient_version(self):
@@ -186,7 +188,8 @@ def source_lines(parsed, rx, draft):
                 conversion_unresolved=conversion_unresolved, has_portions=has_portions,
                 portions_unresolved=portions_unresolved,
                 original_portions=tuple(raw_portions or ()),
-                original_portion_codes=tuple(src_drug.get("portion_codes") or ())))
+                original_portion_codes=tuple(src_drug.get("portion_codes") or ()),
+                single_count=src_drug.get("single_count")))
     return tuple(lines)
 
 

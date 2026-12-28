@@ -132,8 +132,10 @@ def test_cloud_only_lane_passes_the_local_path_check(monkeypatch, jobs_db):
      semantic_drain.NOT_SENT_BACKOFF_S, transport.HANDOVER_REFUSED_REASON),
     # the stage name alone proves nothing
     ('cloud_superseded_local', {}, 60, None),
-    # An earlier send consumes the slot even if the last request was refused.
-    ('cloud_superseded_local', {'unsent': True, 'prior_send': True}, 60, None),
+    ('cloud_superseded_local', {'unsent': False}, 60, None),
+    # A previous send overrides evidence that only the current call was refused.
+    ('cloud_unit_unresolved', {'prior_send': True, 'parked': True}, 60, None),
+    ('cloud_superseded_local', {'prior_send': True, 'unsent': True}, 60, None),
 ])
 def test_handover_holds_yield_and_park(tmp_path, monkeypatch, stage, marks, wait, reason):
     """Through the real run_due and _process_job with the cloud context
@@ -167,6 +169,7 @@ def test_handover_holds_yield_and_park(tmp_path, monkeypatch, stage, marks, wait
         assert row['next_try'] == row['updated_at'] + wait and row['reason_code'] == reason
         if marks.get('prior_send') or (not marks.get('unsent') and stage != 'cloud_unit_unresolved'):
             assert served == [_HELD[0]] and out['done'] == 0
+            assert _row(db, tail)['state'] == 'pending'
             return
         assert served == [_HELD[0], _TAIL]
         assert out['done'] == 1 and _row(db, tail)['state'] == 'done'

@@ -6,11 +6,11 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from scripts.development import release_install_only as install  # noqa: E402
 from scripts.development.careboard_demo.cloudflare import deploy as demo  # noqa: E402
 from scripts.development.check_release_publish_config import REQUIRED_VARS  # noqa: E402
-from scripts.development.collect_release_acceptance import LANES  # noqa: E402
 from scripts.development.manual_site import publish as manual  # noqa: E402
-from scripts.development.release_notes import REPOSITORY_PATH  # noqa: E402
+from scripts.development.release_tag_checks import INSTALL, LANES, POLICY, REPO, tag_run  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "ci"))
 try:
@@ -18,10 +18,8 @@ try:
 finally:
     sys.path.pop(0)
 
-POLICY = manual.load((ROOT / "deployment/release-publisher/policy.json").read_bytes())
-REPO = REPOSITORY_PATH.lstrip("/")
-INSTALL = ("install (standalone)", "install (hermes)")
 PUBLISH_INPUTS = ("release-core.json", "compatibility-payloads.json")
+ACTIONS_BOT_ID = 41898282
 SITE_OPERATIONS = {
     "demo": ("register_patient", "visit_map", "save_memo", "prescription_history", "reset"),
     "manual": ("contents", "search", "zoom", "copy_prompt", "archive", "updates"),
@@ -38,38 +36,38 @@ def _passed(results, keys):
     return all(_object(results).get(key) is True for key in keys)
 
 
-def _tag_run(snapshot, name, tag, commit, required):
-    """The collector reads one attempt. A latest-jobs list can silently mix several attempts."""
-    run, workflow, listing = snapshot["run"], snapshot["workflow"], snapshot["jobs"]
-    path = f".github/workflows/{name}.yml"
-    if not (run["path"] == workflow["path"] == path and run["workflow_id"] == workflow["id"]
-            and all(manual._positive(run[k]) for k in ("id", "workflow_id", "run_attempt"))
-            and manual._positive(workflow["id"]) and (name != "ci" or workflow["id"] == POLICY["ci_workflow_id"])
-            and run["event"] == "push" and run["head_branch"] == tag and run["head_sha"] == commit
-            and run["status"] == "completed" and run["conclusion"] == "success"):
-        return None
-    for repo in (run["repository"], run["head_repository"]):
-        if (repo["id"] != POLICY["repository_id"] or repo["owner"]["id"] != POLICY["repository_owner_id"]
-                or repo["full_name"] != REPO):
-            return None
-    jobs = listing["jobs"]
-    if not (isinstance(jobs, list) and manual._positive(listing["total_count"])
-            and listing["total_count"] == len(jobs) <= 100):
-        return None
-    ids = {}
-    for job in jobs:
-        lane = job["name"]
-        if lane not in required:
-            continue
-        if not (lane not in ids and manual._positive(job["id"]) and job["id"] not in ids.values()
-                and manual._positive(job["run_id"]) and job["run_id"] == run["id"]
-                and manual._positive(job["run_attempt"]) and job["run_attempt"] == run["run_attempt"]
-                and job["head_sha"] == commit and job["status"] == "completed" and job["conclusion"] == "success"):
-            return None
-        ids[lane] = job["id"]
-    if len(ids) == len(required):
-        return {"workflow": path, "workflow_id": workflow["id"], "run_id": run["id"],
-                "attempt": run["run_attempt"], "jobs": ids}
+def _check_author(document):
+    # release-notes.yml creates the draft. The repository owner uploads the two files.
+    author = document["author"]["id"]
+    install.require(type(author) is int and author == ACTIONS_BOT_ID, "unexpected release author")
+
+
+def install_draft(api, commit, ci_id, install_id, *, checks=None):
+    """Resolve the unique draft by ID. The public tag endpoint can return 404 for a draft."""
+    number = None
+    for page in range(1, 101):
+        rows = api(f"releases?per_page=100&page={page}")
+        install.require(isinstance(rows, list) and len(rows) <= 100, "invalid release list")
+        for row in rows:
+            install.require(isinstance(row["tag_name"], str) and row["tag_name"], "invalid release tag")
+            if row["tag_name"] == install.TAG:
+                install.require(number is None and row["draft"] is True and install.positive(row["id"]),
+                                "ambiguous draft")
+                number = row["id"]
+        if len(rows) < 100:
+            break
+    else:
+        raise ValueError("incomplete release list")
+    install.require(number is not None, "missing draft")
+    tagged = api(f"releases/tags/{install.TAG}", allow_missing=True)
+    install.require(tagged is None or tagged["draft"] is True and tagged["id"] == number, "conflicting release")
+    pin = published_release._pin(api, install.TAG, commit, number, None)
+    document = api(f"releases/{number}")
+    _check_author(document)
+    files = install.assets(api, pin, document, ci_id, install_id, draft=True, checks=checks)
+    # Empty or interrupted uploads may be completed by the operator. Public proof requires both files.
+    rows = document["assets"]
+    return number, install.uploaded(rows, files, partial=True), install.attachment_pins(rows)
 
 
 def _registration(snapshot, record, release, now):
@@ -122,14 +120,22 @@ def _first_build(snapshot, commit, now):
             "jobs": {"build": build["jobs"]["build"]}, "artifact_id": artifact["id"]}
 
 
-def _site(name, site, tag, commit, first, blockers):
+def _site(name, site, tag, commit, first, blockers, *, manual_approved=False):
     """Only the live address, version, traffic, content and operations can establish delivery."""
     target = demo.settings() if name == "demo" else {"worker": manual.WORKER, "url": f"https://{manual.HOST}/"}
     checks = ("content", "headers", "marker") + (("not_found",) if name == "manual" else ())
     version_id = site.get("version_id")
+    enabled = site.get("enabled") is True
+    if tag == install.TAG and name == "manual":
+        operator = site.get("route") == "operator"
+        missing = site.get("enabled") is False and site.get("missing") is True
+        if not missing and (operator or not enabled):
+            blockers.append("manual_route_unavailable")
+        if operator:
+            enabled = manual_approved and missing and _passed(site.get("checks"), ("account",))
     valid = True
     for check, result in (
-        ("settings", first and name == "manual" or site.get("enabled") is True),
+        ("settings", first and name == "manual" or enabled),
         ("worker", target["url"] and site.get("worker") == target["worker"] and site.get("url") == target["url"]
          and isinstance(version_id, str) and manual.UUID.fullmatch(version_id) and site.get("percentage") == 100
          and site.get("preview_urls") is False),
@@ -150,14 +156,16 @@ def check_publication(version: str, release_sha: str, facts: dict, *, now: datet
     tag = f"v{version}"
     blockers, refs = [], {}
     first = tag == "v1.5.2"
+    dedicated = tag == install.TAG
     try:
         if (not manual.SHA.fullmatch(release_sha) or now.utcoffset() is None
                 or manual.version(tag) < manual.version("v1.5.2")):
             raise ValueError("target")
     except _INVALID:
         return dict.fromkeys(("tag_exists", "tag_checks", "publish_eligible", "github_verified", "publication_verified",
+                              "reinstall_eligible", "reinstall_verified",
                               "demo_verified", "manual_verified", "first_delivery_verified"), False) | {
-                                  "blockers": ["publication_target"], "refs": {}}
+                                  "install_only": dedicated, "blockers": ["publication_target"], "refs": {}}
 
     now = now.astimezone(UTC)
 
@@ -167,10 +175,10 @@ def check_publication(version: str, release_sha: str, facts: dict, *, now: datet
 
     for key, workflow, lanes in (("ci", "ci", LANES), ("install", "fresh-install", INSTALL)):
         try:
-            result = _tag_run(facts[key], workflow, tag, release_sha, lanes)
+            result = tag_run(facts[key], workflow, tag, release_sha, lanes)
         except _INVALID:
             result = None
-        if result:
+        if result and not (dedicated and key == "install" and result["workflow_id"] != install.INSTALL_WORKFLOW_ID):
             refs[key] = result
         else:
             blockers.append(f"tag_{key}")
@@ -188,11 +196,15 @@ def check_publication(version: str, release_sha: str, facts: dict, *, now: datet
     settings = _passed(config, ("main_only", *REQUIRED_VARS))
     inputs = _passed(config, PUBLISH_INPUTS)
     immutable_ready = facts.get("immutable_enabled") is True
+    declared = dedicated and facts.get("distribution") == install.DISTRIBUTION
+    approved = declared and facts.get("approved") is True
+    if dedicated and not approved:
+        blockers.append("install_only_scope")
     if not first and not immutable_ready:
         blockers.append("immutable_setting_unconfirmed")
-    if not first and not settings:
+    if not first and not dedicated and not settings:
         blockers.append("publisher_config")
-    if not first and not inputs:
+    if not first and not dedicated and not inputs:
         blockers.append("publisher_inputs")
 
     release, immutable = None, False
@@ -206,11 +218,24 @@ def check_publication(version: str, release_sha: str, facts: dict, *, now: datet
         pass
     if not release:
         blockers.append("github_release")
+        if declared and tag_checks:
+            try:
+                refs["release_id"], refs["draft_asset_ids"], refs["attachment_pins"] = install_draft(
+                    read, release_sha, refs["ci"]["run_id"], refs["install"]["run_id"], checks=refs)
+            except _INVALID:
+                blockers.append("install_draft")
     verified = _passed(facts.get("github_checks"), ("title", "body", "assets", "display"))
     if not verified:
         blockers.append("github_checks")
 
-    if immutable:
+    if dedicated and immutable:
+        try:
+            _check_author(document)
+            refs["install_receipt"] = install.verify_public(read, release, document, checks=refs)
+            refs["attachment_pins"] = install.attachment_pins(document["assets"])
+        except _INVALID:
+            blockers.append("install_receipt")
+    elif immutable:
         try:
             refs["publisher"] = _registration(facts["publisher"], facts["record"], release, now)
         except _INVALID:
@@ -228,21 +253,26 @@ def check_publication(version: str, release_sha: str, facts: dict, *, now: datet
             blockers.append("first_delivery")
     for name in SITE_OPERATIONS:
         try:
-            site = _site(name, _object(facts.get(name)), tag, release_sha, first, blockers)
+            site = _site(name, _object(facts.get(name)), tag, release_sha, first, blockers,
+                         manual_approved=approved and facts.get("manual_approved") is True)
             if site:
                 refs[name] = site
         except (*_INVALID, OSError, demo.Stop):
             blockers.append(f"{name}_settings")
 
     registered = "publisher" in refs
+    eligible = tag_checks and immutable_ready and (release is None or immutable)
+    reinstall_eligible = approved and eligible and ("draft_asset_ids" in refs or "install_receipt" in refs)
+    reinstall = reinstall_eligible and verified and "install_receipt" in refs
     # A partially completed launch may have left one healthy Worker. Preserve that observation.
-    delivered = release is not None and (not first or (tag_checks and "build" in refs))
+    delivered = release is not None and (not first or (tag_checks and "build" in refs)) and (not dedicated or reinstall)
     demo_verified = delivered and "demo" in refs
-    manual_verified = delivered and "manual" in refs and (first or registered)
+    manual_verified = delivered and "manual" in refs and (first or registered or reinstall)
     return {
+        "install_only": dedicated, "first_delivery": first,
         "tag_exists": _object(facts.get("github")).get(f"git/ref/tags/{tag}") is not None,
-        "tag_checks": tag_checks, "publish_eligible": tag_checks and settings and inputs and immutable_ready
-        and (release is None or immutable),
+        "tag_checks": tag_checks, "publish_eligible": not dedicated and eligible and settings and inputs,
+        "reinstall_eligible": reinstall_eligible, "reinstall_verified": reinstall,
         "github_verified": release is not None and verified, "publication_verified": registered,
         "demo_verified": demo_verified, "manual_verified": manual_verified,
         "first_delivery_verified": first and demo_verified and manual_verified and "first_delivery" not in blockers,

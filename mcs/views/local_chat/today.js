@@ -34,17 +34,24 @@ function noteTodayNames(rows) {
     people.add(todayPerson(row));
     split ||= people.size > 1 && people.size !== before;
   }
-  if (split) for (const label of todayLabels) if (label.node.isConnected) label.node.textContent = label.text();
+  if (split) {
+    for (const label of todayLabels) if (label.node.isConnected) label.node.textContent = label.text();
+    state.detailOpener?.refreshTodayHeading?.();
+  }
 }
 function nameTodayLine(node, text) {
   node.textContent = text();
   todayLabels.add({node, text});
   return node;
 }
-function todayPatient(row) {
+function todayRoomIdentity(row) {
   const name = todayName(row);
-  if (!name) return `患者名未取得（MCS ID ${row.project_id}）`;
-  return todayNames.get(name)?.size > 1 ? `${name}（MCS ID ${row.project_id}）` : name;
+  const number = !name || todayNames.get(name)?.size > 1 ? "MCS ID " + row.project_id : "";
+  return {name: name || "患者名未取得", number};
+}
+function todayPatient(row) {
+  const {name, number} = todayRoomIdentity(row);
+  return number ? `${name}（${number}）` : name;
 }
 
 // The list's place (pages read and the item last opened) is kept per operator, patient scope and kind.
@@ -56,11 +63,26 @@ function todayPlace() {
 }
 const todayItemKey = item => item.item_id || `${item.project_id}:${item.message_id || ""}`;
 
+// Keep the receipt control on the row. A cancelled preview has no result and leaves its previous mark intact.
+function todayRecordLabel(record, status) {
+  if (status?.dataset.keepSnapshot === "record" && status.querySelector("button")) {
+    return "詳細を閉じて、一覧で記録の結果を確認してください。";
+  }
+  return status?.textContent || record.textContent;
+}
+function refreshTodayRecord(status) {
+  const card = state.detailOpener?.closest(".card");
+  if (!card?.contains(status) || !state.detailReader?.()) return;
+  const record = card.querySelector(".work-item-state")?.firstElementChild;
+  if (record) $("detail-content").querySelector(".today-detail-record").textContent = todayRecordLabel(record, status);
+}
+
 // A missing response may follow a successful write. Offer receipt reads, never a second confirm.
 function checkTodayReceipt(run, status, leave) {
   const info = el("span", "記録の結果を確認できません。再送せずに処理結果を確認してください。");
   const check = el("button", "処理結果を確認", "button");
   status.replaceChildren(info, check);
+  refreshTodayRecord(status);
   return new Promise(resolve => {
     if (leave) {
       const exit = el("button", "一覧に戻って確認", "text-button");
@@ -90,6 +112,7 @@ async function recordToday({kind, body, button, status, approve, applied, failur
   button.disabled = true;
   status.textContent = "対象を確認しています…";
   status.dataset.keepSnapshot = "record";
+  refreshTodayRecord(status);
   let done = false;
   try {
     const run = await runOpsCommand(kind, body, async preview => {
@@ -106,6 +129,7 @@ async function recordToday({kind, body, button, status, approve, applied, failur
       if (!run.uncertain && result.outcome === "applied") batchTimes.roundReceipt = batchNow() - start;
     } else {
       status.textContent = waiting;
+      refreshTodayRecord(status);
       result = await run.receipt;
     }
     if (!status.isConnected) return false;
@@ -130,6 +154,7 @@ async function recordToday({kind, body, button, status, approve, applied, failur
     return false;
   } finally {
     delete status.dataset.keepSnapshot;
+    refreshTodayRecord(status);
     status.closest(".hc-today")?.refreshRecordGuard?.();
     if (!done) {
       button.textContent = label;
@@ -620,19 +645,136 @@ function workItemState(marks) {
   if (!latest) return "記録なし";
   return recordedLabels[latest.action] || "記録あり";
 }
-function workItemLine(item, state, onclick) {
-  const kind = chip(item.kindLabel, item.kind === "urgent" ? "urgent" : ""), patient = el("strong", item.patient);
-  const head = el("button", null, "text-button work-item-head");
-  head.type = "button";
-  head.append(kind, " ", patient, icon("chevron"));
-  head.onclick = onclick;
-  const line = el("div", null, "work-item-line");
-  line.append(head,
-    el("p", null, "hc-quiet work-item-place", el("span", "場所: ", "sr-only"), item.place || "場所未登録"),
-    el("p", null, "work-item-reason", el("span", "理由: ", "sr-only"), item.reason),
-    el("p", `経過: ${elapsedLabel(item.age_s)}`, "hc-quiet work-item-age"),
-    el("p", `状態: ${state}`, "hc-quiet work-item-state"));
+// Rows keep their original one-step destination. Only the separate detail control opens a reader.
+// Its lifetime is the intersection of the screen, the row, the staff member and the shared panel.
+function closeTodayDetail(container) {
+  if (state.detailOpener && container.contains(state.detailOpener)) closeDetail();
+}
+let todayLineNumber = 0;
+function workItemLine({patient, identity, subject, time, body, action, open, allowed, fields, evidence}) {
+  const view = hcViewReads.follow(careRangeGuard()), id = "today-target-" + ++todayLineNumber;
+  patient.id = id;
+  subject.id = id + "-subject";
+  const head = el("button", null, "text-button today-item-open" + (evidence ? " work-item-head" : ""),
+    {type: "button", title: action}, patient, subject, time, el("span", action, "sr-only"));
+  const detail = el("button", "詳細", "text-button today-item-detail", {type: "button",
+    "aria-controls": "detail", "aria-expanded": "false", "aria-describedby": patient.id + " " + subject.id});
+  const line = el("div", null, "today-item-line " + (evidence ? "work-item-line" : "today-board-name"),
+    head, body, detail);
+  const live = () => view() && detail.isConnected && hc.page?.contains(detail) && allowed();
+  const select = () => {
+    if (!live()) return null;
+    const host = line.closest(".hc-today");
+    host.cancelAdoption();
+    return host;
+  };
+  const follow = messageId => {
+    const host = select();
+    if (host && !host.holdForRecord()) return open(messageId);
+  };
+  head.onclick = () => follow();
+  // The shared heading can fold a long name. Keep the identifier in its visible number field.
+  detail.refreshTodayHeading = () => {
+    const {name, number} = identity();
+    $("detail-title").textContent = name;
+    $("detail-position").replaceChildren(el("span", (number ? "　" : "") + subject.textContent, "post-reference"));
+    if (number) $("detail-position").prepend(el("span", number, "record-number"));
+  };
+  detail.onclick = () => {
+    if (!select()) return;
+    if (state.detailOpener === detail) return closeDetailByReader();
+    if (line.nextElementSibling?.matches(".today-detail-denied")) line.nextElementSibling.remove();
+    const anchor = visibleListAnchor(scroller(), [detail], node => node);
+    const reader = postReadGuard(), same = () => reader() && live();
+    const more = el("div", null, "today-item-evidence");
+    const go = el("button", action, "button", {type: "button", hidden: Boolean(evidence)});
+    const panel = el("div", null, "today-item-panel", kv(fields()), more, go);
+    detail.refreshTodayHeading();
+    openItemPanel(panel, detail);
+    const run = detailRun;
+    state.detailReader = same;
+    const followFromDetail = messageId => {
+      if (!run.current() || !same()) return;
+      closeDetailByReader();
+      return follow(messageId);
+    };
+    go.onclick = () => {if (!go.hidden) return followFromDetail();};
+    const restore = () => {
+      if (!same()) return;
+      anchor?.restore(detail, scroller());
+      detail.scrollIntoView?.({block: "nearest", inline: "nearest"});
+    };
+    state.detailReturn = restore;
+    if (!detailSheet?.matches) restore();
+    if (evidence) return evidence({box: more, run, same, go, line, followFromDetail});
+  };
   return line;
+}
+
+// An item ID survives reopening. Match the occurrence too, and never display another post's excerpt.
+function todayEvidenceMatches(row, item) {
+  const target = row.external_target;
+  return item?.state === "open" && item.closed_at == null && item.item_id === row.item_id && visibleChannel(item) &&
+    item.project_id === row.project_id && item.kind === row.kind && item.message_id === row.message_id &&
+    item.signal_key === row.signal_key && item.first_seen_at === row.first_seen_at && item.last_seen_at === row.last_seen_at &&
+    (!target?.request_id || item.facts?.request_id === target.request_id) &&
+    (!target?.loop_artifact_id || item.loop_candidate?.artifact_id === target.loop_artifact_id) &&
+    Array.isArray(item.missing) && item.missing.every(text => typeof text === "string") &&
+    Array.isArray(item.evidence) && item.evidence.every(entry => typeof entry?.text === "string" &&
+      (entry.project_id == null || entry.project_id === row.project_id) &&
+      (entry.kind === "loop_evidence" ? row.kind === "loop" : entry.kind === "post" &&
+        Number.isSafeInteger(entry.message_id) && entry.message_id > 0 && (!row.message_id || entry.message_id === row.message_id)));
+}
+async function todayEvidence(row, reader) {
+  const {box, run, same, go, line, followFromDetail} = reader;
+  const current = () => {
+    if (!run.current()) return false;
+    if (same()) return true;
+    closeDetail();
+    return false;
+  };
+  if (!current()) return;
+  const mismatch = () => box.replaceChildren(el("p", "一覧の項目と照合できません。閉じて「今日」を更新してください。",
+    "state-note", {role: "alert"}));
+  if (!/^[0-9a-f]{32}$/.test(row.item_id)) return mismatch();
+  box.replaceChildren(el("p", "根拠を読み込んでいます…", "hc-quiet", {role: "status"}));
+  try {
+    const data = await api("item", {id: row.item_id}, {signal: run.signal});
+    if (!current()) return;
+    const item = data.item;
+    if (!todayEvidenceMatches(row, item) || (state.generation && data.snapshot?.generation_id !== state.generation)) return mismatch();
+    const facts = item.facts || {}, entries = [];
+    if (item.kind === "task" && facts.request_id) entries.push(["依頼", facts.request_title], ["担当", facts.assignee],
+      ["期限", facts.due_date ? longDay(facts.due_date) : ""], ["依頼の状態", requestStatusLabel(facts.request_status)]);
+    if (item.kind === "loop" && facts.loop_description) entries.push(["候補", facts.loop_description]);
+    // A request or signal can name its posts only in the verified detail, sometimes more than one.
+    const posts = row.message_id == null ? item.evidence.filter(entry => entry.kind === "post") : [];
+    for (const entry of item.evidence) {
+      const source = entry.kind === "post" ? [postTime(entry.posted_at), entry.sender_name].filter(Boolean).join("　") : "";
+      const excerpt = el("div", null, "", source ? el("small", source, "hc-quiet") : null, el("p", entry.text || "本文未取得"));
+      if (posts.includes(entry)) {
+        const id = entry.message_id, label = posts.length === 1 ? "元の投稿を開く" : `投稿 #${id} を開く`;
+        excerpt.append(el("button", label, "button", {type: "button", onclick: () => followFromDetail(id)}));
+      }
+      entries.push([entry.kind === "post" ? "投稿の抜粋" : "候補の引用", excerpt]);
+    }
+    for (const text of item.missing) entries.push(["見つかっていないこと", text]);
+    box.replaceChildren(entries.length ? kv(entries) : el("p", "表示できる根拠がありません。", "hc-quiet"));
+    go.hidden = posts.length > 0;
+  } catch (error) {
+    if (!current()) return;
+    if (patientReadDenied(error)) {
+      const opener = state.detailOpener;
+      closeDetail();
+      const note = el("p", "この項目を表示できません。職員と患者の範囲を確認してください。",
+        "state-note today-detail-denied", {role: "alert"});
+      line.after(note);
+      // Dismissing the full heading can move focus to its button inside the now hidden detail.
+      if (document.activeElement === document.body || $("detail").contains(document.activeElement)) restoreFocus(opener);
+      if (line.contains(document.activeElement)) note.scrollIntoView({block: "nearest", inline: "nearest"});
+    } else if (["cursor_scope_or_generation_changed", "item_not_found"].includes(error?.code)) mismatch();
+    else box.replaceChildren(readProblem("根拠を読み込めませんでした。", null, () => todayEvidence(row, reader), current));
+  }
 }
 
 
@@ -1174,13 +1316,19 @@ function todayBoardPlace() {
   return hc.todayPlaces.get(key);
 }
 // One line of the board. Its name opens the record, and only the way back from that record knows which line it was.
-function todayBoardRow({key, label, lead = null, facts = "", chips = [], note = "", open, controls = []}) {
-  const link = el("button", label, "text-button", {type: "button", onclick: () => {
-    todayPlace().opened = null;
-    return open({screen: "today", row: key});
-  }});
-  const row = el("li", null, "today-board-row", el("div", null, "today-board-name", lead, link, chips),
-    facts ? el("small", facts) : null, note ? el("p", note, "state-note") : null,
+function todayBoardRow({key, person, subject, time, facts, chips = [], note = "", fields, action, open,
+                        controls = [], current = careScopeGuard()}) {
+  const line = workItemLine({
+    patient: el("strong", visitIdentity(person)), subject: el("span", subject), time,
+    identity: () => ({name: ledgerIdentity(person.patient_name), number: "患者ID " + person.patient_id}),
+    body: el("div", null, "today-item-meta", facts ? el("small", facts) : null, chips),
+    action, fields, allowed: () => current() && scopeAllowsPatient(person.patient_id),
+    open: () => {
+      todayPlace().opened = null;
+      return open({screen: "today", row: key});
+    },
+  });
+  const row = el("li", null, "today-board-row", line, note ? el("p", note, "state-note") : null,
     controls.length ? el("div", null, "card-actions", controls) : null);
   row.dataset.boardRow = key;
   return row;
@@ -1230,7 +1378,7 @@ function todayBoard(screenSignal, reread, origin, contacts = null) {
     pending = null;
     if (!awaitingChartReturn(origin)) return;
     if (finished.contains(row)) finished.open = true;
-    const target = row?.querySelector("button") || (visits.hidden ? work?.box.querySelector("h3") : visitTitle);
+    const target = row?.querySelector("button") || (visits.hidden ? works[0]?.box.querySelector("h3") : visitTitle);
     target?.focus({preventScroll: true});
     target?.scrollIntoView?.({block: "center"});
   }
@@ -1245,10 +1393,10 @@ function todayBoard(screenSignal, reread, origin, contacts = null) {
     let text = `${visitIdentity(visit)}の${label}しました。`, stale = true;
     saving = rows.inert = true;
     message.textContent = "記録しています…";
-    try {await visitWork().advance(visit, to);}
+    try {await visitWork(visit.kind).advance(visit, to);}
     catch (error) {
       stale = BOARD_STALE.includes(error.code);
-      text = error.code === "version_conflict" ? "記録していません。訪問が変わったため、一覧を更新しました。"
+      text = error.code === "version_conflict" ? "記録していません。患者情報か訪問の内容が変わったため、一覧を更新しました。"
         : error.code === "outcome_unknown" ? "記録できたか確認できません。更新後の一覧で確かめてください。"
           : "記録できていません。" + error.message;
     } finally {saving = rows.inert = false;}
@@ -1271,6 +1419,7 @@ function todayBoard(screenSignal, reread, origin, contacts = null) {
     if (visit.status === "done") chips.push(visitChip(visit));
     appendVisitProgress({append: node => chips.push(node)}, visit, true);
     appendConfirmedTime({append: node => chips.push(node)}, visit);
+    if (!chips.length) chips.push(visitChip(visit));
     const step = visit.status === "planned" && visit.progress && BOARD_STEPS[visit.progress.phase];
     if (visit.status === "planned" && visit.progress === null) {
       // Starting creates the record of the visit's progress, with the cautions the schedule shows beside it.
@@ -1278,13 +1427,19 @@ function todayBoard(screenSignal, reread, origin, contacts = null) {
       controls.push(restrictToActor(el("button", "訪問を始める", "button", {type: "button", onclick: () =>
         setScreen("visits", {date: visit.visit_date,
           todayTarget: {date: visit.visit_date, next: dayVisitRef(visit), current, allStaff: false}})}), canWriteNonclinical));
-    } else if (step && visitWork()?.advance) {
+    } else if (step && visitWork(visit.kind)?.advance) {
       controls.push(restrictToActor(el("button", step[1], "button", {type: "button",
         "aria-label": visitActionLabel(step[1], visit), onclick: () => record(visit, ...step)}), canWriteNonclinical));
     }
-    const li = todayBoardRow({key: "visit:" + visit.visit_id, label: visitIdentity(visit), chips, controls,
-      lead: el("time", visit.start_time || "時刻未定"),
-      facts: `${kindLabel(visit.kind)}　担当 ${scheduledStaffName(visit)}`, open: back => openVisit(visit, back)});
+    const time = visit.start_time || "時刻未定", staff = scheduledStaffName(visit);
+    const li = todayBoardRow({key: "visit:" + visit.visit_id, person: visit,
+      subject: kindLabel(visit.kind), time: el("time", time), facts: "担当 " + staff, chips, controls,
+      fields: () => [["訪問予定", longDay(visit.visit_date) + " " + time], ["状態", VISIT_STATUS[visit.status]],
+        ["進行", visitProgress(visit, true)?.[0]], ["時刻の連絡", confirmedTimeLabel(visit)],
+        ["担当", [staff, companionText(visit)].filter(Boolean).join("　")],
+        ["予定の所要時間", visit.planned_minutes ? visit.planned_minutes + "分" : ""],
+        ["実績", visitActualText(visit)], ["訪問先", visit.manual_destination ? "個別に確認" : visit.current_residency?.label]],
+      action: "訪問を開く", open: back => openVisit(visit, back)});
     if (visit.status === "planned") changes?.visit(li, visit);
     return li;
   }
@@ -1296,43 +1451,56 @@ function todayBoard(screenSignal, reread, origin, contacts = null) {
     finished.hidden = !count && !doneWork.problem;
     finishedTitle.textContent = `完了 ${count}件` + (doneWork.more ? "以上" : "") +
       (doneVisits ? "" : "（訪問は未確認）") + (doneWork.problem ? "（訪問業務は未確認）" : "");
+    closeTodayDetail(finishedBody);
     finishedBody.replaceChildren(list, ...(doneWork.problem ? [doneWork.problem] : []),
-      ...(doneWork.more ? [el("p", `訪問業務は新しい順に${doneWork.rows.length}件まで表示しています。`, "hc-quiet")] : []));
+      ...(doneWork.more ? [el("p", works.length > 1 ? "職種ごとに最近の訪問業務を表示しています。" :
+        `訪問業務は新しい順に${doneWork.rows.length}件まで表示しています。`, "hc-quiet")] : []));
     landed("finished");
   }
   finished.open = todayBoardPlace().finished;
-  finished.ontoggle = () => {todayBoardPlace().finished = finished.open;};
+  finished.ontoggle = () => {
+    todayBoardPlace().finished = finished.open;
+    if (!finished.open) closeTodayDetail(finishedBody);
+  };
 
-  const work = visitWork()?.today?.({place: todayBoardPlace, row: todayBoardRow, fold: todayBoardFold, landed: () => landed("work"),
-    signal: screenSignal});
-  if (!work) waiting.delete("work");
-  box.append(visits, ...(changes ? [changes.box] : []), ...(work ? [work.box] : []), finished);
+  const pendingWork = new Set();
+  const works = visitWorkModules().map(mod => {
+    const part = mod.visitWork.today?.({place: todayBoardPlace, row: todayBoardRow, fold: todayBoardFold, close: closeTodayDetail, signal: screenSignal,
+      landed: () => {
+        pendingWork.delete(mod);
+        if (!pendingWork.size) landed("work");
+      }});
+    if (part) pendingWork.add(mod);
+    return part;
+  }).filter(Boolean);
+  if (!works.length) waiting.delete("work");
+  box.append(visits, ...(changes ? [changes.box] : []), ...works.map(work => work.box), finished);
 
   const finishedReads = panelReads(screenSignal);
   async function readFinished(date) {
     const {signal, current} = finishedReads.begin(careScopeGuard());
     doneWork = undefined;
+    closeTodayDetail(finishedBody);
     finished.hidden = true;
-    let next = {rows: [], more: false};
-    if (work) {
-      try {next = await work.finished(date, signal);}
-      catch (error) {
-        next = {rows: [], more: false, problem: readProblem("完了した訪問業務を取得できませんでした。", error, () => readFinished(date))};
-      }
-    }
+    const replies = await Promise.allSettled(works.map(work => work.finished(date, signal)));
     if (!current() || !box.isConnected) return;
-    doneWork = next;
+    const results = replies.filter(reply => reply.status === "fulfilled").map(reply => reply.value);
+    const failure = replies.find(reply => reply.status === "rejected");
+    doneWork = {rows: results.flatMap(result => result.rows), more: results.some(result => result.more),
+      problem: failure && readProblem("完了した訪問業務を取得できませんでした。", failure.reason, () => readFinished(date))};
     drawFinished();
   }
   function readWork(date) {
     shownDate = date;
     void changes?.load(date);
-    return Promise.all([work?.read(date), readFinished(date)]);
+    return Promise.all([...works.map(work => work.read(date)), readFinished(date)]);
   }
   box.refreshActor = () => readWork(siteToday());
   return {
     box, start: () => readWork(shownDate),
     show(list, date) {
+      closeTodayDetail(rows);
+      closeTodayDetail(finishedBody);
       doneVisits = undefined;
       if (!list) {
         rows.replaceChildren();
@@ -1382,6 +1550,12 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const contactTarget = noticeTarget?.contact || noticeTarget?.visitContact ? noticeTarget : null;
   if (boardTarget || contactTarget) noticeTarget = null;
   shell.heading("今日の対応");
+  // Keep one live region for scope changes, including late counts and failed reads.
+  if (signal?.addEventListener && hc.scope !== "all") {
+    const outside = $("scope-outside");
+    $("board-scope").before(outside);
+    signal.addEventListener("abort", () => $("site-header").append(outside), {once: true});
+  }
   clearTodayNames();
   // The label callbacks refer to the rows and their DOM. Do not keep them after leaving Today.
   signal?.addEventListener?.("abort", clearTodayNames, {once: true});
@@ -1401,6 +1575,8 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     adoption = null;
   }
   const host = el("div", null, "hc-page hc-today");
+  signal?.addEventListener?.("abort", () => closeTodayDetail(host), {once: true});
+  host.cancelAdoption = cancelAdoption;
   // A retry (including reconnect) can replace this queue. The next screen never inherits its receipts.
   const scope = careScopeGuard();
   const {recent, outside} = $("panel-view").querySelector(".hc-today")?.recentRecords?.() ||
@@ -1660,7 +1836,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
 
   let cursor = null;
   async function readItems() {
-    const reader = todayPlace();
+    const reader = todayPlace(), range = careRangeGuard();
     const params = {};
     if (hc.todayKind) params.kinds = hc.todayKind;
     if (cursor) params.cursor = cursor;
@@ -1668,7 +1844,8 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     const initial = !cursor && pendingBadges?.todayPage && pendingBadges.todayKind === (hc.todayKind || "") &&
       pendingBadges.canShare() && pendingBadges.today;
     const data = await (initial ? initial(signal) : api("followups", scopeParams(params), {signal}));
-    if (!current()) return;
+    if (!current() || !range()) return;
+    if (!Array.isArray(data.items) || !data.items.every(visibleChannel)) throw new Error("表示範囲を確認できませんでした。");
     // The nav bar's 今日 count comes from this answer too when the list did not join a badge read,
     // unless the scope changed or a write re-read the count meanwhile.
     if (!initial && nav === hc.navRequest && !closingSession) showFollowupCount(data);
@@ -1688,7 +1865,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
       opsAvailable() && messageIds.length ? api("ops/round.marks", {
         message_ids: messageIds.join(","), since: data.snapshot?.generated_at ?? 0}, {signal}).catch(() => null) : {items: []},
     ]);
-    if (!current() || !host.isConnected) return;
+    if (!current() || !range() || !host.isConnected) return;
     if (!Array.isArray(marks?.items)) warnings.push(["staff", "確認操作の記録を取得できませんでした。"]);
     if (!Array.isArray(rounds?.items)) warnings.push(["round", "巡回の記録を取得できませんでした。"]);
     const marksByItem = {};
@@ -1732,20 +1909,31 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     for (const item of data.items) {
       const card = el("article", null, "card");
       card.dataset.todayItem = todayItemKey(item);
+      const archived = item.is_archived ? "（アーカイブ済み）" : "";
+      const name = nameTodayLine(el("strong"), () => todayPatient(item) + archived);
+      const place = [item.station_name, item.group_name].filter(Boolean).join(" / ") || "場所未登録";
+      const elapsed = elapsedLabel(item.age_s), record = el("span", "記録を照合中…");
+      const generation = data.snapshot?.generation_id || state.generation;
       const title = workItemLine({
-        kind: item.kind,
-        kindLabel: labels[item.kind] || itemKindLabel(item.kind),
-        patient: `${todayPatient(item)}${item.is_archived ? "（アーカイブ済み）" : ""}`,
-        place: [item.station_name, item.group_name].filter(Boolean).join(" / "),
-        reason: item.reason,
-        age_s: item.age_s,
-      }, "記録を照合中…", () => {
-        if (!current() || !host.isConnected) return;
-        rememberItem(item);
-        if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);
+        patient: name, subject: chip(labels[item.kind] || itemKindLabel(item.kind), item.kind === "urgent" ? "urgent" : ""),
+        identity: () => {
+          const {name, number} = todayRoomIdentity(item);
+          return {name: name + archived, number};
+        },
+        body: [el("p", null, "hc-quiet work-item-place", el("span", "場所: ", "sr-only"), place),
+          el("p", null, "work-item-reason", el("span", "理由: ", "sr-only"), item.reason),
+          el("p", "経過: " + elapsed, "hc-quiet work-item-age"), el("p", "状態: ", "hc-quiet work-item-state", record)],
+        allowed: () => current() && visibleChannel(item) && generation === state.generation,
+        action: item.message_id ? "元の投稿を開く" : "MCSの部屋を開く",
+        open: (messageId = item.message_id) => {
+          rememberItem(item);
+          if (messageId) openLinkedMessage(item.project_id, messageId); else openLinkedPatient(item.project_id);
+        },
+        fields: () => [["場所", place], ["理由", item.reason], ["経過", elapsed],
+          ["状態", el("span", todayRecordLabel(record, card.querySelector('[data-keep-snapshot="record"]')),
+            "today-detail-record", {role: "status"})]],
+        evidence: reader => todayEvidence(item, reader),
       });
-      const patientName = title.querySelector("strong");
-      if (patientName) nameTodayLine(patientName, () => `${todayPatient(item)}${item.is_archived ? "（アーカイブ済み）" : ""}`);
       title.id = "today-item-" + (++lineNumber);
       card.append(title);
       list.append(card);
@@ -1761,8 +1949,11 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     for (const {item, card, title} of rows) {
       const record = title.querySelector(".work-item-state");
       const showRecord = (text, tone = "") => {
-        record.textContent = `状態: ${text}`;
+        record.firstElementChild.textContent = text;
         record.className = ("hc-quiet work-item-state " + tone).trim();
+        if (state.detailOpener && title.contains(state.detailOpener)) {
+          $("detail-content").querySelector(".today-detail-record").textContent = text;
+        }
       };
       const post = postFor(item);
       post.rows.push({item, card, showRecord});

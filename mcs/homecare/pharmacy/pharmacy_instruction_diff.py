@@ -1,22 +1,29 @@
 """複雑処方の追加指示を版・構成薬・時点・注射指示単位で比較・投影・要約し、紙処方せんから抽出する。"""
 from __future__ import annotations
 
+from collections import Counter
 from fractions import Fraction
 import hashlib
 import json
 import re
 
 from pharmacy_instruction_fields import FieldValueError
-from pharmacy_instructions import is_narcotic_pca_confirmed, is_processing_confirmed
+from pharmacy_instructions import is_narcotic_pca_confirmed, is_processing_confirmed, positions
 import pharmacy_rp as rp
 
 __all__ = [
     "SECTION_ORDER",
     "compare_instructions",
     "compare_paper_and_book_instructions",
+    "compare_prior_instructions",
+    "prior_notices",
+    "prior_timeline_changes",
     "extract_from_paper_rx",
     "required_detail_sections",
     "summarize_instruction_changes",
+    "summarize_prior_instructions",
+    "review_needs_lines",
+    "summarize_staff_review",
 ]
 
 SECTION_ORDER = (
@@ -248,60 +255,30 @@ def _compare_confirmation(a_item, b_item, checker, reason_code):
 
 
 def _build_line_map(line_pairs):
-    """Build 1:1 line position maps. Any 1:N or N:1 mapping is marked ambiguous."""
-    if not line_pairs:
-        return {}, {}, set(), set()
-    rx_to_src_all: dict[int, set[int]] = {}
-    src_to_rx_all: dict[int, set[int]] = {}
+    """Keep only edges unique at both ends, including when no such edge exists."""
+    by_rx, by_source = {}, {}
     for pair in line_pairs:
         if not isinstance(pair, dict):
             raise FieldValueError("line_pairs")
         rx_pos = pair.get("prescription_position")
         src_pos = pair.get("source_position")
-        if rx_pos is None or src_pos is None:
-            continue
-        rx_to_src_all.setdefault(rx_pos, set()).add(src_pos)
-        src_to_rx_all.setdefault(src_pos, set()).add(rx_pos)
-    ambiguous_rx = {k for k, v in rx_to_src_all.items() if len(v) > 1}
-    ambiguous_src = {k for k, v in src_to_rx_all.items() if len(v) > 1}
-    rx_to_src, src_to_rx = {}, {}
-    for rx_pos, srcs in rx_to_src_all.items():
-        if rx_pos in ambiguous_rx:
-            continue
-        src_pos = next(iter(srcs))
-        if src_pos in ambiguous_src:
-            ambiguous_rx.add(rx_pos)
-            continue
-        rx_to_src[rx_pos] = src_pos
-        src_to_rx[src_pos] = rx_pos
-    return rx_to_src, src_to_rx, ambiguous_rx, ambiguous_src
+        if rx_pos is not None:
+            by_rx.setdefault(rx_pos, set()).add(src_pos)
+        if src_pos is not None:
+            by_source.setdefault(src_pos, set()).add(rx_pos)
+    return {rx: src for rx, sources in by_rx.items() if len(sources) == 1
+            for src in sources if src is not None and len(by_source[src]) == 1}
 
 
-def _normalize_line_no(line_no, side, rx_to_src, src_to_rx):
-    if side == "prescribed":
-        if line_no in rx_to_src:
-            return ("mapped", line_no, rx_to_src[line_no])
-        return ("rx_only", line_no) if (rx_to_src or src_to_rx) else ("line", line_no)
-    if line_no in src_to_rx:
-        return ("mapped", src_to_rx[line_no], line_no)
-    return ("src_only", line_no) if (rx_to_src or src_to_rx) else ("line", line_no)
-
-
-def _target_key(item, side, rx_to_src, src_to_rx, ambiguous_rx, ambiguous_src):
+def _local_target(item):
+    """Only comparisons without a correspondence use the same local numbering on both sides."""
     targets = item.get("targets") or []
     if not targets:
-        return ("empty",), False
+        return ("empty",)
     scope = targets[0].get("scope")
     if scope == "prescription":
-        return ("prescription",), False
-    if scope == "line":
-        nums = sorted(t.get("number", 0) for t in targets)
-        amb = (any(n in ambiguous_rx for n in nums) if side == "prescribed"
-               else any(n in ambiguous_src for n in nums))
-        mapped = tuple(_normalize_line_no(n, side, rx_to_src, src_to_rx) for n in nums)
-        return ("line", mapped), amb
-    nums = tuple(sorted(t.get("number", 0) for t in targets))
-    return (scope, nums), False
+        return ("prescription",)
+    return scope, tuple(sorted(t.get("number", 0) for t in targets))
 
 
 def _discriminator(item):
@@ -318,21 +295,38 @@ def _discriminator(item):
     return None
 
 
-def _compare_component_list(a_list, b_list, rx_to_src, src_to_rx, *, kind):
+def _combined_axis(a, b, checks, *, default_reason=None):
+    """Keep the first difference and whether any sibling could not be compared."""
+    difference = unknown = None
+    for check in checks:
+        if check["status"] == "different" and difference is None:
+            difference = check
+        if check["status"] == "uncomparable" or check.get("_partial"):
+            unknown = unknown or check
+    if difference:
+        axis = _axis("different", a, b, reason=difference["reason"] or default_reason)
+        if unknown:
+            axis["_partial"] = True
+        return axis
+    if unknown:
+        return _axis("uncomparable", a, b, reason=unknown["reason"])
+    return _axis("same", a, b)
+
+
+def _compare_component_list(a_list, b_list, src_to_rx, *, kind):
     if not a_list and not b_list:
         return _axis("same", a_list, b_list)
     if not a_list or not b_list:
         return _axis("uncomparable", a_list, b_list, reason="not_recorded")
-    a_map = {_normalize_line_no(c["line_no"], "prescribed", rx_to_src, src_to_rx): c for c in a_list}
-    b_map = {_normalize_line_no(c["line_no"], "dispensed", rx_to_src, src_to_rx): c for c in b_list}
+    # The edition resolver has already verified every component against its own targets.
+    a_map = {c["line_no"]: c for c in a_list}
+    b_map = {c["line_no"] if src_to_rx is None else src_to_rx[c["line_no"]]: c for c in b_list}
     if set(a_map) != set(b_map):
         return _axis("different", a_list, b_list, reason="component_set_mismatch")
 
-    worst = "same"
-    reason = None
+    checks = []
     for key in sorted(a_map, key=str):
         ca, cb = a_map[key], b_map[key]
-        checks = []
         if kind == "mixing":
             checks.extend((
                 _compare_quantity(ca.get("quantity"), cb.get("quantity")),
@@ -372,13 +366,7 @@ def _compare_component_list(a_list, b_list, rx_to_src, src_to_rx, *, kind):
                 _compare_quantity(ca.get("ingredient_amount"), cb.get("ingredient_amount")),
                 _compare_exact(ca.get("dispensed_units_used"), cb.get("dispensed_units_used")),
             ))
-        for chk in checks:
-            if chk["status"] == "different":
-                return _axis("different", a_list, b_list, reason=chk["reason"] or "component_mismatch")
-            if chk["status"] == "uncomparable" and worst == "same":
-                worst = "uncomparable"
-                reason = chk["reason"]
-    return _axis(worst, a_list, b_list, reason=reason)
+    return _combined_axis(a_list, b_list, checks, default_reason="component_mismatch")
 
 
 def _compare_dict_block(a, b, quantity_keys=(), number_keys=(), exact_keys=()):
@@ -386,26 +374,8 @@ def _compare_dict_block(a, b, quantity_keys=(), number_keys=(), exact_keys=()):
         return _axis("same", None, None)
     if a is None or b is None:
         return _axis("uncomparable", a, b, reason="not_recorded")
-    worst, reason = "same", None
-    for k in quantity_keys:
-        chk = _compare_quantity(a.get(k), b.get(k))
-        if chk["status"] == "different":
-            return _axis("different", a, b, reason=chk["reason"])
-        if chk["status"] == "uncomparable" and worst == "same":
-            worst, reason = "uncomparable", chk["reason"]
-    for k in number_keys:
-        chk = _compare_number(a.get(k), b.get(k))
-        if chk["status"] == "different":
-            return _axis("different", a, b, reason=chk["reason"])
-        if chk["status"] == "uncomparable" and worst == "same":
-            worst, reason = "uncomparable", chk["reason"]
-    for k in exact_keys:
-        chk = _compare_exact(a.get(k), b.get(k))
-        if chk["status"] == "different":
-            return _axis("different", a, b, reason=chk["reason"])
-        if chk["status"] == "uncomparable" and worst == "same":
-            worst, reason = "uncomparable", chk["reason"]
-    return _axis(worst, a, b, reason=reason)
+    groups = ((_compare_quantity, quantity_keys), (_compare_number, number_keys), (_compare_exact, exact_keys))
+    return _combined_axis(a, b, (compare(a.get(key), b.get(key)) for compare, keys in groups for key in keys))
 
 
 def _compare_steps(a_steps, b_steps):
@@ -415,21 +385,13 @@ def _compare_steps(a_steps, b_steps):
         return _axis("uncomparable", a_steps, b_steps, reason="not_recorded")
     if len(a_steps) != len(b_steps):
         return _axis("different", a_steps, b_steps, reason="step_count_mismatch")
-    worst, reason = "same", None
-    for sa, sb in zip(a_steps, b_steps, strict=True):
-        chk = _compare_dict_block(
-            sa, sb,
-            quantity_keys=("quantity",),
-            exact_keys=("days", "starts_on", "ends_on", "per_day", "timings"),
-        )
-        if chk["status"] == "different":
-            return _axis("different", a_steps, b_steps, reason=chk["reason"])
-        if chk["status"] == "uncomparable" and worst == "same":
-            worst, reason = "uncomparable", chk["reason"]
-    return _axis(worst, a_steps, b_steps, reason=reason)
+    checks = (_compare_dict_block(sa, sb, quantity_keys=("quantity",),
+                                  exact_keys=("days", "starts_on", "ends_on", "per_day", "timings"))
+              for sa, sb in zip(a_steps, b_steps, strict=True))
+    return _combined_axis(a_steps, b_steps, checks)
 
 
-def _compare_values(kind, a_item, b_item, rx_to_src, src_to_rx):
+def _compare_values(kind, a_item, b_item, src_to_rx):
     va = a_item.get("value") or {}
     vb = b_item.get("value") or {}
     axes = {}
@@ -470,14 +432,14 @@ def _compare_values(kind, a_item, b_item, rx_to_src, src_to_rx):
         axes["mix_scope"] = _compare_exact(va.get("mix_scope"), vb.get("mix_scope"))
         axes["quantity"] = _compare_quantity(va.get("quantity"), vb.get("quantity"))
         axes["components"] = _compare_component_list(
-            va.get("components"), vb.get("components"), rx_to_src, src_to_rx, kind="mixing")
+            va.get("components"), vb.get("components"), src_to_rx, kind="mixing")
         axes["finish_mode"] = _compare_exact(va.get("finish_mode"), vb.get("finish_mode"))
         axes["finish_quantity"] = _compare_quantity(va.get("finish_quantity"), vb.get("finish_quantity"))
         axes["ratio_text"] = _compare_exact(va.get("ratio_text"), vb.get("ratio_text"))
     elif kind == "topical_mix":
         axes["method"] = _compare_exact(va.get("method"), vb.get("method"))
         axes["components"] = _compare_component_list(
-            va.get("components"), vb.get("components"), rx_to_src, src_to_rx, kind="topical_mix")
+            va.get("components"), vb.get("components"), src_to_rx, kind="topical_mix")
         axes["base"] = _compare_dict_block(
             va.get("base"), vb.get("base"), quantity_keys=("quantity",), exact_keys=("name", "mode"))
         axes["finish_mode"] = _compare_exact(va.get("finish_mode"), vb.get("finish_mode"))
@@ -491,7 +453,7 @@ def _compare_values(kind, a_item, b_item, rx_to_src, src_to_rx):
         axes["dosage_form"] = _compare_exact(va.get("dosage_form"), vb.get("dosage_form"))
         axes["method"] = _compare_exact(va.get("method"), vb.get("method"))
         axes["components"] = _compare_component_list(
-            va.get("components"), vb.get("components"), rx_to_src, src_to_rx, kind="powder_liquid_mix")
+            va.get("components"), vb.get("components"), src_to_rx, kind="powder_liquid_mix")
         axes["excipient"] = _compare_dict_block(
             va.get("excipient"), vb.get("excipient"), quantity_keys=("quantity",), exact_keys=("name", "mode"))
         axes["finish_quantity"] = _compare_quantity(va.get("finish_quantity"), vb.get("finish_quantity"))
@@ -516,7 +478,7 @@ def _compare_values(kind, a_item, b_item, rx_to_src, src_to_rx):
         axes["container"] = _compare_exact(va.get("container"), vb.get("container"))
         axes["bags"] = _compare_exact(va.get("bags"), vb.get("bags"))
         axes["components"] = _compare_component_list(
-            va.get("components"), vb.get("components"), rx_to_src, src_to_rx, kind="injection_mix")
+            va.get("components"), vb.get("components"), src_to_rx, kind="injection_mix")
         axes["diluent"] = _compare_dict_block(
             va.get("diluent"), vb.get("diluent"), quantity_keys=("volume",), exact_keys=("name", "mode"))
         axes["total_volume"] = _compare_quantity(va.get("total_volume"), vb.get("total_volume"))
@@ -562,20 +524,9 @@ def _compare_values(kind, a_item, b_item, rx_to_src, src_to_rx):
     return {k: v for k, v in axes.items() if not (v["prescribed"] is None and v["dispensed"] is None and v["status"] == "same")}
 
 
-def _compare_pair(a_item, b_item, rx_to_src, src_to_rx, *, ambiguous=False):
+def _compare_pair(a_item, b_item, src_to_rx, *, include_partial=False):
     kind = a_item["kind"]
     axes = {}
-    if ambiguous:
-        return {
-            "kind": kind,
-            "status": "uncomparable",
-            "reason": "ambiguous_target_mapping",
-            "prescribed": a_item,
-            "dispensed": b_item,
-            "axes": {},
-            "changed_axes": [],
-            "uncomparable_axes": ["targets"],
-        }
 
     # 適用期間と服用時点の比較
     a_period = (a_item.get("starts_on"), a_item.get("ends_on"))
@@ -606,9 +557,11 @@ def _compare_pair(a_item, b_item, rx_to_src, src_to_rx, *, ambiguous=False):
             "uncomparable_axes": [k for k, v in axes.items() if v["status"] == "uncomparable"],
         }
 
-    axes.update(_compare_values(kind, a_item, b_item, rx_to_src, src_to_rx))
+    axes.update(_compare_values(kind, a_item, b_item, src_to_rx))
     changed = [k for k, v in axes.items() if v["status"] == "different"]
-    uncomparable = [k for k, v in axes.items() if v["status"] == "uncomparable"]
+    # Dispensing keeps one status per axis. Prior prescriptions can show both facts.
+    partial = {key for key, axis in axes.items() if axis.pop("_partial", False)}
+    uncomparable = [k for k, v in axes.items() if v["status"] == "uncomparable" or (include_partial and k in partial)]
     if changed:
         status = "different"
         reason = axes[changed[0]]["reason"] or "value_mismatch"
@@ -647,19 +600,22 @@ def _match_buckets(left_entries, right_entries, key_fn):
     return matched, used_left, used_right
 
 
-def compare_instructions(prescribed_instructions, dispensed_instructions, *, line_pairs=None):
-    """Compare prescribed and dispensed complex instructions by version, component, timing, and injection axes."""
-    prescribed = _as_instruction_list(prescribed_instructions, "prescribed_instructions")
-    dispensed = _as_instruction_list(dispensed_instructions, "dispensed_instructions")
-    rx_to_src, src_to_rx, ambiguous_rx, ambiguous_src = _build_line_map(line_pairs)
+def _comparison_items(previous, current, line_map, *, include_partial=False):
+    """Only an omitted mapping allows local numbers to match across editions."""
+    prescribed, dispensed = previous.get("instructions", ()), current.get("instructions", ())
+    reverse = None
+    resolve = {"prescribed": _local_target, "dispensed": _local_target}
+    if line_map is not None:
+        reverse = {new: old for old, new in line_map.items()}
+        resolve = {"prescribed": _edition_target(previous, {old: old for old in line_map}),
+                   "dispensed": _edition_target(current, reverse)}
 
     def _meta(item, side):
-        tkey, amb = _target_key(item, side, rx_to_src, src_to_rx, ambiguous_rx, ambiguous_src)
+        tkey = resolve[side](item)
         return {
-            "item": item,
             "kind": item["kind"],
-            "target_key": tkey,
-            "ambiguous": amb,
+            # An unresolved target must never pair with another unresolved target.
+            "target_key": tkey if tkey is not None else (side, None),
             "timings_key": tuple(sorted(item.get("timings") or ())),
             "period_key": (item.get("starts_on"), item.get("ends_on")),
             "disc": _discriminator(item),
@@ -679,13 +635,9 @@ def compare_instructions(prescribed_instructions, dispensed_instructions, *, lin
         left = [(i, m) for i, m in left if i not in used_l]
         right = [(j, m) for j, m in right if j not in used_r]
 
-    left_meta = {i: _meta(item, "prescribed") for i, item in enumerate(prescribed)}
-    right_meta = {j: _meta(item, "dispensed") for j, item in enumerate(dispensed)}
-
     items = []
     for i, j in sorted(pairs):
-        amb = left_meta[i]["ambiguous"] or right_meta[j]["ambiguous"]
-        items.append(_compare_pair(prescribed[i], dispensed[j], rx_to_src, src_to_rx, ambiguous=amb))
+        items.append(_compare_pair(prescribed[i], dispensed[j], reverse, include_partial=include_partial))
     for i, _ in left:
         # 調剤側の未記載は指示解除や中止ではない（prescribed_only として保持）
         items.append({
@@ -710,6 +662,21 @@ def compare_instructions(prescribed_instructions, dispensed_instructions, *, lin
             "uncomparable_axes": ["presence"],
         })
 
+    return items
+
+
+def compare_instructions(prescribed_instructions, dispensed_instructions, *, line_pairs=None,
+                         prescribed_lines=(), dispensed_lines=()):
+    """Compare local numbers only when line_pairs is omitted.
+
+    An explicit correspondence, even an empty one, requires a unique edge for every target row.
+    Resolve an RP or a whole prescription against the lines of its own edition.
+    """
+    prescribed = _as_instruction_list(prescribed_instructions, "prescribed_instructions")
+    dispensed = _as_instruction_list(dispensed_instructions, "dispensed_instructions")
+    pairs = None if line_pairs is None else _build_line_map(line_pairs)
+    items = _comparison_items({"instructions": prescribed, "lines": prescribed_lines},
+                              {"instructions": dispensed, "lines": dispensed_lines}, pairs)
     same_count = sum(1 for x in items if x["status"] == "same")
     diff_count = sum(1 for x in items if x["status"] == "different")
     uncomp_count = sum(1 for x in items if x["status"] == "uncomparable")
@@ -757,6 +724,130 @@ def compare_instructions(prescribed_instructions, dispensed_instructions, *, lin
         "items": items,
         "digest": _digest(digest_payload),
     }
+
+
+def _edition_target(course, identities):
+    """Resolve each local reference in its own edition, keeping group boundaries and ordered mix members."""
+    lines, groups = course["lines"], course.get("prep_groups", ())
+    group_keys = {group["group_no"]: (group["kind"], tuple(group["timings"]), tuple(sorted(group["positions"])))
+                  for group in groups}
+    counts = Counter(group_keys.values())
+    mixes = {mix["mix_no"] for mix in course.get("mixes", ())}
+    rows_by_target = {}
+
+    def resolve(item):
+        if not item.get("targets"):
+            return None
+        scope = item["targets"][0]["scope"]
+        bound = []
+        selected = set()
+        for ref in item["targets"]:
+            # Several timings can refer to the same RP. Keep the lookup local to this edition.
+            target = (scope, ref.get("number"))
+            if target not in rows_by_target:
+                rows_by_target[target] = sorted(positions([ref], lines, groups))
+            rows = rows_by_target[target]
+            if not rows or any(pos not in identities for pos in rows):
+                return None
+            selected.update(rows)
+            members = [identities[pos] for pos in rows]
+            context = ()
+            if scope == "group":
+                key = group_keys.get(ref["number"])
+                if counts[key] != 1:
+                    return None
+                context = key[:2]  # 同じ薬の朝の組と夕の組を区別する。
+            elif scope == "mix" and ref["number"] not in mixes:
+                return None
+            if scope != "mix":
+                members.sort()
+            bound.append((context, tuple(members)))
+        # Component and diluent references must also belong to the instruction's proven targets.
+        value = item.get("value", {})
+        diluent = value.get("diluent", {}).get("line_no")
+        if ((diluent is not None and diluent not in selected)
+                or any(part.get("line_no") not in selected for part in value.get("components", ()))):
+            return None
+        return scope, tuple(sorted(bound)), identities.get(diluent)
+
+    return resolve
+
+
+def _prior_entry(entry, previous, current, unmatched_kinds):
+    """Only row numbers and axis names leave the comparison, never instructions or confirmation evidence."""
+    def rows(item, course):
+        return sorted(positions(item["targets"], course["lines"], course.get("prep_groups", ()))) if item else []
+
+    old, new = entry["prescribed"], entry["dispensed"]
+    changed, unresolved = list(entry["changed_axes"]), list(entry["uncomparable_axes"])
+    if (not old or not new) and entry["kind"] in unmatched_kinds:
+        unresolved = ["targets"]
+    if old and new and old["status"] == new["status"] == "confirmed":
+        # Notes and changes of confirmation evidence are private to the prescription comparison.
+        for key in ("note", "exclusion_note", "confirmation"):
+            if key in unresolved:
+                continue
+            comparison = _compare_exact(old.get("value", {}).get(key), new.get("value", {}).get(key))
+            if comparison["status"] == "different":
+                changed.append(key)
+            elif comparison["status"] == "uncomparable":
+                unresolved.append(key)
+    status = "different" if changed else "uncomparable" if unresolved else "same"
+    return {"kind": entry["kind"], "status": status, "changed_axes": changed, "uncomparable_axes": unresolved,
+            "previous_positions": rows(old, previous), "current_positions": rows(new, current)}
+
+
+def _prior_rows(previous, current, pairs):
+    """Compare selected prescription editions using only proven, one-based previous → current line pairs."""
+    compared = _comparison_items(previous, current, pairs, include_partial=True)
+    # Two unmatched entries of the same kind are not evidence of a removal and a new instruction.
+    unmatched_kinds = ({e["kind"] for e in compared if e["dispensed"] is None}
+                       & {e["kind"] for e in compared if e["prescribed"] is None})
+    for entry in compared:
+        yield _prior_entry(entry, previous, current, unmatched_kinds), entry
+
+
+def compare_prior_instructions(previous, current, pairs):
+    """Public preview contains only statuses, axis names and the positions in each prescription."""
+    items = [item for item, _ in _prior_rows(previous, current, pairs)]
+    states = {item["status"] for item in items}
+    status = "different" if "different" in states else "uncomparable" if "uncomparable" in states else "same"
+    return {"status": status, "items": items}
+
+
+def prior_notices(comparison):
+    """Group by comparison state without disclosing instructions or counting unmatched rows as changes."""
+    entries = comparison.get("instruction_comparison", {}).get("items", ())
+
+    def kinds(axes):
+        names = (_KIND_LABELS.get(entry["kind"], "種類不明") for entry in entries if entry[axes])
+        return "、".join(dict.fromkeys(names))
+
+    if changed := kinds("changed_axes"):
+        yield f"追加指示（{changed}）に変更があります。", False
+    if unresolved := kinds("uncomparable_axes"):
+        yield f"追加指示（{unresolved}）に前回と比べられない項目があります。", True
+
+
+def prior_timeline_changes(previous, current, pairs):
+    """Use current targets for display. A previous-only target belongs to the course, not a current row."""
+    for item, entry in _prior_rows(previous, current, pairs):
+        after = entry["dispensed"]
+        reason = _unconfirmed_reason(after) if after else None
+        if item["status"] == "same" and not reason:
+            continue
+        label = _KIND_LABELS[item["kind"]]
+        notes = []
+        if item["changed_axes"]:
+            notes.append("変更あり")
+        if reason:
+            notes.append("薬剤師未確認（要確認）")
+        elif item["uncomparable_axes"]:
+            notes.append("照合不能・要確認")
+        yield {**item, "label": label, "summary": label + "：" + "、".join(notes),
+               "reason": reason or entry["reason"], "targets": list(after["targets"]) if after else [],
+               "unconfirmed": bool(reason), "before_present": entry["prescribed"] is not None,
+               "after_present": after is not None}
 
 
 # --- X14 (#1644): 必要な詳細欄だけを開く投影 -----------------------------------
@@ -935,7 +1026,70 @@ def summarize_instruction_changes(before_instructions, after_instructions, *, li
     before = _as_instruction_list(before_instructions, "before_instructions")
     after = _as_instruction_list(after_instructions, "after_instructions")
     diff = compare_instructions(before, after, line_pairs=line_pairs)
+    return {**_summaries(after, diff["items"]), "diff": diff}
 
+
+def review_needs_lines(course, *, comparing):
+    """Resolve embedded line references even when there is no partner or outstanding check."""
+    for item in course.get("instructions", ()):
+        value = item.get("value") or {}
+        if value.get("components") or value.get("diluent"):
+            return True
+        if (comparing or _unconfirmed_reason(item)) and any(ref["scope"] == "line" for ref in item["targets"]):
+            return True
+    return False
+
+
+def summarize_staff_review(previous, current, sealed):
+    """A missing reference cannot establish a change, but does not clear outstanding checks."""
+    missing = current.get("unreadable_targets")
+    prior_missing = (previous or {}).get("unreadable_targets")
+    if not (missing or prior_missing or current.get("instructions") or (previous or {}).get("instructions")):
+        return None
+    # An unreadable edition is neither an empty seal nor evidence of an addition or removal.
+    # Keep outstanding checks from the current seal but never link its original row numbers.
+    if missing:
+        current = {**current, "instructions": [{**item, "targets": []} for item in sealed.get("instructions", ())]}
+    partner = None if missing or prior_missing else previous
+    summary = summarize_prior_instructions(partner, current)
+    for failed, reason, label in ((missing, "missing_target", "今回の処方"),
+                                  (prior_missing, "missing_previous_target", "比較元の処方")):
+        if not failed:
+            continue
+        notice = {"kind": "instruction", "status": "uncomparable", "reason": reason, "targets": [],
+                  "changed_axes": [], "unconfirmed": True, "label": label,
+                  "summary": f"{label}で指示の対象薬を特定できません。原本を確認してください。"}
+        summary["visit_sheet"]["requires_attention"] = True
+        summary["visit_sheet"]["items"].append({**notice, "check_required": True})
+        summary["report"]["items"].append({**notice, "preserves_past_records": True})
+        summary["report"]["has_unconfirmed"] = summary["has_unconfirmed"] = True
+        summary["unconfirmed_items"].append(notice)
+    return summary
+
+
+def summarize_prior_instructions(previous, current):
+    """Use the preview's proven drug pairs and each edition's own groups, mixes and targets."""
+    after = current.get("instructions") or []
+    if previous is None or previous.get("patient_id") != current.get("patient_id"):
+        # No selected partner (or no work started): only current confirmations are known.
+        return _summaries(after, (_compare_pair(item, item, None) for item in after if _unconfirmed_reason(item)))
+    if not previous.get("instructions") or not after:
+        # One-sided presence requires no drug rows and cannot make a pair.
+        return _summaries(after, _comparison_items(previous, current, None))
+
+    # pharmacy_copy also uses this module for the prescription preview.
+    import pharmacy_copy as copying
+
+    pairs = {}
+    if (previous["lines"] and current["lines"]
+            and not any(line.get("unreadable_direction") for rx in (previous, current) for line in rx["lines"])):
+        pairs = copying.compare_details(copying.registered_lines(previous), copying.registered_lines(current),
+                                        include_line_pairs=True)["line_pairs"]
+    entries = ({**entry, **review} for review, entry in _prior_rows(previous, current, pairs))
+    return _summaries(after, entries)
+
+
+def _summaries(after, entries):
     unconfirmed_items = []
     blocking_reasons = []
     blocked_steps: list[str] = []
@@ -962,14 +1116,17 @@ def summarize_instruction_changes(before_instructions, after_instructions, *, li
     report_items = []
     timeline_items = []
 
-    for entry in diff["items"]:
+    has_changes = False
+    for entry in entries:
         kind = entry["kind"]
         after_item = entry["dispensed"]
         before_item = entry["prescribed"]
         u_reason = _unconfirmed_reason(after_item) if after_item is not None else None
-        is_changed = entry["status"] == "different" or entry["reason"] in ("prescribed_only", "dispensed_only")
-        if not is_changed and u_reason is None and entry["status"] == "same":
+        if u_reason is None and entry["status"] == "same":
             continue
+        # Unresolved targets on both sides are not evidence of a removal and an addition.
+        if entry["status"] == "different" or entry["uncomparable_axes"] == ["presence"]:
+            has_changes = True
         targets = list((after_item or before_item or {}).get("targets") or ())
         summary_text = _entry_summary_text(kind, entry["status"], entry["changed_axes"], u_reason)
         base = {
@@ -985,7 +1142,8 @@ def summarize_instruction_changes(before_instructions, after_instructions, *, li
         board_items.append(base)
         visit_items.append({
             **base,
-            "check_required": bool(u_reason or kind in ("continuous_infusion", "narcotic_pca", "injection", "topical_mix")),
+            "check_required": bool(u_reason or entry["status"] == "uncomparable"
+                                   or kind in ("continuous_infusion", "narcotic_pca", "injection", "topical_mix")),
         })
         report_items.append({
             **base,
@@ -997,23 +1155,21 @@ def summarize_instruction_changes(before_instructions, after_instructions, *, li
             "after_present": after_item is not None,
         })
 
-    has_changes = diff["status"] == "different" or diff["summary"]["prescribed_only"] > 0 or diff["summary"]["dispensed_only"] > 0
     has_unconfirmed = bool(unconfirmed_items)
 
     return {
         "has_changes": has_changes,
         "has_unconfirmed": has_unconfirmed,
         "unconfirmed_items": unconfirmed_items,
-        "diff": diff,
         "dispensing_board": {
             "changed": has_changes,
-            "requires_recheck": has_changes or has_unconfirmed,
+            "requires_recheck": bool(board_items),
             "blocked_steps": blocked_steps,
             "blocking_reasons": blocking_reasons,
             "items": board_items,
         },
         "visit_sheet": {
-            "requires_attention": has_changes or has_unconfirmed,
+            "requires_attention": bool(visit_items),
             "items": visit_items,
             "auto_generated_administration": False,
         },
@@ -1315,7 +1471,9 @@ def compare_paper_and_book_instructions(paper, book, *, line_pairs=None):
     else:
         raise FieldValueError("book")
 
-    diff = compare_instructions(paper_extracted["instructions"], book_instructions, line_pairs=line_pairs)
+    diff = compare_instructions(paper_extracted["instructions"], book_instructions, line_pairs=line_pairs,
+                                prescribed_lines=paper_extracted.get("lines", ()),
+                                dispensed_lines=book.get("lines", ()) if isinstance(book, dict) else ())
     return {
         "status": diff["status"],
         "diff": diff,

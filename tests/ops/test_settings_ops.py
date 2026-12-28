@@ -58,6 +58,51 @@ def test_settings_apply_receipt_records_reason_and_is_idempotent(conf, tmp_path)
     db.close()
 
 
+def test_cli_replay_hash_does_not_authorize_empty_or_invalid_requests(conf):
+    cfg = json.loads(conf.read_text())
+    req = _req(cfg, {}, cli_args_hash="a" * 64)
+    assert mcs_requests.validate(req) == "settings_change_required"
+    assert mcs_requests.validate({**req, "local_screen": False, "cli_args_hash": "bad"}) == "bad_cli_args_hash"
+    assert mcs_requests.validate({**req, "local_screen": True, "human_confirmed": False}) == "human_confirmation_required"
+
+
+def test_cli_retry_rejects_other_command_or_non_cli_receipt(conf, monkeypatch):
+    cfg = json.loads(conf.read_text())
+    persistent = {"mode": "legacy", "config": cfg}
+    req = _req(cfg, {}, cli_args_hash="a" * 64)
+    receipt = {"command_id": req["command_id"], "outcome": "applied", "cmd": "ops.update_apply",
+               "actor": req["actor"], "reason": req["reason"],
+               "settings_apply": {"before": "b" * 64, "after": settings_ops.state_hash(persistent)}}
+    monkeypatch.setattr(settings_ops, "stored_receipt", lambda _: receipt)
+    with pytest.raises(ValueError, match="command_id_conflict"):
+        settings_ops.published_request(req, persistent, req["expected_config_hash"])
+    receipt["cmd"] = settings_ops.CMD
+    with pytest.raises(ValueError, match="settings_changed"):
+        settings_ops.published_request(req, persistent, req["expected_config_hash"])
+
+
+def test_cli_replay_rechecks_selection_and_newest_approval_under_lock(conf, tmp_path, monkeypatch):
+    from contextlib import closing
+    with closing(Ledger(str(tmp_path / "ledger.db"))) as db:
+        first = _req(json.loads(conf.read_text()), {"notify_target": "off"}, cli_args_hash="a" * 64)
+        receipt = mcs_requests.apply_command(db, first)
+        assert receipt["outcome"] == "applied"
+        assert settings_ops.approved_settings(db.db, receipt) == json.loads(conf.read_text())
+        with monkeypatch.context() as changed:
+            changed.setattr(settings_ops, "selection_fingerprint", lambda cfg, meta: {"synthetic_change": True})
+            with pytest.raises(ValueError, match="settings_changed"):
+                mcs_requests.apply_command(db, first)
+            with pytest.raises(ValueError, match="settings_changed"):
+                settings_ops.approved_settings(db.db, receipt)
+        second = _req(json.loads(conf.read_text()), {}, local_screen=False)
+        assert mcs_requests.apply_command(db, second)["outcome"] == "applied"
+        with pytest.raises(ValueError, match="settings_changed"):
+            mcs_requests.apply_command(db, first)
+        with pytest.raises(ValueError, match="settings_changed"):
+            settings_ops.approved_settings(db.db, receipt)
+        assert db.db.execute("SELECT count(*) FROM command_receipts").fetchone()[0] == 2
+
+
 def test_interrupted_publication_is_finished_by_same_command_replay(conf, tmp_path, monkeypatch):
     db = Ledger(str(tmp_path / "ledger.db"))
     cfg = json.loads(conf.read_text())

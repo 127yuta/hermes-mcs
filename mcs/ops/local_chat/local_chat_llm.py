@@ -9,6 +9,7 @@ import local_chat_models
 import mcs_util
 import operational_status
 import provider_registry
+import semantic_policy
 from llm_activity import read_metric
 
 
@@ -22,8 +23,8 @@ def key_states(root):
 
 
 def destinations(root, cfg, present, review, now):
-    """Use the office's Jev key state for both current and proposed cloud routes."""
-    jev_key_present = mcs_util.private_env_problem("TYPESAFE_API_KEY", root) is None
+    """Only cloud keys can change in a preview. Resolve Jev on the same installation each time."""
+    jev_key_present = cfg is not None and semantic_policy.runtime_key_present(cfg, root)
     return cloud_llm_status.destinations(cfg, present, review, now, jev_key_present=jev_key_present)
 
 

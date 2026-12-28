@@ -243,6 +243,32 @@ def alert_only_config(path: str = CONF_PATH) -> dict:
 
 
 def _load_config(path, *, allow_provider_unavailable=False, provider=None, wait=True):
+    """Apply the same installation check to ordinary and provider-specific configuration views."""
+    import mcs_tenant
+
+    root = os.path.dirname(os.path.abspath(path))
+    try:
+        try:
+            cfg = _config_view(path, allow_provider_unavailable=allow_provider_unavailable,
+                               provider=provider, wait=wait)
+        except FileNotFoundError:
+            if os.path.basename(path) == "config.json" and mcs_tenant.binding_required(root):
+                raise ProviderSettingsUnreadable("tenant_configuration_missing") from None
+            raise
+        except (OSError, ValueError, TypeError, RecursionError):
+            if os.path.basename(path) == "config.json" and mcs_tenant.binding_required(root):
+                raise ProviderSettingsUnreadable("tenant_configuration_unreadable") from None
+            raise
+        if os.path.basename(path) == "config.json":
+            mcs_tenant.validate_config(root, cfg)
+        return cfg
+    except mcs_tenant.TenantError:
+        # load_config normally falls back to defaults after a ValueError. A
+        # changed identity must not become a new installation with defaults.
+        raise ProviderSettingsUnreadable("tenant_configuration_mismatch") from None
+
+
+def _config_view(path, *, allow_provider_unavailable=False, provider=None, wait=True):
     active = _provider_config_active(path)
     if active:
         try:

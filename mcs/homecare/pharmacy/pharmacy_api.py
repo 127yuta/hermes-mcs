@@ -16,6 +16,7 @@ import pharmacy_transcript_clinical
 import pharmacy_transcript_followup
 import pharmacy_transcript_sources as transcript_sources
 import pharmacy_dispensing_api as dispensing_api
+import pharmacy_paper_lifecycle as paper_lifecycle
 import pharmacy_adopted as adopted
 import pharmacy_directions as directions
 import pharmacy_drug_search as drug_search
@@ -116,16 +117,6 @@ def brief_supplement(db, ctx, patient, channel, data, *, scope="all", digest=Non
         pharmacy_brief_digest.supplement(db, ctx, patient, channel, data, defer=digest == "fixed")
     if digest != "only":
         pharmacy_state_review.supplement(db, ctx, patient, channel, data)
-
-
-def prepare_brief_digest(db, registry, cfg, root, deadline):
-    import pharmacy_brief_night
-    return pharmacy_brief_night.prepare(db, registry, cfg, root, deadline)
-
-
-def prepare_hearing_organize(db, registry, cfg, root, deadline):
-    import pharmacy_hearing_night
-    return pharmacy_hearing_night.prepare(db, registry, cfg, root, deadline)
 
 
 def visit_prescription_exists(db, patient_id, prescription_id):
@@ -282,7 +273,10 @@ def _read_joint_multi_confirmations(db, params, ctx):
 def _read_facility_standards(db, params, ctx):
     end_date = params.get("end") or None
     start_date = params.get("start") or None
-    return {"standards": pharmacy_statistics.facility_standards(db, end_date=end_date, start_date=start_date)}
+    result = pharmacy_statistics.facility_standards(db, end_date=end_date, start_date=start_date)
+    if params.get("layout") != "separate":
+        result = pharmacy_statistics.legacy_facility_display(result)
+    return {"standards": result}
 
 
 def _read_visit_counts(db, params, ctx):
@@ -431,11 +425,20 @@ def _read_visit_record_revisions(db, params, ctx):
 def _read_visit_report_materials(db, params, ctx):
     key = _id(params.get("record_id"))
     homecare_links.require_row_patient_scope(db, "pharmacy_visit_records", "record_id", key, ctx.allowed)
-    return visit_report_set.materials(db, ctx.registry, key, allowed=ctx.allowed)
+    options = {}
+    if params.get("preview") == "1":
+        options["preview_actor"] = _document_action_actor(db, ctx, params.get("actor"), "visit-report.prepare")
+    return visit_report_set.materials(db, ctx.registry, key, allowed=ctx.allowed, **options)
 
 
 def _read_reports(db, params, ctx):
     patient_id = _id(params.get("patient_id"))
+    if params.get("preview") == "1":
+        _document_action_actor(db, ctx, params.get("actor"), "report.draft")
+        return {"preview": records_reports.preview_report(
+            db, _id(params.get("record_id")), patient_id=patient_id, allowed=ctx.allowed,
+            expected_record_version=_id(params.get("record_version")),
+            expected_visit_version=_id(params.get("visit_version")))}
     summary = params.get("summary") == "1"
     data = {"reports": records_reports.reports_of_patient(db, patient_id, summary=summary)}
     if summary:
@@ -452,21 +455,25 @@ def _read_report_document(db, params, ctx):
         expected_version=_id(params.get("version")) if selected else None)}
 
 
-def _plan_print_actor(db, params, ctx):
-    """Use the issue route's live launch ceiling and staff rule on the paper's read snapshot."""
+def _document_action_actor(db, ctx, selected, action):
+    """Check the corresponding action's launch ceiling and operator on the paper's read snapshot."""
     import homecare_api
     import homecare_auth
 
-    if "issue_key" in params or "plan_id" not in params or "version" not in params:
-        raise ValueError("bad_request")
-    actor = _id(params["print_actor"])
+    actor = _id(selected)
     session = ctx.actor_context or {}
     if session.get("auth_method") == "session" and session.get("staff_id") != actor:
         raise ValueError("actor_required")
     with homecare_auth.bounded(homecare_api.launch_level(db, ctx.registry, ctx.actor_context)):
-        homecare_auth.require_level(WRITES["care-plan-document.issue"]["level"])
+        homecare_auth.require_level(WRITES[action]["level"])
     require_actor(db, actor)
     return actor
+
+
+def _plan_print_actor(db, params, ctx):
+    if "issue_key" in params or "plan_id" not in params or "version" not in params:
+        raise ValueError("bad_request")
+    return _document_action_actor(db, ctx, params["print_actor"], "care-plan-document.issue")
 
 
 def _read_care_plan_document(db, params, ctx):
@@ -799,6 +806,7 @@ def _read_prescriptions(db, params, ctx):
         result["history_revision"] = str(db.execute(
             "SELECT COALESCE(SUM(version),0) FROM pharmacy_prescriptions WHERE patient_id=?",
             (patient_id,)).fetchone()[0])
+    dispensing_api.attach_prescription_reviews(db, patient_id, result["items"], params, ctx)
     inquiries.attach_counts(db, patient_id, result["items"])
     rx_products.attach_product_units(result["items"])
     # Keep the original lines round-trippable. Do not attach hints to the saved instruction.
@@ -811,7 +819,7 @@ def _read_prescriptions(db, params, ctx):
         if not isinstance(used, str):
             raise ValueError("bad_request")
         ids = {_id(token) for token in used.split(",")} if used else set()
-        result["previous"] = sources.previous_for_patient(db, patient_id, used=ids)
+        result.update(sources.previous_choices(db, patient_id, used=ids))
     return result
 
 
@@ -1527,6 +1535,16 @@ def _write_visit_record_correct(db, body, op, ctx):
                               reason=body.get("reason") or "", expected_version=body.get("expected_version"))
 
 
+def _report_visit(body):
+    """Keep an omitted visit timestamp distinct from an explicit null throughout report review."""
+    return {"expected_visit_version": body.get("expected_visit_version"),
+            "expected_visit_created_at": body.get("expected_visit_created_at", records_reports.VISIT_TIME_UNSET)}
+
+
+def _report_selection(body):
+    return {"expected_record_version": body.get("expected_record_version"), **_report_visit(body)}
+
+
 def _write_visit_report_prepare(db, body, op, ctx):
     require_actor(db, ctx.actor)
     if not isinstance(body.get("key_message", ""), str):
@@ -1534,8 +1552,8 @@ def _write_visit_report_prepare(db, body, op, ctx):
     message = {"key_message": body["key_message"]} if "key_message" in body else {}
     return {"record": visit_report_set.prepare(
         db, ctx.registry, _id(body.get("record_id")), actor=ctx.actor, allowed=ctx.allowed,
-        expected_record_version=body.get("expected_record_version"), expected_visit_version=body.get("expected_visit_version"),
-        recipients=body.get("recipients"), seen_old_reports=body.get("seen_old_reports", ()), **message)}
+        recipients=body.get("recipients"), seen_old_reports=body.get("seen_old_reports", ()),
+        **_report_selection(body), **message)}
 
 
 def _write_report_draft(db, body, op, ctx):
@@ -1544,25 +1562,21 @@ def _write_report_draft(db, body, op, ctx):
         return {"record": records_reports.draft_report_tx(
             db, ctx.registry, _id(body.get("record_id")), body.get("recipient_kind"),
             recipient=body.get("recipient", ""), actor=actor, patient_id=body.get("patient_id"),
-            expected_record_version=body.get("expected_record_version"),
-            expected_visit_version=body.get("expected_visit_version"),
-            expected_report_count=body.get("expected_report_count"))}
+            expected_report_count=body.get("expected_report_count"), **_report_selection(body))}
 
 
 def _write_report_confirm(db, body, op, ctx):
     with transaction(db):
         return {"record": records_reports.confirm_report_tx(
             db, ctx.registry, _id(body.get("id")), expected_version=body.get("expected_version"), actor=ctx.actor,
-            expected_visit_version=body.get("expected_visit_version"),
-            expected_digest=body.get("expected_digest"), expected_record_version=body.get("expected_record_version"))}
+            expected_digest=body.get("expected_digest"), **_report_selection(body))}
 
 
 def _write_report_provided(db, body, op, ctx):
-    actor = ctx.actor
     with transaction(db):
-        return {"record": records_reports.record_provided_tx(db, _id(body.get("id")), body.get("values"),
-                                                             expected_visit_version=body.get("expected_visit_version"),
-                                                             expected_version=body.get("expected_version"), actor=actor)}
+        return {"record": records_reports.record_provided_tx(
+            db, _id(body.get("id")), body.get("values"), expected_version=body.get("expected_version"),
+            actor=ctx.actor, **_report_visit(body))}
 
 
 def _write_care_plan_document_issue(db, body, op, ctx):
@@ -1753,18 +1767,28 @@ def _write_prescription_preview(db, body, op, ctx):
     selection = draft["selection"]
     previous = selection["previous"]
     shown = read_matches.display(draft) if "matches" in draft else {}
-    if "registration" in draft:
-        shown["registration"] = draft["registration"]
+    for field in ("registration", "instructions"):
+        if field in draft:
+            shown[field] = draft[field]
+    if "instruction_comparison" in selection:
+        shown["instruction_comparison"] = selection["instruction_comparison"]
     if read is not None:
         shown.update(duplicate=draft["duplicate"], remember=read_mappings.upcoming(db, read["remember"]))
+    if "paper_origin" in draft:
+        shown["paper_origin"] = draft["paper_origin"]
+        if prescription_id is not None:
+            dispensing_api.attach_correction_reviews(db, draft, ctx)
+        shown["three_layer"] = draft["three_layer"]
     if combined is not None:
-        shown["dispensing_link"] = combined["dispensing_link"]
+        review = shown["dispensing_link"] = combined["dispensing_link"]
+        shown["three_layer"] = paper_lifecycle.three_layer_view(
+            draft.get("paper_origin"), draft, review["source"], review=review, creating=True)
     return {**shown, "lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
             "header": {field: draft[field] for field in (*prescriptions.HEADER_FIELDS, "issued_on_basis")
                        if field in draft}, "digest": combined["digest"] if combined is not None else draft["digest"],
             "rp_numbers": draft["rp_numbers"], "unverified_products": draft["unverified_products"],
             "expected_next": None if draft["prescription_kind"] == "temporary"
-            else pharmacy_expected.expected_after(draft["lines"], draft["issued_on"]),
+            else pharmacy_expected.expected_after(draft["lines"], draft["issued_on"], instructions=draft.get("instructions")),
             "comparison_state": selection["state"], "unchosen": selection["unchosen"],
             "previous": {key: previous[key] for key in ("prescription_id", "issued_on", "institution", "department",
                                                         "version")} if previous else None,
@@ -1781,6 +1805,8 @@ def _prescription_review(body):
 def _write_prescription_update(db, body, op, ctx):
     if "registration_choice" in body:
         raise InvalidFields(["registration_choice"])
+    if body.get("dispensing_link") is not None:
+        raise InvalidFields(["dispensing_link"])
     if "read" in body:
         raise InvalidFields(["read"])  # 読み取りは新しい登録だけに付く
     _use_dispensed_on(body)
@@ -2360,7 +2386,7 @@ def sheet(db, patient_id):
     """The pharmacy part of the visit sheet: prescriptions, insurance and cooperative-pharmacy state."""
     import homecare_visits
     today = homecare_visits.site_today()
-    enrollment = cooperation.enrollment_of(db, patient_id)
+    enrollment = cooperation.enrollment_for_sheet(db, patient_id)
     cases = []
     for status in cooperation.OPEN_CASE_STATUSES:
         cases.extend(cooperation.list_cases(db, patient_id=patient_id, status=status, limit=5))

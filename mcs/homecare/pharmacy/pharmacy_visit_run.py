@@ -6,6 +6,7 @@ import homecare_records as records
 import homecare_visits as visits
 import pharmacy_dispensing as dispensing
 import pharmacy_episodes as episodes
+import pharmacy_records_reports as records_reports
 import pharmacy_visit_report as report
 from homecare_records import InvalidFields
 from homecare_store import Conflict, in_values, transaction
@@ -74,10 +75,11 @@ def _followup(db, ctx, patient, visit, episode_id, receipts):
           for kind, rows in (("drug_history", history), ("report", reports)))]
 
 
-def _run(db, visit, ctx, *, change=None):
+def _run(db, visit, ctx, *, patient_version, change=None):
     vid, patient = visit["visit_id"], visit["patient_id"]
     result = {"visit": {k: visit[k] for k in ("visit_id", "patient_id", "staff_id", "created_at", "version", "status", "kind")},
               "supported": visit["kind"] in episodes.EPISODE_KINDS}
+    result["visit"]["patient_version"] = patient_version
     if not result["supported"]:
         return result
     episode = episodes.episode_of_visit(db, vid, patient_id=patient)
@@ -94,20 +96,27 @@ def _run(db, visit, ctx, *, change=None):
                   missing=_missing(accompany, state))
     if change is None:
         result["followup"] = _followup(db, ctx, patient, vid, eid, receipts)
+        review = records_reports.instruction_summary_for_visit(db, patient, visit["visit_date"], section="visit_sheet")
+        if review:
+            result["instruction_summary"] = review
     return result
 
 
 def _visit(db, params, ctx):
     vid = records.record_id(params.get("visit"))
     links.require_row_patient_scope(db, "visits", "visit_id", vid, ctx.allowed)
-    return visits.visit(db, vid)
+    visit = visits.visit(db, vid)
+    patient = db.execute("SELECT version FROM patients WHERE patient_id=?", (visit["patient_id"],)).fetchone()
+    if patient is None:
+        raise ValueError("not_found")
+    return visit, patient
 
 
 def read(db, params, ctx):
-    visit = _visit(db, params, ctx)
+    visit, patient = _visit(db, params, ctx)
     if visit["patient_id"] != records.record_id(params.get("patient")):
         raise ValueError("not_found")
-    return _run(db, visit, ctx)
+    return _run(db, visit, ctx, patient_version=patient["version"])
 
 
 def _accompany(db, run, patch):
@@ -187,13 +196,14 @@ def _finish(db, ctx, episode, run, values):
 
 def write(db, body, op, ctx):
     action = op.rsplit(".", 1)[-1]
-    common = ("actor", "visit", "expected_visit_version", "expected_episode_version")
+    common = ("actor", "visit", "expected_patient_version", "expected_visit_version", "expected_episode_version")
     if records.unknown_fields(body, (*common, *_FIELDS[action])):
         raise InvalidFields(["values"])
     with transaction(db):
-        visit = _visit(db, body, ctx)
+        visit, patient = _visit(db, body, ctx)
+        records.require_same_version(patient, body.get("expected_patient_version"))
         # 保存前の往診予定は同行の照合にだけ使う。表示用の予定と後工程は同じ取引内で保存後に読む。
-        run = _run(db, visit, ctx, change=body)
+        run = _run(db, visit, ctx, patient_version=patient["version"], change=body)
         if not run["supported"]:
             raise ValueError("invalid_visit_kind")
         episode = run["episode"]
@@ -226,4 +236,4 @@ def write(db, body, op, ctx):
                                                          expected_version=episode["version"], actor=ctx.actor)
             episodes.transition_episode_tx(db, ctx.registry, eid, target, reason=body.get("reason"),
                                            expected_version=episode["version"], actor=ctx.actor, run=True)
-        return {**result, "run": _run(db, visit, ctx)}
+        return {**result, "run": _run(db, visit, ctx, patient_version=patient["version"])}

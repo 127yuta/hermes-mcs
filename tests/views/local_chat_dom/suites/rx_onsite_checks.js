@@ -17,11 +17,13 @@ async function withVisit(check) {
     readOnly: false, staff: [{staff_id: 3, active: true, qualifications: ["pharmacy.pharmacist"]}],
     meta: {write_level: "clinical_confirm"}});
   const calls = [];
+  const controller = sandbox.AbortController;
+  sandbox.AbortController = AbortController;
   sandbox.api = async (route, args) => {calls.push([route, args]); return data;};
   const node = sandbox.pharmacyOnsiteChecks(patient, visit, () => true);
   document.body.append(node);
   try {await settle(); await check({hc, patient, visit, node, data, calls});}
-  finally {node.remove(); sandbox.api = api; Object.assign(hc, previous);}
+  finally {node.remove(); sandbox.api = api; sandbox.AbortController = controller; Object.assign(hc, previous);}
 }
 
 async function group() {
@@ -46,11 +48,13 @@ async function group() {
 
 async function late() {
   await withVisit(async ({node, data, hc, patient, visit}) => {
-    let resolve;
-    sandbox.api = () => new Promise(done => {resolve = done;});
+    let resolve, signal;
+    sandbox.api = (_route, _args, options) => new Promise(done => {resolve = done; signal = options.signal;});
     const pending = node.resumeChecks();
+    assert.equal(signal.aborted, false);
     hc.actor = 6;
     node.refreshActorRead();
+    assert.equal(signal.aborted, true);
     resolve(data);
     await pending;
     assert.equal(content(node), "");
@@ -59,9 +63,10 @@ async function late() {
 }
 async function reverseOrder() {
   await withVisit(async ({node, data}) => {
-    const waiting = [];
-    sandbox.api = () => new Promise(resolve => waiting.push(resolve));
+    const waiting = [], signals = [];
+    sandbox.api = (_route, _args, options) => new Promise(resolve => {waiting.push(resolve); signals.push(options.signal);});
     const first = node.resumeChecks(), second = node.resumeChecks();
+    assert.deepEqual(signals.map(signal => signal.aborted), [true, false]);
     const row = {...data.items[0], title: "電話で聞けること", methods: ["remote"], physical: false,
       phone: {valid: true, answer_kind: "direct", memo: "入替済み", recipient_name: "合成 家族", contacted_at: "2026-12-01T12:00"}};
     waiting[1]({...data, items: [{...row, revision: "c", phone: {valid: false}}]});
@@ -102,7 +107,8 @@ async function partialReply() {
 
 async function resumeVisitStage() {
   await withVisit(async ({hc, patient, visit, data}) => {
-    hc.meta.modules = [];
+    hc.modules = {pharmacy: {onsiteChecks: sandbox.pharmacyOnsiteChecks}};
+    hc.meta.modules = [{name: "pharmacy"}];
     hc.meta.visit_purposes = {};
     hc.meta.visit_kinds = {};
     const start = sandbox.visitRunButton({...visit, patient_name: patient.name}, () => {}, patient);

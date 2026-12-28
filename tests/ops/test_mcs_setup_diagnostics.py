@@ -52,8 +52,10 @@ def test_check_explicit_jev_mode_without_private_key_is_a_warning(monkeypatch):
 
 
 @pytest.mark.parametrize("semantic, key, held, expected, absent", [
-    ({}, None, False, None, None),  # local judge can annotate without an external key
+    ({}, None, False, None, None),  # Local QC needs no external key.
     ({"judge": "jev"}, None, False, "TYPESAFE_API_KEYを登録してください", None),
+    ({"mode": "assist", "project_ids": [1]}, None, False, "TYPESAFE_API_KEYを登録してください", None),
+    ({"judge": "local", "mode": "off"}, None, False, "semantic.mode を off 以外に変更", "TYPESAFE_API_KEY"),
     ({}, "synthetic-jev-key", False, None, None),                                     # semantic on: no warning
     ({}, "synthetic-jev-key", True, "施設の確認で Jev を含めて", "TYPESAFE_API_KEYを登録"),  # review holds Jev
     ({"mode": "off"}, None, False, "TYPESAFE_API_KEYを登録し、semantic.mode を off 以外に変更", None),
@@ -71,6 +73,7 @@ def test_check_warns_when_requested_qc_annotations_cannot_run(monkeypatch, seman
     found = [w for w in warnings if "extract_qc_inactive" in w]
     if expected is None:
         assert not found
+        assert not any("no_api_key" in w or "TYPESAFE_API_KEYを登録" in w for w in warnings)
     else:
         assert len(found) == 1 and expected in found[0]
         assert absent is None or absent not in found[0]

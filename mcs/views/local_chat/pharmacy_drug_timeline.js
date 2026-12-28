@@ -8,10 +8,17 @@ const DT_UNKNOWN = {
   unreadable: "用法を読めないため、終わりの日を計算できません",
   spacing: "間隔のある用法で終了日が未入力のため、終わりの日を計算できません",
   no_days: "日数が未入力のため、終わりの日を計算できません",
+  schedule_uncertain: "服用スケジュールから期間を特定できません",
+  schedule_unconfirmed: "服用スケジュールが未確定です",
   out_of_range: "日付が扱える範囲を超えるため、終わりの日を計算できません",
   end_before_start: "終了日が交付日より前のため、期間を描けません",
 };
-const DT_DERIVATION = {entered_end: "入力された終了日", started_days: "服用開始日と日数から計算",
+// The timeline, next prescription and route candidates use the same schedule evidence.
+const RX_SCHEDULE_DERIVATION = {
+  schedule_end: "服用スケジュールの終了日", schedule_specific_dates: "最後の指定日",
+  schedule_titration_end: "漸増・漸減の最終段階の終了日", schedule_calendar_days: "服用開始日と暦日数から計算",
+};
+const DT_DERIVATION = {...RX_SCHEDULE_DERIVATION, entered_end: "入力された終了日", started_days: "服用開始日と日数から計算",
   issue_day_substituted: "開始日が未入力のため、交付日から数えた目安"};
 const DT_COMPARE_COLUMNS = 6;
 const DT_NEAR_VISIT_DAYS = 14;
@@ -46,6 +53,160 @@ function dtWindow(end, months) {
   return {from: monthDates(end, 1 - months).start, to: end};
 }
 const dtSpanText = (start, end) => end && end !== start ? `${dayLabel(start)}〜${dayLabel(end)}` : dayLabel(start);
+// With no known start, item.start only positions the mark. A recorded end cannot turn it into a course.
+const dtUnknownStart = (item, date = dayLabel) => ["服用開始日不明",
+  item.recorded_end && `記録上の終了日 ${date(item.recorded_end)}`,
+  item.reason === "schedule_unconfirmed" && DT_UNKNOWN[item.reason]].filter(Boolean).join("・");
+const dtIssueMark = item => `交付日 ${dayLabel(item.issued_on)}・${dtUnknownStart(item)}`;
+const dtUnknownReason = item => DT_UNKNOWN[item.reason] || "終わりの日を計算できません";
+// The outer bounds are still used for overlaps and forecasts. Only recorded dates and dated steps
+// are dosing marks. An alternating sequence or a number of days does not locate a step on the calendar.
+const dtVaries = item => item.schedules?.some(s => s.status === "confirmed" && s.pattern && s.pattern !== "daily" &&
+  (item.mark !== "point" || s.pattern === "prn_conditional"));
+function dtDoseNote(s) {
+  const fields = [s.quantity_unknown && "用量", s.per_day_unknown && "回数"].filter(Boolean);
+  return fields.length ? "この薬の" + fields.join("・") + "は原本で確認" : "";
+}
+const dtScheduleDose = s => rxInstructionLine(rxTimings(s.timings), s.quantity && rxInstructionDose(s.quantity),
+  s.per_day && "1日" + s.per_day + "回", dtDoseNote(s));
+// Format before omitting inapplicable steps: the visible numbers must match the original prescription.
+function dtScheduleSteps(s) {
+  const labels = rxInstructionSchedule(s).slice(1);
+  return s.steps.flatMap((step, i) => step.not_applicable ? [] :
+    [{...step, label: rxInstructionLine(labels[i], dtDoseNote(step))}]);
+}
+const dtDailyText = daily => rxInstructionLine("毎日", dtScheduleDose(daily), dtSpanText(daily.start, daily.end));
+function dtScheduleText(item) {
+  if (!dtVaries(item)) return "";
+  const lines = [];
+  for (const s of item.schedules) {
+    if (s.status !== "confirmed") continue;
+    // Keep the prescribed number of days distinct from a record of doses actually taken.
+    const {dose_days, ...value} = s;
+    const projected = s.steps?.some(step => step.not_applicable || step.quantity_unknown || step.per_day_unknown);
+    if (projected) delete value.steps;
+    const shared = s.steps?.some(step => step.not_applicable) && (s.starts_on || s.ends_on || s.calendar_days);
+    if (shared) delete value.calendar_days;
+    const period = shared ? {} : {starts_on: s.starts_on, ends_on: s.ends_on};
+    lines.push(rxInstructionSummary({kind: "schedule", status: s.status, ...period, timings: s.timings, value}, {}));
+    if (shared) lines.push(rxInstructionLine(s.starts_on && "全段階の適用開始 " + s.starts_on,
+      s.ends_on && "全段階の適用終了 " + s.ends_on, s.calendar_days && "全段階の暦日数 " + s.calendar_days + "日"));
+    const note = dtDoseNote(s);
+    if (note) lines.push(note);
+    if (projected) {
+      const visible = dtScheduleSteps(s);
+      if (visible.length) lines.push(...visible.map(step => step.label));
+      else lines.push("この薬に該当する段階は原本で確認");
+    }
+    if (dose_days) lines.push(`指示上の服用日数 ${dose_days}日`);
+  }
+  for (const daily of item.daily_periods || []) {
+    // A start basis or timing alone does not tell the reader when the daily course ends.
+    const printed = item.schedules.some(s => s.pattern === "daily" && s.starts_on === daily.start &&
+      s.ends_on === daily.end && daily.timings.every(t => s.timings?.includes(t)));
+    if (!printed) lines.push(rxInstructionLine("毎日分の期間", rxTimings(daily.timings), dtSpanText(daily.start, daily.end)));
+  }
+  return lines.join("\n");
+}
+// The outer course still controls gaps and comparison. For a later issue mark the
+// server places its lane by the first applicable timing, which can start later.
+const dtWindowCourse = (view, item) => item.display_start > view.to && view.from <= item.issued_on && item.issued_on <= view.to ?
+  {...item, start: item.display_start} : item;
+function dtDisplayItems(view, item) {
+  item = dtWindowCourse(view, item);
+  if (item.mark !== "period" || !dtVaries(item) || dtLater(view, item)) return [item];
+  const ranges = [], references = [];
+  const add = (start, end, text) => {
+    if (start && end && item.start <= start && start <= end && end <= item.end) ranges.push({start, end, text});
+  };
+  const addInstruction = (s, step = {}) => {
+    // All limits apply. In particular, a partial step cannot extend the instruction
+    // to the end of a different timing on the same line.
+    const start = [item.start, s.starts_on, s.bounds?.start, step.starts_on].filter(Boolean).sort().at(-1);
+    const end = [item.end, s.ends_on, s.bounds?.end, step.ends_on].filter(Boolean).sort()[0];
+    if (start > end || start > view.to || end < view.from) return;
+    // Only a complete recorded step inside those limits establishes a dosing span.
+    if (step.starts_on === start && step.ends_on === end) {
+      add(start, end, rxInstructionLine(!step.timings?.length && rxTimings(s.timings), step.label));
+      return;
+    }
+    const instructionOnly = step.timings?.length ? {...s, timings: step.timings} : s;
+    references.push({...item, start, end, instructionOnly});
+  };
+  for (const s of item.schedules) {
+    if (s.status !== "confirmed" || s.pattern === "daily") continue;
+    const before = ranges.length;
+    if (s.pattern === "specific_dates" && s.dates?.length) {
+      for (const day of s.dates) add(day, day, rxInstructionLine("指定日 " + dayLabel(day), dtScheduleDose(s)));
+      if (ranges.length > before) continue;
+    } else if (s.steps?.length) {
+      const visible = dtScheduleSteps(s);
+      if (!visible.length) continue;
+      if (s.pattern === "titration") {
+        // A one-sided date limits that step's reference. It cannot complete a dosing
+        // span, nor should a dated sibling extend that reference into a gap.
+        let needsReference = false;
+        for (const step of visible) {
+          if (step.starts_on || step.ends_on) addInstruction(s, step);
+          else needsReference = true;
+        }
+        if (!needsReference) continue;
+      }
+    }
+    // A second timing can remain unresolved even on a day with a recorded dose.
+    addInstruction(s);
+  }
+  for (const daily of item.daily_periods || []) add(daily.start, daily.end, dtDailyText(daily));
+  // Overlapping timings share a press target on the line's lane. Keep their own labels and bounds
+  // for the day list. Adjacent steps remain separately reachable, including after clipping.
+  const bars = [];
+  for (const part of ranges.sort((a, b) => a.start.localeCompare(b.start))) {
+    if (part.end < view.from || part.start > view.to) continue;
+    const prior = bars.at(-1);
+    if (prior && part.start <= prior.end) {
+      if (part.end > prior.end) prior.end = part.end;
+      prior.parts.push(part);
+    } else bars.push({...item, start: part.start, end: part.end, parts: [part]});
+  }
+  // Keep each reference in the day list. Reuse an existing press target if the reference
+  // starts on a visible mark of this same prescription line, including at a clipped edge.
+  const firstDay = part => part.start < view.from ? view.from : part.start;
+  for (const ref of references) {
+    const day = firstDay(ref);
+    ref.anchor = bars.find(b => b.instructionOnly ? firstDay(b) === day : b.start <= day && day <= b.end);
+    bars.push(ref);
+  }
+  return bars;
+}
+const dtPartText = (item, day) => item.parts?.filter(p => !day || (p.start <= day && day <= p.end))
+  .map(p => p.text).join("、");
+const dtScheduled = item => dtVaries(item) || item.start_unknown || item.reason === "schedule_uncertain" || item.reason === "schedule_unconfirmed" ||
+  (item.mark === "period" && item.schedules?.some(s => s.status !== "none" && s.status !== "not_applicable"));
+function dtCourseText(item, printed = false) {
+  const plan = dtScheduleText(item);
+  const withPlan = text => plan ? text + "\n" + plan : text;
+  if (item.start_unknown) return withPlan(printed ? dtIssueMark(item) : dtUnknownStart(item));
+  if (item.mark === "unknown") return dtScheduled(item) ? withPlan(`開始 ${dayLabel(item.start)}・${dtUnknownReason(item)}`) :
+    `${dayLabel(item.start)}〜終わり不明`;
+  if (item.mark === "point") return withPlan(`処方日 ${dayLabel(item.start)}`);
+  if (plan) return plan + (item.temporary || item.confirmed ? "" : "\n服用期間は未確定");
+  const span = dtSpanText(item.start, item.end);
+  return dtScheduled(item) ? `服用期間 ${span}${item.temporary || item.confirmed ? "" : "（未確定）"}` : span;
+}
+function dtPeriodDetail(item) {
+  if (item.parts) return dtSpanText(item.start, item.end);
+  if (item.instructionOnly) {
+    const {timings, pattern} = item.instructionOnly;
+    return rxInstructionLine(rxTimings(timings), RX_IX_SCHED_PATTERNS[pattern],
+      `指示の適用期間 ${dtSpanText(item.start, item.end)}・服用日は原本で確認`);
+  }
+  if (item.mark === "period" && dtVaries(item)) return `指示の適用開始 ${longDay(item.start)}`;
+  if (item.start_unknown) return dtUnknownStart(item, longDay);
+  if (item.mark === "point") return `処方日 ${longDay(item.start)}（期間を数えない薬）`;
+  if (item.mark === "unknown") return `開始 ${longDay(item.start)}・${dtUnknownReason(item)}`;
+  const how = DT_DERIVATION[item.derivation];
+  return dtSpanText(item.start, item.end) + (how ? `（${how}）` : "");
+}
 // Place a span on the axis as two ratios; the stylesheet turns them into a position (no inline style text: CSP).
 function dtPlace(node, view, start, end) {
   const total = dtDays(view.from, view.to);
@@ -69,7 +230,7 @@ function dtMarkWords(item) {
   const words = [];
   if (item.temporary) words.push("臨時");
   if (item.mark === "point") words.push("期間を数えない薬");
-  if (item.mark === "unknown") words.push(DT_UNKNOWN[item.reason] || "終わりの日を計算できません");
+  if (item.mark === "unknown" && !item.start_unknown) words.push(dtUnknownReason(item));
   if (item.start_substituted) words.push("交付日から数えた目安");
   if (item.mark === "period" && !item.temporary && !item.confirmed) words.push("服用期間は未確定");
   if (item.changes?.length) words.push("変更");
@@ -79,10 +240,12 @@ function dtMarkWords(item) {
 }
 function dtItemName(view, row, item) {
   const {rx, line} = dtLine(view, item);
-  const when = item.mark === "period" ? `服用期間 ${dtSpanText(item.start, item.end)}` :
+  const when = item.parts ? dtPartText(item) : item.start_unknown ? dtIssueMark(item) :
+    item.mark === "period" && dtVaries(item) ? dtPeriodDetail(item) :
+    item.mark === "period" ? `服用期間 ${dtSpanText(item.start, item.end)}` :
     item.mark === "point" ? `処方日 ${dayLabel(item.start)}` : `開始 ${dayLabel(item.start)}`;
-  const dose = line ? rxDose(line) : "";
-  const later = dtLater(view, item) ? `交付日 ${dayLabel(item.issued_on)}・この期間の後に服用開始` : "";
+  const dose = line && !dtVaries(item) ? rxDose(line) : "";
+  const later = dtLater(view, item) ? `交付日 ${dayLabel(item.issued_on)}・この期間の後に${dtVaries(item) ? "指示を適用" : "服用開始"}` : "";
   return [item.drug_name || row.name, when, later, dose, `処方元 ${dtSource(rx)}`, ...dtMarkWords(item)].filter(Boolean).join("、");
 }
 // A mark is two elements: the fill drawn with its true width (days), and, on screen, a press target of at least
@@ -114,7 +277,7 @@ function dtMark(view, fill, start, end, lane, name, show) {
 // The drug a line names, spelled as the server's drug_key: a coded drug by its code, an uncoded one by its name.
 const dtKey = line => line.drug_code ? `code:${line.code_system || ""}:${line.drug_code}` : `name:${(line.drug_name || "").trim()}`;
 // A course issued in the window that starts after it is marked on its issue day, saying when it starts.
-const dtLater = (view, item) => item.start > view.to;
+const dtLater = (view, item) => !item.start_unknown && item.start > view.to;
 function dtBar(view, row, item) {
   const {line} = dtLine(view, item);
   if (dtLater(view, item)) {
@@ -122,7 +285,8 @@ function dtBar(view, row, item) {
       "dt-fill dt-bar dt-point dt-later");
     return dtMark(view, fill, item.issued_on, null, item.lane || 0, dtItemName(view, row, item), hit => view.showDetail(row, item, hit));
   }
-  const kind = item.mark === "period" ? "dt-period" : item.mark === "point" ? "dt-point" : "dt-unknown";
+  const period = item.mark === "period" && !item.instructionOnly;
+  const kind = period ? "dt-period" : item.mark === "point" ? "dt-point" : "dt-unknown";
   const text = [];
   // A joined row carries several drugs: each bar names its own when it is not the row's name (on paper too).
   if (item.drug_name && item.drug_name !== row.name) text.push(item.drug_name);
@@ -130,25 +294,27 @@ function dtBar(view, row, item) {
   if (item.switched_from) text.push("⇄切替");
   if (item.temporary) text.push("臨時");
   if (item.mark === "period" && !item.temporary && !item.confirmed) text.push("未確定");
-  if (item.mark === "point") text.push(DT_POINT[item.line_kind] || "他");
+  if (item.instructionOnly) text.unshift("指");
+  else if (item.parts) text.push(dtPartText(item));
+  else if (item.start_unknown) text.unshift("交");
+  else if (item.mark === "point") text.push(DT_POINT[item.line_kind] || "他");
   else if (item.mark === "unknown") text.push("終わり不明");
   else if (line) text.push(rxDose(line) || "用量の記載なし");
   const fill = el("span", text.join(" "), ["dt-fill", "dt-bar", kind, item.start_substituted && "dt-estimated",
     item.temporary && "dt-temporary", item.changes?.length && "dt-changed"].filter(Boolean).join(" "));
-  return dtMark(view, fill, item.start, item.mark === "period" ? item.end : null, item.lane || 0,
+  return dtMark(view, fill, item.start, period ? item.end : null, item.lane || 0,
     dtItemName(view, row, item), hit => view.showDetail(row, item, hit));
 }
 // A clipped bar cannot identify its drug. Keep separate courses separate, even for the same drug.
 function dtRuns(view, row) {
   const joined = row.members?.length > 1 || row.items.some(item => item.drug_name && item.drug_name !== row.name);
-  const items = row.items.filter(item => joined || dtLater(view, item) || item.mark === "unknown");
+  const items = row.items.map(item => dtWindowCourse(view, item))
+    .filter(item => joined || dtLater(view, item) || item.mark === "unknown" || dtScheduled(item));
   const drawn = item => dtLater(view, item) ? item.issued_on : item.start;
   return items.sort((a, b) => drawn(a) < drawn(b) ? -1 : drawn(a) > drawn(b) ? 1 : 0).map(item => {
-    const name = item.drug_name || row.name;
+    const name = joined ? `${item.drug_name || row.name} ` : "";
     const start = dtLater(view, item) ? `${dayLabel(item.issued_on)}交付・開始予定 ` : "";
-    const period = item.mark === "unknown" ? `${dayLabel(item.start)}〜終わり不明` :
-      item.mark === "point" ? `処方日 ${dayLabel(item.start)}` : dtSpanText(item.start, item.end);
-    return `${name} ${start}${period}`;
+    return `${name}${start}${dtCourseText(item, true)}`;
   });
 }
 const dtGapLabel = gap => `処方の記録が無い期間 ${dtSpanText(gap.from, gap.to)}（${gap.days}日間）${gap.estimated ? "・交付日から数えた目安を含む" : ""}`;
@@ -323,18 +489,21 @@ function dtGrid(view) {
   const contextCell = el("td"); contextCell.append(contextTrack);
   context.append(contextHead, contextCell);
   body.append(context);
+  view.bars = new Map();
   for (const row of data.rows) {
     const tr = el("tr", null, "dt-row"), name = el("th", row.name, "dt-name");
     name.scope = "row";
     name.memberKeys = row.members || [row.key];
-    if (view.printing) name.append(...dtRuns(view, row).map(text => el("span", text, "dt-print-drug")));
+    if (view.printing) name.append(...dtRuns(view, row).map(text => el("div", text, "dt-print-drug")));
     const track = el("div", null, "dt-track");
     track.style.setProperty("--lanes", String(row.lanes || 1));
     dtBands(view, track);
     const hits = [];
+    const bars = row.items.flatMap(item => dtDisplayItems(view, item));
+    view.bars.set(row, bars);
     // Each mark's press target is kept by what it shows, so the day list can open the same detail.
     for (const [part, made] of [...row.gaps.map(gap => [gap, dtGap(view, row, gap)]),
-      ...row.items.map(item => [item, dtBar(view, row, item)])]) {
+      ...bars.filter(item => !item.anchor).map(item => [item, dtBar(view, row, item)])]) {
       track.append(...made);
       if (made[1]) {hits.push(made[1]); view.hits?.set(part, made[1]);}
     }
@@ -385,14 +554,14 @@ function dtDetail(view) {
       prescription_id: item.prescription_id}, "prescriptions");
     show(item.drug_name || row.name, [
       ["切替", item.switched_from ? `${item.switched_from.name} から切り替え（同じ薬の続きとして結んだ薬）` : ""],
-      ["期間", item.mark === "period" ? `${dtSpanText(item.start, item.end)}（${DT_DERIVATION[item.derivation] || ""}）` :
-        item.mark === "point" ? `処方日 ${longDay(item.start)}（期間を数えない薬）` :
-        `開始 ${longDay(item.start)}・${DT_UNKNOWN[item.reason] || "終わりの日を計算できません"}`],
+      [item.parts ? "選んだ日付" : "期間", dtPeriodDetail(item)],
+      ["追加指示", dtScheduleText(item)],
       ["区分", item.temporary ? "臨時" : ""],
       ["服用期間の確定", item.mark !== "period" || item.temporary ? "" : item.confirmed ? "確定済み" : "未確定"],
       ["開始日", item.start_substituted ? "未入力のため、交付日を開始日の目安にしています" : ""],
-      ["用量", line ? rxDose(line) : ""], ["用法", line ? dtUsage(line) || "" : ""], ["日数・回数", line ? rxLineCount(line) : ""],
-      ["処方", rx ? `${longDay(rx.issued_on)} ・ ${dtSource(rx)}` : ""],
+      [dtVaries(item) ? "処方行の用量" : "用量", line ? rxDose(line) : ""],
+      ["用法", line ? dtUsage(line) || "" : ""], ["日数・回数", line ? rxLineCount(line) : ""],
+      ["処方", rx ? `交付日 ${longDay(rx.issued_on)} ・ ${dtSource(rx)}` : ""],
       ["前回との違い", compared],
       ["処方全体の変更", rx?.course_changes?.join("\n")],
       ["調剤方法の変更の理由", (view.data.prep_changes || []).filter(change => change.prescription_id === item.prescription_id)
@@ -422,10 +591,10 @@ function dtOnDay(view) {
   input.onchange = () => {
     const day = input.value;
     if (!day) {out.replaceChildren(); return;}
-    const covered = [], pointed = [], open = [], empty = [], issued = [];
+    const covered = [], pointed = [], open = [], undated = [], uncertain = [], empty = [], issued = [];
     // Each entry opens the detail its mark opens, so a mark too close to press is reached here as well.
     const entry = (text, part, show) => {
-      const hit = view.hits?.get(part);
+      const hit = view.hits?.get(part.anchor || part);
       if (!hit) return text;
       const go = el("button", text, "text-button");
       go.type = "button";
@@ -433,15 +602,23 @@ function dtOnDay(view) {
       return go;
     };
     for (const row of view.data.rows) {
-      for (const item of row.items) {
+      for (const item of view.bars.get(row)) {
         const {line} = dtLine(view, item);
-        const text = `${item.drug_name || row.name}${line ? "　" + (rxDose(line) || "") : ""}`;
+        const name = item.drug_name || row.name;
+        const text = name + (line ? "　" + (rxDose(line) || "") : "");
         const opens = hit => view.showDetail(row, item, hit);
-        // Marked on its issue day, as the timeline draws it, saying when it starts.
-        if (dtLater(view, item)) {
-          if (item.issued_on === day) issued.push(entry(`${text}（開始は${longDay(item.start)}）`, item, opens));
-        } else if (item.mark === "period" && item.start <= day && item.end >= day) covered.push(entry(`${text}（${dtSpanText(item.start, item.end)}）`, item, opens));
-        else if (item.mark === "point" && item.start === day) pointed.push(entry(text, item, opens));
+        // Keep undated prescriptions separate from coverage, and stop listing them after a recorded end.
+        if (item.start_unknown) {
+          if (item.issued_on <= day && (!item.recorded_end || day <= item.recorded_end)) {
+            undated.push(entry(`${text}（${dtIssueMark(item)}）`, item, opens));
+          }
+        } else if (dtLater(view, item)) {
+          if (item.issued_on === day) issued.push(entry(`${dtVaries(item) ? name : text}（開始は${longDay(item.start)}）`, item, opens));
+        } else if (item.mark === "period" && item.start <= day && item.end >= day) {
+          if (item.instructionOnly) uncertain.push(entry(`${name}（${dtPeriodDetail(item)}）`, item, opens));
+          else if (item.parts) covered.push(entry(`${name}　${dtPartText(item, day)}`, item, opens));
+          else covered.push(entry(`${text}（${dtSpanText(item.start, item.end)}）`, item, opens));
+        } else if (item.mark === "point" && item.start === day) pointed.push(entry(text, item, opens));
         else if (item.mark === "unknown" && item.start <= day) open.push(entry(`${text}（開始 ${dayLabel(item.start)}）`, item, opens));
       }
       for (const gap of row.gaps) {
@@ -458,6 +635,8 @@ function dtOnDay(view) {
       ...(covered.length ? list("服用期間がかかる薬", covered) : [el("p", "この日に服用期間がかかる薬の記録は見つかりません。", "hc-quiet")]),
       ...list("期間を数えない薬（この日に処方）", pointed),
       ...list("終わりの日を計算できない薬", open),
+      ...list("服用期間を特定できない薬", undated),
+      ...list("服用日を特定できない薬", uncertain),
       ...list("この日に交付し、表示期間の後に服用を始める薬", issued),
       ...list("処方の記録が無い期間", empty),
       ...list("この日の訪問・照会・調剤方法の変更", events));
@@ -468,6 +647,7 @@ function dtOnDay(view) {
 const DT_LEGEND = [["実線の棒", "服用期間。中は用量"], ["点線の棒", "開始日が未入力（交付日から数えた目安）"],
     ["未確定", "薬剤師が服用期間をまだ確定していない処方"],
     ["臨時", "臨時の処方"], ["頓・外・注・他", "期間を数えない薬（処方日に置く）"], ["終わり不明", "終わりの日を計算できない処方"],
+    ["交", "服用開始日が不明な処方の交付日"], ["指", "指示の適用開始。服用日は原本で確認"],
     ["◆変更", "同じ処方元の前回から用量・用法・調剤方法が変わった"],
     ["⇄切替", "同じ薬の続きとして結んだ別の薬に切り替わった"], ["記録なし（破線）", "処方の記録が無い期間"],
     ["斜線の帯", "入院・外泊・短期入所・休止"], ["訪・予", "実施した訪問・予定の訪問（目的は一覧に。未入力は「目的は未記入」）"],
@@ -758,7 +938,7 @@ function dtCompare(view) {
     const corner = el("th", "薬"); corner.scope = "col";
     head.append(corner);
     for (const rx of columns) {
-      const th = el("th", `${dayLabel(rx.issued_on)}\n${dtSource(rx)}${rx.prescription_kind === "temporary" ? "（臨時）" : ""}`);
+      const th = el("th", `交付日 ${dayLabel(rx.issued_on)}\n${dtSource(rx)}${rx.prescription_kind === "temporary" ? "（臨時）" : ""}`);
       th.scope = "col";
       head.append(th);
     }
@@ -767,12 +947,13 @@ function dtCompare(view) {
     for (const row of view.data.rows) {
       const tr = el("tr"), name = el("th", row.name); name.scope = "row";
       tr.append(name);
+      const schedules = new Map(row.items.filter(dtScheduled).map(item => [`${item.prescription_id}:${item.position}`, dtCourseText(item)]));
       for (const rx of columns) {
         // By the drug each line names, so a line whose own bar lies outside the window is still read here.
         const members = row.members || [row.key];
         const lines = rx.lines.filter(line => members.includes(dtKey(line)));
         tr.append(el("td", lines.length ? lines.map(line => [line.drug_name !== row.name && line.drug_name, rxDose(line), dtUsage(line),
-          rxLineCount(line)].filter(Boolean).join("　")).join("\n")
+          rxLineCount(line), schedules.get(`${rx.prescription_id}:${line.position}`)].filter(Boolean).join("　")).join("\n")
           : "この処方に記載なし", lines.length ? "" : "hc-quiet"));
       }
       body.append(tr);
@@ -919,8 +1100,14 @@ function dtBody(view, reload) {
   }
   const detail = dtDetail(view);
   const grid = dtGrid(view);
+  const timeline = [el("div", null, "rx-change-view", grid, detail), ...dtLinks(view), dtEvents(view), dtOnDay(view), dtLegend()];
+  const undated = data.rows.flatMap(row => row.items.filter(item => item.start_unknown));
+  if (undated.length) {
+    const earlier = undated.some(item => item.issued_on < view.from) ? "表示期間より前の「交」は左端に示します。" : "";
+    timeline.unshift(el("p", "「交」は服用開始日が不明な処方の交付日です。" + earlier, "hc-quiet"));
+  }
   const panels = tabbedPanels([
-    ["timeline", "年表", [el("div", null, "rx-change-view", grid, detail), ...dtLinks(view), dtEvents(view), dtOnDay(view), dtLegend()]],
+    ["timeline", "年表", timeline],
     ["changes", "変化のあった回", [dtChanges(view)]],
     ["compare", "回ごとに比べる", [dtCompare(view)]],
   ], "timeline", {label: "年表の表示"});

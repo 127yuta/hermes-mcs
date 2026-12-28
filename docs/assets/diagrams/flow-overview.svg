@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="390" height="1152" viewBox="0 0 390 1152" role="img" aria-labelledby="flow-overview-title flow-overview-desc" id="flow-overview-root"><title id="flow-overview-title">投稿の解析と患者背景の更新</title><desc id="flow-overview-desc">新着の通常処理はこのMacで行い、クラウド送信を有効にすると、患者背景の作成・更新・品質修復に加え、費用上限などの条件を満たす保存済み投稿の抽出・再抽出と未処理の意味解析も既定の送信対象になります。</desc><defs>
+<svg xmlns="http://www.w3.org/2000/svg" width="390" height="1152" viewBox="0 0 390 1152" role="img" aria-labelledby="flow-overview-title flow-overview-desc" id="flow-overview-root"><title id="flow-overview-title">投稿の解析と患者背景の更新</title><desc id="flow-overview-desc">新着の通常処理はこのMacで行い、クラウド送信を有効にすると、患者背景の作成・更新・品質修復に加え、費用上限などの条件を満たす保存済み投稿の抽出・再抽出も既定の送信対象になります。意味解析の未処理分と要約を新たに送るのは、同じ条件を満たし、判定先がJevの場合だけです。</desc><defs>
       <style>#flow-overview-root { font-family: "Hiragino Sans",sans-serif; }
       #flow-overview-root .diagram-container { overflow-x:auto }</style><marker id="flow-overview-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8" fill="none" stroke="#66716f"/></marker></defs><rect width="390" height="1152" fill="#f6f4ef"/>
 <text x="20" y="34" font-family="'Hiragino Sans','Noto Sans CJK JP','Yu Gothic',sans-serif" font-size="20" fill="#202124" font-weight="600">投稿の解析と患者背景の更新</text>
@@ -35,8 +35,8 @@
 <rect x="20" y="644" width="350" height="168" rx="8" fill="#e2efe8" stroke="#087f5b"/>
 <text x="32" y="671" font-family="'Hiragino Sans','Noto Sans CJK JP','Yu Gothic',sans-serif" font-size="16" fill="#202124" font-weight="600">4  クラウド送信を有効にした場合</text>
 <text x="32" y="697" font-family="'Hiragino Sans','Noto Sans CJK JP','Yu Gothic',sans-serif" font-size="14" fill="#202124">患者背景の作成・更新・品質修復に利用</text>
-<text x="32" y="720" font-family="'Hiragino Sans','Noto Sans CJK JP','Yu Gothic',sans-serif" font-size="14" fill="#202124">保存済み投稿の抽出・再抽出と未処理の</text>
-<text x="32" y="743" font-family="'Hiragino Sans','Noto Sans CJK JP','Yu Gothic',sans-serif" font-size="14" fill="#202124">意味解析も、費用上限内で既定の送信対象</text>
+<text x="32" y="720" font-family="'Hiragino Sans','Noto Sans CJK JP','Yu Gothic',sans-serif" font-size="14" fill="#202124">費用上限内で保存済み投稿を抽出・再抽出</text>
+<text x="32" y="743" font-family="'Hiragino Sans','Noto Sans CJK JP','Yu Gothic',sans-serif" font-size="14" fill="#202124">未処理の意味解析は判定先がJevの場合のみ</text>
 <text x="32" y="766" font-family="'Hiragino Sans','Noto Sans CJK JP','Yu Gothic',sans-serif" font-size="14" fill="#202124">送信の期限や停止は用途ごとに設定</text>
 <text x="32" y="789" font-family="'Hiragino Sans','Noto Sans CJK JP','Yu Gothic',sans-serif" font-size="14" fill="#202124">送信結果が不明なときはいったん保留</text>
 <rect x="20" y="868" width="174" height="172" rx="8" fill="#ffffff" stroke="#d5dcd7"/>
@@ -53,6 +53,6 @@
 <text x="216" y="967" font-family="'Hiragino Sans','Noto Sans CJK JP','Yu Gothic',sans-serif" font-size="14" fill="#202124">本人記録まとめ</text>
 <text x="216" y="990" font-family="'Hiragino Sans','Noto Sans CJK JP','Yu Gothic',sans-serif" font-size="14" fill="#202124">未完了は区別</text>
 <text x="20" y="1076" font-family="'Hiragino Sans','Noto Sans CJK JP','Yu Gothic',sans-serif" font-size="13" fill="#202124">実線：保存した情報の流れ</text>
-<text x="20" y="1101" font-family="'Hiragino Sans','Noto Sans CJK JP','Yu Gothic',sans-serif" font-size="12" fill="#202124">投稿の抽出監査は任意です。既定の判定先はJevです。</text>
+<text x="20" y="1101" font-family="'Hiragino Sans','Noto Sans CJK JP','Yu Gothic',sans-serif" font-size="12" fill="#202124">抽出監査は任意。判定先は設定とJevキーの有無で決まります。</text>
 <text x="20" y="1126" font-family="'Hiragino Sans','Noto Sans CJK JP','Yu Gothic',sans-serif" font-size="12" fill="#202124">送信先（Anthropic / OpenAI）・対象・予算は設定に従います。</text>
 </svg>

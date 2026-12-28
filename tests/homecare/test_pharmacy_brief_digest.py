@@ -116,7 +116,7 @@ def world(tmp_path, monkeypatch):
         return "done", digest.accept(data, {"groups": [["S1", "S2"]]})
 
     def prepare():
-        runs.prepare_brief_digests({}, tmp_path, time.monotonic() + 470)
+        runs.prepare_background_inferences({}, tmp_path, time.monotonic() + 470)
 
     def show(who=actor, allowed=None, target=visit, compare="guidance", scope="all", **options):
         params = dict(patient=patient, project=11, compare=compare, visit=target, scope=scope, **options)
@@ -208,13 +208,13 @@ def test_cancellation_and_unlink(world):
 
 def test_no_budget_no_new_daytime_work_and_stale_claim(world):
     w = world
-    runs.prepare_brief_digests({}, w.tmp_path, time.monotonic() + 80)
+    runs.prepare_background_inferences({}, w.tmp_path, time.monotonic() + 80)
     assert not w.calls
     w.original.update(now=NOW.replace(hour=12))
     w.prepare()
     assert not w.calls
     w.original.update(now=NOW)
-    runs.prepare_brief_digests({}, w.tmp_path, time.monotonic() + 120)
+    runs.prepare_background_inferences({}, w.tmp_path, time.monotonic() + 120)
     assert len(w.calls) == 1
     visit = digest.targets(w.db, day(1), day(2))[w.patient]
     # A runner that saw no previous index may not replace a result saved while it was reading.

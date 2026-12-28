@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "不均等な用量の時点コードだけが変わった場合も、前回の処方との差を表示",
+  "summary": "各回の量が同じでも、服用時点のコードが入れ替わると、保存前の確認や処方の履歴、薬の年表で前回との違いが分かります。処方を写すときも、各回の量と単位に対応するコードを添えます。",
+  "upgrade": "追加操作は不要です。保存済みの処方や比較相手の選び方は変わりません。",
+  "details": [
+    "一部のコードが空欄でも、量との対応を保ちます。すべて空欄のときは従来どおり量と単位だけを示します。旧形式の処方では、同じ版の紙の記録と一意に照合できた内訳だけにコードを添えます。",
+    "処方の履歴で変更が表示上限を超えるときは、追加指示の案内と時点コードの変更を優先し、変更の総件数も示します。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_copy.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_drug_timeline.py",
+    "tests/homecare/test_pharmacy_portion_compare.py"
+  ]
+}

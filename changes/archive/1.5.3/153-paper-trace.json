@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "紙の処方箋で採用・除外した薬と服用時点を登録後も確認できるように修正",
+  "summary": "薬を置き換えたり並べ替えたりしても、登録した各行と紙の原本との対応を履歴で確認できます。服用時点だけを訂正した場合も調剤の再確認に反映します。交付日を訂正しても、旧方式でのみ一致する紙の処方箋がある場合は別の受付として登録するかの判断が必要です。",
+  "upgrade": "追加操作は不要です。既存の履歴と作業指紋は書き換えません。過去の処方で対応を特定できない行には服用時点を補いません。",
+  "details": [
+    "前回の処方を複写する際は、指定した薬の各回の量と用法を再確認し、対応する服用時点を引き継ぎます。",
+    "紙とお薬手帳を一緒に登録する際と履歴の両方で、追加指示のどの項目が異なるか、または比べられないかを確認できます。訂正により再確認が必要なときは以前の照合結果を表示しません。",
+    "旧方式でのみ一致する候補も、別の受付として登録した理由と対象件数を監査履歴に残します。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_paper_lifecycle.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_read_matches.py",
+    "mcs/homecare/pharmacy/pharmacy_dispensing_comparison.py",
+    "mcs/homecare/pharmacy/pharmacy_dispensing_api.py"
+  ]
+}

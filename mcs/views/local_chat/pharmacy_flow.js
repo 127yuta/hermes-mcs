@@ -1,6 +1,5 @@
 "use strict";
 // Patient-scoped navigation between prescription, dispensing, schedule, visit record and report.
-// A new-form report and the visit itself share a register section but open different panels.
 
 // Keep the source of a visit separate from the prescription. A trip through the
 // register is not evidence that the prescription has been linked to that visit.
@@ -20,38 +19,57 @@ function pharmacyDispensingTarget(target) {
   return setScreen("pharmacy.dispensing", options);
 }
 
-function pharmacyOpenRegister(target, section, forReport = false) {
+function pharmacyOpenRegister(target, section, line = null) {
   const {patient, prescription} = target;
-  const workTarget = {...target, section, forReport, current: careRangeGuard()};
+  // The all-period document list belongs to the sheet, outside the register and its visit selection.
+  if (section === "documents") {
+    if (!Number.isSafeInteger(patient) || patient < 1 || !scopeAllowsPatient(patient)) return;
+    return openPatient(patient, {tab: "sheet", workTarget: {patient, section, current: careScopeGuard()}});
+  }
+  const workTarget = {...target, section, current: careRangeGuard()};
   if (section === "prescriptions" && prescription) {
     return openRegisterSearchHit({source: "prescriptions", patient_id: patient, prescription_id: prescription},
-      section, {caption: "選んだ処方", workTarget});
+      section, {caption: "選んだ処方", workTarget, expectedVersion: target.prescriptionVersion, line});
   }
   return setScreen("patients", {patient, tab: "edit", section, workTarget});
 }
 
+function reportRecordButton(target, turn = null) {
+  const current = careRangeGuard();
+  return el("button", "訪問記録を開く", "text-button", {type: "button",
+    onclick: () => current() && scopeAllowsPatient(target.patient) && (!turn || turn()) &&
+      pharmacyOpenRegister(turn ? pharmacyTarget(target.patient, turn) : target, "records")});
+}
+function reportPageButton(patientId, current, target = null) {
+  const allowed = patientWriteGuard(patientId);
+  return el("button", "報告書を開く", "button", {type: "button", onclick: () => current() && allowed() &&
+    pharmacyOpenRegister(target || pharmacyTarget(patientId, current), "reports")});
+}
+
 function pharmacyPatientFlow(patient, current, step = "") {
   const target = pharmacyTarget(patient, current);
-  const report = step === "records" && target.section === "records" && target.forReport;
-  return pharmacyFlow(report ? "reports" : step, target, current);
+  if (step === "episode") step = target.section === "reports" ? "reports" : "records";
+  return pharmacyFlow(step, target, current);
 }
 
 // The register index keeps each card mounted, including hidden ones with unsaved input.
 // Share the selection only for this render of the patient's chart.
 function pharmacyRegisterFlow(card, patient, current, step) {
   const menus = current.pharmacyMenus ??= new Map();
-  menus.set(card, step);
-  const menu = pharmacyPatientFlow(patient, current, step);
-  card.firstElementChild.after(menu);
+  const render = () => pharmacyPatientFlow(patient, current, step);
+  menus.set(card, render);
+  const menu = render();
+  if (step === "episode") card.prepend(menu);
+  else card.firstElementChild.after(menu);
   return menu;
 }
 
-function pharmacyDaySelection({prescription, order, orderKind, sourceOnly}) {
-  return {prescription, order, orderKind, sourceOnly};
+function pharmacyDaySelection({prescription, prescriptionVersion, order, orderKind, sourceOnly}) {
+  return {prescription, prescriptionVersion, order, orderKind, sourceOnly};
 }
 
 function pharmacyWithoutPrescription(target) {
-  return {...target, prescription: null, order: null, orderKind: null, sourceOnly: false};
+  return {...target, prescription: null, prescriptionVersion: null, order: null, orderKind: null, sourceOnly: false};
 }
 
 function pharmacySelectWork(current, target) {
@@ -62,12 +80,12 @@ function pharmacySelectWork(current, target) {
     else delete origin.work;
   }
   current.refreshVisitFlows?.();
-  for (const [card, step] of current.pharmacyMenus || []) {
+  for (const [card, render] of current.pharmacyMenus || []) {
     const receipt = card.querySelector(".rx-saved-next");
     if (receipt && receipt.dataset.prescription !== String(target.prescription)) receipt.replaceChildren();
     // Replace the menu where it stands: the QR entry can sit above it.
     const previous = card.querySelector(".pharmacy-flow");
-    (previous || card.firstElementChild).after(pharmacyPatientFlow(target.patient, current, step));
+    (previous || card.firstElementChild).after(render());
     previous?.remove();
   }
 }
@@ -89,10 +107,8 @@ function pharmacySelectVisit(row, current, created, active, section) {
   if (created == null || !row.visit_id || !isDayValue(row.visit_date)) return false;
   const previous = pharmacyTarget(patient, current);
   if (!active && !pharmacyMatchesVisit(previous, row, created)) return false;
-  const next = active ? pharmacyVisitTarget(row, current, created) : {patient, prescription: previous.prescription};
-  if (active && section === "records" && previous.section === "records" && previous.forReport) {
-    next.forReport = true;
-  }
+  const next = active ? pharmacyVisitTarget(row, current, created) :
+    {patient, prescription: previous.prescription, prescriptionVersion: previous.prescriptionVersion};
   pharmacyUpdateReturn(active ? next.back : previous.back, row, active);
   pharmacySelectWork(current, {...next, section: section ?? next.section, current: careRangeGuard()});
   return true;
@@ -115,10 +131,19 @@ function pharmacyMatchesVisit(target, row, created = row.visit_created_at) {
   return row.patient_id === target.patient && row.visit_id === target.visit && (expected == null || expected === created);
 }
 
+// Pin the patient as shown on the board or in the chart, never a newer version from a later read.
+const hasRunPatientVersion = row => Number.isSafeInteger(row.patient_version) && row.patient_version > 0;
+function pharmacyRunVersions(row, episode) {
+  if (!hasRunPatientVersion(row)) throw Object.assign(new Error(HC_ERRORS.version_conflict), {code: "version_conflict"});
+  return {visit: row.visit_id, expected_patient_version: row.patient_version, expected_visit_version: row.version,
+    expected_episode_version: episode === null ? null : episode?.version};
+}
+
 // Both the day board and the open visit check the exact appointment the operator saw.
 function pharmacyRunMatches(row, data, version = row.version, status = "planned") {
   const target = {patient: row.patient_id, visit: row.visit_id, created: row.created_at};
   return Boolean(data?.visit && pharmacyMatchesVisit(target, data.visit, data.visit.created_at) &&
+    hasRunPatientVersion(row) && data.visit.patient_version === row.patient_version &&
     data.visit.kind === row.kind && data.visit.version === version && data.visit.status === status &&
     (status !== "planned" || data.visit.staff_id === row.staff_id));
 }
@@ -129,10 +154,7 @@ function pharmacyVisitTarget(row, current, created = row.created_at) {
   const target = {patient, visit, date: row.visit_date, time: row.start_time, created};
   if (pharmacyMatchesVisit(previous, row, created)) return {...previous, ...target};
   if (!previous.visit && previous.prescription) {
-    target.prescription = previous.prescription;
-    target.order = previous.order;
-    target.orderKind = previous.orderKind;
-    target.sourceOnly = true;
+    return {...target, ...pharmacyDaySelection(previous), sourceOnly: true};
   }
   return target;
 }
@@ -239,8 +261,7 @@ function pharmacyFlow(active, target, current) {
     ["dispensing", "調剤", () => pharmacyDispensingTarget(target)],
     ["schedule", "スケジュール", schedule],
     ["records", "訪問記録", () => pharmacyOpenRegister(target, "records")],
-    ["reports", "報告書", () => documentOpener("pharmacy.visit_report")
-      ? pharmacyOpenRegister(target, "records", true) : pharmacyOpenRegister(target, "reports")],
+    ["reports", "報告書", () => pharmacyOpenRegister(target, "reports")],
   ];
   for (const [key, label, open] of steps) {
     links.append(key === active ? el("span", label, "", {"aria-current": "step"}) :

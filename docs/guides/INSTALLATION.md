@@ -1,12 +1,16 @@
 # インストールガイド
 
-初めてのMacでは、このMacで動くまちそいを使う[Path B（MCS単独）](#b-1-導入設定)を推奨します。専用ChromeでMCSにログインしたら、Tailscale内の固定URLを有効にし、テナント管理者のパスキーを登録します。外部チャットへの通知は任意で、使う場合の推奨はSlackです。DiscordとLINE WORKSは非推奨ですが、既存の接続はそのまま使えます。Hermesと連携するPath Aは、新規導入では推奨していません。
+新規導入は薬局専用です。初めてのMacには、このMacでまちそいを使う[Path B（MCS単独）](#b-1-導入設定)を推奨します。薬局の共有MCSアカウントは専用Chromeで確認してください。このMacだけで保存済みの投稿を読む場合、職員登録は不要です。職員としてログインして在宅台帳を編集する場合は、Tailscale内の固定URLを有効にし、テナント管理者のパスキーを登録します。
+
+外部チャットへの通知は任意で、使う場合の推奨はSlackです。DiscordとLINE WORKSは非推奨ですが、既存の接続はそのまま使えます。Hermesと連携するPath Aは、新規導入では推奨していません。
 
 Hermes経由の導入・更新にはuvが必要です。Hermesのディレクトリで依存を解決し、安全性のための依存設定を適用します。uvがない場合は変更前に停止し、pipへ切り替えません。`--no-brew`を使う場合はuvを事前に導入してください。
 
 Hermes連携では、[Hermes v0.22.2](https://github.com/NousResearch/hermes-agent/releases/tag/v0.22.2)をベースにしたMCS companionのcommit `2c08ca7ade8f867d07e4bff6581be54405b0c9d0` を使います。既存のHermes環境を移行する場合は[更新手順](UPGRADE_AGENT.md)に従ってください。
 
 導入と運用を担当する方のための設定ガイドです。初めての方は[日本語の対話形式で進める手順](EASY_SETUP.md)からお読みください。
+
+CodexやClaude Codeで新規導入・更新するときは、実行前に[機能ごとの質問票](SETUP_QUESTIONNAIRE.md)を使い、質問画面で1問ずつ確認します。すでに決めたことは引き継ぎ、現在の設定を使うか、変更するか、後で決めるかを選べます。回答だけで設定は変わりません。氏名、ログインID、パスワード、APIキーは本人が端末で入力し、質問への回答には含めません。
 
 | 目的 | 手順 |
 | --- | --- |
@@ -15,6 +19,34 @@ Hermes連携では、[Hermes v0.22.2](https://github.com/NousResearch/hermes-age
 | 通知先やロック画面の表示を確認する | [設定ウィザード](#setup-wizard)で保存前の確認まで進みます。 |
 | iPhoneやほかのMacで患者画面を使う | [まちそいと固定URL](LOCAL_CHAT.md#スマホから使う常駐モード)で接続方法を選びます。同じ職員でも[端末ごとに登録](LOCAL_CHAT.md#同じ職員で端末を追加する)します。 |
 | 更新や中断からの復旧を進める | [更新手順](UPGRADE_AGENT.md)で現在の状態を確認します。 |
+
+### 薬局と台帳の初回登録
+
+**1台のMacに登録できるのは1テナントです。現在のテナント種別は「薬局」のみです。** このMacを使う1事業所を登録します。通常の保存先は `~/.mcs` です。登録後はテナント種別・事業所・共有MCSアカウントを変更できません。同じ事業所の職員は交代できます。
+
+`mcs setup`（`mcs setup init`）で薬局を登録する条件は、導入の状況によって異なります。
+
+- **新規導入でMCSのログインIDを初めて設定するとき**は、保存時に薬局の登録が始まります。対話形式では保存前に、同じログインIDをもう一度入力します。入力内容は表示されません。`--yes` は再入力を求めないため、[本人の端末で2回入力する例](#noninteractive-first-login)を使ってください。
+- **登録を中断した場合や、登録後にログインIDの設定を失った場合**は、同じMacで `mcs setup` を実行し、前と同じMCSログインIDで再開してください。
+- **MCSログインIDが設定済みで、薬局が未登録の従来環境**では、更新、対話での通常の保存、`mcs setup init --yes --set KEY=JSON` による設定変更では薬局を登録しません。台帳の所属は変わりません。未登録でも既存の共有MCSアカウントは変更できません。薬局を登録する場合だけ、下の手順で `--register-device` を指定します。
+- **薬局が未登録の従来環境でログインIDの設定を失った場合**は、台帳や設定を削除せず、本人が `mcs setup` で以前と同じログインIDを入力します。収集済みの台帳を確認できれば、通常の保存では未登録のままです。保存後に `mcs setup browser` を開き、以前と同じ共有アカウントか確かめ直してください。登録を希望する場合だけ、下の手順で本人IDを照合し、`--register-device` を指定します。
+
+新規導入で `mcs setup browser` を使えるのは、基本設定を保存した後です。[専用Chromeでの初回ログイン](#初回の専用chromeとセッション確認両モード共通)で薬局の共有アカウントを確認します。固定URLを使わない場合も、確認が済むまで収集は始まりません。
+
+**従来の環境で薬局を登録するとき**
+
+MCS台帳に収集記録がある場合、MCSから直接取得した本人ID（`/users/self`）が1種類だけ記録され、設定済みの本人IDと一致する必要があります。氏名や名簿だけでは照合できません。
+
+在宅台帳がある場合はMCSの収集記録がなくても、MCS台帳に残る本人IDとの照合が必要です。登録する方は、在宅台帳がこの薬局のものか確認してください。別の場所から台帳を取り込まないでください。
+
+1. 本人IDが未確認なら、まず収集の許可を確かめます。`mcs setup browser` で薬局の共有アカウントを確認し、定期収集でMCSの本人情報を取得できたことを確かめてから登録します。本人IDが一致しない場合は中止します。
+2. `mcs setup init --register-device` を実行します。対話形式では「保存前の確認」で薬局専用のMacになることを確認し、同意してから保存してください。`--yes` で質問を省く場合も、登録には `--register-device` が必要です。
+
+台帳をほかの処理が使用中で、1秒待っても使えなければ登録を中止します。更新や復元が保留中の場合も登録できません。設定ファイルを保存する前にパスワードや辞書の準備が済んでいる場合があります。処理の終了と保存状況を確かめてから、同じIDで再開してください。
+
+台帳の所属を示す印には自動生成したテナントの識別子とテナント種別だけを記録します。ログイン情報や医療情報は含みません。
+
+登録後は、閲覧用のスナップショットが再公開され、[新しいバックアップ](BACKUP.md#local)が作成されたことを確認してください。登録前の写しは、このMacの運用台帳として復元できません。
 
 <a id="現在のローカル入口"></a>
 ### このMacで使うコマンド
@@ -25,6 +57,8 @@ Hermes連携では、[Hermes v0.22.2](https://github.com/NousResearch/hermes-age
 | --- | --- |
 | 操作の一覧を見る | `mcs --help` |
 | 設定できる項目を調べる | `mcs setup --help`。初期設定の引数と入力例は `mcs setup init --help` で確認できます。 |
+| 導入や機能の使い方を読む | `mcs setup guide` で9項目を表示。番号（1〜9）か英字の項目名を付けます。たとえば `mcs setup guide 2` と `mcs setup guide accounts` は「職員と端末」です。設定や台帳を読み書きしません。 |
+| 導入・更新で見直す機能を選ぶ | 新規導入前は `sh scripts/mcs install --survey`、ソフトの準備後で初期設定の保存前なら `mcs setup survey install`、設定済みなら `mcs update survey`（`mcs setup survey update` と同じ）。[質問票](SETUP_QUESTIONNAIRE.md)の最後に必要な手順を表示します。回答は自動保存されず、設定の変更や外部送信の承認も行いません。 |
 | 導入する | `mcs install` |
 | 対話形式で初期設定する | `mcs setup`（`mcs setup init` と同じ）。登録済みのMCSログインIDは表示しません。 |
 | 動作に必要な条件を確かめる | `mcs setup check` |
@@ -49,7 +83,7 @@ Hermes連携では、[Hermes v0.22.2](https://github.com/NousResearch/hermes-age
 > [SETUP_AGENT.md](SETUP_AGENT.md) にあります — その文書を
 > エージェントに読み込ませれば、前提確認→形態選択→設定投入→検証
 > までを対話的に実行します。Codex・Claude Code・Devinなどには
-> リポジトリURL（https://github.com/127yuta/hermes-mcs）を読み込ませ、
+> リポジトリURL（https://github.com/127yuta/machisoi）を読み込ませ、
 > 正常動作の継続確認が終わるまで同じセッションを維持してください。
 
 **LINE WORKS を使う場合（非推奨・既存の接続向け）:** 独自接続アダプターの
@@ -82,7 +116,7 @@ Hermes連携は新規導入では推奨していません。初めての方は[�
 1. 職場が指定した版の正式公開を確認し、そのタグを指定して取得する。以下はv1.5.3の例。最後に `v1.5.3` が表示されたら次へ進む。
 
    ```bash
-   git clone --branch v1.5.3 https://github.com/127yuta/hermes-mcs.git &&
+   git clone --branch v1.5.3 https://github.com/127yuta/machisoi.git hermes-mcs &&
      cd hermes-mcs &&
      git tag --list --points-at HEAD
    ```
@@ -110,12 +144,9 @@ LLM・復旧設定のファイル配置や一時ファイルの削除に失敗�
 権限・空き容量を修復して再実行する。`--recovery-python` を明示した場合は、
 `--no-recovery` と併用した事前チェックでも指定を検証する。
 
-`install.sh` の最後に「ソフトの準備が完了しました」と、次に実行するコマンドがフルパスで表示されます。
+`install.sh` の最後に「ソフトの準備が完了しました」と出たら、「次にすること」を確認してください。設定を引き継いだ場合は、未完了の手順だけを進めます。設定や接続の状態は `~/.local/bin/mcs setup check` で確認できます。
 
-- 「必須の設定項目がそろっている」と表示されたら、初期設定のやり直しは不要です。案内された `check` または `~/.local/bin/mcs setup check` で設定と接続の状態を確認します。
-- 「初期設定が必要」と表示されたら、ターミナルで続けて設定するか、後で下の `init` を実行します。`--no-services` で導入した場合は後で設定します。
-
-次のコマンドで本体を設定し、最終チェックまで行います。Slack・Discordを使う場合は接続設定も同期します。`mcs setup` は導入時に選んだ実行方法に合わせて仮想環境のPythonを使います。
+初期設定が必要なら、ターミナルで続けて設定するか、後で次のコマンドを実行してください。`--no-services` を指定した場合は後で設定します。`mcs setup` は導入時に選んだ実行方法に合わせて、仮想環境のPythonを使います。
 
 ```bash
 ~/.local/bin/mcs setup init
@@ -129,9 +160,9 @@ LLM・復旧設定のファイル配置や一時ファイルの削除に失敗�
 
 **初期設定の結果を確認する**
 
-1. `設定を保存し、動作条件を確認しました。` と出たら、続いて専用のChromeでMCSにログインしてください。後で行う場合は `~/.local/bin/mcs setup browser` で開きます。収集には、MCSにログインしたプロファイルとCDPポート `:9333` が必要です（§A-5）。
+1. `設定を保存し、動作条件を確認しました。` と出たら、続いて専用のChromeでMCSにログインし、ターミナルで薬局の共有アカウントを確認してください。後で行う場合は `~/.local/bin/mcs setup browser` で開きます。収集には、MCSにログインしたプロファイルとCDPポート `:9333` が必要です（§A-5）。
 2. `設定は保存しましたが、利用開始に必要な確認が残っています。` と出たら、画面の指摘を読んでください。`mcs doctor` で残っている項目を調べ、`mcs setup` で設定を再開します。更新を中断したときだけ `mcs recover` を使います。
-3. `--no-services` で導入した場合や、更新後に常駐処理の配置が設定と一致しない場合は、§A-4の `services`、`check` の順に実行してください。
+3. `--no-services` で登録を省いた場合は、本人が登録と起動を承認したときだけ、§A-4の `services`、`check` の順に実行してください。更新後に常駐処理の配置が設定と一致しない場合も同じ順で実行してください。
 4. LINE WORKSを使う場合は、[接続ガイド](LINEWORKS.md)で接続を確認します。カードや操作を使う場合はCallbackと独立した常駐処理を設定してから、もう一度診断します。
 
 `check` の結果だけでは、ログインや収集、選んだ通知先への到着は確認できません。§A-5でそれぞれ確かめてください。
@@ -178,9 +209,9 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 | 通知・カード・タスク・シグナル | Slackは設定にかかわらず元投稿のスレッドに返信カードを配送。Discordは`card_thread=true`かつ`reply_cards`省略または`true`で有効（`card_thread`はinit既定ON、`reply_cards`は省略時ON、LINE WORKS対象外）。Discordの旧カードは形式を保持。シグナル通知は`signals.notify`既定OFF |
 | MCSスタンプ | MCS本人ID（`mcs_account_user_id`）・明示設定した操作者（`stamps.operators`、移行期は `stamps.operator` 1人も可）・対話通知（または書き込み可能なまちそい）が揃うと省略時ON。`stamps.enabled=false`で無効。押下者取得は既定OFF |
 | ローカルAIの抽出・要約 | ローカルLLMを使う。`--no-llm`では別途準備が必要。未解析・処理待ち・失敗を表示。共有brokerは別の明示設定（`config.json` の `local_llm.admission`、`MCS_LLM_ADMISSION` も可）で既定OFF。有効にした直後は受付が閉じており、AIサーバーが30分以上たってから再起動されるまでローカルAIの処理は待機する。その間は`mcs_setup.py check`がエラーになる（[受付の開閉](../development/LLM_RUNTIME.md#admissionの一生)） |
-| 他職種一覧 | 投稿者は追加設定なしで表示。参加メンバーの職種も調べる場合は、詳細設定の「参加メンバーの職種の取得」（`care_team_metadata`、既定OFF）を有効にします。本人ID（`mcs_account_user_id`）を照合できたときに、個人の部屋ごとに前回の試行から24時間以上あけて順に取得します。失敗した場合も同じ間隔をあけます。氏名や連絡先はこの日次取得では保存しません。[一覧の見方](manual/patients.md) |
+| 他職種一覧 | 投稿者は追加設定なしで表示します。参加メンバーの事業所と職種の取得（`care_team_metadata`）は、新規導入でも更新後でも未設定ならオンです。明示したオフは維持します。[取得しない場合](SETUP_QUESTIONNAIRE.md#他職種情報を取得しない場合)は、初回ログイン前、更新では予約・適用前に、オフで保存されたことを確認してください。本人ID（`mcs_account_user_id`）を照合し、個人の部屋ごとに前回の試行から24時間以上あけて順に取得します。失敗した場合も同じ間隔をあけます。この取得で氏名や連絡先は保存しません。[一覧の見方](manual/patients.md) |
 | 患者コンテキスト・原記録の閲覧 | `patient_context`の生成・限定閲覧は省略時ON。不正設定は停止。新着抽出への`patient_state_context`は別設定で既定OFF。登録薬剤・検査GETの`clinical_metadata`も既定OFF |
-| Jev形式の追加解析・canonical | mode未指定ならローカルでassist。外部Jevキーは品質確認を追加する任意設定で、外部Jevは1日10000要求、明示modeで予算省略時は0。`summary_mode`・`loop_mode`は既定assist・`extract_qc`は既定OFF。本文の外部送信には対象・予算等の条件が必要 |
+| Jev形式の追加解析・canonical | `semantic.mode` の既定は `assist`。モードと判定先を省略した場合、判定先はJevキーがなければこのMac、あれば外部Jev。外部Jevの上限は1日10000要求、モードを指定して予算を省略した場合は0。`summary_mode`・`loop_mode`は既定assist・`extract_qc`は既定OFF。本文の外部送信には対象・予算等の条件が必要 |
 | 医薬品照合・公開薬情報 | 辞書は出所・SHA・承認へ束縛。公開マスターの薬品名・一般疾患だけをTinyFish経由で照会。トークンなしの場合は停止 |
 | ローカル診断・共有表示 | `mcs doctor`の既定では追加probeなし。`--share`は固定項目の表示と手動コピー |
 | CSDCの接続監視 | `sdc.enabled` を省略すると、状態報告・指示の確認を行う専用ジョブが有効。接続先の登録と定期報告は別の手順です。登録時の送信項目を確認し、状態報告を送る場合は別途同意します。[導入方式ごとの配置と停止](SDC_SELF_MONITORING.md) |
@@ -199,7 +230,7 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 | Xcode Command Line Tools | `xcode-select --install`（git と Homebrew が必要とする） |
 | Homebrew | 両形態で、`brew` が使えること（`--no-brew` を使う場合を除く） |
 | Python | `install.sh` は両形態でPython 3.14系（`<3.15`）の実行環境を用意する。Hermesはhermes-agentのvenv、独立モードはMCS専用venvを使う。`--no-brew`では必要なPythonを別途準備する。通常の実行・診断はPython ≥3.14が必要。更新前のPython 3.10互換は移行用の限定経路であり、通常動作の対応下限ではない |
-| SQLite | 定期ジョブ・復旧 watchdog を実際に動かす Python がリンクする SQLite が WAL-reset 修正済みであること: 3.51.3 以降、または 3.50 系は 3.50.7 以降・3.44 系は 3.44.6 以降。その Python の `sqlite3.sqlite_version` で判定する。`sqlite3` コマンドのバージョンは使わない。macOS 標準 `/usr/bin/python3` の SQLite（3.51.0 など）は対象外。installer は Python 3.14 が複数見つかると、この条件を満たすものを優先する。どれも満たさない場合は `brew install python@3.14`（導入済みなら `brew upgrade python@3.14 sqlite`）で用意する。復旧 watchdog に別の独立 Python を使う場合は `--recovery-python` で指定する。`--no-recovery` は復旧 watchdog を省くだけで、定期ジョブの条件は変わらない。影響を受けるバージョンか、バージョンが不明の場合は `services`・`update`・installer stage 6 が変更前に停止する |
+| SQLite | 定期ジョブと復旧監視に使う各Pythonで、WAL-reset問題を修正したSQLiteが必要です。対象は3.51.3以降、3.50系では3.50.7以降、3.44系では3.44.6以降です。各Pythonの `sqlite3.sqlite_version` で確認してください。`sqlite3` コマンドのバージョンでは判断できません。macOS標準の `/usr/bin/python3` が使うSQLiteが3.51.0なら対象外です。事前確認（`--preflight`）では、既存の実行環境を使う場合はその環境のSQLiteを調べます。新たに実行環境を作る場合は、候補のPython 3.14のうち条件を満たすものを優先します。段階1でPythonを追加した場合の確認は段階2の開始時です。`--no-recovery` で復旧監視を省いても、定期ジョブの要件は変わりません。復旧監視に別の独立したPythonを使う場合は `--recovery-python` で指定してください。要件を満たさないかバージョンを確認できない場合は、[§7の対処方法](#7-トラブルシューティング)を参照してください。 |
 | Google Chrome | MCS にログインしたプロファイルで CDP ポート `:9333` を使う |
 | ネットワーク | 導入時の取得元（下の段落）へ接続できること。MCS（www.medical-care.net）へはプロキシを通さずに接続できること。MCSとの通信はプロキシの設定を使わない |
 | ディスク | `--preflight`の導入前閾値は基本6 GBに、選択されたモデルの容量を加えた値（[モデルごとの必要容量](#model-capacity)）。`--no-llm`または必要なモデルファイルがすべて既存なら6 GB。閾値は長期運用の必要容量ではなく、DB・添付・ログ・バックアップは利用量に応じた余裕が必要 |
@@ -245,7 +276,7 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 職場が指定した版の正式公開を確認し、そのタグを指定します。以下はv1.5.3の例です。最後に `v1.5.3` が表示されたら次へ進みます。
 
 ```bash
-git clone --branch v1.5.3 https://github.com/127yuta/hermes-mcs.git &&
+git clone --branch v1.5.3 https://github.com/127yuta/machisoi.git hermes-mcs &&
   cd hermes-mcs &&
   git tag --list --points-at HEAD
 ```
@@ -268,8 +299,9 @@ git clone --branch v1.5.3 https://github.com/127yuta/hermes-mcs.git &&
 |---|---|
 | `--preflight`（別名 `--check-only`） | 前提条件を読取り専用で確認し `正常`/`注意`/`要対処` を表示。要対処には `対処:` 行で直し方が付く。要対処が1つでもあれば exit 1。何も書き込まない |
 | `--dry-run` | preflight に加えて、各ステージが何を作成・変更するか（`[新規]`/`[既存]`）を表示。何も書き込まない。要対処があれば exit 1 |
+| `--defer-setup` | [Path Bの新規導入](#b-1-導入設定)で今回だけ初期設定を後回しにする。質問票が示す事前確認と導入の両方に付く。ソフトの準備後は `mcs setup survey install` で初期設定の手順だけを確認できる。常駐処理の登録を省く指定は別の `--no-services`。Path A、初期設定の保存後、更新時には使えない |
 | `--mode hermes\|standalone` | 実行方式。省略時は既存 `config.json` の `runtime_mode` を引き継ぐ。初回の対話実行と、初期設定（`mcs setup`）を終える前の対話での再実行では、保存済みの方式があっても尋ねる（Enter=standalone）。Hermes連携を続ける場合は `--mode hermes` を付けるか「2」を選ぶ。設定のない初回の非対話実行は standalone。既存データだけがある場合は安全側に hermes を保持。standalone では位置引数 `HERMES_HOME` は指定不可（[STANDALONE.md](STANDALONE.md)） |
-| `--recovery-python PATH` | 復旧 watchdog（stage 6）を実行する既存の独立 Python の絶対パス。何かを書き込む前に Python ≥3.14 と SQLite の WAL-reset 修正を検証し、更新されるチェックアウト内の実行ファイルは拒否する。私有 `config.json` の `recovery_python` に保存される（後から `mcs_setup.py init --yes --recovery-python <絶対パス>` でも変更可）。未指定時は `/opt/homebrew/bin/python3.14`・`/usr/local/bin/python3.14`・`/usr/bin/python3.14` の順で最初に実行できるもの。代替 Python の自動選択・導入はしない |
+| `--recovery-python PATH` | 復旧用の監視プログラム（stage 6）を動かす独立したPythonの絶対パス。指定したPythonは書き込み前に検査します。Python 3.14以上で、SQLiteのWAL-reset修正が必要です。更新対象のチェックアウト内にあるPythonは使えません。指定したパスは私有の `config.json` の `recovery_python` に保存され、後から `mcs_setup.py init --yes --recovery-python <絶対パス>` でも変更できます。未指定時は保存済みのパスを使います。保存済みのパスもなければ `/opt/homebrew/bin/python3.14`、`/usr/local/bin/python3.14`、`/usr/bin/python3.14`、`PATH` 上の `python3.14` の順で、最初に実行できるものを選びます。要件を満たさない場合も、別のPythonへの自動切り替えや導入はしません。 |
 | `--force-repo` | 別の checkout から導入済みの環境（plugin symlink・`~/.mcs-recovery/repo_path`・services）を、この checkout に切り替えることを許可する（§A-7） |
 | `--no-brew` / `--no-llm` / `--no-plugin` / `--no-services` / `--no-recovery` | ステージ 1 / 4 / 3 / 5 / 6 をスキップ（下記） |
 | `[HERMES_HOME]`（位置引数） | 既定 `~/.hermes`。既定以外は services ステージが非対応のため `--no-services` 併用が必須（無いと exit 2） |
@@ -291,7 +323,7 @@ git clone --branch v1.5.3 https://github.com/127yuta/hermes-mcs.git &&
 | `--no-llm` | 自前の LLM サーバを使う（MCS は `127.0.0.1:8080` の OpenAI 互換エンドポイントを期待） |
 | `--no-plugin` | プラグイン導入を自分で管理する（`interactive=off` のテキスト通知のみなら不要） |
 | `--no-brew` | brew 管理外の依存を自前で用意済み（standalone の新規導入は固定URLが既定。Tailscale を使わないなら `--without-tailscale` も付ける） |
-| `--no-services` | launchd/cron 登録を後で行う |
+| `--no-services` | 今回のlaunchd/cron登録を省く。後で登録するときは本人に登録と起動の承認を得る |
 | `--no-recovery` | 復旧 watchdog を導入しない |
 
 フラグ無しでも検出ベースで skip する: `:8080` で OpenAI 互換
@@ -319,18 +351,17 @@ checkout はそのまま残る。`:8080` を占有する自前サーバがある
 | 3 | `~/.hermes/plugins/mcs-discord-commands` をこのリポジトリの `hermes_plugin/` に symlink + `hermes plugins enable`（discord/slack 両対応の1プラグイン。導入済みなら skip） | 同名の非 symlink がある・enable 失敗で停止 |
 | 4 | llama-server を `ai.mcs.llamaserver` LaunchAgent で常駐化（`127.0.0.1:8080`・`-np 3`）。対応済みQwen GGUFが `~/.hermes/models/` にあればそれを維持し、なければMacのメモリとチップに応じたQwen GGUFを固定版でDLする。hermes 管理の `ai.hermes.llamacpp` の plist があれば導入せず、未ロードで `:8080` も無応答なら bootstrap コマンドを警告で案内。plist 内容が変わった場合、サーバが応答中なら再読込せず適用コマンドを警告で案内（処理中の要求を切らない）、無応答なら再読込 | モデルは固定した Hugging Face の revision から DL し、`.part` から続きを再開（`curl -C -`）。DL 後は `install.sh` に記録した sha256 と照合（`MCS_MODEL_SHA256` による上書きは `MCS_ALLOW_MODEL_SHA_OVERRIDE=1` を併せて指定したときだけ有効で、警告を出す）し、不一致なら `.part` を消して停止。分割GGUFは全ファイルを照合する。`llama-server` 不在・DL 失敗・bootstrap 失敗で停止 |
 | 5 | `~/.mcs/data{,/cmd,/cmd_int}` を作成し、`mcs_setup.py services` — 常駐サービスとHermes cronの定期8件（`backup.enabled=true`ならoffsiteを加え9件）の配置・登録（§6 参照） | services が問題を報告したら停止 |
-| 6 | 復旧 watchdog `org.mcs.recovery` を独立系統で導入（`~/.mcs-recovery/mcs_recover.py`と補助4ファイルを同じ世代で配置。旧入口の`.prev`と対応する`runtime-<世代hash>`を一体で保持。復旧対象の checkout を `~/.mcs-recovery/repo_path` に記録。15分間隔で中断した update を復旧）。内容・記録が変わった時か未ロード時だけ再読込 | macOS では配備前に復旧用 Python（既定は `/opt/homebrew/bin/python3.14`・`/usr/local/bin/python3.14`・`/usr/bin/python3.14` の順で最初に実行できるもの、または `--recovery-python`）の Python ≥3.14 と SQLite の WAL-reset 修正を検査し、影響版・版不明なら tool・plist を配備せず停止（自動で別 Python へ切り替えない）。bootstrap 失敗でも停止 |
+| 6 | 復旧 watchdog `org.mcs.recovery` を独立系統で導入（`~/.mcs-recovery/mcs_recover.py`と補助4ファイルを同じ世代で配置。旧入口の`.prev`と対応する`runtime-<世代hash>`を一体で保持。復旧対象の checkout を `~/.mcs-recovery/repo_path` に記録。15分間隔で中断した update を復旧）。内容・記録が変わった時か未ロード時だけ再読込 | macOSでは `--recovery-python` 欄の手順で選んだPythonを配備前に検査します。必要な条件はPython 3.14以上とSQLiteのWAL-reset修正です。未修正の版や版が不明の場合は、別のPythonには切り替えず、復旧ツールとplistを配備する前に停止します。bootstrapの失敗時も停止します。 |
 
 初回導入の途中では `~/.mcs/.install-claim.json`（書込み中は `.install-claim.json.tmp`）が残ることがあります。これは初回導入と既存導入を区別するための確保記録で、install.sh が再実行時に検査し、導入内の記録へ移し終わると削除します。手で消したり書き換えたりせず、原因を直して再実行してください。両ファイルはソースツリーへ入れない運用のため `.gitignore` に登録しています。
 
 ステージ2の最後に、接続方法にかかわらず `~/.mcs/config.json` がなければ本人だけが読み書きできる設定ファイルを作成します。既存の設定は保持し、`--preflight` と `--dry-run` では作成しません。ファイルの作成だけでは初期設定は完了しません。
 
-最後に「ソフトの準備が完了しました」として各段階の結果と、次に実行する
-初期設定のコマンド（`mcs setup` と venv インタプリタのフルパス付きの `init`）、
-設定後の `check` が表示される。対話端末では、そのまま初期設定へ進むか
-後で行うかを選べる。非対話で設定する場合は、
-[SETUP_AGENT.md の「5-1. 設定ウィザード実行」](SETUP_AGENT.md#5-1-設定ウィザード実行)
-にある `init --yes` の例を参照する。
+「ソフトの準備が完了しました」と6段階の結果が出たら、初期設定が必要か確認します。対話できる端末では、`1` で初期設定を始め、`2` で後回しにできます。`--no-services` を指定した場合は後で設定してください。
+
+「次にすること」に従い、未完了の基本設定は `mcs setup`、専用Chromeでのログインは `mcs setup browser`、固定URLや職員の登録は `mcs setup accounts` で続けます。定期収集を登録して起動した後に `mcs setup postinstall` で初回の収集などを確認します。
+
+対話を省く場合は[セットアップ実行手順書の「5-1. 設定ウィザード実行」](SETUP_AGENT.md#5-1-設定ウィザード実行)にある `init --yes` の例を参照してください。
 
 ### A-2. 通知先（Slack / Discord）側の準備
 
@@ -369,16 +400,28 @@ checkout はそのまま残る。`:8080` を占有する自前サーバがある
 `~/.hermes/hermes-agent/venv/bin/python`。`mcs_setup` の実行は Python ≥3.14 が必要で、
 macOS 標準の `/usr/bin/python3` は3.9系で古い）
 
-**コースを選ぶ**
+**設定の進め方を選ぶ**
 
-- 「必要な項目だけ設定する」では、MCSのログインと通常使う機能を確認します。新規導入の既定は「まちそいだけで使う」です。外部チャットの通知を選ぶと、送り先や操作できる範囲、スレッドや返信のまとめ方も設定できます。
-- 「すべての設定を一つずつ確認する」では、通知プレビューなどの詳細も設定します。ロック画面に患者名や本文を出したくない場合はこちらを選び、カードを使う設定で `notify.preview_privacy` を確認してください。未設定時は `full` です。
+- **1「必要な項目だけ設定する」** が初回の推奨です。MCSのログインと通常使う機能を確認します。参加メンバーの職種の取得はこのコースでは質問せず、現在の設定か版の既定値を使います。新規導入の既定は「まちそいだけで使う」です。外部チャットへの通知を選ぶと、送り先や操作できる範囲、スレッドや返信のまとめ方も設定できます。
+- **2「すべての設定を一つずつ確認する（収集範囲や通知の表示を調整したい方）」** では、収集範囲や通知の表示なども調整できます。ロック画面に患者名や本文を出したくない場合は、カードを使う設定で `notify.preview_privacy` を確認してください。
+- **3「必要な機能を選ぶ（複数選択可）」** では、14項目から1つ以上を選びます。`2,7` なら他職種一覧用の参加メンバーの取得と画像・PDFの文字読み取りを設定します。新しい通知先を作る場合は `4`「外部通知の送り先・接続・表示」も選んでください。まとめ配信の送り先を変更する場合は `4` と `5` を一緒に選びます。
 
-どちらのコースでも、使わない機能の質問は省かれます。質問されない項目は既存の値を保ち、未設定ならそのバージョンの既定値を使います。進み具合を示す数字には、この後の任意機能の選択、保存前の確認、辞書・接続の設定や診断を含みません。
+質問票を使った場合は、本人がターミナルで案内されたコマンドを実行します。`mcs setup init --sections team,ocr` は `3` で `2,7` を選ぶ場合と同じです。参加メンバーの取得は未設定ならオンです。新規導入でオフを選んだ場合は、この例に `--set care_team_metadata=false` が加わり、取得の質問は繰り返しません。保存前の一覧で「参加メンバーの職種の取得」がオフであることを確かめ、初回ログイン前に保存して反映を確認してください。
+
+新規導入の質問票では「医薬品辞書の導入」の既定が「オンにする（初期設定で確認）」です。同梱の医薬品マスターからこのMacで辞書を作り、投稿の薬剤名と照合します。質問票で回答しただけでは照合は始まりません。初期設定で本人が利用条件と採用方針を確認し、照合を承認して保存した場合だけ有効になります。オフを選ぶと辞書は作りません。更新時は未設定の場合も含めて現在の設定を維持します。
+
+基本設定だけなら `--sections basic` を指定します。保存前に本人が内容を確認するため、`--yes` は併用できません。
+
+`3` や `--sections` で選ぶのは質問の範囲です。選択だけで機能の利用や外部送信、課金は始まりません。ログインIDの初回設定では、基本設定とMCSのパスワードも尋ねます。設定済みのパスワードや、選ばなかった外部通知の接続、外部AIのキー、医薬品辞書、状態監視・遠隔支援（CSDC）の案内は変更しません。保存前には既存の通知先や外部送信の条件も表示します。
+
+`1` と `2` ではログインや職員の登録まで続けて進めます。`3` では専用Chromeを開かず、固定URLや職員の登録も行いません。保存後、ログインだけなら `mcs setup browser`、固定URLと職員の登録も行う場合は `mcs setup accounts` を使います。
+
+画面に表示する段階数は、保存前の質問だけを数えたものです。回答や利用条件に応じて質問の数が変わります。質問を省いた項目には、設定済みの値か、未設定ならその版の既定値を使います。任意機能の案内、辞書・接続の設定や診断は別の手順です。
 
 | 場面 | 入力 |
 | --- | --- |
 | 通常の質問 | 番号や値を入力してEnter。空欄でEnterを押すと現在の設定を保ちます。未設定なら表示した初期値や推奨値を使います。 |
+| 初めて入力するMCSログインID | 確認用の入力と一致しない場合は設定、辞書、認証情報を保存しません。IDを確認して `mcs setup` をやり直します。 |
 | 項目の説明を読む | `?` |
 | 1つ前の項目に戻る | `b`（戻れる項目がある場合） |
 | 設定を中止する | `q` または Ctrl+C |
@@ -395,6 +438,8 @@ macOS 標準の `/usr/bin/python3` は3.9系で古い）
 
 **保存・同期する内容**
 
+機能を選んで設定する場合は、選択した機能と初回に必要な項目が対象です。辞書の照合、外部AIへの送信、CSDCの登録には、それぞれの確認や承認が必要です。
+
 - `~/.mcs/config.json` の既存値を保持し、必要な設定を保存（0600）。ファイルがなければ作成
 - Keychain `mcs-adapter` へ MCS パスワードを登録
 - `~/.mcs/.env` に `MCS_PASSWORD`（Keychain ロック中のフォールバック）
@@ -410,19 +455,43 @@ macOS 標準の `/usr/bin/python3` は3.9系で古い）
     `~/.mcs/data/discord-credentials.json`（0600）の私有JSONへ取り込んで管理し、許可ユーザー・プロジェクトなどの範囲は
     `config.json` の `notify.slack` / `notify.discord` に保持する
 
-対話なしで基本設定を保存する場合も、通知先の指定は任意です。標準構成では `MCS_SETUP_PASSWORD` を安全な端末で設定し、次のように進めます。`--yes` では証明書を発行せず、職員も登録しません。
+<a id="noninteractive-first-login"></a>
+**初回の登録で対話を省く場合**
+
+新たにMCSのログインIDを決められるのは初回だけです。新規導入では `--yes` でも[薬局と台帳の登録](#薬局と台帳の初回登録)が始まります。登録後はテナント種別・事業所・共有MCSアカウントを変更できません。氏名やログインID、パスワード、トークンをチャットに書かないでください。
+
+`--yes` は入力したIDを聞き直しません。次の例では、本人のターミナルでログインIDを2回、続けてパスワードを非表示で入力します。IDが一致しない場合や入力が空欄の場合は、保存に進みません。値をコマンドに直接書くと履歴に残ります。**丸括弧を含めて全体を実行**してください。入力した値は括弧内でのみ使います。
 
 ```bash
-~/.local/bin/mcs setup init --yes --login-id you@example.com
-unset MCS_SETUP_PASSWORD
-~/.local/bin/mcs setup accounts
+(
+  set +x
+  printf '薬局の共有MCSログインIDを入力してください\n'
+  IFS= read -r -s MCS_SETUP_LOGIN_ID || exit 1
+  printf '\n同じログインIDをもう一度入力してください\n'
+  IFS= read -r -s MCS_SETUP_LOGIN_CHECK || exit 1
+  if [ -z "$MCS_SETUP_LOGIN_ID" ] || [ "$MCS_SETUP_LOGIN_ID" != "$MCS_SETUP_LOGIN_CHECK" ]; then
+    printf '\nログインIDが空欄か、一致しません。保存を中止しました。\n' >&2
+    exit 1
+  fi
+  printf '\nMCSのパスワードを入力してください\n'
+  IFS= read -r -s MCS_SETUP_PASSWORD || exit 1
+  [ -n "$MCS_SETUP_PASSWORD" ] || exit 1
+  printf '\n'
+  export MCS_SETUP_PASSWORD
+  ~/.local/bin/mcs setup init --yes --login-id "$MCS_SETUP_LOGIN_ID"
+  result=$?
+  unset MCS_SETUP_PASSWORD MCS_SETUP_LOGIN_ID MCS_SETUP_LOGIN_CHECK
+  exit "$result"
+)
 ```
 
-以下はstandaloneでSlack通知も追加する場合の例です。`MCS_SETUP_PASSWORD` と通知先トークンは、対話入力か安全な端末で環境変数に準備し、履歴に平文を残さないでください。
+外部通知を使わない新規導入では、通知先の指定は不要です。`--yes` では専用Chromeを開かず、固定URLの証明書発行や職員の登録も行いません。保存に成功したら、共有アカウントの確認は `~/.local/bin/mcs setup browser`、固定URLと職員の登録も行う場合は `~/.local/bin/mcs setup accounts` で続けます。
+
+以下はMCS単独でSlackやDiscordの通知も設定する例です。**上の括弧内の `~/.local/bin/mcs setup init` で始まる1行だけ**を、選んだ通知先の例に置き換えてください。実際のチャンネルIDなどは本人の端末で指定します。トークンはあらかじめ同じ端末で非表示入力し、使用後は `unset` で変数を消します。
 
 ```bash
 ~/.local/bin/mcs setup init --yes \
-    --login-id <ID> --notify-target slack:<チャンネルID> \
+    --login-id "$MCS_SETUP_LOGIN_ID" --notify-target "slack:<チャンネルID>" \
     --set 'notify.interactive="slack"' \
     --set 'notify.slack={"profile":"P","application_id":"A","team_id":"T","channel_id":"C","allowed_user_ids":["U"],"project_ids":[1],"project_ids_auto":false}'
 ```
@@ -433,7 +502,7 @@ unset MCS_SETUP_PASSWORD
 
 ```bash
 ~/.local/bin/mcs setup init --yes \
-    --login-id <ID> --notify-target discord:<チャンネルID> \
+    --login-id "$MCS_SETUP_LOGIN_ID" --notify-target "discord:<チャンネルID>" \
     --set 'notify.interactive="discord"' \
     --set 'notify.discord={"profile":"P","application_id":"A","guild_id":"G","channel_id":"C","allowed_user_ids":["U"],"project_ids":[1],"project_ids_auto":false}'
 ```
@@ -446,10 +515,17 @@ Slack・Discordとも、指定profileの所有者を確認できる接続だけ�
 
 複数の通知経路を使う場合は、従来の `notify.<transport>` を `default` 経路として残し、追加経路を `notify.routes` の配列へ `{route_id,transport,profile,application_id,guild_id|team_id,channel_id}` で設定します。経路ごとの世代は `notify.route_epochs.<route_id>` に入れ、`default` は従来どおり `notify.route_epoch` だけを使います。同じ宛先を2経路へ重複設定できません（`default` を含め、送信方式とチャンネルIDが同じなら `profile` などが違っても同じ宛先です。Discord の `02` と `2` も同じチャンネルとして扱います）。追加・変更後は Hermes gateway、standalone、または LINE WORKS adapter を再起動します。旧版へ戻す場合は、新しい経路向けの未配送分を処理または破棄し、`notify.routes` を外して単一経路へ戻してから再起動してください。旧workerは新しい経路の宛先を解釈しないため、そのまま戻すと追加経路向けの本文・添付が残ります。
 
-- 既存の `~/.mcs/config.json` が壊れている（JSON として読めない・
-  オブジェクトでない）場合、`init` は何も書かずに停止する（exit 1）。
-  手で直すか、`init --yes` で退避して既定値から作り直す。本人所有で
-  内容を確認できる1 MiB以下の通常ファイルまたはシンボリックリンクは、
+<a id="setup-config-recovery"></a>
+**設定ファイルがない場合と壊れた場合**
+
+- 登録済みのMacで `~/.mcs/config.json` がない場合は、`mcs setup` の対話画面で、登録時と同じMCSログインIDを入力します。実行方式や通知先も以前の設定と照らし合わせてください。
+- ファイルが壊れている場合（JSONとして読めない、オブジェクトでないなど）、通常の `init` は保存せずに止まります（終了コード1）。管理担当者と内容を確認し、修正するか、元のファイルを退避して設定を作り直すか決めてください。
+
+  退避して作り直す場合、**`mcs setup init --yes` だけでは復旧できません。** `--login-id` で同じ薬局の登録時のログインID、`--notify-target` で以前の通知先を指定します。外部通知を使っていなければ `--notify-target off` を指定してください。ほかの設定も既定値に戻るため、以前の実行方式や通知範囲を確かめてください。
+
+  本人がターミナルで[ログインIDを2回入力する例](#noninteractive-first-login)を使い、括弧内の `mcs setup init` の行に `--notify-target` を追加します。実際の値を履歴に残したり、パスワードやトークンを引数やチャットに書いたりしないでください。[秘密情報の扱い](SETUP_AGENT.md#0-1-秘密情報プロトコル)に従います。
+
+  本人所有で内容を確認できる1 MiB以下の通常ファイルまたはシンボリックリンクは、
   `config.json.corrupt-<日時>` へコピーする。通常ファイルの退避先は0600で、中身を保持する。
   シンボリックリンクはリンク自体をコピーし、リンク先は変更しない。
   開始時に1 MiB超、読取不能、FIFO、複数のハードリンクがある通常ファイルの場合は退避せず停止する。
@@ -531,9 +607,13 @@ CDPは同じMacの別ユーザーからも到達できるため、他にログ�
    ```
 
 2. 開いた専用Chromeで、本人がMCSへログインします。ID・パスワード・Cookie・トークンを端末やチャットへ入力・貼付けしません。コマンドはログイン欄を自動入力しません。
-3. ログインできたら端末でEnterを押します。コマンドは既存アダプターで1回だけ読取りのセッション確認を行い、「ログインした状態を確認しました」と表示したら完了です。確認できたトークンは定期収集と同じ本人専用のキャッシュへ保存し、トークン・患者情報は表示しません。まだ確認できなければ、ログインを済ませて再度Enterを押します（`q`で中止）。ログイン済みなのに確認できない場合は、少し待ってからもう一度Enterを押します。続く場合は、このMacからMCS（www.medical-care.net）へプロキシを通さずに接続できるかを管理担当者に確認してください。`q`で中止しても、専用ChromeでMCSにログイン済みなら、定期収集（添付の取得と既読化を含む）は自動で始まります。
-   アカウントのプロフィールを読めない場合は警告だけを表示して進みます。この場合は登録の確認も表示されず、`mcs_account_user_id` は保存されません（収集は始まりますが、スタンプ送信やまちそい固定URL・職員登録は薬局共有アカウントを確認できるまで進めません）。
-   確認できると、ログイン中のアカウントの表示名と施設を示します。まだアカウントを束縛していない導入では「このアカウントは薬局共有のMCSアカウントですか？」と尋ね、肯定（`y` / `はい` / `1`）で答えた場合だけユーザーID（`mcs_account_user_id`）を設定へ保存します。個人アカウントや不明なときはEnterで進みます（保存しません。ただしまちそい固定URL・職員登録 `mcs setup accounts` / `postinstall` とスタンプ送信には、薬局共有アカウントの確認 `mcs_account_user_id` が必要です）。設定済みのIDと異なるアカウントでログインしている場合は「停止:」と対処を示して進みません。薬局共有アカウントでログインし直してからもう一度実行してください。
+3. ログインできたらターミナルでEnterを押します。コマンドは既存のアダプターを使い、読取りだけでセッションを1回確認します。確認できたトークンは定期収集と同じ本人専用のキャッシュに保存し、トークンや患者情報は表示しません。まだ確認できなければ、ログインを済ませて再度Enterを押します（`q`で中止）。ログイン済みなのに確認できない場合は、少し待ってからもう一度Enterを押します。続く場合は、このMacからMCS（www.medical-care.net）へプロキシを通さずに接続できるかを管理担当者に確認してください。
+
+   ログイン中のアカウントの表示名と施設を確かめます。初回に「このアカウントは薬局共有のMCSアカウントですか？」と尋ねられたら、この薬局の共有アカウントと確認できた場合だけ `y`、`はい`、`1` のいずれかを入力してください。本人ID（`mcs_account_user_id`）を保存します。個人や他の薬局のアカウント、または不明な場合はEnterだけを押し、登録を見送ります。
+
+   **薬局を登録したMacでは、初回に専用Chromeでログインしただけでは収集は始まりません。** 本人IDを確認できない場合や登録と一致しない場合は、収集・既読化・スタンプの処理を止めます。`mcs setup browser` をもう一度実行し、薬局の共有アカウントで「ログインした状態を確認しました」と表示されるまで進めてください。
+   従来の未登録環境ではプロフィールを取得できなくても、警告を出して収集を始めます。スタンプ送信や、まちそいの固定URL・職員登録（`mcs setup accounts` / `postinstall`）には共有アカウントの確認が必要です。
+   `q` でログイン確認を中止しても、アカウントを確認済みのMacや従来の未登録環境では、定期収集（添付の取得と既読化を含む）が動くことがあります。
 4. `停止:`と表示された場合は、続く`対処:`に従います。他にログインできるOSアカウントがあると`manual_required:multi_user_host`と同じ理由でChromeを開かずに止まります。標準の対話設定（`mcs setup`）では、MCSアカウントの確認後にまちそいの固定URLを設定し、テナント管理者の個人端末とパスキーを登録します。中断した場合は `mcs setup accounts` で続けます。固定URLを使わない場合は職員登録を省略します。
 
 5. セッションを確認したら、承認した範囲の初回収集を確かめます。通知を追加した場合は到着も確認します。未実施・失敗なら、その段階を未確認として残します。standaloneは[独立モード](STANDALONE.md)のPythonを使います。
@@ -634,6 +714,10 @@ Hermesが導入済みでも`runtime_mode=standalone`を明示すれば独立モ�
 
 同じcheckoutのルートで実行します。macOSの共通前提条件は§1を参照してください。
 
+[質問票](SETUP_QUESTIONNAIRE.md)で導入方法を決めた場合は、最後に表示された事前確認と導入のコマンドを1行ずつ使います。事前確認の実行には本人の承認が必要です。事前確認に成功し、本人が導入を承認したら、導入の行を実行してください。どちらの行にも `--defer-setup` が付き、インストーラーは今回だけ初期設定を後回しにします。回答は自動で保存されません。
+
+質問票を使わず、標準構成で新規導入する場合の例です。
+
 ```bash
 ./install.sh --mode standalone --preflight
 ```
@@ -642,7 +726,12 @@ Hermesが導入済みでも`runtime_mode=standalone`を明示すれば独立モ�
 ./install.sh --mode standalone
 ```
 
-基本設定を後回しにした場合は、先に `~/.local/bin/mcs setup` を実行します。固定URL・管理者登録だけを再開するときは `~/.local/bin/mcs setup accounts` を使います。導入と初期設定が終わったら、次のコマンドで確認します。
+- 質問票を使った場合は、本人が初回ログイン前に `mcs setup init --sections` で始まる行を実行し、内容を確認して保存します。`--defer-setup` でソフトの準備を終え、初期設定のコマンドが手元にないときは `~/.local/bin/mcs setup survey install` を実行してください。保存済みの導入方法を引き継ぎ、初期設定だけを案内します。ソフトの再導入は不要です。
+- 通常の新規導入で初期設定を始めるか聞かれたら、`1` で続けるか、`2` で後回しにします。後から始める場合は `~/.local/bin/mcs setup` を使います。[設定の進め方](#setup-wizard)で `1` を選ぶと、初回のログインまで続けて進めます。
+
+設定を保存した後、ログインだけなら `~/.local/bin/mcs setup browser`、固定URLや管理者の登録も行う場合は `~/.local/bin/mcs setup accounts` で続けます。
+
+`--no-services` で定期処理の登録を省いた場合は、本人が登録と起動を承認したときだけ `~/.local/bin/mcs setup services` を実行してください。定期処理を登録して起動したら、次のコマンドで設定と稼働状況を確認し、`mcs setup postinstall` で初回の収集を確認します。
 
 ```bash
 PY="$HOME/.mcs/venv/bin/python3"
@@ -697,7 +786,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `notify.card_thread` | bool | `true`（ウィザードの初期値。設定ファイルで省略するとオフ） | Discordなどでカードに付くスレッドに本文や添付を送る。Slackの投稿カードは、オフでも元投稿のスレッドに本文・添付や返信カードを送る |
 | `notify.reply_cards` | bool | `true`（版の既定に従う） | Discordで後から届いた返信を1件ずつ別のカードにする。`notify.card_thread=true` のときだけ働く。Slackは設定にかかわらず返信カード、LINE WORKSは対象外 |
 | `notify.card_local_link` | bool | `false` | [まちそい](LOCAL_CHAT.md#スマホから使う常駐モード)をTailscaleで設定し、対象が1件に決まる場合に「まちそいで開く」を追加。直接接続のURLには `:8443` が付きます。URLには確認項目の識別子だけを加え、患者名・患者ID・部屋ID・投稿IDや登録コードは入れません。閲覧には端末の登録と対象患者への権限が必要です。 |
-| `notify.card_thread_archive_min` | int | `10080` | 時間を分単位で保存。値を設定しても自動ではアーカイブしません。 |
+| `notify.card_thread_archive_min` | int | `10080` | スレッドのアーカイブ時間（分）。設定の保存のみで、まちそいはスレッドを自動でアーカイブしません。 |
 | `notify.preview_privacy` | `full` / `initial` / `minimal` | `full` | 通知プレビュー、Discordのスレッド名、LINE WORKSの通知文、まとめ配信に出す情報を選択。患者ごとのカード本文は変わりません。[各設定で表示する内容](#preview-privacy)を確認してください。 |
 | `notify.route_epoch` | int | `1` | 配送先を変えたとき +1 する番号 |
 | `notify_bot_profile` | str | なし | 通知投稿に使う hermes プロファイル（`[a-z0-9_-]+`）。自動作成したMCSLOGだけは、現在の送り先・接続設定と一致する作成記録のprofileを使う。患者情報と既存の明示した運用先のprofileは変更しない |
@@ -715,13 +804,14 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `periodic_summary.holidays` | list | `[]` | 土日と同じ扱いにする日付（例 `["2027-01-01"]`）。祝日は自動では判定しない |
 | `followup_items.retention_days` | int | 180 | 「今日」の確認項目で、対象が解消して閉じた項目を残す日数（1以上の整数）。過ぎた項目は次の派生処理で削除する。開いている項目は消さない |
 | `self_posts` | bool | `false` | 自分の投稿も取り込んで通知（latest probe 経由） |
+| `care_team_metadata` | bool | `true`（版の既定に従う） | 他職種一覧に使う参加メンバーの事業所と職種を取得。オフにするには `false` を指定します。再びオンにしても以前の名簿や電話の確認結果は引き継ぎません |
 | `metadata_shadow` | bool | `false` | 監視対象のスタンプを保存のみ再取得。未読保持の実証と監視集合・予算の運用合意後に限り有効化する。shadowの反応値はカード・digest・CLIの反応表示に出さず、CLIでは取得状態・日時・理由のみ参照できる |
 | `metadata_refresh_publish` | bool | `false` | `metadata_shadow`の再取得が成功した値をカード・digest・CLIの反応表示へ反映する。失敗時と保存済みのshadow値は反映しない。未読保持の実証と`mcs/views/metadata_report.py`での照合後に限り有効化する |
 | `metadata_actors` | bool | `false` | `metadata_shadow=true`も必要。直近7日に動きのあったスレッドの全投稿（先頭・返信）について、スタンプを押した人の氏名・所属・職種を取得し、Slack・DiscordのスレッドとLINE WORKSの原文投稿に氏名・職種を表示する（アイコンは保存しない）。最後の観測状態は無期限に保持し、取消観測時刻を残す（再押下時は解除、全操作履歴は復元しない）（#22-D2・D3、2026-10-03）。shadowと同じtickの予算内で最大4件。氏名の保存・通知先の閲覧範囲と未読保持を確認して有効化する |
 | `deep_history` | bool | `true` | 初回に全履歴を遡って保存 |
 | `discover_archived` | bool | `false` | アーカイブ済み患者も収集対象にする |
 | `trickle_pages` | int(1-40) | `3` | 1回の実行で履歴を遡るページ数 |
-| `job_budget_seconds` | num | 既定 | 内部処理の時間予算・秒 |
+| `job_budget_seconds` | num(>0) | 未設定 | 内部処理の秒数（10億以下）を保存するだけです。収集の制限時間は変わりません。意味解析の1ジョブの制限時間は `semantic.job_budget_seconds` で設定します。 |
 | `signals.notify` | bool | `false`（版の既定に従う） | アラートを通知に出す |
 | `signals.digest` | bool | `true`（キー未設定時。ウィザード既定は `false`） | 複数候補をダイジェストにまとめる |
 | `signals.digest_interval_h` | num | 既定 | ダイジェスト間隔・時間 |
@@ -738,21 +828,21 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `signals.self_professions` | list[str] | 自動検出 | 自職種（同上） |
 | `signals.request_targets` | list[str] | なし | 依頼先として数える宛名 |
 | `signals.med_exclude_names` | list[str] | なし | 薬剤判定から除外する語 |
-| `urgency_escalation.mode` | choice | `off`（版の既定に従う） | `off`/`shadow`/`on`。現在のLLM抽出で緊急度highの投稿の再確認候補（E1/E2）。`shadow`は送信せず監査のみ、`on`は`notify_target`へ通知し、まちそいでも開いていない職員へ緊急の通知を再通知する。有効化は確認者・通知先の運用合意後 |
+| `urgency_escalation.mode` | choice | `off` | LLMが緊急度を「高」と判定した投稿と自事業所宛ての依頼から、再確認の候補（E1/E2）を選びます。`shadow` は監査用に記録するだけで通知しません。`on` には `notify.interactive` でのカード通知の設定が必要です。`slack` または `discord` では `notify.card_thread` を `true` にしてください。再確認の通知は元のカードのスレッドに届きます。`lineworks` ではトークルームに届きます。まちそいで再通知を受けるのは、その投稿の通知をまだ開いていない職員です。確認者と通知先を決め、運用に合意してから有効にしてください。 |
 | `urgency_escalation.room_cooldown_min` | num(>0) | — （mode が off 以外では必須） | 同じ部屋への再確認通知の冷却時間・分。未指定・不正値では機能が無効のままとなり、`check` がエラーを出す |
-| `urgency_escalation.after_min` / `repeat_min` / `request_after_min` | num(>0) | `30` / `60` / `240` | 緊急の初回表示から再確認までの分 / 再通知の間隔・分 / 自事業所宛ての依頼に確認の記録がないまま再通知するまでの分 |
+| `urgency_escalation.after_min` / `repeat_min` / `request_after_min` | num(>0) | `30` / `60` / `240` | 最初の再確認までの共通の待ち時間 / 再通知を繰り返す間隔 / 自事業所宛ての緊急でない依頼の待ち時間（いずれも分）。まちそいでは共通と依頼用の待ち時間がともに過ぎてから依頼を再確認します。通知カードでは配送後に判定が付くと、依頼用の待ち時間が過ぎていれば、共通の待ち時間を待たずに知らせる場合があります。 |
 | `urgency_escalation.max_repeats` / `max_per_day` | int(>=0) | `2` / `10` | 1投稿あたりの再通知回数 / 1日の上限 |
 | `urgency_escalation.source` | choice | `llm` | 判定元。`llm`のみ対応 |
-| `vital_urgency.mode` | choice | `off` | `off`/`flag`/`high`。バイタル数値の決定論的閾値判定。`flag` は閾値超過の測定値を確認用に記録・表示するのみ、`high` は緊急度を高にし閾値根拠を urgency_evidence にする。バイタル欄は測定対象・時制を保持しないため、本人以外の測定・条件節・過去報告・測定不能の文脈は近傍テキストのヒューリスティックで除外する（完全ではない）。有効化・閾値は臨床責任者の承認が前提 |
+| `vital_urgency.mode` | choice | `off` | `off` ではバイタル値で緊急度を判定しません。`flag` は基準に該当した値を確認用に記録・表示するだけです。`high` は同じ記録を残し、緊急度が「高」でなければ「高」に引き上げて根拠を `urgency_evidence` に保存します。バイタル欄には測定対象や時点が残りません。前後の文から、本人以外の測定、条件付きの話、過去の報告、測定できなかった場合を除外しますが、すべてを正しく区別できるとは限りません。有効化と閾値の設定には臨床責任者の承認が必要です。 |
 | `vital_urgency.thresholds` | object | SpO2≤90 / SBP≤90 / SBP≥180 / BS≤70 | 閾値の上書き（`spo2_lte` / `sbp_lte` / `sbp_gte` / `bs_lte`） |
 | `local_llm.url` | str | `http://127.0.0.1:8080/v1/chat/completions` | ローカルLLMのエンドポイント（loopback http のみ — それ以外は `check` が拒否。別ポートの自前サーバを指せる） |
 | `local_llm.model` | str | `Qwen3.5-9B`（install.sh の新規導入では選択値を保存） | モデル名（OpenAI 互換 API の `model` フィールド） |
-| `semantic.mode` | choice | `assist` | `off`以外は意味解析をローカルで実行し、`semantic.judge` の判定器で確認する。明示OFFを維持。`shadow`=記録のみ、`assist`=既存の支援経路、`enforce`=評価・承認を満たした判定への使用 |
-| `semantic.judge` | choice | Jevキーなしで `semantic.mode` 省略時は `local`、それ以外は `jev` | `local` はこのMacで判定し、意味解析とその要約をクラウドへ新たに送りません。判定は `local-jev/<モデル>` として記録します。`jev` はTypeSafeの外部Jev APIを使い、キーと送信承認が必要です。明示した判定器を優先します。 |
+| `semantic.mode` | choice | `assist` | `off` で意味解析を停止。明示した停止は更新後も維持します。ほかのモードでは `semantic.judge` で判定先を選びます。`shadow` は記録のみ、`assist` は既存の支援、`enforce` は評価・承認を満たした判定への使用です。 |
+| `semantic.judge` | choice | `semantic.mode` を省略し、Jevキーがなければ `local`。それ以外は `jev` | 明示した判定先を優先します。`jev` はTypeSafeの外部Jev APIを使い、キーと送信承認が必要です。`jev` の場合、未処理分の意味解析と要約は、それぞれの送信設定・承認・予算の範囲でAnthropicまたはOpenAIにも送信できます。`local` は同じ形式の設問と回答をこのMacで検証し、判定を `local-jev/<モデル>` と記録します。意味解析の未処理分とその要約をAnthropic・OpenAIへ新たに送りません。実モデルでの同等性は未確認です。 |
 | `semantic.project_ids` | list[int] / null | mode省略で対象も省略なら全対象 | 対象プロジェクトID。手動でmodeを有効にする場合は明示必須。`null`=全対象、`[]`=対象なし |
 | `semantic.extract_qc` | choice | `off` | `annotate`=抽出結果への Jev 形式の監査注記 |
 | `semantic.daily_request_budget` | int | mode省略は10000、明示modeは0 | 外部Jev APIへの日本時間の1日あたりHTTP要求数。再試行も加算。0は停止、10000超でも実効上限10000。`semantic.judge=local` のローカル推論には適用しない |
-| `semantic.job_budget_seconds` | num | 既定 | 意味解析の1ジョブの時間予算・秒（5〜1260）。バックログでは1220以上で、通信後に実行ロックを取り直す余裕540秒を全量確保 |
+| `semantic.job_budget_seconds` | num | `45` | 意味解析の1ジョブの時間予算・秒（5〜1260）。バックログでは1220以上で、通信後に実行ロックを取り直す余裕540秒を全量確保 |
 | `semantic.reprocess_daily_job_limit` | int | 1000 | 過去投稿の再処理が日本時間の1日に再採用する投稿の上限（0〜10000）。再採用の理由がある投稿1件を1と数える。新着投稿と1件の明示的な再実行は対象外。上限後は翌日0時（日本時間）まで待ち、同じ位置から再開。0は上限なし |
 | `semantic.reprocess_patient_daily_limit` | int | 50 | 同じ再処理が日本時間の1日に1患者で再採用する投稿の上限（0〜1000）。超えた投稿は飛ばしたことにせず、翌日にその投稿から再開。0は上限なし |
 | `update.mode` | choice | `notify`（版の既定に従う） | `off`/`notify` — 新しい版の通知。`notify` では毎朝 GitHub へ接続して公開済みの版を確かめる。確認を止めるには `off` と明記する。適用には人の承認が要る。以前の `auto` は `notify` と同じ動きになる |
@@ -763,7 +853,13 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `health.attachment_ocr_retained_warn_days` | int | `30` | OCRの結果が無いまま残る添付の原本について、警告を出すまでの日数（1〜3650）。範囲外の値は設定の確認でエラーと表示し、実行時は既定値。警告に出すのは件数と最も古い原本の経過日数だけで、原本は自動で削除しない |
 | `health.heartbeat_url` | str / null | `null` | 任意の外部死活監視URL。未指定または `null` では何も送らない。通常は `https`（loopback のみ `http`）。未読収集の snapshot を取れた tick で本文なし GET を1回送る。患者情報・件数・hostnameは送らない。URL は秘密として扱い、`mcs settings` では値を設定できない |
 
-再通知（`urgency_escalation`）は確認の記録を書き換えないため、「今日を締める」の未確認件数と二重には数えません。自事業所宛ての依頼の再通知は、初回の配送から48時間以内の投稿に限り、新しい投稿から判定します。夜間だけ待たせる特別な時刻帯は設けていません。夜勤・当番のある運用では夜間の依頼も同じ待ち時間で確認の記録を促し、昼間だけの運用は機能自体を有効化しないか、待ち時間を事業所の運用に合わせて設定してください。
+再確認の待ち時間をいつから数えるかは、通知の種類によって異なります。
+
+- **まちそいの緊急通知**は、その投稿を緊急通知として最初に同期した時刻が基準です。同期記録がない場合は、一覧に残る未読の緊急通知のうち最も早い時刻を使います。
+- **まちそいの緊急でない依頼**はMCSの投稿時刻から数えます。投稿時刻が分からない場合は元の通知を同期した時刻を使います。再通知で元の通知が一覧から隠れても、数え直しません。
+- **通知カード**は緊急の投稿も依頼も初回の配送確認時刻が基準です。
+
+自事業所宛ての緊急でない依頼は、それぞれの時刻から48時間以内に限り、新しい投稿から再通知の対象かどうかを判定します。再通知（`urgency_escalation`）は確認の記録を書き換えないため、「今日を締める」の未確認件数と二重には数えません。夜間だけ待たせる特別な時刻帯は設けていません。夜勤・当番のある運用では夜間の依頼も同じ待ち時間で確認の記録を促し、昼間だけの運用は機能自体を有効化しないか、待ち時間を事業所の運用に合わせて設定してください。
 
 死活監視を使う場合は、施設が契約・運用を決めた監視サービスで ping 用 URL と警報の受取人を発行し、`config.json` の `health.heartbeat_url` を所有者だけが読める権限のまま直接編集します。URL には患者名・施設名・件数・hostname を入れず、サービスが発行した不透明な合図用 URL を使ってください。path/query が合図用の秘密を含むことがあるため、コマンド引数・チャット・Issue・ログへ貼らないでください。保存後に `mcs setup check` で設定を検査します。この設定は監視サービスへの合図だけで、警報を誰へどう送るかはサービス側の設定です。既定では送信しません。
 
@@ -854,7 +950,8 @@ Hermes cronは定期8件を実行します。`backup.enabled=true` の場合は�
 | llama-server が見つかりません | llama.cpp 未導入 | `brew install llama.cpp`、または `--no-llm` |
 | プラグインの有効化に失敗しました | hermes CLI・profile 設定の問題 | hermes の設定を直すか profile の `config.yaml` の `plugins.enabled` に `mcs-discord-commands` を追加して再実行 |
 | `常駐サービスの登録に問題があります` | stage 5 の `mcs_setup.py services` が失敗 | 直前の services の出力を確認、`~/.local/bin/mcs setup check` の blocker を直して再実行 |
-| `復旧サービスのテンプレートに問題があります: Python の安全条件を満たさないか、確認できません`／`復旧用 Python の安全性が確認できないか、稼働設定と一致しません` | 復旧 watchdog 用 Python（既定は上記の `python3.14` 候補）が Python <3.14、または SQLite の WAL-reset 修正が無い・版不明。導入済みジョブと選択が異なる場合も停止 | `brew install python@3.14`（導入済みなら `brew upgrade python@3.14 sqlite`）を実行し、同じ引数で再実行する。Homebrew がない場合は先に導入する。直らない場合は `--recovery-python "$(brew --prefix)/opt/python@3.14/bin/python3.14"` を付ける。`--no-recovery` は stage 6 を省くだけなので、実行環境の SQLite が古い場合は stage 5 で止まる。既存ジョブとの不一致は `mcs_setup.py init --yes --recovery-python <絶対パス>` で希望を保存し、復旧ジョブが実行中でない時に `mcs_setup.py services` で修復 |
+| `まちそいで使うPythonのSQLiteがデータ保存の安全条件を満たすか確認できません` | 既存の実行環境や導入に使うPythonのSQLiteが§1の要件を満たしていないか、版を確認できません。復旧監視を省く場合も対象です。 | 既存の実行環境は削除しないでください。Homebrewなら `brew install python@3.14`（導入済みなら `brew upgrade python@3.14 sqlite`）で準備し、同じ引数で `--preflight` をやり直してください。 |
+| `復旧サービスのテンプレートに問題があります: Python の安全条件を満たさないか、確認できません`／`復旧用 Python の安全性が確認できないか、稼働設定と一致しません` | 復旧用Pythonが3.14未満、SQLiteが§1の要件を満たさない、版が不明、または導入済みの復旧監視と設定が一致しない場合です。 | 独立したPythonを準備します。Homebrewを使う場合は必要に応じて `--recovery-python "$(brew --prefix)/opt/python@3.14/bin/python3.14"` で指定して事前確認をやり直してください。導入済みの復旧監視と一致しない場合は[復旧用Pythonの修復手順](UPGRADE_AGENT.md#recovery-python-repair)に従います。導入済みのMCS単独では `--no-recovery` を指定しても、不一致のまま再導入を伴う更新を適用できません。 |
 | `<パス> が PATH にありません` | シェルから `mcs`（Hermes 連携では `hermes` も）を名前だけでは実行できない | シェルの profile で `~/.local/bin` を PATH に追加する。追加するまでは、`mcs …` と表示されたコマンドを `~/.local/bin/mcs …` と入力する（定期ジョブは独自の PATH を使うので影響しない） |
 | `AI サーバーの起動設定を更新しましたが、稼働中の処理は保持しました` | plist 更新時にサーバが応答中だった | 処理が空いた時に表示された `launchctl bootout ...; launchctl bootstrap ...` を実行 |
 | `Hermes 管理の <パス> は未起動で、ポート8080の応答もありません` | hermes 管理の LLM agent が止まっている | 表示された `launchctl bootstrap ...` を実行 |
@@ -868,7 +965,7 @@ Hermes cronは定期8件を実行します。`backup.enabled=true` の場合は�
 | 常駐処理のSQLiteに安全なデータ保存の修正がありません／復旧監視: 実行環境のSQLiteに、データ保存の安全性に必要な修正がありません | 定期ジョブ（または復旧 watchdog）を実際に動かす Python のリンクする SQLite が影響版。`services`・`update` は変更前に停止し、`doctor` は `checks.runtime` / `checks.recovery_runtime` を blocked にする（`runtimes.*` は事実の表示だけ） — 修正済み SQLite（§1 の要件）をリンクした Python で venv を作り直す。Homebrew の Python なら、まず `brew upgrade python@3.14 sqlite` を実行する。解消せず、初回導入の途中（`~/.mcs/data/ledger.db` と `~/.mcs/data/service_manifest.json` がどちらもない）なら、`~/.mcs/venv`（Hermes連携では `~/.hermes/hermes-agent/venv`）を別の名前へ移し、導入時と同じ引数で `install.sh` を再実行する。導入済みの環境では移さず、[更新手順](UPGRADE_AGENT.md)に従う。復旧側は `--recovery-python` / `init --recovery-python` で安全な独立 Python を指定する |
 | Pythonが見つからないか、実行できません | 定期ジョブが起動できない — `./install.sh` を再実行（stage 2 が venv を作り直す）→ `~/.local/bin/mcs setup services`。`services` もこの状態では何も描画せず止まる（独立モードでは専用venvを診断する） |
 | この操作環境ではHermesを使えますが、常駐処理の検索先では見つからず、定期処理から通知できません | 手元の shell では見えるが定期ジョブから見えない — 表示の `ln -s <hermes> ~/.local/bin/hermes`、または `init --set hermes_bin='"<パス>"'` |
-| 設定ファイルを読み取れないか、形式が不正です | `~/.mcs/config.json` を確認して直す。本人所有で内容を確認できる1 MiB以下の通常ファイルまたはシンボリックリンクは、対応環境で `~/.local/bin/mcs setup init --yes` により `config.json.corrupt-<日時>` へ退避できる。通常ファイルに複数のハードリンクがある場合や、親フォルダーの権限が退避に適さない場合は停止する。退避を完了できない場合は停止し、表示に従って現在の設定と退避先を確認する |
+| 設定ファイルを読み取れないか、形式が不正です | [設定ファイルがない場合と壊れた場合](#setup-config-recovery)を確認する。登録済みのMacで壊れた設定を退避して作り直すときは、`mcs setup init --yes` に登録時と同じ `--login-id` と以前の `--notify-target` が必要。退避や保存が完了しない場合は、現在の設定と退避先を確認する |
 | 必須の設定項目がありません（mcs_login_id、notify_target） | `mcs setup` で不足分を設定。外部通知が不要なら「まちそいだけで使う」を選択 |
 | キーチェーンに'mcs-adapter'が見つかりません | パスワード未登録 — `init` で登録（`.env` `MCS_PASSWORD` があれば警告に格下げ） |
 | キーチェーンに'mcs-adapter'はありますが、読み取れません | login keychain がロック中 — `security unlock-keychain` か GUI ログイン。再起動後も収集が必要な場合は `init` の `.env` フォールバック設定を確認 |
@@ -897,17 +994,16 @@ Hermes cronは定期8件を実行します。`backup.enabled=true` の場合は�
 
 | 症状 | 原因・対処 |
 |---|---|
-| `session_expired` 通知が来る | セッション失効 — tick 内で `auto_login` が `_recover_session`→フォーム投入をその場で試行。失敗時のみこの通知が来る（detail の `auto_login=<state>` の意味と対処は次節）。成功時は代わりに `session_recovered` 通知が来て run は継続する |
+| 「認証切れ」（`session_expired`）の通知が来る | 自動再ログインに失敗した。`mcs setup browser` を実行し、[薬局の共有アカウントを確認する](#初回の専用chromeとセッション確認両モード共通) |
+| 薬局を登録したMacで収集が止まり、失敗通知が届かない | [収集処理と監視の通知条件](#セッション失効keychain-状態の読み方)が異なるため、`mcs doctor --probe data` で原因を確認する。本人IDを確認できない場合や登録と一致しない場合は、[専用Chromeでの確認](#初回の専用chromeとセッション確認両モード共通)をやり直す |
 | カードだけ届きスレッド本文が無い | gateway が旧 plugin を保持 — `hermes gateway restart`（§A-6） |
 
 ### セッション失効・Keychain 状態の読み方
 
-README「導入方法」から移設（文言は同じ。段落を項目に分けた）。
-
-- セッション切れは tick 内の失敗点で `auto_login` が1回試行され、成功すれば
-  その run のまま再開する。結果は通知に出る — 成功なら `session_recovered`
-  (`run N: <stage>: ...`)、失敗なら従来どおり `session_expired` で detail に
-  `auto_login=<state>` が付く。run log の `relogin_attempts` に試行記録が残る。
+- 自動再ログイン（`auto_login`）は、セッションが切れた処理ごとに1回、1回の収集につき最大3回まで試みます。実行ログの `relogin_attempts` に試行記録が残ります。再ログインに成功し、必要な本人照合も済むと「自動再ログインで復旧」（`session_recovered`）を通知し、処理を再開します。収集が完了したかは別に確認してください。
+- 薬局を登録したMacで本人IDを確認できない場合（`account_unverified`）や登録と一致しない場合（`account_mismatch`）は、収集・既読化・スタンプの処理が止まります。**本人照合が済んでいない回は、収集処理から通知を出しません。** ログイン切れ、通信障害、取得制限で照合まで進めなかった場合も同じです。
+- 別に動く[監視（`health_watch`）](COLLECTION_DIAGNOSTICS.md#通知のタイミング)は対処が必要なときに警報を出します。未読の取得も収集も一度も成功しておらず、初回のログインや共有アカウントの確認だけが未完了の場合は、監視の期限（既定で30分）まで警報を待ちます。登録と異なるアカウントや通信障害など、別の異常もある場合は待ちません。
+- 導入後に行う `mcs setup postinstall` の確認時間は、既定で最長10分です。監視の期限とは別に、[初回収集の完了待ち](SETUP_AGENT.md#7-1-正常動作の継続確認)のまま時間切れになることがあります。
 - `keychain_locked` は「エントリはあるが login
   keychain がロック中で読めない」状態 — `security unlock-keychain` または
   GUI ログインで解除してから次回 run を待てばよい(エントリ再登録は不要)。
@@ -916,7 +1012,7 @@ README「導入方法」から移設（文言は同じ。段落を項目に分�
   FileVault/物理セキュリティ前提)。頻発する場合はログイン状態と Keychain の
   読み取り可否を確認し、自動ロックを収集失敗の回避策として無条件に解除しない。
 - `manual_required:no_form` は、ログイン画面にパスワード欄が見つからず、既存のセッションも確認できなかったときに表示される。[専用Chromeとセッション確認の手順](#初回の専用chromeとセッション確認両モード共通)に沿って本人がログインし、端末でEnterを押す。
-- `manual_required` は、自動ログインでパスワードを取得できなかったときや、フォームの送信後にログインを確認できなかったときに表示される。パスワードが未登録と確認できた場合だけ、A-3の設定ウィザード（`mcs setup`）で登録する。
+- `manual_required` は、自動ログインでパスワードを取得できない場合や、送信後もログインを確認できない場合に表示されます。薬局を登録したMacでは、ログイン欄にあるIDが登録と異なる場合も自動入力や送信を止めます。本人が専用Chromeで薬局の共有ログインIDを確認してください。パスワードが未登録と分かった場合だけ、A-3の設定ウィザード（`mcs setup`）で登録します。
 
 ## 付録A: Discord 接続設定（hermes-agent リポジトリより転記）
 

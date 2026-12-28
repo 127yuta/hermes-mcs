@@ -233,6 +233,26 @@ def _free_hold(job, lane, status, diagnostics: dict,
             and used == 0 and not dispatched and not progressed)
 
 
+def _hold_explains_deferral(job, diagnostics: dict, *, include_transient=False) -> bool:
+    """Whether only input or member holds kept this job from completing.
+
+    ``code`` keeps just the first cause, so for a multi-target job a later
+    target might have hit a model deadline. Such a job qualifies
+    only when the processor accounted for every target and each held one
+    carries a qualifying cause of its own (``held_target_codes``)."""
+    codes = (*_INPUT_HOLD_CODES, *semantic_transport.MEMBER_HOLD_STAGES) if include_transient else _FREE_HOLD_CODES
+    if diagnostics.get('code') not in codes:
+        return False
+    targets = runtime.parse_payload(job).get('targets')
+    if not isinstance(targets, list) or not targets:
+        return False
+    if len(targets) == 1:
+        return True
+    held = diagnostics.get('held_target_codes')
+    return (isinstance(held, dict) and bool(held)
+            and all(code in codes for code in held.values()))
+
+
 def _hold_waits_for_input(job, diagnostics: dict) -> bool:
     """True when no retry of this process can lift a free hold: it waits on
     an input change, or on a send only another process may make.
@@ -245,26 +265,7 @@ def _hold_waits_for_input(job, diagnostics: dict) -> bool:
     if settled is False or (settled is None
                             and diagnostics.get('code') in _UNSENT_CODES):
         return False
-    return _targets_wait_on_gate(job, diagnostics)
-
-
-def _targets_wait_on_gate(job, diagnostics: dict) -> bool:
-    """Whether a gate explains the whole defer, independently of work already spent.
-
-    ``code`` keeps just the first cause, so for a multi-target job a later
-    target might wait on a resource without a code. Such a job qualifies
-    only when the processor accounted for every target and each held one
-    carries a deterministic cause of its own (``held_target_codes``)."""
-    if diagnostics.get('code') not in _FREE_HOLD_CODES:
-        return False
-    targets = runtime.parse_payload(job).get('targets')
-    if not isinstance(targets, list) or not targets:
-        return False
-    if len(targets) == 1:
-        return True
-    held = diagnostics.get('held_target_codes')
-    return (isinstance(held, dict) and bool(held)
-            and all(code in _FREE_HOLD_CODES for code in held.values()))
+    return _hold_explains_deferral(job, diagnostics)
 
 
 def _input_hold_recordable(diagnostics: dict) -> bool:

@@ -56,11 +56,23 @@ def changed(repo: Path, older: str, newer: str) -> set[str]:
     return set(raw.decode().split("\0")) - {""}
 
 
-def pull_numbers(repo: Path, older: str, newer: str) -> set[int]:
-    """Extract GitHub merge and squash subject numbers without retaining commit text."""
+def pull_references(repo: Path, older: str, newer: str) -> tuple[set[int], set[int]]:
+    """Separate explicit GitHub merges from ambiguous subject suffixes. Keep no commit text."""
     subjects = _run(repo, "log", "--no-patch", "--format=%s", _sha(older) + ".." + _sha(newer), "--")
     pattern = rb"(?:^Merge pull request #([1-9][0-9]{0,9})\b|\(#([1-9][0-9]{0,9})\)$)"
-    return {int(match[1] or match[2]) for match in re.finditer(pattern, subjects, re.M)}
+    merges, suffixes = set(), set()
+    for match in re.finditer(pattern, subjects, re.M):
+        if match[1]:
+            merges.add(int(match[1]))
+        else:
+            suffixes.add(int(match[2]))
+    return merges, suffixes
+
+
+def pull_numbers(repo: Path, older: str, newer: str) -> set[int]:
+    """Without GitHub type evidence all merge and squash candidates are required."""
+    merges, suffixes = pull_references(repo, older, newer)
+    return merges | suffixes
 
 
 @lru_cache(maxsize=6)

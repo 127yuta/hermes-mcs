@@ -11,6 +11,7 @@ import math
 
 import homecare_coverages
 import pharmacy_facility_standards as facility_standards_mod
+import pharmacy_requirements as requirements
 import pharmacy_round_summary
 import pharmacy_visit_report as visit_report
 from homecare_visits import CARE_VISITS
@@ -34,8 +35,9 @@ def _scalar(db, sql, params=()):
 
 def cooperation_counts(db):
     """Current enrollment and case states, independent of billing eligibility or payment amounts."""
+    recorded, args = requirements.cooperation_contact_sql(db)
     counts = dict(db.execute(
-        """SELECT count(*) AS coop_total,
+        f"""SELECT count(*) AS coop_total,
                   count(*) FILTER (WHERE status='active') AS coop_active,
                   count(*) FILTER (WHERE status='preparing') AS coop_preparing,
                   count(*) FILTER (WHERE status='suspended') AS coop_suspended,
@@ -43,8 +45,8 @@ def cooperation_counts(db):
                   count(*) FILTER (WHERE status IN ('active','preparing') AND contracted=0) AS coop_contract,
                   count(*) FILTER (WHERE status IN ('active','preparing') AND patient_explained=0) AS coop_patient,
                   count(*) FILTER (WHERE status IN ('active','preparing') AND professions_explained=0) AS coop_team,
-                  count(*) FILTER (WHERE status IN ('active','preparing') AND initial_document_delivered=0) AS coop_doc
-           FROM pharmacy_cooperation_enrollments""").fetchone())
+                  count(*) FILTER (WHERE status IN ('active','preparing') AND NOT {recorded}) AS coop_doc
+           FROM pharmacy_cooperation_enrollments e""", args).fetchone())
     counts.update(db.execute(
         """SELECT count(*) AS cases_total,
                   count(DISTINCT patient_id) AS cases_people,
@@ -75,23 +77,49 @@ def interventions(db, params, ctx):
 
 
 def facility_standards(db, *, end_date=None, start_date=None):
-    """Annual pharmacy facility standards benchmarked against ledger counts (#1346)."""
+    """Ledger counts and the separate references in force at the end of the period (#1346)."""
     return facility_standards_mod.evaluate(db, end_date=end_date, start_date=start_date)
 
 
+def legacy_facility_display(result):
+    """旧画面の表だけに合わせる。集計元の items と ledger_rows は変更しない。"""
+    groups = []
+    notes = [result["note"]]
+    for group in result["groups"]:
+        # 旧画面は空の基準にも「回以上」を付ける。未適用の行は表から外して理由を示す。
+        if group["reference_status"] != "verified":
+            since = group["planned_effective_on"]
+            reason = f"新基準の施行前です（{since}施行）。" if since else "この期間の基準は未確認です。"
+            notes.append(f"{group['label']}は{reason}")
+            continue
+        rows = []
+        for item in group["items"]:
+            ratio = item["min_ratio_percent"]
+            if ratio is not None:
+                # 旧画面は割合にも必ず「以上」を付け、未確認の件数には単位を付ける。
+                item = {**item, "label": f"{item['label']}（割合は{ratio}%超）",
+                        "record_kind_label": item["reference_period"], "min_ratio_percent": None,
+                        "ratio_operator": None, "status": "not_recorded"}
+            rows.append(item)
+        groups.append({**group, "items": rows})
+    for row in result["ledger_rows"]:
+        if row["counted"] is None:
+            notes.append(f"{row['label']}は台帳に記録がありません。")
+        else:
+            notes.append(f"{row['label']}は{row['counted']}{row['unit']}。")
+    return {**result, "groups": groups, "note": "".join(notes)}
+
+
 def facility_standards_report(r, db):
-    """Contribute the 12-month facility-standards reference rows to the office report when office-wide."""
+    """Compare the same ledger observations across periods, even when the reference changes."""
     if r.kind:
         return
-    result = facility_standards_mod.evaluate(db, end_date=r.end.isoformat())
-    rows = []
-    for item in result["items"]:
-        if item["status"] == "not_recorded":
-            rows.append((f"{item['label']}（基準{item['threshold']}{item['unit']}・台帳に記録なし）", None, item["unit"]))
-        else:
-            rows.append((f"{item['label']}（基準{item['threshold']}{item['unit']}）", item["counted"], item["unit"]))
-    if rows:
-        r.add("体制基準に関わる年間実績（12か月目安）", *rows)
+    from office_report import UNREAD
+    result = facility_standards(db, end_date=r.end.isoformat())
+    # The existing title is also the key for a shared favorite.
+    r.add("体制基準に関わる年間実績（12か月目安）",
+          *((row["label"], UNREAD if row["counted"] is None else row["counted"], row["unit"])
+            for row in result["ledger_rows"]))
 
 
 def overview(db, day, month_start, month_end):
@@ -245,11 +273,12 @@ def current_documents(r, db, cohort, args):
 
 def cooperation(r, db):
     from office_report import average, middle, ratio
+    recorded, args = requirements.cooperation_contact_sql(db)
     active, registered, ready = db.execute(
-        """SELECT count(*),count(e.patient_id),
-        count(*) FILTER(WHERE contracted AND patient_explained AND professions_explained AND initial_document_delivered)
+        f"""SELECT count(*),count(e.patient_id),
+        count(*) FILTER(WHERE contracted AND patient_explained AND professions_explained AND {recorded})
         FROM patients p LEFT JOIN pharmacy_cooperation_enrollments e ON e.patient_id=p.patient_id AND e.status='active'
-        WHERE p.status='active'""").fetchone()
+        WHERE p.status='active'""", args).fetchone()
     r.add("協力薬局・現在", ("利用患者の登録率", ratio(registered, active), "%"),
           ("契約・説明・文書が揃う登録", ready, "人"), ("登録のうち手続き完了率", ratio(ready, registered), "%"))
     raw_rows = [dict(row) for row in db.execute(

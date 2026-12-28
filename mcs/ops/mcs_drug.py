@@ -145,7 +145,8 @@ def _impact(path, before, after, limit):
     return report
 
 
-def install_bundled(args, *, directory: Path = BUNDLE, home: str = HOME) -> dict:
+def install_bundled(args, *, directory: Path = BUNDLE, home: str = HOME,
+                    reviewed_manifest: dict | None = None) -> dict:
     """Convert the bundled official master into a new private dictionary.
 
     Mechanical pin fields come from the bundled manifest; the operator's terms
@@ -153,6 +154,8 @@ def install_bundled(args, *, directory: Path = BUNDLE, home: str = HOME) -> dict
     Config, the ledger and the network are not touched."""
     import import_drug_master as importer
     manifest, archive = load_bundled_master(directory)
+    if reviewed_manifest is not None and manifest != reviewed_manifest:
+        raise importer.MasterError("bundle_changed_during_review")
     pin = {**importer.bundled_pin(manifest, date.today()),
            "terms_checked_on": args.terms_checked_on,
            "terms_record": args.terms_record or manifest["terms"]["url"],

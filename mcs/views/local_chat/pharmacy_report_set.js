@@ -7,7 +7,7 @@ const VISIT_REPORT_SET_STAGES = {draft: "下書き", correcting: "訂正中"};
 function visitReportSetStage(row) {
   if (row.status !== "confirmed") return VISIT_REPORT_SET_STAGES[row.status] || "状態を確認できない";
   if (row.provided_on) return `提供した（${row.provided_on}）`;
-  return row.output_version === row.confirmed_version ? "出力した" : "確定済み";
+  return row.confirmed_version > 0 && row.output_version === row.confirmed_version ? "出力した" : "確定済み";
 }
 function visitReportSetName(row) {
   const name = row.recipient || (row.organization_id ? `事業所ID ${row.organization_id}` : "宛先の名称未入力");
@@ -37,7 +37,7 @@ function refreshVisitReportHistory(id) {
   for (const editor of documentEditors(id)) editor.querySelector(".document-provisions")?.refresh();
 }
 
-function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
+function visitReportSet({patientId, visitId, visitDate, visitCreatedAt, changed = () => {}, openReport = null, onDenied = null}) {
   const box = el("section", null, "visit-report-set", {"aria-label": "この訪問の報告書"}, el("h4", "この訪問の報告書"));
   const status = el("div", "", "hc-quiet", {role: "status"});
   const list = el("ul", null, "visit-report-set-list");
@@ -46,7 +46,28 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
   box.append(status, list, tools, message);
   const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
   const view = hc.view;
-  const valid = () => box.isConnected && hc.view === view && hc.patient === patientId && scopeAllowsPatient(patientId);
+  let revoked = false;
+  const valid = () => !revoked && box.isConnected && hc.view === view && hc.patient === patientId && scopeAllowsPatient(patientId);
+  function onReadError(error, reading = true) {
+    if (!valid() || !(reading ? pharmacyReferenceDenied(error) : reportWriteDenied(error))) return false;
+    revoked = true;
+    reads.cancel();
+    for (const editor of editingControls(box)) trackEditor(editor, false);
+    box.replaceChildren(readProblem("報告書を表示できません。患者と閲覧範囲を確認してください。"));
+    if (onDenied) onDenied(error);
+    else if (hc.page?.contains(box)) invalidatePatient();
+    return true;
+  }
+  // A failed request must not hide a later denial for a different recipient in the same batch.
+  function readEach(targets, current, read) {
+    return Promise.all(targets.map(async target => {
+      try {return await read(target);}
+      catch (error) {
+        if (current()) onReadError(error);
+        throw error;
+      }
+    }));
+  }
   let busy = false, deferred = false, uncertain = null, drawn = "", ready = [];
   const available = () => valid() && !busy && !tools.hidden && !uncertain;
   const canConfirmHere = current => valid() && current() && rxProfession() && canConfirmClinical();
@@ -82,7 +103,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
     uncertain = {documentId, op};
     showTools(false);
   }
-  const provisions = visitReportProvisions({patientId, refresh, changed, valid, message, available, lock, unknown});
+  const provisions = visitReportProvisions({patientId, refresh, changed, valid, message, available, lock, unknown, onReadError});
   const matches = (record, row) => record?.document_id === row.document_id && record.patient_id === patientId &&
     documentMatches(record, {visitId, kind: "pharmacy.visit_report", recipient: {
       relation: row.recipient_kind, organization_id: row.organization_id, contact_id: row.contact_id}});
@@ -93,6 +114,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
   };
 
   async function refresh(update = null) {
+    if (revoked) return;
     deferred = false;
     const scope = careScopeGuard();
     const {current, signal} = reads.begin(() => valid() && scope());
@@ -107,8 +129,11 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
       }
       rows = answer.items.filter(row => row.visit_id === visitId && row.patient_id === patientId &&
         (row.document_id || row.report_id));
+      if (visitCreatedAt != null && rows.some(row => row.visit_created_at !== visitCreatedAt)) {
+        throw new Error("対象の訪問が変わりました。報告書の一覧を更新してください。");
+      }
       const open = rows.filter(row => row.document_id && row.status !== "confirmed");
-      const records = await Promise.all(open.map(async row => {
+      const records = await readEach(open, current, async row => {
         // Share only this operation's read-back, and only for the revision the list just returned.
         if (row.document_id === update?.documentId) {
           const record = await update.reading;
@@ -116,7 +141,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
           if (matches(record, row) && record.version === row.version && record.status === row.status) return record;
         }
         return (await api("hc/document", {id: row.document_id}, {signal}))?.record;
-      }));
+      });
       if (!current()) return;
       drafts = new Map(open.map((row, index) => [row.document_id, records[index]]));
       if (open.some(row => !matches(drafts.get(row.document_id), row))) {
@@ -124,6 +149,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
       }
     } catch (error) {
       if (current()) {
+        if (onReadError(error)) return;
         showTools(false);
         box.hidden = false;
         list.replaceChildren();
@@ -148,18 +174,27 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
 
   function draw(rows, drafts) {
     const current = rows.filter(row => row.document_id);
-    // Legacy reports keep their own register even after the office starts using the new form.
+    // The visit may include immutable reports. Their identifiers are independent of document identifiers.
     box.hidden = !rows.length;
     status.replaceChildren();
     list.replaceChildren(...rows.map(row => {
       if (!row.document_id) {
+        const open = el("button", "報告を開く", "text-button", {type: "button", "aria-label": `報告 ${row.report_id} を開く`});
+        open.onclick = () => {
+          if (!valid() || !open.isConnected) return;
+          if (openReport) {
+            if (!openReport(row.report_id)) message.textContent = "報告を照合できません。報告書の一覧を更新してください。";
+            return;
+          }
+          return openRegisterSearchHit({source: "reports", patient_id: patientId, report_id: row.report_id}, "reports",
+            {caption: "この訪問の報告", workTarget: {patient: patientId, visit: visitId}});
+        };
         return el("li", null, "visit-report-set-row", el("strong", `${visitReportSetName(row)}　旧い様式 ・ 報告 ${row.report_id}`),
-          el("button", "従来の報告を開く", "text-button", {type: "button", "aria-label": `従来の報告を開く（報告 ${row.report_id}）`, onclick: () =>
-            openRegisterSearchHit({source: "reports", patient_id: patientId, report_id: row.report_id}, "reports",
-              {caption: "この訪問の報告"})}));
+          el("span", visitReportSetStage(row)), open);
       }
       const record = drafts.get(row.document_id);
-      const version = row.confirmed_version > 0 ? `確定 第${row.confirmed_version}版` : "未確定";
+      const version = row.confirmed_version > 0 ?
+        `${row.status === "correcting" ? "前の確定" : "確定"} 第${row.confirmed_version}版` : "未確定";
       const reasons = row.status === "confirmed" ? (row.message ? [row.message] : []) : visitReportSetReasons(row, record);
       return el("li", null, "visit-report-set-row", {"data-document-id": String(row.document_id)},
         el("strong", visitReportSetName(row)), el("span", `${visitReportSetStage(row)} ・ ${version} ・ 文書 ${row.document_id}`),
@@ -196,7 +231,10 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
       if (ready.length < open.length) tools.append(el("p", "止まっている文書は、1件ずつ開いて直してください。", "hc-quiet"));
     }
     if (confirmed.length) {
-      tools.append(documentBundlePrint(confirmed, {load: () => {drawn = ""; return refresh();}, closed: () => box.follow()}), provisions);
+      const scope = careScopeGuard();
+      const print = documentBundlePrint(confirmed, {load: () => {drawn = ""; return refresh();}, closed: () => box.follow(),
+        onReadError: (error, reading) => print.isConnected && scope() && onReadError(error, reading)});
+      tools.append(print, provisions);
     }
   }
 
@@ -222,7 +260,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
       message.replaceChildren("最新の文書を確認しています…");
       let fresh;
       try {
-        fresh = await Promise.all(targets.map(({row}) => api("hc/document", {id: row.document_id}).then(data => data?.record)));
+        fresh = await readEach(targets, current, async ({row}) => (await api("hc/document", {id: row.document_id}))?.record);
       } catch {
         if (here()) message.textContent = "最新の文書を確認できませんでした。確定していません。";
         return;
@@ -237,7 +275,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
       }
       let checks;
       try {
-        checks = await Promise.all(fresh.map(record => documentReview.readCheck(record, api, {expected_version: record.version})));
+        checks = await readEach(fresh, current, record => documentReview.readCheck(record, api, {expected_version: record.version}));
       } catch {
         if (here()) message.textContent = "下書きの照合結果を読み込めませんでした。確定していません。";
         return;
@@ -265,7 +303,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
       const outcome = await visitReportRun(fresh, record => ["document.confirm",
         confirmations.get(record).body,
         data => data?.record?.document_id === record.document_id && data.record.status === "confirmed"],
-      {message, here, unknown, action: "確定", progress: "確定しています", done: "確定しました",
+      {message, here, unknown, onReadError, action: "確定", progress: "確定しています", done: "確定しました",
         skip: record => documentHasEdits(record.document_id) && "未保存の入力があるため、確定していません",
         detached: target => {
           if (current() && hc.view === view) changed({documentId: target.document_id, uncertain: true});
@@ -289,11 +327,11 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
   return box;
 }
 
-// Sends one write per document in order and reports each. A refusal is that document's own and the rest still run;
-// a lost answer stops the run, since whether it was written is not known, and asks for a re-read before going on.
+// A document-specific refusal leaves the next recipient eligible. Lost read access retires the whole set.
+// An unknown result stops the run until the operator checks which writes succeeded.
 const visitReportRunName = target => target.name || (target.header?.recipient ? documentRecipientText(target.header.recipient) : "") ||
   `文書 ${target.document_id}`;
-async function visitReportRun(targets, request, {message, here, action, progress, done, unknown, recorded, skip, detached}) {
+async function visitReportRun(targets, request, {message, here, action, progress, done, unknown, recorded, skip, detached, onReadError}) {
   const lines = el("ul", null, "visit-report-run");
   let completed = 0;
   message.replaceChildren(el("p", `${progress}…`), lines);
@@ -326,14 +364,21 @@ async function visitReportRun(targets, request, {message, here, action, progress
         lines.append(el("li", `${name}：${done}`));
         continue;
       }
-      if (error.code === "outcome_unknown") {
-        unknown(target.document_id, op);
-        lines.append(el("li", `${name}：${action}の結果を確認できません`, "hc-caution"));
+      if (onReadError(error, false)) return null;
+      if (error.code === "outcome_unknown" || error.code === "screen_changed") {
+        const uncertain = error.code === "outcome_unknown";
+        if (uncertain) unknown(target.document_id, op);
+        const result = uncertain ? `${action}の結果を確認できません` : screenChanged;
+        lines.append(el("li", `${name}：${result}`, "hc-caution"));
         for (const rest of targets.slice(index + 1)) {
           lines.append(el("li", `${visitReportRunName(rest)}：${action}の操作はまだ行っていません`, "hc-quiet"));
         }
-        message.firstChild.textContent = "途中で応答が届きませんでした。続ける前に、画面を更新して結果を確かめてください。";
-        message.append(el("button", "画面を更新する", "text-button", {type: "button", onclick: () => message.closest(".visit-report-set")?.refresh()}));
+        // A definite refusal leaves earlier receipts valid. Refresh those stages without sending the rest.
+        if (!uncertain && completed) break;
+        message.firstChild.textContent = uncertain ?
+          "途中で応答が届きませんでした。続ける前に、画面を更新して結果を確かめてください。" : `${action}は行われませんでした。`;
+        if (uncertain) message.append(el("button", "画面を更新する", "text-button",
+          {type: "button", onclick: () => message.closest(".visit-report-set")?.refresh()}));
         message.focus();
         return null;
       }
@@ -357,7 +402,7 @@ async function visitReportRun(targets, request, {message, here, action, progress
 // The provision of each confirmed document, recorded with its own method and day: nothing is carried over from one
 // recipient to another, and one press records them in order. Recording is a fact; nothing is sent.
 // The results go to the set's own message, which stays when the set is read again afterwards.
-function visitReportProvisions({patientId, refresh, changed, valid, message, available, lock, unknown}) {
+function visitReportProvisions({patientId, refresh, changed, valid, message, available, lock, unknown, onReadError}) {
   const root = el("details", null, "document-provision-sheet", el("summary", "提供したことをまとめて記録"));
   const form = el("form", null, "document-provision-form", {noValidate: true});
   const problems = formProblems(form);
@@ -370,14 +415,17 @@ function visitReportProvisions({patientId, refresh, changed, valid, message, ava
   root.ontoggle = async () => {
     if (!root.open || methods || loading || !rows.length) return;
     loading = true;
+    const scope = careScopeGuard();
     form.replaceChildren(el("p", "提供の方法を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
       const data = await api("hc/document-provisions", {id: rows[0].document_id});
       if (!valid()) return;
+      if (!scope()) throw new Error("操作者が変わりました。提供の方法を更新してください。");
       if (!data?.methods || typeof data.methods !== "object") throw new Error("提供の方法を照合できませんでした。");
       methods = data.methods;
     } catch (error) {
-      if (valid()) form.replaceChildren(readProblem("提供の方法を読み込めませんでした。", error, () => root.ontoggle()));
+      if (valid() && root.isConnected && scope() && onReadError(error)) return;
+      if (valid()) form.replaceChildren(readProblem("提供の方法を読み込めませんでした。", scope() ? error : null, () => root.ontoggle()));
       return;
     } finally {loading = false;}
     draw();
@@ -460,7 +508,7 @@ function visitReportProvisions({patientId, refresh, changed, valid, message, ava
       const outcome = await visitReportRun(targets, target => ["document.provided",
         {id: target.document_id, confirmed_version: target.confirmed_version, expected_version: target.version, values: target.values},
         data => data?.record?.document_id === target.document_id && data.record.confirmed_version === target.confirmed_version],
-      {message, here, unknown, recorded, action: "提供記録", progress: "提供を記録しています", done: "記録しました"});
+      {message, here, unknown, recorded, onReadError, action: "提供記録", progress: "提供を記録しています", done: "記録しました"});
       if (!outcome) return;
       changed();
       await refresh();

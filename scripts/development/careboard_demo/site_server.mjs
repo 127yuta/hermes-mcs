@@ -77,15 +77,25 @@ export function respond(site, {method, path, search = "", base = "/", ifNoneMatc
   if (redirect) return reply(307, {location: base + redirect.slice(1) + search});
   const etag = site.etags.get(name);
   const defaults = {"content-type": contentType(name), etag, "cache-control": revalidate};
+  // The staged page already has COOP: same-origin. Opt in only on the two measurement entry points.
+  if (site.measurementWorker && (name === "index.html" || name === site.measurementWorker)) {
+    defaults["cross-origin-embedder-policy"] = "require-corp";
+  }
   // Only a single validator is compared. A list or `*` gets the full response, as on Cloudflare.
   if (ifNoneMatch?.replace(/^W\//, "") === etag) return reply(304, defaults);
   return reply(200, defaults, method === "GET" ? site.files.get(name) : undefined);
 }
 
 /** Add what every response needs once, instead of on each request. */
-export function prepare(source) {
+export function prepare(source, {measureMemory = false} = {}) {
   const site = typeof source === "string" ? readSite(source) : source;
-  return {...site, rules: parseHeaders(site.files.get("_headers").toString()),
+  let measurementWorker;
+  if (measureMemory) {
+    const workers = [...site.assets.keys()].filter(name => /^assets\/worker\/[0-9a-f]{64}\/worker\.js$/.test(name));
+    if (workers.length !== 1) throw new Error("Expected one measurement worker");
+    [measurementWorker] = workers;
+  }
+  return {...site, measurementWorker, rules: parseHeaders(site.files.get("_headers").toString()),
     etags: new Map([...site.files].map(([name, bytes]) => [name, `"${sha256(bytes).slice(0, 32)}"`]))};
 }
 
@@ -96,10 +106,11 @@ export function locate(target, base) {
   return path.startsWith(base) ? {path: "/" + path.slice(base.length), search, base} : null;
 }
 
-export async function startServer(source, {port = 0, basePath} = {}) {
+export async function startServer(source, {port = 0, basePath, measureMemory = false} = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid HTTP port");
   const base = siteBase(basePath), entries = [], pending = new Set();
-  let site = prepare(source);
+  const load = source => prepare(source, {measureMemory});
+  let site = load(source);
 
   const server = createServer((req, res) => {
     const place = locate(req.url, base);
@@ -131,7 +142,7 @@ export async function startServer(source, {port = 0, basePath} = {}) {
   return {
     home: `http://127.0.0.1:${server.address().port}${base}`, entries,
     get site() { return site; },
-    switchTo(next) { site = prepare(next); },
+    switchTo(next) { site = load(next); },
     async close() {
       if (!server.listening) return;
       const closed = once(server, "close");

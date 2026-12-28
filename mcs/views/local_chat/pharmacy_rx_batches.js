@@ -40,7 +40,7 @@ function rxBatchHistory(grid, edited, home = null) {
   };
   const order = (label, groups, focus, restore) => {
     const after = groups.map(rp => [rp, rxBatchState(grid, rp)]);
-    const reasons = [...grid.mixPlan().changes.values()].map(({mix, reason}) => "混合" + mix.mix_no + " " + reason);
+    const reasons = [...grid.mixPlan().changes.values()].map(({mix, reason}) => "元の混合" + mix.mix_no + " " + reason);
     const summary = [label, ...reasons, reasons.length ? "調剤欄で確認してください。" : ""].filter(Boolean).join("　");
     remember(summary, "行の操作", () => {
       if (after.some(([rp, state]) => !grid.table.contains(rp) || state !== rxBatchState(grid, rp))) {

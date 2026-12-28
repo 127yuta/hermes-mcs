@@ -286,7 +286,8 @@ def _lose_second_checkpoint(ledger):
 
 
 def _stored_chunks(ledger):
-    return [(row['artifact_id'], row['content'], json.loads(row['meta'])) for row in ledger.artifacts(state.CHUNK)]
+    return [tuple(row) for row in ledger.db.execute(
+        'SELECT artifact_id,content,meta FROM artifacts WHERE kind=? ORDER BY artifact_id', (state.CHUNK,))]
 
 
 def test_cloud_never_redoes_a_paid_unit_whose_checkpoint_was_lost(runtime, real_cloud, monkeypatch):
@@ -295,34 +296,62 @@ def test_cloud_never_redoes_a_paid_unit_whose_checkpoint_was_lost(runtime, real_
     sent = _partial_cloud_scan(runtime, cfg, monkeypatch, adopted=2)
     _lose_second_checkpoint(ledger)
     chunks = _stored_chunks(ledger)
+    usage = _usage(ledger)
     outcome = step(runtime, cfg=cfg)
     assert (outcome['status'], outcome['reason']) == ('failed', 'patient_context_original_unit_unverified'), outcome
     assert len(sent) == 2 and not local_calls
-    assert _stored_chunks(ledger) == chunks
+    assert _stored_chunks(ledger) == chunks and _usage(ledger) == usage
 
 
-def test_local_continuation_retires_only_the_unit_past_the_checkpoint(runtime, real_cloud, monkeypatch):
+def test_local_continuation_never_redoes_a_unit_whose_checkpoint_was_lost(runtime, real_cloud, monkeypatch):
     ledger, _, local_calls = runtime
     cfg, _ = real_cloud
     sent = _partial_cloud_scan(runtime, cfg, monkeypatch, adopted=2,
                                script=lambda index, payload, limit: 503 if 2 <= index < 8 else None)
     _drain(runtime, cfg, until=lambda outcome: len(_local_sources(local_calls)) == 2)
+    _, meta = _scan_rows(ledger)[-1]
+    assert meta['local_fallback'] is True
+    _lose_second_checkpoint(ledger)
+    chunks, usage, send_count = _stored_chunks(ledger), _usage(ledger), len(sent)
+    outcome = step(runtime, cfg=cfg)
+    # A prior cloud send bars redispatch even after the source switched to local.
+    assert (outcome['status'], outcome['reason']) == ('failed', 'patient_context_original_unit_unverified'), outcome
+    held, binding = _scan_rows(ledger)[-1]
+    assert held['held'] and binding['local_fallback'] is True
+    assert binding['route_provider'] == meta['route_provider']
+    step(runtime, cfg=cfg)
+    assert _scan_rows(ledger)[-1] == (held, binding)
+    assert _stored_chunks(ledger) == chunks and _usage(ledger) == usage
+    assert len(sent) == send_count and len(_local_sources(local_calls)) == 2
+
+
+def test_local_continuation_retires_only_the_unit_past_the_checkpoint(runtime, real_cloud, monkeypatch):
+    ledger, _, local_calls = runtime
+    cfg, _ = real_cloud
+    # A reservation proven never sent leaves the local checkpoint recoverable.
+    monkeypatch.setattr(plan, 'SCAN_CHUNK', 80)
+    sent = _reserved_never_sent(runtime, cfg, monkeypatch, body=LONG)
+    usage = _usage(ledger)
+    monkeypatch.setattr(cloud_policy, 'block_reason', lambda *args, **kwargs: 'auth_error')
+    _drain(runtime, cfg, until=lambda outcome: len(_local_sources(local_calls)) == 2)
     assert _scan_rows(ledger)[-1][1]['local_fallback'] is True
-    send_count = len(sent)
     _lose_second_checkpoint(ledger)
     chunks = _stored_chunks(ledger)
-    chunk_id, content, meta = chunks[-1]
+    chunk_id, content, raw_meta = chunks[-1]
+    meta = json.loads(raw_meta)
     assert not meta.get('provider') and not meta.get('invalidated')
     outcome = step(runtime, cfg=cfg)
     assert outcome['status'] == 'source_changed', outcome
     assert len(_local_sources(local_calls)) == 2
-    assert _stored_chunks(ledger) == chunks[:-1] + [(chunk_id, content, {**meta, 'invalidated': True})]
+    updated = _stored_chunks(ledger)
+    assert updated[:-1] == chunks[:-1] and updated[-1][:2] == (chunk_id, content)
+    assert json.loads(updated[-1][2]) == {**meta, 'invalidated': True}
     outcome = step(runtime, cfg=cfg)
     assert (outcome['status'], outcome['lane']) == ('progressed', 'B'), outcome
     first, second, repeated = _local_sources(local_calls)
     assert first['source_identity']['span'] != second['source_identity']['span']
     assert repeated['source_identity']['span'] == second['source_identity']['span']
-    assert len(sent) == send_count
+    assert not sent and _usage(ledger) == usage
 
 
 @pytest.mark.parametrize('failure', ['transport', 'timeout', 'too_large', 'no_usage'])
@@ -2042,12 +2071,12 @@ def test_scan_input_changes_with_each_part_of_the_source_input():
     assert len(bindings) == 5 and all(mcs_util.valid_hash(binding) for binding in bindings)
 
 
-def _reserved_never_sent(runtime, cfg, monkeypatch, *, latch=None, script=None):
+def _reserved_never_sent(runtime, cfg, monkeypatch, *, latch=None, script=None, body=BODY):
     """A source whose one request was reserved and then stopped before it left: the checks
     that run again before the send refused it (the tick was withdrawn, or the circuit ``latch``
     opened), and the reservation is settled as never sent."""
     ledger, _, local_calls = runtime
-    seed(ledger, body=BODY)
+    seed(ledger, body=body)
     sent = _wire(monkeypatch, script or (lambda index, payload, limit: None))
     if latch is None:
         outcome = step(runtime, cfg=cfg, admit=lambda: not ledger.artifacts('cloud_usage_reserve'))

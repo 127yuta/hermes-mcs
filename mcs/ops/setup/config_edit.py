@@ -212,6 +212,18 @@ def _edit_lock(path=None):
         os.close(fd)
 
 
+def tenant_problem(before: dict, after: dict, *, confirm=False) -> str | None:
+    """Check both the current identity and the proposed edit without reserving or confirming an account."""
+    import mcs_tenant
+    home = Path(mcs_util.CONF_PATH).absolute().parent
+    try:
+        mcs_tenant.validate_config(home, before)
+        mcs_tenant.validate_change(home, before, after, confirm=confirm)
+    except mcs_tenant.TenantError as error:
+        return str(error)
+    return None
+
+
 def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None = None,
           admission=None, on_saved=None, origin="unattributed", command_id=None) -> tuple[dict | None, list[str]]:
     """Validate the whole edited config and atomically save against its locked base.
@@ -223,6 +235,7 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
     record; a legacy config.json keeps no record.
     """
     import cloud_policy
+    import mcs_tenant
     import provider_settings
     from mcs_config import validate_config
     if admission is not None and not callable(admission) or on_saved is not None and not callable(on_saved):
@@ -238,7 +251,8 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
             _require_legacy_settings()
         if expected is not None and cfg != expected:
             raise ConfigConflict("config_changed")
-        had_directory = cfg.get("care_team_metadata") is True
+        home = Path(mcs_util.CONF_PATH).absolute().parent
+        before = dict(cfg)  # Edits below replace nested sections rather than mutating them.
         touched = set()
         for dotted, value in changes.items():
             if "." not in dotted:
@@ -286,7 +300,17 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
         errors, _ = validate_config(cfg)
         if errors:  # unknown keys remain warnings and are preserved verbatim
             return None, errors
+        confirm = origin == "setup_browser" and touched == {"mcs_account_user_id"}
+        problem = tenant_problem(before, cfg, confirm=confirm)
+        if problem is not None:
+            return None, [problem]
         import member_epoch
+
+        def before_save():
+            member_epoch.before_settings_save(mcs_util.CONF_PATH, member_epoch.enabled(before), cfg)
+            if confirm:
+                mcs_tenant.confirm_account(home, cfg)
+
         if split:
             if admission is not None:
                 raw_before, stamp_before = _snapshot(root / "config.json")
@@ -297,7 +321,7 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
                 if stamp_before != expected_before:
                     raise ConfigConflict("config_changed")
                 admission(str(root / "config.json"), raw_before, stamp_before)
-            member_epoch.before_settings_save(mcs_util.CONF_PATH, had_directory, cfg)
+            before_save()
             try:
                 result = provider_settings.commit_locked(root, state["snapshot"], common, providers,
                     selected_provider=selected, model_owners=owners, jev_model=semantic_jev.default_model(),
@@ -339,7 +363,7 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
                 _require_legacy_settings()
                 if _snapshot()[1] != base:
                     raise ConfigConflict("config_changed")
-            member_epoch.before_settings_save(mcs_util.CONF_PATH, had_directory, cfg)
+            before_save()
         safe_io.atomic_write(mcs_util.CONF_PATH, write_checked, 0o600,
                              tmp_prefix=".svc.", makedirs=False)
         if on_saved is not None:

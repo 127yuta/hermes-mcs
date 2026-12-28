@@ -4,10 +4,13 @@
 定型文だけの記録を避けるため、患者個別の確認結果（patient_specific）を確定の必須にする。残薬なしも明示できる。
 報告は確定した薬歴から内容の写しを作り、提供の事実（方法・日・メモ）だけを記録する。送信は人が行う。
 保存は少なくとも最終記入日から3年: 削除の機能は作らない。"""
+from bisect import bisect_right
 import json
+import math
 import time
 
 import homecare_audio_retention as audio_retention
+import homecare_links
 import homecare_records as records
 import homecare_settings
 import homecare_states
@@ -16,14 +19,16 @@ from homecare_document_render import document, review_digest
 from pharmacy_hearing_evidence import report_fields, require_record_current, review_record, shareable
 import pharmacy_residuals
 import pharmacy_settings
-from homecare_store import Conflict, audit
+from homecare_store import Conflict, audit, in_values
 from mcs_util import positive
 import pharmacy_conversation as conversation
 import pharmacy_instruction_diff as instruction_diff
+import pharmacy_instruction_store as instruction_store
 import pharmacy_memo_draft as memo
 import pharmacy_prescriptions as prescriptions
 from pharmacy_record_fields import CONTACT_FIELDS, LABELS, RECORD_CHOICES, RECORD_FIELDS, TEXT_LIMITS
 from pharmacy_staff import require_pharmacist
+from snapshot_access import table_exists
 
 # The fields an old-form report (pharmacy_reports) copies, shows and compares. Written out rather than taken from the
 # record's fields: a column added to the record must not change the text, digest or source_changed of saved reports.
@@ -33,6 +38,8 @@ RECIPIENT_LIMIT = 100
 PROVIDED_NOTE_LIMIT = 200
 RECIPIENTS = {"physician": "医師", "caremanager": "ケアマネジャー"}
 METHODS = {"hand": "手渡し", "fax": "FAX", "mail": "郵送", "electronic": "電磁的方法", "other": "その他"}
+# Older screens omitted the visit timestamp. An explicit null must still fail the identity check.
+VISIT_TIME_UNSET = object()
 # 薬歴と報告に共通: 確定は一度だけで、下書きへは戻さない。確定した薬歴の訂正と、確定した報告の提供の記録は状態を変えない。
 TRANSITIONS = {"draft": frozenset({"confirmed"}), "confirmed": frozenset()}
 
@@ -69,9 +76,10 @@ def _snapshot(row):
     return {field: row[field] for field in (*RECORD_FIELDS, "leftover_none")}
 
 
-def _report_snapshot(row):
+def _report_snapshot(db, row):
     """The record as an old-form report copies and compares it."""
-    return {field: row[field] for field in (*REPORT_FIELDS, "leftover_none")}
+    values = report_fields(db, row["record_id"], row)
+    return {field: values[field] for field in (*REPORT_FIELDS, "leftover_none")}
 
 
 def _record(db, record_id):
@@ -81,11 +89,21 @@ def _record(db, record_id):
     return row
 
 
-def _visit_version(db, visit_id, expected):
-    if expected is None:  # callers without an interactive visit selection
+def visit_creation_matches(visit, expected):
+    """A reused visit ID can have the same version. Compare the original numeric timestamp without rounding."""
+    if expected is VISIT_TIME_UNSET:
+        return True
+    if type(expected) not in (int, float) or type(expected) is float and not math.isfinite(expected):
+        return False
+    return visit["created_at"] == expected
+
+
+def _visit_version(db, visit_id, expected, *, expected_created_at=VISIT_TIME_UNSET):
+    if expected is None and expected_created_at is VISIT_TIME_UNSET:  # callers without an interactive visit selection
         return
-    if not positive(expected) or db.execute(
-            "SELECT 1 FROM visits WHERE visit_id=? AND version=?", (visit_id, expected)).fetchone() is None:
+    visit = db.execute("SELECT version,created_at FROM visits WHERE visit_id=?", (visit_id,)).fetchone()
+    if (visit is None or not visit_creation_matches(visit, expected_created_at)
+            or expected is not None and (not positive(expected) or visit["version"] != expected)):
         raise Conflict("version_conflict")
 
 
@@ -414,17 +432,18 @@ def _report(db, report_id, expected_version=None, patient_id=None):
     return dict(row)
 
 
-def _source(db, record_id, patient_id=None, expected_record_version=None, expected_visit_version=None):
+def _source(db, record_id, patient_id=None, expected_record_version=None, expected_visit_version=None,
+            *, expected_visit_created_at=VISIT_TIME_UNSET):
     row = _record(db, record_id)
     if patient_id is not None and (type(patient_id) is not int or row["patient_id"] != patient_id):
         raise ValueError("not_found")
     records.require_same_version(row, expected_record_version, optional=True)
-    _visit_version(db, row["visit_id"], expected_visit_version)
+    _visit_version(db, row["visit_id"], expected_visit_version, expected_created_at=expected_visit_created_at)
     return row
 
 
 def confirmed_record(db, record_id, *, patient_id=None, expected_record_version=None, expected_visit_version=None,
-                     document_form=True):
+                     expected_visit_created_at=VISIT_TIME_UNSET, document_form=True):
     """The confirmed record a report is made from, checked against the record and visit versions the operator saw.
 
     Shared by the old report form and the document form (pharmacy_visit_report_set)."""
@@ -432,14 +451,16 @@ def confirmed_record(db, record_id, *, patient_id=None, expected_record_version=
     enabled = homecare_settings.stored_value(db, pharmacy_settings.SETTINGS, pharmacy_settings.DOCUMENT_FORM) is True
     if enabled != document_form:
         raise Conflict("report_form_disabled" if document_form else "report_form_replaced")
-    row = _source(db, record_id, patient_id, expected_record_version, expected_visit_version)
+    row = _source(db, record_id, patient_id, expected_record_version, expected_visit_version,
+                  expected_visit_created_at=expected_visit_created_at)
     if row["status"] != "confirmed":
         raise Conflict("not_confirmed")
     return row
 
 
 def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", actor, patient_id=None,
-                    expected_record_version=None, expected_visit_version=None, expected_report_count=None):
+                    expected_record_version=None, expected_visit_version=None, expected_visit_created_at=VISIT_TIME_UNSET,
+                    expected_report_count=None):
     """Freeze the confirmed record when the draft is created. Confirming a report never rewrites that snapshot."""
     if not db.in_transaction:
         raise RuntimeError("report write outside transaction")
@@ -451,14 +472,14 @@ def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", ac
         raise records.InvalidFields(bad)
     records.require_actor(db, actor)
     row = confirmed_record(db, record_id, document_form=False, patient_id=patient_id, expected_record_version=expected_record_version,
-                           expected_visit_version=expected_visit_version)
+                           expected_visit_version=expected_visit_version, expected_visit_created_at=expected_visit_created_at)
     # More than one recipient of a kind is allowed. Only add to the set the operator reviewed.
     if expected_report_count is not None:
         count = db.execute("SELECT COUNT(*) FROM pharmacy_reports WHERE record_id=? AND recipient_kind=?",
                            (record_id, recipient_kind)).fetchone()[0]
         if type(expected_report_count) is not int or count != expected_report_count:
             raise Conflict("version_conflict")
-    snapshot = _report_snapshot(report_fields(db, record_id, row))
+    snapshot = _report_snapshot(db, row)
     now = time.time()
     cursor = db.execute(
         "INSERT INTO pharmacy_reports(record_id,patient_id,recipient_kind,recipient,snapshot_json,created_by,created_at,"
@@ -486,12 +507,13 @@ def _for_write(db, report_id, expected_version):
 
 
 def confirm_report_tx(db, registry, report_id, *, expected_version, actor, expected_record_version=None,
-                      expected_digest=None, expected_visit_version=None):
+                      expected_digest=None, expected_visit_version=None, expected_visit_created_at=VISIT_TIME_UNSET):
     require_pharmacist(db, actor, registry)
     row = _for_write(db, report_id, expected_version)
     if not homecare_states.allows(TRANSITIONS, row["status"], "confirmed"):
         raise Conflict("already_confirmed")
-    _source(db, row["record_id"], row["patient_id"], expected_record_version, expected_visit_version)
+    _source(db, row["record_id"], row["patient_id"], expected_record_version, expected_visit_version,
+            expected_visit_created_at=expected_visit_created_at)
     _shareable_snapshot(db, row)
     # Name and footer come from the live ledger and can change without a new report version.
     if expected_digest is not None and render_report_html(db, report_id)["digest"] != expected_digest:
@@ -503,7 +525,8 @@ def confirm_report_tx(db, registry, report_id, *, expected_version, actor, expec
     return _report(db, report_id)
 
 
-def record_provided_tx(db, report_id, values, *, expected_version, actor, expected_visit_version=None):
+def record_provided_tx(db, report_id, values, *, expected_version, actor, expected_visit_version=None,
+                       expected_visit_created_at=VISIT_TIME_UNSET):
     """Store a single provision on a confirmed report. This does not send or mark anything read."""
     row = _for_write(db, report_id, expected_version)
     records.require_actor(db, actor)
@@ -512,8 +535,9 @@ def record_provided_tx(db, report_id, values, *, expected_version, actor, expect
     if row["provided_on"]:
         raise Conflict("already_provided")
     _shareable_snapshot(db, row)
-    if expected_visit_version is not None:
-        _source(db, row["record_id"], row["patient_id"], expected_visit_version=expected_visit_version)
+    if expected_visit_version is not None or expected_visit_created_at is not VISIT_TIME_UNSET:
+        _source(db, row["record_id"], row["patient_id"], expected_visit_version=expected_visit_version,
+                expected_visit_created_at=expected_visit_created_at)
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
     bad = []
@@ -547,30 +571,16 @@ def reports_of_patient(db, patient_id, *, summary=False):
         "SELECT * FROM pharmacy_reports WHERE patient_id=? ORDER BY created_at DESC,report_id DESC", (patient_id,))]
 
 
-def instruction_summary_for_visit(db, patient_id, visit_date=None):
-    """Project complex instruction summaries and unconfirmed reasons for visit records and reports without modifying past data."""
-    where = f"patient_id=? AND {prescriptions.EFFECTIVE}"
-    params = [patient_id]
-    if visit_date is not None:
-        where += " AND issued_on<=?"
-        params.append(visit_date)
-    rows = db.execute(
-        f"SELECT prescription_id,issued_on FROM pharmacy_prescriptions WHERE {where} "
-        "ORDER BY issued_on DESC,prescription_id DESC LIMIT 2", params).fetchall()
-    if not rows:
+def _instruction_summary(current, previous, sealed):
+    summary = instruction_diff.summarize_staff_review(previous, current, sealed)
+    if summary is None:
         return None
-    loaded = prescriptions.for_ids(db, [row["prescription_id"] for row in rows])
-    current = loaded[rows[0]["prescription_id"]]
-    previous = loaded[rows[1]["prescription_id"]] if len(rows) > 1 else None
-    before = (previous or {}).get("instructions") or []
-    after = current.get("instructions") or []
-    if not before and not after:
-        return None
-    summary = instruction_diff.summarize_instruction_changes(before, after)
     return {
         "prescription_id": current["prescription_id"],
+        "prescription_version": current["version"],
         "issued_on": current["issued_on"],
         "previous_prescription_id": previous["prescription_id"] if previous else None,
+        "previous_prescription_version": previous["version"] if previous else None,
         "has_changes": summary["has_changes"],
         "has_unconfirmed": summary["has_unconfirmed"],
         "unconfirmed_items": summary["unconfirmed_items"],
@@ -579,16 +589,84 @@ def instruction_summary_for_visit(db, patient_id, visit_date=None):
     }
 
 
-def render_report_html(db, report_id, *, patient_id=None, expected_version=None):
-    """Use the saved draft text, including notes on residual medication. Name comes from the patient's ledger."""
-    row = _report(db, report_id, expected_version, patient_id)
-    snapshot = _shareable_snapshot(db, row)
-    patient = db.execute("SELECT name FROM patients WHERE patient_id=?", (row["patient_id"],)).fetchone()
+def _review_editions(db, ids):
+    """Check stored keys with the selected seals, even when a first prescription has no partner.
+
+    Probe only the keys of group members and direct targets here. The prescription
+    reader resolves the actual references, including components and diluents.
+    """
+    marks, args = in_values(ids)
+    loaded = {row["prescription_id"]: dict(row) for row in db.execute(f"""
+        SELECT p.prescription_id,p.patient_id,p.version,p.issued_on,p.instruction_version,
+               CASE WHEN p.instruction_version IS NOT NULL THEN EXISTS (
+                   SELECT 1 FROM (
+                       SELECT position FROM pharmacy_prescription_prep_members WHERE prescription_id=p.prescription_id
+                       UNION ALL
+                       SELECT number FROM pharmacy_instruction_targets
+                       WHERE owner_kind='prescription' AND owner_id=p.prescription_id
+                         AND version=p.instruction_version AND scope='line'
+                   ) required LEFT JOIN pharmacy_prescription_lines l
+                     ON l.prescription_id=p.prescription_id AND l.position=required.position
+                   WHERE l.position IS NULL
+               ) END AS missing_position
+        FROM pharmacy_prescriptions p WHERE p.prescription_id IN ({marks})""", args)}
+    instruction_store.attach(db, "prescription", loaded.values())
+    return loaded
+
+
+def instruction_summaries_for_visits(db, dates, *, section=None):
+    """Latest effective prescription by visit day. Batch only the scoped patients and selected instruction editions."""
+    if not dates or not table_exists(db, "pharmacy_instruction_versions"):
+        return {}
+    histories = prescriptions.headers_by_patient(db, {patient for patient, _ in dates})
+    selected = {}
+    for patient, day in dates:
+        history = histories[patient]
+        end = bisect_right(history, day, key=lambda row: row["issued_on"]) if day else len(history)
+        if end:
+            selected[patient, day] = history[end - 1]["prescription_id"]
+    if not selected:
+        return {}
+    ids = set(selected.values())
+    previous = {key: partner for history in histories.values()
+                for key, (_, partner, _) in prescriptions.comparison_partners(history, ids).items() if partner}
+    loaded = _review_editions(db, ids.union(previous.values()))
+    # Resolve comparison partners and visible line links in one bounded read, including single-sided checks.
+    sealed = loaded.copy()
+    comparing = previous.keys() | set(previous.values())
+    needed = {key for new, old in previous.items()
+              if loaded[new].get("instructions") and loaded[old].get("instructions") for key in (new, old)}
+    needed.update(key for key, row in loaded.items()
+                  if row.get("instructions") and (row["missing_position"]
+                                                 or instruction_diff.review_needs_lines(row, comparing=key in comparing)))
+    if needed:
+        courses = prescriptions._with_lines(db, (loaded[key] for key in needed), for_review=True)
+        loaded.update((course["prescription_id"], course) for course in courses)
+    summaries = {}
+    for key in ids:
+        summary = _instruction_summary(loaded[key], loaded.get(previous.get(key)), sealed[key])
+        if not summary or (section and not summary[section]["items"]):
+            continue
+        # List reads expose only the requested section, never the full comparison or device settings.
+        if section:
+            summary = {name: summary[name] for name in ("prescription_id", "prescription_version", "issued_on",
+                                                         "previous_prescription_id", "previous_prescription_version", section)}
+        summaries[key] = summary
+    return {date: summaries[key] for date, key in selected.items() if key in summaries}
+
+
+def instruction_summary_for_visit(db, patient_id, visit_date=None, *, section=None):
+    """Live staff review only. Never included in the saved report, printable fields or their digest."""
+    key = patient_id, visit_date
+    return instruction_summaries_for_visits(db, {key}, section=section).get(key)
+
+
+def _report_document(db, patient_id, snapshot, *, recipient, title, draft):
+    """Use the same labels, missing values and live office note before and after saving."""
+    patient = db.execute("SELECT name FROM patients WHERE patient_id=?", (patient_id,)).fetchone()
     if patient is None:
         raise ValueError("not_found")
-    source = _source(db, row["record_id"], row["patient_id"])
-    title = f"訪問結果の報告（{RECIPIENTS[row['recipient_kind']]}宛）"
-    fields = [("患者", patient["name"]), ("宛先", row["recipient"])]
+    fields = [("患者", patient["name"]), ("宛先", recipient)]
     for field in REPORT_FIELDS:
         value = snapshot.get(field) or ""
         if field == "leftover" and snapshot.get("leftover_none"):
@@ -597,9 +675,46 @@ def render_report_html(db, report_id, *, patient_id=None, expected_version=None)
     footer_note = homecare_settings.stored_value(db, pharmacy_settings.SETTINGS, "pharmacy.report.footer_note") or ""
     if isinstance(footer_note, str) and footer_note.strip():
         fields.append(("事業所からの連絡・注記", footer_note.strip()))
-    rendered = document(title, fields, draft=row["status"] != "confirmed", missing="—")
+    return document(title, fields, draft=draft, missing="—")
+
+
+def preview_report(db, record_id, *, patient_id, expected_record_version, expected_visit_version, allowed):
+    """Read only the selected old-form draft's printable rows. No recipient has been chosen yet."""
+    if not positive(record_id) or not positive(patient_id):
+        raise ValueError("not_found")
+    homecare_links.require_patient_scope(db, patient_id, allowed)
+    if not positive(expected_record_version) or not positive(expected_visit_version):
+        raise Conflict("version_conflict")
+    row = confirmed_record(db, record_id, patient_id=patient_id, document_form=False,
+                           expected_record_version=expected_record_version)
+    visit = db.execute(
+        f"SELECT version,created_at,status FROM {homecare_visits.CARE_VISITS} "
+        "WHERE visit_id=? AND patient_id=? AND kind GLOB 'pharmacy.*'", (row["visit_id"], patient_id)).fetchone()
+    if visit is None:
+        raise ValueError("not_found")
+    records.require_same_version(visit, expected_visit_version)
+    if visit["status"] != "done":
+        raise Conflict("visit_not_done")
+    snapshot = _report_snapshot(db, row)
+    # A later choice of recipient must never enable a quotation in this automatic copy.
+    if not shareable(db, record_id, patient_id, None, snapshot, generating=True, source_version=row["version"]):
+        raise Conflict("evidence_missing")
+    rendered = _report_document(db, patient_id, snapshot, recipient="", title="訪問結果の報告", draft=True)
+    return {"patient_id": patient_id, "record_id": record_id, "record_version": row["version"],
+            "visit_id": row["visit_id"], "visit_version": visit["version"], "visit_created_at": visit["created_at"],
+            "fields": rendered["fields"], "watermark": rendered["watermark"]}
+
+
+def render_report_html(db, report_id, *, patient_id=None, expected_version=None):
+    """Use the saved draft text, including notes on residual medication. Name comes from the patient's ledger."""
+    row = _report(db, report_id, expected_version, patient_id)
+    snapshot = _shareable_snapshot(db, row)
+    source = _source(db, row["record_id"], row["patient_id"])
+    title = f"訪問結果の報告（{RECIPIENTS[row['recipient_kind']]}宛）"
+    rendered = _report_document(db, row["patient_id"], snapshot, recipient=row["recipient"], title=title,
+                                draft=row["status"] != "confirmed")
     identity = {key: row[key] for key in ("report_id", "patient_id", "record_id", "version", "status")}
-    changed = any(snapshot.get(key) != value for key, value in _report_snapshot(report_fields(db, row["record_id"], source)).items())
+    changed = any(snapshot.get(key) != value for key, value in _report_snapshot(db, source).items())
     result = {**rendered, **identity, "source_changed": changed, "source_version": source["version"],
               "digest": review_digest(identity, rendered)}
     # The live visit is review context only for a selected patient and report version.

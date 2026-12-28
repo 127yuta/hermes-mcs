@@ -3,7 +3,7 @@
 `init` interactively (or via flags) provisions what a fresh machine
 needs: ~/.mcs/config.json, ~/.mcs/.env secrets, and the macOS Keychain
 entry the adapter reads at re-login (service 'mcs-adapter'). Existing values
-are merged, never silently overwritten. An interactive run offers recommended or detailed setup
+are merged, never silently overwritten. An interactive run offers recommended, detailed or selected setup
 (sectioned, defaults shown, Enter keeps the current value); `--yes` skips prompts and `--set KEY=JSON` covers
 any key non-interactively. With notify.interactive="slack"/"discord",
 init also mirrors the plugin settings + bot token into hermes through
@@ -93,6 +93,10 @@ from setup_config_snapshot import (
     _init_legacy_snapshot as _init_legacy_snapshot,
     _init_split_snapshot as _init_split_snapshot,
     _init_config_snapshot as _init_config_snapshot,
+    _reviewed_init_snapshot,
+    resume_install_token,
+    saved_install_args,
+    setup_configured,
     _init_split_matches as _init_split_matches,
     _init_split_changes as _init_split_changes,
     _publish_split_config as _publish_split_config,
@@ -102,6 +106,7 @@ from setup_config_snapshot import (
 )
 import service_management
 import service_runtime_gate
+import mcs_tenant
 import mcs_util
 from mcs_util import env_value as env_value
 from mcs_config import transport_enabled as transport_enabled
@@ -132,6 +137,92 @@ def check_environment(cfg: dict) -> tuple[list[str], list[str]]:
 # Every settable config key, grouped for a beginner walkthrough.
 
 
+def _recover_confirmed_account(cfg):
+    """A missing config can regain its confirmed account after the wizard supplies the login."""
+    try:
+        if mcs_tenant.restore_confirmed_id(HOME, cfg):
+            print("この端末で確認済みの共有MCSアカウントを使って、初期設定を再開します。")
+    except mcs_tenant.TenantError as error:
+        print(f"初期設定: {error} 今回の設定は保存していません。")
+        return False
+    return True
+
+
+def _select_setup(cfg, args):
+    """Open exactly the sections specified by the questionnaire handoff."""
+    import setup_sections
+    try:
+        sections = setup_sections.requested_sections(args.sections)
+    except ValueError:
+        print("機能の指定を確認してください。mcs setup で一覧から選べます。")
+        return None
+    team_answered = any(item.partition("=")[0].strip() == "care_team_metadata"
+                        for item in args.set or ()) and type(cfg.get("care_team_metadata")) is bool
+    return setup_wizard.selected_wizard(cfg, sections, team_answered=team_answered)
+
+
+def _selected_next_steps(cfg, selection, result):
+    """Never sign in, access the Keychain or run a diagnostic as a side effect of a choice."""
+    from mcs_config import feature_enabled
+
+    print("選んだ設定を保存しました。ログインや動作確認は別の手順です。")
+    if step := setup_wizard.selected_login_step(cfg):
+        label, command = step
+        print(f"  {label}\n    {command}")
+    print("  導入後の確認（定期収集を登録して起動した後）\n    mcs setup postinstall\n  機能別の手順\n    mcs setup guide")
+    if not result and "guidance" in selection.sections and feature_enabled(cfg, "csdc"):
+        setup_wizard.offer_sdc_enrollment(cfg)
+    return result
+
+
+def _review_installation(cfg, initial, args):
+    """Pin the installation choices independently of whether the runtime needs a default."""
+    resume = getattr(args, "resume_install", None)
+    explicit_mode = getattr(args, "runtime_mode", None)
+    pending = initial[0] in ("missing", "valid", "split") and not setup_configured(cfg)
+    if resume is not None:
+        if not pending:
+            print("初期設定: 設定済みです。変更する項目は mcs update survey で確認してください。")
+            return False
+        if args.yes or args.sections is None or explicit_mode:
+            print("初期設定: 再開するには質問票が示した行をそのまま使い、本人の端末で保存内容を確認してください。")
+            return False
+    infer_mode = (initial[0] in ("missing", "valid") and "runtime_mode" not in cfg
+                  and not cfg.get("mcs_login_id") and not cfg.get("mcs_account_user_id")
+                  and not args.notify_target and not explicit_mode)
+    if infer_mode or (pending and not args.yes and not explicit_mode):
+        try:
+            saved = saved_install_args(cfg)
+            if resume is not None and resume != resume_install_token(cfg, saved):
+                raise ValueError("install_options_changed")
+        except (OSError, ValueError, TypeError, RecursionError):
+            print("初期設定: 導入時の選択を確認できません。設定は保存していません。"
+                  "導入記録を確認してから mcs setup survey install を開き直してください。")
+            return False
+        args._initial_install_args = saved
+    if infer_mode or (resume is not None and "runtime_mode" not in cfg):
+        # install.sh treats a pre-config installation record as Hermes, even an empty list.
+        if args._initial_install_args is not None:
+            cfg["runtime_mode"] = "hermes"
+        elif initial[0] == "missing":
+            cfg["runtime_mode"] = "standalone"
+    if explicit_mode:
+        cfg["runtime_mode"] = explicit_mode
+    return True
+
+
+def _installation_current(initial, args):
+    """Stop before preparing a dictionary or credentials if the reviewed base changed."""
+    if hasattr(args, "_initial_install_args"):
+        try:
+            _reviewed_init_snapshot(initial, args)
+        except (OSError, ValueError, RecursionError):
+            print("初期設定: 導入記録または設定が変わったか、別の保存と競合しました。"
+                  "設定を保存せずに中止します。現在の状態を確認してからやり直してください。")
+            return False
+    return True
+
+
 def cmd_init(args) -> int:
     # Only the user's own init (its prompts or an explicit --yes) may choose
     # the every-collected-patient plugin scope; internal setups never do.
@@ -143,21 +234,23 @@ def cmd_init(args) -> int:
     import config_edit
     try:
         cfg, initial_config = _init_config_snapshot()
+        before = deepcopy(cfg)
     except (OSError, ValueError, RecursionError):
         print('初期設定: 設定を安定して読み取れません。設定は保存していません')
         return 1
     if initial_config[0].startswith('invalid') and not args.yes:
         print('設定ファイルを読み取れないか、形式が不正です。保存していません。'
-              'ファイルを確認して修正してください。対応する場合は `mcs_setup.py init --yes` で退避できます')
+              'ファイルを確認して修正してください。\n'
+              '退避して設定し直す場合は mcs setup init --yes に、元と同じ共有MCSログインIDを'
+              ' --login-id で、通知先を --notify-target で指定してください（外部通知なしは off）。\n'
+              '履歴にログインIDを残さない入力方法と退避の条件は mcs setup init --help で確認できます。')
         return 1
     try:
         mode_before = mcs_runtime.mode(cfg)
     except ValueError:
         mode_before = None  # an explicit --runtime-mode may repair it
-    if initial_config[0] == "missing" and not args.notify_target and not getattr(args, "runtime_mode", None):
-        cfg["runtime_mode"] = "standalone"
-    if getattr(args, "runtime_mode", None):
-        cfg["runtime_mode"] = args.runtime_mode
+    if not _review_installation(cfg, initial_config, args):
+        return 1
     if getattr(args, "recovery_python", None) is not None:
         cfg["recovery_python"] = args.recovery_python
     def pick(flag, key):
@@ -173,6 +266,8 @@ def cmd_init(args) -> int:
         cfg["notify_target"] = str(target)
 
     if _init_apply_set_overrides(cfg, args.set):
+        return 1
+    if not _recover_confirmed_account(cfg):
         return 1
 
     # before any secret reaches Keychain/.env
@@ -208,11 +303,34 @@ def cmd_init(args) -> int:
             and not initial_config[0].startswith("invalid") and setup_wizard.workspace_default(cfg)):
         cfg["notify_target"] = "off"
 
+    selection = None
     wizard_step = 1
+    explicit_sections = getattr(args, "sections", None) is not None
+    if args.yes and explicit_sections:
+        print("機能を選んで設定する場合は --yes を外し、本人の端末で保存内容を確認してください。")
+        return 1
     if not args.yes:
+        import api_key_setup
         try:
-            wizard_step = setup_wizard.wizard(cfg)
-            setup_wizard.wizard_optional_features(cfg)
+            chosen = None if explicit_sections else setup_wizard.wizard(cfg)
+            if (explicit_sections or isinstance(chosen, setup_wizard.Selection)) and not api_key_setup.is_terminal():
+                print("機能を選んで設定する場合は、本人のターミナルで入力と表示を行ってください。設定は保存していません。")
+                return 1
+            if explicit_sections:
+                chosen = _select_setup(cfg, args)
+                if chosen is None:
+                    return 1
+                if chosen is setup_wizard.BACK:
+                    print("設定は保存していません。mcs setup で機能を選び直せます。")
+                    return 130
+            if isinstance(chosen, setup_wizard.Selection):
+                selection, wizard_step = chosen, chosen.step
+            else:
+                wizard_step = chosen
+            if not _recover_confirmed_account(cfg):
+                return 1
+            if selection is None or "guidance" in selection.sections:
+                setup_wizard.wizard_optional_features(cfg)
         except (KeyboardInterrupt, EOFError):
             print("\n設定を中止しました。設定ファイルやパスワードは保存していません。"
                   "同じ操作で最初からやり直せます。")
@@ -227,7 +345,14 @@ def cmd_init(args) -> int:
         return 1
     import slack_channel_setup
     import slack_summary_channel
+    connect = selection is None or "notifications" in selection.sections
     try:
+        if selection is not None:
+            import setup_sections
+            problem = setup_sections.selection_problem(args, selection, cfg, before)
+            if problem:
+                print("初期設定: " + problem + " 設定は保存していません。")
+                return 1
         errors, _ = slack_channel_setup.preflight_errors(cfg)
     except (OSError, ValueError) as error:
         return slack_channel_setup.report_problem(error, root=HOME, saved=False)
@@ -254,7 +379,9 @@ def cmd_init(args) -> int:
     if args.yes and cfg.get("drug_map") is None:
         print("初期設定: 医薬品辞書は未設定のため薬剤名の照合は行いません。使う場合は、本人のターミナルで"
               " ~/.local/bin/mcs setup を実行し、医薬品辞書の質問に答えてください")
-    if not args.yes:
+    # Capture the request before Slack fills in the profile and users.
+    plugin_options = _resume_plugin_options(args, cfg, before) if selection is not None and connect else {}
+    if connect and not args.yes:
         interactive = (cfg.get("notify") or {}).get("interactive")
         if not mcs_runtime.standalone(cfg) and interactive in ("slack", "discord"):
             # The wizard already chose notify.slack.profile; asking again could only disagree.
@@ -262,24 +389,63 @@ def cmd_init(args) -> int:
                                    if interactive == "slack" and getattr(args, "plugin_profile", None) is None
                                    else _plugin_profile(args, interactive))
     try:
-        slack_channel_setup.check_profile(cfg, args)
+        if connect:
+            slack_channel_setup.check_profile(cfg, args)
     except ValueError as error:
         return slack_channel_setup.report_problem(error, root=HOME, saved=False)
-    if not args.yes:
+    try:
+        enroll = mcs_tenant.should_enroll(HOME, before, cfg, explicit=args.register_device)
+        args._reviewed_enrollment = enroll
+        if enroll:
+            mcs_tenant.preflight(HOME, before, cfg)
+        else:
+            mcs_tenant.validate_change(HOME, before, cfg)
+        old_login = before.get("mcs_login_id")
+        needs_login = not (isinstance(old_login, str) and old_login.strip())
+        first_login = not args.yes and enroll and needs_login and not mcs_tenant.registration_started(HOME)
+    except mcs_tenant.TenantError as error:
+        print(f"初期設定: {error} 今回の設定・辞書・認証情報は保存していません。")
+        return 1
+    key_review = None
+    if args.yes:
+        setup_wizard.show_tenant_scope(tenant_bound=enroll)
+    else:
         import cloud_cli
+        if first_login and not setup_wizard.confirm_login_id(cfg["mcs_login_id"]):
+            return 1
         # a missing config is published with the pending facility review (_init_save_config)
-        if not setup_wizard.confirm_save(cfg, plugin_profile=getattr(args, "plugin_profile", None),
-                                         key_presence=cloud_cli.pending_key_presence(HOME),
-                                         new_installation=initial_config[0] == "missing"):
+        new_installation = initial_config[0] == "missing"
+        choices = {} if selection is None else {"selection": selection, "first_login": needs_login}
+        if selection is not None and "keys" in selection.sections:
+            key_review = setup_wizard.preview_transfer_review(new_installation, root=HOME)
+            choices["transfer_review"] = key_review
+        if not setup_wizard.confirm_save(cfg, tenant_bound=enroll, plugin_profile=getattr(args, "plugin_profile", None),
+                                         key_presence=cloud_cli.pending_key_presence(HOME) if selection is None else None,
+                                         new_installation=new_installation, **choices):
             print("設定を中止しました。設定ファイル・辞書・認証情報は保存していません。")
             return 130
-        args._init_side_effects_started = True
-        setup_wizard.wizard_drug_map(cfg, wizard_step or 1, home=HOME)
+        if key_review is not None and (key_review["state"] == "unreadable" or
+                                       setup_wizard.preview_transfer_review(new_installation, root=HOME) != key_review):
+            print("施設の確認状況が変わったか、読み取れません。設定・辞書・認証情報は保存していません。"
+                  "外部送信の条件を確認してから、もう一度設定してください。")
+            return 1
+        if selection is None or "dictionary" in selection.sections:
+            if not _installation_current(initial_config, args):
+                return 1
+            args._init_side_effects_started = True
+            setup_wizard.wizard_drug_map(cfg, wizard_step or 1, home=HOME)
     login_id = cfg.get("mcs_login_id")
 
+    if not _installation_current(initial_config, args):
+        return 1
     args._init_side_effects_started = True
     try:
-        secret_result = _init_store_secrets(args, login_id)
+        if selection is None:
+            secret_result = _init_store_secrets(args, login_id)
+        elif needs_login:
+            secret_result = _init_store_secrets(args, login_id, include_api_keys=False)
+        else:
+            secret_result = None
     except OSError:
         print('初期設定: 認証情報の保存結果を確認できません。config.jsonは保存していません。'
               '認証情報や辞書の現在の状態を確認してください')
@@ -291,11 +457,11 @@ def cmd_init(args) -> int:
 
     pre_channel_cfg = cfg
     try:
-        if not setup_wizard.workspace_only(cfg):
+        if connect and not setup_wizard.workspace_only(cfg):
             cfg = slack_channel_setup.run_setup(HOME, cfg, args)
     except (OSError, ValueError, TimeoutError) as error:
         return slack_channel_setup.report_problem(error, root=HOME, saved=False)
-    summary_first = slack_summary_channel.completes_connection(cfg)
+    summary_first = connect and slack_summary_channel.completes_connection(cfg)
     if summary_first:
         # Slack carries only まとめ配信: its channel ID completes the connection, so it is made before the save
         try:
@@ -314,12 +480,17 @@ def cmd_init(args) -> int:
         os.makedirs(d, mode=0o700, exist_ok=True)
         os.chmod(d, 0o700)
     try:
-        slack_channel_setup.stage_config(HOME, pre_channel_cfg, cfg)
+        if connect:
+            slack_channel_setup.stage_config(HOME, pre_channel_cfg, cfg)
         _init_save_config(cfg, initial_config, args)
-        if slack_channel_setup.required(pre_channel_cfg):
+        if connect and slack_channel_setup.required(pre_channel_cfg):
             slack_channel_setup.applied(HOME, pre_channel_cfg, cfg)
         if summary_first:
             slack_summary_channel.applied(HOME, cfg)
+    except mcs_tenant.TenantError as error:
+        print(f"初期設定: {error} config.jsonは保存していません。"
+              "認証情報や辞書の準備が済んでいる場合があります。現在の設定を確認してから再開してください。")
+        return 1
     except config_backup.BackupUncertain as error:
         if error.parent_unchanged:
             candidate = os.path.join(os.path.dirname(CONF_PATH) or '.', error.backup_name)
@@ -341,6 +512,120 @@ def cmd_init(args) -> int:
         return 1
     args._config_saved = True
     print(f"設定ファイルを保存しました: {CONF_PATH}")
+    api_key_result = _finish_api_keys(args, selection, cfg, key_review)
+    if selection is not None and api_key_result:
+        slack_prepared = summary_first or (connect and slack_channel_setup.needs_provisioning(pre_channel_cfg))
+        _report_key_stop(selection, plugin_options, cfg, slack_prepared=slack_prepared)
+        return api_key_result
+    if api_key_result == 130:
+        return api_key_result
+    integration_ok, connection_result = True, 0
+    if connect:
+        status = _connect_notifications(cfg, args)
+        if isinstance(status, int):
+            return status
+        integration_ok, connection_result = status
+    if mcs_runtime.mode(cfg) != mode_before:
+        # config alone does not switch runtimes: the interpreter, the
+        # schedule and the Slack/Discord connection belong to install.sh
+        print(f"初期設定: 実行方法を{mcs_runtime.mode(cfg)}に変更しました。"
+              f"`./install.sh --mode {mcs_runtime.mode(cfg)}`で実行環境を導入し、"
+              "定期処理を移行してください（docs/guides/STANDALONE.md）")
+    check_result = cmd_check(args) if selection is None else 0
+    if not integration_ok:
+        print("初期設定: Hermes連携の設定をすべて"
+              "保存できませんでした。使用するプロファイルとHermesコマンドを確認してinitを再実行してください")
+        return 1
+    result = 1 if connection_result or api_key_result else check_result
+    if selection is not None:
+        return _selected_next_steps(cfg, selection, result)
+    return _finish_setup(cfg, args, result)
+
+
+def _run_selected_api_keys(cfg, review) -> int:
+    """Bind key entry to the saved review, including separate provider budgets."""
+    import api_key_setup
+    import external_transfer
+    import provider_settings
+    import semantic_jev
+
+    try:
+        saved, original = _credential_config_snapshot()
+        split = None
+        if mcs_util._provider_config_active(CONF_PATH):
+            saved, (_, split) = _init_split_snapshot()
+        if (mcs_util.canonical(saved) != mcs_util.canonical(cfg) or review["state"] == "unreadable"
+                or external_transfer.status(HOME) != review):
+            raise ValueError("configuration_changed")
+    except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable):
+        print("保存した設定や外部送信の条件を確認できないため、APIキーは保存していません。現在の設定を確認してください。")
+        return 1
+
+    def current():
+        if _credential_config_snapshot()[1] != original or external_transfer.status(HOME) != review:
+            return False
+        if split is None:
+            return not mcs_util._provider_config_active(CONF_PATH)
+        # A new key can itself change the automatic provider. Compare the stored
+        # generation, not the effective provider selected after the .env write.
+        state = provider_settings.read(split["root"], model_owners=split["owners"], jev_model=semantic_jev.default_model())
+        return state["snapshot"] == split["state"]["snapshot"]
+
+    return api_key_setup.run(HOME, admission=current)
+
+
+def _resume_plugin_options(args, cfg, before):
+    """Keep only Hermes option names. Standalone has already applied the flags before the wizard."""
+    if mcs_runtime.standalone(cfg):
+        return {}
+    options = {"--" + name.replace("_", "-"): "元と同じ値を指定" for name, value in vars(args).items()
+               if name.startswith("plugin_") and value is not None}
+    # Slack operators can be narrowed in the wizard even in Hermes mode.
+    # Without a flag, an older Hermes allowlist can take precedence on resume.
+    users = "notify.slack.allowed_user_ids"
+    if setup_wizard.get_key(cfg, "notify.interactive") == "slack" and (
+            "--plugin-user-ids" in options or setup_wizard.get_key(cfg, users) != setup_wizard.get_key(before, users)):
+        options["--plugin-user-ids"] = "保存時に確認したSlackの操作担当者だけを指定。元の許可範囲を超えないこと"
+    return options
+
+
+def _report_key_stop(selection, plugin_options, cfg, *, slack_prepared):
+    """Explain which notification work can already be complete and how to retain the requested grants."""
+    import slack_summary_channel
+
+    names = ",".join(name for name in setup_wizard.SECTIONS if name in selection.sections)
+    print("設定は保存済みですが、初期設定は途中です。")
+    if slack_prepared:
+        print("  Slackの認証情報の保存、チャンネルの作成、メンバーの招待が済んでいる場合があります。"
+              "\n  保存済みの通知先とSlack側を照合し、作成済みのチャンネルを使ってください。"
+              "\n  同じチャンネルの新規作成を繰り返さないでください。"
+              "\n  APIキーの確認後に行う通知設定の反映には進んでいません。")
+    elif "notifications" in selection.sections:
+        print("  続く外部通知の接続設定には進んでいません。")
+    if "notifications" in selection.sections and slack_summary_channel.requested(cfg):
+        print("  今回はまだ、まとめ配信用のSlackチャンネルの作成には進んでいません。")
+    if "notifications" in selection.sections and mcs_runtime.standalone(cfg):
+        print("  単独運用では、前回の権限オプションを付けずに再開してください。"
+              "\n  保存済みの操作権限と対象患者の範囲を確認し、変更がなければEnterで引き継ぎます。")
+    if plugin_options:
+        print("  権限の指定を省くと、以前の設定が残り、全患者が対象になる場合があります。"
+              "\n  接続先、操作できる人や場所、対象患者の範囲が確認できるまで再開しないでください。"
+              "\n  再開時は mcs setup init に次の指定をすべて付けてください。"
+              f"\n    --sections {names}")
+        for option, hint in plugin_options.items():
+            print(f"    {option}（{hint}）")
+    else:
+        print(f"  選んだ機能の初期設定を再開するには\n    ~/.local/bin/mcs setup init --sections {names}")
+    print("  再開時に外部送信の条件をもう一度確認してください。"
+          "\n  APIキーの登録状況だけを確認する場合は ~/.local/bin/mcs setup api-keys です。")
+
+
+def _finish_api_keys(args, selection, cfg, key_review) -> int:
+    """Selected setup saves only keys confirmed in the per-provider prompts."""
+    if selection is not None:
+        if "keys" not in selection.sections:
+            return 0
+        return _run_selected_api_keys(cfg, key_review)
     api_key_result = 0
     if _init_store_api_keys():
         api_key_result = 1
@@ -356,6 +641,14 @@ def cmd_init(args) -> int:
                 return 130
             if api_key_result:
                 print('初期設定: 設定は保存済みですが、APIキーの確認は完了していません。mcs setup api-keys で続けられます。')
+    return api_key_result
+
+
+def _connect_notifications(cfg, args) -> tuple[bool, int] | int:
+    """Set up requested transports, returning an early exit code on a blocking failure."""
+    import slack_channel_setup
+    import slack_summary_channel
+
     if not args.yes and not setup_wizard.workspace_only(cfg):
         print("続いて通知サービスへの接続を設定します。"
               "\nアプリの認証情報と操作を許可する人・場所のIDを用意してください。"
@@ -398,21 +691,11 @@ def cmd_init(args) -> int:
     # まとめ配信's channel comes last: its failure never holds the patient/system setup above.
     summary_result = (_finish_summary_channel(args)
                       if integration_ok and slack_summary_channel.requested(cfg) else 0)
-    if mcs_runtime.mode(cfg) != mode_before:
-        # config alone does not switch runtimes: the interpreter, the
-        # schedule and the Slack/Discord connection belong to install.sh
-        print(f"初期設定: 実行方法を{mcs_runtime.mode(cfg)}に変更しました。"
-              f"`./install.sh --mode {mcs_runtime.mode(cfg)}`で実行環境を導入し、"
-              "定期処理を移行してください（docs/guides/STANDALONE.md）")
-    check_result = cmd_check(args)
-    if not integration_ok:
-        if cfg.get("runtime_mode") == "standalone":
-            print("初期設定: 独立接続の認証情報を保存できませんでした。接続設定を確認し、mcs setupを再実行してください")
-        else:
-            print("初期設定: Hermes連携の設定をすべて"
-                  "保存できませんでした。使用するプロファイルとHermesコマンドを確認してinitを再実行してください")
-        return 1
-    result = 1 if gateway_result or api_key_result or summary_result else check_result
+    return integration_ok, gateway_result or summary_result
+
+
+def _finish_setup(cfg, args, result):
+    """Only the full setup courses proceed to the account and login steps."""
     if result:
         print("設定は保存しましたが、利用開始に必要な確認が残っています。"
               "上に表示された項目を確認してください。"
@@ -552,6 +835,9 @@ def cmd_slack_channels(args):
         _init_save_config(candidate, initial, args, origin='setup_slack_channels')
         slack_channel_setup.applied(HOME, cfg, candidate)
         slack_channel_setup.finish_runtime(HOME, candidate, args)
+    except mcs_tenant.TenantError as error:
+        print(f"Slackのチャンネル: {error} 設定は保存していません。チャンネルの準備状況を確認してください。")
+        return 1
     except (OSError, ValueError, TimeoutError) as error:
         return slack_channel_setup.report_problem(error, root=HOME)
     return _finish_summary_channel(args)
@@ -571,6 +857,9 @@ def _finish_summary_channel(args) -> int:
             raise ValueError('slack_setup_unverified')
         _init_save_config(candidate, initial, args, origin='setup_slack_channels')
         slack_summary_channel.applied(HOME, candidate)
+    except mcs_tenant.TenantError as error:
+        print(f"まとめ配信のSlackチャンネル: {error} 送り先は保存していません。チャンネルの準備状況を確認してください。")
+        return 1
     except config_edit.ConfigConflict:
         print('まとめ配信のSlackチャンネル: 別の設定保存と競合したため、送り先を保存していません。'
               'mcs setup slack-channels で続けてください。')
@@ -810,7 +1099,9 @@ def cmd_backup(args) -> int:
             print("暗号化外部バックアップ: 保存に失敗しました。問題を確認して再実行してください。")
             return 1
         print("暗号化外部バックアップ: policy JSONを作成しました。")
-        if isinstance(error, config_edit.ConfigConflict):
+        if isinstance(error, mcs_tenant.TenantError):
+            print(f"{error} 今回の設定変更は保存していません。")
+        elif isinstance(error, config_edit.ConfigConflict):
             print("別の設定保存と競合したため、今回の設定変更は保存していません。")
         elif args._config_publication_started:
             print("設定の保存結果を確認できません。")
@@ -877,21 +1168,60 @@ class _SetupParser(JapaneseArgumentParser):
 
 
 _INIT_GUIDE = r"""対話なしで設定する場合（bash / zsh）
-パスワードをコマンドへ直接書かず、下の read で非表示入力してEnterを押します。
-ログインIDを自分の環境に合わせてください。新規設定では外部チャットには通知しません。
+丸括弧を含めて例全体を実行してください。
+ログインIDとパスワードをコマンドへ直接書かず、本人が端末でログインIDを2回、パスワードを1回入力します。
+入力中の値は表示されません。入力のたびにEnterを押してください。
+入力した値はシェルのコマンド履歴に残りません。
+1台のMacに登録できるのは1テナントです。現在のテナント種別は「薬局」のみです。
+事業所で共有するMCSのログインIDを指定します。
+登録後はテナント種別・事業所・共有MCSアカウントを変更できません。
+新規設定では外部チャットには通知しません。
 
-  read -r -s MCS_SETUP_PASSWORD
+(
+  set +x
+  printf '事業所の共有MCSログインID\n'
+  IFS= read -r -s MCS_SETUP_LOGIN_ID ||
+    exit 1
+  printf '\n同じIDをもう一度入力\n'
+  IFS= \
+    read -r -s MCS_SETUP_LOGIN_CHECK ||
+    exit 1
+  if [ -z "$MCS_SETUP_LOGIN_ID" ] ||
+    [ "$MCS_SETUP_LOGIN_ID" != \
+      "$MCS_SETUP_LOGIN_CHECK" ]; then
+    printf >&2 '\n%s\n' \
+      'IDが空欄か一致しません。' \
+      '保存を中止しました。'
+    exit 1
+  fi
+  printf '\nMCSのパスワード\n'
+  IFS= read -r -s MCS_SETUP_PASSWORD ||
+    exit 1
+  [ -n "$MCS_SETUP_PASSWORD" ] || exit 1
+  printf '\n'
   export MCS_SETUP_PASSWORD
-  mcs setup init --yes \
-    --login-id you@example.com
+  ~/.local/bin/mcs setup init --yes \
+    --login-id "$MCS_SETUP_LOGIN_ID"
+  result=$?
   unset MCS_SETUP_PASSWORD
-  mcs setup accounts
+  unset MCS_SETUP_LOGIN_ID
+  unset MCS_SETUP_LOGIN_CHECK
+  exit "$result"
+)
 
---yes は固定URLの有効化や職員登録を行いません。続きは管理者本人が操作します。
+--yes は固定URLの有効化や職員登録を行いません。設定に成功したら管理者本人が
+mcs setup accounts で続けます。固定URLを使わない場合は mcs setup browser で本人確認をします。
 --set の値はJSONです。実行後は unset でパスワードを環境変数から削除します。
 
 設定ファイルが壊れているとき
 通常は処理を止めます。
+元と同じ共有MCSログインIDを上の read で入力し、通知先も --notify-target で指定します。
+外部通知を使わない場合は、上の ~/.local/bin/mcs setup init から始まる2行を次の3行に置き換えてください。
+
+  ~/.local/bin/mcs setup init --yes \
+    --login-id "$MCS_SETUP_LOGIN_ID" \
+    --notify-target off
+
 --yes では元のファイルを config.json.corrupt-<日時> にコピーします。
 1 MiB超・読取不能・FIFO・複数ハードリンクのときは退避せず停止します。
 コピーや保存に失敗した場合は、案内に従って状態を確認してください。
@@ -901,20 +1231,36 @@ ACLは別途確認してください。"""
 
 
 def build_parser() -> argparse.ArgumentParser:
+    import setup_guide
+    import setup_survey
+
     ap = _SetupParser(
         prog="mcs setup", usage="mcs setup [操作] [オプション]",
         description="操作を省くと初期設定の質問に進みます。\n詳しい例は mcs setup init --help へ。\n\n"
                     "よく使う操作\n"
+                    "  mcs setup guide           使いたい機能と準備手順を確認\n"
+                    "  mcs setup survey install  新規導入の質問に答える\n"
+                    "  mcs setup survey update   更新時の質問に答える\n"
                     "  mcs setup check           設定と動作条件を確認\n"
                     "  mcs setup browser         MCSにログインし直す\n"
                     "  mcs setup remote --url    設定済みの固定URLを確認\n"
                     "  mcs setup remote-enroll --help  端末の追加方法を確認")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="操作")
+    setup_guide.add_parser(sub)
+    setup_survey.add_parser(sub)
     p = sub.add_parser(
-        "init", help="質問に答えて初期設定を保存します",
-        description="案内に沿って初期設定を保存します。mcs setup と同じ操作です。",
+        "init", help="質問に答えて初期設定を保存します", allow_abbrev=False,
+        description="mcs setup と同じ操作です。1 推奨、2 詳細、3 必要な機能を選ぶ、から進め方を選びます。"
+                    "\n機能の説明と導入後の手順\n  mcs setup guide",
         epilog=_INIT_GUIDE)
-    p.add_argument("--login-id", help="MCSのログインID")
+    p.add_argument("--login-id", help="事業所で共有するMCSのログインID")
+    p.add_argument("--sections", metavar="機能", help="質問票で選んだ機能に絞って対話設定します（例 team,ocr）。"
+                   "基本設定だけなら basic。選ばなかった機能は現在の設定を引き継ぎます")
+    p.add_argument("--resume-install", metavar="照合値",
+                   help="質問票から初期設定を再開するときに、保存済みの導入方法が変わっていないか確認します")
+    p.add_argument("--register-device", action="store_true",
+                   help="利用中の未登録のMacに、同じ共有MCSアカウントでテナントを登録します。"
+                        "登録後はテナント種別・事業所・共有MCSアカウントを変更できません")
     p.add_argument("--runtime-mode", choices=("hermes", "standalone"),
                    help='実行方法を指定します（省略すると現在の設定を保持）')
     p.add_argument("--recovery-python",

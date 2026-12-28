@@ -61,10 +61,9 @@ class View:
     def __init__(self, path):
         # Where this copy was opened from: only the root's own published copy pairs with its collector's health.
         self.path = str(path)
-        self.reader = LedgerReader(str(path))
+        self.reader = LedgerReader(str(path), pinned=True)
         self.db = self.reader.db
         try:
-            self.db.execute("BEGIN")
             # reader declares the schema generations it understands —
             # v6 added patients.is_archived, v7 messages.notified_at
             # v8 adds capture/shadow message metadata (read-compatible)

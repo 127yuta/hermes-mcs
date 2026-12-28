@@ -115,7 +115,7 @@ function openScan(patientId, onDraft, current, onClose) {
   const names = new Map();
   const active = () => !closed && root.isConnected && current() && scope() && hc.resident && !hc.readOnly &&
     hc.actor === actor && hc.patient === patientId;
-  const available = () => active() && !document.hidden && !controls.hidden && !pending;
+  const available = () => active() && !root.hidden && !document.hidden && !controls.hidden && !pending;
   const canShoot = () => available() && !starting;
   const discard = id => {
     if (id) csrfPost("api/hc/pharmacy/prescription.scan-discard", {scan_id: id}, csrf, {keepalive: true}).catch(() => {});
@@ -140,7 +140,9 @@ function openScan(patientId, onDraft, current, onClose) {
     select.classList.toggle("button-primary", enter.hidden && camera.hidden);
   }
   function focusAction(target = !enter.hidden ? enter : camera.hidden || camera.disabled ? select : camera) {
-    if (available()) focusReadingStart(target, panel);
+    if (!available()) return;
+    const parked = root.closest(".rx-register")?.querySelector(".rx-unsaved-parked");
+    focusReadingStart(target, parked && !parked.hidden ? parked : panel);
   }
   // Every async step owns its slot. A later operation cannot be unlocked by an earlier response.
   function begin(network = false) {
@@ -188,8 +190,9 @@ function openScan(patientId, onDraft, current, onClose) {
     onClose(focus, method);
   }
   function exit(method) {
-    if (!active() || document.hidden || queue?.hold?.(!method)) return;
-    if (method && (other.hidden || (method === "copy" ? copy : manual).getClientRects?.().length === 0)) return;
+    if (!active() || root.hidden || document.hidden || queue?.hold?.(!method)) return;
+    const alternative = method === "copy" ? copy : manual;
+    if (method && (other.hidden || alternative.hidden || alternative.getClientRects?.().length === 0)) return;
     return leaveEditors(root, () => close(true, method), {closing: true, current: active});
   }
   function leave(event) {
@@ -211,6 +214,7 @@ function openScan(patientId, onDraft, current, onClose) {
     }
     // Re-evaluate patient, operator, permissions and validity upon returning from an interruption.
     if (!active()) {leave(); return;}
+    if (root.hidden) return;
     if (queue) queue.resume?.();
     else {refresh(); focusAction();}
   }
@@ -218,18 +222,40 @@ function openScan(patientId, onDraft, current, onClose) {
   observer?.observe(document.body, {childList: true, subtree: true});
   globalThis.addEventListener?.("pagehide", leave);
   document.addEventListener?.("visibilitychange", pause);
+  let alternativeMessage = "";
   function suggestManual(message) {
+    alternativeMessage = message;
     other.hidden = false;
     root.refreshAlternatives();
-    const wide = manual.getClientRects?.().length !== 0;
-    status.textContent = message + (wide ? "原本を見て手入力もできます。" : "手入力には広い画面を使ってください。");
   }
   root.refreshAlternatives = () => {
     if (!active()) return leave();
-    copy.hidden = !root.closest(".rx-register")?.rxStart?.hasPrevious?.();
+    if (root.hidden || other.hidden) return;
+    const start = root.closest(".rx-register")?.rxStart;
+    manual.hidden = Boolean(start?.hasEntry());
+    copy.hidden = manual.hidden || !start?.hasPrevious();
+    const wide = manual.getClientRects?.().length !== 0;
+    status.textContent = alternativeMessage + (manual.hidden ? "中断した入力は残っています。" :
+      wide ? "原本を見て手入力もできます。" : "手入力には広い画面を使ってください。");
+  };
+  root.park = () => {
+    if (!active() || document.hidden || pending?.controller || queue?.hold?.()) return false;
+    // Invalidate a late camera grant or frame without discarding the read IDs or the queue.
+    pending = null;
+    lens.stop();
+    refresh();
+    root.hidden = true;
+    return true;
   };
   root.resume = () => {
     if (!active()) return leave();
+    if (document.hidden) return;
+    if (root.hidden) {
+      const start = root.closest(".rx-register")?.rxStart;
+      if (!start?.parkEntry()) return;
+      root.hidden = false;
+      start.refresh();
+    }
     if (queue) queue.resume?.();
     else focusAction();
   };
@@ -373,7 +399,7 @@ function openScan(patientId, onDraft, current, onClose) {
       controls.hidden = true;
       names.clear();
       status.textContent = "";
-      queue = onDraft(area, drafts, () => close(true), () => {
+      queue = onDraft(area, drafts, close, () => {
         if (active()) return true;
         leave();
         return false;
@@ -432,7 +458,7 @@ function openScan(patientId, onDraft, current, onClose) {
 function rxReadQueue(area, drafts, close, active, patientId, reload) {
   const book = draft => draft.source_kind ? draft.source_kind === "techo" : Boolean(draft.dispensed_on);
   const paper = drafts.some(draft => !book(draft));
-  const pending = new Map(), references = [];
+  const pending = new Map(), references = new Map();
   for (const draft of drafts) {
     const {record, read_id: id} = draft;
     const origin = book(draft) ? "お薬手帳" : "処方箋";
@@ -440,7 +466,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
     const source = [record.institution || "処方元の記載なし", record.department, record.prescriber].filter(Boolean).join("　");
     const rps = draft.rp_count ?? new Set(record.lines.map(line => line.rp_no)).size;
     const detail = [origin, date, `RP${rps}・薬品${draft.line_count ?? record.lines.length}行`];
-    if (paper && book(draft)) references.push([source, ...detail]);
+    if (paper && book(draft)) references.set(id, {draft, label: [source, ...detail].join("　")});
     else pending.set(id, {draft, source, detail, id, form: null, state: "", uncertain: false});
   }
   const list = el("div", null, "rx-read-queue");
@@ -480,7 +506,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
   const available = entry => !Object.hasOwn(unavailable, entry.state);
   const remaining = () => [...pending.values()].filter(available).length;
   function hold(closing = false) {
-    if (deciding) return true;
+    if (deciding || current?.form.rxComposing) return true;
     if (closing && current?.state === "unresolved") return false;
     return current?.form.holdEntry();
   }
@@ -559,7 +585,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
     }, {closing: true, current: allowed}).finally(() => {deciding = false;});
   }
   function showList(message = "", focus = true) {
-    if (!pending.size) return close();
+    if (!pending.size) return close(true);
     if (current) parked.append(current.form);
     current = null;
     list.hidden = false;
@@ -647,16 +673,16 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
       const {draft} = entry;
       const saved = async rx => {
         if (!live(entry) || current !== entry || rx?.patient_id !== patientId) return;
+        const focus = canFocusCareTarget() || entry.form.contains(document.activeElement);
         drop(entry);
         current = null;
-        showList(entry.source + "の処方を登録しました。");
+        if (pending.size) showList(entry.source + "の処方を登録しました。", focus);
+        else close(false); // The receipt takes over. Only an explicit exit resumes a parked prescription.
         await reload?.(rx);
       };
       const origin = {kind: "read", label: book(draft) ? "お薬手帳" : "処方箋のコード"};
-      const dispensingLink = book(draft)
-        ? {read_id: draft.read_id, patient_confirmed: draft.patient === "unknown"}
-        : null;
-      const form = entry.form = rxForm(patientId, draft.record, saved, {origin, read: draft, dispensingLink,
+      const form = entry.form = rxForm(patientId, draft.record, saved, {origin, read: draft,
+        dispensingReads: references, onLinkedRead: id => references.delete(id),
         canEnterRead: () => current === entry && live(entry) && !document.hidden && (entry.uncertain || available(entry)),
         onReadState: state => update(entry, state)});
       if (entry.row) trackEditor(entry.row, false);
@@ -667,11 +693,9 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
       }});
       const context = form.querySelector(".rx-context");
       if (pending.size > 1 || book(draft)) context.append(note, back);
-      if (references.length === 1) context.append(metadata(["参照のみ", ...references[0]]));
-      if (references.length > 1) context.append(el("details", null, "hc-details",
-        el("summary", `お薬手帳${references.length}件（参照のみ）`), ...references.map(metadata)));
     }
     editor.append(entry.form);
+    entry.form.refreshDispensing?.();
     describe(entry);
     resume();
   }
@@ -712,13 +736,14 @@ function rxScanEntry(section, patientId, current, onDraft) {
     section.scanEnabled = true;
     section.rxStart.refresh();
   }).catch(() => {});
-  open.onclick = () => {
-    if (!hc.resident || open.hidden || !hc.actor || !section.rxStart.allow()) return;
+  const launch = () => {
+    if (!hc.resident || !section.scanEnabled || !hc.actor || host.firstChild || !section.rxStart.parkEntry()) return;
     const actor = hc.actor;
     const active = () => current() && hc.resident && hc.actor === actor;
     const panel = openScan(patientId, onDraft, active, (focus, method) => {
       section.rxStart.refresh();
       if (!focus || !active()) return;
+      if (section.rxStart.hasEntry()) return section.rxStart.resumeEntry();
       if (method && section.rxStart.switchTo(method)) return;
       open.focus();
     });
@@ -726,4 +751,6 @@ function rxScanEntry(section, patientId, current, onDraft) {
     section.rxStart.refresh();
     panel.querySelector("button").focus();
   };
+  open.onclick = () => {if (!open.hidden) launch();};
+  return launch;
 }

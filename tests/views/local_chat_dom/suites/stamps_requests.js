@@ -11,7 +11,7 @@ const {direct} = require("../registry");
 async function checkStampOperatorSettings() {
   const run = code => vm.runInContext(code, sandbox);
   const hc = run("hc"), old = {...hc};
-  const {fetch, reviewAction, checkResidentSession, newRequestKey} = sandbox;
+  const {fetch, reviewAction, checkResidentSession, newRequestKey, awaitOpsReceipt} = sandbox;
   const people = [
     {staff_id: 1, name: "合成 甲", active: true, allowed: false},
     {staff_id: 2, name: "合成 乙", active: false, allowed: true},
@@ -19,8 +19,9 @@ async function checkStampOperatorSettings() {
   ];
   const reads = [], posts = [], checks = [], reviews = [], queued = [];
   const view = {operators: people, version: "revision-1", enabled: true, account_configured: true};
-  let answer = null, hold, fail = false, whileSaving = null;
-  const panel = () => run("stampOperatorSettings")(() => true);
+  let answer = null, hold, fail = false, whileSaving = null, publish = true, failList = false, revision = 1;
+  let unresolved = false;
+  const panel = (current = () => true) => run("stampOperatorSettings")(current);
   const open = async box => {box.open = true; box.ontoggle(); await tick();};
   try {
     residentSession();
@@ -30,17 +31,23 @@ async function checkStampOperatorSettings() {
       const reply = (status, result) => ({ok: status === 200, status, json: async () => JSON.parse(JSON.stringify(result))});
       if (!options.method || options.method === "GET") {
         if (route.startsWith("api/ops/receipt")) {
+          if (unresolved) return reply(200, {receipt: {outcome: "queued"}});
           const applied = queued.shift() || {};
-          people.find(person => person.staff_id === applied.staff_id).allowed = applied.allowed;
-          view.version = "revision-2";
+          if (publish) {
+            people.find(person => person.staff_id === applied.staff_id).allowed = applied.allowed;
+            view.version = "revision-" + ++revision;
+          }
           return reply(200, {receipt: {outcome: "applied"}});
         }
         reads.push(route);
-        return reply(200, view);
+        if (failList) return reply(503, {error: "settings_unavailable"});
+        return reply(200, {...view, all_local_operators_listed: true,
+          operators: people.filter(person => person.active || person.allowed)});
       }
       assert.equal(options.headers["X-MCS-CSRF"], "synthetic");
       const data = JSON.parse(options.body);
       posts.push([route, data]);
+      if (fail === "enqueue_failed") return reply(503, {error: fail});
       if (fail) return reply(409, {error: "settings_changed"});
       await new Promise(resolve => {hold = resolve;});
       queued.push(data);
@@ -118,6 +125,123 @@ async function checkStampOperatorSettings() {
     await leave;
     assert.equal(last.querySelectorAll(".stamp-operator-row").length, 1);
     assert.equal(document.activeElement, last.querySelector(".state-note"), "a person who left the list hands the focus to the result");
+    assert.match(content(last), /解除しました/);
+    // A committed receipt precedes publication, which can be delayed, fail or
+    // be superseded by another change. None of those should invite a replay.
+    people[0].allowed = true;
+    view.registration_full = false;
+    publish = false;
+    const slow = panel();
+    let changes = 0;
+    slow.onOperatorChange = () => {changes++;};
+    await open(slow);
+    const saving = slow.querySelector("button").onclick();
+    await tick();
+    hold();
+    await saving;
+    const submitted = posts.length;
+    assert.doesNotMatch(content(slow), /解除しました/);
+    assert.match(content(slow), /現在の権限と一致しません/);
+    assert.deepEqual(slow.querySelectorAll("button").map(b => b.textContent), ["送信権限を確認"]);
+    failList = true;
+    slow.querySelector("button").focus();
+    await slow.querySelector("button").onclick();
+    assert.equal(document.activeElement, slow.querySelector(".state-note"));
+    assert.doesNotMatch(content(slow), /解除しました/);
+    assert.match(content(slow), /一覧を取得できません/);
+    failList = false;
+    view.version = "changed-other-operator";
+    people[2].allowed = true;
+    slow.querySelector("button").focus();
+    const changed = slow.querySelector("button").onclick();
+    elsewhere.focus();
+    await changed;
+    assert.equal(document.activeElement, elsewhere, "a delayed recheck cannot pull focus back");
+    assert.doesNotMatch(content(slow), /解除しました/);
+    slow.open = false; slow.ontoggle();
+    await open(slow);
+    assert.match(content(slow), /現在の権限と一致しません/);
+    const reopened = panel();
+    await open(reopened);
+    assert.deepEqual(reopened.querySelectorAll("button").map(b => b.textContent), ["送信権限を確認"], "another visit to settings also resumes the check");
+    people[0].allowed = false;
+    view.version = "removal-visible";
+    slow.querySelector("button").focus();
+    await slow.querySelector("button").onclick();
+    assert.match(content(slow), /解除しました/);
+    assert.equal(document.activeElement, slow.querySelector(".state-note"));
+    assert.ok(changes > 0);
+    assert.equal(posts.length, submitted, "only GETs while reconciling a delayed removal");
+    const visible = run("stampAssignmentVisible");
+    const removed = {staff_id: 2, allowed: false, active: false, version: "before"};
+    assert.equal(visible({...view, operators: []}, removed), false);
+    assert.equal(visible({...view, operators: [], all_local_operators_listed: false}, removed), false);
+    assert.equal(visible({...view, operators: [], all_local_operators_listed: true}, removed), true);
+    assert.equal(visible({...view, version: "before", operators: people}, removed), false);
+    assert.equal(visible({...view, account_configured: false, operators: people}, removed), false);
+    // Leave settings before the receipt arrives. The same login must get
+    // its session refreshed, then reconcile without another write.
+    publish = true;
+    hc.user = {...hc.user, staff_id: 1};
+    let here = true;
+    const leavingPage = panel(() => here);
+    await open(leavingPage);
+    const priorChecks = checks.length, priorPosts = posts.length;
+    const leavingSelf = leavingPage.querySelector("button").onclick();
+    await tick(); here = false; hold(); await leavingSelf;
+    assert.equal(checks.length, priorChecks + 1, "own permissions are refreshed off-screen");
+    const returned = panel();
+    await open(returned);
+    assert.equal(returned.querySelector("button").textContent, "解除");
+    assert.equal(posts.length, priorPosts + 1);
+    // Simulate a timeout, then check the exact receipt on a new visit.
+    unresolved = true;
+    sandbox.awaitOpsReceipt = async () => ({outcome: "unknown"});
+    const timedOut = returned.querySelector("button").onclick();
+    await tick(); hold(); await timedOut;
+    assert.deepEqual(returned.querySelectorAll("button").map(b => b.textContent), ["送信権限を確認"]);
+    const timeoutPage = panel();
+    await open(timeoutPage);
+    assert.deepEqual(timeoutPage.querySelectorAll("button").map(b => b.textContent), ["送信権限を確認"]);
+    const login = hc.user;
+    hc.user = {...login, staff_id: 4};
+    const unrelated = panel();
+    await open(unrelated);
+    assert.doesNotMatch(content(unrelated), /送信権限を確認|受付結果/);
+    hc.user = login;
+    unresolved = false;
+    await timeoutPage.querySelector("button").onclick();
+    assert.match(content(timeoutPage), /解除しました/);
+    assert.equal(posts.length, priorPosts + 2, "a timeout and return never repeat the change");
+    fail = "enqueue_failed";
+    await timeoutPage.querySelector("button").onclick();
+    assert.match(content(timeoutPage), /受け付けられません/);
+    assert.equal(timeoutPage.querySelector("button").textContent, "登録");
+    const retry = panel();
+    await open(retry);
+    assert.equal(retry.querySelector("button").textContent, "登録", "definite failures do not hold all operators");
+    assert.equal(posts.length, priorPosts + 3, "never retry the write automatically");
+    fail = false;
+    sandbox.awaitOpsReceipt = awaitOpsReceipt;
+    people[0].allowed = true;
+    publish = false;
+    here = true;
+    hc.stamps = true;
+    const revoke = panel(() => here);
+    await open(revoke);
+    const oldChecks = checks.length;
+    const revoking = revoke.querySelector("button").onclick();
+    await tick(); here = false; hold(); await revoking;
+    assert.equal(checks.length, oldChecks, "the receipt alone is too early for an off-screen session read");
+    assert.equal(hc.stamps, null);
+    assert.equal(run("sessionStampPermission(true)"), null, "a background check cannot revive the old send buttons");
+    assert.equal(run('sessionStampPermission("not_operator")'), "not_operator");
+    people[0].allowed = false; view.version = "self-removed";
+    const confirmed = panel();
+    await open(confirmed);
+    assert.equal(checks.length, oldChecks + 1);
+    assert.match(content(confirmed), /解除しました/);
+    assert.equal(posts.length, priorPosts + 4);
     view.account_configured = false;
     const unbound = panel();
     await open(unbound);
@@ -125,7 +249,7 @@ async function checkStampOperatorSettings() {
     assert.match(content(unbound), /共有のMCSアカウント/);
   } finally {
     Object.assign(hc, old);
-    Object.assign(sandbox, {fetch, reviewAction, checkResidentSession, newRequestKey});
+    Object.assign(sandbox, {fetch, reviewAction, checkResidentSession, newRequestKey, awaitOpsReceipt});
   }
 }
 async function checkLocalStampControls() {

@@ -38,6 +38,7 @@ class VisitRunCalls(unittest.TestCase):
 
     def write(self, run, action, **values):
         request = dict(actor=self.actor, visit=self.visit, expected_visit_version=run["visit"]["version"],
+                       expected_patient_version=run["visit"]["patient_version"],
                        expected_episode_version=run["episode"] and run["episode"]["version"], **values)
         return homecare_api.write(self.db, "pharmacy/visit-run." + action, request, registry=kit.REGISTRY, allowed=None,
                                   actor_context={"staff_id": self.actor, "resident": True, "auth_method": "session"})["run"]

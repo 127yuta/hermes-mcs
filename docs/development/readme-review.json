@@ -2,17 +2,19 @@
   "version": "1.5.3",
   "sections": {
     "features": {
-      "notes": "「直近7日の変化」の緊急の印を付ける条件と、更新後の最初の集計で見直す範囲を確認しました。移動先のない通知を開いたときに入力を保護する処理と、登録した開発者が更新を予約できる条件を照合しました。",
+      "notes": "報告書を1つの画面で作る手順と、画面の幅に応じた書面プレビューの開き方を確認しました。全体検索の種類数と表示の切り替え、直近7日の緊急の印を見直す条件も照合しました。",
       "sources": [
         "README.md",
         "mcs/views/patient_day_marks.py",
         "mcs/views/local_chat/notifications.js",
         "mcs/views/local_chat/developer.js",
-        "docs/guides/LOCAL_CHAT.md"
+        "docs/guides/LOCAL_CHAT.md",
+        "mcs/views/local_chat/document_paper.js",
+        "mcs/views/local_chat/search_all.js"
       ]
     },
     "demos": {
-      "notes": "体験版とマニュアルの公開先を確認し、公開前の旧体験版への案内を外しました。まちそいのチャット、スマホの操作、更新の予約に使う合成画面の範囲を確認しました。SlackとLINE WORKSの説明図は架空の例で、担当やスタンプの表示条件は各資料を参照できます。",
+      "notes": "画面例50枚はv1.5.2での合成例です。体験版とマニュアルの公開先、画面例と体験版で試す操作の違いを確認しました。",
       "sources": [
         "README.md",
         "docs/screenshots/careboard/README.md",
@@ -20,11 +22,12 @@
         "docs/screenshots/lineworks-gallery/README.md",
         "scripts/development/careboard_demo/cloudflare/site.json",
         "scripts/development/manual_site/screens.json",
-        "docs/guides/manual/maintenance.md"
+        "docs/guides/manual/maintenance.md",
+        "scripts/development/careboard_demo/operations.json"
       ]
     },
     "quickstart": {
-      "notes": "新規導入では正式公開を確認してからv1.5.3のタグを指定します。事前点検、MCS単独での導入、固定URLと導入後の診断を照合しました。更新では現在の版と導入形態に応じて画面からの予約、導入済みの更新プログラム、移行先の更新ツールを使い分ける手順にしました。",
+      "notes": "新規導入と更新の質問票、辞書の既定値と承認、ログインした管理者が導入後に変更できる項目を確認しました。v1.5.2からは両方の導入形態で再導入するため、Macの手順を案内しています。",
       "sources": [
         "README.md",
         "docs/guides/INSTALLATION.md",
@@ -33,11 +36,18 @@
         "docs/guides/manual/install.md",
         "docs/guides/UPGRADE_AGENT.md",
         "install.sh",
-        "scripts/mcs_upgrade.py"
+        "scripts/mcs_upgrade.py",
+        "docs/guides/SETUP_QUESTIONNAIRE.md",
+        "mcs/ops/setup/setup_survey.py",
+        "mcs/ops/setup/install_dictionary.py",
+        "mcs/ops/setup/install_settings.py",
+        "mcs/ops/local_chat/local_chat_install_settings.py",
+        "docs/guides/SETTINGS.md",
+        "deployment/install/runtime.sh"
       ]
     },
     "safety": {
-      "notes": "通常の更新では独立復旧ツールが古いまま残るため、承認を得た再導入の条件を明記しました。復旧時の在宅台帳と添付の退避、更新後の入力を失う場合、通知の送信先と表示範囲、外部AIを使うときに確認する設定を照合しました。",
+      "notes": "テナント種別と初回登録後の切替制限、参加メンバーの取得の既定値とオフを保存する時期、台帳と添付の退避、復旧ツールの版と再導入の条件を確認しました。",
       "sources": [
         "README.md",
         "docs/guides/BACKUP.md",
@@ -46,11 +56,13 @@
         "SECURITY.md",
         "mcs/ops/update/update_planning.py",
         "mcs/ops/update/update_homecare.py",
-        "deployment/recovery/mcs_recover.py"
+        "deployment/recovery/mcs_recover.py",
+        "mcs/ops/update/update_apply.py",
+        "mcs/ops/mcs_setup.py"
       ]
     },
     "docs": {
-      "notes": "導入や更新をAIに依頼する入口を残し、使い方ダイジェストとエラーコード集を冒頭に追加しました。更新の案内から現在の版に合う手順と復旧ツールの確認方法に移れるようにしました。対象版の表示と変更履歴へのリンクは生成処理で更新します。",
+      "notes": "質問票と初回登録、取得元の名称変更、更新前の確認と復旧手順へのリンクを照合しました。版の表示と変更履歴へのリンクは生成処理で更新します。",
       "sources": [
         "README.md",
         "docs/guides/AGENT_START.md",
@@ -59,7 +71,9 @@
         "docs/guides/manual/errors.md",
         "docs/guides/UPGRADE_AGENT.md",
         "scripts/development/readme_release.py",
-        "scripts/development/manual_site/layout.mjs"
+        "scripts/development/manual_site/layout.mjs",
+        "docs/guides/SETUP_QUESTIONNAIRE.md",
+        "docs/guides/INSTALLATION.md"
       ]
     }
   }

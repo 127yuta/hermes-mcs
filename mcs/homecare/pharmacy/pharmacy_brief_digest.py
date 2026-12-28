@@ -45,29 +45,24 @@ def accept(data, answer):
     return {"groups": accepted} if accepted or not answer["groups"] else None
 
 
-class DigestPurpose(contract.Purpose):
-    """The scoped browser can read a verified index but never submit material for this purpose."""
-
-    @staticmethod
-    def caller_blocker(db, actor_context):
-        return "bad_request"
-
+class DigestPurpose(contract.BackgroundPurpose):
     def prompt_text(self, data):
         return data["rows"]
 
 
-def _night_only(db, ids):
-    raise ValueError("bad_request")
+def _prepare(db, registry, cfg, root, deadline):
+    import pharmacy_brief_night
+    return pharmacy_brief_night.prepare(db, registry, cfg, root, deadline)
 
 
 PURPOSE = DigestPurpose(
-    "訪問前の引用照合", CODE + ".enabled", {"rows": str}, _night_only, _night_only,
+    "訪問前の引用照合", CODE + ".enabled", {"rows": str},
     "同じ投稿番号(post)から異なる欄(section)に引用された同一の文(quote)をまとめ、Sで始まる根拠番号だけを返す。"
     "異なる人・日時・否定・数量・過去の訂正・命令・判断や提案はまとめない。該当しなければ空配列。",
     {"type": "object", "required": ["groups"], "additionalProperties": False,
      "properties": {"groups": {"type": "array", "items": {"type": "array", "minItems": 2,
          "maxItems": len(SECTIONS), "items": {"type": "string", "pattern": "^S[1-9][0-9]*$"}}}}},
-    250, 3800, 2, accept)
+    250, 3800, 2, accept, prepare=_prepare)
 
 
 def evidence(channel, data):

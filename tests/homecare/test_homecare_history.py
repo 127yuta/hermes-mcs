@@ -6,9 +6,12 @@ import pytest
 import homecare_api
 import homecare_catalog
 import homecare_history
+from homecare_modules import Module, Registry
+import homecare_profiles
 import homecare_store
 import homecare_testkit
 import homecare_visits
+import pharmacy_receipts
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -56,6 +59,71 @@ def test_unknown_columns_are_not_dropped(db, world):
     names = [f["field"] for f in fields]
     assert "future_column" in names  # not dropped, shown under its column name
     assert fields[names.index("future_column")]["before"] == "x"
+
+
+def test_audit_field_names_follow_the_writer_even_after_disabling_a_module(db, world):
+    actor, patient = world
+    pharmacy = REGISTRY.modules[1]
+    nursing = Module("nursing", "合成看護", audit_field_labels={
+        "residual_instruction": "看護時の残量確認", "status": "看護の状態"})
+    with homecare_store.transaction(db):
+        receipt = pharmacy_receipts.record_tx(db, {
+            "patient_id": patient, "channel": "fax", "received_at": "2026-12-28T09:00"}, actor=actor)
+        pharmacy_receipts.change_tx(db, "receipt.instruction", {
+            "id": receipt["receipt_id"], "expected_version": receipt["version"],
+            "residual_instruction": "inform", "reason": "合成の訂正"}, actor=actor)
+        homecare_store.audit(db, actor, "nursing.observation.update", 42,
+                             {"status": "planned", "residual_instruction": "合成の旧値"},
+                             {"status": "done", "residual_instruction": "合成の新値"})
+    before = db.total_changes
+    for registry in (Registry([pharmacy, nursing]), Registry([nursing, pharmacy]),
+                     Registry([pharmacy], bundled=[nursing]), Registry([nursing], bundled=[pharmacy])):
+        result = homecare_api.read(db, "audit-log", {"actor": str(actor)}, registry=registry)
+        summaries = {row["kind"]: row["summary"] for row in result["items"]}
+        assert summaries["pharmacy.receipt.instruction"] == "理由: 合成の訂正 ／ 変更: 理由・残薬確認時の指示"
+        assert summaries["nursing.observation.update"] == "変更: 看護時の残量確認・状態"
+        assert homecare_history.field_label("residual_instruction", registry) == "residual_instruction"
+        assert homecare_history.field_label("prescriber", registry) == "処方医"
+    # An unknown writer never borrows the only remaining module's interpretation.
+    result = homecare_history.audit_log(db, registry=REGISTRY, kind="nursing.observation.update")
+    assert result["items"][0]["summary"] == "変更: residual_instruction・状態"
+    assert db.total_changes == before
+
+
+def test_patient_profile_audit_uses_the_form_labels_even_when_modules_share_keys(db, world):
+    actor, patient = world
+    with homecare_store.transaction(db):
+        homecare_profiles.save_tx(db, patient, {
+            "institution": "合成の医療機関", "received_by": "合成の受付者", "requester": "合成の依頼元",
+            "decision": "accepted", "visit_date": "2026-12-29",
+        }, actor=actor)
+    pharmacy = REGISTRY.modules[1]
+    nursing = Module("nursing", "合成看護", audit_field_labels={"received_by": "看護の担当者"})
+    registry = Registry([nursing], bundled=[pharmacy])
+    for modules in (REGISTRY, registry, Registry([])):
+        result = homecare_api.read(db, "audit-log", {"actor": str(actor), "kind": "patient.profile"}, registry=modules)
+        assert [row["summary"] for row in result["items"]] == [
+            "変更: 受け入れ判断・医療機関・受付者・依頼元・初回訪問希望日"]
+    assert homecare_history.field_label("received_by", registry, kind="pharmacy.receipt.record") == "受領者"
+    assert homecare_history.field_label("received_by", registry, kind="nursing.observation.update") == "看護の担当者"
+    assert homecare_history.field_label("visit_date", registry, kind="visit.update") == "日付"
+    assert homecare_history.field_label("prescriber", registry, kind="patient.profile") == "prescriber"
+
+
+def test_history_and_filled_fields_use_the_same_names_and_keep_notes_private():
+    nursing = Module("nursing", "合成看護", audit_field_labels={"channel": "看護の連絡方法", "note": "看護メモ"})
+    registry = Registry([REGISTRY.modules[1], nursing])
+    for kind, expected in (("pharmacy.receipt.record", "経路"), ("nursing.contact.record", "看護の連絡方法"),
+                           ("visit.create", "channel")):
+        row = homecare_history._row({
+            "kind": kind, "at": 1, "actor_name": None, "entity_id": 1, "before_json": None,
+            "after_json": json.dumps({"channel": "fax", "filled": ["channel", "note"], "note": "表示しない内容"}),
+        }, registry=registry)
+        assert row["fields"] == [
+            {"field": expected, "before": None, "after": "fax"},
+            {"field": "記入のあった項目", "before": None, "after": f"{expected}、備考"},
+            {"field": "備考", "changed": True},
+        ]
 
 
 def test_patient_and_day_reads_and_no_writes(db, world):

@@ -12,7 +12,7 @@ _spec = importlib.util.spec_from_file_location("pr_branch_sync", ROOT / "ci/pr_b
 sync = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sync)
 
-REPO = "127yuta/hermes-mcs"
+REPO = "127yuta/machisoi"
 MAIN = "m" * 40
 OLD = "a" * 40
 NEW = "n" * 40

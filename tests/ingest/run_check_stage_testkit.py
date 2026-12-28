@@ -17,6 +17,18 @@ import session_recovery
 from ingest_testkit import _ledger, _message, _unread_patient, _att
 
 
+@pytest.fixture
+def legacy_relogin(monkeypatch):
+    """The account already configured when these synthetic stages lose a session."""
+    import mcs_util
+    read = mcs_util.load_config_marked
+
+    def configured(*args, **kwargs):
+        return read(*args, **kwargs) if args or kwargs else {"mcs_login_id": "synthetic-login"}
+
+    monkeypatch.setattr(mcs_util, "load_config_marked", configured)
+
+
 @pytest.fixture(autouse=True)
 def _no_disk_guard(monkeypatch):
     # the attachment disk guard reads the real volume — disable it so

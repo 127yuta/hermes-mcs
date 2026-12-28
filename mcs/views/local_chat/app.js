@@ -750,12 +750,17 @@ function externalLink(url, text, cls) {
 const mcsRoomLink = url => {const link = externalLink(url, "MCSで開く ↗", "chip chip-link mcs-open-link"); return link ? [link] : [];};
 // On a short screen the page scrolls under the patient heading. In a tall
 // window the timeline has its own scroll area below the patient background.
+// A page heading docked in the first column covers no rows above the content.
+function pageHeadingHeight() {
+  const head = $("page-head");
+  return getComputedStyle(head).gridColumnStart === "1" ? 0 : head.getBoundingClientRect().height;
+}
 function patientHeadingHeight() {
   if (document.body.classList.contains("short-directory") && getComputedStyle($("page-head")).position === "static") return 0;
   const bar = $("view-bar"), sub = $("page-sub");
   if (sub.classList.contains("pinned")) return parseFloat(getComputedStyle(sub).top) + sub.offsetHeight;
   const site = document.body.classList.contains("pin-site") ? $("site-header").offsetHeight : 0;
-  return site + $("page-head").getBoundingClientRect().height + (bar.classList.contains("pinned") ? bar.offsetHeight : 0);
+  return site + pageHeadingHeight() + (bar.classList.contains("pinned") ? bar.offsetHeight : 0);
 }
 function readingEdge(scroll) {
   if (scroll !== $("timeline-panel")) return patientHeadingHeight();
@@ -812,7 +817,7 @@ function readingAnchor() {
 function restoreReadingAnchor(anchor) {
   if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
   const focus = document.activeElement;
-  if (focus?.matches("input, select, textarea, [contenteditable]")) {
+  if (focus?.matches('input, select, textarea, [contenteditable], [data-reading-row="true"]')) {
     if ($("timeline-panel").contains(focus)) focus.scrollIntoView({block: "nearest", inline: "nearest"});
     return;
   }
@@ -1731,7 +1736,12 @@ function detailTools(row, access, info, selected) {
     info.opener?.setAttribute("aria-expanded", "false");
     info.opener = files;
     info.hidden = collapse;
-    if (collapse) {info.replaceChildren(); detailPosition(info.initialRow); return;}
+    if (collapse) {
+      info.infoReads?.cancel();
+      info.replaceChildren();
+      detailPosition(info.initialRow);
+      return;
+    }
     files.setAttribute("aria-expanded", "true");
     tools.append(info);
     return showMessageInfo(row, access.request, true, null, access);
@@ -1906,8 +1916,8 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
   // A reply may finish its own lookup before its parent or thread. Keep the same reader
   // for all subsequent fetches, even in the chat feed where no patient is selected.
   const sameReader = state.detailReader = postReadGuard();
-  const signal = detailRun?.signal || null;
-  const read = (kind, params) => (sheet ? sheet.read : patientApi)(kind, params, signal);
+  const detailSignal = detailRun?.signal || null;
+  const read = (kind, params, {signal = detailSignal} = {}) => (sheet ? sheet.read : patientApi)(kind, params, signal);
   const current = sectionReads.detail.follow(() => sameReader() && linked());
   const root = row.parent_id && row.parent_available !== false ? row.parent_id : row.message_id;
   const orphan = row.parent_id && row.parent_available === false;
@@ -1925,7 +1935,7 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
     const original = section(`${orphan ? "保存済みの返信" : "元の投稿"} ${root}`);
     if (orphan) original.append(el("p", "元の投稿は未取得です。保存済みの返信を表示しています。", "state-note"));
     const info = el("div"); info.id = "message-info"; info.initialRow = row;
-    const access = {request, current, project, read, sheet, room: sheet?.room, root: source};
+    const access = {request, current, project, read, signal: detailSignal, sheet, room: sheet?.room, root: source};
     original.append(post(source, true, access.room), detailTools(source, access, info, root === row.message_id));
     const selected = row.message_id !== root ? detailReply(row, access, info, true) : null;
     // Only an explicit zero in both counts rules out a missing reply or an incomplete thread.
@@ -1979,12 +1989,13 @@ function attachmentSearchMark(entry, file, messageId, hit) {
 }
 async function showMessageInfo(row, request, withContext = true, hit = null, access = null) {
   const info = $("message-info"), project = state.project, source = row.project_id ?? project;
-  const linked = () => access ? access.current() && source === access.project :
-    project === state.project && (project == null || inCurrentChannel(source));
-  if (!info || request !== state.detailRequest || !linked()) return;
-  const read = access?.read || api;
-  const token = info.infoToken = (info.infoToken || 0) + 1;
-  const current = () => request === state.detailRequest && linked() && token === info.infoToken && !info.hidden;
+  const linked = () => request === state.detailRequest && (access ? access.current() && source === access.project :
+    project === state.project && (project == null || inCurrentChannel(source)));
+  if (!info || !linked()) return;
+  // Files and context follow the same selection, including later pages and retries.
+  const reads = info.infoReads ||= panelReads(access?.signal);
+  const {current, signal} = reads.begin(() => linked() && !info.hidden);
+  const read = (kind, params) => (access?.read || api)(kind, params, {signal});
   const label = `${row.parent_id ? "返信" : "投稿"} ${row.message_id}`;
   detailPosition(row);
   const files = section(`添付 · ${label}`);
@@ -2084,7 +2095,7 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
   };
   // The timeline, thread and evidence normally include the same scoped context.
   const readContext = async () => {
-    if (!withContext) return;
+    if (!withContext || !current()) return;
     if (Array.isArray(row.patient_context)) {
       if (row.patient_context.length) info.append(contextSection(row, {foldEvidence: true}));
       return;

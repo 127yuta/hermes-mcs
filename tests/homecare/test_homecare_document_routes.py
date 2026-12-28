@@ -155,7 +155,8 @@ def test_a_document_goes_through_every_route_from_the_draft_to_a_reversed_provis
     assert show("document-versions", id=document_id) == {"versions": [{**confirmed["confirmed"], "current": True}]}
     assert show("document-provisions", id=document_id)["provisions"] == [{**handed, "reversed": True}, undone]
     [listed] = show("documents", patient_id=pid)["documents"]
-    assert listed.pop("visit_date") is None  # 一覧だけが持つ訪問の日。訪問に結んでいない文書には無い
+    assert listed.pop("visit_date") is None
+    assert listed.pop("visit_created_at") is None
     assert listed == {key: confirmed[key] for key in listed}
 
 

@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "意味解析を停止すると合格済みの患者概要が表示されなくなる問題を修正",
+  "summary": "判定先と動作モードを指定していない場合、JevまたはこのMacで品質確認に合格した患者概要は、意味解析を停止した後も表示されます。元資料と判定条件が変わらず、合格記録を確認できる場合に限ります。",
+  "upgrade": "追加の操作は不要です。判定先の指定や送信条件は変わりません。",
+  "details": [
+    "semantic.judge が未指定で semantic.mode が off のときは、停止前に自動で選ばれた判定先の条件でも、患者概要と元資料の合格記録を照合します。semantic.fact_source が shadow の場合も、自動で選ばれたJevの合格記録を確認できます。照合時にJevのAPIキーを調べたり、新たに判定したりすることはありません。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_refresh_state.py",
+    "tests/patients/test_context_quality_identity.py"
+  ],
+  "meaning_contract": "unchanged"
+}

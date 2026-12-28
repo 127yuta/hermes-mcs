@@ -1,7 +1,7 @@
 """在宅台帳の推論で渡せる項目と、用途ごとの評価報告を照合する。"""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import re
@@ -132,6 +132,22 @@ class Purpose:
                                  fields={key: kind.__name__ for key, kind in self.fields.items()}))
 
 
+def _reject_interactive(db, ids):
+    raise ValueError("bad_request")
+
+
+@dataclass(frozen=True, kw_only=True)
+class BackgroundPurpose(Purpose):
+    """A local job owns its input selection. No interactive request may supply it."""
+    prepare: Callable
+    subject: Callable = field(init=False, default_factory=lambda: _reject_interactive)
+    collect: Callable = field(init=False, default_factory=lambda: _reject_interactive)
+
+    @staticmethod
+    def caller_blocker(db, actor_context):
+        return "bad_request"
+
+
 def declarations(module):
     """Check bundled modules too, before exposing only enabled purposes."""
     direct = getattr(module, "inferences", None)
@@ -149,6 +165,11 @@ def declarations(module):
         settings.add(p.setting)
         if (p.split is not None or p.merge is not None) and not (callable(p.split) and callable(p.merge)):
             raise ValueError(f"{code} requires both split and merge")
+        if isinstance(p, BackgroundPurpose):
+            spec = module.inference_contracts.get(code)
+            if (not callable(p.prepare) or p.cloud_read is not None
+                    or spec is None or spec.corpus is None):
+                raise ValueError(f"{code} requires a local background job and a pinned corpus")
         if p.cloud_read is not None:
             switch = module.settings.get(code + ".cloud", {})
             if (not callable(p.cloud_read) or switch.get("type") != "bool"

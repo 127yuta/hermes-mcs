@@ -1300,12 +1300,12 @@ def _quality_scope(st):
     if ledger.db.in_transaction:
         raise RuntimeError("patient_summary_transaction_active")
     st.key = semantic_jev.api_key()
-    if cloud_policy.stopped(ledger) and not semantic_policy.local_judge(cfg.get("semantic", {}), key_present=bool(st.key)):
+    st.scfg, errors = semantic_policy.semantic_config(cfg, key_present=bool(st.key))
+    st.judge_local = semantic_policy.local_judge(st.scfg)
+    if cloud_policy.stopped(ledger) and not st.judge_local:
         _note("cloud_stopped")
         return "deferred", None   # `cloud-llm stop` also stops sends to Jev without sticking after resume
     st.cloud_key = cloud_policy.selected_key(extract_llm.HOME, cfg)
-    st.scfg, errors = semantic_policy.semantic_config(cfg, key_present=bool(st.key))
-    st.judge_local = semantic_policy.local_judge(st.scfg)
     route = st.quality_route or patient_context_refresh_state._route(cfg, pid)
     # A locally produced artifact (a local fallback or a local route) has optional quality checks.
     local_quality = bool(isinstance(base_meta, dict) and not base_meta.get('provider')

@@ -2,13 +2,15 @@
 
 **一人の暮らしに、まちで寄り添う。**　「まちそい」は「まち」と「寄り添い」を合わせた名前です。
 
-在宅医療や介護に携わる職員が、MedicalCareStation（MCS）の連絡を患者ごとに読み、訪問の準備や申し送りに使うアプリです。投稿・返信・添付は事業所のMacに保存します。
+在宅医療に携わる薬局の職員が、MedicalCareStation（MCS）の連絡を患者ごとに読み、訪問の準備や申し送りに使うアプリです。投稿・返信・添付は薬局のMacに保存します。
 
 **[体験版](#demo)** · [利用者マニュアル](docs/guides/manual/README.md) · [導入](#quickstart) · [更新](#upgrade) · [スマホ](#mobile) · [機能](#features)
 
 <a name="screens"></a>
 
 ![まちそいのチャット。全患者の新着、選んだ患者の投稿、残薬の報告と処方の経過を左から順に表示](docs/screenshots/careboard/chat.png)
+
+[画面例50枚](docs/screenshots/careboard/README.md)は、架空のデータを使ってv1.5.2で撮影しました。v1.5.3では一部のボタン名や配置が変わります。
 
 <a name="demo"></a>
 
@@ -20,7 +22,7 @@
 
 Claude CodeやCodexを使う方は「[インストールするためのプロンプトを作る](docs/guides/manual/README.md#インストールするためのプロンプトを作る)」を開いてください。Macの状況を選ぶと、そのまま貼り付けられる依頼文ができます。
 
-> AIエージェントで導入・更新・復旧する場合は、最初に [docs/guides/AGENT_START.md](docs/guides/AGENT_START.md)（[raw](https://raw.githubusercontent.com/127yuta/hermes-mcs/main/docs/guides/AGENT_START.md)）を読んでください。
+> AIエージェントで導入・更新・復旧する場合は、最初に [docs/guides/AGENT_START.md](docs/guides/AGENT_START.md)（[raw](https://raw.githubusercontent.com/127yuta/machisoi/main/docs/guides/AGENT_START.md)）を読んでください。
 
 <a name="homecare"></a>
 
@@ -197,7 +199,9 @@ MCSに届いたこの依頼を例に、訪問前の確認から申し送りま�
 
 ![13時30分の訪問。朝3包、夕1包の残薬を確認してメモを入力したところ。未保存の状態](docs/screenshots/careboard/visit-record.png)
 
-事業所で「訪問の報告書に新しい様式を使う」を有効にすると、確定した訪問記録の「この訪問の文書」から、宛先ごとの報告書をまとめて下書きできます。初期設定では従来の様式を使います。
+患者の「報告書」で「＋ 訪問の報告書を作る」を押し、確定した訪問記録を選びます。PCでは左で入力すると、右半分の書面に変更が反映されます。画面が狭いときは「書面プレビューを開く」を押します。プレビューを開いても、確定や送信は行いません。
+
+初期設定では宛先ごとに1通ずつ作ります。管理者が事業所の設定で「訪問の報告書に新しい様式を使う」を有効にしたら、画面を更新してください。同じ画面で複数の宛先の下書きをまとめて作れます。以前の報告書は元の様式で開きます。
 
 </details>
 
@@ -209,7 +213,7 @@ MCSに届いたこの依頼を例に、訪問前の確認から申し送りま�
 
 ### 外出先で調べる・引き継ぐ
 
-- [全体検索](docs/guides/LOCAL_CHAT.md#全体検索で記録を探す)で「残薬」を探すと、種類ごとに結果が並びます。この例で投稿だけを読むには、「5種類を展開」から「MCS投稿」を選びます。
+- [全体検索](docs/guides/LOCAL_CHAT.md#全体検索で記録を探す)で「残薬」を探すと、種類ごとに結果が並びます。投稿だけを読むには「MCS投稿」を選びます。種類が折りたたまれているときは、先に「5種類を展開」など、種類の数が付いたボタンを押します。
 - スマホでは「＋」、パソコンでは「連絡・タスク」から連絡やタスクを作れます。連絡の共有先の初期値は「事業所全体」です。表示中の患者は自動では入りません。送る前に共有先と関連患者を確認してください。
 - 連絡を読んだら「確認しました」を押します。「要返答」の相談への対応を終えたら「解決済みにする」を選びます。交代時には「シフト申し送り」で残っている仕事を確認できます。
 
@@ -236,17 +240,24 @@ MCSに届いたこの依頼を例に、訪問前の確認から申し送りま�
 | 計画と報告をまとめる | 薬学的管理指導計画、訪問記録、医師・ケアマネジャーへの報告を台帳で扱います。確定前の計画書には「下書き」と入ります |
 | 在宅協力薬局と連携する | 利用状態、代行案件、月次精算、実績報告を管理します。職員が患者と対応付けた部屋の定型投稿だけを患者情報や案件に反映します。共用の部屋や未確認の部屋では患者未確定の記録として保存します |
 | 解析の進み具合を確認する | 管理者は「LLM稼働状況」で、投稿の解析状況、患者要約を公開した人数、ローカルとクラウドの通信結果を確認できます。[クラウドのAPIキーを登録する](docs/guides/CLOUD_LLM.md#まちそいでapiキーを登録する)と、設定に応じて患者情報の外部送信や課金が始まる場合があります |
-| 新しい版に更新する | 登録した開発者が[更新の管理](docs/guides/LOCAL_CHAT.md#画面から更新する)で、変更点と影響を確認し、更新を予約できます。始まるまでは取り消せます。職員は「システムの状態」の[システムのお知らせ](docs/guides/LOCAL_CHAT.md#システムのお知らせを読む)で予定と結果を読めます |
+| 新しい版に更新する | v1.5.3への更新は、[配信元のMacで再導入](docs/guides/UPGRADE_AGENT.md#v153-へ更新するとき)します。画面から更新できる版では、登録した開発者が[更新の管理](docs/guides/LOCAL_CHAT.md#画面から更新する)で、変更点と影響を確認し、更新を予約できます。始まるまでは取り消せます。職員は「システムの状態」の[システムのお知らせ](docs/guides/LOCAL_CHAT.md#システムのお知らせを読む)で予定と結果を読めます |
 | 職員の権限を管理する | 管理者が職員の資格・権限・在籍状態を管理します。閲覧専用の接続では台帳を編集できません |
 
 在宅台帳の保存先はこのMacの `data/homecare.db` です。操作の詳細は[まちそいと職員認証](docs/guides/LOCAL_CHAT.md)と[利用者ガイド](docs/guides/USER_GUIDE.md)を参照してください。
 
 <details>
-<summary>管理者向けの診断画面を見る</summary>
+<summary>管理者向けの設定と診断の例を見る</summary>
 
-![初期設定と診断の画面例](docs/screenshots/setup-check.png)
+配信元のMacで `mcs settings list` を実行すると、現在の設定を確認できます。たとえば、朝のまとめを既定のまま使う場合は次のように表示します。
 
-初期設定と診断の状態を確認できます。
+```text
+  朝のまとめの重複整理: on（既定）
+  静かな朝は送信を省略: on（既定）
+  朝のまとめ配信への同梱: on（既定）
+  単独の朝のまとめ通知を控える: on（既定）
+```
+
+設定に不備がないかは `mcs settings doctor`、常駐処理が動いているかは `mcs doctor --probe services` で確認します。
 
 ![signals-cliの候補表示](docs/screenshots/signals-cli.png)
 
@@ -357,18 +368,25 @@ LINE WORKSでは共有トークルームへ連続投稿し、入力や確認は�
 
 ## 初めて導入する
 
-標準は **MCS単独（standalone）で「まちそいだけで使う」** 設定です。外部通知はオフです。事業所のTailscale内で固定URLを開き、MacやiPhoneから職員ごとのパスキーでログインします。
+標準は **MCS単独（standalone）で「まちそいだけで使う」** 設定です。外部通知はオフです。このMacだけで閲覧する場合は固定URLを後から設定できます。職員ごとのログインと在宅管理台帳には、事業所のTailscale内で使う固定URLが必要です。
 
 - **配信元のMac**　macOS 13以降（Apple silicon推奨）、Xcode Command Line Tools、Homebrew、インターネット接続が必要です。
 - **空き容量**　目安は12GB以上です。メモリが32GB以上のMacでは約36GB以上を確保してください。[ローカルモデル別の必要容量](docs/guides/INSTALLATION.md#model-capacity)
-- **アカウント**　施設が利用を認めたMCSアカウントを用意します。固定URLを使う場合は[Tailscaleの準備](docs/guides/EASY_SETUP.md#1-始める前に用意するもの)も必要です。
+- **テナント種別**　現在は「薬局」のみです。**1台のMacに登録できるテナントは1つです。** 登録後はテナント種別、事業所、共有MCSアカウントを切り替えられません。
+- **アカウント**　事業所が使用を認めた共有MCSアカウントを用意します。職員は自分のパスキーでログインします。[固定URLの準備](docs/guides/EASY_SETUP.md#1-始める前に用意するもの)も確認してください。
 
 **Claude CodeやCodexに任せる場合**は「[インストールするためのプロンプトを作る](docs/guides/manual/README.md#インストールするためのプロンプトを作る)」でMacの状況を選び、依頼文をコピーしてください。パスワードや患者情報は入力しないでください。
 
-**自分で導入する場合**は、[GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)で職場が指定した版の正式公開を確認します。以下はv1.5.3の例です。導入済みの場合は[更新手順](#upgrade)へ進んでください。
+[機能ごとの質問票](docs/guides/SETUP_QUESTIONNAIRE.md)で、新規導入では21問、更新では16問に1つずつ答えられます。回答しただけでは設定を保存せず、導入や更新も実行しません。質問票を使う場合は、以下の標準例に代えて、最後に表示された事前確認・導入・初期設定のコマンドを順に使います。
+
+新規導入では**医薬品辞書**による照合が既定の選択です。初期設定で利用条件と加工方針を確認し、照合を承認すると、MCSの投稿に書かれた薬名から候補を探せます。処方や服薬記録は変わりません。
+
+導入後は、常駐版にログインした事業所全体の管理者が「事業所」→「設定」→「[導入・運用](docs/guides/SETTINGS.md)」で、参加メンバーの取得や通知、医薬品辞書などを変更できます。認証情報や通知の送り先は配信元のMacで設定します。
+
+**自分で導入する場合**は、[GitHub Releases](https://github.com/127yuta/machisoi/releases)で職場が指定した版の正式公開を確認します。以下はv1.5.3の例です。導入済みの場合は[更新手順](#upgrade)へ進んでください。
 
 ```sh
-git clone --branch v1.5.3 https://github.com/127yuta/hermes-mcs.git ~/hermes-mcs &&
+git clone --branch v1.5.3 https://github.com/127yuta/machisoi.git ~/hermes-mcs &&
   cd ~/hermes-mcs &&
   git tag --list --points-at HEAD
 ```
@@ -386,7 +404,7 @@ sh scripts/mcs install --mode standalone
 ```
 
 1. 固定URLを使うなら「1」（推奨）を選びます。MacにTailscaleがなければHomebrewで自動インストールします。「2」を選ぶと後から設定できます。
-2. 「まちそいだけで使う」を選び、専用ChromeでMCSにログインします。
+2. 初期設定で「まちそいだけで使う」を選びます。MCSの参加メンバーの事業所と職種は、未設定なら取得します。取得しない場合は[初回ログイン前にオフで保存](docs/guides/SETUP_QUESTIONNAIRE.md#他職種情報を取得しない場合)し、設定を確認してから専用ChromeでMCSにログインします。
 3. 固定URLを使う場合は、配信元のMacをTailscaleに接続します。公開される端末名などを確認して有効にし、最初のテナント管理者が個人端末で氏名とパスキーを登録します。中断した場合は `~/.local/bin/mcs setup accounts` で続けられます。
 4. `~/.local/bin/mcs setup postinstall` で導入結果を確認します。固定URLは `~/.local/bin/mcs setup remote --url` で表示してブックマークします。
 
@@ -400,13 +418,15 @@ sh scripts/mcs install --mode standalone
 
 ## v1.5.3へ更新する
 
-[GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)でv1.5.3の正式公開を確認し、[現在の版に合う更新手順](docs/guides/UPGRADE_AGENT.md#v153-へ更新するとき)を開きます。
+[GitHub Releases](https://github.com/127yuta/machisoi/releases)でv1.5.3の正式公開を確認し、[現在の版に合う更新手順](docs/guides/UPGRADE_AGENT.md#v153-へ更新するとき)を開きます。
 
-1. [更新前の設定](docs/guides/UPGRADE_AGENT.md#更新前に確認する設定)と[バックアップ](docs/guides/BACKUP.md)を確認します。手動で起動したまちそいは終了してください。
-2. **MCS単独で使っている場合は、Macで更新します。** Slackを使っていなくても、接続用のソフトウェアを入れ直すため、v1.5.2からの更新は画面で予約できません。Hermes連携のv1.5.2で更新ボタンが表示された場合、登録した開発者は導入先の了承を得て[画面から更新を予約](docs/guides/LOCAL_CHAT.md#画面から更新する)できます。予約済みならMacで重ねて更新しないでください。
-3. Macから更新する場合は、現在の導入形態と更新計画を確認します。v1.5.3以降の更新ツールで開始すると、導入済みの独立復旧ツールを[更新前に照合](docs/guides/UPGRADE_AGENT.md#recovery-before-update)します。適用前に、停止する処理と再導入の有無を確認し、担当者の承認を得てください。
+GitHubのリポジトリ名は `machisoi` に変わりました。旧版で公開版を確認できないときは[取得元を確認](docs/guides/UPGRADE_AGENT.md#repository-rename)します。導入済みのフォルダー名と台帳の場所はそのまま使えます。
+
+1. [更新前の設定](docs/guides/UPGRADE_AGENT.md#更新前に確認する設定)と[バックアップ](docs/guides/BACKUP.md)を確認します。手動で起動したまちそいは終了してください。 MCSの参加メンバーの取得を止めたい場合は、[更新前にオフで保存](docs/guides/SETUP_QUESTIONNAIRE.md#他職種情報を取得しない場合)します。保存済みのオフは引き継ぎます。
+2. **v1.5.2からv1.5.3へは、Macで更新します。** インストーラーも変わるため、MCS単独とHermes連携のどちらでも再導入が必要です。画面からは予約できません。別の版を[予約済み](docs/guides/LOCAL_CHAT.md#画面から更新する)なら、結果が分かるまで更新を重ねないでください。
+3. 現在の導入形態と更新計画を確認します。v1.5.3以降の更新ツールで開始すると、導入済みの独立復旧ツールを[更新前に照合](docs/guides/UPGRADE_AGENT.md#recovery-before-update)します。適用前に、停止する処理と再導入の有無を確認し、担当者の承認を得てください。
 4. 独立復旧ツールを使っていて、通常の更新で古い版が残る場合は、管理担当者が承認を得て[復旧ツールを再導入](docs/guides/UPGRADE_AGENT.md#recovery-tool-153)します。前回の除外設定を維持し、`--no-services` を付けます。更新時に復旧ツールも再導入した場合は繰り返しません。
-5. [更新後の稼働](docs/guides/UPGRADE_AGENT.md#6-後処理と検証)を確かめます。直近7日の緊急の印は、最初の集計で根拠を確認できたものだけが残ります。印がなくても、必要な連絡は原文で確認してください。
+5. [更新後の稼働](docs/guides/UPGRADE_AGENT.md#6-後処理と検証)を確かめます。直近7日の緊急の印は、最初の集計で根拠を確認できたものだけが残ります。印がなくても、必要な連絡は原文で確認してください。 更新だけで薬局が新たに登録されることはありません。未登録の場合は、管理担当者が[初回登録の条件](docs/guides/INSTALLATION.md#薬局と台帳の初回登録)を確認します。
 
 v1.5.1以前から更新する場合は、[v1.5.2で変わった設定や再解析の条件](docs/guides/UPGRADE_AGENT.md#v152-へ更新するとき)も確認します。v1.1.2以前からは直接更新できません。
 
@@ -435,7 +455,7 @@ v1.5.1以前から更新する場合は、[v1.5.2で変わった設定や再解�
 外部AIの利用は任意です。TypeSafe Jev、Anthropic、OpenAIには、患者名を含み得る本文や文脈を**匿名化せずに送ります**。[クラウドLLMの設定](docs/guides/CLOUD_LLM.md)で送信対象と費用上限を確認してください。
 
 - **MCS投稿の送信先**　新規導入では施設の確認記録に含めたサービスだけを使います。確認制度の導入前から使っている環境では、確認記録がなくてもキーと設定に応じて自動で使います
-- **保存済みの投稿**　AnthropicかOpenAIの送信が有効で、期間予算か、全体と提供元別の日額・月額上限がある間は、[投稿の初回抽出・再抽出と意味解析の未処理分](docs/guides/CLOUD_LLM.md#stored-post-extraction)も既定で送ります。`semantic.judge=local` の間は意味解析とその要約を新たに送りません。投稿の抽出は別の設定です
+- **保存済みの投稿**　AnthropicかOpenAIの送信が有効で、期間予算か、全体と提供元別の日額・月額上限がある間は、[投稿の初回抽出・再抽出](docs/guides/CLOUD_LLM.md#stored-post-extraction)も既定で送ります。意味解析の未処理分と要約を新たに送るのは、判定先がJevの場合だけです。`semantic.judge=local` を指定した場合と、`semantic.judge`・`semantic.mode` を両方省略してJevキーがない場合は、このMacで判定します
 - **提供元の切り替え**　`provider=auto` では新しい処理を利用可能な提供元へ振り分けます。認証・支払いの停止、提供元ごとの上限、一時的な障害があればもう一方へ切り替えます。合計の上限は共通です
 - **在宅台帳の推論**　標準ではローカルで実行します。クラウドへはAPIキーの登録だけでは送らず、[送信モード・経路・用途ごとの設定と評価の承認](docs/specs/homecare-local-inference.md#台帳からクラウドを選ぶ条件cloud-1)が必要です。評価の合格基準が未登録のため、台帳のクラウド推論は現在有効にできません。電話番号、住所の番地以下、連絡先のメモ、入り方のメモ、NSIPS由来の処方は送りません
 
@@ -456,7 +476,7 @@ v1.5.1以前から更新する場合は、[v1.5.2で変わった設定や再解�
 
 <!-- BEGIN GENERATED:release -->
 
-対象版 **v1.5.3**。[今回の変更と更新時の注意](docs/releases/v1.5.3/changelog-1.5.3.md) · [全変更履歴](CHANGELOG.md) · [GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)
+対象版 **v1.5.3**。[今回の変更と更新時の注意](docs/releases/v1.5.3/changelog-1.5.3.md) · [全変更履歴](CHANGELOG.md) · [GitHub Releases](https://github.com/127yuta/machisoi/releases)
 
 <!-- END GENERATED:release -->
 

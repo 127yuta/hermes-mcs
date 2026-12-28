@@ -13,7 +13,7 @@ from semantic_policy import (KIND_DRAIN_RUN, KIND_FACT_PROJ,
                              KIND_LOOP, KIND_LOOP_EVENT,
                              KIND_PLAN, KIND_USAGE,
                              SCHED_KIND,
-                             runtime_config)
+                             local_judge, runtime_config)
 
 from semantic_summary_stages import (
     _why,
@@ -171,7 +171,7 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                     ledger, load_config() if cfg_path is None else load_config(cfg_path),
                     job, runtime.job_deadline(scfg, deadline), current, cloud_transport,
                     local_fallback=local_llm_fn if not cloud_only else None,
-                    fallback_current=fallback_current, restart_facts=True))
+                    fallback_current=fallback_current, restart_facts=True, local_only=local_judge(scfg)))
                 if cloud_only and cloud is None:
                     raise runtime.LLMNotSent("cloud_scope_or_budget")
                 if cloud is not None:
@@ -187,14 +187,15 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                             return cloud(prompt, **kwargs)
                         except runtime.LLMNotSent as error:
                             stage = getattr(error, "stage", None)
-                            unsent = (stage in UNSENT_HOLD_STAGES
-                                      or getattr(error, "unsent", False) is True)
+                            prior_send = getattr(error, "prior_send", False) is True
+                            unsent = not prior_send and (stage in UNSENT_HOLD_STAGES
+                                                        or getattr(error, "unsent", False) is True)
                             # A hand-over protects existing receipts, but only
                             # its explicit unsent mark can release the slot.
                             presend_stage = (stage in semantic_transport._PRESEND_REFUSAL_STAGES
                                              and stage != "cloud_superseded_local")
                             admission = isinstance(stage, str) and stage.startswith("llm_admission:")
-                            presend_refusal = (getattr(error, "prior_send", False) is not True
+                            presend_refusal = (not prior_send
                                                and (unsent or presend_stage or admission))
                             stopped = getattr(error, "send_stopped", False) is True
                             send_stop = getattr(error, "send_stop", None)

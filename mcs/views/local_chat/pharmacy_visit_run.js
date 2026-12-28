@@ -1,4 +1,17 @@
 "use strict";
+// A focused field must stay in its own pane when the visit switches to a narrow layout.
+const PHARMACY_VISIT_LAYOUT = {
+  className: "visit-run-pharmacy",
+  panes: [["events", "到着・受取"], ["rx", "処方"], ["notes", "聞き取り"]],
+  defaultPane: "rx",
+  paneForTarget(target) {
+    if (target?.closest(".visit-run-side")) return "events";
+    // The save result and its retry button are shared by prescriptions and notes.
+    if (!target?.closest(".visit-run-main") || target.closest(".record-check-status")) return undefined;
+    return target.closest(".visit-run-rx") ? "rx" : "notes";
+  },
+};
+
 // Server episodes own progress. A step can be visited without asserting that an event took place.
 async function pharmacyVisitRun(row, current, stop) {
   if (!row.kind.startsWith("pharmacy.")) return null;
@@ -11,14 +24,14 @@ async function pharmacyVisitRun(row, current, stop) {
   const phase = () => run.episode?.phase || "planned";
   if (["cancelled", "visit_finished"].includes(phase())) throw new Error();
   const opened = phase();
-  const versions = () => ({visit: row.visit_id, expected_visit_version: row.version,
-    expected_episode_version: run.episode?.version ?? null});
+  const versions = () => pharmacyRunVersions(row, run.episode);
   const depart = () => ["planned", "blocked"].includes(phase());
   const options = () => el("div", null, "visit-run-options");
   const button = (label, onclick) => el("button", label, "button", {type: "button", onclick});
   const message = el("p", "", "record-result", {role: "status"});
   const accompany = options(), receipt = options(), arrival = options(), follow = options(), gaps = options();
-  const ixNotice = el("section", null, "rx-visit-instruction-changes", {"aria-label": "追加指示の変更・確認事項", hidden: true});
+  const ixNotice = el("section", null, "rx-visit-instruction-changes record-result",
+    {"aria-label": "追加指示の変更・確認事項", hidden: true});
   // Going along with a house call and receiving a prescription happen during the visit, in no fixed order.
   // Their headings show the latest answers next to the arrival action.
   const fold = title => {
@@ -64,26 +77,21 @@ async function pharmacyVisitRun(row, current, stop) {
   function summary() {
     const names = {entry: "入力", dispensing: "調剤・監査", delivery: "配達", drug_history: "薬歴", report: "報告書"};
     const states = {none: ["なし", "muted"], open: ["まだ", ""], done: ["済み", "done"], blocked: ["中断", "warn"]};
-    // A report ID can refer to either form. The visit record identifies the right visit in both cases.
+    // Report numbers can overlap. Open the visit, never an untyped report number.
     const history = run.followup.find(item => item.kind === "drug_history");
     const workTarget = {...params, date: row.visit_date, time: row.start_time, created: row.created_at, current: careRangeGuard()};
     const register = section => pharmacyOpenRegister(workTarget, section);
-    const record = documents => {
+    const record = () => {
       if (history?.ids?.length !== 1) return register("records");
       return openRegisterSearchHit({source: "records", patient_id: row.patient_id, record_id: history.ids[0]}, "records",
-        {caption: "この訪問の記録", documentsForVisit: documents ? row.visit_id : null, workTarget});
+        {caption: "この訪問の記録", workTarget});
     };
     const orders = run.followup.find(item => item.kind === "dispensing")?.ids;
     const open = {entry: () => register("prescriptions"),
       dispensing: () => setScreen("pharmacy.dispensing", {...params, workTarget,
         order: orders?.length === 1 ? orders[0] : null}),
       delivery: () => openVisitTasks(row),
-      drug_history: () => record(false), report: () => {
-        const kind = "pharmacy.visit_report";
-        const existing = run.followup.some(item => item.kind === "report" && item.ids.length);
-        if (documentOpener(kind) || (existing && hc.meta?.documents?.[kind])) return record(true);
-        return register("reports");
-      }};
+      drug_history: record, report: () => register("reports")};
     follow.replaceChildren();
     for (const item of run.followup) {
       const parts = [el("span", names[item.kind]), chip(...states[item.state])];
@@ -93,28 +101,13 @@ async function pharmacyVisitRun(row, current, stop) {
     }
     gaps.replaceChildren();
     if (!missing(run.missing) && finishButton) finishButton.disabled = false;
-    const sheet = run.instruction_changes?.visit_sheet || run.instruction_changes;
-    const ixItems = Array.isArray(sheet?.items) ? sheet.items : [];
-    const blocked = Array.isArray(run.blocked_reasons) ? run.blocked_reasons
-      : Array.isArray(run.instruction_changes?.dispensing_board?.blocking_reasons)
-      ? run.instruction_changes.dispensing_board.blocking_reasons : [];
-    if (ixItems.length || blocked.length) {
-      const list = el("ul", null, "rx-ix-changes-list",
-        ...ixItems.map(item => el("li", null, "",
-          chip(item.check_required || item.unconfirmed ? "要確認" : "変更あり", "warn"),
-          el("span", item.summary || `${item.label || item.kind}`))),
-        ...blocked.map(item => el("li", null, "hc-caution",
-          chip("確認待ち", "warn"),
-          el("span", typeof item === "string" ? item : (item.summary || `${item.label || item.kind || "追加指示"}：${item.reason || "要確認"}`)))));
-      ixNotice.replaceChildren(
-        el("h4", "追加指示の変更・確認事項"),
-        list,
-        button("処方で確認する", () => explainPatientScope(ixNotice, row.patient_id) || register("prescriptions")),
-      );
-      ixNotice.hidden = false;
-    } else {
-      ixNotice.replaceChildren();
-      ixNotice.hidden = true;
+    const ix = rxWorkInstructionNotice(run, "visit_sheet");
+    ixNotice.hidden = !ix.items.length;
+    ixNotice.replaceChildren();
+    if (ix.items.length) {
+      ixNotice.append(el("h4", "追加指示の変更・確認事項"), rxWorkInstructionList(ix, workTarget),
+        rxWorkInstructionSource(ix, workTarget) ||
+        button("処方で確認する", () => explainPatientScope(ixNotice, row.patient_id) || register("prescriptions")));
     }
   }
   function draw() {
@@ -163,12 +156,12 @@ async function pharmacyVisitRun(row, current, stop) {
     busy = true;
     sending = new Promise(resolve => {settle = resolve;});
     ++turn;
-    const body = {...versions(), ...values};
     message.textContent = "保存しています…";
     const section = message.closest(".visit-run-stage");
     section.setAttribute("aria-busy", "true");
     section.inert = true;
     try {
+      const body = {...versions(), ...values};
       const saved = await hcPost("pharmacy/visit-run." + op, body, {quiet: true,
         verify: data => matches(data.run, body.expected_visit_version) && data.run.supported &&
           data.run.episode?.version > (body.expected_episode_version ?? 0) &&
@@ -195,9 +188,11 @@ async function pharmacyVisitRun(row, current, stop) {
       after?.();
     } catch (error) {
       if (!current()) return;
-      const text = "保存できていません。" + error.message;
-      if (["version_conflict", "outcome_unknown", "not_found"].includes(error.code)) stop(text);
-      else {
+      const text = error.code === "outcome_unknown" ? error.message : "保存できていません。" + error.message;
+      if (["version_conflict", "outcome_unknown", "not_found"].includes(error.code)) {
+        message.textContent = "";
+        stop(text);
+      } else {
         message.textContent = text;
         // On a phone the button at the foot can be a full screen below this line.
         message.scrollIntoView?.({block: "center"});
@@ -277,14 +272,7 @@ async function pharmacyVisitRun(row, current, stop) {
     initial: ["onsite", "departed"].includes(phase()) ? "onsite" : "prepare",
     depart, departNow: after => write("progress", {to: "departed"}, after),
     next: slot => slot === "prepare" ? depart() ? "出発を記録して訪問中へ" : "訪問中へ" : null,
-    className: "visit-run-pharmacy",
-    panes: [["events", "到着・受取"], ["rx", "処方"], ["notes", "聞き取り"]],
-    defaultPane: "rx",
-    paneForTarget(target) {
-      if (target?.closest(".visit-run-events")) return "events";
-      if (target?.closest(".visit-run-extras")) return "notes";
-      return "rx";
-    },
+    ...PHARMACY_VISIT_LAYOUT,
     stage(slot, go) {
       navigate = go;
       if (slot === "onsite") return el("div", null, "visit-run-events", ixNotice, arrival, joining.box, receiving.box);
@@ -303,6 +291,8 @@ async function pharmacyVisitRun(row, current, stop) {
       return local.slice(0, 10) === row.visit_date ? {actual_start_time: local.slice(11, 16)} : {};
     },
     shown(slot, section) {
+      // The narrow layout hides the arrival pane when the prescription or notes are selected.
+      if (slot === "onsite") section.prepend(ixNotice);
       message.remove();
       section.prepend(message);
       if (slot === "followup") summary();

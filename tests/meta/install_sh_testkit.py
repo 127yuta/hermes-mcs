@@ -533,6 +533,11 @@ else:
     index = sys.argv.index('-c')
     code = sys.argv[index + 1]
     sys.argv = ['-c', *sys.argv[index + 2:]]
+    if 'mcs_runtime.sqlite_wal_safe' in code:
+        # Run the production rule on the stub interpreter's reported version,
+        # not the SQLite linked to the test runner.
+        import sqlite3
+        sqlite3.sqlite_version_info = tuple(map(int, os.environ.get('STUB_APP_SQLITE', '3.51.3').split('.')))
 exec(compile(code, '<installer-runtime-check>', 'exec'))
 """)
     env = {k: v for k, v in os.environ.items()

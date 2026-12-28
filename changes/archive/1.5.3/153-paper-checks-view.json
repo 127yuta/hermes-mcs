@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "調剤ボードから開く処方の版と、訂正後の照合状態を正しく表示",
+  "summary": "調剤ボードから「処方登録」に移る間に処方の版が変わった場合は、自動で開かずに表示の更新を案内します。処方の確認画面と履歴では、紙の原指示と登録処方のそれぞれについて、分割調剤の何回目かと使用期限を確認できます。",
+  "upgrade": "追加の設定は不要です。過去の照合記録は書き換えません。",
+  "details": [
+    "調剤資料履歴を開くと一覧を読み込みます。詳細で再照合が必要と分かった資料には「要再照合」と表示し、当時の照合先と区別します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_dispensing.js",
+    "mcs/views/local_chat/pharmacy_flow.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/pharmacy_read_matches.js",
+    "mcs/views/local_chat/pharmacy_read_review.js"
+  ]
+}

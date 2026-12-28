@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {sandbox, document, content, button, settle} = require("../runtime");
-const {rxWorkspaceHarness, rxElectronicLine, rxChecked, rxOfficial, rxPreviousRecord, RX_TEST_AM} = require("../rx_support");
+const {rxWorkspaceHarness, rxElectronicLine, rxChecked, rxOfficial, rxPreviousRecord, RX_TEST_AM, RX_TEST_SKIN} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 function draft(id = "one") {
@@ -551,6 +551,126 @@ async function checkPrescriptionCode() {
   } finally {h.restore();}
 }
 
+// 211 converts the recorded 201 amount once. It never changes what the editor submits.
+async function checkPaperQuantityEquivalent() {
+  const h = rxWorkspaceHarness({readBasis: "rx_51"}), area = document.createElement("div");
+  try {
+    const item = draft("rx-211");
+    Object.assign(item, {source_kind: "rx", source_version: "11", date_basis: "issued", dispensed_on: null, checks: []});
+    const line = rxElectronicLine("合成点眼液", {form: "3", amount: "3", unit: "容器", drug_code: "690000010",
+      selection_digest: "d".repeat(64)});
+    Object.assign(line.dosage, {conversion: "250", standard_unit: "mL"});
+    Object.assign(item.record, {issued_on: "2026-12-20", lines: [line], product_units: {"1": "mL"},
+      direction_masters: {[RX_TEST_SKIN.code]: RX_TEST_SKIN}});
+    h.run("rxReadQueue")(area, [item], () => {}, () => true, 1);
+    await settle();
+    const form = area.querySelector("form"), row = form.grid.rows()[0];
+    const summary = row.querySelector(".rx-amount-summary");
+    assert.ok(row.inputs.amount.getAttribute("aria-describedby").split(" ").includes(summary.id));
+    assert.match(content(summary), /換算 1容器＝250mL.*薬価単位 750mL相当/);
+    const type = (field, text) => h.type(form, text, field);
+    type(row.inputs.drug_name, "合成別製剤");
+    assert.doesNotMatch(content(summary), /相当/);
+    button(row, "元の薬に戻す").onclick();
+    assert.match(content(summary), /750mL相当/);
+    type(row.inputs.amount, "0.000001");
+    assert.doesNotMatch(content(summary), /相当/);
+    type(row.inputs.amount, "6");
+    assert.match(content(summary), /薬価単位 1500mL相当/);
+    type(row.inputs.amount, "3");
+    type(row.more.conversion, "0.666666");
+    assert.match(content(summary), /登録時 0\.66667mL.*薬価単位 2\.00001mL相当/);
+    type(row.more.conversion, "250");
+    type(row.more.standard_unit, "g");
+    assert.doesNotMatch(content(summary), /相当/);
+    type(row.more.standard_unit, "mL");
+    type(row.inputs.potency, "2");
+    assert.doesNotMatch(content(summary), /相当/);
+    type(row.inputs.potency, "1");
+
+    // The preview carries unverified row numbers outside the three-layer comparison.
+    const registered = {present: true, source_kind: "rx", lines: [{drug_name: line.drug_name, ...line.dosage}]};
+    let unverified = [1];
+    h.writes["pharmacy/prescription.preview"] = body => {
+      const reply = rxChecked(body, {three_layer: {layers: {registered}}, unverified_products: unverified});
+      reply.data.header.issued_on_basis = "rx_51";
+      return reply;
+    };
+    h.review(() => false);
+    await submit(form);
+    const unconfirmed = h.reviews[0].controls.map(content).join("\n");
+    assert.match(unconfirmed, /薬品未照合/);
+    assert.doesNotMatch(unconfirmed, /相当/);
+    unverified = [];
+    h.review(options => options.collect ? options.collect() : true);
+    const result = {dispensed_on: null, issued_on_basis: "rx_51", read_source_kind: "rx", read_source_version: "11"};
+    h.writes["pharmacy/prescription.create"] = ({values}) => saved(values, result);
+    await submit(form);
+    await settle();
+    const shown = /全量 3容器.*換算 1容器＝250mL.*薬価単位 750mL相当/s;
+    const confirmed = h.reviews[1].controls.map(content).join("\n");
+    assert.match(confirmed, shown);
+    assert.equal(confirmed.match(/750mL相当/g).length, 2);
+    const [[, {values}]] = h.created();
+    assert.deepEqual(values.lines[0].dosage, line.dosage);
+    const history = h.run("rxReadView")(saved(values, result).data.record);
+    assert.match(content(history), shown);
+    assert.doesNotMatch(content(history), /750容器/);
+
+    const table = (fields, prep = {}, format = "") => content(h.run("rxTable")(
+      [{...line, dosage: {...line.dosage, ...fields}}], prep, format));
+    assert.match(table({amount: "0.00001", conversion: "0.00001"}), /薬価単位 0\.0000000001mL相当/);
+    assert.match(table({amount: "999999.99999", conversion: "999999.99999"}), /薬価単位 999999999980\.0000000001mL相当/);
+    const enzyme = rxElectronicLine("合成酵素顆粒", {drug_code: "610444134", unit: "g", days: 7});
+    Object.assign(enzyme.dosage, {conversion: "2", standard_unit: "20000単位"});
+    assert.match(content(h.run("rxTable")([enzyme])), /1日量 1g.*薬価単位 2 20000単位相当.*7日分/s);
+    const prn = rxElectronicLine("合成頓用薬", {form: "2", amount: "3", unit: "包", times: 5, total_quantity: 15, total_unit: "包"});
+    Object.assign(prn.dosage, {conversion: "0.5", standard_unit: "g"});
+    assert.match(content(h.run("rxTable")([prn])), /1回量 3包.*薬価単位 1\.5g相当.*総量 15包.*5回分/s);
+    for (const invalid of [{unit: ""}, {unit: "ｍＬ"}, {standard_unit: ""}, {amount: "1/2"}, {amount: "1.234567"},
+      {amount: "0"}, {conversion: ""}, {conversion: "-1"}, {conversion: "0"}, {conversion: "1000000"}]) {
+      assert.doesNotMatch(table(invalid), /相当/);
+    }
+    assert.doesNotMatch(table({}, {read_source_kind: "techo"}), /相当/);
+    assert.doesNotMatch(table({}, {product_units: {"1": "g"}}), /相当/);
+    assert.doesNotMatch(table({}, {unverified_products: [1]}), /相当/);
+    assert.doesNotMatch(table({}, {}, "full"), /相当/);
+
+    const layer = fields => ({present: true, lines: [{...line.dosage, drug_name: line.drug_name, ...fields}]});
+    const comparison = h.run("rxThreeLayerView")({layers: {paper_origin: layer({standard_unit: ""}),
+      registered: layer({amount: "6", split_current: 2, split_total: 6, days: 7}), dispensed: layer({})}});
+    const panel = key => content(comparison.querySelector('[data-layer="' + key + '"]'));
+    assert.match(panel("paper_origin"), /3容器.*単位変換係数 250/);
+    assert.doesNotMatch(panel("paper_origin"), /mL|相当/);
+    assert.match(panel("registered"), /6容器.*薬価単位 1500mL相当.*7日分.*分割 今回2／総数6/);
+    assert.doesNotMatch(panel("dispensed"), /換算|相当/);
+  } finally {h.restore();}
+}
+
+async function checkJoinedQuantityEquivalent() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const line = rxElectronicLine("合成点眼液", {form: "3", amount: "3", unit: "容器"});
+    Object.assign(line.dosage, {conversion: "250", standard_unit: "mL"});
+    const book = {position: 1, drug_name: line.drug_name, amount: "3", unit: "容器", quantity: 1, quantity_unit: "調剤"};
+    const registered = {present: true, lines: [{drug_name: line.drug_name, ...line.dosage}]};
+    for (const unverified_products of [[1], []]) {
+      const data = {lines: [line], unverified_products, three_layer: {layers: {registered, dispensed: {present: true, lines: [book]}}},
+        dispensing_link: {source: {lines: [book]}, pairs: [{source_position: 1, prescription_position: 1}], comparisons: []}};
+      const joined = h.run("rxJoinedDecision")(1, data, {read_id: "book"}, null, null, () => true, async () => data, h.run("rxEqual"));
+      const send = document.createElement("button");
+      document.body.append(...joined.evidence, send);
+      try {
+        joined.bind(send);
+        await settle();
+        const layers = content(joined.evidence.at(-1));
+        assert.match(layers, /換算 1容器＝250mL/);
+        assert.equal(layers.includes("750mL相当"), unverified_products.length === 0);
+      } finally {for (const node of [...joined.evidence, send]) node.remove();}
+    }
+  } finally {h.restore();}
+}
+
 // The paper and handbook readers share this answer key. A repeated medicine in another
 // RP is a separate line, even when the product code and name are identical.
 async function checkReadOriginLines() {
@@ -635,7 +755,135 @@ async function checkPaperReadReasonTextsAndPlacement() {
   } finally {h.restore();}
 }
 
+async function checkCorrectedPaperHeaders() {
+  const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("section");
+  document.body.append(host);
+  try {
+    const original = {issued_on: "2026-11-19", expires_on: "2026-11-22", split: {total: 3, current: 1},
+      residual_instruction: "inquiry", refill_count: 3};
+    const corrected = {...original, expires_on: "2026-11-29", split: {total: 3, current: 2},
+      residual_instruction: "reduce_inform", refill_count: 2};
+    const rx = rxPreviousRecord({paper_origin: {...corrected, version: 2, basis: "corrected"}});
+    const layer = header => ({present: true, header, lines: [{drug_name: "合成錠", days: 7}]});
+    const three_layer = {layers: {paper_origin: layer(original), registered: layer(corrected)}};
+    const compare = (view, title) => {
+      const paper = content(view.querySelector('[data-layer="paper_origin"]'));
+      const registered = content(view.querySelector('[data-layer="registered"]'));
+      assert.match(paper, /紙の原指示[\s\S]*使用期限 2026-11-22[\s\S]*3回中1回目/);
+      assert.match(paper, /残薬時指示 疑義照会の上調剤.*リフィル 総使用3回/s);
+      assert.doesNotMatch(paper, /2026-11-29|2回目|減量後情報提供|総使用2回/);
+      assert.match(registered, title);
+      assert.match(registered, /使用期限 2026-11-29[\s\S]*3回中2回目/);
+      assert.match(registered, /残薬時指示 減量後情報提供.*リフィル 総使用2回/s);
+      assert.doesNotMatch(registered, /2026-11-22|1回目|疑義照会|総使用3回/);
+    };
+    h.answers["hc/pharmacy/prescriptions"] = {items: [{...rx, three_layer}]};
+    host.append(h.run("rxReadView")(rx));
+    await settle();
+    compare(host, /登録処方（確定値）/);
+    const form = h.run("rxForm")(1, rx, () => {});
+    host.replaceChildren(form);
+    await settle();
+    h.type(form, "合成訂正", form.querySelector('[name="note"]'));
+    h.writes["pharmacy/prescription.preview"] = body => rxChecked(body, {paper_origin: corrected, three_layer});
+    h.review(() => false);
+    await submit(form);
+    compare(h.reviews[0].controls.find(node => node.className === "rx-three-layer"), /登録する処方（確認中）/);
+    assert.equal(h.updated().length, 0);
+    const incomplete = h.run("rxThreeLayerView")({layers: {paper_origin: layer(original), registered: layer({})}});
+    assert.doesNotMatch(content(incomplete.querySelector('[data-layer="registered"]')), /2026-11-22|1回目|残薬時指示|リフィル|undefined/);
+    const cleared = h.run("rxThreeLayerView")({layers: {paper_origin: layer(original),
+      registered: layer({...corrected, residual_instruction: null, refill_count: null})}});
+    assert.match(content(cleared.querySelector('[data-layer="registered"]')), /残薬時指示 登録値なし.*リフィル 登録値なし/s);
+  } finally {host.remove(); h.restore();}
+}
+
+function checkPaperRows() {
+  const h = rxWorkspaceHarness();
+  try {
+    const first = {drug_name: "合成錠Ａ", portions: ["2", "1"], portion_codes: ["A1", ""]};
+    const second = {drug_name: "合成錠Ｂ", portions: ["1", "2"], portion_codes: ["", ""]};
+    const paper_origin = {present: true, lines: [first, second, {drug_name: "合成錠Ｃ"}]};
+    const registered = {present: true, trace: {row_ids: [2, null, 1], excluded: [3]},
+      lines: [{...second, origin_position: 2, drug_name: "合成錠Ｄ"}, {drug_name: "追加薬", origin_position: null},
+        {...first, portion_codes: ["", "B2"]}]};
+    const view = h.run("rxThreeLayerView")({layers: {paper_origin, registered}});
+    const paper = content(view.querySelector('[data-layer="paper_origin"]'));
+    const reg = view.querySelector('[data-layer="registered"]');
+    assert.match(paper, /原本1行目.*合成錠Ａ.*2（時点コード A1）.*1（時点コード 空欄）/s);
+    assert.doesNotMatch(paper, /B2|合成錠Ｄ|追加薬/);
+    const rows = reg.querySelectorAll("li");
+    assert.match(content(rows[0]), /登録1行目（原本2行目）.*合成錠Ｄ.*1（時点コード 空欄）.*2（時点コード 空欄）/s);
+    assert.match(content(rows[1]), /登録2行目（追加）.*追加薬/);
+    assert.match(content(rows[2]), /登録3行目（原本1行目）.*2（時点コード 空欄）.*1（時点コード B2）/s);
+    assert.match(content(reg), /原本3行目を除外/);
+    assert.doesNotMatch(content(reg), /A1|合成錠Ｃ/);
+    const old = h.run("rxThreeLayerView")({layers: {paper_origin, registered: {...registered, trace: undefined}}});
+    const legacy = old.querySelector('[data-layer="registered"]').querySelectorAll("li");
+    assert.match(content(legacy[0]), /原本2行目/);
+    assert.doesNotMatch(content(legacy[1]), /原本|（追加）/);
+    assert.doesNotMatch(content(legacy[2]), /原本/);
+  } finally {h.restore();}
+}
+
+function checkInstructionComparison() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const line = {position: 1, drug_name: "合成注射液", amount: "10", unit: "mL"};
+    const pair = {prescription_position: 1, source_position: 1};
+    const comparisons = [{...pair, fields: {total: {status: "same", prescription: "10", source: "10"}}}];
+    const targets = [{scope: "line", number: 1}];
+    const item = {kind: "continuous_infusion", status: "different", reason: "concentration_mismatch",
+      prescribed: {targets}, dispensed: {targets}, changed_axes: ["concentration"], uncomparable_axes: ["duration"],
+      axes: {concentration: {status: "different", reason: "concentration_mismatch"},
+        duration: {status: "uncomparable", reason: "different_time_unit"}, route: {status: "same", reason: null}}};
+    const result = {status: "different", items: [item], paper_preserved: true, has_unresolved_paper: false};
+    const data = {comparisons, pairs: [pair], instruction_comparison: result};
+    const differences = h.run("rxDispensingDifferences");
+    const check = view => {
+      const warning = content(view.querySelector(".rx-reconcile-diffs"));
+      assert.match(warning, /追加指示.*持続注射.*処方1行目.*調剤1行目.*濃度 相違（濃度が異なります）/s);
+      assert.match(warning, /投与時間 比較不能（時間の単位が異なります）/);
+      assert.doesNotMatch(warning, /経路|全量/);
+      assert.match(content(view.querySelector("details")), /全量 一致.*経路 一致/s);
+      assert.doesNotMatch(content(view), /相違はありません|concentration_mismatch|different_time_unit|内部情報/);
+    };
+    check(differences({...data, instruction_comparison: {...result, book_supplements: ["内部情報"],
+      items: [{...item, prescribed: {targets, value: {note: "内部情報"}}}]}}));
+    const link = h.run("rxDispensingLinkReview")(1, {lines: [line], dispensing_link: {...data, source: {lines: [line]}}},
+      {read_id: "synthetic"}, () => true);
+    check(link.differences);
+    const layer = {present: true, lines: [line]};
+    const source = {...data, layer, read_source_id: 9, version: 2};
+    const only = {kind: "processing", status: "uncomparable", reason: "prescribed_only", prescribed: {targets},
+      dispensed: null, axes: {}, changed_axes: [], uncomparable_axes: ["presence"]};
+    const history = h.run("rxThreeLayerView")({layers: {registered: layer}, dispensing_sources: [
+      source, {...source, read_source_id: 10, instruction_comparison: {status: "uncomparable", items: [only]}}]});
+    check(history);
+    assert.match(content(history), /資料ID 9.*濃度 相違.*資料ID 10.*加工.*比較不能.*処方にのみ記載/s);
+    assert.doesNotMatch(content(history), /解除|中止/);
+    const same = {...item, status: "same", reason: null, axes: {route: {status: "same"}}, changed_axes: [], uncomparable_axes: []};
+    const render = comparison => content(differences({comparisons, instruction_comparison: comparison}));
+    assert.match(render({status: "same", items: [same]}), /相違はありません.*持続注射.*経路 一致/s);
+    assert.match(render({status: "same", items: [], has_unresolved_paper: true}), /原本.*未確認/);
+    assert.doesNotMatch(render({status: "different", items: []}), /相違はありません/);
+    assert.match(render({status: "uncomparable", items: [{...only, reason: "dispensed_only", prescribed: null,
+      dispensed: {targets: [{scope: "rp", number: 2}]}}]}), /調剤.*剤2.*手帳にのみ記載/s);
+    assert.match(render({status: "uncomparable", items: [{...only, reason: "ambiguous_target_mapping",
+      uncomparable_axes: ["targets"]}]}), /対象.*対応.*特定できません/);
+    const partial = render({...result, items: [{...item, axes: {concentration: item.axes.concentration}}]});
+    assert.match(partial, /投与時間 比較不能（原本を確認してください）/);
+    assert.doesNotMatch(partial, /相違はありません|投与時間 比較不能（濃度/);
+    assert.match(render(undefined), /相違はありません/);
+  } finally {h.restore();}
+}
+
 module.exports = [whenPharmacy(collected("1600 checkReadOriginLines", checkReadOriginLines)),
+  whenPharmacy(collected("1623 checkPaperQuantityEquivalent", checkPaperQuantityEquivalent)),
+  whenPharmacy(collected("1623 checkJoinedQuantityEquivalent", checkJoinedQuantityEquivalent)),
+  whenPharmacy(collected("1628 checkPaperRows", checkPaperRows)),
+  whenPharmacy(collected("1643 1647 checkInstructionComparison", checkInstructionComparison)),
+  whenPharmacy(collected("1626 checkCorrectedPaperHeaders", checkCorrectedPaperHeaders)),
   whenPharmacy(collected("1621 checkPaperReadReasonTextsAndPlacement", checkPaperReadReasonTextsAndPlacement)),
   whenPharmacy(collected("1608 checkParkedHandbookComparison", checkParkedHandbookComparison)),
   whenPharmacy(collected("1608 checkBookCorrectionDates", checkBookCorrectionDates)),

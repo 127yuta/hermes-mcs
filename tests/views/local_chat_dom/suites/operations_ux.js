@@ -1441,11 +1441,11 @@ async function checkElementAttributes() {
       await button(sandbox.reportDetails(draft, reportData, legacy, () => {}), "報告を確定する").onclick();
       assert.equal(Object.hasOwn(attempts[2][1], "expected_digest"), false);
       assert.equal(Object.hasOwn(attempts[2][1], "expected_visit_version"), false);
-      const live = {visit_id: 31, version: 4, visit_date: "2026-11-14", status: "done", start_time: "23:30",
+      const live = {visit_id: 31, created_at: 123, version: 4, visit_date: "2026-11-14", status: "done", start_time: "23:30",
         actual_start_time: "23:40", actual_end_time: "00:20", actual_end_next_day: 1};
       const reviewed = {...reportDoc(draft, reportName), visit: live};
       const listed = {...draft, visit_id: live.visit_id, visit_created_at: 123};
-      sandbox.api = async () => ({document: {...reviewed, visit: {...live, created_at: 123}}});
+      sandbox.api = async () => ({document: reviewed});
       assert.equal((await sandbox.readReportDocument(listed)).visit.visit_id, live.visit_id);
       for (const changed of [{visit_id: 32}, {visit_created_at: 124}]) {
         await assert.rejects(() => sandbox.readReportDocument({...listed, ...changed}), {code: "version_conflict"});
@@ -1453,7 +1453,7 @@ async function checkElementAttributes() {
       const invalid = {...reviewed, visit: {...live, version: 0}};
       sandbox.api = async () => ({document: invalid});
       await assert.rejects(() => sandbox.readReportDocument(draft), /対象の報告/);
-      const stopped = {visit_id: 31, version: 5, visit_date: "2026-11-14", status: "cancelled", start_time: "23:30"};
+      const stopped = {visit_id: 31, created_at: 123, version: 5, visit_date: "2026-11-14", status: "cancelled", start_time: "23:30"};
       let visit = live;
       sandbox.api = async () => ({document: {...reviewed, visit}});
       const priorReloads = reloads;
@@ -1474,6 +1474,7 @@ async function checkElementAttributes() {
       assert.equal(reloads, priorReloads, "only this report reloads after a change to its visit");
       await button(currentEntry, "報告を確定する").onclick();
       assert.equal(attempts.at(-1)[1].expected_visit_version, 5);
+      assert.equal(attempts.at(-1)[1].expected_visit_created_at, 123);
       assert.equal(attempts.at(-1)[1].expected_digest, reviewed.digest);
       assert.match(reviews.at(-1).fields.find(([key]) => key === "現在の訪問")[1], /中止.*第5版/);
       sandbox.hcPost = originalPost;
@@ -1946,6 +1947,9 @@ async function checkPeriodReport() {
               sections: {"利用中の患者・現在": [["利用中", 5, "人"]], "訪問予定・今日を除く": [["今後7日間", 4]]}},
     choices: {}, favorites: ["投稿・削除済みを除く"], favorite_actors: {"投稿・削除済みを除く": "合成登録者"},
     snapshot: {generation_id: "g1", generated_at: 1797000000}};
+  const meeting = "地域包括ケアに関する会議への参加";
+  payload.selected.sections["地域連携薬局"] = [[meeting, null, "回"]];
+  payload.selected.tables = {staff_load: [{staff_id: 17, visits: 26, emergency: 1, records_confirmed: 20, tasks_done: null}]};
   sandbox.api = async kind => {
     if (kind === "ops/statistics.period") return payload;
     throw new Error(`unexpected ${kind}`);
@@ -1964,6 +1968,17 @@ async function checkPeriodReport() {
   const cardOf = title => output.querySelectorAll(".card").find(node => node.querySelector("h3").textContent === title);
   const visitTds = cardOf("訪問日別の実績").querySelectorAll("tr")[1].querySelectorAll("td").map(node => node.textContent);
   assert.deepEqual(visitTds, ["10", "8", "+2"]);
+  // The staff report has four values beside the row heading. In narrow rows each needs its own label.
+  const staff = cardOf("職員別の負荷（期間内）");
+  assert.match(content(staff), /職員ID 17/);
+  const staffTable = staff.querySelector("table"), staffRow = staffTable.querySelector("tbody").querySelector("tr");
+  assert.equal(staffTable.getAttribute("role"), "table");
+  assert.equal(staffTable.getAttribute("aria-label"), "期間内の職員別負荷");
+  assert.equal(staffRow.getAttribute("role"), "row");
+  assert.equal(staffRow.querySelector("th").getAttribute("role"), "rowheader");
+  assert.deepEqual(staffRow.querySelectorAll("td").map(td => td.getAttribute("role")), ["cell", "cell", "cell", "cell"]);
+  assert.deepEqual(staff.querySelectorAll("td").map(td => [td.dataset.label, td.textContent]),
+    [["訪問件数", "26"], ["緊急対応", "1"], ["記録確定", "20"], ["タスク完了", "対象なし"]]);
   // A pinned section leads its group, ahead of the unpinned ones; the current sections render after their heading.
   const titles = () => output.querySelectorAll(".card").map(node => node.querySelector("h3").textContent);
   const lookup = output.querySelector(".stats-lookup");
@@ -1998,8 +2013,15 @@ async function checkPeriodReport() {
   assert.equal(copy.querySelectorAll("button").length, 0, "no interactive control reaches the paper");
   assert.equal(copy.querySelectorAll(".card-actions").length, 0);
   assert.match(content(copy), /訪問（件）/);
+  // A narrow preview repeats each column heading next to its value. Keep the same order as on paper.
+  const cells = cardOf("地域連携薬局").querySelectorAll("td");
+  const paper = copy.querySelectorAll(".card").find(node => node.querySelector("h3").textContent === "地域連携薬局");
+  assert.deepEqual(cells.map(td => [td.dataset.label, td.textContent]),
+    [["対象", "対象なし"], ["比較", "取得できない"], ["差", "計算できない"]]);
+  assert.deepEqual(paper.querySelectorAll("th").map(th => th.textContent), ["項目", "対象", "比較", "差", meeting + "（回）"]);
+  assert.deepEqual(paper.querySelectorAll("td").map(td => td.textContent), cells.map(td => td.textContent));
   assert.match(content(sheet), /個人の名前は出ません/);
-  assert.doesNotMatch(content(sheet), /登録: |合成登録者/);
+  assert.doesNotMatch(content(sheet), /登録: |合成登録者|職員別の負荷|職員ID 17/);
   assert.match(content(output), /登録: 合成登録者/);
   sheet.querySelectorAll("button").find(node => node.textContent === "閉じる").onclick();
   assert.equal(document.body.classList.contains("printing"), false);
@@ -2010,7 +2032,7 @@ async function checkPeriodReport() {
   assert.match(csvText, /^\uFEFF"集計期間","比較期間","分類","項目","単位","対象","比較","差"/);
   assert.match(csvText, /"訪問日別の実績","訪問","件","10","8","2"/);
   assert.match(csvText, /\r\n/);
-  assert.doesNotMatch(csvText, /合成 患者|合成 薬剤師|分類へ|合成登録者|登録: /);
+  assert.doesNotMatch(csvText, /合成 患者|合成 薬剤師|分類へ|合成登録者|登録: |職員別の負荷|職員ID 17/);
   // Small monetary differences are significant when the source reports six decimal places.
   const precision = run('el("div")');
   run("renderPeriod")(precision, {...payload,
@@ -2222,8 +2244,47 @@ async function checkAdminUx() {
   assert.match(text(head), /エラーが2件[\s\S]*構成チェック/);
   const config = sections.querySelectorAll(".card").at(-1);
   assert.deepEqual(config.querySelectorAll("dt").slice(0, 2).map(node => node.textContent), ["構成チェックのエラー", "構成チェックの警告"]);
-  assert.match(text(config), /送信せずに試すだけ（月次 \$150）/);
+  assert.match(text(config), /送信せずに試すだけ\s*月次の費用上限\s*\$150/);
   assert.doesNotMatch(text(config), /dry_run/);
+  const periodic = summary => text(run("configSummaryCard")({available: true, ...summary}, []));
+  assert.match(periodic({periodic_summary: false, periodic_summary_record_only: true}), /まとめ配信（構成）\s*記録のみ/);
+  assert.match(periodic({periodic_summary: true}), /まとめ配信（構成）\s*有効/);
+  assert.match(periodic({periodic_summary: false}), /まとめ配信（構成）\s*無効/);
+  assert.match(periodic({}), /まとめ配信（構成）\s*未確認/);
+  const cloudSummary = budget => run("configSummaryCard")({available: true, cloud_llm_budget: budget}, []);
+  const cloudCard = budget => text(cloudSummary(budget));
+  const auto = {mode: "auto", daily_cost_limit_usd: 40, monthly_cost_limit_usd: 360,
+    default_caps: ["daily_cost_limit_usd", "monthly_cost_limit_usd"]};
+  const office = run("hc");
+  const permissions = {enabled: office.enabled, resident: office.resident, readOnly: office.readOnly,
+    localAI: office.localAI, tenantAdmin: office.tenantAdmin};
+  try {
+    Object.assign(office, {enabled: true, resident: true, readOnly: false, localAI: true, tenantAdmin: true});
+    const active = cloudSummary(auto);
+    assert.deepEqual(active.querySelectorAll("dt").slice(-3).map(node => node.textContent),
+      ["クラウドLLMの設定", "日次の費用上限", "月次の費用上限"]);
+    assert.deepEqual(active.querySelectorAll("dd").slice(-3).map(node => node.textContent),
+      ["自動", "$40（既定）", "$360（既定）"]);
+    const checkCloud = active.querySelector("button");
+    assert.match(checkCloud.textContent, /LLM稼働状況/);
+    sandbox.setScreen = (key, options) => opened.push([key, options.section]);
+    checkCloud.onclick();
+    assert.deepEqual(opened.pop(), ["office", "local-ai"]);
+    assert.match(cloudCard({...auto, mode: "on", daily_cost_limit_usd: 0, monthly_cost_limit_usd: null,
+      default_caps: []}), /有効\s*日次の費用上限\s*\$0\s*月次の費用上限\s*上限なし/);
+    const off = cloudSummary({mode: "off", default_caps: [], daily_cost_limit_usd: null, monthly_cost_limit_usd: null});
+    assert.match(text(off), /クラウドLLMの設定\s*無効/);
+    assert.deepEqual(off.querySelectorAll("dd").slice(-3).map(node => node.textContent),
+      ["無効", "上限なし", "上限なし"]);
+    for (const budget of [undefined, {mode: "unknown"}, {mode: "off", daily_cost_limit_usd: null}]) {
+      assert.match(cloudCard(budget), /クラウドLLMの設定\s*未確認/);
+      assert.doesNotMatch(cloudCard(budget), /上限未設定|上限なし/);
+    }
+    office.tenantAdmin = false;
+    assert.match(cloudCard(auto), /管理者に確認/);
+    assert.doesNotMatch(cloudCard(auto), /LLM稼働状況/);
+    assert.equal(cloudSummary(auto).querySelector("button"), null);
+  } finally {Object.assign(office, permissions); sandbox.setScreen = saved.setScreen;}
   // Attachments: the original opens in a new tab, and one that cannot be opened here points to its MCS room.
   const entry = file => run("attachmentEntry")(file, 1);
   const linkOf = node => find(node, item => item.tagName === "a");

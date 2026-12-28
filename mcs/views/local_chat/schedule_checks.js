@@ -23,7 +23,7 @@ function checkRuleChoices(items) {
   return [...totals].map(([key, n]) => [key, `${checkRuleLabel(key) || "その他"}（${n}）`]);
 }
 function moduleCheckExplanation(item, data) {
-  for (const module of Object.values(hc.modules)) {
+  for (const module of hc.enabledModules()) {
     const text = module.checkExplanation?.(item, data);
     if (text) return text;
   }

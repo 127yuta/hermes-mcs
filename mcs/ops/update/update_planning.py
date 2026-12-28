@@ -55,6 +55,11 @@ from update_repository import (
 )
 
 INSTALLED_STANDALONE_UPDATE_VERSION = 2
+INSTALLED_REINSTALL_REPAIR_GUIDANCE = (
+    "復旧監視に使う Python が設定と一致するか確認できません。"
+    "再導入する場合は、担当者に docs/guides/UPGRADE_AGENT.md の復旧用 Python 修復手順を依頼し、"
+    "修復後に mcs update plan で再確認してください。"
+)
 
 
 def _installed_standalone_contract(cfg):
@@ -82,10 +87,10 @@ def _plugin_changed(tag: str, cfg: dict, *, deadline=None) -> bool:
 def planned_restarts(tag: str, cfg: dict) -> list[str]:
     """Long-running processes still holding code the update to ``tag`` changes.
 
-    apply restarts the gateway/standalone host and the LINE WORKS adapter itself
-    (update_services.restart_services); its services stage reloads the resident
-    patient workspace (a LaunchAgent, so only on a Mac), whose launchd settings
-    digest covers the code it loads."""
+    apply requests restarts for the gateway/standalone host and the LINE WORKS
+    adapter via update_services.restart_services. On a Mac, quiesce stops the
+    resident patient workspace and restart_agents calls start_care_board.
+    These are planned restarts, not confirmation that a service is running."""
     restarts = []
     if mcs_runtime.standalone(cfg) or _plugin_changed(tag, cfg):
         restarts.append("gateway")
@@ -239,6 +244,9 @@ def _plan(tag, cfg, state, current, target_sha, *, candidate: bool = False) -> d
     recovery_changed = not noop and _git(
         ["diff", "--quiet", "HEAD", tag, "--", "deployment/recovery"]
     ).returncode != 0
+    # The installed launcher also accepts an explicit --reinstall on an apply plan.
+    repair_pending = bool((reinstall or installed)
+                          and service_management.recovery_repair_pending(cfg, paths=_service_paths()))
     return {
         "route": route, "current": current,
         "target": {"tag": tag, "sha": target_sha},
@@ -254,11 +262,11 @@ def _plan(tag, cfg, state, current, target_sha, *, candidate: bool = False) -> d
         "settings_migration": migration_status,
         "provider_settings_migration": ("unverified" if "provider_settings_unverified" in blockers else
                                         "required" if bridge_needed else "none"),
-        "reinstall_requires_recovery_repair": bool(reinstall and service_management.recovery_repair_pending(cfg, paths=_service_paths())),
+        "reinstall_requires_recovery_repair": repair_pending,
         "notes": (([{"notes": "旧導入記録の選択を現在の設定に引き継ぎます。旧記録は保持します。"}]
                    if migration_status == "required" else []) if noop
                   else ([] if candidate else upgrade_notes(tag, cur_tag)))
-        + _recovery_notes(cfg, blockers, reinstall),
+        + _recovery_notes(cfg, blockers, repair_pending, bool(installed)),
     }
 
 
@@ -282,14 +290,17 @@ def _release_migration_probe(deadline):
         return 'unverified'
 
 
-def _recovery_notes(cfg, blockers, reinstall) -> list[str]:
+def _recovery_notes(cfg, blockers, repair_pending, installed=False) -> list[str]:
     """The operator step for a recovery runtime the update cannot fix itself."""
     notes = []
     if "recovery_python" not in cfg and any(b.startswith("recovery_runtime:") for b in blockers):
         notes.append("recovery_runtime — config.json の recovery_python に checkout 外の安全な"
                      " interpreter の絶対パスを設定して再実行。所有済みで停止中の watchdog は"
                      " merge 後の services が置き換えます")
-    if reinstall and service_management.recovery_repair_pending(cfg, paths=_service_paths()):
-        notes.append("recovery_python と配備済み watchdog が不一致 — apply に"
-                     " --install-arg=--no-recovery を付けます（merge 後の services が置き換えます）")
+    if repair_pending:
+        if installed:
+            notes.append(INSTALLED_REINSTALL_REPAIR_GUIDANCE)
+        else:
+            notes.append("recovery_python と配備済み watchdog が不一致 — apply に"
+                         " --install-arg=--no-recovery を付けます（merge 後の services が置き換えます）")
     return notes

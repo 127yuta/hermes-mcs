@@ -25,7 +25,11 @@ async function withRegistration(test, route = "manual", pharmacist = false) {
     record: {issued_on: "", institution: existing.institution, department: "", prescriber: "", prescription_kind: "",
       lines: [rxElectronicLine("合成錠", {selection_digest: "f".repeat(64)})], product_units: {"1": "錠"},
       direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}}, checks: []};
-  const read = route === "read";
+  const paper = route === "paper", read = route === "read" || paper;
+  if (paper) {
+    Object.assign(data, {source_kind: "rx", source_version: "11", date_basis: "issued", dispensed_on: null});
+    data.record.issued_on = day;
+  }
   let form;
   try {
     sandbox.reviewAction = reviewAction;
@@ -36,9 +40,10 @@ async function withRegistration(test, route = "manual", pharmacist = false) {
     if (route === "copy") h.answers[history] = {items: [previous], previous: [previous], more: false};
     h.writes[preview] = sent => rxChecked(sent, conflict);
     if (read) h.writes[create] = ({values}) => ({ok: true, data: {record: {...values, prescription_id: 88, version: 1,
-      entry_method: "read", dispensed_on: data.dispensed_on, issued_on_basis: "manual", read_source_kind: "techo",
-      read_source_version: "08", rp_numbers: [1]}}});
-    form = h.run("rxForm")(1, read ? data.record : null, () => {}, read ? {origin: {kind: "read", label: "お薬手帳"}, read: data} : {});
+      entry_method: "read", dispensed_on: data.dispensed_on, issued_on_basis: paper ? "rx_51" : "manual",
+      read_source_kind: data.source_kind, read_source_version: data.source_version, rp_numbers: [1]}}});
+    const origin = {kind: "read", label: paper ? "処方箋" : "お薬手帳"};
+    form = h.run("rxForm")(1, read ? data.record : null, () => {}, read ? {origin, read: data} : {});
     await settle();
     if (route === "copy") {await form.querySelector(".rx-do").onclick(); await settle();}
     h.type(form, day, form.querySelector('[name="issued_on"]'));
@@ -113,7 +118,7 @@ async function openExistingRegistration() {
     row.focus(); row.click();
     await settle();
     const view = dialogs.at(-1);
-    assert.deepEqual(h.reads.slice(before), [[history, {patient: 1, id: 21}]]);
+    assert.deepEqual(h.reads.slice(before), [[history, {patient: 1, id: 21, actor: 1}]]);
     assert.match(content(view), /見本錠A 5mg/);
     assert.equal(view.querySelector("form"), null);
     assert.equal(review.reason.value, "");
@@ -168,6 +173,17 @@ async function changedRegistration() {
 }
 
 async function registrationEvidence() {
+  await withRegistration(async ({h, open}) => {
+    h.writes[preview] = sent => rxChecked(sent, {...conflict, previous: null, comparison_state: "unreadable_targets"});
+    const review = await open();
+    assert.match(content(review.dialog), /前回の処方で指示の対象の薬を特定できないため、今回の処方と比べていません。原本を確認/);
+    assert.doesNotMatch(content(review.dialog), /比べる前回の処方はありません|変更なし/);
+    assert.equal(review.action.disabled, true);
+    review.confirm();
+    assert.equal(h.created().length, 0);
+    review.dialog.close();
+    await review.done;
+  });
   await withRegistration(async ({h, form, open, dialogs}) => {
     const matches = Array.from({length: 5}, (_, i) => ({...match, id: 21 + i, reason: "same_institution"}));
     const all = {...conflict, matches, more_matches: true, registration: {...registration, count: 7}};
@@ -184,6 +200,7 @@ async function registrationEvidence() {
     assert.match(content(review.dialog), /前回の処方の用法を読み取れないため/);
     assert.doesNotMatch(content(review.dialog), /比べる前回の処方はありません/);
     assert.match(content(review.dialog), /7件のうち5件を表示.*診療科は未確認/s);
+    assert.doesNotMatch(content(review.dialog), /同じ交付日|同日交付/);
     assert.equal(review.dialog.querySelectorAll(".rx-registration-match").length, 5);
     assert.equal(review.dialog.querySelectorAll('[name="registration_reason"]').length, 1);
     review.choose("distinct");
@@ -196,6 +213,45 @@ async function registrationEvidence() {
     await review.done;
     assert.equal(h.created().length, 0);
   });
+}
+
+async function legacyProjectionRegistration() {
+  await withRegistration(async ({h, form, open, dialogs}) => {
+    const legacy = {...match, reason: "legacy_projection_only", issued_on: "2026-12-15", read_source_kind: "rx"};
+    const checked = {header: {issued_on: day}, ...conflict, matches: [legacy]};
+    const reviewOf = data => h.run("rxRegistrationReview")(1, data, () => true);
+    for (const change of [{issued_on: ""}, {issued_on: "2026-02-30"}, {reason: "same_institution"},
+      {reason: "same_scan_legacy_projection"}, {conflict: false}, {date_basis: "dispensed"}]) {
+      assert.throws(() => reviewOf({...checked, matches: [{...legacy, ...change}]}), /照合できません/);
+    }
+    assert.throws(() => reviewOf({...checked, registration: undefined}), /照合できません/);
+    const sameDay = reviewOf({...checked, matches: [{...legacy, issued_on: day}]});
+    assert.doesNotMatch(sameDay.evidence.map(content).join(""), /別日/);
+    const trigger = h.run("rxMatchButton")(1, {record: checked.header, matches: [legacy]}, () => true);
+    form.append(trigger);
+    trigger.click();
+    assert.match(content(dialogs.at(-1)), /12\/15.*旧方式.*12\/19.*別日/s);
+    dialogs.at(-1).close();
+    h.writes[preview] = sent => {
+      const result = rxChecked(sent, {...conflict, matches: [legacy]});
+      result.data.header.issued_on_basis = "rx_51";
+      return result;
+    };
+    const review = await open();
+    assert.match(content(review.dialog), /登録済みの処方.*要確認.*12\/15.*旧方式.*12\/19.*別日/s);
+    assert.doesNotMatch(content(review.dialog), /同じ交付日|同日交付/);
+    assert.ok(review.action.disabled);
+    review.confirm();
+    assert.equal(h.created().length, 0);
+    review.choose("distinct");
+    review.confirm();
+    await review.done;
+    assert.equal(h.created().length, 1);
+    const body = h.created()[0][1];
+    assert.deepEqual(body.registration_choice, {action: "separate", reason: "distinct", review: registration.review});
+    assert.equal(body.expected_digest, digests.distinct);
+    assert.deepEqual(body.read, {id: "synthetic", row_ids: [1], excluded: []});
+  }, "paper");
 }
 
 async function registrationPeriods() {
@@ -255,6 +311,85 @@ async function referenceOnlyRegistration() {
   });
 }
 
-module.exports = [separateRegistration, openExistingRegistration, changedRegistration, registrationEvidence,
+async function laterDispensedRegistration() {
+  await withRegistration(async ({h, open}) => {
+    const later = {...match, issued_on: "2026-12-20", dispensed_on: "2026-12-20", read_source_kind: "techo",
+      reason: "later_dispensed", conflict: false};
+    h.writes[preview] = sent => rxChecked(sent, {matches: [later], more_matches: false});
+    const review = await open();
+    assert.match(content(review.dialog), /手帳から登録した処方.*処方履歴から訂正/s);
+    review.confirm();
+    assert.ok(review.dialog.open);
+    assert.equal(h.created().length, 0);
+    review.dialog.querySelector('[name="separate_prescription"]').checked = true;
+    review.confirm();
+    await review.done;
+    assert.equal(h.created().length, 1);
+  });
+}
+
+async function paperLinkSelection() {
+  const h = rxWorkspaceHarness({pharmacist: true, readBasis: "rx_51"});
+  const area = document.createElement("div");
+  document.body.append(area);
+  const draft = (id, source_kind, date, patient = "match") => ({
+    source_kind, patient, read_id: id, source_version: source_kind === "rx" ? "11" : "08", checks: [],
+    date_basis: source_kind === "rx" ? "issued" : "dispensed", dispensed_on: source_kind === "rx" ? null : date,
+    record: {issued_on: source_kind === "rx" ? date : "", institution: "合成" + id, department: "", prescriber: "",
+      prescription_kind: "", lines: [rxElectronicLine("合成錠", {selection_digest: "f".repeat(64)})],
+      product_units: {"1": "錠"}, direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}},
+  });
+  const drafts = [draft("A", "rx", "2026-12-17"), draft("B", "rx", "2026-12-17", "unknown"),
+    draft("C", "techo", "2026-12-16"), draft("D", "techo", "2026-12-18", "unknown")];
+  const queue = h.run("rxReadQueue")(area, drafts, () => {}, () => true, 1, () => {});
+  const pick = async index => {
+    area.querySelectorAll(".rx-read-select")[index].onclick(); await settle();
+    return area.querySelectorAll(".rx-workspace").find(form => !form.parentNode.hidden);
+  };
+  try {
+    h.writes[preview] = () => ({ok: false, data: {error: "version_conflict"}});
+    const first = await pick(0);
+    const select = first.querySelector(".rx-dispensing-choice");
+    select.value = "scan-0"; await select.onchange(); h.flush(); await settle();
+    assert.equal(first.querySelector(".rx-next").querySelector(".button-primary").disabled, false, "a wrong book must not expire the other draft");
+    assert.match(content(first), /交付日より前/);
+    await submit(first);
+    assert.equal(h.posts.filter(([path]) => path.endsWith(preview)).length, 0);
+    first.querySelector(".rx-read-switch").onclick();
+    const form = await pick(1);
+    const choice = form.querySelector(".rx-dispensing-choice");
+    choice.value = "scan-1"; await choice.onchange();
+    const paper = form.querySelector('[name="paper_patient_confirmed"]');
+    const book = form.querySelector('[name="patient_confirmed"]');
+    await submit(form);
+    paper.checked = true; paper.onchange();
+    await submit(form);
+    assert.equal(h.posts.filter(([path]) => path.endsWith(preview)).length, 0);
+    book.checked = true; book.onchange();
+    h.writes[preview] = () => ({ok: false, data: {error: "invalid_fields", fields: ["dispensing_link.dispensed_on"]}});
+    await submit(form);
+    assert.deepEqual(h.posts.at(-1)[1].dispensing_link, {read_id: "D", paper_patient_confirmed: true, patient_confirmed: true});
+    assert.match(content(form), /交付日より前/);
+    h.answers["hc/pharmacy/dispensing-sources"] = {items: [{patient_id: 1, read_source_id: 81, version: 3,
+      state: "pending", source_institution: "合成医院", dispensed_on: "2026-12-18"}], revision: "3", more: false};
+    choice.value = "load"; await choice.onchange();
+    choice.value = "held-81"; await choice.onchange();
+    assert.equal(form.querySelector('[name="patient_confirmed"]'), null);
+    const heldPaper = form.querySelector('[name="paper_patient_confirmed"]');
+    assert.ok(!heldPaper.checked && heldPaper !== paper);
+    const count = h.posts.length;
+    await submit(form);
+    assert.equal(h.posts.length, count);
+    heldPaper.checked = true; heldPaper.onchange();
+    h.writes[preview] = () => ({ok: false, data: {error: "version_conflict"}});
+    await submit(form);
+    assert.deepEqual(h.posts.at(-1)[1].dispensing_link, {read_source_id: 81, expected_version: 3, paper_patient_confirmed: true});
+    assert.ok(form.querySelector(".rx-next").querySelector(".button-primary").disabled, "patient or settings changes still block the entire scan");
+    assert.equal(h.created().length, 0);
+  } finally {queue.stop(); area.remove(); h.restore();}
+}
+
+module.exports = [paperLinkSelection, separateRegistration, openExistingRegistration, changedRegistration, registrationEvidence, laterDispensedRegistration,
   registrationPeriods, lateRegistrationRead, referenceOnlyRegistration]
   .map(test => whenPharmacy(collected("1610 " + test.name, test)));
+module.exports.push(whenPharmacy(collected("1627 legacyProjectionRegistration", legacyProjectionRegistration)));

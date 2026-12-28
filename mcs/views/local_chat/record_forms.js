@@ -407,9 +407,22 @@ function setFormRequirements(form, kind, keypersons, current = () => null) {
     contact.addEventListener("change", sync); sync();
     return sync;
   } else if (kind === "visit") {
-    const status = input("status");
-    if (!status) return;
-    const sync = () => requiredField(input("staff_id"), status.value === "done");
+    const status = input("status"), type = input("kind");
+    if (!status || !type) return;
+    const sync = () => {
+      requiredField(input("staff_id"), status.value === "done");
+      // Keep the recorded state readable. Changing any completed visit needs the original qualification too.
+      const source = current(), locked = source?.status === "done" && !canChangeDoneVisit(source.kind);
+      const mayComplete = canChangeDoneVisit(type.value);
+      for (const option of status.children) {
+        option.hidden = option.disabled = option.value !== status.value && (locked || option.value === "done" && !mayComplete);
+      }
+    };
+    status.classList.add("actor-restricted");
+    status.refreshActor = sync;
+    // Changing the kind can lock just this option without changing the draft's fields.
+    status.draftDynamicOption = [...status.children].find(option => option.value === "done");
+    type.addEventListener("change", sync);
     status.addEventListener("change", sync); sync();
     return sync;
   }
@@ -479,8 +492,12 @@ function canWriteQualified(needed) {
   const staff = hc.staff.find(row => row.staff_id === hc.actor);
   return canConfirmClinical() && Boolean(staff?.active && staff.qualifications?.some(code => needed.includes(code)));
 }
-// A done visit of a restricted kind (homecare_visits._require_clinical).
-function canChangeDoneVisit(kind) {return canWriteQualified(hc.meta?.done_requires?.[kind]);}
+// A stored visit keeps its clinical requirements after its module is disabled (homecare_visits._require_clinical).
+function canChangeDoneVisit(kind, performer = null) {
+  const needed = hc.meta?.done_requires?.[kind] ?? hc.meta?.known_done_requires?.[kind];
+  return canWriteQualified(needed) && (!performer || !needed?.length ||
+    Boolean(performer.qualifications?.some(code => needed.includes(code))));
+}
 function sameVisitActual(visit, values) {
   const held = visitActualValues(visit || {});
   return Object.keys(held).every(key => held[key] === values[key]);
@@ -757,7 +774,8 @@ function formValues(form, spec, prefix = "") {
 // Only a matching, versioned record can become the basis of the next edit. The series
 // creation response instead describes the generated batch; it is never an editable version.
 function saveRecord(op, body, key, current, patientId = null, matchesReview = null) {
-  return hcPost(op, body, {verify: ({record, warnings}) => {
+  return hcPost(op, body, {verify: response => {
+    const {record, warnings} = response;
     if (warnings != null && (!Array.isArray(warnings) || warnings.some(item => !item || typeof item !== "object"))) return false;
     const id = record?.[key];
     if (!Number.isSafeInteger(id) || id < 1 || (current && current[key] !== id)) return false;
@@ -776,7 +794,7 @@ function saveRecord(op, body, key, current, patientId = null, matchesReview = nu
       record.lines.length !== body.values.lines.length ||
       record.lines.some((line, index) => line?.drug_name !== body.values.lines[index].drug_name))) return false;
     if (!Number.isSafeInteger(record.version) || record.version <= (current?.version ?? 0)) return false;
-    if (matchesReview && !matchesReview(record)) return false;
+    if (matchesReview && !matchesReview(record, response)) return false;
     return patientId == null || record.patient_id === patientId;
   }});
 }
@@ -938,6 +956,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     // A successful status change clears the stored times. A failed refresh can
     // leave this editor mounted: never bring those old times back on the next edit.
     if (kind === "visit") {
+      syncRequirements?.();
       for (const key of ["request_on", "request_note", "outcome"]) {
         const input = form.querySelector(`[name="${key}"]`);
         if (input && Object.hasOwn(current, key)) input.value = current[key] ?? "";

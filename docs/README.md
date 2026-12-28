@@ -14,6 +14,7 @@
 | 初めて使う・日常の操作を知る | [利用者マニュアル](guides/manual/README.md) · [インストールするためのプロンプトを作る](guides/manual/README.md#インストールするためのプロンプトを作る) · [初めての導入・更新](guides/EASY_SETUP.md) · [利用者ガイド](guides/USER_GUIDE.md) |
 | 導入や接続を設定する | [詳細な導入手順](guides/INSTALLATION.md) · [MCS単独の導入と運用（推奨の構成）](guides/STANDALONE.md) · [LINE WORKS接続（非推奨・既存の接続向け）](guides/LINEWORKS.md) |
 | AIエージェントに新規導入を依頼する | [エージェントの入口](guides/AGENT_START.md) · [新規導入の手順](guides/SETUP_AGENT.md) · [一時フォルダから導入する場合](guides/LOCAL_AGENT_INSTALL.md) |
+| 導入・更新で必要な機能を1つずつ選ぶ | [Codex・Claude Codeと使う質問票](guides/SETUP_QUESTIONNAIRE.md) |
 | 薬局のMacで訪問・処方を記録する | [まちそい](guides/LOCAL_CHAT.md) · [訪問時の録音と要約（準備中）](guides/HOMECARE_VISIT_AUDIO.md) · [まちそいの合成デモ](guides/HOMECARE_DEMO_SCREENS.md) · [職員の予定（訪問以外）](specs/homecare-staff-events.md) |
 | 既存環境を更新・復旧する | [更新と中断時の復旧](guides/UPGRADE_AGENT.md) · [通知の個別復旧](guides/NOTIFICATION_RECOVERY.md) |
 | バックアップや端末喪失に備える | [鍵の保管と復元](guides/BACKUP.md) · [事業継続計画と停止訓練](guides/BCP.md) |
@@ -39,10 +40,11 @@
 | 推論の呼出し・保存・資源所有を調べる | [推論経路と処理結果の所有者](development/LLM_RUNTIME.md) · [在宅台帳の待ち時間の測定](development/HOMECARE_INFERENCE_MEASUREMENT.md) · [レーンと起動構成](../deployment/launchagents/README.md#3レーン構成) · [OCR・ローカル・クラウド処理の連動](specs/ocr-processing.md) |
 | 抽出・意味解析を評価する | [意味解析の評価](specs/semantic-evaluation.md) · [封印候補の評価と昇格](specs/SEALED_CANDIDATE_EVALUATION.md) · [段階導入の記録](specs/semantic-facts-v2-rollout.md) · [評価基準と資産](../evaluation/README.md) · [人手ラベルの記入手順](../evaluation/annotation-guide.md) |
 | GitHub で計画・ラベル・PR を管理する | [GitHub の使い方](development/GITHUB_WORKFLOW.md) |
+| v1.5.3 の確認範囲と次に確かめることを知る | [実機・長期観測・回答待ち](roadmap/v1.5.3-remaining.md) · [変更記録に含まれる別の版の作業](roadmap/v1.5.3-related.md) |
 | 版の開始前にコードを整備する | [版の開始前の整備](development/VERSION_MAINTENANCE.md) |
 | homecare の基盤リファクタリングの順序を確認する | [基盤リファクタリングの依存関係](development/HOMECARE_REFACTOR_DEPENDENCIES.md) |
 | 薬局の文書機能の現状と正本を確認する | [文書機能の棚卸し（A01）](development/PHARMACY_DOCUMENTS_INVENTORY_A01.md) |
-| 職種モジュールの設計案と契約の不足を確認する | [4職種の Module 宣言の設計案と、契約に足りないもの](roadmap/occupation-module-designs.md)（設計案・未実装） |
+| 職種共通の処理と薬局の機能を調べる | [端末の所属と職種モジュール](development/REPOSITORY_STRUCTURE.md#端末の所属と職種モジュール) · [4職種の Module 宣言の設計案と、契約に足りないもの](roadmap/occupation-module-designs.md)（設計案・未実装） |
 | 職種の未来像とシステムの構想、機能群の提案とタスク分解を読む | [在宅医療に関わる職種の未来と、このシステムの構想](roadmap/care-professions-future-vision.md)（2026-12-23 の記録。前半は妄想と仮説、後半は提案で、どちらも計画ではない） |
 | 職種横断の文書の種別・項目・版の契約を確認する | [在宅文書の種別・項目の共通契約](specs/homecare-document-contract.md) |
 | 文書生成の用途の検証と根拠の固定・生成セッションの束縛を確認する | [在宅文書の用途別コンテキストと根拠参照の契約](specs/homecare-document-context.md) |
@@ -58,7 +60,7 @@
 | ローカルモデルの比較を実機で受け入れる | [Strata の比較の受入（検証表・手順・記入欄）](development/STRATA_ACCEPTANCE.md) · [比較の使い方](guides/INKLING_SWITCH.md) |
 | 受入記録を報告する | [受入記録の報告様式](development/ACCEPTANCE_REPORT.md) |
 | 実機へ配置する資産を調べる | [配備資産](../deployment/README.md) · [接続アダプター](../adapters/README.md) |
-| 計画を調べる | 現在の計画の入口は [#926](https://github.com/127yuta/hermes-mcs/issues/926) とラベル `roadmap` の issue（版の割当の正本は各 issue の版ラベル）。記録は [ロードマップ](ROADMAP.md) と [roadmap/](roadmap/) |
+| 計画を調べる | 現在の計画の入口は [#926](https://github.com/127yuta/machisoi/issues/926) とラベル `roadmap` の issue（版の割当の正本は各 issue の版ラベル）。記録は [ロードマップ](ROADMAP.md) と [roadmap/](roadmap/) |
 
 ロードマップは 2026-10-19 時点の調査の記録で、個別の計画は記載された基準版・日付での判断を保持します。実装・合成検証・公開・本番反映は別の状態です。受入票に公開や配備の完了証拠が含まれるとは限りません。
 

@@ -23,6 +23,7 @@ def test_every_on_off_item_has_a_name_and_an_explanation():
 def test_recommended_values_that_follow_the_release_match_the_runtime_defaults():
     import re
     from pathlib import Path
+    import member_epoch
     import notify_cards
     import patient_context_refresh_state
     from health_recovery import _options
@@ -36,6 +37,7 @@ def test_recommended_values_that_follow_the_release_match_the_runtime_defaults()
         "extract.patient_context.publication": patient_context_refresh_state.options({})["publication"],
         "update.mode": update_mode({}),
         "auto_recovery.enabled": _options({})[0],
+        "care_team_metadata": member_epoch.enabled({}),
         "drug_info_watch": True, "stamps.enabled": True,
         "daily_digest.enabled": False, "signals.notify": False, "signals.self_reaction_response": False,
         "attachment_ocr.enabled": False, "extract.patient_state_context": False,

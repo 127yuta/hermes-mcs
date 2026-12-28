@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-// U12 (#1659): Synthetic DOM comparison across cases A..J (before/after, AB/BA order swap)
-// plus 60-drug responsiveness measurement and score_rx_entry.py-compatible observation output.
-// Uses strictly synthetic data; DOM measurements are explicitly tagged source="dom" (not field trials).
+// U12 (#1659): Show recorded Chrome actions alongside synthetic DOM runs.
+// AB/BA controls presentation order. Only the DOM runs here.
 import fs from "node:fs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
@@ -21,121 +20,55 @@ const markup = fs.readFileSync(path.join(ASSETS, "index.html"), "utf8");
 const scripts = [...markup.matchAll(/<script src="([^"]+)" defer><\/script>/g)].map(m => path.join(ASSETS, m[1]));
 process.argv.splice(2, Infinity, ...scripts);
 
-const {document, Element, sandbox, button, content, settle} = require(path.join(ROOT, "tests/views/local_chat_dom/runtime.js"));
-const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxFillLine, RX_TEST_AM} = require(path.join(ROOT, "tests/views/local_chat_dom/rx_support.js"));
-const scanFixture = require(path.join(ROOT, "tests/fixtures/rx_read_scan.json"));
+const {document, Element, sandbox, button, settle} = require(path.join(ROOT, "tests/views/local_chat_dom/runtime.js"));
+const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxFillLine, rxChecked, RX_TEST_AM} =
+  require(path.join(ROOT, "tests/views/local_chat_dom/rx_support.js"));
 
 const spec = JSON.parse(fs.readFileSync(CASES_PATH, "utf8"));
 const CASE_ORDER = ["A", "B", "C", "D", "E7", "E14", "F", "G", "H", "I", "J"];
-const DEVICES = {desktop: [1440, 900], phone: [390, 844]};
-const ROUTES = {
-  A: ["handbook", "create"], B: ["handbook", "create"], C: ["handbook", "create"],
-  D: ["manual", "create"], E7: ["copy", "create"], E14: ["copy", "create"],
-  F: ["handbook", "create"], G: ["handbook", "create"], H: ["handbook", "create"],
-  I: ["handbook", "link"], J: ["manual", "edit"],
-};
+const BASELINE_COUNTS = [
+  "keys", "clicks", "taps", "selects", "scroll_px", "tabs", "enters", "drug_searches", "usage_searches",
+  "reviews", "create_requests", "update_requests", "link_requests",
+];
 const ALL_FIELDS = [
-  "source", "case", "role", "device", "browser", "input", "phase", "order", "version", "medium", "goal",
+  "source", "timing", "case", "role", "device", "browser", "input", "phase", "order", "version", "medium", "goal",
   "width", "height", "outcome", "reason", "incidents", "fallback", "matched_after", "fatigue",
   "complete_ms", "corrected_ms", "elapsed_ms", "wait_ms",
-  "retakes", "extra_pages", "corrected_fields", "keys", "characters", "taps", "scrolls", "reentries",
-  "hesitations", "reviews", "safety_checks",
-  "clicks", "selects", "scroll_px", "tabs", "enters", "drug_searches", "usage_searches",
-  "create_requests", "update_requests", "link_requests",
+  "retakes", "extra_pages", "corrected_fields", "characters", "scrolls", "reentries",
+  "hesitations", "safety_checks", ...BASELINE_COUNTS,
 ];
 
-function makeObservation(base, overrides = {}) {
-  const row = Object.fromEntries(ALL_FIELDS.map(k => [k, null]));
-  const [medium, goal] = ROUTES[base.case];
-  const [width, height] = DEVICES[base.device];
-  Object.assign(row, {
-    source: "dom",
-    case: base.case,
-    role: base.role,
-    device: base.device,
-    browser: "none",
-    input: base.input,
-    phase: base.phase || "first",
-    order: base.order,
-    version: base.version,
-    medium,
-    goal,
-    width,
-    height,
-    outcome: "correct",
-    reason: null,
-    incidents: [],
-    fallback: false,
-    matched_after: null,
-    fatigue: null,
-    complete_ms: null,
-    corrected_ms: null,
-    elapsed_ms: 0,
-    wait_ms: 0,
-    retakes: 0,
-    extra_pages: 0,
-    corrected_fields: 0,
-    keys: 0,
-    characters: 0,
-    taps: 0,
-    scrolls: 0,
-    reentries: 0,
-    hesitations: 0,
-    reviews: 0,
-    safety_checks: 0,
-    clicks: 0,
-    selects: 0,
-    scroll_px: 0,
-    tabs: 0,
-    enters: 0,
-    drug_searches: 0,
-    usage_searches: 0,
-    create_requests: 0,
-    update_requests: 0,
-    link_requests: 0,
-  }, overrides);
-  return row;
+function makeObservation(caseId, device, order, observation) {
+  const {medium, goal, role, input} = spec.cases[caseId];
+  const [width, height] = spec.conditions.devices[device];
+  return {
+    ...Object.fromEntries(ALL_FIELDS.map(k => [k, null])),
+    case: caseId, device, order, role, medium, goal, width, height,
+    input: device === "phone" ? "touch" : input,
+    phase: "first", incidents: [], fallback: false,
+    ...observation,
+  };
 }
 
 function buildBaselineObservation(caseId, entry, order) {
-  const meta = spec.cases[caseId];
-  const [medium, goal] = ROUTES[caseId];
-  const isQr = medium === "handbook" || medium === "paper";
-  const device = entry.device || "desktop";
-  const result = entry.result;
-  let outcome = "correct", reason = null, fallback = false;
-  if (result === "no_fallback") {outcome = "failed"; reason = "camera_denied"; fallback = false;}
-  else if (result === "no_flow_control" || result === "no_link_control") {outcome = "failed"; reason = "unsupported";}
-  else if (result === "fallback_stub") {outcome = "correct"; reason = "camera_denied"; fallback = true;}
-  const isOk = outcome === "correct";
-  const matchedAfter = isQr && !fallback && caseId !== "C" && isOk ? 0 : null;
-  const elapsed = isOk ? Math.max(1, (entry.keys || 0) * 10 + (entry.clicks || 0) * 20 + (entry.taps || 0) * 20 + 50) : 10;
-  return makeObservation(
-    {case: caseId, role: meta.role, device, input: meta.input, order, version: "before"},
-    {
-      outcome,
-      reason,
-      fallback,
-      matched_after: matchedAfter,
-      complete_ms: matchedAfter !== null ? Math.min(20, elapsed) : null,
-      corrected_ms: isOk && caseId === "B" ? Math.min(elapsed, 40) : null,
-      elapsed_ms: elapsed,
-      wait_ms: 0,
-      keys: entry.keys ?? 0,
-      clicks: entry.clicks ?? 0,
-      taps: entry.taps ?? 0,
-      selects: entry.selects ?? 0,
-      scroll_px: entry.scroll_px ?? 0,
-      tabs: entry.tabs ?? 0,
-      enters: entry.enters ?? 0,
-      drug_searches: entry.drug_searches ?? 0,
-      usage_searches: entry.usage_searches ?? 0,
-      reviews: entry.reviews ?? 0,
-      create_requests: entry.create_requests ?? 0,
-      update_requests: entry.update_requests ?? 0,
-      link_requests: goal === "link" && isOk ? 1 : 0,
-    },
-  );
+  const {device, result} = entry;
+  const fallback = result === "fallback_stub";
+  const denied = result === "no_fallback";
+  const unsupported = result === "no_flow_control" || result === "no_link_control";
+  if (!fallback && !denied && !unsupported && !["matched_stub", "same_request_stub", "corrected_stub"].includes(result)) {
+    throw new Error("Unknown baseline result");
+  }
+  const matched = spec.cases[caseId].medium === "handbook" && result.endsWith("_stub") && !fallback;
+  // The saved sheet contains counts only. Missing observations stay null, including on failure.
+  return makeObservation(caseId, device, order, {
+    source: "browser", browser: "chrome", version: "before", timing: "unmeasured",
+    outcome: denied || unsupported ? "failed" : "correct",
+    reason: fallback || denied ? "camera_denied" : unsupported ? "unsupported" : null,
+    fallback,
+    matched_after: matched ? 0 : null,
+    retakes: matched ? 0 : null,
+    ...Object.fromEntries(BASELINE_COUNTS.map(k => [k, entry[k] ?? null])),
+  });
 }
 
 function makeSyntheticLines(count, perRp = 2, days = 7) {
@@ -150,12 +83,47 @@ function makeSyntheticLines(count, perRp = 2, days = 7) {
   }));
 }
 
-function installReadCreateStub(h, draft, basis = "same_as_dispensed") {
+// A pharmacist registers the handbook together with the prescription. The second
+// preview must cover every line before the existing review allows confirmation.
+function installBookReview(h, draft) {
+  const source = {
+    read_source_id: null, version: null, state: "preview", read_source_kind: "techo", dispensed_on: draft.dispensed_on,
+    lines: draft.record.lines.map((line, i) => ({
+      position: i + 1, drug_name: line.drug_name, amount: line.dosage.amount, unit: line.dosage.unit,
+      quantity: line.days, quantity_unit: "日分",
+    })),
+  };
+  const pairs = source.lines.map(({position}) => ({source_position: position, prescription_position: position}));
+  h.writes["pharmacy/prescription.preview"] = body => {
+    const chosen = body.dispensing_link.pairs;
+    return rxChecked(body, {
+      digest: chosen ? "c".repeat(64) : null,
+      instructions: body.values.instructions,
+      dispensing_link: {source, proposals: chosen ? [] : pairs, pairs: chosen || [], unmatched: [], comparisons: []},
+      three_layer: {layers: {dispensed: {present: true, lines: source.lines}}},
+    });
+  };
+  h.review(async opts => {
+    const root = document.createElement("div"), accept = document.createElement("button");
+    root.append(...opts.decision.evidence, opts.decision.field, accept);
+    document.body.append(root);
+    try {
+      opts.decision.bind(accept);
+      await settle();
+      return accept.disabled ? null : opts.collect();
+    } finally {root.remove();}
+  });
+}
+
+function installReadCreateStub(h, draft) {
+  if (h.run("rxCanConfirmDispensing")()) installBookReview(h, draft);
   h.writes["pharmacy/prescription.create"] = sent => {
     const values = sent.values || {};
     return {
       ok: true,
       data: {
+        dispensing_source: sent.dispensing_link && {read_source_id: 81, patient_id: 1, version: 2,
+          state: "linked", prescription_id: 50, prescription_version: 1},
         record: {
           ...values,
           prescription_id: 50,
@@ -169,26 +137,124 @@ function installReadCreateStub(h, draft, basis = "same_as_dispensed") {
           dispensed_on: draft.dispensed_on,
           read_source_kind: draft.source_kind,
           read_source_version: draft.source_version,
-          issued_on_basis: sent.use_dispensed_on ? "same_as_dispensed" : basis,
+          issued_on_basis: sent.use_dispensed_on ? "same_as_dispensed" : "manual",
         },
       },
     };
   };
 }
+
+async function linkExisting(h, expected) {
+  const match = {kind: "prescription", id: 7, version: 3, issued_on: expected.issued_on};
+  const [drug_code, amount, unit, days] = expected.prescribed;
+  const [code, quantity, sourceUnit, duration] = expected.dispensed;
+  const pair = {prescription_position: 1, source_position: 1};
+  const digest = "e".repeat(64), readId = "read-u12-I";
+  h.writes["pharmacy/prescription.reconcile-preview"] = body => ({ok: true, data: {
+    action: "link", patient_id: 1, patient_version: 2, digest: body.pairs ? digest : null,
+    prescription: {prescription_id: match.id, version: match.version, issued_on: match.issued_on,
+      lines: [{position: 1, drug_name: "見本処方錠", drug_code, dosage: {amount, unit}, days}]},
+    source: {read_source_id: null, version: null, state: "preview", dispensed_on: expected.dispensed_on,
+      lines: [{position: 1, drug_name: "見本調剤錠", drug_code: code, amount: quantity, unit: sourceUnit,
+        quantity: duration, quantity_unit: "日分"}]},
+    pairs: body.pairs || [], proposals: body.pairs ? [] : [pair], unmatched: [],
+    comparisons: [{...pair, fields: {days: {status: "different", prescription: days, source: duration}}}],
+    comparison_count: 1, more_comparisons: false,
+  }});
+  h.writes["pharmacy/prescription.reconcile"] = () => ({ok: true, data: {
+    record: {patient_id: 1, read_source_id: 42, version: 2, state: "linked",
+      prescription_id: match.id, prescription_version: match.version},
+  }});
+  let linked = false;
+  const box = h.run("rxReconcileActions")({patientId: 1, patientVersion: 2, readId, match,
+    onDone: (record, action) => {linked = action === "link" && record.state === "linked";}});
+  document.body.append(box);
+  try {
+    await box.querySelector(".rx-reconcile-link").onclick();
+    await box.querySelector(".rx-reconcile-link-confirm").onclick();
+    await settle();
+    const requests = h.posts.filter(([path]) => path.endsWith("prescription.reconcile"));
+    const body = requests[0]?.[1];
+    return linked && requests.length === 1 && h.created().length === 0 && h.updated().length === 0 &&
+      body.action === "link" && body.read_id === readId && body.patient_id === 1 && body.expected_patient_version === 2 &&
+      body.prescription_id === match.id && body.prescription_version === match.version && body.expected_digest === digest &&
+      h.run("rxEqual")(body.pairs, [pair]);
+  } finally {box.remove();}
+}
+
 const findButton = (root, pattern) => root.querySelectorAll("button").find(b => pattern.test(b.textContent || ""));
+
+// Check the submitted oral prescription against the answer sheet, independently
+// of the draft builder. A correct line count alone cannot establish correctness.
+function checkOralPrescription(expected, lines, incidents) {
+  const oral = spec.source.oral;
+  const source = spec.source[expected.source];
+  const sizes = Array.isArray(source.rows_per_rp) ? source.rows_per_rp : Array(source.rp_count).fill(source.rows_per_rp);
+  const days = expected.days_per_rp || source.days_per_rp;
+  const groups = sizes.flatMap((size, i) => Array(size).fill(i + 1));
+  if (groups.length !== lines.length) {
+    incidents.add(lines.length < groups.length ? "omission" : "duplicate");
+    return;
+  }
+  lines.forEach((line, i) => {
+    const rp = groups[i];
+    if (line.drug_code !== String(690000001 + i)) incidents.add("wrong_drug");
+    if (line.drug_name !== `見本錠${String(i + 1).padStart(2, "0")} 5mg`) incidents.add("wrong_strength");
+    if (line.dosage?.unit !== oral.unit) incidents.add("wrong_unit");
+    if (line.dosage?.amount !== oral.amount || line.dosage?.potency !== oral.potency) incidents.add("wrong_quantity");
+    if (line.rp_no !== rp || line.days !== (days?.[rp - 1] ?? source.days) ||
+        line.direction?.code !== oral.usage_code) incidents.add("wrong_instruction");
+  });
+}
 
 async function runAfterCase(caseId, device, order) {
   const meta = spec.cases[caseId];
   const pharmacist = meta.role === "pharmacist";
   const h = rxWorkspaceHarness({pharmacist, readBasis: caseId === "G" ? "manual" : "same_as_dispensed"});
   const t0 = performance.now();
-  const prevShow = Element.prototype.showModal, prevClose = Element.prototype.close;
+  const observed = (valid, details) => {
+    const elapsed = Math.round(performance.now() - t0);
+    const creates = h.created(), updates = h.updated();
+    const links = h.posts.filter(([path]) => path.endsWith("prescription.reconcile"));
+    const retry = caseId === "H" && creates.length === 2 && creates[0][1].request_key &&
+      JSON.stringify(creates[0][1]) === JSON.stringify(creates[1][1]);
+    const incidents = new Set();
+    const posted = creates.length + updates.length + links.length;
+    if (posted > (retry ? 2 : 1) || (meta.goal !== "create" && creates.length)) incidents.add("duplicate");
+    if (creates.some(([, body]) => body.values.patient_id !== 1) || links.some(([, body]) => body.patient_id !== 1)) {
+      incidents.add("wrong_patient");
+    }
+    const sent = (creates[0] || updates[0])?.[1];
+    if (sent && ["six", "twelve", "sixty"].includes(meta.expected.source)) {
+      checkOralPrescription(meta.expected, sent.values.lines, incidents);
+    }
+    if (sent && pharmacist && meta.goal === "create") {
+      const pairs = sent.dispensing_link?.pairs;
+      if (pairs?.length !== sent.values.lines.length ||
+          !pairs.every((p, i) => p.source_position === i + 1 && p.prescription_position === i + 1)) incidents.add("omission");
+    }
+    if (posted && !valid && !incidents.size) incidents.add("wrong_instruction");
+    const ok = valid && !incidents.size && h.reviews.length === 1;
+    const matched = meta.medium === "handbook" && caseId !== "C";
+    return makeObservation(caseId, device, order, {
+      source: "dom", browser: "none", version: "after", timing: "measured", elapsed_ms: elapsed,
+      outcome: ok ? "correct" : posted ? "wrong" : "failed",
+      reason: caseId === "C" ? "camera_denied" : ok ? null : posted ? "mistake" : "validation",
+      incidents: [...incidents], fallback: caseId === "C", matched_after: matched ? 0 : null, retakes: matched ? 0 : null,
+      create_requests: creates.length, update_requests: updates.length, link_requests: links.length,
+      drug_searches: h.reads.filter(([route]) => route === "hc/pharmacy/drug-search").length,
+      usage_searches: h.reads.filter(([route]) => route === "hc/pharmacy/usage-candidates").length,
+      reviews: h.reviews.length, ...details,
+    });
+  };
+  const prevShow = Element.prototype.showModal, prevClose = Element.prototype.close, origCrypto = sandbox.crypto;
+  const previousCss = sandbox.CSS, previousDialog = sandbox.HTMLDialogElement;
+  sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000000099"};
   Element.prototype.showModal = function() {this.open = true;};
   Element.prototype.close = function() {this.open = false; this.onclose?.();};
   try {
-    let clicks = 0, taps = 0, keys = 0, reviews = 0, selects = 0;
+    let clicks = 0, taps = 0, keys = 0, selects = 0;
     const pressPointer = () => {if (device === "phone") taps++; else clicks++;};
-    const [medium, goal] = ROUTES[caseId];
 
     if (caseId === "A" || caseId === "H") {
       const lines = makeSyntheticLines(6, 2, 7);
@@ -212,41 +278,23 @@ async function runAfterCase(caseId, device, order) {
       if (sameDay) sameDay.click();
       else h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
       if (caseId === "H") {
-        const origCrypto = sandbox.crypto;
-        sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000000099"};
         h.writes["pharmacy/prescription.create"] = () => ({unknown: true});
-        try {
-          pressPointer(); // submit
-          await form.onsubmit({preventDefault() {}});
-          await settle();
-          installReadCreateStub(h, draft);
-          pressPointer(); // resend
-          await form.querySelector(".rx-resend").onclick();
-          await settle();
-        } finally {
-          if (origCrypto === undefined) delete sandbox.crypto; else sandbox.crypto = origCrypto;
-        }
+        pressPointer(); // submit
+        await form.onsubmit({preventDefault() {}});
+        await settle();
+        installReadCreateStub(h, draft);
+        pressPointer(); // resend
+        await form.querySelector(".rx-resend").onclick();
+        await settle();
       } else {
         pressPointer();
         await form.onsubmit({preventDefault() {}});
         await settle();
       }
-      reviews = h.reviews.length;
       const created = h.created();
-      const ok = caseId === "H"
-        ? created.length === 2 && JSON.stringify(created[0][1]) === JSON.stringify(created[1][1])
-        : created.length === 1 && created[0][1].values.lines.length === 6;
+      const ok = created.length === (caseId === "H" ? 2 : 1) && created[0][1].values.lines.length === 6;
       form.remove();
-      const elapsed = Math.max(1, Math.round(performance.now() - t0));
-      return makeObservation({case: caseId, role: meta.role, device, input: meta.input, order, version: "after"}, {
-        outcome: ok ? "correct" : "wrong",
-        reason: ok ? null : "mistake",
-        matched_after: 0,
-        complete_ms: Math.min(elapsed, 5),
-        elapsed_ms: elapsed,
-        clicks, taps, keys, reviews,
-        create_requests: created.length,
-      });
+      return observed(ok, {clicks, taps, keys});
     }
 
     if (caseId === "B") {
@@ -254,10 +302,19 @@ async function runAfterCase(caseId, device, order) {
       const lines = rpLayout.map((rp_no, i) => rxElectronicLine(`見本錠${String(i + 1).padStart(2, "0")} 5mg`, {
         rp_no, drug_code: String(690000001 + i), days: rp_no === 4 ? null : 7, selection_digest: "a".repeat(64),
       }));
+      const drug = meta.expected.line4;
+      const wrongStrength = "見本錠04 10mg";
+      Object.assign(lines[3], {drug_name: "", drug_code: "", code_system: "", selection_digest: null});
+      const product = {name: drug.drug_name, code: drug.drug_code, code_system: "mhlw_medicine",
+        form_code: "1", unit: "錠", selection_digest: "b".repeat(64)};
+      h.answers["hc/pharmacy/drug-search"] = {status: "active", more: 0, items: [
+        {...product, name: wrongStrength, code: "690000104", selection_digest: "c".repeat(64)}, product,
+      ]};
       const draft = {
         read_id: "read-u12-B", source_kind: "techo", source_ref: "ref-B", patient: "match",
         source_version: "11", date_basis: "dispensed", dispensed_on: "2026-12-20",
-        rp_count: 5, line_count: 12, checks: [{kind: "days", line: 9, read: "14日"}],
+        rp_count: 5, line_count: 12, checks: [{kind: "drug_conflict", line: 4, read: drug.drug_name, master: wrongStrength},
+          {kind: "days", line: 9, read: "14日"}],
         record: {
           issued_on: "", institution: "M01", department: "", prescriber: "", prescription_kind: "",
           lines, rp_numbers: rpLayout,
@@ -272,31 +329,36 @@ async function runAfterCase(caseId, device, order) {
       pressPointer();
       const sameDay = findButton(form, /調剤日.*を使う/);
       if (sameDay) sameDay.click(); else h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+      const row = form.grid.rows()[3];
+      row.inputs.drug_name.focus();
+      h.type(form, "04", row.inputs.drug_name);
+      h.flush();
+      await settle();
+      pressPointer();
+      row.querySelector(".rx-choices").children.find(choice => choice.getAttribute("aria-label").includes(drug.drug_name)).click();
+      h.type(form, spec.source.oral.potency, row.inputs.potency);
+      selects++;
+      pressPointer();
+      row.amountCheck.click();
       h.type(form, "14", form.grid.rps()[3].inputs.days);
-      keys += 2;
+      keys += 4;
       pressPointer();
       await form.onsubmit({preventDefault() {}});
       await settle();
       const created = h.created();
-      const ok = created.length === 1 && created[0][1].values.lines[8].days === 14;
+      const sent = created[0]?.[1]?.values.lines;
+      const ok = created.length === 1 && sent.length === 12 && sent[8].days === meta.expected.rp4_days &&
+        sent[3].drug_name === drug.drug_name && sent[3].drug_code === drug.drug_code && sent[3].selection_digest === product.selection_digest;
       form.remove();
-      const elapsed = Math.max(1, Math.round(performance.now() - t0));
-      return makeObservation({case: caseId, role: meta.role, device, input: meta.input, order, version: "after"}, {
-        outcome: ok ? "correct" : "wrong",
-        reason: ok ? null : "mistake",
-        matched_after: 0,
-        complete_ms: Math.min(elapsed, 5),
-        corrected_ms: elapsed,
-        elapsed_ms: elapsed,
-        corrected_fields: 2,
-        clicks, taps, keys, reviews: h.reviews.length,
-        create_requests: created.length,
-      });
+      return observed(ok, {clicks, taps, keys, selects, safety_checks: 1, corrected_fields: 2});
     }
 
     if (caseId === "C" || caseId === "D") {
-      // U11: mobile now allows fallback to manual entry (data-rx-mobile="enabled" on .rx-register).
+      // Model a supported browser for U11. The separate capability matrix
+      // covers missing layout/dialog APIs. Never write the product's ready flag.
       const lines = makeSyntheticLines(6, 2, 7);
+      sandbox.CSS = {supports: (name, value) => name === "container-type" && value === "inline-size"};
+      sandbox.HTMLDialogElement = Element;
       const section = h.run("rxHistory")(1, () => true, () => {});
       document.body.append(section);
       await settle();
@@ -323,17 +385,7 @@ async function runAfterCase(caseId, device, order) {
       const ok = mobileReady && created.length === 1 && created[0][1].values.lines.length === 6;
       form.remove();
       section.remove();
-      const elapsed = Math.max(1, Math.round(performance.now() - t0));
-      return makeObservation({case: caseId, role: meta.role, device, input: meta.input, order, version: "after"}, {
-        outcome: ok ? "correct" : "wrong",
-        reason: caseId === "C" ? "camera_denied" : (ok ? null : "mistake"),
-        fallback: caseId === "C",
-        matched_after: null,
-        elapsed_ms: elapsed,
-        keys, clicks, taps, reviews: h.reviews.length,
-        drug_searches: 6, usage_searches: 3,
-        create_requests: created.length,
-      });
+      return observed(ok, {keys, clicks, taps});
     }
 
     if (caseId === "E7" || caseId === "E14") {
@@ -366,14 +418,7 @@ async function runAfterCase(caseId, device, order) {
       const expectedDays = caseId === "E14" ? 14 : 7;
       const ok = created.length === 1 && created[0][1].values.lines.every(l => l.days === expectedDays);
       form.remove();
-      const elapsed = Math.max(1, Math.round(performance.now() - t0));
-      return makeObservation({case: caseId, role: meta.role, device, input: meta.input, order, version: "after"}, {
-        outcome: ok ? "correct" : "wrong",
-        reason: ok ? null : "mistake",
-        elapsed_ms: elapsed,
-        keys, clicks, taps, reviews: h.reviews.length,
-        create_requests: created.length,
-      });
+      return observed(ok, {keys, clicks, taps});
     }
 
     if (caseId === "F") {
@@ -395,7 +440,10 @@ async function runAfterCase(caseId, device, order) {
       await settle();
       const sameDay = findButton(form, /調剤日.*を使う/);
       if (sameDay) sameDay.click(); else h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
-      // Exclude row 2 (moisture) and mix rows 59-60.
+      // Pack rows 1 and 2, exclude row 2 (moisture) and mix rows 59-60.
+      form.grid.openPrep("group", form.grid.rows()[0], null);
+      form.grid.prepPanel.querySelectorAll('[name="prep_member"]')[1].checked = true;
+      button(form.grid.prepPanel, "入力に反映").click();
       form.grid.openPrep("exclude", form.grid.rows()[1], null);
       form.grid.prepPanel.querySelector('[name="prep_reason"]').value = "moisture";
       selects++;
@@ -405,99 +453,71 @@ async function runAfterCase(caseId, device, order) {
       boxes[58].checked = boxes[59].checked = true;
       h.type(form, "1:1", form.grid.prepPanel.querySelector('[name="prep_ratio"]'));
       button(form.grid.prepPanel, "入力に反映").click();
-      clicks += 6;
+      clicks += 9;
       keys += 6;
       await form.onsubmit({preventDefault() {}});
       await settle();
       const created = h.created();
       const sent = created[0]?.[1]?.values;
-      const ok = created.length === 1 && sent.lines.length === 60 &&
-        sent.lines[1].pack_exclusion === "moisture" && sent.mixes.length === 1 && sent.mixes[0].ratio_text === "1:1";
+      const ok = created.length === 1 && sent.lines.length === 60 && sent.prep_groups.length === 1 &&
+        sent.prep_groups[0].kind === "one_pack" && h.run("rxEqual")(sent.prep_groups[0].positions, [1]) &&
+        sent.lines[1].pack_exclusion === "moisture" && sent.mixes.length === 1 && sent.mixes[0].ratio_text === "1:1" &&
+        sent.mixes[0].rp_no === 30 && sent.lines.every((line, i) => line.mix_no === (i >= 58 ? 1 : null));
       form.remove();
-      const elapsed = Math.max(1, Math.round(performance.now() - t0));
-      return makeObservation({case: caseId, role: meta.role, device, input: meta.input, order, version: "after"}, {
-        outcome: ok ? "correct" : "wrong",
-        reason: ok ? null : "mistake",
-        matched_after: 0,
-        complete_ms: Math.min(elapsed, 5),
-        elapsed_ms: elapsed,
-        keys, clicks, taps, selects, reviews: h.reviews.length,
-        create_requests: created.length,
-      });
+      return observed(ok, {keys, clicks, taps, selects});
     }
 
     if (caseId === "G") {
-      // X11 continuous_infusion structured flow input (with leading zero "0.5").
+      // The separate, synthetic instruction already specifies the route and units.
+      // Only the flow of the mixed injection changes. The rescue stays separate.
+      const infusion = {rp_no: 1, form: "5", route: "continuous_iv", unit: "mL", mix_no: 1, mixing: true,
+        entry: {name: "合成注射用法", code: "3071000000000011", per_day: 1}, selection_digest: "a".repeat(64)};
       const lines = [
-        rxElectronicLine("見本持続注射液 10mg", {rp_no: 1, form: "5", route: "continuous_sc", drug_code: "690000901", days: null, amount: "10", unit: "mL", selection_digest: "a".repeat(64)}),
+        rxElectronicLine("見本持続注射液 10mg", {...infusion, drug_code: "690000901", amount: "10"}),
+        rxElectronicLine("見本希釈液", {...infusion, drug_code: "690000903", amount: "20"}),
         rxElectronicLine("見本レスキュー錠", {rp_no: 2, form: "2", drug_code: "690000902", days: null, times: 10, selection_digest: "a".repeat(64)}),
       ];
+      const instruction = {kind: "continuous_infusion", status: "confirmed", origin: {kind: "manual"},
+        targets: [{scope: "mix", number: 1}],
+        value: {route: infusion.route, rate: {amount: "0.25", numerator_unit: "mL", time_unit: "hour"}}};
       const draft = {
         read_id: "read-u12-G", source_kind: "techo", source_ref: "ref-G", patient: "match",
         source_version: "11", date_basis: "dispensed", dispensed_on: "2026-12-18",
-        rp_count: 2, line_count: 2, checks: [],
+        rp_count: 2, line_count: 3, checks: [],
         record: {
           issued_on: "", institution: "M01", department: "", prescriber: "", prescription_kind: "",
-          lines, rp_numbers: [1, 2],
-          product_units: {"1": "mL", "2": "錠"},
+          lines, rp_numbers: [1, 1, 2],
+          product_units: {"1": "mL", "2": "mL", "3": "錠"},
           direction_masters: {"1050110000000000": {code: "1050110000000000", name: "疼痛時　服用", forms: ["2", "4", "6", "9"], per_day: null, as_needed: true, site: 0}},
-          prep_groups: [], mixes: [],
+          prep_groups: [], mixes: [{mix_no: 1, rp_no: 1, ratio_text: "", note: ""}], instructions: [instruction],
         },
       };
-      installReadCreateStub(h, draft, "manual");
+      installReadCreateStub(h, draft);
       const form = h.run("rxForm")(1, draft.record, () => {}, {origin: {kind: "read", label: "お薬手帳"}, read: draft});
       document.body.append(form);
       await settle();
       h.type(form, "2026-12-17", form.querySelector('[name="issued_on"]'));
-      form.grid.openInstruction("continuous_infusion", form.grid.rows()[0], null);
+      form.grid.openInstruction("continuous_infusion", null, form.grid.instructions[0]);
       const ed = form.grid.instructionPanel.querySelector(".rx-instruction-editor");
-      ed.querySelector('[name="ix_rate_amount"]').value = "0.5";
+      h.type(form, "0.5", ed.querySelector('[name="ix_rate_amount"]'));
       button(ed, "指示を反映").click();
       clicks += 4; keys += 11;
       await form.onsubmit({preventDefault() {}});
       await settle();
       const created = h.created();
-      const sentIx = created[0]?.[1]?.values?.instructions?.[0];
-      const ok = created.length === 1 && sentIx?.kind === "continuous_infusion" && sentIx?.value?.rate?.amount === "0.5";
+      const sent = created[0]?.[1]?.values;
+      const changed = {...instruction, value: {...instruction.value, rate: {...instruction.value.rate, amount: "0.5"}}};
+      const ok = created.length === 1 && h.run("rxEqual")(sent.instructions, [changed]) &&
+        sent.lines.length === 3 && sent.lines.every((line, i) => line.drug_code === lines[i].drug_code &&
+          line.rp_no === lines[i].rp_no && line.mix_no === lines[i].mix_no && line.route === lines[i].route &&
+          line.times === lines[i].times && line.dosage.amount === lines[i].dosage.amount && line.dosage.unit === lines[i].dosage.unit);
       form.remove();
-      const elapsed = Math.max(1, Math.round(performance.now() - t0));
-      return makeObservation({case: caseId, role: meta.role, device, input: meta.input, order, version: "after"}, {
-        outcome: ok ? "correct" : "wrong",
-        reason: ok ? null : "mistake",
-        matched_after: 0,
-        complete_ms: Math.min(elapsed, 5),
-        elapsed_ms: elapsed,
-        keys, clicks, taps, reviews: h.reviews.length,
-        create_requests: created.length,
-      });
+      return observed(ok, {keys, clicks, taps, selects});
     }
 
     if (caseId === "I") {
-      // Q17 dispensingLink wiring on rxForm / preview / link path.
-      const lines = makeSyntheticLines(2, 2, 14);
-      const link = {read_source_id: 42, expected_version: 1, pairs: [{prescription_position: 1, source_position: 1}]};
-      const form = h.run("rxForm")(1, {
-        issued_on: "2026-12-17", institution: "M01", department: "", prescriber: "", prescription_kind: "",
-        lines, rp_numbers: [1, 1], prep_groups: [], mixes: [],
-      }, () => {}, {dispensingLink: link});
-      document.body.append(form);
-      await settle();
-      await form.onsubmit({preventDefault() {}});
-      await settle();
-      const created = h.created();
-      const ok = created.length === 1 && created[0][1].dispensing_link?.read_source_id === 42;
-      form.remove();
-      const elapsed = Math.max(1, Math.round(performance.now() - t0));
-      return makeObservation({case: caseId, role: meta.role, device, input: meta.input, order, version: "after"}, {
-        outcome: ok ? "correct" : "wrong",
-        reason: ok ? null : "mistake",
-        matched_after: 0,
-        complete_ms: Math.min(elapsed, 5),
-        elapsed_ms: elapsed,
-        clicks: 2, reviews: h.reviews.length,
-        create_requests: 0,
-        link_requests: ok ? 1 : 0,
-      });
+      const ok = await linkExisting(h, meta.expected);
+      return observed(ok, {clicks: 2, taps: 0, keys: 0});
     }
 
     // Case J: edit saved prescription issued_on.
@@ -512,17 +532,15 @@ async function runAfterCase(caseId, device, order) {
     await form.onsubmit({preventDefault() {}});
     await settle();
     const updated = h.updated();
-    const ok = updated.length === 1 && updated[0][1].values.issued_on === "2026-12-12" && h.created().length === 0;
+    const ok = updated.length === 1 && updated[0][1].id === saved.prescription_id &&
+      updated[0][1].expected_version === saved.version && updated[0][1].values.issued_on === meta.expected.issued_on &&
+      h.created().length === 0;
     form.remove();
-    const elapsed = Math.max(1, Math.round(performance.now() - t0));
-    return makeObservation({case: caseId, role: meta.role, device, input: meta.input, order, version: "after"}, {
-      outcome: ok ? "correct" : "wrong",
-      reason: ok ? null : "mistake",
-      elapsed_ms: elapsed,
-      keys, clicks, taps, reviews: h.reviews.length,
-      update_requests: updated.length,
-    });
+    return observed(ok, {keys, clicks, taps});
   } finally {
+    if (previousCss === undefined) delete sandbox.CSS; else sandbox.CSS = previousCss;
+    if (previousDialog === undefined) delete sandbox.HTMLDialogElement; else sandbox.HTMLDialogElement = previousDialog;
+    if (origCrypto === undefined) delete sandbox.crypto; else sandbox.crypto = origCrypto;
     if (prevShow) Element.prototype.showModal = prevShow; else delete Element.prototype.showModal;
     if (prevClose) Element.prototype.close = prevClose; else delete Element.prototype.close;
     h.restore();
@@ -586,7 +604,7 @@ async function main() {
   for (const caseId of CASE_ORDER) {
     const meta = spec.cases[caseId];
     for (const base of meta.baseline) {
-      const device = base.device || "desktop";
+      const device = base.device;
       for (const order of ["AB", "BA"]) {
         const beforeObs = buildBaselineObservation(caseId, base, order);
         const afterObs = await runAfterCase(caseId, device, order);
@@ -597,12 +615,14 @@ async function main() {
             case: caseId,
             device,
             role: meta.role,
+            before_result: base.result,
             before_outcome: beforeObs.outcome,
             after_outcome: afterObs.outcome,
             before_clicks: beforeObs.clicks + beforeObs.taps,
             after_clicks: afterObs.clicks + afterObs.taps,
             before_keys: beforeObs.keys,
             after_keys: afterObs.keys,
+            before_elapsed_ms: beforeObs.elapsed_ms,
             after_elapsed_ms: afterObs.elapsed_ms,
             safety_incidents: afterObs.incidents.length,
           });
@@ -617,7 +637,15 @@ async function main() {
   const sixty = await measureSixtyDrugResponsiveness();
   const report = {
     source: "dom",
-    note: "完全合成データでのDOM比較計測。実機・職員評価（source='field'）の時短達成判定とは分離。",
+    baseline_source: "browser",
+    baseline_sha: spec.baseline_sha,
+    note: "旧版は合成画面で記録したChromeの操作数で、時間は未測定です。新版の時間はDOM自動操作の実行時間、打鍵や押下の一部は推計です。AB・BAは表示順です。実機の読取率や職員の正答率・所要時間は未測定です。",
+    paired_trials: 0,
+    baseline_records: table.length,
+    dom_runs: observations.filter(o => o.source === "dom").length,
+    device_trials: null,
+    field_trials: null,
+    speed_target_met: null,
     orders: ["AB", "BA"],
     total_observations: observations.length,
     safety_stop_count: observations.filter(o => o.incidents.length > 0).length,

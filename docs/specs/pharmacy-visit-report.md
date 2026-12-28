@@ -2,9 +2,9 @@
 
 この文書は、薬局の訪問の報告書の新しい様式（種別 `pharmacy.visit_report`）について、**項目・宛先ごとの組・値の起こし方・根拠**の正本である。実装の正本は `mcs/homecare/pharmacy/pharmacy_visit_report.py` で、ここに書く規則はコードが機械的に強制する。保存・生成・確定・訂正・提供の記録は文書基盤がそのまま行う（`homecare-document-pipeline.md`・`homecare-document-lifecycle.md`）。
 
-管理者が `pharmacy.report.document_form` を有効にすると、新しく作る報告がこの様式に替わる。既定は無効。切替えは新規作成だけに適用し、旧い様式の報告（`pharmacy_reports`）も、作成済みの文書も残す。閲覧・確定・提供の記録・訂正の条件は変わらない。
+管理者が事業所の設定 `pharmacy.report.document_form` を有効にすると、入力欄と保存する様式が替わる。既定は無効。切替えは新規作成だけに適用し、従来の報告（`pharmacy_reports`）や作成済みの文書の本文と宛先は自動で変換しない。閲覧・確定・提供の記録・訂正の条件は変わらない。
 
-作る画面は、患者の「書類」と訪問記録の「この訪問の文書」から開く（`mcs/views/local_chat/pharmacy_documents.js` の `visitReportMaker`、下の「作る画面」）。画面が出るのは、この設定が有効で、開く経路がこの種別を今始めてよいと示すとき（`hc.meta.open_documents`）だけ。
+患者ごとに「報告書」のページを1つ設ける（`mcs/views/local_chat/pharmacy_reports.js` の `pharmacyReports`）。訪問中の画面、確定した訪問記録、患者の「書類」、検索結果からも同じページを開く。利用者に様式や保存先を選ばせない。
 
 ## 文書の単位
 
@@ -140,17 +140,25 @@
 確定した訪問記録1件から、宛先ごとの下書きを1回の呼出しでそろえる処理と、その前に見せる材料の読取りは `mcs/homecare/pharmacy/pharmacy_visit_report_set.py` にある。
 
 - `pharmacy/visit-report-materials` は `record_id` を受け、`materials` の辞書を返す。制限起動では、範囲外と存在しない番号を共通の範囲検査で同じ `project_not_allowed` として拒む。
-- `pharmacy/visit-report.prepare` は `record_id`、`expected_record_version`、`expected_visit_version`、`recipients`、`seen_old_reports` と任意の文字列 `key_message` を受け、`prepare` の結果を `record` に入れて返す。書込みの段階は `clinical_draft`。応答を受け取れなければ同じ内容を再送できる。
+- `pharmacy/visit-report.prepare` は `record_id`、`expected_record_version`、`expected_visit_version`、`recipients`、`seen_old_reports` と任意の文字列 `key_message` を受け、`prepare` の結果を `record` に入れて返す。書込みの段階は `clinical_draft`。応答を受け取れなければ同じ内容を再送できる。画面では自動で再送せず、先に「作成状況を更新する」で宛先ごとの結果を確かめる。
 - 下書きを開く取引の中で設定を確かめる。無効なら新様式の作成は `report_form_disabled`、有効なら旧様式の `pharmacy/report.draft` は `report_form_replaced` で拒む。生成は取引を終えてから行う。
+- どちらの様式でも、画面は記録と訪問の版に加え、選んだ訪問の作成時刻を数値で `expected_visit_created_at` に渡す。時刻の不一致や不正な値（`null` を含む）は `version_conflict` で拒む。旧版の画面が項目自体を送らないときは、従来の版の照合を行う。新様式では、宛先ごとの生成中と結果を返す前にも訪問を照合する。
+- 従来の様式で報告書を確定するとき（`report.confirm`）と、提供を記録するとき（`report.provided`）は、画面で確認した訪問の版と作成時刻を `expected_visit_version` と `expected_visit_created_at` に渡す。訪問番号と版が同じでも、作成時刻が異なる訪問には書き込まない。
 
-### 材料の読取り `materials(db, registry, record_id, *, allowed=None, today=None)`
+### 材料の読取り `materials(db, registry, record_id, *, allowed=None, today=None, preview_actor=None)`
 
-台帳には書かない。存在しない記録の番号と、起動の範囲（`allowed`）の外の記録は、同じ `not_found` で拒む。返す辞書は次のとおり。
+台帳には書かない。存在しない記録の番号と、起動の範囲（`allowed`）の外の記録は、同じ `not_found` で拒む。
+
+`pharmacy/visit-report-materials` で `preview=1` を指定した場合、`visit-report.prepare` の権限を確かめた操作者を `preview_actor` として渡す。宛先の候補と初稿は同じ時点の台帳から読む。作成を止める理由がなく、宛先に既存の文書、前の担当者宛ての文書、従来の報告がいずれもなければ、初稿を組み立てる。根拠と開示範囲を確認できた宛先に限り、`recipients` の該当する要素に書面（`preview`）を付ける。
+
+従来の様式の初稿は `pharmacy/reports` に `preview=1`、`actor`、`patient_id`、`record_id`、`record_version`、`visit_version` を渡し、`report.draft` の権限を確認して読む。実施済みの薬局訪問について、患者と確定記録の番号、記録と訪問の版を照合する。宛先を選ぶ前に開示できる項目だけを返す。
+
+`materials` が返す辞書は次のとおり。
 
 | 鍵 | 内容 |
 | --- | --- |
 | `record` | 記録の `record_id`・`patient_id`・`version`・`status` |
-| `visit` | 訪問の `visit_id`・`version`・`visit_date`・`status`・`kind` |
+| `visit` | 訪問の `visit_id`・`version`・`visit_date`・`status`・`kind`・`created_at` |
 | `coverage` | 訪問日の保険の別（`coverage_id`・`kind`・`care_level`）。未登録なら `null` |
 | `selection_reason` | 初期の選択の理由の符号（下の表） |
 | `recipients` | 今日の時点で結びついている主治医・ケアマネジャーごとに、`relation`・`organization_id`・`organization`・`contact_id`・`contact`・`selected`（初期の選択）・`document`（今の担当者あての文書か、宛先を替えて使う前の担当あての下書き。宛先を替えられる場合は `retarget: true`、先に引用を外す必要があれば `remove_references_first: true` が付く。無ければ `null`）・`former`（前の担当あての確定済み・訂正中の文書の `document_id`・`status`・`contact`（担当者名）。あれば初期には選ばない）・`old_reports`（同じ記録・同じ宛先の種類の旧い様式の報告の `report_id`・`recipient_kind`・`status`） |
@@ -170,7 +178,7 @@
 | 介護保険 | 主治医とケアマネジャー | `care_insurance` |
 | 医療保険 | 主治医 | `medical_insurance` |
 
-### そろえる処理 `prepare(db, registry, record_id, *, expected_record_version, expected_visit_version, recipients, actor, seen_old_reports=(), key_message="", allowed=None, now=None, today=None)`
+### そろえる処理 `prepare(db, registry, record_id, *, expected_record_version, expected_visit_version, recipients, actor, expected_visit_created_at=records_reports.VISIT_TIME_UNSET, seen_old_reports=(), key_message="", allowed=None, now=None, today=None)`
 
 `recipients` は `[{organization_id, contact_id, relation}]` で、関係は `physician` か `caremanager`、同じ関係は1件だけ（違えば `invalid_fields`）。生成は transaction の中では動かないので、呼出し側は transaction を開かずに呼ぶ。
 
@@ -195,7 +203,17 @@
 
 ### 作る画面
 
-患者の「書類」か、確定した訪問記録の「この訪問の文書」から開く。訪問記録の側から開いたときはその訪問の確定した記録だけを、患者の側から開いたときは患者の確定した記録をすべて候補にし、2件以上なら選ぶ欄を出す。確定した記録が無ければ作れないことと、確定のしかたを示す。
+「作成した報告書」にはその患者の報告を訪問日と訪問番号でまとめ、宛先・状態・版を示す。従来の報告番号（`report_id`）と新しい様式の文書番号（`document_id`）は別に採番する。履歴や検索結果から開くときは、番号の種類と対象を照合する。「下書き・訂正中のみ」で一覧を絞り、もう一度押すと解除する。入力中の内容や確認中の書面を隠すおそれがあれば、開いている報告書を閉じるよう案内する。
+
+新規作成の入口は「＋ 訪問の報告書を作る」に統一する（`mcs/views/local_chat/pharmacy_documents.js` の `visitReportMaker`）。「確定した訪問記録」の候補はその患者の確定記録に限る。訪問を指定して開いたときは、対応する確定記録を1件に特定できた場合だけその記録を選ぶ。特定できなければ別の記録を選ばず、「訪問記録を開く」と「記録の表示を更新する」を示す。候補が複数あれば訪問日、訪問番号、記録IDで選び直せる。確定記録がないときは薬剤師による確定を案内する。
+
+この種別の新規作成が許可されていれば（`hc.meta.open_documents`）、選んだ記録と `materials` の患者、記録ID、訪問番号を照合する。訪問の作成日時が記録にあれば `visit.created_at` とも照合し、不一致なら作成を進めない。従来の様式では宛先の区分と名称を指定する。下書き作成後は宛先と本文が固定され、元の訪問記録の訂正も反映されないことを保存前に示す。
+
+PCでは作業領域を左右に等分し、左に入力欄と元の記録、右に印刷と同じ様式のプレビューを置く。狭い画面や拡大時は入力欄を全幅にし、同じページで書面を開閉できるようにする。入力、消去、下書きの復元をその場で表示する。記録の選択時などに必要な情報を読み込むが、文字を入力するたびにプレビュー用の通信や保存は行わない。
+
+初稿には「作成前・未保存」と表示する。選択した宛先が複数あれば、その中でプレビューする相手を切り替えられる。表示を切り替えても作成対象は変えない。既に文書がある宛先は「作成した報告書」で保存済みの文書を開いて確認する。従来の報告や前の担当者宛ての文書がある場合は、それらを確認して下書きを作ってから書面を開く。
+
+プレビューにはその宛先に開示できる内容だけを表示し、未作成の項目や再作成が必要な項目を示す。未保存・下書き・訂正中の書面と確定版を区別する。表示だけでは文書を確定せず、印刷も行わず、出力や提供も記録しない。
 
 画面は `materials` の答えをそのまま見せ、規則は持たない。上から、訪問と保険の別、「一番伝えたいこと」（任意。薬剤師でない職員には読むだけの欄として出し、空で送る）、宛先（初期の選択とその理由、既にある文書とその先頭の文、前の担当あての文書、旧い様式の報告）、載る処方、変えた調剤方法と患者コンテキスト（どちらも畳んだ読むだけの節で、書面には入らない）、「下書きを作る」の順に並ぶ。患者コンテキストは患者情報の画面と同じ読取り（`hc/sheet` の詳細（`details`）・`hc/sheet-brief`）と部品（`sheetBrief`）で、開いたときに読む。MCS の部屋と対応付いていない・閲覧範囲の外・すべて保留中のときは、そのことだけを示す。施設で共有する部屋や片方だけが保留中の部屋には、患者情報と同じ注意を出す。要点を報告に使うときは、薬剤師が訪問記録か「一番伝えたいこと」に書く。起動時の書込みの上限が `clinical_draft` 未満なら作成ボタンの代わりに理由を示す。作れない理由（`blockers`）があるときや宛先の候補が無いときは、ボタンを出さずに、事業所の設定か患者の関係機関を開くボタンを出す。
 
@@ -203,7 +221,11 @@
 
 ### セットで進める
 
-作成の結果の下に、その訪問の報告書を1つの並びで出す（`pharmacy_report_set.js` の `visitReportSet`）。確定した訪問記録の「この訪問の文書」では、作成画面を閉じた後も同じ並びを使う。段は月の一覧の出力と同じ読取り（`hc/pharmacy/report-status` を訪問日1日で読み、訪問で絞る）から、宛先ごとに下書き・訂正中・確定済み・出力した・提供した（日付）と確定の版を出す。下書きは文書を読んで、止まっている理由（元の記録の変化・未記入の必須項目・まだ作っていない）を出す。旧い様式の報告は「旧い様式」と示し、ここでは扱わない。書面を1件ずつ開いて保存・確定・訂正したときと、まとめて印刷した紙面を閉じたときは、段を読み直す。提供の記録を入力中に見送った更新は、未保存の入力がなくなったときにまとめて行う。訪問記録の側では、下の文書の一覧に報告書しか無いとき、一覧の「まとめて印刷」は出さず、この並びの1つにまとめる。
+「作成した報告書」では、新しい様式の文書がある訪問に「宛先ごとに確認・印刷・提供」を出す。開くと「この訪問の報告書」（`pharmacy_report_set.js` の `visitReportSet`）を表示する。月の一覧と同じ `hc/pharmacy/report-status` に、訪問日、患者ID、訪問IDを渡す。訪問を指定したときだけ、応答に訪問の作成時刻（`visit_created_at`）を含める。文書一覧と作成時刻が異なるときは、宛先別の操作を止める。宛先ごとに下書き・訂正中・確定済み・出力した・提供した（日付）と確定版を示す。提供の記録が見つからなくても、渡していないとは断定しない。
+
+下書きは文書を読み、作業が止まっている理由（元の記録の変化、必須項目の未記入、本文の未作成）を示す。従来の報告には「旧い様式」と「報告を開く」を表示する。報告番号と訪問を照合して同じページの該当行を開き、まとめて行う操作には含めない。
+
+書面を1件ずつ開いて保存・確定・訂正したときと、まとめて印刷した紙面を閉じたときは、宛先ごとの状態を読み直す。提供の記録を入力中に見送った更新は、未保存の入力がなくなったときにまとめて行う。訂正しても以前の確定版と提供の記録は残す。
 
 - 確定: 止まっていない下書きがあり、操作者が薬剤師で `hc/meta` の `write_level` が `clinical_confirm` のときだけ「確定前に確認（○通）」を出す。操作者を替えると操作を更新する。対象の書面が未保存か保存中なら宛先を示し、保存を待つ。押すと文書を読み直し、直近の表示から見出しや本文が変わっていれば確定せずに読み直す。下書きの照合（`hc/document-review`）で見つかった箇所は、その文書の紙面の前に並べ、件数を確認の画面の先頭にも出す。指摘がなくても照合できなかった項目や読み取れなかった日付の件数を紙面の前に示す。照合を読めなければ確定しない。確認の画面で全部の紙面を続けて見せ、1回の承認で宛先ごとに順に `document.confirm`（`expected_version`・`expected_digest` と、処方を選んだ期間を確認する文書に限り `expected_notice`）を送る。1通ずつが別の取引で、断られた文書はその理由を出し、ほかの文書は続ける。
 - 出力: 確定済みの文書を `documentBundlePrint`（`documentReview.bundle` と `document.output-bundle`）でまとめて印刷する。点検の指摘がある文書は、今の決まりどおり外して1件ずつ確かめる。

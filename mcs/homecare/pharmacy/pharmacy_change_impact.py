@@ -101,31 +101,28 @@ def _orders(db, rx):
                    reasons, group, status=row["status"], step=row["step"], ready=row["ready"], stale=row["stale"])
 
 
-def _uses(db, rx, digest):
-    for row in db.execute(
-            "SELECT u.*,i.removed FROM pharmacy_residual_uses u LEFT JOIN pharmacy_residual_items i "
-            "ON i.item_key=u.item_key AND i.patient_id=u.patient_id WHERE u.patient_id=? AND u.prescription_id=?",
-            (rx["patient_id"], rx["prescription_id"])):
+def _uses(rx, rows, changed):
+    for row in rows:
         saved = row["prescription_digest"]
-        reasons, group = _compare(rx, saved, saved != digest, cancelled=row["cancelled_at"] is not None)
+        ref = rx["prescription_id"], row["prescription_version"], saved
+        reasons, group = _compare(rx, saved, ref in changed, cancelled=row["cancelled_at"] is not None)
         if row["removed"] is None:
             reasons, group = ["missing"], "unknown"
         yield _row("residual", row["use_id"], row["version"], row["updated_at"], row["prescription_version"],
                    reasons, group, item_key=row["item_key"], position=row["line_no"])
 
 
-def _inquiries(db, rx, digest):
+def _inquiries(rx, rows, changed):
     key = rx["prescription_id"]
-    for row in db.execute(
-            "SELECT * FROM pharmacy_inquiries WHERE patient_id=? AND (prescription_id=? OR reflected_prescription_id=?)",
-            (rx["patient_id"], key, key)):
+    for row in rows:
         roles = ["original"] if row["prescription_id"] == key else []
         scope = ""
         sent = row["sent_prescription_version"] if roles and row["sent_at"] else None
         if row["reflected_prescription_id"] == key:
             roles.append("reflected")
             scope, saved = row["reflected_scope"], row["reflected_version"]
-            reasons, group = _compare(rx, row["prescription_digest"], row["prescription_digest"] != digest)
+            ref = key, saved, row["prescription_digest"]
+            reasons, group = _compare(rx, row["prescription_digest"], ref in changed)
             if row["prescription_id"] == key and sent != saved:
                 if not sent and "unrecorded" not in reasons:
                     reasons.insert(0, "unrecorded")
@@ -141,6 +138,23 @@ def _inquiries(db, rx, digest):
                 reasons = ["sent_edition"]
         yield _row("inquiry", row["inquiry_id"], row["version"], row["updated_at"], saved, reasons, group,
                    roles=roles, status=row["status"], reflected_scope=scope, sent_prescription_version=sent)
+
+
+def _saved_references(db, rx):
+    key = rx["prescription_id"]
+    uses = db.execute(
+        "SELECT u.*,i.removed FROM pharmacy_residual_uses u LEFT JOIN pharmacy_residual_items i "
+        "ON i.item_key=u.item_key AND i.patient_id=u.patient_id WHERE u.patient_id=? AND u.prescription_id=?",
+        (rx["patient_id"], key)).fetchall()
+    questions = db.execute(
+        "SELECT * FROM pharmacy_inquiries WHERE patient_id=? AND (prescription_id=? OR reflected_prescription_id=?)",
+        (rx["patient_id"], key, key)).fetchall()
+    references = [(key, row["prescription_version"], row["prescription_digest"]) for row in uses]
+    references.extend((key, row["reflected_version"], row["prescription_digest"])
+                      for row in questions if row["reflected_prescription_id"] == key)
+    _, changed = dispensing.compare_work(db, {key: rx}, references)
+    yield from _uses(rx, uses, changed)
+    yield from _inquiries(rx, questions, changed)
 
 
 def _links(db, rx):
@@ -301,6 +315,16 @@ def _saved_prescription(db, rx, version):
     return archived_prescriptions(db, rx, version).get(version) if version else None
 
 
+def _matches_order(db, saved, order):
+    """A matching digest alone cannot identify the prescription edition used for a particular order."""
+    if (not saved or not order["content_digest"] or saved.get("prescription_id") != order["prescription_id"]
+            or saved.get("patient_id") != order["patient_id"] or saved.get("version") != order["content_version"]):
+        return False
+    ref = order["prescription_id"], order["content_version"], order["content_digest"]
+    _, changed = dispensing.compare_work(db, {saved["prescription_id"]: saved}, [ref])
+    return not changed
+
+
 def _detail(db, rx, row, ctx, selected):
     """Only a current row may open its own source and the specific prescription version it used."""
     patient, key, kind = rx["patient_id"], row["id"], row["kind"]
@@ -313,7 +337,7 @@ def _detail(db, rx, row, ctx, selected):
         order = dispensing.detail(db, {"id": key}, ctx)["record"]
         detail["order"] = order
         # An audit gap or digest mismatch must not silently substitute another edition.
-        if detail["saved"] and dispensing.content_digest(detail["saved"]) != order["content_digest"]:
+        if not _matches_order(db, detail["saved"], order):
             detail["saved"] = None
     elif kind == "residual":
         entries = residuals.listing(db, patient, None, {"id": row["item_key"]})["items"]
@@ -342,8 +366,7 @@ def read(db, params, ctx):
     rx = prescription_for(db, params, ctx)
     if rx["void_kind"] == "wrong_patient" or record_id(params.get("version")) != rx["version"]:
         raise Conflict("version_conflict")
-    digest = dispensing.content_digest(rx)
-    rows = [*_orders(db, rx), *_uses(db, rx, digest), *_inquiries(db, rx, digest), *_links(db, rx)]
+    rows = [*_orders(db, rx), *_saved_references(db, rx), *_links(db, rx)]
     gaps = set()
     selected = _clinical(db, rx, ctx, rows, params, gaps)
     try:

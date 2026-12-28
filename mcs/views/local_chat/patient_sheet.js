@@ -125,8 +125,9 @@ async function drawSheet(data, current, pending, full) {
   hc.page.reloadForActor = () => showHcPatient(id, "sheet");
   if (full) return completeSheet(layout, data, current, pending);
   const loading = el("div", null, "sheet-loading card");
-  const summary = hc.registeredModules().map(mod => mod.sectionSummary).find(Boolean);
-  const sections = summary || "訪問・担当・書類";
+  const modules = hc.enabledModules();
+  const sections = modules.length === 1 && typeof modules[0].sectionSummary === "string" ?
+    modules[0].sectionSummary : "訪問・担当・書類";
   layout.overview.append(loading);
   const active = () => grid.isConnected && sameReader();
   async function read() {
@@ -285,9 +286,11 @@ function sheetOverview(data, current) {
       if (review) grid.append(review);
     }
   }
-  const flow = visitWork()?.patientFlow?.(patient.patient_id, current);
   const toolbar = el("div", null, "sheet-toolbar");
-  if (flow) toolbar.append(flow);
+  for (const mod of visitWorkModules()) {
+    const flow = mod.visitWork.patientFlow?.(patient.patient_id, current);
+    if (flow) toolbar.append(flow);
+  }
   // Jump within the checked patient sheet without starting any more reads.
   const jumps = el("nav", null, "sheet-jumps", {"aria-label": "患者情報内の移動"});
   const jump = (label, target) => {
@@ -403,9 +406,9 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
     if (collab) updates.append(collab);
   }
   const related = el("div", null, "sheet-related");
-  for (const [name, part] of Object.entries(data.modules)) {
-    const mod = hc.modules[name];
-    if (!mod?.sheet) continue;
+  for (const mod of hc.enabledModules()) {
+    if (!mod.sheet || !Object.hasOwn(data.modules, mod.name)) continue;
+    const part = data.modules[mod.name];
     const section = mod.sheet(part, go);
     if (mod.sheetJumpLabel) jump(mod.sheetJumpLabel, section);
     related.append(section);
@@ -591,7 +594,14 @@ async function sheetBrief(box, link, current, patientId, pending, {open = null, 
     // A panel of several pages says itself which rows this page holds.
     const range = view.head?.map(line => /^全(\d+)件中 (.+)$/.exec(line)).find(Boolean);
     if (range) return [`${range[2]} / ${range[1]}件`];
-    return Number.isSafeInteger(view.total) && Number.isSafeInteger(view.shown) ? [shownCount(view.total, view.shown)] : [];
+    if (!Number.isSafeInteger(view.total) || !Number.isSafeInteger(view.shown))
+      return view.key === "signals" ? ["総数未確認"] : [];
+    // Paired replies have ranges per room. A page's length alone cannot tell where it starts.
+    if (view.key === "replies" && view.page > 0)
+      return [`表示${view.shown}件 / ${view.total}件`, ...(view.head || []).filter(line => /全\d+件中 /.test(line))];
+    // In a paired channel the shorter room may already be exhausted.
+    const end = view.key === "signals" && Number.isSafeInteger(view.more) ? view.total - view.more : view.shown;
+    return [shownCount(view.total, view.shown, end)];
   };
   const placed = (view, read) => ({...view, title: places[view.key].title,
     head: [...(view.key === "changes" && link.from_guidance ? [changes] : []), ...counted(view, read), ...(view.head || []).filter(line => !/全\d+件中 /.test(line))],
@@ -738,7 +748,7 @@ function previsitCarryovers(patientId, visit, current, onError) {
       if (unknown.length) box.append(el("h4", carryoverOrderHeading(unknown, visit)),
         ...unknown.map(item => el("div", null, "", row(item), carryoverReason(item))));
       const carryoverIds = items.map(item => item.carryover_id);
-      for (const mod of hc.enabledModules()) {
+      for (const mod of hc.visitModules(visit?.kind)) {
         if (mod.outcomeSection) {
           const node = mod.outcomeSection(patientId, current, carryoverIds);
           if (node) box.append(node);
@@ -770,7 +780,8 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
     const back = resume?.valid() ? resume : null;
     resume = null;
     const turn = ++cycle, range = careScopeGuard(), selected = hc.patient;
-    const ownsVisit = () => referenceOwner === turn && box.isConnected && current() && range() && selected === hc.patient;
+    const sameReader = () => selected === hc.patient && range();
+    const ownsVisit = () => referenceOwner === turn && box.isConnected && current() && sameReader();
     referenceOwner = turn;
     const expire = () => {
       referenceOwner = null;
@@ -780,7 +791,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
       box.closest(".visit-run")?.expireVisit?.();
       return false;
     };
-    const active = () => turn === cycle && current() && box.open && box.isConnected && (range() || expire());
+    const active = () => turn === cycle && current() && box.open && box.isConnected && (sameReader() || expire());
     const onDenied = () => {if (ownsVisit()) expire();};
     const onError = error => {
       if (patientScopeDenied(error) || [401, 403].includes(error?.status)) onDenied();
@@ -864,9 +875,9 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
         {project, result: link && {...result, data: {...data, sections}}}, {places, retry, signal, onError: rejected,
           pages: same ? {[back.section]: back.page} : {},
           open: (row, view) => leave({section: view.key, page: view.page || 0, post: rowPost(row)},
-            () => openLinkedMessage(row.project_id ?? link.project_id, row.message_id, {patient: id, room: link}))});
+            () => openLinkedMessage(row.project_id ?? link.project_id, row.message_id, {patient: id, room: link, expandOriginal: true}))});
       if (shown && live() && link && data?.state_comparison) {
-        for (const mod of hc.registeredModules()) {
+        for (const mod of hc.visitModules(visit?.kind)) {
           if (!mod.stateBrief) continue;
           const comparison = mod.stateBrief(id, data.state_comparison, live);
           if (!comparison) continue;
@@ -878,7 +889,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
         }
       }
       if (shown && live() && link && (data?.digest?.length || data?.digest_state)) {
-        for (const mod of hc.registeredModules()) {
+        for (const mod of hc.visitModules(visit?.kind)) {
           mod.deferBriefDigest?.(box, data, places, sections, live, {id, link, signal, onError: rejected});
         }
       }
@@ -902,11 +913,12 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
       }
       return same;
     };
-    const modules = (hc.meta?.modules || []).map(module => hc.modules[module.name]?.previsit?.(id, active, onError, visit)).filter(Boolean);
+    const owners = hc.visitModules(visit?.kind);
+    const modules = owners.map(mod => mod.previsit?.(id, active, onError, visit)).filter(Boolean);
     const carryovers = hc.meta?.visit_purposes ? previsitCarryovers(id, visit, active, onError) : null;
     const onsiteNodes = [];
     if (visit) {
-      for (const mod of hc.registeredModules()) {
+      for (const mod of owners) {
         const node = mod.onsiteChecks?.(patient, visit, active, {fallback: carryovers?.box});
         if (node) {
           node.onReferenceInvalid = onDenied;

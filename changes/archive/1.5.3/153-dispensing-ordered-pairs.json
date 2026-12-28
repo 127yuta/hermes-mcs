@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "古い処方とお薬手帳の照合で、一包化などの指示を別の薬と取り違える問題を修正",
+  "summary": "処方の明細番号に欠番があっても、自動候補、手動での照合、保存後の履歴で、対応する薬の指示を比較します。同じ薬が複数行あり、どの行に対応するか決められない場合は、一致と判定しません。",
+  "upgrade": "移行操作は不要です。保存済みの明細番号と対応関係は変わりません。",
+  "details": [
+    "指示を比較するときだけ、処方の保存番号を明細の表示順に読み替えます。画面に表示しているページの外にある対応も含めます。",
+    "指示や調製グループの対象行が失われた処方は、履歴の一覧と詳細に照合結果を表示せず、照合の確定を止めます。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_dispensing_comparison.py",
+    "mcs/homecare/pharmacy/pharmacy_dispensing_api.py",
+    "tests/homecare/test_pharmacy_dispensing_ordered_pairs.py"
+  ]
+}

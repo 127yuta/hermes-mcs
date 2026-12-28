@@ -5,8 +5,8 @@ function routeNeedText(row) {
   const source = {adjusted: "薬剤師の補正", issue_day_substituted: "発行日から推定", entered_end: "終了日を入力"};
   const when = row.preferred_start || row.preferred_end ? "希望 " + (row.preferred_start || "") + "〜" + (row.preferred_end || "") : "";
   const days = row.preferred_weekdays?.split(",").filter(Boolean).map(i => "月火水木金土日"[Number(i)]).join("");
-  return ["薬切れ見込み " + dayLabel(row.runout), source[row.source], days ? days + "曜" : "", when,
-    row.short_notice ? "目安より遅い候補" : ""].filter(Boolean).join(" ・ ");
+  return ["薬切れ見込み " + dayLabel(row.runout), source[row.source] || RX_SCHEDULE_DERIVATION[row.source],
+    row.partial ? "一部計算外" : "", days ? days + "曜" : "", when, row.short_notice ? "目安より遅い候補" : ""].filter(Boolean).join(" ・ ");
 }
 
 function routeCandidatesList(data, selectDay, substitute, invalidate) {

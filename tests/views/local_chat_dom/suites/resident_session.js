@@ -588,6 +588,63 @@ async function checkSignOutRecovery() {
   } finally {Object.assign(sandbox, saved);}
 }
 // An update restart: one band that waits and retries, a re-read once the server answers, and a reload offer for a newer build.
+async function checkCancelledWorkspaceReads() {
+  const {hc, connection} = vm.runInContext("({hc, connection})", sandbox);
+  const previous = {...connection}, {resident, user} = hc;
+  const {fetch, checkResidentSession, endResidentSession} = sandbox;
+  const route = "api/hc/pharmacy/onsite-checks";
+  const reply = (status, session) => ({status, headers: {get: key => key === "X-MCS-Session" ? session : null}});
+  let ended = 0, checked = 0;
+  try {
+    Object.assign(hc, {resident: true, user: {staff_id: 1}});
+    sandbox.endResidentSession = () => {ended++;};
+    sandbox.checkResidentSession = async () => {checked++; return true;};
+    for (const result of [new TypeError(), reply(502), reply(504), reply(403, "required"), reply(403, "refresh"), reply(200)]) {
+      const controller = new AbortController();
+      const lost = result.status === 200;
+      Object.assign(connection, {lost, missedRead: lost, recovery: lost ? {} : null, timeouts: 1});
+      const before = {...connection};
+      // The response or error was already queued when the operator moved on.
+      sandbox.fetch = async () => {if (result instanceof Error) throw result; return result;};
+      const pending = sandbox.workspaceFetch(route, {signal: controller.signal});
+      controller.abort();
+      await assert.rejects(pending, {name: "AbortError"});
+      assert.deepEqual({...connection}, before);
+      assert.deepEqual([checked, ended], [0, 0]);
+    }
+    Object.assign(connection, {lost: false, missedRead: false, recovery: null, timeouts: 0});
+    const deadline = new AbortController();
+    sandbox.fetch = async () => {
+      deadline.abort(Object.assign(new Error(), {name: "TimeoutError"}));
+      throw deadline.signal.reason;
+    };
+    await assert.rejects(sandbox.workspaceFetch(route, {signal: deadline.signal}), {name: "TimeoutError"});
+    assert.equal(connection.timeouts, 1);
+    const old = new AbortController();
+    let calls = 0;
+    sandbox.fetch = async () => {calls++; return reply(403, "refresh");};
+    sandbox.checkResidentSession = async () => {old.abort(); return true;};
+    await assert.rejects(sandbox.workspaceFetch(route, {signal: old.signal}), {name: "AbortError"});
+    assert.equal(calls, 1, "a completed renewal must not replay the old read");
+    for (const status of [401, 403]) {
+      sandbox.fetch = async () => reply(status);
+      assert.equal((await sandbox.workspaceFetch(route)).status, status);
+    }
+    assert.equal(ended, 0);
+    sandbox.fetch = async () => reply(403, "required");
+    await sandbox.workspaceFetch(route);
+    assert.equal(ended, 1);
+    const write = new AbortController();
+    const pending = sandbox.workspaceFetch("api/hc/pharmacy/onsite.save", {method: "POST", signal: write.signal});
+    write.abort();
+    assert.equal((await pending).status, 403);
+    assert.equal(ended, 2, "a write response still belongs to its submitter");
+  } finally {
+    Object.assign(connection, previous);
+    Object.assign(hc, {resident, user});
+    Object.assign(sandbox, {fetch, checkResidentSession, endResidentSession});
+  }
+}
 async function checkConnectionBand() {
   const run = code => vm.runInContext(code, sandbox);
   const saved = {fetch: sandbox.fetch, restoreScreenFromHash: sandbox.restoreScreenFromHash, readingSnapshot: sandbox.readingSnapshot,
@@ -741,5 +798,6 @@ module.exports = [
   direct(checkResidentRenewal),
   direct(checkSharedWorkstation),
   direct(checkSignOutRecovery),
+  direct(checkCancelledWorkspaceReads),
   direct(checkConnectionBand),
 ];

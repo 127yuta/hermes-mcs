@@ -7,8 +7,10 @@ import time
 import homecare_records as records
 from homecare_store import Conflict, audit, transaction
 import pharmacy_care_plans
+import pharmacy_change_reasons as reasons
 import pharmacy_problem_sources as evidence
 import pharmacy_state_review
+import pharmacy_wishes
 from snapshot_access import table_exists
 from pharmacy_staff import require_pharmacist
 
@@ -58,7 +60,42 @@ def sources(db, params, ctx):
     problem = _get(db, patient, params.get("id"))
     records.require_same_version(problem, records.record_id(params.get("version")))
     link = _live(db, problem, params["link"])
-    return {"source": evidence.checked(db, patient, ctx.care_events, link, full=True)}
+    source = evidence.checked(db, patient, ctx.care_events, link, full=True)
+    if source["kind"] == "prescription":
+        source["linked_at"] = link["created_at"]
+        source["change_reasons"] = _linked_reasons(db, source, ctx)
+    return {"source": source}
+
+
+def _linked_reasons(db, source, ctx):
+    """Read only the selected edition and line, as recorded when the problem link was made."""
+    rx, cutoff = source["original"], source["linked_at"]
+    patient = rx["patient_id"]
+    # The prescription itself is available to a wider audience than the clinical reasons.
+    try:
+        pharmacy_wishes.reader(db, patient, ctx)
+    except ValueError as error:
+        if str(error) in ("auth_required", "actor_required", "pharmacist_required"):
+            return None
+        raise
+    if not table_exists(db, "pharmacy_change_reasons"):
+        return None
+    # Reuse the change history's withdrawal and quotation checks without loading later outcomes.
+    sources = reasons._sources(db, patient, [rx["prescription_id"]])
+    history, _ = reasons._history(db, rx, sources, rx["version"], source["row_key"], None)
+    items = [row for row in history if row["created_at"] <= cutoff
+             and (row.get("cancelled_at") is None or row["cancelled_at"] > cutoff)]
+    selected = {}
+    for row in items:
+        key = row["cause_id"]
+        if key is None or row["state"] in ("unavailable", "withdrawn"):
+            continue
+        original = sources[key]
+        target = selected.setdefault(key, dict(original, fields={}))
+        if row["source_quote"]:
+            field = row["source_field"]
+            target["fields"][field] = original["fields"][field]
+    return {"items": items, "sources": list(selected.values())}
 
 
 def post_facts(db, patient, ctx):
@@ -124,6 +161,8 @@ def _timeline(db, problem, params, ctx):
             item["version_change"] = change
         if source:
             item.update(occurred=source["occurred"], recorded=source["recorded"])
+            if source["kind"] == "prescription":
+                item.update({key: source[key] for key in ("source_id", "source_version", "row_key")})
             for key in ("situation", "action", "result"):
                 value = source[key] or ""
                 item[key] = value[:100] + ("…" if len(value) > 100 else "")

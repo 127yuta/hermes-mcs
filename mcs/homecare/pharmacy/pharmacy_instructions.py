@@ -1,12 +1,15 @@
 """処方と調剤の版に結び付ける追加指示。既存の用量・用法・調製の欄を正本とする。"""
 from __future__ import annotations
 
+from collections import Counter
 import json
 
 from homecare_records import InvalidFields, calendar_date
 from homecare_store import Conflict
 from pharmacy_instruction_complex import (
     COMPLEX_KINDS,
+    MIXTURE_KINDS,
+    check_mixture,
     clean_complex,
     is_narcotic_pca_confirmed,
 )
@@ -72,9 +75,12 @@ __all__ = [
     "PACKING_SEPARATE_REASONS",
     "PROCESSING_ROUTES",
     "SCHEDULE_PATTERNS",
+    "check_confirmations",
     "clean",
     "is_narcotic_pca_confirmed",
     "is_processing_confirmed",
+    "mixture_conflicts",
+    "ordered_targets",
     "positions",
 ]
 
@@ -91,6 +97,150 @@ def positions(targets, lines, groups):
         return {p for group in groups if group["group_no"] in numbers for p in group["positions"]}
     field = "mix_no" if scope == "mix" else "rp_no"
     return {pos for pos, line in enumerate(lines, 1) if line.get(field) in numbers}
+
+
+def _line_identity(line):
+    # The reviewed source row can move. Each timing code stays paired with its ordered dose.
+    return json.dumps([line.get(k) for k in (
+        "drug_name", "code_system", "drug_code", "line_kind", "dosage", "dose", "route",
+        "administration", "usage", "direction", "timings", "per_day", "interval_days",
+        "days", "times", "started_on", "ended_on", "origin_position", "portion_codes")], sort_keys=True)
+
+
+def _line_keys(lines):
+    """A unique product course can move. Repeated courses need the same occurrence and layout."""
+    identities = [_line_identity(line) for line in lines]
+    locations = {}
+    for pos, (identity, line) in enumerate(zip(identities, lines), 1):
+        locations.setdefault(identity, []).append((pos, line.get("rp_no"), line.get("mix_no")))
+    # A position or an Rp number alone can be reused after deleting a sibling.
+    return [(identity,) if len(locations[identity]) == 1 else (identity, pos, tuple(locations[identity]))
+            for pos, identity in enumerate(identities, 1)]
+
+
+def _binding(item, lines, groups, mixes, line_keys=None):
+    """Resolve numbers within their own edition, preserving membership and repeated products."""
+    scope = item["targets"][0]["scope"]
+    bound = []
+    for target in item["targets"]:
+        details = ()
+        if scope == "group":
+            group = groups[target["number"] - 1]
+            details = (group["kind"], tuple(group["timings"]))
+        elif scope == "mix":
+            details = (mixes[target["number"] - 1]["ratio_text"],)
+        members = [line_keys[pos - 1] if line_keys is not None else _line_identity(lines[pos - 1])
+                   for pos in positions([target], lines, groups)]
+        bound.append((details, tuple(sorted(members))))
+    return scope, tuple(sorted(bound))
+
+
+def _map_components(value, resolve):
+    """Component and diluent references follow the same line identity as the instruction."""
+    def component(part):
+        if "line_no" not in part:
+            return part
+        return {**part, "line_no": resolve(part["line_no"])}
+
+    result = dict(value)
+    if "components" in value:
+        result["components"] = [component(part) for part in value["components"]]
+    if "diluent" in value:
+        result["diluent"] = component(value["diluent"])
+    return result
+
+
+def ordered_targets(items, numbers):
+    """Bind a sealed edition to its ordered rows for editing and comparisons. Never change the seal."""
+    ordered = []
+    for index, item in enumerate(items, 1):
+        try:
+            refs = [{**ref, "number": numbers[ref["number"]]} if ref["scope"] == "line" else ref
+                    for ref in item["targets"]]
+            current = {**item, "targets": refs}
+            if "value" in item:
+                current["value"] = _map_components(item["value"], numbers.__getitem__)
+        except KeyError:
+            raise InvalidFields([f"instructions.{index}.targets"]) from None
+        ordered.append(current)
+    return ordered
+
+
+def _signature(item, lines, groups, mixes, line_keys):
+    """Compare a retained origin or confirmation with the corresponding sealed edition."""
+
+    body = {k: v for k, v in item.items() if k != "targets"}
+    if "value" in body:
+        body["value"] = _map_components(item["value"], lambda number: line_keys[number - 1])
+    return _binding(item, lines, groups, mixes, line_keys), json.dumps(body, sort_keys=True)
+
+
+def _confirmation_signature(item, lines, prep, line_keys):
+    """Tie a PCA check to this order and all overlapping injections on its actual products."""
+    groups, mixes = prep["prep_groups"], prep["mixes"]
+    binding, body = _signature(item, lines, groups, mixes, line_keys)
+    if item["kind"] != "narcotic_pca":
+        return binding, body
+
+    def clinical(order):
+        # A saved unconfirmed order can be checked again against the same source. A row
+        # renumbering or a different origin reference alone does not change the instructions.
+        order = dict(order)
+        order.pop("origin", None)
+        if "value" in order:
+            order["value"] = {k: v for k, v in order["value"].items() if k != "confirmation"}
+        return _signature(order, lines, groups, mixes, line_keys)
+
+    selected = positions(item["targets"], lines, groups)
+    related = [clinical(other) for other in prep.get("instructions", ())
+               if other["kind"] in ("injection", "injection_mix", "continuous_infusion")
+               and selected & positions(other["targets"], lines, groups)
+               and _overlaps_period(item, other) and _overlaps_timings(item, other)]
+    return (clinical(item), tuple(sorted(related, key=json.dumps))), body
+
+
+def _take_recorded(recorded, signature):
+    """Only one unambiguous prior instruction can exempt one submitted instruction."""
+    if recorded[signature] != 1:
+        return False
+    del recorded[signature]
+    return True
+
+
+def check_confirmations(lines, prep, *, before, actor, copying=False):
+    """Only the saving pharmacist can make a new judgement. Never move an old one to another drug."""
+    def evidence(item):
+        check = item.get("value", {}).get("confirmation", {})
+        if "confirmed_by" in check:
+            return check["confirmed_by"], check["evidence_version"], check["evidence_date"]
+
+    checks = [(i, item, key) for i, item in enumerate(prep.get("instructions", ()), 1) if (key := evidence(item))]
+    if not checks:
+        return
+    previous = (before or {}).get("instructions", ())
+    prior, held, recorded = {}, set(), Counter()
+    old_keys = _line_keys(before["lines"]) if previous else ()
+    line_keys = _line_keys(lines)
+    for old in previous:
+        if old["kind"] not in ("processing", "narcotic_pca"):
+            continue
+        signature = _confirmation_signature(old, before["lines"], before, old_keys)
+        if key := evidence(old):
+            prior.setdefault(key, set()).add(signature[0])
+            recorded[signature] += 1
+        elif not copying:
+            # An explicitly saved unconfirmed target can now be checked, even when the
+            # same pharmacist and evidence remain in use on another line.
+            held.add((old["kind"], _detail_key(old), signature[0]))
+    for index, item, key in checks:
+        signature = _confirmation_signature(item, lines, prep, line_keys)
+        if not copying and _take_recorded(recorded, signature):
+            continue
+        # A matching source or an explicitly pending order permits a fresh check by its author only.
+        if key in prior and signature[0] not in prior[key] and (item["kind"], _detail_key(item), signature[0]) not in held:
+            raise InvalidFields([f"instructions.{index}.reconfirm"])
+        if actor is not None and key[0] != actor:
+            raise InvalidFields([f"instructions.{index}.confirmed_by"])
 
 
 def is_processing_confirmed(item):
@@ -116,8 +266,6 @@ def _origin(value, before, copied_from, read):
         # The reader, never the submitted form, supplies an unedited original.
         raise FieldValueError("origin")
     if any(type(value[field]) is not int or not 0 < value[field] < 2**63 for field in ("id", "version")):
-        raise FieldValueError("origin")
-    if kind == "prescription" and value["id"] not in (copied_from, (before or {}).get("prescription_id")):
         raise FieldValueError("origin")
     return dict(value)
 
@@ -479,10 +627,35 @@ def _one(raw, lines, groups, mixes, before, copied_from, read):
         elif kind == "processing":
             item["value"] = _processing(raw_value, scope, selected, groups, targets)
         else:
-            item["value"] = clean_complex(kind, raw_value, scope, selected, lines, groups, targets)
+            # Retain an older edition only on the same rows. Dispensing still rechecks it.
+            unchanged = bool(kind in MIXTURE_KINDS and before and raw in before.get("instructions", ())
+                             and selected == positions(targets, before["lines"], before["prep_groups"])
+                             and all(lines[n - 1].get("rp_no") == before["lines"][n - 1].get("rp_no")
+                                     and _line_identity(lines[n - 1]) == _line_identity(before["lines"][n - 1])
+                                     for n in selected)
+                             and _binding(raw, lines, groups, mixes) == _binding(
+                                 raw, before["lines"], before["prep_groups"], before["mixes"]))
+            item["value"] = clean_complex(kind, raw_value, scope, selected, lines, groups, targets,
+                                          unchanged=unchanged, period=period)
     elif "value" in raw:
         raise FieldValueError("value")
     return item, selected
+
+
+def mixture_conflicts(item, rx):
+    """Old sealed instructions remain readable. They cannot authorize contradictory dispensing."""
+    if item.get("kind") not in MIXTURE_KINDS or item.get("status") != "confirmed":
+        return False
+    lines = rx["lines"]
+    selected = positions(item["targets"], lines, rx.get("prep_groups", ()))
+    if not selected or not all(1 <= pos <= len(lines) for pos in selected):
+        return True
+    try:
+        period = any(name in item for name in ("starts_on", "ends_on", "timings"))
+        check_mixture(item["kind"], item["value"], selected, lines, period)
+    except FieldValueError:
+        return True
+    return False
 
 
 def _detail_key(item):
@@ -548,6 +721,12 @@ def clean(db, raw, patient_id, lines, groups, mixes, *, before=None, copied_from
     if not isinstance(raw, list) or len(raw) > MAX_INSTRUCTIONS:
         raise InvalidFields(["instructions"])
     result, accepted, seen, sources, pharmacist_checks = [], [], set(), set(), []
+    previous = (before or {}).get("instructions", ())
+    old_keys = _line_keys(before["lines"]) if previous else ()
+    recorded = Counter(_signature(old, before["lines"], before["prep_groups"], before["mixes"], old_keys)
+                       for old in previous if "id" in old["origin"]
+                       or "confirmed_by" in old.get("value", {}).get("confirmation", {}))
+    line_keys = _line_keys(lines) if recorded else ()
     for index, entry in enumerate(raw, 1):
         try:
             item, selected = _one(entry, lines, groups, mixes, before, copied_from, read)
@@ -559,9 +738,14 @@ def clean(db, raw, patient_id, lines, groups, mixes, *, before=None, copied_from
             _check_conflicts(accepted, item, selected)
             seen.add(key)
             origin = item["origin"]
-            if "id" in origin:
+            # A retained reference is historical evidence. A new or changed one must belong
+            # to the permitted source and pass the live patient and version check.
+            retained = bool(recorded) and _take_recorded(recorded, _signature(item, lines, groups, mixes, line_keys))
+            if "id" in origin and not retained:
+                if origin["kind"] == "prescription" and origin["id"] not in (copied_from, (before or {}).get("prescription_id")):
+                    raise FieldValueError("origin")
                 sources.add((origin["kind"], origin["id"], origin["version"]))
-            if item["kind"] in ("processing", "narcotic_pca") and item["status"] == "confirmed":
+            if not retained and item["kind"] in ("processing", "narcotic_pca") and item["status"] == "confirmed":
                 confirmation = item["value"].get("confirmation")
                 if confirmation and "confirmed_by" in confirmation:
                     pharmacist_checks.append((index, confirmation["confirmed_by"]))

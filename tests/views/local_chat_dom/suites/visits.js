@@ -1322,7 +1322,7 @@ async function checkVisitCompletionPending() {
     if (pharmacyLoaded) cases.push({closeEarly: true, pharmacy: true});
     for (const {closeEarly, lost, switchActor, pharmacy} of cases) {
       const sample = pharmacy && require("../../../fixtures/visit_run_reply.json");
-      const visit = pharmacy ? {...base, kind: sample.visit.kind} : base;
+      const visit = pharmacy ? {...base, kind: sample.visit.kind, patient_version: sample.visit.patient_version} : base;
       const operation = pharmacy ? "pharmacy/visit-run.finish" : "visit.update";
       home.meta.modules = pharmacy ? [{name: "pharmacy"}] : [];
       sandbox.api = withoutTags(async () => ({...sample, visit, missing: []}));
@@ -2001,15 +2001,19 @@ async function checkVisitTargetFirstRow() {
 async function checkScheduleFromOrder() {
   const run = code => vm.runInContext(code, sandbox), model = run("hc"), prior = {...model};
   const previous = {patientVisitForm: sandbox.patientVisitForm, loadHcPatients: sandbox.loadHcPatients,
-    setScreen: sandbox.setScreen, visitWork: sandbox.visitWork};
+    setScreen: sandbox.setScreen};
   const host = document.createElement("div"), parts = visitParts();
   document.body.append(host);
   try {
     visitTimesSetup(run);
     Object.assign(model, {scope: "all", readOnly: false, patient: 4});
     let save, update, destination;
-    sandbox.visitWork = () => ({patientFlow: sandbox.pharmacyPatientFlow, supportsFlow: sandbox.pharmacyWorkVisit,
-      visitFlow: sandbox.pharmacyVisitFlow, updatedVisit: sandbox.pharmacyVisitUpdated, marks: () => null, control: () => null});
+    const updates = [];
+    model.meta.modules = [{name: "pharmacy"}];
+    model.modules = {pharmacy: {visitWork: {patientFlow: sandbox.pharmacyPatientFlow, supportsFlow: sandbox.pharmacyWorkVisit,
+      visitFlow: sandbox.pharmacyVisitFlow, marks: () => null, control: () => null,
+      updatedVisit: (...args) => {updates.push("pharmacy"); return sandbox.pharmacyVisitUpdated(...args);}}},
+      nursing: {visitWork: {updatedVisit: () => {updates.push("nursing"); return false;}}}};
     sandbox.loadHcPatients = async () => {};
     sandbox.setScreen = (screen, options) => {destination = {screen, ...options};};
     sandbox.patientVisitForm = (patient, record, saved) => {
@@ -2020,7 +2024,8 @@ async function checkScheduleFromOrder() {
     const created = {patient_id: 4, visit_id: 19, visit_date: "2026-12-17", kind: "pharmacy.home_visit",
       start_time: "13:00", status: "planned", version: 1, created_at: 125};
     const moved = {...created, visit_date: "2026-12-18", start_time: "15:45", version: 2, staff_id: 2};
-    for (const standalone of [false, true]) {
+    for (const [standalone, transfer] of [[false, false], [true, false], [false, true], [true, true]]) {
+      model.meta.modules = transfer ? [{name: "pharmacy"}, {name: "nursing"}] : [{name: "pharmacy"}];
       const turn = sandbox.careScopeGuard();
       const back = {screen: "visits", patientId: 4, visitId: 19, date: created.visit_date, staff: 2, created: 125, current: turn};
       turn.workTarget = {patient: 4, visit: 19, prescription: 23, order: 9, time: created.start_time, back, current: turn};
@@ -2043,7 +2048,9 @@ async function checkScheduleFromOrder() {
         assert.match(content(menu()), /13:00/);
       }
       latest = moved;
+      updates.length = 0;
       await update(moved);
+      assert.deepEqual(updates, ["pharmacy"], "a change within the same profession runs its handler once");
       parts.keep(section.card);
       assert.match(content(menu()), /12\/18.*15:45/);
       assert.equal(section.card.querySelector(".visit-history-date").querySelector("input").value, moved.visit_date);
@@ -2055,12 +2062,19 @@ async function checkScheduleFromOrder() {
       await update(latest);
       parts.keep(section.card);
       assert.equal(turn.workTarget.back.staff, "all");
-      latest = {...latest, status: "cancelled", version: 4};
+      latest = {...latest, version: 4, ...transfer ?
+        {kind: "nursing.home_visit", visit_date: "2026-12-19", start_time: "16:30"} : {status: "cancelled"}};
+      updates.length = 0;
       await update(latest);
       parts.keep(section.card);
+      assert.deepEqual(updates, transfer ? ["pharmacy", "nursing"] : ["pharmacy"]);
+      assert.equal(section.card.querySelector(".visit-history-date").querySelector("input").value, latest.visit_date);
+      assert.equal(turn.workTarget.visit, undefined);
+      assert.equal(turn.workTarget.order, undefined);
       assert.doesNotMatch(content(menu()), /訪問ID 19|指図 9/);
       assert.match(content(menu()), /処方ID 23/);
     }
+    model.meta.modules = [{name: "pharmacy"}];
     for (const variation of [{created_at: 126}, {patient_id: 5}, {status: "cancelled"}, {}]) {
       const current = sandbox.careScopeGuard();
       current.workTarget = {patient: 4, prescription: 23, order: 9, current};
@@ -2247,12 +2261,27 @@ async function checkRecordFromSchedule() {
       assert.equal(turn.workTarget.order, undefined);
       assert.equal(notes.querySelector(".pharmacy-selected").querySelector(".pharmacy-entry").open, true);
       assert.ok(document.activeElement === notes.querySelector(".pharmacy-selected").querySelector("summary"),
-        "the saved record heading stays focused while reports refresh");
-      assert.match(content(reports.querySelector(".pharmacy-selected")), /報告 81/);
+        "saving a record leaves the heading focused until the operator opens reports");
       for (const card of [notes, reports, history]) {
         assert.match(content(card.querySelector(".pharmacy-flow")), /訪問ID 42/);
         assert.doesNotMatch(content(card.querySelector(".pharmacy-flow")), /訪問ID 41|処方ID 7|指図 9/);
       }
+      // The shortcut must resolve the new visit at click time, not the visit used to render the card.
+      const {setScreen} = sandbox;
+      const calls = [];
+      try {
+        sandbox.setScreen = (screen, options) => calls.push({screen, ...options});
+        button(reports, "報告書を開く").click();
+      } finally {sandbox.setScreen = setScreen;}
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].section, "reports");
+      assert.equal(calls[0].workTarget.visit, 42);
+      assert.equal(calls[0].workTarget.created, second.created_at);
+      const reportTurn = Object.assign(sandbox.careScopeGuard(), {workTarget: calls[0].workTarget});
+      const [, page] = sandbox.pharmacyFollowup(4, reportTurn, null, read);
+      host.replaceChildren(page);
+      await page.registerReady;
+      assert.match(content(page.querySelector(".pharmacy-selected")), /報告 81/);
     }
     assert.deepEqual(reads, []);
     // Opening an existing entry, then editing or confirming it, also changes the working visit.

@@ -154,7 +154,7 @@ function renderMeasurementsTable(title, rows) {
   return registeredTable(title || "測定値", headers, cells, "measurements", headers[0]);
 }
 // Which rows of a card are on screen, in the same words for every heading of the visit check.
-const shownCount = (total, shown) => shown ? `1〜${shown}件目 / ${total}件` : `${total}件`;
+const shownCount = (total, shown, end = shown) => shown ? `${end - shown + 1}〜${end}件目 / ${total}件` : `${total}件`;
 // ``openRow`` opens a row's post where no room is selected, as on the patient sheet; the chat opens it in its own room.
 function renderPanel(view, onPage, openRow = null, onHistory = null) {
   // Panels are built detached and inserted by the caller; sweep only observers orphaned by an
@@ -199,14 +199,15 @@ function renderPanel(view, onPage, openRow = null, onHistory = null) {
     }
   }
   if (!view.items?.length && !measurementRows?.length && view.body == null) box.append(el("p", view.empty || "表示できる記録はありません。", "empty"));
-  if (view.more) box.append(el("p", `他${view.more}件`, "panel-head"));
+  if (view.more) box.append(el("p", `${view.key === "signals" ? "残り" : "他"}${view.more}件`, "panel-head"));
   if (view.notes?.length) box.append(panelNotes(view.notes));
   if (onPage && view.pages > 1) {
     const pager = el("nav", null, "panel-pager");
     pager.setAttribute("aria-label", `${view.title || "記録"}のページ`);
-    if (view.page > 0) {const back = el("button", "前のページ", "text-button"); back.onclick = () => onPage(view.page - 1); pager.append(back);}
+    const turn = (label, page) => el("button", label, "text-button", {type: "button", onclick: () => onPage(page)});
+    if (view.page > 0) pager.append(turn("前のページ", view.page - 1));
     pager.append(el("span", `${view.page + 1} / ${view.pages}`));
-    if (view.page + 1 < view.pages) {const next = el("button", "次のページ", "text-button"); next.onclick = () => onPage(view.page + 1); pager.append(next);}
+    if (view.page + 1 < view.pages) pager.append(turn("次のページ", view.page + 1));
     box.append(pager);
   }
   return box;
@@ -229,11 +230,12 @@ function panelItem(item, openRow = null) {
 }
 // The current detail remains usable until a requested post is verified.
 // Cancelling this lookup must not disable an already open thread.
+const postLookupReads = panelReads();
 function stopPostLookup(problem = "") {
   const pending = state.postLookup;
   if (!pending) return;
   state.postLookup = null;
-  pending.controller?.abort();
+  postLookupReads.cancel();
   const {opener, label} = pending;
   if (opener) {
     opener.textContent = label;
@@ -247,13 +249,13 @@ async function openPost(project, message, hit = null, opener = null, step = fals
   if (!project || !inCurrentChannel(project) || !inCurrentChannel(sourceId)) return;
   if (opener && state.postLookup?.opener === opener) return;
   stopPostLookup();
-  const controller = globalThis.AbortController ? new AbortController() : null;
-  const lookup = state.postLookup = {controller, opener, label: opener?.textContent, step};
+  const lookup = postLookupReads.begin();
+  state.postLookup = {opener, label: opener?.textContent, step};
   if (step) syncSearchSteps();
   const stateRow = hit && typeof hit === "object" &&
     ("source_revision" in hit || (hit.item && (state.panel === "states" || "observed_day" in hit)));
   const sameReader = patientReadGuard(state.project);
-  const current = () => lookup === state.postLookup && inCurrentChannel(sourceId) && sameReader() &&
+  const current = () => lookup.current() && inCurrentChannel(sourceId) && sameReader() &&
     (!opener || opener.isConnected);
   if (opener) {
     opener.setAttribute("aria-busy", "true");
@@ -261,7 +263,7 @@ async function openPost(project, message, hit = null, opener = null, step = fals
     opener.textContent = "読込中…";
   }
   try {
-    const source = await readEvidence(sourceId, message, (kind, values) => patientApi(kind, values, controller?.signal));
+    const source = await readEvidence(sourceId, message, (kind, values) => patientApi(kind, values, lookup.signal));
     if (!current()) return;
     if (stateRow && (!Number.isSafeInteger(hit.source_revision) || hit.source_revision < 1 ||
         hit.source_revision !== source.source_revision || !hit.content_hash ||
@@ -280,7 +282,7 @@ async function openPost(project, message, hit = null, opener = null, step = fals
     if (step) stopPostLookup(error.code === "item_not_found" ? "患者・投稿を照合できません" : "読み込めませんでした");
     else fail(error);
   }
-  finally {if (state.postLookup === lookup) stopPostLookup();}
+  finally {if (lookup.current()) stopPostLookup();}
 }
 // Only a row of a paired channel names its room.
 const rowPost = row => [row.project_id, row.message_id].filter(Boolean).join("-");
@@ -933,13 +935,14 @@ function registeredCard(dataset, showRemainder = true) {
 }
 async function showMeds(target, message, request, page = 0, access = null) {
   // Only the latest press for this panel may draw, whichever response arrives last.
-  const token = target.medsToken = (target.medsToken || 0) + 1;
-  const current = () => request === state.detailRequest && token === target.medsToken && (!access || access.current());
-  if (!current()) return;
+  const linked = () => request === state.detailRequest && (!access || access.current());
+  if (!linked()) return;
+  const reads = target.medsReads ||= panelReads(access?.signal);
+  const {current, signal} = reads.begin(linked);
   const show = startRecordPage(target, "薬剤を読込中…", true);
   try {
     const read = access?.read || api, project = access?.project ?? state.project;
-    const data = await read("panel", {project, section: "meds", message, page});
+    const data = await read("panel", {project, section: "meds", message, page}, {signal});
     if (current()) show(renderPanel(data.panel, next => showMeds(target, message, request, next, access)));
   } catch (error) {if (current()) show(readProblem(`投稿 ${message} の薬剤を取得できませんでした。`, error, () => showMeds(target, message, request, page, access)));}
 }

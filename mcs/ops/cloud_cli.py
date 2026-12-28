@@ -22,7 +22,6 @@ import cloud_provider_cli
 import failure_scope
 import mcs_util
 import provider_registry
-from provider_settings import local_judge_selected
 import semantic_jev as jev
 
 READ_SECONDS = 5.0
@@ -320,7 +319,7 @@ def _source_scope(settings, alias="m"):
     return sql, params
 
 
-def _route_counts(db, cfg, settings, deadline):
+def _route_counts(db, cfg, settings, deadline, *, root=None):
     out = {route: {"targets": 0, "requests_estimate": 0, "input_chars": 0,
                    "basic_requests_estimate": 0, "chunk_extra_requests_estimate": 0, "invalid_rows": 0}
            for route in policy.ROUTES}
@@ -382,8 +381,15 @@ def _route_counts(db, cfg, settings, deadline):
                 item["basic_requests_estimate"] += 1
                 item["chunk_extra_requests_estimate"] += requests - 1
                 item["requests_estimate"] += requests
-    # Estimate potential scope with keys present, independent of live credentials.
-    if policy.semantic_planned(cfg) and not local_judge_selected(cfg.get("semantic")):
+    # Neither a stopped pipeline nor a local judge scans the queue. Preserve
+    # the reason so an estimate of zero is distinct from an empty scan.
+    planned = policy.semantic_planned(cfg)
+    if planned and cloud_budget_cli.semantic_explicitly_off(cfg):
+        out["semantic_backlog"]["estimate_basis"] = "semantic_off"
+    elif planned and policy.semantic_kept_local(cfg, root=root):
+        out["semantic_backlog"]["estimate_basis"] = (
+            cloud_budget_cli.semantic_judge_condition(cfg) or "semantic_judge_local")
+    elif planned:
         scope, params = _source_scope(settings, "j")
         rows = db.execute(
             "SELECT j.project_id,j.message_id,length(m.body_text) AS body_length FROM fetch_jobs j "
@@ -680,7 +686,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
             if calibration is not None:
                 completed.append("usage_calibration")
         with section("routes") as deadline:
-            routes = _route_counts(db, cfg, planning, deadline)
+            routes = _route_counts(db, cfg, planning, deadline, root=root)
             completed.append("routes")
         with section("history_days") as deadline:
             counts = {}
@@ -771,8 +777,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
         **({"source_repair_evidence_holds": evidence_holds} if evidence_holds_wanted else {}),
         **({"retained_records_observation": retained_observation} if retained_observation is not None else {}),
         "period_budget": period, "until": settings["until"],
-        "reextract_backlog_blockers": cloud_budget_cli._backlog_setting_blockers(settings, "reextract", cfg),
-        "semantic_backlog_blockers": cloud_budget_cli._backlog_setting_blockers(settings, "semantic_backlog", cfg),
+        **cloud_budget_cli.backlog_diagnostics(settings, cfg),
         "days": days, "history_days_observed": len(counts),
         "new_posts": sum(row["posts"] for row in counts.values()),
         "daily_patient_context_requests_estimate": sum(row["patients"] for row in counts.values()) / days,
@@ -910,8 +915,7 @@ def _incomplete_report(settings, planning, *, cfg, key, stopped, completed, acco
                   "settled_cost_usd": None, "max_reserved_cost_usd": None,
                   "unresolved_requests": None, "pricing_unverified": True},
               "period_budget": period if 'period_budget' in completed else None,
-              "reextract_backlog_blockers": cloud_budget_cli._backlog_setting_blockers(settings, "reextract", cfg),
-              "semantic_backlog_blockers": cloud_budget_cli._backlog_setting_blockers(settings, "semantic_backlog", cfg),
+              **cloud_budget_cli.backlog_diagnostics(settings, cfg),
               "block_reason": reason if 'block_reason' in completed else None,
               "usage_calibration": ({key: str(value) if isinstance(value, Decimal) else value
                                      for key, value in calibration.items()}
@@ -1183,7 +1187,7 @@ def add_parsers(sub):
         q.set_defaults(fn=command)
     q = actions.add_parser("outstanding", help="未精算の外部AI利用記録を確認（送信しない）")
     q.add_argument("--full", action="store_true",
-                   help="既定の上限（5秒・10万件）では確認しきれないとき、上限を広げて全件を確認（最長5分）")
+                   help="既定の上限（5秒・10万件・16MiB）で確認しきれないとき、5分・200万件・8GiBまで広げて照合")
     q.set_defaults(fn=command, cloud_action="outstanding")
     q = actions.add_parser("providers", help="AI利用先・優先順位・API別予算を表示・設定します")
     q.add_argument("--provider", choices=(*provider_registry.CLOUD_PROVIDERS, "auto"))

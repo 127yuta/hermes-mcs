@@ -10,6 +10,7 @@ import homecare_audio_retention  # noqa: E402
 import homecare_sessions  # noqa: E402
 import homecare_store  # noqa: E402
 import local_backup  # noqa: E402
+import mcs_tenant  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 from mcs_util import file_sha256 as _file_sha256  # noqa: E402
 
@@ -100,7 +101,10 @@ def _rollback_homecare_error(entry: dict) -> str | None:
         return None
     try:
         with closing(homecare_store.connect_readonly(path)) as db:
+            mcs_tenant.verify_database(Path(DATA).parent, db, "homecare")
             return _unopenable(db, entry["prev_sha"])
+    except mcs_tenant.TenantError:
+        return "restore_tenant_unverified"
     except (UpdateError, sqlite3.Error, OSError, ValueError) as e:
         return f"rollback_homecare_unverified: {e}"
 
@@ -116,7 +120,10 @@ def copy_error(copy, prev) -> str | None:
         if not local_backup.valid_homecare_copy(copy["path"]):
             return "homecare_copy_invalid"
         with closing(_static(copy["path"])) as db:
+            mcs_tenant.verify_database(Path(DATA).parent, db, "homecare")
             return "homecare_copy_wrong_version" if _unopenable(db, prev) else None
+    except mcs_tenant.TenantError:
+        return "restore_tenant_unverified"
     except (UpdateError, sqlite3.Error, OSError, ValueError):
         return "homecare_copy_unreadable"
 
@@ -214,6 +221,8 @@ def restore(entry: dict, replace) -> str:
 
         replace(copy["path"], copy["sha256"], before_replace, database=path, prepare_homecare=prepare)
         missing = local_backup.restore_homecare_files(copy["path"])
+    except mcs_tenant.TenantError:
+        raise UpdateError("restore_tenant_unverified") from None
     except local_backup.MaintenanceError as error:
         raise UpdateError(f"homecare_{error}") from error
     except (sqlite3.Error, OSError, RuntimeError) as error:
@@ -227,6 +236,10 @@ def _carry_access_ends(path, aside) -> bool:
     """Sign-ins, passkeys and devices ended since the update stay ended in the staged copy, and so do
     recording consents taken back and visits refused; recording is turned off until a person turns it on again."""
     with closing(homecare_store.connect(path, (), migrate=False)) as db, closing(_static(aside)) as newer:
+        # Never merge credentials or revoked consents across installations,
+        # even into a temporary copy that has yet to be accepted.
+        for candidate in (db, newer):
+            mcs_tenant.verify_database(Path(DATA).parent, candidate, "homecare")
         # Only the staging file is journaled by the updater. A crash must not leave a private
         # SQLite journal beside it. The verified backup and live database are still untouched.
         if db.execute("PRAGMA journal_mode=MEMORY").fetchone()[0] != "memory":
@@ -357,14 +370,20 @@ def put_back(replace) -> str:
         raise UpdateError("homecare_set_aside_invalid")
     path, kept = str(_ledger()), ""
     try:
+        with closing(_static(record["path"])) as aside, closing(homecare_store.connect_readonly(path)) as current:
+            for candidate in (aside, current):
+                mcs_tenant.verify_database(Path(DATA).parent, candidate, "homecare")
         alike = local_backup.last_homecare_entry(record["path"], finished=True) == record["restored_last"]
         if local_backup.last_homecare_entry(path) == record["restored_last"]:
             replace(record["path"], record["sha256"], lambda: None, database=path)
         elif alike or not local_backup.holds_homecare_entries(path, record["path"]):
             kept = f"中断した巻戻しの直前の在宅の記録は data/backups/{os.path.basename(record['path'])} に残っています"
-    except (sqlite3.Error, OSError) as error:
+    except mcs_tenant.TenantError:
+        raise UpdateError("restore_tenant_unverified") from None
+    except (sqlite3.Error, OSError, ValueError) as error:
         where = "に残っています" if os.path.isfile(record["path"]) else "にありません（消えたか移動されています）"
+        detail = "台帳の内容を確認できません" if isinstance(error, ValueError) else str(error)
         raise UpdateError(f"homecare_put_back_failed: 戻す直前の台帳は data/backups/"
-                          f"{os.path.basename(record['path'])} {where}: {error}") from error
+                          f"{os.path.basename(record['path'])} {where}: {detail}") from error
     _journal_set_aside(None)
     return kept

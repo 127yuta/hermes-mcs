@@ -478,13 +478,15 @@ function planEntry(plan, latest, limits, reload, current) {
 function planContactDeliveryStatus(patientId, doc, reload) {
   if (!doc) return null;
   const holder = el("div", null, "plan-contact-delivery");
-  holder.append(el("p", `連絡先文書: ${doc.label}`, doc.level === "confirm" ? "hc-caution" : "hc-quiet"));
+  const {version: templateVersion, label: summary, caution} = contactDocDisplay(doc);
+  holder.append(el("p", summary, caution ? "hc-caution" : "hc-quiet"));
   if (canWriteNonclinical()) {
     const actions = recordActions("連絡先文書の交付を記録", reload);
     const label = doc.status === "redelivery_candidate" ? "連絡先文書の渡し直しを記録" : "連絡先文書の交付を記録";
     const recordBtn = el("button", label, "text-button", {type: "button"});
-    recordBtn.onclick = () => actions.submit(() => {
-      const today = new Date().toISOString().slice(0, 10);
+    recordBtn.disabled = !templateVersion;
+    recordBtn.onclick = () => !recordBtn.disabled && actions.submit(() => {
+      const today = siteToday();
       const dayWrap = field(["delivered_on", "渡した日（必須）", "date"], today, "plan-delivered");
       const dayInput = dayWrap.querySelector("[name]");
       const methodWrap = field(["method", "渡し方", "select", {hand: "手渡し", bag: "薬袋に記載", mail: "郵送", other: "その他"}], "hand", "plan-delivered");
@@ -495,8 +497,8 @@ function planContactDeliveryStatus(patientId, doc, reload) {
       return {
         op: "delivered-document.record",
         body: ans => ({values: {patient_id: patientId, doc_kind: doc.doc_kind || "pharmacy.emergency_contact_doc",
-          delivered_on: ans.delivered_on, method: ans.method, recipient: ans.recipient, note: ""}}),
-        review: {title: label, fields: [rxPatient(patientId), ["記録される版", `第${doc.current_version || 1}版`]],
+          template_version: templateVersion, delivered_on: ans.delivered_on, method: ans.method, recipient: ans.recipient, note: ""}}),
+        review: {title: label, fields: [rxPatient(patientId), ["記録される版", `第${templateVersion}版`]],
           controls: [dayWrap, methodWrap, recipientWrap],
           collect: () => dayInput.value && /^\d{4}-\d{2}-\d{2}$/.test(dayInput.value)
             ? {delivered_on: dayInput.value, method: methodInput.value || "hand", recipient: recipientInput.value.trim()} : null,

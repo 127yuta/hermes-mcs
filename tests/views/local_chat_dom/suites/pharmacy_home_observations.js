@@ -48,15 +48,75 @@ async function observations() {
     assert.doesNotMatch(content(stale), /新しい観察を記録|合成別室/);
     panel.refreshActorRead();
     assert.doesNotMatch(content(panel), /合成別室/);
-    let resolve;
-    h.answers[route] = () => new Promise(done => {resolve = done;});
-    panel.open = true;
-    const pending = panel.ontoggle();
-    h.model.patient = 2;
-    resolve(data);
-    await pending;
-    assert.doesNotMatch(content(panel), /合成別室/);
+    let resolve, signal;
+    sandbox.api = (kind, params, options) => {
+      assert.equal(kind, route);
+      assert.equal(params.patient, 1);
+      signal = options.signal;
+      return new Promise(done => {resolve = done;});
+    };
+    for (const change of ["close", "actor", "patient"]) {
+      sandbox.startPatientReads({defer: false});
+      panel.open = true;
+      const pending = panel.ontoggle();
+      assert.equal(signal.aborted, false);
+      if (change === "close") {
+        panel.open = false;
+        await panel.ontoggle();
+      } else if (change === "actor") {
+        h.model.actor = 2;
+        panel.refreshActorRead();
+      } else {
+        h.model.patient = 2;
+        sandbox.stopPatientReads();
+      }
+      assert.equal(signal.aborted, true, change);
+      resolve(data);
+      await pending;
+      assert.doesNotMatch(content(panel), /合成別室|合成錠|保存しました/);
+      h.model.actor = 1;
+    }
     assert.deepEqual(h.posts, []);
-  } finally {h.restore();}
+  } finally {sandbox.stopPatientReads(); h.restore();}
 }
-module.exports = [whenPharmacy(collected("1585 separate observation editions, visits and operators", observations))];
+async function savedObservation() {
+  const h = rxWorkspaceHarness({pharmacist: true}), key = sandbox.newRequestKey;
+  try {
+    sandbox.newRequestKey = () => "synthetic-observation";
+    const route = "hc/pharmacy/home-observations";
+    const visit = {patient_id: 1, visit_id: 2, version: 4, staff_id: 1, visit_date: "2026-12-21"};
+    const empty = {patient_id: 1, items: [], groups: [], visits: [visit], targets: []};
+    h.answers[route] = empty;
+    const panel = sandbox.pharmacyHomeObservations(1, () => true, {visit});
+    panel.open = true;
+    await panel.ontoggle();
+    find(panel, n => n.tagName === "button" && n.textContent === "新しい観察を記録").onclick();
+    await settle();
+    const form = panel.querySelector("form");
+    form.querySelector('[name="unidentified"]').checked = true;
+    for (const [name, value] of Object.entries({visit: "2", place_kind: "bag", place: "合成の袋", source: "family"})) {
+      find(form, n => n.name === name).value = value;
+    }
+    let answer;
+    h.writes["pharmacy/home-observation.save"] = () => {
+      h.answers[route] = () => new Promise(done => {answer = done;});
+      return {ok: true, data: {record: {patient_id: 1, observation_id: 6, version: 1}}};
+    };
+    const pending = form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.posts.length, 1);
+    assert.equal(h.posts[0][1].values.visit_version, 4);
+    assert.equal(typeof answer, "function");
+    h.model.actor = 2;
+    panel.refreshActorRead();
+    answer(empty);
+    await pending;
+    h.answers[route] = empty;
+    panel.open = true;
+    await panel.ontoggle();
+    assert.doesNotMatch(content(panel), /保存しました|保存後の記録|合成の袋/);
+    assert.equal(h.reads.length, 3);
+  } finally {sandbox.newRequestKey = key; h.restore();}
+}
+module.exports = [whenPharmacy(collected("1585 separate observation editions, visits and operators", observations)),
+  whenPharmacy(collected("1585 a save acknowledgement belongs to its original operator and read-back", savedObservation))];

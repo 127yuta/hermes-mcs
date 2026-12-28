@@ -69,6 +69,26 @@ function sameResident(session) {
 // about the login. Any other answer, including a refusal without X-MCS-Session or a reply that is not JSON, is the
 // server's: a shared PC locks as before.
 let checkingSession = null, sessionRevision = 0, sessionUnreachable = false;
+// Keep only the comparison fields for this login. A background session read
+// between the receipt and publication must not restore the old send buttons.
+const stampOperatorChanges = new WeakMap();
+// Both the receipt and publication can lag behind a settings request. Keep
+// only the closed settings, receipt identifiers, in-flight receipt read and
+// fixed refusal codes for this login. Never store a form, free text or token.
+const installAccessChanges = new WeakMap();
+function installAccessState() {
+  const entry = installAccessChanges.get(hc.user);
+  return entry?.login === hc.login ? entry : undefined;
+}
+function pendingInstallAccess() {
+  const switches = installAccessState()?.switches;
+  return switches?.size ? switches : undefined;
+}
+function sessionStampPermission(value) {
+  if (pendingInstallAccess()?.has("stamps.enabled")) return null;
+  const change = stampOperatorChanges.get(hc.user);
+  return value === true && change && !change.allowed && change.staff_id === hc.user.staff_id ? null : value;
+}
 // The server answered that this login has ended. On a shared PC the local unlock value goes with it.
 function endResidentSession() {
   if (isSharedPC()) releaseSharedBrowser();
@@ -109,9 +129,13 @@ async function checkResidentSession({fresh = false} = {}) {
           if (waitingTitle) {document.title = waitingTitle; waitingTitle = "";}
         }
       }
-      if (hc.stamps !== session.stamps) {
-        hc.stamps = session.stamps;
+      const stamps = sessionStampPermission(session.stamps);
+      if (hc.stamps !== stamps) {
+        hc.stamps = stamps;
         syncStampControls(document);
+      }
+      if (typeof session.summary === "boolean") {
+        hcNav.syncSummaryAvailability(pendingInstallAccess()?.has("periodic_summary.enabled") ? null : session.summary);
       }
       return true;
     } catch (error) {

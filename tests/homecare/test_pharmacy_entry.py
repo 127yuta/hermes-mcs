@@ -6,9 +6,9 @@ import sqlite3
 
 import pytest
 
+import homecare_api
 import homecare_modules
 import homecare_records
-import homecare_registry
 import homecare_store
 from homecare_testkit import REGISTRY, connect, first_staff, patient
 import pharmacy_api
@@ -162,10 +162,11 @@ def test_first_page_initial_read_matches_the_client_request(ledger):
     """The patient tab's initial bundle must use the exact first-page params, or the client re-reads."""
     db, actor, pid = ledger
     rx.create(db, _values(pid, institution="合成医院"), actor=actor)
-    ctx = homecare_registry.context(registry=REGISTRY, mcs_patients=None, allowed=None)
-    bundle = pharmacy_api.register_sections(db, ctx, pid)
-    assert bundle["prescriptions"]["params"] == {"patient": str(pid), "offset": "0", "previous": "1"}
-    assert bundle["prescriptions"]["data"]["previous"] == sources.previous_for_patient(db, pid)
+    result = homecare_api.read(db, "patient", {"patient": str(pid), "register": "1"}, registry=REGISTRY)
+    page = result["register"]["pharmacy/prescriptions"]
+    assert page["params"] == {"patient": str(pid), "offset": "0", "previous": "1"}
+    assert page["data"]["previous"] == sources.previous_for_patient(db, pid)
+    assert page["data"] == homecare_api.read(db, "pharmacy/prescriptions", page["params"], registry=REGISTRY)
 
 
 def test_one_change_in_thirty_preserves_original_and_checks_version(ledger):

@@ -30,13 +30,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 import _mcs_path  # noqa: F401
 from mcs_adapter import MCSAdapter
-from mcs_contract import MCSError, SessionExpired
+from mcs_contract import MCSError, SessionExpired, acquisition_code
 from ledger import Ledger
 from job_ops import merge_full_replies, walk_verified
 from mcs_config import positive_number_problem
 from mcs_util import CACHE, CHROME_BIN, CHROME_PROFILE, CONF_PATH, DB, config_read_state
 import notify_spool
 import chat_destination
+import mcs_account
 from writer_lock import (RUN_LOCK, UPDATE_MARKER_NAME, acquire_run_lock,
                          code_stamp)
 
@@ -45,8 +46,35 @@ from writer_lock import (RUN_LOCK, UPDATE_MARKER_NAME, acquire_run_lock,
 LOCKFILE = RUN_LOCK
 
 
+def _relogin(adapter, *, was_required):
+    """Spend the existing login attempt and check the new session before resuming."""
+    state = adapter.auto_login(profile_dir=CHROME_PROFILE, chrome_bin=CHROME_BIN)
+    if state != "ok":
+        return state
+    try:
+        proof = mcs_account.tenant_session_check(
+            adapter, root=os.path.dirname(CONF_PATH), was_required=was_required)
+    except SessionExpired:
+        return "account_unverified"
+    return "ok" if proof in ("legacy", "matched") else "account_" + proof
+
+
+def _history_relogin(adapter, project_id, stats, tenant_required):
+    """Return the login state, or None when an acquisition error stopped verification."""
+    try:
+        state = _relogin(adapter, was_required=tenant_required)
+    except MCSError as error:
+        stats["errors"].append(f"history {project_id}: {acquisition_code(error)}")
+        stats["deadline"] = True
+        return None
+    if state != "ok":
+        stats["errors"].append(f"history {project_id}: auto_login={state}")
+        stats["deadline"] = True
+    return state
+
+
 def _walk_patient_history(adapter, ledger, p, since, args, deadline, stats, result,
-                         notify_max_age_s=None) -> tuple:
+                         notify_max_age_s=None, tenant_required=False) -> tuple:
     """One patient's incremental timeline walk: fetch→replies→save→cursor
     advances per chunk, so a deadline or crash resumes from the last stored
     page. Returns (total_new, cursor) for the caller's progress print."""
@@ -105,12 +133,9 @@ def _walk_patient_history(adapter, ledger, p, since, args, deadline, stats, resu
             if recorded and expired:
                 if not reauthed:
                     reauthed = True
-                    state = adapter.auto_login(profile_dir=CHROME_PROFILE,
-                                               chrome_bin=CHROME_BIN)
-                    if state == 'ok':
+                    if _history_relogin(adapter, p.project_id, stats, tenant_required) == "ok":
                         # No page was committed; retry the same cursor.
                         continue
-                    stats['errors'].append(f'history {p.project_id}: auto_login={state}')
                 else:
                     stats['errors'].append('session_expired')
                 stats['deadline'] = True
@@ -144,12 +169,10 @@ def _walk_patient_history(adapter, ledger, p, since, args, deadline, stats, resu
         # persisted cursor (partial pages are already saved above).
         # The old `except SessionExpired` around fetch_history could
         # never fire, so this path was previously unreachable (FIX-ID1)
-        if (isinstance(batch.error, SessionExpired)
-                or isinstance(merged.error, SessionExpired)) \
-                and not reauthed:
+        expired = isinstance(batch.error, SessionExpired) or isinstance(merged.error, SessionExpired)
+        if expired and not reauthed:
             reauthed = True
-            state = adapter.auto_login(profile_dir=CHROME_PROFILE,
-                                       chrome_bin=CHROME_BIN)
+            state = _history_relogin(adapter, p.project_id, stats, tenant_required)
             if state == "ok":
                 # the expired chunk is re-fetched: un-mark the walk
                 # as done and refund its pages when the cursor did
@@ -158,12 +181,15 @@ def _walk_patient_history(adapter, ledger, p, since, args, deadline, stats, resu
                 if not merged.checkpoint_safe:
                     pages_left += pages_used
                 continue
-            stats["errors"].append(
-                f"history {p.project_id}: auto_login={state}")
+            # A concurrent page failure still belongs in the summary. The old
+            # expiry is superseded when the new login's identity check failed.
+            if state is None and (not batch.error or isinstance(batch.error, SessionExpired)):
+                break
         if batch.error:
             stats["errors"].append(
                 f"history {p.project_id}: {batch.error.kind}")
-            if isinstance(batch.error, SessionExpired):
+            # A simultaneous page error must not hide an expired reply session.
+            if expired:
                 stats["deadline"] = True
             break
         if merged.error:
@@ -236,21 +262,22 @@ def main() -> int:
 
         # The listing's observation time bounds each patient's initial history.
         observed_at = int(time.time())
+        tenant_required = True  # expiry during the identity check must not lose the requirement
         try:
-            projects = adapter.list_projects()
-        except SessionExpired:
-            state = adapter.auto_login(profile_dir=CHROME_PROFILE,
-                                       chrome_bin=CHROME_BIN)
-            if state != "ok":
-                print(json.dumps({"ok": False, "error": f"auto_login={state}"}))
-                return 2
             try:
+                proof = mcs_account.tenant_session_check(adapter, cfg, root=os.path.dirname(CONF_PATH))
+                if proof not in ("legacy", "matched"):
+                    raise MCSError("account_" + proof)
+                tenant_required = proof == "matched"
                 projects = adapter.list_projects()
-            except MCSError as e:
-                print(json.dumps({"ok": False, "error": e.kind}))
-                return 1
+            except SessionExpired:
+                state = _relogin(adapter, was_required=tenant_required)
+                if state != "ok":
+                    print(json.dumps({"ok": False, "error": f"auto_login={state}"}))
+                    return 2
+                projects = adapter.list_projects()
         except MCSError as e:
-            print(json.dumps({"ok": False, "error": e.kind}))
+            print(json.dumps({"ok": False, "error": acquisition_code(e) if tenant_required else e.kind}))
             return 1
 
         if args.project:
@@ -283,7 +310,7 @@ def main() -> int:
                 continue
             total_new, cursor = _walk_patient_history(
                 adapter, ledger, p, since, args, deadline, stats, result,
-                notify_max_age_s=notify_max_age_s)
+                notify_max_age_s=notify_max_age_s, tenant_required=tenant_required)
             result["messages_new"] += total_new
             result["threads_fetched"] = stats["threads"]
             result["done"] += 1

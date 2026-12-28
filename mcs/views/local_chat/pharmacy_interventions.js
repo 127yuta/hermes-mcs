@@ -244,47 +244,74 @@ function myInterventions(day) {
   return section;
 }
 
+function facilityReference(group) {
+  const heading = el("h4", group.label);
+  if (group.reference_status === "not_effective") {
+    return [heading, el("p", `年単位の新基準は${group.planned_effective_on}施行です。基準日は施行前です。`, "hc-quiet"),
+      el("p", group.source, "hc-quiet")];
+  }
+  if (group.reference_status !== "verified") return [heading, el("p", "この期間の基準は未確認です。", "hc-quiet")];
+  const nodes = [heading, el("p", `${group.since}適用 ・ ${group.source}`, "hc-quiet")];
+  if (group.group === "homecare_system_2") {
+    nodes.push(el("p", "加算1の基準に加え、訪問指導等のア・イのどちらかと、下の3種類の加算のいずれかが必要です。人員などの条件もあります。"));
+  } else if (group.group === "regional_cooperation") {
+    nodes.push(el("p", "年間の回数です。都道府県知事が定める回数や、認定更新時の経過措置も確認してください。"));
+  }
+  const {table, body} = rowTable(["項目", "基準の数字"], {label: group.label, className: "overview-table"});
+  const details = el("details", null, "", el("summary", "対象と実績期間"));
+  const periods = new Map(), notes = new Set(), missing = [];
+  for (const item of group.items) {
+    const ratio = item.min_ratio_percent;
+    const known = item.threshold != null && item.threshold_operator === ">=" && (ratio == null || item.ratio_operator === ">");
+    const value = known ? `${item.threshold}${item.unit}以上` + (ratio == null ? "" : ` かつ ${ratio}%超`) : "未確認";
+    body.append(plainRow([item.label, value], {rowHeader: true}));
+    if (item.status === "not_recorded") missing.push(item.label);
+    if (item.reference_period && item.reference_period !== "年間") {
+      if (!periods.has(item.reference_period)) periods.set(item.reference_period, []);
+      periods.get(item.reference_period).push(item.label);
+    }
+    if (item.note) notes.add(item.note);
+  }
+  nodes.push(table);
+  if (group.items.some(item => item.status === "unverified")) {
+    nodes.push(el("p", "算定区分と割合は未確認です。施設の登録だけでは単一建物の人数は分かりません。", "hc-quiet"));
+  }
+  if (missing.length) nodes.push(el("p", `${missing.join("・")}は台帳に記録がありません。`, "hc-quiet"));
+  for (const [period, labels] of periods) {
+    details.append(el("p", (periods.size > 1 ? labels.join("、") + "　" : "") + period, "hc-quiet"));
+  }
+  for (const note of notes) details.append(el("p", note, "hc-quiet"));
+  if (periods.size || notes.size) nodes.push(details);
+  return nodes;
+}
+
 function facilityStandardsCard(defaultEnd) {
   const body = el("div", null, "facility-standards-body", el("p", "年間実績を集計しています…", "hc-quiet", {role: "status"}));
   const endInput = el("input", null, "", {type: "date", value: defaultEnd || "", name: "standards_end"});
   const run = el("button", "12か月を集計", "button", {type: "button"});
   const controls = el("div", null, "hc-inline", reviewField("基準日（この日までの12か月）", endInput), run);
+  let generation = 0;
   const load = async () => {
+    const request = ++generation;
     body.replaceChildren(el("p", "年間実績を集計しています…", "hc-quiet", {role: "status"}));
     try {
       const params = endInput.value ? {end: endInput.value} : {};
-      const {standards} = await api("hc/pharmacy/facility-standards", params);
-      if (!body.isConnected) return;
+      const {standards} = await api("hc/pharmacy/facility-standards", {...params, layout: "separate"});
+      if (!body.isConnected || request !== generation) return;
       if (!standards) {body.replaceChildren(el("p", "体制基準の集計を取得できませんでした。", "hc-quiet")); return;}
-      const nodes = [
-        el("p", `対象期間　${standards.period.start} 〜 ${standards.period.end}（12か月）`, "hc-quiet"),
-        el("p", standards.note, "hc-quiet"),
-      ];
-      for (const group of standards.groups || []) {
-        const {table, body: tbody} = rowTable(["項目", "台帳から数えた件数", "基準の数字", "差"],
-          {label: group.label, className: "overview-table"});
-        for (const item of group.items || []) {
-          const countedText = item.status === "not_recorded"
-            ? item.status_label
-            : item.ratio_percent != null
-              ? `${item.counted}${item.unit}（${item.ratio_percent}%）`
-              : `${item.counted}${item.unit}`;
-          const thresholdText = item.min_ratio_percent != null
-            ? `${item.threshold}${item.unit}以上・${item.min_ratio_percent}%以上`
-            : `${item.threshold}${item.unit}以上`;
-          const diffText = item.difference == null
-            ? "—"
-            : `${item.difference > 0 ? "+" : ""}${item.difference}${item.unit}`;
-          const labelCell = el("th", item.label, "", {scope: "row"});
-          const detailParts = [item.record_kind_label, item.same_day_note, item.source].filter(Boolean);
-          if (detailParts.length) labelCell.append(el("small", detailParts.join(" ／ ")));
-          tbody.append(el("tr", null, "", labelCell, el("td", countedText), el("td", thresholdText), el("td", diffText)));
-        }
-        nodes.push(el("h4", group.label), table);
+      const ledger = rowTable(["台帳から数えた件数", "集計"], {label: "台帳の記録", className: "overview-table"});
+      for (const row of standards.ledger_rows) {
+        const value = row.counted == null ? "台帳に記録がありません" : `${row.counted}${row.unit}`;
+        ledger.body.append(plainRow([row.label, value], {rowHeader: true}));
       }
-      body.replaceChildren(...nodes);
+      body.replaceChildren(
+        el("p", `台帳の集計期間　${standards.period.start} 〜 ${standards.period.end}（12か月）`, "hc-quiet"),
+        ledger.table,
+        el("p", "訪問は実施記録ごとに数え、配薬のみ・用件を除きます。会議は退院前カンファレンスとサービス担当者会議で、薬剤師の資格は現在の登録を参照します。", "hc-quiet"),
+        el("p", standards.note, "hc-quiet"),
+        ...standards.groups.flatMap(facilityReference));
     } catch (error) {
-      if (body.isConnected) body.replaceChildren(readProblem("体制基準に関わる年間実績を読み込めませんでした。", error, load));
+      if (body.isConnected && request === generation) body.replaceChildren(readProblem("体制基準に関わる年間実績を読み込めませんでした。", error, load));
     }
   };
   run.onclick = () => load();

@@ -70,7 +70,7 @@ def transfer_plan(cfg, settings, key_present, transfer_status, *, semantic, now=
             "semantic_count": semantic_count if "semantic_backlog" in backlog else None}
 
 
-def destinations(cfg, present, review, now, *, jev_key_present=False):
+def destinations(cfg, present, review, now, *, jev_key_present: bool):
     """Describe configuration for new MCS work. This never overrides send-time admission."""
     if cfg is None:
         return None

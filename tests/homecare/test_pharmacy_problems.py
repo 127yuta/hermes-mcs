@@ -12,6 +12,7 @@ import homecare_store
 import homecare_testkit as kit
 import homecare_visits
 import pharmacy_care_plans
+import pharmacy_change_causes
 import pharmacy_prescriptions
 import pharmacy_records_reports
 from rx_testkit import line
@@ -61,6 +62,98 @@ def _visit(db, actor, patient):
 def _rx(db, actor, patient):
     return pharmacy_prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-01-01",
                                              "institution": "合成医院", "lines": [line(days=7)]}, actor=actor)
+
+
+def _reason(w, rx, position, head, **values):
+    body = dict(actor=w.actor, patient=w.patient, prescription_id=rx["prescription_id"],
+                prescription_version=rx["version"], position=position, expected_head=head,
+                change_kind="start", confirmation="confirmed", **values)
+    return homecare_api.write(w.db, "pharmacy/change-reason.create", body, registry=kit.REGISTRY,
+                              allowed=None, actor_context=dict(SIGNED, staff_id=w.actor))["record"]
+
+
+def test_linked_prescription_reasons_match_the_line_edition_and_link_time(world):
+    w = world
+    lines = [line("合成薬A錠", days=7, usage="朝食後"), line("合成薬A錠", 2, days=14, usage="夕食後")]
+    rx = pharmacy_prescriptions.create(w.db, dict(patient_id=w.patient, issued_on="2026-01-01", lines=lines), actor=w.actor)
+    _reason(w, rx, 2, 0, reason_kind="assessment", assessment="当時の薬剤師評価")
+    problem = w.write("create", values=w.values)
+    refs = [_ref(row) for row in w.read("problem-sources", kind="prescription")["items"]]
+    for ref in refs:
+        problem = w.write("link", problem, source=ref, relation="prescription")
+    _reason(w, rx, 1, 1, reason_kind="assessment", assessment="関連付け後の追記")
+    _reason(w, rx, 2, 2, reason_kind="assessment", assessment="関連付け後の別の評価")
+    signed = dict(SIGNED, staff_id=w.actor)
+
+    def original(item, session=signed, allowed=None):
+        params = dict(patient=w.patient, id=problem["problem_id"], version=problem["version"], link=item["link_id"])
+        return homecare_api.read(w.db, "pharmacy/problem-sources", params, registry=kit.REGISTRY,
+                                 actor_context=session, allowed=allowed)["source"]
+
+    clerk = kit.staff(w.db, w.actor)["staff_id"]
+    before = w.db.total_changes
+    second, first = w.read(id=problem["problem_id"])["items"]
+    assert [item["row_key"] for item in (second, first)] == [2, 1]
+    assert "change_reasons" not in second and "original" not in second
+    for session in (None, dict(signed, staff_id=clerk), dict(signed, auth_method="none")):
+        limited = original(second, session)
+        assert limited["original"]["lines"][1]["usage"] == "夕食後"
+        assert limited["change_reasons"] is None and "薬剤師評価" not in str(limited)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        original(second, allowed=set())
+    source = original(second)
+    assert [row["position"] for row in source["original"]["lines"]] == [1, 2]
+    reason, = source["change_reasons"]["items"]
+    assert reason["assessment"] == "当時の薬剤師評価" and reason["created_at"] <= source["linked_at"]
+    assert original(first)["change_reasons"] == {"items": [], "sources": []}
+    assert "関連付け後" not in str(source) and w.db.total_changes == before
+    pharmacy_prescriptions.update(w.db, rx["prescription_id"], {
+        "lines": [dict(row, rp_no=i) for i, row in enumerate(reversed(lines), 1)], "mixes": [], "prep_groups": []},
+        expected_version=1, actor=w.actor)
+    with pytest.raises(homecare_store.Conflict):
+        original(second)
+    for item in w.read(id=problem["problem_id"])["items"]:
+        assert item["stale"] and not {"row_key", "source_id", "source_version", "situation"}.intersection(item)
+    problem = w.write("create", values=w.values)
+    current = w.read("problem-sources", kind="prescription")["items"][1]
+    problem = w.write("link", problem, source=_ref(current), relation="prescription")
+    fresh, = w.read(id=problem["problem_id"])["items"]
+    assert original(fresh)["change_reasons"]["items"] == []
+
+
+def test_linked_prescription_only_exposes_the_cited_field_until_corrected_or_withdrawn(world):
+    w = world
+    rx = _rx(w.db, w.actor, w.patient)
+    visit = _visit(w.db, w.actor, w.patient)
+    with homecare_store.transaction(w.db):
+        cause = pharmacy_change_causes.create_tx(w.db, dict(prescription_id=rx["prescription_id"],
+            expected_prescription_version=rx["version"], visit_id=visit["visit_id"],
+            expected_target_version=visit["version"]), actor=w.actor, registry=kit.REGISTRY)
+    reason = _reason(w, rx, 1, 0, reason_kind="explicit", cause_id=cause["cause_id"], target_version=visit["version"],
+                     source_field="note", source_quote="合成の訪問", stated_on="2026-01-01", speaker="合成の発言者")
+    obj = w.write("create", values=w.values)
+    ref = _ref(w.read("problem-sources", kind="prescription")["items"][0])
+    obj = w.write("link", obj, source=ref, relation="prescription")
+    row, = w.read(id=obj["problem_id"])["items"]
+    signed = dict(SIGNED, staff_id=w.actor)
+
+    def read():
+        params = dict(patient=w.patient, id=obj["problem_id"], version=obj["version"], link=row["link_id"])
+        return homecare_api.read(w.db, "pharmacy/problem-sources", params, registry=kit.REGISTRY,
+                                 actor_context=signed)["source"]["change_reasons"]
+
+    current = read()
+    assert current["sources"][0]["fields"] == {"note": "合成の訪問"}
+    assert current["items"][0]["source_quote"] == "合成の訪問"
+    w.db.execute("UPDATE visits SET note='訂正後の訪問', version=version+1 WHERE visit_id=?", (visit["visit_id"],))
+    for state in ("unavailable", "withdrawn"):
+        result = read()
+        assert result["items"][0]["state"] == state and not result["sources"]
+        assert not any(term in str(result) for term in ("合成の訪問", "訂正後の訪問", "合成の発言者"))
+        if state == "unavailable":
+            homecare_api.write(w.db, "pharmacy/change-reason.remove", dict(actor=w.actor, patient=w.patient,
+                id=reason["reason_id"], expected_version=1, withdrawal="合成撤回"), actor_context=signed,
+                registry=kit.REGISTRY, allowed=None)
 
 
 def test_problem_permissions_scope_and_history(world):

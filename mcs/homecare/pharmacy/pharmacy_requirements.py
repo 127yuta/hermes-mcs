@@ -159,11 +159,9 @@ def distance_km(db, patient_id, office):
 
 def _current_contact_doc_version(db, registry) -> int:
     if registry is not None:
-        ver = delivered_docs.current_template_version(db, registry, pharmacy_settings.CONTACT_DOC_KIND)
-        if ver > 0:
-            return ver
-    val = settings.stored_value(db, pharmacy_settings.SETTINGS, pharmacy_settings.CONTACT_DOC_VERSION_KEY)
-    return val if isinstance(val, int) and not isinstance(val, bool) and val >= 1 else 1
+        return delivered_docs.current_template_version(db, registry, pharmacy_settings.CONTACT_DOC_KIND)
+    # 訪問前シートは registry を持たない。未設定なら既定の第1版、不正な保存値なら None が返る。
+    return settings.stored_value(db, pharmacy_settings.SETTINGS, pharmacy_settings.CONTACT_DOC_VERSION_KEY) or 0
 
 
 def contact_document_draft(db, registry) -> dict:
@@ -191,6 +189,28 @@ def contact_document_draft(db, registry) -> dict:
     }
 
 
+def _cooperation_delivery_day_sql(db):
+    # 交付日の列がない旧台帳（薬局0014）でも交付の印は残っている。
+    if db.execute("SELECT 1 FROM pragma_table_info('pharmacy_cooperation_enrollments') "
+                  "WHERE name='initial_document_delivered_on'").fetchone():
+        return "COALESCE(e.initial_document_delivered_on,'')"
+    return "''"
+
+
+def cooperation_contact_sql(db):
+    """登録 e の初回文書に交付記録があるか。渡し直しの要否とは分け、患者ごとの重複を数えない。"""
+    evidence = ["e.initial_document_delivered", f"{_cooperation_delivery_day_sql(db)}<>''"]
+    if table_exists(db, "pharmacy_care_plans"):
+        evidence.append("EXISTS(SELECT 1 FROM pharmacy_care_plans c "
+                        "WHERE c.patient_id=e.patient_id AND c.emergency_doc_on<>'')")
+    args = ()
+    if table_exists(db, "delivered_documents"):
+        evidence.append("EXISTS(SELECT 1 FROM delivered_documents d "
+                        f"WHERE d.patient_id=e.patient_id AND d.doc_kind=? AND {delivered_docs.ACTIVE_DELIVERY_SQL})")
+        args = (pharmacy_settings.CONTACT_DOC_KIND,)
+    return "(" + " OR ".join(evidence) + ")", args
+
+
 def _legacy_contact_delivery(db, patient_id) -> dict | None:
     """旧2か所（計画書の emergency_doc_on・在宅協力薬局の initial_document_delivered）を無欠損互換で読む。"""
     candidates = []
@@ -204,8 +224,8 @@ def _legacy_contact_delivery(db, patient_id) -> dict | None:
             candidates.append({"delivered_on": row["day"], "source": "care_plan", "source_label": "計画書の記録"})
     if table_exists(db, "pharmacy_cooperation_enrollments"):
         row = db.execute(
-            "SELECT initial_document_delivered,initial_document_delivered_on FROM pharmacy_cooperation_enrollments "
-            "WHERE patient_id=?",
+            f"SELECT e.initial_document_delivered,{_cooperation_delivery_day_sql(db)} AS initial_document_delivered_on "
+            "FROM pharmacy_cooperation_enrollments e WHERE e.patient_id=?",
             (patient_id,),
         ).fetchone()
         if row and (row["initial_document_delivered"] or row["initial_document_delivered_on"]):
@@ -222,7 +242,6 @@ def _legacy_contact_delivery(db, patient_id) -> dict | None:
         "delivered_on": best["delivered_on"],
         "template_version": 0,
         "method": "hand",
-        "method_label": delivered_docs.METHODS["hand"],
         "recipient": "",
         "source": best["source"],
         "source_label": best["source_label"],
@@ -247,9 +266,13 @@ def contact_document_status(db, registry, patient_id) -> dict:
     legacy = _legacy_contact_delivery(db, patient_id) if latest is None else None
     has_visit = _has_completed_pharmacy_visit(db, patient_id)
 
-    if latest is not None:
+    if not current_version:
+        status = "version_unknown"
+        level = "confirm"
+        label = "連絡先の版を確認できません。事業所設定で「連絡先文書の版番号」を確認してください。"
+    elif latest is not None:
         delivered_ver = latest["template_version"]
-        if current_version > 0 and delivered_ver < current_version:
+        if delivered_ver < current_version:
             status = "redelivery_candidate"
             label = (
                 f"連絡先などの設定が変わっています。新しい版（第{current_version}版）の渡し直し候補です"
@@ -260,23 +283,7 @@ def contact_document_status(db, registry, patient_id) -> dict:
             status = "delivered"
             label = f"交付記録あり（{latest['delivered_on']}・第{delivered_ver}版）"
             level = "ok"
-        return {
-            "doc_kind": pharmacy_settings.CONTACT_DOC_KIND,
-            "status": status,
-            "level": level,
-            "label": label,
-            "current_version": current_version,
-            "delivered_on": latest["delivered_on"],
-            "delivered_version": delivered_ver,
-            "delivery_id": latest["delivery_id"],
-            "method": latest["method"],
-            "method_label": delivered_docs.METHODS.get(latest["method"], latest["method"]),
-            "recipient": latest["recipient"],
-            "source": "delivered_documents",
-            "has_completed_visit": has_visit,
-        }
-
-    if legacy is not None:
+    elif legacy is not None:
         if current_version > 1:
             status = "redelivery_candidate"
             day_text = f"{legacy['delivered_on']}・" if legacy["delivered_on"] else ""
@@ -290,52 +297,28 @@ def contact_document_status(db, registry, patient_id) -> dict:
             day_text = f"（{legacy['delivered_on']}・{legacy['source_label']}）" if legacy["delivered_on"] else f"（{legacy['source_label']}）"
             label = f"交付記録あり{day_text}"
             level = "ok"
-        return {
-            "doc_kind": pharmacy_settings.CONTACT_DOC_KIND,
-            "status": status,
-            "level": level,
-            "label": label,
-            "current_version": current_version,
-            "delivered_on": legacy["delivered_on"],
-            "delivered_version": 0,
-            "delivery_id": None,
-            "method": legacy["method"],
-            "method_label": legacy["method_label"],
-            "recipient": "",
-            "source": legacy["source"],
-            "has_completed_visit": has_visit,
-        }
+    elif not has_visit:
+        status, level, label = "before_first_visit", "note", "初回の訪問で渡します"
+    else:
+        status, level, label = "missing", "confirm", "連絡先の文書を渡した記録が見つかりません"
 
-    if not has_visit:
-        return {
-            "doc_kind": pharmacy_settings.CONTACT_DOC_KIND,
-            "status": "before_first_visit",
-            "level": "note",
-            "label": "初回の訪問で渡します",
-            "current_version": current_version,
-            "delivered_on": "",
-            "delivered_version": None,
-            "delivery_id": None,
-            "method": "",
-            "method_label": "",
-            "recipient": "",
-            "source": "",
-            "has_completed_visit": False,
-        }
+    # 現在の版が不明でも、実際に交付した版や交付日は残す。
+    delivery = latest or legacy or {}
+    method = delivery.get("method", "")
     return {
         "doc_kind": pharmacy_settings.CONTACT_DOC_KIND,
-        "status": "missing",
-        "level": "confirm",
-        "label": "連絡先の文書を渡した記録が見つかりません",
+        "status": status,
+        "level": level,
+        "label": label,
         "current_version": current_version,
-        "delivered_on": "",
-        "delivered_version": None,
-        "delivery_id": None,
-        "method": "",
-        "method_label": "",
-        "recipient": "",
-        "source": "",
-        "has_completed_visit": True,
+        "delivered_on": delivery.get("delivered_on", ""),
+        "delivered_version": delivery.get("template_version"),
+        "delivery_id": delivery.get("delivery_id"),
+        "method": method,
+        "method_label": delivered_docs.METHODS.get(method, method),
+        "recipient": delivery.get("recipient", ""),
+        "source": "delivered_documents" if latest is not None else delivery.get("source", ""),
+        "has_completed_visit": has_visit,
     }
 
 
@@ -723,12 +706,9 @@ def check(db, registry, patient_id, month, *, patients=None):
 
     # #1344: 連絡先と緊急時の注意事項の文書の交付点検（確定・保存は止めない）
     contact_doc = contact_document_status(db, registry, patient_id)
-    if contact_doc["status"] == "missing":
-        items.append({"code": "contact_doc_missing", "level": "confirm", "label": contact_doc["label"]})
-    elif contact_doc["status"] == "before_first_visit":
-        items.append({"code": "contact_doc_before_first_visit", "level": "note", "label": contact_doc["label"]})
-    elif contact_doc["status"] == "redelivery_candidate":
-        items.append({"code": "contact_doc_redelivery", "level": "confirm", "label": contact_doc["label"]})
+    if contact_doc["status"] != "delivered":
+        code = "redelivery" if contact_doc["status"] == "redelivery_candidate" else contact_doc["status"]
+        items.append({"code": f"contact_doc_{code}", "level": contact_doc["level"], "label": contact_doc["label"]})
 
     # #1345: 医師との同時訪問・複数名での訪問の確認項目（算定可否断定・確定ブロックなし）
     jm_checks = joint_multi_checks(db, patient_id, month, building_candidates_list=candidates)

@@ -113,5 +113,156 @@ async function checkReportMaterialsIdentity() {
   }
 }
 
+// Reject only after the recipients and the sibling paper have reached the screen.
+async function batchDenial(route, failure, {move = null, ordinary = false, firstFails = false, firstSaved = false, print = false} = {}) {
+  const hc = vm.runInContext("hc", sandbox), previous = {...hc};
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
+  const page = document.createElement("div"), paper = document.createElement("div");
+  const denied = [], sent = [];
+  const draft = !print && ["hc/document", "hc/document-review", "document.confirm"].includes(route);
+  const recipients = firstSaved ? ["physician", "caremanager", "physician"] : ["physician", "caremanager"];
+  const rows = recipients.map((recipient_kind, i) => ({
+    visit_id: 40, patient_id: 3, document_id: 401 + i, recipient_kind, organization_id: 5 + i, contact_id: null,
+    recipient: "合成宛先" + i, version: 2, status: draft ? "draft" : "confirmed", confirmed_version: draft ? 0 : 1,
+    digest: "a".repeat(64)}));
+  let armed = false;
+  const reject = async (path, id) => {
+    if (!armed || route !== path) return;
+    if (firstFails && id === 401) throw new Error("合成の一時的な失敗");
+    if (firstFails) await settle();
+    if (move) Object.assign(hc, move);
+    throw failure;
+  };
+  try {
+    Object.assign(hc, {patient: 3, actor: 1, page, scope: "all", readOnly: false,
+      staff: [{staff_id: 1, active: true, qualifications: ["pharmacy.pharmacist"]}],
+      meta: {...hc.meta, write_level: "clinical_confirm"}});
+    sandbox.api = async (path, params) => {
+      await reject(path, params.id);
+      if (path === "hc/pharmacy/report-status") return {from: params.from, to: params.to, items: rows};
+      if (path === "hc/document-provisions") return {methods: {hand: "手渡し"}};
+      if (path === "hc/document-review") return {issues: [], notices: [], digest: "b".repeat(64)};
+      assert.ok(["hc/document", "hc/document-version"].includes(path));
+      const row = rows.find(r => r.document_id === params.id);
+      return {record: {...row, kind: "pharmacy.visit_report", form: [], values: {}, generated: true,
+        recipient: {relation: row.recipient_kind, organization_id: row.organization_id, contact_id: null},
+        header: {patient: {name: "合成患者"}, recipient: {organization: row.recipient}},
+        ...(draft ? {} : {current: true})}};
+    };
+    sandbox.hcPost = async (path, body) => {
+      sent.push(firstSaved ? body.id : path);
+      if (firstSaved && body.id === 401) {
+        rows[0] = {...rows[0], status: "confirmed", confirmed_version: 1,
+          ...(draft ? {version: 3} : {provided_on: body.values.provided_on})};
+        return {record: rows[0]};
+      }
+      await reject(path, body.id);
+      throw new Error("unexpected write");
+    };
+    sandbox.reviewAction = async () => true;
+    const box = sandbox.visitReportSet({patientId: 3, visitId: 40, visitDate: "2026-06-10", onDenied: error => {
+      denied.push(error);
+      page.replaceChildren("閲覧範囲を確認してください。");
+    }});
+    paper.textContent = "合成の書面";
+    page.append(paper, box);
+    document.body.append(page);
+    await settle();
+    assert.match(content(page), /合成宛先0/);
+    armed = true;
+    if (route === "hc/pharmacy/report-status") await box.refresh();
+    else if (draft) await button(box, `確定前に確認（${rows.length}通）`).onclick();
+    else if (print) await button(box, "確定した2件をまとめて印刷").onclick();
+    else {
+      const sheet = box.querySelector(".document-provision-sheet");
+      sheet.open = true;
+      await sheet.ontoggle();
+      if (route === "document.provided") {
+        for (const input of sheet.querySelectorAll('[name="method"]')) {
+          input.value = "hand";
+          input.dispatchEvent({type: "change", bubbles: true});
+        }
+        if (firstSaved) {
+          const days = sheet.querySelectorAll('[name="provided_on"]');
+          days[1].value = "2026-06-11";
+          days[2].value = "2026-06-12";
+        }
+        await sheet.querySelector("form").onsubmit({preventDefault() {}});
+      }
+    }
+    await settle();
+    if (firstSaved) {
+      assert.deepEqual(denied, []);
+      assert.deepEqual(sent, [401, 402], "leave the third recipient unsent");
+      const stages = box.querySelectorAll(".visit-report-set-row");
+      assert.match(content(stages[0]), draft ? /確定済み/ : /提供した（/);
+      assert.match(content(box), draft ? /3通中1通の確定が完了/ : /3通中1通の提供記録が完了/);
+      assert.match(content(box), /画面の接続情報が変わり[\s\S]*操作はまだ行っていません/);
+      if (draft) assert.ok(button(box, "確定前に確認（2通）"));
+      else {
+        assert.deepEqual(Array.from(box.querySelectorAll('[name="method"]'), input => input.value), ["", "hand", "hand"]);
+        assert.deepEqual(Array.from(box.querySelectorAll('[name="provided_on"]'), input => input.value).slice(1),
+          ["2026-06-11", "2026-06-12"]);
+        assert.ok(sandbox.hasEditors(box));
+      }
+    } else if (ordinary || move) {
+      assert.deepEqual(denied, []);
+      assert.match(content(page), /合成の書面/);
+      if (ordinary) {
+        if (failure.code === "screen_changed") {
+          assert.deepEqual(sent, ["document.provided"]);
+          assert.match(content(box), /画面の接続情報が変わり/);
+        } else assert.deepEqual(sent, ["document.provided", "document.provided"]);
+        assert.equal(box.querySelector('[name="method"]').value, "hand");
+        assert.ok(sandbox.hasEditors(box));
+      }
+    } else {
+      assert.deepEqual(denied, [failure], route);
+      assert.doesNotMatch(content(page), /合成宛先|合成の書面/);
+      assert.deepEqual(sent, route.startsWith("hc/") ? [] : [route], "another recipient cannot follow a denial");
+      await box.refresh();
+      assert.doesNotMatch(content(box), /合成宛先/);
+    }
+  } finally {
+    page.remove();
+    sandbox.hasEditors(page);
+    Object.assign(sandbox, saved);
+    Object.assign(hc, previous);
+  }
+}
+
+async function checkReportBatchReadAccess() {
+  await batchDenial("hc/pharmacy/report-status", {code: "project_not_allowed"});
+  await batchDenial("hc/document", {code: "project_not_allowed"});
+  await batchDenial("hc/document-review", {status: 401});
+  await batchDenial("hc/document-review", {status: 403}, {firstFails: true});
+  await batchDenial("hc/document-provisions", {status: 403});
+  await batchDenial("hc/document-version", {code: "bad_scope"}, {print: true});
+  await batchDenial("hc/document-review", {status: 403}, {print: true});
+}
+
+async function checkReportBatchWriteAccess() {
+  await batchDenial("document.confirm", {code: "project_not_allowed"});
+  await batchDenial("document.provided", {status: 403});
+  for (const route of ["document.confirm", "document.provided"]) {
+    await batchDenial(route, {status: 403, code: "screen_changed"}, {firstSaved: true});
+  }
+  await batchDenial("document.output-bundle", {code: "project_not_allowed"}, {print: true});
+  for (const code of ["auth_required", "pharmacist_required", "not_qualified", "screen_changed"]) {
+    await batchDenial("document.provided", {status: 403, code}, {ordinary: true});
+  }
+}
+
+async function checkReportBatchLateDenial() {
+  await batchDenial("hc/document-review", {status: 401}, {move: {actor: 2}});
+  await batchDenial("document.confirm", {status: 403}, {move: {patient: 4}});
+  await batchDenial("hc/document-provisions", {status: 403}, {move: {actor: 2}});
+  await batchDenial("document.provided", {code: "bad_scope"}, {move: {scope: "mine"}});
+  await batchDenial("hc/document-version", {status: 401}, {move: {patient: 4}, print: true});
+}
+
 module.exports = [whenPharmacy(collected("1417 checkReportChecklist", checkReportChecklist)),
+  whenPharmacy(collected("checkReportBatchReadAccess", checkReportBatchReadAccess)),
+  whenPharmacy(collected("checkReportBatchWriteAccess", checkReportBatchWriteAccess)),
+  whenPharmacy(collected("checkReportBatchLateDenial", checkReportBatchLateDenial)),
   whenPharmacy(collected("1416 checkReportMaterialsIdentity", checkReportMaterialsIdentity))];

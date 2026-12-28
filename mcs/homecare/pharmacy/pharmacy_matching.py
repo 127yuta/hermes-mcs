@@ -13,7 +13,6 @@ from homecare_store import Conflict, audit, transaction
 from mcs_util import loads_dict, payload_hash, valid_hash
 import inquiry_reply_view
 import patient_post_matching as matching
-import pharmacy_directions
 import pharmacy_expected
 import pharmacy_prescriptions as prescriptions
 from pharmacy_staff import require_pharmacist
@@ -40,24 +39,26 @@ def _course(db, patient):
         return [], []
     day = headers[-1]["issued_on"]
     by_id = {h["prescription_id"]: h for h in headers}
+    instructions = pharmacy_expected.instructions_by_prescription(db, patient, through=day)
     lines = []
     for row in db.execute(
-            "SELECT l.prescription_id,l.position,l.drug_name AS name,l.dose,l.drug_code,l.code_system,l.route,"
-            "l.line_kind,l.started_on,l.ended_on,l.days,l.direction,l.interval_days "
+            "SELECT l.prescription_id,l.position,l.rp_no,l.drug_name AS name,l.dose,l.drug_code,l.code_system,l.route,"
+            "l.line_kind,l.started_on,l.ended_on,l.days,l.direction,l.interval_days,l.timings,l.usage,l.usage_read,l.per_day "
             "FROM pharmacy_prescription_lines l JOIN pharmacy_prescriptions p USING(prescription_id) "
             f"WHERE p.patient_id=? AND p.{prescriptions.EFFECTIVE} AND p.issued_on<=? "
             "ORDER BY p.issued_on DESC,l.prescription_id DESC,l.position", (patient, day)):
-        line = dict(row)
+        line = pharmacy_expected.read_period_line(row)
         header = by_id[line["prescription_id"]]
-        pharmacy_directions.read_line(line, allow_unreadable=True)
-        period = pharmacy_expected.line_period(line, header["issued_on"])
-        end = period["end"].isoformat() if period.get("end") else None
-        if end and end < day:
+        scheduled = pharmacy_expected.scheduled_line(line, instructions.get(line["prescription_id"]))
+        period, boundary = pharmacy_expected.course_bounds(scheduled, header["issued_on"])
+        if boundary and boundary.isoformat() < day:
             continue
         if header["issued_on"] < day and period["mark"] == "point":
             continue
-        line.pop("direction")
-        lines.append({**line, "start": period.get("start"), "end": end, "mark": period["mark"],
+        for field in ("direction", "rp_no", "timings", "usage", "usage_read", "per_day"):
+            line.pop(field)
+        end = period.get("end") or period.get("recorded_end")
+        lines.append({**line, "start": period.get("start"), "end": end.isoformat() if end else None, "mark": period["mark"],
                       "institution": header["institution"], "issued_on": header["issued_on"],
                       "version": header["version"]})
     return headers, lines

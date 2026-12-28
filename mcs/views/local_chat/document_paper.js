@@ -149,10 +149,11 @@ function documentOfficeLines(office) {
 }
 // The paper of a document read through api/hc/document or document-version: only what the answer itself carries.
 // `stage` replaces the stage text, as the confirm review does for the content about to be confirmed.
-function documentPaper(record, {stage = null} = {}) {
+function documentPaper(record, {stage = null, preparing = false} = {}) {
   const title = documentPaperTitle(record), header = record.header || {}, final = documentFinal(record);
   const own = documentKinds[record.kind]?.paper, added = own?.lines?.(header) || {};
-  const head = [{text: `${documentText(header.patient?.name)}　文書 ${record.document_id}・${stage || documentStage(record)}`,
+  const edition = preparing ? "作成前" : `文書 ${record.document_id}・${stage || documentStage(record)}`;
+  const head = [{text: `${documentText(header.patient?.name)}　${edition}`,
     className: final || stage ? "" : "draft-label"}];
   const paper = carePaper({title, head, rows: documentRows(record), watermark: final || stage ? "" : "下書き",
     className: "care-paper"});
@@ -166,4 +167,48 @@ function documentPaper(record, {stage = null} = {}) {
   const closing = documentLines(added.closing, "paper-closing");
   if (closing) paper.querySelector("table").after(closing);
   return paper;
+}
+
+// The paper stays outside the editor's form, draft guard, print tray and delivery actions.
+// Only the sheet is replaced. The reader's focus and scroll position belong to the pane.
+function paperWorkspace(contents, tools = null) {
+  const viewport = el("div", null, "live-paper-sheet", {role: "region", "aria-label": "書面プレビュー", tabIndex: 0});
+  const state = el("span", "", "live-paper-state");
+  const heading = el("div", null, "live-paper-heading", el("strong", "書面プレビュー"), state, tools);
+  const panel = el("aside", null, "live-paper-panel", heading, viewport);
+  const button = el("button", "書面プレビューを開く", "button live-paper-toggle", {type: "button", "aria-expanded": "false"});
+  function expand(expanded) {
+    button.setAttribute("aria-expanded", String(expanded));
+    button.textContent = expanded ? "書面プレビューを閉じる" : "書面プレビューを開く";
+  }
+  button.onclick = () => expand(button.getAttribute("aria-expanded") !== "true");
+  // Keep a focused preview open across reflow. Leaving it in the wide layout
+  // before a resize preserves the reader's last choice on narrow screens.
+  let openedForFocus = false;
+  panel.addEventListener("focusin", () => {
+    if (button.getAttribute("aria-expanded") === "true") return;
+    openedForFocus = true;
+    expand(true);
+  });
+  panel.addEventListener("focusout", event => {
+    if (panel.contains(event.relatedTarget)) return;
+    if (openedForFocus && !button.getClientRects().length) expand(false);
+    openedForFocus = false;
+  });
+  // The disclosure button disappears when the paper moves beside the form.
+  button.onblur = event => {
+    if (!event.relatedTarget && !button.getClientRects().length && viewport.getClientRects().length) viewport.focus();
+  };
+  const entry = el("div", null, "live-paper-input", contents);
+  const node = el("div", null, "live-paper", el("div", null, "live-paper-grid", button, panel, entry));
+  function display(paper, status, {reset = false} = {}) {
+    if (state.textContent !== status) state.textContent = status;
+    const top = reset ? 0 : viewport.scrollTop;
+    viewport.replaceChildren(paper);
+    viewport.scrollTop = top;
+  }
+  function hold(message) {
+    display(el("p", message, "hc-quiet"), "表示待ち", {reset: true});
+  }
+  return {node, display, hold};
 }

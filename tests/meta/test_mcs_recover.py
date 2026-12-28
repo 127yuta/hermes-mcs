@@ -1043,6 +1043,9 @@ def test_failed_apply_at_target_is_not_promoted_without_postcheck(
 @pytest.mark.parametrize("detail,expected", [
     ("apply failed after merge — rollback incomplete", "適用済みとは扱わず"),
     ("rollback db restore: restore_marker_adopted", "バックアップを採用した導入先"),
+    ("rollback db restore: restore_tenant_unverified", "同じ事業所"),
+    ("homecare put back: restore_tenant_unverified: synthetic-private-path", "バックアップの取得元"),
+    ("homecare put back: homecare_put_back_unverifiable", "data/backups/"),
     ("git unverifiable: rev-parse HEAD", "保存状態を確認できません"),
     ("rollback db restore: restore_consent_pending:synthetic", "人の承認待ち"),
     ("rollback db restore: restore_failed: synthetic-private-path", "保留を維持"),

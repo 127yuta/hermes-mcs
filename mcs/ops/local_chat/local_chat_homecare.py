@@ -415,13 +415,13 @@ def _directory_projects(db, view, allowed, projects):
 
 
 def _directory_generation(source):
-    """A previously published comparison cannot outlive its account or the collection opt-in."""
+    """A previously published comparison cannot outlive its account or collection setting."""
     import mcs_account
     from mcs_util import DB, load_config_checked
-    from member_epoch import matches
+    from member_epoch import enabled, matches
     from member_observations import account_generation
     cfg = load_config_checked(wait=False)
-    if not cfg or cfg.get("care_team_metadata") is not True or not matches(source, DB):
+    if not enabled(cfg) or not matches(source, DB):
         return ""
     return account_generation(mcs_account.resolve_account(cfg)[0]) or ""
 
@@ -1364,6 +1364,8 @@ _READ_FIELDS = {
     "inference-run": frozenset({"actor", "patient", "run"}),
     "map-status": frozenset({"actor", "before"}),
     "pharmacy/report-status": frozenset({"actor", "scope", "from", "to", "patient_id", "visit_id"}),
+    "pharmacy/reports": frozenset({"patient_id", "summary"}),
+    "pharmacy/visit-report-materials": frozenset({"record_id"}),
     "pharmacy/dispensing.board": frozenset({
         "status", "offset", "step", "due_on", "patient", "prescription", "active", "focus_patient", "focus_prescription",
     }),
@@ -1398,6 +1400,12 @@ _READ_FIELDS = {
     }),
 }
 
+# A preview names one record. Keep its query separate from the ordinary list and materials reads.
+_REPORT_PREVIEW_FIELDS = {
+    "pharmacy/reports": frozenset({"preview", "actor", "patient_id", "record_id", "record_version", "visit_version"}),
+    "pharmacy/visit-report-materials": frozenset({"preview", "actor", "record_id"}),
+}
+
 
 def _read_params(route, query):
     """A scoped preview includes the patient filter and acting staff in addition to the selected record."""
@@ -1405,8 +1413,11 @@ def _read_params(route, query):
         # Patient sequences and coordinates must not appear in URLs, browser history or referrers.
         raise ValueError("stale_client")
     fields = _READ_FIELDS.get(route)
-    limit = len(fields) if fields else 5
+    preview_fields = _REPORT_PREVIEW_FIELDS.get(route, ())
+    limit = max(len(fields), len(preview_fields)) if fields else 5
     params = parse_qs(query, keep_blank_values=True, max_num_fields=6 if route == "schedule" else limit)
+    if preview_fields and params.get("preview") == ["1"]:
+        fields = preview_fields
     if route == "schedule":
         if params.get("view") == ["chat-step"]:
             fields = {"date", "view", "patient", "visit", "scope", "actor"}

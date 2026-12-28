@@ -27,6 +27,64 @@ function finishRun(host, restore, parts = visitParts()) {
   }
 }
 
+async function checkDisabledVisitQualification() {
+  const hc = vm.runInContext("hc", sandbox), before = {...hc}, host = document.createElement("div");
+  document.body.append(host);
+  const patient = {patient_id: 7, name: "合成 花子"}, kind = "nursing.visit";
+  const visit = {visit_id: 5, patient_id: 7, patient_name: patient.name, version: 3, status: "planned", kind,
+    visit_date: "2026-12-23", staff_id: 2};
+  const clerk = {staff_id: 1, active: true, name: "合成 事務", qualifications: ["core.clerk"]};
+  const nurse = {staff_id: 2, active: true, name: "合成 看護", qualifications: ["nursing.nurse"]};
+  try {
+    Object.assign(hc, {enabled: true, readOnly: false, actor: 1, staff: [clerk, nurse], scope: "all",
+      meta: {modules: [{name: "core"}], visit_kinds: {"core.other": "その他の訪問"},
+        visit_kind_labels: {[kind]: "訪問看護", "nursing.carry": "事務連絡"}, done_requires: {},
+        known_done_requires: {[kind]: ["nursing.nurse"]}, write_level: "clinical_confirm"}});
+    const area = sandbox.visitRunCompletion(visit, host, () => {}, null, () => true, () => {}, () => {});
+    const editor = row => sandbox.patientVisitForm(patient, row, () => {});
+    const planned = editor(visit), completed = editor({...visit, status: "done"});
+    const status = form => form.querySelector('[name="status"]');
+    const option = (form, value) => [...status(form).children].find(row => row.value === value);
+    const round = (row, staff = 2) => sandbox.roundCard({round_id: 3, round_date: visit.visit_date, version: 1,
+      visits_digest: "synthetic", staff_id: staff, status: "planned", facility_id: 8, facility_name: "合成施設", visits: [row]});
+    const batch = round(visit), complete = button(batch, "巡回を実施済みにする");
+    host.append(area, planned, completed, batch);
+    const finish = area.querySelector("form");
+    assert.ok(finish.hidden);
+    assert.ok(option(planned, "done").hidden && option(planned, "done").disabled);
+    assert.equal(option(planned, "cancelled").disabled, false);
+    assert.equal(status(completed).value, "done");
+    assert.equal(option(completed, "done").hidden, false, "the stored status stays readable");
+    assert.ok(option(completed, "cancelled").disabled);
+    assert.ok(complete.hidden);
+    const issue = batch.querySelector(".schedule-buttons").querySelector(".state-note");
+    assert.equal(issue.hidden, false);
+    assert.equal(button(batch, "巡回を取り消す").hidden, false);
+    assert.equal(sandbox.canChangeDoneVisit("nursing.carry"), true, "a disabled kind may be unrestricted");
+    assert.equal(planned.draftAccept(new Map([[status(planned), "done"]])), false);
+    assert.equal([...editor(null).querySelector('[name="kind"]').children].some(item => item.value === kind), false);
+    assert.equal(editor(visit).querySelector('[name="kind"]').value, kind);
+
+    hc.actor = 2;
+    for (const control of [finish, status(planned), status(completed), complete, issue]) control.refreshActor();
+    assert.equal(finish.hidden, false);
+    assert.equal(option(planned, "done").disabled, false);
+    assert.equal(option(completed, "cancelled").disabled, false);
+    assert.equal(complete.hidden, false);
+    assert.equal(issue.hidden, true);
+    assert.ok(planned.draftAccept(new Map([[status(planned), "done"]])));
+    assert.equal(sandbox.canChangeDoneVisit(kind, clerk), false, "the performer must also qualify");
+    assert.ok(button(round({...visit, staff_id: null}, 1), "巡回を実施済みにする").hidden);
+    assert.equal(button(round({...visit, status: "done", staff_id: 1}), "巡回を実施済みにする").hidden, false);
+    hc.meta.write_level = "clinical_draft";
+    finish.refreshActor();
+    assert.ok(finish.hidden);
+    assert.equal(sandbox.canChangeDoneVisit("core.other"), true);
+  } finally {
+    finishRun(host, () => Object.assign(hc, before));
+  }
+}
+
 async function checkVisitRun() {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc");
   const saved = {meta: hc.meta, staff: hc.staff, actor: hc.actor, readOnly: hc.readOnly, enabled: hc.enabled, scope: hc.scope};
@@ -838,6 +896,7 @@ module.exports = [
   whenPharmacy(collected("visit handovers save separately from selected prescription changes", checkVisitTodo)),
   whenPharmacy(collected("saved memo fills empty fields and preserves existing input", checkMemoDraft)),
   collected("visit stages and qualification", checkVisitRun),
+  collected("disabled visit kinds retain the completion qualification for the actor and performer", checkDisabledVisitQualification),
   whenPharmacy(collected("申し送りを手動で再確認した項目だけを最新の取得成功時に解除する", checkCarryoverReadIntent)),
   whenPharmacy(collected("配達の申し送りは保存中の復帰を最後の保存後に一度だけ反映する", checkSavingCarryovers)),
   whenPharmacy(collected("the visible stage refreshes handovers through a single reader", checkReturningCarryovers)),
@@ -908,7 +967,7 @@ async function checkReturningCarryovers() {
   try {
     Object.assign(hc, {actor: 1, user: {staff_id: 1}, patient: 7, enabled: true, scope: "all", readOnly: false,
       staff: [{staff_id: 1, active: true, qualifications: ["pharmacy.pharmacist"]}],
-      modules: {pharmacy: {onsiteChecks: sandbox.pharmacyOnsiteChecks}}, meta: {modules: [], visit_purposes: {},
+      modules: {pharmacy: {onsiteChecks: sandbox.pharmacyOnsiteChecks}}, meta: {modules: [{name: "pharmacy"}], visit_purposes: {},
         visit_kinds: {"pharmacy.home_visit": "訪問", "pharmacy.delivery": "配達"}, done_requires: {}, write_level: "clinical_confirm"}});
     sandbox.visitVoiceBorrow = () => ({node: document.createElement("div"), giveBack() {}});
     sandbox.previsitCheck = sandbox.visitTagLine = () => document.createElement("div");
@@ -1931,18 +1990,23 @@ async function checkLostRunAnswer() {
     assert.deepEqual(await open(), [], "the read shows that it was stored");
     assert.match(content(host), /保存しました.*到着を記録済み/s);
     assert.equal(writes.length, 1);
+    assert.equal(writes[0].expected_patient_version, sample.visit.patient_version);
     after = data => data;
     assert.deepEqual(await open(), []);
     assert.match(content(host), /保存できていません。もう一度お試しください/);
     after = arrived;
     await button(host, "到着を記録").onclick();
     assert.equal(writes[1].expected_episode_version, 4, "the second try carries the same version");
+    assert.equal(writes[1].expected_patient_version, sample.visit.patient_version);
     assert.match(content(host), /到着を記録済み/);
-    for (const change of [data => ({...data, episode: {...data.episode, version: 5, phase: "blocked"}}), () => new Error("合成の切断")]) {
+    for (const change of [data => ({...data, episode: {...data.episode, version: 5, phase: "blocked"}}),
+      data => ({...arrived(data), visit: {...data.visit, patient_version: data.visit.patient_version + 1}}),
+      () => new Error("合成の切断")]) {
       after = change;
       const stops = await open();
       assert.equal(stops.length, 1);
-      assert.match(stops[0], /保存結果を確認できませんでした/);
+      assert.equal(stops[0], "保存結果を確認できませんでした。");
+      assert.doesNotMatch(content(host), /保存しています|保存結果を確認しています/);
       assert.equal(writes.length, 1);
     }
   } finally {host.remove(); Object.assign(hc, before); Object.assign(sandbox, saved);}
@@ -2168,7 +2232,10 @@ async function checkPharmacyRun() {
   const proto = host.constructor.prototype;
   const attributeWrites = {setAttribute: proto.setAttribute, removeAttribute: proto.removeAttribute};
   const open = async () => {
-    const start = sandbox.visitRunButton(row, unchanged => reloads.push(unchanged), {name: "合成 花子", project_id: 17});
+    // The visits in a patient's chart take their patient version from the chart header.
+    const {patient_version, ...listed} = row;
+    const start = sandbox.visitRunButton(listed, unchanged => reloads.push(unchanged),
+      {patient_id: row.patient_id, version: patient_version, name: "合成 花子", project_id: 17});
     host.replaceChildren(start);
     await start.onclick();
     return host.querySelector(".visit-run");
@@ -2179,7 +2246,11 @@ async function checkPharmacyRun() {
     for (const name of ["indexedDB", "caches"]) Object.defineProperty(sandbox, name, {configurable: true,
       get() {uses.push(name); throw new Error(name);}});
     Object.assign(hc, {readOnly: false, actor: 1, scope: "all", staff: [{staff_id: 1, active: true, qualifications: []}],
-      modules: {pharmacy: {visitRun: {open: sandbox.pharmacyVisitRun}}},
+      modules: {pharmacy: {visitRun: {open: sandbox.pharmacyVisitRun,
+        onsite: () => sandbox.el("div", null, "visit-run-record",
+          sandbox.el("div", null, "visit-run-rx", sandbox.el("button", "今回")),
+          sandbox.el("div", null, "record-checklist", sandbox.el("textarea"), sandbox.el("input", null, "", {name: "quantity"}),
+            sandbox.el("p", null, "record-check-status", {tabIndex: -1}, sandbox.el("button", "もう一度保存"))))}}},
       meta: {modules: [{name: "pharmacy"}], visit_kinds: {[row.kind]: "合成訪問"}, write_level: "clinical_confirm"}});
     sandbox.visitWork = () => null;
     sandbox.visitVoiceBorrow = () => ({node: document.createElement("div"), giveBack() {}});
@@ -2204,11 +2275,31 @@ async function checkPharmacyRun() {
         missing: body.receipt === "no" ? [] : run.missing};
       assert.ok(verify({run, record}));
       assert.ok(!verify({run: {...run, visit: {...run.visit, visit_id: 42}}, record}));
+      assert.ok(!verify({run: {...run, visit: {...run.visit, patient_version: row.patient_version + 1}}, record}));
       assert.ok(!verify({run: {...run, visit: {...run.visit, created_at: row.created_at + 1}}, record}));
       return {run, record};
     };
+    run = {...sample, instruction_summary: {prescription_id: 64, prescription_version: 3, issued_on: "2026-12-22",
+      previous_prescription_id: 51, previous_prescription_version: 2,
+      visit_sheet: {requires_attention: true, items: [{kind: "continuous_infusion", label: "持続注射",
+        status: "different", changed_axes: ["rate"], targets: [{scope: "line", number: 2}], check_required: true,
+        summary: "持続注射：変更あり（rate）"}]}}};
     await open();
     assert.match(document.activeElement.textContent, /2 .*訪問中/);
+    const notice = host.querySelector(".rx-visit-instruction-changes");
+    assert.equal(notice.parentNode, host.querySelector(".visit-run-split"), "a narrow screen starts in the prescription pane");
+    assert.match(content(notice), /2行目[\s\S]*持続注射：流量に変更あり/);
+    const originalOpen = sandbox.openRegisterSearchHit, opened = [];
+    sandbox.openRegisterSearchHit = (item, section, {workTarget, expectedVersion, line}) =>
+      opened.push([item.patient_id, item.prescription_id, section, workTarget.sourceOnly, expectedVersion, line]);
+    button(notice, "処方ID 64 第3版を確認").onclick();
+    button(notice, "処方ID 51 第2版を確認").onclick();
+    button(notice, "2行目を開く").click();
+    assert.deepEqual(opened, [[7, 64, "prescriptions", true, 3, null], [7, 51, "prescriptions", true, 2, null],
+      [7, 64, "prescriptions", true, 3, 2]]);
+    assert.equal(writes.length, 0);
+    sandbox.openRegisterSearchHit = originalOpen;
+    run = sample;
     // The visit has three parts. Going along and the prescription are folded beside the record, with their state.
     const split = host.querySelector(".visit-run-split"), folds = [...host.querySelectorAll(".visit-run-fold")];
     assert.ok(split.querySelector(".visit-run-side") && folds.length === 2);
@@ -2225,6 +2316,23 @@ async function checkPharmacyRun() {
     assert.equal(split.dataset.visitPane, "notes");
     assert.equal(visitShell.scrollTop, 0);
     assert.equal(visitBody.scrollTop, 0);
+    // Focus follows a tap or the Tab key. The narrow layout hides every pane other than the selected one.
+    const focusIn = (field, pane) => {
+      field.dispatchEvent(new sandbox.Event("focusin", {bubbles: true}));
+      assert.equal(split.dataset.visitPane, pane);
+      assert.equal([...views().children].findIndex(tab => tab.getAttribute("aria-pressed") === "true"),
+        ["events", "rx", "notes"].indexOf(pane));
+    };
+    focusIn(split.querySelector(".record-checklist").querySelector("textarea"), "notes");
+    focusIn(split.querySelector(".visit-run-rx").querySelector("button"), "rx");
+    // Prescription changes and notes share the draft. Its status and retry belong to both views.
+    const status = split.querySelector(".record-check-status");
+    focusIn(status, "rx");
+    focusIn(status.querySelector("button"), "rx");
+    focusIn(split.querySelector('[name="quantity"]'), "notes");
+    focusIn(status, "notes");
+    focusIn(status.querySelector("button"), "notes");
+    focusIn(folds[0].querySelector("summary"), "events");
     await views().children[0].onclick();
     assert.equal(split.dataset.visitPane, "events");
     assert.equal(host.querySelectorAll(".visit-run-fold")[1], folds[1]);
@@ -2252,15 +2360,18 @@ async function checkPharmacyRun() {
     assert.equal(workTarget.date, row.visit_date);
     assert.equal(workTarget.created, sample.visit.created_at);
     assert.ok(workTarget.current());
-    sandbox.setScreen = (screen, options) => actions.push([screen, options.patient, options.section]);
+    sandbox.setScreen = (screen, options) => actions.push([screen, options.patient, options.section,
+      options.workTarget.visit, options.workTarget.created]);
     sandbox.openRegisterSearchHit = (item, section, context) =>
-      actions.push([item.source, item.patient_id, item.record_id, section, context?.documentsForVisit]);
+      actions.push([item.source, item.patient_id, item.record_id, section, context?.workTarget.visit, context?.workTarget.created]);
     sandbox.documentOpener = () => null;
     await step("報告書").onclick();
-    assert.deepEqual(actions.pop(), ["patients", 7, "reports"]);
+    assert.deepEqual(actions.pop(), ["patients", 7, "reports", 41, sample.visit.created_at]);
     sandbox.documentOpener = kind => kind === "pharmacy.visit_report" ? () => {} : null;
+    await step("報告書").onclick();
+    assert.deepEqual(actions.pop(), ["patients", 7, "reports", 41, sample.visit.created_at]);
     await step("薬歴").onclick();
-    assert.deepEqual(actions.pop(), ["records", 7, 9, "records", null]);
+    assert.deepEqual(actions.pop(), ["records", 7, 9, "records", 41, sample.visit.created_at]);
     assert.match(content(host), /足りない記録/);
     assert.equal(button(host, "実施として記録").disabled, true);
     const form = button(host, "実施として記録").closest("form");
@@ -2277,16 +2388,18 @@ async function checkPharmacyRun() {
     assert.equal(writes.length, 1);
     assert.equal(writes[0].body.expected_episode_version, 4);
     assert.equal(writes[0].body.expected_visit_version, 3);
+    assert.equal(writes[0].body.expected_patient_version, row.patient_version);
     await receiptChanged();
     await tap("訪問を終える");
     assert.equal(button(host, "実施として記録").disabled, false);
     await submit(form);
     assert.equal(writes[1].op, "pharmacy/visit-run.finish");
     assert.equal(writes[1].body.expected_episode_version, 5);
+    assert.equal(writes[1].body.expected_patient_version, row.patient_version);
     assert.ok(!Object.hasOwn(writes[1].body.values, "status"));
     assert.match(content(host), /実施済み/);
     await step("報告書").onclick();
-    assert.deepEqual(actions.pop(), ["records", 7, 9, "records", 41]);
+    assert.deepEqual(actions.pop(), ["patients", 7, "reports", 41, sample.visit.created_at]);
     await tap("閉じる");
     // A report can predate completion, or belong to a visit changed back to planned.
     // Read the set for that visit even if the office has since disabled new-form creation.
@@ -2297,7 +2410,7 @@ async function checkPharmacyRun() {
     for (const enabled of [false, true]) {
       sandbox.documentOpener = () => enabled ? () => {} : null;
       await step("報告書").onclick();
-      assert.deepEqual(actions.pop(), ["records", 7, 9, "records", 41]);
+      assert.deepEqual(actions.pop(), ["patients", 7, "reports", 41, sample.visit.created_at]);
     }
     await tap("閉じる");
     // Never treat an untyped report number as a document or another visit's record.
@@ -2307,13 +2420,14 @@ async function checkPharmacyRun() {
       await open();
       await tap("訪問を終える");
       await step("報告書").onclick();
-      assert.deepEqual(actions.pop(), ["patients", 7, "records"]);
+      assert.deepEqual(actions.pop(), ["patients", 7, "reports", 41, sample.visit.created_at]);
       await tap("閉じる");
     }
     run = {...sample, episode: null, accompany: {...sample.accompany, state: "unknown"}};
     await open();
     await tap("出発を記録して訪問中へ");
     assert.equal(writes[2].body.expected_episode_version, null);
+    assert.equal(writes[2].body.expected_patient_version, row.patient_version);
     assert.equal(writes[2].body.to, "departed");
     // An opened receipt form is made again once the doctor who was joined is known; one that was never opened is not made.
     const fold = host.querySelectorAll(".visit-run-fold")[1], made = receiptForms;
@@ -2335,6 +2449,11 @@ async function checkPharmacyRun() {
     failure = "version_conflict";
     await submit(doctor.closest("form"));
     assert.match(content(host), /開き直して/);
+    assert.doesNotMatch(content(host), /保存しています/);
+    assert.equal(doctor.value, "合成 一郎");
+    const attemptsBeforeRefresh = writes.length;
+    await submit(doctor.closest("form"));
+    assert.equal(writes.length, attemptsBeforeRefresh, "a conflict locks writes until the visit has been reopened");
     const read = reloads.length;
     await tap("閉じる");
     assert.deepEqual(reloads.slice(read), [true], "the row that still shows the old progress is read again");
@@ -2423,7 +2542,8 @@ async function checkPharmacyRun() {
     assert.equal(begun.value, "", "an intentionally cleared start is not repopulated from arrival");
     await tap("閉じる");
     // A different staff assignment or a second visit on the same day may not take this editor over.
-    for (const change of [{staff_id: 2}, {visit_id: 42}, {patient_id: 8}]) {
+    for (const change of [{staff_id: 2}, {visit_id: 42}, {patient_id: 8},
+      {patient_version: row.patient_version + 1}, {patient_version: undefined}]) {
       run = {...sample, visit: {...sample.visit, ...change}};
       await open();
       assert.match(content(host), /訪問の進みを確認できませんでした/);
@@ -2479,13 +2599,16 @@ async function checkPharmacyRun() {
     assert.equal(reloads.length, reads + 1);
     await tap("閉じる");
     // A read that cannot establish completion and a known version conflict both require a fresh visit.
-    for (const [code, notice] of [["outcome_unknown", /保存結果を確認できません/], ["version_conflict", /確認中に内容が変わりました/]]) {
+    for (const [code, notice, changedPatient] of [["outcome_unknown", /保存結果を確認できません/],
+      ["outcome_unknown", /保存結果を確認できません/, true], ["version_conflict", /確認中に内容が変わりました/]]) {
       run = ready;
       await open();
       await tap("訪問を終える");
       const stale = button(host, "実施として記録").closest("form");
       stale.querySelector('[name="staff_id"]').value = "1";
       failure = code;
+      if (changedPatient) run = {...ready, visit: {...sample.visit, version: 4, status: "done", patient_version: row.patient_version + 1},
+        episode: {...sample.episode, phase: "visit_finished", version: 5}};
       const count = writes.length;
       await submit(stale);
       await verifyLocked();

@@ -888,10 +888,11 @@ def test_worker_runs_only_semantic_when_only_its_window_is_open(carry_worker, mo
     import mcs_util
     import semantic_drain
     state, _ = carry_worker
-    cfg = {"semantic": {"judge": "jev"}, "cloud_llm": {"mode": "on", "project_ids": [1], "provider": "anthropic",
-        "semantic_backlog_until": "2999-01-01T00:00:00+09:00", "reextract_backlog_until": None,
-        "daily_cost_limit_usd": 30, "monthly_cost_limit_usd": 300,
-        "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}}
+    cfg = {"semantic": {"judge": "jev"},
+           "cloud_llm": {"mode": "on", "project_ids": [1], "provider": "anthropic",
+                         "semantic_backlog_until": "2999-01-01T00:00:00+09:00", "reextract_backlog_until": None,
+                         "daily_cost_limit_usd": 30, "monthly_cost_limit_usd": 300,
+                         "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}}
     monkeypatch.setattr(mcs_util, "load_config", lambda: cfg)
     monkeypatch.setenv(extract_llm.cloud_policy.BACKLOG_WORKER_ENV, "1")
     monkeypatch.setattr(extract_llm, "run_pending", lambda *a, **kw: pytest.fail("reextract window is closed"))
@@ -903,6 +904,7 @@ def test_worker_runs_only_semantic_when_only_its_window_is_open(carry_worker, mo
         return {"done": 1}
 
     monkeypatch.setattr(semantic_drain, "run_due", semantic)
+    monkeypatch.setattr(backlog.time, "sleep", lambda delay: pytest.fail("the open semantic turn must not idle"))
     backlog.worker(991)
     assert state.events == ["semantic"] and state.closed
 

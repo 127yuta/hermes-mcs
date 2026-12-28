@@ -62,7 +62,7 @@ def test_tick_real_storage_snapshot_and_replay(tmp_path, monkeypatch, capsys):
     data = tmp_path / "data"
     data.mkdir()
     config = tmp_path / "config.json"
-    config.write_text('{"deep_history":false}', encoding="utf-8")
+    config.write_text('{"mcs_login_id":"synthetic-login","deep_history":false}', encoding="utf-8")
     for name, value in {
         "HOME": tmp_path, "DB": data / "ledger.db",
         "ATTACH_DIR": data / "attachments", "LOCKFILE": data / "run.lock",
@@ -182,7 +182,7 @@ def test_tail_command_failure_marks_run_partial(tmp_path, monkeypatch, capsys):
     data.mkdir()
     config = tmp_path / "config.json"
     config.write_text(
-        '{"deep_history":false,"semantic":{"mode":"off"}}',
+        '{"mcs_login_id":"synthetic-login","deep_history":false,"semantic":{"mode":"off"}}',
         encoding="utf-8")
     for name, value in {
         "HOME": tmp_path, "DB": data / "ledger.db",
@@ -339,7 +339,7 @@ def test_overdue_tick_defers_later_stages_but_records_run_and_health(
     data = _point_run_check_at(tmp_path, monkeypatch)
     clock = [100.0]
     monkeypatch.setattr(run_check.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(run_check, "_config", lambda: {})
+    monkeypatch.setattr(run_check, "_config", lambda: {"mcs_login_id": "synthetic-login"})
     monkeypatch.setattr(run_check, "_semantic_enabled", lambda *args: False)
     monkeypatch.setattr(run_check, "_code_changed", lambda *args: False)
     monkeypatch.setattr(run_check.local_backup, "backup_overdue", lambda: False)
@@ -701,7 +701,7 @@ def test_run_lock_lost_ends_tick_without_later_stages(
     from writer_lock import RunLockLost
 
     data = _point_run_check_at(tmp_path, monkeypatch)
-    monkeypatch.setattr(run_check, "_config", lambda: {})
+    monkeypatch.setattr(run_check, "_config", lambda: {"mcs_login_id": "synthetic-login"})
     monkeypatch.setattr(run_check, "_semantic_enabled", lambda *args: True)
     monkeypatch.setattr(run_check, "_code_changed", lambda *args: False)
     monkeypatch.setattr(run_check, "MCSAdapter",

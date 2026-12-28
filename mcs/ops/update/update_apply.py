@@ -61,7 +61,6 @@ from update_lifecycle_context import (
     _POST_MERGE_UPDATE_FD,
     _PROVIDER_SETTINGS_ONLY,
     _TRANSIENT_BAIL,
-    INSTALL_ARGS,
     _NETWORK_BAIL,
     _PRE_CHANGE_STAGES,
     _acquire_run_lock_wait,
@@ -79,6 +78,7 @@ from update_lifecycle_context import (
     _notify_or_defer,
     _pin_recovery_marker,
     _record_executed,
+    _reinstall_review_steps,
     _release_legacy_hold,
     _remove_marker,
     _report,
@@ -97,6 +97,7 @@ from update_preflight import (
     _freeze_schema_rollback,
     _fresh_rollback_state,
     _install_options_snapshot,
+    _manual_reinstall_command,
     _precheck_target_runtime_files,
     _precheck_target_tree,
     _provider_bridge_verified,
@@ -176,19 +177,14 @@ def _runtime_migration_interrupted_steps(entry: dict, cfg: dict | None = None) -
 
 def _reinstall_manual_completion_steps(entry: dict) -> list[str]:
     """Operator commands for an installer interrupted before its first durable completion."""
-    saved_args = install_options.recorded(mcs_util.CONF_PATH,
-                                          os.path.join(DATA, "install_options.json")) or []
-    merged = list(dict.fromkeys([*saved_args,
-                                 *[a for a in entry.get("install_args") or [] if a in INSTALL_ARGS]]))
-    args = [shlex.quote(str(arg)) for arg in merged]
-    installer = "cd " + shlex.quote(REPO) + " && ./install.sh"
-    if args:
-        installer += " " + " ".join(args)
-    installer += " --no-services"
     py = shlex.quote(sys.executable)
-    setup = shlex.quote(os.path.join(REPO, "mcs/ops/mcs_setup.py"))
     updater = shlex.quote(os.path.join(REPO, "mcs/ops/mcs_update.py"))
-    return [f"{py} {updater} status",
+    status = f"{py} {updater} status"
+    installer = _manual_reinstall_command(entry)
+    if installer is None:
+        return [status, *_reinstall_review_steps()]
+    setup = shlex.quote(os.path.join(REPO, "mcs/ops/mcs_setup.py"))
+    return [status,
             "install.sh の失敗原因（空き容量不足を含む）を解消したことを担当者が確認する",
             installer,
             f"{py} {setup} services",
@@ -1206,8 +1202,13 @@ class _ApplyRun:
             state["stages"] = []
             journal_store.save_state(STATE_PATH, state)
             self.terminal = True
-            why = "origin に接続できないため" if unreachable else _TRANSIENT_BAIL[abort.reason.split(":")[0]]
-            print(f"{why}、この更新は開始していません。承認は保留のまま、次の確認で再試行します。")
+            if unreachable and abort.reason.endswith(" (origin_unverified)"):
+                why = "取得元を確認できないため"
+                hint = "管理担当者に取得元URLとGitのURL置換設定を確認してもらってください。"
+            else:
+                why = "origin に接続できないため" if unreachable else _TRANSIENT_BAIL[abort.reason.split(":")[0]]
+                hint = ""
+            print(f"{why}、この更新は開始していません。{hint}承認は保留のまま、次の確認で再試行します。")
             return 2
         if self.command_id:
             _record_executed(state, self.command_id, "failed", abort.reason)

@@ -109,6 +109,47 @@ def test_open_signals_keep_citation_ids_and_notes_without_reading_posts(led):
                              "新しい順に4件を表示（全5件）。", "一部のシグナルの状態を読み取れません。"]
 
 
+def test_visit_signal_pages_keep_older_posts_in_their_authorized_rooms(led, tmp_path, monkeypatch):
+    import ledger
+    import local_chat_homecare
+    import mcs_util
+
+    monkeypatch.setattr(mcs_util, "load_config", lambda: {})
+    with led.db:
+        for pid, kind, count in ((1, "medical", 101), (2, "patient", 51)):
+            led.db.execute("UPDATE patients SET patient_name='合成', project_type=?, karte_id=71, "
+                           "is_archived=0, fetch_state='complete' WHERE project_id=?", (kind, pid))
+            for i in range(1, count + 1):
+                mid = pid * 1000 + i
+                led.artifact_add_tx("signal_v1", json.dumps({
+                    "project_id": pid, "state": "open", "type": "request_overdue",
+                    "detected_at": 1000 - i, "evidence": {"message_id": mid}}),
+                    project_id=pid, meta={"key": str(mid)})
+        led.db.execute("INSERT INTO messages(message_id,project_id,posted_at_ts,body_text,body_state,content_hash) "
+                       "VALUES(2051,2,949,'合成の原文','full','source')")
+    snapshot = ledger.publish_snapshot(str(tmp_path / "ledger.db"), str(tmp_path / "snapshots"))
+    pair = {"project_id": 1, "project_ids": [1, 2], "since": 2000}
+    with local_chat_homecare.sheet_reader(snapshot, {1, 2})([1, 2]) as (_, render):
+        first = next(card for card in render(pair)["sections"] if card["key"] == "signals")
+        pages = [first, *(render(pair, section="signals", page=p)["panel"] for p in (1, 2))]
+        assert [(p["page"], p["pages"], p["total"], p["shown"], p["more"]) for p in pages] == [
+            (0, 3, 152, 100, 52), (1, 3, 152, 51, 1), (2, 3, 152, 1, 0)]
+        for pid, count in ((1, 101), (2, 51)):
+            assert [r["message_id"] for p in pages for r in p["items"] if r["project_id"] == pid] == [
+                pid * 1000 + i for i in range(1, count + 1)]
+        source = render(pair, part="evidence", source=2, message=2051)["message"]
+        assert (source["project_id"], source["body_text"]) == (2, "合成の原文")
+    with local_chat_homecare.sheet_reader(snapshot, {2})([2]) as (_, render):
+        single = {"project_id": 2, "since": 2000}
+        first = next(card for card in render(single)["sections"] if card["key"] == "signals")
+        assert (first["total"], first["shown"], first["more"], first["pages"]) == (51, 50, 1, 2)
+        last = render(single, section="signals", page=1)["panel"]
+        assert [item["message_id"] for item in last["items"]] == [2051]
+        assert (last["page"], last["total"], last["more"]) == (1, 51, 0)
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            render(pair, section="signals", page=1)
+
+
 def test_the_brief_reads_the_patients_evidence_once_for_every_section(snapshot, monkeypatch):
     import patient_context_view
     calls = []

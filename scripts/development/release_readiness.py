@@ -16,13 +16,13 @@ from release_readiness_health import check_health, check_recovery  # noqa: E402
 from release_readiness_inventory import PINS, inventory, reuse_blockers  # noqa: E402
 from release_readiness_migrations import check_migrations  # noqa: E402
 import release_readiness_policy as policy  # noqa: E402
-from release_readiness_publication import PUBLISH_INPUTS, check_publication, published_release  # noqa: E402
+from release_readiness_publication import PUBLISH_INPUTS, check_publication, install, published_release  # noqa: E402
 from release_readiness_scope import check_scope  # noqa: E402
 import release_readiness_state as state  # noqa: E402
 
 FIELDS = {"pins", "approvals", "operations", "evidence", "references", "scope", "publication", "runs",
           "official_confirmed", "price_days", "exception_version", "recovery", "after_update", "after_publish",
-          "production_at", "published_at", "ddl_extraction"}
+          "production_at", "published_at", "ddl_extraction", "distribution"}
 
 _DIAGNOSTICS = frozenset({
     "invalid_version", "invalid_request", "invalid_approval_target", "invalid_origin", "invalid_pin",
@@ -175,7 +175,7 @@ def _publication_history(result, prior, online):
         if online and not result["tag_exists"]:
             raise ValueError("tag_mismatch")
         result["tag_exists"] = True
-    for key in ("tag_object", "release_id"):
+    for key in ("tag_object", "release_id", "install_receipt"):
         old = previous.get("refs", {}).get(key)
         if old is None:
             continue
@@ -183,10 +183,91 @@ def _publication_history(result, prior, online):
             raise ValueError("historical_pin_changed")
         result["refs"][key] = old
 
+    # An interrupted draft can gain files, but cannot lose or exchange a checked
+    # file. Keep the observed identities even across an offline checkpoint.
+    old_refs = previous.get("refs", {})
+    assets = old_refs.get("attachment_pins") or {
+        name: {"id": number} for name, number in old_refs.get("draft_asset_ids", {}).items()}
+    if assets:
+        if not online:
+            result["refs"]["attachment_pins"] = assets
+        else:
+            current = result["refs"].get("attachment_pins", {})
+            for name, pin in assets.items():
+                if not pin.items() <= current.get(name, {}).items():
+                    raise ValueError("historical_pin_changed")
+
+
+def _main_before_production(pins, log, production, prior, *, online, now):
+    """A later merge must not retroactively legitimize a pre-merge deployment."""
+    merge = log.get("merge")
+    prior_production = (prior or {}).get("production", {})
+    early = prior_production.get("unmerged_at")
+    receipt = prior_production.get("unmerged_receipt")
+    application = log.get("production", {})
+    if prior and (not prior["pins"]["merged_sha"] or not prior["pins"]["release_sha"]
+                  or prior["operations"].get("merge", {}).get("status", "verified") != "verified"):
+        early = datetime.fromisoformat(prior["updated_at"]).timestamp()
+        previous = prior["operations"].get("production", {})
+        if previous.get("status") == "verified":
+            receipt = previous
+    if not pins["merged_sha"] or not pins["release_sha"] or merge and (
+            merge["status"] != "verified" or merge["sha"] not in (pins["candidate_sha"], pins["merged_sha"])):
+        early = now.timestamp()
+        if application.get("status") == "verified":
+            receipt = application
+        production["blockers"].append("production_main_unconfirmed")
+    elif not online:
+        production["blockers"].append("production_main_unconfirmed")
+    if early is not None:
+        production["unmerged_at"] = int(early)
+        if receipt:
+            production["unmerged_receipt"] = receipt
+        if receipt == application or (production["applied_at"] and production["applied_at"] <= early):
+            production["blockers"].append("production_before_main")
+
+
+def _install_sequence(pins, approvals, log, production, publication, observations, *, online, now, prior):
+    """Bind both push runs to the verified production window and the GitHub publication time."""
+    _main_before_production(pins, log, production, prior, online=online, now=now)
+    if "production" not in approvals:
+        production["blockers"].append("production_scope_unconfirmed")
+    if "production" in log and log["production"]["sha"] != pins["release_sha"]:
+        production["blockers"].append("production_target")
+    end = production["after_update"].get("after_end_at")
+    published = production["published_at"]
+    if published and ((end or 0) > published or (production["applied_at"] or 0) >= published):
+        production["blockers"].append("production_after_publication")
+    production["blockers"] = sorted(set(production["blockers"]))
+
+    pending = []
+    if publication["tag_exists"] and "tag" not in approvals:
+        pending.append("tag_scope_unconfirmed")
+    for action, exists in (("tag", publication["tag_exists"]), ("publish", pins["published_sha"])):
+        if action in log and log[action]["status"] != ("verified" if exists else "absent"):
+            pending.append("reconcile_" + action)
+    if publication["tag_checks"]:
+        try:
+            # created_at belongs to the original push, even when the selected attempt is a rerun.
+            for key in ("ci", "install"):
+                run = observations[key]["run"]
+                start, finish = (datetime.fromisoformat(run[k]) for k in ("created_at", "updated_at"))
+                if not (start.utcoffset() is not None and finish.utcoffset() is not None and end
+                        and end <= start.timestamp() <= finish.timestamp() <= (published or now.timestamp())):
+                    raise ValueError("tag_check_time")
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            pending.append("tag_check_time")
+    publication["blockers"].extend(pending)
+    if pending or production["blockers"]:
+        for key in ("reinstall_eligible", "reinstall_verified", "demo_verified", "manual_verified"):
+            publication[key] = False
+
 
 def assess(repo, version, candidate, facts, *, mode, previous_tag=None, online=False, prior=None, now=None):
     now = now or datetime.now(UTC)
     if not git.VERSION.fullmatch(version) or len(version) > 32 or facts.keys() - FIELDS:
+        raise ValueError("invalid_request")
+    if "distribution" in facts and (facts["distribution"] != install.DISTRIBUTION or "v" + version != install.TAG):
         raise ValueError("invalid_request")
     if mode == "notes":
         return {"version": version, "mode": mode, "next": ["review_existing_notes"]}
@@ -221,6 +302,10 @@ def assess(repo, version, candidate, facts, *, mode, previous_tag=None, online=F
             raise ValueError("conflicting_pin")
         pins[key] = value
     approvals = policy.permissions(facts.get("approvals", {}), pins)
+    # A saved publication snapshot cannot supply its own permission. An operator
+    # must specify this edition and show a receipt tied to the exact release SHA.
+    observations.update(distribution=facts.get("distribution"), approved=online and "publish" in approvals,
+                        manual_approved=online and "manual" in approvals)
     log = policy.operations(facts.get("operations", {}), prior["operations"] if prior else {}, pins)
     if (log.get("restore", {}).get("status") in ("verified", "in_progress", "unknown")
             or log.get("production", {}).get("status") in ("in_progress", "unknown", "absent")):
@@ -257,9 +342,16 @@ def assess(repo, version, candidate, facts, *, mode, previous_tag=None, online=F
     _publication_history(publication, prior, online)
     publication["immutable_enabled"] = observations.get("immutable_enabled") if online else None
     publication["site_settings"] = {k: observations[k]["enabled"] if online else None for k in ("demo", "manual")}
+    if publication["install_only"]:
+        publication["site_settings"]["manual_missing"] = observations["manual"].get("missing") if online else None
+        _install_sequence(pins, approvals, log, production, publication, observations, online=online, now=now,
+                          prior=prior)
     if not released or pins["published_sha"] != pins["release_sha"]:
-        for key in ("publication_verified", "github_verified", "demo_verified", "manual_verified", "first_delivery_verified"):
+        for key in ("publication_verified", "github_verified", "reinstall_verified", "demo_verified", "manual_verified",
+                    "first_delivery_verified"):
             publication[key] = False
+        if released or pins["published_sha"]:
+            publication["reinstall_eligible"] = False
     acceptance = policy.decide(technical=not technical, production=not production["blockers"],
                                final=online and pins["release_sha"], publication=publication)
     blockers = technical + data["blockers"] + production["blockers"] + publication["blockers"]

@@ -136,7 +136,8 @@ function fileRows(info) {
 function configSummaryCard(summary, notes) {
   const NOTIFY_KIND = {slack: "Slack", discord: "Discord", lineworks: "LINE WORKS", off: "無効", configured: "設定済み"};
   const ESCALATION = {on: "有効", shadow: "比較のみ", off: "無効"};
-  const CLOUD_MODE = {on: "有効", shadow: "比較のみ", dry_run: "送信せずに試すだけ"};
+  const cloudModes = new Map([["auto", "自動"], ["on", "有効"], ["off", "無効"],
+    ["shadow", "比較のみ"], ["dry_run", "送信せずに試すだけ"]]);
   const moduleNames = names => [...new Set(names.map(name =>
     (hc.meta.modules || []).find(module => module.name === name)?.label || "名称を確認できない機能"))].join("、");
   const cli = el("details", null, "system-cli",
@@ -147,6 +148,11 @@ function configSummaryCard(summary, notes) {
       "python3 mcs/ops/mcs_setup.py check",
       "python3 mcs/ops/mcs_setup.py cloud-llm budget",
     ].join("\n"), "model-run-command"));
+  const canCheckCloud = localAIAllowed();
+  const cloudHelp = canCheckCloud
+    ? el("button", "LLM稼働状況で送信先と上限を確認", "text-button", {type: "button"})
+    : el("p", "送信先と適用中の上限は管理者に確認してください。", "hc-quiet");
+  if (canCheckCloud) cloudHelp.onclick = () => setScreen("office", {section: "local-ai"});
   if (!summary || summary.available !== true) {
     const fallbackRows = [];
     if (Number.isInteger(summary?.collection_interval_min)) fallbackRows.push(["収集間隔", `${summary.collection_interval_min}分ごと`]);
@@ -154,16 +160,17 @@ function configSummaryCard(summary, notes) {
       fallbackRows.push(["有効な機能", moduleNames(summary.homecare_modules)]);
     }
     fallbackRows.push(["運用構成ファイル", "未取得（事業所のMacで確認してください）"]);
-    return card("運用構成のサマリ", [kv(fallbackRows), cli]);
+    return card("運用構成のサマリ", [kv(fallbackRows), cloudHelp, cli]);
   }
   const budget = summary.cloud_llm_budget || {};
-  let cloudText = "無効";
-  if (budget.mode && budget.mode !== "off") {
-    const parts = [];
-    if (budget.daily_cost_limit_usd != null) parts.push(`日次 $${budget.daily_cost_limit_usd}`);
-    if (budget.monthly_cost_limit_usd != null) parts.push(`月次 $${budget.monthly_cost_limit_usd}`);
-    const mode = CLOUD_MODE[budget.mode] || "利用状態は未確認";
-    cloudText = parts.length ? `${mode}（${parts.join(" / ")}）` : `${mode}（上限未設定）`;
+  // Older responses collapsed omitted fields into off/null, so neither is conclusive there.
+  const defaults = Array.isArray(budget.default_caps) ? budget.default_caps : null;
+  const mode = budget.mode === "off" && !defaults ? null : cloudModes.get(budget.mode);
+  const caps = [];
+  for (const [key, period] of [["daily_cost_limit_usd", "日次"], ["monthly_cost_limit_usd", "月次"]]) {
+    const label = period + "の費用上限";
+    if (Number.isFinite(budget[key])) caps.push([label, `$${budget[key]}${defaults?.includes(key) ? "（既定）" : ""}`]);
+    else if (defaults && budget[key] === null) caps.push([label, "上限なし"]);
   }
   const warnCount = Number.isInteger(summary.validation_warnings) ? summary.validation_warnings : null;
   const errCount = Number.isInteger(summary.validation_errors) ? summary.validation_errors : null;
@@ -179,11 +186,13 @@ function configSummaryCard(summary, notes) {
     ["収集間隔", Number.isInteger(summary.collection_interval_min) ? `${summary.collection_interval_min}分ごと` : "未確認"],
     ["通知の種別", NOTIFY_KIND[summary.notify_target_kind] || "未確認"],
     ["緊急の再確認通知", ESCALATION[summary.urgency_escalation] || "未確認"],
-    ["まとめ配信（構成）", summary.periodic_summary === true ? "有効" : summary.periodic_summary === false ? "無効" : "未確認"],
-    ["クラウドLLMの費用上限", cloudText],
+    ["まとめ配信（構成）", summary.periodic_summary_record_only === true ? "記録のみ" :
+      summary.periodic_summary === true ? "有効" : summary.periodic_summary === false ? "無効" : "未確認"],
     ["有効な機能", mods],
+    ["クラウドLLMの設定", mode || "未確認"],
+    ...caps,
   ];
-  return card("運用構成のサマリ", [kv(rows), cli]);
+  return card("運用構成のサマリ", [kv(rows), cloudHelp, cli]);
 }
 
 // The people who can repair the office Mac read what stops the stamps and where to look; others read whom to ask.
@@ -260,7 +269,7 @@ function systemDetails(data) {
       el("p", "日付と検証記録は台帳の写しに関する情報です。ファイル一覧だけでは添付ファイルの保存完了は確認できません。", "hc-quiet")]),
     card("この画面で使える機能", [kv([["まちそいの常駐", hc.resident ? "有効" : "無効"],
       ["職員のログイン", hc.user ? "ログイン済み" : "なし"],
-      ["スタンプ送信", stampSystemStatus()], ["まとめ配信", hc.summary ? "有効" : "無効"],
+      ["スタンプ送信", stampSystemStatus()], ["まとめ配信の閲覧", hc.summary == null ? "未確認" : hc.summary ? "有効" : "無効"],
       ["訪問ルートの計算", !hc.visitMap ? "利用不可" : ROUTE_STATES[hc.routeState] || "状態を確認できません"]])]),
     configCard);
   const lines = Array.isArray(operation.lines) ? operation.lines : [];

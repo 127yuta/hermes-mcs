@@ -1418,7 +1418,7 @@ def _panel(view, project, section, page, role, message_id, since, cfg, now, *, r
         result = patient_brief.section(view.db, project, "background", cfg=cfg, now=now, since=None,
                                        role=role, page=page, since_label=since_label)
     elif section == "signals":
-        result = _signals(view, project)
+        result = _signals(view, project, page=page)
     elif section == "measurements":
         result = _measurements_panel(view, project, page, cfg)
     elif section in CONTEXT_PANELS:
@@ -1453,10 +1453,10 @@ def brief(view, allowed, project, *, since=None, since_label="前回の訪問"):
                          for a, b in zip(*sections, strict=True)]}
 
 
-def _signals(view, project):
+def _signals(view, project, *, page=0):
     import patient_brief
 
-    return patient_brief.open_signals(view.db, project)
+    return patient_brief.open_signals(view.db, project, page=page)
 
 
 def care_review(view, allowed, project):

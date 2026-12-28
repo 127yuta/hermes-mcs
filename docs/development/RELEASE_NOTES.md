@@ -83,7 +83,7 @@ version見出しは `## [X.Y.Z] — YYYY-MM-DD`、新しい順に並べる。
 
 既存のSVG原稿・PNG生成方式を再利用し、Release用はPNGを基本とする。公開URLの到達とRelease実画面での表示を別々に確認する。画像公開が禁止・未承認ならファイルと配置・参照手順まで準備し、ローカルパスは本文へ埋め込まない。準備中の固定tag画像URLは同梱ファイルと対応させ、tag公開前は到達・表示未確認と記録し、公開後に確認する。画像なしでも本文で変更と必要操作が分かることを確認する。版ごとの準備・公開条件は[視覚資料の配置手順](../releases/VISUAL_PREPARATION.md)を参照する。
 
-非公開リポジトリのRelease画像は、同じ公開範囲のリリース添付へPNGを配置し、`https://github.com/127yuta/hermes-mcs/releases/download/vX.Y.Z/name.png`を使う。repo rawや`raw.githubusercontent.com`への直参照を避け、添付の形式・サイズ・SHA256とダウンロードしたbytesを原本へ照合する。CHANGELOGとReleaseの書出しで画像の参照先を検査する。READMEからは該当版のCHANGELOGとGitHub Releaseへ案内する。認証付きAPIで原本を取得できても、読者の画面で画像が表示された証拠にはならない。ブラウザーで確認できない場合は描画未確認と記録する。
+非公開リポジトリのRelease画像は、同じ公開範囲のリリース添付へPNGを配置し、`https://github.com/127yuta/machisoi/releases/download/vX.Y.Z/name.png`を使う。repo rawや`raw.githubusercontent.com`への直参照を避け、添付の形式・サイズ・SHA256とダウンロードしたbytesを原本へ照合する。CHANGELOGとReleaseの書出しで画像の参照先を検査する。READMEからは該当版のCHANGELOGとGitHub Releaseへ案内する。認証付きAPIで原本を取得できても、読者の画面で画像が表示された証拠にはならない。ブラウザーで確認できない場合は描画未確認と記録する。
 
 ## 開発時の記録
 
@@ -180,7 +180,7 @@ python3 -IB "$tool" assess --mode audit --version "$version" --candidate-sha "$c
 | `approvals`・`operations` | 操作ごとに対象の `sha` と承認または結果の参照 `ref` を渡す。操作には `status` も付ける。[操作の種類と参照ID](../../scripts/development/release_readiness_policy.py)を使う |
 | `evidence`・`references` | 検査名ごとに `result`、`kind`、`sha`、`ref` を記録する。CIは `run_id` と `attempt`、再検証は元の実行と試行、再利用は差分を確認した `reuse_review` も必要。正式な受入票と登録記録は参照IDで示す |
 | `official_confirmed`・`price_days` | 医薬品マスターの公式確認結果と料金表の最短残日数。残り21日以下は更新が必要 |
-| `scope`・`ddl_extraction` | [Issue・PR・文書と実装の対応](../../tests/release/test_release_readiness_scope.py)。生成元が変わり同じDB定義を使う場合は、[隔離環境で再抽出した定義の照合結果](../../tests/release/test_release_readiness_migrations.py)も渡す |
+| `scope`・`ddl_extraction` | [Issue・PR・文書と実装の対応](../../tests/release/test_release_readiness_scope.py)。履歴の末尾にある `(#番号)` をIssueと確認できたら、`scope.historical_references` にGitHubの `issueOrPullRequest` で取得した `__typename`・`number`・`url` の3項目を渡す。明示的なマージと確認できない番号は引き続きPRとして照合する。生成元が変わり同じDB定義を使う場合は、[隔離環境で再抽出した定義の照合結果](../../tests/release/test_release_readiness_migrations.py)も渡す |
 | `recovery`・`after_update`・`after_publish` | [復旧方式と集計値](../../tests/release/test_release_readiness_health.py)。適用時刻は `production_at`、公開時刻は `published_at` にUnix秒で指定する。比較期間は同じ条件と長さで、各期間に収集周期を1回以上含める |
 | `runs`・`publication` | [タグのCI、新規導入、公開処理、初回ビルドの実行番号と公開先での確認結果](../../tests/release/test_release_readiness_publication.py)。設定値や認証情報は渡さない |
 
@@ -196,7 +196,21 @@ python3 -IB "$tool" history --version "$version"
 
 終了コードは0が処理完了、1が入力・取得・保存の異常、2が未確認または保留を示す。`record` は保留も保存する。通信が切れたら `resume` で状態を読み、`unknown` や `in_progress` の操作を実際の適用先と照合する。成功は `verified`、未実行を確認できた場合は `absent` と記録する。成功済みの操作は繰り返さない。原本が正常で出力だけが古い場合は `repair --version "$version"` で再生成する。
 
-技術的な受入、本番稼働、自動公開の条件、正式公開と中央登録を別々に判定する。技術的な受入で認めた再検証の合算は、タグのpushを起点とする同じ実行・試行・SHAから作る自動公開用の受入票には使えない。本番確認後にmainへ統合し、main-sync後のSHAが変わったら配布物と差分を確認して再適用する。生成した文書だけが変わった場合も、再適用を自動で省略しない。
+技術的な受入、本番稼働、自動公開の条件、正式公開と中央登録を別々に判定する。技術的な受入で認めた再検証の合算は、タグのpushを起点とする同じ実行・試行・SHAから作る自動公開用の受入票には使えない。中央登録を使う版は、本番確認後にmainへ統合する。main-sync後のSHAが変わったら配布物と差分を確認して再適用する。生成した文書だけが変わった場合も、再適用を自動で省略しない。
+
+### v1.5.3を新規導入・Mac再導入専用の正式版として公開する
+
+v1.5.3は台帳の移行を伴う。自動更新の対象には含めず、`distribution` に `mac-reinstall` を指定する。この指定はほかの版には使えない。
+
+1. 独立レビューと必須CIを通した候補を公式のmainへ統合する。main-syncを終え、公式の先頭と一致するコミットを固定する。更新前の退避と復旧手順を確認し、本番適用の承認を記録する。復旧ツールの先行更新を個別に承認されたときは、同じコミットから用意し、監視の復帰も確認する。
+2. そのコミットをMacに適用して稼働を確認する。統合前の適用記録は使えない。タグ作成の承認を確認してから同じコミットにタグを付ける。タグへのpushで始まったCIと新規導入の両方で全必須ジョブが成功し、GitHub Actionsが下書きを1件だけ作成したことを確認する。
+3. 公開後の変更を禁止する設定と本人の公開承認を確認する。`runs.ci` と `runs.install` に該当する実行番号を指定し、`record --mode operate --online` で適用・タグの結果と承認を記録する。自動更新用の `PUBLISH_ELIGIBLE` は偽のまま、`MAC_REINSTALL_ELIGIBLE` が真であることを確かめる。
+4. [専用の公開ツール](../../scripts/development/prepare_install_release.py)で `plan`、`attach` の順に実行する。各操作に `--sha` と `--release-id`、書き込みには `--confirm-human` と `--reason` も指定する。所有者の認証情報は実行中のプロセスだけに `GITHUB_TOKEN` として渡す。コマンドや記録に値を含めない。
+5. 画像と検証記録の2点を照合する。添付後に最新の証拠で手順3の記録を更新し、15分以内に `publish` を実行する。`check` で公開先を再確認し、[体験版とマニュアル](RELEASE_SITES.md)の配信と公開後の稼働も記録する。
+
+添付と公開には上記の既定の記録先だけを使う。別の保存先では計画と結果の確認に限る。添付時に返ったIDと、下書きの一覧から取得したIDが違えば、内容が一致しても公開を止める。通信が途切れた場合は書き込みを繰り返さず、手元に残した操作記録とGitHubの公開状態、添付のIDと内容を照合する。確認したファイルの削除、差し替え、公開後の同じタグでの修正は行わない。
+
+添付時の応答を記録した直後に通信が途切れたら、`plan` で `pending_attachment` を確認する。照合待ちのファイルがある場合は、承認を確認した上で `attach` を実行する。記録したIDとGitHubの添付のID・内容が一致すれば、照合を終え、残りだけを送る。`plan` だけでは照合待ちは解消しない。応答も添付も確認できない場合は送信を止める。
 
 ## GitHubとの自動同期
 

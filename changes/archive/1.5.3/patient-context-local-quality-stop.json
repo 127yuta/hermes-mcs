@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "クラウド停止中も患者情報のローカル品質確認を継続",
+  "summary": "Jev のキーがなく、判定先とモードを指定していない場合も、クラウド送信を停止したまま患者情報の品質をローカルで確認できます。",
+  "upgrade": "追加操作は不要です。判定先の既定値と外部送信の条件は変わりません。",
+  "details": [
+    "判定先が Jev のときは、クラウド送信を再開するまで品質確認を保留します。"
+  ],
+  "refs": ["mcs/patients/patient_context_quality_controller.py", "tests/patients/test_optional_patient_quality.py"],
+  "meaning_contract": "unchanged"
+}

@@ -47,27 +47,46 @@ const documentReview = (() => {
     return mod?.reviewImpactPanel?.(record, current, removals) || [];
   }
 
-  function draft(record, here, removals) {
+  // A review can report a changed source in a successful response, without changing the document version.
+  function checkSource(result, onReadError) {
+    if (result.issues.some(issue => issue.kind === "source_changed")) onReadError?.({code: "source_changed"});
+  }
+
+  function draft(record, here, removals, {intent = () => documentIntent(record.patient_id), onReadError} = {}) {
     const panel = el("div", null, "document-checks", {"aria-live": "polite"});
     const actor = hc.actor;
     const current = () => panel.isConnected && here() && actor === hc.actor;
     async function refresh() {
+      const active = intent();
       try {
         const result = await readCheck(record, api, {expected_version: record.version});
-        if (!current()) return;
+        if (!current() || !active.sameScreen()) return;
+        checkSource(result, onReadError);
+        if (!active()) return;
         panel.replaceChildren();
         if (result.issues.length) panel.append(el("details", null, "",
-          el("summary", "保存した下書きの照合の指摘 " + result.issues.length + "件"), ...details(record, result)));
-        panel.append(...sources(record, current, removals));
-      } catch {
-        if (current()) panel.replaceChildren(readProblem("下書きの照合結果を読み込めませんでした。", null, refresh));
+          el("summary", "保存した下書きの照合の指摘 " + result.issues.length + "件"), ...findings(record, result)));
+        panel.append(...notes(result), ...sources(record, current, removals));
+      } catch (error) {
+        if (!current() || !active.sameScreen() || onReadError?.(error) || !active()) return;
+        panel.replaceChildren(readProblem("下書きの照合結果を読み込めませんでした。", null, refresh));
       }
     }
     refresh();
     return panel;
   }
 
-  function details(version, result, answers = null) {
+  function details(version, result, answers = null, panel = null) {
+    return [...findings(version, result, answers, panel), ...notes(result)];
+  }
+
+  function notes(result) {
+    const nodes = result.notices.map(note => el("p", note, "hc-quiet"));
+    if (result.unread_dates) nodes.push(el("p", `読み取れなかった日付が${result.unread_dates}件あります。`, "hc-quiet"));
+    return nodes;
+  }
+
+  function findings(version, result, answers = null, panel = null) {
     const nodes = [];
     for (const [kind, label] of Object.entries(labels)) {
       const issues = result.issues.filter(issue => issue.kind === kind);
@@ -75,8 +94,11 @@ const documentReview = (() => {
       const group = el("section", null, "document-check", el("strong", label));
       for (const issue of issues) {
         if (kind === "required") {
-          const field = version.form?.find(entry => entry.item === issue.item);
-          group.append(el("p", (field?.label ? field.label + "　" : "") + issue.found));
+          const items = issue.missing_items ?? [issue.item];
+          const fields = version.form?.filter(entry => items.includes(entry.item) && entry.label && entry.paper !== "none") || [];
+          // A missing-items message already names each blank. The answer still belongs to the row.
+          const prefix = !issue.missing_items && fields.length ? fields[0].label + "　" : "";
+          group.append(el("p", prefix + issue.found));
           if (answers) {
             const select = el("select", null, "", {required: true}, el("option", "回答を選ぶ", "", {value: ""}),
               issue.choices.map(([value, text]) => el("option", text, "", {value})));
@@ -84,7 +106,10 @@ const documentReview = (() => {
             answers.push({input: select, row: issue.row});
           } else {
             group.append(el("p", issue.against, "hc-quiet"));
-            if (field?.label && field.paper !== "none" && documentFinal(version)) {
+            if (!documentFinal(version)) continue;
+            const links = panel && documentKinds[version.kind]?.workspace?.recipientLinks?.(panel, version, issue);
+            if (links) group.append(links);
+            for (const field of fields) {
               group.append(el("details", null, "output-breakdown", el("summary", "確定版の「" + field.label + "」を見る"),
                 el("p", documentValueText(field, version.values?.[field.item], version), "document-value")));
             }
@@ -105,32 +130,36 @@ const documentReview = (() => {
       }
       nodes.push(group);
     }
-    for (const note of result.notices) nodes.push(el("p", note, "hc-quiet"));
-    if (result.unread_dates) nodes.push(el("p", `読み取れなかった日付が${result.unread_dates}件あります。`, "hc-quiet"));
     return nodes;
   }
 
-  function single(record, action, print, readVersion) {
+  function single(record, action, print, readVersion, onReadError) {
     const panel = el("div", null, "document-checks", {"aria-live": "polite"});
     action.box.append(panel);
     const reads = sectionRuntime({generation: 0}, "generation");
     async function refresh(version) {
-      const actor = hc.actor;
-      const {current} = reads.begin(() => panel.isConnected && hc.patient === record.patient_id && actor === hc.actor);
+      const active = documentIntent(record.patient_id);
+      const same = () => panel.isConnected && active.sameScreen();
+      const {current} = reads.begin(same);
       try {
         if (!version) {
           version = await readVersion();
-          if (!current()) return null;
+          if (!current() || !active()) return null;
           if (!version) throw new Error(failed);
         }
         const result = await readCheck(version);
-        if (!current()) return null;
-        const nodes = details(version, result);
+        if (same()) checkSource(result, onReadError);
+        if (!current() || !active()) return null;
+        const nodes = details(version, result, null, panel);
         if (result.issues.length) nodes.unshift(el("h5", `確定 第${version.confirmed_version}版を確かめてください`));
         panel.replaceChildren(...nodes, ...sources(version, current));
         return result;
       } catch (error) {
-        if (current()) panel.replaceChildren(readProblem(failure(error, failed), null, () => refresh(version)));
+        // readVersion reports its own errors. Only the check of an obtained version is ours.
+        if (version && same() && onReadError?.(error)) return null;
+        if (current() && active()) {
+          panel.replaceChildren(readProblem(failure(error, failed), null, () => refresh(version)));
+        }
         return null;
       }
     }
@@ -198,10 +227,22 @@ const documentReview = (() => {
     return {notice: "予定表の記録が変わりました。発行していません。画面を更新してください。", stale: true};
   }
 
-  async function bundle(versions, read, print, prepare) {
+  async function bundle(versions, read, print, prepare, onReadError) {
     const describe = v => [documentPaperTitle(v), documentRecipientText(v.header?.recipient), `文書 ${v.document_id}`].filter(Boolean).join(" ・ ");
+    const active = documentIntent(versions[0].patient_id);
+    const current = () => print.isConnected && active.sameScreen();
     async function partition() {
-      const results = await Promise.all(versions.map(v => readCheck(v, read)));
+      // One failed read must not hide a later refusal of another document in the same bundle.
+      const results = await Promise.all(versions.map(async version => {
+        try {
+          const result = await readCheck(version, read);
+          if (current()) checkSource(result, onReadError);
+          return result;
+        } catch (error) {
+          if (current()) onReadError?.(error);
+          throw error;
+        }
+      }));
       const keep = [], separate = [], checks = [];
       versions.forEach((v, i) => {
         if (results[i].issues.length) separate.push(v);
@@ -213,6 +254,7 @@ const documentReview = (() => {
     const explain = rows => "次の文書は1件ずつ開いて確かめてください。" + rows.map(describe).join("、");
     let selection;
     try {selection = await partition();} catch (error) {return {notice: failure(error, retry)};}
+    if (!print.isConnected || !active()) return {notice: WRITE_GUARD_MOVED, stale: true};
     const {keep, separate} = selection;
     if (!keep.length) return {notice: explain(separate)};
     const request = prepare(keep, selection.checks);
@@ -225,6 +267,7 @@ const documentReview = (() => {
     request.onReviewChanged = async () => {
       try {
         const fresh = await partition();
+        if (!print.isConnected || !active()) return WRITE_GUARD_MOVED;
         return changed + (fresh.separate.length ? explain(fresh.separate) : "文書の表示を更新してください。");
       } catch (error) {return changed + failure(error, retry);}
     };

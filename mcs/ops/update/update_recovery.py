@@ -364,7 +364,7 @@ def _provider_migration_recovery_hold(*, allow_resume=False, expected_mode=None)
 
 
 def _put_back_records(applying, *, classified_head: str | None = None) -> bool:
-    """Try before other holds. Later, return False if a classified checkout cannot be confirmed."""
+    """True only after returning the records or confirming that the older program needs no return."""
     if not isinstance(applying, dict) or not applying.get("homecare_set_aside"):
         return True
     previous, target = applying.get("prev_sha"), applying.get("sha")
@@ -375,16 +375,13 @@ def _put_back_records(applying, *, classified_head: str | None = None) -> bool:
             head = _head_sha()
         except UpdateError:
             head = ""
-        if classified_head != target and not (previous and classified_head == previous):
-            return True  # Leave an unclassifiable checkout to the existing diagnostics.
-        if head != classified_head:
+        if not classified_head or classified_head not in (previous, target) or head != classified_head:
             return False
         newer = head == (previous if applying.get("rollback") else target)
-    # Keep the first read even for ambiguous versions. Only the confirmation pass can block recovery here.
     if not update_homecare._versions_clear(applying):
-        return classified_head is None
+        return False
     if not newer:
-        return True
+        return classified_head is not None  # The first read alone cannot establish that the older program runs.
     kept = put_back_homecare()
     applying.pop("homecare_set_aside", None)
     applying.pop("restore_staging", None)
@@ -443,8 +440,22 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                     held=True, writers_stopped=False)
             return 2
         unfinished = bool(applying or stages or os.path.lexists(MARKER_PATH))
-        with suppress(UpdateError):        # first, whatever holds the rest; retry after classifying HEAD
-            _put_back_records(applying)
+        homecare_failure = None
+
+        def confirm_homecare(classified_head: str | None = None) -> bool:
+            nonlocal homecare_failure
+            try:
+                if _put_back_records(applying, classified_head=classified_head):
+                    homecare_failure = None
+                    return True
+            except UpdateError as error:
+                # Never copy a private path or a database error into a report or notice.
+                reason = str(error).partition(":")[0]
+                homecare_failure = reason if reason == "restore_tenant_unverified" else "homecare_put_back_failed"
+            homecare_failure = homecare_failure or "homecare checkout unverified"
+            return False
+
+        confirm_homecare()  # Try before other holds, then retry after classifying HEAD.
         provider_recovery_needs_migration = False
         provider_recovery_mode = None
         try:
@@ -574,6 +585,27 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
             return restart_agents() if bounce \
                 else restart_agents(bounce=False)
 
+        def homecare_hold() -> int:
+            if provider_recovery_needs_migration:
+                return _provider_migration_recovery_hold()
+            if held():
+                _report("restore_consent_blocked", homecare_failure + " — hold kept, retried next pass")
+            elif applying.get("restore_incomplete"):
+                _report("escalate", homecare_failure, alert_key=_alert_key(state, homecare_failure))
+            else:
+                if homecare_failure == "restore_tenant_unverified":
+                    explanation = ("台帳と復元先が同じ事業所のものか確認できません。"
+                                   "保留を維持し、導入先の登録情報とバックアップの取得元を確認してください。")
+                elif homecare_failure == "homecare_put_back_failed":
+                    explanation = ("在宅台帳を巻戻し前の状態に復旧できません。"
+                                   "現在の台帳と data/backups/ の内容を確認してから、mcs_update.py recover を実行してください。")
+                else:
+                    explanation = ("在宅台帳に対応するプログラムの版を確認できず、復旧は完了していません。"
+                                   "導入先の版を更新記録と照らし合わせてから、mcs_update.py recover を実行してください。")
+                with suppress(OSError, ValueError):
+                    print(explanation)
+            return 1
+
         def escalate(detail: str) -> int:
             """Fail closed on the journal but keep the rest of the
             system alive: drainers back up, marker gone, human told.
@@ -589,6 +621,9 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
             stays, so the next check / consent respawn retries. A schema
             rollback apply could not finish (applying.restore_incomplete)
             keeps the same report-only freeze until a pass restores."""
+            # A Git error can bypass the second check, including while aborting a merge.
+            if homecare_failure:
+                return homecare_hold()
             if provider_recovery_needs_migration:
                 return _provider_migration_recovery_hold()
             if held():
@@ -627,22 +662,6 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                         drainers_key=dkey)          # retry next
             return 1
 
-        def homecare_head_hold() -> int:
-            # Keep existing holds, but never consume a receipt or restart before notice cancellation.
-            if provider_recovery_needs_migration:
-                _provider_migration_recovery_hold()
-                return 1
-            detail = "homecare checkout unverified"
-            if held():
-                _report("restore_consent_blocked", detail + " — hold kept, retried next pass")
-            elif (applying or {}).get("restore_incomplete"):
-                _report("escalate", detail, alert_key=_alert_key(state, detail))
-            else:
-                with suppress(OSError, ValueError):
-                    print("在宅台帳に対応するプログラムの版を確認できず、復旧は完了していません。"
-                          "導入先の版を更新記録と照らし合わせてから、mcs_update.py recover を実行してください。")
-            return 1
-
         if held() and not rollback_shaped:
             # A held schema-bump DB replace must reach _restore_db again
             # via the head==target rollback branch — any other journal
@@ -671,8 +690,8 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
             r = _git(["merge", "--abort"])
             if r.returncode != 0 or _head_sha() != prev:
                 return escalate("merge --abort failed")
-            if not _put_back_records(applying, classified_head=prev):
-                return homecare_head_hold()
+            if not confirm_homecare(prev):
+                return homecare_hold()
             return _finish_recovery(state, "merge_aborted", removed)
         journal_route = update_policy.classify_recovery_journal_position(
             has_applying=bool(applying), has_done="done" in stages)
@@ -688,8 +707,8 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
             return _finish_recovery(state, "interrupted_pre_merge", removed)
 
         head = _head_sha()
-        if not _put_back_records(applying, classified_head=head):
-            return homecare_head_hold()
+        if not confirm_homecare(head):
+            return homecare_hold()
         head_route = update_policy.classify_recovery_head_position(
             head=head, previous_sha=prev, target_sha=target,
             restore_incomplete=bool(applying.get("restore_incomplete")))

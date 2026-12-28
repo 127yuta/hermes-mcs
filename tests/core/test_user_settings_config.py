@@ -156,6 +156,27 @@ def test_unrelated_invalid_config_blocks_settings_save_without_leaking_values(co
     assert "SYNTHETIC_PRIVATE_MARKER" not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("policy", [{}, {"mode": "off"}, {"mode": "flag"}, {"mode": "high"}])
+def test_vital_urgency_is_recognized_without_silencing_unknown_settings(policy):
+    cfg = {"mcs_login_id": "synthetic", "mcs_account_user_id": 1, "notify_target": "local",
+           "vital_urgency": policy, "future_extension": True}
+    before = deepcopy(cfg)
+    errors, warnings = validate_config(cfg)
+    assert not errors
+    assert warnings == ["未対応の設定項目: future_extension（この版では使いません）"]
+    assert cfg == before
+
+
+@pytest.mark.parametrize("policy", [None, [], {"mode": "synthetic-invalid-mode"}])
+def test_invalid_vital_urgency_remains_advisory_without_disclosing_values(policy):
+    cfg = {"mcs_login_id": "synthetic", "mcs_account_user_id": 1, "notify_target": "local",
+           "vital_urgency": policy}
+    errors, warnings = validate_config(cfg)
+    assert not errors
+    assert len(warnings) == 1 and "vital_urgency" in warnings[0] and "無効" in warnings[0]
+    assert "synthetic-invalid-mode" not in warnings[0]
+
+
 def test_unknown_config_keys_are_preserved(conf, capsys):
     cfg = json.loads(conf.read_text())
     cfg["future_extension"] = {"secret": "SYNTHETIC_PRIVATE_MARKER", "flags": [False, None, 2]}

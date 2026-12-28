@@ -3,8 +3,48 @@ import json
 import sqlite3
 import time
 from types import SimpleNamespace
+
+import pytest
+
 from local_chat_ops_testkit import call
 from local_chat_ops_testkit import env as env  # noqa: F401
+
+
+def test_cloud_budget_summary_distinguishes_automatic_defaults_and_explicit_caps():
+    from local_chat_system import _cloud_budget_summary
+
+    automatic = {"mode": "auto", "daily_cost_limit_usd": 40, "monthly_cost_limit_usd": 360,
+                 "default_caps": ["daily_cost_limit_usd", "monthly_cost_limit_usd"], "usd_jpy": None}
+    assert _cloud_budget_summary({}) == automatic
+    assert _cloud_budget_summary({"cloud_llm": {}}) == automatic
+    assert _cloud_budget_summary({"cloud_llm": {"mode": "off", "daily_cost_limit_usd": 0}}) == {
+        **automatic, "mode": "off", "daily_cost_limit_usd": 0, "default_caps": ["monthly_cost_limit_usd"]}
+    assert _cloud_budget_summary({"cloud_llm": {
+        "mode": "on", "project_ids": [73], "daily_cost_limit_usd": 1.25, "monthly_cost_limit_usd": None}}) == {
+        **automatic, "mode": "on", "daily_cost_limit_usd": 1.25, "monthly_cost_limit_usd": None, "default_caps": []}
+    for broken in (None, {"mode": "private-value"}, {"daily_cost_limit_usd": False}):
+        assert _cloud_budget_summary({"cloud_llm": broken}) == {"mode": "unknown"}
+
+
+@pytest.mark.parametrize("block,delivers,record_only", [
+    ({}, False, False),
+    ({"enabled": False, "target": "discord:34567890"}, False, False),
+    ({"enabled": True}, False, True),
+    ({"enabled": True, "target": "slack:new"}, False, True),
+    ({"enabled": True, "target": "discord:34567890"}, True, False),
+    ({"enabled": True, "schedule": []}, False, False),
+])
+def test_summary_configuration_distinguishes_recording_from_delivery(tmp_path, block, delivers, record_only):
+    import local_chat_system
+
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"mcs_login_id": "synthetic", "notify_target": "off", "periodic_summary": block}))
+    handler = SimpleNamespace(server=SimpleNamespace(config_path=path))
+    status = local_chat_system._config_summary(handler)
+    assert status["available"] is True
+    assert status["periodic_summary"] is delivers
+    assert status["periodic_summary_record_only"] is record_only
+    assert "34567890" not in json.dumps(status)
 
 
 def test_system_status_returns_counts_and_operational_lines_without_patient_names(env):

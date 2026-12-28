@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "追加指示の数量を補い、処方の変更に合わせて再確認できるように修正",
+  "summary": "以前の処方で一部の薬の量が抜けていても、追加指示の画面で補って反映できます。前回Doなどで用法、日数、回数や服用期間を変えると、該当する指示に再確認が必要と表示します。混注の対象に注射以外の薬が含まれている場合は反映を止めます。",
+  "upgrade": "追加の設定は不要です。「対象を再確認」と表示された指示は、今回の原本と照合してください。",
+  "details": [
+    "画面に表示できない項目を含む指示は、内容が欠けたまま反映されないよう引き続き保護します。",
+    "前回の処方や調剤記録から引き継いだ指示は、今回の用法や日数などに合わせて確認し直すと、訂正した指示として扱います。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_prep.js",
+    "mcs/views/local_chat/pharmacy_preparation_fields.js",
+    "tests/views/local_chat_dom/suites/rx_preparation_routes.js"
+  ]
+}

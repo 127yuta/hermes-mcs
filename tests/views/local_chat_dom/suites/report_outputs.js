@@ -62,7 +62,32 @@ async function reportOutputs() {
     assert.doesNotMatch(content(gapPanel), /文書 1 を開く|出力の記録あり|報告書 第2版の転記記録/);
     assert.ok(button(gapPanel, "訪問記録を開く"));
     gapPanel.remove();
+    const instruction_summary = {prescription_id: 51, prescription_version: 4, issued_on: "2026-12-01",
+      previous_prescription_id: 37, previous_prescription_version: 1,
+      report: {has_unconfirmed: true, items: [{kind: "processing", label: "加工", reason: "processing_unconfirmed",
+        unconfirmed: true, targets: [{scope: "line", number: 2}], summary: "加工：薬剤師未確認（要確認）"}]}};
+    rows = [{...row(1), instruction_summary, output_version: 2, provided_on: "2026-12-02", message: ""},
+      {patient_id: 2, visit_id: 2, record_id: 3, patient_name: "合成 2", instruction_summary: {
+        ...instruction_summary, prescription_id: 52}, recipient_check: {missing: ["physician"]}}];
+    const review = sandbox.pharmacyReportOutputs("2026-12");
+    host.append(review);
+    await settle();
+    const notices = review.querySelectorAll(".rx-report-instruction-changes");
+    assert.equal(notices.length, 2);
+    assert.deepEqual([...notices].map(n => button(n, "2行目を開く").getAttribute("aria-label")).sort(),
+      ["2行目を開く（処方ID 51 第4版）", "2行目を開く（処方ID 52 第4版）"]);
+    assert.match(content(review), /2行目[\s\S]*加工：薬剤師未確認[\s\S]*処方ID 51 第4版/);
+    assert.match(content(review), /処方ID 52 第4版/);
+    assert.doesNotMatch(content(review), /処方ID 37|false|undefined/);
+    review.remove();
+    const legacy = {patient_id: 1, report_id: 5, status: "confirmed", version: 2, provided_on: "2026-12-02"};
+    const paper = sandbox.reportDetails(legacy, {}, {...legacy, title: "合成報告", fields: [["指導", "合成の本文"]],
+      instruction_summary: {...instruction_summary, unconfirmed_items: instruction_summary.report.items}});
+    assert.equal(paper.querySelector(".rx-report-instruction-changes").querySelectorAll("li").length, 1);
+    assert.match(content(paper.querySelector(".pharmacy-document")), /合成の本文/);
+    assert.doesNotMatch(content(paper.querySelector(".pharmacy-document")), /薬剤師未確認|処方ID 51|2行目を開く/);
     rows = dayRows;
+    rows[0] = {...rows[0], instruction_summary};
     const panel = sandbox.pharmacyReportOutputs("2026-12");
     host.append(panel);
     await settle();
@@ -72,6 +97,7 @@ async function reportOutputs() {
     await daily.onclick();
     assert.equal(panel.querySelectorAll(".report-group").length, 2);
     const group = () => panel.querySelector(".report-group");
+    assert.match(content(group()), /加工：薬剤師未確認/);
     const inspect = () => button(group(), "まとめて印刷").onclick();
     const send = n => button(group(), n + "件を印刷する");
     await inspect();
@@ -79,6 +105,7 @@ async function reportOutputs() {
     assert.equal(writes.length, 0);
     await send(2).onclick();
     assert.deepEqual(sent, [1, 2]);
+    assert.doesNotMatch(JSON.stringify(writes[0]), /instruction_summary|薬剤師未確認/);
     assert.deepEqual(Array.from(writes[0], item => item.expected_check), [digest(1), digest(2)]);
     assert.equal(prints, 0);
     assert.match(content(group()), /文書 2[\s\S]*変わりました/);
@@ -264,6 +291,51 @@ async function reportOutputs() {
     assert.equal(empty.disabled, true);
     assert.equal(empty.getAttribute("aria-disabled"), "true");
     assert.match(content(group()), /0件を選択中/);
+    // Unlike an unavailable check on a single letter, a range denial retires the entire visible day.
+    const read = sandbox.api, preview = sandbox.showPrintPreview;
+    let verifySheet;
+    const rejected = async () => {throw {status: 403, code: "project_not_allowed"};};
+    for (const step of ["review", "write", "sheet"]) {
+      await daily.onclick();
+      const before = writes.length;
+      fail = step === "write" ? "project_not_allowed" : false;
+      if (step === "review") sandbox.api = rejected;
+      if (step === "sheet") sandbox.showPrintPreview = () => ({requirePrintCheck(check) {verifySheet = check;}});
+      await inspect();
+      if (step !== "review") await send(2).onclick();
+      if (step === "sheet") {
+        sandbox.api = rejected;
+        await assert.rejects(verifySheet, {code: "project_not_allowed"});
+      }
+      assert.equal(writes.length, before + Number(step !== "review"));
+      assert.equal(group(), null, step);
+      assert.doesNotMatch(content(panel), /合成 宛先|合成 1|合成 2/);
+      assert.match(content(panel), /表示範囲/);
+      sandbox.api = read;
+      sandbox.showPrintPreview = preview;
+    }
+    // Another recipient can lose access after the printed sibling has already opened its own sheet.
+    await daily.onclick();
+    let rejectLate;
+    sandbox.api = (path, params) => path === "hc/document-review" && params.id === 3
+      ? new Promise((_, reject) => {rejectLate = reject;}) : read(path, params);
+    const sibling = panel.querySelectorAll(".report-group")[1];
+    const checkingSibling = button(sibling, "まとめて印刷").onclick();
+    let closed = false;
+    sandbox.showPrintPreview = () => {
+      hc.printSheet = {shut({navigating}) {closed = navigating; hc.printSheet = null;}};
+      return hc.printSheet;
+    };
+    await inspect();
+    await send(2).onclick();
+    assert.ok(hc.printSheet);
+    rejectLate({code: "project_not_allowed", status: 403});
+    await checkingSibling;
+    assert.equal(closed, true);
+    assert.equal(hc.printSheet, null);
+    assert.equal(group(), null);
+    sandbox.api = read;
+    sandbox.showPrintPreview = preview;
     rows = Array.from({length: 31}, (_, i) => row(i + 1));
     await daily.onclick();
     const many = button(panel, "まとめて印刷");
@@ -277,7 +349,7 @@ async function reportOutputs() {
     for (const mode of ["月の確認", "1日ぶんの印刷"]) {
       await button(panel, mode).onclick();
       button(panel, "文書 1 を開く").click();
-      assert.deepEqual(destination, ["patients", 1, "sheet", "documents"]);
+      assert.deepEqual(destination, ["patients", 1, "edit", "reports"]);
       button(panel, "従来の報告 1 を開く").click();
       assert.deepEqual(destination, ["patients", 1, "edit", "reports"]);
     }

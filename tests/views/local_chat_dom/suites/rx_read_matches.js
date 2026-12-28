@@ -102,7 +102,7 @@ async function matchReadOnly() {
     const first = row(dialog);
     first.click();
     await settle();
-    assert.deepEqual(h.reads, [[route, {patient: 1, id: 7}]]);
+    assert.deepEqual(h.reads, [[route, {patient: 1, id: 7, actor: 1}]]);
     const view = dialog.querySelector(".rx-read");
     assert.match(content(view), /見本錠A 5mg/);
     assert.match(content(view), /合成のメモ/);
@@ -183,7 +183,7 @@ async function previewDuringMatch() {
     assert.ok(trigger.hidden);
     assert.ok(dialog.open);
     assert.match(content(dialog.querySelector(".rx-read")), /見本錠A 5mg/);
-    assert.deepEqual(h.reads, [[route, {patient: 1, id: 7}]]);
+    assert.deepEqual(h.reads, [[route, {patient: 1, id: 7, actor: 1}]]);
     dialog.close();
     assert.equal(document.activeElement.name, "issued_on");
     trigger.click();
@@ -452,7 +452,7 @@ async function reconcileLinkManyToManyCompareAndReview() {
   try {
     sandbox.crypto = {randomUUID: () => "22222222-2222-4222-8222-000000000001"};
     const previewBase = {
-      action: "link",
+      action: "link", patient_id: 1, patient_version: 2,
       prescription: {
         prescription_id: 7, version: 3, issued_on: "2026-12-17",
         lines: [
@@ -461,19 +461,18 @@ async function reconcileLinkManyToManyCompareAndReview() {
         ],
       },
       source: {
+        read_source_id: null, version: null, state: "preview",
         dispensed_on: "2026-12-18", source_institution: "合成医院", source_department: "内科",
         lines: [
           {position: 1, drug_name: "合成後発錠5mg", strength: "5mg", amount: "1", unit: "錠", usage: "朝食後", quantity: 14, quantity_unit: "日分", unknown_reasons: []},
-          {position: 2, drug_name: "合成後発錠5mg", strength: "5mg", amount: "1", unit: "錠", usage: "夕食後", quantity: 14, quantity_unit: "日分", unknown_reasons: []},
+          {position: 2, drug_name: "合成後発錠5mg", strength: "5mg", amount: "1", unit: "錠", usage: "夕食後", quantity: 77, quantity_unit: "日分", unknown_reasons: []},
           {position: 3, drug_name: "合成追加軟膏", strength: "0.1%", amount: "10", unit: "g", usage: "塗布", quantity: 1, quantity_unit: "本", unknown_reasons: ["amount_basis"]},
         ],
       },
-      proposals: [],
+      proposals: [{source_position: 1, prescription_position: 1, reason: "ingredient_strength_form"}],
       unmatched: [
-        {source_position: 1, unmatched_reason: "ambiguous"},
         {source_position: 2, unmatched_reason: "ambiguous"},
         {source_position: 3, unmatched_reason: "incomparable"},
-        {prescription_position: 1, unmatched_reason: "ambiguous"},
         {prescription_position: 2, unmatched_reason: "unmatched"},
       ],
       comparisons: [
@@ -487,47 +486,85 @@ async function reconcileLinkManyToManyCompareAndReview() {
     const previews = [];
     h.writes["pharmacy/prescription.reconcile-preview"] = body => {
       previews.push(body);
-      return {ok: true, data: {...previewBase, digest: body.pairs ? "d".repeat(64) : null, pairs: body.pairs || []}};
+      if (!body.pairs) return {ok: true, data: {...previewBase, digest: null, pairs: [], comparison_count: 1, more_comparisons: false}};
+      const matched = body.pairs.filter(p => !p.unmatched_reason);
+      const comparisons = [...previewBase.comparisons, {...matched[1], fields: {
+        days: {status: "different", prescription: 14, source: 77},
+      }}];
+      return {ok: true, data: {...previewBase, digest: "d".repeat(64), pairs: matched, proposals: [],
+        unmatched: body.pairs.filter(p => p.unmatched_reason).reverse(), comparisons, comparison_count: 2, more_comparisons: false}};
     };
     h.writes["pharmacy/prescription.reconcile"] = () => ({
       ok: true, data: {record: {read_source_id: 55, patient_id: 1, version: 2, state: "linked", prescription_id: 7, prescription_version: 3}},
     });
     const box = h.run("rxReconcileActions")({
-      patientId: 1, patientVersion: 2, readId: "read-link-1", match, canClinical: true,
+      patientId: 1, patientVersion: 2, readId: "read-link-1", patientUnknown: true, match, canClinical: true,
     });
     document.body.append(box);
     try {
-      await button(box, "この処方と照合して記録").onclick();
+      const identity = box.querySelector('[name="patient_confirmed"]');
+      const openEditor = button(box, "この処方と照合して記録");
+      await openEditor.onclick();
+      assert.equal(previews.length, 0);
+      identity.checked = true; identity.onchange();
+      await openEditor.onclick();
       await settle();
       assert.equal(previews.length, 1);
       assert.equal(previews[0].pairs, undefined);
+      assert.equal(previews[0].patient_confirmed, true);
       assert.match(content(box), /確認が必要な差分・未照合/);
       assert.match(content(box), /製品名 相違.*合成先発錠5mg.*合成後発錠5mg/);
       assert.match(content(box), /用法 比較不能.*用法コード未確認/);
       assert.match(content(box), /一致している項目/);
+      assert.match(content(box), /調剤2行目：候補が複数/);
 
       // 多対多（調剤1行目・2行目をどちらも処方1行目へ対応、調剤3行目を added、処方2行目を missing）を選択する。
       const p11 = box.querySelector('[name="pair-1-1"]');
       const p21 = box.querySelector('[name="pair-2-1"]');
-      p11.checked = true; p11.onchange();
+      assert.equal(p11.checked, true);
       p21.checked = true; p21.onchange();
-      box.querySelector('[name="source-unmatched-3"]').value = "added";
+      const reason = box.querySelector('[name="source-unmatched-3"]');
+      reason.value = "added"; reason.onchange();
       box.querySelector('[name="rx-unmatched-2"]').value = "missing";
       assert.equal(box.querySelector('[name="rx-unmatched-1"]').disabled, true);
+      assert.equal(box.querySelector(".rx-reconcile-diffs"), null);
 
       // 確認ダイアログでキャンセルすると送信されない。
       h.review(() => false);
       await box.querySelector(".rx-reconcile-link-confirm").onclick();
       await settle();
       assert.equal(previews.length, 2);
+      assert.equal(h.reviews.length, 1);
+      const review = h.reviews[0].controls.map(content).join("\n");
+      const changed = /処方1行目 ↔ 調剤2行目：日数 相違（処方: 14 ／ 調剤: 77）/;
+      for (const text of [review, content(box)]) {
+        assert.match(text, changed);
+        assert.match(text, /調剤3行目：調剤にのみ記載/);
+        assert.match(text, /処方2行目：処方にのみ記載/);
+        assert.doesNotMatch(text, /調剤2行目：候補が複数/);
+      }
+      assert.match(review, /調剤2行目 ↔ 処方1行目/);
+      assert.equal(box.querySelector('[name="rx-unmatched-1"]').disabled, true);
       assert.equal(h.posts.filter(([p]) => p.endsWith("prescription.reconcile")).length, 0);
+
+      // 戻った後に理由を消すと前の比較は失効し、選択が揃うまでは再照合にも進まない。
+      reason.value = ""; reason.onchange();
+      assert.doesNotMatch(content(box), changed);
+      await box.querySelector(".rx-reconcile-link-confirm").onclick();
+      assert.match(content(box), /調剤3行目の対応先または対応先なしの理由/);
+      assert.equal(previews.length, 2);
+      assert.equal(h.reviews.length, 1);
+      reason.value = "added"; reason.onchange();
 
       // 承認すると確定 pairs と digest で 1 回送信される。
       h.review(() => true);
       await box.querySelector(".rx-reconcile-link-confirm").onclick();
       await settle();
       const writes = h.posts.filter(([p]) => p.endsWith("prescription.reconcile"));
+      assert.equal(h.reviews.length, 2);
+      assert.equal(previews.length, 3);
       assert.equal(writes.length, 1);
+      assert.equal(writes[0][1].patient_confirmed, true);
       assert.equal(writes[0][1].expected_digest, "d".repeat(64));
       assert.deepEqual(writes[0][1].pairs, [
         {source_position: 1, prescription_position: 1},
@@ -537,6 +574,94 @@ async function reconcileLinkManyToManyCompareAndReview() {
       ]);
     } finally {box.remove();}
   } finally {
+    if (crypto === undefined) delete sandbox.crypto; else sandbox.crypto = crypto;
+    h.restore();
+  }
+}
+
+async function reconcileLinkRequiresCompleteCurrentComparison() {
+  const h = rxWorkspaceHarness({pharmacist: true}), crypto = sandbox.crypto;
+  const source = {read_source_id: 42, version: 1, state: "pending", lines: [{position: 1}, {position: 2}]};
+  const prescription = {prescription_id: 7, version: 3, lines: [{position: 1}]};
+  const pair = pos => ({source_position: pos, prescription_position: 1});
+  const page = pos => ({
+    action: "link", digest: "e".repeat(64), pairs: [pair(pos)], comparison_count: 2, more_comparisons: pos === 1,
+    comparisons: [{...pair(pos), fields: {days: {
+      status: pos === 1 ? "same" : "different", prescription: 14, source: pos === 1 ? 14 : 77,
+    }}}],
+  });
+  const first = {...page(1), patient_id: 1, patient_version: 2, source, prescription, unmatched: [], proposals: []};
+  const box = h.run("rxReconcileActions")({patientId: 1, patientVersion: 2, source,
+    matches: [match, {...match, id: 8}], canClinical: true});
+  document.body.append(box);
+  try {
+    sandbox.crypto = {randomUUID: () => "44444444-4444-4444-8444-000000000001"};
+    let last = () => page(2);
+    const proposed = {...first, digest: null, pairs: [], proposals: [pair(1)], comparison_count: 1,
+      more_comparisons: false, unmatched: [{source_position: 2, unmatched_reason: "ambiguous"}]};
+    h.writes["pharmacy/prescription.reconcile-preview"] = async body => ({ok: true,
+      data: !body.pairs ? proposed : body.offset ? await last() : first});
+    const openEditor = box.querySelector(".rx-reconcile-link");
+    await openEditor.onclick();
+    const confirm = box.querySelector(".rx-reconcile-link-confirm");
+    const second = box.querySelector('[name="pair-2-1"]');
+    const apply = box.querySelector(".rx-reconcile-apply-proposals");
+    const writes = () => h.posts.filter(([path]) => path.endsWith("prescription.reconcile"));
+    second.checked = true; second.onchange();
+
+    // Missing, repeated or stale pages must not turn the first page into an approvable comparison.
+    for (const partial of [{comparisons: []}, {comparisons: page(1).comparisons}, {digest: "f".repeat(64)},
+      {comparisons: [{...pair(2), fields: {}}]}, {more_comparisons: true}]) {
+      last = () => ({...page(2), ...partial});
+      await confirm.onclick();
+      assert.match(content(box), /比較結果を確認できません/);
+      assert.equal(box.querySelector(".rx-reconcile-diffs"), null);
+      assert.equal(confirm.disabled, false);
+    }
+    assert.equal(h.reviews.length, 0);
+    assert.equal(h.posts.at(-1)[1].offset, 1);
+    assert.equal(h.posts.at(-1)[1].expected_digest, first.digest);
+    assert.deepEqual(h.posts.at(-1)[1].pairs, [pair(1), pair(2)]);
+
+    // Switching away and back before the delayed response arrives still invalidates it.
+    let release;
+    last = () => new Promise(resolve => {release = () => resolve(page(2));});
+    const delayed = confirm.onclick();
+    await settle();
+    assert.equal(confirm.disabled, true);
+    await confirm.onclick();
+    apply.onclick();
+    second.checked = true; second.onchange();
+    release();
+    await delayed;
+    assert.equal(h.reviews.length, 0);
+    assert.equal(box.querySelector(".rx-reconcile-diffs"), null);
+
+    // Approval applies only to the reviewed selection, even if a change happens inside the dialog.
+    last = () => page(2);
+    h.review(() => {second.checked = false; second.onchange(); return true;});
+    await confirm.onclick();
+    assert.equal(h.reviews.length, 1);
+    assert.match(h.reviews[0].controls.map(content).join("\n"), /調剤2行目：日数 相違.*14.*77/);
+    assert.equal(box.querySelector(".rx-reconcile-diffs"), null);
+    assert.equal(writes().length, 0);
+    const picker = box.querySelector("select");
+    picker.value = "1"; picker.onchange();
+    assert.equal(box.querySelector(".rx-reconcile-compare"), null);
+    picker.value = "0"; picker.onchange();
+    await openEditor.onclick();
+    const before = h.posts.length;
+    await confirm.onclick();
+    assert.equal(h.posts.length, before);
+
+    const next = box.querySelector('[name="pair-2-1"]');
+    next.checked = true; next.onchange();
+    h.review(() => {h.model.patient = 2; return true;});
+    await box.querySelector(".rx-reconcile-link-confirm").onclick();
+    assert.equal(h.reviews.length, 2);
+    assert.equal(writes().length, 0);
+  } finally {
+    box.remove();
     if (crypto === undefined) delete sandbox.crypto; else sandbox.crypto = crypto;
     h.restore();
   }
@@ -613,6 +738,61 @@ async function reconcileSourcesPanelHistoryAndReasonChoice() {
   }
 }
 
+async function staleDispensingSourceHistory() {
+  const h = rxWorkspaceHarness({pharmacist: true}), prior = globalThis.connectByParent;
+  let panel;
+  try {
+    globalThis.connectByParent = true;
+    const item = {read_source_id: 42, patient_id: 1, dispensed_on: "2026-12-18",
+      source_institution: "合成病院", state: "linked", version: 2};
+    const linked = {version: 2, state: "linked", prescription_id: 7, prescription_version: 3, reason: "linked",
+      pairs: [{source_position: 1, prescription_position: 1}]};
+    // A correction can invalidate an older link without adding an edition to the source's audit trail.
+    const record = {...item, state: "stale", versions: [linked], lines: []};
+    h.answers["hc/pharmacy/dispensing-sources"] = params => params.id ? {record} : {items: [{...item}]};
+    h.answers[route] = {items: [{...saved, version: 4, paper_origin: {split: {total: 3, current: 2}}}]};
+    panel = h.run("rxDispensingSourcesPanel")({patientId: 1, patientVersion: 2});
+    document.body.append(panel);
+    await settle();
+    assert.match(content(panel), /照合済み/);
+    for (const state of ["linked", "stale"]) {
+      if (state === "stale") {
+        item.state = state;
+        await panel.reload();
+        assert.match(content(panel), /要再照合/);
+      }
+      panel.querySelector(".rx-dispensing-open").onclick();
+      await settle();
+      assert.match(content(panel), /要再照合（処方変更あり）/);
+      assert.doesNotMatch(content(panel), /照合済み/);
+      assert.match(content(panel), /第2版.*当時の照合先.*処方ID 7（第3版）/);
+      assert.ok(panel.querySelector(".rx-reconcile-link"));
+      assert.equal(panel.querySelector(".rx-reconcile-unlink"), null);
+      assert.equal(linked.state, "linked");
+      assert.equal(h.posts.length, 0);
+    }
+    // Reopening the same row must not let an earlier response restore an invalidated link.
+    const toggle = panel.querySelector(".rx-dispensing-open");
+    toggle.onclick();
+    let finish;
+    h.answers["hc/pharmacy/dispensing-sources"] = () => new Promise(resolve => {finish = resolve;});
+    toggle.onclick();
+    toggle.onclick();
+    h.answers["hc/pharmacy/dispensing-sources"] = {record};
+    toggle.onclick();
+    await settle();
+    finish({record: {...record, state: "linked"}});
+    await settle();
+    assert.match(content(panel), /要再照合（処方変更あり）/);
+    assert.doesNotMatch(content(panel), /照合済み/);
+    assert.ok(panel.querySelector(".rx-reconcile-link"));
+  } finally {
+    panel?.remove();
+    globalThis.connectByParent = prior;
+    h.restore();
+  }
+}
+
 async function dispensingLinkCombinedReviewHelper() {
   const h = rxWorkspaceHarness({pharmacist: true});
   try {
@@ -638,5 +818,6 @@ async function dispensingLinkCombinedReviewHelper() {
 module.exports = [matchSummaries, matchReadOnly, matchRejected, lateMatch, previewDuringMatch, matchScopeChanged,
   invalidMatchSummary, prescriptionScanMatch, bookScanMatch, switchedChartDuringMatch,
   reconcileHoldRequiresReviewAndKeepsRequestKey, reconcileLinkManyToManyCompareAndReview,
-  reconcileSourcesPanelHistoryAndReasonChoice, dispensingLinkCombinedReviewHelper]
+  reconcileLinkRequiresCompleteCurrentComparison, reconcileSourcesPanelHistoryAndReasonChoice, staleDispensingSourceHistory,
+  dispensingLinkCombinedReviewHelper]
   .map(test => whenPharmacy(collected("1609 " + test.name, test)));

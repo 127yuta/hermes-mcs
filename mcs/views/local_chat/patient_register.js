@@ -225,7 +225,7 @@ function registerIndex(groups, workSection = "", prepare = null) {
     expand.remove();
     if (focus) focusRegisterSection(target.firstElementChild);
   };
-  const expand = el("button", "すべての登録内容を表示", "button", {type: "button", onclick: () => {
+  const expand = el("button", "すべての登録内容を表示", "button register-expand", {type: "button", onclick: () => {
     revealAll(focused.parentNode);
   }});
   const menu = el("details", null, "ledger-index");

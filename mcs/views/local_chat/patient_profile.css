@@ -53,14 +53,17 @@
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6) var(--space-12); min-width: 0;
 }
 .sheet-toolbar > .pharmacy-flow {
-  display: flex; flex-wrap: wrap; align-items: center; flex: 1 1 max-content; margin: 0;
-  container-type: normal;
+  flex: 1 1 min(100%, 32rem); margin: 0;
 }
-.sheet-toolbar .pharmacy-flow-context { padding: var(--space-4) var(--space-8); }
 .sheet-toolbar .pharmacy-flow-links {
-  display: flex; flex: 1 1 max-content; flex-wrap: wrap; padding: var(--space-2); gap: var(--space-4);
+  display: flex; flex-basis: max-content; flex-wrap: wrap;
 }
-.sheet-toolbar .pharmacy-flow-links > * { flex: 1 1 auto; min-width: var(--size-44); }
+@container pharmacy-flow (width < 36rem) {
+  .sheet-toolbar .pharmacy-flow-links > * { flex: 1 1 auto; min-width: var(--size-44); }
+}
+@container pharmacy-flow (width < 27rem) {
+  .sheet-toolbar .pharmacy-flow-links { gap: var(--space-2); }
+}
 
 .sheet-navigation {
   flex: 1 1 max-content; min-width: 0;
@@ -70,7 +73,6 @@
 .sheet-navigation .sheet-jumps button { font-size: var(--fs-sm); padding-inline: var(--space-8); }
 .sheet-overview .card-head h3 { font-size: var(--fs-lg); }
 .profile-heading { color: var(--ink-2); font-weight: 650; font-size: var(--fs); margin: 0; }
-.hc-page:has(> .patient-create) { max-width: none; }
 .profile-fields, .profile-fields .tabbed-panel {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-8); min-width: 0;
 }

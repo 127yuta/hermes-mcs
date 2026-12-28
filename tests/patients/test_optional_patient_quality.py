@@ -266,18 +266,18 @@ def test_missing_jev_key_keeps_cloud_context_and_records_skips(runtime, cloud, m
 
 
 
-@pytest.mark.parametrize("implicit", [False, True])
-def test_local_judge_quality_pass_is_bound_without_external_jev_spend(quality_owner, monkeypatch, implicit):
+@pytest.mark.parametrize('judge', ['local', 'default'])
+def test_local_judge_quality_pass_is_bound_without_external_jev_spend(quality_owner, monkeypatch, judge):
     import json
+    import semantic_jev
     import semantic_transport
     from semantic_store import jev_usage_today
 
     ledger, clock, cfg, doc, sends, _ = quality_owner
-    if implicit:
-        import semantic_jev
-        cfg["semantic"].pop("mode", None)
-        cfg["semantic"].pop("judge", None)
-        monkeypatch.setattr(semantic_jev, "api_key", lambda root=None: None)
+    if judge == 'default':
+        cfg['semantic'].pop('mode')
+        cfg['semantic'].pop('judge', None)
+        monkeypatch.setattr(semantic_jev, 'api_key', lambda root=None: None)
     else:
         cfg['semantic']['judge'] = 'local'
     cfg['semantic']['daily_request_budget'] = 0

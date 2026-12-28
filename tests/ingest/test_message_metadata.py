@@ -618,7 +618,7 @@ def test_scheduled_tick_and_deep_share_shadow_after_semantic(
         _patch_run_check(monkeypatch, key, value)
     adapter = shadow_adapter(lambda pid, mid: message(mid))
     monkeypatch.setattr(run_check, "MCSAdapter", lambda **kwargs: adapter)
-    monkeypatch.setattr(run_check, "_config", lambda: {"metadata_shadow": enabled})
+    monkeypatch.setattr(run_check, "_config", lambda: {"mcs_login_id": "synthetic-login", "metadata_shadow": enabled})
     monkeypatch.setattr(run_check, "_semantic_enabled", lambda *args: False)
     monkeypatch.setattr(run_check, "_code_changed", lambda result: False)
     events = []

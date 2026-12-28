@@ -145,6 +145,9 @@ def search(server, results, params, *, actor, scope, projects, patients):
     if patients is not None and patient not in patients:
         raise ValueError("bad_scope")
     source = params.get("source")
+    # Check the public search scope before opening a ledger or interpreting a continuation.
+    if source not in ("records", "prescriptions", "chat"):
+        raise ValueError("bad_search_filter")
     window = pharmacy_evidence.window(params)
     with hc.directory_snapshot(server.homecare) as db:
         revision = _revision(db, patient, scope, actor, server.allowed)

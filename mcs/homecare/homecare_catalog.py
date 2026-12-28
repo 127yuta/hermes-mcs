@@ -21,11 +21,12 @@ def listed(cfg):
 
 def _check(names):
     """(error code, Japanese message) when ``names`` cannot be the enabled module list, or None."""
+    if isinstance(names, list) and all(isinstance(name, str) and name for name in names):
+        unknown = [name for name in names if name not in AVAILABLE]
+        if unknown:
+            return "unknown_module", f"modules: この版にないモジュールです: {'、'.join(unknown)}"
     if error := mcs_config.homecare_module_list_problem(names):
         return "homecare_modules_invalid", error
-    unknown = [name for name in names if name not in AVAILABLE]
-    if unknown:
-        return "unknown_module", f"modules: この版にないモジュールです: {'、'.join(unknown)}（使えるもの: {'、'.join(AVAILABLE)}）"
     return None
 
 

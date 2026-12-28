@@ -43,6 +43,7 @@ def read(w, vid):
 def write(w, run, action, actor=None, **body):
     actor = actor or w.pharmacist
     request = dict(actor=actor, visit=run["visit"]["visit_id"], expected_visit_version=run["visit"]["version"],
+                   expected_patient_version=run["visit"]["patient_version"],
                    expected_episode_version=run["episode"] and run["episode"]["version"], **body)
     return homecare_api.write(w.db, "pharmacy/visit-run." + action, request, registry=REGISTRY, allowed=None,
                               actor_context={"staff_id": actor, "resident": True, "auth_method": "session"})
@@ -123,6 +124,41 @@ def test_same_day_reassignment_rejects_stale_progress_and_finish_retry(desk):
         write(desk, ready, "finish", values={"staff_id": staff})
     assert desk.db.total_changes == total
     assert read(desk, other["visit"]["visit_id"]) == other
+
+
+@pytest.mark.parametrize(("action", "values"), [
+    ("progress", {"to": "departed"}), ("progress", {"to": "onsite"}),
+    ("save", {"receipt": "no"}), ("block", {"reason": "合成の中断"}), ("finish", {"values": {}}),
+])
+def test_patient_only_change_refuses_visit_writes_until_reread(desk, action, values):
+    run = start(desk)
+    if values.get("to") != "departed":
+        run = write(desk, run, "progress", to="departed")["run"]
+    if action == "finish":
+        run = write(desk, run, "save", receipt="no", accompany={"state": "no", "absence": "schedule"})["run"]
+    visit = run["visit"]
+    updated = records.update(desk.db, "patient", desk.patient, {"caution_note": "合成の注意事項"},
+                             expected_version=visit["patient_version"], actor=desk.pharmacist, registry=REGISTRY)
+    before = desk.db.total_changes
+    with pytest.raises(store.Conflict, match="version_conflict"):
+        write(desk, run, action, **values)
+    assert desk.db.total_changes == before
+    fresh = read(desk, visit["visit_id"])
+    assert fresh == run | {"visit": visit | {"patient_version": updated["version"]}}
+    assert write(desk, fresh, action, **values)["run"]["visit"]["patient_version"] == updated["version"]
+
+
+def test_old_client_and_invalid_patient_versions_cannot_create_progress(desk):
+    visit = start(desk)["visit"]
+    legacy = dict(actor=desk.pharmacist, visit=visit["visit_id"], expected_visit_version=visit["version"],
+                  expected_episode_version=None, to="departed")
+    before = desk.db.total_changes
+    for extra in [{}, *({"expected_patient_version": value} for value in (None, 0, True, 1.0, "1"))]:
+        with pytest.raises(store.Conflict, match="version_conflict"):
+            homecare_api.write(desk.db, "pharmacy/visit-run.progress", legacy | extra, registry=REGISTRY, allowed=None,
+                               actor_context={"staff_id": desk.pharmacist, "resident": True, "auth_method": "session"})
+    assert desk.db.total_changes == before
+    assert read(desk, visit["visit_id"])["episode"] is None
 
 
 def test_followup_is_read_once_after_each_change_and_failure_rolls_back(desk):
@@ -352,6 +388,11 @@ def test_day_board_names_every_visit_and_shows_how_far_it_got(desk):
     assert before[plain]["progress"] is None and "progress" not in before[online]
     assert before[away]["progress"]["phase"] == "departed"
     assert {row["staff_name"] for row in before.values()} == {"合成 薬剤師"}
+    shown = before[away]["patient_version"]
+    assert shown == read(w, away)["visit"]["patient_version"] == day_rows(w)[away]["patient_version"]
+    patient = records.update(w.db, "patient", w.patient, {"caution_note": "合成の更新"}, expected_version=shown,
+                             actor=w.pharmacist, registry=REGISTRY)
+    assert rows()[away]["patient_version"] == day_rows(w)[away]["patient_version"] == patient["version"] > shown
     w.db.execute("UPDATE visits SET status='done' WHERE visit_id=?", (plain,))
     w.db.execute("UPDATE visits SET status='cancelled' WHERE visit_id=?", (online,))
     w.db.commit()

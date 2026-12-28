@@ -8,18 +8,22 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http.client import HTTPException
+from io import BytesIO
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
+from zipfile import BadZipFile, ZipFile
+import zlib
 
 HERE = Path(__file__).resolve().parent
 DEMO, REPO = HERE.parent, HERE.parents[3]
@@ -27,6 +31,7 @@ sys.path[:0] = [str(REPO), str(REPO / "ci")]
 try:
     from pr_branch_sync import GitHubError, gh_api
     from published_release import stable_release
+    from scripts.development import release_install_only, release_notes
     from scripts.development.careboard_demo import site_layout
     from scripts.development.careboard_demo.cloudflare import cf_cli
 finally:
@@ -69,6 +74,7 @@ class Tools:
     checkout: Callable     # () -> (commit, digest of the generator's inputs)
     clock: Callable = time.monotonic
     sleep: Callable = time.sleep
+    artifact: Callable | None = None  # (repo, verified artifact ID) -> original ZIP bytes
 
 
 # ---------- the real tools ----------
@@ -133,8 +139,16 @@ def _checkout():
     return commit, site_layout.generator_inputs(REPO, commit)
 
 
+def _artifact(repo, number):
+    code, raw = _run(("gh", "api", "--hostname", "github.com", f"repos/{repo}/actions/artifacts/{number}/zip"),
+                     cwd=DEMO, env=_environment("GH_TOKEN"), timeout=60)
+    if code != 0:
+        raise GitHubError("publication record unavailable")
+    return raw
+
+
 def real_tools():
-    return Tools(gh_api, _fetch, cf_cli.run, _node, _inspect, _checkout)
+    return Tools(gh_api, _fetch, cf_cli.run, _node, _inspect, _checkout, artifact=_artifact)
 
 
 # ---------- what is wanted and what is live ----------
@@ -172,6 +186,9 @@ def _repository(env):
     repo = env.get("GITHUB_REPOSITORY") or env.get("GH_REPO") or ""
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise Stop("refused", "repository_unset")
+    if "/" + repo.lower() in (release_notes.REPOSITORY_PATH, release_notes.PREVIOUS_REPOSITORY_PATH,
+                              release_notes.FORMER_REPOSITORY_PATH):
+        return release_install_only.REPO
     return repo
 
 
@@ -262,13 +279,80 @@ def _objection(mine, public, issue, repo, api, digest=None):
     return None
 
 
+def _record_bytes(raw, item):
+    """Verify the original GitHub archive and read only its one expected file, without extracting it."""
+    if len(raw) != item["size_in_bytes"] or item["digest"] != "sha256:" + site_layout.digest(raw):
+        raise ValueError("publication archive mismatch")
+    with ZipFile(BytesIO(raw)) as archive:
+        entry, = archive.infolist()
+        if (entry.filename != "publication-record.json" or entry.orig_filename != entry.filename
+                or not 0 < entry.file_size <= 128 * 1024 or entry.flag_bits & 1
+                or stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG)):
+            raise ValueError("unexpected publication archive")
+        return archive.read(entry)
+
+
+def _registered_release(env, repo, tools):
+    """Use the same successful attempt, record and immutable release as the manual publisher."""
+    from scripts.development.manual_site import publish as manual
+
+    def read(path, **options):
+        return tools.api(f"repos/{repo}/{path}", **options)
+
+    publisher = manual.identify(env, read, datetime.now(UTC))
+    if publisher is None:
+        raise Stop("disabled", "registration_skipped")
+
+    number = publisher["artifact_id"]
+    item = read(f"actions/artifacts/{number}")
+    if (tools.artifact is None or item["name"] != "publication-record" or item["expired"] is not False
+            or type(item["id"]) is not int or item["id"] != number or type(item["size_in_bytes"]) is not int
+            or not 0 < item["size_in_bytes"] <= manual.MIB):
+        raise Stop("refused", "unconfirmed_release")
+    raw = tools.artifact(repo, number)
+    try:
+        release = manual.verify_record(_record_bytes(raw, item), publisher)
+        manual.confirm_release(read, release)
+    except (AttributeError, BadZipFile, EOFError, KeyError, NotImplementedError, RecursionError, TypeError, ValueError,
+            zlib.error):
+        raise Stop("refused", "unconfirmed_release") from None
+    return release
+
+
+def _resolve_release(env, repo, tools):
+    """A notification can constrain the latest stable release, never select a different one."""
+    requested = env.get("REQUESTED_RELEASE_ID")
+    if requested and (env.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
+                      or env.get("PUBLISHER_RUN_ID") or env.get("PUBLISHER_RUN_ATTEMPT")):
+        raise Stop("refused", "ambiguous_release_request")
+    if env.get("GITHUB_EVENT_NAME") == "workflow_run":
+        return _github(_registered_release, env, repo, tools)
+    release = _github(stable_release, repo, tools.api)
+    # The resolver checks the numeric ID. Compare its canonical spelling even if a newer tag returned 404.
+    if requested and (requested != str(release["release_id"]) or _numbers(release["tag"]) <= _numbers(LAUNCH_TAG)):
+        raise Stop("refused", "unconfirmed_release")
+    return release
+
+
+def _verify_distribution(repo, api, release):
+    """An install-only release has its own proof, never a central enrollment."""
+    if repo != release_install_only.REPO or release["tag"] != release_install_only.TAG:
+        return None
+
+    def read(path, **options):
+        return api(f"repos/{repo}/{path}", **options)
+
+    document = read("releases/tags/" + release["tag"])
+    return release_install_only.verify_public(read, release, document)
+
+
 def plan(tools, env, *, folder=HERE):
     """Compare the latest stable release with the live one. Changes nothing."""
     mode = _mode(env)
     if mode == "disabled":
         raise Stop("disabled", "not_enabled")
     target, repo = settings(folder), _repository(env)
-    release = _github(stable_release, repo, tools.api)
+    release = _resolve_release(env, repo, tools)
     url = target["url"]
     launch = target["worker"] == LAUNCH_WORKER and url is not None
     if launch and _numbers(release["tag"]) < _numbers(LAUNCH_TAG):
@@ -288,6 +372,10 @@ def plan(tools, env, *, folder=HERE):
         return {**result, "state": "noop", "reason": "current"}
     state, reason = (_objection(mine, public, read_issue(repo, tools.api), repo, tools.api)
                      or (("frozen", "frozen") if mode == "frozen" else ("needed", "outdated" if public else "absent")))
+    if state == "needed":
+        proof = _github(_verify_distribution, repo, tools.api, release)
+        if proof:
+            result["install_receipt"] = proof
     return {**result, "state": state, "reason": reason}
 
 
@@ -449,10 +537,12 @@ def deploy(tools, env, site, expected, digest, *, route, dry_run=False, folder=H
 
         def still_wanted():
             # Another run, a release or the owner may have been faster since the plan and since the last look.
-            release = _github(stable_release, repo, tools.api)
+            release = _resolve_release(env, repo, tools)
             if release != expected["release"]:
                 raise Stop(*(("held", "tag_moved") if release["tag"] == expected["release"]["tag"]
                              else ("superseded", "newer_release")))
+            if _github(_verify_distribution, repo, tools.api, release) != expected.get("install_receipt"):
+                raise Stop("held", "release_changed")
             public = read_public(url, tools)
             if public and public["sha256"] == mine["sha256"]:
                 raise Stop("noop", "current")

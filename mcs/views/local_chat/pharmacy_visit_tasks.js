@@ -64,7 +64,7 @@ function collectionFields(data, visitDate) {
   })};
 }
 
-function newVisitTasks(form) {
+function newVisitTasks(form, selected) {
   const select = key => form.querySelector('[name="' + key + '"]');
   const collection = field(["collect_money", "集金", "checkbox"], false, "new-visit");
   const pickup = PICKUPS.map(([key, name]) => field([key, name + "回収", "checkbox"], false, "new-visit"));
@@ -74,33 +74,57 @@ function newVisitTasks(form) {
   const section = el("fieldset", null, "visit-task-create", el("legend", "訪問時の用件"),
     el("div", null, "work-checks", collection, pickup, claim), payment.box, hint);
   form.append(section);
-  const collect = collection.querySelector("input"), kind = select("kind");
-  let optionalCollection = collect.checked;
+  const collect = collection.querySelector("input"), kind = select("kind"), status = select("status");
+  const fields = [...section.querySelectorAll("input, select")];
+  // These choices request work on a planned visit. They never record a payment or submit a claim.
+  for (const input of fields) if (input.type === "checkbox") input.setAttribute("data-draft-choice", "");
+  collect.setAttribute("data-draft-change", "");
+  const accepts = (input, values) => {
+    const proposed = values?.get(kind) ?? kind.value;
+    if (!selected(proposed) || (values?.get(status) ?? status.value) === "cancelled") return false;
+    const separate = COLLECTION_KINDS.includes(proposed);
+    if (input.name === "service_on") return separate;
+    if (input.name === "record_claim") return !proposed.includes(".task.");
+    if (input.type === "checkbox") return !separate;
+    return separate || (values ? values.get(collect) === true : collect.checked);
+  };
+  let optionalCollection = false, separate = false;
+  // A mandatory collection can have been checked at form creation. Only an explicit choice is recoverable.
+  collect.draftChanged = () => collect.checked;
   const sync = () => {
-    const separate = COLLECTION_KINDS.includes(kind.value);
-    section.disabled = section.hidden = select("status").value === "cancelled";
-    collect.disabled = separate;
+    if (!separate) optionalCollection = collect.checked;
+    separate = COLLECTION_KINDS.includes(kind.value);
+    section.disabled = section.hidden = !selected() || status.value === "cancelled";
     collect.checked = separate || optionalCollection;
     for (const entry of pickup) entry.hidden = separate;
     claim.hidden = kind.value.includes(".task.");
     payment.show(collect.checked, separate);
+    // The fieldset alone locks an inactive section. Within an active one only visible, editable choices count.
+    for (const input of fields) {
+      input.disabled = !section.disabled && !accepts(input);
+      const toggle = input.name === "method" || input.name === "amount_yen" ? collect : null;
+      input.draftEnabledBy = {select: kind, container: section.disabled ? section : null, toggle,
+        allows: values => accepts(input, values)};
+    }
     hint.textContent = kind.value === "pharmacy.task.bereavement" ?
       "ご逝去後の集金です。訪問先は個別に確認して申し送りに記入してください。以前の住所はルートに使いません。" :
       "印を付けた用件は予定に表示します。訪問の実施と入金は別に記録します。";
   };
-  collect.onchange = () => {optionalCollection = collect.checked; sync();};
+  collect.addEventListener("change", sync);
   kind.addEventListener("change", sync);
   select("visit_date").addEventListener("input", sync);
-  select("status").addEventListener("change", sync);
+  status.addEventListener("change", sync);
   sync();
-  return () => {
-    if (section.hidden) return null;
+  const read = () => {
+    if (section.hidden || !selected()) return null;
     const values = {collection: collect.checked ? "pending" : "none", ...payment.values(),
       claim: !claim.hidden && select("record_claim").checked ? "pending" : "none"};
     for (const [key] of PICKUPS) values[key] = !COLLECTION_KINDS.includes(kind.value) && select(key).checked ? "pending" : "none";
     if (!hasTask(values)) return null;
     return {request: {module: "pharmacy", values}, text: taskText(values)};
   };
+  read.draftAccept = values => fields.every(input => !values.has(input) || accepts(input, values));
+  return read;
 }
 
 // A received payment or a submitted claim already stops the cancellation on the server.
@@ -591,23 +615,35 @@ function todayVisitWork(board) {
   const box = el("section", null, "today-board-part", {"aria-label": "やること"}, el("h3", "やること", "", {tabIndex: -1}), groups);
   const itemReads = panelReads(board.signal), rxReads = panelReads(board.signal);
   const owner = row => row.assignee_name ? scheduledStaffName({staff_id: row.assignee_staff_id, staff_name: row.assignee_name}) : "未定";
-  const workRow = (row, through) => {
-    const chips = [];
-    if (["urgent", "high"].includes(row.priority)) chips.push(chip("優先度 " + TASK_PRIORITIES[row.priority], "warn"));
-    if (row.due_date && row.due_date < through) chips.push(chip("期限超過", "warn"));
-    if (row.status !== "open") chips.push(chip(VISIT_WORK_STATUSES[row.status], row.status === "blocked" ? "warn" : ""));
-    return board.row({key: "work:" + row.work_item_id, label: row.title + "　" + visitIdentity(row), chips,
-      facts: visitWorkKind(row.kind) + "　期限 " + (row.due_date ? longDay(row.due_date) : "なし") + "　担当 " + owner(row) + "　訪問 " + longDay(row.visit_date),
-      note: row.status === "blocked" ? "中断の理由　" + row.blocked_reason : "", open: back => openVisitTasks(row, null, back)});
+  const workItem = (row, through) => {
+    if (![row.patient_id, row.visit_id, row.work_item_id].every(id => Number.isSafeInteger(id) && id > 0) ||
+        !row.visit_date || shiftDay(row.visit_date, 0) !== row.visit_date) throw new Error("invalid_work_item");
+    const finished = row.status === "done", chips = [], status = VISIT_WORK_STATUSES[row.status];
+    const kind = visitWorkKind(row.kind), due = row.due_date ? dayLabel(row.due_date) : "なし", staff = owner(row);
+    const blocked = row.status === "blocked" ? row.blocked_reason || "記録なし" : "";
+    const when = finished ? "完了 " + postTime(row.completed_at) : "期限 " + due;
+    if (!finished) {
+      if (["urgent", "high"].includes(row.priority)) chips.push(chip("優先度 " + TASK_PRIORITIES[row.priority], "warn"));
+      if (row.due_date && row.due_date < through) chips.push(chip("期限超過", "warn"));
+      chips.push(chip(status, blocked ? "warn" : ""));
+    }
+    return {key: "work:" + row.work_item_id, person: row, subject: row.title || kind, chips,
+      facts: kind + "　" + when + "　担当 " + staff + (finished ? "" : "　訪問 " + dayLabel(row.visit_date)),
+      note: blocked ? "中断の理由　" + blocked : "",
+      fields: () => [["業務", kind], ["訪問日", longDay(row.visit_date)], ["期限", row.due_date ? longDay(row.due_date) : "なし"],
+        ["状態", status], ["完了日時", finished ? postTime(row.completed_at) : ""], ["中断の理由", blocked],
+        ["担当", staff], ["優先度", TASK_PRIORITIES[row.priority]]],
+      action: "訪問の用件・集金を開く", open: back => openVisitTasks(row, null, back)};
   };
 
   async function readItems(through, focusFilter = false) {
+    board.close(parts.work);
     const {signal, current} = itemReads.begin(careScopeGuard());
     const place = board.place(), wanted = place.shown, filter = place.filter;
     const params = scopeParams({through, order: "due", ...TODAY_WORK_FILTERS[filter][2]});
     const page = async offset => {
       const data = await visitWorkPage(params, offset, {signal});
-      place.shown = offset + data.items.length;
+      if (current()) place.shown = offset + data.items.length;
       return data;
     };
     const retry = () => readItems(through);
@@ -631,7 +667,8 @@ function todayVisitWork(board) {
           }}));
       }
       const list = el("ol", null, "care-records");
-      const rest = historyPages(list, data, row => workRow(row, through), page, "さらに表示", current, retry);
+      const render = row => board.row({...workItem(row, through), current});
+      const rest = historyPages(list, data, render, page, "さらに表示", current, retry);
       parts.work.replaceChildren(el("h4", "訪問業務"), ...(totals.count ? [picks] : []),
         ...(data.items.length ? board.fold(list, "work" + filter, totals[key], rest).filter(Boolean) :
           [el("p", totals.count ? "該当する訪問業務はありません。" : "未完了の訪問業務はありません。", "hc-quiet")]));
@@ -651,11 +688,15 @@ function todayVisitWork(board) {
       if (!current() || !box.isConnected) return;
       if (!Array.isArray(data?.items) || typeof data.truncated !== "boolean") throw new Error();
       const rows = scopedRows(data.items, "patient");
+      if (rows.some(row => ![row.patient_id, row.prescription_id].every(id => Number.isSafeInteger(id) && id > 0) ||
+          typeof row.missing_start !== "boolean")) throw new Error("invalid_prescription");
       for (const [key, title] of Object.entries(lists)) {
         const own = rows.filter(row => row.missing_start === (key === "starts"));
         const list = el("ol", null, "care-records", own.map(row => board.row({key: "rx:" + row.prescription_id,
-          label: visitIdentity({patient_name: row.name, patient_id: row.patient_id}), facts: pharmacyRxLabel(row),
-          open: back => openPatient(row.patient_id, {back, tab: "edit", section: "prescriptions"})})));
+          person: {patient_name: row.name, patient_id: row.patient_id}, subject: row.missing_start ? "服用開始日" : "服用期間",
+          facts: pharmacyRxLabel(row), chips: [chip(row.missing_start ? "未入力" : "確定待ち")], current,
+          fields: () => [["処方", pharmacyRxLabel(row)], ["状態", title]],
+          action: "処方を開く", open: back => openPatient(row.patient_id, {back, tab: "edit", section: "prescriptions"})})));
         parts[key].replaceChildren(...(own.length || data.truncated ? [el("h4", title + " " + own.length + "件"),
           ...(data.truncated ? [el("p", "処方の新しい順に" + data.items.length + "件だけを調べています。ほかにもあります。", "visit-caution")] : []),
           ...board.fold(list, key, own.length).filter(Boolean)] : []));
@@ -669,6 +710,7 @@ function todayVisitWork(board) {
 
   return {box,
     async read(through) {
+      board.close(groups);
       groups.replaceChildren(...todayWorkOrder().map(key => parts[key]));
       for (const part of Object.values(parts)) part.replaceChildren();
       parts.work.append(el("p", "訪問業務を確認しています…", "hc-quiet", {role: "status"}));
@@ -677,22 +719,22 @@ function todayVisitWork(board) {
     },
     async finished(day, signal) {
       const data = await api("hc/pharmacy/work-items", scopeParams({completed_on: day}), {signal});
-      if (!Array.isArray(data?.items) || data.items.some(row => row.status !== "done" || !scopeAllowsPatient(row.patient_id)))
+      if (!Array.isArray(data?.items) || data.items.some(row => row.status !== "done" || !scopeAllowsPatient(row.patient_id) ||
+          !Number.isFinite(row.completed_at) || jstDayStart(row.completed_at) !== jstDayStart(dayOf(day).getTime() / 1000)))
         throw new Error();
-      return {more: data.more, rows: data.items.map(row => ({key: "work:" + row.work_item_id,
-        label: row.title + "　" + visitIdentity(row), facts: visitWorkKind(row.kind) + "　完了 " + postTime(row.completed_at) + "　担当 " + owner(row),
-        open: back => openVisitTasks(row, null, back)}))};
+      return {more: data.more, rows: data.items.map(row => workItem(row, day))};
     }};
 }
 // The board's two taps are the visit run's own records, sent with the versions the list showed.
 async function advanceVisit(visit, to) {
-  const {run} = await hcPost("pharmacy/visit-run.progress", {visit: visit.visit_id, expected_visit_version: visit.version,
-    expected_episode_version: visit.progress.version, to}, {quiet: true, verify: ({run}) => pharmacyRunMatches(visit, run) &&
-      run.supported && run.episode?.phase === to && run.episode.version > visit.progress.version});
+  const body = {...pharmacyRunVersions(visit, visit.progress), to};
+  const {run} = await hcPost("pharmacy/visit-run.progress", body, {quiet: true, verify: ({run}) =>
+    pharmacyRunMatches(visit, run) && run.supported && run.episode?.phase === to && run.episode.version > visit.progress.version});
   return run;
 }
 
-const pharmacyVisitWork = {today: todayVisitWork, advance: advanceVisit, historyMarks: "hc/pharmacy/visit-marks", missingMarks: "hc/pharmacy/visits-missing-marks",
+const pharmacyVisitWork = {sharedKinds: ["core.other"], today: todayVisitWork, advance: advanceVisit,
+  historyMarks: "hc/pharmacy/visit-marks", missingMarks: "hc/pharmacy/visits-missing-marks",
   supportsFlow: pharmacyWorkVisit, dayFlow: pharmacyDayFlow, patientFlow: pharmacyPatientFlow, visitFlow: pharmacyVisitFlow,
   updatedVisit: pharmacyVisitUpdated, effort: pharmacyVisitEffort,
   marks: visit => visitTaskMarks(visit), control: visitTaskControl, create: newVisitTasks,

@@ -42,6 +42,9 @@ async function checkVisitOrders(run, model, root, row) {
     assert.deepEqual(calls, [[visit, {visit_ids: "41"}], [detail, {id: 8}]]);
     assert.match(content(panel()), /セット完了/);
     assert.match(content(panel()), /閲覧のみ/);
+    const heading = panel().querySelector(".dispensing-detail-head");
+    assert.match(content(heading.querySelector("h2")), /セット完了/);
+    assert.equal(button(heading, "一覧に戻る"), button(root, "一覧に戻る"));
     assert.equal(button(root, "完了"), null);
     await button(root, "一覧に戻る").onclick();
     assert.equal(document.activeElement, root.querySelector(".dispensing-entry"));
@@ -202,7 +205,7 @@ async function checkOrderReadFocus(root, row) {
       assert.equal(params.id, row.order_id);
       return new Promise((ok, fail) => {resolve = ok; reject = fail;});
     };
-    await button(root, "更新").onclick();
+    await button(root, "一覧を更新").onclick();
     await settle();
     const [first, next] = root.querySelectorAll(".dispensing-entry");
     const detail = root.querySelector(".dispensing-detail");
@@ -257,7 +260,7 @@ async function checkScheduleDraft(root, filter, row) {
       });
       throw Object.assign(new Error("合成の競合"), {code: "version_conflict"});
     };
-    await button(root, "更新").onclick();
+    await button(root, "一覧を更新").onclick();
     await settle();
     const [first, next] = root.querySelectorAll(".dispensing-entry");
     await first.onclick();
@@ -286,7 +289,10 @@ async function checkScheduleDraft(root, filter, row) {
     day.value = "2026-11-24";
     await day.onchange();
     assert.equal(day.value, "");
-    for (const target of [next, button(root, "一覧に戻る"), button(root, "更新"), button(root, "処方から起こす")]) {
+    const applied = find(root, node => node.classList.contains("dispensing-filters")).firstElementChild;
+    assert.match(content(applied), /入力/);
+    assert.doesNotMatch(content(applied), /完了|2026-11-24/);
+    for (const target of [next, button(root, "一覧に戻る"), button(root, "一覧を更新"), button(root, "処方から起こす")]) {
       await target.onclick();
       assert.equal(document.activeElement, visit);
       assert.equal(root.querySelector(".dispensing-detail").querySelector("input"), date);
@@ -396,6 +402,12 @@ async function checkScheduleDraft(root, filter, row) {
   } finally {Object.assign(sandbox, saved);}
 }
 
+function mountDispensingBoard(shell, root) {
+  let actions = [];
+  shell.heading = (_title, _meta, _chips, controls = []) => { actions = controls; };
+  sandbox.hcMain = node => root.replaceChildren(...actions, node);
+}
+
 async function checkDispensingBoard() {
   const run = code => vm.runInContext(code, sandbox);
   const model = run("hc"), shell = run("shell");
@@ -410,9 +422,8 @@ async function checkDispensingBoard() {
     Object.assign(model, {actor: 1, scope: "all", staff: [pharmacist], readOnly: false,
       meta: {...model.meta, write_level: "clinical_confirm"},
       patients: [], people: []});
-    shell.heading = () => {};
+    mountDispensingBoard(shell, root);
     sandbox.hcScreen = () => () => true;
-    sandbox.hcMain = node => root.replaceChildren(node);
     const today = run("siteToday()");
     const row = {order_id: 8, prescription_id: 23, patient_id: 17, patient_name: "合成 花子", issued_on: "2026-11-20", kind: "regular",
       current_digest: "synthetic", priority: "urgent", due_on: today, status: "open", step: "input", version: 1,
@@ -429,11 +440,94 @@ async function checkDispensingBoard() {
       row.step = "packaging"; row.version++;
       return {record: {...row}};
     };
+    // The order and the board carry the same flat summary. A raw blocker for the same line is not a second warning.
+    const target = [{scope: "line", number: 1}];
+    const reason = {kind: "processing", reason: "processing_unconfirmed", targets: target};
+    const blocked = {...row, current_version: 3, step: "packaging", blocked_reasons: [reason],
+      instruction_summary: {changed: false, requires_recheck: true, blocked_steps: ["packaging", "audit", "set"],
+        items: [{...reason, label: "粉砕・分割・簡易懸濁", unconfirmed: true, summary: "粉砕・分割・簡易懸濁：薬剤師未確認（要確認）"}]}};
+    const normalRead = sandbox.api;
+    sandbox.api = async route => route.endsWith(".board") ? {items: [blocked]} :
+      {record: blocked, prescription: {patient_id: 17, prescription_id: 23, lines: []}};
+    run("showDispensingBoard")();
+    await settle();
+    assert.match(content(root.querySelector(".dispensing-entry")), /追加指示の確認待ち/);
+    await root.querySelector(".dispensing-entry").onclick();
+    await settle();
+    const warning = root.querySelector(".rx-instruction-changes");
+    assert.match(content(warning), /処方ID 23 第3版[\s\S]*1行目[\s\S]*粉砕・分割・簡易懸濁：薬剤師未確認/);
+    assert.doesNotMatch(content(warning), /processing_unconfirmed/);
+    assert.equal(warning.querySelectorAll("li").length, 1);
+    assert.equal(button(warning, "1行目を開く"), null, "an old record has no matching prescription line");
+    assert.equal(button(root, "始める"), null);
+    assert.equal(button(root, "完了"), null);
+    assert.equal(button(root, "一包化なし・対象外"), null);
+    assert.ok(button(root, "差し戻す"));
+    blocked.step = "input";
+    run("showDispensingBoard")();
+    await settle();
+    await root.querySelector(".dispensing-entry").onclick();
+    await settle();
+    assert.ok(button(root, "完了"), "a pending pharmacist check leaves input available");
+    assert.deepEqual(posts, []);
+    sandbox.api = normalRead;
+    run("showDispensingBoard")({patient: 17, workTarget: {patient: 17, current: sandbox.careScopeGuard()}});
+    await settle();
+    const scopedBoard = root.querySelector(".dispensing-board");
+    const scopedTools = root.querySelector(".dispensing-toolbar");
+    assert.ok(scopedTools && !scopedBoard.contains(scopedTools));
+    assert.equal(reads.length, 1);
+    assert.equal(reads[0][1].patient, 17);
+    assert.equal(root.querySelectorAll(".dispensing-page-count").length, 1);
+    assert.equal(button(scopedBoard, "絞り込み解除").parentNode, scopedBoard);
+    const create = button(scopedTools, "処方から起こす");
+    assert.equal(create.dataset.shortLabel, "指図作成");
+    assert.ok(create.getAttribute("aria-label").includes(create.dataset.shortLabel));
+    assert.ok(create.getAttribute("aria-label").includes(create.textContent));
+    assert.equal(scopedBoard.querySelector(".dispensing-entry").dataset.readingRow, "true");
+    reads.length = 0;
     run("showDispensingBoard()");
     await settle();
+    const filters = find(root, node => node.classList.contains("dispensing-filters"));
+    const summary = filters.firstElementChild;
+    assert.equal(root.querySelector(".dispensing-board").contains(filters), false);
+    assert.equal(root.querySelectorAll(".dispensing-toolbar").length, 1);
+    assert.equal(button(root, "一覧を更新").getAttribute("aria-label"), "調剤指図の一覧を更新");
+    const pageInfo = root.querySelector(".dispensing-page-count");
+    assert.equal(pageInfo.getAttribute("aria-hidden"), "true");
+    assert.match(content(pageInfo), /1件/);
+    assert.equal(root.querySelectorAll(".dispensing-page-count").length, 1);
+    assert.equal(!!filters.open, false);
+    assert.equal(summary.getAttribute("aria-label"), "絞り込み　進行中");
+    assert.equal(summary.querySelector(".dispensing-condition").textContent, "進行中");
+    assert.equal(filters.contains(button(root, "一覧を更新")), false);
+    const initialReads = reads.length;
+    filters.open = true;
     const select = find(root, node => node.tagName === "select");
+    const due = find(filters, node => node.type === "date");
+    assert.ok(filters.contains(select));
+    assert.equal(reads.length, initialReads);
     select.value = "input"; select.onchange(); await settle();
     assert.equal(reads.at(-1)[1].step, "input");
+    due.value = today; await due.onchange(); await settle();
+    assert.equal(reads.at(-1)[1].due_on, today);
+    assert.equal(reads.at(-1)[1].step, "input");
+    const filteredReads = reads.length;
+    filters.listeners.keydown({key: "Escape", isComposing: true});
+    assert.equal(filters.open, true);
+    filters.listeners.keydown({key: "Escape", preventDefault() {}, stopPropagation() {}});
+    assert.equal(filters.open, false);
+    assert.equal(document.activeElement, summary);
+    assert.ok(content(summary).includes("入力") && content(summary).includes(today));
+    assert.equal(summary.getAttribute("aria-label"), "絞り込み　入力・配達 " + today);
+    assert.equal(root.querySelector(".dispensing-applied").textContent, "入力・配達 " + today);
+    assert.equal(reads.length, filteredReads);
+    assert.equal(posts.length, 0);
+    filters.open = true;
+    due.value = ""; await due.onchange(); await settle();
+    assert.ok(!content(summary).includes(today));
+    assert.ok(!Object.hasOwn(reads.at(-1)[1], "due_on"));
+    filters.open = false;
     const open = () => find(root, node => node.tagName === "button" && content(node).includes("合成 花子"));
     const first = open();
     assert.match(content(first), /至急/);
@@ -506,6 +600,9 @@ async function checkDispensingBoard() {
     pharmacist.qualifications = ["pharmacy.pharmacist"];
     card.click(); await settle();
     assert.ok(button(root, "始める") && button(root, "完了") && button(root, "差し戻す"));
+    const remand = button(root, "差し戻す").closest(".dispensing-remand");
+    assert.match(content(remand), /差し戻し先/);
+    assert.ok(remand.querySelector("select"));
     assert.equal(findAll(root, node => node.tagName === "legend").length, 5);
     assert.equal(posts.length, 2);
     assert.doesNotMatch(JSON.stringify(reads), /合成/);
@@ -578,7 +675,7 @@ async function checkDispensingBoard() {
     reads.length = 0;
     listing = () => new Promise(done => {resolve = done;});
     linked();
-    button(root, "更新").click();
+    button(root, "一覧を更新").click();
     resolve({items: [], focus_order_id: 8});
     await settle();
     assert.deepEqual(reads, [[board, initial], [board, {status: "open", offset: 0}]]);
@@ -641,7 +738,8 @@ async function checkRegistrationLink() {
     sandbox.rxEntry = (_, reload) => {saved = reload; return document.createElement("div");};
     let fail = false, destination;
     sandbox.setScreen = (screen, options) => {destination = {screen, ...options};};
-    const current = Object.assign(() => true, {workTarget: {patient: 17, visit: 41, order: 9, prescription: 23, current: () => true}});
+    const current = Object.assign(() => true, {workTarget: {patient: 17, visit: 41, order: 9, prescription: 23,
+      prescriptionVersion: 3, current: () => true}});
     const [notes, reports] = sandbox.pharmacyFollowup(17, current, null, async () => ({records: [], reports: []}));
     const history = sandbox.rxHistory(17, current, null, async () => {
       if (fail) throw new Error("合成の履歴エラー");
@@ -658,10 +756,11 @@ async function checkRegistrationLink() {
     assert.equal(history.querySelectorAll(".pharmacy-flow").length, 1);
     assert.match(content(history.querySelector(".pharmacy-flow")), /処方ID 24/);
     fail = true;
-    await assert.rejects(saved({...row, prescription_id: 25}, {registered: true}), /履歴エラー/);
+    await assert.rejects(saved({...row, prescription_id: 25, version: 1}, {registered: true}), /履歴エラー/);
     button(history, label).click();
     assert.equal(destination.screen, "pharmacy.dispensing");
     assert.equal(destination.prescription, 25);
+    assert.equal(destination.workTarget.prescriptionVersion, 1);
     assert.equal(destination.workTarget.visit, 41);
     assert.equal(destination.workTarget.order, null);
     assert.equal(destination.workTarget.sourceOnly, true);
@@ -709,8 +808,7 @@ async function withDispensingDraft(test) {
   try {
     Object.assign(model, {actor: 1, scope: "all", enabled: true, readOnly: false, meta: {...model.meta, write_level: "clinical_confirm"},
       staff: [{staff_id: 1, active: true, name: "合成 職員", qualifications: ["pharmacy.pharmacist"]}], patients: [], people: []});
-    shell.heading = () => {};
-    sandbox.hcMain = node => root.replaceChildren(node);
+    mountDispensingBoard(shell, root);
     sandbox.readPatientRows = async () => [{patient_id: 17, name: "合成 花子", status: "active"}];
     sandbox.api = async (route, params) => {
       if (route.endsWith(".board")) return {items: [{...row}]};
@@ -740,6 +838,286 @@ async function withDispensingDraft(test) {
     for (const editor of sandbox.editingControls(root)) sandbox.trackEditor(editor, false);
     root.remove();
     shell.heading = heading;
+    Object.assign(sandbox, saved);
+    Object.assign(model, prior);
+  }
+}
+
+async function checkMissingInstructionTarget() {
+  await withDispensingDraft(async h => {
+    const {root, row, rx, posts, model} = h;
+    const missing = {kind: "instruction", reason: "missing_target", targets: []};
+    const warning = /指示の対象の薬を特定できません。原本を確認してください/;
+    const old = {...rx(23), unreadable_targets: ["instructions.1.targets"]};
+    const read = sandbox.api;
+    let prescription = {...rx(23), lines: [{drug_name: "合成薬"}], instructions: [{kind: "processing",
+      status: "confirmed", targets: [{scope: "line", number: 1}], value: {method: "crush"}}]};
+    sandbox.api = async (route, params) => {
+      if (route.endsWith(".board") && params.focus_prescription) return {items: [], focus_order_id: null};
+      const data = await read(route, params);
+      if (data.prescription) data.prescription = prescription;
+      return data;
+    };
+    Object.assign(row, {step: "input", current_version: 3, blocked_reasons: [missing],
+      instruction_summary: {items: [{label: "合成の旧対象", targets: [{scope: "line", number: 1}]}]}});
+    const display = async (options = {}) => {
+      sandbox.showDispensingBoard(options);
+      await settle();
+      return root.querySelector(".dispensing-detail");
+    };
+    const open = async () => {
+      const detail = await display();
+      const item = root.querySelector(".dispensing-entry");
+      if (row.blocked_reasons.length) assert.match(content(item), /指示の対象薬が不明/);
+      await item.onclick();
+      await settle();
+      assert.match(content(detail), warning);
+      assert.doesNotMatch(content(detail), /合成の旧対象|1行目を開く|粉砕|missing_target|薬剤師確認が完了するまで|再開/);
+      for (const label of ["始める", "完了", "一包化なし・対象外", "新しい内容で続ける", "作業確認表", "セット確認表"]) {
+        assert.equal(button(detail, label), null, label);
+      }
+      return detail;
+    };
+    const input = await open();
+    assert.ok(button(input, "差し戻す"));
+    assert.ok(button(input, "調剤しない（指図を取り消す）"));
+    assert.match(content(input), /関連訪問と配達予定を変更/);
+    await button(input, "一覧に戻る").onclick();
+    assert.equal(document.activeElement, root.querySelector(".dispensing-entry"));
+    Object.assign(row, {step: "set", changed: true, stale: true});
+    const changed = await open();
+    assert.ok(button(changed, "取り外しを記録"));
+    model.staff = [{...model.staff[0], qualifications: ["core.clerk"]}];
+    assert.equal(button(await open(), "取り外しを記録"), null);
+    Object.assign(row, {step: "packaging", blocked_reasons: [], stale: false, changed: false});
+    prescription = old;
+    assert.ok(button(await open(), "調剤しない（指図を取り消す）"));
+    model.readOnly = true;
+    assert.equal(button(await open(), "調剤しない（指図を取り消す）"), null);
+    model.readOnly = false;
+    h.page = () => ({items: [old], more: false});
+    const direct = await display({patient: 17, prescription: 23, workTarget: {patient: 17, current: sandbox.careScopeGuard()}});
+    assert.match(content(direct), warning);
+    assert.equal(button(direct, "指図を作成"), null);
+    assert.ok(button(direct, "一覧に戻る"));
+    assert.deepEqual(posts, []);
+  });
+}
+
+async function checkInstructionPrescriptionVersion() {
+  await withDispensingDraft(async ({model, root, rx, row, detail, posts, reviews}) => {
+    const {setScreen, api} = sandbox;
+    try {
+      model.meta = {...model.meta, modules: [{name: "pharmacy", search: {prescriptions: {
+        label: "処方", section: "prescriptions", records: {prescription_id: "処方"}}}}]};
+      const lines = [1, 2].map(n => ({drug_name: "合成薬", dose: n + "錠"}));
+      const item = {label: "加工", unconfirmed: true, status: "different", targets: [{scope: "line", number: 2}]};
+      const items = [item, {label: "別包", reason: "prescribed_only", targets: [{scope: "line", number: 1}]}];
+      const summary = {prescription_id: 23, prescription_version: 3, previous_prescription_id: 21,
+        previous_prescription_version: 2, report: {items}};
+      const source = sandbox.rxWorkInstructionSource({summary, items}, {patient: 17, visit: 41});
+      const unresolved = {status: "uncomparable", reason: "missing_previous_target", targets: [],
+        summary: "比較元の処方で指示の対象薬を特定できません。原本を確認してください。"};
+      const unavailable = sandbox.reportInstructionAlert({patient_id: 17, instruction_summary:
+        {...summary, report: {items: [unresolved]}}});
+      assert.match(content(unavailable), /比較元の処方で指示の対象薬を特定できません/);
+      assert.ok(button(unavailable, "処方ID 21 第2版を確認") && button(unavailable, "処方ID 23 第3版を確認"));
+      assert.doesNotMatch(content(unavailable), /行目を開く|変更あり/);
+      const report = sandbox.reportInstructionAlert({patient_id: 17, instruction_summary: summary});
+      sandbox.api = async (...args) => {
+        const data = await api(...args);
+        if (data.prescription) data.prescription.lines = lines;
+        return data;
+      };
+      // Neither the order's own version nor the edition used to start work is the prescription shown now.
+      Object.assign(row, {version: 11, content_version: 2, current_version: 3, changed: true, stale: true, instruction_summary: {items}});
+      await root.querySelector(".dispensing-entry").onclick();
+      await settle();
+      const board = button(detail, "処方登録"), line = button(detail, "2行目を開く");
+      assert.match(line.getAttribute("aria-label"), /処方ID 23 第3版/);
+      assert.equal(button(detail, "比較元の1行目を開く"), null, "the working edition is not the current one");
+      root.append(source, report);
+      Object.assign(model, {mode: "patients", patient: 17, patientIdentity: {patient_id: 17}, page: root});
+      const draft = document.createElement("input");
+      root.append(draft);
+      draft.value = "合成の入力";
+      sandbox.trackEditor(draft, true, "予定の変更");
+      await line.onclick();
+      assert.equal(reviews.at(-1).title, "未保存の入力があります");
+      assert.ok(document.activeElement === draft && sandbox.hasEditors(root));
+      assert.equal(draft.value, "合成の入力");
+      sandbox.trackEditor(draft, false);
+      let destination;
+      sandbox.setScreen = (screen, options) => {destination = options;};
+      // A failed scope lookup keeps the report. A fresh click can use that unchanged page again.
+      const sourceLine = button(report, "2行目を開く"), beforeLookup = sandbox.api;
+      const reject = [];
+      sandbox.api = (name, ...args) => name === "hc/scope"
+        ? new Promise((resolve, stop) => reject.push(stop)) : beforeLookup(name, ...args);
+      const attempt = () => sandbox.applyScope("mine", {fromPicker: true});
+      try {
+        const first = attempt(), second = attempt();
+        reject[0](new Error("synthetic"));
+        assert.equal(await first, false);
+        sourceLine.click();
+        assert.equal(destination, undefined, "the newer request is still pending");
+        reject[1](new Error("synthetic"));
+        assert.equal(await second, false);
+        sourceLine.click();
+        assert.equal(destination?.workTarget?.prescription, 23);
+        destination = undefined;
+        const later = attempt();
+        sourceLine.click();
+        assert.equal(destination, undefined);
+        reject[2](new Error("synthetic"));
+        assert.equal(await later, false);
+        sandbox.trackEditor(draft, true, "予定の変更");
+        assert.equal(await sandbox.applyScope("all", {fromPicker: true}), false);
+        assert.ok(sandbox.hasEditors(root));
+        sandbox.trackEditor(draft, false);
+        sourceLine.click();
+        const target = destination.workTarget;
+        assert.deepEqual([target.patient, target.prescription, target.prescriptionVersion], [17, 23, 3]);
+        assert.equal(typeof destination.onShown, "function");
+      } finally {sandbox.api = beforeLookup;}
+      const routes = [
+        [button(source, "処方ID 23 第3版を確認"), 23, 3, false, true],
+        [button(source, "処方ID 21 第2版を確認"), 21, 2, true, true],
+        [board, 23, 3, true, false], [line, 23, 3, false, false, 2],
+        [button(report, "2行目を開く"), 23, 3, false, false, 2],
+        [button(report, "比較元の1行目を開く"), 21, 2, true, false, 1],
+      ];
+      for (const [link, id, version, older, sourceOnly, number] of routes) {
+        const cases = ["newer", "other-patient", "actor-changed", "same"];
+        if (number) cases.push("short", "voided", "changed-target", "left");
+        for (const scenario of cases) {
+          const card = document.createElement("section"), header = document.createElement("div");
+          const heading = document.createElement("h3"), list = document.createElement("div");
+          card.dataset.registerSection = "prescriptions";
+          list.dataset.historyField = "prescription_id";
+          header.append(heading);
+          card.append(header, list);
+          root.prepend(card);
+          destination = null;
+          link.click();
+          const work = destination.workTarget;
+          assert.equal(work.sourceOnly, sourceOnly);
+          assert.deepEqual([work.patient, work.prescription, work.prescriptionVersion], [17, id, version]);
+          const turn = Object.assign(sandbox.careScopeGuard(), {workTarget: work});
+          const item = sandbox.rxEntry({...rx(id), patient_id: scenario === "other-patient" ? 18 : 17,
+            version: scenario === "newer" ? version + 1 : version, lines: scenario === "short" ? [] : lines,
+            voided_at: scenario === "voided" ? 1 : null}, () => {}, "read", null, turn);
+          if (older) list.showOlderRecord = async () => {await settle(); list.append(item); return true;};
+          else list.append(item);
+          heading.focus();
+          const showing = destination.onShown("edit");
+          const actor = model.actor;
+          if (scenario === "actor-changed") model.actor = 2;
+          if (scenario === "left") model.patient = 18;
+          if (scenario === "changed-target") turn.workTarget = {...work, prescription: 25};
+          await showing;
+          model.actor = actor;
+          model.patient = 17;
+          assert.equal(Boolean(item.open), scenario === "same", "only open the selected prescription edition");
+          assert.equal(item.classList.contains("register-search-hit"), scenario === "same");
+          if (scenario === "actor-changed" || scenario === "left") {
+            assert.equal(card.querySelector(".register-search-head"), null);
+            assert.ok(document.activeElement === heading);
+          } else if (scenario !== "same") {
+            assert.match(content(card), /更新してください/);
+            assert.ok(document.activeElement === heading);
+          } else if (number) {
+            const rows = item.querySelector(".rx-table").querySelector("tbody").children;
+            assert.ok(document.activeElement === rows[number - 1]);
+            assert.deepEqual(rows.map(r => r.classList.contains("register-search-hit")), [number === 1, number === 2]);
+            assert.ok(content(rows[number - 1]).includes("処方ID " + id + " 第" + version + "版・" + number + "行目"));
+          } else assert.ok(document.activeElement === item.querySelector("summary"));
+          card.remove();
+        }
+      }
+      model.scope = "mine";
+      model.scopeResolved = {patients: []};
+      destination = null;
+      line.click();
+      assert.equal(destination, null);
+      const malformed = [null, 0, -1, 1.5, "2", 61, Number.MAX_SAFE_INTEGER + 1].map(number => ({scope: "line", number}));
+      const legacy = sandbox.rxWorkInstructionList({summary, items: ["旧記録", {...item, targets: [...malformed,
+        {scope: "rp", number: 2}, {scope: "group", number: 2}, {scope: "mix", number: 2}]}]}, {patient: 17});
+      assert.equal(legacy.querySelector("button"), null);
+      assert.match(content(legacy), /旧記録[\s\S]*剤2[\s\S]*調製グループ2[\s\S]*混合2/);
+      assert.deepEqual(posts, []);
+    } finally {sandbox.setScreen = setScreen;}
+  });
+}
+
+async function checkEpisodeNavigation() {
+  const model = vm.runInContext("hc", sandbox), prior = {...model};
+  const saved = {api: sandbox.api, setScreen: sandbox.setScreen, documentOpener: sandbox.documentOpener};
+  const reads = [], calls = [], root = document.createElement("div");
+  document.body.append(root);
+  try {
+    Object.assign(model, {mode: "pharmacy.episode", patient: 17, enabled: true, scope: "all", chartOrigin: null});
+    sandbox.api = async (route, params) => {
+      reads.push([route, params.patient_id]);
+      return {records: [], reports: []};
+    };
+    sandbox.setScreen = (screen, options) => calls.push({screen, ...options});
+    sandbox.documentOpener = () => null;
+    const turn = sandbox.careScopeGuard();
+    const episode = model.modules.pharmacy.patientTab.render(17, turn);
+    root.append(episode);
+    const [first, records, reports] = episode.children;
+    await Promise.all([records.registerReady, reports.registerReady]);
+    assert.deepEqual(reads, [["hc/pharmacy/visit-records", 17]]);
+    assert.match(content(records), /この患者の訪問記録はまだありません/);
+    button(reports, "報告書を開く").click();
+    const opened = calls.pop();
+    assert.equal(opened.section, "reports");
+    const reportTurn = Object.assign(sandbox.careScopeGuard(), {workTarget: opened.workTarget});
+    const page = model.modules.pharmacy.patientTab.render(17, reportTurn);
+    root.append(page);
+    await page.children[2].registerReady;
+    assert.deepEqual(reads.filter(([route]) => route.endsWith("/reports")), [["hc/pharmacy/reports", 17]]);
+    assert.match(content(page.children[2]), /この患者の報告はまだありません/);
+    page.remove();
+    const menu = active => {
+      assert.equal(episode.querySelectorAll(".pharmacy-flow").length, 1);
+      const nav = episode.firstElementChild;
+      assert.deepEqual(nav.querySelector(".pharmacy-flow-links").children.map(node => node.textContent),
+        ["処方登録", "調剤", "スケジュール", "訪問記録", "報告書"]);
+      assert.deepEqual(nav.querySelectorAll("[aria-current]").map(node => node.textContent), [active]);
+      return nav;
+    };
+    assert.equal(menu("訪問記録"), first);
+    button(first, "報告書").click();
+    assert.equal(calls.pop().section, "reports");
+    sandbox.documentOpener = () => () => {};
+    button(first, "報告書").click();
+    const report = calls.pop();
+    assert.equal(report.section, "reports");
+    assert.equal(report.workTarget.section, "reports");
+    const target = {...report.workTarget, visit: 41, created: 125, prescription: 23, order: 9};
+    sandbox.pharmacySelectWork(turn, target);
+    const updated = menu("報告書");
+    button(first, "調剤").click();
+    assert.equal(calls.length, 0, "the previous menu cannot navigate after a new selection");
+    button(updated, "訪問記録").click();
+    const next = calls.pop().workTarget;
+    assert.deepEqual([next.patient, next.visit, next.created, next.prescription, next.order, next.section],
+      [17, 41, 125, 23, 9, "records"]);
+    const visit = {patient_id: 17, visit_id: 41, visit_date: "2026-11-24", start_time: "10:00"};
+    assert.ok(sandbox.pharmacySelectVisit(visit, turn, 126, true, "reports"));
+    button(menu("報告書"), "調剤").click();
+    const order = calls.pop().workTarget;
+    assert.deepEqual([order.patient, order.visit, order.created, order.prescription, order.order],
+      [17, 41, 126, undefined, undefined], "a reused visit number must not carry over an order");
+    assert.equal(episode.children[1], records);
+    assert.equal(episode.children[2], reports);
+    model.scope = "mine";
+    button(menu("報告書"), "調剤").click();
+    assert.equal(calls.length, 0);
+  } finally {
+    root.remove();
     Object.assign(sandbox, saved);
     Object.assign(model, prior);
   }
@@ -812,12 +1190,13 @@ async function checkPharmacyWorkflow() {
       assert.equal(registration.workTarget.visit, 41);
       const current = Object.assign(() => true, {workTarget: registration.workTarget});
       assert.equal(sandbox.pharmacyVisitFlow({...visit, status: "cancelled"}, current), null);
-      const prescriptionOnly = Object.assign(() => true, {workTarget: {patient: 17, prescription: 23, current: () => true}});
+      const prescriptionOnly = Object.assign(() => true, {workTarget: {patient: 17, prescription: 23, prescriptionVersion: 3, current: () => true}});
       const fromPatient = sandbox.pharmacyVisitFlow(visit, prescriptionOnly);
       root.append(fromPatient);
       button(fromPatient, "調剤").click();
       const fromVisit = calls.pop().workTarget;
       assert.equal(fromVisit.prescription, 23);
+      assert.equal(fromVisit.prescriptionVersion, 3);
       assert.equal(fromVisit.sourceOnly, true);
       assert.equal(fromVisit.date, day);
       const history = sandbox.pharmacyPatientFlow(17, current, "prescriptions");
@@ -842,6 +1221,7 @@ async function checkPharmacyWorkflow() {
       const {chartTarget} = calls.pop();
       assert.equal(chartTarget.staff, 3);
       assert.equal(chartTarget.work.prescription, 23);
+      assert.equal(chartTarget.work.prescriptionVersion, 3);
       const entries = sandbox.el("div", null, "day-entries");
       const dayBoard = sandbox.el("section", null, "day-visits", entries);
       root.append(dayBoard);
@@ -860,6 +1240,7 @@ async function checkPharmacyWorkflow() {
       button(resume, "調剤").click();
       const resumed = calls.pop();
       assert.equal(resumed.prescription, 23);
+      assert.equal(resumed.workTarget.prescriptionVersion, 3);
       assert.equal(resumed.workTarget.order, row.order_id);
       assert.equal(resumed.workTarget.orderKind, "regular");
       assert.equal(resumed.workTarget.visit, 41);
@@ -885,19 +1266,19 @@ async function checkPharmacyWorkflow() {
       assert.equal(visitRecord.workTarget.prescription, 23);
       button(flow, "報告書").click();
       const report = calls.pop();
-      assert.equal(report.section, "records");
-      assert.equal(report.workTarget.forReport, true);
+      assert.equal(report.section, "reports");
+      assert.equal(report.workTarget.section, "reports");
       const record = {...visit, visit_created_at: origin.created, visit_kind: visit.kind, visit_status: "done", status: "confirmed", record_id: 9};
       const patientFlow = sandbox.pharmacyFlow("dispensing", {patient: 17}, chart);
       root.append(patientFlow);
       button(patientFlow, "報告書").click();
       const unselected = Object.assign(() => true, {workTarget: calls.pop().workTarget});
       assert.equal(unselected.workTarget.visit, undefined);
-      assert.equal(unselected.workTarget.forReport, true);
+      assert.equal(unselected.workTarget.section, "reports");
       patientFlow.remove();
       for (const status of ["draft", "confirmed"]) {
         assert.ok(sandbox.pharmacySelectVisit({...record, status}, unselected, origin.created, true, "records"));
-        assert.equal(unselected.workTarget.forReport, true);
+        assert.equal(unselected.workTarget.section, "records");
       }
       const records = [{...record, visit_id: 42, record_id: 10}, record];
       const chartTurn = Object.assign(() => true, {workTarget: visitRecord.workTarget});
@@ -905,7 +1286,15 @@ async function checkPharmacyWorkflow() {
       await visitCard.registerReady;
       const visitEntry = visitCard.querySelector(".pharmacy-selected").querySelector("details");
       assert.equal(visitEntry.open, true);
-      assert.equal(visitEntry.documentsForVisit, undefined);
+      root.append(visitCard);
+      model.patient = 17;
+      visitEntry.ontoggle();
+      assert.equal(visitEntry.querySelector(".visit-report-form"), null);
+      button(visitEntry, "報告書を開く").click();
+      const fromRecord = calls.pop();
+      assert.deepEqual([fromRecord.section, fromRecord.patient, fromRecord.workTarget.visit, fromRecord.workTarget.created],
+        ["reports", 17, 41, origin.created]);
+      visitCard.remove();
       const recordMenu = sandbox.pharmacyRegisterFlow(visitCard, 17, chartTurn, "records");
       assert.equal(active(recordMenu).textContent, "訪問記録");
       assert.ok(button(recordMenu, "報告書"));
@@ -913,15 +1302,22 @@ async function checkPharmacyWorkflow() {
         async () => ({records}), () => {});
       await card.registerReady;
       const selected = card.querySelector(".pharmacy-selected").querySelector("details");
-      assert.equal(selected.documentsForVisit, 41);
+      assert.match(content(selected.querySelector("summary")), /訪問番号 41 ・ 記録ID 9/);
+      assert.equal(selected.matchesWorkTarget({...unselected.workTarget, created: origin.created + 1}), false);
+      assert.equal(selected.matchesWorkTarget(unselected.workTarget), true);
       assert.equal(selected.open, true);
       assert.equal(card.querySelectorAll(".pharmacy-entry").length, 2);
       sandbox.documentOpener = () => null;
       button(flow, "報告書").click();
       assert.equal(calls.pop().section, "reports");
       const data = {kinds: {}, reports: [], recipient_limit: 50};
-      const draft = (id, created = origin.created) => sandbox.reportDraft(17, data, records, () => {},
-        {patient: 17, visit: id, created}).querySelector('[name="record_id"]');
+      const draft = (id, created = origin.created) => {
+        const target = {patient: 17, visit: id, created};
+        const visit = sandbox.visitReportSource(records, target);
+        return sandbox.visitReportForm(17, null, {
+          fixed: options => sandbox.fixedReportFields({...options, data, reload: () => {}}), source: {records, target, visit}})
+          .querySelector('[name="record_id"]');
+      };
       assert.equal(draft(41).value, "9");
       assert.equal(draft(41, origin.created + 1).value, "");
       assert.equal(draft(43).value, "");
@@ -1480,7 +1876,7 @@ async function checkOrderDraft() {
 async function checkOlderDispensingPrescriptions() {
   await withDispensingDraft(async h => {
     const skipped = Array.from({length: 20}, (_, i) => ({...h.rx(i + 30),
-      ...(i % 2 ? {voided_at: 1} : {lines: [{unreadable_direction: true}]})}));
+      ...(i % 2 ? {voided_at: 1} : i % 4 ? {unreadable_targets: ["instructions.1.targets"]} : {lines: [{unreadable_direction: true}]})}));
     let finish;
     h.page = offset => offset ? new Promise(resolve => {finish = resolve;}) :
       {items: skipped, more: true, history_revision: "40"};
@@ -1550,7 +1946,7 @@ async function checkChangeImpactDispensingRegression() {
   const {rxWorkspaceHarness} = require("../rx_support");
   const h = rxWorkspaceHarness({pharmacist: true});
   const savedTarget = sandbox.pharmacyDispensingTarget;
-  const savedOpen = sandbox.pharmacyOpenRegister;
+  const savedOpen = sandbox.openPatient;
   const opened = [], docs = [];
   const ref = {patient_id: 1, prescription_id: 23, version: 2, issued_on: "2026-11-20", institution: "合成医院"};
   const orderItem = {id: 8, version: 2, kind: "order", saved_version: 1, reasons: ["changed"], step: "set",
@@ -1559,7 +1955,7 @@ async function checkChangeImpactDispensingRegression() {
   document.body.append(panel);
   try {
     sandbox.pharmacyDispensingTarget = target => opened.push(target);
-    sandbox.pharmacyOpenRegister = (target, section) => docs.push([target.patient, section]);
+    sandbox.openPatient = (patient, options) => docs.push([patient, options]);
     h.answers["hc/pharmacy/change-impact"] = params => params.detail ? {
       ...ref, item: orderItem, detail: {
         saved: {...ref, version: 1, name: "合成薬旧"}, current: {...ref, name: "合成薬新"},
@@ -1576,17 +1972,30 @@ async function checkChangeImpactDispensingRegression() {
     assert.equal(opened[0].order, 8);
     assert.equal(opened[0].prescription, 23);
     button(panel, "この患者の文書を探す").onclick();
-    assert.deepEqual(docs, [[1, "documents"]]);
+    const pharmacy = vm.runInContext("hc.modules.pharmacy", sandbox);
+    pharmacy.openDocuments(1);
+    assert.equal(docs.length, 2);
+    for (const [patient, {tab, workTarget}] of docs) {
+      assert.deepEqual([patient, tab, workTarget.patient, workTarget.section], [1, "sheet", 1, "documents"]);
+      assert.equal(workTarget.period, undefined);
+      assert.equal(workTarget.current(), true);
+    }
+    h.model.scope = "mine";
+    h.model.scopeResolved = {patients: [2]};
+    assert.ok(docs.every(([, options]) => !options.workTarget.current()));
+    pharmacy.openDocuments(1);
+    assert.equal(docs.length, 2, "a patient outside the new scope cannot be opened");
     assert.deepEqual(h.posts, []);
   } finally {
     sandbox.pharmacyDispensingTarget = savedTarget;
-    sandbox.pharmacyOpenRegister = savedOpen;
+    sandbox.openPatient = savedOpen;
     panel.remove();
     h.restore();
   }
 }
 
 module.exports = [whenPharmacy(direct(checkDispensingBoard)), whenPharmacy(direct(checkRegistrationLink)),
-  ...[checkPharmacyWorkflow, checkSelectedVisit, checkOtherOrderVisit, checkResumeOrder, checkAuditDraft, checkOrderDraft,
-    checkSavedOrder, checkOlderDispensingPrescriptions, checkDispensingPageChanges, checkChangeImpactDispensingRegression]
+  ...[checkMissingInstructionTarget, checkInstructionPrescriptionVersion, checkEpisodeNavigation, checkPharmacyWorkflow,
+    checkSelectedVisit, checkOtherOrderVisit, checkResumeOrder, checkAuditDraft, checkOrderDraft, checkSavedOrder,
+    checkOlderDispensingPrescriptions, checkDispensingPageChanges, checkChangeImpactDispensingRegression]
     .map(check => whenPharmacy(collected(check.name, check)))];

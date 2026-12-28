@@ -72,6 +72,45 @@ def answers():
     return catalog, artifact
 
 
+class RenamedSiteBundleTest(unittest.TestCase):
+    def setUp(self):
+        self.catalog, self.artifact = answers()
+        self.artifact.update(size_in_bytes=100, digest="sha256:" + "a" * 64)
+        self.public = []
+
+    def api(self, path, *, allow_missing=False):
+        prefix = "repos/127yuta/machisoi/"
+        self.assertTrue(path.startswith(prefix), path)
+        if allow_missing:
+            self.public.append(path)
+        return self.catalog[path[len(prefix):]]
+
+    def test_reviewed_launch_uses_the_new_name_from_public_release_to_download(self):
+        self.assertEqual(bundle.POLICY["repository_id"], 1379530125)
+        self.assertEqual(bundle.POLICY["repository_owner_id"], 28248041)
+        receipt = bundle.verify_runs(self.api, **ARGS)
+        self.assertIn("repos/127yuta/machisoi/releases/tags/v1.5.2", self.public)
+        self.assertEqual(receipt["release"]["release_id"], 35)
+        self.assertEqual(receipt["artifact"]["id"], 703)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bundle.subprocess, "run") as run:
+            bundle.download(receipt["artifact"], Path(tmp) / "site.zip")
+            self.assertEqual(run.call_args.args[0], [
+                "gh", "api", "--hostname", "github.com", "repos/127yuta/machisoi/actions/artifacts/703/zip"])
+
+    def test_reject_mismatched_identity_and_archive_source(self):
+        run = self.catalog["actions/runs/53"]
+        for field in ("repository", "head_repository"):
+            for change in ({"full_name": "127yuta/hermes-mcs"}, {"full_name": "other/machisoi"},
+                           {"id": 1}, {"owner": {"id": 1}}):
+                with self.subTest(field=field, change=change), patch.dict(run[field], change), self.assertRaisesRegex(
+                        bundle.manual.Refused, "foreign workflow run"):
+                    bundle.verify_runs(self.api, **ARGS)
+        for change in ({"id": 51}, {"repository_id": 1}, {"head_repository_id": 1}, {"head_branch": "release/1.5.3"}):
+            with self.subTest(change=change), patch.dict(self.artifact["workflow_run"], change), self.assertRaisesRegex(
+                    bundle.manual.Refused, "unverified site archive"):
+                bundle.verify_runs(self.api, **ARGS)
+
+
 class LaunchTest(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())

@@ -4,7 +4,7 @@ import {closeSync, openSync, writeFileSync} from "node:fs";
 import {arch, cpus, platform, release, totalmem} from "node:os";
 import {chromium} from "playwright-core";
 import {board, contextOptions, exercise, observe} from "./exercise.mjs";
-import {navigateAndObserve, observeStartup} from "./measure_probe.mjs";
+import {navigateAndObserve, observeStartup, verifyIsolation} from "./measure_probe.mjs";
 import {resumeInfo, settings, trialProfile} from "./measure_profile.mjs";
 import {summarize, traffic} from "./measure_results.mjs";
 import {readSite, withStyle} from "./site.mjs";
@@ -50,7 +50,8 @@ async function runSession(profile, server, {site, values}, report, prior, trial,
       await demo.showMap();
       await demo.help();
     };
-    await context.addInitScript(observeStartup);
+    const workerURL = server.home + server.site.measurementWorker;
+    await context.addInitScript(observeStartup, workerURL);
     const cache = await cacheEvidence(context, page, server.home);
     const record = async (scenario, navigate) => {
       const from = server.entries.length, event = cache.length;
@@ -61,6 +62,7 @@ async function runSession(profile, server, {site, values}, report, prior, trial,
       report.samples.push({trial, scenario, ...row, traffic: counts});
       assert.equal(row.startup, "ready", scenario + " startup: " + row.startup);
       assert.equal(row.map, "ready", scenario + " map: " + row.map);
+      await verifyIsolation(page, workerURL, row);
       if (scenario === "ui-only") assert(row.uiDownloaded, "updated stylesheet transfer unconfirmed");
       assert([row.chatsMs, row.workerReadyMs, row.interactiveMs, row.mapMs].every(Number.isFinite),
         "startup observations incomplete");
@@ -106,7 +108,7 @@ export async function measureBrowser(values) {
   };
   const output = openSync(test.report, "wx", 0o600);
   try {
-    const server = await startServer(site, {port: prior?.port, basePath: values["base-path"]});
+    const server = await startServer(site, {port: prior?.port, basePath: values["base-path"], measureMemory: true});
     try {
       for (let trial = 1; trial <= test.trials; trial++) {
         const profile = trialProfile(test, server, prior);

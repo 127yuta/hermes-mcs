@@ -222,6 +222,8 @@ LLM_RUN_CODES = frozenset({
 # Read failures specific to the Local AI progress report.
 AI_PROGRESS_ERROR_CODES = frozenset({"chart_scope_unavailable", "empty_chart"})
 INGEST_ERROR_CODES = frozenset({"drain_schedule_invalid"})
+# A transaction rolled back before retrying locally. This is not a patient-summary quality verdict.
+CLOUD_ACCOUNTING_ERROR_CODES = frozenset({"cloud_local_restart_refused"})
 # Refusals when reading patient context do not change the vocabulary of generated summaries.
 PATIENT_VIEW_ERROR_CODES = frozenset({
     "bad_role", "patient_context_link_unverified", "patient_context_read_changed", "patient_context_scope_changed",
@@ -247,8 +249,9 @@ AUDIO_OPS_CODES = frozenset({
 })
 KNOWN_ERROR_CODES = (SHARED_ERROR_CODES | HOMECARE_ERROR_CODES | UPDATE_ERROR_CODES | LLM_OPERATION_CODES
                      | LLM_PLAN_CODES | LLM_TRANSITION_CODES | LLM_RUN_CODES | AI_PROGRESS_ERROR_CODES
-                     | INGEST_ERROR_CODES | PATIENT_VIEW_ERROR_CODES | AUDIO_OPS_CODES)
+                     | INGEST_ERROR_CODES | CLOUD_ACCOUNTING_ERROR_CODES | PATIENT_VIEW_ERROR_CODES | AUDIO_OPS_CODES)
 
 __all__ = ["KNOWN_ERROR_CODES", "SHARED_ERROR_CODES", "HOMECARE_ERROR_CODES", "UPDATE_ERROR_CODES",
            "LLM_OPERATION_CODES", "LLM_PLAN_CODES", "LLM_RUN_CODES", "LLM_TRANSITION_CODES",
-           "AI_PROGRESS_ERROR_CODES", "INGEST_ERROR_CODES", "PATIENT_VIEW_ERROR_CODES", "AUDIO_OPS_CODES"]
+           "AI_PROGRESS_ERROR_CODES", "INGEST_ERROR_CODES", "CLOUD_ACCOUNTING_ERROR_CODES", "PATIENT_VIEW_ERROR_CODES",
+           "AUDIO_OPS_CODES"]

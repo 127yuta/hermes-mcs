@@ -120,6 +120,12 @@ function rxImpactDocument(area, item, detail, patient, current, reload) {
     area.append(el("p", "訪問記録" + chart.record_id + "・第" + chart.version + "版　薬歴への転記　" + status, "hc-note"));
   }
   area.append(documentPaper(doc));
+  if (doc.kind === "pharmacy.visit_report") {
+    const allowed = documentIntent(patient);
+    area.append(el("button", "この宛先の報告書を開く", "button", {type: "button", onclick: () =>
+      area.isConnected && current() && allowed() && openVisitReportPage(patient, doc.visit_id, doc)}));
+    return;
+  }
   const changed = el("button", "変更後の一覧を確認", "button", {type: "button", hidden: true, onclick: reload});
   const edit = pharmacyReadPanel(patient, "この宛先の現在の文書を開く", () =>
     documentEditor(doc.document_id, {patientId: patient, ...documentTarget(doc), onChanged: () => {

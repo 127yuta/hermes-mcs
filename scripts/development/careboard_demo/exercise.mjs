@@ -8,6 +8,11 @@ const since = {search: "v1.5.2", weekday: "v1.5.2", narrowNavigation: "v1.5.2", 
 const number = tag => tag.slice(1).split(".").reduce((total, part) => total * 1000 + Number(part), 0);
 export const shows = (feature, tag) => tag === "HEAD" || number(tag) >= number(since[feature]);
 
+// The compact bar shows MCS. The visually hidden チャット can add a space to the accessible name.
+export const chatLabels = release => shows("mcsChat", release)
+  ? {button: /^MCS ?チャット$/, heading: "MCSチャット"}
+  : {button: /^チャット$/, heading: "チャット"};
+
 const entered = {name: "見本 つばさ", phone: "000-0000-0000", memo: "見本の訪問メモ", clinic: "見本外来クリニック"};
 export const contextOptions = {viewport: {width: 1366, height: 850}, locale: "ja-JP", timezoneId: "Asia/Tokyo", serviceWorkers: "block"};
 const narrow = {width: 390, height: 844};
@@ -214,21 +219,33 @@ export function board(page, version, release = version.tag) {
       await control("hint").filter({hasText: index + " / 5"}).waitFor();
       assert(await fits(), "the guide is wider than the phone");
     };
-    await advance("course", 1);
     const source = page.locator("#detail .post").filter({hasText: "次の訪問で朝の薬の残り"}).first();
-    await source.waitFor();
-    assert(await control("next").evaluate(node => node === document.activeElement), "lost keyboard focus on the first step");
+    const openPost = async () => {
+      await advance("course", 1);
+      await source.waitFor();
+      assert(await control("next").evaluate(node => node === document.activeElement), "lost keyboard focus on the first step");
+    };
+    const resumePost = async () => {
+      await page.locator("#demo-help:focus").waitFor();
+      await page.keyboard.press("Enter");
+      await control("course").filter({hasText: "再開する（1 / 5）"}).waitFor();
+      await openPost();
+    };
+    await openPost();
+    await page.keyboard.press("Escape");
+    await control("guide").waitFor({state: "hidden"});
+    await resumePost();
     // WebKit on macOS uses Option-Tab to include buttons in keyboard navigation.
     const macWebKit = process.platform === "darwin" && page.context().browser()?.browserType().name() === "webkit";
     await page.keyboard.press(macWebKit ? "Alt+Tab" : "Tab");
     assert(await control("pause").evaluate(node => node === document.activeElement), "cannot reach the pause button");
     await page.keyboard.press("Enter");
     await control("guide").waitFor({state: "hidden"});
-    if (await page.locator('#detail[aria-modal="true"]').count()) await page.keyboard.press("Escape");
-    await page.locator("#demo-help:focus").waitFor();
-    await page.keyboard.press("Enter");
-    await control("course").filter({hasText: "再開する（1 / 5）"}).waitFor();
-    await advance("course", 1);
+    if (await page.locator('#detail[aria-modal="true"]').count()) {
+      await page.locator("#close-detail:focus").waitFor();
+      await page.keyboard.press("Escape");
+    }
+    await resumePost();
     await page.locator("#detail button").filter({hasText: "添付・記録の状態"}).first().click();
     await page.locator("#message-info").waitFor({state: "hidden"});
     assert(await control("guide").isVisible(), "folding the post details stopped the guide");
@@ -532,9 +549,9 @@ export function board(page, version, release = version.tag) {
       const checkFits = async label => {
         assert(await fits(), `${label} is wider than the phone`);
       };
-      const mcsChat = shows("mcsChat", release);
-      await nav.getByRole("button", {name: mcsChat ? /^MCSチャット/ : /^チャット/}).click();
-      await page.getByRole("heading", {name: mcsChat ? "MCSチャット" : "チャット", exact: true}).waitFor();
+      const chat = chatLabels(release);
+      await nav.getByRole("button", {name: chat.button}).click();
+      await page.getByRole("heading", {name: chat.heading, exact: true}).waitFor();
       await checkFits("chats");
       await chatColumns();
       await checkFits("chats after resizing");

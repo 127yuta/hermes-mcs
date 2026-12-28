@@ -8,8 +8,14 @@ const RX_ROW_ACTIONS = [];
 const RX_PREP = {};
 // Row menu item: {keys, label, disabled(row, grid), run(row, grid)}.
 function rxRowAction(action) {RX_ROW_ACTIONS.push(action);}
-// Preparation hooks: init(grid, unmark), cell(row, grid), legend(node, grid, changes).
+// Preparation hooks: init(grid, unmark), cell(row, grid), legend(node, grid, changes, numbers).
 function rxPrepHooks(hooks) {Object.assign(RX_PREP, hooks);}
+
+// Only mixtures kept in the review have a current number. Keep the original ID for editing and undo.
+function rxMixLabel(original, numbers) {
+  const current = numbers.get(original);
+  return current ? `混合${current}` : `元の混合${original}`;
+}
 
 function rxShown(node, root) {
   for (let at = node; at && at !== root; at = at.parentNode) if (at.hidden) return false;
@@ -236,6 +242,19 @@ function rxGrid(record, options = {}) {
   grid.rows = allRows;
   grid.rowsOf = rowsOf;
   grid.rpOf = row => row.closest(".rx-rp");
+  // Group the same deduplicated fields used for registration. Header and
+  // preparation controls outside the drug table do not belong to a single Rp.
+  const requiredByRp = new Map(), requiredInputs = new Set();
+  grid.refreshHeads = issues => {
+    requiredByRp.clear();
+    requiredInputs.clear();
+    for (const {input} of issues) {
+      const rp = grid.rpOf(input);
+      if (rp) requiredByRp.set(rp, (requiredByRp.get(rp) || 0) + 1);
+      else requiredInputs.add(input);
+    }
+    for (const rp of rps()) rp.refreshHead();
+  };
   grid.prep = prep;
   const notify = () => {draw(); options.changed?.();};
   grid.changed = notify;
@@ -317,7 +336,7 @@ function rxGrid(record, options = {}) {
     }
     return {changes, numbers};
   };
-  function drawPrep(row, changes) {
+  function drawPrep(row, {changes, numbers}) {
     const cell = row.parts.prep;
     if (RX_PREP.cell) {RX_PREP.cell(row, grid); return;}
     const marks = [];
@@ -326,13 +345,13 @@ function rxGrid(record, options = {}) {
     }
     if (Number.isInteger(row.line.mix_no)) {
       const changed = changes.has(row.line.mix_no);
-      marks.push(chip(`混合${row.line.mix_no}${changed ? " 要確認" : ""}`, changed ? "warn" : "muted"));
+      marks.push(chip(rxMixLabel(row.line.mix_no, numbers) + (changed ? " 要確認" : ""), changed ? "warn" : "muted"));
     }
     if (row.line.pack_exclusion) marks.push(chip(`包外（${RX_PACK_EXCLUSIONS[row.line.pack_exclusion] || "その他"}）`, "muted"));
     cell.replaceChildren(...marks);
   }
-  function drawLegend(changes) {
-    RX_PREP.legend?.(legend, grid, changes);
+  function drawLegend({changes, numbers}) {
+    RX_PREP.legend?.(legend, grid, changes, numbers);
   }
   function draw() {
     const list = rps();
@@ -358,9 +377,9 @@ function rxGrid(record, options = {}) {
     for (const rp of list) rp.refreshHead();
   }
   function drawPreparation() {
-    const {changes} = grid.mixPlan();
-    for (const row of allRows()) drawPrep(row, changes);
-    drawLegend(changes);
+    const plan = grid.mixPlan();
+    for (const row of allRows()) drawPrep(row, plan);
+    drawLegend(plan);
   }
   grid.full = () => allRows().length >= RX_MAX_LINES;
 
@@ -525,7 +544,6 @@ function rxGrid(record, options = {}) {
       if (!rp.number) {rpHead.hidden = true; return;}
       rpHead.hidden = false;
       const drugs = rowsOf(rp);
-      const namedDrugs = drugs.filter(row => row.inputs.drug_name.value.trim());
       const title = "剤" + rp.number + "・" + drugs.length + "薬";
       const flags = [];
       for (const item of directions.direction().supplements || []) {
@@ -536,30 +554,7 @@ function rxGrid(record, options = {}) {
       if (drugs.some(row => row.line.pack_exclusion)) flags.push("包外あり");
       if (drugs.some(row => row.line.mix_no)) flags.push("混合あり");
       for (const extra of grid.instructionSummaryForRp?.(rp) || []) flags.push(extra);
-      let missing = 0;
-      for (const row of drugs) {
-        const {drug_name, code_system, drug_code, amount, unit, potency} = row.inputs;
-        if (grid.needsName(row)) missing++;
-        if (!drug_name.value.trim()) continue;
-        if (!row.manualEntry() && (!code_system.value || !drug_code.value.trim())) missing++;
-        else {
-          if (!code_system.value) missing++;
-          if (!drug_code.value.trim()) missing++;
-        }
-        if (!amount.value.trim()) missing++;
-        if (!unit.value.trim()) missing++;
-        if (!potency.value) missing++;
-        if (row.amountCheck) missing++;
-        missing += row.doseProblems().length;
-      }
-      if (namedDrugs.length) {
-        if (!form.value) missing++;
-        if (!directions.direction().code) missing++;
-        if (form.value === "1" && !days.value) missing++;
-        if (form.value === "2" && !times.value) missing++;
-        if (rp.pendingInstructions?.()) missing++;
-      }
-      missing += grid.instructionUnconfirmedForRp?.(rp) || 0;
+      const missing = (requiredByRp.get(rp) || 0) + (grid.instructionUnconfirmedForRp?.(rp, requiredInputs) || 0);
       const summary = [usage.value.trim() || RX_EP_FORMS[form.value] || "用法未入力",
         days.value && days.value + "日", times.value && times.value + "回分"].filter(Boolean).join("　");
       const key = JSON.stringify([title, summary, flags, missing]);
@@ -815,12 +810,16 @@ function rxGrid(record, options = {}) {
     for (const rp of rps()) removeRp(rp);
     const numbers = rpNumbers?.length === lines.length ? rpNumbers : rxRpNumbers(lines);
     const byRp = new Map();
-    lines.forEach((line, index) => {
-      const number = numbers[index];
+    numbers.forEach((number, index) => {
       if (!byRp.has(number)) byRp.set(number, []);
-      byRp.get(number).push(line);
+      byRp.get(number).push(index);
     });
-    const bodies = [...byRp.values()].map(group => rpBody(group));
+    const bodies = [...byRp.values()].map(indices => {
+      const body = rpBody(indices.map(i => lines[i]));
+      // Moves, undo and draft recovery reuse the row node. An inserted row has no source.
+      rowsOf(body).forEach((row, i) => {row.loadedPosition = indices[i] + 1;});
+      return body;
+    });
     for (const body of bodies) fresh.before(body);
     if (!bodies.length) fresh.before(rpBody([]));
     const rows = allRows(), keys = rows.map(row => row.dataset.key);
@@ -916,7 +915,7 @@ function rxGrid(record, options = {}) {
       }
       if (Number.isInteger(row.line.mix_no)) {
         const changed = grid.mixPlan().changes.get(row.line.mix_no);
-        if (changed) notes.push(`混合${row.line.mix_no} ${changed.reason}`);
+        if (changed) notes.push(`元の混合${row.line.mix_no} ${changed.reason}`);
       }
       if (row.line.pack_exclusion) {
         notes.push(`包外（${RX_PACK_EXCLUSIONS[row.line.pack_exclusion] || "その他"}）`);
@@ -1051,7 +1050,7 @@ function rxGrid(record, options = {}) {
   };
 
   // ---- Saving: lines with their rp numbers, and the groups and mixes resolved to positions.
-  grid.collect = ({changes, numbers} = grid.mixPlan()) => {
+  grid.collect = ({changes, numbers} = grid.mixPlan(), sourceRows) => {
     const lines = [], keys = [];
     let number = 0;
     for (const rp of rps()) {
@@ -1063,6 +1062,7 @@ function rxGrid(record, options = {}) {
         const own = rxDrugValues(row);
         lines.push({...own, ...shared, rp_no: number});
         keys.push(row.dataset.key);
+        sourceRows?.push(row.loadedPosition ?? null);
       }
     }
     const prep_groups = [];
@@ -1337,7 +1337,11 @@ function rxTablePages(form, grid, controls) {
     } else if (wanted && upper > lower) {
       const top = port.getBoundingClientRect().top + port.clientTop + head;
       const box = target.getBoundingClientRect();
-      if (box.top < top) port.scrollTop -= top - box.top;
+      // After reflow the notice above the quantity may be partly outside the page.
+      // Keep both in view only when the focused field will still fit.
+      const notice = wanted.querySelector(".rx-c-name")?.querySelector(".rx-diff")?.getBoundingClientRect();
+      const start = notice && notice.top < box.top && box.bottom - notice.top <= room ? notice.top : box.top;
+      if (start < top) port.scrollTop -= Math.ceil(top - start);
       else if (box.bottom > top + room) port.scrollTop += box.bottom - top - room;
       align();
     }

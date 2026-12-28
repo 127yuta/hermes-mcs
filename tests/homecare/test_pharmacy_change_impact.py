@@ -7,6 +7,7 @@ import homecare_api
 import homecare_links
 import homecare_testkit as kit
 import pharmacy_change_impact as impact
+import pharmacy_dispensing as dispensing
 import pharmacy_prescriptions as rx
 from rx_testkit import line
 
@@ -39,8 +40,8 @@ def case(tmp_path):
     db.close()
 
 
-def _order(write, key):
-    order = write("dispensing.create", prescription=key, expected_version=1)
+def _order(write, key, version=1):
+    order = write("dispensing.create", prescription=key, expected_version=version)
     return write("dispensing.step", id=order["order_id"], step="input", action="done", expected_version=order["version"])
 
 
@@ -50,23 +51,62 @@ def _proposal(write, patient, key):
                  "rationale": "合成の検討"})["inquiry_id"]
 
 
+def _record_use_and_reflection(write, patient, key, version):
+    drug = _lines()[0]
+    left = write("residual.save", values={"patient_id": patient, "drug_name": drug["drug_name"], "quantity": 14,
+                "unit": "錠", "reuse": True, "code_system": drug["code_system"], "drug_code": drug["drug_code"]})
+    write("residual.use", item_key=left["item_key"], expected_version=1, prescription=key,
+          prescription_version=version, used_quantity=2)
+    inquiry = _proposal(write, patient, key)
+    write("inquiry.send", id=inquiry, expected_version=1, sent_at=DAY + "T10:00")
+    write("inquiry.answer", id=inquiry, expected_version=2, answered_at=DAY + "T11:00", answer="1剤だけ変更",
+          answer_source="合成の電話")
+    write("inquiry.resolve", id=inquiry, expected_version=3, status="partial", reflected_prescription_id=key,
+          prescription_version=version, reflected_scope="合成薬A錠5mgのみ")
+
+
+def test_legacy_paper_order_keeps_its_working_edition_and_never_substitutes_current(case, monkeypatch):
+    from test_pharmacy_work_instructions import _legacy_digest
+
+    db, actor, patient, key, _, write, read = case
+
+    def revise(version, split, expiry):
+        values = {"paper_origin": {"split": {"total": 3, "current": split}, "expires_on": expiry}}
+        draft = rx.draft(db, values, prescription_id=key, expected_version=version)
+        return rx.update(db, key, values, actor=actor, expected_version=version, expected_digest=draft["digest"])
+
+    working = revise(1, 1, "2026-12-16")
+    with monkeypatch.context() as previous:
+        previous.setattr(dispensing, "content_digest", _legacy_digest)
+        order = _order(write, key, working["version"])
+        _record_use_and_reflection(write, patient, key, working["version"])
+
+    def detail(version, group):
+        result = read(version)
+        assert {row["kind"] for row in result["items"]} == {"order", "inquiry", "residual"}
+        assert all(row["group"] == group for row in result["items"])
+        return read(version, detail="order", id=order["order_id"], revision=result["revision"])["detail"]
+
+    assert detail(2, "history")["saved"] == working
+    expiry = revise(2, 1, "2026-12-17")
+    same = detail(3, "history")
+    assert same["saved"] == working and same["current"] == expiry
+    corrected = revise(3, 2, "2026-12-17")
+    changed = detail(4, "review")
+    assert changed["saved"] == working and changed["current"] == corrected
+    assert changed["order"]["stale"] and changed["order"]["content_version"] == working["version"]
+    for history in ({}, {2: corrected}, {2: {**working, "paper_origin": corrected["paper_origin"]}}):
+        monkeypatch.setattr(impact, "archived_prescriptions", lambda *args, history=history: history)
+        assert detail(4, "review")["saved"] is None
+
+
 def test_only_referenced_orders_lines_and_partial_inquiry_follow_the_change(case):
     db, actor, patient, key, _, write, read = case
     assert read()["items"] == []
     order = _order(write, key)
     other = rx.create(db, {"patient_id": patient, "issued_on": DAY, "institution": "別の合成医院", "lines": _lines()}, actor=actor)
     _order(write, other["prescription_id"])
-    drug = _lines()[0]
-    left = write("residual.save", values={"patient_id": patient, "drug_name": drug["drug_name"], "quantity": 14,
-                "unit": "錠", "reuse": True, "code_system": drug["code_system"], "drug_code": drug["drug_code"]})
-    write("residual.use", item_key=left["item_key"], expected_version=1, prescription=key,
-          prescription_version=1, used_quantity=2)
-    inquiry = _proposal(write, patient, key)
-    write("inquiry.send", id=inquiry, expected_version=1, sent_at=DAY + "T10:00")
-    write("inquiry.answer", id=inquiry, expected_version=2, answered_at=DAY + "T11:00", answer="1剤だけ変更",
-          answer_source="合成の電話")
-    write("inquiry.resolve", id=inquiry, expected_version=3, status="partial", reflected_prescription_id=key,
-          prescription_version=1, reflected_scope="合成薬A錠5mgのみ")
+    _record_use_and_reflection(write, patient, key, 1)
     rx.confirm_periods(db, key, expected_version=1, actor=actor, registry=kit.REGISTRY)
     confirmed = read(2)
     assert confirmed["origin"]["kind"] == "confirm-periods"

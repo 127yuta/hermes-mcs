@@ -1328,7 +1328,10 @@ function navButton(definition) {
   const button = el("button");
   button.type = "button"; button.screenKey = definition.key;
   if (definition.key === "collab") button.classList.add("nav-collab");
-  button.append(icon(primaryIcons[definition.key] || "notes"), el("span", definition.label.replace("・", "・\u200b"), "nav-label"));
+  const label = definition.key === "chats" && definition.label.startsWith("MCS")
+    ? el("span", "MCS", "nav-label", el("span", definition.label.slice(3), "nav-label-suffix"))
+    : el("span", definition.label.replace("・", "・\u200b"), "nav-label");
+  button.append(icon(primaryIcons[definition.key] || "notes"), label);
   const badge = navBadge(definition.key);
   if (badge) button.append(badge);
   button.onclick = () => openMenuScreen(definition.key, definition.key === "patients" && hc.enabled ? {directory: true} : {});
@@ -1390,6 +1393,28 @@ function renderScreenNav() {
   markMode(hc.mode);
   if (!hc.navLoaded) refreshNavBadges();
 }
+
+// The session, not a setting alone, decides which screens this login can open.
+hcNav.syncSummaryAvailability = function(enabled) {
+  const visible = Boolean(hc.summary);
+  hc.summary = enabled;
+  if (visible === Boolean(enabled)) return;
+  if (!hc.enabled) $("hc-tools").hidden = !enabled;
+  if (!enabled && hc.mode === "summary") {
+    setScreen("chats");
+    return;
+  }
+  const bar = $("hc-modes"), focus = document.activeElement;
+  const key = bar.contains(focus) && focus?.screenKey;
+  const open = bar.querySelector(".nav-other")?.open;
+  renderScreenNav();
+  const other = bar.querySelector(".nav-other");
+  if (other && open) other.open = true;
+  if (key) {
+    const target = [...bar.querySelectorAll("button")].find(item => item.screenKey === key);
+    (target || other?.querySelector("summary"))?.focus({preventScroll: true});
+  }
+};
 
 function accountDisplayName() {
   if (hc.user?.name) return hc.user.name;
@@ -1625,10 +1650,11 @@ hcNav.renderNavBadges = function(key = null) {
   }
 };
 
-let scopeRequest = 0, facilityOptionsRevision = 0;
-function scopeNote(text = "", quiet = false) {
+let facilityOptionsRevision = 0;
+function scopeNote(text = "", {quiet = false, withRooms = false} = {}) {
   const note = $("scope-outside");
   note.textContent = text;
+  note.classList.toggle("scope-with-rooms", withRooms);
   if (quiet) note.dataset.quiet = "1"; else delete note.dataset.quiet;
   note.hidden = !text;
 }
@@ -1722,10 +1748,19 @@ hcNav.scopeLeavePending = function(control) {
 };
 // Resolve before changing the displayed scope. A late lookup or a failed read
 // cannot relabel a previous list. The outside count is advisory and never blocks navigation.
-hcNav.applyScope = async function(scope, {initial = false, fromPicker = false} = {}) {
+hcNav.applyScope = async function(scope, options) {
+  const request = ++scopeRequest;
+  try {
+    return await resolveScopeRequest(request, scope, options);
+  } finally {
+    // Closing an older lookup must not unlock links during the newer one.
+    if (request === scopeRequest) settledScopeRequest = request;
+  }
+};
+async function resolveScopeRequest(request, scope, {initial = false, fromPicker = false} = {}) {
   // The picker can return to the displayed scope while a previous lookup is still pending.
   const changing = !initial && (fromPicker || scope !== hc.scope);
-  const request = ++scopeRequest, assignments = assignmentRead, select = $("hc-scope");
+  const assignments = assignmentRead, select = $("hc-scope");
   let resolved = null;
   if (scope !== "all") {
     scopeNote("切り替え中です。表示は変更前の範囲です。");
@@ -1814,8 +1849,8 @@ function showOutsideUrgent(data) {
   }
   // The two source rooms of one channel may both be incomplete.
   const note = incomplete ? `（MCSの投稿に未取得がある部屋 ${incomplete}件）` : "";
-  if (!urgent && incomplete) return scopeNote("範囲外の緊急は未確定" + note);
-  scopeNote(`範囲外の緊急 ${urgent}件` + note, !urgent);
+  const count = !urgent && incomplete ? "範囲外の緊急は未確定" : `範囲外の緊急 ${urgent}件`;
+  scopeNote(count + note, {quiet: !urgent && !incomplete, withRooms: !!incomplete});
 }
 // A selection belongs to a specific pair. Switching the room requires a fresh decision.
 function linkChoice(row, onChange) {
@@ -2497,7 +2532,7 @@ hcNav.setScreen = function(key, options = {}) {
   if (view === "mcs" || key === "chats") hc.page = null;
   const shown = definition.show({...options, project});
   // Move out of the closing menu once navigation is allowed. A late read must not steal focus.
-  if (options.focusHeading) $("patient-name").focus({preventScroll: true});
+  if (options.focusHeading) focusScreenHeading();
   // A unified directory is independent of the explicit room verified by openRoomTarget.
   // A linked action must run as soon as that room opens, before a later action can replace it.
   // In an MCS-only list the list read itself selects the room, so it must still finish first.

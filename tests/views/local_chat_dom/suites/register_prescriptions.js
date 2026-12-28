@@ -643,8 +643,12 @@ async function checkRxMobileGate() {
     assert.ok(document.activeElement === date);
     date.value = "2026-10-20";
     adder.onclick();
-    assert.ok(area.hidden);
+    const resume = button(section, "手入力に戻る");
+    assert.ok(area.hidden && adder.hidden && resume && document.activeElement === resume);
     adder.onclick();
+    assert.ok(area.hidden, "the hidden toolbar action cannot reopen a folded entry");
+    resume.click();
+    assert.ok(!area.hidden && !adder.hidden);
     assert.ok(document.activeElement === workspace.grid.rows()[0].inputs.drug_name);
     assert.equal(workspace.querySelector('[name="issued_on"]').value, "2026-10-20");
     h.run("trackEditor")(area.querySelector("form"), false);
@@ -1063,6 +1067,107 @@ async function checkPharmacyStateControls() {
   } finally {h.restore();}
 }
 
+async function checkContactDeliveryReviewedVersion() {
+  const h = rxWorkspaceHarness(), realNow = h.run("Date.now");
+  try {
+    h.run("Date.now = () => Date.UTC(2026, 6, 9, 15, 5)"); // 日本時間の7月10日 0:05
+    const doc = {doc_kind: "pharmacy.emergency_contact_doc", status: "redelivery_candidate", level: "confirm",
+      label: "合成の渡し直し候補", current_version: 2, delivered_version: 1};
+    const read = async kind => kind.endsWith("/enrollment")
+      ? {record: {patient_id: 1, status: "active"}, contact_document: doc} : {record: null, items: [], more: false};
+    h.writes["delivered-document.record"] = ({values}) => ({ok: true, data: {record: {...values, delivery_id: 1}}});
+    const screens = [
+      ["新しい版の渡し直しを記録", () => h.run("contactDocumentSection")(1, doc, () => {})],
+      ["連絡先文書の渡し直しを記録", () => h.run("planContactDeliveryStatus")(1, doc, () => {})],
+      ["渡し直しを記録", () => h.run("coopPatientSection")(1, () => true, read)],
+    ];
+    for (const [label, open] of screens) {
+      const version = doc.current_version, section = open();
+      document.body.append(section);
+      await section.registerReady;
+      h.review(({fields, collect}) => {
+        assert.equal(fields.find(([key]) => key === "記録される版")[1], `第${version}版`);
+        doc.current_version++;  // 確認中に連絡先が変わっても、表示した版で交付を記録する。
+        return collect ? collect() : true;
+      });
+      await button(section, label).onclick();
+      await settle();
+      section.remove();
+      assert.equal(h.posts.length, 1);
+      const [path, {values}] = h.posts.pop();
+      assert.equal(path, "api/hc/delivered-document.record");
+      assert.equal(values.patient_id, 1);
+      assert.equal(values.doc_kind, doc.doc_kind);
+      assert.equal(values.template_version, version);
+      assert.equal(values.delivered_on, "2026-07-10");
+    }
+    Object.assign(doc, {current_version: 0, status: "version_unknown", delivered_version: 4, delivered_on: "2026-07-09",
+      recipient: "合成の受取人", label: "連絡先の版を確認できません。事業所設定で版番号を確認してください。"});
+    const reviewed = h.reviews.length;
+    for (const [, open] of screens) {
+      const section = open();
+      document.body.append(section);
+      await section.registerReady;
+      const record = button(section, section.querySelector(".coop-contact-delivery") ? "交付を記録" : "連絡先文書の交付を記録");
+      assert.equal(record.disabled, true);
+      assert.match(content(section), /版を確認できません/);
+      assert.doesNotMatch(content(section), /第1版|合成の受取人/);
+      if (section.classList.contains("contact-doc-section")) {
+        assert.match(content(section), /交付時の版[\s\S]*第4版/);
+        assert.equal(section.querySelector("details"), null);
+      }
+      await record.onclick();
+      section.remove();
+    }
+    assert.equal(h.reviews.length, reviewed);
+    assert.equal(h.posts.length, 0);
+  } finally {sandbox.__realNow = realNow; h.run("Date.now = __realNow; delete globalThis.__realNow"); h.restore();}
+}
+
+async function checkContactDraftVersion() {
+  const h = rxWorkspaceHarness(), show = h.run("contactDocumentSection");
+  const doc = {doc_kind: "pharmacy.emergency_contact_doc", current_version: 3, label: "合成の文書"};
+  const label = "連絡先文書の交付を記録";
+  try {
+    h.writes["delivered-document.record"] = ({values}) => ({ok: true, data: {record: {...values, delivery_id: 1}}});
+    const missing = show(1, {...doc, current_version: undefined}, () => {});
+    assert.equal(button(missing, label).disabled, true);
+    assert.match(content(missing), /連絡先の版を確認できません/);
+    for (const version of [4, undefined, "3", null, 3]) {
+      let resolve, refreshed = 0;
+      h.answers["hc/pharmacy/contact-document-draft"] = () => new Promise(done => {resolve = done;});
+      const section = show(1, doc, () => {refreshed++;});
+      document.body.append(section);
+      const details = section.querySelector("details"), record = button(section, label);
+      details.open = true;
+      const loading = details.ontoggle();
+      assert.equal(record.disabled, true);
+      await record.onclick();
+      assert.equal(h.reviews.length, 0);
+      resolve(version === null ? Promise.reject(new Error("合成の取得失敗")) :
+        {draft: {doc_kind: doc.doc_kind, template_version: version, office_name: "合成事業所"}});
+      await loading;
+      if (version === 3) {
+        assert.match(content(details), /下書きの版[\s\S]*第3版[\s\S]*合成事業所/);
+        assert.equal(record.disabled, false);
+        await record.onclick();
+        assert.equal(h.posts[0][1].values.template_version, 3);
+      } else {
+        if (version === 4) assert.match(content(details), /下書きの版[\s\S]*第4版/);
+        assert.doesNotMatch(content(details), /合成事業所/);
+        details.open = false;
+        await details.ontoggle();
+        assert.equal(record.disabled, true);
+        await record.onclick();
+        assert.equal(h.posts.length, 0);
+        button(section, "画面を更新する").onclick();
+        assert.equal(refreshed, 1);
+      }
+      section.remove();
+    }
+  } finally {h.restore();}
+}
+
 async function checkPharmacyRulesDom() {
   const run = code => vm.runInContext(code, sandbox);
   const savedApi = sandbox.api, savedFetch = sandbox.fetch, savedReview = sandbox.reviewAction;
@@ -1081,7 +1186,7 @@ async function checkPharmacyRulesDom() {
     posts.push([path, JSON.parse(init.body)]);
     return reply({record: {delivery_id: 1, confirmation_id: 1, version: 1}});
   };
-  sandbox.api = async (kind) => {
+  sandbox.api = async (kind, params) => {
     if (kind === "hc/pharmacy/requirements") {
       return {requirements: {
         patient_id: 1, month: "2026-07", monthly_count: 1,
@@ -1113,20 +1218,28 @@ async function checkPharmacyRulesDom() {
       }};
     }
     if (kind === "hc/pharmacy/facility-standards") {
+      assert.equal(params.layout, "separate");
+      assert.equal(params.end, "2027-03-31");
+      const group = {group: "homecare_system_2", label: "在宅薬学総合体制加算2", reference_status: "verified",
+        since: "2026-06-01", source: "令和8年 保医発0305第8号 第95"};
+      const rule = {unit: "回", threshold_operator: ">=", reference_period: "届出時は直近1年間。", note: "オンラインを除きます。"};
       return {standards: {
         period: {start: "2026-04-01", end: "2027-03-31"},
-        note: "台帳の記録から数えた目安です。レセコンの算定回数と差が出ることがあります。届出や算定の可否は事業所が確認します。",
-        groups: [{
-          group: "homecare_system_1", label: "在宅薬学総合体制加算1（目安）",
-          items: [
-            {label: "訪問薬剤管理指導の実績（年）", counted: 12, threshold: 48, difference: -36, unit: "回",
-              ratio_percent: null, min_ratio_percent: null, status: "counted", status_label: "台帳から集計",
-              record_kind_label: "実施済みの薬局訪問", same_day_note: "同日重複訪問はありません", source: "令和8年度改定概要"},
-            {label: "医療用麻薬の指導実績（年）", counted: null, threshold: 10, difference: null, unit: "回",
-              ratio_percent: null, min_ratio_percent: null, status: "not_recorded", status_label: "台帳に記録がありません",
-              record_kind_label: "台帳に記録の種類なし", same_day_note: "", source: "令和8年度改定概要"},
-          ],
-        }],
+        note: "レセコンの算定回数や制度上の対象を確認できないため、基準との差は出していません。",
+        ledger_rows: [{label: "実施した訪問・オンライン指導", counted: 12, unit: "件"},
+          {label: "出欠未定の会議", counted: 0, unit: "件"}, {label: "提供済みの訪問報告書", counted: null, unit: "通"}],
+        groups: [
+          {group: "homecare_system_1", label: "在宅薬学総合体制加算1", reference_status: "verified",
+            since: group.since, source: group.source, items: [{...rule, label: "訪問指導等の算定回数", threshold: 48, difference: -36}]},
+          {...group, items: [
+            // 旧応答の割合は境界の前後でも丸めて比較に使わない。
+            {...rule, label: "訪問指導等（ア）", threshold: 240, min_ratio_percent: 20, ratio_operator: ">", ratio_percent: 19.99},
+            {...rule, label: "訪問指導等（イ）", threshold: 480, min_ratio_percent: 10, ratio_operator: ">", ratio_percent: 10.01},
+            {...rule, label: "麻薬管理指導等の加算", threshold: 10, status: "not_recorded"},
+          ]},
+          {label: "地域連携薬局", reference_status: "not_effective", planned_effective_on: "2027-05-20",
+            source: "医薬発0630第1号", items: [{...rule, label: "報告・連絡", threshold: 60}]},
+        ],
       }};
     }
     return {};
@@ -1155,9 +1268,26 @@ async function checkPharmacyRulesDom() {
     await settle();
     const statsText = content(statsCard);
     assert.match(statsText, /体制基準に関わる年間実績（目安）/);
-    assert.match(statsText, /レセコンの算定回数と差が出ることがあります/);
-    assert.match(statsText, /12回[\s\S]*48回以上[\s\S]*-36回/);
-    assert.match(statsText, /台帳に記録がありません/);
+    assert.match(statsText, /レセコンの算定回数[\s\S]*基準との差は出していません/);
+    assert.match(statsText, /台帳から数えた件数[\s\S]*12件[\s\S]*0件[\s\S]*台帳に記録がありません/);
+    assert.match(statsText, /2026-06-01適用[\s\S]*第95[\s\S]*48回以上[\s\S]*届出時は直近1年間/);
+    assert.match(statsText, /240回以上 かつ 20%超[\s\S]*480回以上 かつ 10%超/);
+    assert.match(statsText, /麻薬管理指導等の加算は台帳に記録がありません/);
+    assert.match(statsText, /2027-05-20施行[\s\S]*施行前/);
+    assert.doesNotMatch(statsText, /%以上|19\.99%|10\.01%|-36回|60回以上|null|undefined/);
+    const unknown = run('facilityReference({label: "過去年", reference_status: "unverified", items: []})');
+    assert.match(unknown.map(node => content(node)).join(""), /この期間の基準は未確認/);
+    // 使用中の基準日より前の応答は、後から届いても表示に戻さない。
+    let release;
+    sandbox.api = () => new Promise(resolve => {release = resolve;});
+    const reload = button(statsCard, "12か月を集計");
+    const pending = reload.onclick();
+    sandbox.api = async () => ({standards: {period: {start: "2024-06-01", end: "2025-05-31"},
+      note: "新たに選んだ期間", ledger_rows: [], groups: []}});
+    await reload.onclick();
+    release({});
+    await pending;
+    assert.match(content(statsCard), /新たに選んだ期間/);
     statsCard.remove();
   } finally {
     sandbox.api = savedApi; sandbox.fetch = savedFetch; sandbox.reviewAction = savedReview;
@@ -1176,6 +1306,8 @@ module.exports = [
   direct(checkPlanRegistrationSummary),
   direct(checkPrescriptionAndPlanAccess),
   whenPharmacy(collected("状態の表にない薬局の操作を出さない", checkPharmacyStateControls)),
+  whenPharmacy(collected("連絡先文書の交付は算定要件・計画・協力薬局で確認した版を記録する", checkContactDeliveryReviewedVersion)),
+  whenPharmacy(collected("連絡先文書の下書きが表示と同じ版か確認できなければ、交付を止めて更新を案内する", checkContactDraftVersion)),
   whenPharmacy(collected("連絡先文書交付・同時複数名確認・体制基準年間実績の表示と記録導線", checkPharmacyRulesDom)),
   direct(checkRxMobileGate),
   direct(checkRxPatientCaution),

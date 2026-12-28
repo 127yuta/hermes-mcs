@@ -36,8 +36,9 @@ class Drafter:
 
     sources は固定してよい根拠の読み手。collect(db, reading) は読取りの中で根拠を固定して材料を返す。
     compose(materials, items) は rule の項目の値を、candidates(materials, items) は llm_candidate の項目の候補を返し、
-    どちらも transaction の外で呼ばれる。header(db, request) は種別だけが見出しに足す表示名（JSON にできる値）を
-    返し、確定のとき見出しと一緒に固定される。同じ台帳からは同じ値を返す（今日の日付や操作者に依らない）。"""
+    保存を伴う生成ではどちらも transaction の外で呼ぶ。作成前の表示は同じ読取りの中で compose だけを呼ぶ。
+    header(db, request) は種別だけが見出しに足す表示名（JSON にできる値）を返し、確定のとき見出しと一緒に
+    固定される。同じ台帳からは同じ値を返す（今日の日付や操作者に依らない）。"""
     sources: tuple
     collect: object
     compose: object
@@ -141,6 +142,17 @@ def _require_unchanged(db, row):
         raise Conflict("version_conflict")
 
 
+def _collect(db, registry, drafter, schema, request, *, actor, allowed, now, today, timeout=JOB_TIMEOUT,
+             values=None, binding=None):
+    session = context.open_session(db, registry.document_contract, request, actor=actor, allowed=allowed, now=now,
+                                   ttl=timeout, today=today)
+    items = documents.allowed_items(schema, request.recipient)
+    style = adaptation_rules.resolve(db, registry, request.kind, actor, now=now)
+    reading = Reading(db, session, request, items, drafter.sources, allowed=allowed, now=now,
+                      values=values, binding=binding, style=style.values)
+    return reading, drafter.collect(db, reading), style
+
+
 def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=None, timeout=JOB_TIMEOUT,
           on_start=None, check=None):
     """生成を始める。根拠を固定し、束縛を running として保存する。読取りの後に文書が変わっていれば拒む。"""
@@ -157,14 +169,9 @@ def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=Non
             raise ContextError("drafter_unavailable")
         schema = registry.document_schema(row["kind"], row["schema_version"])
         _require_idle(db, document_id, now)
-        request = documents.request_of(row)
-        session = context.open_session(db, registry.document_contract, request, actor=actor, allowed=allowed, now=now,
-                                       ttl=timeout, today=today)
-        items = documents.allowed_items(schema, request.recipient)
-        style = adaptation_rules.resolve(db, registry, row["kind"], actor, now=now)
-        reading = Reading(db, session, request, items, drafter.sources, allowed=allowed, now=now,
-                          values=documents.draft_values(row), binding=row["binding_json"], style=style.values)
-        materials = drafter.collect(db, reading)
+        reading, materials, style = _collect(
+            db, registry, drafter, schema, documents.request_of(row), actor=actor, allowed=allowed, now=now, today=today,
+            timeout=timeout, values=documents.draft_values(row), binding=row["binding_json"])
         if check is not None:
             check(materials)
     session = reading.session
@@ -186,7 +193,7 @@ def begin(db, registry, document_id, *, actor, allowed=None, now=None, today=Non
                     session.opened_at, session.expires_at))
         if on_start is not None:
             on_start(session.session_id)
-    return Job(session.session_id, document_id, row["kind"], items, materials,
+    return Job(session.session_id, document_id, row["kind"], reading.items, materials,
                {item: tuple(held) for item, held in reading.texts.items()}, row["version"])
 
 
@@ -222,6 +229,30 @@ def _rule_values(registry, row, schema, items, values):
         raise ContextError("invalid_generation") from None
 
 
+def _close_checked(db, session, drafter, values, *, now, allowed, today):
+    closed = context.close_session(db, session, drafter.sources, values, now=now, allowed=allowed, today=today)
+    if (check := getattr(drafter, "can_share", None)) and not check(db, session, values, generating=True):
+        raise ContextError("evidence_missing")
+    return closed
+
+
+def preview(db, registry, request, *, actor, allowed, today):
+    """同じ読取りの中で新規の初稿を点検する。保存済みの選択、手書きの引用、推論の候補は使わない。"""
+    if not db.in_transaction:
+        raise RuntimeError("document preview outside read snapshot")
+    drafter = registry.document_drafters.get(request.kind)
+    if drafter is None:
+        raise ContextError("drafter_unavailable")
+    schema = documents.draft_schema(registry, request)
+    now = time.time()
+    reading, materials, _ = _collect(db, registry, drafter, schema, request, actor=actor, allowed=allowed,
+                                     now=now, today=today)
+    identity = {"kind": request.kind, "schema_version": request.version}
+    values = _rule_values(registry, identity, schema, reading.items, drafter.compose(materials, reading.items))
+    _close_checked(db, reading.session, drafter, values, now=time.time(), allowed=allowed, today=today)
+    return documents.preview_paper(db, registry, request, schema, reading.items, values)
+
+
 def _accept(db, registry, held, values, *, actor, allowed, now, today, expected_version):
     """終了の点検と反映。(文書の行, 項目ごとの根拠, 拒否の例外, 束縛の状態) を返し、拒んだときは下書きに触れない。
 
@@ -240,9 +271,7 @@ def _accept(db, registry, held, values, *, actor, allowed, now, today, expected_
         values = _rule_values(registry, row, schema, items, values)
         session, evidence = documents.load_binding(held["binding_json"])
         choices = documents.binding_choices(held["binding_json"])
-        closed = context.close_session(db, session, drafter.sources, values, now=now, allowed=allowed, today=today)
-        if (check := getattr(drafter, "can_share", None)) and not check(db, session, values, generating=True):
-            raise ContextError("evidence_missing")
+        closed = _close_checked(db, session, drafter, values, now=now, allowed=allowed, today=today)
         binding = documents.apply_generation_tx(db, registry, row, values, closed, evidence, actor=actor, now=now,
                                                 choices=choices, unused=documents.binding_unused(held["binding_json"]),
                                                 style=documents.binding_style(held["binding_json"]))

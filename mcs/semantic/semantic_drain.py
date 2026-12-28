@@ -183,7 +183,7 @@ from semantic_drain_accounting import (
     _defer_note as _defer_note,
     _apply_job_status as _apply_job_status,
     _free_hold as _free_hold,
-    _targets_wait_on_gate,
+    _hold_explains_deferral,
     _hold_waits_for_input as _hold_waits_for_input,
     _input_hold_recordable as _input_hold_recordable,
     _observation as _observation,
@@ -609,9 +609,11 @@ def _settle_deferral(accounting, token, reservation, status, scfg, job_progresse
             and diagnostics.get("not_sent") is None
             and diagnostics.get("code") != "lock_retake_late"
             and not diagnostics.get("jev_wait")):
-        # Persist the one short recheck with the fenced job transition.
-        # Never retain a long-output reservation for an unrelated gate.
-        if (accounting.job["kind"] == JOB_KIND and _targets_wait_on_gate(accounting.job, diagnostics)
+        # A possible send keeps its slot. Only a hold that explains the whole
+        # defer earns one short recheck for this input and execution. Charge
+        # further calls without progress, or an unexplained deadline, as retries.
+        if (accounting.job["kind"] == JOB_KIND
+                and _hold_explains_deferral(accounting.job, diagnostics, include_transient=True)
                 and semantic_unsent_defers.recheck_available(
                     runtime.parse_payload(accounting.job), runtime.execution_generation(scfg))):
             diagnostics["dispatch_recheck"] = True

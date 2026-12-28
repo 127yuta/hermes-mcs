@@ -49,7 +49,7 @@ def adjust_tx(db, values, *, actor, registry, expected_basis_version=None, expec
     require_same_version(basis, expected_basis_version, optional=True)
     if (basis["voided_at"] is not None
             or basis["prescription_kind"] == "temporary"
-            or expected.expected_after(basis["lines"], basis["issued_on"]) is None):
+            or expected.expected_after(basis["lines"], basis["issued_on"], instructions=basis.get("instructions")) is None):
         raise InvalidFields(["basis_prescription_id"])
     bad = []
     adjusted_on = values["adjusted_on"]

@@ -758,8 +758,18 @@ function syncChatFilterLayout(cs, mobile) {
   else if (els.refresh.nextElementSibling !== els.expand) els.refresh.after(els.expand);
   els.expand.textContent = reading ? "戻す" : "広げる";
   els.expand.setAttribute("aria-label", reading ? "元の表示に戻す" : "投稿欄を広げる");
-  els.refresh.hidden = !reading;
-  els.toggle.textContent = reading ? "絞込み" : mobile ? "絞込み・表示" : "絞込み";
+  els.refresh.hidden = !reading && !(mobile && cs.feed);
+  if (cs.feed && enteringPhone) {
+    const list = el("button", "一覧", "button chat-feed-list", {type: "button",
+      "aria-label": "患者一覧を開く", "aria-controls": "sidebar", "aria-haspopup": "dialog"});
+    list.onclick = () => shell.openList(true, list);
+    els.head.insertBefore(list, els.head.firstElementChild);
+  } else if (cs.feed && !mobile) els.head.querySelector(".chat-feed-list")?.remove();
+  const label = mobile && !reading ? "絞込み・表示" : "絞込み";
+  els.toggle.title = label;
+  els.toggle.setAttribute("aria-label", label);
+  if (cs.feed && mobile) els.toggle.replaceChildren(icon("filter"), el("span", label));
+  else els.toggle.textContent = label;
   els.toggle.setAttribute("aria-expanded", String(!els.bar.hidden));
   syncChatFilterBar(cs);
 }
@@ -2801,6 +2811,14 @@ function syncChatArrangement() {
     if (!cs?.el) continue;
     if (cs.feed) {
       const collapsed = chatWorkspace.feedCollapsed && !mobileColumns();
+      // A single feed shares its heading with the add button. A folded feed still needs the button outside.
+      const deck = cs.el.parentNode, invite = deck?.querySelector(".chat-invite");
+      const host = cols.length === 1 && !collapsed ? cs.filterEls.head : deck;
+      if (invite && host.lastElementChild !== invite) {
+        const restore = holdFocus(invite);
+        host.append(invite);
+        restore(invite.firstElementChild);
+      }
       const wasCollapsed = cs.el.classList.contains("chat-col-collapsed");
       cs.el.classList.toggle("chat-col-collapsed", collapsed);
       // A collapsed column's box measured nothing: the kept place goes back once it shows.
@@ -3283,9 +3301,7 @@ function openOrFocusChatColumn(project, {name = null, button = null} = {}) {
   writeChatCols(chatColsOrder());
   const deck = $("timeline");
   if (deck && hc.mode === "chats") {
-    const invite = deck.querySelector(".chat-invite");
     mountChatColumn(deck, cs);
-    if (invite) deck.append(invite);
     syncChatRows();
   }
   const keepListOpen = !mobileColumns() && document.body.classList.contains("list-open");
@@ -4543,7 +4559,7 @@ function updateChatHeading() {
   shell.heading("MCSチャット", [scope, !mobileColumns() && count && `患者の列 ${count}件`].filter(Boolean).join(" · "));
 }
 
-// The invite at the deck's end: the empty width is where patient columns open.
+// syncChatArrangement places this button beside the feed controls or after the patient columns.
 function chatDeckInvite(deck) {
   const invite = el("div", null, "chat-invite");
   const open = el("button", "患者の列を追加", "text-button", {type: "button", title: "一覧から患者を選ぶ"});
@@ -4666,13 +4682,18 @@ async function showChats(options = {}) {
 // Crossing the phone breakpoint changes which columns are shown, so it changes what reads.
 chatMobile?.addEventListener?.("change", () => {
   if (hc.mode !== "chats") return;
-  const phone = chatColumnState.get(chatWorkspace.activeKey)?.filterEls?.expand;
+  const current = chatColumnState.get(chatWorkspace.activeKey), phone = current?.filterEls?.expand;
+  const active = document.activeElement;
   const mobile = mobileColumns(), board = $("board-expand");
-  const move = phone && document.activeElement === (mobile ? board : phone);
+  const move = phone && active === (mobile ? board : phone);
+  const list = current?.feed && active === (mobile ? $("patients-toggle") : current.el?.querySelector(".chat-feed-list"));
+  const refresh = current?.feed && active === (mobile ? $("refresh") : current.filterEls?.refresh);
   if (mobile) shell.setReading?.(false);
   updateChatHeading();
   syncChatMobileVisibility();
   if (move) (mobile ? phone : board).focus({preventScroll: true});
+  else if (list) restoreFocus(current.el?.querySelector(".chat-feed-list"), $("patients-toggle"));
+  else if (refresh) restoreFocus(current.filterEls?.refresh, $("refresh"));
   chatDropHiddenReads();
   for (const key of chatWorkspace.columns) chatEnsureRead(chatColumn(key));
 });
@@ -4687,6 +4708,12 @@ hcScreens.register("chats", {
 state.onSnapshotAdopted = () => chatCheckEpoch();
 state.onRefreshPublishedChat = () => refreshPublishedChat();
 state.onChatRetryFailedVisible = () => chatRetryFailedVisible();
+state.onFocusChatHeading = () => {
+  const column = chatColumnState.get(chatWorkspace.activeKey);
+  if (!column?.headEls?.title || !chatColumnShown(column) || column.el.inert) return false;
+  chatFocusHead(column);
+  return true;
+};
 hcNav.chatCheckEpoch = () => chatCheckEpoch();
 hcNav.chatDropHiddenReads = () => chatDropHiddenReads();
 hcNav.syncChatMobileVisibility = () => syncChatMobileVisibility();

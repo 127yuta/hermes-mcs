@@ -1,12 +1,14 @@
-"""薬局のお知らせ: 次の処方の未着・訪問前の薬切れ・処方のあとの訪問の未作成を、台帳から読むたびに計算する（#627）。
+"""薬局のお知らせ: 次の処方の記録・訪問前の薬切れ・処方のあとの訪問の未作成を、台帳から読むたびに計算する（#627）。
 
 規則は設定で有効にしたものだけを計算する。日付は見込みで、記録が見つからないことを、届いていない・
 対応がなかったとは書かない。施設の入居者は対象外とし、人数だけを返す。"""
 from __future__ import annotations
 
 import datetime
+from typing import NamedTuple
 
 from homecare_facilities import resident_rows
+import homecare_profiles
 import homecare_settings
 from homecare_visits import CARE_VISITS
 from mcs_util import search_fold
@@ -19,10 +21,13 @@ OVERDUE, RUNOUT, NO_VISIT = "pharmacy.rx_overdue", "pharmacy.runout_before_visit
 SWITCHES = {OVERDUE: "pharmacy.notices.rx_overdue", RUNOUT: "pharmacy.notices.runout_before_visit",
             NO_VISIT: "pharmacy.notices.rx_without_visit"}
 GRACE = "pharmacy.notices.rx_grace_days"
-# Past the grace by more than this, the records stopped: it is no longer news that one prescription is late.
+# The age of a forecast says nothing about whether a prescription feed is running.
 STOPPED_AFTER_DAYS = 14
 _DERIVED = {"entered_end": "入力された服用終了日から計算", "started_days": "服用開始日と日数から計算",
-            "issue_day_substituted": "服用開始日の記録がなく、交付日から計算"}
+            "issue_day_substituted": "服用開始日の記録がなく、交付日から計算",
+            "schedule_end": "服用スケジュールの終了日から計算", "schedule_specific_dates": "最後の指定日から計算",
+            "schedule_titration_end": "漸増・漸減の最終段階の終了日から計算",
+            "schedule_calendar_days": "服用開始日と暦日数から計算"}
 # The pharmacy's own visits and deliveries, and the shared kinds; another occupation's visit brings no medicine.
 _VISITS = f"{CARE_VISITS} WHERE (kind GLOB 'pharmacy.*' OR kind GLOB 'core.*')"
 
@@ -76,10 +81,10 @@ def _pending_receipts(db):
     return receipts, names
 
 
-def _received(reading, receipts, names):
-    """Whether a paper newer than this source's last prescription waits for entry.
+def _deferred_by_receipt(reading, receipts, names):
+    """A newer pending paper can defer a prompt without proving receipt at this source.
 
-    A paper whose source cannot be told may be this one, so it counts for every source of the patient."""
+    An unidentified one defers all plausible sources. It is counted only once, by patient."""
     source = reading["source"]
     own = search_fold(source["institution"])
     return any(day > source["issued_on"] and (
@@ -87,21 +92,29 @@ def _received(reading, receipts, names):
         for name, day in receipts)
 
 
-def _state(reading, today, grace, receipts, names):
-    """Positive receipt evidence takes precedence. Missing provenance cannot establish a late arrival."""
-    if _received(reading, receipts, names):
-        return "received"
+class _Forecast(NamedTuple):
+    reading: dict
+    state: str
+    check_runout: bool
+
+
+def _forecast(reading, today, grace, receipts, names):
+    """A pending paper defers the arrival prompt. The supply still needs checking until entry."""
+    if _deferred_by_receipt(reading, receipts, names):
+        return _Forecast(reading, "pending", True)
     past = (today - datetime.date.fromisoformat(expected.leading_date(reading))).days
-    if past > grace + STOPPED_AFTER_DAYS:
-        return "stopped"
+    past_window = past > grace + STOPPED_AFTER_DAYS
     source = reading["source"]
     if source["effective_source_id"] is None and not search_fold(source["institution"]):
-        return "no_source"
-    # The prescription carries how it was entered, not whether the office feed still runs.
-    # There is no live import-health provider. Neither silence nor accounting proves non-receipt.
-    if source.get("imported"):
-        return "import_unknown"
-    return "waiting" if past <= grace else "overdue"
+        state = "no_source"
+    elif source.get("imported"):
+        # Entry method is provenance only. There is no prescription import-health record.
+        state = "import_unknown"
+    elif past_window:
+        state = "stopped"
+    else:
+        state = "waiting" if past <= grace else "overdue"
+    return _Forecast(reading, state, not past_window)
 
 
 def _forecasts(db, today, only=None):
@@ -114,8 +127,8 @@ def _forecasts(db, today, only=None):
     day, grace = datetime.date.fromisoformat(today), _setting(db, GRACE)
     receipts, names = _pending_receipts(db)
     cycles = expected.cycles_many(db, patients)
-    states = {patient: [(reading, _state(reading, day, grace, receipts.get(patient, ()), names))
-                        for reading in current] for patient, (current, _previous) in cycles.items()}
+    states = {patient: [_forecast(reading, day, grace, receipts.get(patient, ()), names) for reading in current]
+              for patient, (current, _previous) in cycles.items()}
     return patients, residents, day, grace, receipts, names, cycles, states
 
 
@@ -123,7 +136,13 @@ def _overdue_row(patient, reading):
     source = reading["source"]
     due = expected.leading_date(reading)
     origin = _origin(reading.get("human_adjustment"), reading.get("adjusted"), (reading["basis"] or {}).get("derivation"))
-    return {"rule": OVERDUE, "patient_id": patient, "key": f"patient:{patient}/prescription:{source['prescription_id']}",
+    # The original, unadjusted issue keeps its key. A revised date or version needs its own
+    # acknowledgement. Name the original key explicitly for outstanding contacts only.
+    key = f"patient:{patient}/prescription:{source['prescription_id']}"
+    calculated = (reading.get("human_adjustment") or {}).get("calculated", reading["expected"])
+    if source["version"] != 1 or due != calculated:
+        key = f"{source['version']}/{due}/revision-of:{key}"
+    return {"rule": OVERDUE, "patient_id": patient, "key": key,
             "due": due, "detail": f"{source['institution'] or '処方元未登録'}の次の処方の記録が見つかりません。"
                                   f"見込み日は{_day(due)}（{origin}）です。"}
 
@@ -143,9 +162,9 @@ def _runout_rows(db, today, states):
     # Without a planned visit there is nothing to compare: the rules about a missing visit speak then.
     visit = dict(db.execute(f"SELECT patient_id,min(visit_date) FROM {_VISITS} AND status='planned' "
                             "AND visit_date>=? GROUP BY patient_id", (today,)).fetchall())
-    return [_runout_row(patient, reading, visit[patient]) for patient, found in states.items()
-            for reading, state in found if state != "stopped" and patient in visit
-            and reading["first_runout"] and reading["first_runout"]["date"] < visit[patient]]
+    return [_runout_row(patient, item.reading, visit[patient]) for patient, found in states.items() if patient in visit
+            for item in found if item.check_runout and item.reading["first_runout"]
+            and item.reading["first_runout"]["date"] < visit[patient]]
 
 
 def runout_rows(db, today, patient_ids):
@@ -189,8 +208,8 @@ def rows(db, today):
     if enabled & {OVERDUE, RUNOUT}:
         *_rest, states = _forecasts(db, today)
         if OVERDUE in enabled:
-            out += [_overdue_row(patient, reading) for patient, found in states.items()
-                    for reading, state in found if state == "overdue"]
+            out += [_overdue_row(patient, item.reading) for patient, found in states.items()
+                    for item in found if item.state == "overdue"]
         if RUNOUT in enabled:
             out += _runout_rows(db, today, states)
     if NO_VISIT in enabled:
@@ -205,10 +224,10 @@ def _arrivals(cycles, states, day, grace):
 
     out = []
     for patient, (_current, previous) in cycles.items():
-        comparable = {expected.source_key(reading) for reading, state in states[patient]
-                      if state in ("waiting", "overdue")}
-        waiting = {expected.source_key(reading) for reading, state in states[patient]
-                   if state == "waiting" and near(reading)}
+        comparable = {expected.source_key(item.reading) for item in states[patient]
+                      if item.state in ("waiting", "overdue")}
+        waiting = {expected.source_key(item.reading) for item in states[patient]
+                   if item.state == "waiting" and near(item.reading)}
         renewed = {expected.source_key(reading) for reading in previous
                    if near(reading) and expected.source_key(reading) in comparable} - waiting
         out += [{"patient_id": patient, "recorded": False}] * len(waiting)
@@ -220,7 +239,8 @@ def tallies(db, today):
     """What the forecast rules leave out of the notices, so that no patient drops out unseen.
 
     Shown beside the notices, never counted as one."""
-    if not _enabled(db) & {OVERDUE, RUNOUT}:
+    enabled = _enabled(db)
+    if not enabled & {OVERDUE, RUNOUT}:
         return []
     patients, residents, day, grace, receipts, names, cycles, states = _forecasts(db, today)
     recorded = {row[0] for row in db.execute(f"SELECT DISTINCT patient_id FROM pharmacy_prescriptions WHERE {EFFECTIVE}")}
@@ -230,16 +250,25 @@ def tallies(db, today):
     unverified = {patient for patient in patients & receipts.keys()
                   if any(not name or len(names.get(name, ())) != 1 for name, _day in receipts[patient])}
 
+    # The profile is an explicit patient-level statement. It has no prescription or source id.
+    # Only a profile edit clears it. Never use it to settle or raise a particular source's notice.
+    issued = set()
+    if OVERDUE in enabled:
+        issued = patients & {row[0] for row in db.execute(
+            "SELECT patient_id FROM patient_profiles WHERE json_extract(values_json,'$.rx_status')='issued'")}
+
     def people(found):
         return [{"patient_id": patient} for patient in sorted(found)]
 
     def having(state):
-        return people(patient for patient, found in states.items() if any(s == state for _reading, s in found))
+        return people(patient for patient, found in states.items() if any(item.state == state for item in found))
 
     return [
         {"label": "明日までに見込み日が来る処方の記録", "patients": _arrivals(cycles, states, day, grace)},
         {"label": "受取あり・処方元未照合", "patients": people(unverified)},
         {"label": "処方箋を受け取り、処方が未入力", "patients": people((patients & receipts.keys()) - unverified)},
+        {"label": f"プロフィールに「{homecare_profiles.FIELDS['rx_status']['options']['issued']}」",
+         "patients": people(issued)},
         {"label": "処方元を確認できない", "patients": having("no_source")},
         {"label": "処方の取込状況を確認できない", "patients": having("import_unknown")},
         {"label": "処方の記録が止まっている", "patients": having("stopped")},

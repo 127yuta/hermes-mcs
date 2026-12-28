@@ -47,6 +47,36 @@ def test_recover_interrupted_pre_merge(updater, tmp_path, monkeypatch):
     assert after["applying"] is None and after["stages"] == []
 
 
+@pytest.mark.parametrize("prior", [None, [], ["synthetic verified step"]])
+def test_recover_incomplete_reinstall_preserves_steps_or_requests_review(updater, tmp_path, monkeypatch, prior):
+    repo, _ = _make_repo(tmp_path)
+    patch_updater(monkeypatch, "REPO", str(repo))
+    patch_updater(monkeypatch, "restart_agents", lambda **_kwargs: [])
+    patch_updater(monkeypatch, "_enqueue_notice", lambda *_args, **_kwargs: False)
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    state = updater.journal_store.default_state()
+    state["applying"] = {"tag": "v9.9.9", "sha": head, "prev_sha": "f" * 40,
+                         "reinstall": True, "reinstall_started": True, "at": time.time() - 4000}
+    state["stages"] = [{"stage": "post_merge", "at": time.time() - 3000}]
+    updater.journal_store.save_state(updater.STATE_PATH, state)
+    if prior is not None:
+        updater._report("runtime_restore_blocked", "synthetic interruption",
+                        recovery_action="reinstall_incomplete_manual_completion", recovery_steps=prior)
+
+    assert updater.recover_interrupted() == 1
+    report = json.loads(Path(updater.REPORT_PATH).read_text())
+    assert report["result"] == "escalate" and report["detail"] == "reinstall_incomplete"
+    assert updater.journal_store.load_state(updater.STATE_PATH)["applying"] == state["applying"]
+    if prior is not None:
+        assert report["recovery_action"] == "reinstall_incomplete_manual_completion"
+    if prior:
+        assert report["recovery_steps"] == prior
+    else:
+        steps = " ".join(report["recovery_steps"])
+        assert "変更せず保持" in steps and "担当者" in steps and "照合" in steps
+        assert not any(command in steps for command in ("install.sh", "mcs_setup.py", "reinstall-done"))
+
+
 @pytest.mark.parametrize("services_fail", [False, True])
 def test_recover_previous_head_after_post_merge_reconciles_old_services(
         updater, tmp_path, monkeypatch, services_fail):

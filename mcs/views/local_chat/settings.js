@@ -59,7 +59,13 @@ function settingControl(key, meta, disabled) {
   } else {
     control = el("input", null, "", {id, name: key, type: "text", maxLength: meta.max_length || 500, value: meta.value || "", disabled});
   }
-  control.addEventListener("input", () => control.setCustomValidity?.(""));
+  control.addEventListener("input", () => {
+    control.setCustomValidity?.("");
+    // Clearing a validation message also shrinks the summary above the field.
+    if (control.getAttribute("aria-invalid")) globalThis.requestAnimationFrame?.(() => {
+      if (control === document.activeElement) control.scrollIntoView({block: "center", inline: "nearest"});
+    });
+  });
   return control;
 }
 
@@ -224,6 +230,173 @@ function inferenceStatus(rows) {
   return section;
 }
 
+// Rebuild matches from visible labels only, including when a read or an IME
+// conversion finishes. The input and its results stay in the same workspace.
+function settingFinder(label, entries, go) {
+  const search = el("input", null, "settings-find", {type: "search", autocomplete: "off",
+    placeholder: "設定名で探す", "aria-label": label});
+  const found = el("div", null, "settings-matches", {hidden: true});
+  const normalize = value => String(value).normalize("NFKC").trim().toLocaleLowerCase("ja");
+  let composing = false;
+  function refresh() {
+    if (composing) return;
+    const phrase = normalize(search.value);
+    found.hidden = !phrase;
+    found.replaceChildren();
+    if (!phrase) return;
+    const hits = entries().filter(([name]) => normalize(name).includes(phrase));
+    found.append(el("span", hits.length ? hits.length + "件" : "該当する設定はありません。", "hc-quiet", {role: "status"}));
+    for (const [name, target, topic] of hits) {
+      found.append(el("button", topic ? topic + "　" + name : name, "text-button", {type: "button", onclick: () => {
+        search.value = "";
+        refresh();
+        return go(target);
+      }}));
+    }
+  }
+  search.addEventListener("compositionstart", () => {composing = true; found.hidden = true;});
+  function preview() {
+    refresh();
+    if (document.activeElement !== search || found.hidden) return;
+    const first = found.querySelector("button") || found;
+    first.scrollIntoView({block: "nearest", inline: "nearest"});
+    search.scrollIntoView({block: "nearest", inline: "nearest"});
+  }
+  search.addEventListener("compositionend", () => {composing = false; preview();});
+  search.oninput = event => {if (!event?.isComposing) preview();};
+  search.onkeydown = event => {
+    if (event.key === "Enter" && !composing && !event.isComposing && event.keyCode !== 229) {
+      event.preventDefault(); found.querySelector("button")?.click();
+    }
+  };
+  return {search, found, refresh};
+}
+
+// On short screens keep the original buttons beside the last edit, inside
+// their fieldset. Moving on focus can steal a tap. Listen once per workspace
+// because individual admin forms may be retired after a successful save.
+function placeSettingActions(host, signal) {
+  const sticky = globalThis.matchMedia?.("(min-height: 531px), (min-width: 620px) and (height > 380px)");
+  if (!sticky) return;
+  const forms = ".settings-form, .install-section";
+  function place(form, field) {
+    const bar = form.querySelector(".settings-actions");
+    if (!bar) return;
+    const input = field?.closest(".settings-input");
+    const focused = document.activeElement;
+    if (!sticky.matches && input && form.dataset.unsaved) {
+      if (input.nextElementSibling === bar) return;
+      input.after(bar);
+      if (field === focused) {
+        bar.scrollIntoView({block: "nearest", inline: "nearest"});
+        field.scrollIntoView({block: "nearest", inline: "nearest"});
+      }
+    } else {
+      const controls = form.querySelector(".record-actions");
+      if (bar.parentNode !== controls) controls.append(bar);
+    }
+    if (bar.contains(focused) && focused !== document.activeElement) focused.focus();
+  }
+  host.addEventListener("input", event => {
+    const form = event.target.closest(forms);
+    if (form) place(form, event.target);
+  });
+  sticky.addEventListener("change", () => {
+    const active = document.activeElement;
+    for (const form of host.querySelectorAll(forms)) {
+      place(form, form.contains(active) && active.closest(".settings-input") ? active : changedField.get(form));
+    }
+  }, {signal});
+}
+
+// The index points at existing fields. It never copies current values into a
+// second form, and finding a setting cannot become a saved office setting.
+function officeSettingsWorkspace(current, daily, links, controls, stamp) {
+  const host = el("div", null, "settings-workspace");
+  placeSettingActions(host, current.signal);
+  const bar = el("div", null, "settings-bar");
+  const choices = links.filter(([label, node]) => label && node);
+  const jump = pickList([["", "項目へ移動"]]);
+  jump.setAttribute("aria-label", "設定の項目へ移動");
+  const groups = el("div", null, "settings-choices", {role: "group", "aria-label": "設定の種類"});
+  const available = node => !node.hidden && !node.closest("[hidden]");
+  function go(node) {
+    if (!current() || !node?.isConnected || daily.hidden || !available(node)) return;
+    const summary = node.tagName.toLowerCase() === "details";
+    if (summary) node.open = true;
+    const target = summary ? node.querySelector("summary") : node;
+    const focus = target.disabled ? target.closest(".settings-row") : target;
+    if (!focus) return;
+    if (!focus.matches?.("input, textarea, select, button, summary")) focus.tabIndex = -1;
+    focus.focus({preventScroll: true});
+    focus.scrollIntoView({block: "center", inline: "nearest"});
+  }
+  jump.onchange = () => {
+    if (!jump.value) return;
+    const target = choices[Number(jump.value)]?.[1];
+    jump.value = "";
+    go(target);
+  };
+  const names = [...controls.values()].map(({control, meta}) => [meta.label, control, meta.topic]);
+  const results = [...names, ...choices];
+  const {search, found, refresh} = settingFinder("業務設定を検索", () =>
+    results.filter(([, target]) => available(target)), go);
+  const dailyTools = el("div", null, "settings-index", search, jump);
+  // Some cards appear only when their own read completes. They must be
+  // reachable then, but never offer a jump to an unavailable section.
+  function refreshIndex() {
+    if (daily.hidden) return;
+    const options = choices.flatMap(([label, target], i) =>
+      available(target) ? [el("option", label, "", {value: String(i)})] : []);
+    jump.replaceChildren(el("option", "項目へ移動", "", {value: ""}), ...options);
+    jump.value = "";
+    refresh();
+  }
+  refreshIndex();
+  if (typeof MutationObserver !== "undefined") {
+    const visibility = new MutationObserver(refreshIndex);
+    for (const [, node] of choices) visibility.observe(node, {attributes: true, attributeFilter: ["hidden"]});
+    current.signal?.addEventListener("abort", () => visibility.disconnect(), {once: true});
+  }
+  bar.append(groups, dailyTools);
+  host.append(bar, found, daily);
+  if (officeAdminOpsAvailable() && hc.actor === hc.user.staff_id) {
+    const work = el("button", "業務設定", "button", {type: "button", "aria-pressed": "true"});
+    const setup = el("button", "導入・運用", "button settings-install-open", {type: "button", "aria-pressed": "false"});
+    const showDaily = () => {
+      daily.hidden = dailyTools.hidden = false;
+      stamp?.refreshIfOpen();
+      refreshIndex();
+      admin.box.hidden = admin.toolbar.hidden = true;
+      work.textContent = "業務設定";
+      work.setAttribute("aria-pressed", "true");
+      setup.setAttribute("aria-pressed", "false");
+    };
+    const open = () => {
+      if (!current()) return;
+      daily.hidden = dailyTools.hidden = found.hidden = true;
+      work.textContent = daily.querySelector("[data-unsaved]") ? "業務設定　未保存" : "業務設定";
+      work.setAttribute("aria-pressed", "false");
+      setup.setAttribute("aria-pressed", "true");
+      return admin.open();
+    };
+    const admin = installSettingsPanel(current, {
+      open, finder: settingFinder, stamps: stamp && (() => {showDaily(); go(stamp);}),
+      stampPending: () => stampOperatorChanges.has(hc.user),
+      settingsChanged: () => stamp?.invalidate(),
+      dirty: dirty => {setup.textContent = dirty ? "導入・運用　未保存" : "導入・運用";},
+    });
+    if (stamp) stamp.onOperatorChange = admin.operatorsChanged;
+    work.onclick = showDaily;
+    daily.revealField = showDaily;
+    setup.onclick = open;
+    groups.append(work, setup);
+    bar.append(admin.toolbar);
+    host.append(admin.box);
+  } else groups.hidden = true;
+  return host;
+}
+
 async function showOfficeSettings(savedKey = null) {
   const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("事業所の設定", "事業所全体で使う設定の確認・変更と変更履歴");
@@ -238,11 +411,12 @@ async function showOfficeSettings(savedKey = null) {
     return;
   }
   const isAdmin = hc.resident ? hc.staffAdmin === true : staffCanManage();
+  const canEdit = isAdmin && canWriteNonclinical();
   const history = isAdmin ? null : {admin_required: true};
   const settings = data.settings;
   hc.meta.visit_default = data.visit_default;
   let written = null;
-  const reload = () => leaveEditors(form, () => showOfficeSettings(written), {also: calendar});
+  const reload = () => leaveEditors(workspace, () => showOfficeSettings(written), {current});
   const actions = recordActions("事業所の設定", reload);
   const form = el("form", null, "settings-form", actions.box, {noValidate: true});
   const jump = el("button", null, "text-button form-problem-jump", {type: "button", hidden: true});
@@ -254,34 +428,40 @@ async function showOfficeSettings(savedKey = null) {
     intro.append(el("p", "閲覧専用で表示しています。設定を変更するには、管理者の操作者を選んでください。", "state-note"), operatorPrompt());
   } else if (!isAdmin) {
     intro.append(el("p", "閲覧専用で表示しています。設定を変更できるのは管理者のみです。", "state-note"));
+  } else if (!canEdit) {
+    intro.append(el("p", "閲覧専用で表示しています。設定の変更は、書き込みができる画面から行ってください。", "state-note"));
   }
   const exportBtn = el("button", "設定をJSONで書き出す", "button", {
     type: "button",
     onclick: () => exportSettingsJson(settings),
   });
-  intro.append(el("div", null, "settings-tools", exportBtn));
+  const tools = el("div", null, "settings-tools", exportBtn);
 
   const status = el("div", null, "", {role: "status"});
-  intro.append(status);
   api("hc/inference-purposes", {details: "1", ...(isAdmin && hc.actor ? {actor: hc.actor} : {})}).then(result => {
     if (current() && result?.purposes?.length) status.append(inferenceStatus(result.purposes));
   }).catch(() => {if (current()) status.textContent = "下書きの利用状況を確認できません。"});
   const byModule = new Map();
   for (const [key, meta] of Object.entries(settings)) {
     const mod = meta.module || "core";
-    if (!byModule.has(mod)) byModule.set(mod, []);
-    byModule.get(mod).push([key, meta]);
+    if (!byModule.has(mod)) byModule.set(mod, new Map());
+    const topics = byModule.get(mod), topic = meta.topic || "";
+    if (!topics.has(topic)) topics.set(topic, []);
+    topics.get(topic).push([key, meta]);
   }
 
   const cards = [];
-  for (const [mod, entries] of byModule) {
+  const links = [];
+  // Keep the controls map in display order: the draft identity must list
+  // exactly the editable keys in the same order as their form fields.
+  for (const [mod, topics] of byModule) for (const [topic, entries] of topics) {
     const list = el("div", null, "settings-list");
     for (const [key, entry] of entries) {
       // The schema returns 7 even before the office has ever selected a lead time.
       // Keep the original metadata for export. A blank here means no change, never a null write.
       const meta = key === TASK_DUE_SETTING && entry.version === 0 ? {...entry, value: null, nullable: true} : entry;
       const residentBlocked = Boolean(meta.resident_required && !hc.resident);
-      const editable = isAdmin && !residentBlocked;
+      const editable = canEdit && !residentBlocked;
       const control = settingControl(key, meta, !editable);
       const input = el("div", null, "settings-input", control);
       let unset = null;
@@ -325,21 +505,25 @@ async function showOfficeSettings(savedKey = null) {
       list.append(row);
     }
     const label = hc.meta.modules?.find(({name}) => name === mod)?.label || "その他の";
-    cards.push(card(label + "設定", [list], {wide: true}));
+    const title = topic || label + "設定";
+    const group = card(title, [list], {wide: true, actions: topic ? [chip(label + "設定", "muted")] : []});
+    cards.push(group);
+    links.push([title, group.querySelector("h3")]);
   }
 
   const saveBtn = el("button", "変更を確認して保存", "button button-primary", {type: "submit", disabled: true});
   const resetBtn = el("button", "入力を元に戻す", "button", {type: "button", disabled: true});
   const feedback = el("p", null, "state-note", {role: "status", tabIndex: -1});
   const formBar = el("div", null, "hc-actions settings-actions", feedback, jump, saveBtn, resetBtn);
-  actions.controls.append(intro, problems.summary, ...cards, ...(isAdmin ? [formBar] : []));
+  actions.controls.append(intro, problems.summary, ...cards, ...(canEdit ? [formBar] : []));
 
   const resetGuard = guardForm(form, "事業所の設定", dirty => {
     feedback.textContent = "";
     saveBtn.disabled = !dirty;
     resetBtn.disabled = !dirty;
+    if (!dirty && canEdit && formBar.parentNode !== actions.controls) actions.controls.append(formBar);
   });
-  if (isAdmin) bindEditorDraft(form, ["officeSettings", [...controls]
+  if (canEdit) bindEditorDraft(form, ["officeSettings", [...controls]
     .filter(([, item]) => item.editable && !item.meta.security_sensitive).map(([key, item]) => [key, item.meta.version])]);
 
   resetBtn.onclick = () => {
@@ -366,7 +550,7 @@ async function showOfficeSettings(savedKey = null) {
 
   form.onsubmit = async event => {
     event.preventDefault();
-    if (!isAdmin || actions.controls.disabled) return;
+    if (!canEdit || !canWriteNonclinical() || actions.controls.disabled) return;
     feedback.textContent = "";
     const changes = [];
     const diffFields = [];
@@ -418,30 +602,36 @@ async function showOfficeSettings(savedKey = null) {
   };
 
   const calendar = officeCalendarCard(current, isAdmin);
-  const sections = [form, calendar, officeTagCard(current, isAdmin), documentAdaptationsCard(current, isAdmin), settingsHistoryCard(history, settings, current)];
+  const sections = [form, calendar, officeTagCard(current, isAdmin), documentAdaptationsCard(current, isAdmin)];
   // An occupation's own cards of this page, for the modules whose settings the office has.
   for (const name of byModule.keys()) sections.push(...hc.modules[name]?.officeSettings?.(settings, current) || []);
   if (localAIAllowed()) {
     const models = el("button", "LLM稼働状況を開く", "text-button");
     models.type = "button";
     models.onclick = () => setScreen("office", {section: "local-ai"});
-    sections.unshift(card("LLM稼働状況", [el("p", "ローカルAI・クラウドLLMの稼働状況、患者の処理状況、モデル切替と比較", "hc-quiet"), models]));
+    tools.append(models);
     if (typeof buildAudioOpsPanel === "function") {
-      const openAudio = el("button", "訪問録音の稼働状況・比較・切替を開く", "text-button", {
+      tools.append(el("button", "訪問録音の稼働状況・比較・切替を開く", "text-button", {
         type: "button",
         onclick: () => setScreen("office", {section: "local-ai"}),
-      });
-      sections.splice(1, 0, card("訪問録音の運用管理", [
-        el("p", "音声モデルの稼働状況、固定合成比較、承認済み構成の切替を確認します。", "hc-quiet"),
-        openAudio,
-      ]));
+      }));
     }
   }
-  if (canManageStampOperators()) sections.unshift(stampOperatorSettings(current));
+  const stamp = canManageStampOperators() ? stampOperatorSettings(current) : null;
   const mapSettings = isAdmin && hc.actor && hc.officeWide && hc.visitMap && !hc.readOnly &&
     controls.has("core.office.lat") && controls.has("core.office.lon") ? mapDownloadSettings(current, controls) : null;
-  if (mapSettings) sections.unshift(mapSettings.box);
-  hcMain(officePage("settings", ...sections));
+  if (mapSettings) sections.push(mapSettings.box);
+  if (stamp) sections.push(stamp);
+  const usage = el("details", null, "settings-usage", el("summary", "下書きと文字起こしの利用状況"), status);
+  sections.push(usage, settingsHistoryCard(history, settings, current), tools);
+  for (const node of sections.slice(1)) {
+    const title = node.querySelector("h3, h2, summary")?.textContent;
+    if (title) links.push([title, node]);
+  }
+  links.push([localAIAllowed() ? "書き出し・稼働状況" : "設定の書き出し", tools]);
+  const daily = el("div", null, "settings-daily", ...sections);
+  const workspace = officeSettingsWorkspace(current, daily, links, controls, stamp);
+  hcMain(officePage("settings", workspace));
   const notice = savedKey && hc.page?.querySelector(".hc-notice");
   if (notice && hc.notice?.tone === "done") {
     const item = controls.get(savedKey);
@@ -460,34 +650,136 @@ async function showOfficeSettings(savedKey = null) {
   return reload;
 }
 
-// A reopened settings screen must read after the previous write settles.
-let pendingStampSave = null;
+function stampAssignmentVisible(data, change) {
+  if (data.version === change.version || data.account_configured !== true) return false;
+  const rows = data.operators.filter(p => p.staff_id === change.staff_id);
+  if (rows.length === 1) return rows[0].allowed === change.allowed;
+  // Inactive staff disappear from the list on removal, but only a complete
+  // projection can distinguish this case from a missing staff row.
+  return !rows.length && !change.active && !change.allowed && data.all_local_operators_listed === true;
+}
 function stampOperatorSettings(current) {
   const user = hc.user;
-  const valid = () => current() && user === hc.user && canManageStampOperators();
+  const sameLogin = () => user === hc.user && canManageStampOperators();
+  const valid = () => current() && sameLogin();
   const status = el("p", "", "state-note", {role: "status", tabIndex: -1});
   const list = el("div");
   const panel = el("details", null, "stamp-operators",
     el("summary", "スタンプ送信者の設定"),
     el("p", "職員ごとにスタンプの送信を許可します。MCSの共有アカウント自体は変更しません。", "hc-quiet"),
     status, list);
-  let busy = false;
+  let busy = false, rosterVersion = null, stale = false;
+  panel.refreshIfOpen = () => {
+    if (stale && valid() && panel.open && !panel.closest(".settings-daily")?.hidden) return load();
+  };
+  panel.invalidate = () => {
+    if (!valid()) return;
+    // A change to any setting also changes the roster's approval version.
+    rosterVersion = null;
+    stale = true;
+    list.replaceChildren();
+    status.textContent = "設定が変わりました。職員一覧を更新します。";
+    return panel.refreshIfOpen();
+  };
   const limit = "送信者の登録数が上限に達しました。追加するには、外部チャットを含む登録済みの送信者を確認し、不要な登録を解除してください。";
-  async function load(note = "") {
-    if (!valid() || busy) return;
+  function retryButton(label, note = "") {
+    const retry = el("button", label, "button", {type: "button"});
+    retry.onclick = async () => {
+      if (!valid() || busy || !list.contains(retry)) return;
+      const finish = document.activeElement === retry && watchActionFocus(retry, {reading: true});
+      try {await load(note);}
+      finally {
+        if (finish && finish() && valid() && panel.open) status.focus({preventScroll: true});
+      }
+    };
+    return retry;
+  }
+  function recheck(reason) {
+    status.textContent = reason + "再送せず、時間をおいて送信権限を確認してください。";
+    list.replaceChildren(retryButton("送信権限を確認"));
+  }
+  function rejection(error) {
+    return new Map([
+      ["settings_changed", "別の変更がありました。最新の一覧を確認してください。"],
+      ["stamp_operator_limit", limit],
+      ["settings_invalid", "設定に不備があるため保存できません。導入先のMacで設定を確認してください。"],
+      ["enqueue_failed", "変更の依頼を受け付けられませんでした。時間をおいてもう一度お試しください。"],
+      ["forbidden", "変更できません。管理者としてログインしているか確認してください。"],
+    ]).get(error) || "変更は受け付けられませんでした。最新の一覧を確認してください。";
+  }
+  async function requestChange(change, body) {
+    let result;
+    try {
+      result = await opsPost("api/hc/stamp-operators", body);
+    } catch (error) {
+      if (error?.unknown) return "";
+      stampOperatorChanges.delete(user);
+      return rejection(error?.message);
+    }
+    if (!sameLogin() || !["queued", "unknown"].includes(result?.outcome) ||
+        result.command_id !== body.command_id || typeof result.payload_hash !== "string" || !result.payload_hash) return "";
+    change.receipt = {command_id: body.command_id, payload_hash: result.payload_hash};
+    if (valid()) status.textContent = "受理されました。保存結果を確認しています。";
+    const final = await awaitOpsReceipt(change.receipt, receipt =>
+      sameLogin() ? readOpsReceipt(receipt) : {outcome: "rejected"});
+    if (final.outcome === "rejected") {
+      stampOperatorChanges.delete(user);
+      return rejection(final.error);
+    }
+    change.applied = final.outcome === "applied";
+    return "";
+  }
+  async function load(note = "", justWaited = false) {
+    // A change to one's own permissions can outlive this panel. Only
+    // reconcile that login, without rendering on the replacement screen.
+    const checkingSelf = () => justWaited && sameLogin() && stampOperatorChanges.get(user)?.staff_id === user.staff_id;
+    if (busy || (!valid() && !checkingSelf())) return;
     busy = true;
+    stale = false;
     list.replaceChildren();
     status.textContent = note + "職員を読み込んでいます。";
     try {
-      if (pendingStampSave) {
-        await pendingStampSave.catch(() => {});
+      const outstanding = stampOperatorChanges.get(user);
+      if (outstanding?.waiting) {
+        note = await outstanding.waiting;
         if (!valid()) return;
       }
+      let expected = stampOperatorChanges.get(user);
+      if (expected?.receipt && !expected.applied) {
+        if (justWaited) return valid() && recheck("変更の受付結果を確認できません。");
+        const receipt = await readOpsReceipt(expected.receipt);
+        if (!valid() || stampOperatorChanges.get(user) !== expected) return;
+        if (receipt.outcome === "rejected") {
+          stampOperatorChanges.delete(user);
+          expected = null;
+          note = rejection(receipt.error);
+        } else if (receipt.outcome === "applied") expected.applied = true;
+        else return recheck("変更の受付結果を確認できません。");
+      }
       const data = await api("hc/stamp-operators");
-      if (!valid()) return;
+      if (stale || (!valid() && !checkingSelf())) return;
       if (typeof data.version !== "string" || !data.version || !Array.isArray(data.operators)) throw new Error();
-      const staff = data.operators.filter(person => person.active === true || person.allowed === true);
-      if (staff.some(p => typeof p.active !== "boolean" || !Number.isSafeInteger(p.staff_id) || typeof p.allowed !== "boolean" || !p.name)) throw new Error();
+      if (data.operators.some(p => typeof p.active !== "boolean" || !Number.isSafeInteger(p.staff_id) || typeof p.allowed !== "boolean" || !p.name)) throw new Error();
+      const staff = data.operators.filter(person => person.active || person.allowed);
+      if (valid() && (rosterVersion !== null ? rosterVersion !== data.version : Boolean(expected))) panel.onOperatorChange?.();
+      rosterVersion = data.version;
+      if (expected) {
+        if (!stampAssignmentVisible(data, expected)) return valid() && recheck(expected.applied ?
+          "受付記録がありますが、現在の権限と一致しません。" : "依頼した内容を確認できません。");
+        expected.sessionCheck ??= checkResidentSession({fresh: true});
+        if (!await expected.sessionCheck) {
+          expected.sessionCheck = null;
+          if (valid()) recheck("現在のログイン情報を確認できません。");
+          return;
+        }
+        if (!sameLogin()) return;
+        if (stampOperatorChanges.get(user) === expected) stampOperatorChanges.delete(user);
+        if (!valid() || stale) return;
+        const target = staff.find(p => p.staff_id === expected.staff_id);
+        const name = (target?.name || "") + "（職員ID " + expected.staff_id + "）";
+        note = expected.applied ? name + "を" + (expected.allowed ? "登録" : "解除") + "しました。" :
+          name + "の現在の権限は依頼と一致します。誰の操作で変更されたかは確認できません。";
+      }
       const configured = data.account_configured === true;
       const stopped = data.enabled === false ? "送信は停止中です。送信者を登録しても再開しません。" : "";
       const setup = configured ? "" : "送信者を変更するには、導入先のMacで初期設定を開き、" + hc.officeLabel() + "共有のMCSアカウントを確認・登録してください。";
@@ -509,7 +801,7 @@ function stampOperatorSettings(current) {
         button.dataset.staff = String(person.staff_id);
         button.setAttribute("aria-label", title + "のスタンプ送信を" + action);
         button.onclick = async () => {
-          if (!valid() || busy || button.disabled || !list.contains(button)) return;
+          if (!valid() || busy || stampOperatorChanges.has(user) || button.disabled || !list.contains(button)) return;
           busy = true;
           let message = "", restore, from;
           try {
@@ -519,50 +811,28 @@ function stampOperatorSettings(current) {
               description: stopped || "MCSの共有アカウント自体は変更しません。",
               reason: {label: "変更の理由（必須）", limit: 200}, accept: action + "する",
             });
-            if (!valid() || typeof reason !== "string" || !reason.trim()) return;
+            if (!valid() || !list.contains(button) || stampOperatorChanges.has(user) || typeof reason !== "string" || !reason.trim()) return;
             const command_id = newRequestKey();
             if (!command_id) {status.textContent = "操作番号を作成できないため変更できません。"; return;}
             restore = holdFocus(list); from = document.activeElement;
             list.replaceChildren();
             status.textContent = "変更を保存しています。";
-            try {
-              pendingStampSave = opsPost("api/hc/stamp-operators", {
-                staff_id: person.staff_id, allowed: !person.allowed, version: data.version,
-                command_id, reason: reason.trim(), confirm_human: true,
-              });
-              const result = await pendingStampSave;
-              if ((result.outcome !== "queued" && result.outcome !== "unknown") || result.command_id !== command_id
-                  || typeof result.payload_hash !== "string" || !result.payload_hash) throw new Error();
-              status.textContent = "受理されました。保存結果を確認しています。";
-              const final = await awaitOpsReceipt({command_id, payload_hash: result.payload_hash});
-              if (final.outcome === "applied") {
-                message = title + "を" + action + "しました。";
-              } else {
-                const rejected = new Map([
-                  ["settings_changed", "別の変更がありました。最新の一覧を確認してください。"],
-                  ["settings_invalid", "設定に不備があるため保存できません。導入先のMacで設定を確認してください。"],
-                ]);
-                message = (final.outcome === "rejected" && rejected.get(final.error))
-                  || "保存結果を確認できません。最新の一覧を確認してください。";
-              }
-            } catch (error) {
-              const reasons = new Map([
-                ["settings_changed", "別の変更がありました。最新の一覧を確認してください。"],
-                ["stamp_operator_limit", limit],
-                ["settings_invalid", "設定に不備があるため保存できません。導入先のMacで設定を確認してください。"],
-                ["enqueue_failed", "保存を受け付けられませんでした。最新の一覧を確認してください。"],
-                ["forbidden", "変更できません。管理者としてログインしているか確認してください。"],
-              ]);
-              message = reasons.get(error?.message) || "保存結果を確認できません。最新の一覧を確認してください。";
-            } finally {pendingStampSave = null;}
-            if (user !== hc.user || !canManageStampOperators()) return;
+            const intent = {staff_id: person.staff_id, allowed: !person.allowed, version: data.version};
+            const change = {...intent, active: person.active};
+            stampOperatorChanges.set(user, change);
+            change.waiting = requestChange(change, {...intent, command_id, reason: reason.trim(), confirm_human: true});
+            try {message = await change.waiting;}
+            finally {change.waiting = null;}
+            if (!sameLogin()) return;
             if (person.staff_id === user.staff_id) {
               hc.stamps = null;
               syncStampControls(document);
             }
-            if (!await checkResidentSession({fresh: true})) message += "送信権限を再確認できません。画面を更新してください。";
-          } finally {busy = false;}
-          await load(message);
+            if (!stampOperatorChanges.has(user) && !await checkResidentSession({fresh: true})) {
+              message += "送信権限を再確認できません。画面を更新してください。";
+            }
+          } finally {busy = false; panel.refreshIfOpen();}
+          await load(message, true);
           if (!valid() || ![from, document.body, null].includes(document.activeElement)) return;
           restore([...list.querySelectorAll("button")].find(b => b.dataset.staff === button.dataset.staff && !b.disabled) || status);
         };
@@ -570,9 +840,13 @@ function stampOperatorSettings(current) {
       }
     } catch {
       if (!valid()) return;
+      if (stampOperatorChanges.has(user)) {
+        panel.onOperatorChange?.();
+        return recheck("変更後の職員一覧を取得できません。");
+      }
       status.textContent = note + "職員一覧を取得できません。";
-      list.replaceChildren(el("button", "再読み込み", "button", {type: "button", onclick: () => load(note)}));
-    } finally {busy = false;}
+      list.replaceChildren(retryButton("再読み込み", note));
+    } finally {busy = false; panel.refreshIfOpen();}
   }
   panel.ontoggle = () => {if (panel.open) load();};
   return panel;

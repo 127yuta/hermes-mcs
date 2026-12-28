@@ -124,7 +124,13 @@ def _original(db, patient, source):
     elif source["kind"] == "record":
         source["original"], = pharmacy_records_reports.of_patient(db, patient, record_id=ident)
     elif source["kind"] == "prescription":
-        source["original"] = pharmacy_prescriptions.prescription(db, ident, for_review=True)
+        # Match the stored position, even when two lines have the same name and day.
+        rx = pharmacy_prescriptions.courses_by_id(db, [ident], positions=True).get(ident)
+        if (not rx or rx["patient_id"] != patient or rx["voided_at"] is not None
+                or str(rx["version"]) != source["source_version"]
+                or not any(line["position"] == source["row_key"] for line in rx["lines"])):
+            raise Conflict("version_conflict")
+        source["original"] = rx
     elif source["kind"] == "inquiry" and db.execute(
             "SELECT 1 FROM pharmacy_inquiries WHERE patient_id=? AND inquiry_id=? AND version=? AND kind='proposal'",
             (patient, ident, source["source_version"])).fetchone():

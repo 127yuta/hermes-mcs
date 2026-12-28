@@ -35,7 +35,10 @@ const hc = {
   },
   registerModule(name, hooks = {}) {
     if (typeof name !== "string" || !name) throw new Error("module name required");
-    const entry = Object.assign(hc.modules[name] || {name}, hooks, {name});
+    // A chart tab can depend on the current screen. Keep accessors live across navigation.
+    const descriptors = Object.getOwnPropertyDescriptors(hooks);
+    delete descriptors.name;
+    const entry = Object.defineProperties(hc.modules[name] || {name}, descriptors);
     hc.modules[name] = entry;
     if (hooks.errors) Object.assign(HC_ERRORS, hooks.errors);
     if (Array.isArray(hooks.deniedCodes)) {
@@ -63,24 +66,17 @@ const hc = {
     }
     return allowUnloadedMeta ? Object.values(hc.modules).filter(Boolean) : [];
   },
-  registeredModules() {
-    const ordered = [], seen = new Set();
-    if (Array.isArray(hc.meta?.modules)) {
-      for (const module of hc.meta.modules) {
-        const entry = hc.modules[module.name];
-        if (entry && !seen.has(module.name)) {seen.add(module.name); ordered.push(entry);}
-      }
-    }
-    for (const [name, entry] of Object.entries(hc.modules)) {
-      if (entry && !seen.has(name)) {seen.add(name); ordered.push(entry);}
-    }
-    return ordered;
-  },
   moduleForKind(kind) {
     if (typeof kind !== "string" || !kind.includes(".")) return null;
     const name = kind.slice(0, kind.indexOf("."));
     if (Array.isArray(hc.meta?.modules) && !hc.meta.modules.some(module => module.name === name)) return null;
     return hc.modules[name] || null;
+  },
+  visitModules(kind) {
+    if (!Array.isArray(hc.meta?.modules)) return [];
+    if (!kind?.includes(".") || kind.startsWith("core.")) return hc.enabledModules();
+    const owner = hc.moduleForKind(kind);
+    return owner ? [owner] : [];
   },
   registerLookupOps(...ops) {
     for (const op of ops.flat()) {
@@ -406,6 +402,8 @@ function notifEnabled() {
 function canDraftClinical() {
   return !hc.readOnly && ["clinical_draft", "clinical_confirm"].includes(hc.meta?.write_level);
 }
+// Incremented as soon as a scope switch is requested, before the range is resolved.
+let scopeRequest = 0, settledScopeRequest = 0;
 function careRangeGuard() {
   const {scope, scopeResolved, user, enabled, readOnly, assignmentRevision} = hc;
   return () => !closingSession && hc.user === user && hc.scope === scope &&
@@ -452,9 +450,24 @@ function patientWriteGuard(patientId) {
   const inScope = careScopeGuard();
   return () => inScope() && hc.patient === patientId && scopeAllowsPatient(patientId);
 }
+// An attempted scope change invalidates work in progress even if the person stays on this page.
+// A new press on the retained form takes a fresh snapshot.
+function documentIntent(patientId, selection = () => null) {
+  const allowed = patientWriteGuard(patientId), request = scopeRequest, view = hc.view, selected = selection();
+  // A cancelled switch still invalidates success. A refusal or a stale revision applies to the retained screen.
+  const sameScreen = () => allowed() && view === hc.view;
+  return Object.assign(() => sameScreen() && request === scopeRequest && selected === selection(), {sameScreen});
+}
 const WRITE_GUARD_MOVED = "表示する患者や範囲が変わったため、操作を止めました。変更はありません。";
 function patientScopeDenied(error) {
   return ["bad_scope", "project_not_allowed"].includes(error?.code);
+}
+// A denied read retires the patient data already on screen, even if the response body was cut off.
+// A failed write alone does not establish that the operator lost read access.
+function patientReadDenied(error) {
+  return patientScopeDenied(error) || [401, 403].includes(error?.status) ||
+    ["auth_required", "actor_required", "actor_mismatch", "staff_inactive", "role_not_allowed",
+      "forbidden", "session_expired"].includes(error?.code);
 }
 const ledgerPatients = () => hc.enabled && hc.mode === "patients"
   ? hc.people.filter(person => person.patient_id != null) : hc.patients;

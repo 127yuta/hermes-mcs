@@ -1,7 +1,7 @@
 name: careboard-demo
 
-# Keeps the public care-board demo on the latest stable release. Every trigger only asks for the same
-# comparison: deploy.py works out what is needed from GitHub and the live version, never from the event.
+# deploy.py resolves the latest stable release from GitHub and compares it with the live demo.
+# A forwarded release ID constrains this comparison. It never selects a tag or code to run.
 # Settings: the repository variable CAREBOARD_PUBLIC (unset: do nothing, frozen: compare, report and manual rollback only,
 # on: deliver) and the environment careboard-public, limited to main, with the two Cloudflare secrets.
 on:
@@ -23,25 +23,38 @@ on:
         type: choice
         options: [reconcile, build, check, rollback, preview, preview-cleanup]
         default: reconcile
+      release_id:
+        description: GitHub Release ID to confirm against the latest stable release when forwarding a publication.
+        required: false
+        type: string
       pr_number:
         description: PR number for authenticated preview or preview cleanup (main only).
         required: false
         type: string
       head_sha:
-        description: Expected 40-hex PR head SHA for authenticated preview (re-verified against GitHub).
+        description: Required for preview only. Current 40-hex PR head SHA.
         required: false
         type: string
       merge_sha:
-        description: Optional expected 40-hex merge candidate SHA for authenticated preview.
+        description: Required for preview only. Current 40-hex merge candidate SHA.
+        required: false
+        type: string
+      approved_sha:
+        description: Required for preview only. Enter the 40-hex PR head SHA approved for this check.
         required: false
         type: string
       apply:
-        description: Apply preview changes instead of dry-run (requires verified preview Access protection).
+        description: Record a verified plan in the temporary preview ledger. Live deployment and deletion are disabled.
         required: false
         type: boolean
         default: false
 
 permissions: {}
+
+env:
+  PUBLISHER_RUN_ID: ${{ github.event.workflow_run.id }}
+  PUBLISHER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+  REQUESTED_RELEASE_ID: ${{ inputs.release_id }}
 
 concurrency:
   # Release and pull_request close events only forward requests to main, never holding delivery locks.
@@ -56,7 +69,9 @@ concurrency:
 jobs:
   request:
     # The files of a release tag are older than main. Never deliver with them.
-    if: github.event_name == 'release'
+    if: >-
+      github.event_name == 'release' && github.event.action == 'released' &&
+      github.event.release.draft == false && github.event.release.prerelease == false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -67,10 +82,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_ID: ${{ github.event.release.id }}
         run: |
+          [[ "$RELEASE_ID" =~ ^[1-9][0-9]{0,15}$ ]] || exit 1
           action=reconcile
           if [[ "$RELEASE_TAG" == v1.5.2 ]]; then action=build; fi
-          gh workflow run careboard-demo.yml --ref main -f "action=$action"
+          gh workflow run careboard-demo.yml --ref main -f "action=$action" -f "release_id=$RELEASE_ID"
+      # A GitHub release made outside release-publish has no workflow_run
+      # for the manual. Forward only its ID. Main verifies the distribution
+      # record (the install-only receipt for v1.5.3, registration otherwise).
+      - name: Ask main to reconcile the existing manual independently
+        if: ${{ !cancelled() && github.event.release.tag_name != 'v1.5.2' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          [[ "$RELEASE_ID" =~ ^[1-9][0-9]{0,15}$ ]] || exit 1
+          gh workflow run machisoi-manual.yml --ref main -f "release_id=$RELEASE_ID"
 
   previewclose:
     # A closed same-repo PR never runs with delivery credentials or PR checkout; it only asks main to clean up.
@@ -82,7 +111,7 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Ask main to revoke any active preview for this closed PR
+      - name: Ask main to check cleanup candidates for this closed PR
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -94,7 +123,10 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' && github.event_name != 'release' && github.event_name != 'pull_request' &&
       inputs.action != 'build' && inputs.action != 'preview' && inputs.action != 'preview-cleanup' &&
-      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.id == github.event.repository.id &&
+        github.event.workflow_run.path == '.github/workflows/release-publish.yml'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -109,6 +141,17 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       FULL: ${{ inputs.action == 'check' || github.event.schedule == '53 18 * * 5' }}
     steps:
+      - name: Report paused or unconfigured sites when checking a publication
+        if: github.event_name == 'workflow_run' || inputs.action == 'reconcile'
+        env:
+          MANUAL_ENABLED: ${{ vars.MACHISOI_MANUAL_PUBLIC == 'on' }}
+        run: |
+          if [[ "$CAREBOARD_PUBLIC" != on ]]; then
+            echo "::warning::体験版の自動更新が停止しています。CAREBOARD_PUBLIC と配信中の版を確認してください。"
+          fi
+          if [[ "$MANUAL_ENABLED" != true ]]; then
+            echo "::warning::マニュアルの自動更新が停止しています。MACHISOI_MANUAL_PUBLIC と配信中の版を確認してください。"
+          fi
       - name: Refuse a rollback while delivery is switched off
         if: inputs.action == 'rollback' && vars.CAREBOARD_PUBLIC != 'on' && vars.CAREBOARD_PUBLIC != 'frozen'
         run: |
@@ -361,38 +404,56 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.14.11"
-      - name: Verify PR target, fork isolation, and Access protection
+      # Hand off reviewed, non-secret JSON only. No PR checkout or downloads from a different run.
+      - name: Check the prepared preview and Access inventory without deploying
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ inputs.pr_number }}
           HEAD_SHA: ${{ inputs.head_sha }}
           MERGE_SHA: ${{ inputs.merge_sha }}
+          APPROVED_SHA: ${{ inputs.approved_sha }}
           ACTOR: ${{ github.actor }}
           PREVIEW_URL: ${{ vars.CAREBOARD_PREVIEW_URL }}
           ACCESS_APP_ID: ${{ vars.CAREBOARD_PREVIEW_ACCESS_APP_ID }}
           ACCESS_ENABLED: ${{ vars.CAREBOARD_PREVIEW_ACCESS_ENABLED }}
+          ARTIFACT: ${{ vars.CAREBOARD_PREVIEW_ARTIFACT }}
+          POLICY: ${{ vars.CAREBOARD_PREVIEW_POLICY }}
+          LEDGER: ${{ vars.CAREBOARD_PREVIEW_LEDGER }}
+          TTL_HOURS: ${{ vars.CAREBOARD_PREVIEW_TTL_HOURS }}
           APPLY: ${{ inputs.apply }}
         run: |
           set -euo pipefail
+          umask 077
+          [[ -z "$ARTIFACT" ]] || printf '%s' "$ARTIFACT" > "$RUNNER_TEMP/input-artifact.json"
+          [[ -z "$POLICY" ]] || printf '%s' "$POLICY" > "$RUNNER_TEMP/input-policy.json"
+          [[ -z "$LEDGER" ]] || printf '%s' "$LEDGER" > "$RUNNER_TEMP/input-ledger.json"
           args=(--repo "$GH_REPO" --pr "$PR_NUMBER" --head-sha "$HEAD_SHA" --actor "$ACTOR"
+                --merge-sha "$MERGE_SHA" --approved-sha "$APPROVED_SHA"
                 --preview-url "${PREVIEW_URL:-}" --access-app-id "${ACCESS_APP_ID:-}"
-                --ledger "$RUNNER_TEMP/preview-ledger.json")
-          [[ -z "${MERGE_SHA:-}" ]] || args+=(--merge-sha "$MERGE_SHA")
+                --artifact "$RUNNER_TEMP/input-artifact.json" --policy "$RUNNER_TEMP/input-policy.json"
+                --ledger "$RUNNER_TEMP/input-ledger.json" --ledger-out "$RUNNER_TEMP/preview-ledger.json")
+          [[ -z "$TTL_HOURS" ]] || args+=(--ttl-hours "$TTL_HOURS")
           [[ "${ACCESS_ENABLED:-}" != "true" ]] || args+=(--access-enabled)
           [[ "${APPLY:-}" != "true" ]] || args+=(--apply)
-          python3 -IB scripts/development/careboard_demo/cloudflare/preview.py plan "${args[@]}" > "$RUNNER_TEMP/preview-plan.json"
+          status=0
+          python3 -IB scripts/development/careboard_demo/cloudflare/preview.py plan "${args[@]}" > "$RUNNER_TEMP/preview-plan.json" || status=$?
+          echo '手元での確認に限定しています。配備は行いません。台帳は確認後に手動で引き継ぎます。' >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.reason // .state' "$RUNNER_TEMP/preview-plan.json" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - name: Keep the preview verification record
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: careboard-preview-plan-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/preview-*.json
+          path: |
+            ${{ runner.temp }}/preview-plan.json
+            ${{ runner.temp }}/preview-ledger.json
           retention-days: 30
           if-no-files-found: ignore
 
   cleanup:
-    # Periodic or close-triggered revocation of expired/closed preview entries on main only (dry-run by default).
+    # Only the reviewed ledger handed over by the operator. No deletion or Access changes.
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.action == 'preview-cleanup'))
@@ -408,23 +469,32 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.14.11"
-      - name: Reconcile and revoke expired or closed PR previews
+      - name: Check expired or closed PR preview entries
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ inputs.pr_number }}
+          LEDGER: ${{ vars.CAREBOARD_PREVIEW_LEDGER }}
           APPLY: ${{ inputs.apply }}
         run: |
           set -euo pipefail
-          args=(--repo "$GH_REPO" --ledger "$RUNNER_TEMP/preview-ledger.json")
+          umask 077
+          [[ -z "$LEDGER" ]] || printf '%s' "$LEDGER" > "$RUNNER_TEMP/input-ledger.json"
+          args=(--repo "$GH_REPO" --ledger "$RUNNER_TEMP/input-ledger.json" --ledger-out "$RUNNER_TEMP/preview-ledger.json")
           [[ -z "${PR_NUMBER:-}" ]] || args+=(--pr "$PR_NUMBER")
           [[ "${APPLY:-}" != "true" ]] || args+=(--apply)
-          python3 -IB scripts/development/careboard_demo/cloudflare/preview.py cleanup "${args[@]}" > "$RUNNER_TEMP/preview-cleanup.json"
+          status=0
+          python3 -IB scripts/development/careboard_demo/cloudflare/preview.py cleanup "${args[@]}" > "$RUNNER_TEMP/preview-cleanup.json" || status=$?
+          echo '失効候補の照合だけを行います。Worker の削除や Access の変更は行いません。' >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.reason // .state' "$RUNNER_TEMP/preview-cleanup.json" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - name: Keep the preview cleanup record
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: careboard-preview-cleanup-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/preview-cleanup.json
+          path: |
+            ${{ runner.temp }}/preview-cleanup.json
+            ${{ runner.temp }}/preview-ledger.json
           retention-days: 30
           if-no-files-found: ignore

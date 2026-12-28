@@ -8,7 +8,9 @@ import unittest
 from unittest.mock import patch
 
 from evidence_search_kit import TERM, TEXT, read, seed
+import homecare_api
 import homecare_links
+import homecare_store
 import homecare_testkit as kit
 import local_chat_evidence
 import local_chat_homecare
@@ -30,10 +32,51 @@ class EvidenceSearch(unittest.TestCase):
             with self.subTest(source=source), self.assertRaisesRegex(ValueError, "^bad_search_filter$"):
                 read(self.server, source, **options)
 
+    def test_problem_stays_in_its_own_reader_and_is_not_a_search_source(self):
+        params = {"patient": self.server.patient}
+        problem, = homecare_api.read(self.db, "pharmacy/problems", params, registry=kit.REGISTRY)["items"]
+        self.assertEqual(problem["title"], "合成の課題")
+        detail = homecare_api.read(self.db, "pharmacy/problem", {**params, "id": problem["problem_id"]},
+                                   registry=kit.REGISTRY)
+        self.assertEqual(detail["problem"]["assessment"], TEXT)
+        with patch.object(local_chat_homecare, "directory_snapshot", side_effect=AssertionError):
+            for options in ({}, {"cursor": "old"}, {"detail": "old"}):
+                with self.subTest(options=options), self.assertRaisesRegex(ValueError, "^bad_search_filter$"):
+                    read(self.server, "problems", **options)
+            for source in ("documents", "audio", "suggestions", "contacts"):
+                with self.subTest(source=source), self.assertRaisesRegex(ValueError, "^bad_search_filter$"):
+                    read(self.server, source)
+
+    def test_search_does_not_read_excluded_fields_even_for_counts(self):
+        connect = homecare_store.connect_readonly
+        reads = set()
+
+        def observe(action, table, column, *_):
+            if action == sqlite3.SQLITE_READ:
+                reads.add((table, column))
+            return sqlite3.SQLITE_OK
+
+        def tracked(path):
+            db = connect(path)
+            db.set_authorizer(observe)
+            return db
+
+        with patch.object(homecare_store, "connect_readonly", tracked):
+            for source in ("records", "prescriptions", "chat"):
+                page = read(self.server, source, q="合成の課題")
+                self.assertEqual(page["items"], [])
+                self.assertIsNone(page["next_cursor"])
+        tables = {table for table, _ in reads}
+        self.assertTrue({"pharmacy_visit_records", "pharmacy_prescription_lines"} <= tables)
+        self.assertFalse(tables & {"pharmacy_problems", "documents", "visit_audio", "visit_transcripts",
+                                   "visit_transcript_segments", "suggestions", "patient_keypersons"})
+        self.assertFalse({column for table, column in reads if table == "patients"} &
+                         {"phone", "contact_phone", "contact_note", "keyperson_name", "keyperson_phone"})
+
     def test_all_pages_exact_same_time_and_detail_read(self):
         for source, expected in (("records", [(i, 0) for i in (3, 2, 1)]),
                                  ("prescriptions", [(1, 2), (1, 1)]),
-                                 ("chat", [(i, 0) for i in range(8, 0, -1)]), ("problems", [(1, 0)])):
+                                 ("chat", [(i, 0) for i in range(8, 0, -1)])):
             with self.subTest(source=source):
                 keys, options = [], {}
                 while True:
