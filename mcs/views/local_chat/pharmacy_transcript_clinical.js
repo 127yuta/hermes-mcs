@@ -3,14 +3,6 @@
 // 残薬申告と当時処方/現認の分離対比（VA42）・夜間頓用時系列照合（VA43）パネル。
 // ui_kit.js と既存 CSS トークン・単方向依存のみで組み立て、ブラウザストレージを使わない。
 
-const TRANSCRIPT_USAGE_CATEGORIES = {
-  wish: "本人の希望",
-  family_report: "家族からの報告",
-  schedule_change: "予定・支援の変更",
-  observation: "観察・様子",
-  other: "その他",
-};
-
 const TRANSCRIPT_CLAIM_DECISIONS = {
   different_claim: "異なる申告として併記",
   same_event: "同一の出来事として扱う",
@@ -154,7 +146,6 @@ function transcriptUsageContextPanel(context, options = {}) {
     }
 
     const kindChoices = Object.fromEntries(allowedKinds.filter(k => k in _TC_KINDS).map(k => [k, _TC_KINDS[k]]));
-    const usageCat = _tcSelect("usage_category", "発言の性質", TRANSCRIPT_USAGE_CATEGORIES, item.usage_category || "other");
     const speaker = _tcSelect("speaker", "誰の発言か", _TC_PEOPLE, item.speaker || "unknown");
     const speakerName = _tcInput("speaker_name", "話者の続柄・呼び名（任意）", {
       value: item.speaker_name || "",
@@ -176,7 +167,7 @@ function transcriptUsageContextPanel(context, options = {}) {
       "div",
       null,
       "hearing-fields",
-      el("div", null, "work-fields", usageCat, kind, certainty),
+      el("div", null, "work-fields", kind, certainty),
       el("div", null, "work-fields", speaker, speakerName),
       el("div", null, "work-fields", subject, subjectName),
       el("div", null, "work-fields", observedOn, startsOn, endsOn),
