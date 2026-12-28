@@ -1625,9 +1625,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
     };
     message.append(retry);
   }
+  const showProblems = issues => {
+    const available = grid.changeScope();
+    return problems.show(issues, {jump: ({input, open}) => {
+      if (!available() || !form.contains(input) || input.disabled) return;
+      revealEditorField(input);
+      // The same correction as in the scan workspace opens and focuses the field inside the instruction.
+      if (open) return open();
+      input.focus({preventScroll: true});
+      input.scrollIntoView({block: "center"});
+    }});
+  };
   const missing = () => {
     const issues = rxProblems(form);
-    if (!readFocus || !issues.length) return problems.show(issues);
+    if (!readFocus || !issues.length) return showProblems(issues);
     // The workspace must be interactive before jumping to a field.
     if (busy) lock(false);
     return readFocus.receive(null, null, true);
@@ -1955,7 +1966,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       focusReadingStart(next);
     } else if (readFocus) {
       if (!blocked && active()) readFocus.receive(positions, error.fields, true);
-    } else problems.show(rxProblems(form, error.fields));
+    } else showProblems(rxProblems(form, error.fields));
   };
   const stopResending = reason => {
     resend.hidden = true;

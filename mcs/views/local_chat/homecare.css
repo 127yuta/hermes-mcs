@@ -2224,6 +2224,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-prep-editor :is(label, button, select, input:not([type=checkbox])) { min-height: var(--size-44); min-width: 0; max-width: 100%; }
 .rx-prep-editor label:not(.rx-field) { display: flex; gap: var(--space-8); align-items: center; overflow-wrap: anywhere; }
 .rx-prep-editor .rx-field { flex: 1 1 14em; }
+.rx-prep-editor .rx-field > span { white-space: normal; }
 .rx-prep-editor .hc-caution:empty { display: none; }
 .rx-grid .rx-menu-item { min-height: var(--size-44); }
 .rx-legend-title { font-weight: 600; color: var(--ink-2); }

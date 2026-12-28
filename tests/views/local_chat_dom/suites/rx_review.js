@@ -122,7 +122,11 @@ async function checkReviewTargets() {
         assert.ok(!grid.instructionInput && !grid.prepInput);
       } else if (destination === "追加指示2" || destination === "一覧") {
         assert.ok(grid.instructionInput && document.activeElement === grid.instructionInput);
-        const members = form.querySelector(".rx-instruction-editor").querySelector(".rx-prep-members");
+        assert.match(grid.instructionTarget(1).textContent, /^追加指示1　/);
+        assert.match(grid.instructionTarget(2).textContent, /^追加指示2　/);
+        const editor = form.querySelector(".rx-instruction-editor");
+        assert.equal(editor.querySelector("legend").textContent, "追加指示2を編集");
+        const members = editor.querySelector(".rx-prep-members");
         assert.deepEqual(members.querySelectorAll("input").map(node => node.checked), [false, true, false, false]);
       } else {
         assert.ok(grid.prepInput && document.activeElement === grid.prepInput);

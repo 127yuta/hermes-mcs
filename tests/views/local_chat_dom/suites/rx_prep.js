@@ -138,6 +138,81 @@ async function checkPrepUndoAndSupplement() {
   } finally {h.restore();}
 }
 
+async function checkMixDisplayNumbers() {
+  const {content} = require("../runtime");
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const mixes = ["1:2", "3:4"].map((ratio_text, i) => ({mix_no: i + 1, rp_no: i + 1, ratio_text, note: ""}));
+  const lines = [1, 1, 2, 2].map((mix_no, i) => rxElectronicLine("合成軟膏" + (i + 1), {
+    form: "3", unit: "g", drug_code: "69000000" + (i + 1), rp_no: mix_no, mixing: true, mix_no,
+  }));
+  const {form, grid, panel, members, field, click, apply} = workspace(h, rxPreviousRecord({
+    lines, rp_numbers: [1, 1, 2, 2], prep_groups: [], mixes,
+    instructions: [{kind: "mixing", status: "unknown", origin: {kind: "manual"}, targets: [{scope: "mix", number: 2}]}],
+  }));
+  document.body.append(form);
+  try {
+    await settle();
+    const [first, second] = grid.prep.mixes;
+    const before = JSON.stringify(grid.collect());
+    grid.removeRow(grid.rows()[0]);
+    const current = grid.prepTarget("mixes", 1);
+    assert.equal(current.prepItem, second);
+    assert.equal(current.textContent, "混合1　3:4");
+    assert.equal(grid.prepTarget("mixes", 2), undefined);
+    assert.match(content(grid.undoBar), /元の混合1/);
+    assert.deepEqual(Array.from(grid.rows(), row => content(row.parts.prep).trim()), ["元の混合1 要確認", "混合1", "混合1"]);
+    const pending = grid.legend.querySelectorAll(".rx-prep-edit").find(node => node.prepItem === first);
+    assert.match(pending.textContent, /^元の混合1　解除の確認/);
+    pending.click();
+    assert.equal(panel.querySelector("legend").textContent, "元の混合1を編集");
+    assert.deepEqual(members().map(input => input.checked), [true, false, false]);
+    assert.equal(field("ratio").value, "1:2");
+    click("やめる");
+    grid.undo();
+    assert.equal(JSON.stringify(grid.collect()), before);
+    assert.equal(grid.prepTarget("mixes", 2).textContent, "混合2　3:4");
+    grid.removeRow(grid.rows()[0]);
+    grid.instructionTarget(1).click();
+    const targets = grid.instructionPanel.querySelectorAll('[name="ix_target"]');
+    assert.deepEqual(targets.map(input => [content(input.parentNode).trim(), input.checked]), [["元の混合1", false], ["混合1", true]]);
+    button(grid.instructionPanel, "やめる").click();
+    assert.equal(grid.collectInstructions()[0].targets[0].number, 1);
+    const draft = JSON.stringify(grid.collect());
+    h.review(options => {
+      const jumps = options.controls.find(c => c?.className === "rx-review-jumps");
+      button(jumps, "混合1を直す").click();
+      return null;
+    });
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(document.activeElement, field("ratio"));
+    assert.equal(panel.querySelector("legend").textContent, "混合1を編集");
+    assert.deepEqual(members().map(input => input.checked), [false, true, true]);
+    assert.equal(field("ratio").value, "3:4");
+    assert.equal(JSON.stringify(grid.collect()), draft);
+    h.type(form, "3:5", field("ratio"));
+    apply();
+    assert.equal(first.ratio_text, "1:2");
+    assert.equal(second.ratio_text, "3:5");
+    assert.deepEqual(Array.from(grid.collect().lines, line => line.mix_no), [null, 1, 1]);
+    assert.equal(grid.mixPlan().changes.get(1).mix, first);
+    h.writes["pharmacy/prescription.preview"] = () => ({ok: false, status: 400,
+      data: {error: "invalid_fields", fields: ["mixes.1.ratio_text", "lines.1.dosage.amount"]}});
+    await form.onsubmit({preventDefault() {}});
+    const [ratio, amount] = form.querySelector(".form-problems").querySelectorAll("button");
+    h.model.actor = 2;
+    ratio.click();
+    assert.ok(panel.hidden, "an earlier operator's error cannot open a correction");
+    h.model.actor = 1;
+    amount.click();
+    assert.equal(document.activeElement, grid.rows()[0].inputs.amount);
+    ratio.click();
+    assert.equal(document.activeElement, field("ratio"));
+    assert.equal(field("ratio").value, "3:5");
+    assert.deepEqual(members().map(input => input.checked), [false, true, true]);
+    assert.equal(h.updated().length + h.created().length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
 function sampleInjection(route, rp_no, code) {
   return rxElectronicLine("合成注射薬" + code.slice(-1), {
     rp_no, form: "5", drug_code: code, amount: "8", unit: "管", route,
@@ -698,8 +773,17 @@ async function checkPcaReconfirmation() {
     set("rate_amount", "0.35");
     apply();
     stale(true);
-    edit(0);
+    const updates = h.updated().length;
+    await form.onsubmit({preventDefault() {}});
+    const problem = form.querySelector(".form-problems").querySelector("button");
+    assert.match(problem.textContent, /追加指示1.*PCA/);
+    problem.click();
+    assert.ok(!editor.hidden);
     assert.equal(document.activeElement, field("confirm_status"));
+    assert.equal(field("confirm_status").value, "");
+    assert.match(content(editor), /「未確認」で一度保存/);
+    assert.equal(collect()[1].value.rate.amount, "0.35");
+    assert.equal(h.updated().length, updates);
     set("confirm_status", "confirmed");
     apply(/「未確認」で一度保存/);
     button(editor, "やめる").click();
@@ -713,6 +797,7 @@ async function checkPcaReconfirmation() {
     apply();
     stale(true);
     edit(0);
+    assert.equal(document.activeElement, field("confirm_status"));
     set("confirm_status", "confirmed");
     set("evidence_version", "合成第3版");
     apply();
@@ -801,5 +886,6 @@ module.exports = [
   whenPharmacy(collected("x03_x15 checkInstructionFields", checkInstructionFields)),
   whenPharmacy(collected("1426 checkPrepEntry", checkPrepEntry)),
   whenPharmacy(collected("1426 checkPrepUndoAndSupplement", checkPrepUndoAndSupplement)),
+  whenPharmacy(collected("checkMixDisplayNumbers", checkMixDisplayNumbers)),
   whenPharmacy(collected("x03_x15 checkComplexInstructionsUIAndDownstream", checkComplexInstructionsUIAndDownstream)),
 ];

@@ -103,7 +103,7 @@ async function checkStructure() {
       assert.ok(grid.rows().every((row, index) => row === rows[index]));
     };
     grid.split(rows[1]);
-    assert.match(content(grid.history.bar), /混合1.*別の剤/);
+    assert.match(content(grid.history.bar), /元の混合1.*別の剤/);
     assert.equal(grid.prep.mixes[0].ratio_text, "1:2:3");
     button(form, "行の操作を戻す").click();
     same();

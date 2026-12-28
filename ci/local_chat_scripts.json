@@ -6955,6 +6955,7 @@
     "rxInstructionReview",
     "rxLabeled",
     "rxMenu",
+    "rxMixLabel",
     "rxOverLimit",
     "rxPeriodText",
     "rxPrepHooks",
@@ -7138,6 +7139,7 @@
     ],
     "pharmacy_rp_table.js": [
      "rxLabeled",
+     "rxMixLabel",
      "rxPrepHooks",
      "rxRowAction",
      "rxSelect"

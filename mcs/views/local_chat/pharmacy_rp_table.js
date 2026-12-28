@@ -8,8 +8,14 @@ const RX_ROW_ACTIONS = [];
 const RX_PREP = {};
 // Row menu item: {keys, label, disabled(row, grid), run(row, grid)}.
 function rxRowAction(action) {RX_ROW_ACTIONS.push(action);}
-// Preparation hooks: init(grid, unmark), cell(row, grid), legend(node, grid, changes).
+// Preparation hooks: init(grid, unmark), cell(row, grid), legend(node, grid, changes, numbers).
 function rxPrepHooks(hooks) {Object.assign(RX_PREP, hooks);}
+
+// Only mixtures kept in the review have a current number. Keep the original ID for editing and undo.
+function rxMixLabel(original, numbers) {
+  const current = numbers.get(original);
+  return current ? `混合${current}` : `元の混合${original}`;
+}
 
 function rxShown(node, root) {
   for (let at = node; at && at !== root; at = at.parentNode) if (at.hidden) return false;
@@ -317,7 +323,7 @@ function rxGrid(record, options = {}) {
     }
     return {changes, numbers};
   };
-  function drawPrep(row, changes) {
+  function drawPrep(row, {changes, numbers}) {
     const cell = row.parts.prep;
     if (RX_PREP.cell) {RX_PREP.cell(row, grid); return;}
     const marks = [];
@@ -326,13 +332,13 @@ function rxGrid(record, options = {}) {
     }
     if (Number.isInteger(row.line.mix_no)) {
       const changed = changes.has(row.line.mix_no);
-      marks.push(chip(`混合${row.line.mix_no}${changed ? " 要確認" : ""}`, changed ? "warn" : "muted"));
+      marks.push(chip(rxMixLabel(row.line.mix_no, numbers) + (changed ? " 要確認" : ""), changed ? "warn" : "muted"));
     }
     if (row.line.pack_exclusion) marks.push(chip(`包外（${RX_PACK_EXCLUSIONS[row.line.pack_exclusion] || "その他"}）`, "muted"));
     cell.replaceChildren(...marks);
   }
-  function drawLegend(changes) {
-    RX_PREP.legend?.(legend, grid, changes);
+  function drawLegend({changes, numbers}) {
+    RX_PREP.legend?.(legend, grid, changes, numbers);
   }
   function draw() {
     const list = rps();
@@ -358,9 +364,9 @@ function rxGrid(record, options = {}) {
     for (const rp of list) rp.refreshHead();
   }
   function drawPreparation() {
-    const {changes} = grid.mixPlan();
-    for (const row of allRows()) drawPrep(row, changes);
-    drawLegend(changes);
+    const plan = grid.mixPlan();
+    for (const row of allRows()) drawPrep(row, plan);
+    drawLegend(plan);
   }
   grid.full = () => allRows().length >= RX_MAX_LINES;
 
@@ -920,7 +926,7 @@ function rxGrid(record, options = {}) {
       }
       if (Number.isInteger(row.line.mix_no)) {
         const changed = grid.mixPlan().changes.get(row.line.mix_no);
-        if (changed) notes.push(`混合${row.line.mix_no} ${changed.reason}`);
+        if (changed) notes.push(`元の混合${row.line.mix_no} ${changed.reason}`);
       }
       if (row.line.pack_exclusion) {
         notes.push(`包外（${RX_PACK_EXCLUSIONS[row.line.pack_exclusion] || "その他"}）`);

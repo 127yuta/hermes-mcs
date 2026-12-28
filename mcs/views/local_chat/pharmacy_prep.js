@@ -52,7 +52,7 @@ function rxPrepEditor(grid, unmark) {
       }
     }
   };
-  grid.drawPrepLegend = changes => {
+  grid.drawPrepLegend = (changes, numbers) => {
     for (const target of targets.values()) unmark?.(target);
     targets.clear();
     const buttons = [], rows = named();
@@ -72,12 +72,11 @@ function rxPrepEditor(grid, unmark) {
       entry(groups + "." + number, [RX_PREP_KINDS[group.kind] + number, group.label, when, group.note].filter(Boolean).join("　"),
         "group", row, group);
     }
-    number = 0;
     for (const mix of grid.prep.mixes) {
       const changed = changes.has(mix.mix_no);
       const row = rows.find(item => item.line.mix_no === mix.mix_no);
-      entry(changed ? null : mixes + "." + ++number,
-        ["混合" + mix.mix_no, changed ? "解除の確認が必要です" : mix.ratio_text, mix.note].filter(Boolean).join("　"), "mix", row, mix);
+      entry(changed ? null : mixes + "." + numbers.get(mix.mix_no),
+        [rxMixLabel(mix.mix_no, numbers), changed ? "解除の確認が必要です" : mix.ratio_text, mix.note].filter(Boolean).join("　"), "mix", row, mix);
     }
     for (const [index, row] of rows.entries()) if (row.line.pack_exclusion) {
       entry("exclusions." + (index + 1), [row.drugLabel, "包外", RX_PACK_EXCLUSIONS[row.line.pack_exclusion], row.line.pack_exclusion_note].filter(Boolean).join("　"),
@@ -91,6 +90,8 @@ function rxPrepEditor(grid, unmark) {
   function open(type, row, item, part, source) {
     if (grid.prepInput) {grid.prepInput.focus(); return;}
     const group = type === "group", mix = type === "mix";
+    const mixPlan = mix && item ? grid.mixPlan() : null;
+    const mixLabel = mixPlan && rxMixLabel(item.mix_no, mixPlan.numbers);
     const title = group ? "調剤をまとめる" : mix ? "混合にする" : "一包化から外す";
     const error = el("p", "", "hc-caution", {role: "alert"});
     const warn = (text, input) => {error.textContent = text; input?.focus();};
@@ -103,7 +104,7 @@ function rxPrepEditor(grid, unmark) {
     const identity = () => JSON.stringify(named().map(drug => [grid.mixMember(drug), grid.rpOf(drug).number]));
     const original = identity();
     const members = [], timings = [];
-    panel.append(el("legend", title));
+    panel.append(el("legend", mixLabel ? mixLabel + "を編集" : title));
     let kind, reason, label, ratio;
     if (group) {
       kind = rxSelect("prep_kind", RX_PREP_KINDS, item?.kind || "one_pack");
@@ -129,9 +130,9 @@ function rxPrepEditor(grid, unmark) {
         panel.append(times);
         label = text("名前（20字まで）", "prep_label", 20, item?.label);
       } else {
-        const change = item && grid.mixPlan().changes.get(item.mix_no);
+        const change = mixPlan?.changes.get(item.mix_no);
         if (change) panel.append(el("p", change.reason + "元の比率を確認し、必要なら入れ直してください。", "hc-caution"));
-        ratio = text("比率（表の順、40字まで）", "prep_ratio", 40, item?.ratio_text);
+        ratio = text((mixLabel ? mixLabel + "の" : "") + "比率（表の順、40字まで）", "prep_ratio", 40, item?.ratio_text);
       }
     } else {
       reason = rxSelect("prep_reason", {"": "理由を選ぶ", ...RX_PACK_EXCLUSIONS}, row.line.pack_exclusion);
@@ -506,7 +507,7 @@ function rxPrepEditor(grid, unmark) {
       const needs = rxIxNeedsConfirm(item);
       const label = stale === "pca" ? "麻薬PCA　関連する注射指示を再確認" :
         stale ? RX_IX_KINDS[item.kind] + "　対象を再確認" : rxInstructionSummary(item) + "　" + targetRows(item, rows).length + "薬";
-      const btn = el("button", label, "chip rx-ix-chip" + (needs ? " chip-warn" : " chip-info"), {
+      const btn = el("button", `追加指示${index + 1}　${label}`, "chip rx-ix-chip" + (needs ? " chip-warn" : " chip-info"), {
         type: "button",
         onclick: () => open(item.kind, null, item),
       });
@@ -686,11 +687,14 @@ function rxPrepEditor(grid, unmark) {
           targetChecks.push({input, rp});
         }
       } else {
-        const pool = scope === "group" ? grid.prep.groups.map(g => g.group_no) : grid.prep.mixes.map(m => m.mix_no);
+        const group = scope === "group";
+        const pool = group ? grid.prep.groups.map(g => g.group_no) : grid.prep.mixes.map(m => m.mix_no);
+        const numbers = group ? null : grid.mixPlan().numbers;
         for (const num of pool) {
           const checked = existing ? existing._numbers?.includes(num) : pool.length === 1;
           const input = el("input", null, "", {type: "checkbox", name: "ix_target", checked});
-          targetBox.append(el("label", null, "", input, el("span", `${scope === "group" ? "グループ" : "混合"}${num}`)));
+          const label = group ? "グループ" + num : rxMixLabel(num, numbers);
+          targetBox.append(el("label", null, "", input, el("span", label)));
           targetChecks.push({input, number: num});
         }
       }
@@ -886,7 +890,7 @@ function rxPrepEditor(grid, unmark) {
     };
 
     editor.replaceChildren(
-      el("legend", existing ? "追加指示を編集" : "追加指示を追加"),
+      el("legend", existing ? `追加指示${grid.instructions.indexOf(existing) + 1}を編集` : "追加指示を追加"),
       el("div", null, "rx-prep-fields", rxLabeled("種類", kindSelect), rxLabeled("状態", statusSelect), rxLabeled("対象範囲", scopeSelect)),
       targetBox,
       el("div", null, "rx-prep-fields", rxLabeled("適用開始日（任意）", startsOn), rxLabeled("適用終了日（任意）", endsOn)),
@@ -969,7 +973,7 @@ function rxApplyPrep(grid, plan) {
   grid.prepEdited();
 }
 
-rxPrepHooks({init: rxPrepEditor, legend: (node, grid, changes) => grid.drawPrepLegend(changes)});
+rxPrepHooks({init: rxPrepEditor, legend: (node, grid, changes, numbers) => grid.drawPrepLegend(changes, numbers)});
 for (const [type, label, key] of [["group", "調剤をまとめる", "G"], ["exclude", "一包化から外す", "X"], ["mix", "混合にする", "C"]]) {
   rxRowAction({label, hint: key, keys: [key.toLowerCase(), key],
     disabled: (row, grid) => !row.inputs.drug_name.value.trim() || !!grid.prepInput,
