@@ -289,7 +289,7 @@ def test_report_draft_rejects_a_reused_visit_id_at_the_same_versions(world):
 
     def draft(created_at):
         return homecare_api.write(db, "pharmacy/report.draft", {**body, "expected_visit_created_at": created_at},
-                                  registry=REGISTRY)["record"]
+                                  registry=REGISTRY, allowed=None)["record"]
 
     # Same IDs and versions, even the smallest representable change in creation time must stop a stale save.
     current = math.nextafter(visit["created_at"], math.inf)
