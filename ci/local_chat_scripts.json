@@ -6754,6 +6754,7 @@
     "rxPriorInstructionLabel",
     "rxPublicDrugCode",
     "rxQuantity",
+    "rxRateNeedsWeight",
     "rxRecordedQuantity",
     "rxReviewedAmount",
     "rxRowSerial",

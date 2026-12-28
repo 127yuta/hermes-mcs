@@ -680,6 +680,20 @@ async function checkInstructionFields() {
       assert.match(fixed, /流量 0\.025mg\/分/);
       assert.doesNotMatch(fixed, /比較できません|体重の記載/);
     }
+    for (const pca_status of ["enabled", "disabled", "unknown"]) {
+      for (const basal_rate of [undefined, rate, {...rate, per_kg: false}, {...rate, per_kg: true}, {...rate, per_kg: true, weight_kg: "50.5"}]) {
+        const item = instruction("narcotic_pca", [8], {pca_status, basal_rate, confirmation: {status: "unconfirmed"}});
+        const before = JSON.stringify(item);
+        const shown = review(item);
+        const missing = basal_rate?.per_kg && !basal_rate.weight_kg;
+        assert.equal(shown.split("指示に体重の記載がないため、流量を比較できません。").length, missing ? 2 : 1);
+        assert.equal(h.run("rxInstructionSummary")(item).includes("体重未記載・流量比較不可"), Boolean(missing));
+        if (basal_rate?.per_kg) assert.match(shown, /基礎 0\.025mg\/kg\/分/);
+        if (basal_rate?.weight_kg) assert.match(shown, /体重 50\.5kg/);
+        assert.match(shown, /薬剤師未確認/);
+        assert.equal(JSON.stringify(item), before);
+      }
+    }
     const pump = review(instruction("narcotic_pca", [8], {...pca, applied_at, concentration, device_kind: "合成ポンプ",
       basal_rate: {amount: "0.25", numerator_unit: "mL", time_unit: "hour"},
       hourly_limit: {...pca.hourly_limit, max_amount: q("1.2", "mL", "total")}}));
