@@ -139,5 +139,31 @@ async function checkChangedSource() {
   } finally {h.restore();}
 }
 
-module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource].map(test =>
+async function checkUnreadableTargets() {
+  const h = rxWorkspaceHarness();
+  try {
+    const old = rxPreviousRecord({effective_source_id: 17, unreadable_targets: true});
+    const source = sourceOf(old);
+    h.answers[route] = params => ({items: params.id ? [old] : [], previous: [source], more: false});
+    const form = h.run("rxForm")(1, null, () => {});
+    await settle();
+    const institution = form.querySelector('[name="institution"]'), row = form.grid.rows()[0];
+    h.type(form, "入力中の合成医院", institution);
+    h.type(form, "入力中の合成薬", row.inputs.drug_name);
+    await form.querySelector(".rx-do").onclick();
+    const warning = "指示の対象の薬を特定できないため写していません。原本を確認してください。";
+    assert.ok(content(form).includes(warning));
+    assert.equal(institution.value, "入力中の合成医院");
+    assert.ok(form.grid.rows()[0] === row);
+    assert.equal(row.inputs.drug_name.value, "入力中の合成薬");
+    old.lines[0].unreadable_direction = true;
+    const direct = h.run("rxForm")(1, null, () => {}, {doFrom: source});
+    await settle();
+    assert.ok(content(direct).includes(warning));
+    assert.equal(direct.grid.collect().lines.length, 0);
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, checkUnreadableTargets].map(test =>
   whenPharmacy(collected("1655 " + test.name, test)));

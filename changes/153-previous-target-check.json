@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "前回Doの転記前に追加指示の対象を確認",
+  "summary": "前回の処方で、追加指示や調製の対象の薬を特定できないときは、入力中の内容を残し、転記せずに処方を確認するよう案内します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "用法にも確認が必要な場合は、まず対象の薬を特定できないことを知らせます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/views/local_chat_dom/suites/rx_previous_do.js"
+  ]
+}

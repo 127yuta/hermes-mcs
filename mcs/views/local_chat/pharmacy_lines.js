@@ -994,6 +994,7 @@ function rxLineRow(line = {}) {
   const conversion = rxControl("conversion", dose.conversion, "単位変換係数", {inputMode: "decimal"});
   const comment = rxControl("comment", line.comment, "コメント");
   row.inputs = {drug_name: name, code_system: system, drug_code: code, amount, unit, potency};
+  row.potencyCleared = false;
   row.more = {single, ...Object.fromEntries(portions.map(input => [input.name, input])),
     standard_unit: standard, conversion, comment};
   row.portions = portions;
@@ -1034,6 +1035,8 @@ function rxLineRow(line = {}) {
       productChanged = true;
       explicitUnit = standard.value = conversion.value = "";
       if (resetPotency) {
+        // Keep the reason for a blank across successive edits to the product code.
+        row.potencyCleared ||= Boolean(potency.value);
         potency.value = "";
         reviewRead = true;
       }
@@ -1069,6 +1072,7 @@ function rxLineRow(line = {}) {
   // Accept a first manual unit after the whole edit (e.g. m → mL).
   unit.addEventListener("blur", row.syncUnit);
   for (const input of [...amountFields, comment]) input.addEventListener("input", event => {
+    if (input === potency) row.potencyCleared = false;
     if (input === unit && !event.rxFilled) {row.masterUnitFilled = false; explicitUnit = currentUnit();}
     if (input === unit && document.activeElement === unit && row.hasAmount()) amountWarning();
     else if (input !== comment) row.syncUnit();

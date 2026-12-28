@@ -135,6 +135,9 @@ async function checkReadRechecks() {
     focused(row.inputs.potency);
     assert.deepEqual(counts(), [0, 2]);
     assert.equal(h.posts.length + h.reviews.length, 0);
+    h.type(form, "1", row.inputs.potency);
+    h.type(form, "", row.inputs.potency);
+    assert.deepEqual(counts(), [1, 1]);
   } finally {h.restore();}
 }
 
@@ -147,6 +150,69 @@ async function checkReadMissingPotency() {
     await chooseReadStrength(h, form, form.grid.rows()[3]);
     // A potency that the scan never supplied still needs input, even during dose review.
     assert.equal(status(form), "要入力3件（不足2件・再確認1件）・差を確認2薬");
+  } finally {h.restore();}
+}
+
+async function checkReadEnteredPotency() {
+  const h = rxWorkspaceHarness();
+  try {
+    const item = missing();
+    item.record.lines[3].dosage.potency = "";
+    const form = await open(h, item), row = form.grid.rows()[3];
+    // The first code edit clears the newly supplied potency. Further keystrokes keep that reason.
+    h.type(form, "1", row.inputs.potency);
+    h.type(form, "合成薬4", row.inputs.drug_name);
+    button(row, "候補にない薬").click();
+    h.type(form, "yj", row.inputs.code_system);
+    h.type(form, "9", row.inputs.drug_code);
+    h.type(form, "9990000F9999", row.inputs.drug_code);
+    assert.equal(row.inputs.potency.value, "");
+    assert.equal(status(form), "要入力3件（不足1件・再確認2件）・差を確認2薬");
+  } finally {h.restore();}
+}
+
+async function checkReadCarriedInstructions() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = await open(h, scan()), grid = form.grid, rp = grid.rps()[3];
+    const row = grid.rowsOf(rp)[0], timing = rp.timingBoxes[0];
+    timing.checked = true;
+    timing.dispatchEvent(new StubEvent("input", {bubbles: true}));
+    h.type(form, "4", rp.inputs.form);
+    const carry = rp.checkInstructions();
+    assert.ok(row.amountCheck && carry);
+    assert.equal(status(form), "要入力2件（不足0件・再確認2件）・差を確認1薬");
+    h.press(form, "F8");
+    focused(row.amountCheck);
+    h.press(form, "F8");
+    focused(carry);
+    h.press(form, "F8", {shiftKey: true});
+    focused(row.amountCheck);
+    row.amountCheck.click();
+    assert.equal(status(form), "要入力1件（不足0件・再確認1件）・差を確認1薬");
+    await submit(form);
+    focused(carry);
+    assert.equal(h.posts.length + h.reviews.length, 0);
+    carry.click();
+    assert.equal(status(form), "要入力0件・差を確認1薬");
+    assert.ok(timing.checked && form.querySelector(".rx-read-next").hidden);
+  } finally {h.restore();}
+}
+
+async function checkReadClearedPotency() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = await open(h, scan()), rp = form.grid.rps()[3], row = form.grid.rowsOf(rp)[0];
+    h.type(form, "", row.inputs.potency);
+    h.type(form, "4", rp.inputs.form);
+    assert.equal(status(form), "要入力2件（不足1件・再確認1件）・差を確認1薬");
+    await submit(form);
+    focused(row.inputs.potency);
+    assert.equal(h.posts.length + h.reviews.length, 0);
+    h.type(form, "1", row.inputs.potency);
+    assert.equal(status(form), "要入力1件（不足0件・再確認1件）・差を確認1薬");
+    row.amountCheck.click();
+    assert.equal(status(form), "要入力0件・差を確認1薬");
   } finally {h.restore();}
 }
 
@@ -415,5 +481,6 @@ async function checkReadFocusSharedNotes() {
 }
 
 module.exports = [checkReadMovedDirections, checkReadFocusCounts, checkReadRechecks, checkReadMissingPotency,
-  checkReadFocusFirstTap, checkReadFocusReorder, checkReadFocusServer, checkReadFocusComparison, checkReadFocusDelayedResponse,
+  checkReadEnteredPotency, checkReadCarriedInstructions, checkReadClearedPotency, checkReadFocusFirstTap, checkReadFocusReorder,
+  checkReadFocusServer, checkReadFocusComparison, checkReadFocusDelayedResponse,
   checkReadFocusDatesAndStop, checkReadFocusSharedNotes, checkReadMissingAndAdditional, checkTwoReadDays].map(check => whenPharmacy(collected("1650 " + check.name, check)));

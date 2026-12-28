@@ -115,9 +115,10 @@ function rxServerProblem(row, rp, name) {
 }
 function rxProblems(form, serverFields = []) {
   const grid = form.grid, issues = new Map();
-  const issue = (input, text, prefix = "", open = null) => {
-    if (input && !issues.has(input)) issues.set(input, {input, text, prefix, open});
+  const issue = (input, text, prefix = "", open = null, recheck = false) => {
+    if (input && !issues.has(input)) issues.set(input, {input, text, prefix, open, recheck});
   };
+  const withPrefix = prefix => (input, text, {recheck} = {}) => issue(input, text, prefix + "　", null, recheck);
   if (grid.bulkDays) issue(grid.bulkDays, "日数を反映するか、一括入力をやめてください。");
   grid.prepProblems?.(issue, serverFields || []);
   grid.instructionProblems?.(issue, serverFields || []);
@@ -138,10 +139,10 @@ function rxProblems(form, serverFields = []) {
   grid.rps().forEach((rp, r) => {
     const drugs = grid.rowsOf(rp), prefix = "剤" + (r + 1);
     const get = name => rp.inputs[name];
-    const mark = (input, hint) => issue(input, hint, prefix + "　");
+    const mark = withPrefix(prefix);
     const named = drugs.filter(row => row.inputs.drug_name.value.trim());
     for (const row of drugs) {
-      const problem = (input, hint) => issue(input, hint, prefix + " 薬剤" + row.number + "　");
+      const problem = withPrefix(prefix + " 薬剤" + row.number);
       const {drug_name, code_system, drug_code, potency, amount, unit} = row.inputs;
       if (row.composingDrug) problem(drug_name, "薬品名の変換を確定してください。");
       if (grid.needsName(row) || (!drug_name.value.trim() && form.readOriginal?.(row))) {
@@ -159,8 +160,8 @@ function rxProblems(form, serverFields = []) {
       }
       if (!amount.value.trim()) problem(amount, RX_EP_BASIS(get("form").value) + "を入力してください。");
       if (!unit.value.trim()) problem(unit, "単位を入力してください。");
-      if (!potency.value) problem(potency, RX_EP_ERRORS["dosage.potency"]);
-      if (row.amountCheck) problem(row.amountCheck, "変更後の薬品と用量を確認してください。");
+      if (!potency.value) problem(potency, RX_EP_ERRORS["dosage.potency"], {recheck: row.potencyCleared});
+      if (row.amountCheck) problem(row.amountCheck, "変更後の薬品と用量を確認してください。", {recheck: true});
       for (const [input, text] of row.doseProblems()) problem(input, text);
     }
     for (const key of ["started_on", "ended_on"]) if (get(key).validity?.badInput) mark(get(key), "日付を最後まで入力してください。");
@@ -172,7 +173,7 @@ function rxProblems(form, serverFields = []) {
     if (rp.directions.composing()) mark(get("usage"), "用法の変換を確定してください。");
     if (!named.length) return;
     const carry = rp.checkInstructions();
-    if (carry) mark(carry, "前の指示を確認してください。");
+    if (carry) mark(carry, "前の指示を確認してください。", {recheck: true});
     const dosageForm = get("form").value;
     if (!dosageForm) mark(get("form"), "剤形を選んでください。");
     const direction = rp.values().direction;
@@ -1273,6 +1274,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (!latest || !previous || previous.prescription_id !== source.prescription_id || previous.patient_id !== patientId ||
           previous.version !== source.version || previous.voided_at) {
         message.textContent = "前回の処方が変わったため写していません。" + sourceAdvice(); return;
+      }
+      if (previous.unreadable_targets) {
+        message.textContent = "指示の対象の薬を特定できないため写していません。原本を確認してください。";
+        if (document.activeElement === doButton) message.scrollIntoView?.({block: "nearest"});
+        return;
       }
       if (previous.lines.some(line => line.unreadable_direction)) {
         message.textContent = "用法を読み取れないため写していません。処方の履歴で用法を直してください。";

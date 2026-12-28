@@ -204,20 +204,12 @@ function rxReadFocus(form, source, problems, rail, {available, validate, header,
     marked = true;
     problems.show(issues, {focus: false, jump: focus});
   };
-  // Keep every validation target in the queue. Only a previously supplied potency
-  // cleared during dose review is a recheck, not a blank from the scan.
-  const isRecheck = ({input}) => {
-    const row = input.closest(".rx-drug");
-    if (!row?.amountCheck) return false;
-    return input === row.amountCheck || input === row.inputs.potency && !input.value &&
-      source.ids.has(row) && Boolean(row.line.dosage?.potency);
-  };
   const refresh = () => {
     if (marked) problems.clear();
     source.relocate();
     issues = validate(applicable?.());
     const {drugs, header} = comparison.refresh();
-    const rechecks = issues.filter(isRecheck).length, missing = issues.length - rechecks;
+    const rechecks = issues.filter(issue => issue.recheck).length, missing = issues.length - rechecks;
     const total = "要入力" + issues.length + "件";
     const difference = (drugs ? "・差を確認" + drugs + "薬" : "") + (header ? "・受付の変更" + header + "件" : "");
     const breakdown = `不足${missing}件・再確認${rechecks}件`;
