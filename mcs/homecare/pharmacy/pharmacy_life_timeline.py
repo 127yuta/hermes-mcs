@@ -16,23 +16,32 @@ _SCENES = {"morning": "breakfast", "noon": "lunch", "evening": "dinner", "bedtim
 
 
 def _slots(line):
-    """Follow rxDoseSlots for structured times before checking each timing's course."""
+    """Keep the timings that determine coverage even when the line needs manual confirmation."""
     direction = line.get("direction") or {}
     if line.get("unreadable_direction"):
         return [], "用法を読み取れません"
     if line["line_kind"] == "prn":
-        return ["prn"], "頓用"
+        return ["prn"], ""
+    slots = expected.line_timings(line)
     if line["line_kind"] != "regular" or direction and direction["form"] != "1":
-        return [], "定時の内服以外"
+        return slots, "定時の内服以外"
     if any(pharmacy_directions.spacing(line)):
-        return [], "隔日・間隔指定"
+        return slots, "隔日・間隔指定"
     if (line.get("dosage") or {}).get("portions"):
-        return [], "不均等量"
-    return expected.line_timings(line), ""
+        return slots, "不均等量"
+    return slots, ""
 
 
 def _covers(day, start, end):
     return (not start or start <= day) and (not end or day <= end)
+
+
+def _applies_on(line, item, day):
+    start, end = item.get("starts_on"), item.get("ends_on")
+    if item["status"] != "confirmed":
+        # Bound a pending check without presenting the line's dates as confirmed instructions.
+        start, end = start or line["started_on"], end or line["ended_on"]
+    return _covers(day, start, end)
 
 
 def _courses(line, slots, day):
@@ -52,7 +61,7 @@ def _courses(line, slots, day):
         if split:
             matched = [item for item in schedules if not item.get("timings") or timings[0] in item["timings"]]
         # A gap between instructions for this timing must not fall back to the ordinary course.
-        selected = [item for item in matched if _covers(day, item.get("starts_on"), item.get("ends_on"))]
+        selected = [item for item in matched if _applies_on(line, item, day)]
         if matched and not selected:
             continue
         course = dict(line, schedule_instructions=selected)
@@ -62,25 +71,33 @@ def _courses(line, slots, day):
         yield timings, course
 
 
-def _prn_period(line):
-    """A PRN has no forecast period, but its instruction can still limit the days it applies."""
+def _prn_period(line, day):
+    """All confirmed conditions covering this day share the same PRN event key."""
     schedules = line.get("schedule_instructions")
     if not schedules:
         return line["started_on"], line["ended_on"], ""
-    if (len(schedules) != 1 or schedules[0]["status"] != "confirmed"
-            or not schedules[0].get("value", {}).get("pattern")):
-        return None, None, "対象期間未確認"
-    try:
-        start, detail = expected._schedule_dates(line, schedules[0])
-    except (ValueError, OverflowError):
-        return None, None, "対象期間未確認"
-    return start, detail["end"].isoformat() if detail else None, ""
+    periods = []
+    for item in schedules:
+        if item["status"] != "confirmed" or not item.get("value", {}).get("pattern"):
+            return None, None, "対象期間未確認"
+        try:
+            start, detail = expected._schedule_dates(line, item)
+        except (ValueError, OverflowError):
+            return None, None, "対象期間未確認"
+        end = detail["end"].isoformat() if detail else None
+        if _covers(day, start, end):
+            periods.append((start, end))
+    if not periods:
+        return None
+    # Only periods containing this same day can form one continuous range.
+    starts, ends = zip(*periods, strict=True)
+    return min(starts) if all(starts) else None, max(ends) if all(ends) else None, ""
 
 
-def _daily_period(line, issued_on):
+def _daily_period(line, issued_on, day):
     """Neither the issue date nor an end calculated from it establishes a dosing day."""
     if line["line_kind"] == "prn":
-        return _prn_period(line)
+        return _prn_period(line, day)
     period = expected.line_period(line, issued_on)
     if period["mark"] == "period" and not period.get("start_substituted"):
         return period["start"], period["end"].isoformat(), "服用時点未確認" if period.get("non_daily") else ""
@@ -98,20 +115,22 @@ def _day_slots(line, issued_on, day):
     slots, reason = _slots(line)
     unknown = set()
     for timings, course in _courses(line, slots, day):
-        start, end, problem = _daily_period(course, issued_on)
+        period = _daily_period(course, issued_on, day)
+        if period is None:
+            continue
+        start, end, problem = period
         if not _covers(day, start, end):
             continue
-        if timings and not problem:
+        if timings and not reason and not problem:
             for slot in timings:
-                yield slot, reason, start, end
+                yield slot, "頓用" if slot == "prn" else "", start, end
         else:
-            note = problem if timings else reason or problem or "服用時点未確認"
-            unknown.add((note, start, end))
+            unknown.add((reason or problem or "服用時点未確認", start, end))
     # An unresolved line has one event key. Different bounds cannot stand in for each other.
     if len(unknown) == 1:
         yield "unknown", *unknown.pop()
     elif unknown:
-        yield "unknown", "対象期間未確認", None, None
+        yield "unknown", reason or "対象期間未確認", None, None
 
 
 def _orders(db, patient, day):

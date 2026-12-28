@@ -10,6 +10,7 @@ import homecare_notices
 from homecare_store import transaction
 import homecare_testkit as kit
 import homecare_visits
+import pharmacy_api
 import pharmacy_copy
 import pharmacy_notices as notices
 import pharmacy_prescriptions as prescriptions
@@ -19,9 +20,11 @@ from rx_testkit import line
 FIRST, LAST, LATER = "2028-03-01", "2028-03-02", "2028-03-05"
 
 
-def _schedule(*, target=None, **fields):
-    return {"kind": "schedule", "status": "confirmed", "origin": {"kind": "manual"},
-            "targets": [target or {"scope": "prescription"}], "value": {"pattern": "daily"}, **fields}
+def _schedule(*, target=None, status="confirmed", **fields):
+    if status == "confirmed":
+        fields.setdefault("value", {"pattern": "daily"})
+    return {"kind": "schedule", "status": status, "origin": {"kind": "manual"},
+            "targets": [target or {"scope": "prescription"}], **fields}
 
 
 def _line(**fields):
@@ -48,9 +51,12 @@ class ScheduleNotices(unittest.TestCase):
                                       visit_date=day, kind="pharmacy.home_visit", start_time="10:00",
                                       planned_minutes=15), actor=self.actor)
 
-    def orders(self, day):
+    def timeline(self, day):
         return homecare_api.read(self.db, "pharmacy/life-timeline", dict(patient=self.pid, day=day),
-                                 registry=kit.REGISTRY, allowed=None)["items"]
+                                 registry=kit.REGISTRY, allowed=None)
+
+    def orders(self, day):
+        return self.timeline(day)["items"]
 
     def handoff(self, day):
         visit = self.visit(day)
@@ -132,6 +138,89 @@ class ScheduleNotices(unittest.TestCase):
                   _line(), line(form="2", times=4, rp_no=2, drug_name="合成薬B"))
         self.assert_daily_orders(LATER, [("prn", None, None)])
 
+    def test_same_day_conditional_instructions_keep_one_prn_and_its_direct_use(self):
+        end = "2028-03-03"
+        instructions = [_schedule(starts_on=LAST, ends_on=end, timings=[slot],
+                                  value={"pattern": "prn_conditional", "condition": "合成条件時"})
+                        for slot in ("morning", "evening")]
+        rx = self.save(instructions, line(form="2", times=4))
+        rid = rx["prescription_id"]
+
+        def record(op, **body):
+            return pharmacy_api.write(self.db, op, body, actor=self.actor, staff_id=self.actor,
+                                      registry=kit.REGISTRY)["record"]
+
+        inquiry = record("inquiry.save", values=dict(patient_id=self.pid, prescription_id=rid, kind="proposal",
+                         category="other", target_drug="合成薬A", content="合成の提案", rationale="合成の根拠",
+                         to_whom="合成医", channel="phone"))
+        ident = inquiry["inquiry_id"]
+        record("inquiry.send", id=ident, expected_version=1, sent_at=FIRST + "T10:00")
+        use = record("outcome.record", id=ident, patient=self.pid, inquiry_version=2, target_version=1,
+                     reflection_version=None, expected_version=0, values=dict(
+                         kind="use", result="used", source_kind="direct", observed_at=LAST + "T08:00",
+                         precision="minute", informant="本人", evidence="合成の使用確認", prescription_id=rid, position=1))
+        data = self.timeline(LAST)
+        item, = data["items"]
+        self.assertEqual((item["timing"], item["start"], item["end"]), ("prn", LAST, end))
+        self.assertEqual([row["outcome_id"] for row in item["uses"]], [use["outcome_id"]])
+        self.assertEqual(data["unmatched"], [])
+        self.assertEqual([(r["timing"], r["used"]) for r in self.handoff(LAST)], [("prn", 1)])
+        self.assert_daily_orders(FIRST, [])
+        self.assert_daily_orders(end, [("prn", LAST, end)])
+        self.assert_daily_orders(LATER, [])
+
+    def test_prn_gap_and_pending_check_do_not_affect_a_different_drug(self):
+        gap, restart = "2028-03-03", "2028-03-04"
+        target = {"scope": "line", "number": 1}
+        value = {"pattern": "prn_conditional", "condition": "合成条件時", "calendar_days": 2}
+        self.save([
+            _schedule(target=target, timings=["morning"], starts_on=FIRST, value=value),
+            _schedule(target=target, timings=["evening"], starts_on=restart, value=value),
+            _schedule(target=target, status="unknown", starts_on=LATER, ends_on=LATER),
+            _schedule(target={"scope": "line", "number": 2}, status="not_applicable", ends_on=LAST),
+        ], line(form="2", times=4), line(form="2", times=2, rp_no=2, drug_name="合成薬B"))
+        for day, timing in ((LAST, "prn"), (gap, None), (restart, "prn"), (LATER, "unknown"), ("2028-03-06", None)):
+            with self.subTest(day=day):
+                expected = ([(1, timing)] if timing else []) + [(2, "prn")]
+                for rows in (self.orders(day), self.handoff(day)):
+                    self.assertEqual([(r["position"], r["timing"]) for r in rows], expected)
+
+    def test_undated_pending_instruction_respects_recorded_line_bounds(self):
+        end = "2028-03-03"
+        self.save([_schedule(status="unknown")], _line(started_on=LAST, ended_on=end, days=2),
+                  line(form="2", times=4, rp_no=2, drug_name="合成薬B", started_on=LAST, ended_on=end))
+        for day in (FIRST, LAST, end, LATER):
+            with self.subTest(day=day):
+                expected = [(1, "unknown", True), (2, "unknown", True)] if day in (LAST, end) else []
+                for rows in (self.orders(day), self.handoff(day)):
+                    self.assertEqual([(r["position"], r["timing"], r["needs_check"]) for r in rows], expected)
+
+    def test_morning_gap_keeps_unequal_evening_dose_for_confirmation_only(self):
+        gap, restart, end = "2028-03-03", "2028-03-04", "2028-03-07"
+        self.save([_schedule(timings=["morning"], starts_on=FIRST, ends_on=LAST),
+                   _schedule(timings=["morning"], starts_on=restart, ends_on=end)],
+                  _line(timings=["morning", "evening"], per_day=2, amount="3", portions=["1", "2"]))
+        for day in (LAST, gap, restart, end, "2028-03-08"):
+            with self.subTest(day=day):
+                expected = [("unknown", True)] if day <= end else []
+                orders = self.orders(day)
+                for rows in (orders, self.handoff(day)):
+                    self.assertEqual([(r["timing"], r["needs_check"]) for r in rows], expected)
+                if orders:
+                    self.assertEqual(orders[0]["reason"], "不均等量")
+                if day == gap:
+                    self.assertEqual((orders[0]["start"], orders[0]["end"]), (FIRST, end))
+
+    def test_morning_end_does_not_remove_an_evening_topical_confirmation(self):
+        end = "2028-03-07"
+        self.save([_schedule(timings=["morning"], ends_on=LAST)], _line(),
+                  line(form="3", rp_no=2, drug_name="合成外用薬", unit="g", timings=["evening"],
+                       started_on=FIRST, ended_on=end))
+        self.assert_daily_orders(LATER, [("unknown", FIRST, end)])
+        item, = self.orders(LATER)
+        self.assertEqual((item["position"], item["reason"], item["needs_check"]), (2, "定時の内服以外", True))
+        self.assert_daily_orders("2028-03-08", [])
+
     def test_two_morning_courses_leave_a_gap_without_removing_the_evening(self):
         gap, restart, end = "2028-03-03", "2028-03-04", "2028-03-07"
         self.save([_schedule(timings=["morning"], starts_on=restart, ends_on=end),
@@ -144,7 +233,6 @@ class ScheduleNotices(unittest.TestCase):
 
     def test_a_whole_line_gap_is_empty_and_a_pending_instruction_is_never_a_daily_order(self):
         pending = _schedule(status="unknown", starts_on="2028-03-04", ends_on=LATER)
-        del pending["value"]
         self.save([_schedule(ends_on=LAST), pending])
         self.assert_daily_orders(FIRST, [("morning", FIRST, LAST)])
         self.assert_daily_orders("2028-03-03", [])
@@ -194,7 +282,6 @@ class ScheduleNotices(unittest.TestCase):
 
     def test_unconfirmed_and_non_daily_instructions_do_not_produce_daily_timings(self):
         pending = _schedule(timings=["morning"], status="unknown")
-        del pending["value"]
         self.save([pending, _schedule(value={"pattern": "every_other_day"}, timings=["evening"], ends_on=LATER)],
                   _line(timings=["morning", "evening"], per_day=2, amount="2"))
         item, = self.orders(LAST)
