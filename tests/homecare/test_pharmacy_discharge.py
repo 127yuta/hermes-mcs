@@ -144,6 +144,29 @@ def test_d05_inquiry_correction_uses_record_time_and_original_line_after_readmis
     assert [_totals(r) for r in result["handoff_counts"]] == [(0, 0, 1), (1, 1, 0)]
 
 
+def test_d05_missing_inquiry_does_not_prove_the_line_was_unassigned(db):
+    with _at("2025-01-01T09:00"):
+        actor, pid = kit.staff_and_patient(db)
+        header = _save(db, actor, pid, hospital="合成病院", discharged_on="2025-01-01")
+        draft = pharmacy_api.write(db, "inquiry.save", {"values": dict(
+            patient_id=pid, kind="inquiry", category="other", target_drug="合成錠",
+            content="合成照会", rationale="合成資料", channel="phone", to_whom="合成病院")},
+            actor=actor, staff_id=actor, registry=kit.REGISTRY)["record"]
+        _save(db, actor, pid, header=header, drug="合成錠", state="excluded", reason="合成理由",
+              inquiry_id=draft["inquiry_id"], inquiry_version=draft["version"])
+        _visit(db, actor, pid, "2025-01-02", actual_start_time="09:30", actual_end_time="10:00")
+    assert _totals(_read(db, pid)["handoff_counts"][0]) == (0, 0, 0)
+    # Simulate a restored file whose linked inquiry could not be recovered.
+    db.execute("PRAGMA foreign_keys=OFF")
+    try:
+        db.execute("DELETE FROM pharmacy_inquiries WHERE inquiry_id=?", (draft["inquiry_id"],))
+    finally:
+        db.execute("PRAGMA foreign_keys=ON")
+    result = _read(db, pid)
+    assert _totals(result["handoff_counts"][0]) == (0, 0, 1)
+    assert result["counts"]["pending"] == 1
+
+
 def test_d05_observation_targets_cancellation_and_reopened_visit(db):
     import pharmacy_home_observations
     import pharmacy_visit_tasks

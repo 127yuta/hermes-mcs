@@ -23,12 +23,16 @@ _LINE = ("drug", "before", "instruction", "observed", "used", "strength", "form"
 _LINKS = ("prescription_id", "prescription_version", "position", "inquiry_id", "inquiry_version")
 _CURRENT = """NOT EXISTS (SELECT 1 FROM pharmacy_discharge_entries newer WHERE newer.previous_id=e.entry_id)"""
 # Recompute on every read. A linked inquiry changing, even to answered, cannot confirm a line.
-_INQUIRY_JOIN = """
+_INQUIRY_ORIGIN = """
  LEFT JOIN pharmacy_discharge_entries origin ON origin.entry_id=CASE WHEN e.inquiry_id IS NOT NULL THEN (
     SELECT first.entry_id FROM pharmacy_discharge_entries first
     WHERE first.patient_id=e.patient_id AND first.inquiry_id=e.inquiry_id ORDER BY first.entry_id LIMIT 1) END
+"""
+_SAME_LINE = "origin.transition_id=e.transition_id AND coalesce(origin.original_id,origin.entry_id)=coalesce(e.original_id,e.entry_id)"
+_INQUIRY_JOIN = f"""
+ {_INQUIRY_ORIGIN}
  LEFT JOIN pharmacy_inquiries i ON i.inquiry_id=e.inquiry_id AND i.patient_id=e.patient_id
-    AND origin.transition_id=e.transition_id AND coalesce(origin.original_id,origin.entry_id)=coalesce(e.original_id,e.entry_id)
+    AND {_SAME_LINE}
 """
 _JOINS = f"""
  FROM pharmacy_discharge_entries e
@@ -174,7 +178,7 @@ def _handoff_rows(db, patient, windows):
                json_type(h.details,'$.post')='object' AS linked_post,
                e.state,e.transition_version,e.created_at,e.created_at>=w.earliest AS uncertain,
                e.owner_id,s.version AS staff_version,s.active,e.prescription_id,e.prescription_version,
-               e.inquiry_id,e.inquiry_version,e.inquiry_id IS NOT NULL AND i.inquiry_id IS NULL AS inquiry_mismatch,
+               e.inquiry_id,e.inquiry_version,e.inquiry_id IS NOT NULL AND NOT ({_SAME_LINE}) AS inquiry_mismatch,
                json_extract(e.details,'$.observation_id') AS observation_id,n.created_at AS superseded_at,
                (SELECT json_group_array(json_array(json_extract(t.value,'$.prescription_id'),
                           json_extract(t.value,'$.prescription_version'),json_extract(t.value,'$.item_key'),
@@ -189,7 +193,7 @@ def _handoff_rows(db, patient, windows):
             AND NOT EXISTS (SELECT 1 FROM pharmacy_discharge_entries n
                             WHERE n.previous_id=e.entry_id AND n.created_at<w.latest)
         LEFT JOIN staff s ON s.staff_id=e.owner_id
-        {_INQUIRY_JOIN}
+        {_INQUIRY_ORIGIN}
         LEFT JOIN pharmacy_home_observations o ON o.observation_id=json_extract(e.details,'$.observation_id')
             AND o.patient_id=e.patient_id AND o.version=json_extract(e.details,'$.observation_version') AND o.cancelled=0
         LEFT JOIN pharmacy_home_observations n ON n.supersedes=o.observation_id AND n.patient_id=e.patient_id
