@@ -19,17 +19,23 @@ with patch.object(sys, "path", [str(ROOT), str(Path(__file__).resolve().parent),
     from test_install_only_release import COMMIT, PIN, REPO, TAG, attachment
 
 
-def wire_response(data, *, missing=0, unfinished_chunk=False):
+def wire_response(data, *, missing=0, unfinished_chunk=False, reset=False):
     """Exercise HTTPResponse's bounded read on a synthetic stream without opening a socket."""
     if unfinished_chunk:
         header = b"Transfer-Encoding: chunked"
-        data = b"%x\r\n%s\r\n" % (len(data), data)
+        data = b"%x\r\n" % (len(data) + missing) + data + (b"" if missing else b"\r\n")
     else:
         header = b"Content-Length: %d" % (len(data) + missing)
 
+    class Wire(BytesIO):
+        def readline(self, *args):
+            if reset and self.tell() == len(self.getbuffer()):
+                raise ConnectionResetError()
+            return super().readline(*args)
+
     class Stream:
         def makefile(self, mode):
-            return BytesIO(b"HTTP/1.1 201 Created\r\n" + header + b"\r\n\r\n" + data)
+            return Wire(b"HTTP/1.1 201 Created\r\n" + header + b"\r\n\r\n" + data)
 
     response = HTTPResponse(Stream())
     response.begin()
@@ -256,6 +262,53 @@ class OperatorTest(unittest.TestCase):
         self.assertFalse(list(self.folder.glob("*.verified")))
         with self.assertRaisesRegex(FileExistsError, "reconcile_first"):
             self.run_action("publish")
+
+    def test_chunk_cut_or_reset_does_not_discard_a_received_asset_identity(self):
+        payload = b'{"id":9999}'
+        url = "https://uploads.github.com/repos/test/test/releases/1/assets"
+        for mode in ({"reset": True}, {"missing": 1}):
+            with self.subTest(mode=mode):
+                response = wire_response(payload, unfinished_chunk=True, **mode)
+                result = operator.github.github_request("POST", url, token="synthetic", opener=lambda *a, **kw: response)
+                self.assertEqual(result, (201, {"id": 9999}))
+
+    def test_known_invalid_response_is_rejected_even_when_the_transfer_was_short(self):
+        for payload in (b'{"id":9999}x', b'{"id":9999,"id":81,"label":nu', b'{"id":81,"label":null,"label":nu',
+                        b'{"id":81,"detail":[[[[[[[[[0]]]]]]]]],"label":nu', b'{"id":81,"label":nX',
+                        b'{"id":81,"label":"\x01\xe3\x81', b'{"id":81,"label":"\xff', b'{"id":81,"size":1e',
+                        b'{"id":81,"unrelated":"broken', b'{"id":9'):
+            with self.subTest(payload=payload), self.assertRaisesRegex(operator.github.PublishApiError,
+                                                                     "GITHUB_RESPONSE_INVALID"):
+                response = wire_response(payload, missing=10)
+                operator.github.github_request("POST", "https://uploads.github.com/repos/test/test/releases/1/assets",
+                                               token="synthetic", opener=lambda *a, **kw: response)
+
+    def test_mismatched_pin_before_interrupted_label_stops_upload_and_publication(self):
+        self.refresh()
+        name = next(iter(self.files))
+        payload = json.dumps(attachment(9999, name, self.files[name])).encode()[:-1] + b',"label":nu'
+        with self.upload_with_body(lambda _: wire_response(payload, missing=3)):
+            with self.assertRaisesRegex(ValueError, "upload_changed"):
+                self.run_action("attach")
+        self.assertFalse(list(self.folder.glob("*.verified")))
+        for action in ("attach", "publish"):
+            with self.assertRaisesRegex(ValueError, "upload_changed"):
+                self.run_action(action)
+        self.assertEqual(self.client.writes, [name])
+
+    def test_matching_pin_before_interrupted_label_is_reconciled_once(self):
+        self.refresh()
+        first, second = self.files
+        tails = {first: b',"label":nu', second: ',"label":"合成'.encode()[:-1]}
+
+        def body(name):
+            item = attachment(81 if name == first else 82, name, self.files[name])
+            return wire_response(json.dumps(item).encode()[:-1] + tails[name], missing=10)
+
+        with self.upload_with_body(body):
+            self.assertEqual(self.run_action("attach")["asset_ids"], {first: 81, second: 82})
+        self.assertEqual(len(list(self.folder.glob("*.response"))), 2)
+        self.assertEqual(self.client.writes, [first, second])
 
     def test_short_transport_preserves_complete_json_and_rejects_duplicate_fields(self):
         url = "https://uploads.github.com/repos/test/test/releases/1/assets"

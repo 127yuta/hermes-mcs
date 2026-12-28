@@ -343,9 +343,21 @@ def _github_url_ok(url):
 
 
 def _github_payload(response):
-    """Keep received bytes even when the last chunk or declared body is short."""
-    # HTTPResponse.read(amt) can return fewer bytes than Content-Length without raising.
+    """Retain the bytes already read when a chunk, its terminator or the next read is lost."""
     length = getattr(response, 'length', None)
+    if isinstance(response, http.client.HTTPResponse):
+        # read(amt) buffers several chunks internally. A reset can hide *all* of them,
+        # and IncompleteRead.partial may omit the last, partially received chunk.
+        payload = bytearray()
+        while len(payload) <= MAX_RESPONSE_BYTES:
+            try:
+                part = response.read1(MAX_RESPONSE_BYTES + 1 - len(payload))
+            except (OSError, http.client.HTTPException):
+                return bytes(payload), True
+            if not part:
+                return bytes(payload), isinstance(length, int) and len(payload) < length
+            payload.extend(part)
+        raise PublishApiError('RESPONSE_TOO_LARGE')
     try:
         payload = _read_bounded(response)
     except http.client.IncompleteRead as error:
@@ -355,18 +367,43 @@ def _github_payload(response):
     return payload, isinstance(length, int) and len(payload) < length
 
 
-def _github_body(payload, status, interrupted):
+def _upload_prefix(payload):
+    """Only a missing first ID or an unfinished optional label can be reconciled here.
+
+    Validate the entire received object, including duplicates and nesting. Never
+    invent or complete a digit, attachment field or claim about its contents.
+    """
+    if re.fullmatch(rb'[ \r\n\t]*\{[ \r\n\t]*"id"[ \r\n\t]*:[ \r\n\t]*', payload):
+        return None
+    try:
+        payload.decode('utf-8')
+    except UnicodeDecodeError as error:
+        if error.reason != 'unexpected end of data' or error.end != len(payload):
+            raise
+        # Closing a partial string is only for validation. Its value is discarded.
+        candidate = payload[:error.start] + b'"}'
+    else:
+        match = re.search(rb'"label"[ \r\n\t]*:[ \r\n\t]*(n|nu|nul)\Z', payload)
+        candidate = payload + (b'null'[len(match[1]):] + b'}' if match else b'"}')
+    obj = strict_json(candidate)
+    if not isinstance(obj, dict) or not obj or next(reversed(obj)) != 'label':
+        raise ValueError
+    del obj['label']
+    return obj or None
+
+
+def _github_body(payload, status, interrupted, *, upload):
     """Use HTTP framing, not a JSON error alone, to identify an interrupted reply."""
     if not payload:
         return None
     try:
         doc = strict_json(payload)
-    except json.JSONDecodeError:
-        if interrupted:
-            return None
-    except UnicodeDecodeError as error:
-        if interrupted and error.end == len(payload) and error.reason == 'unexpected end of data':
-            return None
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        if interrupted and upload and status == 201:
+            try:
+                return _upload_prefix(payload)
+            except (ValueError, RecursionError):
+                pass
     except (ValueError, RecursionError):
         # Duplicate keys, invalid encodings and excessive nesting are not evidence of a lost response.
         pass
@@ -425,7 +462,8 @@ def github_request(method, url, *, token, body=None, raw=None,
             raise PublishApiError('TRANSPORT_ERROR') from None
     except Exception:
         raise PublishApiError('TRANSPORT_ERROR', status) from None
-    return status, _github_body(payload, status, interrupted)
+    upload = method == 'POST' and url.startswith(GITHUB_UPLOAD + '/')
+    return status, _github_body(payload, status, interrupted, upload=upload)
 
 
 def github_repo_slug(env=None):
