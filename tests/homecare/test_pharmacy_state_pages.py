@@ -223,13 +223,17 @@ def test_confirmed_archive_only_decodes_displayed_posts_and_old_disagreement(db,
     assert "_display" not in str(brief) and "_display" not in str(expected)
 
 
-def test_unchecked_item_survives_page_boundary_and_visit_brief(db, monkeypatch):
+@pytest.mark.parametrize("subject, label", [
+    ("patient", "本人"), ("family", "家族"), ("other", "ほかの人"), ("unknown", "未確認"),
+])
+def test_unchecked_item_survives_page_boundary_and_visit_brief(db, monkeypatch, subject, label):
     world = World(db)
     _indexed(world, monkeypatch)
-    world.posts = [observation(1, "2026-01-01", item="medication")]
+    world.posts = [dict(observation(1, "2026-01-01", item="medication"), subject=subject, subject_label=label)]
     world.posts.extend(observation(i, source_kind="quoted") for i in range(2, 30))
     page = _same_page(world, [11])
     change, = page["changes"]
     assert change["comparison"] == "unconfirmed" and change["delta"] is None
     assert change["current"] == page["items"][-1]["key"] and change["item"] == "medication"
+    assert change["subject"] == subject and change["label"] == f"服薬（対象：{label}）"
     assert not page["baselines"]

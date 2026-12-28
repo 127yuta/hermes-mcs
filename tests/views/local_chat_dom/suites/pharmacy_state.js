@@ -253,12 +253,12 @@ const checkSourcePeriod = () => withReview(async ({show, respond, writes}) => {
 });
 
 const checkUnchecked = () => withReview(async ({show, respond, writes}) => {
-  const change = {group: null, current: observation.key, label: observation.label,
+  const change = {group: null, current: observation.key, label: observation.label + "（対象：家族）",
     comparison: "unconfirmed", reason: "未確認の報告があります"};
   respond(() => ({...data, status: "ok", items: [{...observation, source_label: "直接の記録", confirmation: null}],
     baselines: [], changes: [change]}));
   const text = content(await show());
-  assert.match(text, /食事・水分　未確認.*基準なし.*値は未確認.*原文を開く/s);
+  assert.match(text, /食事・水分（対象：家族）　未確認.*基準なし.*値は未確認.*原文を開く/s);
   assert.doesNotMatch(text, /同じ条件|undefined/);
   assert.equal(writes.length, 0);
 });

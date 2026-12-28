@@ -110,7 +110,8 @@ def changes(data):
         if not data["available"] or data["status"] != "ok":
             reason = "資料の取得・解析が未確認です"
         change = dict(key=payload_hash(["state-change", "unconfirmed", row["key"], row["version"]]),
-                      version=row["version"], item=row["item"], label=row["label"], group=None,
+                      version=row["version"], item=row["item"], subject=row["subject"], group=None,
+                      label=f'{row["label"]}（対象：{row["subject_label"]}）',
                       day=day, reason=reason, delta=None, comparison="unconfirmed",
                       current=row["key"] if day else None, sources=[row["source"]])
         if not day:

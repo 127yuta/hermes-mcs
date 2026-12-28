@@ -79,7 +79,8 @@ def _room(view, project, cfg):
             or len(result) != len(states["rows"]) or bool(evidence["unanalysed_posts"])}
 
 
-_COMPARISON = ("key", "item", "label", "subject", "state", "source_kind", "observed_day", "observed_from", "recorded_at")
+_COMPARISON = ("key", "item", "label", "subject", "subject_label", "state", "source_kind",
+               "observed_day", "observed_from", "recorded_at")
 
 
 def _project(row):
