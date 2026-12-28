@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "報告書の作成と履歴をまとめ、入力中の書面を右側に表示",
+  "summary": "患者の「報告書」で訪問記録を選び、下書きの作成から確定、提供の記録まで進められます。PCでは左側で入力すると右側の書面に反映されます。幅の狭い画面では、入力を残したまま書面を開閉できます。",
+  "upgrade": "追加操作は不要です。事業所の様式の設定と作成済みの報告書は引き継ぎます。",
+  "details": [
+    "従来の様式と新しい様式の履歴を訪問ごとに表示し、下書きと訂正中の報告書だけに絞れます。",
+    "複数の宛先を選んだ場合は、作成する宛先を変えずに、書面で確認する相手を切り替えられます。",
+    "作成前の書面は下書きを作成できる職員だけが確認できます。入力のたびに書面を取り直したり、プレビューを開いて保存、確定、印刷、送信を行ったりすることはありません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_reports.js",
+    "mcs/views/local_chat/document_paper.js",
+    "mcs/homecare/pharmacy/pharmacy_visit_report_set.py",
+    "mcs/ops/local_chat/local_chat_homecare.py",
+    "docs/guides/manual/reports.md"
+  ]
+}

@@ -1364,6 +1364,8 @@ _READ_FIELDS = {
     "inference-run": frozenset({"actor", "patient", "run"}),
     "map-status": frozenset({"actor", "before"}),
     "pharmacy/report-status": frozenset({"actor", "scope", "from", "to", "patient_id", "visit_id"}),
+    "pharmacy/reports": frozenset({"patient_id", "summary"}),
+    "pharmacy/visit-report-materials": frozenset({"record_id"}),
     "pharmacy/dispensing.board": frozenset({
         "status", "offset", "step", "due_on", "patient", "prescription", "active", "focus_patient", "focus_prescription",
     }),
@@ -1375,6 +1377,12 @@ _READ_FIELDS = {
     "pharmacy/usage-candidates": frozenset({"q", "patient_id", "code_system", "drug_code", "rp_index", "exclude_id", "master", "form"}),
 }
 
+# A preview names one record. Keep its query separate from the ordinary list and materials reads.
+_REPORT_PREVIEW_FIELDS = {
+    "pharmacy/reports": frozenset({"preview", "actor", "patient_id", "record_id", "record_version", "visit_version"}),
+    "pharmacy/visit-report-materials": frozenset({"preview", "actor", "record_id"}),
+}
+
 
 def _read_params(route, query):
     """A scoped preview includes the patient filter and acting staff in addition to the selected record."""
@@ -1382,8 +1390,11 @@ def _read_params(route, query):
         # Patient sequences and coordinates must not appear in URLs, browser history or referrers.
         raise ValueError("stale_client")
     fields = _READ_FIELDS.get(route)
-    limit = len(fields) if fields else 5
+    preview_fields = _REPORT_PREVIEW_FIELDS.get(route, ())
+    limit = max(len(fields), len(preview_fields)) if fields else 5
     params = parse_qs(query, keep_blank_values=True, max_num_fields=6 if route == "schedule" else limit)
+    if preview_fields and params.get("preview") == ["1"]:
+        fields = preview_fields
     if route == "schedule":
         if params.get("view") == ["chat-step"]:
             fields = {"date", "view", "patient", "visit", "scope", "actor"}
