@@ -360,13 +360,15 @@ def _topical_amounts(component):
     total = _counted_quantity(tube, factor)
     if not quantity:
         return (total,)
-    # A tube count constrains, but does not determine, the amount in one application or preparation.
+    # Counted tubes supply the stated preparation. Only a single application can take a fraction of it.
     same_basis = tube["unit"] == quantity["unit"] and tube["basis"] == quantity["basis"]
-    if quantity["meaning"] == "total" and (same_basis or per_tube):
+    if quantity["meaning"] == "single":
+        if same_basis and Fraction(quantity["amount"]) > total["amount"]:
+            raise FieldValueError("components")
+    elif per_tube or same_basis:
         _check_counted_amount(tube, factor, quantity, "components")
-        return (total,)
-    if same_basis and Fraction(quantity["amount"]) > total["amount"]:
-        raise FieldValueError("components")
+        if quantity["meaning"] == "total":
+            return (total,)
     return quantity, total
 
 

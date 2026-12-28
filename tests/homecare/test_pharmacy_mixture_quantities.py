@@ -272,10 +272,13 @@ class TestMixtureQuantities(TestCase):
                      "tube_size": _q(6, meaning="container"), "tube_count": 2}
         item = _item("topical_mix", components=[component], finish_quantity=_q(12))
         self.check_correction(lines, item, "components", components=[{**component, "quantity": _q(1, meaning="single")}])
-        for quantity in (_q(12, meaning="single"), _q(1, meaning="preparation"), _q(13, "mL", "single"),
+        for quantity in (_q(12, meaning="single"), _q(12, meaning="preparation"), _q(13, "mL", "single"),
                          {**_q(13, meaning="single"), "basis": "ingredient"}):
             component["quantity"] = quantity
             self.check(lines, item)
+        # An amount used for the preparation must match the counted tubes even when it is smaller.
+        component["quantity"] = _q(1, meaning="preparation")
+        self.check(lines, item, "components")
         component["tube_size"] = _q(12)
         component["quantity"] = _q("25/2", meaning="preparation")
         self.check(lines, item, "components")
