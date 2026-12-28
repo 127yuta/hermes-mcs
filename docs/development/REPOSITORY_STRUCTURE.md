@@ -152,9 +152,23 @@ ESモジュールも同じパネルで試しました。現行の配布処理は
 
 ### coreから上位の領域へのimport
 
-`core`から他領域へのimportは、`tests/meta/test_module_layout.py`の`CORE_UPWARD_IMPORTS`に取込先ごとの区分と理由を記録します。`intended`は、設定の検証・台帳の取引・保守・更新と復旧のように、`core`が複数の領域にまたがる処理をまとめ、判断を担当領域に問い合わせるimportを指します。`compat`は既存の入口を保つために残します。`violation`は、`core`の共通の読取りが上位の領域の解釈に依存しているimportで、減らす対象です。
+`tests/meta/test_module_layout.py`の`CORE_UPWARD_IMPORTS`に、`core`から他領域へのimportの区分と理由を記録します。`intended`は、設定の検証・台帳の取引・保守・更新と復旧のように、`core`が複数の領域にまたがる処理をまとめ、判断を担当領域に問い合わせるimportです。`compat`は既存の入口を保つために残します。`violation`は、`core`の共通の読取りが上位の領域の解釈に依存しているimportで、減らす対象です。
 
-2026-12-29時点で、`core`から他領域へのimportは59件です。このうち起動時に読み込むものは10件です。区分別では`intended`が29件、`compat`が1件（`mcs_util` -> `provider_config_loader`）、`violation`が29件です。一覧にない取込先、区分のない取込先、3つ以外の区分があると検査が失敗します。`violation`には候補指紋に含まれるmoduleがあるため、移動は設定や解析の契約を変える版で行います。
+2026-12-29時点で、`core`から他領域へのimportは59件です。そのうち10件を起動時に読み込みます。内訳は`intended`が29件、`compat`が1件（`mcs_util` -> `provider_config_loader`）、`violation`が29件で、未分類はありません。`ci/import_graph.py`で調べた依存と一覧が一致しない場合や、上の3つの区分のどれにも当てはまらない場合は検査が失敗します。
+
+初回に60件を分類した後（#1296）、`backup_config`を`core`に移し、`mcs_config`と`scheduled_jobs`からの参照は領域内の依存になりました。`mcs_util`は従来の入口を保ち、`cloud_policy`と`semantic_jev`の読込みを`provider_config_loader`にまとめました。新たに`tenant_database`が`patient_context_schedule`と`patient_context_status`を参照します。
+
+`tests/ops/test_service_bootstrap.py`では更新用の部品一覧（`deployment/sdc-release-owner.json`）にある`backup_config.py`のパスとハッシュを照合します。旧更新ツールと同じく`mcs/`だけを展開し、設定検証・定期ジョブ・サービス設定が同じバックアップ設定を受け付けるかも確認します。
+
+`patient_context_artifacts`は`core`に残します。このモジュールから上位への8件はすべて`violation`です。`patients`へ移すだけでは、直接利用する`core`の5モジュールに新たな上位依存が生じます。利用側の一覧は`tests/meta/test_module_layout.py`で照合します。
+
+| 利用側 | 区分と用途 |
+|---|---|
+| `core`の`history_retention`、`inference_baseline`、`inference_dependency_loss`、`mcs_queries`、`patient_context_scan_snapshot` | 意図した利用。履歴の保管、依存の喪失、原典や走査範囲の照合で同じ保存形式と選択規則を使います。 |
+| `patients`の9モジュール、`cloud_usage_tally`、`extract_llm_source_contract` | 意図した利用。患者文脈の更新・品質確認・リセット・状態表示、修復の費用集計、抽出コードのハッシュ計算に使います。 |
+| `extract_llm` | 互換のため、従来の名前で再公開します。 |
+
+このほかに`semantic_candidate`が`patient_context_artifacts`を動的に読み込みます。#899以降、候補の指紋にはモジュールの定数と`MEANING_CONTRACT_VERSION`を含め、ファイルのパスは対象外です。候補の指紋に関わる`violation`のモジュールは、設定や解析の契約を変更するバージョンに合わせて移動します。
 
 ## 統括に残す状態と互換入口
 
