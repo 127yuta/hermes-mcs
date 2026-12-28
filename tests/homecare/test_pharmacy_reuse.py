@@ -110,6 +110,9 @@ def reports(db, monkeypatch):
 
 def test_private_details_are_not_copied_and_retries_do_not_overwrite_an_edit(db, monkeypatch):
     world, args, docs = reports(db, monkeypatch)
+    data = read(db, *args)
+    assert all(t["purpose"] != "record" for t in data["targets"])
+    assert data["history"][0]["label"] == "相談の事項"
     for doc in docs:
         assert doc["values"]["consultation"] == "合成の相談"
         assert BODY not in json.dumps(doc, ensure_ascii=False)

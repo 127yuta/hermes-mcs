@@ -25,6 +25,11 @@ _RECIPIENT = ("recipient_organization_id", "recipient_contact_id", "recipient_re
 _PLAN = {"policy": "方針", "management": "管理の内容", "guidance": "指導の内容"}
 _PROFILE = {"supplies": "必要物品・配慮", "pending": "確認待ちの内容", "request": "依頼内容"}
 _RECORD = {k: fields.LABELS[k] for k in ("consultation", "support", "points", "guidance", "condition_change", "adherence")}
+_REPORT = {"key_message": report.LABELS["key_message"]}
+_HISTORY_FIELDS = {
+    "record": _RECORD, "profile": _PROFILE, "plan": _PLAN, "carryover": {"body": "本文"},
+    **{purpose: _REPORT for purpose in RELATIONS.values()},
+}
 
 
 def decisions(db, patient, fact_ids):
@@ -120,7 +125,7 @@ def _targets(db, ctx, fact, actor, clinical, purpose=None):
         permitted = permitted_ranges(ranges, portions, p, fact["fact_id"])
         if not permitted:
             continue
-        for item in targets(p, doc["document_id"], doc["version"], {"key_message": report.LABELS["key_message"]},
+        for item in targets(p, doc["document_id"], doc["version"], _REPORT,
                             documents.draft_values(doc), ranges=permitted, office=doc["office"], contact=doc["contact"],
                             record_version=record["version"]):
             yield item | {k: doc[k] for k in _RECIPIENT}
@@ -165,6 +170,7 @@ def read(db, params, ctx):
             (patient, ident, visit)) if clinical or r["purpose"] not in (*RELATIONS.values(), "plan")]
         removed = _removed(db, history)
         for row in history:
+            row["label"] = _HISTORY_FIELDS.get(row["purpose"], {}).get(row["field"])
             if row["use_id"] in removed:
                 row["removed"] = True
         targets = list(_targets(db, ctx, fact, actor, clinical))
