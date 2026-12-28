@@ -216,6 +216,19 @@ def test_executable_cannot_stand_in_for_model_data(tmp_path, role):
     assert candidate.reasons == ("missing_required_artifact",)
 
 
+@pytest.mark.parametrize("role", ["asr_weights", "aligner_weights", "aligner_dictionary", "diarizer_weights"])
+def test_executable_with_data_role_is_rejected_even_with_valid_model_data(tmp_path, role):
+    entry = _make_entry(tmp_path, diarizer_method="fluidaudio_diarizer")
+    gen_dir = tmp_path / reg.V2_GENERATIONS_REL / entry["generation_id"]
+    other = _write_file(gen_dir / "extra.bin", b"synthetic", mode=0o500)
+    entry["artifacts"].append({"role": role, "relpath": "extra.bin", "executable": True, **other})
+    _write_registry(tmp_path, [entry])
+
+    candidate = reg.inspect(tmp_path, macos_version="15.0", arch="arm64").candidates[0]
+    assert candidate.status == reg.STATUS_UNAVAILABLE
+    assert candidate.reasons == ("invalid_artifacts",)
+
+
 def test_post_inspection_entity_change_is_detected(tmp_path):
     entry = _make_entry(tmp_path, entry_id="live", generation_id="g-live", quantization="q4")
     _write_registry(tmp_path, [entry])

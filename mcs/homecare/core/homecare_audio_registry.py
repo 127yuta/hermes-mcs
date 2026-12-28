@@ -371,8 +371,18 @@ def _configuration_problem(
     # 話者を付けない規則のまま話者分離を動かすと、承認した規則と違う統合になる。
     if merge_rule["rule"] == "asr_only" and diarizer["method"] != "none":
         return "merge_rule_mismatch"
-    if not _required_roles(asr, aligner, diarizer) <= {a.role for a in artifacts if not a.executable}:
+    data_roles = {
+        "asr_weights": True,
+        "aligner_weights": aligner["method"] != "none",
+        "aligner_dictionary": aligner["method"] != "none",
+        "diarizer_weights": diarizer["method"] != "none",
+    }
+    required = {role for role, enabled in data_roles.items() if enabled}
+    if not required <= {a.role for a in artifacts if not a.executable}:
         return "missing_required_artifact"
+    # 同じ役割のデータが別にある場合も、使わない工程のデータも、実行物にはできない。
+    if any(a.executable and a.role in data_roles for a in artifacts):
+        return "invalid_artifacts"
     return ""
 
 
@@ -443,15 +453,6 @@ def opaque_candidate_id(config_digest: str) -> str:
 def _fallback_opaque_id(index: int, raw: Any) -> str:
     seed = payload_hash({"invalid_entry": index, "entry_id": raw.get("entry_id") if isinstance(raw, dict) else ""})
     return "a-" + seed[:20]
-
-
-def _required_roles(asr: dict[str, Any], aligner: dict[str, Any], diarizer: dict[str, Any]) -> set[str]:
-    roles = {"asr_weights"}
-    if aligner["method"] != "none":
-        roles |= {"aligner_weights", "aligner_dictionary"}
-    if diarizer["method"] != "none":
-        roles.add("diarizer_weights")
-    return roles
 
 
 def _stream_sha256_nofollow(path: Path) -> tuple[int, str, int]:
