@@ -208,8 +208,10 @@ function installSettingsPanel(current, shortcuts) {
     el("span", "テナント種別　薬局"), el("span", "操作する管理者　" + user.name),
     el("span", "このMacの事業所・種別・共有MCSアカウントは登録後に変更できません。", "hc-quiet"));
   box.append(fixed, notice, frame);
-  const allowed = () => !revoked && current() && user === hc.user && actor === hc.actor && csrf === hc.csrf &&
+  const sameLogin = () => !revoked && user === hc.user && actor === hc.actor && csrf === hc.csrf &&
     actor === user.staff_id && officeAdminOpsAvailable();
+  const allowed = () => current() && sameLogin();
+  const affectsAccess = changes => Object.hasOwn(changes, "stamps.enabled") || Object.hasOwn(changes, "periodic_summary.enabled");
   const finder = shortcuts.finder("導入・運用の設定を検索", () => {
     if (!snapshot || !allowed() || box.hidden) return [];
     return [
@@ -236,8 +238,9 @@ function installSettingsPanel(current, shortcuts) {
   const toolbar = el("div", null, "settings-index", {hidden: true}, finder.search);
   box.prepend(finder.found);
   function denied() {
-    if (!current() || revoked) return;
+    if (revoked) return;
     revoked = true;
+    if (!current()) return;
     for (const {form} of editors.values()) trackEditor(form, false);
     editors.clear(); buttons.clear(); snapshot = null;
     toolbar.hidden = true;
@@ -245,7 +248,8 @@ function installSettingsPanel(current, shortcuts) {
     box.replaceChildren(el("p", "管理者の権限を確認できません。ログインと表示範囲を確認してください。", "state-note", {role: "alert"}));
   }
   function valid() {
-    if (allowed()) return true;
+    if (!current()) return false;
+    if (sameLogin()) return true;
     denied();
     return false;
   }
@@ -326,6 +330,7 @@ function installSettingsPanel(current, shortcuts) {
       }
       if (!buttons.has(active)) active = data.sections[0].id;
     }
+    if (snapshot && snapshot.version !== data.version) shortcuts.settingsChanged?.();
     snapshot = data;
     toolbar.hidden = box.hidden;
     if (!box.hidden) finder.refresh();
@@ -358,6 +363,7 @@ function installSettingsPanel(current, shortcuts) {
     if (active !== editor.id) message(editor.section.title + "の保存を確認してください。", () => activate(editor.id), "入力に戻る");
   }
   async function savedMessage(note, changes) {
+    if (!sameLogin()) return;
     const stamps = Object.hasOwn(changes, "stamps.enabled");
     const summaries = Object.hasOwn(changes, "periodic_summary.enabled");
     if (!stamps && !summaries) return message(note);
@@ -370,8 +376,8 @@ function installSettingsPanel(current, shortcuts) {
     if (summaries) hcNav.syncSummaryAvailability(null);
     const saved = snapshot;
     const check = async () => {
-      if (!valid() || saved !== snapshot) return;
-      message(note + " この画面で使える機能を確認しています。");
+      if (!sameLogin() || saved !== snapshot) return;
+      if (current()) message(note + " この画面で使える機能を確認しています。");
       const checked = await checkResidentSession({fresh: true});
       if (!valid() || saved !== snapshot) return;
       if (checked && (!summaries || typeof hc.summary === "boolean") && (!stamps || hc.stamps != null)) {
@@ -383,16 +389,22 @@ function installSettingsPanel(current, shortcuts) {
     await check();
   }
   function load(after = null) {
-    if (!valid()) return;
+    // The reader may leave this page after confirming a change. Finish only
+    // the access check for that same login, never a write or a stale render.
+    const reconcile = after && affectsAccess(after.changes);
+    const readable = () => valid() || (reconcile && sameLogin());
+    if (!readable()) return;
     if (loading) return after ? loading.then(() => load(after)) : loading;
     const started = rosterRevision;
     if (!snapshot || (!after && shownRevision !== started)) frame.hidden = toolbar.hidden = true;
-    message("配信元の設定を確認しています…");
-    loading = api("hc/install-settings", {}, {signal: current.signal}).then(async data => {
-      if (!valid()) return;
+    if (current()) message("配信元の設定を確認しています…");
+    loading = api("hc/install-settings", {}, {signal: reconcile ? undefined : current.signal}).then(async data => {
+      if (!readable()) return;
       if (!after && started !== rosterRevision) return;
-      frame.hidden = false;
-      message("");
+      if (current()) {
+        frame.hidden = false;
+        message("");
+      }
       if (!after) {
         const result = update(data);
         shownRevision = started;
@@ -400,6 +412,10 @@ function installSettingsPanel(current, shortcuts) {
       }
       const {editor, applied} = after;
       const {matches, dictionary} = await readBack(data, after);
+      if (reconcile && !current()) {
+        if (matches) await savedMessage("", after.changes);
+        return;
+      }
       if (!valid() || editors.get(editor.id) !== editor) return;
       // The receipt commits before the configuration file. Neither a receipt nor
       // a lost response is evidence that the submitted values are visible yet.
@@ -408,7 +424,7 @@ function installSettingsPanel(current, shortcuts) {
         "依頼した内容を確認できません。再送せず、時間をおいて再確認してください。");
       await update(data, editor, dictionary);
       shownRevision = started;
-      if (!valid()) return;
+      if (!readable()) return;
       const note = applied ? "今回の変更は保存しました。" + editor.section.impact + (data.restart_notice || "") :
         "現在の設定は依頼した内容と一致します。誰の操作で保存されたかは確認できません。";
       await savedMessage(note, after.changes);
@@ -554,6 +570,7 @@ function installSettingsPanel(current, shortcuts) {
 
   async function submit(editor, changes, key, reason) {
     const {id, form, feedback, inputs} = editor;
+    const mayFollow = affectsAccess(changes) ? sameLogin : allowed;
     const body = {section: id, version: editor.version, changes, command_id: key, reason, confirm_human: true};
     const checking = () => {
       inputs.disabled = true;
@@ -572,6 +589,7 @@ function installSettingsPanel(current, shortcuts) {
         settings_cooldown_required: "再確認には同じ送り先への間隔が必要です。分単位で入力してください。",
         settings_invalid: "設定の組み合わせを確認してください。入力は残っています。",
         access_log_unavailable: "操作の記録ができず、依頼を受け付けませんでした。",
+        enqueue_failed: "変更の依頼を受け付けられませんでした。入力は残っています。時間をおいてもう一度お試しください。",
       })[error] || "設定を変更できません。配信元のMacの状況を確認してください。";
     }
     function recheck(receipt) {
@@ -591,11 +609,14 @@ function installSettingsPanel(current, shortcuts) {
       };
     }
     async function settle(result, receipt) {
-      if (!valid()) return;
+      if (!mayFollow()) {denied(); return;}
+      if (!current() && result.outcome !== "applied") return;
       if (result.outcome === "rejected") {rejected(result.error); return;}
       if (result.outcome !== "applied") {recheck(receipt); return;}
-      form.removeAttribute("aria-busy");
-      feedback.textContent = "受付記録を確認しました。保存した設定を確認しています…";
+      if (current()) {
+        form.removeAttribute("aria-busy");
+        feedback.textContent = "受付記録を確認しました。保存した設定を確認しています…";
+      }
       await load({editor, changes, applied: true});
     }
     checking();
@@ -603,18 +624,21 @@ function installSettingsPanel(current, shortcuts) {
     let receipt;
     try {
       const result = await opsPost("api/hc/install-settings", body);
-      if (!valid()) return;
+      if (!mayFollow()) {denied(); return;}
       if (result?.command_id !== key || !["queued", "unknown"].includes(result.outcome) ||
-          !/^[a-f0-9]{64}$/.test(result.payload_hash)) {recheck(null); return;}
+          !/^[a-f0-9]{64}$/.test(result.payload_hash)) {
+        if (current()) recheck(null);
+        return;
+      }
       receipt = {command_id: key, payload_hash: result.payload_hash};
-      feedback.textContent = "依頼を受け付けました。保存結果を確認しています…";
+      if (current()) feedback.textContent = "依頼を受け付けました。保存結果を確認しています…";
       const final = await awaitOpsReceipt(receipt, request =>
-        allowed() ? readOpsReceipt(request, denied) : Promise.resolve({outcome: "rejected"}));
+        mayFollow() ? readOpsReceipt(request, denied) : Promise.resolve({outcome: "rejected"}));
       await settle(final, receipt);
     } catch (error) {
       if (!valid()) return;
       if (failure(error)) {denied(); return;}
-      if (receipt || error?.unknown || error?.message === "enqueue_failed") recheck(receipt);
+      if (receipt || error?.unknown) recheck(receipt);
       else rejected(error?.message);
     }
   }

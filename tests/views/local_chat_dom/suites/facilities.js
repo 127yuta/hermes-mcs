@@ -822,6 +822,74 @@ async function checkInstallSettings() {
       assert.equal(hc.stamps, value || "sending_disabled");
     }
     assert.equal(sessionReads, 5);
+    const permissionList = hc.page.querySelector(".stamp-operators");
+    let rosterReads = 0;
+    const accessApi = sandbox.api;
+    sandbox.api = async (kind, ...args) => {
+      if (kind !== "hc/stamp-operators") return accessApi(kind, ...args);
+      rosterReads++;
+      return {version, enabled: stamps, account_configured: true, operators: [{...user, active: true, allowed: true}]};
+    };
+    button(panel(), "スタンプ送信者の設定を開く").onclick();
+    permissionList.ontoggle(); await settle();
+    assert.match(content(permissionList), /送信は停止中/);
+    await open().onclick(); await select("stamps");
+    edit(field("stamps.enabled"), true);
+    stamps = true; version = "5".repeat(64);
+    await submit(field("stamps.enabled")); await settle();
+    assert.equal(rosterReads, 1, "do not fetch the hidden roster");
+    button(panel(), "スタンプ送信者の設定を開く").onclick(); await settle();
+    assert.equal(rosterReads, 2, "returning to an already expanded roster refreshes the approval version");
+    assert.doesNotMatch(content(permissionList), /送信は停止中/);
+    assert.match(content(permissionList), /登録済み/);
+    await open().onclick(); await select("stamps");
+    sandbox.opsPost = async () => {throw new Error("enqueue_failed");};
+    edit(field("stamps.enabled"), false);
+    await submit(field("stamps.enabled"));
+    const entered = field("stamps.enabled").closest(".install-section");
+    assert.equal(entered.querySelector("fieldset").disabled, false);
+    assert.match(content(entered), /受け付けられません/);
+    assert.equal(field("stamps.enabled").checked, false);
+    sandbox.opsPost = queue;
+    sandbox.awaitOpsReceipt = (receipt, read) => new Promise(resolve => {
+      finish = async () => resolve(await read(receipt));
+    });
+    let receiptReads = 0;
+    sandbox.api = async (kind, ...args) => {
+      if (kind !== "ops/receipt") return accessApi(kind, ...args);
+      receiptReads++;
+      return {receipt: {outcome: "applied"}};
+    };
+    for (const key of ["stamps.enabled", "periodic_summary.enabled"]) {
+      const count = posts.length, prior = sessionReads;
+      await run("showOfficeSettings()");
+      await open().onclick(); await select(key === "stamps.enabled" ? "stamps" : "periodic");
+      edit(field(key), key !== "stamps.enabled");
+      const inFlight = submit(field(key));
+      await settle();
+      run("hcTurn()");
+      if (key === "stamps.enabled") stamps = false;
+      else periodic = true;
+      version = (stamps ? "6" : "7").repeat(64);
+      await finish(); await inFlight; await settle();
+      assert.equal(sessionReads, prior + 1, "a saved access change belongs to this login after leaving settings");
+      assert.equal(posts.length, count + 1);
+      assert.equal(hc.stamps, "sending_disabled");
+      assert.equal(summaryButton(), periodic);
+    }
+    assert.equal(receiptReads, 2);
+    await run("showOfficeSettings()");
+    await open().onclick(); await select("periodic");
+    edit(field("periodic_summary.enabled"), false);
+    const oldLogin = submit(field("periodic_summary.enabled"));
+    await settle();
+    const previousChecks = sessionReads;
+    run("hcTurn()");
+    hc.user = {...user};
+    await finish(); await oldLogin; await settle();
+    assert.equal(receiptReads, 2, "a replacement login cannot follow the previous receipt");
+    assert.equal(sessionReads, previousChecks);
+    hc.user = user;
     sandbox.api = api;
     await run("showOfficeSettings()");
     late = true;

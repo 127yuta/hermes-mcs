@@ -3905,7 +3905,6 @@
     "settingsHistoryCard",
     "showOfficeSettings",
     "stampAssignmentVisible",
-    "stampOperatorChanges",
     "stampOperatorSettings"
    ],
    "needs": {
@@ -3986,7 +3985,8 @@
      "installSettingsPanel"
     ],
     "resident_session.js": [
-     "checkResidentSession"
+     "checkResidentSession",
+     "stampOperatorChanges"
     ],
     "patient_tags.js": [
      "officeTagCard"
@@ -4874,11 +4874,13 @@
     "sameResident",
     "sessionChannel",
     "sessionRevision",
+    "sessionStampPermission",
     "sessionUnreachable",
     "sharedRetryMs",
     "showConnectionWait",
     "signOut",
     "speakSharedWarn",
+    "stampOperatorChanges",
     "stopSharedClock",
     "switchStaff",
     "switchingStaff",

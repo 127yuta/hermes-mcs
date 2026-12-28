@@ -69,6 +69,13 @@ function sameResident(session) {
 // about the login. Any other answer, including a refusal without X-MCS-Session or a reply that is not JSON, is the
 // server's: a shared PC locks as before.
 let checkingSession = null, sessionRevision = 0, sessionUnreachable = false;
+// Keep only the comparison fields for this login. A background session read
+// between the receipt and publication must not restore the old send buttons.
+const stampOperatorChanges = new WeakMap();
+function sessionStampPermission(value) {
+  const change = stampOperatorChanges.get(hc.user);
+  return value === true && change && !change.allowed && change.staff_id === hc.user.staff_id ? null : value;
+}
 // The server answered that this login has ended. On a shared PC the local unlock value goes with it.
 function endResidentSession() {
   if (isSharedPC()) releaseSharedBrowser();
@@ -109,8 +116,9 @@ async function checkResidentSession({fresh = false} = {}) {
           if (waitingTitle) {document.title = waitingTitle; waitingTitle = "";}
         }
       }
-      if (hc.stamps !== session.stamps) {
-        hc.stamps = session.stamps;
+      const stamps = sessionStampPermission(session.stamps);
+      if (hc.stamps !== stamps) {
+        hc.stamps = stamps;
         syncStampControls(document);
       }
       if (typeof session.summary === "boolean") hcNav.syncSummaryAvailability(session.summary);

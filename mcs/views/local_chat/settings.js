@@ -365,6 +365,7 @@ function officeSettingsWorkspace(current, daily, links, controls, stamp) {
     const setup = el("button", "導入・運用", "button settings-install-open", {type: "button", "aria-pressed": "false"});
     const showDaily = () => {
       daily.hidden = dailyTools.hidden = false;
+      stamp?.refreshIfOpen();
       refreshIndex();
       admin.box.hidden = admin.toolbar.hidden = true;
       work.textContent = "業務設定";
@@ -382,6 +383,7 @@ function officeSettingsWorkspace(current, daily, links, controls, stamp) {
     const admin = installSettingsPanel(current, {
       open, finder: settingFinder, stamps: stamp && (() => {showDaily(); go(stamp);}),
       stampPending: () => stampOperatorChanges.has(hc.user),
+      settingsChanged: () => stamp?.invalidate(),
       dirty: dirty => {setup.textContent = dirty ? "導入・運用　未保存" : "導入・運用";},
     });
     if (stamp) stamp.onOperatorChange = admin.operatorsChanged;
@@ -642,9 +644,6 @@ async function showOfficeSettings(savedKey = null) {
   return reload;
 }
 
-// Only the current login may resume a pending operation. Keep the minimum
-// comparison fields in this tab, without storing names or approval reasons.
-const stampOperatorChanges = new WeakMap();
 function stampAssignmentVisible(data, change) {
   if (data.version === change.version || data.account_configured !== true) return false;
   const rows = data.operators.filter(p => p.staff_id === change.staff_id);
@@ -663,7 +662,19 @@ function stampOperatorSettings(current) {
     el("summary", "スタンプ送信者の設定"),
     el("p", "職員ごとにスタンプの送信を許可します。MCSの共有アカウント自体は変更しません。", "hc-quiet"),
     status, list);
-  let busy = false, rosterVersion = null;
+  let busy = false, rosterVersion = null, stale = false;
+  panel.refreshIfOpen = () => {
+    if (stale && valid() && panel.open && !panel.closest(".settings-daily")?.hidden) return load();
+  };
+  panel.invalidate = () => {
+    if (!valid()) return;
+    // A change to any setting also changes the roster's approval version.
+    rosterVersion = null;
+    stale = true;
+    list.replaceChildren();
+    status.textContent = "設定が変わりました。職員一覧を更新します。";
+    return panel.refreshIfOpen();
+  };
   const limit = "送信者の登録数が上限に達しました。追加するには、外部チャットを含む登録済みの送信者を確認し、不要な登録を解除してください。";
   function retryButton(label, note = "") {
     const retry = el("button", label, "button", {type: "button"});
@@ -686,6 +697,7 @@ function stampOperatorSettings(current) {
       ["settings_changed", "別の変更がありました。最新の一覧を確認してください。"],
       ["stamp_operator_limit", limit],
       ["settings_invalid", "設定に不備があるため保存できません。導入先のMacで設定を確認してください。"],
+      ["enqueue_failed", "変更の依頼を受け付けられませんでした。時間をおいてもう一度お試しください。"],
       ["forbidden", "変更できません。管理者としてログインしているか確認してください。"],
     ]).get(error) || "変更は受け付けられませんでした。最新の一覧を確認してください。";
   }
@@ -694,7 +706,7 @@ function stampOperatorSettings(current) {
     try {
       result = await opsPost("api/hc/stamp-operators", body);
     } catch (error) {
-      if (error?.unknown || error?.message === "enqueue_failed") return "";
+      if (error?.unknown) return "";
       stampOperatorChanges.delete(user);
       return rejection(error?.message);
     }
@@ -712,8 +724,12 @@ function stampOperatorSettings(current) {
     return "";
   }
   async function load(note = "", justWaited = false) {
-    if (!valid() || busy) return;
+    // A change to one's own permissions can outlive this panel. Only
+    // reconcile that login, without rendering on the replacement screen.
+    const checkingSelf = () => justWaited && sameLogin() && stampOperatorChanges.get(user)?.staff_id === user.staff_id;
+    if (busy || (!valid() && !checkingSelf())) return;
     busy = true;
+    stale = false;
     list.replaceChildren();
     status.textContent = note + "職員を読み込んでいます。";
     try {
@@ -724,7 +740,7 @@ function stampOperatorSettings(current) {
       }
       let expected = stampOperatorChanges.get(user);
       if (expected?.receipt && !expected.applied) {
-        if (justWaited) return recheck("変更の受付結果を確認できません。");
+        if (justWaited) return valid() && recheck("変更の受付結果を確認できません。");
         const receipt = await readOpsReceipt(expected.receipt);
         if (!valid() || stampOperatorChanges.get(user) !== expected) return;
         if (receipt.outcome === "rejected") {
@@ -735,14 +751,14 @@ function stampOperatorSettings(current) {
         else return recheck("変更の受付結果を確認できません。");
       }
       const data = await api("hc/stamp-operators");
-      if (!valid()) return;
+      if (stale || (!valid() && !checkingSelf())) return;
       if (typeof data.version !== "string" || !data.version || !Array.isArray(data.operators)) throw new Error();
       if (data.operators.some(p => typeof p.active !== "boolean" || !Number.isSafeInteger(p.staff_id) || typeof p.allowed !== "boolean" || !p.name)) throw new Error();
       const staff = data.operators.filter(person => person.active || person.allowed);
-      if (rosterVersion !== null ? rosterVersion !== data.version : Boolean(expected)) panel.onOperatorChange?.();
+      if (valid() && (rosterVersion !== null ? rosterVersion !== data.version : Boolean(expected))) panel.onOperatorChange?.();
       rosterVersion = data.version;
       if (expected) {
-        if (!stampAssignmentVisible(data, expected)) return recheck(expected.applied ?
+        if (!stampAssignmentVisible(data, expected)) return valid() && recheck(expected.applied ?
           "受付記録がありますが、現在の権限と一致しません。" : "依頼した内容を確認できません。");
         expected.sessionCheck ??= checkResidentSession({fresh: true});
         if (!await expected.sessionCheck) {
@@ -750,8 +766,9 @@ function stampOperatorSettings(current) {
           if (valid()) recheck("現在のログイン情報を確認できません。");
           return;
         }
-        if (!valid()) return;
+        if (!sameLogin()) return;
         if (stampOperatorChanges.get(user) === expected) stampOperatorChanges.delete(user);
+        if (!valid() || stale) return;
         const target = staff.find(p => p.staff_id === expected.staff_id);
         const name = (target?.name || "") + "（職員ID " + expected.staff_id + "）";
         note = expected.applied ? name + "を" + (expected.allowed ? "登録" : "解除") + "しました。" :
@@ -788,7 +805,7 @@ function stampOperatorSettings(current) {
               description: stopped || "MCSの共有アカウント自体は変更しません。",
               reason: {label: "変更の理由（必須）", limit: 200}, accept: action + "する",
             });
-            if (!valid() || stampOperatorChanges.has(user) || typeof reason !== "string" || !reason.trim()) return;
+            if (!valid() || !list.contains(button) || stampOperatorChanges.has(user) || typeof reason !== "string" || !reason.trim()) return;
             const command_id = newRequestKey();
             if (!command_id) {status.textContent = "操作番号を作成できないため変更できません。"; return;}
             restore = holdFocus(list); from = document.activeElement;
@@ -808,12 +825,8 @@ function stampOperatorSettings(current) {
             if (!stampOperatorChanges.has(user) && !await checkResidentSession({fresh: true})) {
               message += "送信権限を再確認できません。画面を更新してください。";
             }
-          } finally {busy = false;}
+          } finally {busy = false; panel.refreshIfOpen();}
           await load(message, true);
-          // The request can outlive the panel. Recheck one's own permission
-          // even when the panel closed before we could confirm the roster.
-          if (person.staff_id === user.staff_id && sameLogin() && hc.stamps === null &&
-              stampOperatorChanges.has(user)) await checkResidentSession({fresh: true});
           if (!valid() || ![from, document.body, null].includes(document.activeElement)) return;
           restore([...list.querySelectorAll("button")].find(b => b.dataset.staff === button.dataset.staff && !b.disabled) || status);
         };
@@ -827,7 +840,7 @@ function stampOperatorSettings(current) {
       }
       status.textContent = note + "職員一覧を取得できません。";
       list.replaceChildren(retryButton("再読み込み", note));
-    } finally {busy = false;}
+    } finally {busy = false; panel.refreshIfOpen();}
   }
   panel.ontoggle = () => {if (panel.open) load();};
   return panel;
