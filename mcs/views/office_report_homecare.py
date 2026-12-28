@@ -233,6 +233,11 @@ def cooperation(r, db):
         hook(r, db)
 
 
+def facility_standards(r, db):
+    for hook in _hooks("facility_standards"):
+        hook(r, db)
+
+
 def collaboration(r, db, today, now_hhmm=None):
     """Aggregate internal collaboration (tenant_tasks and tenant_messages) without personal names."""
     if now_hhmm is None:

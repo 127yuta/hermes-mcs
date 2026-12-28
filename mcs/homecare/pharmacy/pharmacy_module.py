@@ -5,7 +5,7 @@ from pathlib import Path
 
 from homecare_contact_texts import ContactPurpose
 import homecare_inference_contract as inference_contract
-from homecare_modules import Module, Role, SystemActor
+from homecare_modules import DeliveredKind, Module, Role, SystemActor
 import pharmacy_api
 import pharmacy_care_plans
 import pharmacy_episodes
@@ -196,6 +196,7 @@ MODULE = Module(
         "pharmacy.chart-copy.mark": "薬歴へ写した印の記録", "pharmacy.chart-copy.reverse": "薬歴へ写した印の打ち消し",
         "pharmacy.report-copy.mark": "報告書を薬歴へ写した印の記録",
         "pharmacy.report-copy.reverse": "報告書を薬歴へ写した印の打ち消し",
+        "pharmacy.joint_multi.confirm": "同時訪問・複数名訪問の確認記録",
     },
     audit_nouns={
         "pharmacy": "薬局の記録",
@@ -205,6 +206,13 @@ MODULE = Module(
         "pharmacy.read-mapping": "読み取りの用法の対応",
     },
     room_confirmation=True,
+    delivered_kinds={
+        pharmacy_settings.CONTACT_DOC_KIND: DeliveredKind(
+            "連絡先と緊急時の注意事項の文書",
+            version_setting=pharmacy_settings.CONTACT_DOC_VERSION_KEY,
+            version_triggers=pharmacy_settings.CONTACT_DOC_TRIGGERS,
+        ),
+    },
     documents=(pharmacy_visit_report.SCHEMA,),
     document_open_settings={pharmacy_visit_report.KIND: pharmacy_settings.DOCUMENT_FORM},
     drafters={pharmacy_visit_report.KIND: "訪問の報告書"},

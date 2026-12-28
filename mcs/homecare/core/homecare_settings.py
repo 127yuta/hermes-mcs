@@ -303,6 +303,8 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
     declarations = {key: declaration for module in registry.modules for key, declaration in module.settings.items()}
     now = time.time()
     results = []
+    explicit_keys = set()
+    actually_changed = set()
     for change in changes:
         if not isinstance(change, dict) or not isinstance(change.get("key"), str):
             raise ValueError("bad_request")
@@ -346,6 +348,40 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
         audit(db, actor, "settings.update", setting_id, previous,
               {"key": key, "value": value, "reason": reason})
         results.append({"key": key, "version": current["version"] + 1})
+        explicit_keys.add(key)
+        if invalid or before != value:
+            actually_changed.add(key)
+    # 連絡先・様式等の設定値が変わったら、対応する交付文書の版番号を同一トランザクションで自動的に進める（#1344）。
+    bumped = set()
+    for dk in getattr(registry, "delivered_kinds", {}).values():
+        vkey = dk.version_setting
+        if not vkey or vkey in explicit_keys or vkey in bumped:
+            continue
+        if not (actually_changed & set(dk.version_triggers)):
+            continue
+        vmeta = declared.get(vkey)
+        vdecl = declarations.get(vkey)
+        if vmeta is None or vdecl is None:
+            continue
+        vrow = db.execute("SELECT setting_id,version,value_json FROM homecare_settings WHERE key=?", (vkey,)).fetchone()
+        vbefore, vinvalid = _stored_state(vrow, vdecl)
+        base = vbefore if isinstance(vbefore, int) and not isinstance(vbefore, bool) and not vinvalid else vdecl["default"]
+        vnext = base + 1
+        max_v = vdecl.get("max")
+        if max_v is not None and vnext > max_v:
+            continue
+        if vrow:
+            db.execute("UPDATE homecare_settings SET value_json=?,version=version+1,updated_by=?,updated_at=? "
+                       "WHERE setting_id=?", (json.dumps(vnext), actor, now, vrow["setting_id"]))
+            vsid = vrow["setting_id"]
+        else:
+            vsid = db.execute(
+                "INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at) "
+                "VALUES(?,?,?,?,?,?)", (vkey, vmeta["module"], json.dumps(vnext), actor, now, now)
+            ).lastrowid
+        audit(db, actor, "settings.update", vsid, {"key": vkey, "value": base},
+              {"key": vkey, "value": vnext, "reason": "連絡先・様式設定の変更に伴う自動更新"})
+        bumped.add(vkey)
     return {"updated": results}
 
 

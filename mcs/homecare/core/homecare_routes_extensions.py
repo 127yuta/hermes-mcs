@@ -18,6 +18,7 @@ import homecare_calendar_routes
 import homecare_communication_routes
 import homecare_contact_routes
 import homecare_coverage_routes
+import homecare_delivered_routes
 import homecare_facility_sheet_routes
 import homecare_marks_routes
 import homecare_received_routes
@@ -34,6 +35,7 @@ MODULES = (
     homecare_facility_sheet_routes,
     homecare_workflow_routes,
     homecare_received_routes,
+    homecare_delivered_routes,
     homecare_marks_routes,
     homecare_contact_routes,
     homecare_communication_routes,

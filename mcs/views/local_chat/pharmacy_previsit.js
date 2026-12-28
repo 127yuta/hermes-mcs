@@ -285,8 +285,14 @@ function previsitForecast(patientId, sheet, current, readPart, refresh = null) {
   });
   return part.box;
 }
+function previsitContactDocument(sheet) {
+  const doc = sheet?.contact_document;
+  if (!doc || doc.status === "delivered") return null;
+  return el("p", doc.label, doc.level === "confirm" ? "hc-caution" : "hc-quiet");
+}
 function previsitDetails(patientId, current, sheet) {
-  return el("div", null, "previsit-lines", rxMentionReview(patientId),
+  const contact = previsitContactDocument(sheet);
+  return el("div", null, "previsit-lines", ...(contact ? [contact] : []), rxMentionReview(patientId),
     pharmacyHomeObservations(patientId, current), pharmacyLifeTimeline(patientId, current),
     pharmacyDischarge(patientId, current, sheet.discharge),
     pharmacySymptoms(patientId, current));

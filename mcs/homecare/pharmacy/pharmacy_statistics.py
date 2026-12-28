@@ -10,6 +10,7 @@ import json
 import math
 
 import homecare_coverages
+import pharmacy_facility_standards as facility_standards_mod
 import pharmacy_round_summary
 import pharmacy_visit_report as visit_report
 from homecare_visits import CARE_VISITS
@@ -71,6 +72,26 @@ def office_counts(db):
 def interventions(db, params, ctx):
     """Only a signed-in performer may request their own period, separately from the office overview."""
     return pharmacy_round_summary.read(db, params, ctx)
+
+
+def facility_standards(db, *, end_date=None, start_date=None):
+    """Annual pharmacy facility standards benchmarked against ledger counts (#1346)."""
+    return facility_standards_mod.evaluate(db, end_date=end_date, start_date=start_date)
+
+
+def facility_standards_report(r, db):
+    """Contribute the 12-month facility-standards reference rows to the office report when office-wide."""
+    if r.kind:
+        return
+    result = facility_standards_mod.evaluate(db, end_date=r.end.isoformat())
+    rows = []
+    for item in result["items"]:
+        if item["status"] == "not_recorded":
+            rows.append((f"{item['label']}（基準{item['threshold']}{item['unit']}・台帳に記録なし）", None, item["unit"]))
+        else:
+            rows.append((f"{item['label']}（基準{item['threshold']}{item['unit']}）", item["counted"], item["unit"]))
+    if rows:
+        r.add("体制基準に関わる年間実績（12か月目安）", *rows)
 
 
 def overview(db, day, month_start, month_end):
@@ -362,5 +383,6 @@ def _with_tables(hook, db_at=1):
 # tells an absent table by itself.
 office_report = {"prescriptions": _with_tables(prescriptions), "documents": _with_tables(documents),
                  "current_documents": _with_tables(current_documents), "cooperation": _with_tables(cooperation),
+                 "facility_standards": _with_tables(facility_standards_report),
                  "coverage_rows": coverage_rows, "expected_next": _with_tables(expected_next, db_at=0),
                  "confirmed_records_by_staff": confirmed_records_by_staff}

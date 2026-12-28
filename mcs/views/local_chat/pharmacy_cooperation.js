@@ -380,6 +380,35 @@ function coopPatientSection(patientId, current, readPart = api) {
       nodes.push(el("p", "制度利用はまだ登録されていません。契約・説明・初回文書の進捗をここで管理します。", "hc-quiet"),
                  coopEnrollmentForm(patientId, null, savedEnrollment));
     }
+    const contactDoc = enrollmentAnswer.contact_document;
+    if (contactDoc) {
+      const line = el("div", null, "hc-inline coop-contact-delivery",
+        el("span", `連絡先文書: ${contactDoc.label}`, contactDoc.level === "confirm" ? "visit-caution" : "hc-quiet"));
+      const btn = el("button", contactDoc.status === "redelivery_candidate" ? "渡し直しを記録" : "交付を記録", "text-button", {type: "button"});
+      btn.onclick = async () => {
+        const day = el("input", null, "", {type: "date", value: new Date().toISOString().slice(0, 10)});
+        const method = el("select");
+        for (const [val, text] of [["hand", "手渡し"], ["bag", "薬袋に記載"], ["mail", "郵送"], ["other", "その他"]]) {
+          method.append(el("option", text, "", {value: val}));
+        }
+        const ok = await reviewAction({
+          title: "連絡先文書の交付を記録",
+          fields: [rxPatient(patientId), ["記録される版", `第${contactDoc.current_version || 1}版`]],
+          controls: [reviewField("渡した日（必須）", day), reviewField("渡し方", method)],
+          accept: "交付を記録",
+        });
+        if (!ok || !day.value) return;
+        try {
+          await hcPost("delivered-document.record", {values: {
+            patient_id: patientId, doc_kind: contactDoc.doc_kind || "pharmacy.emergency_contact_doc",
+            delivered_on: day.value, method: method.value || "hand", recipient: "", note: "",
+          }});
+          if (current()) reload();
+        } catch (error) {fail(error);}
+      };
+      line.append(btn);
+      nodes.push(line);
+    }
     const notices = (eventAnswer.items || []).filter(event => !event.case_id).slice(0, 3);
     for (const event of notices)
       nodes.push(el("p", `${COOP_EVENT_KIND[event.event_kind] || "MCS投稿"}・${event.posted_at ? coopTime(event.posted_at) : "日時不明"}`, event.event_kind === "urgent" ? "visit-caution" : "hc-note"));

@@ -79,6 +79,7 @@ TABLES = {
     "pharmacy_building_confirmations": Table(MUTABLE_ROOT, audit="audited as building.confirm",
                                              allow=("mutable_root.created_at", "mutable_root.updated_at"),
                                              note=_PREDATES_TIMESTAMPS),
+    "pharmacy_joint_multi_confirmations": Table(MUTABLE_ROOT, audit="audited as pharmacy.joint_multi.confirm"),
     "pharmacy_cooperation_enrollments": Table(MUTABLE_ROOT, audit=_COOPERATION_AUDIT,
                                              allow=("naming.index",), note=_ABBREVIATED_INDEXES),
     "pharmacy_cooperation_cases": Table(MUTABLE_ROOT, audit=_COOPERATION_AUDIT,
@@ -177,6 +178,7 @@ BACKUP_TABLES = {
     "pharmacy_record_intervention_outcomes": 79,
     "pharmacy_record_intervention_rounds": 79,
     "pharmacy_paper_prescriptions": 80,
+    "pharmacy_joint_multi_confirmations": 81,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the
