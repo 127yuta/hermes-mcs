@@ -143,6 +143,8 @@ CORE_UPWARD_IMPORTS = {
     'provider_settings_write': {'cloud_policy': 'intended'},
     # The update and recovery boundary measures the release tree with the updater's rule.
     'quarantine_bootstrap': {'release_quarantine': 'intended'},
+    # Startup tenant binding asks the patient-context area whether pre-setup housekeeping artifacts are empty.
+    'tenant_database': {'patient_context_schedule': 'intended', 'patient_context_status': 'intended'},
     # The writer lock checks the holder's process and the restore hold before anything writes.
     'writer_lock': {'environment_diagnostics': 'intended', 'notify_spool': 'intended'},
 }

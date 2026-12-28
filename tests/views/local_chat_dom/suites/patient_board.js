@@ -48,7 +48,7 @@ async function checkOfficeSystem() {
       const partial = mcsState === "module" ? {unavailable_modules: [{module: "synthetic", label: "合成事業所"}]} : {};
       return {snapshot: {generated_at: 1793491200}, counts: {...partial, open: 12, overdue: 0, median: null, p90: 150, concentrated: 0.325, capture_median: 17, stamp_received: 23},
               homecare_stats_unavailable: mcsState === "ledger",
-              coop_labels: {enrollment: "在宅協力薬局の登録", settlement: "協力薬局への依頼と精算", unavailable: "協力薬局の台帳を参照できません。"}};
+              coop_labels: {enrollment: "在宅協力薬局の登録", settlement: "協力薬局への依頼と精算", unavailable: "協力薬局の台帳を参照できません。", doc_missing: "協力薬局の初回文書の交付記録なし"}};
     }
     throw new Error(`unexpected ${kind}`);
   };

@@ -25,6 +25,7 @@ LABELS = {
     "enrollment": "在宅協力薬局の登録",
     "settlement": "協力薬局への依頼と精算",
     "unavailable": "協力薬局の台帳を参照できません。",
+    "doc_missing": "協力薬局の初回文書の交付記録なし",
 }
 
 

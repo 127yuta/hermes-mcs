@@ -154,7 +154,7 @@ ESモジュールも同じパネルで試しました。現行の配布処理は
 
 `core`から他領域へのimportは、`tests/meta/test_module_layout.py`の`CORE_UPWARD_IMPORTS`に取込先ごとの区分と理由を記録します。`intended`は、設定の検証・台帳の取引・保守・更新と復旧のように、`core`が複数の領域にまたがる処理をまとめ、判断を担当領域に問い合わせるimportを指します。`compat`は既存の入口を保つために残します。`violation`は、`core`の共通の読取りが上位の領域の解釈に依存しているimportで、減らす対象です。
 
-2026-12-28時点で、`core`から他領域へのimportは57件です。このうち起動時に読み込むものは10件です。区分別では`intended`が27件、`compat`が1件（`mcs_util` -> `provider_config_loader`）、`violation`が29件です。一覧にない取込先、区分のない取込先、3つ以外の区分があると検査が失敗します。`violation`には候補指紋に含まれるmoduleがあるため、移動は設定や解析の契約を変える版で行います。
+2026-12-29時点で、`core`から他領域へのimportは59件です。このうち起動時に読み込むものは10件です。区分別では`intended`が29件、`compat`が1件（`mcs_util` -> `provider_config_loader`）、`violation`が29件です。一覧にない取込先、区分のない取込先、3つ以外の区分があると検査が失敗します。`violation`には候補指紋に含まれるmoduleがあるため、移動は設定や解析の契約を変える版で行います。
 
 ## 統括に残す状態と互換入口
 
