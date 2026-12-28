@@ -2240,7 +2240,8 @@ async function checkPharmacyRun() {
       modules: {pharmacy: {visitRun: {open: sandbox.pharmacyVisitRun,
         onsite: () => sandbox.el("div", null, "visit-run-record",
           sandbox.el("div", null, "visit-run-rx", sandbox.el("button", "今回")),
-          sandbox.el("div", null, "record-checklist", sandbox.el("textarea"), sandbox.el("input", null, "", {name: "quantity"})))}}},
+          sandbox.el("div", null, "record-checklist", sandbox.el("textarea"), sandbox.el("input", null, "", {name: "quantity"}),
+            sandbox.el("p", null, "record-check-status", {tabIndex: -1}, sandbox.el("button", "もう一度保存"))))}}},
       meta: {modules: [{name: "pharmacy"}], visit_kinds: {[row.kind]: "合成訪問"}, write_level: "clinical_confirm"}});
     sandbox.visitWork = () => null;
     sandbox.visitVoiceBorrow = () => ({node: document.createElement("div"), giveBack() {}});
@@ -2295,7 +2296,13 @@ async function checkPharmacyRun() {
     };
     focusIn(split.querySelector(".record-checklist").querySelector("textarea"), "notes");
     focusIn(split.querySelector(".visit-run-rx").querySelector("button"), "rx");
+    // Prescription changes and notes share the draft. Its status and retry belong to both views.
+    const status = split.querySelector(".record-check-status");
+    focusIn(status, "rx");
+    focusIn(status.querySelector("button"), "rx");
     focusIn(split.querySelector('[name="quantity"]'), "notes");
+    focusIn(status, "notes");
+    focusIn(status.querySelector("button"), "notes");
     focusIn(folds[0].querySelector("summary"), "events");
     await views().children[0].onclick();
     assert.equal(split.dataset.visitPane, "events");

@@ -961,6 +961,17 @@ async function checkReviewFixes() {
   restore(); assert.equal(page.scrollTop, 330, "keep an active editor visible");
   assert.deepEqual(reveals.pop(), ["editor", "nearest", "nearest"]);
   field.remove();
+  const order = new Element("button");
+  order.setAttribute("data-reading-row", "true");
+  panel.append(order);
+  document.activeElement = order;
+  order.scrollIntoView = opts => reveals.push(["row", opts.block, opts.inline]);
+  restore();
+  assert.deepEqual(reveals.pop(), ["row", "nearest", "nearest"]);
+  document.querySelector = () => new Element("dialog");
+  restore();
+  assert.equal(reveals.some(([kind]) => kind === "row"), false);
+  order.remove();
   document.activeElement = document.body;
   document.querySelector = () => new Element("dialog");
   restore(); assert.equal(page.scrollTop, 330, "leave an open dialog in control");
@@ -1170,8 +1181,11 @@ async function checkDisplayGaps() {
   sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
   await assert.rejects(run("api")("timeline"), error => error.code === "connection_failed" &&
     error.message === "通信できませんでした。電波やネットワークの状態を確かめてください。");
+  const recovery = run("connection.recovery");
+  assert.ok(recovery);
   sandbox.fetch = async () => ({ok: true, json: async () => {throw new SyntaxError("Unexpected token <");}});
   await assert.rejects(run("api")("timeline"), /応答を読み取れませんでした/);
+  assert.equal(run("connection.recovery"), recovery, "a malformed response cannot finish recovery");
   // F3: dates and routine coverage notes live in the background, not above and below each timeline.
   run("state.generation = null");
   sandbox.fetch = async () => ({ok: true, json: async () => ({snapshot: {generation_id: "g", generated_at: Date.now() / 1000 - 600}, warnings: ["history_completeness_unverified", "synthetic_new_warning"], items: []})});
@@ -1183,6 +1197,10 @@ async function checkDisplayGaps() {
   background.append(dataNote);
   byId("patient-context").replaceChildren(background);
   run("snapshotNote()");
+  // This check renders the response directly. Complete the same read as the page,
+  // so its deferred recovery cannot reload a later suite's unrelated screen.
+  run("screenReadSucceeded")(recovery);
+  assert.equal(run("connection.recovery"), null);
   assert.equal(dataNote.textContent, "");
   background.open = true;
   run("snapshotNote()");

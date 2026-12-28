@@ -303,6 +303,7 @@
     "operatorPrompt",
     "patientFilter",
     "patientHeading",
+    "patientReadDenied",
     "patientRef",
     "patientScopeDenied",
     "patientTabs",
@@ -5827,6 +5828,9 @@
      "focusOperator",
      "hc",
      "hcPost",
+     "invalidatePatient",
+     "patientReadDenied",
+     "patientScopeDenied",
      "patientWriteGuard",
      "qualificationLabel",
      "recordActions",
@@ -6016,8 +6020,12 @@
     ],
     "homecare_registry.js": [
      "canDraftClinical",
+     "careRangeGuard",
      "careScopeGuard",
      "hc",
+     "invalidatePatient",
+     "patientReadDenied",
+     "patientScopeDenied",
      "registerCard",
      "registerRecord",
      "scopeAllowsPatient",
@@ -6121,8 +6129,8 @@
      "dayLabel",
      "hc",
      "ledgerPatient",
+     "patientReadDenied",
      "patientRef",
-     "patientScopeDenied",
      "refreshAfterWrite",
      "scopeAllowsPatient",
      "setScreen",
@@ -9758,6 +9766,7 @@
     "planIssueGuard",
     "planIssuesInFlight",
     "planRef",
+    "reportScope",
     "visitReportContext",
     "visitReportCopies",
     "visitReportExcludedInput",
@@ -9791,13 +9800,16 @@
      "HC_ERRORS",
      "WRITE_GUARD_MOVED",
      "canDraftClinical",
+     "careRangeGuard",
      "dayOf",
      "hc",
      "hcPost",
      "kindLabel",
      "longDay",
+     "operatorPrompt",
      "patientWriteGuard",
      "recordActions",
+     "sameReader",
      "scopeAllowsPatient",
      "scopeAllowsProject",
      "setScreen",
@@ -9818,6 +9830,7 @@
     ],
     "record_forms.js": [
      "canWriteNonclinical",
+     "editingControls",
      "field",
      "formProblems",
      "guardForm",
@@ -9827,6 +9840,9 @@
     ],
     "staff.js": [
      "staffRef"
+    ],
+    "homecare.js": [
+     "scopeRequest"
     ],
     "patient_sheet.js": [
      "mcsRoomNotices",
@@ -9853,7 +9869,9 @@
      "documentReview"
     ],
     "pharmacy_parts.js": [
+     "isDayValue",
      "pharmacyEvidence",
+     "pharmacyReferenceDenied",
      "rxPatient"
     ],
     "pharmacy_flow.js": [
@@ -9958,6 +9976,9 @@
     ],
     "document_delivery.js": [
      "documentBundlePrint"
+    ],
+    "pharmacy_parts.js": [
+     "pharmacyReferenceDenied"
     ],
     "pharmacy_editor.js": [
      "rxProfession"
@@ -10092,7 +10113,6 @@
     "reportMakerButton",
     "reportOverview",
     "reportRef",
-    "reportScope",
     "reportState",
     "reportVisitCheck",
     "reportVisitLabel"
@@ -10109,16 +10129,20 @@
      "sectionRuntime"
     ],
     "homecare_registry.js": [
+     "HC_ERRORS",
      "VISIT_STATUS",
+     "WRITE_GUARD_MOVED",
      "canDraftClinical",
      "careRangeGuard",
      "careScopeGuard",
+     "focusOperator",
      "hc",
      "hcPost",
+     "invalidatePatient",
      "kindLabel",
      "ledgerIdentity",
      "longDay",
-     "patientScopeDenied",
+     "patientWriteGuard",
      "recordActions",
      "registerCard",
      "registerRecord",
@@ -10142,6 +10166,7 @@
      "guardForm",
      "hasEditors",
      "leaveEditors",
+     "preserveEditors",
      "recordTasks",
      "restrictToActor",
      "visitActualText"
@@ -10170,6 +10195,7 @@
      "isDayValue",
      "pharmacyFollowupSaved",
      "pharmacyPart",
+     "pharmacyReferenceDenied",
      "rxPatient"
     ],
     "pharmacy_flow.js": [
@@ -10189,6 +10215,7 @@
     "pharmacy_documents.js": [
      "pharmacyDocument",
      "pharmacyPaper",
+     "reportScope",
      "visitReportMaker"
     ],
     "pharmacy_report_set.js": [
@@ -10572,6 +10599,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "$",
      "boardTools",
      "chip",
      "el",

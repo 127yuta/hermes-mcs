@@ -4,8 +4,12 @@ const PHARMACY_VISIT_LAYOUT = {
   className: "visit-run-pharmacy",
   panes: [["events", "到着・受取"], ["rx", "処方"], ["notes", "聞き取り"]],
   defaultPane: "rx",
-  paneForTarget: target => target?.closest(".visit-run-side") ? "events"
-    : target?.closest(".visit-run-main") ? (target.closest(".visit-run-rx") ? "rx" : "notes") : undefined,
+  paneForTarget(target) {
+    if (target?.closest(".visit-run-side")) return "events";
+    // The save result and its retry button are shared by prescriptions and notes.
+    if (!target?.closest(".visit-run-main") || target.closest(".record-check-status")) return undefined;
+    return target.closest(".visit-run-rx") ? "rx" : "notes";
+  },
 };
 
 // Server episodes own progress. A step can be visited without asserting that an event took place.

@@ -179,6 +179,7 @@ if (globalThis.ResizeObserver) {
   const directoryTools = $("directory-tools"), patientForm = $("patient-form"), patientSearch = $("patient-search");
   const fitPage = recordHeading($("patient-name"), $("patient-id"));
   const fitDetail = recordHeading($("detail-title"), $("detail-position"));
+  let previousFont;
   function fitReadingArea() {
     fitPage();
     fitDetail();
@@ -203,6 +204,9 @@ if (globalThis.ResizeObserver) {
     const prefix = tabs ? Math.max(0, Math.round(tabs.getBoundingClientRect().top -
       sub.getBoundingClientRect().top - parseFloat(getComputedStyle(sub).paddingTop))) : 0;
     const font = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    // Text-only zoom can move the focused row without a window resize.
+    if (previousFont && font !== previousFont && document.activeElement?.dataset?.readingRow === "true") resizing = true;
+    previousFont = font;
     // Preserve the full accessible label even when only the shorter hint fits beside the search button.
     if (body.dataset.listKind === "unified" && patientSearch.dataset.fullHint && patientSearch.offsetWidth) {
       const hintWidth = (patientSearch.offsetWidth - 60) / font; // 12px + 46px padding and the border.

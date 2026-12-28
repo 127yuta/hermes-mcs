@@ -43,8 +43,8 @@ function showDispensingBoard(options = {}) {
   // Keep other work reachable while a filtered list is loading or unavailable.
   let menu = target && pharmacyFlow("dispensing", target, current);
   const byPatient = target && !byVisit;
-  // Only the general queue owns the page actions. A linked order keeps its controls beside the source patient or visit.
-  const general = !target && options.patient == null && options.prescription == null && options.order == null;
+  // A visit keeps its own actions beside the source. Patient lists share the queue's filters and pagination.
+  const pageTools = byPatient || (!target && options.patient == null && options.prescription == null && options.order == null);
   const releaseVisit = byVisit && button("絞り込み解除", clear);
   if (byVisit) releaseVisit.setAttribute("aria-label", "訪問の絞り込み解除");
   const linked = row => pharmacyMatchesVisit(target, row) && row.status !== "cancelled" && row.visit_status !== "cancelled";
@@ -78,7 +78,7 @@ function showDispensingBoard(options = {}) {
   const entries = new Map(), pendingSchedules = new Map();
   const filters = byVisit ? null : boardTools("絞り込み", field("工程・状態", filter), field("配達予定日", dueOn));
   filters?.classList.add("dispensing-filters");
-  const applied = general ? el("span", null, "dispensing-applied", {"aria-hidden": "true"}) : null;
+  const applied = pageTools ? el("span", null, "dispensing-applied", {"aria-hidden": "true"}) : null;
   const condition = filters && el("span", null, "dispensing-condition");
   if (condition) filters.querySelector(".board-tools-label").append(condition);
   const listFocus = () => byVisit ? releaseVisit : filters.open ? filter : filters.firstElementChild;
@@ -139,7 +139,10 @@ function showDispensingBoard(options = {}) {
       facts("患者ID " + row.patient_id, "処方ID " + row.prescription_id,
         "指図 " + row.order_id, row.visit_date && "訪問 " + visitWhen(row),
         row.visit_id ? "訪問ID " + row.visit_id : "関連訪問なし", row.visit_status === "cancelled" && "訪問取消済み"));
-    if (inList) entries.set(row.order_id, open);
+    if (inList) {
+      open.dataset.readingRow = "true";
+      entries.set(row.order_id, open);
+    }
     return open;
   }
   function mark() {
@@ -261,7 +264,7 @@ function showDispensingBoard(options = {}) {
       const columns = el("div", null, "dispensing-columns");
       const pageCount = (offset || data.more ? "このページに" : "全") + rows.length + "件";
       // On a narrow board share the first visible heading. Empty columns are hidden there.
-      let showCount = general;
+      let showCount = pageTools;
       for (const [step, name] of Object.entries(steps)) {
         const items = rows.filter(row => row.step === step);
         if (!items.length && (key || !rows.length || byVisit)) continue;
@@ -886,9 +889,15 @@ function showDispensingBoard(options = {}) {
     origin = create;
     return begin(target?.patient);
   }));
+  if (byPatient && create) {
+    create.dataset.shortLabel = "指図作成";
+    create.title = create.textContent;
+    create.setAttribute("aria-label", create.title + "（" + create.dataset.shortLabel + "）");
+  }
   const tools = byVisit ? [el("strong", "訪問ID " + options.visit + " の指図"), releaseVisit] :
     [filters, create];
-  if (byPatient) tools.push(button("絞り込み解除", clear));
+  const releasePatient = byPatient ? button("絞り込み解除", clear) : null;
+  releasePatient?.classList.add("dispensing-release");
   if (byVisit && !readOnly && options.workTarget) {
     tools.push(button("処方を選んで指図を作成", () => setScreen("pharmacy.dispensing", {
       patient: visitFilter.patient, workTarget: visitFilter, create: true,
@@ -898,8 +907,9 @@ function showDispensingBoard(options = {}) {
   refreshList.setAttribute("aria-label", "調剤指図の一覧を更新");
   refreshList.title = "調剤指図の一覧を更新";
   const toolbar = el("div", null, byVisit ? "hc-inline dispensing-visit-tools" : "hc-inline dispensing-toolbar", ...tools, refreshList);
-  shell.heading("調剤ボード", "", [], general ? [toolbar] : []);
-  hcMain(el("div", null, "dispensing-board", menu, general ? null : toolbar, status, el("div", null, "dispensing-layout", list, detail)));
+  shell.heading("調剤ボード", "", [], pageTools ? [toolbar] : []);
+  if (byPatient) $("patient-name").replaceChildren("調剤", el("span", "ボード", "dispensing-title-tail"));
+  hcMain(el("div", null, "dispensing-board", menu, releasePatient, pageTools ? null : toolbar, status, el("div", null, "dispensing-layout", list, detail)));
   const focus = !byVisit && options.patient && options.prescription ? options : null;
   const resume = focus && target?.prescription === focus.prescription && target.order;
   const initialPage = load(resume ? null : focus);

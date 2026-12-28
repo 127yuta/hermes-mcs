@@ -817,7 +817,7 @@ function readingAnchor() {
 function restoreReadingAnchor(anchor) {
   if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
   const focus = document.activeElement;
-  if (focus?.matches("input, select, textarea, [contenteditable]")) {
+  if (focus?.matches('input, select, textarea, [contenteditable], [data-reading-row="true"]')) {
     if ($("timeline-panel").contains(focus)) focus.scrollIntoView({block: "nearest", inline: "nearest"});
     return;
   }
