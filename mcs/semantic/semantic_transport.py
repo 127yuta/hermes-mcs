@@ -405,6 +405,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     # A key arriving mid-job must not enable a send the original judge excluded.
     send_capabilities = cloud_send_capabilities(cfg_dict, local_only=local_only)
     send_open = send_capabilities["any"]
+    local_judge = local_only or not send_open and cloud_policy.semantic_kept_local(cfg_dict, root=HOME)
     targets = pl.get("targets") or [job["message_id"]]
     # Ownership is decided on the job's payload targets: reservations bind
     # the member target, never the thread root, so a root-only check misses
@@ -571,9 +572,23 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             _job_model.set(None)
             return
         try:
-            _job_model.set(get_provider(_inference_purpose.get()))
+            selected = get_provider(_inference_purpose.get())
         except (cloud_inference.CloudFallback, TypeError, ValueError, KeyError, AttributeError, OSError):
             _job_model.set(None)
+            return
+        # A judge change can invalidate every paid answer before the first
+        # prompt. Select local before reading facts chunks or planning summary
+        # parts, and leave any recoverable generation on the ordinary path.
+        if (local_judge and local_fallback is not None and mid not in possibly_sent_targets
+                and target_owned(mid)
+                and cloud_request_guard.supersede_previous_generation(
+                    ledger, project_id=job["project_id"], thread_root=job["message_id"],
+                    unit_key=selected.unit_key, identity=current_unit_identity(mid),
+                    generation=_inference_generation.get(), scope=getattr(selected, "scope", None),
+                    local_admits=lambda: scoped_current() and local_open(mid))):
+            switched.add(switch_key(mid))
+            selected = None
+        _job_model.set(selected)
 
     def local_refused(mid, *, ended=False, stage=LOCAL_REFUSED_STAGE):
         # ``ended``: this pass proved the member's own request ended for good,
@@ -694,7 +709,9 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 possibly_sent_targets.add(provider.message_id)
             # An account stop or terminal cloud loss ends a request only for a member a
             # local lane can take over; judged as it stands once the request ended.
-            ended = reason == 'cloud_unit_unresolved' and cloud_inference.supersede_refused(
+            # The local judge already checked the entire phase. A later
+            # prompt-level age or stop rule must not release an unknown result.
+            ended = not local_judge and reason == 'cloud_unit_unresolved' and cloud_inference.supersede_refused(
                 provider, local_admits=lambda: local_open(provider.message_id, sent=held_before),
                 **({'restart_member': True} if restart_facts else {}))
             if ended:
@@ -757,7 +774,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 # For an owned member the wait is bound to its own unit, not
                 # the job: stage it so one member's hold cannot stop siblings.
                 owned = target_owned(provider.message_id)
-                if (owned and local_fallback is not None and cloud_inference.supersede_refused(
+                if (owned and not local_judge and local_fallback is not None and cloud_inference.supersede_refused(
                         provider, local_admits=lambda: local_open(provider.message_id),
                         **({'restart_member': True} if restart_facts else {}))):
                     # An account stop or terminal cloud loss ends the member's own requests

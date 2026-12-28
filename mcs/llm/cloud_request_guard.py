@@ -1216,6 +1216,55 @@ def _settled_result_proof(ledger, row):
         return None
 
 
+def supersede_previous_generation(ledger, *, project_id, thread_root, unit_key, identity,
+                                  generation, scope, local_admits):
+    """Hand a local judge one member phase before it reads any cached cloud parts.
+
+    A current-generation request still gets ordinary recovery, even among older
+    requests. Only a wholly settled previous generation of this same job, source
+    and phase can be replaced. Age never substitutes for a known result here.
+    """
+    db = ledger.db
+    if db.in_transaction or identity is None or not valid_hash(generation) or not valid_hash(scope):
+        return False
+    try:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            prefix = _current_job_prefix(db, unit_key)
+            if prefix is None:
+                return False
+            previous = []
+            for row in _member_reservation_rows(db, route='semantic_backlog', project_id=project_id,
+                                                target_id=identity[0]):
+                if not _owns_member_row(db, row, identity):
+                    continue
+                reservation = _receipt_meta(row['meta'])
+                if (_semantic_financial_identity(reservation) != identity
+                        or reservation.get('route') != 'semantic_backlog'
+                        or not _in_job(reservation, prefix)):
+                    return False
+                owner = reservation['owner']
+                old = owner['semantic_generation']
+                if (old == generation or not valid_hash(old) or owner.get('semantic_thread_root') != thread_root
+                        or reservation.get('input_binding') != payload_hash([payload_hash(owner), scope])):
+                    return False
+                proof = _settled_result_proof(ledger, row)
+                if proof is None or not proof[1] or proof[0].get('disposition'):
+                    return False
+                previous.append(reservation)
+            if not previous:
+                return False
+            for reservation in previous:
+                cloud_usage_record.record_disposition_tx(ledger, reservation, SUPERSEDED_LOCAL)
+            # Recheck the job, source, accounting and persisted part provenance
+            # with these dispositions visible. Refusal rolls back the entire phase.
+            if local_admits() is not True:
+                raise ValueError('cloud_local_restart_refused')
+        return True
+    except (AnthropicError, InvalidOperation, ValueError, TypeError, KeyError, OverflowError, sqlite3.Error):
+        return False
+
+
 def _proven_unsent(proof):
     """True when a reservation row is proven to have left nothing with the provider: its one
     result settles it as never sent and no disposition names it. Anything missing, repeated
