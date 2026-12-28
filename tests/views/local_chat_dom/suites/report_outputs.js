@@ -287,6 +287,28 @@ async function reportOutputs() {
       sandbox.api = read;
       sandbox.showPrintPreview = preview;
     }
+    // Another recipient can lose access after the printed sibling has already opened its own sheet.
+    await daily.onclick();
+    let rejectLate;
+    sandbox.api = (path, params) => path === "hc/document-review" && params.id === 3
+      ? new Promise((_, reject) => {rejectLate = reject;}) : read(path, params);
+    const sibling = panel.querySelectorAll(".report-group")[1];
+    const checkingSibling = button(sibling, "まとめて印刷").onclick();
+    let closed = false;
+    sandbox.showPrintPreview = () => {
+      hc.printSheet = {shut({navigating}) {closed = navigating; hc.printSheet = null;}};
+      return hc.printSheet;
+    };
+    await inspect();
+    await send(2).onclick();
+    assert.ok(hc.printSheet);
+    rejectLate({code: "project_not_allowed", status: 403});
+    await checkingSibling;
+    assert.equal(closed, true);
+    assert.equal(hc.printSheet, null);
+    assert.equal(group(), null);
+    sandbox.api = read;
+    sandbox.showPrintPreview = preview;
     rows = Array.from({length: 31}, (_, i) => row(i + 1));
     await daily.onclick();
     const many = button(panel, "まとめて印刷");

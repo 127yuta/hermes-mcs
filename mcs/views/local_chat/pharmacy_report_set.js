@@ -365,14 +365,18 @@ async function visitReportRun(targets, request, {message, here, action, progress
         continue;
       }
       if (onReadError(error, false)) return null;
-      if (error.code === "outcome_unknown") {
-        unknown(target.document_id, op);
-        lines.append(el("li", `${name}：${action}の結果を確認できません`, "hc-caution"));
+      if (error.code === "outcome_unknown" || error.code === "screen_changed") {
+        const disconnected = error.code === "outcome_unknown";
+        if (disconnected) unknown(target.document_id, op);
+        lines.append(el("li", disconnected ? `${name}：${action}の結果を確認できません` :
+          `${name}：${action}は行われませんでした`, "hc-caution"));
         for (const rest of targets.slice(index + 1)) {
           lines.append(el("li", `${visitReportRunName(rest)}：${action}の操作はまだ行っていません`, "hc-quiet"));
         }
-        message.firstChild.textContent = "途中で応答が届きませんでした。続ける前に、画面を更新して結果を確かめてください。";
-        message.append(el("button", "画面を更新する", "text-button", {type: "button", onclick: () => message.closest(".visit-report-set")?.refresh()}));
+        message.firstChild.textContent = disconnected ?
+          "途中で応答が届きませんでした。続ける前に、画面を更新して結果を確かめてください。" : screenChanged;
+        if (disconnected) message.append(el("button", "画面を更新する", "text-button",
+          {type: "button", onclick: () => message.closest(".visit-report-set")?.refresh()}));
         message.focus();
         return null;
       }

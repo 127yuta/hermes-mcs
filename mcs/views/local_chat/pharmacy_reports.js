@@ -16,7 +16,7 @@ function reportVisitCheck(doc) {
 }
 function fixedReportStale(error) {
   return error?.status === 404 || ["version_conflict", "not_found", "already_confirmed", "not_confirmed",
-    "already_provided", "evidence_missing", "report_form_replaced", "visit_not_done"].includes(error?.code);
+    "already_provided", "evidence_missing", "report_form_replaced"].includes(error?.code);
 }
 // A failed write may invalidate the paper without revoking permission to read or losing the typed values.
 function fixedReportWrite(source, onDenied, root) {
@@ -103,6 +103,8 @@ function fixedReportPreview(patientId, form, chosen, kind, name, kinds, onDenied
       if (allowed() && pharmacyReferenceDenied(error)) return onDenied(error);
       if (allowed() && fixedReportStale(error)) return onDenied(error, record);
       if (!valid() || pharmacyReferenceDenied(error)) return clear("表示範囲を確認して、画面を更新してください。");
+      // A new paper requires a completed visit. Provision for an existing confirmed report does not.
+      if (error.code === "visit_not_done") return clear(visitReportProblem(error.code));
       workspace.display(readProblem("書面を表示できません。", error, read, valid), "表示待ち", {reset: true});
     }
   }

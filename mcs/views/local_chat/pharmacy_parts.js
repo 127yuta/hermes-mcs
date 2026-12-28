@@ -108,9 +108,9 @@ function pharmacyReferenceDenied(error) {
   return patientReadDenied(error) || ["pharmacist_required", "not_qualified"].includes(error?.code);
 }
 
-// A write-level or qualification limit can reject a draft while its source is still readable.
+// Reconnecting or lacking a write qualification can stop a save without revoking access to the source.
 function reportWriteDenied(error) {
-  if (["not_qualified", "pharmacist_required", "auth_required"].includes(error?.code)) return false;
+  if (["not_qualified", "pharmacist_required", "auth_required", "screen_changed"].includes(error?.code)) return false;
   return patientReadDenied(error) || error?.status === 404 || error?.code === "not_found";
 }
 // Lazy patient sections outlive neither a selection nor a change of operator. Keep focus on the

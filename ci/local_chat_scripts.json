@@ -9542,6 +9542,7 @@
     "homecare_registry.js": [
      "canFocusCareReturn",
      "careScopeGuard",
+     "closePrintSheet",
      "hc",
      "hcPost",
      "monthDates",
@@ -9926,6 +9927,7 @@
      "readProblem",
      "reviewAction",
      "reviewField",
+     "screenChanged",
      "sectionRuntime"
     ],
     "homecare_registry.js": [
@@ -10225,7 +10227,8 @@
      "pharmacyDocument",
      "pharmacyPaper",
      "reportScope",
-     "visitReportMaker"
+     "visitReportMaker",
+     "visitReportProblem"
     ],
     "pharmacy_report_set.js": [
      "visitReportSet"

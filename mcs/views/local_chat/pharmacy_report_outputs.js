@@ -118,14 +118,20 @@ function pharmacyReportOutputs(month, target = null) {
       return writable && Boolean(hc.actor);
     };
     // A day may include several patients. Stop all of its checks until the range is read again.
+    let daySheet;
     const denied = (error, reading = true) => {
       if (!current(turn) || !(reading ? patientReadDenied(error) : reportWriteDenied(error))) return false;
       generation++;
+      if (daySheet && hc.printSheet === daySheet) closePrintSheet();
       status.textContent = "";
       body.replaceChildren(readProblem("表示範囲を確認して、報告書の一覧を更新してください。", null, load));
       return true;
     };
-    for (const rows of groups.values()) body.append(reportPrintGroup(rows, canPrint, showDay, setSaving, denied));
+    const showPaper = (title, trigger, records, digests) => {
+      const sheet = documentPrintPreview(title, trigger, records, digests, denied);
+      if (sheet) daySheet = sheet;
+    };
+    for (const rows of groups.values()) body.append(reportPrintGroup(rows, {canPrint, reload: showDay, setSaving, denied, showPaper}));
     if (other.length) body.append(el("h4", "まとめて印刷できない報告"),
       el("p", "下書き・訂正中は確定していないため印刷できません。旧様式は報告ごとに確認してください。", "hc-quiet"),
       outputList(other, line, "", "件", target ? other.findIndex(sameRow) : -1));
@@ -222,7 +228,7 @@ function reportReturn(place, target, id) {
     setScreen("office", {section: "outputs", reportTarget: {...place, ...target, id, current}})};
 }
 
-function reportPrintGroup(rows, canPrint, reload, setSaving, denied) {
+function reportPrintGroup(rows, {canPrint, reload, setSaving, denied, showPaper}) {
   const first = rows[0];
   const title = first.recipient + "（事業所 " + first.organization_id +
     (first.contact_id ? "・担当者 " + first.contact_id : "") + "）";
@@ -344,7 +350,7 @@ function reportPrintGroup(rows, canPrint, reload, setSaving, denied) {
           if (!active()) return;
           const dialog = document.body.querySelector("dialog[open]");
           if (dialog) dialog.addEventListener("close", () => setTimeout(preview, 0), {once: true});
-          else documentPrintPreview(title, refresh, answer.records, digests, denied);
+          else showPaper(title, refresh, answer.records, digests);
         };
         preview();
       } catch (error) {

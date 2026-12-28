@@ -85,7 +85,7 @@ function visitReportCopies(record, onChanged, intent, onReadError) {
   async function load(focus = false) {
     if (saving) return;
     const active = intent();
-    const {current, signal} = reads.begin(() => panel.open && panel.isConnected && active());
+    const {current, signal} = reads.begin(() => panel.open && panel.isConnected && active.sameScreen());
     list.replaceChildren(el("p", "記録を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
       const {record: state} = await api("hc/pharmacy/report-copy", {id}, {signal});
@@ -95,14 +95,19 @@ function visitReportCopies(record, onChanged, intent, onReadError) {
         list.replaceChildren(el("p", "報告書の版が変わりました。文書を開き直してください。", "hc-caution"));
         return;
       }
-      draw(state, current);
+      if (!active()) {
+        list.replaceChildren(readProblem("表示範囲を切り替えていたため、転記の記録を確認してください。", null,
+          () => load(true), current));
+        return;
+      }
+      draw(state, current, active);
       if (focus) list.focus();
     } catch (error) {
       if (panel.isConnected && active.sameScreen() && onReadError?.(error)) return;
       if (current()) list.replaceChildren(readProblem("転記の記録を読み込めませんでした。", error, () => load(true)));
     }
   }
-  function draw(state, current) {
+  function draw(state, current, active) {
     const signed = () => state.actor && state.actor === hc.actor && canWriteNonclinical();
     const update = async () => {if (current()) {onChanged?.(); await load(true);}};
     const action = recordActions("報告書の転記の記録", update);
@@ -118,7 +123,8 @@ function visitReportCopies(record, onChanged, intent, onReadError) {
         ["文書", `${id} ・ 確定 第${number}版`]];
       if (mark) fields.push(["記録番号", String(mark.copy_id)], ["記録した日時", postTime(mark.created_at)]);
       return action.submit({op: mark ? "pharmacy/report-copy.reverse" : "pharmacy/report-copy.mark", body,
-        onDenied: error => onReadError?.(error, false),
+        readBackRoot: panel,
+        onDenied: error => active.sameScreen() && onReadError?.(error, false),
         review: {title: mark ? "この転記の記録を打ち消しますか" : "この報告書を薬歴へ写しましたか", fields,
           description: mark ? "元の記録を残し、打ち消したことを記録します。薬歴の内容は変わりません。" :
             "ご自身がこの版を薬歴へ写した場合だけ記録してください。電子薬歴への書き込みや、提供の記録は行いません。",
@@ -127,7 +133,7 @@ function visitReportCopies(record, onChanged, intent, onReadError) {
           data.record.reverses === (mark?.copy_id ?? null) && Number.isSafeInteger(data.record.copy_id),
         hold: () => {saving = true; return () => {saving = false;};},
         saved: mark ? "転記の記録を打ち消しました。" : "この報告書を薬歴へ写したことを記録しました。"},
-      {guard: () => current() && signed(), pending: "報告書の転記の記録"});
+      {guard: () => current() && active() && signed(), pending: "報告書の転記の記録"});
     };
     for (const mark of state.marks) {
       const by = hc.staff.find(person => person.staff_id === mark.actor_staff_id);

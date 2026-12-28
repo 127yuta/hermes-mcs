@@ -184,7 +184,10 @@ async function batchDenial(route, failure, {move = null, ordinary = false, first
       assert.deepEqual(denied, []);
       assert.match(content(page), /合成の書面/);
       if (ordinary) {
-        assert.deepEqual(sent, ["document.provided", "document.provided"]);
+        if (failure.code === "screen_changed") {
+          assert.deepEqual(sent, ["document.provided"]);
+          assert.match(content(box), /画面の接続情報が変わり/);
+        } else assert.deepEqual(sent, ["document.provided", "document.provided"]);
         assert.equal(box.querySelector('[name="method"]').value, "hand");
         assert.ok(sandbox.hasEditors(box));
       }
@@ -217,7 +220,7 @@ async function checkReportBatchWriteAccess() {
   await batchDenial("document.confirm", {code: "project_not_allowed"});
   await batchDenial("document.provided", {status: 403});
   await batchDenial("document.output-bundle", {code: "project_not_allowed"}, {print: true});
-  for (const code of ["auth_required", "pharmacist_required", "not_qualified"]) {
+  for (const code of ["auth_required", "pharmacist_required", "not_qualified", "screen_changed"]) {
     await batchDenial("document.provided", {status: 403, code}, {ordinary: true});
   }
 }

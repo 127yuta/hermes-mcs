@@ -5832,6 +5832,58 @@ async function checkVisitReportRecordLink() {
   });
 }
 
+async function checkReportCopyScopeChange() {
+  for (const action of ["read", "write", "retained", "switch"]) {
+    await withReportMaker(async h => {
+      const header = {patient: {name: "合成 花子"}, recipient: {organization: "合成 診療所"}};
+      const state = {patient_id: 3, document_id: 16, version: 2, confirmed_version: 2, digest: "合成の版2",
+        actor: 1, recipient: header.recipient, token: "合成の判断", revision: "履歴1", current: null, marks: []};
+      const api = sandbox.api, denied = [];
+      h.drafts[16] = {...visitFirstPaper(16), status: "confirmed", confirmed_version: 2, header, digest: state.digest};
+      let reads = 0;
+      sandbox.api = async (route, params) => {
+        if (route !== "hc/pharmacy/report-copy") return api(route, params);
+        if (!reads++ && action !== "write") {
+          if (action === "switch") run("hc.actor = 2");
+          else run("++scopeRequest");
+          if (action !== "retained") return {record: {...state, version: 3}};
+        }
+        return {record: state};
+      };
+      const box = run("documentEditor")(16, {patientId: 3, onDenied: error => denied.push(error.code)});
+      document.body.append(box);
+      try {
+        await settle();
+        const panel = box.querySelector(".report-copy");
+        const paper = () => box.querySelector(".live-paper-sheet")?.querySelector(".care-paper");
+        assert.ok(paper());
+        panel.open = true;
+        await panel.ontoggle();
+        if (action === "write") {
+          h.review = () => true;
+          h.write = async () => {run("++scopeRequest"); throw {code: "project_not_allowed"};};
+          await button(panel, "薬歴へ写したことを記録").onclick();
+          assert.deepEqual(denied, ["project_not_allowed"]);
+          assert.doesNotMatch(content(box), /合成 診療所|合成の経過/);
+        } else if (action === "read") {
+          assert.equal(Boolean(paper()), false, "a confirmed revision changed during a cancelled switch");
+          assert.match(content(panel), /報告書の版が変わりました/);
+        } else if (action === "retained") {
+          assert.ok(paper());
+          assert.equal(button(panel, "薬歴へ写したことを記録"), null);
+          await button(panel, "もう一度読み込む").onclick();
+          await settle();
+          assert.ok(button(panel, "薬歴へ写したことを記録"));
+        } else {
+          assert.deepEqual(denied, []);
+          assert.doesNotMatch(content(panel), /報告書の版が変わりました/);
+        }
+        assert.equal(h.posts.length, Number(action === "write"));
+      } finally {box.remove(); sandbox.api = api;}
+    });
+  }
+}
+
 async function checkReportCopyHistory() {
   await withReportMaker(async h => {
     const header = {patient: {name: "合成 花子"}, recipient: {organization: "合成 診療所"}};
@@ -6417,6 +6469,7 @@ module.exports = [
   whenPharmacy(each(checkVisitReportRecordLink)),
   whenPharmacy(each(checkExcludedAfterComparison)),
   whenPharmacy(each(checkVisitReportPeriodReview)),
+  whenPharmacy(each(checkReportCopyScopeChange)),
   whenPharmacy(each(checkReportCopyHistory)),
   whenPharmacy(each(checkVisitReportSetConfirmsInOrder)),
   whenPharmacy(each(checkVisitReportSetFollowsOneDocument)),

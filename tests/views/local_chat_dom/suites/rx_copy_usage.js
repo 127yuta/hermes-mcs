@@ -1117,6 +1117,49 @@ async function checkSavedReportReader() {
   } finally {page.remove(); sandbox.showPrintPreview = show; h.restore();}
 }
 
+// A visit moved back to planned may still have a confirmed paper awaiting its provision record.
+async function checkPlannedVisitKeepsReportProvision() {
+  const h = rxWorkspaceHarness({pharmacist: true}), post = sandbox.hcPost;
+  const record = {patient_id: 1, visit_id: 2, visit_created_at: 120, record_id: 7, version: 3, visit_version: 4,
+    visit_date: "2026-12-10", visit_kind: "pharmacy.home_visit", visit_status: "planned", status: "confirmed"};
+  const report = {...record, report_id: 4, recipient_kind: "physician", created_at: 140, version: 2};
+  const page = sandbox.pharmacyReports(1, () => true, async () => ({records: [record]}),
+    async () => ({reports: [report], kinds: {physician: "医師"}, methods: {hand: "手渡し"}, recipient_limit: 100})).node;
+  document.body.append(page);
+  try {
+    const writes = [];
+    sandbox.hcPost = async (op, body) => {
+      writes.push([op, body.id, body.values?.provided_method, body.values?.provided_on]);
+      return {record: {...report, ...body.values, version: 3}};
+    };
+    h.answers["hc/pharmacy/report-document"] = {document: {...report, source_version: 3, fields: [["患者", "合成"]],
+      visit: {visit_id: 2, created_at: 120, version: 4, visit_date: record.visit_date, status: "planned"}}};
+    h.answers["hc/pharmacy/reports"] = () => {throw Object.assign(new Error("合成の作成不可"), {code: "visit_not_done"});};
+    await page.registerReady;
+    const entry = page.querySelector(".report-entry");
+    entry.open = true;
+    entry.ontoggle();
+    await settle();
+    await button(entry, "提供したことを記録").onclick();
+    const form = entry.querySelector(".report-form");
+    h.type(form, "hand", form.querySelector('[name="provided_method"]'));
+    h.type(form, record.visit_date, form.querySelector('[name="provided_on"]')).validity = {valid: true};
+    button(page, "＋ 訪問の報告書を作る").click();
+    await settle();
+    assert.ok(page.querySelector(".report-entry") === entry);
+    assert.ok(entry.querySelector(".report-form") === form);
+    assert.ok(!form.querySelector(".record-actions").disabled);
+    assert.ok(sandbox.hasEditors(form));
+    const maker = page.querySelector(".visit-report-form");
+    assert.match(content(page.querySelector(".visit-report-maker")), /訪問が「実施」になっていません/);
+    h.type(maker, "physician", maker.querySelector('[name="recipient_kind"]'));
+    await maker.onsubmit({preventDefault() {}});
+    assert.deepEqual(writes, []);
+    await form.onsubmit({preventDefault() {}});
+    assert.deepEqual(writes, [["pharmacy/report.provided", 4, "hand", record.visit_date]]);
+  } finally {page.remove(); sandbox.hcPost = post; h.restore();}
+}
+
 async function checkFixedReportRetirement() {
   const h = rxWorkspaceHarness({pharmacist: true}), post = sandbox.hcPost, model = h.run("hc");
   const record = {patient_id: 1, visit_id: 2, visit_created_at: 120, record_id: 7, version: 3, visit_version: 2,
@@ -1444,6 +1487,7 @@ module.exports = [
   whenPharmacy(collected("checkFixedReportLivePaper", checkFixedReportLivePaper)),
   whenPharmacy(collected("checkReportDraftCount", checkReportDraftCount)),
   whenPharmacy(collected("checkReportOperatorChosen", checkReportOperatorChosen)),
+  whenPharmacy(collected("checkPlannedVisitKeepsReportProvision", checkPlannedVisitKeepsReportProvision)),
   whenPharmacy(collected("checkFixedReportRetirement", checkFixedReportRetirement)),
   whenPharmacy(collected("checkSavedReport", checkSavedReport)),
   whenPharmacy(collected("checkSavedReportReader", checkSavedReportReader)),
