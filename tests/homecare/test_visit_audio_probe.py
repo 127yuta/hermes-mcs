@@ -4,7 +4,10 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
+import sys
+import threading
 
 import pytest
 
@@ -158,6 +161,12 @@ def test_timeout_kills_process_group_and_cleans_workdir(tmp_path):
     cand, sandbox = _make_candidate(tmp_path)
     killed = []
     waited = []
+
+    def killpg(pid, sig):
+        if killed:
+            raise ProcessLookupError
+        killed.append((pid, sig))
+
     created_env = {}
 
     class HangingChild:
@@ -190,7 +199,7 @@ def test_timeout_kills_process_group_and_cleans_workdir(tmp_path):
         timeout_seconds=1.0,
         workdir_parent=tmp_path,
         popen_factory=fake_popen,
-        killpg_fn=lambda pid, sig: killed.append((pid, sig)),
+        killpg_fn=killpg,
         measured=True,
     )
     assert res.overall_status == "failed"
@@ -200,6 +209,59 @@ def test_timeout_kills_process_group_and_cleans_workdir(tmp_path):
     assert killed and killed[0][0] == 4321
     assert waited
     assert not Path(created_env["TMPDIR"]).exists()
+
+
+def test_a_worker_left_by_a_finished_probe_is_terminated(tmp_path):
+    cand, sandbox = _make_candidate(tmp_path)
+    workers = []
+
+    def popen(_argv, **kwargs):
+        # 試験の後始末の制限により、終了できるのは試験の子孫だけなので、残る子は試験側から同じグループへ入れる。
+        assert kwargs.pop("start_new_session") is True
+        script = f"import sys; sys.stdin.buffer.read(); print({json.dumps(_ok_payload())!r})"
+        leader = subprocess.Popen([sys.executable, "-c", script], process_group=0, **kwargs)
+        worker = subprocess.Popen(["/bin/sleep", "60"], process_group=leader.pid, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        workers.append(worker)
+        threading.Thread(target=worker.wait, daemon=True).start()
+        return leader
+
+    try:
+        res = probe.run_probe(
+            cand, platform="darwin", sandbox_path=str(sandbox), macos_version="15.0", arch="arm64",
+            workdir_parent=tmp_path, popen_factory=popen, measured=True,
+        )
+        assert res.stage_map()["launch"].status == "ok"
+        assert res.cleanup_verified is True
+        assert workers[0].wait(timeout=5) == -signal.SIGKILL
+    finally:
+        for worker in workers:
+            if worker.poll() is None:
+                worker.kill()
+
+
+def test_a_group_that_stays_after_the_probe_exits_fails_the_cleanup(tmp_path, monkeypatch):
+    cand, sandbox = _make_candidate(tmp_path)
+    monkeypatch.setattr(probe, "KILL_WAIT_SECONDS", 0.0)
+    signals = []
+
+    class ExitedChild:
+        pid = 9998
+        returncode = 0
+        stdin = stdout = stderr = None
+
+        def communicate(self, data, timeout=None):
+            return json.dumps(_ok_payload()).encode("utf-8"), b""
+
+    res = probe.run_probe(
+        cand, platform="darwin", sandbox_path=str(sandbox), macos_version="15.0", arch="arm64",
+        workdir_parent=tmp_path, popen_factory=lambda *a, **kw: ExitedChild(),
+        killpg_fn=lambda pid, sig: signals.append((pid, sig)), measured=True,
+    )
+    assert signals == [(9998, signal.SIGKILL), (9998, 0)]
+    assert res.cleanup_verified is False
+    assert (res.overall_status, res.stage_map()["cleanup"].reason) == ("failed", "cleanup_group_remained")
+    assert not res.promotable
 
 
 def test_cleanup_failure_marks_probe_failed_and_blocks_promotion(tmp_path):

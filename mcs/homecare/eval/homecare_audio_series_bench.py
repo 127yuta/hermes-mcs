@@ -1110,16 +1110,7 @@ def build_default_runners(
                 merged = audio_merge.merge_words_with_diarization(
                     asr_rows, words, {"status": "ok", "segments": diar_rows}, total_samples,
                 )
-                seg_text_by_n = {row["n"]: row["text"] for row in asr_rows}
-                hyp_segments = [
-                    {
-                        "start_sec": sp.start_sample / sample_rate,
-                        "end_sec": sp.end_sample / sample_rate,
-                        "speaker": sp.speaker_label,
-                        "text": seg_text_by_n[sp.segment_n][sp.char_start:sp.char_end],
-                    }
-                    for sp in merged.spans
-                ]
+                hyp_segments = merged.to_eval_segments()
             timings["merge"] = max(0.0, time.monotonic() - t_m0)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error_code": _safe_error_code(exc, default="not_available")}

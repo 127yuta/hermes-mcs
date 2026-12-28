@@ -435,31 +435,50 @@ def _parse_stage_payload(raw_bytes: bytes) -> dict[str, StageResult] | None:
     return parsed
 
 
+def _group_released(pgid: int, killpg_fn: Callable[[int, int], None]) -> bool:
+    """プロセスグループに誰も残っていないことを、期限まで繰り返し確かめる。"""
+    deadline = time.monotonic() + KILL_WAIT_SECONDS
+    while True:
+        try:
+            killpg_fn(pgid, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            pass  # 回収待ちのプロセスだけのグループは、macOS では権限エラーになる。
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
 def _cleanup_process_group(
     child: Any,
     *,
     killpg_fn: Callable[[int, int], None] = os.killpg,
 ) -> tuple[bool, str]:
-    """子プロセス群を確実に終了・回収する。"""
+    """子プロセス群を確実に終了・回収する。先頭の子が先に終わっても、同じグループに残った子まで確かめる。"""
     if child is None:
         return True, ""
     for stream in (getattr(child, "stdin", None), getattr(child, "stdout", None), getattr(child, "stderr", None)):
         if stream is not None:
             with suppress(OSError, ValueError):
                 stream.close()
-    if getattr(child, "returncode", None) is None:
-        try:
-            killpg_fn(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        except OSError:
+    running = getattr(child, "returncode", None) is None
+    try:
+        killpg_fn(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        if running:
             return False, "cleanup_kill_failed"
+    if running:
         try:
             child.wait(timeout=KILL_WAIT_SECONDS)
         except (subprocess.TimeoutExpired, OSError):
             return False, "cleanup_wait_timeout"
         if getattr(child, "returncode", None) is None:
             return False, "cleanup_still_running"
+    if not _group_released(child.pid, killpg_fn):
+        return False, "cleanup_group_remained"
     return True, ""
 
 

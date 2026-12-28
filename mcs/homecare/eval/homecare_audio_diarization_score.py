@@ -32,6 +32,8 @@
      許さず直接比較した文字誤り率。
 5. 未割当率・重複検出・話者数誤差・重要語帰属・時刻ずれ・層別集計:
    - 未割当率: 未割当発話時間 / 全予測発話時間、および未割当発話数 / 全予測発話数。
+   - 同時発話の予測区間（``kind="overlap"``）は、``candidates`` の全員が声を出しているとして時間を数える。
+     その文字は誰の語か決まらないので、未割当として数える。
    - 重複検出: 参照重複秒と予測重複秒の重なりから適合率・再現率・F1 を算出（分母0は ``None``）。
    - 重要発言（否定・用量・訂正・薬名・別患者言及）: 誤帰属・脱落・未割当を独立集計し、
      「不明」で誤帰属を減らしても未割当と必須発言欠落で判定を保留（``status = "hold"``）とする。
@@ -254,6 +256,12 @@ def _compute_overlap_matrix(
     return overlap
 
 
+def _hyp_voices(seg: dict) -> list[str]:
+    """予測区間で声が出ている話者。同時発話は候補の全員とし、文字の帰属には使わない（誰の語かは決まらない）。"""
+    voices = [c for c in seg.get("candidates") or () if not is_unassigned_speaker(c)] if seg.get("kind") == "overlap" else []
+    return sorted(set(voices)) if len(set(voices)) >= 2 else [_segment_speaker(seg, ref=False)]
+
+
 def find_optimal_speaker_mapping(
     ref_segments: list[dict],
     hyp_segments: list[dict],
@@ -279,12 +287,12 @@ def find_optimal_speaker_mapping(
     for seg in hyp_segments:
         if seg.get("scorable") is False:
             continue
-        spk = _segment_speaker(seg, ref=False)
-        if is_unassigned_speaker(spk):
-            continue
-        for s, e in _subtract_intervals(float(seg["start_sec"]), float(seg["end_sec"]), excluded):
-            hyp_pieces.append((s, e, spk))
-            hyp_speakers.add(spk)
+        for spk in _hyp_voices(seg):
+            if is_unassigned_speaker(spk):
+                continue
+            for s, e in _subtract_intervals(float(seg["start_sec"]), float(seg["end_sec"]), excluded):
+                hyp_pieces.append((s, e, spk))
+                hyp_speakers.add(spk)
 
     ref_list = sorted(ref_speakers)
     hyp_list = sorted(hyp_speakers)
@@ -365,15 +373,15 @@ def _compute_der_and_overlap(
     for seg in hyp_segments:
         if seg.get("scorable") is False:
             continue
-        spk = _segment_speaker(seg, ref=False)
         pieces = _subtract_intervals(float(seg["start_sec"]), float(seg["end_sec"]), excluded)
-        if is_unassigned_speaker(spk):
-            for s, e in pieces:
-                hyp_unassigned_pieces.append((s, e, unassigned_idx))
-                unassigned_idx += 1
-        else:
-            for s, e in pieces:
-                hyp_assigned_pieces.append((s, e, spk))
+        for spk in _hyp_voices(seg):
+            if is_unassigned_speaker(spk):
+                for s, e in pieces:
+                    hyp_unassigned_pieces.append((s, e, unassigned_idx))
+                    unassigned_idx += 1
+            else:
+                for s, e in pieces:
+                    hyp_assigned_pieces.append((s, e, spk))
 
     points: set[float] = set()
     for s, e, _ in ref_pieces:
@@ -900,9 +908,9 @@ def score_diarization_recording(
         if s.get("scorable") is not False and not is_unassigned_speaker(_segment_speaker(s, ref=True))
     })
     hyp_speakers = sorted({
-        _segment_speaker(s, ref=False)
-        for s in hyp_segments
-        if s.get("scorable") is not False and not is_unassigned_speaker(_segment_speaker(s, ref=False))
+        spk
+        for s in hyp_segments if s.get("scorable") is not False
+        for spk in _hyp_voices(s) if not is_unassigned_speaker(spk)
     })
     speaker_count = {
         "ref_speaker_count": len(ref_speakers),

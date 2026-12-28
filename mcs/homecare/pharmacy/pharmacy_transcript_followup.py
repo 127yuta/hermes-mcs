@@ -827,7 +827,9 @@ def _external_destination_check(
     selected_quote: str | None = None,
     addition: str = "",
     destination_field: str = "",
+    copying: bool = True,
 ) -> dict:
+    """外部の宛先へ採れるかを返す。copying を偽にすると、本文を渡さない見送りとして、写すときだけの再確認を省く。"""
     if not is_pharmacist:
         return {"allowed": False, "reason": "pharmacist_required", "ranges": []}
     if confirmed_record is None:
@@ -840,6 +842,16 @@ def _external_destination_check(
     p_ranges = hearing_evidence.permitted_ranges(c_ranges, portions, purpose, fact["fact_id"])
     if not p_ranges:
         return {"allowed": False, "reason": "outside_confirmed_record", "ranges": []}
+    eligible = {
+        "allowed": True,
+        "reason": None,
+        "ranges": p_ranges,
+        "wish_id": permits[fact["fact_id"]],
+        "confirmed_record_id": confirmed_record["record_id"],
+        "confirmed_record_version": confirmed_record["version"],
+    }
+    if not copying:
+        return eligible
 
     # VA39: 外部向けは確定業務記録からの手動再選択・再検証を通過したものだけ許可する。
     effective_reselect = reselect
@@ -867,14 +879,7 @@ def _external_destination_check(
     if not va39["allowed"]:
         reason = va39["reasons"][0] if va39["reasons"] else "va39_excluded"
         return {"allowed": False, "reason": reason, "ranges": [], "va39_excluded": va39["excluded"]}
-    return {
-        "allowed": True,
-        "reason": None,
-        "ranges": p_ranges,
-        "wish_id": permits[fact["fact_id"]],
-        "confirmed_record_id": confirmed_record["record_id"],
-        "confirmed_record_version": confirmed_record["version"],
-    }
+    return eligible
 
 
 _RELATION_FOR_PURPOSE = {
@@ -1436,6 +1441,7 @@ def record_selective_reuse_tx(
             selected_quote=selected_quote,
             addition=addition,
             destination_field=field,
+            copying=decision == "saved",
         )
         if not ext["allowed"]:
             if ext["reason"] == "pharmacist_required":

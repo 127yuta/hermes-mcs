@@ -40,6 +40,24 @@ def test_full_ab_swap_gives_zero_der_and_zero_cp_cer():
     assert res["approval"] is None
 
 
+def test_simultaneous_speech_counts_every_voice_but_assigns_no_words():
+    ref = [_seg("r1", "A", 0.0, 6.0, "合成薬Aです"), _seg("r2", "B", 4.0, 10.0, "はい")]
+    hyp = [
+        _seg("h1", "S1", 0.0, 4.0, "合成薬"),
+        _seg("h2", "unknown", 4.0, 6.0, "Aです", kind="overlap", candidates=["S1", "S2"]),
+        _seg("h3", "S2", 6.0, 10.0, "はい"),
+    ]
+    res = score.score_diarization_recording(ref, hyp)
+    assert res["der"]["der"] == pytest.approx(0.0)
+    assert res["overlap"]["detected_overlap_seconds"] == pytest.approx(2.0)
+    assert res["overlap"]["recall"] == pytest.approx(1.0)
+    assert res["speaker_count"]["speaker_count_error"] == 0
+    # 文字は複製も帰属もせず、未割当として残す。
+    assert res["text_cer"]["cer"] == pytest.approx(0.0)
+    assert res["unassigned"]["unassigned_utterance_count"] == 1
+    assert res["unassigned"]["unassigned_seconds"] == pytest.approx(0.0)
+
+
 def test_mid_recording_swap_increases_confusion_because_mapping_is_recording_once():
     ref = [
         _seg("r1", "A", 0.0, 4.0, "合成薬A"),

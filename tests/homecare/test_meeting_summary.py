@@ -683,3 +683,10 @@ def test_readiness_reads_the_acceptance_record_of_this_installation(meeting, mon
     installed = SimpleNamespace(root=meeting.tmp_path, lock=None, jobs={})
     assert _detail(meeting, meeting.admin, inference_runs=installed)["blocked_reason"] == "not_evaluated"
     assert _detail(meeting, meeting.admin)["blocked_reason"] == "unavailable"
+
+
+def test_consecutive_kanji_tens_do_not_fail_the_split():
+    """「十」が続く表記でも分割が失敗せず、後ろの言い直しを見つける。"""
+    text = "十二十三日に訪問します。すみません、十四日です。"
+    part = summary.split(summary.material([{"n": 0, "text": text}]))[0]
+    assert summary.rows(part)[0]["fix"] == text.index("すみません")

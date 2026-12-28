@@ -559,6 +559,36 @@ def test_a_statement_reused_in_a_report_is_bound_to_its_receipt(db, monkeypatch)
     assert world.get(doc)["status"] == "draft"
 
 
+def test_declining_a_report_needs_no_copy_confirmation(db, monkeypatch):
+    world, (actor, patient, visit_id, fact_id), docs = generated_reports(db, monkeypatch)
+    ctx = {"staff_id": actor, "auth_method": "session"}
+
+    def decide(doc, purpose, decision, operation_id):
+        with homecare_store.transaction(db):
+            return followup.record_selective_reuse_tx(
+                db, kit.REGISTRY, patient_id=patient, visit_id=visit_id, fact_id=fact_id, purpose=purpose,
+                target_id=doc["document_id"], target_version=doc["version"], field="key_message",
+                start=HEARING_BODY.index("朝"), end=len(HEARING_BODY), decision=decision,
+                operation_id=operation_id, actor=actor, actor_context=ctx,
+            )
+
+    for doc, purpose in zip(docs, ("doctor", "care_manager")):
+        # 写すときの再確認は、保存にだけ求める。
+        with pytest.raises(ValueError, match="copy_not_allowed"):
+            decide(doc, purpose, "saved", f"op-ext-save-{purpose}")
+        declined = decide(doc, purpose, "rejected", f"op-ext-decline-{purpose}")
+        assert (declined["status"], declined["target_version"]) == ("rejected", doc["version"])
+        kept = world.get(doc)
+        assert (kept["version"], kept["values"]) == (doc["version"], doc["values"])
+    # 宛先の取り違えと、撤回された発言は、見送りでも断る。
+    with pytest.raises(ValueError, match="copy_not_allowed"):
+        decide(docs[1], "doctor", "rejected", "op-ext-decline-wrong")
+    post(db, actor, patient, visit_id, op="withdraw", id=fact_id, expected_version=1, reason="合成の撤回")
+    with pytest.raises(ValueError):
+        decide(docs[0], "doctor", "rejected", "op-ext-decline-gone")
+    assert db.execute("SELECT count(*) FROM pharmacy_hearing_uses WHERE status='rejected'").fetchone()[0] == 2
+
+
 def test_a_fact_outside_its_period_is_not_put_into_the_visit_record(tmp_path):
     db, _ = _connect_db(tmp_path, "period.db")
     try:

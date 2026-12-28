@@ -28,7 +28,10 @@
     "夜間の頓用・症状の結び付けは、画面を開いた後にほかの画面で更新されていたら保存せず、エラーを表示する。",
     "医師・ケアマネジャー宛ての報告書へ採った発言は、元の発言と結び付けて保存する。後で発言が撤回・変更されたり、許可が取り消されたりすると、その報告書を確定できない。「下書きを作る」前の報告書には保存できない。",
     "「要確認箇所・話者の確認」の絞り込みを、発言の一覧に反映する。絞り込み中は件数と「すべて表示」を一覧の上に出す。用語は訂正後の文で探す。",
-    "続きの発言を読み込んでも、前に読み込んだ発言の話者が消えない。"
+    "続きの発言を読み込んでも、前に読み込んだ発言の話者が消えない。",
+    "医師・ケアマネジャー宛ての報告書への引用は、保存用の5項目の再確認をしなくても見送りを記録できる。",
+    "音声方式の比較測定は、同時に話した人を全員の発話として採点する。その部分の文字は、誰の発言か決めずに未割当とする。",
+    "音声方式の試行は、先に終わった処理が残した子の処理も終了させ、残っていれば後始末の失敗とする。"
   ],
   "refs": [
     "#1714",
@@ -45,6 +48,8 @@
     "mcs/homecare/eval/homecare_audio_series_bench.py",
     "mcs/homecare/core/homecare_audio_manager.py",
     "mcs/views/local_chat/pharmacy_record_checklist.js",
-    "mcs/views/local_chat/visit_audio_review.js"
+    "mcs/views/local_chat/visit_audio_review.js",
+    "mcs/homecare/eval/homecare_audio_diarization_score.py",
+    "mcs/homecare/core/homecare_audio_probe.py"
   ]
 }

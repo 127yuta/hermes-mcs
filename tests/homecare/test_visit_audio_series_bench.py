@@ -1166,3 +1166,18 @@ def test_default_runner_measures_only_the_planned_configuration(tmp_path, monkey
     assert _measure("fluidaudio_short_turn") == unavailable
     installed.append(_entry("d", "pyannote_local"))
     assert _measure("pyannote_community_1") == unavailable
+
+    # 同時に話した2人は、「overlap」という別の1人ではなく、2人として採点へ渡す。
+    monkeypatch.setattr(isolation, "run_stage", lambda _stage, _pcm, total, _argv, **_kw: (
+        [{"start_sample": 0, "end_sample": total, "speaker_label": label} for label in ("S1", "S2")], 0))
+    raw = {"candidate_id": "both", "mode": bench.MODE_DIARIZATION_STAGE, "diarizer_profile": "fluidaudio_standard"}
+    result = run_candidate({
+        "candidate": bench._normalize_candidate(raw), "mode": bench.MODE_DIARIZATION_STAGE,
+        "pcm_bytes": b"\x00\x00" * 16000, "sample_rate": 16000, "work_dir": tmp_path,
+        "baseline_asr_output": {"asr_segments": [{"n": 0, "start_sec": 0.0, "end_sec": 1.0, "text": "合成"}]},
+    })
+    ref = [{"speaker": who, "start_sec": 0.0, "end_sec": 1.0, "text": text} for who, text in (("A", "合成"), ("B", ""))]
+    scored = bench.diar_score.score_diarization_recording(ref, result["hyp_segments"])
+    assert scored["der"]["der"] == 0.0
+    assert scored["overlap"]["recall"] == 1.0
+    assert scored["speaker_count"]["hyp_speaker_count"] == 2
