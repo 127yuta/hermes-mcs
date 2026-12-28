@@ -90,6 +90,9 @@ function pharmacySelectVisit(row, current, created, active, section) {
   const previous = pharmacyTarget(patient, current);
   if (!active && !pharmacyMatchesVisit(previous, row, created)) return false;
   const next = active ? pharmacyVisitTarget(row, current, created) : {patient, prescription: previous.prescription};
+  if (active && section === "records" && previous.section === "records" && previous.forReport) {
+    next.forReport = true;
+  }
   pharmacyUpdateReturn(active ? next.back : previous.back, row, active);
   pharmacySelectWork(current, {...next, section: section ?? next.section, current: careRangeGuard()});
   return true;

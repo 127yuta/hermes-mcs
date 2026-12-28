@@ -884,6 +884,13 @@ async function checkPharmacyWorkflow() {
       const report = calls.pop();
       assert.equal(report.section, "records");
       const record = {...visit, visit_created_at: origin.created, visit_kind: visit.kind, visit_status: "done", status: "confirmed", record_id: 9};
+      const unselected = Object.assign(() => true, {
+        workTarget: {patient: 17, section: "records", forReport: true, current: () => true},
+      });
+      for (const status of ["draft", "confirmed"]) {
+        assert.ok(sandbox.pharmacySelectVisit({...record, status}, unselected, origin.created, true, "records"));
+        assert.equal(unselected.workTarget.forReport, true);
+      }
       const records = [{...record, visit_id: 42, record_id: 10}, record];
       const chartTurn = Object.assign(() => true, {workTarget: visitRecord.workTarget});
       const visitCard = sandbox.pharmacyVisitRecords(17, chartTurn, async () => ({records}), () => {});
@@ -894,7 +901,7 @@ async function checkPharmacyWorkflow() {
       const recordMenu = sandbox.pharmacyRegisterFlow(visitCard, 17, chartTurn, "records");
       assert.equal(active(recordMenu).textContent, "訪問記録");
       assert.ok(button(recordMenu, "報告書"));
-      const card = sandbox.pharmacyVisitRecords(17, Object.assign(() => true, {workTarget: report.workTarget}),
+      const card = sandbox.pharmacyVisitRecords(17, unselected,
         async () => ({records}), () => {});
       await card.registerReady;
       const selected = card.querySelector(".pharmacy-selected").querySelector("details");
