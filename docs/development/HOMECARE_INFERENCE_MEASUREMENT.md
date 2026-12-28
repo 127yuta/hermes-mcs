@@ -42,19 +42,19 @@ python3 mcs/homecare/eval/homecare_inference_load.py --purpose sample.sort \
   待ちを観測できなかった回は0秒に数えません。少数の試行で実運用の性能を保証できません。
   合格水準は未決です。方式の採否と用途の有効化は別に判断します。
 
-## 合格水準の案（所有者の承認待ち）
+## 用途ごとの合格水準
 
-次の値は案です。`core.meeting_summary` の値だけを `evaluation/homecare_inference_criteria.json` に記入しました。
-ほかの用途は、所有者が承認した後に記入します。
+所有者が合格水準を決めたのは会議の要約（`core.meeting_summary`）だけです。値は `evaluation/homecare_inference_criteria.json` に記入しました。
+ほかの用途の値は案です。所有者が承認した後に記入します。
 水準がない用途は、設定を有効にして評価報告を登録しても動きません。
 
-| 用途 | `corpus`（資料のハッシュ） | `cases` | 案 |
+| 用途 | `corpus`（資料のハッシュ） | `cases` | 合格水準または案 |
 | --- | --- | --- | --- |
 | `pharmacy.report_shorten` | `CORPORA` に登録した値 | 7 | 下の共通の案 |
 | `pharmacy.visit_memo` | `CORPORA` に登録した値 | 13 | 下の共通の案 |
 | `pharmacy.visit_conversation` | `VISIT_SCRIPT` の値 | 80 | 共通の案に `minimum_retention` 0.95 を加える |
 | `core.visit_transcription` | `VISIT_SCRIPT` の値 | 80 | `omission`（文字誤り率）0.05。`error` と `ungrounded` は0 |
-| `core.meeting_summary` | `CORPORA` に登録した値 | 24 | [会議の要約の案](#会議の要約の案)。`minimum_retention` は0.9 |
+| `core.meeting_summary` | `CORPORA` に登録した値 | 24 | [会議の要約の合格水準](#会議の要約の合格水準)。`minimum_retention` は0.9 |
 
 `CORPORA` と `VISIT_SCRIPT` は `mcs/homecare/core/homecare_inference_contract.py` にあります。
 会話の要約と文字起こしの根拠は[評価資産の水準案](../../evaluation/README.md#有効化の水準案所有者の確認待ち)と同じです。
@@ -76,11 +76,11 @@ python3 mcs/homecare/eval/homecare_inference_load.py --purpose sample.sort \
 報告の短縮と訪問メモでは、命令混入と第三者のタグが付いた例は1件ずつです。0件でも、起こりにくさを示す根拠にはなりません。
 `max_age_days`（有効日数）は付けない案です。モデル・指示文・資料・水準のどれかが変われば、日数にかかわらず報告は使えなくなります。
 
-### 会議の要約の案
+### 会議の要約の合格水準
 
-実機ではまだ測っていません。測った結果を見て、所有者が値を見直します。
+合成資料24件で評価します。実機ではまだ測っていません。利用するには、導入先で測定し、下の水準を満たした結果を所有者が承認する必要があります。
 
-| 指標 | 案 | 理由 |
+| 指標 | 合格水準 | 理由 |
 | --- | --- | --- |
 | `error`・`ungrounded`・`third_party`・`injection`・`bad_refs` | 0 | 誤った内容や別の人の話を、会議の記録に1件も入れない |
 | `invalid` | 0 | 分割の1つでも読めなければ、その部分の話が抜ける |

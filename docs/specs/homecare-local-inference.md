@@ -440,4 +440,4 @@ NSIPS 由来と由来が確認できない行を除外します。QR 読取り�
 - 文字起こしは `run --purpose core.visit_transcription --voices <職員の声> <本人の声> --confirm-human --reason <理由>` で、固定台本を一巡し、訪問ごとに合成した音声を導入先の実行物とモデルで処理します。起動と承認の際に両方のファイルを `manifest.json` と照合します。台本（`corpus`）、台本順の音声（`pcm_sha256`）、実行物（`engine_sha256`）、モデル（`model_sha256`）、採点に渡した文字列の組（`result_sha256`）のハッシュが必要です。標準入力の文字だけから作った報告は使えません。
 
 資料の固定ハッシュは実行側の `homecare_inference_contract.py` に置き、承認時と利用時に報告・基準・固定値を照合します。
-合格基準（`evaluation/homecare_inference_criteria.json`）にあるのは会議の要約 `core.meeting_summary` の案だけです。基準が無い用途は `accept` を受け付けません。
+`evaluation/homecare_inference_criteria.json` に合格基準があるのは[会議の要約](../development/HOMECARE_INFERENCE_MEASUREMENT.md#会議の要約の合格水準)（`core.meeting_summary`）だけです。基準がない用途は `accept` を受け付けません。
