@@ -166,17 +166,16 @@ def cloud_stop_message(stop: str, provider: str, root) -> str:
     return _CLOUD_STOPS[stop].format(provider=provider)
 
 
-def _semantic_continues(cfg: dict, root) -> str:
+def _semantic_continues(scfg: dict) -> str:
     """The sentence that semantic jobs run without Jev, or "" when the resolved settings run none."""
     import semantic_policy
-    scfg, _errors = semantic_policy.runtime_config(cfg, root=root)
     # Past semantic.until the drain holds external-judge jobs, including those that skip Jev.
     runs = (semantic_policy.primary_verdicts_consumed(scfg) and scfg["project_ids"] != []
             and (scfg["until"] is None or time.time() < mcs_util.until_epoch(scfg["until"])))
     return "意味解析はJevなしで続けます。" if runs else ""
 
 
-def cloud_setting_warnings(cfg: dict, root) -> list[str]:
+def cloud_setting_warnings(cfg: dict, root, *, semantic=None) -> list[str]:
     """Explain, without values, why an external-AI key or setting keeps sending off or stopped."""
     import cloud_policy
     import provider_registry
@@ -194,7 +193,9 @@ def cloud_setting_warnings(cfg: dict, root) -> list[str]:
     import semantic_policy
     if held:
         out.append(cloud_stop_message("provider_not_approved", provider, root))
-    if cfg and semantic_policy.runtime_review_held(cfg, root=root):
+    if cfg and semantic is None:
+        semantic, _ = semantic_policy.runtime_config(cfg, root=root)
+    if cfg and semantic["jev_held"]:
         out.append(external_transfer.hold_message("Jev", external_transfer.status(root)))
     if cloud_policy.COST_LIMIT_REQUIRED in errors:
         out.append(cloud_stop_message("cost_limit_required", provider, root))
@@ -203,10 +204,10 @@ def cloud_setting_warnings(cfg: dict, root) -> list[str]:
         out.append(cloud_stop_message(window, provider, root))
     block = cfg.get("semantic") if isinstance(cfg, dict) else None
     if isinstance(block, dict):
-        if (block.get("mode", "off") != "off" and not semantic_policy.local_judge(block)
+        if (block.get("mode", "off") != "off" and not semantic_policy.local_judge(semantic)
                 and "daily_request_budget" not in block):
             out.append("semantic.modeを指定していますが、semantic.daily_request_budgetが未設定のため"
-                       "Jevの1日の要求上限が0になり、Jevでの確認は行いません。" + _semantic_continues(cfg, root) +
+                       "Jevの1日の要求上限が0になり、Jevでの確認は行いません。" + _semantic_continues(semantic) +
                        "Jevでも確認する場合は、semantic.daily_request_budgetに上限の件数を設定してください。エラーコード: jev_budget_zero")
         until = block.get("until")
         try:
@@ -552,24 +553,24 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
                     d + "/" for d in mcs_runtime.GATEWAY_SOURCE_DIRS)
                 + "）が稼働中のサービスより新しくなっています。"
                 "`hermes gateway restart`で新しいプログラムを読み込んでください")
-    from semantic_policy import local_judge, off_cause, runtime_config
+    from semantic_policy import local_judge, resolved_off_cause, semantic_config
     jev_key_present = bool(mcs_util.private_env_value("TYPESAFE_API_KEY", paths.root))
-    cause = off_cause(cfg, key_present=jev_key_present, root=paths.root)
-    scfg, _semantic_errors = runtime_config(cfg, root=paths.root)
+    scfg, semantic_errors = semantic_config(cfg, key_present=jev_key_present, root=paths.root)
+    cause = resolved_off_cause(scfg, semantic_errors)
     block = cfg.get("semantic") if isinstance(cfg.get("semantic"), dict) else {}
     qc_requested = _extract_qc_requested(cfg)
     explicit_mode = isinstance(block, dict) and "mode" in block
-    if (cause is None and not jev_key_present and not local_judge(block)
+    if (cause is None and not jev_key_present and not local_judge(scfg)
             and explicit_mode and not qc_requested):
         # newly diagnosed private-dotenv rule: a warning, so an older updater baseline never sees a new error
         warnings.append("TYPESAFE_API_KEYを取得できないため、Jevでの確認は行いません。"
-                        + _semantic_continues(cfg, paths.root) + "Jevでも確認する場合だけ、キーを登録してください。"
+                        + _semantic_continues(scfg) + "Jevでも確認する場合だけ、キーを登録してください。"
                         "エラーコード: no_api_key")
     qc_problem = cause or (_qc_jev_problem(scfg, jev_key_present) if qc_requested else None)
     if qc_requested and qc_problem is not None:
         warnings.append("抽出の監査注記（semantic.extract_qc=annotate）は作成されません。"
-                        f"使う場合は{_qc_remedy(qc_problem, jev_key_present, local=local_judge(block))}。エラーコード: extract_qc_inactive")
-    warnings.extend(cloud_setting_warnings(cfg, paths.root))
+                        f"使う場合は{_qc_remedy(qc_problem, jev_key_present, local=local_judge(scfg))}。エラーコード: extract_qc_inactive")
+    warnings.extend(cloud_setting_warnings(cfg, paths.root, semantic=scfg))
     labels = launch_agents_to_check(cfg) if paths.platform == "darwin" else []
     if labels:
         agents = agents_dir
