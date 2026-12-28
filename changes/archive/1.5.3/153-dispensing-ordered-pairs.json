@@ -10,7 +10,6 @@
   "refs": [
     "mcs/homecare/pharmacy/pharmacy_dispensing_comparison.py",
     "mcs/homecare/pharmacy/pharmacy_dispensing_api.py",
-    "tests/homecare/test_pharmacy_dispensing_ordered_pairs.py",
-    "changes/153-dispensing-ordered-pairs.json"
+    "tests/homecare/test_pharmacy_dispensing_ordered_pairs.py"
   ]
 }

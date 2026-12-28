@@ -221,7 +221,7 @@
 
 - 指示を比較するときだけ、処方の保存番号を明細の表示順に読み替えます。画面に表示しているページの外にある対応も含めます。
 - 指示や調製グループの対象行が失われた処方は、履歴の一覧と詳細に照合結果を表示せず、照合の確定を止めます。
-- 根拠: mcs/homecare/pharmacy/pharmacy_dispensing_comparison.py、mcs/homecare/pharmacy/pharmacy_dispensing_api.py、tests/homecare/test_pharmacy_dispensing_ordered_pairs.py、changes/153-dispensing-ordered-pairs.json
+- 根拠: mcs/homecare/pharmacy/pharmacy_dispensing_comparison.py、mcs/homecare/pharmacy/pharmacy_dispensing_api.py、tests/homecare/test_pharmacy_dispensing_ordered_pairs.py
 
 #### 薬の年表で指定日の間や漸増・漸減の段階の間まで塗られる問題を修正
 
