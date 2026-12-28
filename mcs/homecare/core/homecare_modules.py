@@ -798,6 +798,9 @@ class Registry:
                    else {}),
                 "manual_destinations": sorted(self.manual_destinations.intersection(self.visit_kinds)),
                 "done_requires": {kind: list(codes) for kind, codes in self.done_requires.items()},
+                # Stored visits keep their qualification rules without making disabled kinds selectable.
+                **({"known_done_requires": {kind: list(codes) for kind, codes in self.known_done_requires.items()}}
+                   if self.known_done_requires.keys() - self.done_requires.keys() else {}),
                 "outlook_kinds": self.outlook_kinds,
                 "notices": self.notices,
                 "schedule_checks": self.schedule_checks,

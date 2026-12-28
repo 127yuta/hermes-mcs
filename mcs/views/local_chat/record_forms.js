@@ -407,9 +407,20 @@ function setFormRequirements(form, kind, keypersons, current = () => null) {
     contact.addEventListener("change", sync); sync();
     return sync;
   } else if (kind === "visit") {
-    const status = input("status");
-    if (!status) return;
-    const sync = () => requiredField(input("staff_id"), status.value === "done");
+    const status = input("status"), type = input("kind");
+    if (!status || !type) return;
+    const sync = () => {
+      requiredField(input("staff_id"), status.value === "done");
+      // Keep the recorded state readable. Changing any completed visit needs the original qualification too.
+      const source = current(), locked = source?.status === "done" && !canChangeDoneVisit(source.kind);
+      const mayComplete = canChangeDoneVisit(type.value);
+      for (const option of status.children) {
+        option.hidden = option.disabled = option.value !== status.value && (locked || option.value === "done" && !mayComplete);
+      }
+    };
+    status.classList.add("actor-restricted");
+    status.refreshActor = sync;
+    type.addEventListener("change", sync);
     status.addEventListener("change", sync); sync();
     return sync;
   }
@@ -479,8 +490,12 @@ function canWriteQualified(needed) {
   const staff = hc.staff.find(row => row.staff_id === hc.actor);
   return canConfirmClinical() && Boolean(staff?.active && staff.qualifications?.some(code => needed.includes(code)));
 }
-// A done visit of a restricted kind (homecare_visits._require_clinical).
-function canChangeDoneVisit(kind) {return canWriteQualified(hc.meta?.done_requires?.[kind]);}
+// A stored visit keeps its clinical requirements after its module is disabled (homecare_visits._require_clinical).
+function canChangeDoneVisit(kind, performer = null) {
+  const needed = hc.meta?.done_requires?.[kind] ?? hc.meta?.known_done_requires?.[kind];
+  return canWriteQualified(needed) && (!performer || !needed?.length ||
+    Boolean(performer.qualifications?.some(code => needed.includes(code))));
+}
 function sameVisitActual(visit, values) {
   const held = visitActualValues(visit || {});
   return Object.keys(held).every(key => held[key] === values[key]);
@@ -938,6 +953,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     // A successful status change clears the stored times. A failed refresh can
     // leave this editor mounted: never bring those old times back on the next edit.
     if (kind === "visit") {
+      syncRequirements?.();
       for (const key of ["request_on", "request_note", "outcome"]) {
         const input = form.querySelector(`[name="${key}"]`);
         if (input && Object.hasOwn(current, key)) input.value = current[key] ?? "";

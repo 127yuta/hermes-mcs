@@ -623,10 +623,9 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
       return;
     }
     const before = read(), {staff_id: staffId, contact_skip: skip, ...actual} = before;
-    const needed = hc.meta.done_requires?.[row.kind];
     const person = hc.staff.find(item => item.staff_id === staffId);
     const problems = [];
-    if (!person || needed?.length && !person.qualifications?.some(code => needed.includes(code)))
+    if (!person || !canChangeDoneVisit(row.kind, person))
       problems.push({input: input("staff_id"), text: person ? "この訪問に必要な資格を持つ職員を選んでください。" : "実施した職員を選んでください。"});
     else if (companionIds(row).includes(staffId)) problems.push({input: input("staff_id"), text: COMPANION_BUSY});
     if (contact?.reason.isConnected && !skip) problems.push({input: input("contact_skip"), text: "連絡を記録するか、このまま実施する理由を選んでください。"});

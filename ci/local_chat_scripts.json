@@ -4680,6 +4680,7 @@
     ],
     "record_forms.js": [
      "VISIT_ACTUAL_SPEC",
+     "canChangeDoneVisit",
      "directoryKey",
      "editingControls",
      "field",
@@ -4689,6 +4690,7 @@
      "leaveEditors",
      "recordForm",
      "requiredField",
+     "restrictToActor",
      "saveRecord",
      "staffLabel",
      "staffOptionLabel",

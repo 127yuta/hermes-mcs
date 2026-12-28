@@ -1097,8 +1097,13 @@ function roundCard(round, date = round.round_date) {
       warning: roundNotes, failure: error => roundFailure(error, names)});
   };
   const complete = el("button", "巡回を実施済みにする", "button", {type: "button", "aria-haspopup": "dialog"});
+  // The server completes only the planned visits, using the round's staff member when the visit has none.
+  const qualified = () => round.visits.every(visit => visit.status !== "planned" ||
+    canChangeDoneVisit(visit.kind, hc.staff.find(person => person.staff_id === (visit.staff_id || round.staff_id))));
+  restrictToActor(complete, qualified);
+  const unavailable = restrictToActor(el("span", "実施の資格とログインを確認", "state-note"), () => !qualified());
   const kept = el("p", "入力した実際の時刻が残っています。「巡回を実施済みにする」を押すと、続きから入力できます。", "hc-quiet actor-restricted");
-  const showKept = () => {kept.hidden = !roundActualDrafts.has(roundActualKey(round));};
+  const showKept = () => {kept.hidden = !qualified() || !roundActualDrafts.has(roundActualKey(round));};
   showKept();
   kept.refreshActor = showKept;
   complete.onclick = async () => {await send("round.complete"); showKept();};
@@ -1144,7 +1149,7 @@ function roundCard(round, date = round.round_date) {
       return visitContactSaved({...round.visits.find(visit => visit.visit_id === row.visit_id), visit_date: round.round_date}, row);
     }});
   // The round changes its planned visits together, so its buttons follow the visits' table.
-  actions.controls.append(el("div", null, "schedule-buttons", canChange("core.visit", "planned", "done") ? complete : null,
+  actions.controls.append(el("div", null, "schedule-buttons", canChange("core.visit", "planned", "done") ? [complete, unavailable] : null,
     canChange("core.visit", "planned", "cancelled") ? cancel : null), kept, edit, roundAdder(round, send));
   if (contact) box.append(el("div", null, "round-contact", contact.button, contact.area));
   box.append(actions.box);

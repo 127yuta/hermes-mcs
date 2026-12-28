@@ -46,7 +46,12 @@ def test_existing_visits_keep_their_clinical_requirements_after_disabling(db, ow
         return _write(db, disabled, "visit.update", actor, signed_in=signed_in, id=row["visit_id"],
                       expected_version=row["version"], values=values)
 
-    assert kind not in disabled.describe()["done_requires"]
+    assert "known_done_requires" not in enabled.describe()
+    description = disabled.describe()
+    assert kind not in description["visit_kinds"]
+    assert kind not in description["done_requires"]
+    assert description["known_done_requires"] == enabled.describe()["done_requires"]
+    assert description["known_done_requires"][kind] == [qualification]
     with pytest.raises(records.InvalidFields):
         _plan(db, disabled, lead, pid, kind)
     planned = update(planned, clerk, note="合成の申し送り")

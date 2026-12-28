@@ -27,6 +27,64 @@ function finishRun(host, restore, parts = visitParts()) {
   }
 }
 
+async function checkDisabledVisitQualification() {
+  const hc = vm.runInContext("hc", sandbox), before = {...hc}, host = document.createElement("div");
+  document.body.append(host);
+  const patient = {patient_id: 7, name: "合成 花子"}, kind = "nursing.visit";
+  const visit = {visit_id: 5, patient_id: 7, patient_name: patient.name, version: 3, status: "planned", kind,
+    visit_date: "2026-12-23", staff_id: 2};
+  const clerk = {staff_id: 1, active: true, name: "合成 事務", qualifications: ["core.clerk"]};
+  const nurse = {staff_id: 2, active: true, name: "合成 看護", qualifications: ["nursing.nurse"]};
+  try {
+    Object.assign(hc, {enabled: true, readOnly: false, actor: 1, staff: [clerk, nurse], scope: "all",
+      meta: {modules: [{name: "core"}], visit_kinds: {"core.other": "その他の訪問"},
+        visit_kind_labels: {[kind]: "訪問看護", "nursing.carry": "事務連絡"}, done_requires: {},
+        known_done_requires: {[kind]: ["nursing.nurse"]}, write_level: "clinical_confirm"}});
+    const area = sandbox.visitRunCompletion(visit, host, () => {}, null, () => true, () => {}, () => {});
+    const editor = row => sandbox.patientVisitForm(patient, row, () => {});
+    const planned = editor(visit), completed = editor({...visit, status: "done"});
+    const status = form => form.querySelector('[name="status"]');
+    const option = (form, value) => [...status(form).children].find(row => row.value === value);
+    const round = (row, staff = 2) => sandbox.roundCard({round_id: 3, round_date: visit.visit_date, version: 1,
+      visits_digest: "synthetic", staff_id: staff, status: "planned", facility_id: 8, facility_name: "合成施設", visits: [row]});
+    const batch = round(visit), complete = button(batch, "巡回を実施済みにする");
+    host.append(area, planned, completed, batch);
+    const finish = area.querySelector("form");
+    assert.ok(finish.hidden);
+    assert.ok(option(planned, "done").hidden && option(planned, "done").disabled);
+    assert.equal(option(planned, "cancelled").disabled, false);
+    assert.equal(status(completed).value, "done");
+    assert.equal(option(completed, "done").hidden, false, "the stored status stays readable");
+    assert.ok(option(completed, "cancelled").disabled);
+    assert.ok(complete.hidden);
+    const issue = batch.querySelector(".schedule-buttons").querySelector(".state-note");
+    assert.equal(issue.hidden, false);
+    assert.equal(button(batch, "巡回を取り消す").hidden, false);
+    assert.equal(sandbox.canChangeDoneVisit("nursing.carry"), true, "a disabled kind may be unrestricted");
+    assert.equal(planned.draftAccept(new Map([[status(planned), "done"]])), false);
+    assert.equal([...editor(null).querySelector('[name="kind"]').children].some(item => item.value === kind), false);
+    assert.equal(editor(visit).querySelector('[name="kind"]').value, kind);
+
+    hc.actor = 2;
+    for (const control of [finish, status(planned), status(completed), complete, issue]) control.refreshActor();
+    assert.equal(finish.hidden, false);
+    assert.equal(option(planned, "done").disabled, false);
+    assert.equal(option(completed, "cancelled").disabled, false);
+    assert.equal(complete.hidden, false);
+    assert.equal(issue.hidden, true);
+    assert.ok(planned.draftAccept(new Map([[status(planned), "done"]])));
+    assert.equal(sandbox.canChangeDoneVisit(kind, clerk), false, "the performer must also qualify");
+    assert.ok(button(round({...visit, staff_id: null}, 1), "巡回を実施済みにする").hidden);
+    assert.equal(button(round({...visit, status: "done", staff_id: 1}), "巡回を実施済みにする").hidden, false);
+    hc.meta.write_level = "clinical_draft";
+    finish.refreshActor();
+    assert.ok(finish.hidden);
+    assert.equal(sandbox.canChangeDoneVisit("core.other"), true);
+  } finally {
+    finishRun(host, () => Object.assign(hc, before));
+  }
+}
+
 async function checkVisitRun() {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc");
   const saved = {meta: hc.meta, staff: hc.staff, actor: hc.actor, readOnly: hc.readOnly, enabled: hc.enabled, scope: hc.scope};
@@ -837,6 +895,7 @@ module.exports = [
   whenPharmacy(collected("visit handovers save separately from selected prescription changes", checkVisitTodo)),
   whenPharmacy(collected("saved memo fills empty fields and preserves existing input", checkMemoDraft)),
   collected("visit stages and qualification", checkVisitRun),
+  collected("disabled visit kinds retain the completion qualification for the actor and performer", checkDisabledVisitQualification),
   whenPharmacy(collected("申し送りを手動で再確認した項目だけを最新の取得成功時に解除する", checkCarryoverReadIntent)),
   whenPharmacy(collected("配達の申し送りは保存中の復帰を最後の保存後に一度だけ反映する", checkSavingCarryovers)),
   whenPharmacy(collected("the visible stage refreshes handovers through a single reader", checkReturningCarryovers)),
