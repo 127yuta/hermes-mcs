@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "体験版で状態監視の設定を読み込めるように修正",
+  "summary": "実機用の常駐サービスがない体験版でも画面を開けるようにしました。自動復旧の上限は、従来どおり既定で24時間に3回です。",
+  "upgrade": "設定の変更は不要です。",
+  "details": [
+    "体験版と本体で自動復旧の既定値を共有し、体験版には常駐サービスを含めません。"
+  ],
+  "refs": [
+    "mcs/core/runtime/health_policy.py",
+    "mcs/ingest/health_recovery.py",
+    "mcs/ops/setup/install_monitoring.py"
+  ]
+}

@@ -1,7 +1,8 @@
 """Describe the monitoring and maintenance settings an administrator can edit."""
 from backup_config import validate_backup_config
-from health_policy import DEFAULT_MAX_MISSED, DEFAULT_OCR_RETAINED_WARN_DAYS, DEFAULT_TICK_S
-from health_recovery import DEFAULT_MAX_ATTEMPTS, DEFAULT_WINDOW_S
+from health_policy import (
+    DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_MISSED, DEFAULT_OCR_RETAINED_WARN_DAYS, DEFAULT_TICK_S, DEFAULT_WINDOW_S,
+)
 
 # The backup policy has no upper bound. Edit only exact browser integers.
 _MAX_SAFE_INTEGER = 2**53 - 1

@@ -1,5 +1,7 @@
 """Verify the administrator form against synthetic monitoring and update decisions."""
 import json
+import runpy
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -24,6 +26,14 @@ def _backup():
 def _fields(cfg):
     return {field["key"]: (row["id"], field)
             for row in install_settings.sections(cfg) for field in row["fields"]}
+
+
+def test_monitoring_can_load_in_the_demo_without_the_service_host(monkeypatch):
+    for name in ("mcs_standalone", "mcs_standalone.service", "health_recovery"):
+        monkeypatch.setitem(sys.modules, name, None)
+    fields = runpy.run_path(install_monitoring.__file__)["MONITORING"]
+    assert fields["auto_recovery.max_attempts"][3] == health_recovery.DEFAULT_MAX_ATTEMPTS
+    assert fields["auto_recovery.window_s"][3] == health_recovery.DEFAULT_WINDOW_S
 
 
 def test_monitoring_shows_only_runtime_defaults_without_pinning_them():
