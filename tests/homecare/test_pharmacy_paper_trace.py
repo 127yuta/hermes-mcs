@@ -96,6 +96,19 @@ class TestPaperTrace(TestCase):
                                                    "auth_method": "session"})["items"]
         return record
 
+    def test_r04_three_refills_keep_one_prescription_and_one_order(self):
+        body = self.request("refill")
+        preview = self.write("preview", body)
+        counts = preview["three_layer"]["workflow"]["projected_counts"]
+        self.assertEqual((counts["prescriptions"], counts["orders"]), (1, 1))
+        saved = self.save(body, expected_digest=preview["digest"])
+        for view in (preview, self.history(saved["prescription_id"])):
+            for layer in ("paper_origin", "registered"):
+                header = view["three_layer"]["layers"][layer]["header"]
+                self.assertEqual(header["refill_count"], 3)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0], 1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_dispensing_orders").fetchone()[0], 1)
+
     def test_replacement_reordered_repeated_drug_and_added_row_keep_the_reviewed_source(self):
         body = self.request("repeated_paper", timed=True, row_ids=(3, None, 1), excluded=(2,))
         replacement = origin.lookup({"690000012"})["690000012"]
