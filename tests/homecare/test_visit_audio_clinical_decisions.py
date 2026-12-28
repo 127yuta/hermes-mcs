@@ -1,0 +1,669 @@
+"""完全合成データで VA40-VA43（使い道分離・申告並列比較・残薬処方照合・夜間頓用時系列）を検証する。"""
+from __future__ import annotations
+
+from dataclasses import replace
+import hashlib
+import json
+import secrets
+import sqlite3
+import time
+
+import pytest
+
+import homecare_audio as audio
+import homecare_audio_consent as consent
+import homecare_schema_contract as schema_contract
+import homecare_store
+import homecare_testkit as kit
+import homecare_visits
+import pharmacy_prescriptions as prescriptions
+import pharmacy_residuals as residuals
+import pharmacy_tables
+import pharmacy_transcript_clinical as tc
+import pharmacy_transcript_sources as ts
+from rx_testkit import line as rx_line
+
+DAY = "2026-12-10"
+NEXT_DAY = "2026-12-15"
+
+
+def _seed_transcript(db, actor, patient, visit, body, *, segment_n=0, has_gap=0, transcript_version=1):
+    now = time.time()
+    c_row = consent.recording_consent(db, patient)
+    if c_row is None:
+        with homecare_store.transaction(db):
+            c_row, _ = consent.record_tx(
+                db,
+                patient,
+                {"explained_on": DAY, "recipient": "self", "recording": "agreed"},
+                expected_version=0,
+                actor=actor,
+            )
+    with homecare_store.transaction(db):
+        aid = db.execute(
+            "INSERT INTO visit_audio(visit_id,patient_id,consent_id,actor,visit_date,session_tag,state,"
+            "storage_key,samples,has_gap,created_at,updated_at,delete_after) "
+            "VALUES(?,?,?,?,?,?,'sealed',?,16000,?,?,?,?)",
+            (visit, patient, c_row["consent_id"], actor, DAY, "a" * 32, secrets.token_hex(16), has_gap, now, now, now + 86400),
+        ).lastrowid
+        db.execute(
+            "INSERT INTO visit_transcripts(audio_id,audio_version,model_digest,state,version,segment_count,created_at,updated_at) "
+            "VALUES(?,1,?,'ready',?,1,?,?)",
+            (aid, "c" * 64, transcript_version, now, now),
+        )
+        db.execute(
+            "INSERT INTO visit_transcript_segments(audio_id,n,start_sample,end_sample,text) VALUES(?,?,0,16000,?)",
+            (aid, segment_n, body),
+        )
+    audio.open_root(db, create=True)
+    audio._write_mark(audio.open_root(db), str(audio.ledger_mark(db)))
+    return aid
+
+
+def _save_fact(
+    db,
+    *,
+    actor,
+    actor_ctx,
+    patient,
+    visit,
+    visit_version,
+    audio_id,
+    body,
+    start=0,
+    end=None,
+    speaker="patient",
+    speaker_name="",
+    subject="patient",
+    subject_name="",
+    kind="statement",
+    certainty="direct",
+    observed_on="",
+    starts_on="",
+    ends_on="",
+    purposes=None,
+):
+    end = len(body) if end is None else end
+    digest = ts.transcript_source_digest(audio_id, 1, 0, 0, body)
+    with homecare_store.transaction(db):
+        res = tc.save_transcript_facts_batch_tx(
+            db,
+            patient_id=patient,
+            visit_id=visit,
+            expected_visit_version=visit_version,
+            selections=[{
+                "audio_id": audio_id,
+                "transcript_version": 1,
+                "segment_n": 0,
+                "correction_version": 0,
+                "source_digest": digest,
+                "start": start,
+                "end": end,
+                "speaker": speaker,
+                "speaker_name": speaker_name,
+                "subject": subject,
+                "subject_name": subject_name,
+                "kind": kind,
+                "certainty": certainty,
+                "observed_on": observed_on,
+                "starts_on": starts_on,
+                "ends_on": ends_on,
+                "purposes": list(purposes or []),
+            }],
+            actor=actor,
+            actor_context=actor_ctx,
+            allowed=None,
+            registry=kit.REGISTRY,
+        )
+    return res["fact_ids"][0]
+
+
+def _create_rx(db, actor, patient, issued_on, lines, *, prep_groups=None, mixes=None):
+    return prescriptions.create(
+        db,
+        {
+            "patient_id": patient,
+            "issued_on": issued_on,
+            "institution": "合成在宅クリニック",
+            "prescription_kind": "regular",
+            "lines": lines,
+            "prep_groups": prep_groups or [],
+            "mixes": mixes or [],
+        },
+        actor=actor,
+    )
+
+
+def _line(drug_name, *, code="690000001", usage="1日1回朝食後", days=14, line_kind="regular",
+          one_pack=None, mixing=None, rp_no=1, times=None):
+    extra = {"drug_code": code}
+    if line_kind == "prn":
+        extra["times"] = times or 10
+        form = "2"
+    else:
+        extra["days"] = days
+        form = "1"
+    if one_pack is not None:
+        extra["one_pack"] = one_pack
+    if mixing is not None:
+        extra["mixing"] = mixing
+    return rx_line(drug_name, rp_no=rp_no, form=form, usage=usage, **extra)
+
+
+def test_migration_0083_append_only_and_schema_contract(tmp_path):
+    db = kit.connect(tmp_path / "homecare.db")
+    try:
+        assert schema_contract.lint_migration_files(kit.REGISTRY.modules) == []
+
+        # 親統合で pharmacy_tables.TABLES へ追加される想定の 2 テーブル定義でスキーマ契約を検証する。
+        updated_modules = tuple(
+            replace(
+                mod,
+                tables={
+                    **pharmacy_tables.TABLES,
+                    "pharmacy_transcript_claim_resolutions": schema_contract.Table(schema_contract.APPEND_ONLY),
+                    "pharmacy_transcript_night_links": schema_contract.Table(schema_contract.APPEND_ONLY),
+                },
+            )
+            if mod.name == "pharmacy"
+            else mod
+            for mod in kit.REGISTRY.modules
+        )
+        assert schema_contract.lint_tables(db, updated_modules) == []
+
+        actor, patient = kit.staff_and_patient(db)
+        visit = homecare_visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )
+        actor_ctx = {"staff_id": actor, "auth_method": "session"}
+        body = "本人は飲んだと言い、家族は残っていると言いました。"
+        aid = _seed_transcript(db, actor, patient, visit["visit_id"], body)
+        f1 = _save_fact(db, actor=actor, actor_ctx=actor_ctx, patient=patient, visit=visit["visit_id"],
+                        visit_version=visit["version"], audio_id=aid, body=body, start=0, end=10, speaker="patient")
+        f2 = _save_fact(db, actor=actor, actor_ctx=actor_ctx, patient=patient, visit=visit["visit_id"],
+                        visit_version=visit["version"], audio_id=aid, body=body, start=10, end=len(body), speaker="family")
+
+        with homecare_store.transaction(db):
+            res = tc.record_claim_resolution_tx(
+                db, patient_id=patient, visit_id=visit["visit_id"], fact_ids=[f1, f2],
+                decision="different_claim", operation_id="op-va41-append-1",
+                actor=actor, actor_context=actor_ctx, allowed=None,
+            )
+            link = tc.record_night_link_tx(
+                db, patient_id=patient, visit_id=visit["visit_id"], fact_id=f1,
+                category="usage_report", link_state="linked", operation_id="op-va43-append-1",
+                actor=actor, actor_context=actor_ctx, allowed=None,
+            )
+
+        with pytest.raises(sqlite3.IntegrityError, match="append_only"):
+            db.execute("UPDATE pharmacy_transcript_claim_resolutions SET decision='deferred' WHERE resolution_id=?",
+                       (res["resolution_id"],))
+        with pytest.raises(sqlite3.IntegrityError, match="append_only"):
+            db.execute("DELETE FROM pharmacy_transcript_claim_resolutions WHERE resolution_id=?",
+                       (res["resolution_id"],))
+        with pytest.raises(sqlite3.IntegrityError, match="append_only"):
+            db.execute("UPDATE pharmacy_transcript_night_links SET link_state='repost' WHERE link_id=?",
+                       (link["link_id"],))
+        with pytest.raises(sqlite3.IntegrityError, match="append_only"):
+            db.execute("DELETE FROM pharmacy_transcript_night_links WHERE link_id=?",
+                       (link["link_id"],))
+    finally:
+        db.close()
+
+
+def test_va40_usage_context_and_idempotent_batch_save(tmp_path):
+    db = kit.connect(tmp_path / "homecare.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        visit = homecare_visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )
+        actor_ctx = {"staff_id": actor, "auth_method": "session"}
+        body = "自分で飲みたい。娘から来月は朝の手伝いが難しいと報告あり。"
+        aid = _seed_transcript(db, actor, patient, visit["visit_id"], body)
+        split = body.index("。") + 1
+
+        ctx = tc.prepare_transcript_usage_context(
+            db,
+            patient_id=patient,
+            visit_id=visit["visit_id"],
+            audio_id=aid,
+            transcript_version=1,
+            segment_n=0,
+            selections=[
+                {"start": 0, "end": split, "usage_category": "wish", "speaker": "patient", "subject": "patient"},
+                {"start": split, "end": len(body), "usage_category": "family_report", "speaker": "family",
+                 "speaker_name": "娘", "subject": "patient", "kind": "plan", "starts_on": "2027-01-01"},
+            ],
+            actor_context=actor_ctx,
+            allowed=None,
+        )
+        assert ctx["recording_time_reused"] is False
+        assert ctx["auto_apply_blocked"] is True
+        assert len(ctx["items"]) == 2
+        # 未確認の発生日は空欄のまま保持し、録音時刻を流用しない。
+        assert ctx["items"][0]["observed_on"] == ""
+        assert ctx["items"][0]["certainty"] == "unknown"
+        assert ctx["items"][0]["recording_time_reused"] is False
+        assert ctx["items"][1]["starts_on"] == "2027-01-01"
+        assert ctx["items"][1]["ends_on"] == ""
+
+        # 匿名話者ラベルは拒否される。
+        with pytest.raises(ValueError, match="invalid_fields"):
+            tc.prepare_transcript_usage_context(
+                db, patient_id=patient, visit_id=visit["visit_id"], audio_id=aid, transcript_version=1, segment_n=0,
+                selections=[{"start": 0, "end": split, "speaker": "other", "speaker_name": "S1"}],
+                actor_context=actor_ctx, allowed=None,
+            )
+
+        digest = ctx["source_digest"]
+        batch = [
+            {
+                "audio_id": aid, "transcript_version": 1, "segment_n": 0, "correction_version": 0,
+                "source_digest": digest, "start": 0, "end": split,
+                "speaker": "patient", "speaker_name": "", "subject": "patient", "subject_name": "",
+                "kind": "statement", "certainty": "direct", "observed_on": "", "starts_on": "", "ends_on": "",
+                "purposes": ["record", "profile"],
+            },
+            {
+                "audio_id": aid, "transcript_version": 1, "segment_n": 0, "correction_version": 0,
+                "source_digest": digest, "start": split, "end": len(body),
+                "speaker": "family", "speaker_name": "娘", "subject": "patient", "subject_name": "",
+                "kind": "plan", "certainty": "reported", "observed_on": "", "starts_on": "2027-01-01", "ends_on": "",
+                "purposes": ["carryover", "schedule"],
+            },
+        ]
+        with homecare_store.transaction(db):
+            first = tc.save_transcript_facts_batch_tx(
+                db, patient_id=patient, visit_id=visit["visit_id"], expected_visit_version=visit["version"],
+                selections=batch, operation_id="op-va40-batch-001",
+                actor=actor, actor_context=actor_ctx, allowed=None, registry=kit.REGISTRY,
+            )
+        assert first["count"] == 2
+        assert len(first["created_fact_ids"]) == 2
+        assert first["reused_fact_ids"] == []
+
+        # 同一範囲・同一用途の再送は冪等に既存 2 件（各 1 件）のまま維持する。
+        with homecare_store.transaction(db):
+            second = tc.save_transcript_facts_batch_tx(
+                db, patient_id=patient, visit_id=visit["visit_id"], expected_visit_version=visit["version"],
+                selections=batch, operation_id="op-va40-batch-002",
+                actor=actor, actor_context=actor_ctx, allowed=None, registry=kit.REGISTRY,
+            )
+        assert second["fact_ids"] == first["fact_ids"]
+        assert second["created_fact_ids"] == []
+        assert second["reused_fact_ids"] == first["fact_ids"]
+        total_facts = db.execute("SELECT count(*) FROM pharmacy_hearing_facts WHERE patient_id=?", (patient,)).fetchone()[0]
+        assert total_facts == 2
+
+        # 監査に会話本文が複製されていないことを確認する。
+        audits = db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.hearing.save'").fetchall()
+        for row in audits:
+            assert "自分で飲みたい" not in (row["after_json"] or "")
+            assert "朝の手伝い" not in (row["after_json"] or "")
+
+        # 既存重複が prepare_transcript_usage_context に返る。
+        ctx2 = tc.prepare_transcript_usage_context(
+            db, patient_id=patient, visit_id=visit["visit_id"], audio_id=aid, transcript_version=1, segment_n=0,
+            selections=[{"start": 0, "end": split, "speaker": "patient", "subject": "patient",
+                         "kind": "statement", "certainty": "direct", "purposes": ["record", "profile"]}],
+            actor_context=actor_ctx, allowed=None,
+        )
+        assert ctx2["items"][0]["has_existing_overlap"] is True
+        assert ctx2["items"][0]["existing_overlaps"][0]["exact_duplicate"] is True
+
+        # 本人希望・予定変更保存で担当者や生活ルール・訪問状態が自動更新されていない。
+        visit_after = db.execute("SELECT staff_id,status,version FROM visits WHERE visit_id=?", (visit["visit_id"],)).fetchone()
+        assert visit_after["staff_id"] == actor and visit_after["status"] == "planned" and visit_after["version"] == visit["version"]
+    finally:
+        db.close()
+
+
+def test_va41_conflicting_claims_parallel_and_withdrawal_hold(tmp_path):
+    db = kit.connect(tmp_path / "homecare.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        visit = homecare_visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )
+        actor_ctx = {"staff_id": actor, "auth_method": "session"}
+        body = "本人は昨夜飲んだと話した。家族は棚にそのまま残っていたと話した。"
+        aid = _seed_transcript(db, actor, patient, visit["visit_id"], body)
+        split = body.index("。") + 1
+        f_patient = _save_fact(
+            db, actor=actor, actor_ctx=actor_ctx, patient=patient, visit=visit["visit_id"],
+            visit_version=visit["version"], audio_id=aid, body=body, start=0, end=split,
+            speaker="patient", certainty="direct",
+        )
+        f_family = _save_fact(
+            db, actor=actor, actor_ctx=actor_ctx, patient=patient, visit=visit["visit_id"],
+            visit_version=visit["version"], audio_id=aid, body=body, start=split, end=len(body),
+            speaker="family", speaker_name="長女", certainty="reported",
+        )
+
+        cmp_ok = tc.compare_conflicting_claims(
+            db, patient_id=patient, visit_id=visit["visit_id"], fact_ids=[f_patient, f_family],
+            actor_context=actor_ctx, allowed=None,
+        )
+        assert cmp_ok["comparison_state"] == "ready"
+        assert cmp_ok["visible"] is True
+        assert len(cmp_ok["claims"]) == 2
+        assert cmp_ok["auto_winner"] is None
+        assert cmp_ok["recommended_truth"] is None
+        assert cmp_ok["differences"]["speakers_differ"] is True
+        assert cmp_ok["handoff_refs"]["carryover_ref"]["fact_ids"] == sorted([f_patient, f_family])
+        assert cmp_ok["handoff_refs"]["inquiry_ref"]["auto_generated_proposal"] is False
+
+        # 人の判断を追記・冪等再送・改訂できる。
+        with homecare_store.transaction(db):
+            r1 = tc.record_claim_resolution_tx(
+                db, patient_id=patient, visit_id=visit["visit_id"], fact_ids=[f_patient, f_family],
+                decision="different_claim", drug_name="合成薬AA", event_date=DAY,
+                confirm_target="次回訪問時に本人・家族同席で確認", operation_id="op-va41-res-001",
+                actor=actor, actor_context=actor_ctx, allowed=None,
+            )
+            r1_dup = tc.record_claim_resolution_tx(
+                db, patient_id=patient, visit_id=visit["visit_id"], fact_ids=[f_patient, f_family],
+                decision="different_claim", drug_name="合成薬AA", event_date=DAY,
+                confirm_target="次回訪問時に本人・家族同席で確認", operation_id="op-va41-res-001",
+                actor=actor, actor_context=actor_ctx, allowed=None,
+            )
+            r2 = tc.record_claim_resolution_tx(
+                db, patient_id=patient, visit_id=visit["visit_id"], fact_ids=[f_patient, f_family],
+                decision="separate_event", drug_name="合成薬AA", event_date=DAY,
+                operation_id="op-va41-res-002", supersedes=r1["resolution_id"], expected_version=1,
+                actor=actor, actor_context=actor_ctx, allowed=None,
+            )
+        assert r1_dup["idempotent"] is True and r1_dup["resolution_id"] == r1["resolution_id"]
+        assert r2["version"] == 2 and r2["supersedes"] == r1["resolution_id"]
+
+        # 監査に会話本文や薬剤自由文が複製されない。
+        audit_row = db.execute(
+            "SELECT after_json FROM audit_events WHERE kind='pharmacy.transcript.claim_resolution' AND entity_id=?",
+            (r1["resolution_id"],),
+        ).fetchone()
+        assert "合成薬AA" not in audit_row["after_json"]
+        assert "昨夜飲んだ" not in audit_row["after_json"]
+
+        # 片方を撤回すると、残った片方だけを事実表示せず非表示・保留とする。
+        orig = dict(db.execute("SELECT * FROM pharmacy_hearing_facts WHERE fact_id=?", (f_family,)).fetchone())
+        w_key = hashlib.sha256(f"withdraw-{f_family}".encode()).hexdigest()
+        with homecare_store.transaction(db):
+            db.execute(
+                "INSERT INTO pharmacy_hearing_facts("
+                "patient_id,visit_id,visit_date,visit_version,source_kind,source_id,source_version,field,"
+                "start,end,source_digest,speaker,speaker_name,subject,subject_name,kind,certainty,"
+                "observed_on,starts_on,ends_on,purposes,actor,created_at,supersedes,supplements,"
+                "version,withdrawn,reason,identity_key"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    orig["patient_id"], orig["visit_id"], orig["visit_date"], orig["visit_version"],
+                    orig["source_kind"], orig["source_id"], orig["source_version"], orig["field"],
+                    orig["start"], orig["end"], orig["source_digest"], orig["speaker"], orig["speaker_name"],
+                    orig["subject"], orig["subject_name"], orig["kind"], orig["certainty"],
+                    orig["observed_on"], orig["starts_on"], orig["ends_on"], orig["purposes"],
+                    actor, time.time(), f_family, None, 2, 1, "誤引用のため撤回", w_key,
+                ),
+            )
+
+        cmp_held = tc.compare_conflicting_claims(
+            db, patient_id=patient, visit_id=visit["visit_id"], fact_ids=[f_patient, f_family],
+            actor_context=actor_ctx, allowed=None,
+        )
+        assert cmp_held["comparison_state"] == "held"
+        assert cmp_held["visible"] is False
+        assert cmp_held["claims"] == []
+        assert cmp_held["handoff_refs"]["inquiry_ref"] is None
+
+        # 保留状態で same_event 等の確定判断は拒否される。
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            with homecare_store.transaction(db):
+                tc.record_claim_resolution_tx(
+                    db, patient_id=patient, visit_id=visit["visit_id"], fact_ids=[f_patient, f_family],
+                    decision="same_event", operation_id="op-va41-res-held-fail",
+                    actor=actor, actor_context=actor_ctx, allowed=None,
+                )
+    finally:
+        db.close()
+
+
+def test_va42_leftover_claim_prescription_separation_and_ambiguity(tmp_path):
+    db = kit.connect(tmp_path / "homecare.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        visit = homecare_visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )
+        actor_ctx = {"staff_id": actor, "auth_method": "session"}
+
+        # 訪問日時点の処方（同薬別規格 + 一包化）と、訪問日「後」の処方を作成する。
+        rx_at_visit = _create_rx(
+            db, actor, patient, "2026-12-01",
+            [
+                _line("合成薬AA 5mg", code="690000001", one_pack=True, rp_no=1),
+                _line("合成薬AA 10mg", code="690000002", rp_no=2),
+            ],
+        )
+        rx_future = _create_rx(
+            db, actor, patient, NEXT_DAY,
+            [_line("合成薬AA 5mg", code="690000001", rp_no=1)],
+        )
+        # 職員の現認残薬を1件保存（申告とは完全に分離されることを確認）。
+        with homecare_store.transaction(db):
+            residuals.write_tx(
+                db, "residual.save",
+                {"values": {"patient_id": patient, "visit_id": visit["visit_id"], "drug_name": "合成薬AA 5mg",
+                            "code_system": "mhlw_medicine", "drug_code": "690000001", "quantity": 3, "unit": "錠", "storage": "居間ボックス"}},
+                actor=actor,
+            )
+
+        body = "合成薬AAが古い袋に5包くらい余っています。家族が保管している分もあるかも。"
+        aid = _seed_transcript(db, actor, patient, visit["visit_id"], body)
+        fid = _save_fact(
+            db, actor=actor, actor_ctx=actor_ctx, patient=patient, visit=visit["visit_id"],
+            visit_version=visit["version"], audio_id=aid, body=body, speaker="family", speaker_name="長男",
+        )
+
+        link = tc.link_leftover_claim_to_prescription(
+            db, patient_id=patient, visit_id=visit["visit_id"], fact_id=fid,
+            storage_location="", actor_context=actor_ctx, allowed=None,
+        )
+        # 当時処方のみが含まれ、訪問日後の処方は含まれない。
+        rx_ids_returned = [r["prescription_id"] for r in link["prescriptions_at_visit"]]
+        assert rx_at_visit["prescription_id"] in rx_ids_returned
+        assert rx_future["prescription_id"] not in rx_ids_returned
+
+        assert link["target_status"] == "undetermined"
+        for expected_reason in (
+            "same_drug_different_strength",
+            "one_pack",
+            "pack_unit_unconvertible",
+            "old_bag_or_reserve",
+            "family_managed",
+            "storage_unconfirmed",
+        ):
+            assert expected_reason in link["ambiguity_reasons"]
+
+        # 包数からの逆算なし・残数/処方の自動変更なし・申告と職員現認の分離。
+        assert link["pack_conversion_performed"] is False
+        assert link["derived_tablets"] is None
+        assert link["derived_days"] is None
+        assert link["residual_modified"] is False
+        assert link["prescription_modified"] is False
+        assert link["speaker_claim"]["is_staff_verified"] is False
+        assert link["staff_verified"]["derived_from_claim"] is False
+        assert link["staff_verified"]["residual_items"][0]["quantity"] == 3
+        assert link["carryover_ref"] is not None and link["carryover_ref"]["unconfirmed_storage"] is True
+
+        # 残薬明細が申告によって書き換わっていないこと。
+        qty_now = db.execute(
+            "SELECT quantity FROM pharmacy_residual_items WHERE patient_id=? AND visit_id=?",
+            (patient, visit["visit_id"]),
+        ).fetchone()["quantity"]
+        assert qty_now == 3
+
+        # 訪問日より後の処方を明示指定すると拒否される。
+        with pytest.raises(ValueError, match="invalid_fields"):
+            tc.link_leftover_claim_to_prescription(
+                db, patient_id=patient, visit_id=visit["visit_id"], fact_id=fid,
+                prescription_id=rx_future["prescription_id"], actor_context=actor_ctx, allowed=None,
+            )
+    finally:
+        db.close()
+
+
+def test_va43_night_prn_timeline_repost_exclusion_and_no_auto_judgment(tmp_path):
+    db = kit.connect(tmp_path / "homecare.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        visit = homecare_visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )
+        actor_ctx = {"staff_id": actor, "auth_method": "session"}
+        _create_rx(
+            db, actor, patient, "2026-12-01",
+            [_line("合成頓用BB 5mg", code="690000010", usage="不眠時1回1錠", line_kind="prn", times=10, rp_no=1)],
+        )
+
+        body = (
+            "枕元に頓用を準備しておいた。"
+            "午前2時頃に不眠で合成頓用BBを1錠飲んだ。"
+            "家族からも午前2時に飲んだと同じ話があった。"
+            "明け方にも飲んだかもしれないが同じ回か不明。"
+            "1回目の後は30分で入眠した。"
+            "別の夜は効きが弱く朝まで眠れなかった。"
+        )
+        aid = _seed_transcript(db, actor, patient, visit["visit_id"], body)
+        sentences = [s + "。" for s in body.split("。") if s]
+        spans = []
+        pos = 0
+        for s in sentences:
+            spans.append((pos, pos + len(s)))
+            pos += len(s)
+
+        fids = [
+            _save_fact(
+                db, actor=actor, actor_ctx=actor_ctx, patient=patient, visit=visit["visit_id"],
+                visit_version=visit["version"], audio_id=aid, body=body, start=a, end=b,
+                speaker="family" if i == 2 else "patient",
+                certainty="reported" if i == 2 else "direct",
+            )
+            for i, (a, b) in enumerate(spans)
+        ]
+
+        with homecare_store.transaction(db):
+            tc.record_night_link_tx(
+                db, patient_id=patient, visit_id=visit["visit_id"], fact_id=fids[0],
+                category="preparation", link_state="linked", event_key="night-1",
+                drug_name="合成頓用BB", event_time_text="22:00", time_certainty="exact",
+                operation_id="op-va43-prep-001", actor=actor, actor_context=actor_ctx, allowed=None,
+            )
+            l_use = tc.record_night_link_tx(
+                db, patient_id=patient, visit_id=visit["visit_id"], fact_id=fids[1],
+                category="usage_report", link_state="linked", event_key="night-1",
+                drug_name="合成頓用BB", event_time_text="02:00頃", time_certainty="approximate",
+                operation_id="op-va43-use-001", actor=actor, actor_context=actor_ctx, allowed=None,
+            )
+            # 同一 operation_id の再送は冪等。
+            l_use_dup = tc.record_night_link_tx(
+                db, patient_id=patient, visit_id=visit["visit_id"], fact_id=fids[1],
+                category="usage_report", link_state="linked", event_key="night-1",
+                drug_name="合成頓用BB", event_time_text="02:00頃", time_certainty="approximate",
+                operation_id="op-va43-use-001", actor=actor, actor_context=actor_ctx, allowed=None,
+            )
+            # 家族の再掲は link_state='repost' -> 実使用回数へ加算しない。
+            tc.record_night_link_tx(
+                db, patient_id=patient, visit_id=visit["visit_id"], fact_id=fids[2],
+                category="usage_report", link_state="repost", event_key="night-1",
+                drug_name="合成頓用BB", event_time_text="02:00頃", time_certainty="approximate",
+                operation_id="op-va43-repost-001", actor=actor, actor_context=actor_ctx, allowed=None,
+            )
+            # 同一回か不明な報告は link_state='deferred' -> 実使用回数へ加算しない。
+            tc.record_night_link_tx(
+                db, patient_id=patient, visit_id=visit["visit_id"], fact_id=fids[3],
+                category="usage_report", link_state="deferred", event_key="",
+                drug_name="合成頓用BB", event_time_text="", time_certainty="unknown",
+                hold_reason="午前2時と同一回か不明のため保留",
+                operation_id="op-va43-defer-001", actor=actor, actor_context=actor_ctx, allowed=None,
+            )
+            # 複数回の評価を個別に記録（1つにまとめない）。
+            tc.record_night_link_tx(
+                db, patient_id=patient, visit_id=visit["visit_id"], fact_id=fids[4],
+                category="evaluation", link_state="linked", event_key="night-1",
+                drug_name="合成頓用BB", event_time_text="02:30", time_certainty="approximate",
+                operation_id="op-va43-eval-001", actor=actor, actor_context=actor_ctx, allowed=None,
+            )
+            tc.record_night_link_tx(
+                db, patient_id=patient, visit_id=visit["visit_id"], fact_id=fids[5],
+                category="evaluation", link_state="linked", event_key="night-2",
+                drug_name="合成頓用BB", event_time_text="06:00", time_certainty="approximate",
+                operation_id="op-va43-eval-002", actor=actor, actor_context=actor_ctx, allowed=None,
+            )
+
+        assert l_use_dup["idempotent"] is True and l_use_dup["link_id"] == l_use["link_id"]
+
+        tl = tc.reconcile_night_prn_timeline(
+            db, patient_id=patient, visit_id=visit["visit_id"], fact_ids=fids,
+            actor_context=actor_ctx, allowed=None,
+        )
+        # 再掲・保留は実使用回数に加算されず 1 回のみ。
+        assert tl["usage_summary"]["reported_usage_count"] == 1
+        assert tl["usage_summary"]["repost_count"] == 1
+        assert tl["usage_summary"]["deferred_count"] == 1
+        assert tl["usage_summary"]["repost_excluded_from_count"] is True
+        assert tl["usage_summary"]["deferred_excluded_from_count"] is True
+
+        # 複数回の反応は個別に 2 件保持され、1つにまとめない。
+        assert tl["evaluations_merged"] is False
+        assert len(tl["evaluations"]) == 2
+        assert {ev["event_key"] for ev in tl["evaluations"]} == {"night-1", "night-2"}
+
+        # 実施・因果・投与可否・次回量・緊急性の自動判定と緊急連絡利用は禁止。
+        assert all(v is None for v in tl["auto_judgments"].values())
+        assert tl["emergency_contact_triggered"] is False
+        assert tl["post_recording_emergency_use_allowed"] is False
+
+        # 監査に会話本文・薬剤自由文が含まれない。
+        for row in db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.transcript.night_link'"):
+            assert "合成頓用BB" not in row["after_json"]
+            assert "入眠" not in row["after_json"]
+    finally:
+        db.close()
+
+
+def test_auth_and_scope_fail_closed(tmp_path):
+    db = kit.connect(tmp_path / "homecare.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        visit = homecare_visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )
+        body = "合成の発言です。"
+        aid = _seed_transcript(db, actor, patient, visit["visit_id"], body)
+
+        with pytest.raises(ValueError, match="auth_required"):
+            tc.prepare_transcript_usage_context(
+                db, patient_id=patient, visit_id=visit["visit_id"], audio_id=aid, transcript_version=1,
+                segment_n=0, selections=[{"start": 0, "end": 4}], actor_context={}, allowed=None,
+            )
+
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            tc.prepare_transcript_usage_context(
+                db, patient_id=patient, visit_id=visit["visit_id"], audio_id=aid, transcript_version=1,
+                segment_n=0, selections=[{"start": 0, "end": 4}],
+                actor_context={"staff_id": actor, "auth_method": "session"}, allowed=set(),
+            )
+    finally:
+        db.close()
