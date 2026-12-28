@@ -130,31 +130,33 @@ def _line_schedule(inst, slots, *, shared):
     return {**inst, "value": value}
 
 
-def _display_bounds(line, inst):
-    """Limit a reference to this line's stages. Placeholders keep numbers, never dates."""
-    value = inst["value"]
-    steps = []
-    if value["pattern"] == "titration":
-        steps = [step for step in value.get("steps", ()) if not step.get("not_applicable")]
-        if not steps:
-            return None
-        inst = {**inst, "value": {**value, "steps": steps}}
-    start, detail = pharmacy_expected._schedule_dates(line, inst)
+def _display_bounds(line, original, value):
+    """Intersect the instruction's own period with this line's applicable stages."""
+    # Calendar days run from the original start, possibly supplied by a hidden step.
+    # Neither the first visible step nor a longer sibling instruction can move that end.
+    start, detail = pharmacy_expected._schedule_dates(line, original)
     if not start or not detail:
         return None
     end = detail["end"].isoformat()
-    # Even an explicit parent window can include stages for other drugs.
-    if steps and all(step.get("starts_on") for step in steps):
+    bounds = {"start": start, "end": end}
+    if value["pattern"] != "titration":
+        return bounds
+    steps = [step for step in value.get("steps", ()) if not step.get("not_applicable")]
+    if not steps:
+        return None
+    if all(step.get("starts_on") for step in steps):
         start = max(start, min(step["starts_on"] for step in steps))
-    if steps and all(step.get("ends_on") for step in steps):
+    if all(step.get("ends_on") for step in steps):
         end = min(end, max(step["ends_on"] for step in steps))
-    return {"start": start, "end": end} if start <= end else None
+    # Keep the parent limit even for inconsistent dates. A disjoint step has no days
+    # inside it and must not fall back to the wider period of the entire line.
+    return {"start": start, "end": end} if start <= end else bounds
 
 
 def _schedule_display(schedules, *, bounded_line):
     """Keep the instruction's own dates, quantities and timing order. Never assign dates to undated steps."""
     entries = []
-    for inst in schedules:
+    for original, inst in schedules:
         entry = {key: inst[key] for key in ("status", "starts_on", "ends_on", "timings") if key in inst}
         val = inst.get("value")
         if inst.get("status") == "confirmed" and isinstance(val, dict):
@@ -168,7 +170,7 @@ def _schedule_display(schedules, *, bounded_line):
             # bounds apart from the dates entered on the instruction or on its individual steps.
             if (bounded_line and val["pattern"] not in ("daily", "specific_dates")
                     and (val["pattern"] == "titration" or not (inst.get("starts_on") and inst.get("ends_on")))):
-                if bounds := _display_bounds(bounded_line, inst):
+                if bounds := _display_bounds(bounded_line, original, val):
                     entry["bounds"] = bounds
         entries.append(entry)
     return entries
@@ -180,12 +182,12 @@ def _daily_periods(line, schedules, slots):
 
     periods = []
     uncovered = set(slots)
-    for inst in schedules:
+    for original, inst in schedules:
         if inst.get("status") != "confirmed":
             continue
         uncovered.difference_update(inst.get("timings") or slots)
         if inst["value"]["pattern"] == "daily":
-            start, detail = pharmacy_expected._schedule_dates(line, inst)
+            start, detail = pharmacy_expected._schedule_dates(line, original)
             if start and detail:
                 dose = {key: inst["value"][key] for key in ("quantity", "per_day", "quantity_unknown", "per_day_unknown")
                         if key in inst["value"]}
@@ -225,7 +227,7 @@ def _item(line, header, target_counts):
         timed = any(s.get("timings") or (isinstance(s.get("value"), dict) and s["value"].get("steps"))
                     for s in schedules)
         slots = pharmacy_expected.line_timings(line) if timed else []
-        applicable = [projected for inst in schedules
+        applicable = [(inst, projected) for inst in schedules
                       if (projected := _line_schedule(inst, slots, shared=target_counts[id(inst)] > 1)) is not None]
         if applicable:
             item["schedules"] = _schedule_display(applicable, bounded_line=line if found.get("non_daily") else None)

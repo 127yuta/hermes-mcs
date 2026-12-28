@@ -219,6 +219,52 @@ class TimelineSchedule(TestCase):
         self.assertEqual([(i["start"], i["end"]) for i in (morning, evening)], [("2028-02-28", "2028-03-06")] * 2)
         self.assertEqual(expected.expected_next(self.db, self.patient), "2028-03-07")
 
+    def test_calendar_days_belong_to_the_original_instruction_even_if_another_timing_runs_longer(self):
+        taper = _schedule(None, pattern="titration", timings=["morning", "evening"])
+        early = _step("2", "morning", starts_on="2028-02-28", ends_on=LEAP)
+        late = _step("0.5", "evening", starts_on=LATER)
+        taper["value"].update(direction="decrease", calendar_days=8, steps=[early, late])
+        daily = _schedule("specified_date", starts_on="2028-03-01", ends_on="2028-03-12", timings=["noon"],
+                          target={"scope": "line", "number": 3})
+        daily["value"].update(per_day=1, quantity=_step("1.25", "noon")["quantity"])
+        self.save([taper, daily], line(days=2, per_day=1, timings=["morning"]),
+                  line("合成薬B", 2, drug_code="690000002", days=3, per_day=1, timings=["evening"]),
+                  line("合成薬C", 3, drug_code="690000003", days=12, amount="2", per_day=2, timings=["noon", "evening"]))
+        data = timeline.timeline(self.db, self.patient, start="2028-02-01", end="2028-03-31", today="2028-03-07")
+        items = {i["position"]: i for row in data["rows"] for i in row["items"]}
+        original = next(inst for inst in data["prescriptions"][0]["instructions"] if inst["value"]["pattern"] == "titration")
+        self.assertEqual(original["value"], taper["value"])
+        self.assertEqual([items[n]["end"] for n in (1, 2, 3)], ["2028-03-06", "2028-03-06", "2028-03-12"])
+        first, = items[1]["schedules"]
+        self.assertEqual(first["bounds"], {"start": "2028-02-28", "end": LEAP})
+        self.assertEqual(first["steps"], [early, {"not_applicable": True}])
+        for pos in (2, 3):
+            rule = next(s for s in items[pos]["schedules"] if s["pattern"] == "titration")
+            self.assertEqual(rule["bounds"], {"start": LATER, "end": "2028-03-06"})
+            self.assertEqual(rule["steps"], [{"not_applicable": True}, late])
+            self.assertNotIn("ends_on", rule)
+            self.assertEqual(rule["calendar_days"], 8)
+        self.assertEqual(items[2]["display_start"], LATER)
+        self.assertEqual(items[3]["display_start"], "2028-03-01")
+        period, = items[3]["daily_periods"]
+        self.assertEqual(period, {"start": "2028-03-01", "end": "2028-03-12", "timings": ["noon"],
+                                  "quantity": daily["value"]["quantity"], "per_day": 1})
+        self.assertEqual(expected.expected_next(self.db, self.patient), "2028-03-13")
+
+    def test_a_step_outside_its_parent_cannot_borrow_a_sibling_end(self):
+        taper = _schedule(None, pattern="titration", timings=["morning", "evening"])
+        taper["value"].update(calendar_days=8, steps=[
+            _step("2", "morning", starts_on="2028-02-28", ends_on=LEAP),
+            _step("0.5", "evening", starts_on="2028-03-09")])
+        daily = _schedule("specified_date", starts_on=LEAP, ends_on="2028-03-12", timings=["noon"])
+        self.save([daily, taper], line(days=12, amount="2", per_day=2, timings=["noon", "evening"]))
+        item, = self.read()[0]["items"]
+        rule = next(s for s in item["schedules"] if s["pattern"] == "titration")
+        self.assertEqual(item["end"], "2028-03-12")
+        self.assertEqual(rule["bounds"]["end"], "2028-03-06")
+        self.assertEqual(rule["steps"], [{"not_applicable": True}, taper["value"]["steps"][1]])
+        self.assertNotIn("ends_on", rule["steps"][1])
+
     def test_a_future_step_uses_the_issue_day_lane_even_when_a_sibling_step_is_in_view(self):
         taper = _schedule(None, pattern="titration", timings=["morning", "evening"])
         taper["value"]["steps"] = [_step("2", "morning", starts_on="2028-02-28", ends_on=LEAP),

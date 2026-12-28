@@ -85,11 +85,12 @@ function dtScheduleText(item) {
     const {dose_days, ...value} = s;
     const projected = s.steps?.some(step => step.not_applicable || step.quantity_unknown || step.per_day_unknown);
     if (projected) delete value.steps;
-    const shared = s.steps?.some(step => step.not_applicable) && (s.starts_on || s.ends_on);
+    const shared = s.steps?.some(step => step.not_applicable) && (s.starts_on || s.ends_on || s.calendar_days);
+    if (shared) delete value.calendar_days;
     const period = shared ? {} : {starts_on: s.starts_on, ends_on: s.ends_on};
     lines.push(rxInstructionSummary({kind: "schedule", status: s.status, ...period, timings: s.timings, value}, {}));
     if (shared) lines.push(rxInstructionLine(s.starts_on && "全段階の適用開始 " + s.starts_on,
-      s.ends_on && "全段階の適用終了 " + s.ends_on));
+      s.ends_on && "全段階の適用終了 " + s.ends_on, s.calendar_days && "全段階の暦日数 " + s.calendar_days + "日"));
     const note = dtDoseNote(s);
     if (note) lines.push(note);
     if (projected) {
@@ -116,15 +117,21 @@ function dtDisplayItems(view, item) {
   if (item.mark !== "period" || !dtVaries(item) || dtLater(view, item)) return [item];
   const ranges = [], references = [];
   const add = (start, end, text) => {
-    if (!start || !end || start > end || item.start > start || end > item.end) return false;
-    ranges.push({start, end, text});
-    return true;
+    if (start && end && item.start <= start && start <= end && end <= item.end) ranges.push({start, end, text});
   };
-  const reference = (s, step = {}) => {
-    const start = step.starts_on || s.bounds?.start || s.starts_on || item.start;
-    const end = step.ends_on || s.bounds?.end || s.ends_on || item.end;
+  const addInstruction = (s, step = {}) => {
+    // All limits apply. In particular, a partial step cannot extend the instruction
+    // to the end of a different timing on the same line.
+    const start = [item.start, s.starts_on, s.bounds?.start, step.starts_on].filter(Boolean).sort().at(-1);
+    const end = [item.end, s.ends_on, s.bounds?.end, step.ends_on].filter(Boolean).sort()[0];
+    if (start > end || start > view.to || end < view.from) return;
+    // Only a complete recorded step inside those limits establishes a dosing span.
+    if (step.starts_on === start && step.ends_on === end) {
+      add(start, end, rxInstructionLine(!step.timings?.length && rxTimings(s.timings), step.label));
+      return;
+    }
     const instructionOnly = step.timings?.length ? {...s, timings: step.timings} : s;
-    if (start <= end && start <= view.to && end >= view.from) references.push({...item, start, end, instructionOnly});
+    references.push({...item, start, end, instructionOnly});
   };
   for (const s of item.schedules) {
     if (s.status !== "confirmed" || s.pattern === "daily") continue;
@@ -140,17 +147,14 @@ function dtDisplayItems(view, item) {
         // span, nor should a dated sibling extend that reference into a gap.
         let needsReference = false;
         for (const step of visible) {
-          if (step.starts_on && step.ends_on) {
-            const text = rxInstructionLine(!step.timings?.length && rxTimings(s.timings), step.label);
-            if (!add(step.starts_on, step.ends_on, text)) needsReference = true;
-          } else if (step.starts_on || step.ends_on) reference(s, step);
+          if (step.starts_on || step.ends_on) addInstruction(s, step);
           else needsReference = true;
         }
         if (!needsReference) continue;
       }
     }
     // A second timing can remain unresolved even on a day with a recorded dose.
-    reference(s);
+    addInstruction(s);
   }
   for (const daily of item.daily_periods || []) add(daily.start, daily.end, dtDailyText(daily));
   // Overlapping timings share a press target on the line's lane. Keep their own labels and bounds
