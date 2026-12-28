@@ -167,6 +167,41 @@ def test_fingerprint_distinguishes_quantization_and_excludes_display_name_and_ti
     assert str(tmp_path) not in public_text
 
 
+@pytest.mark.parametrize(("method", "expected", "mismatch"), [
+    ("qwen3_asr_1_7b_mlx_fp16", "fp16", "q4"),
+    ("qwen3_asr_1_7b_mlx_8bit", "int8_mlx", "fp16"),
+    ("qwen3_asr_0_6b_mlx", "fp16", "int8_mlx"),
+])
+def test_fixed_asr_candidates_require_the_adapters_quantization(tmp_path, method, expected, mismatch):
+    entry = _make_entry(tmp_path, asr_method=method, quantization=expected,
+                        weights_bytes=f"synth-asr-weights-{expected}".encode())
+    wrong = {**entry, "entry_id": "wrong", "asr": {**entry["asr"], "quantization": mismatch}}
+    _write_registry(tmp_path, [entry, wrong])
+    good, bad = reg.inspect(tmp_path, macos_version="15.0", arch="arm64").candidates
+    assert good.status == reg.STATUS_AVAILABLE
+    assert bad.status == reg.STATUS_UNAVAILABLE and bad.reasons == ("invalid_quantization",)
+
+
+@pytest.mark.parametrize(("step", "duration", "profile"), [
+    (0.2, 1.0, "fluidaudio_standard"),
+    (0.1, 0.0, "fluidaudio_short_turn"),
+    (0.1, 0.5, None),
+])
+def test_fluid_audio_requires_offline_and_preserved_overlap(step, duration, profile):
+    thresholds = {"step_ratio": step, "min_duration_s": duration}
+    raw = {"method": "fluidaudio_diarizer", "runtime_version": "1.0", "thresholds": thresholds}
+    for options in ({}, {"mode": "offline", "preserve_overlap": True}):
+        normalized, error = reg._normalize_diarizer({**raw, "thresholds": {**thresholds, **options}})
+        assert not error
+        assert reg.diarizer_profile(normalized) == profile
+        assert reg.diarizer_profile(normalized, allow_custom=True) == (profile or "fluidaudio_diarizer")
+    for invalid in ({"mode": "streaming"}, {"preserve_overlap": False}, {"preserve_overlap": 1}):
+        for bad in ({**raw, **invalid}, {**raw, "thresholds": {**thresholds, **invalid}}):
+            assert reg._normalize_diarizer(bad) == (None, "invalid_diarizer_thresholds")
+            assert reg.diarizer_profile(bad) is None
+            assert reg.diarizer_profile(bad, allow_custom=True) is None
+
+
 @pytest.mark.parametrize("role", [None, "asr_engine", "aligner_engine", "python_runtime"])
 def test_a_weight_or_another_stages_executable_cannot_start_a_missing_engine(tmp_path, role):
     entry = _make_entry(tmp_path, diarizer_method="fluidaudio_diarizer")

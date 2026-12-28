@@ -67,15 +67,37 @@ DIARIZER_PROFILE_SPECS: dict[str, tuple[str, dict[str, float]]] = {
 }
 
 
-def diarizer_profile(diarizer: dict[str, Any]) -> str | None:
-    """台帳の方式と設定値に合う比較用の測定名。個別設定には測定名を割り当てない。"""
+def asr_quantization_matches(asr: dict[str, Any]) -> bool:
+    """方式名で認識候補が決まる場合に、アダプターが使う量子化と照合する。"""
+    # アダプターも台帳を参照するため、初期化後に候補定義を読む。
+    from homecare_audio_asr import ASR_CANDIDATE_SPECS
+
+    spec = ASR_CANDIDATE_SPECS.get(asr.get("method"))
+    return spec is None or asr.get("quantization") == spec.quantization
+
+
+def _supports_diarizer_settings(diarizer: dict[str, Any]) -> bool:
+    """FluidAudio は録音終了後に処理し、発話の重なりを保持する構成だけを扱う。"""
+    if diarizer.get("method") != "fluidaudio_diarizer":
+        return True
+    # 方式の直下に指定された場合も、正規化で矛盾する設定を消さない。
+    return all(
+        settings.get("mode", "offline") == "offline" and settings.get("preserve_overlap", True) is True
+        for settings in (diarizer, diarizer.get("thresholds") or {})
+    )
+
+
+def diarizer_profile(diarizer: dict[str, Any], *, allow_custom: bool = False) -> str | None:
+    """設定に合う測定名を返す。構成指紋を指定した比較では個別設定の方式名も使える。"""
+    if not _supports_diarizer_settings(diarizer):
+        return None
     thresholds = diarizer.get("thresholds") or {}
     for name, (method, expected) in DIARIZER_PROFILE_SPECS.items():
         if diarizer.get("method") == method and all(
             type(thresholds.get(key)) in (int, float) and thresholds[key] == value for key, value in expected.items()
         ):
             return name
-    return None
+    return diarizer.get("method") if allow_custom else None
 
 
 FORBIDDEN_KEYS = frozenset({
@@ -285,7 +307,7 @@ def _normalize_asr(raw: Any) -> tuple[dict[str, Any] | None, str | None]:
     quantization = raw.get("quantization")
     if type(runtime_version) is not str or not _TOKEN_NAME.fullmatch(runtime_version):
         return None, "invalid_runtime_version"
-    if type(quantization) is not str or not _TOKEN_NAME.fullmatch(quantization):
+    if type(quantization) is not str or not _TOKEN_NAME.fullmatch(quantization) or not asr_quantization_matches(raw):
         return None, "invalid_quantization"
     seg, err = _normalize_scalar_map(raw.get("segmentation"), field_name="segmentation")
     if err:
@@ -353,6 +375,8 @@ def _normalize_diarizer(raw: Any) -> tuple[dict[str, Any] | None, str | None]:
     thr, err = _normalize_scalar_map(raw.get("thresholds"), field_name="diarizer_thresholds")
     if err:
         return None, err
+    if not _supports_diarizer_settings(raw):
+        return None, "invalid_diarizer_thresholds"
     return {
         "method": method,
         "runtime_version": runtime_version,

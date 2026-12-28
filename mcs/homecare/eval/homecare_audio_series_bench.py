@@ -925,6 +925,7 @@ def build_default_runners(
     def _matches_asr(cand, plan: dict[str, Any]) -> bool:
         return (
             plan.get("asr_profile", "baseline_asr") in ("baseline_asr", cand.asr.get("method"))
+            and audio_registry.asr_quantization_matches(cand.asr)
             and plan.get("aligner_profile", "baseline_aligner") in ("baseline_aligner", cand.aligner.get("method", "none"))
         )
 
@@ -939,7 +940,7 @@ def build_default_runners(
             # 台帳から作った個別設定は方式名と指紋で識別する。標準候補の名前で別設定を測定しない。
             return next((
                 cand for cand in available if cand.config_digest == digest
-                and (audio_registry.diarizer_profile(cand.diarizer) or cand.diarizer["method"]) == plan["diarizer_profile"]
+                and audio_registry.diarizer_profile(cand.diarizer, allow_custom=True) == plan["diarizer_profile"]
             ), None)
         matches = [
             cand for cand in available

@@ -1125,7 +1125,8 @@ def test_default_benchmarks_and_baseline_use_registered_asr_and_aligner(tmp_path
 
     def entry(name, *, recognize=method, align=aligner, diarize="none"):
         return _make_entry(tmp_path, entry_id=name, generation_id=name, asr_method=recognize,
-                           quantization="fp16", aligner_method=align, diarizer_method=diarize)
+                           quantization="fp16", weights_bytes=b"synth-asr-weights-fp16",
+                           aligner_method=align, diarizer_method=diarize)
 
     short = entry("short", diarize="fluidaudio_diarizer")
     short["diarizer"]["thresholds"] = {"step_ratio": 0.1, "min_duration_s": 0.0}
@@ -1172,6 +1173,22 @@ def test_default_benchmarks_and_baseline_use_registered_asr_and_aligner(tmp_path
     used.clear()
     conflict = {**swap, "config_digest": installed.candidates[0].config_digest}
     assert measure({**ctx, "candidate": conflict, "mode": bench.MODE_END_TO_END})["error_code"] == "not_available"
+    assert used == []
+
+    # 過去の台帳が利用可とした構成でも、方式名と設定の矛盾を指紋で見逃さない。
+    matching, short_turn = installed.candidates[2:]
+    for bad in ({"mode": "streaming"}, {"preserve_overlap": False}):
+        with monkeypatch.context() as patch:
+            thresholds = short_turn.diarizer["thresholds"]
+            patch.setitem(short_turn.diarizer, "thresholds", {**thresholds, **bad})
+            custom = {**combo, "config_digest": short_turn.config_digest, "diarizer_profile": "fluidaudio_diarizer"}
+            for invalid in (combo, custom):
+                assert measure({**ctx, "candidate": invalid, "mode": bench.MODE_END_TO_END})["error_code"] == "not_available"
+    for candidate in (matching, short_turn):
+        monkeypatch.setitem(candidate.asr, "quantization", "q4")
+    assert baseline({**ctx, "baseline_asr": profiles}) == {"ok": False, "error_code": "not_available"}
+    for invalid in (swap, {**swap, "config_digest": matching.config_digest}):
+        assert measure({**ctx, "candidate": invalid, "mode": bench.MODE_END_TO_END})["error_code"] == "not_available"
     assert used == []
 
 
