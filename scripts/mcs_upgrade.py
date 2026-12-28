@@ -216,10 +216,11 @@ def _run_git(args, timeout, run, env):
             raise subprocess.TimeoutExpired(args, timeout)
         return budget
 
-    origin = run(["remote", "get-url", "origin"], min(timeout, LOCAL_TIMEOUT_S), env)
+    lookup = ["remote", "get-url", "origin"]
+    origin = run(lookup, min(timeout, LOCAL_TIMEOUT_S), env)
     if origin.returncode:
         # A failed lookup is never a partial fetch, even when moved tags are tolerated.
-        raise subprocess.CalledProcessError(origin.returncode, args)
+        raise subprocess.CalledProcessError(origin.returncode, lookup)
     _, target = _github_origin(origin.stdout)
     url = origin.stdout.removesuffix("\n") if target == "origin" else target
     if url.lower().startswith(("https://", "http://")):

@@ -85,10 +85,11 @@ def _run_git(args, timeout, run, env):
             raise subprocess.TimeoutExpired(args, timeout)
         return budget
 
-    origin = run(["remote", "get-url", "origin"], min(timeout, LOCAL_TIMEOUT_S), env)
+    lookup = ["remote", "get-url", "origin"]
+    origin = run(lookup, min(timeout, LOCAL_TIMEOUT_S), env)
     if origin.returncode:
         # A failed lookup is never a partial fetch, even when moved tags are tolerated.
-        raise subprocess.CalledProcessError(origin.returncode, args)
+        raise subprocess.CalledProcessError(origin.returncode, lookup)
     _, target = _github_origin(origin.stdout)
     url = origin.stdout.removesuffix("\n") if target == "origin" else target
     if url.lower().startswith(("https://", "http://")):
@@ -123,10 +124,12 @@ def git(args: list[str], timeout: int = LOCAL_TIMEOUT_S, *,
         if result.returncode != 0:
             result.stderr = f"exit={result.returncode}"
         return result
-    # _run_git raises CalledProcessError only for the local origin lookup. A remote
-    # command that ran (including a partial fetch) returns its completed process.
-    except (UnverifiedOrigin, subprocess.CalledProcessError):
+    except UnverifiedOrigin:
         raise DiscoveryError(f"git_failed: {args[0]} (origin_unverified)") from None
+    except subprocess.CalledProcessError as e:
+        if e.cmd == ["remote", "get-url", "origin"]:
+            raise DiscoveryError(f"git_failed: {args[0]} (origin_unverified)") from None
+        raise DiscoveryError(f"git_failed: {args[0]} (exit={e.returncode})") from None
     except subprocess.TimeoutExpired as e:
         raise DiscoveryError("git_timeout: " + " ".join(args[:1])) from e
     except OSError as e:

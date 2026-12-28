@@ -136,7 +136,7 @@ def test_apply_unreachable_origin_keeps_receipt_and_attempts(updater, tmp_path, 
     ("lookup", True, "git_failed: fetch (origin_unverified)"),
     ("probe", False, None),
     ("probe", True, "git_failed: fetch (origin_unverified)"),
-    ("fetch", False, "git_failed: fetch (exit=128)"),
+    ("fetch_raised", False, "git_failed: fetch (exit=128)"),
     ("partial", False, "git_failed: rev-parse (exit=128)"),
 ])
 def test_apply_rechecks_origin_after_the_approved_tag_matches(updater, monkeypatch, capsys, failure, reserved, detail):
@@ -164,7 +164,9 @@ def test_apply_rechecks_origin_after_the_approved_tag_matches(updater, monkeypat
             return subprocess.CompletedProcess(argv, 0, f"{sha}\trefs/tags/{tag}\n", "")
         if command == probe and (failure != "probe" or remote not in calls):
             return subprocess.CompletedProcess(argv, 0, target + "\n", "")
-        if command == fetch and failure == "fetch":
+        # Keep an exceptional runner failure distinct from the normal nonzero
+        # CompletedProcess below (partial fetch, followed by rev-parse).
+        if command == fetch and failure == "fetch_raised":
             raise subprocess.CalledProcessError(128, argv, stderr="CANARY")
         return subprocess.CompletedProcess(argv, 128, "", "CANARY")
 
@@ -175,7 +177,7 @@ def test_apply_rechecks_origin_after_the_approved_tag_matches(updater, monkeypat
     expected = [lookup, probe, remote, lookup]
     if failure != "lookup":
         expected.append(probe)
-    if failure in ("fetch", "partial"):
+    if failure in ("fetch_raised", "partial"):
         expected.append(fetch)
     if failure == "partial":
         # Fetch can partially succeed. The selected tag is unavailable locally in this case.
