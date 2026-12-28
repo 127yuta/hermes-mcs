@@ -369,8 +369,11 @@ def _github_payload(response):
 
 def _before_first_value(payload):
     """A short object containing only its opening brace or the first key has made no claims."""
-    prefix = payload.strip(b' \t\r\n')
-    return not prefix or re.fullmatch(rb'\{[ \t\r\n]*(?:"[a-zA-Z0-9_]*(?:"[ \t\r\n]*:?)?)?', prefix) is not None
+    prefix = payload.lstrip(b' \t\r\n')
+    # Whitespace at the end may still be inside an unfinished JSON string.
+    return not prefix or re.fullmatch(
+        rb'\{[ \t\r\n]*(?:"[a-zA-Z0-9_]*(?:"[ \t\r\n]*(?::[ \t\r\n]*)?)?)?', prefix
+    ) is not None
 
 
 def _upload_prefix(payload):

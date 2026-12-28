@@ -285,6 +285,23 @@ class OperatorTest(unittest.TestCase):
                     self.assertRaisesRegex(operator.github.PublishApiError, "GITHUB_RESPONSE_INVALID"):
                 operator.github.github_request(method, url, token="synthetic", opener=lambda *a, **kw: stream)
 
+    def test_incomplete_first_key_does_not_hide_a_raw_control_character(self):
+        for method, status, domain in (("POST", 201, "uploads"), ("PATCH", 200, "api")):
+            url = f"https://{domain}.github.com/repos/test/test/releases/1"
+            for control in (b"\t", b"\r", b"\n"):
+                for key in (b'{"', b'{"id'):
+                    stream = wire_response(key + control, missing=10)
+                    stream.status = status
+                    with self.subTest(method=method, control=control, key=key), \
+                            self.assertRaisesRegex(operator.github.PublishApiError, "GITHUB_RESPONSE_INVALID"):
+                        operator.github.github_request(method, url, token="synthetic", opener=lambda *a, **kw: stream)
+                # Whitespace in the object, outside the key, remains valid.
+                stream = wire_response(control + b'{' + control + b'"id"' + control + b':' + control, missing=10)
+                stream.status = status
+                self.assertEqual(operator.github.github_request(
+                    method, url, token="synthetic", opener=lambda *a, **kw: stream
+                ), (status, None))
+
     def test_missing_chunk_terminator_cannot_erase_a_complete_returned_id(self):
         self.refresh()
         first = next(iter(self.files))
