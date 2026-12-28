@@ -98,6 +98,30 @@ async function checkReadFocusCounts() {
   } finally {h.restore();}
 }
 
+async function checkTwoReadDays() {
+  const h = rxWorkspaceHarness();
+  try {
+    const item = scan();
+    for (const line of item.record.lines) if ([2, 4].includes(line.rp_no)) line.days = null;
+    const form = await open(h, item), grid = form.grid;
+    const button = form.querySelector(".rx-read-next");
+    const preserved = () => JSON.stringify(grid.collect().lines.filter(line => ![2, 4].includes(line.rp_no)));
+    const before = preserved();
+    assert.match(status(form), /^要入力2件/);
+    button.click();
+    focused(grid.rps()[1].inputs.days);
+    h.type(form, "7");
+    assert.match(status(form), /^要入力1件/);
+    h.press(form, "F8");
+    focused(grid.rps()[3].inputs.days);
+    h.type(form, "14");
+    assert.match(status(form), /^要入力0件/);
+    assert.ok(button.hidden);
+    assert.equal(preserved(), before);
+    assert.equal(h.created().length + h.reviews.length, 0);
+  } finally {h.restore();}
+}
+
 async function checkReadFocusFirstTap() {
   const h = rxWorkspaceHarness();
   try {
@@ -252,6 +276,41 @@ async function checkReadFocusDelayedResponse() {
   } finally {h.restore();}
 }
 
+async function checkReadMissingAndAdditional() {
+  const h = rxWorkspaceHarness();
+  try {
+    const item = scan();
+    item.record.instructions = [1, 2].map(number => ({kind: "processing", status: "confirmed",
+      targets: [{scope: "line", number}], origin: {kind: "manual"},
+      value: {method: "crush", confirmation: {status: "unconfirmed"}}}));
+    const form = await open(h, item), grid = form.grid;
+    const capture = () => h.run("rxReadPositions")(form, () => ({}), h.run("rxEqual"));
+    const missing = "prep_groups.1.positions", first = "instructions.1.reconfirm";
+    let map = capture();
+    assert.deepEqual(Array.from(map([missing, first])), [missing, first]);
+    h.writes["pharmacy/prescription.preview"] = () => ({ok: false, status: 400,
+      data: {error: "invalid_fields", fields: [missing, first]}});
+    await submit(form);
+    assert.match(status(form), /要入力2件/);
+    focused(grid.rows()[0].op);
+    assert.match(content(form.querySelector(".form-problems")), /行の操作で「調剤をまとめる」/);
+    h.press(form, "F8");
+    assert.ok(grid.instructionInput);
+    focused(grid.instructionInput);
+    h.press(form, "Escape");
+    grid.instructions.reverse();
+    assert.deepEqual(Array.from(map([first])), ["instructions.2.reconfirm"]);
+    grid.instructions[1].value.method = "other";
+    assert.deepEqual(Array.from(map([first])), []);
+    map = capture();
+    grid.instructions[0] = {...grid.instructions[0]};
+    assert.deepEqual(Array.from(map([first])), []);
+    grid.moveRow(grid.rows()[0], null);
+    assert.deepEqual(Array.from(map([missing])), []);
+    assert.equal(h.created().length + h.reviews.length, 0);
+  } finally {h.restore();}
+}
+
 async function checkReadFocusDatesAndStop() {
   const h = rxWorkspaceHarness();
   try {
@@ -305,4 +364,4 @@ async function checkReadFocusSharedNotes() {
 
 module.exports = [checkReadMovedDirections, checkReadFocusCounts, checkReadFocusFirstTap, checkReadFocusReorder,
   checkReadFocusServer, checkReadFocusComparison, checkReadFocusDelayedResponse, checkReadFocusDatesAndStop,
-  checkReadFocusSharedNotes].map(check => whenPharmacy(collected("1650 " + check.name, check)));
+  checkReadFocusSharedNotes, checkReadMissingAndAdditional, checkTwoReadDays].map(check => whenPharmacy(collected("1650 " + check.name, check)));

@@ -10,9 +10,16 @@ function rxReadPositions(form, values, equal) {
     return {row, rp, drug: rxDrugValues(row), directions: rp.values()};
   });
   const prep = new Map([...grid.prepPositions()].map(([item, key]) => [key, {item, value: JSON.stringify(item)}]));
+  // An instruction without a resolved target is omitted from the submitted list.
+  // Only those sent may be matched to an error by its ordinal.
+  const references = [], instructions = grid.collectInstructions(references);
   const header = values();
   return fields => {
     const rows = named(), positions = grid.prepPositions(), current = values(), result = [];
+    let sameRows, latest;
+    const unchangedRows = () => sameRows ??= sent.length === rows.length &&
+      sent.every(({row, rp, drug, directions}, i) => row === rows[i] && grid.rpOf(row) === rp &&
+        equal(drug, rxDrugValues(row)) && equal(directions, rp.values()));
     for (const field of fields) {
       if (typeof field !== "string") continue;
       const [kind, index, ...parts] = field.split(".");
@@ -27,6 +34,23 @@ function rxReadPositions(form, values, equal) {
       } else if (kind === "mixes" || kind === "prep_groups") {
         const item = prep.get(kind + "." + (index || 1)), key = positions.get(item?.item);
         if (key && JSON.stringify(item.item) === item.value) result.push(index ? [key, ...parts].join(".") : kind);
+        // A required group can be absent. Leave the link to the row operations
+        // available until a group is created, without pointing at a replacement.
+        else if (!item && index === "1" && !grid.prepTarget(kind, 1) && unchangedRows()) result.push(field);
+      } else if (kind === "instructions") {
+        const i = Number(index) - 1, item = references[i];
+        if (!unchangedRows()) continue;
+        if (!item) {
+          if ((!index || index === "1") && !instructions.length && !grid.instructions.length) result.push(field);
+          continue;
+        }
+        const at = grid.instructions.indexOf(item);
+        if (at < 0) continue;
+        if (!latest) {
+          const refs = [], collected = grid.collectInstructions(refs);
+          latest = new Map(refs.map((entry, j) => [entry, collected[j]]));
+        }
+        if (equal(instructions[i], latest.get(item))) result.push([kind, at + 1, ...parts].join("."));
       } else if (Object.hasOwn(header, kind) && header[kind] === current[kind]) result.push(field);
     }
     return result;
@@ -149,7 +173,7 @@ function rxReadFocus(form, source, problems, rail, {available, validate, header,
     revealEditorField(input);
     if (open) open();
     else input.focus({preventScroll: true});
-    const target = open ? grid.prepInput : input;
+    const target = open ? grid.prepInput || grid.instructionInput : input;
     target?.scrollIntoView?.({block: "nearest", inline: "nearest"});
     label();
   };

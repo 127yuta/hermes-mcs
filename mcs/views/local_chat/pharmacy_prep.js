@@ -460,7 +460,7 @@ function rxPrepEditor(grid, unmark) {
     grid.drawInstructions();
   };
 
-  grid.collectInstructions = () => {
+  grid.collectInstructions = references => {
     const collected = [], rows = namedRows();
     for (const item of grid.instructions) {
       const targets = resolveTargets(item);
@@ -482,6 +482,7 @@ function rxPrepEditor(grid, unmark) {
           out.value.confirmation = {status: "unconfirmed"};
         }
       }
+      references?.push(item);
       collected.push(out);
     }
     return collected;
