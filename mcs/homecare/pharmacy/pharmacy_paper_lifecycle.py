@@ -1,6 +1,7 @@
 """紙の院外処方箋（JAHIS11）の版付き原指示・再確認判定・v2読取キー・3層分離投影（R06〜R08）。"""
 from __future__ import annotations
 
+from collections import Counter
 from copy import deepcopy
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -12,6 +13,7 @@ import unicodedata
 
 from homecare_records import InvalidFields, calendar_date
 import pharmacy_read_sources as read_sources
+import pharmacy_usage_master as usage_master
 
 # R06: 調剤作業・再監査に影響する項目と、受付・期間確認・資料関連・参考表示のみの項目を分離する。
 DISPENSING_IMPACT_HEADER_FIELDS = frozenset({
@@ -357,9 +359,10 @@ def recheck_targets(original, revised):
     用量・用法・日数・変更制限・残薬/分割/リフィル指示・調剤方法などの変更は再確認対象とし、
     使用期限（52）・受付・照合・記録時刻・読取元・参考表示だけの変更では再確認を発生させない。
     """
-    orig = _normalize_snapshot(original)
-    rev = _normalize_snapshot(revised)
+    return _recheck_snapshots(_normalize_snapshot(original), _normalize_snapshot(revised))
 
+
+def _recheck_snapshots(orig, rev, *, registered_lines=None):
     header_changes = []
     affected_targets = []
     non_recheck_changes = []
@@ -408,6 +411,7 @@ def recheck_targets(original, revised):
     rev_keys = _line_identity_keys(rev["lines"])
     orig_map = dict(zip(orig_keys, orig["lines"], strict=True))
     rev_map = dict(zip(rev_keys, rev["lines"], strict=True))
+    registered = dict(zip(rev_keys, registered_lines, strict=True)) if registered_lines else {}
 
     line_changes = []
     ordered_keys = list(orig_keys) + [k for k in rev_keys if k not in orig_map]
@@ -446,7 +450,8 @@ def recheck_targets(original, revised):
             continue
 
         diffs = []
-        for field in sorted(DISPENSING_IMPACT_LINE_FIELDS):
+        derived = _registration_defaults(o_row, r_row, registered[key]) if key in registered else set()
+        for field in sorted(DISPENSING_IMPACT_LINE_FIELDS - derived):
             before, after = o_row.get(field), r_row.get(field)
             if before != after:
                 cat = _FIELD_CATEGORIES.get(field, "drug")
@@ -808,13 +813,79 @@ def _extract_dispensed_layer(dispensed):
     }
 
 
-def _extract_registered_layer(registered):
+# These fields live only in the registered paper edition. The prescription itself
+# owns its editable header, product, dosage, direction, days and preparation groups.
+_PAPER_HEADER_FIELDS = ("expires_on", "residual_instruction", "split", "refill_count", "note_prep", "note_divided")
+_PAPER_LINE_FIELDS = ("origin_key", "origin_position", "seq", "code_type", "split_current", "split_total",
+                      "change_restrictions", "brand_preference", "prep", "usage_supplements", "supplements")
+
+
+def _registered_paper_target(line, paper_lines):
+    """同じ位置に別の薬が入っても、その薬に以前の制限を移さない。"""
+    if not line.get("drug_code") or not line.get("code_system"):
+        return None
+    matches = [row for row in paper_lines if row.get("drug_code") == line["drug_code"]
+               and row.get("code_system") == line["code_system"]]
+    position = line.get("origin_position", line.get("source_position"))
+    if line.get("origin_key"):
+        matches = [row for row in matches if row.get("origin_key") == line["origin_key"]]
+    elif position is not None:
+        matches = [row for row in matches if row.get("origin_position") == position]
+    elif line.get("rp_no") is not None:
+        # Rp numbers can be reused after a deletion. Distinguish repeated drugs by their written directions too.
+        if len(matches) > 1:
+            matches = [row for row in matches if line.get("usage") and row.get("usage") == line["usage"]]
+        matches = [row for row in matches if row.get("rp_no") == line["rp_no"]]
+    else:
+        return None
+    return matches[0] if len(matches) == 1 else None
+
+
+def _registered_snapshot(registered):
+    """登録側に残る版だけを使い、両側で一意に対応する薬に限って紙固有の項目を読む。"""
+    current = registered.get("paper_origin") if isinstance(registered, dict) else None
+    if not isinstance(current, dict):
+        return _normalize_snapshot(registered)
+    lines = registered.get("lines") or []
+    targets = [_registered_paper_target(line, current.get("lines") or ()) for line in lines]
+    counts = Counter(row["origin_key"] for row in targets if row and row.get("origin_key"))
+    snap = _normalize_snapshot({**{k: current[k] for k in _PAPER_HEADER_FIELDS if k in current}, **registered})
+    for line, row, target in zip(lines, snap["lines"], targets, strict=True):
+        if target and counts[target.get("origin_key")] == 1:
+            source = _normalize_line_entry(target, row["position"])
+            row.update({k: source[k] for k in _PAPER_LINE_FIELDS if k in target and k not in line})
+        elif counts[row["origin_key"]] == 1:
+            # An inserted row must not claim the key of the drug it displaced.
+            row["origin_key"] = f"registered:{row['position']}"
+    return snap
+
+
+def _registration_defaults(original, registered, line):
+    """同じレセプトコードの薬名や正式用法名から一意に決まる登録時の表記差を区別する。"""
+    derived = set()
+    if (not original["drug_name"] and original["drug_code"] and original["code_type"] == "receipt"
+            and all(original[k] == registered[k] for k in ("drug_code", "code_system", "code_type"))):
+        derived.add("drug_name")
+    direction = line.get("direction") if isinstance(line.get("direction"), dict) else {}
+    if (direction.get("edition") == usage_master.EDITION and original["usage"] == registered["usage"]
+            and registered["usage_code"] and registered["usage_code"] == direction.get("code")
+            and (not original["usage_code"] or original["per_day"] is None)):
+        entry = usage_master.official_name(registered["usage"])
+        if entry and entry["code"] == registered["usage_code"]:
+            if not original["usage_code"]:
+                derived.add("usage_code")
+            if original["per_day"] is None and registered["per_day"] == entry["per_day"]:
+                derived.add("per_day")
+    return derived
+
+
+def _extract_registered_layer(registered, snap):
     """確定・登録処方を登録処方層へ正規化する。非公開キーは含めない。"""
     if registered is None:
         return {"present": False, "source_kind": None, "header": {}, "lines": []}
-    snap = _normalize_snapshot(registered)
     header = {
         **snap["header"],
+        **({"expires_on": snap["meta"]["expires_on"]} if "expires_on" in snap["meta"] else {}),
         "prescription_id": registered.get("prescription_id"),
         "version": snap["version"],
         "issued_on_basis": registered.get("issued_on_basis"),
@@ -927,12 +998,16 @@ def _reviewed_comparison(review, left_lines, dispensed_lines):
 def three_layer_view(paper, registered, dispensed, *, review=None, creating=False, saved=False):
     """紙と手帳を同時に読んでも、原指示・登録処方・調剤結果の3層を混ぜずに構造化して返す（R08）。"""
     origin_layer = _extract_paper_layer(paper)
-    registered_layer = _extract_registered_layer(registered)
+    registered_snap = _registered_snapshot(registered) if registered is not None else None
+    registered_layer = _extract_registered_layer(registered, registered_snap)
     dispensed_layer = _extract_dispensed_layer(dispensed)
+    registered_lines = None
+    if registered is not None and isinstance(registered.get("paper_origin"), dict):
+        registered_lines = registered.get("lines")
 
     comparisons = {
         "origin_vs_registered": (
-            recheck_targets(paper, registered)
+            _recheck_snapshots(_normalize_snapshot(paper), registered_snap, registered_lines=registered_lines)
             if origin_layer["present"] and registered_layer["present"] else None
         ),
         "registered_vs_dispensed": (
