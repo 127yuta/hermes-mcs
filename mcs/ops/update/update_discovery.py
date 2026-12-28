@@ -123,10 +123,10 @@ def git(args: list[str], timeout: int = LOCAL_TIMEOUT_S, *,
         if result.returncode != 0:
             result.stderr = f"exit={result.returncode}"
         return result
-    except UnverifiedOrigin:
+    # _run_git raises CalledProcessError only for the local origin lookup. A remote
+    # command that ran (including a partial fetch) returns its completed process.
+    except (UnverifiedOrigin, subprocess.CalledProcessError):
         raise DiscoveryError(f"git_failed: {args[0]} (origin_unverified)") from None
-    except subprocess.CalledProcessError as e:
-        raise DiscoveryError(f"git_failed: {args[0]} (exit={e.returncode})") from None
     except subprocess.TimeoutExpired as e:
         raise DiscoveryError("git_timeout: " + " ".join(args[:1])) from e
     except OSError as e:

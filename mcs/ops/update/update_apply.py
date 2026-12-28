@@ -1206,8 +1206,13 @@ class _ApplyRun:
             state["stages"] = []
             journal_store.save_state(STATE_PATH, state)
             self.terminal = True
-            why = "origin に接続できないため" if unreachable else _TRANSIENT_BAIL[abort.reason.split(":")[0]]
-            print(f"{why}、この更新は開始していません。承認は保留のまま、次の確認で再試行します。")
+            if unreachable and abort.reason.endswith(" (origin_unverified)"):
+                why = "取得元を確認できないため"
+                hint = "管理担当者に取得元URLとGitのURL置換設定を確認してもらってください。"
+            else:
+                why = "origin に接続できないため" if unreachable else _TRANSIENT_BAIL[abort.reason.split(":")[0]]
+                hint = ""
+            print(f"{why}、この更新は開始していません。{hint}承認は保留のまま、次の確認で再試行します。")
             return 2
         if self.command_id:
             _record_executed(state, self.command_id, "failed", abort.reason)

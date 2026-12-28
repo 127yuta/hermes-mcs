@@ -132,12 +132,14 @@ def test_apply_unreachable_origin_keeps_receipt_and_attempts(updater, tmp_path, 
 
 
 @pytest.mark.parametrize("failure,reserved,detail", [
+    ("lookup", False, None),
+    ("lookup", True, "git_failed: fetch (origin_unverified)"),
     ("probe", False, None),
     ("probe", True, "git_failed: fetch (origin_unverified)"),
     ("fetch", False, "git_failed: fetch (exit=128)"),
     ("partial", False, "git_failed: rev-parse (exit=128)"),
 ])
-def test_apply_rechecks_origin_after_the_approved_tag_matches(updater, monkeypatch, failure, reserved, detail):
+def test_apply_rechecks_origin_after_the_approved_tag_matches(updater, monkeypatch, capsys, failure, reserved, detail):
     """A refused destination precedes fetch. A one-time reservation still ends on this attempt."""
     verify = update_discovery.remote_tag_sha
     _apply_env(updater, monkeypatch)
@@ -150,11 +152,13 @@ def test_apply_rechecks_origin_after_the_approved_tag_matches(updater, monkeypat
     remote = ["ls-remote", target, f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"]
     fetch = ["fetch", "--tags", target]
     calls = []
+    notices = []
+    patch_updater(monkeypatch, "_enqueue_notice", lambda text, **_kw: notices.append(text) or True)
 
     def run(argv, timeout, environment):
         command = argv[3:]
         calls.append(command)
-        if command == lookup:
+        if command == lookup and (failure != "lookup" or remote not in calls):
             return subprocess.CompletedProcess(argv, 0, origin + "\n", "")
         if command == remote:
             return subprocess.CompletedProcess(argv, 0, f"{sha}\trefs/tags/{tag}\n", "")
@@ -167,17 +171,24 @@ def test_apply_rechecks_origin_after_the_approved_tag_matches(updater, monkeypat
     monkeypatch.setattr(update_discovery.owned_process, "run_owned", run)
     rc = updater.apply(tag, sha, "cid-fetch", not_after=int(time.time()) + 600 if reserved else None)
     after = updater.journal_store.load_state(updater.STATE_PATH)
-    expected = [lookup, probe, remote, lookup, probe]
-    if failure != "probe":
+    out = capsys.readouterr().out
+    expected = [lookup, probe, remote, lookup]
+    if failure != "lookup":
+        expected.append(probe)
+    if failure in ("fetch", "partial"):
         expected.append(fetch)
     if failure == "partial":
         # Fetch can partially succeed. The selected tag is unavailable locally in this case.
         expected.append(["rev-parse", f"refs/tags/{tag}^{{commit}}"])
     assert calls == expected
     assert after["stages"] == [] and not after.get("applying")
+    assert "CANARY" not in out + str(after) + str(notices)
     if detail is None:
         assert rc == 2 and "cid-fetch" not in after.get("executed", {}) and tag not in after.get("attempts", {})
+        assert not notices and "承認は保留" in out and "origin に接続できない" not in out
+        assert "取得元URL" in out and "URL置換設定" in out
     else:
+        assert len(notices) == 1 and "承認は保留" not in out
         assert rc == 1 and after["executed"]["cid-fetch"]["result"] == after["attempts"][tag]["result"] == "failed"
         assert after["executed"]["cid-fetch"]["detail"] == after["attempts"][tag]["detail"] == detail
 
