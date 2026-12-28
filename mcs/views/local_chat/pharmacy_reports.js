@@ -575,11 +575,10 @@ function reportMakerButton(page, patientId, data, readRecords, reload, history, 
     if (!add.area.firstChild) add.area.reveal();
     const maker = add.area.firstChild;
     const valid = () => current() && active() && maker === add.area.firstChild;
-    const entry = await maker?.recipientEntry?.(target, valid);
-    if (entry && valid()) {
-      if (add.area.hidden) add.area.reveal();
-      return entry;
-    }
+    const result = await maker?.recipientEntry?.(target, valid);
+    if (!valid()) return;
+    if (result?.entry && add.area.hidden) add.area.reveal();
+    return result;
   };
   return [add.button, add.area];
 }

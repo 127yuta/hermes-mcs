@@ -676,15 +676,19 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged, o
   // them must not reach this form and send prepare again, and their input must not count as this form's.
   const part = el("div", null, "visit-report-make", preview?.node || form, result);
   part.focusEntry = () => (firstProblem || available[0]?.box || recipients[0]?.open || key).focus();
-  part.recipientEntry = target => {
-    if (finished || form.inert || !permit() || patientId !== target.patient || visit.status === "cancelled" ||
-        visit.visit_id !== target.visit || visit.created_at !== target.created ||
-        (visit.patient_id != null && visit.patient_id !== patientId) ||
-        (materials.record.visit_id != null && materials.record.visit_id !== target.visit)) return;
+  // In particular, an unknown result keeps "prepare" disabled until the user checks its outcome.
+  part.canFollowRecipient = () => !make.disabled && !finished && !form.inert && permit();
+  part.recipientEntry = (target, fresh) => {
+    if (!part.canFollowRecipient() || patientId !== target.patient || visit.status === "cancelled" ||
+        visit.visit_id !== target.visit || visit.created_at !== target.created) return;
     const matches = recipients.filter(row => row.entry.relation === target.relation);
     if (matches.length !== 1) return;
     const [row] = matches;
     if (!Number.isSafeInteger(row.entry.organization_id) || row.entry.organization_id < 1) return;
+    if (fresh) {
+      const now = fresh.recipients.filter(entry => entry?.relation === target.relation);
+      if (now.length !== 1 || documentRecipientKey(now[0]) !== documentRecipientKey(row.entry)) return;
+    }
     if (!row.box.disabled) return row.box;
     // The only button on a blocked row opens the former recipient's draft.
     row.item.tabIndex = -1;
@@ -718,16 +722,17 @@ function visitReportRecipientLinks(panel, record, issue) {
       notice.hidden = true;
       const follow = watchActionFocus(document.activeElement, {reading: true, owner: button, onCancel: () => {cancelled = true;}});
       links.setAttribute("aria-busy", "true");
-      let entry, keepFocus;
+      let result, keepFocus;
       try {
-        entry = await page.reportRecipient({patient, visit, created, relation}, current);
+        result = await page.reportRecipient({patient, visit, created, relation}, current);
       } finally {
         links.removeAttribute("aria-busy");
         keepFocus = follow();
       }
       if (!keepFocus || !current()) return;
+      const entry = result?.entry;
       if (!entry?.isConnected) {
-        notice.textContent = "宛先欄を開けません。作成中の入力、訪問記録、患者の関係機関を確認してください。";
+        notice.textContent = result?.notice || "宛先欄を開けません。作成中の入力、訪問記録、患者の関係機関を確認してください。";
         notice.hidden = false;
         return;
       }
@@ -801,11 +806,35 @@ function visitReportMaker({patientId, visitId = null, target = null, readRecords
     };
     return {current: valid, active, signal};
   }
-  let records = [], chosenId = null, wantFocus = false;
+  let records = [], chosenId = null, wantFocus = false, loading = null;
   const picker = el("div");
   const area = el("div");
   box.append(picker, area);
-  async function readMaterials({notice = "", kept = null} = {}) {
+  // A later selection replaces the initial read. A superseded response cannot clear its successor.
+  function trackRead(read) {
+    return options => {
+      const pending = read(options);
+      loading = pending;
+      return pending.finally(() => {if (loading === pending) loading = null;});
+    };
+  }
+  async function materialsFor(chosen, signal) {
+    if (!chosen) return;
+    const preview = canDraftClinical() && hc.actor ? {preview: "1", actor: hc.actor} : {};
+    const materials = await api("hc/pharmacy/visit-report-materials", {record_id: chosen.record_id, ...preview}, {signal});
+    const record = materials?.record, visit = materials?.visit;
+    if (!Number.isSafeInteger(chosen.visit_id) || chosen.visit_id < 1 || record?.record_id !== chosen.record_id ||
+        record.patient_id !== patientId || record.status !== "confirmed" || visit?.visit_id !== chosen.visit_id ||
+        (record.visit_id != null && record.visit_id !== chosen.visit_id) ||
+        (visit.patient_id != null && visit.patient_id !== patientId) ||
+        !Number.isSafeInteger(chosen.version) || chosen.version < 1 || record.version !== chosen.version ||
+        !Number.isSafeInteger(chosen.visit_version) || chosen.visit_version < 1 || visit.version !== chosen.visit_version ||
+        !isDayValue(chosen.visit_date) || visit.visit_date !== chosen.visit_date ||
+        !Number.isFinite(chosen.visit_created_at) || visit.created_at !== chosen.visit_created_at ||
+        !Array.isArray(materials.recipients)) return;
+    return materials;
+  }
+  const readMaterials = trackRead(async ({notice = "", kept = null} = {}) => {
     if (!permit()) return;
     if (actor == null && !hc.actor && canDraftClinical()) {
       const prompt = el("div", null, "actor-restricted",
@@ -827,17 +856,9 @@ function visitReportMaker({patientId, visitId = null, target = null, readRecords
     area.replaceChildren(el("p", "報告書の材料を読み込んでいます…", "hc-quiet", {role: "status"}));
     let materials, mismatch = false;
     try {
-      const preview = canDraftClinical() && hc.actor ? {preview: "1", actor: hc.actor} : {};
-      materials = await api("hc/pharmacy/visit-report-materials", {record_id: chosenId, ...preview}, {signal});
+      materials = await materialsFor(chosen, signal);
       if (!current()) return;
-      const record = materials?.record, visit = materials?.visit;
-      if (!Number.isSafeInteger(chosen?.visit_id) || chosen.visit_id < 1 || record?.record_id !== chosenId ||
-          record.patient_id !== patientId || record.status !== "confirmed" || visit?.visit_id !== chosen.visit_id ||
-          !Number.isSafeInteger(chosen.version) || chosen.version < 1 || record.version !== chosen.version ||
-          !Number.isSafeInteger(chosen.visit_version) || chosen.visit_version < 1 || visit.version !== chosen.visit_version ||
-          !isDayValue(chosen.visit_date) || visit.visit_date !== chosen.visit_date ||
-          !Number.isFinite(chosen.visit_created_at) || visit.created_at !== chosen.visit_created_at ||
-          !Array.isArray(materials.recipients)) {
+      if (!materials) {
         mismatch = true;
         throw new Error("読み込んだ材料が選んだ訪問記録と合いません。一覧を更新して、訪問日と記録を確認してください。");
       }
@@ -854,13 +875,13 @@ function visitReportMaker({patientId, visitId = null, target = null, readRecords
     area.replaceChildren(...(notice ? [el("p", notice, "hc-caution", {role: "alert"})] : []), form);
     if (notice || wantFocus) form.focusEntry();
     wantFocus = false;
-  }
+  });
   function switchRecord(select, next) {
     chosenId = next;
     select.value = String(next);
     return readMaterials();
   }
-  async function readRecords({previous, notice, kept} = {}) {
+  const readRecords = trackRead(async ({previous, notice, kept} = {}) => {
     const retry = () => readRecords({previous, notice, kept});
     const {current, active, signal} = beginRead(retry);
     picker.replaceChildren();
@@ -926,29 +947,50 @@ function visitReportMaker({patientId, visitId = null, target = null, readRecords
     }
     if (reselect) select.focus();
     else return readMaterials({notice, kept});
-  }
+  });
   // Opening moves focus to the first control; while the materials are still read, it moves once they are drawn.
   box.focusEntry = () => {
     const entry = picker.querySelector("select") || area.querySelector("form")?.querySelector("select, input, textarea");
     if (entry) entry.focus(); else wantFocus = true;
   };
-  const ready = readRecords();
+  readRecords();
   box.recipientEntry = async (destination, current) => {
     // A finding can overtake the normal open while its record list is still pending.
     wantFocus = false;
     if (!records.length) target = destination;
-    await ready;
+    const retained = area.querySelector(".visit-report-make");
+    if (loading) await loading;
     const valid = () => box.isConnected && current() && permit() && !scopeLeavePending(box);
     if (!valid()) return;
     const row = visitReportMatch(records, destination);
     if (!row) return;
+    const form = area.querySelector(".visit-report-make");
+    if (form && !form.canFollowRecipient()) {
+      return {notice: "宛先欄を開けません。先に報告書の作成結果を確認してください。"};
+    }
     if (row.record_id !== chosenId) {
       // Never discard another visit's input, pending save or result just to follow a finding.
       const select = picker.querySelector("select");
-      if (!select || !chosenId || hasEditors(area) || area.querySelector(".visit-report-outcome")?.childElementCount) return;
+      if (!select || !chosenId || hasEditors(area)) return;
       await switchRecord(select, row.record_id);
     }
-    if (valid() && chosenId === row.record_id) return area.querySelector(".visit-report-make")?.recipientEntry(destination);
+    if (!valid() || chosenId !== row.record_id) return;
+    const shown = area.querySelector(".visit-report-make");
+    if (!shown) return;
+    if (shown !== retained) return {entry: shown.recipientEntry(destination)};
+    // Recheck the current contact without replacing the form, its edits or the outcome of a save.
+    const {current: displayed, signal} = reads.begin(() => box.isConnected && permit() &&
+      area.contains(shown) && chosenId === row.record_id);
+    let fresh;
+    try {
+      fresh = await materialsFor(row, signal);
+    } catch (error) {
+      if (displayed()) refuse(error);
+      return;
+    }
+    if (!displayed() || !valid() || !fresh || fresh.visit.status === "cancelled") return;
+    const entry = shown.recipientEntry(destination, fresh);
+    return entry ? {entry} : {notice: "宛先欄を開けません。現在の宛先と照合できませんでした。入力は残っています。患者の関係機関を確認してください。"};
   };
   return box;
 }
