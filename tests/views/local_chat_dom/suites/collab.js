@@ -2090,8 +2090,9 @@ async function checkNotificationPrefsDraft(run, findBtn) {
     const notice = {notification_id: 71, recipient_staff_id: run("hc.actor"), category: "system_alert",
       entity_type: "system", entity_id: 0, title: "合成の運用警告", severity: "urgent", read: false};
     notices.push(notice);
-    state.notifShowPrefs = true;
-    run('showCollab({section: "notifications"})');
+    state.notifShowPrefs = false;
+    run('showCollab({section: "notifications", openPreferences: true})');
+    assert.equal(state.notifShowPrefs, true);
     await tick();
     const page = run("hc.page"), inline = prefs(page);
     const toggle = page.querySelectorAll("button").find(node => node.title === "通知設定");

@@ -80,6 +80,16 @@ def test_install_numbers_round_trip_with_only_explicitly_optional_resets(section
             install_settings.changes_for(saved, section, {key: None})
 
 
+@pytest.mark.parametrize("modes,active", [
+    ({}, False), ({"mode": "enforce"}, False), ({"summary_mode": "enforce"}, False),
+    ({"mode": "enforce", "summary_mode": "enforce"}, True),
+])
+def test_delay_notice_explains_which_modes_use_the_interval(modes, active):
+    field = _fields({"semantic": modes})["semantic.delayed_notice_seconds"]
+    assert field["value"] == 900 and ("保存するだけ" in field["help"]) is not active
+    assert "ともに必須" in field["help"]
+
+
 def test_stamp_switch_changes_no_identities_and_requires_a_matching_account_and_operator():
     import stamp_write
     key = "stamps.enabled"

@@ -4,8 +4,8 @@
 const installTopics = {
   collection: "投稿・履歴", team: "参加メンバー", stamps: "スタンプ",
   notifications: "通知", periodic: "まとめ配信", local: "AI",
-  ocr: "文字読み取り", extract: "情報抽出", signals: "要確認・緊急通知",
-  semantic: "意味解析", maintenance: "更新・復旧", dictionary: "医薬品辞書",
+  ocr: "文字読み取り", extract: "情報抽出", signals: "要確認の候補", urgent: "緊急・依頼の再確認",
+  semantic: "意味解析・費用", monitoring: "状態監視・バックアップ", maintenance: "更新・復旧", dictionary: "医薬品辞書",
   device: "配信元のMac",
 };
 const installDictionaryTitle = "投稿の薬剤名を照合（医薬品辞書）";
@@ -29,8 +29,12 @@ function installDeviceGuide() {
       ["通知先・接続・操作できる人", "mcs setup init --sections notifications,periodic"],
       ["AIの接続先とモデル", "mcs setup init --sections local"],
       ["外部AIのキー", "mcs setup api-keys"],
-      ["状態監視と遠隔支援の案内", "mcs setup features"],
+      ["状態監視と遠隔支援の案内を表示する設定", "mcs setup features"],
+      ["状態監視の接続状況", "mcs connection"],
+      ["訪問ルートの出発時刻・出発地の設定方法", "mcs setup remote --help"],
       ["バックアップの保存先と鍵", "mcs setup guide backup"],
+      ["本体の更新状況", "mcs update status"],
+      ["医薬品辞書の状態", "mcs drug status"],
       ["常駐処理の変更予定だけを確認", "mcs setup services --dry-run"],
       ["導入済みの構成と復旧ツールの点検", "mcs setup check"],
     ]),
@@ -38,6 +42,11 @@ function installDeviceGuide() {
 }
 
 function installFieldValue(field, value) {
+  if (value == null) {
+    if (field.key === "notify_max_age_h") return "制限なし";
+    if (field.key === "cloud_llm.usd_jpy") return "円換算なし";
+    return "未設定";
+  }
   if (field.type === "bool") return value ? "オン" : "オフ";
   if (field.type === "choice") return field.choices.find(c => c.value === value)?.label || "要確認";
   return String(value);
@@ -45,17 +54,23 @@ function installFieldValue(field, value) {
 
 function installControl(field) {
   const id = "install-setting-" + ++recordControlId;
+  const decimal = field.type === "number", numeric = decimal || field.type === "int";
   const control = field.type === "choice" ? pickList(field.choices.map(c => [c.value, c.label])) :
     field.type === "bool" ? el("input", null, "", {type: "checkbox"}) :
-    el("input", null, "", {type: "number", step: "1", required: true, inputMode: "numeric",
+    el("input", null, "", {type: "number", step: decimal ? "any" : "1",
+      required: !field.nullable, inputMode: decimal ? "decimal" : "numeric",
       min: String(field.min), max: String(field.max)});
   control.id = id;
   control.name = field.key;
   control.autocomplete = "off";
   if (field.type === "bool") control.checked = field.value;
-  else control.value = String(field.value);
+  else control.value = field.value == null ? "" : String(field.value);
+  if (numeric) {
+    if (field.nullable) control.placeholder = installFieldValue(field, null);
+    control.addEventListener("input", () => control.setCustomValidity?.(""));
+  }
   const value = () => field.type === "bool" ? control.checked :
-    field.type === "int" ? (control.value === "" ? NaN : Number(control.value)) : control.value;
+    numeric ? (control.value === "" ? null : Number(control.value)) : control.value;
   const label = el("label", field.label, "settings-label", {htmlFor: id});
   const hint = el("p", field.help || "", "hc-quiet", {id: id + "-help"});
   const stored = el("span", (field.specified ? "現在 " : "既定 ") + installFieldValue(field, field.value),
@@ -81,8 +96,16 @@ function installFields(section) {
     const changes = {}, diff = [];
     for (const {field, value, control} of controls) {
       const next = value();
-      if (control.checkValidity?.() === false ||
-          (field.type === "int" && (!Number.isSafeInteger(next) || next < field.min || next > field.max))) {
+      if (field.type === "int" || field.type === "number") {
+        const valid = next === null ? field.nullable && !control.validity?.badInput :
+          (field.type === "int" ? Number.isSafeInteger(next) : Number.isFinite(next)) &&
+          (field.minExclusive ? next > field.min : next >= field.min) && next <= field.max;
+        const range = field.minExclusive ? field.min + "より大きく" : field.min + "以上";
+        const unit = field.type === "int" ? "整数" : "数値";
+        control.setCustomValidity?.(valid ? "" : range + field.max + "以下の" + unit + "を入力してください。");
+        if (!valid) {control.reportValidity?.(); control.focus(); return null;}
+      }
+      if (control.checkValidity?.() === false) {
         control.reportValidity?.();
         control.focus();
         return null;
@@ -90,6 +113,16 @@ function installFields(section) {
       if (field.value === next) continue;
       changes[field.key] = next;
       diff.push([field.label, installFieldValue(field, field.value) + " → " + installFieldValue(field, next)]);
+    }
+    if (section.id === "urgent") {
+      const mode = controls.find(item => item.field.key === "urgency_escalation.mode");
+      const interval = controls.find(item => item.field.key === "urgency_escalation.room_cooldown_min");
+      if (mode && mode.value() !== "off" && interval?.value() === null) {
+        interval.control.setCustomValidity?.("再確認には同じ送り先への間隔が必要です。");
+        interval.control.reportValidity?.();
+        interval.control.focus();
+        return null;
+      }
     }
     return {changes, diff};
   };
@@ -176,11 +209,37 @@ function installSettingsPanel(current, shortcuts) {
   box.append(fixed, notice, frame);
   const allowed = () => !revoked && current() && user === hc.user && actor === hc.actor && csrf === hc.csrf &&
     actor === user.staff_id && officeAdminOpsAvailable();
+  const finder = shortcuts.finder("導入・運用の設定を検索", () => {
+    if (!snapshot || !allowed() || box.hidden) return [];
+    return [
+      ...snapshot.sections.flatMap(({id, fields}) => [
+        [installTopics[id], {id}],
+        ...fields.map(({key, label}) => [label, {id, key}, installTopics[id]]),
+      ]),
+      [installDictionaryTitle, {id: "dictionary"}], [installTopics.device, {id: "device"}],
+    ];
+  }, async ({id, key}) => {
+    if (!valid() || box.hidden) return;
+    await activate(id);
+    if (!valid() || box.hidden || active !== id) return;
+    const editor = editors.get(id);
+    if (!editor) return;
+    const control = key && [...editor.form.querySelectorAll("input, select")].find(input => input.name === key);
+    const target = control && !editor.inputs?.disabled ? control : editor.form.querySelector("h3");
+    if (target) {
+      if (!control || target !== control) target.tabIndex = -1;
+      target.focus({preventScroll: true});
+      target.scrollIntoView({block: "center", inline: "nearest"});
+    }
+  });
+  const toolbar = el("div", null, "settings-index", {hidden: true}, finder.search);
+  box.prepend(finder.found);
   function denied() {
     if (!current() || revoked) return;
     revoked = true;
     for (const {form} of editors.values()) trackEditor(form, false);
     editors.clear(); buttons.clear(); snapshot = null;
+    toolbar.hidden = true;
     shortcuts.dirty(false);
     box.replaceChildren(el("p", "管理者の権限を確認できません。ログインと表示範囲を確認してください。", "state-note", {role: "alert"}));
   }
@@ -255,6 +314,8 @@ function installSettingsPanel(current, shortcuts) {
       if (!buttons.has(active)) active = data.sections[0].id;
     }
     snapshot = data;
+    toolbar.hidden = box.hidden;
+    if (!box.hidden) finder.refresh();
     if (dictionary && active === "dictionary") showDictionary(dictionary, data.version);
     return activate(active);
   }
@@ -284,7 +345,8 @@ function installSettingsPanel(current, shortcuts) {
     if (active !== editor.id) message(editor.section.title + "の保存を確認してください。", () => activate(editor.id), "入力に戻る");
   }
   function load(after = null) {
-    if (!valid() || loading) return loading;
+    if (!valid()) return;
+    if (loading) return after ? loading.then(() => load(after)) : loading;
     if (!snapshot) frame.hidden = true;
     message("配信元の設定を確認しています…");
     loading = api("hc/install-settings", {}, {signal: current.signal}).then(async data => {
@@ -303,7 +365,7 @@ function installSettingsPanel(current, shortcuts) {
       await update(data, editor, dictionary);
       if (!valid()) return;
       if (applied) {
-        message("今回の変更は保存しました。" + editor.section.impact);
+        message("今回の変更は保存しました。" + editor.section.impact + (data.restart_notice || ""));
       } else {
         message("現在の設定は依頼した内容と一致します。誰の操作で保存されたかは確認できません。");
       }
@@ -363,10 +425,11 @@ function installSettingsPanel(current, shortcuts) {
     const body = [fields.node];
     const handoff = {
       local: ["AIの接続先・モデル", "local"], ocr: ["文字読み取りの実行環境", "ocr"],
-      stamps: ["スタンプの表示と送信", "stamps"], signals: ["所属・職種と再通知の間隔", "signals"],
+      stamps: ["スタンプの表示と送信", "stamps"], signals: ["所属・職種・依頼の宛名・除外する薬名", "signals"],
+      urgent: ["通知カードの送り先とスレッド", "notifications"],
       notifications: ["通知先と操作できる人", "notifications,periodic"],
       periodic: ["まとめ配信の送り先", "notifications,periodic"],
-      semantic: ["対象の指定・費用上限の引き上げ", "semantic"],
+      semantic: ["意味解析の対象と外部Jevへの依頼上限", "semantic"],
       maintenance: ["本体の更新・復旧の詳細", "maintenance"],
     }[id];
     if (handoff) {
@@ -379,6 +442,18 @@ function installSettingsPanel(current, shortcuts) {
       {type: "button", onclick: () => setScreen("office", {section: "local-ai"})}));
     if (id === "stamps" && shortcuts.stamps) body.push(el("button", "スタンプ送信者の設定を開く", "button",
       {type: "button", onclick: shortcuts.stamps}));
+    if (id === "team" && !hc.readOnly) body.push(el("button", "他職種一覧で取得状況を確認", "button",
+      {type: "button", onclick: () => setScreen("office", {section: "professionals"})}));
+    if (id === "notifications" && !hc.readOnly) body.push(el("button", "自分の通知設定を開く", "button",
+      {type: "button", onclick: () => setScreen("collab", {
+        section: "notifications", focusTab: true, openPreferences: true})}));
+    if (id === "monitoring") {
+      if (!section.fields.some(field => field.key.startsWith("backup."))) {
+        body.push(el("p", "バックアップを使う設定が配信元のMacで整うと、検証と復元訓練の期限もここで変更できます。", "hc-quiet"));
+      }
+      body.push(el("button", "稼働状況とバックアップを確認", "button",
+        {type: "button", onclick: () => setScreen("office", {section: "system"})}));
+    }
     inputs.append(...body);
     if (fields.editable) inputs.append(el("div", null, "hc-actions settings-actions", save, reset));
     form.append(heading, el("p", impact, "hc-quiet"), inputs, feedback);
@@ -417,7 +492,7 @@ function installSettingsPanel(current, shortcuts) {
         const reason = await reviewAction({
           title: title + "を変更",
           fields: [["対象", "配信元のMac・事業所全体"], ["管理者", user.name], ...selection.diff],
-          description: impact,
+          description: impact + (snapshot.restart_notice || ""),
           reason: {label: "変更の理由（必須）", limit: 200}, accept: "変更を依頼",
         });
         if (!valid() || typeof reason !== "string" || !reason.trim() || box.hidden ||
@@ -448,6 +523,7 @@ function installSettingsPanel(current, shortcuts) {
       feedback.textContent = ({
         settings_ocr_not_configured: "配信元のMacで文字読み取りの実行環境を設定してください。",
         settings_notification_not_configured: "配信元のMacで通知の接続と送り先を確認してください。",
+        settings_cooldown_required: "再確認には同じ送り先への間隔が必要です。分単位で入力してください。",
         settings_invalid: "設定の組み合わせを確認してください。入力は残っています。",
         access_log_unavailable: "操作の記録ができず、依頼を受け付けませんでした。",
       })[error] || "設定を変更できません。配信元のMacの状況を確認してください。";
@@ -500,6 +576,8 @@ function installSettingsPanel(current, shortcuts) {
     box.hidden = false;
     if (!valid()) return;
     if (!snapshot) return load();
+    toolbar.hidden = false;
+    finder.refresh();
   }
-  return {box, open};
+  return {box, open, toolbar};
 }

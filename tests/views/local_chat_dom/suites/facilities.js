@@ -382,12 +382,23 @@ async function checkInstallSettings() {
     staff: [{...user, admin: true, active: true, qualifications: []}], meta: {...hc.meta}};
   let version = "a".repeat(64), team = false, answer = false, finish, late, readFailure;
   const revision = "b".repeat(64);
-  const settings = () => ({version, sections: [
+  const settings = () => ({version, restart_notice: "収集と通知が一時停止します。", sections: [
     {id: "collection", title: "投稿の取得", impact: "次の収集から使います。", fields: [
       {key: "self_posts", type: "bool", label: "自分の投稿", value: false, specified: true, help: "自分の投稿も取得します。"}]},
     {id: "team", title: "参加メンバーの取得", impact: "次の収集から使います。", fields: [
       {key: "care_team_metadata", type: "bool", label: "参加メンバーの職種の取得", value: team,
         specified: true, help: "合成の職種を取得します。"}]},
+    {id: "notifications", title: "通知", impact: "通知の対象が変わります。", fields: [
+      {key: "notify_max_age_h", type: "number", label: "通知対象の期間", value: 2.5,
+        min: 0, minExclusive: true, max: 1e9, specified: true, nullable: true}]},
+    {id: "urgent", title: "再確認", impact: "再確認の条件が変わります。", fields: [
+      {key: "urgency_escalation.mode", label: "再確認通知", type: "choice", value: "off",
+        choices: [{value: "off", label: "オフ"}, {value: "shadow", label: "記録だけ"}]},
+      {key: "urgency_escalation.room_cooldown_min", type: "number", label: "同じ送り先への間隔", value: null,
+        min: 0, minExclusive: true, max: 1e9, nullable: true}]},
+    {id: "monitoring", title: "状態監視", impact: "警告の基準が変わります。", fields: [
+      {key: "health.tick_interval_s", type: "number", label: "状態監視の基準間隔", value: 600,
+        min: 0, minExclusive: true, max: 86400, specified: false}]},
   ]});
   const dictionary = () => ({version, dictionary: {mode: "off", current: false, edition: "20261214", rows: 3, revision,
     terms_url: "https://example.invalid/terms", source_url: "https://example.invalid/source",
@@ -475,6 +486,45 @@ async function checkInstallSettings() {
     edit(office, "2");
     await open().onclick(); await settle();
     assert.deepEqual(reads, [{}]);
+    const adminSearch = hc.page.querySelectorAll(".settings-find").find(
+      input => input.getAttribute("aria-label") === "導入・運用の設定を検索");
+    const matches = panel().querySelector(".settings-matches");
+    adminSearch.value = "基準間隔";
+    adminSearch.oninput();
+    assert.match(content(matches), /状態監視・バックアップ　状態監視の基準間隔/);
+    await matches.querySelector("button").onclick();
+    const tick = field("health.tick_interval_s");
+    assert.equal(document.activeElement, tick);
+    assert.equal(adminSearch.value, "");
+    for (const invalid of ["", "0", "86401", "Infinity", "-2"]) {
+      edit(tick, invalid);
+      await submit(tick);
+      assert.equal(reviews.length, 0);
+    }
+    edit(tick, "6.5");
+    await submit(tick);
+    assert.ok(reviews.pop().fields.some(([, diff]) => diff === "600 → 6.5"));
+    edit(tick, "600");
+    await select("notifications");
+    const age = field("notify_max_age_h");
+    edit(age, "");
+    await submit(age);
+    assert.ok(reviews.pop().fields.some(([, diff]) => diff === "2.5 → 制限なし"));
+    edit(age, "2.5");
+    await select("urgent");
+    const mode = field("urgency_escalation.mode");
+    const interval = field("urgency_escalation.room_cooldown_min");
+    assert.equal(interval.value, "");
+    edit(mode, "shadow");
+    await submit(mode);
+    assert.equal(document.activeElement, interval);
+    assert.equal(reviews.length, 0);
+    edit(interval, "0.5");
+    await submit(mode);
+    assert.ok(reviews.pop().fields.some(([, diff]) => diff === "未設定 → 0.5"));
+    edit(mode, "off");
+    edit(interval, "");
+    assert.deepEqual(posts, []);
     await select("team");
     const teamBox = () => field("care_team_metadata");
     assert.equal(teamBox().type, "checkbox");
@@ -496,6 +546,7 @@ async function checkInstallSettings() {
     assert.ok(hc.page.contains(office) && office.value === "2", "the office editor keeps its separate unsaved input");
     await submit(teamBox()); await settle();
     assert.equal(reviews[0].reason.limit, 200);
+    assert.match(reviews[0].description, /収集と通知が一時停止/);
     assert.match(reviews[0].reason.label, /必須/);
     assert.ok(reviews[0].fields.some(([label, diff]) => label === "参加メンバーの職種の取得" && diff === "オフ → オン"));
     assert.deepEqual(posts, [], "cancelling review never approves the change");

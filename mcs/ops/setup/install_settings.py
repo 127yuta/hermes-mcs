@@ -82,7 +82,7 @@ _OPTIONS = {
                                        "1件の処理を待つ上限です。短くすると、時間のかかる添付ファイルを読み取れない場合があります。",
                                        120, 1, 600),
     "semantic.delayed_notice_seconds": ("int", "新着の通知が遅れたと知らせるまで（秒）",
-                                        "解析を待っている新着の通知がこの時間を過ぎると、先に新着だけを知らせます。",
+                                        "意味解析と要約の確認がともに必須のとき、確認待ちで届いていない新着を、要約なしで一度だけ知らせます。",
                                         900, 60, 86400),
     "cloud_llm.usd_jpy": ("number", "費用の見積もりに使う円換算（1ドルあたりの円）",
                           "配信元のMacで見る費用の試算に使います。空欄なら円換算しません。請求やドル建ての上限は変わりません。",
@@ -169,6 +169,9 @@ def _option_field(cfg, key):
         field["minExclusive"] = True
     if key in ("notify_max_age_h", "cloud_llm.usd_jpy"):
         field["nullable"] = True
+    if key == "semantic.delayed_notice_seconds" and not (
+            parent.get("mode") == parent.get("summary_mode") == "enforce"):
+        field["help"] = "現在は値を保存するだけです。" + help_text
     return {**field, "value": value} if _valid(field, value) else None
 
 

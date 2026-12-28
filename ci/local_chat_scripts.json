@@ -3895,6 +3895,7 @@
     "readSettingControl",
     "readSettingsHistory",
     "settingControl",
+    "settingFinder",
     "settingsHistoryCard",
     "showOfficeSettings",
     "stampOperatorSettings"

@@ -455,6 +455,7 @@ body:not([data-mode="chats"], [data-view="mcs"]) main#timeline-panel {
 @container office-settings (max-width: 620px) {
   .settings-index { width: 100%; display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
   .settings-index > :is(input, select) { width: 100%; }
+  .settings-index > input:only-child { grid-column: 1 / -1; }
   .settings-matches .text-button, .settings-index > :is(input, select), .settings-choices button,
   .install-layout :is(.install-check, summary, select, input[type="number"]) { min-height: var(--size-44); }
   .install-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }

@@ -306,7 +306,10 @@ function showCollab(options = {}) {
   hcMain(body);
   if (!body.isConnected) return;
   let initial;
-  if (validTab === "notifications") mountNotificationsTab(body, current.signal);
+  if (validTab === "notifications") {
+    if (options.openPreferences === true) collabState.notifShowPrefs = true;
+    mountNotificationsTab(body, current.signal);
+  }
   else if (validTab === "handover") mountHandoverTab(body, current.signal);
   else initial = mountCollabFeed(body, validTab, options.patientFilter, current.signal);
   if (options.onOpened) return Promise.resolve(initial).then(id => current() && options.onOpened(id));

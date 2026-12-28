@@ -230,6 +230,41 @@ function inferenceStatus(rows) {
   return section;
 }
 
+// Rebuild matches from visible labels only, including when a read or an IME
+// conversion finishes. The input and its results stay in the same workspace.
+function settingFinder(label, entries, go) {
+  const search = el("input", null, "settings-find", {type: "search", autocomplete: "off",
+    placeholder: "設定名で探す", "aria-label": label});
+  const found = el("div", null, "settings-matches", {hidden: true});
+  const normalize = value => String(value).normalize("NFKC").trim().toLocaleLowerCase("ja");
+  let composing = false;
+  function refresh() {
+    if (composing) return;
+    const phrase = normalize(search.value);
+    found.hidden = !phrase;
+    found.replaceChildren();
+    if (!phrase) return;
+    const hits = entries().filter(([name]) => normalize(name).includes(phrase));
+    found.append(el("span", hits.length ? hits.length + "件" : "該当する設定はありません。", "hc-quiet", {role: "status"}));
+    for (const [name, target, topic] of hits) {
+      found.append(el("button", topic ? topic + "　" + name : name, "text-button", {type: "button", onclick: () => {
+        search.value = "";
+        refresh();
+        return go(target);
+      }}));
+    }
+  }
+  search.addEventListener("compositionstart", () => {composing = true; found.hidden = true;});
+  search.addEventListener("compositionend", () => {composing = false; refresh();});
+  search.oninput = event => {if (!event?.isComposing) refresh();};
+  search.onkeydown = event => {
+    if (event.key === "Enter" && !composing && !event.isComposing && event.keyCode !== 229) {
+      event.preventDefault(); found.querySelector("button")?.click();
+    }
+  };
+  return {search, found, refresh};
+}
+
 // The index points at existing fields. It never copies current values into a
 // second form, and finding a setting cannot become a saved office setting.
 function officeSettingsWorkspace(current, daily, links, controls, stamp) {
@@ -238,10 +273,6 @@ function officeSettingsWorkspace(current, daily, links, controls, stamp) {
   const choices = links.filter(([label, node]) => label && node);
   const jump = pickList([["", "項目へ移動"]]);
   jump.setAttribute("aria-label", "設定の項目へ移動");
-  const search = el("input", null, "settings-find", {type: "search", autocomplete: "off",
-    placeholder: "設定名で探す", "aria-label": "業務設定を検索"});
-  const found = el("div", null, "settings-matches", {hidden: true});
-  const dailyTools = el("div", null, "settings-index", search, jump);
   const groups = el("div", null, "settings-choices", {role: "group", "aria-label": "設定の種類"});
   const available = node => !node.hidden && !node.closest("[hidden]");
   function go(node) {
@@ -263,23 +294,9 @@ function officeSettingsWorkspace(current, daily, links, controls, stamp) {
   };
   const names = [...controls.values()].map(({control, meta}) => [meta.label, control, meta.topic]);
   const results = [...names, ...choices];
-  const normalize = value => String(value).normalize("NFKC").trim().toLocaleLowerCase("ja");
-  let composing = false;
-  function find() {
-    if (composing || daily.hidden) return;
-    const phrase = normalize(search.value);
-    found.hidden = !phrase;
-    found.replaceChildren();
-    if (!phrase) return;
-    const hits = results.filter(([label, target]) => available(target) && normalize(label).includes(phrase));
-    found.append(el("span", hits.length ? hits.length + "件" : "該当する設定はありません。", "hc-quiet", {role: "status"}));
-    for (const [label, target, topic] of hits) {
-      found.append(el("button", topic ? topic + "　" + label : label, "text-button", {type: "button", onclick: () => {
-        if (!available(target)) {find(); return;}
-        search.value = ""; find(); go(target);
-      }}));
-    }
-  }
+  const {search, found, refresh} = settingFinder("業務設定を検索", () =>
+    results.filter(([, target]) => available(target)), go);
+  const dailyTools = el("div", null, "settings-index", search, jump);
   // Some cards appear only when their own read completes. They must be
   // reachable then, but never offer a jump to an unavailable section.
   function refreshIndex() {
@@ -288,7 +305,7 @@ function officeSettingsWorkspace(current, daily, links, controls, stamp) {
       available(target) ? [el("option", label, "", {value: String(i)})] : []);
     jump.replaceChildren(el("option", "項目へ移動", "", {value: ""}), ...options);
     jump.value = "";
-    find();
+    refresh();
   }
   refreshIndex();
   if (typeof MutationObserver !== "undefined") {
@@ -296,14 +313,6 @@ function officeSettingsWorkspace(current, daily, links, controls, stamp) {
     for (const [, node] of choices) visibility.observe(node, {attributes: true, attributeFilter: ["hidden"]});
     current.signal?.addEventListener("abort", () => visibility.disconnect(), {once: true});
   }
-  search.addEventListener("compositionstart", () => {composing = true; found.hidden = true;});
-  search.addEventListener("compositionend", () => {composing = false; find();});
-  search.oninput = event => {if (!event?.isComposing) find();};
-  search.onkeydown = event => {
-    if (event.key === "Enter" && !composing && !event.isComposing && event.keyCode !== 229) {
-      event.preventDefault(); found.querySelector("button")?.click();
-    }
-  };
   bar.append(groups, dailyTools);
   host.append(bar, found, daily);
   if (officeAdminOpsAvailable() && hc.actor === hc.user.staff_id) {
@@ -312,7 +321,7 @@ function officeSettingsWorkspace(current, daily, links, controls, stamp) {
     const showDaily = () => {
       daily.hidden = dailyTools.hidden = false;
       refreshIndex();
-      admin.box.hidden = true;
+      admin.box.hidden = admin.toolbar.hidden = true;
       work.textContent = "業務設定";
       work.setAttribute("aria-pressed", "true");
       setup.setAttribute("aria-pressed", "false");
@@ -326,13 +335,14 @@ function officeSettingsWorkspace(current, daily, links, controls, stamp) {
       return admin.open();
     };
     const admin = installSettingsPanel(current, {
-      open, stamps: stamp && (() => {showDaily(); go(stamp);}),
+      open, finder: settingFinder, stamps: stamp && (() => {showDaily(); go(stamp);}),
       dirty: dirty => {setup.textContent = dirty ? "導入・運用　未保存" : "導入・運用";},
     });
     work.onclick = showDaily;
     daily.revealField = showDaily;
     setup.onclick = open;
     groups.append(work, setup);
+    bar.append(admin.toolbar);
     host.append(admin.box);
   } else groups.hidden = true;
   return host;
