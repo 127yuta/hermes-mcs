@@ -27,6 +27,7 @@ sys.path[:0] = [str(REPO), str(REPO / "ci")]
 try:
     from pr_branch_sync import GitHubError, gh_api
     from published_release import stable_release
+    from scripts.development import release_install_only
     from scripts.development.careboard_demo import site_layout
     from scripts.development.careboard_demo.cloudflare import cf_cli
 finally:
@@ -262,6 +263,18 @@ def _objection(mine, public, issue, repo, api, digest=None):
     return None
 
 
+def _verify_distribution(repo, api, release):
+    """An install-only release has its own proof, never a central enrollment."""
+    if repo != release_install_only.REPO or release["tag"] != release_install_only.TAG:
+        return None
+
+    def read(path, **options):
+        return api(f"repos/{repo}/{path}", **options)
+
+    document = read("releases/tags/" + release["tag"])
+    return release_install_only.verify_public(read, release, document)
+
+
 def plan(tools, env, *, folder=HERE):
     """Compare the latest stable release with the live one. Changes nothing."""
     mode = _mode(env)
@@ -288,6 +301,10 @@ def plan(tools, env, *, folder=HERE):
         return {**result, "state": "noop", "reason": "current"}
     state, reason = (_objection(mine, public, read_issue(repo, tools.api), repo, tools.api)
                      or (("frozen", "frozen") if mode == "frozen" else ("needed", "outdated" if public else "absent")))
+    if state == "needed":
+        proof = _github(_verify_distribution, repo, tools.api, release)
+        if proof:
+            result["install_receipt"] = proof
     return {**result, "state": state, "reason": reason}
 
 
@@ -453,6 +470,8 @@ def deploy(tools, env, site, expected, digest, *, route, dry_run=False, folder=H
             if release != expected["release"]:
                 raise Stop(*(("held", "tag_moved") if release["tag"] == expected["release"]["tag"]
                              else ("superseded", "newer_release")))
+            if _github(_verify_distribution, repo, tools.api, release) != expected.get("install_receipt"):
+                raise Stop("held", "release_changed")
             public = read_public(url, tools)
             if public and public["sha256"] == mine["sha256"]:
                 raise Stop("noop", "current")

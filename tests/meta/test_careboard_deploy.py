@@ -223,6 +223,88 @@ class DeliveryTest(unittest.TestCase):
 
 
 class ConvergenceTest(DeliveryTest):
+    def mac_release(self, live=OLD):
+        world = World(live)
+        world.release = "v1.5.3"
+        self.official = {**CI, "GITHUB_REPOSITORY": "127yuta/machisoi"}
+        self.site = version_file(world.release)
+        self.public = {"tag_name": world.release, "id": 7, "draft": False, "prerelease": False,
+                       "target_commitish": COMMIT, "immutable": True}
+        self.pin = {"tag": world.release, "commit": COMMIT, "tag_object": COMMIT, "release_id": 7}
+        self.proof = {"distribution": "mac-reinstall", "release": self.pin, "receipt_sha256": "a" * 64,
+                      "asset_ids": {"manual-start.png": 81, "machisoi-v1.5.3-mac-ci-75-install-76.json": 82}}
+        original = world.api
+
+        def github(*arguments, allow_missing=False):
+            if arguments == ("repos/127yuta/machisoi/releases/tags/v1.5.3",):
+                return self.public
+            if arguments == ("repos/127yuta/machisoi/git/ref/heads/v1.5.3",) and allow_missing:
+                return None
+            return original(*arguments, allow_missing=allow_missing)
+
+        world.api = github
+        self.verify = self.enterContext(patch.object(delivery.release_install_only, "verify_public",
+                                                    return_value=self.proof))
+        return world
+
+    def test_official_mac_release_rechecks_the_same_public_receipt_and_switches_once(self):
+        world = self.mac_release(version_file("v1.5.2", OLD_COMMIT, OLD_GENERATOR, OLD_INPUTS, "old"))
+        plan = self.plan(world, env=self.official)
+        self.assertEnd(plan, "needed", "outdated")
+        # The workflow passes the serialized plan, not the in-process receipt.
+        expected = json.loads(plan["outputs"]["plan"])
+        self.assertEqual(expected["install_receipt"], self.proof)
+        self.assertEnd(self.deliver(world, expected, self.site, env=self.official), "deployed", "verified")
+        self.assertEqual(self.verify.call_count, 3)
+        for read, pin, document in (entry.args for entry in self.verify.call_args_list):
+            self.assertEqual((pin, document), (self.pin, self.public))
+            self.assertIsNone(read("git/ref/heads/v1.5.3", allow_missing=True))
+        self.assertEnd(self.plan(world, env=self.official), "noop", "current")
+        self.assertEqual(world.changes, ["upload", "switch"])
+        self.assertEqual(world.live, self.site)
+
+    def test_unverified_mac_release_cannot_be_planned_or_delivered(self):
+        world = self.mac_release()
+        plan = self.plan(world, env=self.official)
+        self.verify.side_effect = ValueError(PRIVATE[0])
+        rejected = self.plan(world, env=self.official)
+        self.assertEnd(rejected, "refused", "github_answer")
+        self.assertEqual(rejected["outputs"]["needed"], "false")
+        self.assertEnd(self.deliver(world, plan, self.site, env=self.official), "refused", "github_answer")
+        self.assertEqual(world.commands, [])
+        self.assertEqual(world.live, OLD)
+
+    def test_changed_mac_receipt_blocks_upload_and_is_checked_again_before_switch(self):
+        world = self.mac_release()
+        plan = self.plan(world, env=self.official)
+        missing = {key: value for key, value in plan.items() if key != "install_receipt"}
+        self.assertEnd(self.deliver(world, missing, self.site, env=self.official), "held", "release_changed")
+        self.verify.return_value = dict(self.proof, receipt_sha256="b" * 64)
+        self.assertEnd(self.deliver(world, plan, self.site, env=self.official), "held", "release_changed")
+        self.assertEqual(world.commands, [])
+        self.verify.return_value = self.proof
+
+        def replace_attachment(arguments):
+            if arguments[0] == "upload":
+                self.verify.return_value = dict(self.proof, asset_ids={**self.proof["asset_ids"], "manual-start.png": 83})
+        world.before = replace_attachment
+        self.assertEnd(self.deliver(world, plan, self.site, env=self.official), "held", "release_changed")
+        self.assertEqual(world.changes, ["upload"])
+        self.assertEqual(world.live, OLD)
+
+    def test_other_versions_and_repositories_keep_their_existing_delivery_path(self):
+        official = {**CI, "GITHUB_REPOSITORY": "127yuta/machisoi"}
+        with patch.object(delivery.release_install_only, "verify_public") as verify:
+            for tag, env in (("v1.5.2", official), ("v1.5.4", official), ("v1.5.3", CI)):
+                with self.subTest(tag=tag, repo=env["GITHUB_REPOSITORY"]):
+                    world = World(OLD)
+                    world.release = tag
+                    plan = self.plan(world, env=env)
+                    self.assertNotIn("install_receipt", plan)
+                    self.assertEnd(self.deliver(world, plan, version_file(tag), env=env), "deployed", "verified")
+                    self.assertEqual(world.changes, ["upload", "switch"])
+            verify.assert_not_called()
+
     def test_an_older_release_never_goes_to_the_new_worker(self):
         world = World()
         world.release, world.commit, world.network = "v1.5.1", OLD_COMMIT, False

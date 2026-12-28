@@ -74,7 +74,8 @@ jobs:
           if [[ "$RELEASE_TAG" == v1.5.2 ]]; then action=build; fi
           gh workflow run careboard-demo.yml --ref main -f "action=$action"
       # A GitHub release made outside release-publish has no workflow_run
-      # for the manual. Forward only its ID. Main must still prove registration.
+      # for the manual. Forward only its ID. Main verifies the distribution
+      # record (the install-only receipt for v1.5.3, registration otherwise).
       - name: Ask main to reconcile the existing manual independently
         if: ${{ !cancelled() && github.event.release.tag_name != 'v1.5.2' }}
         env:

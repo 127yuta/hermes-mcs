@@ -1,0 +1,13 @@
+{
+  "category": "changed",
+  "title": "v1.5.3の体験版を切り替える前に正式版の配布物と検査結果を照合",
+  "summary": "公式の体験版をv1.5.3に更新するときは、正式版の配布物と検査結果を確認します。確認できない場合や途中で配布物が変わった場合は、現在の体験版をそのまま配信します。",
+  "upgrade": "体験版を利用する方の操作は不要です。v1.5.3は新規導入とMacでの再導入専用で、中央登録とアプリの自動更新の対象外です。",
+  "details": [
+    "更新の準備時、アップロード前、配信の切り替え前に、変更できない正式版の添付ファイルと、同じタグで実行したCIと新規導入の検査結果を照合します。"
+  ],
+  "refs": [
+    "scripts/development/careboard_demo/cloudflare/deploy.py",
+    "scripts/development/release_install_only.py"
+  ]
+}
