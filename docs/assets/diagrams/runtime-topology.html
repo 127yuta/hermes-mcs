@@ -32,7 +32,7 @@
     <div class="diagram-container">
       <svg viewBox="0 0 1056 632" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="runtime-topology-title runtime-topology-desc">
         <title id="runtime-topology-title">稼働中のシステム構成</title>
-        <desc id="runtime-topology-desc">このMacのChromeでMCSの未読を10分ごとに確認し、記録をledger.dbに保存します。ローカルLLMで整理し、設定した通知先へ送ります。抽出は終日2枠、夜間はさらに1枠。定期処理は標準8件、オフサイトバックアップを有効にすると9件です。意味チェックの既定の判定先はTypeSafe Jevで、送信には条件があります。抽出監査は既定で無効です。</desc>
+        <desc id="runtime-topology-desc">このMacのChromeでMCSの未読を10分ごとに確認し、記録をledger.dbに保存します。ローカルLLMで整理し、設定した通知先へ送ります。抽出は終日2枠、夜間はさらに1枠。定期処理は標準8件、オフサイトバックアップを有効にすると9件です。意味チェックの判定先はこのMacまたはTypeSafe Jevです。設定とJevキーの有無で決まり、Jevには施設の確認や予算などの条件を満たす場合に送ります。抽出監査は既定で無効です。</desc>
         <defs>
           <marker id="rt-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#66716f"/></marker>
           <marker id="rt-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#1264a3"/></marker>
@@ -157,7 +157,7 @@
           <!-- external semantic API (optional) -->
           <rect x="840" y="328" width="176" height="72" rx="6" fill="#f6f4ef" stroke="#1264a3" stroke-width="1" stroke-dasharray="4,3"/>
           <text x="852" y="352" fill="#202124" font-size="14" font-weight="600">TypeSafe Jev API</text>
-          <text x="852" y="372" fill="#66716f" font-size="12">意味チェックの既定の判定先</text>
+          <text x="852" y="372" fill="#66716f" font-size="12">意味チェックの判定先の一つ</text>
           <text x="852" y="388" fill="#66716f" font-size="12">抽出監査は既定で無効</text>
         </g>
 
