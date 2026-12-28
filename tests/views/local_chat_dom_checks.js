@@ -57,7 +57,7 @@ function takeOptions() {
 }
 
 const {list, partial, selected} = takeOptions();
-const {pharmacyLoaded, storageUses} = require("./local_chat_dom/runtime");
+const {pharmacyLoaded, releaseDetachedIds, storageUses} = require("./local_chat_dom/runtime");
 const {collectCheck, collectedFailures, reportFailure} = require("./local_chat_dom/registry");
 const suites = selected.map(name => ({name, checks: require(`./local_chat_dom/suites/${name}`)}));
 
@@ -77,6 +77,7 @@ async function main() {
         }
       }
     }
+    releaseDetachedIds();
   }
   assert.deepEqual(collectedFailures, [], "collected DOM checks failed");
   assert.deepEqual(storageUses, [], "browser storage used");

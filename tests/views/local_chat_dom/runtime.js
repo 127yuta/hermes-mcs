@@ -39,7 +39,7 @@ class Element {
   closest(selector) {for (let node = this; node; node = node.parentNode) if (node.matches?.(selector)) return node; return null;}
   get parentElement() {return this.parentNode || null;}
   get id() {return this._id ?? "";}
-  set id(value) {this._id = value; nodes.set(value, this);}
+  set id(value) {this._id = value; assignedIds.set(value, this);}
   // A data-* attribute and dataset are one value, as in a browser.
   // inert is a reflected boolean, as in a browser: code sets either the property or the attribute.
   setAttribute(name, value) {this[name] = name === "inert" || value; if (name.startsWith("data-")) this.dataset[dataKey(name)] = String(value);}
@@ -113,9 +113,44 @@ class StubEvent {
   preventDefault() {if (this.cancelable) this.defaultPrevented = true;}
   stopPropagation() {this.propagationStopped = true;}
 }
-const nodes = new Map();
+// The page shell is created on first lookup. Some of its roots are never appended to body.
+const nodes = new Map(), assignedIds = new Map();
 const listeners = {};
-const document = {body: Object.assign(new Element("body"), {dataset: {}}), activeElement: null, addEventListener(type, handler) {(listeners[type] ||= []).push(handler);}, removeEventListener(type, handler) {if (listeners[type]) listeners[type] = listeners[type].filter(callback => callback !== handler);}, getElementById(id) {if (!nodes.has(id)) nodes.set(id, new Element("div")); return nodes.get(id);}, querySelectorAll: () => [], createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag), createTextNode: text => {const node = new Element("#text"); node.textContent = String(text); return node;}, createDocumentFragment: () => new Element("fragment")};
+const document = {
+  body: Object.assign(new Element("body"), {dataset: {}}), activeElement: null,
+  addEventListener(type, handler) {(listeners[type] ||= []).push(handler);},
+  removeEventListener(type, handler) {if (listeners[type]) listeners[type] = listeners[type].filter(callback => callback !== handler);},
+  getElementById(id) {
+    if (assignedIds.has(id)) return assignedIds.get(id);
+    if (!nodes.has(id)) nodes.set(id, new Element("div"));
+    return nodes.get(id);
+  },
+  querySelectorAll: () => [], createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag),
+  createTextNode: text => {const node = new Element("#text"); node.textContent = String(text); return node;},
+  createDocumentFragment: () => new Element("fragment"),
+};
+// An ID on one discarded input can retain a whole editor. Follow the current children:
+// replaceChildren in this stub deliberately leaves old parentNode and isConnected values in place.
+function releaseDetachedIds() {
+  const mounted = new Set([document.body, ...nodes.values()]);
+  for (const parent of mounted) {
+    for (const child of parent?.children || []) mounted.add(child);
+  }
+  for (const [id, node] of assignedIds) if (!mounted.has(node)) assignedIds.delete(id);
+}
+// A shell root must keep its current subtree even before it is added to body below.
+{
+  const header = document.getElementById("site-header"), group = new Element("div"), child = new Element("input");
+  child.id = "mock-input";
+  group.append(child);
+  header.append(group);
+  releaseDetachedIds();
+  assert.equal(document.getElementById(child.id), child);
+  header.replaceChildren();
+  releaseDetachedIds();
+  assert.equal(document.getElementById("site-header"), header);
+  assert.equal(assignedIds.has(child.id), false, "the ID index must release discarded subtrees");
+}
 // Polls wait on timers the checks step by hand; dialogs answer what each check sets.
 const timers = [];
 function Option(text, value) {const option = new Element("option"); option.textContent = text; option.value = value; return option;}
@@ -222,6 +257,6 @@ const withoutTags = answer => async (route, params, options) => route === "hc/pa
   {patient_id: params.patient, tags: [], tag_ids: [], choices: [], limit: 5, revision: "0:"} : answer(route, params, options);
 const buttonTexts = node => node.children.filter(child => child.tagName === "button").map(child => child.textContent);
 
-module.exports = {Element, StubEvent, nodes, listeners, document, timers, Option, ioFire, sandbox, storageUses,
+module.exports = {Element, StubEvent, nodes, listeners, document, releaseDetachedIds, timers, Option, ioFire, sandbox, storageUses,
   chatBreakpoint, originalMobileColumns, realApi, realOpsPost, content, find, findAll, button, tick,
   pharmacyLoaded, settle, runTimers, reply, lostAnswers, withoutTags, buttonTexts};
