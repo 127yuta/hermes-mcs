@@ -587,6 +587,79 @@ def test_a_statement_reused_in_a_report_is_bound_to_its_receipt(db, monkeypatch)
     assert world.get(doc)["status"] == "draft"
 
 
+def test_a_quote_removed_from_a_draft_report_can_be_used_again(db, monkeypatch):
+    world, (actor, patient, visit_id, fact_id), docs = generated_reports(db, monkeypatch)
+    doc = docs[0]
+    start, end = HEARING_BODY.index("朝"), len(HEARING_BODY)
+
+    def reuse(operation_id):
+        with homecare_store.transaction(db):
+            return followup.record_selective_reuse_tx(
+                db, kit.REGISTRY, patient_id=patient, visit_id=visit_id, fact_id=fact_id, purpose="doctor",
+                target_id=doc["document_id"], target_version=world.get(doc)["version"], field="key_message",
+                start=start, end=end, operation_id=operation_id, actor=actor,
+                actor_context={"staff_id": actor, "auth_method": "session"},
+                reselect={
+                    "confirmed_record": True, "human_selected": True,
+                    "recipient_reverified": True, "purpose_reverified": True, "procedure_reverified": True,
+                },
+            )
+
+    first = reuse("op-readopt-doctor-1")
+    with homecare_store.transaction(db):
+        documents.save_draft_tx(
+            db, kit.REGISTRY, doc["document_id"], {"key_message": ""}, expected_version=first["target_version"],
+            actor=actor, removed_hearing_uses=[first["use_id"]],
+        )
+    assert reuse("op-readopt-doctor-2")["status"] == "saved"
+    assert world.get(doc)["values"]["key_message"] == HEARING_BODY[start:end]
+    # 使用中の引用は、これまでどおり二重に保存しない。
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        reuse("op-readopt-doctor-3")
+
+
+def test_a_quote_removed_from_a_draft_record_can_be_used_again(tmp_path):
+    db, _ = _connect_db(tmp_path, "readopt.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        _enable_transcript_reuse(db, actor)
+        visit_id = visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )["visit_id"]
+        body = "合成薬AAを毎朝1錠服用しています。"
+        aid = _seed_transcript(db, actor, patient, visit_id, body)
+        fact_id = _insert_fact(db, actor, patient, visit_id, source_id=aid, body=body)["fact_id"]
+        with homecare_store.transaction(db):
+            rec = visit_records.create_tx(
+                db, {"patient_id": patient, "visit_id": visit_id, "adherence": "合成の既存記載"}, actor=actor,
+            )
+
+        def save(version, operation_id):
+            with homecare_store.transaction(db):
+                return followup.record_selective_reuse_tx(
+                    db, kit.REGISTRY, patient_id=patient, visit_id=visit_id, fact_id=fact_id, purpose="record",
+                    target_id=rec["record_id"], target_version=version, field="adherence", start=0, end=len(body),
+                    operation_id=operation_id, actor=actor, actor_context={"staff_id": actor, "auth_method": "session"},
+                )
+
+        first = save(rec["version"], "op-readopt-record-1")
+        with homecare_store.transaction(db):
+            removed = visit_records.update_tx(
+                db, rec["record_id"], {"adherence": "合成の既存記載"}, expected_version=first["target_version"],
+                actor=actor, removed_hearing_uses=[first["use_id"]],
+            )
+        again = save(removed["version"], "op-readopt-record-2")
+        assert again["status"] == "saved"
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            save(again["target_version"], "op-readopt-record-3")
+        text = db.execute("SELECT adherence FROM pharmacy_visit_records").fetchone()[0]
+        assert text == f"合成の既存記載\n{body}"
+    finally:
+        db.close()
+
+
 def test_declining_a_report_needs_no_copy_confirmation(db, monkeypatch):
     world, (actor, patient, visit_id, fact_id), docs = generated_reports(db, monkeypatch)
     ctx = {"staff_id": actor, "auth_method": "session"}

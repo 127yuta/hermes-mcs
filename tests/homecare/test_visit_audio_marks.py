@@ -13,6 +13,7 @@ import pytest
 
 import homecare_api
 import homecare_audio as audio
+import homecare_audio_manager as audio_manager
 import homecare_audio_retention as retention
 import homecare_catalog
 import homecare_links as links
@@ -343,6 +344,13 @@ def test_resolve_marks_matched_boundary_unresolvable_and_strict_version(world):
     assert resolved["playable"] is True
     assert resolved["marks_visible"] is True
     by_id = {m["mark_id"]: m for m in resolved["marks"]}
+    # 録音管理の詳細も同じ対応付けを返し、印から発言へ移れる。
+    detail = audio_manager.get_recording_detail(
+        db, audio_id, registry=REGISTRY, actor=actor, actor_context=_session(actor), now=1010.0,
+    )
+    keys = ("mark_id", "label", "status", "segment_n", "candidate_segments", "reason")
+    assert [[m[k] for k in keys] for m in detail["marks"]] == [[m[k] for k in keys] for m in resolved["marks"]]
+    assert [m["segment_n"] for m in detail["marks"]] == [0, None, None]
 
     assert by_id[m_inside["mark_id"]]["status"] == "matched"
     assert by_id[m_inside["mark_id"]]["segment_n"] == 0

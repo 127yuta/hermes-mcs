@@ -18,6 +18,7 @@ import homecare_inference_runs as runs
 import homecare_links as links
 import homecare_settings as settings
 import homecare_transcript_curation as curation
+import homecare_transcript_projections as projections
 import homecare_transcription as transcription
 from homecare_records import InvalidFields
 from homecare_store import in_values
@@ -853,7 +854,9 @@ def _page_corrections(db, audio_id: int, transcript_version: int, seg_ns: list[i
     return by_seg
 
 
-def _detail_marks(db, row, *, audio_state: str, signed_in: bool, is_restored: bool, now: float) -> list[dict]:
+def _detail_marks(
+    db, row, *, item: dict, audio_state: str, signed_in: bool, is_restored: bool, now: float, allowed=None,
+) -> list[dict]:
     if not signed_in or is_restored or audio_state == "deleted" or not _has_table(db, "visit_audio_marks"):
         return []
     if row["visit_id"] is not None and (row["visit_status"] == "cancelled" or audio.refused(db, row["visit_id"])):
@@ -863,8 +866,16 @@ def _detail_marks(db, row, *, audio_state: str, signed_in: bool, is_restored: bo
     holder = consent.recording_consent(db, row["patient_id"])
     if holder is None or holder["consent_id"] != row["consent_id"]:
         return []
+    resolved = {}
+    if row["visit_id"] is not None and item["transcript_state"] in ("ready", "silent") and positive(item["transcript_version"]):
+        # 画面が印から発言へ移れるよう、文字起こしの確認画面と同じ対応付けを添える。
+        found = projections.resolve_marks_for_transcript(
+            db, row["visit_id"], row["patient_id"], row["audio_id"], item["transcript_version"],
+            allowed=allowed, now=now,
+        )
+        resolved = {mark["mark_id"]: mark for mark in found["marks"]}
     return [
-        dict(mrow)
+        {**dict(mrow), **resolved.get(mrow["mark_id"], {})}
         for mrow in db.execute(
             "SELECT mark_id,audio_id,visit_id,patient_id,sample_offset,received_samples,"
             "client_seq,operation_id,label,actor,created_at "
@@ -1306,7 +1317,10 @@ def get_recording_detail(
         actor_context=actor_context,
         allowed=allowed,
     )
-    marks = _detail_marks(db, row, audio_state=audio_state, signed_in=signed_in, is_restored=is_restored, now=now_ts)
+    marks = _detail_marks(
+        db, row, item=item, audio_state=audio_state, signed_in=signed_in, is_restored=is_restored, now=now_ts,
+        allowed=allowed,
+    )
     review = lookups["reviews"].get(audio_id) if signed_in else None
     summary = _detail_summary(
         db,

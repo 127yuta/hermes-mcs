@@ -29,6 +29,7 @@ import pharmacy_change_documents as change_documents
 import pharmacy_hearing_evidence as hearing_evidence
 import pharmacy_hearing_spans as hearing_spans
 import pharmacy_hearings as hearings
+import pharmacy_reuse as reuse
 import pharmacy_transcript_sources as transcript_sources
 import pharmacy_wishes as wishes
 from pharmacy_staff import PHARMACIST
@@ -1418,12 +1419,8 @@ def record_selective_reuse_tx(
 
     # 2. 同一範囲・宛先の二重保存防止
     if decision == "saved":
-        dup = db.execute(
-            "SELECT 1 FROM pharmacy_hearing_uses WHERE patient_id=? AND fact_id=? AND purpose=? "
-            "AND (purpose='carryover' OR target_id=?) AND field=? AND start=? AND end=? AND status='saved' LIMIT 1",
-            (patient_id, fact_id, purpose, target_id, field, start, end),
-        ).fetchone()
-        if dup is not None:
+        target = {"purpose": purpose, "target_id": target_id, "field": field}
+        if reuse.already_saved(db, patient_id, fact_id, target, {"start": start, "end": end}):
             raise Conflict("version_conflict")
         # 期間外の採用を保存すると、訪問記録を確定できなくなる。
         if not _applies_to_target(db, patient_id, fact, purpose, target_id=target_id):

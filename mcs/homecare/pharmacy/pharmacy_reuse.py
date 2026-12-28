@@ -215,7 +215,7 @@ def write(db, body, op, ctx):
         for target in _targets(db, ctx, fact, ctx.actor, clinical):
             if target.get("link") or _token(fact, ctx.actor, target) != body.get("target"):
                 continue
-            if _already_saved(db, patient, ident, target, body):
+            if already_saved(db, patient, ident, target, body):
                 raise Conflict("version_conflict")
             return {"record": writes.apply(db, ctx, body, fact, target)}
         raise Conflict("version_conflict")
@@ -227,7 +227,7 @@ def _removed(db, rows):
     return {u["use_id"] for u in spans.current(db, record) + spans.current(db, docs, document=True) if u.get("removed")}
 
 
-def _already_saved(db, patient, ident, target, body):
+def already_saved(db, patient, ident, target, body):
     # A second tab can choose a new key. Never append the same range twice to the same field.
     uses = db.execute(
         "SELECT * FROM pharmacy_hearing_uses WHERE patient_id=? AND fact_id=? AND purpose=? AND field=? AND start=? "

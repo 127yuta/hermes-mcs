@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import base64
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 from pathlib import Path
@@ -753,6 +753,29 @@ def test_resource_deferral_does_not_increment_failure_count_and_schedules_backof
     )
     assert r3 is not None and r3["status"] == "ready"
     assert db.execute("SELECT failure_count FROM visit_transcript_jobs WHERE audio_id=?", (audio_id,)).fetchone()[0] == 0
+
+
+def test_production_stages_stop_when_memory_runs_short_after_the_host_lock(env, monkeypatch):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    audio_id = _record_audio(db, actor, _new_visit(db, actor, patient))
+    assert pipeline.enqueue_v2(db, audio_id, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+    order: list[str] = []
+    standard = _standard_stage_runner(order)
+
+    def production(_root, stage, ctx):
+        output = standard(stage, ctx)
+        # 最初の工程の間にメモリが逼迫した。
+        monkeypatch.setattr(locks, "observe_resources", lambda **_kw: locks.ResourceSnapshot(
+            pressure=4, headroom_bytes=4 * 1024**3, swap_bytes=64 * 1024**2, observed_at=2.0,
+        ))
+        return output
+
+    monkeypatch.setattr(pipeline, "_default_stage_runner", production)
+    result = pipeline.run_one_v2(
+        db, root=root, host_lock_ctx=nullcontext, now_fn=lambda: NOW_BASE + 10, criteria_path=env["criteria_path"],
+    )
+    assert order == ["diarize"]
+    assert (result["status"], result["reason"], result["failure_count"]) == ("deferred", locks.DEFER_MEMORY, 0)
 
 
 def test_diarize_failure_with_approved_none_fallback_saves_text_only(env):

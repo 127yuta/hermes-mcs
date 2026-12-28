@@ -2165,6 +2165,10 @@ def run_one_v2(
             # 同一台帳で既に別ワーカーが処理中の場合は二重処理せず即座に戻る。
             return None
 
+    if resource_checker is None and stage_runner is None:
+        # ホスト排他の取得時と同じ検査を、本番の各工程の直前にも行う。
+        resource_checker = lambda: locks.check_resources(locks.observe_resources())  # noqa: E731
+
     effective_host_lock = host_lock_ctx
     if effective_host_lock is None and stage_runner is None:
         # 本番 Worker の既定経路では必ずホスト排他と資源・LLM・OCR・更新確認を取得する。
