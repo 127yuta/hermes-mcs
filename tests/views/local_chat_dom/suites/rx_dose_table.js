@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {content, settle} = require("../runtime");
-const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, RX_TEST_AM} = require("../rx_support");
+const {button, content, document, settle} = require("../runtime");
+const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, RX_TEST_AM} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 async function checkDoseTable() {
@@ -46,4 +46,196 @@ async function checkDoseTable() {
     assert.equal(h.created().length + h.updated().length, 0);
   } finally {h.restore();}
 }
-module.exports = [whenPharmacy(collected("1426 checkDoseTable", checkDoseTable))];
+
+function legacyHistory(h) {
+  const master = {code: "1012040400000000", name: "１日２回朝夕食後　服用", forms: ["1"], per_day: 2, timings: ["morning", "evening"]};
+  const dose = {entry: master, amount: "2", portions: ["1.5", "0.5"]};
+  const lines = [rxElectronicLine("合成錠Ａ", dose), rxElectronicLine("合成錠Ｂ", {...dose, drug_code: "690000002"}),
+    rxElectronicLine("合成錠Ａ", {...dose, rp_no: 2, days: 14})];
+  const registered = lines.map(({dosage, direction, ...line}, i) => ({...line, ...dosage, form: direction.form,
+    usage_code: direction.code, position: i + 1, portion_codes: i ? [] : ["", "C2"]}));
+  const paper = [{...registered[2], position: 1, rp_no: 1, portion_codes: ["旧1", "旧2"]},
+    {...registered[0], position: 2, rp_no: 2}];
+  const rx = rxPreviousRecord({lines, rp_numbers: [1, 1, 2], prep_groups: [], mixes: [], direction_masters: {[master.code]: master},
+    paper_origin: {version: 3, lines: paper}});
+  const detail = {...structuredClone(rx), three_layer: {layers: {paper_origin: {present: true, lines: paper},
+    registered: {present: true, header: {prescription_id: 7, version: 3}, lines: registered}}}};
+  const pending = [];
+  h.answers["hc/settings"] = {settings: {}};
+  h.answers["hc/pharmacy/prescriptions"] = params => params.id ? new Promise((resolve, reject) => pending.push({resolve, reject}))
+    : {items: [rx], previous: [], more: false};
+  h.answers["hc/pharmacy/prescription-copy"] = {prescription_id: 7, version: 3, patient: h.patient, digest: "b".repeat(64)};
+  const history = h.run("rxHistory")(1, () => true);
+  document.body.append(history);
+  return {history, rx, detail, registered, pending};
+}
+
+async function checkLegacyHistory() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const {history, rx, detail, pending} = legacyHistory(h);
+  const coded = /1\.5錠（時点コード 空欄）・0\.5錠（時点コード C2）/;
+  try {
+    await history.registerReady;
+    const row = history.querySelector(".rx-record");
+    row.open = true;
+    row.ontoggle();
+    const dose = row.querySelector(".rx-dose-table");
+    dose.open = true;
+    dose.ontoggle();
+    const table = row.querySelector(".rx-table");
+    const first = table.querySelector("tbody").children[0];
+    first.focus();
+    assert.doesNotMatch(content(table), /時点コード/);
+    assert.deepEqual(h.reads.find(([path, p]) => path.endsWith("prescriptions") && p.id)[1], {patient: 1, id: 7, actor: 1});
+    pending[0].resolve({items: [detail]});
+    await settle();
+    assert.equal(document.activeElement, first);
+    assert.equal(row.querySelector(".rx-table").querySelector("tbody").children[0], first);
+    assert.ok(dose.open);
+    for (const view of [table, dose.querySelector(".rx-dose-grid")]) {
+      const rows = view.querySelector("tbody").children;
+      assert.match(content(rows[0]), coded);
+      assert.doesNotMatch(content(rows[2]), /時点コード/);
+    }
+    assert.match(content(row.querySelector('[data-layer="paper_origin"]')), /旧1.*旧2/);
+    for (const area of [table, dose, row.querySelector('[data-layer="registered"]')]) assert.doesNotMatch(content(area), /旧1|旧2/);
+    dose.open = false;
+    dose.ontoggle();
+    dose.open = true;
+    dose.ontoggle();
+    assert.match(content(dose), coded);
+    h.review(() => false);
+    await button(row, "写す").onclick();
+    await settle();
+    const choices = row.querySelector(".rx-copy-lines").children;
+    assert.match(content(choices[0]), coded);
+    assert.doesNotMatch(content(choices[2]), /時点コード/);
+    assert.doesNotMatch(content(row), /旧1|旧2/);
+    await choices[0].onclick();
+    assert.match(h.reviews.at(-1).fields.at(-1)[1], coded);
+    await button(row, "全体を写す").onclick();
+    const full = h.reviews.at(-1).controls[0].querySelector("tbody").children;
+    assert.match(content(full[0]), coded);
+    assert.doesNotMatch(content(full[2]), /時点コード/);
+    assert.equal(h.posts.length, 0);
+    await button(row, "この処方から作る").onclick();
+    await settle();
+    await button(row, "下書きを作る").onclick();
+    await settle();
+    const form = row.querySelector(".rx-workspace");
+    const [a, b] = form.grid.rows();
+    a.before(b);
+    h.type(form, "2026-12-24", form.querySelector('[name="issued_on"]'));
+    const checked = request => rxChecked(request, {lines: request.values.lines.map((line, i) => ({
+      ...line, ...(request.values.copy_row_ids?.[i] === 1 ? {portion_codes: ["", "C2"]} : {})}))});
+    h.writes["pharmacy/prescription.preview"] = checked;
+    h.writes["pharmacy/prescription.create"] = request => {
+      const {header, lines, prep_groups, mixes, rp_numbers} = checked(request).data;
+      const record = {...header, lines, prep_groups, mixes, rp_numbers,
+        prescription_id: 8, version: 1, entry_method: "copy", period_confirmed_at: null, period_confirmed_by: null};
+      h.answers["hc/pharmacy/prescriptions"] = {items: [record, rx], previous: [], more: false};
+      return {ok: true, data: {record}};
+    };
+    h.review(() => true);
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    const preview = h.posts.find(([path]) => path.endsWith("prescription.preview"))?.[1];
+    assert.deepEqual(preview?.values.copy_row_ids, [2, 1, 3]);
+    assert.equal(h.created().length, 1);
+    const sent = h.created()[0][1];
+    assert.deepEqual(sent.values.copy_row_ids, [2, 1, 3]);
+    assert.deepEqual([sent.values.copied_from, sent.expected_source_version], [7, 3]);
+    assert.ok(!sent.values.paper_origin && sent.values.lines.every(line => !("portion_codes" in line)));
+    const shown = h.reviews.at(-1).controls.find(node => node.className.includes("rx-table")).querySelector("tbody").children;
+    assert.match(content(shown[1]), coded);
+    assert.doesNotMatch(content(shown[0]) + content(shown[2]), /時点コード/);
+    assert.match(content(history.querySelector(".rx-saved-next")), /処方ID 8/);
+    const saved = history.querySelector(".rx-record");
+    saved.open = true;
+    saved.ontoggle();
+    const posted = saved.querySelector(".rx-table").querySelector("tbody").children;
+    assert.match(content(posted[1]), coded);
+    assert.doesNotMatch(content(posted[0]) + content(posted[2]), /時点コード/);
+    const times = saved.querySelector(".rx-dose-table");
+    times.open = true;
+    times.ontoggle();
+    assert.match(content(times), /表のどの時点か特定できません.*時点コード C2/s);
+    assert.equal(times.querySelector(".rx-dose-grid"), null);
+    assert.equal(pending.length, 1);
+    assert.ok(!rx.three_layer && rx.lines.every(line => !("portion_codes" in line)));
+  } finally {history.remove(); h.restore();}
+}
+
+async function checkLegacyHistoryDelay() {
+  const mismatch = ["version", "id", "other", "header", "lines", "rp", "position", "days", "codes"];
+  for (const kind of ["copy", "draft", "left", "actor", "return", "patient", "view", "scope", ...mismatch, "failed"]) {
+    const h = rxWorkspaceHarness();
+    const {history, detail, registered, pending} = legacyHistory(h);
+    const view = h.model.view;
+    try {
+      await history.registerReady;
+      const row = history.querySelector(".rx-record");
+      row.open = true;
+      row.ontoggle();
+      await button(row, kind === "draft" ? "この処方から作る" : "写す").onclick();
+      assert.equal(row.querySelector(".rx-copy-lines"), null);
+      assert.equal(button(row, "下書きを作る"), null);
+      if (kind === "left") await button(row, "訪問候補").onclick();
+      if (kind === "actor") h.model.actor++;
+      if (kind === "return") {
+        h.model.actor++;
+        row.querySelector(".rx-source-comparison").refreshActorRead();
+        h.model.actor--;
+      }
+      if (kind === "patient") h.model.patient++;
+      if (kind === "view") h.model.view = (view || 0) + 1;
+      if (kind === "scope") h.model.scope = "mine";
+      if (kind === "version") detail.version++;
+      if (kind === "id") detail.prescription_id++;
+      if (kind === "other") detail.patient_id++;
+      if (kind === "header") detail.three_layer.layers.registered.header.version++;
+      if (kind === "lines") detail.lines.reverse();
+      if (kind === "rp") registered[0].rp_no = 2;
+      if (kind === "position") registered[0].position = 3;
+      if (kind === "days") registered[0].days = 14;
+      if (kind === "codes") registered[0].portion_codes.pop();
+      if (kind === "failed") pending[0].reject(new Error("synthetic"));
+      else pending[0].resolve({items: [detail]});
+      await settle();
+      assert.equal(pending.length, 1);
+      if (kind === "failed" || kind === "actor") {
+        assert.doesNotMatch(content(row), /時点コード|全体を写す/);
+        const again = button(row, "もう一度読み込む").onclick();
+        assert.equal(h.reads.filter(([path, p]) => path.endsWith("prescriptions") && p.id).at(-1)[1].actor, h.model.actor);
+        pending[1].resolve({items: [detail]});
+        await again;
+        await settle();
+      }
+      if (["copy", "failed", "actor", "draft"].includes(kind)) {
+        const draft = kind === "draft";
+        if (!draft) assert.match(content(row.querySelector(".rx-copy-lines")), /時点コード C2/);
+        const path = draft ? "hc/patient" : "hc/pharmacy/prescription-copy";
+        const response = draft ? {patient: h.patient} : h.answers[path];
+        let finish;
+        h.answers[path] = () => new Promise(resolve => {finish = resolve;});
+        const opening = button(row, draft ? "下書きを作る" : "全体を写す").onclick();
+        h.model.patient++;
+        finish(response);
+        await opening;
+        assert.equal(h.reviews.length, 0);
+        assert.equal(row.querySelector(".rx-workspace"), null);
+      } else {
+        assert.doesNotMatch(content(row), /時点コード|下書きを作る|全体を写す/);
+        if (kind === "return") assert.match(content(row), /操作者が変わりました/);
+        if (mismatch.includes(kind)) assert.match(content(row), /照合できません/);
+      }
+      assert.equal(h.posts.length, 0);
+    } finally {h.model.view = view; history.remove(); h.restore();}
+  }
+}
+
+module.exports = [
+  whenPharmacy(collected("1426 checkDoseTable", checkDoseTable)),
+  whenPharmacy(collected("処方履歴の登録行から時点を照合して写す・作る", checkLegacyHistory)),
+  whenPharmacy(collected("処方の詳細を待つ間の切替・照合・再読込", checkLegacyHistoryDelay)),
+];

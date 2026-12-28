@@ -8182,12 +8182,16 @@
     "rxHeadline",
     "rxHistory",
     "rxHistoryAction",
+    "rxHistoryDetails",
+    "rxHistoryMatches",
     "rxIdentity",
     "rxLineCount",
     "rxLineLabel",
     "rxPortionLabel",
+    "rxPortionNote",
     "rxPrepDetails",
     "rxReadView",
+    "rxRegisteredPortionRow",
     "rxRestore",
     "rxReviewEvents",
     "rxSheetEntry",
@@ -8214,7 +8218,6 @@
      "PATIENT_OUT_OF_SCOPE",
      "canFocusCareTarget",
      "careRangeGuard",
-     "careScopeGuard",
      "copyOrSelect",
      "dayLabel",
      "dayOf",
@@ -8322,6 +8325,7 @@
      "RX_METHODS",
      "RX_PATIENT_CHANGED",
      "rxConfirmation",
+     "rxEqual",
      "rxForm",
      "rxPatientMatches",
      "rxPatientReview",
@@ -8331,7 +8335,8 @@
     "pharmacy_receipts.js": [
      "RECEIPT_CHANNELS",
      "receiptEntry",
-     "rxPaperList"
+     "rxPaperList",
+     "rxPaperReadGuard"
     ],
     "pharmacy_inquiries.js": [
      "rxInquiryLinks"
