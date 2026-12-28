@@ -137,7 +137,7 @@ class TestLegacyPortionCodes(TestCase):
                 self.db.execute(f"UPDATE {table} SET position=2 WHERE prescription_id=? AND position=1", (key,))
         return saved
 
-    def _packing_gap(self, number=3):
+    def _packing_gap(self, number=3, *, create_order=False):
         drugs = [line(name, drug_code="69000000" + str(i), started_on="2026-12-01", days=14)
                  for i, name in enumerate(("合成旧薬", "合成薬A", "合成薬B"), 1)]
         item = {"kind": "packing", "origin": {"kind": "manual"}, "status": "confirmed",
@@ -145,6 +145,8 @@ class TestLegacyPortionCodes(TestCase):
         values = {"patient_id": self.pid, "issued_on": "2026-12-01", "lines": drugs, "instructions": [item]}
         digest = prescriptions.draft(self.db, values)["digest"]
         key = prescriptions.create(self.db, values, actor=self.actor, expected_digest=digest)["prescription_id"]
+        if create_order:
+            pharmacy_api.write(self.db, "dispensing.create", {"prescription": key, "expected_version": 1}, actor=self.actor)
         with transaction(self.db):
             self.db.execute("DELETE FROM pharmacy_prescription_lines WHERE prescription_id=? AND position=1", (key,))
         return key
@@ -227,10 +229,52 @@ class TestLegacyPortionCodes(TestCase):
 
     def test_missing_schedule_target_cannot_be_reassigned_to_a_new_first_drug(self):
         key = self._schedule_gap(1)
+        items = prescriptions.for_patient(self.db, self.pid)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["unreadable_targets"], ["instructions.1.targets"])
+        self.assertNotIn("instructions", items[0])
+        self.assertNotIn("unreadable_targets", items[1])
+        self.assertFalse(sources.previous_for_patient(self.db, self.pid))
+        report = timeline.timeline(self.db, self.pid, start="2026-12-01", end="2026-12-31", today="2026-12-24")
+        self.assertEqual(report["prep_unreadable"], 1)
+        self.assertTrue(any(item["prescription_id"] == items[1]["prescription_id"]
+                            for row in report["rows"] for item in row["items"]))
+        seen = [row for row in life._orders(self.db, self.pid, "2026-12-18") if row["prescription_id"] == key]
+        self.assertEqual([row["timing"] for row in seen], ["unknown", "unknown"])
+        with self.assertRaises(InvalidFields):
+            prescriptions.draft(self.db, {"note": "合成メモ"}, prescription_id=key)
         with self.assertRaises(InvalidFields):
             prescriptions.update(self.db, key, {"note": "合成メモ"}, expected_version=1, actor=self.actor)
         self.assertEqual(self.db.execute("SELECT version FROM pharmacy_prescriptions WHERE prescription_id=?",
                                          (key,)).fetchone()[0], 1)
+
+    def test_missing_line_keeps_the_board_readable_and_only_the_broken_course_blocked(self):
+        key = self._packing_gap(1, create_order=True)
+        good = self._packing_gap(3, create_order=True)
+        rows = pharmacy_api.read(self.db, "dispensing.board", {"patient": self.pid}, registry=REGISTRY)["items"]
+        by_key = {item["prescription_id"]: item for item in rows}
+        order = by_key[key]
+        self.assertFalse(order["ready"])
+        self.assertTrue(order["stale"])
+        self.assertEqual(order["blocked_reasons"], [{"kind": "instruction", "reason": "missing_target", "targets": []}])
+        self.assertFalse(by_key[good]["blocked_reasons"])
+        base = {"id": order["order_id"], "expected_version": order["version"]}
+        for op, extra in [("dispensing.step", {"step": order["step"], "action": "start"}),
+                          ("dispensing.step", {"step": order["step"], "action": "restart"}),
+                          ("dispensing.issue", {"sheet": "work"})]:
+            with self.assertRaisesRegex(Conflict, "unconfirmed_instruction"):
+                pharmacy_api.write(self.db, op, base | extra, actor=self.actor, registry=REGISTRY)
+        with self.assertRaises(InvalidFields):
+            prescriptions.confirm_periods(self.db, key, expected_version=1, actor=self.actor, registry=REGISTRY)
+        request = {"id": key, "kind": "entry_error", "expected_version": 1, "expected_patient_id": self.pid}
+        with self.assertRaises(Conflict):
+            pharmacy_api.write(self.db, "prescription.void", request | {"expected_version": 9}, actor=self.actor)
+        voided = pharmacy_api.write(self.db, "prescription.void", request, actor=self.actor)["record"]
+        self.assertEqual(voided["void_kind"], "entry_error")
+        with self.assertRaises(InvalidFields):
+            prescriptions.restore(self.db, key, "合成", expected_version=voided["version"], actor=self.actor)
+        cancelled = pharmacy_api.write(self.db, "dispensing.cancel", base | {"reason": "合成取消"}, actor=self.actor)
+        self.assertEqual(cancelled["record"]["status"], "cancelled")
 
     def test_gapped_mix_keeps_components_diluent_and_original_seal(self):
         volume = {"amount": "1", "unit": "mL", "basis": "product", "meaning": "preparation"}
@@ -322,6 +366,10 @@ class TestLegacyPortionCodes(TestCase):
         with self.assertRaises(InvalidFields) as missing:
             prescriptions.update(self.db, key, {"note": "合成メモ"}, expected_version=1, actor=self.actor)
         self.assertIn("prep_groups.1.positions", missing.exception.fields)
+        reviewed = prescriptions.prescription(self.db, key, for_review=True)
+        self.assertEqual(reviewed["unreadable_targets"], ["prep_groups.1.positions"])
+        self.assertEqual(reviewed["prep_groups"], [])
+        self.assertNotIn(key, [row["prescription_id"] for row in sources.previous_for_patient(self.db, self.pid)])
         self.assertEqual(self._group_drugs(key), [(2, 3, "合成薬B")])
 
     def test_replacing_noncontiguous_positions_keeps_the_stored_times(self):

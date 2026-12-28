@@ -238,6 +238,21 @@ def index_course_members(lines, groups, orders=()):
         return instructions.ordered_targets(orders, numbers)
 
 
+def bind_course_members(record, lines, groups, *, for_review):
+    """Keep a broken reference local to its course. Never show a partial mapping as a usable instruction."""
+    try:
+        orders = index_course_members(lines, groups, record.get("instructions"))
+    except InvalidFields as error:
+        if not for_review:
+            raise
+        record["unreadable_targets"] = error.fields
+        record.pop("instructions", None)
+        groups.clear()
+    else:
+        if orders:
+            record["instructions"] = orders
+
+
 def _with_lines(db, rows, *, for_review=False, positions=False):
     """Prescription rows with their lines, groups and mixes, each read in one query for all of them.
 
@@ -256,9 +271,7 @@ def _with_lines(db, rows, *, for_review=False, positions=False):
         lines[decoded.pop("prescription_id")].append(decoded)
     for record, key in zip(rows, ids, strict=True):
         course = lines[key]
-        orders = index_course_members(course, groups[key], record.get("instructions"))
-        if orders:
-            record["instructions"] = orders
+        bind_course_members(record, course, groups[key], for_review=for_review)
         if not positions:
             for line in course:
                 del line["position"]
@@ -429,7 +442,7 @@ def _review_patient(db, patient_id, expected_patient_version, expected_allergies
 
 
 def _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
-                           *, restoring=False, expected_allergies_digest=UNREVIEWED, positions=False):
+                           *, restoring=False, voiding=False, expected_allergies_digest=UNREVIEWED, positions=False):
     """Check the prescription and the patient reviewed on screen under the same write lock."""
     before = prescription(db, prescription_id, for_review=True, positions=positions)
     state = "effective" if before["voided_at"] is None else "voided"
@@ -442,6 +455,8 @@ def _reviewed_prescription(db, prescription_id, expected_version, expected_patie
     if expected_patient_id is not None and (not positive(expected_patient_id) or before["patient_id"] != expected_patient_id):
         raise Conflict("version_conflict")
     _review_patient(db, before["patient_id"], expected_patient_version, expected_allergies_digest)
+    if not voiding and before.get("unreadable_targets"):
+        raise InvalidFields(before["unreadable_targets"])
     return before
 
 
@@ -923,6 +938,8 @@ def _pack_members(groups):
 
 def _clean_correction(db, before, values, *, actor=None):
     """Only a correction with explicit rows can transfer their one-pack marks."""
+    if before.get("unreadable_targets"):
+        raise InvalidFields(before["unreadable_targets"])
     _check_carry_over(before, values)
     row, lines, prep = _clean(db, {field: before[field] for field in FIELDS} | values, before=before)
     _bind_instructions(db, values, row["patient_id"], lines, prep, actor=actor, before=before)
@@ -1202,7 +1219,8 @@ def void_tx(db, prescription_id, kind, note, *, superseded_by=None, expected_ver
     if bad:
         raise InvalidFields(bad)
     require_actor(db, actor)
-    before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version)
+    before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
+                                    voiding=True)
     if superseded_by is not None:
         if not positive(superseded_by) or superseded_by == prescription_id:
             raise InvalidFields(["superseded_by"])

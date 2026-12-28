@@ -91,6 +91,8 @@ def attach_content_changes(db, rows, id_field, version_field):
 
 def _instruction_blockers(rx):
     """Return unconfirmed or conflicting complex instructions that must block dispensing progress."""
+    if rx.get("unreadable_targets"):
+        return [{"kind": "instruction", "reason": "missing_target", "targets": []}]
     blockers = []
     for item in rx.get("instructions") or ():
         if not isinstance(item, dict):
@@ -180,12 +182,13 @@ def _state(row, rx, prior, digests, changed):
     blocked_reasons = _instruction_blockers(rx)
     ref = row["prescription_id"], row["content_version"], row["content_digest"]
     before = prior.get(ref) if ref in changed else None
-    board_summary = instruction_diff.summarize_prior_instructions(before, rx)["dispensing_board"]
+    board_summary = instruction_diff.summarize_prior_instructions(
+        None if rx.get("unreadable_targets") else before, rx)["dispensing_board"]
     detail_sections = instruction_diff.required_detail_sections(rx.get("lines") or [], rx_instructions)
     order["current_version"] = rx["version"]
     order["current_digest"] = digests[row["prescription_id"]]
     order["changed"] = ref in changed
-    order["stale"] = bool(order["voided"] or order["changed"])
+    order["stale"] = bool(order["voided"] or order["changed"] or rx.get("unreadable_targets"))
     order["blocked_reasons"] = blocked_reasons
     order["instruction_summary"] = board_summary
     order["required_detail_sections"] = detail_sections
@@ -545,6 +548,9 @@ def write(db, body, op, ctx):
                                       reason=_text(body, "reason"))}
         if op == "dispensing.schedule":
             return {"record": _reschedule(db, body, order, ctx.actor)}
+        if action not in ("remand", "removal") and any(
+                item["reason"] == "missing_target" for item in order["blocked_reasons"]):
+            raise Conflict("unconfirmed_instruction")
         if order["changed"] and action not in ("restart", "remand", "removal"):
             raise Conflict("version_conflict")
         if op == "dispensing.issue":

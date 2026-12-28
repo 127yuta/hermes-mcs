@@ -111,7 +111,7 @@ def _daily_period(line, issued_on, day):
     return start, end, "開始日不明"
 
 
-def _day_slots(line, issued_on, day):
+def _day_slots(line, issued_on, day, *, unreadable_targets=False):
     slots, reason = _slots(line)
     unknown = set()
     for timings, course in _courses(line, slots, day):
@@ -121,6 +121,9 @@ def _day_slots(line, issued_on, day):
         start, end, problem = period
         if not _covers(day, start, end):
             continue
+        if unreadable_targets:
+            yield "unknown", "指示の対象の薬を特定できません", None, None
+            return
         if timings and not reason and not problem:
             for slot in timings:
                 yield slot, "頓用" if slot == "prn" else "", start, end
@@ -139,7 +142,8 @@ def _orders(db, patient, day):
     for rx in prescriptions.courses_by_id(db, ids, positions=True).values():
         for number, original in enumerate(rx["lines"], 1):
             line = expected.scheduled_line(original, rx.get("instructions"), position=number)
-            for slot, reason, start, end in _day_slots(line, rx["issued_on"], day):
+            for slot, reason, start, end in _day_slots(line, rx["issued_on"], day,
+                                                      unreadable_targets=rx.get("unreadable_targets")):
                 yield dict(prescription_id=rx["prescription_id"], prescription_version=rx["version"],
                            position=line["position"], issued_on=rx["issued_on"], institution=rx["institution"],
                            day=day, timing=slot, scene=_SCENES.get(slot, slot), reason=reason, start=start, end=end,

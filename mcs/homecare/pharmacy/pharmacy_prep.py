@@ -178,9 +178,10 @@ def changes(db, patient_id, limit=20, *, start=None, end=None):
     for header in headers:
         key = header["prescription_id"]
         if key in detailed:
-            prescriptions.index_course_members(lines[key], groups[key])
-            courses[key] = {"issued_on": header["issued_on"], "prep_groups": groups[key], "mixes": mixes[key],
-                            "lines": [prescriptions._line(row, for_review=True) for row in lines.pop(key)]}
+            course = {"issued_on": header["issued_on"], "prep_groups": groups[key], "mixes": mixes[key],
+                      "lines": [prescriptions._line(row, for_review=True) for row in lines.pop(key)]}
+            prescriptions.bind_course_members(course, course["lines"], groups[key], for_review=True)
+            courses[key] = course
     # A plain course still contributes to the warning, even when both neighbours are plain.
     unreadable = _plain_unreadable(lines.values())
     result = changes_for_pairs(db, patient_id, relevant, courses, limit, start=start, end=end)
@@ -212,7 +213,7 @@ def changes_for_pairs(db, patient_id, pairs, courses, limit, *, start, end):
               "text": _default_text(row["values"]), "reason": row["reason"] or missing}
              for row in defaults(db, patient_id, limit + 1, start=start, end=end)]
     unreadable = {key for key, rx in courses.items()
-                  if not rx["lines"] or not all(map(copying.comparable, rx["lines"]))}
+                  if rx.get("unreadable_targets") or not rx["lines"] or not all(map(copying.comparable, rx["lines"]))}
     generics = None
     resolved = False
     count = 0

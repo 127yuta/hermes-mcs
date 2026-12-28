@@ -204,7 +204,19 @@ def previous_for_patient(db, patient_id, *, used=()):
           FROM pharmacy_prescriptions p LEFT JOIN pharmacy_rx_sources s USING (source_id)
           LEFT JOIN pharmacy_rx_sources target ON target.source_id=s.merged_into AND target.merged_into IS NULL
           WHERE p.patient_id=? AND {EFFECTIVE}
-        ) WHERE rank=1 ORDER BY issued_on DESC, prescription_id DESC""", (patient_id,))
+        ) latest WHERE rank=1
+        -- Check the selected edition, never fall back to an older course when a target went missing.
+        AND NOT EXISTS (
+          SELECT 1 FROM pharmacy_instruction_targets t
+          WHERE t.owner_kind='prescription' AND t.owner_id=latest.prescription_id
+            AND t.version=latest.instruction_version AND t.scope='line'
+            AND NOT EXISTS (SELECT 1 FROM pharmacy_prescription_lines l
+                WHERE l.prescription_id=latest.prescription_id AND l.position=t.number))
+        AND NOT EXISTS (
+          SELECT 1 FROM pharmacy_prescription_prep_members m WHERE m.prescription_id=latest.prescription_id
+            AND NOT EXISTS (SELECT 1 FROM pharmacy_prescription_lines l
+                WHERE l.prescription_id=latest.prescription_id AND l.position=m.position))
+        ORDER BY issued_on DESC, prescription_id DESC""", (patient_id,))
              if not excluded or key(row) not in excluded]
     counts = course_counts(db, [item["prescription_id"] for item in items])
     for item in items:

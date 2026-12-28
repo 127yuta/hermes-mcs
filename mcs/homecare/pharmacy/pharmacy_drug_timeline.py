@@ -243,6 +243,8 @@ def _course_changes(previous, current, renames):
     current lines, where ``added`` holds positions left unmatched as new lines (never ``changed`` or
     ``uncertain``). Compare whole prescriptions once so groups keep their original numbers and members.
     A joined switch compares as the same drug, with the switch named first. None means unreadable."""
+    if previous.get("unreadable_targets") or current.get("unreadable_targets"):
+        return None
     if any(line.get("unreadable_direction") for line in previous["lines"] + current["lines"]):
         return None
     before = []
