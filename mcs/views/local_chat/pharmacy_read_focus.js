@@ -1,5 +1,15 @@
 "use strict";
 
+// single_conflicts checks the recorded unit first. A suffix alone is ambiguous
+// (g vs mg), and a package size starting with a digit needs a separating space.
+function rxDirectSupplement(text, unit) {
+  const dose = text.normalize("NFKC").trim(), suffix = unit.normalize("NFKC").trim();
+  if (!suffix || !dose.endsWith(suffix)) return false;
+  const prefix = dose.slice(0, -suffix.length);
+  if (/^[\d.]/.test(suffix) && !prefix.endsWith(" ")) return false;
+  return /^(?:1回量? *:? *)?\d+(?:[./]\d+)? *$/.test(prefix);
+}
+
 // A response names positions in the submitted prescription. Keep row, rp and preparation
 // identities inside this one form. A later row at the same position is never that target.
 function rxReadPositions(form, values, equal) {
@@ -38,9 +48,12 @@ function rxReadPositions(form, values, equal) {
           directions.direction.code !== now.direction.code || !sameDose("amount", "portions")) return false;
       if (part === "single" && !sameDose("single")) return false;
       if (divided) return true;
-      // A 1回使用量 supplement is checked against one drug only, in either unit.
-      return currentRp === rp && !rows.some(other => other !== row && grid.rpOf(other) === rp) &&
-        sameUnits() && equal(directions.direction.supplements, now.direction.supplements);
+      const supplements = directions.direction.supplements;
+      if (currentRp !== rp || rows.some(other => other !== row && grid.rpOf(other) === rp) ||
+          !sameDose("unit") || !equal(supplements, now.direction.supplements)) return false;
+      const item = supplements[Number(parts[2]) - 1];
+      return sameDose("standard_unit", "conversion") ||
+        (item?.kind === "7" && rxDirectSupplement(item.text, drug.dosage.unit));
     }
     if (Object.hasOwn(directions, group)) return grid.rpOf(row) === rp && sameField(directions, rp.values(), parts);
     return sameField(drug, current, parts);

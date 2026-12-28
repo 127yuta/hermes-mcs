@@ -263,6 +263,49 @@ const checkCorrectionConversion = () => checkRelatedDose();
 const checkReadConversion = () => checkRelatedDose({read: true});
 const checkCorrectionSupplementDose = () => checkRelatedDose({supplement: true});
 
+async function checkSupplementUnitDependencies() {
+  for (const read of [false, true]) {
+    for (const [text, unit, converted] of [
+      ["2錠", "錠", false], ["１回量： ２／１ 錠", "錠", false],
+      ["2mg", "g", true], ["2mg", "錠", true], ["2 10mL", "10mL", false],
+    ]) {
+      const h = rxWorkspaceHarness({readBasis: "rx_51"});
+      try {
+        const item = singleRead(), line = item.record.lines[0];
+        Object.assign(line.dosage, {unit, standard_unit: "mg", conversion: "1"});
+        line.direction.supplements = [{kind: "5", text: "合成の補足"}, {kind: "7", text: "1" + unit}];
+        const form = read ? await open(h, item) : h.run("rxForm")(1, rxPreviousRecord(item.record), () => {});
+        await settle();
+        const grid = form.grid, row = grid.rows()[0], rp = grid.rps()[0];
+        const field = rp.directions.supplements.fields[1].input;
+        h.writes["pharmacy/prescription.preview"] = () => ({ok: false, status: 400,
+          data: {error: "invalid_fields", fields: ["lines.1.direction.single.2"]}});
+        h.type(form, text, field);
+        await submit(form);
+        assert.equal(field.getAttribute("aria-invalid"), "true");
+        const calls = h.posts.length;
+        h.type(form, "", rp.inputs.days);
+        h.type(form, "2", row.more.conversion);
+        await submit(form);
+        assert.equal(h.posts.length, calls);
+        assert.deepEqual(headCounts(grid), [converted ? 1 : 2], text);
+        assert.equal(field.getAttribute("aria-invalid"), converted ? null : "true");
+        const summary = Array.from(form.querySelectorAll(".form-problems")).find(node => !node.hidden);
+        const links = Array.from(summary.querySelectorAll("button"));
+        assert.equal(links.some(link => content(link).includes("1回使用量")), !converted);
+        if (!converted) {
+          links.find(link => content(link).includes("1回使用量")).click();
+          focused(field);
+          h.type(form, "2", row.inputs.amount);
+          assert.deepEqual(headCounts(grid), [1]);
+          assert.equal(field.getAttribute("aria-invalid"), null);
+        }
+        assert.equal(h.reviews.length + h.updated().length + h.created().length, 0);
+      } finally {h.restore();}
+    }
+  }
+}
+
 async function checkIndependentDoseErrors() {
   const h = rxWorkspaceHarness();
   try {
@@ -813,7 +856,8 @@ async function checkReadFocusSharedNotes() {
 }
 
 module.exports = [checkManualDrugFields, checkCorrectionServerCount, checkCorrectionRevalidation,
-  checkCorrectionConversion, checkReadConversion, checkCorrectionSupplementDose, checkIndependentDoseErrors,
+  checkCorrectionConversion, checkReadConversion, checkCorrectionSupplementDose, checkSupplementUnitDependencies,
+  checkIndependentDoseErrors,
   checkCorrectionComment, checkCorrectionRemainingDays, checkReadAdvisoryInstruction, checkCopiedInstructionCount,
   checkReadMovedDirections, checkEditedHeadCounts, checkReadFocusCounts, checkReadRechecks, checkReadMissingPotency,
   checkReadEnteredPotency, checkReadCarriedInstructions, checkReadClearedPotency, checkReadFocusFirstTap, checkReadFocusReorder,

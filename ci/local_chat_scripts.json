@@ -7385,6 +7385,7 @@
   {
    "name": "pharmacy_read_focus.js",
    "provides": [
+    "rxDirectSupplement",
     "rxReadComparison",
     "rxReadFocus",
     "rxReadPositions"
