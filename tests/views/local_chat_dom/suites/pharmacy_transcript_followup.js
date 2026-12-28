@@ -271,7 +271,7 @@ async function checkQuestionNeedsAVisitAndUnknownOutcomeIsNotAFailure() {
     document.body.append(none);
     await settle();
     assert.equal(button(none, "質問を追加"), null);
-    assert.match(content(none), /元になる訪問を開いてください/);
+    assert.match(content(none), /「訪問を始める」から開くと、ここで追加できます/);
     none.remove();
     sandbox.hcPost = async () => {throw Object.assign(new Error("合成の不明"), {code: "outcome_unknown"});};
     const {panel} = sandbox.pharmacyTranscriptNextQuestionsPanel({patient: 7, targetVisit: TARGET_VISIT});

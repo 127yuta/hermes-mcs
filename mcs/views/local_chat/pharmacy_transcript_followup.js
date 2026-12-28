@@ -706,7 +706,7 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
 
   // 質問は元の訪問に付けて保存する。訪問が決まらない画面では、入力させてから断らずに選び方を示す。
   addDetails.append(!(visit?.visit_id || targetVisit?.visit_id)
-    ? el("p", "質問を追加するには、「訪問・業務」で元になる訪問を開いてください。", "hc-quiet")
+    ? el("p", "質問は訪問に付けて保存します。訪問予定の「訪問を始める」から開くと、ここで追加できます。", "hc-quiet")
     : el("div", null, "hearing-fields",
       methodCtrl.node,
       el("div", null, "work-fields", drugCtrl.node, storageCtrl.node),

@@ -51,7 +51,8 @@ def _make_office(tmp_path: Path, monkeypatch, *, tailnet_host: str | None = "syn
     monkeypatch.setattr(mcs_util, "HOME", str(root))
     monkeypatch.setattr(audio_registry._platform, "machine", lambda: "arm64")
     monkeypatch.setattr(audio_registry._platform, "mac_ver", lambda: ("15.0", ("", "", ""), ""))
-    ops.clear_status_cache()
+    if clear_cache:
+        ops.clear_status_cache()
 
     server = SimpleNamespace(
         homecare=homecare,
