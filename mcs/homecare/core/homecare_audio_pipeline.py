@@ -1912,6 +1912,191 @@ def run_job_v2(
             isolation.clear_unreleased_handles(force=True)
 
 
+def _resolve_host_admission_config(runtime_home: Path) -> tuple[bool, Path | None, Path, int, bool]:
+    """runtime_home の config.json と MCS_LLM_ADMISSION から admission 設定を読む。
+
+    config.json が存在しつつ symlink・破損・非辞書の場合は readable=False でフェイルクローズする。
+    """
+    import llm_slot_schedule
+    import local_llm
+
+    data_dir = runtime_home / "data"
+    default_slots = max(1, int(getattr(local_llm, "SLOT_COUNT", len(llm_slot_schedule.SLOTS))))
+    cfg: dict[str, Any] = {}
+    cfg_path = runtime_home / "config.json"
+    if cfg_path.is_symlink():
+        return False, None, data_dir, default_slots, False
+    if cfg_path.exists():
+        try:
+            raw = safe_io.read_json_nofollow(str(cfg_path), 256 * 1024)
+        except (OSError, UnicodeDecodeError, ValueError, TypeError, RecursionError):
+            return False, None, data_dir, default_slots, False
+        if not isinstance(raw, dict):
+            return False, None, data_dir, default_slots, False
+        cfg = raw
+
+    enabled, _source = local_llm.admission_setting(cfg)
+    if not enabled:
+        return False, None, data_dir, default_slots, True
+
+    env_val = os.environ.get("MCS_LLM_ADMISSION") or ""
+    if env_val in ("", "0", "1"):
+        db_path = data_dir / "llm_admission.db"
+    else:
+        db_path = Path(env_val)
+    return True, db_path, data_dir, default_slots, True
+
+
+def _probe_llm_slot_locks(data_dir: Path, runtime_home: Path) -> dict[str, Any] | None:
+    """admission 無効時に llm_slot_*.lock / llm_turn.lock を非破壊・O_NOFOLLOW で観測する。
+
+    ディレクトリやロックファイルに symlink・権限不備・読取不能があれば None を返してフェイルクローズする。
+    """
+    import fcntl
+    import llm_slot_schedule
+
+    total_slots = len(llm_slot_schedule.SLOTS)
+    if total_slots < 1:
+        return None
+
+    candidate_dirs: list[Path] = []
+    seen: set[str] = set()
+    for d in (runtime_home / "data", data_dir):
+        if d.is_symlink():
+            return None
+        key = os.path.abspath(str(d))
+        if key not in seen:
+            seen.add(key)
+            candidate_dirs.append(d)
+
+    occupied_slots: set[int] = set()
+    legacy_turn_busy = False
+
+    for d in candidate_dirs:
+        if not d.exists():
+            continue
+        try:
+            dir_info = os.lstat(d)
+        except OSError:
+            return None
+        if not stat.S_ISDIR(dir_info.st_mode) or dir_info.st_uid != os.getuid() or dir_info.st_mode & 0o022:
+            return None
+
+        for slot in llm_slot_schedule.SLOTS:
+            lock_path = d / f"llm_slot_{slot}.lock"
+            if lock_path.is_symlink():
+                return None
+            try:
+                fd = os.open(lock_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return None
+            try:
+                info = os.fstat(fd)
+                if (
+                    not stat.S_ISREG(info.st_mode)
+                    or info.st_nlink != 1
+                    or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077
+                ):
+                    return None
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    occupied_slots.add(slot)
+                else:
+                    with suppress(OSError):
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                return None
+            finally:
+                with suppress(OSError):
+                    os.close(fd)
+
+        turn_path = d / "llm_turn.lock"
+        if turn_path.is_symlink():
+            return None
+        try:
+            tfd = os.open(turn_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            tfd = None
+        except OSError:
+            return None
+        if tfd is not None:
+            try:
+                info = os.fstat(tfd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+                    return None
+                try:
+                    fcntl.flock(tfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    legacy_turn_busy = True
+                else:
+                    with suppress(OSError):
+                        fcntl.flock(tfd, fcntl.LOCK_UN)
+            except OSError:
+                return None
+            finally:
+                with suppress(OSError):
+                    os.close(tfd)
+
+    occupied = total_slots if legacy_turn_busy else len(occupied_slots)
+    return {
+        "idle": occupied == 0,
+        "busy": legacy_turn_busy or occupied >= total_slots,
+        "total_slots": total_slots,
+        "occupied_slots": occupied,
+    }
+
+
+def default_host_lock_context(
+    operation: str,
+    *,
+    data_dir: Path | str,
+    runtime_home: Path | str,
+    db=None,
+):
+    """本番 Worker・構成切替の既定ホスト排他コンテキストを返す。
+
+    - admission 有効時: llm_admission.db を読み取り専用で検証し、未読取・閉鎖・待機ありは保留する。
+    - admission 無効時: llm_slot_*.lock / llm_turn.lock を非破壊観測し、空き枠保護とフェイルクローズを両立する。
+    """
+    home_path = Path(runtime_home)
+    data_path = Path(data_dir)
+    admission_on, admission_db_path, admission_state_dir, admission_slots, readable = (
+        _resolve_host_admission_config(home_path)
+    )
+    if not readable:
+        return locks.acquire_audio_host_lock(
+            operation,
+            data_dir=data_path,
+            runtime_home=home_path,
+            admission_enabled=False,
+            llm_probe=lambda: None,
+            db=db,
+        )
+    if admission_on:
+        return locks.acquire_audio_host_lock(
+            operation,
+            data_dir=data_path,
+            runtime_home=home_path,
+            admission_enabled=True,
+            admission_db_path=admission_db_path,
+            admission_state_dir=admission_state_dir,
+            admission_slots=admission_slots,
+            db=db,
+        )
+    return locks.acquire_audio_host_lock(
+        operation,
+        data_dir=data_path,
+        runtime_home=home_path,
+        admission_enabled=False,
+        llm_probe=lambda: _probe_llm_slot_locks(data_path, home_path),
+        db=db,
+    )
+
+
 def run_one_v2(
     db,
     *,
@@ -1970,7 +2155,7 @@ def run_one_v2(
     effective_host_lock = host_lock_ctx
     if effective_host_lock is None and stage_runner is None:
         # 本番 Worker の既定経路では必ずホスト排他と資源・LLM・OCR・更新確認を取得する。
-        effective_host_lock = lambda: locks.acquire_audio_host_lock(  # noqa: E731
+        effective_host_lock = lambda: default_host_lock_context(  # noqa: E731
             "audio_job",
             data_dir=audio.root_for(db).parent,
             runtime_home=Path(root),

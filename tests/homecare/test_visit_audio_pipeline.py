@@ -367,10 +367,24 @@ def _standard_stage_runner(order_log: list[str] | None = None, *, config_log: li
 
 @pytest.fixture
 def env(db, tmp_path, monkeypatch):
+    import llm_operation
+
     monkeypatch.setattr(transcription, "ready", lambda *a, **kw: True)
     monkeypatch.setattr(transcription, "enqueue", lambda *a, **kw: False)
     monkeypatch.setattr(reg._platform, "machine", lambda: "arm64")
     monkeypatch.setattr(reg._platform, "mac_ver", lambda: ("15.0", ("", "", ""), ""))
+    monkeypatch.setattr(
+        locks,
+        "observe_resources",
+        lambda **_kw: locks.ResourceSnapshot(
+            pressure=1,
+            headroom_bytes=4 * 1024**3,
+            swap_bytes=64 * 1024**2,
+            observed_at=1.0,
+        ),
+    )
+    monkeypatch.setattr(llm_operation, "ROOT", tmp_path / ".mcs-llm-switch")
+    monkeypatch.delenv("MCS_LLM_ADMISSION", raising=False)
 
     root = tmp_path / "site_root"
     root.mkdir()
@@ -1037,15 +1051,15 @@ def test_diarization_withdrawal_with_mismatched_none_asr_reruns_or_rejects(env):
         root, entry_id="none-diff", generation_id="g-none-diff", diarizer_method="none",
         weights_bytes=b"asr-weights-different",
     )
+    reg_doc = json.loads((root / reg.V2_REGISTRY_REL).read_text(encoding="utf-8"))
+    reg_doc["candidates"].append(entry_none_diff)
+    _write_registry(root, reg_doc["candidates"])
     criteria_path = env["criteria_path"]
     level = json.loads(criteria_path.read_text(encoding="utf-8"))[approval.CODE_V2]
     _approve_config(
         root, criteria_path, level,
         config_digest=digest_none_diff, diarizer_mode="none", activate=False,
     )
-    reg_doc = json.loads((root / reg.V2_REGISTRY_REL).read_text(encoding="utf-8"))
-    reg_doc["candidates"].append(entry_none_diff)
-    _write_registry(root, reg_doc["candidates"])
 
     visit_id = _new_visit(db, actor, patient)
     audio_id = _record_audio(db, actor, visit_id)
@@ -1107,3 +1121,69 @@ def test_v2_retryable_checks_eligibility_and_state(env):
     # 同意撤回後は retryable=False。
     _revoke_recording_consent(db, actor, patient, expected_version=1)
     assert pipeline.retryable_v2(db, audio_id, root=root, now=NOW_BASE + 6, criteria_path=env["criteria_path"]) is False
+
+
+def test_default_host_lock_context_allows_idle_defers_busy_and_fails_closed(env):
+    import fcntl
+    import os
+    import safe_io
+
+    db, root = env["db"], env["root"]
+    data_dir = audio.root_for(db).parent
+    (root / "data").mkdir(parents=True, exist_ok=True)
+    os.chmod(root / "data", 0o700)
+
+    # 1. admission 無効かつ全スロット空き時はホスト排他が成功し audio_deferred_unverifiable にならない。
+    with pipeline.default_host_lock_context("audio_job", data_dir=data_dir, runtime_home=root, db=db) as lease:
+        assert lease.operation == "audio_job"
+        assert lease.admission_enabled is False
+
+    # 2. スロットを 2/3 占有すると最終枠保護で audio_job は audio_deferred_llm_busy で保留される。
+    held_fds = []
+    try:
+        for slot in (0, 1):
+            lock_path = root / "data" / f"llm_slot_{slot}.lock"
+            fd = safe_io.open_lock_file(str(lock_path))
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held_fds.append(fd)
+        with pytest.raises(locks.AudioDeferred) as exc_busy:
+            with pipeline.default_host_lock_context("audio_job", data_dir=data_dir, runtime_home=root, db=db):
+                pass
+        assert exc_busy.value.code == locks.DEFER_LLM_BUSY
+    finally:
+        for fd in held_fds:
+            os.close(fd)
+
+    # 3. 1 スロットのみ占有時は audio_switch は完全アイドル要求のため audio_deferred_llm_busy になる。
+    fd0 = safe_io.open_lock_file(str(root / "data" / "llm_slot_0.lock"))
+    try:
+        fcntl.flock(fd0, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(locks.AudioDeferred) as exc_sw:
+            with pipeline.default_host_lock_context("audio_switch", data_dir=data_dir, runtime_home=root, db=db):
+                pass
+        assert exc_sw.value.code == locks.DEFER_LLM_BUSY
+    finally:
+        os.close(fd0)
+
+    # 4. スロットロックが symlink ならフェイルクローズ（audio_deferred_unverifiable）。
+    (root / "data" / "llm_slot_2.lock").unlink(missing_ok=True)
+    (root / "data" / "llm_slot_2.lock").symlink_to(root / "data" / "llm_slot_0.lock")
+    try:
+        with pytest.raises(locks.AudioDeferred) as exc_sym:
+            with pipeline.default_host_lock_context("audio_job", data_dir=data_dir, runtime_home=root, db=db):
+                pass
+        assert exc_sym.value.code == locks.DEFER_UNVERIFIABLE
+    finally:
+        (root / "data" / "llm_slot_2.lock").unlink(missing_ok=True)
+
+    # 5. config.json で admission=true だが llm_admission.db 未存在ならフェイルクローズ。
+    cfg_path = root / "config.json"
+    cfg_path.write_text(json.dumps({"local_llm": {"admission": True}}), encoding="utf-8")
+    os.chmod(cfg_path, 0o600)
+    try:
+        with pytest.raises(locks.AudioDeferred) as exc_adm:
+            with pipeline.default_host_lock_context("audio_job", data_dir=data_dir, runtime_home=root, db=db):
+                pass
+        assert exc_adm.value.code == locks.DEFER_UNVERIFIABLE
+    finally:
+        cfg_path.unlink(missing_ok=True)

@@ -68,9 +68,24 @@ def _setup_office(tmp_path: Path, monkeypatch, *, switch_enabled: bool = True, b
             )
     db.close()
 
+    import homecare_audio_locks as audio_locks
+    import llm_operation
+
     monkeypatch.setattr(mcs_util, "HOME", str(root))
     monkeypatch.setattr(audio_registry._platform, "machine", lambda: "arm64")
     monkeypatch.setattr(audio_registry._platform, "mac_ver", lambda: ("15.0", ("", "", ""), ""))
+    monkeypatch.setattr(
+        audio_locks,
+        "observe_resources",
+        lambda **_kw: audio_locks.ResourceSnapshot(
+            pressure=1,
+            headroom_bytes=4 * 1024**3,
+            swap_bytes=64 * 1024**2,
+            observed_at=1.0,
+        ),
+    )
+    monkeypatch.setattr(llm_operation, "ROOT", tmp_path / ".mcs-llm-switch")
+    monkeypatch.delenv("MCS_LLM_ADMISSION", raising=False)
     ops.clear_status_cache()
 
     server = SimpleNamespace(

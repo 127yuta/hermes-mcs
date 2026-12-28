@@ -907,7 +907,11 @@ def effective_speakers_for_segments(
 
     active_roles: dict[str, dict] = {}
     role_history: dict[str, list[dict]] = {}
-    current_diar_version = int(diar_view.get("version") or 0) if diar_view.get("visible") else 0
+    current_diar_version = (
+        int(diar_view.get("diarization_version") or diar_view.get("version") or 0)
+        if diar_view.get("visible")
+        else 0
+    )
     if roles_visible and _has_table(db, "visit_transcript_speaker_roles"):
         role_rows = db.execute(
             "SELECT * FROM visit_transcript_speaker_roles "
