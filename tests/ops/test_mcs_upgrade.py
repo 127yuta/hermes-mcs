@@ -576,12 +576,15 @@ def _config_rules(environment):
 def test_launcher_and_update_git_strip_environment_config_overrides(tmp_path, monkeypatch):
     launcher = _launcher()
     monkeypatch.setenv('GIT_CONFIG_COUNT', '6')
+    monkeypatch.setenv('GIT_CONFIG_KEY_0', 'http.followRedirects')
+    monkeypatch.setenv('GIT_CONFIG_VALUE_0', 'true')
     monkeypatch.setenv('GIT_CONFIG_KEY_5', 'core.hooksPath')
     monkeypatch.setenv('GIT_CONFIG_VALUE_5', '/tmp/synthetic-hooks')
     monkeypatch.setenv('GIT_SSH_COMMAND', 'synthetic-ssh')
     monkeypatch.setenv('https_proxy', 'http://127.0.0.1:9')
     env = launcher._git_environment()
-    assert _config_rules(env) == launcher.RENAMED_ORIGIN_ENV
+    expected = {'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'http.followRedirects', 'GIT_CONFIG_VALUE_0': 'false'}
+    assert _config_rules(env) == expected
     assert 'GIT_SSH_COMMAND' not in env and 'https_proxy' not in env
 
     captured = {}
@@ -594,7 +597,14 @@ def test_launcher_and_update_git_strip_environment_config_overrides(tmp_path, mo
     monkeypatch.setattr(update_discovery.owned_process, 'run_owned', run)
     update_discovery.git(['status'], checkout=str(tmp_path), environment=dict(os.environ))
     assert captured['argv'][0] == '/usr/bin/git'
-    assert _config_rules(captured['env']) == update_discovery.RENAMED_ORIGIN_ENV
+    assert _config_rules(captured['env']) == expected
+
+
+def test_launcher_and_update_git_refuse_even_the_initial_https_redirect(tmp_path):
+    repo, _ = _make_repo(tmp_path)
+    query = ["config", "--get-urlmatch", "http.followRedirects", "https://github.com/127yuta/machisoi.git"]
+    assert _launcher()._git(str(repo), *query).strip() == "false"
+    assert update_discovery.git_output(query, checkout=str(repo), environment=os.environ).strip() == "false"
 
 
 def test_launcher_and_update_git_read_the_named_repository(tmp_path, monkeypatch):

@@ -153,7 +153,7 @@ def test_a_prerelease_is_offered_only_on_request(monkeypatch):
 
 def test_the_launcher_copy_matches_the_release_check():
     launcher = _grammar_launcher()
-    for name in ("RELEASE_TIMEOUT_S", "RELEASE_LIMIT", "RELEASE_CHECKS", "RENAMED_ORIGIN_ENV", "LOCAL_TIMEOUT_S"):
+    for name in ("RELEASE_TIMEOUT_S", "RELEASE_LIMIT", "RELEASE_CHECKS", "GIT_NO_REDIRECT_ENV", "LOCAL_TIMEOUT_S"):
         assert getattr(launcher, name) == getattr(update_discovery, name)
     assert launcher.GITHUB_REMOTE_RE.pattern == update_discovery.GITHUB_REMOTE_RE.pattern
     assert launcher.GITHUB_REMOTE_RE.flags == update_discovery.GITHUB_REMOTE_RE.flags
@@ -175,14 +175,22 @@ def test_only_a_github_origin_names_a_repository(remote, name):
     ("https://github.com/yusuketakuma/hermes-mcs.git", "127yuta/machisoi"),
     ("git@github.com:yusuketakuma/hermes-mcs.git", "127yuta/machisoi"),
     ("ssh://git@github.com/yusuketakuma/hermes-mcs", "127yuta/machisoi"),
-    ("https://github.com/yusuketakuma/hermes-mcs-tools.git", "127yuta/hermes-mcs-tools"),
+    ("https://github.com/yusuketakuma/hermes-mcs-tools.git", "yusuketakuma/hermes-mcs-tools"),
+    ("https://github.com/yusuketakuma/machisoi.git", "yusuketakuma/machisoi"),
+    ("git@github.com:yusuketakuma/machisoi.git", "yusuketakuma/machisoi"),
+    ("ssh://git@github.com/yusuketakuma/machisoi", "yusuketakuma/machisoi"),
     ("https://github.com/yusuketakuma-synthetic/hermes-mcs.git", "yusuketakuma-synthetic/hermes-mcs"),
 ])
-def test_an_origin_under_the_former_account_is_addressed_by_its_current_name(tmp_path, remote, name):
+def test_only_the_old_project_is_mapped_under_the_former_account(tmp_path, remote, name):
     repo, _ = _make_repo(tmp_path)
     _git(repo, "remote", "set-url", "origin", remote)
     launcher = _grammar_launcher(stub_releases=False)
-    assert update_discovery.github_repository(checkout=str(repo), environment=dict(os.environ)) == name
+    checkout = {"checkout": str(repo), "environment": dict(os.environ)}
+    # Exercise Git's URL expansion locally, before the exact project mapping.
+    lookup = ["remote", "get-url", "origin"]
+    assert update_discovery.git_output(lookup, **checkout).strip() == remote
+    assert launcher._git(str(repo), *lookup).strip() == remote
+    assert update_discovery.github_repository(**checkout) == name
     assert launcher._github_repository(str(repo)) == name
     assert _git(repo, "config", "remote.origin.url").stdout.strip() == remote  # the checkout itself is not edited
 
@@ -236,6 +244,8 @@ def test_old_project_uses_one_public_repository_for_releases_and_tags(monkeypatc
 
 @pytest.mark.parametrize("remote,repository", [
     ("https://github.com/127yuta/machisoi.git", "127yuta/machisoi"),
+    ("https://github.com/yusuketakuma/machisoi.git", "yusuketakuma/machisoi"),
+    ("git@github.com:yusuketakuma/hermes-mcs-tools.git", "yusuketakuma/hermes-mcs-tools"),
     ("https://github.com/127yuta/hermes-mcs-tools.git", "127yuta/hermes-mcs-tools"),
     ("git@github.com:127yuta/hermes-mcs.git-fork", "127yuta/hermes-mcs.git-fork"),
     ("ssh://git@github.com/fork/hermes-mcs.git", "fork/hermes-mcs"),

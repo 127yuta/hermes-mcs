@@ -55,14 +55,10 @@ COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 GITHUB_REMOTE_RE = re.compile(
     r"^(?:https://(?:[^/@?#\\\s]+@)?github\.com(?::443)?/|ssh://git@github\.com(?::22)?/|git@github\.com:)"
     r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$", re.ASCII | re.IGNORECASE)
-RENAMED_ORIGIN_ENV = {
-    "GIT_CONFIG_COUNT": "3",
-    "GIT_CONFIG_KEY_0": "url.https://github.com/127yuta/.insteadOf",
-    "GIT_CONFIG_VALUE_0": "https://github.com/yusuketakuma/",
-    "GIT_CONFIG_KEY_1": "url.git@github.com:127yuta/.insteadOf",
-    "GIT_CONFIG_VALUE_1": "git@github.com:yusuketakuma/",
-    "GIT_CONFIG_KEY_2": "url.ssh://git@github.com/127yuta/.insteadOf",
-    "GIT_CONFIG_VALUE_2": "ssh://git@github.com/yusuketakuma/",
+GIT_NO_REDIRECT_ENV = {
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "http.followRedirects",
+    "GIT_CONFIG_VALUE_0": "false",
 }
 LOCAL_TIMEOUT_S = 30
 RELEASE_TIMEOUT_S = 15
@@ -181,7 +177,7 @@ def _git_environment():
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_SYSTEM": "/dev/null",
         "GIT_CONFIG_GLOBAL": "/dev/null",
-        **RENAMED_ORIGIN_ENV,
+        **GIT_NO_REDIRECT_ENV,
     })
     return env
 

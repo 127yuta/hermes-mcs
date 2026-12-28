@@ -5,7 +5,7 @@
   "upgrade": "v1.5.2以前で公開版を確認できない場合は、管理担当者が更新手順に沿って取得元を確認してください。既存のフォルダーや台帳は移動しません。",
   "details": [
     "日次の確認、更新予約の照合、Macからの更新で、公式の旧名だけを読み替えます。Gitに保存した取得元は書き換えません。",
-    "新しいURLに旧URLの認証情報を含めません。正式公開とタグの照合、更新の承認、通信の制限は従来どおりです。"
+    "旧URLの認証情報を新しいURLに含めず、Gitで更新を取得するときも別のURLへの転送を拒否します。正式公開とタグの照合、更新の承認は従来どおりです。"
   ],
   "refs": ["mcs/ops/update/update_discovery.py", "scripts/mcs_upgrade.py", "scripts/install_local.py", "mcs/ops/setup/postinstall_watch.py", "docs/guides/UPGRADE_AGENT.md"]
 }

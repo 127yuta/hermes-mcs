@@ -16,18 +16,12 @@ _GIT_ENV_DENIED = {
     "http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
 }
 
-# The project's GitHub account was renamed on 2026-12-24. A checkout cloned earlier still names
-# the old account, which anyone may now register, and the release check refuses GitHub's redirect.
-# These rules, the only config passed to git, address its tags and releases to the current account.
+# Refuse even the initial HTTP redirect. Only _github_origin maps the two historical repositories.
 # scripts/mcs_upgrade.py keeps a self-contained copy (a test pins equality).
-RENAMED_ORIGIN_ENV = {
-    "GIT_CONFIG_COUNT": "3",
-    "GIT_CONFIG_KEY_0": "url.https://github.com/127yuta/.insteadOf",
-    "GIT_CONFIG_VALUE_0": "https://github.com/yusuketakuma/",
-    "GIT_CONFIG_KEY_1": "url.git@github.com:127yuta/.insteadOf",
-    "GIT_CONFIG_VALUE_1": "git@github.com:yusuketakuma/",
-    "GIT_CONFIG_KEY_2": "url.ssh://git@github.com/127yuta/.insteadOf",
-    "GIT_CONFIG_VALUE_2": "ssh://git@github.com/yusuketakuma/",
+GIT_NO_REDIRECT_ENV = {
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "http.followRedirects",
+    "GIT_CONFIG_VALUE_0": "false",
 }
 
 GIT_ENV = {"GIT_HTTP_LOW_SPEED_LIMIT": "1000",
@@ -36,7 +30,7 @@ GIT_ENV = {"GIT_HTTP_LOW_SPEED_LIMIT": "1000",
            "GIT_CONFIG_NOSYSTEM": "1",
            "GIT_CONFIG_SYSTEM": "/dev/null",
            "GIT_CONFIG_GLOBAL": "/dev/null",
-           **RENAMED_ORIGIN_ENV}
+           **GIT_NO_REDIRECT_ENV}
 REMOTE_TIMEOUT_S = 15
 LOCAL_TIMEOUT_S = 30
 COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")

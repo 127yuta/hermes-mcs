@@ -247,7 +247,7 @@ v1.5.2へ更新する場合は、[現在の版に応じた手順](#v152-へ更�
 【実行】[取得元](#repository-rename)を確認してから、移行先タグ（ユーザー指定。無ければ最新リリース。以下 `$TAG`）から起動役を取り出し、計画を出します。
 
 ```bash
-git -C "$REPO" fetch --tags origin &&
+git -C "$REPO" -c http.followRedirects=false fetch --tags origin &&
 WORK=$(mktemp -d) &&
 git -C "$REPO" show "refs/tags/${TAG}:scripts/mcs_upgrade.py" > "$WORK/mcs_upgrade.py"
 ```
@@ -366,7 +366,7 @@ release owner を使わない通常更新で橋渡し版を経由する場合は
 | `install_options_unverified` | 承認後の変更か、古い更新記録に照合の根拠がないため、再導入を開始していない。記録を削除せず、現在の状態と導入内容を担当者に確認してもらう |
 | `recovery_incomplete`（復旧レポート） | まず `mcs update status` と復旧レポートの `detail` を確認する。`update_completion_pending` が有効な場合や `apply_completion_unverified` で始まる場合は、復旧を始めず[§7](#update-completion-hold)で管理者が照合する。抽出処理の起動確認だけが未完了なら、起動失敗の原因を修復して `recover` を再実行する。通常の再開では起動済みの処理を停止し直さない。実行環境の移行を巻き戻す場合は、復元前に再び停止することがある |
 | `update_state_corrupt`（更新判定）、`corrupt_state`（復旧レポート） | `data/update_state.json` が読めない。内容を変えずに報告し、ユーザー判断を待つ |
-| `tag_not_fetched` | `git fetch --tags origin` が失敗している。ネットワーク・タグ名を確認 |
+| `tag_not_fetched` | タグを取得できません。[取得元](#repository-rename)、ネットワーク、タグ名を確認します。転送は許可しません。 |
 | `validate_config_failed` / `preflight_failed: …` | 現在 / 移行先コードで設定検証が実行できない。出力を報告 |
 | `standalone_runtime_missing_in_target` | 移行先が独立モード非対応。対象タグを見直す |
 | `plan_failed: …` | 計画中の検査が失敗した。内容を報告し再試行の可否をユーザーと決める |
