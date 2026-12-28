@@ -1097,7 +1097,7 @@
 {"mode":"100644","path":"mcs/ops/services/service_management.py","sha256":"929606d55d630b28a94d149ad7cc0d3faad12674338fdba543e9cb7e576a2340"},
 {"mode":"100644","path":"mcs/ops/services/service_runtime_gate.py","sha256":"2937b846a603ea7be2a34572235e86033ebc8588e101c523920c017cc721cee5"},
 {"mode":"100644","path":"mcs/ops/services/service_standalone.py","sha256":"3d53b5d9018c29875a14cfe4ccdc279369546b097a2165cbba81a49a1871b120"},
-{"mode":"100644","path":"mcs/ops/settings_cli.py","sha256":"1357d739ecd988095fd099c39c9a5fcc206730f6b572414cf70b894ac01aaf7f"},
+{"mode":"100644","path":"mcs/ops/settings_cli.py","sha256":"b371ee4e522206d12163a0ff6f58046310d831d4a24b4f7b80883ab6682de610"},
 {"mode":"100644","path":"mcs/ops/settings_migration_reconcile.py","sha256":"8aef9be1459ed6eeeeb38886ff8b0b93797b1837e4b003f4782d2720cc86a81a"},
 {"mode":"100644","path":"mcs/ops/settings_ops.py","sha256":"c661fc530cc514c76dbfbe21ead471e07bd92b9e8e73ff1cf176954b3171cfc3"},
 {"mode":"100644","path":"mcs/ops/setup/account_setup.py","sha256":"26d0ecaeb485f43efb6676699bb32a2227281f8fc4163c17bbb929b36407b67a"},
