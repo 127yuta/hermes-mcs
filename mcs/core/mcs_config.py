@@ -668,8 +668,15 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
     errors, warnings = [], []
     if not isinstance(cfg, dict):
         return ["config.jsonはJSONオブジェクト（キーと値の組）で保存してください"], []
-    warnings.extend(f"未対応の設定項目: {key}（この版では使いません）"
-                    for key in sorted(set(cfg) - set(CONFIG_RULES)))
+    for key in sorted(set(cfg) - set(CONFIG_RULES)):
+        if key == "vital_urgency":
+            # Extraction reads this policy. CONFIG_RULES also controls which
+            # installations count as fresh, so keep this check advisory only.
+            policy = cfg[key]
+            if not isinstance(policy, dict) or policy.get("mode", "off") not in ("off", "flag", "high"):
+                warnings.append("vital_urgency の設定を確認できないため、バイタル値による緊急度判定は無効です。")
+            continue
+        warnings.append(f"未対応の設定項目: {key}（この版では使いません）")
     for key, (required, check) in CONFIG_RULES.items():
         if key not in cfg:
             if required:

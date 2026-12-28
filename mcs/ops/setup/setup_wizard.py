@@ -257,7 +257,7 @@ WIZARD = [
         ("notify.reply_cards", "bool", True,
          "後から届いた返信を1件ずつ別のカードで表示しますか？", _reply_cards_apply),
         ("notify.card_thread_archive_min", "int", 10080,
-         "アーカイブ時間（分。10080分=7日）。値を保存するだけで、自動アーカイブは行いません", lambda cfg: _slack_on(cfg) or _discord_on(cfg)),
+         "アーカイブ時間（分・保存のみ）。10080分は7日です。自動ではアーカイブしません", lambda cfg: _slack_on(cfg) or _discord_on(cfg)),
         ("notify.preview_privacy", "choice:full,initial,minimal", "full",
          "ロック画面などに出る通知プレビューを選んでください。カードの本文は変わりません", _cards_on),
         ("notify.route_epoch", "int", 1,
@@ -321,7 +321,7 @@ WIZARD = [
         ("trickle_pages", "int", 3,
          "1回の実行で履歴を遡るページ数（1-40）", None),
         ("job_budget_seconds", "num", None,
-         "内部処理の時間予算・秒（空欄=既定）", None),
+         "内部処理の秒数（保存のみ、空欄可）。収集や意味解析の制限時間は変わりません", None),
     ]),
     ("このMacで動くAI（通常はEnterで進めます）", [
         ("local_llm.url", "opt", None,
@@ -765,7 +765,8 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
     # semantic.project_ids: null = all projects) — Enter keeps it
     keep_null = present and cur is None and key == "semantic.project_ids"
     marks = []
-    initial = {"runtime_mode", "notify.interactive", "notify.preview_privacy", "setup.save"}
+    initial = {"runtime_mode", "notify.interactive", "notify.preview_privacy",
+               "notify.card_thread_archive_min", "setup.save"}
     default_label = "初期値" if key in initial or kind.startswith("req") else "推奨"
     if key == "notify.interactive" and default == "local" and cur is None:
         default_label = "推奨"

@@ -301,7 +301,7 @@ git clone --branch v1.5.3 https://github.com/127yuta/machisoi.git hermes-mcs &&
 | `--dry-run` | preflight に加えて、各ステージが何を作成・変更するか（`[新規]`/`[既存]`）を表示。何も書き込まない。要対処があれば exit 1 |
 | `--defer-setup` | [Path Bの新規導入](#b-1-導入設定)で今回だけ初期設定を後回しにする。質問票が示す事前確認と導入の両方に付く。ソフトの準備後は `mcs setup survey install` で初期設定の手順だけを確認できる。常駐処理の登録を省く指定は別の `--no-services`。Path A、初期設定の保存後、更新時には使えない |
 | `--mode hermes\|standalone` | 実行方式。省略時は既存 `config.json` の `runtime_mode` を引き継ぐ。初回の対話実行と、初期設定（`mcs setup`）を終える前の対話での再実行では、保存済みの方式があっても尋ねる（Enter=standalone）。Hermes連携を続ける場合は `--mode hermes` を付けるか「2」を選ぶ。設定のない初回の非対話実行は standalone。既存データだけがある場合は安全側に hermes を保持。standalone では位置引数 `HERMES_HOME` は指定不可（[STANDALONE.md](STANDALONE.md)） |
-| `--recovery-python PATH` | 復旧 watchdog（stage 6）を実行する既存の独立 Python の絶対パス。何かを書き込む前に Python ≥3.14 と SQLite の WAL-reset 修正を検証し、更新されるチェックアウト内の実行ファイルは拒否する。私有 `config.json` の `recovery_python` に保存される（後から `mcs_setup.py init --yes --recovery-python <絶対パス>` でも変更可）。未指定時は `/opt/homebrew/bin/python3.14`・`/usr/local/bin/python3.14`・`/usr/bin/python3.14` の順で最初に実行できるもの。代替 Python の自動選択・導入はしない |
+| `--recovery-python PATH` | 復旧用の監視プログラム（stage 6）を動かす独立したPythonの絶対パス。指定したPythonは書き込み前に検査します。Python 3.14以上で、SQLiteのWAL-reset修正が必要です。更新対象のチェックアウト内にあるPythonは使えません。指定したパスは私有の `config.json` の `recovery_python` に保存され、後から `mcs_setup.py init --yes --recovery-python <絶対パス>` でも変更できます。未指定時は保存済みのパスを使います。保存済みのパスもなければ `/opt/homebrew/bin/python3.14`、`/usr/local/bin/python3.14`、`/usr/bin/python3.14`、`PATH` 上の `python3.14` の順で、最初に実行できるものを選びます。要件を満たさない場合も、別のPythonへの自動切り替えや導入はしません。 |
 | `--force-repo` | 別の checkout から導入済みの環境（plugin symlink・`~/.mcs-recovery/repo_path`・services）を、この checkout に切り替えることを許可する（§A-7） |
 | `--no-brew` / `--no-llm` / `--no-plugin` / `--no-services` / `--no-recovery` | ステージ 1 / 4 / 3 / 5 / 6 をスキップ（下記） |
 | `[HERMES_HOME]`（位置引数） | 既定 `~/.hermes`。既定以外は services ステージが非対応のため `--no-services` 併用が必須（無いと exit 2） |
@@ -351,7 +351,7 @@ checkout はそのまま残る。`:8080` を占有する自前サーバがある
 | 3 | `~/.hermes/plugins/mcs-discord-commands` をこのリポジトリの `hermes_plugin/` に symlink + `hermes plugins enable`（discord/slack 両対応の1プラグイン。導入済みなら skip） | 同名の非 symlink がある・enable 失敗で停止 |
 | 4 | llama-server を `ai.mcs.llamaserver` LaunchAgent で常駐化（`127.0.0.1:8080`・`-np 3`）。対応済みQwen GGUFが `~/.hermes/models/` にあればそれを維持し、なければMacのメモリとチップに応じたQwen GGUFを固定版でDLする。hermes 管理の `ai.hermes.llamacpp` の plist があれば導入せず、未ロードで `:8080` も無応答なら bootstrap コマンドを警告で案内。plist 内容が変わった場合、サーバが応答中なら再読込せず適用コマンドを警告で案内（処理中の要求を切らない）、無応答なら再読込 | モデルは固定した Hugging Face の revision から DL し、`.part` から続きを再開（`curl -C -`）。DL 後は `install.sh` に記録した sha256 と照合（`MCS_MODEL_SHA256` による上書きは `MCS_ALLOW_MODEL_SHA_OVERRIDE=1` を併せて指定したときだけ有効で、警告を出す）し、不一致なら `.part` を消して停止。分割GGUFは全ファイルを照合する。`llama-server` 不在・DL 失敗・bootstrap 失敗で停止 |
 | 5 | `~/.mcs/data{,/cmd,/cmd_int}` を作成し、`mcs_setup.py services` — 常駐サービスとHermes cronの定期8件（`backup.enabled=true`ならoffsiteを加え9件）の配置・登録（§6 参照） | services が問題を報告したら停止 |
-| 6 | 復旧 watchdog `org.mcs.recovery` を独立系統で導入（`~/.mcs-recovery/mcs_recover.py`と補助4ファイルを同じ世代で配置。旧入口の`.prev`と対応する`runtime-<世代hash>`を一体で保持。復旧対象の checkout を `~/.mcs-recovery/repo_path` に記録。15分間隔で中断した update を復旧）。内容・記録が変わった時か未ロード時だけ再読込 | macOS では配備前に復旧用 Python（既定は `/opt/homebrew/bin/python3.14`・`/usr/local/bin/python3.14`・`/usr/bin/python3.14` の順で最初に実行できるもの、または `--recovery-python`）の Python ≥3.14 と SQLite の WAL-reset 修正を検査し、影響版・版不明なら tool・plist を配備せず停止（自動で別 Python へ切り替えない）。bootstrap 失敗でも停止 |
+| 6 | 復旧 watchdog `org.mcs.recovery` を独立系統で導入（`~/.mcs-recovery/mcs_recover.py`と補助4ファイルを同じ世代で配置。旧入口の`.prev`と対応する`runtime-<世代hash>`を一体で保持。復旧対象の checkout を `~/.mcs-recovery/repo_path` に記録。15分間隔で中断した update を復旧）。内容・記録が変わった時か未ロード時だけ再読込 | macOSでは `--recovery-python` 欄の手順で選んだPythonを配備前に検査します。必要な条件はPython 3.14以上とSQLiteのWAL-reset修正です。未修正の版や版が不明の場合は、別のPythonには切り替えず、復旧ツールとplistを配備する前に停止します。bootstrapの失敗時も停止します。 |
 
 初回導入の途中では `~/.mcs/.install-claim.json`（書込み中は `.install-claim.json.tmp`）が残ることがあります。これは初回導入と既存導入を区別するための確保記録で、install.sh が再実行時に検査し、導入内の記録へ移し終わると削除します。手で消したり書き換えたりせず、原因を直して再実行してください。両ファイルはソースツリーへ入れない運用のため `.gitignore` に登録しています。
 
@@ -786,7 +786,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `notify.card_thread` | bool | `true`（ウィザードの初期値。設定ファイルで省略するとオフ） | Discordなどでカードに付くスレッドに本文や添付を送る。Slackの投稿カードは、オフでも元投稿のスレッドに本文・添付や返信カードを送る |
 | `notify.reply_cards` | bool | `true`（版の既定に従う） | Discordで後から届いた返信を1件ずつ別のカードにする。`notify.card_thread=true` のときだけ働く。Slackは設定にかかわらず返信カード、LINE WORKSは対象外 |
 | `notify.card_local_link` | bool | `false` | [まちそい](LOCAL_CHAT.md#スマホから使う常駐モード)をTailscaleで設定し、対象が1件に決まる場合に「まちそいで開く」を追加。直接接続のURLには `:8443` が付きます。URLには確認項目の識別子だけを加え、患者名・患者ID・部屋ID・投稿IDや登録コードは入れません。閲覧には端末の登録と対象患者への権限が必要です。 |
-| `notify.card_thread_archive_min` | int | `10080` | 時間を分単位で保存。値を設定しても自動ではアーカイブしません。 |
+| `notify.card_thread_archive_min` | int | `10080` | スレッドのアーカイブ時間（分）。設定の保存のみで、まちそいはスレッドを自動でアーカイブしません。 |
 | `notify.preview_privacy` | `full` / `initial` / `minimal` | `full` | 通知プレビュー、Discordのスレッド名、LINE WORKSの通知文、まとめ配信に出す情報を選択。患者ごとのカード本文は変わりません。[各設定で表示する内容](#preview-privacy)を確認してください。 |
 | `notify.route_epoch` | int | `1` | 配送先を変えたとき +1 する番号 |
 | `notify_bot_profile` | str | なし | 通知投稿に使う hermes プロファイル（`[a-z0-9_-]+`）。自動作成したMCSLOGだけは、現在の送り先・接続設定と一致する作成記録のprofileを使う。患者情報と既存の明示した運用先のprofileは変更しない |
@@ -811,7 +811,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `deep_history` | bool | `true` | 初回に全履歴を遡って保存 |
 | `discover_archived` | bool | `false` | アーカイブ済み患者も収集対象にする |
 | `trickle_pages` | int(1-40) | `3` | 1回の実行で履歴を遡るページ数 |
-| `job_budget_seconds` | num | 既定 | 内部処理の時間予算・秒 |
+| `job_budget_seconds` | num(>0) | 未設定 | 内部処理の秒数（10億以下）を保存するだけです。収集の制限時間は変わりません。意味解析の1ジョブの制限時間は `semantic.job_budget_seconds` で設定します。 |
 | `signals.notify` | bool | `false`（版の既定に従う） | アラートを通知に出す |
 | `signals.digest` | bool | `true`（キー未設定時。ウィザード既定は `false`） | 複数候補をダイジェストにまとめる |
 | `signals.digest_interval_h` | num | 既定 | ダイジェスト間隔・時間 |
@@ -828,12 +828,12 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `signals.self_professions` | list[str] | 自動検出 | 自職種（同上） |
 | `signals.request_targets` | list[str] | なし | 依頼先として数える宛名 |
 | `signals.med_exclude_names` | list[str] | なし | 薬剤判定から除外する語 |
-| `urgency_escalation.mode` | choice | `off`（版の既定に従う） | `off`/`shadow`/`on`。現在のLLM抽出で緊急度highの投稿の再確認候補（E1/E2）。`shadow`は送信せず監査のみ、`on`は`notify_target`へ通知し、まちそいでも開いていない職員へ緊急の通知を再通知する。有効化は確認者・通知先の運用合意後 |
+| `urgency_escalation.mode` | choice | `off` | LLMが緊急度を「高」と判定した投稿から、再確認の候補（E1/E2）を選びます。`shadow` は監査用に記録するだけで通知しません。`on` には `notify.interactive` でのカード通知の設定が必要です。`slack` または `discord` では `notify.card_thread` を `true` にしてください。再確認の通知は元のカードのスレッドに届きます。`lineworks` ではトークルームに届きます。まちそいで再通知を受けるのは、その投稿の通知をまだ開いていない職員です。確認者と通知先を決め、運用に合意してから有効にしてください。 |
 | `urgency_escalation.room_cooldown_min` | num(>0) | — （mode が off 以外では必須） | 同じ部屋への再確認通知の冷却時間・分。未指定・不正値では機能が無効のままとなり、`check` がエラーを出す |
 | `urgency_escalation.after_min` / `repeat_min` / `request_after_min` | num(>0) | `30` / `60` / `240` | 緊急の初回表示から再確認までの分 / 再通知の間隔・分 / 自事業所宛ての依頼に確認の記録がないまま再通知するまでの分 |
 | `urgency_escalation.max_repeats` / `max_per_day` | int(>=0) | `2` / `10` | 1投稿あたりの再通知回数 / 1日の上限 |
 | `urgency_escalation.source` | choice | `llm` | 判定元。`llm`のみ対応 |
-| `vital_urgency.mode` | choice | `off` | `off`/`flag`/`high`。バイタル数値の決定論的閾値判定。`flag` は閾値超過の測定値を確認用に記録・表示するのみ、`high` は緊急度を高にし閾値根拠を urgency_evidence にする。バイタル欄は測定対象・時制を保持しないため、本人以外の測定・条件節・過去報告・測定不能の文脈は近傍テキストのヒューリスティックで除外する（完全ではない）。有効化・閾値は臨床責任者の承認が前提 |
+| `vital_urgency.mode` | choice | `off` | `off` ではバイタル値で緊急度を判定しません。`flag` は基準に該当した値を確認用に記録・表示するだけです。`high` は同じ記録を残し、緊急度が「高」でなければ「高」に引き上げて根拠を `urgency_evidence` に保存します。バイタル欄には測定対象や時点が残りません。前後の文から、本人以外の測定、条件付きの話、過去の報告、測定できなかった場合を除外しますが、すべてを正しく区別できるとは限りません。有効化と閾値の設定には臨床責任者の承認が必要です。 |
 | `vital_urgency.thresholds` | object | SpO2≤90 / SBP≤90 / SBP≥180 / BS≤70 | 閾値の上書き（`spo2_lte` / `sbp_lte` / `sbp_gte` / `bs_lte`） |
 | `local_llm.url` | str | `http://127.0.0.1:8080/v1/chat/completions` | ローカルLLMのエンドポイント（loopback http のみ — それ以外は `check` が拒否。別ポートの自前サーバを指せる） |
 | `local_llm.model` | str | `Qwen3.5-9B`（install.sh の新規導入では選択値を保存） | モデル名（OpenAI 互換 API の `model` フィールド） |
@@ -842,7 +842,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `semantic.project_ids` | list[int] / null | mode省略で対象も省略なら全対象 | 対象プロジェクトID。手動でmodeを有効にする場合は明示必須。`null`=全対象、`[]`=対象なし |
 | `semantic.extract_qc` | choice | `off` | `annotate`=抽出結果への Jev 形式の監査注記 |
 | `semantic.daily_request_budget` | int | mode省略は10000、明示modeは0 | 外部Jev APIへの日本時間の1日あたりHTTP要求数。再試行も加算。0は停止、10000超でも実効上限10000。`semantic.judge=local` のローカル推論には適用しない |
-| `semantic.job_budget_seconds` | num | 既定 | 意味解析の1ジョブの時間予算・秒（5〜1260）。バックログでは1220以上で、通信後に実行ロックを取り直す余裕540秒を全量確保 |
+| `semantic.job_budget_seconds` | num | `45` | 意味解析の1ジョブの時間予算・秒（5〜1260）。バックログでは1220以上で、通信後に実行ロックを取り直す余裕540秒を全量確保 |
 | `semantic.reprocess_daily_job_limit` | int | 1000 | 過去投稿の再処理が日本時間の1日に再採用する投稿の上限（0〜10000）。再採用の理由がある投稿1件を1と数える。新着投稿と1件の明示的な再実行は対象外。上限後は翌日0時（日本時間）まで待ち、同じ位置から再開。0は上限なし |
 | `semantic.reprocess_patient_daily_limit` | int | 50 | 同じ再処理が日本時間の1日に1患者で再採用する投稿の上限（0〜1000）。超えた投稿は飛ばしたことにせず、翌日にその投稿から再開。0は上限なし |
 | `update.mode` | choice | `notify`（版の既定に従う） | `off`/`notify` — 新しい版の通知。`notify` では毎朝 GitHub へ接続して公開済みの版を確かめる。確認を止めるには `off` と明記する。適用には人の承認が要る。以前の `auto` は `notify` と同じ動きになる |

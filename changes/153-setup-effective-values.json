@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "初期設定で保存だけを行う項目と、バイタル判定の案内を修正",
+  "summary": "初期設定では、内部処理の秒数とスレッドのアーカイブ時間は値の保存だけだと明記しました。設定を検査したときに、バイタル値による判定が未対応と誤って表示される問題も修正しました。",
+  "upgrade": "追加操作は不要です。保存済みの設定、収集、通知、外部送信の動作は変わりません。バイタル値による判定は既定で無効です。有効化と閾値の設定には引き続き臨床責任者の承認が必要です。",
+  "details": [
+    "job_budget_seconds と notify.card_thread_archive_min は値を保存するだけです。意味解析の制限時間には semantic.job_budget_seconds を使います。",
+    "vital_urgency で無効なモードを指定した場合は、判定が無効であることを知らせます。判定方法と閾値は変わりません。",
+    "導入ガイドに緊急の再確認通知が届く場所と、復旧用のPythonを探す順序を明記しました。"
+  ],
+  "refs": ["mcs/core/mcs_config.py", "mcs/ops/setup/setup_wizard.py", "docs/guides/INSTALLATION.md"],
+  "meaning_contract": "unchanged"
+}
