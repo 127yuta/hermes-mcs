@@ -54,6 +54,14 @@ MEASURED_FIELDS = (
     "misattribution_count",
     "omission_count",
 )
+# 比較の差に使う値。1件でも測れていなければ、比較を合格にしない。
+COMPARED_FIELDS = (
+    "active_seconds",
+    "wait_seconds",
+    "reentry_count",
+    "omission_count",
+    "misattribution_count",
+)
 REQUIRED_METADATA_FIELDS = (
     "target_sha",
     "staff_role",
@@ -486,6 +494,12 @@ def compare_modes(
     if scenario_mismatch:
         reasons.append("scenario_set_mismatch")
 
+    unmeasured_metrics = [
+        field for field in COMPARED_FIELDS
+        if base_data["metrics"][field]["unmeasured_count"] or cand_data["metrics"][field]["unmeasured_count"]
+    ]
+    reasons.extend(f"unmeasured_metric:{field}" for field in unmeasured_metrics)
+
     unmeasured_or_empty = (
         base_data["counts"]["attempted_trials"] == 0
         or cand_data["counts"]["attempted_trials"] == 0
@@ -495,6 +509,7 @@ def compare_modes(
         or cand_data["counts"]["unmeasured_trials"] > 0
         or not cand_crit["all_critical_checks_measured"]
         or not base_crit["all_critical_checks_measured"]
+        or bool(unmeasured_metrics)
         or active_delta is None
         or not math.isfinite(active_delta)
     )

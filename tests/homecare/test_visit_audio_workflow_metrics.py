@@ -225,6 +225,23 @@ def test_modes_measured_on_different_scenarios_are_not_compared(manual_scenarios
     assert cmp["candidate"]["workflow_conditions"]["scenario_ids"] == draft_scenarios
 
 
+@pytest.mark.parametrize("field", wf.COMPARED_FIELDS)
+@pytest.mark.parametrize("unmeasured_mode", ["manual", "with_draft"])
+def test_a_completed_trial_without_a_compared_value_does_not_pass(field, unmeasured_mode):
+    baseline, _ = wf.load_workflow_baseline()
+    trials = [
+        _make_trial(baseline, scenario_id=sid, mode=mode, active_seconds=seconds)
+        for mode, seconds in (("manual", 200.0), ("with_draft", 20.0))
+        for sid in ("wf-01-routine-visit", "wf-02-initial-leftover")
+    ]
+    assert wf.compare_modes(trials, baseline=baseline)["passed"] is True
+    # 2件のうち1件だけ測れていないときも、合格にしない。
+    next(t for t in trials if t["mode"] == unmeasured_mode)[field] = None
+    cmp = wf.compare_modes(trials, baseline=baseline)
+    assert (cmp["passed"], cmp["gate_status"]) == (False, "unmeasured_or_incomplete")
+    assert f"unmeasured_metric:{field}" in cmp["reasons"]
+
+
 def test_counterbalanced_order_swap_interrupt_resume_and_handoff():
     baseline, _ = wf.load_workflow_baseline()
     plan = wf.build_counterbalanced_plan(
