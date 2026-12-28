@@ -248,6 +248,7 @@ async function runAfterCase(caseId, device, order) {
     });
   };
   const prevShow = Element.prototype.showModal, prevClose = Element.prototype.close, origCrypto = sandbox.crypto;
+  const previousCss = sandbox.CSS, previousDialog = sandbox.HTMLDialogElement;
   sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000000099"};
   Element.prototype.showModal = function() {this.open = true;};
   Element.prototype.close = function() {this.open = false; this.onclose?.();};
@@ -353,8 +354,11 @@ async function runAfterCase(caseId, device, order) {
     }
 
     if (caseId === "C" || caseId === "D") {
-      // U11: mobile now allows fallback to manual entry (data-rx-mobile="enabled" on .rx-register).
+      // Model a supported browser for U11. The separate capability matrix
+      // covers missing layout/dialog APIs. Never write the product's ready flag.
       const lines = makeSyntheticLines(6, 2, 7);
+      sandbox.CSS = {supports: (name, value) => name === "container-type" && value === "inline-size"};
+      sandbox.HTMLDialogElement = Element;
       const section = h.run("rxHistory")(1, () => true, () => {});
       document.body.append(section);
       await settle();
@@ -534,6 +538,8 @@ async function runAfterCase(caseId, device, order) {
     form.remove();
     return observed(ok, {keys, clicks, taps});
   } finally {
+    if (previousCss === undefined) delete sandbox.CSS; else sandbox.CSS = previousCss;
+    if (previousDialog === undefined) delete sandbox.HTMLDialogElement; else sandbox.HTMLDialogElement = previousDialog;
     if (origCrypto === undefined) delete sandbox.crypto; else sandbox.crypto = origCrypto;
     if (prevShow) Element.prototype.showModal = prevShow; else delete Element.prototype.showModal;
     if (prevClose) Element.prototype.close = prevClose; else delete Element.prototype.close;
