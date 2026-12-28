@@ -8,7 +8,9 @@
     "初期設定前の接続失敗だけが残る場合も登録できます。台帳が使用中なら少し待ち、処理が終わらない場合は保存を止めます。",
     "新しい収集台帳の作成中に中断した場合は、同じ共有アカウントで初期設定を再開してください。事業所を確認できない台帳は開きません。",
     "標準のMacでは、利用者別の設定と端末共通の登録を照合します。端末共通の登録には、無作為に発行した識別子だけを保存します。",
-    "職員の交代、同じアカウントのパスワード変更、連携先の他職種の表示には影響しません。"
+    "職員の交代、同じアカウントのパスワード変更、連携先の他職種の表示には影響しません。",
+    "登録後の地域地図の作成と、在宅管理でのクラウド推論に使う台帳の照合を修正しました。送信の承認、対象範囲、費用上限は変わりません。",
+    "在宅台帳だけを読み取れないときも、取得できた範囲の定期まとめを作成します。"
   ],
   "refs": [
     "mcs/core/mcs_tenant.py",
@@ -16,6 +18,9 @@
     "mcs/core/tenant_database.py",
     "mcs/core/ledger.py",
     "mcs/homecare/core/homecare_store.py",
+    "mcs/homecare/core/homecare_map_builder.py",
+    "mcs/homecare/core/homecare_inference_cloud.py",
+    "mcs/notify/notify_homecare.py",
     "mcs/ops/mcs_setup.py",
     "mcs/ops/setup/config_edit.py",
     "mcs/ops/setup/browser_setup.py"

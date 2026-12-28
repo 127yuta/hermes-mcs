@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import threading
 import time
 from pathlib import Path
@@ -192,18 +193,50 @@ def recorded_versions(db, shipped) -> dict[str, int] | None:
     return versions if "core" in versions else None
 
 
-def connect(path, modules, *, migrate=True, existing_only=False, timeout=10, enrollment=None) -> sqlite3.Connection:
+def _require_new_map_file(path, fd):
+    """The reserved empty map inode must still be alone, with no SQLite sidecar to replay."""
+    info = os.fstat(fd)
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size or not os.path.samestat(info, path.lstat())
+            or any(os.path.lexists(str(path) + suffix) for suffix in ("-journal", "-wal", "-shm"))):
+        raise ValueError("invalid map staging file")
+
+
+def connect(path, modules, *, migrate=True, existing_only=False, timeout=10, enrollment=None,
+            create_map=False) -> sqlite3.Connection:
     """A connection migrated for ``modules`` (core first); applied migrations must be byte-identical.
 
     With ``migrate=False`` the file opens bare: no schema is written, so callers that only need the
     write lock (never rows) can share this opener without depending on the module registry.
     Use existing_only with migrate=False to refuse creation even if the file vanishes during open.
+    create_map only builds a new public road graph. It never accepts an existing file.
     """
     # The release checker imports the migration parser without the application's import path.
     import mcs_tenant
     import tenant_database
 
     path = Path(path)
+    if create_map:
+        from safe_io import create_exclusive, fdopen_owned
+
+        if migrate or modules or existing_only or enrollment is not None:
+            raise ValueError("a new map cannot open or migrate a ledger")
+        if path.suffix != ".sqlite":
+            if os.path.lexists(path):
+                raise FileExistsError(path)
+            raise ValueError("invalid map path")
+        with fdopen_owned(create_exclusive(path), "wb") as staging:
+            _require_new_map_file(path, staging.fileno())
+            db = sqlite3.connect(path.absolute().as_uri() + "?mode=rw", uri=True, isolation_level=None, timeout=timeout)
+            try:
+                _require_new_map_file(path, staging.fileno())
+                if db.execute("PRAGMA page_count").fetchone()[0]:
+                    raise ValueError("nonempty map staging database")
+                db.execute("PRAGMA temp_store=MEMORY")
+            except BaseException:
+                db.close()
+                raise
+            return db
     if enrollment is not None and (not existing_only or migrate):
         raise ValueError("enrollment requires an existing, unmigrated connection")
     existed = path.exists()

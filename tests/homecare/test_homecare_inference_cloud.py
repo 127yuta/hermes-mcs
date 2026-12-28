@@ -147,6 +147,60 @@ def test_cloud_ask_passes_only_a_bound_reference_to_the_child(world, tmp_path, m
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("source", ["legacy", "enrolled", "foreign", "homecare", "outdated"])
+def test_cloud_accounting_checks_the_main_ledger_before_opening_the_writer(tmp_path, monkeypatch, source):
+    import ledger
+    import mcs_tenant
+    import mcs_util
+    import tenant_database
+
+    root = tmp_path / "office"
+    root.mkdir(mode=0o700)
+    path = root / "data" / "ledger.db"
+    monkeypatch.setattr(mcs_util, "HOME", str(root))
+    monkeypatch.setattr(cloud, "HOME", str(root))
+    monkeypatch.setattr(cloud, "DB", str(path))
+    monkeypatch.setattr(cloud.writer_lock, "HOME", str(root))
+    monkeypatch.setattr(cloud.writer_lock, "code_stamp", lambda: 1)
+    account = {"mcs_login_id": "synthetic", "mcs_account_user_id": 123}
+    if source != "legacy":
+        mcs_tenant.enroll(root, account)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    if source == "homecare":
+        homecare_store.connect(path, kit.REGISTRY.modules).close()
+    elif source == "foreign":
+        other = tmp_path / "other"
+        other.mkdir(mode=0o700)
+        with monkeypatch.context() as patch:
+            patch.setattr(mcs_util, "HOME", str(other))
+            mcs_tenant.enroll(other, {**account, "mcs_login_id": "synthetic-other"})
+            ledger.Ledger(str(other / "copy.db")).close()
+        (other / "copy.db").rename(path)
+    else:
+        with closing(ledger.Ledger(str(path))) as original:
+            if source == "outdated":
+                original.db.execute(f"PRAGMA user_version={ledger.SCHEMA_VERSION - 1}")
+
+    calls = []
+
+    def work(writer, *, transport):
+        calls.append(tenant_database.read(writer.db, "ledger"))
+        return {"state": "checked"}
+
+    cfg = {"cloud_llm": {"mode": "on", "project_ids": [11], "routes": ["homecare"]}}
+    assert cloud.with_accounting(cfg, root, 12, 123, work) == {"state": "unavailable"}
+    if source in ("legacy", "enrolled"):
+        assert cloud.with_accounting(cfg, root, 11, 123, work) == {"state": "checked"}
+        assert calls == [mcs_tenant.tenant_id(root)]
+    else:
+        before = path.read_bytes()
+        monkeypatch.setattr(ledger, "Ledger", lambda path: pytest.fail("opened writer before checking ledger"))
+        error = ValueError if source == "outdated" else mcs_tenant.TenantError
+        with pytest.raises(error):
+            cloud.with_accounting(cfg, root, 11, 123, work)
+        assert not calls and path.read_bytes() == before
+
+
 def test_locked_work_releases_only_for_transport(tmp_path, monkeypatch):
     from contextlib import contextmanager
     import ledger
