@@ -883,6 +883,7 @@ async function checkPharmacyWorkflow() {
       button(flow, "報告書").click();
       const report = calls.pop();
       assert.equal(report.section, "records");
+      assert.equal(report.workTarget.forReport, true);
       const record = {...visit, visit_created_at: origin.created, visit_kind: visit.kind, visit_status: "done", status: "confirmed", record_id: 9};
       const unselected = Object.assign(() => true, {
         workTarget: {patient: 17, section: "records", forReport: true, current: () => true},
