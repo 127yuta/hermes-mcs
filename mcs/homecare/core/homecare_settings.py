@@ -200,6 +200,7 @@ CORE_SCHEMA = {
     },
     "core.audio.diarization_enabled": {
         "label": "訪問録音の話者分離を使う", "type": "bool", "default": False,
+        "topic": "録音と文字起こし",
         "description": "話者分離の同意を記録した患者の訪問録音で、導入先のMac内だけで発言ごとの話者区分を補助表示します。"
                        "切っても、同意の取消しと話者区分の削除はこれまでどおり行います。",
         "security_sensitive": True, "resident_required": True, "admin_only": True,
@@ -207,18 +208,21 @@ CORE_SCHEMA = {
     },
     "core.audio.benchmark_enabled": {
         "label": "管理画面から音声モデルの比較を実行する", "type": "bool", "default": False,
+        "topic": "録音と文字起こし",
         "description": "登録済みのローカル音声モデル候補を完全合成の音声で比較できるようにします。比較だけでは本番構成は変わりません。",
         "security_sensitive": True, "resident_required": True, "admin_only": True,
         "implemented": True,
     },
     "core.audio.switch_enabled": {
         "label": "管理画面から承認済みの音声構成を切り替える", "type": "bool", "default": False,
+        "topic": "録音と文字起こし",
         "description": "承認済みのローカル音声構成の切替予約・取消・復帰を管理画面から操作できるようにします。切替だけでは録音や要約を有効にしません。",
         "security_sensitive": True, "resident_required": True, "admin_only": True,
         "implemented": True,
     },
     "core.inference.meeting_summary": {
         "label": "会議会話の要約を下書きする（ローカル限定）", "type": "bool", "default": False,
+        "topic": "録音と文字起こし",
         "description": "同意済みの会議録音から作った文字記録をもとに、導入先のMac内だけで会議の要点・伝えたこと・決まったこと・次にすること・確認が必要な点の下書きを作ります。外部のクラウドへは送信しません。",
         "security_sensitive": True, "resident_required": True, "admin_only": True,
         "implemented": True,
