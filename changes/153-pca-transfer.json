@@ -1,0 +1,7 @@
+{
+  "category": "fixed",
+  "title": "同じ薬の別の行にPCAや加工の確認が移る問題を修正",
+  "summary": "処方を訂正するとき、別の行から薬剤師の確認情報を複写しても、他の職員が未確認のPCAや加工の指示を確認済みとして保存することはできません。同じ薬が同じ用量・用法で複数の行にある場合は、行やRPの対応も照合します。",
+  "upgrade": "更新時の操作は不要です。行の削除や並べ替えで元の指示との対応が曖昧になった場合は、いったん未確認で保存し、薬剤師本人が改めて確認してください。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_instructions.py", "tests/homecare/test_pharmacy_pca_transfer.py"]
+}
