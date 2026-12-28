@@ -1,7 +1,7 @@
 "use strict";
 // The items a module declares for its own kinds of meetings (meta.meeting_forms), in the form and in the list.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {sandbox, content, find, button, settle} = require("../runtime");
+const {sandbox, document, content, find, findAll, button, settle, runTimers, timers} = require("../runtime");
 const {collected} = require("../registry");
 
 const KIND = "nursing.service_meeting";
@@ -177,7 +177,225 @@ async function unchangedWithoutDeclaration() {
   });
 }
 
+// The summary card of the live conference, beside a real meeting form. A step replaces summary to change what the server answers.
+const SUMMARY = {
+  status: "none", purpose: "core.meeting_summary", target_id: 4, run_id: null, updated_at: null, can_start: true, blocked_reason: null,
+  unavailable_reason: null, stale: false, progress: null, parts: null, more: false, incomplete: false, fields: [], issues: [],
+};
+const point = (field, label, text, n, verbatim = false) => ({field, label, text, verbatim,
+  refs: [{turn: n + 100, segment: n, audio_id: 9, version: 1, start: 0, end: 4, start_sample: 16000 * 65, quote: "合成の発言です。"}]});
+async function withSummaryCard(first, check, {record = {}} = {}) {
+  await withMeetings(null, async () => {
+    const saved = {api: sandbox.api, hcPost: sandbox.hcPost};
+    const reads = [], posts = [], state = {summary: {...SUMMARY, ...first}, run: null, start: {state: "running", run: "r1"}, error: null, recorded: true};
+    let card = null, form = null;
+    timers.length = 0;
+    sandbox.api = async route => {
+      reads.push(route);
+      if (state.error) throw state.error;
+      if (route === "hc/audio-recordings") return {items: state.recorded ? [{audio_id: 9, meeting_id: 4}] : []};
+      if (route === "hc/audio-recording") return {recording: {audio_id: 9, meeting_id: 4, version: 1}, summary: state.summary};
+      if (route === "hc/inference-run") return state.run;
+      return {items: []};
+    };
+    sandbox.hcPost = async (op, body) => {posts.push({op, body}); return state.start;};
+    try {
+      form = sandbox.meetingForm(1, meeting({kind: "core.regular", ...record}), () => {});
+      card = sandbox.meetingRunSummaryCard({patient_id: 1}, meeting(), null, () => true, () => form);
+      document.body.append(form, card);
+      await card.refresh();
+      await check({card, form, state, reads, posts, notes: name => form.querySelector(`[name="${name}"]`)});
+    } finally {
+      card?.dispose(); card?.remove(); form?.remove();
+      timers.length = 0;
+      Object.assign(sandbox, saved);
+    }
+  });
+}
+const summaryStart = card => find(card, node => node.tagName === "button" && /^ローカルAIで要約を/.test(node.textContent));
+
+async function offersASummaryOnlyWhenItCanStart() {
+  const reason = "このMacのローカルAIは、要約の評価がまだ承認されていません。";
+  for (const status of ["none", "failed", "interrupted", "ready"]) {
+    await withSummaryCard({status, can_start: false, unavailable_reason: reason, stale: true, fields: status === "ready" ? [point("decided", "決まったこと", "合成", 1)] : []},
+      async ({card}) => {
+        assert.equal(summaryStart(card), null, status);
+        assert.match(content(card), new RegExp(reason));
+        assert.doesNotMatch(content(card), /作成できます。/);
+      });
+  }
+  await withSummaryCard({can_start: false}, async ({card}) => assert.match(content(card), /今は要約を作成できません。/));
+  await withSummaryCard({}, async ({card}) => {
+    assert.ok(summaryStart(card));
+    assert.match(content(card), /文字起こしが完了しています。/);
+  });
+  await withSummaryCard({}, async ({card, state}) => {
+    state.error = new Error("合成の読取り失敗");
+    await card.refresh();
+    assert.match(content(card), /要約を読み込めませんでした。/);
+    assert.doesNotMatch(content(card), /作成できます。/);
+    state.error = null; state.recorded = false;
+    await card.refresh();
+    assert.equal(summaryStart(card), null);
+    assert.ok(button(card, "要約の状態を更新"));
+  });
+}
+
+async function followsALongSummary() {
+  // Started here: the run's own answer counts the parts, and one lost answer is not a failure.
+  await withSummaryCard({}, async ({card, state, posts, reads}) => {
+    state.run = {state: "running", completed: 3, total: 9};
+    await summaryStart(card).onclick();
+    assert.deepEqual([posts[0].op, posts[0].body.target, summaryStart(card)], ["inference.start", 4, null]);
+    await runTimers();
+    assert.match(content(card), /要約を作成しています（3\/9）。画面を離れても続きます。/);
+    state.error = new Error("offline");
+    await runTimers();
+    assert.doesNotMatch(content(card), /完了できませんでした/);
+    state.error = null; state.run = {state: "done"};
+    state.summary = {...SUMMARY, status: "ready", fields: [point("decided", "決まったこと", "合成の決定。", 1)]};
+    await runTimers();
+    assert.match(content(card), /合成の決定。/);
+    assert.equal(timers.length, 0);
+    assert.ok(reads.includes("hc/inference-run"));
+  });
+  // Reopened while a colleague's run goes on: that run answers "gone" here, so the recording tells the progress.
+  await withSummaryCard({status: "running", run_id: "other", progress: {completed: 1, total: 9}}, async ({card, state}) => {
+    assert.match(content(card), /（1\/9）/);
+    state.run = {state: "gone"};
+    await runTimers();
+    state.summary = {...state.summary, progress: {completed: 5, total: 9}};
+    await runTimers();
+    assert.match(content(card), /（5\/9）/);
+    assert.equal(summaryStart(card), null);
+    state.summary = {...SUMMARY, status: "ready", fields: [point("decided", "決まったこと", "合成の決定。", 1)]};
+    await runTimers();
+    assert.match(content(card), /合成の決定。/);
+  });
+  await withSummaryCard({}, async ({card, state}) => {
+    state.run = {state: "unavailable"};
+    await summaryStart(card).onclick();
+    await runTimers();
+    assert.match(content(card), /要約を完了できませんでした。/);
+    assert.equal(summaryStart(card).textContent, "ローカルAIで要約を再試行");
+    state.start = {state: "busy"};
+    await summaryStart(card).onclick();
+    assert.match(content(card), /ほかの処理が動いています。/);
+    assert.equal(summaryStart(card).disabled, false);
+  });
+}
+
+async function keepsThePointsWhileRemaking() {
+  const earlier = {status: "ready", fields: [point("decided", "決まったこと", "前の決定。", 1)], parts: {total: 9, failed: 1}};
+  // Reopened during a remake: the earlier points and their notice stay beside the progress, and can still be added.
+  await withSummaryCard({...earlier, status: "running", run_id: "r1", progress: {completed: 3, total: 9}}, async ({card, state, notes}) => {
+    assert.match(content(card), /要約を作成しています（3\/9）。/);
+    assert.match(content(card), /前の決定。/);
+    assert.match(content(card), /一部（1\/9）を要約できませんでした。/);
+    assert.equal(summaryStart(card), null);
+    button(card, "決まったことに追記").onclick();
+    assert.equal(notes("decided_note").value, "・前の決定。");
+    state.run = {state: "unavailable"};
+    await runTimers();
+    assert.match(content(card), /作り直しを完了できませんでした。/);
+    assert.match(content(card), /前の決定。/);
+    assert.equal(summaryStart(card).textContent, "ローカルAIで要約を再作成");
+  });
+  await withSummaryCard({...earlier, retry_failed: true}, async ({card}) => {
+    assert.match(content(card), /作り直しを完了できませんでした。/);
+    assert.match(content(card), /前の決定。/);
+    assert.ok(summaryStart(card));
+  });
+  await withSummaryCard({...earlier, retry_failed: true, can_start: false, unavailable_reason: "合成の理由。"}, async ({card}) => {
+    assert.match(content(card), /作り直しを完了できませんでした。合成の理由。/);
+    assert.equal(summaryStart(card), null);
+  });
+}
+
+async function namesOnlyKnownGaps() {
+  const failed = {state: "part_failed", reason: "invalid", turn_from: 1, turn_to: 20};
+  const told = "届いていない音声か、文字になっていない録音があります。", other = "要約に含まれていない部分があります。";
+  for (const [issues, expected] of [
+    [[failed, {state: "more", count: 40}], []],
+    [[{state: "gap"}, {state: "more", count: 40}], [told]],
+    [[{state: "合成の未知の状態"}], [other]],
+    [[null, {}, "x"], []],
+  ]) {
+    await withSummaryCard({status: "ready", fields: [point("decided", "決まったこと", "合成。", 1)], issues}, async ({card}) => {
+      assert.deepEqual(card.querySelectorAll(".state-note").map(node => node.textContent), expected);
+      assert.doesNotMatch(content(card), /undefined|part_failed|未知の状態/);
+    });
+  }
+}
+
+async function groupsThePointsOfASummary() {
+  const fields = [point("next_steps", "次にすること", "後の予定。", 1), point("decided", "決まったこと", "一つ目。", 2),
+    point("overview", "会議の要点", "全体の話。", 3), point("decided", "決まったこと", "えっと二つ目です", 4, true)];
+  await withSummaryCard({status: "ready", fields, parts: {total: 9, failed: 0}}, async ({card}) => {
+    const groups = card.querySelectorAll(".audio-manager-summary-group");
+    assert.deepEqual(groups.map(node => node.children[0].textContent), ["会議の要点（1件）", "決まったこと（2件）", "次にすること（1件）"]);
+    const items = groups[1].querySelectorAll(".audio-manager-summary-item");
+    assert.deepEqual(items.map(node => /^原文$/m.test(content(node))), [false, true]);
+    assert.ok(button(items[1], "発言 #4 01:05"), "the number is the one the transcript shows");
+    assert.deepEqual(card.querySelectorAll(".state-note"), []);
+  });
+  await withSummaryCard({status: "ready", fields, stale: true, more: true, parts: {total: 9, failed: 2},
+    issues: [{state: "part_failed"}, {state: "gap"}]}, async ({card}) => {
+    assert.deepEqual(card.querySelectorAll(".state-note").map(node => node.textContent), ["文字起こしが更新されました。",
+      "一部（2/9）を要約できませんでした。", "届いていない音声か、文字になっていない録音があります。", "件数が多いため、一部の項目を省いています。"]);
+    assert.equal(findAll(card, node => node.tagName === "button" && node.textContent === "ローカルAIで要約を再作成").length, 1);
+  });
+  await withSummaryCard({status: "ready", parts: {total: 1, failed: 0}}, async ({card}) =>
+    assert.match(content(card), /要点になる発言は見つかりませんでした。/));
+}
+
+async function addsPointsToTheRecord() {
+  const fields = [point("overview", "会議の要点", "全体の話。", 1), point("conveyed", "伝えたこと", "伝えた話。", 2), point("decided", "決まったこと", "決めた話。", 3),
+    point("next_steps", "次にすること", "次の話。", 4), point("issues", "確認が必要な点", "確かめる話。", 5)];
+  await withSummaryCard({status: "ready", fields}, async ({card, form, notes, posts}) => {
+    assert.equal(notes("decided_note").closest(".hc-group").hidden, true, "the group starts hidden for this kind");
+    for (const label of ["メモ", "伝えたこと", "決まったこと", "次にすること"]) button(card, `${label}に追記`).onclick();
+    button(card, "メモに追記").onclick();
+    assert.deepEqual(["conveyed_note", "decided_note", "next_steps", "note"].map(name => notes(name).value),
+      ["・伝えた話。", "・決めた話。", "・先の予定\n・次の話。", "・全体の話。\n・確かめる話。"]);
+    assert.equal(notes("decided_note").closest(".hc-group").hidden, false, "the added text is visible");
+    assert.equal(form.dataset.unsaved, "true");
+    assert.deepEqual(posts, [], "nothing is saved without the staff");
+    // The same point is not added twice, not even after the card is drawn again or the line was reworded.
+    const added = button(card.querySelectorAll(".audio-manager-summary-group")[2], "追記済み");
+    assert.equal(added.disabled, true);
+    added.onclick();
+    notes("decided_note").value = "・手直しした話。";
+    await card.refresh();
+    assert.equal(button(card, "決まったことに追記"), null);
+    assert.equal(notes("decided_note").value, "・手直しした話。");
+  }, {record: {next_steps: "・先の予定\n"}});
+  await withSummaryCard({status: "ready", fields: [fields[4]]}, async ({card, notes}) => {
+    button(card, "メモに追記").onclick();
+    assert.equal(notes("note").value, "長".repeat(495), "a note the server would refuse is left as it was");
+    assert.match(content(card), /欄の上限（500文字）を超えるため、追記できません。/);
+    notes("note").value = "";
+    button(card, "メモに追記").onclick();
+    assert.equal(notes("note").value, "・確かめる話。");
+  }, {record: {note: "長".repeat(495)}});
+  // A template placed by the form counts as edited once a point is in it, so changing the kind keeps both.
+  await withMeetings(null, async () => {
+    const form = sandbox.meetingForm(1, meeting({kind: "core.discharge_conference"}), () => {}, {autoTemplateOnOpen: true});
+    const decided = form.querySelector('[name="decided_note"]'), kind = form.querySelector('[name="kind"]');
+    assert.equal(form.addNote("decided_note", "決めた話。"), "");
+    kind.value = "core.care_team_meeting";
+    kind.onchange();
+    assert.match(decided.value, /病状・ADL[\s\S]*\n・決めた話。$/);
+  });
+}
+
 module.exports = [
+  collected("a conference summary is offered only when it can start, and says why not", offersASummaryOnlyWhenItCanStart),
+  collected("a long conference summary shows its progress here and for a colleague's run", followsALongSummary),
+  collected("the earlier points stay while a summary is made again or when that fails", keepsThePointsWhileRemaking),
+  collected("the gaps of a summary are told in words the page knows", namesOnlyKnownGaps),
+  collected("the points of a conference summary are grouped, with what is missing or outdated", groupsThePointsOfASummary),
+  collected("a point of the summary is added once to its note and left for the staff to save", addsPointsToTheRecord),
   collected("a module's meeting items are drawn and sent for their own kind", drawsDeclaredItems),
   collected("meeting items nobody entered are left out", leavesUntouchedItemsOut),
   collected("stored meeting items are kept, cleared only by hand and never blanked when unread", keepsStoredItems),

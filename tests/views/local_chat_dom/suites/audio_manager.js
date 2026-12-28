@@ -230,7 +230,8 @@ async function checkAudioManagerPanelAndLocalSummaryFlow() {
       transcript: {items: [], next: null},
       marks: [],
       review: {},
-      summary: {status: "unavailable", can_start: false, unavailable_reason: "外部バックアップ復元の対象外です。", fields: []},
+      summary: {status: "none", can_start: false, blocked_reason: "offsite_excluded",
+        unavailable_reason: "この台帳には文字起こしの本文がないため、要約を作成できません。", fields: []},
     };
 
     const apiFn = async (route, query) => {
@@ -305,6 +306,14 @@ async function checkAudioManagerPanelAndLocalSummaryFlow() {
     assert.equal(postCalls[0].body.target, 101);
     await runTimers();
     await settle();
+    assert.match(content(panel), /要約を作成しています（1\/2）。画面を離れても続きます。/);
+    document.visibilityState = "hidden";
+    try {
+      await runTimers();
+      assert.equal(pollCalls, 1, "a hidden page does not ask");
+    } finally {
+      delete document.visibilityState;
+    }
     await runTimers();
     await settle();
     assert.match(content(panel), /めまいは軽減傾向。/);
@@ -323,7 +332,8 @@ async function checkAudioManagerPanelAndLocalSummaryFlow() {
     await settle();
     const confText = content(panel);
     assert.match(confText, /退院前カンファレンス/);
-    assert.match(confText, /外部バックアップ復元の対象外/);
+    assert.match(confText, /この台帳には文字起こしの本文がないため、要約を作成できません。/);
+    assert.doesNotMatch(confText, /ローカルAIで要約を作成$/m, "no start button while a summary cannot start");
     assert.match(confText, /元の会議を開く/);
 
     // Filter by context = meeting

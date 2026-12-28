@@ -366,10 +366,15 @@ class Runs:
         with homecare_auth.bounded("clinical_draft"):
             return pipeline.complete(db, self.registry, work, actor=job.actor, allowed=allowed, suggest=True, ask=ask)
 
-    def _record(self, db, job, state):
+    def _record(self, db, job, state, value=None):
+        elapsed = time.monotonic() - job.started
         with store.transaction(db):
             store.audit(db, job.actor, "inference.result", job.target, None, {
-                "request": job.request, "state": state, "seconds": round(time.monotonic() - job.started, 3)})
+                "request": job.request, "state": state, "seconds": round(elapsed, 3)})
+            # 結果を残す用途だけが台帳へ保存する。監査の行には本文を入れない。
+            persist = getattr(self.registry.inferences.get(job.code), "persist", None)
+            if persist and state == "done" and not job.session:
+                persist(db, job.target, job.patient, value, actor=job.actor, since=time.time() - elapsed)
 
     def _infer(self, db, job, data, allowed, cfg):
         def unchanged():
@@ -390,9 +395,12 @@ class Runs:
             with self.lock:
                 return not self.closed and job.state == "running"
 
+        # 分割ごとの結果を台帳に残す用途は、途中で止まっても次の依頼で続きから進める。
+        part_cache = getattr(self.registry.inferences[job.code], "part_cache", None)
         return inference.ask(db, self.registry, job.code, data, cfg, root=self.root,
                              source=job.source, checkpoint=checkpoint,
-                             spawn_guard=lambda latest: self._spawn_guard(db, job, unchanged, latest))
+                             spawn_guard=lambda latest: self._spawn_guard(db, job, unchanged, latest),
+                             cache=part_cache(db, job.target, job.patient) if part_cache else None)
 
     def _work(self, job, data, cfg):
         state, value, reason = "unavailable", None, None
@@ -422,7 +430,7 @@ class Runs:
                 state, value = "cancelled", None
             try:
                 with closing(store.connect(self.path, self.registry.modules, migrate=False)) as db:
-                    self._record(db, job, state)
+                    self._record(db, job, state, value)
             except (OSError, sqlite3.Error, ValueError):
                 state, value = "unavailable", None
             if self.closed:

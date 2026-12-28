@@ -581,49 +581,57 @@ def test_meeting_summary_local_only_contract_and_grounding(tmp_path):
         part = prepared["parts"][0]
         assert len(meeting_summary.PURPOSE.prompt_text(part)) <= meeting_summary.PURPOSE.max_chars
 
-        # 正当項目 + 捏造引用 + 根拠外数値 + 否定反転 + 問いのみ + 命令注入
+        # 正当項目 + 根拠外数値 + 捏造引用 + 否定反転 + 問いのみ
         answer = {
             "fields": [
                 {
                     "field": "decided",
                     "text": "退院予定日は5月12日に決定。",
-                    "refs": [{"turn": 0, "start": 0, "end": len(lines[0]), "quote": lines[0]}],
+                    "refs": [{"turn": 0, "quote": lines[0]}],
                 },
                 {
                     "field": "conveyed",
                     "text": "家族へ緊急連絡先を伝達。",
-                    "refs": [{"turn": 1, "start": 0, "end": len(lines[1]), "quote": lines[1]}],
+                    "refs": [{"turn": 1, "quote": lines[1]}],
                 },
                 {
-                    # 根拠外数値（2 -> 5）は拒否されること
+                    # 根拠外数値（2 -> 5）は言い換えを使わず、引用した原文を載せること
                     "field": "next_steps",
                     "text": "訪問は週5回で調整する。",
-                    "refs": [{"turn": 2, "start": 0, "end": len(lines[2]), "quote": lines[2]}],
+                    "refs": [{"turn": 2, "quote": lines[2]}],
                 },
                 {
                     # 捏造引用は拒否されること
                     "field": "overview",
                     "text": "退院後に毎日訪問する。",
-                    "refs": [{"turn": 2, "start": 0, "end": 10, "quote": "存在しない発言です。"}],
+                    "refs": [{"turn": 2, "quote": "存在しない発言です。"}],
                 },
                 {
-                    # 否定の反転は拒否されること
+                    # 否定の反転も言い換えを使わず、引用した原文を載せること
                     "field": "issues",
                     "text": "退院予定日は5月12日に決まっていない。",
-                    "refs": [{"turn": 0, "start": 0, "end": len(lines[0]), "quote": lines[0]}],
+                    "refs": [{"turn": 0, "quote": lines[0]}],
                 },
                 {
                     # 問いかけのみは拒否されること
                     "field": "issues",
                     "text": "段差の解消を確認する。",
-                    "refs": [{"turn": 3, "start": 0, "end": len(lines[3]), "quote": lines[3]}],
+                    "refs": [{"turn": 3, "quote": lines[3]}],
                 },
             ]
         }
         accepted = meeting_summary.accept(part, answer)
-        assert [f["field"] for f in accepted["fields"]] == ["decided", "conveyed"]
+        assert [(f["field"], f["text"], f["verbatim"]) for f in accepted["fields"]] == [
+            ("decided", "退院予定日は5月12日に決定。", False),
+            ("issues", lines[0], True),
+            ("conveyed", "家族へ緊急連絡先を伝達。", False),
+            ("next_steps", lines[2], True),
+        ]
+        assert [(ref["turn"], ref["start"], ref["end"], ref["quote"], ref["audio_id"])
+                for f in accepted["fields"] for ref in f["refs"]] == [
+            (n, 0, len(lines[n]), lines[n], seg["audio_id"]) for n in (0, 0, 1, 2)]
         merged = meeting_summary.merge([accepted, accepted])
-        assert len(merged["fields"]) == 2  # 重複排除
+        assert merged["fields"] == accepted["fields"]  # 重複排除
 
         # 範囲外患者では prepare が project_not_allowed で拒否
         out_of_scope = False
@@ -775,14 +783,20 @@ def test_audio_manager_list_detail_scope_restored_and_offsite(tmp_path):
         assert v_detail["summary"]["purpose"] == "pharmacy.visit_conversation"
         assert v_detail["summary"]["target_id"] == v1["visit_id"]
 
-        # 詳細照会（会議）: core.meeting_summary + live_runs の構造化項目 + can_start=True
-        m_detail = manager.get_recording_detail(
-            db, seg_m1["audio_id"], registry=reg, allowed={101}, actor=admin, actor_context=_session(admin),
-            inference_runs=live_runs,
-        )
+        # 詳細照会（会議）: core.meeting_summary + live_runs の構造化項目 + 評価が承認済みなら can_start=True
+        orig_readiness = manager._summary_readiness
+        manager._summary_readiness = lambda *_args: "ready"
+        try:
+            m_detail = manager.get_recording_detail(
+                db, seg_m1["audio_id"], registry=reg, allowed={101}, actor=admin, actor_context=_session(admin),
+                inference_runs=live_runs,
+            )
+        finally:
+            manager._summary_readiness = orig_readiness
         assert m_detail["recording"]["context_kind"] == "meeting"
         assert m_detail["summary"]["purpose"] == meeting_summary.CODE
         assert m_detail["summary"]["can_start"] is True
+        assert m_detail["summary"]["unavailable_reason"] is None
         assert len(m_detail["summary"]["fields"]) == 1
 
         # restored(db) 保留: playable=False, can_start_summary=False, diarization_visible=False, 既確定文字は閲覧可能

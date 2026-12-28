@@ -5305,12 +5305,19 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .audio-manager-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-10); align-items: start; min-width: 0; max-width: 100%; }
 .audio-manager-split > .card { grid-column: auto; min-width: 0; padding: var(--space-10) var(--space-12); }
 .audio-manager-summary-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-6); min-width: 0; }
-.audio-manager-summary-fields { display: grid; gap: var(--space-6); min-width: 0; }
-.audio-manager-summary-field { display: grid; gap: var(--space-2); padding: var(--space-8) var(--space-10); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg-soft); min-width: 0; }
-.audio-manager-summary-field h4 { margin: 0; font-size: var(--fs-sm); color: var(--ink); }
+.audio-manager-summary { display: grid; gap: var(--space-6); min-width: 0; }
+.audio-manager-summary > div:empty { display: none; }
+.audio-manager-summary .state-note { margin: 0; }
+.audio-manager-summary-fields { display: grid; gap: var(--space-10); min-width: 0; }
+.audio-manager-summary-group { min-width: 0; }
+.audio-manager-summary-group > summary { position: sticky; top: 0; z-index: 1; padding-block: var(--space-6); border-bottom: 1px solid var(--line); background: var(--bg); color: var(--ink); font-size: var(--fs-sm); font-weight: 700; }
+.audio-manager-summary-group > ul { list-style: none; margin: 0; padding: 0; }
+.audio-manager-summary-item { padding-block: var(--space-6) var(--space-2); min-width: 0; }
+.audio-manager-summary-item + .audio-manager-summary-item { border-top: 1px solid var(--line); }
 .audio-manager-summary-text { margin: 0; white-space: pre-wrap; color: var(--ink); font-size: var(--fs-sm); }
-.audio-manager-evidence-refs { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-6); }
+.audio-manager-evidence-refs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-6); }
 .audio-manager-evidence-btn { min-height: var(--size-32); padding-block: var(--space-2); font-size: var(--fs-sm); text-align: start; white-space: normal; overflow-wrap: anywhere; }
+.audio-manager-evidence-btn:first-child { margin-inline-start: calc(-1 * var(--space-6)); }
 .audio-manager-segments .transcript-segment.is-evidence-hit { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
 .audio-manager-marks { margin-bottom: var(--space-6); align-items: center; }
 .audio-manager-more { display: flex; justify-content: center; }
@@ -5326,7 +5333,8 @@ div.visit-run-work { padding-inline: var(--space-12); }
   .audio-manager-grid { grid-template-columns: minmax(0, 1fr); }
   .audio-manager-toolbar { padding: var(--space-8); }
   .audio-manager-filter { flex: 1 1 100%; display: grid; gap: var(--space-4); }
-  .audio-manager-evidence-btn { max-width: 100%; }
+  .audio-manager-evidence-btn { max-width: 100%; min-height: var(--control); }
+  .audio-manager-summary-group > summary { min-height: var(--control); align-content: center; }
   .audio-context-banner { max-width: 100%; overflow-wrap: anywhere; }
 }
 
@@ -5447,7 +5455,10 @@ div.visit-run-work { padding-inline: var(--space-12); }
   .meeting-participant-row { grid-template-columns: minmax(0, 1fr); }
 }
 .meeting-run-views { display: none; }
+.meeting-summary-add { margin-inline-start: auto; }
 @media (min-width: 900px) {
+  /* The points scroll on their own, so the record form beside them stays in view while they are added to it. */
+  .meeting-run-summary .audio-manager-summary-fields { max-height: 68dvh; overflow: auto; }
   .meeting-run-body {
     grid-template-columns: minmax(20rem, 42%) minmax(0, 1fr);
     grid-template-rows: auto auto 1fr;

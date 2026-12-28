@@ -34,22 +34,26 @@ _RESERVED_REPORT_KEYS = frozenset({
 
 @dataclass(frozen=True)
 class InferenceContract:
-    """Evaluation corpus and extra report verification rules declared for one inference purpose."""
+    """Evaluation corpus and extra report verification rules declared for one inference purpose.
+
+    ``split_cases`` marks a corpus whose cases are whole records. The evaluation splits, accepts and merges
+    each one the way the runtime does, then scores the merged result by the source it cites."""
     corpus: tuple[str, str] | None = None
     visit_script: bool = False
+    split_cases: bool = False
     extra_fields: frozenset[str] = frozenset()
     validate_report: Callable[[dict], bool] | None = None
     check_level: Callable[[dict, dict], bool] | None = None
 
     def __post_init__(self):
-        if type(self.visit_script) is not bool:
+        if type(self.visit_script) is not bool or type(self.split_cases) is not bool:
             raise ValueError("malformed inference contract")
         if self.corpus is not None:
             if (not isinstance(self.corpus, tuple) or len(self.corpus) != 2
                     or not isinstance(self.corpus[0], str) or not self.corpus[0].strip()
                     or not isinstance(self.corpus[1], str) or not _SHA256.fullmatch(self.corpus[1])):
                 raise ValueError("malformed inference contract")
-        if self.corpus is not None and self.visit_script:
+        if self.corpus is not None and self.visit_script or self.split_cases and self.corpus is None:
             raise ValueError("malformed inference contract")
         if (not isinstance(self.extra_fields, frozenset)
                 or any(not isinstance(k, str) or not _EXTRA_KEY.fullmatch(k) or k in _RESERVED_REPORT_KEYS
@@ -59,6 +63,21 @@ class InferenceContract:
             raise ValueError("malformed inference contract")
         if self.check_level is not None and not callable(self.check_level):
             raise ValueError("malformed inference contract")
+
+
+def _is_rate(value):
+    return type(value) in (int, float) and 0 <= value <= 1
+
+
+def retention_reported(report):
+    """The report states the share of required facts that survived."""
+    return _is_rate(report["retention"])
+
+
+def retention_met(report, level):
+    """The owner's level must state ``minimum_retention``; without it nothing passes."""
+    minimum = level.get("minimum_retention")
+    return _is_rate(minimum) and report["retention"] >= minimum
 
 
 _CONTRACTS: dict[str, InferenceContract] = {}

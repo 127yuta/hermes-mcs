@@ -30,6 +30,14 @@ def test_registry():
             Registry([], bundled=[bad])
 
 
+def test_split_cases_need_a_pinned_corpus():
+    corpus = ("cases.json", payload_hash(1))
+    assert contract.InferenceContract(corpus=corpus, split_cases=True).split_cases
+    for params in (dict(split_cases=True), dict(corpus=corpus, split_cases=1), dict(visit_script=True, split_cases=True)):
+        with pytest.raises(ValueError):
+            contract.InferenceContract(**params)
+
+
 def test_only_declared_scalars():
     private = dict(name="合成 花子", address="合成町", phone="合成", keyperson_phone="合成",
                    contact_phone="合成", contact_note="合成", access_note="合成", keyperson_note="合成")

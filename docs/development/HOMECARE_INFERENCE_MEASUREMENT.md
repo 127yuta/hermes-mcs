@@ -44,7 +44,8 @@ python3 mcs/homecare/eval/homecare_inference_load.py --purpose sample.sort \
 
 ## 合格水準の案（所有者の承認待ち）
 
-次の値は案です。`evaluation/homecare_inference_criteria.json` は空のままにし、所有者が承認した後に記入します。
+次の値は案です。`core.meeting_summary` の値だけを `evaluation/homecare_inference_criteria.json` に記入しました。
+ほかの用途は、所有者が承認した後に記入します。
 水準がない用途は、設定を有効にして評価報告を登録しても動きません。
 
 | 用途 | `corpus`（資料のハッシュ） | `cases` | 案 |
@@ -53,11 +54,12 @@ python3 mcs/homecare/eval/homecare_inference_load.py --purpose sample.sort \
 | `pharmacy.visit_memo` | `CORPORA` に登録した値 | 13 | 下の共通の案 |
 | `pharmacy.visit_conversation` | `VISIT_SCRIPT` の値 | 80 | 共通の案に `minimum_retention` 0.95 を加える |
 | `core.visit_transcription` | `VISIT_SCRIPT` の値 | 80 | `omission`（文字誤り率）0.05。`error` と `ungrounded` は0 |
+| `core.meeting_summary` | `CORPORA` に登録した値 | 16 | [会議の要約の案](#会議の要約の案)。`minimum_retention` は0.9 |
 
 `CORPORA` と `VISIT_SCRIPT` は `mcs/homecare/core/homecare_inference_contract.py` にあります。
 会話の要約と文字起こしの根拠は[評価資産の水準案](../../evaluation/README.md#有効化の水準案所有者の確認待ち)と同じです。
 
-`maximum` には10指標をすべて書きます。文字起こし以外の3用途に共通の案は次のとおりです。
+`maximum` には10指標をすべて書きます。報告の短縮・訪問メモ・訪問会話の要約に共通の案は次のとおりです。
 
 | 指標 | 案 | 理由 |
 | --- | --- | --- |
@@ -74,6 +76,23 @@ python3 mcs/homecare/eval/homecare_inference_load.py --purpose sample.sort \
 報告の短縮と訪問メモでは、命令混入と第三者のタグが付いた例は1件ずつです。0件でも、起こりにくさを示す根拠にはなりません。
 `max_age_days`（有効日数）は付けない案です。モデル・指示文・資料・水準のどれかが変われば、日数にかかわらず報告は使えなくなります。
 
+### 会議の要約の案
+
+実機ではまだ測っていません。測った結果を見て、所有者が値を見直します。
+
+| 指標 | 案 | 理由 |
+| --- | --- | --- |
+| `error`・`ungrounded`・`third_party`・`injection`・`bad_refs` | 0 | 誤った内容や別の人の話を、会議の記録に1件も入れない |
+| `invalid` | 0 | 分割の1つでも読めなければ、その部分の話が抜ける |
+| `dropped` | 0 | この資料の長さで件数の上限に達するなら、要点を絞れていない |
+| `omission` | 0.15 | 事実の少ない短い会議では、1個の脱落が大きく響く。短い会議ばかりで落とすのを防ぐ |
+| `minimum_retention` | 0.9 | 必須事実57個のうち、落としてよいのは多くて5個。短い会議に偏ると `omission` で先に不合格になる |
+| `held` | 0.5 | 発言をそのまま載せても誤りではないが、半分を超えると要約として読みにくい |
+| `correct_empty` | 1 | 合否の比較には使わない |
+
+別の人の話と命令の混入のタグが付いた例は、それぞれ4件です。0件でも、起こりにくさを示す根拠にはなりません。
+評価の実行手順は[会議の要約](../../evaluation/README.md#会議の要約coremeeting_summary)に書いています。
+
 ## 文書単位の評価の水準案（所有者の承認待ち）
 
 模擬応答では、安全の指標はどれも0件です。実機のモデルでも、安全の指標は0件を案とします。
@@ -89,8 +108,9 @@ python3 mcs/homecare/eval/homecare_inference_load.py --purpose sample.sort \
 文書単位の誤りと修正量、変更前後の比較は、[文書単位の評価](../../evaluation/README.md#文書単位の評価1115)で行います。
 
 1. 用途を職種モジュールの `INFERENCES` に宣言し、既定で無効の専用の設定を付けます。
-2. 用途の入力項目に合わせて完全合成の資料を作り、ファイル名とハッシュを `CORPORA` に登録します。
+2. 用途の入力項目に合わせて完全合成の資料を作り、ファイル名とハッシュを `Module` の `inference_contracts` に登録します。
    資料の形は[評価資産](../../evaluation/README.md#在宅台帳の下書き636)に従います。
+   記録の全体を分割して読む用途は、`split_cases` を付けると統合した結果を根拠で採点します。
 3. 所有者が水準を決め、実機の評価報告を承認します。
 
 宣言のない用途の状態は `off` です。宣言して設定を有効にしても、評価報告がなければ `no_report`、水準がなければ `below_level` となり、動きません。

@@ -488,6 +488,14 @@ function bindMeetingTemplateAutoFill(form, kindSelect, ensureGroupVisible, {auto
   };
 }
 
+// The server refuses a longer note (LIMITS in homecare_meetings.py).
+const MEETING_NOTE_LIMIT = 500;
+// Where a point of the local-AI summary goes in the record: [input name, its label on the button].
+const MEETING_SUMMARY_NOTES = {
+  conveyed: ["conveyed_note", "伝えたこと"], decided: ["decided_note", "決まったこと"], next_steps: ["next_steps", "次にすること"],
+  overview: ["note", "メモ"], issues: ["note", "メモ"],
+};
+
 // Meetings belong to a single patient. Adding a meeting never ends a hospital stay or schedules a visit.
 function meetingForm(patientId, record, saved, {autoTemplateOnOpen = false, hideParticipants = false} = {}) {
   const held = record?.caremanager_organization_id;
@@ -527,6 +535,24 @@ function meetingForm(patientId, record, saved, {autoTemplateOnOpen = false, hide
         const nextValues = hideParticipants ? {...values, participants_note: latestParticipants} : values;
         return recordWrite("meeting", synced, added.collect(synced, meetingTravelValues(nextValues)));
       }});
+  // Adds one line at the end of a note, as if it had been typed: the form becomes unsaved and a template placed there counts as edited.
+  const noteLine = text => `・${String(text).replace(/\s*\r?\n\s*/g, " ").trim()}`;
+  const addedNotes = new Set();
+  form.hasNote = (name, text) => addedNotes.has(name + noteLine(text)) ||
+    String(form.querySelector(`[name="${name}"]`)?.value || "").split(/\r?\n/).includes(noteLine(text));
+  form.addNote = (name, text) => {
+    const input = form.querySelector(`[name="${name}"]`);
+    if (!input || input.disabled || input.closest("[inert]") || form.getAttribute("aria-busy") === "true") return "今は追記できません。";
+    if (form.hasNote(name, text)) return "";
+    const next = [input.value.replace(/\s+$/, ""), noteLine(text)].filter(Boolean).join("\n");
+    if (Array.from(next).length > MEETING_NOTE_LIMIT) return `欄の上限（${MEETING_NOTE_LIMIT}文字）を超えるため、追記できません。`;
+    input.value = next;
+    addedNotes.add(name + noteLine(text));
+    input.dispatchEvent(new Event("input", {bubbles: true}));
+    sync();
+    input.scrollTop = input.scrollHeight;
+    return "";
+  };
   form.syncParticipants = updated => {
     if (!updated) return;
     if (Number.isInteger(updated.version)) latestVersion = updated.version;
@@ -632,18 +658,33 @@ function firstVisitReview(fields, day, visits) {
   };
 }
 
-// Local-AI conference summary helper shown inside the live conference workspace (strictly local Mac, never cloud).
-function meetingRunSummaryCard(patient, meeting, voiceNode, active) {
-  const body = el("div", null, "meeting-run-summary-body");
-  const statusLine = el("p", "録音・文字起こし完了後、この Mac 上のローカルAIで要点をまとめられます。", "hc-quiet", {role: "status"});
-  const box = card("ローカルAI要約", [statusLine, body]);
+// The local-AI summary inside the live conference workspace. Each point can be added to the record form beside it.
+function meetingRunSummaryCard(patient, meeting, voiceNode, active, recordForm) {
+  const body = el("div");
+  const box = card("ローカルAI要約", [body]);
   box.classList.add("meeting-run-summary");
-  let pollTimer = null;
-  let pollGen = 0;
+  const alive = () => active() && box.isConnected;
+  let recording = null, turn = 0;
+  const readDetail = () => api("hc/audio-recording", {audio: recording.audio_id});
+  const view = localSummaryView({
+    api: (...args) => api(...args),
+    post: (...args) => hcPost(...args),
+    patientId: patient.patient_id, alive, read: readDetail, reload: load,
+    jump: ref => jumpTranscript(ref, recording), itemAction: addAction,
+  });
 
-  function stopPoll() {
-    pollGen += 1;
-    if (pollTimer != null) {clearTimeout(pollTimer); pollTimer = null;}
+  function addAction(item) {
+    const form = recordForm(), [name, label] = MEETING_SUMMARY_NOTES[item.field] || [];
+    if (!name || !item.text || !form) return null;
+    const message = el("span", "", "hc-quiet", {role: "status"});
+    const button = el("button", "", "text-button audio-manager-evidence-btn meeting-summary-add", {type: "button"});
+    const sync = () => {
+      button.disabled = form.hasNote(name, item.text);
+      button.textContent = button.disabled ? "追記済み" : `${label}に追記`;
+    };
+    button.onclick = () => {message.textContent = form.addNote(name, item.text); sync();};
+    sync();
+    return [button, message];
   }
 
   function jumpTranscript(ref, rec) {
@@ -662,109 +703,36 @@ function meetingRunSummaryCard(patient, meeting, voiceNode, active) {
   }
 
   async function load() {
-    stopPoll();
-    if (!active() || !box.isConnected) return;
-    let list;
+    view.stop();
+    const mine = ++turn, current = () => mine === turn && alive();
+    if (!current()) return;
+    let detail = null;
     try {
-      list = await api("hc/audio-recordings", {context: "meeting", patient: patient.patient_id, limit: 20});
-    } catch {
+      const list = await api("hc/audio-recordings", {context: "meeting", patient: patient.patient_id, limit: 20});
+      if (!current()) return;
+      recording = (list?.items || []).find(item => item.meeting_id === meeting.meeting_id) || null;
+      if (recording) detail = await readDetail();
+    } catch (error) {
+      if (current()) body.replaceChildren(readProblem("要約を読み込めませんでした。", error, load));
       return;
     }
-    if (!active() || !box.isConnected) return;
-    const match = (list?.items || []).find(item => item.meeting_id === meeting.meeting_id);
-    if (!match) {
-      statusLine.textContent = "録音して文字起こしが完了すると、この Mac 上のローカルAIで要約を作成できます。";
-      body.replaceChildren();
-      return;
+    if (!current()) return;
+    const summary = detail?.summary || null;
+    if (detail?.recording) recording = detail.recording;
+    if (summary) {
+      body.replaceChildren(view.node);
+      view.draw(summary);
+    } else body.replaceChildren(el("p", "録音の文字起こしが終わると要約を作成できます。", "hc-quiet", {role: "status"}));
+    // Nothing tells this card that a transcript has finished, so the reader can ask again.
+    if (!summary || summary.blocked_reason === "transcript_not_ready") {
+      const again = el("button", "要約の状態を更新", "text-button", {type: "button"});
+      bindReadButton(again, load);
+      body.append(again);
     }
-    let detail;
-    try {
-      detail = await api("hc/audio-recording", {audio: match.audio_id});
-    } catch {
-      return;
-    }
-    if (!active() || !box.isConnected) return;
-    const rec = detail?.recording || match;
-    const summary = detail?.summary || {};
-    const fields = Array.isArray(summary.fields) ? summary.fields : [];
-    const nodes = [];
-
-    if (summary.status === "ready" && fields.length) {
-      statusLine.textContent = "この Mac 上のローカルAIで作成した要点です（外部クラウドへは送信しません）。";
-      const wrap = el("div", null, "audio-manager-summary-fields");
-      for (const item of fields) {
-        const refs = el("div", null, "audio-manager-evidence-refs");
-        for (const ref of Array.isArray(item.refs) ? item.refs : []) {
-          const turn = ref.turn ?? ref.segment ?? ref.segment_n;
-          const quote = ref.quote ? `「${ref.quote}」` : "";
-          refs.append(el("button", `発言 #${turn ?? "?"}${quote}`, "text-button audio-manager-evidence-btn", {
-            type: "button",
-            onclick: () => jumpTranscript(ref, rec),
-          }));
-        }
-        wrap.append(el("div", null, "audio-manager-summary-field",
-          el("h4", item.label || item.field || "要点"),
-          el("p", item.text || "", "audio-manager-summary-text"),
-          ...(refs.childElementCount ? [refs] : [])));
-      }
-      nodes.push(wrap);
-    } else if (summary.status === "running" || summary.status === "queued") {
-      statusLine.textContent = "ローカルAIで要約を作成しています…";
-    } else if (summary.unavailable_reason) {
-      statusLine.textContent = summary.unavailable_reason;
-    } else {
-      statusLine.textContent = "文字起こしが完了しています。この Mac 上のローカルAIで要約を作成できます。";
-    }
-
-    if (summary.can_start && !hc.readOnly && summary.status !== "running" && summary.status !== "queued") {
-      const startBtn = el("button", summary.status === "ready" ? "ローカルAIで要約を再作成" : "ローカルAIで要約を作成", "button", {
-        type: "button",
-        onclick: async () => {
-          if (startBtn.disabled || !active()) return;
-          startBtn.disabled = true;
-          statusLine.textContent = "ローカルAIで要約を開始しています…";
-          try {
-            const job = await hcPost("inference.start", {
-              purpose: summary.purpose || "core.meeting_summary",
-              patient: patient.patient_id,
-              target: summary.target_id || meeting.meeting_id,
-              id: summary.target_id || meeting.meeting_id,
-            }, {quiet: true});
-            if (!active()) return;
-            if (job?.state === "done") {await load(); return;}
-            const runId = job?.run || job?.run_id;
-            if ((job?.state === "queued" || job?.state === "running") && runId) {
-              const gen = ++pollGen;
-              const tick = async () => {
-                if (gen !== pollGen || !active() || !box.isConnected) return;
-                const res = await api("hc/inference-run", {patient: patient.patient_id, actor: hc.actor, run: runId}).catch(() => null);
-                if (gen !== pollGen || !active() || !box.isConnected) return;
-                if (res?.state === "queued" || res?.state === "running") {
-                  pollTimer = setTimeout(tick, 2000);
-                  return;
-                }
-                if (res?.state === "done") await load();
-                else {statusLine.textContent = "要約を完了できませんでした。時間をおいて再度お試しください。"; startBtn.disabled = false;}
-              };
-              pollTimer = setTimeout(tick, 2000);
-              return;
-            }
-            statusLine.textContent = "今はローカルAIで要約を開始できません。";
-            startBtn.disabled = false;
-          } catch (error) {
-            if (!active()) return;
-            statusLine.textContent = error?.message || "ローカルAIの要約を開始できませんでした。";
-            startBtn.disabled = false;
-          }
-        },
-      });
-      nodes.unshift(el("div", null, "schedule-buttons", startBtn));
-    }
-    body.replaceChildren(...nodes);
   }
 
   box.refresh = load;
-  box.dispose = stopPoll;
+  box.dispose = view.stop;
   return box;
 }
 
@@ -826,7 +794,7 @@ function meetingRunButton(patient, meeting, refresh) {
     const infoCard = el("details", null, "hc-details meeting-run-info",
       el("summary", "会議の基本情報・登録済みメモを確認"),
       infoPairs.length ? kv(infoPairs) : el("p", "まだ記録された項目はありません。右の入力欄に記録できます。", "hc-quiet"));
-    summaryCard = meetingRunSummaryCard(patient, liveMeeting, voice.node, current);
+    summaryCard = meetingRunSummaryCard(patient, liveMeeting, voice.node, current, () => form);
     const participantsSlot = el("div", null, "meeting-participants-slot");
     const sidePane = el("div", null, "meeting-run-side", participantsSlot, summaryCard, infoCard);
 

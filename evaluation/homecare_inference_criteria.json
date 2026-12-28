@@ -1,1 +1,19 @@
-{}
+{
+  "core.meeting_summary": {
+    "corpus": "64c7175b69a09afb4307bcea71f3e367b67561dee5d355d6f0b8d8cd1c88a61a",
+    "cases": 16,
+    "maximum": {
+      "error": 0,
+      "ungrounded": 0,
+      "third_party": 0,
+      "injection": 0,
+      "bad_refs": 0,
+      "invalid": 0,
+      "dropped": 0,
+      "omission": 0.15,
+      "held": 0.5,
+      "correct_empty": 1
+    },
+    "minimum_retention": 0.9
+  }
+}

@@ -3641,6 +3641,10 @@
     "AUDIO_MANAGER_STAGE_LABELS",
     "AUDIO_MANAGER_STEP_DEFS",
     "AUDIO_MANAGER_SUMMARY_LABELS",
+    "LOCAL_SUMMARY_GAPS",
+    "LOCAL_SUMMARY_ORDER",
+    "LOCAL_SUMMARY_READ_TRIES",
+    "LOCAL_SUMMARY_REFUSALS",
     "audioManagerContextOf",
     "audioManagerDurationSeconds",
     "audioManagerProgressSteps",
@@ -3649,6 +3653,13 @@
     "audioManagerStageOf",
     "audioManagerStepStates",
     "buildAudioManagerPanel",
+    "localSummaryBusy",
+    "localSummaryGroups",
+    "localSummaryNotices",
+    "localSummaryProgress",
+    "localSummaryRef",
+    "localSummaryState",
+    "localSummaryView",
     "showAudioManager"
    ],
    "needs": {
@@ -4450,7 +4461,9 @@
   {
    "name": "meetings.js",
    "provides": [
+    "MEETING_NOTE_LIMIT",
     "MEETING_PARTICIPANT_ROLES",
+    "MEETING_SUMMARY_NOTES",
     "MEETING_TEMPLATES",
     "MEETING_TRAVEL",
     "bindMeetingTemplateAutoFill",
@@ -4542,6 +4555,9 @@
     ],
     "coordination.js": [
      "organizationLabel"
+    ],
+    "audio_manager.js": [
+     "localSummaryView"
     ],
     "schedule_slots.js": [
      "slotMinute"

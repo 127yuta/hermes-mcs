@@ -521,8 +521,16 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
                                                                  ("audio.delete", "audio.purged", "audio.diarization.", "settings.update"))},
               tables=CORE_TABLES, transitions=homecare_states.CORE, settings=CORE_SCHEMA,
               inferences={meeting_summary.CODE: meeting_summary.PURPOSE},
+              inference_contracts={meeting_summary.CODE: inference_contract.InferenceContract(
+                  corpus=("homecare_meeting_summary_cases.json",
+                          "64c7175b69a09afb4307bcea71f3e367b67561dee5d355d6f0b8d8cd1c88a61a"),
+                  split_cases=True, extra_fields=frozenset({"retention"}),
+                  validate_report=inference_contract.retention_reported,
+                  check_level=inference_contract.retention_met)},
               code_labels={"core.visit.status": homecare_states.VISIT_LABELS},
               contact_purposes=contact_texts.CORE_PURPOSES)
+
+inference_contract.register_contracts(CORE.inference_contracts)
 
 
 def _is_drafter(drafter):

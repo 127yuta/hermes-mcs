@@ -116,6 +116,8 @@ def test_unregistered_or_unevaluated_purposes_never_become_ready(tmp_path, monke
                       contract=purpose.digest(), corpus=payload_hash(1), criteria=payload_hash(None))
         if code == "pharmacy.visit_conversation":
             report.update(retention=1, review=0)
+        elif bench.splits_cases(code):
+            report.update(retention=1)
         elif code == "pharmacy.transcript_candidates":
             report.update(
                 out_of_quote=0,

@@ -47,6 +47,210 @@ const AUDIO_MANAGER_STEP_DEFS = [
   ["ready", "完了"],
 ];
 
+// The local-AI summary of one recording or meeting, drawn the same way in the recordings tab and in the live conference.
+// The run belongs to the server: it goes on while this screen is closed, and a colleague may have started it.
+const LOCAL_SUMMARY_ORDER = ["overview", "conveyed", "decided", "next_steps", "issues"];
+const LOCAL_SUMMARY_REFUSALS = {
+  busy: "ほかの処理が動いています。終わってからもう一度お試しください。",
+  daily_limit: "今日の作成回数の上限に達しました。",
+};
+const LOCAL_SUMMARY_READ_TRIES = 5;
+const LOCAL_SUMMARY_GAPS = new Set(["gap", "recording", "unprocessed", "queued", "running", "failed", "offsite_excluded"]);
+
+function localSummaryBusy(summary) {
+  return summary.status === "running" || summary.status === "queued";
+}
+function localSummaryProgress(progress) {
+  const count = progress?.total ? `（${progress.completed || 0}/${progress.total}）` : "";
+  return `要約を作成しています${count}。画面を離れても続きます。`;
+}
+function localSummaryState(summary) {
+  if (localSummaryBusy(summary)) return localSummaryProgress(summary.progress);
+  const reason = summary.can_start ? "" : summary.unavailable_reason || "今は要約を作成できません。";
+  if (summary.status === "failed") return `要約を完了できませんでした。${reason}`;
+  if (summary.status === "interrupted") return `要約の作成が中断されました。${reason}`;
+  if (summary.status === "ready" && summary.retry_failed) return `作り直しを完了できませんでした。${reason}`;
+  if (reason) return reason;
+  if (summary.status === "ready") return "";
+  return hc.readOnly ? "まだ要約は作成されていません。" : "文字起こしが完了しています。この Mac 上のローカルAIで要約を作成できます。";
+}
+// Notices are about the points on screen, which stay there while a new summary is being made.
+function localSummaryNotices(summary) {
+  const ready = summary.status === "ready";
+  if (!ready && !summary.fields?.length) return [];
+  const failed = summary.parts?.failed || 0;
+  const notes = [];
+  if (summary.stale) notes.push("文字起こしが更新されました。");
+  if (failed) notes.push(`一部（${failed}/${summary.parts.total}）を要約できませんでした。`);
+  // "more" only counts gaps left out of the list, and part_failed is told above with its number.
+  const gaps = (Array.isArray(summary.issues) ? summary.issues : []).map(issue => issue?.state)
+    .filter(state => state && state !== "more" && state !== "part_failed");
+  if (gaps.some(state => LOCAL_SUMMARY_GAPS.has(state))) notes.push("届いていない音声か、文字になっていない録音があります。");
+  else if (gaps.length) notes.push("要約に含まれていない部分があります。");
+  if (summary.more) notes.push("件数が多いため、一部の項目を省いています。");
+  if (ready && !summary.fields?.length) notes.push(summary.parts ? "要点になる発言は見つかりませんでした。" : "要約の内容を読み込めませんでした。");
+  return notes;
+}
+function localSummaryRef(ref, verbatim, jump) {
+  const n = ref.segment ?? ref.segment_n ?? ref.turn;
+  const at = Number.isInteger(ref.start_sample) ? ` ${transcriptTime(ref.start_sample)}` : "";
+  return el("button", `発言 #${n ?? "?"}${at}`, "text-button audio-manager-evidence-btn", {
+    type: "button", title: ref.quote && !verbatim ? `「${ref.quote}」` : "この発言を開く", onclick: () => jump(ref),
+  });
+}
+// One block per kind of point, in the order of a meeting record; kinds this list does not know keep their own order.
+function localSummaryGroups(fields, jump, itemAction) {
+  const groups = new Map();
+  for (const item of fields) {
+    if (!groups.has(item.field)) groups.set(item.field, []);
+    groups.get(item.field).push(item);
+  }
+  const rank = key => (LOCAL_SUMMARY_ORDER.indexOf(key) + 1) || LOCAL_SUMMARY_ORDER.length + 1;
+  const blocks = [...groups].sort(([a], [b]) => rank(a) - rank(b)).map(([key, items]) =>
+    el("details", null, "audio-manager-summary-group", {open: true},
+      el("summary", `${items[0].label || key || "要点"}（${items.length}件）`),
+      el("ul", null, "", items.map(item => el("li", null, "audio-manager-summary-item",
+        el("p", item.text || "", "audio-manager-summary-text"),
+        el("div", null, "audio-manager-evidence-refs",
+          item.verbatim ? chip("原文", "muted") : null,
+          (Array.isArray(item.refs) ? item.refs : []).map(ref => localSummaryRef(ref, item.verbatim, jump)),
+          itemAction?.(item)))))));
+  return el("div", null, "audio-manager-summary-fields", blocks);
+}
+
+// read answers {summary} for the same recording; reload draws the owner's part again from the server.
+function localSummaryView({read, post, patientId, alive, reload, jump, itemAction = null, api: callApi, intervalMs = 2000}) {
+  const chips = el("div", null, "chips"), controls = el("div", null, "schedule-buttons");
+  const status = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
+  const notices = el("div"), points = el("div");
+  const node = el("div", null, "audio-manager-summary",
+    el("div", null, "audio-manager-summary-top", chips, controls), status, notices, points);
+  let summary = {}, timer = null, turn = 0;
+
+  function stop() {
+    turn += 1;
+    if (timer != null) {clearTimeout(timer); timer = null;}
+  }
+  const say = text => {
+    if (status.textContent !== text) status.textContent = text;
+    status.hidden = !text;
+  };
+  function head(key) {
+    const [label, tone] = AUDIO_MANAGER_SUMMARY_LABELS[key] || AUDIO_MANAGER_SUMMARY_LABELS.none;
+    chips.replaceChildren(chip(label, tone), ...(summary.updated_at ? [el("span", `更新: ${fmt(summary.updated_at)}`, "hc-quiet")] : []));
+  }
+  function drawControls() {
+    controls.replaceChildren();
+    if (!summary.can_start || hc.readOnly || localSummaryBusy(summary)) return;
+    const again = {ready: "再作成", failed: "再試行", interrupted: "再試行"}[summary.status] || "作成";
+    const button = el("button", `ローカルAIで要約を${again}`, summary.status === "ready" ? "button" : "button button-primary", {type: "button"});
+    button.onclick = () => start(button);
+    controls.append(button);
+  }
+  function draw(next) {
+    stop();
+    summary = next || {};
+    head(summary.status);
+    drawControls();
+    say(localSummaryState(summary));
+    notices.replaceChildren(...localSummaryNotices(summary).map(text => el("p", text, "state-note")));
+    const fields = Array.isArray(summary.fields) ? summary.fields : [];
+    points.replaceChildren(...(fields.length ? [localSummaryGroups(fields, jump, itemAction)] : []));
+    if (localSummaryBusy(summary)) watch(summary.run_id);
+  }
+  // A failed remake leaves the earlier points in place, as the server answers it on the next read.
+  function failed(text = "") {
+    const kept = Boolean(summary.fields?.length);
+    summary = {...summary, status: kept ? "ready" : "failed", retry_failed: kept};
+    head(summary.status);
+    drawControls();
+    say(text || localSummaryState(summary));
+  }
+
+  // The run answers only the person who started it. For everyone else, and once it is gone, the recording itself says how far it is.
+  function watch(runId) {
+    stop();
+    const mine = turn, slow = intervalMs * 5;
+    let run = runId, misses = 0;
+    const live = () => mine === turn && alive();
+    const later = ms => {timer = setTimeout(step, ms);};
+    async function step() {
+      if (!live()) return;
+      if (document.visibilityState === "hidden") {later(intervalMs); return;}
+      let state, progress;
+      try {
+        if (run) {
+          progress = await callApi("hc/inference-run", {patient: patientId, actor: hc.actor, run});
+          state = progress?.state;
+          if (live() && state === "gone") {run = null; later(0); return;}
+        } else {
+          const latest = (await read())?.summary || {};
+          state = localSummaryBusy(latest) ? "running" : "done";
+          progress = latest.progress;
+        }
+        misses = 0;
+      } catch {
+        if (!live()) return;
+        misses += 1;
+        if (misses < LOCAL_SUMMARY_READ_TRIES) {
+          say("進み具合を確認できません。もう一度確認しています。");
+          later(slow);
+          return;
+        }
+        stop();
+        say("進み具合を確認できませんでした。");
+        controls.replaceChildren(el("button", "もう一度確認", "button", {type: "button", onclick: () => reload()}));
+        return;
+      }
+      if (!live()) return;
+      if (state === "running" || state === "queued") {
+        say(localSummaryProgress(progress));
+        later(run ? intervalMs : slow);
+        return;
+      }
+      stop();
+      if (state === "done") await reload();
+      else failed(state === "stale" ? "作成中に文字起こしが変わりました。もう一度作成してください。" : "");
+    }
+    later(run ? intervalMs : slow);
+  }
+
+  async function start(button) {
+    if (button.disabled || !alive()) return;
+    stop();
+    const mine = turn, live = () => mine === turn && alive();
+    button.disabled = true;
+    say("要約を開始しています…");
+    let job;
+    try {
+      job = await post("inference.start", {
+        purpose: summary.purpose, patient: patientId, target: summary.target_id, id: summary.target_id,
+      }, {quiet: true});
+    } catch (error) {
+      if (!live()) return;
+      say(error?.message || "要約を開始できませんでした。");
+      button.disabled = false;
+      return;
+    }
+    if (!live()) return;
+    const run = job?.run || job?.run_id;
+    if (job?.state === "done") await reload();
+    else if (run && (job.state === "queued" || job.state === "running")) {
+      const focused = document.activeElement === button;
+      summary = {...summary, status: "running"};
+      head("running");
+      controls.replaceChildren();
+      say(localSummaryProgress(job));
+      if (focused) status.focus({preventScroll: true});
+      watch(run);
+    } else {
+      say(LOCAL_SUMMARY_REFUSALS[job?.state] || "今は要約を開始できません。");
+      button.disabled = false;
+    }
+  }
+  return {node, draw, stop};
+}
+
 function audioManagerStageOf(rec, progress = null) {
   const raw = progress?.stage || progress?.job_stage || rec?.progress_stage || rec?.job_stage || rec?.stage || "";
   if ((rec?.state === "deleted" || rec?.audio_state === "deleted") && !rec?.transcript_state) return "deleted";
@@ -207,8 +411,7 @@ function buildAudioManagerPanel(options = {}) {
   let selectedAudioId = Number.isSafeInteger(Number(initialAudio)) && Number(initialAudio) > 0 ? Number(initialAudio) : null;
   let activeDetail = null;
   let activeJumpToEvidence = null;
-  let summaryPollTimer = null;
-  let summaryPollGen = 0;
+  let activeSummary = null;
   let activePlayBtn = null;
   let activePlayStop = null;
 
@@ -226,17 +429,13 @@ function buildAudioManagerPanel(options = {}) {
   }
 
   function stopSummaryPolling() {
-    summaryPollGen += 1;
-    if (summaryPollTimer != null) {
-      clearTimeout(summaryPollTimer);
-      summaryPollTimer = null;
-    }
+    activeSummary?.stop();
+    activeSummary = null;
   }
 
   function onVisibilityOrHide(event) {
     if (event?.type === "pagehide" || document.visibilityState === "hidden") {
       stopClipPlayback();
-      stopSummaryPolling();
     }
   }
   document.addEventListener?.("visibilitychange", onVisibilityOrHide);
@@ -520,44 +719,6 @@ function buildAudioManagerPanel(options = {}) {
     }
   }
 
-  function startSummaryPolling(audioId, rec, runId, statusEl, gen) {
-    stopSummaryPolling();
-    const myPollGen = ++summaryPollGen;
-    const poll = async () => {
-      if (myPollGen !== summaryPollGen || selectedAudioId !== audioId || !isAlive() || document.visibilityState === "hidden") return;
-      try {
-        const res = await callApi("hc/inference-run", {
-          patient: rec.patient_id,
-          actor: hc.actor,
-          run: runId,
-        });
-        if (myPollGen !== summaryPollGen || selectedAudioId !== audioId || !isAlive()) return;
-        if (res?.state === "queued" || res?.state === "running") {
-          const progressNote = res.total ? `（${res.completed || 0} / ${res.total}）` : "";
-          statusEl.textContent = `ローカルAIで要約を作成しています…${progressNote}`;
-          summaryPollTimer = setTimeout(poll, pollIntervalMs);
-          return;
-        }
-        stopSummaryPolling();
-        if (res?.state === "done") {
-          statusEl.textContent = "要約の作成が完了しました。最新の結果を読み込んでいます…";
-          await loadDetail(audioId);
-          return;
-        }
-        statusEl.textContent = res?.state === "stale"
-          ? "会話や記録が更新されたため、要約をやり直してください。"
-          : res?.state === "gone" || res?.state === "expired"
-            ? "要約処理の期限が切れました。もう一度お試しください。"
-            : "要約を完了できませんでした。時間をおいて再度お試しください。";
-      } catch {
-        if (myPollGen !== summaryPollGen || selectedAudioId !== audioId || !isAlive()) return;
-        stopSummaryPolling();
-        statusEl.textContent = "要約の進捗を取得できませんでした。「更新」を押して確認してください。";
-      }
-    };
-    summaryPollTimer = setTimeout(poll, pollIntervalMs);
-  }
-
   function renderDetail(data) {
     stopClipPlayback();
     stopSummaryPolling();
@@ -809,97 +970,20 @@ function buildAudioManagerPanel(options = {}) {
     activeJumpToEvidence = jumpToEvidence;
 
     // 3. Summary section (local AI only, never cloud)
-    const sumKey = summary.status || "none";
-    const [sumLabel, sumTone] = AUDIO_MANAGER_SUMMARY_LABELS[sumKey] || AUDIO_MANAGER_SUMMARY_LABELS.none;
-    const sumHeadChips = el("div", null, "chips",
-      chip(sumLabel, sumTone),
-      summary.updated_at ? el("span", `更新: ${fmt(summary.updated_at)}`, "hc-quiet") : null);
-    const localOnlyNote = el("p", "この Mac 上のローカルAIだけで要約を作成します（外部クラウドへは送信しません）。", "hc-quiet");
-    const sumStatusLine = el("p", "", "hc-quiet", {role: "status"});
-    const sumControls = el("div", null, "schedule-buttons");
-
-    if (summary.can_start && !hc.readOnly && sumKey !== "running" && sumKey !== "queued") {
-      const startSumLabel = sumKey === "ready"
-        ? "ローカルAIで要約を再作成"
-        : (sumKey === "interrupted" || sumKey === "failed")
-          ? "ローカルAIで要約を再試行"
-          : "ローカルAIで要約を作成";
-      const startSumBtn = el("button", startSumLabel, "button button-primary", {
-        type: "button",
-        onclick: async () => {
-          if (startSumBtn.disabled || !isAlive()) return;
-          startSumBtn.disabled = true;
-          sumStatusLine.textContent = "ローカルAIの要約を開始しています…";
-          try {
-            const job = await callPost("inference.start", {
-              purpose: summary.purpose,
-              patient: rec.patient_id,
-              target: summary.target_id,
-              id: summary.target_id,
-            }, {quiet: true});
-            if (!isAlive() || selectedAudioId !== rec.audio_id) return;
-            const runId = job?.run || job?.run_id;
-            if (job?.state === "done") {
-              sumStatusLine.textContent = "要約の作成が完了しました。";
-              await loadDetail(rec.audio_id);
-              return;
-            }
-            if ((job?.state === "queued" || job?.state === "running") && runId) {
-              sumStatusLine.textContent = "ローカルAIで要約を作成しています…";
-              startSummaryPolling(rec.audio_id, rec, runId, sumStatusLine, summaryPollGen);
-              return;
-            }
-            sumStatusLine.textContent = "今はローカルAIで要約を開始できません。時間をおいて再度お試しください。";
-            startSumBtn.disabled = false;
-          } catch (error) {
-            if (!isAlive()) return;
-            sumStatusLine.textContent = error?.message || "ローカルAIの要約を開始できませんでした。";
-            startSumBtn.disabled = false;
-          }
-        },
-      });
-      sumControls.append(startSumBtn);
-    } else if (sumKey === "running" || sumKey === "queued") {
-      sumStatusLine.textContent = "ローカルAIで要約を作成しています…";
-      if (summary.run_id) startSummaryPolling(rec.audio_id, rec, summary.run_id, sumStatusLine, summaryPollGen);
-    } else if (!summary.can_start && sumKey !== "ready") {
-      sumStatusLine.textContent = summary.unavailable_reason ||
-        "ローカル要約は現在無効または未承認のため、この画面から作成できません。事業所の設定または稼働状況を確認してください。";
-    }
-
-    const summaryFieldNodes = [];
-    const fields = Array.isArray(summary.fields) ? summary.fields : [];
-    if (fields.length) {
-      const fieldsWrap = el("div", null, "audio-manager-summary-fields");
-      for (const f of fields) {
-        const refsWrap = el("div", null, "audio-manager-evidence-refs");
-        for (const ref of Array.isArray(f.refs) ? f.refs : []) {
-          const turn = ref.turn ?? ref.segment ?? ref.segment_n;
-          const quotePart = ref.quote ? `「${ref.quote}」` : "";
-          const refBtn = el("button", `発言 #${turn ?? "?"}${quotePart}`, "text-button audio-manager-evidence-btn", {
-            type: "button",
-            onclick: () => jumpToEvidence(ref),
-          });
-          refsWrap.append(refBtn);
-        }
-        fieldsWrap.append(el("div", null, "audio-manager-summary-field",
-          el("h4", f.label || f.field || "要約項目"),
-          el("p", f.text || "", "audio-manager-summary-text"),
-          ...(refsWrap.childElementCount ? [refsWrap] : [])));
-      }
-      summaryFieldNodes.push(fieldsWrap);
-    } else if (sumKey === "none") {
-      summaryFieldNodes.push(el("p", "まだ要約は作成されていません。", "hc-quiet"));
-    }
-
-    const sumTop = el("div", null, "audio-manager-summary-top",
-      sumHeadChips,
-      ...(sumControls.childElementCount ? [sumControls] : []));
+    activeSummary = localSummaryView({
+      api: callApi,
+      post: callPost,
+      patientId: rec.patient_id,
+      intervalMs: pollIntervalMs,
+      alive: () => selectedAudioId === rec.audio_id && isAlive(),
+      read: () => callApi("hc/audio-recording", {audio: rec.audio_id}),
+      reload: () => loadDetail(rec.audio_id),
+      jump: jumpToEvidence,
+    });
+    activeSummary.draw(summary);
     const summaryCard = card("要約", [
-      sumTop,
-      localOnlyNote,
-      sumStatusLine,
-      ...summaryFieldNodes,
+      el("p", "この Mac 上のローカルAIだけで要約を作成します（外部クラウドへは送信しません）。", "hc-quiet"),
+      activeSummary.node,
     ]);
     summaryCard.classList.add("audio-manager-summary-card");
 

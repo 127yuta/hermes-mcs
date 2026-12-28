@@ -13,13 +13,14 @@ import time
 import homecare_audio as audio
 import homecare_audio_consent as consent
 import homecare_audio_diarization_store as diarization
+import homecare_inference_contract as inference_contract
 import homecare_links as links
 import homecare_settings as settings
 import homecare_transcript_curation as curation
 import homecare_transcription as transcription
 from homecare_records import InvalidFields
 from homecare_store import in_values
-from mcs_util import positive
+from mcs_util import load_config_checked, positive
 
 VALID_CONTEXTS = ("all", "visit", "meeting")
 VALID_STATES = ("all", "active", "ready", "failed", "deleted")
@@ -171,6 +172,8 @@ def _collect_live_runs(inference_runs, *, caller_staff_id: int | None, signed_in
                 "state": job.state,
                 "started": job.started,
                 "request": job.request,
+                "completed": getattr(job, "completed", 0),
+                "total": getattr(job, "total", 0),
                 "value": job.value if owner_ok else None,
                 "owner_ok": owner_ok,
             }
@@ -241,7 +244,26 @@ def _resolve_summary_meta(
     live_runs: dict,
     audit_index: dict,
     signed_in: bool,
+    stored: dict | None = None,
 ) -> dict:
+    latest = live_runs.get((patient_id, target_id, purpose_code)) if purpose_code else None
+    if stored is not None:
+        # 台帳に保存した要約は、作成した本人以外にも、再起動の後にも、作り直しの途中にも同じ内容を返す。
+        value = stored["value"] if signed_in else None
+        active = latest is not None and latest["state"] in ("running", "queued")
+        return {
+            "status": latest["state"] if active else "ready",
+            "purpose": purpose_code,
+            "run_id": latest["token"] if active else None,
+            "updated_at": stored["updated_at"],
+            "preview": _summary_preview_from_value(value),
+            "value": value,
+            "stale": stored["stale"],
+            "progress": ({"completed": latest["completed"], "total": latest["total"]}
+                         if active and latest["total"] else None),
+            # 作り直しが終わらなかったときは、前の要約を見せたまま失敗を伝える。
+            "retry_failed": latest is not None and latest["state"] not in ("running", "queued", "done"),
+        }
     if not purpose_code or not positive(target_id):
         return {
             "status": "none",
@@ -267,6 +289,8 @@ def _resolve_summary_meta(
             "updated_at": None,
             "preview": preview,
             "value": live["value"] if (signed_in and status == "ready") else None,
+            "progress": ({"completed": live["completed"], "total": live["total"]}
+                         if status == "running" and live["total"] else None),
         }
     audited = audit_index.get((target_id, purpose_code))
     if audited is None:
@@ -506,6 +530,7 @@ def _build_item(
     mark_count = lookups["mark_counts"].get(audio_id, 0) if (audio_state != "deleted" and not is_restored) else 0
 
     purpose_code, purpose_obj = _discover_summary_purpose(db, registry, context_kind, target_id, row["patient_id"])
+    stored_reader = getattr(purpose_obj, "stored", None)
     summary_meta = _resolve_summary_meta(
         patient_id=row["patient_id"],
         target_id=target_id,
@@ -513,7 +538,11 @@ def _build_item(
         live_runs=live_runs,
         audit_index=audit_index,
         signed_in=signed_in,
+        stored=stored_reader(db, target_id, row["patient_id"]) if stored_reader and not is_restored else None,
     )
+    if is_restored:
+        # 台帳を戻した直後は、作成した本人にも要約の本文を返さない。
+        summary_meta = {**summary_meta, "value": None, "preview": ""}
 
     is_playable = False if is_restored else audio.playable(db, row, now=now)
     flags = _bucket_flags(audio_state, t_state, job_stage)
@@ -1005,6 +1034,40 @@ def _detail_transcript(
     }
 
 
+_SUMMARY_REASONS = {
+    "no_purpose": "この録音では要約を作成できません。",
+    "auth_required": "サインインすると要約を作成できます。",
+    "restored": "台帳を戻した直後のため、録音の利用を再開するまで要約を作成できません。",
+    "offsite_excluded": "この台帳には文字起こしの本文がないため、要約を作成できません。",
+    "transcript_not_ready": "文字起こしが終わると要約を作成できます。",
+    "setting_disabled": "要約は事業所の設定で無効になっています。",
+    "audio_not_allowed": "録音の同意がないため、要約を作成できません。",
+    "not_evaluated": "このMacのローカルAIは、要約の評価がまだ承認されていません。",
+    "evaluation_outdated": "ローカルAIのモデルか要約の仕様が変わりました。評価をやり直すと使えます。",
+    "unavailable": "今はローカルAIを使えません。",
+}
+_READINESS_REASONS = {"off": "setting_disabled", "no_report": "not_evaluated", "below_level": "not_evaluated",
+                      "unavailable": "unavailable"}
+
+
+def _meeting_has_transcript(db, meeting_id) -> bool:
+    """会議の要約は会議単位。録音が複数あるときは、どれか1つの文字起こしが済んでいれば作成できる。"""
+    return db.execute(
+        "SELECT 1 FROM visit_audio a JOIN visit_transcripts t USING(audio_id) "
+        "WHERE a.meeting_id=? AND t.state='ready' LIMIT 1", (meeting_id,)).fetchone() is not None
+
+
+def _summary_readiness(db, registry, purpose_code, inference_runs) -> str:
+    """要約の用途がこの Mac で動く状態か。評価の承認記録を読むだけで、評価は始めない。"""
+    root = getattr(inference_runs, "root", None)
+    if not purpose_code or root is None:
+        return "unavailable"
+    cfg = load_config_checked(wait=False)
+    if cfg is None:
+        return "unavailable"
+    return inference_contract.readiness(db, registry, purpose_code, cfg, root=root)
+
+
 def _detail_summary(
     db,
     row,
@@ -1017,6 +1080,7 @@ def _detail_summary(
     signed_in: bool,
     caller_reason: str | None,
     is_restored: bool,
+    inference_runs=None,
 ) -> dict:
     target_id = row["meeting_id"] if item["context_kind"] == "meeting" else row["visit_id"]
     setting_enabled = False
@@ -1032,7 +1096,8 @@ def _detail_summary(
         blocked_reason = "restored"
     elif item["transcript_state"] == "offsite_excluded":
         blocked_reason = "offsite_excluded"
-    elif item["transcript_state"] != "ready":
+    elif item["transcript_state"] != "ready" and not (
+            item["context_kind"] == "meeting" and _meeting_has_transcript(db, row["meeting_id"])):
         blocked_reason = "transcript_not_ready"
     elif not setting_enabled:
         blocked_reason = "setting_disabled"
@@ -1045,12 +1110,21 @@ def _detail_summary(
         )
         if holder is None or holder["consent_id"] != row["consent_id"] or refused_here:
             blocked_reason = "audio_not_allowed"
+        else:
+            # ボタンを出すのは、押せば実際に始められるときだけにする。
+            readiness = _summary_readiness(db, registry, purpose_code, inference_runs)
+            if readiness != "ready":
+                blocked_reason = _READINESS_REASONS.get(readiness, "evaluation_outdated")
 
     value = summary_meta["value"] if signed_in else None
     fields = []
     issues = []
     incomplete = False
+    parts = None
+    more = False
     if isinstance(value, dict):
+        parts = value.get("parts") if isinstance(value.get("parts"), dict) else None
+        more = bool(value.get("more", False))
         raw_fields = value.get("fields")
         if isinstance(raw_fields, list):
             fields = raw_fields
@@ -1071,6 +1145,13 @@ def _detail_summary(
         "can_start": blocked_reason is None,
         "can_start_summary": blocked_reason is None,
         "blocked_reason": blocked_reason,
+        "unavailable_reason": _SUMMARY_REASONS.get(blocked_reason, _SUMMARY_REASONS["unavailable"])
+        if blocked_reason else None,
+        "stale": bool(summary_meta.get("stale")),
+        "retry_failed": bool(summary_meta.get("retry_failed")),
+        "progress": summary_meta.get("progress"),
+        "parts": parts,
+        "more": more,
         "setting_enabled": setting_enabled,
         "local_only": True,
         "auth_required": not signed_in,
@@ -1214,6 +1295,7 @@ def get_recording_detail(
         signed_in=signed_in,
         caller_reason=caller_reason,
         is_restored=is_restored,
+        inference_runs=inference_runs,
     )
 
     return {

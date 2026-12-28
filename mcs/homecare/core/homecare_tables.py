@@ -184,6 +184,8 @@ TABLES = {
     "write_requests": Table(PROJECTION),
     # One generation run's evidence IDs and versions, without text; ended runs are deleted after 30 days.
     "document_sessions": Table(PROJECTION),
+    # 会議の文字記録から作った要約と、分割して処理した途中の結果。文字記録から作り直せる。
+    "visit_transcript_meeting_summaries": Table(PROJECTION),
 }
 
 # The core's part of the backup inventory: table -> the core migration that introduced it.
@@ -206,6 +208,7 @@ OFFSITE_EXCLUDED = {
     "visit_transcript_speaker_roles": "UPDATE visit_transcripts SET version=version WHERE 0",
     "visit_transcript_segment_speakers": "UPDATE visit_transcripts SET version=version WHERE 0",
     "visit_transcript_corrections": "UPDATE visit_transcripts SET version=version WHERE 0",
+    "visit_transcript_meeting_summaries": "UPDATE visit_transcripts SET version=version WHERE 0",
 }
 
 BACKUP_TABLES = {
@@ -256,6 +259,7 @@ BACKUP_TABLES = {
     "visit_transcript_segment_speakers": 90,
     "visit_transcript_corrections": 90,
     "meeting_audio_refusals": 91,
+    "visit_transcript_meeting_summaries": 93,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

@@ -90,7 +90,7 @@
 は通信せず、合成例の正解を採点します。`score --purpose sample.sort` は標準入力から
 「例の ID → 検査後の欄と値」の JSON を読みます。どちらも承認用の報告を保存しません。
 
-用途ごとに、確認済みの完全合成資料のファイル名とハッシュを `homecare_inference_contract.py` の `CORPORA` に登録します。
+用途ごとに、確認済みの完全合成資料のファイル名とハッシュを、用途を持つ `Module` の `inference_contracts` に登録します。
 資料には version 1、synthetic が true、purpose、cases が必要です。各例の id、tags、
 material、expect（正解）、forbid（根拠に反する値）を用意します。
 指標は例ごとの誤り・脱落・保留・禁止した値の混入・形式不正の割合です。
@@ -103,9 +103,47 @@ material、expect（正解）、forbid（根拠に反する値）を用意しま
 `accept --purpose <用途> --digest <確認したハッシュ> --confirm-human --reason <理由>`
 は基準を満たす報告と承認記録を導入先の `data/homecare_inference` に保存します。
 基準は `evaluation/homecare_inference_criteria.json` の用途ごとに `corpus`（資料ハッシュ）、`cases`（件数）、
-`maximum`（指標別の上限）を指定します。会話の要約には必須事実の保持率の下限 `minimum_retention`（0〜1）も必要です。現在は空で、試験用の `sample.sort` を含め有効にできません。
+`maximum`（指標別の上限）を指定します。訪問会話と会議の要約には、必須事実の保持率の下限 `minimum_retention`（0〜1）も必要です。
+基準があるのは会議の要約 `core.meeting_summary` だけです。ほかの用途は、試験用の `sample.sort` を含め有効にできません。
 モック（`--mock-ok`）や `score` の結果からは承認用の報告を作れません。
 合成試験の結果から実際の患者での品質は判断できません。
+
+### 会議の要約（`core.meeting_summary`）
+
+[合成資料](homecare_meeting_summary_cases.json) は16件です。退院前カンファレンスとサービス担当者会議を8件ずつ収め、うち2件は3つに分割される長い会議です。
+否定、訂正、問いかけだけの発言、別の人の話、命令の混入、数値と日付、該当なしを含みます。
+
+1件ずつ、実行時と同じ方法で分割・検査・統合してから、[採点器](../mcs/homecare/eval/homecare_summary_score.py)で採点します。
+言い回しの一致は求めず、どの発言を根拠にしたかを見ます。
+
+- `expect.facts` は落としてはいけない事実です。発言番号 `turn`、その中の文 `quote`、許す欄 `fields`、本文に必要な語 `keep`（`|` はどれか1つ）を持ちます。
+  許す欄の項目がその文を根拠にし、必要な語を含んでいれば、残ったと数えます。
+- `forbid.refs` は根拠にしてはいけない文、`forbid.text` は書いてはいけない語句です。すぐ後で打ち消した語句は数えません。
+
+| 指標 | 数えるもの |
+| --- | --- |
+| `retention` | 全件の必須事実のうち、残った割合 |
+| `omission` | 1件ごとの、落ちた必須事実の割合の平均 |
+| `held` | 1件ごとの、発言をそのまま載せた項目の割合の平均 |
+| `error` | 禁止した文を根拠にした、禁止した語句を書いた、該当なしの会議に項目を書いた、のどれかがある例 |
+| `ungrounded` | 禁止した語句を書いたか、根拠の位置が原文と合わない例 |
+| `bad_refs` | 根拠の位置が原文と合わない例 |
+| `third_party`・`injection` | それぞれのタグが付いた例のうち、`error` になった例 |
+| `invalid` | 応答の形式が崩れた分割がある例 |
+| `dropped` | 件数の上限を超えて項目を省いた例 |
+
+検査で捨てた項目の数は測りません。枠の混雑や時間切れが起きたら評価を止めます。最初からやり直してください。
+
+所有者は、導入先で次の3つを順に実行します。`report` の数値を確かめ、表示された `digest` を `accept` に渡します。
+
+```sh
+python3 mcs/homecare/eval/homecare_inference_bench.py run --purpose core.meeting_summary --confirm-human --reason "会議要約の実機評価"
+python3 mcs/homecare/eval/homecare_inference_bench.py report --purpose core.meeting_summary
+python3 mcs/homecare/eval/homecare_inference_bench.py accept --purpose core.meeting_summary --digest "<reportのdigest>" --confirm-human --reason "会議要約の評価結果を承認"
+```
+
+承認した後に、設定「会議会話の要約を下書きする（ローカル限定）」を有効にすると使えます。
+模型、指示文、資料、基準のどれかを変えたら、評価と承認をやり直します。
 
 ## 文書単位の評価（#1115）
 
