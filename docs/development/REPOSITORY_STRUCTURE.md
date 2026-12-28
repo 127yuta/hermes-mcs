@@ -8,11 +8,29 @@
 |---|---|---|
 | この施設の共通設定・クラウド予算・提供元ごとのモデル | 施設の `config.json`。実行コードは `mcs_util.load_config_checked` から読む | 設定の確定記録は内容の照合に、変更履歴は変更前後の確認に使う。APIキーは専用の秘密ストアで管理する |
 | この施設で使う導入オプション | `config.json` の `install_args` | 更新時に旧形式を読み、移行途中の記録は復旧に使う |
-| ログインした本人の送信者ID | `self_identity.self_sender_id` | 最新の名簿の本人印と本人プロフィールの直接観測を使う。別の取得元から転載された値で本人を決めない |
+| 投稿者を本人と判別する送信者ID | `self_identity.self_sender_id` | 最新の名簿の本人印を優先し、本人印がなければ本人プロフィールで直接確認したIDを使う。別の取得元から転載された値で本人を決めない |
+| 収集に使う薬局の共有MCSアカウント | `mcs_account.tenant_session_check` | 端末に登録したアカウントとの照合には `/users/self` で直接確認したIDを使う。名簿や表示名からは推定しない |
 | Hermesへの通知先 | `config.json` の `notify.slack` または `notify.discord` | 初期設定が配送先をHermesにも反映する。ワーカーは接続したアプリと配送先を照合し、操作権限は別に確認する |
 | リリース元のリポジトリ所有者 | `deployment/release-publisher/policy.json` の `repository_owner_id` | 公開要求の所有者IDは、その要求を作ったときの記録として保持する |
 
 台帳のスナップショットは公開時点の表示に、配送記録は再送の可否の判断に使います。施設設定を変えるときは設定画面かCLIを使い、スナップショット・配送記録・バックアップを設定の入力には使いません。
+
+## 端末の所属と職種モジュール
+
+1台のMacに登録できるのは1事業所（1テナント）です。初期設定で使える業態は薬局だけで、登録後は事業所、業態、薬局の共有MCSアカウントを切り替えられません。同じ薬局の職員は交代できます。
+
+端末の登録記録では `profession`、台帳では `industry` が薬局（`pharmacy`）を表します。`homecare_professionals.py` が扱う `profession` は連携相手の職種です。たとえば相手の職種に訪問看護師と表示されても、端末で使えるのは薬局の機能です。
+
+| 担当 | コードの場所 | 役割 |
+|---|---|---|
+| 端末への登録と照合 | `mcs/core/mcs_tenant.py`・`mcs/core/tenant_record.py` | `mcs_tenant` が初期設定で薬局を登録し、設定の変更時や台帳を開くとき、復元するときに所属を確認する。`tenant_record` が非公開の登録記録とMac上の事業所識別子を管理する |
+| 台帳の所属 | `mcs/core/tenant_database.py` | `ledger.db` の `artifacts` と `homecare.db` の `homecare_settings` に、事業所識別子と業態だけを記録する。職員やMCS利用者のIDは所属の記録に含めない |
+| 職種共通の処理 | `mcs/homecare/core/` | `homecare_modules.py` の `Module` が職種ごとの宣言を定め、`Registry` が共通機能と組み合わせる。設定の保存や版の更新は `homecare_settings.py`、文書の交付記録は `homecare_delivered_documents.py` が扱う |
+| 薬局の処理 | `mcs/homecare/pharmacy/` | `pharmacy_module.py` に薬局の資格、訪問の種類、文書、APIを登録する。処方や算定の確認は薬局側で行い、連絡先文書の版を進める条件は `pharmacy_settings.py` に置く |
+
+`mcs/homecare/homecare_catalog.py` が同梱する職種モジュールを管理し、`mcs/core/mcs_config.py` が導入時に使える業態を制限します。`homecare.modules` に指定できるのは `["pharmacy"]` だけで、省略しても同じです。
+
+機能を拡張するときは、職種ごとの条件を `Module` に宣言し、[合成の職種を使うテスト](../../tests/homecare/test_homecare_composition.py)のように `Registry` で共通処理を検証します。テスト用の職種や、履歴の表示に必要な宣言を初期設定の選択肢には加えません。
 
 ## 実行コードの所有先
 

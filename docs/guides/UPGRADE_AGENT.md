@@ -168,6 +168,7 @@ v1.5.1 以前から直接更新する場合は、上の「v1.5.2 へ更新する
 
 - **更新は配備に当たる。** ユーザーが更新を明示依頼した範囲でだけ実行する。
   文書の閲覧・`plan`だけでは適用の承認にならない。
+- **更新と薬局の初回登録を分ける。** 薬局を登録していない従来の環境は、更新だけでは登録されない。更新や復旧のために台帳を別の薬局に付け替えない。
 - 各ステップは【実行】→【検証】の順。検証を飛ばさない。失敗時は【失敗時】を実行し、
   解決しなければ原因（エラートークン）を報告してユーザー判断を待つ。
 - **既存状態を保護する。** checkout の未コミット変更を stash / reset / clean / checkout で消さない。
@@ -275,6 +276,7 @@ git -C "$REPO" show "refs/tags/${TAG}:scripts/mcs_upgrade.py" > "$WORK/mcs_upgra
 （`plan` は merge 前に `recovery_runtime:` を blockers に出し、手順を `notes` に示す）。
 オーナー承認のうえ、checkout 外にある既存の安全な独立 Python の絶対パスを `recovery_python` として保存する。
 1.0.13 以降が入っていれば `mcs setup init --yes --recovery-python <path>` と `mcs setup services` で反映する。
+v1.5.3以降の `init` で既存のMCSログインIDを含む設定を保存すると、未登録のMacでは[薬局と台帳の初回登録](INSTALLATION.md#薬局と台帳の初回登録)も始まる。登録する薬局と利用者の意向を確かめてから実行する。
 1.0.12 以前から更新する場合は init にこのオプションが無いため、`~/.mcs/config.json` に
 `"recovery_python": "<path>"` を手で追記してから `plan` を再実行する。v1.5.3以降の更新ツールを使う場合は、独立復旧ツール自体の事前照合にも合格する必要がある。不一致なら§2の案内に従い、適用前に止める。事前照合に合格した場合に限り、所有済みで停止中の watchdog を merge 後の `services` が置き換える。`reinstall` 経路では `--install-arg=--no-recovery` を付けて apply する
 （install.sh は不一致の watchdog を置き換えずに停止するため）。ただし、提供元設定の保存形式を変更する際に旧い復旧監視が入っている場合は §3-A の手順を優先する。自動で別 Python へは切り替えない。
@@ -565,6 +567,8 @@ rm "$WORK/mcs_upgrade.py" && rmdir "$WORK"
 <a id="update-completion-hold"></a>
 
 まず `mcs update status` で現在の版と更新記録を確認します。独立復旧ツールを使っている場合は `mcs recover --status` でも状態を確認できます。更新記録が読めず「更新の後処理を保留しています」と表示されたときも、次の照合が必要です。
+
+**台帳の復元前に**、復元先のMacと対象の台帳（MCS台帳・在宅台帳）の登録が一致することを確認します。薬局を登録したMacでは、登録前のバックアップや別の登録の台帳は使えません。登録記録を読めない場合も復元を止めます。`restore_tenant_unverified` が出たら、保留を維持し、管理者に登録後のバックアップと復元先の組み合わせを確認してもらいます。
 
 **`update_completion_pending` が有効な場合や、復旧レポートの `detail` が `apply_completion_unverified` で始まる場合は、再予約・再適用・復旧・巻戻しを始めません。** 管理者が `MCS_ROOT/.update-completion.pending`、`data/update_state.json`、承認記録、現在のコミット、設定と常駐処理の稼働状況を照合してください。履歴が読めるようになっても、再起動や通知の有無を推測して再実行したり、保留記録を手で消したりしないでください。常駐処理の再起動を再試行したあと、更新履歴の保存を確認できないときも保留します。この保留を自動で解除する手順はありません。
 

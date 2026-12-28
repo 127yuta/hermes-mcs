@@ -122,9 +122,9 @@ schemaの正本は[extract_schema](../../mcs/extract/llm/extract_schema.py)で�
 
 ## Jevと評価の境界
 
-通常の意味チェック・監査は `semantic.mode` と対象範囲の条件を満たした場合に実行します。判定先は `semantic.judge` の指定を優先します。判定先とモードを両方省略し、導入先にJevキーがない場合は `local`、それ以外で判定先を省略した場合は `jev` です。
+通常の意味チェックと監査は、`semantic.mode` と対象範囲の条件を満たす場合に行います。`semantic.mode` と `semantic.judge` を両方省略すると、利用できるJevキーがあればJev、なければこのMacで判定します。`semantic.mode` だけを指定した場合の判定先はJevです。`semantic.mode=off` では意味解析を停止します。
 
-`local` は同じ形式の設問と応答の検証をローカルLLMで行います。TypeSafeへの判定依頼も、意味解析の未処理分と要約のAnthropic・OpenAIへの新規送信も行いません。実モデルでのJevとの同等性は未確認です。`jev` でTypeSafeへ送るには認証・施設の確認・日次予算などの条件を満たす必要があります。
+`semantic.judge` を明示した場合はその判定先を使います。Jevへの送信には認証・施設の確認・日次予算などの条件もあります。自動選択または `semantic.judge=local` でこのMacが判定するときは、ローカルLLMが同じ形式の設問と応答検証を使い、TypeSafeには送りません。この場合、意味解析の未処理分と要約をAnthropicやOpenAIへ新たに送ることもありません。実モデルでのJevとの同等性は未確認です。
 
 ### 監査後の再抽出
 

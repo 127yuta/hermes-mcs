@@ -42,7 +42,7 @@
 | 版の開始前にコードを整備する | [版の開始前の整備](development/VERSION_MAINTENANCE.md) |
 | homecare の基盤リファクタリングの順序を確認する | [基盤リファクタリングの依存関係](development/HOMECARE_REFACTOR_DEPENDENCIES.md) |
 | 薬局の文書機能の現状と正本を確認する | [文書機能の棚卸し（A01）](development/PHARMACY_DOCUMENTS_INVENTORY_A01.md) |
-| 職種モジュールの設計案と契約の不足を確認する | [4職種の Module 宣言の設計案と、契約に足りないもの](roadmap/occupation-module-designs.md)（設計案・未実装） |
+| 職種共通の処理と薬局の機能を調べる | [端末の所属と職種モジュール](development/REPOSITORY_STRUCTURE.md#端末の所属と職種モジュール) · [4職種の Module 宣言の設計案と、契約に足りないもの](roadmap/occupation-module-designs.md)（設計案・未実装） |
 | 職種の未来像とシステムの構想、機能群の提案とタスク分解を読む | [在宅医療に関わる職種の未来と、このシステムの構想](roadmap/care-professions-future-vision.md)（2026-12-23 の記録。前半は妄想と仮説、後半は提案で、どちらも計画ではない） |
 | 職種横断の文書の種別・項目・版の契約を確認する | [在宅文書の種別・項目の共通契約](specs/homecare-document-contract.md) |
 | 文書生成の用途の検証と根拠の固定・生成セッションの束縛を確認する | [在宅文書の用途別コンテキストと根拠参照の契約](specs/homecare-document-context.md) |
