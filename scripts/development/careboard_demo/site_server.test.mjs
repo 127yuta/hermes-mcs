@@ -83,14 +83,15 @@ test("files, missing files, redirects and other methods are answered like Worker
     for (const validator of ['"other"', `"other", ${etag}`, "*"]) {
       assert.equal((await read(server, basePath, {headers: {"If-None-Match": validator}})).status, 200);
     }
-    for (const path of ["api/x", "_headers", "assets/ui/" + "0".repeat(64) + "/none.js", "%2e%2e/version.json", "%", "assets/"]) {
+    const folders = new Set([...files.keys()].filter(path => path.split("/").length >= 4)
+      .map(path => path.slice(0, path.lastIndexOf("/") + 1)));
+    for (const path of ["api/x", "_headers", "assets/ui/" + "0".repeat(64) + "/none.js", "%2e%2e/version.json", "%", "assets/",
+      ...[...folders].map(folder => folder + "none.js")]) {
       const missing = await read(server, basePath + path);
       assert.deepEqual([missing.status, missing.body.length, missing.headers["content-type"], missing.headers["cache-control"]],
         [404, 0, undefined, undefined], path);
       assert.equal(missing.headers["x-content-type-options"], "nosniff");
     }
-    // A missing file inside a published folder does inherit the long lifetime on Cloudflare.
-    assert.match((await read(server, basePath + style.replace("workspace.css", "none.js"))).headers["cache-control"], /immutable/);
     for (const [path, target] of [["index.html?x=1", "?x=1"], ["index", ""], ["%6eotice.txt", null], ["%4eOTICE.txt", "NOTICE.txt"]]) {
       const moved = await read(server, basePath + path);
       if (target === null) assert.equal(moved.status, 404);
@@ -109,15 +110,20 @@ test("files, missing files, redirects and other methods are answered like Worker
 test("switching keeps the address and changes only what differs", async t => {
   const server = await open(t), {home, site} = server, next = withStyle(site);
   const style = name(site, "workspace.css"), map = name(site, ".sqlite.gz");
-  const before = await read(server, "/"), roads = await read(server, "/" + map);
+  const before = await read(server, "/"), roads = await read(server, "/" + map), version = await read(server, "/version.json");
   server.switchTo(next);
   assert.equal(server.home, home);
-  assert.equal((await read(server, "/" + style)).status, 404);
+  const removed = await read(server, "/" + style);
+  assert.deepEqual([removed.status, removed.headers["cache-control"], removed.headers.location], [404, undefined, undefined]);
   assert.match((await read(server, "/" + name(next, "workspace.css"))).body.toString(), /UI update/);
   assert.equal((await read(server, "/", {headers: {"If-None-Match": before.headers.etag}})).status, 200);
+  const updated = await read(server, "/version.json", {headers: {"If-None-Match": version.headers.etag}});
+  assert.deepEqual([updated.status, updated.body, updated.headers["cache-control"]],
+    [200, next.files.get("version.json"), "public, max-age=0, must-revalidate"]);
   assert.equal((await read(server, "/" + map, {headers: {"If-None-Match": roads.headers.etag}})).status, 304);
   server.switchTo(site);
   assert.equal((await read(server, "/", {headers: {"If-None-Match": before.headers.etag}})).status, 304);
+  assert.equal((await read(server, "/version.json", {headers: {"If-None-Match": version.headers.etag}})).status, 304);
 });
 
 test("the journal has names, roles and sizes, and never raw addresses or header values", async t => {

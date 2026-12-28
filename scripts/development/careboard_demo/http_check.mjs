@@ -1,6 +1,6 @@
 // Compare what a server really delivers with the release it claims to be. Works on a local server and the public URL.
-import {basename} from "node:path";
-import {parseArgs} from "node:util";
+import {basename, dirname} from "node:path";
+import {isDeepStrictEqual, parseArgs} from "node:util";
 import {describe, essence, readSite, sha256, siteBase} from "./site.mjs";
 import {startServer} from "./site_server.mjs";
 
@@ -16,6 +16,7 @@ const revalidate = "public, max-age=0, must-revalidate";
 const cacheRule = (role, name) => role !== "page" ? "public, max-age=31536000, immutable"
   : name === "index.html" ? revalidate + ", no-transform" : revalidate;
 const directives = value => (value ?? "").toLowerCase().split(",").map(part => part.trim()).sort().join();
+const retained = value => /(?:^|,)\s*(?:immutable\b|(?:s-maxage|max-age)\s*=\s*"?0*[1-9])/i.test(value ?? "");
 
 // The network or the platform refused to answer. That says nothing about the release.
 export class Undecided extends Error {}
@@ -39,7 +40,32 @@ export async function published(home, fetcher) {
   if (!/^assets\/manifest\/[0-9a-f]{64}\.json$/.test(name)) throw new Error("manifest");
   const manifest = await get(new URL(name, home), {}, fetcher);
   if (manifest.status !== 200) throw new Error("manifest");
-  return {...describe(version.body, manifest.body), versionBytes: version.body};
+  const site = describe(version.body, manifest.body);
+  // The documented download starts from version.json, independently of the app's manifest.
+  const {map, files, tag, generator} = site.version;
+  const roads = site.assets.get(`assets/map/${map?.compressed_sha256}.sqlite.gz`);
+  if (!isDeepStrictEqual(map, site.manifest.map) || map.format !== "gzip" || !roads ||
+      roads.bytes !== map.compressed_bytes || roads.sha256 !== map.compressed_sha256) throw new Error("map");
+  if (!Object.hasOwn(files, "NOTICE.txt") || !/^(?:HEAD|v\d+\.\d+\.\d+)$/.test(tag) ||
+      !/^[0-9a-f]{40}$/.test(generator?.commit) || !/^[0-9a-f]{64}$/.test(generator?.inputs)) throw new Error("version");
+  return {...site, versionBytes: version.body};
+}
+
+function missingFiles(site) {
+  const absent = new Map([["api/x", "unknown api"],
+    [`assets/ui/${"0".repeat(64)}/none.js`, "unknown asset"], ["_headers", "_headers"]]);
+  // Probe inside every live digest folder too. A wildcard for that folder misses the all-zero probe.
+  const folders = new Map([["", "unknown page"]]);
+  for (const [name, {role}] of site.assets) {
+    const folder = dirname(name);
+    if (folder.split("/").length >= 3) folders.set(folder + "/", "missing " + role);
+  }
+  for (const [folder, label] of folders) {
+    let leaf = "none.js";
+    while (site.assets.has(folder + leaf) || Object.hasOwn(site.version.files, folder + leaf)) leaf = "_" + leaf;
+    absent.set(folder + leaf, label);
+  }
+  return absent;
 }
 
 /** Check every file of the live release. `site` additionally fixes which release that has to be. */
@@ -73,15 +99,17 @@ export async function check(home, {site = null, fetcher = fetch} = {}) {
   const names = [...live.assets.keys(), ...Object.keys(live.version.files).filter(name => name !== "_headers"), "version.json"];
   for (const name of names) {
     const role = live.role(name), label = role === "page" ? name : `${role}/${basename(name).replace(/^[0-9a-f]{64}\./, "")}`;
-    const digest = live.assets.get(name)?.sha256 ?? live.version.files[name] ?? sha256(live.versionBytes);
+    const asset = live.assets.get(name);
+    const digest = asset?.sha256 ?? live.version.files[name] ?? sha256(live.versionBytes);
     await attempt(label, async expect => {
       const url = name === "index.html" ? "" : name;
       const {status, headers, body} = await load(url);
       if (status !== 200) return expect(false, "status");
-      expect(sha256(body) === digest, "content");
+      expect(sha256(body) === digest && (!asset || body.length === asset.bytes), "content");
       expect(essence(headers.get("content-type")) === live.type(name), "type");
       if (live.type(name) === "application/gzip") expect(!headers.get("content-encoding"), "content_encoding");
-      expect(directives(headers.get("cache-control")) === directives(cacheRule(role, name)), "cache_control");
+      const cache = directives(cacheRule(role, name));
+      expect(directives(headers.get("cache-control")) === cache, "cache_control");
       expect(headers.get("content-security-policy") === (role === "worker" ? workerPolicy : framing), "content_security_policy");
       for (const [key, value] of Object.entries(security)) expect(headers.get(key) === value, key.replaceAll("-", "_"));
       const etag = headers.get("etag");
@@ -89,18 +117,19 @@ export async function check(home, {site = null, fetcher = fetch} = {}) {
       if (etag) {
         const again = await load(url, {"If-None-Match": etag});
         expect(again.status === 304 && !again.body.length, "not_modified");
+        if (again.status === 304 && again.headers.has("cache-control")) {
+          expect(directives(again.headers.get("cache-control")) === cache, "cache_control");
+        }
       }
     });
   }
   // A missing file must never look like a page or be remembered as missing.
-  const absent = {"unknown api": "api/x", "unknown page": "none.js", "unknown asset": `assets/ui/${"0".repeat(64)}/none.js`,
-    "_headers": "_headers"};
-  for (const [label, path] of Object.entries(absent)) {
+  for (const [path, label] of missingFiles(live)) {
     await attempt(label, async expect => {
       const {status, headers, body} = await load(path);
       expect(status === 404, "status");
       expect(essence(headers.get("content-type")) !== "text/html" && !/<html|<!doctype/i.test(body.toString()), "html");
-      expect(!/immutable|max-age=[1-9]/i.test(headers.get("cache-control") ?? ""), "cache_control");
+      expect(!retained(headers.get("cache-control")), "cache_control");
     });
   }
   await attempt("index.html", async expect => {

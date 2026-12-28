@@ -63,6 +63,68 @@ test("each wrong answer has its own code", async t => {
   }
 });
 
+test("a long-lived 404 inside a live folder fails even when unknown addresses return ordinary 404s", async t => {
+  const {home, site} = await live(t, {basePath: "/hermes-mcs/"});
+  for (const [role, value] of [
+    ["ui", "public, max-age=31536000, immutable"], ["worker", "public, MAX-AGE = 300"],
+    ["runtime", 's-maxage="60"'], ["shell", "immutable"],
+  ]) {
+    const file = [...site.assets.keys()].find(name => site.role(name) === role);
+    const folder = new URL(".", home + file).href;
+    const result = await check(home, {fetcher: async (url, options) => {
+      const reply = await fetch(url, options);
+      if (!url.href.startsWith(folder) || reply.status !== 404) return reply;
+      return new Response(null, {status: 404, headers: {"cache-control": value}});
+    }});
+    assert.equal(result.state, "failed");
+    assert.deepEqual(codes(result), ["cache_control"]);
+    assert(result.failures.every(failure => failure.name === "missing " + role));
+  }
+});
+
+test("a published file named like the missing probe is still checked as an asset", async t => {
+  const site = fromFiles(release({contents: {ui: {"none.js": "ui()"}}}));
+  const server = await startServer(site);
+  t.after(() => server.close());
+  assert.equal((await check(server.home, {site})).state, "passed");
+});
+
+test("version and manifest must identify the same downloadable map and a direct notice", async t => {
+  const {home} = await live(t);
+  for (const change of [
+    version => { delete version.files["NOTICE.txt"]; },
+    version => { delete version.generator; },
+    version => { version.generator.inputs = "unknown"; },
+    version => { version.map.edition = "2020-01-01"; },
+    version => { version.map.compressed_sha256 = "f".repeat(64); },
+  ]) {
+    const result = await check(home, {fetcher: altered(/version\.json$/, reply => {
+      const version = JSON.parse(reply.body);
+      change(version);
+      return new Response(JSON.stringify(version), {headers: reply.headers});
+    })});
+    assert.deepEqual([result.state, codes(result), result.version], ["failed", ["invalid"], null]);
+  }
+  for (const edit of [manifest => { manifest.map.compressed_sha256 = "f".repeat(64); },
+    manifest => { manifest.map.compressed_bytes++; }, manifest => { manifest.map.format = "parts"; }]) {
+    const server = await startServer(fromFiles(release({edit})));
+    t.after(() => server.close());
+    assert.equal((await check(server.home)).state, "failed");
+  }
+});
+
+test("a version or notice cannot become immutable on a conditional response or get two policies", async t => {
+  const {home} = await live(t);
+  for (const status of [200, 304]) {
+    const result = await check(home, {fetcher: altered(/\/(version\.json|NOTICE\.txt)$/, reply => {
+      if (reply.status === status) reply.headers.append("cache-control", "public, max-age=31536000, immutable");
+      return answer(reply);
+    })});
+    assert.deepEqual([result.state, codes(result)], ["failed", ["cache_control"]]);
+    assert.deepEqual(result.failures.map(failure => failure.name).sort(), ["NOTICE.txt", "version.json"]);
+  }
+});
+
 test("weak validators and reordered cache directives are accepted", async t => {
   const {home} = await live(t);
   const result = await check(home, {fetcher: altered(/./, reply => {
