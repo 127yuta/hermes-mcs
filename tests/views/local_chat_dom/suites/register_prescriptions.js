@@ -1063,6 +1063,41 @@ async function checkPharmacyStateControls() {
   } finally {h.restore();}
 }
 
+async function checkContactDeliveryReviewedVersion() {
+  const h = rxWorkspaceHarness();
+  try {
+    const doc = {doc_kind: "pharmacy.emergency_contact_doc", status: "redelivery_candidate", level: "confirm",
+      label: "合成の渡し直し候補", current_version: 2, delivered_version: 1};
+    const read = async kind => kind.endsWith("/enrollment")
+      ? {record: {patient_id: 1, status: "active"}, contact_document: doc} : {record: null, items: [], more: false};
+    h.writes["delivered-document.record"] = ({values}) => ({ok: true, data: {record: {...values, delivery_id: 1}}});
+    const screens = [
+      ["新しい版の渡し直しを記録", () => h.run("contactDocumentSection")(1, doc, () => {})],
+      ["連絡先文書の渡し直しを記録", () => h.run("planContactDeliveryStatus")(1, doc, () => {})],
+      ["渡し直しを記録", () => h.run("coopPatientSection")(1, () => true, read)],
+    ];
+    for (const [label, open] of screens) {
+      const version = doc.current_version, section = open();
+      document.body.append(section);
+      await section.registerReady;
+      h.review(({fields, collect}) => {
+        assert.equal(fields.find(([key]) => key === "記録される版")[1], `第${version}版`);
+        doc.current_version++;  // 確認中に連絡先が変わっても、表示した版で交付を記録する。
+        return collect ? collect() : true;
+      });
+      await button(section, label).onclick();
+      await settle();
+      section.remove();
+      assert.equal(h.posts.length, 1);
+      const [path, {values}] = h.posts.pop();
+      assert.equal(path, "api/hc/delivered-document.record");
+      assert.equal(values.patient_id, 1);
+      assert.equal(values.doc_kind, doc.doc_kind);
+      assert.equal(values.template_version, version);
+    }
+  } finally {h.restore();}
+}
+
 async function checkPharmacyRulesDom() {
   const run = code => vm.runInContext(code, sandbox);
   const savedApi = sandbox.api, savedFetch = sandbox.fetch, savedReview = sandbox.reviewAction;
@@ -1176,6 +1211,7 @@ module.exports = [
   direct(checkPlanRegistrationSummary),
   direct(checkPrescriptionAndPlanAccess),
   whenPharmacy(collected("状態の表にない薬局の操作を出さない", checkPharmacyStateControls)),
+  whenPharmacy(collected("連絡先文書の交付は算定要件・計画・協力薬局で確認した版を記録する", checkContactDeliveryReviewedVersion)),
   whenPharmacy(collected("連絡先文書交付・同時複数名確認・体制基準年間実績の表示と記録導線", checkPharmacyRulesDom)),
   direct(checkRxMobileGate),
   direct(checkRxPatientCaution),

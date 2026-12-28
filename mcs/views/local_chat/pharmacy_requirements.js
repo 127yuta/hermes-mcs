@@ -46,6 +46,7 @@ function contactDocDeliveryControl(patientId, doc, reload) {
   const label = doc.status === "redelivery_candidate" ? "新しい版の渡し直しを記録" : "連絡先文書の交付を記録";
   const button = el("button", label, "button", {type: "button"});
   button.onclick = () => submit(() => {
+    const templateVersion = doc.current_version || 1;
     const day = el("input", null, "", {type: "date", name: "delivered_on", value: siteToday(), max: siteToday(), required: true});
     const method = pickList(CONTACT_DELIVERY_METHODS);
     method.name = "method";
@@ -54,12 +55,12 @@ function contactDocDeliveryControl(patientId, doc, reload) {
     return {
       op: "delivered-document.record",
       body: answer => ({values: {
-        patient_id: patientId, doc_kind: doc.doc_kind || "pharmacy.emergency_contact_doc",
+        patient_id: patientId, doc_kind: doc.doc_kind || "pharmacy.emergency_contact_doc", template_version: templateVersion,
         delivered_on: answer.delivered_on, method: answer.method, recipient: answer.recipient, note: answer.note,
       }}),
       review: {
         title: label,
-        fields: [["文書", "連絡先と緊急時の注意事項の文書"], ["記録される版", `第${doc.current_version || 1}版`]],
+        fields: [["文書", "連絡先と緊急時の注意事項の文書"], ["記録される版", `第${templateVersion}版`]],
         description: "患者・家族へ連絡先と緊急時の注意事項を説明して渡した事実を記録します（薬袋に記載した場合も同じ記録に残せます）。",
         controls: [
           reviewField("渡した日（必須）", day),

@@ -73,9 +73,15 @@ def _clean(db, registry, values, today):
         bad.append("template_version")
     if bad:
         raise records.InvalidFields(sorted(set(bad)))
-    _require_enabled(registry, row["doc_kind"])
+    kind = row["doc_kind"]
+    _require_enabled(registry, kind)
+    current = current_template_version(db, registry, kind)
     if row["template_version"] is None:
-        row["template_version"] = current_template_version(db, registry, row["doc_kind"])
+        row["template_version"] = current
+    # 確認中に版が進んでも、渡した旧版を残す。版0は版管理のない種類と既存の履歴専用。
+    minimum = 1 if registry.delivered_kinds[kind].version_setting else 0
+    if not minimum <= row["template_version"] <= current < 2**63:
+        raise records.InvalidFields(["template_version"])
     return row
 
 

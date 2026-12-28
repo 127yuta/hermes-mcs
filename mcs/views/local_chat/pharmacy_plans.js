@@ -484,6 +484,7 @@ function planContactDeliveryStatus(patientId, doc, reload) {
     const label = doc.status === "redelivery_candidate" ? "連絡先文書の渡し直しを記録" : "連絡先文書の交付を記録";
     const recordBtn = el("button", label, "text-button", {type: "button"});
     recordBtn.onclick = () => actions.submit(() => {
+      const templateVersion = doc.current_version || 1;
       const today = new Date().toISOString().slice(0, 10);
       const dayWrap = field(["delivered_on", "渡した日（必須）", "date"], today, "plan-delivered");
       const dayInput = dayWrap.querySelector("[name]");
@@ -495,8 +496,8 @@ function planContactDeliveryStatus(patientId, doc, reload) {
       return {
         op: "delivered-document.record",
         body: ans => ({values: {patient_id: patientId, doc_kind: doc.doc_kind || "pharmacy.emergency_contact_doc",
-          delivered_on: ans.delivered_on, method: ans.method, recipient: ans.recipient, note: ""}}),
-        review: {title: label, fields: [rxPatient(patientId), ["記録される版", `第${doc.current_version || 1}版`]],
+          template_version: templateVersion, delivered_on: ans.delivered_on, method: ans.method, recipient: ans.recipient, note: ""}}),
+        review: {title: label, fields: [rxPatient(patientId), ["記録される版", `第${templateVersion}版`]],
           controls: [dayWrap, methodWrap, recipientWrap],
           collect: () => dayInput.value && /^\d{4}-\d{2}-\d{2}$/.test(dayInput.value)
             ? {delivered_on: dayInput.value, method: methodInput.value || "hand", recipient: recipientInput.value.trim()} : null,
