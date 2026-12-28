@@ -1651,9 +1651,10 @@ hcNav.renderNavBadges = function(key = null) {
 };
 
 let facilityOptionsRevision = 0;
-function scopeNote(text = "", quiet = false) {
+function scopeNote(text = "", {quiet = false, withRooms = false} = {}) {
   const note = $("scope-outside");
   note.textContent = text;
+  note.classList.toggle("scope-with-rooms", withRooms);
   if (quiet) note.dataset.quiet = "1"; else delete note.dataset.quiet;
   note.hidden = !text;
 }
@@ -1848,8 +1849,8 @@ function showOutsideUrgent(data) {
   }
   // The two source rooms of one channel may both be incomplete.
   const note = incomplete ? `（MCSの投稿に未取得がある部屋 ${incomplete}件）` : "";
-  if (!urgent && incomplete) return scopeNote("範囲外の緊急は未確定" + note);
-  scopeNote(`範囲外の緊急 ${urgent}件` + note, !urgent);
+  const count = !urgent && incomplete ? "範囲外の緊急は未確定" : `範囲外の緊急 ${urgent}件`;
+  scopeNote(count + note, {quiet: !urgent && !incomplete, withRooms: !!incomplete});
 }
 // A selection belongs to a specific pair. Switching the room requires a fresh decision.
 function linkChoice(row, onChange) {

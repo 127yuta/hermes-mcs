@@ -629,6 +629,17 @@ body[data-mode="today"] .page-title:has(> #scope-outside:not([hidden])) {
       }
       & .page-head #board-expand { padding: 0 var(--space-2); font-feature-settings: "palt"; }
     }
+    @container patient-bar (width < 13rem) {
+      @media (max-height: 600px) {
+        & .page-title h1 { line-height: 1; }
+        & .page-title > #scope-outside { line-height: 1.125; }
+      }
+      /* Use the full line for the room warning below the heading and controls. */
+      &:not(.board-reading) .page-head:not(:has(#snapshot-update:not([hidden]))) .page-title:has(> .scope-with-rooms) {
+        display: contents;
+        & > #scope-outside { order: 1; flex-basis: 100%; grid-column: 1 / -1; line-height: 1.1; }
+      }
+    }
     @media (max-width: 359px) {
       &:not(.board-reading) .app-bar .hc-account-summary { padding-inline: 0; gap: 0; }
       & .page-head { padding-inline: var(--space-2); gap: var(--space-2); }

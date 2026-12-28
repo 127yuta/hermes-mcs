@@ -72,7 +72,7 @@ async function checkTodayScopeReport() {
     const byId = id => document.getElementById(id);
     const site = byId("site-header"), report = byId("scope-outside"), scope = byId("board-scope");
     const title = document.createElement("div"), oldText = report.textContent, oldHidden = report.hidden;
-    const oldQuiet = report.dataset.quiet;
+    const oldQuiet = report.dataset.quiet, oldRooms = report.classList.contains("scope-with-rooms");
     title.append(scope);
     try {
       await h.open();
@@ -81,12 +81,22 @@ async function checkTodayScopeReport() {
       const focus = document.activeElement;
       h.run("showOutsideUrgent({outside: {urgent: 2110, incomplete: 3}})");
       assert.equal(report.textContent, "範囲外の緊急 2110件（MCSの投稿に未取得がある部屋 3件）");
+      assert.ok(report.classList.contains("scope-with-rooms"));
       assert.equal(document.activeElement, focus);
       await h.open();
       h.run("showOutsideUrgent()");
       assert.equal(report.parentNode, title, "reloading keeps the one live region with the title");
       assert.equal(report.textContent, "範囲外の緊急は数えられませんでした");
       assert.equal(report.hidden, false);
+      assert.ok(!report.classList.contains("scope-with-rooms"));
+      h.run("showOutsideUrgent({outside: {urgent: 0, incomplete: 3}})");
+      assert.equal(report.textContent, "範囲外の緊急は未確定（MCSの投稿に未取得がある部屋 3件）");
+      assert.ok(report.classList.contains("scope-with-rooms"));
+      assert.equal(report.dataset.quiet, undefined);
+      h.run("showOutsideUrgent({outside: {urgent: 0, incomplete: 0}})");
+      assert.equal(report.textContent, "範囲外の緊急 0件");
+      assert.ok(!report.classList.contains("scope-with-rooms"));
+      assert.equal(report.dataset.quiet, "1");
       h.run("hcScreen()");
       assert.equal(report.parentNode, site, "the next screen inherits the current report");
       assert.ok(!title.contains(report));
@@ -94,6 +104,7 @@ async function checkTodayScopeReport() {
       h.run("hcViewReads.cancel()");
       report.textContent = oldText;
       report.hidden = oldHidden;
+      report.classList.toggle("scope-with-rooms", oldRooms);
       if (oldQuiet === undefined) delete report.dataset.quiet; else report.dataset.quiet = oldQuiet;
       scope.remove();
     }
