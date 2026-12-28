@@ -149,6 +149,7 @@ async function checkClaimComparePanelReadyAndHeld() {
     comparison_state: "held",
     visible: false,
     claims: [],
+    latest_resolution: {resolution_id: 99, version: 2, decision: "different_claim"},
     handoff_refs: {carryover_ref: {kind: "carryover", patient_id: 7, visit_id: 41, fact_ids: [10, 11], held: true}, inquiry_ref: null},
   }, {
     post: async (op, body) => {posts.push({op, body}); return {record: {resolution_id: 100, decision: "deferred"}};},
@@ -162,6 +163,7 @@ async function checkClaimComparePanelReadyAndHeld() {
     await button(heldPanel, "保留として記録").onclick();
     await settle();
     assert.equal(posts.at(-1).body.decision, "deferred");
+    assert.deepEqual([posts.at(-1).body.supersedes, posts.at(-1).body.expected_version], [99, 2]);
   } finally {
     heldPanel.remove();
   }

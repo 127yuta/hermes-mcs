@@ -373,6 +373,19 @@ def test_va41_conflicting_claims_parallel_and_withdrawal_hold(tmp_path):
                 confirm_target="次回訪問時に本人・家族同席で確認", operation_id="op-va41-res-001",
                 actor=actor, actor_context=actor_ctx, allowed=None,
             )
+        # 別の画面で、最初の判断を見ないまま送った判断は受け付けない。
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            with homecare_store.transaction(db):
+                tc.record_claim_resolution_tx(
+                    db, patient_id=patient, visit_id=visit["visit_id"], fact_ids=[f_patient, f_family],
+                    decision="same_event", operation_id="op-va41-res-stale",
+                    actor=actor, actor_context=actor_ctx, allowed=None,
+                )
+        assert [r["resolution_id"] for r in tc.compare_conflicting_claims(
+            db, patient_id=patient, visit_id=visit["visit_id"], fact_ids=[f_patient, f_family],
+            actor_context=actor_ctx, allowed=None,
+        )["resolutions"]] == [r1["resolution_id"]]
+        with homecare_store.transaction(db):
             r2 = tc.record_claim_resolution_tx(
                 db, patient_id=patient, visit_id=visit["visit_id"], fact_ids=[f_patient, f_family],
                 decision="separate_event", drug_name="合成薬AA", event_date=DAY,
@@ -428,6 +441,23 @@ def test_va41_conflicting_claims_parallel_and_withdrawal_hold(tmp_path):
                     decision="same_event", operation_id="op-va41-res-held-fail",
                     actor=actor, actor_context=actor_ctx, allowed=None,
                 )
+
+        # 保留の記録も、最新の判断を引き継ぐ送信だけを受け付ける。
+        assert cmp_held["latest_resolution"]["resolution_id"] == r2["resolution_id"]
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            with homecare_store.transaction(db):
+                tc.record_claim_resolution_tx(
+                    db, patient_id=patient, visit_id=visit["visit_id"], fact_ids=[f_patient, f_family],
+                    decision="deferred", operation_id="op-va41-res-hold-stale",
+                    actor=actor, actor_context=actor_ctx, allowed=None,
+                )
+        with homecare_store.transaction(db):
+            r3 = tc.record_claim_resolution_tx(
+                db, patient_id=patient, visit_id=visit["visit_id"], fact_ids=[f_patient, f_family],
+                decision="deferred", operation_id="op-va41-res-hold", supersedes=r2["resolution_id"],
+                expected_version=2, actor=actor, actor_context=actor_ctx, allowed=None,
+            )
+        assert (r3["version"], r3["decision"]) == (3, "deferred")
     finally:
         db.close()
 

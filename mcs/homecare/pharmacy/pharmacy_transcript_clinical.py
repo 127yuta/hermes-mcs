@@ -1178,6 +1178,10 @@ def record_claim_resolution_tx(
         if already is not None:
             raise Conflict("version_conflict")
         version = prior["version"] + 1
+    # 別の画面が先に記録した判断を見ないまま、新しい判断を並べて記録させない。
+    latest = comparison["latest_resolution"]
+    if latest is not None and sup_id != latest["resolution_id"]:
+        raise Conflict("version_conflict")
 
     now_val = time.time()
     res_id = db.execute(

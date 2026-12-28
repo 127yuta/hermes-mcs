@@ -301,6 +301,9 @@ def test_priority_override_over_speaker_role_over_machine_and_clear(db):
         (7, 14, "speaker_role", "pharmacist"),
     ]
     assert len(v4["speaker_role_history"]["S1"]) == 2
+    # 取り消した話者は現在の役割に出さず、設定し直すための最新版だけを返す。
+    assert "S1" not in v4["speaker_roles"]
+    assert v4["speaker_role_versions"] == {"S1": 2, "S2": 1}
 
 
 def test_segment_override_works_without_diarization(db):

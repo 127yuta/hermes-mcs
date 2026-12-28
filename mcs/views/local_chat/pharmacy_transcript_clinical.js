@@ -295,6 +295,9 @@ function transcriptClaimComparePanel(data, options = {}) {
   const body = [];
   const status = el("p", "", "state-note", {role: "status", tabIndex: -1});
 
+  // A new decision always follows the latest one this panel was drawn with.
+  const latest = data?.latest_resolution || null;
+  const follows = latest ? {supersedes: latest.resolution_id, expected_version: latest.version} : {};
   const held = !data?.visible || data?.comparison_state === "held";
   if (held) {
     body.push(
@@ -320,6 +323,7 @@ function transcriptClaimComparePanel(data, options = {}) {
           decision: "deferred",
           hold_reason: "比較対象の一部が撤回または閲覧不可のため保留",
           operation_id: _tcOperationId("va41-hold"),
+          ...follows,
         }, options);
         if (!guard()) return;
         status.textContent = "保留として記録しました。";
@@ -371,7 +375,6 @@ function transcriptClaimComparePanel(data, options = {}) {
   }
   body.push(compareGrid);
 
-  const latest = data.latest_resolution || null;
   if (latest) {
     body.push(el(
       "p",
@@ -423,7 +426,7 @@ function transcriptClaimComparePanel(data, options = {}) {
         confirm_target: targetField.querySelector("input").value.trim(),
         hold_reason: reasonField.querySelector("input").value.trim(),
         operation_id: _tcOperationId("va41-res"),
-        ...(latest ? {supersedes: latest.resolution_id, expected_version: latest.version} : {}),
+        ...follows,
       };
       const res = await _tcPost("pharmacy/transcript-claim.resolve", payload, options);
       if (!guard()) return;

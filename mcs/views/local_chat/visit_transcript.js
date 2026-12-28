@@ -187,6 +187,18 @@ function transcriptText(text, ranges) {
   return out;
 }
 
+// Marks and quotes count characters of the recognized text. On a corrected statement they move to the confirmed text:
+// a mark on replaced words is dropped, because it was made for the old words; a quote covers the whole replacement.
+function transcriptShownRange(range, segment) {
+  if (!segment.is_corrected) return range;
+  const parts = (segment.position_map || []).filter(part => part.raw_start < range.end && range.start < part.raw_end);
+  if (!parts.length || (!range.focus && parts.some(part => part.kind === "corrected"))) return null;
+  const first = parts[0], last = parts[parts.length - 1];
+  return {...range,
+    start: first.confirmed_start + (first.kind === "corrected" ? 0 : Math.max(0, range.start - first.raw_start)),
+    end: last.confirmed_end - (last.kind === "corrected" ? 0 : Math.max(0, last.raw_end - range.end))};
+}
+
 // Shared statements renderer for one visit's or conference's recordings; mounted where the target is open.
 // Shows nothing without any recording or kept text. open(ref) brings one statement into view, marks the words and moves focus.
 function createTranscript(target, patient, isMeeting) {
@@ -308,7 +320,7 @@ function createTranscript(target, patient, isMeeting) {
           if (marksFailed || correctionsFailed) {
             const retryBtn = el("button", "確認用データを再読込", "text-button", {
               type: "button",
-              onclick: () => {loaded = false; tools.ontoggle();},
+              onclick: () => {mounted = false; tools.ontoggle();},
             });
             nodes.push(el("p", "録音中の印または訂正履歴の一部を取得できませんでした。", "state-note", " ", retryBtn));
           }
@@ -427,9 +439,10 @@ function createTranscript(target, patient, isMeeting) {
   }
 
   function drawSegment(item, segment, focus = null) {
-    const marks = Array.isArray(item.marks[segment.n]) ? item.marks[segment.n] : [];
+    const shown = ranges => ranges.map(range => transcriptShownRange(range, segment)).filter(Boolean);
+    const marks = shown(Array.isArray(item.marks[segment.n]) ? item.marks[segment.n] : []);
     if (marks.some(mark => mark.match === false)) item.legend.hidden = false;
-    const ranges = focus ? [{...focus, focus: true}, ...marks] : marks;
+    const ranges = focus ? [...shown([{...focus, focus: true}]), ...marks] : marks;
     const li = el("li", null, "transcript-segment", {tabIndex: -1});
     li.dataset.n = String(segment.n);
     li.append(el("span", transcriptTime(segment.start_sample), "transcript-time"));

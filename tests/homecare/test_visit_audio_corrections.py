@@ -258,6 +258,54 @@ def test_correction_position_map_emoji_nfd_revert_and_origin_flags(db):
     assert v4["origin"] == "machine_asr"
 
 
+def test_the_statement_list_carries_saved_corrections(db):
+    db, actor, patient = _world(db)
+    visit_id = _new_visit(db, actor, patient)
+    now = time.time() - 10.0
+    audio_id = _recorded(db, actor, visit_id, now=now, statements=(
+        (0, 4000, "合成薬を1錠"), (4000, 8000, "合成の発言"), (8000, 12000, "合成の雑音")))
+    ctx = _session(actor)
+
+    def listed(version=1, actor_context=ctx, allowed=None):
+        return homecare_api.read(
+            db, "transcript-segments",
+            {"patient": str(patient), "visit": str(visit_id), "audio": str(audio_id), "version": str(version)},
+            registry=REGISTRY, allowed=allowed, actor_context=actor_context)["items"]
+
+    def add(segment_n, expected_version, action, **extra):
+        with transaction(db):
+            return curation.add_correction_tx(
+                db, patient_id=patient, visit_id=visit_id, audio_id=audio_id, transcript_version=1,
+                segment_n=segment_n, action=action, expected_version=expected_version,
+                operation_id=f"op-list-{segment_n}-{expected_version}", actor=actor, actor_context=ctx, now=now + 4, **extra)
+
+    plain = listed()
+    assert all(set(item) == {"n", "start_sample", "end_sample", "text"} for item in plain)
+    saved = add(0, 0, "correct", char_start=4, char_end=5, corrected_text="2")
+    add(2, 0, "inaudible", char_start=3, char_end=5)
+    first, second, third = listed()
+    view = curation.confirmed_segment_view(
+        db, patient_id=patient, visit_id=visit_id, audio_id=audio_id, transcript_version=1, segment_n=0, actor_context=ctx)
+    # 既存の欄は認識原文のまま残し、確認文と訂正の全項目を足す。
+    assert {key: first[key] for key in plain[0]} == plain[0]
+    assert (first["confirmed_text"], first["is_corrected"], first["correction_version"]) == ("合成薬を2錠", True, 1)
+    for key in ("raw_text", "position_map", "active_corrections", "latest_correction_version"):
+        assert first[key] == view[key]
+    assert second == plain[1]
+    assert (third["is_corrected"], third["confirmed_text"], len(third["inaudible_spans"])) == (False, "合成の雑音", 1)
+    # 取り消すと原文に戻るが、次の訂正に要る版は進んだまま返す。
+    add(0, 1, "revert", char_start=4, char_end=5, reverts_correction_id=saved["correction_id"])
+    first = listed()[0]
+    assert (first["confirmed_text"], first["is_corrected"], first["latest_correction_version"]) == ("合成薬を1錠", False, 2)
+    # 版・サインイン・患者範囲の条件は変わらない。
+    with pytest.raises(ValueError, match="not_found"):
+        listed(version=2)
+    with pytest.raises(ValueError):
+        listed(actor_context=None)
+    with pytest.raises(ValueError):
+        listed(allowed={999})
+
+
 def test_overlap_conflict_idempotency_digest_and_audit_privacy(db):
     db, actor, patient = _world(db)
     visit_id = _new_visit(db, actor, patient)

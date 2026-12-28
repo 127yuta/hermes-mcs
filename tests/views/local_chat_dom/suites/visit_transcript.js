@@ -595,6 +595,78 @@ async function checkFoldingStopsOnlyItsStatement() {
   }
 }
 
+async function checkReviewToolsRetryReadsAgain() {
+  const saved = keep(), reads = [];
+  try {
+    fakeBoard(reads);
+    const board = sandbox.api, marks = [];
+    sandbox.api = async (path, query, options) => {
+      if (path === "hc/transcript-marks") {
+        marks.push(query);
+        if (marks.length === 1) throw new Error("synthetic offline");
+        return {marks: []};
+      }
+      if (path === "hc/transcript-segment-confirmed") {
+        const {text} = SEGMENTS[query.segment];
+        return {segment_n: query.segment, raw_text: text, confirmed_text: text, active_corrections: [],
+          inaudible_spans: [], needs_check_spans: [], correction_version: 0, latest_correction_version: 0, is_corrected: false};
+      }
+      if (path === "hc/transcript-speakers") return {diarization_visible: false, segments: []};
+      return board(path, query, options);
+    };
+    const {box} = await shown(saved);
+    const tools = box.querySelector(".transcript-review-tools");
+    tools.open = true;
+    await tools.ontoggle();
+    await settle();
+    assert.match(content(tools), /録音中の印または訂正履歴の一部を取得できませんでした。/);
+    const listReads = reads.length;
+    button(tools, "確認用データを再読込").onclick();
+    await settle();
+    assert.equal(marks.length, 2, "the retry reads the marks again");
+    assert.equal(reads.length, listReads, "the statement list is not read again");
+    assert.doesNotMatch(content(tools), /取得できませんでした/);
+    assert.equal(button(tools, "確認用データを再読込"), null);
+    box.remove();
+  } finally {
+    restore(saved, reads);
+  }
+}
+
+async function checkSavedCorrectionsAreListed() {
+  const saved = keep(), reads = [];
+  try {
+    // "1" became "20" at character 5 of the recognized text, after a character outside the basic plane.
+    const corrected = {...SEGMENTS[1], text: "𠮷合成薬を1錠と湿布", raw_text: "𠮷合成薬を1錠と湿布",
+      confirmed_text: "𠮷合成薬を20錠と湿布", is_corrected: true, correction_version: 1, latest_correction_version: 1,
+      active_corrections: [{correction_id: 3, char_start: 5, char_end: 6, corrected_text: "20"}],
+      inaudible_spans: [], needs_check_spans: [], position_map: [
+        {raw_start: 0, raw_end: 5, confirmed_start: 0, confirmed_end: 5, kind: "original"},
+        {raw_start: 5, raw_end: 6, confirmed_start: 5, confirmed_end: 7, kind: "corrected"},
+        {raw_start: 6, raw_end: 10, confirmed_start: 7, confirmed_end: 11, kind: "original"}]};
+    sandbox.__marks = async () => ({1: [{start: 1, end: 4, kind: "drug", match: true},
+      {start: 5, end: 7, kind: "number", match: false}, {start: 8, end: 10, kind: "drug", match: true}]});
+    run("visitTranscriptMarks = __marks");
+    fakeBoard(reads, {segments: [SEGMENTS[0], corrected]});
+    const {box, open} = await shown(saved);
+    const row = () => find(box, node => node.tagName === "li" && node.dataset.n === "1");
+    const words = name => findAll(row(), node => node.tagName === "mark" && node.className.includes(name)).map(node => node.textContent);
+    assert.equal(content(row().querySelector(".transcript-text")).replace(/\s/g, ""), "𠮷合成薬を20錠と湿布");
+    assert.deepEqual(words("transcript-mark"), ["合成薬", "湿布"], "a mark on replaced words is dropped, later ones move");
+    assert.doesNotMatch(content(box), /処方と辞書に見つからない語）/);
+    const at = (start, end) => open({audio_id: 5, version: 2, segment: 1, start, end});
+    assert.equal(await at(5, 7), true);
+    assert.deepEqual(words("transcript-focus"), ["20錠"]);
+    assert.equal(await at(8, 10), true);
+    assert.deepEqual(words("transcript-focus"), ["湿布"]);
+    assert.equal(await at(null, null), true);
+    assert.deepEqual(words("transcript-focus"), ["𠮷合成薬を20錠と湿布"]);
+    box.remove();
+  } finally {
+    restore(saved, reads);
+  }
+}
+
 module.exports = [
   collected("V6-6 checkTranscriptLeavesWithVisit", checkTranscriptLeavesWithVisit),
   collected("V6-1 checkStatesSayWhatIsKnown", checkStatesSayWhatIsKnown),
@@ -605,4 +677,6 @@ module.exports = [
   collected("retry after switching recordings", checkRecordingSwitchAfterFailure),
   collected("S9-13 checkOnlyTheLatestPointerDraws", checkOnlyTheLatestPointerDraws),
   collected("V6-7 checkFoldingStopsOnlyItsStatement", checkFoldingStopsOnlyItsStatement),
+  collected("review tools retry", checkReviewToolsRetryReadsAgain),
+  collected("saved corrections in the list", checkSavedCorrectionsAreListed),
 ];

@@ -19,11 +19,15 @@ import homecare_transcript_projections as projections
 import homecare_transcription as transcription
 from homecare_records import InvalidFields, record_id as _id, require_actor
 from homecare_store import Conflict, audit, read_snapshot, transaction
+from snapshot_access import table_exists
 
 PAGE = 100
 CLIP_SAMPLES = 10 * audio.SAMPLE_RATE
 LISTEN_WINDOW = 3600  # seconds: one staff member hearing one recording again within this is not recorded again
 _LISTED = ("ready", "silent", "offsite_excluded")
+# 訂正・聞取不能・要確認の履歴がある発言にだけ足す欄。text は認識原文のまま変えない。
+_CORRECTION_FIELDS = ("raw_text", "confirmed_text", "position_map", "active_corrections", "inaudible_spans",
+                      "needs_check_spans", "correction_version", "latest_correction_version", "is_corrected")
 
 
 def _visit(db, params, ctx):
@@ -119,6 +123,25 @@ def read_transcript(db, params, ctx):
     return {"visit_id": visit_id, "patient_id": patient_id, "recordings": recordings}
 
 
+def _with_corrections(db, page, *, patient_id, visit_id, audio_id, version, allowed):
+    """訂正の履歴がある発言に、確認文と訂正の全項目を足す。サインインと患者範囲は呼出元が確認済み。"""
+    if not page or not table_exists(db, "visit_transcript_corrections"):
+        return page
+    edited = {row[0] for row in db.execute(
+        "SELECT DISTINCT segment_n FROM visit_transcript_corrections "
+        "WHERE audio_id=? AND transcript_version=? AND segment_n BETWEEN ? AND ?",
+        (audio_id, version, page[0]["n"], page[-1]["n"]))}
+    out = []
+    for item in page:
+        if item["n"] in edited:
+            view = curation.confirmed_segment_view(
+                db, patient_id=patient_id, visit_id=visit_id, audio_id=audio_id, transcript_version=version,
+                segment_n=item["n"], allowed=allowed, internal_check=True)
+            item = {**item, **{key: view[key] for key in _CORRECTION_FIELDS}}
+        out.append(item)
+    return out
+
+
 def read_segments(db, params, ctx):
     """One page (at most 100) of one recording's statements after ``after``. A version that is no longer the
     current one reads as not found, as every other read of a changed record does."""
@@ -130,12 +153,13 @@ def read_segments(db, params, ctx):
                                        after=after, limit=PAGE + 1, meeting_id=meeting_id)
         page = later[:PAGE]
         return {"items": page, "next": page[-1]["n"] if len(later) > PAGE else None}
-    visit_id, _patient = _visit(db, params, ctx)
+    visit_id, patient_id = _visit(db, params, ctx)
     _signed_in(db, ctx)
     after = _count(params.get("after"), "after", default=-1)
-    later = transcription.segments(db, visit_id, _id(params.get("audio")), _id(params.get("version")),
-                                   after=after, limit=PAGE + 1)
-    page = later[:PAGE]
+    audio_id, version = _id(params.get("audio")), _id(params.get("version"))
+    later = transcription.segments(db, visit_id, audio_id, version, after=after, limit=PAGE + 1)
+    page = _with_corrections(db, later[:PAGE], patient_id=patient_id, visit_id=visit_id, audio_id=audio_id,
+                             version=version, allowed=ctx.allowed)
     return {"items": page, "next": page[-1]["n"] if len(later) > PAGE else None}
 
 
