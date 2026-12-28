@@ -102,6 +102,9 @@ def _plan(mode, answers):
                 flag = options[answers[key]][1]
                 if flag:
                     install_options.append(flag)
+            # Keep the installer and its closing instructions on the selected
+            # setup path until the user saves the answers before signing in.
+            install_options.append("--defer-setup")
     team = answers["team"]
     preset = []
     if team == "off" and mode == "update":
@@ -114,7 +117,8 @@ def _plan(mode, answers):
         selected.append("team")
         preset = ["--set", "care_team_metadata=" + ("true" if team == "on" else "false")]
         if team == "off":
-            notes.append("初めてMCSにログインする前に、取得をオフで保存し、反映を確認してください。")
+            notes.append("初めてMCSにログインする前に、本人が初期設定の一覧で「参加メンバーの職種の取得」が"
+                         "オフになっていることを確かめて保存し、反映を確認してください。")
     after = []
     if selected or mode == "install":
         names = ",".join(key for key in SECTIONS if key in selected) or "basic"
@@ -170,7 +174,7 @@ def _interview(rows):
 
 
 def _show_plan(plan, rows, answers):
-    print_guidance("\n回答のまとめ（設定はまだ変わっていません）")
+    print_guidance("\n回答のまとめ\n質問票では設定の変更やコマンドの実行はありません。費用もかかりません。")
     kept = []
     for row in rows:
         value = answers[row["id"]]
@@ -182,9 +186,6 @@ def _show_plan(plan, rows, answers):
         print_guidance("現在の設定・既定値を維持する項目\n  " + "、".join(kept))
     # Let the terminal wrap the allowlisted shell arguments visually. Hard
     # line breaks would turn a pasted command into several partial commands.
-    if plan["install_options"]:
-        print_guidance("新規導入で確認するオプション")
-        print("  " + " ".join(plan["install_options"]))
     for command in plan["before_update"]:
         print_guidance("更新の予約・適用前に確認する変更案")
         print("  " + command)
@@ -193,14 +194,21 @@ def _show_plan(plan, rows, answers):
     if plan["deferred"]:
         names = [row["title"] for row in rows if row["id"] in plan["deferred"]]
         print_guidance("保留した項目\n  " + "、".join(names))
-    if "access" in answers and not plan["install_options"]:
+    if plan["install_options"]:
+        options = " ".join(plan["install_options"])
+        print_guidance("1. 本人が事前確認を承認したら、scripts フォルダーがある場所で次を実行します。")
+        print("  sh scripts/mcs install --preflight " + options)
+        print_guidance("2. 事前確認が成功し、本人が導入を承認したら、次を実行します。")
+        print("  sh scripts/mcs install " + options)
+        print_guidance("3. 導入に成功したら、本人がターミナルで次の初期設定に進みます。")
+    elif "access" in answers:
         print_guidance("導入は保留です。回答を見直してから、もう一度質問票を開いてください。")
     elif plan["after"]:
-        print_guidance("導入・更新が成功した後、本人のターミナルで確認する手順")
-        for command in plan["after"]:
-            print("  " + command)
+        print_guidance("更新が成功した後、本人のターミナルで確認する手順")
     else:
         print_guidance("更新後に追加で設定する項目はありません。")
+    for command in plan["after"]:
+        print("  " + command)
     print_guidance("順番や注意点は docs/guides/SETUP_QUESTIONNAIRE.md を確認してください。")
 
 

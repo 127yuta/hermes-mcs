@@ -1488,11 +1488,15 @@ if [ "$WITH_TAILSCALE" -eq 1 ]; then
     printf '  職場のTailscaleアカウントと、最初の管理者本人が使うMacかiPhoneを用意します。\n'
     printf '  管理者はまちそいを使う職員や共用PCを登録する人です。\n'
 fi
-printf '  初めての方には「必要な項目だけ設定する」をおすすめします。\n'
-printf '  設定する機能を絞る場合は「必要な機能を選ぶ（複数選択可）」に進みます。\n'
+if [ "$DEFER_SETUP" -eq 0 ]; then
+    printf '  初めての方には「必要な項目だけ設定する」をおすすめします。\n'
+    printf '  設定する機能を絞る場合は「必要な機能を選ぶ（複数選択可）」に進みます。\n'
+fi
 printf '  外部チャットへの通知は任意です。後から追加できます（新しく使う場合の推奨はSlackです）。\n'
 fi
-if [ "$SKIP_SERVICES" -eq 1 ]; then
+if [ "$DEFER_SETUP" -eq 1 ]; then
+    printf '\n質問票の回答はまだ設定に反映されていません。初期設定は後で行います。\n'
+elif [ "$SKIP_SERVICES" -eq 1 ]; then
     printf '\n--no-services のため、サービスを起動する初期設定は後で行います。\n'
 elif [ -t 0 ] && [ -t 1 ]; then
     printf '\n  1) 続けて初期設定を始める（推奨）\n  2) 後で設定する（ログイン情報が手元にない場合）\n'
@@ -1596,7 +1600,13 @@ read -r _lineworks_mode _account_state _account_path <<EOF
 $_guidance
 EOF
 if [ "$_setup_pending" -eq 1 ] && [ "$_init_completed" -eq 0 ]; then
-    printf '    基本設定や接続先の設定をまだ保存していない場合は、先に初期設定を開きます。\n       %s setup\n' "$MCSQ"
+    if [ "$DEFER_SETUP" -eq 1 ]; then
+        printf '    MCSにログインする前に、質問票の最後に表示された「mcs setup init --sections …」を実行し、内容を確認して保存してください。\n'
+        printf '    参加メンバーの事業所と職種を取得しない場合は、オフで保存できたことを確認してください。未指定ならオンです。\n'
+        printf '    手順を控えていない場合は、もう一度質問票を開いてください。\n       %s setup survey install\n' "$MCSQ"
+    else
+        printf '    基本設定や接続先の設定をまだ保存していない場合は、先に初期設定を開きます。\n       %s setup\n' "$MCSQ"
+    fi
 fi
 case "$_account_state" in
     unbound)
@@ -1636,7 +1646,12 @@ if [ "$_lineworks_mode" = cards ] || [ "$_lineworks_mode" = text ]; then
         printf '    登録と起動は docs/guides/LINEWORKS.md の手順5に沿って行ってください。\n'
     fi
 fi
-printf '\n    上の手順が済んだら、初期設定と初回の収集などを確認します（最長10分）。\n       %s setup postinstall\n' "$MCSQ"
+if [ "$SKIP_SERVICES" -eq 1 ]; then
+    printf '\n    定期収集を使う場合に限り、サービスの登録と起動を確認してから初回の収集を点検します。\n'
+else
+    printf '\n    上の手順が済んだら、初期設定と初回の収集などを確認します（最長10分）。\n'
+fi
+printf '       %s setup postinstall\n' "$MCSQ"
 if [ "$_account_path" = mcs-only ]; then
     printf '    初回の収集後、このMacで閲覧専用のまちそいを開けます。手順は docs/guides/LOCAL_CHAT.md の「起動」をご覧ください。\n'
 fi

@@ -156,6 +156,40 @@ def test_interactive_no_services_defers_setup_and_preserves_normal_install(tmp_p
         assert '初期設定を始める'.encode() in output
 
 
+@pytest.mark.parametrize("skip_services", [False, True])
+def test_survey_defers_login_until_selective_setup_without_saving_the_flag(tmp_path, skip_services):
+    home, _, stub, env = _world(tmp_path)
+    flags = ["--mode", "standalone", "--without-tailscale", "--without-yomitoku",
+             "--no-llm", "--no-recovery", "--defer-setup"]
+    if skip_services:
+        flags.append("--no-services")
+    preview = _run(env, None, "--dry-run", *flags)
+    assert preview.returncode == 0, preview.stdout + preview.stderr
+    assert "質問票の設定手順" in preview.stdout and not (home / ".mcs/config.json").exists()
+    output = _interactive_install(env, flags, b"1\n1\n").decode()
+    assert "続けて初期設定を始める" not in output
+    assert output.index("質問票の最後") < output.index("この内容で導入する")
+    assert output.index("setup init --sections") < output.index("オフで保存") < output.index("setup browser")
+    assert "setup survey install" in output
+    calls = _calls(stub)
+    assert not any("mcs_setup.py init" in c or "mcs_setup.py browser" in c for c in calls)
+    assert sum("mcs_setup.py services" in c for c in calls) == int(not skip_services)
+    saved = json.loads((home / ".mcs/config.json").read_text())["install_args"]
+    assert "--defer-setup" not in saved and "--no-services" not in saved
+
+
+def test_survey_install_flag_is_not_a_runtime_migration(tmp_path):
+    home, _, stub, env = _world(tmp_path, configured=True)
+    config = home / ".mcs/config.json"
+    config.write_text(json.dumps({"runtime_mode": "hermes", "mcs_login_id": "synthetic",
+                                  "notify_target": "off"}))
+    before = config.read_bytes()
+    result = _run(env, None, "--mode", "standalone", "--defer-setup")
+    assert result.returncode == 1 and "新規導入" in result.stderr
+    assert config.read_bytes() == before
+    assert not any(c.startswith(("brew install", "uv ", "git clone")) for c in _calls(stub))
+
+
 @pytest.mark.parametrize('existing', [False, True])
 def test_config_changed_before_first_lock_stops_before_software(tmp_path, existing):
     home, hermes_home, stub_root, env = _world(tmp_path)

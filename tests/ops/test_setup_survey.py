@@ -57,10 +57,12 @@ def test_first_install_answers_generate_only_selected_steps(config, capsys):
     assert result["next"] is None
     plan = result["plan"]
     assert not plan["before_update"] and not plan["deferred"]
-    assert plan["install_options"] == ["--mode", "standalone", "--with-tailscale", "--without-yomitoku"]
+    assert plan["install_options"] == ["--mode", "standalone", "--with-tailscale", "--without-yomitoku",
+                                       "--defer-setup"]
     assert plan["after"] == ["mcs setup init --sections team,ocr --set care_team_metadata=false",
                              "mcs setup guide backup"]
     assert "ログインする前" in "".join(plan["notes"])
+    assert "「参加メンバーの職種の取得」がオフ" in "".join(plan["notes"])
     assert not list(config.parent.iterdir())
 
 
@@ -71,8 +73,18 @@ def test_review_options_do_not_assume_consent(config, capsys):
         assert not plan["install_options"] and not plan["after"] and plan["notes"]
     plan = _json(capsys, "install", *_answers(rows, model="off", services="off", recovery="off", access="off"))["plan"]
     assert plan["install_options"] == ["--mode", "standalone", "--without-tailscale", "--no-llm",
-                                       "--without-yomitoku", "--no-services", "--no-recovery"]
+                                       "--without-yomitoku", "--no-services", "--no-recovery", "--defer-setup"]
     assert plan["after"] == ["mcs setup init --sections basic"]
+
+
+def test_undecided_install_option_withholds_commands_even_with_selected_settings(config, capsys, monkeypatch):
+    answers = [""] + ["1"] * 5 + ["2"] + ["1"] * 14
+    monkeypatch.setattr("builtins.input", Mock(side_effect=answers))
+    assert mcs_cli.main(["setup", "survey", "install"]) == 0
+    out = capsys.readouterr().out
+    assert "導入は保留" in out and "オフにする" in out
+    assert "sh scripts/mcs install" not in out and "mcs setup init" not in out
+    assert not config.exists()
 
 
 @pytest.mark.parametrize("mode", ["install", "update"])
@@ -98,6 +110,7 @@ def test_fixed_url_cannot_silently_enable_periodic_collection(config, capsys, mo
     assert mcs_cli.main(["setup", "survey", "install"]) == 0
     summary = capsys.readouterr().out.split("回答のまとめ")[-1]
     assert "導入は保留" in summary and "オンのまま使う" in summary
+    assert "sh scripts/mcs install" not in summary
     assert "mcs setup init" not in summary and "--mode" not in summary and not config.exists()
 
 
@@ -158,20 +171,32 @@ def test_interview_back_invalid_and_deferred(monkeypatch, capsys, config):
     out = capsys.readouterr().out
     assert "synthetic" not in out and "表示された番号" in out
     assert "mcs settings plan --set care_team_metadata=false" in out
+    assert "sh scripts/mcs install" not in out and "--defer-setup" not in out
     assert "mcs setup init" not in out and "保留した項目" in out
     assert config.read_text() == "{}"
 
 
 @pytest.mark.parametrize("width", [40, 80])
-def test_interactive_plan_keeps_the_entire_command_on_one_copyable_line(config, monkeypatch, capsys, width):
+@pytest.mark.parametrize("choices,options", [
+    (["1"] * 5, "--with-tailscale --without-yomitoku"),
+    (["2", "2", "1", "2", "2"], "--without-tailscale --no-llm --without-yomitoku --no-services --no-recovery"),
+])
+def test_interactive_plan_keeps_the_entire_command_on_one_copyable_line(config, monkeypatch, capsys, width,
+                                                                       choices, options):
     monkeypatch.setenv("COLUMNS", str(width))
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
-    monkeypatch.setattr("builtins.input", Mock(side_effect=["1"] * 5 + ["2"] * 14 + ["1", "1"]))
+    monkeypatch.setattr("builtins.input", Mock(side_effect=choices + ["2"] * 14 + ["1", "1"]))
     assert mcs_cli.main(["setup", "survey", "install"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert "  --mode standalone --with-tailscale --without-yomitoku" in lines
+    flags = "--mode standalone " + options + " --defer-setup"
+    preflight = "  sh scripts/mcs install --preflight " + flags
+    install = "  sh scripts/mcs install " + flags
+    assert [line for line in lines if "sh scripts/mcs install" in line] == [preflight, install]
+    first, second = lines.index(preflight), lines.index(install)
+    assert "本人が事前確認を承認" in "".join(lines[:first])
+    assert "事前確認が成功し、本人が導入を承認" in "".join(lines[first:second])
     sections = ",".join(setup_sections.SECTIONS)
-    assert f"  mcs setup init --sections {sections} --set care_team_metadata=false" in lines
+    assert f"  mcs setup init --sections {sections} --set care_team_metadata=false" in lines[second + 1:]
     assert not config.exists()
 
 

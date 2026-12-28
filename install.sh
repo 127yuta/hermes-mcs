@@ -55,6 +55,8 @@
 #   --no-llm            段階4を省略。llama.cpp 本体は段階1で導入します。
 #                       OpenAI 互換サーバーを別途 127.0.0.1:8080 で起動。
 #   --no-services       定期収集などの常駐サービスの登録を省略。
+#   --defer-setup       新規のMCS単独導入で初期設定を後回しにする（今回だけ）。
+#                       質問票の回答に沿って設定した後、MCSにログインします。
 #   --no-recovery       復旧ツールと更新監視の導入を省略。
 #                       ログ処理と旧ログの取り込みは省略しません。
 #   --recovery-python PATH
@@ -151,6 +153,7 @@ WITHOUT_YOMITOKU=0
 WITHOUT_TAILSCALE=0
 FORCE_REPO=0
 REPAIR_LLM=0
+DEFER_SETUP=0
 OTHER_OPTIONS=0
 ARG_HOME=""
 while [ $# -gt 0 ]; do
@@ -169,6 +172,7 @@ while [ $# -gt 0 ]; do
         --no-llm)      SKIP_LLM=1 ;;
         --no-plugin)   SKIP_PLUGIN=1 ;;
         --no-services) SKIP_SERVICES=1 ;;
+        --defer-setup) DEFER_SETUP=1 ;;
         --no-recovery) SKIP_RECOVERY=1 ;;
         --force-repo)  FORCE_REPO=1 ;;
         --repair-llm)  REPAIR_LLM=1 ;;
@@ -256,7 +260,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="e69a24478d2ae145cde75cde89780965b54053b4289febed9369e6dffe0f915e"
+INSTALL_RUNTIME_SHA256="d062446ba15881aff9706f2931161f0dde112e0aa84a669ca17ef3f18731f3dd"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -962,6 +966,10 @@ if [ "$MODE" = install ] && [ "$REPAIR_LLM" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [
     [ "$CONFIG_ABSENT" -eq 1 ] || RESUME_UNCONFIGURED=1
 fi
 DEFAULT_HERMES_HOME="$(abspath "$HOME")/.hermes"
+if [ "$DEFER_SETUP" -eq 1 ] && { [ "$RUNTIME_MODE" != standalone ] \
+        || [ "$CONFIG_CONFIGURED" -ne 0 ] || [ -n "${MCS_UPDATE_REINSTALL:-}" ]; }; then
+    die "--defer-setup はMCS単独の新規導入でのみ使えます。導入済みの場合は mcs update survey で設定を確認してください"
+fi
 ENV_HERMES_HOME="${HERMES_HOME:-}"
 if [ -n "$ARG_HOME" ]; then HERMES_HOME="$(abspath "$ARG_HOME")"
 else HERMES_HOME="$DEFAULT_HERMES_HOME"; fi
@@ -2050,12 +2058,15 @@ dry_run_plan() {
     fi
     plan_line "導入設定の記録" "$MCS_ROOT/config.json （更新計画の install_args に表示。旧記録は保持）"
     say "ソフトの準備後に確認すること"
+    if [ "$DEFER_SETUP" -eq 1 ]; then
+        plan_line "初期設定" "質問票の設定手順を先に実行します。初期設定やMCSログインは自動で始まりません"
+    fi
     plan_line "薬局の基本設定" "専用Chromeで共有MCSアカウントを確認。外部通知と外部AIはそれぞれ任意です"
     if [ "$WITH_TAILSCALE" -eq 1 ]; then
         plan_line "職員の登録" "管理者本人が同意した後に、組織のTailscale内だけの固定URLと管理者のパスキーを設定します"
         plan_line "" "新規の専用HTTPSでは証明書台帳に端末名とtailnetのDNS名が公開されます。Tailscaleの導入を省く場合は --without-tailscale"
     fi
-    plan_line "動作確認" "初期設定後に mcs setup postinstall で初回の収集などを確認します"
+    plan_line "動作確認" "初期設定と定期収集の登録後に mcs setup postinstall で初回の収集などを確認します"
 }
 
 if [ "$MODE" != install ]; then
@@ -2154,6 +2165,9 @@ if [ "$REPAIR_LLM" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
     if [ "$SKIP_RECOVERY" -eq 0 ]; then printf '  更新に失敗したときの復旧ツールも準備します。\n'; fi
     if [ "$CONFIG_CONFIGURED" -eq 0 ]; then
         printf '  初期設定では薬局の共有MCSアカウントを使用します。登録後の切り替えはできません。\n'
+        if [ "$DEFER_SETUP" -eq 1 ]; then
+            printf '  初期設定は後で行います。質問票の最後に表示された設定コマンドを手元に残してください。\n'
+        fi
         printf '  外部チャットへの通知と外部AIの利用はそれぞれ任意です。\n'
     fi
     printf '  1) この内容で導入する（推奨）\n  2) 今は中止する\n'

@@ -165,7 +165,7 @@ def _selected_next_steps(cfg, selection, result):
     if step := setup_wizard.selected_login_step(cfg):
         label, command = step
         print(f"  {label}\n    {command}")
-    print("  導入後の確認\n    mcs setup postinstall\n  機能別の手順\n    mcs setup guide")
+    print("  導入後の確認（定期収集を登録して起動した後）\n    mcs setup postinstall\n  機能別の手順\n    mcs setup guide")
     if not result and "guidance" in selection.sections and feature_enabled(cfg, "csdc"):
         setup_wizard.offer_sdc_enrollment(cfg)
     return result
