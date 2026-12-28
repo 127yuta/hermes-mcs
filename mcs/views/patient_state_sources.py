@@ -79,7 +79,8 @@ def _room(view, project, cfg):
             or len(result) != len(states["rows"]) or bool(evidence["unanalysed_posts"])}
 
 
-_COMPARISON = ("key", "item", "label", "subject", "state", "source_kind", "observed_day", "observed_from", "recorded_at")
+_COMPARISON = ("key", "item", "label", "subject", "subject_label", "state", "source_kind",
+               "observed_day", "observed_from", "recorded_at")
 
 
 def _project(row):
@@ -135,7 +136,7 @@ def _indexed_room(view, project, cfg, patient, link):
         sources[source["kind"], source["source_id"], item].append(key)
         ordered[item].append((day, key))
         if row["source_kind"] != "quoted":
-            unchecked[item, row["subject"]].append((not day, day, key))
+            unchecked[item, row["subject"]].append((not day, day, row["recorded_at"] or 0, key))
     room["index"] = _Index(MappingProxyType(rows), tuple(sorted(newest, reverse=True)), _ordered(sources),
                            _ordered(ordered), _ordered(unchecked, reverse=True), payload_hash(sorted(rows)))
     return room
@@ -148,14 +149,13 @@ def _page(indexes, links, limit, references, confirmed):
     for project, link, kind, ident, item in references:
         if project in indexes and links.get(project, 0) == link:
             selected.update(indexes[project].sources.get((kind, ident, item), ()))
-    if not selected.isdisjoint(confirmed):
-        # changes() checks for any undated or more recent unconfirmed report per subject and item.
-        for index in indexes.values():
-            for group in index.unchecked.values():
-                for _, _, key in group:
-                    if key not in confirmed:
-                        selected.add(key)
-                        break
+    # Keep a representative even when no confirmation exists for this item and subject.
+    for index in indexes.values():
+        for group in index.unchecked.values():
+            for *_, key in group:
+                if key not in confirmed:
+                    selected.add(key)
+                    break
 
     def adjacent(item, start, end):
         # Selected rows may move when a pharmacist supplies a more precise time. Their new

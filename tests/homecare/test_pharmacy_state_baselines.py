@@ -100,3 +100,13 @@ def test_continuous_report_must_fit_the_entire_care_period(db):
             world.write(group, "baseline", decision, dict(values, observations=subset), "合成の選択")
     world.write(group, "baseline", "reported", dict(values, observations=refs[1:]), "退院後の本人申告")
     assert world.read()["baselines"][0]["active"]
+
+
+@pytest.mark.parametrize("start,end", [("2026-01-02", "2026-01-03"), ("2026-01-01", "2026-01-02"), ("", "")])
+def test_selection_requires_matching_observation_periods(db, start, end):
+    world = baseline_world(db)
+    world.confirm(1, "2026-01-01T08:00", "8", starts_on="2026-01-01", ends_on="2026-01-03")
+    world.confirm(2, "2026-01-02T08:00", "8", starts_on=start, ends_on=end)
+    group, values = choice(world)
+    with pytest.raises(homecare_records.InvalidFields):
+        world.write(group, "baseline", "selected", values, "対象期間が異なる")

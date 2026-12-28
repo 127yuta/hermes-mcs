@@ -18,9 +18,13 @@ def applies(row, event):
     c = row.get("confirmation")
     if not c or event["kind"] not in _REASONS or not event.get("current") or event["status"] == "cancelled":
         return False
-    if c["starts_on"] and not c["starts_on"] <= event["day"] <= c["ends_on"]:
+    observed = moment(row)
+    end = event.get("ends_at") or ""
+    # Timed exceptions end exclusively. An untimed transition applies on its own date.
+    through = end[:10] if end[11:] > "00:00" else event["day"]
+    if c["starts_on"] and (through < c["starts_on"] or event["day"] > c["ends_on"]):
         return False
-    if not moment(row) or moment(row)[:10] > event["day"]:
+    if not observed or observed[:10] > through or end and observed >= end:
         return False
     if event["kind"] in ("discharge", "readmission", "move"):
         return row["item"] in ("medication", "assistance") and c["role"] not in ("unknown", "none")

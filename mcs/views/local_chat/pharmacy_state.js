@@ -352,10 +352,10 @@ function pharmacyStateReview(patientId, current, brief = null) {
     return box;
   }
   function changeRow(change, group, rows) {
-    const current = rows.get(change.current), usual = group.active?.scope;
+    const current = rows.get(change.current), usual = group?.active?.scope;
     const label = {changed: "変化", not_comparable: "比較不可", same: "同じ条件", no_baseline: "基準なし", unconfirmed: "未確認"};
     const describe = (row, link) => {
-      const c = row.confirmation;
+      const c = row.confirmation || {};
       return el("div", null, "previsit-lines", el("p", [stateWhen(row), stateSpeaker(row)].filter(Boolean).join("・")),
         el("p", [c.place, stateScenes[c.scene], c.condition, c.denominator, c.scale].filter(Boolean).join("・"), "hc-quiet"),
         link ? original(row) : null);
@@ -366,7 +366,7 @@ function pharmacyStateReview(patientId, current, brief = null) {
     const changed = change.comparison === "changed";
     const comparable = changed || change.comparison === "same";
     const summary = el("summary", null, "", el("span", null, "state-lines",
-      el("span", group.target + "　" + label[change.comparison]),
+      el("span", (group?.target || change.label) + "　" + label[change.comparison]),
       comparable ? el("span", "普段 " + left + " ／ 今回 " + right, "state-values") : null,
       el("span", [change.reason, change.delta].filter(Boolean).join("　"), changed ? "state-note" : "hc-quiet"),
       current ? el("span", [stateWhen(current), stateSpeaker(current)].filter(Boolean).join("・"), "hc-quiet") : null));
@@ -377,7 +377,7 @@ function pharmacyStateReview(patientId, current, brief = null) {
         current ? describe(current, !changed) : null,
         ...(change.undated || []).map(key => {
           const row = rows.get(key), c = row.confirmation;
-          return el("div", null, "", el("strong", (c.value || "値は未確認") + (c.unit || "")), describe(row, true));
+          return el("div", null, "", el("strong", (c?.value || "値は未確認") + (c?.unit || "")), describe(row, true));
         })));
     const detail = el("details", null, "hc-details", summary, columns);
     return changed && current ? el("div", null, "state-change", detail, original(current, "今回の原文を開く")) : detail;

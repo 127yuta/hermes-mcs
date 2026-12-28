@@ -66,7 +66,7 @@ class World:
         return self.write(row, "confirm", method, conditions(day, value, **scope))
 
 
-def life_change(world, kind, *, existing=None, status="confirmed", day="2026-01-04"):
+def life_change(world, kind, *, existing=None, status="confirmed", day="2026-01-04", starts_at="", ends_at=""):
     """One real L3 exception on the same patient's medication-carrying assignment."""
     import time
     import uuid
@@ -86,7 +86,7 @@ def life_change(world, kind, *, existing=None, status="confirmed", day="2026-01-
                                                   scene="daycare", role="carry", place="自宅", time_band="irregular",
                                                   source="合成の確認", supporter_kind="unknown"))
     return save("life-exception.save", dict(rule_id=world.rule["rule_id"], rule_version=world.rule["version"],
-                                            day=day, kind=kind, status=status, reason="合成の変更", starts_at="", ends_at=""))
+                                            day=day, kind=kind, status=status, reason="合成の変更", starts_at=starts_at, ends_at=ends_at))
 
 
 def home_case(world):
