@@ -752,7 +752,7 @@ def _receipt_policies(cfg):
     """Return valid semantic policies for stored quality receipts without probing credentials.
 
     Automatic selection can produce Jev or local receipts. Pausing that selection
-    must still let readers verify a prior local result without enabling either judge."""
+    must still let readers verify either result without enabling either judge."""
     import semantic_policy
     primary, errors = semantic_policy.semantic_config(cfg, key_present=True)
     if errors:
@@ -768,10 +768,19 @@ def _receipt_policies(cfg):
     local_policy, local_errors = semantic_policy.semantic_config(cfg, key_present=False)
     if local_errors or local_policy["judge"] == primary["judge"]:
         return [primary], []
+    policies = [primary, local_policy]
     if paused:
-        for key in ("mode", "project_ids", "daily_request_budget"):
-            local_policy[key] = primary[key]
-    return [primary, local_policy], []
+        # Shadow binds the judge selection rule as well as the actual judge.
+        # The explicit off mode names fixed Jev, while an automatic Jev PASS
+        # carries the pre-pause fingerprint. Canonical uses its approved rule.
+        if primary["fact_source"] == "shadow":
+            automatic_jev, jev_errors = semantic_policy.jev_scope_policy(cfg)
+            if not jev_errors and automatic_jev["candidate_fingerprint"] != primary["candidate_fingerprint"]:
+                policies.append(automatic_jev)
+        for policy in policies[1:]:
+            for key in ("mode", "project_ids", "daily_request_budget"):
+                policy[key] = primary[key]
+    return policies, []
 
 
 def _quality_schedule_key(cfg, assessment=None):

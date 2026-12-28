@@ -355,9 +355,23 @@ def test_pausing_automatic_local_judging_keeps_only_the_verified_overview(world,
     automatic, errors = semantic_policy.semantic_config(config, key_present=False)
     assert not errors and automatic['judge'] == 'local'
     assert state._quality_assessment(automatic) == state._quality_assessment_for_config(local)
-    paused = {**config, 'semantic': {'mode': 'off'}}
+    _check_paused_overview(path, config, local, monkeypatch)
+
+
+def test_pausing_automatic_jev_shadow_keeps_only_the_verified_overview(world, monkeypatch):
+    _, path, config = world
+    monkeypatch.setattr(semantic_jev, 'api_key', lambda *a, **kw: None)
+    automatic = {**config, 'semantic': {'fact_source': 'shadow'}}
+    # _complete_context builds the Jev PASS with a simulated key present.
+    _check_paused_overview(path, automatic, automatic, monkeypatch)
+
+
+def _check_paused_overview(path, config, prepared, monkeypatch):
+    import semantic_transport
+    original = config.get('semantic', {})
+    paused = {**config, 'semantic': {**original, 'mode': 'off'}}
     with closing(Ledger(str(path))) as db:
-        _complete_context(db, local)
+        _complete_context(db, prepared)
         # Supply the display fields omitted by the scheduling fixture.
         doc, meta = state._shown(db.db, 1)
         with db.db:
@@ -366,6 +380,8 @@ def test_pausing_automatic_local_judging_keeps_only_the_verified_overview(world,
                            {**meta, 'workday_id': 'synthetic'})
         rows = _quality_rows(db)
         monkeypatch.setattr(semantic_jev, 'api_key', lambda *a, **kw: pytest.fail('credential probe'))
+        monkeypatch.setattr(semantic_jev, 'live_client', lambda *a, **kw: pytest.fail('Jev call'))
+        monkeypatch.setattr(semantic_transport, 'llm_chat', lambda *a, **kw: pytest.fail('local call'))
 
         def coverage(cfg):
             snapshot = context._snapshot(db.db, 1, cfg, hydrate=False, route=_route(cfg))
@@ -377,35 +393,60 @@ def test_pausing_automatic_local_judging_keeps_only_the_verified_overview(world,
             assert checked['sources']['audited'] == 1
             assert context.context_view_input(db.db, 1, cfg=cfg) is not None
         for block in ({'mode': 'off', 'judge': 'jev'}, {'mode': 'assist', 'project_ids': [1]},
-                      {'mode': 'off', 'match_threshold': 0.93}, {'mode': 'off', 'judge': 'invalid'}):
-            changed = {**config, 'semantic': block}
+                      {'mode': 'off', 'match_threshold': 0.93}, {'mode': 'off', 'judge': 'invalid'},
+                      {'mode': 'off', 'fact_source': 'canonical'}):
+            changed = {**config, 'semantic': {**original, **block}}
             assert not coverage(changed)['summary']['current']
             assert context.context_view_input(db.db, 1, cfg=changed) is None
         with monkeypatch.context() as patch:
             patch.setattr(quality_identity, 'QA_VERSION', quality_identity.QA_VERSION + 1)
             assert not coverage(paused)['summary']['current']
+            assert context.context_view_input(db.db, 1, cfg=paused) is None
         assert _quality_rows(db) == rows
         with db.db:
             db.db.execute("UPDATE artifacts SET content='{}' WHERE kind=?", (state.QUALITY_PASS,))
         assert not coverage(paused)['summary']['current']
+        assert context.context_view_input(db.db, 1, cfg=paused) is None
 
 
 def test_paused_shadow_receipts_reconstruct_the_automatic_candidate_without_enabling_a_judge():
     block = {'fact_source': 'shadow'}
     automatic, errors = semantic_policy.semantic_config({'semantic': block}, key_present=False)
     assert not errors
+    keyed, errors = semantic_policy.semantic_config({'semantic': block}, key_present=True)
+    assert not errors
     paused = {'semantic': {**block, 'mode': 'off'}}
     policies, errors = state._receipt_policies(paused)
-    assert not errors and [policy['judge'] for policy in policies] == ['jev', 'local']
-    primary, local = policies
+    assert not errors and [policy['judge'] for policy in policies] == ['jev', 'local', 'jev']
+    primary, local, automatic_jev = policies
     assert state._quality_assessment(local) == state._quality_assessment(automatic)
+    assert state._quality_assessment(automatic_jev) == state._quality_assessment(keyed)
+    assert primary['candidate_fingerprint'] != keyed['candidate_fingerprint']
     assert all(not semantic_policy.judge_available(policy, True) for policy in policies)
-    assert local['project_ids'] == primary['project_ids'] and local['daily_request_budget'] == 0
+    assert all(policy['mode'] == 'off' and policy['project_ids'] == primary['project_ids']
+               and policy['daily_request_budget'] == 0 for policy in policies)
     pinned, errors = state._receipt_policies({'semantic': {**paused['semantic'], 'judge': 'local'}})
     assert not errors and len(pinned) == 1
     assert state._quality_assessment(pinned[0]) != state._quality_assessment(automatic)
+    pinned, errors = state._receipt_policies({'semantic': {**paused['semantic'], 'judge': 'jev'}})
+    assert not errors and len(pinned) == 1
+    assert state._quality_assessment(pinned[0]) != state._quality_assessment(keyed)
     invalid, errors = state._receipt_policies({'semantic': {'mode': 'off', 'fact_source': 'canonical'}})
     assert errors and not invalid
+
+
+@pytest.mark.parametrize('rule,judges', [({}, ['jev', 'local']), ({'mode': 'assist', 'project_ids': [1]}, ['jev'])])
+def test_paused_canonical_receipts_keep_only_the_approved_candidate(tmp_path, monkeypatch, rule, judges):
+    import mcs_util
+    from candidate_testkit import approved_config
+
+    monkeypatch.setattr(mcs_util, 'HOME', str(tmp_path))
+    cfg = approved_config({'semantic': {'fact_source': 'canonical', **rule}})
+    approved = cfg['semantic']['fact_source_evidence']['candidate_fingerprint']
+    paused = {'semantic': {**cfg['semantic'], 'mode': 'off'}}
+    policies, errors = state._receipt_policies(paused)
+    assert not errors and [policy['judge'] for policy in policies] == judges
+    assert all(policy['mode'] == 'off' and policy['candidate_fingerprint'] == approved for policy in policies)
 
 
 def test_local_judge_source_pass_descriptor_reconstructs(world):
