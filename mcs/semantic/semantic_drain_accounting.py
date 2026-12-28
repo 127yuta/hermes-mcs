@@ -233,22 +233,15 @@ def _free_hold(job, lane, status, diagnostics: dict,
             and used == 0 and not dispatched and not progressed)
 
 
-def _hold_waits_for_input(job, diagnostics: dict) -> bool:
-    """True when no retry of this process can lift a free hold: it waits on
-    an input change, or on a send only another process may make.
-
-    A pre-send cloud refusal qualifies only when every one of the pass was
-    proven a settled repeat, a parked hand-over, such a send or a send stop
-    that lasts for now (``unsent_settled``): a history read failure or an
-    owner's daily cap may clear without any input change.
+def _hold_explains_deferral(job, diagnostics: dict, *, include_transient=False) -> bool:
+    """Whether only input or member holds kept this job from completing.
 
     ``code`` keeps just the first cause, so for a multi-target job a later
-    target might wait on a resource without a code. Such a job qualifies
+    target might have hit a model deadline. Such a job qualifies
     only when the processor accounted for every target and each held one
-    carries a deterministic cause of its own (``held_target_codes``)."""
-    settled = diagnostics.get('unsent_settled')
-    if settled is False or (settled is None
-                            and diagnostics.get('code') in _UNSENT_CODES):
+    carries a qualifying cause of its own (``held_target_codes``)."""
+    codes = (*_INPUT_HOLD_CODES, *semantic_transport.MEMBER_HOLD_STAGES) if include_transient else _FREE_HOLD_CODES
+    if diagnostics.get('code') not in codes:
         return False
     targets = runtime.parse_payload(job).get('targets')
     if not isinstance(targets, list) or not targets:
@@ -257,7 +250,22 @@ def _hold_waits_for_input(job, diagnostics: dict) -> bool:
         return True
     held = diagnostics.get('held_target_codes')
     return (isinstance(held, dict) and bool(held)
-            and all(code in _FREE_HOLD_CODES for code in held.values()))
+            and all(code in codes for code in held.values()))
+
+
+def _hold_waits_for_input(job, diagnostics: dict) -> bool:
+    """True when no retry of this process can lift a free hold: it waits on
+    an input change, or on a send only another process may make.
+
+    A pre-send cloud refusal qualifies only when every one of the pass was
+    proven a settled repeat, a parked hand-over, such a send or a send stop
+    that lasts for now (``unsent_settled``): a history read failure or an
+    owner's daily cap may clear without any input change."""
+    settled = diagnostics.get('unsent_settled')
+    if settled is False or (settled is None
+                            and diagnostics.get('code') in _UNSENT_CODES):
+        return False
+    return _hold_explains_deferral(job, diagnostics)
 
 
 def _input_hold_recordable(diagnostics: dict) -> bool:

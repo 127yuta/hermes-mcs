@@ -751,20 +751,36 @@ def _quality_assessment_for_config(cfg):
 def _receipt_policies(cfg):
     """Return valid semantic policies for stored quality receipts without probing credentials.
 
-    When both ``semantic.judge`` and ``semantic.mode`` are omitted, an install with a Jev key
-    resolves ``jev`` while an install without one defaults to ``local`` (LP6). Both receipts
-    are verified against the same cryptographic integrity checks without probing keys on reads."""
+    Automatic selection can produce Jev or local receipts. Pausing that selection
+    must still let readers verify either result without enabling either judge."""
     import semantic_policy
     primary, errors = semantic_policy.semantic_config(cfg, key_present=True)
     if errors:
         return [], errors
-    block = cfg.get("semantic") if isinstance(cfg, dict) else None
-    if isinstance(block, dict) and ("judge" in block or "mode" in block):
+    block = cfg.get("semantic", {})
+    paused = block.get("mode") == "off"
+    if "judge" in block or ("mode" in block and not paused):
         return [primary], []
+    if paused:
+        # Reconstruct the actual automatic policy, including its candidate
+        # fingerprint. Pinning judge=local would identify a different candidate.
+        cfg = {**cfg, "semantic": {k: v for k, v in block.items() if k != "mode"}}
     local_policy, local_errors = semantic_policy.semantic_config(cfg, key_present=False)
     if local_errors or local_policy["judge"] == primary["judge"]:
         return [primary], []
-    return [primary, local_policy], []
+    policies = [primary, local_policy]
+    if paused:
+        # Shadow binds the judge selection rule as well as the actual judge.
+        # The explicit off mode names fixed Jev, while an automatic Jev PASS
+        # carries the pre-pause fingerprint. Canonical uses its approved rule.
+        if primary["fact_source"] == "shadow":
+            automatic_jev, jev_errors = semantic_policy.jev_scope_policy(cfg)
+            if not jev_errors and automatic_jev["candidate_fingerprint"] != primary["candidate_fingerprint"]:
+                policies.append(automatic_jev)
+        for policy in policies[1:]:
+            for key in ("mode", "project_ids", "daily_request_budget"):
+                policy[key] = primary[key]
+    return policies, []
 
 
 def _quality_schedule_key(cfg, assessment=None):

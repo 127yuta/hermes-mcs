@@ -9,14 +9,29 @@ import re
 
 import cloud_policy as policy
 import mcs_util
+from provider_settings import local_judge_selected
+
+
+def semantic_explicitly_off(cfg):
+    """Check the operator's stop without consulting credentials or runtime state."""
+    block = cfg.get("semantic") if isinstance(cfg, dict) else None
+    return isinstance(block, dict) and block.get("mode") == "off"
+
+
+def semantic_judge_condition(cfg):
+    """Name the unpinned judge without inspecting this installation's Jev key."""
+    block = cfg.get("semantic", {}) if isinstance(cfg, dict) else None
+    if isinstance(block, dict) and "judge" not in block and "mode" not in block:
+        return "semantic_judge_depends_on_jev_key"
+    return None
 
 
 def _backlog_setting_blockers(settings, route, cfg):
     """Report settings-only blockers, without claiming accounting or key availability.
 
     ``cfg``, the whole config, tells an owner's stop from an omitted end that resolved
-    settings close for missing caps, and names a semantic.judge=local that keeps semantic
-    work local."""
+    settings close for missing caps. An explicit semantic stop and a fixed local
+    judge both prevent cloud processing."""
     key = "semantic_backlog_until" if route == "semantic_backlog" else "reextract_backlog_until"
     block = cfg.get("cloud_llm") if isinstance(cfg, dict) else None
     configured = isinstance(block, dict) and key in block
@@ -29,11 +44,24 @@ def _backlog_setting_blockers(settings, route, cfg):
         # An omitted end is open by default, closed only without spending caps.
         ("window_ended" if configured else "spending_caps_missing", not window(settings)),
         ("project_scope_empty", settings["project_ids"] == []),
-        ("semantic_judge_local", route == "semantic_backlog" and policy.semantic_kept_local(cfg))) if blocked]
+        ("semantic_off", route == "semantic_backlog" and semantic_explicitly_off(cfg)),
+        ("semantic_judge_local", route == "semantic_backlog" and isinstance(cfg, dict)
+         and local_judge_selected(cfg.get("semantic")))) if blocked]
     reason = policy.setting_block_reason(settings)
     if reason:
         reasons.append(reason)
     return reasons
+
+
+def backlog_diagnostics(settings, cfg):
+    """Keep a key-dependent default separate from definite settings blockers."""
+    semantic = _backlog_setting_blockers(settings, "semantic_backlog", cfg)
+    report = {"reextract_backlog_blockers": _backlog_setting_blockers(settings, "reextract", cfg),
+              "semantic_backlog_blockers": semantic}
+    condition = semantic_judge_condition(cfg)
+    if condition and not semantic and policy.backlog_until(settings, "semantic_backlog_until") is not None:
+        report["semantic_backlog_condition"] = condition
+    return report
 
 
 _BUDGET_KEYS = {"daily_usd": "daily_cost_limit_usd", "monthly_usd": "monthly_cost_limit_usd"}
@@ -241,7 +269,6 @@ def budget_command(args):
                       "period_start": settings["window_start"], "until": settings["until"],
                       **{key: policy.backlog_until(settings, key) for key in policy.BACKLOG_KEYS},
                       "provider_budgets": settings["provider_budgets"],
-                      "reextract_backlog_blockers": _backlog_setting_blockers(blocker_settings, "reextract", cfg),
-                      "semantic_backlog_blockers": _backlog_setting_blockers(blocker_settings, "semantic_backlog", cfg),
+                      **backlog_diagnostics(blocker_settings, cfg),
                       "saved": bool(changes), **_limit_audit(cfg, history)}, ensure_ascii=False))
     return 0

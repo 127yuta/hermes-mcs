@@ -159,6 +159,74 @@ def test_plan_is_readonly_keyless_and_outputs_only_estimates(world):
     assert "message_id" not in raw and "project_id" not in raw and str(root) not in raw
 
 
+def test_semantic_estimate_distinguishes_a_local_skip_from_an_empty_scan(world, monkeypatch):
+    import semantic_policy
+
+    root, _, config = world
+    config["cloud_llm"].update(routes=["semantic_backlog"], provider="anthropic", provider_budgets={
+        "anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}})
+    reads = []
+
+    def key_present(cfg, root):
+        reads.append(root)
+        return len(reads) > 1
+
+    monkeypatch.setattr(semantic_policy, "runtime_key_present", key_present)
+    condition = "semantic_judge_depends_on_jev_key"
+    for basis in (condition, "two_calls_per_pending_job_before_cache_repairs_and_thread_context"):
+        report = cli.observe(config, root=str(root))
+        assert report["semantic_backlog_blockers"] == []
+        assert report["semantic_backlog_condition"] == condition
+        item = report["routes"]["semantic_backlog"]
+        assert item["targets"] == item["requests_estimate"] == 0
+        assert item["estimate_basis"] == basis
+    config["semantic"] = {"judge": "local"}
+    pinned = cli.observe(config, root=str(root))
+    assert pinned["semantic_backlog_blockers"] == ["semantic_judge_local"]
+    assert "semantic_backlog_condition" not in pinned
+    assert pinned["routes"]["semantic_backlog"]["estimate_basis"] == "semantic_judge_local"
+    assert reads == [str(root), str(root)]
+
+
+@pytest.mark.parametrize("action", ["plan", "estimate"])
+def test_explicit_semantic_stop_skips_pending_jobs_and_names_the_reason(world, monkeypatch, capsys, action):
+    root, path, config = world
+    config["cloud_llm"].update(routes=["semantic_backlog"], provider="anthropic", provider_budgets={
+        "anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}})
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: name == "anthropic")
+
+    def show(mode):
+        config["semantic"] = {"mode": mode, "project_ids": [1]}
+        (root / "config.json").write_text(json.dumps(config))
+        assert mcs_setup.main(["cloud-llm", action]) == 0
+        return _cloud_json(capsys)
+
+    measured = "two_calls_per_pending_job_before_cache_repairs_and_thread_context"
+    empty = show("assist")["routes"]["semantic_backlog"]
+    assert empty["targets"] == 0 and empty["estimate_basis"] == measured
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state) "
+                   "VALUES('semantic',1,1,'{}','pending')")
+    before = path.read_bytes()
+    active = show("assist")
+    item = active["routes"]["semantic_backlog"]
+    assert item["targets"] == 1 and item["requests_estimate"] == 2 and item["estimate_basis"] == measured
+    assert active["send_decision"] == "eligible" and active["semantic_backlog_blockers"] == []
+
+    monkeypatch.setattr(cloud_policy, "history_target_ready", lambda *_: pytest.fail("stopped job inspected"))
+    stopped = show("off")
+    item = stopped["routes"]["semantic_backlog"]
+    assert item["targets"] == item["requests_estimate"] == item["input_chars"] == 0
+    assert Decimal(item["estimated_cost_high_usd"]) == 0 and item["estimate_basis"] == "semantic_off"
+    assert stopped["semantic_backlog_blockers"] == ["semantic_off"]
+    assert "semantic_backlog_condition" not in stopped and stopped["send_decision"] == "no_targets"
+    config["cloud_llm"]["routes"].append("patient_context")
+    mixed = show("off")
+    assert mixed["routes"]["semantic_backlog"] == item
+    assert mixed["routes"]["patient_context"]["targets"] == 1 and mixed["send_decision"] == "eligible"
+    assert path.read_bytes() == before
+
+
 def test_recent_target_is_excluded_from_background_estimate(world):
     root, path, config = world
     with closing(Ledger(str(path))) as db, db.db:
@@ -998,6 +1066,10 @@ def test_route_estimate_rechecks_the_reader_after_the_last_source_match(world, m
         return result
 
     monkeypatch.setattr(context, "pending_estimate", limit_next_read)
+    # Without an external judge this installation must not scan semantic jobs.
+    local = cli.observe(config, root=str(root))
+    assert local["section_reasons"]["routes"] == "observation_budget_exceeded"
+    config["semantic"] = {"judge": "jev"}
     later = cli.observe(config, root=str(root))
     assert later["section_reasons"]["routes"] == "value_too_large"
 

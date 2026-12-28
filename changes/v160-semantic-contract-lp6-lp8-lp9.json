@@ -1,11 +1,12 @@
 {
   "category": "changed",
-  "title": "意味解析の指紋分離・Jevキー不在時のローカル既定化・分岐集約と文言整理",
-  "summary": "Jevキーがない新規構成で意味解析の判定器が既定でローカル実行になり、評価承認用と実行時再利用用の指紋を分離してshadow配線変更時の不要な再評価を抑えます。未使用定数2件の撤去、canonical/shadow重複分岐の集約、ローカル基本の文言整理も実施しました。",
-  "upgrade": "MEANING_CONTRACT_VERSION が4から5になります。fact_source=canonical で承認済みの環境は承認を更新するまで意味解析が停止し、shadow 環境は保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。fact_source=legacy の環境では追加操作は不要です。Jevキーがない新規構成（semantic.mode・semantic.judge 省略時）は既定で semantic.judge=local となり、外部Jevキーがある環境や明示設定は従来の判定器を維持します。",
+  "title": "意味解析の承認と保存済みの結果を判定先に合わせて照合",
+  "summary": "意味解析の動作モードと判定先をどちらも指定していない場合は、Jev キーがなければローカル、あれば Jev で判定します。この自動選択と、ローカルまたは Jev に固定した設定の間で、評価の承認を使い回さないようにしました。自動選択のままキーを登録すると、次の処理から判定先が Jev に変わります。",
+  "upgrade": "判定条件の版（MEANING_CONTRACT_VERSION）は v1.5.2 の4から6に変わります。開発版の5も含め、fact_source=canonical の環境では、現行の候補を再評価し、承認を更新するまで意味解析が停止します。shadow では以前の結果や品質確認の合格記録を現行のものとして再利用しません。legacy では追加操作は不要です。",
   "details": [
     "semantic_candidate に evaluation_fingerprint（評価・昇格承認用、candidate_fingerprint の互換実体）と runtime_meaning_fingerprint（実行時再利用用）を分離し、再利用件数（reused_count）と再評価必要件数（reeval_required_count）を分離記録できるようにした（#899）。",
-    "未使用定数 attachment_inference._CHECKPOINT_SCHEMA と extract_llm_prompts.FEWSHOT_SELECTION_VERSION を削除し、MEANING_CONTRACT_VERSION を5へ更新した（#1407, #1408）。",
+    "判定先を選ぶ規則を評価の対象に加えました。観測記録を取り込むときも実行時と同じモデルを照合し、結果と配信記録を一つの判定条件で確かめます。",
+    "使っていない定数 attachment_inference._CHECKPOINT_SCHEMA と extract_llm_prompts.FEWSHOT_SELECTION_VERSION を削除しました（#1407、#1408）。",
     "semantic_policy で Jev キー不在・mode 省略時の既定判定器を local とし、外部Jev送信可否（external_jev_send_allowed）とローカル可否（local_judge_available）を各1か所に統一して障害時の外部強制切替を防止した（#851 LP6）。",
     "semantic_fact_stages / semantic_job_audit / semantic_job_summary / semantic_job_assessment の canonical / shadow 重複分岐を semantic_publication の共通ヘルパーへ集約し、setup_wizard と文書群の残存クラウド・Jev前提表記をローカル基本へ整理した（#851 LP8/LP9）。"
   ],
@@ -15,6 +16,7 @@
     "#1408",
     "#851",
     "mcs/semantic/semantic_candidate.py",
+    "mcs/semantic/eval/semantic_snapshot_observations.py",
     "mcs/semantic/semantic_policy.py",
     "mcs/semantic/semantic_reprocess.py",
     "mcs/semantic/semantic_publication.py",

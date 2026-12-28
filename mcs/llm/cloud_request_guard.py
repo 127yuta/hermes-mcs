@@ -17,14 +17,14 @@ from anthropic_client import AnthropicError
 from cloud_usage_accounting import (
     KINDS, PROFILE_MAX_TOKENS, PROVIDERS, model_provider, _accounting_snapshot,
     _bound_rows_by_kind, _confirmed_account_rejection, _matching_bound_rows, _price_definition,
-    _receipt_meta, _reserve_valid, _settled, profile_contract_valid, reservation_evidence_batch)
+    _receipt_binding, _receipt_meta, _reserve_valid, _settled, profile_contract_valid, reservation_evidence_batch)
 import cloud_usage_record
 from cloud_usage_record import (SUPERSEDE_ROUTES, SUPERSEDED_LOCAL, _ENDED_DISPOSITIONS, _INLINE_DISPOSITIONS,
                                _resendable_failure, _superseded_local_ended)
 import cloud_usage_tally
 from ledger_cloud_usage_guard import CLOUD_USAGE_UNIT_KEY_SQL
 from llm_retry import CLOUD_MAX_ATTEMPTS, http_error
-from mcs_util import loads_dict, payload_hash, strict_json, valid_hash
+from mcs_util import canonical, loads_dict, payload_hash, strict_json, valid_hash
 
 
 # LP4's shared three-way ending for a cloud-owned unit. ``defer`` waits for a
@@ -166,6 +166,12 @@ def owns_unit_request(db, *, route, project_id, unit_key):
     return _owns_unfinished_request(db, rows)
 
 
+def _valid_member_identity(identity, target_id):
+    return (type(identity) is tuple and len(identity) == 3
+            and type(identity[0]) is int and identity[0] > 0 and identity[0] == target_id
+            and valid_hash(identity[1]) and identity[2] in ('facts', 'summary'))
+
+
 def owns_member_request(db, *, route, project_id, target_id, identity=None):
     """Whether an unresolved reservation forbids member `target_id`'s local
     path — three verdicts, not strict equality. A candidate row already binds
@@ -196,12 +202,7 @@ def owns_member_request(db, *, route, project_id, target_id, identity=None):
     is ended by its one bound ``superseded_local`` disposition owns nothing,
     whatever its identity: local work already replaced it and it is never
     sent or adopted again."""
-    if identity is not None and not (
-            type(identity) is tuple and len(identity) == 3
-            and type(identity[0]) is int and identity[0] > 0 and identity[0] == target_id
-            and isinstance(identity[1], str)
-            and re.fullmatch(r'[0-9a-f]{64}', identity[1]) is not None
-            and identity[2] in ('facts', 'summary')):
+    if identity is not None and not _valid_member_identity(identity, target_id):
         return True
     return any(_owns_member_row(db, row, identity)
                for row in _member_reservation_rows(db, route=route, project_id=project_id, target_id=target_id))
@@ -499,24 +500,36 @@ def _verified_reservations(ledger, *, route, project_id, message_id, unit_key):
 
 
 def unbound_member_history(ledger, *, route, project_id, message_id, unit_key, target_id,
-                           identity=None):
+                           identity=None, local_generation=None):
     """Prove member `target_id` holds no paid unit on `route`: inside one
     accounting snapshot the fiscal tally is valid, the unit's whole
     reservation/result history verifies, and no reservation provably binds
     the member. A tainted or ambiguous history proves nothing — it never
     releases the member to a local path. `identity` scopes the ownership
     verdict to the current request's verified unit tuple; the history and
-    tally checks are unchanged and run regardless."""
+    tally checks are unchanged and run regardless. Only a local judge may
+    also leave behind a phase whose older answers were all discarded on
+    a proven scope change. Their original dispositions still guard sends."""
     try:
         with _accounting_snapshot(ledger.db):
             if cloud_usage_tally._tally(ledger).invalid:
                 return False
             _verified_reservations(ledger, route=route, project_id=project_id,
                                    message_id=message_id, unit_key=unit_key)
-            return not owns_member_request(ledger.db, route=route,
-                                           project_id=project_id, target_id=target_id,
-                                           identity=identity)
-    except (AnthropicError, sqlite3.Error):
+            if not owns_member_request(ledger.db, route=route, project_id=project_id,
+                                       target_id=target_id, identity=identity):
+                return True
+            if (route != 'semantic_backlog' or local_generation is None
+                    or not _valid_member_identity(identity, target_id)):
+                return False
+            import cloud_policy
+            if cloud_policy.stopped(ledger):
+                return False
+            generations = _verified_generations(
+                ledger, project_id=project_id, thread_root=message_id, unit_key=unit_key,
+                identity=identity, generation=local_generation, discarded_only=True)
+            return bool(generations and generations[0] and not generations[1])
+    except (AnthropicError, InvalidOperation, ValueError, TypeError, KeyError, OverflowError, sqlite3.Error):
         return False
 
 
@@ -1112,8 +1125,52 @@ def _end_member_facts_tx(ledger, candidate, *, terminal, now):
              for reservation, reason in remaining])
 
 
+def _verified_generations(ledger, *, project_id, thread_root, unit_key, identity, generation, now=None,
+                          discarded_only=False):
+    """Return (previous reservations, has current work) or None on any unresolved older request.
+
+    Check the entire phase in one snapshot. The read-only discarded phase
+    check never uses expiry or authorizes writing a second disposition.
+    A different provider or exclusion list does not change the historical receipt.
+    """
+    db = ledger.db
+    prefix = _current_job_prefix(db, unit_key)
+    if prefix is None or identity is None or not valid_hash(generation):
+        return None
+    previous, current = [], False
+    for row in _member_reservation_rows(db, route='semantic_backlog', project_id=project_id,
+                                        target_id=identity[0]):
+        if not _owns_member_row(db, row, identity):
+            continue
+        reservation = _receipt_meta(row['meta'])
+        _reserve_valid(reservation, row)
+        if (_semantic_financial_identity(reservation) != identity
+                or reservation.get('route') != 'semantic_backlog'
+                or not _in_job(reservation, prefix)
+                or reservation['owner'].get('semantic_thread_root') != thread_root):
+            return None
+        old = reservation['owner']['semantic_generation']
+        if old == generation:
+            current = True
+            continue
+        proof = _settled_result_proof(ledger, row, discarded_scope=discarded_only)
+        if not valid_hash(old) or proof is None:
+            return None
+        result, settled, model = proof
+        if discarded_only:
+            if not settled or cloud_usage_record._confirmed_rejection(result, settled, model):
+                return None
+        elif result.get('disposition') or not settled and (
+                result.get('usage') is not None or not result.get('error_kind')
+                or result.get('answer_text_sha256_v1') is not None or not _result_stale(row, reservation, now)):
+            return None
+        previous.append(reservation)
+    return previous, current
+
+
 def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, request_factory, now=None,
-                       ended=None, local_admits=None, cloud_lost=False, restart_member=False):
+                       ended=None, local_admits=None, cloud_lost=False, restart_member=False,
+                       guard_previous_generations=False):
     """Record this unit key's verified paid requests as replaced by local work, in the caller's transaction.
 
     Appends one ``superseded_local`` disposition per replaced reservation and returns their
@@ -1146,6 +1203,8 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
     if (route not in SUPERSEDE_ROUTES
             or route not in ('patient_context', 'reextract') and message_id is None):
         raise ValueError('cloud_supersede_route_invalid')
+    if guard_previous_generations and (route != 'semantic_backlog' or local_admits is None):
+        raise ValueError('cloud_supersede_scope_invalid')
     if restart_member and (route != 'semantic_backlog' or ended is None or local_admits is None):
         raise ValueError('cloud_supersede_scope_invalid')
     with _accounting_snapshot(ledger.db):
@@ -1153,6 +1212,16 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
                                      message_id=message_id, unit_key=unit_key):
             return []
         candidate, body = request_factory()
+        previous = []
+        if guard_previous_generations:
+            owner = candidate['owner']
+            generations = _verified_generations(
+                ledger, project_id=project_id, thread_root=owner.get('semantic_thread_root'),
+                unit_key=unit_key, identity=_semantic_financial_identity(candidate),
+                generation=owner.get('semantic_generation'), now=now)
+            if not generations or not generations[1]:
+                return []
+            previous = generations[0]
         stopped = route == 'semantic_backlog' and local_admits is not None and _account_stopped(ledger, candidate)
         # A terminal stop may end a request the send path would send again after a resume,
         # so it applies only to work local takes over; otherwise the ordinary rules judge.
@@ -1164,6 +1233,13 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
                                     account_stopped=account_stopped, cloud_lost=terminal_loss,
                                     **({'already_ended': earlier} if earlier is not None else {}))
             terminal = account_stopped or terminal_loss
+            # Retire prior results together with a proven current refusal, never instead
+            # of one. A live current answer still has precedence over local work.
+            if previous:
+                old_ids = {r['reservation_id'] for r in previous}
+                if not any(r['reservation_id'] not in old_ids for r in targets):
+                    continue
+                targets = previous + targets
             # The whole member first; a member that cannot be ended whole leaves no row, and
             # its request is then judged alone.
             for whole_member in ((True, False) if restart_member and (targets or earlier) else (False,)):
@@ -1179,7 +1255,7 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
                     if whole_member:
                         siblings = _end_member_facts_tx(ledger, candidate, terminal=terminal, now=now)
                     admitted = siblings is not None and (
-                        not (terminal or siblings[0]) or local_admits is None or local_admits() is True)
+                        not (terminal or siblings[0] or previous) or local_admits is None or local_admits() is True)
                 except BaseException:
                     ledger.db.execute('ROLLBACK TO cloud_supersede_local')
                     ledger.db.execute('RELEASE cloud_supersede_local')
@@ -1195,11 +1271,11 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
                 return written + siblings[1]
 
 
-def _settled_result_proof(ledger, row):
+def _settled_result_proof(ledger, row, *, discarded_scope=False):
     """The reservation's one settled result as accounting reads it, or None.
 
-    Proof is exact: a single result row bound to a single reservation row, no disposition
-    naming it, every receipt readable. Anything missing, repeated or unreadable is not
+    Proof is exact: one result bound to one reservation and either no disposition
+    or the one required scope discard. Anything missing, repeated or unreadable is not
     proof of anything, so the callers then keep the row as evidence of possible paid work."""
     try:
         reservation = _receipt_meta(row['meta'])
@@ -1207,13 +1283,58 @@ def _settled_result_proof(ledger, row):
         rid = reservation['reservation_id']
         bound = _bound_rows_by_kind(ledger, (KINDS[1], KINDS[0], 'cloud_usage_disposition'), rid)
         results = bound[KINDS[1]]
-        if len(results) != 1 or len(bound[KINDS[0]]) != 1 or bound['cloud_usage_disposition']:
+        if len(results) != 1 or len(bound[KINDS[0]]) != 1:
             return None
         result = _receipt_meta(results[0]['meta'])
+        if discarded_scope:
+            discard, = bound['cloud_usage_disposition']
+            binding = _receipt_binding(reservation)
+            # Compare JSON types too: e.g. a boolean cannot identify message 1.
+            if (canonical(_receipt_meta(discard['meta'])) != canonical({**binding, 'disposition': 'discarded_scope'})
+                    or canonical(_receipt_binding(result)) != canonical(binding)
+                    or any(discard[key] != row[key] for key in ('project_id', 'message_id', 'model'))
+                    or result.get('disposition', 'discarded_scope') != 'discarded_scope'):
+                return None
+        elif bound['cloud_usage_disposition']:
+            return None
         _, settled = _settled(reservation, maximum, [(result, results[0])])
         return result, settled, row['model']
     except (AnthropicError, InvalidOperation, ValueError, TypeError, KeyError, OverflowError):
         return None
+
+
+def supersede_previous_generation(ledger, *, project_id, thread_root, unit_key, identity,
+                                  generation, local_admits):
+    """Hand a local judge one member phase before it reads any cached cloud parts.
+
+    A current-generation request still gets ordinary recovery, even among older
+    requests. A recorded failure without usage keeps its entire reservation;
+    local work can replace it after the ordinary wait. A missing result always
+    holds. We neither reuse answers nor send again, so a changed provider or
+    exclusion list does not invalidate the historical reservation/result pair.
+    """
+    db = ledger.db
+    if db.in_transaction:
+        return False
+    try:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            generations = _verified_generations(ledger, project_id=project_id, thread_root=thread_root,
+                                                unit_key=unit_key, identity=identity, generation=generation)
+            if not generations:
+                return False
+            previous, current = generations
+            if current or not previous:
+                return False
+            for reservation in previous:
+                cloud_usage_record.record_disposition_tx(ledger, reservation, SUPERSEDED_LOCAL)
+            # Recheck the job, source, accounting and persisted part provenance
+            # with these dispositions visible. Refusal rolls back the entire phase.
+            if local_admits() is not True:
+                raise ValueError('cloud_local_restart_refused')
+        return True
+    except (AnthropicError, InvalidOperation, ValueError, TypeError, KeyError, OverflowError, sqlite3.Error):
+        return False
 
 
 def _proven_unsent(proof):

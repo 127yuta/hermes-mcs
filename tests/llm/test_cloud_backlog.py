@@ -159,7 +159,7 @@ def test_worker_alternates_cloud_only_units_without_local_calls(
     monkeypatch.setattr(extract_llm_resident, '_context_memory_available', extract_llm._context_memory_available)
     monkeypatch.setattr(writer_lock, "updater_state", lambda: (False, 1))
     monkeypatch.setattr(ledger, "Ledger", lambda *a: SimpleNamespace(close=lambda: None))
-    cfg = {"cloud_llm": {"mode": "on", "project_ids": [1]}}
+    cfg = {"semantic": {"judge": "jev"}, "cloud_llm": {"mode": "on", "project_ids": [1]}}
     monkeypatch.setattr(mcs_util, "load_config", lambda: cfg)
     monkeypatch.setattr(extract_llm.cloud_policy, "global_block_reason", lambda *a, **kw: None)
     monkeypatch.setattr(extract_llm.cloud_policy, "budget_block_reason", lambda *a, **kw: None)
@@ -251,7 +251,7 @@ def test_semantic_recheck_after_lock_wait_skips_stale_work(tmp_path, monkeypatch
     monkeypatch.setattr(ledger, "Ledger",
                         lambda *a: SimpleNamespace(close=lambda: closed_ledger.append(True)))
     monkeypatch.setattr(mcs_util, "load_config",
-                        lambda: {"cloud_llm": {"mode": "on", "project_ids": [1]}})
+                        lambda: {"semantic": {"judge": "jev"}, "cloud_llm": {"mode": "on", "project_ids": [1]}})
     monkeypatch.setattr(extract_llm.cloud_policy, "global_block_reason", lambda *a, **kw: None)
     monkeypatch.setattr(extract_llm.cloud_policy, "budget_block_reason", lambda *a, **kw: None)
     monkeypatch.setattr(extract_llm, "legacy_admissions", lambda *a: None)
@@ -888,7 +888,8 @@ def test_worker_runs_only_semantic_when_only_its_window_is_open(carry_worker, mo
     import mcs_util
     import semantic_drain
     state, _ = carry_worker
-    cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "provider": "anthropic",
+    cfg = {"semantic": {"judge": "jev"},
+           "cloud_llm": {"mode": "on", "project_ids": [1], "provider": "anthropic",
         "semantic_backlog_until": "2999-01-01T00:00:00+09:00", "reextract_backlog_until": None,
         "daily_cost_limit_usd": 30, "monthly_cost_limit_usd": 300,
         "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}}
@@ -903,6 +904,7 @@ def test_worker_runs_only_semantic_when_only_its_window_is_open(carry_worker, mo
         return {"done": 1}
 
     monkeypatch.setattr(semantic_drain, "run_due", semantic)
+    monkeypatch.setattr(backlog.time, "sleep", lambda delay: pytest.fail("the open semantic turn must not idle"))
     backlog.worker(991)
     assert state.events == ["semantic"] and state.closed
 

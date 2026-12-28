@@ -93,8 +93,8 @@ RETIRE_PROGRESS_KINDS = tuple(sorted(LOCAL_MODEL_GATED_KINDS | {
     KIND_COVERAGE, KIND_REPAIR, KIND_SUMMARY_FORMAT_REPAIR}))
 
 MODES = ("off", "shadow", "assist", "enforce")
-# Judge implementations for the Jev-shaped checks. ``jev`` is the TypeSafe
-# external API; ``local`` is the opt-in local LLM evaluator (LP7).
+# Judge implementations for the Jev-shaped checks. TypeSafe's Jev is external.
+# With no explicit judge, mode or Jev key, default_judge selects the local LLM.
 JUDGES = ("jev", "local")
 # Which extraction path produces the fact set consumed downstream.
 # "legacy" keeps the v1 extractor authoritative; "shadow" runs the
@@ -296,18 +296,19 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
         except (ValueError, OverflowError):
             errors.append("config: semantic_until_invalid")
     if fact_source == "canonical":
-        from semantic_candidate import promotion_problem, token, approval_matches
+        from semantic_candidate import approved_fingerprints
         evidence = block.get("fact_source_evidence")
         out["fact_source_evidence"] = evidence
         out["fact_source_approval"] = block.get("fact_source_approval")
         try:
-            problem = promotion_problem(cfg, evidence)
-            if (problem or gate != token(cfg, evidence)
-                    or not approval_matches(cfg, evidence, out["fact_source_approval"])):
+            fingerprints = approved_fingerprints(cfg, evidence, gate, out["fact_source_approval"])
+            if fingerprints is None:
                 errors.append("config: semantic_fact_source_evidence_mismatch")
+            elif not errors:
+                out["candidate_fingerprint"], out["runtime_meaning_fingerprint"] = fingerprints
         except (ValueError, TypeError, KeyError, OSError, AttributeError):
             errors.append("config: semantic_fact_source_evidence_invalid")
-    if not errors and fact_source != 'legacy':
+    elif not errors and fact_source == 'shadow':
         from semantic_candidate import evaluation_fingerprint, runtime_meaning_fingerprint
         out['candidate_fingerprint'] = evaluation_fingerprint(cfg)
         out['runtime_meaning_fingerprint'] = runtime_meaning_fingerprint(cfg)
@@ -397,6 +398,24 @@ def jev_scope_policy(cfg: dict) -> tuple[dict, list]:
     # Records made with or without the key, and their later credential-free
     # verification, then reach the same patient scope.
     return semantic_config(cfg, key_present=True, transfer_status=_review_not_required)
+
+
+def observation_policy_fingerprint(cfg: dict, *, key_present: bool) -> str | None:
+    """Identify a sealed observation, without live credentials or a runnable policy."""
+    from semantic_candidate import evaluation_fingerprint
+    block = cfg.get("semantic", {})
+    if not isinstance(block, dict) or block.get("fact_source", "legacy") not in FACT_SOURCES:
+        return None
+    # Resolve models, thresholds and defaults exactly as at runtime. Defer
+    # the candidate binding to avoid asking for a promotion before evaluation.
+    config = {**cfg, "semantic": {**block, "fact_source": "legacy"}}
+    policy, errors = semantic_config(config, key_present=key_present, transfer_status=_review_not_required)
+    if errors:
+        return None
+    policy["fact_source"] = block.get("fact_source", "legacy")
+    if policy["fact_source"] != "legacy":
+        policy["candidate_fingerprint"] = evaluation_fingerprint(cfg)
+    return policy_fingerprint(policy)
 
 
 def jev_scope_excludes(scope_policy: dict, project_id) -> bool:

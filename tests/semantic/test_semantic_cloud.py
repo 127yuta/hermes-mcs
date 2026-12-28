@@ -19,7 +19,7 @@ import os
 import sqlite3
 import time
 from contextlib import contextmanager, nullcontext
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 import pytest
 import anthropic_client
 import cloud_backlog_pool
@@ -27,6 +27,7 @@ import cloud_history_scope
 import cloud_policy
 import cloud_profile_contract
 import cloud_request_guard
+import cloud_usage_record
 import cloud_usage_tally
 import extract_llm
 import cloud_inference
@@ -689,6 +690,49 @@ def test_lost_run_lock_does_not_write_results_or_disposition(cloud):
     assert not rows(led, "cloud_usage_disposition")
 
 
+@pytest.mark.parametrize("key_arrives", [False, True])
+def test_local_default_keeps_the_job_local_even_if_a_key_arrives(cloud, monkeypatch, key_arrives):
+    import semantic_policy
+    led, cfg, job, calls = cloud
+    cfg.pop("semantic")
+    monkeypatch.setattr(semantic_policy, "runtime_key_present", lambda cfg, root: False)
+    initial, errors = semantic_policy.runtime_config(cfg)
+    assert not errors and initial["judge"] == "local"
+    local = []
+
+    def stages(ledger, scfg, selected, jev, llm, deadline, **kw):
+        assert llm("synthetic summary", timeout=10) == "local"
+        return "done"
+
+    monkeypatch.setattr(semantic_job_processor, "_process_job_inner", stages)
+    monkeypatch.setattr(semantic_drain.semantic_store, "refresh_cards_allowed", lambda *a: False)
+    monkeypatch.setattr(semantic_policy, "runtime_key_present", lambda cfg, root: key_arrives)
+    with legacy_cloud_routes():
+        assert semantic_drain._process_job(
+            led, initial, job, None, lambda prompt, **kw: local.append(prompt) or "local",
+            time.monotonic() + 120, lane="backlog", diagnostics={}, cloud_transport=direct) == "done"
+    assert local == ["synthetic summary"]
+    assert not calls and not rows(led, "cloud_usage_reserve")
+
+
+def test_jev_key_removed_before_reservation_blocks_a_new_semantic_request(cloud, monkeypatch):
+    import semantic_policy
+    led, cfg, job, calls = cloud
+    cfg.pop("semantic")
+    monkeypatch.setattr(semantic_policy, "runtime_key_present", lambda cfg, root: True)
+    local = []
+    with legacy_cloud_routes():
+        with transport.backlog_inference(
+                led, cfg, job, time.monotonic() + 120, lambda: True, direct,
+                local_fallback=lambda prompt, **kw: local.append(prompt) or "local",
+                fallback_current=lambda mid: True) as chat:
+            assert callable(chat)
+            monkeypatch.setattr(semantic_policy, "runtime_key_present", lambda cfg, root: False)
+            assert chat("synthetic prompt") == "local"
+    assert local == ["synthetic prompt"]
+    assert not calls and not rows(led, "cloud_usage_reserve")
+
+
 def test_real_process_wrapper_selects_cloud_and_resets_model(cloud, monkeypatch):
     led, cfg, job, calls = cloud
 
@@ -1280,7 +1324,8 @@ def _member_targets(led, job):
     job['payload'] = json.dumps(payload)
 
 
-def test_owned_member_reservation_recovers_paid_under_closed_route(cloud):
+@pytest.mark.parametrize("local_default", [False, True])
+def test_owned_member_reservation_recovers_paid_under_closed_route(cloud, monkeypatch, local_default):
     led, cfg, job, calls = cloud
     _member_targets(led, job)
     with transport.inference_targets('synthetic-gen'):
@@ -1290,6 +1335,10 @@ def test_owned_member_reservation_recovers_paid_under_closed_route(cloud):
                 transport.set_inference_target(2)
                 assert json.loads(chat('synthetic member prompt')) == {'facts': []}
         assert len(calls) == len(rows(led, 'cloud_usage_reserve')) == 1
+        if local_default:
+            import semantic_policy
+            cfg.pop("semantic")
+            monkeypatch.setattr(semantic_policy, "runtime_key_present", lambda cfg, root: False)
         with transport.backlog_inference(led, cfg, job, time.monotonic() + 120,
                                          lambda: True, direct,
                                          local_fallback=lambda *a, **kw: pytest.fail('paid local fallback')) as chat:
@@ -1297,6 +1346,308 @@ def test_owned_member_reservation_recovers_paid_under_closed_route(cloud):
             assert json.loads(chat('synthetic member prompt')) == {'facts': []}
     # The paid response was recovered on the member unit — no second POST.
     assert len(calls) == len(rows(led, 'cloud_usage_reserve')) == len(rows(led, 'cloud_usage_result')) == 1
+
+
+def _paid_before_local_default(cloud, monkeypatch, phases, *, reseed=True, current_prompt=None):
+    """The old omitted judge meant Jev even without a key. Reproduce that effective policy."""
+    import semantic_policy
+    import semantic_reprocess
+    import semantic_runtime
+    led, cfg, job, _ = cloud
+    monkeypatch.setattr(semantic_policy, 'runtime_key_present', lambda cfg, root: False)
+    cfg['cloud_llm'].update(provider='anthropic', semantic_backlog_until='2999-01-01T00:00:00+09:00',
+                            provider_budgets={'anthropic': {'daily_cost_limit_usd': 25,
+                                                            'monthly_cost_limit_usd': 75}})
+    cfg.pop('semantic')
+    current, errors = semantic_policy.runtime_config(cfg)
+    assert not errors and current['judge'] == 'local'
+    generation = semantic_runtime.execution_generation(current)
+    cfg['semantic'] = {'judge': 'jev'}
+    previous, errors = semantic_policy.runtime_config(cfg)
+    assert not errors and previous['judge'] == 'jev'
+    old = semantic_runtime.execution_generation(previous)
+    assert generation != old
+    with legacy_cloud_routes(), transport.backlog_inference(
+            led, cfg, job, time.monotonic() + 120, lambda: True, direct) as chat:
+        with transport.inference_targets(old):
+            for phase in phases:
+                transport.set_inference_target(1, phase)
+                assert json.loads(chat('synthetic ' + phase)) == {'facts': []}
+        if current_prompt:
+            with transport.inference_targets(generation):
+                transport.set_inference_target(1)
+                assert json.loads(chat(current_prompt)) == {'facts': []}
+    cfg.pop('semantic')
+    if reseed:
+        payload = json.loads(job['payload'])
+        with led.db:
+            semantic_reprocess._reprocess_adopt(led, 1, [1], generation, None, payload['source_generation'],
+                                                ['stale_execution_generation'])
+        job = dict(led.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone())
+        assert json.loads(job['payload'])['generation'] != payload['generation']
+    return job, generation
+
+
+@pytest.mark.parametrize('phases', [('facts',), ('facts', 'summary')])
+@pytest.mark.parametrize('reseed', [False, True])
+def test_local_judge_restarts_only_settled_prior_generation(cloud, monkeypatch, phases, reseed):
+    led, cfg, _, calls = cloud
+    job, generation = _paid_before_local_default(cloud, monkeypatch, phases, reseed=reseed)
+    before = [tuple(row) for kind in ('cloud_usage_reserve', 'cloud_usage_result') for row in rows(led, kind)]
+    local = []
+    with transport.inference_targets(generation), transport.backlog_inference(
+            led, cfg, job, time.monotonic() + 120, lambda: True, direct, local_only=True, restart_facts=True,
+            local_fallback=lambda prompt, **kw: local.append(prompt) or 'local',
+            fallback_current=lambda mid: True) as chat:
+        for phase in phases:
+            transport.set_inference_target(1, phase)
+            assert transport.inference_contract() is None
+            assert chat('synthetic ' + phase) == 'local'
+    assert local == ['synthetic ' + phase for phase in phases]
+    assert len(calls) == len(phases)
+    assert before == [tuple(row) for kind in ('cloud_usage_reserve', 'cloud_usage_result') for row in rows(led, kind)]
+    ended = [json.loads(row['meta']) for row in rows(led, 'cloud_usage_disposition')]
+    assert [(item['reservation_id'], item['disposition']) for item in ended] == [
+        (json.loads(row['meta'])['reservation_id'], 'superseded_local') for row in rows(led, 'cloud_usage_reserve')]
+
+
+@pytest.mark.parametrize('blocker', [None, 'current', 'paused', 'persisted_prefix'])
+def test_local_judge_leaves_verified_earlier_scope_discards_intact(cloud, monkeypatch, blocker):
+    led, cfg, _, calls = cloud
+    phases = ('facts', 'summary')
+    job, generation = _paid_before_local_default(cloud, monkeypatch, phases)
+    reservations = [json.loads(row['meta']) for row in rows(led, 'cloud_usage_reserve')]
+    with led.db:
+        led.db.execute('BEGIN IMMEDIATE')
+        for reservation in reservations:
+            cloud_usage_record.record_disposition_tx(led, reservation, 'discarded_scope')
+        # A change detected during the call also leaves the same disposition on the result.
+        led.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.disposition','discarded_scope') "
+                       "WHERE kind='cloud_usage_result' AND json_extract(meta,'$.reservation_id')=?",
+                       (reservations[1]['reservation_id'],))
+    if blocker == 'current':
+        generation = reservations[0]['owner']['semantic_generation']
+    if blocker == 'paused':
+        cloud_policy.stop(led)
+
+    def receipts():
+        return [tuple(row) for kind in ('cloud_usage_reserve', 'cloud_usage_result', 'cloud_usage_disposition')
+                for row in rows(led, kind)]
+
+    before, charges, local = receipts(), cloud_usage_tally.usage_report(led), []
+    with transport.inference_targets(generation), transport.backlog_inference(
+            led, cfg, job, time.monotonic() + 120, lambda: True, direct, local_only=True, restart_facts=True,
+            local_fallback=lambda prompt, **kw: local.append(prompt) or 'local',
+            fallback_current=lambda mid: blocker != 'persisted_prefix') as chat:
+        for phase in phases:
+            transport.set_inference_target(1, phase)
+            if blocker:
+                reason = 'cloud_fallback_unavailable' if blocker == 'persisted_prefix' else 'cloud_unit_unresolved'
+                with pytest.raises(transport.runtime.LLMNotSent, match=f'^{reason}$'):
+                    chat('synthetic ' + phase)
+            else:
+                assert transport.inference_contract() is None
+                assert chat('synthetic ' + phase) == 'local'
+    assert local == ([] if blocker else ['synthetic ' + phase for phase in phases])
+    assert len(calls) == len(phases)
+    assert receipts() == before and cloud_usage_tally.usage_report(led) == charges
+
+
+def test_local_judge_recovers_current_generation_among_prior_answers(cloud, monkeypatch):
+    led, cfg, _, calls = cloud
+    job, generation = _paid_before_local_default(cloud, monkeypatch, ['facts'], reseed=False,
+                                                 current_prompt='synthetic current')
+    with transport.inference_targets(generation), transport.backlog_inference(
+            led, cfg, job, time.monotonic() + 120, lambda: True, direct, local_only=True, restart_facts=True,
+            local_fallback=lambda *a, **kw: pytest.fail('paid local fallback')) as chat:
+        transport.set_inference_target(1)
+        assert json.loads(chat('synthetic current')) == {'facts': []}
+        assert transport.inference_receipt()['owner']['semantic_generation'] == generation
+    assert len(calls) == len(rows(led, 'cloud_usage_reserve')) == 2
+    assert not rows(led, 'cloud_usage_disposition')
+
+
+@pytest.mark.parametrize('hold', ['missing', 'missing_stale', 'unverified', 'local_refused', 'stale_job'])
+def test_judge_change_keeps_unknown_or_unclaimed_paid_work(cloud, monkeypatch, hold):
+    led, cfg, _, calls = cloud
+    job, generation = _paid_before_local_default(cloud, monkeypatch, ['facts'], reseed=False)
+    with led.db:
+        if hold.startswith('missing'):
+            led.db.execute("DELETE FROM artifacts WHERE kind='cloud_usage_result'")
+            if hold == 'missing_stale':
+                led.db.execute("UPDATE artifacts SET created_at=created_at-86400 WHERE kind='cloud_usage_reserve'")
+        elif hold == 'unverified':
+            led.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.logical_unit_fp',?) "
+                           "WHERE kind='cloud_usage_reserve'", ('f' * 64,))
+        elif hold == 'stale_job':
+            led.db.execute("UPDATE fetch_jobs SET payload=json_set(payload,'$.generation','abcd') WHERE kind='semantic'")
+    with transport.inference_targets(generation), transport.backlog_inference(
+            led, cfg, job, time.monotonic() + 120, lambda: True, direct, local_only=True, restart_facts=True,
+            local_fallback=lambda *a, **kw: pytest.fail('unresolved paid work'),
+            fallback_current=lambda mid: hold != 'local_refused') as chat:
+        transport.set_inference_target(1)
+        with pytest.raises(transport.runtime.LLMNotSent, match='cloud_unit_unresolved'):
+            chat('synthetic facts')
+    assert len(calls) == len(rows(led, 'cloud_usage_reserve')) == 1
+    assert not rows(led, 'cloud_usage_disposition')
+
+
+def _check_local_handoff(cloud, job, generation, *, held=False, current=False, prompt='synthetic facts'):
+    """Exercise the local lane without changing a reservation, a result or a billed amount."""
+    led, cfg, _, calls = cloud
+    before = [tuple(row) for kind in ('cloud_usage_reserve', 'cloud_usage_result') for row in rows(led, kind)]
+    charges = cloud_usage_tally.usage_report(led)
+    sent, local = len(calls), []
+    with transport.inference_targets(generation), transport.backlog_inference(
+            led, cfg, job, time.monotonic() + 120, lambda: True, direct, local_only=True, restart_facts=True,
+            local_fallback=lambda prompt, **kw: local.append(prompt) or 'local',
+            fallback_current=lambda mid: mid == 1) as chat:
+        transport.set_inference_target(1)
+        if held:
+            with pytest.raises(transport.runtime.LLMNotSent, match='^cloud_unit_unresolved$'):
+                chat(prompt)
+        else:
+            if not current:
+                assert transport.inference_contract() is None  # before any old cloud chunks can be read
+            try:
+                answer = chat(prompt)
+            except transport.runtime.LLMNotSent as error:
+                # A same-generation refusal can be proved only at the prompt, requiring a fresh facts pass.
+                assert current and str(error) == 'cloud_superseded_local' and error.restart_local
+                assert not local
+                transport.set_inference_target(1)
+                answer = chat(prompt)
+            assert answer == 'local'
+    assert local == ([] if held else [prompt])
+    assert len(calls) == sent
+    assert before == [tuple(row) for kind in ('cloud_usage_reserve', 'cloud_usage_result') for row in rows(led, kind)]
+    assert cloud_usage_tally.usage_report(led) == charges
+    ended = [json.loads(row['meta']) for row in rows(led, 'cloud_usage_disposition')]
+    expected = [] if held else [(json.loads(row['meta'])['reservation_id'], 'superseded_local')
+                                for row in rows(led, 'cloud_usage_reserve')]
+    assert [(item['reservation_id'], item['disposition']) for item in ended] == expected
+    return ended
+
+
+@pytest.mark.parametrize('change', ['automatic_provider', 'other_project_excluded'])
+def test_previous_judge_paid_same_input_goes_local_across_scope_changes(cloud, monkeypatch, change):
+    import openai_client
+    led, cfg, _, calls = cloud
+    job, generation = _paid_before_local_default(cloud, monkeypatch, ['facts'])
+    assert len(calls) == len(rows(led, 'cloud_usage_reserve')) == 1
+    settings = cfg['cloud_llm']
+    if change == 'automatic_provider':
+        settings.pop('provider')
+        settings['provider_order'] = ['anthropic', 'openai']
+        settings['provider_budgets'] = {
+            name: {'daily_cost_limit_usd': 10, 'monthly_cost_limit_usd': 25} for name in settings['provider_order']}
+        monkeypatch.setattr(cloud_policy, 'provider_key', lambda provider, root=None: 'synthetic-key')
+        monkeypatch.setattr(openai_client.OpenAIClient, 'request', lambda *a, **kw: pytest.fail('second provider send'))
+        key = ('semantic_backlog', f"semantic:{job['job_id']}:{json.loads(job['payload'])['generation']}")
+        if cloud_profile_contract.distributed_provider(cfg, key) != 'openai':
+            settings['provider_order'].reverse()
+        assert cloud_profile_contract.distributed_provider(cfg, key) == 'openai'
+        selected, errors = cloud_profile_contract.resolve_profile(
+            cfg, route='semantic_backlog', purpose='backlog', ledger=led, ordered=True, distribution_key=key)
+        assert not errors and selected['provider'] == 'openai'
+    else:
+        settings['exclude_project_ids'] = [2]
+    _check_local_handoff(cloud, job, generation)
+
+
+def _advance_past_hold(monkeypatch, led):
+    # Advance only the guard's clock, keeping the original receipt timestamps and billing period.
+    until = max(row['created_at'] + json.loads(row['meta'])['timeout_seconds']
+                for row in rows(led, 'cloud_usage_reserve')) + cloud_request_guard.RESULT_STALE_MARGIN_S
+    monkeypatch.setattr(cloud_request_guard, 'time', SimpleNamespace(time=lambda: until + 1))
+
+
+@pytest.mark.parametrize('status,error,missing', [
+    ('http_429', 'rate_limited', False), ('http_429', 'rate_limited', True), ('transport', 'timeout', False)])
+def test_previous_judge_retry_then_paid_needs_a_recorded_result_and_elapsed_hold(
+        cloud, monkeypatch, status, error, missing):
+    led, _, _, calls = cloud
+    success = anthropic_client.AnthropicClient.request
+
+    def fail_once(self, method, body, timeout, **kw):
+        if not calls:
+            calls.append(body)
+            if error == 'timeout':
+                raise TimeoutError('synthetic timeout')
+            return 429, {'Retry-After': '0'}, b'{}'
+        return success(self, method, body, timeout, **kw)
+
+    monkeypatch.setattr(anthropic_client.AnthropicClient, 'request', fail_once)
+    job, generation = _paid_before_local_default(cloud, monkeypatch, ['facts'], reseed=False)
+    assert len(calls) == len(rows(led, 'cloud_usage_reserve')) == 2
+    first, second = rows(led, 'cloud_usage_result')
+    failed, paid = json.loads(first['meta']), json.loads(second['meta'])
+    assert failed['http_class'] == status and failed['error_kind'] == error
+    assert failed['usage'] is None and not failed.get('answer_text_sha256_v1')
+    assert paid['http_class'] == 'http_200' and paid['usage'] and paid['answer_text_sha256_v1']
+    if missing:
+        with led.db:
+            led.db.execute("DELETE FROM artifacts WHERE artifact_id=?", (first['artifact_id'],))
+    charges = cloud_usage_tally.usage_report(led)
+    assert charges['unresolved_requests'] == 1 and not charges['pricing_unverified']
+    assert charges['max_reserved_cost_usd'] == failed['cost_usd']
+    _check_local_handoff(cloud, job, generation, held=True)
+    _advance_past_hold(monkeypatch, led)
+    _check_local_handoff(cloud, job, generation, held=missing)
+
+
+@pytest.mark.parametrize('prior_missing', [False, True])
+def test_current_prompt_expiry_needs_a_verified_older_result(cloud, monkeypatch, prior_missing):
+    led, _, _, calls = cloud
+    prompt = 'synthetic current'
+    job, generation = _paid_before_local_default(cloud, monkeypatch, ['facts'], reseed=False, current_prompt=prompt)
+    assert len(calls) == len(rows(led, 'cloud_usage_result')) == 2
+    old, current = [json.loads(row['meta'])['owner'] for row in rows(led, 'cloud_usage_reserve')]
+    assert old['semantic_generation'] != generation == current['semantic_generation']
+    assert old['semantic_source'] == current['semantic_source']
+    with led.db:
+        previous, latest = rows(led, 'cloud_usage_result')
+        led.db.execute("DELETE FROM artifacts WHERE artifact_id=?", (latest['artifact_id'],))
+        if prior_missing:
+            led.db.execute("DELETE FROM artifacts WHERE artifact_id=?", (previous['artifact_id'],))
+    assert cloud_usage_tally.usage_report(led)['unresolved_requests'] == (2 if prior_missing else 1)
+    _advance_past_hold(monkeypatch, led)
+    _check_local_handoff(cloud, job, generation, held=prior_missing, current=True, prompt=prompt)
+
+
+@pytest.mark.parametrize('missing,reason', [(False, 'resend_refused'), (True, 'result_missing_stale')])
+def test_explicit_local_judge_keeps_the_current_generation_release_after_hold(cloud, monkeypatch, missing, reason):
+    import semantic_policy
+    import semantic_runtime
+    led, cfg, job, calls = cloud
+    current = {'judge': 'local'}
+    cfg['semantic'] = current
+    policy, errors = semantic_policy.runtime_config(cfg)
+    assert not errors and policy['judge'] == 'local'
+    generation = semantic_runtime.execution_generation(policy)
+
+    def refuse(self, method, body, timeout, **kw):
+        calls.append(body)
+        return 400, {}, b'{}'
+
+    monkeypatch.setattr(anthropic_client.AnthropicClient, 'request', refuse)
+    cfg['semantic'] = {'judge': 'jev'}
+    with legacy_cloud_routes(), transport.inference_targets(generation), transport.backlog_inference(
+            led, cfg, job, time.monotonic() + 120, lambda: True, direct) as chat:
+        transport.set_inference_target(1)
+        assert chat('synthetic facts') is None
+    cfg['semantic'] = current
+    assert len(calls) == len(rows(led, 'cloud_usage_reserve')) == 1
+    result, = rows(led, 'cloud_usage_result')
+    meta = json.loads(result['meta'])
+    assert meta['http_class'] == 'http_400' and meta['error_kind'] == 'contract_error'
+    if missing:
+        with led.db:
+            led.db.execute("DELETE FROM artifacts WHERE artifact_id=?", (result['artifact_id'],))
+    _check_local_handoff(cloud, job, generation, held=True)
+    _advance_past_hold(monkeypatch, led)
+    ended, = _check_local_handoff(cloud, job, generation, current=True)
+    assert ended['supersede_reason'] == reason
 
 
 def test_owned_member_unknown_unit_holds_without_local_restart(cloud):

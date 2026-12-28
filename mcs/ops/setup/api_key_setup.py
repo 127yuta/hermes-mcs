@@ -196,6 +196,8 @@ def run(root=None, *, admission=None):
         parent_identity, base = edit_base(path)
         print('外部解析のAPIキーを設定します。キーは表示されず、このMCSの本人専用 .env に保存します。')
         print('有効な場合、Jev・Anthropic・OpenAIへ投稿や患者の文脈が送られ、費用が発生することがあります。対象範囲と上限は設定で確認してください。')
+        print('意味解析の判定先と動作モードがどちらも未指定の場合、Jevキーを登録すると次の処理から判定先がこのMacからJevに変わります。')
+        print('送信範囲や費用上限などの条件を満たすと、未処理のまま残っている過去の投稿や要約もAnthropicまたはOpenAIに送られることがあります。')
         updates = {}
         for key, label in KEYS:
             problem = mcs_util.private_env_problem(key, root)
