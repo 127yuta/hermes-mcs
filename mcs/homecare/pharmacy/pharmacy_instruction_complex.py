@@ -361,8 +361,8 @@ def _topical_amounts(component):
     if not quantity:
         return (total,)
     same_measure = _measure(quantity)[0] == _measure(total)[0]
-    # Keep the existing size × count check for a declared component amount.
-    if per_tube or same_measure:
+    # A tube count specifies a total, never a single application or a single preparation.
+    if same_measure or (per_tube and quantity["meaning"] == "total"):
         _check_counted_amount(tube, factor, quantity, "components")
     return (total,) if same_measure else (quantity, total)
 
@@ -377,8 +377,9 @@ def _topical_sources(value):
         basis = component.get("ratio_basis")
         ratio = Fraction(component["ratio"]) if "ratio" in component else None
         equal = value.get("finish_mode") == "equal_ratio" or basis == "equal"
-        if equal and ratio and basis:
-            _check_same_amount(ratios, "components", basis, ratio)
+        # An explicit equal-parts direction constrains the dimensionless shares even without a unit.
+        if equal and ratio:
+            _check_same_amount(ratios, "components", "equal", ratio)
         for quantity in source:
             unit = quantity["unit"]
             if _ratio_dimension_conflicts(basis, unit):
@@ -525,7 +526,7 @@ def _clean_packets(raw):
 
 def _powder_course(mixed, lines, period, uneven):
     """Only explicit common days and fixed daily frequencies relate inputs to a full course."""
-    if not mixed or period or any("reconstitution" in c for c in mixed):
+    if not mixed or period:
         return {}
     rows = [lines[c["line_no"] - 1] for c in mixed]
     days = rows[0].get("days")
@@ -567,9 +568,19 @@ def _check_powder_finish(value, lines, period):
     if fill_to:
         targets.append(("excipient", excipient["quantity"]))
 
-    # Products at different stages cannot be added. The added excipient is still a known minimum.
+    # Packet counts are independent of reconstitution. Do not extrapolate quantities across stages.
+    if any("reconstitution" in c for c in mixed):
+        course = None
     stages = {c.get("reconstitution") for c in mixed if "product_quantity" in c}
-    sources = [(c.get("product_quantity"),) for c in mixed] if len(stages) == 1 else [()]
+    if len(stages) > 1:
+        # The finished amount cannot be smaller than the known post-reconstitution subtotal.
+        # The excipient may already be present in that subtotal. Check it independently below.
+        dissolved = [(c["product_quantity"],) for c in mixed
+                     if c.get("reconstitution") == "after" and "product_quantity" in c]
+        _check_mixture_totals(dissolved, targets, fill_to=True)
+        sources = [()]
+    else:
+        sources = [(c.get("product_quantity"),) for c in mixed]
     if excipient and not fill_to:
         sources.append((excipient["quantity"],))
     _check_mixture_totals(sources, targets, fill_to=fill_to, course=course)

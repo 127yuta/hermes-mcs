@@ -255,6 +255,50 @@ class TestMixtureQuantities(TestCase):
         second.update(tube_size=_q(1, "mL", "container"), tube_count=1)
         self.check(lines, item, "components")
 
+    def test_equal_parts_do_not_require_a_unit_to_compare_explicit_ratios(self):
+        lines = [line(name, form="3", amount="5", unit="g") for name in ("合成外用A", "合成外用B")]
+        components = [{"line_no": n, "quantity": _q(5), "ratio": str(r)} for n, r in ((1, 1), (2, 9))]
+        item = _item("topical_mix", components=components, finish_mode="equal_ratio", finish_quantity=_q(10))
+        corrected = [components[0], {**components[1], "ratio": "1"}]
+        self.check_correction(lines, item, "components", components=corrected)
+        components[0]["ratio_basis"] = "mass"
+        self.check(lines, item, "components")
+        components[1]["ratio"] = "1/1"
+        self.check(lines, item)
+
+    def test_tube_total_is_not_a_single_application_amount(self):
+        lines = [line(form="3", amount="12", unit="g")]
+        component = {"line_no": 1, "quantity": _q(1, meaning="single"),
+                     "tube_size": _q(6, meaning="container"), "tube_count": 2}
+        item = _item("topical_mix", components=[component], finish_quantity=_q(12))
+        self.check(lines, item)
+        item["value"]["finish_quantity"] = _q(1)
+        self.check(lines, item, "finish_quantity")
+
+    def test_known_subtotal_after_reconstitution_limits_the_final_amount(self):
+        lines = [line("合成液A", unit="g", days=2), line("合成液B", unit="mL", days=2)]
+        components = [{"line_no": 1, "product_quantity": _q(1), "reconstitution": "before"},
+                      {"line_no": 2, "product_quantity": _q(3, "mL"), "reconstitution": "after"}]
+        item = _item("powder_liquid_mix", dosage_form="dry_syrup", components=components,
+                     finish_quantity=_q(2, "mL"))
+        self.check_correction(lines, item, "finish_quantity", finish_quantity=_q(3, "mL"))
+        components[0]["product_quantity"] = _q(1, "mL")
+        item["value"]["finish_quantity"] = _q(3, "mL")
+        self.check(lines, item)
+        components[1]["separate_pack"] = True
+        item["value"]["finish_quantity"] = _q(1, "mL")
+        self.check(lines, item)
+
+    def test_reconstitution_does_not_change_known_packet_counts(self):
+        lines = [line(unit="g", days=2, per_day=2)]
+        packets = {"count": 6, "packets_per_dose": 2, "uneven": False}
+        item = _item("powder_liquid_mix", dosage_form="dry_syrup", packets=packets,
+                     components=[{"line_no": 1, "product_quantity": _q(6), "reconstitution": "before"}])
+        self.check_correction(lines, item, "packets", packets={**packets, "count": 8})
+        self.check(lines, {**item, "timings": ["morning"]})
+        packets["uneven"] = True
+        self.check(lines, item)
+
     def test_equal_ratio_does_not_hide_the_topical_sum(self):
         lines = [line(name, form="3", amount="6", unit="g", total_quantity=6, total_unit="g")
                  for name in ("合成外用A", "合成外用B")]
