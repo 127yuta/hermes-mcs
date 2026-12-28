@@ -2688,6 +2688,181 @@ async function checkNotificationOperationsScreen() {
   }
 }
 
+// System announcements (#1313): generic notice kinds, effective date, correction/retraction chips,
+// plain-text rendering without HTML execution, HTTPS-only source links, and release-notice compatibility.
+async function checkSystemNewsNotices() {
+  const prevApi = sandbox.api;
+  const markup = "<img src=x onerror=alert(1)><script>alert(2)</script>";
+  const items = [
+    {
+      key: "sysnotice:policy_change:pol-1",
+      kind: "policy_change",
+      label: "制度・運用",
+      tone: "info",
+      tag: null,
+      at: 1775001600,
+      title: `制度の改定案内 ${markup}`,
+      summary: "適用日: 2026-04-15 確認してください。",
+      body: `1段落目の本文です。\n${markup}\n\n2段落目の補足です。`,
+      published_on: "2026-04-01",
+      effective_on: "2026-04-15",
+      expires_on: "2026-06-30",
+      status: "active",
+      status_note: null,
+      modules: ["pharmacy"],
+      source_url: "https://www.mhlw.go.jp/stf/example.html",
+      source_label: "厚生労働省 通知",
+      url: "https://www.mhlw.go.jp/stf/example.html",
+      versions: [],
+      rolled_back: false,
+      manage: false,
+    },
+    {
+      key: "sysnotice:maintenance:maint-1:corrected",
+      kind: "maintenance",
+      label: "メンテナンス",
+      tone: "warn",
+      tag: null,
+      at: 1774915200,
+      title: "夜間メンテナンス予定",
+      summary: "【訂正】時刻を変更しました",
+      body: "23時30分から10分間停止します。",
+      published_on: "2026-03-31",
+      effective_on: "2026-04-02",
+      expires_on: null,
+      status: "corrected",
+      status_note: "開始時刻を23時30分に訂正",
+      modules: [],
+      source_url: null,
+      source_label: null,
+      url: null,
+      versions: [],
+      rolled_back: false,
+      manage: false,
+    },
+    {
+      key: "sysnotice:office_notice:off-1:retracted",
+      kind: "office_notice",
+      label: "事業所向け",
+      tone: "",
+      tag: null,
+      at: 1774828800,
+      title: "中止になった案内",
+      summary: "【取消】予定を中止しました",
+      body: "",
+      published_on: "2026-03-30",
+      effective_on: null,
+      expires_on: null,
+      status: "retracted",
+      status_note: "予定を中止しました",
+      modules: ["nursing"],
+      source_url: "javascript:alert(1)",
+      source_label: "危険なリンク",
+      url: "javascript:alert(1)",
+      versions: [],
+      rolled_back: false,
+      manage: false,
+    },
+    {
+      key: "sysnotice:usage_guide:guide-1",
+      kind: "usage_guide",
+      label: "使い方の案内",
+      tone: "info",
+      tag: null,
+      at: 1774742400,
+      title: "入力手順の案内",
+      summary: "手順を確認してください。",
+      body: "画面から手順を確認できます。",
+      published_on: "2026-03-29",
+      effective_on: null,
+      expires_on: null,
+      status: "active",
+      status_note: null,
+      modules: [],
+      source_url: "http://example.invalid/insecure",
+      source_label: "非HTTPS",
+      url: "http://example.invalid/insecure",
+      versions: [],
+      rolled_back: false,
+      manage: false,
+    },
+    {
+      key: "sysnotice:updated:v1.5.2:1774656000",
+      kind: "updated",
+      label: "更新済み",
+      tone: "done",
+      tag: "v1.5.2",
+      at: 1774656000,
+      title: "v1.5.2 に更新しました",
+      summary: "変わったことを「システムのお知らせ」で確認できます。",
+      url: "https://github.com/127yuta/hermes-mcs/releases/tag/v1.5.2",
+      versions: [{version: "1.5.2", summary: "合成の要約。", before: "", features: "- 合成機能", fixes: "", notes: "", cut: []}],
+      rolled_back: false,
+      manage: false,
+    },
+  ];
+  try {
+    sandbox.api = async kind => {
+      assert.equal(kind, "ops/system.news");
+      return {offer: "current", checked_at: 1775001600, readable: true, items};
+    };
+    const box = document.createElement("section");
+    const shown = await sandbox.loadSystemNews(box, () => true);
+    assert.equal(shown, true);
+    assert.equal(box.querySelectorAll("img").length, 0, "HTML img must not be parsed");
+    assert.equal(box.querySelectorAll("script").length, 0, "HTML script must not be parsed");
+
+    const articles = box.querySelectorAll(".news-item");
+    assert.equal(articles.length, 5);
+
+    // 1. policy_change: plain text with literal markup, effective/expires dates, safe HTTPS source link.
+    const policy = articles[0];
+    assert.equal(policy.getAttribute("data-kind"), "policy_change");
+    assert.equal(policy.getAttribute("data-status"), "active");
+    const policyText = content(policy);
+    assert.ok(policyText.includes(markup), "markup renders literally as plain text");
+    assert.match(policyText, /制度・運用/);
+    assert.match(policyText, /適用日: 2026-04-15/);
+    assert.match(policyText, /掲載終了: 2026-06-30/);
+    const policyLinks = policy.querySelectorAll("a");
+    assert.equal(policyLinks.length, 1);
+    assert.equal(policyLinks[0].getAttribute("href"), "https://www.mhlw.go.jp/stf/example.html");
+    assert.equal(policyLinks[0].getAttribute("rel"), "noopener noreferrer");
+    assert.match(policyLinks[0].textContent, /出典: 厚生労働省 通知/);
+
+    // 2. maintenance (corrected): warn kind chip + 訂正 chip + status note.
+    const maint = articles[1];
+    assert.equal(maint.getAttribute("data-status"), "corrected");
+    assert.match(content(maint), /メンテナンス/);
+    assert.match(content(maint), /訂正/);
+    assert.match(content(maint), /内容を訂正しました（開始時刻を23時30分に訂正）/);
+    assert.equal(maint.querySelectorAll("a").length, 0);
+
+    // 3. office_notice (retracted): 取消 chip + note, javascript: URL rejected.
+    const retracted = articles[2];
+    assert.equal(retracted.getAttribute("data-status"), "retracted");
+    assert.match(content(retracted), /取消/);
+    assert.match(content(retracted), /このお知らせは取り消されました（予定を中止しました）/);
+    assert.equal(retracted.querySelectorAll("a").length, 0, "javascript: URL must not render as a link");
+
+    // 4. usage_guide: http:// URL rejected.
+    const guide = articles[3];
+    assert.match(content(guide), /使い方の案内/);
+    assert.equal(guide.querySelectorAll("a").length, 0, "non-HTTPS URL must not render as a link");
+
+    // 5. Existing release notice stays compatible.
+    const release = articles[4];
+    assert.equal(release.getAttribute("data-kind"), "updated");
+    assert.match(content(release), /合成の要約/);
+    const releaseLinks = release.querySelectorAll("a");
+    assert.equal(releaseLinks.length, 1);
+    assert.equal(releaseLinks[0].getAttribute("href"), "https://github.com/127yuta/hermes-mcs/releases/tag/v1.5.2");
+    assert.match(releaseLinks[0].textContent, /変更履歴の全文（GitHub）/);
+  } finally {
+    sandbox.api = prevApi;
+  }
+}
+
 module.exports = [
   direct(checkNoticeReason),
   direct(checkReviewKeyboard),
@@ -2706,4 +2881,5 @@ module.exports = [
   direct(checkTodayApprovalAndReceipt),
   direct(checkDailyWorkUx),
   direct(checkNotificationOperationsScreen),
+  direct(checkSystemNewsNotices),
 ];
