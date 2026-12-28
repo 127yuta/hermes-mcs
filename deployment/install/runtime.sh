@@ -39,9 +39,13 @@ prepare_llama_files() {
         # the transfer and the rename) is not re-requested: a range
         # past the end answers 416 and would fail every re-run.
         _have=0; _want=""
-        if [ -f "$_fm_path.part" ] && [ ! -L "$_fm_path.part" ]; then
+        if [ -e "$_fm_path.part" ] || [ -L "$_fm_path.part" ]; then
+            model_part_usable "$_fm_path.part" \
+                || die "取得途中のファイルが通常の単独ファイルではありません。リンクや保存先を確認してください: $_fm_path.part"
             _have="$(wc -c < "$_fm_path.part" | tr -d ' ')"
             case "$_have" in ''|*[!0-9]*) _have=0 ;; esac
+        fi
+        if [ -n "$MODEL_SHA256_OVERRIDE" ] && [ -f "$_fm_path.part" ]; then
             _want="$(curl -fsIL -m 60 --retry 3 "$_fm_url" 2>/dev/null \
                 | tr -d '\r' | awk '
                     toupper($1) ~ /^HTTP\// { code=$2; v=""; bad=0; next }
@@ -73,7 +77,7 @@ prepare_llama_files() {
             printf '  取得途中のファイルは全容量を取得済みです（%s バイト）\n' "$_have"
         else
             # Keep about 1 GB free beside the remaining bytes. The exact
-            # pinned size bounds production downloads even when HEAD is unavailable.
+            # pinned size bounds production downloads without a HEAD request.
             if [ -n "$MODEL_SHA256_OVERRIDE" ]; then
                 if [ -n "$_want" ] && [ "$_want" -ge "$_have" ]; then
                     _rem_bytes=$((_want - _have))

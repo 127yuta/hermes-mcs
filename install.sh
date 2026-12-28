@@ -260,7 +260,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="d5ab862a5b717b3941dd73ae3340ca8a2c14c5ac3b1c35171824ec11dd4c9e63"
+INSTALL_RUNTIME_SHA256="89b4b3333ee2f01e33fa0cd5d0ee69498609dab32a19032543d07812998d4a31"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -1247,13 +1247,21 @@ model_file_movable() {
         [ "$(wc -c < "$_mfm_prev/$1" 2>/dev/null | tr -d ' ')" = "$3" ]
     fi
 }
+# curl resumes by writing into this path. Never append through a link.
+model_part_usable() {
+    [ -f "$1" ] && [ ! -L "$1" ] && [ -n "$(find "$1" -prune -links 1 2>/dev/null)" ]
+}
 # [movable]: also count files stage 4 will move from the other mode's directory.
+# [complete_parts]: count pinned bytes awaiting stage 4 checksum verification.
 model_files_present() {
     _mfp_missing=0
     while IFS='|' read -r _mfp_file _mfp_url _mfp_sha _mfp_size; do
         [ -n "$_mfp_file" ] || continue
         if [ -f "$MODEL_DIR/$_mfp_file" ]; then continue; fi
         if [ "${1:-}" = movable ] && model_file_movable "$_mfp_file" "$_mfp_sha" "$_mfp_size"; then continue; fi
+        if [ "${2:-}" = complete_parts ] && [ -z "$MODEL_SHA256_OVERRIDE" ] \
+                && model_part_usable "$MODEL_DIR/$_mfp_file.part" \
+                && [ "$(wc -c < "$MODEL_DIR/$_mfp_file.part" | tr -d ' ')" = "$_mfp_size" ]; then continue; fi
         _mfp_missing=1
     done <<EOF_MODEL_SPECS
 $MODEL_SPECS
@@ -1270,7 +1278,7 @@ model_missing_bytes() {
         [ ! -f "$MODEL_DIR/$_mmb_file" ] || continue
         if [ "${1:-}" = movable ] && model_file_movable "$_mmb_file" "$_mmb_sha" "$_mmb_size"; then continue; fi
         _mmb_have=0
-        if [ -f "$MODEL_DIR/$_mmb_file.part" ] && [ ! -L "$MODEL_DIR/$_mmb_file.part" ]; then
+        if model_part_usable "$MODEL_DIR/$_mmb_file.part"; then
             _mmb_have="$(wc -c < "$MODEL_DIR/$_mmb_file.part" | tr -d ' ')"
             case "$_mmb_have" in ''|*[!0-9]*) _mmb_have=0 ;; esac
         fi
@@ -1932,7 +1940,7 @@ preflight() {
     esac
     pf_net github.com https://github.com "$_need_clone"
     _need_hf=0
-    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && [ "$_llm_reused" -eq 0 ] && ! model_files_present movable; then _need_hf=1; fi
+    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && [ "$_llm_reused" -eq 0 ] && ! model_files_present movable complete_parts; then _need_hf=1; fi
     pf_net huggingface.co "$MODEL_URL" "$_need_hf"
 
     printf '\n  Pythonの実行環境と起動コマンド\n'
@@ -2097,6 +2105,8 @@ dry_run_plan() {
                 plan_line "4/6 ローカルAI" "AI モデル $MODEL_FILE [$(state "$MODEL_FILE")] （${MODEL_NAME}・全ファイル導入済み）"
             elif model_files_present movable; then
                 plan_line "4/6 ローカルAI" "AI モデル $MODEL_FILE [未配置] （${MODEL_NAME}・$(model_prev_dir) から移動。照合に失敗したファイルだけ取得）"
+            elif model_files_present movable complete_parts; then
+                plan_line "4/6 ローカルAI" "AI モデル $MODEL_FILE [未配置] （${MODEL_NAME}・取得済みのファイルを照合して配置）"
             else
                 _dr_missing_gb=$(( ($(model_missing_bytes movable) + 999999999) / 1000000000 ))
                 plan_line "4/6 ローカルAI" "AI モデル $MODEL_FILE [未取得] （${MODEL_NAME}・残り約 ${_dr_missing_gb} GBを取得）"
@@ -2218,7 +2228,7 @@ if [ "$REPAIR_LLM" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
         printf '  AIの常駐設定は省きます。別途 127.0.0.1:8080 でサーバーを起動してください。\n'
     fi
     printf '  初回はインターネット接続が必要です。\n'
-    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && ! model_files_present movable \
+    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && ! model_files_present movable complete_parts \
             && ! llm_reused_without_model_fetch; then
         printf '  AI の取得は%sで時間がかかります。\n' "$MODEL_SIZE_TEXT"
     fi
