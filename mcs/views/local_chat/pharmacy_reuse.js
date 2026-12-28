@@ -111,6 +111,17 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
       if (doubt) dirty(notice, "保存結果を確認");
       else dirty(changed && (range ? addition : source));
     };
+    function alreadySaved(start, end) {
+      return (dataHistory || []).some(r => !r.removed && r.status === "saved" && r.purpose === target.purpose &&
+        (target.purpose === "carryover" || r.target_id === target.target_id) && r.field === target.field &&
+        r.start === start && r.end === end);
+    }
+    function showSaved() {
+      range = null;
+      update();
+      notice.textContent = "この範囲はすでに保存済みです。別の範囲か保存先を選んでください。";
+      notice.focus();
+    }
     const choose = (start, end) => {
       if (!current()) return;
       if (!target.ranges.some(([a, b]) => a <= start && start < end && end <= b) ||
@@ -121,6 +132,8 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
         return;
       }
       status.textContent = "";
+      if (alreadySaved(start, end)) return showSaved();
+      notice.textContent = "";
       range = [start, end];
       update();
       partial.open = false;
@@ -136,7 +149,8 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
     partial.open = !choices.length;
     const left = el("div", null, "hearing-source", el("strong", external ? "確定記録から引用できる箇所" : "引用できる箇所"),
       ...choices, partial);
-    const right = el("div", null, "hearing-selection", el("strong", "現在の内容"),
+    const heading = target.purpose === "carryover" && target.value ? "適用期間" : "現在の内容";
+    const right = el("div", null, "hearing-selection", el("strong", heading),
       el("p", target.value || "未入力", "hc-memo-old"), el("strong", "引用する部分"), chosen,
       el("label", "職員の加筆", "hc-field", addition), el("strong", "反映後の内容"), result);
     addition.addEventListener("input", update);
@@ -250,10 +264,7 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
     function decide(decision) {
       if (!current() || pending || doubt) return;
       if (!range) {notice.textContent = "原文から使う部分を選んでください。"; (choices[0] || source).focus(); return;}
-      const duplicate = (dataHistory || []).some(r => !r.removed && r.status === "saved" && r.purpose === target.purpose &&
-        (target.purpose === "carryover" || r.target_id === target.target_id) && r.field === target.field &&
-        r.start === range[0] && r.end === range[1]);
-      if (duplicate) {notice.textContent = "この範囲はすでに保存済みです。"; return;}
+      if (alreadySaved(...range)) return showSaved();
       const operation = newRequestKey();
       if (!operation) {notice.textContent = "操作番号を作成できないため、保存していません。"; return;}
       return send({...params, expected_visit_version: visit.version, expected_version: fact.version, operation_id: operation,
@@ -286,8 +297,8 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
     };
     body.replaceChildren();
     for (const row of data.history || []) {
-      const field = targets.find(t => t.purpose === row.purpose && t.field === row.field)?.label ||
-        (row.field === "key_message" ? "一番伝えたいこと" : row.field);
+      const field = row.label || targets.find(t => t.purpose === row.purpose && t.field === row.field)?.label ||
+        (row.field === "key_message" ? "一番伝えたいこと" : "欄名を確認できません");
       body.append(el("p", [labels[row.purpose], field, "番号 " + row.target_id, "第" + row.target_version + "版",
         row.removed ? "引用を外しました" : row.status === "saved" ? "保存済み" : "見送り"].join(" ・ "), "hc-quiet"));
     }

@@ -28,6 +28,11 @@ def _latest(db, patient):
     return db.execute("SELECT coalesce(max(goal_id),0) FROM pharmacy_wish_goals WHERE patient_id=?", (patient,)).fetchone()[0]
 
 
+def _dated_use(use):
+    # Keep undated uses in history, but never treat the recording date as the intervention date.
+    return records.calendar_date((use["observed_at"] or "")[:10])
+
+
 def _sources(item, choices):
     wish = choices["wishes"].get(item["wish_id"])
     problem = choices["problems"].get(item["problem_id"])
@@ -37,7 +42,7 @@ def _sources(item, choices):
         return None
     fresh = bool(problem and problem["status"] == "tracking" and problem["version"] == item["problem_version"]
                  and plan and plan["status"] == "confirmed" and plan["version"] == item["plan_version"] == plan["current_version"]
-                 and (item["use_id"] is None or use and use["version"] == item["use_version"]))
+                 and (item["use_id"] is None or use and _dated_use(use) and use["version"] == item["use_version"]))
     return {"wish": wish, "problem": problem, "plan": plan, "use": use, "stale": not fresh}
 
 
@@ -109,7 +114,8 @@ def read(db, params, ctx):
         if params.get("select") == "1":
             if not editable:
                 raise Conflict("version_conflict")
-            result.update(wishes=list(choices["wishes"].values()), uses=[dict(u, use_id=u["outcome_id"]) for u in choices["uses"].values()],
+            result.update(wishes=list(choices["wishes"].values()),
+                          uses=[dict(u, use_id=u["outcome_id"]) for u in choices["uses"].values() if _dated_use(u)],
                           problems=[p for p in choices["problems"].values() if p["status"] == "tracking"],
                           plans=[r for r in choices["plans"].values()
                                  if r["status"] == "confirmed" and r["version"] == r["current_version"]])

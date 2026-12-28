@@ -71,6 +71,26 @@ function lifeEditor(data, valid, reload, row = null, close = false) {
       external: row.external_id ? row.external_id + ":" + row.external_version : "",
       fact: row.fact_id ? row.fact_id + ":" + row.fact_version : ""} :
       {starts_on: data.day, time_band: "unknown", role: "unknown", person: "unknown"};
+    const describe = rule => [lifeTitle(rule), lifeRange(rule), rule.weekdays.map(d => WEEKDAY_LABELS[d]).join("・"),
+      rule.external_id && "外部予定 " + rule.external_id, rule.stale && "要再確認"].filter(Boolean).join("　");
+    function preview({values}) {
+      const draft = close ? {...row, ends_on: values.ends_on} : values;
+      const fields = [];
+      for (const other of data.rules) {
+        if (!other.current || other.rule_id === row?.rule_id || other.scene !== draft.scene) continue;
+        const start = draft.starts_on > other.starts_on ? draft.starts_on : other.starts_on;
+        const end = [draft.ends_on, other.ends_on].filter(Boolean).sort()[0];
+        // A shared weekday must actually occur in the inclusive intersection.
+        const first = (dayOf(start).getUTCDay() + 6) % 7;
+        const days = end ? (dayOf(end) - dayOf(start)) / 86400000 : Infinity;
+        const matches = WEEKDAY_LABELS.some((_, day) => (day - first + 7) % 7 <= days &&
+          (!draft.weekdays.length || draft.weekdays.includes(day)) && (!other.weekdays.length || other.weekdays.includes(day)));
+        if (!matches) continue;
+        const label = draft.external_id || other.external_id ? "期間が重なる分担（外部予定を確認）" : "期間が重なる分担";
+        fields.push([label, describe(other)]);
+      }
+      return fields;
+    }
     const guard = patientWriteGuard(patient);
     return rxPaperForm(label, "life-rule.save", spec, initial, reload, fields => {
       const {person, weekdays, external, fact, ...rest} = fields;
@@ -89,8 +109,8 @@ function lifeEditor(data, valid, reload, row = null, close = false) {
       if (!key) return "受付番号を作れません。画面を更新してからお試しください。";
       return {values, request_key: Date.now() + "-" + key, revision: data.revision,
         supersedes: row?.rule_id || null, expected_version: row?.version || 0};
-    }, [rxPatient(patient), ...(row ? [["変更前", lifeTitle(row)]] : [])], {
-      draft: [patient, data.revision, data.day, row?.rule_id || 0, row?.version || 0, close],
+    }, [rxPatient(patient), ...(row ? [["変更前", describe(row)]] : [])], {
+      preview, draft: [patient, data.revision, data.day, row?.rule_id || 0, row?.version || 0, close],
       inline: {current: () => valid() && guard() && canWriteNonclinical(), once: true,
         verify: record => record.rule_id > 0 && record.patient_id === patient, saved: reload}});
   });

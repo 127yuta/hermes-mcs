@@ -110,6 +110,9 @@ def reports(db, monkeypatch):
 
 def test_private_details_are_not_copied_and_retries_do_not_overwrite_an_edit(db, monkeypatch):
     world, args, docs = reports(db, monkeypatch)
+    data = read(db, *args)
+    assert all(t["purpose"] != "record" for t in data["targets"])
+    assert data["history"][0]["label"] == "相談の事項"
     for doc in docs:
         assert doc["values"]["consultation"] == "合成の相談"
         assert BODY not in json.dumps(doc, ensure_ascii=False)
@@ -289,3 +292,25 @@ def test_clerk_can_verify_only_their_own_record_request_after_visit_change(db):
     fresh = choice(db, args, "record", "support")
     assert fresh["operation_id"] != pending["operation_id"]
     assert save(db, fresh)["visit_version"] == 2
+
+
+@pytest.mark.parametrize("end, period", [("2027-01-31", "2027-01-01から2027-01-31まで適用"), ("", "2027-01-01から適用")])
+def test_carryover_can_request_a_future_change_without_applying_it_to_visit(db, end, period):
+    actor, patient, visit = scene(db)
+    memo, = sources(db, patient, visit)["sources"]
+    fact, = post(db, actor, patient, visit, facts=[select(memo, 0, len(BODY),
+        starts_on="2027-01-01", ends_on=end, purposes=["record", "carryover", "schedule"])])
+    args = actor, patient, visit, fact
+    target, = read(db, *args)["targets"]
+    assert target["purpose"] == "carryover" and "2027-01-01" in target["label"]
+    assert target["value"] == period
+    save(db, choice(db, args, "carryover"))
+    assert db.execute("SELECT body FROM visit_carryovers").fetchone()[0] == period + "\n" + BODY
+
+
+def test_carryover_excludes_expired_fact(db):
+    actor, patient, visit = scene(db)
+    memo, = sources(db, patient, visit)["sources"]
+    fact, = post(db, actor, patient, visit, facts=[select(memo, 0, len(BODY),
+        ends_on="2026-12-09", purposes=["carryover"])])
+    assert not read(db, actor, patient, visit, fact)["targets"]

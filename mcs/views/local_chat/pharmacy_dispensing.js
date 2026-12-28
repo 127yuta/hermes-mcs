@@ -256,8 +256,12 @@ function showDispensingBoard(options = {}) {
         (entries.get(back) || defaultFocus).focus({preventScroll: true});
       }
       const initialOrder = byVisit && selection === 0 && options.order != null;
-      if (initialOrder && rows.length === 1 && rows[0].order_id === options.order) {
-        return show(options.order, options.patient, rows[0].prescription_id, candidateTarget(rows[0]));
+      if (initialOrder) {
+        const matches = rows.filter(row => row.order_id === options.order);
+        if (matches.length === 1) {
+          const [order] = matches;
+          return show(order.order_id, options.patient, order.prescription_id, candidateTarget(order));
+        }
       }
       // The visit list is complete. A patient list may only contain one filtered page.
       const removed = byVisit && previous === target && target.order && !rows.some(row =>

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訪問準備の指図と照会時の処方の版を正しくたどれるように修正",
+  "summary": "同じ訪問に複数の調剤指図があるとき、予定の準備欄から最初に必要な工程の指図を開けます。同じ処方を照会の伝達後に訂正して回答を反映した場合、変更の影響一覧で伝達時と反映時の版を区別し、詳細で現在の処方と比較できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["同じ工程に複数の指図がある場合は、指図番号が最も小さいものを開きます。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_preparation.py", "mcs/homecare/pharmacy/pharmacy_change_impact.py", "mcs/views/local_chat/pharmacy_change_impact.js"]
+}
