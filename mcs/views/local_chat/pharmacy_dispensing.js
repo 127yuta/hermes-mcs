@@ -161,7 +161,8 @@ function showDispensingBoard(options = {}) {
   }
   function drawPanel(title, ...nodes) {
     const heading = el("h2", null, "", {tabIndex: -1}, title);
-    detail.replaceChildren(heading, button("一覧に戻る", () => leave(close, true)), ...nodes);
+    const back = button("一覧に戻る", () => leave(close, true));
+    detail.replaceChildren(el("div", null, "dispensing-detail-head", heading, back), ...nodes);
     return heading;
   }
   function panel(...content) {drawPanel(...content).focus();}
@@ -408,7 +409,7 @@ function showDispensingBoard(options = {}) {
     mark();
     if (!patient) {
       const picker = scheduledPatientPicker("患者", {changed: id => {if (id) begin(id);}});
-      panel("処方から起こす", ...picker.fields, picker.note);
+      panel("処方から起こす", el("div", null, "dispensing-patient-picker", ...picker.fields, picker.note));
       picker.load();
       return;
     }
@@ -719,8 +720,9 @@ function showDispensingBoard(options = {}) {
       if (!row.voided && pharmacist) {
         const targets = Object.entries(steps).slice(0, Math.min(3, Object.keys(steps).indexOf(row.step) + 1));
         const target = choose(targets, targets.at(-1)[0]);
-        controls.append(field("差し戻し先", target), button("差し戻す", () =>
-          save("差し戻す", {action: "remand", step: target.value}, [["戻す工程", steps[target.value]]], required)));
+        const remand = button("差し戻す", () =>
+          save("差し戻す", {action: "remand", step: target.value}, [["戻す工程", steps[target.value]]], required));
+        controls.append(el("div", null, "dispensing-remand", field("差し戻し先", target), remand));
       }
       if (row.step === "set" && pharmacist) {
         const drug = input(), quantity = input("number"), unit = input(), related = input();
@@ -791,7 +793,7 @@ function showDispensingBoard(options = {}) {
         el("h3", "追加指示の変更・確認待ち"), ...nodes);
     }
     present([subject(row), el("span", state(row), "dispensing-state" + (row.voided || row.changed ? " state-note" : ""))],
-      workflow(row), progress, ...go, ...(ixSection ? [ixSection] : []),
+      workflow(row), el("div", null, "dispensing-progress", progress, ...go), ...(ixSection ? [ixSection] : []),
       kv([["優先度", flag(row) || priorities[row.priority]], ["配達予定", due(row) || "未定"],
         ["担当", row.assignee && staffLabel(row.assignee)], ["種別", kinds[row.kind]], ["交付日", dayLabel(row.issued_on)],
         ["関連訪問", row.visit_id && "訪問ID " + row.visit_id], ["指図", row.order_id]]),

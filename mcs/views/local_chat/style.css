@@ -991,7 +991,7 @@ body:has([aria-modal="true"]) { overflow: hidden; }
 }
 /* On a short landscape screen all six destinations fit next to the tools.
    Keep their order and touch targets, and let the row wrap at larger text. */
-@media (min-width: 34rem) and (max-width: 899px) and (max-height: 600px) {
+@media (min-width: 33rem) and (max-width: 899px) and (max-height: 42rem) {
   #site-header:has(#hc-tools:not([hidden])) { --dock-modes: 1; }
   .pin-site #site-header { position: sticky; top: 0; z-index: 11; }
   .pin-site .page-head { top: var(--head-top); }
@@ -1021,6 +1021,12 @@ body:has([aria-modal="true"]) { overflow: hidden; }
     max-height: calc(100dvh - var(--site-height) - var(--space-12));
   }
   .app-bar .hc-profile:has(.hc-account:not([hidden])) { flex: 0 1 auto; }
+  @media (width < 35rem) {
+    .app-bar .hc-modes { flex-grow: 0; gap: 0; }
+    .app-bar .hc-profile:has(.hc-account:not([hidden])) { flex: 1 1 calc(2 * var(--size-44)); }
+    .app-bar .hc-account-summary { font-size: var(--type-12); line-height: 1.2; }
+    .app-bar .hc-account-summary .account-chevron { display: none; }
+  }
   .app-bar .hc-account-summary { padding-inline: 0; gap: 0; }
   .app-bar .hc-account-summary .account-chevron { width: var(--space-12); height: var(--space-12); }
   .workspace > .page-head { padding-block: var(--space-2); min-height: var(--size-44); }

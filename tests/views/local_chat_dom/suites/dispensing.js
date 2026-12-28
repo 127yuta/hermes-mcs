@@ -42,6 +42,9 @@ async function checkVisitOrders(run, model, root, row) {
     assert.deepEqual(calls, [[visit, {visit_ids: "41"}], [detail, {id: 8}]]);
     assert.match(content(panel()), /セット完了/);
     assert.match(content(panel()), /閲覧のみ/);
+    const heading = panel().querySelector(".dispensing-detail-head");
+    assert.match(content(heading.querySelector("h2")), /セット完了/);
+    assert.equal(button(heading, "一覧に戻る"), button(root, "一覧に戻る"));
     assert.equal(button(root, "完了"), null);
     await button(root, "一覧に戻る").onclick();
     assert.equal(document.activeElement, root.querySelector(".dispensing-entry"));
@@ -551,6 +554,9 @@ async function checkDispensingBoard() {
     pharmacist.qualifications = ["pharmacy.pharmacist"];
     card.click(); await settle();
     assert.ok(button(root, "始める") && button(root, "完了") && button(root, "差し戻す"));
+    const remand = button(root, "差し戻す").closest(".dispensing-remand");
+    assert.match(content(remand), /差し戻し先/);
+    assert.ok(remand.querySelector("select"));
     assert.equal(findAll(root, node => node.tagName === "legend").length, 5);
     assert.equal(posts.length, 2);
     assert.doesNotMatch(JSON.stringify(reads), /合成/);

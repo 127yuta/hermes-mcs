@@ -4984,7 +4984,16 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .dispensing-line .chip, .dispensing-detail > .kv .chip { font-size: var(--fs); text-wrap: balance; }
 .dispensing-action-subject { display: grid; gap: var(--space-2); }
 .dispensing-action-subject > span { color: var(--ink-2); }
-.dispensing-detail > h2 { margin: 0; }
+.dispensing-detail-head, .dispensing-progress, .dispensing-patient-picker {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-12); min-width: 0;
+}
+.dispensing-detail-head h2 { min-width: 0; margin: 0; }
+.dispensing-detail-head > button { margin-inline-start: auto; }
+.dispensing-patient-picker { align-items: end; }
+.dispensing-patient-picker > .hc-field { flex: 1 1 min(100%, 15rem); }
+.dispensing-remand { display: grid; gap: var(--space-4); min-width: 0; }
+.dispensing-progress > .dispensing-steps { width: 100%; }
+.dispensing-progress:has(> .dispensing-steps:empty:only-child) { display: none; }
 .dispensing-jump { justify-self: start; text-decoration: underline; text-underline-offset: .2em; }
 .dispensing-detail .record-actions:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .dispensing-state { display: block; font-size: var(--fs); font-weight: 600; }
@@ -4996,8 +5005,27 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .dispensing-detail .cards > .hc-caution { grid-column: 1 / -1; }
 @container prescription (min-width: 36rem) {
   .dispensing-detail > .kv { grid-template-columns: repeat(2, fit-content(18%) minmax(0, 1fr)); }
+  .dispensing-detail .pharmacy-flow { background: transparent; border: 0; margin-block-end: 0; }
+  .dispensing-progress > .dispensing-steps { width: auto; display: flex; flex-wrap: wrap; }
+  .dispensing-progress > .dispensing-steps:empty { display: none; }
+  .dispensing-progress > .dispensing-steps li { padding-inline: var(--space-12); }
+  .dispensing-detail > .button { justify-self: start; }
+  .dispensing-patient-picker > .hc-field { flex: 0 1 auto; }
+  .dispensing-detail .hc-field :is(select, input[type=date]) { width: fit-content; field-sizing: content; }
+  .dispensing-detail .record-actions { display: flex; align-items: end; flex-wrap: wrap; gap: var(--space-8); }
+  .dispensing-detail .record-actions > :not(button, .hc-field, .dispensing-remand) { flex-basis: 100%; }
+  .dispensing-remand { display: flex; flex-wrap: wrap; align-items: center; }
+  .dispensing-remand .hc-field { display: flex; align-items: center; gap: var(--space-4); }
+}
+@container pharmacy-flow (min-width: 36rem) {
+  .dispensing-board .pharmacy-flow-links { display: flex; flex: 0 1 auto; flex-wrap: wrap; }
+  .dispensing-board .pharmacy-flow-links > * { min-inline-size: var(--size-44); padding-inline: var(--space-12); }
 }
 @container dispensing (min-width: 64rem) {
+  .button.dispensing-entry { padding: var(--space-6) var(--space-8); gap: var(--space-4); }
+  .dispensing-entry .dispensing-line { gap: var(--space-2) var(--space-4); }
+  .dispensing-entry .dispensing-line .chip { padding-inline: var(--space-4); }
+  .dispensing-entry .dispensing-facts { column-gap: var(--space-8); }
   .dispensing-layout:has(.dispensing-detail:not(:empty)) { grid-template-columns: minmax(0, 1fr) 75%; }
   .dispensing-columns:has(> :nth-child(5)) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .dispensing-columns:has(> :nth-child(5)) > section { grid-row: span 2; grid-template-rows: subgrid; align-items: start; }
@@ -5057,10 +5085,10 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .dispensing-applied { display: none; }
 .dispensing-condition { margin-inline-start: var(--space-8); }
 .dispensing-toolbar .board-tools-label { min-width: 0; text-wrap: balance; }
-@container patient-layout (width < 40rem) {
+@container patient-layout (width < 33rem) {
   .workspace:has(.dispensing-detail:not(:empty)) .page-sub:has(.dispensing-toolbar) { display: none; }
 }
-@container patient-layout (min-width: 20rem) {
+@container patient-layout (20rem <= width < 64rem) {
   body[data-mode="pharmacy.dispensing"] .workspace:has(.heading-actions .dispensing-filters:not([open])):not(:has(.dispensing-detail:not(:empty), #refresh.stale, #snapshot-update:not([hidden]))) {
     display: grid; grid-template-columns: max-content minmax(0, 1fr);
     grid-template-rows: repeat(4, auto) minmax(0, 1fr);
@@ -5089,7 +5117,7 @@ div.visit-run-work { padding-inline: var(--space-12); }
     }
     /* Put the five controls to the side only when the full column fits. */
     @media (min-height: 20rem) and (max-height: 28rem) {
-      @container patient-layout (34rem <= width < 64rem) {
+      @container patient-layout (33rem <= width < 64rem) {
         &:not(:has(> :is(.error, .stale-band):not([hidden]))) {
           grid-template-columns: 4rem minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
           & > .page-head, & > .page-sub {
@@ -5116,12 +5144,53 @@ div.visit-run-work { padding-inline: var(--space-12); }
     padding: var(--space-2); line-height: 1.23; gap: var(--space-2); text-wrap: balance; justify-content: center;
   }
   .heading-actions .dispensing-filters:not([open]) {
-    & .icon:first-child, & .dispensing-condition { display: none; }
+    & .icon:first-child { display: none; }
     & .board-tools-label { flex: 0 1 auto; text-align: center; }
   }
-  .workspace:has(.heading-actions .dispensing-filters:not([open])) {
+  .workspace:has(.heading-actions .dispensing-filters:not([open])):not(:has(.dispensing-detail:not(:empty))) {
+    & .dispensing-condition { display: none; }
     & .dispensing-page-count { display: flex; flex: 0 1 auto; flex-wrap: wrap; justify-content: end; gap: 0 var(--space-8); }
     & .dispensing-applied { display: inline; }
+  }
+}
+/* Keep the filter, native fields and actions together without stretching their hit areas across a desktop. */
+@container patient-layout (min-width: 64rem) {
+  body[data-mode="pharmacy.dispensing"] .workspace:has(.heading-actions > .dispensing-toolbar):not(:has(#refresh.stale, #snapshot-update:not([hidden]))) {
+    display: grid; grid-template-columns: max-content minmax(0, 1fr);
+    grid-template-rows: repeat(4, auto) minmax(0, 1fr);
+    & > .page-head { flex-wrap: nowrap; padding: var(--space-2) var(--space-8); gap: var(--space-6); }
+    & .page-title { flex: none; }
+    & > .page-sub { grid-column: 2; padding-inline: 0 var(--space-8); }
+    & > :not(.page-head, .page-sub) { grid-column: 1 / -1; }
+    & > .content { grid-row: -2; }
+    & #timeline-panel { padding-block-start: var(--space-2); }
+    @container patient-layout (width < 72rem) {
+      & .page-head .button { min-width: var(--size-44); padding-inline: var(--space-6); }
+      & .dispensing-toolbar > button, & .dispensing-filters > summary { padding-inline: var(--space-6); }
+      & .dispensing-toolbar { gap: var(--space-4); }
+      & #board-expand span { display: none; }
+      & .dispensing-filters[open] > summary .icon:first-child { display: none; }
+    }
+  }
+}
+@container patient-layout (min-width: 40rem) {
+  .heading-actions .dispensing-toolbar, .dispensing-toolbar .board-tools-content {
+    gap: var(--space-8); align-items: center;
+  }
+  .heading-actions .dispensing-toolbar .dispensing-filters { flex: 0 1 auto; }
+  .heading-actions .dispensing-toolbar .dispensing-filters > summary { width: fit-content; }
+  .heading-actions .dispensing-toolbar .dispensing-filters + button { margin-inline-start: auto; }
+  .dispensing-toolbar .dispensing-filters[open] {
+    display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-8);
+  }
+  .dispensing-toolbar .dispensing-filters[open]::details-content { min-width: 0; max-width: 100%; }
+  .dispensing-toolbar .dispensing-filters[open] .dispensing-condition { display: none; }
+  .dispensing-toolbar .board-tools-content { padding-block: 0; }
+  .dispensing-toolbar .dispensing-filters .board-tools-content .hc-field {
+    display: flex; align-items: center; flex: 0 1 auto; gap: var(--space-4);
+  }
+  .dispensing-toolbar .board-tools-content .hc-field :is(select, input) {
+    field-sizing: content; width: fit-content; max-width: 100%;
   }
 }
 .visit-run .residual-counter { border-top: 1px solid var(--line); padding-block: var(--space-10); }
