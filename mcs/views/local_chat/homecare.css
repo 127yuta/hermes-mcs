@@ -2868,7 +2868,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 /* Let tall instructions, wrapped scan actions and errors push following records down.
    Only the drug table should shrink to the available height. */
 .rx-scan .rx-workspace:has(.rx-read-bar, .rx-read-switch:not([hidden]), .rx-resend:not([hidden]), .rx-next .rx-scan-actions),
-.rx-workspace:has(.rx-next .state-note:not(:empty), .rx-date .field-problem, .rx-instruction-editor:not([hidden]), .rx-prep-editor:not([hidden]), .rx-instructions-list:not(:empty):not([hidden])) {
+.rx-workspace:has(> .form-problems:not([hidden]), .rx-next .state-note:not(:empty), .rx-date .field-problem, .rx-instruction-editor:not([hidden]), .rx-prep-editor:not([hidden]), .rx-instructions-list:not(:empty):not([hidden])) {
   height: auto; min-height: var(--rx-room, auto);
   & .rx-grid-scroll { height: 0; }
 }
