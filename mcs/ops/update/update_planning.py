@@ -87,10 +87,10 @@ def _plugin_changed(tag: str, cfg: dict, *, deadline=None) -> bool:
 def planned_restarts(tag: str, cfg: dict) -> list[str]:
     """Long-running processes still holding code the update to ``tag`` changes.
 
-    apply restarts the gateway/standalone host and the LINE WORKS adapter itself
-    (update_services.restart_services); its services stage reloads the resident
-    patient workspace (a LaunchAgent, so only on a Mac), whose launchd settings
-    digest covers the code it loads."""
+    apply requests restarts for the gateway/standalone host and the LINE WORKS
+    adapter via update_services.restart_services. On a Mac, quiesce stops the
+    resident patient workspace and restart_agents calls start_care_board.
+    These are planned restarts, not confirmation that a service is running."""
     restarts = []
     if mcs_runtime.standalone(cfg) or _plugin_changed(tag, cfg):
         restarts.append("gateway")

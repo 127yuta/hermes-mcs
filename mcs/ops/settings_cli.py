@@ -871,7 +871,11 @@ def apply_settings(args):
     if effect_changes and (any(effect in effects for effect in ("notification_worker", "notification_cards"))
                            or any(key in ("notify", "notify_target", "notify_system_target") or key.startswith("notify.") for key in effect_changes)):
         restart_connections(saved)
-    _tell("反映しました。設定は mcs settings doctor で、稼働状態は mcs doctor で確認してください。")
+        _tell("通知設定を保存しました。再起動の完了はまだ確認していません。"
+              "次の通常通知で宛先と内容を確認してください。")
+    else:
+        _tell("設定を保存しました。")
+    _tell("設定は mcs settings doctor で、常駐処理の稼働状態は mcs doctor --probe services で確認してください。")
     return 0
 
 

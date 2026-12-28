@@ -523,6 +523,10 @@ def test_plan_hash_is_accepted_by_apply(conf, capsys):
     args = _args(notify_text="discord:123456789012345678",
                  expected_config_hash=report["expected_config_hash"])
     assert settings_cli.apply_settings(args) == 0
+    out = capsys.readouterr().out
+    assert "通知設定を保存しました" in out and "再起動の完了はまだ確認していません" in out
+    assert "mcs doctor --probe services" in out and "次の通常通知" in out
+    assert "反映しました。" not in out
     assert json.loads(conf.read_text())["notify_target"] == "discord:123456789012345678"
 
 
