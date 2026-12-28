@@ -52,7 +52,7 @@ function rxWorkInstructionSource({summary, items}, target) {
     // A date-based selection is not evidence that this prescription was linked to the visit.
     const link = el("button", label, "text-button", {type: "button", onclick: () =>
       link.isConnected && current() && !explainPatientScope(link.parentNode, target.patient) &&
-      pharmacyOpenRegister({...target, prescription, sourceOnly: Boolean(target.visit)}, "prescriptions")});
+      pharmacyOpenRegister({...target, prescription, sourceOnly: Boolean(target.visit)}, "prescriptions", edition)});
     return link;
   }
   const compare = previous && items.some(item => item.status === "different" || item.reason === "prescribed_only" ||

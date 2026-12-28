@@ -19,7 +19,7 @@ function pharmacyDispensingTarget(target) {
   return setScreen("pharmacy.dispensing", options);
 }
 
-function pharmacyOpenRegister(target, section) {
+function pharmacyOpenRegister(target, section, expectedVersion) {
   const {patient, prescription} = target;
   // The all-period document list belongs to the sheet, outside the register and its visit selection.
   if (section === "documents") {
@@ -29,7 +29,7 @@ function pharmacyOpenRegister(target, section) {
   const workTarget = {...target, section, current: careRangeGuard()};
   if (section === "prescriptions" && prescription) {
     return openRegisterSearchHit({source: "prescriptions", patient_id: patient, prescription_id: prescription},
-      section, {caption: "選んだ処方", workTarget});
+      section, {caption: "選んだ処方", workTarget, expectedVersion});
   }
   return setScreen("patients", {patient, tab: "edit", section, workTarget});
 }

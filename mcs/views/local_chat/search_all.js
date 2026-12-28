@@ -289,6 +289,14 @@ async function focusRegisterHit(section, record, current) {
     matches = section.querySelectorAll(selector);
   }
   const candidate = matches.length === 1 ? matches[0] : null;
+  // A dated instruction may refer to a superseded edition. Check the row
+  // actually rendered, including one just retrieved from older history.
+  if (record.expectedVersion != null && (!Number.isSafeInteger(record.expectedVersion) ||
+      record.expectedVersion < 1 || candidate?.registerVersion !== record.expectedVersion)) {
+    heading.parentNode.after(searchHitHeading(heading,
+      "選んだ処方の版を確認できません。移動元に戻り、表示を更新してください。", false));
+    return;
+  }
   const work = record.workTarget;
   const needsMatch = work?.documentKind || (work?.visit && candidate?.matchesWorkTarget);
   const hit = needsMatch && !candidate?.matchesWorkTarget?.(work) ? null : candidate;
@@ -317,7 +325,7 @@ async function focusRegisterHit(section, record, current) {
   } else hit.prepend(bar);
   focusRegisterSection(section, target);
 }
-function openRegisterSearchHit(item, section, {caption, openDocument, workTarget} = {}) {
+function openRegisterSearchHit(item, section, {caption, openDocument, workTarget, expectedVersion} = {}) {
   const patient = item.patient_id, field = searchRegisterField(item);
   const key = field && registerRecordKey(item, field);
   // A profession can have both register entries and shared documents with the same number.
@@ -340,7 +348,7 @@ function openRegisterSearchHit(item, section, {caption, openDocument, workTarget
       hc.mode === "patients" && hc.patient === patient &&
       hc.patientIdentity?.patient_id === patient;
     const label = kind?.records[field] || careSearchLabels()[item.source];
-    const record = {key, field, label, id: item[field], caption, openDocument, workTarget};
+    const record = {key, field, label, id: item[field], caption, openDocument, workTarget, expectedVersion};
     options.onShown = tab => {
       if (tab !== options.tab || !active()) return;
       const card = hc.page?.querySelector('[data-register-section="' + options.section + '"]');

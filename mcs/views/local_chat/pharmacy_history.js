@@ -612,6 +612,7 @@ function rxCanEnter(patientId) {
 
 function rxEntry(rx, reload, initial = "read", invalidate = null, current = null) {
   const item = el("details", null, "rx-record");
+  item.registerVersion = rx.version;
   const scope = careRangeGuard();
   function clearVoidedSelection() {
     if (!current?.() || !scope() || !scopeAllowsPatient(rx.patient_id)) return;

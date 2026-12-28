@@ -840,6 +840,56 @@ async function withDispensingDraft(test) {
   }
 }
 
+async function checkInstructionPrescriptionVersion() {
+  await withDispensingDraft(async ({model, root, rx}) => {
+    const {setScreen} = sandbox;
+    try {
+      model.meta = {...model.meta, modules: [{name: "pharmacy", search: {prescriptions: {
+        label: "処方", section: "prescriptions", records: {prescription_id: "処方"}}}}]};
+      let destination;
+      sandbox.setScreen = (screen, options) => {destination = options;};
+      const source = sandbox.rxWorkInstructionSource({
+        summary: {prescription_id: 23, prescription_version: 3, previous_prescription_id: 21, previous_prescription_version: 2},
+        items: [{status: "different"}],
+      }, {patient: 17, visit: 41});
+      root.append(source);
+      Object.assign(model, {mode: "patients", patient: 17, patientIdentity: {patient_id: 17}, page: root});
+      for (const [id, version, older] of [[23, 3, false], [21, 2, true]]) {
+        for (const scenario of ["newer", "other-patient", "actor-changed", "same"]) {
+          const card = document.createElement("section"), header = document.createElement("div");
+          const heading = document.createElement("h3"), list = document.createElement("div");
+          card.dataset.registerSection = "prescriptions";
+          list.dataset.historyField = "prescription_id";
+          header.append(heading);
+          card.append(header, list);
+          root.prepend(card);
+          const item = sandbox.rxEntry({...rx(id), patient_id: scenario === "other-patient" ? 18 : 17,
+            version: scenario === "newer" ? version + 1 : version}, () => {});
+          if (older) list.showOlderRecord = async () => {await settle(); list.append(item); return true;};
+          else list.append(item);
+          button(source, "処方ID " + id + " 第" + version + "版を確認").click();
+          assert.equal(destination.workTarget.sourceOnly, true);
+          assert.equal(destination.workTarget.prescription, id);
+          heading.focus();
+          const showing = destination.onShown("edit");
+          const actor = model.actor;
+          if (scenario === "actor-changed") model.actor = 2;
+          await showing;
+          model.actor = actor;
+          assert.equal(Boolean(item.open), scenario === "same", "only open the edition named by the instruction");
+          assert.equal(item.classList.contains("register-search-hit"), scenario === "same");
+          if (scenario === "actor-changed") assert.equal(card.querySelector(".register-search-head"), null);
+          else if (scenario !== "same") {
+            assert.match(content(card), /更新してください/);
+            assert.ok(document.activeElement === heading);
+          } else assert.ok(document.activeElement === item.querySelector("summary"));
+          card.remove();
+        }
+      }
+    } finally {sandbox.setScreen = setScreen;}
+  });
+}
+
 async function checkEpisodeNavigation() {
   const model = vm.runInContext("hc", sandbox), prior = {...model};
   const saved = {api: sandbox.api, setScreen: sandbox.setScreen, documentOpener: sandbox.documentOpener};
@@ -1782,6 +1832,6 @@ async function checkChangeImpactDispensingRegression() {
 }
 
 module.exports = [whenPharmacy(direct(checkDispensingBoard)), whenPharmacy(direct(checkRegistrationLink)),
-  ...[checkEpisodeNavigation, checkPharmacyWorkflow, checkSelectedVisit, checkOtherOrderVisit, checkResumeOrder, checkAuditDraft, checkOrderDraft,
+  ...[checkInstructionPrescriptionVersion, checkEpisodeNavigation, checkPharmacyWorkflow, checkSelectedVisit, checkOtherOrderVisit, checkResumeOrder, checkAuditDraft, checkOrderDraft,
     checkSavedOrder, checkOlderDispensingPrescriptions, checkDispensingPageChanges, checkChangeImpactDispensingRegression]
     .map(check => whenPharmacy(collected(check.name, check)))];
