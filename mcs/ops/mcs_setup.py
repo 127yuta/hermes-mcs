@@ -449,9 +449,9 @@ def cmd_init(args) -> int:
         return 1
     args._config_saved = True
     print(f"設定ファイルを保存しました: {CONF_PATH}")
-    api_key_result = _finish_api_keys(args, selection)
-    if api_key_result == 130:
-        return 130
+    api_key_result = _finish_api_keys(args, selection, cfg)
+    if api_key_result == 130 or (selection is not None and api_key_result):
+        return api_key_result
     integration_ok, connection_result = True, 0
     if connect:
         status = _connect_notifications(cfg, args)
@@ -475,7 +475,39 @@ def cmd_init(args) -> int:
     return _finish_setup(cfg, args, result)
 
 
-def _finish_api_keys(args, selection) -> int:
+def _run_selected_api_keys(cfg) -> int:
+    """Bind key entry to the saved review, including separate provider budgets."""
+    import api_key_setup
+    import external_transfer
+    import provider_settings
+    import semantic_jev
+
+    try:
+        saved, original = _credential_config_snapshot()
+        split = None
+        if mcs_util._provider_config_active(CONF_PATH):
+            saved, (_, split) = _init_split_snapshot()
+        review = external_transfer.status(HOME)
+        if mcs_util.canonical(saved) != mcs_util.canonical(cfg) or review["state"] == "unreadable":
+            raise ValueError("configuration_changed")
+    except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable):
+        print("保存した設定や外部送信の条件を確認できないため、APIキーは保存していません。現在の設定を確認してください。")
+        return 1
+
+    def current():
+        if _credential_config_snapshot()[1] != original or external_transfer.status(HOME) != review:
+            return False
+        if split is None:
+            return not mcs_util._provider_config_active(CONF_PATH)
+        # A new key can itself change the automatic provider. Compare the stored
+        # generation, not the effective provider selected after the .env write.
+        state = provider_settings.read(split["root"], model_owners=split["owners"], jev_model=semantic_jev.default_model())
+        return state["snapshot"] == split["state"]["snapshot"]
+
+    return api_key_setup.run(HOME, admission=current)
+
+
+def _finish_api_keys(args, selection, cfg) -> int:
     """Selected setup saves only keys confirmed in the per-provider prompts."""
     if selection is not None and "keys" not in selection.sections:
         return 0
@@ -487,7 +519,7 @@ def _finish_api_keys(args, selection) -> int:
     elif not args.yes:
         import api_key_setup
         if api_key_setup.is_terminal():
-            api_key_result = api_key_setup.run(HOME)
+            api_key_result = api_key_setup.run(HOME) if selection is None else _run_selected_api_keys(cfg)
             if api_key_result == 130:   # the sign-in and account steps after this one have not run
                 print('初期設定: 設定は保存済みですが、初期設定は途中です。続きは ~/.local/bin/mcs setup で再開してください。'
                       '\n  APIキーだけを後から設定する場合は ~/.local/bin/mcs setup api-keys です。')

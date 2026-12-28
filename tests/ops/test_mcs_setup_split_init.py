@@ -64,6 +64,44 @@ def _set_split(root, common, providers):
          'common_policy_sha256': provider_settings.common_policy_digest(common)})
 
 
+@pytest.mark.parametrize('change_budget', [False, True])
+def test_selected_keys_guard_split_budgets_but_allow_automatic_provider_switch(split, monkeypatch, change_budget):
+    import api_key_setup
+    import mcs_util
+
+    root, providers, owners = split
+    _set_split(root, {'cloud_llm': {'provider': 'auto'}, 'semantic': {'mode': 'off'}}, providers)
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda name, root=None:
+                        mcs_util.private_env_value('MCS_OPENAI_API_KEY', root) if name == 'openai' else None)
+    monkeypatch.setattr(mcs_util, 'HOME', str(root))
+    monkeypatch.setattr(api_key_setup, 'is_terminal', lambda: True)
+    choices = iter(['2', '2', '1', '1'])
+    monkeypatch.setattr('builtins.input', lambda _: next(choices))
+    cfg, (_, initial) = mcs_setup._init_config_snapshot()
+    assert initial['selected'] == 'anthropic'
+    common = (root / 'config.json').read_bytes()
+
+    def enter(_):
+        if change_budget:
+            # A separate valid provider edit that never touches the common configuration.
+            data = root / 'data'
+            authority = data / '.provider-settings-authority.json'
+            document = json.loads(authority.read_text())
+            providers['openai']['budget']['daily_cost_limit_usd'] = 2
+            document['files']['openai'] = _put(data / 'provider_settings' / 'openai.json', providers['openai'])
+            _put(authority, document)
+        return 'sk-proj-synthetic-entered'
+
+    monkeypatch.setattr(api_key_setup.getpass, 'getpass', enter)
+    assert mcs_setup._run_selected_api_keys(cfg) == (1 if change_budget else 0)
+    assert (root / 'config.json').read_bytes() == common
+    assert _read(root, owners)['providers'] == providers
+    if change_budget:
+        assert not (root / '.env').exists()
+    else:
+        assert mcs_setup._init_config_snapshot()[1][1]['selected'] == 'openai'
+
+
 def test_split_roster_toggle_invalidates_before_init_and_settings_publication(split, monkeypatch):
     import config_edit
     import mcs_util

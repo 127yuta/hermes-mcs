@@ -5,6 +5,7 @@ from unittest.mock import Mock
 import pytest
 
 import api_key_setup
+import external_transfer
 import lifecycle_io
 import mcs_setup
 import mcs_tenant
@@ -205,6 +206,54 @@ def test_selected_keys_only_save_confirmed_provider_input(monkeypatch, tmp_path,
         assert secret not in out
 
 
+@pytest.mark.parametrize("change", ["before_prompt", "during_input", "facility_review", "after_replace"])
+def test_selected_keys_stay_bound_to_the_saved_settings(monkeypatch, tmp_path, capsys, change):
+    cfg = _connected()
+    run = api_key_setup.run
+    path = _select(monkeypatch, tmp_path, cfg, "keys")
+    monkeypatch.setattr(api_key_setup, "run", run)
+    env = tmp_path / ".env"
+    original = b"TYPESAFE_API_KEY=synthetic-original\n"
+    env.write_bytes(original)
+    env.chmod(0o600)
+    changed = {**cfg, "cloud_llm": {"provider": "openai", "project_ids": [2], "daily_cost_limit_usd": 3}}
+
+    if change == "before_prompt":
+        save = mcs_setup._init_save_config
+        def replace_config(*args, **kwargs):
+            save(*args, **kwargs)
+            path.write_text(json.dumps(changed))
+        monkeypatch.setattr(mcs_setup, "_init_save_config", replace_config)
+    if change == "after_replace":
+        write = api_key_setup.safe_io.atomic_write
+        def change_after_write(destination, *args, **kwargs):
+            write(destination, *args, **kwargs)
+            if str(destination) == str(env):
+                path.write_text(json.dumps(changed))
+        monkeypatch.setattr(api_key_setup.safe_io, "atomic_write", change_after_write)
+
+    def enter(_):
+        assert change != "before_prompt"
+        if change == "during_input":
+            path.write_text(json.dumps(changed))
+        if change == "facility_review":
+            external_transfer.require(tmp_path)
+        return "synthetic-entered"
+
+    monkeypatch.setattr("builtins.input", Mock(side_effect=["はい", "1", "2", "2", "1"]))
+    monkeypatch.setattr(api_key_setup.getpass, "getpass", enter)
+    assert mcs_setup.main(["init", "--sections", "keys"]) == 1
+    assert json.loads(path.read_text()) == (cfg if change == "facility_review" else changed)
+    out = capsys.readouterr().out
+    assert "synthetic-entered" not in out and "synthetic-original" not in out
+    if change == "after_replace":
+        assert env.read_bytes() == b"TYPESAFE_API_KEY=synthetic-entered\n"
+        assert "保存結果を確認できません" in out and "APIキーは保存していません" not in out
+    else:
+        assert env.read_bytes() == original
+        assert "APIキーは保存していません" in out and "保存結果を確認できません" not in out
+
+
 @pytest.mark.parametrize("stream", ["stdin", "stdout"])
 @pytest.mark.parametrize("via_menu", [False, True])
 def test_selected_save_requires_interactive_input_and_output(monkeypatch, tmp_path, capsys, stream, via_menu):
@@ -250,13 +299,17 @@ def test_selected_init_cannot_switch_existing_login(monkeypatch, tmp_path, capsy
     assert "保存前の確認" not in capsys.readouterr().out
 
 
-def test_stopping_at_the_key_prompt_preserves_the_already_saved_config(monkeypatch, tmp_path):
+@pytest.mark.parametrize("status", [1, 130])
+def test_stopping_at_the_key_prompt_preserves_the_already_saved_config(monkeypatch, tmp_path, status):
     cfg = _connected()
     path = _select(monkeypatch, tmp_path, cfg, "collection", "keys", "notifications")
     for name in ("stage_config", "applied"):
         monkeypatch.setattr(slack_channel_setup, name, Mock())
     monkeypatch.setattr(slack_channel_setup, "run_setup", lambda home, draft, args: draft)
-    monkeypatch.setattr(api_key_setup, "run", lambda home: 130)
-    assert mcs_setup.main(["init"]) == 130
+    def stop(home, *, admission):
+        assert admission()
+        return status
+    monkeypatch.setattr(api_key_setup, "run", stop)
+    assert mcs_setup.main(["init"]) == status
     assert json.loads(path.read_text()) == {**cfg, "trickle_pages": 9}
     assert not (tmp_path / ".env").exists()
