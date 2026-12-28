@@ -80,7 +80,11 @@ class TestMixtureQuantities(TestCase):
         self.check(lines, item, "finish_quantity")
         value["excipient"]["quantity"] = _q(4, "mL")
         self.check(lines, item)
+        finish = value.pop("finish_quantity")
+        self.check(lines, item)
         value["components"][0]["reconstitution"] = "after"
+        self.check(lines, item, "excipient")
+        value["finish_quantity"] = finish
         self.check(lines, item, "finish_quantity")
 
     def test_fill_target_uses_only_explicit_common_days(self):
@@ -128,6 +132,8 @@ class TestMixtureQuantities(TestCase):
     def step(self, order, action="done"):
         body = {"id": order["order_id"], "expected_version": order["version"], "step": order["step"],
                 "action": action, "expected_digest": order["current_digest"]}
+        if action == "not_applicable":
+            body["reason"] = "合成の理由"
         return dispensing.write(self.db, body, "dispensing.step", self.ctx)["record"]
 
     def test_unchanged_legacy_conflict_can_be_read_but_must_be_fixed_before_packaging(self):
@@ -136,7 +142,74 @@ class TestMixtureQuantities(TestCase):
                      components=[{"line_no": 1, "product_quantity": _q(2)}],
                      excipient={"name": "合成賦形剤", "mode": "q_s_to_total", "quantity": _q(9)},
                      finish_quantity=_q(3))
-        self.check(lines, item, "finish_quantity")
+        self.check_correction(lines, item, "finish_quantity", finish_quantity=_q(9))
+
+    def test_topical_container_total_without_finish(self):
+        lines = [line(form="3", amount="12", unit="g", total_quantity=12, total_unit="g")]
+        item = _item("topical_mix", components=[{"line_no": 1, "quantity": _q(12)}],
+                     containers={"count": 2, "per_container": _q(5, meaning="container")})
+        self.check_correction(lines, item, "containers",
+                              containers={"count": 2, "per_container": _q(6, meaning="container")})
+
+    def test_topical_explicit_targets_do_not_imply_other_units_or_counts(self):
+        lines = [line(form="3", amount="12", unit="g", total_quantity=12, total_unit="g")]
+        item = _item("topical_mix", components=[{"line_no": 1, "quantity": _q(12)}])
+        value = item["value"]
+        value["containers"] = {"count": 2}
+        self.check(lines, item)
+        value["containers"]["per_container"] = _q(5, "mL", "container")
+        self.check(lines, item)
+        del value["containers"]
+        value["base"] = {"name": "合成基剤", "mode": "q_s_to_total", "quantity": _q(10)}
+        self.check(lines, item, "base")
+        value["base"]["quantity"] = _q(15)
+        self.check(lines, item)
+
+    def test_powder_fill_target_without_finish(self):
+        lines = [line(unit="g", days=3)]
+        fill = {"name": "合成賦形剤", "mode": "q_s_to_total", "quantity": _q(2)}
+        item = _item("powder_liquid_mix", dosage_form="powder",
+                     components=[{"line_no": 1, "product_quantity": _q(3)}], excipient=fill)
+        self.check_correction(lines, item, "excipient", excipient={**fill, "quantity": _q(4)})
+
+    def test_fill_target_without_finish_respects_period_and_units(self):
+        lines = [line(unit="g", days=3)]
+        item = _item("powder_liquid_mix", dosage_form="powder",
+                     components=[{"line_no": 1, "product_quantity": _q(1, meaning="day")}],
+                     excipient={"name": "合成賦形剤", "mode": "q_s_to_total", "quantity": _q(2)})
+        self.check(lines, item, "excipient")
+        self.check(lines, {**item, "starts_on": "2026-12-21"})
+        item["value"]["excipient"]["quantity"] = _q(2, "mg")
+        self.check(lines, item)
+
+    def test_strength_alone_is_not_a_quantity_even_on_an_existing_line(self):
+        lines = [line("合成散剤A", unit="g", days=3), line("合成散剤B", unit="g", days=3)]
+        first = {"line_no": 1, "product_quantity": _q(3)}
+        second = {"line_no": 2, "strength": "2%"}
+        item = _item("powder_liquid_mix", dosage_form="powder", components=[first, second])
+        ingredient = {**_q(60, "mg"), "basis": "ingredient"}
+        self.check_correction(lines, item, "components",
+                              components=[first, {**second, "ingredient_quantity": ingredient}])
+
+    def test_injection_total_cannot_be_a_per_unit_amount(self):
+        lines = [line(form="5", amount="2", unit="本", total_quantity=2, total_unit="本", route="subcutaneous")]
+        total = {**_q(600, "単位"), "basis": "potency"}
+        per = {**total, "amount": "300", "meaning": "container"}
+        supply = {"count": 2, "unit": "本"}
+        item = _item("injection", route="subcutaneous", technique="self_injection",
+                     dispensed_units={**supply, "per_unit": total})
+        for fields, error in (
+            ({"per_unit": per}, None), ({"total_quantity": total}, None),
+            ({"per_unit": {**per, "meaning": "total"}, "total_quantity": total}, "dispensed_units"),
+            ({"per_unit": per, "total_quantity": {**total, "amount": "500"}}, "dispensed_units"),
+        ):
+            supplied = {**item["value"], "dispensed_units": {**supply, **fields}}
+            self.check(lines, {**item, "value": supplied}, error)
+        self.check_correction(lines, item, "dispensed_units",
+                              dispensed_units={**supply, "per_unit": per, "total_quantity": total})
+
+    def check_correction(self, lines, item, field, **correction):
+        self.check(lines, item, field)
         rx = self.seed(lines, item)
         key = rx["prescription_id"]
 
@@ -147,16 +220,22 @@ class TestMixtureQuantities(TestCase):
 
         saved = update(rx, {"note": "合成補足", "instructions": [item]})
         self.assertEqual(saved["instructions"], [item])
-        with self.assertRaises(InvalidFields):
-            update(saved, {"lines": [line("合成別薬", unit="g", days=3)], "instructions": [item]})
+        with self.assertRaises(InvalidFields) as caught:
+            update(saved, {"lines": [{**lines[0], "drug_name": "合成別薬"}, *lines[1:]],
+                           "prep_groups": [], "mixes": [], "instructions": [item]})
+        self.assertEqual(caught.exception.fields, ["instructions.1." + field])
         order = dispensing.write(self.db, {"prescription": key, "expected_version": saved["version"]},
                                  "dispensing.create", self.ctx)["record"]
         self.assertEqual([b["reason"] for b in order["blocked_reasons"]], ["status_conflict"])
         packaging = self.step(order)
-        with self.assertRaisesRegex(Conflict, "unconfirmed_instruction"):
-            self.step(packaging)
-        corrected = {**item, "value": {**item["value"], "finish_quantity": _q(9)}}
-        update(saved, {"instructions": [corrected]})
+        for action in ("done", "not_applicable"):
+            with self.assertRaisesRegex(Conflict, "unconfirmed_instruction"):
+                self.step(packaging, action)
+        corrected = {**item, "value": {**item["value"], **correction}}
+        self.assertEqual(update(saved, {"instructions": [corrected]})["instructions"], [corrected])
+        original = {**rx, "instruction_version": rx["version"]}
+        store.attach(self.db, "prescription", [original])
+        self.assertEqual(original["instructions"], [item])
         current = dispensing.detail(self.db, {"id": order["order_id"]}, self.ctx)["record"]
         self.assertEqual(current["blocked_reasons"], [])
         self.assertTrue(current["changed"])
