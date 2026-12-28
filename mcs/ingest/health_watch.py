@@ -374,9 +374,15 @@ def _explain_reasons(h: dict, report: dict, *, unread_unknown: bool, parts_activ
 def classify_health(path: str, now: float, deadline_s: int) -> dict:
     """File evidence -> status. Staleness is checked BEFORE the recorded
     payload: a dead producer leaves a fresh-looking 'ok' forever."""
+    report, _ = _classify_snapshot(path, now, deadline_s)
+    return report
+
+
+def _classify_snapshot(path: str, now: float, deadline_s: int) -> tuple[dict, bool]:
+    """Derive the verdict and first-login evidence from one read, without exposing producer errors."""
     h, unusable = _load_producer(path, now)
     if h is None:
-        return {"status": unusable}
+        return {"status": unusable}, False
     report, binding, unread_unknown = _freshness(h, now, deadline_s)
     unstored = h.get('semantic_intake_unstored')
     if 'semantic_intake_unstored' in h:
@@ -479,7 +485,7 @@ def classify_health(path: str, now: float, deadline_s: int) -> dict:
     # dedup stamp: unread_at only when that age is what made it stale
     report["evidence_at"] = (binding if report["status"] == "stale"
                              else h["at"])
-    return report
+    return report, _first_login_evidence(h, report)
 
 
 def _pid_alive(pid) -> bool:
@@ -930,30 +936,52 @@ def _ocr_status_absent(home: str) -> bool:
     return not os.path.lexists(os.path.join(home, "data", "attachment_ocr_status.json"))
 
 
+def _first_login_evidence(h: dict, report: dict) -> bool:
+    """Only a never-collected sign-in failure can start the initial wait."""
+    from collection_diagnostics import classify, login_codes
+    if (report["status"] != "failed" or h["overall"] != "failed"
+            or "unread_at" not in h or h["unread_at"] is not None or h.get("last_ok_at") is not None):
+        return False
+    errors = h.get("errors")
+    if h.get("run_status") == "session_expired":
+        # Older health records identify an expired session by status alone.
+        return ("errors" not in h or (login_codes(errors) == {"session_expired"}
+                and all(classify(error) == "login" for error in errors)))
+    if (h.get("run_status") != "failed" or "last_ok_at" not in h
+            or not isinstance(errors, list) or len(errors) != 1
+            or login_codes(errors) != {"account_unverified"}):
+        return False
+    # A login category alone cannot distinguish a mismatch from missing proof.
+    # Require the same run's complete, timestamp-validated diagnostic as well.
+    run = h.get("run", {})
+    if not isinstance(run, dict) or ("stop" in run and report.get("run_stop") != {
+            "stage": "account", "category": "login"}):
+        return False
+    diagnostics = report.get("collection_diagnostics") or {}
+    return diagnostics.get("errors", {}).get("total") == 1
+
+
 def _initial_login_unproven(home: str, obs: dict) -> bool:
-    """True for a first-install session_expired before any unread fetch has ever succeeded."""
-    if (obs.get("status") != "failed" or obs.get("run_status") != "session_expired"
-            or obs.get("last_ok_at") is not None):
+    """Do not defer any additional fault discovered by the independent watcher."""
+    if not obs.pop("_first_login_evidence", False) or obs["status"] != "failed":
         return False
+    failed = obs.get("run_status") == "failed"
+    cause = "run_failed" if failed else "session_expired"
     reasons = obs.get("state_reasons")
-    if not isinstance(reasons, list) or "session_expired" not in reasons:
+    if not isinstance(reasons, list) or cause not in reasons or (failed and "stage_errors" not in reasons):
         return False
-    allowed = {"session_expired", "stage_errors", "collection_incomplete",
+    allowed = {cause, "stage_errors", "collection_incomplete",
                "notification_pending", _DELIVERY_UNVERIFIED}
     if _ocr_status_absent(home):
         allowed.add(_OCR_STATUS_MISSING)
     if any(r not in allowed for r in reasons):
         return False
-    if "stage_errors" in reasons and not _errors_login_only(obs):
-        return False
-    raw = _read_json_dict(os.path.join(home, HEALTH_REL))
-    return (raw is not None and "unread_at" in raw
-            and raw.get("unread_at") is None and raw.get("last_ok_at") is None)
+    return "stage_errors" not in reasons or _errors_login_only(obs)
 
 
 def _initial_login_wait(state: dict, obs: dict, home: str, now: float, deadline: int, *,
                         unreadable: bool, prior_since=None) -> str | None:
-    """Hold a never-authenticated initial session_expired for one freshness deadline."""
+    """Hold a never-authenticated first login for one freshness deadline."""
     if not _initial_login_unproven(home, obs):
         state["initial_login_done"] = True
         state.pop("initial_login_wait_since", None)
@@ -1116,7 +1144,9 @@ def _cloud_selection(cfg, root):
 
 def _observe(home: str, now: float, cfg: dict, deadline: int) -> dict:
     """The health file's verdict plus the live observations this watcher makes itself."""
-    obs = classify_health(os.path.join(home, HEALTH_REL), now, deadline)
+    obs, first_login = _classify_snapshot(os.path.join(home, HEALTH_REL), now, deadline)
+    if first_login:
+        obs["_first_login_evidence"] = True
     # Disk pressure changes while the producer is busy or stale.
     from health_report import attachment_free_mb, attachment_disk_low
     live_free_mb = attachment_free_mb(os.path.join(home, "data"))

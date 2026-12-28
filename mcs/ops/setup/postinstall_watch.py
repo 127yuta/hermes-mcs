@@ -72,9 +72,11 @@ def _collection_converging(collection) -> bool:
     Every incomplete patient also records its fetch reason (unread_capped,
     thread_incomplete, ...) in the shared 'incomplete' bucket, which a first
     import fills. That bucket also holds stops that need a person, so this
-    never passes the check: it only waits for the next cycle or the deadline."""
+    never passes the check: it only waits for the next cycle or the deadline.
+    A rate limit also needs another observation, never a healthy verdict."""
     from collection_diagnostics import CATEGORIES
-    return _warning_within(collection, _backlog_buckets() | {CATEGORIES["incomplete"][1]})
+    waiting = {CATEGORIES["incomplete"][1], CATEGORIES["rate_limit"][1]}
+    return _warning_within(collection, _backlog_buckets() | waiting)
 
 
 def _sign_in_buckets():

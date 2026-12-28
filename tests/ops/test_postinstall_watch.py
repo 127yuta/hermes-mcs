@@ -211,6 +211,12 @@ def test_waiting_for_restore_hold_never_hides_blocked_services():
 
 
 @pytest.mark.parametrize("errors,waiting", [
+    (["unread: http_error(status=429)"], True),
+    (["rate_limited", "project 7: unread_capped", "deadline_exceeded"], True),
+    (["rate_limit", "account_mismatch"], False),
+    (["rate_limit", "unread: network_error"], False),
+    (["rate_limit", "import 7: window_stalled"], False),
+    (["rate_limit", "unknown_failure"], False),
     (["project 7: unread_capped"], True),            # every incomplete patient records its reason
     (["project 7: thread_incomplete", "deadline_exceeded"], True),
     (["probe 7: history_incomplete"], True),
@@ -469,6 +475,28 @@ def test_pre_login_session_expired_waits_for_first_collection(tmp_path, errors, 
     brief = tmp_path / "data/postinstall-watch/agent-repair-brief.md"
     assert brief.exists() is not waiting
     assert ("初回収集の完了待ち" in messages[-1]) is waiting
+
+
+def test_rate_limit_before_first_fetch_waits_without_passing_and_reports_at_deadline(tmp_path):
+    report = _pre_login_doctor(tmp_path, ["unread: http_error(status=429)"], fetched=False)
+    probe = postinstall_watch._doctor_result(json.dumps(report).encode())
+    assert probe == {"rc": 1, "reason": "collection", "waiting": True}
+    now = [0.0]
+    folder = tmp_path / "data/postinstall-watch"
+    brief = folder / "agent-repair-brief.md"
+
+    def sleep(seconds):
+        assert not brief.exists()
+        status = json.loads((folder / "status.json").read_text())
+        assert status["healthy"] is False and status["healthy_streak"] == 0
+        now[0] += seconds
+
+    assert postinstall_watch.run(home=str(tmp_path), repo="/synthetic", duration=10, interval=5,
+                                 runner=lambda argv, timeout: {"rc": 0} if argv[2] == "check" else probe,
+                                 clock=lambda: now[0], sleep=sleep, out=lambda _: None) == 1
+    assert now == [10.0]
+    text = brief.read_text()
+    assert "first_collection_converging" in text and "deadline" in text
 
 
 def test_unverified_account_after_a_previous_success_never_waits(tmp_path):
