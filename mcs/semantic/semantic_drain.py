@@ -183,6 +183,7 @@ from semantic_drain_accounting import (
     _defer_note as _defer_note,
     _apply_job_status as _apply_job_status,
     _free_hold as _free_hold,
+    _targets_wait_on_gate,
     _hold_waits_for_input as _hold_waits_for_input,
     _input_hold_recordable as _input_hold_recordable,
     _observation as _observation,
@@ -608,11 +609,14 @@ def _settle_deferral(accounting, token, reservation, status, scfg, job_progresse
             and diagnostics.get("not_sent") is None
             and diagnostics.get("code") != "lock_retake_late"
             and not diagnostics.get("jev_wait")):
-        # An LLM call ran this pass yet nothing persisted and no unsent/lock/
-        # quota gate explains the deferral (e.g. fact_extract_deadline,
-        # summary_deadline, or a local-judge budget overrun): deferring free
-        # would repeat the exact same LLM call every turn without converging.
-        status = "retry"
+        # Persist the one short recheck with the fenced job transition.
+        # Never retain a long-output reservation for an unrelated gate.
+        if (accounting.job["kind"] == JOB_KIND and _targets_wait_on_gate(accounting.job, diagnostics)
+                and semantic_unsent_defers.recheck_available(
+                    runtime.parse_payload(accounting.job), runtime.execution_generation(scfg))):
+            diagnostics["dispatch_recheck"] = True
+        else:
+            status = "retry"
     if status in ("deferred", "deferred_backoff") \
             and diagnostics.get("not_sent") == "long_output_needs_budget":
         n = reservation[1]['n'] if reservation is not None else 0
@@ -1185,6 +1189,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                                    runtime_off=diagnostics.get("runtime_off") is True,
                                    reason_code=runtime.failure_reason_code(diagnostics["code"]),
                                    congestion=congested,
+                                   recheck=diagnostics.get("dispatch_recheck") is True,
                                    unsent_hold=(job["kind"] == JOB_KIND
                                                 and semantic_unsent_defers.counted(status, diagnostics)),
                                    execution=runtime.execution_generation(scfg)):

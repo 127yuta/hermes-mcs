@@ -21,6 +21,12 @@ def key_states(root):
     return states
 
 
+def destinations(root, cfg, present, review, now):
+    """Use the office's Jev key state for both current and proposed cloud routes."""
+    jev_key_present = mcs_util.private_env_problem("TYPESAFE_API_KEY", root) is None
+    return cloud_llm_status.destinations(cfg, present, review, now, jev_key_present=jev_key_present)
+
+
 def status(handler, query):
     root = local_chat_models.office(handler)
     if root is None:
@@ -35,7 +41,7 @@ def status(handler, query):
     present = {name for name, state in keys.items() if state == "saved"}
     cfg = mcs_util.load_config_checked(root / "config.json")
     try:
-        policy = cloud_llm_status.destinations(cfg, present, external_transfer.status(root), now)
+        policy = destinations(root, cfg, present, external_transfer.status(root), now)
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
         policy = None
     endpoint = llm_availability.recorded_health(llm_availability.health_path(root / "data"))

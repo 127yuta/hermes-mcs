@@ -52,7 +52,8 @@ def test_check_explicit_jev_mode_without_private_key_is_a_warning(monkeypatch):
 
 
 @pytest.mark.parametrize("semantic, key, held, expected, absent", [
-    ({}, None, False, "TYPESAFE_API_KEYを登録してください", None),                    # omitted mode, no key
+    ({}, None, False, None, None),  # local judge can annotate without an external key
+    ({"judge": "jev"}, None, False, "TYPESAFE_API_KEYを登録してください", None),
     ({}, "synthetic-jev-key", False, None, None),                                     # semantic on: no warning
     ({}, "synthetic-jev-key", True, "施設の確認で Jev を含めて", "TYPESAFE_API_KEYを登録"),  # review holds Jev
     ({"mode": "off"}, None, False, "TYPESAFE_API_KEYを登録し、semantic.mode を off 以外に変更", None),

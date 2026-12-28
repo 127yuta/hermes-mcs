@@ -9,6 +9,7 @@ import re
 
 import cloud_policy as policy
 import mcs_util
+from provider_settings import local_judge_selected
 
 
 def _backlog_setting_blockers(settings, route, cfg):
@@ -19,6 +20,7 @@ def _backlog_setting_blockers(settings, route, cfg):
     work local."""
     key = "semantic_backlog_until" if route == "semantic_backlog" else "reextract_backlog_until"
     block = cfg.get("cloud_llm") if isinstance(cfg, dict) else None
+    semantic = cfg.get("semantic") if isinstance(cfg, dict) else None
     configured = isinstance(block, dict) and key in block
     if configured and block[key] is None:
         return []  # explicitly stopped
@@ -29,7 +31,7 @@ def _backlog_setting_blockers(settings, route, cfg):
         # An omitted end is open by default, closed only without spending caps.
         ("window_ended" if configured else "spending_caps_missing", not window(settings)),
         ("project_scope_empty", settings["project_ids"] == []),
-        ("semantic_judge_local", route == "semantic_backlog" and policy.semantic_kept_local(cfg))) if blocked]
+        ("semantic_judge_local", route == "semantic_backlog" and local_judge_selected(semantic))) if blocked]
     reason = policy.setting_block_reason(settings)
     if reason:
         reasons.append(reason)
@@ -235,7 +237,12 @@ def budget_command(args):
         print("設定に誤りがあるため予算を表示していません。mcs setup check で確認してください")
         return 1
     blocker_settings = policy.cloud_config(cfg, key_present=True)[0]
-    print(json.dumps({"daily_cost_limit_usd": settings["daily_cost_limit_usd"],
+    semantic = cfg.get("semantic", {})
+    note = {}
+    if isinstance(semantic, dict) and "judge" not in semantic and "mode" not in semantic:
+        note["semantic_judge_note"] = ("Jevキーがない場合はローカル判定となり、意味解析と要約をクラウドへ新たに送りません。"
+                                       "予算の表示ではキーを確認しません。")
+    print(json.dumps({**note, "daily_cost_limit_usd": settings["daily_cost_limit_usd"],
                       "monthly_cost_limit_usd": settings["monthly_cost_limit_usd"],
                       "period_budget_usd": settings["window_budget_usd"],
                       "period_start": settings["window_start"], "until": settings["until"],

@@ -59,15 +59,22 @@ def test_disabled_features_and_stamp_conditions_are_not_invented(monkeypatch, ca
            "notify": {"interactive": "off"}, "drug_info_watch": False,
            "stamps": {"enabled": False}}
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
-    setup_wizard.confirm_save(cfg, plugin_profile="unused")
+    setup_wizard.confirm_save(cfg, plugin_profile="unused", key_presence={})
     output = capsys.readouterr().out
-    # 意味解析の summary/loop は未設定でも assist が既定。Jev のキーがない
-    # 新規導入でもローカル解析は有効で、外部Jevは未導入と正直に示す。
-    for value in ("朝のまとめ通知: 無効", "意味解析: 対象プロジェクト 全対象", "外部Jev追加解析: 未導入", "意味解析はこのMacで継続します", "定期的な薬情報更新確認: 無効",
+    for value in ("朝のまとめ通知: 無効", "意味解析: 対象プロジェクト 全対象", "意味解析判定器: local",
+                  "このMacのAIで評価します。TypeSafeへは送りません。", "定期的な薬情報更新確認: 無効",
                   "MCSスタンプ送信: 現在の設定では無効", "独立接続"):
         assert value in output
+    assert "外部Jev追加解析:" not in output
     assert "Hermesへの接続設定" not in output
     assert "この確認は個別のスタンプ操作の承認" in output
+
+
+def test_explicit_jev_without_a_key_shows_local_processing_and_no_external_send(monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda prompt: "2")
+    setup_wizard.confirm_save({"semantic": {"judge": "jev"}}, plugin_profile=None, key_presence={})
+    output = capsys.readouterr().out
+    assert "外部Jev追加解析: 未導入" in output and "意味解析はこのMacで継続します" in output
 
 
 def test_stamp_availability_reuses_existing_gate(monkeypatch, capsys):
@@ -361,7 +368,7 @@ def test_open_backlog_window_is_named_instead_of_saying_no_post_is_sent(monkeypa
              "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}
     cfg = {"notify_target": "slack:C123", "notify": {"interactive": "slack"}, "cloud_llm": block}
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
-    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": True})
+    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": True, "jev": True})
     output = capsys.readouterr().out
     assert "保存済み投稿の再抽出 2999-01-01T00:00:00+09:00 まで" in output
     assert "API別上限: anthropic 1日 15 USD・1か月 150 USD" in output
@@ -374,7 +381,7 @@ def test_omitted_backlog_ends_are_shown_open_without_an_end_under_spending_caps(
              "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}
     cfg = {"notify_target": "slack:C123", "notify": {"interactive": "slack"}, "cloud_llm": block}
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
-    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": True})
+    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": True, "jev": True})
     output = capsys.readouterr().out
     assert "保存済み投稿の再抽出（期限なし）" in output and "意味解析の滞留分（期限なし）" in output
     assert "個別の投稿・添付OCR・意味解析の新規送信は行いません" not in output
@@ -382,6 +389,7 @@ def test_omitted_backlog_ends_are_shown_open_without_an_end_under_spending_caps(
 
 @pytest.mark.parametrize("change,reextract,semantic", [
     ("mode_off", False, False), ("no_key", False, False), ("local_judge", True, False),
+    ("no_jev_key", True, False),
     ("semantic_off", True, False), ("semantic_elsewhere", True, False),
     ("context_route_only", False, False), ("no_projects", False, False)])
 def test_backlog_display_follows_mode_key_and_local_judge(monkeypatch, capsys, change, reextract, semantic):
@@ -400,7 +408,8 @@ def test_backlog_display_follows_mode_key_and_local_judge(monkeypatch, capsys, c
     if change == "no_projects":
         block["project_ids"] = []
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
-    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": change != "no_key"})
+    setup_wizard.confirm_save(cfg, plugin_profile="named",
+                              key_presence={"anthropic": change != "no_key", "jev": change != "no_jev_key"})
     output = capsys.readouterr().out
     assert ("保存済み投稿の再抽出（期限なし）" in output) is reextract
     assert ("意味解析の滞留分（期限なし）" in output) is semantic
@@ -420,7 +429,7 @@ def test_expired_cloud_until_closes_every_backlog_window_in_the_save_preview(mon
              "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}
     cfg = {"notify_target": "slack:C123", "notify": {"interactive": "slack"}, "cloud_llm": block}
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
-    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": True})
+    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": True, "jev": True})
     output = capsys.readouterr().out
     assert "保存済み投稿の再抽出（期限なし）" not in output
     assert "意味解析の滞留分（期限なし）" not in output
@@ -434,6 +443,6 @@ def test_future_cloud_until_keeps_the_open_backlog_windows(monkeypatch, capsys):
              "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}
     cfg = {"notify_target": "slack:C123", "notify": {"interactive": "slack"}, "cloud_llm": block}
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
-    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": True})
+    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": True, "jev": True})
     output = capsys.readouterr().out
     assert "保存済み投稿の再抽出（期限なし）" in output and "意味解析の滞留分（期限なし）" in output

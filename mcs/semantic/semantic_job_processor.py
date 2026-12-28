@@ -189,11 +189,13 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                             stage = getattr(error, "stage", None)
                             unsent = (stage in UNSENT_HOLD_STAGES
                                       or getattr(error, "unsent", False) is True)
-                            presend_refusal = (
-                                unsent or (
-                                    getattr(error, "prior_send", False) is not True
-                                    and (stage in semantic_transport._PRESEND_REFUSAL_STAGES
-                                         or (isinstance(stage, str) and stage.startswith("llm_admission:")))))
+                            # A hand-over protects existing receipts, but only
+                            # its explicit unsent mark can release the slot.
+                            presend_stage = (stage in semantic_transport._PRESEND_REFUSAL_STAGES
+                                             and stage != "cloud_superseded_local")
+                            admission = isinstance(stage, str) and stage.startswith("llm_admission:")
+                            presend_refusal = (getattr(error, "prior_send", False) is not True
+                                               and (unsent or presend_stage or admission))
                             stopped = getattr(error, "send_stopped", False) is True
                             send_stop = getattr(error, "send_stop", None)
                             if send_stop == cloud_send_admission.PROVIDER_FAILOVER:

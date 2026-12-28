@@ -15,7 +15,6 @@ from anthropic_client import AnthropicError, MODEL
 from anthropic_client import MAX_TOKENS as MAX_TOKENS, validate_usage as validate_usage
 import openai_client  # noqa: F401  existing callers read cloud_policy.openai_client
 import provider_registry
-from provider_settings import local_judge_selected
 
 from cloud_usage_accounting import (
     PRICE_VERSION as PRICE_VERSION,
@@ -698,11 +697,17 @@ def _backlog_window(cfg, key, now):
 
 
 def semantic_kept_local(cfg):
-    """Whether ``semantic.judge=local`` keeps every semantic phase off the cloud.
+    """Whether the effective judge keeps every semantic phase off the cloud.
 
-    Send, worker and display decisions share it; the semantic contract
-    (semantic_planned) does not, so a judge change never renames past answers."""
-    return local_judge_selected(cfg.get("semantic") if isinstance(cfg, dict) else None)
+    Live admission and dispatch share this check. Settings-only estimates and
+    historical contracts must remain independent of credential changes."""
+    import semantic_policy
+    block = cfg.get("semantic", {}) if isinstance(cfg, dict) else None
+    if not isinstance(block, dict):
+        return False
+    # Only an implicit judge and mode depend on the installation's Jev key.
+    present = "judge" not in block and "mode" not in block and semantic_policy.runtime_key_present(cfg, None)
+    return semantic_policy.local_judge(block, key_present=present)
 
 
 def semantic_planned(cfg):

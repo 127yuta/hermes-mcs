@@ -748,7 +748,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `local_llm.url` | str | `http://127.0.0.1:8080/v1/chat/completions` | ローカルLLMのエンドポイント（loopback http のみ — それ以外は `check` が拒否。別ポートの自前サーバを指せる） |
 | `local_llm.model` | str | `Qwen3.5-9B`（install.sh の新規導入では選択値を保存） | モデル名（OpenAI 互換 API の `model` フィールド） |
 | `semantic.mode` | choice | `assist` | `off`以外は意味解析をローカルで実行し、`semantic.judge` の判定器で確認する。明示OFFを維持。`shadow`=記録のみ、`assist`=既存の支援経路、`enforce`=評価・承認を満たした判定への使用 |
-| `semantic.judge` | choice | `jev` | 判定器。`jev`=TypeSafeの外部Jev API（キーと送信承認が必要）、`local`=同じ質問形と回答検証をローカルLLMで行う opt-in（mode省略時は `assist` として有効）。`local` の判定は `local-jev/<モデル>` としてJevと区別して記録。実モデルでの同等性が確認されるまで既定は `jev` |
+| `semantic.judge` | choice | Jevキーなしで `semantic.mode` 省略時は `local`、それ以外は `jev` | `local` はこのMacで判定し、意味解析とその要約をクラウドへ新たに送りません。判定は `local-jev/<モデル>` として記録します。`jev` はTypeSafeの外部Jev APIを使い、キーと送信承認が必要です。明示した判定器を優先します。 |
 | `semantic.project_ids` | list[int] / null | mode省略で対象も省略なら全対象 | 対象プロジェクトID。手動でmodeを有効にする場合は明示必須。`null`=全対象、`[]`=対象なし |
 | `semantic.extract_qc` | choice | `off` | `annotate`=抽出結果への Jev 形式の監査注記 |
 | `semantic.daily_request_budget` | int | mode省略は10000、明示modeは0 | 外部Jev APIへの日本時間の1日あたりHTTP要求数。再試行も加算。0は停止、10000超でも実効上限10000。`semantic.judge=local` のローカル推論には適用しない |

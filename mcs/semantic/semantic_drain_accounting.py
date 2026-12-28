@@ -240,15 +240,22 @@ def _hold_waits_for_input(job, diagnostics: dict) -> bool:
     A pre-send cloud refusal qualifies only when every one of the pass was
     proven a settled repeat, a parked hand-over, such a send or a send stop
     that lasts for now (``unsent_settled``): a history read failure or an
-    owner's daily cap may clear without any input change.
+    owner's daily cap may clear without any input change."""
+    settled = diagnostics.get('unsent_settled')
+    if settled is False or (settled is None
+                            and diagnostics.get('code') in _UNSENT_CODES):
+        return False
+    return _targets_wait_on_gate(job, diagnostics)
+
+
+def _targets_wait_on_gate(job, diagnostics: dict) -> bool:
+    """Whether a gate explains the whole defer, independently of work already spent.
 
     ``code`` keeps just the first cause, so for a multi-target job a later
     target might wait on a resource without a code. Such a job qualifies
     only when the processor accounted for every target and each held one
     carries a deterministic cause of its own (``held_target_codes``)."""
-    settled = diagnostics.get('unsent_settled')
-    if settled is False or (settled is None
-                            and diagnostics.get('code') in _UNSENT_CODES):
+    if diagnostics.get('code') not in _FREE_HOLD_CODES:
         return False
     targets = runtime.parse_payload(job).get('targets')
     if not isinstance(targets, list) or not targets:
@@ -307,7 +314,7 @@ def _apply_job_status(ledger, token, limit: int, status: str,
                       parked: bool = False, arrival: bool = False,
                       runtime_off: bool = False, reason_code: str | None = None,
                       congestion: bool = False, unsent_hold: bool = False,
-                      execution: str | None = None) -> bool:
+                      execution: str | None = None, recheck: bool = False) -> bool:
     """Map one finished job's status onto its queue transition and the
     pass counters; True when the pass must stop (no further call fits).
 
@@ -338,7 +345,7 @@ def _apply_job_status(ledger, token, limit: int, status: str,
     if status in ("deferred", "deferred_short", "deferred_backoff", "retry", "failed", "error"):
         counted_payload, unsent_count = semantic_unsent_defers.next_payload(
             token.payload_raw, unsent_hold and status in ("deferred", "deferred_backoff"),
-            execution)
+            execution, recheck=recheck)
         if counted_payload is not None and unsent_count >= semantic_unsent_defers.LIMIT:
             failed = runtime.transition(ledger, token, "failed", reason_code=semantic_unsent_defers.REASON,
                                         payload=counted_payload)

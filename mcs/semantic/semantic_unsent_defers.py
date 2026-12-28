@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 
-from ledger_semantic_sources import UNSENT_DEFERS_KEY as PAYLOAD_KEY, reset_unsent_defers as reset
+from ledger_semantic_sources import DISPATCH_RECHECK_KEY, UNSENT_DEFERS_KEY as PAYLOAD_KEY, reset_unsent_defers
 from mcs_util import loads_dict, payload_hash
 import semantic_transport
 
@@ -92,11 +92,22 @@ def binding_digest(payload: dict) -> str:
     遷移（保留の後の retry など）で payload が変わっても、その回の実行記録が
     失敗の根拠として結び付いたままになる。記録を持たない payload では
     payload_hash と同じ値になる。"""
-    return payload_hash({key: value for key, value in payload.items() if key != PAYLOAD_KEY})
+    return payload_hash({key: value for key, value in payload.items()
+                         if key not in (PAYLOAD_KEY, DISPATCH_RECHECK_KEY)})
+
+
+def reset(payload: dict) -> None:
+    """Reset both defer markers for a new retry command."""
+    reset_unsent_defers(payload)
+
+
+def recheck_available(payload: dict, execution: str) -> bool:
+    """Allow one dispatched gate recheck for this job input and execution."""
+    return payload.get(DISPATCH_RECHECK_KEY) != series_key(payload, execution)
 
 
 def next_payload(payload_raw: str, hold: bool,
-                 execution: str | None = None) -> tuple[str | None, int]:
+                 execution: str | None = None, *, recheck=False) -> tuple[str | None, int]:
     """この結果で保存する payload と新しい回数。
 
     数える保留なら回数を1増やす。それ以外の結果は連続が途切れたので記録を消す。
@@ -104,11 +115,13 @@ def next_payload(payload_raw: str, hold: bool,
     payload = loads_dict(payload_raw)
     if payload is None:
         return None, 0
+    if recheck:
+        payload[DISPATCH_RECHECK_KEY] = series_key(payload, execution)
     if hold:
         count = current_count(payload, execution) + 1
         payload[PAYLOAD_KEY] = {"key": series_key(payload, execution), "count": count}
-    elif PAYLOAD_KEY in payload:
-        reset(payload)
+    elif PAYLOAD_KEY in payload or recheck:
+        payload.pop(PAYLOAD_KEY, None)
         count = 0
     else:
         return None, 0
