@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "処方の剤ごとの要入力件数と、文字拡大時のタブの重なりを修正",
+  "summary": "処方を編集すると、各剤の見出しにある「要入力」の件数が、入力や再確認のたびに更新されます。QRから読み取った処方では、狭い画面で文字を大きくしても、薬剤数が「受付・処方元」などのタブに重なりません。",
+  "upgrade": "追加の設定は不要です。登録に必要な入力や確認、次の欄へ移る操作は変わりません。",
+  "details": [
+    "登録前に確認する欄を剤ごとに数えます。交付日など処方全体の欄は、各剤の件数に含めません。",
+    "幅が足りないときは、タブの下で薬剤数と要入力の内訳をまとめて表示し、服用時点の表や原本を開く操作を次の行に移します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "mcs/views/local_chat/homecare.css",
+    "tests/views/local_chat_dom/suites/rx_read_focus.js"
+  ]
+}

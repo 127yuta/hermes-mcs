@@ -242,6 +242,17 @@ function rxGrid(record, options = {}) {
   grid.rows = allRows;
   grid.rowsOf = rowsOf;
   grid.rpOf = row => row.closest(".rx-rp");
+  // Group the same deduplicated fields used for registration. Header and
+  // preparation controls outside the drug table do not belong to a single Rp.
+  const requiredByRp = new Map();
+  grid.refreshHeads = issues => {
+    requiredByRp.clear();
+    for (const {input} of issues) {
+      const rp = grid.rpOf(input);
+      if (rp) requiredByRp.set(rp, (requiredByRp.get(rp) || 0) + 1);
+    }
+    for (const rp of rps()) rp.refreshHead();
+  };
   grid.prep = prep;
   const notify = () => {draw(); options.changed?.();};
   grid.changed = notify;
@@ -531,7 +542,6 @@ function rxGrid(record, options = {}) {
       if (!rp.number) {rpHead.hidden = true; return;}
       rpHead.hidden = false;
       const drugs = rowsOf(rp);
-      const namedDrugs = drugs.filter(row => row.inputs.drug_name.value.trim());
       const title = "剤" + rp.number + "・" + drugs.length + "薬";
       const flags = [];
       for (const item of directions.direction().supplements || []) {
@@ -542,30 +552,7 @@ function rxGrid(record, options = {}) {
       if (drugs.some(row => row.line.pack_exclusion)) flags.push("包外あり");
       if (drugs.some(row => row.line.mix_no)) flags.push("混合あり");
       for (const extra of grid.instructionSummaryForRp?.(rp) || []) flags.push(extra);
-      let missing = 0;
-      for (const row of drugs) {
-        const {drug_name, code_system, drug_code, amount, unit, potency} = row.inputs;
-        if (grid.needsName(row)) missing++;
-        if (!drug_name.value.trim()) continue;
-        if (!row.manualEntry() && (!code_system.value || !drug_code.value.trim())) missing++;
-        else {
-          if (!code_system.value) missing++;
-          if (!drug_code.value.trim()) missing++;
-        }
-        if (!amount.value.trim()) missing++;
-        if (!unit.value.trim()) missing++;
-        if (!potency.value) missing++;
-        if (row.amountCheck) missing++;
-        missing += row.doseProblems().length;
-      }
-      if (namedDrugs.length) {
-        if (!form.value) missing++;
-        if (!directions.direction().code) missing++;
-        if (form.value === "1" && !days.value) missing++;
-        if (form.value === "2" && !times.value) missing++;
-        if (rp.pendingInstructions?.()) missing++;
-      }
-      missing += grid.instructionUnconfirmedForRp?.(rp) || 0;
+      const missing = (requiredByRp.get(rp) || 0) + (grid.instructionUnconfirmedForRp?.(rp) || 0);
       const summary = [usage.value.trim() || RX_EP_FORMS[form.value] || "用法未入力",
         days.value && days.value + "日", times.value && times.value + "回分"].filter(Boolean).join("　");
       const key = JSON.stringify([title, summary, flags, missing]);

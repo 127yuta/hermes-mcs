@@ -816,11 +816,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (matchButton) context.append(matchButton);
     }
   };
+  const refreshIssues = fields => {
+    const issues = rxProblems(form, fields);
+    grid.refreshHeads(issues);
+    return issues;
+  };
   if (read) {
     form.readOriginal = read.original;
     readFocus = rxReadFocus(form, read.source, problems, rail, {
       available: () => !busy && !blocked && !pending && canUseRead() && rxShown(form),
-      validate: fields => rxProblems(form, fields), header: () => formValues(form, RX_FORM), equal: rxEqual,
+      validate: refreshIssues, header: () => formValues(form, RX_FORM), equal: rxEqual,
     });
     form.insertBefore(read.top, main);
     showMatches(options.read);
@@ -1082,7 +1087,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (message.textContent === RX_EARLY_DISPENSING) message.textContent = "";
     batchStarts.refresh();
     refreshNext();
-    readFocus?.refresh();
+    if (readFocus) readFocus.refresh();
+    else refreshIssues();
     drawComparison(null);
     if (grid.doseTable?.open) grid.doseTable.ontoggle();
     // An answer for the input before never stands for this one: the older comparison waits for the new answer.
@@ -1972,7 +1978,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       focusReadingStart(next);
     } else if (readFocus) {
       if (!blocked && active()) readFocus.receive(positions, error.fields, true);
-    } else showProblems(rxProblems(form, error.fields));
+    } else showProblems(refreshIssues(error.fields));
   };
   const stopResending = reason => {
     resend.hidden = true;
@@ -2097,6 +2103,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   ready = true;
   baseline = snapshot();
   if (!current) changed(true, true);
+  else refreshIssues();
   markUnsaved();
   refreshNext();
   return form;

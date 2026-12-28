@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {document, content, button, settle, StubEvent} = require("../runtime");
-const {rxWorkspaceHarness, rxElectronicLine, RX_TEST_AM} = require("../rx_support");
+const {rxWorkspaceHarness, rxElectronicLine, rxPreviousRecord, RX_TEST_AM} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 function scan() {
@@ -40,6 +40,7 @@ async function checkReadMovedDirections() {
 
 const submit = form => form.onsubmit({preventDefault() {}});
 const status = form => form.querySelector(".rx-read-status").getAttribute("aria-label");
+const headCounts = grid => Array.from(grid.rps(), rp => Number(content(rp.head).match(/要入力(\d+)件/)[1]));
 const focused = node => assert.ok(document.activeElement === node, "focus belongs to " + (node.name || node.className));
 const tab = (form, text) => button(form.querySelector(".rx-tabs").querySelector(".tabs"), text).click();
 function missing() {
@@ -61,6 +62,25 @@ async function chooseReadStrength(h, form, row) {
   row.querySelector(".rx-choices").firstChild.onclick();
 }
 
+async function checkEditedHeadCounts() {
+  const h = rxWorkspaceHarness();
+  try {
+    const record = rxPreviousRecord(scan().record);
+    record.lines[8].days = null;
+    const form = h.run("rxForm")(1, record, () => {}), grid = form.grid;
+    assert.deepEqual(headCounts(grid), [0, 0, 0, 1, 0]);
+    h.type(form, "14", grid.rps()[3].inputs.days);
+    const rp = grid.rps()[1], row = grid.rowsOf(rp)[1];
+    h.type(form, "", row.inputs.amount);
+    h.type(form, "", rp.inputs.days);
+    assert.deepEqual(headCounts(grid), [0, 2, 0, 0, 0]);
+    h.type(form, "1", row.inputs.amount);
+    h.type(form, "7", rp.inputs.days);
+    assert.deepEqual(headCounts(grid), [0, 0, 0, 0, 0]);
+    assert.equal(h.posts.length + h.reviews.length, 0);
+  } finally {h.restore();}
+}
+
 async function checkReadFocusCounts() {
   const h = rxWorkspaceHarness({readBasis: "rx_51"});
   try {
@@ -71,6 +91,7 @@ async function checkReadFocusCounts() {
       line.drug_name !== "合成薬4 5mg" && line.drug_name !== "合成薬9"));
     const unchanged = rest(), date = form.querySelector('[name="issued_on"]').value;
     assert.equal(status(form), "要入力2件・差を確認2薬");
+    assert.deepEqual(headCounts(grid), [0, 1, 0, 1, 0]);
     assert.match(jump.getAttribute("aria-label"), /次の未入力へ.*剤2 薬剤1.*薬剤名/);
     jump.click();
     focused(name);
@@ -85,6 +106,7 @@ async function checkReadFocusCounts() {
     await chooseReadStrength(h, form, row);
     assert.ok(row.amountCheck, "changing the product must still require the existing amount review");
     assert.equal(status(form), "要入力3件（不足1件・再確認2件）・差を確認2薬");
+    assert.deepEqual(headCounts(grid), [0, 2, 0, 1, 0]);
     const banner = form.querySelector(".rx-read-status");
     assert.match(content(banner.querySelector(".rx-read-long")), /^要入力3件・差を確認2薬\s+不足1件・再確認2件$/);
     assert.match(content(banner.querySelector(".rx-read-short")), /^要3件・差2件\s+不足1 再確認2$/);
@@ -94,7 +116,9 @@ async function checkReadFocusCounts() {
     assert.equal(status(form), "要入力2件（不足1件・再確認1件）・差を確認2薬");
     h.press(form, "F8");
     focused(row.amountCheck);
+    assert.deepEqual(headCounts(grid), [0, 1, 0, 1, 0]);
     row.amountCheck.onclick();
+    assert.deepEqual(headCounts(grid), [0, 0, 0, 1, 0]);
     assert.equal(status(form), "要入力1件・差を確認2薬");
     jump.click();
     focused(days);
@@ -102,7 +126,9 @@ async function checkReadFocusCounts() {
     focused(days);
     assert.equal(status(form), "要入力0件・差を確認2薬");
     assert.ok(jump.hidden);
+    assert.deepEqual(headCounts(grid), [0, 0, 0, 0, 0]);
     h.type(form, "", days);
+    assert.deepEqual(headCounts(grid), [0, 0, 0, 1, 0]);
     assert.equal(status(form), "要入力1件・差を確認2薬");
     assert.ok(!jump.hidden);
     assert.equal(form.querySelector('[name="issued_on"]').value, date);
@@ -181,6 +207,7 @@ async function checkReadCarriedInstructions() {
     h.type(form, "4", rp.inputs.form);
     const carry = rp.checkInstructions();
     assert.ok(row.amountCheck && carry);
+    assert.deepEqual(headCounts(grid), [0, 0, 0, 2, 0]);
     assert.equal(status(form), "要入力2件（不足0件・再確認2件）・差を確認1薬");
     h.press(form, "F8");
     focused(row.amountCheck);
@@ -189,11 +216,13 @@ async function checkReadCarriedInstructions() {
     h.press(form, "F8", {shiftKey: true});
     focused(row.amountCheck);
     row.amountCheck.click();
+    assert.deepEqual(headCounts(grid), [0, 0, 0, 1, 0]);
     assert.equal(status(form), "要入力1件（不足0件・再確認1件）・差を確認1薬");
     await submit(form);
     focused(carry);
     assert.equal(h.posts.length + h.reviews.length, 0);
     carry.click();
+    assert.deepEqual(headCounts(grid), [0, 0, 0, 0, 0]);
     assert.equal(status(form), "要入力0件・差を確認1薬");
     assert.ok(timing.checked && form.querySelector(".rx-read-next").hidden);
   } finally {h.restore();}
@@ -206,6 +235,7 @@ async function checkReadClearedPotency() {
     h.type(form, "", row.inputs.potency);
     h.type(form, "4", rp.inputs.form);
     assert.equal(status(form), "要入力2件（不足1件・再確認1件）・差を確認1薬");
+    assert.deepEqual(headCounts(form.grid), [0, 0, 0, 2, 0]);
     await submit(form);
     focused(row.inputs.potency);
     assert.equal(h.posts.length + h.reviews.length, 0);
@@ -301,6 +331,8 @@ async function checkReadFocusServer() {
     h.flush();
     await settle();
     assert.equal(status(form), "要入力2件");
+    // Only the unit belongs to a row. The separate mixing editor has its own target.
+    assert.deepEqual(headCounts(grid), [0, 0, 0, 1, 0]);
     focused(start);
     await submit(form);
     const ratio = grid.prepPanel.querySelector('[name="prep_ratio"]');
@@ -312,6 +344,7 @@ async function checkReadFocusServer() {
     grid.moveRow(row, null);
     const errors = form.querySelector(".form-problems");
     assert.match(content(errors), /剤5 薬剤1.*単位/);
+    assert.deepEqual(headCounts(grid), [0, 0, 0, 0, 1]);
     assert.doesNotMatch(content(errors), /剤4 薬剤1.*単位/);
     grid.removeRow(row);
     assert.doesNotMatch(content(errors), /単位/);
@@ -438,6 +471,7 @@ async function checkReadFocusDatesAndStop() {
       duplicate: {issued_on: "2026-12-20", prescription_id: 23}});
     const form = await open(h, item), issued = form.querySelector('[name="issued_on"]');
     assert.equal(status(form), "要入力1件");
+    assert.deepEqual(headCounts(form.grid), [0, 0, 0, 0, 0]);
     assert.match(content(form.querySelector(".rx-read-notices")), /処方ID 23/);
     form.querySelector(".rx-read-next").click();
     focused(issued);
@@ -480,7 +514,7 @@ async function checkReadFocusSharedNotes() {
   } finally {h.restore();}
 }
 
-module.exports = [checkReadMovedDirections, checkReadFocusCounts, checkReadRechecks, checkReadMissingPotency,
+module.exports = [checkReadMovedDirections, checkEditedHeadCounts, checkReadFocusCounts, checkReadRechecks, checkReadMissingPotency,
   checkReadEnteredPotency, checkReadCarriedInstructions, checkReadClearedPotency, checkReadFocusFirstTap, checkReadFocusReorder,
   checkReadFocusServer, checkReadFocusComparison, checkReadFocusDelayedResponse,
   checkReadFocusDatesAndStop, checkReadFocusSharedNotes, checkReadMissingAndAdditional, checkTwoReadDays].map(check => whenPharmacy(collected("1650 " + check.name, check)));
