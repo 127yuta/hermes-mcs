@@ -117,7 +117,12 @@ class CrushDispensing(TestCase):
             confirmation={"status": "confirmed", "confirmed_by": self.pharmacist,
                           "evidence_version": "合成版", "evidence_date": "2026-12-28"},
             quantity={"amount": "2", "unit": "錠", "basis": "product", "meaning": "day"})
-        body = {"id": saved["prescription_id"], "expected_version": 1, "values": {"instructions": [item]}}
+        not_applicable_schedule = {
+            "kind": "schedule", "status": "not_applicable", "origin": {"kind": "manual"},
+            "targets": [{"scope": "line", "number": 1}],
+        }
+        body = {"id": saved["prescription_id"], "expected_version": 1,
+                "values": {"instructions": [item, not_applicable_schedule]}}
         body["expected_digest"] = self.write("prescription.preview", **body)["digest"]
         pharmacy_api.write(self.db, "prescription.update", body, actor=self.pharmacist, registry=REGISTRY)
         order, = pharmacy_api.read(self.db, "dispensing.board", {})["items"]
@@ -127,6 +132,50 @@ class CrushDispensing(TestCase):
         advanced = self.write("dispensing.step", id=order["order_id"], expected_version=order["version"],
                               step="packaging", action="done")["record"]
         self.assertEqual(advanced["step"], "audit")
+
+    def test_reversed_period_and_unmatched_split_still_block(self):
+        rx = self.register(281, transfer=True, days=7, usage="１日１回朝食後　服用", count=1)
+        item, = rx["instructions"]
+        item["value"]["confirmation"] = {"status": "confirmed"}
+        # Reversed period: started_on omitted, ended_on earlier than issued_on (2026-12-17).
+        reversed_line = {**rx["lines"][0], "started_on": None, "ended_on": "2026-12-16"}
+        reversed_item = {**item, "ends_on": "2026-12-16"}
+        self.assertEqual(
+            dispensing._uncovered_crush_lines({**rx, "lines": [reversed_line], "instructions": [reversed_item]}),
+            [1],
+        )
+        # Unmatched split: per_day omitted, two portions, only one timing on the line.
+        split_line = {
+            **rx["lines"][0],
+            "per_day": None,
+            "timings": ["morning"],
+            "dosage": {**rx["lines"][0]["dosage"], "portions": ["0.5", "1.5"]},
+        }
+        morning_only = {**item, "timings": ["morning"]}
+        self.assertEqual(
+            dispensing._uncovered_crush_lines({**rx, "lines": [split_line], "instructions": [morning_only]}),
+            [1],
+        )
+        # Single-dose mismatch without per_day: daily 2 tablets, single 1 tablet, only one timing.
+        single_line = {
+            **rx["lines"][0],
+            "per_day": None,
+            "timings": ["morning"],
+            "dosage": {**rx["lines"][0]["dosage"], "amount": "2", "single": "1", "portions": []},
+        }
+        self.assertEqual(
+            dispensing._uncovered_crush_lines({**rx, "lines": [single_line], "instructions": [morning_only]}),
+            [1],
+        )
+        # Active schedule still blocks whole-quantity auto-coverage, while status="none" does not.
+        none_schedule = {"kind": "schedule", "status": "none",
+                         "targets": [{"scope": "line", "number": 1}]}
+        active_schedule = {"kind": "schedule", "status": "confirmed",
+                           "targets": [{"scope": "line", "number": 1}], "value": {"pattern": "alternate_day"}}
+        full_qty = {**item, "value": {**item["value"],
+                                      "quantity": {"amount": "2", "unit": "錠", "basis": "product", "meaning": "day"}}}
+        self.assertEqual(dispensing._uncovered_crush_lines({**rx, "instructions": [full_qty, none_schedule]}), [])
+        self.assertEqual(dispensing._uncovered_crush_lines({**rx, "instructions": [full_qty, active_schedule]}), [1])
 
     def test_incomplete_dates_times_and_amounts_still_block_the_whole_group(self):
         rx = self.register(281, transfer=True)

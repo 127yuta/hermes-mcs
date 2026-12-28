@@ -96,8 +96,10 @@ def _whole_crush_quantity(line, quantity):
     dosage = line.get("dosage") or {}
     form = (line.get("direction") or {}).get("form")
     basis = {"1": "product", "2": "potency"}.get(dosage.get("potency"))
+    active_schedule = any(inst.get("status") not in ("none", "not_applicable")
+                          for inst in line.get("schedule_instructions") or ())
     if (not basis or quantity.get("basis") != basis or quantity.get("unit") != dosage.get("unit")
-            or line.get("schedule_instructions") or line.get("unreadable_direction")):
+            or active_schedule or line.get("unreadable_direction")):
         return False
     meaning = quantity.get("meaning")
     try:
@@ -107,7 +109,8 @@ def _whole_crush_quantity(line, quantity):
             return False
         if meaning == "single" and form == "1":
             if dosage.get("portions"):
-                return all(Fraction(part) == checked for part in dosage["portions"])
+                parts = [Fraction(part) for part in dosage["portions"]]
+                return sum(parts) == amount and all(part == checked for part in parts)
             # A daily total alone does not establish equal portions at multiple times.
             if line.get("per_day") != 1 and not dosage.get("single"):
                 return False
@@ -124,6 +127,26 @@ def _whole_crush_quantity(line, quantity):
         return False
 
 
+def _crush_line_timings(line):
+    """Use line timings only when readable and consistent with the recorded split or dose count."""
+    if line.get("unreadable_direction"):
+        return ()
+    slots = pharmacy_expected.line_timings(line)
+    if not slots:
+        return ()
+    dosage = line.get("dosage") or {}
+    portions = dosage.get("portions")
+    if portions and len(portions) != len(slots):
+        return ()
+    if dosage.get("single") and dosage.get("amount") and (line.get("direction") or {}).get("form") in (None, "1"):
+        try:
+            if Fraction(dosage["single"]) * len(slots) != Fraction(dosage["amount"]):
+                return ()
+        except (TypeError, ValueError, ZeroDivisionError):
+            return ()
+    return slots
+
+
 def _whole_crush_scope(rx, position, item):
     """Resolve explicit limits against this line, never against another member of the group."""
     start, end = item.get("starts_on"), item.get("ends_on")
@@ -135,7 +158,9 @@ def _whole_crush_scope(rx, position, item):
         if not rx.get("issued_on") or "line_kind" not in line:
             return False
         period = pharmacy_expected.line_period(line, rx["issued_on"])
-        if (period["mark"] != "period" or (start and start != period["start"])
+        if (period["mark"] != "period" or not period.get("start")
+                or period["end"].isoformat() < period["start"]
+                or (start and start != period["start"])
                 or (end and end != period["end"].isoformat())):
             return False
     return not quantity or _whole_crush_quantity(line, quantity)
@@ -146,7 +171,7 @@ def _uncovered_crush_lines(rx):
     groups = rx.get("prep_groups") or ()
     pending = {(group["group_no"], pos, timing) for group in groups if group["kind"] == "crush"
                for pos in group["positions"]
-               for timing in group.get("timings") or pharmacy_expected.line_timings(rx["lines"][pos - 1]) or (None,)}
+               for timing in group.get("timings") or _crush_line_timings(rx["lines"][pos - 1]) or (None,)}
     if not pending:
         return []
     for item in rx.get("instructions") or ():
