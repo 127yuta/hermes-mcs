@@ -13,7 +13,8 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
   const body = el("div"), status = el("p", "", "state-note", {role: "status", tabIndex: -1});
   details.append(body, status);
   if (fact?.source_kind === "transcript") {
-    if (typeof pharmacyTranscriptPromisePanel === "function") {
+    // 約束の登録先は「次回確認」への利用が許可された聞き取りだけで作れる（サーバーも確かめる）。
+    if (typeof pharmacyTranscriptPromisePanel === "function" && fact.purposes?.includes("carryover")) {
       const wrap = el("details", null, "hc-details", el("summary", "約束を既存用件として登録"));
       const inner = el("div");
       wrap.append(inner);

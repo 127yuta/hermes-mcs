@@ -42,7 +42,11 @@
     "発言に付けた「聞取不能」「要確認」の印を、確認の後に1件ずつ消せます。",
     "作業時間の比較は、測った場面が基準と候補で違うときは成立しません。",
     "夜間の時系列で、訂正や撤回などで確認できない聞き取りがあるときは、記録が無い状態と分けて件数を示し、最新の内容を読み込めます。",
-    "作業時間の比較は、操作時間・待ち時間・再入力・取りこぼし・誤帰属のどれかが測れていない試行があると、合格にしません。"
+    "作業時間の比較は、操作時間・待ち時間・再入力・取りこぼし・誤帰属のどれかが測れていない試行があると、合格にしません。",
+    "約束の登録先は、「次回確認」への利用を選んだ聞き取りからだけ作れます。訪問記録だけに使う聞き取りからは作れません。",
+    "次回の質問は、薬と内容が同じでも保管場所が違えば別々に残ります。",
+    "候補の引用範囲を直した後に保留しても、直した範囲が残ります。",
+    "会議の参加者を保存している間に続けた入力が、消えずに残ります。"
   ],
   "refs": [
     "#1714",
@@ -63,6 +67,7 @@
     "mcs/homecare/eval/homecare_audio_diarization_score.py",
     "mcs/homecare/core/homecare_audio_probe.py",
     "mcs/views/local_chat/pharmacy_hearings.js",
-    "mcs/homecare/eval/homecare_audio_workflow_metrics.py"
+    "mcs/homecare/eval/homecare_audio_workflow_metrics.py",
+    "mcs/views/local_chat/pharmacy_reuse.js"
   ]
 }

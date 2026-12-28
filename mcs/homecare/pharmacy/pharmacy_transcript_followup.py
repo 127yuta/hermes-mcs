@@ -585,6 +585,12 @@ def find_or_create_promise_link_tx(
         )
         if not reuse_check["allowed"]:
             raise ValueError("copy_not_allowed")
+    # 登録先はどれも次回以降に続く用件なので、「次回確認」への利用が許可された聞き取りだけを使う。
+    permitted = wishes.permissions(
+        db, patient_id, "carryover", [{**dict(fact), "purposes": json.loads(fact["purposes"])}],
+    )
+    if fact_id not in permitted:
+        raise ValueError("copy_not_allowed")
 
     reported_only = bool(
         fact["certainty"] != "direct"
@@ -2318,6 +2324,11 @@ def record_reconfirmation_tx(
 
 # ---- VA47 (#1706): 聞き残しの次回訪問質問戻し ----
 
+def _question_topic(drug_name: str, storage_location: str, question_summary: str) -> tuple[str, str, str]:
+    """同じ用件かを比べる鍵。保管場所が違えば、別に確かめる用件とする。"""
+    return tuple(_normalize_topic_text(text) for text in (drug_name, storage_location, question_summary))
+
+
 def _question_public(row, *, source_visit_date: str = "", audio_expired: bool = False, recording_refused: bool = False) -> dict:
     item = dict(row)
     item.update({
@@ -2438,9 +2449,8 @@ def save_next_question_tx(
         if replaced is not None:
             raise Conflict("version_conflict")
     elif state == "open":
-        # 同一用件の重複登録防止（同一患者・元訪問・薬剤名・質問要約の未完了行があれば返す）
-        norm_summary = _normalize_topic_text(question_summary)
-        norm_drug = _normalize_topic_text(drug_name)
+        # 同一用件の重複登録防止（同一患者・元訪問で、同じ用件の未完了行があれば返す）
+        topic = _question_topic(drug_name, storage_location, question_summary)
         active_rows = db.execute(
             "SELECT q.* FROM pharmacy_transcript_next_questions q "
             "LEFT JOIN pharmacy_transcript_next_questions n ON n.supersedes=q.question_id "
@@ -2452,8 +2462,7 @@ def save_next_question_tx(
         for active in active_rows:
             if (
                 active["fact_id"] == fact_id
-                and _normalize_topic_text(active["question_summary"]) == norm_summary
-                and _normalize_topic_text(active["drug_name"]) == norm_drug
+                and _question_topic(active["drug_name"], active["storage_location"], active["question_summary"]) == topic
             ):
                 return _question_public(active, source_visit_date=source_visit["visit_date"]) | {
                     "created": False,
@@ -2628,11 +2637,11 @@ def list_previsit_questions(
 
     recording_refused = bool(target_visit_id is not None and audio.refused(db, target_visit_id))
 
-    # 同一用件を1行へ集約する（同じ薬剤名＋同じ要約は最新の1行に統合し、統合IDを付記）。
-    aggregated: dict[tuple[str, str], dict] = {}
-    order: list[tuple[str, str]] = []
+    # 同一用件を1行へ集約する（薬剤名・保管場所・要約が同じものは最新の1行に統合し、統合IDを付記）。
+    aggregated: dict[tuple[str, str, str], dict] = {}
+    order: list[tuple[str, str, str]] = []
     for row in rows:
-        topic_key = (_normalize_topic_text(row["drug_name"]), _normalize_topic_text(row["question_summary"]))
+        topic_key = _question_topic(row["drug_name"], row["storage_location"], row["question_summary"])
         expired = _visit_audio_expired(db, patient_id, row["source_visit_id"], now_val)
         pub = _question_public(
             row,

@@ -721,9 +721,14 @@ def filter_fresh_candidates(
         raise ValueError("invalid_fields")
 
     latest_by_digest: dict[str, dict] = {}
+    # 直した引用範囲は、その後に保留しても残す。
+    adjusted_by_digest: dict[str, dict] = {}
     for row in decisions or ():
         if isinstance(row, dict) and isinstance(row.get("candidate_digest"), str):
             latest_by_digest[row["candidate_digest"]] = row
+            if (row.get("decision") == "adjust_range" and row.get("adjusted_start") is not None
+                    and row.get("adjusted_end") is not None):
+                adjusted_by_digest[row["candidate_digest"]] = row
 
     fresh: list[dict] = []
     seen_digests: set[str] = set()
@@ -762,9 +767,10 @@ def filter_fresh_candidates(
             updated = dict(item)
             updated["latest_decision"] = prior_decision
             updated["deferred"] = prior_decision == "defer"
-            if prior_decision == "adjust_range" and prior.get("adjusted_start") is not None and prior.get("adjusted_end") is not None:
-                updated["adjusted_start"] = prior["adjusted_start"]
-                updated["adjusted_end"] = prior["adjusted_end"]
+            adjusted = adjusted_by_digest.get(digest)
+            if adjusted is not None:
+                updated["adjusted_start"] = adjusted["adjusted_start"]
+                updated["adjusted_end"] = adjusted["adjusted_end"]
             fresh.append(updated)
             seen_digests.add(digest)
             continue

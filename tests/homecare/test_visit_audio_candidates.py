@@ -453,6 +453,22 @@ def test_db_rule_extraction_decisions_idempotency_and_freshness(tmp_path):
         db.close()
 
 
+def test_deferring_a_candidate_keeps_its_adjusted_range():
+    digest = "2" * 64
+    adjust = {"candidate_digest": digest, "decision": "adjust_range", "adjusted_start": 0, "adjusted_end": 7}
+    defer = {"candidate_digest": digest, "decision": "defer", "adjusted_start": None, "adjusted_end": None}
+    candidate = {"candidate_digest": digest, "candidate_kind": "question", "segment_n": 0, "char_start": 0, "char_end": 12}
+
+    def shown(*decisions):
+        (item,) = tc.filter_fresh_candidates([candidate], decisions=decisions)
+        return item["latest_decision"], item["deferred"], item.get("adjusted_start"), item.get("adjusted_end")
+
+    assert shown(adjust, defer) == ("defer", True, 0, 7)
+    assert shown(adjust, defer, {**adjust, "adjusted_end": 9}) == ("adjust_range", False, 0, 9)
+    assert shown(defer) == ("defer", True, None, None)
+    assert tc.filter_fresh_candidates([candidate], decisions=[adjust, {**defer, "decision": "reject"}]) == []
+
+
 def test_filter_fresh_candidates_invalidation_conditions():
     ai_cand = {
         "candidate_digest": "1" * 64,

@@ -325,6 +325,46 @@ async function keepsUnsavedParticipants() {
   });
 }
 
+async function keepsParticipantsTypedDuringASave() {
+  await withMeetings(null, async () => {
+    const posts = [];
+    let entry = null, version = 2;
+    sandbox.hcPost = (op, body) => new Promise(resolve => posts.push({body, answer: () =>
+      resolve({record: {...meeting({kind: "core.regular"}), ...body.values, version: ++version}})}));
+    vm.runInContext("hc", sandbox).meta.meeting_kinds["core.regular"] = "合成の定例会議";
+    try {
+      entry = sandbox.meetingEntry({patient_id: 1, name: "合成 太郎"}, meeting({kind: "core.regular"}), () => {});
+      document.body.append(entry);
+      await button(entry, "カンファレンスを始める（録音・入力）").onclick();
+      await settle();
+      const run = entry.querySelector(".meeting-run"), name = () => run.querySelector(".meeting-participant-row").querySelectorAll("input")[1];
+      const type = value => {name().value = value; name().oninput();};
+      type("合成 長男");
+      const saving = button(run, "参加者を保存").onclick();
+      type("合成 長女");
+      posts[0].answer();
+      await saving;
+      await settle();
+      assert.equal(posts[0].body.values.participants_note, "合成 長男");
+      assert.equal(name().value, "合成 長女");
+      assert.ok(sandbox.hasEditors(run), "the later input is still unsaved");
+      assert.match(content(run.querySelector(".meeting-participants-slot")), /合成 長男/);
+      const again = button(run, "参加者を保存").onclick();
+      posts[1].answer();
+      await again;
+      await settle();
+      assert.deepEqual([posts[1].body.expected_version, posts[1].body.values.participants_note], [3, "合成 長女"]);
+      assert.equal(run.querySelector(".meeting-participants-setup"), null);
+      assert.equal(sandbox.hasEditors(run), false);
+    } finally {
+      entry?.querySelector(".meeting-audio")?.remove();
+      entry?.querySelector(".meeting-transcript")?.remove();
+      entry?.remove();
+      vm.runInContext("audioForget()", sandbox);
+    }
+  });
+}
+
 async function followsALongSummary() {
   // Started here: the run's own answer counts the parts, and one lost answer is not a failure.
   await withSummaryCard({}, async ({card, state, posts, reads}) => {
@@ -492,6 +532,7 @@ module.exports = [
   collected("a participant's role without a name survives saving", keepsParticipantRoles),
   collected("a second save of a meeting uses the version of the first", savesWithTheNewestVersion),
   collected("participants being entered are not lost", keepsUnsavedParticipants),
+  collected("participants typed during a save are not lost", keepsParticipantsTypedDuringASave),
   collected("a long conference summary shows its progress here and for a colleague's run", followsALongSummary),
   collected("the earlier points stay while a summary is made again or when that fails", keepsThePointsWhileRemaking),
   collected("a reworded point shows every source in full", showsEverySourceOfAPoint),

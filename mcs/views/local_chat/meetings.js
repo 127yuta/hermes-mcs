@@ -817,7 +817,7 @@ function meetingRunButton(patient, meeting, refresh) {
     const setupSlot = el("div", null, "meeting-participants-setup-slot");
     let setupOpen = parseMeetingParticipants(liveMeeting.participants_note).length === 0;
 
-    function renderParticipantsArea() {
+    function renderParticipantsCard() {
       participantsSlot.replaceChildren(meetingParticipantsCard(liveMeeting.participants_note, {
         onEdit: () => {
           // Drawing the open form again would lose what is being entered.
@@ -826,12 +826,16 @@ function meetingRunButton(patient, meeting, refresh) {
           renderParticipantsArea();
         },
       }));
+    }
+
+    function renderParticipantsArea() {
+      renderParticipantsCard();
       if (!setupOpen) {
         setupSlot.replaceChildren();
         return;
       }
       // What is entered here is unsaved input of this screen, and the record's own save sends it too.
-      const held = liveMeeting.participants_note || "";
+      let held = liveMeeting.participants_note || "";
       const editor = meetingParticipantsEditor(held, {onChange: text => {
         form.syncParticipants({participants_note: text});
         trackEditor(setupCard, text !== held, "参加者");
@@ -853,7 +857,7 @@ function meetingRunButton(patient, meeting, refresh) {
           saveMsg.textContent = "参加者の入力が長すぎます（2000文字以内にしてください）。";
           return;
         }
-        saveBtn.disabled = true;
+        saveBtn.disabled = cancelBtn.disabled = true;
         saveMsg.textContent = "参加者を保存しています…";
         try {
           const data = await hcPost("meeting.update", {
@@ -876,6 +880,17 @@ function meetingRunButton(patient, meeting, refresh) {
             meeting.participants_note = text;
             form.syncParticipants?.({participants_note: text});
           }
+          const typed = editor.text();
+          if (typed !== text) {
+            // 保存を待つ間に続けた入力は、未保存のまま残す。
+            held = liveMeeting.participants_note || "";
+            form.syncParticipants({participants_note: typed});
+            trackEditor(setupCard, typed !== held, "参加者");
+            renderParticipantsCard();
+            saveMsg.textContent = "保存しました。その後に入力した内容は、まだ保存していません。";
+            saveBtn.disabled = cancelBtn.disabled = false;
+            return;
+          }
           trackEditor(setupCard, false);
           setupOpen = false;
           renderParticipantsArea();
@@ -883,7 +898,7 @@ function meetingRunButton(patient, meeting, refresh) {
         } catch (error) {
           if (!current()) return;
           saveMsg.textContent = error?.message || "参加者を保存できませんでした。もう一度お試しください。";
-          saveBtn.disabled = false;
+          saveBtn.disabled = cancelBtn.disabled = false;
         }
       };
       const setupCard = el("section", null, "card meeting-participants-setup",

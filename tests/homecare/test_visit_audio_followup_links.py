@@ -367,6 +367,34 @@ def test_va44_promise_link_dedupe_idempotency_and_safety(tmp_path):
         db.close()
 
 
+@pytest.mark.parametrize("target_kind", ["carryover", "inquiry", "task"])
+@pytest.mark.parametrize("purposes", [["record"], ["record", "profile"]])
+def test_a_promise_needs_permission_for_follow_up_use(tmp_path, target_kind, purposes):
+    db, _ = _connect_db(tmp_path, "promise-purpose.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        _enable_transcript_reuse(db, actor)
+        visit_id = visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )["visit_id"]
+        body = "合成薬LLの残りを次回見てもらう約束です。"
+        aid = _seed_transcript(db, actor, patient, visit_id, body)
+        fact = _insert_fact(db, actor, patient, visit_id, source_id=aid, body=body, purposes=purposes)
+        with pytest.raises(ValueError, match="copy_not_allowed"):
+            with homecare_store.transaction(db):
+                followup.find_or_create_promise_link_tx(
+                    db, patient_id=patient, visit_id=visit_id, fact_id=fact["fact_id"], target_kind=target_kind,
+                    summary="残りを確認", operation_id="op-promise-purpose-1", actor=actor,
+                    actor_context={"staff_id": actor, "auth_method": "session"},
+                )
+        for table in ("pharmacy_transcript_promise_links", "visit_carryovers", "pharmacy_inquiries", "tenant_tasks"):
+            assert db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+    finally:
+        db.close()
+
+
 # ---- 3. VA45 (#1704): 必要範囲の宛先別再利用 ----
 
 def test_va45_selective_reuse_defaults_va39_and_individual_operations(tmp_path):
@@ -1019,6 +1047,37 @@ def test_a_correction_outside_the_adopted_part_of_a_statement_is_not_checked_aga
         assert to_check() == ["patient_specific"]
         correct(1, len(prefix), len(prefix) + 5, "合成薬KK")
         assert to_check() == ["adherence", "patient_specific"]
+    finally:
+        db.close()
+
+
+def test_the_same_question_for_two_storage_places_stays_two_questions(tmp_path):
+    db, _ = _connect_db(tmp_path, "question-storage.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        ctx = {"staff_id": actor, "auth_method": "session"}
+        first, second = (visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": day},
+            actor=actor,
+        )["visit_id"] for day in (DAY, NEXT_DAY))
+
+        def ask(visit_id, storage, number):
+            with homecare_store.transaction(db):
+                return followup.save_next_question_tx(
+                    db, patient_id=patient, source_visit_id=visit_id, method="physical", drug_name="合成薬MM",
+                    storage_location=storage, question_summary="残数を確認", operation_id=f"op-question-storage-{number}",
+                    actor=actor, actor_context=ctx,
+                )
+
+        kitchen, bedroom = ask(first, "台所", 1), ask(first, "寝室", 2)
+        assert (kitchen["created"], bedroom["created"]) == (True, True)
+        assert ask(first, "台所", 3)["duplicate_prevented"] is True
+        kitchen_again = ask(second, "台所", 4)
+        items = followup.list_previsit_questions(db, patient_id=patient, actor_context=ctx)["items"]
+        assert {item["storage_location"]: sorted(item["merged_question_ids"]) for item in items} == {
+            "台所": [kitchen["question_id"], kitchen_again["question_id"]], "寝室": [bedroom["question_id"]],
+        }
     finally:
         db.close()
 
