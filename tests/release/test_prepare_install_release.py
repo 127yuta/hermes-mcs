@@ -87,6 +87,21 @@ class OperatorTest(unittest.TestCase):
         return operator.execute(self.client, self.folder, action, COMMIT, PIN["release_id"],
                                 confirm=confirm, reason=reason)
 
+    def interrupt_after_upload(self, name):
+        get = self.client.get
+        path = self.folder / f"mac-{PIN['release_id']}-{name}.response"
+
+        def interrupted(endpoint, **options):
+            if name in self.client.writes:
+                self.assertEqual(path.exists(), not self.client.lose_response)
+                raise OSError("follow-up GET lost")
+            return get(endpoint, **options)
+
+        with patch.object(self.client, "get", interrupted), self.assertRaisesRegex(OSError, "follow-up GET lost"):
+            self.run_action("attach")
+        self.assertFalse(path.with_suffix(".verified").exists())
+        return path
+
     def test_only_the_missing_file_is_uploaded_once_and_rechecked_before_publication(self):
         name, body = next(iter(self.files.items()))
         self.source.release["assets"] = [attachment(81, name, body)]
@@ -123,6 +138,118 @@ class OperatorTest(unittest.TestCase):
         self.assertEqual(self.client.writes, [next(iter(self.files))])
         self.assertEqual(len(list(self.folder.glob("*.verified"))), 0)
 
+    def test_response_is_durable_before_get_and_attach_resumes_only_the_missing_upload(self):
+        self.refresh()
+        first, second = self.files
+        response = self.interrupt_after_upload(first)
+        saved = operator.state.decode(operator.state._read(response))
+        self.assertEqual(response.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(saved["attachment"], {"id": 81, "digest": self.source.release["assets"][0]["digest"]})
+        self.assertEqual(set(saved), {"intent_sha256", "attachment", "at"})
+        self.refresh()
+        planned = self.run_action("plan")
+        self.assertEqual(planned["asset_ids"], {first: 81})
+        self.assertEqual(planned["pending_attachment"], first)
+        self.assertEqual(planned["missing"], [second])
+        for args in (dict(reason=" "), dict(confirm=False)):
+            with self.assertRaisesRegex(ValueError, "confirm_human_required"):
+                self.run_action("attach", **args)
+        with patch.object(operator, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime.now(UTC) + timedelta(seconds=901)
+            with self.assertRaisesRegex(ValueError, "refresh_readiness"):
+                self.run_action("attach")
+        self.assertFalse(response.with_suffix(".verified").exists())
+        self.assertEqual(self.client.writes, [first])
+        result = self.run_action("attach", reason="合成の再開")
+        self.assertEqual(result["asset_ids"], {first: 81, second: 82})
+        receipt = operator.state.decode(operator.state._read(response.with_suffix(".verified")))
+        self.assertEqual(receipt["revision"], 1)
+        self.assertEqual(receipt["asset_ids"], {first: 81})
+        self.assertEqual(self.run_action("attach"), result)
+        self.assertNotIn("pending_attachment", self.run_action("plan"))
+        self.assertEqual(self.client.writes, [first, second])
+
+    def test_last_upload_must_be_reconciled_by_attach_before_publish_even_after_refresh(self):
+        self.refresh()
+        first, second = self.files
+        response = self.interrupt_after_upload(second)
+        self.refresh()
+        plan = self.run_action("plan")
+        self.assertEqual(plan["pending_attachment"], second)
+        self.assertEqual(plan["missing"], [])
+        with self.assertRaisesRegex(ValueError, "reconcile_first"):
+            self.run_action("publish")
+        self.assertFalse(response.with_suffix(".verified").exists())
+        self.assertEqual(self.run_action("attach")["asset_ids"], {first: 81, second: 82})
+        self.assertTrue(response.with_suffix(".verified").is_file())
+        self.assertFalse(self.run_action("publish")["draft"])
+        self.assertEqual(self.client.writes, [first, second, "publish"])
+
+    def test_missing_response_and_missing_get_never_allow_recovery_from_a_later_listing(self):
+        self.refresh()
+        self.client.lose_response = True
+        first = next(iter(self.files))
+        self.interrupt_after_upload(first)
+        self.client.lose_response = False
+        self.refresh()
+        for action in ("plan", "attach", "publish"):
+            with self.subTest(action=action), self.assertRaisesRegex(FileExistsError, "reconcile_first"):
+                self.run_action(action)
+        self.assertEqual(self.client.writes, [first])
+        self.assertFalse(list(self.folder.glob("*.verified")))
+
+    def test_an_invalid_post_digest_cannot_be_replaced_by_a_valid_listing(self):
+        self.refresh()
+        upload = self.client.upload
+
+        def invalid(document, name, data):
+            return dict(upload(document, name, data), digest="sha256:" + "0" * 64)
+
+        with patch.object(self.client, "upload", invalid), self.assertRaisesRegex(ValueError, "attachment mismatch"):
+            self.run_action("attach")
+        self.assertFalse(list(self.folder.glob("*.response")))
+        with self.assertRaisesRegex(FileExistsError, "reconcile_first"):
+            self.run_action("attach")
+        self.assertEqual(self.client.writes, [next(iter(self.files))])
+
+    def test_interrupted_upload_cannot_be_replaced_or_extended_before_reconciliation(self):
+        self.refresh()
+        first, second = self.files
+        self.interrupt_after_upload(first)
+        changed = b"\x89PNG\r\n\x1a\nreplacement"
+        rows = self.source.release["assets"]
+        for replacement, content, error in (
+            ([], self.files[first], "check_attachment"),
+            ([dict(rows[0], id=108)], self.files[first], "upload_changed"),
+            ([attachment(81, first, changed)], changed, "upload_changed"),
+            ([*rows, attachment(82, second, self.files[second])], self.files[first], "check_attachment"),
+        ):
+            source = readiness.contents(operator.install.DIRECTORY + first, content)
+            with patch.dict(self.source.release, assets=replacement), patch.dict(self.source.data, source):
+                for action in ("plan", "attach", "publish"):
+                    with self.subTest(action=action, error=error, count=len(replacement)), self.assertRaisesRegex(
+                            ValueError, error):
+                        self.run_action(action)
+        rows[0]["id"] = 108
+        self.refresh()
+        for action in ("plan", "attach", "publish"):
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, "upload_changed"):
+                self.run_action(action)
+        self.assertEqual(self.client.writes, [first])
+        self.assertFalse(list(self.folder.glob("*.verified")))
+
+    def test_a_response_cannot_complete_a_different_intent(self):
+        self.refresh()
+        first = next(iter(self.files))
+        response = self.interrupt_after_upload(first)
+        intent = response.with_suffix(".intent")
+        intent.write_bytes(intent.read_bytes() + b"\n")
+        for action in ("plan", "attach"):
+            with self.assertRaisesRegex(ValueError, "changed_write_intent"):
+                self.run_action(action)
+        self.assertFalse(response.with_suffix(".verified").exists())
+        self.assertEqual(self.client.writes, [first])
+
     def test_an_upload_response_and_the_observed_attachment_must_identify_the_same_object(self):
         self.refresh()
         upload = self.client.upload
@@ -137,9 +264,9 @@ class OperatorTest(unittest.TestCase):
             self.run_action("attach")
         self.assertEqual(self.client.writes, [next(iter(self.files))])
         self.refresh()
-        self.assertEqual(len(self.run_action("plan")["missing"]), 1)
-        with self.assertRaises(FileExistsError):
-            self.run_action("attach")
+        for action in ("plan", "attach"):
+            with self.assertRaisesRegex(ValueError, "upload_changed"):
+                self.run_action(action)
         self.assertEqual(len(self.client.writes), 1)
 
     def test_a_different_state_directory_cannot_retry_an_unresolved_publication(self):
@@ -159,6 +286,25 @@ class OperatorTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "use_default_state"):
                     self.run_action(action)
         self.assertEqual(self.client.writes.count("publish"), 1)
+
+    def test_check_can_observe_an_interrupted_publication_without_repeating_it(self):
+        self.refresh()
+        self.interrupt_after_upload(next(iter(self.files)))
+        self.run_action("attach")
+        self.refresh()
+        get = self.client.get
+
+        def offline_after_publication(endpoint, **options):
+            if "publish" in self.client.writes:
+                raise OSError("follow-up GET lost")
+            return get(endpoint, **options)
+
+        with patch.object(self.client, "get", offline_after_publication), self.assertRaises(OSError):
+            self.run_action("publish")
+        self.assertFalse(self.run_action("check")["draft"])
+        with self.assertRaisesRegex(ValueError, "already_published"):
+            self.run_action("publish")
+        self.assertEqual(self.client.writes, [*self.files, "publish"])
 
     def test_only_a_genuine_404_is_absence_of_the_optional_branch(self):
         api = operator.github

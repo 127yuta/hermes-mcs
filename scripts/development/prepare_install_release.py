@@ -148,7 +148,7 @@ def _fresh(report):
 
 
 def _record(path, record):
-    """Durable, exclusive intent before the external call. No credentials or response bodies."""
+    """Append one durable journal entry. No credentials or response bodies."""
     raw = json.dumps(record | {"at": datetime.now(UTC).isoformat()}, sort_keys=True).encode()
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as stream:
@@ -160,20 +160,39 @@ def _record(path, record):
         os.fsync(parent)
     finally:
         os.close(parent)
+    return sha256(raw).hexdigest()
+
+
+def _upload(client, document, name, data):
+    """Validate against the bytes sent and retain only the asset identity and digest."""
+    response = client.upload(document, name, data)
+    install.uploaded([response], {name: data})
+    return install.attachment_pins([response])[name]
+
+
+def _upload_receipt(evidence, pin, document, ids):
+    """Require exactly the intended addition, including the ID returned by the POST when available."""
+    name, before = evidence["operation"], evidence["asset_ids"]
+    require(document["draft"] is True and before.items() <= ids.items()
+            and ids.keys() - before.keys() == {name}, "check_attachment")
+    current = install.attachment_pins(document["assets"])[name]
+    if pin is not None:
+        require(install.positive(pin["id"]) and pin == current, "upload_changed")
+    return evidence | {"asset_ids": ids, "attachment": current}
 
 
 def _write_once(folder, report, reason, operation, before, send, read):
     """A later call may reconcile an unknown outcome. It cannot repeat this mutation."""
     _fresh(report)
     refs = report["publication"]["refs"]
-    path = folder / f"mac-{refs['release_id']}-{operation}"
+    intent = folder / f"mac-{refs['release_id']}-{operation}.intent"
     evidence = {
         "revision": report["revision"], "checksum": report["checksum"],
         "commit": report["pins"]["release_sha"], "release_id": refs["release_id"],
         "tag_object": refs["tag_object"], "asset_ids": before, "operation": operation,
         "approval": report["approvals"]["publish"]["ref"], "reason_sha256": sha256(reason.encode()).hexdigest(),
     }
-    _record(path.with_name(path.name + ".intent"), evidence)
+    intent_hash = _record(intent, evidence)
     try:
         response = send()
     except github.PublishApiError as error:
@@ -182,35 +201,66 @@ def _write_once(folder, report, reason, operation, before, send, read):
         response = None
     except OSError:
         response = None
-    # A lost response requires a fresh observation. A response that *did* arrive
-    # must refer to the very same object, even when its replacement has equal bytes.
+    # Persist a validated POST result before even the first follow-up GET.
+    if operation != "publish" and response is not None:
+        _record(intent.with_suffix(".response"), {"intent_sha256": intent_hash, "attachment": response})
     document, files, ids = read()
-    require(before.items() <= ids.items(), "attachments_changed")
     if operation == "publish":
         require(document["draft"] is False and ids == before, "check_publication")
         if response is not None:
             require(response["id"] == refs["release_id"] and response["draft"] is False, "publication_changed")
+        receipt = evidence
     else:
-        require(document["draft"] is True and ids.keys() - before.keys() == {operation}, "check_attachment")
-        if response is not None:
-            require(install.uploaded([response], {operation: files[operation]}) == {operation: ids[operation]},
-                    "upload_changed")
-    _record(path.with_name(path.name + ".verified"), evidence | {"asset_ids": ids})
+        receipt = _upload_receipt(evidence, response, document, ids)
+    _record(intent.with_suffix(".verified"), receipt)
     return document, files, ids
 
 
-def _match_writes(folder, commit, refs, draft, ids):
+def _match_writes(folder, commit, refs, document, ids):
     """An asset checked after upload is pinned even before the next assessment."""
     number = refs["release_id"]
     prefix = f"mac-{number}-"
+    current = install.attachment_pins(document["assets"])
     for path in folder.glob(prefix + "*.verified"):
         row = state.decode(state._read(path))
         require(row["release_id"] == number and row["commit"] == commit
                 and row["tag_object"] == refs["tag_object"]
                 and path.name == prefix + row["operation"] + ".verified"
                 and row["asset_ids"].items() <= ids.items()
-                and (not draft if row["operation"] == "publish" else row["operation"] in row["asset_ids"]),
+                and ("attachment" not in row or row["attachment"] == current.get(row["operation"]))
+                and (not document["draft"] if row["operation"] == "publish" else row["operation"] in row["asset_ids"]),
                 "changed_write_receipt")
+
+
+def _pending_upload(folder, report, document, ids):
+    """Only a validated response tied to its original intent can be reconciled on a later invocation."""
+    refs = report["publication"]["refs"]
+    prefix = f"mac-{refs['release_id']}-"
+    intents = set(folder.glob(prefix + "*.intent"))
+    intents.update(path.with_suffix(".intent") for path in folder.glob(prefix + "*.response"))
+    if not document["draft"]:
+        # The immutable public release can still be inspected after a lost PATCH.
+        intents.discard(folder / f"{prefix}publish.intent")
+    pending = [path for path in intents if state._read(path.with_suffix(".verified")) is None]
+    if not pending:
+        return None, None
+    if len(pending) != 1:
+        raise FileExistsError("reconcile_first")
+    intent, = pending
+    raw, result = state._read(intent), state._read(intent.with_suffix(".response"))
+    if raw is None or result is None:
+        raise FileExistsError("reconcile_first")
+    evidence, response = state.decode(raw), state.decode(result)
+    revision = evidence["revision"]
+    require(install.positive(revision) and revision <= report["revision"], "changed_write_intent")
+    original = report if revision == report["revision"] else state.archived(folder, revision)
+    require(response["intent_sha256"] == sha256(raw).hexdigest() and response["attachment"] is not None
+            and evidence["checksum"] == original["checksum"]
+            and evidence["approval"] == original["approvals"]["publish"]["ref"]
+            and evidence["commit"] == report["pins"]["release_sha"]
+            and evidence["release_id"] == refs["release_id"] and evidence["tag_object"] == refs["tag_object"]
+            and intent.name == prefix + evidence["operation"] + ".intent", "changed_write_intent")
+    return intent, _upload_receipt(evidence, response["attachment"], document, ids)
 
 
 def execute(client, folder, action, commit, number, *, confirm=False, reason=""):
@@ -225,31 +275,33 @@ def execute(client, folder, action, commit, number, *, confirm=False, reason="")
 
         def read():
             document, files, ids = observe(client, commit, number, refs)
-            _match_writes(folder, commit, refs, document["draft"], ids)
+            _match_writes(folder, commit, refs, document, ids)
             return document, files, ids
 
         document, files, ids = read()
         if writing:
             require(document["draft"] is True, "already_published")
-            # A failed comparison or process exit must not be forgotten when the
-            # operator records a new assessment or moves to the next operation.
-            for intent in folder.glob(f"mac-{number}-*.intent"):
-                if state._read(intent.with_suffix(".verified")) is None:
-                    raise FileExistsError("reconcile_first")
             _fresh(report)
+        intent, pending = _pending_upload(folder, report, document, ids)
         if action == "attach":
+            if pending:
+                _record(intent.with_suffix(".verified"), pending)
             for name in files:
                 if name not in ids:
-                    upload = partial(client.upload, document, name, files[name])
+                    upload = partial(_upload, client, document, name, files[name])
                     document, files, ids = _write_once(folder, report, reason, name, ids, upload, read)
         elif action == "publish":
+            require(not pending, "reconcile_first")
             require(ids == refs["draft_asset_ids"] and ids.keys() == files.keys(), "refresh_attachments")
             document, files, ids = _write_once(folder, report, reason, "publish", ids,
                                                 lambda: client.publish(number), read)
         if action == "check":
             require(document["draft"] is False, "still_draft")
-        return {"version": VERSION, "commit": commit, "release_id": number, "draft": document["draft"],
-                "asset_ids": ids, "missing": sorted(files.keys() - ids.keys())}
+        result = {"version": VERSION, "commit": commit, "release_id": number, "draft": document["draft"],
+                  "asset_ids": ids, "missing": sorted(files.keys() - ids.keys())}
+        if action == "plan" and pending:
+            result["pending_attachment"] = pending["operation"]
+        return result
 
 
 def main(argv=None):
