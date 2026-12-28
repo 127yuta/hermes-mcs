@@ -117,6 +117,17 @@ class TestLegacyPortionCodes(TestCase):
     def test_note_keeps_stored_codes_even_when_the_paper_row_is_ambiguous(self):
         self._clerk_memo(_origin(first_days=14))
 
+    def test_replacing_noncontiguous_positions_keeps_the_stored_times(self):
+        before = self._history(_origin(first_days=14), stored=True)
+        key = before["prescription_id"]
+        with transaction(self.db):
+            self.db.execute("UPDATE pharmacy_prescription_lines SET position=6 WHERE prescription_id=?", (key,))
+        saved = prescriptions.update(self.db, key, {"note": "合成メモ"}, expected_version=1, actor=self.actor)
+        self.assertEqual(saved["lines"], before["lines"])
+        self.assertNotIn("position", saved["lines"][0])
+        line, = prescriptions.prescription(self.db, key, positions=True)["lines"]
+        self.assertEqual((line["position"], line["portion_codes"]), (1, ["C1", "C2"]))
+
     def test_note_keeps_processing_confirmation_but_correcting_the_times_requires_review(self):
         saved = self._clerk_memo(_origin(), confirmed=True)
         key = saved["prescription_id"]

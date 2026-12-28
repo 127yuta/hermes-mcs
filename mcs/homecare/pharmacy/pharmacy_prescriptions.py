@@ -309,12 +309,12 @@ def for_ids(db, ids):
     return result
 
 
-def prescription(db, prescription_id, *, for_review=False):
+def prescription(db, prescription_id, *, for_review=False, positions=False):
     """Only history and correction may read an explicitly flagged, unusable direction."""
     row = db.execute("SELECT * FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    return _with_lines(db, [row], for_review=for_review)[0]
+    return _with_lines(db, [row], for_review=for_review, positions=positions)[0]
 
 
 # Earlier clients omit the check. A supplied null must not bypass it.
@@ -406,9 +406,9 @@ def _review_patient(db, patient_id, expected_patient_version, expected_allergies
 
 
 def _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
-                           *, restoring=False, expected_allergies_digest=UNREVIEWED):
+                           *, restoring=False, expected_allergies_digest=UNREVIEWED, positions=False):
     """Check the prescription and the patient reviewed on screen under the same write lock."""
-    before = prescription(db, prescription_id, for_review=True)
+    before = prescription(db, prescription_id, for_review=True, positions=positions)
     state = "effective" if before["voided_at"] is None else "voided"
     if restoring and not homecare_states.allows(TRANSITIONS, state, "effective"):
         raise Conflict("not_voided")
@@ -637,7 +637,9 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
         raise InvalidFields(["values"])
     require_actor(db, actor)
     before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
-                                    expected_allergies_digest=expected_allergies_digest)
+                                    expected_allergies_digest=expected_allergies_digest, positions=True)
+    # An old prescription may have gaps. Replacing it renumbers positions, which invalidates dispensing links.
+    positions = [line.pop("position") for line in before["lines"]]
     row, lines, prep = _clean_correction(db, before, values, actor=actor)
     if (("copy_row_ids" in prep or "instructions" in values and (before.get("instructions") or prep.get("instructions"))
          or "paper_origin" in values and (before.get("paper_origin") or prep.get("paper_origin")))
@@ -652,7 +654,8 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     db.execute(f"UPDATE pharmacy_prescriptions SET {','.join(f'{field}=?' for field in row)},source_id=?,"
                "version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
                (*row.values(), source_id, time.time(), prescription_id, expected_version))
-    if lines != before["lines"] or any(prep[key] != before[key] for key in ("prep_groups", "mixes")):
+    if (positions != list(range(1, len(lines) + 1)) or lines != before["lines"]
+            or any(prep[key] != before[key] for key in ("prep_groups", "mixes"))):
         _write_lines(db, prescription_id, lines, prep)
     if before.get("instructions") or prep.get("instructions"):
         instruction_store.append_tx(db, "prescription", prescription_id, expected_version + 1,
