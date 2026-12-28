@@ -51,9 +51,10 @@ function lifeReference(value, name) {
   const [id, version] = value ? value.split(":").map(Number) : [null, null];
   return {[name + "_id"]: id, [name + "_version"]: version};
 }
-function lifeEditor(data, valid, reload, row = null, close = false) {
-  const patient = data.patient_id, label = close ? "期間を閉じる" : row ? "分担を訂正" : "分担を追加";
-  return rxPaperAction(label, () => {
+function lifeEditor(read, valid, reload, row = null, close = false) {
+  const label = close ? "期間を閉じる" : row ? "分担を訂正" : "分担を追加";
+  return rxPaperAction(label, async () => {
+    const data = await read(), patient = data.patient_id;
     const people = {unknown: "担当未確認", none: "支援なし"}, external = {"": "予定と連動しない"};
     const personKey = r => r.supporter_kind + (r.supporter_id ? ":" + r.supporter_id : "");
     for (const person of data.supporters) people[personKey(person)] = person.supporter;
@@ -192,14 +193,43 @@ function lifeChangeActions(data, valid, refresh, rule, change, editable) {
   }
   return area;
 }
+function lifeHistory(data, valid, refresh, editable) {
+  const body = el("div"), byId = new Map(), read = () => data;
+  for (const r of data.rules) {
+    byId.set(r.rule_id, r);
+    const section = el("div", null, "hc-section-body", el("p", (r.current ? "" : "訂正前 ・ ") + lifeRange(r)),
+      el("strong", (r.stale ? "登録時の分担　" : "") + lifeTitle(r)), lifeBasis(r));
+    if (editable && r.current) section.append(lifeEditor(read, valid, refresh, r), lifeEditor(read, valid, refresh, r, true));
+    body.append(section);
+  }
+  for (const change of data.changes || []) {
+    body.append(lifeChangeActions(data, valid, refresh, byId.get(change.rule_id), change, editable && change.stale));
+  }
+  return body;
+}
 function pharmacyLife(patient, current) {
   let day, saved = false, resume = null;
   const panel = pharmacyReadPanel(patient, "曜日別の分担", async (reload, valid, summary, original) => {
     const savedFlag = saved, targetResume = resume;
     saved = false; resume = null;
-    const data = await original("hc/pharmacy/life-support", day ? {day} : {});
-    if (data.patient_id !== patient || day && day !== data.day || data.rules.some(r => r.patient_id !== patient)) throw new Error();
+    const route = "hc/pharmacy/life-support";
+    const matches = value => value.patient_id === patient && (!day || day === value.day) &&
+      value.rules.every(r => r.patient_id === patient) && value.items.every(r => r.patient_id === patient);
+    const data = await original(route, {day, view: "day"});
+    if (!matches(data)) throw new Error();
     day = data.day;
+    // Period comparisons need all assignments, including future ones. A changed source
+    // can invalidate this day's display without changing the revision of the assignments.
+    const readAll = async () => {
+      if (!data.day_only) return data;
+      const all = await original(route, {day});
+      if (!matches(all) || all.day_only || all.revision !== data.revision ||
+          !rxEqual(all.items, data.items) || !rxEqual(all.exceptions, data.exceptions) || !rxEqual(all.facts, data.facts)) {
+        reload.hold("分担や根拠が変わりました。最新の記録を読み込んでください。");
+        throw new Error(WRITE_GUARD_MOVED);
+      }
+      return all;
+    };
     const list = el("div", null, "life-panel");
     const move = (value, source) => {
       if (!valid()) return;
@@ -265,18 +295,15 @@ function pharmacyLife(patient, current) {
       list.append(el("p", change.day !== day ? "前日から続く変更" : "元の分担を確認してください。", "state-note"),
         lifeChangeActions(data, valid, refresh, rulesById.get(change.rule_id), change, editable));
     }
-    if (editable) list.append(lifeEditor(data, valid, refresh));
-    const rules = el("details", null, "hc-details", el("summary", "すべての期間と訂正履歴"));
-    for (const r of data.rules) {
-      const section = el("div", null, "hc-section-body", el("p", (r.current ? "" : "訂正前 ・ ") + lifeRange(r)),
-        el("strong", (r.stale ? "登録時の分担　" : "") + lifeTitle(r)), lifeBasis(r));
-      if (editable && r.current) section.append(lifeEditor(data, valid, refresh, r), lifeEditor(data, valid, refresh, r, true));
-      rules.append(section);
+    if (editable) list.append(lifeEditor(readAll, valid, refresh));
+    const label = "すべての期間と訂正履歴";
+    if (data.day_only && data.revision) {
+      const history = pharmacyEvidence(label, async () => lifeHistory(await readAll(), valid, refresh, editable), reload);
+      history.className = "hc-details";
+      list.append(history);
+    } else if (data.rules.length) {
+      list.append(el("details", null, "hc-details", el("summary", label), lifeHistory(data, valid, refresh, editable)));
     }
-    for (const change of data.changes || []) {
-      rules.append(lifeChangeActions(data, valid, refresh, rulesById.get(change.rule_id), change, editable && change.stale));
-    }
-    if (data.rules.length) list.append(rules);
     list.append(el("button", "生活・訪問に戻る", "text-button", {type: "button", onclick: () => {
       summary.parentNode.open = false;
     }}));
@@ -290,7 +317,7 @@ function pharmacyLife(patient, current) {
       }
     };
     return list;
-  }, {current, className: "hc-details"});
+  }, {current, className: "hc-details", cancelReads: true});
   const resetActor = panel.refreshActorRead;
   panel.refreshActorRead = panel.refreshActor = () => {
     saved = false; resume = null;

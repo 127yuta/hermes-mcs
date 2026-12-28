@@ -1051,14 +1051,19 @@ async function workspaceFetch(route, options = {}) {
     mode: read ? "same-origin" : "cors", redirect: "error",
     headers: scoped && read ? {...options.headers, "X-MCS-CSRF": hc.csrf} : options.headers
   });
-  const signal = reply => reply.status === 403 ? reply.headers?.get?.("X-MCS-Session") : null;
-  let reply = await reachServer(send, read);
-  if (scoped && signal(reply) === "refresh") {
-    if (await checkResidentSession() && read) reply = await reachServer(send, read);
+  const readSignal = read ? options.signal : null;
+  const request = () => reachServer(send, read, readSignal);
+  const session = reply => {
+    requireActiveRead(readSignal);
+    return reply.status === 403 ? reply.headers?.get?.("X-MCS-Session") : null;
+  };
+  let reply = await request();
+  if (scoped && session(reply) === "refresh") {
+    if (await checkResidentSession() && read) reply = await request();
   }
   // A refusal for a single record or action must not discard the reader's other work.
   // Only this answer ends the login; a shared PC also drops its local unlock value.
-  if (signal(reply) === "required") endResidentSession();
+  if (session(reply) === "required") endResidentSession();
   return reply;
 }
 
@@ -1074,11 +1079,21 @@ function scheduleReconnect() {
 function workspaceProxyUnavailable(status) {
   return status === 502 || status === 504;
 }
-async function reachServer(send, read) {
+// A cancelled GET can still settle before fetch observes the abort. Its result belongs
+// to the old screen, including any connection or session signal on the response.
+function requireActiveRead(signal) {
+  // A deadline on the current screen still counts toward the connection retry.
+  if (signal?.aborted && signal.reason?.name !== "TimeoutError") {
+    throw signal.reason || new DOMException("Read cancelled", "AbortError");
+  }
+}
+async function reachServer(send, read, readSignal) {
+  requireActiveRead(readSignal);
   const recovery = connection.recovery;
   let reply;
   try {reply = await send();}
   catch (error) {
+    requireActiveRead(readSignal);
     if (error?.name === "TimeoutError") {
       connection.timeouts += 1;
       if (connection.timeouts >= 2) connectionFailed(read);
@@ -1088,6 +1103,7 @@ async function reachServer(send, read) {
     }
     throw error;
   }
+  requireActiveRead(readSignal);
   connection.timeouts = 0;
   if (workspaceProxyUnavailable(reply.status)) connectionFailed(read);
   else if (recovery === connection.recovery) connectionRestored();

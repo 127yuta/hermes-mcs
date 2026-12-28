@@ -294,7 +294,8 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
   const params = {patient: id, visit: visit.visit_id, version: visit.version, actor, scope: hc.scope || "all"};
   if (profile) params.handoff = "1";
   const panel = el("section", null, "onsite-checks actor-restricted previsit-lines", {"aria-label": "訪問で確かめること"});
-  let turn = 0, last = "", retired = false;
+  const reads = pharmacyPanelReads(panel, current.signal);
+  let last = "", retired = false;
   const shown = new Set(), removed = new Set();
   let openIds = null;
   const displayed = new Map();
@@ -356,7 +357,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
   let stateView = {};
   const clear = () => {
     stateView = {};
-    turn++; last = ""; displayed.clear(); reconcile(); panel.replaceChildren();
+    reads.cancel(); last = ""; displayed.clear(); reconcile(); panel.replaceChildren();
   };
   // Only an incomplete read within the same access scope may reveal the original rows again.
   const retireIfLost = (error, reason) => {
@@ -411,8 +412,8 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
     return {accept, invalidate};
   };
   panel.refreshActor = panel.refreshActorRead = () => {if (!retireIfLost()) clear();};
-  const read = async () => {
-    const data = await api("hc/pharmacy/onsite-checks", params);
+  const read = async request => {
+    const data = await request.get("hc/pharmacy/onsite-checks", params);
     if (!valid() || data?.visit?.patient_id !== id || data.visit.staff_id !== actor || data.visit.visit_id !== params.visit ||
         data.visit.version !== params.version) throw Object.assign(new Error(WRITE_GUARD_MOVED), {code: "version_conflict"});
     if (!Array.isArray(data.items)) throw new Error(WRITE_GUARD_MOVED);
@@ -429,14 +430,14 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
   };
   const revisionOf = data => JSON.stringify([data.handoff?.revision, data.missing, data.items.map(row => row.revision)]);
   const latest = async row => {
-    const request = ++turn;
+    const request = reads.begin();
     let data;
-    try {data = await read();}
+    try {data = await read(request);}
     catch (error) {
-      if (request === turn && !retireIfLost(error)) reconcile();
+      if (request.current() && !retireIfLost(error)) reconcile();
       return "最新の記録を取得できません。入力は保存していません。";
     }
-    if (request !== turn || !valid()) return "最新の記録を確認中です。もう一度お試しください。";
+    if (!request.current() || !valid()) return "最新の記録を確認中です。もう一度お試しください。";
     if (revisionOf(data) !== last) invalidateState();
     reconcile(data);
     const next = data.items.find(item => item.key === row.key);
@@ -453,10 +454,10 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
   };
   const load = async focus => {
     if (retired || retireIfLost()) return;
-    const request = ++turn;
+    const request = reads.begin();
     try {
-      const data = await read();
-      if (request !== turn || !valid()) return;
+      const data = await read(request);
+      if (!request.current() || !valid()) return;
       const revision = revisionOf(data);
       if (last === revision && !focus) return reconcile(data);
       if (preserveEditors(panel, () => load(true), "確認すること")) {
@@ -511,7 +512,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
       reconcile(data);
       if (focus) (target || title).focus();
     } catch (error) {
-      if (request !== turn) return;
+      if (!request.current()) return;
       if (retireIfLost(error)) return;
       reconcile();
       if (preserveEditors(panel, () => load(true), "確認すること", true)) return holdProfile();

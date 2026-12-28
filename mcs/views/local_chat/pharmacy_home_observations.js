@@ -160,16 +160,22 @@ function pharmacyHomeObservations(patient, current, options = {}) {
   const visit = typeof options.visit === "number" ? {visit_id: options.visit} : options.visit;
   let saved;
   return pharmacyReadPanel(patient, "手元を確認", async (reload, valid, summary, original) => {
+    const accepted = saved;
+    saved = null;
     const data = await original("hc/pharmacy/home-observations", {});
     if (data.patient_id !== patient || data.items.some(r => r.patient_id !== patient)) throw new Error(WRITE_GUARD_MOVED);
     const byId = new Map(data.items.map(r => [r.observation_id, r]));
     const result = el("div", null, "previsit-lines home-observations");
-    const refresh = record => {saved = record; summary.focus(); return reload();};
-    if (saved) {
-      const found = byId.get(saved.observation_id);
-      result.append(el("p", found ? "保存しました。 " + homeObservationText(found) :
+    const refresh = record => {
+      if (!valid()) return;
+      saved = record && {record, same: careScopeGuard()};
+      summary.focus();
+      return reload();
+    };
+    if (accepted?.same()) {
+      const found = byId.get(accepted.record.observation_id);
+      result.append(el("p", found?.version === accepted.record.version ? "保存しました。 " + homeObservationText(found) :
         "保存後の記録を確認できません。画面を更新してください。", "state-note", {role: "status"}));
-      saved = null;
     }
     const {target, observation} = options;
     const shown = target ? data.targets.filter(t => homeMatches(t, target)) : [];
@@ -230,5 +236,5 @@ function pharmacyHomeObservations(patient, current, options = {}) {
       }));
     }
     return result;
-  }, {current, className: "hc-details"});
+  }, {current, className: "hc-details", cancelReads: true});
 }

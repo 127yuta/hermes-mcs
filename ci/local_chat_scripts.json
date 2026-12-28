@@ -131,6 +131,7 @@
     "refillLoadedRange",
     "refreshDayHeadings",
     "relativeDayHeading",
+    "requireActiveRead",
     "rereadScreen",
     "restorePrintAddress",
     "retryConnection",
@@ -6194,6 +6195,7 @@
     "isDayValue",
     "pharmacyEvidence",
     "pharmacyFollowupSaved",
+    "pharmacyPanelReads",
     "pharmacyPart",
     "pharmacyPatientOpen",
     "pharmacyReadPanel",
@@ -6206,6 +6208,7 @@
    "needs": {
     "ui_kit.js": [
      "el",
+     "panelReads",
      "readProblem"
     ],
     "homecare_registry.js": [
@@ -6222,7 +6225,8 @@
      "showNotice"
     ],
     "app_runtime.js": [
-     "api"
+     "api",
+     "patientApi"
     ],
     "record_forms.js": [
      "hasEditors",
@@ -6310,6 +6314,7 @@
     "lifeEditor",
     "lifeExceptionEditor",
     "lifeFactField",
+    "lifeHistory",
     "lifeRange",
     "lifeReference",
     "lifeTitle",
@@ -6323,6 +6328,7 @@
     "homecare_registry.js": [
      "WEEKDAYS",
      "WEEKDAY_LABELS",
+     "WRITE_GUARD_MOVED",
      "dayOf",
      "hc",
      "patientWriteGuard",
@@ -6336,8 +6342,12 @@
      "preserveEditors"
     ],
     "pharmacy_parts.js": [
+     "pharmacyEvidence",
      "pharmacyReadPanel",
      "rxPatient"
+    ],
+    "pharmacy_editor.js": [
+     "rxEqual"
     ],
     "pharmacy_receipts.js": [
      "rxPaperAction",
@@ -6408,9 +6418,6 @@
      "scopeAllowsPatient",
      "visitWhen"
     ],
-    "app_runtime.js": [
-     "api"
-    ],
     "editor_drafts.js": [
      "bindEditorDraft"
     ],
@@ -6431,6 +6438,7 @@
      "carryoverSource"
     ],
     "pharmacy_parts.js": [
+     "pharmacyPanelReads",
      "pharmacyReadPanel",
      "pharmacyReferenceDenied",
      "rxPatient"
@@ -6528,6 +6536,7 @@
     ],
     "homecare_registry.js": [
      "WRITE_GUARD_MOVED",
+     "careScopeGuard",
      "hc",
      "patientWriteGuard",
      "recordActions"

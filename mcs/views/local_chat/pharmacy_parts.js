@@ -113,16 +113,36 @@ function reportWriteDenied(error) {
   if (["not_qualified", "pharmacist_required", "auth_required", "screen_changed"].includes(error?.code)) return false;
   return patientReadDenied(error) || error?.status === 404 || error?.code === "not_found";
 }
+// A visit can be removed independently of the patient screen. Watch only while a read
+// is pending, and keep its cancellation separate from the owner of a submitted form.
+function pharmacyPanelReads(panel, screenSignal) {
+  const reads = panelReads(screenSignal);
+  function begin() {
+    const {signal, current} = reads.begin();
+    async function get(route, params) {
+      let observer;
+      if (signal && typeof MutationObserver === "function") {
+        observer = new MutationObserver(() => {if (current() && !panel.isConnected) reads.cancel();});
+        observer.observe(document.body, {childList: true, subtree: true});
+      }
+      try {return await patientApi(route, params, signal);}
+      finally {observer?.disconnect();}
+    }
+    return {get, current};
+  }
+  return {begin, cancel: reads.cancel, follow: reads.follow};
+}
 // Lazy patient sections outlive neither a selection nor a change of operator. Keep focus on the
 // same summary when closing. A form with unsaved changes is kept until the page's leave guard runs.
-function pharmacyReadPanel(patient, label, render, {current = () => true, initial = label,
+function pharmacyReadPanel(patient, label, render, {current = () => true, initial = label, cancelReads = false,
   loading = label + "を読み込んでいます…", failure = label + "を読み込めませんでした。", className = "review-evidence"} = {}) {
   const summary = el("summary", initial);
   summary.style.minHeight = "var(--control)";
   const body = el("div", null, "pharmacy-evidence");
   const panel = el("details", null, className + " actor-restricted", summary, body);
-  let turn = 0;
-  const clear = () => {turn++; body.replaceChildren();};
+  // A reference inside a still-current visit must deliver its parent's denial even after closing.
+  const reads = pharmacyPanelReads(panel, cancelReads ? current.signal : null);
+  const clear = () => {reads.cancel(); body.replaceChildren();};
   panel.refreshActorRead = panel.refreshActor = () => {
     clear();
     summary.textContent = label;
@@ -135,8 +155,9 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
     }
     clear();
     if (!panel.open) return;
-    const request = turn, same = careScopeGuard(), selected = hc.patient;
-    const attached = () => request === turn && panel.isConnected && same() &&
+    const read = cancelReads ? reads.begin() : {current: reads.follow(), get: api};
+    const same = careScopeGuard(), selected = hc.patient;
+    const attached = () => read.current() && panel.isConnected && same() &&
       selected === hc.patient && scopeAllowsPatient(patient);
     const owned = () => attached() && current();
     const valid = () => panel.open && owned();
@@ -184,7 +205,7 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
     const original = async (route, params) => {
       if (!valid()) throw new Error(WRITE_GUARD_MOVED);
       try {
-        const data = await api(route, {...params, patient});
+        const data = await read.get(route, {...params, patient});
         if (!valid()) throw new Error(WRITE_GUARD_MOVED);
         return data;
       } catch (error) {
