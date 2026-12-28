@@ -133,6 +133,52 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### 医師との同時訪問を確認する期間を暦月に修正
+
+- 前回の実施日を表示し、同意や主治医の在宅時医学総合管理料の確認は引き続き個別に扱います。算定の可否は判定しません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_requirements.py、docs/specs/facility-home-care-primary-sources.md
+
+#### 体験版でQRの訂正内容と下書きの種類を取り違えないようにしました
+
+- 処方箋とお薬手帳の両方のQRを読み取れる版だけに見本を表示します。非対応の版でも処方履歴を確認できます。
+- 一般公開版の通信量を測るときは、認証付きのプレビューを対象から外します。
+- 根拠: scripts/development/careboard_demo/demo.js、scripts/development/careboard_demo/scenarios.py、scripts/development/careboard_demo/site_server.mjs
+
+#### 処方入力で調剤方法と確認が必要な指示を区別
+
+- 一包化の対象や時点が異なる場合は、剤全体の指示にまとめず、該当する薬の行で区別します。
+- 処方登録画面の差分索引（#1644）のうち、#1719 に関係する表示を変更しました。
+- 根拠: #1644、e6277367c、mcs/views/local_chat/pharmacy_rp_table.js、mcs/views/local_chat/pharmacy_prep.js
+
+#### 麻薬PCAの基礎流量を比較できない理由を表示
+
+- 流量と基礎流量を別々に確認し、記録した単位をそのまま表示します。
+- 根拠: mcs/views/local_chat/pharmacy_lines.js
+
+#### 処方の入力中に調剤別や服用・投与時点別に見直す
+
+- 入力、登録・変更の確認、処方履歴、服用期間の確定、調剤ボードで同じ表示処理を使います。対象の薬を特定できない指示や、編集中でまだ反映していない指示には案内を表示します。
+- 用量を自動で配分しません。時点や包みの記録がない場合は、同じ包みとみなしません。
+- 処方登録画面の差分索引（#1644）のうち、#1718・#1721・#1722・#1731・#1734 に関係する表示を変更しました。
+- 根拠: #1644、e6277367c、mcs/views/local_chat/pharmacy_dose_view.js、mcs/views/local_chat/pharmacy_editor.js、mcs/views/local_chat/pharmacy_history.js、mcs/views/local_chat/pharmacy_lines.js、mcs/views/local_chat/pharmacy_prep.js、mcs/views/local_chat/pharmacy_rp_table.js、mcs/views/local_chat/homecare.css、mcs/views/local_chat/index.html、mcs/ops/local_chat/local_chat_assets.py
+
+#### 混合する薬の抜けと注射の投与指示の矛盾を確認
+
+- 混合番号を指定した内訳は、明示された希釈液の行を含めて混合する薬の明細と照合します。
+- 注射の明細に経路が未記入でも、追加指示の経路を同じ版の用法マスターと照合します。
+- 根拠: mcs/homecare/pharmacy/pharmacy_directions.py、mcs/homecare/pharmacy/pharmacy_instruction_complex.py、mcs/homecare/pharmacy/pharmacy_instructions.py
+
+#### 体重当たりの流量とPCAの追加上限を調剤前に確認
+
+- 体重の記載がない場合、調剤工程と追加指示の比較結果に同じ確認条件を適用します。指示の転記と過去の記録の閲覧は引き続き可能です。
+- 根拠: #1642、mcs/homecare/pharmacy/pharmacy_instruction_complex.py、mcs/homecare/pharmacy/pharmacy_instructions.py、mcs/homecare/pharmacy/pharmacy_dispensing.py、mcs/homecare/pharmacy/pharmacy_instruction_diff.py
+
+#### 前回Doと履歴からの複製を処方の監査記録で区別
+
+- 登録方法は従来どおり copy です。写し元の版番号を照合した場合に限り、登録時の監査記録と処方の取得結果に copy_origin を加えます。
+- 処方を訂正しても登録時の由来は変わらず、調剤作業は増えません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_prescriptions.py、tests/homecare/test_pharmacy_do_latest.py、docs/specs/pharmacy-prescription-entry.md
+
 #### 配布物を添付した直後に応答が途切れても、同じファイルを再送しません
 
 - 対象の版やファイルの内容を確認できない場合は公開作業を止めます。受信した応答の番号が添付成功を示す201以外の場合や、返されたデータに不一致、項目の重複、形式の誤りがある場合も、添付一覧だけで成功とは判定しません。
@@ -1503,7 +1549,7 @@
 #### 処方入力の剤見出し要約・編集中QR開始・狭幅入力有効化・複雑処方詳細欄と下流表示を実装
 
 - 登録・保存ボタンの aria-label による可視テキスト上書きを廃止し、title と aria-describedby へ改めることで、支援技術と体験版自動点検の双方で「登録」「保存」のアクセシブル名を維持。
-- U02・U07・U08・U09・U10・U11・U12（#1649, #1654〜#1659）: 剤見出し（.rx-rp-head）への例外件数・要入力件数の常時表示、「変わった所を直す」の検索ダイアログ接続、編集中からのQR開始と未保存一覧への分離・復帰、60薬でも肥大化しない構造化確認ジャンプ、dispensing_link 受け口、実DOMでの狭幅入力有効化（data-rx-mobile="enabled"）、語彙・操作マニュアル同期、および全症例A〜J・60行応答の合成DOM比較計測スクリプト（compare_rx_entry_ui.mjs）を整備。
+- U02・U07・U08・U09・U10・U11・U12（#1649, #1654〜#1659）: 剤見出し（.rx-rp-head）への調剤の指示・要入力件数の表示、「変わった所を直す」の検索ダイアログ接続、編集中からのQR開始と未保存一覧への分離・復帰、60薬でも肥大化しない構造化確認ジャンプ、dispensing_link 受け口、実DOMでの狭幅入力有効化（data-rx-mobile="enabled"）、語彙・操作マニュアル同期、および全症例A〜J・60行応答の合成DOM比較計測スクリプト（compare_rx_entry_ui.mjs）を整備。
 - X03〜X15（#1633〜#1645）: pharmacy_prep.js に10種類の複雑処方追加指示詳細欄・対象薬一括指定・先頭0保持流量入力・薬剤師確認チェック・instruction_comparison 差分表示を実装し、前回Doでの要再確認保護と values.instructions 送信を配線。調剤ボード・訪問票・報告出力・薬歴で instruction_changes と blocked_reasons を表示。
 - 根拠: #1633、#1645、#1649、#1654、#1655、#1656、#1657、#1658、#1659、mcs/views/local_chat/pharmacy_editor.js、mcs/views/local_chat/pharmacy_history.js、mcs/views/local_chat/pharmacy_rp_table.js、mcs/views/local_chat/pharmacy_prep.js、mcs/views/local_chat/pharmacy_dispensing.js、mcs/views/local_chat/pharmacy_visit_run.js、mcs/views/local_chat/pharmacy_report_outputs.js、mcs/views/local_chat/homecare.css、scripts/development/compare_rx_entry_ui.mjs
 
