@@ -180,7 +180,8 @@ mcs settings apply --semantic-mode shadow --confirm-human --reason "意味解析
 そのほかの設定は `--set KEY=JSON` で指定します。指定できるのは `SECTION.KEY` までです。通知先の接続範囲のように階層が深い設定には専用オプションを使ってください。`--set` で現在と同じ値を指定しても変更にはなりません。
 
 値をJSONとして読み取れないときは、何個目の `--set` を直すかが表示されます。文字列は二重引用符で囲み、引数全体を単一引用符で囲んでください。認証情報に当たる名前（`token`、`secret`、`password`、`credential`、`api_key` を含む名前）のキーは、値のJSONの中にあっても `plan` と `apply` で拒否します。値は表示も保存もしません。実行方式（`runtime_mode`）の切り替えも `mcs settings` では扱いません。
-`--set KEY=null` は、その項目を設定から削除します。値として `null` を保存するわけではありません。
+`--set KEY=null` は、原則として指定した項目を設定から削除します。
+ただし、保存済み投稿の再抽出期限 `cloud_llm.reextract_backlog_until` と意味解析の期限 `cloud_llm.semantic_backlog_until` には、`null` を保存します。指定した処理で、保存済み投稿をクラウドに新たに送るのを止めるためです。詳しくは[クラウドLLMの設定](CLOUD_LLM.md)をご覧ください。
 
 ```bash
 mcs settings plan --set notify_max_age_h=24 --set notify.card_thread=false
