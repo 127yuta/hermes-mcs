@@ -174,6 +174,48 @@ class TestPriorInstructions(TestCase):
         changes, _ = self.timeline(saved)
         assert any("変更あり" in item and "要確認" in item for item in changes["合成薬甲"])
 
+    def test_days_identify_repeated_drugs_without_becoming_timeline_changes(self):
+        rows = [line("合成薬甲", number, days=days) for number, days in enumerate((14, 7), 1)]
+        self.save(_schedule(1, "1"), _schedule(2, "2"), lines=rows)
+        values = self.values(_schedule(1, "3"), _schedule(2, "2"), lines=rows)
+        shown = self.preview(values)["instruction_comparison"]
+        assert shown["status"] == "different"
+        saved = self.save(*values["instructions"], issued_on="2026-12-22", lines=rows)
+        _, course = self.timeline(saved)
+        notice, = course["instruction_changes"]
+        assert notice["previous_positions"] == notice["current_positions"] == [1]
+        assert notice["changed_axes"] == ["quantity"] and not notice["uncomparable_axes"]
+
+    def test_changed_step_and_missing_frequency_are_both_visible(self):
+        def alternating(amount, **extra):
+            return _instruction("schedule", "line", 1, pattern="alternating", steps=[
+                {"quantity": _schedule(amount=amount)["value"]["quantity"], **extra},
+                {"quantity": _schedule(amount="0.5")["value"]["quantity"], "per_day": 1}])
+
+        before, current = alternating("1", per_day=1), alternating("2")
+        self.save(before)
+        entry, = self.preview(self.values(current))["instruction_comparison"]["items"]
+        assert entry["changed_axes"] == ["steps"] and entry["uncomparable_axes"] == ["steps"]
+        saved = self.save(current, issued_on="2026-12-22")
+        _, course = self.timeline(saved)
+        notice, = course["instruction_changes"]
+        assert "変更あり" in notice["summary"] and "要確認" in notice["summary"]
+        # The dispensing API keeps its original single decision and its published axis shape.
+        row, = instruction_diff.compare_instructions([before], [current])["items"]
+        assert row["changed_axes"] == ["steps"] and not row["uncomparable_axes"]
+        assert set(row["axes"]["steps"]) == {"status", "reason", "prescribed", "dispensed"}
+
+    def test_changed_ratio_and_missing_order_on_another_component_are_both_visible(self):
+        def compound(ratio, **extra):
+            return _instruction("mixing", "mix", 1, method="compound", components=[
+                {"line_no": 1, "ratio": ratio}, {"line_no": 2, "ratio": "1", **extra}])
+
+        prep = {"lines": [line("合成薬" + name, days=14, mix_no=1, drug_code=f"69000000{i}")
+                          for i, name in enumerate("甲乙", 1)], "mixes": [{"mix_no": 1, "rp_no": 1}]}
+        self.save(compound("1", order=2), **prep)
+        entry, = self.preview(self.values(compound("3"), **prep))["instruction_comparison"]["items"]
+        assert entry["changed_axes"] == ["components"] and entry["uncomparable_axes"] == ["components"]
+
     def test_equivalent_instructions_do_not_create_a_timeline_notice(self):
         self.save(_schedule())
         saved = self.save(_schedule(amount="１．５００"), issued_on="2026-12-22")

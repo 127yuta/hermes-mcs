@@ -596,6 +596,71 @@ def compare_details(previous, current, generics=None, *, previous_mixes=(), curr
                            include_line_pairs=include_line_pairs)
 
 
+def _match_course_lines(before, after, exact, same_code, same_generic, same_fold, same_base):
+    """Reserve exact and unique candidates before considering less certain matches."""
+    used = [False] * len(before)
+    partner = [None] * len(after)
+
+    def identical(old, line):
+        return (old.get("code_system") == line.get("code_system")
+                and old.get("drug_code") == line.get("drug_code") and exact(old, line))
+
+    def pair(i, j):
+        used[i] = True
+        partner[j] = i
+
+    # Reserve same-code matches (including ambiguous ones) before matching across systems.
+    uncertain_before, uncertain_after = set(), set()
+    arbitrary = set()
+    for stage in (identical, same_code, exact, same_generic, same_fold, same_base):
+        if stage is identical or stage is exact:
+            for j, line in enumerate(after):
+                if partner[j] is not None or j in uncertain_after:
+                    continue
+                for i, old in enumerate(before):
+                    if not used[i] and i not in uncertain_before and stage(old, line):
+                        pair(i, j)
+                        break
+            continue
+        candidates = [(i, j) for j, line in enumerate(after) if partner[j] is None and j not in uncertain_after
+                      for i, old in enumerate(before) if not used[i] and i not in uncertain_before and stage(old, line)]
+        if not candidates:
+            continue
+        for i, j in _unique_pairs([(i, j) for i, j in candidates if _same_direction(before[i], after[j])]):
+            pair(i, j)
+        remaining = [(i, j) for i, j in candidates if not used[i] and partner[j] is None]
+        unique = _unique_pairs(remaining)
+        for i, j in remaining:
+            if (i, j) not in unique and before[i].get("direction") and after[j].get("direction"):
+                # Do not let a weaker spelling match turn an unresolved dose into a change.
+                uncertain_before.add(i)
+                uncertain_after.add(j)
+        for i, j in remaining:
+            if not used[i] and partner[j] is None and i not in uncertain_before and j not in uncertain_after:
+                if (i, j) not in unique:
+                    arbitrary.add(j)  # Legacy text pairs by order here. Never carry an instruction by order.
+                pair(i, j)
+    return used, partner, uncertain_before, uncertain_after, arbitrary
+
+
+def _uncertain_members(before, after, exact, partner, uncertain_before, uncertain_after):
+    # A line with an exact twin on its own side pairs interchangeably: which twin was chosen is arbitrary,
+    # so membership built on such a pairing is never certain. The line-level diff is unaffected because
+    # identical lines read the same either way; the uncertainty concerns preparations and instructions. A pair shares the
+    # uncertainty of either side, one step — the matching never chains further.
+    twin_before = {i for i, line in enumerate(before)
+                   if any(k != i and exact(line, before[k]) for k in range(len(before)))}
+    twin_after = {j for j, line in enumerate(after)
+                  if any(k != j and exact(line, after[k]) for k in range(len(after)))}
+    member_uncertain_before = uncertain_before | twin_before
+    member_uncertain_after = uncertain_after | twin_after
+    for j, i in enumerate(partner):
+        if i is not None and (i in twin_before or j in twin_after):
+            member_uncertain_before.add(i)
+            member_uncertain_after.add(j)
+    return member_uncertain_before, member_uncertain_after
+
+
 def _course_details(previous, current, generics, ignored=(), *, include_line_pairs=False):
     """Line-level difference: added / not written this time / changed (before → after).
 
@@ -615,8 +680,6 @@ def _course_details(previous, current, generics, ignored=(), *, include_line_pai
     previous_groups, current_groups = previous.get("prep_groups", ()), current.get("prep_groups", ())
     with_instructions = (previous.get("patient_id") == current.get("patient_id")
                          and (previous.get("instructions") or current.get("instructions")))
-    used = [False] * len(before)
-    partner = [None] * len(after)
     surfaces = {}
     lines = before + after
     folded = {id(line): _comparison_key(line["drug_name"]) for line in lines}
@@ -684,9 +747,9 @@ def _course_details(previous, current, generics, ignored=(), *, include_line_pai
         dose = doses.get(id(item))
         return dose[field] if dose and field in dose else _compared(item, field)
 
-    def differs(old, line, field):
+    def differs(old, line, field, excluded=ignored):
         """One compared field under its own rule: the free-text dose and usage fold, structured values compare as shown."""
-        if field in ignored:
+        if field in excluded:
             return False
         if field == "usage_code" and not (value(old, field) and value(line, field)):
             # コードが片側にしかなければ用法の文字で比べ、コードの有無を変更としない。
@@ -699,13 +762,9 @@ def _course_details(previous, current, generics, ignored=(), *, include_line_pai
             return _comparison_key(value(old, field)) != _comparison_key(value(line, field))
         return _shown(value(old, field)) != _shown(value(line, field))
 
-    def exact(old, line):
+    def exact(old, line, excluded=ignored):
         return (not changed_code(old, line) and same_fold(old, line)
-                and not any(differs(old, line, field) for field, _label in _COMPARED))
-
-    def identical(old, line):
-        return (old.get("code_system") == line.get("code_system")
-                and old.get("drug_code") == line.get("drug_code") and exact(old, line))
+                and not any(differs(old, line, field, excluded) for field, _label in _COMPARED))
 
     def name_change(old, line):
         """How the drug name itself changed inside a pair; None when it did not in any way that matters."""
@@ -733,41 +792,8 @@ def _course_details(previous, current, generics, ignored=(), *, include_line_pai
             return "銘柄の変更"
         return "変更"
 
-    def pair(i, j):
-        used[i] = True
-        partner[j] = i
-
-    # Reserve same-code matches (including ambiguous ones) before matching across systems.
-    uncertain_before, uncertain_after = set(), set()
-    arbitrary = set()
-    for stage in (identical, same_code, exact, same_generic, same_fold, same_base):
-        if stage is identical or stage is exact:
-            for j, line in enumerate(after):
-                if partner[j] is not None or j in uncertain_after:
-                    continue
-                for i, old in enumerate(before):
-                    if not used[i] and i not in uncertain_before and stage(old, line):
-                        pair(i, j)
-                        break
-            continue
-        candidates = [(i, j) for j, line in enumerate(after) if partner[j] is None and j not in uncertain_after
-                      for i, old in enumerate(before) if not used[i] and i not in uncertain_before and stage(old, line)]
-        if not candidates:
-            continue
-        for i, j in _unique_pairs([(i, j) for i, j in candidates if _same_direction(before[i], after[j])]):
-            pair(i, j)
-        remaining = [(i, j) for i, j in candidates if not used[i] and partner[j] is None]
-        unique = _unique_pairs(remaining)
-        for i, j in remaining:
-            if (i, j) not in unique and before[i].get("direction") and after[j].get("direction"):
-                # Do not let a weaker spelling match turn an unresolved dose into a change.
-                uncertain_before.add(i)
-                uncertain_after.add(j)
-        for i, j in remaining:
-            if not used[i] and partner[j] is None and i not in uncertain_before and j not in uncertain_after:
-                if (i, j) not in unique:
-                    arbitrary.add(j)  # Legacy text pairs by order here. Never carry an instruction by order.
-                pair(i, j)
+    used, partner, uncertain_before, uncertain_after, arbitrary = _match_course_lines(
+        before, after, exact, same_code, same_generic, same_fold, same_base)
 
     def repeated(rows, index):
         line = rows[index]
@@ -843,25 +869,23 @@ def _course_details(previous, current, generics, ignored=(), *, include_line_pai
 
     # Unmatched members have no previous index. Never infer a pairing from a shared mix or group number.
     identities = [i if i is not None else -j - 1 for j, i in enumerate(partner)]
-    # A line with an exact twin on its own side pairs interchangeably: which twin was chosen is arbitrary,
-    # so membership built on such a pairing is never certain. The line-level diff is unaffected because
-    # identical lines read the same either way; the uncertainty concerns preparations and instructions. A pair shares the
-    # uncertainty of either side, one step — the matching never chains further.
-    twin_before = {i for i, line in enumerate(before)
-                   if any(k != i and exact(line, before[k]) for k in range(len(before)))}
-    twin_after = {j for j, line in enumerate(after)
-                  if any(k != j and exact(line, after[k]) for k in range(len(after)))}
-    member_uncertain_before = uncertain_before | twin_before
-    member_uncertain_after = uncertain_after | twin_after
-    for j, i in enumerate(partner):
-        if i is not None and (i in twin_before or j in twin_after):
-            member_uncertain_before.add(i)
-            member_uncertain_after.add(j)
+    member_uncertain_before, member_uncertain_after = _uncertain_members(
+        before, after, exact, partner, uncertain_before, uncertain_after)
 
     if with_instructions or include_line_pairs:
         # A brand, strength or product switch can be a useful line diff without identifying the same drug.
-        pairs = {i + 1: j + 1 for j, i in enumerate(partner)
-                 if i is not None and i not in member_uncertain_before and j not in member_uncertain_after
+        # The timeline draws days, counts and totals separately. They still identify which of two
+        # courses of a product owns an instruction. Preserve the timeline's existing bar matching.
+        matches, left_unknown, right_unknown = partner, member_uncertain_before, member_uncertain_after
+        if ignored and any(repeated(lines, pos) for lines in (before, after) for pos in range(len(lines))):
+            def full_exact(old, line):
+                return exact(old, line, excluded=())
+
+            _, matches, left, right, arbitrary = _match_course_lines(
+                before, after, full_exact, same_code, same_generic, same_fold, same_base)
+            left_unknown, right_unknown = _uncertain_members(before, after, full_exact, matches, left, right)
+        pairs = {i + 1: j + 1 for j, i in enumerate(matches)
+                 if i is not None and i not in left_unknown and j not in right_unknown
                  and j not in arbitrary and same_fold(before[i], after[j])
                  and all(before[i].get(key) == after[j].get(key) for key in ("code_system", "drug_code"))
                  and comparable(before[i]) and comparable(after[j])}

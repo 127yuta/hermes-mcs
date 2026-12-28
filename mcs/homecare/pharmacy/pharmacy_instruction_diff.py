@@ -322,6 +322,24 @@ def _discriminator(item):
     return None
 
 
+def _combined_axis(a, b, checks, *, default_reason=None):
+    """Keep the first difference and whether any sibling could not be compared."""
+    difference = unknown = None
+    for check in checks:
+        if check["status"] == "different" and difference is None:
+            difference = check
+        if check["status"] == "uncomparable" or check.get("_partial"):
+            unknown = unknown or check
+    if difference:
+        axis = _axis("different", a, b, reason=difference["reason"] or default_reason)
+        if unknown:
+            axis["_partial"] = True
+        return axis
+    if unknown:
+        return _axis("uncomparable", a, b, reason=unknown["reason"])
+    return _axis("same", a, b)
+
+
 def _compare_component_list(a_list, b_list, rx_to_src, src_to_rx, *, kind):
     if not a_list and not b_list:
         return _axis("same", a_list, b_list)
@@ -332,11 +350,9 @@ def _compare_component_list(a_list, b_list, rx_to_src, src_to_rx, *, kind):
     if set(a_map) != set(b_map):
         return _axis("different", a_list, b_list, reason="component_set_mismatch")
 
-    worst = "same"
-    reason = None
+    checks = []
     for key in sorted(a_map, key=str):
         ca, cb = a_map[key], b_map[key]
-        checks = []
         if kind == "mixing":
             checks.extend((
                 _compare_quantity(ca.get("quantity"), cb.get("quantity")),
@@ -376,13 +392,7 @@ def _compare_component_list(a_list, b_list, rx_to_src, src_to_rx, *, kind):
                 _compare_quantity(ca.get("ingredient_amount"), cb.get("ingredient_amount")),
                 _compare_exact(ca.get("dispensed_units_used"), cb.get("dispensed_units_used")),
             ))
-        for chk in checks:
-            if chk["status"] == "different":
-                return _axis("different", a_list, b_list, reason=chk["reason"] or "component_mismatch")
-            if chk["status"] == "uncomparable" and worst == "same":
-                worst = "uncomparable"
-                reason = chk["reason"]
-    return _axis(worst, a_list, b_list, reason=reason)
+    return _combined_axis(a_list, b_list, checks, default_reason="component_mismatch")
 
 
 def _compare_dict_block(a, b, quantity_keys=(), number_keys=(), exact_keys=()):
@@ -390,26 +400,8 @@ def _compare_dict_block(a, b, quantity_keys=(), number_keys=(), exact_keys=()):
         return _axis("same", None, None)
     if a is None or b is None:
         return _axis("uncomparable", a, b, reason="not_recorded")
-    worst, reason = "same", None
-    for k in quantity_keys:
-        chk = _compare_quantity(a.get(k), b.get(k))
-        if chk["status"] == "different":
-            return _axis("different", a, b, reason=chk["reason"])
-        if chk["status"] == "uncomparable" and worst == "same":
-            worst, reason = "uncomparable", chk["reason"]
-    for k in number_keys:
-        chk = _compare_number(a.get(k), b.get(k))
-        if chk["status"] == "different":
-            return _axis("different", a, b, reason=chk["reason"])
-        if chk["status"] == "uncomparable" and worst == "same":
-            worst, reason = "uncomparable", chk["reason"]
-    for k in exact_keys:
-        chk = _compare_exact(a.get(k), b.get(k))
-        if chk["status"] == "different":
-            return _axis("different", a, b, reason=chk["reason"])
-        if chk["status"] == "uncomparable" and worst == "same":
-            worst, reason = "uncomparable", chk["reason"]
-    return _axis(worst, a, b, reason=reason)
+    groups = ((_compare_quantity, quantity_keys), (_compare_number, number_keys), (_compare_exact, exact_keys))
+    return _combined_axis(a, b, (compare(a.get(key), b.get(key)) for compare, keys in groups for key in keys))
 
 
 def _compare_steps(a_steps, b_steps):
@@ -419,18 +411,10 @@ def _compare_steps(a_steps, b_steps):
         return _axis("uncomparable", a_steps, b_steps, reason="not_recorded")
     if len(a_steps) != len(b_steps):
         return _axis("different", a_steps, b_steps, reason="step_count_mismatch")
-    worst, reason = "same", None
-    for sa, sb in zip(a_steps, b_steps, strict=True):
-        chk = _compare_dict_block(
-            sa, sb,
-            quantity_keys=("quantity",),
-            exact_keys=("days", "starts_on", "ends_on", "per_day", "timings"),
-        )
-        if chk["status"] == "different":
-            return _axis("different", a_steps, b_steps, reason=chk["reason"])
-        if chk["status"] == "uncomparable" and worst == "same":
-            worst, reason = "uncomparable", chk["reason"]
-    return _axis(worst, a_steps, b_steps, reason=reason)
+    checks = (_compare_dict_block(sa, sb, quantity_keys=("quantity",),
+                                  exact_keys=("days", "starts_on", "ends_on", "per_day", "timings"))
+              for sa, sb in zip(a_steps, b_steps, strict=True))
+    return _combined_axis(a_steps, b_steps, checks)
 
 
 def _compare_values(kind, a_item, b_item, rx_to_src, src_to_rx):
@@ -566,7 +550,7 @@ def _compare_values(kind, a_item, b_item, rx_to_src, src_to_rx):
     return {k: v for k, v in axes.items() if not (v["prescribed"] is None and v["dispensed"] is None and v["status"] == "same")}
 
 
-def _compare_pair(a_item, b_item, rx_to_src, src_to_rx, *, ambiguous=False):
+def _compare_pair(a_item, b_item, rx_to_src, src_to_rx, *, ambiguous=False, include_partial=False):
     kind = a_item["kind"]
     axes = {}
     if ambiguous:
@@ -612,7 +596,9 @@ def _compare_pair(a_item, b_item, rx_to_src, src_to_rx, *, ambiguous=False):
 
     axes.update(_compare_values(kind, a_item, b_item, rx_to_src, src_to_rx))
     changed = [k for k, v in axes.items() if v["status"] == "different"]
-    uncomparable = [k for k, v in axes.items() if v["status"] == "uncomparable"]
+    # Dispensing keeps one status per axis. Prior prescriptions can show both facts.
+    partial = {key for key, axis in axes.items() if axis.pop("_partial", False)}
+    uncomparable = [k for k, v in axes.items() if v["status"] == "uncomparable" or (include_partial and k in partial)]
     if changed:
         status = "different"
         reason = axes[changed[0]]["reason"] or "value_mismatch"
@@ -651,7 +637,7 @@ def _match_buckets(left_entries, right_entries, key_fn):
     return matched, used_left, used_right
 
 
-def _comparison_items(prescribed, dispensed, rx_to_src, src_to_rx, target_key):
+def _comparison_items(prescribed, dispensed, rx_to_src, src_to_rx, target_key, *, include_partial=False):
     """Share instruction pairing and value axes. Each comparison owns its evidence for matching targets."""
     def _meta(item, side):
         tkey, amb = target_key(item, side)
@@ -682,7 +668,8 @@ def _comparison_items(prescribed, dispensed, rx_to_src, src_to_rx, target_key):
     items = []
     for i, j in sorted(pairs):
         amb = left_meta[i]["ambiguous"] or right_meta[j]["ambiguous"]
-        items.append(_compare_pair(prescribed[i], dispensed[j], rx_to_src, src_to_rx, ambiguous=amb))
+        items.append(_compare_pair(prescribed[i], dispensed[j], rx_to_src, src_to_rx,
+                                   ambiguous=amb, include_partial=include_partial))
     for i, _ in left:
         # 調剤側の未記載は指示解除や中止ではない（prescribed_only として保持）
         items.append({
@@ -845,7 +832,7 @@ def _prior_rows(previous, current, pairs):
         return (key, False) if key is not None else ((side, None), True)
 
     compared = _comparison_items(previous.get("instructions", ()), current.get("instructions", ()),
-                                 pairs, reverse, target_key)
+                                 pairs, reverse, target_key, include_partial=True)
     # Two unmatched entries of the same kind are not evidence of a removal and a new instruction.
     unmatched_kinds = ({e["kind"] for e in compared if e["dispensed"] is None}
                        & {e["kind"] for e in compared if e["prescribed"] is None})
