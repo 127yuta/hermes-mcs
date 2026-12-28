@@ -56,6 +56,31 @@ def _alert_session_recovered(ledger, run_id: int, detail: str) -> None:
                       {"run_id": run_id, "detail": detail})
 
 
+def check_tenant_session(adapter, cfg, result, *, root):
+    """Remember only the proof status for this run; never persist the session."""
+    import mcs_account
+    try:
+        state = mcs_account.tenant_session_check(
+            adapter, cfg, root=root, was_required="tenant_session_verified" in result)
+    except SessionExpired:
+        result["tenant_session_verified"] = False
+        result["collection_account_check"] = "unverified"
+        raise
+    if state != "legacy":
+        result["tenant_session_verified"] = state == "matched"
+        result["collection_account_check"] = state
+        if state == "mismatch":
+            result["account_mismatch"] = True
+    return state
+
+
+def _expire_verified_session(result):
+    """Revoke only a live proof. Keep legacy behavior and evidence of an account mismatch."""
+    if result.get("tenant_session_verified") is True:
+        result["tenant_session_verified"] = False
+        result["collection_account_check"] = "unverified"
+
+
 def attempt_relogin(adapter, ledger, result, where: str,
                      err: "SessionExpired") -> str:
     """One bounded auto_login at the point a stage died on
@@ -67,6 +92,7 @@ def attempt_relogin(adapter, ledger, result, where: str,
     on success a session_recovered notice is queued so the channel sees
     the blip AND its resolution instead of silence or a false
     manual-login alert."""
+    _expire_verified_session(result)
     attempts = result.setdefault("relogin_attempts", [])
     if len(attempts) >= RELOGIN_MAX_PER_RUN:
         return "budget_exhausted"
@@ -99,10 +125,18 @@ def attempt_relogin(adapter, ledger, result, where: str,
             attempt["state"] = "failed"
             attempt["detail"] = "config_unreadable"
             return "failed"
-        if mcs_account.session_account_ok(adapter, cfg) is False:
+        try:
+            proof = check_tenant_session(adapter, cfg, result, root=mcs_util.HOME)
+        except SessionExpired:
+            proof = "unverified"  # no second login inside the same attempt
+        if proof == "unverified":
+            attempt["state"] = "account_unverified"
+            return "account_unverified"
+        if proof == "mismatch" or (proof == "legacy" and mcs_account.session_account_ok(adapter, cfg) is False):
             if "account_mismatch" not in result["errors"]:
                 result["errors"].append("account_mismatch")
             result["account_mismatch"] = True
+            attempt["state"] = "account_mismatch"
             return "account_mismatch"
         _alert_session_recovered(ledger, result.get("run_id"),
                                  f"{where}: {attempt['error']}")
@@ -184,6 +218,9 @@ def with_relogin(adapter, ledger, result, where: str, fn, *args,
     try:
         return _with_relogin(adapter, ledger, result, where, fn, *args, **kwargs)
     except BaseException as e:
+        if isinstance(e, SessionExpired):
+            # A stage-owned login or an expired replay exits without another attempt.
+            _expire_verified_session(result)
         collection_diagnostics.mark_stage(e, where)
         raise
 

@@ -98,7 +98,7 @@ CATEGORIES = {
 # Every code the current producers emit after the prefix (see test_collection_diagnostics).
 _CODES = {
     **dict.fromkeys(("session_expired", "auth_required", "login_failed", "unauthorized",
-                     "no_token", "auto_login", "account_mismatch"), "login"),
+                     "no_token", "auto_login", "account_mismatch", "account_unverified"), "login"),
     "forbidden": "permission",
     "bootstrap_error": "browser",
     **dict.fromkeys(("rate_limited", "rate_limit"), "rate_limit"),

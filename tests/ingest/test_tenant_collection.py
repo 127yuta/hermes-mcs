@@ -1,0 +1,248 @@
+"""Synthetic account proofs at the collection, relogin and cached-import boundaries."""
+import base64
+import json
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+import pytest
+
+import cross_lists
+import ledger
+import mcs_account
+import mcs_adapter
+import mcs_contract
+import mcs_util
+import project_metadata
+import run_check
+import session_recovery
+
+
+@pytest.fixture
+def fixed(tmp_path, monkeypatch):
+    import mcs_tenant
+    cfg = {"mcs_login_id": "synthetic", "mcs_account_user_id": 42, "clinical_metadata": True}
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    monkeypatch.setattr(run_check, "HOME", str(tmp_path))
+    monkeypatch.setattr(mcs_tenant, "binding_required", lambda root: root == str(tmp_path))
+    monkeypatch.setattr(mcs_tenant, "validate_config", lambda root, config: None)
+    monkeypatch.setattr(mcs_util, "load_config_marked", lambda: cfg)
+    monkeypatch.setattr(mcs_util, "load_config_checked", lambda path: cfg)
+    return cfg
+
+
+@pytest.mark.parametrize("case", ["missing", "unknown", "error", "mismatch", "corrupt", "changed"])
+def test_fixed_account_failure_blocks_all_stages_and_failed_run_flush(fixed, case, monkeypatch):
+    import mcs_tenant
+    seen = []
+
+    def invalid(*args):
+        raise ValueError("synthetic")
+
+    if case == "missing":
+        fixed.pop("mcs_account_user_id")
+    elif case == "corrupt":
+        monkeypatch.setattr(mcs_tenant, "binding_required", invalid)
+    elif case == "changed":
+        monkeypatch.setattr(mcs_tenant, "validate_config", invalid)
+
+    def profile():
+        seen.append("profile")
+        if case == "error":
+            raise RuntimeError("private synthetic detail")
+        return {"sender_id": 77 if case == "mismatch" else None}
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("unexpected collection or delivery")
+
+    for name in ("_drain_human_commands", "_drain_tick_commands", "_run_stage", "_flush_notifications"):
+        monkeypatch.setattr(run_check, name, forbidden)
+    monkeypatch.setattr(session_recovery, "queue_run_alert", forbidden)
+    store = SimpleNamespace(db=SimpleNamespace(in_transaction=False), finish_run=lambda *args: None)
+    args = SimpleNamespace(no_notify=False)
+    result = {"errors": []}
+    with pytest.raises(mcs_contract.MCSError) as error:
+        run_check._collect_or_drain(SimpleNamespace(self_profile=profile), store, args,
+                                    fixed, result, 300, 1, False, None)
+    reason = "account_mismatch" if case == "mismatch" else "account_unverified"
+    assert result["collection_skipped"] == error.value.kind == reason
+    run_check._fail_run(store, args, result, 1, "failed", error.value, reason, 300, "run_failed")
+    assert seen == ([] if case in ("missing", "corrupt", "changed") else ["profile"])
+    assert "private synthetic detail" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("after", [42, 77, None, "expired", "removed"])
+def test_expiry_at_first_proof_rechecks_once_before_any_replay(fixed, monkeypatch, after):
+    import mcs_tenant
+    seen = []
+
+    def profile():
+        seen.append("profile")
+        if len(seen) == 1 or after == "expired":
+            raise mcs_contract.SessionExpired()
+        return {"sender_id": after}
+
+    def login(**kwargs):
+        seen.append("login")
+        if after == "removed":
+            monkeypatch.setattr(mcs_tenant, "binding_required", lambda root: False)
+        return "ok"
+
+    adapter = SimpleNamespace(self_profile=profile, auto_login=login, _token="synthetic-session")
+    store = SimpleNamespace(db=SimpleNamespace(in_transaction=False),
+                            outbox_add=lambda kind, *a: seen.append(kind))
+    result = {"errors": [], "run_id": 1}
+    monkeypatch.setattr(run_check, "_run_stage", lambda result, name, *a, **kw: seen.append(name))
+    monkeypatch.setattr(run_check, "_drain_tick_commands", lambda *a: seen.append("commands"))
+    monkeypatch.setattr(run_check, "_drain_after_jobs", lambda *a: None)
+    args = (adapter, store, SimpleNamespace(), fixed, result, 300, 1, False, None)
+    if after == 42:
+        assert run_check._collect_or_drain(*args) == adapter._token
+        assert seen == ["profile", "login", "profile", "session_recovered",
+                        "commands", "fetch", "periodic_summary_prejobs", "jobs"]
+    else:
+        with pytest.raises(mcs_contract.SessionExpired, match="auto_login=account_"):
+            run_check._collect_or_drain(*args)
+        assert seen == (["profile", "login"] if after == "removed" else ["profile", "login", "profile"])
+    assert len(result["relogin_attempts"]) == 1
+    assert result["tenant_session_verified"] is (after == 42)
+    assert adapter._token not in json.dumps(result)
+
+
+def test_proven_account_is_not_assumed_after_mid_stage_relogin(fixed):
+    seen = []
+    adapter = SimpleNamespace(self_profile=lambda: {"sender_id": 42}, auto_login=lambda **kw: "ok")
+    store = SimpleNamespace(db=SimpleNamespace(in_transaction=False),
+                            outbox_add=lambda *a: pytest.fail("false recovery"))
+    result = {"errors": [], "run_id": 1}
+    assert run_check._collection_account_ok(adapter, fixed, result)
+
+    def stage():
+        seen.append("attempt")
+        adapter.self_profile = lambda: {"sender_id": None}
+        raise mcs_contract.SessionExpired()
+
+    with pytest.raises(mcs_contract.SessionExpired, match="auto_login=account_unverified"):
+        session_recovery.with_relogin(adapter, store, result, "history_jobs", stage)
+    assert seen == ["attempt"] and result["tenant_session_verified"] is False
+
+
+@pytest.mark.parametrize("outcome,no_notify", [
+    ("expired", False), ("stage_owned", False), ("mismatch", False),
+    ("network", False), ("network", True),
+])
+def test_expired_replay_revokes_delivery_proof_without_another_login(
+        fixed, monkeypatch, outcome, no_notify):
+    seen = []
+
+    def profile():
+        seen.append("profile")
+        return {"sender_id": 77 if outcome == "mismatch" and "login" in seen else 42}
+
+    def stage():
+        seen.append("stage")
+        if outcome == "stage_owned":
+            raise mcs_contract.SessionExpired("auto_login=manual_required")
+        if "login" not in seen or outcome == "expired":
+            raise mcs_contract.SessionExpired(status=403)
+        raise mcs_contract.MCSError("network_error")
+
+    adapter = SimpleNamespace(self_profile=profile, auto_login=lambda **kw: seen.append("login") or "ok")
+    store = SimpleNamespace(db=SimpleNamespace(in_transaction=False),
+                            finish_run=lambda *a: seen.append("finished"),
+                            outbox_add=lambda kind, *a: seen.append(kind))
+    monkeypatch.setattr(session_recovery, "queue_run_alert", lambda *a, **kw: seen.append("alert"))
+    monkeypatch.setattr(run_check, "_flush_notifications", lambda *a: seen.append("flush"))
+    result = {"errors": [], "run_id": 1}
+    assert run_check._collection_account_ok(adapter, fixed, result)
+    with pytest.raises(mcs_contract.MCSError) as error:
+        session_recovery.with_relogin(adapter, store, result, "history_jobs", stage)
+    valid = outcome == "network"
+    assert error.value.kind == ("network_error" if valid else "session_expired")
+    assert result["tenant_session_verified"] is valid
+    assert result["collection_account_check"] == (
+        "matched" if valid else "mismatch" if outcome == "mismatch" else "unverified")
+    assert seen.count("login") == (0 if outcome == "stage_owned" else 1)
+    assert seen.count("profile") == 1 + seen.count("login")
+    assert seen.count("stage") == (2 if outcome in ("expired", "network") else 1)
+    if outcome == "expired":
+        assert error.value.detail == "auto_login=ok_then_expired"
+    run_check._fail_run(store, SimpleNamespace(no_notify=no_notify), result, 1,
+                        "failed" if valid else "session_expired", error.value,
+                        mcs_contract.describe_error(error.value), 300, "run_failed" if valid else "session")
+    assert seen[seen.index("finished") + 1:] == (
+        [] if not valid else ["alert"] if no_notify else ["alert", "flush"])
+
+
+def test_early_failure_holds_notifications_before_the_first_check(fixed, monkeypatch):
+    store = SimpleNamespace(db=SimpleNamespace(in_transaction=False), finish_run=lambda *args: None)
+    monkeypatch.setattr(run_check, "_flush_notifications", lambda *args: pytest.fail("pending delivery"))
+    monkeypatch.setattr(session_recovery, "queue_run_alert", lambda *a, **kw: pytest.fail("early alert"))
+    run_check._fail_run(store, SimpleNamespace(no_notify=False), {"errors": []}, 1, "failed",
+                        ValueError(), "config_unreadable", 300, "run_failed")
+
+
+@pytest.mark.parametrize("status", [200, 403, 429, 503])
+@pytest.mark.parametrize("entry", ["cross", "metadata"])
+def test_manual_sync_checks_cached_identity_once_with_no_login_or_probes(
+        fixed, tmp_path, monkeypatch, capsys, status, entry):
+    calls = []
+
+    def wire(request, **kwargs):
+        path = urlsplit(request["url"])
+        calls.append((request["method"], path.path, path.query))
+        body = json.dumps({"id": 42, "last_name": "synthetic"}).encode()
+        return {"status": status, "headers": {}, "body": base64.b64encode(body).decode()}
+
+    client = mcs_adapter.MCSAdapter(worker=wire)
+    monkeypatch.setattr(client, "_read_cache", lambda: "synthetic-session")
+    monkeypatch.setattr(mcs_adapter, "MCSAdapter", lambda **kw: client)
+    monkeypatch.setattr(ledger, "Ledger", lambda db: SimpleNamespace(close=lambda: None))
+    database = tmp_path / "data" / "ledger.db"
+    database.parent.mkdir()
+    database.touch()
+    args = ["--database", str(database), "--read-only-get", "--token-cache", str(tmp_path / "cache")]
+    synced = []
+
+    def sync(*args, **kwargs):
+        synced.append(True)
+        return {"state": "complete"}
+
+    if entry == "cross":
+        monkeypatch.setattr(cross_lists, "sync_cross_list", sync)
+        code = cross_lists.main([*args, "--dataset", "mentioned"])
+    else:
+        monkeypatch.setattr(project_metadata, "sync_metadata", sync)
+        code = project_metadata.main(["sync", *args, "--project-id", "1", "--dataset", "medication_periods"])
+    assert calls == [("GET", "/api/v2t/users/self", "no_extend_session=1")]
+    assert synced == ([True] if status == 200 else [])
+    assert code == (0 if status == 200 else 1)
+    assert "synthetic" not in capsys.readouterr().out
+
+
+def test_cached_proof_never_bootstraps_an_absent_session(fixed, tmp_path):
+    client = mcs_adapter.MCSAdapter(worker=lambda *a, **kw: pytest.fail("unexpected request"))
+    assert mcs_account.tenant_session_check(
+        client, fixed, root=str(tmp_path), cached_only=True) == "unverified"
+
+
+@pytest.mark.parametrize("entry", ["cross", "metadata"])
+def test_manual_import_never_switches_to_the_requested_database_owner(
+        fixed, tmp_path, monkeypatch, capsys, entry):
+    import mcs_tenant
+    import writer_lock
+    foreign = tmp_path / "foreign" / "data" / "ledger.db"
+    foreign.parent.mkdir(parents=True)
+    foreign.touch()
+
+    def reject(root, path):
+        assert root == str(tmp_path) and path == str(foreign)
+        raise mcs_tenant.TenantError("synthetic")
+
+    monkeypatch.setattr(mcs_tenant, "validate_database_path", reject)
+    monkeypatch.setattr(writer_lock, "acquire_run_lock", lambda path: pytest.fail("foreign writer lock"))
+    args = ["--database", str(foreign), "--read-only-get", "--token-cache", str(tmp_path / "cache")]
+    if entry == "cross":
+        assert cross_lists.main([*args, "--dataset", "mentioned"]) == 1
+    else:
+        assert project_metadata.main(["sync", *args, "--project-id", "1", "--dataset", "medication_periods"]) == 1
+    assert json.loads(capsys.readouterr().out) == {"state": "held", "reason": "tenant_database_mismatch"}

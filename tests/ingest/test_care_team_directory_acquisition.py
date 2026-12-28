@@ -113,6 +113,14 @@ def test_directory_requires_unchanged_proven_session_and_time(tmp_path):
         assert not state.calls and not _attempts(store)
 
 
+def test_clinical_only_preserves_the_verified_session(tmp_path):
+    with _world(tmp_path) as (store, client, state, run):
+        client._write_cache("different-session")
+        result = run(members=False, clinical=True)
+        assert result["clinical_metadata"]["held"] == "session_changed"
+        assert not state.calls and not store.artifacts(ARTIFACT_KIND)
+
+
 def test_directory_checks_room_every_page_and_before_publication(tmp_path):
     with _world(tmp_path, 7) as (store, client, state, run):
         with store.db:

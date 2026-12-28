@@ -50,6 +50,57 @@ def _state(tmp_path):
     return json.loads((tmp_path / mcs_adapter.LOGIN_STATE_NAME).read_text())
 
 
+@pytest.mark.parametrize("replies, expected, actions", [
+    (["account_unverified"], "manual_required", ["inspect"]),
+    ([None], "manual_required", ["inspect"]),
+    (["need_pw", "account_unverified"], "failed", ["inspect", "fill"]),
+    (["need_both", "filled", "account_unverified"], "failed", ["inspect", "fill", "submit"]),
+    (["ready", "account_unverified"], "failed", ["inspect", "submit"]),
+    (["ready", "clicked"], "manual_required", ["inspect", "submit"]),
+    (["need_both", "filled", "clicked"], "manual_required", ["inspect", "fill", "submit"]),
+])
+def test_fixed_login_checks_the_same_id_at_each_form_operation(
+        adapter, tmp_path, monkeypatch, replies, expected, actions):
+    import mcs_tenant
+    monkeypatch.setattr(mcs_tenant, "binding_required", lambda root: True)
+    monkeypatch.setattr(mcs_tenant, "validate_config", lambda root, cfg: None)
+    monkeypatch.setattr(adapter, "_config", lambda: {"mcs_login_id": "synthetic-id", "mcs_account_user_id": 42})
+    monkeypatch.setattr(adapter, "_cdp_eval", lambda *args: pytest.fail("unverified peer"))
+    if "fill" not in actions:
+        monkeypatch.setattr(adapter, "_login_password", lambda: pytest.fail("unneeded password lookup"))
+    seen = []
+
+    def owned(ws, profile, chrome, expr):
+        op = "submit" if "btn.click()" in expr else "fill" if "pwEl.value" in expr else "inspect"
+        if not ("synthetic-id" in expr and "account_unverified" in expr and "!== expected" in expr):
+            pytest.fail("missing account check on form operation")
+        seen.append(op)
+        return replies[0] if op == "inspect" else replies[len(seen) - 1]
+
+    monkeypatch.setattr(adapter, "_cdp_eval_owned", owned)
+    assert adapter.auto_login(wait_s=0) == expected
+    assert seen == actions
+    journal = tmp_path / mcs_adapter.LOGIN_STATE_NAME
+    assert journal.exists() is (replies[-1] == "clicked")
+    if journal.exists():
+        assert "synthetic-id" not in journal.read_text()
+        assert adapter.auto_login(wait_s=0) == "manual_required:backoff"
+        assert seen == actions + ["inspect"]
+
+
+def test_unreadable_fixed_login_stops_before_the_form(adapter, tmp_path, monkeypatch):
+    import mcs_tenant
+    monkeypatch.setattr(mcs_tenant, "binding_required", lambda root: True)
+
+    def invalid(root, cfg):
+        raise mcs_tenant.TenantError("synthetic")
+
+    monkeypatch.setattr(mcs_tenant, "validate_config", invalid)
+    monkeypatch.setattr(adapter, "_login_page", lambda: pytest.fail("unverified form"))
+    assert adapter.auto_login(wait_s=0) == "failed"
+    assert not (tmp_path / mcs_adapter.LOGIN_STATE_NAME).exists()
+
+
 def test_rejected_submit_backs_off_until_credential_changes(adapter, tmp_path):
     assert adapter.auto_login(wait_s=0) == "manual_required"
     assert adapter.calls["click"] == 1

@@ -130,14 +130,26 @@ def _unread_collection_succeeded(result: dict, status: str) -> bool:
             and math.isfinite(snapshot_ts))
 
 
+def _session_allows_delivery(result: dict) -> bool:
+    """An early settings or startup failure can precede the first account check."""
+    if "tenant_session_verified" in result:
+        return result["tenant_session_verified"] is True
+    import mcs_tenant
+    try:
+        return not mcs_tenant.binding_required(HOME)
+    except (OSError, ValueError):
+        return False
+
+
 def _write_health(ledger, result: dict, status: str,
                   run_id: int | None = None, *, cfg: dict | None = None) -> None:
     """Atomic health.json — monitoring consumes this file. A write
     failure must never turn committed ingest work into a crash, but it
     must not be silent either: a durable 'health_write_failed' incident
     is queued so the gap is itself visible (GAP-1)."""
+    can_notify = _session_allows_delivery(result)
     try:
-        if "heartbeat" not in result and _unread_collection_succeeded(result, status):
+        if can_notify and "heartbeat" not in result and _unread_collection_succeeded(result, status):
             heartbeat = health_heartbeat.send_configured_heartbeat(
                 cfg, deadline=_hard_deadline())
             if heartbeat is not None:
@@ -151,7 +163,7 @@ def _write_health(ledger, result: dict, status: str,
         result["health"] = health
         safe_io.atomic_publish_text(
             health_report.HEALTH_FILE, json.dumps(health, ensure_ascii=False))
-        if health["health_watch"]["stalled"]:
+        if can_notify and health["health_watch"]["stalled"]:
             # the watcher is the alert path for everything else, so only the
             # producer's own outbox can say that it stopped
             with suppress(Exception):
@@ -160,7 +172,7 @@ def _write_health(ledger, result: dict, status: str,
     except Exception as e:
         result["errors"].append(
             f"health_write_failed: {type(e).__name__}")
-        if not ledger.db.in_transaction:
+        if can_notify and not ledger.db.in_transaction:
             with suppress(Exception):
                 session_recovery.queue_run_alert(
                     ledger, "health_write_failed", run_id, type(e).__name__)
@@ -319,15 +331,12 @@ def _semantic_seeding(cfg) -> bool:
 
 
 def _collection_account_ok(adapter, cfg, result) -> bool:
-    """Verify the session against the configured execution account before
-    any patient data is collected. A proven mismatch stops collection
-    and read-marking for the tick (queued stamps still meet their own
-    pre-send proof and are rejected); an unprovable account (no direct
-    id from /users/self, or the endpoint failing) never blocks collection —
-    writes stay off because their own pre-send proof cannot pass. Unbound
-    legacy installs keep collecting during the v1.3.3 migration period and
-    are surfaced through setup check / health instead."""
+    """Require direct proof on a fixed tenant. Older installations retain
+    the migration behavior that only a proven mismatch blocks collection."""
     import mcs_account
+    proof = session_recovery.check_tenant_session(adapter, cfg, result, root=HOME)
+    if proof != "legacy":
+        return proof == "matched"
     _user_id, status = mcs_account.resolve_account(cfg)
     if status == "alias_conflict":
         result["errors"].append("config: mcs_account_user_id_conflict")
@@ -1023,7 +1032,7 @@ def _fail_run(ledger, args, result, run_id, status, error, detail,
         result["errors"].append(f"run_record_failed: {type(e).__name__}")
         if ledger.db.in_transaction:
             return
-    if ledger.db.in_transaction:
+    if ledger.db.in_transaction or not _session_allows_delivery(result):
         return
     try:  # operational alert — silent death is worse than noise
         if alert == "session":
@@ -1243,17 +1252,31 @@ def _open_run(args, deadline, lock_fd):
 
 def _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
                       seed_on, notify_max_age_s):
-    """Collect and run jobs on the configured account; on a proven mismatch
-    skip collection but still drain human commands, so queued stamp
-    operations reach their own pre-send proof and are rejected with a
-    receipt instead of staying accepted-but-silent."""
-    if not _collection_account_ok(adapter, cfg, result):
+    """Hold a fixed tenant's entire tick until its account is proven.
+
+    Legacy mismatches still drain commands under the separate stamp proof.
+    """
+    try:
+        verified = _collection_account_ok(adapter, cfg, result)
+    except SessionExpired as exc:
+        # The recovery path checks the replacement session before returning ok.
+        state = session_recovery.attempt_relogin(adapter, ledger, result, "account", exc)
+        if state != "ok":
+            raise SessionExpired(f"auto_login={state}") from exc
+        verified = True
+    if not verified:
+        if result.get("tenant_session_verified") is False:
+            reason = "account_mismatch" if result.get("account_mismatch") else "account_unverified"
+            result["collection_skipped"] = reason
+            raise MCSError(reason)
         result["collection_skipped"] = "account_mismatch"
         _drain_human_commands(adapter, ledger, cfg, result, deadline)
         return
     # A later job may reauthenticate. Keep the proven session local to this
     # tick, never in the result or a persisted account diagnostic.
-    checked_session = (adapter._token if cfg.get("care_team_metadata") is True
+    cache_bound = (cfg.get("care_team_metadata") is True or
+                   (cfg.get("clinical_metadata") is True and result.get("tenant_session_verified") is True))
+    checked_session = (adapter._token if cache_bound
                        and result.get("collection_account_check") == "matched" else None)
     ack_exclusions = set()
     # Human commands are local writes and validate against the live ledger. Apply them

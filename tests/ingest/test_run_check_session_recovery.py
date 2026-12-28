@@ -245,6 +245,8 @@ def test_with_relogin_reexpiry_after_recovery_aborts(tmp_path):
         session_recovery.with_relogin(adapter, db, result, "unread", stage)
     assert exc.value.detail == "auto_login=ok_then_expired"
     assert len(calls) == 2
+    assert "tenant_session_verified" not in result
+    assert run_check._session_allows_delivery(result)
     db.close()
 
 

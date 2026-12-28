@@ -227,7 +227,7 @@ PRODUCER_CODES = [
     ("probe 7: self_profile_unavailable", "auxiliary"), ("probe 7: station_staffs_unavailable", "auxiliary"),
     ("mark 7: reaction_request_failed", "auxiliary"), ("project 7: capacity_limit", "incomplete"),
     ("project 7: scope_changed", "incomplete"), ("mark 7: disk_full", "storage"),
-    ("account_mismatch", "login"),
+    ("account_mismatch", "login"), ("account_unverified", "login"),
     ({"message_id": 7, "kind": "deadline_exceeded"}, "deadline"),
     # run_check producer prefixes without an id (CodeRabbit round 2)
     ("self_profile: OSError", "auxiliary"), ("cmd_int: OSError", "command"),

@@ -621,7 +621,7 @@ def sync_scheduled_metadata(ledger, adapter, *, clinical, members, deadline, che
         else:
             result["clinical_metadata"] = sync_clinical_metadata(
                 ledger, adapter, enabled=True, deadline=until + 60, request_cap=remaining,
-                checked_session=checked_session if members is True else None)
+                checked_session=checked_session)
     return result
 
 
@@ -787,6 +787,10 @@ def main(argv: list[str] | None = None) -> int:
     store = None
     try:
         if args.command == "sync":
+            import mcs_account
+            if not mcs_account.manual_database_ok(args.database):
+                print(json.dumps({"state": "held", "reason": "tenant_database_mismatch"}))
+                return 1
             lock_fd = acquire_run_lock(os.path.join(
                 os.path.dirname(os.path.abspath(args.database)), "run.lock"))
             if lock_fd is None:
@@ -800,9 +804,14 @@ def main(argv: list[str] | None = None) -> int:
             result = get_project_metadata(store.db, args.project_id, args.dataset,
                                           item_id=args.item_id, show_names=args.show_names)
         else:
+            import mcs_util
             adapter = MCSAdapter(token_cache=args.token_cache)
             adapter._token = adapter._read_cache()
             adapter.set_deadline(time.monotonic() + 25)
+            proof = mcs_account.tenant_session_check(adapter, root=mcs_util.HOME, cached_only=True)
+            if proof not in ("legacy", "matched"):
+                print(json.dumps({"state": "held", "reason": "account_" + proof}))
+                return 1
             result = sync_metadata(store, adapter, args.project_id, args.dataset,
                                    enabled=True, item_id=args.item_id,
                                    retain_names=args.retain_names)
