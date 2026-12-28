@@ -165,6 +165,7 @@ class ManualTest(unittest.TestCase):
         self.stage = self.work / "manual-stage"
         self.site = self.stage / "site"
         self.current, self.active, self.label = OLDER, BEFORE, BEFORE_TAG
+        self.candidate, self.after_tag = CANDIDATE, AFTER_TAG
         self.uploaded, self.upload_label = AFTER, AFTER_TAG
         self.domain, self.share = "phcs", 100
         self.worker: Any = WORKER
@@ -189,8 +190,9 @@ class ManualTest(unittest.TestCase):
     def fetch(self, host, path, **kwargs):
         if host == "api.github.com":
             self.assertEqual(kwargs["token"], "synthetic-github")
-            self.assertTrue(path.startswith("/repos/example/manual/"))
-            return self.api(path.removeprefix("/repos/example/manual/"), allow_missing=kwargs["allow_missing"])
+            prefix = f"/repos/{os.environ['GITHUB_REPOSITORY']}/"
+            self.assertTrue(path.startswith(prefix))
+            return self.api(path.removeprefix(prefix), allow_missing=kwargs["allow_missing"])
         if host == "api.cloudflare.com":
             self.assertEqual(kwargs["token"], "synthetic-cloudflare")
             if path == SCRIPT + "/subdomain":
@@ -230,11 +232,11 @@ class ManualTest(unittest.TestCase):
         self.events.append(args[0])
         self.writes.append(args)
         if args[0] == "upload":
-            self.assertEqual(args[1:], (AFTER_TAG, TAG))
+            self.assertEqual(args[1:], (self.after_tag, self.candidate["tag"]))
             self.after_upload()
             return self.uploaded
         self.assertEqual(args, ("switch", AFTER))
-        self.current, self.active, self.label = CANDIDATE, AFTER, AFTER_TAG
+        self.current, self.active, self.label = self.candidate, AFTER, self.after_tag
 
     def step(self, name):
         path = Path(os.environ["GITHUB_OUTPUT"])
@@ -249,15 +251,18 @@ class ManualTest(unittest.TestCase):
 
     def build(self):
         self.identify()
+        self.stage_manual()
+
+    def stage_manual(self):
         prepared = self.step("prepare")
-        self.assertEqual((prepared["tag"], prepared["commit"]), (TAG, COMMIT))
+        self.assertEqual((prepared["tag"], prepared["commit"]), (self.candidate["tag"], COMMIT))
         os.environ["PLAN"] = prepared["plan"]
         self.site.mkdir()
         for name in SITE:
             path = self.site / name
             path.parent.mkdir(exist_ok=True, parents=True)
             path.write_text("synthetic")
-        (self.site / "version.json").write_text(json.dumps(CANDIDATE))
+        (self.site / "version.json").write_text(json.dumps(self.candidate))
         os.environ["DIGEST"] = self.step("verify")["digest"]
         self.cli.assert_not_called()
         os.environ.update(CLOUDFLARE_ACCOUNT_ID="3" * 32, CLOUDFLARE_API_TOKEN="synthetic-cloudflare")
@@ -288,6 +293,120 @@ class ManualTest(unittest.TestCase):
         self.step("deploy")
         self.assertEqual(self.active, AFTER)
         self.assertEqual(self.events.count("worker"), 2)
+
+    def official(self):
+        repo = "127yuta/machisoi"
+        os.environ.update(GITHUB_REPOSITORY=repo,
+                          GITHUB_WORKFLOW_REF=f"{repo}/.github/workflows/machisoi-manual.yml@refs/heads/main")
+        for field in ("repository", "head_repository"):
+            self.upstream[field]["full_name"] = repo
+
+    def install_only(self):
+        self.official()
+        os.environ.update(GITHUB_EVENT_NAME="workflow_dispatch", PUBLISHER_RUN_ID="", PUBLISHER_RUN_ATTEMPT="",
+                          REQUESTED_RELEASE_ID="42")
+        tag = "v1.5.3"
+        self.rows = [row(tag)]
+        self.candidate = dict(CANDIDATE, tag=tag)
+        self.current = {"tag": "v1.5.2", "commit": "1" * 40}
+        self.label = manual.marker(self.current)
+        self.after_tag = self.upload_label = manual.marker(self.candidate)
+        self.public = release(tag)
+        self.answers[f"releases/tags/{tag}"] = self.public
+        self.answers[f"git/ref/tags/{tag}"] = {"ref": f"refs/tags/{tag}", "object": {"sha": OID, "type": "tag"}}
+        self.answers[f"git/tags/{OID}"]["tag"] = tag
+        self.record.unlink()
+        self.record.parent.rmdir()
+        self.proof = {"distribution": "mac-reinstall", "release": dict(RELEASE, tag=tag),
+                      "receipt_sha256": "a" * 64, "asset_ids": {"image.png": 14, "receipt.json": 15}}
+        self.verify_public = self.enterContext(patch.object(manual.install, "verify_public", return_value=self.proof))
+
+    def identify_install(self):
+        result = self.step("identify")
+        self.assertEqual(result, {"publisher": manual.encode(self.proof)})
+        os.environ.update(PUBLISHER=result["publisher"])
+
+    def test_install_only_dispatch_rechecks_public_evidence_without_a_registration_artifact(self):
+        self.install_only()
+        self.identify_install()
+        self.stage_manual()
+        self.step("deploy")
+        self.assertEqual(self.verify_public.call_args_list, [call(manual.github, self.proof["release"], self.public)] * 4)
+        self.assertEqual(self.current, self.candidate)
+        self.assertEqual([action for action, *_ in self.writes], ["upload", "switch"])
+        self.assertEqual(self.step("prepare"), {})
+        self.assertFalse(any(path.startswith("actions/") for path in self.requests))
+        self.assertFalse(self.record.parent.exists())
+
+    def test_install_only_rejects_other_repositories_triggers_ids_and_unconfirmed_publication(self):
+        self.install_only()
+        for override in ({"GITHUB_EVENT_NAME": "workflow_run"}, {"PUBLISHER_RUN_ID": "71"}, {"PUBLISHER_RUN_ATTEMPT": "2"},
+                         {"REQUESTED_RELEASE_ID": "43"}, {"REQUESTED_RELEASE_ID": "042"},
+                         {"GITHUB_REPOSITORY": ENV["GITHUB_REPOSITORY"], "GITHUB_WORKFLOW_REF": ENV["GITHUB_WORKFLOW_REF"]}):
+            with self.subTest(override=override), patch.dict(os.environ, override), self.assertRaises(manual.Refused):
+                self.step("identify")
+        for values in ({"immutable": False}, {"draft": True}, {"prerelease": True}, {"id": 41}):
+            with self.subTest(values=values), patch.dict(self.public, values), self.assertRaises(manual.Refused):
+                self.step("identify")
+        self.rows.append(row(TAG))
+        with self.assertRaises(manual.Refused):
+            self.step("identify")
+        self.rows.pop()
+        self.verify_public.assert_not_called()
+        self.verify_public.side_effect = ValueError("unverified receipt")
+        with self.assertRaisesRegex(ValueError, "unverified receipt"):
+            self.step("identify")
+        self.assertFalse(any("artifacts" in path for path in self.requests))
+        self.cli.assert_not_called()
+
+    def test_install_only_never_accepts_a_v3_record_or_an_altered_plan(self):
+        publisher = manual.identify(ENV, self.api, self.now)
+        record = registration()
+        for key in ("record", "verification"):
+            record[key]["source"]["tag"] = "v1.5.3"
+        with self.assertRaisesRegex(manual.Refused, "cannot use registration"):
+            manual.verify_record(manual.encode(record).encode(), publisher)
+        self.install_only()
+        self.identify_install()
+        with patch.dict(self.proof["asset_ids"], {"image.png": 42}), self.assertRaises(manual.Refused):
+            self.step("prepare")
+        self.assertFalse((self.work / "manual-source").exists())
+        self.stage_manual()
+        plan = json.loads(os.environ["PLAN"])
+        plan["release"]["tag_object"] = HEAD
+        with patch.dict(os.environ, PLAN=manual.encode(plan)):
+            os.environ["DIGEST"] = self.step("verify")["digest"]
+            with self.assertRaisesRegex(manual.Refused, "release changed"):
+                self.step("deploy")
+        self.cli.assert_not_called()
+
+    def test_install_only_evidence_cannot_change_during_upload(self):
+        self.install_only()
+        self.identify_install()
+        self.stage_manual()
+        self.after_upload = lambda: self.proof.update(receipt_sha256="c" * 64)
+        with self.assertRaisesRegex(manual.Refused, "publisher changed"):
+            self.step("deploy")
+        self.assertEqual(self.active, BEFORE)
+        self.assertEqual([action for action, *_ in self.writes], ["upload"])
+
+    def test_only_an_official_routing_only_notification_is_a_noop_before_release(self):
+        self.official()
+        names = ("route", "identify", "package", "authorize-publish", "publish", "verify-register")
+        jobs = [dict(self.job, id=100 + i, name=name, conclusion="success" if name == "route" else "skipped")
+                for i, name in enumerate(names)]
+        listing = self.answers["actions/runs/71/attempts/2/jobs?per_page=100"]
+        listing.update(total_count=len(jobs), jobs=jobs)
+        self.assertEqual(self.step("identify"), {})
+        self.assertEqual(self.requests, ["actions/workflows/release-publish.yml", "actions/runs/71",
+                                         "actions/runs/71/attempts/2/jobs?per_page=100"])
+        for target, change in ((os.environ, {"GITHUB_EVENT_NAME": "workflow_dispatch"}),
+                               (self.upstream, {"event": "workflow_dispatch"}), (jobs[0], {"conclusion": "skipped"}),
+                               (jobs[0], {"run_attempt": 1}), (jobs[1], {"conclusion": "success"}),
+                               (jobs[-1], {"head_sha": COMMIT}), (jobs[2], {"name": "unexpected"})):
+            with self.subTest(change=change), patch.dict(target, change), self.assertRaises(manual.Refused):
+                self.step("identify")
+        self.cli.assert_not_called()
 
     def released(self):
         os.environ.update(GITHUB_EVENT_NAME="workflow_dispatch", PUBLISHER_RUN_ID="",
@@ -855,6 +974,9 @@ class WorkflowTest(unittest.TestCase):
                       "      cancel-in-progress: false\n      queue: max\n", deploy)
         self.assertIn("needs.build.result == 'success' && needs.build.outputs.artifact && needs.build.outputs.digest", deploy)
         self.assertIn("artifact-ids: ${{ steps.identify.outputs.artifact_id }}", build)
+        download, = (part for part in build.split("\n      - ") if "actions/download-artifact@" in part)
+        self.assertIn("if: steps.identify.outputs.artifact_id\n", download)
+        self.assertIn("id: prepare\n        if: steps.identify.outputs.publisher\n", build)
         self.assertIn("artifact-ids: ${{ needs.build.outputs.artifact }}", deploy)
         for job in (build, deploy):
             self.assertIn("vars.MACHISOI_MANUAL_PUBLIC == 'on' && github.ref == 'refs/heads/main'", job)
