@@ -33,7 +33,7 @@ function documentRowText(row, organizations) {
 
 // The kinds this operator can start here: one 「＋ …を作る」 each, with the limits the profession states.
 // The server alone decides whether a period (its first and last day) is a valid one.
-function documentMakers(patientId, {visitId, period}, made, onChanged) {
+function documentMakers(patientId, {visitId, period, group}, made, onChanged) {
   const box = el("div", null, "document-makers");
   for (const kind of Object.keys(hc.meta?.documents || {})) {
     const open = documentOpener(kind);
@@ -44,13 +44,16 @@ function documentMakers(patientId, {visitId, period}, made, onChanged) {
       const allowed = documentIntent(patientId);
       const valid = () => allowed() && canDraftClinical() && documentOpener(kind) === open && documentFits(kind, visitId, period);
       if (!valid()) return el("p", "作成できる文書を確認するため、画面を更新してください。", "hc-caution");
-      const maker = open({patientId, visitId, ...(period ? {period} : {}), onChanged, done: documentId => {
+      const target = {patientId, visitId};
+      if (period) target.period = period;
+      if (group?.kind === kind) target.grouped = true;
+      const maker = open({...target, onChanged, done: documentId => {
         if (!valid() || !maker.isConnected || !add.area.contains(maker)) return;
         add.close();
         made(documentId, kind);
       }});
       return maker;
-    });
+    }, false, "作成画面を閉じる");
     const note = documentKinds[kind].note;
     box.append(add.button, ...(note ? [el("p", note, "hc-quiet")] : []), add.area);
   }
@@ -59,9 +62,10 @@ function documentMakers(patientId, {visitId, period}, made, onChanged) {
 
 // The list of one patient, or only of one visit (visitId) or one period ([first day, last day]). Opening a row draws the editor under the list;
 // answers that arrive after the patient changed, or after a newer read, are dropped. A profession that shows some of the
-// same documents beside the list names them (covered), so printing them together is not offered twice, and hears what
+// same documents beside the list supplies its controls (group), so printing them together is not offered twice, and hears what
 // was made or changed here (onChanged). Returns {node, refresh}.
-function patientDocuments(patientId, {visitId = null, period = null, read = api, covered = () => false, onChanged = null} = {}) {
+function patientDocuments(patientId, {visitId = null, period = null, read = api, group = null,
+    covered = item => group?.kind === item.kind, onChanged = null} = {}) {
   const box = el("div", null, "patient-documents");
   const status = el("p", null, "hc-quiet", {role: "status"});
   const list = el("ul", null, "document-list"), detail = el("div", null, "document-detail");
@@ -198,8 +202,8 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
     return refresh(null, update?.uncertain ? update.documentId : null);
   };
   const made = (documentId, kind) => {onChanged?.(); return refresh(documentId, null, kind);};
-  const makers = documentMakers(patientId, {visitId, period}, made, moved);
-  box.append(...(makers ? [makers] : []), status, bundle, list, detail);
+  const makers = documentMakers(patientId, {visitId, period, group}, made, moved);
+  box.append(...(makers ? [makers] : []), ...(group ? [group.node] : []), status, bundle, list, detail);
   const ready = refresh();
   return {node: box, refresh, ready};
 }

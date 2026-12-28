@@ -1055,11 +1055,11 @@ async function afterSave(save, message, refresh, editLabel = "保存") {
 
 // A "＋ …" button and its new-record form. The form is built on first open; collapsing only hides it, so a draft
 // survives; a successful save (close) or 「取り消す」 discards it.
-function adder(label, makeForm, open = false) {
+function adder(label, makeForm, open = false, closeLabel = "取り消す") {
   const area = el("div", null, "hc-adder"), button = el("button", label, "button"); button.type = "button";
   const show = visible => {
     if (visible && !area.firstChild) {
-      const discard = el("button", "取り消す", "text-button", {type: "button"});
+      const discard = el("button", closeLabel, "text-button", {type: "button"});
       discard.onclick = () => leaveEditors(area, () => {close(); button.focus();}, {closing: true});
       area.append(makeForm(), discard);
     }

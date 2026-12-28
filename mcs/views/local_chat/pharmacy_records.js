@@ -527,13 +527,12 @@ function pharmacyRecordEntry(record, limits, reload) {
       panels.set("documents", ["この訪問の文書", () => {
         const at = {visitId: record.visit_id};
         if (!hc.meta?.documents?.["pharmacy.visit_report"]) return patientDocuments(record.patient_id, at).node;
-        // The new-form reports of this visit as one set (stage, confirm, output, provision) above the list. Each reads
-        // again when the other changed a document, and the list leaves printing the reports together to the set.
+        // The maker and the list share one set of confirmation, print and provision controls for this visit.
         const set = visitReportSet({...at, patientId: record.patient_id, visitDate: record.visit_date,
           changed: () => part.refresh()});
-        const part = patientDocuments(record.patient_id, {...at, covered: item => item.kind === "pharmacy.visit_report",
+        const part = patientDocuments(record.patient_id, {...at, group: {kind: "pharmacy.visit_report", node: set},
           onChanged: set.follow});
-        return el("div", null, "", set, part.node);
+        return part.node;
       }]);
     }
     const documents = entry.documentsForVisit && entry.documentsForVisit === record.visit_id && panels.has("documents");

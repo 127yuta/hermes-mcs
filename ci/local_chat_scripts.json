@@ -9720,7 +9720,7 @@
     "pharmacy_conversation.js": [
      "visitRecordDraft"
     ],
-    "pharmacy_documents.js": [
+    "pharmacy_report_set.js": [
      "visitReportSet"
     ]
    },
@@ -9735,15 +9735,14 @@
     "VISIT_REPORT_REASONS",
     "VISIT_REPORT_RELATIONS",
     "VISIT_REPORT_RESULT_PROBLEMS",
-    "VISIT_REPORT_SET_STAGES",
     "VISIT_REPORT_STAGES",
     "VISIT_REPORT_STATES",
+    "openReportVisit",
     "pharmacyDocument",
     "planDocumentAction",
     "planIssueGuard",
     "planIssuesInFlight",
     "planRef",
-    "refreshVisitReportHistory",
     "visitReportContext",
     "visitReportCopies",
     "visitReportExcludedInput",
@@ -9757,17 +9756,9 @@
     "visitReportPrepChanges",
     "visitReportPrescriptions",
     "visitReportProblem",
-    "visitReportProvisions",
     "visitReportRecipient",
     "visitReportResultProblem",
     "visitReportResults",
-    "visitReportRun",
-    "visitReportRunName",
-    "visitReportSet",
-    "visitReportSetIssues",
-    "visitReportSetName",
-    "visitReportSetReasons",
-    "visitReportSetStage",
     "visitReportStage"
    ],
    "needs": {
@@ -9777,32 +9768,25 @@
      "kv",
      "postTime",
      "readProblem",
-     "reviewAction",
-     "reviewField",
      "sectionRuntime"
     ],
     "homecare_registry.js": [
      "HC_ERRORS",
      "WRITE_GUARD_MOVED",
      "canDraftClinical",
-     "careScopeGuard",
      "dayOf",
-     "focusOperator",
      "hc",
      "hcPost",
      "kindLabel",
      "longDay",
      "patientWriteGuard",
      "recordActions",
-     "scopeAllowsPatient",
      "scopeAllowsProject",
-     "scopeLeavePending",
      "setScreen",
      "shiftDay",
      "showHcPatient",
      "showNotice",
      "showPrintPreview",
-     "siteToday",
      "visitWhen"
     ],
     "app_runtime.js": [
@@ -9815,12 +9799,9 @@
      "bindEditorDraft"
     ],
     "record_forms.js": [
-     "canConfirmClinical",
      "canWriteNonclinical",
-     "editorCanContinue",
      "formProblems",
      "guardForm",
-     "hasEditors",
      "leaveEditors",
      "recordControlId",
      "trackEditor"
@@ -9838,30 +9819,17 @@
      "documentBlank",
      "documentKinds",
      "documentPaper",
-     "documentPaperTitle",
-     "documentProblem",
      "documentRecipientKey",
      "documentRecipientText"
     ],
     "document_editor.js": [
-     "documentConfirmation",
-     "documentConfirmationBlock",
      "documentControlText",
      "documentEditor",
-     "documentEditors",
      "documentEvidenceCheck",
-     "documentHasEdits",
-     "documentIntent",
-     "documentMatches",
-     "documentNotices",
-     "holdDocumentConfirmations",
-     "refreshDocumentConfirmation"
+     "documentIntent"
     ],
     "document_review.js": [
      "documentReview"
-    ],
-    "document_delivery.js": [
-     "documentBundlePrint"
     ],
     "pharmacy_parts.js": [
      "pharmacyEvidence",
@@ -9872,6 +9840,10 @@
     ],
     "pharmacy_editor.js": [
      "rxProfession"
+    ],
+    "pharmacy_report_set.js": [
+     "visitReportRunName",
+     "visitReportSet"
     ],
     "search_all.js": [
      "openRegisterSearchHit"
@@ -9885,6 +9857,90 @@
      "rxProfession"
     ]
    }
+  },
+  {
+   "name": "pharmacy_report_set.js",
+   "provides": [
+    "VISIT_REPORT_SET_STAGES",
+    "refreshVisitReportHistory",
+    "visitReportProvisions",
+    "visitReportRun",
+    "visitReportRunName",
+    "visitReportSet",
+    "visitReportSetIssues",
+    "visitReportSetName",
+    "visitReportSetReasons",
+    "visitReportSetStage"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "fail",
+     "readProblem",
+     "reviewAction",
+     "reviewField",
+     "sectionRuntime"
+    ],
+    "homecare_registry.js": [
+     "HC_ERRORS",
+     "WRITE_GUARD_MOVED",
+     "careScopeGuard",
+     "focusOperator",
+     "hc",
+     "hcPost",
+     "longDay",
+     "patientWriteGuard",
+     "scopeAllowsPatient",
+     "scopeLeavePending",
+     "siteToday"
+    ],
+    "app_runtime.js": [
+     "api"
+    ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
+    "record_forms.js": [
+     "canConfirmClinical",
+     "canWriteNonclinical",
+     "editorCanContinue",
+     "formProblems",
+     "guardForm",
+     "hasEditors",
+     "recordControlId",
+     "trackEditor"
+    ],
+    "document_paper.js": [
+     "DOCUMENT_PROBLEMS",
+     "documentKinds",
+     "documentPaperTitle",
+     "documentProblem",
+     "documentRecipientText"
+    ],
+    "document_editor.js": [
+     "documentConfirmation",
+     "documentConfirmationBlock",
+     "documentEditors",
+     "documentHasEdits",
+     "documentMatches",
+     "documentNotices",
+     "holdDocumentConfirmations",
+     "refreshDocumentConfirmation"
+    ],
+    "document_review.js": [
+     "documentReview"
+    ],
+    "document_delivery.js": [
+     "documentBundlePrint"
+    ],
+    "pharmacy_editor.js": [
+     "rxProfession"
+    ],
+    "search_all.js": [
+     "openRegisterSearchHit"
+    ]
+   },
+   "needs_at_load": {}
   },
   {
    "name": "pharmacy_plans.js",
