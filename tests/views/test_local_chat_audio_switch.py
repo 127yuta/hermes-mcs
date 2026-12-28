@@ -1,0 +1,427 @@
+"""Tests for VA21 (#1680): visit-audio v2 configuration switch plan/reserve/commit/cancel/restore.
+
+All fixtures are strictly synthetic; LLM ~/.mcs-llm-switch/restore.json is never touched.
+"""
+from __future__ import annotations
+
+from email.message import Message
+import hashlib
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import homecare_audio_approval as audio_approval
+import homecare_audio_registry as audio_registry
+import homecare_catalog
+import homecare_inference_contract as contract
+import homecare_sessions
+import homecare_settings
+import homecare_store
+import local_chat_audio_ops as ops
+import local_chat_audio_switch as switch
+import local_chat_homecare as hc
+import mcs_util
+
+
+def _make_criteria(tmp_path: Path, *, max_age_days: int = 365) -> tuple[Path, dict]:
+    level = {
+        "corpus": contract.VISIT_SCRIPT,
+        "cases": 10,
+        "scoring_version": "v2.0",
+        "allowed_diarizers": ["none", "fluidaudio_diarizer"],
+        "reference_sha256": "1" * 64,
+        "run_conditions_sha256": "2" * 64,
+        "max_age_days": max_age_days,
+        "maximum": {k: (1.0 if k == "correct_empty" else 0.1) for k in contract.METRICS},
+        "minimum_correct_empty": 0.8,
+    }
+    path = tmp_path / "criteria.json"
+    path.write_text(json.dumps({audio_approval.CODE_V2: level}), encoding="utf-8")
+    return path, level
+
+
+def _setup_office(tmp_path: Path, monkeypatch, *, switch_enabled: bool = True, benchmark_enabled: bool = False):
+    root = tmp_path / "office"
+    data = root / "data"
+    snaps = data / "snapshots"
+    snaps.mkdir(parents=True, mode=0o700)
+    snapshot = snaps / "ledger-snapshot.db"
+    snapshot.write_bytes(b"")
+    homecare = homecare_store.default_path(root)
+    registry = homecare_catalog.registry(("pharmacy",))
+    db = homecare_store.connect(homecare, registry.modules)
+    tok = homecare_sessions.issue_enrollment(db, first_admin=True)
+    admin_cookie, admin_staff = homecare_sessions.redeem(
+        db, tok, "admin@example.invalid", registry=registry, name="合成 管理者",
+    )
+    admin_id = int(admin_staff["staff_id"])
+    changes = []
+    if switch_enabled:
+        changes.append({"key": ops.SWITCH_ENABLED_KEY, "value": True, "expected_version": 0})
+    if benchmark_enabled:
+        changes.append({"key": ops.BENCHMARK_ENABLED_KEY, "value": True, "expected_version": 0})
+    if changes:
+        with homecare_store.transaction(db):
+            homecare_settings.update_tx(
+                db, registry, admin_id, changes, reason="合成テスト", admin=True, resident=True,
+            )
+    db.close()
+
+    monkeypatch.setattr(mcs_util, "HOME", str(root))
+    ops.clear_status_cache()
+
+    server = SimpleNamespace(
+        homecare=homecare,
+        homecare_registry=registry,
+        snapshot=snapshot,
+        access_log_dir=data,
+        tailnet_host="synthetic.example.ts.net",
+        allowed=None,
+        read_only=False,
+        demo=False,
+        csrf="synthetic-csrf",
+    )
+    return SimpleNamespace(
+        root=root,
+        homecare=homecare,
+        registry=registry,
+        server=server,
+        admin_id=admin_id,
+        admin_cookie=admin_cookie,
+        admin_user={"staff_id": admin_id, "name": "合成 管理者", "admin": True},
+    )
+
+
+def _make_handler(server, *, user, cookie, csrf_ok=True):
+    headers = Message()
+    if cookie:
+        headers["Cookie"] = f"{hc.SESSION_COOKIE}={cookie}"
+    responses: list[tuple[int, dict]] = []
+    return SimpleNamespace(
+        server=server,
+        user=user,
+        login="admin@example.invalid",
+        headers=headers,
+        _cookie_header=lambda: headers.get("Cookie"),
+        _csrf_ok=lambda content_type="application/json": csrf_ok,
+        _csrf_matches=lambda: csrf_ok,
+        _json=lambda code, payload, **_kw: responses.append((code, payload)),
+        _error=lambda code, err_code: responses.append((code, {"error": err_code})),
+        _audit=lambda op, kind, **fields: True,
+        responses=responses,
+    )
+
+
+def _install_two_candidates_and_approve(root: Path, criteria_path: Path, level: dict, *, now_ts: float = 10000.0):
+    gen_a = root / audio_registry.V2_GENERATIONS_REL / "gen-a"
+    gen_a.mkdir(parents=True, mode=0o700)
+    fa = gen_a / "asr.bin"
+    fa.write_bytes(b"weights-alpha")
+    os.chmod(fa, 0o600)
+    sha_a = hashlib.sha256(b"weights-alpha").hexdigest()
+
+    gen_b = root / audio_registry.V2_GENERATIONS_REL / "gen-b"
+    gen_b.mkdir(parents=True, mode=0o700)
+    fb = gen_b / "asr.bin"
+    fb.write_bytes(b"weights-beta")
+    os.chmod(fb, 0o600)
+    sha_b = hashlib.sha256(b"weights-beta").hexdigest()
+    db_bin = gen_b / "diar.bin"
+    db_bin.write_bytes(b"diar-beta")
+    os.chmod(db_bin, 0o600)
+    sha_db = hashlib.sha256(b"diar-beta").hexdigest()
+
+    entries = [
+        {
+            "entry_id": "cand-a",
+            "display_name": "合成構成A",
+            "generation_id": "gen-a",
+            "asr": {"method": "mlx_whisper", "runtime_version": "1.0", "quantization": "fp16"},
+            "aligner": {"method": "none"},
+            "diarizer": {"method": "none"},
+            "merge_rule": {"rule": "asr_only", "version": "1.0"},
+            "device_policy": "auto_local",
+            "artifacts": [{"role": "asr_weights", "relpath": "asr.bin", "size": 13, "sha256": sha_a}],
+        },
+        {
+            "entry_id": "cand-b",
+            "display_name": "合成構成B",
+            "generation_id": "gen-b",
+            "asr": {"method": "mlx_whisper", "runtime_version": "1.0", "quantization": "8bit"},
+            "aligner": {"method": "none"},
+            "diarizer": {"method": "fluidaudio_diarizer", "runtime_version": "1.0"},
+            "merge_rule": {"rule": "turn_boundary_v1", "version": "1.0"},
+            "device_policy": "auto_local",
+            "artifacts": [
+                {"role": "asr_weights", "relpath": "asr.bin", "size": 12, "sha256": sha_b},
+                {"role": "diarizer_weights", "relpath": "diar.bin", "size": 9, "sha256": sha_db},
+            ],
+        },
+    ]
+    ops.write_private_json_atomic(root / audio_registry.V2_REGISTRY_REL, {"version": 2, "candidates": entries})
+    insp = audio_registry.inspect(root, verify_hashes=True)
+    cand_a, cand_b = insp.candidates[0], insp.candidates[1]
+
+    def _approve(cand, diar_mode):
+        rep = audio_approval.build_v2_report(
+            config_digest=cand.config_digest,
+            diarizer_mode=diar_mode,
+            corpus=contract.VISIT_SCRIPT,
+            criteria_level=level,
+            cases=10,
+            metrics={k: (0.95 if k == "correct_empty" else 0.01) for k in contract.METRICS},
+            seconds=12.0,
+            audio_pcm_sha256="3" * 64,
+            reference_sha256="1" * 64,
+            scoring_version="v2.0",
+            run_conditions_sha256="2" * 64,
+            output_sha256="4" * 64,
+            diagnostic_only=False,
+            approval="manual",
+        )
+        return audio_approval.accept_v2_approval(
+            root,
+            rep,
+            confirm_human=True,
+            reason="合成承認テスト",
+            criteria_path=criteria_path,
+            activate=False,
+            now=now_ts,
+        )
+
+    rec_a = _approve(cand_a, "none")
+    rec_b = _approve(cand_b, "fluidaudio_diarizer")
+    return cand_a, rec_a, cand_b, rec_b, fa
+
+
+def test_switch_flag_is_independent_and_unapproved_mix_rejected(tmp_path, monkeypatch):
+    criteria_path, level = _make_criteria(tmp_path)
+    # switch_enabled OFF even while benchmark_enabled ON -> 403 switch_disabled.
+    env_off = _setup_office(tmp_path / "off", monkeypatch, switch_enabled=False, benchmark_enabled=True)
+    cand_a, _, _, _, _ = _install_two_candidates_and_approve(env_off.root, criteria_path, level)
+    h_off = _make_handler(env_off.server, user=env_off.admin_user, cookie=env_off.admin_cookie)
+    switch.change(
+        h_off,
+        {"action": "plan", "target_config_digest": cand_a.config_digest, "target_diarizer_mode": "none"},
+        now=10010.0,
+        criteria_path=criteria_path,
+    )
+    assert h_off.responses[-1] == (403, {"error": "switch_disabled"})
+
+    # Unapproved diarizer mix-and-match rejected with 409 unapproved_combination.
+    env = _setup_office(tmp_path / "on", monkeypatch, switch_enabled=True)
+    cand_a, _, _, _, _ = _install_two_candidates_and_approve(env.root, criteria_path, level)
+    h = _make_handler(env.server, user=env.admin_user, cookie=env.admin_cookie)
+    switch.change(
+        h,
+        {
+            "action": "plan",
+            "target_config_digest": cand_a.config_digest,
+            "target_diarizer_mode": "fluidaudio_diarizer",
+        },
+        now=10010.0,
+        criteria_path=criteria_path,
+    )
+    assert h.responses[-1] == (409, {"error": "unapproved_combination"})
+
+
+def test_first_time_plan_reserve_drain_commit_never_auto_enables_settings(tmp_path, monkeypatch):
+    criteria_path, level = _make_criteria(tmp_path)
+    env = _setup_office(tmp_path, monkeypatch, switch_enabled=True)
+    cand_a, rec_a, _, _, _ = _install_two_candidates_and_approve(env.root, criteria_path, level, now_ts=10000.0)
+    handler = _make_handler(env.server, user=env.admin_user, cookie=env.admin_cookie)
+
+    # First-time plan (no active.json yet).
+    switch.change(
+        handler,
+        {
+            "action": "plan",
+            "target_config_digest": cand_a.config_digest,
+            "target_diarizer_mode": "none",
+            "expected_version": 0,
+            "ttl_seconds": 600,
+        },
+        now=10010.0,
+        criteria_path=criteria_path,
+    )
+    code, plan_res = handler.responses[-1]
+    assert code == 200 and plan_res["first_activation"] is True and plan_res["settings_auto_enabled"] is False
+    op_id = plan_res["operation_id"]
+
+    # Insert an active recording row to verify reserve keeps current state and waits for drain.
+    import homecare_audio as audio
+
+    db = homecare_store.connect(env.homecare, env.registry.modules)
+    try:
+        with audio.consent_change(db, env.registry):
+            pid = db.execute("INSERT INTO patients(name, created_at, updated_at) VALUES('合成 花子', 10000, 10000)").lastrowid
+            cid = db.execute(
+                "INSERT INTO audio_consents(patient_id, version, explained_on, recipient, recording, actor, created_at) "
+                "VALUES(?, 1, '2026-12-01', 'self', 'agreed', ?, 10000)",
+                (pid, env.admin_id),
+            ).lastrowid
+            vid = db.execute(
+                "INSERT INTO visits(patient_id, visit_date, status, kind, created_at, updated_at) "
+                "VALUES(?, '2026-12-28', 'planned', 'pharmacy.home', 10000, 10000)",
+                (pid,),
+            ).lastrowid
+            aid = db.execute(
+                "INSERT INTO visit_audio(visit_id, patient_id, consent_id, actor, visit_date, session_tag, state, "
+                "version, next_seq, samples, has_gap, storage_key, created_at, updated_at, delete_after) "
+                "VALUES(?, ?, ?, ?, '2026-12-28', ?, 'recording', 1, 1, 16000, 0, ?, 10000, 10000, 200000)",
+                (vid, pid, cid, env.admin_id, "1" * 32, "a" * 32),
+            ).lastrowid
+
+        # Reserve succeeds durably at 0600, leaves active.json untouched.
+        switch.change(
+            handler,
+            {
+                "action": "reserve",
+                "operation_id": op_id,
+                "expected_version": 0,
+                "plan_digest": plan_res["plan_digest"],
+            },
+            now=10020.0,
+            criteria_path=criteria_path,
+        )
+        code, resv = handler.responses[-1]
+        assert code == 202 and resv["status"] == "reserved" and resv["active_unchanged"] is True
+        assert not (env.root / audio_approval.ACTIVE_POINTER_REL).exists()
+        state_path = env.root / switch.SWITCH_STATE_REL
+        assert (state_path.stat().st_mode & 0o777) == 0o600
+
+        # While recording is active, commit_if_ready waits without switching.
+        wait_res = switch.commit_if_ready(env.root, db, now=10030.0, criteria_path=criteria_path)
+        assert wait_res["committed"] is False and wait_res["waiting"] is True
+        assert not (env.root / audio_approval.ACTIVE_POINTER_REL).exists()
+
+        # Once recording finishes (sealed, no queued/running), commit_if_ready checks outside DB tx and commits!
+        with homecare_store.transaction(db):
+            db.execute("UPDATE visit_audio SET state='sealed' WHERE audio_id=?", (aid,))
+
+        tx_state_during_precheck: list[bool] = []
+
+        def _check_synthetic(r_arg, t_arg):
+            tx_state_during_precheck.append(bool(db.in_transaction))
+            return True, None
+
+        commit_res = switch.commit_if_ready(
+            env.root,
+            db,
+            now=10040.0,
+            criteria_path=criteria_path,
+            synthetic_checker=_check_synthetic,
+        )
+        assert tx_state_during_precheck == [False]
+        assert commit_res["committed"] is True and commit_res["settings_auto_enabled"] is False
+        assert commit_res["active"]["config_digest"] == cand_a.config_digest
+
+        # Recording / transcription / diarization settings must stay OFF (never auto-enabled!).
+        assert homecare_settings.stored_value(db, homecare_settings.CORE_SCHEMA, ops.RECORDING_ENABLED_KEY) is False
+        assert homecare_settings.stored_value(db, homecare_settings.CORE_SCHEMA, ops.TRANSCRIPTION_ENABLED_KEY) is False
+        assert homecare_settings.stored_value(db, homecare_settings.CORE_SCHEMA, ops.DIARIZATION_ENABLED_KEY) is False
+        assert rec_a.report_digest == commit_res["active"]["report_digest"]
+    finally:
+        db.close()
+
+
+def test_reservation_expiry_cancel_and_restore_rules(tmp_path, monkeypatch):
+    criteria_path, level = _make_criteria(tmp_path)
+    env = _setup_office(tmp_path, monkeypatch, switch_enabled=True)
+    cand_a, rec_a, cand_b, rec_b, file_a = _install_two_candidates_and_approve(
+        env.root, criteria_path, level, now_ts=10000.0,
+    )
+    # Activate cand_a as initial current config.
+    audio_approval.activate_v2(env.root, rec_a.report_digest, criteria_path=criteria_path, now=10000.0)
+    handler = _make_handler(env.server, user=env.admin_user, cookie=env.admin_cookie)
+
+    # 1. Reservation expires past TTL without changing active.json.
+    switch.change(
+        handler,
+        {"action": "plan", "target_config_digest": cand_b.config_digest, "target_diarizer_mode": "fluidaudio_diarizer", "ttl_seconds": 60},
+        now=10010.0,
+        criteria_path=criteria_path,
+    )
+    p1 = handler.responses[-1][1]
+    switch.change(
+        handler,
+        {"action": "reserve", "operation_id": p1["operation_id"], "expected_version": p1["expected_version"]},
+        now=10011.0,
+        criteria_path=criteria_path,
+    )
+    db = homecare_store.connect(env.homecare, env.registry.modules)
+    try:
+        exp_res = switch.commit_if_ready(env.root, db, now=10100.0, criteria_path=criteria_path)
+        assert exp_res["committed"] is False and exp_res["expired"] is True
+        cur_ptr = switch.switch_state(env.root)["active"]
+        assert cur_ptr["config_digest"] == cand_a.config_digest
+
+        # 2. Plan -> reserve -> cancel leaves active.json untouched.
+        switch.change(
+            handler,
+            {"action": "plan", "target_config_digest": cand_b.config_digest, "target_diarizer_mode": "fluidaudio_diarizer"},
+            now=10110.0,
+            criteria_path=criteria_path,
+        )
+        p2 = handler.responses[-1][1]
+        switch.change(
+            handler,
+            {"action": "reserve", "operation_id": p2["operation_id"], "expected_version": p2["expected_version"]},
+            now=10111.0,
+            criteria_path=criteria_path,
+        )
+        switch.change(handler, {"action": "cancel", "operation_id": p2["operation_id"]}, now=10112.0)
+        assert handler.responses[-1][0] == 200 and handler.responses[-1][1]["status"] == "cancelled"
+        assert switch.switch_state(env.root)["active"]["config_digest"] == cand_a.config_digest
+
+        # 3. Switch A -> B, then restore B -> A when A is still valid.
+        switch.change(
+            handler,
+            {"action": "plan", "target_config_digest": cand_b.config_digest, "target_diarizer_mode": "fluidaudio_diarizer"},
+            now=10120.0,
+            criteria_path=criteria_path,
+        )
+        p3 = handler.responses[-1][1]
+        switch.change(
+            handler,
+            {"action": "reserve", "operation_id": p3["operation_id"], "expected_version": p3["expected_version"]},
+            now=10121.0,
+            criteria_path=criteria_path,
+        )
+        c3 = switch.commit_if_ready(env.root, db, now=10122.0, criteria_path=criteria_path)
+        assert c3["committed"] is True and c3["active"]["config_digest"] == cand_b.config_digest
+
+        switch.change(handler, {"action": "restore"}, now=10130.0, criteria_path=criteria_path)
+        code, r_ok = handler.responses[-1]
+        assert code == 200 and r_ok["restored"] is True and r_ok["recovery_required"] is False
+        assert r_ok["active"]["config_digest"] == cand_a.config_digest
+
+        # 4. Switch A -> B again, then corrupt A's artifact -> restore MUST refuse and set recovery_required=True!
+        switch.change(
+            handler,
+            {"action": "plan", "target_config_digest": cand_b.config_digest, "target_diarizer_mode": "fluidaudio_diarizer"},
+            now=10140.0,
+            criteria_path=criteria_path,
+        )
+        p4 = handler.responses[-1][1]
+        switch.change(
+            handler,
+            {"action": "reserve", "operation_id": p4["operation_id"], "expected_version": p4["expected_version"]},
+            now=10141.0,
+            criteria_path=criteria_path,
+        )
+        c4 = switch.commit_if_ready(env.root, db, now=10142.0, criteria_path=criteria_path)
+        assert c4["committed"] is True
+
+        file_a.write_bytes(b"corrupted-old-entity")
+        switch.change(handler, {"action": "restore"}, now=10150.0, criteria_path=criteria_path)
+        code, r_fail = handler.responses[-1]
+        assert code == 409 and r_fail["error"] == "previous_config_invalid"
+        assert r_fail["restored"] is False and r_fail["recovery_required"] is True
+        # active.json stays on cand_b (not overwritten with broken cand_a!), and switch_state marks recovery_required.
+        st_after = switch.switch_state(env.root, now=10151.0)
+        assert st_after["recovery_required"] is True
+        assert st_after["active"]["config_digest"] == cand_b.config_digest
+    finally:
+        db.close()
