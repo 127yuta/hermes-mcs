@@ -318,6 +318,11 @@ async function checkU09RegisteredScan() {
         assert.equal(current.workTarget.prescription, 51 + index);
         assert.equal(receipt.dataset.prescription, String(current.workTarget.prescription));
         assert.ok(document.activeElement === (moved || next || receipt.querySelector("button")));
+        if (destination === "resume") {
+          assert.ok(moved.isConnected && !moved.hidden && !parked.hidden, "a delayed save keeps the focused return action visible");
+          assert.equal(moved.textContent, source + "に戻る");
+          assert.ok(card.querySelector(".rx-open-current").hidden);
+        }
       }
       assert.ok(!scan.isConnected && h.run("hasEditors")(form) && !card.rxStart.idle());
       assert.equal(h.created().length, drafts.length);

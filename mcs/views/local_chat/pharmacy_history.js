@@ -836,11 +836,11 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
     "rx-park-and-scan", () => section.rxStart.launchScan());
   const back = parkedRow("", "", "rx-parked-resume", resumeEntry);
   const scanBack = parkedRow("中断中のQR読み取り", "QR読み取りに戻る", "rx-parked-scan-resume", resumeScan);
-  const refreshParked = (form, scan, scanReady, name) => {
+  const refreshParked = (form, scan, scanReady, name, parked) => {
     if (!parkedBar.parentNode) section.insertBefore(parkedBar, section.firstChild.nextElementSibling);
     const items = [];
     if (allowed()) {
-      if (form && ((scan && !scan.hidden) || (area.contains(form) && area.hidden))) {
+      if (parked) {
         const named = form.grid.rows().filter(r => r.inputs.drug_name.value.trim()).length;
         const status = ["saved", "saved_history_failed"].includes(form.dataset.rxStatus) ? "登録済みの処方" : "未保存の" + name;
         back.firstChild.textContent = status + "（" + named + "薬）";
@@ -869,8 +869,11 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
       owner = row;
       if (row) removal?.observe(section, {childList: true, subtree: true});
     }
-    resume.hidden = !row || !permitted || reading;
-    if (row) resume.textContent = name + "に戻る";
+    // A history editor stays folded after the final scan. Keep its return action
+    // mounted so a save response cannot take focus from the operator.
+    const parked = editing && (reading || (row ? editing.hidden : area.hidden));
+    resume.hidden = !row || !permitted || parked;
+    resume.textContent = !resume.hidden ? name + "に戻る" : "入力に戻る";
     // History links return to the active task. A folded form already has its own return button.
     for (const jump of section.querySelectorAll(".rx-resume-entry")) {
       jump.hidden = !permitted || (!reading && area.hidden);
@@ -890,7 +893,7 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
     scan?.classList.toggle("button-primary", ready && !!scanReady && !receipt);
     copy.hidden = !ready || !previous.length;
     if (copy.hidden) menu.close(false);
-    refreshParked(editing, panel, scanReady, name);
+    refreshParked(editing, panel, scanReady, name, parked);
     panel?.refreshAlternatives?.();
   };
   const allow = item => {
