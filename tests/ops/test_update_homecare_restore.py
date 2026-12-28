@@ -266,7 +266,9 @@ def test_an_older_recovery_tool_refuses_before_anything_stops(world, updater, mo
         return
     patch_updater(monkeypatch, "quiesce", lambda: pytest.fail("nothing may stop"))
     assert updater.rollback("rb-1", accept_homecare_loss=True) == 1
-    assert "recovery_tool_outdated" in world.state()["executed"]["rb-1"]["detail"] and _count(world.ledger) == 3
+    detail = world.state()["executed"]["rb-1"]["detail"]
+    assert "recovery_tool_outdated" in detail and _count(world.ledger) == 3
+    assert "照合" in detail and "担当者" in detail and "install.sh" not in detail
 
 
 def test_a_care_board_that_does_not_start_is_told_but_is_no_failed_rollback(world, updater, monkeypatch):

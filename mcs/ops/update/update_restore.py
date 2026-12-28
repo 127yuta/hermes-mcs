@@ -48,11 +48,13 @@ from update_lifecycle_context import (
     _STAGING_KEYS,
     _STAGING_NAME,
     _record_executed,
+    _reinstall_review_steps,
     _report,
     _service_paths,
 )
 from update_preflight import (
     _fresh_rollback_state,
+    _manual_reinstall_command,
     _provider_rollback_preflight,
     _standalone_sdk_rollback_error,
     _standalone_target_supported,
@@ -282,8 +284,8 @@ def _recovery_tool_error() -> str | None:
     An older one drops the journal that says where they are. Without a watchdog only this program recovers."""
     if not update_offer.recovery_tool_outdated(REPO, _service_paths().recovery_dir):
         return None
-    return ("recovery_tool_outdated: 復旧ツールがこの版と異なります。./install.sh --no-services を再実行してから、もう一度戻してください。"
-            "導入時に --no-llm や --no-plugin などの省略指定を付けていた場合は、同じ指定も付けてください")
+    return ("recovery_tool_outdated: 復旧ツールがこの版と異なります。設定と更新記録を保持し、"
+            "担当者に導入設定の照合と復旧ツールの更新を依頼してから、もう一度戻してください。")
 
 
 def rollback_outlook(entry: dict) -> dict:
@@ -379,9 +381,12 @@ def _rollback_tree(entry: dict, on_hold=None, *, expected_rollback=None, homecar
         # install.sh may have replaced these even when it failed; only install.sh places them.
         # A closed or full stdout must not cut the rollback short before the DB restore.
         with suppress(OSError, ValueError):
-            print("再導入で入れ替えたローカルAIの起動設定と復旧ツールは元に戻していません。"
-                  "更新前の版で ./install.sh --no-services を再実行してください"
-                  "（導入時に付けた --no-llm などの省略指定も付けてください）")
+            installer = _manual_reinstall_command(entry)
+            print("再導入で入れ替えたローカルAIの起動設定と復旧ツールは元に戻していません。")
+            if installer is None:
+                print(*_reinstall_review_steps(), sep="\n")
+            else:
+                print("巻戻しの完了後、利用者の確認を得てから更新前の版で再導入してください。", installer, sep="\n")
     if entry.get("schema_bump") and entry.get("backup_path"):
         expected = expected_rollback
         _restore_db(entry["backup_path"], on_hold=on_hold)

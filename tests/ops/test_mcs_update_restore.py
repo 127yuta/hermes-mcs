@@ -160,8 +160,8 @@ def test_rollback_preserves_untracked_update_name(updater, tmp_path, monkeypatch
     assert path.read_text() == "user content after interrupted update"
 
 
-@pytest.mark.parametrize("reinstall", [True, False])
-def test_rollback_after_reinstall_reports_install_side_effects(updater, tmp_path, monkeypatch, capsys, reinstall):
+@pytest.mark.parametrize("case", ["no_reinstall", "no_record", "saved", "temporary", "changed"])
+def test_rollback_after_reinstall_reports_install_side_effects(updater, tmp_path, monkeypatch, capsys, case):
     # install.sh stages 4/6 (llama plist, recovery tool) are outside the rollback.
     repo, _ = _make_repo(tmp_path)
     monkeypatch.setattr(updater, "REPO", str(repo))
@@ -176,10 +176,28 @@ def test_rollback_after_reinstall_reports_install_side_effects(updater, tmp_path
     monkeypatch.setattr(service_management, 'retire_to_snapshot', lambda manifest, **_service_kwargs: [])
     monkeypatch.setattr(update_restore, '_services_reconcile', lambda: None)
 
-    updater._rollback_tree({"sha": target, "prev_sha": previous, "reinstall": reinstall})
+    config = Path(mcs_util.CONF_PATH)
+    config.write_text('{"install_args": ["--no-brew", "--no-llm"]}')
+    entry = {"sha": target, "prev_sha": previous, "reinstall": case != "no_reinstall"}
+    if case != "no_record":
+        entry["install_options_base"] = updater._install_options_snapshot()[0]
+        entry["install_args"] = ["--no-recovery"] if case == "temporary" else ["--no-llm"]
+    if case == "changed":
+        config.write_text('{"install_args": ["--no-llm"]}')
+    before = config.read_bytes()
+    updater._rollback_tree(entry)
 
     assert _git(repo, "rev-parse", "HEAD").stdout.strip() == previous
-    assert ("./install.sh --no-services" in capsys.readouterr().out) is reinstall
+    assert config.read_bytes() == before
+    out = capsys.readouterr().out
+    assert ("ローカルAIの起動設定と復旧ツール" in out) is (case != "no_reinstall")
+    assert "reinstall-done" not in out and "mcs_setup.py" not in out
+    if case == "saved":
+        assert "./install.sh --no-brew --no-llm --no-services" in out
+    else:
+        assert "install.sh" not in out
+        if case != "no_reinstall":
+            assert "変更せず保持" in out and "担当者" in out and "照合" in out
 
 
 @pytest.mark.parametrize("error", [BrokenPipeError, OSError, ValueError])

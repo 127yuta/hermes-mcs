@@ -713,6 +713,12 @@ def _notify_or_defer(enqueue, state: dict, text: str, *, notice_code, tag, use_r
     return True
 
 
+def _reinstall_review_steps() -> list[str]:
+    """Safe operator guidance when no verified installer command is available."""
+    return ["導入設定が変わるおそれがあるため、手動での再導入は控えてください。設定と更新記録を変更せず保持してください。",
+            "担当者に、更新前の導入設定と更新時だけの指定を照合し、原因と復旧方法を確認するよう依頼してください。"]
+
+
 def _report(result: str, detail: str, **extra) -> None:
     """Atomic report write — a torn report must never mislead a human
     checking `status` after a crash."""
@@ -721,6 +727,10 @@ def _report(result: str, detail: str, **extra) -> None:
         for key in ("recovery_action", "recovery_steps"):
             if key not in extra and key in last:
                 extra[key] = last[key]
+        # A power loss can precede apply's manual completion report. Recovery
+        # has no proof the installer stopped safely, so never invent commands.
+        if detail.startswith("reinstall_incomplete") and not extra.get("recovery_steps"):
+            extra["recovery_steps"] = _reinstall_review_steps()
     with suppress(OSError):
         atomic_write(REPORT_PATH,
                      lambda f: json.dump({"result": result,

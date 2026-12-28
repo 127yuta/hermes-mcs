@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "巻戻し後の再導入で以前の設定を引き継げるか確認",
+  "summary": "再導入を伴う更新を巻き戻したときは、保存済みの導入設定を維持できる場合だけ、以前の指定をすべて含む再導入コマンドを表示します。再導入中に電源が切れるなどして手順が残っていない場合も、更新ツールの復旧レポートで担当者への照合を案内します。",
+  "upgrade": "通常の更新では追加操作は不要です。再導入コマンドが表示されないときは、手動で再導入せずに設定と更新記録を残し、担当者に導入設定の照合を依頼してください。",
+  "details": ["復旧ツールの版が異なり巻戻しを開始できないときは、担当者に導入設定の照合と復旧ツールの更新を依頼するよう案内します。"],
+  "refs": ["mcs/ops/update/update_apply.py", "mcs/ops/update/update_preflight.py", "mcs/ops/update/update_restore.py", "mcs/ops/update/update_lifecycle_context.py"]
+}

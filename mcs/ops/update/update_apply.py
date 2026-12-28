@@ -78,6 +78,7 @@ from update_lifecycle_context import (
     _notify_or_defer,
     _pin_recovery_marker,
     _record_executed,
+    _reinstall_review_steps,
     _release_legacy_hold,
     _remove_marker,
     _report,
@@ -96,6 +97,7 @@ from update_preflight import (
     _freeze_schema_rollback,
     _fresh_rollback_state,
     _install_options_snapshot,
+    _manual_reinstall_command,
     _precheck_target_runtime_files,
     _precheck_target_tree,
     _provider_bridge_verified,
@@ -178,27 +180,10 @@ def _reinstall_manual_completion_steps(entry: dict) -> list[str]:
     py = shlex.quote(sys.executable)
     updater = shlex.quote(os.path.join(REPO, "mcs/ops/mcs_update.py"))
     status = f"{py} {updater} status"
-    # A direct install saves its arguments, including temporary update flags.
-    # Even a legacy-only selection would acquire a new config.json record.
-    requested = entry.get("install_args")
-    try:
-        base, saved = _install_options_snapshot()
-        cfg = journal_store.read_control_json(mcs_util.CONF_PATH)
-        mode = cfg.get("runtime_mode", "hermes") if isinstance(cfg, dict) else None
-        # install.sh always adds --no-plugin to standalone installs and saves
-        # the sorted selection. A manual run must leave the control file intact.
-        safe = (saved is not None and mode in ("standalone", "hermes")
-                and (mode == "hermes" or "--no-plugin" in saved)
-                and cfg.get("install_args") == saved and base == entry.get("install_options_base")
-                and install_options_contract.valid(requested) and set(requested).issubset(saved))
-    except (OSError, ValueError, TypeError, RecursionError):
-        safe = False
-    if not safe:
-        return [status,
-                "手動で再導入すると導入設定が変わるおそれがあります。設定と更新記録を変更せず保持してください。",
-                "担当者に、更新前の導入設定と更新時だけの指定の照合、再導入が止まった原因と復旧方法の確認を依頼してください。"]
+    installer = _manual_reinstall_command(entry)
+    if installer is None:
+        return [status, *_reinstall_review_steps()]
     setup = shlex.quote(os.path.join(REPO, "mcs/ops/mcs_setup.py"))
-    installer = "cd " + shlex.quote(REPO) + " && " + shlex.join(["./install.sh", *saved, "--no-services"])
     return [status,
             "install.sh の失敗原因（空き容量不足を含む）を解消したことを担当者が確認する",
             installer,

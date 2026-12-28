@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -19,6 +20,7 @@ import service_launchd  # noqa: E402
 import mcs_util  # noqa: E402
 import mcs_config  # noqa: E402
 import install_options  # noqa: E402
+import install_options_contract  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import update_discovery  # noqa: E402
 from update_policy import CANDIDATE_RUNTIME_ASSETS  # noqa: E402
@@ -823,6 +825,28 @@ def _install_options_snapshot():
     if install_options.inspect(mcs_util.CONF_PATH, legacy) != base:
         raise ValueError("install_options_changed")
     return base, current
+
+
+def _manual_reinstall_command(entry: dict) -> str | None:
+    """Offer a direct install only when it would preserve the recorded selection."""
+    # A direct install persists temporary update flags and even converts a
+    # legacy-only selection into a new config.json record. Standalone installs
+    # also add --no-plugin before saving the sorted selection.
+    requested = entry.get("install_args")
+    if not install_options_contract.valid(requested) or not entry.get("install_options_base"):
+        return None
+    try:
+        base, saved = _install_options_snapshot()
+        cfg = journal_store.read_control_json(mcs_util.CONF_PATH)
+        mode = cfg.get("runtime_mode", "hermes") if isinstance(cfg, dict) else None
+        if (saved is None or base != entry["install_options_base"]
+                or mode not in ("standalone", "hermes")
+                or (mode == "standalone" and "--no-plugin" not in saved)
+                or cfg.get("install_args") != saved or not set(requested).issubset(saved)):
+            return None
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):
+        return None
+    return "cd " + shlex.quote(REPO) + " && " + shlex.join(["./install.sh", *saved, "--no-services"])
 
 
 def _standalone_target_supported(ref, *, deadline=None):
