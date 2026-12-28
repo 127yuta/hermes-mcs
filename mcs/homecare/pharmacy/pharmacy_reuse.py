@@ -93,9 +93,11 @@ def _targets(db, ctx, fact, actor, clinical, purpose=None):
     # A carryover has no booked destination. Its window starts at the source visit and remains open.
     first_day = max(fact["visit_date"], fact["starts_on"] or fact["visit_date"])
     label = "次回確認"
+    period = ""
     if first_day > fact["visit_date"]:
-        label += f"（{first_day}から{fact['ends_on'] + 'まで' if fact['ends_on'] else ''}）"
-    yield from targets("carryover", visit, fact["current_visit_version"], {"body": label}, {}, day=first_day)
+        period = f"{first_day}から{fact['ends_on'] + 'まで' if fact['ends_on'] else ''}適用"
+        label += f"（{period}）"
+    yield from targets("carryover", visit, fact["current_visit_version"], {"body": label}, {"body": period}, day=first_day)
     for route in ("schedule", "dispensing"):
         if route in uses and applicable(fact, fact["visit_date"]):
             yield {"purpose": route, "link": True}

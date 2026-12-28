@@ -136,7 +136,8 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
     partial.open = !choices.length;
     const left = el("div", null, "hearing-source", el("strong", external ? "確定記録から引用できる箇所" : "引用できる箇所"),
       ...choices, partial);
-    const right = el("div", null, "hearing-selection", el("strong", "現在の内容"),
+    const heading = target.purpose === "carryover" && target.value ? "適用期間" : "現在の内容";
+    const right = el("div", null, "hearing-selection", el("strong", heading),
       el("p", target.value || "未入力", "hc-memo-old"), el("strong", "引用する部分"), chosen,
       el("label", "職員の加筆", "hc-field", addition), el("strong", "反映後の内容"), result);
     addition.addEventListener("input", update);

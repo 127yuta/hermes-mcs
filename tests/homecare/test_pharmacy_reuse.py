@@ -291,16 +291,18 @@ def test_clerk_can_verify_only_their_own_record_request_after_visit_change(db):
     assert save(db, fresh)["visit_version"] == 2
 
 
-def test_carryover_can_request_a_future_change_without_applying_it_to_visit(db):
+@pytest.mark.parametrize("end, period", [("2027-01-31", "2027-01-01から2027-01-31まで適用"), ("", "2027-01-01から適用")])
+def test_carryover_can_request_a_future_change_without_applying_it_to_visit(db, end, period):
     actor, patient, visit = scene(db)
     memo, = sources(db, patient, visit)["sources"]
     fact, = post(db, actor, patient, visit, facts=[select(memo, 0, len(BODY),
-        starts_on="2027-01-01", ends_on="2027-01-31", purposes=["record", "carryover", "schedule"])])
+        starts_on="2027-01-01", ends_on=end, purposes=["record", "carryover", "schedule"])])
     args = actor, patient, visit, fact
     target, = read(db, *args)["targets"]
     assert target["purpose"] == "carryover" and "2027-01-01" in target["label"]
+    assert target["value"] == period
     save(db, choice(db, args, "carryover"))
-    assert db.execute("SELECT body FROM visit_carryovers").fetchone()[0] == BODY
+    assert db.execute("SELECT body FROM visit_carryovers").fetchone()[0] == period + "\n" + BODY
 
 
 def test_carryover_excludes_expired_fact(db):
