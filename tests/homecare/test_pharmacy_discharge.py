@@ -1,5 +1,7 @@
 """退院の延期・再入院・同名薬の引継ぎ（#929）。記録はすべて合成。"""
+from datetime import datetime
 import sqlite3
+from unittest.mock import patch
 
 import pytest
 
@@ -12,6 +14,7 @@ import pharmacy_discharge as discharge
 import pharmacy_prescriptions
 import pharmacy_previsit
 from rx_testkit import line
+from site_time import JST
 
 
 def _save(db, actor, patient, previous=None, *, header=None, allowed=None, **values):
@@ -25,6 +28,151 @@ def _save(db, actor, patient, previous=None, *, header=None, allowed=None, **val
 
 def _read(db, patient, **params):
     return pharmacy_api.read(db, "discharge", {"patient": patient, **params}, registry=kit.REGISTRY)
+
+
+def _at(when):
+    return patch("time.time", return_value=datetime.fromisoformat(when).replace(tzinfo=JST).timestamp())
+
+
+def _visit(db, actor, pid, day, *, kind="pharmacy.home_visit", status="done", **times):
+    return kit.visits.create(db, kit.REGISTRY, dict(patient_id=pid, staff_id=actor, kind=kind,
+                                                    visit_date=day, status=status, **times), actor=actor)
+
+
+def test_d05_first_visit_uses_line_and_staff_versions_at_completion(db):
+    with _at("2025-01-01T09:00"):
+        actor, pid = kit.staff_and_patient(db)
+        inactive, active = [kit.staff(db, actor, name=name)["staff_id"] for name in ("合成甲", "合成乙")]
+        header = _save(db, actor, pid, hospital="合成病院", discharged_on="2025-01-01")
+        line1 = _save(db, actor, pid, header=header, drug="合成錠", owner_id=actor)
+        _save(db, actor, pid, header=header, drug="合成錠", owner_id=inactive)
+        _save(db, actor, pid, header=header, drug="合成薬", owner_id=active)
+        _save(db, actor, pid, header=header, drug="合成薬", state="different", difference="合成差分")
+        _save(db, actor, pid, header=header, drug="合成薬", state="excluded", reason="合成理由")
+    with _at("2025-01-02T09:50"):
+        line2 = _save(db, actor, pid, line1, header=header, drug="合成錠")
+        kit.records.update(db, "staff", inactive, {"active": False}, expected_version=1, actor=actor, registry=kit.REGISTRY)
+        visit = _visit(db, actor, pid, "2025-01-02", actual_start_time="09:30", actual_end_time="10:00")
+    before = _read(db, pid)
+    assert before["counts"] == {"pending": 4, "unassigned": 3}
+    with _at("2025-01-02T10:01"):
+        _save(db, actor, pid, line2, header=header, drug="合成錠", owner_id=actor)
+        _save(db, actor, pid, header=header, drug="合成薬", owner_id=actor)
+        kit.records.update(db, "staff", inactive, {"active": True}, expected_version=2, actor=actor, registry=kit.REGISTRY)
+        kit.records.update(db, "staff", active, {"active": False}, expected_version=1, actor=actor, registry=kit.REGISTRY)
+    writes = db.total_changes
+    after = _read(db, pid)
+    assert after["counts"] == discharge.counts(db, pid) == {"pending": 5, "unassigned": 2}
+    assert before["handoff_counts"] == after["handoff_counts"] == [
+        dict(transition_id=header["root_id"], transition_version=1, counted_version=1, visit_id=visit["visit_id"], visit_version=1,
+             status="minute", unchecked=3, unassigned=3, unknown=0)]
+    assert "handoff_counts" not in _read(db, pid, history=header["root_id"])
+    assert db.total_changes == writes
+
+
+def test_d05_patient_actual_discharge_and_corrected_visit_only(db):
+    with _at("2025-01-01T09:00"):
+        actor, pid = kit.staff_and_patient(db)
+        other = kit.patient(db, actor)["patient_id"]
+        plan = _save(db, actor, pid, hospital="合成病院", planned_on="2025-01-01")
+        _save(db, actor, pid, hospital="合成病院", cancelled_on="2025-01-01")
+        assert _read(db, pid)["handoff_counts"] == []
+        header = _save(db, actor, pid, plan, hospital="合成病院", discharged_on="2025-01-03")
+        _save(db, actor, pid, header=header, drug="合成薬")
+        _visit(db, actor, other, "2025-01-03")
+        _visit(db, actor, pid, "2025-01-02")
+        for kind in ("pharmacy.delivery", "pharmacy.online", "pharmacy.task.collection"):
+            _visit(db, actor, pid, "2025-01-03", kind=kind)
+        for status in ("planned", "cancelled"):
+            _visit(db, actor, pid, "2025-01-03", status=status)
+    waiting, = _read(db, pid)["handoff_counts"]
+    assert (waiting["status"], waiting["unchecked"], waiting["unassigned"]) == ("awaiting_visit", 1, 1)
+    visit = _visit(db, actor, pid, "2025-01-02", kind="pharmacy.emergency_visit")
+    kit.visits.update(db, kit.REGISTRY, visit["visit_id"], {"visit_date": "2025-01-04"}, expected_version=1, actor=actor)
+    _visit(db, actor, pid, "2025-01-05")
+    assert _read(db, pid)["handoff_counts"] == [
+        dict(transition_id=header["root_id"], transition_version=2, counted_version=2, visit_id=visit["visit_id"], visit_version=2,
+             status="day", unchecked=1, unassigned=1, unknown=0)]
+    _visit(db, actor, pid, "2025-01-04")
+    assert _read(db, pid)["handoff_counts"][0]["status"] == "ambiguous_visit"
+
+
+def test_d05_separates_readmission_next_discharge_and_late_registration(db):
+    with _at("2025-01-01T09:00"):
+        actor, pid = kit.staff_and_patient(db)
+        _save(db, actor, pid, hospital="合成病院", discharged_on="2025-01-01", readmitted_on="2025-01-02")
+        _save(db, actor, pid, hospital="合成病院", discharged_on="2025-01-03")
+        _save(db, actor, pid, hospital="合成病院", discharged_on="2025-01-04")
+        _visit(db, actor, pid, "2025-01-05")
+    with _at("2025-01-10T10:00"):
+        _save(db, actor, pid, hospital="合成病院", discharged_on="2025-01-06")
+        _visit(db, actor, pid, "2025-01-07")
+    counts = _read(db, pid)["handoff_counts"]
+    assert [r["status"] for r in counts] == ["readmitted", "superseded", "day", "not_recorded"]
+    assert [r["unchecked"] for r in counts] == [None, None, 0, None]
+    _save(db, actor, pid, hospital="合成病院", discharged_on="2025-01-04")
+    assert [r["status"] for r in _read(db, pid)["handoff_counts"][2:4]] == ["ambiguous_discharge"] * 2
+
+
+def test_d05_earliest_actual_visit_precedes_later_header_and_line_revisions(db):
+    with _at("2025-01-01T09:00"):
+        actor, pid = kit.staff_and_patient(db)
+        schedule = dict(hospital="合成病院", discharged_on="2025-01-01")
+        header = _save(db, actor, pid, **schedule)
+        med = _save(db, actor, pid, header=header, drug="合成錠")
+        _visit(db, actor, pid, "2025-01-01", actual_start_time="16:00", actual_end_time="16:30")
+        first = _visit(db, actor, pid, "2025-01-01", actual_start_time="10:00", actual_end_time="10:30")
+    with _at("2025-01-01T11:00"):
+        revised = _save(db, actor, pid, header, **schedule, support="合成支援")
+        _save(db, actor, pid, med, header=revised, drug="合成錠", state="excluded", reason="合成理由")
+    result = _read(db, pid)
+    counted, = result["handoff_counts"]
+    assert result["counts"] == {"pending": 0, "unassigned": 0}
+    assert counted["visit_id"] == first["visit_id"]
+    assert (counted["transition_version"], counted["counted_version"]) == (2, 1)
+    assert (counted["unchecked"], counted["unassigned"]) == (1, 1)
+
+
+def test_d05_unknown_day_order_and_next_day_completion(db):
+    with _at("2025-01-01T11:00"):
+        actor, pid = kit.staff_and_patient(db)
+        header = _save(db, actor, pid, hospital="合成病院", discharged_on="2025-01-01")
+        _save(db, actor, pid, header=header, drug="合成薬", state="excluded", reason="合成理由")
+        header = _save(db, actor, pid, header, hospital="合成病院", discharged_on="2025-01-01")
+        med = _save(db, actor, pid, header=header, drug="合成錠")
+        visit = _visit(db, actor, pid, "2025-01-02")
+    with _at("2025-01-02T23:55"):
+        _save(db, actor, pid, med, header=header, drug="合成錠", owner_id=actor)
+    with _at("2025-01-03T00:10:30"):
+        _save(db, actor, pid, header=header, drug="合成薬")
+    counts, = _read(db, pid)["handoff_counts"]
+    assert (counts["unchecked"], counts["unassigned"], counts["unknown"]) == (0, 1, 1)
+    kit.visits.update(db, kit.REGISTRY, visit["visit_id"], dict(actual_start_time="23:50", actual_end_time="00:10",
+                       actual_end_next_day=True), expected_version=1, actor=actor)
+    counts, = _read(db, pid)["handoff_counts"]
+    assert (counts["unchecked"], counts["unassigned"], counts["unknown"]) == (1, 1, 1)
+
+
+def test_d05_waiting_subtotal_never_inherits_prior_episode_or_uncertain_owner(db):
+    with _at("2025-01-01T10:00"):
+        actor, pid = kit.staff_and_patient(db)
+        owner = kit.staff(db, actor)["staff_id"]
+        header = _save(db, actor, pid, hospital="合成病院", discharged_on="2025-01-01")
+        _save(db, actor, pid, header=header, drug="合成錠", owner_id=owner)
+        _visit(db, actor, pid, "2025-01-02")
+    with _at("2025-01-02T11:00"):
+        kit.records.update(db, "staff", owner, {"active": False}, expected_version=1, actor=actor, registry=kit.REGISTRY)
+    with _at("2025-01-03T10:00"):
+        next_header = _save(db, actor, pid, hospital="合成病院", discharged_on="2025-01-03")
+        _save(db, actor, pid, header=next_header, drug="合成錠", owner_id=actor)
+    result = _read(db, pid)
+    past, waiting = result["handoff_counts"]
+    assert result["counts"] == {"pending": 2, "unassigned": 1}
+    assert (past["unchecked"], past["unassigned"], past["unknown"]) == (1, 0, 1)
+    assert (waiting["status"], waiting["unchecked"], waiting["unassigned"]) == ("awaiting_visit", 1, 0)
+    _visit(db, actor, pid, "2025-01-03")
+    uncertain = _read(db, pid)["handoff_counts"][1]
+    assert uncertain["status"] == "unknown_time" and uncertain["unchecked"] is None
 
 
 def test_d01_d03_schedule_is_versioned_and_readmission_is_separate(db):

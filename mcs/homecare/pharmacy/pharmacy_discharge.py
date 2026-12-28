@@ -1,13 +1,18 @@
 """退院ごとの予定と薬剤別の照合を追記し、変更された根拠を未解決に戻す（#929）。"""
+from collections import defaultdict
+from contextlib import nullcontext
+from datetime import datetime
 import json
 import time
 
-from homecare_records import (InvalidFields, calendar_date, get, optional_positive_id, record_id,
+from homecare_records import (InvalidFields, calendar_date, clock_minutes, get, optional_positive_id, record_id,
                               require_actor, require_reviewed_staff, require_same_version, text_field, unknown_fields)
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, read_snapshot, transaction
+from pharmacy_episodes import EPISODE_KINDS
 import pharmacy_home_observations as observations
 import pharmacy_problem_sources as sources
 from pharmacy_staff import require_pharmacist
+from site_time import JST
 
 _SCHEDULE = ("hospital", "planned_on", "cancelled_on", "discharged_on", "readmitted_on", "received_on",
              "document", "document_version", "support", "patient_wish", "family_wish", "next_provider")
@@ -78,6 +83,124 @@ def counts(db, patient_id):
     return counts_many(db, [patient_id])[record_id(patient_id)]
 
 
+def _first_visits(db, patient, days):
+    """The first day with a completed on-site visit. Keep ties until actual starts can distinguish them."""
+    kinds, args = in_values(EPISODE_KINDS)
+    by_day = defaultdict(list)
+    for row in db.execute(f"""
+            SELECT d.value AS discharged,v.visit_id,v.version,v.visit_date,v.actual_start_time,
+                   v.actual_end_time,v.actual_end_next_day
+            FROM json_each(?) d CROSS JOIN visits v
+            WHERE v.patient_id=? AND v.status='done' AND v.kind IN ({kinds})
+              AND v.visit_date=(SELECT min(visit_date) FROM visits WHERE patient_id=?
+                  AND visit_date>=d.value AND status='done' AND kind IN ({kinds}))
+            ORDER BY v.actual_start_time""", (json.dumps(days), patient, *args, patient, *args)):
+        by_day[row["discharged"]].append(row)
+    return by_day
+
+
+def _handoff_counts(db, patient, rows):
+    """Count recorded states at the end of the first visit, separately from today's rechecks.
+
+    An unresolved line prepared in hospital can still be handed over. Use its last revision by the
+    visit, not its first or today's. Never guess the order of a change within the same minute, or
+    the same day if completion time is missing. No clinical text or staff identities in the result.
+    """
+    headers = sorted((r["details"]["discharged_on"], r["root_id"], r) for r in rows
+                     if not r["transition_id"] and r["details"].get("discharged_on")
+                     and not r["details"].get("cancelled_on"))
+    if not headers:
+        return []
+    days = [day for day, _, _ in headers]
+    visits = _first_visits(db, patient, sorted(set(days)))
+    now = time.time()
+    today = datetime.fromtimestamp(now, JST).date().isoformat()
+    result, windows = {}, []
+    for i, (day, root, header) in enumerate(headers):
+        item = result[root] = dict(transition_id=root, transition_version=header["version"], counted_version=None,
+                                   status="awaiting_visit", visit_id=None, visit_version=None,
+                                   unchecked=None, unassigned=None, unknown=None)
+        following = days[i + 1] if i + 1 < len(days) else None
+        readmitted = header["details"].get("readmitted_on")
+        candidates = visits[day]
+        first = candidates[0] if candidates and candidates[0]["visit_date"] <= today else None
+        if day > today:
+            item["status"] = "before_discharge"
+        elif following == day or (i and days[i - 1] == day):
+            item["status"] = "ambiguous_discharge"
+        elif first and readmitted == first["visit_date"]:
+            item["status"] = "ambiguous_visit"
+        elif readmitted and readmitted <= today and (not first or readmitted < first["visit_date"]):
+            item["status"] = "readmitted"
+        elif following and following <= today and (not first or following <= first["visit_date"]):
+            item["status"] = "superseded"
+        elif first:
+            if len(candidates) > 1 and (not first["actual_start_time"]
+                                        or first["actual_start_time"] == candidates[1]["actual_start_time"]):
+                item["status"] = "ambiguous_visit"
+                continue
+            start = datetime.fromisoformat(first["visit_date"]).replace(tzinfo=JST).timestamp()
+            if first["actual_end_time"]:
+                lower = start + 60 * clock_minutes(first["actual_end_time"]) + 86400 * first["actual_end_next_day"]
+                if first["actual_end_next_day"] and datetime.fromtimestamp(lower, JST).date().isoformat() in (
+                        following, readmitted):
+                    item["status"] = "ambiguous_visit"
+                    continue
+                upper = lower + 60
+            else:
+                lower = start + 60 * clock_minutes(first["actual_start_time"] or "00:00")
+                upper = start + 86400
+            if lower > now:
+                continue
+            windows.append((root, lower, upper))
+            item.update(status="minute" if first["actual_end_time"] else "day", visit_id=first["visit_id"],
+                        visit_version=first["version"], unchecked=0, unassigned=0, unknown=0)
+    if windows:
+        _count_at_handoff(db, patient, windows, result)
+    return list(result.values())
+
+
+def _count_at_handoff(db, patient, windows, result):
+    # The writer checks an active owner on each revision. A later staff change must not
+    # retroactively turn an assigned handoff into an unassigned one (or vice versa).
+    for row in db.execute("""
+        WITH windows AS (
+            SELECT json_extract(value,'$[0]') AS root,json_extract(value,'$[1]') AS earliest,
+                   json_extract(value,'$[2]') AS latest FROM json_each(?))
+        SELECT w.root,h.version AS at_version,h.created_at>=w.earliest AS header_uncertain,
+               e.state,e.transition_version,e.created_at>=w.earliest AS uncertain,
+               CASE WHEN e.owner_id IS NULL THEN 0 WHEN s.updated_at<w.earliest THEN s.active
+                    WHEN EXISTS (SELECT 1 FROM audit_events a WHERE a.kind='staff.update' AND a.entity_id=e.owner_id
+                                 AND a.at>=w.earliest AND a.at<w.latest
+                                 AND json_extract(a.before_json,'$.active') IS NOT json_extract(a.after_json,'$.active'))
+                    THEN NULL
+                    ELSE (SELECT json_extract(a.before_json,'$.active') FROM audit_events a
+                          WHERE a.kind='staff.update' AND a.entity_id=e.owner_id AND a.at>=w.earliest
+                          ORDER BY a.at,a.event_id LIMIT 1) END AS active
+        FROM windows w
+        LEFT JOIN pharmacy_discharge_entries h ON h.patient_id=? AND h.created_at<w.latest AND h.entry_id=coalesce((
+            SELECT r.entry_id FROM pharmacy_discharge_entries r WHERE r.original_id=w.root
+                AND r.created_at<w.latest ORDER BY r.version DESC LIMIT 1),w.root)
+        LEFT JOIN pharmacy_discharge_entries e ON e.patient_id=? AND e.transition_id=w.root AND e.created_at<w.latest
+            AND NOT EXISTS (SELECT 1 FROM pharmacy_discharge_entries n
+                            WHERE n.previous_id=e.entry_id AND n.created_at<w.latest)
+        LEFT JOIN staff s ON s.staff_id=e.owner_id""", (json.dumps(windows), patient, patient)):
+        item = result[row["root"]]
+        if row["at_version"] is None or row["header_uncertain"]:
+            item.update(status="not_recorded" if row["at_version"] is None else "unknown_time",
+                        unchecked=None, unassigned=None, unknown=None)
+            continue
+        item["counted_version"] = row["at_version"]
+        if row["state"] is None:
+            continue
+        if row["uncertain"]:
+            item["unknown"] += 1
+        elif row["state"] not in ("confirmed", "excluded") or row["transition_version"] != row["at_version"]:
+            item["unchecked"] += row["state"] == "unchecked"
+            item["unassigned"] += row["active"] == 0
+            item["unknown"] += row["active"] is None
+
+
 def _rows(db, patient_id, *, history=None):
     where, args = (_CURRENT, (patient_id,)) if history is None else (
         "coalesce(e.original_id,e.entry_id)=?", (patient_id, history))
@@ -146,7 +269,10 @@ def read(db, params, ctx):
         original = sources.checked(db, patient, ctx.care_events, post, full=True)
         return {"patient_id": patient, "entry_id": header["entry_id"], "text": original["situation"]}
     history = record_id(params["history"]) if "history" in params else None
-    rows = _rows(db, patient, history=history)
+    with nullcontext() if db.in_transaction or history else read_snapshot(db):
+        rows = _rows(db, patient, history=history)
+        if not history:
+            handoffs = _handoff_counts(db, patient, rows)
     _verify_posts(db, patient, ctx.care_events, rows)
     linked = [r for r in rows if r["details"].get("observation_id")]
     if linked:
@@ -160,7 +286,15 @@ def read(db, params, ctx):
     if history:
         return {"patient_id": patient, "history": rows}
     pending = [r for r in rows if r["transition_id"] and (r["state"] not in ("confirmed", "excluded") or r["stale"])]
-    return {"patient_id": patient, "items": rows, "counts": {
+    # Until the visit, reuse today's verified unresolved lines for just this discharge.
+    waiting = {item["transition_id"]: item for item in handoffs if item["status"] == "awaiting_visit"}
+    for item in waiting.values():
+        item.update(counted_version=item["transition_version"], unchecked=0, unassigned=0, unknown=0)
+    for row in pending:
+        if item := waiting.get(row["transition_id"]):
+            item["unchecked"] += row["state"] == "unchecked"
+            item["unassigned"] += not row["owner_active"]
+    return {"patient_id": patient, "items": rows, "handoff_counts": handoffs, "counts": {
         "pending": len(pending), "unassigned": sum(not r["owner_active"] for r in pending)}}
 
 
