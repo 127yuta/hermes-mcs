@@ -280,8 +280,15 @@ def _resolve_summary_meta(
         }
     res_state = audited["result_state"]
     if res_state is None:
-        status = "running"
-        updated_at = audited["requested_at"]
+        # live_runs に実体がない未完了監査はサーバー再起動等で中断された状態とみなし、再試行可能にする。
+        return {
+            "status": "interrupted",
+            "purpose": purpose_code,
+            "run_id": None,
+            "updated_at": audited["requested_at"],
+            "preview": "",
+            "value": None,
+        }
     elif res_state == "done":
         status = "ready"
         updated_at = audited["result_at"] or audited["requested_at"]
@@ -294,7 +301,7 @@ def _resolve_summary_meta(
     return {
         "status": status,
         "purpose": purpose_code,
-        "run_id": audited["request_id"],
+        "run_id": None,
         "updated_at": updated_at,
         "preview": "",
         "value": None,
@@ -1172,7 +1179,8 @@ def get_recording_detail(
         "deleted"
         if audio_state == "deleted"
         else ("offsite_excluded" if item["transcript_state"] == "offsite_excluded"
-              else (job["stage"] if job is not None else item["transcript_state"]))
+              else (job["stage"] if (job is not None and job["stage"] not in ("done", "completed", "finished", "cancelled"))
+                    else item["transcript_state"]))
     )
 
     recording = {

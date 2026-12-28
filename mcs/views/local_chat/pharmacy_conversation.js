@@ -50,6 +50,7 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
     return row.memo?.latest;
   }
   const choices = new Map(), beforeInsert = new Map();
+  const candidateRefs = [];
   let generation = 0, run = null, request = null, stopWatching = null;
   const current = (id = generation) => box.isConnected && generation === id && stillInScope() &&
     visit.visit_id === visitId && (visit.patient_id ?? patient) === patient;
@@ -326,7 +327,7 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
           return;
         }
         const fieldLabels = new Map(PHARMACY_RECORD_FIELDS.map(([k, lbl]) => [k, lbl]));
-        const navigateCandidate = item => {
+        const navigateCandidate = (item, rec) => {
           const kind = item?.candidate_kind || "";
           const order = kind === "claim_diff"
             ? (none?.checked ? ["adherence", "points", "patient_specific"] : ["leftover", "adherence", "points", "patient_specific"])
@@ -348,6 +349,16 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
           if (quote && !(targetKey === "leftover" && none?.checked)) {
             const next = input.value ? `${input.value}\n${quote}` : quote;
             if (!limit || next.length <= limit) {
+              candidateRefs.push({
+                field: targetKey,
+                origin_kind: "transcript_direct",
+                audio_id: rec.audio_id,
+                transcript_version: item?.transcript_version ?? rec.version ?? 1,
+                segment_n: item?.segment_n ?? item?.segment ?? 0,
+                span_start: item?.char_start ?? item?.start ?? 0,
+                span_end: item?.char_end ?? item?.end ?? 0,
+                excerpt: quote,
+              });
               input.value = next;
               input.dispatchEvent(new Event("input", {bubbles: true}));
               status.textContent = `採用した候補を「${label}」欄へ転記しました。内容を確認してください。`;
@@ -373,7 +384,7 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
               start: ref?.char_start ?? ref?.start,
               end: ref?.char_end ?? ref?.end,
             }, () => current()),
-            onNavigate: item => navigateCandidate(item),
+            onNavigate: item => navigateCandidate(item, rec),
           },
         )));
       } catch {
@@ -387,5 +398,5 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
   }
   if (transcript && !existing) box.append(transcript.box);
   if (conversation && !ready && existing) box.hidden = true;
-  return {box, related, decision, recoverMemo};
+  return {box, related, decision, recoverMemo, transcriptRefs: () => candidateRefs.slice()};
 }

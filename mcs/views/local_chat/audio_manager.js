@@ -33,6 +33,7 @@ const AUDIO_MANAGER_SUMMARY_LABELS = {
   ready: ["要約あり", "done"],
   running: ["要約生成中", "info"],
   queued: ["要約生成中", "info"],
+  interrupted: ["要約中断", "warn"],
   failed: ["要約失敗", "warn"],
   unavailable: ["要約未設定", "muted"],
   none: ["要約未作成", "muted"],
@@ -47,9 +48,35 @@ const AUDIO_MANAGER_STEP_DEFS = [
 ];
 
 function audioManagerStageOf(rec, progress = null) {
-  const stage = progress?.stage || progress?.job_stage || rec?.progress_stage || rec?.job_stage || rec?.stage || rec?.transcript_state || rec?.state || "";
+  const raw = progress?.stage || progress?.job_stage || rec?.progress_stage || rec?.job_stage || rec?.stage || "";
   if ((rec?.state === "deleted" || rec?.audio_state === "deleted") && !rec?.transcript_state) return "deleted";
+  const terminalJob = raw === "done" || raw === "completed" || raw === "finished" || raw === "cancelled";
+  const stage = !raw || terminalJob
+    ? (rec?.transcript_state || ((rec?.state === "deleted" || rec?.audio_state === "deleted") ? "deleted" : ""))
+    : raw;
   return stage || "unprocessed";
+}
+
+function audioManagerSpeakerInput(seg) {
+  const eff = seg?.effective_speaker || null;
+  const rawSpans = Array.isArray(seg?.speaker_spans) && seg.speaker_spans.length
+    ? seg.speaker_spans
+    : Array.isArray(seg?.spans) && seg.spans.length
+      ? seg.spans
+      : null;
+  if (eff && (eff.source === "segment_override" || eff.source === "speaker_role")
+      && eff.role && eff.role !== "unknown" && eff.role !== "cleared") {
+    return eff;
+  }
+  if (rawSpans) {
+    return eff
+      ? rawSpans.map((sp, idx) => idx === 0 && !sp.source ? {...sp, ...eff, kind: sp.kind || eff.kind} : sp)
+      : rawSpans;
+  }
+  if (eff) return eff;
+  if (seg?.speaker) return seg.speaker;
+  if (seg?.speaker_label) return {speaker_label: seg.speaker_label, role: seg.speaker_role};
+  return null;
 }
 
 function audioManagerStageMeta(stage) {
@@ -667,9 +694,9 @@ function buildAudioManagerPanel(options = {}) {
       li.dataset.n = String(seg.n);
       const timeWrap = el("span", `#${seg.n} ${transcriptTime(seg.start_sample)}`, "transcript-time");
       li.append(timeWrap);
-      if (typeof audioSpeakerBadge === "function" && (seg.speaker || seg.spans || seg.speaker_label)) {
-        const spanObj = seg.spans || seg.speaker || {speaker_label: seg.speaker_label, role: seg.speaker_role};
-        const badge = audioSpeakerBadge(spanObj, {
+      const speakerInput = audioManagerSpeakerInput(seg);
+      if (typeof audioSpeakerBadge === "function" && speakerInput) {
+        const badge = audioSpeakerBadge(speakerInput, {
           diarizationState: rec.diarization_state || "ready",
           hasGap: Boolean(progress.has_gap || rec.has_gap),
           host: li,
@@ -781,7 +808,12 @@ function buildAudioManagerPanel(options = {}) {
     const sumControls = el("div", null, "schedule-buttons");
 
     if (summary.can_start && !hc.readOnly && sumKey !== "running" && sumKey !== "queued") {
-      const startSumBtn = el("button", sumKey === "ready" ? "ローカルAIで要約を再作成" : "ローカルAIで要約を作成", "button button-primary", {
+      const startSumLabel = sumKey === "ready"
+        ? "ローカルAIで要約を再作成"
+        : (sumKey === "interrupted" || sumKey === "failed")
+          ? "ローカルAIで要約を再試行"
+          : "ローカルAIで要約を作成";
+      const startSumBtn = el("button", startSumLabel, "button button-primary", {
         type: "button",
         onclick: async () => {
           if (startSumBtn.disabled || !isAlive()) return;

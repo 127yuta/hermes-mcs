@@ -697,9 +697,10 @@ function transcriptClinicalWorkspace(config = {}) {
   const root = el("section", null, "hearing-panel transcript-clinical-panel", {
     "aria-label": "訪問会話の整理・比較・照合",
   });
-  if (config.usageContext) root.append(transcriptUsageContextPanel(config.usageContext, config.usageOptions || {}));
-  if (config.claimCompare) root.append(transcriptClaimComparePanel(config.claimCompare, config.claimOptions || {}));
-  if (config.leftoverLink) root.append(transcriptLeftoverLinkCard(config.leftoverLink, config.leftoverOptions || {}));
-  if (config.nightTimeline) root.append(transcriptNightPrnPanel(config.nightTimeline, config.nightOptions || {}));
+  const shared = typeof config.onSaved === "function" ? {onSaved: config.onSaved} : {};
+  if (config.usageContext) root.append(transcriptUsageContextPanel(config.usageContext, {...shared, ...(config.usageOptions || {})}));
+  if (config.claimCompare) root.append(transcriptClaimComparePanel(config.claimCompare, {...shared, ...(config.claimOptions || {})}));
+  if (config.leftoverLink) root.append(transcriptLeftoverLinkCard(config.leftoverLink, {...shared, ...(config.leftoverOptions || {})}));
+  if (config.nightTimeline) root.append(transcriptNightPrnPanel(config.nightTimeline, {...shared, ...(config.nightOptions || {})}));
   return root;
 }

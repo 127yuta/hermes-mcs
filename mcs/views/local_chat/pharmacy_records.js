@@ -366,7 +366,8 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
       problems.push({input, text: visitActualIssue(key, actual, input)});
     }
     const decisions = [memoDraft?.decision(), conversation?.decision()].filter(Boolean);
-    const recordChanged = decisions.length > 0 || Boolean(choiceChange.value) || !record || Object.keys(values).some(key => record[key] !== values[key]);
+    const transcriptRefs = conversation?.transcriptRefs?.() || [];
+    const recordChanged = decisions.length > 0 || transcriptRefs.length > 0 || Boolean(choiceChange.value) || !record || Object.keys(values).some(key => record[key] !== values[key]);
     const timesChanged = Boolean(actual) && !sameVisitActual(times.row, actual);
     if (correction && recordChanged && !reason.value.trim()) problems.push({input: reason, text: "訂正の理由を入力してください。"});
     if (issues.show(problems)) return;
@@ -377,6 +378,7 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
     if (removal?.uses) body.removed_hearing_uses = removal.uses;
     if (choiceData) body.choices = JSON.parse(JSON.stringify(choices));
     if (decisions.length) body.inference_request = decisions;
+    if (transcriptRefs.length) body.transcript_refs = transcriptRefs;
     if (record) {body.id = record.record_id; body.expected_version = record.version;}
     else {values.visit_id = visit.visit_id; values.patient_id = patientId;}
     const summary = recordOverview(patientId, visit, record);

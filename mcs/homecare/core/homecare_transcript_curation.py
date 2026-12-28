@@ -906,6 +906,7 @@ def effective_speakers_for_segments(
             machine_by_seg.setdefault(sp["segment_n"], []).append(sp)
 
     active_roles: dict[str, dict] = {}
+    speaker_role_versions: dict[str, int] = {}
     role_history: dict[str, list[dict]] = {}
     current_diar_version = (
         int(diar_view.get("diarization_version") or diar_view.get("version") or 0)
@@ -923,6 +924,7 @@ def effective_speakers_for_segments(
             if current_diar_version > 0 and row["diarization_version"] not in (0, current_diar_version):
                 continue
             item = _public_role_event(row)
+            speaker_role_versions[row["speaker_label"]] = int(row["version"])
             role_history.setdefault(row["speaker_label"], []).append(item)
             if row["role"] == "cleared":
                 active_roles.pop(row["speaker_label"], None)
@@ -980,6 +982,7 @@ def effective_speakers_for_segments(
         "roles_visible": roles_visible,
         "audio_playable": audio.playable(db, audio_row, now=now),
         "speaker_roles": active_roles,
+        "speaker_role_versions": speaker_role_versions,
         "segments": segments_out,
     }
     if include_history:

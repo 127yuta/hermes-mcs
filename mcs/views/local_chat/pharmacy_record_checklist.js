@@ -120,7 +120,8 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
   // What the ledger holds: the fields, the taps and what became of the draft panels' candidates. A candidate's text
   // and the request it came from go in the same write, so text taken from a conversation is never stored unmarked.
   const decisions = () => [memoDraft.decision(), conversation.decision()].filter(Boolean);
-  const snapshot = () => JSON.stringify([[...fields].map(([key, input]) => [key, input.value]), none.checked, pharmacyChoiceSignature(choices), decisions()]);
+  const transcriptRefs = () => conversation.transcriptRefs?.() || [];
+  const snapshot = () => JSON.stringify([[...fields].map(([key, input]) => [key, input.value]), none.checked, pharmacyChoiceSignature(choices), decisions(), transcriptRefs()]);
   const active = visitAutosaveGuard(root, status, extras.current);
   // ``doubt`` is a write whose answer was lost and whose result the ledger has not told yet.
   let saved = snapshot(), timer = null, sending = null, stopped = false, composing = false, last = null, doubt = null;
@@ -227,12 +228,13 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
   // Answers whether the ledger now holds what the screen showed when the write began.
   async function write() {
     if (!active()) return false;
-    const sent = snapshot(), chosen = decisions(), before = record;
+    const sent = snapshot(), chosen = decisions(), refs = transcriptRefs(), before = record;
     const values = {leftover_none: Number(none.checked)};
     for (const [key, input] of fields) values[key] = input.value;
     const body = {values, expected_visit_version: visitVersion};
     if (choiceData) body.choices = JSON.parse(JSON.stringify(choices));
     if (chosen.length) body.inference_request = chosen;
+    if (refs.length) body.transcript_refs = refs;
     if (before) {body.id = before.record_id; body.expected_version = before.version;}
     else {values.visit_id = visit.visit_id; values.patient_id = patientId;}
     const expected = before ? before.version + 1 : 1;

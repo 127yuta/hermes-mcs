@@ -1261,8 +1261,11 @@ function speakerRoleAssignmentPanel({
   const segVersions = new Map();
 
   function syncVersions(source) {
+    for (const [label, ver] of Object.entries(source?.speaker_role_versions || {})) {
+      if (Number.isInteger(ver)) roleVersions.set(label, ver);
+    }
     for (const [label, row] of Object.entries(source?.speaker_roles || {})) {
-      if (Number.isInteger(row?.version)) roleVersions.set(label, row.version);
+      if (Number.isInteger(row?.version)) roleVersions.set(label, Math.max(roleVersions.get(label) || 0, row.version));
     }
     for (const seg of source?.segments || []) {
       const n = seg.segment_n ?? seg.n;

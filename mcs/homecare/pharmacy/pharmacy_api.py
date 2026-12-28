@@ -9,10 +9,12 @@ import homecare_registry
 import homecare_write_requests
 from homecare_records import InvalidFields, calendar_date, get as records_get, page, record_id as _id, require_actor, unknown_fields
 from homecare_store import Conflict, in_values, read_snapshot, transaction
+from mcs_util import positive
 import pharmacy_conversation
 import pharmacy_transcript_candidates
 import pharmacy_transcript_clinical
 import pharmacy_transcript_followup
+import pharmacy_transcript_sources as transcript_sources
 import pharmacy_dispensing_api as dispensing_api
 import pharmacy_adopted as adopted
 import pharmacy_directions as directions
@@ -1440,6 +1442,50 @@ def _write_joint_multi_confirm(db, body, op, ctx):
     return {"record": record}
 
 
+def _clean_transcript_refs(raw):
+    if not isinstance(raw, list) or len(raw) > 100:
+        raise InvalidFields(["transcript_refs"])
+    cleaned = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            raise InvalidFields(["transcript_refs"])
+        field = entry.get("field")
+        if not isinstance(field, str) or (field not in records_reports.TEXT_LIMITS and field != "record"):
+            raise InvalidFields(["transcript_refs"])
+        origin_kind = entry.get("origin_kind", "transcript_direct")
+        if origin_kind not in transcript_sources.PROVENANCE_ORIGIN_KINDS:
+            raise InvalidFields(["transcript_refs"])
+        audio_id = entry.get("audio_id")
+        if audio_id is not None and not positive(audio_id):
+            raise InvalidFields(["transcript_refs"])
+        transcript_version = entry.get("transcript_version")
+        if transcript_version is not None and not positive(transcript_version):
+            raise InvalidFields(["transcript_refs"])
+        segment_n = entry.get("segment_n")
+        if segment_n is not None and (type(segment_n) is not int or segment_n < 0):
+            raise InvalidFields(["transcript_refs"])
+        span_start = entry.get("span_start")
+        span_end = entry.get("span_end")
+        if span_start is not None and (type(span_start) is not int or span_start < 0):
+            raise InvalidFields(["transcript_refs"])
+        if span_end is not None and (type(span_end) is not int or span_end < 0):
+            raise InvalidFields(["transcript_refs"])
+        excerpt = entry.get("excerpt")
+        if excerpt is not None and (not isinstance(excerpt, str) or len(excerpt) > 2000):
+            raise InvalidFields(["transcript_refs"])
+        cleaned.append({
+            "field": field,
+            "origin_kind": origin_kind,
+            "audio_id": audio_id,
+            "transcript_version": transcript_version,
+            "segment_n": segment_n,
+            "span_start": span_start,
+            "span_end": span_end,
+            "excerpt": excerpt,
+        })
+    return cleaned
+
+
 def _save_visit_record(db, body, actor, write, *args, **kwargs):
     with transaction(db):
         if "removed_hearing_uses" in body:
@@ -1450,6 +1496,8 @@ def _save_visit_record(db, body, actor, write, *args, **kwargs):
             if write is records_reports.correct_tx:
                 raise InvalidFields(["inference_request"])
             kwargs["inference_request"] = body["inference_request"]
+        if "transcript_refs" in body:
+            kwargs["transcript_refs"] = _clean_transcript_refs(body["transcript_refs"])
         record = write(db, *args, body.get("values"), actor=actor,
                        expected_visit_version=body.get("expected_visit_version"), **kwargs)
         if "choices" in body:

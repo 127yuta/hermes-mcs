@@ -292,14 +292,25 @@ function createTranscript(target, patient, isMeeting) {
               }
               const view = await api("hc/transcript-segment-confirmed", params({
                 audio: row.audio_id, version: row.version, segment: seg.n,
-              })).catch(() => null);
-              return view ? [seg.n, view] : null;
+              })).catch(() => "__failed__");
+              return [seg.n, view];
             })),
           ]);
           if (!item.current() || !tools.isConnected) return;
+          const marksFailed = marksRes === null;
+          let correctionsFailed = false;
           const corrections = {};
           for (const entry of confirmedEntries || []) {
-            if (entry) corrections[entry[0]] = entry[1];
+            if (!entry) continue;
+            if (entry[1] === "__failed__") {correctionsFailed = true; continue;}
+            if (entry[1]) corrections[entry[0]] = entry[1];
+          }
+          if (marksFailed || correctionsFailed) {
+            const retryBtn = el("button", "確認用データを再読込", "text-button", {
+              type: "button",
+              onclick: () => {loaded = false; tools.ontoggle();},
+            });
+            nodes.push(el("p", "録音中の印または訂正履歴の一部を取得できませんでした。", "state-note", " ", retryBtn));
           }
           if (typeof transcriptTriageBar === "function") {
             nodes.push(transcriptTriageBar({
@@ -309,9 +320,13 @@ function createTranscript(target, patient, isMeeting) {
               version: row.version,
               segments: item.items,
               speakerData: item.speakerPage || null,
-              marks: marksRes?.marks || [],
+              marks: marksFailed ? null : (marksRes?.marks || []),
               segmentMarks: item.marks || {},
               corrections,
+              analysisState: {
+                marks: marksFailed ? "failed" : "ready",
+                terms: correctionsFailed ? "failed" : "ready",
+              },
               hasGap: row.has_gap,
               hasMorePages: item.next != null,
               playable: row.playable,
