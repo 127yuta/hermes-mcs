@@ -540,7 +540,7 @@ function reportHistory(patientId, data, opened, reload, current, denied) {
     changed: documents.moved, made: id => documents.made(id, kind)};
 }
 
-function reportMakerButton(patientId, data, readRecords, reload, history, current, visitChanged, denied) {
+function reportMakerButton(page, patientId, data, readRecords, reload, history, current, visitChanged, denied) {
   const kind = "pharmacy.visit_report";
   const opener = documentOpener(kind);
   const add = adder("＋ 訪問の報告書を作る", () => {
@@ -569,6 +569,18 @@ function reportMakerButton(patientId, data, readRecords, reload, history, curren
       }});
     return maker;
   }, false, "作成画面を閉じる");
+  if (opener) page.reportRecipient = async (target, active) => {
+    if (target.patient !== patientId || !current() || !active() || !add.area.isConnected) return;
+    // Pass the finding to a new maker before the record list returns. Reuse any retained input.
+    if (!add.area.firstChild) add.area.reveal();
+    const maker = add.area.firstChild;
+    const valid = () => current() && active() && maker === add.area.firstChild;
+    const entry = await maker?.recipientEntry?.(target, valid);
+    if (entry && valid()) {
+      if (add.area.hidden) add.area.reveal();
+      return entry;
+    }
+  };
   return [add.button, add.area];
 }
 
@@ -620,7 +632,7 @@ function pharmacyReports(patientId, current, readRecords, readPart = api, visitC
     };
     const history = reportHistory(patientId, data, opened, reload, current, denied);
     documentsReady = history.ready;
-    const start = canDraftClinical() ? reportMakerButton(patientId, data, readRecords, reload, history, current, visitChanged, denied) :
+    const start = canDraftClinical() ? reportMakerButton(page, patientId, data, readRecords, reload, history, current, visitChanged, denied) :
       el("p", canWriteNonclinical() ? "報告の下書きを作るには、常駐モードでログインしてください。保存済みの報告書はここで確認できます。" :
         "閲覧のみです。保存済みの報告書を確認できます。", "hc-quiet");
     if (lead.childElementCount) page.append(lead);

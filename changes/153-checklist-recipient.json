@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "報告書の点検から同じ訪問の宛先欄を開けるように修正",
+  "summary": "主治医またはケアマネジャーあての確定した報告が見つからないとき、点検結果からその訪問の宛先欄を開けます。移動だけでは宛先の選択は変わらず、下書きの作成や出力も行いません。",
+  "upgrade": "追加操作は不要です。新しい様式で報告書の下書きを作れる場合に使えます。点検表の承認条件や既定の設定は変わりません。",
+  "details": [
+    "患者、訪問番号と訪問の作成時刻を照合し、該当する確定記録と宛先をそれぞれ1件に絞れる場合だけ移動します。",
+    "別の訪問の入力が残っているときは切り替えません。複数の宛先が不足していても、点検の回答は承認済みの行ごとに1つです。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_checklist_rules.py",
+    "mcs/views/local_chat/document_review.js",
+    "mcs/views/local_chat/pharmacy_documents.js",
+    "mcs/views/local_chat/pharmacy_reports.js",
+    "tests/homecare/test_pharmacy_checklist_rules.py",
+    "tests/views/local_chat_dom/suites/document_review.js"
+  ]
+}

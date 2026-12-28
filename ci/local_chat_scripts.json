@@ -6033,6 +6033,7 @@
     ],
     "document_paper.js": [
      "documentFinal",
+     "documentKinds",
      "documentPaperTitle",
      "documentRecipientText",
      "documentValueText"
@@ -10125,6 +10126,7 @@
     "visitReportForm",
     "visitReportKeptProblem",
     "visitReportMaker",
+    "visitReportMatch",
     "visitReportMissingFinding",
     "visitReportOpenVisit",
     "visitReportPeriod",
@@ -10133,6 +10135,7 @@
     "visitReportPrescriptions",
     "visitReportProblem",
     "visitReportRecipient",
+    "visitReportRecipientLinks",
     "visitReportResultProblem",
     "visitReportResults",
     "visitReportSource",
@@ -10145,7 +10148,8 @@
      "kv",
      "postTime",
      "readProblem",
-     "sectionRuntime"
+     "sectionRuntime",
+     "watchActionFocus"
     ],
     "homecare_registry.js": [
      "HC_ERRORS",
@@ -10164,6 +10168,7 @@
      "sameReader",
      "scopeAllowsPatient",
      "scopeAllowsProject",
+     "scopeLeavePending",
      "scopeRequest",
      "setScreen",
      "shiftDay",
@@ -10187,6 +10192,7 @@
      "field",
      "formProblems",
      "guardForm",
+     "hasEditors",
      "leaveEditors",
      "recordControlId",
      "trackEditor"
@@ -10216,6 +10222,9 @@
     ],
     "document_review.js": [
      "documentReview"
+    ],
+    "patient_documents.js": [
+     "documentOpener"
     ],
     "pharmacy_parts.js": [
      "isDayValue",

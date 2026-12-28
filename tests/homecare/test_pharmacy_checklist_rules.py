@@ -15,8 +15,8 @@ def db(monkeypatch):
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     conn.executescript("""
-        CREATE TABLE visits(visit_id,patient_id,visit_date,kind);
-        INSERT INTO visits VALUES(1,10,'2026-05-02','pharmacy.transition_initial'),(2,10,'2026-05-03','pharmacy.home_visit');
+        CREATE TABLE visits(visit_id,patient_id,visit_date,kind,created_at);
+        INSERT INTO visits VALUES(1,10,'2026-05-02','pharmacy.transition_initial',123.25),(2,10,'2026-05-03','pharmacy.home_visit',124);
         ALTER TABLE visits ADD COLUMN request_on;
         ALTER TABLE visits ADD COLUMN request_note;
         CREATE TABLE documents(document_id,visit_id,patient_id,kind,status,confirmed_version,recipient_relation);
@@ -39,14 +39,27 @@ def db(monkeypatch):
 def test_each_missing_recipient_and_both_formats(db):
     issue, = rules.review(db, 1).issues
     assert issue.row == "M8" and "医師" in issue.found and "ケアマネジャー" in issue.found
+    assert issue.item == "recipient" and issue.missing_recipients == ("physician", "caremanager")
+    assert issue.visit_created_at == 123.25
+    review = {"issues": [asdict(issue)], "table": 5, "digest": "a" * 64}
+    receipt = document_review.receipt(review, review["digest"], {"rows": {"M8": "proceed"}})
+    assert receipt["rows"] == {"M8": "proceed"} and receipt["n"] == {"required": 1}
     db.execute("INSERT INTO pharmacy_reports VALUES(5,10,'confirmed','physician')")
     issue, = rules.review(db, 1).issues
     assert "医師" not in issue.found and "ケアマネジャー" in issue.found
+    assert issue.missing_recipients == ("caremanager",)
     db.execute("INSERT INTO documents VALUES(8,1,10,'pharmacy.visit_report','confirmed',1,'caremanager')")
     assert rules.review(db, 1).issues
     db.execute("INSERT INTO document_versions VALUES(8,1)")
     assert not rules.review(db, 1).issues
     assert rules.review(db, 2).notices
+
+
+def test_only_the_missing_role_links_to_this_visit(db):
+    db.execute("INSERT INTO pharmacy_reports VALUES(5,10,'confirmed','caremanager'),(6,10,'confirmed','physician')")
+    issue, = rules.review(db, 1).issues
+    assert issue.missing_recipients == ("physician",)
+    assert issue.visit_created_at == 123.25
 
 
 @pytest.mark.parametrize("state", ["draft", "discarded"])
@@ -89,6 +102,7 @@ def test_approved_request_rule_and_manual_checks_are_distinct_and_limited_to_out
     assert missing.item == "request_on" and "依頼の日・依頼の内容" in missing.found
     assert missing.missing_items == ("request_on", "request_note")
     assert requested.row == "Q1" and "薬剤師が確認" in requested.found
+    assert "missing_recipients" not in asdict(requested) and "missing_recipients" not in asdict(missing)
     # 不足が2欄でも、回答と出力記録は承認した行ごとに1つ。
     review = {"issues": [asdict(issue) for issue in checked.issues], "table": checked.version,
               "checklist_rows": checked.editions, "digest": "a" * 64}

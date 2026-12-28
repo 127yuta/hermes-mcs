@@ -23,6 +23,13 @@ class _RequestIssue(Issue):
     missing_items: tuple[str, ...]
 
 
+@dataclass(frozen=True, kw_only=True)
+class _RecipientIssue(Issue):
+    """点検した訪問と宛先の区分を示す。個々の提供先は選ばない。"""
+    missing_recipients: tuple[str, ...]
+    visit_created_at: float
+
+
 def confirmed_recipients(db, visit_id, *, allowed=None):
     """訂正中は直前の確定版が残る。提供した事実はここでは扱わない。"""
     visit_id = record_id(visit_id)
@@ -43,7 +50,8 @@ def review(db, visit_id, *, allowed=None):
     """読取りまたは出力と同じスナップショットで呼ぶ。"""
     visit_id = record_id(visit_id)
     links.require_row_patient_scope(db, "visits", "visit_id", visit_id, allowed)
-    visit = db.execute("SELECT patient_id,visit_date,kind,request_on,request_note FROM visits WHERE visit_id=?", (visit_id,)).fetchone()
+    visit = db.execute("SELECT patient_id,visit_date,kind,request_on,request_note,created_at "
+                       "FROM visits WHERE visit_id=?", (visit_id,)).fetchone()
     if not visit:
         raise ValueError("not_found")
     version = db.execute("SELECT COALESCE(MAX(decision_id),0) FROM pharmacy_checklist_decisions").fetchone()[0]
@@ -72,10 +80,13 @@ def review(db, visit_id, *, allowed=None):
         else:
             if confirmed is None:
                 confirmed = confirmed_recipients(db, visit_id, allowed=allowed)
-            absent = [RECIPIENTS[relation] for relation in row.relations if relation not in confirmed]
+            absent = tuple(relation for relation in row.relations if relation not in confirmed)
             if not absent:
                 continue
-            message = "・".join(absent) + "あての確定した報告の記録が見つかりません。"
+            message = "・".join(RECIPIENTS[key] for key in absent) + "あての確定した報告の記録が見つかりません。"
+            issues.append(_RecipientIssue("required", "recipient", 0, 0, message, row.item, row.code, row.choices,
+                                          missing_recipients=absent, visit_created_at=visit["created_at"]))
+            continue
         issues.append(Issue("required", "", 0, 0, message, row.item, row.code, row.choices))
     notices = () if issues else ("報告の点検表で適用した項目の指摘は0件です。",)
     return Review(tuple(issues), notices, version, tuple((row.code, row.edition) for row in selection.rows))

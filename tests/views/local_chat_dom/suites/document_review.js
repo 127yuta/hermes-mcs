@@ -64,6 +64,178 @@ async function withChecks(test) {
   }
 }
 
+const careLink = "ケアマネジャーの宛先欄へ", doctorLink = "主治医の宛先欄へ";
+async function withMissingRecipient(test, {readOnly = false, open = true} = {}) {
+  await withChecks(async h => {
+    const hc = vm.runInContext("hc", sandbox), kind = "pharmacy.visit_report";
+    const was = {staff: hc.staff, readOnly: hc.readOnly, editorDrafts: hc.editorDrafts};
+    const visit = {patient_id: 3, visit_id: 40, visit_date: "2026-06-10", visit_created_at: 123.25,
+      visit_status: "done", record_id: 70, status: "confirmed", version: 3, visit_version: 5};
+    const other = {...visit, visit_id: 41, visit_created_at: 113.125, record_id: 71};
+    const record = {...version(12), kind, visit_id: visit.visit_id};
+    const current = () => true;
+    current.workTarget = {patient: 3, visit: 41, created: other.visit_created_at, section: "reports", current};
+    Object.assign(h, {current, hc, record, reads: [], records: [other, visit],
+      issue: {...row, row: "M8", item: "recipient", visit_created_at: visit.visit_created_at, missing_recipients: ["caremanager"]},
+      recipients: [{relation: "physician", organization_id: 5, organization: "合成医院", selected: true},
+        {relation: "caremanager", organization_id: 6, organization: "合成居宅", selected: false}]});
+    h.read = () => check(h.issue);
+    const api = sandbox.api;
+    sandbox.api = async (path, params) => {
+      if (path === "hc/documents") return {documents: []};
+      if (path === "hc/organizations") return {items: []};
+      if (path === "hc/document-version") return {record};
+      if (path !== "hc/pharmacy/visit-report-materials") return api(path, params);
+      h.reads.push(params.record_id);
+      await h.pending;
+      const chosen = h.records.find(r => r.record_id === params.record_id);
+      return {record: chosen, visit: {visit_id: chosen.visit_id, visit_date: chosen.visit_date,
+        kind: "pharmacy.transition_initial", version: 5, created_at: chosen.visit_created_at, status: "done"},
+        recipients: h.recipients, blockers: [], prescriptions: {items: []}};
+    };
+    try {
+      hc.readOnly = readOnly;
+      hc.editorDrafts = false;
+      hc.staff = [{staff_id: 1, active: true, qualifications: ["pharmacy.pharmacist"]}];
+      hc.meta = {...hc.meta, documents: {[kind]: [1]}, open_documents: open ? [kind] : [],
+        write_level: readOnly ? "read_only" : "clinical_confirm", visit_kinds: {"pharmacy.transition_initial": "在宅移行の初期"}};
+      const {node} = sandbox.pharmacyReports(3, current, async () => {
+        await h.recordRead;
+        return {records: h.records};
+      }, async () => ({reports: []}));
+      h.host.append(node);
+      await node.registerReady;
+      h.page = node.querySelector(".report-workspace");
+      h.draw = async overrides => {
+        h.panel?.remove();
+        h.panel = sandbox.documentPrint({...record, ...overrides});
+        h.page.append(h.panel);
+        await tick();
+      };
+      h.jump = (label = careLink) => {
+        const link = button(h.panel, label);
+        link.focus();
+        return link.onclick();
+      };
+      await h.draw();
+      await test(h);
+      assert.equal(current.workTarget.visit, 41, "only a successful preparation can change the chart selection");
+      assert.deepEqual(h.posts, []);
+      assert.deepEqual(h.printed, []);
+    } finally {
+      for (const control of sandbox.editingControls(h.host)) sandbox.trackEditor(control, false);
+      Object.assign(hc, was);
+    }
+  });
+}
+
+async function checkMissingReportRecipients() {
+  await withMissingRecipient(async h => {
+    assert.deepEqual(h.reads, []);
+    assert.ok(!button(h.panel, doctorLink));
+    await h.jump();
+    const [doctor, care] = h.page.querySelectorAll('[name="recipient"]');
+    assert.equal(document.activeElement, care);
+    assert.equal(care.value, "caremanager");
+    assert.equal(h.page.querySelector('[name="record_id"]').value, "70");
+    assert.deepEqual([doctor.checked, care.checked], [true, false]);
+    const text = h.page.querySelector('[name="key_message"]');
+    text.value = "入力途中の合成の文";
+    text.dispatchEvent({type: "input", bubbles: true});
+    button(h.page, "＋ 訪問の報告書を作る").click();
+    h.issue.missing_recipients = ["physician", "caremanager", "constructor"];
+    await h.draw();
+    assert.equal(h.panel.querySelector(".document-check").querySelectorAll("button").length, 2);
+    await h.jump(doctorLink);
+    assert.equal(document.activeElement, doctor);
+    assert.equal(h.page.querySelector('[name="key_message"]').value, text.value);
+    assert.deepEqual(h.reads, [70]);
+    const review = vm.runInContext("documentReview", sandbox);
+    const request = review.withChecks(h.record, h.read(), {body: {}, review: {controls: []}});
+    const controls = document.createElement("div");
+    controls.append(...request.review.controls);
+    assert.equal(controls.querySelectorAll("select").length, 1);
+    assert.ok(!button(controls, careLink));
+  });
+  await withMissingRecipient(async h => {
+    let release;
+    h.recordRead = new Promise(resolve => {release = resolve;});
+    button(h.page, "＋ 訪問の報告書を作る").click();
+    const moving = h.jump();
+    release();
+    await moving;
+    assert.deepEqual(h.reads, [70]);
+    assert.equal(document.activeElement.value, "caremanager");
+    assert.equal(h.page.querySelector('[name="record_id"]').value, "70");
+  });
+  await withMissingRecipient(async h => {
+    button(h.page, "＋ 訪問の報告書を作る").click();
+    await tick();
+    const key = h.page.querySelector('[name="key_message"]');
+    key.value = "別の訪問で入力中";
+    key.dispatchEvent({type: "input", bubbles: true});
+    await h.jump();
+    assert.deepEqual(h.reads, [71]);
+    assert.equal(h.page.querySelector('[name="key_message"]'), key);
+    assert.equal(key.value, "別の訪問で入力中");
+    assert.match(content(h.panel), /宛先欄を開けません/);
+    key.value = "";
+    key.dispatchEvent({type: "input", bubbles: true});
+    await h.jump();
+    assert.deepEqual(h.reads, [71, 70]);
+    assert.equal(document.activeElement.value, "caremanager");
+  });
+}
+
+async function checkMissingReportRecipientGuards() {
+  await withMissingRecipient(async h => {
+    h.recipients[1].document = {document_id: 20, remove_references_first: true};
+    await h.jump();
+    assert.equal(document.activeElement, h.page.querySelectorAll(".visit-report-recipient")[1]);
+    assert.match(content(document.activeElement), /前の担当者/);
+  });
+  await withMissingRecipient(async h => {
+    for (const invalid of [{current: false}, {visit_created_at: 200}, {visit_id: null}, {patient_id: 4}]) {
+      await h.draw(invalid);
+      assert.ok(!button(h.panel, careLink));
+    }
+    assert.deepEqual(h.reads, []);
+  });
+  for (const options of [{readOnly: true}, {open: false}]) await withMissingRecipient(async h => {
+    assert.ok(!button(h.panel, careLink));
+    assert.deepEqual(h.reads, []);
+  }, options);
+  for (const setup of [
+    h => {h.records[1].patient_id = 4;},
+    h => {h.records[1].visit_created_at++;},
+    h => {h.records[1].visit_status = "cancelled";},
+    h => h.records.push({...h.records[1], record_id: 72}),
+    h => h.recipients.pop(),
+    h => h.recipients.push({...h.recipients[1], organization_id: 7}),
+  ]) await withMissingRecipient(async h => {
+    setup(h);
+    await h.jump();
+    assert.equal(document.activeElement, button(h.panel, careLink));
+    assert.match(content(h.panel), /宛先欄を開けません/);
+    assert.ok(!h.reads.includes(71));
+  });
+  for (const invalidate of [h => {h.hc.patient = 4;}, h => {h.hc.actor = 2;},
+    h => {h.hc.meta.write_level = "read_only";}, h => button(h.panel, "印刷内容を確認").focus()]) {
+    await withMissingRecipient(async h => {
+      let release;
+      h.pending = new Promise(resolve => {release = resolve;});
+      const moving = h.jump();
+      await tick();
+      assert.deepEqual(h.reads, [70]);
+      invalidate(h);
+      const active = document.activeElement;
+      release();
+      await moving;
+      assert.equal(document.activeElement, active);
+    });
+  }
+}
+
 async function checkDocumentReviewAnswers() {
   await withChecks(async h => {
     h.read = () => check(amount, {...amount, found: "7日分"}, {...row, item: "memo"});
@@ -427,6 +599,8 @@ async function checkUnjudgedVisitReportAndViewerLink() {
 module.exports = [
   collected("1417 checkDraftReviewGuidance", checkDraftReviewGuidance),
   collected("1417 checkMissingReportFields", checkMissingReportFields),
+  whenPharmacy(collected("1417 checkMissingReportRecipients", checkMissingReportRecipients)),
+  whenPharmacy(collected("1417 checkMissingReportRecipientGuards", checkMissingReportRecipientGuards)),
   ...[checkDocumentReviewAnswers, checkDocumentReviewRetryAndConflict,
     checkBundleNamesExcludedDocuments, checkOutputReceiptAndRetry, checkDraftPosition, checkScheduleBeforeIssue,
     checkRecipientOutputPrecheckFlow, checkDailyVisitsPrecheckFlow]

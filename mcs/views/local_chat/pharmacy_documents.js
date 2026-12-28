@@ -185,7 +185,7 @@ function visitReportMissingFinding(record) {
 
 const VISIT_REPORT_RELATIONS = {physician: "主治医", caremanager: "ケアマネジャー"};
 documentKinds["pharmacy.visit_report"] = {
-  workspace: {label: "報告書を開く", open: openVisitReportPage},
+  workspace: {label: "報告書を開く", open: openVisitReportPage, recipientLinks: visitReportRecipientLinks},
   relations: VISIT_REPORT_RELATIONS,
   history: visitReportCopies,
   missingRule: visitReportMissingFinding,
@@ -676,7 +676,67 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged, o
   // them must not reach this form and send prepare again, and their input must not count as this form's.
   const part = el("div", null, "visit-report-make", preview?.node || form, result);
   part.focusEntry = () => (firstProblem || available[0]?.box || recipients[0]?.open || key).focus();
+  part.recipientEntry = target => {
+    if (finished || form.inert || !permit() || patientId !== target.patient || visit.status === "cancelled" ||
+        visit.visit_id !== target.visit || visit.created_at !== target.created ||
+        (visit.patient_id != null && visit.patient_id !== patientId) ||
+        (materials.record.visit_id != null && materials.record.visit_id !== target.visit)) return;
+    const matches = recipients.filter(row => row.entry.relation === target.relation);
+    if (matches.length !== 1) return;
+    const [row] = matches;
+    if (!Number.isSafeInteger(row.entry.organization_id) || row.entry.organization_id < 1) return;
+    if (!row.box.disabled) return row.box;
+    // The only button on a blocked row opens the former recipient's draft.
+    row.item.tabIndex = -1;
+    return row.item;
+  };
   return part;
+}
+
+// A checklist row names a role, not an organization. Never check a box or infer a recipient from the text.
+function visitReportRecipientLinks(panel, record, issue) {
+  if (issue.item !== "recipient" || !Array.isArray(issue.missing_recipients)) return;
+  const page = panel.closest(".report-workspace");
+  const {patient_id: patient, visit_id: visit} = record, created = issue.visit_created_at;
+  const opener = documentOpener(record.kind);
+  if (!page?.reportRecipient || !opener || !hc.actor || record.current === false ||
+      !Number.isSafeInteger(patient) || patient < 1 || !Number.isSafeInteger(visit) || visit < 1 ||
+      !Number.isFinite(created) || (record.visit_created_at != null && record.visit_created_at !== created)) return;
+  const shown = documentIntent(patient);
+  const allowed = () => shown.sameScreen() && canDraftClinical() && documentOpener(record.kind) === opener;
+  if (!allowed()) return;
+  const notice = el("p", "", "hc-caution", {role: "status", hidden: true});
+  const links = el("div", null, "output-filters");
+  for (const relation of new Set(issue.missing_recipients)) {
+    if (typeof relation !== "string" || !Object.hasOwn(VISIT_REPORT_RELATIONS, relation)) continue;
+    const button = el("button", VISIT_REPORT_RELATIONS[relation] + "の宛先欄へ", "text-button", {type: "button"});
+    button.onclick = async () => {
+      const intent = documentIntent(patient);
+      let cancelled = false;
+      const current = () => !cancelled && button.isConnected && page.contains(button) && allowed() && intent();
+      if (!current() || scopeLeavePending(page) || links.getAttribute("aria-busy")) return;
+      notice.hidden = true;
+      const follow = watchActionFocus(document.activeElement, {reading: true, owner: button, onCancel: () => {cancelled = true;}});
+      links.setAttribute("aria-busy", "true");
+      let entry, keepFocus;
+      try {
+        entry = await page.reportRecipient({patient, visit, created, relation}, current);
+      } finally {
+        links.removeAttribute("aria-busy");
+        keepFocus = follow();
+      }
+      if (!keepFocus || !current()) return;
+      if (!entry?.isConnected) {
+        notice.textContent = "宛先欄を開けません。作成中の入力、訪問記録、患者の関係機関を確認してください。";
+        notice.hidden = false;
+        return;
+      }
+      entry.focus({preventScroll: true});
+      entry.scrollIntoView({block: "center"});
+    };
+    links.append(button);
+  }
+  if (links.childElementCount) return el("div", null, "", links, notice);
 }
 
 function openVisitReportPage(patientId, visitId, item, back) {
@@ -690,7 +750,13 @@ function openVisitReportPage(patientId, visitId, item, back) {
     {caption: "この訪問の報告書", openDocument: true, workTarget: target});
 }
 
-// Both storage formats use this selector. A named visit must never fall through to the newest record.
+// A named visit must never fall through to the newest record, even on the same day.
+function visitReportMatch(records, target) {
+  const matches = records.filter(row => row.visit_id === target.visit);
+  if (matches.length === 1 && matches[0].visit_status !== "cancelled" && pharmacyMatchesVisit(target, matches[0])) return matches[0];
+}
+
+// Both storage formats use this selector.
 function visitReportSource(records, target) {
   const node = field(["record_id", "確定した訪問記録", "select", {}], "", "pharmacy-report");
   const visit = {node, input: node.querySelector("select")};
@@ -698,9 +764,7 @@ function visitReportSource(records, target) {
     visit.input.append(el("option", `${visitWhen(record)} ・ 訪問番号 ${record.visit_id} ・ 記録ID ${record.record_id}`,
       "", {value: String(record.record_id)}));
   }
-  const matched = target?.visit ? records.filter(row => row.visit_id === target.visit) : null;
-  const row = matched ? matched.length === 1 && matched[0].visit_status !== "cancelled" &&
-    pharmacyMatchesVisit(target, matched[0]) && matched[0] : records[0];
+  const row = target?.visit ? visitReportMatch(records, target) : records[0];
   visit.input.value = row ? String(row.record_id) : "";
   return {...visit, row};
 }
@@ -791,6 +855,11 @@ function visitReportMaker({patientId, visitId = null, target = null, readRecords
     if (notice || wantFocus) form.focusEntry();
     wantFocus = false;
   }
+  function switchRecord(select, next) {
+    chosenId = next;
+    select.value = String(next);
+    return readMaterials();
+  }
   async function readRecords({previous, notice, kept} = {}) {
     const retry = () => readRecords({previous, notice, kept});
     const {current, active, signal} = beginRead(retry);
@@ -849,21 +918,38 @@ function visitReportMaker({patientId, visitId = null, target = null, readRecords
           chosenId = next;
           return readMaterials({notice, kept});
         }
-        await leaveEditors(area, () => {chosenId = next; readMaterials();},
+        await leaveEditors(area, () => {switchRecord(select, next);},
           {current: () => select.isConnected && permit() && Number(select.value) === next}).catch(fail);
         select.value = chosenId == null ? "" : String(chosenId);
       };
       picker.replaceChildren(source.node);
     }
     if (reselect) select.focus();
-    else readMaterials({notice, kept});
+    else return readMaterials({notice, kept});
   }
   // Opening moves focus to the first control; while the materials are still read, it moves once they are drawn.
   box.focusEntry = () => {
     const entry = picker.querySelector("select") || area.querySelector("form")?.querySelector("select, input, textarea");
     if (entry) entry.focus(); else wantFocus = true;
   };
-  readRecords();
+  const ready = readRecords();
+  box.recipientEntry = async (destination, current) => {
+    // A finding can overtake the normal open while its record list is still pending.
+    wantFocus = false;
+    if (!records.length) target = destination;
+    await ready;
+    const valid = () => box.isConnected && current() && permit() && !scopeLeavePending(box);
+    if (!valid()) return;
+    const row = visitReportMatch(records, destination);
+    if (!row) return;
+    if (row.record_id !== chosenId) {
+      // Never discard another visit's input, pending save or result just to follow a finding.
+      const select = picker.querySelector("select");
+      if (!select || !chosenId || hasEditors(area) || area.querySelector(".visit-report-outcome")?.childElementCount) return;
+      await switchRecord(select, row.record_id);
+    }
+    if (valid() && chosenId === row.record_id) return area.querySelector(".visit-report-make")?.recipientEntry(destination);
+  };
   return box;
 }
 // What changed in how the medicine is prepared since the previous visit: read here, written by the pharmacist into the

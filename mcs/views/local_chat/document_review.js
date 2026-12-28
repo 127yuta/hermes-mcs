@@ -76,8 +76,8 @@ const documentReview = (() => {
     return panel;
   }
 
-  function details(version, result, answers = null) {
-    return [...findings(version, result, answers), ...notes(result)];
+  function details(version, result, answers = null, panel = null) {
+    return [...findings(version, result, answers, panel), ...notes(result)];
   }
 
   function notes(result) {
@@ -86,7 +86,7 @@ const documentReview = (() => {
     return nodes;
   }
 
-  function findings(version, result, answers = null) {
+  function findings(version, result, answers = null, panel = null) {
     const nodes = [];
     for (const [kind, label] of Object.entries(labels)) {
       const issues = result.issues.filter(issue => issue.kind === kind);
@@ -106,7 +106,10 @@ const documentReview = (() => {
             answers.push({input: select, row: issue.row});
           } else {
             group.append(el("p", issue.against, "hc-quiet"));
-            if (documentFinal(version)) for (const field of fields) {
+            if (!documentFinal(version)) continue;
+            const links = panel && documentKinds[version.kind]?.workspace?.recipientLinks?.(panel, version, issue);
+            if (links) group.append(links);
+            for (const field of fields) {
               group.append(el("details", null, "output-breakdown", el("summary", "確定版の「" + field.label + "」を見る"),
                 el("p", documentValueText(field, version.values?.[field.item], version), "document-value")));
             }
@@ -147,7 +150,7 @@ const documentReview = (() => {
         const result = await readCheck(version);
         if (same()) checkSource(result, onReadError);
         if (!current() || !active()) return null;
-        const nodes = details(version, result);
+        const nodes = details(version, result, null, panel);
         if (result.issues.length) nodes.unshift(el("h5", `確定 第${version.confirmed_version}版を確かめてください`));
         panel.replaceChildren(...nodes, ...sources(version, current));
         return result;
