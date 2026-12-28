@@ -659,6 +659,8 @@ async function checkSavedCorrectionsAreListed() {
     assert.deepEqual(words("transcript-focus"), ["20錠"]);
     assert.equal(await at(8, 10), true);
     assert.deepEqual(words("transcript-focus"), ["湿布"]);
+    assert.equal(await open({audio_id: 5, version: 2, segment: 1, start: 9, end: 11, confirmed: true}), true);
+    assert.deepEqual(words("transcript-focus"), ["湿布"], "a place in the confirmed text is not moved again");
     assert.equal(await at(null, null), true);
     assert.deepEqual(words("transcript-focus"), ["𠮷合成薬を20錠と湿布"]);
     box.remove();

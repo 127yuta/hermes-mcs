@@ -692,8 +692,10 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
   );
   panel.append(addDetails);
 
+  // Notes typed but not recorded yet, kept when the list is drawn again.
+  const noteDrafts = new Map();
   let loading = false;
-  async function load() {
+  async function load(done = "") {
     if (!guard() || loading) return;
     loading = true;
     status.className = "hc-quiet";
@@ -704,12 +706,13 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
       const data = await api("hc/pharmacy/transcript-followup", params);
       if (!guard()) return;
       render(data);
-      status.textContent = "";
+      status.textContent = done;
+      if (done) status.focus();
     } catch {
       if (guard()) {
         status.className = "state-note";
-        status.replaceChildren("次回確認の質問を読み込めませんでした。",
-          el("button", "もう一度読み込む", "button", {type: "button", onclick: load}));
+        status.replaceChildren(done + "次回確認の質問を読み込めませんでした。",
+          el("button", "もう一度読み込む", "button", {type: "button", onclick: () => load()}));
       }
     } finally {
       loading = false;
@@ -748,8 +751,9 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
         section.append(candBox);
       }
       const noteCtrl = followupInput("確認結果メモ（任意）", "resolution_note", {
-        maxLength: 200, value: item.resolution_note || "",
+        maxLength: 200, value: noteDrafts.get(item.question_id) ?? item.resolution_note ?? "",
       });
+      noteCtrl.input.oninput = () => noteDrafts.set(item.question_id, noteCtrl.input.value);
       const rowStatus = el("p", "", "hc-quiet", {role: "status"});
       const answeredBtn = el("button", "回答済みを記録", "button button-primary", {type: "button"});
       const partialBtn = el("button", "一部回答を記録", "button", {type: "button"});
@@ -782,8 +786,11 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
             operation_id: followupOperationId("qstate"),
           }, {quiet: true});
           if (!guard()) return;
-          rowStatus.textContent = `${TRANSCRIPT_FOLLOWUP_QUESTION_STATES[nextState]}として記録しました。`;
+          const done = `${TRANSCRIPT_FOLLOWUP_QUESTION_STATES[nextState]}として記録しました。`;
+          rowStatus.textContent = done;
+          noteDrafts.delete(item.question_id);
           onSaved?.(res?.record || res);
+          await load(done);
         } catch (error) {
           if (guard()) {
             rowStatus.textContent = "記録できませんでした。" + (error?.message || "");
@@ -808,5 +815,5 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
   }
 
   load();
-  return {panel, reload: load};
+  return {panel, reload: () => load()};
 }

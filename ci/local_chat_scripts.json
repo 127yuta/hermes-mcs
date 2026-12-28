@@ -4543,7 +4543,8 @@
      "preserveEditors",
      "recordForm",
      "recordWrite",
-     "staffLabel"
+     "staffLabel",
+     "trackEditor"
     ],
     "clinical.js": [
      "allergyNotice"

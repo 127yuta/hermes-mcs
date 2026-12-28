@@ -190,9 +190,10 @@ async function withSummaryCard(first, check, {record = {}} = {}) {
     const reads = [], posts = [], state = {summary: {...SUMMARY, ...first}, run: null, start: {state: "running", run: "r1"}, error: null, recorded: true};
     let card = null, form = null;
     timers.length = 0;
-    sandbox.api = async route => {
+    sandbox.api = async (route, query) => {
       reads.push(route);
       if (state.error) throw state.error;
+      if (route === "hc/audio-recordings" && state.older && !query.offset) return {items: [{audio_id: 8, meeting_id: 5}], more: true};
       if (route === "hc/audio-recordings") return {items: state.recorded ? [{audio_id: 9, meeting_id: 4}] : []};
       if (route === "hc/audio-recording") return {recording: {audio_id: 9, meeting_id: 4, version: 1}, summary: state.summary};
       if (route === "hc/inference-run") return state.run;
@@ -238,6 +239,89 @@ async function offersASummaryOnlyWhenItCanStart() {
     await card.refresh();
     assert.equal(summaryStart(card), null);
     assert.ok(button(card, "要約の状態を更新"));
+  });
+}
+
+async function findsAnOlderConference() {
+  await withSummaryCard({}, async ({card, state, reads}) => {
+    state.older = true;
+    reads.length = 0;
+    await card.refresh();
+    assert.ok(summaryStart(card), "the recording is on the second page");
+    assert.equal(reads.filter(route => route === "hc/audio-recordings").length, 2);
+  });
+}
+
+async function keepsParticipantRoles() {
+  const roundTrip = text => sandbox.formatMeetingParticipants(sandbox.parseMeetingParticipants(text));
+  const entries = [{role: "家族", name: ""}, {role: "", name: "合成 花子"}, {role: "主治医", name: "合成 医師"}];
+  const text = sandbox.formatMeetingParticipants(entries);
+  assert.equal(text, "家族：\n合成 花子\n主治医：合成 医師");
+  assert.deepEqual(JSON.parse(JSON.stringify(sandbox.parseMeetingParticipants(text))), entries);
+  assert.equal(roundTrip(text), text);
+}
+
+async function savesWithTheNewestVersion() {
+  const versions = [];
+  await withMeetings(null, async open => {
+    const {form, field} = await open(meeting({kind: "core.care_team_meeting"}));
+    const answer = sandbox.hcPost;
+    sandbox.hcPost = async (op, body) => {versions.push(body.expected_version); return answer(op, body);};
+    // The form stays on the page when the reading after a save fails.
+    for (const text of ["合成の1回目", "合成の2回目"]) {
+      field("note").value = text;
+      field("note").dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+    }
+    assert.deepEqual(versions, [2, 9]);
+  });
+}
+
+async function keepsUnsavedParticipants() {
+  await withMeetings(null, async () => {
+    const review = sandbox.reviewAction, posts = [];
+    let entry = null;
+    sandbox.hcPost = async (op, body) => {
+      posts.push({op, body});
+      return {record: {...meeting({kind: "core.regular"}), version: 3, ...body.values}};
+    };
+    vm.runInContext("hc", sandbox).meta.meeting_kinds["core.regular"] = "合成の定例会議";
+    try {
+      entry = sandbox.meetingEntry({patient_id: 1, name: "合成 太郎"}, meeting({kind: "core.regular"}), () => {});
+      document.body.append(entry);
+      await button(entry, "カンファレンスを始める（録音・入力）").onclick();
+      await settle();
+      const run = entry.querySelector(".meeting-run"), name = () => run.querySelector(".meeting-participant-row").querySelectorAll("input")[1];
+      const type = value => {name().value = value; name().oninput();};
+      type("合成 長男");
+      button(run, "参加者を登録").onclick();
+      assert.equal(name().value, "合成 長男", "asking for the open form again keeps the input");
+      // Leaving asks first, and refusing keeps the input.
+      sandbox.reviewAction = async () => false;
+      await button(run, "後で入力する").onclick();
+      await settle();
+      assert.equal(name().value, "合成 長男");
+      assert.ok(sandbox.hasEditors(run));
+      sandbox.reviewAction = async () => true;
+      await button(run, "後で入力する").onclick();
+      await settle();
+      assert.equal(run.querySelector(".meeting-participants-setup"), null);
+      // Saving the record sends what is entered but not yet saved on its own.
+      button(run, "参加者を登録").onclick();
+      assert.equal(name().value, "");
+      type("合成 長女");
+      await run.querySelector("form").onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(posts.at(-1).op, "meeting.update");
+      assert.equal(posts.at(-1).body.values.participants_note, "合成 長女");
+    } finally {
+      sandbox.reviewAction = review;
+      entry?.querySelector(".meeting-audio")?.remove();
+      entry?.querySelector(".meeting-transcript")?.remove();
+      entry?.remove();
+      vm.runInContext("audioForget()", sandbox);
+    }
   });
 }
 
@@ -404,6 +488,10 @@ async function addsPointsToTheRecord() {
 
 module.exports = [
   collected("a conference summary is offered only when it can start, and says why not", offersASummaryOnlyWhenItCanStart),
+  collected("the summary finds a conference beyond the newest recordings", findsAnOlderConference),
+  collected("a participant's role without a name survives saving", keepsParticipantRoles),
+  collected("a second save of a meeting uses the version of the first", savesWithTheNewestVersion),
+  collected("participants being entered are not lost", keepsUnsavedParticipants),
   collected("a long conference summary shows its progress here and for a colleague's run", followsALongSummary),
   collected("the earlier points stay while a summary is made again or when that fails", keepsThePointsWhileRemaking),
   collected("a reworded point shows every source in full", showsEverySourceOfAPoint),

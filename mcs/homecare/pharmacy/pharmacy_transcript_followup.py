@@ -2431,7 +2431,7 @@ def save_next_question_tx(
             ).fetchone()
             if member is None:
                 raise ValueError("not_found")
-            member_op = f"{operation_id}:m{mid}"[:80]
+            member_op = payload_hash(["next_question_member", operation_id, mid])
             already_by_op = db.execute(
                 "SELECT question_id FROM pharmacy_transcript_next_questions WHERE operation_id=?",
                 (member_op,),

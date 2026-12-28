@@ -385,6 +385,9 @@ def test_db_rule_extraction_decisions_idempotency_and_freshness(tmp_path):
             assert first["idempotent_replay"] is False
             assert replay["idempotent_replay"] is True
             assert replay["record"]["decision_id"] == first["record"]["decision_id"]
+            text = db.execute("SELECT text FROM visit_transcript_segments WHERE audio_id=? AND n=?",
+                              (audio_id, q_cand["segment_n"])).fetchone()[0]
+            assert first["adjusted_quote"] == replay["adjusted_quote"] == text[0:15]
 
             with pytest.raises(homecare_store.Conflict, match="version_conflict"):
                 tc.decide_candidate_tx(
@@ -445,6 +448,7 @@ def test_db_rule_extraction_decisions_idempotency_and_freshness(tmp_path):
         assert [c["candidate_digest"] for c in after["candidates"]] == [q_cand["candidate_digest"]]
         assert after["candidates"][0]["adjusted_start"] == 0
         assert after["candidates"][0]["adjusted_end"] == 15
+        assert after["candidates"][0]["adjusted_quote"] == text[0:15]
     finally:
         db.close()
 

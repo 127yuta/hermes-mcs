@@ -167,6 +167,11 @@ def _record_transcript_provenance_tx(db, *, patient_id, visit_id, record_id, tar
     if positive(ref.get("inference_request")) and ref["inference_request"] not in req_ids:
         req_ids.insert(0, ref["inference_request"])
     inserted_entries = list(transcript_refs or ())
+    # 画面から届いた転記元は、この患者のこの訪問の録音だけを受け付ける。別の録音なら記録ごと保存しない。
+    for audio_id in {entry["audio_id"] for entry in inserted_entries if entry.get("audio_id") is not None}:
+        if db.execute("SELECT 1 FROM visit_audio WHERE audio_id=? AND patient_id=? AND visit_id=?",
+                      (audio_id, patient_id, visit_id)).fetchone() is None:
+            raise ValueError("not_found")
     # 会話推論由来・手動引用・既存由来台帳のいずれかがあるときだけ同一取引で由来を継承する。
     has_conv_req = any(
         (r := db.execute(

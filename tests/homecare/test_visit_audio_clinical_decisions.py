@@ -322,6 +322,50 @@ def test_va40_usage_context_and_idempotent_batch_save(tmp_path):
         db.close()
 
 
+def test_a_confirmed_speaker_is_offered_for_the_chosen_words(tmp_path):
+    import homecare_transcript_curation as curation
+
+    db = kit.connect(tmp_path / "homecare.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        visit = homecare_visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )
+        actor_ctx = {"staff_id": actor, "auth_method": "session"}
+        aid = _seed_transcript(db, actor, patient, visit["visit_id"], "朝は飲む。夜は忘れる。確認中。")
+        scope = {
+            "patient_id": patient, "visit_id": visit["visit_id"], "audio_id": aid, "transcript_version": 1,
+            "segment_n": 0, "actor_context": actor_ctx,
+        }
+        with homecare_store.transaction(db):
+            for version, (start, end, role) in enumerate(((0, 5, "patient"), (5, 11, "family"))):
+                curation.set_segment_speaker_tx(
+                    db, **scope, char_start=start, char_end=end, role=role, expected_version=version,
+                    operation_id=f"op-hint-speaker-{version}", actor=actor,
+                )
+
+        def offered(*ranges):
+            shown = tc.prepare_transcript_usage_context(
+                db, **scope, selections=[{"start": start, "end": end} for start, end in ranges], allowed=None,
+            )
+            return [item["speaker_hint"]["speaker"] for item in shown["items"]]
+
+        # 2人の発言、または話者を確認していない部分に掛かるときは不明のままにする。
+        assert offered((0, 5), (5, 11), (3, 8), (8, 15)) == ["patient", "family", "unknown", "unknown"]
+
+        # 訂正で文字数が変わっても、訂正後の位置から元の発言の話者を選ぶ。
+        with homecare_store.transaction(db):
+            curation.add_correction_tx(
+                db, **scope, char_start=0, char_end=1, action="correct", corrected_text="毎日の朝食後",
+                expected_version=0, operation_id="op-hint-correct-01", actor=actor,
+            )
+        assert offered((5, 10), (10, 16)) == ["patient", "family"]
+    finally:
+        db.close()
+
+
 def test_va41_conflicting_claims_parallel_and_withdrawal_hold(tmp_path):
     db = kit.connect(tmp_path / "homecare.db")
     try:
@@ -439,6 +483,7 @@ def test_va41_conflicting_claims_parallel_and_withdrawal_hold(tmp_path):
                 tc.record_claim_resolution_tx(
                     db, patient_id=patient, visit_id=visit["visit_id"], fact_ids=[f_patient, f_family],
                     decision="same_event", operation_id="op-va41-res-held-fail",
+                    supersedes=r2["resolution_id"], expected_version=2,
                     actor=actor, actor_context=actor_ctx, allowed=None,
                 )
 

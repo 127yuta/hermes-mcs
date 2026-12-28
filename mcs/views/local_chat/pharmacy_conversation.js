@@ -383,6 +383,7 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
               segment: ref?.segment_n ?? ref?.segment ?? 0,
               start: ref?.char_start ?? ref?.start,
               end: ref?.char_end ?? ref?.end,
+              confirmed: true, // candidates are found in the confirmed text
             }, () => current()),
             onNavigate: item => navigateCandidate(item, rec),
           },

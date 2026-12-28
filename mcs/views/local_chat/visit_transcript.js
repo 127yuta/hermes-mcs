@@ -189,8 +189,9 @@ function transcriptText(text, ranges) {
 
 // Marks and quotes count characters of the recognized text. On a corrected statement they move to the confirmed text:
 // a mark on replaced words is dropped, because it was made for the old words; a quote covers the whole replacement.
+// A quote that already counts the confirmed text says so (confirmed).
 function transcriptShownRange(range, segment) {
-  if (!segment.is_corrected) return range;
+  if (!segment.is_corrected || range.confirmed) return range;
   const parts = (segment.position_map || []).filter(part => part.raw_start < range.end && range.start < part.raw_end);
   if (!parts.length || (!range.focus && parts.some(part => part.kind === "corrected"))) return null;
   const first = parts[0], last = parts[parts.length - 1];
@@ -659,7 +660,7 @@ function createTranscript(target, patient, isMeeting) {
     const segment = item.items.find(entry => entry.n === ref.segment);
     if (!segment) return problem(TRANSCRIPT_CHANGED);
     const placed = Number.isInteger(ref.start) && Number.isInteger(ref.end) && ref.end > ref.start;
-    const li = drawSegment(item, segment, placed ? {start: ref.start, end: ref.end}
+    const li = drawSegment(item, segment, placed ? {start: ref.start, end: ref.end, confirmed: ref.confirmed}
       : {start: 0, end: Array.from(segment.text).length});
     if (back && back !== document.body) {
       li.append(el("button", "欄に戻る", "text-button", {type: "button", onclick: event => {

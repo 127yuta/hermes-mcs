@@ -205,6 +205,38 @@ async function individualDecisionsAndAdoptNavigation() {
   }
 }
 
+async function widenedRangeUsesTheServersQuote() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const navigated = [];
+  h.answers[READ_ROUTE] = samplePayload();
+  h.writes[WRITE_OP] = body => ({ok: true, data: {
+    record: {decision_id: 1, candidate_digest: body.candidate_digest, decision: body.decision,
+      adjusted_start: body.adjusted_start ?? null, adjusted_end: body.adjusted_end ?? null},
+    adjusted_quote: body.decision === "adjust_range" ? "広げた範囲の本文" : null,
+  }});
+  // The visit screen opens this panel without the statements.
+  const panel = sandbox.transcriptCandidatesPanel(1, {patient_id: 1, visit_id: 21, version: 1},
+    {audio_id: 7, transcript_version: 1}, {current: () => h.model.patient === 1, onNavigate: item => navigated.push(item)});
+  document.body.append(panel);
+  try {
+    panel.open = true;
+    await panel.ontoggle();
+    await settle();
+    const card = panel.querySelector(".card");
+    findButton(card, "範囲を修正").click();
+    card.querySelectorAll("input")[1].value = "30";
+    await findButton(card, "修正範囲を保存").onclick();
+    await settle();
+    assert.equal(card.querySelector(".hc-memo-old").textContent, "広げた範囲の本文");
+    await findButton(card, "採用して対応へ進む").onclick();
+    await settle();
+    assert.deepEqual([navigated[0].char_end, navigated[0].quote], [30, "広げた範囲の本文"]);
+  } finally {
+    panel.remove();
+    h.restore();
+  }
+}
+
 async function scopeChangeDiscardsLateResponse() {
   const h = rxWorkspaceHarness({pharmacist: true});
   const visit = {patient_id: 1, visit_id: 21, version: 1};
@@ -236,5 +268,6 @@ async function scopeChangeDiscardsLateResponse() {
 module.exports = [
   whenPharmacy(collected("1707 確認候補は閲覧だけで書込0・推論OFFでも規則候補と手動選択で完了でき手入力を保持する", viewOnlyNoWritesAndRuleFallback)),
   whenPharmacy(collected("1707 確認候補の保留・範囲修正・非採用と採用時の遷移を個別に記録する", individualDecisionsAndAdoptNavigation)),
+  whenPharmacy(collected("1707 広げた引用範囲は位置と本文がそろったまま採用される", widenedRangeUsesTheServersQuote)),
   whenPharmacy(collected("1707 患者切替後の遅着応答で旧候補を描画しない", scopeChangeDiscardsLateResponse)),
 ];

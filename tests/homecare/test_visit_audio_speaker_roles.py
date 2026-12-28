@@ -306,6 +306,44 @@ def test_priority_override_over_speaker_role_over_machine_and_clear(db):
     assert v4["speaker_role_versions"] == {"S1": 2, "S2": 1}
 
 
+def test_a_role_can_be_saved_after_the_speakers_were_separated_again(db):
+    db, actor, patient = _world(db)
+    visit_id = _new_visit(db, actor, patient)
+    now = 1000.0
+    audio_id = _recorded(db, actor, visit_id, statements=((0, 16000, "合成の発言"),), now=now)
+    ctx = _session(actor)
+
+    def separate(digest, at):
+        with transaction(db):
+            diarization.save_diarization_tx(
+                db, audio_id=audio_id, transcript_version=1, config_digest=digest * 64, state="ready",
+                spans=[{"segment_n": 0, "char_start": 0, "char_end": 5, "start_sample": 0, "end_sample": 16000,
+                        "speaker_label": "S1", "kind": "single"}],
+                actor=actor, registry=REGISTRY, now=at)
+
+    def save(role, expected_version, at):
+        with transaction(db):
+            return curation.set_speaker_role_tx(
+                db, patient_id=patient, visit_id=visit_id, audio_id=audio_id, transcript_version=1,
+                speaker_label="S1", role=role, expected_version=expected_version,
+                operation_id=f"op-resep-{expected_version}", actor=actor, actor_context=ctx, now=at)
+
+    def view(at):
+        return curation.effective_speakers_for_segments(
+            db, patient_id=patient, visit_id=visit_id, audio_id=audio_id, transcript_version=1,
+            actor_context=ctx, now=at)
+
+    separate("1", now + 3)
+    save("patient", 0, now + 4)
+    separate("2", now + 5)
+    # 前の分離版の役割は使わないが、保存に要る版は返す。
+    again = view(now + 6)
+    assert again["speaker_roles"] == {}
+    assert again["speaker_role_versions"] == {"S1": 1}
+    assert save("family", again["speaker_role_versions"]["S1"], now + 7)["version"] == 2
+    assert view(now + 8)["speaker_roles"]["S1"]["role"] == "family"
+
+
 def test_segment_override_works_without_diarization(db):
     db, actor, patient = _world(db, with_diarization_consent=False)
     visit_id = _new_visit(db, actor, patient)

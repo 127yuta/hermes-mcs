@@ -287,7 +287,7 @@ function formatMeetingParticipants(entries) {
     const role = String(item?.role || "").trim();
     const name = String(item?.name || "").trim();
     if (!role && !name) continue;
-    lines.push(role && name ? `${role}：${name}` : (role || name));
+    lines.push(role ? `${role}：${name}` : name); // a line without the separator is read as a name
   }
   return lines.join("\n");
 }
@@ -531,7 +531,7 @@ function meetingForm(patientId, record, saved, {autoTemplateOnOpen = false, hide
   const form = recordForm("meeting", groups.flatMap(([, fields]) => fields), record && {...record, ...added.stored}, saved,
     {groups, fixed: {patient: patientId},
       request: (current, values) => {
-        const synced = current && latestVersion != null ? {...current, version: latestVersion} : current;
+        const synced = current && latestVersion != null ? {...current, version: Math.max(current.version, latestVersion)} : current;
         const nextValues = hideParticipants ? {...values, participants_note: latestParticipants} : values;
         return recordWrite("meeting", synced, added.collect(synced, meetingTravelValues(nextValues)));
       }});
@@ -708,9 +708,14 @@ function meetingRunSummaryCard(patient, meeting, voiceNode, active, recordForm) 
     if (!current()) return;
     let detail = null;
     try {
-      const list = await api("hc/audio-recordings", {context: "meeting", patient: patient.patient_id, limit: 20});
-      if (!current()) return;
-      recording = (list?.items || []).find(item => item.meeting_id === meeting.meeting_id) || null;
+      // The list is the patient's, newest first: an older conference can be on a later page.
+      recording = null;
+      for (let offset = 0, more = true; more && !recording; offset += 100) {
+        const list = await api("hc/audio-recordings", {context: "meeting", patient: patient.patient_id, limit: 100, offset});
+        if (!current()) return;
+        recording = (list?.items || []).find(item => item.meeting_id === meeting.meeting_id) || null;
+        more = Boolean(list?.more);
+      }
       if (recording) detail = await readDetail();
     } catch (error) {
       if (current()) body.replaceChildren(readProblem("要約を読み込めませんでした。", error, load));
@@ -815,6 +820,8 @@ function meetingRunButton(patient, meeting, refresh) {
     function renderParticipantsArea() {
       participantsSlot.replaceChildren(meetingParticipantsCard(liveMeeting.participants_note, {
         onEdit: () => {
+          // Drawing the open form again would lose what is being entered.
+          if (setupOpen) {setupSlot.querySelector("select")?.focus(); return;}
           setupOpen = true;
           renderParticipantsArea();
         },
@@ -823,12 +830,21 @@ function meetingRunButton(patient, meeting, refresh) {
         setupSlot.replaceChildren();
         return;
       }
-      const editor = meetingParticipantsEditor(liveMeeting.participants_note);
+      // What is entered here is unsaved input of this screen, and the record's own save sends it too.
+      const held = liveMeeting.participants_note || "";
+      const editor = meetingParticipantsEditor(held, {onChange: text => {
+        form.syncParticipants({participants_note: text});
+        trackEditor(setupCard, text !== held, "参加者");
+      }});
       const saveMsg = el("p", "", "hc-quiet", {role: "status"});
       const saveBtn = el("button", "参加者を保存", "button button-primary", {type: "button"});
       const cancelBtn = el("button", parseMeetingParticipants(liveMeeting.participants_note).length ? "閉じる" : "後で入力する", "text-button", {
         type: "button",
-        onclick: () => {setupOpen = false; renderParticipantsArea();},
+        onclick: () => leaveEditors(setupCard, () => {
+          form.syncParticipants({participants_note: held});
+          setupOpen = false;
+          renderParticipantsArea();
+        }, {current}),
       });
       saveBtn.onclick = async () => {
         if (saveBtn.disabled || !current()) return;
@@ -860,6 +876,7 @@ function meetingRunButton(patient, meeting, refresh) {
             meeting.participants_note = text;
             form.syncParticipants?.({participants_note: text});
           }
+          trackEditor(setupCard, false);
           setupOpen = false;
           renderParticipantsArea();
           status.textContent = "参加者を保存しました。別枠の参加者一覧に表示しています。";

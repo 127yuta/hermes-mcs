@@ -913,6 +913,14 @@ function buildAudioManagerPanel(options = {}) {
         });
         if (!isAlive() || selectedAudioId !== rec.audio_id) return false;
         const pageTranscript = page?.transcript || {};
+        if (transcriptData.version != null && pageTranscript.version != null
+            && Number(pageTranscript.version) !== Number(transcriptData.version)) {
+          // 途中で文字起こしがやり直された。新旧の発言を混ぜない。
+          nextAfter = null;
+          renderMoreSegmentsButton();
+          transcriptStatus.textContent = "文字起こしが更新されました。録音を開き直すと新しい内容を表示します。";
+          return false;
+        }
         const items = Array.isArray(pageTranscript.items) ? pageTranscript.items : [];
         loadedSegments.push(...items);
         nextAfter = pageTranscript.next_cursor ?? null;

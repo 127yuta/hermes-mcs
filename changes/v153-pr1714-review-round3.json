@@ -1,19 +1,35 @@
 {
   "category": "fixed",
-  "title": "訂正した会話の文字の表示と、申告の比較の記録を修正",
-  "summary": "訪問の「会話の文字」の一覧に、保存した訂正を反映します。2つの画面で同じ申告の比較を開いているとき、先に記録された判断を見ないまま送った判断や保留は記録せず、エラーを表示します。録音中の印や訂正履歴を読み込めなかったときは、「確認用データを再読込」で読み直せます。",
+  "title": "会話の文字の訂正・話者・引用と、会議の参加者の保存を修正",
+  "summary": "訪問の「会話の文字」の一覧に、保存した訂正を反映します。2つの画面で同じ申告の比較を開いているとき、先に記録された判断を見ないまま送った判断や保留は記録せず、エラーを表示します。録音中の印や訂正履歴を読み込めなかったときは、「確認用データを再読込」で読み直せます。会議では、入力中の参加者が消えず、記録の保存でも一緒に保存されます。職種だけの参加者も残り、古い会議の要約も表示されます。別の訪問や別の患者の録音を、訪問記録の転記元として保存しません。次回の質問に答えると一覧が新しくなり、続けて記録できます。会話から用途を選ぶときは、確認済みの話者を初めから選びます。",
   "upgrade": "追加操作は不要です。設定と保存済みのデータは変わりません。",
   "details": [
     "訂正の履歴がある発言にだけ、確認文・訂正の内容・版を足して返す。認識原文の欄、閲覧の条件、版の照合は変わらない。",
     "薬・数・日付の印と引用の位置は確認文に合わせる。訂正で置き換えた語に付いていた印は出さない。",
     "記録済みの判断がある場合は、その最新の判断を引き継ぐ送信だけを受け付ける。「保留として記録」も最新の判断を引き継いで送る。",
-    "再読込では印と訂正履歴だけを読み直し、発言の一覧は読み直さない。"
+    "再読込では印と訂正履歴だけを読み直し、発言の一覧は読み直さない。",
+    "話者分離をやり直した後も、同じ話者の役割を保存できる。前の分離結果の役割は引き続き使わない。",
+    "確認候補の引用範囲を広げたとき、位置と本文がそろったまま保存する。候補の「元の発言を開く」は、訂正後の文字の位置で示す。",
+    "まとめて答えた次回の質問は、操作IDが長くても1件ずつ回答済みにする。",
+    "会話の引用を含む下書きの保存結果を確認できないときは、再送せずに止めて知らせる。",
+    "会議の記録を保存した後に画面が残っても、続けて保存できる。",
+    "次回の質問は、記録するたびに一覧を読み直す。ほかの質問に入力中のメモは残す。",
+    "会話から用途を選ぶとき、訂正で文字数が変わっても元の発言の話者を使う。2人の発言や、話者を確認していない部分に掛かるときは不明のままにする。",
+    "音声方式の比較測定は、計画で指定した構成だけを測る。その構成が無いときは、別の構成で代わりに測らず、測定できなかったと記録する。"
   ],
   "refs": [
     "#1714",
     "mcs/homecare/core/homecare_transcript_routes.py",
     "mcs/homecare/pharmacy/pharmacy_transcript_clinical.py",
     "mcs/views/local_chat/visit_transcript.js",
-    "mcs/views/local_chat/pharmacy_transcript_clinical.js"
+    "mcs/views/local_chat/pharmacy_transcript_clinical.js",
+    "mcs/homecare/core/homecare_transcript_curation.py",
+    "mcs/homecare/pharmacy/pharmacy_records_reports.py",
+    "mcs/homecare/pharmacy/pharmacy_transcript_followup.py",
+    "mcs/homecare/pharmacy/pharmacy_transcript_candidates.py",
+    "mcs/views/local_chat/meetings.js",
+    "mcs/views/local_chat/pharmacy_transcript_followup.js",
+    "mcs/homecare/eval/homecare_audio_series_bench.py",
+    "mcs/views/local_chat/pharmacy_record_checklist.js"
   ]
 }

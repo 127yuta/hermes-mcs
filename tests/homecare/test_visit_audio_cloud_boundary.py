@@ -79,6 +79,48 @@ def _confirm_record(db, actor, patient, visit, values, *, inference_request=None
     return rec
 
 
+def test_a_record_names_only_recordings_of_its_own_visit(tmp_path):
+    db = kit.connect(tmp_path / "homecare.db")
+    try:
+        actor, patient, visit, consent_id = _setup_visit(db)
+        own = _seed_audio_segment(db, actor, patient, visit, consent_id, "合成の発言です。")
+
+        def recorded_elsewhere(owner):
+            place = homecare_visits.create(
+                db, kit.REGISTRY,
+                {"patient_id": owner, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY, "status": "done"},
+                actor=actor,
+            )["visit_id"]
+            return _seed_audio_segment(db, actor, owner, place, consent_id, "別の訪問の発言です。")
+
+        other_visit = recorded_elsewhere(patient)
+        other_patient = recorded_elsewhere(kit.patient(db, actor)["patient_id"])
+
+        def refs(audio_id):
+            return [{"field": "guidance", "origin_kind": "transcript_direct", "audio_id": audio_id,
+                     "transcript_version": 1, "segment_n": 0, "span_start": 0, "span_end": 4, "excerpt": "合成の発"}]
+
+        def create(audio_id):
+            with homecare_store.transaction(db):
+                return records.create_tx(
+                    db, {"visit_id": visit, "patient_id": patient, "guidance": "合成の発"},
+                    actor=actor, transcript_refs=refs(audio_id))
+
+        for audio_id in (other_visit, other_patient, 9999):
+            with pytest.raises(ValueError, match="not_found"):
+                create(audio_id)
+        assert db.execute("SELECT count(*) FROM pharmacy_visit_records").fetchone()[0] == 0
+        saved = create(own)
+        with pytest.raises(ValueError, match="not_found"):
+            with homecare_store.transaction(db):
+                records.update_tx(db, saved["record_id"], {"guidance": "別の内容"}, expected_version=1,
+                                  actor=actor, transcript_refs=refs(other_patient))
+        assert [row[0] for row in db.execute("SELECT audio_id FROM pharmacy_transcript_provenance")] == [own]
+        assert db.execute("SELECT version FROM pharmacy_visit_records").fetchone()[0] == 1
+    finally:
+        db.close()
+
+
 def test_destination_policy_table_and_unknown_destination_fail_closed(tmp_path):
     for dest in DENY_DESTINATIONS:
         assert ts.DESTINATION_POLICY[dest]["allowed"] is False

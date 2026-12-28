@@ -1112,3 +1112,57 @@ def test_host_lock_exclusion_recovery_recheck_and_public_sanitization(tmp_path):
     assert rechecked["recovery_verified"] is True
     assert rechecked["recovery_required"] is False
     assert rechecked["succeeded"] is False
+
+
+def test_default_runner_measures_only_the_planned_configuration(tmp_path, monkeypatch):
+    import types
+
+    import homecare_audio_isolation as isolation
+    import homecare_audio_pipeline as pipeline
+    import homecare_audio_registry as registry
+
+    def _entry(digest, diarizer, thresholds=None):
+        return types.SimpleNamespace(
+            config_digest=digest * 64, status=registry.STATUS_AVAILABLE,
+            asr={"method": "mlx_whisper"}, aligner={"method": "none"},
+            diarizer={"method": diarizer, "thresholds": thresholds or {}},
+        )
+
+    installed = [
+        _entry("a", "pyannote_local"),
+        _entry("b", "fluidaudio_diarizer", {"step_ratio": 0.2, "min_duration_s": 1.0}),
+    ]
+    monkeypatch.setattr(registry, "inspect", lambda *_args, **_kwargs: types.SimpleNamespace(
+        registry_broken=False, registry_present=True, candidates=tuple(installed)))
+    monkeypatch.setattr(pipeline, "_generation_stage_command", lambda _root, _stage, cand: [cand.config_digest])
+    used = []
+
+    def _run_stage(_stage, _pcm, total_samples, argv, **_kwargs):
+        used.append(argv[0][0])
+        return [{"start_sample": 0, "end_sample": total_samples, "speaker_label": "S1"}], 0
+
+    monkeypatch.setattr(isolation, "run_stage", _run_stage)
+    _baseline, run_candidate = bench.build_default_runners(tmp_path)
+
+    def _measure(profile, digest=None):
+        used.clear()
+        raw = {"candidate_id": profile, "mode": bench.MODE_DIARIZATION_STAGE, "diarizer_profile": profile}
+        if digest is not None:
+            raw["config_digest"] = digest * 64
+        result = run_candidate({
+            "candidate": bench._normalize_candidate(raw), "mode": bench.MODE_DIARIZATION_STAGE,
+            "pcm_bytes": b"\x00\x00" * 16000, "sample_rate": 16000, "work_dir": tmp_path,
+            "baseline_asr_output": {"asr_segments": [{"n": 0, "start_sec": 0.0, "end_sec": 1.0, "text": "合成"}]},
+        })
+        return result["ok"], result.get("error_code"), list(used)
+
+    unavailable = (False, "not_available", [])
+    assert _measure("fluidaudio_standard", "b") == (True, None, ["b"])
+    # 指定した構成が台帳に無いときは、同じ方式の別の構成でも代わりに測定しない。
+    assert _measure("pyannote_community_1", "c") == unavailable
+    # 識別値の指定が無いときは、方式と設定値が一致する構成が1つだけのときに測定する。
+    assert _measure("pyannote_community_1") == (True, None, ["a"])
+    assert _measure("fluidaudio_standard") == (True, None, ["b"])
+    assert _measure("fluidaudio_short_turn") == unavailable
+    installed.append(_entry("d", "pyannote_local"))
+    assert _measure("pyannote_community_1") == unavailable

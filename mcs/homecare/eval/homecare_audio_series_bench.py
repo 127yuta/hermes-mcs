@@ -92,6 +92,14 @@ DIARIZER_PROFILE_TO_GROUP: dict[str, str] = {
     "fluidaudio_short_turn": STAGE_GROUP_FLUID_SHORT_TURN,
 }
 
+# 測定名が指す話者分離の方式と設定値（homecare_audio_diarizer の各設定と同じ値）。
+DIARIZER_PROFILE_SPECS: dict[str, tuple[str, dict[str, float]]] = {
+    "none": ("none", {}),
+    "pyannote_community_1": ("pyannote_local", {}),
+    "fluidaudio_standard": ("fluidaudio_diarizer", {"step_ratio": 0.2, "min_duration_s": 1.0}),
+    "fluidaudio_short_turn": ("fluidaudio_diarizer", {"step_ratio": 0.1, "min_duration_s": 0.0}),
+}
+
 DIARIZATION_STAGE_GROUPS = frozenset(DIARIZER_PROFILE_TO_GROUP.values())
 END_TO_END_STAGE_GROUPS = frozenset({STAGE_GROUP_ASR_SWAP, STAGE_GROUP_FULL_COMBINATION})
 
@@ -412,6 +420,13 @@ def _normalize_device_profile(raw: Any) -> dict[str, Any] | str:
     return out
 
 
+def _profile_digest(cand: dict[str, Any]) -> str:
+    """構成の識別値を指定しない候補に付ける、測定名だけから作る識別値。"""
+    return payload_hash({key: cand[key] for key in (
+        "candidate_id", "mode", "stage_group", "asr_profile", "aligner_profile", "diarizer_profile",
+    )})
+
+
 def _normalize_candidate(raw: Any) -> dict[str, Any]:
     if type(raw) is not dict or not set(raw.keys()) <= _ALLOWED_CANDIDATE_KEYS:
         raise ValueError("bad_plan")
@@ -470,7 +485,7 @@ def _normalize_candidate(raw: Any) -> dict[str, Any]:
     display_name = _sanitize_label(raw_display) or cid
     config_digest = raw.get("config_digest")
     if config_digest is None:
-        config_digest = payload_hash({
+        config_digest = _profile_digest({
             "candidate_id": cid,
             "mode": mode,
             "stage_group": stage_group,
@@ -900,25 +915,40 @@ def build_default_runners(
 
     root_path = Path(root)
 
-    def _find_candidate(config_digest: str | None = None, *, asr_profile: str | None = None, diarizer_profile: str | None = None):
+    def _available_candidates() -> list[Any]:
         inspection = audio_registry.inspect(root_path, verify_hashes=True)
         if inspection.registry_broken or not inspection.registry_present:
-            return None
-        if isinstance(config_digest, str) and SHA256_RE.fullmatch(config_digest):
-            cand = inspection.by_digest(config_digest)
-            if cand is not None and cand.status == audio_registry.STATUS_AVAILABLE:
-                return cand
-        for cand in inspection.candidates:
-            if cand.status != audio_registry.STATUS_AVAILABLE:
-                continue
+            return []
+        return [cand for cand in inspection.candidates if cand.status == audio_registry.STATUS_AVAILABLE]
+
+    def _find_baseline(asr_profile: str | None):
+        for cand in _available_candidates():
             if asr_profile and asr_profile != "baseline_asr" and cand.asr.get("method") != asr_profile:
-                continue
-            if diarizer_profile == "none" and cand.diarizer.get("method") != "none":
-                continue
-            if diarizer_profile and diarizer_profile != "none" and cand.diarizer.get("method") == "none":
                 continue
             return cand
         return None
+
+    def _find_candidate(plan: dict[str, Any]):
+        """計画が指す構成だけを返す。別の構成の測定結果を、計画の候補の結果として残さない。"""
+        available = _available_candidates()
+        digest = plan["config_digest"]
+        if digest != _profile_digest(plan):
+            return next((cand for cand in available if cand.config_digest == digest), None)
+        spec = DIARIZER_PROFILE_SPECS.get(plan["diarizer_profile"])
+        if spec is None:
+            return None
+        method, thresholds = spec
+        matches = [
+            cand for cand in available
+            if cand.diarizer.get("method") == method
+            and all((cand.diarizer.get("thresholds") or {}).get(key) == value for key, value in thresholds.items())
+            # 話者分離だけの測定では、候補の文字起こしと位置合わせを使わない。
+            and (plan["mode"] == MODE_DIARIZATION_STAGE or (
+                cand.asr.get("method") == plan["asr_profile"]
+                and cand.aligner.get("method", "none") == plan["aligner_profile"]
+            ))
+        ]
+        return matches[0] if len(matches) == 1 else None
 
     def _run_stage_with_candidate(
         cand,
@@ -943,7 +973,7 @@ def build_default_runners(
 
     def _baseline_asr_runner(ctx: dict[str, Any]) -> dict[str, Any]:
         base_cfg = ctx.get("baseline_asr") or {}
-        cand = _find_candidate(asr_profile=base_cfg.get("asr_profile"))
+        cand = _find_baseline(base_cfg.get("asr_profile"))
         if cand is None:
             return {"ok": False, "error_code": "not_available"}
         pcm_bytes = ctx["pcm_bytes"]
@@ -1013,11 +1043,7 @@ def build_default_runners(
                 "stage_timings_seconds": {"asr": None, "align": None, "diarize": 0.0, "merge": 0.0},
             }
 
-        cand = _find_candidate(
-            cand_plan.get("config_digest"),
-            asr_profile=cand_plan.get("asr_profile"),
-            diarizer_profile=diar_profile,
-        )
+        cand = _find_candidate(cand_plan)
         if cand is None:
             return {"ok": False, "error_code": "not_available"}
 

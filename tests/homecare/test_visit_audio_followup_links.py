@@ -767,6 +767,21 @@ def test_va47_next_questions_aggregation_manual_completion_and_no_auto_close(tmp
         after = followup.list_previsit_questions(db, patient_id=patient, target_visit_id=v2, actor_context=ctx, allowed=None)
         assert [i["question_id"] for i in after["items"]] == [q_phone["question_id"]]
 
+        # 最長の操作IDでも、まとめて答えた質問は1件ずつ回答済みになる
+        with homecare_store.transaction(db):
+            members = [followup.save_next_question_tx(
+                db, patient_id=patient, source_visit_id=v1, target_visit_id=v2, method="phone_ok",
+                question_summary=f"合成の質問{n}", operation_id=f"op-q-member-{n}", actor=actor, actor_context=ctx,
+            )["question_id"] for n in range(3)]
+            merged = followup.save_next_question_tx(
+                db, patient_id=patient, source_visit_id=v1, target_visit_id=v2, method="phone_ok",
+                question_summary="合成の質問0", state="answered", resolution_note="確認済み", supersedes=members[0],
+                supersedes_ids=members, operation_id="q" * 80, actor=actor, actor_context=ctx)
+        assert merged["superseded_ids"] == members
+        assert [row[0] for row in db.execute(
+            "SELECT supersedes FROM pharmacy_transcript_next_questions WHERE state='answered' AND supersedes>=? "
+            "ORDER BY supersedes", (members[0],))] == members
+
         # 二重 supersedes は競合エラー
         with pytest.raises(homecare_store.Conflict, match="version_conflict"):
             with homecare_store.transaction(db):

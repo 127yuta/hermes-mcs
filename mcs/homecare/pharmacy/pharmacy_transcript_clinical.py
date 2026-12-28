@@ -219,6 +219,7 @@ def _load_transcript_segment(
             "field": field,
             "body": body,
             "raw_text": view["raw_text"],
+            "position_map": view["position_map"],
             "source_digest": digest,
             "is_corrected": bool(view["is_corrected"]),
             "has_gap": bool(view["has_gap"]),
@@ -261,14 +262,22 @@ def _load_transcript_segment(
     }
 
 
-def _speaker_hint_for_span(effective_spans: list[dict], start: int, end: int) -> dict:
-    """確認済み話者役割のみを5区分へ変換して補助ヒントとして返す。匿名話者番号は一切返さない。"""
+def _speaker_hint_for_span(effective_spans: list[dict], position_map: list[dict], start: int, end: int) -> dict:
+    """確認済み話者役割のみを5区分へ変換して補助ヒントとして返す。匿名話者番号は一切返さない。
+
+    選択範囲は確認文の位置、話者の範囲は認識原文の位置なので、原文の位置へ直して重なりを調べる。
+    話者を確認していない部分に掛かるときは、範囲全体を不明とする。
+    """
     curation = transcript_sources._resolve_curation_module()
     if curation is None or not effective_spans:
         return {"speaker": "unknown", "speaker_name": "", "certainty_hint": "unknown", "role_confirmed": False}
-    overlapping = [sp for sp in effective_spans if sp.get("start", 0) < end and sp.get("end", 0) > start]
-    roles = {sp.get("role") for sp in overlapping if sp.get("role") and sp.get("role") not in ("unknown", "cleared")}
-    if len(roles) != 1:
+    raw_range = curation.raw_range_of_confirmed(position_map, start, end)
+    overlapping = [
+        sp for sp in effective_spans
+        if raw_range is not None and sp["char_start"] < raw_range[1] and sp["char_end"] > raw_range[0]
+    ]
+    roles = {sp["role"] for sp in overlapping}
+    if len(roles) != 1 or roles & {"unknown", "cleared"}:
         return {"speaker": "unknown", "speaker_name": "", "certainty_hint": "unknown", "role_confirmed": False}
     role = next(iter(roles))
     own_flags = {bool(sp.get("is_own_staff")) for sp in overlapping}
@@ -492,7 +501,7 @@ def prepare_transcript_usage_context(
             if not quote.strip():
                 raise InvalidFields(["start", "end"])
 
-            hint = _speaker_hint_for_span(effective_spans, start, end)
+            hint = _speaker_hint_for_span(effective_spans, seg.get("position_map") or [], start, end)
             speaker = raw_sel.get("speaker")
             if speaker is None:
                 speaker = hint["speaker"]

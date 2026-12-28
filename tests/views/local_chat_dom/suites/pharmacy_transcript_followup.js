@@ -304,9 +304,48 @@ async function checkNextQuestionsPanelManualResolutionWithoutAutoClose() {
   }
 }
 
+async function checkQuestionListIsReadAgainAfterRecording() {
+  ensureLoaded();
+  const saved = saveGlobals();
+  try {
+    const question = (id, summary, state = "open") => ({
+      question_id: id, patient_id: 7, source_visit_id: 41, method: "physical", state, question_summary: summary,
+    });
+    let items = [question(301, "合成の質問1"), question(302, "合成の質問2")];
+    const posts = [];
+    sandbox.api = async () => ({patient_id: 7, target_visit_id: 42, items});
+    sandbox.hcPost = async (op, body) => {
+      posts.push({...body});
+      items = body.state === "partial" ? [question(303, "合成の質問1", "partial"), items[1]] : [items[1]];
+      return {record: {question_id: 303, state: body.state}};
+    };
+    const {panel} = sandbox.pharmacyTranscriptNextQuestionsPanel({
+      patient: 7, visit: VISIT, targetVisit: TARGET_VISIT, guard: () => true,
+    });
+    document.body.append(panel);
+    await settle();
+    const notes = () => panel.querySelectorAll('[name="resolution_note"]');
+    notes()[1].value = "まだ記録していないメモ";
+    notes()[1].oninput();
+    await button(panel, "一部回答を記録").onclick();
+    await settle();
+    assert.equal(notes()[1].value, "まだ記録していないメモ", "a note typed for another question stays");
+    assert.ok(!button(panel, "回答済みを記録").disabled, "a partly answered question can be answered next");
+    await button(panel, "回答済みを記録").onclick();
+    await settle();
+    assert.deepEqual(posts.map(post => [post.state, post.supersedes]), [["partial", 301], ["answered", 303]]);
+    assert.doesNotMatch(content(panel), /合成の質問1/);
+    assert.match(content(panel), /として記録しました/);
+    panel.remove();
+  } finally {
+    restoreGlobals(saved);
+  }
+}
+
 module.exports = [
   whenPharmacy(collected("va44_promise_panel", checkPromisePanelHearsayDedupeAndUnknownRecovery)),
   whenPharmacy(collected("va45_selective_reuse_panel", checkSelectiveReusePanelNoBulkAndIndividualOps)),
   whenPharmacy(collected("va46_reconfirmation_panel", checkReconfirmationPanelShowsBothReasonsAndExpirySafety)),
   whenPharmacy(collected("va47_next_questions_panel", checkNextQuestionsPanelManualResolutionWithoutAutoClose)),
+  whenPharmacy(collected("va47_questions_read_again_after_recording", checkQuestionListIsReadAgainAfterRecording)),
 ];

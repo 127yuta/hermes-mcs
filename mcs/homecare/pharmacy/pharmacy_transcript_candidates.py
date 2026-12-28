@@ -837,6 +837,10 @@ def extract_rule_candidates(
         current_source_digest=extracted["source_digest"],
         current_transcript_version=transcript_version,
     )
+    texts = {seg["n"]: seg["text"] for seg in raw_segments}
+    for item in fresh:
+        if item.get("adjusted_start") is not None:
+            item["adjusted_quote"] = texts[item["segment_n"]][item["adjusted_start"]:item["adjusted_end"]]
     return {
         **extracted,
         "candidates": fresh,
@@ -1158,6 +1162,8 @@ def decide_candidate_tx(
     )
     if candidate_digest != expected_digest:
         raise Conflict("version_conflict")
+    # 画面は発言全体を持たないので、直した範囲の本文はここで切り出して返す。台帳と監査には残さない。
+    adjusted_quote = seg["text"][adjusted_start:adjusted_end] if decision == "adjust_range" else None
 
     existing = db.execute(
         "SELECT * FROM pharmacy_transcript_candidate_decisions WHERE operation_id=?",
@@ -1184,7 +1190,7 @@ def decide_candidate_tx(
         )
         if not same:
             raise Conflict("version_conflict")
-        return {"record": dict(existing), "idempotent_replay": True}
+        return {"record": dict(existing), "idempotent_replay": True, "adjusted_quote": adjusted_quote}
 
     now_val = time.time() if now is None else float(now)
     fields = {
@@ -1215,7 +1221,7 @@ def decide_candidate_tx(
     record = dict(fields, decision_id=decision_id)
     # 監査ログには発言本文を複製せず、ID・位置・種別・採否のみを残す。
     audit(db, actor, "pharmacy.transcript_candidate.decide", decision_id, None, record)
-    return {"record": record, "idempotent_replay": False}
+    return {"record": record, "idempotent_replay": False, "adjusted_quote": adjusted_quote}
 
 
 def read(db, params, ctx) -> dict:

@@ -916,15 +916,16 @@ def effective_speakers_for_segments(
     if roles_visible and _has_table(db, "visit_transcript_speaker_roles"):
         role_rows = db.execute(
             "SELECT * FROM visit_transcript_speaker_roles "
-            "WHERE audio_id=? AND transcript_version=? AND diarization_version IN (0, ?) "
+            "WHERE audio_id=? AND transcript_version=? "
             "ORDER BY speaker_label, version ASC",
-            (audio_id, transcript_version, current_diar_version),
+            (audio_id, transcript_version),
         ).fetchall()
         for row in role_rows:
-            if current_diar_version > 0 and row["diarization_version"] not in (0, current_diar_version):
+            # 版は話者分離の版をまたいで採番し、保存時もそう照合する。役割は現在の分離版のものだけを使う。
+            speaker_role_versions[row["speaker_label"]] = int(row["version"])
+            if row["diarization_version"] not in (0, current_diar_version):
                 continue
             item = _public_role_event(row)
-            speaker_role_versions[row["speaker_label"]] = int(row["version"])
             role_history.setdefault(row["speaker_label"], []).append(item)
             if row["role"] == "cleared":
                 active_roles.pop(row["speaker_label"], None)
@@ -1254,6 +1255,20 @@ def _build_confirmed_text(raw_text: str, active_correct: list[dict]) -> tuple[st
         })
 
     return "".join(parts), position_map
+
+
+def raw_range_of_confirmed(position_map: list[dict], start: int, end: int) -> tuple[int, int] | None:
+    """確認文の文字範囲に当たる認識原文の範囲を返す。訂正した語に掛かるときは、その語の原文全体を含める。"""
+    parts = [p for p in position_map if p["confirmed_start"] < end and start < p["confirmed_end"]]
+    if not parts:
+        return None
+    first, last = parts[0], parts[-1]
+    raw_start, raw_end = first["raw_start"], last["raw_end"]
+    if first["kind"] == "original":
+        raw_start += max(0, start - first["confirmed_start"])
+    if last["kind"] == "original":
+        raw_end -= max(0, last["confirmed_end"] - end)
+    return raw_start, raw_end
 
 
 def add_correction_tx(

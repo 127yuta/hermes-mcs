@@ -257,7 +257,9 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     } catch (error) {
       if (!active(error)) return false;
       if (error.code === "outcome_unknown") {
-        doubt = {values, before, matches, kept, sentChoices: body.choices, sentInference: chosen.length > 0};
+        // A record read does not show the marks of quoted statements either.
+        doubt = {values, before, matches, kept, sentChoices: body.choices,
+          sentInference: chosen.length > 0 || refs.length > 0};
         const told = await resolveDoubt();
         if (told === null && active()) refused("保存できていません（応答がありませんでした）。入力は残しています。");
         return told === true;

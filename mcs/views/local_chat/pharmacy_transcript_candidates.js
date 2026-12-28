@@ -170,7 +170,7 @@ function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
       }
       return null;
     };
-    const initialSliced = hasAdjusted ? sliceQuoteForRange(shownStart, shownEnd) : null;
+    const initialSliced = hasAdjusted ? item.adjusted_quote ?? sliceQuoteForRange(shownStart, shownEnd) : null;
     if (initialSliced != null) {
       item.quote = initialSliced;
       quoteEl.textContent = initialSliced;
@@ -312,7 +312,7 @@ function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
         if (decision === "adjust_range") {
           item.adjusted_start = record.adjusted_start;
           item.adjusted_end = record.adjusted_end;
-          const sliced = sliceQuoteForRange(record.adjusted_start, record.adjusted_end);
+          const sliced = (res?.data ?? res)?.adjusted_quote ?? sliceQuoteForRange(record.adjusted_start, record.adjusted_end);
           if (sliced != null) {
             item.quote = sliced;
             quoteEl.textContent = sliced;
