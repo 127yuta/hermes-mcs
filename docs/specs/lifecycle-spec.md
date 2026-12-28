@@ -224,7 +224,7 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   `rollback()` は戻り先が今の台帳を開けないときだけコピーを使い、失われる操作の件数を示して了承
   （`--accept-homecare-loss` か `ops.update_undo` の `homecare_loss=true`）を求める。了承がない・コピーが使えないときは
   停止の前に拒否する。復元は `reset --hard` の直前に行い、置き換える台帳は `homecare-rollback-*.db` に残して
-  `applying.homecare_set_aside` に記録する。旧版が checkout されている間は、台帳も必ず旧版の形式になる。
+  `applying.homecare_set_aside` に記録する。この場合、手動の `rollback()` は台帳の復元に失敗すると旧版のプログラムに切り替えない。
   HEAD が新版のまま終わったときは、その場の処理か次の復旧（独立復旧ツールを含む）が別名の台帳を戻す。
   使用済みかどうかは、台帳の最後の操作記録（`audit_events`）が復元したコピーと同じかで決める（起動時の移行だけなら未使用）。
   未使用なら、更新後の操作が0件でも別名の台帳を戻す（端末の承認や開発者のセッションは操作記録に残らないため）。
@@ -232,15 +232,19 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   端末から標準の台帳を指定した起動も拒否する。別の場所へ復元したコピーは開ける。
   了承は、戻し始めるまでに入力した分をすべて含む。台帳を戻すのは、失われる操作が、まちそいを止めた直後に数え直した件数（`homecare_loss`。人の了承がなければ0）以下のときだけ。
   台帳を戻すロールバックは、導入済みの独立復旧ツールが配布版と違うと `recovery_tool_outdated` で停止前に拒否する。
-  自動巻戻しと中断復旧では、台帳を戻せないことを理由にプログラムの復旧を止めない
+  自動巻戻しと中断復旧では、コピーの不備や了承の範囲を超える操作があれば、更新後の在宅台帳を残してプログラムの復旧を続ける。
+  ただし、現在の在宅台帳や復元に使うコピーの登録が復元先と一致することを確認できない場合は、自動でも `restore_tenant_unverified` で旧版への切替前に停止する。
 - **スキーマ互換**: 候補の `SCHEMA_VERSION` > 現行 DB の
   `user_version` なら、旧コードが migrated DB を拒否するため
   code-only rollback はできない。DB 復元で失われる内容を明示し、人の承認を待つ（保存済みの `auto` も通知だけ）
-- **ロールバック**: 失敗/不合格/`unverifiable`（検証不能）→
-  `reset --hard prev_sha`（両ロック・処理停止下で追跡済みファイルを復旧し、未追跡ファイルは追加削除しない）→
-  （schema_bump 時のみ）損失報告と対象backupに束縛した `ops.restore_approve` の人承認後に `preupdate-*` DB 復元 → manifest スナップ
-  ショット駆動のサービス復元（membership=recover.py、コンテンツ=
-  旧コード services）→ 収集の再開 → 巻戻し結果の保存 → 通知 → サービスの再起動要求。巻戻しの開始記録や復元の保留状態を照合できない場合は、結果を確定せず復旧に引き継ぐ。
+- **ロールバック**では、手動の `rollback()` と、適用中の失敗や検証の不合格・`unverifiable`（検証不能）による自動巻戻しが `_rollback_tree` を共用する。
+  両ロックを保持して処理を止め、`reset --hard prev_sha` で追跡済みファイルを復旧する。未追跡ファイルは追加削除しない。
+  `schema_bump` があり原本DBの置換が必要な場合だけ、損失報告と対象のバックアップに結び付けた人の承認（`ops.restore_approve`）を得て `preupdate-*` から復元する。
+  Hermes連携では `service_management.retire_to_snapshot` が更新前の `manifest_snapshot` と照合して不要な管理対象の定期ジョブと常駐処理を取り除く。
+  MCS単独ではこの削除を行わない。どちらも旧版の `mcs_setup.py services` でサービス設定を同期する。
+  手動の `rollback()` は収集を再開し、巻戻し結果を保存して通知を登録した後、構成に応じて `restart_services` で再起動を要求する。
+  巻戻しの開始記録や復元の保留状態を照合できない場合は、結果を確定せず復旧に引き継ぐ。
+  適用失敗時に `_rollback_merged` で元に戻せた場合は、`_settle_abort` が収集を再開し、更新の失敗を記録して通知する。通知後に `restart_services` は呼び出さない。
   **中断復旧はジャーナル+実測（HEAD/porcelain/stale .git lock）で判定**
   （HEAD 単独では混在ツリーと区別不能 — 再現指摘済み）。
   失敗 tag は自動再試行しない。ただし、変更を始める前の段階（local_checks・remote_verify・fetch）で origin に接続できなかった場合（git_timeout・git_spawn_failed・ls-remote の失敗）は失敗に数えず、承認を保留したまま次の確認で再試行する
