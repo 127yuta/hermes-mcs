@@ -830,7 +830,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `signals.med_exclude_names` | list[str] | なし | 薬剤判定から除外する語 |
 | `urgency_escalation.mode` | choice | `off` | LLMが緊急度を「高」と判定した投稿から、再確認の候補（E1/E2）を選びます。`shadow` は監査用に記録するだけで通知しません。`on` には `notify.interactive` でのカード通知の設定が必要です。`slack` または `discord` では `notify.card_thread` を `true` にしてください。再確認の通知は元のカードのスレッドに届きます。`lineworks` ではトークルームに届きます。まちそいで再通知を受けるのは、その投稿の通知をまだ開いていない職員です。確認者と通知先を決め、運用に合意してから有効にしてください。 |
 | `urgency_escalation.room_cooldown_min` | num(>0) | — （mode が off 以外では必須） | 同じ部屋への再確認通知の冷却時間・分。未指定・不正値では機能が無効のままとなり、`check` がエラーを出す |
-| `urgency_escalation.after_min` / `repeat_min` / `request_after_min` | num(>0) | `30` / `60` / `240` | 緊急の初回表示から再確認までの分 / 再通知の間隔・分 / 自事業所宛ての依頼に確認の記録がないまま再通知するまでの分 |
+| `urgency_escalation.after_min` / `repeat_min` / `request_after_min` | num(>0) | `30` / `60` / `240` | 初回通知から再確認までの共通の待ち時間 / 再通知を繰り返す間隔 / 自事業所宛ての緊急でない依頼の待ち時間（いずれも分）。まちそいでは、初回通知から共通の待ち時間と依頼用の待ち時間がともに過ぎてから依頼を再確認します。通知カードでは初回通知の後に判定が付くと、依頼用の待ち時間が過ぎた時点で共通の待ち時間を待たずに知らせる場合があります。 |
 | `urgency_escalation.max_repeats` / `max_per_day` | int(>=0) | `2` / `10` | 1投稿あたりの再通知回数 / 1日の上限 |
 | `urgency_escalation.source` | choice | `llm` | 判定元。`llm`のみ対応 |
 | `vital_urgency.mode` | choice | `off` | `off` ではバイタル値で緊急度を判定しません。`flag` は基準に該当した値を確認用に記録・表示するだけです。`high` は同じ記録を残し、緊急度が「高」でなければ「高」に引き上げて根拠を `urgency_evidence` に保存します。バイタル欄には測定対象や時点が残りません。前後の文から、本人以外の測定、条件付きの話、過去の報告、測定できなかった場合を除外しますが、すべてを正しく区別できるとは限りません。有効化と閾値の設定には臨床責任者の承認が必要です。 |

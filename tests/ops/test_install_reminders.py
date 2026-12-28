@@ -43,6 +43,51 @@ def test_reminder_defaults_match_runtime_without_creating_a_cooldown():
     assert {f"urgency_escalation.{k}": v for k, v in runtime.items()} == {**values, **changes}
 
 
+@pytest.mark.parametrize("after,request_after", [(30, 10), (10, 30)])
+def test_board_waits_for_both_request_intervals(monkeypatch, after, request_after):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    import homecare_notifications
+    import homecare_store
+    import local_chat_notifications
+    import mcs_view
+
+    cfg = {"notify": SLACK}
+    changes = install_settings.changes_for(cfg, "urgent", {
+        MODE: "on", COOLDOWN: 1, "urgency_escalation.after_min": after,
+        "urgency_escalation.request_after_min": request_after})
+    cfg = settings_ops.edit_copy(cfg, changes)
+    fields = _fields(cfg, "urgent")
+    help_text = fields["urgency_escalation.request_after_min"]["help"]
+    assert "まちそい" in help_text and "両方" in help_text and "48時間" in help_text
+    assert fields["urgency_escalation.after_min"]["label"].removesuffix("（分）") in help_text
+
+    start = 1_800_000_000
+    request = {"posts": {(1, 2): {"first_at": start}}, "rounds": []}
+    monkeypatch.setattr(homecare_notifications, "urgent_repeat_state", Mock(return_value={"posts": {}, "rounds": []}))
+    monkeypatch.setattr(homecare_notifications, "request_repeat_state", Mock(return_value=request))
+    monkeypatch.setattr(mcs_view, "View", Mock())
+    monkeypatch.setattr(notify_urgent, "_current", Mock(return_value={"kind": "extract_llm", "urgency": "routine"}))
+    monkeypatch.setattr(notify_urgent, "_own_office_request", Mock(return_value=True))
+    monkeypatch.setattr(notify_urgent, "_engagement", Mock(return_value=None))
+    monkeypatch.setattr(homecare_store, "transaction", lambda db: nullcontext())
+    monkeypatch.setattr(homecare_notifications, "emit_request_repeat_tx", Mock(return_value=[1]))
+    for elapsed, count in ((10 * 60, 0), (30 * 60 - 1, 0), (30 * 60, 1), (48 * 3600 + 1, 0)):
+        assert local_chat_notifications.renotify_urgent(None, None, cfg, now=start + elapsed) == count
+
+
+def test_late_card_verdict_can_precede_the_common_wait():
+    cfg = {"urgency_escalation": {"mode": "on", "room_cooldown_min": 1, "request_after_min": 10}}
+    assert "通知カード" in _fields(cfg, "urgent")["urgency_escalation.after_min"]["help"]
+    opts = notify_urgent.settings(cfg)
+    row = {"created_at": 110, "message_id": 2, "content_hash": "synthetic"}
+    base = {"updated_at": 100, "delivery_route": "interactive"}
+    now = base["updated_at"] + opts["request_after_min"] * 60
+    assert notify_urgent._stage(row, base, [], opts, now, {"urgency_source": None}) == ("E1", None)
+    assert notify_urgent._stage(row, base, [], opts, now, None) == (None, "after_window")
+
+
 @pytest.mark.parametrize("mode", ["shadow", "on"])
 def test_cooldown_is_required_for_recording_and_sending(mode):
     with pytest.raises(ValueError, match="settings_cooldown_required"):
