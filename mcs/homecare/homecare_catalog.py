@@ -4,9 +4,12 @@ The core meets the modules' code only here and in ``homecare_backup_tables`` (th
 """
 from __future__ import annotations
 
+import homecare_audio_approval
 from homecare_modules import Registry
 import mcs_config
 import pharmacy_module
+
+homecare_audio_approval.register_v2_contract(visit_script=True)
 
 AVAILABLE = {module.name: module for module in (pharmacy_module.MODULE,)}
 

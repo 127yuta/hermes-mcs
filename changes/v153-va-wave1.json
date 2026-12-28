@@ -1,0 +1,26 @@
+{
+  "category": "added",
+  "title": "訪問録音の話者分離向け評価・隔離・台帳・独立同意と保存基盤を追加します",
+  "summary": "訪問録音の話者分離やローカル音声モデルの比較・切替を支える評価台本・話者独立採点・業務基準・隔離プローブ・v2構成台帳・分離承認・ローカル事前配置・工程別隔離・ホスト排他制御・話者分離の独立同意と話者区間保存を追加します。すべての新機能設定は既定で無効のため、従来の録音・文字起こし・手入力・同意撤回・30日削除・ローカルLLMの動作は変わりません。",
+  "upgrade": "新しい設定（core.audio.diarization_enabled、core.audio.benchmark_enabled、core.audio.switch_enabled）は既定で無効です。更新後に既存の録音や手入力へ影響はありません。有効化は実機での事前配置と所有者手動承認の後に個別に行います。",
+  "details": [
+    "3話者の完全合成評価台本・話者独立採点（DER/cpCER/重要発言誤帰属）・9シナリオの業務時間基準を追加し、既存2声台本と旧承認契約を変更せずに分離しました（VA01・VA02・VA30）。",
+    "macOS sandbox-exec の成立性プローブ、v2構成台帳、構成別の分離承認契約（core.visit_transcription_v2）、ローカル事前配置検証コマンドを追加しました（VA03・VA04・VA05・VA29）。",
+    "工程別の隔離プロトコルv2とホスト排他制御を追加し、16GB環境での通常業務・LLM・OCR・更新との競合を防ぎます（VA06・VA14）。",
+    "録音同意とは別に話者分離の同意を記録・撤回でき、発言番号を維持した話者区間の保存・期限削除・撤回・オフサイト除外・復元再評価を連動させました（VA12・VA13）。"
+  ],
+  "refs": [
+    "mcs/homecare/eval/homecare_audio_diarization_corpus.py",
+    "mcs/homecare/eval/homecare_audio_diarization_score.py",
+    "mcs/homecare/eval/homecare_audio_workflow_metrics.py",
+    "mcs/homecare/core/homecare_audio_probe.py",
+    "mcs/homecare/core/homecare_audio_registry.py",
+    "mcs/homecare/core/homecare_audio_approval.py",
+    "mcs/homecare/core/homecare_audio_staging.py",
+    "mcs/homecare/core/homecare_audio_isolation.py",
+    "mcs/homecare/core/homecare_audio_locks.py",
+    "mcs/homecare/core/homecare_audio_diarization_store.py",
+    "mcs/homecare/core/migrations/0086_audio_diarization_consent.sql",
+    "mcs/homecare/core/migrations/0087_visit_transcript_speakers.sql"
+  ]
+}

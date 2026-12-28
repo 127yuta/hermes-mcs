@@ -459,6 +459,9 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
         # kept for its period; undoing a cancellation starts a new segment, never this one.
         import homecare_audio  # the visit owns no recording; imported here to keep the two apart
         homecare_audio.close_for_visit_tx(db, visit_id)
+        if row["status"] == "cancelled":
+            import homecare_audio_diarization_store as diarization_store
+            diarization_store.discard_diarization_tx(db, reason="visit_cancelled", visit_id=visit_id, actor=actor)
     after = visit(db, visit_id)
     audit(db, actor, "visit.update", visit_id, before, after)
     return after

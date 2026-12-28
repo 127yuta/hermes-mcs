@@ -226,10 +226,25 @@ INGEST_ERROR_CODES = frozenset({"drain_schedule_invalid"})
 PATIENT_VIEW_ERROR_CODES = frozenset({
     "bad_role", "patient_context_link_unverified", "patient_context_read_changed", "patient_context_scope_changed",
 })
+# Visit-audio isolation, host lock deferral, eval validation and operation refusal codes (v1.5.3 VA01-VA51).
+AUDIO_OPS_CODES = frozenset({
+    "audio_cancelled", "audio_deadline_exceeded", "audio_deferred_busy", "audio_deferred_llm_busy",
+    "audio_deferred_memory", "audio_deferred_ocr", "audio_deferred_recovery", "audio_deferred_swap",
+    "audio_deferred_unverifiable", "audio_deferred_update", "audio_entity_changed", "audio_lock_order_violation",
+    "audio_lock_reentry", "audio_output_limit_exceeded", "audio_release_pending", "audio_stage_busy",
+    "audio_stage_eof", "audio_stage_failed",
+    "baseline_must_be_synthetic", "baseline_not_approval_eligible", "corpus_must_be_synthetic",
+    "diagnostic_corpus_must_not_be_approval_eligible", "duration_limit_exceeded", "empty_cases",
+    "empty_participants", "invalid_baseline_root", "invalid_corpus_root", "invalid_mode", "invalid_modes",
+    "invalid_timeline_parameters", "invalid_viewport_width", "invalid_wav_frames", "missing_baseline_version",
+    "missing_critical_errors_dict", "negative_milliseconds", "negative_offset_samples", "odd_pcm_byte_length",
+    "production_telemetry_forbidden", "size_limit_exceeded", "trial_must_be_dict", "unexpected_corpus_kind",
+    "unexpected_wav_format", "unsupported_corpus_version",
+})
 KNOWN_ERROR_CODES = (SHARED_ERROR_CODES | HOMECARE_ERROR_CODES | UPDATE_ERROR_CODES | LLM_OPERATION_CODES
                      | LLM_PLAN_CODES | LLM_TRANSITION_CODES | LLM_RUN_CODES | AI_PROGRESS_ERROR_CODES
-                     | INGEST_ERROR_CODES | PATIENT_VIEW_ERROR_CODES)
+                     | INGEST_ERROR_CODES | PATIENT_VIEW_ERROR_CODES | AUDIO_OPS_CODES)
 
 __all__ = ["KNOWN_ERROR_CODES", "SHARED_ERROR_CODES", "HOMECARE_ERROR_CODES", "UPDATE_ERROR_CODES",
            "LLM_OPERATION_CODES", "LLM_PLAN_CODES", "LLM_RUN_CODES", "LLM_TRANSITION_CODES",
-           "AI_PROGRESS_ERROR_CODES", "INGEST_ERROR_CODES", "PATIENT_VIEW_ERROR_CODES"]
+           "AI_PROGRESS_ERROR_CODES", "INGEST_ERROR_CODES", "PATIENT_VIEW_ERROR_CODES", "AUDIO_OPS_CODES"]

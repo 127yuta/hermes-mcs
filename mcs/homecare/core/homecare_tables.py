@@ -91,6 +91,9 @@ TABLES = {
     "documents": Table(MUTABLE_ROOT, audit="audited as document.*"),
     "visit_transcripts": Table(MUTABLE_ROOT, audit="audited as transcription.state"),
     "visit_transcript_segments": Table(CHILD),
+    # 発言番号を維持した話者分離結果と発言内区間（#1672）。
+    "visit_transcript_diarizations": Table(MUTABLE_ROOT, audit="audited as audio.diarization.*"),
+    "visit_transcript_speaker_spans": Table(CHILD),
     # 訪問の録音の区間（#1421）。消しても行は残し、消した日時と理由の符号を持つ。
     "visit_audio": Table(MUTABLE_ROOT, audit="audited as audio.*"),
     # Written once; immutable or constrained by triggers.
@@ -102,6 +105,8 @@ TABLES = {
     "schedule_handovers": Table(APPEND_ONLY),
     # 録音の同意（#1421）: 患者ごとに行を足すだけで、最新の行が効く。
     "audio_consents": Table(APPEND_ONLY),
+    # 話者分離の独立同意（#1671）: 患者ごとに行を足すだけで、最新の行が効く。
+    "audio_diarization_consents": Table(APPEND_ONLY),
     "visit_audio_refusals": Table(APPEND_ONLY),
     # Confirmed document versions, and the record of handing one to its recipient (corrected by reversal rows).
     "document_versions": Table(APPEND_ONLY),
@@ -179,6 +184,14 @@ OFFSITE_EXCLUDED = {
         "UPDATE visit_transcripts SET state='offsite_excluded',segment_count=0,version=version+1 "
         "WHERE state IN ('ready','queued','running','failed')"
     ),
+    "visit_transcript_speaker_spans": (
+        "UPDATE visit_transcript_diarizations "
+        "SET state=CASE WHEN state IN ('none','ready','failed') THEN 'offsite_excluded' ELSE state END,"
+        "segment_count=0,"
+        "purged_at=CASE WHEN deleted_at IS NOT NULL AND purged_at IS NULL THEN updated_at ELSE purged_at END,"
+        "version=version+1 "
+        "WHERE state IN ('none','ready','failed') OR (deleted_at IS NOT NULL AND purged_at IS NULL)"
+    ),
 }
 
 BACKUP_TABLES = {
@@ -219,6 +232,9 @@ BACKUP_TABLES = {
     "contact_topic_links": 83,
     "visit_carryover_rechecks": 84,
     "delivered_documents": 85,
+    "audio_diarization_consents": 86,
+    "visit_transcript_diarizations": 87,
+    "visit_transcript_speaker_spans": 87,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

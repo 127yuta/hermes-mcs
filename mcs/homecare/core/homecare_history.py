@@ -78,9 +78,13 @@ KIND_LABELS = {
     "route.candidates": "訪問候補日の確認",
     "route.suggest": "訪問ルートの提案", "route.apply": "訪問ルートの反映",
     "audio_consent.record": "録音の同意の記録",
+    "audio_diarization_consent.record": "話者分離の同意の記録",
     "audio.start": "録音の開始", "audio.stop": "録音の終了", "audio.refuse": "この訪問の録音を断る記録",
     "audio.transcribe": "録音を文字にし直す依頼", "audio.listen": "訪問の会話の音を聞いた記録",
     "audio.delete": "録音の削除の受付", "audio.purged": "録音の音声の削除",
+    "audio.diarization.save": "話者分離結果の保存",
+    "audio.diarization.delete": "話者分離の削除の受付",
+    "audio.diarization.purged": "話者分離区間の物理削除",
     "transcription.state": "訪問会話の文字起こし",
 }
 BATCH_KIND_LABELS = {

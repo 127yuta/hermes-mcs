@@ -1648,6 +1648,7 @@ READS = {
     "document-versions": homecare_registry.read(document_routes.read_versions, subject="patient"),
     "document-provisions": homecare_registry.read(document_routes.read_provisions, subject="patient"),
     "audio-consent": homecare_registry.read(audio_routes.read_consent, subject="patient"),
+    "audio-diarization-consent": homecare_registry.read(audio_routes.read_diarization_consent, subject="patient"),
     "audio-status": homecare_registry.read(audio_routes.read_status, subject="patient"),
     "notices": homecare_registry.read(_read_notices, subject="office"),
     "patients": homecare_registry.read(_read_patients, subject="self"),
@@ -1950,6 +1951,7 @@ _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "message.create", "message.update", "message.react", "message.resolve", "message.ack", "message.pin",
     "message.archive", "task.create", "task.update", "task.toggle-check", "task.comment", "task.bulk-update",
     "audio-consent.record", "audio-consent.revoke",
+    "audio-diarization-consent.record", "audio-diarization-consent.revoke",
     # 文書の並びを指す。範囲は経路が1件ずつ確かめる（document_routes.write_output_bundle）。
     "document.output-bundle",
 })
@@ -3198,6 +3200,10 @@ WRITES = {
                                                     level="nonclinical_write"),
     "audio-consent.revoke": homecare_registry.write(audio_routes.write_consent_revoke, transactional=False,
                                                     level="nonclinical_write"),
+    "audio-diarization-consent.record": homecare_registry.write(audio_routes.write_diarization_consent_record,
+                                                                transactional=False, level="nonclinical_write"),
+    "audio-diarization-consent.revoke": homecare_registry.write(audio_routes.write_diarization_consent_revoke,
+                                                                transactional=False, level="nonclinical_write"),
     # 録り始めと片の受取りは臨床の材料を作るので下書きの段階。止める・断るはいつでもできる。
     # 足せない片は区間を「欠けあり」で閉じてから断るので、片は外側の取引で包まない（包むと閉じたことも巻き戻る）。
     "audio.start": homecare_registry.write(audio_routes.write_start, level="clinical_draft"),

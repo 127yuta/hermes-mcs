@@ -5,6 +5,7 @@
 """
 import homecare_audio as audio
 import homecare_audio_consent as consent
+import homecare_audio_diarization_store as diarization
 import homecare_audio_retention as retention
 import homecare_links as links
 from homecare_records import record_id as _id
@@ -58,6 +59,45 @@ def write_consent_revoke(db, body, op, ctx):
                                           allowed=ctx.allowed)
         deleted = _withdrawn(db, row, previous, actor)
     return {"record": row, **_after_withdrawal(db, deleted)}
+
+
+def read_diarization_consent(db, params, ctx):
+    patient_id = _id(params.get("patient"))
+    return {
+        "patient_id": patient_id,
+        "consent": diarization.latest(db, patient_id),
+        "history": diarization.history(db, patient_id),
+        "diarization_enabled": diarization.diarization_enabled(db),
+        "allowed": diarization.allowed(
+            db, patient_id, actor_context=ctx.actor_context, allowed_projects=ctx.allowed,
+        ),
+        "choices": {"recipient": diarization.RECIPIENTS, "decision": diarization.DECISIONS},
+        "policy_notes": diarization.CONSENT_POLICY_NOTES,
+    }
+
+
+def write_diarization_consent_record(db, body, op, ctx):
+    actor = body.get("actor")
+    with transaction(db):
+        row, previous = diarization.record_tx(
+            db, _id(body.get("patient")), body.get("values"),
+            expected_version=body.get("expected_version"), actor=actor, allowed=ctx.allowed,
+        )
+        purged = diarization.purge_diarization_spans_tx(db, registry=ctx.registry) if (
+            previous is not None and previous["decision"] == "agreed" and row["decision"] != "agreed"
+        ) else {"purged": 0, "deleted_spans": 0, "failed": 0}
+    return {"record": row, "purged_diarizations": purged["purged"], "pending_diarizations": purged["failed"]}
+
+
+def write_diarization_consent_revoke(db, body, op, ctx):
+    actor = body.get("actor")
+    with transaction(db):
+        row, _previous = diarization.revoke_tx(
+            db, _id(body.get("patient")), revoked_on=body.get("revoked_on"),
+            expected_version=body.get("expected_version"), actor=actor, allowed=ctx.allowed,
+        )
+        purged = diarization.purge_diarization_spans_tx(db, registry=ctx.registry)
+    return {"record": row, "purged_diarizations": purged["purged"], "pending_diarizations": purged["failed"]}
 
 
 # ---- 訪問の録音 ----
