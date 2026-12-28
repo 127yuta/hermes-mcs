@@ -12,11 +12,7 @@ import re
 from typing import Callable
 import unicodedata
 
-import homecare_audio as audio
-import homecare_audio_consent as consent
 import homecare_inference_contract as contract
-import homecare_links as links
-import homecare_transcription as transcription
 from homecare_inference_contract import Purpose
 from mcs_util import canonical, positive, strict_json
 
@@ -368,6 +364,10 @@ def subject(db, ids):
 
 def collect(db, ids):
     """同意済み・未拒否・未復元保留の会議録音から確認済み発言を集め、版情報とともに返す。"""
+    import homecare_audio as audio
+    import homecare_audio_consent as consent
+    import homecare_transcription as transcription
+
     meeting_id = ids["id"]
     patient = subject(db, ids)
     holder = consent.recording_consent(db, patient) if patient else None
@@ -428,6 +428,8 @@ def collect(db, ids):
 
 def prepare(db, meeting_id, *, allowed=None):
     """範囲検証のうえ、ローカル推論へ渡す投影済み入力と分割チャンクを作成する。"""
+    import homecare_links as links
+
     if not positive(meeting_id):
         raise ValueError("not_found")
     links.require_row_patient_scope(db, "patient_meetings", "meeting_id", meeting_id, allowed)
@@ -446,9 +448,15 @@ def prepare(db, meeting_id, *, allowed=None):
     }
 
 
+def _caller_blocker(db, actor_context):
+    import homecare_audio as audio
+
+    return audio.caller_blocker(db, actor_context)
+
+
 @dataclass(frozen=True)
 class MeetingSummaryPurpose(Purpose):
-    caller_blocker = staticmethod(audio.caller_blocker)
+    caller_blocker = staticmethod(_caller_blocker)
     split: Callable = split
     merge: Callable = merge
 

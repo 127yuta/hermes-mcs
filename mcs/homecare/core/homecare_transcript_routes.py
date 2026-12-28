@@ -37,6 +37,20 @@ def _visit(db, params, ctx):
     return visit_id, row["patient_id"]
 
 
+def _meeting(db, params, ctx):
+    """The meeting named by the request, inside the launch scope, and belonging to the named patient."""
+    meeting_id = _id(params.get("meeting"))
+    links.require_row_patient_scope(db, "patient_meetings", "meeting_id", meeting_id, ctx.allowed)
+    row = db.execute("SELECT patient_id FROM patient_meetings WHERE meeting_id=?", (meeting_id,)).fetchone()
+    if row is None or row["patient_id"] != _id(params.get("patient")):
+        raise ValueError("not_found")
+    return meeting_id, row["patient_id"]
+
+
+def _is_meeting(params) -> bool:
+    return isinstance(params, dict) and params.get("meeting") not in (None, "") and params.get("visit") in (None, "")
+
+
 def _signed_in(db, ctx):
     """The text and the sound are for a signed-in, active staff member's device only (owner, 2026-12-24), the visit's
     staff member or not. Asked after the scope, so a restricted launch still gets one answer for every id."""
@@ -59,8 +73,15 @@ def _sound_kept(row, now):
 
 
 def read_transcript(db, params, ctx):
-    """Every recording of the visit with its text's state. A recording whose sound is gone is listed while its text
-    is kept; one with neither is not listed. Why the sound cannot be heard is not said."""
+    """Every recording of the visit or meeting with its text's state. A recording whose sound is gone is listed while
+    its text is kept; one with neither is not listed. Why the sound cannot be heard is not said."""
+    if _is_meeting(params):
+        meeting_id, patient_id = _meeting(db, params, ctx)
+        if audio.caller_blocker(db, ctx.actor_context) is not None and db.execute(
+                "SELECT 1 FROM visit_audio WHERE meeting_id=? LIMIT 1", (meeting_id,)).fetchone() is None:
+            return {"meeting_id": meeting_id, "patient_id": patient_id, "recordings": []}
+        _signed_in(db, ctx)
+        return transcription.meeting_transcript(db, meeting_id, actor_context=ctx.actor_context)
     visit_id, patient_id = _visit(db, params, ctx)
     if audio.caller_blocker(db, ctx.actor_context) is not None and db.execute(
             "SELECT 1 FROM visit_audio WHERE visit_id=? LIMIT 1", (visit_id,)).fetchone() is None:
@@ -101,6 +122,14 @@ def read_transcript(db, params, ctx):
 def read_segments(db, params, ctx):
     """One page (at most 100) of one recording's statements after ``after``. A version that is no longer the
     current one reads as not found, as every other read of a changed record does."""
+    if _is_meeting(params):
+        meeting_id, _patient = _meeting(db, params, ctx)
+        _signed_in(db, ctx)
+        after = _count(params.get("after"), "after", default=-1)
+        later = transcription.segments(db, None, _id(params.get("audio")), _id(params.get("version")),
+                                       after=after, limit=PAGE + 1, meeting_id=meeting_id)
+        page = later[:PAGE]
+        return {"items": page, "next": page[-1]["n"] if len(later) > PAGE else None}
     visit_id, _patient = _visit(db, params, ctx)
     _signed_in(db, ctx)
     after = _count(params.get("after"), "after", default=-1)
@@ -113,14 +142,21 @@ def read_segments(db, params, ctx):
 def read_clip(db, params, ctx):
     """At most 10 seconds of one statement's sound, from ``offset`` samples into it. Only a signed-in staff member
     hears it (the visit's staff member or not); a recording that may not be heard reads as not found."""
-    visit_id, _patient = _visit(db, params, ctx)
+    is_meeting = _is_meeting(params)
+    if is_meeting:
+        target_id, _patient = _meeting(db, params, ctx)
+    else:
+        target_id, _patient = _visit(db, params, ctx)
     _signed_in(db, ctx)
     audio_id, version, n = _id(params.get("audio")), _id(params.get("version")), _count(
         params.get("segment"), "segment", default=None)
     if n is None:
         raise InvalidFields(["segment"])
     offset = _count(params.get("offset"), "offset", default=0)
-    row = db.execute("SELECT * FROM visit_audio WHERE audio_id=? AND visit_id=?", (audio_id, visit_id)).fetchone()
+    if is_meeting:
+        row = db.execute("SELECT * FROM visit_audio WHERE audio_id=? AND meeting_id=?", (audio_id, target_id)).fetchone()
+    else:
+        row = db.execute("SELECT * FROM visit_audio WHERE audio_id=? AND visit_id=?", (audio_id, target_id)).fetchone()
     if row is None or not audio.playable(db, row):
         raise ValueError("not_found")
     statement = db.execute(
@@ -146,21 +182,31 @@ def serve_clip(db, params, ctx):
     not recorded again (one play reads many 10-second clips); after that it is. Only who, when, and which patient,
     visit and recording are kept."""
     staff = (ctx.actor_context or {}).get("staff_id")
+    is_meeting = _is_meeting(params)
     with read_snapshot(db):
         clip = read_clip(db, params, ctx)
     with transaction(db):
         # The scope, the sign-in or the consent may have changed during the read: asked again under the write lock.
-        visit_id, patient_id = _visit(db, params, ctx)
+        if is_meeting:
+            target_id, patient_id = _meeting(db, params, ctx)
+        else:
+            target_id, patient_id = _visit(db, params, ctx)
         _signed_in(db, ctx)
-        row = db.execute("SELECT * FROM visit_audio WHERE audio_id=? AND visit_id=?",
-                         (clip["audio_id"], visit_id)).fetchone()
+        if is_meeting:
+            row = db.execute("SELECT * FROM visit_audio WHERE audio_id=? AND meeting_id=?",
+                             (clip["audio_id"], target_id)).fetchone()
+            audit_payload = {"patient_id": patient_id, "meeting_id": target_id}
+        else:
+            row = db.execute("SELECT * FROM visit_audio WHERE audio_id=? AND visit_id=?",
+                             (clip["audio_id"], target_id)).fetchone()
+            audit_payload = {"patient_id": patient_id, "visit_id": target_id}
         if row is None or not audio.playable(db, row):
             raise ValueError("not_found")
         # Another request may have recorded this listen while the file was being read.
         now = time.time()
         if not db.execute("SELECT 1 FROM audit_events WHERE kind='audio.listen' AND entity_id=? AND actor_staff_id=? "
                           "AND at>? AND at<=? LIMIT 1", (clip["audio_id"], staff, now - LISTEN_WINDOW, now)).fetchone():
-            audit(db, staff, "audio.listen", clip["audio_id"], None, {"patient_id": patient_id, "visit_id": visit_id})
+            audit(db, staff, "audio.listen", clip["audio_id"], None, audit_payload)
     return clip
 
 
@@ -168,6 +214,15 @@ def write_transcribe(db, body, op, ctx):
     """Queue an unprocessed recording or retry a failure after checking eligibility again. Like reading the text, it
     is for the signed-in staff member only, and the body's actor is that member itself."""
     actor = body.get("actor")
+    if _is_meeting(body):
+        with transaction(db):
+            meeting_id = _id(body.get("meeting"))
+            links.require_row_patient_scope(db, "patient_meetings", "meeting_id", meeting_id, ctx.allowed)
+            extra = {"expected_version": body["expected_version"]} if "expected_version" in body else {}
+            return transcription.enqueue_meeting_tx(
+                db, meeting_id, _id(body.get("audio")),
+                actor=actor, actor_context=ctx.actor_context, **extra,
+            )
     with transaction(db):
         require_actor(db, actor)
         visit_id = _id(body.get("visit"))
@@ -316,7 +371,7 @@ READS = {
     "transcript-segments": homecare_registry.read(read_segments, subject="patient"),
     "transcript-segment-speakers": homecare_registry.read(read_segment_speakers, subject="patient"),
     "transcript-marks": homecare_registry.read(read_mark_resolutions, subject="patient"),
-    "transcript-review-summary": homecare_registry.read(read_review_summary, subject="self"),
+    "transcript-review-summary": homecare_registry.read(read_review_summary, subject="office"),
     "transcript-speakers": homecare_registry.read(read_transcript_speakers, subject="patient"),
     "transcript-segment-confirmed": homecare_registry.read(read_confirmed_segment, subject="patient"),
     "audio-clip": homecare_registry.read(serve_clip, subject="patient"),
@@ -330,7 +385,7 @@ WRITES = {
     "audio.transcript.correction": homecare_registry.write(write_correction, level="nonclinical_write"),
 }
 ROW_REFS = {
-    "audio.transcribe": (("visit", "visits", "visit_id", False),),
+    "audio.transcribe": (("visit", "visits", "visit_id", False), ("meeting", "patient_meetings", "meeting_id", False)),
     "audio.review.save": (("visit", "visits", "visit_id", False),),
     "audio.transcript.speaker_role": (("visit", "visits", "visit_id", False),),
     "audio.transcript.segment_speaker": (("visit", "visits", "visit_id", False),),

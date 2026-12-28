@@ -112,6 +112,9 @@ def test_the_launch_level_never_reaches_confirmation_without_a_session(world):
 CLINICAL_DRAFT = {"pharmacy/visit-report.prepare", "pharmacy/visit-record.create", "pharmacy/visit-record.update", "pharmacy/report.draft",
                   "pharmacy/care-plan.create", "pharmacy/care-plan.update",
                   "pharmacy/hearing.save", "pharmacy/hearing.withdraw", "pharmacy/hearing-reuse.save",
+                  "pharmacy/transcript-claim.resolve", "pharmacy/transcript-facts.batch",
+                  "pharmacy/transcript-followup.promise", "pharmacy/transcript-followup.question",
+                  "pharmacy/transcript-followup.reconfirm", "pharmacy/transcript-night-link.save",
                   "audio.start", "audio.piece", "inference.start", "inference.cancel",
                   "document.save", "document.generate", "document.suggest", "document.discard"}
 CLINICAL_CONFIRM = {"pharmacy/visit-run.finish", "pharmacy/checklist.decide", "pharmacy/visit-record.confirm", "pharmacy/visit-record.correct", "pharmacy/report.confirm",
@@ -128,6 +131,7 @@ CLINICAL_CONFIRM = {"pharmacy/visit-run.finish", "pharmacy/checklist.decide", "p
                     "pharmacy/goal.record", "pharmacy/goal.report", "pharmacy/onsite.save",
                     "pharmacy/problem.decide", "pharmacy/round.record", "pharmacy/wish.record",
                     "pharmacy/state.baseline", "pharmacy/state.confirm", "pharmacy/state.resolve", "pharmacy/state.review",
+                    "pharmacy/transcript-followup.reuse", "pharmacy/transcript_candidate.decide",
                     "document.confirm", "document.correct", "document.correct-cancel"}
 
 

@@ -189,6 +189,12 @@ CORE_SCHEMA = {
         "security_sensitive": True, "resident_required": True, "admin_only": True,
         "implemented": True,
     },
+    "core.inference.meeting_summary": {
+        "label": "会議会話の要約を下書きする（ローカル限定）", "type": "bool", "default": False,
+        "description": "同意済みの会議録音から作った文字記録をもとに、導入先のMac内だけで会議の要点・伝えたこと・決まったこと・次にすること・確認が必要な点の下書きを作ります。外部のクラウドへは送信しません。",
+        "security_sensitive": True, "resident_required": True, "admin_only": True,
+        "implemented": True,
+    },
 }
 
 

@@ -406,15 +406,22 @@ def _eligible_audio_row(db, audio_id: int, now: float):
         return None
     row = db.execute(
         "SELECT a.* FROM visit_audio a "
-        "JOIN visits v ON v.visit_id=a.visit_id AND v.patient_id=a.patient_id "
+        "LEFT JOIN visits v ON v.visit_id=a.visit_id AND v.patient_id=a.patient_id "
+        "LEFT JOIN patient_meetings m ON m.meeting_id=a.meeting_id AND m.patient_id=a.patient_id "
         "JOIN patients p ON p.patient_id=a.patient_id "
-        "WHERE a.audio_id=? AND v.status!='cancelled' "
+        "WHERE a.audio_id=? "
+        "AND ((a.visit_id IS NOT NULL AND v.visit_id IS NOT NULL AND v.status!='cancelled') "
+        "  OR (a.meeting_id IS NOT NULL AND m.meeting_id IS NOT NULL)) "
         "AND a.state IN ('sealed','interrupted') "
         "AND a.deleted_at IS NULL AND a.purged_at IS NULL "
         "AND a.samples BETWEEN 1 AND ? AND a.delete_after>?",
         (audio_id, audio.VISIT_MAX_SAMPLES, now),
     ).fetchone()
-    if row is None or audio.refused(db, row["visit_id"]):
+    if row is None:
+        return None
+    if row["visit_id"] is not None and audio.refused(db, row["visit_id"]):
+        return None
+    if row["meeting_id"] is not None and audio.meeting_refused(db, row["meeting_id"]):
         return None
     holder = consent.recording_consent(db, row["patient_id"])
     if holder is None or holder["consent_id"] != row["consent_id"]:

@@ -1651,6 +1651,8 @@ READS = {
     "audio-diarization-consent": homecare_registry.read(audio_routes.read_diarization_consent, subject="patient"),
     "audio-status": homecare_registry.read(audio_routes.read_status, subject="patient"),
     "audio-stop-summary": homecare_registry.read(audio_routes.read_stop_summary, subject="patient"),
+    "audio-recordings": homecare_registry.read(audio_routes.read_recordings, subject="office"),
+    "audio-recording": homecare_registry.read(audio_routes.read_recording_detail, subject="patient"),
     "notices": homecare_registry.read(_read_notices, subject="office"),
     "patients": homecare_registry.read(_read_patients, subject="self"),
     "patient": homecare_registry.read(_read_patient, subject="self"),
@@ -1847,9 +1849,17 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
     module, _, sub_op = op.partition("/")
     with homecare_auth.bounded(level):
         homecare_auth.require_level(entry["level"])
-        return registry.module(module).api.write(db, sub_op, body, actor=body.get("actor"), registry=registry,
-                                                 staff_id=(actor_context or {}).get("staff_id"), allowed=allowed,
-                                                 actor_context=actor_context, care_events=care_events)
+        write_fn = registry.module(module).api.write
+        import inspect as _inspect
+        _params = _inspect.signature(write_fn).parameters
+        extra = (
+            {"actor_context": actor_context}
+            if "actor_context" in _params or any(p.kind == _inspect.Parameter.VAR_KEYWORD for p in _params.values())
+            else {}
+        )
+        return write_fn(db, sub_op, body, actor=body.get("actor"), registry=registry,
+                        staff_id=(actor_context or {}).get("staff_id"), allowed=allowed,
+                        care_events=care_events, **extra)
 
 
 def _write_declaration(registry, op):
@@ -1892,6 +1902,7 @@ _ABSENCE = (("id", "patient_absences", "absence_id", False),)
 _RESIDENCY = (("id", "patient_residencies", "residency_id", False),)
 _SERIES = (("id", "visit_series", "series_id", False),)
 _DOCUMENT = (("id", "documents", "document_id", False),)
+_AUDIO_TARGET = (("visit", "visits", "visit_id", False), ("meeting", "patient_meetings", "meeting_id", False))
 _AUDIO_VISIT = (("visit", "visits", "visit_id", False),)
 _WRITE_ROW_REFS = {
     "meeting.update": _MEETING, "meeting.transfer-discharge": _MEETING,
@@ -1920,7 +1931,7 @@ _WRITE_ROW_REFS = {
     "document.save": _DOCUMENT, "document.generate": _DOCUMENT, "document.suggest": _DOCUMENT, "document.discard": _DOCUMENT,
     "document.confirm": _DOCUMENT, "document.correct": _DOCUMENT, "document.correct-cancel": _DOCUMENT,
     "document.output": _DOCUMENT, "document.provided": _DOCUMENT,
-    "audio.start": _AUDIO_VISIT, "audio.piece": _AUDIO_VISIT, "audio.stop": _AUDIO_VISIT, "audio.refuse": _AUDIO_VISIT,
+    "audio.start": _AUDIO_TARGET, "audio.piece": _AUDIO_TARGET, "audio.stop": _AUDIO_TARGET, "audio.refuse": _AUDIO_TARGET,
     "audio.mark.add": _AUDIO_VISIT,
     "document.provision-reverse": (("id", "document_provisions JOIN documents USING(document_id)",
                                     "document_provisions.provision_id", False),),

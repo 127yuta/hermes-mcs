@@ -6,6 +6,7 @@
 import homecare_audio as audio
 import homecare_audio_consent as consent
 import homecare_audio_diarization_store as diarization
+import homecare_audio_manager as audio_manager
 import homecare_audio_retention as retention
 import homecare_links as links
 import homecare_transcript_curation as curation
@@ -19,6 +20,17 @@ def _visit_id(db, values, ctx):
     visit_id = _id(values.get("visit"))
     links.require_row_patient_scope(db, "visits", "visit_id", visit_id, ctx.allowed)
     return visit_id
+
+
+def _meeting_id(db, values, ctx):
+    """要求が指すカンファレンス・会議。制限起動では範囲外を同じ符号で拒む。"""
+    meeting_id = _id(values.get("meeting"))
+    links.require_row_patient_scope(db, "patient_meetings", "meeting_id", meeting_id, ctx.allowed)
+    return meeting_id
+
+
+def _is_meeting_request(values) -> bool:
+    return isinstance(values, dict) and values.get("meeting") not in (None, "") and values.get("visit") in (None, "")
 
 
 # ---- 同意 ----
@@ -113,13 +125,22 @@ def write_diarization_consent_revoke(db, body, op, ctx):
     return {"record": row, "purged_diarizations": purged["purged"], "pending_diarizations": purged["failed"]}
 
 
-# ---- 訪問の録音 ----
+# ---- 訪問・会議の録音 ----
 
 def read_status(db, params, ctx):
+    if _is_meeting_request(params):
+        return audio.meeting_status(db, _meeting_id(db, params, ctx), actor_context=ctx.actor_context)
     return audio.status(db, _visit_id(db, params, ctx), actor_context=ctx.actor_context)
 
 
 def write_start(db, body, op, ctx):
+    if _is_meeting_request(body):
+        with transaction(db):
+            return {"segment": audio.start_meeting_tx(
+                db, ctx.registry, _meeting_id(db, body, ctx),
+                body.get("expected_meeting_version"), body.get("consent_id"),
+                actor=body.get("actor"), actor_context=ctx.actor_context,
+            )}
     with transaction(db):
         return {"segment": audio.start_tx(db, _visit_id(db, body, ctx), actor=body.get("actor"),
                                           actor_context=ctx.actor_context,
@@ -129,15 +150,28 @@ def write_start(db, body, op, ctx):
 
 def write_piece(db, body, op, ctx):
     """A piece that may not be added closes its segment with a gap; the close is committed, then the piece refused."""
-    with transaction(db):
-        answer = audio.piece_tx(db, _visit_id(db, body, ctx), _id(body.get("audio")), body.get("seq"), body.get("pcm"),
-                                actor=body.get("actor"), actor_context=ctx.actor_context)
+    if _is_meeting_request(body):
+        with transaction(db):
+            answer = audio.piece_meeting_tx(
+                db, _meeting_id(db, body, ctx), _id(body.get("audio")), body.get("seq"), body.get("pcm"),
+                actor=body.get("actor"), actor_context=ctx.actor_context,
+            )
+    else:
+        with transaction(db):
+            answer = audio.piece_tx(db, _visit_id(db, body, ctx), _id(body.get("audio")), body.get("seq"), body.get("pcm"),
+                                    actor=body.get("actor"), actor_context=ctx.actor_context)
     if "closed" in answer:
         raise Conflict(answer["closed"])
     return answer
 
 
 def write_stop(db, body, op, ctx):
+    if _is_meeting_request(body):
+        with transaction(db):
+            return {"segment": audio.stop_meeting_tx(
+                db, _meeting_id(db, body, ctx), _id(body.get("audio")), body.get("last_seq"),
+                actor=body.get("actor"), actor_context=ctx.actor_context, reason=body.get("reason", "stopped"),
+            )}
     with transaction(db):
         return {"segment": audio.stop_tx(db, _visit_id(db, body, ctx), _id(body.get("audio")), body.get("last_seq"),
                                          actor=body.get("actor"), reason=body.get("reason"))}
@@ -145,11 +179,46 @@ def write_stop(db, body, op, ctx):
 
 def write_refuse(db, body, op, ctx):
     actor = body.get("actor")
+    if _is_meeting_request(body):
+        with audio.consent_change(db, ctx.registry):
+            meeting_id = _meeting_id(db, body, ctx)
+            res = audio.refuse_meeting_tx(db, ctx.registry, meeting_id, actor=actor, actor_context=ctx.actor_context)
+        return {"meeting_id": meeting_id, "refused": True, **_after_withdrawal(db, res["deleted_audio_ids"])}
     with audio.consent_change(db, ctx.registry):
         visit_id = _visit_id(db, body, ctx)
         audio.refuse_tx(db, visit_id, actor=actor)
         deleted = retention.discard_tx(db, reason="refused", visit_id=visit_id, actor=actor)
     return {"visit_id": visit_id, "refused": True, **_after_withdrawal(db, deleted)}
+
+
+def read_recordings(db, params, ctx):
+    """訪問・カンファレンス双方の録音一覧を権限・範囲内で返す（録音管理画面）。"""
+    pid = _id(params["patient"]) if params.get("patient") else None
+    raw_limit = params.get("limit")
+    raw_offset = params.get("offset")
+    limit = int(raw_limit) if isinstance(raw_limit, str) and raw_limit.isdecimal() else 50
+    offset = int(raw_offset) if isinstance(raw_offset, str) and raw_offset.isdecimal() else 0
+    return audio_manager.list_recordings(
+        db, registry=ctx.registry, allowed=ctx.allowed, actor_context=ctx.actor_context,
+        context=params.get("context") or "all", state=params.get("state") or "all",
+        patient_id=pid, query=params.get("q") or "", limit=limit, offset=offset,
+        inference_runs=getattr(ctx, "inference_runs", None),
+    )
+
+
+def read_recording_detail(db, params, ctx):
+    """1件の録音の進捗・文字起こし・要約の詳細を権限・範囲内で返す（録音管理画面）。"""
+    audio_id = _id(params.get("audio"))
+    links.require_row_patient_scope(db, "visit_audio", "audio_id", audio_id, ctx.allowed)
+    raw_cursor = params.get("cursor")
+    raw_limit = params.get("limit")
+    cursor = int(raw_cursor) if isinstance(raw_cursor, str) and raw_cursor.isdecimal() else None
+    limit = int(raw_limit) if isinstance(raw_limit, str) and raw_limit.isdecimal() else 80
+    return audio_manager.get_recording_detail(
+        db, audio_id, registry=ctx.registry, allowed=ctx.allowed,
+        actor_context=ctx.actor_context, cursor=cursor, limit=limit,
+        inference_runs=getattr(ctx, "inference_runs", None),
+    )
 
 
 def read_stop_summary(db, params, ctx):

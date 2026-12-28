@@ -1305,7 +1305,7 @@ def mcs_subject(method, route, query, body, result):
 _READ_FIELDS = {
     "pharmacy/problem": frozenset({"patient", "id", "version", "plan", "order", "kind", "from", "to", "offset", "history", "actor"}),
     "pharmacy/problem-sources": frozenset({"patient", "id", "version", "link", "kind", "offset", "actor", "source_id", "row_key"}),
-    "audio-clip": frozenset({"patient", "visit", "audio", "version", "segment", "offset"}),
+    "audio-clip": frozenset({"patient", "visit", "meeting", "audio", "version", "segment", "offset"}),
     "pharmacy/outstanding-visits": frozenset({"through", "scope", "actor", "staff", "task", "method", "offset"}),
     "visit-move-preview": frozenset({"id", "patient", "staff_id", "visit_date", "start_time", "as_planned",
                                      "planned_minutes", "companions"}),
@@ -1373,7 +1373,12 @@ _READ_FIELDS = {
     }),
     # A usage field's candidates: the search word, the patient, the drug, the rp position, the prescription being corrected.
     "pharmacy/usage-candidates": frozenset({"q", "patient_id", "code_system", "drug_code", "rp_index", "exclude_id", "master", "form"}),
-    # v1.5.3 visit audio projection, curation, clinical & followup read routes.
+    # v1.5.3/v1.5.4 visit & conference audio projection, curation, manager, clinical & followup read routes.
+    "audio-status": frozenset({"visit", "meeting", "patient", "actor"}),
+    "transcript": frozenset({"visit", "meeting", "patient", "actor"}),
+    "transcript-segments": frozenset({"visit", "meeting", "patient", "audio", "version", "after", "limit", "actor"}),
+    "audio-recordings": frozenset({"context", "state", "patient", "q", "limit", "offset", "actor"}),
+    "audio-recording": frozenset({"audio", "cursor", "limit", "actor"}),
     "transcript-segment-speakers": frozenset({"patient", "visit", "audio", "version", "after", "limit", "actor"}),
     "transcript-marks": frozenset({"patient", "visit", "audio", "version", "actor"}),
     "transcript-speakers": frozenset({"patient", "visit", "audio", "version", "actor"}),
@@ -1382,7 +1387,7 @@ _READ_FIELDS = {
     "transcript-review-summary": frozenset({"visits", "visit_ids", "all_staff", "include_all_staff", "staff", "actor"}),
     "pharmacy/transcript-usage-context": frozenset({"patient", "visit", "audio", "version", "segment", "selections", "actor"}),
     "pharmacy/transcript-claims": frozenset({"patient", "visit", "fact_ids", "actor"}),
-    "pharmacy/transcript-leftover": frozenset({"patient", "visit", "fact_ids", "prescription_id", "actor"}),
+    "pharmacy/transcript-leftover": frozenset({"patient", "visit", "fact", "fact_ids", "prescription_id", "actor"}),
     "pharmacy/transcript-night-prn": frozenset({"patient", "visit", "fact_ids", "actor"}),
     "pharmacy/transcript-followup": frozenset({
         "patient", "visit", "part", "fact", "fact_ids", "record", "record_id", "audio",

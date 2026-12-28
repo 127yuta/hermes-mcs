@@ -115,7 +115,8 @@ class Purpose:
 
 def declarations(module):
     """Check bundled modules too, before exposing only enabled purposes."""
-    entries = getattr(module.api, "INFERENCES", {})
+    direct = getattr(module, "inferences", None)
+    entries = direct if direct else getattr(module.api, "INFERENCES", {})
     if not isinstance(entries, dict):
         raise ValueError(f"{module.name} requires a mapping of inference purposes")
     settings = set()

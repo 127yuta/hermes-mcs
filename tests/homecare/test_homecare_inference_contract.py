@@ -21,7 +21,8 @@ def module(purpose=PURPOSE, code=CODE, default=False):
 
 
 def test_registry():
-    assert Registry([], bundled=[module()]).inferences == {}
+    inferences = Registry([], bundled=[module()]).inferences
+    assert CODE not in inferences and set(inferences) == {"core.meeting_summary"}
     for bad in (module(code="other.sort"), module(code="sample../sort"), module(default=True),
                 module(replace(PURPOSE, setting="sample.absent")), module(replace(PURPOSE, max_tokens=1400)),
                 module(replace(PURPOSE, max_chars=4001)), module(replace(PURPOSE, accept=None))):

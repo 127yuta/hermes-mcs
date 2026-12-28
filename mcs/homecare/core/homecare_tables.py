@@ -117,6 +117,7 @@ TABLES = {
     # 話者分離の独立同意（#1671）: 患者ごとに行を足すだけで、最新の行が効く。
     "audio_diarization_consents": Table(APPEND_ONLY),
     "visit_audio_refusals": Table(APPEND_ONLY),
+    "meeting_audio_refusals": Table(APPEND_ONLY),
     # Confirmed document versions, and the record of handing one to its recipient (corrected by reversal rows).
     "document_versions": Table(APPEND_ONLY),
     "document_provisions": Table(APPEND_ONLY),
@@ -254,6 +255,7 @@ BACKUP_TABLES = {
     "visit_transcript_speaker_roles": 90,
     "visit_transcript_segment_speakers": 90,
     "visit_transcript_corrections": 90,
+    "meeting_audio_refusals": 91,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the
