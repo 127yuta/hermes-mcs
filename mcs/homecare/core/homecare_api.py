@@ -1650,6 +1650,7 @@ READS = {
     "audio-consent": homecare_registry.read(audio_routes.read_consent, subject="patient"),
     "audio-diarization-consent": homecare_registry.read(audio_routes.read_diarization_consent, subject="patient"),
     "audio-status": homecare_registry.read(audio_routes.read_status, subject="patient"),
+    "audio-stop-summary": homecare_registry.read(audio_routes.read_stop_summary, subject="patient"),
     "notices": homecare_registry.read(_read_notices, subject="office"),
     "patients": homecare_registry.read(_read_patients, subject="self"),
     "patient": homecare_registry.read(_read_patient, subject="self"),
@@ -1920,6 +1921,7 @@ _WRITE_ROW_REFS = {
     "document.confirm": _DOCUMENT, "document.correct": _DOCUMENT, "document.correct-cancel": _DOCUMENT,
     "document.output": _DOCUMENT, "document.provided": _DOCUMENT,
     "audio.start": _AUDIO_VISIT, "audio.piece": _AUDIO_VISIT, "audio.stop": _AUDIO_VISIT, "audio.refuse": _AUDIO_VISIT,
+    "audio.mark.add": _AUDIO_VISIT,
     "document.provision-reverse": (("id", "document_provisions JOIN documents USING(document_id)",
                                     "document_provisions.provision_id", False),),
 }
@@ -3210,6 +3212,7 @@ WRITES = {
     "audio.piece": homecare_registry.write(audio_routes.write_piece, transactional=False, level="clinical_draft"),
     "audio.stop": homecare_registry.write(audio_routes.write_stop, level="nonclinical_write"),
     "audio.refuse": homecare_registry.write(audio_routes.write_refuse, transactional=False, level="nonclinical_write"),
+    "audio.mark.add": homecare_registry.write(audio_routes.write_mark_add, transactional=False, level="nonclinical_write"),
     "notice.ack": homecare_registry.write(_write_notice_ack, level="nonclinical_write"),
     "notice.unack": homecare_registry.write(_write_notice_unack, level="nonclinical_write"),
     "visit.create": homecare_registry.write(_write_visit_create, level="nonclinical_write"),

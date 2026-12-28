@@ -8,6 +8,7 @@ import homecare_audio_consent as consent
 import homecare_audio_diarization_store as diarization
 import homecare_audio_retention as retention
 import homecare_links as links
+import homecare_transcript_projections as projections
 from homecare_records import record_id as _id
 from homecare_store import Conflict, transaction
 
@@ -141,3 +142,26 @@ def write_refuse(db, body, op, ctx):
         audio.refuse_tx(db, visit_id, actor=actor)
         deleted = retention.discard_tx(db, reason="refused", visit_id=visit_id, actor=actor)
     return {"visit_id": visit_id, "refused": True, **_after_withdrawal(db, deleted)}
+
+
+def read_stop_summary(db, params, ctx):
+    """停止後の受領済み範囲・送信未確認・欠け・文字化待ち・印一覧を返す（#1691）。"""
+    visit_id = _visit_id(db, params, ctx)
+    sent = params.get("client_sent_samples")
+    return projections.recording_stop_summary(
+        db, visit_id, _id(params.get("patient")), _id(params.get("audio")),
+        client_sent_samples=int(sent) if isinstance(sent, str) and sent.isdecimal() else None,
+        actor_context=ctx.actor_context, allowed=ctx.allowed,
+    )
+
+
+def write_mark_add(db, body, op, ctx):
+    """録音中または停止直後に訪問中の「ここに印」を記録する（#1691）。"""
+    with transaction(db):
+        return {"mark": projections.add_mark_tx(
+            db, visit_id=_visit_id(db, body, ctx), patient_id=_id(body.get("patient")),
+            audio_id=_id(body.get("audio")), sample_offset=body.get("sample_offset"),
+            client_seq=body.get("client_seq"), operation_id=body.get("operation_id"),
+            label=body.get("label", ""), actor=body.get("actor"),
+            actor_context=ctx.actor_context, allowed=ctx.allowed,
+        )}

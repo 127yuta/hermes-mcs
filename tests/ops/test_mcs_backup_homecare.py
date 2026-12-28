@@ -882,8 +882,13 @@ def test_offsite_removes_transcript_bytes_and_disables_reprocessing(world, monke
                        "updated_at) VALUES(?,1,?,?,?,1,1)", (key, "0" * 64, state, int(index == 0)))
             if index == 0:
                 db.execute("INSERT INTO visit_transcript_segments VALUES(?,0,0,16000,?)", (key, marker))
-        # Every new transcript detail table must declare its offsite policy (parent/job metadata tables hold no text).
-        parents = {"visit_transcripts", "visit_transcript_diarizations", "visit_transcript_jobs"}
+        # Every new transcript detail table must declare its offsite policy (parent/job/review metadata tables hold no text).
+        parents = {
+            "visit_transcripts",
+            "visit_transcript_diarizations",
+            "visit_transcript_jobs",
+            "visit_transcript_reviews",
+        }
         detail = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
                   if name not in parents and (name.startswith("visit_transcript") or any(
                       fk[2] == "visit_transcripts" for fk in db.execute(f'PRAGMA foreign_key_list("{name}")')))}
@@ -925,7 +930,7 @@ def test_0077_backup_restores_without_the_later_instruction_counts(world, monkey
         legacy.setattr(pharmacy_module, "MODULE", _pharmacy_through(tmp_path, 77))
         legacy.setattr(backup_evidence, "HOMECARE_COUNT_TABLES", tuple(
             name for name in backup_evidence.HOMECARE_COUNT_TABLES
-            if name not in (*INSTRUCTION_TABLES, *RECORD_INTERVENTION_TABLES, *PAPER_PRESCRIPTION_TABLES, *JOINT_MULTI_TABLES)))
+            if name not in (*INSTRUCTION_TABLES, *RECORD_INTERVENTION_TABLES, *PAPER_PRESCRIPTION_TABLES, *JOINT_MULTI_TABLES, "pharmacy_transcript_provenance")))
         _, paired = _paired_homecare(world, legacy)
         original = backup.file_sha256(paired)
         receipt = _create(world)
@@ -942,10 +947,10 @@ def test_0077_backup_restores_without_the_later_instruction_counts(world, monkey
     assert contents(restored) == contents(paired)
     assert mcs_restore.plan(str(target), source_sha256=receipt["sha256"])["plan_sha256"]
     saved = member["inventory"]
-    assert saved["migrations"] == {"core": 88, "pharmacy": 77}
-    assert len(saved["counts"]) == 97 and not set(INSTRUCTION_TABLES).intersection(saved["counts"])
+    assert saved["migrations"] == {"core": 90, "pharmacy": 77}
+    assert len(saved["counts"]) == 102 and not set(INSTRUCTION_TABLES).intersection(saved["counts"])
     current = backup_evidence.homecare_inventory_snapshot(restored)
-    assert current["counts"] == {**saved["counts"], **dict.fromkeys((*INSTRUCTION_TABLES, *RECORD_INTERVENTION_TABLES, *PAPER_PRESCRIPTION_TABLES, *JOINT_MULTI_TABLES))}
+    assert current["counts"] == {**saved["counts"], **dict.fromkeys((*INSTRUCTION_TABLES, *RECORD_INTERVENTION_TABLES, *PAPER_PRESCRIPTION_TABLES, *JOINT_MULTI_TABLES, "pharmacy_transcript_provenance"))}
     assert backup_evidence.homecare_inventory_matches(restored, saved)
     for name in INSTRUCTION_TABLES:
         wrong = {**saved, "counts": {**saved["counts"], name: 0}}
@@ -959,12 +964,12 @@ def test_an_instruction_table_before_0078_is_rejected(tmp_path, table):
     path = tmp_path / "before.db"
     modules = [homecare_modules.CORE, _pharmacy_through(tmp_path, 77)]
     with closing(homecare_store.connect(path, modules)) as db:
-        assert homecare_store.verified_backup_versions(db) == {"core": 88, "pharmacy": 77}
+        assert homecare_store.verified_backup_versions(db) == {"core": 90, "pharmacy": 77}
         db.execute(f'CREATE TABLE "{table}" (id INTEGER PRIMARY KEY)')
         assert homecare_store.verified_backup_versions(db) is None
 
 
-@pytest.mark.parametrize("version", range(51, 82))
+@pytest.mark.parametrize("version", range(51, 83))
 def test_pharmacy_followup_counts_follow_the_saved_schema(tmp_path, version):
     """An older inventory omits future tables. Once introduced, even an empty table must be counted."""
     path = tmp_path / "synthetic.db"
@@ -985,7 +990,8 @@ def test_pharmacy_followup_counts_follow_the_saved_schema(tmp_path, version):
              **dict.fromkeys(INSTRUCTION_TABLES, 78),
              **dict.fromkeys(RECORD_INTERVENTION_TABLES, 79),
              **dict.fromkeys(PAPER_PRESCRIPTION_TABLES, 80),
-             **dict.fromkeys(JOINT_MULTI_TABLES, 81)}
+             **dict.fromkeys(JOINT_MULTI_TABLES, 81),
+             "pharmacy_transcript_provenance": 82}
     if version == 78:
         for name in INSTRUCTION_TABLES:
             wrong = {**saved, "counts": {**saved["counts"], name: None}}
@@ -1029,15 +1035,21 @@ def test_followup_upgrade_keeps_the_original_backup_verifiable(tmp_path, core, p
         finally:
             db.close()
     current = backup_evidence.homecare_inventory_snapshot(updated)
-    assert current["migrations"] == {"core": 88, "pharmacy": 81}
-    assert len(current["counts"]) == 104
+    assert current["migrations"] == {"core": 90, "pharmacy": 82}
+    assert len(current["counts"]) == 110
     if pharmacy >= 55:
         assert saved["counts"]["schema_migrations"] == core + pharmacy
-        assert current["counts"] == {**saved["counts"], "schema_migrations": 88 + 81, "pharmacy_hearing_facts": 0,
+        assert current["counts"] == {**saved["counts"], "schema_migrations": 90 + 82, "pharmacy_hearing_facts": 0,
                                      "audio_diarization_consents": 0,
                                      "visit_transcript_diarizations": 0,
                                      "visit_transcript_speaker_spans": 0,
                                      "visit_transcript_jobs": 0,
+                                     "visit_audio_marks": 0,
+                                     "visit_transcript_reviews": 0,
+                                     "visit_transcript_speaker_roles": 0,
+                                     "visit_transcript_segment_speakers": 0,
+                                     "visit_transcript_corrections": 0,
+                                     "pharmacy_transcript_provenance": 0,
                                      "pharmacy_state_reviews": 0, "pharmacy_wishes": 0,
                                      "pharmacy_home_observations": 0, "contact_topic_links": 0,
                                      "pharmacy_life_rules": 0, "pharmacy_life_exceptions": 0,

@@ -16,6 +16,7 @@ import time
 
 import homecare_audio as audio
 import homecare_audio_diarization_store as diarization
+import homecare_transcript_curation as curation
 from homecare_store import audit, system_audit, transaction
 
 SYSTEM = "core.audio_retention"
@@ -67,6 +68,10 @@ def discard_tx(db, *, reason, patient_id=None, visit_id=None, actor=None, regist
         else:
             audit(db, actor, "audio.delete", row["audio_id"], None, after)
     diarization.discard_diarization_tx(
+        db, reason=reason, patient_id=patient_id, visit_id=visit_id,
+        actor=actor, registry=registry, now=now,
+    )
+    curation.purge_expired_roles_tx(
         db, reason=reason, patient_id=patient_id, visit_id=visit_id,
         actor=actor, registry=registry, now=now,
     )
@@ -143,6 +148,7 @@ def purge(db, *, registry=None, now=None):
         counts["expired"] = len(discard_tx(db, reason="expired", registry=registry, now=now))
         diarization.discard_diarization_tx(db, reason="expired", registry=registry, now=now)
         diarization.purge_diarization_spans_tx(db, registry=registry, now=now)
+        curation.purge_expired_roles_tx(db, reason="expired", registry=registry, now=now)
         audio.close_idle(db, None, now)
         pending = db.execute("SELECT audio_id,visit_id,storage_key,deleted_at,deleted_reason FROM visit_audio "
                              "WHERE deleted_at IS NOT NULL AND purged_at IS NULL").fetchall()
@@ -211,6 +217,9 @@ def after_rollback(db, newer, *, staged=False):
         diar_patients = diarization.carry_withdrawals(db, newer)
         for patient_id, actor in diar_patients:
             diarization.discard_diarization_tx(
+                db, reason="diarization_revoked", patient_id=patient_id, actor=actor, allow_inactive_actor=True,
+            )
+            curation.purge_expired_roles_tx(
                 db, reason="diarization_revoked", patient_id=patient_id, actor=actor, allow_inactive_actor=True,
             )
         diarization.disable_tx(

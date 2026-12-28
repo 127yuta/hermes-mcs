@@ -34,6 +34,11 @@ SETTINGS = {
         "description": "承認済みの評価と合格基準がそろうと、文字にした訪問の会話から訪問記録の下書きを作れます。",
         "security_sensitive": True, "resident_required": True, "admin_only": True, "implemented": True,
     },
+    "pharmacy.hearing.transcript_reuse_enabled": {
+        "label": "訪問会話の発言を聞き取り出典として再利用する", "type": "bool", "default": False, "clinical": True,
+        "description": "外部推論・共有からの除外検証が通った会話由来の聞き取りだけを、導入先のMac内での再利用対象にします。",
+        "security_sensitive": True, "resident_required": True, "admin_only": True, "implemented": True,
+    },
     "pharmacy.report_shorten.enabled": {
         "label": "ケアマネジャーへの報告の文を短くする", "type": "bool", "default": False, "clinical": True,
         "description": "承認済みの評価と合格基準がそろうと、確定した訪問記録の文を選べます。",

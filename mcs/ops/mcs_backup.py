@@ -307,10 +307,24 @@ def _offsite_homecare(plain: Path):
             db.set_authorizer(lambda action, a, b, schema, origin: sqlite3.SQLITE_DENY if origin else sqlite3.SQLITE_OK)
             db.execute("PRAGMA journal_mode=DELETE")
             db.execute("PRAGMA secure_delete=ON")
+            # Self-referential FK rows on local-only append-only tables are purged as a whole table.
+            db.execute("PRAGMA foreign_keys=OFF")
+            saved_triggers = []
             with homecare_store.transaction(db):
+                for name in present:
+                    for trg_name, trg_sql in db.execute(
+                        "SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name=? AND sql IS NOT NULL",
+                        (name,),
+                    ).fetchall():
+                        if "BEFORE DELETE" in trg_sql.upper() and "append_only" in trg_sql:
+                            saved_triggers.append((trg_name, trg_sql))
+                            db.execute(f'DROP TRIGGER "{trg_name}"')
                 for name in present:
                     db.execute(f'DELETE FROM "{name}"')
                     db.execute(excluded[name])
+                for _trg_name, trg_sql in saved_triggers:
+                    db.execute(trg_sql)
+            db.execute("PRAGMA foreign_keys=ON")
             db.set_authorizer(None)
             db.execute("VACUUM")
         inventory = backup_evidence.homecare_inventory_snapshot(plain)

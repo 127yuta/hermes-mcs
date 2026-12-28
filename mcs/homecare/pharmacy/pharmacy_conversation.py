@@ -354,9 +354,12 @@ class ConversationPurpose(Purpose):
     merge: Callable = merge
 
     def prompt_text(self, data):
-        # 録音の番号や欠けの位置は、推論後にサーバーで付ける。
-        turns = [{k: row[k] for k in ("n", "offset", "text")} for row in strict_json(data["turns"])]
-        return canonical(dict(turns=turns, drugs=strict_json(data["drugs"]), background=data["background"])).decode()
+        # 録音の番号・欠けの位置・話者投影は、初版の要約入力と根拠ハッシュに混ぜない。
+        import pharmacy_transcript_sources as transcript_sources
+
+        cleaned = transcript_sources.strip_speaker_projection_from_draft_input(data)
+        turns = [{k: row[k] for k in ("n", "offset", "text")} for row in strict_json(cleaned["turns"])]
+        return canonical(dict(turns=turns, drugs=strict_json(cleaned["drugs"]), background=cleaned["background"])).decode()
 
 
 PURPOSE = ConversationPurpose(

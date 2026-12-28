@@ -85,6 +85,12 @@ KIND_LABELS = {
     "audio.diarization.save": "話者分離結果の保存",
     "audio.diarization.delete": "話者分離の削除の受付",
     "audio.diarization.purged": "話者分離区間の物理削除",
+    "audio.diarization.roles_purged": "話者役割の期限消去",
+    "audio.mark.add": "訪問録音への印の記録",
+    "audio.review.save": "訪問会話の確認状態の保存",
+    "audio.transcript.speaker_role": "話者役割の設定",
+    "audio.transcript.segment_speaker": "発言話者の変更",
+    "audio.transcript.correction": "文字起こしの訂正・確認",
     "transcription.state": "訪問会話の文字起こし",
 }
 BATCH_KIND_LABELS = {

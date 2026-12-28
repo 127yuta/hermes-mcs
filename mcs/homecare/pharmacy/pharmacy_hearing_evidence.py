@@ -63,8 +63,12 @@ def _filtered(source, facts, uses):
 
 
 def report_fields(db, key, source):
-    """Exclude internal adoptions and direct statements from every automatic copy and shortening input."""
-    return _filtered(source, origins.classified(db, [key]), record_uses(db, key))
+    """Exclude internal adoptions, direct statements, and transcript-derived content from every automatic copy and shortening input."""
+    import pharmacy_transcript_sources as transcript_sources
+
+    base = _filtered(source, origins.classified(db, [key]), record_uses(db, key))
+    filtered = transcript_sources.filter_for_cloud_or_share(db, key, base, destination="cloud_shorten")
+    return filtered["fields"]
 
 
 def _safe_excerpt(value, safe):
@@ -119,7 +123,7 @@ def disclosure_impacts(db, key, patient, relation, values, *, cache=None, source
         if any(row["patient_id"] != patient for row in rows):
             raise Conflict("version_conflict")
         saved["facts"] = rows
-    memos = [f for f in saved["facts"] if f["source_kind"] == "memo"]
+    memos = [f for f in saved["facts"] if f["source_kind"] in ("memo", "transcript")]
     # Memo placements were never explicit adoptions to this recipient. Inspect the frozen values too,
     # including legacy reports without a visit-record version. A later correction cannot release them.
     automatic = {(f["fact_id"], field): _impact(f, field, True, uncertain)

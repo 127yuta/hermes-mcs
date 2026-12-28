@@ -36,7 +36,7 @@ def classified(db, keys, *, memos_only=False):
         return []
     clauses = [f"WHEN '{k}' THEN r.{k}" for k in TEXT_LIMITS if k in cols]
     current = f"CASE f.field {' '.join(clauses)} END" if clauses else "NULL"
-    return db.execute(
+    rows = list(db.execute(
         "SELECT r.record_id,r.patient_id,f.fact_id,f.version AS fact_version,f.visit_id,f.visit_date,f.source_kind,f.source_id,"
         "f.source_version,f.source_digest,f.field,f.start,f.end,"
         f"CASE WHEN json_extract(a.after_json,'$.draft_spans_version')={_DRAFT_SPANS_VERSION} "
@@ -50,7 +50,12 @@ def classified(db, keys, *, memos_only=False):
         "AND m.visit_id=f.visit_id AND m.patient_id=f.patient_id "
         "LEFT JOIN audit_events a ON f.source_kind='record' AND a.kind='pharmacy.hearing.save' AND a.entity_id=f.fact_id "
         f"WHERE r.record_id IN (SELECT value FROM json_each(?)) AND f.withdrawn=0 AND ({where}) "
-        "ORDER BY f.fact_id", (json.dumps(sorted(keys)),)).fetchall()
+        "ORDER BY f.fact_id", (json.dumps(sorted(keys)),)).fetchall())
+    if not memos_only:
+        import pharmacy_transcript_sources as transcript_sources
+
+        rows.extend(transcript_sources.transcript_hearing_origins(db, keys))
+    return rows
 
 
 def _quote_text(text):

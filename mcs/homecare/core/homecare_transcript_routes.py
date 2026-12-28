@@ -14,6 +14,8 @@ import time
 import homecare_audio as audio
 import homecare_links as links
 import homecare_registry
+import homecare_transcript_curation as curation
+import homecare_transcript_projections as projections
 import homecare_transcription as transcription
 from homecare_records import InvalidFields, record_id as _id, require_actor
 from homecare_store import Conflict, audit, read_snapshot, transaction
@@ -176,14 +178,148 @@ def write_transcribe(db, body, op, ctx):
     return {"audio_id": audio_id, "queued": True}
 
 
+def read_segment_speakers(db, params, ctx):
+    """当該ページの話者範囲のみをバッチ取得し、既存の items/next と文字版は変更しない（#1682）。"""
+    visit_id, patient_id = _visit(db, params, ctx)
+    after = _count(params.get("after"), "after", default=-1)
+    limit = _count(params.get("limit"), "limit", default=PAGE)
+    return projections.read_segment_speakers(
+        db, visit_id, patient_id, _id(params.get("audio")), _id(params.get("version")),
+        after=after, limit=limit, actor_context=ctx.actor_context, allowed=ctx.allowed,
+    )
+
+
+def read_mark_resolutions(db, params, ctx):
+    """認識済み発言へ訪問中の印を対応付けて返す（#1691）。"""
+    visit_id, patient_id = _visit(db, params, ctx)
+    return projections.resolve_marks_for_transcript(
+        db, visit_id, patient_id, _id(params.get("audio")), _id(params.get("version")),
+        actor_context=ctx.actor_context, allowed=ctx.allowed,
+    )
+
+
+def read_review_summary(db, params, ctx):
+    """閲覧許可内の複数訪問について文字起こしの確認再開状態を一括集約する（#1692）。"""
+    _signed_in(db, ctx)
+    raw_ids = [s for s in (params.get("visits") or "").split(",") if s]
+    visit_ids = [_id(v) for v in raw_ids]
+    return projections.review_summary_for_visits(
+        db, visit_ids, staff_id=ctx.actor_context["staff_id"], allowed=ctx.allowed,
+        include_all_staff=params.get("all_staff") == "1",
+    )
+
+
+def write_review_state(db, body, op, ctx):
+    """職員・訪問・録音・文字版単位の確認状態を保存する（#1692）。"""
+    with transaction(db):
+        return {"review": projections.set_review_state_tx(
+            db, staff_id=body.get("actor"), patient_id=_id(body.get("patient")),
+            visit_id=_id(body.get("visit")), audio_id=_id(body.get("audio")),
+            transcript_version=_id(body.get("transcript_version")), state=body.get("state"),
+            last_segment_n=body.get("last_segment_n"), last_mark_id=body.get("last_mark_id"),
+            expected_version=body.get("expected_version"), actor_context=ctx.actor_context,
+            allowed=ctx.allowed,
+        )}
+
+
+def read_transcript_speakers(db, params, ctx):
+    """録音内の匿名話者役割・発言例外・機械原判定を優先順位付きで返す（#1693）。"""
+    visit_id, patient_id = _visit(db, params, ctx)
+    _signed_in(db, ctx)
+    return curation.effective_speakers_for_segments(
+        db, patient_id=patient_id, visit_id=visit_id,
+        audio_id=_id(params.get("audio")), transcript_version=_id(params.get("version")),
+        actor_context=ctx.actor_context, allowed=ctx.allowed,
+    )
+
+
+def read_confirmed_segment(db, params, ctx):
+    """原文・確認文・位置対応マップ・訂正履歴を返す（#1695）。"""
+    visit_id, patient_id = _visit(db, params, ctx)
+    _signed_in(db, ctx)
+    seg_n = _count(params.get("segment"), "segment", default=None)
+    if seg_n is None:
+        raise InvalidFields(["segment"])
+    return curation.confirmed_segment_view(
+        db, patient_id=patient_id, visit_id=visit_id,
+        audio_id=_id(params.get("audio")), transcript_version=_id(params.get("version")),
+        segment_n=seg_n, actor_context=ctx.actor_context, allowed=ctx.allowed,
+    )
+
+
+def write_speaker_role(db, body, op, ctx):
+    """録音内の匿名話者へ役割と任意表示名を追記する（#1693）。"""
+    with transaction(db):
+        return curation.set_speaker_role_tx(
+            db, patient_id=_id(body.get("patient")), visit_id=_id(body.get("visit")),
+            audio_id=_id(body.get("audio")), transcript_version=_id(body.get("transcript_version")),
+            speaker_label=body.get("speaker_label"), role=body.get("role"),
+            display_name=body.get("display_name", ""),
+            diarization_version=body.get("diarization_version", 0),
+            expected_version=body.get("expected_version", 0),
+            operation_id=body.get("operation_id"),
+            actor=body.get("actor"), actor_context=ctx.actor_context, allowed=ctx.allowed,
+        )
+
+
+def write_segment_speaker(db, body, op, ctx):
+    """発言単位・発言範囲ごとの手動話者例外を追記する（#1693）。"""
+    with transaction(db):
+        return curation.set_segment_speaker_tx(
+            db, patient_id=_id(body.get("patient")), visit_id=_id(body.get("visit")),
+            audio_id=_id(body.get("audio")), transcript_version=_id(body.get("transcript_version")),
+            segment_n=body.get("segment_n"), char_start=body.get("char_start"),
+            char_end=body.get("char_end"), role=body.get("role"),
+            speaker_label=body.get("speaker_label", ""), display_name=body.get("display_name", ""),
+            subject_role=body.get("subject_role", "unknown"), certainty=body.get("certainty", "direct"),
+            expected_version=body.get("expected_version", 0),
+            operation_id=body.get("operation_id"),
+            actor=body.get("actor"), actor_context=ctx.actor_context, allowed=ctx.allowed,
+        )
+
+
+def write_correction(db, body, op, ctx):
+    """認識原文を保持したまま訂正・元戻し・聞取不能・要確認を追記する（#1695）。"""
+    with transaction(db):
+        return curation.add_correction_tx(
+            db, patient_id=_id(body.get("patient")), visit_id=_id(body.get("visit")),
+            audio_id=_id(body.get("audio")), transcript_version=_id(body.get("transcript_version")),
+            segment_n=body.get("segment_n"), char_start=body.get("char_start"),
+            char_end=body.get("char_end"), action=body.get("action"),
+            corrected_text=body.get("corrected_text", ""),
+            reverts_correction_id=body.get("reverts_correction_id"),
+            heard_audio=bool(body.get("heard_audio", False)),
+            expected_version=body.get("expected_version", 0),
+            operation_id=body.get("operation_id"),
+            actor=body.get("actor"), actor_context=ctx.actor_context, allowed=ctx.allowed,
+        )
+
+
 # 会話の文字は同意の取消し・音声の削除の後も読める。音は選んだ発言の中だけで、サインインした職員だけ。
 READS = {
     "transcript": homecare_registry.read(read_transcript, subject="patient"),
     "transcript-segments": homecare_registry.read(read_segments, subject="patient"),
+    "transcript-segment-speakers": homecare_registry.read(read_segment_speakers, subject="patient"),
+    "transcript-marks": homecare_registry.read(read_mark_resolutions, subject="patient"),
+    "transcript-review-summary": homecare_registry.read(read_review_summary, subject="self"),
+    "transcript-speakers": homecare_registry.read(read_transcript_speakers, subject="patient"),
+    "transcript-segment-confirmed": homecare_registry.read(read_confirmed_segment, subject="patient"),
     "audio-clip": homecare_registry.read(serve_clip, subject="patient"),
 }
 # 文字にできなかった録音を、人の頼みでもう一度だけ待ち行列へ戻す（録音を止めるのと同じ段階）。
-WRITES = {"audio.transcribe": homecare_registry.write(write_transcribe, level="nonclinical_write")}
-ROW_REFS = {"audio.transcribe": (("visit", "visits", "visit_id", False),)}
+WRITES = {
+    "audio.transcribe": homecare_registry.write(write_transcribe, level="nonclinical_write"),
+    "audio.review.save": homecare_registry.write(write_review_state, level="nonclinical_write"),
+    "audio.transcript.speaker_role": homecare_registry.write(write_speaker_role, level="nonclinical_write"),
+    "audio.transcript.segment_speaker": homecare_registry.write(write_segment_speaker, level="nonclinical_write"),
+    "audio.transcript.correction": homecare_registry.write(write_correction, level="nonclinical_write"),
+}
+ROW_REFS = {
+    "audio.transcribe": (("visit", "visits", "visit_id", False),),
+    "audio.review.save": (("visit", "visits", "visit_id", False),),
+    "audio.transcript.speaker_role": (("visit", "visits", "visit_id", False),),
+    "audio.transcript.segment_speaker": (("visit", "visits", "visit_id", False),),
+    "audio.transcript.correction": (("visit", "visits", "visit_id", False),),
+}
 DIRECT = frozenset()
 ERRORS = frozenset()

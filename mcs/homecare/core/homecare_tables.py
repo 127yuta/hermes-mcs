@@ -96,6 +96,13 @@ TABLES = {
     # 発言番号を維持した話者分離結果と発言内区間（#1672）。
     "visit_transcript_diarizations": Table(MUTABLE_ROOT, audit="audited as audio.diarization.*"),
     "visit_transcript_speaker_spans": Table(CHILD),
+    # 訪問中の印と確認再開状態（#1691 #1692）。
+    "visit_audio_marks": Table(APPEND_ONLY),
+    "visit_transcript_reviews": Table(MUTABLE_ROOT, audit="audited as audio.review.*"),
+    # 話者役割・発言話者例外・原文保持訂正の追記台帳（#1693 #1695）。
+    "visit_transcript_speaker_roles": Table(APPEND_ONLY),
+    "visit_transcript_segment_speakers": Table(APPEND_ONLY),
+    "visit_transcript_corrections": Table(APPEND_ONLY),
     # 訪問の録音の区間（#1421）。消しても行は残し、消した日時と理由の符号を持つ。
     "visit_audio": Table(MUTABLE_ROOT, audit="audited as audio.*"),
     # Written once; immutable or constrained by triggers.
@@ -194,6 +201,9 @@ OFFSITE_EXCLUDED = {
         "version=version+1 "
         "WHERE state IN ('none','ready','failed') OR (deleted_at IS NOT NULL AND purged_at IS NULL)"
     ),
+    "visit_transcript_speaker_roles": "UPDATE visit_transcripts SET version=version WHERE 0",
+    "visit_transcript_segment_speakers": "UPDATE visit_transcripts SET version=version WHERE 0",
+    "visit_transcript_corrections": "UPDATE visit_transcripts SET version=version WHERE 0",
 }
 
 BACKUP_TABLES = {
@@ -238,6 +248,11 @@ BACKUP_TABLES = {
     "visit_transcript_diarizations": 87,
     "visit_transcript_speaker_spans": 87,
     "visit_transcript_jobs": 88,
+    "visit_audio_marks": 89,
+    "visit_transcript_reviews": 89,
+    "visit_transcript_speaker_roles": 90,
+    "visit_transcript_segment_speakers": 90,
+    "visit_transcript_corrections": 90,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

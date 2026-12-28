@@ -63,7 +63,9 @@ def overlapping_facts(db, patient, ids):
 def _source(kind, ident, version, field, body, visit, recorded, confirmed=False):
     return dict(source_kind=kind, source_id=ident, source_version=version, field=field, body=body, visit_id=visit,
                 source_digest=origins.digest([kind, ident, version, field, body]), recorded_at=recorded, confirmed=confirmed,
-                label=LABELS[field] if kind == "record" else {"memo": "訪問メモ", "contact": "連絡", "observation": "現物の記録"}[kind])
+                label=LABELS[field] if kind == "record" else {
+                    "memo": "訪問メモ", "contact": "連絡", "observation": "現物の記録", "transcript": "訪問会話の文字起こし",
+                }[kind])
 
 
 def _sources(db, patient, visits, kinds):
@@ -109,6 +111,18 @@ def _sources(db, patient, visits, kinds):
             if row["visit_id"] in visits and row["current"] and not row["stale"] and not row["cancelled"] and row["note"]:
                 yield _source("observation", row["observation_id"], row["version"], "note", row["note"], row["visit_id"],
                               row["created_at"])
+    if "transcript" in kinds:
+        import pharmacy_transcript_sources as transcript_sources
+
+        for row in db.execute(
+                "SELECT a.audio_id,a.visit_id,a.created_at,t.version AS transcript_version,s.n AS segment_n,s.text "
+                "FROM visit_audio a JOIN visit_transcripts t USING(audio_id) "
+                "JOIN visit_transcript_segments s USING(audio_id) "
+                "WHERE a.patient_id=? AND a.visit_id IN (SELECT value FROM json_each(?)) "
+                "AND t.state='ready' ORDER BY a.audio_id,s.n", args):
+            field = transcript_sources.format_transcript_field(row["segment_n"], 0)
+            yield _source("transcript", row["audio_id"], row["transcript_version"], field, row["text"],
+                          row["visit_id"], row["created_at"])
 
 
 def _visit(db, patient, visit):
@@ -286,6 +300,11 @@ def _classify(values, original):
         bad.append("purposes")
     if bad:
         raise InvalidFields(bad)
+    import pharmacy_transcript_sources as transcript_sources
+
+    transcript_sources.validate_hearing_speaker_not_anonymous(
+        data["speaker"], data["speaker_name"], subject=data["subject"], subject_name=data["subject_name"],
+    )
     data["purposes"] = json.dumps(sorted(set(uses)))
     return data
 

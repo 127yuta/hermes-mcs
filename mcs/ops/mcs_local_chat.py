@@ -50,6 +50,9 @@ import local_chat_news
 import local_chat_system
 import local_chat_llm
 import local_chat_llm_keys
+import local_chat_audio_ops
+import local_chat_audio_runs
+import local_chat_audio_switch
 import local_chat_model_runs
 import local_chat_models
 import local_chat_view
@@ -101,6 +104,8 @@ MCS_ERRORS = frozenset({"cursor_scope_or_generation_changed", "project_not_allow
                         "search_cursor_invalid", "search_query_empty", "bad_scope", "actor_required", "item_not_found"})
 REQUEST_OPS = {"api/ops/model.switch": local_chat_models.change,
                "api/ops/model.runs": local_chat_model_runs.change,
+               "api/ops/audio.runs": local_chat_audio_runs.change,
+               "api/ops/audio.switch": local_chat_audio_switch.change,
                "api/ops/request.preview": local_chat_requests.preview,
                "api/ops/request.confirm": local_chat_requests.confirm,
                "api/ops/round.preview": local_chat_rounds.preview,
@@ -1502,6 +1507,10 @@ class ChatHandler(BaseHTTPRequestHandler):
             local_chat_models.progress(self, query)
         elif route == "api/ops/model.runs":
             local_chat_model_runs.status(self)
+        elif route == "api/ops/audio.status":
+            local_chat_audio_ops.status(self, query)
+        elif route == "api/ops/audio.runs":
+            local_chat_audio_runs.status(self, query)
         elif route == "api/ops/system.status":
             local_chat_system.status(self, query)
         elif route == "api/ops/system.news":
