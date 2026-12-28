@@ -64,16 +64,20 @@ def _copy(path, data):
                     "record_sha256": mcs_util.payload_hash(record)}
 
 
-def inspect(root: Path, data: Path, source: str) -> tuple[dict, dict]:
+def inspect(root: Path, data: Path, source: str, *, retry=False) -> tuple[dict, dict]:
     """Return a validated private record and a path- and account-free receipt binding."""
     try:
         _destination(root, data)
-        _unregistered(root)
+        if not retry:
+            _unregistered(root)
         if not isinstance(source, str):
             raise TenantError(INVALID)
         record, proof = _copy(Path(source), data)
         _check_config(root, record)
-        _unregistered(root)
+        if retry:
+            mcs_tenant.pending_registration(root, record)
+        else:
+            _unregistered(root)
         return record, proof
     except (OSError, ValueError, TypeError, RuntimeError):
         raise TenantError(INVALID) from None
@@ -112,12 +116,18 @@ def verify_active(root: Path, data: Path, proof: dict) -> None:
         raise TenantError(INVALID)
 
 
-def claim(root: Path, record: dict) -> None:
+def claim(root: Path, record: dict, *, retry=False) -> None:
     """Consume an approved identity under the restore hold, run lock and configuration edit lock."""
     _destination(root, root.resolve(strict=True) / "data")
-    _unregistered(root)
     _check_config(root, record)
-    tenant_record.save(root / tenant_record.PENDING, record, new=True)
-    tenant_record.check_device(root, record, reserve=True)
-    tenant_record.save(root / tenant_record.NAME, record, new=True)
-    mcs_tenant.finish_registration(root)
+    if retry:
+        reserved, installed = mcs_tenant.pending_registration(root, record)
+    else:
+        _unregistered(root)
+        tenant_record.save(root / tenant_record.PENDING, record, new=True)
+        reserved = installed = False
+    if not reserved:
+        tenant_record.check_device(root, record, reserve=True)
+    if not installed:
+        tenant_record.save(root / tenant_record.NAME, record, new=True)
+    mcs_tenant.finish_registration(root, record)

@@ -15,6 +15,7 @@ import mcs_tenant
 import tenant_enrollment
 import mcs_util
 import notify_spool
+import safe_io
 import tenant_database
 import tenant_record
 from test_backup_restore_consent import held
@@ -256,6 +257,122 @@ def test_proof_replaced_after_hold_does_not_claim_or_resume(transfer, monkeypatc
     with pytest.raises(restore.RestoreConsentError, match="^restore_resume_blocked$"):
         t.resume(receipt)
     t.unclaimed()
+
+
+def _interrupt_handover(t, monkeypatch, point):
+    receipt = t.approve(t.plan())
+    pending = t.data.parent / tenant_record.PENDING
+    installed = t.data.parent / tenant_record.NAME
+    publish = safe_io.publish_new_bytes
+
+    def interrupt(path, raw):
+        if point == "directory" and path == t.slot:
+            raise OSError
+        publish(path, raw)
+        if path == {"pending": pending, "slot": t.slot, "record": installed}.get(point):
+            raise OSError
+
+    with monkeypatch.context() as fault:
+        fault.setattr(safe_io, "publish_new_bytes", interrupt)
+        with pytest.raises(restore.RestoreConsentError, match="^restore_tenant_unverified$"):
+            t.resume(receipt)
+    assert tenant_record.read(pending) == t.record
+    assert t.slot.parent.exists() == (point != "pending")
+    assert t.slot.exists() == (point in ("slot", "record"))
+    assert installed.exists() == (point == "record")
+    assert not (t.data / restore.RESUMED).exists()
+    t.redacted(json.loads((t.data / restore.BLOCKED).read_bytes()))
+    held(t.data)
+    return receipt
+
+
+@pytest.mark.parametrize("point", ["pending", "directory", "slot", "record"])
+def test_only_the_same_approved_handover_can_resume_a_partial_claim(transfer, monkeypatch, point):
+    t = transfer
+    receipt = _interrupt_handover(t, monkeypatch, point)
+    installed = t.data.parent / tenant_record.NAME
+    original = {p: (p.stat().st_ino, p.read_bytes()) for p in (
+        t.slot, installed, t.data / restore.APPROVAL, t.data / "ledger.db", t.data / "homecare.db") if p.exists()}
+    with pytest.raises(restore.RestoreConsentError):
+        t.plan()
+    for changes in ({"confirm_human": False}, {"actor": "another"}, {"reason": "different reason"},
+                    {"inherit_registration": None}, {"receipt_sha256": "b" * 64}):
+        with pytest.raises(restore.RestoreConsentError):
+            t.resume(receipt, **changes)
+        held(t.data)
+    assert t.resume(receipt) == t.resume(receipt) == {
+        "writers_resumed": True, "delivery_policy": "hold_all", "command_id": receipt["command_id"]}
+    for p, expected in original.items():
+        assert (p.stat().st_ino, p.read_bytes()) == expected
+    assert tenant_record.read(installed) == t.record
+    assert t.slot.read_text() == t.record["tenant_id"]
+    assert not (t.data.parent / tenant_record.PENDING).exists()
+    assert not (t.data / restore.BLOCKED).exists()
+    assert restore.writers_resumed(str(t.data))
+    assert notify_spool.restore_pending(str(t.data)) is not None
+
+
+def test_setup_cannot_consume_the_intent_of_a_held_handover(transfer, monkeypatch):
+    import mcs_setup
+    import writer_lock
+    from mcs_setup_testkit import _init_env
+
+    t = transfer
+    root = t.data.parent
+    receipt = _interrupt_handover(t, monkeypatch, "record")
+    _init_env(monkeypatch, root, {**ACCOUNT, "notify_target": "local"})
+    monkeypatch.setattr(mcs_setup, "_init_store_secrets", lambda *_: pytest.fail("credential storage"))
+    before = (root / "c.json").read_bytes()
+    assert mcs_setup.main(["init", "--yes", "--set", "self_posts=true"]) == 1
+    assert (root / "c.json").read_bytes() == before
+    with pytest.raises(mcs_tenant.TenantError):
+        tenant_enrollment.enroll(root, ACCOUNT)
+    for marker in (writer_lock.UPDATE_MARKER_NAME, "update_state.json"):
+        (t.data / marker).touch()
+        with pytest.raises(restore.RestoreConsentError, match="^restore_resume_blocked$"):
+            t.resume(receipt)
+        (t.data / marker).unlink()
+    assert tenant_record.read(root / tenant_record.PENDING) == t.record
+    held(t.data)
+    assert t.resume(receipt)["writers_resumed"]
+
+
+@pytest.mark.parametrize("changed", [
+    "pending", "slot", "record", "no_pending", "no_slot", "generic", "hold", "resumed",
+    "proof", "ledger.db", "homecare.db", "config",
+])
+def test_interrupted_handover_never_overwrites_a_conflict_or_clears_another_hold(transfer, monkeypatch, changed):
+    t = transfer
+    receipt = _interrupt_handover(t, monkeypatch, "record")
+    pending = t.data.parent / tenant_record.PENDING
+    installed = t.data.parent / tenant_record.NAME
+    hold = t.data / restore.BLOCKED
+    resumed = t.data / restore.RESUMED
+    if changed in ("pending", "record"):
+        target = pending if changed == "pending" else installed
+        target.write_text(json.dumps({**t.record, "account_id": t.record["account_id"] + 1}))
+    elif changed == "slot":
+        t.slot.write_text("0" * 32 if t.record["tenant_id"] != "0" * 32 else "1" * 32)
+    elif changed in ("no_pending", "no_slot"):
+        (pending if changed == "no_pending" else t.slot).unlink()
+    elif changed == "generic":
+        hold.write_bytes(mcs_util.canonical({"v": 1, "purpose": restore.PURPOSE}))
+    elif changed == "hold":
+        hold.write_bytes(mcs_util.canonical({**json.loads(hold.read_bytes()), "handover_sha256": "0" * 64}))
+    elif changed == "resumed":
+        shutil.copy(hold, resumed)
+    elif changed == "config":
+        config = t.data.parent / "config.json"
+        config.write_text(json.dumps({**ACCOUNT, "mcs_login_id": "another-login"}))
+        config.chmod(0o600)
+    else:
+        _replace_copy(t.proof if changed == "proof" else t.data / changed)
+    paths = (pending, installed, t.slot, hold, resumed)
+    before = [p.read_bytes() if p.exists() else None for p in paths]
+    with pytest.raises(restore.RestoreConsentError):
+        t.resume(receipt)
+    assert [p.read_bytes() if p.exists() else None for p in paths] == before
+    held(t.data)
 
 
 @pytest.mark.parametrize("changed", ["proof", "missing", "digest", "ledger.db", "homecare.db", "receipt", "config"])
