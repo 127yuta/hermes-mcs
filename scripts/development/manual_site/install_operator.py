@@ -3,6 +3,7 @@ import argparse
 from datetime import UTC, datetime
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -109,7 +110,9 @@ def _publish(stage, prepared, args):
         require(isinstance(listing, dict) and type(listing.get("total_count")) is int
                 and listing["total_count"] >= 0 and isinstance(listing.get("variables"), list)
                 and len(listing["variables"]) == min(listing["total_count"], 1)
-                and all(isinstance(row, dict) and row.get("name") and row["name"] != "MACHISOI_MANUAL_PUBLIC"
+                and all(isinstance(row, dict) and isinstance(row.get("name"), str)
+                        and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", row["name"])
+                        and row["name"].upper() != "MACHISOI_MANUAL_PUBLIC"
                         for row in listing["variables"])
                 and github("actions/variables/MACHISOI_MANUAL_PUBLIC", allow_missing=True) is None,
                 "manual delivery requires MACHISOI_MANUAL_PUBLIC to be unset")

@@ -268,8 +268,10 @@ class OperatorTest(unittest.TestCase):
 
     def test_only_confirmed_missing_variable_allows_a_manual_upload(self):
         self.assertEqual(self.step("prepare"), 0)
+        invalid = (True, 1, [], {}, None, "", " ", "ABC\n", "受付", "1ST", "a b", "A/B",
+                   "MACHISOI_MANUAL_PUBLIC", "machisoi_manual_public")
         for unknown in (None, {}, {"total_count": 1, "variables": []},
-                        {"total_count": 1, "variables": [{"name": "MACHISOI_MANUAL_PUBLIC"}]}):
+                        *({"total_count": 1, "variables": [{"name": name}]} for name in invalid)):
             with self.subTest(unknown=unknown), patch.object(self, "variable_access", unknown):
                 self.assertEqual(self.step("publish"), 1)
                 self.assertEqual(self.writes, [])
@@ -282,6 +284,13 @@ class OperatorTest(unittest.TestCase):
                 self.assertEqual(self.writes, [])
                 self.assertFalse(any(self.receipts.glob("*.json")))
         self.assertNotIn("synthetic-do-not-log", self.out.getvalue() + self.err.getvalue())
+
+    def test_malformed_listing_after_upload_prevents_switch(self):
+        self.assertEqual(self.step("prepare"), 0)
+        self.after_upload = lambda: setattr(self, "variable_access", {"total_count": 1, "variables": [{"name": True}]})
+        self.assertEqual(self.step("publish"), 1)
+        self.assertEqual(self.writes, ["upload"])
+        self.assertEqual(self.variable_reads, [()])
 
     def test_hold_after_upload_prevents_switch_and_keeps_the_upload_receipt(self):
         self.assertEqual(self.step("prepare"), 0)
