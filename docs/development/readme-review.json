@@ -27,7 +27,7 @@
       ]
     },
     "quickstart": {
-      "notes": "新規導入と更新の質問票を確認し、回答、事前確認、導入、設定の保存を分けました。v1.5.2からは両方の導入形態で再導入するため、Macの手順を案内しています。",
+      "notes": "新規導入と更新の質問票、辞書の既定値と承認、ログインした管理者が導入後に変更できる項目を確認しました。v1.5.2からは両方の導入形態で再導入するため、Macの手順を案内しています。",
       "sources": [
         "README.md",
         "docs/guides/INSTALLATION.md",
@@ -39,11 +39,15 @@
         "scripts/mcs_upgrade.py",
         "docs/guides/SETUP_QUESTIONNAIRE.md",
         "mcs/ops/setup/setup_survey.py",
+        "mcs/ops/setup/install_dictionary.py",
+        "mcs/ops/setup/install_settings.py",
+        "mcs/ops/local_chat/local_chat_install_settings.py",
+        "docs/guides/SETTINGS.md",
         "deployment/install/runtime.sh"
       ]
     },
     "safety": {
-      "notes": "薬局の初回登録と切替制限、参加メンバーの取得の既定値とオフを保存する時期、台帳と添付の退避、復旧ツールの版と再導入の条件を確認しました。",
+      "notes": "テナント種別と初回登録後の切替制限、参加メンバーの取得の既定値とオフを保存する時期、台帳と添付の退避、復旧ツールの版と再導入の条件を確認しました。",
       "sources": [
         "README.md",
         "docs/guides/BACKUP.md",
