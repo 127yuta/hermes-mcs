@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {setImmediate} from "node:timers/promises";
-import {navigateAndObserve, observation, observeStartup} from "./measure_probe.mjs";
+import {navigateAndObserve, observation, observeStartup, verifyIsolation} from "./measure_probe.mjs";
+
+const workerPath = `assets/worker/${"a".repeat(64)}/worker.js`;
+const workerURL = "https://demo.invalid/" + workerPath;
 
 test("an interrupted reload cannot reuse timings from the previous document", async () => {
   for (const [name, expected] of [["TimeoutError", "navigation_timeout"], ["Error", "navigation_failed"]]) {
@@ -12,6 +15,7 @@ test("an interrupted reload cannot reuse timings from the previous document", as
     assert.equal(row.chatsMs, null);
     assert.equal(row.interactiveMs, null);
     assert.equal(row.mapMs, null);
+    assert.equal(row.mapInflateObserved, false);
     assert.equal(row.mapPeakMemoryBytes, null);
     assert.equal(row.mapMemorySamples, 0);
     assert(row.failureMs >= 0);
@@ -59,8 +63,8 @@ function probe(t) {
       if (!predicate()) throw Object.assign(new Error(), {name: "TimeoutError"});
     },
   };
-  observeStartup();
-  const worker = new Worker(`assets/worker/${"a".repeat(64)}/worker.js`);
+  observeStartup(workerURL);
+  const worker = new Worker(workerPath);
   return {
     page, worker, sample: window.__boardSample,
     // Opening the map is what makes the worker report it.
@@ -86,7 +90,7 @@ test("worker, matching chats reply, enabled UI and map are separate milestones",
   p.at(10);
   p.worker.emit({type: "ready"});
   p.worker.postMessage({type: "request", id: 1, target: "api/chats"});
-  const other = new Worker("assets/worker/other.js");
+  const other = new Worker(`assets/worker/${"b".repeat(64)}/worker.js`);
   other.postMessage({type: "request", id: 1, target: "api/chats"});
   other.emit({type: "failed", reason: "network"});
   other.emit({type: "response", id: 1, result: {status: 500}});
@@ -104,8 +108,32 @@ test("worker, matching chats reply, enabled UI and map are separate milestones",
   assert.deepEqual(await p.result([[40, {state: "loading"}], [65, {state: "ready"}]]), {
     startedAt: "1970-01-01T00:00:00.000Z", startMs: 0, startup: "ready", map: "ready",
     workerReadyMs: 10, chatsMs: 20, interactiveMs: 30, mapMs: 25, failureMs: null, memoryBytes: null,
-    estimatedRoom: null, mapPeakMemoryBytes: null, mapMemorySamples: 0,
+    estimatedRoom: null, mapInflateObserved: false, mapPeakMemoryBytes: null, mapMemorySamples: 0,
   });
+});
+
+test("measurement requires an isolated page, the exact isolated worker and its inflation signal", async t => {
+  const p = probe(t);
+  const other = {url: () => "https://other.invalid/" + workerPath, evaluate: () => true};
+  const worker = {url: () => workerURL, evaluate: () => false};
+  p.page.workers = () => [other];
+  crossOriginIsolated = true;
+  p.display();
+  const row = await p.result([[10, {state: "loading"}], [11, {type: "map-inflate"}], [12, {state: "ready"}]]);
+  const check = () => verifyIsolation(p.page, workerURL, row);
+  crossOriginIsolated = false;
+  await assert.rejects(check, /measurement page/);
+  crossOriginIsolated = true;
+  await assert.rejects(check, /measurement worker/);
+  p.page.workers = () => [other, worker];
+  await assert.rejects(check, /measurement worker/);
+  worker.evaluate = p.page.evaluate;
+  await check();
+  assert.equal(row.mapInflateObserved, true);
+  assert.equal(row.mapPeakMemoryBytes, null, "missing API is independent of isolation");
+  assert.equal(row.mapMemorySamples, 0);
+  const retry = await p.result([[20, {state: "loading"}], [21, {state: "ready"}], [22, {type: "map-inflate"}]]);
+  await assert.rejects(verifyIsolation(p.page, workerURL, retry), /did not report map inflation/);
 });
 
 test("the in-flight peak is distinct from memory after the map opens", async t => {
@@ -132,6 +160,7 @@ test("the in-flight peak is distinct from memory after the map opens", async t =
     assert.deepEqual(readings, [90], "polling stopped when the worker was ready");
   });
   assert.equal(row.estimatedRoom, false);
+  assert.equal(row.mapInflateObserved, true);
   assert.equal(row.mapMemorySamples, 3);
   assert.equal(row.mapPeakMemoryBytes, 500);
   assert.equal(row.memoryBytes, 90);

@@ -1,10 +1,22 @@
+import assert from "node:assert/strict";
+
+// Check the actual execution contexts, including a worker served from the browser cache.
+// A short inflation or an unavailable memory API may still leave the peak unmeasured.
+export async function verifyIsolation(page, workerURL, sample) {
+  const isolated = () => globalThis.crossOriginIsolated === true;
+  assert(await page.evaluate(isolated), "measurement page is not cross-origin isolated");
+  const worker = page.workers().find(item => item.url() === workerURL);
+  assert(worker && await worker.evaluate(isolated), "measurement worker is missing or not cross-origin isolated");
+  assert(sample.mapInflateObserved, "isolated worker did not report map inflation");
+}
+
 // Installed through Playwright only. Observe the existing message channel, never its payloads or headers.
-export function observeStartup() {
+export function observeStartup(workerURL) {
   const sample = {
     startedAt: new Date(performance.timeOrigin).toISOString(), startMs: 0,
     workerReadyMs: null, chatsMs: null, interactiveMs: null, mapMs: null,
     startup: "pending", map: "pending", failureMs: null,
-    estimatedRoom: null, mapPeakMemoryBytes: null, mapMemorySamples: 0,
+    estimatedRoom: null, mapInflateObserved: false, mapPeakMemoryBytes: null, mapMemorySamples: 0,
   };
   const now = () => Math.round(performance.now());
   const fail = reason => {
@@ -50,7 +62,7 @@ export function observeStartup() {
 
     constructor(...args) {
       super(...args);
-      if (!/\/assets\/worker\/[0-9a-f]{64}\/worker\.js$/.test(new URL(args[0], location.href).pathname)) return;
+      if (new URL(args[0], location.href).href !== workerURL) return;
       this.#requests = new Set();
       this.addEventListener("error", () => { stop(); fail("worker_failed"); });
       this.addEventListener("message", ({data}) => {
@@ -59,13 +71,17 @@ export function observeStartup() {
           if (typeof data.estimatedRoom === "boolean") sample.estimatedRoom = data.estimatedRoom;
         }
         if (data?.type === "failed") fail("worker_failed");
-        if (data?.type === "map-inflate") sampleInflation();
+        if (data?.type === "map-inflate" && mapStart !== undefined && sample.map === "pending") {
+          sample.mapInflateObserved = true;
+          sampleInflation();
+        }
         if (data?.type === "map") {
           // The map is fetched when a visitor first needs it, so time the fetch and not the page.
           if (data.state === "loading") {
             stop();
             mapStart = performance.now();
             sample.map = "pending";
+            sample.mapInflateObserved = false;
             sample.mapMs = sample.mapPeakMemoryBytes = null;
             sample.mapMemorySamples = 0;
           } else {
@@ -111,7 +127,7 @@ export async function navigateAndObserve(page, navigate, useMap) {
       startedAt: new Date(start).toISOString(), startMs: 0, failureMs: Date.now() - start,
       startup: error.name === "TimeoutError" ? "navigation_timeout" : "navigation_failed",
       map: "unobserved", workerReadyMs: null, chatsMs: null, interactiveMs: null,
-      mapMs: null, memoryBytes: null, estimatedRoom: null, mapPeakMemoryBytes: null, mapMemorySamples: 0,
+      mapMs: null, memoryBytes: null, estimatedRoom: null, mapInflateObserved: false, mapPeakMemoryBytes: null, mapMemorySamples: 0,
     };
   }
   return observation(page, useMap);
