@@ -643,10 +643,11 @@ def test_authorize_execute_requires_pins(tmp_path, monkeypatch):
         raise AssertionError('expected failure')
 
 
-def _authorize_result(tmp_path, **plan_over):
+def _authorize_result(tmp_path, *, tag_oid=COMMIT, **plan_over):
     """publish試験用のauthorize result(plan+envelope)を組み立てる。"""
     import base64
     request = json.loads(_build_request(tmp_path).read_text())
+    request['source']['tag_oid'] = tag_oid
     assets = []
     assets_dir = tmp_path / 'pub-assets'
     assets_dir.mkdir(exist_ok=True)
@@ -699,6 +700,8 @@ def _stub_plan_verifier(module, monkeypatch):
     monkeypatch.setenv('MCS_PUBLISH_GITHUB_REPO', 'owner/repo')
     monkeypatch.setenv('GITHUB_REPOSITORY_ID', '12345')
     monkeypatch.setenv('GITHUB_REPOSITORY_OWNER_ID', '777')
+    monkeypatch.setenv('GITHUB_RUN_ID', '123')
+    monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '1')
 
     def verify(raw, *, purpose, pins, expected, now_ms):
         assert purpose == 'mcs-publication-plan-v3'
@@ -789,10 +792,15 @@ def _publish_execute(tmp_path, monkeypatch, final):
 
     def fake_publish(repo, rid, token, **kw):
         calls.append('publish')
+        binding = json.loads((tmp_path / 'obs.binding.json').read_text())
+        assert binding['github_release_id'] == rid == 42
+        assert {a['asset_id'] for a in binding['assets']} == set(range(1, 7))
         release['draft'] = False
         return release
 
     def fake_get(repo, rid, token, **kw):
+        if release['draft']:
+            return dict(release)
         return {'id': rid, 'target_commitish': COMMIT, **final}
 
     monkeypatch.setattr(module._api, 'github_get_tag_ref', fake_tag_ref)
@@ -845,6 +853,7 @@ def _published_case(tmp_path, monkeypatch, **plan_over):
             'MCS_VERIFIER_CLOSURE_SHA256': 'a' * 64,
             'MCS_PUBLISH_TOOLCHAIN_SHA256': 'b' * 64}.items():
         monkeypatch.setenv(key, value)
+    plan_over.setdefault('github_release_id', 42)
     auth, directory = _authorize_result(tmp_path, **plan_over)
     plan = json.loads(auth.read_text())['publish_plan']
     pins, obs, record = (tmp_path / name for name in ('pins.json', 'obs.json', 'record.json'))
@@ -876,18 +885,21 @@ def _published_case(tmp_path, monkeypatch, **plan_over):
     return SimpleNamespace(
         module=module, auth=auth, directory=directory, obs=obs, record=record, calls=calls,
         registrations=registrations, release=release, detail=routes['/releases/42'], tag=tag,
-        routes=routes, assets=assets,
+        routes=routes, assets=assets, plan=plan, binding=obs.with_suffix('.binding.json'),
         publish=lambda: module.publish(str(auth), str(directory), str(pins), str(obs)),
         register=lambda: module.verify_register(str(auth), str(obs), str(pins), str(record)))
 
 
-@pytest.mark.parametrize('phase, release_id', [
-    ('packaged', None), ('published_unverified', 42), ('registered', 42)])
-def test_published_release_reuses_exact_assets_without_github_writes(tmp_path, monkeypatch, phase, release_id):
-    case = _published_case(tmp_path, monkeypatch, phase=phase, github_release_id=release_id)
+@pytest.mark.parametrize('phase', [
+    'packaged', 'draft_created', 'assets_complete', 'published_unverified', 'registered'])
+def test_published_release_reuses_exact_assets_without_github_writes(tmp_path, monkeypatch, phase):
+    case = _published_case(tmp_path, monkeypatch, phase=phase, github_release_id=42)
     obs = case.publish()
     assert '/releases/42' in case.calls and case.calls.count('/git/ref/tags/v1.2.3') == 2
     assert obs['github_release_id'] == 42 and obs['immutable'] is True
+    assert obs['plan_sha256'] == contract.hash_v3('publish-plan', case.plan)
+    assert obs['publication_id'] == case.plan['publication_id']
+    assert not case.binding.exists()
     assert {a['name']: a['asset_id'] for a in obs['assets']} == {a['name']: a['id'] for a in case.assets}
     assert not case.registrations and not case.record.exists()
     result = case.register()
@@ -897,6 +909,189 @@ def test_published_release_reuses_exact_assets_without_github_writes(tmp_path, m
     assert result['record']['registered_at'] == 1700000000000
     assert result['verification']['publisher_run_attempt'] == 2
     assert result['record']['github_release_id'] == 42
+
+
+@pytest.mark.parametrize('attempt', [1, 2])
+def test_packaged_plan_cannot_adopt_a_published_release_by_name(tmp_path, monkeypatch, attempt):
+    case = _published_case(tmp_path, monkeypatch, github_release_id=None)
+    monkeypatch.setenv('GITHUB_RUN_ATTEMPT', str(attempt))
+    with pytest.raises(SystemExit, match='RELEASE_ID_UNBOUND'):
+        case.publish()
+    assert not case.binding.exists() and not case.obs.exists()
+    _observation(tmp_path, case.auth)
+    with pytest.raises(SystemExit, match='RELEASE_ID_UNBOUND'):
+        case.register()
+    assert not case.registrations
+
+
+def _draft_case(tmp_path, monkeypatch, *, response='timeout', published=True):
+    """全添付を持つ下書きから1回だけPATCHし、応答とGitHubの実際の状態を別に決める。"""
+    case = _published_case(tmp_path, monkeypatch, github_release_id=None)
+    monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '1')
+    for item in (case.release, case.detail):
+        item.update(draft=True, immutable=False)
+    api = case.module._api
+    read = api.github_request
+
+    def github(method, url, **kwargs):
+        if method == 'GET':
+            return read(method, url, **kwargs)
+        assert method == 'PATCH' and url.endswith('/releases/42') and 'PATCH' not in case.calls
+        assert kwargs['body']['draft'] is False
+        assert case.calls.count('/releases/42/assets?per_page=100&page=1') == 2
+        assert not case.obs.exists() and case.binding.stat().st_mode & 0o777 == 0o600
+        binding = json.loads(case.binding.read_text())
+        assert binding['github_release_id'] == 42 and binding['publication_id'] == case.plan['publication_id']
+        assert binding['plan_sha256'] == contract.hash_v3('publish-plan', case.plan)
+        assert {a['asset_id'] for a in binding['assets']} == {a['id'] for a in case.assets}
+        case.calls.append('PATCH')
+        if published:
+            for item in (case.release, case.detail):
+                item.update(draft=False, immutable=True)
+        if response == 'timeout':
+            raise api.PublishApiError('TRANSPORT_ERROR')
+        if response == 'lost_read':
+            case.routes['/releases/42'] = None
+            raise api.PublishApiError('TRANSPORT_ERROR')
+        if response == 'changed_asset':
+            case.assets[0]['id'] = 900
+            raise api.PublishApiError('TRANSPORT_ERROR')
+        if response == 'changed_id':
+            case.detail['id'] = 43
+            raise api.PublishApiError('TRANSPORT_ERROR')
+        return response
+
+    monkeypatch.setattr(api, 'github_request', github)
+    return case
+
+
+@pytest.mark.parametrize('response', ['timeout', (502, None), (200, None)])
+def test_publish_lost_response_reads_same_id_once_then_registers(tmp_path, monkeypatch, response):
+    case = _draft_case(tmp_path, monkeypatch, response=response)
+    obs = case.publish()
+    assert case.calls[case.calls.index('PATCH') + 1:] == [
+        '/releases/42', '/releases/42/assets?per_page=100&page=1', '/git/ref/tags/v1.2.3']
+    assert obs['github_release_id'] == 42 and not case.registrations
+    assert case.register()['record']['github_release_id'] == 42
+    assert len(case.registrations) == 1
+
+
+@pytest.mark.parametrize('response', [
+    (403, None), (422, None), (200, {'id': 43}), (200, {'id': 42, 'draft': True})])
+def test_publish_does_not_reconcile_an_explicit_rejection_or_wrong_response(tmp_path, monkeypatch, response):
+    case = _draft_case(tmp_path, monkeypatch, response=response)
+    with pytest.raises(case.module._api.PublishApiError):
+        case.publish()
+    assert case.calls[-1] == 'PATCH' and not case.obs.exists() and not case.registrations
+
+
+@pytest.mark.parametrize('response', ['timeout', 'changed_id', 'changed_asset'])
+def test_publish_unknown_outcome_never_writes_again_or_adopts_a_replacement(tmp_path, monkeypatch, response):
+    case = _draft_case(tmp_path, monkeypatch, response=response, published=response != 'timeout')
+    with pytest.raises(SystemExit, match='PUBLISH_INCOMPLETE|RELEASE_CONFLICT|ASSET_SET_MISMATCH'):
+        case.publish()
+    original = case.binding.read_bytes()
+    assert case.calls[case.calls.index('PATCH') + 1:].count('/releases/42') == 1
+    monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '2')
+    with pytest.raises(SystemExit, match='RELEASE_CONFLICT|ASSET_SET_MISMATCH'):
+        case.publish()
+    assert case.calls.count('PATCH') == 1 and case.binding.read_bytes() == original
+    assert not case.obs.exists() and not case.registrations
+
+
+def test_interrupted_publish_recovers_only_from_the_same_run_and_binding(tmp_path, monkeypatch):
+    case = _draft_case(tmp_path, monkeypatch, response='lost_read')
+    with pytest.raises(case.module._api.PublishApiError, match='GITHUB_RESPONSE_INVALID'):
+        case.publish()
+    binding = case.binding.read_bytes()
+    assert not case.obs.exists() and not case.registrations
+    case.routes['/releases/42'] = case.detail
+    monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '2')
+    monkeypatch.setenv('GITHUB_RUN_ID', '124')
+    with pytest.raises(SystemExit, match='BINDING_INVALID'):
+        case.publish()
+    monkeypatch.setenv('GITHUB_RUN_ID', '123')
+    assert case.publish()['github_release_id'] == 42
+    assert case.calls.count('PATCH') == 1 and case.binding.read_bytes() == binding
+    assert case.register()['verification']['publisher_run_attempt'] == 2
+
+
+@pytest.mark.parametrize('change', ['missing', 'symlink', 'malformed', 'different_plan', 'id', 'asset_id',
+                                    'earlier_observation', 'earlier_attempt'])
+def test_register_requires_the_draft_identity_for_a_plan_without_an_id(tmp_path, monkeypatch, change):
+    case = _draft_case(tmp_path, monkeypatch)
+    obs = case.publish()
+    binding = json.loads(case.binding.read_text())
+    if change == 'missing':
+        case.binding.unlink()
+    elif change == 'symlink':
+        target = case.binding.rename(tmp_path / 'other.json')
+        case.binding.symlink_to(target)
+    elif change == 'malformed':
+        case.binding.write_text('{')
+    elif change == 'different_plan':
+        case.binding.write_text(json.dumps(dict(binding, plan_sha256='0' * 64)))
+    elif change == 'id':
+        obs['github_release_id'] = 43
+    elif change == 'asset_id':
+        obs['assets'][0]['asset_id'] = 999
+    elif change == 'earlier_observation':
+        obs['observed_at'] = binding['observed_at'] - 1
+    else:
+        monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '2')
+        case.binding.write_text(json.dumps(dict(binding, publisher_run_attempt=2)))
+    case.obs.write_text(json.dumps(obs))
+    with pytest.raises(SystemExit, match='BINDING_INVALID|RELEASE_ID_UNBOUND|OBSERVATION_INVALID'):
+        case.register()
+    assert not case.registrations and not case.record.exists()
+
+
+@pytest.mark.parametrize('change', ['before_issue', 'expired', 'future', 'plan_sha256', 'publication_id',
+                                    'wrong_plan', 'wrong_publication',
+                                    'publisher_run_id', 'publisher_run_attempt', 'schema_version'])
+def test_register_rejects_an_observation_outside_the_signed_plan(tmp_path, monkeypatch, change):
+    case = _published_case(tmp_path, monkeypatch)
+    obs = case.publish()
+    times = {'before_issue': case.plan['issued_at'] - 1, 'expired': case.plan['expires_at'],
+             'future': case.plan['expires_at'] - 1}
+    if change in times:
+        obs['observed_at'] = times[change]
+    elif change == 'wrong_plan':
+        obs['plan_sha256'] = contract.hash_v3('publish-plan', dict(case.plan, revision=3))
+    elif change == 'wrong_publication':
+        obs['publication_id'] = '10000000-0000-4000-8000-000000000001'
+    elif change == 'publisher_run_id':
+        obs[change] += 1
+    elif change == 'publisher_run_attempt':
+        obs[change] = 3
+    else:
+        obs.pop(change)
+    case.obs.write_text(json.dumps(obs))
+    with pytest.raises(SystemExit, match='OBSERVATION_INVALID'):
+        case.register()
+    assert not case.registrations and not case.record.exists()
+
+
+@pytest.mark.parametrize('expires_first', ['publish_plan', 'reservation'])
+def test_expiry_between_draft_verification_and_patch_prevents_publication(tmp_path, monkeypatch, expires_first):
+    case = _draft_case(tmp_path, monkeypatch)
+    pin = case.module._pin_draft
+    auth = json.loads(case.auth.read_text())
+    if expires_first == 'reservation':
+        auth['reservation']['expires_at'] -= 60000
+    else:
+        auth['reservation']['expires_at'] += 60000
+    case.auth.write_text(json.dumps(auth))
+    expiry = auth[expires_first]['expires_at']
+
+    def expire(output, binding):
+        pin(output, binding)
+        monkeypatch.setattr(case.module.time, 'time', lambda: expiry / 1000)
+
+    monkeypatch.setattr(case.module, '_pin_draft', expire)
+    with pytest.raises(SystemExit, match='PLAN_INVALID'):
+        case.publish()
+    assert 'PATCH' not in case.calls and not case.obs.exists()
 
 
 @pytest.mark.parametrize('where, change', [
@@ -956,7 +1151,7 @@ def test_published_release_never_repairs_incomplete_evidence(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize('change', [
-    {'github_release_id': 43}, {'phase': 'registered'}, {'phase': 'conflict'},
+    {'github_release_id': 43}, {'phase': 'registered', 'github_release_id': None}, {'phase': 'conflict'},
     {'asset_set_sha256': '7' * 64}, {'expires_at': 1}])
 def test_published_release_rejects_incompatible_signed_plan(tmp_path, monkeypatch, change):
     case = _published_case(tmp_path, monkeypatch, **change)
@@ -986,6 +1181,68 @@ def test_publisher_checks_all_pages_before_using_a_release(tmp_path, monkeypatch
     case.routes['/releases?per_page=10&page=2'] = [dict(case.release, draft=True, id=43)]
     with pytest.raises(case.module._api.PublishApiError, match='RELEASE_CONFLICT'):
         case.publish()
+    assert not case.obs.exists() and not case.registrations
+
+
+@pytest.mark.parametrize('count', [200, 201, 5000, 5001])
+def test_release_listing_keeps_small_pages_and_checks_the_last_page(tmp_path, monkeypatch, count):
+    case = _published_case(tmp_path, monkeypatch)
+    api = case.module._api
+    assert api.RELEASES_PER_PAGE == 10 and api.MAX_RESPONSE_BYTES == 2 * 1024 * 1024
+    for offset in range(0, count + 1, 10):
+        page = [{'tag_name': 'v9.0.0'}] * min(10, count - offset)
+        if offset <= count - 1 < offset + 10:
+            page[-1] = case.release
+        case.routes[f'/releases?per_page=10&page={offset // 10 + 1}'] = page
+    if count > 5000:
+        with pytest.raises(api.PublishApiError, match='GITHUB_PAGINATION_LIMIT'):
+            case.publish()
+        assert not case.obs.exists()
+    else:
+        assert case.publish()['github_release_id'] == 42
+    assert sum('/releases?' in path for path in case.calls) == count // 10 + 1
+
+
+def _annotated_case(tmp_path, monkeypatch, depth):
+    oids = [f'{i + 1:040x}' for i in range(depth)]
+    case = _published_case(tmp_path, monkeypatch, tag_oid=oids[0])
+    case.tag['object'] = {'type': 'tag', 'sha': oids[0]}
+    for i, oid in enumerate(oids):
+        target = ({'type': 'tag', 'sha': oids[i + 1]} if i + 1 < depth
+                  else {'type': 'commit', 'sha': COMMIT})
+        case.routes['/git/tags/' + oid] = {
+            'sha': oid, 'tag': 'v1.2.3' if not i else f'inner-{i}', 'object': target}
+    return case, oids
+
+
+@pytest.mark.parametrize('depth', [1, 8])
+def test_publisher_peels_annotated_tags_before_and_after_the_release(tmp_path, monkeypatch, depth):
+    case, oids = _annotated_case(tmp_path, monkeypatch, depth)
+    assert case.publish()['commit'] == COMMIT
+    assert [path for path in case.calls if path.startswith('/git/tags/')] == [
+        '/git/tags/' + oid for oid in oids] * 2
+    assert case.register()['record']['source']['tag_oid'] == oids[0]
+
+
+@pytest.mark.parametrize('change', ['depth', 'cycle', 'outer_name', 'inner_oid', 'object_type', 'sha', 'commit'])
+def test_publisher_rejects_a_broken_or_changed_tag_chain(tmp_path, monkeypatch, change):
+    case, oids = _annotated_case(tmp_path, monkeypatch, 9 if change == 'depth' else 2)
+    inner = case.routes['/git/tags/' + oids[1]]
+    if change == 'cycle':
+        inner['object'] = {'type': 'tag', 'sha': oids[0]}
+    elif change == 'outer_name':
+        case.routes['/git/tags/' + oids[0]]['tag'] = 'v1.2.4'
+    elif change == 'inner_oid':
+        inner['sha'] = 'f' * 40
+    elif change == 'object_type':
+        inner['object']['type'] = 'tree'
+    elif change == 'sha':
+        inner['object'] = {'type': 'tag', 'sha': 'invalid'}
+    elif change == 'commit':
+        inner['object']['sha'] = 'c' * 40
+    with pytest.raises((SystemExit, case.module._api.PublishApiError), match='TAG_|GITHUB_RESPONSE_INVALID'):
+        case.publish()
+    assert sum(path.startswith('/git/tags/') for path in case.calls) <= 8
     assert not case.obs.exists() and not case.registrations
 
 
@@ -1028,9 +1285,11 @@ def _observation(tmp_path, auth_path):
                   for i, a in enumerate(plan['assets'])]
     obs = {'schema_version': 'mcs.release-publish-observation.local.v1',
            'dry_run': False, 'github_release_id': 42,
+           'publication_id': plan['publication_id'], 'plan_sha256': contract.hash_v3('publish-plan', plan),
+           'publisher_run_id': 123, 'publisher_run_attempt': 1,
            'tag': 'v1.2.3', 'commit': COMMIT,
            'assets': obs_assets, 'release_verified': True,
-           'immutable': True, 'observed_at': 1700000000000}
+           'immutable': True, 'observed_at': int(time.time() * 1000)}
     path = tmp_path / 'obs.json'
     path.write_text(json.dumps(obs))
     return path
@@ -1064,7 +1323,7 @@ def test_verify_register_execute_builds_verification(tmp_path, monkeypatch):
     monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '1')
     monkeypatch.setenv('MCS_VERIFIER_CLOSURE_SHA256', 'a' * 64)
     monkeypatch.setenv('MCS_PUBLISH_TOOLCHAIN_SHA256', 'b' * 64)
-    auth, _ = _authorize_result(tmp_path)
+    auth, _ = _authorize_result(tmp_path, github_release_id=42)
     obs = _observation(tmp_path, auth)
     pins = tmp_path / 'pins.json'
     pins.write_text('{}')
@@ -1105,7 +1364,7 @@ def test_verify_register_rejects_tampered_observation(tmp_path, monkeypatch):
     monkeypatch.setenv('MCS_PUBLISH_EXECUTE', '1')
     monkeypatch.setenv('MCS_PUBLISH_OIDC_TOKEN', 'tok')
     monkeypatch.setenv('MCS_PUBLISH_API_BASE', 'https://pub.example')
-    auth, _ = _authorize_result(tmp_path)
+    auth, _ = _authorize_result(tmp_path, github_release_id=42)
     obs = _observation(tmp_path, auth)
     doc = json.loads(obs.read_text())
     doc['assets'][0]['sha256'] = '0' * 64
@@ -1578,7 +1837,7 @@ def test_verify_register_static_token_single_request(tmp_path, monkeypatch):
     monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '1')
     monkeypatch.setenv('MCS_VERIFIER_CLOSURE_SHA256', 'a' * 64)
     monkeypatch.setenv('MCS_PUBLISH_TOOLCHAIN_SHA256', 'b' * 64)
-    auth, _ = _authorize_result(tmp_path)
+    auth, _ = _authorize_result(tmp_path, github_release_id=42)
     obs = _observation(tmp_path, auth)
     pins = tmp_path / 'pins.json'
     pins.write_text('{}')
@@ -1618,7 +1877,7 @@ def test_verify_register_uses_fresh_oidc_without_static(tmp_path, monkeypatch):
         return 'fresh-jwt'
 
     monkeypatch.setattr(module._api, 'oidc_token', fake_oidc_token)
-    auth, _ = _authorize_result(tmp_path)
+    auth, _ = _authorize_result(tmp_path, github_release_id=42)
     obs = _observation(tmp_path, auth)
     pins = tmp_path / 'pins.json'
     pins.write_text('{}')

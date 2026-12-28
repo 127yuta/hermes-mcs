@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 import time
@@ -320,6 +321,15 @@ def _authorization(path):
     return result, plan
 
 
+def _publication_time(result, *, since=0):
+    """長い一覧取得やuploadの後も、計画と予約の両方が有効な間だけ進める。"""
+    now = int(time.time() * 1000)
+    plan, reservation = result['publish_plan'], result['reservation']
+    _require(max(since, plan['issued_at'], reservation['issued_at']) <= now
+             < min(plan['expires_at'], reservation['expires_at']), 'PLAN_INVALID')
+    return now
+
+
 def _verified_assets(result, pins_path):
     """署名済みの計画全体を、引き継いだ計画と中央の予約に照合する。"""
     _require(pins_path, 'PINS_REQUIRED')
@@ -341,9 +351,9 @@ def _verified_assets(result, pins_path):
              and reservation['code_seq'] == plan['release']['code_seq']
              and reservation['fencing_token'] == plan['fencing_token']
              and reservation['revision'] <= plan['revision'], 'PLAN_MISMATCH')
-    _require(plan['issued_at'] <= int(time.time() * 1000) < plan['expires_at']
-             and plan['phase'] in ('packaged', 'draft_created', 'assets_complete',
-                                   'published_unverified', 'registered')
+    _publication_time(result)
+    _require(plan['phase'] in ('packaged', 'draft_created', 'assets_complete',
+                               'published_unverified', 'registered')
              and (plan['phase'] == 'packaged' or plan['github_release_id'] is not None),
              'PLAN_INVALID')
     source = request['source']
@@ -427,6 +437,85 @@ def _github_assets(repo, release_id, token, specs, *, partial=False):
     return _check_assets(assets, specs, partial=partial)
 
 
+_BINDING = 'mcs.release-publish-binding.local.v1'
+_OBSERVATION = 'mcs.release-publish-observation.local.v1'
+
+
+def _publish_identity(plan):
+    return {'publication_id': plan['publication_id'],
+            'plan_sha256': _contract.hash_v3('publish-plan', plan),
+            'publisher_run_id': _env_positive('GITHUB_RUN_ID')}
+
+
+def _check_evidence(doc, result, specs, *, schema):
+    """公開前の固定記録と公開後の観測を、同じ計画・予約・workflow runに束縛する。"""
+    plan = result['publish_plan']
+    error = 'BINDING_INVALID' if schema == _BINDING else 'OBSERVATION_INVALID'
+    _require(type(doc) is dict and doc.get('schema_version') == schema
+             and type(doc.get('publisher_run_id')) is int
+             and all(doc.get(k) == v for k, v in _publish_identity(plan).items())
+             and type(doc.get('publisher_run_attempt')) is int
+             and 1 <= doc['publisher_run_attempt'] <= _env_positive('GITHUB_RUN_ATTEMPT')
+             and type(doc.get('github_release_id')) is int
+             and 1 <= doc['github_release_id'] <= _contract.MAX_SAFE_INTEGER
+             and plan['github_release_id'] in (None, doc['github_release_id'])
+             and type(doc.get('observed_at')) is int
+             and max(plan['issued_at'], result['reservation']['issued_at'])
+             <= doc['observed_at'] <= _publication_time(result), error)
+    return _check_assets(doc.get('assets'), specs)
+
+
+def _read_binding(output, result, specs):
+    """信頼済みpublish jobの専用記録だけを読む。壊れた記録を未作成扱いしない。"""
+    path = Path(output).with_suffix('.binding.json')
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as f:
+            info = os.fstat(fd)
+            _require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                     and not info.st_mode & 0o022 and info.st_nlink == 1
+                     and 0 < info.st_size <= 16384, 'BINDING_INVALID')
+            raw = f.read(16385)
+            _require(len(raw) == info.st_size, 'BINDING_INVALID')
+            binding = strict_json(raw)
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError):
+        _require(False, 'BINDING_INVALID')
+    return binding, _check_evidence(binding, result, specs, schema=_BINDING)
+
+
+def _pin_draft(output, binding):
+    """PATCH前に排他作成し、同じ出力先で別IDや別の計画に差し替えない。"""
+    path = Path(output).with_suffix('.binding.json')
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'wb') as f:
+            f.write(json.dumps(binding, sort_keys=True, separators=(',', ':')).encode())
+            f.flush()
+            os.fsync(fd)
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    except OSError:
+        _require(False, 'BINDING_NOT_SAVED')
+
+
+def _publish_once(repo, release_id, token):
+    """AT020: 結果が不明なPATCHだけは成功時と同じく1回のID指定GETで確認する。"""
+    try:
+        _api.github_publish_release(repo, release_id, token)
+    except _api.PublishApiError as error:
+        if error.status is not None:
+            if not 500 <= error.status < 600:
+                raise
+        elif error.code not in ('TRANSPORT_ERROR', 'GITHUB_PUBLISH_RESPONSE_MISSING'):
+            raise
+    return _api.github_get_release(repo, release_id, token)
+
+
 def publish(authorize_path, assets_dir, pins_path, output):
     """同一の署名済み計画を公開する。既に公開済みなら読取り照合だけを行う。"""
     result, plan = _authorization(authorize_path)
@@ -437,7 +526,7 @@ def publish(authorize_path, assets_dir, pins_path, output):
     plan_assets = plan.get('assets')
     _require(type(plan_assets) is list and plan_assets, 'PLAN_INVALID')
     if not _external_guard():
-        obs = {'schema_version': 'mcs.release-publish-observation.local.v1',
+        obs = {'schema_version': _OBSERVATION,
                'dry_run': True, 'tag': tag, 'commit': commit,
                'asset_count': len(plan_assets),
                'note': 'github publish requires MCS_PUBLISH_EXECUTE=1'
@@ -445,6 +534,12 @@ def publish(authorize_path, assets_dir, pins_path, output):
         _dump(output, obs)
         return obs
     specs = _verified_assets(result, pins_path)
+    identity = _publish_identity(plan)
+    attempt = _env_positive('GITHUB_RUN_ATTEMPT')
+    binding, complete = _read_binding(output, result, specs)
+    pinned_id = binding['github_release_id'] if binding else plan['github_release_id']
+    # 先行attemptのrunnerが消失した場合も、一覧から公開前のIDを推測しない。
+    _require(pinned_id is not None or attempt == 1, 'RELEASE_ID_UNBOUND')
     gh_token = os.environ.get('GITHUB_TOKEN') or os.environ.get('GH_TOKEN')
     _require(gh_token, 'GITHUB_TOKEN_MISSING')
     repo = _api.github_repo_slug()
@@ -461,42 +556,51 @@ def publish(authorize_path, assets_dir, pins_path, output):
         local[name] = data
     _check_tag(repo, source, gh_token)
     release = _api.github_find_release_by_tag(repo, tag, gh_token)
-    pinned_id = plan['github_release_id']
     if release is None:
         _require(pinned_id is None and plan['phase'] == 'packaged', 'RELEASE_CONFLICT')
+        _publication_time(result)
         release = _api.github_create_draft(
             repo, tag_name=tag, target_commitish=commit, token=gh_token)
         draft = True
     else:
         draft = release.get('draft')
         _require(type(draft) is bool, 'RELEASE_CONFLICT')
+        _require(draft or pinned_id is not None, 'RELEASE_ID_UNBOUND')
         _check_release(release, source, pinned_id, draft=draft)
         pinned_id = release['id']
         release = _api.github_get_release(repo, pinned_id, gh_token)
     _check_release(release, source, pinned_id, draft=draft)
     release_id = release['id']
     if draft:
-        _require(plan['phase'] not in ('published_unverified', 'registered'),
+        _require(binding is None and plan['phase'] not in ('published_unverified', 'registered'),
                  'RELEASE_CONFLICT')
         present = _github_assets(repo, release_id, gh_token, specs, partial=True)
         for name in sorted(specs.keys() - present.keys()):
+            _publication_time(result)
             _api.github_upload_asset(release, name, local[name], gh_token)
         complete = _github_assets(repo, release_id, gh_token, specs)
-        _api.github_publish_release(repo, release_id, gh_token)
-        release = _api.github_get_release(repo, release_id, gh_token)
+        _check_tag(repo, source, gh_token)
+        _check_release(_api.github_get_release(repo, release_id, gh_token),
+                       source, release_id, draft=True)
+        binding = {'schema_version': _BINDING, **identity, 'publisher_run_attempt': attempt,
+                   'github_release_id': release_id, 'observed_at': _publication_time(result),
+                   'assets': [complete[name] for name in sorted(complete)]}
+        _pin_draft(output, binding)
+        _publication_time(result, since=binding['observed_at'])
+        release = _publish_once(repo, release_id, gh_token)
         _check_release(release, source, release_id, draft=False)
     # 公開直後の応答を失った場合も、同じIDから再取得した全資産だけを
     # 後続の公式検証・再ダウンロード・中央登録へ渡す。ここでは登録しない。
     observed = _github_assets(repo, release_id, gh_token, specs)
-    if draft:
+    if binding:
         _require(observed == complete, 'ASSET_SET_MISMATCH')
     _check_tag(repo, source, gh_token)
-    obs = {'schema_version': 'mcs.release-publish-observation.local.v1',
+    obs = {'schema_version': _OBSERVATION, **identity, 'publisher_run_attempt': attempt,
            'dry_run': False, 'github_release_id': release_id,
            'tag': tag, 'commit': commit,
            'assets': [observed[name] for name in sorted(observed)],
            'release_verified': True, 'immutable': release['immutable'],
-           'observed_at': int(time.time() * 1000)}
+           'observed_at': _publication_time(result, since=binding['observed_at'] if binding else 0)}
     _dump(output, obs)
     return obs
 
@@ -521,7 +625,7 @@ def _env_positive(name):
         number = int(value)
     except (TypeError, ValueError):
         _require(False, 'ENV_INVALID:' + name)
-    _require(number >= 1, 'ENV_INVALID:' + name)
+    _require(1 <= number <= _contract.MAX_SAFE_INTEGER, 'ENV_INVALID:' + name)
     return number
 
 
@@ -547,21 +651,28 @@ def verify_register(authorize_path, observation_path, pins_path, output):
         _dump(output, record)
         return record
     specs = _verified_assets(result, pins_path)
+    observed = _check_evidence(obs, result, specs, schema=_OBSERVATION)
+    binding, complete = _read_binding(observation_path, result, specs)
     _require(obs.get('dry_run') is False
              and obs.get('release_verified') is True
              and obs.get('immutable') is True
-             and type(obs.get('github_release_id')) is int
-             and obs['github_release_id'] >= 1
-             and plan['github_release_id'] in (None, obs['github_release_id'])
              and obs.get('tag') == request['source']['tag']
-             and obs.get('commit') == request['source']['commit']
-             and type(obs.get('observed_at')) is int,
+             and obs.get('commit') == request['source']['commit'],
              'OBSERVATION_INVALID')
-    observed = _check_assets(obs.get('assets'), specs)
+    if binding:
+        _require(obs['github_release_id'] == binding['github_release_id']
+                 and binding['observed_at'] <= obs['observed_at']
+                 and binding['publisher_run_attempt'] <= obs['publisher_run_attempt']
+                 and observed == complete, 'OBSERVATION_INVALID')
+    else:
+        _require(plan['github_release_id'] is not None, 'RELEASE_ID_UNBOUND')
     vassets = [{'asset_id': observed[name]['asset_id'], 'name': name,
                 'sha256': specs[name]['sha256'], 'size': specs[name]['size'],
                 'verified': True} for name in sorted(specs)]
-    evidence = {'github_release_id': obs['github_release_id'],
+    evidence = {'publication_id': pub_id, 'plan_sha256': obs['plan_sha256'],
+                'publisher_run_id': obs['publisher_run_id'],
+                'publisher_run_attempt': obs['publisher_run_attempt'],
+                'github_release_id': obs['github_release_id'],
                 'tag': obs.get('tag'), 'commit': obs.get('commit'),
                 'assets': obs.get('assets'),
                 'observed_at': obs.get('observed_at')}
@@ -590,6 +701,7 @@ def verify_register(authorize_path, observation_path, pins_path, output):
         verification=verification)
     token = _publisher_token_provider()
     base = _api.api_base()
+    _publication_time(result, since=obs['observed_at'])
     record = _api.register(base, token, reg_req)
     # 再試行では過去の登録が返ることもある。現在の計画と観測に一致する
     # 中央の記録だけを採用し、登録時刻や当時の証拠を作り直さない。

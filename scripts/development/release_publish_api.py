@@ -327,9 +327,11 @@ def register(base, token, register_request, *, opener=None):
 GITHUB_API = 'https://api.github.com'
 GITHUB_UPLOAD = 'https://uploads.github.com'
 _GITHUB_HOSTS = frozenset({'api.github.com', 'uploads.github.com'})
-MAX_GITHUB_PAGES = 20
+MAX_TAG_DEPTH = 8
+MAX_ASSET_PAGES = 20
 # Release一覧は本文と添付の詳細を含む。100件では2MiBの応答上限を超える。
 RELEASES_PER_PAGE = 10
+MAX_RELEASE_PAGES = 500
 
 
 def _github_url_ok(url):
@@ -412,16 +414,26 @@ def github_get_tag_ref(repo, tag, token, *, opener=None):
 
 
 def github_get_tag(repo, sha, token, *, expected_tag=None, opener=None):
-    """annotated tag objectのpeeled commitを返す。"""
-    status, doc = _github_call(
-        'GET', GITHUB_API + '/repos/' + repo + '/git/tags/' + sha,
-        token, opener=opener, expect=(200,))
-    obj = doc.get('object') if isinstance(doc, dict) else None
-    if not isinstance(obj, dict) or doc.get('sha') != sha or obj.get('type') != 'commit' \
-            or (expected_tag is not None and doc.get('tag') != expected_tag) \
-            or not isinstance(obj.get('sha'), str):
-        raise PublishApiError('GITHUB_RESPONSE_INVALID')
-    return obj['sha']
+    """AT004: 各段のOIDを照合する。別の注釈タグを指す場合、内側の名前は異なり得る。"""
+    if not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{40}', sha):
+        raise PublishApiError('TAG_PEEL_INVALID')
+    seen = set()
+    for depth in range(MAX_TAG_DEPTH):
+        seen.add(sha)
+        _, doc = _github_call(
+            'GET', GITHUB_API + '/repos/' + repo + '/git/tags/' + sha,
+            token, opener=opener, expect=(200,))
+        obj = doc.get('object') if isinstance(doc, dict) else None
+        if (not isinstance(obj, dict) or doc.get('sha') != sha
+                or (depth == 0 and expected_tag is not None and doc.get('tag') != expected_tag)
+                or obj.get('type') not in ('commit', 'tag')):
+            raise PublishApiError('GITHUB_RESPONSE_INVALID')
+        sha = obj.get('sha')
+        if not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{40}', sha) or sha in seen:
+            raise PublishApiError('TAG_PEEL_INVALID')
+        if obj['type'] == 'commit':
+            return sha
+    raise PublishApiError('TAG_PEEL_TOO_DEEP')
 
 
 def github_find_release_by_tag(repo, tag, token, *, opener=None):
@@ -430,13 +442,16 @@ def github_find_release_by_tag(repo, tag, token, *, opener=None):
     `/releases/tags/{tag}` はpublished release専用でdraftを返さないため、
     中断後のdraft復旧にはpush権限で見えるlist endpointを使う。"""
     found = None
-    for page in range(1, MAX_GITHUB_PAGES + 1):
+    # 上限ちょうどでも最後の空ページを確認する。超過時は途中の一致を採用しない。
+    for page in range(1, MAX_RELEASE_PAGES + 2):
         status, doc = _github_call(
             'GET', GITHUB_API + '/repos/' + repo
             + f'/releases?per_page={RELEASES_PER_PAGE}&page={page}',
             token, opener=opener, expect=(200,))
         if not isinstance(doc, list) or len(doc) > RELEASES_PER_PAGE:
             raise PublishApiError('GITHUB_RESPONSE_INVALID')
+        if page > MAX_RELEASE_PAGES and doc:
+            break
         for release in doc:
             if not isinstance(release, dict) or not isinstance(release.get('tag_name'), str):
                 raise PublishApiError('GITHUB_RESPONSE_INVALID')
@@ -456,8 +471,8 @@ def github_create_draft(repo, *, tag_name, target_commitish, token,
         'POST', GITHUB_API + '/repos/' + repo + '/releases', token,
         body={'tag_name': tag_name, 'target_commitish': target_commitish,
               'draft': True, 'prerelease': False, 'make_latest': False},
-        opener=opener)
-    if not isinstance(doc, dict) or not isinstance(doc.get('id'), int):
+        opener=opener, expect=(201,))
+    if not isinstance(doc, dict) or type(doc.get('id')) is not int:
         raise PublishApiError('GITHUB_RESPONSE_INVALID')
     return doc
 
@@ -465,7 +480,7 @@ def github_create_draft(repo, *, tag_name, target_commitish, token,
 def github_list_assets(repo, release_id, token, *, opener=None):
     """GET /releases/{id}/assets 全page(最大20page・100/page)。"""
     out = []
-    for page in range(1, MAX_GITHUB_PAGES + 1):
+    for page in range(1, MAX_ASSET_PAGES + 1):
         status, doc = _github_call(
             'GET', GITHUB_API + '/repos/' + repo + '/releases/'
             + str(release_id) + '/assets?per_page=100&page=' + str(page),
@@ -513,8 +528,11 @@ def github_publish_release(repo, release_id, token, *, opener=None):
         'PATCH', GITHUB_API + '/repos/' + repo + '/releases/'
         + str(release_id), token,
         body={'draft': False, 'prerelease': False, 'make_latest': False},
-        opener=opener)
-    if not isinstance(doc, dict) or doc.get('id') != release_id:
+        opener=opener, expect=(200,))
+    if doc is None:
+        raise PublishApiError('GITHUB_PUBLISH_RESPONSE_MISSING')
+    if (not isinstance(doc, dict) or type(doc.get('id')) is not int or doc['id'] != release_id
+            or doc.get('draft', False) is not False or doc.get('prerelease', False) is not False):
         raise PublishApiError('GITHUB_RESPONSE_INVALID')
     return doc
 
