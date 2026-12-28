@@ -324,6 +324,97 @@ async function checkDrugTimelineDayAndViews() {
   } finally {h.leave();}
 }
 
+// An issue date positions an undated schedule. It must never turn into a start, even on paper or in the day list.
+async function checkDrugTimelineScheduleDates() {
+  const issued = "2026-11-20", end = "2026-12-10", start = "2026-11-25", last = "2026-11-27";
+  const a = "合成薬A錠", b = "合成薬B錠", long = vm.runInContext("longDay", sandbox);
+  const missing = {mark: "unknown", start_unknown: true, derivation: null, confirmed: false};
+  const data = dtData({prescriptions: [dtRx(11, issued, [dtLine(1, a, "1"), dtLine(2, b, "1")])], rows: [
+    dtRow(DT_A, a, [dtItem(11, 1, issued, null, {...missing, reason: "schedule_uncertain", recorded_end: end,
+      schedules: [{status: "confirmed", pattern: "daily", ends_on: end}]})]),
+    dtRow(DT_B, b, [dtItem(11, 2, issued, null, {...missing, drug_key: DT_B, drug_name: b,
+      reason: "schedule_unconfirmed", schedules: [{status: "unknown"}]})]),
+  ]});
+  const corrected = dtData({prescriptions: [dtRx(11, issued, [dtLine(1, a, "1", {started_on: start, days: 3}),
+    dtLine(2, b, "1", {started_on: start})], {version: 2})],
+    rows: [dtRow(DT_A, a, [dtItem(11, 1, start, last, {issued_on: issued, derivation: "schedule_calendar_days",
+      schedules: [{status: "confirmed", pattern: "daily", starts_on: start, calendar_days: 3}]})]),
+    dtRow(DT_B, b, [dtItem(11, 2, start, null, {issued_on: issued, mark: "unknown", drug_key: DT_B, drug_name: b,
+      derivation: null, confirmed: false, reason: "schedule_unconfirmed", schedules: [{status: "unknown"}]})])]});
+  const h = dtHarness([data, corrected]);
+  const printed = timeline => findAll(sandbox.dtPrintSheet({timeline, patient_name: "合成 花子", printed_on: "2026-12-24"}, 1),
+    node => node.className === "dt-print-drug").map(node => node.textContent);
+  const onDay = date => {
+    const input = h.box.querySelector(".dt-day").querySelector("input");
+    input.value = date;
+    input.onchange();
+    return h.box.querySelector(".dt-day-list");
+  };
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const [first, second] = marks(h.box);
+    const unknown = `交付日 ${day(issued)}・服用開始日不明`, boundary = `記録上の終了日 ${day(end)}`;
+    for (const mark of [first, second]) {
+      assert.ok(kind(mark, "dt-unknown") && !kind(mark, "dt-period"));
+      assert.equal(mark.fill.textContent, "交");
+      assert.equal(mark.dataset.from, issued);
+      assert.equal(mark.dataset.to, issued);
+      assert.ok(label(mark).includes(unknown));
+      assert.doesNotMatch(label(mark), /開始 |交付日から数えた目安|終わりの日を計算できません/);
+    }
+    assert.ok(label(first).includes(boundary));
+    assert.match(label(second), /服用スケジュールが未確定/);
+    assert.doesNotMatch(label(second), /終了日/);
+    assert.deepEqual(printed(data), [`${unknown}・${boundary}`, `${unknown}・服用スケジュールが未確定です`]);
+    const table = h.box.querySelector(".dt-compare-table");
+    assert.ok(content(table).includes(`交付日 ${day(issued)}`));
+    assert.ok(content(table).includes(`服用開始日不明・${boundary}`));
+    assert.doesNotMatch(content(onDay("2026-11-19")), /合成薬/);
+    assert.ok(content(onDay(issued)).includes(unknown));
+    const dayList = onDay(end);
+    assert.deepEqual(findAll(dayList, node => node.tagName === "h4").map(node => node.textContent), ["服用期間を特定できない薬"]);
+    assert.doesNotMatch(content(dayList), /開始 /);
+    const open = find(dayList, node => node.tagName === "button" && node.textContent.includes(boundary));
+    open.onclick();
+    const detail = h.box.querySelector(".dt-detail");
+    assert.ok(content(detail).includes(`服用開始日不明・記録上の終了日 ${long(end)}`));
+    assert.ok(content(detail).includes(`交付日 ${long(issued)}`));
+    assert.doesNotMatch(content(detail), /開始 |終わりの日を計算できません/);
+    const after = content(onDay("2026-12-11"));
+    assert.doesNotMatch(after, /合成薬A/);
+    assert.match(after, /合成薬B/);
+
+    h.box.refresh();
+    await settle();
+    const [actual, pending] = marks(h.box), span = `${day(start)}〜${day(last)}`;
+    assert.ok(kind(actual, "dt-short") && kind(actual, "dt-period"));
+    assert.ok(label(actual).includes(`服用期間 ${span}`));
+    assert.doesNotMatch(content(h.box), /服用開始日不明/);
+    actual.onclick();
+    assert.ok(content(h.box.querySelector(".dt-detail")).includes(`${span}（服用開始日と暦日数から計算）`));
+    assert.ok(content(h.box.querySelector(".dt-compare-table")).includes(span));
+    const pendingText = `開始 ${day(start)}・服用スケジュールが未確定です`;
+    assert.ok(content(h.box.querySelector(".dt-compare-table")).includes(pendingText));
+    assert.deepEqual(printed(corrected), [`服用期間 ${span}`, pendingText]);
+    pending.onclick();
+    assert.ok(content(h.box.querySelector(".dt-detail")).includes(`開始 ${long(start)}・服用スケジュールが未確定です`));
+    assert.doesNotMatch(content(onDay(issued)), /合成薬/);
+    assert.match(content(onDay(start)), /服用期間がかかる薬[\s\S]*合成薬A/);
+    assert.equal(h.requests.length, 2);
+  } finally {h.leave();}
+}
+
+async function checkDrugTimelineSkippedSchedules() {
+  const dates = {next: {correction: {adjusted_on: "2026-12-13"}}, runout: {correction: null}};
+  const observed = {visit_id: 7, visit_date: "2026-11-22", remaining_days: 2, includes_visit_day: true, covers: "previous",
+    skipped: {schedule_uncertain: 2, schedule_unconfirmed: 1}, dates: {next: "2026-12-11", runout: null}};
+  const text = content(sandbox.supplyObserved(1, [{issued_on: "2026-11-20", institution: "合成医院", dates, observed}], () => {}));
+  assert.match(text, /服用スケジュールから期間を特定できない　2件、服用スケジュールが未確定　1件/);
+  assert.match(text, /残薬からは2026年12月11日.*補正は2026年12月13日/);
+  assert.doesNotMatch(text, /undefined|schedule_/);
+}
+
 async function checkDrugTimelinePrintsOnlyWhatWasRecorded() {
   const h = dtHarness([dtData(), dtData({history_revision: "r2"})]);
   const originalPost = sandbox.hcPost, originalPreview = sandbox.showPrintPreview;
@@ -1459,6 +1550,8 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineDropsStaleAnswers", checkDrugTimelineDropsStaleAnswers)),
   whenPharmacy(collected("訪問の状態の語を共通の表示名から出す", checkDrugTimelineVisitWords)),
   whenPharmacy(collected("1425 checkDrugTimelineDayAndViews", checkDrugTimelineDayAndViews)),
+  whenPharmacy(collected("1633 checkDrugTimelineScheduleDates", checkDrugTimelineScheduleDates)),
+  whenPharmacy(collected("1633 checkDrugTimelineSkippedSchedules", checkDrugTimelineSkippedSchedules)),
   whenPharmacy(collected("1425 checkDrugTimelinePrintsOnlyWhatWasRecorded", checkDrugTimelinePrintsOnlyWhatWasRecorded)),
   whenPharmacy(collected("1425 checkDrugTimelineDoesNotPrintAcrossReads", checkDrugTimelineDoesNotPrintAcrossReads)),
   whenPharmacy(collected("1425 checkDrugTimelineKeepsOpenInquiry", checkDrugTimelineKeepsOpenInquiry)),
