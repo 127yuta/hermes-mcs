@@ -105,13 +105,27 @@ JUDGES = ("jev", "local")
 FACT_SOURCES = ("legacy", "shadow", "canonical")
 
 
+def default_judge(block, *, key_present=False) -> str:
+    """Resolve the judge for ``block``, defaulting to local when no Jev key is present (#851 LP6).
+
+    An explicit ``judge`` value is preserved for validation. When omitted, a
+    configuration without ``mode`` and without a Jev key defaults to ``local``;
+    a present Jev key or an explicit ``mode`` keeps ``jev`` so existing Jev
+    installations stay on external Jev."""
+    if isinstance(block, dict) and "judge" in block:
+        return block["judge"]
+    if key_present is True or (isinstance(block, dict) and "mode" in block):
+        return "jev"
+    return "local"
+
+
 def review_held(block, key_present, transfer_status) -> bool:
     """True when external Jev would run but the facility review does not cover it.
 
     The local judge sends nothing to TypeSafe, so it is outside this review hold.
     Without a review record every service is allowed, so nothing is held."""
     import external_transfer
-    if local_judge(block):
+    if local_judge(block, key_present=key_present):
         return False
     if isinstance(block, dict) and "mode" in block:
         wanted = block["mode"] in MODES and block["mode"] != "off"
@@ -140,7 +154,7 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
     ``root``."""
     errors = []
     out = {"mode": "off", "summary_mode": "off", "loop_mode": "off",
-           "extract_qc": "off", "judge": "jev",
+           "extract_qc": "off", "judge": "local",
            "threshold_mode": "shadow_only", "calibration_version": None,
            "fact_source": "legacy", "fact_source_gate": None,
            "fact_source_evidence": None, "fact_source_approval": None,
@@ -186,7 +200,7 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
             errors.append(f"config: semantic_{feature}_invalid")
         else:
             out[feature] = value
-    judge = block.get("judge", "jev")
+    judge = default_judge(block, key_present=key_present)
     if judge not in JUDGES:
         errors.append("config: semantic_judge_invalid")
     else:
@@ -294,8 +308,9 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
         except (ValueError, TypeError, KeyError, OSError, AttributeError):
             errors.append("config: semantic_fact_source_evidence_invalid")
     if not errors and fact_source != 'legacy':
-        from semantic_candidate import candidate_fingerprint
-        out['candidate_fingerprint'] = candidate_fingerprint(cfg)
+        from semantic_candidate import evaluation_fingerprint, runtime_meaning_fingerprint
+        out['candidate_fingerprint'] = evaluation_fingerprint(cfg)
+        out['runtime_meaning_fingerprint'] = runtime_meaning_fingerprint(cfg)
     out["jev_held"] = held   # set after the unknown-field check: never a config key
     if local_judge(out):
         import local_llm
@@ -327,13 +342,20 @@ def runtime_key_present(cfg, root) -> bool:
     return bool(jev.api_key(root))
 
 
-def local_judge(scfg: dict) -> bool:
-    """Whether Jev-shaped judgments use the local evaluator."""
+def local_judge(scfg: dict, *, key_present=None) -> bool:
+    """Whether Jev-shaped judgments use the local evaluator.
+
+    Accepts either a resolved policy dict (already carrying ``judge``) or a raw
+    ``semantic`` block together with ``key_present``."""
+    if isinstance(scfg, dict) and "judge" in scfg:
+        return provider_settings.local_judge_selected(scfg)
+    if key_present is not None:
+        return default_judge(scfg, key_present=key_present) == "local"
     return provider_settings.local_judge_selected(scfg)
 
 
 def judge_meta(scfg: dict) -> dict:
-    """Explicit provenance stored only for non-default local judgments."""
+    """Explicit provenance stored only for local judgments."""
     if not local_judge(scfg):
         return {}
     import semantic_local_jev
@@ -341,17 +363,29 @@ def judge_meta(scfg: dict) -> dict:
             "judge_prompt": semantic_local_jev.PROMPT_VERSION}
 
 
+def external_jev_send_allowed(scfg: dict, key_present) -> bool:
+    """Single predicate for whether external Jev may be sent to now (#851 LP6).
+
+    External Jev is never an automatic fallback for a local judge: sending
+    requires external judge selection, semantic enabled, a Jev key, no review
+    hold and a positive daily request budget."""
+    return (not local_judge(scfg) and bool(key_present) and scfg["mode"] != "off"
+            and not scfg["jev_held"] and scfg["daily_request_budget"] > 0)
+
+
+def local_judge_available(scfg: dict) -> bool:
+    """Single predicate for whether the local judge may run now (#851 LP6)."""
+    return local_judge(scfg) and scfg["mode"] != "off"
+
+
 def jev_available(scfg: dict, key_present) -> bool:
-    """Whether external Jev may be asked now: semantic on, a key present, no review hold and a budget."""
-    return (bool(key_present) and scfg["mode"] != "off" and not scfg["jev_held"]
-            and scfg["daily_request_budget"] > 0)
+    """Whether external Jev may be asked now (delegates to ``external_jev_send_allowed``)."""
+    return external_jev_send_allowed(scfg, key_present)
 
 
 def judge_available(scfg: dict, key_present) -> bool:
-    """Whether the configured judge may be asked now under its provider's gate."""
-    if local_judge(scfg):
-        return scfg["mode"] != "off"
-    return jev_available(scfg, key_present)
+    """Whether the configured judge may be asked now under its own provider gate."""
+    return local_judge_available(scfg) or external_jev_send_allowed(scfg, key_present)
 
 
 def _review_not_required():

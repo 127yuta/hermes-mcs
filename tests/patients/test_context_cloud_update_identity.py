@@ -280,7 +280,9 @@ def test_changed_input_reaches_full_paid_payload_and_updates_context(runtime, re
 def test_install_without_jev_publishes_a_cloud_context_only_on_its_receipts(runtime, real_cloud, monkeypatch, receipt):
     ledger, _, _ = runtime
     cfg, posts = real_cloud
-    cfg.pop('semantic')   # a fresh install writes no semantic block and no Jev key
+    # Explicit external Jev selection without a key tests the optional-Jev skip path;
+    # an omitted semantic block without a Jev key defaults to the local judge (LP6).
+    cfg['semantic'] = {'judge': 'jev'}
     monkeypatch.setattr(semantic_jev, 'api_key', lambda *_args: None)
     monkeypatch.setattr(semantic_jev, 'JevClient',
                         lambda **_kwargs: pytest.fail('an install without Jev must not construct a client'))
@@ -312,7 +314,7 @@ def test_context_deferred_before_the_fix_publishes_without_a_jev_key(runtime, re
     """A patient left waiting by the old scope rule is picked up again on its next retry."""
     ledger, clock, _ = runtime
     cfg, _posts = real_cloud
-    cfg.pop('semantic')
+    cfg['semantic'] = {'judge': 'jev'}
     monkeypatch.setattr(semantic_jev, 'api_key', lambda *_args: None)
     import patient_context_quality_receipts as receipts_module
     with monkeypatch.context() as before_fix:   # the old rule left every patient outside the scope
@@ -343,7 +345,7 @@ def _write_past_jev_deadline(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize('semantic, jev_key', [
-    ({'project_ids': [2]}, None),   # setup may save a scope without a mode
+    ({'judge': 'jev', 'project_ids': [2]}, None),   # explicit external judge scope without a mode or key
     ({'mode': 'assist', 'summary_mode': 'assist', 'project_ids': [2], 'daily_request_budget': 3000},
      'synthetic-jev-key'),
 ])

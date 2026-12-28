@@ -267,8 +267,9 @@ def quality_credential_tag(cfg):
     import extract_llm
     import semantic_jev
     import semantic_policy
-    policy = semantic_policy.semantic_config(cfg, key_present=False)[0]
-    jev_key = None if semantic_policy.local_judge(policy) else semantic_jev.api_key()
+    raw_jev_key = semantic_jev.api_key()
+    policy = semantic_policy.semantic_config(cfg, key_present=bool(raw_jev_key))[0]
+    jev_key = None if semantic_policy.local_judge(policy) else raw_jev_key
     return _credential_tag(jev_key, cloud_policy.selected_key(extract_llm.HOME, cfg))
 
 
@@ -736,14 +737,14 @@ def _quality_assessment_code(scfg=None):
 def _quality_assessment_code_for_config(cfg):
     """Read the configured judge's quality code without probing provider credentials."""
     import semantic_policy
-    scfg, _errors = semantic_policy.semantic_config(cfg, key_present=False)
+    scfg, _errors = semantic_policy.semantic_config(cfg, key_present=True)
     return _quality_assessment_code(scfg)
 
 
 def _quality_assessment_for_config(cfg):
     """Read the configured judge's quality code and policy without probing provider credentials."""
     import semantic_policy
-    scfg, _errors = semantic_policy.semantic_config(cfg, key_present=False)
+    scfg, _errors = semantic_policy.semantic_config(cfg, key_present=True)
     return _quality_assessment(scfg)
 
 
