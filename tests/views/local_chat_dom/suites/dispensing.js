@@ -76,6 +76,9 @@ async function checkVisitOrders(run, model, root, row) {
     await entry.onclick();
     assert.deepEqual(calls.at(-1), [detail, {id: 12}]);
     assert.match(content(panel()), /合成 花子/);
+    await open({...target, order: second.order_id});
+    assert.deepEqual(calls, [[visit, {visit_ids: "41"}], [detail, {id: 12}]]);
+    assert.match(content(panel()), /合成 花子/);
     rows = [second];
     await open();
     assert.equal(calls.length, 1, "do not auto-open a replacement order");
@@ -875,12 +878,38 @@ async function checkPharmacyWorkflow() {
       button(flow, "処方登録").click();
       assert.equal(calls.pop().workTarget.prescription, 23);
       sandbox.documentOpener = () => () => {};
+      button(flow, "訪問記録").click();
+      const visitRecord = calls.pop();
+      assert.equal(visitRecord.section, "records");
+      assert.equal(visitRecord.workTarget.visit, 41);
+      assert.equal(visitRecord.workTarget.prescription, 23);
       button(flow, "報告書").click();
       const report = calls.pop();
       assert.equal(report.section, "records");
+      assert.equal(report.workTarget.forReport, true);
       const record = {...visit, visit_created_at: origin.created, visit_kind: visit.kind, visit_status: "done", status: "confirmed", record_id: 9};
+      const patientFlow = sandbox.pharmacyFlow("dispensing", {patient: 17}, chart);
+      root.append(patientFlow);
+      button(patientFlow, "報告書").click();
+      const unselected = Object.assign(() => true, {workTarget: calls.pop().workTarget});
+      assert.equal(unselected.workTarget.visit, undefined);
+      assert.equal(unselected.workTarget.forReport, true);
+      patientFlow.remove();
+      for (const status of ["draft", "confirmed"]) {
+        assert.ok(sandbox.pharmacySelectVisit({...record, status}, unselected, origin.created, true, "records"));
+        assert.equal(unselected.workTarget.forReport, true);
+      }
       const records = [{...record, visit_id: 42, record_id: 10}, record];
-      const card = sandbox.pharmacyVisitRecords(17, Object.assign(() => true, {workTarget: report.workTarget}),
+      const chartTurn = Object.assign(() => true, {workTarget: visitRecord.workTarget});
+      const visitCard = sandbox.pharmacyVisitRecords(17, chartTurn, async () => ({records}), () => {});
+      await visitCard.registerReady;
+      const visitEntry = visitCard.querySelector(".pharmacy-selected").querySelector("details");
+      assert.equal(visitEntry.open, true);
+      assert.equal(visitEntry.documentsForVisit, undefined);
+      const recordMenu = sandbox.pharmacyRegisterFlow(visitCard, 17, chartTurn, "records");
+      assert.equal(active(recordMenu).textContent, "訪問記録");
+      assert.ok(button(recordMenu, "報告書"));
+      const card = sandbox.pharmacyVisitRecords(17, unselected,
         async () => ({records}), () => {});
       await card.registerReady;
       const selected = card.querySelector(".pharmacy-selected").querySelector("details");

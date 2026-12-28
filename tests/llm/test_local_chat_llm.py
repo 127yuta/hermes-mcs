@@ -368,6 +368,22 @@ def test_cloud_key_save_rechecks_jev_availability_on_the_reviewed_installation(k
     assert not (root / ".env").exists()
 
 
+@pytest.mark.parametrize("jev_key", [False, True])
+def test_key_preview_and_status_use_the_same_default_judge(key_board, jev_key):
+    handler, root = key_board
+    budget = {"daily_cost_limit_usd": 3, "monthly_cost_limit_usd": 22}
+    cfg = {"cloud_llm": {"provider": "openai", "provider_budgets": {"openai": budget},
+                         "routes": ["reextract", "semantic_backlog"], "project_ids": [1]}}
+    (root / "config.json").write_text(json.dumps(cfg))
+    env = root / ".env"
+    env.write_text("MCS_OPENAI_API_KEY=" + PRIVATE + "\n" + ("TYPESAFE_API_KEY=" + PRIVATE + "\n" if jev_key else ""))
+    env.chmod(0o600)
+    routes = ["reextract", "semantic_backlog"] if jev_key else ["reextract"]
+    assert _read(handler)["policy"]["routes"] == routes
+    preview = _post(handler, keys.PREVIEW, {"provider": "openai"})
+    assert preview["policy"]["routes"] == routes
+
+
 @pytest.mark.parametrize("extra,state", [({}, "cost_limit_required"),
                                          ({"mode": "on", "project_ids": None}, "on"),
                                          ({"mode": "off"}, "off")])

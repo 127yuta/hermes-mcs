@@ -86,7 +86,7 @@ def _notices(db, registry, patient, rows, today):
     return active, settled, unavailable
 
 
-def _separate_topics(db, registry, patient, person, waiting, today):
+def _separate_topics(db, registry, patient, person, waiting, today, offset):
     """Patient-scoped unresolved contacts outside the selected recipient/call; never auto-selected."""
     others = [row for row in waiting
               if row["purpose"] in registry.contact_purposes and (
@@ -119,7 +119,7 @@ def _separate_topics(db, registry, patient, person, waiting, today):
     order = {"family": 0, "previsit": 1, "other_recipient": 2}
     rows.sort(key=lambda item: (order[item["category"]], item["due_date"] == "", item["due_date"],
                                 item["due_time"], item["after"]))
-    return rows[:PAGE], len(rows) > PAGE
+    return rows[offset:offset + PAGE], len(rows) > offset + PAGE
 
 
 def _candidates(db, registry, patient, person, today, *, waiting=None):
@@ -195,12 +195,13 @@ def read(db, params, ctx):
     ids = [records.record_id(item) for item in selected.split(",")] if selected else []
     page = list(rows.values())[offset:offset + PAGE]
     carryovers = _carryovers(db, patient)
-    separate, separate_more = _separate_topics(db, ctx.registry, patient, person, waiting, today)
+    separate_offset = records.page_offset({"offset": params.get("separate_offset", 0)})
+    separate, separate_more = _separate_topics(db, ctx.registry, patient, person, waiting, today, separate_offset)
     return {"recipient": person, "recipient_version": version, "state": "partial" if partial else "ok",
             "items": [_summary(row, ctx.registry, today, names) for row in page],
             "selected": [_summary(rows[key], ctx.registry, today, names) for key in ids if key in rows],
             "more": offset + PAGE < len(rows), "carryovers": list(carryovers.values()),
-            "separate_topics": separate, "separate_more": separate_more}
+            "separate_offset": separate_offset, "separate_topics": separate, "separate_more": separate_more}
 
 
 def carryover_answers(db, patient_id, carryover_ids):

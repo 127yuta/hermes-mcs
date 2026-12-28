@@ -508,7 +508,7 @@ def _no_review():
 
 
 @pytest.mark.parametrize("semantic, key, available", [
-    (None, False, False),        # a fresh install without Jev uses the local judge
+    (None, False, False),        # an omitted mode without a Jev key uses the local judge
     (None, True, True),          # a key selects external Jev when mode and judge are omitted
     ({"mode": "assist", "project_ids": [1], "daily_request_budget": 10}, False, False),
     ({"mode": "assist", "project_ids": [1], "daily_request_budget": 10}, True, True),
@@ -577,8 +577,8 @@ def test_configured_and_resolved_settings_agree_on_the_local_judge(semantic, loc
     assert semantic_policy.local_judge(semantic) is local
     for key_present in (False, True):
         reads = []
-        monkeypatch.setattr(semantic_policy, "runtime_key_present",
-                            lambda config, root: reads.append(root) or key_present)
+        monkeypatch.setattr(semantic_policy.jev, "api_key",
+                            lambda root: reads.append(root) or ("synthetic" if key_present else None))
         resolved, errors = semantic_policy.semantic_config(
             cfg, key_present=key_present, transfer_status=_no_review)
         assert not errors
@@ -586,7 +586,9 @@ def test_configured_and_resolved_settings_agree_on_the_local_judge(semantic, loc
         assert semantic_policy.local_judge(semantic, key_present=key_present) is expected
         assert semantic_policy.local_judge(resolved) is expected
         assert cloud_policy.semantic_kept_local(cfg, root=tmp_path) is expected
-        assert reads == ([tmp_path] if semantic == {} else [])
+        assert cloud_policy.semantic_kept_local(cfg) is expected
+        assert cloud_policy.semantic_kept_local({"semantic": resolved}) is expected
+        assert reads == ([tmp_path, None] if semantic == {} else [])
 
 
 @pytest.mark.parametrize("semantic, problem", [

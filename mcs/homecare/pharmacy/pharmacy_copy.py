@@ -1016,12 +1016,18 @@ def timeline_events(db, patient_id, *, limit=14):
     return {"items": events, "total": total, "truncated": total > len(events), "limit": limit}
 
 
-def newest_comparable(db, patient_id):
-    """The patient's newest effective non-temporary prescription: comparisons of the course start here."""
+def comparison_basis(db, patient_id):
+    """Identify the newest effective non-temporary prescription without decoding directions."""
     row = db.execute(
-        f"SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
+        f"SELECT prescription_id,version FROM pharmacy_prescriptions WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
         "AND prescription_kind<>'temporary' ORDER BY issued_on DESC, prescription_id DESC LIMIT 1",
         (patient_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def newest_comparable(db, patient_id):
+    """The patient's newest effective non-temporary prescription: comparisons of the course start here."""
+    row = comparison_basis(db, patient_id)
     return prescriptions.prescription(db, row["prescription_id"]) if row else None
 
 

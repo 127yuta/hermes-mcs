@@ -9,11 +9,13 @@ from dataclasses import dataclass
 from mcs_util import loads_dict
 
 UNSENT_DEFERS_KEY = "unsent_defers"
+DISPATCH_RECHECK_KEY = "dispatch_recheck"
 
 
 def reset_unsent_defers(payload):
-    """Clear only the consecutive hold counter when a new job input replaces the old one."""
+    """Clear defer accounting when a new job input replaces the old one."""
     payload.pop(UNSENT_DEFERS_KEY, None)
+    payload.pop(DISPATCH_RECHECK_KEY, None)
 
 
 def _bump_inference_epoch_tx(db, field):

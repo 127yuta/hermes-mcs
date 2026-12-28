@@ -57,11 +57,14 @@ def changes(data):
         if not row["confirmation"] and not row.get("witness") and row["source_kind"] != "quoted":
             unchecked[(row["item"], row["subject"])].append(row)
     result = []
+    covered = set()
     for group in data["baselines"]:
         event = group["active"]
         basis = [index[ref["key"]] for ref in event["scope"]["observations"]] if event else []
         last = max(map(moment, basis), default="")
         members = [index[key] for key in group["members"]]
+        identity = (group["item"], members[0]["subject"])
+        covered.add(identity)
         candidates = [r for r in members if moment(r) > last and r["source_kind"] != "quoted"]
         current = max(candidates, key=lambda r: (moment(r), r["key"]), default=None)
         # A minute does not order another observation known only to the day, including a basis that day.
@@ -79,7 +82,7 @@ def changes(data):
             decision, reason, delta = "unconfirmed", "同じ時点に複数の報告があります", None
             current = None
         if current and any(not moment(row) or moment(row)[:10] >= moment(current)[:10]
-                           for row in unchecked[(group["item"], current["subject"])]):
+                           for row in unchecked.get(identity, ())):
             decision, reason, delta = "unconfirmed", "未確認の報告があります", None
         undated = [r for r in members if not moment(r) and r["source_kind"] != "quoted"] if event else []
         if undated:
@@ -97,4 +100,21 @@ def changes(data):
                            sources=[r["source"] for r in rows]))
         if undated:
             result[-1]["undated"] = [r["key"] for r in undated]
+    for identity, reports in unchecked.items():
+        if identity in covered:
+            continue
+        # Match the publication index. An unknown date cannot be assumed to precede a dated report.
+        row = max(reports, key=lambda r: (not moment(r), moment(r), r["recorded_at"] or 0, r["key"]))
+        day = moment(row)[:10]
+        reason = "普段の基準は未設定" if day else "観察日が不明な報告があります"
+        if not data["available"] or data["status"] != "ok":
+            reason = "資料の取得・解析が未確認です"
+        change = dict(key=payload_hash(["state-change", "unconfirmed", row["key"], row["version"]]),
+                      version=row["version"], item=row["item"], subject=row["subject"], group=None,
+                      label=f'{row["label"]}（対象：{row["subject_label"]}）',
+                      day=day, reason=reason, delta=None, comparison="unconfirmed",
+                      current=row["key"] if day else None, sources=[row["source"]])
+        if not day:
+            change["undated"] = [row["key"]]
+        result.append(change)
     return sorted(result, key=lambda row: (row["comparison"] == "changed", row["day"]), reverse=True)

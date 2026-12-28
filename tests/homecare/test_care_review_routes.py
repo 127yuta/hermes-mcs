@@ -10,11 +10,12 @@ from round_testkit import Rounds
 
 
 @pytest.mark.parametrize(("route", "fields"), [
-    ("contact-topics", "patient recipient_kind recipient_id offset actor after thread carryover selected"),
+    ("contact-topics", "patient recipient_kind recipient_id offset separate_offset actor after thread carryover selected"),
     ("pharmacy/change-impact", "patient prescription version actor revision offset detail id"),
     ("pharmacy/change-reasons", "patient prescription version position inquiry choices actor scope"),
     ("pharmacy/change-worklist", "date scope actor owner offset visits"),
-    ("pharmacy/my-interventions", "actor scope from to as_of aggregate revision filter closure offset patient detail"),
+    ("pharmacy/my-interventions", "actor scope from to as_of aggregate revision filter closure offset patient detail source"),
+    ("pharmacy/outcomes", "actor patient filter planned carryovers offset source id record all_records"),
     ("pharmacy/hearing-organization", "patient visit version scope actor"),
     ("pharmacy/hearing-reuse", "patient visit id operation_id impact document version confirmed_version actor scope"),
     ("pharmacy/hearings", "patient visit id purpose sources actor scope"),

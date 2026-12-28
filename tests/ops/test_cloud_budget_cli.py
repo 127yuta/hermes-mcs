@@ -325,6 +325,8 @@ def test_daily_monthly_caps_allow_both_windows_after_explicit_period_removal(con
 
 @pytest.mark.parametrize("route", ["reextract", "semantic_backlog"])
 def test_backlog_setting_blockers_do_not_claim_live_key_or_accounting_status(monkeypatch, route):
+    import semantic_jev
+    monkeypatch.setattr(semantic_jev, "api_key", lambda *a: pytest.fail("not a key observation"))
     key = "semantic_backlog_until" if route == "semantic_backlog" else "reextract_backlog_until"
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "provider": "anthropic",
         "window_start": "2026-11-01T00:00:00+09:00", "window_budget_usd": 60,
@@ -360,6 +362,7 @@ def test_budget_show_reports_an_omitted_backlog_end_as_the_default(conf, capsys)
     assert _run() == 0
     shown = json.loads(capsys.readouterr().out)
     assert shown["reextract_backlog_until"] == shown["semantic_backlog_until"] == cloud_policy.BACKLOG_DEFAULT
+    assert "Jevキーがない場合はローカル判定" in shown["semantic_judge_note"]
     assert shown["reextract_backlog_blockers"] == shown["semantic_backlog_blockers"] == ["spending_caps_missing"]
     assert "semantic_backlog_condition" not in shown
 

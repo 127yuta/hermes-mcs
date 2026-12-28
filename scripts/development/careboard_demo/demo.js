@@ -829,6 +829,9 @@ const fetch = (() => {
     if (!area) return false;
     destinationView = {current: hcViewReads.follow(active), node: target, post: area.id === "detail-content", toggle};
     if (!onTarget()) { forgetTarget(); return false; }
+    // Closing the launcher disabled its button. Give the detail its real return target
+    // before it closes, even in WebKit where blur can follow the mutation observer.
+    if (destinationView.post) state.detailOpener = help;
     guideWatch ??= new MutationObserver(checkDestination);
     guideWatch.observe(area, {childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"]});
     return true;

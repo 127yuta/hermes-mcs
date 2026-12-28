@@ -1531,7 +1531,7 @@ def _write_care_plan_revise(db, body, op, ctx):
     with transaction(db):
         return {"record": care_plans.revise_tx(db, _selected_plan(db, body), body.get("values"),
                                                expected_version=body.get("expected_version"), actor=actor,
-                                               reviewed_fields=body.get("reviewed_fields"))}
+                                               reviewed_fields=body.get("reviewed_fields") or [])}
 
 
 def _prescription_result(db, record):
@@ -2060,6 +2060,7 @@ def _write_change_cause_remove(db, body, op, ctx):
 
 # 文書の作り手（文書基盤 B02）。種別と表示名は pharmacy_module の documents・drafters に宣言する。
 DRAFTERS = {visit_report.KIND: visit_report.DRAFTER}
+DOCUMENT_CHECKS = pharmacy_report_shorten.DOCUMENT_CHECKS
 DOCUMENT_REVIEWS = {visit_report.KIND: pharmacy_report_review.inputs}
 
 

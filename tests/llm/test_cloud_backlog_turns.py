@@ -18,7 +18,7 @@ class CloudTurns(unittest.TestCase):
         self.root = Path(directory.name)
         self.cfg = {"semantic": {"judge": "jev"},
                     "cloud_llm": {"mode": "on", "project_ids": [1], "max_concurrency": 4,
-            "window_start": "2026-11-01T00:00:00+09:00", "window_budget_usd": 60}}
+                                  "window_start": "2026-11-01T00:00:00+09:00", "window_budget_usd": 60}}
         self.settings, errors = cloud_policy.cloud_config(self.cfg)
         self.assertEqual(errors, [])
         self.routes = ("reextract", "semantic_backlog")

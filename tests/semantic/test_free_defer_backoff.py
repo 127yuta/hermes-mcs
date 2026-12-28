@@ -364,6 +364,51 @@ def test_multi_target_free_hold_hands_slot_on_but_keeps_minute(jobs_db, monkeypa
     assert row['next_try'] == row['updated_at'] + 60
 
 
+@pytest.mark.parametrize("code", [_BINDING, "audit_empty_unverified", "cloud_superseded_local"])
+def test_repeated_dispatch_without_progress_reaches_retry_limit(jobs_db, monkeypatch, code):
+    held = _job(jobs_db, 100)
+    served = _processor(monkeypatch, code=code, model=True, held_codes=code)
+    _run(jobs_db)
+    assert _row(jobs_db, held)["attempts"] == 0
+    for _ in range(20):
+        _make_due(jobs_db, held)
+        _run(jobs_db)
+        if _row(jobs_db, held)["state"] == "failed":
+            break
+    row = _row(jobs_db, held)
+    assert row["state"] == "failed"
+    assert len(served) == row["attempts"] + 1
+
+
+def test_dispatch_recheck_survives_idle_holds_without_taking_long_output_capacity(jobs_db, monkeypatch):
+    monkeypatch.setattr(semantic_due_selection, "_LONG_DEFERS_MAX", 2)
+    held = [_job(jobs_db, mid) for mid in (100, 101)]
+    _processor(monkeypatch, model=True)
+    for job in held:
+        _run(jobs_db)
+    _processor(monkeypatch)
+    for job in held:
+        _make_due(jobs_db, job)
+        _run(jobs_db)
+    _job(jobs_db, 999)
+    assert _run(jobs_db)["done"] == 1
+    assert not semantic_due_selection._long_defers(jobs_db)
+    _processor(monkeypatch, model=True)
+    _make_due(jobs_db, held[0])
+    _run(jobs_db)
+    assert _row(jobs_db, held[0])["attempts"] == 1
+
+
+def test_first_target_hold_does_not_exempt_unexplained_model_work(jobs_db, monkeypatch):
+    held = _job(jobs_db, 100, targets=[100, 101])
+    _job(jobs_db, 999)
+    served = _processor(monkeypatch, model=True)
+    out = _run(jobs_db)
+    assert served == [100] and out['job_metrics'][0]['status'] == 'retry'
+    row = _row(jobs_db, held)
+    assert row['attempts'] == 1 and row['next_try'] == row['updated_at'] + 300
+
+
 @pytest.mark.parametrize('held_codes', ['empty_repair_candidate_binding', 'audit_empty_unverified'])
 def test_multi_target_hold_of_every_target_waits_an_hour(jobs_db, monkeypatch, held_codes):
     held = _job(jobs_db, 100, targets=[100, 101])

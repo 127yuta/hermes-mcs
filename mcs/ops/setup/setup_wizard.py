@@ -1490,7 +1490,7 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
         _tell(f"  ローカルJev形式追加解析: 対象プロジェクト {project_scope} の投稿本文を、"
               "機能ごとの許可条件がそろった場合にこのMacのAIで評価します。TypeSafeへは送りません。")
         if not jev_key and semantic_policy.primary_verdicts_consumed(semantic):
-            _tell("  外部Jev追加解析: 未導入（意味解析はこのMacで継続します）")
+            _tell("  外部Jevは未導入です。意味解析はこのMacで継続します。")
     elif local_judge:
         _tell("  ローカルJev形式追加解析: 無効（有効なmodeと機能が必要です）")
     elif jev_held:

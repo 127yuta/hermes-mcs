@@ -120,19 +120,27 @@ def _inquiries(db, rx, digest):
             "SELECT * FROM pharmacy_inquiries WHERE patient_id=? AND (prescription_id=? OR reflected_prescription_id=?)",
             (rx["patient_id"], key, key)):
         roles = ["original"] if row["prescription_id"] == key else []
-        scope, saved = "", None
+        scope = ""
+        sent = row["sent_prescription_version"] if roles and row["sent_at"] else None
         if row["reflected_prescription_id"] == key:
             roles.append("reflected")
             scope, saved = row["reflected_scope"], row["reflected_version"]
             reasons, group = _compare(rx, row["prescription_digest"], row["prescription_digest"] != digest)
+            if row["prescription_id"] == key and sent != saved:
+                if not sent and "unrecorded" not in reasons:
+                    reasons.insert(0, "unrecorded")
+                    group = "unknown" if group == "history" else group
+                elif sent and sent != rx["version"]:
+                    reasons.insert(0, "sent_edition")
+                    group = "review" if group == "history" else group
         else:
-            saved = row["sent_prescription_version"] if row["sent_at"] else None
+            saved = sent
             reasons, group = _compare(rx, saved, saved != rx["version"], cancelled=row["status"] == "withdrawn")
             if reasons == ["changed"]:
                 # A newer edition need not change dispensing content.
                 reasons = ["sent_edition"]
         yield _row("inquiry", row["inquiry_id"], row["version"], row["updated_at"], saved, reasons, group,
-                   roles=roles, status=row["status"], reflected_scope=scope)
+                   roles=roles, status=row["status"], reflected_scope=scope, sent_prescription_version=sent)
 
 
 def _links(db, rx):
@@ -314,7 +322,11 @@ def _detail(db, rx, row, ctx, selected):
                               or "target_cancelled" in row["reasons"]):
         detail["target_unavailable"] = True
     elif kind == "inquiry" or row.get("inquiry_id"):
-        entries = inquiries.listing(db, patient, {"id": row.get("inquiry_id", key)})["items"]
+        params = {"id": row.get("inquiry_id", key)}
+        sent = row.get("sent_prescription_version")
+        if sent and sent != row["saved_version"]:
+            params["part"] = "sent-prescription"
+        entries = inquiries.listing(db, patient, params)["items"]
         detail["inquiry"] = entries[0] if entries else None
     elif kind == "prescription":
         detail["linked"] = prescriptions.prescription(db, key, for_review=True)

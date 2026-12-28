@@ -273,11 +273,17 @@ function previsitForecast(patientId, sheet, current, readPart, refresh = null) {
       return {sheet, expected_failed: error};
     }
     if (data?.patient_id !== patientId || !Object.hasOwn(data, "expected")) throw new Error();
-    const basis = sheet.prescription_diff.evidence[0];
-    const source = basis && data.correctable?.find(row => row.prescription_id === basis.prescription_id);
-    if (source && source.version !== basis.version) throw new Error("処方が変わりました。画面を更新してください。");
+    const basis = sheet.prescription_diff.comparison_basis ?? sheet.prescription_diff.evidence[0];
+    const hasBasis = Object.hasOwn(data, "comparison_basis");
+    const source = hasBasis ? data.comparison_basis :
+      basis && data.correctable?.find(row => row.prescription_id === basis.prescription_id);
+    if ((hasBasis || source) &&
+        (source?.prescription_id !== basis?.prescription_id || source?.version !== basis?.version)) {
+      return {changed: true};
+    }
     return {sheet, expected_width: data.expected, earliest_runout: data.earliest_runout, correctable: data.correctable};
   }, (data, retry) => {
+    if (data.changed) return readProblem("処方が変わったため、次回処方の見込みを表示できません。画面を更新してください。");
     const next = previsitNext(data, retry);
     if (refresh && !data.expected_failed) next.append(...[supplyObserved(patientId, data.correctable, refresh),
       supplyCorrections(patientId, data.correctable, refresh)].filter(Boolean));

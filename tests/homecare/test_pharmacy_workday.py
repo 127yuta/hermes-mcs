@@ -458,6 +458,7 @@ def test_a_b_a_prescriptions_keep_the_partner_the_starts_and_each_sources_dates(
         "合成薬C錠": [("2026-12-12", "2026-12-13")]}
 
     answer = w.read("pharmacy/expected-next", patient_id=w.pid)
+    assert answer["comparison_basis"] == {"prescription_id": a2["prescription_id"], "version": a2["version"]}
     # 次の処方は最後まで残る行の翌日、薬切れは最初に終わる行の翌日。B院の日付はA院の計算に入らない。
     dates = {row["institution"]: (row["prescription_id"], row["dates"]["next"]["calculated"],
                                   row["dates"]["runout"]["calculated"]) for row in answer["correctable"]}

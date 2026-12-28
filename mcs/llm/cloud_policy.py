@@ -15,7 +15,6 @@ from anthropic_client import AnthropicError, MODEL
 from anthropic_client import MAX_TOKENS as MAX_TOKENS, validate_usage as validate_usage
 import openai_client  # noqa: F401  existing callers read cloud_policy.openai_client
 import provider_registry
-from provider_settings import local_judge_selected
 
 from cloud_usage_accounting import (
     PRICE_VERSION as PRICE_VERSION,
@@ -703,12 +702,13 @@ def semantic_kept_local(cfg, *, root=None):
     Send, worker and estimate decisions share this check. The cloud contract
     (semantic_planned) is independent of the judge. A judge change can still
     change the processing generation used to match stored answers."""
-    block = cfg.get("semantic", {}) if isinstance(cfg, dict) else None
-    if not isinstance(block, dict) or "judge" in block or "mode" in block:
-        return local_judge_selected(block)
-    # Only when neither judge nor mode is set does the local Jev key decide.
     import semantic_policy
-    return semantic_policy.local_judge(block, key_present=semantic_policy.runtime_key_present(cfg, root))
+    block = cfg.get("semantic", {}) if isinstance(cfg, dict) else None
+    if not isinstance(block, dict):
+        return False
+    # Only an implicit judge and mode depend on the installation's Jev key.
+    present = "judge" not in block and "mode" not in block and semantic_policy.runtime_key_present(cfg, root)
+    return semantic_policy.local_judge(block, key_present=present)
 
 
 def semantic_planned(cfg):

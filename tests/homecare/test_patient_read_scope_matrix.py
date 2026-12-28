@@ -3,9 +3,9 @@
 ``test_patient_scope_guard`` asks for the out-of-scope patient directly. A route declared ``patient`` can still
 mix in office-wide rows, which neither the declaration nor the central guard notices. Here two patients share the
 staff member, the day and the facility, and every text of the out-of-scope one carries a mark — fully synthetic."""
-from datetime import date
 import json
 import time
+from datetime import date
 
 import pytest
 

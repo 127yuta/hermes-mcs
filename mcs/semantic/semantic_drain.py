@@ -608,14 +608,17 @@ def _settle_deferral(accounting, token, reservation, status, scfg, job_progresse
             and accounting.llm_timing["dispatched"]
             and diagnostics.get("not_sent") is None
             and diagnostics.get("code") != "lock_retake_late"
-            and not diagnostics.get("jev_wait")
-            and not _hold_explains_deferral(accounting.job, diagnostics, include_transient=True)):
-        # A possible send keeps the slot, even if a later member or input
-        # hold explains the defer. Charge only an unexplained lack of
-        # progress after dispatch (e.g. fact_extract_deadline,
-        # summary_deadline, or a local-judge budget overrun): deferring free
-        # would repeat the exact same LLM call every turn without converging.
-        status = "retry"
+            and not diagnostics.get("jev_wait")):
+        # A possible send keeps its slot. Only a hold that explains the whole
+        # defer earns one short recheck for this input and execution. Charge
+        # further calls without progress, or an unexplained deadline, as retries.
+        if (accounting.job["kind"] == JOB_KIND
+                and _hold_explains_deferral(accounting.job, diagnostics, include_transient=True)
+                and semantic_unsent_defers.recheck_available(
+                    runtime.parse_payload(accounting.job), runtime.execution_generation(scfg))):
+            diagnostics["dispatch_recheck"] = True
+        else:
+            status = "retry"
     if status in ("deferred", "deferred_backoff") \
             and diagnostics.get("not_sent") == "long_output_needs_budget":
         n = reservation[1]['n'] if reservation is not None else 0
@@ -1188,6 +1191,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                                    runtime_off=diagnostics.get("runtime_off") is True,
                                    reason_code=runtime.failure_reason_code(diagnostics["code"]),
                                    congestion=congested,
+                                   recheck=diagnostics.get("dispatch_recheck") is True,
                                    unsent_hold=(job["kind"] == JOB_KIND
                                                 and semantic_unsent_defers.counted(status, diagnostics)),
                                    execution=runtime.execution_generation(scfg)):

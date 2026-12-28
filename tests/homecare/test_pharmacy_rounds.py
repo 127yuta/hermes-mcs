@@ -173,5 +173,27 @@ def test_confirmed_visit_record_rounds_enforce_state_and_append_only(db):
                    values=dict(state="done", purpose="合成の指導実施", effective_on="2026-12-10",
                                performers=[w.actor], use_ids=[use["outcome_id"]], review_on="2026-12-16"))
     assert saved["record_id"] == confirmed["record_id"] and saved["round_id"] > 0
+    planned = w.read("outcomes", source="record", planned="previsit")
+    assert planned["items"][0]["history"][0]["round_review_on"] == "2026-12-16"
+    assert w.review()["total"] == 1
+    assert w.review()["counts"]["overdue"] == 1
+    inquiry = w.proposal()
+    other = w.record(inquiry, [w.outcome(inquiry)])
+    assert other["round_id"] == saved["round_id"]
+    w.save("outcome.record", patient=w.patient, record_id=confirmed["record_id"],
+           record_version=confirmed["version"], expected_version=use["version"],
+           values=dict(kind="assessment", result="same", observed_at="2026-12-17T10:30",
+                       precision="minute", informant="本人", evidence="合成の再評価", drug_name="合成外用薬X",
+                       use_id=use["outcome_id"], item="合成項目", value="合成値"))
+    data = w.review()
+    assert data["total"] == 2 and data["counts"]["assessed"] == data["counts"]["pending"] == 1
+    assert w.review(as_of="2026-12-11")["counts"]["pending"] == 2
+    assert w.review(aggregate="1")["total"] == 2
+    query = dict(patient=w.patient, revision=data["revision"], detail=saved["round_id"])
+    assert w.review(**query)["detail"]["inquiry_id"] == inquiry
+    detail = w.review(**query, source="record")["detail"]
+    assert detail["record_id"] == confirmed["record_id"] and detail["record_version"] == confirmed["version"]
+    assert [e["result"] for e in detail["history"]] == ["used", "same"]
+    assert not detail["goals"] and not detail["reasons"]
     with pytest.raises(sqlite3.IntegrityError, match="append_only"):
         db.execute("DELETE FROM pharmacy_record_intervention_rounds")

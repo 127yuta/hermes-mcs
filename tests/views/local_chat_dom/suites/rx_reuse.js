@@ -230,8 +230,9 @@ async function missedBeforeVisitChange() {
       assert.ok(!again.querySelector("textarea"));
       latest.value = "0"; latest.onchange();
       button(again, "引用する　朝に支援").onclick();
-      await button(again, "下書きに追記").onclick();
       assert.match(content(again), /すでに保存済み/);
+      assert.doesNotMatch(content(again.querySelector(".hearing-selection")), /朝に支援/);
+      assert.equal(latest.disabled, false);
       assert.equal(h.posts.length, 1);
       button(again, "選択を取り消す").onclick();
       latest.value = "1"; latest.onchange();
@@ -496,6 +497,7 @@ async function chooseRemovedAgain() {
     await save.onclick();
     assert.equal(h.posts.length, 0);
     use.removed = true;
+    button(view, "引用する　朝に支援").onclick();
     h.review(() => false);
     await save.onclick();
     assert.equal(h.reviews.length, 1);

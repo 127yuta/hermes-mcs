@@ -122,9 +122,10 @@ def corrected(world):
 
 def test_expected_next_reads_the_history_once_for_all_sources_and_the_correction(corrected):
     db, actor, pid, _, _ = corrected
-    _issue(db, actor, pid, day="2026-01-06", hospital="合成第二医院")
+    latest = _issue(db, actor, pid, day="2026-01-06", hospital="合成第二医院")
     _, readings = expected.reception_many(db, [pid])[pid]
     reference = {"patient_id": pid, "expected": expected.expected_with_width(db, pid),
+                 "comparison_basis": {"prescription_id": latest["prescription_id"], "version": latest["version"]},
                  "correctable": expected.correctable(db, pid),
                  "earliest_runout": expected.earliest_runout(readings)}
     assert len(reference["correctable"]) == 2

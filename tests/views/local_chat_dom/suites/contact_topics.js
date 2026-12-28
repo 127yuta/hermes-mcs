@@ -279,7 +279,7 @@ for (const code of ["project_not_allowed", "not_qualified"]) {
 async function checkTopicHandoffsAndSeparateBox() {
   const hc = vm.runInContext("hc", sandbox), before = {...hc};
   const saved = {patientApi: sandbox.patientApi, AbortController: sandbox.AbortController,
-    openPatientVisits: hc.openPatientVisits, modules: hc.modules, leaveEditors: sandbox.leaveEditors};
+    setScreen: sandbox.setScreen, leaveEditors: sandbox.leaveEditors};
   const patient = {patient_id: 1, name: "合成 甲", version: 2};
   const recipient = {kind: "organization", id: 5, name: "合成A院", phone: "03-0000-0001"};
   const choices = {directions: {out: "こちらから"}, channels: {phone: "電話"}, open_results: ["waiting", "callback"]};
@@ -296,21 +296,21 @@ async function checkTopicHandoffsAndSeparateBox() {
       recipient_name: "合成B院", purpose: "core.other", purpose_label: "その他の連絡",
       result_label: "返事待ち", due_date: "", due_time: "", state: "undated", visit_id: null, subject: "別病院の件"},
   ];
-  const visitCalls = [], moduleCalls = [];
+  const screens = [], moduleCalls = [];
+  const modules = [{name: "syntheticMod"}];
+  if (hc.modules.pharmacy) modules.push({name: "pharmacy"});
   Object.assign(hc, {patient: 1, actor: 1, resident: true, scope: "all", readOnly: false, editorDrafts: false,
-    meta: {write_level: "nonclinical_write", modules: [{name: "syntheticMod"}]}, topicHandoff: null});
-  hc.openPatientVisits = (pid, vid, handoff) => {hc.topicHandoff = handoff; visitCalls.push([pid, vid, handoff]);};
-  hc.modules = {
-    syntheticMod: {
-      contactTopicHandoffs({patient: p, recipient: r, recipientVersion, inquiry, guard, place}) {
-        if (!inquiry && place !== "form") return [];
-        return [{label: "専用画面へ移動", open: common => {
-          hc.topicHandoff = {patient_id: p.patient_id, recipient_version: recipientVersion, common, inquiry, guard};
-          moduleCalls.push({place, recipient: r, common, inquiry});
-        }}];
-      },
+    meta: {write_level: "nonclinical_write", modules}, modules: {...hc.modules}});
+  hc.registerModule("syntheticMod", {
+    contactTopicHandoffs({patient: p, recipient: r, recipientVersion, inquiry, place}) {
+      if (!inquiry && place !== "form") return [];
+      return [{label: "専用画面へ移動", open: (...args) => {
+        moduleCalls.push({place, patient: p.patient_id, recipient: r.id, recipientVersion,
+          inquiry: inquiry?.inquiry_id, args});
+      }}];
     },
-  };
+  });
+  sandbox.setScreen = (mode, options) => screens.push({mode, ...options});
   sandbox.AbortController = AbortController;
   sandbox.leaveEditors = async (_root, proceed) => {proceed(); return true;};
   sandbox.patientApi = async (_route, params) => {
@@ -321,8 +321,9 @@ async function checkTopicHandoffsAndSeparateBox() {
         inquiry: {inquiry_id: 31, version: 2, to_whom: "合成A院", target_drug: "合成薬A", content: "増量確認", rationale: "根拠"},
         notice: null};
     }
-    return {recipient, recipient_version: "r1", items: [row], selected: [], carryovers: [],
-      separate_topics: separate, separate_more: false, state: "ok"};
+    return {recipient, recipient_version: "r1", items: [row], selected: params.selected === "4" ? [row] : [], carryovers: [],
+      separate_topics: params.separate_offset ? [{...separate[0], subject: "続きの用件"}] : separate,
+      separate_offset: params.separate_offset || 0, separate_more: !params.separate_offset, state: "ok"};
   };
   const box = sandbox.contactTopics(patient, {recipients: [recipient], choices}, {current: () => true, saved: () => {}});
   document.body.append(box);
@@ -339,39 +340,61 @@ async function checkTopicHandoffsAndSeparateBox() {
     assert.match(content(sep), /訪問前の連絡[\s\S]*日程確認/);
     assert.match(content(sep), /別の相手・未指定相手向けの連絡[\s\S]*合成B院[\s\S]*別病院の件/);
     assert.equal(box.querySelectorAll(".topic-line").length, 1);
-    // 根拠パネルからモジュール登録済みの専用画面へ遷移できる
+    button(sep, "訪問前の連絡画面を開く").onclick();
+    assert.equal(screens.pop().section.visit, 42);
+    button(box.querySelector(".topic-handoffs"), "訪問前の連絡画面を開く").onclick();
+    assert.deepEqual(screens.pop(), {mode: "patients", patient: 1, tab: "visits"});
     button(box, "最終連絡と根拠").onclick();
     await settle();
     button(box.querySelector(".topic-source"), "専用画面へ移動").onclick();
-    assert.equal(moduleCalls.length, 1);
-    assert.equal(moduleCalls[0].inquiry.inquiry_id, 31);
-    assert.equal(hc.topicHandoff.recipient_version, "r1");
-    // 一覧から訪問前の連絡画面へ遷移できる
-    button(box.querySelector(".topic-handoffs"), "訪問前の連絡画面を開く").onclick();
-    assert.equal(visitCalls.length, 1);
-    assert.equal(visitCalls[0][0], 1);
-    // 記録フォームから共通情報候補（日時・手段・向き）を専用画面へ引き渡せる
+    assert.deepEqual(moduleCalls, [
+      {place: "evidence", patient: 1, recipient: 5, recipientVersion: "r1", inquiry: 31, args: []},
+    ]);
+    if (hc.modules.pharmacy) {
+      button(box.querySelector(".topic-source"), "提案・照会の画面で記録").onclick();
+      assert.equal(screens.pop().section, "inquiries");
+    }
     const check = box.querySelector(".topic-line").querySelector("input");
     check.checked = true;
     check.onchange();
+    await button(sep, "別枠の次の25件").onclick();
+    const next = box.querySelector(".topic-separate");
+    assert.equal(next.open, true);
+    assert.match(content(next), /続きの用件/);
+    assert.equal(next.querySelectorAll("input").length, 0);
+    await button(next, "別枠の前の25件").onclick();
+    assert.match(content(box.querySelector(".topic-separate")), /別袋の件/);
+    assert.equal(box.querySelector(".topic-line").querySelector("input").checked, true);
     button(box, "選んだ用件を記録").onclick();
     const form = box.querySelector("form");
     form.querySelector('[name="contacted_at"]').value = "2026-12-22T10:15";
-    button(form, "専用画面へ移動").onclick();
-    assert.equal(moduleCalls.length, 2);
-    assert.equal(moduleCalls[1].common.contacted_at, "2026-12-22T10:15");
-    assert.equal(moduleCalls[1].common.channel, "phone");
-    // 職員交代リセットで引き渡し候補が破棄される
+    // 専用画面では日時や手段を入力し直す。未保存の通話内容は他職種にも渡さない。
+    await button(form, "専用画面へ移動").onclick();
+    assert.deepEqual(moduleCalls[1], {
+      place: "form", patient: 1, recipient: 5, recipientVersion: "r1", inquiry: undefined, args: [],
+    });
+    button(form, "訪問前の連絡画面を開く").onclick();
+    assert.deepEqual(screens.pop(), {mode: "patients", patient: 1, tab: "visits"});
+    assert.ok(!hc.topicHandoff);
+    if (hc.modules.pharmacy) {
+      for (const [label, section] of [["提案・照会の画面で記録", "inquiries"], ["処方箋の受取画面を開く", "receipts"]]) {
+        button(form, label).onclick();
+        assert.deepEqual(screens.pop(), {mode: "patients", patient: 1, tab: "edit", section});
+        assert.ok(!hc.topicHandoff);
+      }
+    }
     box.refreshActorRead();
-    assert.equal(hc.topicHandoff, null);
+    await button(form, "専用画面へ移動").onclick();
+    assert.equal(moduleCalls.length, 2);
+    button(form, "訪問前の連絡画面を開く").onclick();
+    assert.equal(screens.length, 0);
   } finally {
     box.remove();
-    hc.openPatientVisits = saved.openPatientVisits;
-    hc.modules = saved.modules;
+    sandbox.setScreen = saved.setScreen;
     sandbox.patientApi = saved.patientApi;
     sandbox.AbortController = saved.AbortController;
     sandbox.leaveEditors = saved.leaveEditors;
     Object.assign(hc, before);
   }
 }
-module.exports.push(collected("1587 対象外業務の専用画面遷移と共通候補引き渡し・家族別相手別枠分離", checkTopicHandoffsAndSeparateBox));
+module.exports.push(collected("1587 対象外業務の専用画面遷移と別枠のページ移動", checkTopicHandoffsAndSeparateBox));

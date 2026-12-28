@@ -535,7 +535,9 @@ def forecast_details(db, patient_id):
     import pharmacy_supply_observations
 
     def assemble(rows, adjustments, observations):
-        return {"expected": _with_width(rows, adjustments),
+        # Match newest_comparable even when no supply correction is possible.
+        basis = {key: rows[-1][key] for key in ("prescription_id", "version")} if rows else None
+        return {"expected": _with_width(rows, adjustments), "comparison_basis": basis,
                 "correctable": _correctable(rows, adjustments, observations),
                 "earliest_runout": earliest_runout(_source_readings(rows, adjustments))}
 

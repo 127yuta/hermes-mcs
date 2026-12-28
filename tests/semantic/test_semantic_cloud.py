@@ -108,6 +108,26 @@ def test_history_without_false_eligible_uses_cloud_and_settles(cloud):
     assert not cloud_usage_tally.usage_report(led)["pricing_unverified"]
 
 
+@pytest.mark.parametrize("remove_key_after_admission", [False, True])
+def test_implicit_local_judge_prevents_a_new_paid_request(cloud, monkeypatch, remove_key_after_admission):
+    import semantic_jev
+    led, cfg, job, calls = cloud
+    cfg.pop("semantic")
+    key = "synthetic-key" if remove_key_after_admission else None
+    monkeypatch.setattr(semantic_jev, "api_key", lambda root=None: key)
+    with legacy_cloud_routes():
+        with transport.backlog_inference(led, cfg, job, time.monotonic() + 120,
+                                         lambda: True, direct) as chat:
+            if remove_key_after_admission:
+                assert callable(chat)
+                key = None
+                with pytest.raises(semantic_drain.runtime.LLMNotSent):
+                    chat("Synthetic facts JSON:")
+            else:
+                assert chat is None
+    assert not calls and not rows(led, "cloud_usage_reserve")
+
+
 def test_semantic_fact_prompt_uses_cloud_cache_prefix(cloud):
     import semantic_llm
     led, cfg, job, calls = cloud

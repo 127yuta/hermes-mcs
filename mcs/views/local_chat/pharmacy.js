@@ -31,7 +31,7 @@ function pharmacyFollowup(patientId, current, changed, readPart = api, deferHist
     changed?.();
     reports.refresh();
   }, deferHistory);
-  pharmacyRegisterFlow(visitRecords, patientId, current, documentOpener("pharmacy.visit_report") ? "reports" : "");
+  pharmacyRegisterFlow(visitRecords, patientId, current, "records");
   pharmacyRegisterFlow(reports.node, patientId, current, "reports");
   return [visitRecords, reports.node];
 }
@@ -405,7 +405,8 @@ hc.registerModule("pharmacy", {
     placeholder: "薬の名前や中止理由",
     prompt: "空白で区切ると、すべての語を含む記録を探します。期間は最長731日です。訪問日、処方の発行日、課題の登録日、投稿日で絞ります。",
   },
-  outcomeSection: (patientId, current, carryoverIds) => proposalOutcomeList(patientId, current, carryoverIds),
+  outcomeSection: (patientId, current, carryoverIds) => el("div", null, "care-reviews",
+    proposalOutcomeList(patientId, current, carryoverIds), recordOutcomeList(patientId, current, carryoverIds)),
   profileExtras: (patient, current) => {
     const life = pharmacyLife(patient.patient_id, current);
     return life ? [{page: "living", label: "曜日別の分担を見る", node: life}] : [];
@@ -447,22 +448,16 @@ hc.registerModule("pharmacy", {
   },
   recordOutcomes: record => pharmacyInquiries.recordOutcomes(record),
   openDocuments: patient => setScreen("patients", {patient, tab: "edit", section: "documents"}),
-  contactTopicHandoffs({patient, recipient, recipientVersion, common, inquiry, guard, place}) {
-    const go = (section, liveCommon, extra = {}) => {
-      if (!guard()) return;
-      const shared = liveCommon || common;
-      hc.topicHandoff = {patient_id: patient.patient_id, patient_version: patient.version,
-        recipient: recipient ? {kind: recipient.kind, id: recipient.id, name: recipient.name} : null,
-        recipient_version: recipientVersion || "", common: shared ? {...shared} : null, ...extra, guard};
-      return setScreen("patients", {patient: patient.patient_id, tab: "edit", section});
+  contactTopicHandoffs({patient, inquiry, guard, place}) {
+    const go = section => {
+      if (guard()) return setScreen("patients", {patient: patient.patient_id, tab: "edit", section});
     };
     const actions = [];
     if (inquiry || place === "form") {
-      actions.push({label: "提案・照会の画面で記録", open: liveCommon => go("inquiries", liveCommon,
-        inquiry ? {inquiry_id: inquiry.inquiry_id, inquiry_version: inquiry.version} : {})});
+      actions.push({label: "提案・照会の画面で記録", open: () => go("inquiries")});
     }
     if (place === "form") {
-      actions.push({label: "処方箋の受取画面を開く", open: liveCommon => go("receipts", liveCommon)});
+      actions.push({label: "処方箋の受取画面を開く", open: () => go("receipts")});
     }
     return actions;
   },

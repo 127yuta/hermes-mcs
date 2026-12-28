@@ -10,11 +10,14 @@
 
 | サービス | `.env` の変数名 | キーがある場合の追加処理 | 処理対象 |
 |---|---|---|---|
-| Jev | `TYPESAFE_API_KEY` | `semantic.mode` の既定は `assist`。`semantic.judge` と `semantic.mode` を両方省略すると、利用できるJevキーがあればJev、なければこのMacで判定 | 外部Jevによる意味チェック |
-| Anthropic | `MCS_ANTHROPIC_API_KEY` | `cloud_llm.mode=on` | 患者コンテキストの作成・更新と品質修復。必要な費用上限がある間は[保存済み投稿の初回抽出・再抽出](#stored-post-extraction)も既定で送信。意味解析の未処理分と要約は判定先がJevの場合に限る |
+| Jev | `TYPESAFE_API_KEY` | `semantic.mode` の既定は `assist`。判定先とモードを両方省略すると、利用できるJevキーがあれば `jev`、なければこのMacで判定（`local`） | 外部Jevによる意味チェック |
+| Anthropic | `MCS_ANTHROPIC_API_KEY` | `cloud_llm.mode=on` | 患者コンテキストの作成・更新と品質修復。必要な費用上限がある間は[保存済み投稿の初回抽出・再抽出](#stored-post-extraction)も既定で送信。意味解析の未処理分とその要約は判定先がJevの場合に限る |
 | OpenAI | `MCS_OPENAI_API_KEY` | `cloud_llm.mode=on` | 選択した場合、Anthropicと同じ処理対象 |
 
-`semantic.judge` を指定すると、その判定先を使います。`semantic.mode` だけを指定した場合の判定先はJevです。Jevキーがなければ外部での判定を省略します。`semantic.mode=off` は意味解析全体を止めます。
+`semantic.judge` を指定すると、その判定先を使います。`semantic.mode` だけを指定した場合の判定先は `jev` です。`semantic.mode=off` は意味解析全体を止めます。
+
+- `local` の間はこのMacで判定します。TypeSafeには送らず、意味解析の未処理分とその要約もAnthropic・OpenAIへ新たに送りません。保存済み投稿の抽出や患者コンテキストには、引き続きクラウドの設定を使います。
+- `jev` でも、Jevキーがなければ外部Jevによる判定を省略します。施設の確認記録にJevが含まれないときは、その判定を保留します。Anthropic・OpenAIへの送信は、各サービスの許可範囲と費用上限などの条件で決まります。
 
 判定先と動作モードを両方省略した状態でJevキーを追加しても、実行中のローカル判定はこのMacで続けます。次の処理からの判定先はJevです。送信範囲や費用上限などの条件を満たすと、過去の投稿や要約のうち未処理のものもAnthropicまたはOpenAIに送られることがあります。`mcs setup api-keys` ではキーの入力前にこの点を案内します。
 

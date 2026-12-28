@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "聞き取りの保存履歴で確定後も欄名を確認できます",
+  "summary": "訪問記録を確定して報告書の作成に戻ったときも、聞き取りを保存した欄を日本語で表示します。すでに保存した範囲を選ぶと、その場で重複を知らせます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["現在の編集候補から外れた欄にも、保存先の種類に応じた欄名を表示します。"],
+  "refs": ["mcs/views/local_chat/pharmacy_reuse.js", "mcs/homecare/pharmacy/pharmacy_reuse.py"]
+}

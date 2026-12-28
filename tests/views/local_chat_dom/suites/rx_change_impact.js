@@ -89,12 +89,29 @@ async function correctedVisit() {
   const row = {...item, kind: "cause", visit_id: 4, target_version: 1, live_version: 3, reasons: ["same", "target_cancelled"]};
   document.body.append(panel);
   try {
-    h.answers[route] = params => params.detail ? {...ref, item: row, detail: {current: ref, saved: ref, target_unavailable: true}} :
+    h.answers[route] = params => params.detail ? {...ref, item: row, detail: {current: ref, saved: {...ref, version: 1}, target_unavailable: true}} :
       {...page, items: [row]};
     await open(panel);
     assert.match(content(panel), /見直す箇所.*訪問4.*関連付け時は第1版.*現在は第3版.*取消済み/s);
     await open(panel.querySelector("details"));
     assert.match(content(panel), /本文は表示していません/);
+    assert.deepEqual(h.posts, []);
+  } finally {panel.remove(); h.restore();}
+}
+
+async function twoInquiryEditions() {
+  const h = rxWorkspaceHarness({pharmacist: true}), panel = sandbox.rxImpactPanel(1, 2, 3, rx => sandbox.el("p", rx.name));
+  const row = {...item, kind: "inquiry", roles: ["original", "reflected"], status: "partial",
+    sent_prescription_version: 1, saved_version: 2, reasons: ["sent_edition", "same"]};
+  document.body.append(panel);
+  try {
+    h.answers[route] = params => params.detail ? {...ref, item: row, detail: {
+      inquiry: {sent_prescription: {...ref, version: 1, name: "伝達薬"}},
+      saved: {...ref, version: 2, name: "反映薬"}, current: {...ref, name: "現在薬"}}} : {...page, items: [row]};
+    await open(panel);
+    assert.match(content(panel), /照会元・一部反映先.*反映時の処方内容と一致.*伝達時は第1版.*反映時は第2版/s);
+    await open(panel.querySelector("details"));
+    assert.match(content(panel), /伝達時の処方.*伝達薬.*反映時の処方.*反映薬.*現在の処方.*現在薬/s);
     assert.deepEqual(h.posts, []);
   } finally {panel.remove(); h.restore();}
 }
@@ -219,6 +236,7 @@ module.exports = [
     for (const key of ["actor", "patient"]) await deniedParent("history", "project_not_allowed", key);
   })),
   whenPharmacy(collected("1586 qualification loss clears sibling and delayed comparisons", deniedSibling)),
+  whenPharmacy(collected("1586 compare both editions of one inquiry", twoInquiryEditions)),
   whenPharmacy(collected("1586 transmitted edition belongs to the original prescription", originalInquiry)),
   whenPharmacy(collected("1586 linked visit changed independently", correctedVisit)),
   whenPharmacy(collected("1586 delivery history and independent source failures", deliveredVersion)),

@@ -287,6 +287,7 @@ def test_instruction_migration_rolls_back_and_keeps_existing_sources_on_retry(tm
 
     path = tmp_path / "homecare.db"
     core, pharmacy = REGISTRY.modules
+    core = kit.through(core, "carryover_rechecks", tmp_path / "core-0084")
     legacy = kit.through(pharmacy, "read_prescriptions", tmp_path / "legacy")
     with closing(homecare_store.connect(path, [core, legacy])) as db:
         seed_0047(db)

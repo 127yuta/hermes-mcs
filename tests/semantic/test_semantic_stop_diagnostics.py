@@ -481,9 +481,11 @@ def test_fact_extraction_failure_keeps_outcome_and_one_attempt(monkeypatch, fail
     monkeypatch.setattr(facts.semantic_facts, 'cached_facts_plan', lambda *_: (None, False, False))
     monkeypatch.setattr(facts.semantic_transport, 'inference_contract', lambda: None)
     records, attempts = [], []
+
     def record_stage(*args, tx):
         assert tx is False
         records.append(args[-2:])
+
     monkeypatch.setattr(facts.v4, 'record_stage', record_stage)
     def extract(*args, **kwargs):
         attempts.append(True)

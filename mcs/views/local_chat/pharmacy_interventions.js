@@ -26,6 +26,8 @@ function roundNumbers(data) {
 
 const roundSubject = row => row.name + "（患者ID " + row.patient_id + "）";
 
+const roundKey = row => (outcomeIsRecord(row) ? "record-" : "") + row.round_id;
+
 function roundReview(row) {
   const ended = row.closed_on || row.category === "closed";
   const timing = ended ? [row.category !== "closed" && "追跡終了", row.closed_on, ROUND_CLOSURES[row.closure]] :
@@ -77,12 +79,20 @@ function roundTimeline(row, end, valid, back, asOf) {
   }
   if (!answered) box.append(el("p", row.goals.some(g => !g.previous)
     ? "現在の目標について、基準日までに本人の実感の記録はありません。" : "現在の目標はこの介入に結ばれていません。", "hc-quiet"));
-  box.append(kv([["提案", row.proposal], ["提案の根拠", row.rationale]]), el("h5", "希望・実施・評価の経過"));
+  if (!outcomeIsRecord(row)) box.append(kv([["提案", row.proposal], ["提案の根拠", row.rationale]]));
+  box.append(el("h5", outcomeIsRecord(row) ? "実施・評価の経過" : "希望・実施・評価の経過"));
   for (const e of events.sort((a, b) => a.time.localeCompare(b.time)))
     box.append(el("div", null, "work-history round-event", el("span", e.time.replace("T", " ") || "時点不明", "hc-quiet"),
       el("div", null, "", el("strong", e.label), el("p", e.text, "hc-note"))));
   box.append(el("h4", "現在の元記録"));
   for (const use of uses) {
+    if (outcomeIsRecord(row)) {
+      const original = {patient_id: patient, record_id: row.record_id, version: row.record_version, fromProblem: true};
+      box.append(el("details", null, "work-history",
+        el("summary", "訪問記録" + row.record_id + "　" + outcomeLineName(use) + "　使用" + use.outcome_id),
+        proposalOutcomes(original, use, valid)));
+      continue;
+    }
     const links = el("details", null, "work-history", el("summary", goalUseLabel(use)),
       proposalOutcomes({patient_id: patient, inquiry_id: row.inquiry_id, version: row.inquiry_version, fromProblem: true}, use),
       wishGoals(patient, {use: use.outcome_id, version: use.version}));
@@ -115,11 +125,13 @@ function roundList(data, params, load) {
   if (active.length) summary.textContent = "絞り込み結果　" + summary.textContent;
   box.append(filter, summary);
   for (const row of data.items) {
-    const open = el("button", null, "text-button round-item", {type: "button", "data-round": String(row.round_id),
-      onclick: () => load({...query, offset: data.offset, patient: row.patient_id, detail: row.round_id})},
+    const open = el("button", null, "text-button round-item", {type: "button", "data-round": roundKey(row),
+      onclick: () => load({...query, offset: data.offset, patient: row.patient_id, detail: row.round_id,
+        ...(outcomeIsRecord(row) ? {source: "record"} : {})}, null, row)},
       el("span", null, "round-person", el("strong", roundSubject(row)),
         el("span", row.implemented_on + "　" + ROUND_STATES[row.state], "hc-quiet")),
-      el("span", row.purpose, "round-purpose hc-note"), roundReview(row));
+      el("span", (outcomeIsRecord(row) ? "訪問記録" + row.record_id + "　" : "") + row.purpose, "round-purpose hc-note"),
+      roundReview(row));
     box.append(open);
   }
   const page = (label, offset) => el("button", label, "button", {type: "button", onclick: () => load({...query, offset})});
@@ -156,7 +168,7 @@ function myInterventions(day) {
       form.querySelector("input")?.focus();
     }});
     form.oninput = reset;
-    const load = async (params, returnTo) => {
+    const load = async (params, returnTo, selected) => {
       if (!live()) return;
       const request = ++turn, valid = () => request === turn && live();
       const origin = document.activeElement;
@@ -180,11 +192,15 @@ function myInterventions(day) {
         if (data.actor == null) {show([roundNumbers(data)]); return;}
         if (!Number.isSafeInteger(data.revision) || params.revision != null && params.revision !== data.revision) throw new Error();
         if (params.detail) {
-          const {detail, patient, ...query} = params;
+          const {detail, patient, source, ...query} = params;
           const row = data.detail;
-          if (!scopeAllowsPatient(patient) || row?.patient_id !== patient || row.round_id !== detail || row.history.some(e =>
-            e.patient_id !== patient || e.inquiry_id !== row.inquiry_id || e.inquiry_version !== row.inquiry_version)) throw new Error();
-          const area = roundTimeline(row, data.end, valid, () => load(query, detail), data.as_of);
+          const record = source === "record";
+          const keys = record ? ["record_id", "record_version"] : ["inquiry_id", "inquiry_version"];
+          const matches = item => item.patient_id === patient && outcomeIsRecord(item) === record &&
+            keys.every(key => Number.isSafeInteger(selected[key]) && item[key] === selected[key]);
+          if (!scopeAllowsPatient(patient) || row?.round_id !== detail || !matches(row) ||
+              row.history.some(e => !matches(e))) throw new Error();
+          const area = roundTimeline(row, data.end, valid, () => load(query, roundKey(row)), data.as_of);
           for (const source of area.querySelectorAll(".actor-restricted")) source.onReferenceInvalid = () => {
             if (!valid()) return;
             reset();
@@ -205,7 +221,7 @@ function myInterventions(day) {
         // Only a transport failure can resume the exact page and patient at the same revision.
         const {from, to, as_of, filter, closure} = params;
         const resume = error?.status == null && (error?.code === "connection_failed" || error?.name === "TimeoutError");
-        const retry = resume ? () => load(params, returnTo) : () => load({from, to, as_of, filter, closure});
+        const retry = resume ? () => load(params, returnTo, selected) : () => load({from, to, as_of, filter, closure});
         const message = params.detail ? resume ? "介入の詳細を読み込めませんでした。" :
           "介入の詳細を確認できません。一覧を更新して選び直してください。" : "介入の集計を読み込めませんでした。";
         const notice = readProblem(message, error, retry, valid);

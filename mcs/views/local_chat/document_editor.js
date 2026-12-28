@@ -25,6 +25,7 @@ const DOCUMENT_SUGGESTION = {label: "候補", clear: "保存した文を消す",
   choose: "使う候補を欄ごとに選んでください。"};
 // Why a candidate waits for a person to compare it with the source (docs/specs/homecare-document-checks.md).
 const DOCUMENT_HELD_REASONS = {
+  medication_omitted: "薬の名前や用量に関する文が原文と異なります。",
   ambiguous_source: "元の記録の2か所以上に同じ文があります。",
   partial_sentence: "文の一部だけか、すぐ後ろに注記があります。",
   unmarked_line: "見出しか、途中で切れた文が近くにあります。",
