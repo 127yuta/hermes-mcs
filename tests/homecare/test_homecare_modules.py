@@ -327,6 +327,9 @@ def test_inner_team_functions_check_their_input(db):
     ({"regular_kinds": ("nursing.unknown",)}, "does not declare"),
     ({"record_kinds": ("nursing.unknown",)}, "does not declare"),
     ({"regular_kinds": ("nursing.visit",), "urgent_kinds": ("nursing.visit",)}, "both regular and urgent"),
+    ({"visit_counting": {"clinic.weekly": ("nursing.visit",)}}, "outside its namespace"),
+    ({"visit_counting": {"nursing.weekly": ("nursing.visit", "clinic.visit")}}, "does not declare"),
+    ({"visit_counting": {"nursing.monthly": ("nursing.unknown",)}}, "does not declare"),
 ])
 def test_visit_classes_name_declared_kinds_and_never_overlap(slots, message):
     with pytest.raises(ValueError, match=message):

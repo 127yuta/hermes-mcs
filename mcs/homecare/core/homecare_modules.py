@@ -377,7 +377,8 @@ class Module:
         declared = (self.qualifications, self.roles, self.visit_kinds, self.visit_purposes, self.outlook_kinds, self.done_requires,
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
                     self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
-                    self.settings, self.transitions, self.code_labels, self.visit_limits, self.record_retention,
+                    self.settings, self.transitions, self.code_labels, self.visit_counting, self.visit_limits,
+                    self.record_retention,
                     self.workflows, self.external_visit_kinds, self.received_kinds, self.delivered_kinds,
                     self.contact_purposes, self.communication_subjects, self.audit_kinds, self.inference_contracts,
                     {code: noun for code, noun in self.audit_nouns.items() if code != self.name})
@@ -407,6 +408,9 @@ class Module:
         if (not isinstance(self.shared_qualifications, tuple)
                 or not set(self.shared_qualifications) <= set(SHARED_QUALIFICATIONS)):
             raise ValueError(f"{self.name} uses an unknown shared qualification")
+        for kinds in self.visit_counting.values():
+            if not set(kinds) <= set(self.visit_kinds):
+                raise ValueError(f"{self.name} counts a visit kind it does not declare")
         for code, rule in self.visit_limits.items():
             if not isinstance(rule, CountRule) or not _LIMIT.fullmatch(code.removeprefix(self.name + ".")):
                 raise ValueError(f"{self.name} declares a malformed visit limit: {code}")
