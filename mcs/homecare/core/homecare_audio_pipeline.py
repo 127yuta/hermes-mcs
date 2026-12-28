@@ -1118,6 +1118,12 @@ def _merge_stages(
     return segments, spans, ("ready" if any_identified else "unknown")
 
 
+def _stage_model_artifact(artifacts, role_prefix: str):
+    """工程へモデルとして渡す成果物を選ぶ。重みがあれば辞書などの付属物より優先する。"""
+    models = [a for a in artifacts if not a.executable and a.role.startswith(role_prefix)]
+    return next((a for a in models if a.role == f"{role_prefix}_weights"), models[0] if models else None)
+
+
 def _generation_stage_command(
     root: Path,
     stage: str,
@@ -1136,7 +1142,7 @@ def _generation_stage_command(
     engine_art = next((a for a in candidate.artifacts if a.executable and a.role.startswith(role_prefix)), None)
     if engine_art is None:
         engine_art = next((a for a in candidate.artifacts if a.executable), None)
-    model_art = next((a for a in candidate.artifacts if not a.executable and a.role.startswith(role_prefix)), None)
+    model_art = _stage_model_artifact(candidate.artifacts, role_prefix)
     if engine_art is None or model_art is None:
         raise isolation.AudioIsolationError("audio_entity_changed", stage=stage)
 

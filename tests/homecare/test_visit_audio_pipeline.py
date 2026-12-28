@@ -1210,3 +1210,15 @@ def test_default_host_lock_context_allows_idle_defers_busy_and_fails_closed(env)
         assert exc_adm.value.code == locks.DEFER_UNVERIFIABLE
     finally:
         cfg_path.unlink(missing_ok=True)
+
+
+def test_a_stage_gets_its_weights_even_when_a_dictionary_is_listed_first():
+    from types import SimpleNamespace as Art
+
+    dictionary = Art(role="aligner_dictionary", executable=False)
+    weights = Art(role="aligner_weights", executable=False)
+    engine = Art(role="aligner_engine", executable=True)
+    assert pipeline._stage_model_artifact([dictionary, engine, weights], "aligner") is weights
+    # 重みを持たない承認済みの構成は、これまでどおり最初の付属物を使う。
+    assert pipeline._stage_model_artifact([dictionary, engine], "aligner") is dictionary
+    assert pipeline._stage_model_artifact([engine], "aligner") is None
