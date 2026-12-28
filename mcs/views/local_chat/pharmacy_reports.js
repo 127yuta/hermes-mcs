@@ -14,10 +14,6 @@ function reportVisitLabel(visit) {
 function reportVisitCheck(doc) {
   return doc.visit ? {expected_visit_version: doc.visit.version} : {};
 }
-function reportScope(patientId) {
-  const current = careRangeGuard();
-  return () => current() && scopeAllowsPatient(patientId);
-}
 function reportOverview(report, data, doc) {
   // A report can be re-read without refreshing the chart heading.
   const name = doc?.fields.find(([key]) => key === "患者")?.[1];

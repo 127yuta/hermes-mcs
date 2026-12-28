@@ -1,6 +1,10 @@
 "use strict";
 // The visit report (pharmacy.visit_report): the records it cites and what its first version cannot make.
 // The patient register owns the one report page. Other lists pass the typed row and recipient to it.
+function reportScope(patientId) {
+  const current = careRangeGuard();
+  return () => current() && scopeAllowsPatient(patientId);
+}
 // A cited visit record, prescription or insurance period opens that very row in the patient's register, as a search
 // hit does; the visit day and its purpose open that visit on the patient's visits tab (its day from the document).
 function openReportVisit(patient, row, date) {
