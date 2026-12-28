@@ -237,7 +237,12 @@ def budget_command(args):
         print("設定に誤りがあるため予算を表示していません。mcs setup check で確認してください")
         return 1
     blocker_settings = policy.cloud_config(cfg, key_present=True)[0]
-    print(json.dumps({"daily_cost_limit_usd": settings["daily_cost_limit_usd"],
+    semantic = cfg.get("semantic", {})
+    note = {}
+    if isinstance(semantic, dict) and "judge" not in semantic and "mode" not in semantic:
+        note["semantic_judge_note"] = ("Jevキーがない場合はローカル判定となり、意味解析と要約をクラウドへ新たに送りません。"
+                                       "予算の表示ではキーを確認しません。")
+    print(json.dumps({**note, "daily_cost_limit_usd": settings["daily_cost_limit_usd"],
                       "monthly_cost_limit_usd": settings["monthly_cost_limit_usd"],
                       "period_budget_usd": settings["window_budget_usd"],
                       "period_start": settings["window_start"], "until": settings["until"],

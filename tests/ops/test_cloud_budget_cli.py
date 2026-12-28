@@ -362,6 +362,7 @@ def test_budget_show_reports_an_omitted_backlog_end_as_the_default(conf, capsys)
     assert _run() == 0
     shown = json.loads(capsys.readouterr().out)
     assert shown["reextract_backlog_until"] == shown["semantic_backlog_until"] == cloud_policy.BACKLOG_DEFAULT
+    assert "Jevキーがない場合はローカル判定" in shown["semantic_judge_note"]
     assert shown["reextract_backlog_blockers"] == shown["semantic_backlog_blockers"] == ["spending_caps_missing"]
 
 

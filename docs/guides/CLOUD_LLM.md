@@ -10,7 +10,7 @@
 
 | サービス | `.env` の変数名 | キーがある場合の追加処理 | 処理対象 |
 |---|---|---|---|
-| Jev | `TYPESAFE_API_KEY` | 意味解析はキーなしでもローカル（既定 `semantic.judge=local`）で `semantic.mode=assist`。キーを登録すると `semantic.judge` 省略時は外部Jevの確認を使用（`semantic.judge=local` 明示時は外部送信しない） | 外部Jevによる意味チェック |
+| Jev | `TYPESAFE_API_KEY` | キー・判定器・モードをすべて省略すると `semantic.judge=local`、`semantic.mode=assist`。判定器を省略し、キーを登録するかモードを明示すると判定器の既定は `jev`（`semantic.judge=local` 明示時は外部送信しない） | 外部Jevによる意味チェック |
 | Anthropic | `MCS_ANTHROPIC_API_KEY` | `cloud_llm.mode=on` | 患者コンテキストの作成・更新と、その品質修復（[保存済み投稿の初回抽出・再抽出と意味解析](#stored-post-extraction)も、必要な費用上限がある間は既定で送る。`semantic.judge=local` の間は意味解析とその要約を新たに送らない） |
 | OpenAI | `MCS_OPENAI_API_KEY` | `cloud_llm.mode=on` | 選択した場合、Anthropicと同じ処理対象 |
 

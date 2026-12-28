@@ -608,10 +608,12 @@ def _settle_deferral(accounting, token, reservation, status, scfg, job_progresse
             and accounting.llm_timing["dispatched"]
             and diagnostics.get("not_sent") is None
             and diagnostics.get("code") != "lock_retake_late"
-            and not diagnostics.get("jev_wait")
-            and not _targets_wait_on_gate(accounting.job, diagnostics)):
-        # A member or audit gate can still hold the job after an earlier
-        # call. That call consumes the slot, but the hold keeps its retry.
+            and not diagnostics.get("jev_wait")):
+        # Allow a gate after a dispatch one short recheck. Keep the first
+        # generation-scoped reservation so a restart cannot renew it.
+        if (reservation is not None and reservation[0] is None
+                and _targets_wait_on_gate(accounting.job, diagnostics)):
+            return status, budget_short
         # An LLM call ran this pass yet nothing persisted and no unsent/lock/
         # quota gate explains the deferral (e.g. fact_extract_deadline,
         # summary_deadline, or a local-judge budget overrun): deferring free
