@@ -124,6 +124,52 @@ def test_view_checks_the_same_published_generation_it_reads(tmp_path, monkeypatc
             mcs_view.View(other / relative)
 
 
+@pytest.mark.parametrize("after_insert", [False, True])
+def test_new_ledger_retries_after_interrupted_binding(tmp_path, monkeypatch, after_insert):
+    root = _installation(tmp_path / "site")
+    path = root / "data/ledger.db"
+    bind = tenant_database.bind
+
+    def interrupted(db, kind, tenant_id):
+        assert kind == "ledger" and db.in_transaction
+        assert db.execute("PRAGMA user_version").fetchone()[0] == ledger.SCHEMA_VERSION
+        if after_insert:
+            bind(db, kind, tenant_id)
+            assert tenant_database.read(db, kind) == tenant_id
+        raise ValueError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tenant_database, "bind", interrupted)
+        with pytest.raises(ValueError, match="interrupted"):
+            ledger.Ledger(str(path))
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        assert db.execute("PRAGMA page_count").fetchone()[0] == 0
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] == 0
+        assert tenant_database.read(db, "ledger") is None
+    with closing(ledger.Ledger(str(path))) as writer:
+        assert not writer.db.in_transaction
+    with closing(ledger.LedgerReader(str(path))) as reader:
+        assert tenant_database.read(reader.db, "ledger") == mcs_tenant.tenant_id(root)
+        assert reader.db.execute("PRAGMA user_version").fetchone()[0] == ledger.SCHEMA_VERSION
+
+
+def test_ledger_does_not_claim_a_database_created_after_preflight(tmp_path, monkeypatch):
+    path = _installation(tmp_path / "site") / "data/ledger.db"
+    preflight = ledger_schema.preflight
+
+    def concurrent_create(*args, **kwargs):
+        preflight(*args, **kwargs)
+        with closing(sqlite3.connect(path)) as other:
+            other.execute("CREATE TABLE other(id INTEGER)")
+
+    monkeypatch.setattr(ledger_schema, "preflight", concurrent_create)
+    with pytest.raises(ledger.MigrationError, match="no longer empty"):
+        ledger.Ledger(str(path))
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        assert db.execute("SELECT name FROM sqlite_master").fetchall() == [("other",)]
+
+
 def test_homecare_initial_binding_failure_rolls_back_the_schema(tmp_path, monkeypatch):
     path = homecare_store.default_path(_installation(tmp_path / "site"))
 

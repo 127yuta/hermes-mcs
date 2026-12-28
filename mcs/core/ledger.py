@@ -103,9 +103,11 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
             # Set before _init so the first schema writes/migration are covered.
             self.db.execute("PRAGMA fullfsync=ON")
             self.db.execute("PRAGMA checkpoint_fullfsync=ON")
-            self._fts = ledger_schema.initialize(self.db, schema_version=SCHEMA_VERSION)
-            if tenant_id is not None:
-                tenant_database.bind(self.db, "ledger", tenant_id)
+            if tenant_id is None:
+                self._fts = ledger_schema.initialize(self.db, schema_version=SCHEMA_VERSION)
+            else:
+                with ledger_schema.create(self.db, schema_version=SCHEMA_VERSION) as self._fts:
+                    tenant_database.bind(self.db, "ledger", tenant_id)
             ledger_relation_guards.install_relation_guards(self.db,
                 new_database=not tables, audit=version != SCHEMA_VERSION)
             ledger_cloud_usage_guard.install_cloud_usage_guard(self.db)
