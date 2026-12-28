@@ -1159,7 +1159,7 @@
 {"mode":"100644","path":"mcs/ops/update/settings_migration_receipt.py","sha256":"5995950714f97d29848d2a3e7493362b5c6b2687ebf6b91dfc7e1dab3c593a00"},
 {"mode":"100644","path":"mcs/ops/update/update_apply.py","sha256":"b07c3d7af18d59654cde690386566b838199852564b8e633a173cbac5c431077"},
 {"mode":"100644","path":"mcs/ops/update/update_cli.py","sha256":"860547ee0d904641704d34783b3491670ea2bf186f9419cbb7a99322635483b9"},
-{"mode":"100644","path":"mcs/ops/update/update_discovery.py","sha256":"ba77a2cb3e47dd8ff9f9a7828e17e0bc228225a9f51225888c98f92a9186a641"},
+{"mode":"100644","path":"mcs/ops/update/update_discovery.py","sha256":"b1ee37c5d34f7faeb9e4ef0876e094b834c9496d5a007c263a8886f3788df0a4"},
 {"mode":"100644","path":"mcs/ops/update/update_execution.py","sha256":"7d065a875e7b56f7534a8c0d7a7a617037d8d26ef53a196e68d0a8b38a7e328e"},
 {"mode":"100644","path":"mcs/ops/update/update_homecare.py","sha256":"1996dd94d3163bfe880b09323399ebe3860755caf06ef3075545d0f793b27aa5"},
 {"mode":"100644","path":"mcs/ops/update/update_journal.py","sha256":"6dba76d58c40c92273619ed5f2b3c945ec90e9346daaa0155864ac79445feef4"},
@@ -1498,7 +1498,7 @@
 {"mode":"100755","path":"scripts/install_local.py","sha256":"0d3347bd66ac98b6f4a1f88862b2da3b87aab05eac24a06b99927bfd1434ae6b"},
 {"mode":"100755","path":"scripts/keychain_to_env.py","sha256":"3ef838304b9a22025f417661c0142b8922668bd293ea5abe039655090a504299"},
 {"mode":"100755","path":"scripts/mcs","sha256":"a548972e3ea237254b47d7632c91d52718542389d62c32cb7a4482ccf86869fd"},
-{"mode":"100644","path":"scripts/mcs_upgrade.py","sha256":"ce6bfa1a41c62845cb0734197173aad8953bdf9f556a4ddcef51b64e40f0d32f"},
+{"mode":"100644","path":"scripts/mcs_upgrade.py","sha256":"e83eecc659822b3598fa3590cbd3aee3b37c05763c379f04be635121a24e7cf2"},
 {"mode":"100755","path":"scripts/run_tests.sh","sha256":"91c28b65027d1810aaef995d4f832103e379f9a2e272eeada8a90a0908784509"},
 {"mode":"100644","path":"scripts/setup_yomitoku.py","sha256":"0222bd3e9b9f889b66393697e940743e218083e2496cab4f3f4cf5ae0fb89374"}
 ],"owner_id":"mcs.updater","owner_revision":1,"provider_profile":[1,0,0],"schema_version":"mcs.release-owner-source.v1","source_policy":"mcs-release-owner-source-v1"}
