@@ -267,9 +267,8 @@ def _verified_size_stub(run, mid, revision, facts, old, audit):
     else:
         return False
     findings = audit_code(run.bundle, facts, stub)
-    doc = None
-    if run.fact_source == "canonical":
-        doc = v4.target_doc(db, mid, fp, run.v2_docs_by_target)
+    doc = v4.canonical_target_doc(run.fact_source, db, mid, fp, run.v2_docs_by_target)
+    if v4.is_canonical(run.fact_source):
         if doc is None:
             return False
         semantic_render.apply_mandatory_render(stub, findings, "NEEDS_REVIEW", doc)
@@ -309,8 +308,8 @@ def _kept_earlier_pair(run, mid, existing, prev_audit, facts) -> bool:
     if status not in ("PASS", "NEEDS_REVIEW", "SKIPPED"):
         return False
     revision = run.members[mid]["revision"]
-    doc = v4.target_doc(run.ledger.db, mid, run.fp, run.v2_docs_by_target) if run.fact_source == "canonical" else None
-    if run.fact_source == "canonical" and doc is None:
+    doc = v4.canonical_target_doc(run.fact_source, run.ledger.db, mid, run.fp, run.v2_docs_by_target)
+    if v4.is_canonical(run.fact_source) and doc is None:
         return False
     if not _summary_built_over_current(
             run.ledger.db, run.scfg, run.pid, mid, run.fp, run.policy, revision, existing, facts,
@@ -365,7 +364,7 @@ def _prepare_target(run, mid, facts):
     revision = members[mid]["revision"]
     if existing is not None and not _summary_built_over_current(
             ledger.db, scfg, pid, mid, fp, policy, revision, existing, facts,
-            v4.target_doc(ledger.db, mid, fp, run.v2_docs_by_target) if run.fact_source == "canonical" else None):
+            v4.canonical_target_doc(run.fact_source, ledger.db, mid, fp, run.v2_docs_by_target)):
         # A summary of earlier facts or of an earlier fact document (a
         # cloud one over redone local facts) is regenerated, never
         # re-verified, re-audited or deferred; its spent repair stays
@@ -426,10 +425,8 @@ def _prepare_target(run, mid, facts):
         if run.not_sent is not None:
             return STOP, None         # the model is held — later targets too
         return NEXT, None
-    if run.fact_source == "canonical":
-        v4.record_stage(ledger, pid, mid, fp, policy, "s6_summary",
-                        "reused" if existing is not None
-                        else "done")
+    v4.record_stage_for(run.fact_source, ledger, pid, mid, fp, policy, "s6_summary",
+                        "reused" if existing is not None else "done")
     # Preserve the pre-audit output for the fixed-bundle comparison (§24.1).
     # It is never eligible for publication or automatic adoption.
     if existing is None and _bound_candidate(ledger.db, scfg, pid, mid, fp, policy, revision, facts) is None:

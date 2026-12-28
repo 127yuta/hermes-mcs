@@ -13,10 +13,10 @@ from semantic_evaluation_records import EvaluationError
 
 def policy_identity(cfg):
     from semantic_policy import semantic_config, policy_fingerprint
-    from semantic_candidate import candidate_fingerprint
+    from semantic_candidate import evaluation_fingerprint
     policy, _ = semantic_config({})
     policy.update(cfg.get('semantic') or {})
-    policy['candidate_fingerprint'] = candidate_fingerprint(cfg)
+    policy['candidate_fingerprint'] = evaluation_fingerprint(cfg)
     return policy_fingerprint(policy)
 
 
@@ -31,8 +31,8 @@ def source_bundle(record, cfg):
               'notify_outbox', 'requests', 'finals', 'loop_ids'}
     if not isinstance(obs, dict) or set(obs) != fields or type(obs['schema_version']) is not int or obs['schema_version'] != 1:
         raise EvaluationError('observation_schema_invalid')
-    from semantic_candidate import candidate_fingerprint
-    if obs['candidate_fingerprint'] != candidate_fingerprint(cfg):
+    from semantic_candidate import evaluation_fingerprint
+    if obs['candidate_fingerprint'] != evaluation_fingerprint(cfg):
         raise EvaluationError('observation_candidate_mismatch')
     if obs['policy_fingerprint'] != policy_identity(cfg):
         raise EvaluationError('observation_policy_mismatch')

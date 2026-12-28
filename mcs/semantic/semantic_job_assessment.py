@@ -318,17 +318,15 @@ def _target_facts(run, member, mid):
         run.incomplete = run.resource_wait = True
         return NEXT, None
     if stage["outcome"] is not None:
-        if run.fact_source == "canonical":
-            # T18: a fact-stage failure still leaves a durable
-            # diagnostic receipt — never an invisible stop
-            doc = stage["v2_doc"]
-            v4.diagnostic(
-                run.ledger, run.pid, mid, run.fp, run.policy,
-                "NEEDS_REVIEW" if stage["outcome"] == "hard_fail"
-                else "PENDING",
-                [{"code": f"fact_stage_{stage['outcome']}"}]
-                + list(stage.get("findings") or []),
-                doc_hash=(semantic_facts.doc_hash(doc) if doc else None))
+        doc = stage["v2_doc"]
+        # T18: a fact-stage failure still leaves a durable
+        # diagnostic receipt — never an invisible stop
+        v4.record_diagnostic_for(
+            run.fact_source, run.ledger, run.pid, mid, run.fp, run.policy,
+            "NEEDS_REVIEW" if stage["outcome"] == "hard_fail" else "PENDING",
+            [{"code": f"fact_stage_{stage['outcome']}"}]
+            + list(stage.get("findings") or []),
+            doc_hash=(semantic_facts.doc_hash(doc) if doc else None))
         _why(run.diagnostics, _fact_stop_reason(stage))
         if stage["outcome"] == "retryable":
             if stage.get("diagnostic_reason") == "fact_empty_retry_pending":

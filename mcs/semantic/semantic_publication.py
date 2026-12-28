@@ -53,6 +53,50 @@ KIND_V4_STAGE = "v4_stage"
 KIND_V4_DIAG = "v4_diagnostic"
 
 
+def is_canonical(fact_source_or_scfg) -> bool:
+    """Whether ``fact_source`` (or a resolved semantic policy dict) selects canonical v2 facts."""
+    source = (fact_source_or_scfg.get("fact_source", "legacy")
+              if isinstance(fact_source_or_scfg, dict) else fact_source_or_scfg)
+    return source == "canonical"
+
+
+def is_shadow(fact_source_or_scfg) -> bool:
+    """Whether ``fact_source`` (or a resolved semantic policy dict) selects shadow v2 comparison."""
+    source = (fact_source_or_scfg.get("fact_source", "legacy")
+              if isinstance(fact_source_or_scfg, dict) else fact_source_or_scfg)
+    return source == "shadow"
+
+
+def uses_v2_facts(fact_source_or_scfg) -> bool:
+    """Whether ``fact_source`` runs the v2 fact extraction stage (shadow or canonical)."""
+    return is_canonical(fact_source_or_scfg) or is_shadow(fact_source_or_scfg)
+
+
+def fact_artifact_kind(fact_source_or_scfg) -> str:
+    """Artifact kind storing the authoritative facts for ``fact_source``."""
+    from semantic_policy import KIND_FACTS
+    return KIND_FACTS_V2 if is_canonical(fact_source_or_scfg) else KIND_FACTS
+
+
+def record_stage_for(fact_source, ledger, pid: int, mid: int, fp: str, policy: str,
+                     stage: str, status: str, tx: bool = False, **detail) -> None:
+    """Record a v4 stage receipt only when ``fact_source`` is canonical."""
+    if is_canonical(fact_source):
+        record_stage(ledger, pid, mid, fp, policy, stage, status, tx=tx, **detail)
+
+
+def record_diagnostic_for(fact_source, ledger, pid: int, mid: int, fp: str, policy: str,
+                          status: str, findings: list, doc_hash=None, tx: bool = False) -> None:
+    """Record a v4 diagnostic receipt only when ``fact_source`` is canonical."""
+    if is_canonical(fact_source):
+        diagnostic(ledger, pid, mid, fp, policy, status, findings, doc_hash=doc_hash, tx=tx)
+
+
+def canonical_target_doc(fact_source, db, mid: int, fp: str, v2_docs_by_target: dict):
+    """Return the canonical target v2 document when ``fact_source`` is canonical, else None."""
+    return target_doc(db, mid, fp, v2_docs_by_target) if is_canonical(fact_source) else None
+
+
 def record_stage(ledger, pid: int, mid: int, fp: str, policy: str,
                  stage: str, status: str, tx: bool = False,
                  **detail) -> None:
@@ -1016,7 +1060,7 @@ def publish_target_tx(ledger, pid: int, mid: int, fp: str, policy: str,
     ``semantic_facts_v4`` read model. Eligible fully-bound SKIPPED results
     mint ``semantic_facts_v4_skipped``; other outcomes leave a
     ``v4_diagnostic`` receipt that no extraction reader can select."""
-    if fact_source != "canonical":
+    if not is_canonical(fact_source):
         return
     doc = target_doc(ledger.db, mid, fp, v2_docs_by_target)
     doc_hash = semantic_facts.doc_hash(doc) if doc else None

@@ -208,7 +208,6 @@ def _recover_paid_results(ledger, generation, deadline=None):
 
 
 _CHECKPOINT_KIND = attachment_inference_checkpoints.KIND
-_CHECKPOINT_SCHEMA = attachment_inference_checkpoints.SCHEMA
 
 
 def _local_deferral(ledger, source, cfg, generation, result, meta, deadline, write_deadline=None):
