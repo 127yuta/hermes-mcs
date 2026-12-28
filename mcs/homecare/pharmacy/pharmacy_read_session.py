@@ -934,7 +934,10 @@ def _paper_dose_errors(src, line, direction, dose):
         errors.append("per_day")
     cleaned = dosage.clean(dose, form="1", daily_count=count, errors=errors)
     if src.single_count is not None:
-        if not cleaned["single"]:
+        # Rechecking only the edited product would allow replacing both amounts
+        # at once. Compare fractions exactly against the original 201 and 241.
+        if not cleaned["single"] or (src.amount and not dosage._single_matches(
+                src.amount, cleaned["single"], src.single_count)):
             errors.append("dosage.single")
         return errors
 

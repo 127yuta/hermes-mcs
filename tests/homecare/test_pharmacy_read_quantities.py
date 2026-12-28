@@ -123,6 +123,14 @@ class PaperQuantities(TestCase):
         self.assertEqual(saved["paper_origin"]["lines"][0]["single"], "半錠")
         self.assertEqual(mappings.applicable(self.db, ["合成用法"])["合成用法"]["code"], TWICE)
 
+    def test_241_cannot_be_replaced_with_a_different_daily_and_single_pair(self):
+        body, _ = self._scan([*RP, "241,1,1,1,2"])
+        change = deepcopy(body)
+        change["values"]["lines"][0]["dosage"].update(amount="4", single="2")
+        self._reject(change, "lines.1.dosage.single")
+        body["values"]["lines"][0]["dosage"]["single"] = "２／２"
+        self.assertEqual(self._save(body)["lines"][0]["dosage"]["single"], "2/2")
+
     def test_valid_241_cannot_be_cleared_rounded_or_recounted(self):
         body, _ = self._scan([RP[0], "111,1,1,,合成用法,", RP[2], "241,1,1,２／３,3"], code=THRICE)
         line, = body["values"]["lines"]
