@@ -1948,6 +1948,7 @@ async function checkPeriodReport() {
     snapshot: {generation_id: "g1", generated_at: 1797000000}};
   const meeting = "地域包括ケアに関する会議への参加";
   payload.selected.sections["地域連携薬局"] = [[meeting, null, "回"]];
+  payload.selected.tables = {staff_load: [{staff_id: 17, visits: 26, emergency: 1, records_confirmed: 20, tasks_done: null}]};
   sandbox.api = async kind => {
     if (kind === "ops/statistics.period") return payload;
     throw new Error(`unexpected ${kind}`);
@@ -1966,6 +1967,11 @@ async function checkPeriodReport() {
   const cardOf = title => output.querySelectorAll(".card").find(node => node.querySelector("h3").textContent === title);
   const visitTds = cardOf("訪問日別の実績").querySelectorAll("tr")[1].querySelectorAll("td").map(node => node.textContent);
   assert.deepEqual(visitTds, ["10", "8", "+2"]);
+  // The staff report has four values beside the row heading. In narrow rows each needs its own label.
+  const staff = cardOf("職員別の負荷（期間内）");
+  assert.match(content(staff), /職員ID 17/);
+  assert.deepEqual(staff.querySelectorAll("td").map(td => [td.dataset.label, td.textContent]),
+    [["訪問件数", "26"], ["緊急対応", "1"], ["記録確定", "20"], ["タスク完了", "対象なし"]]);
   // A pinned section leads its group, ahead of the unpinned ones; the current sections render after their heading.
   const titles = () => output.querySelectorAll(".card").map(node => node.querySelector("h3").textContent);
   const lookup = output.querySelector(".stats-lookup");
@@ -2008,7 +2014,7 @@ async function checkPeriodReport() {
   assert.deepEqual(paper.querySelectorAll("th").map(th => th.textContent), ["項目", "対象", "比較", "差", meeting + "（回）"]);
   assert.deepEqual(paper.querySelectorAll("td").map(td => td.textContent), cells.map(td => td.textContent));
   assert.match(content(sheet), /個人の名前は出ません/);
-  assert.doesNotMatch(content(sheet), /登録: |合成登録者/);
+  assert.doesNotMatch(content(sheet), /登録: |合成登録者|職員別の負荷|職員ID 17/);
   assert.match(content(output), /登録: 合成登録者/);
   sheet.querySelectorAll("button").find(node => node.textContent === "閉じる").onclick();
   assert.equal(document.body.classList.contains("printing"), false);
@@ -2019,7 +2025,7 @@ async function checkPeriodReport() {
   assert.match(csvText, /^\uFEFF"集計期間","比較期間","分類","項目","単位","対象","比較","差"/);
   assert.match(csvText, /"訪問日別の実績","訪問","件","10","8","2"/);
   assert.match(csvText, /\r\n/);
-  assert.doesNotMatch(csvText, /合成 患者|合成 薬剤師|分類へ|合成登録者|登録: /);
+  assert.doesNotMatch(csvText, /合成 患者|合成 薬剤師|分類へ|合成登録者|登録: |職員別の負荷|職員ID 17/);
   // Small monetary differences are significant when the source reports six decimal places.
   const precision = run('el("div")');
   run("renderPeriod")(precision, {...payload,
