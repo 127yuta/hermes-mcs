@@ -9,6 +9,8 @@ const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:a
 globalThis.connectByParent = false;
 function reconnect(node) {
   node.isConnected = connectByParent ? Boolean(node.parentNode?.isConnected) : true;
+  // A later suite can insert a subtree whose IDs were released while it was detached.
+  restoreId(node);
   for (const child of node.children || []) reconnect(child);
 }
 const dataKey = name => name.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -129,14 +131,19 @@ const document = {
   createTextNode: text => {const node = new Element("#text"); node.textContent = String(text); return node;},
   createDocumentFragment: () => new Element("fragment"),
 };
-// An ID on one discarded input can retain a whole editor. Follow the current children:
-// replaceChildren in this stub deliberately leaves old parentNode and isConnected values in place.
+function restoreId(node) {
+  const id = node?.id;
+  if (id && !assignedIds.has(id)) assignedIds.set(id, node);
+}
+// Rebuild the index: a discarded input can retain a whole editor and shadow a live control's ID.
+// Follow children because replaceChildren leaves old parentNode and isConnected values in place.
 function releaseDetachedIds() {
+  assignedIds.clear();
   const mounted = new Set([document.body, ...nodes.values()]);
   for (const parent of mounted) {
+    restoreId(parent);
     for (const child of parent?.children || []) mounted.add(child);
   }
-  for (const [id, node] of assignedIds) if (!mounted.has(node)) assignedIds.delete(id);
 }
 // A shell root must keep its current subtree even before it is added to body below.
 {
@@ -146,10 +153,21 @@ function releaseDetachedIds() {
   header.append(group);
   releaseDetachedIds();
   assert.equal(document.getElementById(child.id), child);
+  const temporary = new Element("input");
+  temporary.id = child.id;
+  releaseDetachedIds();
+  assert.equal(document.getElementById(child.id), child, "a discarded duplicate must not hide a mounted control");
   header.replaceChildren();
   releaseDetachedIds();
   assert.equal(document.getElementById("site-header"), header);
   assert.equal(assignedIds.has(child.id), false, "the ID index must release discarded subtrees");
+  document.body.append(group);
+  assert.equal(document.getElementById(child.id), child, "reinsertion must restore descendant IDs immediately");
+  releaseDetachedIds();
+  assert.equal(document.getElementById(child.id), child);
+  group.remove();
+  releaseDetachedIds();
+  assert.equal(assignedIds.has(child.id), false);
 }
 // Polls wait on timers the checks step by hand; dialogs answer what each check sets.
 const timers = [];
