@@ -374,7 +374,8 @@ async function checkInstallSettings() {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc"), previous = {...hc};
   const existing = new Set(run("changedEditors").keys());
   const saved = {api: sandbox.api, reviewAction: sandbox.reviewAction, opsPost: sandbox.opsPost,
-    awaitOpsReceipt: sandbox.awaitOpsReceipt, newRequestKey: sandbox.newRequestKey};
+    awaitOpsReceipt: sandbox.awaitOpsReceipt, newRequestKey: sandbox.newRequestKey, matchMedia: sandbox.matchMedia};
+  const sticky = {matches: false, addEventListener(type, listener) {this.rotate = listener;}};
   const focus = document.activeElement, reads = [], posts = [], reviews = [], receipts = [];
   const user = {staff_id: 31, name: "合成 管理者"};
   const admin = {enabled: true, mode: "office", view: 1, actor: user.staff_id, user, resident: true,
@@ -479,23 +480,43 @@ async function checkInstallSettings() {
     assert.equal(hc.page.querySelector(".settings-form").querySelector("input").disabled, true);
     assert.match(content(hc.page), /閲覧専用/);
     Object.assign(hc, admin);
+    sandbox.matchMedia = query => query.includes("min-height: 531px") ? sticky : saved.matchMedia?.(query);
     await run("showOfficeSettings()");
     assert.equal(open().tagName, "button");
     assert.deepEqual(reads, [], "no settings are fetched before the administrator opens them");
     const office = hc.page.querySelector(".settings-form").querySelector("input");
     edit(office, "2");
+    const officeBar = office.closest(".settings-input").nextElementSibling;
+    assert.equal(officeBar, office.closest("form").querySelector(".settings-actions"));
     await open().onclick(); await settle();
     assert.deepEqual(reads, [{}]);
     const adminSearch = hc.page.querySelectorAll(".settings-find").find(
       input => input.getAttribute("aria-label") === "導入・運用の設定を検索");
     const matches = panel().querySelector(".settings-matches");
+    adminSearch.focus();
     adminSearch.value = "基準間隔";
     adminSearch.oninput();
     assert.match(content(matches), /状態監視・バックアップ　状態監視の基準間隔/);
+    assert.equal(matches.querySelector("button").scrollOptions.block, "nearest");
+    assert.equal(document.activeElement, adminSearch);
     await matches.querySelector("button").onclick();
     const tick = field("health.tick_interval_s");
     assert.equal(document.activeElement, tick);
     assert.equal(adminSearch.value, "");
+    const tickBox = tick.closest(".settings-input"), tickBar = tick.closest("form").querySelector(".settings-actions");
+    assert.notEqual(tickBox.nextElementSibling, tickBar, "focus alone must not move a button under the pointer");
+    edit(tick, "30");
+    assert.equal(tickBox.nextElementSibling, tickBar);
+    sticky.matches = true;
+    sticky.rotate();
+    assert.equal(tickBar.parentNode, tick.closest(".record-actions"));
+    assert.equal(officeBar.parentNode, office.closest(".record-actions"));
+    sticky.matches = false;
+    sticky.rotate();
+    assert.equal(tickBox.nextElementSibling, tickBar);
+    assert.equal(office.closest(".settings-input").nextElementSibling, officeBar);
+    assert.equal(tick.value, "30");
+    assert.equal(document.activeElement, tick);
     for (const invalid of ["", "0", "86401", "Infinity", "-2"]) {
       edit(tick, invalid);
       await submit(tick);
@@ -505,6 +526,8 @@ async function checkInstallSettings() {
     await submit(tick);
     assert.ok(reviews.pop().fields.some(([, diff]) => diff === "600 → 6.5"));
     edit(tick, "600");
+    assert.equal(tickBar.parentNode, tick.closest(".record-actions"));
+    assert.deepEqual(tick.closest("form").querySelectorAll(".settings-actions"), [tickBar]);
     await select("notifications");
     const age = field("notify_max_age_h");
     edit(age, "");

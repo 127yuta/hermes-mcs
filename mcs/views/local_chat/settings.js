@@ -255,8 +255,15 @@ function settingFinder(label, entries, go) {
     }
   }
   search.addEventListener("compositionstart", () => {composing = true; found.hidden = true;});
-  search.addEventListener("compositionend", () => {composing = false; refresh();});
-  search.oninput = event => {if (!event?.isComposing) refresh();};
+  function preview() {
+    refresh();
+    if (document.activeElement !== search || found.hidden) return;
+    const first = found.querySelector("button") || found;
+    first.scrollIntoView({block: "nearest", inline: "nearest"});
+    search.scrollIntoView({block: "nearest", inline: "nearest"});
+  }
+  search.addEventListener("compositionend", () => {composing = false; preview();});
+  search.oninput = event => {if (!event?.isComposing) preview();};
   search.onkeydown = event => {
     if (event.key === "Enter" && !composing && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault(); found.querySelector("button")?.click();
@@ -265,10 +272,48 @@ function settingFinder(label, entries, go) {
   return {search, found, refresh};
 }
 
+// On short screens keep the original buttons beside the last edit, inside
+// their fieldset. Moving on focus can steal a tap. Listen once per workspace
+// because individual admin forms may be retired after a successful save.
+function placeSettingActions(host, signal) {
+  const sticky = globalThis.matchMedia?.("(min-height: 531px), (min-width: 620px) and (height > 380px)");
+  if (!sticky) return;
+  const forms = ".settings-form, .install-section";
+  function place(form, field) {
+    const bar = form.querySelector(".settings-actions");
+    if (!bar) return;
+    const input = field?.closest(".settings-input");
+    const focused = document.activeElement;
+    if (!sticky.matches && input && form.dataset.unsaved) {
+      if (input.nextElementSibling === bar) return;
+      input.after(bar);
+      if (field === focused) {
+        bar.scrollIntoView({block: "nearest", inline: "nearest"});
+        field.scrollIntoView({block: "nearest", inline: "nearest"});
+      }
+    } else {
+      const controls = form.querySelector(".record-actions");
+      if (bar.parentNode !== controls) controls.append(bar);
+    }
+    if (bar.contains(focused) && focused !== document.activeElement) focused.focus();
+  }
+  host.addEventListener("input", event => {
+    const form = event.target.closest(forms);
+    if (form) place(form, event.target);
+  });
+  sticky.addEventListener("change", () => {
+    const active = document.activeElement;
+    for (const form of host.querySelectorAll(forms)) {
+      place(form, form.contains(active) && active.closest(".settings-input") ? active : changedField.get(form));
+    }
+  }, {signal});
+}
+
 // The index points at existing fields. It never copies current values into a
 // second form, and finding a setting cannot become a saved office setting.
 function officeSettingsWorkspace(current, daily, links, controls, stamp) {
   const host = el("div", null, "settings-workspace");
+  placeSettingActions(host, current.signal);
   const bar = el("div", null, "settings-bar");
   const choices = links.filter(([label, node]) => label && node);
   const jump = pickList([["", "項目へ移動"]]);
@@ -474,29 +519,6 @@ async function showOfficeSettings(savedKey = null) {
     resetBtn.disabled = !dirty;
     if (!dirty && canEdit && formBar.parentNode !== actions.controls) actions.controls.append(formBar);
   });
-  // When the sticky footer would cover the editor, keep the same actions in
-  // the tab order just after the last input. Moving on focus can steal a tap.
-  const sticky = globalThis.matchMedia?.("(min-height: 531px), (min-width: 620px) and (height > 380px)");
-  if (canEdit && sticky) {
-    function placeActions(field) {
-      const input = field?.closest(".settings-input");
-      const focused = document.activeElement;
-      if (!sticky.matches && input && form.dataset.unsaved) {
-        if (input.nextElementSibling === formBar) return;
-        input.after(formBar);
-        if (field === focused) {
-          formBar.scrollIntoView({block: "nearest", inline: "nearest"});
-          field.scrollIntoView({block: "nearest", inline: "nearest"});
-        }
-      } else if (formBar.parentNode !== actions.controls) actions.controls.append(formBar);
-      if (formBar.contains(focused) && focused !== document.activeElement) focused.focus();
-    }
-    form.addEventListener("input", event => placeActions(event.target));
-    sticky.addEventListener("change", () => {
-      const active = document.activeElement;
-      placeActions(form.contains(active) && active.closest(".settings-input") ? active : changedField.get(form));
-    }, {signal: current.signal});
-  }
   if (canEdit) bindEditorDraft(form, ["officeSettings", [...controls]
     .filter(([, item]) => item.editable && !item.meta.security_sensitive).map(([key, item]) => [key, item.meta.version])]);
 

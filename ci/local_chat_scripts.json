@@ -3892,6 +3892,7 @@
     "inferenceStatus",
     "officeSettingsWorkspace",
     "pendingStampSave",
+    "placeSettingActions",
     "readSettingControl",
     "readSettingsHistory",
     "settingControl",
