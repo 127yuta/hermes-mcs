@@ -1195,8 +1195,9 @@ def test_a_quote_removed_from_a_draft_record_is_not_checked_again(tmp_path):
         assert to_check() == ["adherence", "patient_specific"]
 
         with homecare_store.transaction(db):
+            # 記録は全欄をまとめて保存する。残す欄の文も送る。
             emptied = visit_records.update_tx(
-                db, rec["record_id"], {"adherence": ""}, expected_version=dropped["target_version"],
+                db, rec["record_id"], {"patient_specific": raw, "adherence": ""}, expected_version=dropped["target_version"],
                 actor=actor, removed_hearing_uses=[dropped["use_id"]],
             )
         # 外した引用は、保存のたびに引き継がれる出典を含めて対象から外れる。残した引用は対象のまま。
