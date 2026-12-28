@@ -365,7 +365,7 @@ def _topical_amounts(component):
     if quantity["meaning"] == "single":
         if same_basis and Fraction(quantity["amount"]) > total["amount"]:
             raise FieldValueError("components")
-    elif per_tube or same_basis:
+    elif same_basis or (per_tube and quantity["meaning"] == "total"):
         _check_counted_amount(tube, factor, quantity, "components")
         if quantity["meaning"] == "total":
             return (total,)

@@ -276,6 +276,14 @@ class TestMixtureQuantities(TestCase):
                          {**_q(13, meaning="single"), "basis": "ingredient"}):
             component["quantity"] = quantity
             self.check(lines, item)
+        # The amount of active ingredient cannot be compared with the weight of the product.
+        for size in (_q(6, meaning="container"), _q(12)):
+            component["tube_size"] = size
+            component["quantity"] = {**_q(1, meaning="preparation"), "basis": "ingredient"}
+            self.check(lines, item)
+        component["tube_size"] = _q(6, meaning="container")
+        component["quantity"] = _q(12, "mL")
+        self.check(lines, item, "components")
         # An amount used for the preparation must match the counted tubes even when it is smaller.
         component["quantity"] = _q(1, meaning="preparation")
         self.check(lines, item, "components")
