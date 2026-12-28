@@ -1543,10 +1543,13 @@ def test_patient_drawer_outside_press_and_chat_column_flow():
 
 
 def test_account_menu_actions_restore_keyboard_focus():
-    root = Path(__file__).resolve().parents[2]
-    homecare = (root / "mcs/views/local_chat/homecare.js").read_text(encoding="utf-8")
-    resident = (root / "mcs/views/local_chat/resident_session.js").read_text(encoding="utf-8")
-    assert "function openMenuScreen" in homecare and '$("patient-name").focus({preventScroll: true});' in homecare
+    registry = (chat.ASSETS / "homecare_registry.js").read_text(encoding="utf-8")
+    homecare = (chat.ASSETS / "homecare.js").read_text(encoding="utf-8")
+    resident = (chat.ASSETS / "resident_session.js").read_text(encoding="utf-8")
+    assert "function openMenuScreen(...args) {return hcNav.openMenuScreen(...args);}" in registry
+    assert "hcNav.openMenuScreen = function" in homecare
+    assert "setScreen(key, {...options, focusHeading: true})" in homecare
+    assert 'if (options.focusHeading) $("patient-name").focus({preventScroll: true});' in homecare
     assert 'button.closest(".hc-account, .viewer-account")?.querySelector("summary")' in resident
 
 
