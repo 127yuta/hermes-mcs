@@ -134,6 +134,33 @@ class TestMixtureQuantities(TestCase):
         two["quantity"] = _q(2, "mg")
         self.check(lines, item)
 
+    def test_preparation_and_finish_can_both_constrain_the_same_mixture(self):
+        lines = [line("合成散" + name, unit="g", days=7) for name in ("甲", "乙")]
+        components = [{"line_no": i, "quantity": _q(1, meaning="preparation")} for i in (1, 2)]
+        item = _item("mixing", method="at_use", components=components, quantity=_q("0.5", meaning="preparation"),
+                     finish_quantity=_q(2, meaning="preparation"))
+        self.check_correction(lines, item, "quantity", quantity=_q(2, meaning="preparation"))
+        del item["value"]["finish_quantity"]
+        self.check(lines, item, "quantity")
+        item["value"]["quantity"] = _q("0.5", meaning="container")
+        self.check(lines, item)
+        del item["value"]["components"]
+        item["value"]["finish_quantity"] = _q(2, meaning="container")
+        self.check(lines, item, "quantity")
+
+    def test_added_solvent_in_component_role_counts_toward_exact_volume(self):
+        lines = [line("合成注" + name, form="5", unit="本", total_quantity=1, total_unit="本") for name in ("甲", "乙")]
+
+        def volume(n):
+            return _q(n, "mL", "preparation")
+
+        item = _item("injection_mix", prep_mode="dilute_add", bags=7, total_volume=volume(50), components=[
+            {"line_no": 1, "role": "active", "withdraw_volume": volume(10)},
+            {"line_no": 2, "role": "diluent", "withdraw_volume": volume(35)}])
+        self.check_correction(lines, item, "total_volume", total_volume=volume(45))
+        item["value"]["prep_mode"] = "dilute_to_volume"
+        self.check(lines, item)
+
     def test_equal_mixing_checks_both_parts_and_total_without_inventing_an_amount(self):
         lines = [line("合成散" + name, unit="g", days=7) for name in ("甲", "乙")]
         first, second = {"line_no": 1, "quantity": _q(1)}, {"line_no": 2, "quantity": _q(2)}

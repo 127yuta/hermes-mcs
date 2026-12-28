@@ -362,7 +362,7 @@ def _mixture_sources(value, component_amounts):
     """Check comparable components before adding any base, even without a stated finish."""
     sources = []
     amounts, ratios, shares = {}, {}, {}
-    for component in value["components"]:
+    for component in value.get("components", ()):
         source = component_amounts(component)
         sources.append(source)
         basis = component.get("ratio_basis")
@@ -385,13 +385,11 @@ def _mixture_sources(value, component_amounts):
 
 
 def _check_mixing_finish(value):
-    # Legacy free-text ratios have no numeric components. Never infer quantities from their text.
-    if not value.get("components"):
-        return
+    # Never infer amounts from free-text ratios. The two totals may still contradict each other.
     sources = _mixture_sources(value, lambda c: (c["quantity"],) if "quantity" in c else ())
-    if finish := value.get("finish_quantity"):
-        fill_to = value.get("finish_mode") in ("q_s_to_total", "as_needed")
-        _check_mixture_totals(sources, [("finish_quantity", finish)], fill_to=fill_to)
+    targets = [(name, value[name]) for name in ("quantity", "finish_quantity") if name in value]
+    fill_to = value.get("finish_mode") in ("q_s_to_total", "as_needed")
+    _check_mixture_totals(sources, targets, fill_to=fill_to)
 
 
 def _check_topical_finish(value):
@@ -844,7 +842,8 @@ def _check_injection_volume(value):
     for bound in (target, total):
         if bound and known > Fraction(bound["amount"]):
             raise FieldValueError("total_volume")
-    exact = not target and (diluent or value["prep_mode"] in ("admixture", "single_fill"))
+    solvent_row = value["prep_mode"] == "dilute_add" and any(c["role"] == "diluent" for c in value["components"])
+    exact = not target and (diluent or solvent_row or value["prep_mode"] in ("admixture", "single_fill"))
     if exact and all(parts) and known != Fraction(total["amount"]):
         raise FieldValueError("total_volume")
 
