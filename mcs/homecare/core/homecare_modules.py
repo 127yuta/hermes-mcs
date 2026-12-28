@@ -164,9 +164,12 @@ class ReceivedKind:
 class DeliveredKind:
     """A kind of document handed to a patient or family whose deliveries the core keeps (#1344).
 
-    ``version_setting`` optionally names the module's own integer setting holding the current template
-    version. When any key in ``version_triggers`` changes value via ``homecare_settings.update_tx``,
-    the core increments ``version_setting`` automatically in the same transaction."""
+    ``version_setting`` names the module's own non-null integer setting. Its default must be within
+    its bounds, which must lie in 1..2**63-1 (the default range). Zero is reserved for unversioned
+    kinds and historical deliveries. For enabled kinds, changing any of ``version_triggers`` increments
+    the version once per settings update, even when several kinds share it. An explicit higher
+    version in the same update replaces that increment. At the upper bound the whole update fails
+    if a bump is needed."""
     label: str
     version_setting: str | None = None
     version_triggers: tuple[str, ...] = ()
@@ -448,7 +451,10 @@ class Module:
             if delivered.version_setting is None:
                 continue
             ver_spec = self.settings.get(delivered.version_setting, {})
-            if ver_spec.get("type") != "int":
+            low, default, high = ver_spec.get("min", 1), ver_spec.get("default"), ver_spec.get("max", 2**63 - 1)
+            if (ver_spec.get("type") != "int" or ver_spec.get("nullable", False) is not False
+                    or any(type(v) is not int for v in (low, default, high))
+                    or not 1 <= low <= default <= high < 2**63):
                 raise ValueError(f"{self.name} requires its own integer setting for template version: {kind}")
         if any(not isinstance(purpose, contact_texts.ContactPurpose) or len(code) > 60
                for code, purpose in self.contact_purposes.items()):

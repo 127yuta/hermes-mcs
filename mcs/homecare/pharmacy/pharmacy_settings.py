@@ -3,8 +3,9 @@
 DOCUMENT_FORM = "pharmacy.report.document_form"
 CONTACT_DOC_KIND = "pharmacy.emergency_contact_doc"
 CONTACT_DOC_VERSION_KEY = "pharmacy.contact_doc.template_version"
-# 事業所の番号・協力薬局の連絡先・注意事項のいずれかが変わると連絡先文書の版を自動で進める（個人名・個人電話番号は載せない）。
+# 連絡先文書で事業所と協力薬局を識別する名称、連絡先、注意事項の変更で版を進める。
 CONTACT_DOC_TRIGGERS = (
+    "core.office.name",
     "core.office.phone",
     "pharmacy.contact_doc.office_phone",
     "pharmacy.contact_doc.emergency_notes",
@@ -147,7 +148,8 @@ SETTINGS = {
     },
     CONTACT_DOC_VERSION_KEY: {
         "label": "連絡先文書の版番号", "type": "int", "default": 1, "min": 1, "max": 100000,
-        "description": "事業所・協力薬局の連絡先や注意事項を変更すると自動で増えます。古い版で渡した患者を渡し直し候補に出します",
+        "description": "事業所・協力薬局の名称や連絡先、注意事項を変更すると自動で版が進み、旧版を渡した患者が渡し直しの候補になります。"
+                       "手動でも版を進められますが、元には戻せません。上限の100000に達すると、版が進む設定の変更は保存できません。",
         "admin_only": True, "implemented": True,
     },
     # #1429: 実機で読めることを確かめてから管理者が有効にする。手入力の処方登録には関わらない。

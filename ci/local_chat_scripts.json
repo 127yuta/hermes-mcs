@@ -9893,6 +9893,7 @@
      "registerRecord",
      "scopeAllowsPatient",
      "setScreen",
+     "siteToday",
      "visitWhen"
     ],
     "app_runtime.js": [
@@ -10146,7 +10147,8 @@
      "scopeAllowsPatient",
      "scopeAllowsProject",
      "setScreen",
-     "showHcPatient"
+     "showHcPatient",
+     "siteToday"
     ],
     "app_runtime.js": [
      "api"

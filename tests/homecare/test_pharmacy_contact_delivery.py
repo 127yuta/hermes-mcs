@@ -101,6 +101,69 @@ def test_unversioned_kind_and_disabled_history_keep_zero(world):
     assert reversal["template_version"] == 0
 
 
+@pytest.mark.parametrize("invalid", [
+    {"default": 0}, {"default": True}, {"default": 11}, {"nullable": True}, {"min": 0},
+    {"min": 2}, {"max": 2**63}, {"max": 1.5}, {"type": "str"},
+])
+def test_template_version_requires_a_positive_non_nullable_integer_setting(invalid):
+    key = "nursing.guide.version"
+    spec = {"label": "案内の版", "type": "int", "min": 1, "max": 10, "default": 1, **invalid}
+    with pytest.raises(ValueError, match="template version"):
+        Module("nursing", "合成訪問看護", settings={key: spec},
+               delivered_kinds={"nursing.guide": DeliveredKind("合成の案内", version_setting=key)})
+
+
+def test_repair_requires_a_new_version_even_after_a_reversal(world):
+    db, actor, patient, _ = world
+    key = pharmacy_settings.CONTACT_DOC_VERSION_KEY
+    _update_setting(db, actor, key, 4)
+    db.execute("UPDATE homecare_settings SET value_json='200000' WHERE key=?", (key,))
+    assert settings.read(db, REGISTRY)["settings"][key]["invalid"]
+    with pytest.raises(ValueError, match="invalid_fields"):
+        _update_setting(db, actor, "core.office.phone", "000")
+    with pytest.raises(ValueError, match="invalid_fields"):
+        _update_setting(db, actor, key, 4, expected_version=1)
+    # 設定の履歴より大きな旧交付記録。打ち消しても第7版は再利用できない。
+    delivery_id = db.execute(
+        "INSERT INTO delivered_documents(patient_id,doc_kind,template_version,delivered_on,actor,created_at) "
+        "VALUES(?,?,7,?,?,0)", (patient, pharmacy_settings.CONTACT_DOC_KIND, TODAY, actor),
+    ).lastrowid
+    with homecare_store.transaction(db):
+        delivered_docs.reverse_tx(db, REGISTRY, delivery_id, actor=actor)
+    for proposed in (6, 7):
+        with pytest.raises(ValueError, match="invalid_fields"):
+            _update_setting(db, actor, key, proposed, expected_version=1)
+    _update_setting(db, actor, key, 8, expected_version=1)
+    changed = settings.history(db, REGISTRY)["items"][0]
+    assert changed["before_invalid"] and changed["before"] == 200000 and changed["after"] == 8
+    assert settings.value(db, REGISTRY, "core.office.phone") == ""
+    assert _deliver(db, actor, patient)["template_version"] == 8
+
+
+def test_past_delivery_at_limit_prevents_reset_after_corruption(world):
+    db, actor, patient, _ = world
+    key = pharmacy_settings.CONTACT_DOC_VERSION_KEY
+    maximum = pharmacy_settings.SETTINGS[key]["max"]
+    _update_setting(db, actor, key, maximum)
+    _deliver(db, actor, patient)
+    db.execute("UPDATE homecare_settings SET value_json='200000' WHERE key=?", (key,))
+    with pytest.raises(ValueError, match="invalid_fields"):
+        _update_setting(db, actor, key, maximum, expected_version=1)
+    assert settings.read(db, REGISTRY)["settings"][key]["invalid"]
+
+
+def test_office_name_on_draft_updates_enabled_document_only(world):
+    db, actor, patient, _ = world
+    _deliver(db, actor, patient)
+    _update_setting(db, actor, "core.office.name", "合成事業所")
+    draft = requirements.contact_document_draft(db, REGISTRY)
+    assert draft["office_name"] == "合成事業所" and draft["template_version"] == 2
+    assert requirements.contact_document_status(db, REGISTRY, patient)["status"] == "redelivery_candidate"
+    _update_setting(db, actor, "core.office.name", "合成事業所B", expected_version=1,
+                    registry=Registry([], bundled=homecare_catalog.AVAILABLE.values()))
+    assert settings.value(db, REGISTRY, pharmacy_settings.CONTACT_DOC_VERSION_KEY) == 2
+
+
 def test_explicit_template_version_advances_once_with_multiple_changed_fields(world):
     db, actor, _, _ = world
     key = pharmacy_settings.CONTACT_DOC_VERSION_KEY

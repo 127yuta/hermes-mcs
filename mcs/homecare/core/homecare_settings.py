@@ -23,7 +23,8 @@ _EARLIER = ContextVar("homecare_settings_earlier", default=None)
 CORE_SCHEMA = {
     "core.office.name": {
         "label": "事業所名", "type": "str", "default": "", "max_length": 120,
-        "description": "新しい様式の訪問報告書の見出しに表示します。作成には事業所名が必要です。",
+        "description": "新しい様式の訪問報告書の見出しに表示します。作成には事業所名が必要です。"
+                       "変更すると、事業所名に連動する交付文書の版が進みます。",
         "admin_only": True, "implemented": True,
     },
     "core.office.address": {
@@ -33,7 +34,8 @@ CORE_SCHEMA = {
     },
     "core.office.phone": {
         "label": "事業所の電話番号", "type": "str", "default": "", "max_length": 20,
-        "description": "新しい様式の訪問報告書の見出しに事業所の電話番号を表示します。空欄なら表示しません。",
+        "description": "新しい様式の訪問報告書の見出しに表示します。空欄なら表示しません。"
+                       "変更すると、この番号に連動する交付文書の版が進み、旧版を渡した患者が渡し直しの候補になります。",
         "admin_only": True, "implemented": True,
     },
     "core.office.fax": {
@@ -287,6 +289,26 @@ def write_rights(db, actor, actor_context):
     return {"admin": records.actor_is_admin(db, actor), "resident": context.get("resident") is True}
 
 
+def _check_template_version(db, registry, key, row, previous, default, value):
+    """Reject reuse after a legacy rollback or repair, including versions on reversed deliveries."""
+    # 壊れた保存値は版の下限に使わず、既定値・実際に設定した版・交付した版をすべて超える値だけで直す。
+    current = default if previous.get("invalid") else previous["value"]
+    if type(value) is not int or not max(default, current) < value < 2**63:
+        raise ValueError("invalid_fields")
+    if row and db.execute(
+        "SELECT 1 FROM audit_events WHERE kind='settings.update' AND entity_id=? "
+        "AND json_extract(after_json,'$.key')=? AND json_type(after_json,'$.value')='integer' "
+        "AND json_extract(after_json,'$.value')>=? LIMIT 1", (row["setting_id"], key, value),
+    ).fetchone():
+        raise ValueError("invalid_fields")
+    kinds = [name for name, kind in registry.delivered_kinds.items() if kind.version_setting == key]
+    if db.execute(
+        "SELECT 1 FROM delivered_documents WHERE doc_kind IN (SELECT value FROM json_each(?)) "
+        "AND template_version>=? LIMIT 1", (json.dumps(kinds), value),
+    ).fetchone():
+        raise ValueError("invalid_fields")
+
+
 def update_tx(db, registry, actor, changes, *, reason, admin, resident):
     """Atomically apply every ``{key, value, expected_version}``; one failure rolls back all. Audit per key.
 
@@ -311,9 +333,7 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
 
     def save(key, row, previous, value, why):
         if key in version_triggers:
-            old = previous["value"]
-            if type(value) is not int or not 0 < value < 2**63 or type(old) is int and value <= old:
-                raise ValueError("invalid_fields")
+            _check_template_version(db, registry, key, row, previous, declarations[key]["default"], value)
         if row:
             setting_id = row["setting_id"]
             db.execute("UPDATE homecare_settings SET value_json=?,version=version+1,updated_by=?,updated_at=? "

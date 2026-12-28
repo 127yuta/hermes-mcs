@@ -485,7 +485,7 @@ function planContactDeliveryStatus(patientId, doc, reload) {
     const recordBtn = el("button", label, "text-button", {type: "button"});
     recordBtn.onclick = () => actions.submit(() => {
       const templateVersion = doc.current_version || 1;
-      const today = new Date().toISOString().slice(0, 10);
+      const today = siteToday();
       const dayWrap = field(["delivered_on", "渡した日（必須）", "date"], today, "plan-delivered");
       const dayInput = dayWrap.querySelector("[name]");
       const methodWrap = field(["method", "渡し方", "select", {hand: "手渡し", bag: "薬袋に記載", mail: "郵送", other: "その他"}], "hand", "plan-delivered");

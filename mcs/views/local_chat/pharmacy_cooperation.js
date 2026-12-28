@@ -387,7 +387,7 @@ function coopPatientSection(patientId, current, readPart = api) {
       const btn = el("button", contactDoc.status === "redelivery_candidate" ? "渡し直しを記録" : "交付を記録", "text-button", {type: "button"});
       btn.onclick = async () => {
         const templateVersion = contactDoc.current_version || 1;
-        const day = el("input", null, "", {type: "date", value: new Date().toISOString().slice(0, 10)});
+        const day = el("input", null, "", {type: "date", value: siteToday()});
         const method = el("select");
         for (const [val, text] of [["hand", "手渡し"], ["bag", "薬袋に記載"], ["mail", "郵送"], ["other", "その他"]]) {
           method.append(el("option", text, "", {value: val}));

@@ -43,17 +43,19 @@ const CONTACT_DELIVERY_METHODS = [["hand", "手渡し"], ["bag", "薬袋に記�
 
 function contactDocDeliveryControl(patientId, doc, reload) {
   const {box, controls, submit} = recordActions("連絡先文書の交付を記録", reload);
+  const templateVersion = doc.current_version;
   const label = doc.status === "redelivery_candidate" ? "新しい版の渡し直しを記録" : "連絡先文書の交付を記録";
   const button = el("button", label, "button", {type: "button"});
-  button.onclick = () => submit(() => {
-    const templateVersion = doc.current_version || 1;
-    const day = el("input", null, "", {type: "date", name: "delivered_on", value: siteToday(), max: siteToday(), required: true});
+  button.onclick = () => !button.disabled && submit(() => {
+    const today = siteToday();
+    const day = el("input", null, "", {type: "date", name: "delivered_on", value: today, max: today, required: true});
     const method = pickList(CONTACT_DELIVERY_METHODS);
     method.name = "method";
     const recipient = el("input", null, "", {type: "text", name: "recipient", maxLength: 100, placeholder: "例: 本人、家族"});
     const note = el("textarea", null, "", {name: "note", maxLength: 200, rows: 2});
     return {
       op: "delivered-document.record",
+      blocked: () => button.disabled && "下書きの版を確認できるまで、交付は記録できません。",
       body: answer => ({values: {
         patient_id: patientId, doc_kind: doc.doc_kind || "pharmacy.emergency_contact_doc", template_version: templateVersion,
         delivered_on: answer.delivered_on, method: answer.method, recipient: answer.recipient, note: answer.note,
@@ -77,7 +79,7 @@ function contactDocDeliveryControl(patientId, doc, reload) {
     };
   });
   controls.append(button);
-  return box;
+  return {box, button};
 }
 
 function contactDocumentSection(patientId, doc, reload) {
@@ -85,22 +87,47 @@ function contactDocumentSection(patientId, doc, reload) {
   const section = el("div", null, "contact-doc-section", el("h4", "連絡先と緊急時の注意事項の文書"));
   const tone = doc.level === "confirm" ? "hc-caution" : "hc-quiet";
   section.append(el("p", doc.label, tone));
-  const rows = [["現在の連絡先版", `第${doc.current_version || 1}版`]];
+  const version = doc.current_version;
+  const validVersion = value => Number.isSafeInteger(value) && value > 0;
+  const versionLabel = value => validVersion(value) ? `第${value}版` : "確認できません";
+  const rows = [["現在の連絡先版", versionLabel(version)]];
   if (doc.delivered_on) {
     rows.push(["直近の交付日", doc.delivered_on]);
     if (doc.delivered_version > 0) rows.push(["交付時の版", `第${doc.delivered_version}版`]);
     if (doc.method_label) rows.push(["渡し方", doc.method_label]);
     if (doc.recipient) rows.push(["渡した相手", doc.recipient]);
   }
-  section.append(kv(rows), contactDocDeliveryControl(patientId, doc, reload));
+  const {box, button} = contactDocDeliveryControl(patientId, doc, reload);
+  const notice = el("div", null, "record-result", {role: "status"});
+  const requireRefresh = text => {
+    button.disabled = true;
+    notice.replaceChildren(el("p", text, "hc-caution"),
+      el("button", "画面を更新する", "text-button", {type: "button", onclick: reload}));
+  };
+  section.append(kv(rows), box, notice);
+  if (!validVersion(version)) {
+    requireRefresh("連絡先の版を確認できません。画面を更新してから交付を記録してください。");
+    return section;
+  }
   const draftDetails = el("details", null, "hc-details", el("summary", "文書に記載する事業所の連絡先を確認"));
   draftDetails.ontoggle = async () => {
     if (!draftDetails.open || draftDetails.childElementCount > 1) return;
+    button.disabled = true;
+    const preview = el("div", "下書きを読み込んでいます…");
+    draftDetails.append(preview);
     try {
       const {draft} = await api("hc/pharmacy/contact-document-draft", {});
       if (!draftDetails.isConnected) return;
-      draftDetails.append(
+      const draftVersion = draft?.template_version;
+      if (draftVersion !== version) {
+        preview.replaceChildren(kv([["下書きの版", versionLabel(draftVersion)]]));
+        const issue = validVersion(draftVersion) ? "下書きの版が表示中の版と異なります。" : "下書きの版を確認できません。";
+        requireRefresh(issue + "画面を更新し、連絡先を確かめてから交付を記録してください。");
+        return;
+      }
+      preview.replaceChildren(
         kv([
+          ["下書きの版", versionLabel(draftVersion)],
           ["事業所名", draft.office_name || "未設定"],
           ["緊急時の連絡先（事業所）", draft.office_phone || "未設定"],
           ["緊急時の注意事項", draft.emergency_notes || "未設定"],
@@ -110,8 +137,11 @@ function contactDocumentSection(patientId, doc, reload) {
         ]),
         el("p", draft.note, "hc-quiet"),
       );
+      button.disabled = false;
     } catch {
-      if (draftDetails.isConnected) draftDetails.append(el("p", "事業所の連絡先設定を読み込めませんでした。", "hc-quiet"));
+      if (!draftDetails.isConnected) return;
+      preview.textContent = "事業所の連絡先設定を読み込めませんでした。";
+      requireRefresh("画面を更新し、連絡先を確かめてから交付を記録してください。");
     }
   };
   section.append(draftDetails);
