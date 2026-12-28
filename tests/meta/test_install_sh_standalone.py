@@ -258,10 +258,14 @@ def test_standalone_preflight_and_plan_skip_hermes(tmp_path):
     r = _run(env, None, "--preflight", "--mode", "standalone")
     assert r.returncode == 0, r.stdout
     assert "接続方法: standalone" in r.stdout
+    assert "1つの薬局専用" in r.stdout and "職員のログインと在宅管理台帳に固定URLが必要" in r.stdout
     assert "Hermes 用 Python" not in r.stdout and "Hermes コマンド" not in r.stdout
     r = _run(env, None, "--dry-run", "--no-llm", "--mode", "standalone")
     assert r.returncode == 0, r.stdout
     assert "2/6 独立接続" in r.stdout and "2/6 Hermes" not in r.stdout
+    assert r.stdout.index("固定URL用 Tailscale") < r.stdout.index("2/6 独立接続")
+    assert "サインインや固定URLの有効化は行いません" in r.stdout
+    assert "証明書台帳に端末名とtailnetのDNS名が公開されます" in r.stdout
     assert "MCS 単独接続では使用しません" in r.stdout.split("3/6 プラグイン")[1].splitlines()[0]
     assert "--no-plugin" not in r.stdout
     assert list(home.iterdir()) == []
@@ -355,12 +359,16 @@ def test_interactive_install_asks_for_the_runtime(tmp_path, setup_answer, setup_
                 process.kill()
         assert process.returncode == setup_status, output
     assert "【2/6】MCS 単独接続の実行環境".encode() in output, output
+    assert "【3/6】Hermes用プラグイン（単独接続では不要）".encode() in output
     assert not hermes_home.exists()
     if setup_status:
         assert "初期設定は完了していません".encode() in output
         assert "導入が途中で停止しました".encode() not in output
+        assert "未完了の項目から再開".encode() in output
+        assert "基本設定を保存済みの場合は".encode() not in output
     assert "次にすること（上から順に）".encode() in output
     assert "setup browser".encode() in output
+    assert output.index(b"setup browser") < output.index(b"setup accounts") < output.index(b"setup postinstall")
     # steps for other targets or skipped stages stay out of the summary
     assert "LINE WORKS の接続設定も必要です".encode() not in output
     assert "自動実行の登録を省略した".encode() not in output

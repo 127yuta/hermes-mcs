@@ -102,6 +102,12 @@ def test_first_mac_explains_the_tailnet_choice_before_installing(tmp_path, insta
     question = "iPhoneや別のMacからもまちそいを開きますか？"
     assert output.index(question) < output.index("この内容で導入する") < output.index("【1/6】")
     assert "固定URLを使う（推奨）" in output
+    assert output.index("職員のログインと在宅管理台帳には固定URLが必要") < output.index(question)
+    assert output.index("このMacで閲覧専用の画面を開く") < output.index("固定URLの選択")
+    assert output.index("事業所・職種・共有MCSアカウントを切り替えられません") < output.index("この内容で導入する")
+    assert "AIの常駐設定は省きます" in output and "常駐サービスの登録は省きます" in output
+    assert "【3/6】Hermes用プラグイン（単独接続では不要）" in output
+    assert "必要な項目だけ設定する" in output and "必要な機能を選ぶ（複数選択可）" in output
     assert ("Homebrewで自動インストール" in output) is not installed
     assert ("Tailscaleは導入済み" in output) is installed
     assert "本人が同意してから" in output
@@ -111,6 +117,9 @@ def test_first_mac_explains_the_tailnet_choice_before_installing(tmp_path, insta
     if selected:
         assert output.index("setup browser") < output.index("setup accounts") < output.index("setup remote --url")
         assert output.index("setup remote --url") < output.index("setup postinstall")
+        assert "テナント管理者本人" in output and "端末とパスキー" in output
+    else:
+        assert "setup accounts" not in output and "docs/guides/LOCAL_CHAT.md" in output
     assert not any(call.startswith("tailscale ") for call in _calls(stub))
     rerun = _interactive_install(env, flags, b"1\n").decode()
     assert question not in rerun
@@ -141,6 +150,7 @@ def test_interactive_no_services_defers_setup_and_preserves_normal_install(tmp_p
     if no_services:
         assert '初期設定を始める'.encode() not in output
         assert '--no-services のため、サービスを起動する初期設定は後で行います。'.encode() in output
+        assert output.index(b"setup browser") < output.index(b"setup services") < output.index(b"setup postinstall")
         assert f"'{env['HOME']}/.local/bin/mcs' setup".encode() in output
     else:
         assert '初期設定を始める'.encode() in output
@@ -224,7 +234,9 @@ def test_reinstall_over_complete_settings_does_not_ask_for_initial_setup(tmp_pat
     config.write_text(json.dumps(cfg))
     result = _run(env, hermes_home, '--no-brew', '--no-llm', '--no-services', '--no-recovery')
     assert result.returncode == 0, result.stdout + result.stderr
-    assert ('初期設定の開始は不要です' in result.stdout) is configured
+    assert ('保存済みの基本設定を引き継ぎました' in result.stdout) is configured
+    assert '初期設定の開始は不要です' not in result.stdout
+    assert result.stdout.count('setup browser') == 1
     assert ('まだ利用開始前の初期設定が必要' in result.stdout) is not configured
     assert '設定は変更していません' not in result.stdout
     assert ('LINE WORKS の接続設定も必要です' in result.stdout) is lineworks
@@ -233,6 +245,33 @@ def test_reinstall_over_complete_settings_does_not_ask_for_initial_setup(tmp_pat
         assert result.stdout.index("lineworks_adapter check") < result.stdout.index("setup postinstall")
         assert "常駐サービスは不要" in result.stdout
     assert "lineworks_adapter service" not in result.stdout
+
+
+@pytest.mark.parametrize(("settings", "expected", "staff"), [
+    ({"mcs_account_user_id": 582401, "remote_access": {}, "install_args": ["--with-tailscale"]},
+     "共有MCSアカウントは登録済み", False),
+    ({"stamps": {"account_user_id": 582401},
+      "remote_access": {"viewer": "personal", "tailnet_host": "synthetic-mac.example.ts.net"}},
+     "既存の固定URLを使う場合", True),
+    ({"mcs_account_user_id": 582401, "stamps": {"account_user_id": 582402}},
+     "setup check", False),
+], ids=["stopped", "existing-viewer", "conflicting-accounts"])
+def test_reinstall_follows_saved_account_path_without_repeating_registration(tmp_path, settings, expected, staff):
+    home, hermes_home, stub, env = _world(tmp_path, configured=True)
+    cfg = {"runtime_mode": "hermes", "mcs_login_id": "synthetic-login", "notify_target": "off", **settings}
+    (home / ".mcs/config.json").write_text(json.dumps(cfg))
+    result = _run(env, hermes_home, "--no-brew", "--no-llm", "--no-plugin", "--no-services", "--no-recovery")
+    assert result.returncode == 0, result.stderr
+    assert expected in result.stdout and "setup browser" not in result.stdout
+    assert ("setup accounts" in result.stdout) is staff
+    assert ("setup remote --url" in result.stdout) is staff
+    assert "端末とパスキーを登録" not in result.stdout
+    assert ("docs/guides/LOCAL_CHAT.md" in result.stdout) is not staff
+    if expected == "setup check":
+        assert "共有MCSアカウントは登録済み" not in result.stdout
+    assert all(value not in result.stdout + result.stderr
+               for value in ("synthetic-login", "582401", "582402", "synthetic-mac.example.ts.net"))
+    assert not any("mcs_setup.py init" in call or call.startswith("tailscale ") for call in _calls(stub))
 
 
 @pytest.mark.parametrize(("mode", "settings", "hint"), [
@@ -264,7 +303,8 @@ def test_multiline_and_nested_config_keys_do_not_misclassify_initial_setup(tmp_p
     config.chmod(0o600)
     result = _run(env, hermes_home, '--no-brew', '--no-llm', '--no-services', '--no-recovery')
     assert result.returncode == 0, result.stdout + result.stderr
-    assert ('初期設定の開始は不要です' in result.stdout) is expected_configured
+    assert ('保存済みの基本設定を引き継ぎました' in result.stdout) is expected_configured
+    assert '初期設定の開始は不要です' not in result.stdout
     assert ('まだ利用開始前の初期設定が必要' in result.stdout) is not expected_configured
 
 
