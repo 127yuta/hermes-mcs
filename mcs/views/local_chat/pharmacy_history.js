@@ -657,7 +657,13 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
   item.append(headline, content);
   item.ontoggle = () => {
     if (!item.open) {content.querySelector(".rx-copy")?.clearCopy(); return;}
-    if (content.childElementCount) return;
+    if (content.childElementCount) {
+      // Opening a folded correction directly must also park the scan first.
+      if (content.querySelector(".rx-workspace")?.hidden && !item.closest(".rx-register")?.rxStart?.resumeEntry()) {
+        item.open = false;
+      }
+      return;
+    }
     if (rx.voided_at && (rx.void_note || actor)) content.append(el("p", [
       rx.void_note && `取消しメモ　${rx.void_note}`, actor && `記録者　${staffRef(actor)[1]}`
     ].filter(Boolean).join(" ／ "), "hc-caution"));
@@ -768,111 +774,108 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
   const manual = actions.querySelector(".rx-create-entry");
   const copy = el("button", "前回Do", "button rx-open-do rx-create-entry", {type: "button", hidden: true});
   const resume = el("button", "入力に戻る", "button rx-open-current", {type: "button", hidden: true});
-  const parkedBar = el("div", null, "rx-unsaved-parked", {role: "region", "aria-label": "未保存の入力一覧", hidden: true});
+  const parkedBar = el("div", null, "rx-unsaved-parked", {role: "region", "aria-label": "中断した入力", hidden: true});
   actions.append(copy, resume);
   const menu = rxMenu(actions);
   actions.addEventListener("keydown", event => menu.key(event));
-  let previous = [], allowScanLaunch = false, parkedScanResume = null;
-  const activeScan = () => {
-    const node = section.querySelector(".rx-scan-entry")?.firstChild;
-    return node && !node.hidden ? node : null;
-  };
-  const anyScan = () => section.querySelector(".rx-scan-entry")?.firstChild || null;
-  const idle = () => allowed() && !activeScan() && !section.querySelector(".rx-workspace");
+  let previous = [];
+  const scanPanel = () => section.querySelector(".rx-scan-entry")?.firstChild;
+  // The scan keeps its own queue of mounted forms, including ones hidden behind the choices.
+  const entryForm = () => [...section.querySelectorAll(".rx-workspace")].find(form => !form.closest(".rx-scan"));
+  const idle = () => allowed() && !scanPanel() && !entryForm();
   // An enclosing residual-use panel can remove a history editor without changing its task.
   let owner = null;
   const removal = typeof MutationObserver === "function" ? new MutationObserver(() => {
     if (owner && !section.contains(owner)) refresh();
   }) : null;
-  const mountParkedBar = () => {
-    if (!parkedBar.parentNode) {
-      const scanHost = section.querySelector(".rx-scan-entry");
-      if (scanHost) scanHost.before(parkedBar);
-      else section.insertBefore(parkedBar, section.firstChild.nextElementSibling);
+  const held = form => form?.rxComposing || form?.holdEntry?.();
+  const parkEntry = () => {
+    const form = entryForm();
+    if (!allowed() || held(form)) return false;
+    const row = form?.closest(".rx-record");
+    if (row) {
+      form.hidden = true;
+      row.open = false;
+    } else if (form) {
+      area.hidden = true;
+      manual.setAttribute("aria-expanded", "false");
     }
+    return true;
   };
-  const refreshParked = () => {
-    mountParkedBar();
-    const editing = section.querySelector(".rx-workspace");
-    const scanNode = anyScan();
-    const scanReady = section.scanEnabled && hc.resident && hc.actor;
+  const reveal = area.reveal;
+  const showEntry = form => {
+    if (!allowed() || !form) return false;
+    const scan = scanPanel();
+    if (scan && !scan.hidden && !scan.park()) return false;
+    const row = form.closest(".rx-record");
+    if (row) {
+      form.hidden = false;
+      row.open = true;
+    } else if (area.hidden) reveal();
+    revealEditorField(form);
+    refresh();
+    return true;
+  };
+  const resumeEntry = () => {
+    const form = entryForm();
+    if (!showEntry(form)) return false;
+    form.focusEntry();
+    return true;
+  };
+  // The shared unsaved-input guard can also reveal an adder after a cancelled navigation.
+  area.reveal = () => area.firstChild ? showEntry(area.firstChild) : reveal();
+  const resumeScan = () => scanPanel()?.resume?.();
+  const parkedRow = (label, action, cls, onclick) => el("div", null, "rx-parked-row",
+    el("span", label), el("button", action, "button " + cls, {type: "button", onclick}));
+  const launch = parkedRow("今の入力を残したままQR読み取りを開始できます。", "別の処方をQRで撮る",
+    "rx-park-and-scan", () => section.rxStart.launchScan());
+  const back = parkedRow("", "", "rx-parked-resume", resumeEntry);
+  const scanBack = parkedRow("中断中のQR読み取り", "QR読み取りに戻る", "rx-parked-scan-resume", resumeScan);
+  const refreshParked = (form, scan, scanReady, name) => {
+    if (!parkedBar.parentNode) section.insertBefore(parkedBar, section.firstChild.nextElementSibling);
     const items = [];
-    if (editing && !scanNode && scanReady && allowed()) {
-      const scanWhileEditing = el("button", "別の処方をQRで撮る", "button rx-park-and-scan", {type: "button", onclick: () => {
-        const scanBtn = section.querySelector(".rx-open-scan");
-        if (!scanBtn || !allowed() || !section.scanEnabled || !hc.resident || !hc.actor || anyScan()) return;
-        const form = section.querySelector(".rx-workspace");
-        if (form?.holdEntry?.()) return;
-        allowScanLaunch = true;
-        const wasHidden = scanBtn.hidden;
-        scanBtn.hidden = false;
-        try {scanBtn.onclick?.();} finally {
-          scanBtn.hidden = wasHidden;
-          allowScanLaunch = false;
-          refresh();
-        }
-      }});
-      items.push(el("div", null, "rx-parked-row", el("span", "今の入力を残したままQR読み取りを開始できます。"), scanWhileEditing));
+    if (allowed()) {
+      if (form && ((scan && !scan.hidden) || (area.contains(form) && area.hidden))) {
+        const named = form.grid.rows().filter(r => r.inputs.drug_name.value.trim()).length;
+        const status = ["saved", "saved_history_failed"].includes(form.dataset.rxStatus) ? "登録済みの処方" : "未保存の" + name;
+        back.firstChild.textContent = status + "（" + named + "薬）";
+        back.lastChild.textContent = name + "に戻る";
+        items.push(back);
+      }
+      if (form && !scan && scanReady) items.push(launch);
+      if (scan?.hidden) items.push(scanBack);
     }
-    if (editing && (activeScan() || area.hidden || (editing.closest(".rx-record") && !editing.closest(".rx-record").open))) {
-      const named = editing.grid?.rows?.().filter(r => r.inputs.drug_name.value.trim()).length || 0;
-      const inRecord = Boolean(editing.closest(".rx-record"));
-      const label = inRecord ? `未保存の訂正入力（${named}薬）` : `未保存の手入力（${named}薬）`;
-      const backBtn = el("button", "入力に戻る", "button rx-parked-resume", {type: "button", onclick: () => {
-        if (!allowed()) return;
-        const scan = activeScan();
-        if (scan) {
-          scan.hidden = true;
-          parkedScanResume = scan;
-        }
-        const entry = editing.closest(".rx-record");
-        if (entry) entry.open = true;
-        revealEditorField(editing);
-        const holder = editing.closest(".hc-adder");
-        if (holder?.hidden) holder.reveal();
-        refresh();
-        editing.focusEntry?.();
-      }});
-      items.push(el("div", null, "rx-parked-row", el("span", label), backBtn));
+    // A late history refresh must not replace a focused return button.
+    if (items.length !== parkedBar.childElementCount || items.some((item, i) => parkedBar.children[i] !== item)) {
+      parkedBar.replaceChildren(...items);
     }
-    if (scanNode && scanNode.hidden) {
-      const scanBack = el("button", "QR読み取りに戻る", "button rx-parked-scan-resume", {type: "button", onclick: () => {
-        if (!allowed()) return;
-        const form = section.querySelector(".rx-workspace");
-        if (form?.holdEntry?.()) return;
-        if (form) {
-          const holder = form.closest(".hc-adder");
-          if (holder) holder.hidden = true;
-          const entry = form.closest(".rx-record");
-          if (entry) entry.open = false;
-        }
-        scanNode.hidden = false;
-        parkedScanResume = null;
-        refresh();
-        scanNode.resume?.();
-      }});
-      items.push(el("div", null, "rx-parked-row", el("span", "中断中のQR読み取り"), scanBack));
-    }
-    parkedBar.replaceChildren(...items);
     parkedBar.hidden = !items.length;
   };
   const refresh = (initial = false) => {
     const active = area.firstChild, scan = section.querySelector(".rx-open-scan");
-    const ready = initial || idle();
-    const editing = section.querySelector(".rx-workspace");
+    const panel = scanPanel(), editing = entryForm();
+    const permitted = allowed(), reading = Boolean(panel && !panel.hidden);
+    const ready = initial || (permitted && !panel && !editing);
     const row = editing?.closest(".rx-record");
+    const name = !row ? "手入力" : editing.closest(".rx-draft") ? "下書き" : "訂正";
     if (row !== owner) {
       removal?.disconnect();
       owner = row;
       if (row) removal?.observe(section, {childList: true, subtree: true});
     }
-    resume.hidden = !row || !allowed();
+    resume.hidden = !row || !permitted || reading;
+    if (row) resume.textContent = name + "に戻る";
+    // History links return to the active task. A folded form already has its own return button.
+    for (const jump of section.querySelectorAll(".rx-resume-entry")) {
+      jump.hidden = !permitted || (!reading && area.hidden);
+      jump.textContent = reading ? "QR読み取りに戻る" : name + "に戻る";
+    }
     const scanReady = section.scanEnabled && hc.resident && hc.actor;
     const note = section.querySelector(".rx-mobile-note");
     if (note) note.textContent = scanReady ? "手入力と前回Doは、画面の広い端末で行えます。" : RX_MOBILE_NOTE;
     if (scan) scan.hidden = !ready || !scanReady;
-    manual.hidden = !ready && !(allowed() && active);
-    manual.textContent = !active ? "手入力" : area.hidden ? "入力に戻る" : "入力をたたむ";
+    manual.hidden = !ready && !(permitted && active && !area.hidden);
+    manual.textContent = active ? "入力をたたむ" : "手入力";
     if (active) manual.removeAttribute("aria-label");
     else manual.setAttribute("aria-label", "手入力で処方を受け付ける");
     const receipt = section.querySelector(".rx-saved-next")?.querySelector("button");
@@ -881,47 +884,21 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
     scan?.classList.toggle("button-primary", ready && !!scanReady && !receipt);
     copy.hidden = !ready || !previous.length;
     if (copy.hidden) menu.close(false);
-    activeScan()?.refreshAlternatives?.();
-    refreshParked();
+    refreshParked(editing, panel, scanReady, name);
+    panel?.refreshAlternatives?.();
   };
   const allow = item => {
     if (!allowed()) return false;
-    const scan = activeScan();
-    if (scan) {
-      scan.resume?.();
+    const scan = scanPanel(), form = entryForm();
+    if (scan && (!scan.hidden || !form)) {
+      resumeScan();
       return false;
     }
-    const form = section.querySelector(".rx-workspace");
     if (!form) return true;
-    if (allowScanLaunch) {
-      if (form.holdEntry?.()) return false;
-      // Park the existing unsaved form without discarding any inputs so QR capture can proceed.
-      const holder = form.closest(".hc-adder");
-      if (holder) holder.hidden = true;
-      const entry = form.closest(".rx-record");
-      if (entry) entry.open = false;
-      return true;
-    }
-    const entry = form.closest(".rx-record");
-    if (entry) entry.open = true;
-    revealEditorField(form);
-    const holder = form.closest(".hc-adder");
-    if (holder?.hidden) holder.reveal();
-    refresh();
-    if (form.holdEntry()) return false;
+    if (!showEntry(form) || held(form)) return false;
     if (item?.contains(form)) return true; // recordTasks still guards any change of panel.
     form.focusEntry();
     return false;
-  };
-  const bindScanLaunch = () => {
-    const scanBtn = section.querySelector(".rx-open-scan");
-    if (!scanBtn || scanBtn.dataset.rxU09Bound) return;
-    scanBtn.dataset.rxU09Bound = "1";
-    const origClick = scanBtn.onclick;
-    scanBtn.onclick = () => {
-      allowScanLaunch = true;
-      try {return origClick?.();} finally {allowScanLaunch = false; refresh();}
-    };
   };
   resume.onclick = () => allow();
   const start = options => {
@@ -929,20 +906,22 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
     openEntry(area, options);
     const discard = area.lastChild, close = discard.onclick;
     discard.onclick = async () => {
-      if (area.firstChild?.holdEntry?.()) return;
+      if (area.hidden || held(area.firstChild)) return;
       await close();
       refresh();
+      if (!area.firstChild && scanPanel()?.hidden && (canFocusCareTarget() || document.activeElement === manual)) {
+        scanBack.lastChild.focus();
+      }
     };
     refresh();
     area.firstChild?.focusEntry?.();
   };
-  const toggle = manual.onclick;
   manual.onclick = () => {
-    if (!allowed()) return;
+    if (manual.hidden || !allowed()) return;
     if (!area.firstChild) return start();
-    if (area.firstChild.holdEntry?.()) return;
-    toggle();
+    if (!parkEntry()) return;
     refresh();
+    back.lastChild.focus();
   };
   copy.onclick = () => {
     if (copy.hidden || !previous.length || !allow()) return;
@@ -960,7 +939,8 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
       start({receipt: {...row, channelLabel: RECEIPT_CHANNELS[row.channel]}});
     }
   };
-  return {allow, idle, refresh, bindScanLaunch, resume: resume.onclick, hasPrevious: () => previous.length > 0, sources(rows) {
+  return {allow, idle, refresh, parkEntry, resumeEntry, resume: resume.onclick,
+    hasEntry: () => Boolean(entryForm()), hasPrevious: () => previous.length > 0, sources(rows) {
     menu.close(false);
     previous = rows || [];
     if (previous.length > 1) copy.setAttribute("aria-haspopup", "menu");
@@ -980,9 +960,10 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
   // A save that leaves another source of 前回Do keeps its form open with 「続けて …をDo」 and only redraws the list.
   let redraw = null;
   const receipt = el("div", null, "rx-saved-next", {role: "status"});
-  const focusReceipt = () => {
-    if (section.rxStart?.idle() && (canFocusCareTarget() || section.querySelector(".card-actions").contains(document.activeElement))) {
-      receipt.querySelector("button")?.focus();
+  const focusReceipt = (continuing = false) => {
+    const available = continuing ? allowed() : section.rxStart?.idle();
+    if (available && (canFocusCareTarget() || (!continuing && section.querySelector(".card-actions").contains(document.activeElement)))) {
+      focusReadingStart(receipt.querySelector("button"), receipt);
     }
   };
   let generation = 0, reading = false;
@@ -1065,8 +1046,11 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
     } finally {if (turn === generation) reading = false;}
   }, writable ? {label: "手入力", cls: "rx-create-entry", form: added => rxForm(patientId, null, async (rx, {remaining} = {}) => {
     saved(rx);
-    if (remaining?.length && redraw) await redraw();
-    else {
+    if (remaining?.length && redraw) {
+      // This form stays mounted for the next source. Focus the receipt before the history read can lag.
+      focusReceipt(true);
+      await redraw();
+    } else {
       await added();
       section.rxStart.refresh();
       focusReceipt();
@@ -1118,9 +1102,8 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
     };
     return refresh();
   };
-  rxScanEntry(section, patientId, allowed, (area, drafts, close, active) =>
+  section.rxStart.launchScan = rxScanEntry(section, patientId, allowed, (area, drafts, close, active) =>
     rxReadQueue(area, drafts, close, active, patientId, readSaved));
-  section.rxStart.bindScanLaunch?.();
   section.rxStart.refresh(true);
   return section;
 }

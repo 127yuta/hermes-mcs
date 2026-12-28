@@ -8158,6 +8158,9 @@
     "app_runtime.js": [
      "api"
     ],
+    "app.js": [
+     "focusReadingStart"
+    ],
     "editor_drafts.js": [
      "bindEditorDraft"
     ],

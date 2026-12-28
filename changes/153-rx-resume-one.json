@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "手入力とQR読み取りを切り替えたときに、選んだ処方だけを表示",
+  "summary": "処方の入力を中断して別の処方をQRで読み取っても、編集中の薬や入力値を保ったまま、一つずつ入力を再開できます。カメラが使えないときも、中断した処方に戻れます。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "「手入力に戻る」「訂正に戻る」「下書きに戻る」「QR読み取りに戻る」で、再開する入力を区別します。手入力をたたんだときに、同じ処方に戻るボタンが二つ並ぶ問題を修正しました。",
+    "入力を中断している間は、カメラが使えなくても、新しい手入力や前回Doへの切り替えを案内しません。中断した入力がない場合は手入力を選べます。前回の処方があれば前回Doも選べます。",
+    "登録後に続けて前回Doを使える場合も、登録した処方を調剤ボードで開くボタンにフォーカスを移します。すでに別の操作に移っていれば、そちらのフォーカスを保ちます。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_history.js", "mcs/views/local_chat/pharmacy_scan.js", "tests/views/local_chat_dom/suites/register_prescriptions.js", "tests/views/local_chat_dom/suites/rx_reception.js", "tests/views/local_chat_dom/suites/rx_u09_u12.js"]
+}

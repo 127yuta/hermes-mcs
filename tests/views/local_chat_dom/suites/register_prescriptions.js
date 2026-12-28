@@ -643,8 +643,12 @@ async function checkRxMobileGate() {
     assert.ok(document.activeElement === date);
     date.value = "2026-10-20";
     adder.onclick();
-    assert.ok(area.hidden);
+    const resume = button(section, "手入力に戻る");
+    assert.ok(area.hidden && adder.hidden && resume && document.activeElement === resume);
     adder.onclick();
+    assert.ok(area.hidden, "the hidden toolbar action cannot reopen a folded entry");
+    resume.click();
+    assert.ok(!area.hidden && !adder.hidden);
     assert.ok(document.activeElement === workspace.grid.rows()[0].inputs.drug_name);
     assert.equal(workspace.querySelector('[name="issued_on"]').value, "2026-10-20");
     h.run("trackEditor")(area.querySelector("form"), false);

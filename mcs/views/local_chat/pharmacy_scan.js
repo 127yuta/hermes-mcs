@@ -115,7 +115,7 @@ function openScan(patientId, onDraft, current, onClose) {
   const names = new Map();
   const active = () => !closed && root.isConnected && current() && scope() && hc.resident && !hc.readOnly &&
     hc.actor === actor && hc.patient === patientId;
-  const available = () => active() && !document.hidden && !controls.hidden && !pending;
+  const available = () => active() && !root.hidden && !document.hidden && !controls.hidden && !pending;
   const canShoot = () => available() && !starting;
   const discard = id => {
     if (id) csrfPost("api/hc/pharmacy/prescription.scan-discard", {scan_id: id}, csrf, {keepalive: true}).catch(() => {});
@@ -140,7 +140,9 @@ function openScan(patientId, onDraft, current, onClose) {
     select.classList.toggle("button-primary", enter.hidden && camera.hidden);
   }
   function focusAction(target = !enter.hidden ? enter : camera.hidden || camera.disabled ? select : camera) {
-    if (available()) focusReadingStart(target, panel);
+    if (!available()) return;
+    const parked = root.closest(".rx-register")?.querySelector(".rx-unsaved-parked");
+    focusReadingStart(target, parked && !parked.hidden ? parked : panel);
   }
   // Every async step owns its slot. A later operation cannot be unlocked by an earlier response.
   function begin(network = false) {
@@ -188,8 +190,9 @@ function openScan(patientId, onDraft, current, onClose) {
     onClose(focus, method);
   }
   function exit(method) {
-    if (!active() || document.hidden || queue?.hold?.(!method)) return;
-    if (method && (other.hidden || (method === "copy" ? copy : manual).getClientRects?.().length === 0)) return;
+    if (!active() || root.hidden || document.hidden || queue?.hold?.(!method)) return;
+    const alternative = method === "copy" ? copy : manual;
+    if (method && (other.hidden || alternative.hidden || alternative.getClientRects?.().length === 0)) return;
     return leaveEditors(root, () => close(true, method), {closing: true, current: active});
   }
   function leave(event) {
@@ -211,6 +214,7 @@ function openScan(patientId, onDraft, current, onClose) {
     }
     // Re-evaluate patient, operator, permissions and validity upon returning from an interruption.
     if (!active()) {leave(); return;}
+    if (root.hidden) return;
     if (queue) queue.resume?.();
     else {refresh(); focusAction();}
   }
@@ -218,18 +222,40 @@ function openScan(patientId, onDraft, current, onClose) {
   observer?.observe(document.body, {childList: true, subtree: true});
   globalThis.addEventListener?.("pagehide", leave);
   document.addEventListener?.("visibilitychange", pause);
+  let alternativeMessage = "";
   function suggestManual(message) {
+    alternativeMessage = message;
     other.hidden = false;
     root.refreshAlternatives();
-    const wide = manual.getClientRects?.().length !== 0;
-    status.textContent = message + (wide ? "原本を見て手入力もできます。" : "手入力には広い画面を使ってください。");
   }
   root.refreshAlternatives = () => {
     if (!active()) return leave();
-    copy.hidden = !root.closest(".rx-register")?.rxStart?.hasPrevious?.();
+    if (root.hidden || other.hidden) return;
+    const start = root.closest(".rx-register")?.rxStart;
+    manual.hidden = Boolean(start?.hasEntry());
+    copy.hidden = manual.hidden || !start?.hasPrevious();
+    const wide = manual.getClientRects?.().length !== 0;
+    status.textContent = alternativeMessage + (manual.hidden ? "中断した入力は残っています。" :
+      wide ? "原本を見て手入力もできます。" : "手入力には広い画面を使ってください。");
+  };
+  root.park = () => {
+    if (!active() || document.hidden || pending?.controller || queue?.hold?.()) return false;
+    // Invalidate a late camera grant or frame without discarding the read IDs or the queue.
+    pending = null;
+    lens.stop();
+    refresh();
+    root.hidden = true;
+    return true;
   };
   root.resume = () => {
     if (!active()) return leave();
+    if (document.hidden) return;
+    if (root.hidden) {
+      const start = root.closest(".rx-register")?.rxStart;
+      if (!start?.parkEntry()) return;
+      root.hidden = false;
+      start.refresh();
+    }
     if (queue) queue.resume?.();
     else focusAction();
   };
@@ -480,7 +506,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
   const available = entry => !Object.hasOwn(unavailable, entry.state);
   const remaining = () => [...pending.values()].filter(available).length;
   function hold(closing = false) {
-    if (deciding) return true;
+    if (deciding || current?.form.rxComposing) return true;
     if (closing && current?.state === "unresolved") return false;
     return current?.form.holdEntry();
   }
@@ -708,13 +734,14 @@ function rxScanEntry(section, patientId, current, onDraft) {
     section.scanEnabled = true;
     section.rxStart.refresh();
   }).catch(() => {});
-  open.onclick = () => {
-    if (!hc.resident || open.hidden || !hc.actor || !section.rxStart.allow()) return;
+  const launch = () => {
+    if (!hc.resident || !section.scanEnabled || !hc.actor || host.firstChild || !section.rxStart.parkEntry()) return;
     const actor = hc.actor;
     const active = () => current() && hc.resident && hc.actor === actor;
     const panel = openScan(patientId, onDraft, active, (focus, method) => {
       section.rxStart.refresh();
       if (!focus || !active()) return;
+      if (section.rxStart.hasEntry()) return section.rxStart.resumeEntry();
       if (method && section.rxStart.switchTo(method)) return;
       open.focus();
     });
@@ -722,4 +749,6 @@ function rxScanEntry(section, patientId, current, onDraft) {
     section.rxStart.refresh();
     panel.querySelector("button").focus();
   };
+  open.onclick = () => {if (!open.hidden) launch();};
+  return launch;
 }

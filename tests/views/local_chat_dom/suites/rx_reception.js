@@ -691,6 +691,73 @@ async function checkPrescriptionEntryMethods() {
   } finally {sandbox.openScan = scan; h.restore();}
 }
 
+async function checkPrescriptionHistoryResume() {
+  for (const draft of [false, true]) {
+    const h = rxWorkspaceHarness();
+    try {
+      const rx = rxPreviousRecord();
+      h.answers["hc/pharmacy/prescriptions"] = {items: [rx], previous: [rx], more: false};
+      h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
+      const card = h.run("rxHistory")(1, () => true);
+      await settle();
+      const row = card.querySelector(".rx-record");
+      row.open = true;
+      row.ontoggle();
+      await button(row, draft ? "この処方から作る" : "直す").onclick();
+      if (draft) await button(row, "下書きを作る").onclick();
+      await settle();
+      const form = row.querySelector(".rx-workspace"), dose = form.grid.rows()[2].inputs.amount;
+      h.type(form, "3.75", dose);
+      button(card, "別の処方をQRで撮る").click();
+      const scan = card.querySelector(".rx-scan"), back = card.querySelector(".rx-parked-resume");
+      assert.ok(scan && !row.open && form.hidden && card.querySelector(".rx-open-current").hidden);
+      assert.equal(back.textContent, draft ? "下書きに戻る" : "訂正に戻る");
+      const jump = row.querySelector(".rx-resume-entry");
+      assert.ok(!jump.hidden && jump.textContent === "QR読み取りに戻る");
+      back.click();
+      assert.ok(jump.hidden && !card.querySelector(".rx-open-current").hidden);
+      assert.ok(row.open && !form.hidden && scan.hidden);
+      card.querySelector(".rx-parked-scan-resume").click();
+      assert.ok(!row.open && form.hidden && !scan.hidden);
+      row.open = true;
+      row.ontoggle();
+      assert.ok(scan.hidden && !form.hidden && row.querySelector(".rx-workspace") === form);
+      assert.equal(dose.value, "3.75");
+      assert.equal(row.registerVersion, rx.version);
+      // A stale shortcut must validate the reader's owner before folding the current form.
+      h.model.actor = 2;
+      card.querySelector(".rx-parked-scan-resume").click();
+      assert.ok(!scan.isConnected && row.open && !form.hidden);
+      assert.equal(h.created().length + h.updated().length + h.reviews.length, 0);
+    } finally {h.restore();}
+  }
+}
+
+async function checkPrescriptionReceiptFocus() {
+  for (const moved of [false, true]) {
+    const h = rxWorkspaceHarness();
+    try {
+      const other = rxPreviousRecord({effective_source_id: 5});
+      h.answers["hc/pharmacy/prescriptions"] = {items: [other], previous: [other], more: false};
+      const card = h.run("rxHistory")(1, () => true);
+      await settle();
+      button(card, "手入力").click();
+      const form = card.querySelector(".rx-workspace");
+      await rxFillLine(h, form, rxElectronicLine("合成薬一"));
+      h.type(form, "2026-12-19", form.querySelector('[name="issued_on"]'));
+      const elsewhere = card.querySelector(".rx-open-dispensing-sources");
+      const target = moved ? elsewhere : document.body;
+      target.focus();
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.ok(form.querySelector(".rx-do-next") && h.created().length === 1);
+      const receipt = card.querySelector(".rx-saved-next").querySelector("button");
+      assert.ok(receipt && document.activeElement === (moved ? elsewhere : receipt),
+        "a continuing registration focuses its receipt only if focus was free");
+    } finally {h.restore();}
+  }
+}
+
 async function checkPrescriptionEntryReads() {
   const h = rxWorkspaceHarness();
   try {
@@ -762,6 +829,7 @@ async function checkPrescriptionUnknownEntry() {
     card.openPrevious(rx);
     manual.click();
     card.querySelector(".rx-open-scan").click();
+    button(card, "別の処方をQRで撮る").click();
     assert.ok(area.firstChild === form && !area.hidden && !card.querySelector(".rx-scan"));
     assert.ok(document.activeElement === form.querySelector(".rx-next"));
     assert.match(content(form.querySelector(".rx-person")), /登録結果が不明/);
@@ -1505,6 +1573,8 @@ module.exports = [
   collected("1084 checkPrescriptionDrugSearch", checkPrescriptionDrugSearch),
   whenPharmacy(collected("checkPrescriptionDoDuringRetry", checkPrescriptionDoDuringRetry)),
   whenPharmacy(collected("checkPrescriptionEntryMethods", checkPrescriptionEntryMethods)),
+  whenPharmacy(collected("checkPrescriptionHistoryResume", checkPrescriptionHistoryResume)),
+  whenPharmacy(collected("checkPrescriptionReceiptFocus", checkPrescriptionReceiptFocus)),
   whenPharmacy(collected("checkPrescriptionEntryReads", checkPrescriptionEntryReads)),
   whenPharmacy(collected("checkPrescriptionUnknownEntry", checkPrescriptionUnknownEntry)),
   whenPharmacy(collected("checkPrescriptionCollapsedRegistration", checkPrescriptionCollapsedRegistration)),
