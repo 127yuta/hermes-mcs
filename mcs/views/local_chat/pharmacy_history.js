@@ -555,63 +555,73 @@ function rxHistoryMatches(rx, page, legacy) {
   });
 }
 
-// The list omits the three layers. A legacy paper prescription may have timing
-// codes only in its registered layer. Share that one read within this entry,
-// including when the operator switches tasks before the response arrives.
-function rxHistoryDetails(rx, current = null) {
+// Only a direct handoff to a legacy copy or draft can share the comparison.
+// Linked dispensing documents may change without a new prescription version.
+function rxHistoryDetails(rx, current = null, entry = null) {
   const legacy = !rx.three_layer && rx.paper_origin && !rx.paper_origin.trace &&
     rx.lines.some(line => line.portion_codes == null && line.dosage?.portions?.length);
   const {patient, view} = hc, range = careRangeGuard();
   const allowed = () => patient === hc.patient && view === hc.view && range() && (!current || current()) && scopeAllowsPatient(rx.patient_id);
-  let request, turn = 0;
-  const load = render => {
+  let request;
+  const clear = () => {
+    if (request) (entry || request.box).classList.remove("actor-restricted");
+    request = null;
+  };
+  const refreshActor = () => {
+    if (!request || request.actor === hc.actor) return;
+    const {box, read} = request;
+    clear();
+    // Retire a pending read or a copy choice, never an editor with its own leave guard.
+    if (box?.isConnected && allowed() && !box.querySelector(".rx-workspace")) {
+      box.replaceChildren(readProblem("操作者が変わりました。処方の詳細を更新してください。", null, read, allowed));
+    }
+  };
+  const load = (render, copy = false) => {
     const box = el("div", null, "rx-source-comparison");
+    // The entry outlives individual panels and observes even a switch away and back.
+    const owner = entry || box;
+    owner.refreshActor = owner.refreshActorRead = refreshActor;
     const read = async () => {
       if (!allowed()) return;
-      const now = ++turn;
-      box.replaceChildren(el("p", "原指示と調剤資料を読み込んでいます。", "hc-quiet", {role: "status"}));
-      // Opening the comparison again must refresh linked dispensing documents.
-      if (!request || request.actor !== hc.actor || request.record) {
-        request = {actor: hc.actor, page: api("hc/pharmacy/prescriptions",
-          {patient: rx.patient_id, id: rx.prescription_id, actor: hc.actor})};
-      }
-      const pending = request;
+      const {actor} = hc;
+      const source = copy && request?.actor === actor ? request : null;
+      // A new panel owns the response even when it is waiting on the same promise.
+      const pending = {actor, box, read};
+      request = pending;
+      owner.classList.add("actor-restricted");
       const active = () => {
-        if (now !== turn || !allowed() || !box.isConnected) return false;
-        if (pending.actor === hc.actor) return true;
-        turn++;
-        request = null;
-        box.replaceChildren(readProblem("操作者が変わりました。処方の詳細を更新してください。", null, read, allowed));
-        return false;
+        if (request !== pending) return false;
+        if (!allowed() || !box.isConnected) clear();
+        else refreshActor();
+        return request === pending;
       };
-      // Retire this read even if the first operator is selected again before it completes.
-      box.classList.add("actor-restricted");
-      box.refreshActor = box.refreshActorRead = active;
       try {
-        const page = await pending.page;
-        if (!active()) return;
-        if (!rxHistoryMatches(rx, page, legacy)) {
-          request = null;
-          box.replaceChildren(el("p", "原指示と調剤資料を照合できません。処方履歴を更新してください。", "hc-caution"));
-          return;
+        let record = source?.record;
+        if (!record) {
+          box.replaceChildren(el("p", "原指示と調剤資料を読み込んでいます。", "hc-quiet", {role: "status"}));
+          pending.page = source?.page || api("hc/pharmacy/prescriptions", {patient: rx.patient_id, id: rx.prescription_id, actor});
+          const page = await pending.page;
+          if (!active()) return;
+          if (!rxHistoryMatches(rx, page, legacy)) {
+            clear();
+            box.replaceChildren(el("p", "原指示と調剤資料を照合できません。処方履歴を更新してください。", "hc-caution"));
+            return;
+          }
+          record = {...rx, three_layer: page.items[0].three_layer};
         }
-        pending.record = {...rx, three_layer: page.items[0].three_layer};
-        box.replaceChildren(render(pending.record));
+        box.replaceChildren(render(record));
+        if (!entry || !legacy) clear();
+        else request = copy ? {actor, record, box, read} : {actor, record};
       } catch {
         if (!active()) return;
-        request = null;
+        clear();
         box.replaceChildren(readProblem("原指示と調剤資料を読み込めませんでした。", null, read, allowed));
-      } finally {
-        if (box.refreshActor === active) box.classList.remove("actor-restricted");
       }
     };
     read();
     return box;
   };
-  return {load, forCopy(render) {
-    if (!legacy) return render(rx);
-    return allowed() && request?.record && request.actor === hc.actor ? render(request.record) : load(render);
-  }};
+  return {load, clear, forCopy: render => legacy ? load(render, true) : render(rx)};
 }
 
 function rxReadView(rx, dispense = null, details = rxHistoryDetails(rx)) {
@@ -781,7 +791,12 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
     ].filter(Boolean).join(" ／ "), "hc-caution"));
     const readable = !rx.lines.some(line => line.unreadable_direction);
     const writable = rxCanEnter(rx.patient_id);
-    const details = rxHistoryDetails(rx, current);
+    const details = rxHistoryDetails(rx, current, item);
+    // recordTasks builds a panel only after the user has agreed to leave any editor.
+    const otherTask = (label, make) => [label, () => {
+      details.clear();
+      return make();
+    }];
     const panels = new Map([["read", ["内容", () => {
       const action = readable && !rx.voided_at && el("button", writable ? "この処方で調剤" : "調剤ボードを見る",
         "button", {type: "button", onclick: dispense});
@@ -793,7 +808,7 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
       if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest));
       return view;
     }]]]);
-    if (writable && !rx.voided_at) panels.set("edit", ["直す", () => rxForm(rx.patient_id, rx, reload, {openLatest})]);
+    if (writable && !rx.voided_at) panels.set("edit", otherTask("直す", () => rxForm(rx.patient_id, rx, reload, {openLatest})));
     // Only the launch action uses the narrow-screen gate. Keep an opened draft on rotation.
     if (writable && readable && rx.void_kind !== "wrong_patient") panels.set("draft", ["この処方から作る", () => details.forCopy(source => {
       const draft = rxDraftFrom(source, reload);
@@ -801,14 +816,14 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
       return el("div", null, "", el("p", "この処方から作る登録は、画面の広い端末で行えます。", "hc-quiet rx-mobile-note"), draft);
     })]);
     if (writable && readable) panels.set("copy", ["写す", () => details.forCopy(source => rxCopyButtons(source, reload))]);
-    if (readable && !rx.voided_at) panels.set("candidates", ["訪問候補", () => rxVisitCandidates(rx, reload)]);
+    if (readable && !rx.voided_at) panels.set("candidates", otherTask("訪問候補", () => rxVisitCandidates(rx, reload)));
     const canMove = to => writable && canChange("pharmacy.prescription", rx.voided_at ? "voided" : "effective", to);
-    if (rx.voided_at && canMove("effective")) panels.set("restore", ["取消しを戻す", () => rxRestore(rx, reload)]);
-    if (!rx.voided_at && canMove("voided")) panels.set("void", ["取り消す", () => rxVoidForm(rx, reload, () => {
+    if (rx.voided_at && canMove("effective")) panels.set("restore", otherTask("取消しを戻す", () => rxRestore(rx, reload)));
+    if (!rx.voided_at && canMove("voided")) panels.set("void", otherTask("取り消す", () => rxVoidForm(rx, reload, () => {
       // The cancelled entry may stay mounted if another draft holds the list or a read fails.
       content.querySelector(".rx-nav")?.remove();
       clearVoidedSelection();
-    })]);
+    })));
     const start = item.closest(".rx-register")?.rxStart;
     const task = initial === "edit" && start && !start.idle() ? "read" : initial;
     const buttons = recordTasks(content, `処方ID ${rx.prescription_id}`, "rx", panels, task, reload);

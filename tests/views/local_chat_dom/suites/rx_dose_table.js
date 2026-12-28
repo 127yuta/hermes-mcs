@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {button, content, document, settle} = require("../runtime");
+const {button, content, document, findAll, settle} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, RX_TEST_AM} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
@@ -62,6 +62,8 @@ function legacyHistory(h) {
     registered: {present: true, header: {prescription_id: 7, version: 3}, lines: registered}}}};
   const pending = [];
   h.answers["hc/settings"] = {settings: {}};
+  h.answers["hc/pharmacy/visit-candidates"] = {candidates: {patient_id: 1, prescription_id: 7, version: 3,
+    first_dosing_day: null, candidates: []}};
   h.answers["hc/pharmacy/prescriptions"] = params => params.id ? new Promise((resolve, reject) => pending.push({resolve, reject}))
     : {items: [rx], previous: [], more: false};
   h.answers["hc/pharmacy/prescription-copy"] = {prescription_id: 7, version: 3, patient: h.patient, digest: "b".repeat(64)};
@@ -70,15 +72,20 @@ function legacyHistory(h) {
   return {history, rx, detail, registered, pending};
 }
 
+async function openLegacyEntry(history) {
+  await history.registerReady;
+  const row = history.querySelector(".rx-record");
+  row.open = true;
+  row.ontoggle();
+  return row;
+}
+
 async function checkLegacyHistory() {
   const h = rxWorkspaceHarness({pharmacist: true});
   const {history, rx, detail, pending} = legacyHistory(h);
   const coded = /1\.5錠（時点コード 空欄）・0\.5錠（時点コード C2）/;
   try {
-    await history.registerReady;
-    const row = history.querySelector(".rx-record");
-    row.open = true;
-    row.ontoggle();
+    const row = await openLegacyEntry(history);
     const dose = row.querySelector(".rx-dose-table");
     dose.open = true;
     dose.ontoggle();
@@ -173,20 +180,13 @@ async function checkLegacyHistoryDelay() {
     const {history, detail, registered, pending} = legacyHistory(h);
     const view = h.model.view;
     try {
-      await history.registerReady;
-      const row = history.querySelector(".rx-record");
-      row.open = true;
-      row.ontoggle();
+      const row = await openLegacyEntry(history);
       await button(row, kind === "draft" ? "この処方から作る" : "写す").onclick();
       assert.equal(row.querySelector(".rx-copy-lines"), null);
       assert.equal(button(row, "下書きを作る"), null);
       if (kind === "left") await button(row, "訪問候補").onclick();
       if (kind === "actor") h.model.actor++;
-      if (kind === "return") {
-        h.model.actor++;
-        row.querySelector(".rx-source-comparison").refreshActorRead();
-        h.model.actor--;
-      }
+      if (kind === "return") await switchHistoryActors(h, history, "refreshActorRead");
       if (kind === "patient") h.model.patient++;
       if (kind === "view") h.model.view = (view || 0) + 1;
       if (kind === "scope") h.model.scope = "mine";
@@ -234,8 +234,92 @@ async function checkLegacyHistoryDelay() {
   }
 }
 
+async function switchHistoryActors(h, history, notify) {
+  h.model.staff.push({...h.model.staff[0], staff_id: 2, name: "合成 二郎"});
+  const restricted = node => node.matches(".actor-restricted") || node.classList.contains("actor-restricted");
+  for (const actor of [2, 1]) {
+    h.model.actor = actor;
+    for (const control of findAll(history, restricted)) control[notify]?.();
+    await settle();
+  }
+}
+
+async function checkHistoryDetailReturn() {
+  // The discarded request can settle while away, before the new response, or after it.
+  for (const [via, target, timing, notify] of [
+    ["訪問候補", "内容", "away"], ["訪問候補", "内容", "early"], ["訪問候補", "内容", "late"],
+    ["訪問候補", "写す", "failed"], ["訪問候補", "写す", "cached"], ["訪問候補", "この処方から作る", "early"],
+    ["訪問候補", "写す", "away", "refreshActor"], ["写す", "内容", "late"],
+    [null, "写す", "cached", "refreshActor"], ["写す", "この処方から作る", "cached", "refreshActorRead"],
+    ["この処方から作る", "写す", "cached", "refreshActor"],
+  ]) {
+    const h = rxWorkspaceHarness();
+    const {history, detail, pending} = legacyHistory(h);
+    const scenario = [via, notify, target, timing].filter(Boolean).join(" / ");
+    try {
+      const row = await openLegacyEntry(history);
+      const select = label => button(row, label).onclick();
+      const respond = async (index, fail = false) => {
+        const record = structuredClone(detail);
+        const {layers} = record.three_layer;
+        layers.registered.lines[0].portion_codes = ["", index ? "N2" : "C2"];
+        layers.dispensed = {present: true, lines: [{drug_name: index ? "合成新資料" : "合成旧資料"}]};
+        if (fail) pending[index].reject(new Error("synthetic"));
+        else pending[index].resolve({items: [record]});
+        await settle();
+      };
+      if (timing === "cached") await respond(0);
+      if (via) await select(via);
+      if (notify) {
+        await switchHistoryActors(h, history, notify);
+        assert.doesNotMatch(content(row), /全体を写す|下書きを作る/, scenario);
+      }
+      if (timing === "away") await respond(0);
+      assert.equal(pending.length, 1, scenario);
+      await select(target);
+      assert.equal(pending.length, 2, scenario);
+      if (timing === "early" || timing === "failed") await respond(0, timing === "failed");
+      assert.match(content(row), /原指示と調剤資料を読み込んでいます/, scenario);
+      assert.doesNotMatch(content(row), /時点コード|合成旧資料|下書きを作る|全体を写す/, scenario);
+      await respond(1);
+      if (timing === "late") await respond(0);
+      if (target === "内容") {
+        assert.match(content(row.querySelector(".rx-table")), /時点コード N2/, scenario);
+        assert.match(content(row.querySelector('[data-layer="dispensed"]')), /合成新資料/, scenario);
+      } else if (target === "この処方から作る") assert.ok(button(row, "下書きを作る"), scenario);
+      if (target !== "写す") await select("写す");
+      assert.match(content(row.querySelector(".rx-copy-lines")), /時点コード N2/, scenario);
+      assert.doesNotMatch(content(row), /時点コード C2|合成旧資料/, scenario);
+      assert.equal(pending.length, 2, scenario);
+      assert.equal(h.posts.length, 0);
+    } finally {history.remove(); h.restore();}
+  }
+}
+
+async function checkHistoryDraftOnSwitch() {
+  const h = rxWorkspaceHarness();
+  const {history, detail, pending} = legacyHistory(h);
+  try {
+    const row = await openLegacyEntry(history);
+    await button(row, "この処方から作る").onclick();
+    pending[0].resolve({items: [detail]});
+    await settle();
+    await button(row, "下書きを作る").onclick();
+    await settle();
+    const form = row.querySelector(".rx-workspace");
+    h.type(form, "合成の入力", form.querySelector('[name="note"]'));
+    await switchHistoryActors(h, history, "refreshActorRead");
+    assert.equal(row.querySelector(".rx-workspace"), form);
+    assert.equal(form.querySelector('[name="note"]').value, "合成の入力");
+    assert.equal(pending.length, 1);
+    assert.equal(h.posts.length, 0);
+  } finally {history.remove(); h.restore();}
+}
+
 module.exports = [
   whenPharmacy(collected("1426 checkDoseTable", checkDoseTable)),
   whenPharmacy(collected("処方履歴の登録行から時点を照合して写す・作る", checkLegacyHistory)),
   whenPharmacy(collected("処方の詳細を待つ間の切替・照合・再読込", checkLegacyHistoryDelay)),
+  whenPharmacy(collected("処方履歴を離れた後や職員交代後は古い詳細を使わない", checkHistoryDetailReturn)),
+  whenPharmacy(collected("職員交代で処方の詳細を破棄しても編集中の下書きは残す", checkHistoryDraftOnSwitch)),
 ];
