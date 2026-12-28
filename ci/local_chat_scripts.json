@@ -4157,6 +4157,7 @@
     "ROUND_CATEGORY",
     "ROUND_DUE",
     "ROUND_OUTSIDE",
+    "facilityReference",
     "facilityStandardsCard",
     "myInterventions",
     "roundKey",
@@ -4171,6 +4172,7 @@
      "card",
      "el",
      "kv",
+     "plainRow",
      "readProblem",
      "reviewField",
      "rowTable"

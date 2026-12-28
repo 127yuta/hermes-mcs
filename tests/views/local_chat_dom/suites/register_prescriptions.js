@@ -1214,20 +1214,26 @@ async function checkPharmacyRulesDom() {
       }};
     }
     if (kind === "hc/pharmacy/facility-standards") {
+      const group = {group: "homecare_system_2", label: "在宅薬学総合体制加算2", reference_status: "verified",
+        since: "2026-06-01", source: "令和8年 保医発0305第8号 第95"};
+      const rule = {unit: "回", threshold_operator: ">=", reference_period: "届出時は直近1年間。", note: "オンラインを除きます。"};
       return {standards: {
         period: {start: "2026-04-01", end: "2027-03-31"},
-        note: "台帳の記録から数えた目安です。レセコンの算定回数と差が出ることがあります。届出や算定の可否は事業所が確認します。",
-        groups: [{
-          group: "homecare_system_1", label: "在宅薬学総合体制加算1（目安）",
-          items: [
-            {label: "訪問薬剤管理指導の実績（年）", counted: 12, threshold: 48, difference: -36, unit: "回",
-              ratio_percent: null, min_ratio_percent: null, status: "counted", status_label: "台帳から集計",
-              record_kind_label: "実施済みの薬局訪問", same_day_note: "同日重複訪問はありません", source: "令和8年度改定概要"},
-            {label: "医療用麻薬の指導実績（年）", counted: null, threshold: 10, difference: null, unit: "回",
-              ratio_percent: null, min_ratio_percent: null, status: "not_recorded", status_label: "台帳に記録がありません",
-              record_kind_label: "台帳に記録の種類なし", same_day_note: "", source: "令和8年度改定概要"},
-          ],
-        }],
+        note: "レセコンの算定回数や制度上の対象を確認できないため、基準との差は出していません。",
+        ledger_rows: [{label: "実施した訪問・オンライン指導", counted: 12, unit: "件"},
+          {label: "出欠未定の会議", counted: 0, unit: "件"}, {label: "提供済みの訪問報告書", counted: null, unit: "通"}],
+        groups: [
+          {group: "homecare_system_1", label: "在宅薬学総合体制加算1", reference_status: "verified",
+            since: group.since, source: group.source, items: [{...rule, label: "訪問指導等の算定回数", threshold: 48, difference: -36}]},
+          {...group, items: [
+            // 旧応答の割合は境界の前後でも丸めて比較に使わない。
+            {...rule, label: "訪問指導等（ア）", threshold: 240, min_ratio_percent: 20, ratio_operator: ">", ratio_percent: 19.99},
+            {...rule, label: "訪問指導等（イ）", threshold: 480, min_ratio_percent: 10, ratio_operator: ">", ratio_percent: 10.01},
+            {...rule, label: "麻薬管理指導等の加算", threshold: 10, status: "not_recorded"},
+          ]},
+          {label: "地域連携薬局", reference_status: "not_effective", planned_effective_on: "2027-05-20",
+            source: "医薬発0630第1号", items: [{...rule, label: "報告・連絡", threshold: 60}]},
+        ],
       }};
     }
     return {};
@@ -1256,9 +1262,26 @@ async function checkPharmacyRulesDom() {
     await settle();
     const statsText = content(statsCard);
     assert.match(statsText, /体制基準に関わる年間実績（目安）/);
-    assert.match(statsText, /レセコンの算定回数と差が出ることがあります/);
-    assert.match(statsText, /12回[\s\S]*48回以上[\s\S]*-36回/);
-    assert.match(statsText, /台帳に記録がありません/);
+    assert.match(statsText, /レセコンの算定回数[\s\S]*基準との差は出していません/);
+    assert.match(statsText, /台帳から数えた件数[\s\S]*12件[\s\S]*0件[\s\S]*台帳に記録がありません/);
+    assert.match(statsText, /2026-06-01適用[\s\S]*第95[\s\S]*48回以上[\s\S]*届出時は直近1年間/);
+    assert.match(statsText, /240回以上 かつ 20%超[\s\S]*480回以上 かつ 10%超/);
+    assert.match(statsText, /麻薬管理指導等の加算は台帳に記録がありません/);
+    assert.match(statsText, /2027-05-20施行[\s\S]*施行前/);
+    assert.doesNotMatch(statsText, /%以上|19\.99%|10\.01%|-36回|60回以上|null|undefined/);
+    const unknown = run('facilityReference({label: "過去年", reference_status: "unverified", items: []})');
+    assert.match(unknown.map(node => content(node)).join(""), /この期間の基準は未確認/);
+    // 使用中の基準日より前の応答は、後から届いても表示に戻さない。
+    let release;
+    sandbox.api = () => new Promise(resolve => {release = resolve;});
+    const reload = button(statsCard, "12か月を集計");
+    const pending = reload.onclick();
+    sandbox.api = async () => ({standards: {period: {start: "2024-06-01", end: "2025-05-31"},
+      note: "新たに選んだ期間", ledger_rows: [], groups: []}});
+    await reload.onclick();
+    release({});
+    await pending;
+    assert.match(content(statsCard), /新たに選んだ期間/);
     statsCard.remove();
   } finally {
     sandbox.api = savedApi; sandbox.fetch = savedFetch; sandbox.reviewAction = savedReview;

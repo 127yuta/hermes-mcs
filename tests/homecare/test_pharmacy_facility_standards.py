@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from datetime import date
 
 import pytest
 
@@ -12,6 +13,7 @@ import homecare_records as records
 import homecare_store
 import homecare_testkit as kit
 import homecare_visits as visits
+import office_report
 import pharmacy_api
 import pharmacy_facility_standards as standards
 import pharmacy_records_reports as records_reports
@@ -78,22 +80,25 @@ def test_annual_counts_exclusions_same_day_and_untracked_items(world):
     assert result["visit_summary"]["total_visits"] == 4
     assert result["visit_summary"]["total_patient_days"] == 3
     assert result["visit_summary"]["same_day_duplicate_visits"] == 1
-    assert result["visit_summary"]["single_building_visits"] == 3  # 個人宅3回（施設1回除外）
+    # 施設登録がある場合もない場合も、算定区分は台帳だけでは分からない。
+    assert result["visit_summary"]["single_building_visits"] is None
 
     by_key = {(i["group"], i["code"]): i for i in result["items"]}
-    # 加算1: 2026-06-01以降なので基準48回、実績4回、差-44
+    # 期間の途中で改定。終了日時点の基準を示すが、訪問記録と算定回数は比較しない。
     s1 = by_key[("homecare_system_1", "homecare_visits")]
-    assert s1["counted"] == 4 and s1["threshold"] == 48 and s1["difference"] == -44
-    assert "同日2回以上の重複訪問が1件" in s1["same_day_note"]
-
-    # 加算2: 個人宅3回 / 全体4回 = 75.0%
+    assert s1["counted"] == 4 and s1["threshold"] == 48 and s1["difference"] is None
+    assert "同日2件目以降が1件" in s1["same_day_note"]
     s2 = by_key[("homecare_system_2", "single_building_240")]
-    assert s2["counted"] == 3 and s2["ratio_percent"] == 75.0 and s2["min_ratio_percent"] == 20.0
+    assert s2["status"] == "unverified" and s2["counted"] is None and s2["min_ratio_percent"] == 20
+    assert all(i["difference"] is i["ratio_difference"] is i["ratio_percent"] is None for i in result["items"])
 
-    # 地域連携薬局: 会議2回、報告1回
+    # 2件の会議はいずれも出欠未定。出席記録と分け、施行前の基準とは比べない。
     regional = by_key[("regional_cooperation", "regional_meetings")]
-    assert regional["counted"] == 2
-    assert "出席0件、出欠未定2件" in regional["record_kind_label"]
+    assert regional["counted"] == 0 and regional["threshold"] is None
+    assert regional["reference_status"] == "not_effective"
+    facts = {row["code"]: row["counted"] for row in result["ledger_rows"]}
+    assert facts == {"homecare_visits": 4, "online": 0, "same_day": 1, "reports_and_contacts": 1,
+                     "regional_meetings": 0, "attendance_unknown": 2}
     assert by_key[("regional_cooperation", "reports_and_contacts")]["counted"] == 1
 
     # 未記録項目は0回にせず「台帳に記録がありません」
@@ -142,14 +147,16 @@ def test_meetings_count_once_with_a_registered_pharmacist_and_separate_unknown_a
     assert sum("patient_meeting_staff" in sql.lower() for sql in queries) == 1
     assert sum("staff_qualifications" in sql.lower() for sql in queries) == 1
     item = next(i for i in result["items"] if i["code"] == "regional_meetings")
-    assert (item["counted"], item["threshold"], item["difference"]) == (3, 3, 0)
-    assert "出席2件、出欠未定1件" in item["record_kind_label"]
-    assert "現在の登録" in item["label"] and "出欠未定を含む" in item["label"]
-    assert "会議当時の資格は未確認" in item["note"]
+    assert (item["counted"], item["threshold"], item["difference"]) == (2, None, None)
+    assert next(r for r in result["ledger_rows"] if r["code"] == "attendance_unknown")["counted"] == 1
+    after = standards.evaluate(db, end_date="2027-05-20")
+    effective = next(i for i in after["items"] if i["code"] == "regional_meetings")
+    assert "会議当時の資格は未確認" in effective["note"] and effective["threshold"] == 3
     # 月報の比較には、期間ごとの件数を含まない共通の項目名を使う。
     earlier = standards.evaluate(db, end_date="2026-03-31")
     previous = next(i for i in earlier["items"] if i["code"] == "regional_meetings")
     assert previous["counted"] == 0 and previous["label"] == item["label"]
+    assert [r["label"] for r in earlier["ledger_rows"]] == [r["label"] for r in result["ledger_rows"]]
 
 
 @pytest.mark.parametrize("before", [True, False])
@@ -164,10 +171,14 @@ def test_old_ledger_distinguishes_missing_meeting_table_from_unrecorded_attendan
             db.execute("INSERT INTO patient_meeting_staff(meeting_id,staff_id) VALUES(?,?)", (mid, actor))
         result = standards.evaluate(db, end_date="2026-12-31")
         item = next(i for i in result["items"] if i["code"] == "regional_meetings")
-        if before:
-            assert item["status"] == "not_recorded" and item["counted"] is None and item["difference"] is None
-        else:
-            assert item["counted"] == 1 and "出席0件、出欠未定1件" in item["record_kind_label"]
+        assert item["status"] == "not_recorded" and item["counted"] is None and item["difference"] is None
+        unknown = next(r for r in result["ledger_rows"] if r["code"] == "attendance_unknown")
+        assert unknown["counted"] == (None if before else 1)
+        report = office_report.Report((date(2026, 12, 1), date(2026, 12, 31)), "", 0)
+        pharmacy_statistics.facility_standards_report(report, db)
+        unread = next(iter(report.unavailable.values()))
+        assert item["record_kind_label"] in unread
+        assert (unknown["label"] in unread) == before
 
 
 def test_past_fiscal_year_uses_historical_effective_definition(world):
@@ -180,7 +191,7 @@ def test_past_fiscal_year_uses_historical_effective_definition(world):
     assert ("homecare_system_2", "single_building_240") not in by_key
 
 
-def test_confirmed_same_building_excludes_patient_from_single_building_tally(world):
+def test_even_a_confirmed_shared_building_cannot_establish_the_claim_category(world):
     db, actor, p_home, _ = world
     p_other = records.create(db, "patient", {"name": "合成 同棟", "phone": "0", "address": "合成市1-1 202号室"},
                              actor=actor, registry=REGISTRY)["patient_id"]
@@ -189,6 +200,117 @@ def test_confirmed_same_building_excludes_patient_from_single_building_tally(wor
     _visit(db, actor, p_home, "2026-07-01")
     res = pharmacy_api.read(db, "facility-standards", {"end": "2026-12-31"}, registry=REGISTRY)["standards"]
     assert res["visit_summary"]["total_visits"] == 1
-    assert res["visit_summary"]["single_building_visits"] == 0
+    assert res["visit_summary"]["single_building_visits"] is None
+    assert all(i["counted"] is None for i in res["items"] if i["record_kind"] == "single_building_visits")
     # statistics 寄与口からも同じ結果が返る
     assert pharmacy_statistics.facility_standards(db, end_date="2026-12-31")["visit_summary"]["total_visits"] == 1
+
+
+@pytest.mark.parametrize(("end", "threshold", "source", "has_second"), [
+    ("2024-05-31", None, "未確認", False),
+    ("2024-06-01", 24, "告示第59号", False),
+    ("2026-05-31", 24, "告示第59号", False),
+    ("2026-06-01", 48, "告示第71号", True),
+])
+def test_only_confirmed_dates_show_a_reference(db, end, threshold, source, has_second):
+    result = standards.evaluate(db, end_date=end)
+    first = result["items"][0]
+    assert first["threshold"] == threshold and source in first["source"]
+    assert first["reference_status"] == ("unverified" if threshold is None else "verified")
+    assert first["threshold_operator"] == (None if threshold is None else ">=")
+    assert any(i["group"] == "homecare_system_2" for i in result["items"]) == has_second
+    assert all(i.since <= end for i in standards.applicable_criteria(end))
+    assert all(i["threshold"] is None for i in result["items"] if i["group"] == "regional_cooperation")
+
+
+def test_reference_operators_are_not_rounded_visits_or_a_filing_decision(db):
+    result = standards.evaluate(db, end_date="2026-06-01")
+    rules = {i["code"]: i for i in result["items"] if i["group"] == "homecare_system_2"}
+    for amount, ratio in ((240, 20), (480, 10)):
+        rule = rules[f"single_building_{amount}"]
+        assert (rule["threshold"], rule["threshold_operator"], rule["unit"]) == (amount, ">=", "回")
+        assert (rule["min_ratio_percent"], rule["ratio_operator"]) == (ratio, ">")
+        assert "直近1年間" in rule["reference_period"] and "第95" in rule["source"]
+        assert rule["counted"] is rule["difference"] is rule["ratio_percent"] is rule["ratio_difference"] is None
+    assert "明記がなく" in rules["single_building_240"]["reference_period"]
+    assert "前年5月1日〜当年4月末" in rules["single_building_480"]["reference_period"]
+    for code, n in [("narcotic_guidance", 10), ("sterile_prep", 1), ("pediatric_guidance", 6)]:
+        item = rules[code]
+        assert item["threshold"] == n and item["threshold_operator"] == ">="
+        assert item["ratio_operator"] is item["min_ratio_percent"] is item["counted"] is None
+
+
+def test_regional_numbers_do_not_apply_early(db):
+    for end in ("2027-05-19", "2027-05-20"):
+        group = next(g for g in standards.evaluate(db, end_date=end)["groups"] if g["group"] == "regional_cooperation")
+        assert group["planned_effective_on"] == "2027-05-20"
+        assert "医薬発1030" in group["source"]
+        if end == "2027-05-19":
+            assert group["reference_status"] == "not_effective" and group["since"] is None
+            assert all(item["threshold"] is None for item in group["items"])
+        else:
+            assert group["reference_status"] == "verified" and group["since"] == end
+            assert {item["code"]: item["threshold"] for item in group["items"]} == {
+                "regional_meetings": 3, "reports_and_contacts": 60, "regional_homecare_visits": 48,
+                "inter_pharmacy_supply": 24}
+            assert all(item["reference_period"] == "年間" and item["difference"] is None for item in group["items"])
+
+
+def test_online_is_a_ledger_record_and_the_report_compares_only_like_units(world):
+    db, actor, pid, _ = world
+    _visit(db, actor, pid, "2026-06-01", "pharmacy.online")
+    _visit(db, actor, pid, "2026-06-02")
+    single = standards.evaluate(db, start_date="2026-06-01", end_date="2026-06-01")
+    assert single["visit_summary"]["online_visits"] == single["visit_summary"]["total_visits"] == 1
+    assert all(i["difference"] is None for i in single["items"])
+    report = office_report.Report((date(2026, 6, 2), date(2026, 6, 2)), "", 0)
+    pharmacy_statistics.facility_standards_report(report, db)
+    assert len(report.sections) == 1
+    title, rows = next(iter(report.sections.items()))
+    assert title == "体制基準に関わる年間実績（12か月目安）"  # 共有のお気に入りのキー
+    assert rows[0][1:] == (2, "件") and rows[1][1:] == (1, "件")
+    assert not any("基準" in label or "割合" in label for label, _, _ in rows)
+    scoped = office_report.Report((report.start, report.end), "patient", pid)
+    pharmacy_statistics.facility_standards_report(scoped, db)
+    assert scoped.sections == {}
+
+
+def test_calendar_boundaries_and_incomplete_periods(db):
+    assert standards.default_period("2024-02-29") == ("2023-03-01", "2024-02-29")
+    assert standards.default_period("2026-04-30") == ("2025-05-01", "2026-04-30")
+    for start, end in [(None, "0001-01-01"), (None, "2026-02-29"), ("2027-01-01", "2026-12-31")]:
+        with pytest.raises(records.InvalidFields):
+            standards.evaluate(db, start_date=start, end_date=end)
+
+
+def test_reports_count_each_visit_report_once_on_its_first_uncancelled_provision(world):
+    db, actor, patient, _ = world
+    visit = _visit(db, actor, patient, "2026-05-01")
+
+    def provide(doc, day, reverses=None):
+        return db.execute(
+            "INSERT INTO document_provisions(document_id,confirmed_version,method,provided_on,actor,created_at,reverses) "
+            "VALUES(?,1,'hand',?,?,1,?)", (doc, day, actor, reverses)).lastrowid
+
+    def count():
+        result = standards.evaluate(db, start_date="2026-05-01", end_date="2026-05-31")
+        return next(r["counted"] for r in result["ledger_rows"] if r["code"] == "reports_and_contacts")
+
+    with homecare_store.transaction(db):
+        records_reports.create_tx(db, {"visit_id": visit, "patient_id": patient, "guidance": "合成指導"}, actor=actor)
+        organization = kit.old_row(db, "organizations", name="合成病院", kind="medical")
+        for kind in ("pharmacy.care_plan", "pharmacy.visit_report"):
+            doc = kit.old_row(db, "documents", patient_id=patient, kind=kind, schema_version=1, visit_id=visit,
+                              recipient_organization_id=organization, recipient_relation="physician",
+                              status="confirmed", confirmed_version=1, created_by=actor)
+            db.execute("INSERT INTO document_versions(document_id,confirmed_version,schema_version,values_json,"
+                       "header_json,digest,draft_version,confirmed_by,confirmed_at) VALUES(?,1,1,'{}','{}',?,1,?,1)",
+                       (doc, "a" * 64, actor))
+            first = provide(doc, "2026-05-01")
+            last = provide(doc, "2026-05-31")
+            provide(doc, "2026-06-01")
+        assert count() == 1
+        provide(doc, "2026-05-01", first)
+        assert count() == 1
+        provide(doc, "2026-05-31", last)
+        assert count() == 0

@@ -75,23 +75,20 @@ def interventions(db, params, ctx):
 
 
 def facility_standards(db, *, end_date=None, start_date=None):
-    """Annual pharmacy facility standards benchmarked against ledger counts (#1346)."""
+    """Ledger counts and the separate references in force at the end of the period (#1346)."""
     return facility_standards_mod.evaluate(db, end_date=end_date, start_date=start_date)
 
 
 def facility_standards_report(r, db):
-    """Contribute the 12-month facility-standards reference rows to the office report when office-wide."""
+    """Compare the same ledger observations across periods, even when the reference changes."""
     if r.kind:
         return
-    result = facility_standards_mod.evaluate(db, end_date=r.end.isoformat())
-    rows = []
-    for item in result["items"]:
-        if item["status"] == "not_recorded":
-            rows.append((f"{item['label']}（基準{item['threshold']}{item['unit']}・台帳に記録なし）", None, item["unit"]))
-        else:
-            rows.append((f"{item['label']}（基準{item['threshold']}{item['unit']}）", item["counted"], item["unit"]))
-    if rows:
-        r.add("体制基準に関わる年間実績（12か月目安）", *rows)
+    from office_report import UNREAD
+    result = facility_standards(db, end_date=r.end.isoformat())
+    # The existing title is also the key for a shared favorite.
+    r.add("体制基準に関わる年間実績（12か月目安）",
+          *((row["label"], UNREAD if row["counted"] is None else row["counted"], row["unit"])
+            for row in result["ledger_rows"]))
 
 
 def overview(db, day, month_start, month_end):
