@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {content, settle} = require("../runtime");
-const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
+const {content, document, settle} = require("../runtime");
+const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 const issued = "2026-12-17", dispensed = "2026-12-18";
@@ -13,13 +13,14 @@ async function checkIssueHistory() {
   try {
     const day = h.run("dayLabel");
     const rate = {amount: "0.25", numerator_unit: "mg", per_kg: true, time_unit: "hour"};
-    const summary = h.run("rxSummary")(rxPreviousRecord({instructions: [
+    const instructions = [
       {kind: "continuous_infusion", status: "confirmed", value: {rate}},
       {kind: "narcotic_pca", status: "confirmed", value: {basal_rate: {...rate, time_unit: "minute"}}},
       {kind: "continuous_infusion", status: "confirmed", value: {rate: {...rate, per_kg: false}}},
       {kind: "processing", status: "confirmed", value: {method: "crush", confirmation: {status: "confirmed"}}},
       {kind: "packing", status: "unknown", value: {}},
-    ]}));
+    ];
+    const summary = h.run("rxSummary")(rxPreviousRecord({instructions}));
     const entries = summary.querySelector(".rx-ix-summary-list").children.map(content);
     assert.match(entries[0], /^持続注射.*0\.25mg\/kg\/時間/);
     assert.match(entries[1], /^麻薬PCA.*基礎 0\.25mg\/kg\/分.*未確認/);
@@ -38,6 +39,17 @@ async function checkIssueHistory() {
       await settle();
       const info = view => view.querySelector(".rx-entry-info").querySelector(".rx-read-meta").children.map(content);
       const shown = info(entry);
+      for (const view of [entry, h.run("rxSheetEntry")(row, true)]) {
+        const panel = view.querySelector(".rx-history-instructions");
+        if (!row.instructions) assert.ok(!panel);
+        else {
+          assert.equal(content(panel), content(h.run("rxSummary")(row).querySelector(".rx-history-instructions")));
+          assert.match(content(panel), /0\.5mg\/kg\/時間.*未確認.*不明（要確認）/s);
+          assert.doesNotMatch(content(panel), /0\.25mg\/kg\/時間/);
+          assert.equal(content(panel).includes("取消し済み"), Boolean(row.voided_at));
+          assert.doesNotMatch(content(view), /undefined/);
+        }
+      }
       assert.deepEqual(info(h.run("rxSummary")(row)), shown);
       assert.deepEqual(info(h.run("rxSheetEntry")(row, true)), shown);
       assert.ok(shown.includes("受付　2026-12-19 10:00（日本時間）"));
@@ -56,8 +68,41 @@ async function checkIssueHistory() {
       assert.ok(info.includes("定期 ／ 読み取り（処方箋）"));
       assert.doesNotMatch(info.join(" "), /調剤日/);
     }
+    const corrected = [{...instructions[0], value: {rate: {...rate, amount: "0.5"}}}, ...instructions.slice(1)];
+    await read({version: 4, instructions: corrected});
+    await read({version: 5, instructions: corrected, voided_at: 1798012800, void_kind: "entry_error"});
     assert.equal(h.created().length + h.updated().length, 0);
   } finally {h.restore();}
+}
+
+async function checkInjectionReview() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const quantity = (amount, meaning) => ({amount, unit: "単位", basis: "potency", meaning});
+  const supply = {count: 2, unit: "本", per_unit: quantity("300", "container"), total_quantity: quantity("600", "total")};
+  const item = {kind: "injection", status: "confirmed", targets: [{scope: "line", number: 1}], origin: {kind: "manual"},
+    value: {route: "subcutaneous", technique: "self_injection", dispensed_units: supply, dose: quantity("10", "single")}};
+  const line = rxElectronicLine("合成注射薬", {form: "5", route: "subcutaneous", unit: "本", amount: "2",
+    administration: "合成指示", entry: {name: "合成注射用法", code: "3071000000000011", per_day: 1}});
+  const record = rxPreviousRecord({lines: [line], rp_numbers: [1], mixes: [], prep_groups: [], instructions: [item]});
+  const form = h.run("rxForm")(1, record, () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    h.review(() => false);
+    h.type(form, "合成訂正", form.querySelector('[name="note"]'));
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    const fields = h.reviews.at(-1).fields;
+    const expected = /交付2本.*1本.*力価 300単位.*交付総量.*力価 600単位.*1回10単位/;
+    assert.match(fields.find(([label]) => label === "追加指示1")[1], expected);
+    const panel = h.run("rxReadView")(record).querySelector(".rx-history-instructions");
+    assert.match(content(panel), /1行目 合成注射薬/);
+    assert.match(content(panel), expected);
+    assert.equal(h.updated().length, 0);
+    const summary = dispensed_units => h.run("rxInstructionSummary")({...item, value: {...item.value, dispensed_units}});
+    assert.doesNotMatch(summary({count: 2, unit: "本", per_unit: supply.per_unit}), /交付総量|600単位/);
+    assert.doesNotMatch(summary({count: 2, unit: "本", total_quantity: supply.total_quantity}), /1本|300単位/);
+  } finally {form.remove(); h.restore();}
 }
 
 function checkLegacyIssueHistory() {
@@ -81,5 +126,6 @@ function checkLegacyIssueHistory() {
   } finally {h.restore();}
 }
 
-module.exports = [whenPharmacy(collected("1608 checkIssueHistory", checkIssueHistory)),
+module.exports = [whenPharmacy(collected("checkInjectionReview", checkInjectionReview)),
+  whenPharmacy(collected("1608 checkIssueHistory", checkIssueHistory)),
   whenPharmacy(collected("1608 checkLegacyIssueHistory", checkLegacyIssueHistory))];

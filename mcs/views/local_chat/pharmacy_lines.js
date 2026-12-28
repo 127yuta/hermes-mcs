@@ -62,8 +62,8 @@ const RX_IX_CONT_ROUTES = {
   epidural: "硬膜外", peripheral_iv_drip: "末梢点滴", other: "その他",
 };
 
-const rxInstructionDose = q => [
-  ({single: "1回", day: "1日", total: "全量", preparation: "1調製", container: "1容器"})[q.meaning],
+const rxInstructionDose = (q, label) => [
+  label || ({single: "1回", day: "1日", total: "全量", preparation: "1調製", container: "1容器"})[q.meaning],
   ({product: "製剤量", ingredient: "原薬量", potency: "力価"})[q.basis], q.amount + q.unit,
 ].filter(Boolean).join(" ");
 function rxInstructionSummary(item) {
@@ -101,7 +101,12 @@ function rxInstructionSummary(item) {
   } else if (item.kind === "injection") {
     if (v.route) parts.push(RX_ROUTES[v.route] || v.route);
     if (v.technique) parts.push(({single: "単回", intermittent: "間欠", drip: "点滴", continuous: "持続", self_injection: "自己注射"})[v.technique]);
-    if (v.dispensed_units) parts.push(`交付${v.dispensed_units.count}${v.dispensed_units.unit}`);
+    const supply = v.dispensed_units;
+    if (supply) {
+      parts.push(`交付${supply.count}${supply.unit}`);
+      if (supply.per_unit) parts.push(rxInstructionDose(supply.per_unit, `1${supply.unit}あたり`));
+      if (supply.total_quantity) parts.push(rxInstructionDose(supply.total_quantity, "交付総量"));
+    }
     if (v.dose) parts.push(`${v.dose.meaning === "day" ? "1日" : "1回"}${v.dose.amount}${v.dose.unit}`);
   } else if (item.kind === "injection_mix") {
     if (v.prep_mode) parts.push(({admixture: "混注", reconstitute_partial: "溶解後一部使用", dilute_add: "希釈液追加",

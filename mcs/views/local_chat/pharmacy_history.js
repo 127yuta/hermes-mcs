@@ -170,6 +170,12 @@ function rxSummary(rx) {
   head.append(el("b", dayLabel(rx.issued_on)), el("span", [rx.institution, rx.department, rx.prescriber].filter(Boolean).join(" · ") || "医療機関・処方医は未登録", "hc-quiet"));
   if (rx.voided_at) head.append(el("span", `取消し（${rxVoidKinds()[rx.void_kind] || rx.void_kind}）`, "hc-caution"));
   box.append(head, rxEntryInfo(rx), rxTable(rx.lines, rx));
+  rxAppendInstructions(box, rx);
+  if (rx.note) box.append(el("p", rx.note, "hc-note"));
+  return box;
+}
+
+function rxAppendInstructions(box, rx) {
   const ixItems = Array.isArray(rx?.instructions) ? rx.instructions : [];
   const changes = rx?.instruction_changes;
   const timeline = changes?.drug_timeline || changes;
@@ -179,8 +185,15 @@ function rxSummary(rx) {
     : Array.isArray(changes?.unconfirmed_items) ? changes.unconfirmed_items : [];
   if (ixItems.length || changeItems.length || blocked.length) {
     const ixBox = el("div", null, "rx-history-instructions");
+    if (rx.voided_at) ixBox.append(el("strong", "取消し済みの処方です。", "hc-caution"));
     if (ixItems.length) {
-      const ul = el("ul", null, "rx-ix-summary-list", ...ixItems.map(item => el("li", rxInstructionSummary(item))));
+      const target = ({scope, number}) => scope === "line"
+        ? [`${number}行目`, rx.lines[number - 1]?.drug_name].filter(Boolean).join(" ")
+        : ({rp: "剤" + number, group: "調製グループ" + number, mix: "混合" + number, prescription: "処方全体"})[scope];
+      const ul = el("ul", null, "rx-ix-summary-list", ixItems.map(item => {
+        const where = item.targets?.map(target).filter(Boolean).join("・");
+        return el("li", [where, rxInstructionSummary(item)].filter(Boolean).join("　"));
+      }));
       ixBox.append(el("h4", "追加指示"), ul);
     }
     if (changeItems.length || blocked.length) {
@@ -196,8 +209,6 @@ function rxSummary(rx) {
     }
     box.append(ixBox);
   }
-  if (rx.note) box.append(el("p", rx.note, "hc-note"));
-  return box;
 }
 
 const rxVoidKinds = () => codeLabels("pharmacy.prescription.void_kind", {wrong_patient: "患者の取り違え",
@@ -426,7 +437,7 @@ function rxDraftFrom(rx, reload) {
   return box;
 }
 
-function rxHeadline(rx, reason) {
+function rxHeadline(rx, reason = rxVoidKinds()[rx.void_kind] || rx.void_kind) {
   const unreadable = rx.lines.some(line => line.unreadable_direction);
   const state = rx.voided_at ? `取消し済み（${reason}）` : unreadable ? "用法の確認が必要" :
     rx.period_confirmed_at ? "服用期間 確定済み" : "服用期間 確定待ち";
@@ -500,6 +511,7 @@ function rxReadView(rx, dispense = null) {
   const header = dispense ? el("div", null, "rx-dispense", el("div", null, "",
     el("strong", "処方ID " + rx.prescription_id), info), dispense) : info;
   const view = el("div", null, "rx-read", header, rxTable(rx.lines, rx), rxDoseTable(() => rx));
+  rxAppendInstructions(view, rx);
   if (rx.three_layer) view.append(rxThreeLayerView(rx.three_layer));
   else if (rx.paper_origin || rx.has_linked_dispensing) {
     const comparison = el("div", "原指示と調剤資料を読み込んでいます。", "rx-source-comparison", {role: "status"});
@@ -637,8 +649,7 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
     next.querySelector("summary")?.focus();
   };
   const actor = hc.staff.find(person => person.staff_id === rx.voided_by);
-  const reason = rxVoidKinds()[rx.void_kind] || rx.void_kind;
-  const headline = rxHeadline(rx, reason);
+  const headline = rxHeadline(rx);
   const reference = [rx.prescription_kind && RX_KINDS[rx.prescription_kind], "処方ID " + rx.prescription_id];
   headline.querySelector(".rx-main-date").append(el("small", reference.filter(Boolean).join(" ・ "), "hc-quiet"));
   const content = el("div", null, "rx-content");
