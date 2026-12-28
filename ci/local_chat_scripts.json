@@ -7213,7 +7213,8 @@
     "rxMatchScope",
     "rxMatchSummary",
     "rxPrescribedLineText",
-    "rxReconcileActions"
+    "rxReconcileActions",
+    "rxReconcileComparison"
    ],
    "needs": {
     "ui_kit.js": [
