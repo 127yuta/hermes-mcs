@@ -19,7 +19,7 @@ import pharmacy_rp as rp
 
 MAX_COMPONENTS = 20
 # Dispensed injections share the same per-container checks and legacy correction policy as mixtures.
-MIXTURE_KINDS = ("topical_mix", "powder_liquid_mix", "injection_mix", "injection")
+MIXTURE_KINDS = ("mixing", "topical_mix", "powder_liquid_mix", "injection_mix", "injection")
 COMPLEX_KINDS = (
     "mixing",
     "topical_mix",
@@ -96,18 +96,6 @@ def _ratio_dimension_conflicts(ratio_basis, unit):
     if ratio_basis == "volume" and unit in _MASS_UNITS:
         return True
     return False
-
-
-def _exact_sum_ok(quantities, target, *, mode="exact"):
-    """Verify exact sum only when every quantity and target share the exact same unit and basis."""
-    if not quantities:
-        return True
-    unit, basis = target["unit"], target["basis"]
-    if any(q["unit"] != unit or q["basis"] != basis for q in quantities):
-        return True
-    total = sum(Fraction(q["amount"]) for q in quantities)
-    expected = Fraction(target["amount"])
-    return total == expected if mode == "exact" else total <= expected
 
 
 def _clean_line_no(raw, selected, seen, field="components"):
@@ -203,18 +191,9 @@ def _clean_mixing(value, scope, selected, lines, groups, targets):
         result["finish_mode"] = finish_mode
 
     if "finish_quantity" in value:
-        finish_qty = clean_quantity(
+        result["finish_quantity"] = clean_quantity(
             value["finish_quantity"], units=_MIX_UNITS, bases=_BASES,
             meanings=("preparation", "total", "container"), allow_fraction=False)
-        result["finish_quantity"] = finish_qty
-        if components and all("quantity" in c for c in components):
-            comp_qtys = [c["quantity"] for c in components]
-            if finish_mode == "q_s_to_total":
-                if not _exact_sum_ok(comp_qtys, finish_qty, mode="le"):
-                    raise FieldValueError("finish_quantity")
-            elif finish_mode in (None, "each_amount", "total_amount"):
-                if not _exact_sum_ok(comp_qtys, finish_qty, mode="exact"):
-                    raise FieldValueError("finish_quantity")
     return result
 
 
@@ -289,12 +268,6 @@ def _clean_topical_containers(raw):
     if "dispensing_changed" in raw:
         result["dispensing_changed"] = clean_bool(raw["dispensing_changed"], "containers")
     return result
-
-
-def _check_fill_to(target, finish, field="finish_quantity"):
-    # A quantity marked "make up to" states a final amount, not the amount added.
-    if target and target["meaning"] == finish["meaning"] and not _exact_sum_ok([target], finish):
-        raise FieldValueError(field)
 
 
 def _check_counted_amount(per, count, total, field):
@@ -385,12 +358,12 @@ def _topical_amounts(component):
     return quantity, total
 
 
-def _topical_sources(value):
+def _mixture_sources(value, component_amounts):
     """Check comparable components before adding any base, even without a stated finish."""
     sources = []
     amounts, ratios, shares = {}, {}, {}
     for component in value["components"]:
-        source = _topical_amounts(component)
+        source = component_amounts(component)
         sources.append(source)
         basis = component.get("ratio_basis")
         ratio = Fraction(component["ratio"]) if "ratio" in component else None
@@ -411,6 +384,16 @@ def _topical_sources(value):
     return sources
 
 
+def _check_mixing_finish(value):
+    # Legacy free-text ratios have no numeric components. Never infer quantities from their text.
+    if not value.get("components"):
+        return
+    sources = _mixture_sources(value, lambda c: (c["quantity"],) if "quantity" in c else ())
+    if finish := value.get("finish_quantity"):
+        fill_to = value.get("finish_mode") in ("q_s_to_total", "as_needed")
+        _check_mixture_totals(sources, [("finish_quantity", finish)], fill_to=fill_to)
+
+
 def _check_topical_finish(value):
     containers = value.get("containers", {})
     finish = value.get("finish_quantity")
@@ -429,7 +412,7 @@ def _check_topical_finish(value):
     if per:
         targets.append(("containers", _counted_quantity(per, containers["count"])))
     fill_to = value.get("finish_mode") == "q_s_to_total" or base.get("mode") == "q_s_to_total"
-    sources = _topical_sources(value)
+    sources = _mixture_sources(value, _topical_amounts)
     if base.get("mode") == "q_s_to_total" and "quantity" in base:
         targets.append(("base", base["quantity"]))
     elif base and (not fill_to or base.get("mode") == "added"):
@@ -832,27 +815,38 @@ def _clean_injection_mix(value, scope, selected, _lines, _groups, _targets):
         result["diluent"] = diluent
 
     if "total_volume" in value:
-        total_vol = clean_quantity(
+        result["total_volume"] = clean_quantity(
             value["total_volume"], units=("mL",), bases=("product",),
             meanings=("preparation", "container"), allow_fraction=True)
-        result["total_volume"] = total_vol
-        if all("withdraw_volume" in c for c in components):
-            comp_vol = sum(Fraction(c["withdraw_volume"]["amount"]) for c in components)
-            target_vol = Fraction(total_vol["amount"])
-            if diluent is None:
-                if prep_mode in ("admixture", "single_fill") and comp_vol != target_vol:
-                    raise FieldValueError("total_volume")
-                if prep_mode == "dilute_to_volume" and comp_vol > target_vol:
-                    raise FieldValueError("total_volume")
-            elif diluent["mode"] == "added":
-                if comp_vol + Fraction(diluent["volume"]["amount"]) != target_vol:
-                    raise FieldValueError("total_volume")
-            elif comp_vol > target_vol:
-                raise FieldValueError("total_volume")
 
     if "note" in value:
         result["note"] = clean_text(value["note"], "note", max_length=200)
     return result
+
+
+def _check_injection_volume(value):
+    """Compare the stated mL for one preparation, never a bag count or an ingredient dose."""
+    total = value.get("total_volume")
+    diluent = value.get("diluent")
+    mode = {"dilute_add": "added", "dilute_to_volume": "q_s_to_total"}.get(value["prep_mode"])
+    if diluent and mode and mode != diluent["mode"]:
+        raise FieldValueError("diluent")
+    target = diluent["volume"] if diluent and diluent["mode"] == "q_s_to_total" else None
+    if not total and not target:
+        return
+    if total and target and total["meaning"] == target["meaning"] and _measure(total) != _measure(target):
+        raise FieldValueError("total_volume")
+    parts = [c.get("withdraw_volume") for c in value["components"]]
+    if diluent and not target:
+        parts.append(diluent["volume"])
+    # An ingredient-only row supplies no volume. Its absence cannot reduce the known subtotal.
+    known = sum(Fraction(q["amount"]) for q in parts if q)
+    for bound in (target, total):
+        if bound and known > Fraction(bound["amount"]):
+            raise FieldValueError("total_volume")
+    exact = not target and (diluent or value["prep_mode"] in ("admixture", "single_fill"))
+    if exact and all(parts) and known != Fraction(total["amount"]):
+        raise FieldValueError("total_volume")
 
 
 # --- X11 (#1641): continuous_infusion ----------------------------------------
@@ -1113,11 +1107,13 @@ _DISPATCH = {
 
 def check_mixture(kind, value, selected, lines, period):
     """Check the same normalized quantities on new writes and before advancing an older order."""
-    if kind == "injection_mix":
+    if kind == "mixing":
+        if value.get("mix_scope") == "same_rp" and not _same_rp(selected, lines):
+            raise FieldValueError("targets")
+        _check_mixing_finish(value)
+    elif kind == "injection_mix":
         _check_injection_targets(selected, lines)
-        diluent = value.get("diluent")
-        if diluent and diluent["mode"] == "q_s_to_total" and "total_volume" in value:
-            _check_fill_to(diluent["volume"], value["total_volume"], "total_volume")
+        _check_injection_volume(value)
     elif kind == "injection":
         _check_dispensed_units(value.get("dispensed_units", {}))
     elif kind == "topical_mix":

@@ -62,6 +62,92 @@ class TestMixtureQuantities(TestCase):
         value["finish_quantity"] = qty
         self.check(lines, item)  # No inferred number of containers.
 
+    def test_dilution_target_alone_limits_the_known_withdrawal_on_every_version(self):
+        lines = [line(form="5", unit="本", total_quantity=1, total_unit="本")]
+        solvent = {"name": "合成溶媒", "volume": _q(5, "mL", "preparation"), "mode": "q_s_to_total"}
+        item = _item("injection_mix", prep_mode="dilute_to_volume", bags=7, diluent=solvent,
+                     components=[{"line_no": 1, "role": "active", "withdraw_volume": _q(10, "mL", "preparation")}])
+        self.check_correction(lines, item, "total_volume", diluent={**solvent, "volume": _q(20, "mL", "preparation")})
+
+    def check_solvent_mode(self, prep, mode, fixed):
+        lines = [line(form="5", unit="本", total_quantity=1, total_unit="本")]
+        solvent = {"name": "合成溶媒", "volume": _q(10, "mL", "preparation"), "mode": mode}
+        item = _item("injection_mix", prep_mode=prep, bags=1, diluent=solvent,
+                     components=[{"line_no": 1, "role": "active", "withdraw_volume": _q(2, "mL", "preparation")}])
+        self.check_correction(lines, item, "diluent", diluent={**solvent, "mode": fixed})
+
+    def test_adding_solvent_is_not_a_fill_target(self):
+        self.check_solvent_mode("dilute_add", "q_s_to_total", "added")
+
+    def test_filling_to_target_is_not_an_addition(self):
+        self.check_solvent_mode("dilute_to_volume", "added", "q_s_to_total")
+
+    def test_same_rp_requires_a_common_group_also_for_mixing_at_use(self):
+        lines = [line("合成散甲", 1, unit="g", days=7), line("合成散乙", 2, unit="g", days=7)]
+        item = _item("mixing", method="at_use", mix_scope="same_rp",
+                     components=[{"line_no": 1, "quantity": _q(1)}, {"line_no": 2, "quantity": _q(1)}])
+        item["targets"] = [{"scope": "line", "number": i} for i in (1, 2)]
+        self.check(lines, item, "targets")
+        lines[1]["rp_no"] = 1
+        self.check(lines, item)
+        rx = self.seed(lines, item)
+        with self.assertRaises(InvalidFields) as caught:
+            prescriptions.draft(self.db, {"lines": [lines[0], {**lines[1], "rp_no": 2}], "instructions": [item],
+                                          "mixes": [], "prep_groups": []},
+                                prescription_id=rx["prescription_id"])
+        self.assertEqual(caught.exception.fields, ["instructions.1.targets"])
+
+    def test_partial_injection_does_not_erase_the_known_volumes_or_imply_a_missing_one(self):
+        def ml(n):
+            return _q(n, "mL", "preparation")
+
+        lines = [line("合成" + name, form="5", unit="本", total_quantity=1, total_unit="本") for name in ("甲", "乙")]
+        ingredient = {**_q(10, "mg", "preparation"), "basis": "ingredient"}
+        item = _item("injection_mix", prep_mode="admixture", bags=2, components=[
+            {"line_no": 1, "role": "active", "withdraw_volume": ml("9.5")},
+            {"line_no": 2, "role": "additive", "ingredient_amount": ingredient}])
+        v = item["value"]
+        v["total_volume"] = ml(9)
+        self.check(lines, item, "total_volume")
+        v["total_volume"] = ml(10)
+        self.check(lines, item)
+        v["diluent"] = {"name": "合成溶媒", "volume": ml("1/2"), "mode": "added"}
+        self.check(lines, item)
+        v["diluent"]["volume"] = ml(1)
+        self.check(lines, item, "total_volume")
+        v["diluent"].update(volume=ml(10), mode="q_s_to_total")
+        self.check(lines, item)
+        v["components"][0]["withdraw_volume"] = ml(11)
+        self.check(lines, item, "total_volume")
+        del v["total_volume"]
+        self.check(lines, item, "total_volume")
+
+    def test_mixing_compares_explicit_ratios_only_on_matching_measures(self):
+        lines = [line("合成散" + name, unit="g", days=7) for name in ("甲", "乙")]
+        one = {"line_no": 1, "quantity": _q(1), "ratio_basis": "mass", "ratio": "1"}
+        two = {"line_no": 2, "quantity": _q(2), "ratio_basis": "mass", "ratio": "1"}
+        item = _item("mixing", method="at_use", components=[one, two], finish_quantity=_q(3))
+        self.check_correction(lines, item, "components", components=[one, {**two, "ratio": "2"}])
+        two["quantity"] = _q(2, meaning="day")
+        item["value"]["finish_quantity"] = _q(14)
+        self.check(lines, item)
+        two["quantity"] = _q(2, "mg")
+        self.check(lines, item)
+
+    def test_equal_mixing_checks_both_parts_and_total_without_inventing_an_amount(self):
+        lines = [line("合成散" + name, unit="g", days=7) for name in ("甲", "乙")]
+        first, second = {"line_no": 1, "quantity": _q(1)}, {"line_no": 2, "quantity": _q(2)}
+        item = _item("mixing", method="at_use", components=[first, second],
+                     finish_mode="equal_ratio", finish_quantity=_q(3))
+        self.check(lines, item, "components")
+        second["quantity"] = _q(1)
+        self.check(lines, item, "finish_quantity")
+        second.pop("quantity")
+        second["ratio"] = "1"
+        self.check(lines, item)
+        first["quantity"] = _q(4)
+        self.check(lines, item, "finish_quantity")
+
     def test_single_fill_requires_an_injection_even_without_a_route_field(self):
         item = _item("injection_mix", prep_mode="single_fill", bags=1, components=[
             {"line_no": 1, "role": "active", "withdraw_volume": _q(1, "mL", "preparation")}])

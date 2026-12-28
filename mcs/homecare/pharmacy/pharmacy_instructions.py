@@ -557,7 +557,9 @@ def _one(raw, lines, groups, mixes, before, copied_from, read):
             # Retain an older edition only on the same rows. Dispensing still rechecks it.
             unchanged = bool(kind in MIXTURE_KINDS and before and raw in before.get("instructions", ())
                              and selected == positions(targets, before["lines"], before["prep_groups"])
-                             and all(_line_identity(lines[n - 1]) == _line_identity(before["lines"][n - 1]) for n in selected)
+                             and all(lines[n - 1].get("rp_no") == before["lines"][n - 1].get("rp_no")
+                                     and _line_identity(lines[n - 1]) == _line_identity(before["lines"][n - 1])
+                                     for n in selected)
                              and _binding(raw, lines, groups, mixes) == _binding(
                                  raw, before["lines"], before["prep_groups"], before["mixes"]))
             item["value"] = clean_complex(kind, raw_value, scope, selected, lines, groups, targets,
