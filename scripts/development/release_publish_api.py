@@ -367,14 +367,18 @@ def _github_payload(response):
     return payload, isinstance(length, int) and len(payload) < length
 
 
+def _before_first_value(payload):
+    """A short object containing only its opening brace or the first key has made no claims."""
+    prefix = payload.strip(b' \t\r\n')
+    return not prefix or re.fullmatch(rb'\{[ \t\r\n]*(?:"[a-zA-Z0-9_]*(?:"[ \t\r\n]*:?)?)?', prefix) is not None
+
+
 def _upload_prefix(payload):
-    """Only a missing first ID or an unfinished optional label can be reconciled here.
+    """An unfinished optional label must not discard the rest of the response.
 
     Validate the entire received object, including duplicates and nesting. Never
     invent or complete a digit, attachment field or claim about its contents.
     """
-    if re.fullmatch(rb'[ \r\n\t]*\{[ \r\n\t]*"id"[ \r\n\t]*:[ \r\n\t]*', payload):
-        return None
     try:
         payload.decode('utf-8')
     except UnicodeDecodeError as error:
@@ -392,14 +396,16 @@ def _upload_prefix(payload):
     return obj or None
 
 
-def _github_body(payload, status, interrupted, *, upload):
+def _github_body(payload, status, interrupted, *, upload, publish):
     """Use HTTP framing, not a JSON error alone, to identify an interrupted reply."""
     if not payload:
         return None
     try:
         doc = strict_json(payload)
     except (json.JSONDecodeError, UnicodeDecodeError):
-        if interrupted and upload and status == 201:
+        if interrupted and (upload or publish) and _before_first_value(payload):
+            return None
+        if interrupted and upload:
             try:
                 return _upload_prefix(payload)
             except (ValueError, RecursionError):
@@ -462,8 +468,9 @@ def github_request(method, url, *, token, body=None, raw=None,
             raise PublishApiError('TRANSPORT_ERROR') from None
     except Exception:
         raise PublishApiError('TRANSPORT_ERROR', status) from None
-    upload = method == 'POST' and url.startswith(GITHUB_UPLOAD + '/')
-    return status, _github_body(payload, status, interrupted, upload=upload)
+    upload = status == 201 and method == 'POST' and url.startswith(GITHUB_UPLOAD + '/')
+    publish = status == 200 and method == 'PATCH' and url.startswith(GITHUB_API + '/')
+    return status, _github_body(payload, status, interrupted, upload=upload, publish=publish)
 
 
 def github_repo_slug(env=None):

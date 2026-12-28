@@ -241,6 +241,50 @@ class OperatorTest(unittest.TestCase):
         self.assertEqual(len(list(self.folder.glob("*.verified"))), 2)
         self.assertFalse(list(self.folder.glob("*.response")))
 
+    def test_interruption_before_the_first_value_rechecks_the_upload_once(self):
+        self.refresh()
+        first, second = self.files
+        starts = {first: b'{', second: b'{"id"'}
+        with self.upload_with_body(lambda name: wire_response(starts[name], missing=12)):
+            result = self.run_action("attach")
+            self.assertEqual(result["asset_ids"], {first: 81, second: 82})
+            self.assertEqual(self.run_action("attach"), result)
+        self.assertEqual(self.client.writes, [first, second])
+
+    def test_interruption_before_the_first_value_rechecks_publication_once(self):
+        self.refresh()
+        self.run_action("attach")
+        self.refresh()
+        publish = self.client.publish
+
+        def response(request, *, timeout):
+            self.assertEqual(request.get_method(), "PATCH")
+            publish(PIN["release_id"])
+            stream = wire_response(b'{"id":', missing=14)
+            stream.status = 200
+            return stream
+
+        def send(number):
+            return operator.github.github_publish_release(operator.REPO, number, "synthetic", opener=response)
+
+        with patch.object(self.client, "publish", send):
+            self.assertFalse(self.run_action("publish")["draft"])
+        self.assertTrue((self.folder / f"mac-{PIN['release_id']}-publish.verified").is_file())
+        self.assertEqual(self.client.writes, [*self.files, "publish"])
+
+    def test_lost_first_value_requires_a_short_successful_write_and_no_id_digits(self):
+        url = "https://api.github.com/repos/test/test/releases/1"
+        for method, status, payload, missing in (
+            ("GET", 200, b'{"id":', 8), ("PATCH", 202, b'{"id":', 8), ("PATCH", 200, b'{"id":', 0),
+            ("PATCH", 200, b'{"id":9', 8), ("PATCH", 200, b'{"id":9999,"draft":', 8),
+            ("PATCH", 200, b'{"id"::', 8), ("PATCH", 200, b'{"id":\x00', 8),
+        ):
+            stream = wire_response(payload, missing=missing)
+            stream.status = status
+            with self.subTest(method=method, status=status, prefix=payload, missing=missing), \
+                    self.assertRaisesRegex(operator.github.PublishApiError, "GITHUB_RESPONSE_INVALID"):
+                operator.github.github_request(method, url, token="synthetic", opener=lambda *a, **kw: stream)
+
     def test_missing_chunk_terminator_cannot_erase_a_complete_returned_id(self):
         self.refresh()
         first = next(iter(self.files))
