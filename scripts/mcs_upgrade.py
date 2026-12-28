@@ -349,26 +349,78 @@ def latest_tag(repo: str, published=None) -> str:
 
 # This launcher runs outside the checkout. A test pins this copy to update_preflight.
 def _git_blobs(entries, read_batch):
-    """Read the exact ls-tree objects in order, keeping just one small batch in memory."""
-    for start in range(0, len(entries), 32):
-        batch = entries[start:start + 32]
-        if any(not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) for _, oid, _ in batch):
-            raise ValueError("invalid Git object ID")
-        raw = read_batch("".join(oid + "\n" for _, oid, _ in batch).encode("ascii"))
+    """Size the exact objects once per extraction, then bound payloads by bytes and count."""
+    if not entries:
+        return
+    sizes = dict.fromkeys(oid for _, oid, _ in entries)
+    if any(not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) for oid in sizes):
+        raise ValueError("invalid Git object ID")
+
+    def request(ids):
+        return "".join(oid + "\n" for oid in ids).encode("ascii")
+
+    metadata = io.BytesIO(read_batch("--batch-check", request(sizes)))
+    for oid in sizes:
+        header = re.fullmatch(rb"([0-9a-f]+) blob (0|[1-9][0-9]*)\n", metadata.readline(128))
+        if not header or header[1] != oid.encode("ascii") or int(header[2]) > sys.maxsize:
+            raise ValueError("unexpected Git blob size")
+        sizes[oid] = int(header[2])
+    if metadata.read(1):
+        raise ValueError("unexpected data after Git blob sizes")
+
+    def contents(batch):
+        raw = read_batch("--batch", request(oid for _, oid, _ in batch))
         stream = io.BytesIO(raw)
         for mode, oid, path in batch:
-            header = stream.readline(128)
-            prefix = oid.encode("ascii") + b" blob "
-            length = header[len(prefix):-1]
-            if (not header.startswith(prefix) or not header.endswith(b"\n")
-                    or not length.isdigit() or int(length) > len(raw)):
+            length = sizes[oid]
+            if length > len(raw) or stream.readline(128) != f"{oid} blob {length}\n".encode("ascii"):
                 raise ValueError("unexpected Git blob header")
-            contents = stream.read(int(length))
-            if stream.read(1) != b"\n":
+            data = stream.read(length)
+            if len(data) != length or stream.read(1) != b"\n":
                 raise ValueError("incomplete Git blob")
-            yield mode, path, contents
+            yield mode, path, data
         if stream.read(1):
             raise ValueError("unexpected data after Git blobs")
+
+    # A larger file still works, but travels alone. Count each occurrence of a repeated object.
+    start = total = 0
+    for index, (_, oid, _) in enumerate(entries):
+        if index > start and (index - start == 256 or total + sizes[oid] > 2 * 1024 * 1024):
+            yield from contents(entries[start:index])
+            start, total = index, 0
+        total += sizes[oid]
+    yield from contents(entries[start:])
+
+
+def _stage_blobs(dest, blobs):
+    """Reuse only the open parent chain in this private tree. Never follow or replace a link."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    os.makedirs(dest, exist_ok=True)
+    parents = []
+    handles = [os.open(dest, flags)]
+    try:
+        for mode, path, data in blobs:
+            *folders, name = path.split("/")
+            while folders[:len(parents)] != parents:
+                parents.pop()
+                os.close(handles.pop())
+            for folder in folders[len(parents):]:
+                if folder in ("", ".", ".."):
+                    raise ValueError("unsafe candidate directory")
+                try:
+                    os.mkdir(folder, dir_fd=handles[-1])
+                except FileExistsError:
+                    pass
+                handles.append(os.open(folder, flags, dir_fd=handles[-1]))
+                parents.append(folder)
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666, dir_fd=handles[-1])
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                if mode == "100755":
+                    os.fchmod(stream.fileno(), 0o755)
+    finally:
+        for handle in reversed(handles):
+            os.close(handle)
 
 
 def extract(repo: str, tag: str, dest: str, *, local_candidate: bool = False) -> None:
@@ -392,18 +444,12 @@ def extract(repo: str, tag: str, dest: str, *, local_candidate: bool = False) ->
             raise SystemExit(f"更新先 {tag} に対象外のファイルがあります: {path!r}")
         entries.append((mode, sha, path))
 
-    def read_batch(request):
-        return _git(repo, "cat-file", "--batch", binary=True, request=request)
+    def read_batch(option, request):
+        return _git(repo, "cat-file", option, binary=True, request=request)
 
     try:
-        for mode, path, contents in _git_blobs(entries, read_batch):
-            out = os.path.join(dest, path)
-            os.makedirs(os.path.dirname(out), exist_ok=True)
-            with open(out, "wb") as f:
-                f.write(contents)
-            if mode == "100755":
-                os.chmod(out, 0o755)
-    except ValueError:
+        _stage_blobs(dest, _git_blobs(entries, read_batch))
+    except (ValueError, OSError):
         raise SystemExit("更新するファイルを正しく取得できませんでした。取得した版を確認してください") from None
 
 

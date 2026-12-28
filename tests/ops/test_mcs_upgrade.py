@@ -764,9 +764,9 @@ def test_extract_preserves_binary_blobs_and_executable_bit(tmp_path, monkeypatch
         if args[0] == "ls-tree":
             assert args[2] == "refs/tags/v1.2.0"
             return f"100755 blob {'a' * 40}\tmcs/synthetic.sh\0"
-        assert args == ("cat-file", "--batch") and binary
+        assert args in (("cat-file", "--batch-check"), ("cat-file", "--batch")) and binary
         assert request == b"a" * 40 + b"\n"
-        return _batch_response({"a" * 40: blob}, request)
+        return _batch_response({"a" * 40: blob}, request, args[1])
 
     monkeypatch.setattr(launcher, "_git", git)
     launcher.extract("synthetic", "v1.2.0", str(tmp_path))
@@ -778,33 +778,139 @@ def test_extract_preserves_binary_blobs_and_executable_bit(tmp_path, monkeypatch
 def test_extraction_and_preflight_share_bounded_exact_blob_reads():
     launcher = _launcher()
     assert inspect.getsource(launcher._git_blobs) == inspect.getsource(update_preflight._git_blobs)
+    assert inspect.getsource(launcher._stage_blobs) == inspect.getsource(update_preflight._stage_blobs)
     blobs = {_blob_id(content): content for content in (b"", b"one\n\0\xff", b"two")}
-    entries = [("100644", oid, f"mcs/{i}") for i, oid in enumerate(list(blobs) * 25)]
+    entries = [("100644", oid, f"mcs/{i}") for i, oid in enumerate(list(blobs) * 175)]
     batches = []
 
-    def read(request):
-        batches.append(len(request.splitlines()))
-        return _batch_response(blobs, request)
+    def read(option, request):
+        batches.append((option, len(request.splitlines())))
+        return _batch_response(blobs, request, option)
 
     assert list(launcher._git_blobs(entries, read)) == [
         (mode, name, blobs[oid]) for mode, oid, name in entries]
-    assert batches == [32, 32, 11]
+    assert batches == [("--batch-check", 3), ("--batch", 256), ("--batch", 256), ("--batch", 13)]
+
+
+def test_candidate_batch_uses_actual_sizes_and_rechecks_each_time():
+    half = b"x" * (1024 * 1024)
+    blobs = {"a" * 64: half, "b" * 64: b"y", "c" * 64: half + half + b"z"}
+    entries = [("100644", key * 64, f"mcs/{i}") for i, key in enumerate("aabcb")]
+    calls = []
+
+    def read(option, request):
+        calls.append((option, tuple(request.decode().splitlines())))
+        return _batch_response(blobs, request, option)
+
+    assert list(update_preflight._git_blobs([], read)) == []
+    for _ in range(2):
+        assert list(update_preflight._git_blobs(entries, read)) == [
+            (mode, path, blobs[oid]) for mode, oid, path in entries]
+    a, b, c = blobs
+    assert calls == [("--batch-check", (a, b, c)), ("--batch", (a, a)),
+                     ("--batch", (b,)), ("--batch", (c,)), ("--batch", (b,))] * 2
+
+
+@pytest.mark.parametrize("response", [
+    b"", b"a" * 40 + b" missing\n", b"b" * 40 + b" blob 1\n", b"a" * 40 + b" tree 1\n",
+    b"a" * 40 + b" blob 1", b"a" * 40 + b" blob -1\n", b"a" * 40 + b" blob 01\n",
+    b"a" * 40 + b" blob 1\nextra", b"a" * 40 + b" blob " + b"9" * 32 + b"\n",
+])
+def test_bad_candidate_size_stops_before_requesting_contents(response):
+    def read(option, request):
+        assert option == "--batch-check" and request == b"a" * 40 + b"\n"
+        return response
+
+    with pytest.raises(ValueError):
+        list(update_preflight._git_blobs([("100644", "a" * 40, "mcs/file")], read))
+
+
+def test_candidate_oids_checked_before_any_read():
+    entries = [("100644", "a" * 40, "mcs/file"), ("100644", "b" * 40 + "\nHEAD", "mcs/second")]
+    with pytest.raises(ValueError, match="invalid Git object ID"):
+        list(update_preflight._git_blobs(entries, lambda *_: pytest.fail("unexpected Git call")))
+
+
+@pytest.mark.parametrize("failure", ["--batch-check", "--batch"])
+def test_preflight_keeps_deadline_and_rejects_failed_git_commands(monkeypatch, failure):
+    def run(argv, **kw):
+        assert kw["deadline"] == 1234 and kw["timeout"] == update_discovery.LOCAL_TIMEOUT_S
+        response = _batch_response({"a" * 40: b"ok"}, kw["input"], argv[-1])
+        return subprocess.CompletedProcess(argv, int(argv[-1] == failure), response, b"")
+
+    monkeypatch.setattr(update_preflight, "_run_with_lifetime", run)
+    with pytest.raises(update_preflight.UpdateError, match="cat-file failed"):
+        list(update_preflight._target_blobs([("100644", "a" * 40, "mcs/file")], deadline=1234))
+
+
+@pytest.mark.parametrize("failure", ["--batch-check", "--batch"])
+def test_candidate_read_timeout_stops_launcher(tmp_path, monkeypatch, failure):
+    launcher = _launcher()
+    calls = []
+
+    def run(argv, **kw):
+        if argv[3] == "ls-tree":
+            return subprocess.CompletedProcess(argv, 0, f"100644 blob {'a' * 40}\tmcs/file\0", "")
+        calls.append(argv[-1])
+        assert kw["timeout"] == 120
+        if argv[-1] == failure:
+            raise subprocess.TimeoutExpired(argv, kw["timeout"])
+        return subprocess.CompletedProcess(argv, 0, _batch_response({"a" * 40: b"x"}, kw["input"], argv[-1]), b"")
+
+    monkeypatch.setattr(launcher.subprocess, "run", run)
+    with pytest.raises(SystemExit, match="時間内に完了しませんでした"):
+        launcher.extract("unused", "v1.2.0", str(tmp_path))
+    assert calls == (["--batch-check"] if failure == "--batch-check" else ["--batch-check", "--batch"])
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("link", ["mcs", "mcs/sub", "mcs/sub/file"])
+def test_staging_refuses_destination_links(tmp_path, monkeypatch, link):
+    launcher = _launcher()
+    out = tmp_path / "stage"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (out / link).parent.mkdir(parents=True)
+    (out / link).symlink_to(outside / "file" if link.endswith("/file") else outside)
+    monkeypatch.setattr(launcher, "_git", _runtime_git({"mcs/sub/file": b"synthetic"}))
+    with pytest.raises(SystemExit, match="正しく取得できません"):
+        launcher.extract("unused", "v1.2.0", str(out))
+    assert list(outside.iterdir()) == []
+
+
+def test_staging_reuses_only_current_parent_chain(tmp_path, monkeypatch):
+    mkdir = os.mkdir
+    created = []
+
+    def observe(path, *args, **kwargs):
+        if "dir_fd" in kwargs:
+            created.append(path)
+        return mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "mkdir", observe)
+    paths = ["mcs/a/1", "mcs/a/2", "mcs/b/1", "mcs/b/2", "mcs/c", "mcs_standalone/1"]
+    update_preflight._stage_blobs(tmp_path, [("100644", p, p.encode()) for p in paths])
+    assert created == ["mcs", "a", "b", "mcs_standalone"]
+    assert all((tmp_path / name).read_bytes() == name.encode() for name in paths)
 
 
 @pytest.mark.parametrize("response", [
     b"", b"a" * 40 + b" missing\n", b"b" * 40 + b" blob 1\nx\n",
     b"a" * 40 + b" tree 1\nx\n", b"a" * 40 + b" blob -1\n",
     b"a" * 40 + b" blob 10\nx\n", b"a" * 40 + b" blob 1\nx",
-    b"a" * 40 + b" blob 1\nx\nextra",
+    b"a" * 40 + b" blob 1\nx\nextra", b"a" * 40 + b" blob 2\nxy\n",
 ])
 def test_incomplete_or_mismatched_batch_stops_before_update(tmp_path, monkeypatch, response):
     launcher = _launcher()
+    size = b"a" * 40 + b" blob 1\n"
     monkeypatch.setattr(launcher, "_git", lambda _repo, *args, **kw:
-                        f"100644 blob {'a' * 40}\tmcs/file\0" if args[0] == "ls-tree" else response)
+                        f"100644 blob {'a' * 40}\tmcs/file\0" if args[0] == "ls-tree"
+                        else size if args[1] == "--batch-check" else response)
     with pytest.raises(SystemExit, match="正しく取得できません"):
         launcher.extract("synthetic", "v1.2.0", str(tmp_path))
     monkeypatch.setattr(update_preflight, "_run_with_lifetime",
-                        lambda argv, **kw: subprocess.CompletedProcess(argv, 0, response, b""))
+                        lambda argv, **kw: subprocess.CompletedProcess(
+                            argv, 0, size if argv[-1] == "--batch-check" else response, b""))
     with pytest.raises(update_preflight.UpdateError, match="invalid cat-file"):
         list(update_preflight._target_blobs([("100644", "a" * 40, "mcs/file")]))
 
@@ -1571,8 +1677,8 @@ def _runtime_git(files):
         if args[0] == "ls-tree":
             assert args[4:] == ("mcs", "mcs_standalone", "deployment/recovery", *update_policy.CANDIDATE_RUNTIME_ASSETS)
             return "".join(f"100644 blob {_blob_id(contents)}\t{name}\0" for name, contents in files.items())
-        assert args == ("cat-file", "--batch") and binary
-        return _batch_response(blobs, request)
+        assert args in (("cat-file", "--batch-check"), ("cat-file", "--batch")) and binary
+        return _batch_response(blobs, request, args[1])
 
     return git
 
