@@ -751,19 +751,26 @@ def _quality_assessment_for_config(cfg):
 def _receipt_policies(cfg):
     """Return valid semantic policies for stored quality receipts without probing credentials.
 
-    When both ``semantic.judge`` and ``semantic.mode`` are omitted, an install with a Jev key
-    resolves ``jev`` while an install without one defaults to ``local`` (LP6). Both receipts
-    are verified against the same cryptographic integrity checks without probing keys on reads."""
+    Automatic selection can produce Jev or local receipts. Pausing that selection
+    must still let readers verify a prior local result without enabling either judge."""
     import semantic_policy
     primary, errors = semantic_policy.semantic_config(cfg, key_present=True)
     if errors:
         return [], errors
-    block = cfg.get("semantic") if isinstance(cfg, dict) else None
-    if isinstance(block, dict) and ("judge" in block or "mode" in block):
+    block = cfg.get("semantic", {})
+    paused = block.get("mode") == "off"
+    if "judge" in block or ("mode" in block and not paused):
         return [primary], []
+    if paused:
+        # Reconstruct the actual automatic policy, including its candidate
+        # fingerprint. Pinning judge=local would identify a different candidate.
+        cfg = {**cfg, "semantic": {k: v for k, v in block.items() if k != "mode"}}
     local_policy, local_errors = semantic_policy.semantic_config(cfg, key_present=False)
     if local_errors or local_policy["judge"] == primary["judge"]:
         return [primary], []
+    if paused:
+        for key in ("mode", "project_ids", "daily_request_budget"):
+            local_policy[key] = primary[key]
     return [primary, local_policy], []
 
 

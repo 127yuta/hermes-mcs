@@ -2,6 +2,7 @@
 import functools
 import json
 import sys
+import time
 from contextlib import closing
 from types import SimpleNamespace
 
@@ -343,6 +344,68 @@ def test_same_content_reextraction_keeps_overview_and_source_pass(world, monkeyp
         assert overview['identity']['audit_key'] == summary['identity']['audit_key'] == meta['quality_audit_key']
         snapshot, _, pending = context._pending(db.db, 1, config, route=route)
         assert not any(pending.values()) and snapshot['unfinished'] is False
+
+
+def test_pausing_automatic_local_judging_keeps_only_the_verified_overview(world, monkeypatch):
+    _, path, config = world
+    monkeypatch.setattr(semantic_jev, 'api_key', lambda *a, **kw: None)
+    # The helper builds the keyed policy. For legacy facts, a pinned local
+    # judge produces exactly the automatic keyless assessment.
+    local = {**config, 'semantic': {'judge': 'local'}}
+    automatic, errors = semantic_policy.semantic_config(config, key_present=False)
+    assert not errors and automatic['judge'] == 'local'
+    assert state._quality_assessment(automatic) == state._quality_assessment_for_config(local)
+    paused = {**config, 'semantic': {'mode': 'off'}}
+    with closing(Ledger(str(path))) as db:
+        _complete_context(db, local)
+        # Supply the display fields omitted by the scheduling fixture.
+        doc, meta = state._shown(db.db, 1)
+        with db.db:
+            state._replace(db, state.KIND, 1,
+                           {**doc, 'facts_sig': state._facts_sig(doc['facts']), 'as_of': time.time()},
+                           {**meta, 'workday_id': 'synthetic'})
+        rows = _quality_rows(db)
+        monkeypatch.setattr(semantic_jev, 'api_key', lambda *a, **kw: pytest.fail('credential probe'))
+
+        def coverage(cfg):
+            snapshot = context._snapshot(db.db, 1, cfg, hydrate=False, route=_route(cfg))
+            return context._inference_coverage(db.db, 1, cfg, snapshot)
+
+        for cfg in (config, paused):
+            checked = coverage(cfg)
+            assert checked['summary'] == {'current': True, 'published': True}
+            assert checked['sources']['audited'] == 1
+            assert context.context_view_input(db.db, 1, cfg=cfg) is not None
+        for block in ({'mode': 'off', 'judge': 'jev'}, {'mode': 'assist', 'project_ids': [1]},
+                      {'mode': 'off', 'match_threshold': 0.93}, {'mode': 'off', 'judge': 'invalid'}):
+            changed = {**config, 'semantic': block}
+            assert not coverage(changed)['summary']['current']
+            assert context.context_view_input(db.db, 1, cfg=changed) is None
+        with monkeypatch.context() as patch:
+            patch.setattr(quality_identity, 'QA_VERSION', quality_identity.QA_VERSION + 1)
+            assert not coverage(paused)['summary']['current']
+        assert _quality_rows(db) == rows
+        with db.db:
+            db.db.execute("UPDATE artifacts SET content='{}' WHERE kind=?", (state.QUALITY_PASS,))
+        assert not coverage(paused)['summary']['current']
+
+
+def test_paused_shadow_receipts_reconstruct_the_automatic_candidate_without_enabling_a_judge():
+    block = {'fact_source': 'shadow'}
+    automatic, errors = semantic_policy.semantic_config({'semantic': block}, key_present=False)
+    assert not errors
+    paused = {'semantic': {**block, 'mode': 'off'}}
+    policies, errors = state._receipt_policies(paused)
+    assert not errors and [policy['judge'] for policy in policies] == ['jev', 'local']
+    primary, local = policies
+    assert state._quality_assessment(local) == state._quality_assessment(automatic)
+    assert all(not semantic_policy.judge_available(policy, True) for policy in policies)
+    assert local['project_ids'] == primary['project_ids'] and local['daily_request_budget'] == 0
+    pinned, errors = state._receipt_policies({'semantic': {**paused['semantic'], 'judge': 'local'}})
+    assert not errors and len(pinned) == 1
+    assert state._quality_assessment(pinned[0]) != state._quality_assessment(automatic)
+    invalid, errors = state._receipt_policies({'semantic': {'mode': 'off', 'fact_source': 'canonical'}})
+    assert errors and not invalid
 
 
 def test_local_judge_source_pass_descriptor_reconstructs(world):
