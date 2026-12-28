@@ -102,6 +102,12 @@ def test_plan_is_machine_readable_and_notes_installer_capability(conf, capsys):
     assert any("yomitoku" in note for note in report["notes"])
 
 
+def test_config_only_change_reports_saved_once(conf, capsys):
+    assert settings_cli.apply_settings(_args(set=["notify_max_age_h=24"])) == 0
+    assert json.loads(conf.read_text())["notify_max_age_h"] == 24
+    assert capsys.readouterr().out.count("設定を保存しました。") == 1
+
+
 def test_set_accepts_json_and_preserves_null_removal_semantics(conf):
     args = _args(set=["notify.card_thread=false", "notify_max_age_h=24"])
     assert settings_cli.apply_settings(args) == 0
