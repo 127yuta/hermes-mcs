@@ -193,7 +193,7 @@ function installDictionaryFields(data) {
 // One form per purpose keeps the approval local to the changes shown.
 // The version is bound to this login and the full saved config by the server.
 function installSettingsPanel(current, shortcuts) {
-  const {user, actor, csrf} = hc;
+  const {user, actor, csrf, login} = hc;
   const box = el("section", null, "install-settings", {hidden: true, "aria-label": "導入・運用"});
   const notice = el("p", "", "state-note", {role: "status", tabIndex: -1});
   const navigation = el("nav", null, "install-nav", {"aria-label": "運用設定の項目"});
@@ -208,7 +208,7 @@ function installSettingsPanel(current, shortcuts) {
     el("span", "テナント種別　薬局"), el("span", "操作する管理者　" + user.name),
     el("span", "このMacの事業所・種別・共有MCSアカウントは登録後に変更できません。", "hc-quiet"));
   box.append(fixed, notice, frame);
-  const sameLogin = () => !revoked && user === hc.user && actor === hc.actor && csrf === hc.csrf &&
+  const sameLogin = () => !revoked && user === hc.user && login === hc.login && actor === hc.actor && csrf === hc.csrf &&
     actor === user.staff_id && officeAdminOpsAvailable();
   const allowed = () => current() && sameLogin();
   const affectsAccess = changes => Object.hasOwn(changes, "stamps.enabled") || Object.hasOwn(changes, "periodic_summary.enabled");
@@ -256,19 +256,26 @@ function installSettingsPanel(current, shortcuts) {
   function failure(error) {
     return [401, 403].includes(error?.status) || ["forbidden", "error_401", "error_403"].includes(error?.message);
   }
+  async function recheckAction(button, action, editor = null) {
+    const finish = document.activeElement === button && watchActionFocus(button, {reading: true});
+    try {return await action();}
+    finally {
+      if (finish && finish() && allowed() && !box.hidden && (!editor || active === editor.id)) {
+        const target = editor && editors.get(editor.id) === editor ? editor.feedback : notice;
+        if ((target.firstChild || target.textContent) && target.querySelector("button") !== button) {
+          target.focus({preventScroll: true});
+          target.scrollIntoView({block: "nearest", inline: "nearest"});
+        }
+      }
+    }
+  }
   function message(text, action, name = "設定を更新") {
     notice.replaceChildren(...(text ? [text] : []));
     if (!action) return;
     const button = el("button", name, "text-button", {type: "button"});
     button.onclick = async () => {
       if (notice.querySelector("button") !== button || !valid()) return;
-      const finish = document.activeElement === button && watchActionFocus(button, {reading: true});
-      try {return await action();}
-      finally {
-        if (finish && finish() && !box.hidden && allowed() && notice.firstChild && notice.querySelector("button") !== button) {
-          notice.focus({preventScroll: true});
-        }
-      }
+      return recheckAction(button, action);
     };
     notice.append(button);
   }
@@ -357,23 +364,52 @@ function installSettingsPanel(current, shortcuts) {
     editor.feedback.textContent = text;
     const retry = el("button", label, "button", {type: "button", onclick: () => {
       if (pending || loading || editors.get(editor.id) !== editor) return;
-      return load(after);
+      return recheckAction(retry, () => load(after), editor);
     }});
     editor.feedback.append(retry);
     if (active !== editor.id) message(editor.section.title + "の保存を確認してください。", () => activate(editor.id), "入力に戻る");
+  }
+  function suspendAccess(changes) {
+    if (Object.hasOwn(changes, "stamps.enabled")) {
+      hc.stamps = null;
+      syncStampControls(document);
+    }
+    if (Object.hasOwn(changes, "periodic_summary.enabled")) hcNav.syncSummaryAvailability(null);
+  }
+  function awaitAccess(changes) {
+    const switches = pendingInstallAccess() || new Map();
+    for (const key of ["stamps.enabled", "periodic_summary.enabled"]) {
+      if (Object.hasOwn(changes, key)) switches.set(key, changes[key]);
+    }
+    installAccessChanges.set(user, {login, switches});
+    suspendAccess(changes);
+  }
+  async function resumeAccess(data) {
+    const waiting = pendingInstallAccess();
+    if (!waiting?.size || !valid()) return;
+    const matches = {};
+    for (const [key, expected] of waiting) {
+      if (data.sections.some(section => section.fields.some(field => field.key === key && field.value === expected))) {
+        matches[key] = expected;
+      }
+    }
+    if (affectsAccess(matches)) await savedMessage("現在の設定を確認しました。", matches);
+    if (valid() && waiting.size) {
+      message("変更の反映を待っています。再送せず、時間をおいて再確認してください。", () => load(), "保存状態を確認");
+    }
   }
   async function savedMessage(note, changes) {
     if (!sameLogin()) return;
     const stamps = Object.hasOwn(changes, "stamps.enabled");
     const summaries = Object.hasOwn(changes, "periodic_summary.enabled");
     if (!stamps && !summaries) return message(note);
-    // A matching settings file confirms the write, not the privileges of
-    // this login. Never leave the old send buttons active on a failed read.
-    if (stamps) {
-      hc.stamps = null;
-      syncStampControls(document);
+    // A matching settings file confirms the write, not this login's privileges.
+    const waiting = pendingInstallAccess();
+    if (waiting) {
+      for (const [key, value] of waiting) if (changes[key] === value) waiting.delete(key);
+      if (!waiting.size) installAccessChanges.delete(user);
     }
-    if (summaries) hcNav.syncSummaryAvailability(null);
+    suspendAccess(changes);
     const saved = snapshot;
     const check = async () => {
       if (!sameLogin() || saved !== snapshot) return;
@@ -408,6 +444,7 @@ function installSettingsPanel(current, shortcuts) {
       if (!after) {
         const result = update(data);
         shownRevision = started;
+        if (pendingInstallAccess()?.size) return Promise.resolve(result).then(() => resumeAccess(data));
         return result;
       }
       const {editor, applied} = after;
@@ -597,7 +634,7 @@ function installSettingsPanel(current, shortcuts) {
       const retry = el("button", "保存状態を確認", "button", {type: "button"});
       feedback.textContent = "保存結果を確認できません。再送せず、保存状態を確認してください。";
       feedback.append(retry);
-      retry.onclick = async () => {
+      retry.onclick = () => recheckAction(retry, async () => {
         if (!valid() || pending || loading || editors.get(id) !== editor) return;
         if (!receipt) return load({editor, changes, applied: false});
         pending = editor;
@@ -606,13 +643,14 @@ function installSettingsPanel(current, shortcuts) {
           feedback.textContent = "保存結果を確認しています…";
           await settle(await readOpsReceipt(receipt, denied), receipt);
         } finally {pending = null; refreshOperators();}
-      };
+      }, editor);
     }
     async function settle(result, receipt) {
       if (!mayFollow()) {denied(); return;}
       if (!current() && result.outcome !== "applied") return;
       if (result.outcome === "rejected") {rejected(result.error); return;}
       if (result.outcome !== "applied") {recheck(receipt); return;}
+      if (affectsAccess(changes)) awaitAccess(changes);
       if (current()) {
         form.removeAttribute("aria-busy");
         feedback.textContent = "受付記録を確認しました。保存した設定を確認しています…";
@@ -655,7 +693,7 @@ function installSettingsPanel(current, shortcuts) {
     const returning = box.hidden;
     box.hidden = false;
     if (!valid()) return;
-    if (returning && shortcuts.stampPending?.()) rosterRevision++;
+    if (returning && (shortcuts.stampPending?.() || pendingInstallAccess()?.size)) rosterRevision++;
     if (!snapshot) return load();
     if (shownRevision !== rosterRevision) return refreshOperators();
     toolbar.hidden = false;

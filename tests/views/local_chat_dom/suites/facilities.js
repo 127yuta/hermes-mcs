@@ -612,7 +612,11 @@ async function checkInstallSettings() {
     await held.onsubmit({preventDefault() {}});
     assert.equal(posts.length, 1, "an applied receipt with the old value must not permit a duplicate write");
     team = true;
-    await button(held, "保存状態を確認").onclick(); await settle();
+    const verifySaved = button(held, "保存状態を確認");
+    verifySaved.focus();
+    await verifySaved.onclick(); await settle();
+    assert.match(content(document.activeElement), /今回の変更は保存しました/);
+    assert.equal(document.activeElement.getAttribute("role"), "status");
     assert.equal(run("changedEditors").has(held), false);
     assert.deepEqual(reads.at(-1), {});
     assert.match(content(panel()), /今回の変更は保存しました/);
@@ -734,7 +738,11 @@ async function checkInstallSettings() {
     await uncertain.onsubmit({preventDefault() {}});
     assert.equal(posts.length, 3, "do not resubmit a change whose result is still unknown");
     team = false; version = "e".repeat(64);
-    await button(uncertain, "保存状態を確認").onclick(); await settle();
+    const verifyUnknown = button(uncertain, "保存状態を確認");
+    verifyUnknown.focus();
+    await verifyUnknown.onclick(); await settle();
+    assert.match(content(document.activeElement), /依頼した内容と一致/);
+    assert.equal(document.activeElement.getAttribute("role"), "status");
     assert.match(content(panel()), /依頼した内容と一致/);
     assert.equal(posts.length, 3);
 
@@ -878,6 +886,45 @@ async function checkInstallSettings() {
       assert.equal(summaryButton(), periodic);
     }
     assert.equal(receiptReads, 2);
+    // If the file is still old at receipt time, leaving must not strand
+    // a permission. Neither a previous session read nor a menu change is
+    // confirmation. Only the original login follows the pending switch.
+    for (const key of ["stamps.enabled", "periodic_summary.enabled"]) {
+      stamps = periodic = true;
+      hc.stamps = true;
+      run("hcNav.syncSummaryAvailability(true)");
+      const count = posts.length, prior = sessionReads;
+      await run("showOfficeSettings()");
+      await open().onclick(); await select(key === "stamps.enabled" ? "stamps" : "periodic");
+      edit(field(key), false);
+      const writing = submit(field(key));
+      await settle();
+      run("hcTurn()");
+      await finish(); await writing; await settle();
+      const permission = () => key === "stamps.enabled" ? hc.stamps : hc.summary;
+      assert.equal(permission(), null);
+      assert.equal(sessionReads, prior);
+      await run("checkResidentSession({fresh:true})");
+      assert.equal(permission(), null, "a session seeing the old file must not restore access");
+      const owner = hc.user;
+      hc.user = {...owner};
+      await run("showOfficeSettings()");
+      await open().onclick(); await settle();
+      assert.equal(sessionReads, prior + 1, "a different login cannot resume the check");
+      hc.user = owner;
+      if (key === "stamps.enabled") stamps = false;
+      else periodic = false;
+      version = (stamps ? "8" : "9").repeat(64);
+      await run("showOfficeSettings()");
+      await open().onclick(); await settle();
+      assert.equal(sessionReads, prior + 2);
+      assert.equal(posts.length, count + 1);
+      assert.equal(permission(), key === "stamps.enabled" ? "sending_disabled" : false);
+      assert.equal(summaryButton(), periodic);
+      assert.equal(run("pendingInstallAccess()"), undefined);
+    }
+    assert.equal(receiptReads, 4);
+    periodic = true;
     await run("showOfficeSettings()");
     await open().onclick(); await select("periodic");
     edit(field("periodic_summary.enabled"), false);
@@ -887,7 +934,7 @@ async function checkInstallSettings() {
     run("hcTurn()");
     hc.user = {...user};
     await finish(); await oldLogin; await settle();
-    assert.equal(receiptReads, 2, "a replacement login cannot follow the previous receipt");
+    assert.equal(receiptReads, 4, "a replacement login cannot follow the previous receipt");
     assert.equal(sessionReads, previousChecks);
     hc.user = user;
     sandbox.api = api;

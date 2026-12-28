@@ -72,7 +72,15 @@ let checkingSession = null, sessionRevision = 0, sessionUnreachable = false;
 // Keep only the comparison fields for this login. A background session read
 // between the receipt and publication must not restore the old send buttons.
 const stampOperatorChanges = new WeakMap();
+// An applied receipt can precede publication of the new configuration.
+// Keep only the two requested switches for this login, never a form or token.
+const installAccessChanges = new WeakMap();
+function pendingInstallAccess() {
+  const entry = installAccessChanges.get(hc.user);
+  return entry?.login === hc.login ? entry?.switches : undefined;
+}
 function sessionStampPermission(value) {
+  if (pendingInstallAccess()?.has("stamps.enabled")) return null;
   const change = stampOperatorChanges.get(hc.user);
   return value === true && change && !change.allowed && change.staff_id === hc.user.staff_id ? null : value;
 }
@@ -121,7 +129,9 @@ async function checkResidentSession({fresh = false} = {}) {
         hc.stamps = stamps;
         syncStampControls(document);
       }
-      if (typeof session.summary === "boolean") hcNav.syncSummaryAvailability(session.summary);
+      if (typeof session.summary === "boolean") {
+        hcNav.syncSummaryAvailability(pendingInstallAccess()?.has("periodic_summary.enabled") ? null : session.summary);
+      }
       return true;
     } catch (error) {
       // A temporary failure cannot establish that a session ended: no reply, a proxy's 502/504, or the
