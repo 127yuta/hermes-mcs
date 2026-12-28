@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
+import collection_diagnostics
 import cross_lists
 import ledger
 import mcs_account
@@ -66,8 +67,84 @@ def test_fixed_account_failure_blocks_all_stages_and_failed_run_flush(fixed, cas
     reason = "account_mismatch" if case == "mismatch" else "account_unverified"
     assert result["collection_skipped"] == error.value.kind == reason
     run_check._fail_run(store, args, result, 1, "failed", error.value, reason, 300, "run_failed")
+    assert result["stop"] == {"stage": "account", "category": "login"}
     assert seen == ([] if case in ("missing", "corrupt", "changed") else ["profile"])
     assert "private synthetic detail" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("phase", ["first", "expired_first", "stage", "run"])
+@pytest.mark.parametrize("kind,status,category", [
+    ("network_error", None, "network"), ("http_error", 429, "rate_limit"),
+    ("http_error", 503, "server"), ("bootstrap_error", None, "browser"),
+    ("forbidden", 403, "permission"), ("deadline_exceeded", None, "deadline"),
+])
+def test_required_account_failure_preserves_the_cause_and_stops_before_delivery(
+        fixed, monkeypatch, phase, kind, status, category):
+    calls = []
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("unexpected side effect")
+
+    def get(path, *, extend_session):
+        assert path == "/users/self" and not extend_session
+        calls.append("profile")
+        if phase != "first" and "login" not in calls:
+            if phase == "expired_first":
+                raise mcs_contract.SessionExpired()
+            return {"id": 42, "last_name": "synthetic"}
+        raise mcs_contract.MCSError(kind, "private synthetic detail", status, retryable=True)
+
+    def stage():
+        calls.append("stage")
+        raise mcs_contract.SessionExpired()
+
+    adapter = mcs_adapter.MCSAdapter(worker=forbidden)
+    monkeypatch.setattr(adapter, "_get", get)  # exercise the real self_profile wrapper
+    monkeypatch.setattr(adapter, "auto_login", lambda **kw: calls.append("login") or "ok")
+    store = SimpleNamespace(db=SimpleNamespace(in_transaction=False), outbox_add=forbidden,
+                            finish_run=lambda *args: calls.append("finished"))
+    for name in ("_drain_human_commands", "_drain_tick_commands", "_run_stage", "_flush_notifications"):
+        monkeypatch.setattr(run_check, name, forbidden)
+    monkeypatch.setattr(session_recovery, "queue_run_alert", forbidden)
+    monkeypatch.setattr(run_check, "_record_failure", lambda ledger, result, status, run, cfg, code: (status, code))
+    result = {"errors": [], "run_id": 1}
+    args = SimpleNamespace(no_notify=False)
+    if phase in ("stage", "run"):
+        assert run_check._collection_account_ok(adapter, fixed, result)
+    if phase == "run":
+        error = mcs_contract.SessionExpired()
+    else:
+        with pytest.raises(mcs_contract.MCSError) as caught:
+            if phase == "stage":
+                session_recovery.with_relogin(adapter, store, result, "history_jobs", stage)
+            else:
+                run_check._collect_or_drain(adapter, store, args, fixed, result, 300, 1, False, None)
+        error = caught.value
+        assert (error.kind, error.status, error.retryable) == (kind, status, True)
+    assert run_check._acquisition_failure(adapter, store, args, result, 1, fixed, 300, error) == ("failed", 1)
+    code = f"{kind}(status={status})" if status else kind
+    assert result["errors"] == [code]
+    assert collection_diagnostics.login_codes(result["errors"]) == frozenset()
+    assert result["stop"] == {"stage": "account", "category": category}
+    assert result["tenant_session_verified"] is False and result["collection_account_check"] == "unverified"
+    assert calls == (["profile"] + (["stage"] if phase == "stage" else [])
+                     + ([] if phase == "first" else ["login", "profile"]) + ["finished"])
+    if phase != "first":
+        assert len(result["relogin_attempts"]) == 1
+        assert result["relogin_attempts"][0]["state"] == "failed"
+        assert result["relogin_attempts"][0]["detail"] == code
+    assert "private synthetic detail" not in json.dumps(result)
+
+
+def test_optional_and_cached_checks_keep_their_unknown_verdict(fixed, tmp_path):
+    def profile(**kwargs):
+        raise mcs_contract.MCSError("network_error")
+
+    adapter = SimpleNamespace(self_profile=profile)
+    assert mcs_account.session_account_ok(adapter, fixed) is None
+    assert mcs_account.tenant_session_check(adapter, fixed, root=str(tmp_path), cached_only=True) == "unverified"
+    with pytest.raises(mcs_contract.MCSError, match="network_error"):
+        mcs_account.tenant_session_check(adapter, fixed, root=str(tmp_path))
 
 
 @pytest.mark.parametrize("after", [42, 77, None, "expired", "removed"])

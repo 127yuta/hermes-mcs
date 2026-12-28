@@ -30,9 +30,9 @@ Exit codes:
   1 = run failed (bootstrap/network/schema-level failure)
   2 = session expired mid-run — stages attempt one auto_login at the
       failure point and retry; exit 2 means the run still aborted
-      (relogin failed or the session re-died). The notice carries the
-      outcome: 'session_recovered' on success, 'session_expired' with
-      auto_login=<state> on failure -> human re-login
+      (relogin failed or the session re-died). A fixed installation
+      withholds notices until the shared account is proven. A transport
+      failure during that proof is reported as a failed run (exit 1).
   3 = run entry refused (writer contention, source/update fence,
       or entry deadline)
 
@@ -1250,12 +1250,8 @@ def _open_run(args, deadline, lock_fd):
     return adapter, evidence, watchdog_armed, ledger, db_baseline
 
 
-def _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
-                      seed_on, notify_max_age_s):
-    """Hold a fixed tenant's entire tick until its account is proven.
-
-    Legacy mismatches still drain commands under the separate stamp proof.
-    """
+def _check_collection_session(adapter, ledger, cfg, result):
+    """Check once, including the single replacement session if the first one expired."""
     try:
         verified = _collection_account_ok(adapter, cfg, result)
     except SessionExpired as exc:
@@ -1264,11 +1260,24 @@ def _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
         if state != "ok":
             raise SessionExpired(f"auto_login={state}") from exc
         verified = True
+    if not verified and result.get("tenant_session_verified") is False:
+        raise MCSError("account_mismatch" if result.get("account_mismatch") else "account_unverified")
+    return verified
+
+
+def _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
+                      seed_on, notify_max_age_s):
+    """Hold a fixed tenant's entire tick until its account is proven.
+
+    Legacy mismatches still drain commands under the separate stamp proof.
+    """
+    try:
+        verified = _check_collection_session(adapter, ledger, cfg, result)
+    except MCSError as error:
+        collection_diagnostics.mark_stage(error, "account")
+        result["collection_skipped"] = error.kind
+        raise
     if not verified:
-        if result.get("tenant_session_verified") is False:
-            reason = "account_mismatch" if result.get("account_mismatch") else "account_unverified"
-            result["collection_skipped"] = reason
-            raise MCSError(reason)
         result["collection_skipped"] = "account_mismatch"
         _drain_human_commands(adapter, ledger, cfg, result, deadline)
         return
@@ -1420,6 +1429,31 @@ def _record_failure(ledger, result, status, run_id, cfg, code, *, crash=None):
     return code
 
 
+def _acquisition_failure(adapter, ledger, args, result, run_id, cfg, deadline, error):
+    """Recovery at the run boundary can itself fail while proving the new account."""
+    if isinstance(error, SessionExpired):
+        detail = describe_error(error)
+        recovered = False
+        try:
+            # Wrapped stages already spent their attempt. The same run-wide cap
+            # also applies to a session that expired outside those stages.
+            if "auto_login=" not in detail:
+                state = session_recovery.attempt_relogin(adapter, ledger, result, "run", error)
+                detail = f"{detail} auto_login={state}"
+                recovered = state == "ok"
+                if state in ("account_mismatch", "account_unverified"):
+                    collection_diagnostics.mark_stage(error, "account")
+        except MCSError as check_error:
+            error = check_error
+        else:
+            _fail_run(ledger, args, result, run_id, "session_expired", error, detail, deadline,
+                      alert=None if recovered else "session")
+            return _record_failure(ledger, result, "session_expired", run_id, cfg, 2)
+    _fail_run(ledger, args, result, run_id, "failed", error, describe_error(error), deadline,
+              alert="run_failed")
+    return _record_failure(ledger, result, "failed", run_id, cfg, 1)
+
+
 def _main() -> int:
     args = _parse_args()
 
@@ -1545,31 +1579,10 @@ def _main() -> int:
         result["ok"] = False
         _print_result(result)
         return 1
-    except SessionExpired as e:
-        if _report_open_transaction(ledger, result):
-            return 1
-        detail = describe_error(e)
-        recovered = False
-        if "auto_login=" not in detail:
-            # an expiry escaping an unwrapped path still earns one
-            # recovery attempt before a manual-login alert goes out;
-            # the wrapped stages already tried (their detail carries
-            # 'auto_login=<state>'), so don't double-attempt them.
-            # session_recovery.attempt_relogin enforces the run budget, so a capped run
-            # gets 'auto_login=budget_exhausted' with no adapter call.
-            state = session_recovery.attempt_relogin(adapter, ledger, result, "run", e)
-            detail = f"{detail} auto_login={state}"
-            recovered = state == "ok"
-        _fail_run(ledger, args, result, run_id, "session_expired",
-                  e, detail, deadline,
-                  alert=None if recovered else "session")
-        return _record_failure(ledger, result, "session_expired", run_id, cfg, 2)
     except MCSError as e:
         if _report_open_transaction(ledger, result):
             return 1
-        _fail_run(ledger, args, result, run_id, "failed", e, describe_error(e),
-                  deadline, alert="run_failed")
-        return _record_failure(ledger, result, "failed", run_id, cfg, 1)
+        return _acquisition_failure(adapter, ledger, args, result, run_id, cfg, deadline, e)
     except Exception as e:
         if _report_open_transaction(ledger, result):
             return 1

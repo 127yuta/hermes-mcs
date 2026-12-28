@@ -112,6 +112,56 @@ def test_fixed_import_rejects_a_different_account_before_resuming(imported, caps
         assert store.db.execute("SELECT COUNT(*) FROM notify_outbox").fetchone()[0] == 0
 
 
+@pytest.mark.parametrize("phase", ["first", "list_relogin", "history_relogin"])
+def test_fixed_import_keeps_the_proof_failure_status_and_stops(imported, capsys, phase):
+    import mcs_tenant
+
+    db, monkeypatch = imported
+    cfg = {"mcs_login_id": "synthetic", "mcs_account_user_id": 42}
+    (db.parent.parent / "config.json").write_text(json.dumps(cfg))
+    monkeypatch.setattr(mcs_tenant, "binding_required", lambda root: True)
+    monkeypatch.setattr(mcs_tenant, "validate_config", lambda root, config: None)
+    calls = []
+
+    class Adapter(_Adapter):
+        def self_profile(self):
+            calls.append("profile")
+            if phase == "first" or "login" in calls:
+                raise mcs_contract.MCSError("http_error", "private synthetic detail", status=503)
+            return {"sender_id": 42}
+
+        def list_projects(self):
+            calls.append("list")
+            if phase == "list_relogin":
+                raise mcs_contract.SessionExpired()
+            second = _patient()
+            second.project_id = 8
+            return [_patient(), second]
+
+        def auto_login(self, **kwargs):
+            calls.append("login")
+            return "ok"
+
+        def fetch_history(self, *args, **kwargs):
+            calls.append("history")
+            return mcs_contract.MessageBatch([], pages=0, reached=False, error=mcs_contract.SessionExpired())
+
+    monkeypatch.setattr(init_data, "MCSAdapter", lambda **kw: Adapter())
+    assert init_data.main() == 1
+    expected = ["profile"]
+    if phase != "first":
+        expected.extend(["list"] + (["history"] if phase == "history_relogin" else []) + ["login", "profile"])
+    assert calls == expected
+    result = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    if phase == "history_relogin":
+        assert result["errors"] == ["history 7: http_error(status=503)"]
+        assert result["messages_new"] == 0
+    else:
+        assert result == {"ok": False, "error": "http_error(status=503)"}
+    with closing(Ledger(str(db))) as store:
+        assert store.db.execute("SELECT COUNT(*) FROM notify_outbox").fetchone()[0] == 0
+
+
 def test_first_collection_after_init_data_announces_only_posts_after_the_import(imported, capsys):
     db, monkeypatch = imported
     assert init_data.main() == 0

@@ -71,13 +71,14 @@ def session_account_ok(adapter, cfg, *, required=False, cached_only=False) -> bo
     True when the direct /users/self id matches (or an older installation is unbound),
     False on a proven mismatch or a conflicted binding, None when the
     account cannot be proven either way (endpoint failure or no direct
-    id — writes fail their own proof in that state)."""
+    id — writes fail their own proof in that state). Required live checks
+    propagate structured acquisition failures to the run's diagnostics."""
     user_id, status = resolve_account(cfg)
     if status == "alias_conflict":
         return False
     if user_id is None:
         return None if required else True
-    from mcs_contract import SessionExpired
+    from mcs_contract import MCSError, SessionExpired
     from self_identity import normalize_sender_id
     try:
         profile = adapter.self_profile(cached_only=True) if cached_only else adapter.self_profile()
@@ -85,6 +86,19 @@ def session_account_ok(adapter, cfg, *, required=False, cached_only=False) -> bo
         if required and not cached_only:
             raise  # the caller owns the bounded relogin
         return None
+    except MCSError as error:
+        if not required or cached_only:
+            return None
+        # self_profile wraps transport failures as an optional profile lookup.
+        # Here the lookup is mandatory. Keep the cause's code without its request details.
+        if error.kind == "self_profile_unavailable" and isinstance(error.__cause__, MCSError):
+            error = error.__cause__
+        kind = error.kind
+        if kind == "self_profile_unavailable":
+            if type(error.status) is not int or not 400 <= error.status <= 599:
+                return None
+            kind = "http_error"
+        raise MCSError(kind, status=error.status, retryable=error.retryable) from None
     except Exception:
         return None
     direct = normalize_sender_id(profile.get("sender_id")) if isinstance(profile, dict) else None

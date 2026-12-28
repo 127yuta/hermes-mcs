@@ -4,7 +4,7 @@ import time
 
 import collection_diagnostics
 import health_report
-from mcs_contract import SessionExpired, describe_error
+from mcs_contract import MCSError, SessionExpired, acquisition_code, describe_error
 from mcs_util import CHROME_BIN, CHROME_PROFILE
 from stats_math import finite_number
 
@@ -62,9 +62,10 @@ def check_tenant_session(adapter, cfg, result, *, root):
     try:
         state = mcs_account.tenant_session_check(
             adapter, cfg, root=root, was_required="tenant_session_verified" in result)
-    except SessionExpired:
+    except Exception as error:
         result["tenant_session_verified"] = False
         result["collection_account_check"] = "unverified"
+        collection_diagnostics.mark_stage(error, "account")
         raise
     if state != "legacy":
         result["tenant_session_verified"] = state == "matched"
@@ -129,6 +130,10 @@ def attempt_relogin(adapter, ledger, result, where: str,
             proof = check_tenant_session(adapter, cfg, result, root=mcs_util.HOME)
         except SessionExpired:
             proof = "unverified"  # no second login inside the same attempt
+        except MCSError as error:
+            attempt["state"] = "failed"
+            attempt["detail"] = acquisition_code(error)
+            raise
         if proof == "unverified":
             attempt["state"] = "account_unverified"
             return "account_unverified"
@@ -259,7 +264,10 @@ def _with_relogin(adapter, ledger, result, where: str, fn, *args,
             # reports 'auto_login=budget_exhausted'
             raise
         if state != "ok":
-            raise SessionExpired(f"auto_login={state}") from e
+            failure = SessionExpired(f"auto_login={state}")
+            if state in ("account_unverified", "account_mismatch"):
+                collection_diagnostics.mark_stage(failure, "account")
+            raise failure from e
         # these stages re-walk everything, so the replay re-records them;
         # drop the aborted attempt's walk records and messages, then put
         # back what the replay cannot observe again. Job drains are

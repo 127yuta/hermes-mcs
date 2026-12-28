@@ -44,6 +44,17 @@ def test_unbound_stamps_enabled_is_an_error():
     assert any("mcs_account_user_id" in e for e in errors)
 
 
+def test_unbound_warning_distinguishes_fixed_and_legacy_collection():
+    errors, warnings = mcs_config.validate_config(_cfg())
+    assert not errors
+    warning, = (w for w in warnings if w.startswith("mcs_account_user_id:"))
+    assert "事業所を固定した端末では登録が済むまで収集できません" in warning
+    assert "固定前の端末では未登録でも収集できます" in warning
+    assert "スタンプ送信" in warning and "登録が必要" in warning
+    assert "~/.local/bin/mcs setup browser" in warning and "薬局の共有MCSアカウント" in warning
+    assert "収集を止めません" not in warning
+
+
 def test_bound_stamps_enabled_validates():
     errors, _w = mcs_config.validate_config(
         _cfg(mcs_account_user_id=5, stamps={"enabled": True, "operator": "slack:T1:U1"}))
