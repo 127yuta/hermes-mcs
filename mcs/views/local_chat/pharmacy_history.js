@@ -180,23 +180,7 @@ function rxSummary(rx) {
   if (ixItems.length || changeItems.length || blocked.length) {
     const ixBox = el("div", null, "rx-history-instructions");
     if (ixItems.length) {
-      const kindNames = {
-        schedule: "服用スケジュール", packing: "一包化・別包・包外", processing: "加工",
-        mixing: "混合", topical_mix: "外用混合", powder_liquid_mix: "散剤・液剤混合",
-        injection: "注射", injection_mix: "混注", continuous_infusion: "持続注射", narcotic_pca: "麻薬PCA",
-      };
-      const ul = el("ul", null, "rx-ix-summary-list", ...ixItems.map(item => {
-        const label = kindNames[item.kind] || item.kind;
-        const v = item.value || {};
-        const detail = [
-          item.status !== "confirmed" && item.status,
-          v.pattern, v.method,
-          v.rate?.amount && `${v.rate.amount}${v.rate.numerator_unit}/${v.rate.time_unit}`,
-          v.basal_rate?.amount && `基礎 ${v.basal_rate.amount}${v.basal_rate.numerator_unit}/${v.basal_rate.time_unit}`,
-          v.confirmation?.status && (v.confirmation.status === "confirmed" ? "薬剤師確認済み" : "薬剤師未確認（要確認）"),
-        ].filter(Boolean).join("・");
-        return el("li", `${label}${detail ? "：" + detail : ""}`);
-      }));
+      const ul = el("ul", null, "rx-ix-summary-list", ...ixItems.map(item => el("li", rxInstructionSummary(item))));
       ixBox.append(el("h4", "追加指示"), ul);
     }
     if (changeItems.length || blocked.length) {

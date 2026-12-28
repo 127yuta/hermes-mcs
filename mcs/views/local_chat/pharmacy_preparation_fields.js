@@ -3,7 +3,8 @@
 // The quantity contract is shared by schedules and preparation instructions.
 // Keep numbers as exact strings. A fixed dimension is shown in the label and
 // is emitted only with an explicitly entered amount.
-function rxPreparationFields({area, kind, value, scope, selected, startsOn, endsOn, warn, patterns, weekdays, confirm}) {
+function rxPreparationFields({area, kind, value, scope, selected, originalTargets, isOriginal,
+  startsOn, endsOn, warn, patterns, weekdays, confirm}) {
   const units = "錠 カプセル 包 枚 個 本 袋 mg g μg mL 単位";
   const basis = {product: "製剤量", ingredient: "原薬量", potency: "力価"};
   const meaning = {single: "1回量", day: "1日量", total: "全量", preparation: "1調製分", container: "1容器分"};
@@ -104,6 +105,18 @@ function rxPreparationFields({area, kind, value, scope, selected, startsOn, ends
   };
   let update = () => {};
   const common = (title, prefix) => section(area, title, prefix, value);
+  const checkInjectionRoute = (main, out) => {
+    main.required(out, "route", "投与経路");
+    // A previously inconsistent route must remain editable. Validate all current targets on apply.
+    if (checking) return;
+    for (const {rp, number} of selected()) {
+      const line = rp.values();
+      if (line.line_kind !== "injection") reject(number + "行目は注射ではありません。対象に注射の薬を選んでください。", scope);
+      if (line.route && line.route !== out.route) {
+        reject(number + "行目の処方と追加指示の投与経路が異なります。原本を確認してください。", main.inputs.route);
+      }
+    }
+  };
   function injection() {
     const main = common("投与方法", "ix_inj_");
     main.pick("route", "投与経路", RX_ROUTES);
@@ -129,7 +142,7 @@ function rxPreparationFields({area, kind, value, scope, selected, startsOn, ends
     use.text("note", "補足", 200);
     return () => {
       const out = {...main.read(), ...use.read()};
-      main.required(out, "route", "投与経路");
+      checkInjectionRoute(main, out);
       main.required(out, "technique", "手技");
       optional(out, "dispensed_units", supply, {count: "交付数", unit: "交付単位"});
       optional(out, "interval", interval, {pattern: "投与の間隔"});
@@ -279,13 +292,19 @@ function rxPreparationFields({area, kind, value, scope, selected, startsOn, ends
       }
       if (mixing && !value.components && !rows.some(r => Object.keys(cache.get(r.number).read()).length)) return out;
       out.components = [];
+      let omitted;
       for (const row of rows) {
         const group = cache.get(row.number), current = group.read();
         if (out.diluent?.line_no === row.number) {
           if (Object.keys(current).length) reject("希釈液の処方行は成分と重複して登録できません。", extras.inputs.line_no);
           continue;
         }
-        if (!Object.keys(current).length && value.components?.length && !value.components.some(c => c.line_no === row.number) && scope.value !== "line") continue;
+        // Old grouped instructions can omit a component. Never extend that omission to a newly selected drug.
+        if (!Object.keys(current).length && value.components?.length && scope.value !== "line" &&
+            !value.components.some(c => c.line_no === row.number) && (checking || originalTargets.includes(row.number))) {
+          omitted ||= group;
+          continue;
+        }
         if (injection) {
           group.required(current, "role", "各薬の役割");
           if (!current.withdraw_volume && !current.ingredient_amount) reject("採取量か成分量を入力してください。", group.inputs.withdraw_volume);
@@ -300,6 +319,9 @@ function rxPreparationFields({area, kind, value, scope, selected, startsOn, ends
         }
         out.components.push({line_no: row.number, ...current});
       }
+      if (!checking && omitted && kind === "powder_liquid_mix" && !isOriginal(out)) {
+        reject("指示を変更する場合は、対象の薬ごとに製剤量か原薬量・力価を入力してください。", omitted.inputs.product_quantity);
+      }
       if (!out.components.length || out.prep_mode === "admixture" && out.components.length < 2 ||
           out.prep_mode === "single_fill" && out.components.length !== 1) {
         reject("混注は2薬以上、単独充填は1薬を選んでください。", main.inputs.prep_mode);
@@ -310,7 +332,7 @@ function rxPreparationFields({area, kind, value, scope, selected, startsOn, ends
     };
   }
 
-  const kit = {area, value, kind, section, common, optional, reject, startsOn, endsOn, patterns, weekdays,
+  const kit = {area, value, kind, section, common, optional, reject, checkInjectionRoute, startsOn, endsOn, patterns, weekdays,
     confirm: initial => confirm(initial, () => checking), selected};
   const read = kind === "injection" ? injection() :
     ["mixing", "injection_mix", "topical_mix", "powder_liquid_mix"].includes(kind) ? mixture() :
@@ -329,21 +351,12 @@ function rxPreparationFields({area, kind, value, scope, selected, startsOn, ends
   return {update, supported, read() {
     if (!supported) {warn(unavailable); return null;}
     try {
-      const targets = selected();
       if (kind === "schedule" && !["line", "rp", "prescription"].includes(scope.value) ||
           ["processing", "packing"].includes(kind) && scope.value === "mix" ||
           kind === "injection" && !["line", "rp"].includes(scope.value) ||
           ["continuous_infusion", "narcotic_pca", "injection_mix", "topical_mix", "powder_liquid_mix"].includes(kind) &&
             !["line", "rp", "mix"].includes(scope.value)) reject("この指示に対応する対象範囲を選んでください。", scope);
-      const out = read();
-      if (kind === "injection") {
-        for (const {rp} of targets) {
-          const line = rp.values();
-          if (line.line_kind !== "injection") reject("対象の剤形を確認し、注射の薬を選んでください。", scope);
-          if (out.route && line.route && line.route !== out.route) reject("処方行と追加指示の投与経路が異なります。原本を確認してください。", scope);
-        }
-      }
-      return out;
+      return read();
     } catch (error) {
       if (error !== omit) throw error;
       return null;

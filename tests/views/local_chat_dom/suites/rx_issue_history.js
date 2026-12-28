@@ -12,6 +12,21 @@ async function checkIssueHistory() {
   const h = rxWorkspaceHarness();
   try {
     const day = h.run("dayLabel");
+    const rate = {amount: "0.25", numerator_unit: "mg", per_kg: true, time_unit: "hour"};
+    const summary = h.run("rxSummary")(rxPreviousRecord({instructions: [
+      {kind: "continuous_infusion", status: "confirmed", value: {rate}},
+      {kind: "narcotic_pca", status: "confirmed", value: {basal_rate: {...rate, time_unit: "minute"}}},
+      {kind: "continuous_infusion", status: "confirmed", value: {rate: {...rate, per_kg: false}}},
+      {kind: "processing", status: "confirmed", value: {method: "crush", confirmation: {status: "confirmed"}}},
+      {kind: "packing", status: "unknown", value: {}},
+    ]}));
+    const entries = summary.querySelector(".rx-ix-summary-list").children.map(content);
+    assert.match(entries[0], /^持続注射.*0\.25mg\/kg\/時間/);
+    assert.match(entries[1], /^麻薬PCA.*基礎 0\.25mg\/kg\/分.*未確認/);
+    assert.match(entries[2], /^持続注射.*0\.25mg\/時間/);
+    assert.match(entries[3], /　粉砕　薬剤師確認済み/);
+    assert.match(entries[4], /不明（要確認）/);
+    assert.doesNotMatch(entries.join(" "), /crush|unknown|hour|minute/);
     const read = async fields => {
       const row = rxPreviousRecord({received_at: "2026-12-19T10:00", issued_on: issued, ...fields});
       h.answers["hc/pharmacy/prescriptions"] = {items: [row], previous: [], more: false};

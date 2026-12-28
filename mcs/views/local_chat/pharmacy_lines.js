@@ -17,6 +17,111 @@ const RX_TIMINGS = {morning: "朝", noon: "昼", evening: "夕", bedtime: "眠�
 const rxTimings = timings => Object.keys(RX_TIMINGS).filter(key => timings?.includes(key)).map(key => RX_TIMINGS[key]).join("・");
 // The lists of pharmacy_rp.py (the routes owner-decided, #1097): codes are stored, names are shown.
 const RX_ROUTES = {subcutaneous: "皮下", intravenous: "静脈", intramuscular: "筋肉", continuous_sc: "持続皮下", central_venous: "中心静脈", peripheral_iv_drip: "点滴静注（末梢）", continuous_iv: "持続静注", epidural: "硬膜外", other: "その他"};
+
+// The editor and history must show the same route, quantities and time basis.
+function rxInstructionRateLabel(rate) {
+  const timeUnits = {hour: "時間", day: "日", minute: "分"};
+  return `${rate.amount}${rate.numerator_unit}${rate.per_kg ? "/kg" : ""}/${timeUnits[rate.time_unit] || rate.time_unit}`;
+}
+
+const RX_IX_KINDS = {
+  schedule: "服用スケジュール",
+  packing: "一包化・別包・包外（詳細）",
+  processing: "加工（粉砕・半割・脱カプセル・簡易懸濁）",
+  mixing: "混合（詳細）",
+  topical_mix: "外用混合（軟膏・基剤・部位）",
+  powder_liquid_mix: "散剤・液剤混合（賦形剤・分包）",
+  injection: "注射（経路・手技・濃度・間隔）",
+  injection_mix: "混注（調製・希釈液・総液量）",
+  continuous_infusion: "持続注射（流量・濃度・適用日時）",
+  narcotic_pca: "麻薬PCA（基礎流量・ボーラス・交付形態）",
+};
+const RX_IX_STATES = {
+  confirmed: "確定指示",
+  unknown: "不明（要確認）",
+  not_applicable: "該当なし",
+  omitted: "記載なし",
+  none: "指示なし",
+  conflict: "矛盾あり（要確認）",
+};
+const RX_IX_CONFIRM_STATES = {
+  unconfirmed: "未確認",
+  confirmed: "薬剤師確認済み",
+  contraindicated: "不可（実施不可）",
+  unknown: "不明",
+};
+const RX_IX_SCHED_PATTERNS = {
+  daily: "毎日", every_other_day: "隔日", weekdays: "曜日指定", specific_dates: "指定日",
+  cycle: "服用・休薬周期", alternating: "交互投与", titration: "漸増・漸減", prn_conditional: "条件付き頓用",
+};
+const RX_IX_WEEKDAYS = {mon: "月", tue: "火", wed: "水", thu: "木", fri: "金", sat: "土", sun: "日"};
+const RX_IX_PROC_METHODS = {crush: "粉砕", divide: "半割", decapsulate: "脱カプセル", suspend: "簡易懸濁"};
+const RX_IX_PROC_ROUTES = {oral: "経口", enteral_tube: "経管（胃ろう・経鼻）", other: "その他"};
+const RX_IX_CONT_ROUTES = {
+  continuous_sc: "持続皮下", continuous_iv: "持続静注", central_venous: "中心静脈",
+  epidural: "硬膜外", peripheral_iv_drip: "末梢点滴", other: "その他",
+};
+
+const rxInstructionDose = q => [
+  ({single: "1回", day: "1日", total: "全量", preparation: "1調製", container: "1容器"})[q.meaning],
+  ({product: "製剤量", ingredient: "原薬量", potency: "力価"})[q.basis], q.amount + q.unit,
+].filter(Boolean).join(" ");
+function rxInstructionSummary(item) {
+  const kind = RX_IX_KINDS[item.kind] || item.kind;
+  const parts = [kind];
+  if (item.status !== "confirmed") {
+    parts.push(RX_IX_STATES[item.status] || item.status);
+    if (item._needsReconfirm) parts.push("前回Do再確認要");
+    return parts.join("　");
+  }
+  const v = item.value || {};
+  if (item.kind === "schedule") {
+    parts.push(RX_IX_SCHED_PATTERNS[v.pattern] || v.pattern);
+    if (v.weekdays?.length) parts.push(v.weekdays.map(d => RX_IX_WEEKDAYS[d] || d).join("・"));
+    if (v.on_days && v.off_days) parts.push(`${v.on_days}日服用/${v.off_days}日休薬`);
+    if (v.condition) parts.push(v.condition);
+    if (v.dates?.length) parts.push(v.dates.length < 4 ? v.dates.join("・") : v.dates.length + "日指定");
+    if (v.steps?.length) parts.push(`${v.steps.length}段階`);
+  } else if (item.kind === "packing") {
+    parts.push(({one_pack: "一包化", separate: "別包", excluded: "包外"})[v.method] || v.method);
+    if (v.group_label) parts.push(v.group_label);
+  } else if (item.kind === "processing") {
+    parts.push(RX_IX_PROC_METHODS[v.method] || v.method);
+    if (v.route) parts.push(RX_IX_PROC_ROUTES[v.route] || v.route);
+    parts.push(RX_IX_CONFIRM_STATES[v.confirmation?.status || "unconfirmed"]);
+  } else if (item.kind === "continuous_infusion") {
+    if (v.route) parts.push(RX_IX_CONT_ROUTES[v.route] || v.route);
+    if (v.rate?.amount) parts.push(rxInstructionRateLabel(v.rate));
+    if (v.applied_at) parts.push(v.applied_at.replace("T", " "));
+  } else if (item.kind === "narcotic_pca") {
+    if (v.route) parts.push(RX_IX_CONT_ROUTES[v.route] || v.route);
+    if (v.basal_rate?.amount) parts.push("基礎 " + rxInstructionRateLabel(v.basal_rate));
+    if (v.pca_status === "enabled" && v.bolus?.amount) parts.push(`PCA ${v.bolus.amount}${v.bolus.unit}（${v.lockout_minutes || "?"}分）`);
+    parts.push(RX_IX_CONFIRM_STATES[v.confirmation?.status || "unconfirmed"]);
+  } else if (item.kind === "injection") {
+    if (v.route) parts.push(RX_ROUTES[v.route] || v.route);
+    if (v.technique) parts.push(({single: "単回", intermittent: "間欠", drip: "点滴", continuous: "持続", self_injection: "自己注射"})[v.technique]);
+    if (v.dispensed_units) parts.push(`交付${v.dispensed_units.count}${v.dispensed_units.unit}`);
+    if (v.dose) parts.push(`${v.dose.meaning === "day" ? "1日" : "1回"}${v.dose.amount}${v.dose.unit}`);
+  } else if (item.kind === "injection_mix") {
+    if (v.prep_mode) parts.push(({admixture: "混注", reconstitute_partial: "溶解後一部使用", dilute_add: "希釈液追加",
+      dilute_to_volume: "指定の全量に希釈", single_fill: "単独充填", at_use: "用時調製"})[v.prep_mode]);
+    if (v.bags) parts.push(`調製${v.bags}個`);
+    if (v.total_volume?.amount) parts.push("仕上がり " + rxInstructionDose(v.total_volume));
+  } else if (item.kind === "topical_mix") {
+    if (v.base?.name) parts.push(`基剤 ${v.base.name}`);
+    if (v.site?.location) parts.push(`部位 ${v.site.location}`);
+  } else if (item.kind === "powder_liquid_mix") {
+    if (v.dosage_form) parts.push(({powder: "散剤", granule: "顆粒", dry_syrup: "ドライシロップ", liquid: "液剤"})[v.dosage_form]);
+    if (v.packets?.count) parts.push(`${v.packets.count}包`);
+  } else if (item.kind === "mixing") {
+    if (v.ratio_text) parts.push(v.ratio_text);
+  }
+  if (item.timings?.length) parts.push(item.timings.map(t => RX_TIMINGS[t] || t).join("・"));
+  if (item._needsReconfirm) parts.push("前回Do再確認要");
+  return parts.filter(Boolean).join("　");
+}
+
 const RX_PACK_EXCLUSIONS = {moisture: "吸湿", light: "遮光", size: "大きさ", shape: "形", physician: "医師の指示",
   preference: "本人や家族の希望", prn: "頓用", other: "その他"};
 const RX_PREP_KINDS = {one_pack: "一包化", crush: "粉砕", separate: "別包"};

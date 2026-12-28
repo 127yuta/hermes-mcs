@@ -1,7 +1,7 @@
 "use strict";
 
 // Continuous and PCA doses share the rate and concentration formats, not their units or safety gates.
-function rxInfusionFields({area, value, kind, section, common, optional, reject, confirm}) {
+function rxInfusionFields({area, value, kind, section, common, optional, reject, checkInjectionRoute, confirm}) {
   const pca = kind === "narcotic_pca", baseKey = pca ? "basal_rate" : "rate";
   const drug = {mg: "mg", "μg": "μg", g: "g", "単位": "単位"};
   const time = {hour: "時間", day: "日", minute: "分"};
@@ -31,7 +31,7 @@ function rxInfusionFields({area, value, kind, section, common, optional, reject,
       if (r.per_kg !== undefined) r.per_kg = r.per_kg === "true";
       if (r.weight_kg && !r.per_kg) reject("体重を使う指示か原本を確認してください。", rate.inputs.per_kg);
     } else if (!pca) reject("流量を入力してください。", rate.inputs.amount);
-    main.required(out, "route", "投与経路");
+    checkInjectionRoute(main, out);
     optional(out, "concentration", concentration, {numerator_amount: "成分量", numerator_unit: "成分量の単位", denominator_amount: "液量"});
     if (out.concentration) out.concentration.denominator_unit = "mL";
     return out;

@@ -196,45 +196,6 @@ function rxPrepEditor(grid, unmark) {
   }
   grid.openPrep = open;
   (() => {
-    const RX_IX_KINDS = {
-      schedule: "服用スケジュール",
-      packing: "一包化・別包・包外（詳細）",
-      processing: "加工（粉砕・半割・脱カプセル・簡易懸濁）",
-      mixing: "混合（詳細）",
-      topical_mix: "外用混合（軟膏・基剤・部位）",
-      powder_liquid_mix: "散剤・液剤混合（賦形剤・分包）",
-      injection: "注射（経路・手技・濃度・間隔）",
-      injection_mix: "混注（調製・希釈液・総液量）",
-      continuous_infusion: "持続注射（流量・濃度・適用日時）",
-      narcotic_pca: "麻薬PCA（基礎流量・ボーラス・交付形態）",
-    };
-    const RX_IX_STATES = {
-      confirmed: "確定指示",
-      unknown: "不明（要確認）",
-      not_applicable: "該当なし",
-      omitted: "記載なし",
-      none: "指示なし",
-      conflict: "矛盾あり（要確認）",
-    };
-    const RX_IX_CONFIRM_STATES = {
-      unconfirmed: "未確認",
-      confirmed: "薬剤師確認済み",
-      contraindicated: "不可（実施不可）",
-      unknown: "不明",
-    };
-    const RX_IX_SCHED_PATTERNS = {
-      daily: "毎日", every_other_day: "隔日", weekdays: "曜日指定", specific_dates: "指定日",
-      cycle: "服用・休薬周期", alternating: "交互投与", titration: "漸増・漸減", prn_conditional: "条件付き頓用",
-    };
-    const RX_IX_WEEKDAYS = {mon: "月", tue: "火", wed: "水", thu: "木", fri: "金", sat: "土", sun: "日"};
-    const RX_IX_PROC_METHODS = {crush: "粉砕", divide: "半割", decapsulate: "脱カプセル", suspend: "簡易懸濁"};
-    const RX_IX_PROC_ROUTES = {oral: "経口", enteral_tube: "経管（胃ろう・経鼻）", other: "その他"};
-    const RX_IX_CONT_ROUTES = {
-      continuous_sc: "持続皮下", continuous_iv: "持続静注", central_venous: "中心静脈",
-      epidural: "硬膜外", peripheral_iv_drip: "末梢点滴", other: "その他",
-    };
-    const RX_IX_TIME_UNITS = {hour: "時間", day: "日", minute: "分"};
-    const rateLabel = rate => `${rate.amount}${rate.numerator_unit}${rate.per_kg ? "/kg" : ""}/${RX_IX_TIME_UNITS[rate.time_unit] || rate.time_unit}`;
     const ixChip = (text, tone = "muted") => el("span", text, `chip chip-${tone}`);
     const actorInfo = () => grid.actorInfo?.() || {actor: null, isPharmacist: false};
     const rxIsPharmacist = () => Boolean(actorInfo().isPharmacist);
@@ -247,62 +208,6 @@ function rxPrepEditor(grid, unmark) {
       }
       return false;
     };
-    const rxIxSummaryText = item => {
-      const kind = RX_IX_KINDS[item.kind] || item.kind;
-      const parts = [kind];
-      if (item.status !== "confirmed") {
-        parts.push(RX_IX_STATES[item.status] || item.status);
-        if (item._needsReconfirm) parts.push("前回Do再確認要");
-        return parts.join("　");
-      }
-      const v = item.value || {};
-      if (item.kind === "schedule") {
-        parts.push(RX_IX_SCHED_PATTERNS[v.pattern] || v.pattern);
-        if (v.weekdays?.length) parts.push(v.weekdays.map(d => RX_IX_WEEKDAYS[d] || d).join("・"));
-        if (v.on_days && v.off_days) parts.push(`${v.on_days}日服用/${v.off_days}日休薬`);
-        if (v.condition) parts.push(v.condition);
-        if (v.dates?.length) parts.push(v.dates.length < 4 ? v.dates.join("・") : v.dates.length + "日指定");
-        if (v.steps?.length) parts.push(`${v.steps.length}段階`);
-      } else if (item.kind === "packing") {
-        parts.push(({one_pack: "一包化", separate: "別包", excluded: "包外"})[v.method] || v.method);
-        if (v.group_label) parts.push(v.group_label);
-      } else if (item.kind === "processing") {
-        parts.push(RX_IX_PROC_METHODS[v.method] || v.method);
-        if (v.route) parts.push(RX_IX_PROC_ROUTES[v.route] || v.route);
-        parts.push(RX_IX_CONFIRM_STATES[v.confirmation?.status || "unconfirmed"]);
-      } else if (item.kind === "continuous_infusion") {
-        if (v.route) parts.push(RX_IX_CONT_ROUTES[v.route] || v.route);
-        if (v.rate?.amount) parts.push(rateLabel(v.rate));
-        if (v.applied_at) parts.push(v.applied_at.replace("T", " "));
-      } else if (item.kind === "narcotic_pca") {
-        if (v.route) parts.push(RX_IX_CONT_ROUTES[v.route] || v.route);
-        if (v.basal_rate?.amount) parts.push("基礎 " + rateLabel(v.basal_rate));
-        if (v.pca_status === "enabled" && v.bolus?.amount) parts.push(`PCA ${v.bolus.amount}${v.bolus.unit}（${v.lockout_minutes || "?"}分）`);
-        parts.push(RX_IX_CONFIRM_STATES[v.confirmation?.status || "unconfirmed"]);
-      } else if (item.kind === "injection") {
-        if (v.route) parts.push(RX_ROUTES[v.route] || v.route);
-        if (v.technique) parts.push(({single: "単回", intermittent: "間欠", drip: "点滴", continuous: "持続", self_injection: "自己注射"})[v.technique]);
-        if (v.dispensed_units) parts.push(`交付${v.dispensed_units.count}${v.dispensed_units.unit}`);
-        if (v.dose) parts.push(`${v.dose.meaning === "day" ? "1日" : "1回"}${v.dose.amount}${v.dose.unit}`);
-      } else if (item.kind === "injection_mix") {
-        if (v.prep_mode) parts.push(({admixture: "混注", reconstitute_partial: "溶解後一部使用", dilute_add: "希釈液追加",
-          dilute_to_volume: "指定の全量に希釈", single_fill: "単独充填", at_use: "用時調製"})[v.prep_mode]);
-        if (v.bags) parts.push(`調製${v.bags}個`);
-        if (v.total_volume?.amount) parts.push(`総量${v.total_volume.amount}${v.total_volume.unit}`);
-      } else if (item.kind === "topical_mix") {
-        if (v.base?.name) parts.push(`基剤 ${v.base.name}`);
-        if (v.site?.location) parts.push(`部位 ${v.site.location}`);
-      } else if (item.kind === "powder_liquid_mix") {
-        if (v.dosage_form) parts.push(({powder: "散剤", granule: "顆粒", dry_syrup: "ドライシロップ", liquid: "液剤"})[v.dosage_form]);
-        if (v.packets?.count) parts.push(`${v.packets.count}包`);
-      } else if (item.kind === "mixing") {
-        if (v.ratio_text) parts.push(v.ratio_text);
-      }
-      if (item.timings?.length) parts.push(item.timings.map(t => RX_TIMINGS[t] || t).join("・"));
-      if (item._needsReconfirm) parts.push("前回Do再確認要");
-      return parts.filter(Boolean).join("　");
-    };
-
     const box = el("section", null, "rx-instructions-box", {"aria-label": "複雑な調製・投与指示"});
   const bar = el("div", null, "rx-instructions-bar");
   const list = el("div", null, "rx-instructions-list", {"aria-live": "polite"});
@@ -374,15 +279,25 @@ function rxPrepEditor(grid, unmark) {
   });
   const identity = row => {
     const {drug_name, drug_code, code_system, dosage} = rxDrugValues(row);
-    const {route, line_kind, administration} = grid.rpOf(row).values();
-    return {key: row.dataset.key, drug_name, drug_code, code_system, dosage, route, line_kind, administration};
+    const {route, line_kind, administration, timings, per_day, interval_days} = grid.rpOf(row).values();
+    return {key: row.dataset.key, drug_name, drug_code, code_system, dosage, route, line_kind, administration, timings, per_day, interval_days};
   };
-  const binding = (item, rows) => targetRows(item, rows).map(identity).sort((a,b) => a.key.localeCompare(b.key));
+  // The displayed group number can be reused, and two groups can trade drugs
+  // without changing the union of all selected rows. Compare each group separately.
+  const groupState = (group, rows) => ({
+    number: group.group_no, kind: group.kind, timings: [...(group.timings || [])].sort(),
+    keys: rows.filter(row => group.keys.includes(row.dataset.key)).map(row => row.dataset.key).sort(),
+  });
+  const binding = (item, rows) => ({
+    drugs: targetRows(item, rows).map(identity).sort((a, b) => a.key.localeCompare(b.key)),
+    groups: item._scope === "group" ? grid.prep.groups.filter(g => item._numbers.includes(g.group_no)).map(g => groupState(g, rows)) : [],
+    mixes: item._scope === "mix" ? item._numbers.map(n => rows.filter(r => r.line.mix_no === n).map(r => r.dataset.key)) : [],
+  });
   const remember = (item, rows) => {
     item._binding = binding(item, rows);
     item._order = rows.map(r => r.dataset.key);
   };
-  const changedTarget = (item, rows) => !item._binding?.length || !rxEqual(item._binding, binding(item, rows)) ||
+  const changedTarget = (item, rows) => !item._binding?.drugs.length || !rxEqual(item._binding, binding(item, rows)) ||
     item._missingTarget || (item._scope === "mix" || item._scope === "group") && resolveTargets(item).length !== item._numbers.length;
   const currentValue = (item, rows) => {
     if (!item.value) return;
@@ -485,7 +400,14 @@ function rxPrepEditor(grid, unmark) {
       if (item.starts_on) out.starts_on = item.starts_on;
       if (item.ends_on) out.ends_on = item.ends_on;
       if (item.timings?.length) out.timings = [...item.timings];
-      if (item.status === "confirmed" && item.value) out.value = currentValue(item, rows);
+      if (item.status === "confirmed" && item.value) {
+        out.value = currentValue(item, rows);
+        // Validation stops submission. A draft/preview must not show the previous
+        // pharmacist as having checked a replacement drug in the meantime.
+        if (out.value.confirmation?.confirmed_by && changedTarget(item, rows)) {
+          out.value.confirmation = {status: "unconfirmed"};
+        }
+      }
       collected.push(out);
     }
     return collected;
@@ -501,10 +423,12 @@ function rxPrepEditor(grid, unmark) {
     const hints = sections.filter(k => !grid.instructions.some(i => i.kind === k)).map(k => (RX_IX_KINDS[k] || k).split("（")[0]);
     triggerHint.textContent = hints.length ? `確認候補: ${hints.join("・")}` : "";
     triggerHint.hidden = !hints.length;
-    const nodes = [];
+    const nodes = [], rows = namedRows();
     grid.instructions.forEach((item, index) => {
-      const needs = rxIxNeedsConfirm(item);
-      const btn = el("button", rxIxSummaryText(item) + "　" + targetRows(item, namedRows()).length + "薬", "chip rx-ix-chip" + (needs ? " chip-warn" : " chip-info"), {
+      const stale = changedTarget(item, rows);
+      const needs = stale || rxIxNeedsConfirm(item);
+      const label = stale ? RX_IX_KINDS[item.kind] + "　対象を再確認" : rxInstructionSummary(item) + "　" + targetRows(item, rows).length + "薬";
+      const btn = el("button", label, "chip rx-ix-chip" + (needs ? " chip-warn" : " chip-info"), {
         type: "button",
         onclick: () => open(item.kind, null, item),
       });
@@ -517,25 +441,45 @@ function rxPrepEditor(grid, unmark) {
 
   grid.instructionReviewFields = () => {
     const rows = namedRows();
-    const dose = q => [
-      ({single: "1回", day: "1日", total: "全量", preparation: "1調製", container: "1容器"})[q.meaning],
-      ({product: "製剤量", ingredient: "原薬量", potency: "力価"})[q.basis], q.amount + q.unit,
-    ].filter(Boolean).join(" ");
     return grid.instructions.map((item, i) => {
-      const summary = [rxIxSummaryText(item)];
+      if (changedTarget(item, rows)) return [`追加指示${i + 1}`, "薬や服用時点が変わりました。対象を再確認してください。"];
+      const summary = [rxInstructionSummary(item)];
       const v = currentValue(item, rows);
-      if (v?.quantity) summary.push(dose(v.quantity));
+      if (item.starts_on) summary.push("適用開始 " + item.starts_on);
+      if (item.ends_on) summary.push("適用終了 " + item.ends_on);
+      if (v?.quantity) summary.push(rxInstructionDose(v.quantity));
+      if (v?.finish_quantity) summary.push("仕上がり " + rxInstructionDose(v.finish_quantity));
+      if (v?.total_volume && item.kind !== "injection_mix") summary.push("液量 " + rxInstructionDose(v.total_volume));
+      if (v?.total_drug) summary.push("薬量 " + rxInstructionDose(v.total_drug));
+      if (v?.containers) summary.push("容器数 " + v.containers.count);
+      if (v?.containers?.per_container) summary.push("容器ごとの量 " + rxInstructionDose(v.containers.per_container));
+      if (v?.packets?.per_packet) summary.push("1包の量 " + rxInstructionDose(v.packets.per_packet));
+      const modes = {added: "指定量を加える", q_s_to_total: "指定の全量にする"};
+      for (const [label, addition] of [["希釈液", v?.diluent], ["基剤", v?.base], ["賦形剤", v?.excipient]]) {
+        if (!addition) continue;
+        const amount = addition.volume || addition.quantity;
+        summary.push([label, addition.name, modes[addition.mode], amount && rxInstructionDose(amount)].filter(Boolean).join(" "));
+      }
+      if (v?.dates?.length > 3) summary.push(v.dates.join("・"));
       for (const [index, step] of (v?.steps || []).entries()) {
-        if (step.quantity) summary.push(`第${index + 1}段階 ${dose(step.quantity)}`);
+        const times = step.timings?.map(key => RX_TIMINGS[key] || key).join("・");
+        summary.push([`第${index + 1}段階`, step.starts_on && "開始 " + step.starts_on, step.ends_on && "終了 " + step.ends_on,
+          step.days && step.days + "日間", times, step.per_day && "1日" + step.per_day + "回", step.quantity && rxInstructionDose(step.quantity)]
+          .filter(Boolean).join(" "));
       }
       for (const row of targetRows(item, rows)) {
         const c = v?.components?.find(part => part.line_no === rows.indexOf(row) + 1);
         const details = [row.inputs.drug_name.value];
         if (c) {
           for (const q of [c.withdraw_volume, c.ingredient_amount, c.quantity, c.product_quantity, c.ingredient_quantity]) {
-            if (q) details.push(dose(q));
+            if (q) details.push(rxInstructionDose(q));
           }
-          if (c.ratio) details.push("比率 " + c.ratio);
+          if (c.order) details.push("配合順 " + c.order);
+          if (c.ratio) {
+            const basis = {mass: "質量", volume: "体積", equal: "等量", other: "その他"}[c.ratio_basis] || "基準の記載なし";
+            details.push(`比率（${basis}） ${c.ratio}`);
+          }
+          if (c.separate_pack) details.push("別包");
         }
         summary.push(details.join(" "));
       }
@@ -549,7 +493,7 @@ function rxPrepEditor(grid, unmark) {
     }
     grid.instructions.forEach((item, index) => {
       if (changedTarget(item, namedRows()) || !Object.hasOwn(RX_IX_KINDS, item.kind) || !Object.hasOwn(RX_IX_STATES, item.status)) {
-        issue(itemButtons.get(index + 1) || addButton, "対象の薬や分量が変わったか、この指示を読み取れません。原本に戻すか、指示を外して入力し直してください。",
+        issue(itemButtons.get(index + 1) || addButton, "対象の薬や分量が変わったか、服用時点や指示の内容を確認できません。原本に戻すか、指示を外して入力し直してください。",
           `追加指示${index + 1}　`, () => open(item.kind, null, item));
       } else if (item._needsReconfirm) {
         const target = itemButtons.get(index + 1) || addButton;
@@ -566,7 +510,8 @@ function rxPrepEditor(grid, unmark) {
       const hints = {
         rate: "流量の数値・単位と総量・時間の整合を確認してください。",
         concentration: "濃度と総薬量・総液量の整合を確認してください。",
-        confirmed_by: "薬剤師の確認と根拠情報（版・確認日）を入力してください。",
+        confirmed_by: "確認する薬剤師が操作し、根拠資料の版と確認日を入力してください。",
+        reconfirm: "対象の薬が変わっています。「未確認」で一度保存してから、今回の薬剤師確認を入力してください。",
         delivery_form: "麻薬PCAの交付形態と安全確認チェックを確認してください。",
         targets: "対象の薬品・剤を確認してください。",
         components: "各薬の配合量・単位・役割を原本と照合してください。",
@@ -613,9 +558,10 @@ function rxPrepEditor(grid, unmark) {
     const kindSelect = rxSelect("ix_kind", RX_IX_KINDS, existing?.kind || initialKind);
     const statusSelect = rxSelect("ix_status", {"": "状態を選択", ...RX_IX_STATES}, existing?._needsReconfirm ? "" : existing?.status);
     const openingRows = rows.map(identity);
+    const openingGroups = grid.prep.groups.map(group => groupState(group, rows));
     const blocked = existing && (changedTarget(existing, rows) || !Object.hasOwn(RX_IX_KINDS, existing.kind) ||
       !Object.hasOwn(RX_IX_STATES, existing.status));
-    const targetWarning = "対象の薬か分量が変わったか、未対応の指示です。原本に戻すか、指示を外して入力し直してください。";
+    const targetWarning = "対象の薬・分量・服用時点が変わったか、未対応の指示です。原本に戻すか、指示を外して入力し直してください。";
     const scopeSelect = rxSelect("ix_scope", {
       prescription: "処方全体", rp: "剤を指定", line: "薬品行を一括指定",
       ...(grid.prep.groups.length ? {group: "調剤グループ"} : {}),
@@ -690,6 +636,12 @@ function rxPrepEditor(grid, unmark) {
       return {key, input};
     });
     let collectValue = () => null;
+    const selectedTimings = () => timings.filter(t => t.input.checked).map(t => t.key).sort();
+    const matchesExisting = (value, next, nextTimings) =>
+      existing && existing.kind === kindSelect.value && existing.status === statusSelect.value &&
+      (existing.starts_on || "") === startsOn.value && (existing.ends_on || "") === endsOn.value &&
+      rxEqual(existing.timings || [], nextTimings) && rxEqual(currentValue(existing, rows) || null, value) &&
+      rxEqual(resolveTargets(existing), resolveTargets(next)) && rxEqual(existing._binding, binding(next, rows));
 
     const txt = (label, name, value = "", attrs = {}) => {
       const input = el("input", null, "", {type: "text", name, value: value == null ? "" : String(value), autocomplete: "off", ...attrs});
@@ -751,6 +703,8 @@ function rxPrepEditor(grid, unmark) {
           `根拠　${source.kind === "prescription" ? "前の処方" : "調剤記録"}（第${source.version}版）。今回の原本と照合してください。` :
           "原本に記載された量・単位だけを入力してください。処方行の分量からは換算しません。", "hc-quiet"));
         const controls = rxPreparationFields({area, kind, value, scope: scopeSelect, selected, startsOn, endsOn, warn,
+          isOriginal: candidate => matchesExisting(candidate, selectedTargets(), selectedTimings()),
+          originalTargets: existing?.kind === kind && !existing._needsReconfirm ? targetRows(existing, rows).map(r => rows.indexOf(r) + 1) : [],
           patterns: RX_IX_SCHED_PATTERNS, weekdays: RX_IX_WEEKDAYS, confirm: buildConfirmBlock});
         details.set(kind, {area, ...controls});
       }
@@ -780,29 +734,33 @@ function rxPrepEditor(grid, unmark) {
     };
     const apply = () => {
       error.textContent = "";
-      if (blocked || !rxEqual(openingRows, namedRows().map(identity))) return warn(targetWarning, scopeSelect);
+      if (blocked || !rxEqual(openingRows, namedRows().map(identity)) || (existing && changedTarget(existing, rows))) {
+        return warn(targetWarning, scopeSelect);
+      }
       if (existing && details.get(existing.kind)?.supported === false) return warn("元の指示をすべて表示できません。「やめる」で戻り、原本を確認してください。");
       if (!statusSelect.value) return warn("原本を確認して指示の状態を選んでください。", statusSelect);
       const next = selectedTargets();
+      if (next._scope === "group" && !rxEqual(openingGroups, grid.prep.groups.map(g => groupState(g, rows)))) {
+        return warn("グループの薬か服用時点が変わりました。「やめる」で戻り、対象を確認してください。", scopeSelect);
+      }
       if (["group", "mix"].includes(next._scope) && resolveTargets(next).length !== next._numbers.length) {
         return warn("対象のグループか混合を先に確認してください。", scopeSelect);
       }
       if (!targetRows(next, rows).length) {
         return warn("対象を1つ以上選んでください。", targetChecks[0]?.input || scopeSelect);
       }
+      if (startsOn.validity?.badInput) return warn("適用開始日を最後まで入力してください。", startsOn);
+      if (endsOn.validity?.badInput) return warn("適用終了日を最後まで入力してください。", endsOn);
       if (startsOn.value && endsOn.value && startsOn.value > endsOn.value) {
         return warn("終了日には開始日以降の日付を入力してください。", endsOn);
       }
       const value = statusSelect.value === "confirmed" ? collectValue() : null;
       if (statusSelect.value === "confirmed" && !value) return;
-      const nextTimings = timings.filter(t => t.input.checked).map(t => t.key).sort();
+      const nextTimings = selectedTimings();
       if (value?.product_digest && !rxEqual(binding(next, rows), existing?._binding)) {
         return warn("製品の確認情報があるため、対象を変える場合は元の指示を外して新しく入力してください。", scopeSelect);
       }
-      const unchanged = existing && existing.kind === kindSelect.value && existing.status === statusSelect.value &&
-        (existing.starts_on || "") === startsOn.value && (existing.ends_on || "") === endsOn.value &&
-        rxEqual(existing.timings || [], nextTimings) && rxEqual(currentValue(existing, rows) || null, value) &&
-        rxEqual(resolveTargets(existing), resolveTargets(selectedTargets()));
+      const unchanged = matchesExisting(value, next, nextTimings);
       const confirmation = detailArea.querySelector('[name="ix_confirm_status"]');
       if (!unchanged && confirmation && !confirmation.value) return warn("指示を変更したため、薬剤師の確認状態を選び直してください。", confirmation);
       const entry = existing || {};

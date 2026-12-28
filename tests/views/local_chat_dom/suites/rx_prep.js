@@ -133,6 +133,13 @@ async function checkPrepUndoAndSupplement() {
   } finally {h.restore();}
 }
 
+function sampleInjection(route, rp_no, code) {
+  return rxElectronicLine("合成注射薬" + code.slice(-1), {
+    rp_no, form: "5", drug_code: code, amount: "8", unit: "管", route,
+    administration: "合成指示", entry: {name: "合成注射用法", code: "3071000000000011", per_day: 1},
+  });
+}
+
 async function checkComplexInstructionsUIAndDownstream() {
   // X03-X15 frontend UI: progressive disclosure, leading-zero rate, pharmacist confirmation,
   // 前回Do mandatory reconfirmation, instruction_comparison diff, and downstream views.
@@ -148,7 +155,8 @@ async function checkComplexInstructionsUIAndDownstream() {
     assert.equal(grid.instructionPanel.dataset.complexOpen, "false", "simple oral rx hides complex details by default");
 
     // 2. X11 continuous_infusion: preserves leading zero "0.05", rejects ".05".
-    grid.openInstruction("continuous_infusion", grid.rows()[0], null);
+    grid.load([simple.lines[0], sampleInjection("continuous_sc", 2, "610000001")]);
+    grid.openInstruction("continuous_infusion", grid.rows()[1], null);
     const ed = grid.instructionPanel.querySelector(".rx-instruction-editor");
     assert.ok(!ed.hidden);
     const field = name => ed.querySelector('[name="' + name + '"]');
@@ -176,7 +184,7 @@ async function checkComplexInstructionsUIAndDownstream() {
     assert.equal(collected1[0].value.rate.amount, "0.05", "leading zero preserved verbatim");
 
     // 3. X05 processing + pharmacist confirmation + bulk target selection.
-    grid.openInstruction("processing", null, null);
+    grid.openInstruction("processing", grid.rows()[0], null);
     choose("ix_status", "confirmed");
     choose("ix_proc_method", "crush");
     ed.querySelector('[name="ix_confirm_status"]').value = "confirmed";
@@ -222,6 +230,25 @@ async function checkComplexInstructionsUIAndDownstream() {
     await settle();
     assert.equal(copied.grid.instructions[0].value.confirmation.status, "unconfirmed", "前回Do never silently carries pharmacist confirmation");
     assert.ok(h.run("rxProblems")(copied).some(p => /前回Doから引き継いだ指示/.test(p.text)));
+    copied.grid.openInstruction("processing", null, copied.grid.instructions[0]);
+    const copyEditor = copied.grid.instructionPanel.querySelector(".rx-instruction-editor");
+    const status = copyEditor.querySelector('[name="ix_status"]');
+    status.value = "confirmed";
+    status.onchange();
+    button(copyEditor, "指示を反映").click();
+    h.type(copied, "2026-12-20", copied.querySelector('[name="issued_on"]'));
+    await copied.onsubmit({preventDefault() {}});
+    await settle();
+    const saved = h.created().at(-1)[1].values.instructions;
+    assert.deepEqual(saved[0].origin, {kind: "prescription", id: 7, version: 3});
+    assert.deepEqual(saved[0].value.confirmation, {status: "unconfirmed"});
+    h.type(copied, "合成のメモ訂正", copied.querySelector('[name="note"]'));
+    await copied.onsubmit({preventDefault() {}});
+    await settle();
+    const corrected = h.updated().at(-1)[1];
+    assert.equal(corrected.id, 50);
+    assert.equal(corrected.values.note, "合成のメモ訂正");
+    assert.deepEqual(corrected.values.instructions, saved, "editing the new record preserves the actual source and cleared checks");
     copied.remove();
 
     // 7. X15 downstream views: rxSummary (history) renders instructions & instruction_changes / blocked_reasons.
@@ -318,13 +345,9 @@ async function checkInstructionFields() {
   const {content} = require("../runtime");
   const h = rxWorkspaceHarness({pharmacist: true});
   const record = rxPreviousRecord();
-  for (const code of ["610000001", "610000002"]) {
-    record.lines.push(rxElectronicLine("合成注射薬" + code.slice(-1), {
-      rp_no: 3, form: "5", drug_code: code, amount: "8", unit: "管", route: "intravenous",
-      administration: "合成指示", entry: {name: "合成注射用法", code: "3071000000000011", per_day: 1},
-    }));
-    record.rp_numbers.push(3);
-  }
+  record.lines.push(sampleInjection("intravenous", 3, "610000001"), sampleInjection("intravenous", 3, "610000002"),
+    sampleInjection("continuous_iv", 4, "610000003"), sampleInjection("continuous_sc", 5, "610000004"));
+  record.rp_numbers.push(3, 3, 4, 5);
   const {form, grid} = workspace(h, record);
   document.body.append(form);
   try {
@@ -434,20 +457,42 @@ async function checkInstructionFields() {
       instruction("mixing", [1, 2], {method: "compound", mix_scope: "explicit_split", components: [
         {line_no: 1, ratio: "1", order: 2}, {line_no: 2, ratio: "3", order: 1}]}),
       processing, topical, powder, instruction("injection", [5], injection), instruction("injection_mix", [5, 6], admixture),
-      instruction("continuous_infusion", [5], {route: "continuous_iv", applied_at: "2026-12-01T12:00:00+09:00",
+      instruction("continuous_infusion", [7], {route: "continuous_iv", applied_at: "2026-12-01T12:00:00+09:00",
         rate: {amount: "0.25", numerator_unit: "mg", time_unit: "minute", per_kg: true, weight_kg: "50"},
         concentration: {numerator_unit: "mg", numerator_amount: "1", denominator_unit: "mL", denominator_amount: "2"}}),
-      instruction("narcotic_pca", [6], pca),
+      instruction("narcotic_pca", [8], pca),
     ]) {
       edit(item);
       apply();
       assert.deepEqual(collect(), [item], item.kind + " keeps source, time, quantity and checks");
     }
+    const review = item => {
+      grid.loadInstructions([item], {mode: "edit"});
+      return grid.instructionReviewFields()[0][1];
+    };
+    const volume = review(instruction("injection_mix", [5, 6], {...admixture, total_volume: q("10", "mL", "container"),
+      diluent: {name: "合成液", volume: q("6", "mL", "preparation"), mode: "added"}}));
+    assert.match(volume, /調製2個.*仕上がり 1容器 製剤量 10mL.*希釈液 合成液 指定量を加える 1調製 製剤量 6mL/);
+    assert.doesNotMatch(volume, /総量|全量/);
+    assert.match(review(instruction("mixing", [1, 2], {method: "compound", mix_scope: "explicit_split",
+      components: [{line_no: 1, order: 2, ratio: "3", ratio_basis: "volume"}, {line_no: 2, order: 1, ratio: "2", ratio_basis: "volume"}],
+      finish_quantity: q("20", "mL", "total")})), /仕上がり 全量 製剤量 20mL.*配合順 2 比率（体積） 3.*配合順 1 比率（体積） 2/);
+    assert.match(review(instruction("schedule", [1], {pattern: "titration", steps: [{...steps[0], days: 2, per_day: 2}, steps[1]]})),
+      /第1段階 2日間 夕・朝 1日2回 1日 製剤量 1\/2錠/);
+    for (const key of ["starts_on", "ends_on"]) {
+      const dated = {...topical, starts_on: "2026-12-01", ends_on: "2026-12-28"};
+      edit(dated);
+      field(key).value = "";
+      field(key).validity = {badInput: true};
+      apply(/最後まで入力/);
+      assert.equal(document.activeElement, field(key));
+      assert.deepEqual(collect(), [dated]);
+    }
     const reversed = instruction("topical_mix", [4, 3], topical.value);
     edit(reversed);
     apply();
     assert.deepEqual(collect(), [reversed]);
-    edit(instruction("narcotic_pca", [6], pca));
+    edit(instruction("narcotic_pca", [8], pca));
     set("confirm_status", "confirmed");
     set("evidence_version", "合成版");
     set("evidence_date", "2026-11-19");
@@ -489,7 +534,51 @@ async function checkInstructionFields() {
   } finally {form.remove(); h.restore();}
 }
 
+async function checkPreparationTargetChanges() {
+  const {content} = require("../runtime");
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const item = {kind: "processing", status: "confirmed", origin: {kind: "manual"}, targets: [{scope: "group", number: 1}],
+    value: {method: "crush", confirmation: {status: "confirmed", confirmed_by: 12, evidence_date: "2026-12-01", evidence_version: "合成版"}}};
+  const {form, grid, edit, members, apply} = workspace(h, rxPreviousRecord({
+    lines: [rxElectronicLine("合成錠A"), rxElectronicLine("合成錠B", {drug_code: "690000002"})], rp_numbers: [1, 1],
+    prep_groups: [{group_no: 1, kind: "crush", label: "合成加工", timings: ["morning"], positions: [1], note: ""}],
+    mixes: [], instructions: [item],
+  }));
+  document.body.append(form);
+  try {
+    await settle();
+    const editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
+    const problem = () => h.run("rxProblems")(form).some(issue => /対象の薬や分量が変わった/.test(issue.text));
+    assert.equal(problem(), false);
+    grid.openInstruction(item.kind, null, grid.instructions[0]);
+    edit("合成加工");
+    members()[0].checked = false;
+    members()[1].checked = true;
+    apply();
+    button(editor, "指示を反映").click();
+    assert.equal(editor.hidden, false);
+    assert.match(content(editor), /対象の薬・分量・服用時点/);
+    button(editor, "やめる").click();
+    assert.ok(problem());
+    assert.equal(grid.collectInstructions()[0].value.confirmation.confirmed_by, undefined);
+    assert.doesNotMatch(grid.instructionReviewFields()[0][1], /確認済み/);
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.updated().length, 0);
+    grid.loadInstructions([item], {mode: "edit"});
+    grid.openInstruction(item.kind, null, grid.instructions[0]);
+    button(editor, "指示を反映").click();
+    assert.ok(editor.hidden);
+    grid.prep.groups[0].timings = ["evening"];
+    assert.ok(problem(), "a change in group timing after applying also prevents submission");
+    grid.loadInstructions([item], {mode: "edit"});
+    grid.rps()[0].querySelector('[name="timing-evening"]').checked = true;
+    assert.ok(problem(), "a change in the prescribed timing invalidates the same approval");
+  } finally {form.remove(); h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("x03_x15 checkPreparationTargetChanges", checkPreparationTargetChanges)),
   whenPharmacy(collected("x03_x15 checkInstructionFields", checkInstructionFields)),
   whenPharmacy(collected("1426 checkPrepEntry", checkPrepEntry)),
   whenPharmacy(collected("1426 checkPrepUndoAndSupplement", checkPrepUndoAndSupplement)),
