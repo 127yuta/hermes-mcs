@@ -105,7 +105,7 @@ async function pharmacyVisitRun(row, current, stop) {
     ixNotice.hidden = !ix.items.length;
     ixNotice.replaceChildren();
     if (ix.items.length) {
-      ixNotice.append(el("h4", "追加指示の変更・確認事項"), rxWorkInstructionList(ix),
+      ixNotice.append(el("h4", "追加指示の変更・確認事項"), rxWorkInstructionList(ix, workTarget),
         rxWorkInstructionSource(ix, workTarget) ||
         button("処方で確認する", () => explainPatientScope(ixNotice, row.patient_id) || register("prescriptions")));
     }

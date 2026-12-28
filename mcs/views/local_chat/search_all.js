@@ -300,6 +300,13 @@ async function focusRegisterHit(section, record, current) {
   const work = record.workTarget;
   const needsMatch = work?.documentKind || (work?.visit && candidate?.matchesWorkTarget);
   const hit = needsMatch && !candidate?.matchesWorkTarget?.(work) ? null : candidate;
+  // A row number is valid for this navigation only. Do not keep it in the chart's shared work target.
+  const line = record.line != null && hit?.openRegisterLine?.(work, record.line);
+  if (record.line != null && !line) {
+    heading.parentNode.after(searchHitHeading(heading,
+      "選んだ処方の行を確認できません。移動元に戻り、表示を更新してください。", false));
+    return;
+  }
   const missing = unavailable ? "以前の記録を読み込めませんでした。" : record.caption ?
     record.caption + "を現在の一覧で確認できませんでした。" : "この一覧で検索した記録を特定できませんでした。";
   const target = hit?.matches("details") ? hit.querySelector("summary") :
@@ -323,9 +330,9 @@ async function focusRegisterHit(section, record, current) {
     bar.onclick = event => event.stopPropagation();
     target.parentNode.prepend(bar);
   } else hit.prepend(bar);
-  focusRegisterSection(section, target);
+  focusRegisterSection(section, line || target);
 }
-function openRegisterSearchHit(item, section, {caption, openDocument, workTarget, expectedVersion} = {}) {
+function openRegisterSearchHit(item, section, {caption, openDocument, workTarget, expectedVersion, line} = {}) {
   const patient = item.patient_id, field = searchRegisterField(item);
   const key = field && registerRecordKey(item, field);
   // A profession can have both register entries and shared documents with the same number.
@@ -344,11 +351,11 @@ function openRegisterSearchHit(item, section, {caption, openDocument, workTarget
   } else if (workTarget && !sheet) options.workTarget = workTarget;
   if (key) {
     const current = careScopeGuard(), intent = scopeRequest;
-    const active = () => current() && (!(sheet || workspace) || intent === scopeRequest) &&
+    const active = () => current() && (!(sheet || workspace || line != null) || intent === scopeRequest) &&
       hc.mode === "patients" && hc.patient === patient &&
       hc.patientIdentity?.patient_id === patient;
     const label = kind?.records[field] || careSearchLabels()[item.source];
-    const record = {key, field, label, id: item[field], caption, openDocument, workTarget, expectedVersion};
+    const record = {key, field, label, id: item[field], caption, openDocument, workTarget, expectedVersion, line};
     options.onShown = tab => {
       if (tab !== options.tab || !active()) return;
       const card = hc.page?.querySelector('[data-register-section="' + options.section + '"]');

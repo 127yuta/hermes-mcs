@@ -2289,11 +2289,13 @@ async function checkPharmacyRun() {
     assert.equal(notice.parentNode, host.querySelector(".visit-run-split"), "a narrow screen starts in the prescription pane");
     assert.match(content(notice), /2行目[\s\S]*持続注射：流量に変更あり/);
     const originalOpen = sandbox.openRegisterSearchHit, opened = [];
-    sandbox.openRegisterSearchHit = (item, section, {workTarget}) =>
-      opened.push([item.patient_id, item.prescription_id, section, workTarget.sourceOnly]);
+    sandbox.openRegisterSearchHit = (item, section, {workTarget, expectedVersion, line}) =>
+      opened.push([item.patient_id, item.prescription_id, section, workTarget.sourceOnly, expectedVersion, line]);
     button(notice, "処方ID 64 第3版を確認").onclick();
     button(notice, "処方ID 51 第2版を確認").onclick();
-    assert.deepEqual(opened, [[7, 64, "prescriptions", true], [7, 51, "prescriptions", true]]);
+    button(notice, "2行目を開く").click();
+    assert.deepEqual(opened, [[7, 64, "prescriptions", true, 3, null], [7, 51, "prescriptions", true, 2, null],
+      [7, 64, "prescriptions", true, 3, 2]]);
     assert.equal(writes.length, 0);
     sandbox.openRegisterSearchHit = originalOpen;
     run = sample;

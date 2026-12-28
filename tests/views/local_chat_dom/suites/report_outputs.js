@@ -72,7 +72,10 @@ async function reportOutputs() {
     const review = sandbox.pharmacyReportOutputs("2026-12");
     host.append(review);
     await settle();
-    assert.equal(review.querySelectorAll(".rx-report-instruction-changes").length, 2);
+    const notices = review.querySelectorAll(".rx-report-instruction-changes");
+    assert.equal(notices.length, 2);
+    assert.deepEqual([...notices].map(n => button(n, "2行目を開く").getAttribute("aria-label")).sort(),
+      ["2行目を開く（処方ID 51 第4版）", "2行目を開く（処方ID 52 第4版）"]);
     assert.match(content(review), /2行目[\s\S]*加工：薬剤師未確認[\s\S]*処方ID 51 第4版/);
     assert.match(content(review), /処方ID 52 第4版/);
     assert.doesNotMatch(content(review), /処方ID 37|false|undefined/);
@@ -82,7 +85,7 @@ async function reportOutputs() {
       instruction_summary: {...instruction_summary, unconfirmed_items: instruction_summary.report.items}});
     assert.equal(paper.querySelector(".rx-report-instruction-changes").querySelectorAll("li").length, 1);
     assert.match(content(paper.querySelector(".pharmacy-document")), /合成の本文/);
-    assert.doesNotMatch(content(paper.querySelector(".pharmacy-document")), /薬剤師未確認|処方ID 51/);
+    assert.doesNotMatch(content(paper.querySelector(".pharmacy-document")), /薬剤師未確認|処方ID 51|2行目を開く/);
     rows = dayRows;
     rows[0] = {...rows[0], instruction_summary};
     const panel = sandbox.pharmacyReportOutputs("2026-12");

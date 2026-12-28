@@ -652,7 +652,23 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
   headline.querySelector(".rx-main-date").append(el("small", reference.filter(Boolean).join(" ・ "), "hc-quiet"));
   const content = el("div", null, "rx-content");
   item.append(headline, content);
-  item.ontoggle = () => {
+  item.openRegisterLine = (work, number) => {
+    if (!current?.() || !work?.current?.() || current.workTarget !== work || work.section !== "prescriptions" ||
+        !scopeAllowsPatient(rx.patient_id) || work.patient !== rx.patient_id || work.prescription !== rx.prescription_id ||
+        work.prescriptionVersion !== rx.version || !Number.isSafeInteger(rx.version) || rx.version < 1 || rx.voided_at ||
+        initial !== "read" || content.childElementCount || !Number.isSafeInteger(number) || number < 1 ||
+        number > RX_MAX_LINES || !rx.lines[number - 1]) return null;
+    // The native toggle event arrives later. Build the same read view now, while the register still owns focus.
+    item.open = true;
+    showContent();
+    const row = content.querySelector(".rx-table").querySelector("tbody").children[number - 1];
+    row.tabIndex = -1;
+    row.classList.add("register-search-hit");
+    row.children[1].append(el("small", `処方ID ${rx.prescription_id} 第${rx.version}版・${number}行目`, "hit-reason"));
+    return row;
+  };
+  item.ontoggle = showContent;
+  function showContent() {
     if (!item.open) {content.querySelector(".rx-copy")?.clearCopy(); return;}
     if (content.childElementCount) {
       // Opening a folded correction directly must also park the scan first.
@@ -712,7 +728,7 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
     }
     start.refresh();
     if (initial === "edit") item.querySelector(".rx-workspace")?.focusEntry();
-  };
+  }
   return registerRecord(item, rx, "prescription_id");
 }
 

@@ -458,6 +458,7 @@ async function checkDispensingBoard() {
     assert.match(content(warning), /処方ID 23 第3版[\s\S]*1行目[\s\S]*粉砕・分割・簡易懸濁：薬剤師未確認/);
     assert.doesNotMatch(content(warning), /processing_unconfirmed/);
     assert.equal(warning.querySelectorAll("li").length, 1);
+    assert.equal(button(warning, "1行目を開く"), null, "an old record has no matching prescription line");
     assert.equal(button(root, "始める"), null);
     assert.equal(button(root, "完了"), null);
     assert.equal(button(root, "一包化なし・対象外"), null);
@@ -843,26 +844,54 @@ async function withDispensingDraft(test) {
 }
 
 async function checkInstructionPrescriptionVersion() {
-  await withDispensingDraft(async ({model, root, rx, row, detail}) => {
-    const {setScreen} = sandbox;
+  await withDispensingDraft(async ({model, root, rx, row, detail, posts, reviews}) => {
+    const {setScreen, api} = sandbox;
     try {
       model.meta = {...model.meta, modules: [{name: "pharmacy", search: {prescriptions: {
         label: "処方", section: "prescriptions", records: {prescription_id: "処方"}}}}]};
-      let destination;
-      sandbox.setScreen = (screen, options) => {destination = options;};
-      const source = sandbox.rxWorkInstructionSource({
-        summary: {prescription_id: 23, prescription_version: 3, previous_prescription_id: 21, previous_prescription_version: 2},
-        items: [{status: "different"}],
-      }, {patient: 17, visit: 41});
+      const lines = [1, 2].map(n => ({drug_name: "合成薬", dose: n + "錠"}));
+      const item = {label: "加工", unconfirmed: true, status: "different", targets: [{scope: "line", number: 2}]};
+      const items = [item, {label: "別包", reason: "prescribed_only", targets: [{scope: "line", number: 1}]}];
+      const summary = {prescription_id: 23, prescription_version: 3, previous_prescription_id: 21,
+        previous_prescription_version: 2, report: {items}};
+      const source = sandbox.rxWorkInstructionSource({summary, items}, {patient: 17, visit: 41});
+      const report = sandbox.reportInstructionAlert({patient_id: 17, instruction_summary: summary});
+      sandbox.api = async (...args) => {
+        const data = await api(...args);
+        if (data.prescription) data.prescription.lines = lines;
+        return data;
+      };
       // Neither the order's own version nor the edition used to start work is the prescription shown now.
-      Object.assign(row, {version: 11, content_version: 2, current_version: 3, changed: true, stale: true});
+      Object.assign(row, {version: 11, content_version: 2, current_version: 3, changed: true, stale: true, instruction_summary: {items}});
       await root.querySelector(".dispensing-entry").onclick();
       await settle();
-      const board = button(detail, "処方登録");
-      root.append(source);
+      const board = button(detail, "処方登録"), line = button(detail, "2行目を開く");
+      assert.match(line.getAttribute("aria-label"), /処方ID 23 第3版/);
+      assert.equal(button(detail, "比較元の1行目を開く"), null, "the working edition is not the current one");
+      root.append(source, report);
       Object.assign(model, {mode: "patients", patient: 17, patientIdentity: {patient_id: 17}, page: root});
-      for (const [id, version, older, fromBoard] of [[23, 3, false], [21, 2, true], [23, 3, true, true]]) {
-        for (const scenario of ["newer", "other-patient", "actor-changed", "same"]) {
+      const draft = document.createElement("input");
+      root.append(draft);
+      draft.value = "合成の入力";
+      sandbox.trackEditor(draft, true, "予定の変更");
+      await line.onclick();
+      assert.equal(reviews.at(-1).title, "未保存の入力があります");
+      assert.ok(document.activeElement === draft && sandbox.hasEditors(root));
+      assert.equal(draft.value, "合成の入力");
+      sandbox.trackEditor(draft, false);
+      let destination;
+      sandbox.setScreen = (screen, options) => {destination = options;};
+      const routes = [
+        [button(source, "処方ID 23 第3版を確認"), 23, 3, false, true],
+        [button(source, "処方ID 21 第2版を確認"), 21, 2, true, true],
+        [board, 23, 3, true, false], [line, 23, 3, false, false, 2],
+        [button(report, "2行目を開く"), 23, 3, false, false, 2],
+        [button(report, "比較元の1行目を開く"), 21, 2, true, false, 1],
+      ];
+      for (const [link, id, version, older, sourceOnly, number] of routes) {
+        const cases = ["newer", "other-patient", "actor-changed", "same"];
+        if (number) cases.push("short", "voided", "changed-target", "left");
+        for (const scenario of cases) {
           const card = document.createElement("section"), header = document.createElement("div");
           const heading = document.createElement("h3"), list = document.createElement("div");
           card.dataset.registerSection = "prescriptions";
@@ -870,30 +899,54 @@ async function checkInstructionPrescriptionVersion() {
           header.append(heading);
           card.append(header, list);
           root.prepend(card);
+          destination = null;
+          link.click();
+          const work = destination.workTarget;
+          assert.equal(work.sourceOnly, sourceOnly);
+          assert.deepEqual([work.patient, work.prescription, work.prescriptionVersion], [17, id, version]);
+          const turn = Object.assign(sandbox.careScopeGuard(), {workTarget: work});
           const item = sandbox.rxEntry({...rx(id), patient_id: scenario === "other-patient" ? 18 : 17,
-            version: scenario === "newer" ? version + 1 : version}, () => {});
+            version: scenario === "newer" ? version + 1 : version, lines: scenario === "short" ? [] : lines,
+            voided_at: scenario === "voided" ? 1 : null}, () => {}, "read", null, turn);
           if (older) list.showOlderRecord = async () => {await settle(); list.append(item); return true;};
           else list.append(item);
-          destination = null;
-          (fromBoard ? board : button(source, "処方ID " + id + " 第" + version + "版を確認")).click();
-          assert.equal(destination.workTarget.sourceOnly, !fromBoard);
-          assert.equal(destination.workTarget.prescription, id);
           heading.focus();
           const showing = destination.onShown("edit");
           const actor = model.actor;
           if (scenario === "actor-changed") model.actor = 2;
+          if (scenario === "left") model.patient = 18;
+          if (scenario === "changed-target") turn.workTarget = {...work, prescription: 25};
           await showing;
           model.actor = actor;
+          model.patient = 17;
           assert.equal(Boolean(item.open), scenario === "same", "only open the selected prescription edition");
           assert.equal(item.classList.contains("register-search-hit"), scenario === "same");
-          if (scenario === "actor-changed") assert.equal(card.querySelector(".register-search-head"), null);
-          else if (scenario !== "same") {
+          if (scenario === "actor-changed" || scenario === "left") {
+            assert.equal(card.querySelector(".register-search-head"), null);
+            assert.ok(document.activeElement === heading);
+          } else if (scenario !== "same") {
             assert.match(content(card), /更新してください/);
             assert.ok(document.activeElement === heading);
+          } else if (number) {
+            const rows = item.querySelector(".rx-table").querySelector("tbody").children;
+            assert.ok(document.activeElement === rows[number - 1]);
+            assert.deepEqual(rows.map(r => r.classList.contains("register-search-hit")), [number === 1, number === 2]);
+            assert.ok(content(rows[number - 1]).includes("処方ID " + id + " 第" + version + "版・" + number + "行目"));
           } else assert.ok(document.activeElement === item.querySelector("summary"));
           card.remove();
         }
       }
+      model.scope = "mine";
+      model.scopeResolved = {patients: []};
+      destination = null;
+      line.click();
+      assert.equal(destination, null);
+      const malformed = [null, 0, -1, 1.5, "2", 61, Number.MAX_SAFE_INTEGER + 1].map(number => ({scope: "line", number}));
+      const legacy = sandbox.rxWorkInstructionList({summary, items: ["旧記録", {...item, targets: [...malformed,
+        {scope: "rp", number: 2}, {scope: "group", number: 2}, {scope: "mix", number: 2}]}]}, {patient: 17});
+      assert.equal(legacy.querySelector("button"), null);
+      assert.match(content(legacy), /旧記録[\s\S]*剤2[\s\S]*調製グループ2[\s\S]*混合2/);
+      assert.deepEqual(posts, []);
     } finally {sandbox.setScreen = setScreen;}
   });
 }

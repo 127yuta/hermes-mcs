@@ -8269,6 +8269,7 @@
      "RX_EP_EDITION"
     ],
     "pharmacy_rp_table.js": [
+     "RX_MAX_LINES",
      "rxMenu",
      "rxPeriodText",
      "rxShown"
@@ -10899,6 +10900,8 @@
     "removalChoices",
     "removalHistory",
     "removalTargets",
+    "rxInstructionLink",
+    "rxInstructionSourceTarget",
     "rxWorkInstructionList",
     "rxWorkInstructionNotice",
     "rxWorkInstructionSource",
@@ -10927,6 +10930,7 @@
      "pickList",
      "recordActions",
      "scopeAllowsPatient",
+     "scopeRequest",
      "setScreen",
      "showPrintPreview",
      "siteToday",
@@ -10970,6 +10974,9 @@
     ],
     "pharmacy_lines.js": [
      "rxInstructionAxes"
+    ],
+    "pharmacy_rp_table.js": [
+     "RX_MAX_LINES"
     ],
     "pharmacy_editor.js": [
      "rxProfession"

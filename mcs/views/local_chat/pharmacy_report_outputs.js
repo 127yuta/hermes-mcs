@@ -3,9 +3,10 @@
 function reportInstructionAlert(row) {
   const ix = rxWorkInstructionNotice(row, "report");
   if (!ix.items.length) return null;
+  const target = {patient: row.patient_id};
   return el("div", null, "rx-report-instruction-changes",
     el("p", "担当者用の確認事項です。過去版の記録は保持されます。", "hc-caution"),
-    rxWorkInstructionList(ix), rxWorkInstructionSource(ix, {patient: row.patient_id}));
+    rxWorkInstructionList(ix, target), rxWorkInstructionSource(ix, target));
 }
 
 // A visit may have several addressees. Names on legacy letters never identify a print group.

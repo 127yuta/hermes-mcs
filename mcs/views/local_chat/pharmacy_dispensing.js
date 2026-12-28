@@ -20,13 +20,48 @@ function rxWorkInstructionNotice(row, section) {
     changed: detail?.changed ?? summary?.has_changes ?? items.length > 0};
 }
 
-function rxWorkInstructionList(notice) {
-  const target = ({scope, number}) => ({line: number + "行目", rp: "剤" + number, group: "調製グループ" + number,
-    mix: "混合" + number, prescription: "処方全体"})[scope];
-  return el("ul", null, "rx-ix-changes-list", notice.items.map(item => {
+// The visit date selects a prescription for review, not a dispensing order linked to that visit.
+function rxInstructionSourceTarget(summary, target, previous) {
+  if (!target || !summary?.prescription_id) return null;
+  return {...target, sourceOnly: Boolean(target.visit),
+    prescription: previous ? summary.previous_prescription_id : summary.prescription_id,
+    prescriptionVersion: previous ? summary.previous_prescription_version : summary.prescription_version};
+}
+
+function rxInstructionLink(target, line = null, previous = false) {
+  const {patient, prescription, prescriptionVersion: version} = target || {};
+  if (![patient, prescription, version].every(value => Number.isSafeInteger(value) && value > 0)) return null;
+  const current = careScopeGuard(), request = scopeRequest, view = hc.view;
+  const source = "処方ID " + prescription + " 第" + version + "版";
+  const label = line ? (previous ? "比較元の" : "") + line + "行目を開く" : source + "を確認";
+  const link = el("button", label, "text-button", {type: "button", onclick: () =>
+    link.isConnected && current() && view === hc.view && request === scopeRequest && !explainPatientScope(link.parentNode, patient) &&
+    pharmacyOpenRegister(target, "prescriptions", line)});
+  if (line) link.setAttribute("aria-label", label + "（" + source + "）");
+  return link;
+}
+
+function rxWorkInstructionList({summary, items}, target, boardRx = null) {
+  return el("ul", null, "rx-ix-changes-list", items.map(item => {
     if (typeof item === "string") return el("li", item, "hc-caution");
     const label = item.label || "追加指示";
-    const where = (item.targets || []).map(target).filter(Boolean).join("・");
+    const previous = item.reason === "prescribed_only";
+    const where = (Array.isArray(item.targets) ? item.targets : []).map(ref => {
+      const {scope, number} = ref || {};
+      if (scope === "prescription") return chip(previous ? "比較元 処方全体" : "処方全体", "warn");
+      if (!Number.isSafeInteger(number) || number < 1 || (scope === "line" && number > RX_MAX_LINES)) {
+        return chip("対象番号を確認してください", "warn");
+      }
+      if (scope === "line") {
+        // A board comparison's old line belongs to the working edition, never to today's row at that index.
+        const work = boardRx ? !previous && boardRx.lines[number - 1] && target :
+          rxInstructionSourceTarget(summary, target, previous);
+        const link = rxInstructionLink(work, number, previous);
+        if (link) return link;
+      }
+      const name = {line: number + "行目", rp: "剤" + number, group: "調製グループ" + number, mix: "混合" + number}[scope];
+      return name ? chip((previous ? "比較元 " : "") + name, "warn") : null;
+    });
     const reason = {prescribed_only: "比較元の処方にのみ記載", dispensed_only: "今回の処方にのみ記載",
       processing_unconfirmed: "薬剤師未確認", narcotic_pca_unconfirmed: "薬剤師未確認",
       status_conflict: "指示の矛盾を確認してください", status_unknown: "指示の内容を確認してください",
@@ -34,28 +69,23 @@ function rxWorkInstructionList(notice) {
     const changes = rxInstructionAxes(item.changed_axes);
     const text = reason ? label + "：" + reason : changes.length ?
       label + "：" + changes + "に変更あり" : item.summary || label + "：要確認";
-    return el("li", null, "", where && chip((item.reason === "prescribed_only" ? "比較元 " : "") + where, "warn"),
-      el("span", text));
+    return el("li", null, "", where, el("span", text));
   }));
 }
 
 function rxWorkInstructionSource({summary, items}, target) {
   if (!summary?.prescription_id) return null;
-  const {prescription_id: id, prescription_version: version, issued_on: issued,
-    previous_prescription_id: previous, previous_prescription_version: previousVersion} = summary;
-  const current = careRangeGuard();
-  function source(prescription, edition) {
-    const label = "処方ID " + prescription + (edition ? " 第" + edition + "版" : "") + "を確認";
-    // A date-based selection is not evidence that this prescription was linked to the visit.
-    const link = el("button", label, "text-button", {type: "button", onclick: () =>
-      link.isConnected && current() && !explainPatientScope(link.parentNode, target.patient) &&
-      pharmacyOpenRegister({...target, prescription, prescriptionVersion: edition, sourceOnly: Boolean(target.visit)}, "prescriptions")});
-    return link;
-  }
-  const compare = previous && items.some(item => item.status === "different" || item.reason === "prescribed_only" ||
-    item.reason === "dispensed_only");
-  return el("div", "訪問日までの直近" + (issued ? "・" + dayLabel(issued) + "交付" : "") + " ", "", source(id, version),
-    compare ? el("div", "比較元 ", "", source(previous, previousVersion)) : null);
+  const source = previous => {
+    const work = rxInstructionSourceTarget(summary, target, previous);
+    const id = work?.prescription;
+    const label = Number.isSafeInteger(id) && id > 0 ? "処方ID " + id : "処方";
+    return rxInstructionLink(work) || el("span", label + "の版を確認できません。表示を更新してください。", "hc-caution");
+  };
+  const compare = summary.previous_prescription_id && items.some(item => item.status === "different" ||
+    item.reason === "prescribed_only" || item.reason === "dispensed_only");
+  const issued = summary.issued_on;
+  return el("div", "訪問日までの直近" + (issued ? "・" + dayLabel(issued) + "交付" : "") + " ", "", source(false),
+    compare ? el("div", "比較元 ", "", source(true)) : null);
 }
 
 // Only numeric references travel between the prescription register and this screen.
@@ -123,8 +153,7 @@ function showDispensingBoard(options = {}) {
       orderKind: order && row.kind, sourceOnly: !visit && Boolean(source?.visit)};
     return row.voided ? pharmacyWithoutPrescription(work) : work;
   }
-  function workflow(row, prescriptionVersion) {
-    const selection = workSelection(row, prescriptionVersion);
+  function workflow(selection) {
     // Visit-filtered details have already passed the linked() check in show().
     if (target) selectTarget(selection);
     return pharmacyFlow("dispensing", selection, current);
@@ -432,7 +461,7 @@ function showDispensingBoard(options = {}) {
           else trackEditor(action.controls, false);
         });
     }, true));
-    return el("div", null, "", workflow(rx, rx.version), jump("指図の入力欄へ", action.controls), rxReadView(rx), action.box);
+    return el("div", null, "", workflow(workSelection(rx, rx.version)), jump("指図の入力欄へ", action.controls), rxReadView(rx), action.box);
   }
 
   function showChoices(candidates, reselect) {
@@ -819,18 +848,24 @@ function showDispensingBoard(options = {}) {
       go.push(button("同じ処方の指図を選び直す", () =>
         leave(() => begin(row.patient_id, row.prescription_id, {reselect: id}))));
     }
+    const work = workSelection(row, row.current_version ?? data.prescription.version);
     let ixSection = null;
     if (ix.items.length) {
-      const edition = row.current_version ? "（処方ID " + row.prescription_id + " 第" + row.current_version + "版）" : "";
+      const rx = data.prescription;
+      const matched = !rx.voided_at && work.patient === rx.patient_id && work.prescription === rx.prescription_id &&
+        row.current_version === rx.version && (ix.summary?.prescription_id == null || ix.summary.prescription_id === work.prescription) &&
+        (ix.summary?.prescription_version == null || ix.summary.prescription_version === rx.version);
+      const edition = Number.isSafeInteger(row.current_version) && row.current_version > 0 ?
+        "（処方ID " + row.prescription_id + " 第" + row.current_version + "版）" : "";
       ixSection = el("section", null, "rx-instruction-changes", {"aria-label": "追加指示の変更と確認待ち"},
         el("h3", "追加指示の確認" + edition),
         row.changed && row.content_version ? el("p", "作業時の第" + row.content_version + "版と比較", "hc-quiet") : null,
-        rxWorkInstructionList(ix),
+        rxWorkInstructionList(ix, matched ? work : null, rx),
         ix.blocked ? el("p", "薬剤師確認が完了するまで、一包化（ピッキング含む）以降は進められません。「処方登録」で確認してください。",
           "hc-caution", {role: "status"}) : null);
     }
     present([subject(row), el("span", state(row), "dispensing-state" + (row.voided || row.changed ? " state-note" : ""))],
-      workflow(row, row.current_version ?? data.prescription.version),
+      workflow(work),
       el("div", null, "dispensing-progress", progress, ...go), ...(ixSection ? [ixSection] : []),
       kv([["優先度", flag(row) || priorities[row.priority]], ["配達予定", due(row) || "未定"],
         ["担当", row.assignee && staffLabel(row.assignee)], ["種別", kinds[row.kind]], ["交付日", dayLabel(row.issued_on)],
