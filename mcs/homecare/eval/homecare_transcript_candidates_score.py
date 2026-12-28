@@ -1,10 +1,9 @@
 """訪問会話の確認候補抽出について、完全合成資料で拾い漏れ・誤候補・引用外・命令注入・修正時間比較を独立採点する。"""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
-from mcs_util import canonical, payload_hash, strict_json
+from mcs_util import payload_hash, strict_json
 
 INDEPENDENT_PURPOSE = "pharmacy.transcript_candidates"
 APPROVAL_ELIGIBLE = False

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-import json
 from pathlib import Path
 import secrets
 import shutil
@@ -14,13 +13,12 @@ import pytest
 import homecare_audio as audio
 import homecare_audio_consent as consent
 import homecare_inference_bench as bench
-import homecare_inference_contract as contract
 import homecare_schema_contract as schema_contract
 import homecare_store
 import homecare_testkit as kit
 import homecare_transcript_candidates_score as scorer
 import homecare_visits
-from mcs_util import canonical, payload_hash, strict_json
+from mcs_util import canonical, strict_json
 import pharmacy_conversation
 import pharmacy_module
 import pharmacy_transcript_candidates as tc
