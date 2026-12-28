@@ -109,6 +109,47 @@ def test_install_survey_resumes_setup_without_reinstall_or_implicit_save(config,
     assert config.read_text() == original and list(config.parent.iterdir()) == [config]
 
 
+@pytest.mark.parametrize("cfg,args", [
+    (None, ["--no-llm"]),
+    ({}, []),
+    ({"runtime_mode": "standalone"}, ["--no-plugin", "--no-llm"]),
+    ({"install_args": ["--no-plugin", "--no-llm"]}, ["--no-llm", "--no-plugin"]),
+])
+def test_install_survey_resumes_from_legacy_choices_without_rewriting_them(config, capsys, cfg, args):
+    if cfg is not None:
+        config.write_text(json.dumps(cfg))
+    legacy = config.parent / "data" / "install_options.json"
+    legacy.parent.mkdir()
+    legacy.write_text(json.dumps({"v": 1, "install_args": args}))
+    before = {p: p.read_bytes() for p in config.parent.rglob("*") if p.is_file()}
+    data = _json(capsys, "install")
+    assert data["resume"] and data["next"] == "collection" and len(data["questions"]) == 16
+    plan = _json(capsys, "install", *_answers(data["questions"]))["plan"]
+    assert not plan["install_options"] and plan["after"] == ["mcs setup init --sections dictionary"]
+    assert {p: p.read_bytes() for p in config.parent.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize("cfg,raw", [
+    ({}, "{"),
+    ({}, '{"install_args":["--synthetic-private"]}'),
+    ({"install_args": []}, '{"install_args":["--no-llm"]}'),
+])
+def test_install_survey_stops_on_invalid_or_conflicting_legacy_choices(config, capsys, cfg, raw):
+    config.write_text(json.dumps(cfg))
+    legacy = config.parent / "data" / "install_options.json"
+    legacy.parent.mkdir()
+    legacy.write_text(raw)
+    _json(capsys, "install", rc=1)
+    assert config.read_text() == json.dumps(cfg) and legacy.read_text() == raw
+
+
+def test_install_survey_stops_if_saved_choices_disappear_after_snapshot(config, monkeypatch, capsys):
+    monkeypatch.setattr(setup_config_snapshot, "_init_config_snapshot",
+                        lambda: ({"install_args": []}, ("valid", None)))
+    _json(capsys, "install", rc=1)
+    assert not config.exists()
+
+
 @pytest.mark.parametrize("cfg", [_connected(), {"install_args": ["--synthetic"]},
                                  {"mcs_login_id": "synthetic-user", "notify_target": "off"}])
 def test_install_survey_does_not_offer_fresh_install_on_configured_or_invalid_recipe(config, capsys, cfg):
