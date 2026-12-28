@@ -175,16 +175,26 @@ def _write_once(folder, report, reason, operation, before, send, read):
     }
     _record(path.with_name(path.name + ".intent"), evidence)
     try:
-        send()
-    except (github.PublishApiError, OSError, ValueError):
-        # The write may have completed. Only fresh observations count as proof.
-        pass
+        response = send()
+    except github.PublishApiError as error:
+        if error.code not in ("TRANSPORT_ERROR", "GITHUB_PUBLISH_RESPONSE_MISSING") or error.status is not None:
+            raise
+        response = None
+    except OSError:
+        response = None
+    # A lost response requires a fresh observation. A response that *did* arrive
+    # must refer to the very same object, even when its replacement has equal bytes.
     document, files, ids = read()
     require(before.items() <= ids.items(), "attachments_changed")
     if operation == "publish":
         require(document["draft"] is False and ids == before, "check_publication")
+        if response is not None:
+            require(response["id"] == refs["release_id"] and response["draft"] is False, "publication_changed")
     else:
         require(document["draft"] is True and ids.keys() - before.keys() == {operation}, "check_attachment")
+        if response is not None:
+            require(install.uploaded([response], {operation: files[operation]}) == {operation: ids[operation]},
+                    "upload_changed")
     _record(path.with_name(path.name + ".verified"), evidence | {"asset_ids": ids})
     return document, files, ids
 
@@ -207,6 +217,8 @@ def execute(client, folder, action, commit, number, *, confirm=False, reason="")
     writing = action in ("attach", "publish")
     require(writing or action in ("plan", "check"), "unknown_operation")
     require(not writing or confirm is True and reason.strip(), "confirm_human_required")
+    if writing:
+        require(folder == state.directory(state.DEFAULT, ROOT, VERSION), "use_default_state")
     with state._lock(folder, exclusive=writing):
         report = _checkpoint(folder)
         refs = authorize(report, commit, number, writing=writing)
@@ -219,6 +231,11 @@ def execute(client, folder, action, commit, number, *, confirm=False, reason="")
         document, files, ids = read()
         if writing:
             require(document["draft"] is True, "already_published")
+            # A failed comparison or process exit must not be forgotten when the
+            # operator records a new assessment or moves to the next operation.
+            for intent in folder.glob(f"mac-{number}-*.intent"):
+                if state._read(intent.with_suffix(".verified")) is None:
+                    raise FileExistsError("reconcile_first")
             _fresh(report)
         if action == "attach":
             for name in files:

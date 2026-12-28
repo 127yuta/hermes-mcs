@@ -559,6 +559,9 @@ def _github_call(method, url, token, *, body=None, raw=None, headers=None,
         raise
     if expect is not None and status not in expect:
         raise PublishApiError('GITHUB_STATUS_%d' % status, status)
+    if method == 'GET' and doc is None:
+        # Absent optional refs must be proved by the 404 branch above.
+        raise PublishApiError('GITHUB_RESPONSE_INVALID', status)
     return status, doc
 
 

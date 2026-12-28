@@ -51,6 +51,7 @@ class Client:
         rows.append(attachment(81 + len(rows), name, data))
         if self.lose_response:
             raise OSError("response lost")
+        return deepcopy(rows[-1])
 
     def publish(self, number):
         assert number == PIN["release_id"]
@@ -59,6 +60,7 @@ class Client:
         self.source.data[f"releases/tags/{TAG}"] = self.source.release
         if self.lose_response:
             raise OSError("response lost")
+        return deepcopy(self.source.release)
 
 
 class OperatorTest(unittest.TestCase):
@@ -69,6 +71,7 @@ class OperatorTest(unittest.TestCase):
                                     for n, k in enumerate(("production", "tag", "merge"), 1)}
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
+        self.enterContext(patch.object(operator.state, "DEFAULT", Path(temp.name)))
         self.folder = operator.state.directory(Path(temp.name), ROOT, operator.VERSION, create=True)
         self.client = Client(self.source, self.folder)
         self.files = self.source.prepare()
@@ -119,6 +122,52 @@ class OperatorTest(unittest.TestCase):
             self.run_action("attach")
         self.assertEqual(self.client.writes, [next(iter(self.files))])
         self.assertEqual(len(list(self.folder.glob("*.verified"))), 0)
+
+    def test_an_upload_response_and_the_observed_attachment_must_identify_the_same_object(self):
+        self.refresh()
+        upload = self.client.upload
+
+        def replace(document, name, data):
+            response = upload(document, name, data)
+            if response["id"] == 81:
+                self.source.release["assets"][-1]["id"] = 108
+            return response
+
+        with patch.object(self.client, "upload", replace), self.assertRaisesRegex(ValueError, "upload_changed"):
+            self.run_action("attach")
+        self.assertEqual(self.client.writes, [next(iter(self.files))])
+        self.refresh()
+        self.assertEqual(len(self.run_action("plan")["missing"]), 1)
+        with self.assertRaises(FileExistsError):
+            self.run_action("attach")
+        self.assertEqual(len(self.client.writes), 1)
+
+    def test_a_different_state_directory_cannot_retry_an_unresolved_publication(self):
+        self.refresh()
+        self.run_action("attach")
+        self.refresh()
+        self.client.offline = True
+        with self.assertRaisesRegex(ValueError, "check_publication"):
+            self.run_action("publish")
+        self.client.offline = False
+        with TemporaryDirectory() as other:
+            self.folder = self.client.folder = operator.state.directory(Path(other), ROOT, operator.VERSION, create=True)
+            self.report = None
+            self.refresh()
+            self.assertTrue(self.run_action("plan")["draft"])
+            for action in ("publish", "attach"):
+                with self.assertRaisesRegex(ValueError, "use_default_state"):
+                    self.run_action(action)
+        self.assertEqual(self.client.writes.count("publish"), 1)
+
+    def test_only_a_genuine_404_is_absence_of_the_optional_branch(self):
+        api = operator.github
+        with patch.object(api, "github_repo_slug", return_value=operator.REPO):
+            client = operator.GitHub("fixture")
+        with patch.object(api, "github_request", return_value=(200, None)), self.assertRaises(api.PublishApiError):
+            client.get(f"git/ref/heads/{TAG}", allow_missing=True)
+        with patch.object(api, "github_request", side_effect=api.PublishApiError("missing", 404)):
+            self.assertIsNone(client.get(f"git/ref/heads/{TAG}", allow_missing=True))
 
     def test_stale_decision_or_missing_confirmation_stops_before_upload(self):
         self.refresh(age=901)
