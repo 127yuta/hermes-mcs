@@ -1105,9 +1105,37 @@ async function checkInstallSettings() {
       assert.equal(lookups, 4);
       assert.equal(posts.length, before + 3);
     }
+    // A settings tab round trip can invalidate the view while the receipt
+    // is in flight. Only the current view may consume a refusal.
+    {
+      enableBoth();
+      const before = posts.length;
+      let releaseReceipt, reads = 0;
+      sandbox.awaitOpsReceipt = async () => ({outcome: "unknown"});
+      sandbox.api = async (kind, ...args) => {
+        if (kind !== "ops/receipt") return accessApi(kind, ...args);
+        reads++;
+        return new Promise(resolve => {releaseReceipt = resolve;});
+      };
+      await enterSettings();
+      await disable("stamps", "stamps.enabled");
+      run("hcTurn()");
+      const entering = enterSettings();
+      await settle();
+      assert.equal(typeof releaseReceipt, "function");
+      await button(hc.page, "業務設定").onclick();
+      const returning = open().onclick();
+      await settle();
+      releaseReceipt({receipt: {outcome: "rejected", error: "settings_changed"}});
+      await Promise.all([entering, returning]); await settle();
+      assert.match(content(panel()), /拒否.*別の変更.*選び直/);
+      assert.equal(reads, 1);
+      assert.equal(posts.length, before + 1);
+      assert.equal(run("pendingInstallAccess()"), undefined);
+    }
     // No receipt was returned. Until the values can be verified, keep the
     // same recovery control and leave another field's focus and draft alone.
-    {
+    for (const dirty of [false, true]) {
       enableBoth();
       const before = posts.length;
       sandbox.api = accessApi;
@@ -1130,7 +1158,7 @@ async function checkInstallSettings() {
       assert.equal(document.activeElement, retry);
       await select("collection");
       const other = field("self_posts");
-      edit(other, true);
+      if (dirty) edit(other, true);
       late = true;
       retry.focus();
       const checking = retry.onclick();
@@ -1140,12 +1168,12 @@ async function checkInstallSettings() {
       late(settings()); late = null;
       await checking; await settle();
       assert.equal(hc.summary, false);
-      assert.equal(field("self_posts"), other);
-      assert.equal(other.checked, true);
+      assert.ok(field("self_posts") === other, "another focused control must survive the receipt check");
+      assert.equal(other.checked, dirty);
       assert.equal(document.activeElement, other);
       assert.equal(button(panel(), "保存状態を確認"), null);
       assert.equal(posts.length, before + 1);
-      edit(other, false);
+      if (dirty) edit(other, false);
       sandbox.opsPost = queue;
     }
     // A detached editor cannot deliver its own rejection. Carry only a

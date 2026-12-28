@@ -349,12 +349,21 @@ function installSettingsPanel(current, shortcuts) {
         data.sections.some(s => !Object.hasOwn(installTopics, s.id) || !Array.isArray(s.fields))) throw new Error();
     // Never replace a different section's draft behind the operator's back.
     for (const editor of [...editors.values()]) {
-      if (editor === saved || editor.access?.published || !editor.form.dataset.unsaved) retire(editor);
-      else if (editor.version !== data.version && !editor.inputs?.disabled) {
-        const newer = data.sections.find(s => s.id === editor.id);
-        if (newer && JSON.stringify(newer) === JSON.stringify(editor.section)) editor.version = data.version;
-        else editor.stale();
+      if (editor === saved || editor.access?.published) {
+        retire(editor);
+        continue;
       }
+      const dirty = editor.form.dataset.unsaved;
+      const focused = active === editor.id && !box.hidden && editor.form.contains(document.activeElement);
+      if (!dirty && !focused) {retire(editor); continue;}
+      if (dirty && (editor.version === data.version || editor.inputs?.disabled)) continue;
+      const newer = data.sections.find(s => s.id === editor.id);
+      // Keep the focused field, including its caret, when a different
+      // section finished saving. Never reuse controls with changed options.
+      if (newer && !editor.inputs?.disabled && JSON.stringify(newer) === JSON.stringify(editor.section)) {
+        editor.version = data.version;
+      } else if (dirty) editor.stale();
+      else retire(editor);
     }
     if (!snapshot) {
       for (const id of [...data.sections.map(s => s.id), "dictionary", "device"]) {
@@ -533,10 +542,12 @@ function installSettingsPanel(current, shortcuts) {
       }
       if (!after) {
         const resumed = pendingInstallAccess() ? await resumeAccess(data) : [];
-        if (!valid()) return;
+        // Returning to this tab may have requested a newer view while a
+        // receipt was in flight. Reuse the outcome, not this stale snapshot.
+        if (!valid() || started !== rosterRevision) return;
         const access = finishAccess(resumed);
         await update(data);
-        if (!valid()) return;
+        if (!valid() || started !== rosterRevision) return;
         shownRevision = started;
         const wasWaiting = Boolean(waiting.firstChild);
         showWaiting();
