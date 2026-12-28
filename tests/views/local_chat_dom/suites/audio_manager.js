@@ -131,7 +131,10 @@ async function checkMeetingVoiceIntegrationAndLegacyHide() {
     assert.match(txt, /サービス担当者会議/);
     assert.match(txt, /このカンファレンスの録音 01:30/);
     assert.match(txt, /会議の合成発言です。/);
+    entry.querySelector(".meeting-audio")?.remove();
+    entry.querySelector(".meeting-transcript")?.remove();
     entry.remove();
+    run("audioForget()");
 
     // Legacy tests returning {items: []} keep meeting recorder and transcript cleanly hidden without throwing
     sandbox.api = async () => ({items: []});
@@ -141,7 +144,10 @@ async function checkMeetingVoiceIntegrationAndLegacyHide() {
     assert.equal(entry.querySelector(".meeting-audio").hidden, true);
     assert.equal(entry.querySelector(".meeting-transcript").hidden, true);
   } finally {
+    entry?.querySelector(".meeting-audio")?.remove();
+    entry?.querySelector(".meeting-transcript")?.remove();
     entry?.remove();
+    run("audioForget()");
     Object.assign(hc, prior);
     sandbox.api = savedApi;
     sandbox.hcPost = savedPost;

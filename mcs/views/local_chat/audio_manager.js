@@ -47,8 +47,8 @@ const AUDIO_MANAGER_STEP_DEFS = [
 ];
 
 function audioManagerStageOf(rec, progress = null) {
-  const stage = progress?.stage || rec?.progress_stage || rec?.stage || rec?.transcript_state || rec?.state || "";
-  if (rec?.state === "deleted" && !rec?.transcript_state) return "deleted";
+  const stage = progress?.stage || progress?.job_stage || rec?.progress_stage || rec?.job_stage || rec?.stage || rec?.transcript_state || rec?.state || "";
+  if ((rec?.state === "deleted" || rec?.audio_state === "deleted") && !rec?.transcript_state) return "deleted";
   return stage || "unprocessed";
 }
 
@@ -58,19 +58,20 @@ function audioManagerStageMeta(stage) {
 
 function audioManagerContextOf(rec) {
   const isMeeting = rec?.context_kind === "meeting" || (rec?.meeting_id != null && rec?.visit_id == null);
+  const recordedDate = rec?.date || rec?.recorded_date || "";
   return {
     context_kind: isMeeting ? "meeting" : "visit",
     visit_id: rec?.visit_id ?? null,
     meeting_id: rec?.meeting_id ?? null,
     patient_id: rec?.patient_id ?? null,
     patient_name: rec?.patient_name || "",
-    visit_date: isMeeting ? "" : (rec?.date || rec?.visit_date || ""),
-    meeting_date: isMeeting ? (rec?.date || rec?.meeting_date || "") : "",
+    visit_date: isMeeting ? "" : (rec?.visit_date || recordedDate),
+    meeting_date: isMeeting ? (rec?.meeting_date || recordedDate) : "",
     start_time: rec?.start_time || "",
     end_time: rec?.end_time || "",
-    same_day_index: rec?.same_day_index ?? null,
+    same_day_index: rec?.same_day_index ?? rec?.same_day_order ?? null,
     kind: rec?.kind || "",
-    kind_label: rec?.kind_label || "",
+    kind_label: rec?.kind_label || rec?.context_label || "",
   };
 }
 
@@ -84,11 +85,15 @@ function audioManagerDurationSeconds(rec) {
 
 function audioManagerStepStates(stage, progress) {
   if (Array.isArray(progress?.steps) && progress.steps.length) {
-    return progress.steps.map(step => ({
-      key: step.key || step.step || "",
-      label: step.label || step.key || "",
-      state: step.state || "pending",
-    }));
+    return progress.steps.map(step => {
+      const raw = step.state || step.status || "pending";
+      const mapped = raw === "running" || raw === "in_progress" ? "active" : raw;
+      return {
+        key: step.key || step.step || "",
+        label: step.label || step.key || "",
+        state: mapped,
+      };
+    });
   }
   const indexByStage = {
     recording: 0,
@@ -596,7 +601,8 @@ function buildAudioManagerPanel(options = {}) {
     const headerBlock = el("div", null, "audio-manager-detail-head", banner, headerButtons, reviewStatusLine);
 
     // 2. Processing progress section
-    const retentionRaw = progress.retention_until ?? progress.expires_at ?? rec.retention_until ?? rec.expires_at ?? null;
+    const retentionRaw = progress.delete_after ?? progress.retention_until ?? progress.expires_at
+      ?? rec.delete_after ?? rec.retention_until ?? rec.expires_at ?? null;
     const retentionText = retentionRaw
       ? (typeof retentionRaw === "number" ? fmt(retentionRaw) : String(retentionRaw))
       : (stage === "deleted" ? "削除済み" : "未設定");

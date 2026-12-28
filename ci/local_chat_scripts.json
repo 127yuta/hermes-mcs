@@ -1149,6 +1149,7 @@
      "hc",
      "hcPost",
      "kindLabel",
+     "longDay",
      "visitWhen"
     ],
     "app_runtime.js": [
@@ -1711,6 +1712,7 @@
     "AUDIO_DELETED",
     "AUDIO_ENDED",
     "AUDIO_HOLD_PIECES",
+    "AUDIO_MEETING_BUSY",
     "AUDIO_PENDING",
     "AUDIO_RATE",
     "AUDIO_STATE",
@@ -1723,6 +1725,8 @@
     "audioClock",
     "audioConsentCard",
     "audioConsentSummary",
+    "audioContextBanner",
+    "audioContextInfo",
     "audioForget",
     "audioLost",
     "audioNow",
@@ -1744,6 +1748,8 @@
     "audioWatches",
     "audioWithin",
     "closeAudioInput",
+    "createAudioRecorder",
+    "meetingRecorder",
     "startAudioSegment",
     "stopUnusedAudio",
     "transcriptBoxes",
@@ -1753,6 +1759,7 @@
    "needs": {
     "ui_kit.js": [
      "card",
+     "chip",
      "el",
      "fail",
      "fmt",
@@ -1766,6 +1773,8 @@
      "hc",
      "hcNav",
      "hcPost",
+     "kindLabel",
+     "ledgerIdentity",
      "longDay",
      "patientRef",
      "recordActions",
@@ -1804,12 +1813,15 @@
     "TRANSCRIPT_MARK",
     "TRANSCRIPT_SIGN_IN",
     "TRANSCRIPT_STATE",
+    "createTranscript",
+    "meetingTranscript",
+    "meetingVoice",
     "transcriptAway",
     "transcriptPlayer",
     "transcriptSamples",
     "transcriptText",
     "transcriptTime",
-    "transcriptWait",
+    "transcriptWaitCancelable",
     "visitTranscript",
     "visitTranscriptFor",
     "visitTranscriptMarks",
@@ -1840,11 +1852,13 @@
     "visit_audio.js": [
      "AUDIO_RATE",
      "audioClock",
+     "audioContextBanner",
      "audioForget",
      "audioObserve",
      "audioShown",
      "audioWatch",
      "audioWithin",
+     "meetingRecorder",
      "transcriptBoxes",
      "visitRecorder"
     ]
@@ -3620,6 +3634,79 @@
    "needs_at_load": {}
   },
   {
+   "name": "audio_manager.js",
+   "provides": [
+    "AUDIO_MANAGER_REVIEW_LABELS",
+    "AUDIO_MANAGER_STAGE_LABELS",
+    "AUDIO_MANAGER_STEP_DEFS",
+    "AUDIO_MANAGER_SUMMARY_LABELS",
+    "audioManagerContextOf",
+    "audioManagerDurationSeconds",
+    "audioManagerProgressSteps",
+    "audioManagerStageMeta",
+    "audioManagerStageOf",
+    "audioManagerStepStates",
+    "buildAudioManagerPanel",
+    "showAudioManager"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "bindDebouncedSearch",
+     "card",
+     "chip",
+     "el",
+     "fmt",
+     "kv",
+     "panelReads",
+     "readProblem"
+    ],
+    "homecare_registry.js": [
+     "careScopeGuard",
+     "hc",
+     "hcMain",
+     "hcPost",
+     "hcScreen",
+     "markPatient",
+     "patientFilter",
+     "setScreen"
+    ],
+    "app_runtime.js": [
+     "api"
+    ],
+    "app.js": [
+     "closeDetail",
+     "shell"
+    ],
+    "visit_audio_review.js": [
+     "audioSpeakerBadge"
+    ],
+    "visit_audio.js": [
+     "AUDIO_RATE",
+     "audioClock",
+     "audioContextBanner",
+     "audioContextInfo"
+    ],
+    "visit_transcript.js": [
+     "transcriptPlayer",
+     "transcriptSamples",
+     "transcriptText",
+     "transcriptTime"
+    ],
+    "office_screens.js": [
+     "officePage",
+     "officeScreens"
+    ],
+    "staff.js": [
+     "localAIAllowed"
+    ]
+   },
+   "needs_at_load": {
+    "office_screens.js": [
+     "officeScreens"
+    ]
+   }
+  },
+  {
    "name": "office_status.js",
    "provides": [
     "LOCAL_AI_REASONS",
@@ -4423,6 +4510,9 @@
      "recordForm",
      "recordWrite",
      "staffLabel"
+    ],
+    "visit_transcript.js": [
+     "meetingVoice"
     ],
     "coordination.js": [
      "organizationLabel"

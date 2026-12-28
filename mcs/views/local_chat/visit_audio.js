@@ -21,18 +21,18 @@ function audioContextInfo(context, patient) {
   const patientName = (patient?.name || context?.patient_name || "").trim();
   const patientId = patient?.patient_id ?? context?.patient_id ?? null;
   const patientText = ledgerIdentity(patientName, patientId);
-  const rawDate = context?.meeting_date || context?.visit_date || context?.date || "";
+  const rawDate = context?.meeting_date || context?.visit_date || context?.recorded_date || context?.date || "";
   const dateText = rawDate ? longDay(rawDate) : "日時未定";
   const startTime = context?.start_time || "";
   const endTime = context?.end_time || "";
   const timeText = startTime ? (endTime ? `${startTime}〜${endTime}` : startTime) : (endTime ? `〜${endTime}` : "");
   const whenText = [dateText, timeText].filter(Boolean).join(" ");
-  const sameDay = context?.same_day_index ?? context?.sameDayIndex ?? null;
+  const sameDay = context?.same_day_index ?? context?.sameDayIndex ?? context?.same_day_order ?? null;
   const sameDayText = Number.isInteger(sameDay) && sameDay > 1 ? `同日${sameDay}回目` : "";
   const rawKind = isMeeting
     ? (context?.meeting_kind || (context?.kind && context.kind !== "meeting" ? context.kind : ""))
     : (context?.visit_kind || (context?.kind && context.kind !== "visit" ? context.kind : ""));
-  const kindText = context?.kind_label || (isMeeting
+  const kindText = context?.kind_label || context?.context_label || (isMeeting
     ? (hc.meta?.meeting_kinds?.[rawKind] || "会議")
     : (rawKind ? kindLabel(rawKind) : "訪問"));
   const metaText = [whenText, sameDayText, kindText].filter(Boolean).join(" ・ ");
