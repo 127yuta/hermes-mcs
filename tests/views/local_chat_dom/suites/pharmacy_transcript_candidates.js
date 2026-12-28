@@ -207,7 +207,7 @@ async function individualDecisionsAndAdoptNavigation() {
 
 async function widenedRangeUsesTheServersQuote() {
   const h = rxWorkspaceHarness({pharmacist: true});
-  const navigated = [];
+  const navigated = [], opened = [];
   h.answers[READ_ROUTE] = samplePayload();
   h.writes[WRITE_OP] = body => ({ok: true, data: {
     record: {decision_id: 1, candidate_digest: body.candidate_digest, decision: body.decision,
@@ -216,21 +216,27 @@ async function widenedRangeUsesTheServersQuote() {
   }});
   // The visit screen opens this panel without the statements.
   const panel = sandbox.transcriptCandidatesPanel(1, {patient_id: 1, visit_id: 21, version: 1},
-    {audio_id: 7, transcript_version: 1}, {current: () => h.model.patient === 1, onNavigate: item => navigated.push(item)});
+    {audio_id: 7, transcript_version: 1}, {current: () => h.model.patient === 1, onNavigate: item => navigated.push(item),
+      onOpenOriginal: ref => opened.push([ref.char_start, ref.char_end])});
   document.body.append(panel);
   try {
     panel.open = true;
     await panel.ontoggle();
     await settle();
     const card = panel.querySelector(".card");
+    findButton(card, "元の発言を開く").click();
     findButton(card, "範囲を修正").click();
+    card.querySelectorAll("input")[0].value = "2";
     card.querySelectorAll("input")[1].value = "30";
     await findButton(card, "修正範囲を保存").onclick();
     await settle();
     assert.equal(card.querySelector(".hc-memo-old").textContent, "広げた範囲の本文");
+    findButton(card, "元の発言を開く").click();
+    assert.deepEqual(opened, [[0, 24], [2, 30]], "the original opens at the range saved last");
+    assert.match(content(card), /発言 #0 ・ 2〜30文字/);
     await findButton(card, "採用して対応へ進む").onclick();
     await settle();
-    assert.deepEqual([navigated[0].char_end, navigated[0].quote], [30, "広げた範囲の本文"]);
+    assert.deepEqual([navigated[0].char_start, navigated[0].char_end, navigated[0].quote], [2, 30, "広げた範囲の本文"]);
   } finally {
     panel.remove();
     h.restore();

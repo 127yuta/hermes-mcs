@@ -121,6 +121,27 @@ def test_a_record_names_only_recordings_of_its_own_visit(tmp_path):
         db.close()
 
 
+def test_a_quote_added_to_a_field_is_removed_without_the_staff_words_around_it(tmp_path):
+    db = kit.connect(tmp_path / "homecare.db")
+    try:
+        actor, patient, visit, consent_id = _setup_visit(db)
+        quote = "合成の約束です。"
+        audio_id = _seed_audio_segment(db, actor, patient, visit, consent_id, "前置き。" + quote)
+        before = "𠮷の職員メモ\n"  # 基本面の外の文字も1文字と数える。
+        text = before + quote
+        # 範囲は、発言の中の位置（4から）ではなく、貼り付け先の欄の中の位置。
+        ref = {"field": "points", "origin_kind": "transcript_direct", "audio_id": audio_id, "transcript_version": 1,
+               "segment_n": 0, "span_start": len(before), "span_end": len(text), "excerpt": quote}
+        with homecare_store.transaction(db):
+            record = records.create_tx(db, {"visit_id": visit, "patient_id": patient, "points": text},
+                                       actor=actor, transcript_refs=[ref])["record_id"]
+        result = ts.filter_for_cloud_or_share(db, record, {"points": text}, destination="cloud_shorten")
+        assert result["fields"] == {"points": before}
+        assert [item["scope"] for item in result["excluded"]] == ["span"]
+    finally:
+        db.close()
+
+
 def test_destination_policy_table_and_unknown_destination_fail_closed(tmp_path):
     for dest in DENY_DESTINATIONS:
         assert ts.DESTINATION_POLICY[dest]["allowed"] is False

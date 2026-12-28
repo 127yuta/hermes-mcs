@@ -31,7 +31,14 @@ const transcriptTime = sample => audioClock(Math.max(0, Math.floor(sample / AUDI
 const transcriptPlayer = {
   turn: 0, context: null, sources: [], entries: [], nextAt: 0, wakePrefetch: null,
   abort: null, owner: null, onStop: null, watch: null, check: null, rate: 1,
-  lastPlay: null,
+  lastPlay: null, // {item, segment, play, from, at}: seconds into the statement where it began and where it stopped
+  // Seconds of the statement heard so far. Sound played faster or slower counts by its own length, not by the clock.
+  position() {
+    const now = this.context?.currentTime || 0;
+    return this.entries.reduce((sum, entry) => sum + (now >= entry.endTime ? entry.buffer.duration
+      : now <= entry.startTime ? 0
+        : Math.min(entry.buffer.duration, entry.consumedBuffer + (now - entry.lastRateAt) * entry.rate)), this.lastPlay.from);
+  },
   setRate(rate) {
     const nextRate = Number(rate) > 0 ? Number(rate) : 1;
     if (nextRate === this.rate) return;
@@ -86,6 +93,7 @@ const transcriptPlayer = {
   },
   stop() {
     this.turn += 1;
+    if (this.entries.length && this.lastPlay) this.lastPlay.at = this.position();
     this.wakePrefetch?.("stopped");
     for (const source of this.sources) {try {source.stop();} catch {/* already ended */}}
     this.sources = [];
@@ -358,12 +366,12 @@ function createTranscript(target, patient, isMeeting) {
               onCorrected: () => reload(),
               playbackControl: {
                 playSegment,
-                seekBack: () => {
+                seekBack: seconds => {
                   const last = transcriptPlayer.lastPlay;
                   if (last && last.item === item && last.play.isConnected) {
                     transcriptPlayer.stop();
                     reveal(item, last.segment.n);
-                    listen(last.item, last.segment, last.play);
+                    listen(last.item, last.segment, last.play, Math.max(0, last.at - seconds));
                   }
                 },
                 setRate: r => transcriptPlayer.setRate(r),
@@ -559,7 +567,8 @@ function createTranscript(target, patient, isMeeting) {
     return {check, release};
   }
 
-  async function listen(item, segment, play) {
+  // from: seconds into the statement.
+  async function listen(item, segment, play, from = 0) {
     if (!playbackPanels(play)) return;
     const label = play.textContent;
     if (transcriptPlayer.owner === play) return transcriptPlayer.stop();
@@ -578,7 +587,7 @@ function createTranscript(target, patient, isMeeting) {
       })
       : null;
     Object.assign(transcriptPlayer, {context, abort: controller, owner: play, check, entries: [], nextAt: 0,
-      lastPlay: {item, segment, play}, onStop: () => {
+      lastPlay: {item, segment, play, from, at: from}, onStop: () => {
         disposeGuard?.();
         release();
         if (play.isConnected) play.textContent = label;
@@ -594,7 +603,7 @@ function createTranscript(target, patient, isMeeting) {
     try {
       await audioWithin(Promise.resolve(context.resume?.()));
       if (!check()) return;
-      let pending = fetchClip(0);
+      let pending = fetchClip(Math.floor(from * AUDIO_RATE));
       for (;;) {
         const clip = await pending;
         if (!check()) return;

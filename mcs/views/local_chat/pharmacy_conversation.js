@@ -349,14 +349,16 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
           if (quote && !(targetKey === "leftover" && none?.checked)) {
             const next = input.value ? `${input.value}\n${quote}` : quote;
             if (!limit || next.length <= limit) {
+              // The span is the place in this field, counted in characters as the board counts them.
+              const spanEnd = Array.from(next).length;
               candidateRefs.push({
                 field: targetKey,
                 origin_kind: "transcript_direct",
                 audio_id: rec.audio_id,
                 transcript_version: item?.transcript_version ?? rec.version ?? 1,
                 segment_n: item?.segment_n ?? item?.segment ?? 0,
-                span_start: item?.char_start ?? item?.start ?? 0,
-                span_end: item?.char_end ?? item?.end ?? 0,
+                span_start: spanEnd - Array.from(quote).length,
+                span_end: spanEnd,
                 excerpt: quote,
               });
               input.value = next;

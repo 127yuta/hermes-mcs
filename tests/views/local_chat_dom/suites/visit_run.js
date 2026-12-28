@@ -881,6 +881,56 @@ async function checkConversationDraft() {
   }
 }
 
+async function checkCandidateQuotePlace() {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc");
+  const old = {actor: hc.actor, meta: hc.meta};
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction,
+    transcriptCandidatesPanel: sandbox.transcriptCandidatesPanel};
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    hc.actor = 1;
+    hc.meta = {visit_kinds: {"pharmacy.home_visit": "合成訪問"}, ready_inferences: ["pharmacy.visit_conversation"]};
+    const visit = {visit_id: 3, patient_id: 4, kind: "pharmacy.home_visit", status: "planned",
+      visit_date: "2026-12-02", version: 1, actual_start_time: null};
+    const limits = Object.fromEntries(run("PHARMACY_RECORD_FIELDS").map(([key]) => [key, 500]));
+    let navigate, sent;
+    sandbox.reviewAction = async () => true;
+    sandbox.transcriptCandidatesPanel = (_patient, _visit, _audio, options) => {
+      navigate = options.onNavigate;
+      return document.createElement("div");
+    };
+    sandbox.api = async path => path === "hc/transcript"
+      ? {visit_id: 3, patient_id: 4, recordings: [{audio_id: 2, version: 1, state: "ready", segment_count: 1,
+          created_at: 3600, samples: 32000, has_gap: false, playable: false, message: "", retryable: false}]}
+      : path === "hc/transcript-segments"
+        ? {items: [{n: 0, start_sample: 0, end_sample: 16000, text: "合成の会話文字"}], next: null}
+        : path === "hc/pharmacy/conversation-marks" ? {marks: {}} : {items: [visit]};
+    sandbox.hcPost = async (op, body) => {
+      if (op === "pharmacy/visit-record.create") sent = body;
+      throw new Error("合成の通信失敗");
+    };
+    const editor = run("visitRecordForm")(4, visit, undefined, limits, () => {});
+    host.append(editor);
+    await settle();
+    const details = [...editor.querySelectorAll("details")].find(node => /会話から確認候補を見る/.test(content(node)));
+    details.open = true;
+    await details.ontoggle();
+    const points = editor.querySelector('[name="points"]');
+    points.value = "𠮷の職員メモ";
+    // The words sit at 30 in the statement, and after the staff's 7 characters and a line break in the field.
+    navigate({candidate_kind: "other", segment_n: 0, char_start: 30, char_end: 34, quote: "合成引用"});
+    navigate({candidate_kind: "other", segment_n: 0, char_start: 40, char_end: 42, quote: "𠮷も"});
+    assert.equal(points.value, "𠮷の職員メモ\n合成引用\n𠮷も");
+    await editor.onsubmit({preventDefault() {}});
+    const chars = Array.from(points.value);
+    assert.deepEqual(Array.from(sent.transcript_refs, ref => [ref.field, ref.span_start, ref.span_end]), [["points", 7, 11], ["points", 12, 14]]);
+    for (const ref of sent.transcript_refs) assert.equal(chars.slice(ref.span_start, ref.span_end).join(""), ref.excerpt);
+  } finally {
+    finishRun(host, () => {Object.assign(hc, old); Object.assign(sandbox, saved);});
+  }
+}
+
 module.exports = [
   whenPharmacy(collected("hidden drafts pause and revalidate the same inference", checkDraftVisibility)),
   whenPharmacy(collected("visit records respect the launch level before editing", checkRunAccess)),
@@ -889,6 +939,7 @@ module.exports = [
   whenPharmacy(collected("closing a visit reads the day's rows again only when its progress may have changed", checkRunRowsReadBack)),
   collected("the next visit of today for the same staff member", checkNextVisit),
   whenPharmacy(collected("conversation candidates keep references and require insertion", checkConversationDraft)),
+  whenPharmacy(collected("a quoted candidate keeps its place in the field", checkCandidateQuotePlace)),
   whenPharmacy(collected("visit residual counts, identity and explicit none", checkRunResiduals)),
   whenPharmacy(collected("residual counts inside the draft save by themselves", checkRunResidualsInDraft)),
   whenPharmacy(collected("blank, counted zero and delayed autosave during a visit", checkRunResidualDelay)),

@@ -362,13 +362,12 @@ def _default_synthetic_check(
         exec_path = (gen_dir / exec_art.relpath).resolve()
         probe_cand = audio_probe.ProbeCandidate(
             candidate_id=cand.candidate_id,
-            runtime_kind=str(cand.asr.get("method") or "mlx_whisper"),
-            executable=exec_path,
-            model_dir=gen_dir,
-            stage="asr",
+            runtime=audio_registry._ASR_RUNTIME.get(cand.asr.get("method"), ""),
+            executable=str(exec_path),
+            readonly_paths=(str(gen_dir),),
         )
         probe_res = audio_probe.run_probe(probe_cand, measured=True)
-        if probe_res.overall_status != "ok" or not probe_res.cleanup_verified:
+        if not probe_res.promotable:
             return False, "audio_stage_failed"
     rel = audio_isolation.clear_unreleased_handles()
     if not rel.released:

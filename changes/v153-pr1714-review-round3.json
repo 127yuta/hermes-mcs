@@ -61,7 +61,11 @@
     "作業時間の比較は、数値として扱えない値（非数・無限大）が入った試行があると、合格にせず入力エラーにします。",
     "会話の文字の一覧に、職員が割り当てた話者の役割と、発言ごとに直した話者を表示します。画面を読み込み直しても残ります。",
     "音声方式の実機受入では、候補を選んでいないときも、通常業務と同時に動かした測定を含めて目標を満たす候補が1つも無ければ保留にします。",
-    "設定画面で、訪問録音・会議要約・聞き取りの再利用・約束の候補の設定を、「録音と文字起こし」「記録・報告の支援」の分類にまとめて表示します。"
+    "設定画面で、訪問録音・会議要約・聞き取りの再利用・約束の候補の設定を、「録音と文字起こし」「記録・報告の支援」の分類にまとめて表示します。",
+    "会話の候補を記入済みの欄へ足したとき、引用した部分の位置を正しく記録します。職員が書いた文と引用を区別できます。",
+    "候補の引用範囲を直した後の「元の発言を開く」は、直した範囲を示します。",
+    "会話の再生の「少し戻る」は、発言の先頭ではなく、聞いていた位置の3秒前から再開します。",
+    "音声方式の切替前の検査で、検査に成功しても必ず切替に失敗する不具合を直しました。実測で全段階が成功した場合だけ切り替えます。"
   ],
   "refs": [
     "#1714",
@@ -88,6 +92,8 @@
     "mcs/homecare/core/homecare_audio_pipeline.py",
     "mcs/homecare/pharmacy/pharmacy_conversation.py",
     "mcs/views/local_chat/pharmacy_conversation.js",
-    "mcs/homecare/eval/homecare_audio_acceptance.py"
+    "mcs/homecare/eval/homecare_audio_acceptance.py",
+    "mcs/views/local_chat/pharmacy_transcript_candidates.js",
+    "mcs/ops/local_chat/local_chat_audio_switch.py"
   ]
 }

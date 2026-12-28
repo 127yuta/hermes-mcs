@@ -11,7 +11,11 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import homecare_audio_approval as audio_approval
+import homecare_audio_isolation as audio_isolation
+import homecare_audio_probe as audio_probe
 import homecare_audio_registry as audio_registry
 import homecare_catalog
 import homecare_inference_contract as contract
@@ -442,3 +446,43 @@ def test_reservation_expiry_cancel_and_restore_rules(tmp_path, monkeypatch):
         assert st_after["active"]["config_digest"] == cand_b.config_digest
     finally:
         db.close()
+
+
+@pytest.mark.parametrize(
+    ("changed", "expected"),
+    [
+        ({}, (True, None)),
+        ({"measured": False, "overall_status": "unverified"}, (False, "audio_stage_failed")),
+        ({"measured": False}, (False, "audio_stage_failed")),
+        ({"overall_status": "failed"}, (False, "audio_stage_failed")),
+        ({"cleanup_verified": False}, (False, "audio_stage_failed")),
+        ({"stages": ()}, (False, "audio_stage_failed")),
+    ],
+)
+def test_the_check_before_a_switch_passes_only_a_measured_complete_probe(tmp_path, monkeypatch, changed, expected):
+    root = tmp_path.resolve()
+    generation = root / audio_registry.V2_GENERATIONS_REL / "gen-a"
+    generation.mkdir(parents=True, mode=0o700)
+    engine = generation / "engine"
+    engine.write_bytes(b"synthetic")
+    engine.chmod(0o700)
+    candidate = SimpleNamespace(
+        candidate_id="a-" + "1" * 20, config_digest="1" * 64, generation_id="gen-a", asr={"method": "qwen3_asr_mlx"},
+        artifacts=(audio_registry.ArtifactSpec(role="asr_engine", relpath="engine", size=9, sha256="2" * 64, executable=True),))
+    monkeypatch.setattr(switch, "_resolve_approved_target", lambda *_a, **_kw: (None, candidate))
+    monkeypatch.setattr(audio_registry, "verify_runtime_entity", lambda *_a, **_kw: (True, None))
+    monkeypatch.setattr(audio_isolation, "clear_unreleased_handles", lambda: SimpleNamespace(released=True))
+    workdir = root / "work"
+    workdir.mkdir(mode=0o700)
+
+    def run_probe(probed, *, measured):
+        # 検査に渡す構成は、本物の検査がそのまま受け取れる形にする。
+        assert measured is True and probed.runtime in audio_probe.RUNTIME_REQUIREMENTS
+        assert str(engine) in audio_probe.build_sandbox_profile(probed.executable, probed.readonly_paths, workdir)
+        return audio_probe.ProbeResult(**{
+            "candidate_id": probed.candidate_id, "runtime": probed.runtime, "macos_version": "15.0", "arch": "arm64",
+            "overall_status": "verified", "reason": "", "cleanup_verified": True, "measured": True,
+            "stages": tuple(audio_probe.StageResult(stage=name, status="ok") for name in audio_probe.STAGES), **changed})
+
+    monkeypatch.setattr(audio_probe, "run_probe", run_probe)
+    assert switch._default_synthetic_check(root, {"config_digest": "1" * 64, "diarizer_mode": "none"}) == expected

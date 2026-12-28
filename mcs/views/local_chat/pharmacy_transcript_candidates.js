@@ -140,15 +140,17 @@ function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
     const digest = item.candidate_digest;
     const isDeferred = Boolean(item.deferred || decidedDigests.get(digest) === "defer");
     const hasAdjusted = item.adjusted_start != null && item.adjusted_end != null;
-    const shownStart = hasAdjusted ? item.adjusted_start : item.char_start;
-    const shownEnd = hasAdjusted ? item.adjusted_end : item.char_end;
+    // The range in use now; a saved adjustment changes it while the card stays on screen.
+    const currentRange = () => [item.adjusted_start ?? item.char_start, item.adjusted_end ?? item.char_end];
+    const [shownStart, shownEnd] = currentRange();
+    const rangeChip = chip(`発言 #${item.segment_n} ・ ${shownStart}〜${shownEnd}文字`, "muted");
 
     const badges = el(
       "div",
       null,
       "chips",
       chip(kindMeta.label, kindMeta.tone),
-      chip(`発言 #${item.segment_n} ・ ${shownStart}〜${shownEnd}文字`, "muted"),
+      rangeChip,
       item.inference_used ? chip("承認済み推論補助", "info") : chip("規則ベース", "muted")
     );
     if (isDeferred) badges.append(chip("保留中", "warn"));
@@ -235,14 +237,11 @@ function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
 
     openOriginalBtn.onclick = () => {
       if (!isActive(gen)) return;
+      const [start, end] = currentRange();
       if (typeof onOpenOriginal === "function") {
-        onOpenOriginal({
-          ...item,
-          char_start: shownStart,
-          char_end: shownEnd,
-        });
+        onOpenOriginal({...item, char_start: start, char_end: end});
       } else {
-        itemStatus.textContent = `発言 #${item.segment_n} の ${shownStart}〜${shownEnd}文字を参照してください。`;
+        itemStatus.textContent = `発言 #${item.segment_n} の ${start}〜${end}文字を参照してください。`;
       }
     };
 
@@ -312,6 +311,7 @@ function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
         if (decision === "adjust_range") {
           item.adjusted_start = record.adjusted_start;
           item.adjusted_end = record.adjusted_end;
+          rangeChip.textContent = `発言 #${item.segment_n} ・ ${record.adjusted_start}〜${record.adjusted_end}文字`;
           const sliced = (res?.data ?? res)?.adjusted_quote ?? sliceQuoteForRange(record.adjusted_start, record.adjusted_end);
           if (sliced != null) {
             item.quote = sliced;
@@ -323,8 +323,7 @@ function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
           return;
         }
         if (decision === "adopt") {
-          const curStart = item.adjusted_start != null ? item.adjusted_start : item.char_start;
-          const curEnd = item.adjusted_end != null ? item.adjusted_end : item.char_end;
+          const [curStart, curEnd] = currentRange();
           const adoptedItem = {
             ...item,
             char_start: curStart,

@@ -737,6 +737,57 @@ async function checkSavedCorrectionsAreListed() {
   }
 }
 
+async function checkGoingBackKeepsThePlace() {
+  const saved = keep(), reads = [], log = [];
+  try {
+    const made = fakeAudio(log);
+    fakeBoard(reads, {clip: () => ({sample_rate: 16000, pcm: pcm(160000), next_offset: null})});
+    const board = sandbox.api;
+    sandbox.api = async (path, query, options) => {
+      if (path === "hc/transcript-marks") return {marks: []};
+      if (path === "hc/transcript-segment-confirmed") return {segment_n: query.segment, raw_text: "", confirmed_text: "", active_corrections: []};
+      if (path === "hc/transcript-speakers") return {diarization_visible: false, segments: []};
+      return board(path, query, options);
+    };
+    const {box} = await shown(saved);
+    const tools = box.querySelector(".transcript-review-tools");
+    tools.open = true;
+    await tools.ontoggle();
+    await settle();
+    const offsets = () => reads.filter(read => read.path === "hc/audio-clip").map(read => read.query.offset / 16000);
+    const back = async () => {button(tools, "少し戻る").onclick(); await settle();};
+    const at = seconds => {made.contexts.at(-1).currentTime = seconds;};
+    button(box, "02:14 から聞く").onclick();
+    await settle();
+    at(5);
+    await back();
+    assert.deepEqual(offsets(), [0, 2], "5 seconds in, 3 seconds back");
+    // 2 seconds at the normal speed and 2 seconds at 1.5 are 5 seconds of the statement: 2 + 5 - 3.
+    at(2);
+    run("transcriptPlayer.setRate(1.5)");
+    at(4);
+    await back();
+    assert.deepEqual(offsets(), [0, 2, 4]);
+    // The place is kept after a stop, and never goes before the statement.
+    at(2);
+    button(box, "止める").onclick();
+    await back();
+    assert.deepEqual(offsets(), [0, 2, 4, 4]);
+    await back();
+    await back();
+    assert.deepEqual(offsets(), [0, 2, 4, 4, 1, 0]);
+    // The button of a statement still begins at its start.
+    button(box, "止める").onclick();
+    button(box, "02:14 から聞く").onclick();
+    await settle();
+    assert.equal(offsets().at(-1), 0);
+    box.remove();
+  } finally {
+    run("transcriptPlayer.setRate(1)");
+    restore(saved, reads);
+  }
+}
+
 async function checkAssignedSpeakersAreListed() {
   const saved = keep(), reads = [];
   try {
@@ -802,4 +853,5 @@ module.exports = [
   collected("review filter hides rows", checkReviewFilterHidesRows),
   collected("saved corrections in the list", checkSavedCorrectionsAreListed),
   collected("assigned speakers in the list", checkAssignedSpeakersAreListed),
+  collected("going back a little keeps the place", checkGoingBackKeepsThePlace),
 ];
