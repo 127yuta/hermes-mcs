@@ -626,6 +626,7 @@ def test_unverified_return_holds_the_receipt_without_restarting_or_sending(
     updater.journal_store.save_state(updater.STATE_PATH, state)
     marker = Path(updater.MARKER_PATH)
     marker.write_text("held")
+    marker.chmod(0o600)  # The updater verifies the existing marker before retrying a held restore.
     if fault == "tenant":
         monkeypatch.setattr(update_homecare.mcs_tenant, "tenant_id", lambda _root: "a" * 32)
         monkeypatch.setattr(rec.mcs_recovery_database, "_read_tenant", lambda: "a" * 32)
