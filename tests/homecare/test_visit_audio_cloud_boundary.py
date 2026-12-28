@@ -136,7 +136,7 @@ def test_a_quote_added_to_a_field_is_removed_without_the_staff_words_around_it(t
             record = records.create_tx(db, {"visit_id": visit, "patient_id": patient, "points": text},
                                        actor=actor, transcript_refs=[ref])["record_id"]
         result = ts.filter_for_cloud_or_share(db, record, {"points": text}, destination="cloud_shorten")
-        assert result["fields"] == {"points": before}
+        assert result["fields"] == {"points": before.rstrip("\n")}  # 引用を外した後の末尾の改行は残さない。
         assert [item["scope"] for item in result["excluded"]] == ["span"]
     finally:
         db.close()
