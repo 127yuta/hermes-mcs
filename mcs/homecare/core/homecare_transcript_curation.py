@@ -181,9 +181,9 @@ def transcript_source_digest(
     ):
         raise InvalidFields(["source_digest"])
     payload = json.dumps(
-        ["transcript", audio_id, transcript_version, segment_n, correction_version, body],
+        ["transcript", audio_id, transcript_version, f"seg:{segment_n}:c:{correction_version}", body],
         ensure_ascii=False,
-        separators=(",", ":"),
+        sort_keys=True,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -201,7 +201,7 @@ def _session_valid(db, actor_context, now: float) -> bool:
         if not positive(session_id) or not _has_table(db, "staff_sessions"):
             return False
         row = db.execute(
-            "SELECT 1 FROM staff_sessions WHERE session_id=? AND staff_id=? "
+            "SELECT 1 FROM staff_sessions WHERE rowid=? AND staff_id=? "
             "AND revoked_at IS NULL AND expires_at>? AND (idle_deadline IS NULL OR idle_deadline>?)",
             (session_id, actor_context.get("staff_id"), now, now),
         ).fetchone()
@@ -907,13 +907,17 @@ def effective_speakers_for_segments(
 
     active_roles: dict[str, dict] = {}
     role_history: dict[str, list[dict]] = {}
+    current_diar_version = int(diar_view.get("version") or 0) if diar_view.get("visible") else 0
     if roles_visible and _has_table(db, "visit_transcript_speaker_roles"):
         role_rows = db.execute(
             "SELECT * FROM visit_transcript_speaker_roles "
-            "WHERE audio_id=? AND transcript_version=? ORDER BY speaker_label, version ASC",
-            (audio_id, transcript_version),
+            "WHERE audio_id=? AND transcript_version=? AND diarization_version IN (0, ?) "
+            "ORDER BY speaker_label, version ASC",
+            (audio_id, transcript_version, current_diar_version),
         ).fetchall()
         for row in role_rows:
+            if current_diar_version > 0 and row["diarization_version"] not in (0, current_diar_version):
+                continue
             item = _public_role_event(row)
             role_history.setdefault(row["speaker_label"], []).append(item)
             if row["role"] == "cleared":
@@ -1057,48 +1061,27 @@ def purge_expired_roles_tx(
         audio_cleared_seg = 0
 
         if has_roles:
-            latest_roles = db.execute(
-                "SELECT r.* FROM visit_transcript_speaker_roles r "
-                "JOIN ("
-                "  SELECT audio_id, transcript_version, speaker_label, max(version) AS max_ver "
-                "  FROM visit_transcript_speaker_roles WHERE audio_id=? "
-                "  GROUP BY audio_id, transcript_version, speaker_label"
-                ") m ON m.audio_id=r.audio_id AND m.transcript_version=r.transcript_version "
-                "AND m.speaker_label=r.speaker_label AND m.max_ver=r.version "
-                "WHERE r.role<>'cleared' OR r.display_name<>'' "
-                "ORDER BY r.transcript_version, r.speaker_label",
-                (aid,),
-            ).fetchall()
-            for rrow in latest_roles:
+            role_tvs = [
+                r["transcript_version"]
+                for r in db.execute(
+                    "SELECT DISTINCT transcript_version FROM visit_transcript_speaker_roles WHERE audio_id=?",
+                    (aid,),
+                ).fetchall()
+            ]
+            for tv in role_tvs:
                 diar_alive = (
                     audio_alive
                     and diar_consent_ok
-                    and _diarization_retention_alive(db, vrow, arow, rrow["transcript_version"], now=now)
+                    and _diarization_retention_alive(db, vrow, arow, tv, now=now)
                 )
                 if not force_diar_clear and diar_alive:
                     continue
-                next_ver = rrow["version"] + 1
-                op_id = f"purge:sr:{aid}:{rrow['transcript_version']}:{rrow['speaker_label']}:v{next_ver}"
-                event_actor = actor if actor is not None else rrow["actor"]
-                db.execute(
-                    "INSERT INTO visit_transcript_speaker_roles("
-                    "audio_id,visit_id,patient_id,transcript_version,diarization_version,"
-                    "speaker_label,role,display_name,operation_id,version,actor,created_at"
-                    ") VALUES(?,?,?,?,?,?,'cleared','',?,?,?,?)",
-                    (
-                        aid,
-                        arow["visit_id"],
-                        arow["patient_id"],
-                        rrow["transcript_version"],
-                        rrow["diarization_version"],
-                        rrow["speaker_label"],
-                        op_id,
-                        next_ver,
-                        event_actor,
-                        now,
-                    ),
-                )
-                audio_cleared_roles += 1
+                # 原音消去・話者分離撤回時は匿名話者対応と任意表示名を DB から物理削除する。
+                deleted = db.execute(
+                    "DELETE FROM visit_transcript_speaker_roles WHERE audio_id=? AND transcript_version=?",
+                    (aid, tv),
+                ).rowcount
+                audio_cleared_roles += deleted
 
         if has_seg:
             seg_groups = db.execute(
@@ -1117,77 +1100,27 @@ def purge_expired_roles_tx(
                 clear_labels = force_diar_clear or not diar_alive
                 if not clear_names and not clear_labels:
                     continue
-                ovs = db.execute(
-                    "SELECT * FROM visit_transcript_segment_speakers "
-                    "WHERE audio_id=? AND transcript_version=? AND segment_n=? ORDER BY version ASC",
-                    (aid, tv, sn),
-                ).fetchall()
-                if not ovs:
-                    continue
-                # 現在まだ表示名や匿名ラベルが有効に残っている区間だけをサニタイズ追記する。
-                cur_ver = ovs[-1]["version"]
-                # 範囲ごとの最終有効イベントを特定する。
-                pts = sorted({p for row in ovs for p in (row["char_start"], row["char_end"])})
-                dirty_ranges = []
-                for s, e in zip(pts, pts[1:]):
-                    covering = [row for row in ovs if row["char_start"] <= s and row["char_end"] >= e]
-                    if not covering:
-                        continue
-                    top = covering[-1]
-                    if top["role"] == "cleared":
-                        continue
-                    need_name = clear_names and bool(top["display_name"])
-                    need_label = clear_labels and bool(top["speaker_label"])
-                    if need_name or need_label:
-                        new_label = "" if clear_labels else top["speaker_label"]
-                        new_name = "" if clear_names else top["display_name"]
-                        dirty_ranges.append((s, e, top, new_label, new_name))
-                # 隣接する同一属性の範囲をまとめて最小限の追記行にする。
-                coalesced = []
-                for item in dirty_ranges:
-                    s, e, top, new_label, new_name = item
-                    if coalesced:
-                        ps, pe, ptop, plabel, pname = coalesced[-1]
-                        if (
-                            pe == s
-                            and ptop["role"] == top["role"]
-                            and ptop["subject_role"] == top["subject_role"]
-                            and ptop["certainty"] == top["certainty"]
-                            and plabel == new_label
-                            and pname == new_name
-                        ):
-                            coalesced[-1] = (ps, e, ptop, plabel, pname)
-                            continue
-                    coalesced.append(item)
-                for s, e, top, new_label, new_name in coalesced:
-                    cur_ver += 1
-                    op_id = f"purge:ss:{aid}:{tv}:{sn}:v{cur_ver}"
-                    event_actor = actor if actor is not None else top["actor"]
-                    db.execute(
-                        "INSERT INTO visit_transcript_segment_speakers("
-                        "audio_id,visit_id,patient_id,transcript_version,segment_n,char_start,char_end,"
-                        "speaker_label,role,display_name,subject_role,certainty,operation_id,version,actor,created_at"
-                        ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (
-                            aid,
-                            arow["visit_id"],
-                            arow["patient_id"],
-                            tv,
-                            sn,
-                            s,
-                            e,
-                            new_label,
-                            top["role"],
-                            new_name,
-                            top["subject_role"],
-                            top["certainty"],
-                            op_id,
-                            cur_ver,
-                            event_actor,
-                            now,
-                        ),
-                    )
-                    audio_cleared_seg += 1
+                # 過去行を含む匿名話者番号・任意表示名を物理消去し、確定済み役割区分のみ残す。
+                if clear_names and clear_labels:
+                    scrubbed = db.execute(
+                        "UPDATE visit_transcript_segment_speakers SET speaker_label='',display_name='' "
+                        "WHERE audio_id=? AND transcript_version=? AND segment_n=? "
+                        "AND (speaker_label<>'' OR display_name<>'')",
+                        (aid, tv, sn),
+                    ).rowcount
+                elif clear_names:
+                    scrubbed = db.execute(
+                        "UPDATE visit_transcript_segment_speakers SET display_name='' "
+                        "WHERE audio_id=? AND transcript_version=? AND segment_n=? AND display_name<>''",
+                        (aid, tv, sn),
+                    ).rowcount
+                else:
+                    scrubbed = db.execute(
+                        "UPDATE visit_transcript_segment_speakers SET speaker_label='' "
+                        "WHERE audio_id=? AND transcript_version=? AND segment_n=? AND speaker_label<>''",
+                        (aid, tv, sn),
+                    ).rowcount
+                audio_cleared_seg += scrubbed
 
         if audio_cleared_roles or audio_cleared_seg:
             total_roles += audio_cleared_roles
@@ -1631,6 +1564,7 @@ def resolve_transcript_reference(
     digest: str,
     actor_context: dict | None,
     allowed: set[int] | None,
+    internal_check: bool = False,
 ) -> dict:
     """文字引用の患者範囲・サインイン・版・文字範囲・指紋を厳密検証して本文と抜粋を返す。
 
@@ -1667,7 +1601,7 @@ def resolve_transcript_reference(
             return _ref_fail(**common, reason="not_found")
 
     now = time.time()
-    if not _session_valid(db, actor_context, now):
+    if not internal_check and not _session_valid(db, actor_context, now):
         return _ref_fail(**common, reason="auth_required")
 
     visit_row = db.execute(

@@ -8,6 +8,7 @@ import homecare_audio_consent as consent
 import homecare_audio_diarization_store as diarization
 import homecare_audio_retention as retention
 import homecare_links as links
+import homecare_transcript_curation as curation
 import homecare_transcript_projections as projections
 from homecare_records import record_id as _id
 from homecare_store import Conflict, transaction
@@ -89,6 +90,10 @@ def write_diarization_consent_record(db, body, op, ctx):
         ) if (
             previous is not None and previous["decision"] == "agreed" and row["decision"] != "agreed"
         ) else {"purged": 0, "deleted_spans": 0, "failed": 0}
+        if previous is not None and previous["decision"] == "agreed" and row["decision"] != "agreed":
+            curation.purge_expired_roles_tx(
+                db, reason="diarization_revoked", patient_id=row["patient_id"], actor=actor, registry=ctx.registry,
+            )
     return {"record": row, "purged_diarizations": purged["purged"], "pending_diarizations": purged["failed"]}
 
 
@@ -101,6 +106,9 @@ def write_diarization_consent_revoke(db, body, op, ctx):
         )
         purged = diarization.purge_diarization_spans_tx(
             db, registry=ctx.registry, patient_id=row["patient_id"],
+        )
+        curation.purge_expired_roles_tx(
+            db, reason="diarization_revoked", patient_id=row["patient_id"], actor=actor, registry=ctx.registry,
         )
     return {"record": row, "purged_diarizations": purged["purged"], "pending_diarizations": purged["failed"]}
 

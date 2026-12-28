@@ -77,6 +77,7 @@ DESTINATION_POLICY = {
     "demo": {"allowed": False, "mode": "deny", "reason": "transcript_excluded_from_demo"},
     "offsite_backup": {"allowed": False, "mode": "deny", "reason": "transcript_excluded_from_offsite_backup"},
     "diagnostic_log": {"allowed": False, "mode": "deny", "reason": "transcript_excluded_from_diagnostic_log"},
+    "local_hearing_reuse": {"allowed": True, "mode": "local_only", "reason": "local_hearing_reuse_only"},
     "manual_confirmed_record_reselect": {
         "allowed": True,
         "mode": "conditional",
@@ -950,20 +951,24 @@ def resolve_hearing_transcript_source(
     if fn is None:
         fn = _fallback_resolve_transcript_reference
 
-    res = fn(
-        db,
-        patient_id=patient_id,
-        visit_id=visit_id,
-        audio_id=audio_id,
-        transcript_version=transcript_version,
-        segment_n=segment_n,
-        correction_version=correction_version,
-        start=start,
-        end=end,
-        digest=digest,
-        actor_context=actor_context,
-        allowed=allowed,
-    )
+    call_kwargs = {
+        "patient_id": patient_id,
+        "visit_id": visit_id,
+        "audio_id": audio_id,
+        "transcript_version": transcript_version,
+        "segment_n": segment_n,
+        "correction_version": correction_version,
+        "start": start,
+        "end": end,
+        "digest": digest,
+        "actor_context": actor_context,
+        "allowed": allowed,
+    }
+    if actor_context is None and resolver is None:
+        import inspect
+        if "internal_check" in inspect.signature(fn).parameters:
+            call_kwargs["internal_check"] = True
+    res = fn(db, **call_kwargs)
     if not isinstance(res, dict):
         return failed | {"reason": "resolver_invalid"}
     if not res.get("ok") or res.get("stale"):
@@ -1195,6 +1200,36 @@ def transcript_reuse_enabled(db) -> bool:
         else _REUSE_SETTING_SCHEMA
     )
     return homecare_settings.stored_value(db, schema, TRANSCRIPT_REUSE_SETTING) is True
+
+
+_LOCAL_HEARING_PURPOSES = frozenset({
+    "record", "profile", "plan", "carryover", "schedule", "dispensing", "organize",
+})
+
+
+def hearing_fact_reusable(
+    db,
+    fact: dict,
+    *,
+    purpose: str | None = None,
+    actor_context=None,
+    allowed=None,
+) -> bool:
+    """聞き取り採用経路での transcript 出典再利用可否を共通検証する。"""
+    if fact.get("source_kind") != "transcript":
+        return True
+    if purpose is not None and purpose not in _LOCAL_HEARING_PURPOSES:
+        return False
+    res = can_reuse_transcript_hearing(
+        db,
+        patient_id=fact["patient_id"],
+        visit_id=fact["visit_id"],
+        fact_id=fact["fact_id"],
+        destination="local_hearing_reuse",
+        actor_context=actor_context,
+        allowed=allowed,
+    )
+    return bool(res.get("allowed"))
 
 
 def can_reuse_transcript_hearing(

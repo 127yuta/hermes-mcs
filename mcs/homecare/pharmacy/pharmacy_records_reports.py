@@ -158,7 +158,47 @@ def _draft_reference(db, actor, visit_id, request):
     return result
 
 
-def create_tx(db, values, *, actor, expected_visit_version=None, inference_request=None):
+def _record_transcript_provenance_tx(db, *, patient_id, visit_id, record_id, target_version, actor,
+                                     event_kind, reference=None, transcript_refs=()):
+    import pharmacy_transcript_sources as transcript_sources
+
+    ref = reference or {}
+    req_ids = list(ref.get("inference_requests") or ())
+    if positive(ref.get("inference_request")) and ref["inference_request"] not in req_ids:
+        req_ids.insert(0, ref["inference_request"])
+    inserted_entries = list(transcript_refs or ())
+    # 会話推論由来・手動引用・既存由来台帳のいずれかがあるときだけ同一取引で由来を継承する。
+    has_conv_req = any(
+        (r := db.execute(
+            "SELECT json_extract(after_json,'$.purpose') AS purpose FROM audit_events "
+            "WHERE event_id=? AND kind='inference.request'", (k,),
+        ).fetchone()) is None or r["purpose"] != "pharmacy.visit_memo"
+        for k in req_ids
+    )
+    has_prior = (
+        db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pharmacy_transcript_provenance'").fetchone() is not None
+        and db.execute(
+            "SELECT 1 FROM pharmacy_transcript_provenance WHERE target_kind='record' AND target_id=? LIMIT 1",
+            (record_id,),
+        ).fetchone() is not None
+    )
+    if not (has_conv_req or inserted_entries or has_prior):
+        return
+    transcript_sources.carry_draft_insertion_provenance_tx(
+        db,
+        patient_id=patient_id,
+        visit_id=visit_id,
+        record_id=record_id,
+        target_version=target_version,
+        actor=actor,
+        inference_request_ids=req_ids,
+        inserted=bool(has_conv_req or inserted_entries),
+        inserted_entries=inserted_entries,
+        event_kind=event_kind,
+    )
+
+
+def create_tx(db, values, *, actor, expected_visit_version=None, inference_request=None, transcript_refs=()):
     """Start the structured record of one visit as a draft; drafts are open during the visit."""
     if not db.in_transaction:
         raise RuntimeError("visit record write outside transaction")
@@ -183,12 +223,17 @@ def create_tx(db, values, *, actor, expected_visit_version=None, inference_reque
         + ",".join(RECORD_FIELDS) + ") VALUES(?,?,?,?,?" + ",?" * len(RECORD_FIELDS) + ")",
         (visit_id, patient_id, leftover_none, now, now, *[row[field] for field in RECORD_FIELDS]))
     audit(db, actor, "visit_record.create", cursor.lastrowid, None, {"visit_id": visit_id, **reference})
+    _record_transcript_provenance_tx(
+        db, patient_id=patient_id, visit_id=visit_id, record_id=cursor.lastrowid,
+        target_version=1, actor=actor, event_kind="create",
+        reference=reference, transcript_refs=transcript_refs,
+    )
     return {"record_id": cursor.lastrowid, "visit_id": visit_id, "patient_id": patient_id, "status": "draft",
             "version": 1, **row, "leftover_none": leftover_none}
 
 
 def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_version=None, inference_request=None,
-              removed_hearing_uses=()):
+              removed_hearing_uses=(), transcript_refs=()):
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     records.require_actor(db, actor)
@@ -200,6 +245,11 @@ def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_
     reference = _draft_reference(db, actor, row["visit_id"], inference_request)
     _write_record(db, record_id, cleaned, values)
     audit(db, actor, "visit_record.update", record_id, None, {"version": expected_version + 1, **reference, **review})
+    _record_transcript_provenance_tx(
+        db, patient_id=row["patient_id"], visit_id=row["visit_id"], record_id=record_id,
+        target_version=expected_version + 1, actor=actor, event_kind="update",
+        reference=reference, transcript_refs=transcript_refs,
+    )
     return dict(_record(db, record_id))
 
 
@@ -229,13 +279,18 @@ def confirm_tx(db, registry, record_id, *, expected_version, actor, expected_vis
                 references.append(key)
     audit(db, actor, "visit_record.confirm", record_id, {"status": "draft"},
           {"status": "confirmed", **({"inference_requests": references} if references else {})})
+    _record_transcript_provenance_tx(
+        db, patient_id=row["patient_id"], visit_id=row["visit_id"], record_id=record_id,
+        target_version=expected_version + 1, actor=actor, event_kind="confirm",
+        reference={"inference_requests": references} if references else {},
+    )
     # 訪問の録音は、記録を確定したときから保存期間を数える（#1421）。
     audio_retention.mark_confirmed_tx(db, row["visit_id"], now)
     return dict(_record(db, record_id))
 
 
 def correct_tx(db, record_id, values, *, reason, expected_version, actor, expected_visit_version=None,
-               removed_hearing_uses=()):
+               removed_hearing_uses=(), transcript_refs=()):
     """Correct a confirmed record: the correction never overwrites — the previous version is kept
     as a reasoned revision row first, then the fields change."""
     if not db.in_transaction:
@@ -257,6 +312,11 @@ def correct_tx(db, record_id, values, *, reason, expected_version, actor, expect
                 actor, time.time()))
     _write_record(db, record_id, cleaned, values)
     audit(db, actor, "visit_record.correct", record_id, None, {"reason": reason, **review})
+    _record_transcript_provenance_tx(
+        db, patient_id=row["patient_id"], visit_id=row["visit_id"], record_id=record_id,
+        target_version=expected_version + 1, actor=actor, event_kind="correct",
+        transcript_refs=transcript_refs,
+    )
     return dict(_record(db, record_id))
 
 

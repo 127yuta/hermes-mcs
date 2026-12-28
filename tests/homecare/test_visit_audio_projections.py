@@ -383,8 +383,8 @@ def test_visibility_gates_hide_speakers_while_keeping_transcript_readable(world)
     with transaction(db):
         db.execute("UPDATE staff SET tailscale_login='staff-a@example.com' WHERE staff_id=?", (actor,))
         sessions.create_session(db, actor, "staff-a@example.com", now=1000.0)
-        sid = db.execute("SELECT session_id FROM staff_sessions WHERE staff_id=?", (actor,)).fetchone()["session_id"]
-        db.execute("UPDATE staff_sessions SET revoked_at=1005.0 WHERE session_id=?", (sid,))
+        sid = db.execute("SELECT rowid AS session_id FROM staff_sessions WHERE staff_id=?", (actor,)).fetchone()["session_id"]
+        db.execute("UPDATE staff_sessions SET revoked_at=1005.0 WHERE rowid=?", (sid,))
     with pytest.raises(ValueError, match="auth_required"):
         projections.read_segment_speakers(
             db, visit_id, patient, audio_id, 1, now=1020.0, actor_context=_session(actor, session_id=sid),

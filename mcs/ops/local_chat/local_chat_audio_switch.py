@@ -19,6 +19,7 @@ import homecare_audio_locks as audio_locks
 import homecare_audio_pipeline as audio_pipeline
 import homecare_audio_probe as audio_probe
 import homecare_audio_registry as audio_registry
+import homecare_settings as settings
 import homecare_store as store
 import local_chat_audio_ops as ops
 import mcs_util
@@ -324,11 +325,11 @@ def _default_synthetic_check(
     criteria_path: Path | None = None,
     now: float | None = None,
 ) -> tuple[bool, str | None]:
-    """切替直前の短い合成整合確認（外部通信・実音声なし）。"""
+    """切替直前の短い合成整合確認と隔離プローブ・実体照合（DB排他外で実行、外部通信・実音声なし）。"""
     if not audio_probe.FIXED_PROBE_INPUT or len(audio_probe.FIXED_PROBE_INPUT) % audio.SAMPLE_BYTES != 0:
         return False, "audio_stage_failed"
     try:
-        _resolve_approved_target(
+        _checked, cand = _resolve_approved_target(
             root,
             config_digest=target["config_digest"],
             diarizer_mode=target["diarizer_mode"],
@@ -338,6 +339,27 @@ def _default_synthetic_check(
         )
     except AudioSwitchError as exc:
         return False, exc.code
+    entity_ok, _reason = audio_registry.verify_runtime_entity(root, cand.config_digest)
+    if not entity_ok:
+        return False, "candidate_entity_mismatch"
+    # 実行ファイルが配置されている候補は隔離プローブ（固定合成入力・deny-default）を実行し、未解放も検証する。
+    gen_dir = Path(root).resolve() / audio_registry.V2_GENERATIONS_REL / cand.generation_id
+    exec_art = next((a for a in cand.artifacts if a.executable), None)
+    if exec_art is not None:
+        exec_path = (gen_dir / exec_art.relpath).resolve()
+        probe_cand = audio_probe.ProbeCandidate(
+            candidate_id=cand.candidate_id,
+            runtime_kind=str(cand.asr.get("method") or "mlx_whisper"),
+            executable=exec_path,
+            model_dir=gen_dir,
+            stage="asr",
+        )
+        probe_res = audio_probe.run_probe(probe_cand, measured=True)
+        if probe_res.overall_status != "ok" or not probe_res.cleanup_verified:
+            return False, "audio_stage_failed"
+    rel = audio_isolation.clear_unreleased_handles()
+    if not rel.released:
+        return False, "audio_release_pending"
     return True, None
 
 
@@ -586,6 +608,57 @@ def commit_if_ready(
 
     with _switch_file_lock(root_path):
         state = _load_switch_state_raw(root_path)
+        if state["status"] == "committing":
+            # 切替途中の停止からの起動時照合: active.json が target なら確定完了、previous なら安全失敗、それ以外は要復旧。
+            cur_ptr, ptr_state = _current_pointer_snapshot(root_path)
+            tgt = state.get("target")
+            if ptr_state != "invalid" and isinstance(tgt, dict) and _pointers_equal(cur_ptr, tgt):
+                state["status"] = "committed"
+                state["active"] = cur_ptr
+                state["committed_at"] = state.get("committed_at") or now_ts
+                state["recovery_required"] = False
+                state["last_error"] = None
+                state["updated_at"] = now_ts
+                state["version"] = int(state["version"]) + 1
+                _save_switch_state(root_path, state)
+                return {
+                    "committed": True,
+                    "reconciled": True,
+                    "status": "committed",
+                    "operation_id": state.get("operation_id"),
+                    "version": state["version"],
+                    "active": _public_pointer(cur_ptr),
+                    "previous": _public_pointer(state.get("previous")),
+                    "settings_auto_enabled": False,
+                }
+            if ptr_state != "invalid" and _pointers_equal(cur_ptr, state.get("previous")):
+                state["status"] = "failed"
+                state["recovery_required"] = False
+                state["last_error"] = "switch_interrupted_previous_intact"
+                state["updated_at"] = now_ts
+                state["version"] = int(state["version"]) + 1
+                _save_switch_state(root_path, state)
+                return {
+                    "committed": False,
+                    "reconciled": True,
+                    "status": "failed",
+                    "error_code": "switch_interrupted_previous_intact",
+                    "recovery_required": False,
+                }
+            state["status"] = "recovery_required"
+            state["recovery_required"] = True
+            state["last_error"] = "switch_interrupted_inconsistent"
+            state["updated_at"] = now_ts
+            state["version"] = int(state["version"]) + 1
+            _save_switch_state(root_path, state)
+            return {
+                "committed": False,
+                "reconciled": True,
+                "status": "recovery_required",
+                "error_code": "switch_interrupted_inconsistent",
+                "recovery_required": True,
+            }
+
         if state["status"] != "reserved":
             return {"committed": False, "status": state["status"], "recovery_required": bool(state.get("recovery_required"))}
 
@@ -658,6 +731,30 @@ def commit_if_ready(
                 "recovery_required": False,
             }
 
+        # 2.5. DB 排他に入る前に、重い承認・実体照合を完了させる（DB書込みロック時間を最小化）。
+        try:
+            prechecked, _precand = _resolve_approved_target(
+                root_path,
+                config_digest=target["config_digest"],
+                diarizer_mode=target["diarizer_mode"],
+                report_digest=target.get("report_digest"),
+                criteria_path=criteria_path,
+                now=now_ts,
+            )
+        except AudioSwitchError as exc:
+            state["status"] = "failed"
+            state["last_error"] = exc.code
+            state["recovery_required"] = False
+            state["updated_at"] = now_ts
+            state["version"] = int(state["version"]) + 1
+            _save_switch_state(root_path, state)
+            return {
+                "committed": False,
+                "status": "failed",
+                "error_code": exc.code,
+                "recovery_required": False,
+            }
+
         # 3. 短い DB 排他区間だけで新規録音開始・再試行と直列化し、再検査のうえ active.json を原子切替。
         ledger_lock_path = audio.root_for(db).parent / audio_pipeline.V2_LEDGER_LOCK_NAME
 
@@ -669,6 +766,26 @@ def commit_if_ready(
                 db=db,
             ):
                 with audio_locks.short_db_tx(db):
+                    # 確定直前に期限・切替設定・復元保留・処理残数を再確認する。
+                    if now_ts > float(state.get("expires_at") or 0):
+                        state["status"] = "expired"
+                        state["last_error"] = "switch_reservation_expired"
+                        state["updated_at"] = now_ts
+                        state["version"] = int(state["version"]) + 1
+                        _save_switch_state(root_path, state)
+                        return {
+                            "committed": False,
+                            "status": "expired",
+                            "error_code": "switch_reservation_expired",
+                            "recovery_required": False,
+                        }
+                    if settings.stored_value(db, settings.CORE_SCHEMA, ops.SWITCH_ENABLED_KEY) is not True:
+                        return {
+                            "committed": False,
+                            "status": "reserved",
+                            "error_code": "switch_disabled",
+                            "recovery_required": False,
+                        }
                     # 待機直前に開始された録音・キューがあれば現行で消化させる。
                     rechecked_work = _active_work_counts(db)
                     if rechecked_work["total"] > 0:
@@ -700,21 +817,18 @@ def commit_if_ready(
                             "recovery_required": False,
                         }
 
-                    checked, _cand = _resolve_approved_target(
-                        root_path,
-                        config_digest=target["config_digest"],
-                        diarizer_mode=target["diarizer_mode"],
-                        report_digest=target.get("report_digest"),
-                        criteria_path=criteria_path,
-                        now=now_ts,
-                    )
+                    # 切替途中のクラッシュから起動時に照合できるよう committing 状態を先に永続化する。
+                    state["status"] = "committing"
+                    state["updated_at"] = now_ts
+                    state["version"] = int(state["version"]) + 1
+                    _save_switch_state(root_path, state)
 
                     try:
                         new_pointer = audio_approval.activate_v2(
                             root_path,
-                            checked.report_digest,
-                            expected_config_digest=checked.config_digest,
-                            expected_diarizer_mode=checked.diarizer_mode,
+                            prechecked.report_digest,
+                            expected_config_digest=prechecked.config_digest,
+                            expected_diarizer_mode=prechecked.diarizer_mode,
                             criteria_path=criteria_path,
                             now=now_ts,
                         )
@@ -738,8 +852,8 @@ def commit_if_ready(
                         }
                     verify_after = audio_approval.check_v2_readiness(
                         root_path,
-                        config_digest=checked.config_digest,
-                        diarizer_mode=checked.diarizer_mode,
+                        config_digest=prechecked.config_digest,
+                        diarizer_mode=prechecked.diarizer_mode,
                         criteria_path=criteria_path,
                         now=now_ts,
                     )
@@ -777,8 +891,16 @@ def commit_if_ready(
                     }
 
         try:
-            if host_lock_ctx is not None:
-                cm = host_lock_ctx() if callable(host_lock_ctx) else host_lock_ctx
+            effective_host_ctx = host_lock_ctx
+            if effective_host_ctx is None and synthetic_checker is None:
+                effective_host_ctx = lambda: audio_locks.acquire_audio_host_lock(  # noqa: E731
+                    "audio_switch",
+                    data_dir=audio.root_for(db).parent,
+                    runtime_home=root_path,
+                    db=db,
+                )
+            if effective_host_ctx is not None:
+                cm = effective_host_ctx() if callable(effective_host_ctx) else effective_host_ctx
                 with cm:
                     return _commit_under_short_tx(require_host="host" in audio_locks.held_lock_levels())
             return _commit_under_short_tx(require_host=False)
@@ -997,7 +1119,11 @@ def change(
 ) -> None:
     """POST api/ops/audio.switch ハンドラ（plan / reserve / cancel / restore）。"""
     raw_action = body.get("action") if isinstance(body, dict) else None
-    auth_action = f"switch_{raw_action}" if raw_action in _ALLOWED_ACTION_KEYS else "switch_cancel"
+    auth_action = (
+        f"switch_{raw_action}"
+        if isinstance(raw_action, str) and raw_action in _ALLOWED_ACTION_KEYS
+        else "switch_cancel"
+    )
     auth = ops.authorize(handler, auth_action, body=body, now=now)
     if not auth.ok or auth.root is None:
         handler._error(auth.status, auth.error_code or "forbidden")

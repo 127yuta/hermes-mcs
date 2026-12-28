@@ -83,7 +83,7 @@ def _require_signed_in(db, actor_context, now: float) -> dict:
         if not positive(session_id) or not _has_table(db, "staff_sessions"):
             raise ValueError("auth_required")
         row = db.execute(
-            "SELECT 1 FROM staff_sessions WHERE session_id=? AND staff_id=? "
+            "SELECT 1 FROM staff_sessions WHERE rowid=? AND staff_id=? "
             "AND revoked_at IS NULL AND expires_at>? AND (idle_deadline IS NULL OR idle_deadline>?)",
             (session_id, actor_context.get("staff_id"), now, now),
         ).fetchone()
@@ -812,17 +812,22 @@ def _select_resume_target(reviewable_entries: list[tuple[dict, dict | None]]) ->
         pair for pair in reviewable_entries
         if (pair[1]["state"] if pair[1] is not None else "unreviewed") == "unreviewed"
     ]
+    def _mark_if_valid(rec: dict, rev: dict | None) -> int | None:
+        if rev is None or rev["last_mark_id"] is None:
+            return None
+        return rev["last_mark_id"] if rec.get("_marks_alive", True) else None
+
     if unreviewed:
         with_pos = [
             pair for pair in unreviewed
-            if pair[1] is not None and (pair[1]["last_segment_n"] is not None or pair[1]["last_mark_id"] is not None)
+            if pair[1] is not None and (pair[1]["last_segment_n"] is not None or _mark_if_valid(pair[0], pair[1]) is not None)
         ]
         chosen_rec, chosen_rev = with_pos[0] if with_pos else unreviewed[0]
         return {
             "audio_id": chosen_rec["audio_id"],
             "transcript_version": chosen_rec["transcript_version"],
             "last_segment_n": chosen_rev["last_segment_n"] if chosen_rev is not None else None,
-            "last_mark_id": chosen_rev["last_mark_id"] if chosen_rev is not None else None,
+            "last_mark_id": _mark_if_valid(chosen_rec, chosen_rev),
         }
 
     deferred = [
@@ -836,7 +841,7 @@ def _select_resume_target(reviewable_entries: list[tuple[dict, dict | None]]) ->
             "audio_id": chosen_rec["audio_id"],
             "transcript_version": chosen_rec["transcript_version"],
             "last_segment_n": chosen_rev["last_segment_n"],
-            "last_mark_id": chosen_rev["last_mark_id"],
+            "last_mark_id": _mark_if_valid(chosen_rec, chosen_rev),
         }
 
     reviewed = [
@@ -850,7 +855,7 @@ def _select_resume_target(reviewable_entries: list[tuple[dict, dict | None]]) ->
             "audio_id": chosen_rec["audio_id"],
             "transcript_version": chosen_rec["transcript_version"],
             "last_segment_n": chosen_rev["last_segment_n"],
-            "last_mark_id": chosen_rev["last_mark_id"],
+            "last_mark_id": _mark_if_valid(chosen_rec, chosen_rev),
         }
     return None
 
@@ -964,7 +969,7 @@ def review_summary_for_visits(
     has_jobs = _has_table(db, "visit_transcript_jobs")
     if has_jobs:
         audio_rows = db.execute(
-            "SELECT a.audio_id,a.visit_id,a.patient_id,a.state AS audio_state,"
+            "SELECT a.audio_id,a.visit_id,a.patient_id,a.consent_id,a.state AS audio_state,"
             "a.samples,a.has_gap,a.created_at,a.updated_at,a.delete_after,"
             "a.record_confirmed_at,a.deleted_at,a.purged_at,"
             "t.version AS transcript_version,t.state AS transcript_state,t.segment_count,"
@@ -978,7 +983,7 @@ def review_summary_for_visits(
         ).fetchall()
     else:
         audio_rows = db.execute(
-            "SELECT a.audio_id,a.visit_id,a.patient_id,a.state AS audio_state,"
+            "SELECT a.audio_id,a.visit_id,a.patient_id,a.consent_id,a.state AS audio_state,"
             "a.samples,a.has_gap,a.created_at,a.updated_at,a.delete_after,"
             "a.record_confirmed_at,a.deleted_at,a.purged_at,"
             "t.version AS transcript_version,t.state AS transcript_state,t.segment_count,"
@@ -989,6 +994,31 @@ def review_summary_for_visits(
             "ORDER BY a.visit_id, a.audio_id",
             vis_args,
         ).fetchall()
+
+    # 印の保持条件（同意・拒否・復元保留）をバッチ1回ずつで一括取得（N+1 回避）。
+    restored_hold = audio.restored(db)
+    refused_visits = (
+        {
+            row["visit_id"]
+            for row in db.execute(
+                f"SELECT DISTINCT visit_id FROM visit_audio_refusals WHERE visit_id IN ({vis_marks})",
+                vis_args,
+            ).fetchall()
+        }
+        if _has_table(db, "visit_audio_refusals")
+        else set()
+    )
+    active_consents: dict[int, int] = {}
+    if _has_table(db, "audio_consents"):
+        for row in db.execute(
+            "SELECT c.patient_id,c.consent_id,c.recording FROM audio_consents c "
+            "JOIN (SELECT patient_id,max(version) AS max_ver FROM audio_consents "
+            f"WHERE patient_id IN ({vp_marks}) GROUP BY patient_id) m "
+            "ON m.patient_id=c.patient_id AND m.max_ver=c.version",
+            vp_args,
+        ).fetchall():
+            if row["recording"] == "agreed":
+                active_consents[row["patient_id"]] = row["consent_id"]
 
     audios_by_visit: dict[int, list[dict]] = {vid: [] for vid in visible_visit_ids}
     for row in audio_rows:
@@ -1054,6 +1084,14 @@ def review_summary_for_visits(
                 and rec["deleted_at"] is None
                 and rec["delete_after"] > now_ts
             )
+            marks_alive = (
+                sound_kept
+                and not restored_hold
+                and vid not in refused_visits
+                and active_consents.get(visit["patient_id"]) == rec.get("consent_id")
+            )
+            rec = dict(rec)
+            rec["_marks_alive"] = marks_alive
             live_recording = (
                 rec["audio_state"] == "recording"
                 and sound_kept
@@ -1068,7 +1106,7 @@ def review_summary_for_visits(
                 continue
 
             listed_count += 1
-            if sound_kept:
+            if marks_alive:
                 mark_count += mark_counts_by_audio.get(rec["audio_id"], 0)
             rec_gap = bool(rec["has_gap"]) or (
                 rec["audio_state"] == "recording" and sound_kept and not live_recording

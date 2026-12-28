@@ -429,7 +429,7 @@ LATER_TABLES = tuple(table for table, (module, introduced) in homecare_backup_ta
 def test_homecare_inventory_counts_the_added_pharmacy_tables(world, monkeypatch):
     _live, paired = _paired_homecare(world, monkeypatch)
     inventory = backup_evidence.homecare_inventory_snapshot(paired)
-    assert len(inventory["counts"]) == 104
+    assert len(inventory["counts"]) == 110
     assert {table: inventory["counts"][table] for table in backup_evidence.HOMECARE_COUNT_TABLES_ADDED} == {
         "pharmacy_patient_prep_defaults": 0, "pharmacy_prep_reasons": 0, "pharmacy_rx_entry_stats": 0,
         "pharmacy_prescription_prep_groups": 0, "pharmacy_prescription_prep_members": 0,
@@ -485,6 +485,12 @@ def test_homecare_inventory_counts_the_added_pharmacy_tables(world, monkeypatch)
         "visit_transcript_diarizations": 0,
         "visit_transcript_speaker_spans": 0,
         "visit_transcript_jobs": 0,
+        "visit_audio_marks": 0,
+        "visit_transcript_reviews": 0,
+        "visit_transcript_speaker_roles": 0,
+        "visit_transcript_segment_speakers": 0,
+        "visit_transcript_corrections": 0,
+        "pharmacy_transcript_provenance": 0,
         **dict.fromkeys(JOINT_MULTI_TABLES, 0)}
     assert backup_evidence.homecare_inventory_matches(paired, inventory)
     changed = {**inventory, "counts": {**inventory["counts"], "pharmacy_prescription_mixes": 1}}
@@ -639,7 +645,7 @@ def test_grouped_restore_accepts_complete_older_inventories(world, monkeypatch, 
     saved = json.loads((target / "bundle_members.json").read_text())["members"][1]["inventory"]
     assert len(saved["counts"]) == size and saved["migrations"]["pharmacy"] == version
     current = backup_evidence.homecare_inventory_snapshot(paired)
-    assert len(current["counts"]) == 104
+    assert len(current["counts"]) == 110
     assert all(current["counts"][table] is None for table in LATER_TABLES)
     assert current["counts"][USAGE_PRESETS] == {24: None, 25: 22, 30: 28}[version]
     for wrong in ({**saved["counts"], "patients": 1},
@@ -890,7 +896,7 @@ def test_offsite_removes_transcript_bytes_and_disables_reprocessing(world, monke
             "visit_transcript_reviews",
         }
         detail = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
-                  if name not in parents and (name.startswith("visit_transcript") or any(
+                  if name not in parents and (name.startswith("visit_transcript") or name == "visit_audio_marks" or any(
                       fk[2] == "visit_transcripts" for fk in db.execute(f'PRAGMA foreign_key_list("{name}")')))}
         assert detail == set(homecare_tables.OFFSITE_EXCLUDED)
     paired.unlink()

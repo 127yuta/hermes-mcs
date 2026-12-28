@@ -25,8 +25,6 @@ CREATE INDEX visit_transcript_speaker_roles_audio
   ON visit_transcript_speaker_roles(audio_id, transcript_version, speaker_label, version);
 CREATE TRIGGER visit_transcript_speaker_roles_append_only_update BEFORE UPDATE ON visit_transcript_speaker_roles
 BEGIN SELECT RAISE(ABORT, 'append_only'); END;
-CREATE TRIGGER visit_transcript_speaker_roles_append_only_delete BEFORE DELETE ON visit_transcript_speaker_roles
-BEGIN SELECT RAISE(ABORT, 'append_only'); END;
 
 CREATE TABLE visit_transcript_segment_speakers (
   override_id INTEGER PRIMARY KEY,
@@ -55,8 +53,6 @@ CREATE TABLE visit_transcript_segment_speakers (
 );
 CREATE INDEX visit_transcript_segment_speakers_audio
   ON visit_transcript_segment_speakers(audio_id, transcript_version, segment_n, override_id);
-CREATE TRIGGER visit_transcript_segment_speakers_append_only_update BEFORE UPDATE ON visit_transcript_segment_speakers
-BEGIN SELECT RAISE(ABORT, 'append_only'); END;
 CREATE TRIGGER visit_transcript_segment_speakers_append_only_delete BEFORE DELETE ON visit_transcript_segment_speakers
 BEGIN SELECT RAISE(ABORT, 'append_only'); END;
 

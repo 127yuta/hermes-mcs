@@ -85,6 +85,18 @@ _FORBIDDEN_INPUT_KEYS = frozenset({
     "token", "secret", "api_key",
 })
 
+_VALID_PHASES = frozenset({
+    "planned", "synthesizing", "baseline_asr", "running", "recovering", "publishing", "finished",
+})
+_VALID_OUTCOMES = frozenset({
+    "completed", "partial_failed", "failed", "cancelled", "deferred",
+    "aborted", "interrupted", "summary_write_failed", "unexecuted",
+})
+_VALID_CAND_STATUSES = frozenset({
+    "pending", "running", "completed", "failed", "excluded",
+    "cancelled", "deferred", "aborted", "interrupted",
+})
+
 _ALLOWED_ACTION_KEYS: dict[str, frozenset[str]] = {
     "inspect": frozenset({"action", "actor", "actor_staff_id"}),
     "plan": frozenset({
@@ -387,11 +399,18 @@ def _public_state_view(
             "candidate_id": cid,
             "display_name": _sanitize_label(item.get("display_name", cid)) or cid,
             "stage_group": item.get("stage_group") if item.get("stage_group") in STAGE_GROUP_ORDER else None,
+            "candidate_id": (
+                item.get("candidate_id")
+                if isinstance(item.get("candidate_id"), str) and _TOKEN_RE.fullmatch(item["candidate_id"])
+                else None
+            ),
             "mode": item.get("mode") if item.get("mode") in ("diarization_stage", "end_to_end") else None,
             "config_digest": item.get("config_digest") if (
                 type(item.get("config_digest")) is str and _SHA256_RE.fullmatch(item["config_digest"])
             ) else None,
-            "status": item.get("status") if isinstance(item.get("status"), str) else None,
+            "status": item.get("status") if (
+                isinstance(item.get("status"), str) and item["status"] in _VALID_CAND_STATUSES
+            ) else None,
             "excluded_reason": _safe_error_code(item.get("excluded_reason")) if item.get("excluded_reason") else None,
             "error_code": _safe_error_code(item.get("error_code")) if item.get("error_code") else None,
             "completed_trials": int(item.get("completed_trials", 0)) if type(item.get("completed_trials")) is int else 0,
@@ -399,23 +418,31 @@ def _public_state_view(
         })
 
     raw_prog = state.get("progress") if isinstance(state.get("progress"), dict) else {}
-    safe_prog = {
-        key: raw_prog.get(key)
-        for key in (
-            "current_position", "total_candidates", "current_candidate_id",
-            "current_mode", "current_stage", "current_trial_kind",
-            "current_repeat_index", "completed_candidates", "excluded_candidates",
-            "failed_candidates", "completed_trials", "planned_trials",
-        )
-        if key in raw_prog and (raw_prog[key] is None or type(raw_prog[key]) in (int, str, bool))
-    }
+    safe_prog = {}
+    for key in (
+        "current_position", "total_candidates", "current_candidate_id",
+        "current_mode", "current_stage", "current_trial_kind",
+        "current_repeat_index", "completed_candidates", "excluded_candidates",
+        "failed_candidates", "completed_trials", "planned_trials",
+    ):
+        if key not in raw_prog:
+            continue
+        val = raw_prog[key]
+        if val is None or type(val) in (int, bool):
+            safe_prog[key] = val
+        elif isinstance(val, str) and _TOKEN_RE.fullmatch(val):
+            safe_prog[key] = val
 
     return {
         "run_id": run_id,
         "diagnostic_only": DIAGNOSTIC_ONLY,
         "approval_eligible": APPROVAL_ELIGIBLE,
-        "phase": state.get("phase") if isinstance(state.get("phase"), str) else None,
-        "outcome": state.get("outcome") if isinstance(state.get("outcome"), str) else None,
+        "phase": state.get("phase") if (
+            isinstance(state.get("phase"), str) and state["phase"] in _VALID_PHASES
+        ) else None,
+        "outcome": state.get("outcome") if (
+            isinstance(state.get("outcome"), str) and state["outcome"] in _VALID_OUTCOMES
+        ) else None,
         "succeeded": bool(state.get("succeeded", False)),
         "error_code": _safe_error_code(state.get("error_code")) if state.get("error_code") else None,
         "plan_digest": state.get("plan_digest") if (
@@ -525,9 +552,8 @@ def _scan_office_runs(root: Path, office_fp: str) -> list[dict[str, Any]]:
         run_id = entry.name
         meta = _read_meta(entry)
         state = _read_state_file(entry)
-        if meta is not None and meta.get("office_fingerprint") != office_fp:
-            continue
-        if meta is None and state is None:
+        # 事業所メタ情報欠落または不一致の実行は公開しない（他事業所・不明履歴の混入防止）。
+        if meta is None or meta.get("office_fingerprint") != office_fp:
             continue
         alive = _is_run_lock_held(entry) or _child_alive(root_key, run_id)
         cancel_marker = (entry / CANCEL_FILENAME).exists() and not (entry / CANCEL_FILENAME).is_symlink()
@@ -1200,7 +1226,11 @@ def change(
 ) -> None:
     """POST api/ops/audio.runs ハンドラ（inspect / plan / start / cancel）。"""
     raw_action = body.get("action") if isinstance(body, dict) else None
-    auth_action = f"runs_{raw_action}" if raw_action in _ALLOWED_ACTION_KEYS else "runs_cancel"
+    auth_action = (
+        f"runs_{raw_action}"
+        if isinstance(raw_action, str) and raw_action in _ALLOWED_ACTION_KEYS
+        else "runs_cancel"
+    )
     auth = ops.authorize(handler, auth_action, body=body, now=now)
     if not auth.ok or auth.root is None:
         handler._error(auth.status, auth.error_code or "forbidden")

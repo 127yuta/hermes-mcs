@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """まちそいで指定した患者の投稿を閲覧し、台帳を指定した場合は訪問記録を読み書きする。"""
 import base64
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import gzip
 import hashlib
 import hmac
@@ -810,7 +810,14 @@ class ChatServer(ThreadingHTTPServer):
         if self.homecare is not None:
             import patient_brief
             patient_brief.prepare_reader()
-            homecare_store.connect(self.homecare, self.homecare_registry.modules).close()
+            db_init = homecare_store.connect(self.homecare, self.homecare_registry.modules)
+            try:
+                if self.transcription is not None:
+                    with suppress(Exception):
+                        import mcs_util as _mcs_util
+                        local_chat_audio_switch.commit_if_ready(_mcs_util.HOME, db_init)
+            finally:
+                db_init.close()
         if resident:
             self.address_family = socket.AF_UNIX
             _prepare_unix_socket(self.socket_path)
@@ -953,6 +960,16 @@ class ChatServer(ThreadingHTTPServer):
             hc.background_sync(self)
         except Exception:
             self.record_service_error()
+        if self.homecare is not None and self.transcription is not None:
+            try:
+                import mcs_util as _mcs_util
+                db_sw = homecare_store.connect(self.homecare, self.homecare_registry.modules, migrate=False)
+                try:
+                    local_chat_audio_switch.commit_if_ready(_mcs_util.HOME, db_sw)
+                finally:
+                    db_sw.close()
+            except Exception:
+                self.record_service_error()
         after = (self.patient_import.state or {}).get("state")
         try:
             self.write_status(force=after != before)

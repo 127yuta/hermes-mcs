@@ -114,15 +114,41 @@ def _sources(db, patient, visits, kinds):
     if "transcript" in kinds:
         import pharmacy_transcript_sources as transcript_sources
 
+        # 訂正版 0（認識原文）に加え、確認済み訂正版（correction_version > 0）も出典解決経路で提供する。
+        curation = transcript_sources._resolve_curation_module()
         for row in db.execute(
                 "SELECT a.audio_id,a.visit_id,a.created_at,t.version AS transcript_version,s.n AS segment_n,s.text "
                 "FROM visit_audio a JOIN visit_transcripts t USING(audio_id) "
                 "JOIN visit_transcript_segments s USING(audio_id) "
                 "WHERE a.patient_id=? AND a.visit_id IN (SELECT value FROM json_each(?)) "
                 "AND t.state='ready' ORDER BY a.audio_id,s.n", args):
-            field = transcript_sources.format_transcript_field(row["segment_n"], 0)
-            yield _source("transcript", row["audio_id"], row["transcript_version"], field, row["text"],
+            field0 = transcript_sources.format_transcript_field(row["segment_n"], 0)
+            yield _source("transcript", row["audio_id"], row["transcript_version"], field0, row["text"],
                           row["visit_id"], row["created_at"])
+            if curation is not None and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='visit_transcript_corrections'"
+            ).fetchone():
+                corr_vers = [
+                    r[0] for r in db.execute(
+                        "SELECT DISTINCT version FROM visit_transcript_corrections "
+                        "WHERE audio_id=? AND transcript_version=? AND segment_n=? ORDER BY version",
+                        (row["audio_id"], row["transcript_version"], row["segment_n"]),
+                    ).fetchall()
+                ]
+                for cv in corr_vers:
+                    corr_rows = db.execute(
+                        "SELECT * FROM visit_transcript_corrections "
+                        "WHERE audio_id=? AND transcript_version=? AND segment_n=? AND version<=? ORDER BY version ASC",
+                        (row["audio_id"], row["transcript_version"], row["segment_n"], cv),
+                    ).fetchall()
+                    active_corr, _, _, _ = curation._replay_corrections(corr_rows)
+                    try:
+                        body_c, _ = curation._build_confirmed_text(row["text"], active_corr)
+                    except Conflict:
+                        continue
+                    field_c = transcript_sources.format_transcript_field(row["segment_n"], cv)
+                    yield _source("transcript", row["audio_id"], row["transcript_version"], field_c, body_c,
+                                  row["visit_id"], row["created_at"])
 
 
 def _visit(db, patient, visit):
@@ -188,7 +214,19 @@ def available(db, patient, purpose, *, visit=None, ids=None):
         raise InvalidFields(["purpose"])
     rows = _facts(db, patient, visit=visit, ids=ids)
     rows = [row for row in rows if purpose in json.loads(row["purposes"])]
-    return _checked(rows, _sources(db, patient, {r["visit_id"] for r in rows}, {r["source_kind"] for r in rows}), purpose)
+    checked = _checked(rows, _sources(db, patient, {r["visit_id"] for r in rows}, {r["source_kind"] for r in rows}), purpose)
+    if any(item["source_kind"] == "transcript" for item in checked):
+        import pharmacy_transcript_sources as transcript_sources
+
+        filtered = []
+        for item in checked:
+            if item["source_kind"] != "transcript":
+                filtered.append(item)
+                continue
+            if transcript_sources.hearing_fact_reusable(db, item, purpose=purpose):
+                filtered.append(item)
+        return filtered
+    return checked
 
 
 def adopted_facts(db, patient, ids):
@@ -210,7 +248,19 @@ def adopted_facts(db, patient, ids):
                 (patient, json.dumps(memos))):
             sources.append(_source("memo", row["memo_id"], row["memo_id"], "body", row["body"], row["visit_id"],
                                    row["written_at"]))
-    return _checked(rows, sources)
+    checked = _checked(rows, sources)
+    if any(item["source_kind"] == "transcript" for item in checked):
+        import pharmacy_transcript_sources as transcript_sources
+
+        filtered = []
+        for item in checked:
+            if item["source_kind"] != "transcript":
+                filtered.append(item)
+                continue
+            if transcript_sources.hearing_fact_reusable(db, item):
+                filtered.append(item)
+        return filtered
+    return checked
 
 
 def current(db, patient, fact_id, version, purpose):

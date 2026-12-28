@@ -536,12 +536,20 @@ def _read_switch_state_lightweight(root: Path) -> dict[str, Any]:
             "reserved_expires_at": None,
             "recovery_required": True,
         }
+    _valid_switch_statuses = {
+        "idle", "planned", "reserved", "committing", "committed",
+        "cancelled", "expired", "restored", "failed", "recovery_required",
+    }
+    raw_st = data.get("status")
+    safe_status = raw_st if isinstance(raw_st, str) and raw_st in _valid_switch_statuses else "corrupt"
+    raw_op = data.get("operation_id")
+    safe_op = raw_op if isinstance(raw_op, str) and re.fullmatch(r"[a-zA-Z0-9._-]{8,80}", raw_op) else None
     return {
-        "status": str(data.get("status") or "idle"),
+        "status": safe_status,
         "version": int(data["version"]) if type(data.get("version")) is int and data["version"] >= 0 else 0,
-        "operation_id": data.get("operation_id") if isinstance(data.get("operation_id"), str) else None,
-        "reserved_expires_at": data.get("expires_at") if isinstance(data.get("expires_at"), (int, float)) else None,
-        "recovery_required": bool(data.get("recovery_required", False)),
+        "operation_id": safe_op,
+        "reserved_expires_at": data.get("expires_at") if type(data.get("expires_at")) in (int, float) else None,
+        "recovery_required": bool(data.get("recovery_required", False)) or safe_status == "corrupt",
     }
 
 

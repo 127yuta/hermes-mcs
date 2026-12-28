@@ -69,6 +69,8 @@ def _setup_office(tmp_path: Path, monkeypatch, *, switch_enabled: bool = True, b
     db.close()
 
     monkeypatch.setattr(mcs_util, "HOME", str(root))
+    monkeypatch.setattr(audio_registry._platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(audio_registry._platform, "mac_ver", lambda: ("15.0", ("", "", ""), ""))
     ops.clear_status_cache()
 
     server = SimpleNamespace(

@@ -280,6 +280,9 @@ def write_segment_speaker(db, body, op, ctx):
 
 def write_correction(db, body, op, ctx):
     """認識原文を保持したまま訂正・元戻し・聞取不能・要確認を追記する（#1695）。"""
+    heard = body.get("heard_audio", False)
+    if type(heard) is not bool:
+        raise InvalidFields(["heard_audio"])
     with transaction(db):
         return curation.add_correction_tx(
             db, patient_id=_id(body.get("patient")), visit_id=_id(body.get("visit")),
@@ -288,7 +291,8 @@ def write_correction(db, body, op, ctx):
             char_end=body.get("char_end"), action=body.get("action"),
             corrected_text=body.get("corrected_text", ""),
             reverts_correction_id=body.get("reverts_correction_id"),
-            heard_audio=bool(body.get("heard_audio", False)),
+            heard_audio=heard,
+            original_digest=body.get("original_digest"),
             expected_version=body.get("expected_version", 0),
             operation_id=body.get("operation_id"),
             actor=body.get("actor"), actor_context=ctx.actor_context, allowed=ctx.allowed,

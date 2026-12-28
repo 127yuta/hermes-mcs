@@ -99,9 +99,9 @@ TABLES = {
     # 訪問中の印と確認再開状態（#1691 #1692）。
     "visit_audio_marks": Table(APPEND_ONLY),
     "visit_transcript_reviews": Table(MUTABLE_ROOT, audit="audited as audio.review.*"),
-    # 話者役割・発言話者例外・原文保持訂正の追記台帳（#1693 #1695）。
-    "visit_transcript_speaker_roles": Table(APPEND_ONLY),
-    "visit_transcript_segment_speakers": Table(APPEND_ONLY),
+    # 話者役割・発言話者例外（原音期限・撤回時に匿名対応と表示名を物理消去する子表）・原文保持訂正の追記台帳（#1693 #1695）。
+    "visit_transcript_speaker_roles": Table(CHILD),
+    "visit_transcript_segment_speakers": Table(CHILD),
     "visit_transcript_corrections": Table(APPEND_ONLY),
     # 訪問の録音の区間（#1421）。消しても行は残し、消した日時と理由の符号を持つ。
     "visit_audio": Table(MUTABLE_ROOT, audit="audited as audio.*"),
@@ -201,6 +201,7 @@ OFFSITE_EXCLUDED = {
         "version=version+1 "
         "WHERE state IN ('none','ready','failed') OR (deleted_at IS NOT NULL AND purged_at IS NULL)"
     ),
+    "visit_audio_marks": "UPDATE visit_audio SET version=version WHERE 0",
     "visit_transcript_speaker_roles": "UPDATE visit_transcripts SET version=version WHERE 0",
     "visit_transcript_segment_speakers": "UPDATE visit_transcripts SET version=version WHERE 0",
     "visit_transcript_corrections": "UPDATE visit_transcripts SET version=version WHERE 0",

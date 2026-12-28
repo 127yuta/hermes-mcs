@@ -116,7 +116,7 @@ def protected(facts, source, *, excerpts=False):
     fields = set(source.keys())
     folded = {}
     for fact in facts:
-        memo = fact["source_kind"] == "memo"
+        memo = fact["source_kind"] in ("memo", "transcript")
         targets = TEXT_LIMITS if memo else (fact["field"],)
         quotes = None
         for field in targets:

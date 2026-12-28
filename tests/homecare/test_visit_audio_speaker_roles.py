@@ -178,8 +178,6 @@ def test_append_only_triggers_guard_speaker_role_and_segment_tables(db):
 
     for sql, params in (
         ("UPDATE visit_transcript_speaker_roles SET role='other' WHERE role_event_id=?", (ev["role_event_id"],)),
-        ("DELETE FROM visit_transcript_speaker_roles WHERE role_event_id=?", (ev["role_event_id"],)),
-        ("UPDATE visit_transcript_segment_speakers SET role='other' WHERE override_id=?", (ov["override_id"],)),
         ("DELETE FROM visit_transcript_segment_speakers WHERE override_id=?", (ov["override_id"],)),
     ):
         with pytest.raises(sqlite3.IntegrityError, match="append_only"):
@@ -474,6 +472,11 @@ def test_retention_expiry_and_diarization_withdrawal_hide_and_purge(db):
     assert res1["cleared_segment_names"] == 1
     assert res1["audio_ids"] == [audio_id]
     assert res2 == {"cleared_speaker_roles": 0, "cleared_segment_names": 0, "audio_ids": []}
+    # 物理消去により匿名話者対応と表示名が DB に残らないこと。
+    assert db.execute("SELECT count(*) FROM visit_transcript_speaker_roles WHERE audio_id=?", (audio_id,)).fetchone()[0] == 0
+    assert db.execute(
+        "SELECT speaker_label,display_name FROM visit_transcript_segment_speakers WHERE audio_id=?", (audio_id,)
+    ).fetchall() == [("", "")]
 
     # 期限切れ後の新規 speaker_role 設定は拒否される。
     with pytest.raises(Conflict, match="audio_not_allowed"):
