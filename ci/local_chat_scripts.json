@@ -1141,6 +1141,7 @@
     "recordError",
     "recordToday",
     "recordedLabels",
+    "refreshTodayRecord",
     "reviewPost",
     "roundBatch",
     "roundEstimate",
@@ -1169,6 +1170,7 @@
     "todayPatient",
     "todayPerson",
     "todayPlace",
+    "todayRecordLabel",
     "todayRoomIdentity",
     "todayVisitLine",
     "visitsLeft",
@@ -1277,6 +1279,7 @@
      "readEvidence",
      "readerMoved",
      "replySection",
+     "restoreFocus",
      "shell"
     ],
     "ops.js": [

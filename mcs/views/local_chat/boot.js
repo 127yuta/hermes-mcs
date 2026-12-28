@@ -136,11 +136,17 @@ function showHeading(title, identity, display) {
   const close = el("button", "閉じる", "button", {type: "button"});
   // The full heading is a copy outside the panel. Retire it together with the detail that supplied it.
   const signal = title === $("detail-title") ? detailRun?.signal : null;
-  const discard = () => {dialog.close(); dialog.remove();};
+  // A later page of the list may add a room number to distinguish two patients with the same name.
+  const changes = signal && typeof MutationObserver === "function" ? new MutationObserver(() => {
+    position.textContent = identity.textContent;
+  }) : null;
+  changes?.observe(identity, {childList: true});
+  const discard = () => {changes?.disconnect(); dialog.close(); dialog.remove();};
   signal?.addEventListener("abort", discard, {once: true});
   close.onclick = () => dialog.close();
   dialog.onkeydown = event => {if (event.key === "Escape") event.stopPropagation();};
   dialog.onclose = () => {
+    changes?.disconnect();
     signal?.removeEventListener("abort", discard);
     dialog.remove();
     if (signal?.aborted) return;

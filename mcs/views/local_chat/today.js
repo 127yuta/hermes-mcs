@@ -63,11 +63,26 @@ function todayPlace() {
 }
 const todayItemKey = item => item.item_id || `${item.project_id}:${item.message_id || ""}`;
 
+// Keep the receipt control on the row. A cancelled preview has no result and leaves its previous mark intact.
+function todayRecordLabel(record, status) {
+  if (status?.dataset.keepSnapshot === "record" && status.querySelector("button")) {
+    return "詳細を閉じて、一覧で記録の結果を確認してください。";
+  }
+  return status?.textContent || record.textContent;
+}
+function refreshTodayRecord(status) {
+  const card = state.detailOpener?.closest(".card");
+  if (!card?.contains(status) || !state.detailReader?.()) return;
+  const record = card.querySelector(".work-item-state")?.firstElementChild;
+  if (record) $("detail-content").querySelector(".today-detail-record").textContent = todayRecordLabel(record, status);
+}
+
 // A missing response may follow a successful write. Offer receipt reads, never a second confirm.
 function checkTodayReceipt(run, status, leave) {
   const info = el("span", "記録の結果を確認できません。再送せずに処理結果を確認してください。");
   const check = el("button", "処理結果を確認", "button");
   status.replaceChildren(info, check);
+  refreshTodayRecord(status);
   return new Promise(resolve => {
     if (leave) {
       const exit = el("button", "一覧に戻って確認", "text-button");
@@ -97,6 +112,7 @@ async function recordToday({kind, body, button, status, approve, applied, failur
   button.disabled = true;
   status.textContent = "対象を確認しています…";
   status.dataset.keepSnapshot = "record";
+  refreshTodayRecord(status);
   let done = false;
   try {
     const run = await runOpsCommand(kind, body, async preview => {
@@ -113,6 +129,7 @@ async function recordToday({kind, body, button, status, approve, applied, failur
       if (!run.uncertain && result.outcome === "applied") batchTimes.roundReceipt = batchNow() - start;
     } else {
       status.textContent = waiting;
+      refreshTodayRecord(status);
       result = await run.receipt;
     }
     if (!status.isConnected) return false;
@@ -137,6 +154,7 @@ async function recordToday({kind, body, button, status, approve, applied, failur
     return false;
   } finally {
     delete status.dataset.keepSnapshot;
+    refreshTodayRecord(status);
     status.closest(".hc-today")?.refreshRecordGuard?.();
     if (!done) {
       button.textContent = label;
@@ -650,10 +668,11 @@ function workItemLine({patient, identity, subject, time, body, action, open, all
     host.cancelAdoption();
     return host;
   };
-  head.onclick = () => {
+  const follow = messageId => {
     const host = select();
-    if (host && !host.holdForRecord()) return open();
+    if (host && !host.holdForRecord()) return open(messageId);
   };
+  head.onclick = () => follow();
   // The shared heading can fold a long name. Keep the identifier in its visible number field.
   detail.refreshTodayHeading = () => {
     const {name, number} = identity();
@@ -664,6 +683,7 @@ function workItemLine({patient, identity, subject, time, body, action, open, all
   detail.onclick = () => {
     if (!select()) return;
     if (state.detailOpener === detail) return closeDetailByReader();
+    if (line.nextElementSibling?.matches(".today-detail-denied")) line.nextElementSibling.remove();
     const anchor = visibleListAnchor(scroller(), [detail], node => node);
     const reader = postReadGuard(), same = () => reader() && live();
     const more = el("div", null, "today-item-evidence");
@@ -673,11 +693,12 @@ function workItemLine({patient, identity, subject, time, body, action, open, all
     openItemPanel(panel, detail);
     const run = detailRun;
     state.detailReader = same;
-    go.onclick = () => {
-      if (go.hidden || !run.current() || !same()) return;
+    const followFromDetail = messageId => {
+      if (!run.current() || !same()) return;
       closeDetailByReader();
-      return head.onclick();
+      return follow(messageId);
     };
+    go.onclick = () => {if (!go.hidden) return followFromDetail();};
     const restore = () => {
       if (!same()) return;
       anchor?.restore(detail, scroller());
@@ -685,7 +706,7 @@ function workItemLine({patient, identity, subject, time, body, action, open, all
     };
     state.detailReturn = restore;
     if (!detailSheet?.matches) restore();
-    if (evidence) return evidence({box: more, run, same, go});
+    if (evidence) return evidence({box: more, run, same, go, line, followFromDetail});
   };
   return line;
 }
@@ -705,7 +726,7 @@ function todayEvidenceMatches(row, item) {
         Number.isSafeInteger(entry.message_id) && entry.message_id > 0 && (!row.message_id || entry.message_id === row.message_id)));
 }
 async function todayEvidence(row, reader) {
-  const {box, run, same, go} = reader;
+  const {box, run, same, go, line, followFromDetail} = reader;
   const current = () => {
     if (!run.current()) return false;
     if (same()) return true;
@@ -726,19 +747,31 @@ async function todayEvidence(row, reader) {
     if (item.kind === "task" && facts.request_id) entries.push(["依頼", facts.request_title], ["担当", facts.assignee],
       ["期限", facts.due_date ? longDay(facts.due_date) : ""], ["依頼の状態", requestStatusLabel(facts.request_status)]);
     if (item.kind === "loop" && facts.loop_description) entries.push(["候補", facts.loop_description]);
+    // A request or signal can name its posts only in the verified detail, sometimes more than one.
+    const posts = row.message_id == null ? item.evidence.filter(entry => entry.kind === "post") : [];
     for (const entry of item.evidence) {
       const source = entry.kind === "post" ? [postTime(entry.posted_at), entry.sender_name].filter(Boolean).join("　") : "";
-      entries.push([entry.kind === "post" ? "投稿の抜粋" : "候補の引用",
-        el("div", null, "", source ? el("small", source, "hc-quiet") : null, el("p", entry.text || "本文未取得"))]);
+      const excerpt = el("div", null, "", source ? el("small", source, "hc-quiet") : null, el("p", entry.text || "本文未取得"));
+      if (posts.includes(entry)) {
+        const id = entry.message_id, label = posts.length === 1 ? "元の投稿を開く" : `投稿 #${id} を開く`;
+        excerpt.append(el("button", label, "button", {type: "button", onclick: () => followFromDetail(id)}));
+      }
+      entries.push([entry.kind === "post" ? "投稿の抜粋" : "候補の引用", excerpt]);
     }
     for (const text of item.missing) entries.push(["見つかっていないこと", text]);
     box.replaceChildren(entries.length ? kv(entries) : el("p", "表示できる根拠がありません。", "hc-quiet"));
-    go.hidden = false;
+    go.hidden = posts.length > 0;
   } catch (error) {
     if (!current()) return;
     if (patientReadDenied(error)) {
+      const opener = state.detailOpener;
       closeDetail();
-      showNotice("この項目を表示できません。職員と患者の範囲を確認してください。");
+      const note = el("p", "この項目を表示できません。職員と患者の範囲を確認してください。",
+        "state-note today-detail-denied", {role: "alert"});
+      line.after(note);
+      // Dismissing the full heading can move focus to its button inside the now hidden detail.
+      if (document.activeElement === document.body || $("detail").contains(document.activeElement)) restoreFocus(opener);
+      if (line.contains(document.activeElement)) note.scrollIntoView({block: "nearest", inline: "nearest"});
     } else if (["cursor_scope_or_generation_changed", "item_not_found"].includes(error?.code)) mismatch();
     else box.replaceChildren(readProblem("根拠を読み込めませんでした。", null, () => todayEvidence(row, reader), current));
   }
@@ -1853,13 +1886,13 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
           el("p", "経過: " + elapsed, "hc-quiet work-item-age"), el("p", "状態: ", "hc-quiet work-item-state", record)],
         allowed: () => current() && visibleChannel(item) && generation === state.generation,
         action: item.message_id ? "元の投稿を開く" : "MCSの部屋を開く",
-        open: () => {
+        open: (messageId = item.message_id) => {
           rememberItem(item);
-          if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);
+          if (messageId) openLinkedMessage(item.project_id, messageId); else openLinkedPatient(item.project_id);
         },
         fields: () => [["場所", place], ["理由", item.reason], ["経過", elapsed],
-          ["状態", el("span", card.querySelector('[data-keep-snapshot="record"]') ?
-            "記録の結果を確認してください。" : record.textContent, "today-detail-record")]],
+          ["状態", el("span", todayRecordLabel(record, card.querySelector('[data-keep-snapshot="record"]')),
+            "today-detail-record", {role: "status"})]],
         evidence: reader => todayEvidence(item, reader),
       });
       title.id = "today-item-" + (++lineNumber);

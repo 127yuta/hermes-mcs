@@ -532,6 +532,12 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 }
 
 /* Patient follow-ups and ledger reminders have independent counts and filters. */
+@media (max-width: 899px) {
+  @container app-bar (max-width: 12rem) {
+    /* At enlarged text sizes, wrap the whole account only if the name and scope need another line. */
+    body[data-mode="today"] .app-bar .hc-profile:has(.hc-account:not([hidden])) { flex-basis: max-content; }
+  }
+}
 .hc-page:has(> .hc-today) { container: today-board / inline-size; }
 .hc-today { display: grid; gap: var(--space-16) var(--space-20); grid-template-columns: minmax(0, 1fr); align-items: start; margin-inline: auto; }
 .today-queue, .hc-notices { min-width: 0; }
@@ -599,7 +605,8 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .detail.open[aria-modal="true"]:has(.today-item-panel) { width: 100%; }
 .today-item-evidence:not(:empty) { margin-top: var(--space-10); padding-top: var(--space-10); border-top: 1px solid var(--line); }
 .today-item-evidence p { margin: 0; }
-.today-item-panel > .button { margin-top: var(--space-10); min-height: var(--size-44); }
+.today-item-panel > .button, .today-item-evidence dd .button { margin-top: var(--space-10); min-height: var(--size-44); }
+.today-detail-denied { margin-block: var(--space-4); }
 .work-item-line {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
   grid-template-areas: "head head detail" "place place place" "reason reason reason" "age status status";
