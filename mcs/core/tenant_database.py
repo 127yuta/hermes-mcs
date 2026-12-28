@@ -1,5 +1,6 @@
 """薬局1事業所の所属印を既存の台帳で照合する。設定やファイルを開くのは呼び出し元。"""
 
+from datetime import date
 import json
 import re
 import sqlite3
@@ -138,17 +139,94 @@ def bind(db, kind, tenant_id) -> None:
         raise ValueError(_ERROR) from None
 
 
-def _startup_discovery_matches(db, discovery, last_deep):
-    """Only the global retry deferred during the last failed discovery can be pending."""
-    if discovery is None:
-        return db.execute("SELECT 1 FROM main.fetch_jobs LIMIT 1").fetchone() is None
-    jobs = db.execute(
-        "SELECT kind='discovery' AND project_id=0 AND message_id=0 AND parent_id IS NULL "
-        "AND payload='{}' AND state='pending' AND attempts=0 AND reason_code IS NULL "
-        "AND updated_at BETWEEN ? AND ? AND typeof(next_try) IN ('integer','real') "
-        "AND next_try>updated_at AND next_try>? "
-        "FROM main.fetch_jobs LIMIT 2", (*discovery, last_deep)).fetchall()
-    return len(jobs) == 1 and jobs[0][0] == 1
+def _empty_semantic_schedule(raw):
+    """Recognize only the empty scans written by semantic_reprocess, including a later idle pass."""
+    from inference_version import CURRENT_VERSION, VERSION_KEY
+    from mcs_util import valid_hash
+
+    def timestamp(obj, key):
+        value = obj.pop(key, None) if isinstance(obj, dict) else None
+        return type(value) in (int, float) and 0 < value < 1e12
+
+    state = _document(raw)
+    if not state or type(state.pop("reprocess_archive_turn", False)) is not bool:
+        return False
+    if not state:  # Backlog selection before the next maintenance pass.
+        return True
+    progress = state.pop("inference_reprocess", None)
+    if not isinstance(progress, dict):
+        return False
+    phase = progress.pop("phase", None)
+    if phase not in ("verify", "verify_patients", "waiting"):
+        return False
+    if "inference_reprocess_idle" in state:
+        idle = state.pop("inference_reprocess_idle")
+        if not timestamp(idle, "since") or not timestamp(idle, "observed_at"):
+            return False
+        passes = idle.pop("passes", None)
+        if type(passes) is not int or not 0 < passes < 2**31 or idle != {"status": phase} or phase == "waiting":
+            return False
+    day = progress.pop("cap_day", None)
+    try:
+        if not isinstance(day, str) or date.fromisoformat(day).isoformat() != day:
+            return False
+    except ValueError:
+        return False
+    if (state or not all(valid_hash(progress.pop(k, None)) for k in (
+                "execution_generation", "proof_generation", "scope_generation"))
+            or not timestamp(progress.get("priority_scan"), "observed_at")):
+        return False
+
+    # No cursor, count, per-patient limit or generation counter may indicate earlier work.
+    epochs = dict.fromkeys(("analysis_epoch", "intake_hold_epoch", "intake_unstored_epoch",
+                            "job_state_epoch", "source_epoch"), 0)
+    empty = {VERSION_KEY: CURRENT_VERSION, **epochs, "verify_epochs": epochs,
+             "upper": 0, "future_upper": 0, "cursor": 0, "seed_cursor": 0, "counts": {},
+             "complete": False, "tail_pending": False, "dirty": False, "cap_total": 0,
+             "cap_patients": {}, "cap_resume": {}, "cap_wait_until": None,
+             "priority_scan": {"status": "ok", "candidates": 0},
+             "remaining_stages": ["patient_context", "rollup", "karte"]}
+    if phase != "verify":
+        if (not timestamp(progress, "proof_started_at") or not timestamp(progress, "proof_checked_at")
+                or not timestamp(progress.get("coverage"), "observed_at")):
+            return False
+        empty.update(patient_counts={}, patient_cursor=0, patient_upper=0, proof_contract=1,
+                     proof_valid_until=None, coverage={**epochs, "upper": 0, "counts": {}})
+    if phase == "waiting":
+        if not timestamp(progress, "verified_at"):
+            return False
+        empty.update(waiting_reasons={"messages": {}, "patients": {}}, proof_status="rollup_freshness_unverified",
+                     proof_reason="患者集約の現行性を確認できません", remaining_stages=["rollup_freshness_witness"])
+    # Compare the JSON types too. Unknown fields, including nonempty hold lists, fail closed.
+    return json.dumps(progress, sort_keys=True) == json.dumps(empty, sort_keys=True)
+
+
+def _startup_jobs_match(db, discovery, last_deep):
+    """Only a proven discovery retry may be pending. Maintenance must be global and empty."""
+    allowed = {"extract_stale_gc", "semantic_sched"}
+    if discovery is not None:
+        allowed.add("discovery")
+    for kind, state, raw, updated, retry, valid in db.execute(
+            "SELECT kind,state,CASE WHEN length(CAST(payload AS BLOB))<=4096 THEN payload END,updated_at,next_try,"
+            "job_id>0 AND project_id=0 AND message_id=0 AND parent_id IS NULL AND attempts=0 AND reason_code IS NULL "
+            "AND typeof(created_at) IN ('integer','real') AND typeof(updated_at) IN ('integer','real') "
+            "AND created_at>0 AND updated_at>=created_at AND updated_at<1e12 AND typeof(next_try) IN ('integer','real') "
+            "FROM main.fetch_jobs"):
+        if not valid or kind not in allowed:
+            return False
+        allowed.remove(kind)
+        if kind == "discovery":
+            if (state != "pending" or raw != "{}" or not discovery[0] <= updated <= discovery[1]
+                    or retry <= updated or retry <= last_deep):
+                return False
+        elif state != "done" or retry != 0:
+            return False
+        elif kind == "extract_stale_gc":
+            if raw != '{"version":1,"cursor":0,"highwater":0}':
+                return False
+        elif not _empty_semantic_schedule(raw):
+            return False
+    return "discovery" not in allowed
 
 
 def _startup_failures_only(db):
@@ -177,7 +255,7 @@ def _startup_failures_only(db):
         else:
             return False
 
-    if not _startup_discovery_matches(db, discovery, last_deep):
+    if not _startup_jobs_match(db, discovery, last_deep):
         return False
 
     # Alerts are throttled, so not every failure has one. Never accept a patient,
@@ -227,15 +305,20 @@ def _collection_history(db):
         return True, None
 
     # A fresh ledger may have bookkeeping rows, but never acquisition records.
-    records = ("artifacts", "attachments", "read_marks", "message_metadata",
+    records = ("attachments", "read_marks", "message_metadata",
                "message_acquisition", "thread_read_marks", "message_revisions", "message_reaction_actors",
                "message_reaction_actor_fetch")
     if any(populated(table) for table in records):
         raise ValueError(_ERROR)
-    if populated("runs"):
-        if not _startup_failures_only(db):
-            raise ValueError(_ERROR)
-    elif populated("notify_outbox") or populated("fetch_jobs"):
+    # An idle drain records the policy fingerprint even before it can select its first job.
+    if populated("artifacts") and db.execute(
+            "SELECT 1 FROM main.artifacts WHERE (kind='semantic_policy' AND artifact_id>0 "
+            "AND project_id IS NULL AND message_id IS NULL AND model='' AND meta='{}' "
+            "AND typeof(created_at) IN ('integer','real') AND created_at>0 AND created_at<1e12 "
+            "AND typeof(content)='text' AND length(CAST(content AS BLOB))=64 AND content GLOB ?) IS NOT 1 LIMIT 1",
+            ("[0-9a-f]" * 64,)).fetchone():
+        raise ValueError(_ERROR)
+    if any(populated(t) for t in ("runs", "notify_outbox", "fetch_jobs")) and not _startup_failures_only(db):
         raise ValueError(_ERROR)
     return False, None
 
