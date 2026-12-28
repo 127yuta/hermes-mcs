@@ -79,6 +79,35 @@ def facility_standards(db, *, end_date=None, start_date=None):
     return facility_standards_mod.evaluate(db, end_date=end_date, start_date=start_date)
 
 
+def legacy_facility_display(result):
+    """旧画面の表だけに合わせる。集計元の items と ledger_rows は変更しない。"""
+    groups = []
+    notes = [result["note"]]
+    for group in result["groups"]:
+        # 旧画面は空の基準にも「回以上」を付ける。未適用の行は表から外して理由を示す。
+        if group["reference_status"] != "verified":
+            since = group["planned_effective_on"]
+            reason = f"新基準の施行前です（{since}施行）。" if since else "この期間の基準は未確認です。"
+            notes.append(f"{group['label']}は{reason}")
+            continue
+        rows = []
+        for item in group["items"]:
+            ratio = item["min_ratio_percent"]
+            if ratio is not None:
+                # 旧画面は割合にも必ず「以上」を付け、未確認の件数には単位を付ける。
+                item = {**item, "label": f"{item['label']}（割合は{ratio}%超）",
+                        "record_kind_label": item["reference_period"], "min_ratio_percent": None,
+                        "ratio_operator": None, "status": "not_recorded"}
+            rows.append(item)
+        groups.append({**group, "items": rows})
+    for row in result["ledger_rows"]:
+        if row["counted"] is None:
+            notes.append(f"{row['label']}は台帳に記録がありません。")
+        else:
+            notes.append(f"{row['label']}は{row['counted']}{row['unit']}。")
+    return {**result, "groups": groups, "note": "".join(notes)}
+
+
 def facility_standards_report(r, db):
     """Compare the same ledger observations across periods, even when the reference changes."""
     if r.kind:

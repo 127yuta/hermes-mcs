@@ -27,7 +27,6 @@ from homecare_document_context import ContextError, EvidenceReader, EvidenceSour
 from homecare_document_contract import Confirmation, Field, Schema
 from homecare_document_pipeline import Drafter
 from homecare_store import Conflict
-from snapshot_access import table_exists
 
 KIND = "pharmacy.visit_report"
 NO_LEFTOVER = "残薬なし"
@@ -576,7 +575,12 @@ def report_rows(db, *, search=False):
                NULL AS organization_id,NULL AS contact_id,status,provided_on,created_at,
                version,0 AS confirmed_version,NULL AS digest {old_text}
         FROM pharmacy_reports"""
-    if not table_exists(db, "documents"):
+    # 共通0059は下書きだけで、確定版と提供記録は0060で同時に加わる。
+    # 片方だけ失われた場合は旧台帳とみなさず、集計の失敗を呼出元へ伝える。
+    tables = {row[0] for row in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
+        "('documents','document_versions','document_provisions')")}
+    if "documents" not in tables or tables == {"documents"}:
         return f"({old})"
     # 確定版の本文は、患者の範囲を絞った後に文書基盤で digest を確かめてから読む。
     new_text = ",d.draft_json,''" if search else ""

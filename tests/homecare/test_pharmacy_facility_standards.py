@@ -19,6 +19,7 @@ import pharmacy_facility_standards as standards
 import pharmacy_records_reports as records_reports
 import pharmacy_requirements as requirements
 import pharmacy_statistics
+import pharmacy_visit_report as visit_report
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -314,3 +315,50 @@ def test_reports_count_each_visit_report_once_on_its_first_uncancelled_provision
         assert count() == 1
         provide(doc, "2026-05-31", last)
         assert count() == 0
+
+
+@pytest.mark.parametrize("end", ["2024-05-31", "2026-05-31", "2026-12-28", "2027-05-20"])
+def test_legacy_statistics_keep_automatic_units_and_inclusive_suffixes_off_unknown_and_strict_values(db, end):
+    def read(**params):
+        return pharmacy_api.read(db, "facility-standards", {"end": end, **params}, registry=REGISTRY)["standards"]
+
+    original = standards.evaluate(db, end_date=end)
+    current = read(layout="separate")
+    legacy = read()
+    assert current == original
+    assert legacy["items"] == current["items"] and legacy["ledger_rows"] == current["ledger_rows"]
+    assert legacy["period"] == current["period"]
+    # 旧画面は基準に必ず「以上」、件数に必ず「回」を付ける。割合の条件は項目名で伝える。
+    shown = {row["code"]: row for group in legacy["groups"] for row in group["items"]}
+    assert set(shown) == {i["code"] for i in current["items"] if i["reference_status"] == "verified"}
+    assert all(i["threshold"] is not None and i["min_ratio_percent"] is None for i in shown.values())
+    assert all(i["counted"] is not None or i["status"] == "not_recorded" and i["status_label"] for i in shown.values())
+    if end < "2024-06-01":
+        assert not shown and "未確認" in legacy["note"]
+    if end < "2027-05-20":
+        assert "施行前" in legacy["note"] and "提供済みの訪問報告書は0通" in legacy["note"]
+    if end >= "2026-06-01":
+        for amount, ratio in [(240, 20), (480, 10)]:
+            old = shown[f"single_building_{amount}"]
+            assert f"{ratio}%超" in old["label"] and old["threshold"] == amount
+            assert old["status"] == "not_recorded" and "未確認" in old["status_label"]
+
+
+@pytest.mark.parametrize("generation", ["notification_system_notice", "documents", "document_versions"])
+def test_legacy_report_is_visible_across_the_two_document_migrations(tmp_path, generation):
+    core = kit.through(REGISTRY.modules[0], generation, tmp_path / "core")
+    pharmacy = kit.through(REGISTRY.modules[1], "visit_records_reports", tmp_path / "pharmacy")
+    with closing(homecare_store.connect(tmp_path / "old.db", [core, pharmacy])) as db:
+        actor = kit.first_staff(db)["staff_id"]
+        patient = kit.old_row(db, "patients", name="合成患者")
+        visit = kit.old_row(db, "visits", staff_id=actor, patient_id=patient, visit_date="2026-12-01",
+                            kind="pharmacy.home_visit", status="done")
+        record = kit.old_row(db, "pharmacy_visit_records", patient_id=patient, visit_id=visit, status="confirmed",
+                             confirmed_by=actor, confirmed_at=1)
+        report = kit.old_row(db, "pharmacy_reports", record_id=record, patient_id=patient, recipient_kind="physician",
+                             status="confirmed", snapshot_json="{}", provided_on="2026-12-02", created_by=actor)
+        for search in (False, True):
+            items = db.execute(f"SELECT report_id FROM {visit_report.report_rows(db, search=search)}").fetchall()
+            assert [item[0] for item in items] == [report]
+        result = standards.evaluate(db, end_date="2026-12-28")
+        assert next(r["counted"] for r in result["ledger_rows"] if r["code"] == "reports_and_contacts") == 1

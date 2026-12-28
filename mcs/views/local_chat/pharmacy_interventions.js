@@ -296,7 +296,7 @@ function facilityStandardsCard(defaultEnd) {
     body.replaceChildren(el("p", "年間実績を集計しています…", "hc-quiet", {role: "status"}));
     try {
       const params = endInput.value ? {end: endInput.value} : {};
-      const {standards} = await api("hc/pharmacy/facility-standards", params);
+      const {standards} = await api("hc/pharmacy/facility-standards", {...params, layout: "separate"});
       if (!body.isConnected || request !== generation) return;
       if (!standards) {body.replaceChildren(el("p", "体制基準の集計を取得できませんでした。", "hc-quiet")); return;}
       const ledger = rowTable(["台帳から数えた件数", "集計"], {label: "台帳の記録", className: "overview-table"});

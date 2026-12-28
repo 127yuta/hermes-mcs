@@ -268,7 +268,10 @@ def _read_joint_multi_confirmations(db, params, ctx):
 def _read_facility_standards(db, params, ctx):
     end_date = params.get("end") or None
     start_date = params.get("start") or None
-    return {"standards": pharmacy_statistics.facility_standards(db, end_date=end_date, start_date=start_date)}
+    result = pharmacy_statistics.facility_standards(db, end_date=end_date, start_date=start_date)
+    if params.get("layout") != "separate":
+        result = pharmacy_statistics.legacy_facility_display(result)
+    return {"standards": result}
 
 
 def _read_visit_counts(db, params, ctx):

@@ -1182,7 +1182,7 @@ async function checkPharmacyRulesDom() {
     posts.push([path, JSON.parse(init.body)]);
     return reply({record: {delivery_id: 1, confirmation_id: 1, version: 1}});
   };
-  sandbox.api = async (kind) => {
+  sandbox.api = async (kind, params) => {
     if (kind === "hc/pharmacy/requirements") {
       return {requirements: {
         patient_id: 1, month: "2026-07", monthly_count: 1,
@@ -1214,6 +1214,8 @@ async function checkPharmacyRulesDom() {
       }};
     }
     if (kind === "hc/pharmacy/facility-standards") {
+      assert.equal(params.layout, "separate");
+      assert.equal(params.end, "2027-03-31");
       const group = {group: "homecare_system_2", label: "在宅薬学総合体制加算2", reference_status: "verified",
         since: "2026-06-01", source: "令和8年 保医発0305第8号 第95"};
       const rule = {unit: "回", threshold_operator: ">=", reference_period: "届出時は直近1年間。", note: "オンラインを除きます。"};
