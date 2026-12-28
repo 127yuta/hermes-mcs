@@ -143,7 +143,8 @@ export function board(page, version, release = version.tag) {
     assert((await medicine.inputValue()).trim(), "previous prescription was not copied");
     if (await receptionTab.count()) await receptionTab.click();
     await page.getByLabel("処方日（必須）").first().fill(today);
-    await button("登録").click();
+    // Older releases use the visible button text as the accessible name.
+    await button(/^(登録内容を確認して)?登録$/).click();
     await button("処方を登録").click();
     await prescriptions(4);
   }
@@ -217,7 +218,10 @@ export function board(page, version, release = version.tag) {
     const source = page.locator("#detail .post").filter({hasText: "次の訪問で朝の薬の残り"}).first();
     await source.waitFor();
     assert(await control("next").evaluate(node => node === document.activeElement), "lost keyboard focus on the first step");
-    await page.keyboard.press("Tab");
+    // WebKit on macOS uses Option-Tab to include buttons in keyboard navigation.
+    const macWebKit = process.platform === "darwin" && page.context().browser()?.browserType().name() === "webkit";
+    await page.keyboard.press(macWebKit ? "Alt+Tab" : "Tab");
+    assert(await control("pause").evaluate(node => node === document.activeElement), "cannot reach the pause button");
     await page.keyboard.press("Enter");
     await control("guide").waitFor({state: "hidden"});
     if (await page.locator('#detail[aria-modal="true"]').count()) await page.keyboard.press("Escape");
