@@ -200,9 +200,9 @@ def _review_installation(cfg, initial, args):
                   "導入記録を確認してから mcs setup survey install を開き直してください。")
             return False
         args._initial_install_args = saved
-    if infer_mode:
+    if infer_mode or (resume is not None and "runtime_mode" not in cfg):
         # install.sh treats a pre-config installation record as Hermes, even an empty list.
-        if saved is not None:
+        if args._initial_install_args is not None:
             cfg["runtime_mode"] = "hermes"
         elif initial[0] == "missing":
             cfg["runtime_mode"] = "standalone"
