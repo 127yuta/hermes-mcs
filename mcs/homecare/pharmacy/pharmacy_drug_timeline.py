@@ -22,7 +22,6 @@ import pharmacy_drug_links as drug_links
 import pharmacy_expected
 import pharmacy_inquiries as inquiries
 import pharmacy_instruction_diff as instruction_diff
-import pharmacy_instruction_store as instruction_store
 import pharmacy_prep
 import pharmacy_prescriptions as prescriptions
 
@@ -87,17 +86,6 @@ def _light_lines(db, patient_id):
     return rows
 
 
-def _instructions_by_prescription(db, patient_id):
-    rows = [dict(row) for row in db.execute(
-        f"SELECT prescription_id,patient_id,version,instruction_version FROM pharmacy_prescriptions "
-        f"WHERE patient_id=? AND {prescriptions.EFFECTIVE} AND instruction_version IS NOT NULL",
-        (patient_id,))]
-    if not rows:
-        return {}
-    instruction_store.attach(db, "prescription", rows)
-    return {row["prescription_id"]: row.get("instructions") or [] for row in rows}
-
-
 def _schedule_display(schedules):
     entries = []
     for inst in schedules:
@@ -131,12 +119,16 @@ def _item(line, header):
             # An end entered before the issue day standing in for a start: never draw a reversed bar.
             item.update(mark="unknown", reason="end_before_start", start=found["start"])
         else:
-            # The start stands in from the issue day whenever none was entered, whichever way the end was found.
             item.update(start=found["start"], end=end, derivation=found["derivation"],
-                        start_substituted=not line["started_on"] and not (
-                            found["derivation"] or "").startswith("schedule_"))
+                        start_substituted=found.get("start_substituted", False))
     else:
-        item["start"] = found.get("start") or line["started_on"] or header["issued_on"]
+        start = found.get("start") or line["started_on"]
+        item["start"] = start or header["issued_on"]
+        if not start and found.get("reason") in ("schedule_uncertain", "schedule_unconfirmed"):
+            # The issue date anchors this mark on the axis. It is not a dosing date.
+            item["start_unknown"] = True
+            if found.get("recorded_end"):
+                item["recorded_end"] = found["recorded_end"].isoformat()
     return item
 
 
@@ -314,13 +306,10 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     joined = drug_links.groups(links)
     per_drug = {}
     present = set()
-    inst_by_rx = _instructions_by_prescription(db, patient_id)
+    inst_by_rx = pharmacy_expected.instructions_by_prescription(db, patient_id)
     for line in _light_lines(db, patient_id):
         header = by_id[line["prescription_id"]]
-        schedules = pharmacy_expected.line_schedules(
-            inst_by_rx.get(line["prescription_id"]), line["position"], line.get("rp_no"))
-        if schedules:
-            line["schedule_instructions"] = schedules
+        line = pharmacy_expected.scheduled_line(line, inst_by_rx.get(line["prescription_id"]))
         present.add(drug_key(line))
         key = joined.get(drug_key(line), drug_key(line))
         per_drug.setdefault(key, []).append(_item(line, header))
@@ -331,7 +320,8 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
         inside = [i for i in items if (i["start"] <= end and _shown_end(i) >= start) or start <= i["issued_on"] <= end]
         before = [i for i in items if _shown_end(i) < start]
         latest = max(before, key=lambda i: (i["start"], i["issued_on"]), default=None)
-        if latest is not None and latest["mark"] == "unknown" and latest not in inside:
+        if (latest is not None and latest["mark"] == "unknown" and latest not in inside
+                and (not latest.get("recorded_end") or latest["recorded_end"] >= start)):
             # The latest course may still be active. Its issue date can already have included it.
             inside.append(latest)
         # Two courses outside the window can bracket it. Only gaps() decides whether the interval is known.

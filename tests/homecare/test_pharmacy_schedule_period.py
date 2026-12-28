@@ -1,0 +1,202 @@
+"""追加指示の開始根拠と日付を、下書き・保存後の見込み・年表・残薬・照合で突き合わせる。"""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from homecare_records import InvalidFields
+from homecare_testkit import REGISTRY, connect, staff_and_patient
+import pharmacy_api
+import pharmacy_copy
+import pharmacy_drug_timeline as timeline
+import pharmacy_expected as expected
+import pharmacy_matching as matching
+import pharmacy_prescriptions as prescriptions
+import pharmacy_rx_products
+import pharmacy_supply
+import pharmacy_supply_observations as observations
+from rx_testkit import line
+
+ISSUED = "2028-02-26"
+
+
+def _schedule(basis, *, target=None, pattern="daily", **period):
+    value = {"pattern": pattern}
+    if basis:
+        value["start_basis"] = basis
+    return {"kind": "schedule", "status": "confirmed", "origin": {"kind": "manual"},
+            "targets": [target or {"scope": "prescription"}], "value": value, **period}
+
+
+def _course(*instructions, **fields):
+    return {"line_kind": "regular", "days": 7, "started_on": None, "ended_on": None,
+            "schedule_instructions": instructions, **fields}
+
+
+class SchedulePeriod(TestCase):
+    def test_a_duration_does_not_supply_the_start_even_among_other_instructions(self):
+        known = _schedule("specified_date", starts_on="2028-02-28", ends_on="2028-03-02", timings=["morning"])
+        for basis in ("after_current_finish", "first_dose", "unknown", None):
+            missing = _schedule(basis, timings=["evening"])
+            missing["value"].update(calendar_days=7, dose_days=7)
+            for schedules in ((missing,), (known, missing), (missing, known)):
+                with self.subTest(basis=basis, schedules=schedules):
+                    course = _course(*schedules)
+                    self.assertEqual(expected.line_period(course, ISSUED),
+                                     {"mark": "unknown", "reason": "schedule_uncertain"})
+                    self.assertIsNone(expected.expected_after([course], ISSUED))
+
+    def test_inactive_instructions_leave_the_ordinary_issue_day_estimate_intact(self):
+        for course in (_course(), _course({"status": "none"}), _course({"status": "not_applicable"})):
+            self.assertEqual(expected.line_period(course, ISSUED)["derivation"], "issue_day_substituted")
+            self.assertEqual(expected.expected_after([course], ISSUED), "2028-03-04")
+
+    def test_explicit_dates_and_non_daily_end_only_schedules(self):
+        dates = _schedule(None, pattern="specific_dates", ends_on="2028-03-04")
+        dates["value"]["dates"] = ["2028-02-29", "2028-03-04"]
+        self.assertEqual(expected.line_period(_course(dates), ISSUED)["start"], "2028-02-29")
+        steps = [{"quantity": {"amount": amount, "unit": "錠", "basis": "product", "meaning": "single"}}
+                 for amount in ("2", "1")]
+        for pattern, fields in (("every_other_day", {}), ("weekdays", {"weekdays": ["mon", "wed", "fri"]}),
+                                ("cycle", {"on_days": 3, "off_days": 2}), ("alternating", {"steps": steps}),
+                                ("titration", {"steps": steps})):
+            with self.subTest(pattern=pattern):
+                instruction = _schedule("first_dose", pattern=pattern, ends_on="2028-03-04")
+                instruction["value"].update(fields)
+                course = _course(instruction)
+                self.assertEqual(expected.line_period(course, ISSUED)["mark"], "unknown")
+                self.assertEqual(expected.expected_after([course], ISSUED), "2028-03-05")
+
+    def test_a_non_daily_calendar_span_is_not_extra_days_of_daily_supply(self):
+        instruction = _schedule("specified_date", pattern="every_other_day", starts_on="2028-02-29")
+        instruction["value"].update(calendar_days=13, dose_days=7)
+        course = _course(instruction, started_on="2028-02-29")
+        self.assertEqual(expected.expected_after([course], ISSUED), "2028-03-13")
+        counted, skipped, (bounds,) = observations._countable([course], ISSUED)
+        self.assertEqual((counted, skipped), ([], {"spacing": 1}))
+        self.assertEqual([day.isoformat() for day in bounds], ["2028-03-12", "2028-03-12"])
+
+    def test_a_later_titration_step_cannot_supply_the_missing_first_start(self):
+        instruction = _schedule("first_dose", pattern="titration")
+        quantity = {"amount": "2", "unit": "錠", "basis": "product", "meaning": "single"}
+        instruction["value"]["steps"] = [
+            {"quantity": quantity, "ends_on": "2028-02-29"},
+            {"quantity": {**quantity, "amount": "1"}, "starts_on": "2028-03-01", "ends_on": "2028-03-03"},
+        ]
+        course = _course(instruction)
+        self.assertEqual(expected.line_period(course, ISSUED)["mark"], "unknown")
+        self.assertEqual(expected.expected_after([course], ISSUED), "2028-03-04")
+        instruction["value"]["steps"][0]["starts_on"] = "2028-02-27"
+        self.assertEqual(expected.line_period(course, ISSUED)["start"], "2028-02-27")
+
+    def test_a_line_end_before_the_instruction_start_cannot_feed_remaining_supply(self):
+        course = _course(_schedule("first_dose", starts_on="2028-03-05"), ended_on="2028-03-02")
+        self.assertIsNone(expected.expected_after([course], ISSUED))
+        self.assertEqual(observations._countable([course], ISSUED), ([], {"schedule_uncertain": 1}, []))
+
+
+class StoredSchedulePeriod(TestCase):
+    def setUp(self):
+        folder = self.enterContext(TemporaryDirectory())
+        self.db = connect(Path(folder) / "synthetic.db")
+        self.addCleanup(self.db.close)
+        self.actor, self.pid = staff_and_patient(self.db)
+        self.enterContext(patch.object(pharmacy_rx_products, "_lookup", return_value={}))
+        self.enterContext(patch.object(pharmacy_copy, "generic_resolver", return_value=None))
+        self.enterContext(patch.object(matching.homecare_visits, "site_today", return_value="2028-03-01"))
+
+    def save(self, instructions, *lines):
+        values = {"patient_id": self.pid, "issued_on": ISSUED, "institution": "合成医院",
+                  "lines": list(lines), "instructions": instructions}
+        shown = pharmacy_api.write(self.db, "prescription.preview", {"values": values}, actor=self.actor, registry=REGISTRY)
+        self.assertTrue(all("schedule_instructions" not in row for row in shown["lines"]))
+        saved = prescriptions.create(self.db, values, actor=self.actor, expected_digest=shown["digest"])
+        return saved, shown["expected_next"]
+
+    def item(self, position=1):
+        result = timeline.timeline(self.db, self.pid, start="2028-02-01", end="2028-03-31", today="2028-03-01")
+        return next(item for row in result["rows"] for item in row["items"] if item["position"] == position)
+
+    def test_relative_start_allows_no_estimate_confirmation_or_adjustment(self):
+        rx, preview = self.save([_schedule("after_current_finish", target={"scope": "rp", "number": 1})], line(days=7))
+        self.assertIsNone(preview)
+        with self.assertRaises(InvalidFields) as missing:
+            prescriptions.confirm_periods(self.db, rx["prescription_id"], expected_version=rx["version"],
+                                          actor=self.actor, registry=REGISTRY)
+        self.assertEqual(missing.exception.fields, ["lines.1.started_on"])
+        self.assertIsNone(expected.expected_next(self.db, self.pid))
+        self.assertIsNone(expected.expected_with_width(self.db, self.pid))
+        self.assertEqual(expected.correctable(self.db, self.pid), [])
+        item = self.item()
+        self.assertEqual((item["mark"], item["reason"], item["start_unknown"], item["end"]),
+                         ("unknown", "schedule_uncertain", True, None))
+        self.assertNotIn("recorded_end", item)
+        headers, (match,) = matching._course(self.db, self.pid)
+        self.assertEqual((match["mark"], match["start"], match["end"]), ("unknown", None, None))
+        self.assertNotIn("instructions", headers[0])
+        self.assertNotIn("schedule_instructions", match)
+        with self.assertRaises(InvalidFields) as caught:
+            pharmacy_supply.adjust(self.db, {"patient_id": self.pid, "kind": "next", "adjusted_on": "2028-03-15",
+                                            "reason": "合成補正", "basis_prescription_id": rx["prescription_id"]},
+                                   actor=self.actor, registry=REGISTRY, expected_basis_version=headers[0]["version"])
+        self.assertEqual(caught.exception.fields, ["basis_prescription_id"])
+
+    def test_correction_with_a_recorded_start_is_unchanged_by_period_confirmation(self):
+        instructions = [_schedule("after_current_finish")]
+        rx, preview = self.save(instructions, line(days=7))
+        self.assertIsNone(preview)
+        rid = rx["prescription_id"]
+        changes = {"lines": [line(days=7, started_on="2028-02-29")], "instructions": instructions,
+                   "prep_groups": [], "mixes": []}
+        shown = pharmacy_api.write(self.db, "prescription.preview",
+                                   {"id": rid, "expected_version": rx["version"], "values": changes},
+                                   actor=self.actor, registry=REGISTRY)
+        self.assertEqual(shown["expected_next"], "2028-03-07")
+        corrected = prescriptions.update(self.db, rid, changes, actor=self.actor, expected_version=rx["version"],
+                                         expected_digest=shown["digest"])
+        self.assertEqual(expected.expected_next(self.db, self.pid), shown["expected_next"])
+        prescriptions.confirm_periods(self.db, rid, expected_version=corrected["version"],
+                                      actor=self.actor, registry=REGISTRY)
+        self.assertEqual(expected.expected_next(self.db, self.pid), shown["expected_next"])
+        self.assertEqual(self.item()["start"], "2028-02-29")
+
+    def test_an_end_alone_supports_a_forecast_but_never_a_course(self):
+        _, preview = self.save([_schedule("first_dose", ends_on="2028-03-10")], line(days=7))
+        self.assertEqual(preview, "2028-03-11")
+        width = expected.expected_with_width(self.db, self.pid)
+        self.assertEqual((width["expected"], width["basis"]["derivation"]), (preview, "schedule_end"))
+        item = self.item()
+        self.assertEqual((item["mark"], item["start_unknown"], item["recorded_end"], item["end"]),
+                         ("unknown", True, "2028-03-10", None))
+        _, (match,) = matching._course(self.db, self.pid)
+        self.assertEqual((match["mark"], match["start"], match["end"]), ("unknown", None, "2028-03-10"))
+        expired = timeline.timeline(self.db, self.pid, start="2028-03-11", end="2028-03-31", today="2028-03-12")
+        self.assertEqual(expired["rows"], [])
+
+    def test_only_the_target_line_is_skipped_and_an_entered_end_bounds_remaining_supply(self):
+        instructions = [_schedule("first_dose", target={"scope": "line", "number": n}) for n in (1, 3)]
+        _, preview = self.save(instructions, line(days=28), line("合成薬B", 2, days=10, started_on="2028-02-29"),
+                               line("合成薬C", 3, days=3, ended_on="2028-03-02"))
+        width = expected.expected_with_width(self.db, self.pid)
+        self.assertEqual((preview, width["expected"], width["first_runout"]["date"]),
+                         ("2028-03-10", "2028-03-10", "2028-03-03"))
+        self.assertEqual(self.item(3)["recorded_end"], "2028-03-02")
+        series, = expected.series_many(self.db, [self.pid])[self.pid].values()
+        counted, skipped, uncertain = observations._countable(series[0]["lines"], ISSUED)
+        self.assertEqual((len(counted), skipped), (1, {"schedule_uncertain": 2}))
+        remaining = observations._dates({"visit_date": ISSUED, "remaining_days": 1, "includes_visit_day": True,
+                                         "covers": "previous"}, counted, uncertain)
+        self.assertEqual(remaining, {"next": "2028-03-10", "runout": None})
+
+    def test_an_actual_instruction_start_drives_the_line_days_across_leap_day(self):
+        _, preview = self.save([_schedule("first_dose", starts_on="2028-02-29")], line(days=7))
+        self.assertEqual(preview, "2028-03-07")
+        self.assertEqual(expected.expected_next(self.db, self.pid), preview)
+        item = self.item()
+        self.assertEqual((item["start"], item["end"], item["start_substituted"]), ("2028-02-29", "2028-03-06", False))
+        _, (match,) = matching._course(self.db, self.pid)
+        self.assertEqual((match["start"], match["end"]), (item["start"], item["end"]))
+        series, = expected.series_many(self.db, [self.pid])[self.pid].values()
+        (period,), skipped, uncertain = observations._countable(series[0]["lines"], ISSUED)
+        self.assertEqual([day.isoformat() for day in period], [item["start"], item["end"]])
+        self.assertFalse(skipped or uncertain)

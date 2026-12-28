@@ -1716,7 +1716,7 @@ def _write_prescription_preview(db, body, op, ctx):
                        if field in draft}, "digest": combined["digest"] if combined is not None else draft["digest"],
             "rp_numbers": draft["rp_numbers"], "unverified_products": draft["unverified_products"],
             "expected_next": None if draft["prescription_kind"] == "temporary"
-            else pharmacy_expected.expected_after(draft["lines"], draft["issued_on"]),
+            else pharmacy_expected.expected_after(draft["lines"], draft["issued_on"], instructions=draft.get("instructions")),
             "comparison_state": selection["state"], "unchosen": selection["unchosen"],
             "previous": {key: previous[key] for key in ("prescription_id", "issued_on", "institution", "department",
                                                         "version")} if previous else None,

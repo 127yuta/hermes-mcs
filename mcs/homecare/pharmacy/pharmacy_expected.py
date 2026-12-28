@@ -22,25 +22,22 @@ def _interval_without_end(line):
     return not line["ended_on"] and any(pharmacy_directions.spacing(line))
 
 
-def _period_end(row):
-    started = row["started_on"] or row["issued_on"]
-    days = row["days"]
+def _period_end(started, days):
     if not started or type(days) is not int or days < 1:
         return None
     return datetime.date.fromisoformat(started) + datetime.timedelta(days=days - 1)
 
 
-def _line_end(line, issued_on):
-    """One counted line's dosing end and how it is known: the entered end, start + days, or — when no start
-    is entered — the issue day standing in for it. The substitution is named, never silent."""
+def _line_end(line, start, *, substituted=False):
+    """Only the caller for an ordinary course may supply the issue date as its start."""
     if line["ended_on"]:
         return {"end": datetime.date.fromisoformat(line["ended_on"]), "derivation": "entered_end", "days": line["days"]}
     if _interval_without_end(line):
         return None
-    end = _period_end({**dict(line), "issued_on": issued_on})
+    end = _period_end(start, line["days"])
     if end is None:
         return None
-    return {"end": end, "derivation": "started_days" if line["started_on"] else "issue_day_substituted", "days": line["days"]}
+    return {"end": end, "derivation": "issue_day_substituted" if substituted else "started_days", "days": line["days"]}
 
 
 def _expected_after_detail(lines, issued_on):
@@ -63,6 +60,16 @@ def _expected_after(lines, issued_on):
 WHOLE_UNKNOWN = frozenset({"unreadable", "out_of_range"})
 
 
+def instructions_by_prescription(db, patient_id, *, through=None):
+    """Read the sealed instructions for the same effective courses as the timeline or medication comparison."""
+    rows = [dict(row) for row in db.execute(
+        "SELECT prescription_id,patient_id,version,instruction_version FROM pharmacy_prescriptions "
+        f"WHERE patient_id=? AND {EFFECTIVE} AND instruction_version IS NOT NULL AND issued_on<=?",
+        (patient_id, through or datetime.date.max.isoformat()))]
+    instruction_store.attach(db, "prescription", rows)
+    return {row["prescription_id"]: row.get("instructions") or [] for row in rows}
+
+
 def line_schedules(instructions, position, rp_no):
     """Return schedule-kind additional instructions targeting this line."""
     matched = []
@@ -83,7 +90,42 @@ def line_schedules(instructions, position, rp_no):
     return matched
 
 
-def _schedule_period(line, issued_on, schedules):
+def scheduled_line(line, instructions, *, position=None):
+    """Bind instructions without adding internal fields to the draft, saved line or matching reply."""
+    schedules = line_schedules(instructions, line.get("position", position), line.get("rp_no"))
+    return {**line, "schedule_instructions": schedules} if schedules else line
+
+
+def _schedule_dates(line, inst):
+    """Resolve one instruction without using the issue date or treating dose days as calendar days."""
+    value = inst["value"]
+    pattern = value["pattern"]
+    start = inst.get("starts_on") or line.get("started_on")
+    end = inst.get("ends_on") or line.get("ended_on")
+    days = value.get("calendar_days")
+    derivation = "schedule_end" if inst.get("ends_on") else "entered_end"
+    if pattern == "specific_dates" and value.get("dates"):
+        dates = value["dates"]
+        start = start or min(dates)
+        if not end:
+            end, derivation, days = max(dates), "schedule_specific_dates", len(dates)
+    elif pattern == "titration" and value.get("steps") and value.get("start_basis") != "unknown":
+        steps = value["steps"]
+        if not start and all(step.get("starts_on") for step in steps):
+            start = min(step["starts_on"] for step in steps)
+        if not end and all(step.get("ends_on") for step in steps):
+            end, derivation = max(step["ends_on"] for step in steps), "schedule_titration_end"
+    if end:
+        return start, {"end": datetime.date.fromisoformat(end), "derivation": derivation, "days": days or line.get("days")}
+    if start and (pattern == "daily" or value.get("start_basis") != "unknown"):
+        if calendar_end := _period_end(start, days):
+            return start, {"end": calendar_end, "derivation": "schedule_calendar_days", "days": days}
+        if pattern == "daily" and value.get("start_basis") != "unknown":
+            return start, _line_end(line, start)
+    return start, None
+
+
+def _schedule_period(line, issued_on, schedules, *, for_forecast):
     """Resolve dosing period from X03 schedule instructions without inferring uncertain dates."""
     active = []
     for inst in schedules:
@@ -92,72 +134,39 @@ def _schedule_period(line, issued_on, schedules):
             continue
         if status != "confirmed":
             return {"mark": "unknown", "reason": "schedule_unconfirmed"}
+        if not isinstance(inst.get("value"), dict) or not inst["value"].get("pattern"):
+            return {"mark": "unknown", "reason": "schedule_uncertain"}
         active.append(inst)
     if not active:
         return None
 
-    resolved = []
     for inst in active:
-        val = inst.get("value") if isinstance(inst.get("value"), dict) else {}
-        pattern = val.get("pattern")
-        if pattern == "prn_conditional":
+        if inst["value"]["pattern"] == "prn_conditional":
             return {"mark": "point", "start": inst.get("starts_on") or line.get("started_on") or issued_on}
 
-        start_basis = val.get("start_basis")
-        explicit_start = inst.get("starts_on") or line.get("started_on")
-        explicit_end = inst.get("ends_on") or line.get("ended_on")
-
-        if pattern == "daily":
-            if explicit_end:
-                end = datetime.date.fromisoformat(explicit_end)
-                derivation = "schedule_end" if inst.get("ends_on") else "entered_end"
-                resolved.append({"end": end, "start": explicit_start or issued_on,
-                                 "derivation": derivation, "days": val.get("calendar_days") or line.get("days")})
-                continue
-            if explicit_start and type(val.get("calendar_days")) is int and val["calendar_days"] >= 1:
-                end = datetime.date.fromisoformat(explicit_start) + datetime.timedelta(days=val["calendar_days"] - 1)
-                resolved.append({"end": end, "start": explicit_start,
-                                 "derivation": "schedule_calendar_days", "days": val["calendar_days"]})
-                continue
-            if start_basis == "unknown":
-                return {"mark": "unknown", "reason": "schedule_uncertain"}
-            # Fall back to standard daily computation only when no uncertain basis exists.
-            continue
-
-        # Non-daily schedule patterns (every_other_day, weekdays, specific_dates, cycle, alternating, titration)
-        if explicit_end:
-            end = datetime.date.fromisoformat(explicit_end)
-            derivation = "schedule_end" if inst.get("ends_on") else "entered_end"
-            resolved.append({"end": end, "start": explicit_start or issued_on,
-                             "derivation": derivation, "days": val.get("calendar_days") or line.get("days")})
-        elif pattern == "specific_dates" and val.get("dates"):
-            dates = val["dates"]
-            resolved.append({"end": datetime.date.fromisoformat(max(dates)),
-                             "start": explicit_start or min(dates),
-                             "derivation": "schedule_specific_dates", "days": len(dates)})
-        elif (start_basis != "unknown" and explicit_start
-              and type(val.get("calendar_days")) is int and val["calendar_days"] >= 1):
-            end = datetime.date.fromisoformat(explicit_start) + datetime.timedelta(days=val["calendar_days"] - 1)
-            resolved.append({"end": end, "start": explicit_start,
-                             "derivation": "schedule_calendar_days", "days": val["calendar_days"]})
-        elif pattern == "titration" and start_basis != "unknown" and isinstance(val.get("steps"), list) and val["steps"]:
-            step_ends = [s["ends_on"] for s in val["steps"] if isinstance(s, dict) and s.get("ends_on")]
-            step_starts = [s["starts_on"] for s in val["steps"] if isinstance(s, dict) and s.get("starts_on")]
-            if len(step_ends) == len(val["steps"]):
-                resolved.append({"end": datetime.date.fromisoformat(max(step_ends)),
-                                 "start": explicit_start or (min(step_starts) if step_starts else issued_on),
-                                 "derivation": "schedule_titration_end", "days": val.get("calendar_days") or line.get("days")})
-            else:
-                return {"mark": "unknown", "reason": "schedule_uncertain"}
-        else:
-            # Never infer an end date for alternate-day, weekday, cycle, alternating, or titration schedules.
-            return {"mark": "unknown", "reason": "schedule_uncertain"}
-
-    if not resolved:
-        return None
+    resolved = []
+    for inst in active:
+        start, detail = _schedule_dates(line, inst)
+        if not detail or (start and detail["end"] < datetime.date.fromisoformat(start)):
+            # A known morning course cannot stand in for an undated evening course on the same line.
+            unknown = {"mark": "unknown", "reason": "schedule_uncertain"}
+            if start and len(active) == 1:
+                unknown["start"] = start
+            return unknown
+        resolved.append({"start": start, **detail})
     longest = max(resolved, key=lambda item: item["end"])
     if longest["end"] == datetime.date.max:
         return {"mark": "unknown", "reason": "out_of_range"}
+    if not all(item["start"] for item in resolved):
+        # An entered end can support the next issue without establishing a course or a gap.
+        if not for_forecast:
+            unknown = {"mark": "unknown", "reason": "schedule_uncertain"}
+            if longest["derivation"] in ("entered_end", "schedule_end", "schedule_specific_dates", "schedule_titration_end"):
+                unknown["recorded_end"] = longest["end"]
+            return unknown
+        longest["start"] = None
+    if any(inst["value"]["pattern"] != "daily" for inst in active):
+        longest["non_daily"] = True
     return {"mark": "period", **longest}
 
 
@@ -168,7 +177,8 @@ def line_period(line, issued_on, *, for_forecast=False):
     counted (as-needed, topical, injection, other: shown on its issue day), and ``unknown`` with a ``reason``
     otherwise. The reasons in ``WHOLE_UNKNOWN`` make the whole prescription uncountable; ``no_days``,
     ``spacing`` (an interval without an entered end), and ``schedule_unconfirmed`` / ``schedule_uncertain``
-    only skip the line."""
+    only skip the line. A schedule with a recorded end but no start can give a forecast. For other callers
+    it stays unknown with ``recorded_end`` as a boundary, never a period for consumption or comparison."""
     if (line["line_kind"] or "") not in _COUNTED_KINDS:
         return {"mark": "point", "start": issued_on}
     # The user-entered end is evidence for the next issue, even if the direction is lost.
@@ -178,13 +188,15 @@ def line_period(line, issued_on, *, for_forecast=False):
     schedules = line.get("schedule_instructions")
     if schedules:
         try:
-            scheduled = _schedule_period(line, issued_on, schedules)
+            scheduled = _schedule_period(line, issued_on, schedules, for_forecast=for_forecast)
         except (ValueError, OverflowError):
             return {"mark": "unknown", "reason": "out_of_range"}
         if scheduled is not None:
             return scheduled
+    start = line["started_on"] or issued_on
+    substituted = not line["started_on"]
     try:
-        found = _line_end(line, issued_on)
+        found = _line_end(line, start, substituted=substituted)
     except (ValueError, OverflowError):
         return {"mark": "unknown", "reason": "out_of_range"}
     if found is None:
@@ -192,7 +204,7 @@ def line_period(line, issued_on, *, for_forecast=False):
     if found["end"] == datetime.date.max:
         # Neither date can be inferred safely if a counted period or its following day is out of range.
         return {"mark": "unknown", "reason": "out_of_range"}
-    return {"mark": "period", "start": line["started_on"] or issued_on, **found}
+    return {"mark": "period", "start": start, "start_substituted": substituted, **found}
 
 
 def _counted_ends(lines, issued_on):
@@ -240,10 +252,7 @@ def _forecast_rows(db, scope, args):
         item = dict(line)
         pharmacy_directions.read_line(item, allow_unreadable=True)
         owner = by_id[item["prescription_id"]]
-        schedules = line_schedules(owner.get("instructions"), item["position"], item.get("rp_no"))
-        if schedules:
-            item["schedule_instructions"] = schedules
-        owner["lines"].append(item)
+        owner["lines"].append(scheduled_line(item, owner.get("instructions")))
     return prescriptions
 
 
@@ -271,8 +280,10 @@ def series_many(db, patient_ids):
     return {patient_id: dict(_source_groups(rows)) for patient_id, rows in _effective_many(db, patient_ids).items()}
 
 
-def expected_after(lines, issued_on):
+def expected_after(lines, issued_on, *, instructions=None):
     """The expected next date (ISO) after one prescription's own lines, by the rule ``expected_next`` uses."""
+    if instructions:
+        lines = (scheduled_line(line, instructions, position=pos) for pos, line in enumerate(lines, 1))
     expected = _expected_after(lines, issued_on)
     return expected.isoformat() if expected else None
 

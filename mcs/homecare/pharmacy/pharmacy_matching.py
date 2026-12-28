@@ -40,9 +40,10 @@ def _course(db, patient):
         return [], []
     day = headers[-1]["issued_on"]
     by_id = {h["prescription_id"]: h for h in headers}
+    instructions = pharmacy_expected.instructions_by_prescription(db, patient, through=day)
     lines = []
     for row in db.execute(
-            "SELECT l.prescription_id,l.position,l.drug_name AS name,l.dose,l.drug_code,l.code_system,l.route,"
+            "SELECT l.prescription_id,l.position,l.rp_no,l.drug_name AS name,l.dose,l.drug_code,l.code_system,l.route,"
             "l.line_kind,l.started_on,l.ended_on,l.days,l.direction,l.interval_days "
             "FROM pharmacy_prescription_lines l JOIN pharmacy_prescriptions p USING(prescription_id) "
             f"WHERE p.patient_id=? AND p.{prescriptions.EFFECTIVE} AND p.issued_on<=? "
@@ -50,13 +51,16 @@ def _course(db, patient):
         line = dict(row)
         header = by_id[line["prescription_id"]]
         pharmacy_directions.read_line(line, allow_unreadable=True)
-        period = pharmacy_expected.line_period(line, header["issued_on"])
-        end = period["end"].isoformat() if period.get("end") else None
+        scheduled = pharmacy_expected.scheduled_line(line, instructions.get(line["prescription_id"]))
+        period = pharmacy_expected.line_period(scheduled, header["issued_on"])
+        boundary = period.get("end") or period.get("recorded_end")
+        end = boundary.isoformat() if boundary else None
         if end and end < day:
             continue
         if header["issued_on"] < day and period["mark"] == "point":
             continue
         line.pop("direction")
+        line.pop("rp_no")
         lines.append({**line, "start": period.get("start"), "end": end, "mark": period["mark"],
                       "institution": header["institution"], "issued_on": header["issued_on"],
                       "version": header["version"]})
