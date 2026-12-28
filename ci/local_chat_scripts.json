@@ -547,6 +547,7 @@
     "openDetail",
     "openItemPanel",
     "openRoomTarget",
+    "pageHeadingHeight",
     "partialCountLabel",
     "partialPatientId",
     "patientFilters",
@@ -1039,6 +1040,7 @@
      "keepReadingPosition",
      "listedQuery",
      "loadPatients",
+     "pageHeadingHeight",
      "patientHeadingHeight",
      "patientRowBlock",
      "readingAnchor",
@@ -10297,6 +10299,7 @@
     "officeListProblem",
     "overdueCard",
     "pharmacyFollowup",
+    "pharmacyFollowupCards",
     "pharmacyHolidayPeriod",
     "pharmacyPatientCell",
     "rxEntryStatsCard",
@@ -10360,6 +10363,7 @@
      "pharmacyRxLabel"
     ],
     "pharmacy_flow.js": [
+     "pharmacyOpenRegister",
      "pharmacyRegisterFlow"
     ],
     "pharmacy_life.js": [
@@ -10526,6 +10530,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "boardTools",
      "chip",
      "el",
      "fmt",
@@ -11722,6 +11727,7 @@
      "connection",
      "el",
      "fmt",
+     "holdFocus",
      "icon",
      "jstDayStart",
      "postDay",
@@ -11792,6 +11798,7 @@
      "preserveFollowing",
      "readEvidence",
      "replySection",
+     "restoreFocus",
      "shell",
      "summaryStateChip"
     ],

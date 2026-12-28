@@ -1328,7 +1328,10 @@ function navButton(definition) {
   const button = el("button");
   button.type = "button"; button.screenKey = definition.key;
   if (definition.key === "collab") button.classList.add("nav-collab");
-  button.append(icon(primaryIcons[definition.key] || "notes"), el("span", definition.label.replace("・", "・\u200b"), "nav-label"));
+  const label = definition.key === "chats" && definition.label.startsWith("MCS")
+    ? el("span", "MCS", "nav-label", el("span", definition.label.slice(3), "nav-label-suffix"))
+    : el("span", definition.label.replace("・", "・\u200b"), "nav-label");
+  button.append(icon(primaryIcons[definition.key] || "notes"), label);
   const badge = navBadge(definition.key);
   if (badge) button.append(badge);
   button.onclick = () => openMenuScreen(definition.key, definition.key === "patients" && hc.enabled ? {directory: true} : {});
@@ -2497,7 +2500,11 @@ hcNav.setScreen = function(key, options = {}) {
   if (view === "mcs" || key === "chats") hc.page = null;
   const shown = definition.show({...options, project});
   // Move out of the closing menu once navigation is allowed. A late read must not steal focus.
-  if (options.focusHeading) $("patient-name").focus({preventScroll: true});
+  if (options.focusHeading) {
+    const feedTitle = key === "chats" && $("page-head").offsetHeight === 0
+      ? $("timeline").querySelector(".chat-feed.chat-col-active .chat-col-title-button") : null;
+    (feedTitle || $("patient-name")).focus({preventScroll: true});
+  }
   // A unified directory is independent of the explicit room verified by openRoomTarget.
   // A linked action must run as soon as that room opens, before a later action can replace it.
   // In an MCS-only list the list read itself selects the room, so it must still finish first.

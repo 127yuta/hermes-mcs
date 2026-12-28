@@ -1,11 +1,8 @@
 /* Home-care screens: patient register (訪問時の情報 / 台帳を編集), visit day board, staff and the pharmacy module.
    Built on the shared kit in style.css (chips, cards, kv, tabs, .rows tables). Phones are below 700px. */
 
-.hc-page { max-width: 1320px; }
-.hc-page:has(> .hc-today, > .collab-body), .hc-page.hc-today { max-width: none; }
-.board-reading .hc-page { max-width: none; }
-@media (max-width: 699px) {
-  body:not([data-mode="chats"]) main#timeline-panel { padding: 5px var(--gutter) var(--space-12); }
+body:not([data-mode="chats"], [data-view="mcs"]) main#timeline-panel {
+  padding: var(--space-4) min(var(--gutter), var(--space-8)) var(--space-8);
 }
 .check-period, .check-presets, .check-period-form, .check-filter, .check-nav {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8);
@@ -397,7 +394,7 @@
   .closing-options { gap: 0 var(--space-6); }
   .closing-toggle { font-size: var(--fs-xs); }
   .closing-controls { padding-bottom: var(--space-8); }
-  .system-sections .card { padding: var(--space-14) var(--space-12); }
+  .system-sections .card { padding: var(--space-6) var(--space-8); }
   .system-sections .kv { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 }
 .office-page { min-width: 0; max-width: 1120px; margin-inline: auto; }
@@ -622,7 +619,6 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 /* Beside an open record and on narrow screens only the leading dates show (patientOutlook picks them); the row opens the rest. */
 .patient-outlook { grid-column: 1 / -1; display: grid; gap: var(--space-2) var(--space-14); font-size: var(--fs-xs); font-weight: 400; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .patient-outlook > .outlook-date:not(.outlook-lead), .patient-outlook:not(:has(> .outlook-lead)) { display: none; }
-body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .directory { container: patient-directory / inline-size; }
 .directory-keyboard .directory { padding-block-end: var(--keyboard-inset, 0px); }
 #directory-tools { display: contents; }
@@ -630,8 +626,8 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 @media (min-width: 700px) and (min-height: 601px) {
   /* The top padding belongs to the content. Padding on the scrollport leaves
      a strip of the previous row above the sticky controls in Chromium. */
-  body[data-directory] #timeline-panel { padding-block-start: 0; }
-  body[data-directory] .hc-page { padding-block-start: var(--space-14); }
+  body[data-directory]:not([data-mode="chats"]) main#timeline-panel { padding-block-start: 0; }
+  body[data-directory] .hc-page { padding-block-start: var(--space-4); }
 }
 @media (max-width: 699px), (max-height: 600px) {
   .directory { --directory-top: var(--name-height); }
@@ -642,7 +638,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 @container patient-directory (width > 42rem) {
   .directory #directory-tools {
     grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; gap: inherit;
-    background: var(--bg-soft); padding-block: var(--space-6); margin-block: -6px;
+    background: var(--bg-soft); padding-block: var(--space-2); margin-block: calc(-1 * var(--space-2));
   }
   .pin-directory .directory #directory-tools { position: sticky; top: var(--directory-top, 0); z-index: 3; }
   /* Above a landscape keyboard, let the actions scroll away just as on narrow phones. */
@@ -910,7 +906,9 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .building-candidates .record-actions { display: flex; flex-wrap: wrap; gap: var(--space-8) var(--space-16); align-items: center; justify-content: space-between; min-width: 0; padding: var(--space-12) 0; border-top: 1px solid var(--line); margin-top: var(--space-8); }
 .building-candidates .hc-caution { justify-self: start; }
 
-.previsit-material, .pharmacy-record-text, .pharmacy-notes-wrap, .pharmacy-entry-body, .pharmacy-note-form,
+.pharmacy-notes-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); min-width: 0; }
+.pharmacy-notes-wrap > :not(button) { flex: 1 1 100%; min-width: 0; }
+.previsit-material, .pharmacy-record-text, .pharmacy-entry-body, .pharmacy-note-form,
 .pharmacy-note-form .record-actions, .note-encounter, .note-picker, .visit-choice-results { display: grid; min-width: 0; gap: var(--space-12); }
 .previsit-material { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--space-12) 22px; }
 .previsit-change { grid-column: 1; grid-row: 1 / 3; }
@@ -951,7 +949,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 }
 .previsit-carry dd, .pharmacy-record-text dd { white-space: pre-wrap; }
 .pharmacy-entry { border-top: 1px solid var(--line); }
-.pharmacy-entry-head { display: grid; grid-template-columns: minmax(9rem, 1fr) minmax(8rem, 1fr) minmax(0, 2fr) auto 16px; align-items: center; gap: var(--space-4) var(--space-12); cursor: pointer; padding: var(--space-14) var(--space-4); list-style: none; }
+.pharmacy-entry-head { display: grid; grid-template-columns: minmax(9rem, 1fr) minmax(8rem, 1fr) minmax(0, 2fr) auto 16px; align-items: center; gap: var(--space-4) var(--space-12); cursor: pointer; min-height: var(--size-44); padding: var(--space-6) var(--space-4); list-style: none; }
 .pharmacy-entry-head::-webkit-details-marker { display: none; }
 .pharmacy-entry-head::after { content: ""; width: 7px; height: 7px; border-bottom: 2px solid currentColor; border-right: 2px solid currentColor; transform: rotate(45deg); justify-self: center; }
 .pharmacy-entry[open] > .pharmacy-entry-head::after { transform: rotate(225deg); }
@@ -1073,11 +1071,17 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 }
 .rx-record[open] > summary::after, .rx-source-tasks[open] > summary::after { transform: translateY(3px) rotate(225deg); }
 .rx-record[open] > summary, .rx-headline:hover, .rx-source-tasks > summary:hover { background: var(--accent-soft); }
-.rx-content { padding: var(--space-10) 0 18px; }
+.rx-content { padding: var(--space-6) 0 var(--space-8); }
 .rx-content .rx-nav > button { min-width: var(--size-44); min-height: var(--size-44); }
 .rx-dispense { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6) var(--space-12); margin-bottom: var(--space-10); }
 .rx-dispense > div { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
 .rx-dispense .rx-entry-info { margin: 0; }
+@media (max-width: 699px) {
+  .rx-dispense { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-4); }
+  .rx-dispense > div { display: contents; }
+  .rx-dispense .rx-entry-info { grid-column: 1 / -1; grid-row: 2; }
+  .rx-dispense > button { grid-area: 1 / 2; }
+}
 .rx-dispense button { min-height: var(--size-44); white-space: normal; color: var(--accent-ink); border-color: var(--accent); }
 .rx-read .rx-estimate-source > summary { min-height: var(--size-44); align-content: center; }
 .rx-content .hc-note { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -1174,18 +1178,18 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 
 /* ---------- 患者ごとの薬局業務 ---------- */
 .pharmacy-flow {
-  container: pharmacy-flow / inline-size;
-  min-width: 0; grid-column: 1 / -1; margin-block-end: var(--space-10); overflow-wrap: anywhere;
+  container: pharmacy-flow / inline-size; display: flex; flex-wrap: wrap; align-items: center;
+  min-width: 0; grid-column: 1 / -1; margin-block-end: var(--space-4); overflow-wrap: anywhere;
   border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg-soft);
 }
 .pharmacy-flow-context {
-  display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-14); padding: 7px var(--space-10) 3px;
+  display: flex; flex-wrap: wrap; align-items: baseline; min-width: 0; gap: var(--space-2) var(--space-8); padding: var(--space-2) var(--space-6);
   font-size: var(--fs-sm); font-variant-numeric: tabular-nums; color: var(--ink-2);
 }
 .pharmacy-flow-context > :first-child { font-weight: 650; }
 .pharmacy-flow-note:not(:empty) { color: var(--warn-ink); }
 .pharmacy-flow-links {
-  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--space-4); padding: var(--space-4);
+  display: grid; flex: 1 1 min(100%, 27rem); min-width: 0; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--space-4); padding: var(--space-2);
 }
 .pharmacy-flow-links > * {
   display: grid; place-content: center; min-height: var(--size-44); padding: var(--space-4); text-align: center;
@@ -1197,8 +1201,8 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 -3px var(--accent);
 }
 @container pharmacy-flow (width < 27rem) {
-  .pharmacy-flow-links { display: flex; flex-wrap: wrap; }
-  .pharmacy-flow-links > * { flex: 1 1 30%; min-width: 0; }
+  .pharmacy-flow-links { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-2); }
+  .pharmacy-flow-links > * { flex: 1 1 auto; min-inline-size: var(--size-44); padding-inline: var(--space-2); }
 }
 .pharmacy-day-flow { min-width: 0; }
 .pharmacy-day-flow[open] { flex: 1 1 100%; }
@@ -1945,7 +1949,9 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-adopted-gone { flex-basis: 100%; color: var(--warn-ink); }
 .rx-adopted-rows td:last-child:not(:only-child) { white-space: nowrap; text-align: end; }
 .rx-adopted-rows .text-button { min-height: var(--size-44); }
-.rx-adopted-entry { margin: var(--space-8) 0 0; }
+.rx-adopted-entry, .rx-preset-entry {
+  display: inline-flex; max-width: 100%; margin: var(--space-4) var(--space-6) 0 0;
+}
 /* Narrow: each adopted drug becomes a wrapped row, its name on a line of its own; empty cells are not shown. */
 .rx-adopted { container: rx-adopted / inline-size; }
 @container rx-adopted (max-width: 40rem) {
@@ -1966,14 +1972,6 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
 .rx-form .state-note[data-tone="warn"] { color: var(--warn-ink); }
 /* Keep the same form mounted while working across a prescription. The ledger
    index scrolls with the page so it cannot hide the patient or a medicine. */
-.hc-page:has(.rx-workspace) { max-width: none; }
-@media (min-width: 960px), screen and (min-width: 40rem) and (max-width: 899px) and (max-height: 600px) {
-  .workspace:has(.patient-tabs):has(.rx-workspace) {
-    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto);
-  }
-  .workspace:has(.rx-workspace) > .page-sub { padding-block: var(--space-2); max-width: 50vw; }
-  .workspace:has(.rx-workspace) > :not(.page-head, .page-sub) { grid-column: 1 / -1; }
-}
 main:has(.rx-workspace) .ledger-index { position: static; }
 main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padding-inline: var(--space-8); }
 .rx-register:has(.rx-workspace), .rx-register .hc-adder:has(.rx-workspace) { padding-inline: var(--space-4); }
@@ -1985,11 +1983,11 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-context, .rx-next, .rx-date, .rx-table-tools, .rx-context .rx-allergies {
   display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-12); min-width: 0;
 }
-.rx-context { border-bottom: 1px solid var(--line); padding-block: var(--space-4); }
+.rx-context { border-bottom: 1px solid var(--line); padding-block: var(--space-2); gap: var(--space-2) var(--space-8); }
 .rx-context .rx-person, .rx-context .rx-patient-caution { margin: 0; }
 .rx-context .rx-patient-caution { flex-basis: 100%; }
 .rx-date { margin-inline-start: auto; }
-.rx-date .rx-field { display: flex; align-items: center; gap: var(--space-6); }
+.rx-date .rx-field { display: flex; align-items: center; gap: var(--space-4); }
 .rx-date .rx-kind-field { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); }
 .rx-date .rx-issue-choice [aria-pressed="true"] { color: var(--bg); background: var(--accent-ink); }
 .rx-date .rx-field:has(.field-problem) { display: grid; grid-template-columns: max-content max-content; }
@@ -2308,6 +2306,10 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-unsaved-parked[hidden] { display: none; }
 .rx-parked-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-8); font-size: var(--fs-sm); }
 .rx-parked-row button { min-height: var(--size-44); }
+.rx-adjustments { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-8); align-items: center; }
+.rx-adjustments > * { min-width: 0; max-width: 100%; }
+.rx-adjustments .rx-prep-editor,
+.rx-adjustments .rx-instructions-box:has(.rx-instruction-editor:not([hidden]), .rx-instructions-list:not(:empty)) { flex-basis: 100%; }
 .rx-instructions-box { display: grid; gap: var(--space-6); }
 .rx-instructions-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); }
 .rx-instructions-hint { margin: 0; font-size: var(--fs-xs); }
@@ -2340,16 +2342,20 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-workspace { height: auto; }
   .rx-grid thead th { position: static; }
 }
-@container rx-editor (max-width: 1180px) {
+@container rx-editor (max-width: 60rem) {
   .rx-main-area { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); }
   .rx-main-area > .tabbed-panel { grid-row: 3; }
   .rx-table-tools { grid-column: 1; }
+}
+@container rx-editor (max-width: 1180px) {
   .rx-date { margin-inline-start: 0; }
   .rx-next { margin-inline-start: auto; }
 }
 @container rx-editor (width < 48rem) {
-  .rx-context { align-items: center; gap: var(--space-2) var(--space-8); }
-  .rx-context .rx-origin-note { order: 1; margin-inline-start: auto; }
+  .rx-context { align-items: center; gap: var(--space-2) var(--space-4); }
+  .rx-context .rx-origin-note { order: 1; margin-inline-start: auto; padding: var(--space-2) var(--space-4); }
+  .rx-next :is(.button-primary, .rx-resend) { padding-inline: var(--space-6); }
+  .rx-date input[type="date"] { padding-inline: var(--space-4); }
   .rx-context > :not(.rx-person, .rx-origin-note) { order: 2; }
   .rx-context .rx-allergies { flex-basis: 100%; gap: var(--space-2) var(--space-8); }
   .rx-date { flex: 1 1 0; min-width: min-content; }
@@ -2614,7 +2620,6 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-preset-row td:nth-child(5)::before { content: "最終更新 "; }
   .rx-preset-rows td:last-child { flex-basis: 100%; }
 }
-.rx-preset-entry { margin: var(--space-8) 0 0; }
 
 /* ---------- MCS 対応付けの一括確認 ---------- */
 .hc-link-table { margin-block: var(--space-14); table-layout: fixed; }
@@ -2654,8 +2659,9 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 
 /* ---------- 訪問予定 ---------- */
 .hc-page:has(> .day-nav) { container: visit-day / inline-size; }
-.day-nav { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); margin-bottom: var(--space-8); }
-.day-nav .button { min-width: 3.5rem; min-height: var(--size-44); }
+.day-nav { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); margin-bottom: var(--space-4); }
+.day-nav .button { min-width: var(--size-44); min-height: var(--size-44); padding-inline: var(--space-6); }
+.day-nav .board-options > summary { padding-inline: var(--space-4); }
 .day-nav input { width: 11rem; min-width: 0; min-height: var(--size-44); padding: 5px var(--space-8); font-size: var(--type-16); }
 .day-week[aria-expanded="true"] { background: var(--accent-soft); border-color: var(--accent); }
 .day-week-content { container: visit-week / inline-size; }
@@ -2806,7 +2812,12 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .day-staff-picker select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .day-staff-picker:hover { background: var(--bg-hover); }
 .day-staff-picker:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
-.day-filters { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 3px var(--space-8); }
+.day-filters { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-4); }
+@container visit-day (min-width: 30rem) and (width < 46rem) {
+  .day-nav input { flex: 1 0 8.5em; }
+  .day-nav :is(.button, input), .day-filters :is(.button, .day-jump) { padding-inline: var(--space-4); }
+  .day-nav .board-options > summary .icon:first-child { display: none; }
+}
 .day-overview { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-8); min-width: 0; }
 .day-overview .chips { align-items: center; }
 .day-openings-toggle { margin-inline-start: auto; }
@@ -2858,8 +2869,10 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .day-slot { padding-block: var(--space-6); border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 .day-slot-times { display: grid; margin-inline-end: auto; }
 .day-slot .button { min-height: var(--size-44); }
-@container visit-day (max-width: 31rem) {
+@container visit-day (width < 30rem) {
   .day-overview { flex-basis: 100%; }
+}
+@container visit-day (max-width: 31rem) {
   .day-slot-heading { gap: var(--space-4); }
   .day-slot-heading h3 { font-size: var(--fs); }
   .day-slot-heading button { padding-inline: var(--space-4); min-width: var(--size-44); }
@@ -4947,7 +4960,12 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .dispensing-board { --control: var(--size-44); container: dispensing / inline-size; overflow-wrap: anywhere; }
 .dispensing-layout, .dispensing-columns, .dispensing-detail:not(:empty),
 .dispensing-detail .record-actions { display: grid; gap: var(--space-12); align-items: start; grid-template-columns: minmax(0, 1fr); }
-.dispensing-layout { margin-block-start: var(--space-12); }
+.dispensing-layout { margin-block-start: var(--space-4); }
+.dispensing-board > .dispensing-toolbar { gap: var(--space-4); margin: 0; }
+.dispensing-toolbar .dispensing-filters > summary { text-align: start; }
+.dispensing-toolbar .board-tools-content { gap: var(--space-4); align-items: end; }
+.dispensing-toolbar .board-tools-content .hc-field { display: grid; flex: 1 1 min(100%, 9rem); gap: var(--space-2); }
+.dispensing-toolbar .board-tools-content :is(select, input) { width: 100%; min-width: 0; }
 .dispensing-board :is(section, fieldset, label, input, select, button, details) { min-inline-size: 0; max-inline-size: 100%; }
 .dispensing-board :is(button, input, select, summary) { min-block-size: 44px; white-space: normal; }
 .dispensing-board button { height: auto; overflow-wrap: anywhere; }
@@ -4977,9 +4995,10 @@ div.visit-run-work { padding-inline: var(--space-12); }
   .dispensing-detail > .kv { grid-template-columns: repeat(2, fit-content(18%) minmax(0, 1fr)); }
 }
 @container dispensing (min-width: 64rem) {
-  .dispensing-layout:has(.dispensing-detail:not(:empty)) { grid-template-columns: minmax(0, 1fr) minmax(20rem, 33%); }
+  .dispensing-layout:has(.dispensing-detail:not(:empty)) { grid-template-columns: minmax(0, 1fr) 75%; }
   .dispensing-columns:has(> :nth-child(5)) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .dispensing-columns:has(> :nth-child(5)) > section { grid-row: span 2; grid-template-rows: subgrid; align-items: start; }
+  .dispensing-layout:has(.dispensing-detail:not(:empty)) .dispensing-columns { grid-template-columns: minmax(0, 1fr); }
 }
 @container dispensing (width < 64rem) {
   .dispensing-layout:has(.dispensing-detail:not(:empty)) > :first-child,
@@ -4987,11 +5006,14 @@ div.visit-run-work { padding-inline: var(--space-12); }
   .dispensing-columns section:not(:has(button)) { display: none; }
 }
 @container dispensing (width < 40rem) {
-  .dispensing-board > .hc-inline { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; }
   .dispensing-board:has(.dispensing-detail:not(:empty)) > .hc-inline:not(.dispensing-ended) { display: none; }
-  .dispensing-board > .hc-inline .hc-field { display: grid; }
-  .dispensing-board > .hc-inline :is(input, select) { width: 100%; }
-  .dispensing-board > .dispensing-visit-tools { grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-6); }
+  .dispensing-toolbar > :is(button, details) { flex: 1 1 auto; }
+  .dispensing-toolbar > button, .dispensing-toolbar .dispensing-filters > summary {
+    padding-inline: var(--space-4); min-inline-size: var(--size-44);
+  }
+  .dispensing-toolbar .dispensing-filters > summary { width: 100%; }
+  .dispensing-toolbar .board-tools-content .hc-field { flex-basis: calc(50% - var(--space-4)); }
+  .dispensing-board > .dispensing-visit-tools { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-6); }
   .dispensing-board > .dispensing-visit-tools:has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dispensing-visit-tools button { padding-inline: var(--space-8); }
   .dispensing-visit-tools strong { text-wrap: balance; }

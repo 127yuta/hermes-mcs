@@ -750,12 +750,17 @@ function externalLink(url, text, cls) {
 const mcsRoomLink = url => {const link = externalLink(url, "MCSで開く ↗", "chip chip-link mcs-open-link"); return link ? [link] : [];};
 // On a short screen the page scrolls under the patient heading. In a tall
 // window the timeline has its own scroll area below the patient background.
+// A page heading docked in the first column covers no rows above the content.
+function pageHeadingHeight() {
+  const head = $("page-head");
+  return getComputedStyle(head).gridColumnStart === "1" ? 0 : head.getBoundingClientRect().height;
+}
 function patientHeadingHeight() {
   if (document.body.classList.contains("short-directory") && getComputedStyle($("page-head")).position === "static") return 0;
   const bar = $("view-bar"), sub = $("page-sub");
   if (sub.classList.contains("pinned")) return parseFloat(getComputedStyle(sub).top) + sub.offsetHeight;
   const site = document.body.classList.contains("pin-site") ? $("site-header").offsetHeight : 0;
-  return site + $("page-head").getBoundingClientRect().height + (bar.classList.contains("pinned") ? bar.offsetHeight : 0);
+  return site + pageHeadingHeight() + (bar.classList.contains("pinned") ? bar.offsetHeight : 0);
 }
 function readingEdge(scroll) {
   if (scroll !== $("timeline-panel")) return patientHeadingHeight();

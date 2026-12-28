@@ -183,7 +183,10 @@ if (globalThis.ResizeObserver) {
     fitPage();
     fitDetail();
     const body = document.body, bar = $("view-bar"), sub = $("page-sub");
-    const navHeight = $("hc-modes").offsetHeight, heading = $("page-head").offsetHeight;
+    const nav = $("hc-modes"), heading = Math.ceil(pageHeadingHeight());
+    // A menu in the masthead already contributes to the site height. Only
+    // the separate fixed bar covers the bottom of the document.
+    const navHeight = getComputedStyle(nav).position === "fixed" ? nav.offsetHeight : 0;
     const compact = compactHeader?.matches, reading = body.dataset.view === "mcs";
     const tabs = sub.querySelector(".patient-tabs");
     const panel = $("timeline-panel");
@@ -213,12 +216,14 @@ if (globalThis.ResizeObserver) {
     // visible screen is left for the record. Count both rows of a wrapped header.
     const site = $("site-header").offsetHeight, tablet = touchTablet?.matches;
     const controls = reading && (compact || tablet) ? bar : tabs && (compact || innerHeight <= 600) ? sub : null;
-    const height = controls ? controls.offsetHeight - prefix : 0;
+    const besideName = tabs && getComputedStyle(sub).gridColumnStart === "2";
+    const height = besideName ? 0 : controls ? controls.offsetHeight - prefix : 0;
     const viewport = globalThis.visualViewport;
     const visible = viewport?.scale === 1 ? Math.min(innerHeight, viewport.height) : innerHeight;
     const fits = compact && visible - site - heading - height - navHeight >= Math.max(16 * font, visible / 2);
-    const stuck = flow && (tablet || fits) ? site : 0;
-    const pinned = height && innerHeight - Math.max(navHeight, stuck) - heading - height >= Math.max(144, 6 * font) ? controls : null;
+    const docked = getComputedStyle($("site-header")).getPropertyValue("--dock-modes").trim() === "1";
+    const stuck = (flow && (tablet || fits) || docked && visible - site - heading >= Math.max(144, 6 * font)) ? site : 0;
+    const pinned = height && visible - navHeight - stuck - heading - height >= Math.max(144, 6 * font) ? controls : null;
     const rootStyle = document.documentElement.style;
     const setHeight = (name, value) => {
       if (rootStyle.getPropertyValue(name) === value + "px") return false;
@@ -248,7 +253,7 @@ if (globalThis.ResizeObserver) {
     setHeight("--patient-tabs-prefix", prefix);
     const toolsHeight = body.dataset.directory && (directoryTools.offsetHeight || patientForm.offsetHeight);
     const pinTools = toolsHeight && (keyboard ? visible - fixedHeading - toolsHeight >= 44 :
-      innerHeight - navHeight - heading - toolsHeight >= Math.max(160, 8 * font));
+      innerHeight - navHeight - stuck - heading - toolsHeight >= Math.max(160, 8 * font));
     body.classList.toggle("pin-directory", Boolean(pinTools));
     const pinChanged = setHeight("--directory-pin", pinTools ? toolsHeight : 0);
     if (keyboard && (insetChanged || pinChanged)) revealDirectorySearch();

@@ -8,7 +8,7 @@ Object.assign(HC_ERRORS, {
 function showDispensingBoard(options = {}) {
   const current = hcScreen();
   const readOnly = !canWriteNonclinical();
-  shell.heading("調剤ボード", "処方ごとの作業と監査");
+  shell.heading("調剤ボード", "");
   const steps = {input: "入力", packaging: "一包化（ピッキング含む）", audit: "監査", stapling: "ホチキス止め", set: "セット"};
   const kinds = {regular: "定期", temporary: "臨時", partial: "一部"};
   const priorities = {normal: "通常", high: "優先", urgent: "至急"};
@@ -24,7 +24,8 @@ function showDispensingBoard(options = {}) {
     select.value = String(value);
     return select;
   };
-  const filter = choose([["", "進行中"], ...Object.entries(steps), ["ready", "完了"], ["cancelled", "取消済み"]]);
+  const states = {"": "進行中", ...steps, ready: "完了", cancelled: "取消済み"};
+  const filter = choose(Object.entries(states));
   const dueOn = input("date"), list = el("div"), detail = el("section", null, "dispensing-detail", {"aria-label": "指図の詳細"});
   const status = el("p", null, "hc-quiet", {role: "status"});
   const byVisit = options.visit != null;
@@ -73,7 +74,9 @@ function showDispensingBoard(options = {}) {
     return pharmacyFlow("dispensing", selection, current);
   }
   const entries = new Map(), pendingSchedules = new Map();
-  const defaultFocus = byVisit ? releaseVisit : filter;
+  const filters = byVisit ? null : boardTools("絞り込み", field("工程・状態", filter), field("配達予定日", dueOn));
+  filters?.classList.add("dispensing-filters");
+  const listFocus = () => byVisit ? releaseVisit : filters.open ? filter : filters.firstElementChild;
   let generation = 0, selection = 0, offset = 0, origin = null, shown = null;
   let pendingLeave = null, choicePrescription = null;
   const leave = async (proceed, closing = false) => {
@@ -144,7 +147,7 @@ function showDispensingBoard(options = {}) {
     state(row), row.assignee && "担当 " + staffLabel(row.assignee),
     "指図 " + row.order_id].filter(Boolean).join(" ・ ");
   function close() {
-    const back = origin?.isConnected ? origin : entries.get(shown) || defaultFocus;
+    const back = origin?.isConnected ? origin : entries.get(shown) || listFocus();
     ++selection;
     shown = null;
     mark();
@@ -198,6 +201,12 @@ function showDispensingBoard(options = {}) {
     if (byVisit && !target.visit) return;
     const turn = ++generation, scope = careScopeGuard(), key = filter.value, date = dueOn.value;
     const previous = target;
+    // A cancelled leave keeps the previous query. Announce only the conditions
+    // actually used by the list, even if the disclosure is already closed.
+    if (filters) {
+      filters.querySelector(".board-tools-label").textContent =
+        "絞り込み　" + states[key] + (date ? "・配達 " + date : "");
+    }
     filter.onchange = dueOn.onchange = () => {
       const next = filter.value, day = dueOn.value;
       filter.value = key;
@@ -245,7 +254,7 @@ function showDispensingBoard(options = {}) {
           el("div", null, "cards", items.map(row => entry(row)))));
       }
       const page = el("div", null, "hc-inline");
-      const move = delta => {offset += delta; filter.focus(); load();};
+      const move = delta => {offset += delta; listFocus().focus(); load();};
       if (offset) page.append(button("前の50件", () => move(-50)));
       if (data.more) page.append(button("次の50件", () => move(50)));
       const here = offset || data.more ? "このページに" : "";
@@ -253,7 +262,7 @@ function showDispensingBoard(options = {}) {
       list.append(columns, page);
       mark();
       if (back && !document.hidden && (document.activeElement === active || document.activeElement === document.body)) {
-        (entries.get(back) || defaultFocus).focus({preventScroll: true});
+        (entries.get(back) || listFocus()).focus({preventScroll: true});
       }
       const initialOrder = byVisit && selection === 0 && options.order != null;
       if (initialOrder) {
@@ -860,7 +869,7 @@ function showDispensingBoard(options = {}) {
     return begin(target?.patient);
   }));
   const tools = byVisit ? [el("strong", "訪問ID " + options.visit + " の指図"), releaseVisit] :
-    [field("工程・状態", filter), field("配達予定日", dueOn), create];
+    [filters, create];
   if (byPatient) tools.push(button("絞り込み解除", clear));
   if (byVisit && !readOnly && options.workTarget) {
     tools.push(button("処方を選んで指図を作成", () => setScreen("pharmacy.dispensing", {
@@ -869,7 +878,7 @@ function showDispensingBoard(options = {}) {
   }
   const refreshList = button(byVisit ? "一覧を更新" : "更新", () => leave(reset));
   if (byVisit) refreshList.setAttribute("aria-label", "調剤指図の一覧を更新");
-  const toolbar = el("div", null, byVisit ? "hc-inline dispensing-visit-tools" : "hc-inline", ...tools, refreshList);
+  const toolbar = el("div", null, byVisit ? "hc-inline dispensing-visit-tools" : "hc-inline dispensing-toolbar", ...tools, refreshList);
   hcMain(el("div", null, "dispensing-board", menu, toolbar, status, el("div", null, "dispensing-layout", list, detail)));
   const focus = !byVisit && options.patient && options.prescription ? options : null;
   const resume = focus && target?.prescription === focus.prescription && target.order;

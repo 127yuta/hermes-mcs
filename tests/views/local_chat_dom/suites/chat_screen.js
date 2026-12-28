@@ -61,7 +61,8 @@ async function checkChatScreen() {
   }
   assert.equal(content(feedCol.querySelector(".chat-col-head").firstElementChild).trim(), "すべての患者", "the feed column never takes a patient name");
   assert.equal(params().get("screen"), "chats");
-  assert.ok(timeline.querySelector(".chat-invite"), "the empty width invites opening patient columns");
+  const invite = feedCol.querySelector(".chat-col-head").querySelector(".chat-invite");
+  assert.ok(invite, "the single feed keeps the add button in its heading");
 
   // The patient banner opens that patient's column beside the feed.
   calls.length = 0;
@@ -74,7 +75,7 @@ async function checkChatScreen() {
   assert.equal(col102.querySelectorAll(".chat-patient").length, 0, "no patient banners inside a patient column");
   assert.ok(col102.querySelector(".chat-col-close"), "a patient column closes");
   assert.match(content(col102.querySelector(".chat-col-head")), /タイムライン/);
-  assert.ok(timeline.querySelector(".chat-invite"), "the invite stays at the end of the deck");
+  assert.equal(timeline.lastElementChild, invite, "the add button follows the new patient column");
 
   // The sidebar row toggles a column in this screen, never the patient reader.
   calls.length = 0;
@@ -106,6 +107,7 @@ async function checkChatScreen() {
   col102.querySelector('.chat-col-close').onclick();
   assert.equal(params().get("cols"), null);
   assert.ok(!timeline.querySelector('.chat-col[data-project="102"]'));
+  assert.equal(invite.parentNode, feedCol.querySelector(".chat-col-head"), "closing the last patient restores the same button");
 
   // Detail reading opens from a chat card. The deck has no selected patient, so the
   // card's own verified project is the guard; without it the open used to be a no-op.
