@@ -17,14 +17,15 @@ _CONFIGURE = {"keep": "現在の設定・未設定の項目の既定値を使う
 # Only the new standalone installation takes these options. An update keeps the
 # original installation recipe, even when a settings question is revisited.
 _INSTALL = {
-    "access": ("固定URLと職員ログイン", "在宅管理台帳を使うにはTailscaleと職員登録が必要です。",
+    "access": ("固定URLと職員ログイン", "在宅管理台帳にはTailscaleと職員登録が必要です。"
+               "固定URLを有効にすると、投稿を収集する常駐サービスも登録・起動します。",
                {"on": ("使う", "--with-tailscale"), "off": ("このMacで閲覧だけする", "--without-tailscale")}),
     "model": ("このMacのAI", "サーバーとモデルを用意します。導入を省く場合は別途ローカルAIが必要です。",
               {"on": ("導入する", ""), "off": ("サーバーとモデルの準備を省く", "--no-llm")}),
     "yomitoku": ("追加の文字読み取り", "Yomitokuは非商用専用です。薬局業務には導入しません。",
                  {"off": ("導入しない", "--without-yomitoku"),
                   "on": ("非商用で利用条件を確認して導入する", "--with-yomitoku")}),
-    "services": ("定期処理", "投稿の収集などをこのMacで定期的に実行します。",
+    "services": ("定期処理", "投稿の収集などをこのMacで定期的に実行します。固定URLを使う場合は登録が必要です。",
                  {"on": ("登録する", ""), "off": ("サービスの登録を省く", "--no-services")}),
     "recovery": ("独立復旧ツール", "本体が起動しない場合の復旧と更新監視に使います。",
                  {"on": ("導入する", ""), "off": ("復旧ツールと更新監視を省く", "--no-recovery")}),
@@ -40,7 +41,7 @@ _HINTS = {
     "ocr": "設定する場合は文字を読み取るプログラムを別途用意します。",
     "extract": "投稿からの情報抽出と、患者ごとの情報の整理を設定します。",
     "signals": "確認する投稿の候補や再通知の条件を設定します。",
-    "semantic": "Jevを使う場合は本文の外部送信と費用が伴います。利用条件と上限を確認します。",
+    "semantic": "Jevを使う場合は本文の外部送信と費用が伴います。未処理分や要約の外部送信先と上限も確認します。",
     "maintenance": "更新を確認する項目と自動復旧の条件を選びます。",
     "dictionary": "薬剤名の照合に使います。本番辞書の承認は別の手順です。",
     "keys": "外部AIを使う場合だけ、本人の端末で入力します。キーは質問票や会話に入力しません。",
@@ -90,21 +91,25 @@ def _plan(mode, answers):
     if mode == "install":
         if set(_INSTALL).intersection(later):
             notes.append("導入方法に未決の項目があります。導入前に確認してください。")
-        else:
+        if answers["access"] == "on" and answers["services"] == "off":
+            notes.append("固定URLを有効にすると、投稿を収集する常駐サービスも登録・起動します。"
+                         "固定URLを使わないか、定期処理を登録するかを選び直してください。")
+        if answers["access"] == "off" and answers["accounts"] == "configure":
+            notes.append("職員登録には固定URLが必要です。固定URLの選択を見直してください。")
+        if not notes:
             install_options = ["--mode", "standalone"]
             for key, (_, _, options) in _INSTALL.items():
                 flag = options[answers[key]][1]
                 if flag:
                     install_options.append(flag)
-        if answers["access"] == "off" and answers["accounts"] == "configure":
-            notes.append("職員登録には固定URLが必要です。固定URLの選択を見直してください。")
-            install_options = []
     team = answers["team"]
     preset = []
     if team == "off" and mode == "update":
         before.append("mcs settings plan --set care_team_metadata=false")
         notes.append("取得を止めるには、更新の予約・適用より先に本人がオフを保存し、反映を確認してください。"
                      "上の計画だけでは設定は変わりません。")
+        notes.append("変更の影響がconfigだけでも、保存時に常駐サービスを同期します。"
+                     "停止中や未登録のサービスが起動する場合があります。本人が起動を承認するまで保存しないでください。")
     elif team in ("on", "off"):
         selected.append("team")
         preset = ["--set", "care_team_metadata=" + ("true" if team == "on" else "false")]
@@ -117,6 +122,8 @@ def _plan(mode, answers):
     for key in _FOLLOW_UP:
         if answers[key] == "configure":
             after.append("mcs setup guide " + key)
+    if mode == "install" and not install_options:
+        after = []
     return {"install_options": install_options, "before_update": before, "after": after,
             "deferred": later, "notes": notes}
 
@@ -159,8 +166,17 @@ def _interview(rows):
     return answers
 
 
-def _show_plan(plan, rows):
+def _show_plan(plan, rows, answers):
     print_guidance("\n回答のまとめ（設定はまだ変わっていません）")
+    kept = []
+    for row in rows:
+        value = answers[row["id"]]
+        if value == "keep" and row["id"] != "team":
+            kept.append(row["title"])
+        elif value != "later":
+            print_guidance(f"  {row['title']}　{row['choices'][value]}")
+    if kept:
+        print_guidance("現在の設定・既定値を維持する項目\n  " + "、".join(kept))
     # Let the terminal wrap the allowlisted shell arguments visually. Hard
     # line breaks would turn a pasted command into several partial commands.
     if plan["install_options"]:
@@ -174,7 +190,9 @@ def _show_plan(plan, rows):
     if plan["deferred"]:
         names = [row["title"] for row in rows if row["id"] in plan["deferred"]]
         print_guidance("保留した項目\n  " + "、".join(names))
-    if plan["after"]:
+    if "access" in answers and not plan["install_options"]:
+        print_guidance("導入は保留です。回答を見直してから、もう一度質問票を開いてください。")
+    elif plan["after"]:
         print_guidance("導入・更新が成功した後、本人のターミナルで確認する手順")
         for command in plan["after"]:
             print("  " + command)
@@ -216,7 +234,7 @@ def _survey(args):
     if answers is None:
         print_guidance("質問を中止しました。設定は変わっていません。")
         return 130
-    _show_plan(_plan(args.mode, answers), rows)
+    _show_plan(_plan(args.mode, answers), rows, answers)
     return 0
 
 

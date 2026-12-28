@@ -68,11 +68,23 @@ def test_review_options_do_not_assume_consent(config, capsys):
     rows = _json(capsys, "install")["questions"]
     for options in ({"services": "later"}, {"access": "off", "accounts": "configure"}):
         plan = _json(capsys, "install", *_answers(rows, **options))["plan"]
-        assert not plan["install_options"] and plan["notes"]
+        assert not plan["install_options"] and not plan["after"] and plan["notes"]
     plan = _json(capsys, "install", *_answers(rows, model="off", services="off", recovery="off", access="off"))["plan"]
     assert plan["install_options"] == ["--mode", "standalone", "--without-tailscale", "--no-llm",
                                        "--without-yomitoku", "--no-services", "--no-recovery"]
     assert plan["after"] == ["mcs setup init --sections basic"]
+
+
+def test_fixed_url_cannot_silently_enable_periodic_collection(config, capsys, monkeypatch):
+    rows = _json(capsys, "install")["questions"]
+    plan = _json(capsys, "install", *_answers(rows, services="off", ocr="configure"))["plan"]
+    assert not plan["install_options"] and not plan["after"]
+    assert "常駐サービス" in "".join(plan["notes"]) and "選び直し" in "".join(plan["notes"])
+    monkeypatch.setattr("builtins.input", Mock(side_effect=["1", "1", "1", "2"] + ["1"] * 17))
+    assert mcs_cli.main(["setup", "survey", "install"]) == 0
+    summary = capsys.readouterr().out.split("回答のまとめ")[-1]
+    assert "導入は保留" in summary and "オンのまま使う" in summary
+    assert "mcs setup init" not in summary and "--mode" not in summary and not config.exists()
 
 
 @pytest.mark.parametrize("cfg,expected", [({}, "未指定"), ({"care_team_metadata": False}, "指定済み オフ"),
@@ -98,6 +110,7 @@ def test_update_preserves_existing_choices_and_private_values(config, capsys, cf
         assert plan["before_update"] == ["mcs settings plan --set care_team_metadata=false"]
         assert plan["after"] == ["mcs setup init --sections notifications"]
         assert "予約・適用より先" in "".join(plan["notes"])
+        assert "停止中や未登録のサービス" in "".join(plan["notes"])
     assert config.read_text() == raw
     assert list(config.parent.iterdir()) == [config]
 
