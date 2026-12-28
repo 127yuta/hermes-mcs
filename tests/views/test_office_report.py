@@ -94,7 +94,8 @@ def build_scene(root, *, modules=None):
                    [(p, "合成 患者" + str(p), s, c) for p, s, c in patients])
     db.execute("INSERT INTO facilities(facility_id,name,created_at,updated_at) VALUES(1,'合成施設',1,1)")
     db.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on) VALUES(2,1,'2026-01-01')")
-    db.execute("INSERT INTO patient_coverages(patient_id,kind,started_on,confirmed_on,confirmed_method)"
+    coverage_table = "patient_coverages" if modules is None else "pharmacy_patient_coverages"
+    db.execute(f"INSERT INTO {coverage_table}(patient_id,kind,started_on,confirmed_on,confirmed_method)"
                " VALUES(1,'medical','2026-01-01','2026-01-01','card')")
     db.execute("INSERT INTO patient_absences(patient_id,kind,started_on,created_at,updated_at) VALUES(1,'hospital','2026-12-10',1,1)")
     db.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,kind,actor_staff_id,at) VALUES(1,1,'link','patient_room',1,1)")
