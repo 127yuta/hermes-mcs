@@ -10,7 +10,7 @@ import config_edit
 import install_options_contract
 import mcs_util
 from cli_args import JapaneseArgumentParser, print_guidance as _tell, terminal_value
-from mcs_config import remote_access, remote_access_stopped, validate_config, validate_notify
+from mcs_config import CONFIG_RULES, remote_access, remote_access_stopped, validate_config, validate_notify
 
 CARD_CHOICES = ("off", "slack", "discord", "lineworks")
 _BRIEF = "periodic_summary.morning_brief"
@@ -470,14 +470,10 @@ def _scope_changes(cfg, changes, effects, transport, args):
         raise ValueError(f"notify.{transport} の接続設定がまだありません。先に mcs setup init で接続設定を作成してください")
     updated_notify = dict(notify)
     updated_notify[transport] = {**scope, **values}
-    if changes.get("notify.interactive") is not None:
-        updated_notify["interactive"] = changes.pop("notify.interactive")
     if changes.get("notify.preview_privacy") is not None:
         updated_notify["preview_privacy"] = changes.pop("notify.preview_privacy")
     if changes.get("notify.card_thread") is not None:
         updated_notify["card_thread"] = changes.pop("notify.card_thread")
-    if changes.get("notify.route_epoch") is not None:
-        updated_notify["route_epoch"] = changes.pop("notify.route_epoch")
     changes["notify"] = updated_notify
     effects.extend(["notification_cards", "notification_worker", "route_epoch"])
 
@@ -499,10 +495,6 @@ def _validate(changes):
 def collect_changes(args, cfg):
     changes = {}
     effects = []
-    current_card = _current(cfg, "notify.interactive", NOTIFY_ABSENT["interactive"])
-    if args.notify_card is not None and args.notify_card != current_card:
-        changes["notify.interactive"] = args.notify_card
-        effects.extend(["route_epoch", "notification_worker"])
     if args.preview_privacy is not None \
             and _put(changes, cfg, "notify.preview_privacy", args.preview_privacy,
                     NOTIFY_ABSENT["preview_privacy"]):
@@ -554,21 +546,34 @@ def collect_changes(args, cfg):
             raise ValueError("--set は SECTION.KEY までです。通知接続範囲は --slack-channel などの専用オプションを使ってください")
         value = _json_value(raw, position)
         _validate({key: value})
-        if key in target_options:
+        if key in target_options or key == "notify.interactive":
             set_targets[key] = value
             continue
         if not _put(changes, cfg, key, value):
             continue
         effects.append("config")
-        if key == "notify.interactive" and value != current_card:
-            effects.extend(["route_epoch", "notification_worker", "notification_cards"])
-        elif key.startswith("notify.") or key == "notify":
+        if key.startswith("notify.") or key == "notify":
             effects.extend(["notification_worker", "notification_cards"])
     # Compare only the final destination. The last --set can also restore the saved value.
+    card = set_targets.get("notify.interactive", args.notify_card)
+    if "notify.interactive" in set_targets:
+        if _put(changes, cfg, "notify.interactive", card):
+            effects.extend(["config", "notification_worker", "notification_cards"])
+            if card != _current(cfg, "notify.interactive", NOTIFY_ABSENT["interactive"]):
+                effects.append("route_epoch")
+    elif card is not None and _put(changes, cfg, "notify.interactive", card, NOTIFY_ABSENT["interactive"]):
+        effects.extend(["route_epoch", "notification_worker"])
     for key, raw in target_options.items():
         option = _target(raw) if raw is not None else _MISSING
         value = set_targets.get(key, option)
-        if value is not _MISSING and _put(changes, cfg, key, value):
+        if value is _MISSING:
+            continue
+        required, check = CONFIG_RULES[key]
+        if required and value is None:
+            raise ValueError("notify_target は必須です。患者通知を止める場合は --notify-text off を指定してください")
+        if value is not None and (problem := check(value)):
+            raise ValueError(f"{key}: {problem}")
+        if _put(changes, cfg, key, value):
             effects.extend(["route_epoch", "notification_worker"])
             if key in set_targets:
                 effects.append("config")
@@ -743,6 +748,13 @@ def record_settings_approval(req):
     import mcs_requests
     return mcs_requests.apply_local_operation(req)
 
+
+def _cli_args_hash(args):
+    """Bind replay to the supplied options, including values hidden by automatic changes."""
+    return mcs_util.payload_hash({key: value for key, value in vars(args).items()
+                                  if key not in ("fn", "cmd", "command_id") and value is not None})
+
+
 def apply_settings(args):
     import settings_ops
     try:
@@ -765,7 +777,7 @@ def apply_settings(args):
             return 3
         expected_hash = args.expected_config_hash
     try:
-        changes, effects = collect_changes(args, cfg)
+        changes, _ = collect_changes(args, cfg)
     except ValueError as exc:
         _tell(f"指定内容に誤りがあります: {exc}")
         return 2
@@ -792,10 +804,15 @@ def apply_settings(args):
     req = {"version": 1, "cmd": settings_ops.CMD, "command_id": command_id,
            "actor": args.actor, "human_confirmed": True, "project_id": None,
            "reason": args.reason.strip(), "changes": changes,
-           "expected_config_hash": expected_hash}
+           "expected_config_hash": expected_hash, "cli_args_hash": _cli_args_hash(args)}
     if local_screen is not None:
         req["local_screen"] = local_screen
     try:
+        retry = settings_ops.published_request(req, persistent, current_hash) if args.command_id else None
+        if retry is not None:
+            req = retry
+        elif not changes and local_screen is None:
+            raise ValueError("settings_change_required")
         receipt = record_settings_approval(req)
     except config_edit.ConfigConflict as exc:
         reason = exc.args[0] if len(exc.args) == 1 else ""
@@ -812,6 +829,10 @@ def apply_settings(args):
             _tell("承認後に別の設定変更が入ったため、この承認内容は再開できません。"
                   "mcs settings plan からやり直してください。")
             return 3
+        if str(exc) in ("command_id_conflict", "settings_change_required"):
+            _tell("この操作IDと指定内容に一致する承認を確認できません。"
+                  "再開には元の引数を使い、別の変更は mcs settings plan からやり直してください。")
+            return 1
         _tell("承認記録または設定保存を完了できなかったため変更を確定していません。"
               f"command_id={command_id}、理由={mcs_util.safe_error_code(exc)}")
         return 1
@@ -819,48 +840,43 @@ def apply_settings(args):
         _tell("承認記録または設定保存を完了できなかったため変更を確定していません。"
               f"command_id={command_id}、理由={mcs_util.safe_error_code(exc)}")
         return 1
-    receipt_error = None
     if receipt is None:
         _tell("ほかの設定保存処理が終わってから再試行してください。")
         return 3
-    if receipt is not None and receipt.get("outcome") != "applied":
+    if receipt.get("outcome") != "applied":
         receipt_error = receipt.get("error")
         if receipt_error == "settings_tenant_unverified":
             _tell("この端末の事業所か共有MCSアカウントを確認できないため、設定変更を拒否しました。"
                   f"初期設定の登録内容を確認してください。command_id={command_id}")
             return 1
-        receipt = None
-    effect_changes = changes
+        if receipt_error == "settings_changed":
+            _tell("planを確認した後に設定が変わったため適用していません。"
+                  "mcs settings plan を実行し直して内容を確認してください。")
+            return 3
+        _tell("承認記録または設定保存を完了できなかったため変更を確定していません。"
+              f"command_id={command_id}" + (f"、理由={receipt_error}" if receipt_error else ""))
+        return 1
+    effect_changes = req["changes"]
     retry_previous = None
-    if receipt is None:
-        current, current_error = _read_config()
-        kept = settings_ops.stored_receipt(command_id)
-        if not changes and not current_error and settings_ops.completed_receipt(kept, current, local_screen):
-            receipt = kept
-            receipt_info = kept.get("settings_apply") or {}
-            effect_changes = receipt_info.get("changes") or {}
-            scope = receipt_info.get("before_card_scope")
-            if isinstance(scope, dict) and scope.get("transport") in ("slack", "discord"):
-                retry_previous = {"notify": {scope["transport"]: {
-                    "profile": scope.get("profile"), "channel_id": scope.get("channel_id")}}}
-        else:
-            if receipt_error == "settings_changed":
-                _tell("planを確認した後に設定が変わったため適用していません。"
-                      "mcs settings plan を実行し直して内容を確認してください。")
-                return 3
-            _tell("承認記録または設定保存を完了できなかったため変更を確定していません。"
-                  f"command_id={command_id}" + (f"、理由={receipt_error}" if receipt_error else ""))
-            return 1
+    if retry is not None:
+        scope = receipt["settings_apply"].get("before_card_scope")
+        if isinstance(scope, dict) and scope.get("transport") in ("slack", "discord"):
+            retry_previous = {"notify": {scope["transport"]: {
+                "profile": scope.get("profile"), "channel_id": scope.get("channel_id")}}}
     saved = cfg
-    if changes:
+    if effect_changes:
         saved, read_error = _read_config()
         if read_error:
             _tell("承認記録は作成しましたが、保存後の設定を確認できません。"
                   f"同じ command_id={command_id} で再試行する前に mcs doctor を実行してください。")
             return 1
+        if retry is not None and saved != cfg:
+            _tell("再開中に設定が変わったため反映していません。mcs settings plan からやり直してください。")
+            return 3
         _tell("設定を保存しました。")
-    if any(key in ("notify", "notify_target", "notify_system_target") or key.startswith("notify.")
-           for key in effect_changes):
+    notification_changed = any(key in ("notify", "notify_target", "notify_system_target") or key.startswith("notify.")
+                               for key in effect_changes)
+    if notification_changed:
         if not sync_hermes_card_scope(saved, retry_previous or cfg):
             _tell("設定は保存しましたが、Hermesのカード権限・接続範囲へ反映できませんでした。"
                   "mcs setup init で接続設定を確認してください。")
@@ -877,12 +893,11 @@ def apply_settings(args):
             _tell("設定は保存しましたが、常駐サービスへの反映を完了できませんでした。"
                   "mcs setup services を再実行してください。")
             return rc
-    if effect_changes and (any(effect in effects for effect in ("notification_worker", "notification_cards"))
-                           or any(key in ("notify", "notify_target", "notify_system_target") or key.startswith("notify.") for key in effect_changes)):
+    if notification_changed:
         restart_connections(saved)
         _tell("通知設定を保存しました。再起動の完了はまだ確認していません。"
               "次の通常通知で宛先と内容を確認してください。")
-    elif not changes:
+    elif not effect_changes:
         _tell("設定を保存しました。")
     _tell("設定は mcs settings doctor で、常駐処理の稼働状態は mcs doctor --probe services で確認してください。")
     return 0
@@ -939,9 +954,9 @@ def edit(args):
 def _add_change_args(p):
     notice = p.add_argument_group("通知とまちそい")
     notice.add_argument("--notify-card", choices=CARD_CHOICES, help="操作ボタン付きのカードを送るサービス")
-    target = "slack:ID、discord:ID、lineworks:ID、local、off、none（設定を削除）"
+    target = "slack:ID、discord:ID、lineworks:ID、local、off"
     notice.add_argument("--notify-text", metavar="TARGET", help="患者通知の送信先。" + target)
-    notice.add_argument("--notify-system", metavar="TARGET", help="運用通知の送信先。" + target)
+    notice.add_argument("--notify-system", metavar="TARGET", help="運用通知の送信先。" + target + "、none（設定を削除）")
     notice.add_argument("--preview-privacy", choices=("full", "initial", "minimal"),
                         help="full は氏名を表示。initial は患者名の各部分の先頭だけ表示し、本文中の氏名は残します。"
                              "minimal は患者名と本文を省略。カード本文は変わりません")

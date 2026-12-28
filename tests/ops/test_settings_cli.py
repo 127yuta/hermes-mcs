@@ -61,15 +61,21 @@ def test_target_change_increments_route_epoch_atomically(conf):
     assert saved["notify"]["route_epoch"] == 5
 
 
-@pytest.mark.parametrize("key", ["notify_target", "notify_system_target"])
-def test_set_target_plan_matches_receipt_save_and_restart(conf, monkeypatch, capsys, key):
+@pytest.fixture
+def receipt_conf(conf, monkeypatch):
     from ledger import Ledger
     import mcs_requests
-    import settings_ops
 
     (conf.parent / "data").mkdir(exist_ok=True)
     Ledger(str(conf.parent / "data" / "ledger.db")).close()
     monkeypatch.setattr(settings_cli, "record_settings_approval", mcs_requests.apply_local_operation)
+    return conf
+
+
+@pytest.mark.parametrize("key", ["notify_target", "notify_system_target"])
+def test_set_target_plan_matches_receipt_save_and_restart(receipt_conf, monkeypatch, capsys, key):
+    import settings_ops
+    conf = receipt_conf
     restarted = []
     monkeypatch.setattr(settings_cli, "restart_connections", restarted.append)
     before = conf.read_bytes()
@@ -144,6 +150,21 @@ def test_notify_off_is_saved_instead_of_removing_required_target(conf):
     saved = json.loads(conf.read_text())
     assert saved["notify_target"] == "off"
     assert saved["notify_system_target"] == "off"
+
+
+@pytest.mark.parametrize("options", [
+    {"notify_text": "none"}, {"set": ["notify_target=null"]},
+    {"set": ['notify_target=""']}, {"set": ["notify_target=false"]},
+])
+def test_invalid_required_target_is_rejected_in_plan_and_apply(conf, monkeypatch, capsys, options):
+    before = conf.read_bytes()
+    monkeypatch.setattr(settings_cli, "record_settings_approval", lambda req: pytest.fail("unexpected approval"))
+    args = _args(**options)
+    assert settings_cli.plan(args) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert "notify_target" in report["error"] and "apply_args" not in report
+    assert settings_cli.apply_settings(args) == 2
+    assert conf.read_bytes() == before
 
 
 def test_unchanged_target_does_not_create_route_noise(conf):
@@ -568,25 +589,71 @@ def test_discord_profile_change_moves_default_chat_allowlist(monkeypatch):
     assert written["allowed_chat_ids"] == '["3"]'
 
 
-def test_same_command_id_can_finish_local_screen_after_config_was_saved(conf, monkeypatch):
-    cfg = json.loads(conf.read_text())
-    cfg["notify_target"] = "discord:123456789012345678"
-    cfg["notify"]["route_epoch"] = 5
-    conf.write_text(json.dumps(cfg))
-    import settings_ops
-    command_id = "11111111-1111-4111-8111-111111111111"
-    receipt = {"cmd": settings_ops.CMD, "outcome": "applied", "command_id": command_id,
-               "settings_apply": {"local_screen": True, "changes": {"notify_target": "discord:123456789012345678"}, "after": settings_ops.state_hash({"mode": "legacy", "config": cfg})}}
-    monkeypatch.setattr(settings_cli, "record_settings_approval",
-                        lambda req: {"outcome": "rejected", "error": "command_id_conflict"})
-    monkeypatch.setattr(settings_ops, "stored_receipt", lambda value: receipt if value == command_id else None)
+@pytest.mark.parametrize("options", [
+    {"notify_text": "discord:123456789012345678", "local_screen": "on"},
+    {"set": ['notify_target="off"']},
+    {"set": ['notify_system_target="off"']},
+    {"set": ['notify_target="off"', "notify.route_epoch=99"], "local_screen": "off"},
+    {"set": ['notify_system_target="off"', "notify.route_epoch=99"], "local_screen": "off"},
+])
+def test_same_command_id_finishes_actions_after_config_was_saved(receipt_conf, monkeypatch, capsys, options):
     import mcs_setup
-    monkeypatch.setattr(mcs_setup, "main", lambda argv: 0)
-    restarted = []
-    monkeypatch.setattr(settings_cli, "restart_connections", lambda cfg: restarted.append(cfg))
-    args = _args(notify_text="discord:123456789012345678", local_screen="on", command_id=command_id)
+    import settings_ops
+    calls = []
+    monkeypatch.setattr(mcs_setup, "main", lambda argv: calls.append(argv) or 0)
+    monkeypatch.setattr(settings_cli, "sync_services", lambda: calls.append("services") or 0)
+    monkeypatch.setattr(settings_cli, "restart_connections", lambda cfg: calls.append(cfg))
+    args = _args(command_id="11111111-1111-4111-8111-111111111111", **options)
+    assert settings_cli.plan(args) == 0
+    plan = json.loads(capsys.readouterr().out)
+    if args.local_screen == "off":
+        args.expected_config_hash = plan["expected_config_hash"]
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(settings_cli, "_read_config", lambda: (None, "config_unreadable"))
+        assert settings_cli.apply_settings(args) == 1
+    saved = json.loads(receipt_conf.read_text())
+    receipt = settings_ops.stored_receipt(args.command_id)
+    assert receipt["settings_apply"]["changes"] == plan["changes"]
+    assert saved["notify"]["route_epoch"] == 5 and not calls
     assert settings_cli.apply_settings(args) == 0
-    assert restarted
+    screen = {"on": [["remote"]], "off": [["remote", "--off"]], None: []}
+    assert calls == [*screen[args.local_screen], "services", saved]
+    assert settings_ops.stored_receipt(args.command_id) == receipt
+    assert json.loads(receipt_conf.read_text()) == saved
+
+
+def test_cli_retry_cannot_reuse_an_approval_for_other_options_or_settings(receipt_conf, monkeypatch):
+    import mcs_setup
+    import settings_ops
+    args = _args(command_id="11111111-1111-4111-8111-111111111111", local_screen="off",
+                 set=['notify_target="off"', "notify.route_epoch=99"])
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(settings_cli, "_read_config", lambda: (None, "config_unreadable"))
+        assert settings_cli.apply_settings(args) == 1
+    receipt = settings_ops.stored_receipt(args.command_id)
+    saved = receipt_conf.read_bytes()
+    monkeypatch.setattr(mcs_setup, "main", lambda argv: pytest.fail("unexpected screen change"))
+    monkeypatch.setattr(settings_cli, "sync_hermes_card_scope", lambda *args: pytest.fail("unexpected sync"))
+    monkeypatch.setattr(settings_cli, "sync_services", lambda: pytest.fail("unexpected services"))
+    monkeypatch.setattr(settings_cli, "restart_connections", lambda cfg: pytest.fail("unexpected restart"))
+    for other in ({"set": []}, {"set": ['notify_target="off"', "notify.route_epoch=98"]},
+                  {"set": ['notify.interactive="slack"']}, {"actor": "another-operator"},
+                  {"reason": "another approval"}, {"confirm_human": False},
+                  {"expected_config_hash": "0" * 64}, {"local_screen": "on"}):
+        assert settings_cli.apply_settings(_args(**{**vars(args), **other})) != 0
+    assert receipt_conf.read_bytes() == saved
+    changed = {**json.loads(saved), "notify_max_age_h": 24}
+    receipt_conf.write_text(json.dumps(changed))
+    assert settings_cli.apply_settings(args) != 0
+    assert json.loads(receipt_conf.read_text()) == changed
+    assert settings_ops.stored_receipt(args.command_id) == receipt
+
+
+def test_noop_with_unused_command_id_creates_no_approval(receipt_conf):
+    import settings_ops
+    args = _args(command_id="11111111-1111-4111-8111-111111111111", notify_text="slack:C11111111")
+    assert settings_cli.apply_settings(args) != 0
+    assert settings_ops.stored_receipt(args.command_id) is None
 
 
 def test_apply_does_not_rehash_config_after_collecting_changes(conf, monkeypatch):
@@ -677,6 +744,8 @@ def test_plan_does_not_offer_apply_for_a_runtime_mode_switch(conf, capsys):
     {"card_thread": "off"},
     {"semantic_mode": "auto"},
     {"set": ["notify.interactive=\"slack\""]},
+    {"notify_card": "off", "set": ['notify.interactive="slack"']},
+    {"set": ['notify.interactive="off"', 'notify.interactive="slack"']},
     {"set": ['notify_target="slack:C11111111"', "notify_system_target=null"]},
 ])
 def test_options_equal_to_the_current_value_are_not_changes(conf, monkeypatch, capsys, values):

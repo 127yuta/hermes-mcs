@@ -101,12 +101,14 @@ def validate_changes(changes) -> str | None:
 def validate_operation(req: dict, base: set) -> str | None:
     if req.get("project_id") is not None:
         return "bad_project_id"
-    if req.keys() - (set(base) | {"reason", "changes", "local_screen", "expected_config_hash"}):
+    if req.keys() - (set(base) | {"reason", "changes", "local_screen", "expected_config_hash", "cli_args_hash"}):
         return "unknown_field"
     if not valid_text(req.get("reason"), REASON_MAX):
         return "bad_reason"
     if not valid_hash(req.get("expected_config_hash")):
         return "bad_expected_config_hash"
+    if "cli_args_hash" in req and not valid_hash(req["cli_args_hash"]):
+        return "bad_cli_args_hash"
     error = validate_changes(req.get("changes"))
     if error:
         return error
@@ -326,19 +328,21 @@ def apply_tx(db, req: dict, filesystem_changes) -> tuple[str | None, dict]:
         filesystem_changes.enter_context(
             _published_after_commit(persistent, after_hash, changes, req["command_id"], model_provider,
                                     admission=admission))
-    return None, {
-        "cmd": CMD,
-        "reason": req["reason"],
-        "settings_apply": {
-            "changes": changes,
-            "keys": sorted(changes),
-            "local_screen": req.get("local_screen"),
-            "before": state_hash(persistent),
-            "after": after_hash,
-            "model_unset_provider": model_provider,
-            "before_card_scope": before_card_scope,
-        },
+    info = {
+        "changes": changes,
+        "keys": sorted(changes),
+        "local_screen": req.get("local_screen"),
+        "before": state_hash(persistent),
+        "after": after_hash,
+        "model_unset_provider": model_provider,
+        "before_card_scope": before_card_scope,
     }
+    if "cli_args_hash" in req:
+        # The receipt's payload hash binds the CLI options, even those superseded by
+        # automatic changes. Keep the approval bases, never the raw command line.
+        info["expected_config_hash"] = req["expected_config_hash"]
+        info["after_approval_hash"] = approval_hash(after_state, trial, meta)
+    return None, {"cmd": CMD, "reason": req["reason"], "settings_apply": info}
 
 
 def stored_receipt(command_id: str):
@@ -360,17 +364,33 @@ def stored_receipt(command_id: str):
     return json.loads(row[0]) if row is not None else None
 
 
-def completed_receipt(receipt, cfg: dict, local_screen) -> bool:
-    """Whether ``receipt`` is the applied approval whose exact config result is already present."""
-    if not isinstance(receipt, dict) or receipt.get("cmd") != CMD or receipt.get("outcome") != "applied":
-        return False
+def published_request(req: dict, persistent: dict, current_hash: str) -> dict | None:
+    """Recover an already published CLI request for normal validation and locked receipt replay."""
+    receipt = stored_receipt(req["command_id"])
+    if receipt is None:
+        return None
+    if (not isinstance(receipt, dict) or receipt.get("cmd") != CMD
+            or receipt.get("command_id") != req["command_id"] or receipt.get("outcome") != "applied"):
+        raise ValueError("command_id_conflict")
     info = receipt.get("settings_apply")
-    if not (isinstance(info, dict) and info.get("local_screen") == local_screen and valid_hash(info.get("after"))):
-        return False
-    try:
-        return current_config_hash() == info["after"]
-    except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable):
-        return False
+    if (not isinstance(info, dict) or not valid_hash(info.get("before")) or not valid_hash(info.get("after"))
+            or info.get("local_screen") != req.get("local_screen")
+            or receipt.get("actor") != req.get("actor") or receipt.get("reason") != req.get("reason")):
+        raise ValueError("command_id_conflict")
+    current = state_hash(persistent)
+    if current != info.get("after"):
+        # The receipt may have committed before publication was interrupted.
+        if current != info.get("before") or current_hash != info.get("expected_config_hash"):
+            raise ValueError("settings_changed")
+        if payload_hash(req) != receipt.get("payload_hash"):
+            raise ValueError("command_id_conflict")
+        return None
+    if current_hash != info.get("after_approval_hash"):
+        raise ValueError("settings_changed")
+    original = {**req, "changes": info.get("changes"), "expected_config_hash": info.get("expected_config_hash")}
+    if mcs_requests.validate(original) or payload_hash(original) != receipt.get("payload_hash"):
+        raise ValueError("command_id_conflict")
+    return original
 
 
 def replay_tx(db, receipt: dict, filesystem_changes) -> None:
@@ -383,15 +403,22 @@ def replay_tx(db, receipt: dict, filesystem_changes) -> None:
     if not (valid_hash(info.get("before")) and valid_hash(info.get("after"))):
         return
     try:
-        persistent, cfg, _meta = read_current()
+        persistent, cfg, meta = read_current()
     except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable):
         raise ValueError("config_unreadable") from None
     current = state_hash(persistent)
-    if current == info["after"]:
+    published = current == info["after"]
+    if published and "after_approval_hash" not in info:
         return
-    # A later approval superseded this one; its result is not what config.json holds.
-    if current != info["before"] or mcs_requests.newest_applied_receipt(getattr(db, "db", db), CMD) != receipt:
+    # A later approval supersedes a CLI retry even when the saved settings are identical.
+    if (not published and current != info["before"]
+            or mcs_requests.newest_applied_receipt(getattr(db, "db", db), CMD) != receipt):
         raise ValueError("settings_changed")
+    binding = "after_approval_hash" if published else "expected_config_hash"
+    if binding in info and approval_hash(persistent, cfg, meta) != info[binding]:
+        raise ValueError("settings_changed")
+    if published:
+        return
     filesystem_changes.enter_context(
         _published_after_commit(persistent, info["after"], info["changes"], receipt["command_id"],
                                 info.get("model_unset_provider"),
