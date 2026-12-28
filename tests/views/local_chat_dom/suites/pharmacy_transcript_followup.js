@@ -119,6 +119,58 @@ async function checkPromiseTargetNumberIsNotCarriedToAnotherKind() {
   }
 }
 
+async function checkPromiseTaskSummaryKeepsTheDraftAndChecksBeforeSending() {
+  ensureLoaded();
+  const saved = saveGlobals();
+  const posts = [];
+  const panel = sandbox.pharmacyTranscriptPromisePanel({patient: 7, visit: VISIT, fact: {fact_id: 11}});
+  document.body.append(panel);
+  try {
+    sandbox.hcPost = async (op, body) => {
+      posts.push(body);
+      return {record: {target_kind: body.target_kind, target_id: 9}};
+    };
+    const kind = panel.querySelector('[name="target_kind"]');
+    const summary = panel.querySelector('[name="summary"]');
+    const change = value => {kind.value = value; kind.dispatchEvent(new StubEvent("change"));};
+    const type = value => {summary.value = value; summary.dispatchEvent(new StubEvent("input"));};
+    const submit = () => button(panel, "既存の用件として登録").onclick();
+    const draft = "合".repeat(200);
+    type(draft);
+    change("task");
+    assert.match(content(panel), /160文字以内・改行なし/);
+    assert.equal(summary.value, draft);
+    assert.equal(summary.getAttribute("aria-invalid"), "true");
+    await submit();
+    assert.equal(document.activeElement, summary);
+    change("inquiry");
+    assert.equal(summary.value, draft);
+    assert.equal(summary.maxLength, 200);
+    assert.doesNotMatch(content(panel), /160文字/);
+    await submit();
+    assert.deepEqual(posts.map(p => p.summary), [draft]);
+
+    change("task");
+    type("合成の確認\n次回に持参");
+    assert.match(content(panel), /改行とタブを取り除いて/);
+    await submit();
+    summary.value = "合".repeat(161); // 入力イベントを経なくても送信前に検査する。
+    await submit();
+    assert.equal(posts.length, 1);
+    type("合".repeat(159) + "𠮷");
+    assert.equal(summary.getAttribute("aria-invalid"), null);
+    await submit();
+    assert.equal(posts[1].summary, summary.value);
+    change("carryover");
+    type("合成の確認\n次回に持参");
+    await submit();
+    assert.equal(posts[2].summary, summary.value);
+  } finally {
+    panel.remove();
+    restoreGlobals(saved);
+  }
+}
+
 async function checkSelectiveReusePanelNoBulkAndIndividualOps() {
   ensureLoaded();
   const saved = saveGlobals();
@@ -449,6 +501,7 @@ async function checkQuestionListIsReadAgainAfterRecording() {
 module.exports = [
   whenPharmacy(collected("va44_promise_panel", checkPromisePanelHearsayDedupeAndUnknownRecovery)),
   whenPharmacy(collected("va44_promise_target_number", checkPromiseTargetNumberIsNotCarriedToAnotherKind)),
+  whenPharmacy(collected("va44_promise_task_summary", checkPromiseTaskSummaryKeepsTheDraftAndChecksBeforeSending)),
   whenPharmacy(collected("va45_selective_reuse_panel", checkSelectiveReusePanelNoBulkAndIndividualOps)),
   whenPharmacy(collected("va45_selective_reuse_targets", checkSelectiveReuseTargetsAreChosenNotGuessed)),
   whenPharmacy(collected("va47_question_needs_a_visit", checkQuestionNeedsAVisitAndUnknownOutcomeIsNotAFailure)),

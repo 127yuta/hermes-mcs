@@ -129,19 +129,45 @@ function pharmacyTranscriptPromisePanel({patient, visit, fact, guard = () => tru
   const hintCtrl = followupInput("期日の目安（例: 明日・3日後・来週火曜）", "relative_hint", {maxLength: 40, placeholder: "曖昧な表現は空欄のまま保存"});
   const dueCtrl = followupInput("期日（日付指定）", "due_on", {type: "date"});
   const holdCtrl = followupInput("保留理由（任意）", "hold_reason", {maxLength: 200});
-  const summaryCtrl = followupTextarea("用件の要点", "summary", {maxLength: 200});
+  const summaryCtrl = followupTextarea("用件の要点", "summary");
+  const summaryError = el("span", "", "hc-caution", {role: "status"});
+  summaryCtrl.node.append(summaryError);
 
   const status = el("p", "", "state-note", {role: "status", tabIndex: -1});
   const submitBtn = el("button", "既存の用件として登録", "button button-primary", {type: "button"});
   const actions = el("div", null, "hearing-actions", submitBtn);
 
-  const toggleTargetId = () => {
+  function checkSummary(submitting = false) {
+    const task = kindCtrl.select.value === "task";
+    const text = summaryCtrl.textarea.value.trim();
+    const limit = task ? 160 : 200;
+    let message = "";
+    if (submitting && kindCtrl.select.value !== "contact" && !text) message = "用件の要点を入力してください。";
+    else if ([...text].length > limit) message = `用件の要点を${limit}文字以内に短くしてください。`;
+    else if (task && /[\r\n\t]/.test(text)) message = "タスクの要点から改行とタブを取り除いてください。";
+    if (summaryError.textContent !== message) summaryError.textContent = message;
+    if (message) summaryCtrl.textarea.setAttribute("aria-invalid", "true");
+    else summaryCtrl.textarea.removeAttribute("aria-invalid");
+    return !message;
+  }
+  summaryCtrl.textarea.addEventListener("input", event => {
+    if (!event.isComposing) checkSummary();
+  });
+  summaryCtrl.textarea.addEventListener("compositionend", () => checkSummary());
+
+  const updateKind = () => {
     // 番号は登録先の種類ごとに別のものを指すので、種類を変えたら引き継がない。
     targetIdCtrl.input.value = "";
     targetIdCtrl.node.hidden = kindCtrl.select.value !== "contact";
+    const task = kindCtrl.select.value === "task";
+    summaryCtrl.node.firstElementChild.textContent = task ? "用件の要点（160文字以内・改行なし）" : "用件の要点";
+    // タスクは貼り付けた文を切らず、サーバーと同じく Unicode の文字数で確かめる。
+    if (task) summaryCtrl.textarea.removeAttribute("maxlength");
+    else summaryCtrl.textarea.maxLength = 200;
+    checkSummary();
   };
-  kindCtrl.select.addEventListener("change", toggleTargetId);
-  toggleTargetId();
+  kindCtrl.select.addEventListener("change", updateKind);
+  updateKind();
 
   let busy = false, pendingOp = null;
   const setBusy = flag => {
@@ -220,9 +246,7 @@ function pharmacyTranscriptPromisePanel({patient, visit, fact, guard = () => tru
       targetIdCtrl.input.focus();
       return;
     }
-    if (targetKind !== "contact" && !rawTargetId && !summaryText) {
-      status.className = "state-note";
-      status.textContent = "用件の要点を入力してください。";
+    if (!checkSummary(true)) {
       summaryCtrl.textarea.focus();
       return;
     }
