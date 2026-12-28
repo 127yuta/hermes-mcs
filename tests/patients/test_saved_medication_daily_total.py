@@ -134,7 +134,7 @@ def test_a_daily_total_does_not_decide_whether_the_drug_is_in_use(tmp_path, post
 def test_patient_summary_names_the_daily_total():
     row = {"name": NAME, "dose": None, "dose_scope": "daily", "daily_dose": "15mg", "freq": "分3"}
     assert rollup_dose_text(row) == "1日量 15mg"
-    assert medication_display_name(row) == NAME
+    assert medication_display_name(row) == f"{NAME}（1日量 15mg）"
 
 
 def test_daily_amount_preserves_the_published_ocr_scan_input():

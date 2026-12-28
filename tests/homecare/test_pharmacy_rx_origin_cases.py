@@ -13,6 +13,7 @@ from homecare_testkit import REGISTRY, connect, through
 import pharmacy_api
 import pharmacy_jahis as jahis
 import pharmacy_jahis_rx as paper
+import pharmacy_paper_lifecycle as lifecycle
 import pharmacy_read_session as session
 import pharmacy_rx_products as products
 import pharmacy_techo as techo
@@ -164,7 +165,14 @@ def test_both_photo_orders_preserve_the_single_document_key(counter, name, basel
     done = _scan(counter, [second], waiting["scan_id"])
     draft, = done["drafts"]
     held = session.STORE.read(draft["read_id"], staff_id=counter["clerk"], patient_id=counter["patient"], allowed=None)
-    assert held.read_key == origin.legacy_key(baseline)
+    if baseline == "paper":
+        assert held.read_key == lifecycle.paper_read_key_v2(_parse(CASES[baseline]), 0)
+        assert held.read_key_version == 2
+        assert held.legacy_read_key == origin.legacy_key(baseline)
+    else:
+        assert held.read_key == origin.legacy_key(baseline)
+        assert held.read_key_version is None
+        assert held.legacy_read_key is None
     assert _lines(draft["record"]["lines"]) == CASES[baseline].entered
     assert count(counter) == count(counter, "pharmacy_dispensing_orders") == 0
 
@@ -248,7 +256,12 @@ def test_complete_book_waits_for_the_last_paper_head_without_parsing_or_losing_a
     assert done["prescription_count"] == done["rp_count"] == done["line_count"] == 2
     ids = {d["read_id"] for d in done["drafts"]}
     assert len(ids) == 2 and ids == set(store._reads)
-    assert {read.read_key for read in store._reads.values()} == {origin.legacy_key("paper"), origin.legacy_key("book")}
+    assert {read.read_key for read in store._reads.values()} == {
+        lifecycle.paper_read_key_v2(_parse(CASES["paper"]), 0), origin.legacy_key("book"),
+    }
+    assert {read.legacy_read_key for read in store._reads.values() if read.legacy_read_key} == {
+        origin.legacy_key("paper"),
+    }
     assert not store._scans[done["scan_id"]].holding() and db.total_changes == before
 
 

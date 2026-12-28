@@ -1,4 +1,6 @@
 """Private summary excerpts stay source-current and omit identifier categories."""
+import json
+
 import extract
 import patient_context
 import notify_patient_summary
@@ -44,7 +46,8 @@ def test_raw_vital_without_extraction_is_unconfirmed_in_summary(tmp_path):
     try:
         led.ensure_patient(1)
         led.save_messages([_message(body="本人の血圧120/80です。")])
-        roll = rollup.rebuild(led, 1, cfg={})
+        aid = rollup.rebuild(led, 1, cfg={})
+        roll = json.loads(led.db.execute("SELECT content FROM artifacts WHERE artifact_id=?", (aid,)).fetchone()[0])
         assert not roll.get("latest_vitals")
     finally:
         led.close()

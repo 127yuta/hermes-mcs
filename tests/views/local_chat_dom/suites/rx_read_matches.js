@@ -501,7 +501,7 @@ async function reconcileLinkManyToManyCompareAndReview() {
       await settle();
       assert.equal(previews.length, 1);
       assert.equal(previews[0].pairs, undefined);
-      assert.match(content(box), /確認が必要な差分・未対応/);
+      assert.match(content(box), /確認が必要な差分・未照合/);
       assert.match(content(box), /製品名 相違.*合成先発錠5mg.*合成後発錠5mg/);
       assert.match(content(box), /用法 比較不能.*用法コード未確認/);
       assert.match(content(box), /一致している項目/);

@@ -662,9 +662,12 @@ def test_summary_with_rollup_and_coverage(led, monkeypatch):
     assert parsed["med_periods"][0]["end"] == "2026-09-28"
     assert parsed["next_planned"] == "2026-10-03"
     assert json.loads(rule["meta"])["source_binding"]
-    rebuilt = rollup.rebuild(led, 1, cfg=CFG)
-    assert rebuilt["med_period_candidate"] == {"start": "2026-09-01", "end": "2026-09-28"}
-    assert any(m.get("name") == "アムロジピン" and m.get("dose") == "5mg" for m in rebuilt.get("medications") or [])
+    rebuilt_id = rollup.rebuild(led, 1, cfg=CFG)
+    rebuilt = json.loads(led.db.execute("SELECT content FROM artifacts WHERE artifact_id=?", (rebuilt_id,)).fetchone()[0])
+    assert rebuilt["med_period_candidate"]["start"] == "2026-09-01"
+    assert rebuilt["med_period_candidate"]["end"] == "2026-09-28"
+    assert any(m.get("name") == "アムロジピン" and m.get("dose") == "5mg"
+               for m in rebuilt.get("unverified_medications") or [])
     assert rebuilt.get("next_planned") == "2026-10-03"
     assert not rebuilt.get("latest_vitals")
     assert "直近の取得は未完了（通信エラー）" in notify_patient_summary._coverage_line(led.db, 1)
@@ -695,7 +698,8 @@ def test_summary_with_rollup_and_coverage(led, monkeypatch):
         row["_target"] = ("", extract_llm.resolved_model(CFG))
         content = {"vitals": {"sbp": 128, "dbp": 70, "bt": 36.5}} if mid == 103 else {}
         assert extract_llm._replace_current(led, row, json.dumps(content), integrity=integrity)
-    rebuilt = rollup.rebuild(led, 1, cfg=CFG)
+    rebuilt_id = rollup.rebuild(led, 1, cfg=CFG)
+    rebuilt = json.loads(led.db.execute("SELECT content FROM artifacts WHERE artifact_id=?", (rebuilt_id,)).fetchone()[0])
     assert notify_patient_summary._coverage_line(led.db, 1) == "履歴取得: 完了記録あり"
     assert rebuilt["latest_vitals"] == {"at": "2026-09-21T23:15:00+09:00", "sbp": 128, "dbp": 70, "bt": 36.5}
     assert led.db.execute("SELECT content FROM artifacts WHERE artifact_id=?", (old_id,)).fetchone()[0] == legacy_json

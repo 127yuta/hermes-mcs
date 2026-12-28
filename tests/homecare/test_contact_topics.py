@@ -354,13 +354,14 @@ def test_separate_topics_isolates_family_previsit_and_other_recipients_from_call
         family = c.start(recipient=c.family, recipient_kind="keyperson", memo="家族向けの確認")
         other_org = c.start(recipient=c.another, memo="別機関向けの確認")
         c.start(patient=c.other, memo="別患者の用件")
-        previsit = homecare_contacts.record_tx(c.db, kit.REGISTRY, c.patient, {
-            "purpose": "core.previsit", "recipient_kind": "organization", "recipient_id": c.office,
-            "direction": "out", "channel": "phone", "result": "callback",
-            "contacted_at": "2026-12-21T10:00", "next_staff_id": c.actor,
-            "due_date": "2026-12-22", "due_time": "13:00", "memo": "訪問日時の確認",
-            "visit_id": visit["visit_id"],
-        }, actor=c.actor)
+        call_id, _ = homecare_contacts.record_visits_tx(
+            c.db, kit.REGISTRY, {"visit": visit["visit_id"], "expected_version": visit["version"]}, {
+                "recipient_kind": "organization", "recipient_id": c.office,
+                "direction": "out", "channel": "phone", "result": "callback",
+                "contacted_at": "2026-12-21T10:00", "next_staff_id": c.actor,
+                "due_date": "2026-12-22", "due_time": "13:00", "memo": "訪問日時の確認",
+            }, actor=c.actor)
+        previsit = dict(c.db.execute("SELECT * FROM contact_logs WHERE contact_id=?", (call_id,)).fetchone())
     page = c.read(allowed={11})
     assert [row["thread_id"] for row in page["items"]] == [target["thread_id"]]
     sep = {row["thread_id"]: row for row in page["separate_topics"]}
@@ -374,6 +375,7 @@ def test_separate_topics_isolates_family_previsit_and_other_recipients_from_call
     for bad in (family, other_org, previsit):
         with pytest.raises(Conflict):
             c.write("contact.topics", allowed={11}, patient=c.patient,
+                    request_key=f"{int(time.time() * 1000)}-separate-topic-{bad['thread_id']:04d}",
                     common={"recipient_kind": "organization", "recipient_id": c.office,
                             "recipient_version": page["recipient_version"],
                             "contacted_at": "2026-12-22T09:00", "direction": "out", "channel": "phone"},
