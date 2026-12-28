@@ -281,6 +281,31 @@ def _startup_failures_only(db):
     return True
 
 
+# Only these bookkeeping rows can accompany the separately verified startup work.
+# New or legacy business tables must be empty even if their parent rows have gone.
+_STARTUP_ROWS = {
+    "sqlite_sequence": "seq=0 OR name IN ('runs','artifacts','fetch_jobs','notify_outbox')",
+    "messages_fts_data": "id IN (1,10)",  # FTS5 averages and structure, never posting lists.
+    "messages_fts_config": "k='version'",
+    "ledger_relation_audit": "relation IN ('artifacts','attachments')",
+    "ledger_relation_guards": "relation IN ('artifacts','attachments') AND existing_count=0 AND shadow_count=0",
+    "ledger_relation_recount": "singleton=1 AND marker='0:None:0'",
+    "cloud_usage_guard": "singleton=1 AND verified=1 AND mutations=0",
+    "message_acquisition_state": "state_id=1 AND boundary_message_id=0",
+    "member_directory_state": (
+        "project_id IN (-1,-2) AND artifact_id IS NULL AND content IS NULL AND typeof(digest)='text' "
+        "AND length(digest)=CASE project_id WHEN -1 THEN 64 ELSE 32 END "
+        "AND length(CAST(digest AS BLOB))=length(digest) AND digest NOT GLOB '*[^0-9a-f]*'"),
+    "notification_meta": "singleton=1 AND typeof(notify_dirty)='integer' AND notify_dirty>=0",
+    "notify_recovery_state": "singleton=1 AND last_run_at>0 AND last_run_at<1e12",
+    "notification_outbox_idempotency_scan": (
+        "scan_id=1 AND (last_event_id=0 OR last_event_id IN (SELECT event_id FROM main.notify_outbox))"),
+    "notification_task_reminders": (
+        "request_id=0 AND stage='baseline' AND event_id IS NULL AND date(due_date,'+0 days')=due_date "
+        "AND created_at>0 AND created_at<1e12"),
+}
+
+
 def _collection_history(db):
     """Separate an empty startup ledger from collected data and its optional direct proof."""
     tables = {row[0] for row in db.execute("SELECT name FROM main.sqlite_master WHERE type='table'")}
@@ -302,18 +327,22 @@ def _collection_history(db):
         return True, direct
 
     def populated(table):
-        return table in tables and db.execute(f"SELECT 1 FROM main.{table} LIMIT 1").fetchone() is not None
+        """Look only for rows that initialization cannot explain."""
+        if table not in tables:
+            return False
+        name = table.replace('"', '""')
+        allowed = _STARTUP_ROWS.get(table)
+        where = f" WHERE ({allowed}) IS NOT 1" if allowed else ""
+        return db.execute(f'SELECT 1 FROM main."{name}"{where} LIMIT 1').fetchone() is not None
 
     # Older ledgers can predate direct self IDs. Their records justify preserving
     # the unregistered state, never assigning the supplied login to their owner.
     if populated("patients") or populated("messages"):
         return True, None
 
-    # A fresh ledger may have bookkeeping rows, but never acquisition records.
-    records = ("attachments", "read_marks", "message_metadata",
-               "message_acquisition", "thread_read_marks", "message_revisions", "message_reaction_actors",
-               "message_reaction_actor_fetch")
-    if any(populated(table) for table in records):
+    # SQLite may have analyzed a fresh database. All other populated tables need proof.
+    jobs = ("runs", "notify_outbox", "fetch_jobs")
+    if any(populated(t) for t in tables - {"patients", "messages", "artifacts", *jobs, "sqlite_stat1", "sqlite_stat4"}):
         raise ValueError(_ERROR)
     # An idle drain records the policy fingerprint even before it can select its first job.
     if populated("artifacts") and db.execute(
@@ -323,7 +352,7 @@ def _collection_history(db):
             "AND typeof(content)='text' AND length(CAST(content AS BLOB))=64 AND content GLOB ?) IS NOT 1 LIMIT 1",
             ("[0-9a-f]" * 64,)).fetchone():
         raise ValueError(_ERROR)
-    if any(populated(t) for t in ("runs", "notify_outbox", "fetch_jobs")) and not _startup_failures_only(db):
+    if any(populated(t) for t in jobs) and not _startup_failures_only(db):
         raise ValueError(_ERROR)
     return False, None
 

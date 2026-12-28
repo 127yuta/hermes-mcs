@@ -23,6 +23,7 @@ import mcs_contract
 import mcs_tenant
 import run_check
 import tenant_database as tenant
+import tenant_enrollment
 import tenant_record
 
 
@@ -215,9 +216,19 @@ def test_install_before_login_can_resume_with_unsent_system_alert(first_tick, tm
     assert not tenant.check_legacy(db, "ledger", None)
 
 
+def _reject_startup_mutations(db, *mutations):
+    assert tenant.check_legacy(db, "ledger", None)
+    for mutation in mutations:
+        db.execute("SAVEPOINT mutation")
+        assert db.execute(mutation).rowcount == 1
+        assert not tenant.check_legacy(db, "ledger", None), mutation
+        db.execute("ROLLBACK TO mutation")
+        db.execute("RELEASE mutation")
+
+
 def test_initial_failure_never_exempts_acquisition_or_unverified_notifications(first_tick):
-    db = first_tick.db
-    for mutation in (
+    _reject_startup_mutations(
+        first_tick.db,
         "UPDATE runs SET status='ok'", "UPDATE runs SET status='running'",
         "UPDATE runs SET snapshot_ts=1", "UPDATE runs SET error='network_error'",
         "INSERT INTO patients(project_id) VALUES(1)",
@@ -233,12 +244,7 @@ def test_initial_failure_never_exempts_acquisition_or_unverified_notifications(f
         "UPDATE notify_outbox SET payload=json_set(payload,'$.stop.stage','history')",
         "UPDATE notify_outbox SET payload=json_set(payload,'$.message_ids',json('[1]'))",
         "DELETE FROM runs",
-    ):
-        db.execute("SAVEPOINT cases")
-        db.execute(mutation)
-        assert not tenant.check_legacy(db, "ledger", None), mutation
-        db.execute("ROLLBACK TO cases")
-        db.execute("RELEASE cases")
+    )
 
 
 def test_initial_account_wait_requires_only_proven_precollection_runs():
@@ -246,10 +252,10 @@ def test_initial_account_wait_requires_only_proven_precollection_runs():
         _initialize(db, "ledger")
         db.executemany("INSERT INTO runs(kind,status,error,started_at,finished_at) VALUES(?,'failed',?,1,2)",
                        [(kind, tenant.INITIAL_ACCOUNT_WAIT) for kind in ("tick", "deep", "tick")])
-        assert tenant.check_legacy(db, "ledger", None)
         assert not tenant.has_collection(db, None)
         assert not tenant.check_legacy(db, "ledger", 123, require_profile=True)
-        for mutation in (
+        _reject_startup_mutations(
+            db,
             "UPDATE runs SET error='account_unverified' WHERE run_id=2",
             "UPDATE runs SET error='account_mismatch' WHERE run_id=1",
             "UPDATE runs SET kind='other' WHERE run_id=1",
@@ -265,12 +271,56 @@ def test_initial_account_wait_requires_only_proven_precollection_runs():
             "INSERT INTO notify_outbox(kind,route,payload) VALUES('run_failed','text',"
             "json_object('run_id',1,'detail',(SELECT error FROM runs WHERE run_id=1),"
             "'stop',json_object('stage','account','category','login')))",
-        ):
-            db.execute("SAVEPOINT mutation")
-            assert db.execute(mutation).rowcount == 1
-            assert not tenant.check_legacy(db, "ledger", None), mutation
-            db.execute("ROLLBACK TO mutation")
-            db.execute("RELEASE mutation")
+        )
+
+
+def test_request_without_its_patient_or_post_blocks_registration(first_tick, tmp_path):
+    db = first_tick.db
+    with db:
+        db.execute("INSERT INTO requests(project_id,source_message_id,source_hash,title,assignee,status,"
+                   "revision,created_at,updated_at) VALUES(1,2,'hash','synthetic task','synthetic owner','open',1,1,1)")
+    cfg = {"mcs_login_id": "synthetic-login", "mcs_account_user_id": 123}
+    assert not tenant.check_legacy(db, "ledger", 123)
+    with pytest.raises(mcs_tenant.TenantError):
+        mcs_tenant.should_enroll(tmp_path, {}, cfg)
+    with pytest.raises(mcs_tenant.TenantError):
+        mcs_tenant.preflight(tmp_path, {}, cfg)
+    with pytest.raises(mcs_tenant.TenantError):
+        tenant_enrollment.enroll(tmp_path, cfg)
+    assert not mcs_tenant.registration_started(tmp_path) and not (tmp_path / "device").exists()
+    assert tenant.read(db, "ledger") is None
+    assert db.execute("SELECT COUNT(*) FROM requests").fetchone()[0] == 1
+
+
+def test_startup_metadata_does_not_exempt_business_rows_or_unknown_tables():
+    with closing(sqlite3.connect(":memory:")) as db:
+        _initialize(db, "ledger")
+        db.execute("INSERT INTO notify_recovery_state VALUES(1,1)")
+        db.execute("INSERT INTO notification_meta VALUES(1,1)")
+        db.execute("INSERT INTO member_directory_state(project_id,digest) VALUES(-2,?)", ("a" * 32,))
+        db.execute("INSERT INTO notification_task_reminders VALUES(0,'baseline','2026-01-01',NULL,1)")
+        db.execute('CREATE TABLE "legacy""contacts"(project_id)')
+        db.execute("ANALYZE")
+        _reject_startup_mutations(
+            db,
+            "INSERT INTO command_receipts VALUES('cmd','hash',1,NULL,'applied','{}',1)",
+            "INSERT INTO followup_items(item_id,source_key,kind,project_id,priority,first_seen_at,last_seen_at) "
+            "VALUES(printf('%032d',1),'key','mention',1,1,1,1)",
+            "INSERT INTO notification_cards(card_key,kind,anchor_key,created_at,updated_at) "
+            "VALUES('card','thread','anchor',1,1)",
+            "INSERT INTO notification_task_reminders VALUES(1,'due','2026-01-01',NULL,1)",
+            "INSERT INTO patient_notify_levels(project_id,level,actor,reason,changed_at) VALUES(1,'all','a','b',1)",
+            "INSERT INTO patient_day_marks VALUES(1,'2026-01-01','task',1,'[]',1)",
+            "INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at) "
+            "VALUES(1,1,'owner','assigned','cmd',1)",
+            "INSERT INTO member_directory_missing VALUES(1,1,x'00','hash')",
+            "UPDATE member_directory_state SET project_id=1",
+            "UPDATE member_directory_state SET content=x'00'",
+            "UPDATE member_directory_state SET digest=digest||char(0)||'extra'",
+            "UPDATE message_acquisition_state SET boundary_message_id=1",
+            "UPDATE notification_outbox_idempotency_scan SET last_event_id=1",
+            'INSERT INTO "legacy""contacts" VALUES(1)',
+        )
 
 
 def test_jobs_only_before_login_requires_a_matching_empty_discovery_retry(tmp_path):
