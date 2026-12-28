@@ -1065,7 +1065,7 @@
 {"mode":"100644","path":"mcs/ops/mcs_refstats.py","sha256":"ccd309117f1c66ff76f1088e997eaec657aeddcabc22595c25dc8203696110c2"},
 {"mode":"100644","path":"mcs/ops/mcs_repair.py","sha256":"50f19e92e74d7ee16cd925bc378f47213969cfe0a1775bf5f3ea2118e2ec2900"},
 {"mode":"100644","path":"mcs/ops/mcs_restore.py","sha256":"101dccbce9fa64be3450288ddd48b2274511811253e58b293de859f12630a2cd"},
-{"mode":"100644","path":"mcs/ops/mcs_setup.py","sha256":"9ecc8ce38b21450c386db359c05b129fc24af15468a322a7a6a3c618b9780ac4"},
+{"mode":"100644","path":"mcs/ops/mcs_setup.py","sha256":"07757ee430ddd88d85b035c0cf7411a9ec039acda1cf6308b2cb110c2e81c164"},
 {"mode":"100644","path":"mcs/ops/mcs_update.py","sha256":"fbccc5a2336eb030e3b8651ba61dd1db5199cc4b247a4799ec3c447a115e8445"},
 {"mode":"100644","path":"mcs/ops/notification_cancel.py","sha256":"a1098e63c3bab37ea1aa4e207e9a0bc316972ce7f81054afe4f00c22daf70277"},
 {"mode":"100644","path":"mcs/ops/ocr_failure_ack.py","sha256":"a71dfc51f64f45896e955edc71c5a073791ed775b00da709531c373db6910c14"},
