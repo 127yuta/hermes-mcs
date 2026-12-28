@@ -556,7 +556,7 @@ function hearingPanel(row, current) {
                 selections: JSON.stringify([{start: 0, end: firstLen, speaker: "unknown", subject: "patient"}]),
               }).catch(() => null) : Promise.resolve(null),
               factParam ? api("hc/pharmacy/transcript-claims", {patient, visit, fact_ids: factParam}).catch(() => null) : Promise.resolve(null),
-              factParam ? api("hc/pharmacy/transcript-leftover", {patient, visit, fact_ids: factParam}).catch(() => null) : Promise.resolve(null),
+              txIds.length ? api("hc/pharmacy/transcript-leftover", {patient, visit, fact: txIds[0]}).catch(() => null) : Promise.resolve(null),
               factParam ? api("hc/pharmacy/transcript-night-prn", {patient, visit, fact_ids: factParam}).catch(() => null) : Promise.resolve(null),
             ]);
             if (!sourceCurrent() || !clinicalWrap.isConnected) return;

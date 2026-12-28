@@ -325,13 +325,55 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
           candBody.replaceChildren(el("p", "文字化済みの録音はまだありません。", "hc-quiet"));
           return;
         }
+        const fieldLabels = new Map(PHARMACY_RECORD_FIELDS.map(([k, lbl]) => [k, lbl]));
+        const navigateCandidate = item => {
+          const kind = item?.candidate_kind || "";
+          const order = kind === "claim_diff"
+            ? (none?.checked ? ["adherence", "points", "patient_specific"] : ["leftover", "adherence", "points", "patient_specific"])
+            : kind === "question"
+              ? ["consultation", "points", "patient_specific"]
+              : kind === "promise"
+                ? ["points", "consultation", "support", "patient_specific"]
+                : ["points", "patient_specific", "consultation"];
+          const targetKey = order.find(k => fields?.has(k)) || null;
+          const input = targetKey ? fields.get(targetKey) : null;
+          const label = (targetKey && fieldLabels.get(targetKey)) || "訪問記録";
+          if (!input) {
+            status.textContent = "候補を採用しました。会話の文字を見ながら対応する欄へ記入してください。";
+            return;
+          }
+          revealEditorField(input);
+          const quote = String(item?.quote || "").trim();
+          const limit = limits?.[targetKey] || 0;
+          if (quote && !(targetKey === "leftover" && none?.checked)) {
+            const next = input.value ? `${input.value}\n${quote}` : quote;
+            if (!limit || next.length <= limit) {
+              input.value = next;
+              input.dispatchEvent(new Event("input", {bubbles: true}));
+              status.textContent = `採用した候補を「${label}」欄へ転記しました。内容を確認してください。`;
+            } else {
+              status.textContent = `候補を採用しました。「${label}」欄は文字数上限のため、内容を確認して記入してください。`;
+            }
+          } else {
+            status.textContent = `候補を採用しました。「${label}」欄で内容を確認して記入してください。`;
+          }
+          input.scrollIntoView?.({block: "center"});
+          input.focus?.();
+        };
         candBody.replaceChildren(...readyRecs.map(rec => transcriptCandidatesPanel(
           patient,
           {...visit, patient_id: visit.patient_id ?? patient},
           {audio_id: rec.audio_id, transcript_version: rec.version ?? 1},
           {
             current: () => current(),
-            onOpenOriginal: ref => transcript?.open?.(ref, () => current()),
+            onOpenOriginal: ref => transcript?.open?.({
+              audio_id: rec.audio_id,
+              version: ref?.transcript_version ?? rec.version ?? 1,
+              segment: ref?.segment_n ?? ref?.segment ?? 0,
+              start: ref?.char_start ?? ref?.start,
+              end: ref?.char_end ?? ref?.end,
+            }, () => current()),
+            onNavigate: item => navigateCandidate(item),
           },
         )));
       } catch {

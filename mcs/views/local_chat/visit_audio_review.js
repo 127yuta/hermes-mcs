@@ -12,7 +12,7 @@ const AUDIO_REVIEW_SPEAKER_TONES = ["planned", "info", "done", "muted"];
 const AUDIO_REVIEW_ROLES = {
   patient: "本人（患者）",
   family: "家族",
-  pharmacist: "薬剤師",
+  pharmacist: "専門職（薬）",
   physician: "医師",
   nurse: "看護師",
   caregiver: "介護職",
@@ -328,7 +328,7 @@ function audioSpeakerBadge(span, {
 }
 
 // hc/transcript-segment-speakers から当該ページの話者範囲のみを取得する。
-// 旧データ・未対応サーバー・通信失敗時は例外を投げず文字のみ継続する応答を返す。
+// 旧データ・非対応サーバー・通信失敗時は例外を投げず文字のみ継続する応答を返す。
 async function fetchPageSpeakers(params, {apiFn = null, signal = null, demo = false, demoData = null} = {}) {
   const empty = (state, reason, aborted = false) => ({
     ok: false,
@@ -950,9 +950,22 @@ function audioStopSummaryView(summary) {
     chip(tLabel, tTone),
     summary.deferred_reason ? el("span", "（処理枠の空き待ち）", "hc-quiet") : null);
 
+  const subjectPairs = [];
+  if (summary.patient_name || audioReviewPositiveId(summary.patient_id)) {
+    subjectPairs.push(["対象患者", audioReviewPatientLabel(
+      {patient_id: summary.patient_id, name: summary.patient_name},
+      summary.patient_id
+    )]);
+  }
+  const whenDate = summary.meeting_date || summary.visit_date || summary.date || "";
+  if (whenDate || summary.start_time) {
+    const datePart = whenDate && typeof longDay === "function" ? longDay(whenDate) : whenDate;
+    subjectPairs.push(["実施日時", [datePart, summary.start_time || ""].filter(Boolean).join(" ")]);
+  }
   box.append(
     el("h4", "録音停止後の確認"),
     kv([
+      ...subjectPairs,
       ["受領済み範囲", receivedText],
       ["送信未確認", unconfirmedNode],
       ["録音の欠け", gapNode],
@@ -1693,6 +1706,7 @@ function transcriptTriageBar({
   onJumpSegment = null,
   onFilterChange = null,
   onCorrectionSave = null,
+  onCorrected = null,
   playbackControl = null,
   postFn = null,
 } = {}) {
@@ -2039,11 +2053,25 @@ function transcriptTriageBar({
         : await audioReviewCallPost(postFn, "audio.transcript.correction", payload, {quiet: true});
       const nextVer = Number.isInteger(saved?.version) ? saved.version : expectedVersion + 1;
       corrVersions.set(currentSegN, nextVer);
-      corrFeedback.textContent = "訂正を保存しました（認識原文は保持されています）。";
-      if (action === "correct") {
-        const nextConfirmed = audioReviewCharSlice(rawText, 0, charStart) + correctedText + audioReviewCharSlice(rawText, charEnd, rawLen);
-        confirmedView.textContent = `確認文（訂正後）: ${nextConfirmed}`;
+      if (corrections && typeof corrections === "object") {
+        const prev = corrections[currentSegN] || {raw_text: rawText, confirmed_text: rawText, active_corrections: []};
+        if (saved?.confirmed_text != null) {
+          corrections[currentSegN] = {...prev, ...saved, latest_correction_version: nextVer, correction_version: nextVer};
+        } else if (action === "correct") {
+          const nextConfirmed = audioReviewCharSlice(rawText, 0, charStart) + correctedText + audioReviewCharSlice(rawText, charEnd, rawLen);
+          const nextActive = [...(prev.active_corrections || []),
+            ...(saved?.correction_id ? [{correction_id: saved.correction_id, char_start: charStart, char_end: charEnd, corrected_text: correctedText}] : [])];
+          corrections[currentSegN] = {...prev, confirmed_text: nextConfirmed, is_corrected: true, active_corrections: nextActive, latest_correction_version: nextVer, correction_version: nextVer};
+        } else if (action === "revert") {
+          const remaining = (prev.active_corrections || []).filter(c => c.correction_id !== revertTarget.correction_id);
+          corrections[currentSegN] = {...prev, confirmed_text: remaining.length ? prev.confirmed_text : rawText, is_corrected: Boolean(remaining.length), active_corrections: remaining, latest_correction_version: nextVer, correction_version: nextVer};
+        } else {
+          corrections[currentSegN] = {...prev, latest_correction_version: nextVer, correction_version: nextVer};
+        }
       }
+      corrFeedback.textContent = "訂正を保存しました（認識原文は保持されています）。";
+      renderComparison();
+      onCorrected?.(saved);
     } catch (error) {
       corrFeedback.setAttribute("role", "alert");
       corrFeedback.textContent = error?.code === "version_conflict"

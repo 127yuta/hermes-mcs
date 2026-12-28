@@ -5119,6 +5119,10 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .visit-audio-band.is-recording { border: 2px solid var(--danger); }
 .visit-audio-band-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-4) var(--space-12); }
 .visit-audio-band.is-recording .visit-audio-band-line { color: var(--danger); }
+.visit-audio-band-context { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-8); margin: 0; font-size: var(--fs-sm); color: var(--ink-2); }
+.audio-context-banner { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-8); margin-bottom: var(--space-8); padding: var(--space-6) var(--space-10); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg-soft); font-size: var(--fs-sm); color: var(--ink); }
+.audio-context-patient { font-weight: 700; color: var(--ink); }
+.audio-context-meta { color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .visit-audio-clock { font-weight: 600; font-variant-numeric: tabular-nums; }
 .visit-audio-notice { margin: 0; }
 .visit-audio-notice:empty { display: none; }
@@ -5144,6 +5148,42 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .visit-transcript .transcript-more, .visit-transcript .schedule-buttons button { min-height: var(--size-44); }
 /* In the visit run the statements scroll on their own, so the record inputs below stay within reach. */
 .visit-run .transcript-segments { max-height: 40dvh; overflow: auto; }
+/* Audio manager (office recordings tab): responsive two-column list + detail with step progress and evidence jump. */
+.audio-manager { display: grid; gap: var(--space-12); min-width: 0; }
+.audio-manager-counts { align-items: center; }
+.audio-manager-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-8) var(--space-12); padding: var(--space-10) var(--space-12); border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-soft); min-width: 0; }
+.audio-manager-filter { display: grid; gap: var(--space-4); font-size: var(--fs-sm); color: var(--ink-2); min-width: 0; flex: 1 1 auto; }
+.audio-manager-filter :is(select, input) { width: 100%; min-height: var(--control); }
+.audio-manager-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: var(--space-14); align-items: start; min-width: 0; }
+.audio-manager-list-pane, .audio-manager-detail-pane { display: grid; gap: var(--space-10); min-width: 0; align-content: start; }
+.audio-manager-list { display: grid; gap: var(--space-8); min-width: 0; }
+.audio-manager-item { display: grid; gap: var(--space-6); width: 100%; text-align: start; padding: var(--space-10) var(--space-12); border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--ink); min-height: var(--size-44); }
+.audio-manager-item:hover { background: var(--bg-hover); border-color: var(--line-strong); }
+.audio-manager-item.is-selected { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
+.audio-manager-item-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-4) var(--space-8); min-width: 0; }
+.audio-manager-item-patient { font-weight: 700; color: var(--ink); }
+.audio-manager-item-duration { font-size: var(--fs-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
+.audio-manager-item-when { font-size: var(--fs-sm); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.audio-manager-detail-head { display: grid; gap: var(--space-8); min-width: 0; }
+.audio-progress-steps { list-style: none; margin: 0 0 var(--space-10); padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-6); }
+.audio-progress-step { display: inline-flex; align-items: center; gap: var(--space-4); padding: var(--space-4) var(--space-10); border: 1px solid var(--line); border-radius: var(--radius-pill); font-size: var(--fs-xs); font-weight: 600; color: var(--muted-ink); background: var(--muted-bg); }
+.audio-progress-step[data-step-state="done"] { color: var(--done-ink); background: var(--done-bg); border-color: var(--done-line); }
+.audio-progress-step[data-step-state="active"] { color: var(--info-ink); background: var(--info-bg); border-color: var(--info-line); }
+.audio-progress-step[data-step-state="warn"] { color: var(--warn-ink); background: var(--warn-bg); border-color: var(--warn-line); }
+.audio-manager-summary-fields { display: grid; gap: var(--space-10); min-width: 0; }
+.audio-manager-summary-field { display: grid; gap: var(--space-4); padding: var(--space-8) var(--space-10); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg-soft); min-width: 0; }
+.audio-manager-summary-field h4 { margin: 0; font-size: var(--fs-sm); color: var(--ink); }
+.audio-manager-summary-text { margin: 0; white-space: pre-wrap; color: var(--ink); }
+.audio-manager-evidence-refs { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-8); }
+.audio-manager-evidence-btn { min-height: var(--size-36); text-align: start; }
+.audio-manager-segments .transcript-segment.is-evidence-hit { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
+.audio-manager-seg-body { min-width: 0; overflow-wrap: anywhere; }
+.audio-manager-marks { margin-bottom: var(--space-6); align-items: center; }
+.audio-manager-more { display: flex; justify-content: center; }
+@media (max-width: 899px) {
+  .audio-manager-grid { grid-template-columns: minmax(0, 1fr); }
+  .audio-manager-toolbar { padding: var(--space-8); }
+}
 
 .report-outputs, .report-group { min-width: 0; overflow-wrap: anywhere; }
 .report-group { margin: 1rem 0; padding: .75rem; border: 1px solid var(--line); }

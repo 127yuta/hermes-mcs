@@ -3,7 +3,7 @@
 // 文字は同意を取り消した後も、音声を消した後も読める。音は選んだ1つの発言の分だけを10秒ずつ受け取り、Web Audio で
 // 鳴らして捨てる。端末のどこにも残さない（ブラウザの保存領域・キャッシュ・Blob の URL を使わない）。
 // 画面を離れる・別の患者へ移る・同意を取り消すと止める。話者の推測は出さない。
-// 薬局側は visitTranscriptMarks に、発言の中の薬・数・日付の位置を返す関数を登録できる（無ければ文字だけ出す）。
+// 職種モジュール側は visitTranscriptMarks に、発言の中の薬・数・日付の位置を返す関数を登録できる（無ければ文字だけ出す）。
 
 // ({patient, visit, audio, version}) => Promise<{<n>: [{start, end, kind, match}]}>, all four being ids as the
 // transcript routes take them; kind is drug, number or date, and start/end count characters of the statement's text.
@@ -29,18 +29,69 @@ const transcriptTime = sample => audioClock(Math.max(0, Math.floor(sample / AUDI
 
 // Only one statement plays at a time. Stopping it invalidates pending reads and timers.
 const transcriptPlayer = {
-  turn: 0, context: null, sources: [], abort: null, owner: null, onStop: null, watch: null, check: null, rate: 1,
+  turn: 0, context: null, sources: [], entries: [], nextAt: 0, wakePrefetch: null,
+  abort: null, owner: null, onStop: null, watch: null, check: null, rate: 1,
   lastPlay: null,
   setRate(rate) {
-    this.rate = Number(rate) > 0 ? Number(rate) : 1;
-    for (const source of this.sources) {
-      try { if (source.playbackRate) source.playbackRate.value = this.rate; } catch {/* ended */}
+    const nextRate = Number(rate) > 0 ? Number(rate) : 1;
+    if (nextRate === this.rate) return;
+    this.rate = nextRate;
+    const context = this.context;
+    if (!context || !this.entries.length) return;
+    const now = context.currentTime || 0;
+    let cursor = now;
+    const keptSources = [];
+    for (const entry of this.entries) {
+      if (now >= entry.endTime) {
+        keptSources.push(entry.source);
+        continue;
+      }
+      if (now >= entry.startTime) {
+        const elapsedWall = Math.max(0, now - entry.lastRateAt);
+        entry.consumedBuffer = Math.min(entry.buffer.duration, entry.consumedBuffer + elapsedWall * entry.rate);
+        entry.lastRateAt = now;
+        entry.rate = nextRate;
+        const remainingBuffer = Math.max(0, entry.buffer.duration - entry.consumedBuffer);
+        if (entry.source.playbackRate) {
+          try {entry.source.playbackRate.value = nextRate;} catch {/* ended */}
+        }
+        entry.endTime = now + remainingBuffer / nextRate;
+        cursor = Math.max(cursor, entry.endTime);
+        keptSources.push(entry.source);
+      } else {
+        const old = entry.source;
+        const oldEnded = old.onended;
+        old.onended = null;
+        try {old.stop();} catch {/* already ended */}
+        const fresh = context.createBufferSource();
+        fresh.buffer = entry.buffer;
+        if (fresh.playbackRate) fresh.playbackRate.value = nextRate;
+        fresh.connect(context.destination);
+        const startAt = Math.max(cursor, now);
+        fresh.start(startAt);
+        if (oldEnded) fresh.onended = oldEnded;
+        entry.source = fresh;
+        entry.startTime = startAt;
+        entry.lastRateAt = startAt;
+        entry.consumedBuffer = 0;
+        entry.rate = nextRate;
+        entry.endTime = startAt + entry.buffer.duration / nextRate;
+        cursor = entry.endTime;
+        keptSources.push(fresh);
+      }
     }
+    this.sources = keptSources;
+    this.nextAt = Math.max(cursor, now);
+    this.wakePrefetch?.("rate_changed");
   },
   stop() {
     this.turn += 1;
+    this.wakePrefetch?.("stopped");
     for (const source of this.sources) {try {source.stop();} catch {/* already ended */}}
     this.sources = [];
+    this.entries = [];
+    this.nextAt = 0;
+    this.wakePrefetch = null;
     this.abort?.abort();
     this.context?.close().catch(() => {});
     if (this.watch != null) clearInterval(this.watch);
@@ -65,13 +116,31 @@ function transcriptSamples(text) {
   }
   return out;
 }
-const transcriptWait = ms => new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
+function transcriptWaitCancelable(ms, turn) {
+  return new Promise(resolve => {
+    let settled = false;
+    const done = reason => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (transcriptPlayer.wakePrefetch === wake) transcriptPlayer.wakePrefetch = null;
+      resolve(reason);
+    };
+    const wake = (reason = "rate_changed") => done(reason);
+    const timer = setTimeout(() => done("elapsed"), Math.max(0, ms));
+    if (turn === transcriptPlayer.turn) transcriptPlayer.wakePrefetch = wake;
+  });
+}
 
 // Every transcript on screen, so a withdrawn consent or a finished recording can draw them again.
-function visitTranscriptRefresh(visitId = null) {
+function visitTranscriptRefresh(visitId = null, {meetingId = null} = {}) {
   audioForget();
   for (const item of [...transcriptBoxes]) {
-    if (visitId == null || item.visitId === visitId) item.reload();
+    if (meetingId != null) {
+      if (item.meetingId === meetingId) item.reload();
+    } else if (visitId == null || item.visitId === visitId) {
+      item.reload();
+    }
   }
 }
 // The consent was taken back: no sound plays on, and every list is read again (its text stays).
@@ -118,19 +187,25 @@ function transcriptText(text, ranges) {
   return out;
 }
 
-// The statements of one visit's recordings; mounted where the visit is open. Shows nothing for a visit without
-// any recording or kept text. open(ref) brings one statement into view, marks the words and moves the focus there.
-function visitTranscript(visit, patient) {
-  const box = el("section", null, "visit-transcript", {hidden: true, "aria-label": "会話の文字", tabIndex: -1});
+// Shared statements renderer for one visit's or conference's recordings; mounted where the target is open.
+// Shows nothing without any recording or kept text. open(ref) brings one statement into view, marks the words and moves focus.
+function createTranscript(target, patient, isMeeting) {
+  const patientId = target.patient_id ?? patient?.patient_id;
+  const targetId = isMeeting ? target.meeting_id : target.visit_id;
+  const targetParam = isMeeting ? {meeting: targetId} : {visit: targetId};
+  const box = el("section", null, isMeeting ? "visit-transcript meeting-transcript" : "visit-transcript",
+    {hidden: true, "aria-label": "会話の文字", tabIndex: -1});
   const head = el("div", null, "visit-transcript-head", el("h4", "会話の文字"));
   const list = el("div", null, "visit-transcript-list");
   const message = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
+  if (typeof audioContextBanner === "function") {
+    box.append(audioContextBanner({...target, context_kind: isMeeting ? "meeting" : "visit"}, patient));
+  }
   box.append(head, message, list);
   const reads = panelReads();
   let loaded = null; // Promise of the drawn recordings: [{row, items, next, rows: Map(n → li), marks}]
 
-  // The visit names its patient; the patient object may be only what the screen had at hand.
-  const params = extra => ({patient: visit.patient_id, visit: visit.visit_id, ...extra});
+  const params = extra => ({patient: patientId, ...targetParam, ...extra});
   const say = text => {message.textContent = text;};
 
   async function reload() {
@@ -144,7 +219,7 @@ function visitTranscript(visit, patient) {
       }
       if (!current()) return null;
       if (refused === "auth_required" || refused === "actor_required") {
-        // This visit has a recording, but this device may not see it: one line says where it can be seen.
+        // This target has a recording, but this device may not see it: one line says where it can be seen.
         list.replaceChildren();
         head.replaceChildren(el("h4", "会話の文字"));
         say(TRANSCRIPT_SIGN_IN);
@@ -186,7 +261,7 @@ function visitTranscript(visit, patient) {
       item.legend = el("p", "波線の語は処方と辞書に見つからない語です。", "hc-quiet", {hidden: true});
       item.ol = el("ol", null, "transcript-segments");
       section.append(item.legend, item.ol);
-      if (typeof transcriptTriageBar === "function" || typeof speakerRoleAssignmentPanel === "function") {
+      if (!isMeeting && (typeof transcriptTriageBar === "function" || typeof speakerRoleAssignmentPanel === "function")) {
         const tools = el("details", null, "hc-details transcript-review-tools", el("summary", "要確認箇所・話者の確認"));
         const toolsBody = el("div");
         tools.append(toolsBody);
@@ -200,19 +275,42 @@ function visitTranscript(visit, patient) {
             const btn = item.rows.get(n)?.querySelector(".transcript-play");
             if (seg && btn) listen(item, seg, btn);
           };
-          const [marksRes] = await Promise.all([
+          const [marksRes, confirmedEntries] = await Promise.all([
             api("hc/transcript-marks", params({audio: row.audio_id, version: row.version})).catch(() => null),
+            Promise.all(item.items.map(async seg => {
+              if (seg.confirmed_text != null || seg.correction_version != null || seg.latest_correction_version != null) {
+                return [seg.n, {
+                  raw_text: seg.raw_text ?? seg.text ?? "",
+                  confirmed_text: seg.confirmed_text ?? seg.text ?? "",
+                  active_corrections: Array.isArray(seg.active_corrections) ? seg.active_corrections : [],
+                  inaudible_spans: Array.isArray(seg.inaudible_spans) ? seg.inaudible_spans : [],
+                  needs_check_spans: Array.isArray(seg.needs_check_spans) ? seg.needs_check_spans : [],
+                  correction_version: seg.correction_version ?? seg.latest_correction_version ?? 0,
+                  latest_correction_version: seg.latest_correction_version ?? seg.correction_version ?? 0,
+                  is_corrected: Boolean(seg.is_corrected ?? (seg.confirmed_text != null && seg.confirmed_text !== seg.text)),
+                }];
+              }
+              const view = await api("hc/transcript-segment-confirmed", params({
+                audio: row.audio_id, version: row.version, segment: seg.n,
+              })).catch(() => null);
+              return view ? [seg.n, view] : null;
+            })),
           ]);
           if (!item.current() || !tools.isConnected) return;
+          const corrections = {};
+          for (const entry of confirmedEntries || []) {
+            if (entry) corrections[entry[0]] = entry[1];
+          }
           if (typeof transcriptTriageBar === "function") {
             nodes.push(transcriptTriageBar({
-              visit,
+              visit: target,
               patient,
               audioId: row.audio_id,
               version: row.version,
               segments: item.items,
               speakerData: item.speakerPage || null,
               marks: marksRes?.marks || [],
+              corrections,
               hasGap: row.has_gap,
               hasMorePages: item.next != null,
               playable: row.playable,
@@ -237,7 +335,7 @@ function visitTranscript(visit, patient) {
           }
           if (typeof speakerRoleAssignmentPanel === "function") {
             nodes.push(speakerRoleAssignmentPanel({
-              visit,
+              visit: target,
               patient,
               audioId: row.audio_id,
               version: row.version,
@@ -280,7 +378,7 @@ function visitTranscript(visit, patient) {
     } catch (error) {return failed(error);}
     if (!current()) return false;
     if (!Array.isArray(page?.items)) return failed();
-    if (typeof fetchPageSpeakers === "function" && item.row.diarization_state && item.row.diarization_state !== "none") {
+    if (!isMeeting && typeof fetchPageSpeakers === "function" && item.row.diarization_state && item.row.diarization_state !== "none") {
       item.speakerPage = await fetchPageSpeakers(
         params({audio: item.row.audio_id, version: item.row.version, after: pageAfter, limit: 100}),
         {signal: item.signal},
@@ -302,9 +400,9 @@ function visitTranscript(visit, patient) {
   }
 
   async function transcriptMarks(row) {
-    if (typeof visitTranscriptMarks !== "function") return {};
+    if (isMeeting || typeof visitTranscriptMarks !== "function") return {};
     try {
-      const marks = await visitTranscriptMarks({patient: visit.patient_id, visit: visit.visit_id, audio: row.audio_id,
+      const marks = await visitTranscriptMarks({patient: patientId, visit: targetId, audio: row.audio_id,
         version: row.version});
       return marks && typeof marks === "object" ? marks : {};
     } catch {
@@ -328,7 +426,10 @@ function visitTranscript(visit, patient) {
       });
       if (badge) li.append(badge);
     }
-    li.append(transcriptText(segment.text, ranges));
+    const shownText = segment.is_corrected && typeof segment.confirmed_text === "string"
+      ? segment.confirmed_text
+      : segment.text;
+    li.append(transcriptText(shownText, ranges));
     if (item.row.playable) {
       const play = el("button", `${transcriptTime(segment.start_sample)} から聞く`, "text-button transcript-play", {type: "button"});
       play.onclick = () => listen(item, segment, play);
@@ -400,16 +501,17 @@ function visitTranscript(visit, patient) {
     const disposeGuard = typeof guardPlaybackLifecycle === "function"
       ? guardPlaybackLifecycle(box, {
         onStop: () => transcriptPlayer.stop(),
-        patientId: visit.patient_id,
-        visitId: visit.visit_id,
+        patientId,
+        visitId: isMeeting ? null : targetId,
         observeMutations: false,
       })
       : null;
-    Object.assign(transcriptPlayer, {context, abort: controller, owner: play, check, lastPlay: {item, segment, play}, onStop: () => {
-      disposeGuard?.();
-      release();
-      if (play.isConnected) play.textContent = label;
-    }});
+    Object.assign(transcriptPlayer, {context, abort: controller, owner: play, check, entries: [], nextAt: 0,
+      lastPlay: {item, segment, play}, onStop: () => {
+        disposeGuard?.();
+        release();
+        if (play.isConnected) play.textContent = label;
+      }});
     if (!check()) return;
     audioWatch(check, true);
     transcriptPlayer.watch = setInterval(check, 1000);
@@ -421,27 +523,40 @@ function visitTranscript(visit, patient) {
     try {
       await audioWithin(Promise.resolve(context.resume?.()));
       if (!check()) return;
-      let at = 0, pending = fetchClip(0);
+      let pending = fetchClip(0);
       for (;;) {
         const clip = await pending;
         if (!check()) return;
         const samples = transcriptSamples(clip.pcm);
         const buffer = context.createBuffer(1, samples.length, clip.sample_rate);
         buffer.getChannelData(0).set(samples);
+        const currentRate = transcriptPlayer.rate > 0 ? transcriptPlayer.rate : 1;
         const source = context.createBufferSource();
         source.buffer = buffer;
-        if (source.playbackRate && transcriptPlayer.rate !== 1) source.playbackRate.value = transcriptPlayer.rate;
+        if (source.playbackRate && currentRate !== 1) source.playbackRate.value = currentRate;
         source.connect(context.destination);
-        at = Math.max(at, context.currentTime);
-        source.start(at);
-        at += buffer.duration;
+        const startAt = Math.max(transcriptPlayer.nextAt, context.currentTime || 0);
+        const effDuration = buffer.duration / currentRate;
+        source.start(startAt);
+        const endAt = startAt + effDuration;
+        transcriptPlayer.nextAt = endAt;
+        transcriptPlayer.entries.push({
+          source, buffer, startTime: startAt, endTime: endAt,
+          lastRateAt: startAt, consumedBuffer: 0, rate: currentRate,
+        });
         transcriptPlayer.sources.push(source);
         if (clip.next_offset == null) {
           source.onended = () => {if (turn === transcriptPlayer.turn) transcriptPlayer.stop();};
           return;
         }
         // The next 10 seconds are asked for shortly before these end, so at most two are held at once.
-        await transcriptWait((at - context.currentTime - 2) * 1000);
+        for (;;) {
+          const waitMs = (transcriptPlayer.nextAt - (context.currentTime || 0) - 2) * 1000;
+          if (waitMs <= 0) break;
+          const reason = await transcriptWaitCancelable(waitMs, turn);
+          if (!check()) return;
+          if (reason !== "rate_changed") break;
+        }
         if (!check()) return;
         pending = fetchClip(clip.next_offset);
       }
@@ -459,7 +574,7 @@ function visitTranscript(visit, patient) {
   async function retry(row, button) {
     button.disabled = true;
     try {
-      await hcPost("audio.transcribe", {visit: visit.visit_id, audio: row.audio_id, expected_version: row.version}, {quiet: true});
+      await hcPost("audio.transcribe", {...targetParam, audio: row.audio_id, expected_version: row.version}, {quiet: true});
       say(row.state === "unprocessed" ? "文字にする順番待ちに入れました。" : "もう一度文字にする順番待ちに入れました。");
     } catch (error) {
       say(error.message);
@@ -531,8 +646,8 @@ function visitTranscript(visit, patient) {
 
   // A run owns one list even when it is empty or still loading. Ordinary
   // statement links must continue to find only lists visible on screen.
-  function forDraft(patientId, visitId) {
-    if (visitId !== visit.visit_id || patientId !== visit.patient_id || !box.isConnected) return null;
+  function forDraft(pid, vid) {
+    if (isMeeting || vid !== targetId || pid !== patientId || !box.isConnected) return null;
     const first = loaded;
     if (!first) reload();
     else first.then(rows => {
@@ -542,19 +657,34 @@ function visitTranscript(visit, patient) {
   }
   const handle = {box, open, forDraft};
   box.visitTranscript = handle;
-  audioObserve(transcriptBoxes, {box, visitId: visit.visit_id, reload, api: handle, cancel() {
-    ++opening;
-    reads.cancel();
-    loaded = null;
-  }});
+  audioObserve(transcriptBoxes, {box, visitId: isMeeting ? null : targetId, meetingId: isMeeting ? targetId : null,
+    reload, api: handle, cancel() {
+      ++opening;
+      reads.cancel();
+      loaded = null;
+    }});
   reload();
   return handle;
+}
+
+function visitTranscript(visit, patient) {
+  return createTranscript(visit, patient, false);
+}
+
+function meetingTranscript(meeting, patient) {
+  return createTranscript(meeting, patient, true);
 }
 
 // The recording controls and the statements of one visit, as one block; the visit run borrows it while it is open.
 function visitVoice(visit, patient) {
   const node = el("div", null, "visit-voice", visitRecorder(visit, patient), visitTranscript(visit, patient).box);
   node.dataset.visit = String(visit.visit_id);
+  return node;
+}
+
+function meetingVoice(meeting, patient) {
+  const node = el("div", null, "visit-voice meeting-voice", meetingRecorder(meeting, patient), meetingTranscript(meeting, patient).box);
+  node.dataset.meeting = String(meeting.meeting_id);
   return node;
 }
 // The run shows the block already open for this visit near its top, and puts it back where it was when it closes,

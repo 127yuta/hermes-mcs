@@ -1437,7 +1437,12 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
       if (mountedKey === key && body.childNodes.length) return;
       mountedKey = key;
       const meta = Object.fromEntries(todayRows.map(v => [v.visit_id, {patient_id: v.patient_id, name: v.patient_name || ""}]));
-      body.replaceChildren(visitAudioReviewResumeCard({
+      const openManager = el("div", null, "schedule-buttons",
+        el("button", "録音管理を開く", "button", {
+          type: "button",
+          onclick: () => setScreen("office", {section: "recordings"}),
+        }));
+      body.replaceChildren(openManager, visitAudioReviewResumeCard({
         visitIds: ids,
         staffId: hc.actor,
         visitMeta: meta,
