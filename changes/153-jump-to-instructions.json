@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "処方の確認から、選んだ調剤方法や追加指示を直接開けるように変更",
+  "summary": "処方の登録や訂正を確定する前に、混合の比率、調剤グループの名前、包外の理由や追加指示を選んで、入力中の処方に戻れます。",
+  "upgrade": "画面を更新してから使えます。",
+  "details": [
+    "指示が7件以上あるときは一覧で選びます。戻るだけでは登録されません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_prep.js"
+  ]
+}

@@ -1786,14 +1786,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
         controls.push(el("div", null, "rx-instruction-comparison-review",
           el("h3", "追加指示の比較"), grid.instructionComparisonList(checked.instruction_comparison)));
       }
-      let editTarget = null;
+      let editTarget = null, openDetail = null;
       const jumps = el("div", null, "rx-review-jumps", {role: "group", "aria-label": "該当欄を直す"});
-      const addJump = (label, target) => {
+      const addJump = (label, target, open = null) => {
         if (!target) return;
         const jump = el("button", label, "text-button rx-review-jump", {
           type: "button",
           onclick: () => {
             editTarget = target;
+            openDetail = open;
             jump.closest("dialog")?.close();
           },
         });
@@ -1807,18 +1808,48 @@ function rxForm(patientId, record, onSaved, options = {}) {
         addJump(`開始日未入力（${missingStartRps.length}剤）を直す`, missingStartRps[0].inputs.started_on);
       }
       if (!institution.value.trim()) addJump("医療機関（未入力）を直す", institution);
+      // Use the same numbered targets as validation. A correction opens the saved
+      // instruction only after leaving the confirmation dialog and checking its owner.
+      const corrections = [];
+      const addDetail = (label, target, part) => {
+        if (target) corrections.push({label, target, open: () => part ? target.openProblem(part) : target.click()});
+      };
+      for (const {group_no: n} of input.prep_groups || []) {
+        addDetail(`調剤グループ${n}`, grid.prepTarget("prep_groups", n), "label");
+      }
+      for (const {mix_no: n} of input.mixes || []) {
+        addDetail(`混合${n}`, grid.prepTarget("mixes", n), "ratio_text");
+      }
+      grid.instructions?.forEach((_, i) => addDetail(`追加指示${i + 1}`, grid.instructionTarget(i + 1)));
       const exceptionRows = [];
-      for (const row of rows) {
+      for (const [i, row] of rows.entries()) {
+        const pos = i + 1;
+        if (row.line.pack_exclusion) addDetail(row.drugLabel + "の包外", grid.prepTarget("exclusions", pos), "pack_exclusion");
         const rp = grid.rpOf(row);
-        const pos = rows.indexOf(row) + 1;
         const flagged = Boolean(
-          row.line.pack_exclusion || row.line.mix_no || row.copiedComment ||
+          row.copiedComment ||
           checked.unverified_products?.includes(pos) ||
           rp.periodWarning.textContent || rp.hasSpacing() ||
           checked.marks?.lines?.some(m => m.position === pos),
         );
         if (flagged) exceptionRows.push(row);
       }
+      const addChoices = (items, noun, action) => {
+        const select = el("select", null, "rx-review-jump-select", {"aria-label": `直す${noun}を選ぶ`});
+        items.forEach(({label}, i) => select.append(el("option", label, "", {value: String(i)})));
+        const go = el("button", action, "text-button rx-review-jump", {
+          type: "button", onclick: () => {
+            const picked = items[Number(select.value)];
+            if (!picked) return;
+            editTarget = picked.target;
+            openDetail = picked.open;
+            go.closest("dialog")?.close();
+          },
+        });
+        jumps.append(select, go);
+      };
+      if (corrections.length > 6) addChoices(corrections, "指示", "選んだ指示を直す");
+      else for (const {label, target, open} of corrections) addJump(label + "を直す", target, open);
       if (exceptionRows.length) {
         for (const row of exceptionRows.slice(0, 3)) {
           addJump(`注意・変更 ${row.drugLabel}（${row.inputs.drug_name.value.trim()}）を直す`, row.inputs.drug_name);
@@ -1827,9 +1858,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
           addJump(`例外・注意ほか${exceptionRows.length - 3}件を直す`, exceptionRows[3].inputs.drug_name);
         }
       }
-      if (grid.instructions?.length) {
-        addJump(`追加指示（${grid.instructions.length}件）を直す`, grid.instructionPanel?.querySelector(".rx-ix-add") || rows[0]?.inputs.drug_name);
-      }
       if (rows.length <= 6) {
         for (const row of rows) {
           if (exceptionRows.slice(0, 3).includes(row)) continue;
@@ -1837,21 +1865,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
           addJump(`${row.drugLabel}（${drugText}）を直す`, row.inputs.drug_name);
         }
       } else {
-        const selectDrug = el("select", null, "rx-review-jump-select", {"aria-label": "直す薬品を選ぶ"});
-        rows.forEach((row, idx) => {
-          selectDrug.append(el("option", `${row.drugLabel}　${row.inputs.drug_name.value.trim()}`, "", {value: String(idx)}));
-        });
-        const goSelected = el("button", "選んだ薬を直す", "text-button rx-review-jump", {
-          type: "button",
-          onclick: () => {
-            const picked = rows[Number(selectDrug.value)];
-            if (picked) {
-              editTarget = picked.inputs.drug_name;
-              goSelected.closest("dialog")?.close();
-            }
-          },
-        });
-        jumps.append(selectDrug, goSelected);
+        addChoices(rows.map(row => ({label: row.drugLabel + "　" + row.inputs.drug_name.value.trim(),
+          target: row.inputs.drug_name})), "薬品", "選んだ薬を直す");
       }
       if (jumps.children.length) controls.push(jumps);
       const sample = !current && counter?.review();
@@ -1877,9 +1892,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
         if (choice) message.textContent = patientUnchanged ? "入力内容か操作者が変わりました。もう一度確かめてください。" :
           "患者情報が変わりました。もう一度確かめてください。";
         if (form.isConnected) {
-          if (!choice && editTarget && form.contains(editTarget) && !editTarget.disabled) {
+          if (!choice && unchanged && patientUnchanged && editTarget && form.contains(editTarget) && !editTarget.disabled) {
             revealEditorField(editTarget);
-            focusField(editTarget, {preventScroll: true});
+            openDetail?.();
+            const field = grid.prepInput || grid.instructionInput || editTarget;
+            focusField(field, {preventScroll: true});
+            field.scrollIntoView?.({block: "nearest", inline: "nearest"});
           } else if (!choice && unchanged && patientUnchanged && form.contains(returnTo) && reachable(returnTo)) {
             focusField(returnTo, {preventScroll: true});
           } else save.focus();

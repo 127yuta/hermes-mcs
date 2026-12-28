@@ -54,6 +54,62 @@ async function checkPaperRowIdentity() {
   }
 }
 
+async function checkReviewTargets() {
+  for (const destination of ["調剤グループ1", "混合1", "追加指示2", "包外", "一覧", "切替"]) {
+    const h = rxWorkspaceHarness({pharmacist: true});
+    try {
+      const instructions = [1, 2].map(number => ({kind: "processing", status: "confirmed",
+        origin: {kind: "manual"}, targets: [{scope: "line", number}],
+        value: {method: "crush", confirmation: {status: "unconfirmed"}}}));
+      const record = rxPreviousRecord({instructions});
+      if (destination === "包外") {
+        Object.assign(record.lines[1], {pack_exclusion: "other", pack_exclusion_note: "合成理由"});
+        record.prep_groups[0].positions = [1];
+      }
+      if (destination === "一覧") for (let i = 0; i < 3; i++) {
+        record.instructions.push({kind: "schedule", status: "unknown", origin: {kind: "manual"},
+          targets: [{scope: "line", number: i + 1}]});
+      }
+      const form = h.run("rxForm")(1, record, () => assert.fail("edit only"));
+      document.body.append(form);
+      await settle();
+      const grid = form.grid, note = form.querySelector('[name="note"]');
+      h.type(form, "確認前の入力", note);
+      const before = JSON.stringify(grid.collect());
+      h.review(options => {
+        const jumps = options.controls.find(c => c?.className === "rx-review-jumps");
+        assert.ok(jumps);
+        if (destination === "一覧") {
+          const select = jumps.querySelectorAll("select").find(node => node.getAttribute("aria-label") === "直す指示を選ぶ");
+          select.value = select.querySelectorAll("option").find(option => option.textContent === "追加指示2").value;
+          button(jumps, "選んだ指示を直す").click();
+        } else if (destination === "包外") {
+          jumps.querySelectorAll("button").find(node => node.textContent.endsWith("の包外を直す")).click();
+        } else button(jumps, (destination === "切替" ? "混合1" : destination) + "を直す").click();
+        if (destination === "切替") h.model.actor = 2;
+        return null;
+      });
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.ok(h.reviews.length, destination);
+      if (destination === "切替") {
+        assert.ok(!grid.instructionInput && !grid.prepInput);
+      } else if (destination === "追加指示2" || destination === "一覧") {
+        assert.ok(grid.instructionInput && document.activeElement === grid.instructionInput);
+        const members = form.querySelector(".rx-instruction-editor").querySelector(".rx-prep-members");
+        assert.deepEqual(members.querySelectorAll("input").map(node => node.checked), [false, true, false, false]);
+      } else {
+        assert.ok(grid.prepInput && document.activeElement === grid.prepInput);
+        assert.equal(grid.prepInput.value, {"混合1": "1:1", "調剤グループ1": "包A", "包外": "other"}[destination]);
+      }
+      assert.equal(note.value, "確認前の入力");
+      assert.equal(JSON.stringify(grid.collect()), before);
+      assert.equal(h.created().length + h.updated().length, 0);
+      form.remove();
+    } finally {h.restore();}
+  }
+}
+
 async function checkPrescriptionReviewConsistency() {
   const h = rxWorkspaceHarness();
   try {
@@ -810,6 +866,7 @@ async function checkPrescriptionConfirmationAccess() {
 
 module.exports = [
   whenPharmacy(direct(checkPaperRowIdentity)),
+  whenPharmacy(direct(checkReviewTargets)),
   whenPharmacy(collected("服用期間の確定に届く条件と理由", checkPrescriptionConfirmationAccess)),
   whenPharmacy(collected("処方の入力・確認・保存の一致", checkPrescriptionReviewConsistency)),
   whenPharmacy(collected("同じ剤に薬品を追加・単位とキーボード操作", checkPrescriptionAddDrugKeys)),

@@ -79,8 +79,8 @@ function rxPrepEditor(grid, unmark) {
       entry(changed ? null : mixes + "." + ++number,
         ["混合" + mix.mix_no, changed ? "解除の確認が必要です" : mix.ratio_text, mix.note].filter(Boolean).join("　"), "mix", row, mix);
     }
-    for (const row of rows) if (row.line.pack_exclusion) {
-      entry(null, [row.drugLabel, "包外", RX_PACK_EXCLUSIONS[row.line.pack_exclusion], row.line.pack_exclusion_note].filter(Boolean).join("　"),
+    for (const [index, row] of rows.entries()) if (row.line.pack_exclusion) {
+      entry("exclusions." + (index + 1), [row.drugLabel, "包外", RX_PACK_EXCLUSIONS[row.line.pack_exclusion], row.line.pack_exclusion_note].filter(Boolean).join("　"),
         "exclude", row, row.line);
     }
     grid.legend.replaceChildren(...(buttons.length ? [el("span", "調剤の指示", "rx-legend-title"), ...buttons] : []));
@@ -234,6 +234,7 @@ function rxPrepEditor(grid, unmark) {
   grid.cancelInstruction = null;
   let hadSavedInstructions = false;
   const itemButtons = new Map();
+  grid.instructionTarget = number => itemButtons.get(number);
   const flaggedTargets = new Set();
 
   const namedRows = named;
