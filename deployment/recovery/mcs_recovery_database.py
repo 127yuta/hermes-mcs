@@ -373,11 +373,13 @@ def _database_tenant(db, kind):
     try:
         rows = db.execute(f"SELECT {projection} AND typeof(created_at) IN ('integer','real') "
                           f"AND created_at>0 {source} LIMIT 2", (key,)).fetchall()
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as error:
         # On an earlier schema, absence of the mark still needs proof.
+        if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_ERROR:
+            raise
         if db.execute(f"SELECT 1 {source} LIMIT 1", (key,)).fetchone() is None:
             return None
-        raise
+        raise ValueError("restore_tenant_unverified") from None
     if not rows:
         return None
     if len(rows) != 1 or rows[0][1] != 1 or not isinstance(rows[0][0], str):
@@ -394,7 +396,7 @@ def _verify_restore_tenant(db, kind):
     try:
         if _read_tenant() == _database_tenant(db, kind):
             return
-    except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
+    except (OSError, ValueError, TypeError, RecursionError):
         pass
     raise OSError("restore_tenant_unverified")
 
@@ -712,7 +714,9 @@ def _restore_db(backup_path, on_hold=None):
         for path, mode in ((mcs_recovery_core.LEDGER, "?mode=ro"), (backup_path, "?mode=ro&immutable=1")):
             with closing(sqlite3.connect(Path(path).resolve().as_uri() + mode, uri=True, timeout=1)) as db:
                 _verify_restore_tenant(db, "ledger")
-    except (OSError, sqlite3.Error):
+    except sqlite3.Error:
+        return "restore_database_unverifiable"
+    except OSError:
         return "restore_tenant_unverified"
     if live == back:
         # already at backup schema — but a crash between the marker's
