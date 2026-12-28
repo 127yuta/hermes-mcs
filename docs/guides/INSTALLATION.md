@@ -22,7 +22,7 @@ CodexやClaude Codeで新規導入・更新するときは、実行前に[機能
 
 ### 薬局と台帳の初回登録
 
-**MCSを導入するMac 1台に登録できるのは、1つの薬局（1事業所）だけです。** 通常の保存先 `~/.mcs` を使います。登録後は事業所、業態、薬局共有のMCSアカウントを変更できません。同じ薬局の職員は交代できます。
+**1台のMacに登録できるのは1テナントです。現在のテナント種別は「薬局」のみです。** このMacを使う1事業所を登録します。通常の保存先は `~/.mcs` です。登録後はテナント種別・事業所・共有MCSアカウントを変更できません。同じ事業所の職員は交代できます。
 
 `mcs setup`（`mcs setup init`）で薬局を登録する条件は、導入の状況によって異なります。
 
@@ -44,7 +44,7 @@ MCS台帳に収集記録がある場合、MCSから直接取得した本人ID（
 
 台帳をほかの処理が使用中で、1秒待っても使えなければ登録を中止します。更新や復元が保留中の場合も登録できません。設定ファイルを保存する前にパスワードや辞書の準備が済んでいる場合があります。処理の終了と保存状況を確かめてから、同じIDで再開してください。
 
-台帳の所属を示す印には自動生成した薬局の識別子と業態だけを記録します。ログイン情報や医療情報は含みません。
+台帳の所属を示す印には自動生成したテナントの識別子とテナント種別だけを記録します。ログイン情報や医療情報は含みません。
 
 登録後は、閲覧用のスナップショットが再公開され、[新しいバックアップ](BACKUP.md#local)が作成されたことを確認してください。登録前の写しは、このMacの運用台帳として復元できません。
 
@@ -230,7 +230,7 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 | Xcode Command Line Tools | `xcode-select --install`（git と Homebrew が必要とする） |
 | Homebrew | 両形態で、`brew` が使えること（`--no-brew` を使う場合を除く） |
 | Python | `install.sh` は両形態でPython 3.14系（`<3.15`）の実行環境を用意する。Hermesはhermes-agentのvenv、独立モードはMCS専用venvを使う。`--no-brew`では必要なPythonを別途準備する。通常の実行・診断はPython ≥3.14が必要。更新前のPython 3.10互換は移行用の限定経路であり、通常動作の対応下限ではない |
-| SQLite | 定期ジョブ・復旧 watchdog を実際に動かす Python がリンクする SQLite が WAL-reset 修正済みであること: 3.51.3 以降、または 3.50 系は 3.50.7 以降・3.44 系は 3.44.6 以降。その Python の `sqlite3.sqlite_version` で判定する。`sqlite3` コマンドのバージョンは使わない。macOS 標準 `/usr/bin/python3` の SQLite（3.51.0 など）は対象外。installer は Python 3.14 が複数見つかると、この条件を満たすものを優先する。どれも満たさない場合は `brew install python@3.14`（導入済みなら `brew upgrade python@3.14 sqlite`）で用意する。復旧 watchdog に別の独立 Python を使う場合は `--recovery-python` で指定する。`--no-recovery` は復旧 watchdog を省くだけで、定期ジョブの条件は変わらない。影響を受けるバージョンか、バージョンが不明の場合は `services`・`update`・installer stage 6 が変更前に停止する |
+| SQLite | 定期ジョブと復旧監視に使う各Pythonで、WAL-reset問題を修正したSQLiteが必要です。対象は3.51.3以降、3.50系では3.50.7以降、3.44系では3.44.6以降です。各Pythonの `sqlite3.sqlite_version` で確認してください。`sqlite3` コマンドのバージョンでは判断できません。macOS標準の `/usr/bin/python3` が使うSQLiteが3.51.0なら対象外です。事前確認（`--preflight`）では、既存の実行環境を使う場合はその環境のSQLiteを調べます。新たに実行環境を作る場合は、候補のPython 3.14のうち条件を満たすものを優先します。段階1でPythonを追加した場合の確認は段階2の開始時です。`--no-recovery` で復旧監視を省いても、定期ジョブの要件は変わりません。復旧監視に別の独立したPythonを使う場合は `--recovery-python` で指定してください。要件を満たさないかバージョンを確認できない場合は、[§7の対処方法](#7-トラブルシューティング)を参照してください。 |
 | Google Chrome | MCS にログインしたプロファイルで CDP ポート `:9333` を使う |
 | ネットワーク | 導入時の取得元（下の段落）へ接続できること。MCS（www.medical-care.net）へはプロキシを通さずに接続できること。MCSとの通信はプロキシの設定を使わない |
 | ディスク | `--preflight`の導入前閾値は基本6 GBに、選択されたモデルの容量を加えた値（[モデルごとの必要容量](#model-capacity)）。`--no-llm`または必要なモデルファイルがすべて既存なら6 GB。閾値は長期運用の必要容量ではなく、DB・添付・ログ・バックアップは利用量に応じた余裕が必要 |
@@ -299,7 +299,7 @@ git clone --branch v1.5.3 https://github.com/127yuta/machisoi.git hermes-mcs &&
 |---|---|
 | `--preflight`（別名 `--check-only`） | 前提条件を読取り専用で確認し `正常`/`注意`/`要対処` を表示。要対処には `対処:` 行で直し方が付く。要対処が1つでもあれば exit 1。何も書き込まない |
 | `--dry-run` | preflight に加えて、各ステージが何を作成・変更するか（`[新規]`/`[既存]`）を表示。何も書き込まない。要対処があれば exit 1 |
-| `--defer-setup` | [Path Bの新規導入](#b-1-導入設定)で今回だけ初期設定を後回しにする。質問票が示す事前確認と導入の両方に付く。常駐処理の登録を省く指定は別の `--no-services`。Path A、初期設定の保存後、更新時には使えない |
+| `--defer-setup` | [Path Bの新規導入](#b-1-導入設定)で今回だけ初期設定を後回しにする。質問票が示す事前確認と導入の両方に付く。ソフトの準備後は `mcs setup survey install` で初期設定の手順だけを確認できる。常駐処理の登録を省く指定は別の `--no-services`。Path A、初期設定の保存後、更新時には使えない |
 | `--mode hermes\|standalone` | 実行方式。省略時は既存 `config.json` の `runtime_mode` を引き継ぐ。初回の対話実行と、初期設定（`mcs setup`）を終える前の対話での再実行では、保存済みの方式があっても尋ねる（Enter=standalone）。Hermes連携を続ける場合は `--mode hermes` を付けるか「2」を選ぶ。設定のない初回の非対話実行は standalone。既存データだけがある場合は安全側に hermes を保持。standalone では位置引数 `HERMES_HOME` は指定不可（[STANDALONE.md](STANDALONE.md)） |
 | `--recovery-python PATH` | 復旧 watchdog（stage 6）を実行する既存の独立 Python の絶対パス。何かを書き込む前に Python ≥3.14 と SQLite の WAL-reset 修正を検証し、更新されるチェックアウト内の実行ファイルは拒否する。私有 `config.json` の `recovery_python` に保存される（後から `mcs_setup.py init --yes --recovery-python <絶対パス>` でも変更可）。未指定時は `/opt/homebrew/bin/python3.14`・`/usr/local/bin/python3.14`・`/usr/bin/python3.14` の順で最初に実行できるもの。代替 Python の自動選択・導入はしない |
 | `--force-repo` | 別の checkout から導入済みの環境（plugin symlink・`~/.mcs-recovery/repo_path`・services）を、この checkout に切り替えることを許可する（§A-7） |
@@ -408,6 +408,8 @@ macOS 標準の `/usr/bin/python3` は3.9系で古い）
 
 質問票を使った場合は、本人がターミナルで案内されたコマンドを実行します。`mcs setup init --sections team,ocr` は `3` で `2,7` を選ぶ場合と同じです。参加メンバーの取得は未設定ならオンです。新規導入でオフを選んだ場合は、この例に `--set care_team_metadata=false` が加わり、取得の質問は繰り返しません。保存前の一覧で「参加メンバーの職種の取得」がオフであることを確かめ、初回ログイン前に保存して反映を確認してください。
 
+新規導入の質問票では「医薬品辞書の導入」の既定が「オンにする（初期設定で確認）」です。同梱の医薬品マスターからこのMacで辞書を作り、投稿の薬剤名と照合します。質問票で回答しただけでは照合は始まりません。初期設定で本人が利用条件と採用方針を確認し、照合を承認して保存した場合だけ有効になります。オフを選ぶと辞書は作りません。更新時は未設定の場合も含めて現在の設定を維持します。
+
 基本設定だけなら `--sections basic` を指定します。保存前に本人が内容を確認するため、`--yes` は併用できません。
 
 `3` や `--sections` で選ぶのは質問の範囲です。選択だけで機能の利用や外部送信、課金は始まりません。ログインIDの初回設定では、基本設定とMCSのパスワードも尋ねます。設定済みのパスワードや、選ばなかった外部通知の接続、外部AIのキー、医薬品辞書、状態監視・遠隔支援（CSDC）の案内は変更しません。保存前には既存の通知先や外部送信の条件も表示します。
@@ -456,7 +458,7 @@ macOS 標準の `/usr/bin/python3` は3.9系で古い）
 <a id="noninteractive-first-login"></a>
 **初回の登録で対話を省く場合**
 
-新たにMCSのログインIDを決められるのは初回だけです。新規導入では `--yes` でも[薬局と台帳の登録](#薬局と台帳の初回登録)が始まります。保存後に別の薬局やアカウントに変更できません。氏名やログインID、パスワード、トークンをチャットに書かないでください。
+新たにMCSのログインIDを決められるのは初回だけです。新規導入では `--yes` でも[薬局と台帳の登録](#薬局と台帳の初回登録)が始まります。登録後はテナント種別・事業所・共有MCSアカウントを変更できません。氏名やログインID、パスワード、トークンをチャットに書かないでください。
 
 `--yes` は入力したIDを聞き直しません。次の例では、本人のターミナルでログインIDを2回、続けてパスワードを非表示で入力します。IDが一致しない場合や入力が空欄の場合は、保存に進みません。値をコマンドに直接書くと履歴に残ります。**丸括弧を含めて全体を実行**してください。入力した値は括弧内でのみ使います。
 
@@ -724,7 +726,7 @@ Hermesが導入済みでも`runtime_mode=standalone`を明示すれば独立モ�
 ./install.sh --mode standalone
 ```
 
-- 質問票を使った場合は、本人が初回ログイン前に `mcs setup init --sections` で始まる行を実行し、内容を確認して保存します。コマンドを控えていなければ `~/.local/bin/mcs setup survey install` で質問票を開き直せます。ソフトの再導入は不要です。
+- 質問票を使った場合は、本人が初回ログイン前に `mcs setup init --sections` で始まる行を実行し、内容を確認して保存します。`--defer-setup` でソフトの準備を終え、初期設定のコマンドが手元にないときは `~/.local/bin/mcs setup survey install` を実行してください。保存済みの導入方法を引き継ぎ、初期設定だけを案内します。ソフトの再導入は不要です。
 - 通常の新規導入で初期設定を始めるか聞かれたら、`1` で続けるか、`2` で後回しにします。後から始める場合は `~/.local/bin/mcs setup` を使います。[設定の進め方](#setup-wizard)で `1` を選ぶと、初回のログインまで続けて進めます。
 
 設定を保存した後、ログインだけなら `~/.local/bin/mcs setup browser`、固定URLや管理者の登録も行う場合は `~/.local/bin/mcs setup accounts` で続けます。
@@ -942,7 +944,8 @@ Hermes cronは定期8件を実行します。`backup.enabled=true` の場合は�
 | llama-server が見つかりません | llama.cpp 未導入 | `brew install llama.cpp`、または `--no-llm` |
 | プラグインの有効化に失敗しました | hermes CLI・profile 設定の問題 | hermes の設定を直すか profile の `config.yaml` の `plugins.enabled` に `mcs-discord-commands` を追加して再実行 |
 | `常駐サービスの登録に問題があります` | stage 5 の `mcs_setup.py services` が失敗 | 直前の services の出力を確認、`~/.local/bin/mcs setup check` の blocker を直して再実行 |
-| `復旧サービスのテンプレートに問題があります: Python の安全条件を満たさないか、確認できません`／`復旧用 Python の安全性が確認できないか、稼働設定と一致しません` | 復旧 watchdog 用 Python（既定は上記の `python3.14` 候補）が Python <3.14、または SQLite の WAL-reset 修正が無い・版不明。導入済みジョブと選択が異なる場合も停止 | `brew install python@3.14`（導入済みなら `brew upgrade python@3.14 sqlite`）を実行し、同じ引数で再実行する。Homebrew がない場合は先に導入する。直らない場合は `--recovery-python "$(brew --prefix)/opt/python@3.14/bin/python3.14"` を付ける。`--no-recovery` は stage 6 を省くだけなので、実行環境の SQLite が古い場合は stage 5 で止まる。既存ジョブとの不一致は `mcs_setup.py init --yes --recovery-python <絶対パス>` で希望を保存し、復旧ジョブが実行中でない時に `mcs_setup.py services` で修復 |
+| `まちそいで使うPythonのSQLiteがデータ保存の安全条件を満たすか確認できません` | 既存の実行環境や導入に使うPythonのSQLiteが§1の要件を満たしていないか、版を確認できません。復旧監視を省く場合も対象です。 | 既存の実行環境は削除しないでください。Homebrewなら `brew install python@3.14`（導入済みなら `brew upgrade python@3.14 sqlite`）で準備し、同じ引数で `--preflight` をやり直してください。 |
+| `復旧サービスのテンプレートに問題があります: Python の安全条件を満たさないか、確認できません`／`復旧用 Python の安全性が確認できないか、稼働設定と一致しません` | 復旧用Pythonが3.14未満、SQLiteが§1の要件を満たさない、版が不明、または導入済みの復旧監視と設定が一致しない場合です。 | 独立したPythonを準備します。Homebrewを使う場合は必要に応じて `--recovery-python "$(brew --prefix)/opt/python@3.14/bin/python3.14"` で指定して事前確認をやり直してください。導入済みの復旧監視と一致しない場合は[復旧用Pythonの修復手順](UPGRADE_AGENT.md#recovery-python-repair)に従います。導入済みのMCS単独では `--no-recovery` を指定しても、不一致のまま再導入を伴う更新を適用できません。 |
 | `<パス> が PATH にありません` | シェルから `mcs`（Hermes 連携では `hermes` も）を名前だけでは実行できない | シェルの profile で `~/.local/bin` を PATH に追加する。追加するまでは、`mcs …` と表示されたコマンドを `~/.local/bin/mcs …` と入力する（定期ジョブは独自の PATH を使うので影響しない） |
 | `AI サーバーの起動設定を更新しましたが、稼働中の処理は保持しました` | plist 更新時にサーバが応答中だった | 処理が空いた時に表示された `launchctl bootout ...; launchctl bootstrap ...` を実行 |
 | `Hermes 管理の <パス> は未起動で、ポート8080の応答もありません` | hermes 管理の LLM agent が止まっている | 表示された `launchctl bootstrap ...` を実行 |
