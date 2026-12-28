@@ -228,6 +228,74 @@ const checkPrevisitUnconfirmedIsNotZero = () => withCheck(async ({show, answers}
   assert.match(text, /未解消のシグナル\s*有無は未確認です。[\s\S]*確認できた範囲では該当なし/);
   answers["hc/sheet-brief"] = () => brief(LINK, ["changes", "replies", "signals"].map(key => card(key, [])));
   assert.match(content(await show()), /未解消のシグナル\s*0件[\s\S]*見つかりません/, "a finished reading still counts zero");
+  answers["hc/sheet-brief"] = () => brief(LINK, [card("signals", [row(2, null, "確認済みの分")], {total: null})]);
+  assert.match(content(await show()), /未解消のシグナル\s*総数未確認[\s\S]*確認済みの分/);
+});
+
+const checkPrevisitSignalPages = () => withCheck(async ({answers, show, calls, opened, hc}) => {
+  const pair = {...LINK, project_ids: [11, 22]};
+  const signals = page => card("signals", [11, 22].flatMap(project_id => {
+    const count = project_id === 11 ? 101 : 51;
+    return Array.from({length: Math.max(0, Math.min(50, count - 50 * page))}, (_, i) => {
+      const id = project_id * 1000 + page * 50 + i + 1;
+      return {...row(id, null, "合成シグナル" + id), project_id};
+    });
+  }), {page, pages: 3, total: 152, more: [52, 1, 0][page]});
+  const replies = page => card("replies", [{...row(90 + page, LINK.since - 60, "持越しの依頼" + page), project_id: 22}],
+    {page, pages: 2, total: 2, head: [`患者側　全2件中 ${page + 1}〜${page + 1}件目`]});
+  const read = ({section, page}) => {
+    const answer = brief(pair, [signals(0), replies(0)]);
+    answer.data.project_ids = pair.project_ids;
+    if (section) answer.data = {...answer.data, section, sections: undefined, panel: section === "signals" ? signals(page) : replies(page)};
+    return answer;
+  };
+  answers["hc/sheet-brief"] = read;
+  const first = await show(), turn = button(first, "次のページ");
+  assert.equal(turn.type, "button");
+  assert.match(content(first), /1〜100件目 \/ 152件[\s\S]*残り52件/);
+  assert.doesNotMatch(content(first), /合成シグナル22051/);
+  assert.equal(calls.length, 2, "no prefetch");
+  await turn.onclick();
+  assert.match(content(first), /101〜151件目 \/ 152件[\s\S]*合成シグナル22051[\s\S]*残り1件/);
+  const [kind, params] = calls.at(-1);
+  assert.deepEqual([calls.length, kind, params.patient, params.project, params.section, params.page, params.compare],
+    [3, "hc/sheet-brief", 7, 11, "signals", 1, "visit"]);
+  await first.querySelector('[data-post="22-22051"]').onclick();
+  const [room, post, from] = opened[0];
+  assert.deepEqual([room, post, from.patient, from.expandOriginal], [22, 22051, 7, true]);
+  const back = await show({open: false});
+  assert.equal(document.activeElement, back.querySelector('[data-post="22-22051"]'));
+  await button(back, "次のページ").onclick();
+  assert.match(content(back), /152〜152件目 \/ 152件[\s\S]*合成シグナル11101/);
+  assert.doesNotMatch(content(back), /合成シグナル22051/);
+  await button(back, "次のページ").onclick(); // Only the requests still have a next page.
+  assert.match(content(back), /表示1件 \/ 2件[\s\S]*患者側　全2件中 2〜2件目[\s\S]*前回の訪問より前からの依頼[\s\S]*持越しの依頼1/);
+  await back.querySelector('[data-post="22-91"]').onclick();
+  assert.equal(opened[1][2].expandOriginal, true);
+  const resumed = await show({open: false});
+  assert.equal(document.activeElement, resumed.querySelector('[data-post="22-91"]'));
+  for (const change of [a => {a.patient_id = 8;}, a => {a.data.panel.items[0].project_id = 33;},
+    a => {a.data.snapshot.generation_id = "b";}, a => {a.mcs = {...pair, comparison_key: "other"};}]) {
+    answers["hc/sheet-brief"] = params => {
+      const answer = read(params);
+      if (params.section) change(answer);
+      return answer;
+    };
+    const box = await show();
+    await button(box, "次のページ").onclick();
+    assert.match(content(box), /続きを確認できませんでした/);
+    assert.doesNotMatch(content(box), /合成シグナル22051/);
+  }
+  for (const change of [{actor: 2}, {patient: 8}]) {
+    answers["hc/sheet-brief"] = params => {
+      if (params.section) Object.assign(hc, change);
+      return read(params);
+    };
+    const changed = await show();
+    await button(changed, "次のページ").onclick();
+    assert.doesNotMatch(content(changed), /合成シグナル|持越しの依頼/);
+    assert.match(content(changed), /閲覧範囲が変わりました/);
+  }
 });
 
 const checkPrevisitReturn = () => withCheck(async ({run, hc, calls, opened, show, answers}) => {
@@ -906,6 +974,7 @@ module.exports = [
   collected("previsit check first and unlinked", checkPrevisitFirstAndUnlinked),
   collected("previsit check failures stay apart", checkPrevisitFailuresStayApart),
   collected("previsit check unconfirmed is not zero", checkPrevisitUnconfirmedIsNotZero),
+  collected("previsit signal and request pages keep the authorized original", checkPrevisitSignalPages),
   collected("previsit check return", checkPrevisitReturn),
   collected("previsit latest page and operator", checkPrevisitCurrentPage),
   collected("previsit return requires matching appointment and snapshot", checkPrevisitReturnIdentity),

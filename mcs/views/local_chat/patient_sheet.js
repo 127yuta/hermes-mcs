@@ -594,7 +594,14 @@ async function sheetBrief(box, link, current, patientId, pending, {open = null, 
     // A panel of several pages says itself which rows this page holds.
     const range = view.head?.map(line => /^全(\d+)件中 (.+)$/.exec(line)).find(Boolean);
     if (range) return [`${range[2]} / ${range[1]}件`];
-    return Number.isSafeInteger(view.total) && Number.isSafeInteger(view.shown) ? [shownCount(view.total, view.shown)] : [];
+    if (!Number.isSafeInteger(view.total) || !Number.isSafeInteger(view.shown))
+      return view.key === "signals" ? ["総数未確認"] : [];
+    // Paired replies have ranges per room. A page's length alone cannot tell where it starts.
+    if (view.key === "replies" && view.page > 0)
+      return [`表示${view.shown}件 / ${view.total}件`, ...(view.head || []).filter(line => /全\d+件中 /.test(line))];
+    // In a paired channel the shorter room may already be exhausted.
+    const end = view.key === "signals" && Number.isSafeInteger(view.more) ? view.total - view.more : view.shown;
+    return [shownCount(view.total, view.shown, end)];
   };
   const placed = (view, read) => ({...view, title: places[view.key].title,
     head: [...(view.key === "changes" && link.from_guidance ? [changes] : []), ...counted(view, read), ...(view.head || []).filter(line => !/全\d+件中 /.test(line))],
@@ -773,7 +780,8 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
     const back = resume?.valid() ? resume : null;
     resume = null;
     const turn = ++cycle, range = careScopeGuard(), selected = hc.patient;
-    const ownsVisit = () => referenceOwner === turn && box.isConnected && current() && range() && selected === hc.patient;
+    const sameReader = () => selected === hc.patient && range();
+    const ownsVisit = () => referenceOwner === turn && box.isConnected && current() && sameReader();
     referenceOwner = turn;
     const expire = () => {
       referenceOwner = null;
@@ -783,7 +791,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
       box.closest(".visit-run")?.expireVisit?.();
       return false;
     };
-    const active = () => turn === cycle && current() && box.open && box.isConnected && (range() || expire());
+    const active = () => turn === cycle && current() && box.open && box.isConnected && (sameReader() || expire());
     const onDenied = () => {if (ownsVisit()) expire();};
     const onError = error => {
       if (patientScopeDenied(error) || [401, 403].includes(error?.status)) onDenied();
@@ -867,7 +875,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
         {project, result: link && {...result, data: {...data, sections}}}, {places, retry, signal, onError: rejected,
           pages: same ? {[back.section]: back.page} : {},
           open: (row, view) => leave({section: view.key, page: view.page || 0, post: rowPost(row)},
-            () => openLinkedMessage(row.project_id ?? link.project_id, row.message_id, {patient: id, room: link}))});
+            () => openLinkedMessage(row.project_id ?? link.project_id, row.message_id, {patient: id, room: link, expandOriginal: true}))});
       if (shown && live() && link && data?.state_comparison) {
         for (const mod of hc.visitModules(visit?.kind)) {
           if (!mod.stateBrief) continue;

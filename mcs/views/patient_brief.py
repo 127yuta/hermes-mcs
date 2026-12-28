@@ -204,14 +204,22 @@ def _state_card(db, project_id, key, *, cfg, now, page, evidence=None, state_ite
                       else "この範囲で該当する記録は見つかりません"), "page": page, "pages": pages}
 
 
-def open_signals(db, project_id, *, limit=50) -> dict:
-    """Return unresolved review candidates with their cited post IDs, without inferring findings."""
+def open_signals(db, project_id, *, limit=50, page=0) -> dict:
+    """Page one room's open candidates in detection order, without reading the cited posts."""
     import mcs_signals
     from notify_signal_text import signal_evidence_id, signal_label
 
-    found = mcs_signals.current_open(db, project_id=project_id, limit=limit)
+    _check_page("", page)
+    if type(limit) is not int or limit < 1:
+        raise ValueError("bad_arguments")
+    # current_open already orders and counts the current states before applying its limit.
+    found = mcs_signals.current_open(db, project_id=project_id, limit=(page + 1) * limit)
+    total = found.get("total")
+    pages = max(1, -(-(total or 0) // limit))
+    page = min(page, pages - 1)
+    start = page * limit
     items = []
-    for signal in found["items"]:
+    for signal in found["items"][start:start + limit]:
         message_id = signal_evidence_id(signal)
         at = signal.get("detected_at")
         items.append({"group": signal_label(signal)[1:-1], "text": signal.get("note") or "",
@@ -223,12 +231,13 @@ def open_signals(db, project_id, *, limit=50) -> dict:
     unconfirmed = found["pipeline_last_run_at"] is None or bool(found["errors"])
     if found["pipeline_last_run_at"] is None:
         notes.append("判定完了は未確認です。判定済みの分を表示しています。" if items else "判定完了は未確認です。")
-    if found["truncated"]:
+    if not page and found["truncated"]:
         notes.append(f"新しい順に{found['returned']}件を表示（全{found['total']}件）。")
     if found["errors"]:
         notes.append("一部のシグナルの状態を読み取れません。")
     return {"key": "signals", "label": "未解消のシグナル", "title": "未解消のシグナル", "head": [],
-            "items": items, "notes": notes, "total": found.get("total"), "shown": len(items),
+            "items": items, "notes": notes, "total": total, "shown": len(items),
+            "page": page, "pages": pages, "more": total - start - len(items) if total is not None else None,
             "empty": "確認できた範囲では該当なし。" if unconfirmed else "未解消シグナルなし。"}
 
 

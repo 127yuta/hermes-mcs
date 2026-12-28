@@ -154,7 +154,7 @@ function renderMeasurementsTable(title, rows) {
   return registeredTable(title || "測定値", headers, cells, "measurements", headers[0]);
 }
 // Which rows of a card are on screen, in the same words for every heading of the visit check.
-const shownCount = (total, shown) => shown ? `1〜${shown}件目 / ${total}件` : `${total}件`;
+const shownCount = (total, shown, end = shown) => shown ? `${end - shown + 1}〜${end}件目 / ${total}件` : `${total}件`;
 // ``openRow`` opens a row's post where no room is selected, as on the patient sheet; the chat opens it in its own room.
 function renderPanel(view, onPage, openRow = null, onHistory = null) {
   // Panels are built detached and inserted by the caller; sweep only observers orphaned by an
@@ -199,14 +199,15 @@ function renderPanel(view, onPage, openRow = null, onHistory = null) {
     }
   }
   if (!view.items?.length && !measurementRows?.length && view.body == null) box.append(el("p", view.empty || "表示できる記録はありません。", "empty"));
-  if (view.more) box.append(el("p", `他${view.more}件`, "panel-head"));
+  if (view.more) box.append(el("p", `${view.key === "signals" ? "残り" : "他"}${view.more}件`, "panel-head"));
   if (view.notes?.length) box.append(panelNotes(view.notes));
   if (onPage && view.pages > 1) {
     const pager = el("nav", null, "panel-pager");
     pager.setAttribute("aria-label", `${view.title || "記録"}のページ`);
-    if (view.page > 0) {const back = el("button", "前のページ", "text-button"); back.onclick = () => onPage(view.page - 1); pager.append(back);}
+    const turn = (label, page) => el("button", label, "text-button", {type: "button", onclick: () => onPage(page)});
+    if (view.page > 0) pager.append(turn("前のページ", view.page - 1));
     pager.append(el("span", `${view.page + 1} / ${view.pages}`));
-    if (view.page + 1 < view.pages) {const next = el("button", "次のページ", "text-button"); next.onclick = () => onPage(view.page + 1); pager.append(next);}
+    if (view.page + 1 < view.pages) pager.append(turn("次のページ", view.page + 1));
     box.append(pager);
   }
   return box;
