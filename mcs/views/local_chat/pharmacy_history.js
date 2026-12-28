@@ -855,10 +855,11 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
       if (form && !scan && scanReady) items.push(launch);
       if (scan?.hidden) items.push(scanBack);
     }
-    // A late history refresh must not replace a focused return button.
-    if (items.length !== parkedBar.childElementCount || items.some((item, i) => parkedBar.children[i] !== item)) {
-      parkedBar.replaceChildren(...items);
-    }
+    // Keep the focused return button mounted when another action becomes available after a save.
+    for (const row of [...parkedBar.children]) if (!items.includes(row)) row.remove();
+    items.forEach((row, i) => {
+      if (parkedBar.children[i] !== row) parkedBar.insertBefore(row, parkedBar.children[i] || null);
+    });
     parkedBar.hidden = !items.length;
   };
   const refresh = (initial = false) => {

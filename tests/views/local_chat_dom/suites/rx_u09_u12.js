@@ -253,7 +253,7 @@ async function checkParkedEditors(h, largeDraft, fireVisibility) {
 }
 
 async function checkU09RegisteredScan() {
-  for (const source of ["手入力", "訂正"]) for (const moved of [false, true]) {
+  for (const source of ["手入力", "訂正"]) for (const destination of ["receipt", "other", "resume"]) {
     const h = rxWorkspaceHarness({readBasis: "rx_51"}), current = () => true;
     let card;
     try {
@@ -301,7 +301,15 @@ async function checkU09RegisteredScan() {
         const saving = scan.querySelector(".rx-workspace").onsubmit({preventDefault() {}});
         await settle();
         assert.equal(h.created()[index]?.[1].read.id, draft.read_id);
-        if (moved) elsewhere.focus();
+        const parked = card.querySelector(".rx-unsaved-parked");
+        const moved = {other: elsewhere, resume: parked.querySelector(".rx-parked-resume")}[destination];
+        if (moved) moved.focus();
+        // The DOM stub does not clear focus when replaceChildren detaches a focused descendant.
+        const replace = parked.replaceChildren.bind(parked);
+        parked.replaceChildren = (...nodes) => {
+          if (parked.contains(document.activeElement)) document.body.focus();
+          replace(...nodes);
+        };
         finish();
         await saving;
         assert.ok(source === "訂正" ? !row.open && form.hidden : adder.hidden, "a scan receipt never reopens another prescription");
@@ -309,7 +317,7 @@ async function checkU09RegisteredScan() {
         assert.equal(Boolean(next), index + 1 < drafts.length);
         assert.equal(current.workTarget.prescription, 51 + index);
         assert.equal(receipt.dataset.prescription, String(current.workTarget.prescription));
-        assert.ok(document.activeElement === (moved ? elsewhere : next || receipt.querySelector("button")));
+        assert.ok(document.activeElement === (moved || next || receipt.querySelector("button")));
       }
       assert.ok(!scan.isConnected && h.run("hasEditors")(form) && !card.rxStart.idle());
       assert.equal(h.created().length, drafts.length);
