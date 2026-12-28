@@ -27,6 +27,7 @@ REPO, WORKER = "example/board", "machisoi-demo"
 URL = f"https://{WORKER}.example.workers.dev/"
 OLD_COMMIT, COMMIT, OLD_GENERATOR, GENERATOR = (letter * 40 for letter in "abcd")
 OLD_INPUTS, INPUTS = "1" * 64, "2" * 64
+EDITION = "2026-12-23"
 PRIVATE = ("synthetic-token", "0123456789abcdef0123456789abcdef", "owner@example.invalid")
 CI = {"GITHUB_ACTIONS": "true", "GITHUB_REF": "refs/heads/main", "GITHUB_REPOSITORY": REPO, "GITHUB_SHA": GENERATOR,
       "GITHUB_RUN_ID": "9", "GITHUB_SERVER_URL": "https://github.com", "CAREBOARD_PUBLIC": "on"}
@@ -36,7 +37,7 @@ LOCAL = {"GH_REPO": REPO}
 def version_file(tag="v1.5.2", commit=COMMIT, generator=GENERATOR, inputs=INPUTS, page="new", **extra):
     version = {"format": layout.FORMAT, "tag": tag, "commit": commit, "generator": {"commit": generator, "inputs": inputs},
                "manifest": f"assets/manifest/{'a' * 64}.json", "files": {"index.html": layout.digest(page.encode())},
-               "map": {"edition": "2026-12-23"}, **extra}
+               "map": {"edition": EDITION}, **extra}
     return layout.canonical(version) + b"\n"
 
 
@@ -161,6 +162,9 @@ class DeliveryTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.folder = self.settings(URL)
+        self.pin = self.root / "map_input.json"
+        self.pin.write_text(json.dumps({"region": "kyushu", "edition": EDITION, "bytes": 10, "sha256": "a" * 64}))
+        self.enterContext(patch.object(delivery.map_input, "PIN_PATH", self.pin))
 
     def new_folder(self):
         return Path(tempfile.mkdtemp(dir=self.root))
@@ -412,7 +416,7 @@ class ConvergenceTest(DeliveryTest):
         self.assertEqual(world.live, NEW)
         self.assertEqual(world.changes, ["upload", "switch"])
         self.assertEqual((result["version"], result["previous_version"]), (world.history[1], world.history[0]))
-        self.assertEqual(result["candidate"]["map_edition"], "2026-12-23")
+        self.assertEqual(result["candidate"]["map_edition"], EDITION)
         again = self.plan(world)
         self.assertEnd(again, "noop", "current")
         self.assertEqual(again["outputs"]["needed"], "false")
@@ -423,6 +427,34 @@ class ConvergenceTest(DeliveryTest):
         self.assertEnd(self.deliver(world, first), "deployed", "verified")
         self.assertEnd(self.deliver(world, second), "noop", "current")
         self.assertEqual(world.changes.count("switch"), 1)
+
+    def test_a_map_edition_change_alone_is_reconciled_once(self):
+        world = World(version_file(map={"edition": "2026-12-22"}))
+        env = {**CI, "GITHUB_EVENT_NAME": "schedule"}
+        plan = self.plan(world, env=env)
+        self.assertEnd(plan, "needed", "outdated")
+        self.assertEqual((plan["public"]["map_edition"], plan["candidate"]["map_edition"]),
+                         ("2026-12-22", EDITION))
+        self.assertEnd(self.deliver(world, plan, world.live, env=env), "refused", "candidate_mismatch")
+        self.assertEnd(self.deliver(world, plan, env=env), "deployed", "verified")
+        self.assertEnd(self.plan(world, env=env), "noop", "current")
+        self.assertEqual(world.changes, ["upload", "switch"])
+
+    def test_a_map_edition_change_respects_freeze_and_existing_rollback_holds(self):
+        world = World(version_file(map={"edition": "2026-12-22"}))
+        self.assertEnd(self.plan(world, env={**CI, "CAREBOARD_PUBLIC": "frozen"}), "frozen", "frozen")
+        key = layout.digest(layout.canonical([world.release, COMMIT, INPUTS]))
+        notice = delivery.notice("restored", "smoke", CI, world.api, hold=[digest(NEW)[:16], key])
+        world.issues = [{"number": 5, "body": notice["body"], "user": {"login": "github-actions[bot]"}}]
+        self.assertEnd(self.plan(world), "held", "hold")
+        self.assertEqual(world.commands, [])
+
+    def test_unverified_editions_do_not_enter_the_plan(self):
+        for edition in (PRIVATE[0], "2026-02-29", "20261223", None):
+            with self.subTest(edition=edition):
+                self.assertEnd(self.plan(World(version_file(map={"edition": edition}))), "broken", "public_version")
+        self.pin.write_text("{}")
+        self.assertEnd(self.plan(World(NEW)), "refused", "map_input")
 
     def test_a_changed_generator_that_makes_the_same_site_is_recorded_once(self):
         world = World(NEW)
@@ -697,6 +729,7 @@ class RefusalTest(DeliveryTest):
         plan = self.plan(world)
         other = version_file(inputs="3" * 64)
         self.assertEnd(self.deliver(world, plan, other), "refused", "candidate_mismatch")
+        self.assertEnd(self.deliver(world, plan, version_file(map={"edition": "2026-12-22"})), "refused", "candidate_mismatch")
         self.assertEnd(self.deliver(world, plan, env={**CI, "GITHUB_SHA": "e" * 40}), "refused", "candidate_mismatch")
         self.assertEnd(self.deliver(world, plan, expected="0" * 64), "refused", "digest_mismatch")
         self.assertEnd(self.deliver(world, plan, version_file(ci_only="synthetic_roads")), "refused", "artifact_invalid")
@@ -709,6 +742,7 @@ class RefusalTest(DeliveryTest):
     def test_a_changed_missing_or_extra_file_is_found_before_cf_starts(self):
         parts = dataclasses.replace(fixture.site_parts(), release={
             "tag": "v1.5.2", "commit": COMMIT, "generator": {"commit": GENERATOR, "inputs": INPUTS}})
+        parts.region["edition"] = EDITION
         world = World(OLD)
         plan = self.plan(world)
 
@@ -963,11 +997,13 @@ class WatchTest(DeliveryTest):
 
     def test_every_mixture_of_versions_is_a_fault(self):
         page, manifest = self.answers[""], self.version["manifest"]
+        mixed = layout.canonical({**self.version, "map": {**self.version["map"], "edition": "2026-12-22"}}) + b"\n"
         assets = json.loads(self.site[manifest])["assets"]
         smallest = min(assets, key=lambda name: assets[name]["bytes"])
         long_lived = {"cache-control": "public, max-age=31536000, immutable"}
         for change, reason in (
                 ({"version.json": (404, {}, b"")}, "public_version"), ({"version.json": (200, {}, b"<html>")}, "public_version"),
+                ({"version.json": (200, {}, mixed)}, "manifest"),
                 ({"": (200, page[1], page[2] + b"<script>")}, "page"),
                 ({"": (200, {**page[1], "content-security-policy": ""}, page[2])}, "headers"),
                 ({manifest: (404, {}, b"")}, "manifest"), ({manifest: (200, {}, self.site[manifest])}, "headers"),

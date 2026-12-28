@@ -107,12 +107,18 @@ test("the demo works when nothing can be kept", async () => {
   }
 });
 
-test("a full storage gives up older entries of the same role only", async () => {
+test("a full cache keeps another tab's old map and serves the new map from memory", async () => {
   const caches = memoryCaches({room: 2}), old = asset("old"), seed = asset("ledger", "seed"), map = asset("roads");
-  const bodies = new Map([[url(old), "old"], [url(seed), "ledger"], [url(map), "roads"]]);
-  const {store} = setup((_, address) => reply(bodies.get(address)), {caches});
-  for (const item of [old, seed, map]) await store.kept(item);
-  assert.deepEqual(caches.urls(), [url(seed), url(map)]);
+  const locks = memoryLocks();
+  const first = setup((_, address) => reply(address === url(old) ? "old" : "ledger"), {caches, locks});
+  const next = setup(reply("roads"), {caches, locks});
+  await first.store.kept(old);
+  await first.store.kept(seed);
+  assert.equal(text(await next.store.kept(map)), "roads");
+  assert.equal(next.calls.length, 1);
+  assert.deepEqual(caches.urls(), [url(old), url(seed)]);
+  assert.equal(text(await first.store.kept(old)), "old");
+  assert.equal(first.calls.length, 2, "the first tab can still use its map without downloading it again");
 });
 
 test("the current and the previous entry of a role stay, other names are never touched", async () => {

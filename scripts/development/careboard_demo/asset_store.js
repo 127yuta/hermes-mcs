@@ -98,17 +98,11 @@ export function assetStore(root, {fetch, caches, locks, subtle, preview = false,
   }
   async function save(store, asset, bytes) {
     const url = address(asset), folder = new URL("./", url).href;
-    const put = () => store.put(url, new Response(bytes, {headers: {"Content-Type": asset.type}}));
-    const older = async () => (await store.keys()).filter(entry => entry.url.startsWith(folder) && entry.url !== url);
-    try {
-      await put();
-    } catch (error) {
-      if (error?.name !== "QuotaExceededError") return;
-      for (const entry of await older()) await store.delete(entry);
-      await put();
-    }
+    // On quota failure another tab may still need the old files. The caller can use the bytes in memory.
+    await store.put(url, new Response(bytes, {headers: {"Content-Type": asset.type}}));
     // Keep the previous one as well, so that a rollback does not download it again.
-    for (const entry of (await older()).slice(0, -1)) await store.delete(entry);
+    const older = (await store.keys()).filter(entry => entry.url.startsWith(folder) && entry.url !== url);
+    for (const entry of older.slice(0, -1)) await store.delete(entry);
   }
   async function kept(asset) {
     if (preview) return download(asset);

@@ -4,10 +4,12 @@
   "summary": "架空患者を対象に、事前に用意した処方箋QR・お薬手帳QRの解析例を出典文字列と見比べて採用・訂正・見送りでき、採用した事実だけを報告書／計画書の体験版ドラフトへ受け渡せます。生成文書には常に「体験版」透かしを表示し、実配送・実送信・正式確定は明示的に拒否します。",
   "upgrade": "追加の設定は不要です。実カメラ・端末ファイル・外部API・AI推論は使わず、入力や選択はこのタブ内だけに残り、初期化や再読み込みで消えます。",
   "details": [
+    "採否や訂正内容を変えると、前の下書きと作成ボタンを隠します。変更した内容をもう一度確認すると、採用した項目だけで下書きを作れます。",
     "scenarios.py と board_gateway.py・browser.py・worker.js に Worker 専用の合成QR確認・文書ドラフト受け渡し経路（POST api/demo/qr-practice）を実装し、見送り・未確認候補の下流転記と実配送（403 demo_delivery_refused）を拒否するようにした。",
     "demo.html・demo.js・demo.css・README.md に「合成QR解析と文書ドラフトを試す」導線、体験版透かし表示、未処理範囲の明示、実配送拒否の確認導線を追加した。"
   ],
   "refs": [
+    "scripts/development/careboard_demo/exercise.mjs",
     "#1471",
     "scripts/development/careboard_demo/scenarios.py",
     "scripts/development/careboard_demo/board_gateway.py",

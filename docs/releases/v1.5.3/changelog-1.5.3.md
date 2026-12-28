@@ -601,10 +601,11 @@
 
 #### GitHubの正式公開に合わせて体験版とマニュアルを更新
 
+- 体験版では、配信中の地図と配備する地図の版をそれぞれ資産一覧と照合します。端末の空き容量が足りないときは、前の版を消さずに、読み込んだデータをそのまま使います。
 - タグだけの作成やプレリリースでは配信しません。同じ版を配信済みのマニュアルは再配信しません。
 - 体験版では、更新の計画時と配信を切り替える直前に、公開通知のRelease IDと最新の正式版のIDを照合します。GitHubのAPIに公開情報がまだ反映されていない場合も、旧版を再配信しません。
 - v1.5.3 の中央登録を省いたという通知だけでは、両サイトとも旧版を再配信しません。体験版を旧リポジトリ名で更新する場合も、現在の配布元で v1.5.3 の公開を確認します。
-- 根拠: .github/workflows/careboard-demo.yml、.github/workflows/machisoi-manual.yml、scripts/development/careboard_demo/cloudflare/deploy.py、scripts/development/release_site_publisher.py、scripts/development/manual_site/publish.py、docs/development/RELEASE_SITES.md
+- 根拠: #1469、#1473、scripts/development/careboard_demo/asset_store.js、.github/workflows/careboard-demo.yml、.github/workflows/machisoi-manual.yml、scripts/development/careboard_demo/cloudflare/deploy.py、scripts/development/release_site_publisher.py、scripts/development/manual_site/publish.py、docs/development/RELEASE_SITES.md
 
 #### 既存処方との照合で、選び直した行の差を確認画面に表示
 
@@ -930,9 +931,10 @@
 
 #### 体験版で合成QR解析の確認・修正と体験版文書ドラフトの受け渡しを試せます
 
+- 採否や訂正内容を変えると、前の下書きと作成ボタンを隠します。変更した内容をもう一度確認すると、採用した項目だけで下書きを作れます。
 - scenarios.py と board_gateway.py・browser.py・worker.js に Worker 専用の合成QR確認・文書ドラフト受け渡し経路（POST api/demo/qr-practice）を実装し、見送り・未確認候補の下流転記と実配送（403 demo_delivery_refused）を拒否するようにした。
 - demo.html・demo.js・demo.css・README.md に「合成QR解析と文書ドラフトを試す」導線、体験版透かし表示、未処理範囲の明示、実配送拒否の確認導線を追加した。
-- 根拠: #1471、scripts/development/careboard_demo/scenarios.py、scripts/development/careboard_demo/board_gateway.py、scripts/development/careboard_demo/demo.js、scripts/development/careboard_demo/demo.html、scripts/development/careboard_demo/README.md
+- 根拠: scripts/development/careboard_demo/exercise.mjs、#1471、scripts/development/careboard_demo/scenarios.py、scripts/development/careboard_demo/board_gateway.py、scripts/development/careboard_demo/demo.js、scripts/development/careboard_demo/demo.html、scripts/development/careboard_demo/README.md
 
 #### 体験版で訪問の流れをたどり、19項目から試す操作を選べます
 
@@ -1041,6 +1043,7 @@
 
 #### 体験版の訪問案内でEscキーを押すと投稿が閉じて「試し方」に戻れます
 
+- スマートフォンとPCの幅を切り替えるときは、見出しの高さを測った後、次の描画で「試し方」を移動します。
 - 投稿の詳細が画面を覆っているときは、案内を中断してからEscキーで投稿を閉じた場合も「試し方」に戻れます。
 - WebKitで投稿を閉じた直後に、非表示の「閉じる」ボタンにフォーカスが残る場合にも対応しました。
 - 根拠: scripts/development/careboard_demo/demo.js、scripts/development/careboard_demo/exercise.mjs
