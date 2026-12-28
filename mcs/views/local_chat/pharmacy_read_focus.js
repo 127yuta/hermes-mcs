@@ -157,7 +157,7 @@ function rxReadComparison(form, source, focus, equal) {
 
 // Use the normal validator and error list for both the preview and the explicit attempt.
 // Only an explicit action may move focus. F8 follows display order, never source order.
-function rxReadFocus(form, source, problems, rail, {available, validate, header, equal}) {
+function rxReadFocus(form, source, problems, rail, {available, equal}) {
   const grid = form.grid, tools = grid.count.parentNode;
   const next = el("button", "", "text-button rx-read-next", {type: "button", "aria-keyshortcuts": "F8 Shift+F8"});
   next.append(el("span", "次の未入力へ", "rx-read-long"), el("span", "未入力へ", "rx-read-short"));
@@ -165,7 +165,7 @@ function rxReadFocus(form, source, problems, rail, {available, validate, header,
   const bar = el("div", null, "rx-read-bar");
   tools.insertBefore(bar, grid.count);
   bar.append(grid.count, status, next);
-  let issues = [], applicable = null, cursor = null, back = null, marked = false;
+  let issues = [], cursor = null, back = null, marked = false;
   const focus = ({input, open}, trigger) => {
     if (!available() || !form.contains(input) || input.disabled) return;
     back = trigger || next;
@@ -204,10 +204,10 @@ function rxReadFocus(form, source, problems, rail, {available, validate, header,
     marked = true;
     problems.show(issues, {focus: false, jump: focus});
   };
-  const refresh = () => {
+  const refresh = (current, jump = false) => {
     if (marked) problems.clear();
     source.relocate();
-    issues = validate(applicable?.());
+    issues = current;
     const {drugs, header} = comparison.refresh();
     const rechecks = issues.filter(issue => issue.recheck).length, missing = issues.length - rechecks;
     const total = "要入力" + issues.length + "件";
@@ -223,7 +223,9 @@ function rxReadFocus(form, source, problems, rail, {available, validate, header,
         el("span", short, "rx-read-short", rechecks ? [el("br"), `不足${missing} 再確認${rechecks}`] : null));
     }
     label();
-    if (marked) mark();
+    if (marked || (jump && issues.length)) mark();
+    if (jump && issues.length) focus(issues[0]);
+    return issues.length > 0;
   };
   const move = reverse => {
     if (!available() || !issues.length || form.rxComposing) return;
@@ -251,16 +253,6 @@ function rxReadFocus(form, source, problems, rail, {available, validate, header,
     back = null;
     return true;
   };
-  const receive = (positions, fields, jump = false) => {
-    if (!jump && !applicable && !fields?.length) return false;
-    applicable = positions && fields?.length ? () => positions(fields) : null;
-    refresh();
-    if (jump && issues.length) {
-      if (!marked) mark();
-      focus(issues[0]);
-    }
-    return issues.length > 0;
-  };
   const review = () => {
     comparison.show();
     if (issues.length && !marked) mark();
@@ -273,5 +265,5 @@ function rxReadFocus(form, source, problems, rail, {available, validate, header,
     bar.remove();
     comparison.node.remove();
   };
-  return {refresh, key, receive, review, remove, next, capture: () => rxReadPositions(form, header, equal)};
+  return {refresh, key, review, remove, next};
 }

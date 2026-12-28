@@ -7624,7 +7624,8 @@
      "rxThreeLayerView"
     ],
     "pharmacy_read_focus.js": [
-     "rxReadFocus"
+     "rxReadFocus",
+     "rxReadPositions"
     ],
     "pharmacy_registration.js": [
      "RX_EARLY_DISPENSING",

@@ -491,7 +491,13 @@ function drugPicker(row, name, line) {
   row.productEntry = entry;
   // Closing a list on blur must not move an action out from under the pointer.
   for (const action of [manual, retry, cancel]) action.onmousedown = event => event.preventDefault();
-  manual.onclick = () => {close(); showManual(); system.focus();};
+  manual.onclick = () => {
+    close();
+    showManual();
+    // The choice now needs two code fields. Refresh the jumps before focus enters the first.
+    rxNotify(system);
+    system.focus();
+  };
   name.setAttribute("role", "combobox");
   name.setAttribute("aria-autocomplete", "list");
   name.setAttribute("aria-controls", choices.id);

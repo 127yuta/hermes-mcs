@@ -5,10 +5,16 @@
   "upgrade": "追加の設定は不要です。登録に必要な入力や確認、次の欄へ移る操作は変わりません。",
   "details": [
     "登録前に確認する欄を剤ごとに数えます。交付日など処方全体の欄は、各剤の件数に含めません。",
+    "「候補にない薬」を選ぶと、コード種別と薬品コードをすぐに要入力に数え、F8で移動できます。",
+    "処方を訂正するとき、医療機関だけを変えても、分量などに残っている入力エラーの件数を保ちます。",
+    "登録できる「不明（要確認）」の追加指示は、要確認の表示を残し、要入力には数えません。",
     "幅が足りないときは、タブの下で薬剤数と要入力の内訳をまとめて表示し、服用時点の表や原本を開く操作を次の行に移します。"
   ],
   "refs": [
     "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_lines.js",
+    "mcs/views/local_chat/pharmacy_prep.js",
+    "mcs/views/local_chat/pharmacy_read_focus.js",
     "mcs/views/local_chat/pharmacy_rp_table.js",
     "mcs/views/local_chat/homecare.css",
     "tests/views/local_chat_dom/suites/rx_read_focus.js"

@@ -403,7 +403,8 @@ function rxPrepEditor(grid, unmark) {
     }
     return out;
   };
-  grid.instructionUnconfirmedForRp = rp => grid.instructions.filter(item => itemMatchesRp(item, rp) && rxIxNeedsConfirm(item)).length;
+  grid.instructionUnconfirmedForRp = (rp, required) => grid.instructions.filter((item, index) =>
+    itemMatchesRp(item, rp) && (required ? required.has(itemButtons.get(index + 1)) : rxIxNeedsConfirm(item))).length;
 
   grid.clearInstructionEditor = () => {
     if (grid.instructionInput) unmark?.(grid.instructionInput);

@@ -244,12 +244,14 @@ function rxGrid(record, options = {}) {
   grid.rpOf = row => row.closest(".rx-rp");
   // Group the same deduplicated fields used for registration. Header and
   // preparation controls outside the drug table do not belong to a single Rp.
-  const requiredByRp = new Map();
+  const requiredByRp = new Map(), requiredInputs = new Set();
   grid.refreshHeads = issues => {
     requiredByRp.clear();
+    requiredInputs.clear();
     for (const {input} of issues) {
       const rp = grid.rpOf(input);
       if (rp) requiredByRp.set(rp, (requiredByRp.get(rp) || 0) + 1);
+      else requiredInputs.add(input);
     }
     for (const rp of rps()) rp.refreshHead();
   };
@@ -552,7 +554,7 @@ function rxGrid(record, options = {}) {
       if (drugs.some(row => row.line.pack_exclusion)) flags.push("包外あり");
       if (drugs.some(row => row.line.mix_no)) flags.push("混合あり");
       for (const extra of grid.instructionSummaryForRp?.(rp) || []) flags.push(extra);
-      const missing = (requiredByRp.get(rp) || 0) + (grid.instructionUnconfirmedForRp?.(rp) || 0);
+      const missing = (requiredByRp.get(rp) || 0) + (grid.instructionUnconfirmedForRp?.(rp, requiredInputs) || 0);
       const summary = [usage.value.trim() || RX_EP_FORMS[form.value] || "用法未入力",
         days.value && days.value + "日", times.value && times.value + "回分"].filter(Boolean).join("　");
       const key = JSON.stringify([title, summary, flags, missing]);

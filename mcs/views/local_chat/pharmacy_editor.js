@@ -816,16 +816,33 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (matchButton) context.append(matchButton);
     }
   };
-  const refreshIssues = fields => {
-    const issues = rxProblems(form, fields);
+  // Server fields name the submitted rows. Keep that mapping for corrections as well as scans.
+  const capturePositions = () => rxReadPositions(form, () => formValues(form, RX_FORM), rxEqual);
+  let applicable = null;
+  const refreshProblems = (jump = false, checked = null) => {
+    const fields = applicable?.();
+    // A locally blocked retry still needs any unrelated server errors.
+    const issues = checked && !fields?.length ? checked : rxProblems(form, fields);
     grid.refreshHeads(issues);
-    return issues;
+    if (readFocus) return readFocus.refresh(issues, jump);
+    if (applicable && !fields.length) {
+      applicable = null;
+      problems.clear();
+    }
+    if (jump || applicable) return showProblems(issues, jump);
+  };
+  const receiveIssues = (positions, fields, jump = false) => {
+    // Background comparisons must not mark an ordinary form before the first submission.
+    if (!jump && !applicable && (!readFocus || !fields?.length)) return false;
+    applicable = positions && fields?.length ? () => positions(fields) : null;
+    if (!readFocus && !applicable) problems.clear();
+    return refreshProblems(jump);
   };
   if (read) {
     form.readOriginal = read.original;
     readFocus = rxReadFocus(form, read.source, problems, rail, {
       available: () => !busy && !blocked && !pending && canUseRead() && rxShown(form),
-      validate: refreshIssues, header: () => formValues(form, RX_FORM), equal: rxEqual,
+      equal: rxEqual,
     });
     form.insertBefore(read.top, main);
     showMatches(options.read);
@@ -964,7 +981,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const inspect = (input, selected = {}) => {
     const body = {...asRequest(input), ...selected}, key = JSON.stringify(body);
     if (checking?.key === key && checking.scope.current()) return checking.result;
-    const positions = readFocus?.capture();
+    const positions = capturePositions();
     const result = csrfPost("api/hc/pharmacy/prescription.preview", body, hc.csrf).then(({ok, data, status}) => {
       if (!ok) {
         const reason = status === 413 ? "処方の入力が上限を超えています。メモや補足の長さを確認してください。" :
@@ -1043,7 +1060,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     try {
       const data = await inspect(input);
       if (turn !== previewTurn || !scope.current()) return;
-      readFocus?.receive();
+      receiveIssues();
       read?.duplicate(data.duplicate);
       showMatches(data);
       drawComparison(data);
@@ -1051,7 +1068,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (turn !== previewTurn || !scope.current()) return;
       drawComparison(null);
       const reason = readError(error);
-      if (!blocked) readFocus?.receive(error.positions, error.fields);
+      if (!blocked && error.fields?.length) receiveIssues(error.positions, error.fields);
       if (reason) {
         outlook.replaceChildren(el("p", reason, "hc-caution", {role: "alert"}));
         if (blocked) {
@@ -1087,8 +1104,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (message.textContent === RX_EARLY_DISPENSING) message.textContent = "";
     batchStarts.refresh();
     refreshNext();
-    if (readFocus) readFocus.refresh();
-    else refreshIssues();
+    if (!form.rxComposing) refreshProblems();
     drawComparison(null);
     if (grid.doseTable?.open) grid.doseTable.ontoggle();
     // An answer for the input before never stands for this one: the older comparison waits for the new answer.
@@ -1637,9 +1653,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
     };
     message.append(retry);
   }
-  const showProblems = issues => {
+  const showProblems = (issues, focus = true) => {
     const available = grid.changeScope();
-    return problems.show(issues, {jump: ({input, open}) => {
+    return problems.show(issues, {focus, jump: ({input, open}) => {
       if (!available() || !form.contains(input) || input.disabled) return;
       revealEditorField(input);
       // The same correction as in the scan workspace opens and focuses the field inside the instruction.
@@ -1650,10 +1666,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const missing = () => {
     const issues = rxProblems(form);
-    if (!readFocus || !issues.length) return showProblems(issues);
+    if (!issues.length) return false;
     // The workspace must be interactive before jumping to a field.
-    if (busy) lock(false);
-    return readFocus.receive(null, null, true);
+    if (readFocus && busy) lock(false);
+    return refreshProblems(true, issues);
   };
   const submit = async () => {
     const returnTo = document.activeElement;
@@ -1714,7 +1730,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "確認中に入力か患者情報が変わりました。もう一度確認してください。";
         lock(false); return;
       }
-      readFocus?.receive();
+      receiveIssues();
       read?.duplicate(checked.duplicate);
       showMatches(checked);
       drawComparison(checked);
@@ -1942,7 +1958,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const key = !current && newRequestKey();
       const at = Date.now();
       if (key) body.request_key = at + "-" + key;
-      return send({op, body, scope, actor, before, review, checked, at, positions: readFocus?.capture()});
+      return send({op, body, scope, actor, before, review, checked, at, positions: capturePositions()});
     } catch (error) {
       return reportFailure(error, scope.visible);
     }
@@ -1976,9 +1992,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     lock(false);
     if (reason && blocked && active() && (canFocusCareTarget() || form.contains(document.activeElement))) {
       focusReadingStart(next);
-    } else if (readFocus) {
-      if (!blocked && active()) readFocus.receive(positions, error.fields, true);
-    } else showProblems(refreshIssues(error.fields));
+    } else if (!readFocus || (!blocked && active())) receiveIssues(positions, error.fields, true);
   };
   const stopResending = reason => {
     resend.hidden = true;
@@ -2103,7 +2117,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   ready = true;
   baseline = snapshot();
   if (!current) changed(true, true);
-  else refreshIssues();
+  else refreshProblems();
   markUnsaved();
   refreshNext();
   return form;
