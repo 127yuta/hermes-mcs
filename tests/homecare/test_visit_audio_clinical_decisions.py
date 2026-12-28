@@ -595,6 +595,15 @@ def test_va42_leftover_claim_prescription_separation_and_ambiguity(tmp_path):
         db.close()
 
 
+@pytest.mark.parametrize("text,minutes", [
+    ("夜間10時", 22 * 60), ("夜の10時半頃", 22 * 60), ("深夜11時20分", 23 * 60 + 20), ("午後8時", 20 * 60),
+    ("夜間22:30", 22 * 60 + 30), ("夜間12時", 0), ("夜間2時", 2 * 60), ("朝7時", 7 * 60), ("10時", 10 * 60),
+    ("夜間7時", 9999), ("夜6時", 9999),
+])
+def test_a_night_prefix_decides_the_place_in_the_timeline(text, minutes):
+    assert tc._parse_event_clock_minutes(text, "approximate") == minutes
+
+
 def test_va43_night_prn_timeline_repost_exclusion_and_no_auto_judgment(tmp_path):
     db = kit.connect(tmp_path / "homecare.db")
     try:

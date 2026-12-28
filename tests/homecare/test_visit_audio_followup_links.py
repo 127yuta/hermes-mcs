@@ -643,6 +643,47 @@ def test_a_fact_outside_its_period_is_not_put_into_the_visit_record(tmp_path):
         db.close()
 
 
+def test_leftover_words_are_not_added_beside_the_no_leftover_mark(tmp_path):
+    db, _ = _connect_db(tmp_path, "leftover.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        _enable_transcript_reuse(db, actor)
+        visit_id = visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )["visit_id"]
+        body = "合成薬が5錠残っています。"
+        aid = _seed_transcript(db, actor, patient, visit_id, body)
+        fact_id = _insert_fact(db, actor, patient, visit_id, source_id=aid, body=body)["fact_id"]
+        with homecare_store.transaction(db):
+            rec = visit_records.create_tx(
+                db, {"patient_id": patient, "visit_id": visit_id, "leftover_none": 1}, actor=actor,
+            )
+
+        def save(version, operation_id):
+            with homecare_store.transaction(db):
+                return followup.record_selective_reuse_tx(
+                    db, kit.REGISTRY, patient_id=patient, visit_id=visit_id, fact_id=fact_id, purpose="record",
+                    target_id=rec["record_id"], target_version=version, field="leftover", start=0, end=len(body),
+                    operation_id=operation_id, actor=actor, actor_context={"staff_id": actor, "auth_method": "session"},
+                )
+
+        with pytest.raises(homecare_store.Conflict, match="residual_conflict"):
+            save(rec["version"], "op-leftover-marked-1")
+        assert not db.execute("SELECT 1 FROM pharmacy_hearing_uses").fetchone()
+        # 印を人が外した後は保存できる。
+        with homecare_store.transaction(db):
+            revised = visit_records.update_tx(
+                db, rec["record_id"], {"leftover_none": 0}, expected_version=rec["version"], actor=actor,
+            )
+        assert save(revised["version"], "op-leftover-revised")["status"] == "saved"
+        row = db.execute("SELECT leftover,leftover_none FROM pharmacy_visit_records").fetchone()
+        assert tuple(row) == (body, 0)
+    finally:
+        db.close()
+
+
 # ---- 4. VA46 (#1705): 変更時の影響範囲再確認 ----
 
 def test_va46_reconfirmations_exclude_view_only_and_preserve_rx_reasons(tmp_path):

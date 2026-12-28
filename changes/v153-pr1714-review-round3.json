@@ -31,7 +31,10 @@
     "続きの発言を読み込んでも、前に読み込んだ発言の話者が消えない。",
     "医師・ケアマネジャー宛ての報告書への引用は、保存用の5項目の再確認をしなくても見送りを記録できる。",
     "音声方式の比較測定は、同時に話した人を全員の発話として採点する。その部分の文字は、誰の発言か決めずに未割当とする。",
-    "音声方式の試行は、先に終わった処理が残した子の処理も終了させ、残っていれば後始末の失敗とする。"
+    "音声方式の試行は、先に終わった処理が残した子の処理も終了させ、残っていれば後始末の失敗とする。",
+    "「残薬なし」の印がある訪問記録の残薬欄には、会話の引用を保存しない。先に薬歴で印を見直す。",
+    "「使い道整理」は、最初の発言の最新の訂正文を使う。訂正で文字数が変わっても読み込める。",
+    "夜間の時系列では「夜間10時」を22時として並べる。朝か晩か決められない「夜間7時」などは並べ替えに使わず、最後に置く。"
   ],
   "refs": [
     "#1714",
@@ -50,6 +53,7 @@
     "mcs/views/local_chat/pharmacy_record_checklist.js",
     "mcs/views/local_chat/visit_audio_review.js",
     "mcs/homecare/eval/homecare_audio_diarization_score.py",
-    "mcs/homecare/core/homecare_audio_probe.py"
+    "mcs/homecare/core/homecare_audio_probe.py",
+    "mcs/views/local_chat/pharmacy_hearings.js"
   ]
 }

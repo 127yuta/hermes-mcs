@@ -924,6 +924,9 @@ def _verify_and_apply_reuse_target_tx(
             raise ValueError("not_found")
         if row["status"] != "draft" or row["version"] != target_version:
             raise Conflict("version_conflict")
+        # 「残薬なし」の判断は人が薬歴で見直す。引用の追加で食い違わせない。
+        if decision == "saved" and field == "leftover" and row["leftover_none"]:
+            raise Conflict("residual_conflict")
         existing_val = row[field] or ""
         next_val = f"{existing_val}\n{inserted}" if existing_val else inserted
         next_ver = target_version

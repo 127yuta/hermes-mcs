@@ -472,6 +472,27 @@ async function comparesOnlyTwoOrMoreStatements() {
   }
 }
 
-module.exports = [comparesOnlyTwoOrMoreStatements, reservedRecord, reservedDuringReview, reservedAfterRead, peopleScopeAndReturn, clearDateErrorOnStartChange, pickTwo, compareTwo,
+async function usageFollowsTheLatestCorrection() {
+  await withHearing(async ({h, panel}) => {
+    const asked = [];
+    h.answers["hc/pharmacy/transcript-usage-context"] = params => {asked.push(params); return null;};
+    const details = [...panel.querySelectorAll("details")].find(node => content(node).trim().startsWith("会話からの臨床整理"));
+    details.open = true;
+    await details.ontoggle();
+    await settle();
+    assert.equal(asked.length, 1);
+    assert.deepEqual([asked[0].audio, asked[0].version, asked[0].segment], [8, 1, 0]);
+    const [selection] = JSON.parse(asked[0].selections);
+    assert.deepEqual([selection.start, selection.end, selection.correction_version], [0, 4, 10]);
+  }, (source, data) => {
+    // The read lists the recognized text first, then each correction of it, then the next statement.
+    const spoken = (field, body) => ({...source, source_kind: "transcript", source_id: 8, source_version: 1, field, body,
+      ranges: [[0, [...body].length]]});
+    data.sources = [spoken("seg:0:c:0", "合成の長い発言です"), spoken("seg:0:c:9", "合成の発言です"),
+      spoken("seg:0:c:10", "𠮷の発言"), spoken("seg:1:c:0", "次の合成の発言です")];
+  });
+}
+
+module.exports = [usageFollowsTheLatestCorrection, comparesOnlyTwoOrMoreStatements, reservedRecord, reservedDuringReview, reservedAfterRead, peopleScopeAndReturn, clearDateErrorOnStartChange, pickTwo, compareTwo,
   correctionPurposes, missingReply, retireHearing, memoChanged, memoOwnsSources, foldedUncertainSave].map(test =>
   whenPharmacy(collected("聞き取りの部分選択・再確認 " + test.name, test)));

@@ -57,7 +57,7 @@ _STRENGTH_SUFFIX_RE = re.compile(
     r"(?:[\s　]*[0-9]+(?:\.[0-9]+)?\s*(?:mg|mcg|μg|ug|g|ml|mL|L|%|％|単位|IU|錠|包|カプセル|枚|本|袋|滴|回))+[\s　]*$"
     r"|[\s　]+[0-9]+(?:\.[0-9]+)?$"
 )
-_NIGHT_TIME_RE = re.compile(r"(?:(午前|午後|深夜|夜間|未明|夕方|朝)\s*)?([0-9０-９]{1,2})\s*(?:[:：時])\s*([0-9０-９]{1,2})?(?:分)?")
+_NIGHT_TIME_RE = re.compile(r"(?:(午前|午後|深夜|夜間|夜|未明|夕方|朝)\s*の?\s*)?([0-9０-９]{1,2})\s*(?:[:：時])\s*([0-9０-９]{1,2})?(?:分)?")
 
 
 def _is_int(value) -> bool:
@@ -1577,8 +1577,12 @@ def _parse_event_clock_minutes(event_time_text: str, time_certainty: str) -> int
         return 9999
     if period in ("午後", "夕方") and 1 <= hour <= 11:
         hour += 12
-    elif period in ("午前", "深夜", "未明") and hour == 12:
+    elif period in ("午前", "深夜", "夜間", "夜", "未明") and hour == 12:
         hour = 0
+    elif period in ("深夜", "夜間", "夜") and 6 <= hour <= 11:
+        if hour < 8:  # 夜の6時・7時は朝か晩か決められないので、並べ替えに使わない。
+            return 9999
+        hour += 12
     return hour * 60 + minute
 
 
