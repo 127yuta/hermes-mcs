@@ -475,6 +475,8 @@ def _scope_changes(cfg, changes, effects, transport, args, overrides):
         if not isinstance(explicit, dict) or any(
                 _scope_value(explicit, k) != _scope_value(values, k) for k in values):
             raise ValueError(f"{key} と接続範囲の指定が一致しません")
+        if projects is not None:
+            explicit.setdefault("project_ids_auto", False)
         return
     if _put(changes, cfg, key, {**scope, **values}):
         effects.extend(["notification_cards", "notification_worker"])
@@ -538,6 +540,11 @@ def _notify_options(args, overrides, cfg):
     if "notify" not in overrides:
         return options
     notify = overrides["notify"]
+    # Only an omitted counter inherits the saved generation. A separate
+    # notify.route_epoch=null explicitly removes it, regardless of option order.
+    saved_epoch = _current(cfg, "notify.route_epoch")
+    if isinstance(notify, dict) and saved_epoch is not _MISSING and "notify.route_epoch" not in overrides:
+        notify.setdefault("route_epoch", saved_epoch)
     for key, value in {**options, **overrides}.items():
         if not key.startswith("notify."):
             continue
@@ -548,11 +555,6 @@ def _notify_options(args, overrides, cfg):
         if value is not None:
             notify[member] = value
         overrides.pop(key, None)
-    # The generation belongs to the saved route. Replacing the section without
-    # a counter must not reset it when the effective destination is unchanged.
-    saved_epoch = _current(cfg, "notify.route_epoch")
-    if isinstance(notify, dict) and saved_epoch is not _MISSING:
-        notify.setdefault("route_epoch", saved_epoch)
     return {}
 
 
@@ -742,10 +744,14 @@ def sync_hermes_card_scope(cfg, previous=None):
     # when the MCS config explicitly carries the new intended list.
     if isinstance(scope.get("allowed_user_ids"), list):
         values[users_key] = json.dumps(scope["allowed_user_ids"], ensure_ascii=False)
-    if isinstance(scope.get("project_ids"), list):
-        values["project_ids"] = json.dumps(scope["project_ids"], ensure_ascii=False)
-    if type(scope.get("project_ids_auto")) is bool:
-        values["project_ids_auto"] = json.dumps(scope["project_ids_auto"])
+    projects = scope.get("project_ids")
+    if isinstance(projects, list):
+        values["project_ids"] = json.dumps(projects, ensure_ascii=False)
+    # A manual list must also turn off an earlier automatic selection in
+    # Hermes. Do not touch a legacy plugin-only scope if both keys are absent.
+    automatic = scope.get("project_ids_auto", False if isinstance(projects, list) and projects else None)
+    if type(automatic) is bool:
+        values["project_ids_auto"] = json.dumps(automatic)
     if transport == "discord":
         chats = scope.get("allowed_chat_ids")
         previous_notify = previous.get("notify") if isinstance(previous, dict) and isinstance(previous.get("notify"), dict) else {}

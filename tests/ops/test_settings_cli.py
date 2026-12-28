@@ -233,6 +233,24 @@ def test_whole_notify_without_epoch_still_advances_on_effective_project_change(c
     assert json.loads(conf.read_text())["notify"] == {**replacement, "route_epoch": 5}
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_explicit_counter_removal_in_section_is_not_an_omitted_counter(receipt_conf, capsys, reverse):
+    import settings_ops
+    cfg = json.loads(receipt_conf.read_text())
+    cfg["notify"] = {"interactive": "off", "route_epoch": 4}
+    receipt_conf.write_text(json.dumps(cfg))
+    section = {"interactive": "off", "card_thread": True}
+    options = ["notify=" + json.dumps(section), "notify.route_epoch=null"]
+    args = _args(set=options[::-1] if reverse else options, command_id="11111111-1111-4111-8111-111111111111")
+    assert settings_cli.plan(args) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["changes"] == {"notify": section}
+    args.expected_config_hash = plan["expected_config_hash"]
+    assert settings_cli.apply_settings(args) == 0
+    assert json.loads(receipt_conf.read_text())["notify"] == section
+    assert settings_ops.stored_receipt(args.command_id)["settings_apply"]["changes"] == plan["changes"]
+
+
 @pytest.mark.parametrize("option,assignment,impact", [
     ({"semantic_mode": "off"}, 'semantic.mode="off"', "external_ai"),
     ({"ocr": "off"}, "attachment_ocr.enabled=false", "ocr"),
@@ -670,7 +688,33 @@ def test_hermes_sync_preserves_legacy_user_allowlist_when_absent(monkeypatch):
     assert settings_cli.sync_hermes_card_scope(cfg) is True
     keys = {call[4] for call in calls}
     assert not any(key.endswith("slack_allowed_user_ids") for key in keys)
+    assert not any(key.endswith(("project_ids", "project_ids_auto")) for key in keys)
     assert any(key.endswith("slack_channel_id") for key in keys)
+
+
+@pytest.mark.parametrize("section", ["notify", "notify.slack"])
+@pytest.mark.parametrize("dedicated", [True, False])
+def test_manual_projects_replace_hermes_automatic_selection(monkeypatch, section, dedicated):
+    import service_management
+    import settings_ops
+    scope = {"profile": "synthetic", "application_id": "A1", "team_id": "T1", "channel_id": "C1",
+             "allowed_user_ids": ["U1"], "project_ids": [101, 102]}
+    notify = {"interactive": "slack", "slack": scope}
+    cfg = {"notify": {**notify, "route_epoch": 4, "slack": {**scope, "project_ids_auto": True}}}
+    value = notify if section == "notify" else scope
+    args = _args(set=[section + "=" + json.dumps(value)], slack_projects="102,101" if dedicated else None)
+    changes, effects = settings_cli.collect_changes(args, cfg)
+    saved = settings_ops.edit_copy(cfg, changes)
+    assert saved["notify"]["route_epoch"] == 5 and "route_epoch" in effects
+    if dedicated:
+        assert saved["notify"]["slack"]["project_ids_auto"] is False
+    calls = []
+    monkeypatch.setattr(service_management, "hermes_cli",
+                        lambda *args, **kwargs: calls.append(args) or SimpleNamespace(returncode=0))
+    assert settings_cli.sync_hermes_card_scope(saved, cfg) is True
+    written = {call[4].rsplit(".", 1)[-1]: call[5] for call in calls}
+    assert json.loads(written["project_ids"]) == [101, 102]
+    assert written["project_ids_auto"] == "false"
 
 
 def test_hermes_sync_disables_project_auto_and_moves_discord_chat(monkeypatch):
