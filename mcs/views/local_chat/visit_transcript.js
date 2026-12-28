@@ -698,3 +698,14 @@ function visitVoiceBorrow(host, visit, patient) {
     if (place.isConnected && place.parentNode) {place.before(found); place.remove();}
   }};
 }
+
+// Same borrow-and-restore contract for conference recording workspaces so a meeting never has two recorders on screen.
+function meetingVoiceBorrow(host, meeting, patient) {
+  const found = [...host.querySelectorAll(".meeting-voice")].find(node => node.dataset.meeting === String(meeting.meeting_id));
+  if (!found) return {node: meetingVoice(meeting, patient), giveBack() {}};
+  const place = el("span", null, "", {hidden: true});
+  found.before(place);
+  return {node: found, giveBack() {
+    if (place.isConnected && place.parentNode) {place.before(found); place.remove();}
+  }};
+}

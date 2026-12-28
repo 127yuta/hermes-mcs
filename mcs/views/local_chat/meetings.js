@@ -328,6 +328,243 @@ function firstVisitReview(fields, day, visits) {
   };
 }
 
+// Local-AI conference summary helper shown inside the live conference workspace (strictly local Mac, never cloud).
+function meetingRunSummaryCard(patient, meeting, voiceNode, active) {
+  const body = el("div", null, "meeting-run-summary-body");
+  const statusLine = el("p", "録音・文字起こし完了後、この Mac 上のローカルAIで要点をまとめられます。", "hc-quiet", {role: "status"});
+  const box = card("ローカルAI要約", [statusLine, body]);
+  box.classList.add("meeting-run-summary");
+  let pollTimer = null;
+  let pollGen = 0;
+
+  function stopPoll() {
+    pollGen += 1;
+    if (pollTimer != null) {clearTimeout(pollTimer); pollTimer = null;}
+  }
+
+  function jumpTranscript(ref, rec) {
+    const turn = ref?.turn ?? ref?.segment ?? ref?.segment_n;
+    const handle = voiceNode?.querySelector(".meeting-transcript")?.visitTranscript;
+    if (!handle || !Number.isInteger(turn) || !rec?.audio_id) return;
+    handle.open({
+      audio_id: rec.audio_id,
+      version: rec.version ?? rec.transcript_version ?? 1,
+      segment: turn,
+      start: ref.start,
+      end: ref.end,
+    }, active);
+  }
+
+  async function load() {
+    stopPoll();
+    if (!active() || !box.isConnected) return;
+    let list;
+    try {
+      list = await api("hc/audio-recordings", {context: "meeting", patient: patient.patient_id, limit: 20});
+    } catch {
+      return;
+    }
+    if (!active() || !box.isConnected) return;
+    const match = (list?.items || []).find(item => item.meeting_id === meeting.meeting_id);
+    if (!match) {
+      statusLine.textContent = "録音して文字起こしが完了すると、この Mac 上のローカルAIで要約を作成できます。";
+      body.replaceChildren();
+      return;
+    }
+    let detail;
+    try {
+      detail = await api("hc/audio-recording", {audio: match.audio_id});
+    } catch {
+      return;
+    }
+    if (!active() || !box.isConnected) return;
+    const rec = detail?.recording || match;
+    const summary = detail?.summary || {};
+    const fields = Array.isArray(summary.fields) ? summary.fields : [];
+    const nodes = [];
+
+    if (summary.status === "ready" && fields.length) {
+      statusLine.textContent = "この Mac 上のローカルAIで作成した要点です（外部クラウドへは送信しません）。";
+      const wrap = el("div", null, "audio-manager-summary-fields");
+      for (const item of fields) {
+        const refs = el("div", null, "audio-manager-evidence-refs");
+        for (const ref of Array.isArray(item.refs) ? item.refs : []) {
+          const turn = ref.turn ?? ref.segment ?? ref.segment_n;
+          const quote = ref.quote ? `「${ref.quote}」` : "";
+          refs.append(el("button", `発言 #${turn ?? "?"}${quote}`, "text-button audio-manager-evidence-btn", {
+            type: "button",
+            onclick: () => jumpTranscript(ref, rec),
+          }));
+        }
+        wrap.append(el("div", null, "audio-manager-summary-field",
+          el("h4", item.label || item.field || "要点"),
+          el("p", item.text || "", "audio-manager-summary-text"),
+          ...(refs.childElementCount ? [refs] : [])));
+      }
+      nodes.push(wrap);
+    } else if (summary.status === "running" || summary.status === "queued") {
+      statusLine.textContent = "ローカルAIで要約を作成しています…";
+    } else if (summary.unavailable_reason) {
+      statusLine.textContent = summary.unavailable_reason;
+    } else {
+      statusLine.textContent = "文字起こしが完了しています。この Mac 上のローカルAIで要約を作成できます。";
+    }
+
+    if (summary.can_start && !hc.readOnly && summary.status !== "running" && summary.status !== "queued") {
+      const startBtn = el("button", summary.status === "ready" ? "ローカルAIで要約を再作成" : "ローカルAIで要約を作成", "button", {
+        type: "button",
+        onclick: async () => {
+          if (startBtn.disabled || !active()) return;
+          startBtn.disabled = true;
+          statusLine.textContent = "ローカルAIで要約を開始しています…";
+          try {
+            const job = await hcPost("inference.start", {
+              purpose: summary.purpose || "core.meeting_summary",
+              patient: patient.patient_id,
+              target: summary.target_id || meeting.meeting_id,
+              id: summary.target_id || meeting.meeting_id,
+            }, {quiet: true});
+            if (!active()) return;
+            if (job?.state === "done") {await load(); return;}
+            const runId = job?.run || job?.run_id;
+            if ((job?.state === "queued" || job?.state === "running") && runId) {
+              const gen = ++pollGen;
+              const tick = async () => {
+                if (gen !== pollGen || !active() || !box.isConnected) return;
+                const res = await api("hc/inference-run", {patient: patient.patient_id, actor: hc.actor, run: runId}).catch(() => null);
+                if (gen !== pollGen || !active() || !box.isConnected) return;
+                if (res?.state === "queued" || res?.state === "running") {
+                  pollTimer = setTimeout(tick, 2000);
+                  return;
+                }
+                if (res?.state === "done") await load();
+                else {statusLine.textContent = "要約を完了できませんでした。時間をおいて再度お試しください。"; startBtn.disabled = false;}
+              };
+              pollTimer = setTimeout(tick, 2000);
+              return;
+            }
+            statusLine.textContent = "今はローカルAIで要約を開始できません。";
+            startBtn.disabled = false;
+          } catch (error) {
+            if (!active()) return;
+            statusLine.textContent = error?.message || "ローカルAIの要約を開始できませんでした。";
+            startBtn.disabled = false;
+          }
+        },
+      });
+      nodes.unshift(el("div", null, "schedule-buttons", startBtn));
+    }
+    body.replaceChildren(...nodes);
+  }
+
+  box.refresh = load;
+  box.dispose = stopPoll;
+  load().catch(() => {});
+  return box;
+}
+
+// Conference live workspace sharing the same skeleton as visitRunButton:
+// header (patient + meeting identity + safety) -> integrated recording/transcript dock -> side-by-side context/summary + form.
+function meetingRunButton(patient, meeting, refresh) {
+  if (!Object.hasOwn(hc.meta.meeting_kinds || {}, meeting.kind)) return null;
+  if (typeof canWriteNonclinical === "function" && !canWriteNonclinical()) return null;
+  const openBtn = el("button", "カンファレンスを始める（録音・入力）", "button button-primary meeting-run-start", {type: "button"});
+  openBtn.onclick = async () => {
+    const previous = document.body.querySelector(".meeting-run");
+    if (previous) {
+      await previous.closeRun?.();
+      if (previous.isConnected || !openBtn.isConnected) return;
+    }
+    const host = openBtn.closest(".meeting-entry") || openBtn.parentElement;
+    const valid = careScopeGuard(), view = hc.view, pid = hc.patient;
+    const root = el("section", null, "visit-run meeting-run", {"aria-label": "カンファレンスの実施（録音と記録）"});
+    const current = () => root.isConnected && hc.view === view && valid() && pid === hc.patient;
+    const kind = hc.meta.meeting_kinds?.[meeting.kind] || "会議";
+    const date = longDay(meeting.meeting_date);
+    const time = [meeting.start_time, meeting.end_time].filter(Boolean).join("〜");
+    const subtitle = [date, time, kind, meeting.place, hc.meta.meeting_attendance?.[meeting.attendance]].filter(Boolean).join(" ・ ");
+    const person = ledgerPatient?.(patient.patient_id) || patient;
+
+    let summaryCard = null;
+    const close = () => leaveEditors(root, () => {
+      root.hidden = true;
+      summaryCard?.dispose?.();
+      if (typeof audioRecheck === "function") audioRecheck();
+      root.remove();
+      voice.giveBack();
+      openBtn.hidden = false;
+      openBtn.focus();
+    }, {current: () => root.isConnected}).catch(fail);
+    root.closeRun = close;
+
+    const head = el("header", null, "visit-run-head meeting-run-head",
+      el("strong", [patient.name || person.name, person.birth_date, `患者ID ${patient.patient_id}`].filter(Boolean).join(" ・ ")),
+      el("div", subtitle),
+      el("button", "閉じる", "text-button", {type: "button", onclick: close}));
+    const allergy = typeof allergyNotice === "function"
+      ? allergyNotice(person.allergies, "visit-caution", "visit-line")
+      : null;
+    const caution = person.caution_note;
+    if (allergy || caution) {
+      head.append(el("div", null, "visit-run-safety", {role: "note", "aria-label": "アレルギーと注意事項"},
+        allergy, caution && el("p", "注意事項　" + caution, "visit-caution")));
+    }
+
+    const body = el("div", null, "visit-run-body meeting-run-body");
+    const foot = el("div", null, "visit-run-foot meeting-run-foot");
+    const voice = typeof meetingVoiceBorrow === "function"
+      ? meetingVoiceBorrow(host, meeting, patient)
+      : {node: typeof meetingVoice === "function" ? meetingVoice(meeting, patient) : el("div"), giveBack() {}};
+
+    const infoPairs = meetingFacts(meeting).filter(([, value]) => Boolean(value));
+    const infoCard = card("会議の基本情報", [
+      infoPairs.length ? kv(infoPairs) : el("p", "まだ記録された項目はありません。右の入力欄に記録できます。", "hc-quiet"),
+    ]);
+    summaryCard = meetingRunSummaryCard(patient, meeting, voice.node, current);
+    const sidePane = el("div", null, "meeting-run-side", infoCard, summaryCard);
+
+    const editorHeading = el("h3", "会議の記録を入力（録音しながら記入できます）", "meeting-run-editor-title");
+    const form = meetingForm(patient.patient_id, meeting, () => {
+      root.hidden = true;
+      summaryCard?.dispose?.();
+      if (typeof audioRecheck === "function") audioRecheck();
+      root.remove();
+      voice.giveBack();
+      openBtn.hidden = false;
+      refresh("meeting");
+    });
+    const mainPane = el("div", null, "meeting-run-main", editorHeading, form);
+    const split = el("div", null, "meeting-run-split", sidePane, mainPane);
+    split.dataset.meetingPane = "form";
+
+    // Narrow screens toggle between context/summary and the live form, matching visit-run-views.
+    const views = el("div", null, "visit-run-views meeting-run-views", {role: "group", "aria-label": "カンファレンス中の表示"});
+    const paneButtons = [["form", "会議の入力"], ["context", "事前情報・要約"]].map(([key, label]) => {
+      const btn = el("button", label, "tab", {
+        type: "button",
+        "aria-pressed": String(key === "form"),
+        onclick: () => {
+          split.dataset.meetingPane = key;
+          for (const [k, b] of paneButtons) b.setAttribute("aria-pressed", String(k === key));
+          body.scrollTop = 0;
+        },
+      });
+      views.append(btn);
+      return [key, btn];
+    });
+
+    const status = el("div", "録音しながら右の欄へそのまま入力・保存できます。", "record-result", {role: "status"});
+    foot.append(status, views, el("button", "閉じる", "button", {type: "button", onclick: close}));
+
+    body.append(voice.node, split);
+    root.append(head, body, foot);
+    openBtn.hidden = true;
+    host.prepend(root);
+    root.scrollIntoView?.({block: "nearest"});
+  };
+  return openBtn;
+}
+
 function meetingEntry(patient, meeting, refresh) {
   const kind = hc.meta.meeting_kinds?.[meeting.kind] || "会議";
   const date = longDay(meeting.meeting_date);
@@ -342,7 +579,9 @@ function meetingEntry(patient, meeting, refresh) {
   // Saving a meeting under a kind whose module is off is always refused, so the form is not offered for one.
   const edit = Object.hasOwn(hc.meta.meeting_kinds || {}, meeting.kind) ?
     adder("会議を編集", () => meetingForm(patient.patient_id, meeting, () => refresh("meeting"))) : null;
+  const runBtn = edit ? meetingRunButton(patient, meeting, refresh) : null;
   const actions = recordActions("会議の記録の操作", () => refresh("all"));
+  if (runBtn) actions.controls.append(runBtn);
   if (edit) actions.controls.append(edit.button);
   else entry.append(el("p", "この会議の種類の職種の機能はいま使われていないため、編集できません。", "hc-quiet"));
   const key = {id: meeting.meeting_id, expected_version: meeting.version};

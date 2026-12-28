@@ -494,9 +494,107 @@ async function checkTranscriptPlaybackRateAndSavedCorrections() {
   }
 }
 
+async function checkMeetingRunWorkspaceIntegration() {
+  const hc = run("hc");
+  const prior = {meta: hc.meta, staff: hc.staff, actor: hc.actor, view: hc.view, patient: hc.patient, readOnly: hc.readOnly};
+  const savedApi = sandbox.api, savedPost = sandbox.hcPost;
+  let entry = null;
+  try {
+    hc.staff = [];
+    hc.actor = 1;
+    hc.view = "patients";
+    hc.patient = 7;
+    hc.readOnly = false;
+    hc.meta = {
+      ...hc.meta,
+      meeting_kinds: {"core.discharge_conference": "退院前カンファレンス"},
+      meeting_reasons: {discharge: "退院前"},
+      meeting_attendance: {attend: "出席"},
+    };
+    const patient = {patient_id: 7, name: "合成 太郎", birth_date: "1939-11-02", allergies: ["ペニシリン"]};
+    const meeting = {
+      meeting_id: 66, patient_id: 7, version: 2, kind: "core.discharge_conference",
+      meeting_date: "2026-12-28", start_time: "13:30", end_time: "14:15",
+      place: "みほん市民病院 3階", attendance: "attend", staff_ids: [],
+      decided_note: "退院当日に初回訪問を実施",
+    };
+    sandbox.api = async (route, query) => {
+      if (route === "hc/audio-status") {
+        return {
+          meeting_id: 66, patient_id: 7, meeting_version: 2, consent_id: 9,
+          recording_enabled: true, blocked: null, can_start: true, consent_agreed: true,
+          live: null, segments: [{audio_id: 99, state: "sealed", seconds: 120, has_gap: false}],
+          piece_max_samples: 16000, sample_rate: 16000, hold_pieces: 10,
+        };
+      }
+      if (route === "hc/transcript") {
+        return {
+          meeting_id: 66, patient_id: 7,
+          recordings: [{
+            audio_id: 99, version: 1, state: "ready", segment_count: 1,
+            created_at: 1766901600, samples: 16000 * 120, has_gap: false, playable: true, retryable: false,
+          }],
+        };
+      }
+      if (route === "hc/transcript-segments") {
+        return {items: [{n: 0, start_sample: 0, end_sample: 16000 * 6, text: "1月4日の退院予定です。"}], next: null};
+      }
+      if (route === "hc/audio-recordings") {
+        return {items: [{audio_id: 99, meeting_id: 66, context_kind: "meeting", patient_id: 7}]};
+      }
+      if (route === "hc/audio-recording") {
+        return {
+          recording: {audio_id: 99, meeting_id: 66, version: 1},
+          summary: {
+            status: "ready", can_start: true, purpose: "core.meeting_summary", target_id: 66,
+            fields: [{field: "overview", label: "会議の要点", text: "1月4日退院予定。", refs: [{turn: 0, start: 0, end: 11, quote: "1月4日の退院予定です。"}]}],
+          },
+        };
+      }
+      if (route === "hc/organizations") return {items: []};
+      return {items: []};
+    };
+
+    entry = sandbox.meetingEntry(patient, meeting, () => {});
+    document.body.append(entry);
+    await settle();
+
+    const voiceBefore = entry.querySelector(".meeting-voice");
+    assert.ok(voiceBefore);
+    const startBtn = button(entry, "カンファレンスを始める（録音・入力）");
+    assert.ok(startBtn, "meetingEntry offers live conference run button");
+    await startBtn.onclick();
+    await settle();
+
+    const runEl = entry.querySelector(".meeting-run");
+    assert.ok(runEl, "meeting-run workspace opens inside entry");
+    assert.equal(runEl.querySelector(".meeting-voice"), voiceBefore, "borrows existing meeting-voice without duplicating recorder");
+    const formEl = runEl.querySelector("form");
+    assert.ok(formEl && formEl.classList.contains("meeting-form"), "renders live meetingForm alongside recording");
+    assert.match(content(runEl), /合成 太郎/);
+    assert.match(content(runEl), /退院前カンファレンス/);
+    assert.match(content(runEl), /1月4日退院予定/);
+    assert.match(content(runEl), /1月4日の退院予定です/);
+
+    await runEl.closeRun();
+    await settle();
+    assert.equal(entry.querySelector(".meeting-run"), null, "workspace closes cleanly");
+    assert.equal(entry.querySelector(".meeting-voice"), voiceBefore, "restores meeting-voice via giveBack");
+  } finally {
+    entry?.querySelector(".meeting-audio")?.remove();
+    entry?.querySelector(".meeting-transcript")?.remove();
+    entry?.remove();
+    run("audioForget()");
+    Object.assign(hc, prior);
+    sandbox.api = savedApi;
+    sandbox.hcPost = savedPost;
+  }
+}
+
 module.exports = [
   collected("audioContextBanner and audioBand display unmistakable patient, date and context", checkContextBannerAndBandIdentification),
   collected("meetingEntry mounts meetingVoice with recording and transcript and hides cleanly on legacy responses", checkMeetingVoiceIntegrationAndLegacyHide),
+  collected("meetingRunButton opens integrated conference recording and input workspace with same visit-run skeleton", checkMeetingRunWorkspaceIntegration),
   collected("buildAudioManagerPanel renders visit/conference list, filters, progress, transcript, local summary and evidence jump", checkAudioManagerPanelAndLocalSummaryFlow),
   collected("visitTranscript schedules clips by playbackRate and loads saved confirmed corrections", checkTranscriptPlaybackRateAndSavedCorrections),
 ];

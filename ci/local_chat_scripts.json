@@ -1816,6 +1816,7 @@
     "createTranscript",
     "meetingTranscript",
     "meetingVoice",
+    "meetingVoiceBorrow",
     "transcriptAway",
     "transcriptPlayer",
     "transcriptSamples",
@@ -4457,6 +4458,8 @@
     "meetingModuleFacts",
     "meetingModuleForms",
     "meetingOrganizations",
+    "meetingRunButton",
+    "meetingRunSummaryCard",
     "meetingSection",
     "meetingTravelText",
     "meetingTravelTotal",
@@ -4467,8 +4470,10 @@
    "needs": {
     "ui_kit.js": [
      "bindReadButton",
+     "card",
      "chip",
      "el",
+     "fail",
      "holdFocus",
      "kv",
      "readProblem"
@@ -4476,10 +4481,13 @@
     "homecare_registry.js": [
      "VISIT_STATUS",
      "careRangeGuard",
+     "careScopeGuard",
      "closingSession",
      "dayLabel",
      "hc",
+     "hcPost",
      "kindLabel",
+     "ledgerPatient",
      "longDay",
      "patientRef",
      "pickList",
@@ -4501,18 +4509,27 @@
     ],
     "record_forms.js": [
      "adder",
+     "canWriteNonclinical",
      "directoryKey",
      "field",
      "formProblems",
      "formValues",
      "guardForm",
+     "leaveEditors",
      "preserveEditors",
      "recordForm",
      "recordWrite",
      "staffLabel"
     ],
+    "clinical.js": [
+     "allergyNotice"
+    ],
+    "visit_audio.js": [
+     "audioRecheck"
+    ],
     "visit_transcript.js": [
-     "meetingVoice"
+     "meetingVoice",
+     "meetingVoiceBorrow"
     ],
     "coordination.js": [
      "organizationLabel"
