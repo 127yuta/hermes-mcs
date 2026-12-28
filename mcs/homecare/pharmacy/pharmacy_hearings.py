@@ -197,25 +197,25 @@ def _checked(rows, sources, purpose=None, history=False):
     return result
 
 
-def available(db, patient, purpose, *, visit=None, ids=None):
-    """Live references for an already scoped patient. The destination still checks its own date, actor and rules."""
+def _reusable(db, checked, *, purpose=None, ctx=None, internal_check=False):
+    if not any(item["source_kind"] == "transcript" for item in checked):
+        return checked
+    import pharmacy_transcript_sources as transcript_sources
+
+    return [item for item in checked if transcript_sources.hearing_fact_reusable(
+        db, item, purpose=purpose, actor_context=getattr(ctx, "actor_context", None),
+        allowed=getattr(ctx, "allowed", None), internal_check=internal_check,
+    )]
+
+
+def available(db, patient, purpose, *, visit=None, ids=None, ctx=None, internal_check=False):
+    """画面で再利用できる出典。会話はサインイン必須。内部での照合だけは呼出元が明示する。"""
     if purpose not in PURPOSES:
         raise InvalidFields(["purpose"])
     rows = _facts(db, patient, visit=visit, ids=ids)
     rows = [row for row in rows if purpose in json.loads(row["purposes"])]
     checked = _checked(rows, _sources(db, patient, {r["visit_id"] for r in rows}, {r["source_kind"] for r in rows}), purpose)
-    if any(item["source_kind"] == "transcript" for item in checked):
-        import pharmacy_transcript_sources as transcript_sources
-
-        filtered = []
-        for item in checked:
-            if item["source_kind"] != "transcript":
-                filtered.append(item)
-                continue
-            if transcript_sources.hearing_fact_reusable(db, item, purpose=purpose):
-                filtered.append(item)
-        return filtered
-    return checked
+    return _reusable(db, checked, purpose=purpose, ctx=ctx, internal_check=internal_check)
 
 
 def adopted_facts(db, patient, ids):
@@ -237,19 +237,7 @@ def adopted_facts(db, patient, ids):
                 (patient, json.dumps(memos))):
             sources.append(_source("memo", row["memo_id"], row["memo_id"], "body", row["body"], row["visit_id"],
                                    row["written_at"]))
-    checked = _checked(rows, sources)
-    if any(item["source_kind"] == "transcript" for item in checked):
-        import pharmacy_transcript_sources as transcript_sources
-
-        filtered = []
-        for item in checked:
-            if item["source_kind"] != "transcript":
-                filtered.append(item)
-                continue
-            if transcript_sources.hearing_fact_reusable(db, item):
-                filtered.append(item)
-        return filtered
-    return checked
+    return _reusable(db, _checked(rows, sources), internal_check=True)
 
 
 def current(db, patient, fact_id, version, purpose):

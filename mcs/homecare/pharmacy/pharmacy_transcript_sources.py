@@ -965,12 +965,8 @@ def resolve_hearing_transcript_source(
         "actor_context": actor_context,
         "allowed": allowed,
     }
-    if internal_check and resolver is None:
+    if internal_check and resolver is None and fn is not _fallback_resolve_transcript_reference:
         call_kwargs["internal_check"] = True
-    if actor_context is None and resolver is None:
-        import inspect
-        if "internal_check" in inspect.signature(fn).parameters:
-            call_kwargs["internal_check"] = True
     res = fn(db, **call_kwargs)
     if not isinstance(res, dict):
         return failed | {"reason": "resolver_invalid"}
@@ -1062,6 +1058,7 @@ def _archive_transcript_body(db, fact: dict, *, actor_context=None, allowed=None
             actor_context=actor_context,
             allowed=allowed,
             resolver=resolver,
+            internal_check=actor_context is None,
         )
         if resolved["ok"]:
             return resolved["body"], resolved["is_corrected"], False
@@ -1190,6 +1187,7 @@ def matches_transcript_origin(
             actor_context=actor_context,
             allowed=allowed,
             resolver=resolver,
+            internal_check=actor_context is None,
         )
         return bool(resolved["ok"] and not resolved["stale"] and resolved.get("body") == body)
     return True
@@ -1219,6 +1217,7 @@ def hearing_fact_reusable(
     purpose: str | None = None,
     actor_context=None,
     allowed=None,
+    internal_check: bool = False,
 ) -> bool:
     """聞き取り採用経路での transcript 出典再利用可否を共通検証する。"""
     if fact.get("source_kind") != "transcript":
@@ -1231,6 +1230,7 @@ def hearing_fact_reusable(
         visit_id=fact["visit_id"],
         fact_id=fact["fact_id"],
         destination="local_hearing_reuse",
+        internal_check=internal_check,
         actor_context=actor_context,
         allowed=allowed,
     )
@@ -1246,6 +1246,7 @@ def can_reuse_transcript_hearing(
     destination: str,
     actor_context=None,
     allowed=None,
+    internal_check: bool = False,
     reselect: dict | None = None,
     resolver=None,
 ) -> dict:
@@ -1265,7 +1266,9 @@ def can_reuse_transcript_hearing(
         links.require_patient_scope(db, patient_id, allowed)
     except ValueError as err:
         return {"allowed": False, "reason": str(err)}
-    if actor_context is not None:
+    # サインイン情報の欠落は内部処理の根拠にならない。夜間処理・採用済みの参照照合だけが明示する。
+    internal_check = internal_check and actor_context is None and destination == "local_hearing_reuse"
+    if not internal_check:
         blocker = audio.caller_blocker(db, actor_context)
         if blocker is not None:
             return {"allowed": False, "reason": blocker}
@@ -1309,7 +1312,7 @@ def can_reuse_transcript_hearing(
         actor_context=actor_context,
         allowed=allowed,
         resolver=resolver,
-        internal_check=(actor_context is None),
+        internal_check=internal_check,
     )
     if not resolved["ok"] or resolved["stale"]:
         return {"allowed": False, "reason": resolved["reason"] or "transcript_stale"}
@@ -1654,11 +1657,14 @@ def _check_reselect_clean(
     """
     violations = []
     raw_segments = [fold_map(t)[0].strip("。、,.!?") for t in _visit_transcript_texts(db, visit_id)]
-    raw_segments = [seg for seg in raw_segments if len(seg) >= 4]
+    raw_segments = [seg for seg in raw_segments if seg]
 
-    def quotes_transcript(text: str) -> bool:
+    def quotes_transcript(text: str, *, excerpt=False) -> bool:
         folded = fold_map(text)[0].strip("。、,.!?")
-        return any(seg in folded or (len(folded) >= 6 and folded in seg) for seg in raw_segments)
+        # 職員の自由記入欄と違い、選び直した範囲は短くても原文と直接照合できる。
+        if excerpt and folded and any(folded in seg for seg in raw_segments):
+            return True
+        return any(len(seg) >= 4 and (seg in folded or len(folded) >= 6 and folded in seg) for seg in raw_segments)
 
     # 会話由来の採用範囲・由来台帳が付いた欄も検査対象にする。
     tainted_fields: set[str] = set()
@@ -1695,7 +1701,7 @@ def _check_reselect_clean(
         if key in tainted_fields:
             violations.append({"field": key, "reason": "raw_transcript_excerpt_forbidden", "scope": "field"})
             continue
-        if quotes_transcript(value) or any(part in value and quotes_transcript(part) for part in excerpts):
+        if quotes_transcript(value) or any(part in value and quotes_transcript(part, excerpt=True) for part in excerpts):
             violations.append({"field": key, "reason": "raw_transcript_excerpt_forbidden", "scope": "field"})
             continue
     return violations

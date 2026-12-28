@@ -116,10 +116,6 @@ def _targets(db, ctx, fact, actor, clinical, purpose=None):
         return
     if not uses.keys() & set(RELATIONS.values()):
         return
-    if fact["source_kind"] == "transcript":
-        # Raw transcript facts must never flow directly to external reports through pharmacy_reuse;
-        # external sharing requires confirmed-record manual reselection (VA39/VA45).
-        return
     entry = db.execute("SELECT * FROM visits WHERE visit_id=? AND patient_id=?", (visit, patient)).fetchone()
     ranges = confirmed_ranges(db, fact, record)
     if not ranges or report.visit_problem(db, entry):

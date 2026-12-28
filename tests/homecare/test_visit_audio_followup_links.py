@@ -12,6 +12,7 @@ import time
 
 import pytest
 
+import homecare_api
 import homecare_audio as audio
 import homecare_audio_consent as consent
 from homecare_document_context import ContextError
@@ -22,6 +23,7 @@ import homecare_store
 import homecare_testkit as kit
 import homecare_transcript_curation as curation
 import homecare_visits as visits
+import pharmacy_hearings as hearings
 import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as visit_records
 import pharmacy_transcript_followup as followup
@@ -542,6 +544,91 @@ def test_va45_selective_reuse_defaults_va39_and_individual_operations(tmp_path):
             assert body_confirmed not in (row["after_json"] or "")
     finally:
         db.close()
+
+
+def test_life_support_and_timeline_only_show_transcript_quotes_to_signed_in_staff(db):
+    actor, patient = kit.staff_and_patient(db)
+    _enable_transcript_reuse(db, actor)
+    visit = visits.create(db, kit.REGISTRY, {
+        "patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY,
+    }, actor=actor)["visit_id"]
+    text = "朝の用意は自分でできます。"
+    aid = _seed_transcript(db, actor, patient, visit, text)
+    fact = _insert_fact(db, actor, patient, visit, source_id=aid, body=text, purposes=["profile"])
+    signed_in = {"staff_id": actor, "resident": True, "auth_method": "session"}
+    homecare_api.write(db, "pharmacy/life-rule.save", {
+        "actor": actor, "expected_version": 0, "revision": 0, "request_key": f"{int(time.time() * 1000)}-{secrets.token_hex(16)}",
+        "values": {"patient_id": patient, "starts_on": DAY, "ends_on": DAY, "weekdays": [],
+                   "scene": "breakfast", "time_band": "morning", "role": "none", "place": "合成の食卓",
+                   "supporter_kind": "none", "fact_id": fact["fact_id"], "fact_version": 1},
+    }, registry=kit.REGISTRY, allowed=None, actor_context=signed_in)
+
+    def read(route, context):
+        return homecare_api.read(db, "pharmacy/" + route, {"patient": patient, "day": DAY},
+                                 registry=kit.REGISTRY, allowed=None, actor_context=context)
+
+    assert hearings.available(db, patient, "profile") == []
+    assert hearings.adopted_facts(db, patient, [fact["fact_id"]])[0]["quote"] == text
+    assert read("life-support", signed_in)["facts"][0]["quote"] == text
+    assert read("life-timeline", signed_in)["rules"][0]["fact"]["quote"] == text
+    for context in (None, {"staff_id": actor, "resident": True}, dict(signed_in, session_id=999999)):
+        for route in ("life-support", "life-timeline"):
+            result = read(route, context)
+            assert text not in json.dumps(result, ensure_ascii=False)
+            assert result["rules"][0]["fact"] is None and result["rules"][0]["stale"]
+
+
+def test_short_transcript_and_edited_record_fields_cannot_be_copied_to_a_report(db):
+    actor, patient = kit.staff_and_patient(db)
+    _enable_transcript_reuse(db, actor)
+    visit = visits.create(db, kit.REGISTRY, {
+        "patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY,
+    }, actor=actor)["visit_id"]
+    text = "昨夜は眠れず朝も眠いです。"
+    aid = _seed_transcript(db, actor, patient, visit, text)
+    ctx = {"staff_id": actor, "auth_method": "session"}
+    direct = _insert_fact(db, actor, patient, visit, source_id=aid, body=text, purposes=["record", "doctor"])
+    edited, own = "職員が言い換えた内容", "薬の保管方法を説明した。"
+    with homecare_store.transaction(db):
+        draft = visit_records.create_tx(db, {
+            "patient_id": patient, "visit_id": visit, "patient_specific": "合成の確認",
+            "adherence": edited, "guidance": own,
+        }, actor=actor)
+        rid = draft["record_id"]
+        ts.record_provenance_tx(
+            db, patient_id=patient, visit_id=visit, target_kind="record", target_id=rid,
+            target_version=draft["version"], field="adherence", origin_kind="manual_edit_of_transcript",
+            actor=actor, excerpt=edited, audio_id=aid, transcript_version=1, segment_n=0, correction_version=0,
+        )
+        receipt = followup.record_selective_reuse_tx(
+            db, kit.REGISTRY, patient_id=patient, visit_id=visit, fact_id=direct["fact_id"], purpose="record",
+            target_id=rid, target_version=draft["version"], field="consultation", start=3, end=6,
+            operation_id="op-short-record-01", actor=actor, actor_context=ctx,
+        )
+        confirmed = visit_records.confirm_tx(db, kit.REGISTRY, rid, expected_version=receipt["target_version"], actor=actor)
+
+    def from_record(field, body):
+        return _insert_fact(db, actor, patient, visit, source_kind="record", source_id=rid, field=field,
+                            source_version=confirmed["version"], body=body, purposes=["doctor"])["fact_id"]
+
+    edited_id = from_record("adherence", edited)
+    own_id = from_record("guidance", own)
+    plan = followup.build_selective_reuse_plan(
+        db, patient_id=patient, visit_id=visit, fact_ids=[direct["fact_id"], edited_id, own_id], actor_context=ctx,
+    )
+    assert [d["allowed"] for item in plan["items"] for d in item["destinations"] if d["purpose"] == "doctor"] == [
+        False, False, True,
+    ]
+    for fid, start, end in ((direct["fact_id"], 3, 6), (edited_id, 0, len(edited))):
+        with pytest.raises(ValueError, match="copy_not_allowed"), homecare_store.transaction(db):
+            followup.record_selective_reuse_tx(
+                db, kit.REGISTRY, patient_id=patient, visit_id=visit, fact_id=fid, purpose="doctor",
+                target_id=999999, field="key_message", start=start, end=end, addition="職員の加筆です。",
+                operation_id=f"op-short-report-{fid}", actor=actor, actor_context=ctx,
+                reselect={"confirmed_record": True, "human_selected": True, "recipient_reverified": True,
+                          "purpose_reverified": True, "procedure_reverified": True},
+            )
+    assert not db.execute("SELECT 1 FROM pharmacy_hearing_uses WHERE purpose='doctor'").fetchone()
 
 
 def test_a_statement_reused_in_a_report_is_bound_to_its_receipt(db, monkeypatch):

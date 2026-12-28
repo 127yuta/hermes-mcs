@@ -390,6 +390,9 @@ def test_a_part_of_an_utterance_stays_inside_when_staff_words_are_added(tmp_path
         for text in (part, part + "　職員の加筆です。", "職員の加筆です。　" + part):
             result = check(text, excerpts=(part,))
             assert result["allowed"] is False and "raw_transcript_excerpt_forbidden" in result["reasons"], text
+        short = "めまい"
+        result = check(short + "\n職員の加筆です。", excerpts=(short,))
+        assert result["allowed"] is False and "raw_transcript_excerpt_forbidden" in result["reasons"]
         # 職員が自分で書いた文だけの欄は、これまでどおり出せる。
         own = "起立時の注意点を説明した。職員の加筆です。"
         assert check(own)["fields"] == {"guidance": own}

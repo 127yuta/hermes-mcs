@@ -847,7 +847,7 @@ def _external_destination_check(
     permits = wishes.permissions(db, patient_id, purpose, [fact], portions=portions)
     if fact["fact_id"] not in permits:
         return {"allowed": False, "reason": "wish_restricted", "ranges": []}
-    c_ranges = hearing_evidence.confirmed_ranges(db, fact, confirmed_record)
+    c_ranges = hearing_evidence.confirmed_ranges(db, fact, confirmed_record, copying=copying)
     p_ranges = hearing_evidence.permitted_ranges(c_ranges, portions, purpose, fact["fact_id"])
     if not p_ranges:
         return {"allowed": False, "reason": "outside_confirmed_record", "ranges": []}
@@ -867,13 +867,14 @@ def _external_destination_check(
     confirmed_fields = {
         k: confirmed_record[k]
         for k in ("consultation", "support", "points", "guidance", "condition_change", "adherence")
-        if k in confirmed_record and confirmed_record[k]
+        if k in confirmed_record and confirmed_record[k] and (fact["source_kind"] != "record" or k == fact["field"])
     }
     if selected_quote is not None:
         if not any(selected_quote in text for text in confirmed_fields.values()):
             return {"allowed": False, "reason": "outside_confirmed_record", "ranges": []}
         inserted_preview = "\n".join(filter(None, (selected_quote, addition.strip())))
-        sample_source = {destination_field or "selected": inserted_preview}
+        source_field = fact["field"] if fact["source_kind"] == "record" else destination_field or "selected"
+        sample_source = {source_field: inserted_preview}
     else:
         sample_source = confirmed_fields
     va39 = transcript_sources.filter_for_cloud_or_share(

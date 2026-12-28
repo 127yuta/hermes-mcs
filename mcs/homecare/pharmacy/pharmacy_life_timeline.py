@@ -154,7 +154,7 @@ def _orders(db, patient, day):
 def compare(db, patient, day, ctx):
     homecare_links.require_patient_scope(db, patient, ctx.allowed)
     records.get(db, "patient", patient)
-    schedule = pharmacy_life.schedule(db, patient, day)
+    schedule = pharmacy_life.schedule(db, patient, day, ctx=ctx)
     rules = schedule["items"]
     for rule in rules:
         if rule["time_band"] in ("irregular", "unknown") or rule["conflict"] or rule["stale"]:

@@ -163,11 +163,18 @@ def permitted_ranges(confirmed, portions, purpose, key):
             if max(a, c) < min(b, d)]
 
 
-def confirmed_ranges(db, fact, record, *, uses=None, permits=None):
+def confirmed_ranges(db, fact, record, *, uses=None, permits=None, copying=True):
     """A memo can supply only the unchanged portion a pharmacist confirmed in the visit record."""
     if not record or record["status"] != "confirmed":
         return []
+    # 医師・ケアマネジャー向けの報告では、転記先の欄名や加筆後の文から出典を推測しない。
+    if copying and fact["source_kind"] == "transcript":
+        return []
     if fact["confirmed"] and fact["source_id"] == record["record_id"] and fact["source_version"] == record["version"]:
+        if copying:
+            import pharmacy_transcript_sources as transcript_sources
+            if transcript_sources.record_has_transcript_provenance(db, record["record_id"], field=fact["field"]):
+                return []
         return [[0, len(fact["quote"])]]
     if uses is None:
         uses = record_uses(db, record["record_id"])
