@@ -204,6 +204,47 @@ def test_installed_guide_runs_real_apply_and_reinstall_with_fixed_sha(
     assert config.read_bytes() == before
 
 
+@pytest.mark.parametrize('entry,options', [
+    ('plan', []),
+    ('guide', []),
+    ('apply', []),
+    ('apply', ['--reinstall']),
+    ('apply', ['--reinstall', '--install-arg=--no-recovery']),
+])
+def test_installed_reinstall_requires_recovery_python_repair_before_apply(
+        updater, monkeypatch, tmp_path, capsys, entry, options):
+    launcher, repo, base, _, config, installs, seen = _guide_world(updater, monkeypatch, tmp_path, True)
+    before = config.read_bytes()
+    monkeypatch.setattr(update_planning.service_management, 'recovery_repair_pending', lambda *_a, **_kw: True)
+    monkeypatch.setattr(launcher, '_run_updater', lambda *_a, **_kw: pytest.fail('must stop before apply'))
+    answers = iter(['1'])  # Pick the version only. The guide must not ask to apply it.
+    monkeypatch.setattr('builtins.input', lambda *_: next(answers))
+    rc = launcher.main(['--repo', str(repo), '--installed-standalone', '--no-fetch',
+                        entry, '--to', 'v1.2.0', *options])
+    output = capsys.readouterr().out
+    if entry == 'plan':
+        report = json.loads(output)
+        assert rc == 0 and report['route'] == 'reinstall'
+        assert report['reinstall_requires_recovery_repair'] is True
+        assert 'mcs update plan' in str(report['notes'])
+    else:
+        assert rc == 1
+    assert '復旧用 Python 修復手順' in output and '--no-recovery' not in output
+    assert [argv[2] for argv in seen] == ['plan'] and not installs
+    assert _git(repo, 'rev-parse', 'HEAD').stdout.strip() == base and config.read_bytes() == before
+
+
+def test_external_standalone_plan_keeps_the_explicit_recovery_repair_option(updater, monkeypatch, tmp_path):
+    repo = _plan_env(updater, monkeypatch, tmp_path, ['install_sh_changed'], cfg={'runtime_mode': 'standalone'})
+    monkeypatch.setenv('MCS_UPDATE_REPO', str(repo))
+    monkeypatch.setenv('MCS_UPDATE_TARGET_STANDALONE', '1')
+    monkeypatch.setattr(update_planning.service_management, 'recovery_repair_pending', lambda *_a, **_kw: True)
+    report = updater.plan('v1.2.0')
+    assert 'installed_standalone_update' not in report and report['route'] == 'reinstall'
+    assert report['reinstall_requires_recovery_repair'] is True
+    assert '--install-arg=--no-recovery' in str(report['notes'])
+
+
 @pytest.mark.parametrize('extra', [[], ['--install-arg=--no-recovery']])
 def test_installed_reinstall_retains_saved_options_when_arguments_are_omitted(
         updater, prepared_run_log, monkeypatch, tmp_path, extra):

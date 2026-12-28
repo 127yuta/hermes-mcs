@@ -66,6 +66,8 @@ NO_RELEASE_TAGS = "公開版が見つかりません。" + TAG_FETCH_GUIDANCE
 ORIGIN_UNVERIFIED = ("取得元を確認できないため、更新を保留しました。"
                      "認証情報を含まない取得元URLとGitのURL置換設定を管理担当者に確認してもらってください。"
                      + TAG_FETCH_GUIDANCE)
+RECOVERY_REPAIR_GUIDANCE = ("復旧用の実行環境に設定の不一致があります。更新は開始しません。"
+                            "担当者に docs/guides/UPGRADE_AGENT.md の復旧用 Python 修復手順を依頼してください。")
 RELEASE_UNCONFIRMED = ("公開済みの最新版をGitHubで確認できませんでした。時間をおいてやり直すか、"
                        "公開を確認した版を --to で指定してください（例: --to v1.0.23）")
 
@@ -689,7 +691,7 @@ def interactive_update(cmd, env, repo, *, installed=False):
     print("確認できました。更新中は収集や通知が一時的に止まる場合があります。")
     if route == "reinstall":
         if report.get("reinstall_requires_recovery_repair"):
-            print("復旧用の実行環境に設定の不一致があります。更新は開始しません。担当者に docs/guides/UPGRADE_AGENT.md の復旧用 Python 修復手順を依頼してください。")
+            print(RECOVERY_REPAIR_GUIDANCE)
             return 1
         install_args = report.get("install_args")
         if not isinstance(install_args, list) or any(
@@ -760,15 +762,18 @@ def _installed_update(args, repo, tag):
         # Same contract as mcs_cli: a noop route can still carry blockers.
         return 1 if report.get('route') == 'blocked' or report.get('blockers') else 0
     route = report.get('route')
+    if (not report.get('blockers') and (route == 'reinstall' or args.reinstall)
+            and report.get('reinstall_requires_recovery_repair')):
+        print(RECOVERY_REPAIR_GUIDANCE)
+        return 1
     if (report.get('blockers') or route not in ('apply', 'reinstall', 'noop')
             or (route == 'reinstall' and not args.reinstall)):
         print('更新を開始できません。mcs update で確認結果と必要な手順を確認してください。')
         return 1
     if args.reinstall:
         previous = report.get('install_args')
-        if (report.get('reinstall_requires_recovery_repair')
-                or not isinstance(previous, list) or any(arg not in INSTALL_ARGS for arg in previous)):
-            print('以前の導入設定または復旧環境を確認できません。更新を開始せず、担当者に確認を依頼してください。')
+        if not isinstance(previous, list) or any(arg not in INSTALL_ARGS for arg in previous):
+            print('以前の導入設定を確認できません。更新を開始せず、担当者に確認を依頼してください。')
             return 1
         env['MCS_UPDATE_OPTIONS_EXPECTED'] = json.dumps(previous, separators=(',', ':'))
     apply_command = [*command[:2], 'apply', *command[3:],

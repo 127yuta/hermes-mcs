@@ -120,7 +120,7 @@ def test_candidate_plan_keeps_recovery_guidance_without_parsing_sha_as_a_version
         return release_notes
 
     patch_updater(monkeypatch, "upgrade_notes", version_notes)
-    recovery_notes = updater._recovery_notes({}, blockers, ["install_sh_changed"])
+    recovery_notes = updater._recovery_notes({}, blockers, repair_pending=True)
     assert len(recovery_notes) == 2
     candidate = updater.plan(candidate_sha=target, base_sha=base)
     assert candidate["route"] == "blocked"
