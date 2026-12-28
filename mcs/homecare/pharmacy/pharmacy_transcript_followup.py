@@ -1921,6 +1921,7 @@ def compute_change_reconfirmations(
             entry["reasons"].append(reason)
 
     # 3a. pharmacy_hearing_uses に対する影響
+    adopted_spans: dict[tuple[int, str, int, str], list[tuple[int | None, int | None]]] = {}
     for use in adopted_uses:
         fact = facts_by_id.get(use["fact_id"])
         if fact is None or fact["segment_n"] is None:
@@ -1935,6 +1936,7 @@ def compute_change_reconfirmations(
         use_start, use_end = _raw_span(
             db, curation, fact, fact["start"] + use["start"], fact["start"] + use["end"], allowed=allowed, now=now_val,
         )
+        adopted_spans.setdefault((fact["fact_id"], tk, t_id, t_field), []).append((use_start, use_end))
 
         for idx, imp in enumerate(raw_impacts):
             if not _changed_since(imp, seg_n, fact["correction_version"], fact["created_at"]):
@@ -1975,8 +1977,17 @@ def compute_change_reconfirmations(
             continue
         source_fact = facts_by_id.get(prov["hearing_fact_id"])
         confirmed_at = prov["created_at"] if source_fact is None else source_fact["created_at"]
+        # 出典の span は保存先の文中の位置なので使わず、採用の受領記録か事実の範囲で比べる。どちらも無ければ発言全体とみなす。
+        spans: list[tuple[int | None, int | None]] = [(None, None)]
+        if source_fact is not None and source_fact["segment_n"] == seg_n:
+            receipt = (source_fact["fact_id"], prov["target_kind"], prov["target_id"], prov["field"])
+            spans = adopted_spans.get(receipt) or [_raw_span(
+                db, curation, source_fact, source_fact["start"], source_fact["end"], allowed=allowed, now=now_val,
+            )]
         for idx, imp in enumerate(raw_impacts):
             if not _changed_since(imp, seg_n, prov["correction_version"], confirmed_at):
+                continue
+            if not any(_spans_overlap(imp["char_start"], imp["char_end"], start, end) for start, end in spans):
                 continue
             _add_hit(
                 seg_n,

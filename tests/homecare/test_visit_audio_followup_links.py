@@ -968,6 +968,61 @@ def test_a_speaker_change_between_confirming_and_adopting_a_statement_is_checked
         db.close()
 
 
+def test_a_correction_outside_the_adopted_part_of_a_statement_is_not_checked_again(tmp_path):
+    db, _ = _connect_db(tmp_path, "adopted-part.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        _enable_transcript_reuse(db, actor)
+        visit_id = visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )["visit_id"]
+        prefix, used, tail = "こんにちは。", "合成薬JJを毎朝飲んでいます。", "今日はよい天気です。"
+        raw = prefix + used + tail
+        aid = _seed_transcript(db, actor, patient, visit_id, raw)
+        ctx = {"staff_id": actor, "auth_method": "session"}
+
+        def correct(version, start, end, text):
+            with homecare_store.transaction(db):
+                curation.add_correction_tx(
+                    db, patient_id=patient, visit_id=visit_id, audio_id=aid, transcript_version=1, segment_n=0,
+                    char_start=start, char_end=end, action="correct", corrected_text=text, expected_version=version,
+                    operation_id=f"op-adopted-part-{version}", actor=actor, actor_context=ctx,
+                )
+
+        def to_check():
+            return sorted(item["target_field"] for item in followup.compute_change_reconfirmations(
+                db, patient_id=patient, visit_id=visit_id, audio_id=aid, actor_context=ctx, allowed=None,
+            )["items"])
+
+        fact = _insert_fact(db, actor, patient, visit_id, source_id=aid, body=raw)
+        with homecare_store.transaction(db):
+            rec = visit_records.create_tx(db, {"patient_id": patient, "visit_id": visit_id}, actor=actor)
+            followup.record_selective_reuse_tx(
+                db, kit.REGISTRY, patient_id=patient, visit_id=visit_id, fact_id=fact["fact_id"],
+                purpose="record", target_id=rec["record_id"], target_version=rec["version"],
+                field="adherence", start=len(prefix), end=len(prefix + used),
+                operation_id="op-adopted-part-use", actor=actor, actor_context=ctx,
+            )
+        correct(0, len(prefix + used), len(raw), "今日は雨です。")
+        assert to_check() == []
+
+        # 元の範囲が分からない出典は、発言のどこが変わっても再確認に残す。
+        with homecare_store.transaction(db):
+            ts.record_provenance_tx(
+                db, patient_id=patient, visit_id=visit_id, target_kind="record", target_id=rec["record_id"],
+                target_version=1, field="patient_specific", origin_kind="transcript_direct", actor=actor, excerpt=used,
+                audio_id=aid, transcript_version=1, segment_n=0, correction_version=0,
+                span_start=0, span_end=len(used),
+            )
+        assert to_check() == ["patient_specific"]
+        correct(1, len(prefix), len(prefix) + 5, "合成薬KK")
+        assert to_check() == ["adherence", "patient_specific"]
+    finally:
+        db.close()
+
+
 def test_va47_next_questions_aggregation_manual_completion_and_no_auto_close(tmp_path):
     db, _ = _connect_db(tmp_path, "va47.db")
     try:

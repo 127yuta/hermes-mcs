@@ -1287,9 +1287,11 @@ def _line_matches_quote(line: dict, quote_norm: str) -> bool:
     return False
 
 
-def _prep_group_positions(rx: dict) -> set[int]:
+def _one_pack_positions(rx: dict) -> set[int]:
     positions: set[int] = set()
     for group in rx.get("prep_groups") or ():
+        if group.get("kind") != "one_pack":  # 別包・粉砕の行は、一包化の中身ではない。
+            continue
         for key in ("members", "positions", "lines"):
             for item in group.get(key) or ():
                 if isinstance(item, int):
@@ -1377,7 +1379,7 @@ def link_leftover_claim_to_prescription(
             rx = courses.get(rx_id)
             if rx is None:
                 continue
-            pack_pos = _prep_group_positions(rx)
+            pack_pos = _one_pack_positions(rx)
             mix_pos = _mix_positions(rx)
             rx_matched = []
             for line in rx.get("lines") or ():

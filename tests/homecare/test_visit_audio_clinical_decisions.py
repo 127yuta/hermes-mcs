@@ -595,6 +595,38 @@ def test_va42_leftover_claim_prescription_separation_and_ambiguity(tmp_path):
         db.close()
 
 
+@pytest.mark.parametrize("kind", ["one_pack", "separate", "crush"])
+def test_only_a_one_pack_group_marks_a_leftover_drug_as_one_pack(tmp_path, kind):
+    db = kit.connect(tmp_path / "homecare.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        visit = homecare_visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )
+        actor_ctx = {"staff_id": actor, "auth_method": "session"}
+        _create_rx(
+            db, actor, patient, "2026-12-01", [_line("合成薬AA 5mg")],
+            prep_groups=[{"group_no": 1, "kind": kind, "positions": [1]}],
+        )
+        body = "合成薬AAが3錠余っています。"
+        aid = _seed_transcript(db, actor, patient, visit["visit_id"], body)
+        fid = _save_fact(
+            db, actor=actor, actor_ctx=actor_ctx, patient=patient, visit=visit["visit_id"],
+            visit_version=visit["version"], audio_id=aid, body=body, speaker="patient", speaker_name="",
+        )
+        link = tc.link_leftover_claim_to_prescription(
+            db, patient_id=patient, visit_id=visit["visit_id"], fact_id=fid,
+            storage_location="", actor_context=actor_ctx, allowed=None,
+        )
+        (line,) = link["prescriptions_at_visit"][0]["matched_lines"]
+        assert line["one_pack"] is (kind == "one_pack")
+        assert ("one_pack" in link["ambiguity_reasons"]) is (kind == "one_pack")
+    finally:
+        db.close()
+
+
 @pytest.mark.parametrize("text,minutes", [
     ("夜間10時", 22 * 60), ("夜の10時半頃", 22 * 60), ("深夜11時20分", 23 * 60 + 20), ("午後8時", 20 * 60),
     ("夜間22:30", 22 * 60 + 30), ("夜間12時", 0), ("夜間2時", 2 * 60), ("朝7時", 7 * 60), ("10時", 10 * 60),
