@@ -366,7 +366,7 @@ class Runs:
         with homecare_auth.bounded("clinical_draft"):
             return pipeline.complete(db, self.registry, work, actor=job.actor, allowed=allowed, suggest=True, ask=ask)
 
-    def _record(self, db, job, state, value=None):
+    def _record(self, db, job, state, value=None, allowed=None):
         """結果の監査を残し、実際に確定した状態を返す。保存に失敗した結果は unavailable として記録する。"""
         elapsed = time.monotonic() - job.started
         with store.transaction(db):
@@ -376,6 +376,10 @@ class Runs:
                 # 保存だけを取り消せるようにし、保存の失敗で監査の行まで失わない。
                 db.execute("SAVEPOINT inference_persist")
                 try:
+                    # 最後の確認から保存までに資料が変わっていれば、古い資料の結果を最新として保存しない。
+                    _, revision = _material(db, self.registry.inferences[job.code], job.patient, job.target, allowed)
+                    if revision != job.revision:
+                        raise ValueError("stale")
                     persist(db, job.target, job.patient, value, actor=job.actor, since=time.time() - elapsed)
                 except (sqlite3.Error, ValueError, TypeError):
                     db.execute("ROLLBACK TO inference_persist")
@@ -439,7 +443,8 @@ class Runs:
                 state, value = "cancelled", None
             try:
                 with closing(store.connect(self.path, self.registry.modules, migrate=False)) as db:
-                    recorded = self._record(db, job, state, value)
+                    recorded = self._record(db, job, state, value,
+                                            allowed=None if job.session else data[1])
                 if recorded != state:
                     state, value = recorded, None
             except (OSError, sqlite3.Error, ValueError):

@@ -68,7 +68,9 @@ _RESTATE = re.compile(
     r"|ではなく|じゃなく|じゃない|に直し"
 )
 _WAS = re.compile(r"でした[。！]?\s*$")
-_QUANTITY = re.compile(r"([0-9]+(?:\.[0-9]+)?)([^\s0-9、。,.!?！？]?)")
+_QUANTITY = re.compile(
+    r"([0-9]+(?:\.[0-9]+)?|[〇一二三四五六七八九十]+(?=[錠回日時分包個本枚週月年歳度人名割倍]))([^\s0-9、。,.!?！？]?)")
+_KANJI_DIGITS = str.maketrans("〇一二三四五六七八九", "0123456789")
 # 発言の先頭の訂正語。
 _CORRECTION = re.compile(rf"\s*(?:{_AMEND_WORD})")
 # 発言の中の訂正の位置。文や節の先頭の訂正語か、訂正を表す語の出現。
@@ -88,10 +90,9 @@ _EXCLUDED = re.compile(
 # 言い換えで省いてよいもの。読点が続くつなぎの言葉と、句読点・かっこ・空白だけ。
 _FILLER = re.compile(r"(?:^|(?<=[、。！？!?\s]))(?:えっと|ええと|えーと|えー|あのー?|その|まあ|まぁ|うーん|ええ)[、\s]+")
 # 数字に挟まれた読点や空白は残す。除くと「3、4錠」が「34錠」になる。
-_PUNCTUATION = re.compile(r"(?<![0-9])[、。，,！？!?\s]+|[、。，,！？!?\s]+(?![0-9])")
+_PUNCTUATION = re.compile(r"[、。，,！？!?\s]+")
 # 相づち・受け答えだけの文。
-_ASIDE_ONLY = re.compile(
-    r"(?:(?:はい|ええ|うん|そう|なるほど|了解|承知|わかり|分かり|大丈夫|お願い|ありがとう|よろしく)[ぁ-ん]*[、。！!\s]*)+")
+_ASIDE_ONLY = re.compile(r"(?:はい|ええ|うん|そう|なるほど|了解|承知|わかり|分かり|大丈夫|お願い|ありがとう|よろしく)[ぁ-ん]*")
 # 語の並び。漢字・カタカナ・数字・英字の連なり（内容語）と、ひらがなの連なり。
 _TOKEN = re.compile(r"([一-龯々〆ヶァ-ヺ0-9A-Za-z.%/][一-龯々〆ヶァ-ヺー0-9A-Za-z.%/]*)|([ぁ-ゖ][ぁ-ゖー]*)")
 _WRAP = "「」『』\"'“” \u3000\t"
@@ -150,7 +151,24 @@ def _tokens(value: str) -> list[tuple[bool, str]]:
 
 
 def _bare(value: str) -> str:
-    return _PUNCTUATION.sub("", value)
+    def keep(found):
+        before, after = value[found.start() - 1:found.start()], value[found.end():found.end() + 1]
+        return found.group() if before.isdigit() and after.isdigit() else ""
+    return _PUNCTUATION.sub(keep, value)
+
+
+def _number(value: str) -> str:
+    """漢数字を算用数字へそろえる（「十」を含む数は桁を計算する）。"""
+    if "十" not in value:
+        return value.translate(_KANJI_DIGITS)
+    tens, _, ones = value.partition("十")
+    return str(int(tens.translate(_KANJI_DIGITS) or 1) * 10 + int(ones.translate(_KANJI_DIGITS) or 0))
+
+
+def _aside(source: str) -> bool:
+    """相づち・受け答えだけの文か。"""
+    pieces = [piece for piece in _PUNCTUATION.split(source) if piece]
+    return bool(pieces) and all(_ASIDE_ONLY.fullmatch(piece) for piece in pieces)
 
 
 def _paraphrase_ok(text: str, source: str) -> bool:
@@ -170,8 +188,8 @@ def _restated(before: str, after: str) -> bool:
         return True
     said = {}
     for value, unit in _QUANTITY.findall(unicodedata.normalize("NFKC", before)):
-        said.setdefault(unit, set()).add(value)
-    return any(unit in said and value not in said[unit]
+        said.setdefault(unit, set()).add(_number(value))
+    return any(unit in said and _number(value) not in said[unit]
                for value, unit in _QUANTITY.findall(unicodedata.normalize("NFKC", after)))
 
 
@@ -182,7 +200,7 @@ def _fix(text: str) -> int:
         last = found.start(1) if found.group(1) is not None else found.start(2)
     # 後ろの文が、前の文の数値を言い直している場合。
     start = 0
-    for end in [mark.end() for mark in re.finditer(f"[{_ENDS}]", text)]:
+    for end in sorted({mark.end() for mark in re.finditer(f"[{_ENDS}]", text)} | {len(text)}):
         if start and _restated(text[:start], text[start:end].lstrip()):
             last = max(last, start)
         start = end
@@ -414,7 +432,7 @@ def _evidence(rows, refs):
     # 相づちだけの文は根拠にしない。
     if not any(content for content, _ in tokens) or sum(len(token) for _, token in tokens) < _QUOTE_MIN:
         return None
-    if _EXCLUDED.search(source) or _ASIDE_ONLY.fullmatch(source.strip()):
+    if _EXCLUDED.search(source) or _aside(source):
         return None
     return spans, source, forced
 
