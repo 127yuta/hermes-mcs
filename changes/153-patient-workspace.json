@@ -6,9 +6,9 @@
   "details": [
     "文字を大きくすると、患者名とタブが横に収まらないときは縦に並びます。MCSチャットで個別の患者の投稿を広げているときは、取得の警告を閉じると、その患者の列の見出しにフォーカスが戻ります。",
     "スマートフォンなどの下部バーでは「MCSチャット」を「MCS」と表示します。開く画面と読み上げの名前は「MCSチャット」のままです。",
-    "「絞り込み」をもう一度押すか、欄の中でEscキーを押すと閉じます。開閉だけでは一覧を再取得しません。",
+    "「絞り込み」をもう一度押すか、欄の中でEscキーを押すと閉じます。開閉だけでは一覧を再取得しません。「一覧を更新」を押すと、選んだ条件のまま最新の指図を取得します。",
     "小さな画面を横向きにすると、一部の画面で見出しと更新ボタンを左側に配置します。MCSチャットでは一覧や更新の操作を投稿の近くに置きます。",
     "患者や職員の閲覧範囲、処方の保存、調剤の監査、MCSの取得と既読の条件は変わりません。"
   ],
-  "refs": ["DESIGN.md", "mcs/views/local_chat/pharmacy_dispensing.js", "mcs/views/local_chat/style.css", "tests/views/local_chat_dom/suites/dispensing.js"]
+  "refs": ["DESIGN.md", "mcs/views/local_chat/pharmacy_dispensing.js", "mcs/views/local_chat/style.css", "mcs/views/local_chat/homecare.css", "tests/views/local_chat_dom/suites/dispensing.js"]
 }

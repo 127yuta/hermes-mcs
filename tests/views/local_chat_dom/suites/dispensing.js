@@ -202,7 +202,7 @@ async function checkOrderReadFocus(root, row) {
       assert.equal(params.id, row.order_id);
       return new Promise((ok, fail) => {resolve = ok; reject = fail;});
     };
-    await button(root, "更新").onclick();
+    await button(root, "一覧を更新").onclick();
     await settle();
     const [first, next] = root.querySelectorAll(".dispensing-entry");
     const detail = root.querySelector(".dispensing-detail");
@@ -257,7 +257,7 @@ async function checkScheduleDraft(root, filter, row) {
       });
       throw Object.assign(new Error("合成の競合"), {code: "version_conflict"});
     };
-    await button(root, "更新").onclick();
+    await button(root, "一覧を更新").onclick();
     await settle();
     const [first, next] = root.querySelectorAll(".dispensing-entry");
     await first.onclick();
@@ -289,7 +289,7 @@ async function checkScheduleDraft(root, filter, row) {
     const applied = find(root, node => node.classList.contains("dispensing-filters")).firstElementChild;
     assert.match(content(applied), /入力/);
     assert.doesNotMatch(content(applied), /完了|2026-11-24/);
-    for (const target of [next, button(root, "一覧に戻る"), button(root, "更新"), button(root, "処方から起こす")]) {
+    for (const target of [next, button(root, "一覧に戻る"), button(root, "一覧を更新"), button(root, "処方から起こす")]) {
       await target.onclick();
       assert.equal(document.activeElement, visit);
       assert.equal(root.querySelector(".dispensing-detail").querySelector("input"), date);
@@ -399,6 +399,12 @@ async function checkScheduleDraft(root, filter, row) {
   } finally {Object.assign(sandbox, saved);}
 }
 
+function mountDispensingBoard(shell, root) {
+  let actions = [];
+  shell.heading = (_title, _meta, _chips, controls = []) => { actions = controls; };
+  sandbox.hcMain = node => root.replaceChildren(...actions, node);
+}
+
 async function checkDispensingBoard() {
   const run = code => vm.runInContext(code, sandbox);
   const model = run("hc"), shell = run("shell");
@@ -413,9 +419,8 @@ async function checkDispensingBoard() {
     Object.assign(model, {actor: 1, scope: "all", staff: [pharmacist], readOnly: false,
       meta: {...model.meta, write_level: "clinical_confirm"},
       patients: [], people: []});
-    shell.heading = () => {};
+    mountDispensingBoard(shell, root);
     sandbox.hcScreen = () => () => true;
-    sandbox.hcMain = node => root.replaceChildren(node);
     const today = run("siteToday()");
     const row = {order_id: 8, prescription_id: 23, patient_id: 17, patient_name: "合成 花子", issued_on: "2026-11-20", kind: "regular",
       current_digest: "synthetic", priority: "urgent", due_on: today, status: "open", step: "input", version: 1,
@@ -436,9 +441,17 @@ async function checkDispensingBoard() {
     await settle();
     const filters = find(root, node => node.classList.contains("dispensing-filters"));
     const summary = filters.firstElementChild;
+    assert.equal(root.querySelector(".dispensing-board").contains(filters), false);
+    assert.equal(root.querySelectorAll(".dispensing-toolbar").length, 1);
+    assert.equal(button(root, "一覧を更新").getAttribute("aria-label"), "調剤指図の一覧を更新");
+    const pageInfo = root.querySelector(".dispensing-page-count");
+    assert.equal(pageInfo.getAttribute("aria-hidden"), "true");
+    assert.match(content(pageInfo), /1件/);
+    assert.equal(root.querySelectorAll(".dispensing-page-count").length, 1);
     assert.equal(!!filters.open, false);
-    assert.match(content(summary), /絞り込み.*進行中/);
-    assert.equal(filters.contains(button(root, "更新")), false);
+    assert.equal(summary.getAttribute("aria-label"), "絞り込み　進行中");
+    assert.equal(summary.querySelector(".dispensing-condition").textContent, "進行中");
+    assert.equal(filters.contains(button(root, "一覧を更新")), false);
     const initialReads = reads.length;
     filters.open = true;
     const select = find(root, node => node.tagName === "select");
@@ -457,6 +470,8 @@ async function checkDispensingBoard() {
     assert.equal(filters.open, false);
     assert.equal(document.activeElement, summary);
     assert.ok(content(summary).includes("入力") && content(summary).includes(today));
+    assert.equal(summary.getAttribute("aria-label"), "絞り込み　入力・配達 " + today);
+    assert.equal(root.querySelector(".dispensing-applied").textContent, "入力・配達 " + today);
     assert.equal(reads.length, filteredReads);
     assert.equal(posts.length, 0);
     filters.open = true;
@@ -608,7 +623,7 @@ async function checkDispensingBoard() {
     reads.length = 0;
     listing = () => new Promise(done => {resolve = done;});
     linked();
-    button(root, "更新").click();
+    button(root, "一覧を更新").click();
     resolve({items: [], focus_order_id: 8});
     await settle();
     assert.deepEqual(reads, [[board, initial], [board, {status: "open", offset: 0}]]);
@@ -739,8 +754,7 @@ async function withDispensingDraft(test) {
   try {
     Object.assign(model, {actor: 1, scope: "all", enabled: true, readOnly: false, meta: {...model.meta, write_level: "clinical_confirm"},
       staff: [{staff_id: 1, active: true, name: "合成 職員", qualifications: ["pharmacy.pharmacist"]}], patients: [], people: []});
-    shell.heading = () => {};
-    sandbox.hcMain = node => root.replaceChildren(node);
+    mountDispensingBoard(shell, root);
     sandbox.readPatientRows = async () => [{patient_id: 17, name: "合成 花子", status: "active"}];
     sandbox.api = async (route, params) => {
       if (route.endsWith(".board")) return {items: [{...row}]};
