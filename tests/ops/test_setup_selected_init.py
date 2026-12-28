@@ -1,4 +1,5 @@
 """Exercise selected setup through init and its real config publication, with synthetic destinations."""
+from copy import deepcopy
 import json
 from unittest.mock import Mock
 
@@ -362,3 +363,67 @@ def test_stopping_at_the_key_prompt_preserves_the_already_saved_config(monkeypat
     assert "外部通知の接続設定には進んでいません" in out and "初期設定は途中です" in out
     assert "mcs setup init --sections collection,notifications,keys" in out
     assert "APIキーの登録状況だけ" in out and "mcs setup api-keys" in out
+
+
+def test_key_stop_never_offers_to_resume_without_the_original_grants(monkeypatch, tmp_path, capsys):
+    cfg = {**_connected(), "runtime_mode": "hermes"}
+    _select(monkeypatch, tmp_path, cfg, "notifications", "keys")
+    monkeypatch.setattr(mcs_util, "hermes_exe", lambda cfg: "synthetic-hermes")
+    monkeypatch.setattr(mcs_setup.runtime_inspection, "executable_available", lambda exe: True)
+    monkeypatch.setattr(slack_channel_setup, "run_setup", lambda home, draft, args: draft)
+    for name in ("stage_config", "applied"):
+        monkeypatch.setattr(slack_channel_setup, name, Mock())
+    monkeypatch.setattr(api_key_setup, "run", Mock(return_value=130))
+    # Hermes would apply these only in the notification step that did not run.
+    flags = ["--plugin-user-ids", "U000000777", "--plugin-project-ids", "9753108642"]
+    assert mcs_setup.main(["init", *flags]) == 130
+    report = capsys.readouterr().out.partition("設定ファイルを保存しました")[2]
+    assert "mcs setup init --sections" not in report
+    assert "--sections notifications,keys" in report and "元と同じ値" in report
+    assert all(option in report for option in flags[::2])
+    assert all(value not in report for value in flags[1::2])
+    assert "--plugin-profile" not in report  # inferred by setup, not supplied by the operator
+    assert "全患者" in report and "再開しないでください" in report
+
+
+@pytest.mark.parametrize("channels", ["regular", "summary", "both"])
+def test_key_stop_distinguishes_prepared_slack_channels_from_later_steps(
+        monkeypatch, tmp_path, capsys, channels):
+    cfg = _connected()
+    del cfg["notify_system_target"]
+    del cfg["notify"]["slack"]["channel_id"]
+    cfg["notify_target"] = "slack:new"
+    if channels == "summary":
+        cfg["notify"]["interactive"] = "off"
+        cfg["notify_target"] = "off"
+    if channels != "regular":
+        cfg["periodic_summary"] = {"enabled": True, "target": "slack:new"}
+    path = _select(monkeypatch, tmp_path, cfg, "notifications", "periodic", "keys")
+
+    def prepare(home, draft, args):
+        saved = deepcopy(draft)
+        saved["notify"]["slack"]["channel_id"] = "C000000098"
+        if channels == "summary":
+            saved["periodic_summary"]["target"] = "slack:C000000098"
+        else:
+            saved.update(notify_target="slack:C000000098", notify_system_target="slack:C000000099")
+            args.plugin_user_ids = "U000000001"
+        return saved
+
+    if channels == "summary":
+        monkeypatch.setattr(slack_channel_setup, "run_setup", lambda home, draft, args: draft)
+    owner = slack_summary_channel if channels == "summary" else slack_channel_setup
+    monkeypatch.setattr(owner, "run_setup", prepare)
+    monkeypatch.setattr(owner, "applied", Mock())
+    monkeypatch.setattr(slack_channel_setup, "stage_config", Mock())
+    monkeypatch.setattr(api_key_setup, "run", Mock(return_value=1))
+    assert mcs_setup.main(["init"]) == 1
+    owner.applied.assert_called_once()
+    assert json.loads(path.read_text())["notify"]["slack"]["channel_id"] == "C000000098"
+    report = capsys.readouterr().out.partition("設定ファイルを保存しました")[2]
+    assert "Slackの認証情報の保存" in report and "チャンネルの作成、メンバーの招待" in report
+    assert "新規作成を繰り返さない" in report and "通知設定の反映には進んでいません" in report
+    assert ("まとめ配信用のSlackチャンネルの作成には進んでいません" in report) is (channels == "both")
+    assert "外部通知の接続設定には進んでいません" not in report
+    assert "mcs setup init --sections notifications,periodic,keys" in report
+    assert "slack:new" not in report and "--plugin-user-ids" not in report

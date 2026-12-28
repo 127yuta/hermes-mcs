@@ -329,6 +329,12 @@ def cmd_init(args) -> int:
     if args.yes and cfg.get("drug_map") is None:
         print("初期設定: 医薬品辞書は未設定のため薬剤名の照合は行いません。使う場合は、本人のターミナルで"
               " ~/.local/bin/mcs setup を実行し、医薬品辞書の質問に答えてください")
+    # Slack setup can fill in the profile and users. Remember only the names
+    # of the options the operator supplied, never their values.
+    plugin_options = ()
+    if selection is not None and connect:
+        plugin_options = tuple("--" + name.replace("_", "-") for name, value in vars(args).items()
+                               if name.startswith("plugin_") and value is not None)
     if connect and not args.yes:
         interactive = (cfg.get("notify") or {}).get("interactive")
         if not mcs_runtime.standalone(cfg) and interactive in ("slack", "discord"):
@@ -457,7 +463,12 @@ def cmd_init(args) -> int:
     args._config_saved = True
     print(f"設定ファイルを保存しました: {CONF_PATH}")
     api_key_result = _finish_api_keys(args, selection, cfg, key_review)
-    if api_key_result == 130 or (selection is not None and api_key_result):
+    if selection is not None and api_key_result:
+        slack_prepared = summary_first or (connect and slack_channel_setup.needs_provisioning(pre_channel_cfg))
+        _report_key_stop(selection, plugin_options, slack_prepared=slack_prepared,
+                         summary_pending=connect and slack_summary_channel.requested(cfg))
+        return api_key_result
+    if api_key_result == 130:
         return api_key_result
     integration_ok, connection_result = True, 0
     if connect:
@@ -514,21 +525,38 @@ def _run_selected_api_keys(cfg, review) -> int:
     return api_key_setup.run(HOME, admission=current)
 
 
+def _report_key_stop(selection, plugin_options, *, slack_prepared, summary_pending):
+    """Explain which notification work can already be complete and how to retain the requested grants."""
+    names = ",".join(name for name in setup_wizard.SECTIONS if name in selection.sections)
+    print("設定は保存済みですが、初期設定は途中です。")
+    if slack_prepared:
+        print("  Slackの認証情報の保存、チャンネルの作成、メンバーの招待が済んでいる場合があります。"
+              "\n  保存済みの通知先とSlack側を照合し、作成済みのチャンネルを使ってください。"
+              "\n  同じチャンネルの新規作成を繰り返さないでください。"
+              "\n  APIキーの確認後に行う通知設定の反映には進んでいません。")
+    elif "notifications" in selection.sections:
+        print("  続く外部通知の接続設定には進んでいません。")
+    if summary_pending:
+        print("  今回はまだ、まとめ配信用のSlackチャンネルの作成には進んでいません。")
+    if plugin_options:
+        print("  権限の指定を省くと、以前の設定が残り、全患者が対象になる場合があります。"
+              "\n  接続先、操作できる人や場所、対象患者の範囲が確認できるまで再開しないでください。"
+              "\n  再開時は mcs setup init に次の指定をすべて付けてください。"
+              f"\n    --sections {names}")
+        for option in plugin_options:
+            print(f"    {option}（元と同じ値を指定）")
+    else:
+        print(f"  選んだ機能の初期設定を再開するには\n    ~/.local/bin/mcs setup init --sections {names}")
+    print("  再開時に外部送信の条件をもう一度確認してください。"
+          "\n  APIキーの登録状況だけを確認する場合は ~/.local/bin/mcs setup api-keys です。")
+
+
 def _finish_api_keys(args, selection, cfg, key_review) -> int:
     """Selected setup saves only keys confirmed in the per-provider prompts."""
     if selection is not None:
         if "keys" not in selection.sections:
             return 0
-        result = _run_selected_api_keys(cfg, key_review)
-        if result:
-            names = ",".join(name for name in setup_wizard.SECTIONS if name in selection.sections)
-            print("設定は保存済みですが、初期設定は途中です。")
-            if "notifications" in selection.sections:
-                print("  続く外部通知の接続設定には進んでいません。")
-            print("  選んだ機能の初期設定を再開し、外部送信の条件をもう一度確認してください。"
-                  f"\n    ~/.local/bin/mcs setup init --sections {names}"
-                  "\n  APIキーの登録状況だけを確認する場合は ~/.local/bin/mcs setup api-keys です。")
-        return result
+        return _run_selected_api_keys(cfg, key_review)
     api_key_result = 0
     if _init_store_api_keys():
         api_key_result = 1
