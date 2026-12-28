@@ -82,7 +82,7 @@ def test_patient_view_refusals_are_loggable_only_as_exact_codes():
 def test_new_update_and_visit_errors_do_not_change_the_analysis_vocabulary():
     import mcs_util
     import patient_context_refresh_state as refresh
-    from error_codes import HOMECARE_ERROR_CODES, INGEST_ERROR_CODES, UPDATE_ERROR_CODES
+    from error_codes import CLOUD_ACCOUNTING_ERROR_CODES, HOMECARE_ERROR_CODES, INGEST_ERROR_CODES, UPDATE_ERROR_CODES
 
     assert {"bad_transition", "episode_closed", "not_available"} <= HOMECARE_ERROR_CODES
     assert {"agreed_on_required", "agreed_with_required", "developer_login_invalid",
@@ -90,7 +90,8 @@ def test_new_update_and_visit_errors_do_not_change_the_analysis_vocabulary():
             "legacy_archive_unverified", "model_lock_missing", "release_unconfirmed", "update_completion_unverified",
             "update_lock_changed", "update_offer_too_large"} <= UPDATE_ERROR_CODES
     assert "drain_schedule_invalid" in INGEST_ERROR_CODES
-    for code in UPDATE_ERROR_CODES | INGEST_ERROR_CODES:
+    assert "cloud_local_restart_refused" in CLOUD_ACCOUNTING_ERROR_CODES
+    for code in UPDATE_ERROR_CODES | INGEST_ERROR_CODES | CLOUD_ACCOUNTING_ERROR_CODES:
         assert mcs_util.safe_error_code(ValueError(code)) == code
         assert refresh.bounded_quality_detail(code) == "unclassified"
 

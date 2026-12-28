@@ -11,6 +11,7 @@
   ],
   "meaning_contract": "unchanged",
   "refs": [
+    "mcs/core/error_codes.py",
     "mcs/semantic/semantic_transport.py",
     "mcs/llm/cloud_request_guard.py",
     "mcs/llm/cloud_inference.py"
