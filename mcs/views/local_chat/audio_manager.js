@@ -628,7 +628,8 @@ function buildAudioManagerPanel(options = {}) {
       allItems = append ? [...allItems, ...data.items] : [...data.items];
       listOffset = allItems.length;
       topStatus.textContent = "";
-      const hasMore = Boolean(data.has_more || (Number.isInteger(counts.total) && allItems.length < counts.total && data.items.length === listLimit));
+      // counts.total は絞り込み前の件数なので、続きの有無はサーバーの more で決める。
+      const hasMore = Boolean(data.more ?? data.has_more);
       renderList(hasMore);
       if (selectedAudioId != null && allItems.some(item => item.audio_id === selectedAudioId)) {
         if (!append) await loadDetail(selectedAudioId);
@@ -842,11 +843,12 @@ function buildAudioManagerPanel(options = {}) {
               audio: rec.audio_id,
               expected_version: transcriptVersion,
             }, {quiet: true});
-            if (!isAlive()) return;
+            // 待つ間に別の録音を選んでいたら、その詳細を消さない。
+            if (!isAlive() || selectedAudioId !== rec.audio_id) return;
             retryStatus.textContent = "文字にする順番待ちに入れました。";
             await loadDetail(rec.audio_id);
           } catch (error) {
-            if (!isAlive()) return;
+            if (!isAlive() || selectedAudioId !== rec.audio_id) return;
             retryStatus.textContent = error?.message || "再実行を受け付けられませんでした。";
             retryBtn.disabled = false;
           }
