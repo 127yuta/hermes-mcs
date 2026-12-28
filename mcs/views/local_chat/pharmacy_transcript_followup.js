@@ -582,6 +582,7 @@ function pharmacyTranscriptReconfirmationPanel({patient, visit, audioId, guard =
             target_version: item.target_version || 1,
             reasons: item.reasons,
             status: nextStatus,
+            ...(item.impact_digest ? {expected_impact_digest: item.impact_digest} : {}),
             operation_id: followupOperationId("reconfirm"),
           }, {quiet: true});
           if (!guard()) return;
@@ -775,6 +776,9 @@ function pharmacyTranscriptNextQuestionsPanel({patient, visit = null, targetVisi
             state: nextState,
             resolution_note: noteCtrl.input.value.trim(),
             supersedes: item.question_id,
+            ...(Array.isArray(item.merged_question_ids) && item.merged_question_ids.length > 1
+              ? {supersedes_ids: item.merged_question_ids}
+              : {}),
             operation_id: followupOperationId("qstate"),
           }, {quiet: true});
           if (!guard()) return;

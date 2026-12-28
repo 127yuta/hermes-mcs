@@ -9,6 +9,7 @@ from __future__ import annotations
 import calendar
 from contextlib import nullcontext
 from datetime import date, timedelta
+import hashlib
 import importlib
 import json
 import re
@@ -1968,13 +1969,18 @@ def compute_change_reconfirmations(
             existing_by_key[k] = dict(row)
 
     latest_change_at_by_seg: dict[int, float] = {}
+    impact_fingerprints_by_seg: dict[int, list[tuple]] = {}
     for imp in raw_impacts:
         ts = float(imp.get("created_at") or 0.0)
         sn = imp.get("segment_n")
-        if sn is None:
-            latest_change_at_by_seg[-1] = max(latest_change_at_by_seg.get(-1, 0.0), ts)
-        else:
-            latest_change_at_by_seg[sn] = max(latest_change_at_by_seg.get(sn, 0.0), ts)
+        key_sn = -1 if sn is None else int(sn)
+        latest_change_at_by_seg[key_sn] = max(latest_change_at_by_seg.get(key_sn, 0.0), ts)
+        impact_fingerprints_by_seg.setdefault(key_sn, []).append((
+            str(imp.get("reason") or ""),
+            key_sn,
+            round(ts, 6),
+            str(imp.get("correction_id") or imp.get("role_id") or imp.get("override_id") or imp.get("version") or ""),
+        ))
 
     items = []
     for key in sorted(grouped):
@@ -1985,6 +1991,26 @@ def compute_change_reconfirmations(
             latest_change_at_by_seg.get(item["segment_n"], 0.0),
             latest_change_at_by_seg.get(-1, 0.0),
         )
+        seg_events = sorted(
+            impact_fingerprints_by_seg.get(item["segment_n"], [])
+            + impact_fingerprints_by_seg.get(-1, [])
+        )
+        item["impact_digest"] = hashlib.sha256(
+            json.dumps(
+                {
+                    "segment_n": item["segment_n"],
+                    "target_kind": item["target_kind"],
+                    "target_id": item["target_id"],
+                    "target_field": item["target_field"],
+                    "target_version": int(item["target_version"]),
+                    "reasons": item["reasons"],
+                    "events": seg_events,
+                },
+                sort_keys=True,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
         prev = existing_by_key.get(key)
         if prev is not None:
             prev_reasons = sorted(json.loads(prev["reasons_json"]))
@@ -2036,6 +2062,7 @@ def record_reconfirmation_tx(
     target_field: str = "",
     target_version: int = 1,
     status: str = "pending",
+    expected_impact_digest: str | None = None,
     now: float | None = None,
 ) -> dict:
     """再確認キュー項目を重複防止・理由併記・追記専用で記録する（VA46）。"""
@@ -2141,9 +2168,15 @@ def record_reconfirmation_tx(
             ),
             None,
         )
-        if matched is not None:
-            if not set(matched["reasons"]).issubset(set(clean_reasons)) or int(matched["target_version"]) > int(target_version):
+        if matched is None:
+            if expected_impact_digest is not None:
                 raise Conflict("version_conflict")
+        elif (
+            not set(matched["reasons"]).issubset(set(clean_reasons))
+            or int(matched["target_version"]) > int(target_version)
+            or (expected_impact_digest is not None and expected_impact_digest != matched.get("impact_digest"))
+        ):
+            raise Conflict("version_conflict")
 
     reconfirm_id = db.execute(
         "INSERT INTO pharmacy_transcript_reconfirmations("
@@ -2229,6 +2262,7 @@ def save_next_question_tx(
     state: str = "open",
     resolution_note: str = "",
     supersedes: int | None = None,
+    supersedes_ids: list[int] | tuple[int, ...] | None = None,
     now: float | None = None,
 ) -> dict:
     """前回の聞き残しを次回訪問前質問として追記保存する（VA47）。
@@ -2378,6 +2412,64 @@ def save_next_question_tx(
         "SELECT * FROM pharmacy_transcript_next_questions WHERE question_id=?",
         (qid,),
     ).fetchone()
+    # 集約表示された同一用件の他メンバー質問も、同じ回答・持越し操作内でまとめて後継行を追記する。
+    extra_superseded: list[int] = []
+    if supersedes_ids is not None:
+        if not isinstance(supersedes_ids, (list, tuple)):
+            raise records.InvalidFields(["supersedes_ids"])
+        seen_members = {supersedes} if supersedes is not None else set()
+        for raw_mid in supersedes_ids:
+            if not positive(raw_mid):
+                raise records.InvalidFields(["supersedes_ids"])
+            mid = int(raw_mid)
+            if mid in seen_members:
+                continue
+            seen_members.add(mid)
+            member = db.execute(
+                "SELECT * FROM pharmacy_transcript_next_questions WHERE question_id=? AND patient_id=?",
+                (mid, patient_id),
+            ).fetchone()
+            if member is None:
+                raise ValueError("not_found")
+            member_op = f"{operation_id}:m{mid}"[:80]
+            already_by_op = db.execute(
+                "SELECT question_id FROM pharmacy_transcript_next_questions WHERE operation_id=?",
+                (member_op,),
+            ).fetchone()
+            if already_by_op is not None:
+                extra_superseded.append(mid)
+                continue
+            replaced_m = db.execute(
+                "SELECT 1 FROM pharmacy_transcript_next_questions WHERE supersedes=?",
+                (mid,),
+            ).fetchone()
+            if replaced_m is not None:
+                raise Conflict("version_conflict")
+            db.execute(
+                "INSERT INTO pharmacy_transcript_next_questions("
+                "patient_id,source_visit_id,fact_id,target_visit_id,method,drug_name,storage_location,"
+                "question_summary,reason,state,resolution_note,supersedes,operation_id,actor,created_at"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    patient_id,
+                    member["source_visit_id"],
+                    member["fact_id"],
+                    target_visit_id,
+                    method,
+                    member["drug_name"],
+                    member["storage_location"],
+                    member["question_summary"],
+                    member["reason"],
+                    state,
+                    resolution_note,
+                    mid,
+                    member_op,
+                    actor,
+                    now_val,
+                ),
+            )
+            extra_superseded.append(mid)
+
     refused_flag = bool(target_visit_id is not None and audio.refused(db, target_visit_id))
     return _question_public(
         row,
@@ -2387,6 +2479,7 @@ def save_next_question_tx(
         "created": True,
         "idempotent": False,
         "duplicate_prevented": False,
+        "superseded_ids": ([supersedes] if supersedes is not None else []) + extra_superseded,
     }
 
 
@@ -2744,6 +2837,7 @@ def write(db, body, op, ctx):
                 target_version=body.get("target_version", 1),
                 reasons=body.get("reasons"),
                 status=body.get("status", "pending"),
+                expected_impact_digest=body.get("expected_impact_digest"),
                 operation_id=body.get("operation_id"),
                 actor=ctx.actor,
                 actor_context=actor_context,
@@ -2765,6 +2859,7 @@ def write(db, body, op, ctx):
                 state=body.get("state", "open"),
                 resolution_note=body.get("resolution_note", ""),
                 supersedes=records.record_id(body["supersedes"]) if body.get("supersedes") is not None else None,
+                supersedes_ids=body.get("supersedes_ids"),
                 operation_id=body.get("operation_id"),
                 actor=ctx.actor,
                 actor_context=actor_context,

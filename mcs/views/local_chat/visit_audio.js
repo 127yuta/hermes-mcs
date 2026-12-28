@@ -721,7 +721,7 @@ function createAudioRecorder(target, patient, isMeeting) {
     audioBand().ended(status.textContent, {contextLabel: ctxInfo.contextLabel, subjectSummary: ctxInfo.subjectSummary});
     current.done();
     audioChanged(isMeeting ? null : targetId, {released: true, meetingId: isMeeting ? targetId : null, ownerKey});
-    if (typeof audioStopSummaryView === "function" && box.isConnected && current.audioId) {
+    if (!isMeeting && typeof audioStopSummaryView === "function" && box.isConnected && current.audioId) {
       box.querySelector(".visit-audio-stop-summary")?.remove();
       const summaryPanel = el("details", null, "hc-details visit-audio-stop-summary", el("summary", "停止後の録音状態・印を確認"));
       const summaryBody = el("div");

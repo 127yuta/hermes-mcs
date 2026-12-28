@@ -119,6 +119,9 @@ def enqueue(db, audio_id, *, root=HOME, retry=False):
             "updated_at=excluded.updated_at,audio_version=excluded.audio_version,model_digest=excluded.model_digest "
             "WHERE state='failed'", (audio_id, row["version"], payload_hash(manifest), now, now)).rowcount
         if changed:
+            if _has_jobs_table(db):
+                # v2 失敗後に v1 経路で再試行を受け付けた場合は、旧 v2 失敗ジョブ行を外して v1 所有へ移す。
+                db.execute("DELETE FROM visit_transcript_jobs WHERE audio_id=? AND stage='failed'", (audio_id,))
             _audit(db, audio_id, "queued")
         return bool(changed)
 

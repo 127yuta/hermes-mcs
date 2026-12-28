@@ -738,6 +738,42 @@ def _single_heavy_child_slot(stage: str, *, process_lock_path: Path | str | None
                 os.close(lock_fd)
 
 
+# v2 強制アラインメント（align）へ認識済みテキストと座標を stdin 先頭で渡すフレーム規約。
+ALIGN_INPUT_MAGIC = b"MCSALIGN1\n"
+
+
+def encode_align_header(asr_rows: list[dict], total_samples: int, *, sample_rate: int = SAMPLE_RATE) -> bytes:
+    """align 子プロセスへ渡す認識済みテキスト・座標ヘッダー（UTF-8 JSON 1 行）を符号化する。"""
+    payload = {
+        "protocol": "align_v2",
+        "sample_rate": int(sample_rate),
+        "total_samples": int(total_samples),
+        "segments": [
+            {
+                "n": int(r["n"]),
+                "start_sample": int(r["start_sample"]),
+                "end_sample": int(r["end_sample"]),
+                "text": str(r["text"]),
+            }
+            for r in asr_rows
+        ],
+    }
+    return ALIGN_INPUT_MAGIC + json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+
+
+def _iter_stage_stdin(stage: str, pcm_source, *, total_samples: int, chunk_bytes: int,
+                      read_samples: Callable[[int, int], bytes] | None,
+                      asr_rows: list[dict] | None) -> Iterator[memoryview | bytes]:
+    if stage == "align" and asr_rows is not None:
+        yield encode_align_header(asr_rows, total_samples)
+    yield from iter_pcm_chunks(
+        pcm_source,
+        total_samples=total_samples,
+        chunk_bytes=chunk_bytes,
+        read_samples=read_samples,
+    )
+
+
 def _exchange_stream(stage: str, child, chunks: Iterator[memoryview | bytes],
                      deadline: float, current: Callable[[], bool],
                      output_limit: int, *, check_interval_s: float = 0.25) -> tuple[object, int]:
@@ -916,8 +952,11 @@ def run_stage(stage: str, pcm_source, total_samples: int, argv: list[str], *,
             if db is not None and getattr(db, "in_transaction", False):
                 raise RuntimeError("child_inside_db_transaction")
 
-            chunks = iter_pcm_chunks(pcm_source, total_samples=total_samples,
-                                     chunk_bytes=chunk_bytes, read_samples=read_samples)
+            chunks = _iter_stage_stdin(
+                stage, pcm_source, total_samples=total_samples,
+                chunk_bytes=chunk_bytes, read_samples=read_samples,
+                asr_rows=asr_rows,
+            )
             parsed, out_bytes = _exchange_stream(
                 stage, handle.child, chunks, stage_deadline, current,
                 effective_output_limit, check_interval_s=check_interval_s,

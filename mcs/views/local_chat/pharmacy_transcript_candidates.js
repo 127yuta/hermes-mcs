@@ -32,8 +32,11 @@ let transcriptCandidateOpSeq = 0;
 
 function transcriptCandidateOperationId(audioId, digest, decision) {
   transcriptCandidateOpSeq += 1;
-  const tail = String(digest || "").slice(0, 12) || "000000000000";
-  return `tc-${audioId}-${decision}-${transcriptCandidateOpSeq}-${tail}`;
+  const tail = String(digest || "").slice(0, 10) || "0000000000";
+  const rand = typeof window !== "undefined" && window.crypto && typeof window.crypto.randomUUID === "function"
+    ? window.crypto.randomUUID().replace(/-/g, "").slice(0, 12)
+    : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`.slice(0, 12);
+  return `tc-${audioId}-${String(decision || "op").slice(0, 8)}-${transcriptCandidateOpSeq}-${rand}-${tail}`.slice(0, 80);
 }
 
 function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
@@ -151,6 +154,27 @@ function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
     if (isDeferred) badges.append(chip("保留中", "warn"));
 
     const quoteEl = el("p", item.quote || "", "hc-memo-old");
+    const baseQuote = item.original_quote ?? item.quote ?? "";
+    item.original_quote = baseQuote;
+    const sliceQuoteForRange = (s, e) => {
+      const full = segmentTextFor(item.segment_n);
+      if (full) {
+        const chars = Array.from(full);
+        if (s >= 0 && e > s && e <= chars.length) return chars.slice(s, e).join("");
+      }
+      const baseChars = Array.from(baseQuote);
+      const relStart = s - item.char_start;
+      const relEnd = e - item.char_start;
+      if (relStart >= 0 && relEnd > relStart && relEnd <= baseChars.length) {
+        return baseChars.slice(relStart, relEnd).join("");
+      }
+      return null;
+    };
+    const initialSliced = hasAdjusted ? sliceQuoteForRange(shownStart, shownEnd) : null;
+    if (initialSliced != null) {
+      item.quote = initialSliced;
+      quoteEl.textContent = initialSliced;
+    }
     const metaNodes = [badges, quoteEl];
 
     if (item.existing_target_id) {
@@ -288,9 +312,10 @@ function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
         if (decision === "adjust_range") {
           item.adjusted_start = record.adjusted_start;
           item.adjusted_end = record.adjusted_end;
-          const full = segmentTextFor(item.segment_n);
-          if (full && record.adjusted_end <= full.length) {
-            quoteEl.textContent = full.slice(record.adjusted_start, record.adjusted_end);
+          const sliced = sliceQuoteForRange(record.adjusted_start, record.adjusted_end);
+          if (sliced != null) {
+            item.quote = sliced;
+            quoteEl.textContent = sliced;
           }
           rangeBox.hidden = true;
           itemStatus.textContent = `引用範囲を ${record.adjusted_start}〜${record.adjusted_end}文字へ修正しました。`;
@@ -298,10 +323,18 @@ function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
           return;
         }
         if (decision === "adopt") {
+          const curStart = item.adjusted_start != null ? item.adjusted_start : item.char_start;
+          const curEnd = item.adjusted_end != null ? item.adjusted_end : item.char_end;
+          const adoptedItem = {
+            ...item,
+            char_start: curStart,
+            char_end: curEnd,
+            quote: quoteEl.textContent || item.quote || "",
+          };
           if (typeof onNavigate === "function") {
             statusLine.textContent = "採用を記録しました。対応画面へ移動しました。";
             cardNode.remove();
-            onNavigate(item, record);
+            onNavigate(adoptedItem, record);
           } else {
             const handoffActions = el("div", null, "card-actions");
             if (typeof onOpenOriginal === "function") {
@@ -313,8 +346,8 @@ function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
             const handoff = card(
               `採用済み: ${kindMeta.label}（発言 #${item.segment_n}）`,
               [
-                el("div", null, "chips", chip("採用済み", "done"), chip(`発言 #${item.segment_n} ・ ${shownStart}〜${shownEnd}文字`, "muted")),
-                el("p", quoteEl.textContent, "hc-memo-old"),
+                el("div", null, "chips", chip("採用済み", "done"), chip(`発言 #${item.segment_n} ・ ${curStart}〜${curEnd}文字`, "muted")),
+                el("p", adoptedItem.quote, "hc-memo-old"),
                 el("p", "採用を記録しました。対応する訪問記録・申し送り・タスク欄へ転記して確定してください。", "hc-quiet"),
                 ...(handoffActions.childElementCount ? [handoffActions] : []),
               ],
