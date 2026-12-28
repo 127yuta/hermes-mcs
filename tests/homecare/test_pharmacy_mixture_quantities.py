@@ -151,6 +151,110 @@ class TestMixtureQuantities(TestCase):
         self.check_correction(lines, item, "containers",
                               containers={"count": 2, "per_container": _q(6, meaning="container")})
 
+    def test_counted_tubes_constrain_the_yield_with_or_without_explicit_quantities(self):
+        lines = [line(name, form="3", amount="6", unit="g") for name in ("合成外用A", "合成外用B")]
+        components = [{"line_no": n, "tube_size": _q(6, meaning="container"), "tube_count": 1} for n in (1, 2)]
+        item = _item("topical_mix", components=components,
+                     containers={"count": 2, "per_container": _q(5, meaning="container")})
+        self.check_correction(lines, item, "containers",
+                              containers={"count": 2, "per_container": _q(6, meaning="container")})
+        for component in components:
+            component["quantity"] = _q(6)
+            self.check(lines, item, "containers")
+        item["value"]["containers"]["per_container"] = _q(6, meaning="container")
+        self.check(lines, item)  # Each drug contributes once, even with both representations.
+
+    def test_tube_totals_are_exact_and_do_not_supply_missing_counts(self):
+        lines = [line(name, form="3", amount="1", unit="g") for name in ("合成外用A", "合成外用B")]
+        tube = {"line_no": 1, "tube_size": _q("1/3", meaning="container"), "tube_count": 3}
+        other = {"line_no": 2, "quantity": _q(1)}
+        item = _item("topical_mix", components=[tube, other], finish_quantity=_q(2))
+        self.check(lines, item)
+        value = item["value"]
+        value["finish_quantity"] = _q(3)
+        self.check(lines, item, "finish_quantity")
+        del tube["tube_count"]
+        self.check(lines, item)
+        tube["tube_count"] = 3
+        value["finish_quantity"] = _q(1, meaning="container")
+        self.check(lines, item)  # No prepared container count.
+        del value["finish_quantity"]
+        value["base"] = {"name": "合成基剤", "mode": "q_s_to_total", "quantity": _q("0.9")}
+        value["components"][1] = {"line_no": 2, "ratio": "1"}
+        self.check(lines, item, "base")
+        value["base"]["quantity"] = _q(3)
+        self.check(lines, item)
+
+    def test_tube_total_is_not_a_per_tube_amount_or_an_extra_component(self):
+        lines = [line(form="3", amount="6", unit="g")]
+        component = {"line_no": 1, "tube_size": _q(6), "tube_count": 2}
+        item = _item("topical_mix", components=[component], finish_quantity=_q(6))
+        self.check(lines, item)
+        component["quantity"] = _q(6)
+        self.check(lines, item)
+        component["quantity"] = _q(12)
+        self.check(lines, item, "components")
+        component["tube_size"] = _q(3, meaning="container")
+        self.check(lines, item, "components")
+        component["quantity"] = _q(6, meaning="preparation")
+        self.check(lines, item)
+        for meaning in ("preparation", "total"):
+            item["value"]["finish_quantity"] = _q(7, meaning=meaning)
+            self.check(lines, item, "finish_quantity")
+
+    def test_legacy_tube_total_can_be_corrected_to_a_container_size(self):
+        lines = [line(form="3", amount="12", unit="g")]
+        component = {"line_no": 1, "tube_size": _q(6), "tube_count": 2, "quantity": _q(12)}
+        item = _item("topical_mix", components=[component], finish_quantity=_q(12))
+        self.check_correction(lines, item, "components",
+                              components=[{**component, "tube_size": _q(6, meaning="container")}])
+
+    def test_equal_ratio_checks_individual_amounts_even_when_the_sum_matches(self):
+        lines = [line(name, form="3", amount=str(n), unit="g") for name, n in (("合成外用A", 1), ("合成外用B", 9))]
+        components = [{"line_no": 1, "quantity": _q(1)}, {"line_no": 2, "quantity": _q(9)}]
+        item = _item("topical_mix", finish_mode="equal_ratio", components=components,
+                     containers={"count": 2, "per_container": _q(5, meaning="container")})
+        self.check_correction(lines, item, "components", finish_mode="each_amount")
+        del item["value"]["containers"]
+        self.check(lines, item, "components")
+        components[0] = {"line_no": 1, "tube_size": _q(3, meaning="container"), "tube_count": 3}
+        self.check(lines, item)
+        components[0]["tube_count"] = 2
+        self.check(lines, item, "components")
+
+    def test_equal_ratio_compares_only_like_amounts_and_excludes_the_base(self):
+        lines = [line(name, form="3", amount="1", unit="g") for name in ("合成外用A", "合成外用B", "合成外用C")]
+        components = [{"line_no": 1, "quantity": _q("1/2")}, {"line_no": 2, "ratio": "1"},
+                      {"line_no": 3, "quantity": _q(2)}]
+        item = _item("topical_mix", finish_mode="equal_ratio", components=components,
+                     base={"name": "合成基剤", "mode": "added", "quantity": _q(3)})
+        self.check(lines, item, "components")
+        for other in (_q("0.5"), _q(2, "mL"), _q(2, meaning="single"), {**_q(2), "basis": "ingredient"}):
+            with self.subTest(other=other):
+                components[2]["quantity"] = other
+                self.check(lines, item)
+
+    def test_topical_explicit_ratios_agree_only_with_comparable_quantities(self):
+        lines = [line(name, form="3", amount="1", unit="g") for name in ("合成外用A", "合成外用B")]
+        first = {"line_no": 1, "ratio_basis": "equal", "quantity": _q(1)}
+        second = {"line_no": 2, "ratio_basis": "equal", "quantity": _q(2)}
+        item = _item("topical_mix", components=[first, second])
+        self.check(lines, item, "components")
+        first.update(ratio_basis="mass", ratio="1/2")
+        second.update(ratio_basis="mass", ratio="1")
+        self.check(lines, item)
+        second["quantity"] = _q(3)
+        self.check(lines, item, "components")
+        second["quantity"] = _q(3, "mg")
+        self.check(lines, item)
+        del first["quantity"], second["quantity"]
+        item["value"]["finish_mode"] = "equal_ratio"
+        self.check(lines, item, "components")
+        second["ratio"] = "0.5"
+        self.check(lines, item)
+        second.update(tube_size=_q(1, "mL", "container"), tube_count=1)
+        self.check(lines, item, "components")
+
     def test_equal_ratio_does_not_hide_the_topical_sum(self):
         lines = [line(name, form="3", amount="6", unit="g", total_quantity=6, total_unit="g")
                  for name in ("合成外用A", "合成外用B")]
@@ -203,6 +307,43 @@ class TestMixtureQuantities(TestCase):
         item = _item("powder_liquid_mix", dosage_form="powder",
                      components=[{"line_no": 1, "product_quantity": _q(3)}], excipient=fill)
         self.check_correction(lines, item, "excipient", excipient={**fill, "quantity": _q(4)})
+
+    def test_added_excipient_still_bounds_the_yield_across_reconstitution_stages(self):
+        lines = [line(name, unit="mL", days=1) for name in ("合成液A", "合成液B")]
+        ingredient = {**_q(1, "mg"), "basis": "ingredient"}
+        components = [{"line_no": 1, "ingredient_quantity": ingredient, "reconstitution": "before"},
+                      {"line_no": 2, "ingredient_quantity": ingredient, "reconstitution": "after"}]
+        item = _item("powder_liquid_mix", dosage_form="liquid", components=components,
+                     excipient={"name": "合成賦形剤", "mode": "added", "quantity": _q(3, "mL")},
+                     finish_quantity=_q(2, "mL"))
+        self.check_correction(lines, item, "finish_quantity", finish_quantity=_q(4, "mL"))
+        value = item["value"]
+        value["finish_quantity"] = _q(3, "mL")
+        self.check(lines, item)
+        del value["finish_quantity"]
+        value["packets"] = {"count": 2, "per_packet": _q(1, "mL", "container")}
+        self.check(lines, item, "packets")
+        value["packets"]["uneven"] = True
+        self.check(lines, item)
+        value["finish_quantity"] = _q(2, "g")
+        self.check(lines, item)
+        value["finish_quantity"] = _q(2, "mL", "single")
+        self.check(lines, item)
+
+    def test_reconstitution_does_not_hide_an_independent_addition_or_combine_stages(self):
+        lines = [line(name, unit="mL", days=1) for name in ("合成液A", "合成液B")]
+        components = [{"line_no": 1, "product_quantity": _q(2, "mL"), "reconstitution": "before"},
+                      {"line_no": 2, "product_quantity": _q(2, "mL"), "reconstitution": "after"}]
+        addition = {"name": "合成賦形剤", "quantity": _q(3, "mL")}
+        item = _item("powder_liquid_mix", dosage_form="dry_syrup", components=components,
+                     excipient=addition, finish_quantity=_q(2, "mL"))
+        self.check(lines, item, "finish_quantity")
+        item["value"]["finish_quantity"] = _q(4, "mL")
+        self.check(lines, item)
+        addition["mode"] = "q_s_to_total"
+        self.check(lines, item, "finish_quantity")
+        addition["quantity"] = _q(4, "mL")
+        self.check(lines, item)
 
     def test_powder_fill_respects_known_product_with_ingredient_only_row(self):
         lines = [line("合成散剤A", unit="g", days=3), line("合成散剤B", unit="g", days=3)]
@@ -262,6 +403,57 @@ class TestMixtureQuantities(TestCase):
         self.check(lines, {**item, "ends_on": "2026-12-21"})
         self.check([line(form="2", unit="g", times=3)], item)
 
+    def test_packets_for_one_dose_cannot_exceed_the_supply(self):
+        lines = [line(unit="g", amount="2", days=1, per_day=1)]
+        packets = {"count": 2, "per_packet": _q(1, meaning="container"), "packets_per_dose": 3}
+        item = _item("powder_liquid_mix", dosage_form="powder", finish_quantity=_q(2),
+                     components=[{"line_no": 1, "product_quantity": _q(2)}], packets=packets)
+        self.check_correction(lines, item, "packets", packets={**packets, "packets_per_dose": 2})
+        del packets["per_packet"]
+        for uneven in (False, True):
+            packets["uneven"] = uneven
+            self.check([line(unit="g", days=1)], item, "packets")
+            self.check(lines, {**item, "timings": ["morning"]}, "packets")
+
+    def test_packet_counts_use_only_explicit_common_unrestricted_doses(self):
+        lines = [line(unit="g", days=2, per_day=2)]
+        packets = {"count": 8, "packets_per_dose": 2}
+        item = _item("powder_liquid_mix", dosage_form="powder", packets=packets,
+                     components=[{"line_no": 1, "product_quantity": _q(2)}])
+        self.check(lines, item)
+        for count in (6, 10):
+            packets["count"] = count
+            self.check(lines, item, "packets")
+        self.check(lines, {**item, "starts_on": "2026-12-21"})
+        self.check(lines, {**item, "timings": ["morning"]})
+        self.check([line(unit="g", days=2)], item)
+        self.check([line(unit="g", days=2, per_day=2, interval_days=2)], item)
+        self.check([line(form="2", unit="g", times=2)], item)
+        packets["uneven"] = True
+        self.check(lines, item)
+        del packets["uneven"]
+        del packets["packets_per_dose"]
+        self.check(lines, item)
+
+    def test_single_amount_and_whole_supply_require_a_fixed_frequency(self):
+        lines = [line(unit="g", days=2, per_day=2)]
+        product = {"line_no": 1, "product_quantity": _q("1/2", meaning="single")}
+        packets = {"count": 4, "per_packet": _q("0.5", meaning="container")}
+        item = _item("powder_liquid_mix", dosage_form="powder", components=[product], packets=packets)
+        self.check(lines, item)
+        packets["count"] = 3
+        self.check(lines, item, "packets")
+        self.check([line(unit="g", days=2, timings=["morning", "evening"])], item)
+        self.check([line(unit="g", days=2, per_day=2, portions=["0.3", "0.7"])], item)
+        self.check(lines, {**item, "ends_on": "2026-12-21"})
+        lines.append(line("合成薬B", 2, unit="g", days=2, per_day=1))
+        item["targets"] = [{"scope": "line", "number": n} for n in (1, 2)]
+        second = {**product, "line_no": 2}
+        item["value"]["components"].append(second)
+        self.check(lines, item)
+        second["separate_pack"] = True
+        self.check(lines, item, "packets")
+
     def test_partial_product_sum_only_uses_directly_comparable_amounts(self):
         lines = [line("合成散剤A", unit="g", days=3), line("合成散剤B", unit="g", days=3)]
         item = _item("powder_liquid_mix", dosage_form="powder", components=[
@@ -288,6 +480,30 @@ class TestMixtureQuantities(TestCase):
         self.assertEqual(self.step(self.step(order))["step"], "audit")
         detail = dispensing.detail(self.db, {"id": order["order_id"]}, self.ctx)
         self.assertEqual(detail["prescription"]["instructions"], [item])
+
+    def test_legacy_conflict_blocks_work_already_past_packaging(self):
+        item = _item("powder_liquid_mix", dosage_form="powder",
+                     components=[{"line_no": 1, "product_quantity": _q(2)}],
+                     packets={"count": 2, "packets_per_dose": 3})
+        rx = self.seed([line(unit="g", days=1, per_day=1)], item)
+        order = dispensing.write(self.db, {"prescription": rx["prescription_id"], "expected_version": rx["version"]},
+                                 "dispensing.create", self.ctx)["record"]
+        order = self.step(order)
+        for step, following in (("packaging", "audit"), ("audit", "stapling"), ("stapling", "set"), ("set", "set")):
+            with self.subTest(step=step):
+                self.assertEqual(order["step"], step)
+                self.assertEqual([b["reason"] for b in order["blocked_reasons"]], ["status_conflict"])
+                for action in ("start", "done"):
+                    with self.assertRaisesRegex(Conflict, "unconfirmed_instruction"):
+                        self.step(order, action)
+                detail = dispensing.detail(self.db, {"id": order["order_id"]}, self.ctx)
+                self.assertEqual(detail["record"]["events"], order["events"])
+                # Seed each pre-fix state directly. Progress through the public API must remain blocked.
+                with transaction(self.db):
+                    order = dispensing._append(self.db, order, self.actor, step, "done", following,
+                                               "ready" if step == "set" else "open")
+        self.assertEqual(order["status"], "ready")
+        self.assertFalse(order["ready"])
 
     def test_fill_target_without_finish_respects_period_and_units(self):
         lines = [line(unit="g", days=3)]
@@ -356,5 +572,9 @@ class TestMixtureQuantities(TestCase):
         current = dispensing.detail(self.db, {"id": order["order_id"]}, self.ctx)["record"]
         self.assertEqual(current["blocked_reasons"], [])
         self.assertTrue(current["changed"])
+        with self.assertRaisesRegex(Conflict, "version_conflict"):
+            self.step(current)
         restarted = self.step(current, "restart")
+        self.assertEqual(restarted["step"], "input")
+        self.assertFalse(restarted["changed"])
         self.assertEqual(self.step(self.step(restarted))["step"], "audit")

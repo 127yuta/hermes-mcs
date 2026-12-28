@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 
+import pharmacy_directions as directions
 from pharmacy_instruction_fields import (
     FieldValueError,
     clean_bool,
@@ -235,22 +236,13 @@ def _clean_topical_component(entry, selected, seen):
     if "ratio" in entry:
         comp["ratio"] = clean_number(entry["ratio"], "components", allow_fraction=True)
     if "ratio_basis" in entry:
-        rb = clean_choice(entry["ratio_basis"], "components", ("mass", "volume", "equal"))
-        if "quantity" in comp and _ratio_dimension_conflicts(rb, comp["quantity"]["unit"]):
-            raise FieldValueError("components")
-        comp["ratio_basis"] = rb
+        comp["ratio_basis"] = clean_choice(entry["ratio_basis"], "components", ("mass", "volume", "equal"))
     if "tube_size" in entry:
         comp["tube_size"] = clean_quantity(
             entry["tube_size"], units=_MIX_UNITS, bases=_BASES,
             meanings=("container", "total"), allow_fraction=True)
     if "tube_count" in entry:
         comp["tube_count"] = clean_positive_int(entry["tube_count"], "components", maximum=999)
-    if "tube_size" in comp and "tube_count" in comp and "quantity" in comp:
-        ts, qty = comp["tube_size"], comp["quantity"]
-        if ts["unit"] != qty["unit"] or ts["basis"] != qty["basis"]:
-            raise FieldValueError("components")
-        if Fraction(ts["amount"]) * comp["tube_count"] != Fraction(qty["amount"]):
-            raise FieldValueError("components")
     if "quantity" not in comp and "ratio" not in comp and "tube_size" not in comp:
         raise FieldValueError("components")
     return comp
@@ -316,41 +308,88 @@ def _counted_quantity(per, count, meaning="total"):
     return {**per, "amount": Fraction(per["amount"]) * count, "meaning": meaning}
 
 
-def _measure(quantity, days=None):
+def _measure(quantity, course=None):
     """Keep the unit, basis and time span attached to every exact amount."""
     meaning = quantity["meaning"]
     amount = Fraction(quantity["amount"])
-    if days and meaning == "day":
-        meaning, amount = "total", amount * days
+    if course and meaning in course:
+        meaning, amount = "total", amount * course[meaning]
     return (quantity["unit"], quantity["basis"], meaning), amount
 
 
-def _check_mixture_totals(quantities, targets, *, fill_to, days=None):
-    """Compare every stated yield, then check complete sums or directly known lower bounds."""
+def _check_same_amount(stated, field, key, amount):
+    source, expected = stated.setdefault(key, (field, amount))
+    if amount != expected:
+        raise FieldValueError(source)
+
+
+def _check_mixture_totals(sources, targets, *, fill_to, course=None):
+    """Each source contributes at most once per measure. Missing quantities only allow a lower bound."""
     if not targets:
         return
     stated = {}
     for field, target in targets:
-        key, amount = _measure(target, days)
-        source, expected = stated.setdefault(key, (field, amount))
-        if amount != expected:
-            raise FieldValueError(source)
+        _check_same_amount(stated, field, *_measure(target, course))
 
-    # Relate daily inputs to a course only when the entire product sum is known.
+    # Relate daily or single inputs to a course only when the entire product sum is known.
     # A missing product amount or a different basis must not erase a same-kind subtotal.
-    inputs = [_measure(q, days) for q in quantities if q]
-    if days and (len(inputs) != len(quantities) or len({key for key, _ in inputs}) != 1):
-        days = None
-        inputs = [_measure(q) for q in quantities if q]
+    quantities = [q for source in sources for q in source if q]
+    inputs = [_measure(q, course) for q in quantities]
+    if course and (len(inputs) != len(sources) or len({key for key, _ in inputs}) != 1):
+        course = None
+        inputs = [_measure(q) for q in quantities]
     for field, target in targets:
-        key, amount = _measure(target, days)
+        key, amount = _measure(target, course)
         comparable = [value for kind, value in inputs if kind == key]
         if not comparable:
             continue
         subtotal = sum(comparable)
-        exact = not fill_to and len(comparable) == len(quantities)
+        exact = not fill_to and len(comparable) == len(sources)
         if subtotal > amount or (exact and subtotal != amount):
             raise FieldValueError(field)
+
+
+def _topical_amounts(component):
+    """Keep counted commercial tubes distinct from prepared containers and count each drug once."""
+    quantity = component.get("quantity")
+    tube = component.get("tube_size")
+    if not tube or (tube["meaning"] == "container" and "tube_count" not in component):
+        return (quantity,) if quantity else ()
+    per_tube = tube["meaning"] == "container"
+    factor = component["tube_count"] if per_tube else 1
+    total = _counted_quantity(tube, factor)
+    if not quantity:
+        return (total,)
+    same_measure = _measure(quantity)[0] == _measure(total)[0]
+    # Keep the existing size × count check for a declared component amount.
+    if per_tube or same_measure:
+        _check_counted_amount(tube, factor, quantity, "components")
+    return (total,) if same_measure else (quantity, total)
+
+
+def _topical_sources(value):
+    """Check comparable components before adding any base, even without a stated finish."""
+    sources = []
+    amounts, ratios, shares = {}, {}, {}
+    for component in value["components"]:
+        source = _topical_amounts(component)
+        sources.append(source)
+        basis = component.get("ratio_basis")
+        ratio = Fraction(component["ratio"]) if "ratio" in component else None
+        equal = value.get("finish_mode") == "equal_ratio" or basis == "equal"
+        if equal and ratio and basis:
+            _check_same_amount(ratios, "components", basis, ratio)
+        for quantity in source:
+            unit = quantity["unit"]
+            if _ratio_dimension_conflicts(basis, unit):
+                raise FieldValueError("components")
+            key, amount = _measure(quantity)
+            if equal:
+                _check_same_amount(amounts, "components", key, amount)
+            if ratio and ((basis == "mass" and unit in _MASS_UNITS)
+                          or (basis == "volume" and unit in _VOLUME_UNITS)):
+                _check_same_amount(shares, "components", key, amount / ratio)
+    return sources
 
 
 def _check_topical_finish(value):
@@ -371,12 +410,12 @@ def _check_topical_finish(value):
     if per:
         targets.append(("containers", _counted_quantity(per, containers["count"])))
     fill_to = value.get("finish_mode") == "q_s_to_total" or base.get("mode") == "q_s_to_total"
-    quantities = [c.get("quantity") for c in value["components"]]
+    sources = _topical_sources(value)
     if base.get("mode") == "q_s_to_total" and "quantity" in base:
         targets.append(("base", base["quantity"]))
     elif base and (not fill_to or base.get("mode") == "added"):
-        quantities.append(base.get("quantity"))
-    _check_mixture_totals(quantities, targets, fill_to=fill_to)
+        sources.append((base.get("quantity"),))
+    _check_mixture_totals(sources, targets, fill_to=fill_to)
 
 
 def _clean_topical_mix(value, scope, selected, lines, _groups, _targets):
@@ -484,23 +523,35 @@ def _clean_packets(raw):
     return result
 
 
-def _powder_days(mixed, lines, period):
-    """Only a complete, unrestricted oral course can relate daily and total amounts."""
+def _powder_course(mixed, lines, period, uneven):
+    """Only explicit common days and fixed daily frequencies relate inputs to a full course."""
     if not mixed or period or any("reconstitution" in c for c in mixed):
-        return None
+        return {}
     rows = [lines[c["line_no"] - 1] for c in mixed]
     days = rows[0].get("days")
     if type(days) is not int or days <= 0 or any(
         row.get("line_kind") != "regular" or row.get("days") != days for row in rows
     ):
-        return None
-    return days
+        return {}
+    per_day = rows[0].get("per_day")
+    if uneven or type(per_day) is not int or per_day <= 0 or any(
+        row.get("per_day") != per_day or row.get("unreadable_direction")
+        or any(directions.spacing(row)) or (row.get("dosage") or {}).get("portions")
+        for row in rows
+    ):
+        return {"day": days}
+    return {"day": days, "single": days * per_day}
 
 
 def _check_powder_finish(value, lines, period):
     mixed = [c for c in value["components"] if not c.get("separate_pack")]
     finish = value.get("finish_quantity")
     packets = value.get("packets", {})
+    course = _powder_course(mixed, lines, period, packets.get("uneven"))
+    per_dose = packets.get("packets_per_dose")
+    if per_dose and (per_dose > packets["count"]
+                     or ("single" in course and per_dose * course["single"] != packets["count"])):
+        raise FieldValueError("packets")
     excipient = value.get("excipient", {})
     fill_to = excipient.get("mode") == "q_s_to_total"
     targets = []
@@ -511,18 +562,17 @@ def _check_powder_finish(value, lines, period):
         if finish and finish["meaning"] in ("preparation", "total"):
             _check_counted_amount(per, packets["count"], finish, "packets")
         targets.append(("packets", _counted_quantity(per, packets["count"])))
-        if "packets_per_dose" in packets:
-            targets.append(("packets", _counted_quantity(per, packets["packets_per_dose"], "single")))
+        if per_dose:
+            targets.append(("packets", _counted_quantity(per, per_dose, "single")))
     if fill_to:
         targets.append(("excipient", excipient["quantity"]))
 
-    # Distinct stages cannot be added, but the stated yields still constrain each other.
-    quantities = []
-    if len({c.get("reconstitution") for c in mixed}) == 1:
-        quantities = [c.get("product_quantity") for c in mixed]
-        if excipient and not fill_to:
-            quantities.append(excipient["quantity"])
-    _check_mixture_totals(quantities, targets, fill_to=fill_to, days=_powder_days(mixed, lines, period))
+    # Products at different stages cannot be added. The added excipient is still a known minimum.
+    stages = {c.get("reconstitution") for c in mixed if "product_quantity" in c}
+    sources = [(c.get("product_quantity"),) for c in mixed] if len(stages) == 1 else [()]
+    if excipient and not fill_to:
+        sources.append((excipient["quantity"],))
+    _check_mixture_totals(sources, targets, fill_to=fill_to, course=course)
 
 
 def _clean_powder_liquid_mix(value, scope, selected, _lines, _groups, _targets):
