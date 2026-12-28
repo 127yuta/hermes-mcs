@@ -167,6 +167,26 @@ class CrushDispensing(TestCase):
             dispensing._uncovered_crush_lines({**rx, "lines": [single_line], "instructions": [morning_only]}),
             [1],
         )
+        # Dummy-code oral lines without an explicit per_day must never treat a single timing
+        # as the whole day even when supplements or usage text imply multiple daily doses.
+        base_dummy = {
+            **rx["lines"][0],
+            "per_day": None,
+            "timings": ["morning"],
+            "dosage": {**rx["lines"][0]["dosage"], "amount": "2", "single": "", "portions": []},
+        }
+        dummy_dir = {**(rx["lines"][0].get("direction") or {}), "form": "1", "code": "0X0XXXXXXXXX0000"}
+        for label, extra in (
+            ("supplement_count", {"direction": {**dummy_dir, "supplements": [{"kind": "5", "text": "1日2回"}]}}),
+            ("supplement_single", {"direction": {**dummy_dir, "supplements": [{"kind": "7", "text": "1錠"}]}}),
+            ("usage_name", {"direction": {**dummy_dir, "supplements": []}, "usage": "1日2回朝夕食後"}),
+        ):
+            with self.subTest(dummy=label):
+                case_line = {**base_dummy, **extra}
+                self.assertEqual(
+                    dispensing._uncovered_crush_lines({**rx, "lines": [case_line], "instructions": [morning_only]}),
+                    [1],
+                )
         # Active schedule still blocks whole-quantity auto-coverage, while status="none" does not.
         none_schedule = {"kind": "schedule", "status": "none",
                          "targets": [{"scope": "line", "number": 1}]}

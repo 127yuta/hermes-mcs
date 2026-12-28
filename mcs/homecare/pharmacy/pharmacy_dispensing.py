@@ -128,11 +128,11 @@ def _whole_crush_quantity(line, quantity):
 
 
 def _crush_line_timings(line):
-    """Use line timings only when readable and consistent with the recorded split or dose count."""
+    """Use line timings only when readable and matched to an explicit daily count."""
     if line.get("unreadable_direction"):
         return ()
     slots = pharmacy_expected.line_timings(line)
-    if not slots:
+    if not slots or type(line.get("per_day")) is not int or line["per_day"] != len(slots):
         return ()
     dosage = line.get("dosage") or {}
     portions = dosage.get("portions")
