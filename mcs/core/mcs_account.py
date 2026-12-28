@@ -6,7 +6,7 @@ source of truth for the MCS account that collects and writes. The legacy
 written by runtime code. A conflict between the two is a configuration
 error that stops collection and stamp sending rather than guessing.
 """
-from mcs_util import positive
+from mcs_util import UnreadableConfig, positive
 
 
 def _positive_id(value) -> int | None:
@@ -43,6 +43,15 @@ def account_user_id(cfg) -> int | None:
     """The resolved execution account id, or None when unbound/conflicted."""
     user_id, status = resolve_account(cfg)
     return user_id if status in ("bound", "bound_duplicate", "legacy_alias") else None
+
+
+def has_login_identity(cfg) -> bool:
+    """Require a configured MCS login or a registered account, without proving the session."""
+    if not isinstance(cfg, dict) or isinstance(cfg, UnreadableConfig):
+        return False
+    user_id, status = resolve_account(cfg)
+    login = cfg.get("mcs_login_id")
+    return status != "alias_conflict" and (user_id is not None or isinstance(login, str) and bool(login.strip()))
 
 
 def config_problem(cfg) -> str | None:

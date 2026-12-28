@@ -21,6 +21,29 @@ _STOP = {
 }
 
 
+def _account_settings() -> tuple[dict, bool] | None:
+    """Check before opening the shared browser and again after interactive sign-in."""
+    import mcs_account
+    import mcs_tenant
+    try:
+        cfg = mcs_util.load_config_marked(mcs_util.CONF_PATH)
+        required = mcs_tenant.binding_required(mcs_util.HOME)
+        if required:
+            mcs_tenant.validate_config(mcs_util.HOME, cfg)
+        if mcs_account.has_login_identity(cfg):
+            return cfg, required
+    except (OSError, ValueError, mcs_util.ProviderSettingsUnreadable):
+        cfg = None
+    if cfg is None or isinstance(cfg, mcs_util.UnreadableConfig) or mcs_account.config_problem(cfg):
+        print("  設定した薬局のMCSアカウントを確認できません。"
+              "「~/.local/bin/mcs setup」で同じアカウントの設定を確認してからやり直してください。")
+    else:
+        print("  薬局の共有MCSアカウントのログインIDが未設定です。"
+              "\n  先に ~/.local/bin/mcs setup を実行し、共有アカウントのログインIDを設定してください。"
+              "\n  まちそいの職員IDは使いません。")
+    return None
+
+
 def _verify_account(adapter, ask) -> bool:
     """Bind the logged-in session to the configured execution account.
 
@@ -29,21 +52,11 @@ def _verify_account(adapter, ask) -> bool:
     an unbound install saves the id only after the user confirms this is
     the pharmacy-shared account — the API alone never decides that."""
     import mcs_account
-    import mcs_tenant
-    import mcs_util
-    try:
-        cfg = mcs_util.load_config_marked(mcs_util.CONF_PATH)
-        required = mcs_tenant.binding_required(mcs_util.HOME)
-        if required:
-            mcs_tenant.validate_config(mcs_util.HOME, cfg)
-    except (OSError, ValueError, mcs_util.ProviderSettingsUnreadable):
-        print("  設定した薬局のMCSアカウントを確認できません。"
-              "「~/.local/bin/mcs setup」で同じアカウントの設定を確認してからやり直してください。")
+    settings = _account_settings()
+    if settings is None:
         return False
-    bound, status = mcs_account.resolve_account(cfg)
-    if status == "alias_conflict" or isinstance(cfg, mcs_util.UnreadableConfig):
-        print("  MCSアカウントの設定を確認できません。設定を確認してからやり直してください。")
-        return False
+    cfg, required = settings
+    bound = mcs_account.account_user_id(cfg)
     try:
         from self_identity import normalize_sender_id
         profile = adapter.self_profile()
@@ -159,8 +172,6 @@ def run(*, adapter=None, ask=input, platform: str = sys.platform,
     No credential is filled: the user signs in by hand. Only the existing
     adapter path opens Chrome (refusing on a multi-user Mac) and confirms
     the session with one read-only API check, as auto_login does."""
-    print("\n【MCSへのログイン】収集に使う専用のChromeを開き、MCSへのログインを確認します。"
-          "\n  普段のChromeとは別のウィンドウです。このChromeは閉じずに、そのまま使い続けます。")
     if platform != "darwin":
         print("  この操作はmacOSでのみ使えます。")
         return 1
@@ -168,13 +179,19 @@ def run(*, adapter=None, ask=input, platform: str = sys.platform,
         print(f"  Google Chromeが見つかりません: {chrome_bin}"
               "\n  対処: Google Chromeを入れてから、もう一度 mcs setup browser を実行してください。")
         return 1
-    if adapter is None:
-        from mcs_adapter import MCSAdapter
-        adapter = MCSAdapter(token_cache=mcs_util.CACHE)
-    os.makedirs(profile_dir, mode=0o700, exist_ok=True)
-    os.chmod(profile_dir, 0o700)
     confirming = False
     while True:
+        # Scheduled collection can reuse the session as soon as Chrome opens.
+        if _account_settings() is None:
+            return 1
+        if not confirming:
+            print("\n【MCSへのログイン】収集に使う専用のChromeを開き、MCSへのログインを確認します。"
+                  "\n  普段のChromeとは別のウィンドウです。このChromeは閉じずに、そのまま使い続けます。")
+            if adapter is None:
+                from mcs_adapter import MCSAdapter
+                adapter = MCSAdapter(token_cache=mcs_util.CACHE)
+            os.makedirs(profile_dir, mode=0o700, exist_ok=True)
+            os.chmod(profile_dir, 0o700)
         state = adapter.open_browser_session(profile_dir, chrome_bin)
         if state == "ok":
             if not _verify_account(adapter, ask):
