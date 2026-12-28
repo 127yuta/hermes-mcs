@@ -4,8 +4,8 @@
 // homecare, patient_sheet, visit_run, document_review, document_editor, patient_profile,
 // statistics, staff) operate without pharmacy JS loaded and without editing core files.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, document, sandbox, content, button, tick, settle, reply} = require("../runtime");
-const {collected} = require("../registry");
+const {Element, StubEvent, document, sandbox, content, button, tick, settle, reply} = require("../runtime");
+const {collected, whenPharmacy} = require("../registry");
 
 async function withSyntheticNursing(body) {
   const run = code => vm.runInContext(code, sandbox);
@@ -19,6 +19,8 @@ async function withSyntheticNursing(body) {
     officeWide: hc.officeWide,
     resident: hc.resident,
     enabled: hc.enabled,
+    readOnly: hc.readOnly,
+    todayPlaces: hc.todayPlaces,
     mode: hc.mode,
     view: hc.view,
     csrf: hc.csrf,
@@ -53,6 +55,8 @@ async function withSyntheticNursing(body) {
       write_level: "clinical_confirm",
     };
     hc.enabled = true;
+    hc.readOnly = false;
+    hc.todayPlaces = new Map();
     hc.actor = 1;
     hc.patient = 701;
     hc.scope = "all";
@@ -60,7 +64,7 @@ async function withSyntheticNursing(body) {
     hc.resident = true;
     hc.csrf = "synthetic-nursing";
     hc.staff = [{staff_id: 1, name: "合成 看護", active: true, qualifications: ["core.nurse"]}];
-    return await body({hc, run, host});
+    return await body({hc, run, host, pharmacy: saved.modules.pharmacy});
   } finally {
     host.remove();
     hc.modules = saved.modules;
@@ -71,6 +75,8 @@ async function withSyntheticNursing(body) {
     hc.officeWide = saved.officeWide;
     hc.resident = saved.resident;
     hc.enabled = saved.enabled;
+    hc.readOnly = saved.readOnly;
+    hc.todayPlaces = saved.todayPlaces;
     hc.mode = saved.mode;
     hc.view = saved.view;
     hc.csrf = saved.csrf;
@@ -253,6 +259,8 @@ async function checkVisitRunDynamicResolution() {
   await withSyntheticNursing(async ({hc, run, host}) => {
     const el = sandbox.el;
     const hooksHit = [];
+    hc.registerModule("other", {visitRun: {open: () => {throw new Error("unrelated visit");}}});
+    hc.meta.modules.unshift({name: "other"});
     hc.registerModule("nursing", {
       label: "訪問看護",
       visitRun: {
@@ -421,7 +429,128 @@ async function checkProfileExtrasAndStatisticsHooks() {
   });
 }
 
+const nursing = {name: "nursing", label: "訪問看護"}, pharmacy = {name: "pharmacy", label: "薬局"};
+const patient = {patient_id: 701, name: "合成 花子", status: "active"};
+
+async function checkActiveEntries() {
+  await withSyntheticNursing(async ({hc, run, pharmacy: loaded}) => {
+    hc.mode = "patients";
+    if (loaded) hc.modules.pharmacy = loaded;
+    hc.staff[0].qualifications.push("pharmacy.pharmacist");
+    hc.registerModule("nursing", {
+      get patientTab() {
+        return hc.mode === "nursing.chart" ? {key: hc.mode, label: "看護記録", render: () => sandbox.el("div")} : null;
+      },
+      search: {nursing_notes: {label: "看護記録", section: "nursing_notes"}},
+      evidenceSources: {nursing_notes: "看護記録"},
+      contactTopicHandoffs: () => [{label: "看護記録へ", open() {}}],
+    });
+    hc.registerModule("nursing", {label: nursing.label});
+    const options = [[], [nursing], ...(loaded ? [[pharmacy], [nursing, pharmacy], [pharmacy, nursing]] : [])];
+    for (const active of options) {
+      hc.meta.modules = active;
+      assert.equal(sandbox.canReadChangeWork(), active.includes(pharmacy));
+      for (const [mode, module] of [["nursing.chart", nursing], ["pharmacy.episode", pharmacy], ["patients", null]]) {
+        hc.mode = mode;
+        assert.equal(run("defaultPatientTab()"), active.includes(module) ? mode : "sheet");
+      }
+      const buttons = sandbox.topicHandoffButtons({patient, place: "form"}).map(content);
+      assert.ok(buttons.includes("訪問前の連絡画面を開く"));
+      assert.equal(buttons.includes("処方箋の受取画面を開く"), active.includes(pharmacy));
+      assert.equal(buttons.includes("看護記録へ"), active.includes(nursing));
+      const sources = content(sandbox.patientEvidenceSection(patient, () => true, () => {}).box.querySelector("select"));
+      assert.equal(sources.includes("処方行"), active.includes(pharmacy));
+      assert.equal(sources.includes("看護記録"), active.includes(nursing));
+      const groups = sandbox.careSearchGroups();
+      assert.equal(groups.includes("prescriptions"), active.includes(pharmacy));
+      assert.equal(groups.includes("nursing_notes"), active.includes(nursing));
+    }
+  });
+}
+
+async function checkVisitOwners() {
+  await withSyntheticNursing(async ({hc, host, run, pharmacy: loaded}) => {
+    const day = run("siteToday()"), visits = ["pharmacy.home_visit", "nursing.home_visit"].map((kind, i) => ({
+      kind, patient_id: 701, visit_id: 21 * (i + 1), visit_date: day, version: 1, staff_id: 1, status: "done",
+    }));
+    const moves = [], marks = {record: "confirmed", report: "confirmed", provided: "recorded"};
+    hc.meta.visit_kinds[visits[0].kind] = "薬局の訪問";
+    hc.meta.done_requires = Object.fromEntries(visits.map(row => [row.kind, ["core.nurse"]]));
+    hc.registerModule("nursing", {visitWork: {historyMarks: "hc/nursing/marks", missingMarks: "hc/nursing/missing",
+      advance: (row, to) => moves.push(["nursing", row.visit_id, to])}});
+    hc.modules.pharmacy = loaded;
+    sandbox.hcPost = async (op, body) => {moves.push([op, body.visit, body.to]); return {};};
+    sandbox.api = async () => ({items: []});
+    for (const active of [[pharmacy, nursing], [nursing, pharmacy]]) {
+      hc.meta.modules = active;
+      const calls = [];
+      await sandbox.patientVisits(host, patient, () => {}, () => true, true, "", async () => {}, async (path, query) => {
+        if (path === "hc/visits") return {items: visits};
+        calls.push([path, query.visits]);
+        if (path === "hc/nursing/marks") throw new Error("合成の照会失敗");
+        return {items: {21: marks}};
+      });
+      assert.deepEqual(calls.sort(), [["hc/nursing/marks", "42"], ["hc/pharmacy/visit-marks", "21"]]);
+      assert.match(content(host), /記録 確定/);
+      assert.match(content(host), /印を確認できませんでした/);
+      assert.ok(button(host, "訪問看護の印が欠けている訪問だけ"));
+      assert.ok(button(host, "薬局の印が欠けている訪問だけ"));
+      const board = sandbox.todayBoard(null, async () => {}, null);
+      host.replaceChildren(board.box);
+      for (const visit of visits) {
+        board.show([{...visit, patient_name: patient.name, status: "planned", progress: {phase: "departed", version: 1}}], day);
+        await button(board.box, "到着を記録").onclick();
+        await settle();
+      }
+      assert.deepEqual(moves.splice(0), [["pharmacy/visit-run.progress", 21, "onsite"], ["nursing", 42, "onsite"]]);
+    }
+  });
+}
+
+async function checkVisitTaskSwitch() {
+  await withSyntheticNursing(async ({hc, host, pharmacy: loaded}) => {
+    hc.meta.visit_kinds["pharmacy.home_visit"] = "薬局の訪問";
+    hc.registerModule("nursing", {visitWork: {}});
+    hc.modules.pharmacy = loaded;
+    hc.meta.modules = [nursing, pharmacy];
+    const old = {reviewAction: sandbox.reviewAction, visitPreview: sandbox.visitPreview, recordForm: sandbox.recordForm};
+    let editor;
+    sandbox.recordForm = (...args) => {editor = args[4]; return old.recordForm(...args);};
+    sandbox.reviewAction = async () => true;
+    sandbox.visitPreview = async () => ({warnings: [], same_day: []});
+    try {
+      const form = sandbox.patientVisitForm(patient, null, () => {}, "2026-12-28");
+      host.append(form);
+      const kind = form.querySelector('[name="kind"]'), section = form.querySelector(".visit-task-create");
+      const claim = section.querySelector('[name="record_claim"]');
+      assert.equal(section.hidden, true);
+      const selections = ["pharmacy.home_visit", "nursing.home_visit", "core.other", "pharmacy.home_visit"];
+      for (const [i, selected] of selections.entries()) {
+        kind.value = selected;
+        kind.dispatchEvent(new StubEvent("change", {bubbles: true}));
+        const allowed = selected !== "nursing.home_visit";
+        assert.equal(section.hidden, !allowed);
+        assert.equal(section.disabled, !allowed);
+        if (i === 0) claim.checked = true;
+        assert.ok(claim.checked);
+        const values = {visit_date: "2026-12-28", kind: selected, status: "planned"}, reviewed = {};
+        assert.ok(await editor.review(values, null, form));
+        const body = editor.request(null, values).body;
+        assert.equal(body.visit_tasks?.module, allowed ? "pharmacy" : undefined);
+        assert.equal(body.visit_tasks?.values.claim, allowed ? "pending" : undefined);
+        // A stale task value from before the switch is rejected even if a provider supplies one.
+        const tasks = {text: "保険請求", request: {module: "pharmacy", values: {claim: "pending"}}};
+        assert.ok(await sandbox.reviewPatientVisit(patient, values, null, form, reviewed, tasks));
+        assert.equal(reviewed.visit_tasks, allowed ? tasks.request : undefined);
+      }
+    } finally {Object.assign(sandbox, old);}
+  });
+}
+
 module.exports = [
+  collected("active chart tabs, contact actions and late search declarations", checkActiveEntries),
+  whenPharmacy(collected("visit progress and history stay with their profession in either order", checkVisitOwners)),
+  whenPharmacy(collected("a new visit cannot carry a different profession's tasks", checkVisitTaskSwitch)),
   collected("multi_profession registry and audit hooks", checkRegistryAndAuditHooks),
   collected("multi_profession patient_sheet and previsit hooks", checkPatientSheetAndPrevisitHooks),
   collected("multi_profession visit_run dynamic resolution", checkVisitRunDynamicResolution),

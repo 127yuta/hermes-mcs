@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "訪問の種類に合わせて用件と記録を表示",
+  "summary": "訪問の種類を他職種に切り替えると、薬局の用件欄が隠れ、その用件は保存されません。訪問履歴の印の照会先と到着などの記録先も、訪問の種類に合わせます。",
+  "upgrade": "追加操作は不要です。薬局では従来どおり、薬局の訪問と「その他の訪問」に用件を登録できます。",
+  "details": [
+    "薬局の「訪問記録」から患者を選ぶと、その患者の「訪問記録」タブが開きます。",
+    "連絡画面の移動先と記録の検索対象には、有効な職種の項目だけが表示されます。",
+    "一部の職種で履歴の印を取得できないときも、ほかの職種で確認できた印は表示されます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare_registry.js",
+    "mcs/views/local_chat/patient_visits.js",
+    "mcs/views/local_chat/pharmacy_visit_tasks.js",
+    "mcs/views/local_chat/today.js"
+  ]
+}

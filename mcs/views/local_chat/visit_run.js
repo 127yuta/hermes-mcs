@@ -290,7 +290,9 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
     body.append(voice.node);
     start.hidden = true;
     host.prepend(root);
-    const modules = hc.meta.modules.map(m => hc.modules[m.name]?.visitRun).filter(Boolean);
+    const kindModule = hc.moduleForKind(row.kind);
+    const owners = hc.visitModules(row.kind);
+    const modules = owners.map(m => m.visitRun).filter(Boolean);
     const status = el("div", "訪問を読み込んでいます…", "record-result", {role: "status"});
     foot.append(status);
     let expired = false, retired = false;
@@ -330,7 +332,6 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       else if (active()) stop("訪問の進みを確認できませんでした。");
       return;
     }
-    const kindModule = hc.moduleForKind(row.kind);
     const kindRun = flow?.panes || flow?.className ? flow : (kindModule?.visitRun || null);
     if (flow && kindRun?.className) root.classList.add(kindRun.className);
     const steps = flow?.steps || VISIT_RUN_STEPS;
@@ -384,7 +385,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
           if (review) section.append(review);
           const posts = visitPreparationPosts(row.patient_id, patient, active);
           if (posts) section.append(posts);
-          for (const mod of hc.registeredModules()) {
+          for (const mod of owners) {
             const handoff = (mod.visitRun?.handoff || mod.handoff)?.(person, row, active);
             if (handoff) section.append(handoff);
           }
@@ -406,7 +407,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
         if (onsite && hc.meta.visit_purposes) {
           const previous = visitRunCarryovers(row, active);
           let hasChecks = false;
-          for (const mod of hc.registeredModules()) {
+          for (const mod of owners) {
             const checks = (mod.visitRun?.onsiteChecks || mod.onsiteChecks)?.(
               {patient_id: row.patient_id, name: row.patient_name}, row, active, {handoff: true, fallback: previous});
             if (checks) {
@@ -427,7 +428,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
           section.append(...[side, main, last && el("div", null, "visit-run-side", last)].filter(part => part?.children.length));
         } else if (last) section.append(last);
         if (slot === "followup") {
-          const tasks = visitWork()?.control(row, () => leaveEditors(root, reload), saved => {
+          const tasks = visitWork(row.kind)?.control?.(row, () => leaveEditors(root, reload), saved => {
             if (!active() || saved.visit_id !== row.visit_id || !(saved.version > row.version)) return;
             // A verified task-only write advances the visit version without changing its clinical fields.
             row.version = saved.version;
@@ -647,7 +648,7 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
     const version = row.version;
     let sent = false, checkResult;
     return actions.submit(async () => {
-      const notice = await visitWork()?.review(row.patient_id, {...row, ...values}, row.visit_tasks);
+      const notice = await visitWork(row.kind)?.review?.(row.patient_id, {...row, ...values}, row.visit_tasks);
       const changed = blocked();
       if (changed) return {notice: changed};
       const finish = flow?.finish(values);

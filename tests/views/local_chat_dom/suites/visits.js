@@ -2001,15 +2001,16 @@ async function checkVisitTargetFirstRow() {
 async function checkScheduleFromOrder() {
   const run = code => vm.runInContext(code, sandbox), model = run("hc"), prior = {...model};
   const previous = {patientVisitForm: sandbox.patientVisitForm, loadHcPatients: sandbox.loadHcPatients,
-    setScreen: sandbox.setScreen, visitWork: sandbox.visitWork};
+    setScreen: sandbox.setScreen};
   const host = document.createElement("div"), parts = visitParts();
   document.body.append(host);
   try {
     visitTimesSetup(run);
     Object.assign(model, {scope: "all", readOnly: false, patient: 4});
     let save, update, destination;
-    sandbox.visitWork = () => ({patientFlow: sandbox.pharmacyPatientFlow, supportsFlow: sandbox.pharmacyWorkVisit,
-      visitFlow: sandbox.pharmacyVisitFlow, updatedVisit: sandbox.pharmacyVisitUpdated, marks: () => null, control: () => null});
+    model.meta.modules = [{name: "pharmacy"}];
+    model.modules = {pharmacy: {visitWork: {patientFlow: sandbox.pharmacyPatientFlow, supportsFlow: sandbox.pharmacyWorkVisit,
+      visitFlow: sandbox.pharmacyVisitFlow, updatedVisit: sandbox.pharmacyVisitUpdated, marks: () => null, control: () => null}}};
     sandbox.loadHcPatients = async () => {};
     sandbox.setScreen = (screen, options) => {destination = {screen, ...options};};
     sandbox.patientVisitForm = (patient, record, saved) => {

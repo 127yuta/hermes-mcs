@@ -102,7 +102,8 @@ async function partialReply() {
 
 async function resumeVisitStage() {
   await withVisit(async ({hc, patient, visit, data}) => {
-    hc.meta.modules = [];
+    hc.modules = {pharmacy: {onsiteChecks: sandbox.pharmacyOnsiteChecks}};
+    hc.meta.modules = [{name: "pharmacy"}];
     hc.meta.visit_purposes = {};
     hc.meta.visit_kinds = {};
     const start = sandbox.visitRunButton({...visit, patient_name: patient.name}, () => {}, patient);

@@ -37,13 +37,14 @@ function patientEvidenceSearch(patient, current, signal) {
 
 function patientEvidenceSection(patient, current, close) {
   const id = patient.patient_id, permitted = careScopeGuard();
-  const activeModules = hc.registeredModules();
+  const activeModules = hc.enabledModules();
   const sources = {};
   for (const mod of activeModules) {
     if (mod.evidenceSources) Object.assign(sources, mod.evidenceSources);
   }
   sources.chat = "MCS投稿";
-  const searchSpec = activeModules.map(mod => mod.evidenceSearch).find(Boolean) || {};
+  const providers = activeModules.filter(mod => mod.evidenceSources || mod.evidenceSearch);
+  const searchSpec = providers.length === 1 && providers[0].evidenceSearch || {};
   const input = el("input", null, "search-input", {type: "search", placeholder: searchSpec.placeholder || "検索語を入力",
     "aria-label": "記録の検索語", maxLength: 500, autocomplete: "off", spellcheck: false, enterKeyHint: "search"});
   const submit = el("button", "検索", "button button-primary", {type: "submit", disabled: true});

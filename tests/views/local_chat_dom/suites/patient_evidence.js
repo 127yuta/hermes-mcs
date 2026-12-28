@@ -16,7 +16,8 @@ async function withSearch(check) {
   const hc = vm.runInContext("hc", sandbox), previous = {...hc};
   const saved = {patientApi: sandbox.patientApi, invalidatePatient: sandbox.invalidatePatient};
   const calls = [], state = {answer, closed: false, invalidated: false, tab: "overview"};
-  Object.assign(hc, {patient: 7, actor: 1, scope: "all", enabled: true, user: null});
+  Object.assign(hc, {patient: 7, actor: 1, scope: "all", enabled: true, user: null,
+    meta: {...hc.meta, modules: [{name: "pharmacy"}]}});
   sandbox.patientApi = async (kind, params) => {
     calls.push([kind, params]);
     return state.answer(params);
@@ -257,7 +258,7 @@ async function planSearch() {
     Element.prototype.showModal = function() {this.open = true;};
     Element.prototype.close = function() {this.open = false; this.onclose();};
     Object.assign(hc, {patient: 7, patientIdentity: {patient_id: 7, name: "合成 花子"},
-      scope: "all", enabled: true, actor: 1, user: null});
+      scope: "all", enabled: true, actor: 1, user: null, meta: {...hc.meta, modules: [{name: "pharmacy"}]}});
     sandbox.patientApi = async (route, params) => {calls.push(params); return answer(params);};
     for (const status of ["new", "draft", "confirmed"]) {
       const plan = status === "new" ? null : {plan_id: 1, version: 3, patient_id: 7, status};

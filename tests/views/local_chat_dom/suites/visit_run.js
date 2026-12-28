@@ -907,7 +907,7 @@ async function checkReturningCarryovers() {
   try {
     Object.assign(hc, {actor: 1, user: {staff_id: 1}, patient: 7, enabled: true, scope: "all", readOnly: false,
       staff: [{staff_id: 1, active: true, qualifications: ["pharmacy.pharmacist"]}],
-      modules: {pharmacy: {onsiteChecks: sandbox.pharmacyOnsiteChecks}}, meta: {modules: [], visit_purposes: {},
+      modules: {pharmacy: {onsiteChecks: sandbox.pharmacyOnsiteChecks}}, meta: {modules: [{name: "pharmacy"}], visit_purposes: {},
         visit_kinds: {"pharmacy.home_visit": "訪問", "pharmacy.delivery": "配達"}, done_requires: {}, write_level: "clinical_confirm"}});
     sandbox.visitVoiceBorrow = () => ({node: document.createElement("div"), giveBack() {}});
     sandbox.previsitCheck = sandbox.visitTagLine = () => document.createElement("div");

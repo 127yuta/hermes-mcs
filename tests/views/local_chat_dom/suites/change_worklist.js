@@ -11,7 +11,7 @@ async function workday(check) {
   const calls = [], moves = [], hidden = document.hidden, active = document.activeElement;
   const staff = [{staff_id: 1, active: true, name: "合成 甲", qualifications: ["pharmacy.pharmacist"]}];
   Object.assign(home, {page: host, mode: "today", actor: 1, patient: null, scope: "all", todayPlaces: new Map(),
-    readOnly: false, enabled: true, staff, resident: true, meta: {write_level: "clinical_confirm"}});
+    readOnly: false, enabled: true, staff, resident: true, meta: {write_level: "clinical_confirm", modules: [{name: "pharmacy"}]}});
   sandbox.AbortController = AbortController;
   sandbox.openRegisterSearchHit = (...args) => moves.push(args);
   const rows = [{kind: "order", id: 3, prescription: 8, current_version: 2, label: "旧版で準備", staff: "合成 甲"},

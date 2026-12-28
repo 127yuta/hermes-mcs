@@ -1230,7 +1230,7 @@ function todayBoard(screenSignal, reread, origin, contacts = null) {
     pending = null;
     if (!awaitingChartReturn(origin)) return;
     if (finished.contains(row)) finished.open = true;
-    const target = row?.querySelector("button") || (visits.hidden ? work?.box.querySelector("h3") : visitTitle);
+    const target = row?.querySelector("button") || (visits.hidden ? works[0]?.box.querySelector("h3") : visitTitle);
     target?.focus({preventScroll: true});
     target?.scrollIntoView?.({block: "center"});
   }
@@ -1245,7 +1245,7 @@ function todayBoard(screenSignal, reread, origin, contacts = null) {
     let text = `${visitIdentity(visit)}の${label}しました。`, stale = true;
     saving = rows.inert = true;
     message.textContent = "記録しています…";
-    try {await visitWork().advance(visit, to);}
+    try {await visitWork(visit.kind).advance(visit, to);}
     catch (error) {
       stale = BOARD_STALE.includes(error.code);
       text = error.code === "version_conflict" ? "記録していません。訪問が変わったため、一覧を更新しました。"
@@ -1278,7 +1278,7 @@ function todayBoard(screenSignal, reread, origin, contacts = null) {
       controls.push(restrictToActor(el("button", "訪問を始める", "button", {type: "button", onclick: () =>
         setScreen("visits", {date: visit.visit_date,
           todayTarget: {date: visit.visit_date, next: dayVisitRef(visit), current, allStaff: false}})}), canWriteNonclinical));
-    } else if (step && visitWork()?.advance) {
+    } else if (step && visitWork(visit.kind)?.advance) {
       controls.push(restrictToActor(el("button", step[1], "button", {type: "button",
         "aria-label": visitActionLabel(step[1], visit), onclick: () => record(visit, ...step)}), canWriteNonclinical));
     }
@@ -1297,37 +1297,43 @@ function todayBoard(screenSignal, reread, origin, contacts = null) {
     finishedTitle.textContent = `完了 ${count}件` + (doneWork.more ? "以上" : "") +
       (doneVisits ? "" : "（訪問は未確認）") + (doneWork.problem ? "（訪問業務は未確認）" : "");
     finishedBody.replaceChildren(list, ...(doneWork.problem ? [doneWork.problem] : []),
-      ...(doneWork.more ? [el("p", `訪問業務は新しい順に${doneWork.rows.length}件まで表示しています。`, "hc-quiet")] : []));
+      ...(doneWork.more ? [el("p", works.length > 1 ? "職種ごとに最近の訪問業務を表示しています。" :
+        `訪問業務は新しい順に${doneWork.rows.length}件まで表示しています。`, "hc-quiet")] : []));
     landed("finished");
   }
   finished.open = todayBoardPlace().finished;
   finished.ontoggle = () => {todayBoardPlace().finished = finished.open;};
 
-  const work = visitWork()?.today?.({place: todayBoardPlace, row: todayBoardRow, fold: todayBoardFold, landed: () => landed("work"),
-    signal: screenSignal});
-  if (!work) waiting.delete("work");
-  box.append(visits, ...(changes ? [changes.box] : []), ...(work ? [work.box] : []), finished);
+  const pendingWork = new Set();
+  const works = visitWorkModules().map(mod => {
+    const part = mod.visitWork.today?.({place: todayBoardPlace, row: todayBoardRow, fold: todayBoardFold, signal: screenSignal,
+      landed: () => {
+        pendingWork.delete(mod);
+        if (!pendingWork.size) landed("work");
+      }});
+    if (part) pendingWork.add(mod);
+    return part;
+  }).filter(Boolean);
+  if (!works.length) waiting.delete("work");
+  box.append(visits, ...(changes ? [changes.box] : []), ...works.map(work => work.box), finished);
 
   const finishedReads = panelReads(screenSignal);
   async function readFinished(date) {
     const {signal, current} = finishedReads.begin(careScopeGuard());
     doneWork = undefined;
     finished.hidden = true;
-    let next = {rows: [], more: false};
-    if (work) {
-      try {next = await work.finished(date, signal);}
-      catch (error) {
-        next = {rows: [], more: false, problem: readProblem("完了した訪問業務を取得できませんでした。", error, () => readFinished(date))};
-      }
-    }
+    const replies = await Promise.allSettled(works.map(work => work.finished(date, signal)));
     if (!current() || !box.isConnected) return;
-    doneWork = next;
+    const results = replies.filter(reply => reply.status === "fulfilled").map(reply => reply.value);
+    const failure = replies.find(reply => reply.status === "rejected");
+    doneWork = {rows: results.flatMap(result => result.rows), more: results.some(result => result.more),
+      problem: failure && readProblem("完了した訪問業務を取得できませんでした。", failure.reason, () => readFinished(date))};
     drawFinished();
   }
   function readWork(date) {
     shownDate = date;
     void changes?.load(date);
-    return Promise.all([work?.read(date), readFinished(date)]);
+    return Promise.all([...works.map(work => work.read(date)), readFinished(date)]);
   }
   box.refreshActor = () => readWork(siteToday());
   return {

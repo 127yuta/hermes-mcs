@@ -1282,7 +1282,8 @@
      "scheduledStaffName",
      "visitActionLabel",
      "visitIdentity",
-     "visitWork"
+     "visitWork",
+     "visitWorkModules"
     ],
     "homecare.js": [
      "pendingBadges"
@@ -2672,7 +2673,8 @@
      "visitReviewTokens",
      "visitTimeReview",
      "visitTimeSpec",
-     "visitWork"
+     "visitWork",
+     "visitWorkModules"
     ],
     "patient_sheet.js": [
      "carryoverOrder",
@@ -4586,6 +4588,7 @@
     "visitTimeReview",
     "visitTimeSpec",
     "visitWork",
+    "visitWorkModules",
     "watchScheduleRotation",
     "weekStrip",
     "writeVisitPeriod"
@@ -5472,7 +5475,7 @@
      "visitPurposeText"
     ],
     "schedule.js": [
-     "visitWork"
+     "visitWorkModules"
     ],
     "homecare.js": [
      "drawPatient",
@@ -8136,9 +8139,6 @@
      "pharmacyOpenRegister",
      "pharmacyReferenceDenied"
     ],
-    "pharmacy_editor.js": [
-     "rxProfession"
-    ],
     "pharmacy_outcomes.js": [
      "proposalOutcomes"
     ],
@@ -10378,6 +10378,9 @@
     "pharmacy_visit_handoff.js": [
      "pharmacyVisitHandoff"
     ],
+    "pharmacy_editor.js": [
+     "rxProfession"
+    ],
     "pharmacy_history.js": [
      "rxReviewEvents"
     ],
@@ -10501,13 +10504,13 @@
   {
    "name": "search_all.js",
    "provides": [
-    "CARE_SEARCH_GROUPS",
-    "MODULE_SEARCH",
     "careSearchGroups",
+    "careSearchLabels",
     "careSearchSection",
     "checkCareSearchScope",
     "focusRegisterHit",
     "installCareSearch",
+    "moduleSearchKinds",
     "openCareSearch",
     "openCollabSearchHit",
     "openRegisterSearchHit",
@@ -10605,7 +10608,6 @@
    },
    "needs_at_load": {
     "homecare_registry.js": [
-     "hc",
      "hcNav"
     ]
    }

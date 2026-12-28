@@ -36,7 +36,10 @@ const hc = {
   },
   registerModule(name, hooks = {}) {
     if (typeof name !== "string" || !name) throw new Error("module name required");
-    const entry = Object.assign(hc.modules[name] || {name}, hooks, {name});
+    // A chart tab can depend on the current screen. Keep accessors live across navigation.
+    const descriptors = Object.getOwnPropertyDescriptors(hooks);
+    delete descriptors.name;
+    const entry = Object.defineProperties(hc.modules[name] || {name}, descriptors);
     hc.modules[name] = entry;
     if (hooks.errors) Object.assign(HC_ERRORS, hooks.errors);
     if (Array.isArray(hooks.deniedCodes)) {
@@ -64,24 +67,17 @@ const hc = {
     }
     return allowUnloadedMeta ? Object.values(hc.modules).filter(Boolean) : [];
   },
-  registeredModules() {
-    const ordered = [], seen = new Set();
-    if (Array.isArray(hc.meta?.modules)) {
-      for (const module of hc.meta.modules) {
-        const entry = hc.modules[module.name];
-        if (entry && !seen.has(module.name)) {seen.add(module.name); ordered.push(entry);}
-      }
-    }
-    for (const [name, entry] of Object.entries(hc.modules)) {
-      if (entry && !seen.has(name)) {seen.add(name); ordered.push(entry);}
-    }
-    return ordered;
-  },
   moduleForKind(kind) {
     if (typeof kind !== "string" || !kind.includes(".")) return null;
     const name = kind.slice(0, kind.indexOf("."));
     if (Array.isArray(hc.meta?.modules) && !hc.meta.modules.some(module => module.name === name)) return null;
     return hc.modules[name] || null;
+  },
+  visitModules(kind) {
+    if (!Array.isArray(hc.meta?.modules)) return [];
+    if (!kind?.includes(".") || kind.startsWith("core.")) return hc.enabledModules();
+    const owner = hc.moduleForKind(kind);
+    return owner ? [owner] : [];
   },
   registerLookupOps(...ops) {
     for (const op of ops.flat()) {

@@ -7,29 +7,35 @@ function patientVisitTarget(target) {
 // current details first, leaving the visit editor closed until the reader opens it.
 function patientVisitSection(patient, current, title, readPart = api, target = null, standalone = false) {
   const aim = patientVisitTarget(target);
-  const work = visitWork();
-  let flow = standalone && work?.patientFlow?.(patient.patient_id, current, "schedule");
-  function refreshFlow() {
+  const flows = new Map();
+  if (standalone) {
+    for (const {visitWork: work} of visitWorkModules()) {
+      const flow = work.patientFlow?.(patient.patient_id, current, "schedule");
+      if (flow) flows.set(work, flow);
+    }
+  }
+  function refreshFlow(work) {
+    const flow = flows.get(work);
     if (!flow) return;
     const updated = work.patientFlow(patient.patient_id, current, "schedule");
     flow.after(updated);
     flow.remove();
-    flow = updated;
+    flows.set(work, updated);
   }
   let generation = 0, read, date = aim?.date || "", pending = aim, missing = false, adding = null, planDay = "", calendar = null;
   // A new appointment is a navigation target only after it is found on its saved day.
   const followCreated = record => {
-    const source = current.workTarget;
-    if (!flow?.isConnected || !current() || !source?.current() || source.visit ||
-        record?.patient_id !== patient.patient_id || record.created_at == null || !work.supportsFlow(record)) return;
+    const source = current.workTarget, work = visitWork(record?.kind);
+    if (!flows.get(work)?.isConnected || !current() || !source?.current() || source.visit ||
+        record?.patient_id !== patient.patient_id || record.created_at == null || !work.supportsFlow?.(record)) return;
     const next = patientVisitTarget({visit: record.visit_id, date: record.visit_date, created: record.created_at});
     if (!next) return;
     date = next.date;
     missing = false;
     pending = {...next, onFound: row => {
-      if (!source.current() || !work.supportsFlow(row)) return;
+      if (!source.current() || visitWork(row.kind) !== work || !work.supportsFlow(row)) return;
       current.workTarget = {...source, ...next, time: row.start_time, sourceOnly: Boolean(source.prescription)};
-      refreshFlow();
+      refreshFlow(work);
     }};
   };
   const filter = (body, selected, onlyMissing = missing) => leaveEditors(body, () => {
@@ -43,8 +49,9 @@ function patientVisitSection(patient, current, title, readPart = api, target = n
   const reload = async record => {
     if (record?.patient_id === patient.patient_id && current() && scopeAllowsPatient(patient.patient_id)) {
       const next = patientVisitTarget({visit: record.visit_id, date: record.visit_date, created: record.created_at});
+      const work = visitWork(record.kind);
       if (next && work?.updatedVisit?.(record, current)) {
-        refreshFlow();
+        refreshFlow(work);
         if (date && date !== next.date) {
           date = next.date;
           pending = next;
@@ -96,7 +103,7 @@ function patientVisitSection(patient, current, title, readPart = api, target = n
           el("button", "この日の訪問を見る", "text-button", {type: "button", onclick: () => showOn(day).catch(fail)}) : null)]});
     section.firstElementChild.after(calendar);
   }
-  if (flow) section.firstElementChild.after(flow);
+  if (flows.size) section.firstElementChild.after(...flows.values());
   if (!standalone) current.refreshVisitFlows = () => {
     for (const editor of section.querySelectorAll(".visit-edit")) editor.refreshFlow?.();
   };
@@ -147,7 +154,8 @@ async function reviewPatientVisit(patient, values, record, form, reviewed = {}, 
   if (values.cause) fields.push(["きっかけ", [hc.meta.visit_causes[values.cause], visitCauseLabel(values.cause_ref)].filter(Boolean).join("　")]);
   if (hc.meta.urgent_kinds?.includes(values.kind)) fields.push(["要請", visitRequestText(values)]);
   if (values.outcome) fields.push(["結果", values.outcome]);
-  if (tasks) {
+  const work = visitWork(values.kind);
+  if (tasks && work && hc.modules[tasks.request.module]?.visitWork === work) {
     fields.push(["訪問時の用件", tasks.text]);
     reviewed.visit_tasks = tasks.request;
   }
@@ -155,7 +163,8 @@ async function reviewPatientVisit(patient, values, record, form, reviewed = {}, 
   if (values.note) fields.push(["申し送り", values.note]);
   const detached = moved && record.round_id;
   const controls = [];
-  const notice = await visitWork()?.review(patient.patient_id, values, tasks?.request.values || record?.visit_tasks);
+  const existing = record && visitWork(record.kind) === work ? record.visit_tasks : null;
+  const notice = await work?.review?.(patient.patient_id, values, reviewed.visit_tasks?.values || existing);
   if (!form.isConnected || hc.actor !== actor) return false;
   if (notice) controls.push(notice);
   if (values.status === "planned" || (record?.round_id && record.status === "cancelled" && values.status === "done")) {
@@ -347,7 +356,7 @@ function previousCarryovers(form, patient, record, changed) {
     !VISIT_ACTUAL_SPEC.some(([key]) => form.querySelector(`[name="${key}"]`)?.validity?.badInput) &&
     JSON.stringify(visitActualRead(form)) === JSON.stringify(visitActualValues(record));
   let items = [], checks = null, turn = 0;
-  const onsiteModule = () => hc.registeredModules().find(mod =>
+  const onsiteModule = () => hc.visitModules(record?.kind).find(mod =>
     mod.onsiteAssigned?.(patient.patient_id, record) && mod.onsiteChecks);
   const assigned = () => record?.status === "done" && canConfirmClinical() && Boolean(onsiteModule());
   const openChecks = () => {
@@ -524,7 +533,14 @@ function patientVisitForm(patient, record, saved, date = "", options = {}) {
     arrange: container => {
       companions.place(container);
       purposes = visitPurposePicker(container, record);
-      if (!record) taskValues = visitWork()?.create(container);
+      if (!record) {
+        const kind = container.querySelector('[name="kind"]');
+        const readers = new Map();
+        for (const {visitWork: work} of visitWorkModules()) {
+          if (work.create) readers.set(work, work.create(container, () => visitWork(kind.value) === work));
+        }
+        taskValues = () => readers.get(visitWork(kind.value))?.();
+      }
     },
     review: (values, current, form) => {
       values.purposes = [...purposes];
@@ -631,17 +647,29 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
   const patientId = patient.patient_id;
   if (first) box.replaceChildren(el("p", "訪問の記録を読み込んでいます…", "hc-quiet", {role: "status"}));
   const params = {patient: patientId, on: date};
-  const work = visitWork(), showMarks = Boolean(work?.historyMarks && hc.meta.visit_purposes);
+  const providers = hc.meta.visit_purposes ? visitWorkModules().filter(mod => mod.visitWork.historyMarks) : [];
+  const showMarks = providers.length > 0;
   const needsMarks = v => v.status === "done" && !v.kind?.includes(".task.") &&
-    Object.hasOwn(hc.meta.done_requires || {}, v.kind);
+    Object.hasOwn(hc.meta.done_requires || {}, v.kind) && visitWork(v.kind)?.historyMarks;
+  const filters = providers.filter(mod => mod.visitWork.missingMarks);
+  const filterKey = mod => filters.length === 1 ? true : mod.name;
   const page = async (read, query) => {
-    if (missing) return read(work.missingMarks, query);
+    if (missing) {
+      const selected = filters.find(mod => filterKey(mod) === missing);
+      if (!selected) return null;
+      return read(selected.visitWork.missingMarks, query);
+    }
     const data = await read("hc/visits", {...query, actor: hc.actor});
     if (!showMarks || !data?.items?.length) return data;
-    const ids = data.items.filter(needsMarks).map(v => v.visit_id);
-    if (!ids.length) return data;
-    const marks = await read(work.historyMarks, {patient: patientId, visits: ids.join(",")}).catch(() => null);
-    return {...data, items: data.items.map(row => ({...row, marks: marks?.items?.[row.visit_id]}))};
+    // A failed read leaves only that provider's rows unverified.
+    const marks = new Map();
+    await Promise.all(providers.map(async ({visitWork: work}) => {
+      const ids = data.items.filter(row => needsMarks(row) && visitWork(row.kind) === work).map(row => row.visit_id);
+      if (!ids.length) return;
+      const reply = await read(work.historyMarks, {patient: patientId, visits: ids.join(",")}).catch(() => null);
+      for (const id of ids) marks.set(id, reply?.items?.[id]);
+    }));
+    return {...data, items: data.items.map(row => marks.has(row.visit_id) ? {...row, marks: marks.get(row.visit_id)} : row)};
   };
   const data = await page(readPart, params).catch(() => null);
   if (!current()) return;
@@ -668,7 +696,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
     let shown = visit;
     const outcome = () => shown.status === "done" ? shown.outcome || "結果は未記入" : "";
     const fill = () => {
-      const actual = visitActualText(shown), companions = companionText(shown), marks = visitWork()?.marks(shown);
+      const actual = visitActualText(shown), companions = companionText(shown), marks = visitWork(shown.kind)?.marks?.(shown);
       key.replaceChildren(el("span", visitWhen(shown)), memo);
       if (actual) key.append(el("small", actual, "visit-actual-time"));
       appendConfirmedTime(key, shown);
@@ -739,7 +767,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
           editor.append(list, feedback);
         }
         editor.prepend(visitVoice(visit, patient));
-        const tasks = visitWork()?.control({...visit, patient_name: patient.name}, reload);
+        const tasks = visitWork(visit.kind)?.control?.({...visit, patient_name: patient.name}, reload);
         if (tasks) {
           editor.prepend(tasks);
           if (target?.work && visit.visit_id === target.visit) tasks.open = true;
@@ -758,7 +786,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
           return readAfterDone(row);
         });
         if (run) editor.prepend(run);
-        const visitFlow = visitWork()?.visitFlow;
+        const visitFlow = visitWork(visit.kind)?.visitFlow;
         if (visitFlow) {
           let flow;
           editor.refreshFlow = () => {
@@ -785,10 +813,13 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
   update.onclick = () => {if (!update.disabled) {update.disabled = true; refreshAfterWrite(reload, false).finally(() => {update.disabled = false;});}};
   const heading = el("p", date ? longDay(date) : "すべての訪問（新しい順）", "hc-quiet", {tabIndex: -1, role: "status"});
   const tools = el("div", null, "visit-list-tools", heading, update);
-  if (showMarks) {
-    const toggle = el("button", "印が欠けている訪問だけ", "button visit-missing-toggle", {type: "button",
-      "aria-pressed": String(missing), onclick: () => filter(box, date, !missing).catch(fail)});
-    if (missing) heading.textContent += "　印が欠けている訪問だけ";
+  for (const mod of filters) {
+    const key = filterKey(mod), selected = key === missing;
+    const label = filters.length === 1 ? "" : (hc.meta.modules.find(m => m.name === mod.name)?.label || mod.label || mod.name) + "の";
+    const text = label + "印が欠けている訪問だけ";
+    const toggle = el("button", text, "button visit-missing-toggle", {type: "button",
+      "aria-pressed": String(selected), onclick: () => filter(box, date, selected ? false : key).catch(fail)});
+    if (selected) heading.textContent += "　" + text;
     tools.append(toggle);
   }
   box.replaceChildren(nextLine, visitHistoryFilter(date, day => filter(box, day).catch(fail)), tools, table,
@@ -800,7 +831,8 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
       landing.toggle.scrollIntoView({block: "center"});
     };
     if (target.searchWork) {
-      const selected = target.searchWork, show = visitWork()?.searchItem;
+      const selected = target.searchWork, owner = visitWork(landing?.visit.kind);
+      const show = owner && hc.modules[selected.module]?.visitWork === owner ? owner.searchItem : null;
       const active = () => current() && selected.current();
       if (!active()) return true;
       const rows = data.items.filter(row => row.visit_id === target.visit);

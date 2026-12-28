@@ -64,7 +64,7 @@ function collectionFields(data, visitDate) {
   })};
 }
 
-function newVisitTasks(form) {
+function newVisitTasks(form, selected) {
   const select = key => form.querySelector('[name="' + key + '"]');
   const collection = field(["collect_money", "集金", "checkbox"], false, "new-visit");
   const pickup = PICKUPS.map(([key, name]) => field([key, name + "回収", "checkbox"], false, "new-visit"));
@@ -78,7 +78,7 @@ function newVisitTasks(form) {
   let optionalCollection = collect.checked;
   const sync = () => {
     const separate = COLLECTION_KINDS.includes(kind.value);
-    section.disabled = section.hidden = select("status").value === "cancelled";
+    section.disabled = section.hidden = !selected() || select("status").value === "cancelled";
     collect.disabled = separate;
     collect.checked = separate || optionalCollection;
     for (const entry of pickup) entry.hidden = separate;
@@ -94,7 +94,7 @@ function newVisitTasks(form) {
   select("status").addEventListener("change", sync);
   sync();
   return () => {
-    if (section.hidden) return null;
+    if (section.hidden || !selected()) return null;
     const values = {collection: collect.checked ? "pending" : "none", ...payment.values(),
       claim: !claim.hidden && select("record_claim").checked ? "pending" : "none"};
     for (const [key] of PICKUPS) values[key] = !COLLECTION_KINDS.includes(kind.value) && select(key).checked ? "pending" : "none";
@@ -692,7 +692,8 @@ async function advanceVisit(visit, to) {
   return run;
 }
 
-const pharmacyVisitWork = {today: todayVisitWork, advance: advanceVisit, historyMarks: "hc/pharmacy/visit-marks", missingMarks: "hc/pharmacy/visits-missing-marks",
+const pharmacyVisitWork = {sharedKinds: ["core.other"], today: todayVisitWork, advance: advanceVisit,
+  historyMarks: "hc/pharmacy/visit-marks", missingMarks: "hc/pharmacy/visits-missing-marks",
   supportsFlow: pharmacyWorkVisit, dayFlow: pharmacyDayFlow, patientFlow: pharmacyPatientFlow, visitFlow: pharmacyVisitFlow,
   updatedVisit: pharmacyVisitUpdated, effort: pharmacyVisitEffort,
   marks: visit => visitTaskMarks(visit), control: visitTaskControl, create: newVisitTasks,
