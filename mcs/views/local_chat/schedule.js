@@ -266,7 +266,7 @@ async function showDay(date, {period = null, from = date, focus = "", weekOpen =
   if (chartTarget?.current() && chartTarget.date === date) period = chartTarget.period;
   if (searchTarget || shortcut) period = null;
   // A direct jump to a saved appointment may need a different filter, but keep the comparison week.
-  if (savedTarget) period = {mode: period?.mode === "week" ? "week" : "day", from: period?.from};
+  if (savedTarget && !savedTarget.source) period = {mode: period?.mode === "week" ? "week" : "day", from: period?.from};
   const change = (next, choice, key) => current() && changeScheduleDay(next, {period: choice, focus: key});
   if (period?.owner === "mine" && hc.actor) hc.dayStaff = {actor: hc.actor, key: hc.actor};
   else if (["none", "all"].includes(period?.owner)) hc.dayStaff = {actor: hc.actor, key: period.owner};

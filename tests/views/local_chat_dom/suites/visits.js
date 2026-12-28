@@ -3298,6 +3298,13 @@ async function checkVisitPeriods(visit) {
     assert.equal(page().querySelectorAll(".visit-card").length, 1);
     assert.equal(requests.filter(([path]) => path === "hc/schedule").length, 1);
     assert.equal(requests.filter(([path, params]) => path === "hc/days" && params.view === "staff" && params.kind === kind).length, 1);
+    for (const source of ["contact", "progress"]) {
+      const savedTarget = {source, date: day, current: () => true, visit: sandbox.dayVisitRef(visit(1, "09:00", null, day))};
+      await sandbox.changeScheduleDay(day, {savedTarget});
+      assert.equal(last().get("cancelled"), "hide");
+      assert.equal(last().get("kind"), kind);
+      assert.equal(page().querySelectorAll(".visit-card").length, 1);
+    }
     const dates = page().querySelectorAll(".week-day"), handle = page().querySelector(".visit-move-toggle");
     const payload = [], drag = {dataTransfer: {setData: (...args) => payload.push(args)}, preventDefault() {}};
     let suggested;
