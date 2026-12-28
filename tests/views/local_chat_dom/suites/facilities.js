@@ -1119,6 +1119,7 @@ async function checkInstallSettings() {
       await enterSettings();
       await disable(name, key);
       assert.equal(field(key), null, "the form with the old token was closed");
+      assert.match(content(panel()), /有効期限.*設定を開き直して/);
       await enterSettings();
       await select(name);
       assert.match(content(panel()), /拒否/);

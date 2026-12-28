@@ -268,7 +268,7 @@ function installSettingsPanel(current, shortcuts) {
   });
   const toolbar = el("div", null, "settings-index", {hidden: true}, finder.search);
   box.prepend(finder.found);
-  function denied() {
+  function denied(reason) {
     if (revoked) return;
     revoked = true;
     if (!current()) return;
@@ -276,7 +276,9 @@ function installSettingsPanel(current, shortcuts) {
     editors.clear(); buttons.clear(); snapshot = null;
     toolbar.hidden = true;
     shortcuts.dirty(false);
-    box.replaceChildren(el("p", "管理者の権限を確認できません。ログインと表示範囲を確認してください。", "state-note", {role: "alert"}));
+    const text = reason === "screen_changed" ? installRefusals.get(reason) :
+      "管理者の権限を確認できません。ログインと表示範囲を確認してください。";
+    box.replaceChildren(el("p", text, "state-note", {role: "alert"}));
   }
   function valid() {
     if (!current()) return false;
@@ -779,7 +781,7 @@ function installSettingsPanel(current, shortcuts) {
     function reject(error, forbidden = false) {
       if (access) access.refusal = installRefusalCode(error);
       const checked = access && finishAccess([access]);
-      if (forbidden) {denied(); return checked?.session;}
+      if (forbidden) {denied(error); return checked?.session;}
       if (!access) return rejectEditor(editor, error);
       if (checked) return showAccessResult(checked);
     }
