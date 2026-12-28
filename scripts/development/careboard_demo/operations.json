@@ -558,6 +558,7 @@
   ],
   "deny": [
     "GET api/hc/file",
+    "GET api/hc/install-settings",
     "GET api/hc/stamp-operators",
     "GET api/hc/stamp-status",
     "GET api/mcs-attachment",
@@ -586,6 +587,7 @@
     "POST api/hc/enroll",
     "POST api/hc/file.upload",
     "POST api/hc/file.withdraw",
+    "POST api/hc/install-settings",
     "POST api/hc/map.cancel",
     "POST api/hc/map.download",
     "POST api/hc/map.restore",

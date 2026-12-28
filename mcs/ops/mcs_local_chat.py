@@ -43,6 +43,7 @@ import local_chat_pharmacy_read
 import local_chat_requests
 import local_chat_closing
 import local_chat_developer
+import local_chat_install_settings
 import local_chat_rounds
 import local_chat_stamp_operators as stamp_operators
 import local_chat_stamps
@@ -1478,6 +1479,8 @@ class ChatHandler(BaseHTTPRequestHandler):
                 if allowed is not None:
                     session["resume"] = allowed
             self._json(200, session, compress=False)
+        elif route == "api/hc/install-settings":
+            local_chat_install_settings.read(self, query)
         elif route == "api/hc/stamp-operators":
             stamp_operators.read(self, query)
         elif route == "api/hc/stamp-status":
@@ -1706,6 +1709,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             # Pre-authentication by design: the single-use token is the authority here, so
             # no CSRF token exists yet.  Success sets the session cookie and nothing else.
             hc.enroll(self, body)
+        elif route == "api/hc/install-settings":
+            local_chat_install_settings.change(self, _query, body)
         elif route == "api/hc/stamp-operators":
             stamp_operators.change(self, _query, body)
         elif route == "api/hc/stamp":

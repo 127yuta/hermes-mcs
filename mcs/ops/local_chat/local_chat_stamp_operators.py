@@ -1,12 +1,10 @@
 """管理者がまちそいのスタンプ操作者だけを確認し、職員ごとに変更する。"""
 from contextlib import closing
-from pathlib import Path
 import sqlite3
 
-import homecare_devices
-import homecare_sessions
 import homecare_store
-import local_chat_homecare as hc
+from local_chat_admin import allowed as _admin, current as _current_admin, site_db as _site_db
+from local_chat_admin import hc as hc, homecare_sessions as homecare_sessions
 import mcs_account
 import mcs_requests
 import mcs_util
@@ -17,28 +15,6 @@ from local_chat_requests import staff_actor
 
 _FIELDS = {"staff_id", "allowed", "version", "command_id", "reason", "confirm_human"}
 _UNAVAILABLE = (OSError, sqlite3.Error, RuntimeError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable)
-
-
-def _admin(handler):
-    server = handler.server
-    return (server.tailnet_host and server.homecare is not None and server.allowed is None
-            and not server.read_only and handler.user and handler.user.get("admin"))
-
-
-def _site_db(server):
-    return Path(server.homecare).resolve() == homecare_store.default_path(mcs_util.HOME).resolve()
-
-
-def _current_admin(handler, db):
-    header = handler._cookie_header()
-    cookie = hc.session_cookie(header)
-    peer = handler.verified_peer
-    if not cookie:
-        return False
-    if peer and homecare_devices.policy(db, peer).shared and not hc._shared_unlocked(header, cookie):
-        return False
-    user = homecare_sessions.resolve(db, cookie, peer.login if peer else handler.login, peer=peer)
-    return user and user.get("admin") and user["staff_id"] == handler.user["staff_id"]
 
 
 def _state(db):

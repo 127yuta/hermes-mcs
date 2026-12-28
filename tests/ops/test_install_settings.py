@@ -1,0 +1,199 @@
+"""Synthetic administrator setting forms and their receipt-ready changes."""
+import copy
+import json
+
+import pytest
+
+import install_settings
+import notify_batch
+import settings_ops
+import setup_sections
+
+
+def _fields(cfg):
+    return {f["key"]: f for section in install_settings.sections(cfg) for f in section["fields"]}
+
+
+def test_install_settings_follow_setup_order_and_do_not_pin_defaults():
+    rows = install_settings.sections({})
+    assert [row["id"] for row in rows] == list(setup_sections.SECTIONS)[:11]
+    for row in rows:
+        assert row["title"] == setup_sections.SECTIONS[row["id"]][0] and row["impact"]
+        shown = {}
+        for field in row["fields"]:
+            assert field["label"] and field["help"] and not field["specified"]
+            if field["type"] == "choice":
+                assert field["value"] in {choice["value"] for choice in field["choices"]}
+                assert all(choice["label"] for choice in field["choices"])
+            shown[field["key"]] = field["value"]
+        assert install_settings.changes_for({}, row["id"], shown) == {}
+    fields = _fields({})
+    assert fields["care_team_metadata"]["value"] is True
+    assert fields["notify.card_thread"]["value"] is False
+    assert fields["signals.digest"]["value"] is True
+    assert fields["signals.digest_interval_h"]["value"] == 24
+    assert fields["semantic.daily_request_budget"]["value"] == 10000
+    assert "notify_max_age_h" not in fields
+
+
+def test_install_settings_preserve_effective_values_and_legacy_update_mode():
+    cfg = {"periodic_summary": {"morning_brief": False}, "semantic": {"mode": "shadow"},
+           "update": {"mode": "auto"}, "signals": {"digest_interval_h": 0.5}}
+    fields = _fields(cfg)
+    assert fields["periodic_summary.morning_brief_suppress_digest"]["value"] is False
+    assert fields["semantic.daily_request_budget"]["value"] == 0
+    assert fields["update.mode"]["specified"] and fields["update.mode"]["value"] == "notify"
+    assert install_settings.changes_for(cfg, "maintenance", {"update.mode": "notify"}) == {}
+    assert "signals.digest_interval_h" not in fields
+
+
+@pytest.mark.parametrize("section,changes", [
+    ("team", {"self_posts": True}), ("collection", {"trickle_pages": True}),
+    ("collection", {"trickle_pages": 41}), ("collection", {"trickle_pages": 0}),
+    ("collection", {"self_posts": 0}), ("collection", {"self_posts": None}),
+    ("periodic", {"daily_digest.hour_jst": 24}), ("periodic", {"daily_digest.hour_jst": 8.0}),
+    ("periodic", {"periodic_summary.target": "slack:new"}),
+    ("maintenance", {"update.mode": "auto"}), ("maintenance", {"update.developers": []}),
+    ("notifications", {"notify": {}}), ("notifications", {"notify.slack.allowed_user_ids": []}),
+    ("notifications", {"notify.interactive": "slack"}), ("notifications", {"notify.route_epoch": 1}),
+    ("stamps", {"stamps.enabled": True}), ("stamps", {"stamps.operators": []}),
+    ("local", {"local_llm.url": "synthetic"}), ("local", {"local_llm.model": "synthetic"}),
+    ("ocr", {"attachment_ocr.executable": "/synthetic"}), ("ocr", {"attachment_ocr.enabled": True}),
+    ("extract", {"extract.patient_context": {"enabled": True}}),
+    ("semantic", {"semantic.project_ids": None}), ("semantic", {"semantic.mode": "enforce"}),
+    ("maintenance", {"install_args": []}), ("collection", {"mcs_login_id": "synthetic"}),
+    ("collection", {"runtime_mode": "hermes"}), ("collection", {"api_key": "synthetic"}),
+    ("unknown", {}), ("team", []),
+])
+def test_install_settings_reject_unreviewable_changes(section, changes):
+    with pytest.raises(ValueError) as error:
+        install_settings.changes_for({}, section, changes)
+    assert "synthetic" not in str(error.value)
+
+
+def test_install_settings_no_private_values_in_fields_or_sibling_changes():
+    secret = "synthetic-private-value"
+    cfg = {"notify": {"slack": {"profile": secret}, "preview_privacy": secret},
+           "signals": {"request_targets": [secret]}, "runtime_mode": secret,
+           "extract": {"patient_context": {"password": secret}},
+           "local_llm": {"url": secret}, "semantic": {"project_ids": [987654321]},
+           "attachment_ocr": {"executable": "/" + secret}}
+    encoded = json.dumps(install_settings.sections(cfg))
+    assert secret not in encoded and "987654321" not in encoded
+    with pytest.raises(ValueError):
+        install_settings.changes_for(cfg, "extract", {"extract.patient_context.enabled": False})
+    assert install_settings.changes_for(cfg, "ocr", {"attachment_ocr.enabled": True}) == {
+        "attachment_ocr.enabled": True}
+
+
+@pytest.mark.parametrize("block", ["patient_context", "patient_context_nightly"])
+def test_install_settings_context_keeps_siblings_and_receipt_shape(block):
+    cfg = {"extract": {block: {"publication": False}, "prefilter": True}}
+    original = copy.deepcopy(cfg)
+    assert _fields(cfg)["extract.patient_context.publication"]["value"] is False
+    changes = install_settings.changes_for(cfg, "extract", {"extract.patient_context.enabled": False})
+    assert changes == {f"extract.{block}": {"enabled": False, "publication": False}}
+    assert settings_ops.validate_changes(changes) is None
+    assert settings_ops.edit_copy(cfg, changes)["extract"]["prefilter"] is True
+    both = install_settings.changes_for(cfg, "extract", {
+        "extract.patient_context.enabled": False, "extract.patient_context.publication": True})
+    assert both == {f"extract.{block}": {"enabled": False, "publication": True}}
+    assert cfg == original
+
+
+def test_install_settings_daily_changes_do_not_redirect_delivery():
+    cfg = {"daily_digest": {"enabled": True, "hour_jst": 7}, "notify_target": "local"}
+    changes = install_settings.changes_for(cfg, "periodic", {
+        "daily_digest.enabled": False, "daily_digest.hour_jst": 7})
+    assert changes == {"daily_digest.enabled": False}
+    after = settings_ops.edit_copy(cfg, changes)
+    assert after["notify_target"] == "local"
+    assert install_settings.changes_for(after, "periodic", {"daily_digest.enabled": True}) == {
+        "daily_digest.enabled": True}
+
+
+def test_install_settings_budget_cannot_enable_or_expand_external_requests():
+    key = "semantic.daily_request_budget"
+    cfg = {"semantic": {"daily_request_budget": 12}}
+    assert _fields(cfg)[key]["max"] == 12
+    assert install_settings.changes_for(cfg, "semantic", {key: 0}) == {key: 0}
+    for current, limit in [(cfg, 13), ({"semantic": {"mode": "off"}}, 1), ({}, -1)]:
+        with pytest.raises(ValueError):
+            install_settings.changes_for(current, "semantic", {key: limit})
+
+
+def test_patient_batches_keep_routes_and_use_live_defaults():
+    cfg = {"notify": {"interactive": "discord", "batch": {"grouping": "patient", "night_start_hour": 23},
+                      "route_epoch": 4, "discord": {"channel_id": "synthetic-private"}}}
+    before = copy.deepcopy(cfg)
+    fields = _fields(cfg)
+    assert fields["notify.batch.window_minutes"]["value"] == notify_batch.DEFAULT_WINDOW_MINUTES
+    assert fields["notify.batch.night_end_hour"]["value"] == 7
+    assert not fields["notify.batch.enabled"]["specified"]
+    changes = install_settings.changes_for(cfg, "notifications", {
+        "notify.batch.enabled": True, "notify.batch.window_minutes": 15, "notify.batch.night_end_hour": 0})
+    assert changes == {"notify.batch": {"enabled": True, "window_minutes": 15,
+                                        "night_start_hour": 23, "night_end_hour": 0, "grouping": "patient"}}
+    assert cfg == before
+    assert "synthetic-private" not in json.dumps(fields)
+    after = settings_ops.edit_copy(cfg, changes)
+    assert notify_batch.settings(after) == {
+        "window_s": 900, "night_start_hour": 23, "night_end_hour": 0, "grouping": "patient"}
+    assert after["notify"]["route_epoch"] == 4 and after["notify"]["discord"] == cfg["notify"]["discord"]
+    assert install_settings.changes_for(after, "notifications", {"notify.batch.enabled": True}) == {}
+    off = install_settings.changes_for(after, "notifications", {"notify.batch.enabled": False})
+    assert notify_batch.settings(settings_ops.edit_copy(after, off)) is None
+
+
+@pytest.mark.parametrize("key,value", [
+    ("grouping", "facility"), ("window_minutes", 14), ("window_minutes", 721),
+    ("night_start_hour", 24), ("night_end_hour", False), ("enabled", 1),
+])
+def test_patient_batch_rejects_new_audience_or_invalid_timing(key, value):
+    with pytest.raises(ValueError):
+        install_settings.changes_for({"notify": {"interactive": "slack"}}, "notifications",
+                                     {"notify.batch." + key: value})
+
+
+@pytest.mark.parametrize("notify", [
+    {"interactive": "off"}, {"interactive": "slack", "batch": {"grouping": "unit"}},
+    {"interactive": "slack", "batch": {"hidden": "synthetic-private"}},
+])
+def test_batch_never_makes_unreviewed_groups_or_credentials_part_of_a_receipt(notify):
+    cfg = {"notify": notify}
+    assert "notify.batch.enabled" not in _fields(cfg)
+    with pytest.raises(ValueError):
+        install_settings.changes_for(cfg, "notifications", {"notify.batch.enabled": True})
+
+
+def test_local_annotation_requires_both_local_judge_and_no_cloud_reextraction():
+    cfg = {"semantic": {"judge": "local"}, "cloud_llm": {"mode": "off"}}
+    key = "semantic.extract_qc"
+    assert _fields(cfg)[key]["value"] == "off"
+    assert install_settings.changes_for(cfg, "semantic", {key: "annotate"}) == {key: "annotate"}
+    for trial in ({}, {"semantic": {"judge": "local"}}, {"cloud_llm": {"mode": "off"}},
+                  {**cfg, "cloud_llm": {"mode": "on"}},
+                  {**cfg, "semantic": {"judge": "local", "fact_source": "canonical"}}):
+        assert key not in _fields(trial)
+        with pytest.raises(ValueError):
+            install_settings.changes_for(trial, "semantic", {key: "annotate"})
+
+
+def test_summary_reactivation_checks_dormant_connection_without_creating_destinations():
+    enable = {"periodic_summary.enabled": True}
+    assert install_settings.changes_for({}, "periodic", enable) == enable
+    for target in ("slack:new", "slack:C00000000"):
+        cfg = {"runtime_mode": "standalone", "periodic_summary": {"enabled": False, "target": target}}
+        with pytest.raises(ValueError, match="settings_notification_not_configured"):
+            install_settings.changes_for(cfg, "periodic", enable)
+
+
+def test_evaluated_semantic_candidate_keeps_the_approved_extraction_settings():
+    cfg = {"semantic": {"judge": "local", "fact_source_approval": "synthetic-private"},
+           "cloud_llm": {"mode": "off"}}
+    for section, key, value in (("semantic", "semantic.extract_qc", "annotate"),
+                                ("extract", "extract.patient_state_context", True)):
+        assert key not in _fields(cfg)
+        with pytest.raises(ValueError):
+            install_settings.changes_for(cfg, section, {key: value})
+    assert "extract.patient_context.enabled" in _fields(cfg)
