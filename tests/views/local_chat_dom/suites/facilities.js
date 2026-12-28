@@ -1234,7 +1234,7 @@ async function checkInstallSettings() {
       assert.equal(button(panel(), "利用可否を確認"), null);
       if (parallel) {
         assert.equal(name === "stamps" ? hc.summary : hc.stamps, null);
-        assert.equal(run("installAccessState().failures.size"), 0);
+        assert.equal(run("installAccessState().results.size"), 0);
         sandbox.api = async (kind, ...args) => kind === "ops/receipt" ?
           {receipt: {outcome: "rejected", error: "settings_invalid"}} : accessApi(kind, ...args);
         await button(panel(), "保存状態を確認").onclick(); await settle();
@@ -1245,6 +1245,84 @@ async function checkInstallSettings() {
       assert.equal(run("installAccessState()"), undefined);
     }
     sandbox.opsPost = queue;
+    // A new approval supersedes the refusal for this switch. The result
+    // of the write and this login's availability can settle independently.
+    for (const [name, key] of [["stamps", "stamps.enabled"], ["periodic", "periodic_summary.enabled"]]) {
+      const stamping = name === "stamps", otherKey = stamping ? "periodic_summary.enabled" : "stamps.enabled";
+      const permission = () => stamping ? hc.stamps : hc.summary;
+      const revisit = async () => {
+        await button(hc.page, "業務設定").onclick();
+        await open().onclick(); await settle();
+      };
+      enableBoth();
+      const before = posts.length, approvals = reviews.length, checks = sessionReads;
+      sandbox.api = accessApi;
+      sandbox.awaitOpsReceipt = async () => ({outcome: "rejected", error: "settings_invalid"});
+      unavailable = true;
+      await enterSettings();
+      await disable(name, key);
+      assert.match(content(panel()), /拒否.*組み合わせ/);
+      assert.ok(button(panel(), "利用可否を確認"));
+      assert.equal(permission(), null);
+      unavailable = false;
+      sandbox.awaitOpsReceipt = async () => ({outcome: "applied"});
+      if (stamping) stamps = false;
+      else periodic = false;
+      version = "5".repeat(64);
+      await submit(field(key)); await settle();
+      await revisit();
+      assert.match(content(panel()), /今回の変更は保存しました/);
+      assert.doesNotMatch(content(panel()), /拒否|利用可否を確認/);
+      assert.equal(permission(), stamping ? "sending_disabled" : false);
+      assert.equal(posts.length, before + 2);
+      assert.equal(reviews.length, approvals + 2, "the second write needs its own approval");
+
+      // The other switch still has no result. Returning reloads the settings
+      // and must retain the session-only retry for the successful enable.
+      const lookups = [];
+      let resolved = false;
+      sandbox.api = async (kind, ...args) => {
+        if (kind !== "ops/receipt") return accessApi(kind, ...args);
+        lookups.push(args[0].command_id);
+        return {receipt: {outcome: resolved ? "rejected" : "unknown", error: "settings_invalid"}};
+      };
+      sandbox.awaitOpsReceipt = (receipt, read) => read(receipt);
+      await disable(stamping ? "periodic" : "stamps", otherKey);
+      const held = field(otherKey), heldRequest = posts.at(-1)[1].command_id;
+      sandbox.awaitOpsReceipt = async () => ({outcome: "applied"});
+      await select(name);
+      edit(field(key), true);
+      stamps = periodic = true; version = "6".repeat(64);
+      unavailable = true;
+      await submit(field(key)); await settle();
+      assert.match(content(panel()), /今回の変更は保存しました.*利用可否を確認/s);
+      unavailable = false;
+      await revisit();
+      assert.equal(permission(), null);
+      assert.equal(summaryButton(), false);
+      const retry = button(panel(), "利用可否を確認");
+      assert.ok(retry, "a successful write still needs a way to recover from a session 503");
+      assert.equal(sessionReads, checks + 3);
+      const settingsReads = reads.length;
+      retry.focus();
+      await retry.onclick(); await settle();
+      assert.equal(document.activeElement.getAttribute("role"), "status");
+      assert.equal(sessionReads, checks + 4);
+      assert.equal(reads.length, settingsReads, "only the session needs another read");
+      assert.deepEqual(lookups, [heldRequest, heldRequest], "poll the outstanding receipt only on submission and return");
+      assert.equal(permission(), true);
+      assert.equal(stamping ? hc.summary : hc.stamps, null);
+      assert.equal(button(panel(), "利用可否を確認"), null);
+      assert.equal(field(otherKey), held);
+      assert.ok(held.closest("fieldset").disabled && !held.checked);
+      assert.deepEqual([...run("pendingInstallAccess()").keys()], [otherKey]);
+      resolved = true;
+      await select(stamping ? "periodic" : "stamps");
+      await button(panel(), "保存状態を確認").onclick(); await settle();
+      assert.equal(run("installAccessState()"), undefined);
+      assert.equal(posts.length, before + 4);
+      assert.equal(reviews.length, approvals + 4);
+    }
     // A settings tab round trip can invalidate the view while the receipt
     // is in flight. Only the current view may consume a refusal.
     {
@@ -1431,8 +1509,8 @@ async function checkInstallSettings() {
       await writing;
       assert.equal(content(retired), original);
       assert.equal(hc.summary, true);
-      assert.deepEqual([...run("installAccessState()").failures.values()],
-        [error === "settings_invalid" ? error : "unknown"], "retain only recognized codes across screens");
+      assert.deepEqual([...run("installAccessState()").results.values()].map(result => ({...result})),
+        [{id: "periodic", refusal: error === "settings_invalid" ? error : "unknown"}], "retain only recognized codes across screens");
       hc.login = "synthetic-other-login";
       await enterSettings();
       assert.doesNotMatch(content(panel()), /拒否|synthetic-unlisted-message/);

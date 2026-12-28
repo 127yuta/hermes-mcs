@@ -450,12 +450,17 @@ function installSettingsPanel(current, shortcuts) {
     return [...(pendingInstallAccess()?.values() || [])].some(request => request.id === id);
   }
   function awaitAccess(id, changes) {
-    const state = installAccessState() || {login, switches: new Map(), failures: new Map()};
+    const state = installAccessState() || {login, switches: new Map(), results: new Map()};
     const key = Object.hasOwn(changes, "stamps.enabled") ? "stamps.enabled" : "periodic_summary.enabled";
     const request = {id, key, changes, checking: true};
     state.switches.set(key, request);
     installAccessChanges.set(user, state);
     suspendAccess(changes);
+    // A new approval replaces only this switch's previous outcome.
+    if (state.results.delete(key)) {
+      message("");
+      showAccessResult();
+    }
     return request;
   }
   function rejectEditor(editor, error) {
@@ -474,46 +479,51 @@ function installSettingsPanel(current, shortcuts) {
     if (!requests.length) return;
     for (const request of requests) {
       request.published = !request.refusal;
-      if (request.refusal) state.failures.set(request.id, request.refusal);
+      state.results.set(request.key, {id: request.id, refusal: request.refusal});
       state.switches.delete(request.key);
     }
     // Supersede every pre-publication session read in the same turn as
     // releasing the holds, before any other receipt, render or navigation.
     const session = checkResidentSession({fresh: true});
-    if (!state.switches.size && !state.failures.size) installAccessChanges.delete(user);
     if (allowed()) for (const request of requests) {
       const editor = editors.get(request.id);
       if (request.refusal && editor?.access === request) rejectEditor(editor, request.refusal);
     }
-    return {keys: new Set(requests.map(request => request.key)), session};
+    return session;
   }
-  async function showAccessResult(access, fallback = "") {
-    if (!allowed() || box.hidden) return access?.session;
-    const started = rosterRevision;
+  // A resolved setting no longer blocks the session read. Its outcome
+  // remains available across views until this login's access is known.
+  function showAccessResult(session, saved = "") {
+    if (!allowed()) return session;
     const state = installAccessState();
-    const failures = [...(state?.failures || [])];
-    const note = failures.map(([id, error]) =>
-      installTopics[id] + "の変更は拒否されました。" + installRefusals.get(error)).join(" ") || fallback;
-    if (!note) return access?.session;
-    // The previous view may already have consumed the refusal but lost
-    // the session response. Rebuild its retry without issuing another GET.
-    const keys = new Set(access?.keys);
-    for (const [id] of failures) {
-      const key = id === "stamps" ? "stamps.enabled" : "periodic_summary.enabled";
-      if (!state.switches.has(key)) keys.add(key);
+    if (!state?.results.size) {
+      if (saved) message(saved);
+      return session;
     }
-    return savedMessage(note, keys.size ? {
-      keys, session: access?.session || checkingSession,
-    } : null, () => {
-      // Keep the retry across visits until the current view has confirmed
-      // availability, including when a different switch is still pending.
-      if (!failures.length || !allowed() || box.hidden || started !== rosterRevision || shownRevision !== started ||
-          state !== installAccessState()) return;
-      for (const [id, error] of failures) {
-        if (state.failures.get(id) === error) state.failures.delete(id);
+    const started = rosterRevision, data = snapshot, results = new Map(state.results);
+    const refusals = [...results.values()].filter(result => result.refusal).map(({id, refusal}) =>
+      installTopics[id] + "の変更は拒否されました。" + installRefusals.get(refusal));
+    const note = [saved, ...refusals].filter(Boolean).join(" ") || "現在の設定を確認しました。";
+    const unchanged = () => data === snapshot && state === installAccessState() && results.size === state.results.size &&
+      [...results].every(([key, result]) => state.results.get(key) === result);
+    const check = async read => {
+      if (!allowed() || !unchanged()) return;
+      message(note + " この画面で使える機能を確認しています。");
+      // On return, reuse the latest session. Only the button (no argument)
+      // requests a new read, never a new write or another receipt lookup.
+      const checked = read === null || await (read || checkResidentSession({fresh: true}));
+      if (!valid() || !unchanged()) return;
+      if (!checked || (results.has("periodic_summary.enabled") && typeof hc.summary !== "boolean") ||
+          (results.has("stamps.enabled") && hc.stamps == null)) {
+        message(note + " この画面で使える機能を確認できません。", check, "利用可否を確認");
+        return;
       }
-      if (!state.switches.size && !state.failures.size) installAccessChanges.delete(user);
-    });
+      message(note);
+      if (box.hidden || started !== rosterRevision || shownRevision !== started) return;
+      state.results.clear();
+      if (!state.switches.size) installAccessChanges.delete(user);
+    };
+    return check(session || checkingSession);
   }
   // A returning panel has no original form or inline retry. Keep this
   // action independent of the latest save message in another section.
@@ -551,29 +561,6 @@ function installSettingsPanel(current, shortcuts) {
     }
     return resolved;
   }
-  async function savedMessage(note, access, confirmed) {
-    if (!allowed()) return access?.session;
-    const show = () => {message(note); confirmed?.();};
-    if (!access) return show();
-    // A matching settings file confirms the write, not this login's privileges.
-    const stamps = access.keys.has("stamps.enabled");
-    const summaries = access.keys.has("periodic_summary.enabled");
-    const saved = snapshot;
-    const check = async session => {
-      if (!allowed() || saved !== snapshot) return;
-      message(note + " この画面で使える機能を確認しています。");
-      // null reuses the current session state on return. Only the button
-      // (no argument) asks for another read.
-      const checked = session === null || await (session || checkResidentSession({fresh: true}));
-      if (!valid() || saved !== snapshot) return;
-      if (checked && (!summaries || typeof hc.summary === "boolean") && (!stamps || hc.stamps != null)) {
-        show();
-      } else {
-        message(note + " この画面で使える機能を確認できません。", check, "利用可否を確認");
-      }
-    };
-    return check(access.session);
-  }
   function load(after = null) {
     // The reader may leave this page after confirming a change. Finish only
     // the access check for that same login, never a write or a stale render.
@@ -600,21 +587,21 @@ function installSettingsPanel(current, shortcuts) {
         // Returning to this tab may have requested a newer view while a
         // receipt was in flight. Reuse the outcome, not this stale snapshot.
         if (!valid() || started !== rosterRevision) return;
-        const access = finishAccess(resumed);
+        const session = finishAccess(resumed);
         await update(data);
         if (!valid() || started !== rosterRevision) return;
         shownRevision = started;
         const wasWaiting = Boolean(waiting.firstChild);
         showWaiting();
-        const confirmed = access || (wasWaiting && !waiting.firstChild);
-        await showAccessResult(access, confirmed ? "現在の設定を確認しました。" : "");
+        const confirmed = !session && wasWaiting && !waiting.firstChild;
+        await showAccessResult(session, confirmed ? "現在の設定を確認しました。" : "");
         return;
       }
       const {editor, applied} = after;
       const {matches, dictionary} = await readBack(data, after);
-      const access = reconcile && matches && finishAccess([editor.access]);
-      if (reconcile && matches && !access) return;
-      if (!current()) return access?.session;
+      const session = reconcile && matches && finishAccess([editor.access]);
+      if (reconcile && matches && !session) return;
+      if (!current()) return session;
       if (!valid() || editors.get(editor.id) !== editor) return;
       // The receipt commits before the configuration file. Neither a receipt nor
       // a lost response is evidence that the submitted values are visible yet.
@@ -626,7 +613,7 @@ function installSettingsPanel(current, shortcuts) {
       if (!readable()) return;
       const note = applied ? "今回の変更は保存しました。" + editor.section.impact + (data.restart_notice || "") :
         "現在の設定は依頼した内容と一致します。誰の操作で保存されたかは確認できません。";
-      await savedMessage(note, access);
+      await showAccessResult(session, note);
     }).catch(error => {
       if (!valid()) return;
       if (failure(error)) {denied(); return;}
@@ -783,10 +770,10 @@ function installSettingsPanel(current, shortcuts) {
     };
     function reject(error, forbidden = false) {
       if (access) access.refusal = installRefusalCode(error);
-      const checked = access && finishAccess([access]);
-      if (forbidden) {denied(error); return checked?.session;}
+      const session = access && finishAccess([access]);
+      if (forbidden) {denied(error); return session;}
       if (!access) return rejectEditor(editor, error);
-      if (checked) return showAccessResult(checked);
+      if (session) return showAccessResult(session);
     }
     function recheck(receipt) {
       form.removeAttribute("aria-busy");
@@ -872,8 +859,8 @@ function installSettingsPanel(current, shortcuts) {
     if (shownRevision !== rosterRevision) return refreshOperators();
     toolbar.hidden = false;
     finder.refresh();
-    // A refusal already resolved in a hidden tab needs only its message.
-    if (returning && !loading && installAccessState()?.failures.size) return showAccessResult();
+    // Restore the result and its retry without another settings read.
+    if (returning && !loading && installAccessState()?.results.size) return showAccessResult();
   }
   return {box, open, toolbar, operatorsChanged};
 }
