@@ -4988,6 +4988,8 @@ async function checkVisitReportSetConfirmsInOrder() {
     assert.deepEqual(h.posts.map(([op, body]) => [op, body.id, body.expected_version, body.expected_digest]),
       [["document.confirm", 16, 2, "合成の照合値"], ["document.confirm", 15, 2, "合成の照合値"]]);
     assert.match(content(box), /文書 16：確定しました[\s\S]*文書 15：できませんでした（/);
+    assert.match(content(box), /2通中1通の確定が完了しました。残り1通の理由を確認してください。/);
+    assert.notEqual(box.querySelector(".visit-report-run").dataset.tone, "done");
     assert.equal(changes, 1);
 
     // A lost answer: the first may or may not be confirmed, the second is not sent.
@@ -4995,8 +4997,15 @@ async function checkVisitReportSetConfirmsInOrder() {
     await button(box, "確定前に確認（2通）").onclick();
     await settle();
     assert.equal(h.posts.length, 3);
-    assert.match(content(box), /文書 16：応答が届かず、記録できたかどうか分かりません[\s\S]*文書 15：まだ送っていません/);
+    assert.match(content(box), /文書 16：確定の結果を確認できません[\s\S]*文書 15：確定の操作はまだ行っていません/);
+    assert.doesNotMatch(content(box), /確定が完了しました/);
     assert.ok(button(box, "画面を更新する"));
+    await button(box, "画面を更新する").onclick();
+    h.write = () => {throw Object.assign(new Error("競合"), {code: "version_conflict"});};
+    await button(box, "確定前に確認（2通）").onclick();
+    await settle();
+    assert.match(content(box), /2通の確定ができませんでした。宛先ごとの理由を確認してください。/);
+    assert.notEqual(box.querySelector(".visit-report-run").dataset.tone, "done");
     box.remove();
 
     // A draft with a stop reason is not offered, and a clerk is told who confirms.
@@ -5302,6 +5311,8 @@ async function checkVisitReportSetRecordsEachProvision() {
       body.values.provided_on === "2026-06-11"]), [["document.provided", 16, 1, 3, "hand", false],
       ["document.provided", 15, 1, 3, "fax", true]]);
     assert.match(content(box), /合成 診療所：記録しました[\s\S]*合成 居宅：記録しました/);
+    assert.match(content(box), /2通の提供記録が完了しました。/);
+    assert.equal(box.querySelector(".visit-report-run").dataset.tone, "done");
     box.remove();
   });
 }

@@ -265,7 +265,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
       const outcome = await visitReportRun(fresh, record => ["document.confirm",
         confirmations.get(record).body,
         data => data?.record?.document_id === record.document_id && data.record.status === "confirmed"],
-      {message, here, unknown, progress: "確定しています", done: "確定しました",
+      {message, here, unknown, action: "確定", progress: "確定しています", done: "確定しました",
         skip: record => documentHasEdits(record.document_id) && "未保存の入力があるため、確定していません",
         detached: target => {
           if (current() && hc.view === view) changed({documentId: target.document_id, uncertain: true});
@@ -293,7 +293,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
 // a lost answer stops the run, since whether it was written is not known, and asks for a re-read before going on.
 const visitReportRunName = target => target.name || (target.header?.recipient ? documentRecipientText(target.header.recipient) : "") ||
   `文書 ${target.document_id}`;
-async function visitReportRun(targets, request, {message, here, progress, done, unknown, recorded, skip, detached}) {
+async function visitReportRun(targets, request, {message, here, action, progress, done, unknown, recorded, skip, detached}) {
   const lines = el("ul", null, "visit-report-run");
   let completed = 0;
   message.replaceChildren(el("p", `${progress}…`), lines);
@@ -328,9 +328,9 @@ async function visitReportRun(targets, request, {message, here, progress, done, 
       }
       if (error.code === "outcome_unknown") {
         unknown(target.document_id, op);
-        lines.append(el("li", `${name}：応答が届かず、記録できたかどうか分かりません`, "hc-caution"));
+        lines.append(el("li", `${name}：${action}の結果を確認できません`, "hc-caution"));
         for (const rest of targets.slice(index + 1)) {
-          lines.append(el("li", `${visitReportRunName(rest)}：まだ送っていません`, "hc-quiet"));
+          lines.append(el("li", `${visitReportRunName(rest)}：${action}の操作はまだ行っていません`, "hc-quiet"));
         }
         message.firstChild.textContent = "途中で応答が届きませんでした。続ける前に、画面を更新して結果を確かめてください。";
         message.append(el("button", "画面を更新する", "text-button", {type: "button", onclick: () => message.closest(".visit-report-set")?.refresh()}));
@@ -343,8 +343,14 @@ async function visitReportRun(targets, request, {message, here, progress, done, 
       message.removeAttribute("aria-busy");
     }
   }
-  if (completed === targets.length) lines.dataset.tone = "done";
-  message.firstChild.textContent = `${targets.length}通の操作が終わりました。`;
+  if (completed === targets.length) {
+    lines.dataset.tone = "done";
+    message.firstChild.textContent = `${targets.length}通の${action}が完了しました。`;
+  } else if (completed) {
+    message.firstChild.textContent = `${targets.length}通中${completed}通の${action}が完了しました。残り${targets.length - completed}通の理由を確認してください。`;
+  } else {
+    message.firstChild.textContent = `${targets.length}通の${action}ができませんでした。宛先ごとの理由を確認してください。`;
+  }
   return lines;
 }
 
@@ -454,7 +460,7 @@ function visitReportProvisions({patientId, refresh, changed, valid, message, ava
       const outcome = await visitReportRun(targets, target => ["document.provided",
         {id: target.document_id, confirmed_version: target.confirmed_version, expected_version: target.version, values: target.values},
         data => data?.record?.document_id === target.document_id && data.record.confirmed_version === target.confirmed_version],
-      {message, here, unknown, recorded, progress: "提供を記録しています", done: "記録しました"});
+      {message, here, unknown, recorded, action: "提供記録", progress: "提供を記録しています", done: "記録しました"});
       if (!outcome) return;
       changed();
       await refresh();
