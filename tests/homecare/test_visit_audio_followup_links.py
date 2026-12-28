@@ -1308,12 +1308,12 @@ def test_a_quote_removed_from_a_draft_record_is_not_checked_again(tmp_path):
         ctx = {"staff_id": actor, "auth_method": "session"}
         fact = _insert_fact(db, actor, patient, visit_id, source_id=aid, body=raw)
 
-        def adopt(version, field):
+        def adopt(version, field, fact_id, text):
             with homecare_store.transaction(db):
                 return followup.record_selective_reuse_tx(
-                    db, kit.REGISTRY, patient_id=patient, visit_id=visit_id, fact_id=fact["fact_id"],
+                    db, kit.REGISTRY, patient_id=patient, visit_id=visit_id, fact_id=fact_id,
                     purpose="record", target_id=rec["record_id"], target_version=version, field=field,
-                    start=0, end=len(raw), operation_id=f"op-removed-quote-{version}", actor=actor, actor_context=ctx,
+                    start=0, end=len(text), operation_id=f"op-removed-quote-{version}-{fact_id}", actor=actor, actor_context=ctx,
                 )
 
         def to_check():
@@ -1323,8 +1323,8 @@ def test_a_quote_removed_from_a_draft_record_is_not_checked_again(tmp_path):
 
         with homecare_store.transaction(db):
             rec = visit_records.create_tx(db, {"patient_id": patient, "visit_id": visit_id}, actor=actor)
-        kept = adopt(rec["version"], "patient_specific")
-        dropped = adopt(kept["target_version"], "adherence")
+        kept = adopt(rec["version"], "patient_specific", fact["fact_id"], raw)
+        dropped = adopt(kept["target_version"], "adherence", fact["fact_id"], raw)
         with homecare_store.transaction(db):
             curation.add_correction_tx(
                 db, patient_id=patient, visit_id=visit_id, audio_id=aid, transcript_version=1, segment_n=0,
@@ -1345,8 +1345,29 @@ def test_a_quote_removed_from_a_draft_record_is_not_checked_again(tmp_path):
         ).fetchone()[0] == 2
         assert to_check() == ["patient_specific"]
 
-        # もう一度引用すれば、また対象になる。
-        adopt(emptied["version"], "adherence")
+        # 訂正前の聞き取りは再採用できない。画面で選べる現在の確認文から新しく聞き取りを保存する。
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            adopt(emptied["version"], "adherence", fact["fact_id"], raw)
+        page = homecare_api.read(db, "pharmacy/hearings", {"patient": patient, "visit": visit_id, "sources": "1"},
+                                 registry=kit.REGISTRY, allowed=None, actor_context=ctx)
+        assert [(item["fact_id"], item["stale"]) for item in page["items"]] == [(fact["fact_id"], True)]
+        source, = [src for src in page["sources"] if src["source_kind"] == "transcript"]
+        assert source["field"] == "seg:0:c:1" and source["body"] == "合成薬MMを毎朝飲んでいます。"
+        updated_id, = post(db, actor, patient, visit_id, version=page["visit"]["version"],
+                           facts=[select(source, 0, len(source["body"]), purposes=["record"])])
+        adopt(emptied["version"], "adherence", updated_id, source["body"])
+        assert db.execute("SELECT adherence FROM pharmacy_visit_records WHERE record_id=?",
+                          (rec["record_id"],)).fetchone()[0] == source["body"]
+        assert to_check() == ["patient_specific"]
+
+        # 新しい確認文に含まれる部分をさらに訂正すると、残した欄も引用し直した欄も再確認が必要になる。
+        start = raw.index("毎朝")
+        with homecare_store.transaction(db):
+            curation.add_correction_tx(
+                db, patient_id=patient, visit_id=visit_id, audio_id=aid, transcript_version=1, segment_n=0,
+                char_start=start, char_end=start + 2, action="correct", corrected_text="毎晩", expected_version=1,
+                operation_id="op-removed-quote-correct-again", actor=actor, actor_context=ctx,
+            )
         assert to_check() == ["adherence", "patient_specific"]
     finally:
         db.close()
