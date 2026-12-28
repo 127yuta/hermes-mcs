@@ -14,7 +14,6 @@ import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_sources as sources
 import pharmacy_dosage as dosage
 import pharmacy_instruction_diff as instruction_diff
-import pharmacy_instruction_store as instruction_store
 import pharmacy_paper_lifecycle as paper
 import pharmacy_read_draft as drafts
 import pharmacy_read_matches as matching
@@ -299,12 +298,10 @@ def comparison_lines(rx, positions, originals):
 
 
 def compare_instructions(db, rx, document, pairs):
-    """Use the dispensing edition's own instructions, independently of the prescription."""
-    if document.get("read_source_id") is not None and "instructions" not in document:
-        instruction_store.attach(db, "dispensing", [document])
+    """History already loaded this edition. An absent instructions key also represents an empty edition."""
     paper_book = instruction_diff.compare_paper_and_book_instructions(
-        rx.get("instructions") or [],
-        {"instructions": document.get("instructions") or [],
+        {"instructions": rx.get("instructions") or [], "lines": rx.get("lines", ())},
+        {"instructions": document.get("instructions") or [], "lines": document.get("lines", ()),
          "supplements": list(document.get("supplements") or ())},
         line_pairs=pairs,
     )
