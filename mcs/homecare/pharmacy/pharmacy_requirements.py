@@ -189,62 +189,31 @@ def contact_document_draft(db, registry) -> dict:
     }
 
 
-def _cooperation_delivery_day_sql(db):
+def cooperation_contact_sql(db):
+    """在宅協力薬局の初回文書は登録 e 自身の記録だけで判定する。計画書・共通台帳の緊急文書とは別。"""
     # 交付日の列がない旧台帳（薬局0014）でも交付の印は残っている。
     if db.execute("SELECT 1 FROM pragma_table_info('pharmacy_cooperation_enrollments') "
                   "WHERE name='initial_document_delivered_on'").fetchone():
-        return "COALESCE(e.initial_document_delivered_on,'')"
-    return "''"
+        return "(e.initial_document_delivered OR COALESCE(e.initial_document_delivered_on,'')<>'')", ()
+    return "e.initial_document_delivered", ()
 
 
-def cooperation_contact_sql(db):
-    """登録 e の初回文書に交付記録があるか。渡し直しの要否とは分け、患者ごとの重複を数えない。"""
-    evidence = ["e.initial_document_delivered", f"{_cooperation_delivery_day_sql(db)}<>''"]
-    if table_exists(db, "pharmacy_care_plans"):
-        evidence.append("EXISTS(SELECT 1 FROM pharmacy_care_plans c "
-                        "WHERE c.patient_id=e.patient_id AND c.emergency_doc_on<>'')")
-    args = ()
-    if table_exists(db, "delivered_documents"):
-        evidence.append("EXISTS(SELECT 1 FROM delivered_documents d "
-                        f"WHERE d.patient_id=e.patient_id AND d.doc_kind=? AND {delivered_docs.ACTIVE_DELIVERY_SQL})")
-        args = (pharmacy_settings.CONTACT_DOC_KIND,)
-    return "(" + " OR ".join(evidence) + ")", args
-
-
-def _legacy_contact_delivery(db, patient_id) -> dict | None:
-    """旧2か所（計画書の emergency_doc_on・在宅協力薬局の initial_document_delivered）を無欠損互換で読む。"""
-    candidates = []
-    if table_exists(db, "pharmacy_care_plans"):
-        row = db.execute(
-            "SELECT MAX(emergency_doc_on) AS day FROM pharmacy_care_plans "
-            "WHERE patient_id=? AND emergency_doc_on IS NOT NULL AND emergency_doc_on<>''",
-            (patient_id,),
-        ).fetchone()
-        if row and row["day"]:
-            candidates.append({"delivered_on": row["day"], "source": "care_plan", "source_label": "計画書の記録"})
-    if table_exists(db, "pharmacy_cooperation_enrollments"):
-        row = db.execute(
-            f"SELECT e.initial_document_delivered,{_cooperation_delivery_day_sql(db)} AS initial_document_delivered_on "
-            "FROM pharmacy_cooperation_enrollments e WHERE e.patient_id=?",
-            (patient_id,),
-        ).fetchone()
-        if row and (row["initial_document_delivered"] or row["initial_document_delivered_on"]):
-            candidates.append({
-                "delivered_on": row["initial_document_delivered_on"] or "",
-                "source": "cooperation",
-                "source_label": "在宅協力薬局の登録",
-            })
-    if not candidates:
+def _care_plan_contact_delivery(db, patient_id) -> dict | None:
+    """共通台帳に有効な緊急文書がないとき、計画書に残る直近の交付日を読む。"""
+    if not table_exists(db, "pharmacy_care_plans"):
         return None
-    candidates.sort(key=lambda item: item["delivered_on"], reverse=True)
-    best = candidates[0]
+    row = db.execute(
+        "SELECT MAX(emergency_doc_on) AS day FROM pharmacy_care_plans WHERE patient_id=? AND emergency_doc_on<>''",
+        (patient_id,),
+    ).fetchone()
+    if not row["day"]:
+        return None
     return {
-        "delivered_on": best["delivered_on"],
+        "delivered_on": row["day"],
         "template_version": 0,
         "method": "hand",
         "recipient": "",
-        "source": best["source"],
-        "source_label": best["source_label"],
+        "source": "care_plan",
     }
 
 
@@ -263,7 +232,7 @@ def contact_document_status(db, registry, patient_id) -> dict:
     latest = None
     if table_exists(db, "delivered_documents"):
         latest = delivered_docs.latest_for_patient(db, patient_id, pharmacy_settings.CONTACT_DOC_KIND)
-    legacy = _legacy_contact_delivery(db, patient_id) if latest is None else None
+    legacy = _care_plan_contact_delivery(db, patient_id) if latest is None else None
     has_visit = _has_completed_pharmacy_visit(db, patient_id)
 
     if not current_version:
@@ -286,16 +255,14 @@ def contact_document_status(db, registry, patient_id) -> dict:
     elif legacy is not None:
         if current_version > 1:
             status = "redelivery_candidate"
-            day_text = f"{legacy['delivered_on']}・" if legacy["delivered_on"] else ""
             label = (
                 f"連絡先などの設定が変わっています。新しい版（第{current_version}版）の渡し直し候補です"
-                f"（{legacy['source_label']}: {day_text}版未記録）"
+                f"（計画書の記録: {legacy['delivered_on']}・版未記録）"
             )
             level = "confirm"
         else:
             status = "delivered"
-            day_text = f"（{legacy['delivered_on']}・{legacy['source_label']}）" if legacy["delivered_on"] else f"（{legacy['source_label']}）"
-            label = f"交付記録あり{day_text}"
+            label = f"交付記録あり（{legacy['delivered_on']}・計画書の記録）"
             level = "ok"
     elif not has_visit:
         status, level, label = "before_first_visit", "note", "初回の訪問で渡します"

@@ -1079,7 +1079,7 @@ async function checkContactDeliveryReviewedVersion() {
     const screens = [
       ["新しい版の渡し直しを記録", () => h.run("contactDocumentSection")(1, doc, () => {})],
       ["連絡先文書の渡し直しを記録", () => h.run("planContactDeliveryStatus")(1, doc, () => {})],
-      ["渡し直しを記録", () => h.run("coopPatientSection")(1, () => true, read)],
+      ["連絡先文書の渡し直しを記録", () => h.run("coopPatientSection")(1, () => true, read)],
     ];
     for (const [label, open] of screens) {
       const version = doc.current_version, section = open();
@@ -1108,7 +1108,7 @@ async function checkContactDeliveryReviewedVersion() {
       const section = open();
       document.body.append(section);
       await section.registerReady;
-      const record = button(section, section.querySelector(".coop-contact-delivery") ? "交付を記録" : "連絡先文書の交付を記録");
+      const record = button(section, "連絡先文書の交付を記録");
       assert.equal(record.disabled, true);
       assert.match(content(section), /版を確認できません/);
       assert.doesNotMatch(content(section), /第1版|合成の受取人/);

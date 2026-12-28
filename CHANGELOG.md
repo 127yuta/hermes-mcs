@@ -169,11 +169,12 @@
 - 以前の指示に矛盾や数量の不足があっても、対象と指示を変えずにメモを訂正できます。指示を訂正するまで、調剤では包装以降の工程を止めます。
 - 根拠: mcs/homecare/pharmacy/pharmacy_instruction_complex.py、mcs/homecare/pharmacy/pharmacy_instructions.py、mcs/homecare/pharmacy/pharmacy_dispensing.py、tests/homecare/test_pharmacy_mixture_quantities.py
 
-#### 在宅協力薬局の初回文書の確認と集計に交付台帳の記録を反映
+#### 在宅協力薬局の初回文書と緊急時の連絡先文書を別々に確認
 
-- 同じ患者の連絡先文書だけを対象にします。取り消した交付と取消の行を除き、台帳に有効な記録がなければ計画書と在宅協力薬局の旧欄を参照します。
+- 緊急時の連絡先文書は、共通の交付台帳に有効な記録がなければ計画書の日付を参照します。在宅協力薬局の初回文書の記録は使いません。
+- 利用患者一覧、訪問シート、事業所の統計では、協力薬局の制度利用に記録した交付の印か交付日で初回文書の記録を確認します。
 - 交付の記録が見つからない場合も、訪問の確定や記録の保存を妨げません。
-- 根拠: #1344、mcs/homecare/core/homecare_delivered_documents.py、mcs/homecare/pharmacy/pharmacy_requirements.py、mcs/homecare/pharmacy/pharmacy_cooperation.py、mcs/homecare/pharmacy/pharmacy_api.py、mcs/homecare/pharmacy/pharmacy_statistics.py、mcs/views/local_chat/pharmacy_cooperation.js
+- 根拠: #1344、mcs/homecare/core/homecare_delivered_documents.py、mcs/homecare/pharmacy/pharmacy_requirements.py、mcs/homecare/pharmacy/pharmacy_cooperation.py、mcs/homecare/pharmacy/pharmacy_api.py、mcs/homecare/pharmacy/pharmacy_statistics.py、mcs/views/local_chat/pharmacy_cooperation.js、mcs/views/local_chat/statistics.js
 
 #### v1.5.3の体験版を切り替える前に正式版の配布物と検査結果を照合
 
