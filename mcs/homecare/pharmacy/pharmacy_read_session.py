@@ -14,7 +14,6 @@ from __future__ import annotations
 from collections import Counter
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
-from fractions import Fraction
 import hashlib
 import itertools
 import json
@@ -30,6 +29,7 @@ import homecare_links
 from homecare_records import InvalidFields, get, require_actor
 import homecare_settings
 from homecare_store import Conflict, read_snapshot
+import pharmacy_directions as directions
 import pharmacy_dosage as dosage
 import pharmacy_jahis as jahis
 import pharmacy_jahis_rx as paper
@@ -391,6 +391,8 @@ def _read_of(scan_id, scan, parsed, index, draft, match, versions, key, expires,
     sources = parsed.get("source", {}).get("rps")
     rules = tuple(read_draft.usage_rules(block["usage"] or {}, sources[i] if sources else None)
                   for i, block in enumerate(rx["rps"]))
+    pending_prep = tuple(check["prep_kind"] for check in draft["checks"]
+                         if check["kind"] == "prep" and check.get("scope") == "rx")
     origin_json = (json.dumps(paper_origin, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                    if paper_origin is not None else None)
     return Read(staff_id=scan.staff_id, patient_id=scan.patient_id, allowed=scan.allowed, generation=scan.generation,
@@ -401,7 +403,8 @@ def _read_of(scan_id, scan, parsed, index, draft, match, versions, key, expires,
                 source_institution_code=context.institution_code(parsed, rx), source_lines=context.source_lines(parsed, rx, draft),
                 line_rps=tuple(line["rp_no"] for line in draft["record"]["lines"]), usages=usages, usage_rules=rules,
                 mapping_versions=MappingProxyType({text: versions.get(text) for text in usages if text}), expires=expires,
-                read_key_version=read_key_version, legacy_read_key=legacy_read_key, paper_origin_json=origin_json)
+                read_key_version=read_key_version, legacy_read_key=legacy_read_key, paper_origin_json=origin_json,
+                pending_prep=pending_prep)
 
 
 def _parts(scan, symbols, result, failures):
@@ -913,8 +916,45 @@ def _remembered(held, lines, row_ids, selected):
             if len(codes) == 1 and None not in codes]
 
 
-def _verify_paper_unresolved(held, lines, row_ids):
-    """R02/R03/R04: 元行由来の未解決（剤形9・211換算・221内訳）をUIの欄消去だけで解除させない。"""
+def _paper_dose_errors(src, line, direction, dose):
+    """221・241 があった明細だけ、通常の用量検査に加え、元の各回との対応も確かめる。"""
+    if direction.get("form") != "1":
+        return ["direction.form"]
+    errors = []
+    entry = master.get(direction.get("code"))
+    count = line.get("per_day")
+    if count is None and entry:
+        count = entry["per_day"]
+    expected = src.single_count or len(src.original_portions)
+    # 同じ剤の複数の薬にまたがる用法補足も、明記された回数だけを各薬で照合する。保存値は補わない。
+    supplements = directions._supplements(direction.get("supplements", []), entry, errors)
+    directions._daily_count(entry, supplements, expected, errors)
+    if ((count is not None and (type(count) is not int or count != expected))
+            or (src.single_count is not None and count is None)):
+        errors.append("per_day")
+    cleaned = dosage.clean(dose, form="1", daily_count=count, errors=errors)
+    if src.single_count is not None:
+        if not cleaned["single"]:
+            errors.append("dosage.single")
+        return errors
+
+    # 時点名を推定しない。元の合計が合わなかった場合は、同じ枠数で各量を直せる。
+    portions = tuple(cleaned["portions"])
+    if len(portions) != expected or (not src.portions_unresolved and portions != src.original_portions):
+        errors.append("dosage.portions")
+    if any(src.original_portion_codes) and "usage" not in src.unknown_reasons:
+        original = master.official_name(src.usage)
+        if original and len(original["timings"]) == expected:
+            timings = rp.clean_timings(line.get("timings", []), errors)
+            if not timings and entry:
+                timings = entry["timings"]
+            if set(timings) != set(original["timings"]):
+                errors.append("timings")
+    return errors
+
+
+def _verify_paper_unresolved(held, lines, row_ids, prep_groups):
+    """元行の未解決項目や備考の対象を、入力欄の消去だけで解除させない。"""
     if held.source_kind != "rx" or not held.source_lines:
         return
     need_lookup = {
@@ -926,6 +966,7 @@ def _verify_paper_unresolved(held, lines, row_ids):
     }
     known = products._lookup(need_lookup) if need_lookup else {}
     bad = []
+    oral = set()
     for index, (line, source) in enumerate(zip(lines, row_ids), 1):
         if source is None or not isinstance(line, dict) or not 1 <= source <= len(held.source_lines):
             continue
@@ -933,6 +974,8 @@ def _verify_paper_unresolved(held, lines, row_ids):
         direction = line.get("direction") if isinstance(line.get("direction"), dict) else {}
         dose = line.get("dosage") if isinstance(line.get("dosage"), dict) else {}
         form = direction.get("form") or ""
+        if form == "1":
+            oral.add(index)
 
         if src.form_unresolved:
             if form not in ("1", "2", "3", "4", "5", "6", "9"):
@@ -965,22 +1008,20 @@ def _verify_paper_unresolved(held, lines, row_ids):
             elif src.conversion_unresolved or not std_unit or not conv:
                 bad.append(f"lines.{index}.dosage.conversion")
 
-        if src.portions_unresolved or src.has_portions:
-            portions = dose.get("portions")
-            amt = dosage._number(dose.get("amount"))
-            if not amt:
-                bad.append(f"lines.{index}.dosage.amount")
-            if form == "1":
-                if not isinstance(portions, list) or not 2 <= len(portions) <= 5:
-                    bad.append(f"lines.{index}.dosage.portions")
-                else:
-                    norm = [dosage._number(p) for p in portions]
-                    per_day = line.get("per_day")
-                    if (not all(norm) or (per_day is not None and len(norm) != per_day)
-                            or (amt and sum(map(Fraction, norm)) != Fraction(amt))):
-                        bad.append(f"lines.{index}.dosage.portions")
+        if src.has_portions or src.portions_unresolved or src.single_count is not None:
+            bad.extend(f"lines.{index}.{field}" for field in _paper_dose_errors(src, line, direction, dose))
+    if held.pending_prep:
+        # 81 の種別ごとに、並べ替え・除外後も残る原本の内服薬を対象として指定する。
+        group_errors = []
+        groups = rp._clean_groups(prep_groups, len(lines), group_errors)
+        if group_errors:
+            bad.extend(group_errors)
+        else:
+            resolved = {g["kind"] for g in groups if oral.intersection(g["positions"])}
+            if set(held.pending_prep) - resolved:
+                bad.append(f"prep_groups.{len(groups) + 1}.positions")
     if bad:
-        raise InvalidFields(list(dict.fromkeys(bad)))
+        raise InvalidFields(bad)
 
 
 def verify(db, registry, read, values, *, staff_id, allowed, store=None):
@@ -1014,7 +1055,7 @@ def verify(db, registry, read, values, *, staff_id, allowed, store=None):
         if (source is not None and isinstance(line, dict) and line.get("code_system") == "mhlw_medicine"
                 and "selection_digest" not in line):
             raise InvalidFields([f"lines.{index}.selection_digest"])
-    _verify_paper_unresolved(held, lines, row_ids)
+    _verify_paper_unresolved(held, lines, row_ids, values.get("prep_groups", []))
     remember = (_remembered(held, lines, row_ids, set(selected))
                 if selected and scope is None and pharmacy_staff.can_edit_master(db, staff_id) else [])
     terms = {"row_ids": row_ids, "excluded": sorted(excluded), "dispensed_on": held.dispensed_on,

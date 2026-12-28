@@ -329,11 +329,14 @@ def _rp(first, rows, number, divided, note_divided, source):
                 _require(not unequal and drug_source["single"] is None and f[2] and (f[3] or usage["frequency"]))
                 count = _count(f[3] or usage["frequency"], 2)
                 dose_counts.add(count)
-                if re.fullmatch(r"[0-9]+(?:[.][0-9]+|/[0-9]+)?", f[2]):
-                    _require("/" not in f[2] or int(f[2].split("/")[1]) > 0)
-                    _require(Fraction(f[2]) > 0)
+                # 下書きの数値欄と同じ幅の違いだけを許す。分母ゼロや日量矛盾を文字扱いで通さない。
+                single = f[2].translate(dosage._WIDTH)
+                if re.fullmatch(r"[0-9]+(?:[.][0-9]+|/[0-9]+)?", single):
+                    _require("/" not in single or int(single.split("/")[1]) > 0)
+                    value = Fraction(single)
+                    _require(value > 0)
                     if _DECIMAL.fullmatch(drug["amount"]):
-                        _require(Fraction(f[2]) * count == Fraction(drug["amount"]))
+                        _require(value * count == Fraction(drug["amount"]))
                 drug_source["single"] = f[2]
                 drug_source["single_count"] = count
                 drug["instructions"].append("1回服用量 " + f[2])
@@ -357,10 +360,10 @@ def _rp(first, rows, number, divided, note_divided, source):
     # 表3-43。111で省略されても241に明記された回数は同じ剤の用法に照合する。
     if usage["frequency"]:
         dose_counts.add(int(usage["frequency"]))
-    if dose_counts:
-        _require(len(dose_counts | portion_counts) == 1)
-        if not usage["frequency"]:
-            usage["frequency"] = str(next(iter(dose_counts)))
+    # 111・241 がともにない剤でも、薬ごとの内訳数が食い違ってはならない。内訳から回数は補わない。
+    _require(len(dose_counts | portion_counts) <= 1)
+    if dose_counts and not usage["frequency"]:
+        usage["frequency"] = str(next(iter(dose_counts)))
     if not unit:
         # 剤形が決まるまで、201 の用量が1日量・1回量・総量のどれか分からない（分割の有無を問わない）。
         block["unresolved_amount"] = True
