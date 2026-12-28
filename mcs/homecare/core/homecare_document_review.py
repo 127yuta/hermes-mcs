@@ -80,7 +80,7 @@ def inspect(db, registry, document, *, allowed, observations=(), today=None):
         require_shareable(registry, document)
     provider = registry.document_reviews.get(document["kind"])
     inputs = provider(db, registry, document, allowed=allowed) if provider else Inputs((), precheck.Material())
-    result = precheck.compare(inputs.texts, inputs.material)
+    result = precheck.compare_output("document", inputs.texts, inputs.material)
     issues = list(result.issues)
     if document["problems"]:
         issues.append(precheck.Issue("source_changed", "", 0, 0, "元の記録を確かめてください。", "生成時の記録"))

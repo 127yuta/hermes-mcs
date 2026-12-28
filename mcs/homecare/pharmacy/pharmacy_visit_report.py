@@ -175,7 +175,7 @@ LABELS = {"title": "題", "key_message": "一番伝えたいこと",
           **{k: records_reports.LABELS[k] for k in (*records_reports.CONTACT_FIELDS, *records_reports.RECORD_CHOICES)},
           "patient_specific": "患者個別の確認結果", "interactions": "重複・相互作用の確認", "points": "今後の留意点"}
 
-FIELDS += tuple(Field(item, "multiline", required=False, generation="llm_candidate", checks=("core.excerpt",),
+FIELDS += tuple(Field(item, "multiline", required=False, generation="llm_candidate", checks=shorten.EXCERPT_CHECKS,
                       max_length=_LIMITS[key], paper="none") for key, item in shorten.EXCERPTS.items())
 LABELS.update({item: LABELS[key] + "（残す文）" for key, item in shorten.EXCERPTS.items()})
 SCHEMA = Schema(KIND, 1, "rule", tuple(replace(f, label=LABELS[f.item]) for f in FIELDS),

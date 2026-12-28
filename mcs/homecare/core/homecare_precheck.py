@@ -74,6 +74,8 @@ class OutputDeclaration:
 
 OUTPUT_DECLARATIONS = {
     "document": OutputDeclaration("document", "書面", ("drug", "amount", "date", "party"), tracks_source_change=True),
+    "care-plan-document": OutputDeclaration("care-plan-document", "計画書", ("drug", "amount", "date", "party"),
+                                            tracks_source_change=True),
     "daily-visits": OutputDeclaration("daily-visits", "その日の訪問の一覧", ("date", "party", "amount")),
     "schedule-patient": OutputDeclaration("schedule-patient", "患者・家族向け予定表", ("date", "party"),
                                           tracks_source_change=True),

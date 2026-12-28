@@ -1,4 +1,8 @@
 """ケアマネジャーへの報告で確定記録の原文から短い候補を選ぶ。"""
+import re
+import unicodedata
+
+import clinical_medication_text as medication
 import homecare_document_checks as checks
 from homecare_inference_contract import Purpose
 from homecare_store import Conflict
@@ -10,6 +14,9 @@ from pharmacy_memo_draft import sentences
 CODE = "pharmacy.report_shorten"
 FIELDS = ("guidance", "consultation", "points")
 EXCERPTS = {key: key + "_excerpt" for key in FIELDS}
+_MEDICATION = re.compile(
+    rf"(?:\d|半)\s*(?:mg|μg|mcg|g|ml|錠|包|枚|本|カプセル|単位|%|回|日分|日間)|[一-龠々ァ-ヶーa-z0-9](?:{medication.MED_FORMS})",
+    re.I)
 
 
 def subject(db, ids):
@@ -30,6 +37,30 @@ def collect(db, ids):
 
 def _parts(text):
     return [part["text"] for part in sentences(text)]
+
+
+def _medication_sentences(text):
+    for part in _parts(text):
+        folded = unicodedata.normalize("NFKC", part)
+        if _MEDICATION.search(folded) or any(medication.written_medication_mentions(folded)):
+            yield part
+
+
+def _medication_check(value, texts):
+    """抜粋で薬名や用量を含む文が抜けたときは、同じ欄の確定原文との比較を求める。"""
+    if len(texts) != 1 or not texts[0].strip():
+        return checks.Finding("no_source")
+    if list(_medication_sentences(value)) != list(_medication_sentences(texts[0])):
+        return checks.Finding("medication_omitted", held=True)
+    return None
+
+
+DOCUMENT_CHECKS = {"pharmacy.medication": _medication_check}
+EXCERPT_CHECKS = ("core.excerpt", "pharmacy.medication")
+
+
+def _screen(value, original):
+    return checks.screen(checks.CORE_CHECKS | DOCUMENT_CHECKS, EXCERPT_CHECKS, value, (original,))
 
 
 class ReportPurpose(Purpose):
@@ -58,7 +89,7 @@ def accept(data, answer):
         value = "\n".join(parts[n - 1] for n in numbers)
         if len(value) >= len(original):
             continue
-        finding = checks.screen(checks.CORE_CHECKS, ("core.excerpt",), value, (original,))
+        finding = _screen(value, original)
         if finding is None:
             candidates[key] = value
         elif finding.held:
@@ -95,7 +126,7 @@ def selections(reading, source, record):
         parts = iter(_parts(text))
         if not all(line in parts for line in value.split("\n")):
             continue
-        finding = checks.screen(checks.CORE_CHECKS, ("core.excerpt",), value, (text,))
+        finding = _screen(value, text)
         if (finding is None or finding.held) and reading.chosen_against(item, source, record["record_id"], applied_to=key):
             chosen[key] = value
     return chosen

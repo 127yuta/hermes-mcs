@@ -1109,6 +1109,14 @@ async function checkHeldCandidateIsAdoptedOrPassed() {
     assert.deepEqual(h.posts.slice(1), [["document.save", {id: 12, expected_version: 2, values: {kept: "合成の保留。"}}],
       ["document.generate", {id: 12}]]);
     box.remove();
+    h.value = {held: {kept: heldBack("用紙を整理。", "medication_omitted")},
+      held_sources: {kept: "合成薬A錠。用紙を整理。"}};
+    const medication = await open(h);
+    await button(medication, "候補を作る").onclick();
+    await settle();
+    assert.match(content(medication), /薬の名前や用量に関する文が原文と異なります。[\s\S]*照合した原文[\s\S]*合成薬A錠。/);
+    assert.equal(named(medication, "kept").value, "");
+    medication.remove();
     // A reason this screen does not know still reads as unverified, without its code.
     h.value = {candidates: {}, held: {kept: heldBack("合成の保留。", "nursing_hold")}};
     const other = await open(h);
