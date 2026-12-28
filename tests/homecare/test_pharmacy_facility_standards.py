@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from datetime import date
+import sqlite3
 
 import pytest
 
@@ -362,3 +363,16 @@ def test_legacy_report_is_visible_across_the_two_document_migrations(tmp_path, g
             assert [item[0] for item in items] == [report]
         result = standards.evaluate(db, end_date="2026-12-28")
         assert next(r["counted"] for r in result["ledger_rows"] if r["code"] == "reports_and_contacts") == 1
+
+
+def test_missing_confirmed_document_tables_do_not_make_an_upgraded_ledger_look_old(tmp_path):
+    core = kit.through(REGISTRY.modules[0], "document_versions", tmp_path / "core")
+    pharmacy = kit.through(REGISTRY.modules[1], "visit_records_reports", tmp_path / "pharmacy")
+    with closing(homecare_store.connect(tmp_path / "broken.db", [core, pharmacy])) as db:
+        db.execute("DROP TABLE document_provisions")
+        db.execute("DROP TABLE document_versions")
+        for search in (False, True):
+            with pytest.raises(sqlite3.OperationalError, match="no such table"):
+                db.execute(f"SELECT * FROM {visit_report.report_rows(db, search=search)}").fetchall()
+        with pytest.raises(sqlite3.OperationalError, match="no such table"):
+            standards.evaluate(db, end_date="2026-12-28")

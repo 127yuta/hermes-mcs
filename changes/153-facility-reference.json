@@ -6,7 +6,7 @@
   "details": [
     "会議の出席と出欠未定、オンライン指導と同じ患者の同日2件目以降を内訳で示します。提供済みの訪問報告書は新旧の様式を通じて1通ずつ数えます。",
     "月報では各期間の末日までの12か月の台帳記録を比較します。統計では基準の適用日、出典、初回と届出後の実績期間を区別し、地域連携薬局の新しい回数は施行前に表示しません。",
-    "更新前から開いている統計画面でも割合の条件と未確認の値を区別します。文書の下書きだけに対応した旧台帳でも、従来の訪問報告書を検索・集計できます。"
+    "更新前から開いている統計画面でも割合の条件と未確認の値を区別します。文書の下書きだけに対応した旧台帳でも、従来の訪問報告書を検索・集計できます。移行後に確定版の表が欠けている場合は、旧様式だけを使った不完全な集計を防ぎます。"
   ],
   "refs": ["mcs/homecare/pharmacy/pharmacy_facility_standards.py", "mcs/homecare/pharmacy/pharmacy_statistics.py", "mcs/homecare/pharmacy/pharmacy_api.py", "mcs/homecare/pharmacy/pharmacy_visit_report.py", "mcs/views/local_chat/pharmacy_interventions.js"]
 }

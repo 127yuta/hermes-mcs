@@ -576,12 +576,18 @@ def report_rows(db, *, search=False):
                version,0 AS confirmed_version,NULL AS digest {old_text}
         FROM pharmacy_reports"""
     # 共通0059は下書きだけで、確定版と提供記録は0060で同時に加わる。
-    # 片方だけ失われた場合は旧台帳とみなさず、集計の失敗を呼出元へ伝える。
+    # 移行済みの表が失われた場合は旧台帳とみなさず、読取りの失敗を伝える。
     tables = {row[0] for row in db.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
-        "('documents','document_versions','document_provisions')")}
-    if "documents" not in tables or tables == {"documents"}:
-        return f"({old})"
+        "('documents','document_versions','document_provisions','schema_migrations')")}
+    documents = tables - {"schema_migrations"}
+    if not documents or documents == {"documents"}:
+        applied = "schema_migrations" in tables and db.execute(
+            "SELECT 1 FROM schema_migrations WHERE module='core' AND number>=? LIMIT 1",
+            (60 if documents else 59,)).fetchone()
+        if not applied and not db.execute(
+                "SELECT 1 FROM pragma_table_info('documents') WHERE name='correction_reason'").fetchone():
+            return f"({old})"
     # 確定版の本文は、患者の範囲を絞った後に文書基盤で digest を確かめてから読む。
     new_text = ",d.draft_json,''" if search else ""
     return f"""({old}
