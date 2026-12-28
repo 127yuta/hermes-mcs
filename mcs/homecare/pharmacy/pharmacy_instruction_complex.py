@@ -18,8 +18,6 @@ from pharmacy_instruction_fields import (
 import pharmacy_rp as rp
 
 MAX_COMPONENTS = 20
-# Dispensed injections share the same per-container checks and legacy correction policy as mixtures.
-MIXTURE_KINDS = ("mixing", "topical_mix", "powder_liquid_mix", "injection_mix", "injection")
 COMPLEX_KINDS = (
     "mixing",
     "topical_mix",
@@ -679,17 +677,11 @@ def _check_injection_targets(selected, lines, route=None):
         line = lines[pos - 1]
         if line.get("line_kind") != "injection":
             raise FieldValueError("targets")
-        if route and line.get("route") and line["route"] != route:
+        if route and ((line.get("route") and line["route"] != route) or directions.route_conflicts(line, route)):
             raise FieldValueError("route")
 
 
-def _injection_route(value, allowed, selected, lines):
-    route = clean_choice(value.get("route"), "route", allowed)
-    _check_injection_targets(selected, lines, route)
-    return route
-
-
-def _clean_injection(value, scope, selected, lines, _groups, _targets):
+def _clean_injection(value, scope, _selected, _lines, _groups, _targets):
     if scope not in ("line", "rp"):
         raise FieldValueError("targets")
     allowed = {
@@ -698,7 +690,7 @@ def _clean_injection(value, scope, selected, lines, _groups, _targets):
     }
     if not isinstance(value, dict) or value.keys() - allowed:
         raise FieldValueError("value")
-    route = _injection_route(value, rp.ROUTES, selected, lines)
+    route = clean_choice(value.get("route"), "route", rp.ROUTES)
     technique = clean_choice(value.get("technique"), "technique", INJECTION_TECHNIQUES)
     if route in ("continuous_sc", "continuous_iv") and technique != "continuous":
         raise FieldValueError("technique")
@@ -852,6 +844,11 @@ def _check_injection_volume(value):
 # --- X11 (#1641): continuous_infusion ----------------------------------------
 
 
+def rate_missing_weight(rate):
+    """Preserve a transcribed per-kg rate, but do not use it without its recorded weight."""
+    return bool(isinstance(rate, dict) and rate.get("per_kg") and not rate.get("weight_kg"))
+
+
 def _clean_rate(raw, field="rate"):
     allowed = {"amount", "numerator_unit", "time_unit", "per_kg", "weight_kg"}
     if not isinstance(raw, dict) or raw.keys() - allowed:
@@ -893,7 +890,7 @@ def _clean_duration(raw):
     }
 
 
-def _clean_continuous_infusion(value, scope, selected, lines, _groups, _targets):
+def _clean_continuous_infusion(value, scope, _selected, _lines, _groups, _targets):
     if scope not in ("line", "rp", "mix"):
         raise FieldValueError("targets")
     allowed = {
@@ -902,7 +899,7 @@ def _clean_continuous_infusion(value, scope, selected, lines, _groups, _targets)
     }
     if not isinstance(value, dict) or value.keys() - allowed:
         raise FieldValueError("value")
-    route = _injection_route(value, CONTINUOUS_ROUTES, selected, lines)
+    route = clean_choice(value.get("route"), "route", CONTINUOUS_ROUTES)
     rate = _clean_rate(value.get("rate"), "rate")
     result = {"route": route, "rate": rate}
     if "mode" in value:
@@ -1045,14 +1042,18 @@ def _check_narcotic_confirmation_gates(value):
     for field in ("applied_at", "device_kind", "basal_rate", "concentration"):
         if field not in value:
             raise FieldValueError(field)
+    if rate_missing_weight(value["basal_rate"]):
+        raise FieldValueError("basal_rate")
+    # A single bolus must fit even when the order gives no count limit. Do not infer a count.
+    limit = value.get("hourly_limit", {})
+    if "max_amount" in limit and Fraction(value["bolus"]["amount"]) > Fraction(limit["max_amount"]["amount"]):
+        raise FieldValueError("hourly_limit")
 
 
-def _clean_narcotic_pca(value, scope, selected, lines, _groups, _targets):
+def _clean_narcotic_pca(value, scope, _selected, _lines, _groups, _targets):
     if scope not in ("line", "rp", "mix"):
         raise FieldValueError("targets")
-    result = _clean_narcotic_value(value)
-    _check_injection_targets(selected, lines, result["route"])
-    return result
+    return _clean_narcotic_value(value)
 
 
 def _clean_narcotic_value(value):
@@ -1116,24 +1117,29 @@ _DISPATCH = {
 }
 
 
-def check_mixture(kind, value, selected, lines, period):
-    """Check the same normalized quantities on new writes and before advancing an older order."""
+def check_complex(kind, value, scope, selected, lines, period):
+    """Check the same targets and quantities on new writes and before advancing an older order."""
+    # A numbered mixture names its entire membership. An RP can also contain unrelated rows.
+    if (scope == "mix" and "components" in value) or kind == "powder_liquid_mix":
+        members = {part["line_no"] for part in value["components"]}
+        if solvent := value.get("diluent", {}).get("line_no"):
+            members.add(solvent)
+        if members != selected:
+            raise FieldValueError("components")
+    if kind in ("injection", "continuous_infusion", "narcotic_pca", "injection_mix"):
+        _check_injection_targets(selected, lines, value.get("route"))
     if kind == "mixing":
         if value.get("mix_scope") == "same_rp" and not _same_rp(selected, lines):
             raise FieldValueError("targets")
         _check_mixing_finish(value)
     elif kind == "injection_mix":
-        _check_injection_targets(selected, lines)
         _check_injection_volume(value)
     elif kind == "injection":
         _check_dispensed_units(value.get("dispensed_units", {}))
     elif kind == "topical_mix":
         _check_topical_finish(value)
     elif kind == "powder_liquid_mix":
-        components = value["components"]
-        if {c["line_no"] for c in components} != selected or any(
-            "product_quantity" not in c and "ingredient_quantity" not in c for c in components
-        ):
+        if any("product_quantity" not in c and "ingredient_quantity" not in c for c in value["components"]):
             raise FieldValueError("components")
         _check_powder_finish(value, lines, period)
 
@@ -1144,6 +1150,6 @@ def clean_complex(kind, value, scope, selected, lines, groups, targets, *, uncha
     if handler is None:
         raise FieldValueError("kind")
     result = handler(value, scope, selected, lines, groups, targets)
-    if not unchanged and kind in MIXTURE_KINDS:
-        check_mixture(kind, result, selected, lines, period)
+    if not unchanged:
+        check_complex(kind, result, scope, selected, lines, period)
     return result

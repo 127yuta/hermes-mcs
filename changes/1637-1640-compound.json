@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "混合する薬の抜けと注射の投与指示の矛盾を確認",
+  "summary": "混合の内訳から薬が抜けている場合や、注射の経路が用法と矛盾する場合は、訂正するまで調剤を進められません。同じ剤で投与期間と時点が重なり、経路や手技が違う場合も対象です。混合する薬の順番を変えると、患者自己調節鎮痛法（PCA）の指示には薬剤師の再確認が必要です。",
+  "upgrade": "追加の設定は不要です。以前の処方はそのまま閲覧できます。矛盾がある場合は原本で指示を確認し、処方を訂正してください。",
+  "details": [
+    "混合番号を指定した内訳は、明示された希釈液の行を含めて混合する薬の明細と照合します。",
+    "注射の明細に経路が未記入でも、追加指示の経路を同じ版の用法マスターと照合します。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_directions.py",
+    "mcs/homecare/pharmacy/pharmacy_instruction_complex.py",
+    "mcs/homecare/pharmacy/pharmacy_instructions.py"
+  ]
+}

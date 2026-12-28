@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "体重当たりの流量とPCAの追加上限を調剤前に確認",
+  "summary": "持続注射の流量が体重当たりで指定されている場合、根拠となる体重の記載がないと包装以降の工程を進められません。麻薬持続注射で同じ記載漏れがある場合や、PCAの追加1回量が上限量を超える場合は薬剤師確認済みとして扱いません。",
+  "upgrade": "移行操作は不要です。以前に確認済みとした指示も対象です。該当する場合は原本を確認し、指示を訂正してください。未確認のまま転記できます。",
+  "refs": [
+    "#1642",
+    "mcs/homecare/pharmacy/pharmacy_instruction_complex.py",
+    "mcs/homecare/pharmacy/pharmacy_instructions.py",
+    "mcs/homecare/pharmacy/pharmacy_dispensing.py",
+    "mcs/homecare/pharmacy/pharmacy_instruction_diff.py"
+  ],
+  "details": [
+    "体重の記載がない場合、調剤工程と追加指示の比較結果に同じ確認条件を適用します。指示の転記と過去の記録の閲覧は引き続き可能です。"
+  ]
+}
