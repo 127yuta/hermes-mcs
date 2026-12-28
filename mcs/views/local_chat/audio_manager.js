@@ -649,6 +649,7 @@ function buildAudioManagerPanel(options = {}) {
       progressNodes.push(el("div", null, "schedule-buttons", retryBtn), retryStatus);
     }
     const progressCard = card("処理進捗", progressNodes, {wide: true});
+    progressCard.classList.add("audio-manager-progress-card");
 
     // 4 (built before 3 so evidence jump buttons can reference segment rows)
     const segRows = new Map();
@@ -833,13 +834,16 @@ function buildAudioManagerPanel(options = {}) {
       summaryFieldNodes.push(el("p", "まだ要約は作成されていません。", "hc-quiet"));
     }
 
-    const summaryCard = card("要約", [
+    const sumTop = el("div", null, "audio-manager-summary-top",
       sumHeadChips,
+      ...(sumControls.childElementCount ? [sumControls] : []));
+    const summaryCard = card("要約", [
+      sumTop,
       localOnlyNote,
-      ...(sumControls.childElementCount ? [sumControls] : []),
       sumStatusLine,
       ...summaryFieldNodes,
-    ], {wide: true});
+    ]);
+    summaryCard.classList.add("audio-manager-summary-card");
 
     // 4. Transcript text section
     const transcriptNodes = [transcriptStatus];
@@ -877,8 +881,10 @@ function buildAudioManagerPanel(options = {}) {
       transcriptNodes.push(el("p", "文字起こしの完了を待っています。", "hc-quiet"));
     }
 
-    const transcriptCard = card("文字起こし文字列", transcriptNodes, {wide: true});
-    detailPane.replaceChildren(headerBlock, progressCard, summaryCard, transcriptCard);
+    const transcriptCard = card("文字起こし文字列", transcriptNodes);
+    transcriptCard.classList.add("audio-manager-transcript-card");
+    const workspaceSplit = el("div", null, "audio-manager-split", summaryCard, transcriptCard);
+    detailPane.replaceChildren(headerBlock, progressCard, workspaceSplit);
   }
 
   async function loadDetail(audioId) {
