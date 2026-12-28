@@ -29,12 +29,16 @@ def _orders(db, links):
     return orders
 
 
+def _corrected(order):
+    return order["voided_at"] is not None or order["content_changed"]
+
+
 def _stage(visit, papers, orders, phase):
     if phase in ("blocked", "cancelled", "visit_finished"):
         return "visit_check"
     if None in papers:
         return "entry"
-    if any(order["voided_at"] is not None or order["content_changed"] for order in orders):
+    if any(_corrected(order) for order in orders):
         return "corrected"
     ordered = {order["prescription_id"] for order in orders}
     # A fax can be tied to the prescription rather than the appointment. A receipt
@@ -93,8 +97,13 @@ def _read(db, ids, progress, episodes):
         linked = orders[key]
         stage = _stage(row, papers[key], linked, (progress.get(key) or {}).get("phase"))
         result[key] = {"stage": stage}
-        if len(linked) == 1 and stage in (*dispensing.STEPS, "corrected"):
-            result[key]["order_id"] = linked[0]["order_id"]
+        if stage == "corrected":
+            targets = (o for o in linked if _corrected(o))
+        elif stage in dispensing.STEPS:
+            targets = (o for o in linked if o["status"] == "open" and o["step"] == stage)
+        else:
+            continue
+        result[key]["order_id"] = min(order["order_id"] for order in targets)
     return result
 
 

@@ -89,7 +89,11 @@ function rxImpactLabel(row) {
   const cause = row.kind === "cause" && [(row.visit_id ? "訪問" : "照会・提案") + (row.visit_id || row.inquiry_id),
     row.target_version ? "関連付け時は第" + row.target_version + "版" : "関連付け時の版は不明",
     row.live_version && row.target_version !== row.live_version && "現在は第" + row.live_version + "版"].filter(Boolean).join("　");
-  return [RX_IMPACT_KIND[row.kind], step, target, attached, document, cause, row.reasons.map(reason => RX_IMPACT_WHY[reason]).join("・"),
+  const reasons = row.reasons.map(reason =>
+    reflected && reason === "same" ? "反映時の処方内容と一致" : RX_IMPACT_WHY[reason]);
+  return [RX_IMPACT_KIND[row.kind], step, target, attached, document, cause, reasons.join("・"),
+    reflected && row.roles.includes("original") && "sent_prescription_version" in row &&
+      (row.sent_prescription_version ? "伝達時は第" + row.sent_prescription_version + "版を参照" : "伝達時の版は未確認"),
     row.saved_version && (row.kind === "inquiry" ? (reflected ? "反映時は" : "伝達時は") : "") + "第" + row.saved_version + "版を参照",
     row.position && row.position + "行目"].filter(Boolean).join("　");
 }
@@ -180,14 +184,19 @@ function rxImpactEvidence(result, reload, current, renderRx) {
     ["目的", detail.visit.purpose_note]]));
   if (detail.linked?.patient_id === patient) area.append(renderRx(detail.linked));
   const compare = el("div", null, "rx-change-pair");
-  for (const [rx, heading] of [[detail.saved, "当時の処方"], [detail.current, "現在の処方"]]) {
+  const separate = item.kind === "inquiry" && item.sent_prescription_version &&
+    item.sent_prescription_version !== item.saved_version;
+  const editions = [[detail.saved, separate ? "反映時の処方" : "当時の処方", item.saved_version],
+    [detail.current, "現在の処方", result.version]];
+  if (separate) editions.unshift([detail.inquiry?.sent_prescription, "伝達時の処方", item.sent_prescription_version]);
+  for (const [rx, heading, version] of editions) {
     if (!rx) {
       compare.append(el("p", detail.document ? "報告書に当時の処方の版番号は残っていません。紙面の記載を確認してください。" :
-        "当時の処方は確認できません。", "hc-quiet"));
+        heading + "は確認できません。", "hc-quiet"));
       continue;
     }
     if (rx.patient_id !== patient || rx.prescription_id !== prescription ||
-        rx.version !== (rx === detail.current ? result.version : item.saved_version)) throw new Error("処方を照合できません。");
+        rx.version !== version) throw new Error("処方を照合できません。");
     const title = heading + "　第" + rx.version + "版";
     const edition = el("section", null, "", el("h5", title), renderRx(rx));
     edition.setAttribute("aria-label", title);
