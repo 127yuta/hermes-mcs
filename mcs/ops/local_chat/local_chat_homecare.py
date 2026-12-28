@@ -1335,7 +1335,9 @@ _READ_FIELDS = {
                                           "choices", "actor", "scope"}),
     "pharmacy/change-worklist": frozenset({"date", "scope", "actor", "owner", "offset", "visits"}),
     "pharmacy/my-interventions": frozenset({"actor", "scope", "from", "to", "as_of", "aggregate", "revision",
-                                            "filter", "closure", "offset", "patient", "detail"}),
+                                            "filter", "closure", "offset", "patient", "detail", "source"}),
+    "pharmacy/outcomes": frozenset({"actor", "patient", "filter", "planned", "carryovers", "offset", "source",
+                                     "id", "record", "all_records"}),
     "pharmacy/hearing-organization": frozenset({"patient", "visit", "version", "scope", "actor"}),
     "pharmacy/hearing-reuse": frozenset({
         "patient", "visit", "id", "operation_id", "impact", "document", "version", "confirmed_version", "actor", "scope",

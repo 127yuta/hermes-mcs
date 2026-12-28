@@ -51,6 +51,41 @@ async function individualReview() {
     assert.doesNotMatch(content(view), /合成 患者|本人の希望|実施した介入　1回/);
   } finally {view.remove(); h.model.officeWide = wide; h.restore();}
 }
+async function visitRecordReview() {
+  const h = rxWorkspaceHarness({pharmacist: true}), wide = h.model.officeWide;
+  h.model.officeWide = true;
+  const view = sandbox.myInterventions(summary.end);
+  document.body.append(view);
+  try {
+    const panel = view.querySelector("details");
+    panel.open = true;
+    panel.ontoggle();
+    const anchor = {patient_id: 1, record_id: 14, record_version: 2};
+    const use = {...anchor, outcome_id: 3, version: 1, kind: "use", source_kind: "direct", result: "used",
+      observed_at: "2026-12-10", evidence: "合成の確認", drug_name: "合成薬"};
+    const visit = {...anchor, name: row.name, round_id: row.round_id, implemented_on: row.implemented_on,
+      purpose: "合成の指導", category: "pending", state: "done", due: "unknown"};
+    const result = {...data, items: [row, visit], total: 2, count: 2, counts: {...summary.counts, pending: 1, unknown: 1}};
+    h.answers[route] = p => p.detail ? {...result, detail: {...visit, history: [use], goals: [], reasons: []}} : result;
+    await panel.querySelector("form").onsubmit({preventDefault() {}});
+    panel.querySelectorAll(".round-item")[1].click();
+    await settle();
+    assert.equal(h.reads.at(-1)[1].source, "record");
+    assert.match(content(panel), /訪問記録14/);
+    assert.doesNotMatch(content(panel), /提案undefined/);
+    const original = panel.querySelector(".actor-restricted");
+    h.answers["hc/pharmacy/outcomes"] = {items: [{...anchor, visit_date: "2026-12-10", history: [use], lines: []}],
+      count: 1, plans: [], more: false};
+    original.open = true;
+    await original.ontoggle();
+    assert.equal(h.reads.at(-1)[1].record, 14);
+    assert.match(content(original), /合成の確認/);
+    button(panel, "絞り込んだ一覧に戻る").click();
+    await settle();
+    assert.equal(h.reads.at(-1)[1].source, undefined);
+    assert.deepEqual(h.posts, []);
+  } finally {view.remove(); h.model.officeWide = wide; h.restore();}
+}
 async function distinguishPatientsAndDeadlines() {
   const picked = [];
   const overdue = {...row, category: "pending", next_day: "2026-12-12", due: "overdue"};
@@ -153,7 +188,8 @@ async function positionInReview(mode) {
     assert.deepEqual(h.posts, []);
   }
 }
-module.exports = [whenPharmacy(collected("1598 separates aggregate, named review and staff change", individualReview)),
+module.exports = [whenPharmacy(collected("1598 同じ回番号の訪問記録から該当する使用回へ戻る", visitRecordReview)),
+  whenPharmacy(collected("1598 separates aggregate, named review and staff change", individualReview)),
   whenPharmacy(collected("1598 same name, distinct IDs, pending deadlines and closures", distinguishPatientsAndDeadlines))];
 for (const mode of ["focus", "moved", "period", "date", "offline", "changed", "forbidden", "wrong-version",
   "denied-cut", "changed-cut"]) {

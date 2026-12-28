@@ -4080,6 +4080,7 @@
     "ROUND_OUTSIDE",
     "facilityStandardsCard",
     "myInterventions",
+    "roundKey",
     "roundList",
     "roundNumbers",
     "roundReview",
@@ -4131,6 +4132,7 @@
      "wishGoals"
     ],
     "pharmacy_outcomes.js": [
+     "outcomeIsRecord",
      "outcomeLineName",
      "outcomeResult",
      "proposalOutcomes"
@@ -10374,7 +10376,8 @@
      "pharmacyWishes"
     ],
     "pharmacy_outcomes.js": [
-     "proposalOutcomeList"
+     "proposalOutcomeList",
+     "recordOutcomeList"
     ],
     "pharmacy_inquiries.js": [
      "pharmacyInquiries"

@@ -405,7 +405,8 @@ hc.registerModule("pharmacy", {
     placeholder: "薬の名前や中止理由",
     prompt: "空白で区切ると、すべての語を含む記録を探します。期間は最長731日です。訪問日、処方の発行日、課題の登録日、投稿日で絞ります。",
   },
-  outcomeSection: (patientId, current, carryoverIds) => proposalOutcomeList(patientId, current, carryoverIds),
+  outcomeSection: (patientId, current, carryoverIds) => el("div", null, "care-reviews",
+    proposalOutcomeList(patientId, current, carryoverIds), recordOutcomeList(patientId, current, carryoverIds)),
   profileExtras: (patient, current) => {
     const life = pharmacyLife(patient.patient_id, current);
     return life ? [{page: "living", label: "曜日別の分担を見る", node: life}] : [];

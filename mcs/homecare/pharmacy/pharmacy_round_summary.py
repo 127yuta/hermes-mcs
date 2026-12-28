@@ -33,12 +33,10 @@ def _period(params):
     return start, end, cutoff
 
 
-def _mine(db, allowed, actor, period, scope, focus=None):
+def _mine(db, patients, actor, period, focus, record):
+    table = "pharmacy_record_intervention_rounds" if record else "pharmacy_intervention_rounds"
+    anchor = "record_id" if record else "inquiry_id"
     start, end, cutoff = period
-    patients = homecare_links.in_scope_patient_ids(db, allowed)
-    if scope != "all":
-        selected = homecare_scope.scope_patients(db, scope, actor=actor)
-        patients = selected if patients is None else patients & selected
     clause, args = homecare_links.patients_clause(patients, "r.patient_id")
     if focus:
         clause += " AND r.round_id=? AND r.patient_id=?"
@@ -48,13 +46,13 @@ def _mine(db, allowed, actor, period, scope, focus=None):
     result = {}
     for row in db.execute(f"""
         SELECT r.*,p.name,EXISTS (
-            SELECT 1 FROM pharmacy_intervention_rounds a
-            WHERE a.patient_id=r.patient_id AND a.inquiry_id=r.inquiry_id AND a.round_id<r.round_id
+            SELECT 1 FROM {table} a
+            WHERE a.patient_id=r.patient_id AND a.{anchor}=r.{anchor} AND a.round_id<r.round_id
             AND a.effective_on<=? AND a.state IN ('done','partial')
-            AND NOT EXISTS (SELECT 1 FROM pharmacy_intervention_rounds n WHERE n.supersedes=a.round_id AND n.effective_on<=?)
+            AND NOT EXISTS (SELECT 1 FROM {table} n WHERE n.supersedes=a.round_id AND n.effective_on<=?)
             AND EXISTS (SELECT 1 FROM json_each(a.use_ids) u JOIN json_each(r.use_ids) v ON u.value=v.value)
-        ) AS overlapping FROM pharmacy_intervention_rounds r JOIN patients p USING(patient_id)
-        WHERE r.effective_on<=? AND NOT EXISTS (SELECT 1 FROM pharmacy_intervention_rounds n
+        ) AS overlapping FROM {table} r JOIN patients p USING(patient_id)
+        WHERE r.effective_on<=? AND NOT EXISTS (SELECT 1 FROM {table} n
             WHERE n.supersedes=r.round_id AND n.effective_on<=?)
         AND coalesce(nullif(r.implemented_on,''),r.effective_on) BETWEEN ? AND ?
         AND ? IN (SELECT value FROM json_each(r.performers)) {clause}
@@ -63,22 +61,32 @@ def _mine(db, allowed, actor, period, scope, focus=None):
     return result
 
 
-def _events(db, rows, cutoff):
+def _events(db, rows, cutoff, record):
+    if record:
+        table = "pharmacy_record_intervention"
+        anchor = "record"
+        sources = f"records AS ({outcomes._RECORD_ROWS} AND r.record_id IN (SELECT record_id FROM mine))"
+        bound = outcomes._RECORD_BOUND_ROWS
+    else:
+        table = "pharmacy_intervention"
+        anchor = "inquiry"
+        sources = f"proposals AS ({outcomes._PROPOSAL_ROWS} AND i.inquiry_id IN (SELECT inquiry_id FROM mine))"
+        bound = outcomes._BOUND_ROWS
     grouped = defaultdict(list)
     if rows:
         # A later assessment correction cannot suppress the version visible at cutoff.
         # Walk back through intermediate corrections, even when dates were moved backwards.
         for event in db.execute(f"""
-            WITH RECURSIVE mine AS (SELECT * FROM pharmacy_intervention_rounds WHERE round_id IN (SELECT value FROM json_each(?))),
-            proposals AS ({outcomes._PROPOSAL_ROWS} AND i.inquiry_id IN (SELECT inquiry_id FROM mine)),
-            visible AS ({outcomes._BOUND_ROWS} AND substr(o.observed_at,1,10)<=?),
+            WITH RECURSIVE mine AS (SELECT * FROM {table}_rounds WHERE round_id IN (SELECT value FROM json_each(?))),
+            {sources},
+            visible AS ({bound} AND substr(o.observed_at,1,10)<=?),
             replaced(id) AS (
                 SELECT supersedes FROM visible WHERE supersedes IS NOT NULL
                 UNION
-                SELECT o.supersedes FROM replaced r JOIN pharmacy_intervention_outcomes o ON o.outcome_id=r.id
+                SELECT o.supersedes FROM replaced r JOIN {table}_outcomes o ON o.outcome_id=r.id
                 WHERE o.supersedes IS NOT NULL)
-            SELECT m.round_id,x.* FROM mine m JOIN visible x ON x.inquiry_id=m.inquiry_id AND x.patient_id=m.patient_id
-            AND x.inquiry_version=m.inquiry_version WHERE (x.outcome_id IN (SELECT value FROM json_each(m.use_ids))
+            SELECT m.round_id,x.* FROM mine m JOIN visible x ON x.{anchor}_id=m.{anchor}_id AND x.patient_id=m.patient_id
+            AND x.{anchor}_version=m.{anchor}_version WHERE (x.outcome_id IN (SELECT value FROM json_each(m.use_ids))
                 OR (x.kind='assessment' AND x.use_id IN (SELECT value FROM json_each(m.use_ids))
                     AND x.outcome_id NOT IN (SELECT value FROM json_each(m.excluded_assessments))))
             AND x.outcome_id NOT IN replaced ORDER BY x.observed_at,x.outcome_id""", (json.dumps(list(rows)), cutoff)):
@@ -140,11 +148,16 @@ def _page(items, params):
 
 
 def _brief(row):
-    return {k: row[k] for k in ("round_id", "version", "inquiry_id", "inquiry_version", "patient_id", "name", "state",
+    anchor = ("record_id", "record_version") if "record_id" in row else ("inquiry_id", "inquiry_version")
+    return {k: row[k] for k in ("round_id", "version", *anchor, "patient_id", "name", "state",
                                  "purpose", "implemented_on", "next_day", "closed_on", "closure", "category", "due", "after_period")}
 
 
 def _detail(db, ctx, row, events, cutoff):
+    if "record_id" in row:
+        # _RECORD_BOUND_ROWS already checks the confirmed record and its current visit.
+        # Goals and change reasons refer to proposal IDs in a separate namespace.
+        return dict(_brief(row), history=events, goals=[], reasons=[], reason=row["reason"], effective_on=row["effective_on"])
     patient = row["patient_id"]
     source = db.execute("SELECT content,rationale,prescription_id,reflected_prescription_id FROM pharmacy_inquiries "
                         "WHERE patient_id=? AND inquiry_id=? AND version=?",
@@ -194,9 +207,25 @@ def read(db, params, ctx):
                 focus = records.record_id(params["detail"]), records.record_id(params.get("patient"))
             if (focus or records.page_offset(params)) and "revision" not in params:
                 raise Conflict("version_conflict")
-        rows = _mine(db, ctx.allowed, actor, period, params.get("scope", "all"), focus)
-        grouped = _events(db, rows, period[-1])
-        counts, items = _summary(rows, grouped, period)
+        scope = params.get("scope", "all")
+        patients = homecare_links.in_scope_patient_ids(db, ctx.allowed)
+        if scope != "all":
+            selected = homecare_scope.scope_patients(db, scope, actor=actor)
+            patients = selected if patients is None else patients & selected
+        source = params.get("source", "inquiry")
+        if source not in ("inquiry", "record"):
+            raise ValueError("bad_request")
+        # Round and event IDs are local to each source. Merge only classified rows.
+        counts, items = Counter(), []
+        sources = (source,) if focus else ("inquiry", "record")
+        for kind in sources:
+            record = kind == "record"
+            rows = _mine(db, patients, actor, period, focus, record)
+            grouped = _events(db, rows, period[-1], record)
+            totals, batch = _summary(rows, grouped, period)
+            counts.update(totals)
+            items.extend(batch)
+        items.sort(key=lambda r: (r["implemented_on"], r["round_id"]), reverse=True)
         dates = dict(start=period[0], end=period[1], as_of=period[2])
         if anonymous:
             return dict(dates, total=len(items), counts=counts)

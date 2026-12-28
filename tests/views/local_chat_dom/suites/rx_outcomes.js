@@ -70,7 +70,7 @@ async function previsitPlan() {
     await view.ready;
     assert.equal(h.reads.length, 1);
     const panels = view.box.querySelectorAll("details");
-    assert.equal(panels.length, 1);
+    assert.equal(panels.length, 2);
     panels[0].open = true;
     await panels[0].ontoggle();
     assert.equal(h.reads[1][1].carryovers, "7");
@@ -86,12 +86,20 @@ async function previsitPlan() {
     await dated.ready;
     assert.equal(h.reads.length, 3, "opening the visit does not fetch any outcomes");
     assert.match(content(dated.box), /未確認の申し送りはありません/);
-    const [panel] = dated.box.querySelectorAll("details");
+    const [panel, records] = dated.box.querySelectorAll("details");
     panel.open = true;
     await panel.ontoggle();
     assert.deepEqual(h.reads[3], [route, {patient: 1, filter: "all", planned: "previsit", offset: 0}]);
     assert.match(content(panel.querySelector(".rx-headline")), /確認予定日　2026-12-11 ほか1日/);
     assert.doesNotMatch(content(panel.querySelector(".rx-headline")), /2026-12-01/);
+    const anchor = {patient_id: 1, record_id: 14, record_version: 2};
+    h.answers[route] = {items: [{...anchor, visit_date: "2026-12-10", lines: [], history: [
+      {...anchor, kind: "use", result: "used", source_kind: "direct", drug_name: "合成薬", observed_at: "2026-12-10",
+        outcome_id: 1, review_on: "2026-12-16"}]}], count: 1, plans: [], more: false};
+    records.open = true;
+    await records.ontoggle();
+    assert.deepEqual(h.reads[4], [route, {patient: 1, source: "record", filter: "all", planned: "previsit", offset: 0}]);
+    assert.match(content(records), /訪問記録14[\s\S]*未評価[\s\S]*2026-12-16/);
     assert.deepEqual(h.posts, []);
   } finally {host.remove(); h.restore();}
 }
