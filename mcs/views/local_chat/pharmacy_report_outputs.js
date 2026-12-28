@@ -117,7 +117,15 @@ function pharmacyReportOutputs(month, target = null) {
       if (writable !== canWriteNonclinical()) {load(); return false;}
       return writable && Boolean(hc.actor);
     };
-    for (const rows of groups.values()) body.append(reportPrintGroup(rows, canPrint, showDay, setSaving));
+    // A day may include several patients. Stop all of its checks until the range is read again.
+    const denied = (error, reading = true) => {
+      if (!current(turn) || !(reading ? patientReadDenied(error) : reportWriteDenied(error))) return false;
+      generation++;
+      status.textContent = "";
+      body.replaceChildren(readProblem("表示範囲を確認して、報告書の一覧を更新してください。", null, load));
+      return true;
+    };
+    for (const rows of groups.values()) body.append(reportPrintGroup(rows, canPrint, showDay, setSaving, denied));
     if (other.length) body.append(el("h4", "まとめて印刷できない報告"),
       el("p", "下書き・訂正中は確定していないため印刷できません。旧様式は報告ごとに確認してください。", "hc-quiet"),
       outputList(other, line, "", "件", target ? other.findIndex(sameRow) : -1));
@@ -214,7 +222,7 @@ function reportReturn(place, target, id) {
     setScreen("office", {section: "outputs", reportTarget: {...place, ...target, id, current}})};
 }
 
-function reportPrintGroup(rows, canPrint, reload, setSaving) {
+function reportPrintGroup(rows, canPrint, reload, setSaving, denied) {
   const first = rows[0];
   const title = first.recipient + "（事業所 " + first.organization_id +
     (first.contact_id ? "・担当者 " + first.contact_id : "") + "）";
@@ -277,7 +285,7 @@ function reportPrintGroup(rows, canPrint, reload, setSaving) {
         if (review.issues.length) separate.set(row, documentReview.details(row, review));
         else ready.set(row, review);
       } catch (error) {
-        if (!active()) return;
+        if (denied(error) || !active()) return;
         separate.set(row, [el("p", documentReview.failure(error, "点検を読めませんでした。"))]);
       }
     }
@@ -336,11 +344,11 @@ function reportPrintGroup(rows, canPrint, reload, setSaving) {
           if (!active()) return;
           const dialog = document.body.querySelector("dialog[open]");
           if (dialog) dialog.addEventListener("close", () => setTimeout(preview, 0), {once: true});
-          else documentPrintPreview(title, refresh, answer.records, digests);
+          else documentPrintPreview(title, refresh, answer.records, digests, denied);
         };
         preview();
       } catch (error) {
-        if (!active()) return;
+        if (denied(error, false) || !active()) return;
         const row = batch[error.batchIndex - 1];
         if (row && ["version_conflict", "check_required"].includes(error.code)) {
           ready.delete(row);

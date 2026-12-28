@@ -2134,7 +2134,7 @@ async function checkLegacyReportPrint() {
   await withDelivery(async h => {
     const hc = run("hc"), actor = hc.actor;
     const report = {patient_id: 3, report_id: 7, version: 2, record_id: 8, visit_id: 5, status: "confirmed"};
-    const visit = {visit_id: 5, visit_date: "2026-12-15", status: "done", version: 1};
+    const visit = {visit_id: 5, created_at: 123, visit_date: "2026-12-15", status: "done", version: 1};
     const doc = {...report, title: "合成の報告", fields: [["患者", "合成 花子"]], source_version: 3,
       source_changed: false, digest: "a".repeat(64), visit};
     const host = sandbox.reportDetails(report, {}, doc, () => {});
@@ -2169,7 +2169,7 @@ async function checkLegacyReportPrint() {
       assert.match(notices.at(-1), /印刷を中止/);
       assert.doesNotMatch(notices.at(-1), /出力の記録/);
       for (const change of [{digest: ""}, {digest: "b".repeat(64)}, {source_version: 4}, {version: 3},
-        {patient_id: 2}, {visit: {...visit, version: 2}}, {fields: [["患者", "合成の変更"]]}]) {
+        {patient_id: 2}, {visit: {...visit, version: 2}}, {visit: {...visit, created_at: 124}}, {fields: [["患者", "合成の変更"]]}]) {
         const print = await open();
         answer = () => ({document: {...doc, ...change}});
         await print.onclick();
@@ -2371,6 +2371,56 @@ async function checkDocumentProvisions() {
 
 // A provision being typed survives the editor reading the document again after a save of the body: while the read
 // runs, after it, and when the read fails. (The editor shows 「読み込んでいます」 first, so the part is taken out before.)
+async function checkDeliveryRefusesStaleAccess() {
+  for (const point of ["initial", "print", "save", "provide", "read-after-switch"]) {
+    await withDelivery(async h => {
+      const header = {patient: {name: "合成 花子"}, recipient: {organization: "合成 居宅"}};
+      const record = synthetic({status: "correcting", confirmed_version: 1, version: 3, header});
+      const refusal = {status: 403, code: "project_not_allowed"};
+      const rejected = [];
+      h.routes["hc/document"] = () => ({record});
+      let reject = point === "initial", finish;
+      h.routes["hc/document-version"] = async () => {
+        if (reject && point === "read-after-switch") await new Promise(done => {finish = done;});
+        if (reject) throw refusal;
+        return {record: h.version({status: "correcting", header})};
+      };
+      h.write = () => {throw refusal;};
+      const box = run("documentEditor")(12, {patientId: 3, onDenied: issue => rejected.push(issue.code)});
+      document.body.append(box);
+      try {
+        await settle();
+        if (point !== "initial") {
+          assert.match(content(box), /合成 居宅/);
+          reject = point !== "save";
+          if (point === "provide" || point === "save") {
+            const form = box.querySelector(".document-provision-form");
+            named(form, "method").value = "hand";
+            named(form, "note").value = "合成の提供メモ";
+            await form.onsubmit({preventDefault() {}});
+          } else {
+            const pending = button(box, "印刷内容を確認").onclick();
+            if (point === "read-after-switch") {
+              run("hc.actor = 2");
+              finish();
+            }
+            await pending;
+          }
+          await settle();
+        }
+        if (point === "read-after-switch") assert.deepEqual(rejected, []);
+        else {
+          assert.deepEqual(rejected, ["project_not_allowed"], point);
+          assert.doesNotMatch(content(box), /合成 (花子|居宅)|合成の提供メモ/);
+          assert.equal(box.querySelector(".document-delivery"), null);
+        }
+        assert.equal(h.posts.length, point === "save" ? 1 : 0);
+        assert.deepEqual(h.printed, []);
+      } finally {box.remove();}
+    });
+  }
+}
+
 async function checkEditorKeepsProvisionInputAcrossReads() {
   await withDelivery(async h => {
     const recipient = {organization: "合成 居宅", contact: "合成 担当", contact_role: "ケアマネジャー"};
@@ -3737,6 +3787,127 @@ async function checkReportPaperAccessLoss() {
   });
 }
 
+// Cancelling a range change invalidates the request, but the same patient is still on screen.
+async function checkReportPaperDelayedReview() {
+  await withReportMaker(async h => {
+    const api = sandbox.api;
+    let finish;
+    sandbox.api = (path, ...args) => path === "hc/document-review" ? new Promise((resolve, reject) => {
+      finish = (issues, error) => error ? reject(error) : resolve({issues, notices: [], digest: "a".repeat(64)});
+    }) : api(path, ...args);
+    for (const cause of ["source_changed", "version_conflict", "success", "moved"]) {
+      const box = await openLiveReport(h);
+      const sheet = box.querySelector(".live-paper-sheet");
+      assert.match(content(sheet), /合成の経過/);
+      type(box, "observed", "合成の編集中");
+      run("++scopeRequest");
+      if (cause === "moved") run("hc.actor = 2");
+      if (cause === "moved") finish(null, {status: 403});
+      else if (cause === "version_conflict") finish(null, {code: cause});
+      else finish([{kind: cause === "success" ? "amount" : cause, found: "合成の遅い照合結果"}]);
+      await settle();
+      run("hc.actor = 1");
+      assert.doesNotMatch(content(box), /合成の遅い照合結果/);
+      type(box, "observed", "合成の追記");
+      assert.equal(named(box, "observed").value, "合成の追記");
+      if (["source_changed", "version_conflict"].includes(cause)) assert.equal(sheet.querySelector(".care-paper"), null);
+      else assert.match(content(sheet), /合成の追記/);
+      box.remove();
+    }
+    assert.deepEqual(h.posts, []);
+  });
+}
+
+async function checkReportPaperDelayedDenial() {
+  await withReportMaker(async h => {
+    const api = sandbox.api;
+    const refused = [];
+    let reject;
+    const pending = run("documentEditor")(16, {patientId: 3, read: () => new Promise((_, fail) => {reject = fail;}),
+      onDenied: error => refused.push(error.status)});
+    document.body.append(pending);
+    run("++scopeRequest");
+    reject({status: 403});
+    await settle();
+    assert.deepEqual(refused, [403]);
+    assert.equal(button(pending, "もう一度読み込む"), null);
+    pending.remove();
+    const correcting = sandbox.documentPrint({...visitFirstPaper(16), document_id: 16, status: "correcting", confirmed_version: 1},
+      {read: async () => {throw {status: 401};}, onReadError: error => refused.push(error.status)});
+    document.body.append(correcting);
+    await settle();
+    assert.deepEqual(refused, [403, 401], "the confirmed version reader already reported its own failure");
+    correcting.remove();
+    for (const status of ["confirmed", "draft"]) {
+      let deny;
+      sandbox.api = (path, ...args) => path === "hc/document-review" ?
+        new Promise((_, reject) => {deny = reject;}) : api(path, ...args);
+      const box = await openLiveReport(h, {status, confirmed_version: status === "draft" ? 0 : 1});
+      assert.match(content(box), /合成の経過/);
+      run("++scopeRequest");
+      deny({status: 403});
+      await settle();
+      assert.doesNotMatch(content(box), /合成の経過|合成 花子|合成 医師/, status);
+      assert.equal(box.querySelector(".document-form"), null);
+      box.remove();
+    }
+    assert.deepEqual(h.posts, []);
+  });
+}
+
+async function checkReportPaperDelayedConfirmation() {
+  await withReportMaker(async h => {
+    const api = sandbox.api;
+    for (const cause of ["denied", "changed", "same"]) {
+      const box = await openLiveReport(h);
+      let finish;
+      sandbox.api = (path, ...args) => path === "hc/document" ? new Promise((resolve, reject) => {
+        finish = () => cause === "denied" ? reject({status: 401}) : resolve(api(path, ...args));
+      }) : api(path, ...args);
+      const reading = button(box, "確定する").onclick();
+      if (cause === "changed") h.drafts[16].version = 3;
+      run("++scopeRequest");
+      finish();
+      await reading;
+      if (cause === "denied") assert.equal(box.querySelector(".document-form"), null);
+      else {
+        type(box, "observed", "合成の追記");
+        const sheet = box.querySelector(".live-paper-sheet");
+        if (cause === "changed") assert.equal(sheet.querySelector(".care-paper"), null);
+        else assert.match(content(sheet), /合成の追記/);
+      }
+      sandbox.api = api;
+      box.remove();
+    }
+    assert.deepEqual(h.reviews, []);
+    assert.deepEqual(h.posts, []);
+  });
+}
+
+async function checkReportPaperDelayedBundle() {
+  await withReportMaker(async h => {
+    const print = document.createElement("button"), refused = [];
+    document.body.append(print);
+    let deny;
+    const read = async (_, {id}) => {
+      if (id === 15) throw new Error("合成の一時的な読取失敗");
+      return new Promise((_, reject) => {deny = reject;});
+    };
+    const versions = [15, 16].map(document_id => ({document_id, patient_id: 3, confirmed_version: 1}));
+    const answer = await run("documentReview").bundle(versions, read, print,
+      () => assert.fail("a failed review cannot issue a bundle"), error => {
+        if (run("patientReadDenied")(error)) refused.push(error.status);
+      });
+    assert.ok(answer.notice);
+    run("++scopeRequest");
+    deny({status: 403});
+    await settle();
+    assert.deepEqual(refused, [403]);
+    assert.deepEqual(h.posts, []);
+    print.remove();
+  });
+}
+
 async function checkReportPaperScope() {
   await withReportMaker(async h => {
     const hc = run("hc"), page = hc.page, invalidate = sandbox.invalidatePatient, api = sandbox.api;
@@ -3797,6 +3968,26 @@ async function checkVisitReportLivePaper() {
     assert.match(paper(), /合成 医師/);
     assert.doesNotMatch(paper(), /記載対象外|合成 後任|undefined/);
     const key = named(page, "key_message"), select = page.querySelector(".live-paper-heading").querySelector("select");
+    const toggle = page.querySelector(".live-paper-toggle"), sheet = page.querySelector(".live-paper-sheet");
+    let narrow = false;
+    toggle.getClientRects = () => narrow ? [{}] : [];
+    sheet.getClientRects = () => [{}];
+    select.dispatchEvent({type: "focusin", bubbles: true});
+    assert.equal(toggle.getAttribute("aria-expanded"), "true", "the focused recipient stays available on narrowing");
+    select.dispatchEvent({type: "focusout", bubbles: true, relatedTarget: key});
+    assert.equal(toggle.getAttribute("aria-expanded"), "false", "leaving before reflow keeps the collapsed preference");
+    sheet.dispatchEvent({type: "focusin", bubbles: true});
+    narrow = true;
+    sheet.dispatchEvent({type: "focusout", bubbles: true, relatedTarget: toggle});
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+    toggle.click();
+    toggle.focus();
+    narrow = false;
+    toggle.onblur({relatedTarget: null});
+    assert.equal(document.activeElement, sheet, "widening returns focus to the visible preview");
+    key.focus();
+    toggle.onblur({relatedTarget: key});
+    assert.equal(document.activeElement, key, "a deliberate move to the form takes priority");
     const write = value => {key.value = value; key.dispatchEvent({type: "input", bubbles: true});};
     write("合成の先頭 <1>");
     assert.match(paper(), /合成の先頭 <1>/);
@@ -4001,8 +4192,30 @@ async function checkVisitReportPendingSelection() {
   });
 }
 
+async function checkExcludedPrescriptionDenial() {
+  await withReportMaker(async h => {
+    const read = sandbox.api;
+    let refuse;
+    sandbox.api = (path, ...params) => path.endsWith("visit-report-materials")
+      ? new Promise((_, reject) => {refuse = reject;}) : read(path, ...params);
+    const paper = visitFirstPaper(16);
+    const box = await openLiveReport(h, {form: [...paper.form, {...FORM[1], item: "prescription_excluded",
+      type: "lines", label: "載せない処方", max_length: 20}], evidence: {observed: [["pharmacy.visit_record", 70]]}});
+    try {
+      assert.ok(box.querySelector(".care-paper"));
+      run("++scopeRequest");
+      refuse({code: "project_not_allowed"});
+      await settle();
+      assert.equal(box.querySelector(".document-form"), null);
+      assert.doesNotMatch(content(box), /合成 花子|合成の経過/);
+      assert.deepEqual(h.posts, []);
+    } finally {box.remove(); sandbox.api = read;}
+  });
+}
+
 async function checkVisitReportRevokedAccess() {
-  for (const [code, reason] of [["not_qualified", /書けるのは薬剤師だけ/], ["pharmacist_required", /訪問した職員/]]) {
+  for (const [code, reason] of [["not_qualified", /書けるのは薬剤師だけ/], ["pharmacist_required", /訪問した職員/],
+    ["auth_required", /ログイン/]]) {
     await withReportMaker(async h => {
       const denied = [];
       const box = run("visitReportMaker")({patientId: 3, onDenied: error => denied.push(error.code)});
@@ -4553,7 +4766,10 @@ async function checkVisitReportMakerKeepsRecipientChoices() {
     assert.deepEqual(h.posts.at(-1)[1].recipients, [{organization_id: 5, contact_id: 8, relation: "physician"}]);
     doctor.contact_id = 10;
     h.materials.visit.visit_id = 41;
+    run("++scopeRequest"); // Cancelling a range change keeps the form. Read afresh, never submit again.
+    const writes = h.posts.length;
     await button(box, "作成状況を更新する").onclick();
+    assert.equal(h.posts.length, writes);
     await settle();
     assert.match(content(box), /選んだ訪問記録と合いません[\s\S]*合成の主治医だけに伝える文/);
     assert.equal(reportForm(box), null);
@@ -6157,6 +6373,10 @@ module.exports = [
   whenPharmacy(each(checkReportPaperAfterSave)),
   whenPharmacy(each(checkReportPaperBeforeGeneration)),
   whenPharmacy(each(checkReportPaperAccessLoss)),
+  whenPharmacy(each(checkReportPaperDelayedReview)),
+  whenPharmacy(each(checkReportPaperDelayedDenial)),
+  whenPharmacy(each(checkReportPaperDelayedConfirmation)),
+  whenPharmacy(each(checkReportPaperDelayedBundle)),
   whenPharmacy(each(checkReportPaperScope)),
   whenPharmacy(each(checkUnifiedReportEntry)),
   whenPharmacy(each(checkVisitReportPrepChanges)),
@@ -6178,6 +6398,7 @@ module.exports = [
   whenPharmacy(each(checkReportHistoryActorRetry)),
   whenPharmacy(each(checkVisitReportMakerRereadsAndAsksBeforeLeaving)),
   whenPharmacy(each(checkVisitReportExcludedPrescriptionsAreChosen)),
+  whenPharmacy(each(checkExcludedPrescriptionDenial)),
   whenPharmacy(each(checkVisitReportLinkedContextAndRetarget)),
   whenPharmacy(each(checkVisitReportSetWaitsForEditor)),
   whenPharmacy(each(checkVisitReportConfirmationChecksBothEditors)),
@@ -6211,6 +6432,7 @@ module.exports = [
   each(checkDocumentBundlePrint),
   each(checkDocumentProvisions),
   each(checkReadOnlyDocumentDelivery),
+  each(checkDeliveryRefusesStaleAccess),
   each(checkEditorKeepsProvisionInputAcrossReads),
   each(checkProvisionFollowsConfirmation),
   each(checkPendingProvisionRefreshesNewList),

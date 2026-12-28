@@ -177,10 +177,27 @@ function paperWorkspace(contents, tools = null) {
   const heading = el("div", null, "live-paper-heading", el("strong", "書面プレビュー"), state, tools);
   const panel = el("aside", null, "live-paper-panel", heading, viewport);
   const button = el("button", "書面プレビューを開く", "button live-paper-toggle", {type: "button", "aria-expanded": "false"});
-  button.onclick = () => {
-    const expanded = button.getAttribute("aria-expanded") !== "true";
+  function expand(expanded) {
     button.setAttribute("aria-expanded", String(expanded));
     button.textContent = expanded ? "書面プレビューを閉じる" : "書面プレビューを開く";
+  }
+  button.onclick = () => expand(button.getAttribute("aria-expanded") !== "true");
+  // Keep a focused preview open across reflow. Leaving it in the wide layout
+  // before a resize preserves the reader's last choice on narrow screens.
+  let openedForFocus = false;
+  panel.addEventListener("focusin", () => {
+    if (button.getAttribute("aria-expanded") === "true") return;
+    openedForFocus = true;
+    expand(true);
+  });
+  panel.addEventListener("focusout", event => {
+    if (panel.contains(event.relatedTarget)) return;
+    if (openedForFocus && !button.getClientRects().length) expand(false);
+    openedForFocus = false;
+  });
+  // The disclosure button disappears when the paper moves beside the form.
+  button.onblur = event => {
+    if (!event.relatedTarget && !button.getClientRects().length && viewport.getClientRects().length) viewport.focus();
   };
   const entry = el("div", null, "live-paper-input", contents);
   const node = el("div", null, "live-paper", el("div", null, "live-paper-grid", button, panel, entry));

@@ -8,7 +8,7 @@
 // A kind can require a qualification specifically to confirm. Starting or cancelling a correction only needs sign-in.
 // suggestion = {purpose, qualification, label, clear, waiting, choose}: who may ask for candidates, and the words
 // for them where they differ from DOCUMENT_SUGGESTION.
-// inputs[item](entry, value, id, record) may draw an item's own control: it returns {node, input, sync}, where input
+// inputs[item](entry, value, id, record, onReadError) may draw a control: it returns {node, input, sync}, where input
 // holds the item's text exactly as the shared control would (documentControlText), node is what is shown, and
 // sync() redraws node after the editor wrote input.value.
 // documentKinds, DOCUMENT_PROBLEMS and documentProblem live in document_paper.js.
@@ -183,12 +183,6 @@ function documentSuggestionReader(panel, valid) {
   };
 }
 
-// An attempted scope change invalidates work in progress even if the person stays on this page.
-// A new press on the retained form takes a fresh snapshot.
-function documentIntent(patientId, selection = () => null) {
-  const allowed = patientWriteGuard(patientId), request = scopeRequest, view = hc.view, selected = selection();
-  return () => allowed() && request === scopeRequest && view === hc.view && selected === selection();
-}
 function documentMatches(record, {kind, schemaVersion, visitId, period, recipient}) {
   return (kind === undefined || kind === record.kind) && (schemaVersion === undefined || schemaVersion === record.schema_version) &&
     (visitId === undefined || visitId === record.visit_id) && (period === undefined || JSON.stringify(period) === JSON.stringify(record.period)) &&
@@ -252,7 +246,7 @@ function documentEditor(documentId, {patientId, read = (params, options) => api(
       if (!belongs(record)) throw new Error("表示を始めた後に文書の対象が変わりました。");
     } catch (error) {
       if (current()) {
-        if (inScope() && denied(error, true)) return;
+        if (inScope.sameScreen() && denied(error, true)) return;
         const retry = () => load({focus, suggestion: stillAllowed?.() ? suggestion : null, reconcile: reconcile && inScope()});
         box.replaceChildren(readProblem("文書を読み込めませんでした。", error, retry), ...(kept ? [kept] : []));
       }
@@ -375,6 +369,18 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
   const problems = formProblems(form, jump);
   form.append(problems.summary);
   const editors = new Map(), sources = new Map(), outputs = new Map();
+  const live = {record, saving: false, operating: false, unmade: unmade && unmadeText};
+  // A provision form can outlive this revision. A denied read still belongs to the enclosing document,
+  // but a stale version retires only its own preview, leaving the operator's input intact.
+  const onReadError = (error, reading = true) => {
+    if (denied(error, reading)) return true;
+    if (!form.isConnected || !here()) return false;
+    if ([404, 409].includes(error?.status) || ["version_conflict", "outcome_unknown", "not_found", "document_not_editable",
+      "source_changed", "evidence_corrected", "evidence_missing", "selection_changed", "adaptation_changed", "visit_changed",
+      "link_changed", "unlinked_recipient", "invalid_binding", "item_not_allowed"].includes(error?.code)) live.preview?.retire();
+    return false;
+  };
+  live.onError = error => onReadError(error, false);
   const materials = documentMaterials(record, sources, editable);
   let group = null, grid = null;
   for (const entry of record.form) {
@@ -393,7 +399,7 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
     const writer = documentMayWrite(entry);
     const pending = unmade && entry.method === "rule" && documentBlank(value);
     if (editable && entry.method !== "rule" && writer) {
-      const own = documentKinds[record.kind]?.inputs?.[entry.item]?.(entry, value, id, record);
+      const own = documentKinds[record.kind]?.inputs?.[entry.item]?.(entry, value, id, record, onReadError);
       const input = own?.input || documentControl(entry, value, id);
       input.setAttribute("aria-labelledby", `${id}-label`);
       if (own) wrap.append(el("span", label, "", {id: `${id}-label`}), own.node);
@@ -414,21 +420,11 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
     grid.append(wrap);
   }
   const layout = el("div", null, "document-layout", materials, form);
-  const live = {record, saving: false, operating: false, unmade: unmade && unmadeText};
-  // Preserve typed values after a conflict. Only a fresh read or an accepted comparison creates a new paper.
-  live.onError = (error, reading = false) => {
-    if (!form.isConnected || !here()) return false;
-    if (denied(error, reading)) return true;
-    if ([404, 409].includes(error?.status) || ["version_conflict", "outcome_unknown", "not_found", "document_not_editable",
-      "evidence_corrected", "evidence_missing", "selection_changed", "adaptation_changed", "visit_changed",
-      "link_changed", "unlinked_recipient", "invalid_binding", "item_not_allowed"].includes(error?.code)) live.preview?.retire();
-    return false;
-  };
   const readFresh = async () => {
     const active = intent();
     try {return await read();}
     catch (error) {
-      if (active()) live.onError(error, true);
+      if (form.isConnected && active.sameScreen()) onReadError(error);
       throw error;
     }
   };
@@ -453,9 +449,7 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
     form, record, key => editors.get(key)?.input,
     () => revisionHere() && !live.saving && !live.operating && !save?.disabled
   ) || null : null;
-  if (draft && record.generated) nodes.push(documentReview.draft(record, revisionHere, removals, {
-    intent, onError: error => live.onError(error, true), onSourceChanged: () => live.preview?.retire()
-  }));
+  if (draft && record.generated) nodes.push(documentReview.draft(record, revisionHere, removals, {intent, onReadError}));
   nodes.push(jump, layout);
 
   // What the operations and the save share: the latest record either has seen, and which of them is running.
@@ -497,9 +491,9 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
   nodes.push(action.box);
   // A document confirmed at least once can be printed and handed over, also while its next version is being written.
   if (record.confirmed_version > 0 && ["confirmed", "correcting"].includes(record.status)) {
-    nodes.push(documentDelivery(record, {kept, onChanged}));
+    nodes.push(documentDelivery(record, {kept, onChanged, onReadError}));
     const history = documentKinds[record.kind]?.history;
-    if (history) nodes.push(history(record, onChanged, intent));
+    if (history) nodes.push(history(record, onChanged, intent, onReadError));
   } else if (kept) nodes.push(kept);
   return {nodes, heading, save, retireReview, retirePaper: preview?.retire};
 }
@@ -1148,11 +1142,10 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
     if (waiting) return {notice: waiting};
     const active = intent();
     const {record: fresh} = await readFresh();
-    if (!active()) return {notice: WRITE_GUARD_MOVED};
-    const changed = blocked();
-    if (changed) return {notice: changed};
+    if (!active.sameScreen()) return {notice: WRITE_GUARD_MOVED};
+    const changed = active() ? blocked() : WRITE_GUARD_MOVED;
     // Source rows may change without a save to this document or a change to its content digest.
-    if (belongs(fresh)) {
+    if (!changed && belongs(fresh)) {
       const check = documentEvidenceCheck(fresh);
       for (const source of sources.values()) source.invalidate?.(check);
     }
@@ -1161,11 +1154,14 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
     if (replaced || JSON.stringify(fresh.changed) !== JSON.stringify(live.record.changed) ||
         JSON.stringify(fresh.problems || []) !== JSON.stringify(live.record.problems || []) ||
         (recovery && !recovery.matches(fresh))) {
+      live.preview?.retire();
+      if (changed) return {notice: changed};
       retireReview(replaced);
       const problem = !replaced && ["link_changed", "unlinked_recipient"].find(code => fresh.problems?.includes(code));
       if (problem) return {notice: DOCUMENT_PROBLEMS[problem], stale: true};
       return {notice: "表示の後に文書が変わりました。表示を更新してから確定してください。", stale: true};
     }
+    if (changed) return {notice: changed};
     if (fresh.missing?.length) {
       if (recovery?.applies(fresh.missing)) {
         afterHold = recovery.focus;

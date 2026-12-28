@@ -94,6 +94,14 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
   const pendingConfirmations = new Map();
   let shown = null, selection = 0, choosing = false;
   const valid = () => box.isConnected && hc.patient === patientId && scopeAllowsPatient(patientId);
+  const denied = (error, reading = true) => {
+    if (!valid() || !(reading ? patientReadDenied(error) : patientScopeDenied(error))) return false;
+    reads.cancel();
+    if (workspace?.denied) workspace.denied(error);
+    else if (hc.page?.contains(box)) invalidatePatient();
+    else box.replaceChildren(readProblem("表示範囲を確認し、一覧から患者を選び直してください。"));
+    return true;
+  };
   const toggle = id => list.querySelector(`button[data-document="${id}"]`);
   function open(item, button, origin = null) {
     const documentId = item.document_id;
@@ -132,7 +140,7 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
         };
         links.push(returnToList);
       }
-      detail.replaceChildren(...links, documentEditor(documentId, {patientId, onChanged: moved, onDenied: workspace?.denied,
+      detail.replaceChildren(...links, documentEditor(documentId, {patientId, onChanged: moved, onDenied: denied,
         selection: () => selection, ...documentTarget(item)}));
       if (button) focusRegisterSection(box, detail);
     }, {current: () => intent === selection && valid() && allowed() &&
@@ -189,13 +197,7 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
     } catch (error) {
       if (!current()) return;
       status.textContent = "";
-      if (scope() && patientReadDenied(error)) {
-        reads.cancel();
-        if (workspace?.denied) return workspace.denied(error);
-        if (hc.page?.contains(box)) return invalidatePatient();
-        box.replaceChildren(readProblem("表示範囲を確認し、一覧から患者を選び直してください。"));
-        return;
-      }
+      if (scope() && denied(error)) return;
       bundle.replaceChildren();
       // A failed refresh must not unmount a provision form or its leave guard. A new operator
       // may retry, but neither the old response nor its error details belong to that operator.
@@ -209,7 +211,7 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
     // Two or more confirmed documents print together, one output record each (up to 30, the route's limit).
     const printable = rows.filter(item => item.confirmed_version > 0 && item.status === "confirmed");
     bundle.replaceChildren(...(canWriteNonclinical() && printable.length >= 2 && printable.length <= 30 && !printable.every(covered) ?
-      [documentBundlePrint(printable, {load: () => refresh()})] : []));
+      [documentBundlePrint(printable, {load: () => refresh(), onReadError: denied})] : []));
     // The reader may have returned to a different row while a save was refreshing this list.
     const selected = list.contains(document.activeElement) && document.activeElement.closest(".document-row")?.dataset.documentId;
     const entries = rows.map(item => row(item, organizations));

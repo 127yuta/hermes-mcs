@@ -1441,11 +1441,11 @@ async function checkElementAttributes() {
       await button(sandbox.reportDetails(draft, reportData, legacy, () => {}), "報告を確定する").onclick();
       assert.equal(Object.hasOwn(attempts[2][1], "expected_digest"), false);
       assert.equal(Object.hasOwn(attempts[2][1], "expected_visit_version"), false);
-      const live = {visit_id: 31, version: 4, visit_date: "2026-11-14", status: "done", start_time: "23:30",
+      const live = {visit_id: 31, created_at: 123, version: 4, visit_date: "2026-11-14", status: "done", start_time: "23:30",
         actual_start_time: "23:40", actual_end_time: "00:20", actual_end_next_day: 1};
       const reviewed = {...reportDoc(draft, reportName), visit: live};
       const listed = {...draft, visit_id: live.visit_id, visit_created_at: 123};
-      sandbox.api = async () => ({document: {...reviewed, visit: {...live, created_at: 123}}});
+      sandbox.api = async () => ({document: reviewed});
       assert.equal((await sandbox.readReportDocument(listed)).visit.visit_id, live.visit_id);
       for (const changed of [{visit_id: 32}, {visit_created_at: 124}]) {
         await assert.rejects(() => sandbox.readReportDocument({...listed, ...changed}), {code: "version_conflict"});
@@ -1453,7 +1453,7 @@ async function checkElementAttributes() {
       const invalid = {...reviewed, visit: {...live, version: 0}};
       sandbox.api = async () => ({document: invalid});
       await assert.rejects(() => sandbox.readReportDocument(draft), /対象の報告/);
-      const stopped = {visit_id: 31, version: 5, visit_date: "2026-11-14", status: "cancelled", start_time: "23:30"};
+      const stopped = {visit_id: 31, created_at: 123, version: 5, visit_date: "2026-11-14", status: "cancelled", start_time: "23:30"};
       let visit = live;
       sandbox.api = async () => ({document: {...reviewed, visit}});
       const priorReloads = reloads;
@@ -1474,6 +1474,7 @@ async function checkElementAttributes() {
       assert.equal(reloads, priorReloads, "only this report reloads after a change to its visit");
       await button(currentEntry, "報告を確定する").onclick();
       assert.equal(attempts.at(-1)[1].expected_visit_version, 5);
+      assert.equal(attempts.at(-1)[1].expected_visit_created_at, 123);
       assert.equal(attempts.at(-1)[1].expected_digest, reviewed.digest);
       assert.match(reviews.at(-1).fields.find(([key]) => key === "現在の訪問")[1], /中止.*第5版/);
       sandbox.hcPost = originalPost;

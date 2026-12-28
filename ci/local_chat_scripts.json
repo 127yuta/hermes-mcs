@@ -252,6 +252,7 @@
     "dayLabel",
     "dayOf",
     "defaultPatientTab",
+    "documentIntent",
     "downloadBlob",
     "emptyRow",
     "endedPatientVisits",
@@ -332,6 +333,7 @@
     "scopeChoices",
     "scopeLabel",
     "scopeLeavePending",
+    "scopeRequest",
     "scopedRows",
     "setMode",
     "setScreen",
@@ -2976,6 +2978,7 @@
      "pickList",
      "recordActions",
      "scopeChoices",
+     "scopeRequest",
      "scopedRows",
      "setScreen",
      "showNotice",
@@ -3025,8 +3028,7 @@
      "residentNamer"
     ],
     "homecare.js": [
-     "facilityOptionsRevision",
-     "scopeRequest"
+     "facilityOptionsRevision"
     ]
    },
    "needs_at_load": {
@@ -4935,7 +4937,6 @@
     "sameAssignments",
     "scopeLeaveReviews",
     "scopeNote",
-    "scopeRequest",
     "screenListKind",
     "screenRequest",
     "showDirectory",
@@ -5063,6 +5064,7 @@
      "scopeAllowsPatient",
      "scopeAllowsProject",
      "scopeChoices",
+     "scopeRequest",
      "scopedRows",
      "setScreen",
      "sharedBoardRead",
@@ -5793,7 +5795,6 @@
     "documentHasEdits",
     "documentInputIssue",
     "documentInputValue",
-    "documentIntent",
     "documentLivePaper",
     "documentMatches",
     "documentMaterials",
@@ -5825,6 +5826,7 @@
      "HC_ERRORS",
      "WRITE_GUARD_MOVED",
      "canDraftClinical",
+     "documentIntent",
      "focusOperator",
      "hc",
      "hcPost",
@@ -5858,9 +5860,6 @@
     ],
     "state_actions.js": [
      "canChange"
-    ],
-    "homecare.js": [
-     "scopeRequest"
     ],
     "patient_register.js": [
      "confirmPatientDifferences",
@@ -5909,6 +5908,7 @@
      "WRITE_GUARD_MOVED",
      "careScopeGuard",
      "dayLabel",
+     "documentIntent",
      "hc"
     ],
     "app_runtime.js": [
@@ -5934,6 +5934,7 @@
     "documentBundlePrint",
     "documentDelivery",
     "documentDeliveryProblem",
+    "documentDeliveryReader",
     "documentEarlierVersion",
     "documentEarlierVersions",
     "documentFacts",
@@ -6022,6 +6023,7 @@
      "canDraftClinical",
      "careRangeGuard",
      "careScopeGuard",
+     "documentIntent",
      "hc",
      "invalidatePatient",
      "patientReadDenied",
@@ -6052,7 +6054,6 @@
     "document_editor.js": [
      "EDITABLE_DOCUMENT",
      "documentEditor",
-     "documentIntent",
      "documentTarget",
      "refreshDocumentConfirmation"
     ],
@@ -6115,6 +6116,7 @@
     "pharmacyReadPanel",
     "pharmacyReferenceDenied",
     "pharmacyRxLabel",
+    "reportWriteDenied",
     "rxPatient",
     "rxSourceName"
    ],
@@ -8075,6 +8077,7 @@
      "VISIT_STATUS",
      "WRITE_GUARD_MOVED",
      "careScopeGuard",
+     "documentIntent",
      "hc",
      "invalidatePatient",
      "patientScopeDenied",
@@ -8093,7 +8096,6 @@
     ],
     "document_editor.js": [
      "documentEditor",
-     "documentIntent",
      "documentTarget"
     ],
     "pharmacy_parts.js": [
@@ -9543,7 +9545,9 @@
      "hc",
      "hcPost",
      "monthDates",
+     "patientReadDenied",
      "scopeAllowsPatient",
+     "scopeRequest",
      "setScreen",
      "siteToday"
     ],
@@ -9561,9 +9565,6 @@
     "monthly_outputs.js": [
      "outputList"
     ],
-    "homecare.js": [
-     "scopeRequest"
-    ],
     "document_review.js": [
      "documentReview"
     ],
@@ -9575,6 +9576,9 @@
      "documentPrintPreview",
      "documentPrinted",
      "outputBody"
+    ],
+    "pharmacy_parts.js": [
+     "reportWriteDenied"
     ],
     "search_all.js": [
      "openRegisterSearchHit"
@@ -9802,6 +9806,7 @@
      "canDraftClinical",
      "careRangeGuard",
      "dayOf",
+     "documentIntent",
      "hc",
      "hcPost",
      "kindLabel",
@@ -9812,6 +9817,7 @@
      "sameReader",
      "scopeAllowsPatient",
      "scopeAllowsProject",
+     "scopeRequest",
      "setScreen",
      "shiftDay",
      "showHcPatient",
@@ -9841,9 +9847,6 @@
     "staff.js": [
      "staffRef"
     ],
-    "homecare.js": [
-     "scopeRequest"
-    ],
     "patient_sheet.js": [
      "mcsRoomNotices",
      "sheetBrief"
@@ -9862,7 +9865,6 @@
      "documentControlText",
      "documentEditor",
      "documentEvidenceCheck",
-     "documentIntent",
      "documentMatches"
     ],
     "document_review.js": [
@@ -9872,6 +9874,7 @@
      "isDayValue",
      "pharmacyEvidence",
      "pharmacyReferenceDenied",
+     "reportWriteDenied",
      "rxPatient"
     ],
     "pharmacy_flow.js": [
@@ -9932,6 +9935,7 @@
      "focusOperator",
      "hc",
      "hcPost",
+     "invalidatePatient",
      "longDay",
      "patientWriteGuard",
      "scopeAllowsPatient",
@@ -9947,6 +9951,7 @@
     "record_forms.js": [
      "canConfirmClinical",
      "canWriteNonclinical",
+     "editingControls",
      "editorCanContinue",
      "formProblems",
      "guardForm",
@@ -9978,7 +9983,8 @@
      "documentBundlePrint"
     ],
     "pharmacy_parts.js": [
-     "pharmacyReferenceDenied"
+     "pharmacyReferenceDenied",
+     "reportWriteDenied"
     ],
     "pharmacy_editor.js": [
      "rxProfession"
@@ -10101,6 +10107,8 @@
    "provides": [
     "fixedReportFields",
     "fixedReportPreview",
+    "fixedReportStale",
+    "fixedReportWrite",
     "pharmacyReports",
     "provisionForm",
     "readReportDocument",
@@ -10135,6 +10143,7 @@
      "canDraftClinical",
      "careRangeGuard",
      "careScopeGuard",
+     "documentIntent",
      "focusOperator",
      "hc",
      "hcPost",
@@ -10184,8 +10193,7 @@
      "paperWorkspace"
     ],
     "document_editor.js": [
-     "EDITABLE_DOCUMENT",
-     "documentIntent"
+     "EDITABLE_DOCUMENT"
     ],
     "patient_documents.js": [
      "documentOpener",
@@ -10196,6 +10204,7 @@
      "pharmacyFollowupSaved",
      "pharmacyPart",
      "pharmacyReferenceDenied",
+     "reportWriteDenied",
      "rxPatient"
     ],
     "pharmacy_flow.js": [
@@ -10750,6 +10759,7 @@
      "scopeAllowsPatient",
      "scopeAllowsProject",
      "scopeLabel",
+     "scopeRequest",
      "setScreen"
     ],
     "app_runtime.js": [
@@ -10785,8 +10795,7 @@
      "officeChoices"
     ],
     "homecare.js": [
-     "registerRecordKey",
-     "scopeRequest"
+     "registerRecordKey"
     ],
     "patient_register.js": [
      "focusRegisterSection"

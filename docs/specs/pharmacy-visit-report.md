@@ -143,6 +143,7 @@
 - `pharmacy/visit-report.prepare` は `record_id`、`expected_record_version`、`expected_visit_version`、`recipients`、`seen_old_reports` と任意の文字列 `key_message` を受け、`prepare` の結果を `record` に入れて返す。書込みの段階は `clinical_draft`。応答を受け取れなければ同じ内容を再送できる。画面では自動で再送せず、先に「作成状況を更新する」で宛先ごとの結果を確かめる。
 - 下書きを開く取引の中で設定を確かめる。無効なら新様式の作成は `report_form_disabled`、有効なら旧様式の `pharmacy/report.draft` は `report_form_replaced` で拒む。生成は取引を終えてから行う。
 - どちらの様式でも、画面は記録と訪問の版に加え、選んだ訪問の作成時刻を数値で `expected_visit_created_at` に渡す。時刻の不一致や不正な値（`null` を含む）は `version_conflict` で拒む。旧版の画面が項目自体を送らないときは、従来の版の照合を行う。新様式では、宛先ごとの生成中と結果を返す前にも訪問を照合する。
+- 従来の様式で報告書を確定するとき（`report.confirm`）と、提供を記録するとき（`report.provided`）は、画面で確認した訪問の版と作成時刻を `expected_visit_version` と `expected_visit_created_at` に渡す。訪問番号と版が同じでも、作成時刻が異なる訪問には書き込まない。
 
 ### 材料の読取り `materials(db, registry, record_id, *, allowed=None, today=None, preview_actor=None)`
 

@@ -36,20 +36,41 @@ function documentDeliveryProblem(error) {
   return documentReview.failure(error, documentProblem(error));
 }
 
-function documentPrintPreview(title, trigger, versions, checks) {
+// Watch each read, including a late refusal after a sibling in Promise.all failed first.
+// The owner may have kept a provision form across refreshes. Do not tie the check to an old list node.
+function documentDeliveryReader(read, onReadError) {
+  if (!onReadError) return read;
+  return async (...args) => {
+    const current = careScopeGuard(), {view, patient} = hc;
+    try {return await read(...args);}
+    catch (error) {
+      if (current() && hc.view === view && hc.patient === patient) onReadError(error);
+      throw error;
+    }
+  };
+}
+
+function documentPrintPreview(title, trigger, versions, checks, onReadError) {
   const current = careScopeGuard(), {view, patient} = hc, level = hc.meta?.write_level;
   const valid = () => current() && hc.view === view && hc.patient === patient && trigger.isConnected &&
     canWriteNonclinical() && hc.meta?.write_level === level && !!hc.actor && versions.every(v => scopeAllowsPatient(v.patient_id));
   const sheet = showPrintPreview(title, trigger, ...versions.map(v => documentPaper(v)));
-  sheet?.requirePrintCheck?.(async () => valid() && await documentReview.stillCurrent(versions, checks) && valid());
+  const verify = documentDeliveryReader(documentReview.stillCurrent, onReadError);
+  sheet?.requirePrintCheck?.(async () => {
+    if (!valid()) return false;
+    const matches = await verify(versions, checks);
+    if (!matches && valid()) onReadError?.({code: "source_changed"});
+    return matches && valid();
+  });
   return sheet;
 }
 
 // 「印刷内容を確認」: reads the latest confirmed version, shows all of it, records the output and opens the paper of
 // exactly the version recorded. A version that changed in between is not printed.
-function documentPrint(record, {closed, read = params => api("hc/document-version", params)} = {}) {
+function documentPrint(record, {closed, read = params => api("hc/document-version", params), onReadError} = {}) {
+  const fetchVersion = documentDeliveryReader(read, onReadError);
   const readVersion = async () => {
-    const {record: version} = await read({id: record.document_id});
+    const {record: version} = await fetchVersion({id: record.document_id});
     return documentVersionOf(record, version) && version.current === true ? version : null;
   };
   const action = recordActions("文書の出力", async () => {
@@ -59,18 +80,19 @@ function documentPrint(record, {closed, read = params => api("hc/document-versio
     print.focus();
   });
   const print = el("button", "印刷内容を確認", "button", {type: "button"});
-  const {prepare, refresh} = documentReview.single(record, action, print, readVersion);
+  const {prepare, refresh} = documentReview.single(record, action, print, readVersion, onReadError);
   print.onclick = () => action.submit(async () => {
     const version = await readVersion();
     if (!version) return {notice: DOCUMENT_CHANGED, stale: true};
     return prepare(version, check => ({op: "document.output", body: documentOutputRequest("document.output", outputBody(version)),
+      onDenied: error => onReadError?.(error, false),
       review: {title: "この内容を印刷しますか", fields: documentFacts(version), controls: [documentPaper(version)],
         description: DOCUMENT_PRINT_NOTE, accept: "記録して印刷画面へ"},
       progress: "出力を記録しています…", failure: documentDeliveryProblem, isStale: documentOutputStale,
       staleNotice: "出力の記録と確定版を確認するため、画面を更新してください。",
       verify: ({record: printed}) => documentPrinted(version, printed),
       onResult: ({record: printed}) => {
-        const sheet = documentPrintPreview(documentPaperTitle(printed), print, [printed], [check]);
+        const sheet = documentPrintPreview(documentPaperTitle(printed), print, [printed], [check], onReadError);
         if (closed) sheet?.addEventListener?.("close", () => closed());
       }}));
   }, {guard: patientWriteGuard(record.patient_id)});
@@ -80,11 +102,12 @@ function documentPrint(record, {closed, read = params => api("hc/document-versio
 
 // Several confirmed documents of one patient on one paper run: one output record each, all or none.
 // `closed` runs once the paper is closed and the focus is back on the button, so a stage beside it can follow.
-function documentBundlePrint(rows, {load, read = api, closed = null}) {
+function documentBundlePrint(rows, {load, read = api, closed = null, onReadError}) {
+  const fetchVersion = documentDeliveryReader(read, onReadError);
   const action = recordActions("文書のまとめての出力", load);
   const print = el("button", `確定した${rows.length}件をまとめて印刷`, "button", {type: "button"});
   print.onclick = () => action.submit(async () => {
-    const candidates = await Promise.all(rows.map(row => read("hc/document-version", {id: row.document_id})
+    const candidates = await Promise.all(rows.map(row => fetchVersion("hc/document-version", {id: row.document_id})
       .then(answer => answer?.record)));
     if (candidates.some((version, index) => !documentVersionOf(rows[index], version) || version.current !== true ||
         version.status !== "confirmed" || version.confirmed_version !== rows[index].confirmed_version ||
@@ -93,6 +116,7 @@ function documentBundlePrint(rows, {load, read = api, closed = null}) {
       const patient = versions[0].header?.patient?.name || `患者ID ${versions[0].patient_id}`;
       const documents = versions.map((v, index) => ({...outputBody(v), expected_check: checks[index]}));
       return {op: "document.output-bundle", body: documentOutputRequest("document.output-bundle", {documents}),
+        onDenied: error => onReadError?.(error, false),
         review: {title: `${versions.length}件をまとめて印刷しますか`, fields: [["患者", patient], ...versions.map(version => [
           documentPaperTitle(version), [documentRecipientText(version.header?.recipient), `確定 第${version.confirmed_version}版`,
             `文書 ${version.document_id}`].filter(Boolean).join(" ・ ")])],
@@ -102,10 +126,10 @@ function documentBundlePrint(rows, {load, read = api, closed = null}) {
         verify: ({records}) => Array.isArray(records) && records.length === versions.length &&
           records.every((printed, index) => documentPrinted(versions[index], printed)),
         onResult: ({records}) => {
-          const sheet = documentPrintPreview(`文書 ${records.length}件`, print, records, checks);
+          const sheet = documentPrintPreview(`文書 ${records.length}件`, print, records, checks, onReadError);
           if (closed) sheet?.addEventListener?.("close", closed);
         }};
-    });
+    }, onReadError);
   }, {guard: patientWriteGuard(rows[0].patient_id)});
   action.controls.append(print);
   return action.box;
@@ -115,7 +139,8 @@ function documentBundlePrint(rows, {load, read = api, closed = null}) {
 // Method names and the note limit come with the list, so the screen keeps no table of its own. The form records
 // against the latest confirmed version (api/hc/document-version): its heading, not the draft being corrected, names
 // the recipient that was handed the paper. The form is made once and keeps its input while the list reads again.
-function documentProvisions(record, {read = api, kept = null, onChanged} = {}) {
+function documentProvisions(record, {read = api, kept = null, onChanged, onReadError} = {}) {
+  const request = documentDeliveryReader(read, onReadError);
   const writable = canWriteNonclinical();
   const list = el("div", null, "document-provision-items", {tabIndex: -1});
   const holder = el("div");
@@ -129,7 +154,7 @@ function documentProvisions(record, {read = api, kept = null, onChanged} = {}) {
     holder.append(form);
   }
   const readVersion = async () => {
-    const {record: version} = await read("hc/document-version", {id: record.document_id});
+    const {record: version} = await request("hc/document-version", {id: record.document_id});
     if (!documentVersionOf(record, version) || version.current !== true) throw new Error("確定版を照合できませんでした。");
     return version;
   };
@@ -139,7 +164,7 @@ function documentProvisions(record, {read = api, kept = null, onChanged} = {}) {
     if (!form) list.replaceChildren(el("p", "提供の記録を読み込んでいます…", "hc-quiet", {role: "status"}));
     let data, version;
     try {
-      [data, version] = await Promise.all([read("hc/document-provisions", {id: record.document_id}),
+      [data, version] = await Promise.all([request("hc/document-provisions", {id: record.document_id}),
         writable ? readVersion().catch(() => null) : null]);
       if (!current()) return;
       if (!Array.isArray(data?.provisions) || !data.methods || typeof data.methods !== "object" ||
@@ -153,7 +178,7 @@ function documentProvisions(record, {read = api, kept = null, onChanged} = {}) {
     const rows = data.provisions.map(row => documentProvisionRow(row, data, box, () => {
       onChanged?.();
       return refresh({focus: true});
-    }, record.patient_id));
+    }, record.patient_id, onReadError));
     list.replaceChildren(rows.length ? el("ul", null, "document-provision-list", rows) : el("p", "提供の記録はまだありません。", "hc-quiet"));
     if (!writable) return;
     if (!version) {
@@ -162,7 +187,7 @@ function documentProvisions(record, {read = api, kept = null, onChanged} = {}) {
       form = null;
       holder.replaceChildren(el("p", "宛先の無い文書は、提供の記録を残せません。", "hc-quiet"));
     } else if (!form) {
-      form = documentProvisionForm(record, version, data, {readVersion, onChanged});
+      form = documentProvisionForm(record, version, data, {readVersion, onChanged, onReadError});
       form.refresh = refresh;
       holder.replaceChildren(form);
     } else form.retarget(version);
@@ -172,7 +197,7 @@ function documentProvisions(record, {read = api, kept = null, onChanged} = {}) {
   refresh();
   return box;
 }
-function documentProvisionRow(row, data, owner, refresh, patientId) {
+function documentProvisionRow(row, data, owner, refresh, patientId, onReadError) {
   const method = data.methods[row.method] || row.method;
   // The recipient is the one in the heading of the version handed over, as it was confirmed.
   const recipient = row.recipient ? `宛先　${documentRecipientText(row.recipient)}` :
@@ -194,6 +219,7 @@ function documentProvisionRow(row, data, owner, refresh, patientId) {
         return;
       }
       return task.submit({op: "document.provision-reverse", body: {id: row.provision_id},
+        onDenied: error => onReadError?.(error, false),
         review: {title: "この提供の記録を打ち消しますか", fields: [["渡した日", longDay(row.provided_on)], ["方法", method],
           ["版", `確定 第${row.confirmed_version}版`], ["記録番号", String(row.provision_id)]],
         description: "元の記録を残して、打ち消しの記録を足します。", accept: "記録を打ち消す"},
@@ -206,7 +232,7 @@ function documentProvisionRow(row, data, owner, refresh, patientId) {
 }
 const DOCUMENT_VERSION_MOVED = "文書の確定版が変わりました。表示した版と宛先を確かめてから、もう一度「記録内容を確認」を押してください。" +
   "入力はそのまま残しています。";
-function documentProvisionForm(record, version, data, {readVersion, onChanged}) {
+function documentProvisionForm(record, version, data, {readVersion, onChanged, onReadError}) {
   const root = el("details", null, "document-provision-sheet", el("summary", "提供したことを記録"));
   const form = el("form", null, "document-provision-form", {noValidate: true});
   const issues = formProblems(form);
@@ -276,6 +302,7 @@ function documentProvisionForm(record, version, data, {readVersion, onChanged}) 
       if (retarget(await readVersion())) return {notice: "提供の記録はまだ保存していません。"};
       const sent = target;
       return {op: "document.provided",
+        onDenied: error => onReadError?.(error, false),
         body: {id: record.document_id, confirmed_version: sent.confirmed_version, expected_version: sent.version, values},
         review: {title: !notice.hidden ? `新しい確定 第${sent.confirmed_version}版の提供として記録しますか` : "提供したことを記録しますか",
           fields: [...documentFacts(sent), ["方法", data.methods[values.method]],
@@ -350,12 +377,13 @@ function documentEarlierVersion(record, item, read) {
 
 // What a confirmed document offers below the editor: printing its latest confirmed version, the provisions, and the
 // earlier versions to read once there is more than one.
-function documentDelivery(record, {kept, onChanged} = {}) {
+function documentDelivery(record, {kept, onChanged, onReadError} = {}) {
   const writable = canWriteNonclinical();
   const label = writable ? "出力と提供" : "確定版と提供の記録";
-  const current = writable ? documentPrint(record, {closed: onChanged}) :
-    record.confirmed && documentEarlierVersion(record, record.confirmed, api);
+  const read = documentDeliveryReader(api, onReadError);
+  const current = writable ? documentPrint(record, {closed: onChanged, onReadError}) :
+    record.confirmed && documentEarlierVersion(record, record.confirmed, read);
   return el("section", null, "document-delivery", {"aria-label": label}, el("h4", label),
-    current, documentProvisions(record, {kept, onChanged}),
-    ...(record.confirmed_version > 1 ? [documentEarlierVersions(record)] : []));
+    current, documentProvisions(record, {kept, onChanged, onReadError}),
+    ...(record.confirmed_version > 1 ? [documentEarlierVersions(record, {read})] : []));
 }

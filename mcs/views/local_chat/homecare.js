@@ -1628,7 +1628,7 @@ hcNav.renderNavBadges = function(key = null) {
   }
 };
 
-let scopeRequest = 0, facilityOptionsRevision = 0;
+let facilityOptionsRevision = 0;
 function scopeNote(text = "", quiet = false) {
   const note = $("scope-outside");
   note.textContent = text;

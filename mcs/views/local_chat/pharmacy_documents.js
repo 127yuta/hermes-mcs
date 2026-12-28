@@ -15,7 +15,7 @@ const visitReportOpenVisit = (row, record) => openReportVisit(record.patient_id,
 // 「載せない処方」: the rule's prescriptions for this visit as check boxes, read from the making materials of the cited
 // visit record. A stored number that is not among them stays checked and is named, so nothing passes unseen; unchecking
 // it drops it. The boxes for stored numbers are drawn at once, so the shared draft guard sees only what a person changed.
-function visitReportExcludedInput(entry, value, id, record) {
+function visitReportExcludedInput(entry, value, id, record, onReadError) {
   const holder = el("input", null, "", {type: "hidden", id, name: entry.item});
   holder.value = documentControlText(entry, value);
   const list = el("ul", null, "visit-report-excluded");
@@ -63,15 +63,16 @@ function visitReportExcludedInput(entry, value, id, record) {
     for (const item of known) if (!boxes.has(String(item.prescription_id))) add(String(item.prescription_id));
     for (const key of boxes.keys()) name(key);
     status.textContent = known.length ? "" : "この訪問で載る処方はありません。";
-  }, () => {
-    if (node.isConnected && permit()) status.textContent = "載る処方の候補を読み込めませんでした。書面を開き直してください。";
+  }, error => {
+    if (!node.isConnected || !permit.sameScreen() || onReadError?.(error)) return;
+    status.textContent = "載る処方の候補を読み込めませんでした。書面を開き直してください。";
   });
   return {node, input: holder, sync};
 }
 
 // The report's own mark is independent of the visit note, printing and provision.
 // Opening the report alone never reads this history or writes a decision.
-function visitReportCopies(record, onChanged, intent) {
+function visitReportCopies(record, onChanged, intent, onReadError) {
   const id = record.document_id, patient = record.patient_id;
   const list = el("div", null, "document-provisions", {tabIndex: -1});
   const panel = el("details", null, "report-copy output-breakdown actor-restricted",
@@ -90,12 +91,14 @@ function visitReportCopies(record, onChanged, intent) {
       const {record: state} = await api("hc/pharmacy/report-copy", {id}, {signal});
       if (!current()) return;
       if (!valid(state)) {
+        onReadError?.({code: "version_conflict"});
         list.replaceChildren(el("p", "報告書の版が変わりました。文書を開き直してください。", "hc-caution"));
         return;
       }
       draw(state, current);
       if (focus) list.focus();
     } catch (error) {
+      if (panel.isConnected && active.sameScreen() && onReadError?.(error)) return;
       if (current()) list.replaceChildren(readProblem("転記の記録を読み込めませんでした。", error, () => load(true)));
     }
   }
@@ -115,6 +118,7 @@ function visitReportCopies(record, onChanged, intent) {
         ["文書", `${id} ・ 確定 第${number}版`]];
       if (mark) fields.push(["記録番号", String(mark.copy_id)], ["記録した日時", postTime(mark.created_at)]);
       return action.submit({op: mark ? "pharmacy/report-copy.reverse" : "pharmacy/report-copy.mark", body,
+        onDenied: error => onReadError?.(error, false),
         review: {title: mark ? "この転記の記録を打ち消しますか" : "この報告書を薬歴へ写しましたか", fields,
           description: mark ? "元の記録を残し、打ち消したことを記録します。薬歴の内容は変わりません。" :
             "ご自身がこの版を薬歴へ写した場合だけ記録してください。電子薬歴への書き込みや、提供の記録は行いません。",
@@ -605,8 +609,7 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged, o
     form.inert = false;
     form.removeAttribute("aria-busy");
     status.textContent = "";
-    // The author's or visitor's qualification can block draft creation while the record remains readable.
-    if (error && permit() && !["not_qualified", "pharmacist_required"].includes(error.code) && onDenied?.(error)) return;
+    if (error && permit() && reportWriteDenied(error) && onDenied?.(error)) return;
     if (!current() || !canDraftClinical()) {
       reset.compare();
       preview?.stop("表示範囲が変わりました。画面を更新してください。");
@@ -627,7 +630,8 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged, o
         preview?.stop("作成状況を更新して、保存された内容を確認してください。");
         const again = el("button", "作成状況を更新する", "text-button", {type: "button"});
         again.onclick = () => {
-          if (!current() || !form.isConnected) return;
+          // The original submission is over. A new read on the retained form has its own scope request.
+          if (!form.isConnected || !pending.sameScreen()) return;
           onChanged?.();
           return retry("送信後の結果を確認できませんでした。宛先ごとに作成済みの文書を確認してください。");
         };

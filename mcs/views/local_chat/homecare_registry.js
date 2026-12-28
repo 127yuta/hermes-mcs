@@ -402,6 +402,8 @@ function notifEnabled() {
 function canDraftClinical() {
   return !hc.readOnly && ["clinical_draft", "clinical_confirm"].includes(hc.meta?.write_level);
 }
+// Incremented as soon as a scope switch is requested, before the range is resolved.
+let scopeRequest = 0;
 function careRangeGuard() {
   const {scope, scopeResolved, user, enabled, readOnly, assignmentRevision} = hc;
   return () => !closingSession && hc.user === user && hc.scope === scope &&
@@ -447,6 +449,14 @@ function scopeLabel() {
 function patientWriteGuard(patientId) {
   const inScope = careScopeGuard();
   return () => inScope() && hc.patient === patientId && scopeAllowsPatient(patientId);
+}
+// An attempted scope change invalidates work in progress even if the person stays on this page.
+// A new press on the retained form takes a fresh snapshot.
+function documentIntent(patientId, selection = () => null) {
+  const allowed = patientWriteGuard(patientId), request = scopeRequest, view = hc.view, selected = selection();
+  // A cancelled switch still invalidates success. A refusal or a stale revision applies to the retained screen.
+  const sameScreen = () => allowed() && view === hc.view;
+  return Object.assign(() => sameScreen() && request === scopeRequest && selected === selection(), {sameScreen});
 }
 const WRITE_GUARD_MOVED = "表示する患者や範囲が変わったため、操作を止めました。変更はありません。";
 function patientScopeDenied(error) {

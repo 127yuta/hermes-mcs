@@ -264,6 +264,29 @@ async function reportOutputs() {
     assert.equal(empty.disabled, true);
     assert.equal(empty.getAttribute("aria-disabled"), "true");
     assert.match(content(group()), /0件を選択中/);
+    // Unlike an unavailable check on a single letter, a range denial retires the entire visible day.
+    const read = sandbox.api, preview = sandbox.showPrintPreview;
+    let verifySheet;
+    const rejected = async () => {throw {status: 403, code: "project_not_allowed"};};
+    for (const step of ["review", "write", "sheet"]) {
+      await daily.onclick();
+      const before = writes.length;
+      fail = step === "write" ? "project_not_allowed" : false;
+      if (step === "review") sandbox.api = rejected;
+      if (step === "sheet") sandbox.showPrintPreview = () => ({requirePrintCheck(check) {verifySheet = check;}});
+      await inspect();
+      if (step !== "review") await send(2).onclick();
+      if (step === "sheet") {
+        sandbox.api = rejected;
+        await assert.rejects(verifySheet, {code: "project_not_allowed"});
+      }
+      assert.equal(writes.length, before + Number(step !== "review"));
+      assert.equal(group(), null, step);
+      assert.doesNotMatch(content(panel), /合成 宛先|合成 1|合成 2/);
+      assert.match(content(panel), /表示範囲/);
+      sandbox.api = read;
+      sandbox.showPrintPreview = preview;
+    }
     rows = Array.from({length: 31}, (_, i) => row(i + 1));
     await daily.onclick();
     const many = button(panel, "まとめて印刷");
