@@ -212,6 +212,18 @@ def _edit_lock(path=None):
         os.close(fd)
 
 
+def tenant_problem(before: dict, after: dict, *, confirm=False) -> str | None:
+    """Check both the current identity and the proposed edit without reserving or confirming an account."""
+    import mcs_tenant
+    home = Path(mcs_util.CONF_PATH).absolute().parent
+    try:
+        mcs_tenant.validate_config(home, before)
+        mcs_tenant.validate_change(home, before, after, confirm=confirm)
+    except mcs_tenant.TenantError as error:
+        return str(error)
+    return None
+
+
 def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None = None,
           admission=None, on_saved=None, origin="unattributed", command_id=None) -> tuple[dict | None, list[str]]:
     """Validate the whole edited config and atomically save against its locked base.
@@ -289,11 +301,9 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
         if errors:  # unknown keys remain warnings and are preserved verbatim
             return None, errors
         confirm = origin == "setup_browser" and touched == {"mcs_account_user_id"}
-        try:
-            mcs_tenant.validate_config(home, before)
-            mcs_tenant.validate_change(home, before, cfg, confirm=confirm)
-        except mcs_tenant.TenantError as exc:
-            return None, [str(exc)]
+        problem = tenant_problem(before, cfg, confirm=confirm)
+        if problem is not None:
+            return None, [problem]
         import member_epoch
 
         def before_save():

@@ -248,6 +248,7 @@ def _developers(cfg: dict):
 
 def apply_tx(db, req: dict, filesystem_changes) -> tuple[str | None, dict]:
     """Commit the approval receipt first; the validated config follows the COMMIT."""
+    import config_edit
     from mcs_config import validate_config
     if filesystem_changes is None:
         raise RuntimeError("settings_transaction_required")
@@ -265,6 +266,9 @@ def apply_tx(db, req: dict, filesystem_changes) -> tuple[str | None, dict]:
     if _developers(trial) != _developers(cfg):
         # replacing or clearing the whole ``update`` block must not change them either
         return "settings_key_forbidden", {}
+    # An applied receipt must not authorize an edit already known to fail at publication.
+    if config_edit.tenant_problem(cfg, trial) is not None:
+        return "settings_tenant_unverified", {}
     if changes and validate_config(trial)[0]:
         return "settings_invalid", {}
     after_hash = state_hash(after_state)
