@@ -105,11 +105,18 @@ def scheduled_line(line, instructions, *, position=None):
     return {**line, "schedule_instructions": schedules} if schedules else line
 
 
+def _schedule_start(line, inst):
+    """An explicitly unknown start cannot inherit the date of another timing on this line."""
+    if inst["value"].get("start_basis") == "unknown":
+        return None
+    return inst.get("starts_on") or line.get("started_on")
+
+
 def _schedule_dates(line, inst):
     """Resolve one instruction without using the issue date or treating dose days as calendar days."""
     value = inst["value"]
     pattern = value["pattern"]
-    start = inst.get("starts_on") or line.get("started_on")
+    start = _schedule_start(line, inst)
     end = inst.get("ends_on") or line.get("ended_on")
     days = value.get("calendar_days")
     derivation = "schedule_end" if inst.get("ends_on") else "entered_end"
@@ -126,10 +133,10 @@ def _schedule_dates(line, inst):
             end, derivation = max(step["ends_on"] for step in steps), "schedule_titration_end"
     if end:
         return start, {"end": datetime.date.fromisoformat(end), "derivation": derivation, "days": days or line.get("days")}
-    if start and (pattern == "daily" or value.get("start_basis") != "unknown"):
+    if start:
         if calendar_end := _period_end(start, days):
             return start, {"end": calendar_end, "derivation": "schedule_calendar_days", "days": days}
-        if pattern == "daily" and value.get("start_basis") != "unknown":
+        if pattern == "daily":
             return start, _line_end(line, start)
     return start, None
 
@@ -137,6 +144,22 @@ def _schedule_dates(line, inst):
 # On the same last day a recorded date outranks a calculation, even when its start is unknown.
 _RECORDED_ENDS = ("schedule_titration_end", "schedule_specific_dates", "entered_end", "schedule_end")
 _END_EVIDENCE = ("started_days", "schedule_calendar_days", *_RECORDED_ENDS)
+
+
+def _schedule_span(resolved):
+    """The start of continuous coverage, and the first end if the timings cover different dates."""
+    if not all(item["start"] for item in resolved):
+        return None, None
+    spans = sorted({(item["start"], item["end"]) for item in resolved})
+    start, covered = spans[0]
+    if len(spans) == 1:
+        return start, None
+    first_end = min(end for _, end in spans)
+    for following, end in spans[1:]:
+        if (datetime.date.fromisoformat(following) - covered).days > 1:
+            return None, first_end
+        covered = max(covered, end)
+    return start, first_end
 
 
 def _schedule_period(line, issued_on, schedules, *, for_forecast):
@@ -156,7 +179,7 @@ def _schedule_period(line, issued_on, schedules, *, for_forecast):
 
     for inst in active:
         if inst["value"]["pattern"] == "prn_conditional":
-            return {"mark": "point", "start": inst.get("starts_on") or line.get("started_on") or issued_on}
+            return {"mark": "point", "start": _schedule_start(line, inst) or issued_on}
 
     resolved = []
     for inst in active:
@@ -168,22 +191,24 @@ def _schedule_period(line, issued_on, schedules, *, for_forecast):
                 unknown["start"] = start
             return unknown
         resolved.append({"start": start, **detail})
-    # Break remaining ties on the same instruction's own dates and days, never on its position.
+    # The evidence for the last day belongs to one instruction. Coverage belongs to all of them.
     longest = max(resolved, key=lambda item: (item["end"], _END_EVIDENCE.index(item["derivation"]),
                                              item["start"] or "", item["days"] or 0))
     if longest["end"] == datetime.date.max:
         return {"mark": "unknown", "reason": "out_of_range"}
-    if not all(item["start"] for item in resolved):
-        # An entered end can support the next issue without establishing a course or a gap.
-        if not for_forecast:
-            unknown = {"mark": "unknown", "reason": "schedule_uncertain"}
-            if longest["derivation"] in _RECORDED_ENDS:
-                unknown["recorded_end"] = longest["end"]
-            return unknown
-        longest["start"] = None
-    if any(inst["value"]["pattern"] != "daily" for inst in active):
-        longest["non_daily"] = True
-    return {"mark": "period", **longest}
+    start, first_end = _schedule_span(resolved)
+    if not start and not for_forecast:
+        # A missing start or a break prevents one continuous bar. Keep an entered end as a boundary.
+        period = {"mark": "unknown", "reason": "schedule_uncertain"}
+        if longest["derivation"] in _RECORDED_ENDS:
+            period["recorded_end"] = longest["end"]
+    else:
+        period = {"mark": "period", **longest, "start": start}
+        if any(inst["value"]["pattern"] != "daily" for inst in active):
+            period["non_daily"] = True
+    if first_end and not for_forecast:
+        period["mixed_schedule_first_end"] = first_end
+    return period
 
 
 def line_period(line, issued_on, *, for_forecast=False):
@@ -194,7 +219,9 @@ def line_period(line, issued_on, *, for_forecast=False):
     otherwise. The reasons in ``WHOLE_UNKNOWN`` make the whole prescription uncountable; ``no_days``,
     ``spacing`` (an interval without an entered end), and ``schedule_unconfirmed`` / ``schedule_uncertain``
     only skip the line. A schedule with a recorded end but no start can give a forecast. For other callers
-    it stays unknown with ``recorded_end`` as a boundary, never a period for consumption or comparison."""
+    it stays unknown with ``recorded_end`` as a boundary, never a period for consumption or comparison.
+    ``mixed_schedule_first_end`` means timings have different spans. Even continuous coverage then cannot
+    be counted as a single daily supply, but its earliest end can rule out a later runout."""
     if (line["line_kind"] or "") not in _COUNTED_KINDS:
         return {"mark": "point", "start": issued_on}
     # The user-entered end is evidence for the next issue, even if the direction is lost.

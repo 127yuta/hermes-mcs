@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "朝夕で服用期間が異なる薬の年表と残薬の計算を修正",
+  "summary": "同じ処方行で朝と夕の服用期間が異なる場合、年表には服用が続く範囲を最初の開始日から表示し、残薬の自動計算からはその行を外します。開始日が「不明」の指示には、処方行の開始日を当てはめて終了日を推定しません。",
+  "upgrade": "追加の操作やデータ移行は不要です。保存済みの指示や薬剤師による確認記録は変更しません。",
+  "details": [
+    "服用期間が離れている場合は、間の日も服用するとはみなしません。各指示の終了日が分かる場合は、最後の終了日の翌日を次回処方の見込みに使います。",
+    "朝夕の服用期間が同じ場合は、従来どおり残薬の計算でその期間を一度だけ数えます。"
+  ],
+  "refs": ["#1633", "mcs/homecare/pharmacy/pharmacy_expected.py", "mcs/homecare/pharmacy/pharmacy_supply_observations.py", "tests/homecare/test_pharmacy_schedule_spans.py"]
+}

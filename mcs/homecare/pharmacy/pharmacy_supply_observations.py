@@ -147,9 +147,9 @@ def _countable(lines, issued_on):
         period = expected.line_period(line, issued_on)
         if period["mark"] == "point":
             skipped["not_daily"] += 1
-        elif period["mark"] == "unknown":
-            skipped[period["reason"]] += 1
-            if end := period.get("recorded_end"):
+        elif period["mark"] == "unknown" or period.get("mixed_schedule_first_end"):
+            skipped[period.get("reason", "schedule_uncertain")] += 1
+            if end := period.get("mixed_schedule_first_end") or period.get("recorded_end"):
                 uncertain.append((end, end))
         elif period.get("non_daily") or any(pharmacy_directions.spacing(line)):
             skipped["spacing"] += 1
