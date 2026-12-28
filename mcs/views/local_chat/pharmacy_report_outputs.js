@@ -1,4 +1,13 @@
 "use strict";
+// Staff review context stays outside the paper, output selection and provision receipt.
+function reportInstructionAlert(row) {
+  const ix = rxWorkInstructionNotice(row, "report");
+  if (!ix.items.length) return null;
+  return el("div", null, "rx-report-instruction-changes",
+    el("p", "担当者用の確認事項です。過去版の記録は保持されます。", "hc-caution"),
+    rxWorkInstructionList(ix), rxWorkInstructionSource(ix, {patient: row.patient_id}));
+}
+
 // A visit may have several addressees. Names on legacy letters never identify a print group.
 function pharmacyReportOutputs(month, target = null) {
   const root = el("div", null, "report-outputs actor-restricted", {tabIndex: -1});
@@ -30,23 +39,6 @@ function pharmacyReportOutputs(month, target = null) {
   root.append(el("div", null, "output-filters", monthly, daily, day),
     el("p", "月の確認では、訪問日の保険と訪問の種類から、報告書が見つからない宛先も示します。", "hc-quiet"), status, body);
 
-  function instructionAlert(row) {
-    const rep = row.instruction_changes?.report || row.instruction_changes;
-    const items = Array.isArray(rep?.items) ? rep.items : [];
-    const blocked = Array.isArray(row.blocked_reasons) ? row.blocked_reasons
-      : Array.isArray(row.instruction_changes?.unconfirmed_items) ? row.instruction_changes.unconfirmed_items : [];
-    if (!items.length && !blocked.length) return null;
-    const ul = el("ul", null, "rx-ix-changes-list",
-      ...items.map(item => el("li", null, "",
-        el("span", item.unconfirmed ? "未確認" : "変更あり", "chip chip-warn"),
-        el("span", item.summary || `${item.label || item.kind}`))),
-      ...blocked.map(item => el("li", null, "hc-caution",
-        el("span", "確認待ち", "chip chip-warn"),
-        el("span", typeof item === "string" ? item : (item.summary || `${item.label || item.kind || "追加指示"}：${item.reason || "要確認"}`)))));
-    return el("div", null, "rx-report-instruction-changes",
-      el("p", "追加指示の変更・未確認項目があります（過去版の記録は保持されます）。", "hc-caution"), ul);
-  }
-
   function line(row) {
     if (row.check) {
       const {reason, missing} = row.check;
@@ -58,7 +50,7 @@ function pharmacyReportOutputs(month, target = null) {
         openRegisterSearchHit({source: "records", patient_id: row.patient_id, record_id: row.record_id}, "records")});
       return el("div", null, "month-visit",
         el("b", row.visit_date + "　" + row.patient_name + "（患者ID " + row.patient_id + "）"),
-        el("p", note, "hc-caution"), open);
+        el("p", note, "hc-caution"), reportInstructionAlert(row), open);
     }
     const copy = row.chart_copied == null ? "薬歴への写しを確認できません" :
       row.chart_copied ? "薬歴へ写した日 " + row.chart_copied_on : "薬歴への写しの印なし";
@@ -68,7 +60,7 @@ function pharmacyReportOutputs(month, target = null) {
       el("b", row.visit_date + "　" + row.patient_name + "（患者ID " + row.patient_id + "）"),
       el("div", (row.report_id ? "旧様式　" : "") + recipient),
       el("div", state, row.message ? "hc-caution" : "hc-quiet"), el("small", "訪問記録の要点　" + copy, "hc-quiet"));
-    const ixAlert = instructionAlert(row);
+    const ixAlert = reportInstructionAlert(row);
     if (ixAlert) item.append(ixAlert);
     if (row.document_id || row.report_id) item.append(reportDocumentLink(row));
     return item;
@@ -80,19 +72,20 @@ function pharmacyReportOutputs(month, target = null) {
       if (!row.recipient_check) return [row];
       const {patient_id, patient_name, visit_id, visit_date, record_id} = row;
       const hint = {patient_id, patient_name, visit_id, visit_date, record_id, check: row.recipient_check};
-      return row.document_id || row.report_id || !hint.check.missing.length ? [hint, row] : [hint];
+      return row.document_id || row.report_id || !hint.check.missing.length ? [hint, row] : [{...row, ...hint}];
     });
+    const attention = review.filter(row => row.message || row.check || rxWorkInstructionNotice(row, "report").items.length);
     const all = el("input", null, "", {type: "checkbox"});
     const list = el("div");
     all.checked = Boolean(target?.showAll);
     const draw = () => {
       showAll = all.checked;
-      const rows = showAll ? review : review.filter(row => row.message || row.check);
+      const rows = showAll ? review : attention;
       list.replaceChildren(outputList(rows, line, "記録が見つからない訪問はありません。", "行", target ? rows.findIndex(sameRow) : -1));
     };
     all.onchange = draw;
-    const attention = new Set(review.filter(row => row.message || row.check).map(row => row.visit_id));
-    status.textContent = "確認が必要な訪問 " + Math.max(count, attention.size) + "件";
+    const visits = new Set(attention.map(row => row.visit_id));
+    status.textContent = "確認が必要な訪問 " + Math.max(count, visits.size) + "件";
     body.append(el("label", null, "hc-check", all, "出力・提供の記録がある報告も表示"), list);
     draw();
   }
@@ -261,11 +254,9 @@ function reportPrintGroup(rows, {canPrint, reload, setSaving, denied, showPaper}
       update();
     };
     const detail = el("span", identity(row), "", el("small", reportOutputState(row), "hc-quiet"));
-    const repIx = row.instruction_changes?.report || row.instruction_changes;
-    const ixWarn = (repIx?.has_unconfirmed || (row.blocked_reasons || []).length || (repIx?.items || []).length)
-      ? el("small", "追加指示の変更・未確認あり（過去版は保持）", "hc-caution rx-report-instruction-changes") : null;
-    if (ixWarn) detail.append(ixWarn);
     group.append(el("div", null, "report-select", el("label", null, "hc-check", check, detail), reportDocumentLink(row)));
+    const alert = reportInstructionAlert(row);
+    if (alert) group.append(alert);
     return check;
   });
   group.append(count, print, message);

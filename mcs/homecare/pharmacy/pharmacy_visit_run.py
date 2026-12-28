@@ -6,6 +6,7 @@ import homecare_records as records
 import homecare_visits as visits
 import pharmacy_dispensing as dispensing
 import pharmacy_episodes as episodes
+import pharmacy_records_reports as records_reports
 import pharmacy_visit_report as report
 from homecare_records import InvalidFields
 from homecare_store import Conflict, in_values, transaction
@@ -94,6 +95,9 @@ def _run(db, visit, ctx, *, change=None):
                   missing=_missing(accompany, state))
     if change is None:
         result["followup"] = _followup(db, ctx, patient, vid, eid, receipts)
+        review = records_reports.instruction_summary_for_visit(db, patient, visit["visit_date"], section="visit_sheet")
+        if review:
+            result["instruction_summary"] = review
     return result
 
 

@@ -9336,6 +9336,11 @@
     "pharmacy_visit_tasks.js": [
      "openVisitTasks"
     ],
+    "pharmacy_dispensing.js": [
+     "rxWorkInstructionList",
+     "rxWorkInstructionNotice",
+     "rxWorkInstructionSource"
+    ],
     "search_all.js": [
      "openRegisterSearchHit"
     ]
@@ -9700,6 +9705,7 @@
    "provides": [
     "pharmacyReportOutputs",
     "reportDocumentLink",
+    "reportInstructionAlert",
     "reportOutputState",
     "reportPrintGroup",
     "reportReturn"
@@ -9750,6 +9756,11 @@
     ],
     "pharmacy_parts.js": [
      "reportWriteDenied"
+    ],
+    "pharmacy_dispensing.js": [
+     "rxWorkInstructionList",
+     "rxWorkInstructionNotice",
+     "rxWorkInstructionSource"
     ],
     "search_all.js": [
      "openRegisterSearchHit"
@@ -10388,6 +10399,9 @@
      "rxPatientHeading",
      "rxProfession"
     ],
+    "pharmacy_report_outputs.js": [
+     "reportInstructionAlert"
+    ],
     "pharmacy_records.js": [
      "pharmacyRecordContents",
      "recordOverview",
@@ -10777,6 +10791,9 @@
     "removalChoices",
     "removalHistory",
     "removalTargets",
+    "rxWorkInstructionList",
+    "rxWorkInstructionNotice",
+    "rxWorkInstructionSource",
     "showDispensingBoard"
    ],
    "needs": {
@@ -10794,6 +10811,7 @@
      "careRangeGuard",
      "careScopeGuard",
      "dayLabel",
+     "explainPatientScope",
      "hc",
      "hcMain",
      "hcScreen",
@@ -10838,6 +10856,7 @@
     "pharmacy_flow.js": [
      "pharmacyFlow",
      "pharmacyMatchesVisit",
+     "pharmacyOpenRegister",
      "pharmacyUpdateReturn",
      "pharmacyWithoutPrescription"
     ],

@@ -440,6 +440,36 @@ async function checkDispensingBoard() {
       row.step = "packaging"; row.version++;
       return {record: {...row}};
     };
+    // The order and the board carry the same flat summary. A raw blocker for the same line is not a second warning.
+    const target = [{scope: "line", number: 1}];
+    const reason = {kind: "processing", reason: "processing_unconfirmed", targets: target};
+    const blocked = {...row, current_version: 3, step: "packaging", blocked_reasons: [reason],
+      instruction_summary: {changed: false, requires_recheck: true, blocked_steps: ["packaging", "audit", "set"],
+        items: [{...reason, label: "粉砕・分割・簡易懸濁", unconfirmed: true, summary: "粉砕・分割・簡易懸濁：薬剤師未確認（要確認）"}]}};
+    const normalRead = sandbox.api;
+    sandbox.api = async route => route.endsWith(".board") ? {items: [blocked]} :
+      {record: blocked, prescription: {patient_id: 17, prescription_id: 23, lines: []}};
+    run("showDispensingBoard")();
+    await settle();
+    assert.match(content(root.querySelector(".dispensing-entry")), /追加指示の確認待ち/);
+    await root.querySelector(".dispensing-entry").onclick();
+    await settle();
+    const warning = root.querySelector(".rx-instruction-changes");
+    assert.match(content(warning), /処方ID 23 第3版[\s\S]*1行目[\s\S]*粉砕・分割・簡易懸濁：薬剤師未確認/);
+    assert.doesNotMatch(content(warning), /processing_unconfirmed/);
+    assert.equal(warning.querySelectorAll("li").length, 1);
+    assert.equal(button(root, "始める"), null);
+    assert.equal(button(root, "完了"), null);
+    assert.equal(button(root, "一包化なし・対象外"), null);
+    assert.ok(button(root, "差し戻す"));
+    blocked.step = "input";
+    run("showDispensingBoard")();
+    await settle();
+    await root.querySelector(".dispensing-entry").onclick();
+    await settle();
+    assert.ok(button(root, "完了"), "a pending pharmacist check leaves input available");
+    assert.deepEqual(posts, []);
+    sandbox.api = normalRead;
     run("showDispensingBoard")({patient: 17, workTarget: {patient: 17, current: sandbox.careScopeGuard()}});
     await settle();
     const scopedBoard = root.querySelector(".dispensing-board");

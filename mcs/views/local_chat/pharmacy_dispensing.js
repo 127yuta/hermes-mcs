@@ -4,6 +4,63 @@ Object.assign(HC_ERRORS, {
   same_person_audit: "入力や一包化を担当していない薬剤師が監査してください。",
   audit_incomplete: "監査が完了していません。監査を終えてからセットに進んでください。"
 });
+
+// The board returns its section directly. Visit and report reads also identify the selected prescription.
+function rxWorkInstructionNotice(row, section) {
+  const summary = row.instruction_summary ?? row.instruction_changes;
+  const detail = summary?.[section] ?? summary;
+  const items = detail?.items || [];
+  const blocked = row.blocked_reasons ?? (section === "dispensing_board" ? detail?.blocking_reasons :
+    summary?.unconfirmed_items ?? summary?.dispensing_board?.blocking_reasons) ?? [];
+  // A blocking reason and an item often describe the very same target. Prefer the labelled item.
+  const extra = blocked.filter(reason => !items.some(item => item.unconfirmed && item.kind === reason.kind &&
+    JSON.stringify(item.targets) === JSON.stringify(reason.targets)));
+  return {summary, items: [...items, ...extra], blocked: blocked.length > 0,
+    unconfirmed: blocked.length > 0 || items.some(item => item.unconfirmed) || summary?.has_unconfirmed,
+    changed: detail?.changed ?? summary?.has_changes ?? items.length > 0};
+}
+
+function rxWorkInstructionList(notice) {
+  const fields = {period: "期間", timings: "服用時点", method: "方法", quantity: "数量", route: "経路",
+    pattern: "服用パターン", components: "構成薬", dose: "用量", concentration: "濃度", diluent: "溶解液",
+    rate: "流量", basal_rate: "基礎流量", bolus: "追加投与", duration: "投与時間", total_volume: "総液量"};
+  const target = ({scope, number}) => ({line: number + "行目", rp: "剤" + number, group: "調製グループ" + number,
+    mix: "混合" + number, prescription: "処方全体"})[scope];
+  return el("ul", null, "rx-ix-changes-list", notice.items.map(item => {
+    if (typeof item === "string") return el("li", item, "hc-caution");
+    const label = item.label || "追加指示";
+    const where = (item.targets || []).map(target).filter(Boolean).join("・");
+    const reason = {prescribed_only: "比較元の処方にのみ記載", dispensed_only: "今回の処方にのみ記載",
+      processing_unconfirmed: "薬剤師未確認", narcotic_pca_unconfirmed: "薬剤師未確認",
+      status_conflict: "指示の矛盾を確認してください", status_unknown: "指示の内容を確認してください",
+      status_omitted: "記載を確認してください", status_none: "指示なし", status_not_applicable: "対象外"}[item.reason];
+    const changes = [...new Set((item.changed_axes || []).map(key => fields[key] || "内容"))];
+    const text = reason ? label + "：" + reason : changes.length ?
+      label + "：" + changes.join("・") + "に変更あり" : item.summary || label + "：要確認";
+    return el("li", null, "", where && chip((item.reason === "prescribed_only" ? "比較元 " : "") + where, "warn"),
+      el("span", text));
+  }));
+}
+
+function rxWorkInstructionSource({summary, items}, target) {
+  if (!summary?.prescription_id) return null;
+  const {prescription_id: id, prescription_version: version, issued_on: issued,
+    previous_prescription_id: previous, previous_prescription_version: previousVersion} = summary;
+  const current = careRangeGuard();
+  function source(prescription, edition) {
+    const label = "処方ID " + prescription + (edition ? " 第" + edition + "版" : "") + "を確認";
+    // A date-based selection is not evidence that this prescription was linked to the visit.
+    const link = el("button", label, "text-button", {type: "button", onclick: () =>
+      link.isConnected && current() && !explainPatientScope(link.parentNode, target.patient) &&
+      pharmacyOpenRegister({...target, prescription, sourceOnly: Boolean(target.visit)}, "prescriptions")});
+    return link;
+  }
+  const compare = previous && items.some(item => item.status === "different" || item.reason === "prescribed_only" ||
+    item.reason === "dispensed_only");
+  return el("div", "訪問日までの直近" + (issued ? "・" + dayLabel(issued) + "交付" : "") + " ", "", source(id, version),
+    compare ? el("div", "比較元 ", "", source(previous, previousVersion)) : null);
+}
+
 // Only numeric references travel between the prescription register and this screen.
 function showDispensingBoard(options = {}) {
   const current = hcScreen();
@@ -111,21 +168,10 @@ function showDispensingBoard(options = {}) {
     return {patient: row.patient_id, visit: row.visit_id, created: row.visit_created_at, orderKind: row.kind,
       cancelled: row.status === "cancelled", visitCancelled: row.visit_status === "cancelled"};
   }
-  function instructionChangeNotice(source) {
-    const ic = source?.instruction_changes;
-    const board = ic?.dispensing_board || ic;
-    const blockedReasons = Array.isArray(source?.blocked_reasons) ? source.blocked_reasons
-      : Array.isArray(board?.blocking_reasons) ? board.blocking_reasons : [];
-    const blockedSteps = Array.isArray(board?.blocked_steps) ? board.blocked_steps : [];
-    const items = Array.isArray(board?.items) ? board.items : [];
-    const hasChanges = Boolean(board?.changed || ic?.has_changes || items.length);
-    const hasUnconfirmed = Boolean(ic?.has_unconfirmed || blockedReasons.length || board?.requires_recheck);
-    return {hasChanges, hasUnconfirmed, blockedReasons, blockedSteps, items};
-  }
   function entry(row, inList = true) {
-    const ix = instructionChangeNotice(row);
-    const ixChip = ix.blockedReasons.length ? chip("追加指示の確認待ち", "warn")
-      : ix.hasChanges || ix.hasUnconfirmed ? chip("追加指示の変更あり", "warn") : null;
+    const ix = rxWorkInstructionNotice(row, "dispensing_board");
+    const ixChip = ix.unconfirmed ? chip("追加指示の確認待ち", "warn") : ix.changed ?
+      chip("追加指示の変更あり", "warn") : ix.items.length ? chip("追加指示を確認", "warn") : null;
     const open = el("button", null, "button dispensing-entry", {type: "button", onclick: () => leave(() => {
       origin = open;
       return show(row.order_id, row.patient_id, row.prescription_id, candidateTarget(row));
@@ -576,6 +622,7 @@ function showDispensingBoard(options = {}) {
 
   function render(data, {audit = null, present = panel} = {}) {
     const row = data.record, id = row.order_id;
+    const ix = rxWorkInstructionNotice(row.instruction_summary ? row : {...data, ...row}, "dispensing_board");
     const sameScope = careRangeGuard();
     const writable = () => current() && sameScope() && (!byVisit || target.visit) &&
       scopeAllowsPatient(row.patient_id) && canWriteNonclinical();
@@ -702,7 +749,7 @@ function showDispensingBoard(options = {}) {
           data.prescription.lines.map((line, i) => ["訂正後", rxLineLabel(line, i, data.prescription)]),
           {description: "これまでの履歴を残し、入力からやり直します。監査も再度必要です。"})));
       }
-      if (row.status === "open" && !row.stale && (row.step !== "audit" || pharmacist)) {
+      if (row.status === "open" && !row.stale && (!ix.blocked || row.step === "input") && (row.step !== "audit" || pharmacist)) {
         if (!row.started) controls.append(button("始める", () => save("始める", {action: "start"})));
         if (row.step === "audit") {
           if (!audit) {
@@ -774,26 +821,15 @@ function showDispensingBoard(options = {}) {
       go.push(button("同じ処方の指図を選び直す", () =>
         leave(() => begin(row.patient_id, row.prescription_id, {reselect: id}))));
     }
-    const ix = instructionChangeNotice(data.instruction_changes ? data : row);
     let ixSection = null;
-    if (ix.items.length || ix.blockedReasons.length || ix.blockedSteps.length) {
-      const nodes = [];
-      if (ix.blockedSteps.length) {
-        const names = ix.blockedSteps.map(s => steps[s] || s).join("・");
-        nodes.push(el("p", `薬剤師確認が完了するまで、次の工程は進められません：${names}`, "hc-caution", {role: "status"}));
-      }
-      if (ix.blockedReasons.length) {
-        nodes.push(el("ul", null, "rx-ix-blocked-list", ...ix.blockedReasons.map(item =>
-          el("li", null, "hc-caution", chip("確認待ち", "warn"),
-            el("span", typeof item === "string" ? item : (item.summary || `${item.label || item.kind || "追加指示"}：${item.reason || "薬剤師未確認"}`))))));
-      }
-      if (ix.items.length) {
-        nodes.push(el("ul", null, "rx-ix-changes-list", ...ix.items.map(item =>
-          el("li", null, "", chip(item.unconfirmed ? "要確認" : "変更あり", "warn"),
-            el("span", item.summary || `${item.label || item.kind}`)))));
-      }
+    if (ix.items.length) {
+      const edition = row.current_version ? "（処方ID " + row.prescription_id + " 第" + row.current_version + "版）" : "";
       ixSection = el("section", null, "rx-instruction-changes", {"aria-label": "追加指示の変更と確認待ち"},
-        el("h3", "追加指示の変更・確認待ち"), ...nodes);
+        el("h3", "追加指示の確認" + edition),
+        row.changed && row.content_version ? el("p", "作業時の第" + row.content_version + "版と比較", "hc-quiet") : null,
+        rxWorkInstructionList(ix),
+        ix.blocked ? el("p", "薬剤師確認が完了するまで、一包化（ピッキング含む）以降は進められません。「処方登録」で確認してください。",
+          "hc-caution", {role: "status"}) : null);
     }
     present([subject(row), el("span", state(row), "dispensing-state" + (row.voided || row.changed ? " state-note" : ""))],
       workflow(row), el("div", null, "dispensing-progress", progress, ...go), ...(ixSection ? [ixSection] : []),

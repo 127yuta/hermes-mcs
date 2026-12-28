@@ -6,6 +6,7 @@ import homecare_links as links
 import homecare_records as records
 import homecare_scope
 from homecare_visits import CARE_VISITS, SITE_TIME
+import pharmacy_records_reports as records_reports
 import pharmacy_visit_report as visit_report
 from pharmacy_visit_report_set import initial_recipients
 from snapshot_access import table_exists
@@ -116,4 +117,11 @@ def read(db, params, ctx):
             items[first]["recipient_check"] = {"reason": reason, "missing": absent}
         if absent:
             missing.add(visit)
+    # Only the monthly and daily staff lists display this context. The single-visit document set uses status alone.
+    if "visit_id" not in params:
+        dates = {(row["patient_id"], row["visit_date"]) for row in items}
+        summaries = records_reports.instruction_summaries_for_visits(db, dates, section="report")
+        for row in items:
+            if summary := summaries.get((row["patient_id"], row["visit_date"])):
+                row["instruction_summary"] = summary
     return {"from": start, "to": end, "items": items, "missing_visit_count": len(missing)}

@@ -4,6 +4,7 @@
 定型文だけの記録を避けるため、患者個別の確認結果（patient_specific）を確定の必須にする。残薬なしも明示できる。
 報告は確定した薬歴から内容の写しを作り、提供の事実（方法・日・メモ）だけを記録する。送信は人が行う。
 保存は少なくとも最終記入日から3年: 削除の機能は作らない。"""
+from bisect import bisect_right
 import json
 import math
 import time
@@ -18,14 +19,16 @@ from homecare_document_render import document, review_digest
 from pharmacy_hearing_evidence import report_fields, require_record_current, review_record, shareable
 import pharmacy_residuals
 import pharmacy_settings
-from homecare_store import Conflict, audit
+from homecare_store import Conflict, audit, in_values
 from mcs_util import positive
 import pharmacy_conversation as conversation
 import pharmacy_instruction_diff as instruction_diff
+import pharmacy_instruction_store as instruction_store
 import pharmacy_memo_draft as memo
 import pharmacy_prescriptions as prescriptions
 from pharmacy_record_fields import CONTACT_FIELDS, LABELS, RECORD_CHOICES, RECORD_FIELDS, TEXT_LIMITS
 from pharmacy_staff import require_pharmacist
+from snapshot_access import table_exists
 
 # The fields an old-form report (pharmacy_reports) copies, shows and compares. Written out rather than taken from the
 # record's fields: a column added to the record must not change the text, digest or source_changed of saved reports.
@@ -503,36 +506,65 @@ def reports_of_patient(db, patient_id, *, summary=False):
         "SELECT * FROM pharmacy_reports WHERE patient_id=? ORDER BY created_at DESC,report_id DESC", (patient_id,))]
 
 
-def instruction_summary_for_visit(db, patient_id, visit_date=None):
-    """Project complex instruction summaries and unconfirmed reasons for visit records and reports without modifying past data."""
-    where = f"patient_id=? AND {prescriptions.EFFECTIVE}"
-    params = [patient_id]
-    if visit_date is not None:
-        where += " AND issued_on<=?"
-        params.append(visit_date)
-    rows = db.execute(
-        f"SELECT prescription_id,issued_on FROM pharmacy_prescriptions WHERE {where} "
-        "ORDER BY issued_on DESC,prescription_id DESC LIMIT 2", params).fetchall()
-    if not rows:
-        return None
-    loaded = prescriptions.for_ids(db, [row["prescription_id"] for row in rows])
-    current = loaded[rows[0]["prescription_id"]]
-    previous = loaded[rows[1]["prescription_id"]] if len(rows) > 1 else None
-    before = (previous or {}).get("instructions") or []
+def _instruction_summary(current, previous):
     after = current.get("instructions") or []
+    # Without a same-source comparison only the current confirmation status is known.
+    before = previous.get("instructions", []) if previous else after
     if not before and not after:
         return None
     summary = instruction_diff.summarize_instruction_changes(before, after)
     return {
         "prescription_id": current["prescription_id"],
+        "prescription_version": current["version"],
         "issued_on": current["issued_on"],
         "previous_prescription_id": previous["prescription_id"] if previous else None,
+        "previous_prescription_version": previous["version"] if previous else None,
         "has_changes": summary["has_changes"],
         "has_unconfirmed": summary["has_unconfirmed"],
         "unconfirmed_items": summary["unconfirmed_items"],
         "visit_sheet": summary["visit_sheet"],
         "report": summary["report"],
     }
+
+
+def instruction_summaries_for_visits(db, dates, *, section=None):
+    """Latest effective prescription by visit day. Batch only the scoped patients and selected instruction editions."""
+    if not dates or not table_exists(db, "pharmacy_instruction_versions"):
+        return {}
+    histories = prescriptions.headers_by_patient(db, {patient for patient, _ in dates})
+    selected = {}
+    for patient, day in dates:
+        history = histories[patient]
+        end = bisect_right(history, day, key=lambda row: row["issued_on"]) if day else len(history)
+        if end:
+            selected[patient, day] = history[end - 1]["prescription_id"]
+    if not selected:
+        return {}
+    ids = set(selected.values())
+    previous = {key: partner for history in histories.values()
+                for key, (_, partner, _) in prescriptions.comparison_partners(history, ids).items() if partner}
+    marks, args = in_values(ids.union(previous.values()))
+    loaded = {row["prescription_id"]: dict(row) for row in db.execute(
+        f"SELECT prescription_id,patient_id,version,issued_on,instruction_version FROM pharmacy_prescriptions "
+        f"WHERE prescription_id IN ({marks})", args)}
+    instruction_store.attach(db, "prescription", loaded.values())
+    summaries = {}
+    for key in ids:
+        summary = _instruction_summary(loaded[key], loaded.get(previous.get(key)))
+        if not summary or (section and not summary[section]["items"]):
+            continue
+        # List reads expose only the requested section, never the full comparison or device settings.
+        if section:
+            summary = {name: summary[name] for name in ("prescription_id", "prescription_version", "issued_on",
+                                                         "previous_prescription_id", "previous_prescription_version", section)}
+        summaries[key] = summary
+    return {date: summaries[key] for date, key in selected.items() if key in summaries}
+
+
+def instruction_summary_for_visit(db, patient_id, visit_date=None, *, section=None):
+    """Live staff review only. Never included in the saved report, printable fields or their digest."""
+    key = patient_id, visit_date
+    return instruction_summaries_for_visits(db, {key}, section=section).get(key)
 
 
 def _report_document(db, patient_id, snapshot, *, recipient, title, draft):

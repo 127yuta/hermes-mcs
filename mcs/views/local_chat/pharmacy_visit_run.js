@@ -31,7 +31,8 @@ async function pharmacyVisitRun(row, current, stop) {
   const button = (label, onclick) => el("button", label, "button", {type: "button", onclick});
   const message = el("p", "", "record-result", {role: "status"});
   const accompany = options(), receipt = options(), arrival = options(), follow = options(), gaps = options();
-  const ixNotice = el("section", null, "rx-visit-instruction-changes", {"aria-label": "追加指示の変更・確認事項", hidden: true});
+  const ixNotice = el("section", null, "rx-visit-instruction-changes record-result",
+    {"aria-label": "追加指示の変更・確認事項", hidden: true});
   // Going along with a house call and receiving a prescription happen during the visit, in no fixed order.
   // Their headings show the latest answers next to the arrival action.
   const fold = title => {
@@ -101,28 +102,13 @@ async function pharmacyVisitRun(row, current, stop) {
     }
     gaps.replaceChildren();
     if (!missing(run.missing) && finishButton) finishButton.disabled = false;
-    const sheet = run.instruction_changes?.visit_sheet || run.instruction_changes;
-    const ixItems = Array.isArray(sheet?.items) ? sheet.items : [];
-    const blocked = Array.isArray(run.blocked_reasons) ? run.blocked_reasons
-      : Array.isArray(run.instruction_changes?.dispensing_board?.blocking_reasons)
-      ? run.instruction_changes.dispensing_board.blocking_reasons : [];
-    if (ixItems.length || blocked.length) {
-      const list = el("ul", null, "rx-ix-changes-list",
-        ...ixItems.map(item => el("li", null, "",
-          chip(item.check_required || item.unconfirmed ? "要確認" : "変更あり", "warn"),
-          el("span", item.summary || `${item.label || item.kind}`))),
-        ...blocked.map(item => el("li", null, "hc-caution",
-          chip("確認待ち", "warn"),
-          el("span", typeof item === "string" ? item : (item.summary || `${item.label || item.kind || "追加指示"}：${item.reason || "要確認"}`)))));
-      ixNotice.replaceChildren(
-        el("h4", "追加指示の変更・確認事項"),
-        list,
-        button("処方で確認する", () => explainPatientScope(ixNotice, row.patient_id) || register("prescriptions")),
-      );
-      ixNotice.hidden = false;
-    } else {
-      ixNotice.replaceChildren();
-      ixNotice.hidden = true;
+    const ix = rxWorkInstructionNotice(run, "visit_sheet");
+    ixNotice.hidden = !ix.items.length;
+    ixNotice.replaceChildren();
+    if (ix.items.length) {
+      ixNotice.append(el("h4", "追加指示の変更・確認事項"), rxWorkInstructionList(ix),
+        rxWorkInstructionSource(ix, workTarget) ||
+        button("処方で確認する", () => explainPatientScope(ixNotice, row.patient_id) || register("prescriptions")));
     }
   }
   function draw() {
@@ -304,6 +290,8 @@ async function pharmacyVisitRun(row, current, stop) {
       return local.slice(0, 10) === row.visit_date ? {actual_start_time: local.slice(11, 16)} : {};
     },
     shown(slot, section) {
+      // The narrow layout hides the arrival pane when the prescription or notes are selected.
+      if (slot === "onsite") section.prepend(ixNotice);
       message.remove();
       section.prepend(message);
       if (slot === "followup") summary();

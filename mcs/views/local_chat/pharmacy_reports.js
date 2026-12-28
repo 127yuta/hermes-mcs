@@ -278,6 +278,8 @@ function reportDetails(report, data, doc, reload, reread, denied) {
   const currentInfo = "患者名と事業所の注記は、報告を開いた時点の情報です。";
   const warning = "元の訪問記録と内容が異なります。本文は下書き作成時の内容です。";
   if (doc.visit) box.append(el("p", `現在の訪問　${reportVisitLabel(doc.visit)}`, doc.visit.status === "done" ? "hc-quiet" : "hc-caution"));
+  const instructions = reportInstructionAlert(doc);
+  if (instructions) box.append(instructions);
   if (doc.source_changed) box.append(el("p", warning + " 訂正後の内容を使う場合は、新しく報告を作ってください。", "hc-caution"));
   box.append(el("p", currentInfo, "hc-quiet"), text());
   if (report.status === "draft") {

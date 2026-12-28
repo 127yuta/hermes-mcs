@@ -2269,8 +2269,25 @@ async function checkPharmacyRun() {
       assert.ok(!verify({run: {...run, visit: {...run.visit, created_at: row.created_at + 1}}, record}));
       return {run, record};
     };
+    run = {...sample, instruction_summary: {prescription_id: 64, prescription_version: 3, issued_on: "2026-12-22",
+      previous_prescription_id: 51, previous_prescription_version: 2,
+      visit_sheet: {requires_attention: true, items: [{kind: "continuous_infusion", label: "持続注射",
+        status: "different", changed_axes: ["rate"], targets: [{scope: "line", number: 2}], check_required: true,
+        summary: "持続注射：変更あり（rate）"}]}}};
     await open();
     assert.match(document.activeElement.textContent, /2 .*訪問中/);
+    const notice = host.querySelector(".rx-visit-instruction-changes");
+    assert.equal(notice.parentNode, host.querySelector(".visit-run-split"), "a narrow screen starts in the prescription pane");
+    assert.match(content(notice), /2行目[\s\S]*持続注射：流量に変更あり/);
+    const originalOpen = sandbox.openRegisterSearchHit, opened = [];
+    sandbox.openRegisterSearchHit = (item, section, {workTarget}) =>
+      opened.push([item.patient_id, item.prescription_id, section, workTarget.sourceOnly]);
+    button(notice, "処方ID 64 第3版を確認").onclick();
+    button(notice, "処方ID 51 第2版を確認").onclick();
+    assert.deepEqual(opened, [[7, 64, "prescriptions", true], [7, 51, "prescriptions", true]]);
+    assert.equal(writes.length, 0);
+    sandbox.openRegisterSearchHit = originalOpen;
+    run = sample;
     // The visit has three parts. Going along and the prescription are folded beside the record, with their state.
     const split = host.querySelector(".visit-run-split"), folds = [...host.querySelectorAll(".visit-run-fold")];
     assert.ok(split.querySelector(".visit-run-side") && folds.length === 2);

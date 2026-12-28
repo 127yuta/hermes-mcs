@@ -1,5 +1,7 @@
 """処方ごとの調剤指図。現在の工程は一覧用に保持し、実施者と確認内容は追記した履歴から読む。"""
+from collections import defaultdict
 import hashlib
+from itertools import zip_longest
 import json
 import time
 
@@ -8,13 +10,15 @@ import homecare_outputs
 import homecare_settings
 from homecare_records import (InvalidFields, calendar_date, clock_time, page, record_id, require_actor,
                               require_same_version, text_field)
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, transaction
 import pharmacy_instruction_complex as instruction_complex
 import pharmacy_instruction_diff as instruction_diff
+import pharmacy_instruction_store as instruction_store
 import pharmacy_instructions as instruction_rules
 import pharmacy_prescriptions
 from pharmacy_settings import SETTINGS
 from pharmacy_staff import require_pharmacist
+from snapshot_access import table_exists
 
 STEPS = ("input", "packaging", "audit", "stapling", "set")
 CHECKS = ("prescription", "drug", "packaging", "label", "patient")
@@ -36,6 +40,9 @@ def content_digest(rx):
                                       "prescriber", "lines", "prep_groups", "mixes")]
     if rx.get("instructions"):
         content.append(rx["instructions"])
+    # Only a sealed paper edition contributes. Keep the original byte sequence for older prescriptions.
+    if work_digest := (rx.get("paper_origin") or {}).get("work_digest"):
+        content.append(work_digest)
     return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -69,12 +76,35 @@ def _instruction_blockers(rx):
     return blockers
 
 
-def _state(row, rx):
+def _prior_instructions(db, rows):
+    """Read the last sealed instructions at each order's working version, including explicit removals."""
+    if not rows or not table_exists(db, "pharmacy_instruction_versions"):
+        return {}
+    marks, args = in_values([row["order_id"] for row in rows])
+    editions = defaultdict(dict)
+    for row in db.execute(f"""
+            SELECT o.prescription_id,o.patient_id,o.content_version AS version,
+                   (SELECT max(v.version) FROM pharmacy_instruction_versions v
+                    WHERE v.owner_kind='prescription' AND v.owner_id=o.prescription_id
+                    AND v.patient_id=o.patient_id AND v.version<=o.content_version) AS instruction_version
+            FROM pharmacy_dispensing_orders o WHERE o.order_id IN ({marks})""", args):
+        # Different orders of one prescription may have started on different versions.
+        editions[row["prescription_id"]][row["version"]] = dict(row)
+    # attach accepts one edition per prescription. Batch unrelated prescriptions even when their versions differ.
+    for batch in zip_longest(*(versions.values() for versions in editions.values())):
+        instruction_store.attach(db, "prescription", (row for row in batch if row is not None))
+    return {(key, version): row.get("instructions", [])
+            for key, versions in editions.items() for version, row in versions.items()}
+
+
+def _state(row, rx, prior):
     order = dict(row)
     digest = content_digest(rx)
     rx_instructions = rx.get("instructions") or []
     blocked_reasons = _instruction_blockers(rx)
-    board_summary = instruction_diff.summarize_instruction_changes([], rx_instructions)["dispensing_board"]
+    # Before work starts there is no previous edition to call a change. Still show pending confirmations.
+    before = prior.get((row["prescription_id"], row["content_version"]), rx_instructions)
+    board_summary = instruction_diff.summarize_instruction_changes(before, rx_instructions)["dispensing_board"]
     detail_sections = instruction_diff.required_detail_sections(rx.get("lines") or [], rx_instructions)
     order["current_version"] = rx["version"]
     order["current_digest"] = digest
@@ -88,17 +118,20 @@ def _state(row, rx):
     return order
 
 
-def _summaries(db, rows):
+def _summaries(db, rows, prescriptions=None):
     rows = list(rows)
-    prescriptions = pharmacy_prescriptions.for_ids(db, list({r["prescription_id"] for r in rows}))
-    return [_state(row, prescriptions[row["prescription_id"]]) for row in rows]
+    if prescriptions is None:
+        prescriptions = pharmacy_prescriptions.for_ids(db, list({r["prescription_id"] for r in rows}))
+    prior = _prior_instructions(db, [row for row in rows if row["content_version"] and
+                                     row["content_version"] < prescriptions[row["prescription_id"]]["version"]])
+    return [_state(row, prescriptions[row["prescription_id"]], prior) for row in rows]
 
 
 def for_prescription(db, rx):
     """Return the board's own states, including cancelled orders, for one scoped prescription."""
     rows = db.execute(_SELECT + " WHERE o.patient_id=? AND o.prescription_id=? ORDER BY o.order_id",
                       (rx["patient_id"], rx["prescription_id"]))
-    return [_state(row, rx) for row in rows]
+    return _summaries(db, rows, {rx["prescription_id"]: rx})
 
 
 def stale_orders(db, patients):
@@ -184,7 +217,7 @@ def _order(db, key):
     if not row:
         raise ValueError("not_found")
     rx = pharmacy_prescriptions.prescription(db, row["prescription_id"], for_review=True)
-    order = _state(row, rx)
+    order, = _summaries(db, [row], {rx["prescription_id"]: rx})
     events = []
     for event in db.execute("SELECT * FROM pharmacy_dispensing_events WHERE order_id=? ORDER BY order_version", (key,)):
         item = dict(event)
