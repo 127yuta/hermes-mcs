@@ -989,7 +989,8 @@ async function checkFixedReportLivePaper() {
     h.answers[route] = result(first);
     visit.input.value = "7";
     await visit.input.onchange();
-    h.run("++scopeRequest");
+    // A cancelled scope lookup has already left applyScope's finally block.
+    h.run("settledScopeRequest = ++scopeRequest");
     h.type(form, "合成の別の宛先", name);
     assert.match(content(sheet), /合成の別の宛先/, "cancelled scope switches do not retire the same patient's paper");
     assert.equal(h.posts.length, 0);
@@ -1246,6 +1247,8 @@ async function checkFixedReportRetirement() {
           remaining.push([step, error, move]);
       }
     } finally {
+      // Keep the simulated lookup pending through the rejection, then finish it before the next example.
+      if (move === "++scopeRequest") h.run("settledScopeRequest = scopeRequest");
       page.remove();
       model.actor = model.patient = 1;
     }
