@@ -65,6 +65,8 @@ class TestPriorInstructions(TestCase):
         assert shown["digest"] != same["digest"]
         # The existing review already binds the current instructions and the exact previous version.
         row, lines, prep = prescriptions._clean_new(self.db, values, None)
+        prescriptions._bind_instructions(self.db, values, row["patient_id"], lines, prep, actor=None)
+        assert prep["instructions"] == [_schedule(amount="2")]
         old_selection = {"previous": previous, "state": "ok", "differences": [], "unchosen": None}
         assert prescriptions._review_digest(None, None, row, lines, prep, old_selection) == shown["digest"]
         saved = prescriptions.create(self.db, values, actor=self.actor, expected_digest=shown["digest"])
