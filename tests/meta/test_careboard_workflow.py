@@ -119,6 +119,20 @@ class DeliveryBoundaryTest(unittest.TestCase):
         self.assertIn("preview.py cleanup", self.jobs["cleanup"])
         self.assertIn("github.event_name == 'schedule'", self.jobs["cleanup"])
 
+    def test_preview_receives_separate_manual_head_merge_and_approval_inputs(self):
+        job = self.jobs["preview"]
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.action == 'preview'", job)
+        inputs = DEMO.split("  workflow_dispatch:\n    inputs:\n", 1)[1].split("\npermissions:", 1)[0]
+        for field in ("head_sha", "merge_sha", "approved_sha"):
+            with self.subTest(field=field):
+                # Other dispatch actions must still work without preview inputs.
+                self.assertRegex(inputs, rf"(?m)^      {field}:\n        description: .+\n        required: false\n        type: string$")
+                self.assertIn(field.upper() + ": ${{ inputs." + field + " }}", job)
+                self.assertIn(f'--{field.replace("_", "-")} "${field.upper()}"', job)
+        self.assertNotIn("inputs.approved_sha", DEMO.replace(job, ""))
+        self.assertNotIn("deploy.py", job)
+        self.assertNotIn("actions/download-artifact@", self.jobs["cleanup"])
+
     def test_jobs_that_may_write_run_no_code_of_the_repository(self):
         self.assertNotIn("uses:", self.jobs["request"])
         self.assertNotIn("uses:", self.jobs["previewclose"])

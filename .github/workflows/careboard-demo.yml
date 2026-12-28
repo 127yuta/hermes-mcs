@@ -32,15 +32,19 @@ on:
         required: false
         type: string
       head_sha:
-        description: Expected 40-hex PR head SHA for authenticated preview (re-verified against GitHub).
+        description: Required for preview only. Current 40-hex PR head SHA.
         required: false
         type: string
       merge_sha:
-        description: Optional expected 40-hex merge candidate SHA for authenticated preview.
+        description: Required for preview only. Current 40-hex merge candidate SHA.
+        required: false
+        type: string
+      approved_sha:
+        description: Required for preview only. Enter the 40-hex PR head SHA approved for this check.
         required: false
         type: string
       apply:
-        description: Apply preview changes instead of dry-run (requires verified preview Access protection).
+        description: Record a verified plan in the temporary preview ledger. Live deployment and deletion are disabled.
         required: false
         type: boolean
         default: false
@@ -107,7 +111,7 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Ask main to revoke any active preview for this closed PR
+      - name: Ask main to check cleanup candidates for this closed PR
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -407,6 +411,7 @@ jobs:
           PR_NUMBER: ${{ inputs.pr_number }}
           HEAD_SHA: ${{ inputs.head_sha }}
           MERGE_SHA: ${{ inputs.merge_sha }}
+          APPROVED_SHA: ${{ inputs.approved_sha }}
           ACTOR: ${{ github.actor }}
           PREVIEW_URL: ${{ vars.CAREBOARD_PREVIEW_URL }}
           ACCESS_APP_ID: ${{ vars.CAREBOARD_PREVIEW_ACCESS_APP_ID }}
@@ -415,9 +420,9 @@ jobs:
         run: |
           set -euo pipefail
           args=(--repo "$GH_REPO" --pr "$PR_NUMBER" --head-sha "$HEAD_SHA" --actor "$ACTOR"
+                --merge-sha "$MERGE_SHA" --approved-sha "$APPROVED_SHA"
                 --preview-url "${PREVIEW_URL:-}" --access-app-id "${ACCESS_APP_ID:-}"
                 --ledger "$RUNNER_TEMP/preview-ledger.json")
-          [[ -z "${MERGE_SHA:-}" ]] || args+=(--merge-sha "$MERGE_SHA")
           [[ "${ACCESS_ENABLED:-}" != "true" ]] || args+=(--access-enabled)
           [[ "${APPLY:-}" != "true" ]] || args+=(--apply)
           python3 -IB scripts/development/careboard_demo/cloudflare/preview.py plan "${args[@]}" > "$RUNNER_TEMP/preview-plan.json"
@@ -431,7 +436,7 @@ jobs:
           if-no-files-found: ignore
 
   cleanup:
-    # Periodic or close-triggered revocation of expired/closed preview entries on main only (dry-run by default).
+    # Check the job-local ledger on main. No previous job's ledger or deletion credentials are loaded.
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.action == 'preview-cleanup'))
@@ -447,7 +452,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.14.11"
-      - name: Reconcile and revoke expired or closed PR previews
+      - name: Check expired or closed PR preview entries
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

@@ -1,8 +1,9 @@
-"""Authenticated PR preview verification, private/no-store staging, ledger management, and auto-cleanup (#1470)."""
+"""Check PR preview plans and cleanup candidates without deploying or deleting live Workers (#1470)."""
 from __future__ import annotations
 
 import argparse
 from datetime import UTC, datetime, timedelta
+from functools import partial
 import json
 from pathlib import Path
 import re
@@ -111,15 +112,17 @@ def save_ledger(path: Path, ledger: dict) -> None:
 def verify_pr_target(api, repo: str, pr_number: int, expected_head_sha: str, *,
                      expected_merge_sha: str = "", approved_sha: str = "") -> dict:
     """Re-verify repo, PR state, head SHA, merge candidate SHA, approval binding, and reject forks."""
-    if not _REPO.fullmatch(repo or ""):
+    if not isinstance(repo, str) or not _REPO.fullmatch(repo):
         raise PreviewStop("refused", "invalid_repo")
     if type(pr_number) is not int or pr_number <= 0:
         raise PreviewStop("refused", "invalid_pr_number")
-    if not _SHA40.fullmatch(expected_head_sha or ""):
+    if not isinstance(expected_head_sha, str) or not _SHA40.fullmatch(expected_head_sha):
         raise PreviewStop("refused", "invalid_head_sha")
-    if expected_merge_sha and not _SHA40.fullmatch(expected_merge_sha):
+    if not isinstance(expected_merge_sha, str) or not _SHA40.fullmatch(expected_merge_sha):
         raise PreviewStop("refused", "invalid_merge_sha")
-    if approved_sha and approved_sha != expected_head_sha:
+    if not isinstance(approved_sha, str) or not _SHA40.fullmatch(approved_sha):
+        raise PreviewStop("refused", "invalid_approved_sha")
+    if approved_sha != expected_head_sha:
         raise PreviewStop("refused", "approval_stale")
     try:
         pr = api(f"repos/{repo}/pulls/{pr_number}")
@@ -127,24 +130,29 @@ def verify_pr_target(api, repo: str, pr_number: int, expected_head_sha: str, *,
         raise PreviewStop("refused", "github_unavailable") from exc
     if not isinstance(pr, dict):
         raise PreviewStop("refused", "github_answer")
-    if pr.get("state") != "open":
+    if type(pr.get("number")) is not int or pr["number"] != pr_number:
+        raise PreviewStop("refused", "pr_number_mismatch")
+    if pr.get("state") != "open" or pr.get("merged_at") or pr.get("merged") is True:
         raise PreviewStop("refused", "pr_not_open")
-    base = pr.get("base") or {}
-    head = pr.get("head") or {}
-    base_repo = (base.get("repo") or {}).get("full_name") or ""
-    head_repo = head.get("repo") or {}
-    head_full_name = head_repo.get("full_name") or ""
-    if base_repo.casefold() != repo.casefold():
+    base, head = pr.get("base"), pr.get("head")
+    if not isinstance(base, dict) or not isinstance(head, dict):
+        raise PreviewStop("refused", "github_answer")
+    base_repo, head_repo = base.get("repo"), head.get("repo")
+    if (not isinstance(base_repo, dict) or not isinstance(base_repo.get("full_name"), str)
+            or base_repo["full_name"].casefold() != repo.casefold()):
         raise PreviewStop("refused", "repo_mismatch")
-    if head_full_name.casefold() != repo.casefold() or head_repo.get("fork") is True:
+    if (not isinstance(head_repo, dict) or not isinstance(head_repo.get("full_name"), str)
+            or head_repo["full_name"].casefold() != repo.casefold() or head_repo.get("fork") is not False):
         raise PreviewStop("refused", "fork_refused")
     actual_head = head.get("sha") or ""
     if actual_head != expected_head_sha:
         raise PreviewStop("refused", "stale_head_sha", actual_head=actual_head)
     if pr.get("mergeable") is False or pr.get("mergeable_state") == "dirty":
         raise PreviewStop("refused", "pr_conflict")
+    if pr.get("mergeable") is not True:
+        raise PreviewStop("refused", "mergeability_unknown")
     actual_merge = pr.get("merge_commit_sha") or ""
-    if expected_merge_sha and actual_merge != expected_merge_sha:
+    if actual_merge != expected_merge_sha:
         raise PreviewStop("refused", "stale_merge_sha", actual_merge=actual_merge)
     return {
         "repo": repo,
@@ -343,16 +351,19 @@ def plan_preview(*, api, fetch, ledger_path: Path, repo: str, pr_number: int,
                  now: datetime | None = None, apply: bool = False,
                  config_path: Path = HERE / cf_cli.CONFIG) -> dict:
     """Validate PR, SHA, fork, Access protection, and limits; dry-run by default."""
-    target = verify_pr_target(
-        api, repo, pr_number, expected_head_sha,
+    check_pr = partial(
+        verify_pr_target, api, repo, pr_number, expected_head_sha,
         expected_merge_sha=expected_merge_sha, approved_sha=approved_sha,
     )
+    check_pr()
     access = verify_access_protection(
         preview_cfg, production_settings=production_settings, fetch=fetch, config_path=config_path,
     )
     ledger = load_ledger(ledger_path)
     current = _utc_now(now)
     expires_at = check_limits(ledger, pr_number=pr_number, site_bytes=site_bytes, ttl_hours=ttl_hours, now=current)
+    # Access probes can take time. Never record a plan for a PR that changed during the checks.
+    target = check_pr()
     preview_id = f"pr-{pr_number}-{target['short_sha']}"
     entry = {
         "preview_id": preview_id,
@@ -364,6 +375,7 @@ def plan_preview(*, api, fetch, ledger_path: Path, repo: str, pr_number: int,
         "worker_name": preview_cfg["worker_name"],
         "preview_url": preview_cfg["preview_url"],
         "access_app_id": access["access_app_id"],
+        "approved_sha": approved_sha,
         "approved_by": actor,
         "created_at": _iso(current),
         "expires_at": _iso(expires_at),
@@ -479,8 +491,8 @@ def main(argv: list[str] | None = None) -> int:
     plan_cmd.add_argument("--repo", required=True)
     plan_cmd.add_argument("--pr", type=int, required=True)
     plan_cmd.add_argument("--head-sha", required=True)
-    plan_cmd.add_argument("--merge-sha", default="")
-    plan_cmd.add_argument("--approved-sha", default="")
+    plan_cmd.add_argument("--merge-sha", required=True)
+    plan_cmd.add_argument("--approved-sha", required=True)
     plan_cmd.add_argument("--actor", default="")
     plan_cmd.add_argument("--preview-url", required=True)
     plan_cmd.add_argument("--worker-name", default="")

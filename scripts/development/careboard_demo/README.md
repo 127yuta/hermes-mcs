@@ -52,9 +52,21 @@ MCS ID 103の投稿9が見本の内容と一致するときだけ、あらかじ
 
 実際の録音とAIによる要約（[#1421](https://github.com/127yuta/machisoi/issues/1421)・[#1422](https://github.com/127yuta/machisoi/issues/1422)）、実カメラ・実ファイルからの処方箋とお薬手帳のコード読取（[#1424](https://github.com/127yuta/machisoi/issues/1424)・[#1429](https://github.com/127yuta/machisoi/issues/1429)）、報告書・計画書の正式確定と実配送（[#1416](https://github.com/127yuta/machisoi/issues/1416)）は体験版の対象外です。合成済みの事前解析例で確認・訂正・採用と体験版ドラフトの透かし表示までは試せますが、実推論や実送信へのフォールバックは禁止しています。未提供の本番機能を有効化するには、対象タグの権限・同意・原本照合の契約が揃ったうえで、端末権限と外部通信を使わない再生契約を追加する必要があります。
 
-### 認証付きPRプレビューと自動片付け
+### PRプレビューの事前確認
 
-通常のPRでは自動配備を行わず、`careboard-demo.yml` の手動起動（`action=preview`）で対象PR・head/merge SHA・fork除外・Cloudflare Access保護をすべて再照合した場合のみ検証します（初期はドライラン、`previewUrls: false` を維持）。プレビュー配信は `Cache-Control: private, no-store` と `noindex` を適用し、Cache Storageへの保存を無効化します。PRのclose/mergeおよび定期実行で、管理台帳の対象IDだけを自動失効・削除します（正式版と別PRは対象外、Access設定は先に外しません）。
+現在はPRプレビューを公開していません。通常のPRでは自動配備せず、`previewUrls: false` を維持します。
+
+画面を試すには[手元で確認する](#手元で確認する)の手順で、`build.py` に `--tag HEAD` を指定してコミット済みの変更をビルドしてください。通信せずに照合や期限切れの処理を試すには、稼働環境から切り離した作業用のリポジトリで `python3 -IB tests/meta/test_careboard_preview.py` を実行します。試験には合成データを使います。
+
+`main` で `careboard-demo.yml` を手動実行し、`action=preview` を選ぶと、GitHubとプレビュー用のURLに接続して配備前の条件を調べます。PR番号（`pr_number`）、現在の先頭コミット（`head_sha`）、マージ候補（`merge_sha`）、検証対象として承認された先頭コミット（`approved_sha`）を指定してください。SHAはそれぞれ小文字の16進数40桁で入力します。承認の対象はこの確認だけです。GitHubのレビュー承認や公開権限は確認しません。
+
+Cloudflare Accessの保護を調べる前後に、同じリポジトリで開いているPRの番号と両方のコミットを照合します。フォークからのPRは対象外です。マージできると確認できない場合や、承認したSHAと現在の先頭が異なる場合は検証を中止します。PRが変わったら対象を確認し直してください。保護を確認できない場合は手元での確認にとどめます。
+
+既定のドライランでは計画だけを返します。`apply=true` でも計画をそのジョブの一時ファイルに記録するだけです。
+
+同じリポジトリのPRを閉じるかマージすると、`preview-cleanup` がそのPRだけを失効候補として調べます。定期実行では期限が切れた記録と終了したPRが対象です。どちらも前のジョブの記録を引き継ぎません。`already_deleted` と表示されても、Workerの削除やAccess設定の変更は行いません。
+
+`preview.py prepare` で手元に作るプレビュー用ファイルには `Cache-Control: private, no-store` と `noindex` を設定し、Cache Storageには保存しません。
 
 ### 案内なしで操作を比べるとき
 
