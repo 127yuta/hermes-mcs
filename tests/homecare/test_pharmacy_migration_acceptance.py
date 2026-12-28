@@ -293,8 +293,9 @@ def test_instruction_migration_rolls_back_and_keeps_existing_sources_on_retry(tm
     previous = kit.through(pharmacy, "dispensing_sources", tmp_path / "previous")
     carried = ("pharmacy_prescription_lines", "pharmacy_dispensing_orders",
                "pharmacy_read_sources", "pharmacy_read_prescriptions")
+    core_version = max(number for number, _, _ in homecare_store.migrations(core.migrations))
     with closing(homecare_store.connect(path, [core, previous])) as db:
-        assert homecare_store.verified_backup_versions(db) == {"core": 84, "pharmacy": 77}
+        assert homecare_store.verified_backup_versions(db) == {"core": core_version, "pharmacy": 77}
         shape = contract.schema_dump(db)
         history = _rows(db, "schema_migrations")
         headers = _rows(db, "pharmacy_prescriptions")
@@ -316,7 +317,7 @@ def test_instruction_migration_rolls_back_and_keeps_existing_sources_on_retry(tm
 
     corrected = kit.through(pharmacy, stem, tmp_path / "corrected")
     with closing(homecare_store.connect(path, [core, corrected])) as db:
-        assert homecare_store.verified_backup_versions(db) == {"core": 84, "pharmacy": 78}
+        assert homecare_store.verified_backup_versions(db) == {"core": core_version, "pharmacy": 78}
         assert _rows(db, "pharmacy_prescriptions") == [(*row, None) for row in headers]
         assert {name: _rows(db, name) for name in carried} == records
         for name in ("pharmacy_instruction_versions", "pharmacy_instructions", "pharmacy_instruction_targets"):
