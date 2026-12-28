@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import sys
 
 from cli_args import print_guidance
@@ -235,7 +234,7 @@ def _show_plan(plan, rows, answers, mode):
 
 
 def _survey(args):
-    from setup_config_snapshot import CONF_PATH, _init_config_snapshot
+    from setup_config_snapshot import _init_config_snapshot, saved_install_args
     mode = args.mode
     try:
         cfg, state = _init_config_snapshot()
@@ -245,18 +244,13 @@ def _survey(args):
                 or "care_team_metadata" in cfg and type(cfg["care_team_metadata"]) is not bool):
             raise ValueError
         if mode == "install":
-            import install_options
-
             configured = all(isinstance(cfg.get(key), str) and cfg[key].strip()
                              for key in ("mcs_login_id", "notify_target"))
             if cfg.get("mcs_account_user_id") or configured:
                 print("設定済みです。変更する項目は mcs update survey で確認してください。", file=sys.stderr)
                 return 1
             # Older installs may have saved only the legacy recipe. An empty list is a saved choice too.
-            saved = install_options.selection(CONF_PATH, Path(CONF_PATH).parent / "data" / "install_options.json")
-            if "install_args" in cfg and saved != sorted(set(cfg["install_args"])):
-                raise ValueError("install_options_changed")
-            if saved is not None:
+            if saved_install_args(cfg) is not None:
                 mode = "resume"
     except (ValueError, OSError, TypeError, RecursionError):
         print("現在の設定を確認できません。導入・更新の前に設定を確認してください。", file=sys.stderr)

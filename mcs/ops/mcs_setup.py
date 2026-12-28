@@ -93,6 +93,7 @@ from setup_config_snapshot import (
     _init_legacy_snapshot as _init_legacy_snapshot,
     _init_split_snapshot as _init_split_snapshot,
     _init_config_snapshot as _init_config_snapshot,
+    saved_install_args,
     _init_split_matches as _init_split_matches,
     _init_split_changes as _init_split_changes,
     _publish_split_config as _publish_split_config,
@@ -197,8 +198,20 @@ def cmd_init(args) -> int:
         mode_before = mcs_runtime.mode(cfg)
     except ValueError:
         mode_before = None  # an explicit --runtime-mode may repair it
-    if initial_config[0] == "missing" and not args.notify_target and not getattr(args, "runtime_mode", None):
-        cfg["runtime_mode"] = "standalone"
+    if (initial_config[0] in ("missing", "valid") and "runtime_mode" not in cfg
+            and not cfg.get("mcs_login_id") and not cfg.get("mcs_account_user_id")
+            and not args.notify_target and not getattr(args, "runtime_mode", None)):
+        # install.sh treats a pre-config installation record as Hermes. Even
+        # an empty option list means setup was deferred, not a new install.
+        try:
+            args._initial_install_args = saved_install_args(cfg)
+        except (OSError, ValueError, TypeError, RecursionError):
+            print("初期設定: 導入時の選択を確認できません。設定は保存していません。")
+            return 1
+        if args._initial_install_args is not None:
+            cfg["runtime_mode"] = "hermes"
+        elif initial_config[0] == "missing":
+            cfg["runtime_mode"] = "standalone"
     if getattr(args, "runtime_mode", None):
         cfg["runtime_mode"] = args.runtime_mode
     if getattr(args, "recovery_python", None) is not None:

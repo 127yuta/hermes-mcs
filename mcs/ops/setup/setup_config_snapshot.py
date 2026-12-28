@@ -11,6 +11,17 @@ import time
 import mcs_util
 from mcs_util import CONF_PATH
 
+
+def saved_install_args(cfg):
+    """Use the same validated installation choices for the survey and its handoff."""
+    import install_options
+
+    saved = install_options.selection(CONF_PATH, Path(CONF_PATH).parent / "data" / "install_options.json")
+    if "install_args" in cfg and saved != sorted(set(cfg["install_args"])):
+        raise ValueError("install_options_changed")
+    return saved
+
+
 def _config_problem() -> str | None:
     """None when config.json is absent or a JSON object, else why not.
     load_config() maps both cases to {} — a command that REWRITES the
@@ -394,6 +405,9 @@ def _init_save_config(cfg, initial, args, *, origin='setup_init'):
         previous, current = _init_config_snapshot()
         if not (_init_split_matches(initial, current) if initial[0] == 'split' else current == initial):
             raise config_edit.ConfigConflict('config_changed')
+        if (origin == 'setup_init' and hasattr(args, '_initial_install_args')
+                and saved_install_args(previous) != args._initial_install_args):
+            raise config_edit.ConfigConflict('install_options_changed')
         enroll = origin == 'setup_init' and mcs_tenant.should_enroll(
             parent, previous, cfg, explicit=getattr(args, 'register_device', False))
         if origin == 'setup_init' and enroll != getattr(args, '_reviewed_enrollment', enroll):

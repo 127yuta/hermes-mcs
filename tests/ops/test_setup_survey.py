@@ -129,6 +129,62 @@ def test_install_survey_resumes_from_legacy_choices_without_rewriting_them(confi
     assert {p: p.read_bytes() for p in config.parent.rglob("*") if p.is_file()} == before
 
 
+@pytest.mark.parametrize("cfg,args,expected", [
+    (None, ["--no-llm"], "hermes"),
+    (None, [], "hermes"),
+    ({}, [], "hermes"),
+    ({"install_args": ["--no-llm"]}, ["--no-llm"], "hermes"),
+    ({"runtime_mode": "standalone"}, ["--no-llm"], "standalone"),
+])
+def test_resume_saves_the_installed_runtime(monkeypatch, tmp_path, capsys, cfg, args, expected):
+    import lifecycle_io
+    import setup_wizard
+
+    path = _select(monkeypatch, tmp_path, cfg, "dictionary")
+    legacy = tmp_path / "data" / "install_options.json"
+    legacy.parent.mkdir(exist_ok=True)
+    record = json.dumps({"v": 1, "install_args": args})
+    legacy.write_text(record)
+    rows = _json(capsys, "install")["questions"]
+    command, = _json(capsys, "install", *_answers(rows))["plan"]["after"]
+    monkeypatch.setattr(setup_wizard, "_login_input", lambda prompt: "synthetic-login")
+    monkeypatch.setattr(setup_wizard, "confirm_login_id", lambda login: True)
+    monkeypatch.setattr(setup_wizard, "wizard_drug_map", Mock())
+    monkeypatch.setattr(mcs_setup.getpass, "getpass", lambda *a, **kw: "synthetic-password")
+    monkeypatch.setattr(lifecycle_io, "store_keychain", lambda *a: True)
+    assert mcs_setup.main(shlex.split(command)[2:]) == 0
+    assert json.loads(path.read_text())["runtime_mode"] == expected
+    assert legacy.read_text() == record
+    assert "./install.sh --mode" not in capsys.readouterr().out
+
+
+def test_resume_rechecks_the_installation_record_before_saving(monkeypatch, tmp_path, capsys):
+    import lifecycle_io
+    import setup_wizard
+
+    path = _select(monkeypatch, tmp_path, None, "collection")
+    legacy = tmp_path / "data" / "install_options.json"
+    legacy.parent.mkdir(exist_ok=True)
+    legacy.write_text("{")
+    assert mcs_setup.main(["init"]) == 1
+    assert "導入時の選択を確認できません" in capsys.readouterr().out
+    assert not path.exists()
+    legacy.write_text('{"v":1,"install_args":[]}')
+
+    def confirm(prompt):
+        assert "setup.save" in prompt
+        legacy.write_text('{"v":1,"install_args":["--no-llm"]}')
+        return "はい"
+
+    monkeypatch.setattr("builtins.input", confirm)
+    monkeypatch.setattr(setup_wizard, "confirm_login_id", lambda login: True)
+    monkeypatch.setattr(mcs_setup.getpass, "getpass", lambda *a, **kw: "synthetic-password")
+    monkeypatch.setattr(lifecycle_io, "store_keychain", lambda *a: True)
+    assert mcs_setup.main(["init"]) == 1
+    assert "競合" in capsys.readouterr().out
+    assert not path.exists()
+
+
 @pytest.mark.parametrize("cfg,raw", [
     ({}, "{"),
     ({}, '{"install_args":["--synthetic-private"]}'),
