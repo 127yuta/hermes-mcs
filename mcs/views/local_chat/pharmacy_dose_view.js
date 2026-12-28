@@ -470,11 +470,20 @@ function rxDoseTable(read, jump) {
     bar.show(key);
     rxDrawDoseView(body, read(), key, jump);
   }
-  const bar = rxViewButtons([["prep", "調剤別"], ["dose", "服用・投与"]], select);
-  const panel = el("details", null, "rx-dose-table", el("summary", "調剤別・服用時点の表"), bar, body);
+  let bar;
+  const panel = el("details", null, "rx-dose-table", el("summary", "調剤別・服用時点の表"), body);
   panel.ontoggle = () => {
-    if (panel.open) select(view);
-    else body.replaceChildren();
+    if (!panel.open) {
+      bar?.remove();
+      bar = null;
+      body.replaceChildren();
+      return;
+    }
+    if (!bar) {
+      bar = rxViewButtons([["prep", "調剤別"], ["dose", "服用・投与"]], select);
+      panel.insertBefore(bar, body);
+    }
+    select(view);
   };
   return panel;
 }

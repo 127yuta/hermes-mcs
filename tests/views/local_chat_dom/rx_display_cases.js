@@ -265,6 +265,12 @@ function displayErrors(h, id, rx) {
   panel.open = false;
   panel.ontoggle();
   assert.equal(panel.querySelector(".rx-dose-body").children.length, 0, id);
+  assert.equal(panel.querySelector(".rx-view-switch"), null, id);
+  panel.open = true;
+  panel.ontoggle();
+  assert.equal(panel.querySelectorAll(".rx-view-switch").length, 1, id);
+  panel.open = false;
+  panel.ontoggle();
   checkRules(view.querySelector(".rx-ix-summary-list")?.children || [], test, errors);
   if (test.notice) {
     assert.ok(content(view).includes(test.notice), id);
