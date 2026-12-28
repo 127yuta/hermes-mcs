@@ -467,6 +467,15 @@ const checkIndependentForecast = () => withCheck(async ({hc, calls, show, answer
   assert.match(content(moved), /合成の処方差分[\s\S]*次回処方の見込みを読み込めませんでした/);
   assert.doesNotMatch(content(moved), /旧患者|別患者/);
   assert.equal(calls.filter(([kind]) => kind === primary).length, 3);
+  const basis = {prescription_id: 3, version: 1, issued_on: "2026-01-15", institution: "合成A院", department: ""};
+  sheet.prescription_diff.evidence = [basis];
+  for (const comparison_basis of [null, {...basis, version: 2}, {...basis, prescription_id: 4}]) {
+    answers[trend] = () => ({patient_id: 7, expected: null, correctable: [], comparison_basis});
+    assert.match(content(await show()), /処方が変わったため、次回処方の見込みを表示できません/);
+  }
+  answers[trend] = () => ({patient_id: 7, expected: null, correctable: [], comparison_basis: basis});
+  assert.doesNotMatch(content(await show()), /処方が変わったため|次回処方の見込みを読み込めませんでした/);
+  sheet.prescription_diff.evidence = [];
   answers[trend] = () => {throw Object.assign(new Error(), {code: "bad_scope"});};
   const revoked = await show();
   assert.match(content(revoked), /閲覧範囲が変わりました/);
