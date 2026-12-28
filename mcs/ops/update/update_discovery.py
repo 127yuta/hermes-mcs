@@ -69,22 +69,34 @@ def _github_origin(remote: str) -> tuple[str | None, str]:
     return current, prefix + current + ".git"
 
 
-def _run_git(args, timeout, run):
+class UnverifiedOrigin(Exception):
+    """The effective HTTP URL cannot safely be used as a Git configuration key."""
+
+
+def _run_git(args, timeout, run, env):
     """Resolve origin locally within the same budget as the network command."""
     if args[0] not in ("ls-remote", "fetch") or "origin" not in args:
-        return run(args, timeout)
+        return run(args, timeout, env)
     deadline = time.monotonic() + timeout
-    origin = run(["remote", "get-url", "origin"], min(timeout, LOCAL_TIMEOUT_S))
+    origin = run(["remote", "get-url", "origin"], min(timeout, LOCAL_TIMEOUT_S), env)
     if origin.returncode:
         # A failed lookup is never a partial fetch, even when moved tags are tolerated.
         raise subprocess.CalledProcessError(origin.returncode, args)
     _, target = _github_origin(origin.stdout)
+    url = origin.stdout.removesuffix("\n") if target == "origin" else target
+    if url.lower().startswith(("https://", "http://")):
+        # A matching http.<url> setting outranks the general ban. A user-specific
+        # setting could still win if we stripped credentials from an unmapped URL.
+        if not re.fullmatch(r"https?://[^/@?#\\\s]+(?:/[^@?#\\\s]*)?", url, re.IGNORECASE):
+            raise UnverifiedOrigin
+        env = {**env, "GIT_CONFIG_COUNT": "2",
+               "GIT_CONFIG_KEY_1": f"http.{url}.followRedirects", "GIT_CONFIG_VALUE_1": "false"}
     command = list(args)
     command[command.index("origin")] = target
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise subprocess.TimeoutExpired(args, timeout)
-    return run(command, remaining)
+    return run(command, remaining, env)
 
 
 def git(args: list[str], timeout: int = LOCAL_TIMEOUT_S, *,
@@ -93,14 +105,16 @@ def git(args: list[str], timeout: int = LOCAL_TIMEOUT_S, *,
     drop_git_variables(env)
     env.update(GIT_ENV)
 
-    def run(command, budget):
-        return owned_process.run_owned(["/usr/bin/git", "-C", checkout, *command], budget, env)
+    def run(command, budget, environment):
+        return owned_process.run_owned(["/usr/bin/git", "-C", checkout, *command], budget, environment)
 
     try:
-        result = _run_git(args, timeout, run)
+        result = _run_git(args, timeout, run, env)
         if result.returncode != 0:
             result.stderr = f"exit={result.returncode}"
         return result
+    except UnverifiedOrigin:
+        raise DiscoveryError(f"git_failed: {args[0]} (origin_unverified)") from None
     except subprocess.CalledProcessError as e:
         raise DiscoveryError(f"git_failed: {args[0]} (exit={e.returncode})") from None
     except subprocess.TimeoutExpired as e:

@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
 """MCS更新ツール — 更新先の版に合わせた手順で、安全に更新します。
 
-For external bootstrap, take this file out of the target tag and run it
-from a temp file, so the installed updater (missing before v1.0.3, unable
-to re-run install.sh before v1.0.11) does not decide the update route:
-
-  git -C ~/.mcs fetch --tags origin
-  WORK=$(mktemp -d); git -C ~/.mcs show v1.0.13:scripts/mcs_upgrade.py > "$WORK/mcs_upgrade.py"
-  "$PY" "$WORK/mcs_upgrade.py" --repo ~/.mcs plan --to v1.0.13
-  "$PY" "$WORK/mcs_upgrade.py" --repo ~/.mcs apply --to v1.0.13 [--reinstall]
+For external bootstrap, verify the origin and follow sections 1 and 2 of
+docs/guides/UPGRADE_AGENT.md to run this file from the target tag in a private
+temporary directory. The installed updater (missing before v1.0.3, unable to
+re-run install.sh before v1.0.11) must not decide the external update route.
 
 The installed standalone CLI instead uses its own versioned updater contract;
 its existing lock handoff also supports reinstalling the target runtime.
@@ -64,6 +60,11 @@ LOCAL_TIMEOUT_S = 30
 RELEASE_TIMEOUT_S = 15
 RELEASE_LIMIT = 1024 * 1024
 RELEASE_CHECKS = 10
+TAG_FETCH_GUIDANCE = ("再取得する前に、docs/guides/UPGRADE_AGENT.md の §1 で取得元を確認し、"
+                      "§2 の手順に従ってください。")
+NO_RELEASE_TAGS = "公開版が見つかりません。" + TAG_FETCH_GUIDANCE
+ORIGIN_UNVERIFIED = ("取得元を確認できないため、更新を保留しました。"
+                     "管理担当者に認証情報を含まない取得元URLの設定を依頼してください。" + TAG_FETCH_GUIDANCE)
 RELEASE_UNCONFIRMED = ("公開済みの最新版をGitHubで確認できませんでした。時間をおいてやり直すか、"
                        "公開を確認した版を --to で指定してください（例: --to v1.0.23）")
 
@@ -198,35 +199,49 @@ def _github_origin(remote: str) -> tuple[str | None, str]:
     return current, prefix + current + ".git"
 
 
-def _run_git(args, timeout, run):
+class UnverifiedOrigin(Exception):
+    """The effective HTTP URL cannot safely be used as a Git configuration key."""
+
+
+def _run_git(args, timeout, run, env):
     """Resolve origin locally within the same budget as the network command."""
     if args[0] not in ("ls-remote", "fetch") or "origin" not in args:
-        return run(args, timeout)
+        return run(args, timeout, env)
     deadline = time.monotonic() + timeout
-    origin = run(["remote", "get-url", "origin"], min(timeout, LOCAL_TIMEOUT_S))
+    origin = run(["remote", "get-url", "origin"], min(timeout, LOCAL_TIMEOUT_S), env)
     if origin.returncode:
         # A failed lookup is never a partial fetch, even when moved tags are tolerated.
         raise subprocess.CalledProcessError(origin.returncode, args)
     _, target = _github_origin(origin.stdout)
+    url = origin.stdout.removesuffix("\n") if target == "origin" else target
+    if url.lower().startswith(("https://", "http://")):
+        # A matching http.<url> setting outranks the general ban. A user-specific
+        # setting could still win if we stripped credentials from an unmapped URL.
+        if not re.fullmatch(r"https?://[^/@?#\\\s]+(?:/[^@?#\\\s]*)?", url, re.IGNORECASE):
+            raise UnverifiedOrigin
+        env = {**env, "GIT_CONFIG_COUNT": "2",
+               "GIT_CONFIG_KEY_1": f"http.{url}.followRedirects", "GIT_CONFIG_VALUE_1": "false"}
     command = list(args)
     command[command.index("origin")] = target
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise subprocess.TimeoutExpired(args, timeout)
-    return run(command, remaining)
+    return run(command, remaining, env)
 
 
 def _git(repo: str, *args: str, binary: bool = False, check: bool = True, request: bytes | None = None):
     env = _git_environment()
 
-    def run(command, budget):
+    def run(command, budget, environment):
         lookup = command[0] != args[0]
         return subprocess.run(["/usr/bin/git", "-C", repo, *command], capture_output=True,
                               text=lookup or not binary, timeout=budget, input=None if lookup else request,
-                              env=env, **_lifetime_fds())
+                              env=environment, **_lifetime_fds())
 
     try:
-        r = _run_git(args, 120, run)
+        r = _run_git(args, 120, run, env)
+    except UnverifiedOrigin:
+        raise SystemExit(ORIGIN_UNVERIFIED) from None
     except subprocess.CalledProcessError as exc:
         raise SystemExit(f"git remote に失敗しました。origin の設定を確認してください（終了コード {exc.returncode}）") from None
     except subprocess.TimeoutExpired:
@@ -309,7 +324,7 @@ def latest_tag(repo: str, published=None) -> str:
     found = [m for m in map(SEMVER_RE.fullmatch, _git(repo, "tag", "--list").split())
              if m and m.group(4) is None and (published is None or m.group(0) in published)]
     if not found:
-        raise SystemExit("公開版が見つかりません。git fetch --tags origin で版情報を取得してください")
+        raise SystemExit(NO_RELEASE_TAGS)
     repository = _github_repository(repo)
     newest = sorted(found, key=lambda m: (tuple(map(int, m.groups()[:3])), m.group(0)), reverse=True)
     for match in newest[:RELEASE_CHECKS]:
@@ -838,9 +853,8 @@ def _main(argv=None) -> int:
         if fetched and _git(repo, "fetch", "--tags", "origin", check=False) is None:
             # git exits 1 when one moved tag would clobber a local one, yet
             # fetches the rest; the updater verifies the chosen tag on origin.
-            print("git fetch で一部の版情報を取得できませんでした。ローカルのタグが origin と"
-                  "異なる可能性があります（git fetch --tags origin の表示を確認してください）。"
-                  "取得済みの版情報で確認を続けます。", file=sys.stderr)
+            print("一部の版情報を取得できませんでした。ローカルのタグが取得元と異なる可能性があります。"
+                  "取得済みの版情報で確認を続けます。" + TAG_FETCH_GUIDANCE, file=sys.stderr)
         if getattr(args, 'keep_hermes_checkout', None) and not COMMIT_SHA_RE.fullmatch(args.keep_hermes_checkout):
             raise SystemExit("--keep-hermes-checkout には省略しない40桁の16進数のコミット識別子が必要です")
         tag = candidate_sha or args.to or latest_tag(repo, _origin_tags(repo) if fetched else None)
@@ -922,7 +936,10 @@ def main(argv=None) -> int:
     except SystemExit as exc:
         if "guide" not in arguments or not isinstance(exc.code, str):
             raise
-        print("更新の準備に失敗しました。ネット接続と導入状態を担当者に確認してもらい、再度 mcs update を実行してください。")
+        if exc.code in (NO_RELEASE_TAGS, ORIGIN_UNVERIFIED):
+            print(exc.code)
+        else:
+            print("更新の準備に失敗しました。ネット接続と導入状態を担当者に確認してもらい、再度 mcs update を実行してください。")
         return 1
     except (OSError, KeyboardInterrupt):
         if "guide" not in arguments:

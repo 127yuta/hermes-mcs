@@ -600,11 +600,34 @@ def test_launcher_and_update_git_strip_environment_config_overrides(tmp_path, mo
     assert _config_rules(captured['env']) == expected
 
 
-def test_launcher_and_update_git_refuse_even_the_initial_https_redirect(tmp_path):
+@pytest.mark.parametrize("origin,url", [
+    ("https://github.com/yusuketakuma/hermes-mcs", "https://github.com/127yuta/machisoi.git"),
+    ("https://github.com/127yuta/machisoi", "https://github.com/127yuta/machisoi"),
+    ("https://example.invalid/fork.git", "https://example.invalid/fork.git"),
+])
+def test_launcher_and_update_git_refuse_even_the_initial_https_redirect(tmp_path, monkeypatch, origin, url):
     repo, _ = _make_repo(tmp_path)
-    query = ["config", "--get-urlmatch", "http.followRedirects", "https://github.com/127yuta/machisoi.git"]
-    assert _launcher()._git(str(repo), *query).strip() == "false"
-    assert update_discovery.git_output(query, checkout=str(repo), environment=os.environ).strip() == "false"
+    _git(repo, "remote", "set-url", "origin", origin)
+    _git(repo, "config", f"http.{url}.followRedirects", "true")
+    query = ["config", "--get-urlmatch", "http.followRedirects", url]
+    launcher, real_run = _launcher(), subprocess.run
+    assert launcher._git(str(repo), *query).strip() == "true"  # the general ban alone loses to the local rule
+
+    def inspect_config(argv, timeout, env, **kwargs):
+        # Only local Git queries run. Check the exact environment handed to the transport.
+        if argv[3:] != ["remote", "get-url", "origin"]:
+            assert argv[3] in ("ls-remote", "fetch")
+            assert argv[-1] == ("origin" if url == origin else url)
+            argv = [*argv[:3], *query]
+        return real_run(argv, timeout=timeout, env=env, text=True, capture_output=True)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(launcher.subprocess, "run", inspect_config)
+        patched.setattr(update_discovery.owned_process, "run_owned", inspect_config)
+        for args in (["ls-remote", "--tags", "origin"], ["fetch", "--tags", "origin"]):
+            assert launcher._git(str(repo), *args).strip() == "false"
+            assert update_discovery.git_output(args, checkout=str(repo), environment=os.environ).strip() == "false"
+    assert _git(repo, *query).stdout.strip() == "true"
 
 
 def test_launcher_and_update_git_read_the_named_repository(tmp_path, monkeypatch):
@@ -1933,6 +1956,32 @@ def test_post_apply_low_disk_alone_does_not_fail_a_finished_update(monkeypatch, 
     output = capsys.readouterr().out
     assert (result == report) is complete
     assert ("空き容量" in output) is complete and ("完了を確認できません" in output) is not complete
+
+
+def test_partial_fetch_and_no_tags_point_to_the_checked_update_path(tmp_path, monkeypatch, capsys):
+    launcher = _launcher()
+    commands = {"rev-parse": str(tmp_path), "fetch": None, "ls-remote": "", "tag": ""}
+    monkeypatch.setenv("MCS_ROOT", str(tmp_path / "runtime"))
+    monkeypatch.setattr(launcher, "_git", lambda repo, command, *args, **kw: commands[command])
+    with pytest.raises(SystemExit, match="公開版が見つかりません") as error:
+        launcher.main(["--repo", str(tmp_path), "plan"])
+    for message in (str(error.value), capsys.readouterr().err):
+        assert "docs/guides/UPGRADE_AGENT.md" in message and "取得元" in message
+        assert "§1" in message and "§2" in message and "fetch --tags origin" not in message
+
+
+@pytest.mark.parametrize("message", ["NO_RELEASE_TAGS", "ORIGIN_UNVERIFIED", None])
+def test_guide_only_shows_fixed_origin_guidance(monkeypatch, capsys, message):
+    launcher = _launcher()
+
+    def stopped(argv):
+        raise SystemExit(getattr(launcher, message) if message else "CANARY")
+
+    monkeypatch.setattr(launcher, "_main", stopped)
+    assert launcher.main(["guide"]) == 1
+    output = capsys.readouterr().out
+    assert "CANARY" not in output
+    assert ("UPGRADE_AGENT.md" in output) is bool(message)
 
 
 def test_launcher_cannot_ignore_a_failed_origin_lookup_as_a_partial_fetch(tmp_path, monkeypatch):

@@ -213,6 +213,8 @@ def test_old_project_uses_one_public_repository_for_releases_and_tags(monkeypatc
 
     def run(argv, *args, **kwargs):
         assert all("CANARY" not in arg for arg in argv)
+        env = kwargs["env"] if "env" in kwargs else args[1]
+        assert all("CANARY" not in value for key, value in env.items() if key.startswith("GIT_CONFIG_"))
         assert argv[:3] == ["/usr/bin/git", "-C", repo]
         if argv[3:] == ["remote", "get-url", "origin"]:
             out = remote
@@ -240,6 +242,27 @@ def test_old_project_uses_one_public_repository_for_releases_and_tags(monkeypatc
     fetch = ["fetch", "--tags", target]
     assert operations == [["ls-remote", "--tags", target], verify, fetch,
                           ["ls-remote", "--tags", "--refs", target], verify, fetch]
+
+
+@pytest.mark.parametrize("origin", [
+    "https://synthetic:CANARY@github.com/127yuta/machisoi.git",
+    "https://CANARY@github.com/fork/hermes-mcs.git",
+    "https://example.invalid/project.git?key=CANARY",
+])
+def test_unmapped_credentials_stop_before_contacting_origin(monkeypatch, origin):
+    launcher = _grammar_launcher(stub_releases=False)
+
+    def local_only(argv, *args, **kwargs):
+        assert argv[3:] == ["remote", "get-url", "origin"]
+        return subprocess.CompletedProcess(argv, 0, origin + "\n", "")
+
+    monkeypatch.setattr(update_discovery.owned_process, "run_owned", local_only)
+    monkeypatch.setattr(launcher.subprocess, "run", local_only)
+    with pytest.raises(update_discovery.DiscoveryError, match="git_failed: ls-remote") as daily:
+        update_discovery.remote_tag_sha("v1.2.3", checkout="/synthetic", environment={})
+    with pytest.raises(SystemExit, match="認証情報を含まない") as terminal:
+        launcher._git("/synthetic", "fetch", "--tags", "origin", check=False)
+    assert "CANARY" not in str(daily.value) + str(terminal.value)
 
 
 @pytest.mark.parametrize("remote,repository", [
