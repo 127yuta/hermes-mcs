@@ -51,6 +51,16 @@ function missing() {
   return item;
 }
 
+async function chooseReadStrength(h, form, row) {
+  const name = row.inputs.drug_name;
+  h.type(form, "合成薬4", name);
+  focused(name);
+  h.answers["hc/pharmacy/drug-search"] = {status: "active", items: [{code: "690000004",
+    code_system: "mhlw_medicine", name: "合成薬4 5mg", form_code: "1", unit: "錠", selection_digest: "a".repeat(64)}]};
+  await row.reselectDrug();
+  row.querySelector(".rx-choices").firstChild.onclick();
+}
+
 async function checkReadFocusCounts() {
   const h = rxWorkspaceHarness({readBasis: "rx_51"});
   try {
@@ -72,29 +82,71 @@ async function checkReadFocusCounts() {
     focused(days);
     h.press(form, "F8", {shiftKey: true});
     focused(name);
-    h.type(form, "合成薬4", name);
-    focused(name);
-    h.answers["hc/pharmacy/drug-search"] = {status: "active", items: [{code: "690000004",
-      code_system: "mhlw_medicine", name: "合成薬4 5mg", form_code: "1", unit: "錠", selection_digest: "a".repeat(64)}]};
-    await row.reselectDrug();
-    row.querySelector(".rx-choices").firstChild.onclick();
+    await chooseReadStrength(h, form, row);
     assert.ok(row.amountCheck, "changing the product must still require the existing amount review");
-    assert.match(status(form), /要入力3件/);
+    assert.equal(status(form), "要入力3件（不足1件・再確認2件）・差を確認2薬");
+    const banner = form.querySelector(".rx-read-status");
+    assert.match(content(banner.querySelector(".rx-read-long")), /^要入力3件・差を確認2薬\s+不足1件・再確認2件$/);
+    assert.match(content(banner.querySelector(".rx-read-short")), /^要3件・差2件\s+不足1 再確認2$/);
+    h.press(form, "F8");
+    focused(row.inputs.potency);
     h.type(form, "1", row.inputs.potency);
+    assert.equal(status(form), "要入力2件（不足1件・再確認1件）・差を確認2薬");
+    h.press(form, "F8");
+    focused(row.amountCheck);
     row.amountCheck.onclick();
-    assert.match(status(form), /要入力1件/);
+    assert.equal(status(form), "要入力1件・差を確認2薬");
     jump.click();
     focused(days);
     h.type(form, "14", days);
     focused(days);
-    assert.match(status(form), /要入力0件/);
+    assert.equal(status(form), "要入力0件・差を確認2薬");
     assert.ok(jump.hidden);
     h.type(form, "", days);
-    assert.match(status(form), /要入力1件/);
+    assert.equal(status(form), "要入力1件・差を確認2薬");
     assert.ok(!jump.hidden);
     assert.equal(form.querySelector('[name="issued_on"]').value, date);
     assert.equal(rest(), unchanged);
     assert.equal(h.posts.length + h.reviews.length, 0);
+  } finally {h.restore();}
+}
+
+async function checkReadRechecks() {
+  const h = rxWorkspaceHarness({readBasis: "rx_51"});
+  try {
+    const form = await open(h, missing()), grid = form.grid, row = grid.rows()[3];
+    const days = grid.rps()[3].inputs.days, banner = form.querySelector(".rx-read-status");
+    const counts = () => [Number(banner.dataset.missingCount), Number(banner.dataset.recheckCount)];
+    assert.deepEqual(counts(), [2, 0]);
+    await chooseReadStrength(h, form, row);
+    assert.deepEqual(counts(), [1, 2]);
+    // Finish both original fields first. The two safety checks still block registration.
+    h.press(form, "F8", {shiftKey: true});
+    focused(days);
+    h.type(form, "14", days);
+    assert.deepEqual(counts(), [0, 2]);
+    assert.equal(status(form), "要入力2件（不足0件・再確認2件）・差を確認2薬");
+    assert.ok(!form.querySelector(".rx-read-next").hidden);
+    h.type(form, "", days);
+    assert.deepEqual(counts(), [1, 2]);
+    assert.equal(status(form), "要入力3件（不足1件・再確認2件）・差を確認2薬");
+    h.type(form, "14", days);
+    await submit(form);
+    focused(row.inputs.potency);
+    assert.deepEqual(counts(), [0, 2]);
+    assert.equal(h.posts.length + h.reviews.length, 0);
+  } finally {h.restore();}
+}
+
+async function checkReadMissingPotency() {
+  const h = rxWorkspaceHarness();
+  try {
+    const item = missing();
+    item.record.lines[3].dosage.potency = "";
+    const form = await open(h, item);
+    await chooseReadStrength(h, form, form.grid.rows()[3]);
+    // A potency that the scan never supplied still needs input, even during dose review.
+    assert.equal(status(form), "要入力3件（不足2件・再確認1件）・差を確認2薬");
   } finally {h.restore();}
 }
 
@@ -362,6 +414,6 @@ async function checkReadFocusSharedNotes() {
   } finally {h.restore();}
 }
 
-module.exports = [checkReadMovedDirections, checkReadFocusCounts, checkReadFocusFirstTap, checkReadFocusReorder,
-  checkReadFocusServer, checkReadFocusComparison, checkReadFocusDelayedResponse, checkReadFocusDatesAndStop,
-  checkReadFocusSharedNotes, checkReadMissingAndAdditional, checkTwoReadDays].map(check => whenPharmacy(collected("1650 " + check.name, check)));
+module.exports = [checkReadMovedDirections, checkReadFocusCounts, checkReadRechecks, checkReadMissingPotency,
+  checkReadFocusFirstTap, checkReadFocusReorder, checkReadFocusServer, checkReadFocusComparison, checkReadFocusDelayedResponse,
+  checkReadFocusDatesAndStop, checkReadFocusSharedNotes, checkReadMissingAndAdditional, checkTwoReadDays].map(check => whenPharmacy(collected("1650 " + check.name, check)));
