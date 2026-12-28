@@ -11,7 +11,7 @@ import notify_digest
 import notify_homecare
 import notify_flush
 from inference_version import CURRENT_VERSION, VERSION_KEY
-from notify_testkit import _at, _msg, _patient, _signal_row, led
+from notify_testkit import CFG, _at, _msg, _patient, _signal_row, led
 from semantic_send_gate import StaleSend
 import clinical_urgency
 
@@ -95,6 +95,37 @@ def test_once_per_day_after_the_hour(led):
     first, second = (json.loads(e["payload"]) for e in _digests(led))
     assert (first["date"], second["date"]) == ("2026-10-01", "2026-10-02")
     assert first["since"] == T - 86400 and second["since"] == first["until"]
+
+
+@pytest.mark.parametrize("delivery,route", [
+    ({"notify": {"interactive": "off"}}, None),
+    ({"notify_target": "off"}, None),
+    ({"notify_target": "slack:new"}, None),
+    ({"notify_target": None}, None),
+    ({"notify": {"interactive": "discord", "discord": {"channel_id": "1"}}}, None),
+    ({"notify": CFG["notify"]}, "interactive"),
+    ({"notify": CFG["notify"], "notify_target": "off"}, "interactive"),
+    ({"notify_target": "discord:123"}, "text"),
+    ({"notify_target": "lineworks:synthetic"}, "text"),
+    ({"runtime_mode": "hermes"}, "text"),
+])
+def test_digest_only_queues_the_configured_patient_route(led, delivery, route):
+    cfg = {**ON, "runtime_mode": "standalone", "notify_target": "local",
+           "notify_system_target": "discord:456", **delivery}
+    assert notify_digest.digest_destination_configured(cfg) is (route is not None)
+    assert notify_digest.maybe_enqueue(led, cfg, now=T) == int(route is not None)
+    assert [(row["route"], row["state"]) for row in _digests(led)] == (
+        [] if route is None else [(route, "pending")])
+
+
+def test_missing_digest_destination_preserves_pending_and_leaves_today_available(led):
+    assert notify_digest.maybe_enqueue(led, ON, now=T - 86400) == 1
+    previous = [dict(row) for row in _digests(led)]
+    local_only = {**ON, "runtime_mode": "standalone", "notify_target": "local"}
+    assert notify_digest.maybe_enqueue(led, local_only, now=T) == 0
+    assert [dict(row) for row in _digests(led)] == previous
+    assert notify_digest.maybe_enqueue(led, ON, now=T + 600) == 1
+    assert json.loads(_digests(led)[-1]["payload"])["since"] == T - 86400
 
 
 @pytest.mark.parametrize("scope,days", [

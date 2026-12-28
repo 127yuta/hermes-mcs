@@ -149,21 +149,29 @@ def _morning_flag(cfg, dotted):
     return _sourced(value, "config")
 
 
-def morning_delivery(cfg) -> str:
+def morning_delivery(cfg, *, now=None) -> str:
     """The chat form the next morning delivery takes, in one short operator-facing phrase."""
+    from datetime import datetime, time, timedelta
+
     import notify_digest
     import summary_schedule
-    digest_on = notify_digest.settings(cfg) is not None and notify_digest.digest_destination_configured(cfg)
+    digest = notify_digest.settings(cfg)
+    digest_on = digest is not None and notify_digest.digest_destination_configured(cfg)
     summary = summary_schedule.settings(cfg)
-    brief = bool(summary and summary.get("morning_brief") is True and summary_schedule.target(cfg) is not None)
-    if brief and digest_on:
-        return ("まとめ配信に合流（日次サマリーは抑止）"
-                if summary.get("morning_brief_suppress_digest") is True else "まとめ配信と日次サマリー")
-    if brief:
+    slot = None
+    if summary and summary["morning_brief"] and summary_schedule.target(cfg) is not None:
+        local = (datetime.now(summary_schedule.JST) if now is None
+                 else datetime.fromtimestamp(now, summary_schedule.JST))
+        day = local.date() if local.hour < 12 else local.date() + timedelta(days=1)
+        slot = summary_schedule.morning_slot(summary, day)
+    if slot is None:
+        return "日次サマリーを単独で送信" if digest_on else "なし"
+    if not digest_on:
         return "まとめ配信"
-    if digest_on:
-        return "日次サマリーを単独で送信"
-    return "なし"
+    # A later brief cannot suppress a digest already queued at its scheduled hour.
+    if summary["morning_brief_suppress_digest"] and slot.time() <= time(digest["hour_jst"]):
+        return "まとめ配信に合流（日次サマリーは抑止）"
+    return "まとめ配信と日次サマリー"
 
 
 def _root():

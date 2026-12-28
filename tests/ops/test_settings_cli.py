@@ -1,4 +1,5 @@
 """Unified settings command: change collection, guarded apply and machine-readable plan."""
+from datetime import datetime
 import json
 from types import SimpleNamespace
 
@@ -284,6 +285,38 @@ def test_morning_delivery_only_describes_a_configured_patient_route():
     assert settings_cli.morning_delivery(cfg) == "なし"
     cfg["notify"]["discord"].update(profile="synthetic", application_id="2", guild_id="3")
     assert settings_cli.morning_delivery(cfg) == "日次サマリーを単独で送信"
+
+
+@pytest.mark.parametrize("summary,with_digest,without_digest", [
+    ({"schedule": [{"times": ["12:00", "15:30"]}]}, "日次サマリーを単独で送信", "なし"),
+    ({"schedule": [{"start": "13:00", "end": "18:00", "interval_min": 60}]}, "日次サマリーを単独で送信", "なし"),
+    ({"schedule": [{"times": ["15:30", "08:00"]}]}, "まとめ配信に合流（日次サマリーは抑止）", "まとめ配信"),
+    ({"schedule": [{"times": ["08:30", "16:00"]}]}, "まとめ配信と日次サマリー", "まとめ配信"),
+    ({"morning_brief": False}, "日次サマリーを単独で送信", "なし"),
+    ({"target": "slack:new"}, "日次サマリーを単独で送信", "なし"),
+    ({"schedule": [{"times": ["25:00"]}]}, "日次サマリーを単独で送信", "なし"),
+    ({}, "まとめ配信に合流（日次サマリーは抑止）", "まとめ配信"),
+])
+def test_morning_delivery_requires_a_scheduled_brief_and_a_patient_route(summary, with_digest, without_digest):
+    cfg = {"runtime_mode": "standalone", "notify_target": "discord:1",
+           "daily_digest": {"enabled": True, "hour_jst": 8},
+           "periodic_summary": {"enabled": True, "target": "discord:2", **summary}}
+    now = datetime.fromisoformat("2026-10-01T06:00:00+09:00").timestamp()
+    assert settings_cli.morning_delivery(cfg, now=now) == with_digest
+    cfg["notify_target"] = "local"
+    assert settings_cli.morning_delivery(cfg, now=now) == without_digest
+
+
+def test_morning_delivery_uses_the_next_morning_in_japan_and_observes_holidays():
+    cfg = {"notify_target": "discord:1", "daily_digest": {"enabled": True},
+           "periodic_summary": {"enabled": True, "target": "discord:2", "holidays": ["2026-10-02"],
+                                "schedule": [{"days": "weekday", "times": ["07:30", "16:00"]},
+                                             {"days": "holiday", "times": ["13:30"]}]}}
+    # Thursday in Japan, then noon when the next morning falls on the configured holiday.
+    morning = datetime.fromisoformat("2026-09-30T21:00:00+00:00").timestamp()
+    noon = datetime.fromisoformat("2026-10-01T03:00:00+00:00").timestamp()
+    assert settings_cli.morning_delivery(cfg, now=morning) == "まとめ配信に合流（日次サマリーは抑止）"
+    assert settings_cli.morning_delivery(cfg, now=noon) == "日次サマリーを単独で送信"
 
 
 def test_morning_delivery_line_names_the_actual_fallback(conf, capsys):
