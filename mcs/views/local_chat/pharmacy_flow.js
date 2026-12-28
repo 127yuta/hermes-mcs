@@ -131,10 +131,19 @@ function pharmacyMatchesVisit(target, row, created = row.visit_created_at) {
   return row.patient_id === target.patient && row.visit_id === target.visit && (expected == null || expected === created);
 }
 
+// Pin the patient as shown on the board or in the chart, never a newer version from a later read.
+const hasRunPatientVersion = row => Number.isSafeInteger(row.patient_version) && row.patient_version > 0;
+function pharmacyRunVersions(row, episode) {
+  if (!hasRunPatientVersion(row)) throw Object.assign(new Error(HC_ERRORS.version_conflict), {code: "version_conflict"});
+  return {visit: row.visit_id, expected_patient_version: row.patient_version, expected_visit_version: row.version,
+    expected_episode_version: episode === null ? null : episode?.version};
+}
+
 // Both the day board and the open visit check the exact appointment the operator saw.
 function pharmacyRunMatches(row, data, version = row.version, status = "planned") {
   const target = {patient: row.patient_id, visit: row.visit_id, created: row.created_at};
   return Boolean(data?.visit && pharmacyMatchesVisit(target, data.visit, data.visit.created_at) &&
+    hasRunPatientVersion(row) && data.visit.patient_version === row.patient_version &&
     data.visit.kind === row.kind && data.visit.version === version && data.visit.status === status &&
     (status !== "planned" || data.visit.staff_id === row.staff_id));
 }

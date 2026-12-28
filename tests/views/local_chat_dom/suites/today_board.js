@@ -7,7 +7,7 @@ const {collected, whenPharmacy} = require("../registry");
 
 const DAY = "2026-06-16", KIND = "pharmacy.home_visit";
 const visit = (id, attrs = {}) => ({visit_id: id, patient_id: id, patient_name: "合成 患者" + id, staff_id: 1, staff_name: "合成 一",
-  start_time: "1" + id + ":00", status: "planned", kind: KIND, visit_date: DAY, version: 3, created_at: 10, ...attrs});
+  start_time: "1" + id + ":00", status: "planned", kind: KIND, visit_date: DAY, version: 3, patient_version: 8, created_at: 10, ...attrs});
 const progress = (phase, version = 2) => ({phase, version, departed_at: null, onsite_at: null});
 const work = (id, attrs = {}) => ({work_item_id: id, kind: "audit", title: "合成の作業" + id, visit_id: 40 + id, patient_id: id, patient_name: "合成 患者" + id,
   visit_date: DAY, due_date: "2026-06-20", status: "open", priority: "normal", assignee_staff_id: 1, assignee_name: "合成 一",
@@ -259,7 +259,7 @@ async function checkBoardRecords() {
       phase = progress(body.to, phase.version + 1);
       const saved = {run: {visit: visit(1), supported: true, episode: {phase: body.to, version: phase.version}}};
       assert.ok(verify(saved));
-      for (const mismatch of [{visit_id: 2}, {patient_id: 2}, {staff_id: 2}, {created_at: 20},
+      for (const mismatch of [{visit_id: 2}, {patient_id: 2}, {patient_version: 9}, {patient_version: undefined}, {staff_id: 2}, {created_at: 20},
         {version: 4}, {kind: "pharmacy.delivery"}, {status: "done"}])
         assert.ok(!verify({run: {...saved.run, visit: visit(1, mismatch)}}), "the day row still belongs to the same visit");
       assert.ok(!verify({}) && !verify({run: {...saved.run, supported: false}}));
@@ -271,11 +271,12 @@ async function checkBoardRecords() {
     depart.focus();
     await depart.onclick(); await settle();
     assert.deepEqual(h.posts, [["pharmacy/visit-run.progress",
-      {visit: 1, expected_visit_version: 3, expected_episode_version: 2, to: "departed"}]]);
+      {visit: 1, expected_patient_version: 8, expected_visit_version: 3, expected_episode_version: 2, to: "departed"}]]);
     assert.match(visits().querySelector(".record-result").textContent, /出発を記録しました/);
     assert.ok(button(visits(), "到着を記録"), "the row now offers the next record");
     assert.equal(document.activeElement, visits().querySelector(".today-board-row").querySelector("button"));
-    for (const [code, text] of [["version_conflict", /記録していません/], ["outcome_unknown", /記録できたか確認できません/]]) {
+    for (const [code, text] of [["version_conflict", /記録していません。患者情報か訪問の内容が変わったため、一覧を更新しました/],
+      ["outcome_unknown", /記録できたか確認できません/]]) {
       refuse = code;
       const before = [h.posts.length, h.reads("hc/schedule").length];
       await button(visits(), "到着を記録").onclick(); await settle();
@@ -287,6 +288,12 @@ async function checkBoardRecords() {
     await button(visits(), "到着を記録").onclick();
     assert.equal(h.posts.length, sent, "an operator has to be chosen first");
     h.home.actor = 1;
+    h.answers["hc/schedule"] = () => ({visits: [visit(1, {progress: phase, patient_version: undefined})]});
+    await h.open();
+    const reads = h.reads("hc/schedule").length;
+    await button(visits(), "到着を記録").onclick(); await settle();
+    assert.equal(h.posts.length, sent, "a legacy board without the patient version must not submit");
+    assert.equal(h.reads("hc/schedule").length, reads + 1);
     h.home.readOnly = true;
     await h.open();
     assert.equal(button(visits(), "到着を記録").hidden, true);

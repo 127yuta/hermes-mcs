@@ -1989,18 +1989,23 @@ async function checkLostRunAnswer() {
     assert.deepEqual(await open(), [], "the read shows that it was stored");
     assert.match(content(host), /保存しました.*到着を記録済み/s);
     assert.equal(writes.length, 1);
+    assert.equal(writes[0].expected_patient_version, sample.visit.patient_version);
     after = data => data;
     assert.deepEqual(await open(), []);
     assert.match(content(host), /保存できていません。もう一度お試しください/);
     after = arrived;
     await button(host, "到着を記録").onclick();
     assert.equal(writes[1].expected_episode_version, 4, "the second try carries the same version");
+    assert.equal(writes[1].expected_patient_version, sample.visit.patient_version);
     assert.match(content(host), /到着を記録済み/);
-    for (const change of [data => ({...data, episode: {...data.episode, version: 5, phase: "blocked"}}), () => new Error("合成の切断")]) {
+    for (const change of [data => ({...data, episode: {...data.episode, version: 5, phase: "blocked"}}),
+      data => ({...arrived(data), visit: {...data.visit, patient_version: data.visit.patient_version + 1}}),
+      () => new Error("合成の切断")]) {
       after = change;
       const stops = await open();
       assert.equal(stops.length, 1);
-      assert.match(stops[0], /保存結果を確認できませんでした/);
+      assert.equal(stops[0], "保存結果を確認できませんでした。");
+      assert.doesNotMatch(content(host), /保存しています|保存結果を確認しています/);
       assert.equal(writes.length, 1);
     }
   } finally {host.remove(); Object.assign(hc, before); Object.assign(sandbox, saved);}
@@ -2226,7 +2231,10 @@ async function checkPharmacyRun() {
   const proto = host.constructor.prototype;
   const attributeWrites = {setAttribute: proto.setAttribute, removeAttribute: proto.removeAttribute};
   const open = async () => {
-    const start = sandbox.visitRunButton(row, unchanged => reloads.push(unchanged), {name: "合成 花子", project_id: 17});
+    // The visits in a patient's chart take their patient version from the chart header.
+    const {patient_version, ...listed} = row;
+    const start = sandbox.visitRunButton(listed, unchanged => reloads.push(unchanged),
+      {patient_id: row.patient_id, version: patient_version, name: "合成 花子", project_id: 17});
     host.replaceChildren(start);
     await start.onclick();
     return host.querySelector(".visit-run");
@@ -2266,6 +2274,7 @@ async function checkPharmacyRun() {
         missing: body.receipt === "no" ? [] : run.missing};
       assert.ok(verify({run, record}));
       assert.ok(!verify({run: {...run, visit: {...run.visit, visit_id: 42}}, record}));
+      assert.ok(!verify({run: {...run, visit: {...run.visit, patient_version: row.patient_version + 1}}, record}));
       assert.ok(!verify({run: {...run, visit: {...run.visit, created_at: row.created_at + 1}}, record}));
       return {run, record};
     };
@@ -2376,12 +2385,14 @@ async function checkPharmacyRun() {
     assert.equal(writes.length, 1);
     assert.equal(writes[0].body.expected_episode_version, 4);
     assert.equal(writes[0].body.expected_visit_version, 3);
+    assert.equal(writes[0].body.expected_patient_version, row.patient_version);
     await receiptChanged();
     await tap("訪問を終える");
     assert.equal(button(host, "実施として記録").disabled, false);
     await submit(form);
     assert.equal(writes[1].op, "pharmacy/visit-run.finish");
     assert.equal(writes[1].body.expected_episode_version, 5);
+    assert.equal(writes[1].body.expected_patient_version, row.patient_version);
     assert.ok(!Object.hasOwn(writes[1].body.values, "status"));
     assert.match(content(host), /実施済み/);
     await step("報告書").onclick();
@@ -2413,6 +2424,7 @@ async function checkPharmacyRun() {
     await open();
     await tap("出発を記録して訪問中へ");
     assert.equal(writes[2].body.expected_episode_version, null);
+    assert.equal(writes[2].body.expected_patient_version, row.patient_version);
     assert.equal(writes[2].body.to, "departed");
     // An opened receipt form is made again once the doctor who was joined is known; one that was never opened is not made.
     const fold = host.querySelectorAll(".visit-run-fold")[1], made = receiptForms;
@@ -2434,6 +2446,11 @@ async function checkPharmacyRun() {
     failure = "version_conflict";
     await submit(doctor.closest("form"));
     assert.match(content(host), /開き直して/);
+    assert.doesNotMatch(content(host), /保存しています/);
+    assert.equal(doctor.value, "合成 一郎");
+    const attemptsBeforeRefresh = writes.length;
+    await submit(doctor.closest("form"));
+    assert.equal(writes.length, attemptsBeforeRefresh, "a conflict locks writes until the visit has been reopened");
     const read = reloads.length;
     await tap("閉じる");
     assert.deepEqual(reloads.slice(read), [true], "the row that still shows the old progress is read again");
@@ -2522,7 +2539,8 @@ async function checkPharmacyRun() {
     assert.equal(begun.value, "", "an intentionally cleared start is not repopulated from arrival");
     await tap("閉じる");
     // A different staff assignment or a second visit on the same day may not take this editor over.
-    for (const change of [{staff_id: 2}, {visit_id: 42}, {patient_id: 8}]) {
+    for (const change of [{staff_id: 2}, {visit_id: 42}, {patient_id: 8},
+      {patient_version: row.patient_version + 1}, {patient_version: undefined}]) {
       run = {...sample, visit: {...sample.visit, ...change}};
       await open();
       assert.match(content(host), /訪問の進みを確認できませんでした/);
@@ -2578,13 +2596,16 @@ async function checkPharmacyRun() {
     assert.equal(reloads.length, reads + 1);
     await tap("閉じる");
     // A read that cannot establish completion and a known version conflict both require a fresh visit.
-    for (const [code, notice] of [["outcome_unknown", /保存結果を確認できません/], ["version_conflict", /確認中に内容が変わりました/]]) {
+    for (const [code, notice, changedPatient] of [["outcome_unknown", /保存結果を確認できません/],
+      ["outcome_unknown", /保存結果を確認できません/, true], ["version_conflict", /確認中に内容が変わりました/]]) {
       run = ready;
       await open();
       await tap("訪問を終える");
       const stale = button(host, "実施として記録").closest("form");
       stale.querySelector('[name="staff_id"]').value = "1";
       failure = code;
+      if (changedPatient) run = {...ready, visit: {...sample.visit, version: 4, status: "done", patient_version: row.patient_version + 1},
+        episode: {...sample.episode, phase: "visit_finished", version: 5}};
       const count = writes.length;
       await submit(stale);
       await verifyLocked();

@@ -24,8 +24,7 @@ async function pharmacyVisitRun(row, current, stop) {
   const phase = () => run.episode?.phase || "planned";
   if (["cancelled", "visit_finished"].includes(phase())) throw new Error();
   const opened = phase();
-  const versions = () => ({visit: row.visit_id, expected_visit_version: row.version,
-    expected_episode_version: run.episode?.version ?? null});
+  const versions = () => pharmacyRunVersions(row, run.episode);
   const depart = () => ["planned", "blocked"].includes(phase());
   const options = () => el("div", null, "visit-run-options");
   const button = (label, onclick) => el("button", label, "button", {type: "button", onclick});
@@ -157,12 +156,12 @@ async function pharmacyVisitRun(row, current, stop) {
     busy = true;
     sending = new Promise(resolve => {settle = resolve;});
     ++turn;
-    const body = {...versions(), ...values};
     message.textContent = "保存しています…";
     const section = message.closest(".visit-run-stage");
     section.setAttribute("aria-busy", "true");
     section.inert = true;
     try {
+      const body = {...versions(), ...values};
       const saved = await hcPost("pharmacy/visit-run." + op, body, {quiet: true,
         verify: data => matches(data.run, body.expected_visit_version) && data.run.supported &&
           data.run.episode?.version > (body.expected_episode_version ?? 0) &&
@@ -189,9 +188,11 @@ async function pharmacyVisitRun(row, current, stop) {
       after?.();
     } catch (error) {
       if (!current()) return;
-      const text = "保存できていません。" + error.message;
-      if (["version_conflict", "outcome_unknown", "not_found"].includes(error.code)) stop(text);
-      else {
+      const text = error.code === "outcome_unknown" ? error.message : "保存できていません。" + error.message;
+      if (["version_conflict", "outcome_unknown", "not_found"].includes(error.code)) {
+        message.textContent = "";
+        stop(text);
+      } else {
         message.textContent = text;
         // On a phone the button at the foot can be a full screen below this line.
         message.scrollIntoView?.({block: "center"});

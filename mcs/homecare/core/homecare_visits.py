@@ -610,7 +610,8 @@ def _day(value):
 def for_day(db, visit_date):
     """Every visit on one date, in time order, with the patient's name, place and caution note."""
     return _with_companions(db, db.execute(
-        "SELECT v.*, s.name AS staff_name, p.name AS patient_name, p.address, p.residence, p.caution_note "
+        "SELECT v.*, s.name AS staff_name, p.name AS patient_name, p.version AS patient_version, "
+        "p.address, p.residence, p.caution_note "
         "FROM visits v JOIN patients p USING(patient_id) LEFT JOIN staff s USING(staff_id) WHERE v.visit_date=? "
         f"ORDER BY {_IN_DAY}", (_day(visit_date),)))
 
@@ -642,7 +643,7 @@ def day_board(db, registry, visit_date, *, patients):
     clause, ids = homecare_links.patients_clause(patients, "v.patient_id")
     rows = [dict(row) for row in db.execute(
         "SELECT v.visit_date, v.visit_id, v.patient_id, v.staff_id, v.start_time, v.kind, v.status, v.version, v.created_at, "
-        "v.time_confirmed, p.name AS patient_name, s.name AS staff_name "
+        "v.time_confirmed, p.name AS patient_name, p.version AS patient_version, s.name AS staff_name "
         f"FROM {CARE_VISITS} v JOIN patients p USING(patient_id) LEFT JOIN staff s USING(staff_id) "
         f"WHERE v.visit_date=? AND v.status!='cancelled'{clause} ORDER BY {_IN_DAY}", (_day(visit_date), *ids))]
     reached = progress(db, registry, [row["visit_id"] for row in rows])

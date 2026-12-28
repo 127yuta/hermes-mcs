@@ -335,13 +335,13 @@ async function checkComplexInstructionsUIAndDownstream() {
 
     h.answers["hc/pharmacy/visit-run"] = {
       supported: true,
-      visit: {visit_id: 12, patient_id: 1, kind: "pharmacy.visit", version: 1, status: "planned", created_at: 1, staff_id: 1},
+      visit: {visit_id: 12, patient_id: 1, patient_version: 7, kind: "pharmacy.visit", version: 1, status: "planned", created_at: 1, staff_id: 1},
       episode: {version: 1, phase: "onsite"}, receipt: {state: "unknown", waiting: 0},
       accompany: {state: "unknown"}, planned_calls: [], missing: [], followup: [],
       instruction_changes: sampleChanges,
     };
     const visitRun = await h.run("pharmacyVisitRun")(
-      {visit_id: 12, patient_id: 1, kind: "pharmacy.visit", version: 1, staff_id: 1, visit_date: "2026-12-20", start_time: "10:00", created_at: 1},
+      {visit_id: 12, patient_id: 1, patient_version: 7, kind: "pharmacy.visit", version: 1, staff_id: 1, visit_date: "2026-12-20", start_time: "10:00", created_at: 1},
       () => true, () => {});
     const onsite = visitRun.stage("onsite", () => {});
     assert.match(content(onsite), /持続注射：変更あり（rate）/);

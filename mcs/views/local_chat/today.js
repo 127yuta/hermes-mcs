@@ -1248,7 +1248,7 @@ function todayBoard(screenSignal, reread, origin, contacts = null) {
     try {await visitWork(visit.kind).advance(visit, to);}
     catch (error) {
       stale = BOARD_STALE.includes(error.code);
-      text = error.code === "version_conflict" ? "記録していません。訪問が変わったため、一覧を更新しました。"
+      text = error.code === "version_conflict" ? "記録していません。患者情報か訪問の内容が変わったため、一覧を更新しました。"
         : error.code === "outcome_unknown" ? "記録できたか確認できません。更新後の一覧で確かめてください。"
           : "記録できていません。" + error.message;
     } finally {saving = rows.inert = false;}

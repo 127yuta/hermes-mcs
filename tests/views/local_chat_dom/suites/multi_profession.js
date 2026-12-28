@@ -501,7 +501,7 @@ async function checkVisitOwners() {
       const board = sandbox.todayBoard(null, async () => {}, null);
       host.replaceChildren(board.box);
       for (const visit of visits) {
-        board.show([{...visit, patient_name: patient.name, status: "planned", progress: {phase: "departed", version: 1}}], day);
+        board.show([{...visit, patient_name: patient.name, patient_version: 8, status: "planned", progress: {phase: "departed", version: 1}}], day);
         await button(board.box, "到着を記録").onclick();
         await settle();
       }
@@ -751,6 +751,12 @@ async function checkVisitTaskSwitch() {
     sandbox.recordForm = (...args) => {editor = args[4]; return old.recordForm(...args);};
     sandbox.reviewAction = async () => true;
     sandbox.visitPreview = async () => ({warnings: [], same_day: []});
+    const coverage = [];
+    sandbox.api = async (route, {patient, date}) => {
+      if (route === "hc/visit-carryovers") return {items: []};
+      coverage.push([route, patient, date]);
+      return {billing: {no_claim: false}};
+    };
     try {
       const form = sandbox.patientVisitForm(patient, null, () => {}, "2026-12-28");
       host.append(form);
@@ -775,6 +781,8 @@ async function checkVisitTaskSwitch() {
         const tasks = {text: "保険請求", request: {module: "pharmacy", values: {claim: "pending"}}};
         assert.ok(await sandbox.reviewPatientVisit(patient, values, null, form, reviewed, tasks));
         assert.equal(reviewed.visit_tasks, allowed ? tasks.request : undefined);
+        const lookup = ["hc/pharmacy/coverage-on", patient.patient_id, values.visit_date];
+        assert.deepEqual(coverage.splice(0), allowed ? [lookup, lookup] : []);
       }
     } finally {Object.assign(sandbox, old);}
   });

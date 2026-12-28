@@ -234,9 +234,10 @@ def test_receipt_precedes_an_open_dispensing_order_even_after_an_explicit_no(db)
     rid = prescriptions.create(db, {"patient_id": patient, "issued_on": DAY,
                                     "lines": [line(days=7)]}, actor=actor)["prescription_id"]
     order = _write(db, actor, "create", prescription=rid, expected_version=1, episode_id=episode["episode_id"])
-    assert _day(db)[0]["preparation"] == {"stage": "receipt_unknown"}
+    shown = _day(db)[0]
+    assert shown["preparation"] == {"stage": "receipt_unknown"}
     homecare_api.write(db, "pharmacy/visit-run.save", {
-        "actor": actor, "visit": vid, "expected_visit_version": visit["version"],
+        "actor": actor, "visit": vid, "expected_visit_version": visit["version"], "expected_patient_version": shown["patient_version"],
         "expected_episode_version": episode["version"], "receipt": "no"}, registry=kit.REGISTRY, allowed=None,
         actor_context={"staff_id": actor, "resident": True, "auth_method": "session"})
     assert _day(db)[0]["preparation"] == {"stage": "no_receipt"}

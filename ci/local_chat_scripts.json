@@ -6230,6 +6230,7 @@
   {
    "name": "pharmacy_flow.js",
    "provides": [
+    "hasRunPatientVersion",
     "pharmacyDayFlow",
     "pharmacyDaySelection",
     "pharmacyDispensingTarget",
@@ -6240,6 +6241,7 @@
     "pharmacyPreparation",
     "pharmacyRegisterFlow",
     "pharmacyRunMatches",
+    "pharmacyRunVersions",
     "pharmacySelectVisit",
     "pharmacySelectWork",
     "pharmacyTarget",
@@ -6258,6 +6260,7 @@
      "el"
     ],
     "homecare_registry.js": [
+     "HC_ERRORS",
      "careRangeGuard",
      "careScopeGuard",
      "explainPatientScope",
@@ -8824,6 +8827,7 @@
      "pharmacyDayFlow",
      "pharmacyPatientFlow",
      "pharmacyRunMatches",
+     "pharmacyRunVersions",
      "pharmacyVisitFlow",
      "pharmacyVisitUpdated",
      "pharmacyWorkVisit"
@@ -9393,7 +9397,8 @@
     ],
     "pharmacy_flow.js": [
      "pharmacyOpenRegister",
-     "pharmacyRunMatches"
+     "pharmacyRunMatches",
+     "pharmacyRunVersions"
     ],
     "pharmacy_home_observations.js": [
      "pharmacyHomeObservations"

@@ -1322,7 +1322,7 @@ async function checkVisitCompletionPending() {
     if (pharmacyLoaded) cases.push({closeEarly: true, pharmacy: true});
     for (const {closeEarly, lost, switchActor, pharmacy} of cases) {
       const sample = pharmacy && require("../../../fixtures/visit_run_reply.json");
-      const visit = pharmacy ? {...base, kind: sample.visit.kind} : base;
+      const visit = pharmacy ? {...base, kind: sample.visit.kind, patient_version: sample.visit.patient_version} : base;
       const operation = pharmacy ? "pharmacy/visit-run.finish" : "visit.update";
       home.meta.modules = pharmacy ? [{name: "pharmacy"}] : [];
       sandbox.api = withoutTags(async () => ({...sample, visit, missing: []}));

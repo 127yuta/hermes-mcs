@@ -198,6 +198,8 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
     const person = patient || ledgerPatient(visit.patient_id) || {};
     const valid = careScopeGuard(), view = hc.view, patientId = hc.patient;
     const row = {...visit, patient_name: visit.patient_name || person.name}, startVersion = row.version;
+    // Chart visits take their version from the displayed patient. A schedule row carries its own snapshot.
+    if (patient && patient.patient_id === row.patient_id) row.patient_version ??= patient.version;
     const root = el("section", null, "visit-run", {"aria-label": "訪問の実施"});
     root.dataset.keepSnapshot = "1";
     const sameVisit = () => hc.view === view && valid() && patientId === hc.patient &&
