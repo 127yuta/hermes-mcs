@@ -586,19 +586,23 @@ def _check_powder_finish(value, lines, period):
     if fill_to:
         targets.append(("excipient", excipient["quantity"]))
 
-    # An ingredient-only row still establishes its explicit stage, but supplies no product amount.
-    stages = {c.get("reconstitution") for c in mixed if "product_quantity" in c or "reconstitution" in c}
+    # Explicit stages apply even on ingredient-only rows. Never infer a stage for an unmarked product.
+    stages = {c["reconstitution"] for c in mixed if "reconstitution" in c}
+    products = [c for c in mixed if "product_quantity" in c]
     # Packet counts are independent of reconstitution. Do not extrapolate quantities across stages.
-    if any(stages):
+    if stages:
         course = None
-    if len(stages) > 1:
-        # The finished amount cannot be smaller than the known post-reconstitution subtotal.
-        # The excipient may already be present in that subtotal. Check it independently below.
-        dissolved = [(c["product_quantity"],) for c in mixed
-                     if c.get("reconstitution") == "after" and "product_quantity" in c]
-        _check_mixture_totals(dissolved, targets, fill_to=True)
-    # An empty or incomparable set of products must not make an excipient the entire product.
-    sources = [(c.get("product_quantity"),) for c in mixed] if len(stages) == 1 else [()]
+    if len(stages) > 1 or len({c.get("reconstitution") for c in products}) > 1:
+        # Known product subtotals form separate lower bounds. The excipient might already
+        # be in a dissolved product, and before/after masses cannot be added together.
+        for stage in ("after", None):
+            subtotal = [(c["product_quantity"],) for c in products if c.get("reconstitution") == stage]
+            if subtotal:
+                _check_mixture_totals(subtotal, targets, fill_to=True)
+        sources = [()]
+    else:
+        # An unknown product must not make an excipient the entire product.
+        sources = [(c.get("product_quantity"),) for c in mixed] or [()]
     if excipient and not fill_to:
         sources.append((excipient["quantity"],))
     _check_mixture_totals(sources, targets, fill_to=fill_to, course=course)

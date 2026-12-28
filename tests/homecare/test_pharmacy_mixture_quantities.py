@@ -349,6 +349,34 @@ class TestMixtureQuantities(TestCase):
         item["value"]["finish_quantity"] = _q(1, "mL")
         self.check(lines, item)
 
+    def test_unmarked_product_amount_survives_other_ingredient_stages(self):
+        lines = [line("合成液A", unit="mL", days=2), line("合成液B", unit="mL", days=2)]
+        ingredient = {"line_no": 1, "ingredient_quantity": {**_q(1, "mg"), "basis": "ingredient"}}
+        components = [ingredient, {"line_no": 2, "product_quantity": _q(3, "mL")}]
+        item = _item("powder_liquid_mix", dosage_form="dry_syrup", components=components,
+                     finish_quantity=_q(2, "mL"))
+        for stage in ("before", "after"):
+            with self.subTest(stage=stage):
+                ingredient["reconstitution"] = stage
+                self.check(lines, item, "finish_quantity")
+                components[1]["separate_pack"] = True
+                self.check(lines, item)
+                del components[1]["separate_pack"]
+        self.check_correction(lines, item, "finish_quantity", finish_quantity=_q(3, "mL"))
+
+    def test_unmarked_subtotal_and_dissolved_subtotal_are_separate_lower_bounds(self):
+        lines = [line("合成液" + code, unit="mL", days=2) for code in "ABC"]
+        components = [{"line_no": 1, "product_quantity": _q(3, "mL"), "reconstitution": "after"},
+                      {"line_no": 2, "product_quantity": _q(2, "mL")},
+                      {"line_no": 3, "product_quantity": _q(2, "mL")}]
+        item = _item("powder_liquid_mix", dosage_form="dry_syrup", components=components,
+                     finish_quantity=_q(3, "mL"))
+        self.check(lines, item, "finish_quantity")
+        item["value"]["finish_quantity"] = _q(4, "mL")
+        self.check(lines, item)
+        components[0]["product_quantity"] = _q(5, "mL")
+        self.check(lines, item, "finish_quantity")
+
     def test_reconstitution_does_not_change_known_packet_counts(self):
         lines = [line(unit="g", days=2, per_day=2)]
         packets = {"count": 6, "packets_per_dose": 2, "uneven": False}
