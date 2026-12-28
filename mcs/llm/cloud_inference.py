@@ -889,7 +889,7 @@ class CloudInferenceUnit:
     def effect_started(self):
         return self._effect_started or any(child.effect_started for child in self._children)
 
-    def supersede_local(self, local_admits=None, restart_member=False):
+    def supersede_local(self, local_admits=None, restart_member=False, guard_previous_generations=False):
         """Record the request this unit's last call was refused for as replaced by local work.
 
         For semantic and reextract units after a ``history`` refusal, or a pre-send refusal
@@ -934,7 +934,8 @@ class CloudInferenceUnit:
                 cloud_request_guard.supersede_local_tx(self.ledger, route=self.route,
                     project_id=self.project_id, message_id=self.message_id, unit_key=self.unit_key,
                     request_factory=request, ended=ended, local_admits=local_admits,
-                    cloud_lost=terminal_loss is not None, restart_member=restart_member)
+                    cloud_lost=terminal_loss is not None, restart_member=restart_member,
+                    guard_previous_generations=guard_previous_generations)
             return ended
         return self.dispatch(write, result=True)
 
@@ -1144,7 +1145,7 @@ def _terminal_loss_refusal(refusal):
             and refusal[1] in cloud_request_guard.TERMINAL_LOSS_CODES)
 
 
-def supersede_refused(unit, local_admits=None, restart_member=False):
+def supersede_refused(unit, local_admits=None, restart_member=False, guard_previous_generations=False):
     """Whether the request ``unit``'s last call was refused for is now ended by local replacement.
 
     Only a ``history`` refusal (the unit's own paid history stopped the send), an account
@@ -1161,6 +1162,7 @@ def supersede_refused(unit, local_admits=None, restart_member=False):
         return False
     try:
         ended = unit.supersede_local(local_admits=local_admits,
+                                     **({'guard_previous_generations': True} if guard_previous_generations else {}),
                                      **({'restart_member': True} if restart_member else {}))
     except (cloud_client.CloudError, CloudFallback, ValueError, TypeError, KeyError,
             RuntimeError, sqlite3.Error, OSError, RecursionError, ArithmeticError):

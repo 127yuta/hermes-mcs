@@ -584,7 +584,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 and cloud_request_guard.supersede_previous_generation(
                     ledger, project_id=job["project_id"], thread_root=job["message_id"],
                     unit_key=selected.unit_key, identity=current_unit_identity(mid),
-                    generation=_inference_generation.get(), scope=getattr(selected, "scope", None),
+                    generation=_inference_generation.get(),
                     local_admits=lambda: scoped_current() and local_open(mid))):
             switched.add(switch_key(mid))
             selected = None
@@ -627,6 +627,13 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         return not (sent or target_owned(mid)
                     or (not send_capable() and not member_unbound(mid))
                     or fallback_current is not None and not fallback_current(mid))
+
+    def replace_refused(provider, *, sent=None):
+        # On a judge transition only the whole-phase check may retire old work.
+        # Keep ordinary expiry and account stops for the current generation.
+        return cloud_inference.supersede_refused(
+            provider, local_admits=lambda: local_open(provider.message_id, sent=sent),
+            restart_member=restart_facts, guard_previous_generations=local_judge)
 
     def local(prompt, timeout, *, ended=False, max_tokens=None):
         nonlocal switched
@@ -709,11 +716,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 possibly_sent_targets.add(provider.message_id)
             # An account stop or terminal cloud loss ends a request only for a member a
             # local lane can take over; judged as it stands once the request ended.
-            # The local judge already checked the entire phase. A later
-            # prompt-level age or stop rule must not release an unknown result.
-            ended = not local_judge and reason == 'cloud_unit_unresolved' and cloud_inference.supersede_refused(
-                provider, local_admits=lambda: local_open(provider.message_id, sent=held_before),
-                **({'restart_member': True} if restart_facts else {}))
+            ended = reason == 'cloud_unit_unresolved' and replace_refused(provider, sent=held_before)
             if ended:
                 # The member's own paid history ended this request for good (missing past
                 # the stale threshold, or a failure never sent again): its rows now carry
@@ -774,9 +777,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 # For an owned member the wait is bound to its own unit, not
                 # the job: stage it so one member's hold cannot stop siblings.
                 owned = target_owned(provider.message_id)
-                if (owned and not local_judge and local_fallback is not None and cloud_inference.supersede_refused(
-                        provider, local_admits=lambda: local_open(provider.message_id),
-                        **({'restart_member': True} if restart_facts else {}))):
+                if owned and local_fallback is not None and replace_refused(provider):
                     # An account stop or terminal cloud loss ends the member's own requests
                     # with superseded_local receipts and local work answers. The local model
                     # is the baseline and the cloud optional, so a paid prefix is given up and

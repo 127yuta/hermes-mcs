@@ -1112,8 +1112,48 @@ def _end_member_facts_tx(ledger, candidate, *, terminal, now):
              for reservation, reason in remaining])
 
 
+def _verified_generations(ledger, *, project_id, thread_root, unit_key, identity, generation, now=None):
+    """Return (previous reservations, has current work) or None on any unresolved older request.
+
+    Check the entire phase in the writer's transaction, both before selecting the
+    local model and before applying the ordinary expiry rules to a current prompt.
+    A different provider or exclusion list does not change the historical receipt.
+    """
+    db = ledger.db
+    prefix = _current_job_prefix(db, unit_key)
+    if prefix is None or identity is None or not valid_hash(generation):
+        return None
+    previous, current = [], False
+    for row in _member_reservation_rows(db, route='semantic_backlog', project_id=project_id,
+                                        target_id=identity[0]):
+        if not _owns_member_row(db, row, identity):
+            continue
+        reservation = _receipt_meta(row['meta'])
+        _reserve_valid(reservation, row)
+        if (_semantic_financial_identity(reservation) != identity
+                or reservation.get('route') != 'semantic_backlog'
+                or not _in_job(reservation, prefix)
+                or reservation['owner'].get('semantic_thread_root') != thread_root):
+            return None
+        old = reservation['owner']['semantic_generation']
+        if old == generation:
+            current = True
+            continue
+        proof = _settled_result_proof(ledger, row)
+        if not valid_hash(old) or proof is None or proof[0].get('disposition'):
+            return None
+        result, settled, _ = proof
+        if not settled and (result.get('usage') is not None or not result.get('error_kind')
+                            or result.get('answer_text_sha256_v1') is not None
+                            or not _result_stale(row, reservation, now)):
+            return None
+        previous.append(reservation)
+    return previous, current
+
+
 def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, request_factory, now=None,
-                       ended=None, local_admits=None, cloud_lost=False, restart_member=False):
+                       ended=None, local_admits=None, cloud_lost=False, restart_member=False,
+                       guard_previous_generations=False):
     """Record this unit key's verified paid requests as replaced by local work, in the caller's transaction.
 
     Appends one ``superseded_local`` disposition per replaced reservation and returns their
@@ -1146,6 +1186,8 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
     if (route not in SUPERSEDE_ROUTES
             or route not in ('patient_context', 'reextract') and message_id is None):
         raise ValueError('cloud_supersede_route_invalid')
+    if guard_previous_generations and (route != 'semantic_backlog' or local_admits is None):
+        raise ValueError('cloud_supersede_scope_invalid')
     if restart_member and (route != 'semantic_backlog' or ended is None or local_admits is None):
         raise ValueError('cloud_supersede_scope_invalid')
     with _accounting_snapshot(ledger.db):
@@ -1153,6 +1195,16 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
                                      message_id=message_id, unit_key=unit_key):
             return []
         candidate, body = request_factory()
+        previous = []
+        if guard_previous_generations:
+            owner = candidate['owner']
+            generations = _verified_generations(
+                ledger, project_id=project_id, thread_root=owner.get('semantic_thread_root'),
+                unit_key=unit_key, identity=_semantic_financial_identity(candidate),
+                generation=owner.get('semantic_generation'), now=now)
+            if not generations or not generations[1]:
+                return []
+            previous = generations[0]
         stopped = route == 'semantic_backlog' and local_admits is not None and _account_stopped(ledger, candidate)
         # A terminal stop may end a request the send path would send again after a resume,
         # so it applies only to work local takes over; otherwise the ordinary rules judge.
@@ -1164,6 +1216,13 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
                                     account_stopped=account_stopped, cloud_lost=terminal_loss,
                                     **({'already_ended': earlier} if earlier is not None else {}))
             terminal = account_stopped or terminal_loss
+            # Retire prior results together with a proven current refusal, never instead
+            # of one. A live current answer still has precedence over local work.
+            if previous:
+                old_ids = {r['reservation_id'] for r in previous}
+                if not any(r['reservation_id'] not in old_ids for r in targets):
+                    continue
+                targets = previous + targets
             # The whole member first; a member that cannot be ended whole leaves no row, and
             # its request is then judged alone.
             for whole_member in ((True, False) if restart_member and (targets or earlier) else (False,)):
@@ -1179,7 +1238,7 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
                     if whole_member:
                         siblings = _end_member_facts_tx(ledger, candidate, terminal=terminal, now=now)
                     admitted = siblings is not None and (
-                        not (terminal or siblings[0]) or local_admits is None or local_admits() is True)
+                        not (terminal or siblings[0] or previous) or local_admits is None or local_admits() is True)
                 except BaseException:
                     ledger.db.execute('ROLLBACK TO cloud_supersede_local')
                     ledger.db.execute('RELEASE cloud_supersede_local')
@@ -1217,42 +1276,27 @@ def _settled_result_proof(ledger, row):
 
 
 def supersede_previous_generation(ledger, *, project_id, thread_root, unit_key, identity,
-                                  generation, scope, local_admits):
+                                  generation, local_admits):
     """Hand a local judge one member phase before it reads any cached cloud parts.
 
     A current-generation request still gets ordinary recovery, even among older
-    requests. Only a wholly settled previous generation of this same job, source
-    and phase can be replaced. Age never substitutes for a known result here.
+    requests. A recorded failure without usage keeps its entire reservation;
+    local work can replace it after the ordinary wait. A missing result always
+    holds. We neither reuse answers nor send again, so a changed provider or
+    exclusion list does not invalidate the historical reservation/result pair.
     """
     db = ledger.db
-    if db.in_transaction or identity is None or not valid_hash(generation) or not valid_hash(scope):
+    if db.in_transaction:
         return False
     try:
         with db:
             db.execute("BEGIN IMMEDIATE")
-            prefix = _current_job_prefix(db, unit_key)
-            if prefix is None:
+            generations = _verified_generations(ledger, project_id=project_id, thread_root=thread_root,
+                                                unit_key=unit_key, identity=identity, generation=generation)
+            if not generations:
                 return False
-            previous = []
-            for row in _member_reservation_rows(db, route='semantic_backlog', project_id=project_id,
-                                                target_id=identity[0]):
-                if not _owns_member_row(db, row, identity):
-                    continue
-                reservation = _receipt_meta(row['meta'])
-                if (_semantic_financial_identity(reservation) != identity
-                        or reservation.get('route') != 'semantic_backlog'
-                        or not _in_job(reservation, prefix)):
-                    return False
-                owner = reservation['owner']
-                old = owner['semantic_generation']
-                if (old == generation or not valid_hash(old) or owner.get('semantic_thread_root') != thread_root
-                        or reservation.get('input_binding') != payload_hash([payload_hash(owner), scope])):
-                    return False
-                proof = _settled_result_proof(ledger, row)
-                if proof is None or not proof[1] or proof[0].get('disposition'):
-                    return False
-                previous.append(reservation)
-            if not previous:
+            previous, current = generations
+            if current or not previous:
                 return False
             for reservation in previous:
                 cloud_usage_record.record_disposition_tx(ledger, reservation, SUPERSEDED_LOCAL)
