@@ -49,7 +49,7 @@ MAX_LINES = 60
 
 
 def _clean(db, values, *, before=None, read=None, copied_from=None):
-    bad = unknown_fields(values, (*FIELDS, "instructions", "paper_origin"))
+    bad = unknown_fields(values, (*FIELDS, "instructions", "paper_origin", "copy_row_ids"))
     row = {"institution": text_field(values, bad, "institution", 100),
            "department": text_field(values, bad, "department", 60),
            "prescriber": text_field(values, bad, "prescriber", 60), "note": text_field(values, bad, "note", 500)}
@@ -105,10 +105,12 @@ def _clean(db, values, *, before=None, read=None, copied_from=None):
         prep["instructions"] = before["instructions"]
     if read is not None and read.get("paper_origin") is not None:
         # A first edition must be the server-held original. Edit the prescription, or correct a saved edition.
-        prep["paper_origin"] = paper_lifecycle.clean_paper_origin(read["paper_origin"])
-        if ("paper_origin" in values
-                and paper_lifecycle.clean_paper_origin(values["paper_origin"]) != prep["paper_origin"]):
-            raise InvalidFields(["paper_origin"])
+        prep["paper_origin"] = paper_lifecycle.read_origin(read)
+        if "paper_origin" in values:
+            supplied = paper_lifecycle.clean_paper_origin(values["paper_origin"])
+            supplied.setdefault("trace", prep["paper_origin"]["trace"])
+            if supplied != prep["paper_origin"]:
+                raise InvalidFields(["paper_origin"])
     elif "paper_origin" in values:
         if ((read is not None and values["paper_origin"] is not None)
                 or (values["paper_origin"] is None and before and before.get("paper_origin"))):
@@ -117,6 +119,8 @@ def _clean(db, values, *, before=None, read=None, copied_from=None):
             paper_lifecycle.check_not_copied_ephemeral(values["paper_origin"])
         if values["paper_origin"] is not None:
             prep["paper_origin"] = paper_lifecycle.clean_paper_origin(values["paper_origin"])
+            if not before and "trace" in prep["paper_origin"]:
+                raise InvalidFields(["paper_origin"])
     elif before and before.get("paper_origin") and copied_from is None:
         # _check_carry_over has established that the edit does not drop line-dependent paper instructions.
         prep["paper_origin"] = before["paper_origin"]
@@ -135,7 +139,8 @@ def _line_value(line, field, blank):
 
 
 def _clean_line(line, bad, where):
-    if not isinstance(line, dict) or any(key not in LINE_FIELDS and key != "selection_digest" for key in line):
+    if not isinstance(line, dict) or any(key not in LINE_FIELDS and key not in ("selection_digest", "portion_codes")
+                                         for key in line):
         bad.append(where)
         return {}
     errors = []
@@ -194,12 +199,17 @@ def _line(row, *, for_review=False):
     for field in ("timings", "dosage"):
         if line[field] is not None:
             line[field] = json.loads(line[field])
+    if isinstance(line["dosage"], dict) and "portion_codes" in line["dosage"]:
+        line["portion_codes"] = line["dosage"].pop("portion_codes")
     for field in ("one_pack", "mixing"):
         line[field] = True if line[field] else None
     return rp.prn_times(line)
 
 
 def _stored_values(line):
+    # Keep the confirmed correspondence in the same JSON column as its ordered doses.
+    if line.get("portion_codes"):
+        line = {**line, "dosage": {**line["dosage"], "portion_codes": line["portion_codes"]}}
     return tuple(json.dumps(line[key], ensure_ascii=False, separators=(",", ":")) if key in _JSON_FIELDS else line[key]
                  for key in LINE_FIELDS)
 
@@ -346,10 +356,8 @@ def _review_digest(prescription_id, copied_from, row, lines, prep, selection, re
                 selection["differences"], selection["unchosen"]]
     if read is not None:
         reviewed.append(read)
-        if read.get("paper_origin") is not None:
-            reviewed.append(paper_lifecycle.recheck_targets(read["paper_origin"], {**row, "lines": lines,
-                                                                                   "prep_groups": prep["prep_groups"],
-                                                                                   "mixes": prep["mixes"]}))
+        if "paper_origin" in prep:
+            reviewed.append(paper_lifecycle.recheck_targets(prep["paper_origin"], {**row, "lines": lines, **prep}))
     elif before is not None:
         reviewed.append({key: before.get(key) for key in ("issued_on", "issued_on_basis", "dispensed_on",
                                                           "read_source_kind", "read_source_version")})
@@ -376,11 +384,11 @@ def _read_terms(db, read, row, lines, *, documents=()):
     """Keep previous-prescription selection separate from candidate lookup and from the legacy duplicate alert."""
     record = {**row, "lines": lines}
     if read is not None:
+        fields = read_sources.prescription_fields(read, row["issued_on"])
         record = read_matches.from_read(record, read)
     result = read_matches.compare(db, row["patient_id"], record, documents=documents)
     if read is None:
         return None, result, None
-    fields = read_sources.prescription_fields(read, row["issued_on"])
     terms = {**read["terms"], "origin": fields, "source_issued_on": read.get("source_issued_on"),
              "duplicate": result["duplicate"]}
     later = [(item["id"], item["version"]) for item in result["matches"] if item["reason"] == "later_dispensed"]
@@ -467,6 +475,32 @@ def _check_copy_source(db, patient_id, values, *, expected_source_version, expec
     return origin
 
 
+def _bind_portion_codes(values, lines, prep, *, before=None, copied=None):
+    """Only a reviewed paper or an explicit row of the previous prescription can supply timing codes."""
+    paper = prep.get("paper_origin")
+    source = copied or (before if before and not before.get("paper_origin") else None)
+    codes = paper_lifecycle.registered_codes(source) if source else []
+    if paper:
+        if any(map(any, codes)):
+            raise InvalidFields(["paper_origin"])
+        paper_lifecycle.bind_paper_lines(paper, lines, before=before, editing_lines="lines" in values)
+    elif any(map(any, codes)):
+        if "lines" in values:
+            if "copy_row_ids" not in values:
+                raise ValueError("stale_client")
+            prep["copy_row_ids"] = values["copy_row_ids"]
+            row_ids = values["copy_row_ids"]
+        else:
+            row_ids = list(range(1, len(lines) + 1))
+        paper_lifecycle.bind_copied_codes(source, lines, row_ids, codes)
+    if "copy_row_ids" in values and "copy_row_ids" not in prep:
+        raise InvalidFields(["copy_row_ids"])
+    # A client may echo the saved codes, but cannot introduce or change them through an ordinary row.
+    for index, (sent, line) in enumerate(zip(values.get("lines", ()), lines), 1):
+        if "portion_codes" in sent and ("portion_codes" not in line or sent["portion_codes"] != line["portion_codes"]):
+            raise InvalidFields([f"lines.{index}.portion_codes"])
+
+
 def _registration(db, values, row, lines, prep, read, selected, *, expected_source_version,
                   expected_previous_key, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
                   documents=(), preview=True, expected_digest=UNREVIEWED, actor=None):
@@ -478,11 +512,12 @@ def _registration(db, values, row, lines, prep, read, selected, *, expected_sour
                               bind=bool(conflicts))
     origin = _check_copy_source(db, patient_id, values, expected_source_version=expected_source_version,
                                 expected_previous_key=expected_previous_key)
+    _bind_portion_codes(values, lines, prep, copied=origin)
     instructions.check_confirmations(lines, prep, before=origin, actor=actor, copying=True)
     copied_from = origin["prescription_id"] if origin else None
     method = "read" if read is not None else "copy" if origin else "manual"
     if not preview and (conflicts and selected is None
-                        or (read is not None or prep.get("instructions") or prep.get("paper_origin"))
+                        or (read is not None or prep.get("instructions") or prep.get("paper_origin") or "copy_row_ids" in prep)
                         and expected_digest is UNREVIEWED):
         raise InvalidFields(["expected_digest"])
     if selected is not None and not conflicts:
@@ -579,7 +614,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
                                     expected_allergies_digest=expected_allergies_digest)
     row, lines, prep = _clean_correction(db, before, values, actor=actor)
-    if (("instructions" in values and (before.get("instructions") or prep.get("instructions"))
+    if (("copy_row_ids" in prep or "instructions" in values and (before.get("instructions") or prep.get("instructions"))
          or "paper_origin" in values and (before.get("paper_origin") or prep.get("paper_origin")))
             and expected_digest is UNREVIEWED):
         raise InvalidFields(["expected_digest"])
@@ -838,6 +873,7 @@ def _clean_correction(db, before, values, *, actor=None):
     """Only a correction with explicit rows can transfer their one-pack marks."""
     _check_carry_over(before, values)
     row, lines, prep = _clean(db, {field: before[field] for field in FIELDS} | values, before=before)
+    _bind_portion_codes(values, lines, prep, before=before)
     if "instructions" in values:
         instructions.check_confirmations(lines, prep, before=before, actor=actor)
     read_sources.check_issue_date(row["issued_on"], before.get("dispensed_on"))
@@ -858,11 +894,18 @@ def _check_carry_over(before, values, *, copying=False):
     if (before.get("instructions") and "instructions" not in values
             and (copying or any(key in values for key in ("lines", "prep_groups", "mixes")))):
         raise ValueError("stale_client")
-    if (not copying and before.get("paper_origin") and "paper_origin" not in values
-            and any(key in values for key in ("lines", "prep_groups", "mixes"))
-            and paper_lifecycle.has_line_dependent_origin(before["paper_origin"])):
-        raise ValueError("stale_client")
     lines = values.get("lines")
+    if (not copying and before.get("paper_origin") and "paper_origin" not in values
+            and any(key in values for key in ("lines", "prep_groups", "mixes"))):
+        if paper_lifecycle.has_line_dependent_origin(before["paper_origin"]):
+            raise ValueError("stale_client")
+        if "trace" in before["paper_origin"] and isinstance(lines, list) and 0 < len(lines) <= MAX_LINES:
+            # Existing clients can still correct the duration of an unchanged, unambiguous sequence.
+            keys = ("code_system", "drug_code", "rp_no", "usage")
+            previous = [tuple(row.get(k) for k in keys) for row in before["lines"]]
+            current = [tuple(row.get(k) for k in keys) for row in lines if isinstance(row, dict)]
+            if previous != current or len({key[:2] for key in previous}) != len(previous):
+                raise ValueError("stale_client")
     if not isinstance(lines, list) or not lines or len(lines) > MAX_LINES:
         return  # _clean reports empty rows and the row limit before any previous instructions can be compared.
     unreadable = any(line.get("unreadable_direction") for line in before["lines"])

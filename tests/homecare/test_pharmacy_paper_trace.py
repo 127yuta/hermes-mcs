@@ -1,0 +1,350 @@
+"""紙の採否・服用時点・旧投影だけ一致する受付と、手帳との照合を合成台帳で往復する。"""
+from copy import deepcopy
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+from unittest import TestCase
+from unittest.mock import patch
+
+from homecare_records import InvalidFields
+import homecare_settings
+from homecare_store import Conflict, transaction
+from homecare_testkit import REGISTRY, connect, first_staff, patient
+import pharmacy_api
+import pharmacy_copy
+import pharmacy_dispensing as dispensing
+import pharmacy_dispensing_comparison as comparison
+import pharmacy_dispensing_sources as documents
+import pharmacy_paper_lifecycle as paper
+import pharmacy_prescriptions as prescriptions
+import pharmacy_read_session as session
+import pharmacy_rx_products as products
+import rx_origin_cases as origin
+from rx_separate_testkit import separate_decision
+from rx_testkit import line
+
+
+def _raw(rows):
+    return ("\r\n".join(rows) + "\r\n\x1a").encode("shift_jis")
+
+
+def _packing(method):
+    return {"kind": "packing", "origin": {"kind": "manual"}, "status": "confirmed",
+            "targets": [{"scope": "line", "number": 1}], "value": {"method": method}}
+
+
+class TestPaperTrace(TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.db = connect(Path(folder.name) / "synthetic.db")
+        self.addCleanup(self.db.close)
+        self.actor = first_staff(self.db)["staff_id"]
+        self.pid = patient(self.db, self.actor, birth_date="1955-01-01")["patient_id"]
+        with transaction(self.db):
+            homecare_settings.update_tx(self.db, REGISTRY, self.actor, [
+                {"key": session.SETTING_ENABLED, "value": True, "expected_version": 0},
+                {"key": session.SETTING_CODE, "value": "1349000001", "expected_version": 0}],
+                reason="合成試験", admin=True, resident=True)
+        for module, name, stub in (
+            (session, "STORE", session.Store()), (session, "_candidate_lookup", lambda codes, names: {}),
+            (products, "_lookup", origin.lookup), (pharmacy_copy, "generic_resolver", lambda: None),
+        ):
+            replacement = patch.object(module, name, stub)
+            replacement.start()
+            self.addCleanup(replacement.stop)
+        self.cases = origin.cases(_raw)
+
+    def scan(self, name, *, timed=False):
+        (raw, _), = self.cases[name].symbols
+        if timed:
+            # Put the 221 immediately after the first 201, including when another drug follows it.
+            rows = raw.decode("shift_jis").split("\r\n")
+            first = next(i for i, row in enumerate(rows) if row.startswith("201,1,1,"))
+            rows.insert(first + 1, "221,1,1,1.5,0.5,,,,C1,C2,,,")
+            raw = "\r\n".join(rows).encode("shift_jis")
+        draft, = session.scan(self.db, REGISTRY, {"patient_id": self.pid, "scan_id": None,
+                              "symbols": [(raw, None)], "unreadable": 0},
+                              actor=self.actor, staff_id=self.actor, allowed=None)["drafts"]
+        return draft
+
+    def request(self, name="paper", *, timed=False, row_ids=(1,), excluded=(), **changes):
+        draft = self.scan(name, timed=timed)
+        record = draft["record"]
+        values = {k: record[k] for k in ("issued_on", "institution", "department", "prescriber")}
+        lines = [{**deepcopy(record["lines"][pos - 1]), "rp_no": i} if pos else
+                 line("合成薬B錠５ｍｇ", i, drug_code="690000002", days=7) for i, pos in enumerate(row_ids, 1)]
+        return {"values": {**values, "patient_id": self.pid, "lines": lines, **changes},
+                "read": {"id": draft["read_id"], "row_ids": list(row_ids), "excluded": list(excluded)}}
+
+    def write(self, op, body):
+        return pharmacy_api.write(self.db, "prescription." + op, body, actor=self.actor, staff_id=self.actor,
+                                  registry=REGISTRY, allowed=None)
+
+    def save(self, body, **approval):
+        if not approval:
+            approval = {"expected_digest": self.write("preview", body)["digest"]}
+        key = f"{int(time.time() * 1000)}-aaaaaaaa-bbbb-4ccc-8ddd-{time.monotonic_ns() % 10 ** 12:012d}"
+        return self.write("update" if "id" in body else "create",
+                          {**body, **approval, "request_key": key})["record"]
+
+    def history(self, key):
+        record, = pharmacy_api.read(self.db, "prescriptions", {"patient": str(self.pid), "id": str(key),
+                                    "actor": str(self.actor)}, registry=REGISTRY, allowed=None,
+                                    actor_context={"staff_id": self.actor, "resident": True,
+                                                   "auth_method": "session"})["items"]
+        return record
+
+    def test_replacement_reordered_repeated_drug_and_added_row_keep_the_reviewed_source(self):
+        body = self.request("repeated_paper", timed=True, row_ids=(3, None, 1), excluded=(2,))
+        replacement = origin.lookup({"690000012"})["690000012"]
+        body["values"]["lines"][2].update(
+            drug_code="690000012", drug_name=replacement["name"],
+            selection_digest=products.selection_digest("mhlw_medicine", "690000012", replacement))
+        shown = self.write("preview", body)
+        saved = self.save(body, expected_digest=shown["digest"])
+        key = saved["prescription_id"]
+        detail = self.history(key)
+        trace = {"row_ids": [3, None, 1], "excluded": [2]}
+        for record in (shown, saved, detail):
+            assert record["paper_origin"]["trace"] == trace
+            assert [r.get("portion_codes") for r in record["lines"]] == [None, None, ["C1", "C2"]]
+        for record in (shown, detail):
+            registered = record["three_layer"]["layers"]["registered"]
+            assert registered["trace"] == trace
+            assert [r["origin_position"] for r in registered["lines"]] == trace["row_ids"]
+            assert registered["lines"][2]["portion_codes"] == ["C1", "C2"]
+            assert registered["lines"][2]["portions"] == ["1.5", "0.5"]
+            diff = record["three_layer"]["comparisons"]["origin_vs_registered"]
+            changes = {c["original_position"]: c for c in diff["line_changes"]}
+            assert changes[1]["revised_position"] == 3
+            assert "drug_code" in {field["field"] for field in changes[1]["fields"]}
+            assert changes[2]["status"] == "removed" and changes[None]["status"] == "added"
+        stored, = self.db.execute("SELECT origin_json FROM pharmacy_paper_prescriptions").fetchone()
+        assert json.loads(stored)["trace"] == trace
+        audit, = self.db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.prescription.create'").fetchone()
+        read_keys = self.db.execute("SELECT read_key, legacy_read_key FROM pharmacy_read_sources").fetchone()
+        for forbidden in (*origin.PRIVATE, "合成 花子", "1955-01-01", "JAHIS11", "read_key", *read_keys):
+            assert forbidden not in stored + audit + json.dumps(detail, ensure_ascii=False)
+
+        # A correction explicitly moves the accepted row again. The original decision remains immutable.
+        current = deepcopy(saved["paper_origin"])
+        current["trace"] = {"row_ids": [1, 3], "excluded": [2]}
+        revised = [{**saved["lines"][pos], "rp_no": i} for i, pos in enumerate((2, 0), 1)]
+        edit = {"id": key, "expected_version": 1, "values": {"lines": revised, "prep_groups": [], "mixes": [],
+                                                           "paper_origin": current}}
+        after = self.save(edit)
+        assert after["lines"][0]["portion_codes"] == ["C1", "C2"]
+        assert "portion_codes" not in after["lines"][1]
+        assert paper.original_paper_origin(self.db, key) == saved["paper_origin"]
+        assert [r["trace"] for r in paper.history_for_prescription(self.db, key)] == [trace, current["trace"]]
+        assert self.history(key)["three_layer"]["layers"]["registered"]["trace"] == current["trace"]
+
+    def test_older_editor_can_correct_days_without_reassigning_a_plain_paper_row(self):
+        saved = self.save(self.request())
+        values = {"lines": [line("合成先発錠５ｍｇ", amount="2", usage=origin.USAGE, code="1012040400000000",
+                                 drug_code="690000011", days=10)], "prep_groups": [], "mixes": []}
+        key = saved["prescription_id"]
+        updated = prescriptions.update(self.db, key, values, actor=self.actor, expected_version=1)
+        assert updated["paper_origin"] == saved["paper_origin"]
+        assert self.history(key)["three_layer"]["comparisons"]["origin_vs_registered"]["impact_summary"]["days"]
+        values["lines"].append(line("合成薬B錠５ｍｇ", 2, drug_code="690000002", days=7))
+        with self.assertRaisesRegex(ValueError, "stale_client"):
+            prescriptions.update(self.db, key, values, actor=self.actor, expected_version=2)
+
+    def test_no_forged_source_positions_or_codes(self):
+        body = self.request("repeated_paper", timed=True, row_ids=(3, None, 1), excluded=(2,))
+        original = self.write("preview", body)["paper_origin"]
+        ignored = deepcopy(original)
+        ignored["lines"][1]["change_restrictions"] = ["generic_prohibited"]
+        assert paper.dispensing_work_digest(ignored) == paper.dispensing_work_digest(original)
+        ignored["trace"]["row_ids"] = [None, 3, 1]
+        assert paper.dispensing_work_digest(ignored) != paper.dispensing_work_digest(original)
+        bad = {**original, "trace": {"row_ids": [3, 1, None], "excluded": [2]}}
+        with self.assertRaises(InvalidFields):
+            self.write("preview", {**body, "values": {**body["values"], "paper_origin": bad}})
+        saved = self.save(body)
+        edit = {"id": saved["prescription_id"], "expected_version": 1}
+        for ids, excluded in (([1, None, 1], [2]), ([3, None, True], [2]), ([3, None, 1], []),
+                              ([2, None, 1], [3]), ([3, 1], [2])):
+            changed = {**original, "trace": {"row_ids": ids, "excluded": excluded}}
+            with self.assertRaises(InvalidFields):
+                self.write("preview", {**edit, "values": {"paper_origin": changed, "lines": saved["lines"],
+                                                         "prep_groups": [], "mixes": []}})
+        for codes in ([], ["", ""], ["C1"], ["C1", "raw\ncode"], ["C1", "000000000"], [12, "C2"]):
+            changed = deepcopy(original)
+            changed["lines"][0]["portion_codes"] = codes
+            with self.assertRaises(InvalidFields):
+                self.write("preview", {**edit, "values": {"paper_origin": changed}})
+        with self.assertRaisesRegex(ValueError, "stale_client"):
+            self.write("preview", {**edit, "values": {"lines": saved["lines"], "prep_groups": [], "mixes": []}})
+        assert self.history(saved["prescription_id"])["version"] == 1
+
+    def test_timing_only_triggers_recheck_and_do_revalidates_the_selected_prescription_rows(self):
+        saved = self.save(self.request("repeated_paper", timed=True, row_ids=(3, None, 1), excluded=(2,)))
+        key = saved["prescription_id"]
+        original = saved["paper_origin"]
+        updated = deepcopy(original)
+        updated["lines"][0]["portion_codes"].reverse()
+        edit = {"id": key, "expected_version": 1, "values": {"paper_origin": updated}}
+        shown = self.write("preview", edit)
+        assert shown["lines"][2]["portion_codes"] == ["C2", "C1"]
+        diff = shown["three_layer"]["comparisons"]["origin_vs_registered"]
+        changed = next(c for c in diff["affected_targets"] if c["original_position"] == 1)
+        assert changed["changed_fields"] == ["portion_codes"] and diff["impact_summary"]["dosage"]
+        latest = self.save(edit, expected_digest=shown["digest"])
+        assert original["work_digest"] != latest["paper_origin"]["work_digest"]
+        ref = (key, 1, dispensing.content_digest(saved))
+        assert dispensing.compare_work(self.db, {key: latest}, [ref])[1] == {ref}
+
+        row = {**latest["lines"][2], "rp_no": 1}
+        row.pop("portion_codes")
+        copy = {"patient_id": self.pid, "issued_on": "2027-01-02", "copied_from": key,
+                "lines": [row], "prep_groups": [], "mixes": []}
+        body = {"expected_source_version": 2, "values": copy}
+        with self.assertRaisesRegex(ValueError, "stale_client"):
+            self.write("preview", body)
+        for ids in (None, [], [True], [0], [4], [3, 3]):
+            with self.assertRaises(InvalidFields):
+                self.write("preview", {**body, "values": {**copy, "copy_row_ids": ids}})
+        copy["copy_row_ids"] = [3]
+        shown = self.write("preview", body)
+        assert shown["lines"][0]["portion_codes"] == ["C2", "C1"]
+        for altered in ({"dosage": {**row["dosage"], "portions": ["0.5", "1.5"]}},
+                        {"timings": ["morning", "noon"]}, {"portion_codes": ["C1", "C2"]}):
+            with self.assertRaises(InvalidFields):
+                self.write("preview", {**body, "values": {**copy, "lines": [{**row, **altered}]}})
+        copied = self.save(body, expected_digest=shown["digest"])
+        assert "paper_origin" not in copied and copied["lines"][0]["portion_codes"] == ["C2", "C1"]
+        assert comparison.comparison_lines(copied, [1], [])[0][0]["portion_codes"] == ["C2", "C1"]
+        copied_key = copied["prescription_id"]
+        memo = self.save({"id": copied_key, "expected_version": 1, "values": {"note": "合成メモ"}})
+        assert memo["lines"] == copied["lines"] and dispensing.content_digest(memo) == dispensing.content_digest(copied)
+        correction = {"id": copied_key, "expected_version": 2, "values": {
+            "lines": [line("合成薬B錠５ｍｇ", 1, drug_code="690000002", days=7), {**row, "rp_no": 2}],
+            "prep_groups": [], "mixes": [], "copy_row_ids": [None, 1]}}
+        moved = self.save(correction)
+        assert [r.get("portion_codes") for r in moved["lines"]] == [None, ["C2", "C1"]]
+        assert not paper.history_for_prescription(self.db, copied_key)
+
+    def test_legacy_projection_still_requires_an_audited_decision_after_date_and_source_changes(self):
+        prior = self.save(self.request("legacy"))
+        assert self.scan("legacy")["blocked"] == "already_registered"
+        request = self.request("expiry", issued_on="2026-12-18", institution="合成別医院")
+        shown = self.write("preview", request)
+        match, = shown["matches"]
+        assert match["reason"] == "legacy_projection_only" and match["conflict"]
+        assert match["id"] == prior["prescription_id"] and match["issued_on"] == prior["issued_on"]
+        assert shown["registration"]["count"] == 1 and shown["duplicate"] is None
+        assert origin.legacy_key("legacy") not in json.dumps(shown)
+        with self.assertRaises(InvalidFields) as missing:
+            self.save(request, expected_digest=shown["digest"])
+        assert missing.exception.fields == ["expected_digest"]
+        self.save({"id": prior["prescription_id"], "expected_version": 1, "values": {"note": "合成の変更"}})
+        with self.assertRaises(InvalidFields):
+            self.save(request, **separate_decision(shown))
+        assert not self.db.execute("SELECT 1 FROM audit_events WHERE kind='pharmacy.prescription.separate'").fetchall()
+        saved = self.save(request, **separate_decision(self.write("preview", request)))
+        assert saved["issued_on_basis"] == "corrected" and saved["issued_on"] == "2026-12-18"
+        event, = self.db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.prescription.separate'")
+        assert json.loads(event[0]) == {"reason": "distinct", "count": 1}
+        third = self.request("refill", issued_on="2026-12-16")
+        assert self.write("preview", third)["registration"]["count"] == 2
+        prescriptions.void(self.db, saved["prescription_id"], "entry_error", "", expected_version=1, actor=self.actor)
+        assert self.write("preview", third)["registration"]["count"] == 1
+
+    def test_foreign_projection_never_proposes_another_patient(self):
+        held = self.request("expiry", issued_on="2026-12-18")
+        # 同姓同名・同じ生年月日の別患者。先に開いた確認へ他患者の処方を出さない。
+        original = self.pid
+        self.pid = patient(self.db, self.actor, birth_date="1955-01-01")["patient_id"]
+        self.save(self.request("legacy"))
+        self.pid = original
+        with self.assertRaisesRegex(Conflict, "^read_registered$"):
+            self.write("preview", held)
+
+    def test_combined_history_and_standalone_reviews_share_axes_and_hide_stale_evidence(self):
+        book = self.scan("book")
+        with transaction(self.db):
+            held = documents.create_tx(self.db, REGISTRY, self.pid, book["read_id"], actor=self.actor,
+                                       allowed=None, expected_patient_version=1, instructions=[_packing("excluded")])
+        link = {"read_source_id": held["read_source_id"], "expected_version": 1,
+                "pairs": [{"source_position": 1, "prescription_position": 1}]}
+        packing = _packing("one_pack")
+        packing["value"]["group_label"] = "合成の包名"
+        body = {**self.request(timed=True, instructions=[packing]), "expected_patient_version": 1, "dispensing_link": link}
+        shown = self.write("preview", body)
+        reviewed = shown["dispensing_link"]["instruction_comparison"]
+        item, = reviewed["items"]
+        assert item["axes"]["method"] == {"status": "different", "reason": "value_mismatch"}
+        assert item["axes"]["group_label"] == {"status": "uncomparable", "reason": "not_recorded"}
+        assert item["prescribed"] == item["dispensed"] == {"targets": [{"scope": "line", "number": 1}]}
+        encoded = json.dumps(reviewed, ensure_ascii=False)
+        assert not any(k in encoded for k in ("合成の包名", "one_pack", "excluded", "origin", "digest", "actor"))
+        saved = self.save(body, expected_digest=shown["digest"])
+        key = saved["prescription_id"]
+        review, = self.history(key)["three_layer"]["dispensing_sources"]
+        assert review["instruction_comparison"] == reviewed
+        result = comparison.compare(self.db, REGISTRY, self.pid, actor=self.actor, allowed=None,
+                                    expected_patient_version=1, prescription_id=key, prescription_version=1,
+                                    read_source_id=held["read_source_id"], expected_version=2)
+        assert result["prescription"]["lines"][0]["portion_codes"] == ["C1", "C2"]
+        assert comparison.instruction_summary(result["instruction_comparison"]) == reviewed
+
+        amended = deepcopy(saved["paper_origin"])
+        edit = {"id": key, "expected_version": 1, "values": {"paper_origin": amended}}
+        amended["expires_on"] = "2026-12-25"
+        unchanged, = self.write("preview", edit)["three_layer"]["dispensing_sources"]
+        assert unchanged["instruction_comparison"] == reviewed
+        amended["lines"][0]["portion_codes"].reverse()
+        preview = self.write("preview", edit)
+        stale, = preview["three_layer"]["dispensing_sources"]
+        assert preview["three_layer"]["recheck_dispensing"] and "instruction_comparison" not in stale
+        assert not stale["pairs"] and not stale["fields"] and not stale["comparisons"]
+        self.save(edit, expected_digest=preview["digest"])
+        assert not self.history(key)["three_layer"]["dispensing_sources"]
+
+    def test_untraced_editions_keep_their_original_work_and_line_digests_until_instructions_change(self):
+        simple = {"lines": [{"portions": ["1.5", "0.5"]}]}
+        # Fixed at a1223e78b before timing codes participated in the paper digest.
+        old = "2031cd8aec1c2082baf215be9f587301a0bd81c9aba78e29dcbbb0a963520c0b"
+        assert paper.dispensing_work_digest(simple) == old
+        simple["lines"][0]["portion_codes"] = ["", ""]
+        assert paper.dispensing_work_digest(simple) == old
+        simple["lines"][0]["portion_codes"] = ["C1", ""]
+        assert paper.dispensing_work_digest(simple) != old
+        assert paper.dispensing_work_digest({"lines": [{"drug_name": "合成薬", "amount": "2", "unit": "錠"}]}) == (
+            "9fb217f5a9a5ed588f92468a2db21de9e73f3d6716d3d533f859e0485c57b3df")
+
+        request = self.request(timed=True)
+        historical = self.write("preview", request)["paper_origin"]
+        historical.pop("trace")
+        old_work = deepcopy(historical)
+        old_work["lines"][0].pop("portion_codes")
+        sealed = paper.dispensing_work_digest(old_work)
+        saved = prescriptions.create(self.db, request["values"], actor=self.actor)
+        key = saved["prescription_id"]
+        with transaction(self.db), patch.object(paper, "dispensing_work_digest", return_value=sealed):
+            paper.save_paper_origin_tx(self.db, key, 1, self.pid, self.actor, historical)
+        before = self.history(key)
+        assert "portion_codes" not in before["lines"][0]
+        assert before["three_layer"]["layers"]["registered"]["lines"][0]["portion_codes"] == ["C1", "C2"]
+        ambiguous = {**before, "lines": before["lines"] * 2}
+        assert paper.registered_codes(ambiguous) == [[], []]
+        reversed_dose = deepcopy(before["lines"])
+        reversed_dose[0]["dosage"]["portions"].reverse()
+        with self.assertRaises(InvalidFields):
+            self.write("preview", {"id": key, "expected_version": 1,
+                                   "values": {"paper_origin": historical, "lines": reversed_dose,
+                                              "prep_groups": [], "mixes": []}})
+        edited = {**historical, "expires_on": "2026-12-25", "work_digest": "f" * 64}
+        same = self.save({"id": key, "expected_version": 1, "values": {"paper_origin": edited}})
+        assert same["lines"] == before["lines"]
+        assert same["paper_origin"]["work_digest"] == sealed
+        assert dispensing.content_digest(same) == dispensing.content_digest(before)
+        edited["lines"][0]["portion_codes"].reverse()
+        changed = self.save({"id": key, "expected_version": 2, "values": {"paper_origin": edited}})
+        assert dispensing.content_digest(changed) != dispensing.content_digest(before)
+        assert paper.original_paper_origin(self.db, key)["work_digest"] == sealed
+        assert not self.db.execute("PRAGMA foreign_key_check").fetchall()

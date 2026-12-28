@@ -23,7 +23,7 @@ DISPENSING_IMPACT_HEADER_FIELDS = frozenset({
 })
 DISPENSING_IMPACT_LINE_FIELDS = frozenset({
     "drug_name", "drug_code", "code_system", "code_type",
-    "amount", "unit", "potency", "single", "portions", "standard_unit", "conversion",
+    "amount", "unit", "potency", "single", "portions", "portion_codes", "standard_unit", "conversion",
     "usage", "usage_code", "form", "route", "per_day", "days", "times",
     "split_current", "split_total", "change_restrictions", "brand_preference",
     "prep", "usage_supplements", "supplements",
@@ -37,7 +37,7 @@ NON_RECHECK_FIELDS = frozenset({
 
 _FIELD_CATEGORIES = {
     "amount": "dosage", "unit": "dosage", "potency": "dosage", "single": "dosage",
-    "portions": "dosage", "standard_unit": "dosage", "conversion": "dosage",
+    "portions": "dosage", "portion_codes": "dosage", "standard_unit": "dosage", "conversion": "dosage",
     "usage": "usage", "usage_code": "usage", "form": "usage", "route": "usage",
     "per_day": "usage", "usage_supplements": "usage",
     "days": "days", "times": "days",
@@ -213,6 +213,17 @@ def extract_paper_origin(parsed, index=0):
     }
 
 
+def _portion_codes(codes, portions):
+    """221 の量と同じ順で空き枠も残す。1欄は原本と同じく最大8文字。"""
+    if codes is None:
+        return []
+    if (not isinstance(codes, (list, tuple)) or codes and not 2 <= len(codes) == len(portions) <= 5
+            or any(not isinstance(code, str) or len(code) > 8 or code != code.strip(" 　")
+                   or "," in code or not code.isprintable() for code in codes)):
+        raise InvalidFields(["paper_origin"])
+    return [_check_clean_text(code) for code in codes]
+
+
 def _normalize_line_entry(raw_line, index):
     """確定処方行または原指示行を共通比較表現へ正規化する。"""
     dosage = raw_line.get("dosage") if isinstance(raw_line.get("dosage"), dict) else {}
@@ -251,6 +262,7 @@ def _normalize_line_entry(raw_line, index):
         "potency": potency,
         "single": _normalize_decimal(raw_single) if raw_single not in (None, "") else "",
         "portions": portions,
+        "portion_codes": _portion_codes(raw_line.get("portion_codes"), portions),
         "standard_unit": raw_line.get("standard_unit", dosage.get("standard_unit", "")) or "",
         "conversion": _normalize_decimal(raw_conv) if raw_conv not in (None, "") else "",
         "usage": raw_line.get("usage") or "",
@@ -312,11 +324,19 @@ def dispensing_work_digest(record_or_origin):
     期限（52）・受付時刻・読取元・参考表示など再確認対象外の差では変化しない。
     """
     snap = _normalize_snapshot(record_or_origin)
+    trace = (record_or_origin.get("snapshot") or record_or_origin).get("trace")
+    if trace:
+        # Excluded rows do not affect work. Keep the slots of inserted rows so restrictions cannot move unnoticed.
+        trace = _clean_trace(trace, snap["lines"])
+        lines = [snap["lines"][pos - 1] if pos is not None else None for pos in trace["row_ids"]]
+    else:
+        lines = sorted(snap["lines"], key=lambda r: (r["rp_no"], r["position"], r["origin_key"]))
     payload = {
         "header": snap["header"],
         "lines": [
-            {k: row[k] for k in sorted(DISPENSING_IMPACT_LINE_FIELDS)}
-            for row in sorted(snap["lines"], key=lambda r: (r["rp_no"], r["position"], r["origin_key"]))
+            None if row is None else {k: row[k] for k in sorted(DISPENSING_IMPACT_LINE_FIELDS)
+                                      if k != "portion_codes" or any(row[k])}
+            for row in lines
         ],
     }
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -359,6 +379,9 @@ def recheck_targets(original, revised):
     用量・用法・日数・変更制限・残薬/分割/リフィル指示・調剤方法などの変更は再確認対象とし、
     使用期限（52）・受付・照合・記録時刻・読取元・参考表示だけの変更では再確認を発生させない。
     """
+    if isinstance(revised, dict) and isinstance(revised.get("paper_origin"), dict):
+        return _recheck_snapshots(_normalize_snapshot(original), _registered_snapshot(revised),
+                                  registered_lines=revised.get("lines"))
     return _recheck_snapshots(_normalize_snapshot(original), _normalize_snapshot(revised))
 
 
@@ -453,6 +476,8 @@ def _recheck_snapshots(orig, rev, *, registered_lines=None):
         derived = _registration_defaults(o_row, r_row, registered[key]) if key in registered else set()
         for field in sorted(DISPENSING_IMPACT_LINE_FIELDS - derived):
             before, after = o_row.get(field), r_row.get(field)
+            if field == "portion_codes" and not any(before) and not any(after):
+                continue
             if before != after:
                 cat = _FIELD_CATEGORIES.get(field, "drug")
                 diff = {
@@ -816,7 +841,7 @@ def _extract_dispensed_layer(dispensed):
 # These fields live only in the registered paper edition. The prescription itself
 # owns its editable header, product, dosage, direction, days and preparation groups.
 _PAPER_HEADER_FIELDS = ("expires_on", "residual_instruction", "split", "refill_count", "note_prep", "note_divided")
-_PAPER_LINE_FIELDS = ("origin_key", "origin_position", "seq", "code_type", "split_current", "split_total",
+_PAPER_LINE_FIELDS = ("origin_key", "origin_position", "seq", "code_type", "split_current", "split_total", "portion_codes",
                       "change_restrictions", "brand_preference", "prep", "usage_supplements", "supplements")
 
 
@@ -841,20 +866,61 @@ def _registered_paper_target(line, paper_lines):
     return matches[0] if len(matches) == 1 else None
 
 
+def _paper_targets(current, lines):
+    """登録時の採否を優先する。対応表のない旧版だけ、従来どおり一意に照合できる薬に限る。"""
+    paper_lines = current.get("lines") or []
+    if "trace" in current:
+        trace = _clean_trace(current["trace"], paper_lines)
+        if len(trace["row_ids"]) != len(lines):
+            raise InvalidFields(["paper_origin"])
+        return [paper_lines[pos - 1] if pos is not None else None for pos in trace["row_ids"]]
+    targets = [_registered_paper_target(line, paper_lines) for line in lines]
+    counts = Counter(row["origin_key"] for row in targets if row and row.get("origin_key"))
+    return [row if row and counts[row.get("origin_key")] == 1 else None for row in targets]
+
+
+def _legacy_codes(target, line):
+    """旧版は薬と用法、内訳まで一致しなければ、元のコードを現在の量に割り当てない。"""
+    dose = line.get("dosage") or {}
+    if (target and target.get("usage") == line.get("usage") and (line.get("direction") or {}).get("form") == "1"
+            and target.get("unit") == dose.get("unit") and target.get("portions") == dose.get("portions")
+            and target.get("per_day") in (None, line.get("per_day"))):
+        return target.get("portion_codes") or []
+    return []
+
+
+def registered_codes(record):
+    """確定明細の順で時点コードを読む。旧版の行や指紋自体には補完しない。"""
+    lines = record["lines"]
+    origin = record.get("paper_origin") or {}
+    if "trace" not in origin and any(any(row.get("portion_codes") or ()) for row in origin.get("lines", ())):
+        return [line.get("portion_codes") or _legacy_codes(target, line)
+                for line, target in zip(lines, _paper_targets(origin, lines), strict=True)]
+    return [line.get("portion_codes") or [] for line in lines]
+
+
 def _registered_snapshot(registered):
-    """登録側に残る版だけを使い、両側で一意に対応する薬に限って紙固有の項目を読む。"""
+    """処方自身が持つ確定値を優先し、当該版の対応先からのみ紙固有の項目を読む。"""
     current = registered.get("paper_origin") if isinstance(registered, dict) else None
     if not isinstance(current, dict):
         return _normalize_snapshot(registered)
     lines = registered.get("lines") or []
-    targets = [_registered_paper_target(line, current.get("lines") or ()) for line in lines]
-    counts = Counter(row["origin_key"] for row in targets if row and row.get("origin_key"))
+    targets = _paper_targets(current, lines)
+    used = {row["origin_key"] for row in targets if row}
     snap = _normalize_snapshot({**{k: current[k] for k in _PAPER_HEADER_FIELDS if k in current}, **registered})
     for line, row, target in zip(lines, snap["lines"], targets, strict=True):
-        if target and counts[target.get("origin_key")] == 1:
+        if target:
             source = _normalize_line_entry(target, row["position"])
-            row.update({k: source[k] for k in _PAPER_LINE_FIELDS if k in target and k not in line})
-        elif counts[row["origin_key"]] == 1:
+            for key in _PAPER_LINE_FIELDS:
+                if key not in target or key in line:
+                    continue
+                if key == "portion_codes":
+                    if "trace" not in current and not _legacy_codes(target, line):
+                        continue
+                    if len(source[key]) != len(row["portions"]):
+                        continue
+                row[key] = source[key]
+        elif "trace" in current or row["origin_key"] in used:
             # An inserted row must not claim the key of the drug it displaced.
             row["origin_key"] = f"registered:{row['position']}"
     return snap
@@ -896,6 +962,8 @@ def _extract_registered_layer(registered, snap):
         "source_kind": registered.get("read_source_kind") or "manual",
         "header": header,
         "lines": snap["lines"],
+        **({"trace": deepcopy(registered["paper_origin"]["trace"])}
+           if "trace" in (registered.get("paper_origin") or {}) else {}),
     }
 
 
@@ -1086,7 +1154,7 @@ _PAPER_ORIGIN_KEYS = frozenset({
     "source_kind", "source_version", "issued_on", "prescription_kind",
     "institution", "department", "prescriber", "expires_on", "residual_instruction",
     "split", "refill_count", "note_prep", "note_divided", "prep_groups", "mixes",
-    "lines", "version", "basis", "work_digest",
+    "lines", "version", "basis", "work_digest", "trace",
 })
 _PAPER_LINE_KEYS = frozenset({
     "origin_key", "origin_position", "position", "rp_no", "seq",
@@ -1108,6 +1176,102 @@ def _clean_positive_int_opt(value, low, high):
     if type(value) is not int or not low <= value <= high:
         raise InvalidFields(["paper_origin"])
     return value
+
+
+def _clean_trace(trace, lines):
+    """元行は採用または除外のどちらか1回。追加した処方行だけが対応先を持たない。"""
+    if not isinstance(trace, dict) or set(trace) != {"row_ids", "excluded"}:
+        raise InvalidFields(["paper_origin"])
+    row_ids, excluded = trace["row_ids"], trace["excluded"]
+    if not isinstance(row_ids, list) or not isinstance(excluded, list):
+        raise InvalidFields(["paper_origin"])
+    positions = [pos for pos in row_ids if pos is not None] + excluded
+    if (any(type(pos) is not int for pos in positions)
+            or sorted(positions) != list(range(1, len(lines) + 1))
+            or any(type(row.get("origin_position")) is not int or row["origin_position"] != index
+                   for index, row in enumerate(lines, 1))
+            or len({row.get("origin_key") for row in lines}) != len(lines)):
+        raise InvalidFields(["paper_origin"])
+    return {"row_ids": list(row_ids), "excluded": sorted(excluded)}
+
+
+def read_origin(read):
+    """読取セッションが検証した採否だけを保存し、読取キーや患者欄を転記しない。"""
+    origin = clean_paper_origin(read["paper_origin"])
+    terms = read["terms"]
+    origin["trace"] = _clean_trace({"row_ids": terms.get("row_ids"), "excluded": terms.get("excluded", [])},
+                                   origin["lines"])
+    return origin
+
+
+def _checked_codes(line, index, codes, previous):
+    """通常の用量・用法検証済みの各回にだけコードを結び付ける。"""
+    dose = line.get("dosage") or {}
+    portions = dose.get("portions") or []
+    if ((line.get("direction") or {}).get("form") != "1" or len(portions) != len(codes)
+            or previous and any((previous.get("dosage") or {}).get(k) != dose.get(k)
+                                for k in ("portions", "unit", "potency"))):
+        raise InvalidFields([f"lines.{index}.dosage.portions"])
+    if previous and any(previous.get(key) != line.get(key) for key in
+                        ("usage", "direction", "per_day", "timings", "interval_days")):
+        raise InvalidFields([f"lines.{index}.timings"])
+    return _portion_codes(codes, portions)
+
+
+def bind_paper_lines(origin, lines, *, before=None, editing_lines=False):
+    """原本の行識別を固定し、採用した行の時点だけを登録処方へ渡す。"""
+    prior = (before or {}).get("paper_origin") or {}
+    trace = origin.get("trace")
+    old = prior.get("trace")
+    if old:
+        if not trace:
+            raise ValueError("stale_client")
+        if (not editing_lines and old != trace or not set(old["excluded"]) <= set(trace["excluded"])
+                or [row["origin_key"] for row in prior["lines"]] != [row["origin_key"] for row in origin["lines"]]):
+            raise InvalidFields(["paper_origin"])
+    elif before and trace:
+        raise InvalidFields(["paper_origin"])
+    previous = {}
+    if prior:
+        for line, target in zip(before["lines"], _paper_targets(prior, before["lines"]), strict=True):
+            if target and (old or any(_legacy_codes(target, line))):
+                previous[target["origin_key"]] = line
+    for index, (line, target) in enumerate(zip(lines, _paper_targets(origin, lines), strict=True), 1):
+        if not target:
+            continue
+        source = previous.pop(target["origin_key"], None)
+        codes = target.get("portion_codes") if trace else _legacy_codes(target, line)
+        if not any(codes or ()):
+            if source and (not old or source.get("portion_codes")):
+                raise InvalidFields(["paper_origin"])
+            continue
+        checked = _checked_codes(line, index, codes, source)
+        # A metadata-only correction must not add a field to a historical, already sealed line.
+        if trace or not prior or source and source.get("portion_codes"):
+            line["portion_codes"] = checked
+    if not old and previous:
+        # Without a trace, an unresolved move of a retained product cannot safely carry over its original slots.
+        retained = {(line["code_system"], line["drug_code"]) for line in lines}
+        if any((line["code_system"], line["drug_code"]) in retained for line in previous.values()):
+            raise InvalidFields(["paper_origin"])
+
+
+def bind_copied_codes(before, lines, row_ids, codes):
+    """前回Do・その後の訂正で、指定した複写元の時点だけを再検査して継ぐ。"""
+    source = before["lines"]
+    if (not isinstance(row_ids, list) or len(row_ids) != len(lines)
+            or any(pos is not None and (type(pos) is not int or not 1 <= pos <= len(source)) for pos in row_ids)):
+        raise InvalidFields(["copy_row_ids"])
+    used = [pos for pos in row_ids if pos is not None]
+    if len(set(used)) != len(used):
+        raise InvalidFields(["copy_row_ids"])
+    for index, (line, pos) in enumerate(zip(lines, row_ids, strict=True), 1):
+        if pos is None or not any(codes[pos - 1]):
+            continue
+        previous = source[pos - 1]
+        if any(line[key] != previous[key] for key in ("drug_code", "code_system")):
+            raise InvalidFields([f"lines.{index}.drug_code"])
+        line["portion_codes"] = _checked_codes(line, index, codes[pos - 1], previous)
 
 
 def clean_paper_origin(raw):
@@ -1169,10 +1333,6 @@ def clean_paper_origin(raw):
         for text_key in ("origin_key", "drug_name", "drug_code", "code_system", "code_type",
                          "unit", "standard_unit", "usage", "usage_code", "form", "route"):
             _check_clean_text(norm.get(text_key))
-        raw_codes = entry.get("portion_codes") or ()
-        if not isinstance(raw_codes, (list, tuple)):
-            raise InvalidFields(["paper_origin"])
-        norm["portion_codes"] = [_check_clean_text(c) for c in raw_codes]
         restrictions = norm["change_restrictions"]
         if any(r not in _ALLOWED_RESTRICTIONS for r in restrictions):
             raise InvalidFields(["paper_origin"])
@@ -1200,6 +1360,7 @@ def clean_paper_origin(raw):
         "prep_groups": deepcopy(raw.get("prep_groups") or []),
         "mixes": deepcopy(raw.get("mixes") or []),
         "lines": lines,
+        **({"trace": _clean_trace(raw["trace"], lines)} if "trace" in raw else {}),
     }
 
 
@@ -1207,7 +1368,7 @@ def check_not_copied_ephemeral(raw):
     """コピー／前回Do 時に当回の期限・分割回・リフィル・原資料メタの無条件複写を拒否する（R06）。"""
     if not isinstance(raw, dict):
         raise InvalidFields(["paper_origin"])
-    if (raw.get("expires_on") is not None
+    if ("trace" in raw or raw.get("expires_on") is not None
             or raw.get("split") is not None
             or raw.get("refill_count") is not None
             or raw.get("source_kind") is not None
@@ -1231,6 +1392,16 @@ def has_line_dependent_origin(origin):
     return False
 
 
+def edition_work_digest(db, prescription_id, origin):
+    """旧版で指紋に含めなかった時点は、実際に作業指示が変わるまで旧指紋を維持する。"""
+    digest = dispensing_work_digest(origin)
+    if "trace" not in origin and any(any(row.get("portion_codes") or ()) for row in origin.get("lines", ())):
+        previous = load_paper_origins(db, [prescription_id]).get(prescription_id)
+        if previous and dispensing_work_digest(previous) == digest:
+            return previous["work_digest"]
+    return digest
+
+
 def save_paper_origin_tx(db, prescription_id, version, patient_id, actor, snapshot, *, basis="rx_original"):
     """紙の許可済み構造化原指示を処方版ごとに 0080 テーブルへ追記保存する（R06）。"""
     if not db.in_transaction:
@@ -1238,7 +1409,7 @@ def save_paper_origin_tx(db, prescription_id, version, patient_id, actor, snapsh
     if basis not in ("rx_original", "corrected"):
         raise InvalidFields(["paper_origin"])
     origin = clean_paper_origin(snapshot)
-    work_digest = dispensing_work_digest(origin)
+    work_digest = edition_work_digest(db, prescription_id, origin)
     split = origin.get("split")
     encoded = json.dumps(origin, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     db.execute(
@@ -1334,6 +1505,7 @@ def three_layer_view_for_prescription(db, prescription_id, registered, *, dispen
         {"read_source_id": review["source"]["read_source_id"], "version": review["source"]["version"],
          "prescription_id": prescription_id, "prescription_version": review["relation"]["prescription_version"],
          "layer": _extract_dispensed_layer(review["source"]), "pairs": review["pairs"],
+         **({"instruction_comparison": review["instruction_comparison"]} if "instruction_comparison" in review else {}),
          "fields": review["fields"], "comparisons": review["comparisons"]}
         for review in reviews]
     return view

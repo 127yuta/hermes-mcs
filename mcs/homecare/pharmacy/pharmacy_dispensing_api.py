@@ -20,7 +20,6 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_read_matches as matching
 import pharmacy_read_session as session
 import pharmacy_read_sources as origins
-import pharmacy_rx_products as products
 import pharmacy_sources
 import pharmacy_staff
 
@@ -110,8 +109,9 @@ def _attach_reviews(db, patient_id, records, ctx, actor, *, detail, editing=Fals
             # The normalized draft has not yet acquired its version or sealed paper digest.
             draft, = records
             origin = draft["paper_origin"]
+            digest = paper.edition_work_digest(db, draft["prescription_id"], origin)
             projected = {**draft, "version": next(iter(editions.values()))["current_version"] + 1,
-                         "paper_origin": {**origin, "work_digest": paper.dispensing_work_digest(origin)}}
+                         "paper_origin": {**origin, "work_digest": digest}}
             recheck = documents.stale_links(db, editions, {draft["prescription_id"]: projected}, editing=True)
         for source_id, edition in editions.items():
             if not edition["eligible"]:
@@ -129,6 +129,9 @@ def _attach_reviews(db, patient_id, records, ctx, actor, *, detail, editing=Fals
             review["pairs"] = _compact(review["pairs"])
             if source_id in recheck:
                 review.update(pairs=[], comparisons=[], fields={})
+                review.pop("instruction_comparison")
+            else:
+                review["instruction_comparison"] = comparison.instruction_summary(review["instruction_comparison"])
             reviews.append(review)
             targets[rx_id]["has_linked_dispensing"] = True
     if detail and (reviews or (not editing and records[0].get("paper_origin"))):
@@ -490,16 +493,7 @@ def review_combined(db, body, draft, read, ctx, *, saving=False):
             raise InvalidFields(["dispensing_link.dispensed_on"])
         raise Conflict("version_conflict")
     originals = [comparison._original(row) for row in document["lines"]]
-    entered = [comparison._prescribed(row, pos, rp_no)
-               for pos, (row, rp_no) in enumerate(zip(draft["lines"], draft["rp_numbers"], strict=True), 1)]
-    rx_facts = matching._facts(draft["lines"], include_schedule=False)
-    source_facts = matching._facts(originals, include_schedule=False)
-    known = products._lookup({drug[1] for drug in rx_facts[0] + source_facts[0]
-                              if drug and drug[0] == "mhlw_medicine"})
-    prescribed = {row["position"]: comparison._facts(row, *facts, known)
-                  for row, *facts in zip(entered, *rx_facts, strict=True)}
-    dispensed = {row["position"]: comparison._facts(row, *facts, known)
-                 for row, *facts in zip(originals, *source_facts, strict=True)}
+    _, prescribed, dispensed = comparison.comparison_lines(draft, range(1, len(draft["lines"]) + 1), originals)
     reviewed = []
     if "pairs" in link:
         edges = documents.checked_edges(link["pairs"], set(dispensed), {pos: None for pos in prescribed})
@@ -519,7 +513,10 @@ def review_combined(db, body, draft, read, ctx, *, saving=False):
     facts = [{pos: {k: v for k, v in row.items() if k != "measure"} for pos, row in side.items()}
              for side in (prescribed, dispensed)]
     evidence["line_facts"] = payload_hash(facts)
+    instructions = comparison.compare_instructions(db, draft, document, reviewed or proposals)
+    evidence["instruction_digest"] = instructions["digest"]
     shown = {"source": {**source, "lines": originals}, "fields": comparison.document_fields(draft, source),
+             "instruction_comparison": comparison.instruction_summary(instructions),
              "proposals": proposals, "pairs": reviewed,
              "unmatched": _compact(unmatched), "comparisons": comparisons}
     ready = "pairs" in link and ("registration" not in draft or "registration_choice" in body)

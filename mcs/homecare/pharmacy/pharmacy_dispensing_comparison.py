@@ -15,6 +15,7 @@ import pharmacy_dispensing_sources as sources
 import pharmacy_dosage as dosage
 import pharmacy_instruction_diff as instruction_diff
 import pharmacy_instruction_store as instruction_store
+import pharmacy_paper_lifecycle as paper
 import pharmacy_read_draft as drafts
 import pharmacy_read_matches as matching
 import pharmacy_rx_products as products
@@ -90,6 +91,7 @@ def _prescribed(line, position, rp_no):
     direction = line.get("direction") or {}
     return {**{key: line.get(key) for key in _RX_FIELDS}, "position": position, "rp_no": rp_no,
             "form": direction.get("form"), "usage_code": direction.get("code"),
+            **({"portion_codes": list(line["portion_codes"])} if line.get("portion_codes") else {}),
             "dosage": {key: (line.get("dosage") or {}).get(key) for key in _DOSE_FIELDS}}
 
 
@@ -279,6 +281,51 @@ def _proposals(prescribed, dispensed):
     return proposals, unmatched
 
 
+def comparison_lines(rx, positions, originals):
+    """Compare a draft and a saved prescription through the same line and timing projection."""
+    entered = []
+    for row, position, rp, codes in zip(rx["lines"], positions, rx["rp_numbers"], paper.registered_codes(rx), strict=True):
+        entered.append(_prescribed({**row, "portion_codes": codes} if any(codes) else row, position, rp))
+    # Compare administration counts separately. A notebook has no standalone timing slots.
+    rx_facts = matching._facts(rx["lines"], include_schedule=False)
+    source_facts = matching._facts(originals, include_schedule=False)
+    known = products._lookup({drug[1] for drug in rx_facts[0] + source_facts[0]
+                              if drug and drug[0] == "mhlw_medicine"})
+    prescribed = {row["position"]: _facts(row, *facts, known)
+                  for row, *facts in zip(entered, *rx_facts, strict=True)}
+    dispensed = {row["position"]: _facts(row, *facts, known)
+                 for row, *facts in zip(originals, *source_facts, strict=True)}
+    return entered, prescribed, dispensed
+
+
+def compare_instructions(db, rx, document, pairs):
+    """Use the dispensing edition's own instructions, independently of the prescription."""
+    if document.get("read_source_id") is not None and "instructions" not in document:
+        instruction_store.attach(db, "dispensing", [document])
+    paper_book = instruction_diff.compare_paper_and_book_instructions(
+        rx.get("instructions") or [],
+        {"instructions": document.get("instructions") or [],
+         "supplements": list(document.get("supplements") or ())},
+        line_pairs=pairs,
+    )
+    return {**paper_book["diff"], **{k: paper_book[k] for k in
+                                    ("paper_preserved", "book_supplements", "has_unresolved_paper")}}
+
+
+def instruction_summary(result):
+    """Expose target positions and comparison reasons without copying evidence, notes or internal IDs."""
+    items = []
+    for item in result["items"]:
+        shown = {k: item[k] for k in ("kind", "status", "reason", "changed_axes", "uncomparable_axes")}
+        shown["axes"] = {name: {"status": axis["status"], "reason": axis.get("reason")}
+                         for name, axis in item["axes"].items()}
+        for side in ("prescribed", "dispensed"):
+            shown[side] = None if item[side] is None else {
+                "targets": [{k: t[k] for k in ("scope", "number") if k in t} for t in item[side]["targets"]]}
+        items.append(shown)
+    return {**{k: result[k] for k in ("status", "summary", "paper_preserved", "has_unresolved_paper")}, "items": items}
+
+
 def compare(db, registry, patient_id, *, actor, allowed, expected_patient_version, prescription_id,
             prescription_version, read_id=None, read_source_id=None, expected_version=None, pairs=None, store=None,
             patient_confirmed=False, comparison_page=None, for_link=False):
@@ -300,17 +347,7 @@ def compare(db, registry, patient_id, *, actor, allowed, expected_patient_versio
         originals = [_original(line) for line in document["lines"]]
         positions = {row["position"] for row in originals}
         relation, reviewed = _relation(db, link, pairs, rx, positions, target)
-        entered = [_prescribed(row, position, rp) for row, position, rp in
-                   zip(rx["lines"], target, rx["rp_numbers"], strict=True)]
-        # Compare administration counts separately. A notebook has no standalone timing slots.
-        rx_facts = matching._facts(rx["lines"], include_schedule=False)
-        source_facts = matching._facts(originals, include_schedule=False)
-        known = products._lookup({drug[1] for drug in rx_facts[0] + source_facts[0]
-                                  if drug and drug[0] == "mhlw_medicine"})
-        prescribed = {row["position"]: _facts(row, *facts, known)
-                      for row, *facts in zip(entered, *rx_facts, strict=True)}
-        dispensed = {row["position"]: _facts(row, *facts, known)
-                     for row, *facts in zip(originals, *source_facts, strict=True)}
+        entered, prescribed, dispensed = comparison_lines(rx, target, originals)
         if reviewed:
             proposals = []
             unmatched = [row for row in reviewed if row["unmatched_reason"]]
@@ -327,22 +364,9 @@ def compare(db, registry, patient_id, *, actor, allowed, expected_patient_versio
                      for side in (prescribed, dispensed)]
             page = {"comparison_count": len(matched), "comparison_revision": payload_hash(facts)}
             matched = matched[offset:offset + limit]
-        if document.get("read_source_id") is not None and "instructions" not in document:
-            instruction_store.attach(db, "dispensing", [document])
         comparisons = [{"prescription_position": i, "source_position": j,
                         "fields": _differences(prescribed[i], dispensed[j])} for i, j in matched]
-        paper_book = instruction_diff.compare_paper_and_book_instructions(
-            rx.get("instructions") or [],
-            {"instructions": document.get("instructions") or [],
-             "supplements": list(document.get("supplements") or ())},
-            line_pairs=reviewed or proposals,
-        )
-        instruction_comparison = {
-            **paper_book["diff"],
-            "paper_preserved": paper_book["paper_preserved"],
-            "book_supplements": paper_book["book_supplements"],
-            "has_unresolved_paper": paper_book["has_unresolved_paper"],
-        }
+        instruction_comparison = compare_instructions(db, rx, document, reviewed or proposals)
         source = {k: document[k] for k in (*sources._HEADER, "read_source_id", "read_source_kind",
                                             "read_source_version", "state", "version")}
         prescription = {k: rx[k] for k in ("prescription_id", "version", "issued_on", "dispensed_on")}

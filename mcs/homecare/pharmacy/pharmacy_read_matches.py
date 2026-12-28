@@ -9,7 +9,7 @@ from operator import itemgetter
 import re
 
 from homecare_records import InvalidFields, calendar_date
-from homecare_store import in_values, read_snapshot
+from homecare_store import Conflict, in_values, read_snapshot
 from mcs_util import positive, search_fold
 import pharmacy_directions as directions
 import pharmacy_rp as rp
@@ -20,7 +20,7 @@ from pharmacy_usage_master import DUMMY_CODE
 
 # 各枠の表示件数。交付日が分かっている場合の全競合と、旧画面の重複表示には適用しない。
 _LIMIT = 5
-_CONFLICTS = ("same_source", "same_institution")
+_CONFLICTS = ("same_source", "same_institution", "legacy_projection_only")
 _UNCERTAIN_DRUG = {"drug", "drug_name", "drug_conflict", "drug_candidate", "material"}
 _DRUG_CODES = {"receipt": "mhlw_medicine", "yj": "yj"}
 
@@ -138,6 +138,9 @@ def from_read(record, origin, *, checks=()):
     if (origin.get("source_kind") != "rx" or origin.get("patient_match") != "match" or not verified
             or origin.get("source_issued_on") != record.get("issued_on") or not calendar_date(expiry)):
         expiry = None
+    if origin.get("source_kind") == "rx" and origin.get("read_key_version") == 2:
+        # The scanner already removed exact matches. Preview and save also have the verified primary key.
+        record = {**record, "_paper_keys": (origin["legacy_read_key"], origin.get("read_key"))}
     return {**record, "dispensed_on": origin.get("dispensed_on"), "source_institution_code": verified,
             "paper_expiry": expiry,
             "source_kind": origin.get("source_kind"), "checks": checks}
@@ -177,13 +180,40 @@ def _source_reason(current, stored):
     return None
 
 
-def _candidates(record, headers):
+def _paper_candidates(db, patient_id, records):
+    """旧投影だけが一致する有効な紙を、訂正後の交付日や処方元と独立に一括取得する。"""
+    wanted = {i: row["_paper_keys"] for i, row in enumerate(records) if "_paper_keys" in row}
+    candidates = [{} for _ in records]
+    if not wanted:
+        return candidates
+    rows = db.execute("""
+        SELECT CAST(w.key AS INTEGER), p.prescription_id, p.issued_on
+        FROM json_each(?) w JOIN pharmacy_read_sources s
+          ON s.legacy_read_key=json_extract(w.value,'$[0]') AND s.read_key_version=2
+         AND s.read_key<>coalesce(json_extract(w.value,'$[1]'),'') AND s.released_at IS NULL
+        LEFT JOIN pharmacy_read_prescriptions b ON b.read_source_id=s.read_source_id AND s.patient_id=?
+        LEFT JOIN pharmacy_prescriptions p ON p.prescription_id=b.prescription_id AND p.patient_id=s.patient_id
+          AND p.voided_at IS NULL""", (json.dumps(wanted), patient_id))
+    for slot, key, issued in rows:
+        if key is not None:
+            candidates[slot][key] = issued
+        elif wanted[slot][1] is not None:
+            # No reviewable prescription in this patient's ledger. Never offer a foreign target.
+            raise Conflict("read_registered")
+    return candidates
+
+
+def _candidates(record, headers, projected):
     """同日分は別施設でも薬を比較する。調剤日しかなければ同じ処方元の直近分も取得する。"""
     issued = record.get("issued_on")
     day = issued or record.get("dispensed_on")
     selected, recent = [], 0
     if calendar_date(day):
         for header in reversed(headers):
+            if header["prescription_id"] in projected:
+                reason = _source_reason(record, header) if header["issued_on"] == issued else None
+                selected.append((header, reason or "legacy_projection_only"))
+                continue
             if header["issued_on"] > day:
                 if (record.get("paper_expiry") and header["issued_on"] <= record["paper_expiry"]
                         and header.get("read_source_kind") == "techo"
@@ -195,6 +225,8 @@ def _candidates(record, headers):
                 continue
             same_day = header["issued_on"] == day
             if issued and not same_day:
+                if projected:
+                    continue
                 break
             reason = _source_reason(record, header)
             if not issued and reason:
@@ -241,7 +273,7 @@ def _courses(db, ids):
 def _rank(match):
     """同じ枠では薬・用法・日数の一致を優先。履歴の新しい順を同点の順序として残す。"""
     facts = match["differences"]
-    return (facts["drug"] != "same", facts["usage"] != "same", facts["days"] != "same")
+    return (not match["conflict"], facts["drug"] != "same", facts["usage"] != "same", facts["days"] != "same")
 
 
 def _compare(record, candidates, more, courses, documents):
@@ -315,7 +347,9 @@ def compare_many(db, patient_id, records, *, documents=()):
     scoped.sort(key=lambda d: d["read_source_id"], reverse=True)
     with nullcontext() if db.in_transaction else read_snapshot(db):
         identities = sources.match_identities(db, map(_spelling, records))
+        projected = _paper_candidates(db, patient_id, records)
         issued = {r.get("issued_on") for r in records}
+        issued.update(day for group in projected for day in group.values())
         # A notebook with no issue date can refer to a previous entry. Dated paper can cover a
         # later fill only within its explicit expiry. Both are suggestions, never automatic links.
         dates = (sorted(issued) if all(calendar_date(day) for day in issued)
@@ -323,7 +357,7 @@ def compare_many(db, patient_id, records, *, documents=()):
         headers = [dict(row) for row in prescriptions.history_headers(
             db, patient_id, issued_dates=dates, for_matching=True)]
         inputs = [{**record, **identities[_spelling(record)]} for record in records]
-        plans = [_candidates(record, headers) for record in inputs]
+        plans = [_candidates(record, headers, group) for record, group in zip(inputs, projected, strict=True)]
         ids = sorted({header["prescription_id"] for selected, _ in plans for header, _ in selected})
         courses = _courses(db, ids)
     return [_compare(record, selected, more, courses, scoped)
