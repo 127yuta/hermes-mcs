@@ -13,6 +13,14 @@ function rxReadPositions(form, values, equal) {
   // An instruction without a resolved target is omitted from the submitted list.
   // Only those sent may be matched to an error by its ordinal.
   const references = [], instructions = grid.collectInstructions(references);
+  // Compare the value named by the response. A comment and a dose can be edited
+  // independently on the same row, but replacing the medicine invalidates both.
+  const sameField = (before, now, [key, part]) => {
+    if ((key === "dosage" || key === "direction") && Object.hasOwn(before[key], part)) {
+      return equal(before[key][part], now[key][part]);
+    }
+    return Object.hasOwn(before, key) ? equal(before[key], now[key]) : equal(before, now);
+  };
   const header = values();
   return fields => {
     const rows = named(), positions = grid.prepPositions(), current = values(), result = [];
@@ -27,9 +35,11 @@ function rxReadPositions(form, values, equal) {
         const item = sent[Number(index) - 1], at = rows.indexOf(item?.row);
         if (!item || at < 0) continue;
         const {row, rp, drug, directions} = item;
-        if (!equal(drug, rxDrugValues(row))) continue;
-        if (Object.hasOwn(directions, parts[0]) &&
-            (grid.rpOf(row) !== rp || !equal(directions, rp.values()))) continue;
+        const currentDrug = rxDrugValues(row);
+        if (["drug_name", "drug_code", "code_system", "selection_digest"].some(key => drug[key] !== currentDrug[key])) continue;
+        if (Object.hasOwn(directions, parts[0])) {
+          if (grid.rpOf(row) !== rp || !sameField(directions, rp.values(), parts)) continue;
+        } else if (!sameField(drug, currentDrug, parts)) continue;
         result.push(["lines", at + 1, ...parts].join("."));
       } else if (kind === "mixes" || kind === "prep_groups") {
         const item = prep.get(kind + "." + (index || 1)), key = positions.get(item?.item);

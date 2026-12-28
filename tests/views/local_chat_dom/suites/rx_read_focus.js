@@ -98,19 +98,24 @@ async function checkManualDrugFields() {
   }
 }
 
+async function rejectedAmount(h) {
+  const form = h.run("rxForm")(1, rxPreviousRecord(singleRead().record), () => {});
+  await settle();
+  const grid = form.grid, row = grid.rows()[0], amount = row.inputs.amount;
+  h.type(form, "3.", amount);
+  h.writes["pharmacy/prescription.preview"] = () => ({ok: false, status: 400,
+    data: {error: "invalid_fields", fields: ["lines.1.dosage.amount"]}});
+  await submit(form);
+  assert.equal(amount.getAttribute("aria-invalid"), "true");
+  assert.deepEqual(headCounts(grid), [1]);
+  return {form, grid, row, amount, summary: form.querySelector(".form-problems")};
+}
+
 async function checkCorrectionServerCount() {
   const h = rxWorkspaceHarness();
   try {
-    const form = h.run("rxForm")(1, rxPreviousRecord(singleRead().record), () => {});
-    await settle();
-    const grid = form.grid, amount = grid.rows()[0].inputs.amount;
+    const {form, grid, amount} = await rejectedAmount(h);
     const institution = form.querySelector('[name="institution"]');
-    h.type(form, "3.", amount);
-    h.writes["pharmacy/prescription.preview"] = () => ({ok: false, status: 400,
-      data: {error: "invalid_fields", fields: ["lines.1.dosage.amount"]}});
-    await submit(form);
-    assert.equal(amount.getAttribute("aria-invalid"), "true");
-    assert.deepEqual(headCounts(grid), [1]);
     institution.focus();
     // Do not recreate the marked field or start a comparison while the IME is active.
     const before = amount.getAttribute("aria-describedby"), attempts = h.posts.length;
@@ -141,6 +146,73 @@ async function checkCorrectionServerCount() {
   } finally {h.restore();}
 }
 
+async function checkCorrectionComment() {
+  const h = rxWorkspaceHarness();
+  try {
+    const {form, grid, row, amount, summary} = await rejectedAmount(h);
+    const comment = row.more.comment;
+    const flagged = () => {
+      assert.deepEqual(headCounts(grid), [1]);
+      assert.equal(amount.getAttribute("aria-invalid"), "true");
+      assert.match(content(summary), /1か所.*小数5桁/s);
+      assert.equal(summary.hidden, false);
+    };
+    row.openMore();
+    comment.focus();
+    h.type(form, "合成コメント", comment);
+    flagged();
+    const calls = h.posts.length;
+    h.flush();
+    await settle();
+    assert.equal(h.posts.length, calls + 1);
+    flagged();
+    focused(comment);
+    summary.querySelector("button").click();
+    focused(amount);
+    h.type(form, "0.5", row.more.single);
+    assert.equal(amount.getAttribute("aria-invalid"), "true", "a different dosage field is independent");
+    h.type(form, "別の合成薬", row.inputs.drug_name);
+    assert.equal(amount.getAttribute("aria-invalid"), null, "another product must not inherit that error");
+    assert.doesNotMatch(content(summary), /小数5桁/);
+    assert.equal(h.updated().length + h.reviews.length, 0);
+  } finally {h.restore();}
+}
+
+async function checkCorrectionRemainingDays() {
+  const h = rxWorkspaceHarness();
+  try {
+    const {form, grid, amount, summary} = await rejectedAmount(h);
+    const days = grid.rps()[0].inputs.days;
+    const calls = h.posts.length;
+    h.type(form, "", days);
+    await submit(form);
+    assert.equal(h.posts.length, calls, "missing days prevent a new comparison");
+    assert.equal(summary.querySelectorAll("button").length, 2);
+    amount.focus();
+    h.type(form, "3.1", amount);
+    assert.deepEqual(headCounts(grid), [1]);
+    assert.equal(amount.getAttribute("aria-invalid"), null);
+    assert.equal(days.getAttribute("aria-invalid"), "true");
+    assert.ok(days.getAttribute("aria-describedby"));
+    assert.equal(summary.hidden, false);
+    assert.match(content(summary), /1か所.*日数を入力/s);
+    assert.doesNotMatch(content(summary), /小数5桁/);
+    focused(amount);
+    summary.querySelector("button").click();
+    focused(days);
+    h.type(form, "7", days);
+    assert.equal(days.getAttribute("aria-invalid"), null);
+    assert.equal(summary.hidden, true);
+    assert.deepEqual(headCounts(grid), [0]);
+    assert.equal(h.updated().length + h.reviews.length, 0);
+    delete h.writes["pharmacy/prescription.preview"];
+    h.review(() => false);
+    await submit(form);
+    assert.equal(h.reviews.length, 1);
+    assert.equal(h.updated().length, 0);
+  } finally {h.restore();}
+}
+
 async function checkCorrectionRevalidation() {
   const h = rxWorkspaceHarness();
   try {
@@ -156,6 +228,14 @@ async function checkCorrectionRevalidation() {
     assert.equal(amount.getAttribute("aria-invalid"), null, "no unsolicited marks before submitting a correction");
     await submit(form);
     assert.deepEqual(headCounts(grid), [0, 0, 0, 1, 0]);
+    amount.focus();
+    h.type(form, "4", amount);
+    assert.equal(amount.getAttribute("aria-invalid"), null, "the old value is no longer the target");
+    assert.deepEqual(headCounts(grid), [0, 0, 0, 0, 0]);
+    h.flush();
+    await settle();
+    assert.equal(amount.getAttribute("aria-invalid"), "true", "a fresh rejection after submission must be shown");
+    focused(amount);
     grid.moveRow(row, null);
     assert.deepEqual(headCounts(grid), [0, 0, 0, 0, 1]);
     assert.equal(grid.rows()[8].inputs.amount.getAttribute("aria-invalid"), null);
@@ -661,7 +741,7 @@ async function checkReadFocusSharedNotes() {
 }
 
 module.exports = [checkManualDrugFields, checkCorrectionServerCount, checkCorrectionRevalidation,
-  checkReadAdvisoryInstruction, checkCopiedInstructionCount,
+  checkCorrectionComment, checkCorrectionRemainingDays, checkReadAdvisoryInstruction, checkCopiedInstructionCount,
   checkReadMovedDirections, checkEditedHeadCounts, checkReadFocusCounts, checkReadRechecks, checkReadMissingPotency,
   checkReadEnteredPotency, checkReadCarriedInstructions, checkReadClearedPotency, checkReadFocusFirstTap, checkReadFocusReorder,
   checkReadFocusServer, checkReadFocusComparison, checkReadFocusDelayedResponse,

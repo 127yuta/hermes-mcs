@@ -818,24 +818,24 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   // Server fields name the submitted rows. Keep that mapping for corrections as well as scans.
   const capturePositions = () => rxReadPositions(form, () => formValues(form, RX_FORM), rxEqual);
-  let applicable = null;
+  // Once a check has shown errors, a fresh response can mark the corrected value again.
+  // This outlives the old response, whose targets stop applying as they are edited.
+  let applicable = null, correcting = false;
   const refreshProblems = (jump = false, checked = null) => {
     const fields = applicable?.();
     // A locally blocked retry still needs any unrelated server errors.
     const issues = checked && !fields?.length ? checked : rxProblems(form, fields);
     grid.refreshHeads(issues);
     if (readFocus) return readFocus.refresh(issues, jump);
-    if (applicable && !fields.length) {
-      applicable = null;
-      problems.clear();
-    }
-    if (jump || applicable) return showProblems(issues, jump);
+    if (applicable && !fields.length) applicable = null;
+    if (jump && issues.length) correcting = true;
+    if (correcting) return showProblems(issues, jump);
   };
   const receiveIssues = (positions, fields, jump = false) => {
     // Background comparisons must not mark an ordinary form before the first submission.
-    if (!jump && !applicable && (!readFocus || !fields?.length)) return false;
+    if (!jump && !readFocus && !correcting) return false;
+    if (!jump && !applicable && !fields?.length) return false;
     applicable = positions && fields?.length ? () => positions(fields) : null;
-    if (!readFocus && !applicable) problems.clear();
     return refreshProblems(jump);
   };
   if (read) {
@@ -2079,6 +2079,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     counter?.stop();
     receipt?.remove();
     defaults?.remove();
+    correcting = false;
     grid.saved(current);
     grid.loadInstructions?.(current.instructions, {mode: "edit"});
     rowDraft?.reset();
