@@ -242,12 +242,16 @@ def preflight(root, before, cfg):
     root = Path(root)
     validate_change(root, before, cfg)
     login = cfg.get("mcs_login_id")
-    if not isinstance(login, str) or not login.strip() or tenant_record.read(root / NAME):
+    if not isinstance(login, str) or not login.strip():
         return
     record = tenant_record.read(root / PENDING)
+    if record is None and tenant_record.read(root / NAME):
+        return
     try:
         # A previous interrupted registration is the only case in which either file may have a mark.
         with registration_lock(root):
+            if record is not None:
+                pending_registration(root, record)
             registration_sources(root, record or {"account_id": configured_account(cfg), "tenant_id": None})
     except TenantError:
         raise
@@ -267,7 +271,10 @@ def verify_enrollment(path, db, kind, record):
     _check_old(db, kind, record, require_profile=_populated_file(root / "data/homecare.db"))
 
 
-def finish_registration(root):
+def finish_registration(root, record):
+    """Remove only this intent, with both the device slot and final registration in place."""
+    if pending_registration(root, record) != (True, True):
+        raise TenantError(INVALID)
     try:
         (root / PENDING).unlink()
         safe_io.fsync_dir(root)
@@ -298,19 +305,39 @@ def verify_database(root, db, kind):
     raise TenantError(_WRONG_DATA)
 
 
+def pending_registration(root, pending) -> tuple[bool, bool]:
+    """Return whether the device slot and final record exist for this exact pending registration."""
+    if pending is None or tenant_record.read(root / PENDING) != pending:
+        raise TenantError(_WRONG_DATA)
+    installed = tenant_record.read(root / NAME)
+    if installed is not None and installed != pending:
+        raise TenantError(INVALID)
+    directory = tenant_record.device_directory(root)
+    if directory is not None and installed is None:
+        # Check ownership and mode before interpreting an absent installation
+        # as unfinished. A dangling link still requires strict verification.
+        try:
+            slot = tenant_record._device_slot(directory)
+            if slot is None:
+                return False, False
+            slot.lstat()
+        except FileNotFoundError:
+            return False, False
+        except OSError:
+            raise TenantError(INVALID) from None
+    tenant_record.check_device(root, pending)
+    return True, installed is not None
+
+
 def verify_pending_database(root, path, db, kind, pending):
     """Recheck a resumed legacy backup only while completing this exact initial enrollment."""
-    if (path != (root / "data" / (kind + ".db")).resolve() or os.path.lexists(root / NAME)
-            or tenant_record.read(root / PENDING) != pending):
+    if path != (root / "data" / (kind + ".db")).resolve():
         raise TenantError(_WRONG_DATA)
-    # A crash can precede slot creation. In that case neither database
-    # may have been marked and no other installation may occupy the slot.
-    try:
-        tenant_record.check_device(root, pending)
-    except TenantError:
-        tenant_record.check_device(root, None)
-        if tenant_database.read(db, kind) is not None:
-            raise TenantError(_WRONG_DATA)
+    reserved, installed = pending_registration(root, pending)
+    # No marks can precede the slot. Every mark must precede the final registration.
+    if ((not reserved and tenant_database.read(db, kind) is not None)
+            or (installed and tenant_database.read(db, kind) != pending["tenant_id"])):
+        raise TenantError(_WRONG_DATA)
     _check_old(db, kind, pending, require_profile=_populated_file(root / "data/homecare.db"))
 
 

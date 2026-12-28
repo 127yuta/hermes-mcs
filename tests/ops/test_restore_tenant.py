@@ -12,6 +12,7 @@ import mcs_tenant
 import tenant_enrollment
 import mcs_update
 import mcs_util
+import safe_io
 import tenant_database
 import tenant_record
 import update_homecare
@@ -52,7 +53,7 @@ def test_an_unbound_cli_respects_the_destination_record(restored, installation, 
     held(destination)
 
 
-@pytest.mark.parametrize("point", ["slot", "ledger", "record"])
+@pytest.mark.parametrize("point", ["slot", "directory", "ledger", "record", "installed"])
 def test_interrupted_enrollment_on_an_adopted_backup_only_unblocks_enrollment(
         restored, tmp_path, monkeypatch, point):
     import notify_spool
@@ -67,20 +68,30 @@ def test_interrupted_enrollment_on_an_adopted_backup_only_unblocks_enrollment(
         db.execute("INSERT INTO artifacts(kind,content,created_at) VALUES('self_profile_v1',?,1)",
                    (json.dumps({"sender_id": 4932, "sender_id_source": "users/self"}),))
     check, save = tenant_record.check_device, tenant_record.save
+    slot = tmp_path / "slot" / "installation"
+    publish = safe_io.publish_new_bytes
 
     def interrupt_slot(directory, record, *, reserve=False):
         if reserve:
             raise OSError
         return check(directory, record)
 
+    def interrupt_after_mkdir(path, raw):
+        if path == slot:
+            raise OSError
+        publish(path, raw)
+
     def interrupt_record(path, record, *, new):
+        if path.name != tenant_record.NAME or point == "installed":
+            save(path, record, new=new)
         if path.name == tenant_record.NAME:
             raise OSError
-        save(path, record, new=new)
 
     with monkeypatch.context() as fault:
         if point == "slot":
             fault.setattr(tenant_record, "check_device", interrupt_slot)
+        elif point == "directory":
+            fault.setattr(safe_io, "publish_new_bytes", interrupt_after_mkdir)
         elif point == "ledger":
             fault.setattr(tenant_database, "bind", lambda *_: (_ for _ in ()).throw(sqlite3.OperationalError()))
         else:
@@ -88,19 +99,47 @@ def test_interrupted_enrollment_on_an_adopted_backup_only_unblocks_enrollment(
         with pytest.raises(mcs_tenant.TenantError):
             tenant_enrollment.enroll(root, cfg)
     pending = tenant_record.read(root / tenant_record.PENDING)
-    assert pending and not (root / tenant_record.NAME).exists()
+    assert pending
+    assert tenant_record.read(root / tenant_record.NAME) == (pending if point == "installed" else None)
     held(restored)
     assert writer_lock.writer_blocked(root=root)
     with pytest.raises(mcs_tenant.TenantError):
         tenant_enrollment.enroll(root, {**cfg, "mcs_login_id": "some-other-login"})
-    (restored / mcs_restore.BLOCKED).touch()
-    with pytest.raises(mcs_tenant.TenantError):
-        mcs_tenant.preflight(root, cfg, cfg)
-    (restored / mcs_restore.BLOCKED).unlink()
+    if point == "directory":
+        assert slot.parent.is_dir() and not slot.exists()
+        with pytest.raises(mcs_tenant.TenantError):
+            tenant_record.check_device(root, None)
+        slot.parent.chmod(0o755)
+        with pytest.raises(mcs_tenant.TenantError):
+            mcs_tenant.preflight(root, cfg, cfg)
+        slot.parent.chmod(0o700)
+        slot.symlink_to(tmp_path / "missing-device")
+        with pytest.raises(mcs_tenant.TenantError):
+            mcs_tenant.preflight(root, cfg, cfg)
+        assert slot.is_symlink()
+        slot.unlink()
+        held(restored)
+    if point == "installed":
+        with closing(sqlite3.connect(restored / "ledger.db")) as db:
+            with db:
+                db.execute("DELETE FROM artifacts WHERE kind='tenant_binding_v1'")
+            with pytest.raises(mcs_tenant.TenantError):
+                tenant_enrollment.enroll(root, cfg)
+            assert tenant_record.read(root / tenant_record.PENDING) == pending
+            with db:
+                tenant_database.bind(db, "ledger", pending["tenant_id"])
+    for marker in (mcs_restore.BLOCKED, writer_lock.UPDATE_MARKER_NAME):
+        (restored / marker).touch()
+        with pytest.raises(mcs_tenant.TenantError):
+            mcs_tenant.preflight(root, cfg, cfg)
+        with pytest.raises(mcs_tenant.TenantError):
+            tenant_enrollment.enroll(root, cfg)
+        assert tenant_record.read(root / tenant_record.PENDING) == pending
+        (restored / marker).unlink()
     mcs_tenant.preflight(root, cfg, cfg)
     held(restored)
     tenant_enrollment.enroll(root, cfg)
-    assert mcs_tenant.tenant_id(root) == pending["tenant_id"]
+    assert mcs_tenant.tenant_id(root) == pending["tenant_id"] == slot.read_text()
     assert mcs_restore.writers_resumed(str(restored))
     assert not writer_lock.writer_blocked(root=root)
     assert notify_spool.restore_pending(str(restored)) is not None

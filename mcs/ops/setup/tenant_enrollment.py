@@ -34,14 +34,12 @@ def enroll(root, cfg):
     root = Path(root)
     existing = tenant_record.read(root / NAME)
     pending = tenant_record.read(root / PENDING)
-    if existing:
+    if existing and pending is None:
         tenant_record.check_device(root, existing)
         mcs_tenant.validate_registration(existing, cfg)
-        if pending is not None:
-            if pending != existing:
-                raise TenantError(INVALID)
-            mcs_tenant.finish_registration(root)
         return
+    if existing and existing != pending:
+        raise TenantError(INVALID)
     if not pending:
         tenant_record.check_device(root, None)
         ident = secrets.token_hex(16)
@@ -50,13 +48,14 @@ def enroll(root, cfg):
     mcs_tenant.validate_registration(pending, cfg)
     try:
         with mcs_tenant.registration_lock(root), ExitStack() as stack:
-            sources = mcs_tenant.registration_sources(root, pending)
-            if not os.path.lexists(root / PENDING):
-                tenant_record.save(root / PENDING, pending, new=True)
-            tenant_record.check_device(root, pending, reserve=True)
-            _bind_existing(root, pending, sources, stack)
-            tenant_record.save(root / NAME, pending, new=True)
-            mcs_tenant.finish_registration(root)
+            if not existing:
+                sources = mcs_tenant.registration_sources(root, pending)
+                if not os.path.lexists(root / PENDING):
+                    tenant_record.save(root / PENDING, pending, new=True)
+                tenant_record.check_device(root, pending, reserve=True)
+                _bind_existing(root, pending, sources, stack)
+                tenant_record.save(root / NAME, pending, new=True)
+            mcs_tenant.finish_registration(root, pending)
     except TenantError:
         raise
     except (OSError, sqlite3.Error, ValueError, RuntimeError) as error:
