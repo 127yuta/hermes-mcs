@@ -57,7 +57,10 @@ def _row_context(row):
     return {"visit_id": None}
 
 
-def discard_tx(db, *, reason, patient_id=None, visit_id=None, meeting_id=None, actor=None, registry=None, now=None):
+def discard_tx(
+    db, *, reason, patient_id=None, visit_id=None, meeting_id=None, actor=None, registry=None, now=None,
+    allow_inactive_actor=False,
+):
     """Mark the patient's, visit's, or meeting's segments deleted inside the caller's transaction; the ids to purge.
 
     A person's action (``actor``) is audited as theirs; the keeping period is audited as the retention job."""
@@ -90,19 +93,23 @@ def discard_tx(db, *, reason, patient_id=None, visit_id=None, meeting_id=None, a
             diarization.discard_diarization_tx(
                 db, reason=reason, audio_id=row["audio_id"],
                 actor=actor, registry=registry, now=now,
+                allow_inactive_actor=allow_inactive_actor,
             )
             curation.purge_expired_roles_tx(
                 db, reason=reason, audio_id=row["audio_id"],
                 actor=actor, registry=registry, now=now,
+                allow_inactive_actor=allow_inactive_actor,
             )
     else:
         diarization.discard_diarization_tx(
             db, reason=reason, patient_id=patient_id, visit_id=visit_id,
             actor=actor, registry=registry, now=now,
+            allow_inactive_actor=allow_inactive_actor,
         )
         curation.purge_expired_roles_tx(
             db, reason=reason, patient_id=patient_id, visit_id=visit_id,
             actor=actor, registry=registry, now=now,
+            allow_inactive_actor=allow_inactive_actor,
         )
     return [row["audio_id"] for row in rows]
 
@@ -243,12 +250,12 @@ def after_rollback(db, newer, *, staged=False):
     with transaction(db):
         patients, refused = consent.carry_withdrawals(db, newer)
         for patient_id, actor in patients:
-            discard_tx(db, reason="revoked", patient_id=patient_id, actor=actor)
+            discard_tx(db, reason="revoked", patient_id=patient_id, actor=actor, allow_inactive_actor=True)
         for visit_id, actor in refused:
-            discard_tx(db, reason="refused", visit_id=visit_id, actor=actor)
+            discard_tx(db, reason="refused", visit_id=visit_id, actor=actor, allow_inactive_actor=True)
         meeting_refused = consent.carry_meeting_refusals(db, newer)
         for meeting_id, actor in meeting_refused:
-            discard_tx(db, reason="refused", meeting_id=meeting_id, actor=actor)
+            discard_tx(db, reason="refused", meeting_id=meeting_id, actor=actor, allow_inactive_actor=True)
         diar_patients = diarization.carry_withdrawals(db, newer)
         for patient_id, actor in diar_patients:
             diarization.discard_diarization_tx(

@@ -313,7 +313,8 @@ def test_gc_dry_run_protects_referenced_rollback_reserved_and_approved_generatio
         approval="manual",
     )
     approval.accept_v2_approval(
-        root, rep, confirm_human=True, reason="承認", criteria_path=criteria, activate=True, now=1001
+        root, rep, confirm_human=True, reason="承認", criteria_path=criteria, activate=True, now=1001,
+        macos_version="15.0", arch="arm64",
     )
 
     gens = root / staging.GENERATIONS_DIR_REL

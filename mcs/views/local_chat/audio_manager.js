@@ -58,6 +58,15 @@ function audioManagerStageOf(rec, progress = null) {
 }
 
 function audioManagerSpeakerInput(seg) {
+  const effectiveSpans = Array.isArray(seg?.effective_speakers) && seg.effective_speakers.length
+    ? seg.effective_speakers
+    : null;
+  if (effectiveSpans) {
+    const visible = effectiveSpans.filter(sp =>
+      sp && (sp.source !== "unassigned" || Boolean(sp.speaker_label) || (sp.role && sp.role !== "unknown"))
+    );
+    if (visible.length) return visible;
+  }
   const eff = seg?.effective_speaker || null;
   const rawSpans = Array.isArray(seg?.speaker_spans) && seg.speaker_spans.length
     ? seg.speaker_spans
@@ -696,8 +705,12 @@ function buildAudioManagerPanel(options = {}) {
       li.append(timeWrap);
       const speakerInput = audioManagerSpeakerInput(seg);
       if (typeof audioSpeakerBadge === "function" && speakerInput) {
+        const speakerList = Array.isArray(speakerInput) ? speakerInput : [speakerInput];
+        const hasHumanOverride = speakerList.some(sp =>
+          sp?.source === "segment_override" && sp.role && sp.role !== "unknown" && sp.role !== "cleared"
+        );
         const badge = audioSpeakerBadge(speakerInput, {
-          diarizationState: rec.diarization_state || "ready",
+          diarizationState: hasHumanOverride ? "ready" : (rec.diarization_state || "ready"),
           hasGap: Boolean(progress.has_gap || rec.has_gap),
           host: li,
         });
@@ -726,17 +739,15 @@ function buildAudioManagerPanel(options = {}) {
     async function loadMoreSegments() {
       if (nextAfter == null || !isAlive()) return false;
       try {
-        const page = await callApi("hc/transcript-segments", {
-          patient: rec.patient_id,
-          ...targetParam,
+        const page = await callApi("hc/audio-recording", {
           audio: rec.audio_id,
-          version: transcriptVersion ?? 1,
-          after: nextAfter,
+          cursor: nextAfter,
         });
         if (!isAlive() || selectedAudioId !== rec.audio_id) return false;
-        const items = Array.isArray(page?.items) ? page.items : [];
+        const pageTranscript = page?.transcript || {};
+        const items = Array.isArray(pageTranscript.items) ? pageTranscript.items : [];
         loadedSegments.push(...items);
-        nextAfter = page?.next ?? null;
+        nextAfter = pageTranscript.next_cursor ?? null;
         for (const seg of items) segListEl.append(buildSegmentRow(seg));
         renderMoreSegmentsButton();
         return items.length > 0;

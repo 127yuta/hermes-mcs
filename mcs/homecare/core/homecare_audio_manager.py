@@ -801,51 +801,6 @@ def _page_corrections(db, audio_id: int, transcript_version: int, seg_ns: list[i
     return by_seg
 
 
-def _page_speaker_roles(db, audio_id: int, transcript_version: int) -> dict[str, dict]:
-    if not _has_table(db, "visit_transcript_speaker_roles"):
-        return {}
-    latest: dict[str, dict] = {}
-    for row in db.execute(
-        "SELECT speaker_label,role,display_name,version FROM visit_transcript_speaker_roles "
-        "WHERE audio_id=? AND transcript_version=? ORDER BY version ASC",
-        (audio_id, transcript_version),
-    ):
-        if row["role"] == "cleared":
-            latest.pop(row["speaker_label"], None)
-        else:
-            latest[row["speaker_label"]] = {
-                "speaker_label": row["speaker_label"],
-                "role": row["role"],
-                "display_name": row["display_name"],
-            }
-    return latest
-
-
-def _page_segment_overrides(db, audio_id: int, transcript_version: int, seg_ns: list[int]) -> dict[int, dict]:
-    if not seg_ns or not _has_table(db, "visit_transcript_segment_speakers"):
-        return {}
-    marks, params = in_values(seg_ns)
-    latest: dict[int, dict] = {}
-    for row in db.execute(
-        "SELECT segment_n,speaker_label,role,display_name,subject_role,certainty,version "
-        "FROM visit_transcript_segment_speakers "
-        f"WHERE audio_id=? AND transcript_version=? AND segment_n IN ({marks}) "
-        "ORDER BY segment_n ASC, version ASC",
-        (audio_id, transcript_version, *params),
-    ):
-        if row["role"] == "cleared":
-            latest.pop(row["segment_n"], None)
-        else:
-            latest[row["segment_n"]] = {
-                "speaker_label": row["speaker_label"],
-                "role": row["role"],
-                "display_name": row["display_name"],
-                "subject_role": row["subject_role"],
-                "certainty": row["certainty"],
-            }
-    return latest
-
-
 def _detail_marks(db, row, *, audio_state: str, signed_in: bool, is_restored: bool, now: float) -> list[dict]:
     if not signed_in or is_restored or audio_state == "deleted" or not _has_table(db, "visit_audio_marks"):
         return []
@@ -878,6 +833,8 @@ def _detail_transcript(
     cursor: int,
     limit: int,
     now: float,
+    actor_context=None,
+    allowed=None,
 ) -> dict:
     t_state = item["transcript_state"]
     t_version = item["transcript_version"]
@@ -939,12 +896,11 @@ def _detail_transcript(
     seg_ns = [seg["n"] for seg in page]
 
     corrections_by_seg = _page_corrections(db, row["audio_id"], t_version, seg_ns)
-    roles_by_label = {}
-    overrides_by_seg = {}
     diar_visible = False
     diar_state = item["diarization_state"]
     diar_reason = None
     spans_by_seg: dict[int, list[dict]] = {}
+    effective_by_seg: dict[int, dict] = {}
 
     if row["visit_id"] is not None:
         vis = diarization.visible_spans(db, row["audio_id"], t_version, segment_ns=seg_ns, now=now)
@@ -954,8 +910,25 @@ def _detail_transcript(
         if diar_visible:
             for span in vis["spans"]:
                 spans_by_seg.setdefault(span["segment_n"], []).append(span)
-            roles_by_label = _page_speaker_roles(db, row["audio_id"], t_version)
-            overrides_by_seg = _page_segment_overrides(db, row["audio_id"], t_version, seg_ns)
+        if seg_ns and actor_context is not None:
+            try:
+                eff_res = curation.effective_speakers_for_segments(
+                    db,
+                    patient_id=row["patient_id"],
+                    visit_id=row["visit_id"],
+                    audio_id=row["audio_id"],
+                    transcript_version=t_version,
+                    segment_ns=seg_ns,
+                    actor_context=actor_context,
+                    allowed=allowed,
+                    now=now,
+                )
+            except (ValueError, LookupError):
+                eff_res = None
+            if eff_res is not None:
+                diar_visible = bool(eff_res["diarization_visible"])
+                diar_state = eff_res["diarization_state"]
+                effective_by_seg = {entry["segment_n"]: entry for entry in eff_res["segments"]}
     else:
         if is_restored:
             diar_state = "hidden"
@@ -975,24 +948,31 @@ def _detail_transcript(
             active_correct, active_inaudible, active_needs_check = [], [], []
             confirmed_text = raw_text
 
-        seg_spans = spans_by_seg.get(seg_n, [])
+        eff_entry = effective_by_seg.get(seg_n)
+        eff_spans = list(eff_entry["spans"]) if eff_entry is not None else []
+        seg_spans = list(eff_entry["machine_spans"]) if eff_entry is not None else spans_by_seg.get(seg_n, [])
         effective_speaker = None
-        if diar_visible:
-            override = overrides_by_seg.get(seg_n)
-            if override is not None:
-                effective_speaker = {**override, "source": "segment_override"}
-            elif seg_spans:
-                first_label = seg_spans[0]["speaker_label"]
-                role_info = roles_by_label.get(first_label)
-                if role_info is not None:
-                    effective_speaker = {**role_info, "source": "speaker_role"}
-                else:
-                    effective_speaker = {
-                        "speaker_label": first_label,
-                        "role": "unknown",
-                        "display_name": "",
-                        "source": "diarization",
-                    }
+        if eff_spans:
+            if len(eff_spans) == 1 and eff_spans[0].get("source") in ("segment_override", "speaker_role", "machine"):
+                sp0 = eff_spans[0]
+                effective_speaker = {
+                    "speaker_label": sp0["speaker_label"],
+                    "role": sp0["role"],
+                    "display_name": sp0["display_name"],
+                    "subject_role": sp0["subject_role"],
+                    "certainty": sp0["certainty"],
+                    "source": sp0["source"],
+                    "char_start": sp0["char_start"],
+                    "char_end": sp0["char_end"],
+                }
+        elif diar_visible and seg_spans:
+            first_label = seg_spans[0]["speaker_label"]
+            effective_speaker = {
+                "speaker_label": first_label,
+                "role": "unknown",
+                "display_name": "",
+                "source": "diarization",
+            }
 
         enriched.append({
             "n": seg_n,
@@ -1006,6 +986,7 @@ def _detail_transcript(
             "inaudible_spans": active_inaudible,
             "needs_check_spans": active_needs_check,
             "speaker_spans": seg_spans,
+            "effective_speakers": eff_spans,
             "effective_speaker": effective_speaker,
         })
 
@@ -1217,6 +1198,8 @@ def get_recording_detail(
         cursor=after,
         limit=limit,
         now=now_ts,
+        actor_context=actor_context,
+        allowed=allowed,
     )
     marks = _detail_marks(db, row, audio_state=audio_state, signed_in=signed_in, is_restored=is_restored, now=now_ts)
     review = lookups["reviews"].get(audio_id) if signed_in else None

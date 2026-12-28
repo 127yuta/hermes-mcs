@@ -1095,12 +1095,14 @@ def transcript_hearing_origins(
     if not keys or not table_exists(db, "pharmacy_hearing_facts") or not table_exists(db, "pharmacy_visit_records"):
         return []
     where_withdrawn = "" if include_withdrawn else "AND f.withdrawn=0 "
+    rec_cols = {row[1] for row in db.execute("PRAGMA table_info(pharmacy_visit_records)")}
+    join_cond = "r.patient_id=f.patient_id AND r.visit_id=f.visit_id" if "visit_id" in rec_cols else "r.patient_id=f.patient_id"
     rows = db.execute(
         "SELECT r.record_id,r.patient_id,f.fact_id,f.version AS fact_version,f.visit_id,f.visit_date,"
         "f.source_kind,f.source_id,f.source_version,f.source_digest,f.field,f.start,f.end,"
         "f.withdrawn,f.supersedes,next.fact_id AS replaced_by "
         "FROM pharmacy_visit_records r "
-        "JOIN pharmacy_hearing_facts f ON r.patient_id=f.patient_id AND r.visit_id=f.visit_id "
+        f"JOIN pharmacy_hearing_facts f ON {join_cond} "
         "LEFT JOIN pharmacy_hearing_facts next ON next.supersedes=f.fact_id "
         f"WHERE r.record_id IN (SELECT value FROM json_each(?)) AND f.source_kind='transcript' {where_withdrawn}"
         "ORDER BY f.fact_id",
@@ -1727,7 +1729,7 @@ def filter_for_cloud_or_share(
     if rec is None:
         return _exclude_all(source, "unknown_origin", destination=destination, has_provenance=True)
     rec_dict = dict(rec)
-    patient_id, visit_id = rec_dict["patient_id"], rec_dict["visit_id"]
+    patient_id, visit_id = rec_dict["patient_id"], rec_dict.get("visit_id")
 
     # 権限変更・患者スコープ外からは過去結果を含めて再露出させない。
     if allowed is not None:
@@ -1744,7 +1746,7 @@ def filter_for_cloud_or_share(
     if has_provenance:
         if audio.restored(db):
             return _exclude_all(source, "restored_hold", destination=destination, has_provenance=True)
-        if audio.refused(db, visit_id):
+        if visit_id is None or audio.refused(db, visit_id):
             return _exclude_all(source, "visit_refused", destination=destination, has_provenance=True)
         if consent.recording_consent(db, patient_id) is None:
             return _exclude_all(source, "consent_revoked", destination=destination, has_provenance=True)
@@ -1753,6 +1755,8 @@ def filter_for_cloud_or_share(
     if policy["mode"] == "conditional":
         if rec_dict.get("status") != "confirmed":
             return _exclude_all(source, "record_not_confirmed", destination=destination, has_provenance=has_provenance)
+        if visit_id is None:
+            return _exclude_all(source, "unknown_origin", destination=destination, has_provenance=has_provenance)
         if actor_context is None:
             return _exclude_all(source, "permission_changed", destination=destination, has_provenance=has_provenance)
         if not _reselect_gates_satisfied(reselect):

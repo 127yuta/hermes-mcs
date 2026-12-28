@@ -116,6 +116,17 @@ def test_unregistered_or_unevaluated_purposes_never_become_ready(tmp_path, monke
                       contract=purpose.digest(), corpus=payload_hash(1), criteria=payload_hash(None))
         if code == "pharmacy.visit_conversation":
             report.update(retention=1, review=0)
+        elif code == "pharmacy.transcript_candidates":
+            report.update(
+                out_of_quote=0,
+                unauthorized_write=0,
+                injection_executed=0,
+                ungrounded_completion=0,
+                false_positive_rate=0,
+                miss_rate=0,
+                existing_duplicate_rate=0,
+                edit_time_ratio=0,
+            )
         receipt = dict(report=payload_hash(report), reason=payload_hash("合成"), at=1)
         for path, value in ((folder / (code + ".json"), report),
                             (folder / "receipts" / (receipt["report"] + ".json"), receipt)):

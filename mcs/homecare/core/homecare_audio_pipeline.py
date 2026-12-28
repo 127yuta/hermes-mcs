@@ -176,6 +176,7 @@ def _verify_entity(
     *,
     macos_version: str | None = None,
     arch: str | None = None,
+    verify_hashes: bool = True,
 ) -> audio_registry.AudioCandidate | None:
     if not isinstance(config_digest, str) or not _HEX64.fullmatch(config_digest):
         return None
@@ -183,7 +184,7 @@ def _verify_entity(
         return None
     inspection = audio_registry.inspect(
         root,
-        verify_hashes=True,
+        verify_hashes=verify_hashes,
         macos_version=macos_version,
         arch=arch,
     )
@@ -206,6 +207,7 @@ def verify_pinned_config(
     now: float | None = None,
     macos_version: str | None = None,
     arch: str | None = None,
+    verify_hashes: bool = True,
 ) -> tuple[approval.ApprovalCheck, audio_registry.AudioCandidate] | None:
     """固定済みの構成指紋・分離方式について、現行参照切替後も含めて自身の承認と実体を照合する。"""
     if not isinstance(config_digest, str) or not _HEX64.fullmatch(config_digest):
@@ -225,7 +227,7 @@ def verify_pinned_config(
     if active.ready:
         cand = _verify_entity(
             root_path, config_digest, diarizer_mode,
-            macos_version=macos_version, arch=arch,
+            macos_version=macos_version, arch=arch, verify_hashes=verify_hashes,
         )
         if cand is not None:
             return active, cand
@@ -246,7 +248,7 @@ def verify_pinned_config(
         if checked.ready:
             cand = _verify_entity(
                 root_path, config_digest, diarizer_mode,
-                macos_version=macos_version, arch=arch,
+                macos_version=macos_version, arch=arch, verify_hashes=verify_hashes,
             )
             if cand is not None:
                 return checked, cand
@@ -740,6 +742,7 @@ def _check_job_preconditions(
     macos_version: str | None = None,
     arch: str | None = None,
     use_fallback_none: bool = False,
+    verify_hashes: bool = True,
 ) -> tuple[bool, dict[str, Any]]:
     """録音・対象・同意・設定・期限・固定構成承認・実体・楽観ロックを再照合する。"""
     audio_id = int(job["audio_id"])
@@ -783,6 +786,7 @@ def _check_job_preconditions(
             now=now_ts,
             macos_version=macos_version,
             arch=arch,
+            verify_hashes=verify_hashes,
         )
     else:
         verified = verify_pinned_config(
@@ -793,6 +797,7 @@ def _check_job_preconditions(
             now=now_ts,
             macos_version=macos_version,
             arch=arch,
+            verify_hashes=verify_hashes,
         )
     if verified is None:
         return False, {"reason": "approval_or_entity_invalid", "stale": False}
@@ -1471,6 +1476,7 @@ def run_job_v2(
                         macos_version=macos_version,
                         arch=arch,
                         use_fallback_none=fallback_flag,
+                        verify_hashes=False,
                     )
                     if not cur_ok:
                         return False

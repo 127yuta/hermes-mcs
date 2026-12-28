@@ -279,7 +279,7 @@ def _verify_registry_entity_if_present(
     reg_path = root / audio_registry.V2_REGISTRY_REL
     if not reg_path.exists():
         return
-    inspection = audio_registry.inspect(root, macos_version=macos_version, arch=arch)
+    inspection = audio_registry.inspect(root, verify_hashes=False, macos_version=macos_version, arch=arch)
     if inspection.registry_broken:
         raise ValueError("candidate_artifact_mismatch")
     matched = next(

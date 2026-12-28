@@ -258,7 +258,6 @@ const MEETING_PARTICIPANT_ROLES = [
   "訪問看護師",
   "訪問介護・ヘルパー",
   "リハビリ職",
-  "薬剤師",
   "歯科医師・衛生士",
   "管理栄養士",
   "その他",
@@ -303,11 +302,17 @@ function meetingParticipantsEditor(initialText = "", {onChange = null} = {}) {
   }
 
   function addRow(initial = {role: "", name: ""}, {focus = false} = {}) {
+    const baseRoles = MEETING_PARTICIPANT_ROLES.filter(r => r !== "その他");
+    const seenRoles = new Set(baseRoles);
+    const extraRoles = Object.values(hc.meta?.qualifications || {}).filter(
+      label => typeof label === "string" && label.trim() && label !== "事務" && label !== "その他" && !seenRoles.has(label)
+    );
+    const roleOptions = [...baseRoles, ...extraRoles, "その他"];
     const presetRole = initial.role || "";
-    const isPreset = !presetRole || MEETING_PARTICIPANT_ROLES.includes(presetRole);
+    const isPreset = !presetRole || roleOptions.includes(presetRole);
     const roleSelect = pickList([
       ["", "職種を選択"],
-      ...MEETING_PARTICIPANT_ROLES.map(r => [r, r]),
+      ...roleOptions.map(r => [r, r]),
     ]);
     roleSelect.value = isPreset ? presetRole : "その他";
     const customRole = el("input", null, "meeting-participant-role-custom", {
@@ -760,7 +765,6 @@ function meetingRunSummaryCard(patient, meeting, voiceNode, active) {
 
   box.refresh = load;
   box.dispose = stopPoll;
-  load().catch(() => {});
   return box;
 }
 
@@ -934,6 +938,7 @@ function meetingRunButton(patient, meeting, refresh) {
     root.append(head, body, foot);
     openBtn.hidden = true;
     host.prepend(root);
+    summaryCard.refresh().catch(() => {});
     root.scrollIntoView?.({block: "nearest"});
   };
   return openBtn;
