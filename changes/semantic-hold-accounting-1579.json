@@ -3,7 +3,7 @@
   "title": "意味解析の監査待ちやローカル処理への引き継ぎで再試行回数を消費する問題を修正",
   "summary": "意味解析の全対象で監査や引き継ぎによる保留を確認できた場合は、AIを呼び出した後に進捗がなくても、同じ処理世代で初回の保留枠が使えるときは約1分後に再確認します。クラウド処理からの引き継ぎで後続の処理に枠を譲るのは、未送信で処理の進展もないことを確認できた場合に限ります。",
   "upgrade": "追加操作は不要です。",
-  "details": ["長文処理の保留と共通の枠を使い、対象が1件でも進捗のないAI呼び出しを繰り返したときは再試行上限を適用します。"],
+  "details": ["初回の再確認を処理ごとに記録します。対象が1件でも進捗のないAI呼び出しを繰り返したときは再試行上限を適用します。"],
   "meaning_contract": "unchanged",
   "refs": ["mcs/semantic/semantic_drain.py", "mcs/semantic/semantic_drain_accounting.py", "mcs/semantic/semantic_job_processor.py"]
 }

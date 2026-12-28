@@ -314,7 +314,7 @@ def _apply_job_status(ledger, token, limit: int, status: str,
                       parked: bool = False, arrival: bool = False,
                       runtime_off: bool = False, reason_code: str | None = None,
                       congestion: bool = False, unsent_hold: bool = False,
-                      execution: str | None = None) -> bool:
+                      execution: str | None = None, recheck: bool = False) -> bool:
     """Map one finished job's status onto its queue transition and the
     pass counters; True when the pass must stop (no further call fits).
 
@@ -345,7 +345,7 @@ def _apply_job_status(ledger, token, limit: int, status: str,
     if status in ("deferred", "deferred_short", "deferred_backoff", "retry", "failed", "error"):
         counted_payload, unsent_count = semantic_unsent_defers.next_payload(
             token.payload_raw, unsent_hold and status in ("deferred", "deferred_backoff"),
-            execution)
+            execution, recheck=recheck)
         if counted_payload is not None and unsent_count >= semantic_unsent_defers.LIMIT:
             failed = runtime.transition(ledger, token, "failed", reason_code=semantic_unsent_defers.REASON,
                                         payload=counted_payload)

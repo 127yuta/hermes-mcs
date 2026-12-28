@@ -609,16 +609,14 @@ def _settle_deferral(accounting, token, reservation, status, scfg, job_progresse
             and diagnostics.get("not_sent") is None
             and diagnostics.get("code") != "lock_retake_late"
             and not diagnostics.get("jev_wait")):
-        # Allow a gate after a dispatch one short recheck. Keep the first
-        # generation-scoped reservation so a restart cannot renew it.
-        if (reservation is not None and reservation[0] is None
-                and _targets_wait_on_gate(accounting.job, diagnostics)):
-            return status, budget_short
-        # An LLM call ran this pass yet nothing persisted and no unsent/lock/
-        # quota gate explains the deferral (e.g. fact_extract_deadline,
-        # summary_deadline, or a local-judge budget overrun): deferring free
-        # would repeat the exact same LLM call every turn without converging.
-        status = "retry"
+        # Persist the one short recheck with the fenced job transition.
+        # Never retain a long-output reservation for an unrelated gate.
+        if (accounting.job["kind"] == JOB_KIND and _targets_wait_on_gate(accounting.job, diagnostics)
+                and semantic_unsent_defers.recheck_available(
+                    runtime.parse_payload(accounting.job), runtime.execution_generation(scfg))):
+            diagnostics["dispatch_recheck"] = True
+        else:
+            status = "retry"
     if status in ("deferred", "deferred_backoff") \
             and diagnostics.get("not_sent") == "long_output_needs_budget":
         n = reservation[1]['n'] if reservation is not None else 0
@@ -1191,6 +1189,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                                    runtime_off=diagnostics.get("runtime_off") is True,
                                    reason_code=runtime.failure_reason_code(diagnostics["code"]),
                                    congestion=congested,
+                                   recheck=diagnostics.get("dispatch_recheck") is True,
                                    unsent_hold=(job["kind"] == JOB_KIND
                                                 and semantic_unsent_defers.counted(status, diagnostics)),
                                    execution=runtime.execution_generation(scfg)):
