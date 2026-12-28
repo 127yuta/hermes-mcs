@@ -23,7 +23,7 @@ Object.assign(HC_ERRORS, {
   unconfirmed_instruction: "未確認の追加指示があります。処方内容の確認を終えてから工程を進めてください。",
 });
 hc.deniedCodes = [...(hc.deniedCodes || []), "pharmacist_required"];
-function pharmacyFollowup(patientId, current, changed, readPart = api, deferHistory = false) {
+function pharmacyFollowupCards(patientId, current, changed, readPart = api, deferHistory = false) {
   const readRecords = recordId => readPart("hc/pharmacy/visit-records",
     recordId == null ? {patient_id: patientId} : {patient_id: patientId, record_id: recordId});
   const reports = pharmacyReports(patientId, current, readRecords, readPart, () => visitRecords.refresh());
@@ -31,13 +31,22 @@ function pharmacyFollowup(patientId, current, changed, readPart = api, deferHist
     changed?.();
     reports.refresh();
   }, deferHistory);
-  pharmacyRegisterFlow(visitRecords, patientId, current, "records");
-  pharmacyRegisterFlow(reports.node, patientId, current, "reports");
   return [visitRecords, reports.node];
+}
+// The register can open either section on its own. The episode tab shows both in one chart turn.
+function pharmacyFollowup(patientId, current, ...options) {
+  const [records, reports] = pharmacyFollowupCards(patientId, current, ...options);
+  pharmacyRegisterFlow(records, patientId, current, "records");
+  pharmacyRegisterFlow(reports, patientId, current, "reports");
+  return [records, reports];
 }
 const EPISODE_TAB = {
   key: "pharmacy.episode", label: "訪問記録",
-  render: (patientId, current) => el("div", null, "cards hc-episode", pharmacyFollowup(patientId, current)),
+  render(patientId, current) {
+    const episode = el("div", null, "cards hc-episode", pharmacyFollowupCards(patientId, current));
+    pharmacyRegisterFlow(episode, patientId, current, "episode");
+    return episode;
+  },
 };
 hcScreens.register(EPISODE_TAB.key, {
   label: EPISODE_TAB.label, order: 65, navGroup: "care",
@@ -447,7 +456,7 @@ hc.registerModule("pharmacy", {
     return hearingRemovals(form, record, getInput, canEdit);
   },
   recordOutcomes: record => pharmacyInquiries.recordOutcomes(record),
-  openDocuments: patient => setScreen("patients", {patient, tab: "edit", section: "documents"}),
+  openDocuments: patient => pharmacyOpenRegister({patient}, "documents"),
   contactTopicHandoffs({patient, inquiry, guard, place}) {
     const go = section => {
       if (guard()) return setScreen("patients", {patient: patient.patient_id, tab: "edit", section});

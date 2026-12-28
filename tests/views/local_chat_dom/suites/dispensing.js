@@ -745,6 +745,70 @@ async function withDispensingDraft(test) {
   }
 }
 
+async function checkEpisodeNavigation() {
+  const model = vm.runInContext("hc", sandbox), prior = {...model};
+  const saved = {api: sandbox.api, setScreen: sandbox.setScreen, documentOpener: sandbox.documentOpener};
+  const reads = [], calls = [], root = document.createElement("div");
+  document.body.append(root);
+  try {
+    Object.assign(model, {mode: "pharmacy.episode", enabled: true, scope: "all", chartOrigin: null});
+    sandbox.api = async (route, params) => {
+      reads.push([route, params.patient_id]);
+      return {records: [], reports: []};
+    };
+    sandbox.setScreen = (screen, options) => calls.push({screen, ...options});
+    sandbox.documentOpener = () => null;
+    const turn = sandbox.careScopeGuard();
+    const episode = model.modules.pharmacy.patientTab.render(17, turn);
+    root.append(episode);
+    const [first, records, reports] = episode.children;
+    await Promise.all([records.registerReady, reports.registerReady]);
+    assert.deepEqual(reads.sort(), [["hc/pharmacy/reports", 17], ["hc/pharmacy/visit-records", 17]]);
+    assert.match(content(records), /この患者の訪問記録はまだありません/);
+    assert.match(content(reports), /この患者の報告はまだありません/);
+    const menu = active => {
+      assert.equal(episode.querySelectorAll(".pharmacy-flow").length, 1);
+      const nav = episode.firstElementChild;
+      assert.deepEqual(nav.querySelector(".pharmacy-flow-links").children.map(node => node.textContent),
+        ["処方登録", "調剤", "スケジュール", "訪問記録", "報告書"]);
+      assert.deepEqual(nav.querySelectorAll("[aria-current]").map(node => node.textContent), [active]);
+      return nav;
+    };
+    assert.equal(menu("訪問記録"), first);
+    button(first, "報告書").click();
+    assert.equal(calls.pop().section, "reports");
+    sandbox.documentOpener = () => () => {};
+    button(first, "報告書").click();
+    const report = calls.pop();
+    assert.equal(report.section, "records");
+    assert.equal(report.workTarget.forReport, true);
+    const target = {...report.workTarget, visit: 41, created: 125, prescription: 23, order: 9};
+    sandbox.pharmacySelectWork(turn, target);
+    const updated = menu("報告書");
+    button(first, "調剤").click();
+    assert.equal(calls.length, 0, "the previous menu cannot navigate after a new selection");
+    button(updated, "訪問記録").click();
+    const next = calls.pop().workTarget;
+    assert.deepEqual([next.patient, next.visit, next.created, next.prescription, next.order, next.forReport],
+      [17, 41, 125, 23, 9, false]);
+    const visit = {patient_id: 17, visit_id: 41, visit_date: "2026-11-24", start_time: "10:00"};
+    assert.ok(sandbox.pharmacySelectVisit(visit, turn, 126, true, "reports"));
+    button(menu("報告書"), "調剤").click();
+    const order = calls.pop().workTarget;
+    assert.deepEqual([order.patient, order.visit, order.created, order.prescription, order.order],
+      [17, 41, 126, undefined, undefined], "a reused visit number must not carry over an order");
+    assert.equal(episode.children[1], records);
+    assert.equal(episode.children[2], reports);
+    model.scope = "mine";
+    button(menu("報告書"), "調剤").click();
+    assert.equal(calls.length, 0);
+  } finally {
+    root.remove();
+    Object.assign(sandbox, saved);
+    Object.assign(model, prior);
+  }
+}
+
 async function checkPharmacyWorkflow() {
   await withDispensingDraft(async ({model, root, row, posts, reviews}) => {
     const saved = {setScreen: sandbox.setScreen, documentOpener: sandbox.documentOpener};
@@ -1550,7 +1614,7 @@ async function checkChangeImpactDispensingRegression() {
   const {rxWorkspaceHarness} = require("../rx_support");
   const h = rxWorkspaceHarness({pharmacist: true});
   const savedTarget = sandbox.pharmacyDispensingTarget;
-  const savedOpen = sandbox.pharmacyOpenRegister;
+  const savedOpen = sandbox.openPatient;
   const opened = [], docs = [];
   const ref = {patient_id: 1, prescription_id: 23, version: 2, issued_on: "2026-11-20", institution: "合成医院"};
   const orderItem = {id: 8, version: 2, kind: "order", saved_version: 1, reasons: ["changed"], step: "set",
@@ -1559,7 +1623,7 @@ async function checkChangeImpactDispensingRegression() {
   document.body.append(panel);
   try {
     sandbox.pharmacyDispensingTarget = target => opened.push(target);
-    sandbox.pharmacyOpenRegister = (target, section) => docs.push([target.patient, section]);
+    sandbox.openPatient = (patient, options) => docs.push([patient, options]);
     h.answers["hc/pharmacy/change-impact"] = params => params.detail ? {
       ...ref, item: orderItem, detail: {
         saved: {...ref, version: 1, name: "合成薬旧"}, current: {...ref, name: "合成薬新"},
@@ -1576,17 +1640,29 @@ async function checkChangeImpactDispensingRegression() {
     assert.equal(opened[0].order, 8);
     assert.equal(opened[0].prescription, 23);
     button(panel, "この患者の文書を探す").onclick();
-    assert.deepEqual(docs, [[1, "documents"]]);
+    const pharmacy = vm.runInContext("hc.modules.pharmacy", sandbox);
+    pharmacy.openDocuments(1);
+    assert.equal(docs.length, 2);
+    for (const [patient, {tab, workTarget}] of docs) {
+      assert.deepEqual([patient, tab, workTarget.patient, workTarget.section], [1, "sheet", 1, "documents"]);
+      assert.equal(workTarget.period, undefined);
+      assert.equal(workTarget.current(), true);
+    }
+    h.model.scope = "mine";
+    h.model.scopeResolved = {patients: [2]};
+    assert.ok(docs.every(([, options]) => !options.workTarget.current()));
+    pharmacy.openDocuments(1);
+    assert.equal(docs.length, 2, "a patient outside the new scope cannot be opened");
     assert.deepEqual(h.posts, []);
   } finally {
     sandbox.pharmacyDispensingTarget = savedTarget;
-    sandbox.pharmacyOpenRegister = savedOpen;
+    sandbox.openPatient = savedOpen;
     panel.remove();
     h.restore();
   }
 }
 
 module.exports = [whenPharmacy(direct(checkDispensingBoard)), whenPharmacy(direct(checkRegistrationLink)),
-  ...[checkPharmacyWorkflow, checkSelectedVisit, checkOtherOrderVisit, checkResumeOrder, checkAuditDraft, checkOrderDraft,
+  ...[checkEpisodeNavigation, checkPharmacyWorkflow, checkSelectedVisit, checkOtherOrderVisit, checkResumeOrder, checkAuditDraft, checkOrderDraft,
     checkSavedOrder, checkOlderDispensingPrescriptions, checkDispensingPageChanges, checkChangeImpactDispensingRegression]
     .map(check => whenPharmacy(collected(check.name, check)))];

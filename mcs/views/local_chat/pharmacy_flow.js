@@ -22,6 +22,11 @@ function pharmacyDispensingTarget(target) {
 
 function pharmacyOpenRegister(target, section, forReport = false) {
   const {patient, prescription} = target;
+  // The all-period document list belongs to the sheet, outside the register and its visit selection.
+  if (section === "documents") {
+    if (!Number.isSafeInteger(patient) || patient < 1 || !scopeAllowsPatient(patient)) return;
+    return openPatient(patient, {tab: "sheet", workTarget: {patient, section, current: careScopeGuard()}});
+  }
   const workTarget = {...target, section, forReport, current: careRangeGuard()};
   if (section === "prescriptions" && prescription) {
     return openRegisterSearchHit({source: "prescriptions", patient_id: patient, prescription_id: prescription},
@@ -32,6 +37,7 @@ function pharmacyOpenRegister(target, section, forReport = false) {
 
 function pharmacyPatientFlow(patient, current, step = "") {
   const target = pharmacyTarget(patient, current);
+  if (step === "episode") step = target.section === "reports" ? "reports" : "records";
   const report = step === "records" && target.section === "records" && target.forReport;
   return pharmacyFlow(report ? "reports" : step, target, current);
 }
@@ -40,9 +46,11 @@ function pharmacyPatientFlow(patient, current, step = "") {
 // Share the selection only for this render of the patient's chart.
 function pharmacyRegisterFlow(card, patient, current, step) {
   const menus = current.pharmacyMenus ??= new Map();
-  menus.set(card, step);
-  const menu = pharmacyPatientFlow(patient, current, step);
-  card.firstElementChild.after(menu);
+  const render = () => pharmacyPatientFlow(patient, current, step);
+  menus.set(card, render);
+  const menu = render();
+  if (step === "episode") card.prepend(menu);
+  else card.firstElementChild.after(menu);
   return menu;
 }
 
@@ -62,12 +70,12 @@ function pharmacySelectWork(current, target) {
     else delete origin.work;
   }
   current.refreshVisitFlows?.();
-  for (const [card, step] of current.pharmacyMenus || []) {
+  for (const [card, render] of current.pharmacyMenus || []) {
     const receipt = card.querySelector(".rx-saved-next");
     if (receipt && receipt.dataset.prescription !== String(target.prescription)) receipt.replaceChildren();
     // Replace the menu where it stands: the QR entry can sit above it.
     const previous = card.querySelector(".pharmacy-flow");
-    (previous || card.firstElementChild).after(pharmacyPatientFlow(target.patient, current, step));
+    (previous || card.firstElementChild).after(render());
     previous?.remove();
   }
 }
