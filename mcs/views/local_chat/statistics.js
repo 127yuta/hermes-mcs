@@ -158,8 +158,12 @@ function overviewCards(data) {
     card("記録と文書（今月）", documents), card("出力とお知らせ", [el("h4", "今月の予定表"), kv(issued),
       el("h4", notices.unavailable ? "現在のお知らせ（取得分のみ）" : "現在のお知らせ"), kv(count), ...contacts]), staffOverview(data.staff_load || {}, data.date),
     collabOverview(data.collaboration),
-    ...(hc.officeWide && hc.resident && hc.meta?.modules?.some(m => m.name === "pharmacy") && rxProfession() && data.date
-      ? [myInterventions(data.date)] : [])];
+    ...(hc.officeWide && hc.resident && data.date
+      ? hc.enabledModules().flatMap(mod => {
+        if (mod.statisticsGuard && !mod.statisticsGuard(data)) return [];
+        const extra = mod.statisticsCard?.(data) ?? mod.statisticsCards?.(data);
+        return Array.isArray(extra) ? extra : extra ? [extra] : [];
+      }) : [])];
 }
 
 function statsLookup(title, sections) {

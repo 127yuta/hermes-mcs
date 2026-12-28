@@ -1,6 +1,6 @@
 "use strict";
 // An authenticated screen belongs to one staff member. Only the server can change that binding.
-let sessionChannel = null, closingSession = false;
+let sessionChannel = null;
 // Where an expired login comes back to after the next sign-in. The position rides in the sign-in page's own
 // fragment (never browser storage, never sent to the server) and keeps only the screen keys of the address:
 // IDs and fixed words, never free text or a name. enroll.html checks them again, opens the address only for the
@@ -418,3 +418,4 @@ function watchSharedPC(sent) {
   document.addEventListener("visibilitychange", () => document.hidden ? hide() : verifySharedScreen());
   if (document.hidden) hide();
 }
+if (typeof state !== "undefined") state.onCheckResidentSession = (...args) => checkResidentSession(...args);

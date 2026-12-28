@@ -410,7 +410,7 @@ PHARMACY_ERRORS = ("prescription_voided", "not_voided", "pharmacist_required", "
                    "office_profile_missing", "report_form_disabled", "report_form_replaced",
                    "scan_unavailable", "scan_image_invalid", "scan_expired", "scan_limit",
                    "scan_timeout", "scan_too_many", "scan_too_large",
-                   "read_rows", "read_registered")
+                   "read_rows", "read_registered", "unconfirmed_instruction")
 
 
 @pytest.mark.parametrize("code", PHARMACY_ERRORS)
@@ -431,11 +431,41 @@ def test_the_pharmacy_error_codes_reach_the_browser_unchanged_from_the_modules_d
     assert homecare_api.error_body(read_refusal.value) == homecare_api.error_body(write_refusal.value) == {"error": code}
 
 
+_PHARMACY_MODULE_REF = re.compile(r"\bhc\.modules\s*(?:\?\.)?\s*pharmacy\b")
+_PHARMACY_LITERAL = re.compile(r"""["'`]pharmacy(?:[./"'`]|$)|\bpharmacy\b""", re.IGNORECASE)
+# Narrow allowlist for legacy/CSS/summary-key compatibility in non-pharmacy*.js files.
+# New core JS files must use hc.registerModule / hc.enabledModules / hc.moduleForKind hooks instead.
+_CORE_PHARMACY_CODE_ALLOWLIST = frozenset({
+    "change_worklist.js",   # pharmacy change worklist screen (hc/pharmacy/change-worklist)
+    "document_paper.js",    # shared paper CSS class default ("pharmacy-document")
+    "homecare_registry.js", # backward-compatible alias showLinkedPharmacyPatient
+    "summary.js",           # MCS summary API section tone key ("pharmacy")
+})
+
+
 def test_core_screen_text_and_names_do_not_name_a_profession():
-    script = "".join((ROOT / "mcs/views/local_chat" / name).read_text(encoding="utf-8")
-                     for name in ("homecare.js", "link_intake.js", "patient_tags.js", "patient_sheet.js", "patient_coverages.js", "patient_register.js", "resident_session.js", "schedule.js", "editor_drafts.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "visit_audio.js", "visit_transcript.js", "series.js", "absences.js", "coordination.js", "relationships.js", "patient_files.js", "patient_workflows.js", "contacts.js", "received_documents.js", "communications.js", "state_actions.js", "month_calendar.js", "visit_companions.js", "patient_visits.js", "visit_run.js", "facility_residents.js", "facility_sheet.js", "facilities.js", "round_planner.js", "office_screens.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "office_calendar.js", "document_adaptations.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js"))
-    strings = re.findall(r'"((?:[^"\\\n]|\\.)*)"', script)
-    assert [text for text in strings if _PROFESSION.search(text)] == []
+    local_chat_dir = ROOT / "mcs/views/local_chat"
+    core_scripts = sorted(p for p in local_chat_dir.glob("*.js") if not p.name.startswith("pharmacy"))
+    assert core_scripts, "expected core local_chat scripts"
+    text_hits = []
+    module_ref_hits = []
+    code_hits = []
+    for path in core_scripts:
+        source = path.read_text(encoding="utf-8")
+        for match in re.finditer(r'"((?:[^"\\\n]|\\.)*)"|\'((?:[^\'\\\n]|\\.)*)\'', source):
+            literal = match.group(1) if match.group(1) is not None else match.group(2)
+            if _PROFESSION.search(literal):
+                line = source.count("\n", 0, match.start()) + 1
+                text_hits.append(f"{path.name}:{line}: {literal}")
+        for line_no, raw in enumerate(source.splitlines(), 1):
+            code = re.sub(r"//.*$", "", raw)
+            if _PHARMACY_MODULE_REF.search(code):
+                module_ref_hits.append(f"{path.name}:{line_no}: {code.strip()}")
+            if path.name not in _CORE_PHARMACY_CODE_ALLOWLIST and _PHARMACY_LITERAL.search(code):
+                code_hits.append(f"{path.name}:{line_no}: {code.strip()}")
+    assert text_hits == [], f"core JS string literals must not name a profession: {text_hits}"
+    assert module_ref_hits == [], f"core JS must not reference hc.modules.pharmacy directly: {module_ref_hits}"
+    assert code_hits == [], f"core JS must not hardcode pharmacy identifiers/strings: {code_hits}"
     assert not _PROFESSION.search(str(homecare_profile_fields.PAGES))
     api = (ROOT / "mcs/homecare/core/homecare_api.py").read_text(encoding="utf-8")
     routes = re.findall(r'(?:op|route) == "([^"]+)"', api)

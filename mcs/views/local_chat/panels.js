@@ -946,3 +946,4 @@ async function showMeds(target, message, request, page = 0, access = null) {
 $("more-patients").onclick = () => loadPatients(true);
 $("patients-toggle").onclick = () => shell.openList(!document.body.classList.contains("list-open"), $("patients-toggle"));
 $("close-list").onclick = () => shell.openList(false);
+state.onStopPatientReads = () => clearPostSearch();

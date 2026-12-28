@@ -4,15 +4,6 @@
 const recordedLabels = {confirmed: "確認済み", assigned: "担当あり", deferred: "まとめへ移動済み", external_done: "MCSの外で対応済み"};
 const roundStates = {confirmed: "confirmed", assigned: "assigned", deferred: "deferred_to_summary", external_done: "external_done"};
 
-// The open-item kinds (followup_items.kind) in one set of words, shared by the inbox, the patient and facility
-// boards and the board marks. It mirrors local_chat_vocabulary.ITEM_KINDS for a server that sends no vocabulary.
-const ITEM_KIND_LABELS = {urgent: "緊急", task: "依頼", mention: "宛先確認", own_unreacted: "自分の投稿の反応",
-  rx_period: "処方期限", signal: "シグナル", notify_review: "通知レベルの見直し", loop: "未完了のやり取り候補"};
-// A kind this version does not know is named generically: its internal name is never shown.
-function itemKindLabel(kind) {
-  return (typeof hc === "undefined" ? null : hc.vocabulary)?.item_kinds?.[kind] || ITEM_KIND_LABELS[kind] || "その他の確認項目";
-}
-
 const recordError = code => requestErrors[code] || "対象と最新の記録を確認してください。";
 
 // Patients are named by name. The room's MCS ID is a supplement only when two patients shown on
@@ -2132,3 +2123,4 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     if (head) focusReturn(head);
   }
 }
+hcScreens.register("today", {label: "今日", order: 20, show: options => showToday(options), available: () => true, listKind: "none"});

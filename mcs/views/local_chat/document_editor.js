@@ -11,27 +11,7 @@
 // inputs[item](entry, value, id, record) may draw an item's own control: it returns {node, input, sync}, where input
 // holds the item's text exactly as the shared control would (documentControlText), node is what is shown, and
 // sync() redraws node after the editor wrote input.value.
-const documentKinds = {};
-// Refusals the editor explains itself. A stale state (version, not editable, not correcting) reads again instead.
-const DOCUMENT_PROBLEMS = {
-  document_incomplete: "未記入の必須項目があります。印の付いた欄に入力してから確定してください。",
-  evidence_corrected: "元の記録が変わりました。「下書きを作り直す」で今の記録から作り直してください。",
-  evidence_missing: "元の記録が見つかりません。「下書きを作り直す」で今の記録から作り直してください。",
-  selection_changed: "書面に載せる内容の選び方が変わりました。「下書きを作り直す」を押してください。",
-  adaptation_changed: "下書きに使った表し方が、今は使われていません。「下書きを作り直す」を押してください。",
-  visit_changed: "対象の訪問の日付か状態が変わりました。訪問を確かめてから「下書きを作り直す」を押してください。",
-  link_changed: "患者の対応付けが変わりました。画面を更新して、対象の患者を確かめてください。",
-  unlinked_recipient: "患者と宛先の関係が変わりました。画面を更新して宛先を確かめてください。",
-  invalid_binding: "下書きの元の記録を確かめられません。「下書きを作り直す」を押してください。",
-  drafter_unavailable: "この文書の種類は今は作り直せません。管理者に確認してください。",
-  generation_running: "下書きを作成中です。しばらくしてから表示を更新してください。",
-  locked_item: "記録から作る欄は直接変えられません。元の記録を直してから下書きを作り直してください。",
-  item_not_allowed: "この宛先に出せない欄が含まれています。画面を更新してください。",
-  invalid_instance: "入力の形が合わない欄があります。画面を更新して入力を確かめてください。",
-  document_too_large: "文書全体が長すぎます。長い欄を短くしてください。",
-  not_qualified: "この欄の保存やこの文書の確定には、必要な資格（確定では担当も）が要ります。資格を持つ職員が操作してください。",
-};
-const documentProblem = error => DOCUMENT_PROBLEMS[error?.code] || error?.message || "保存できませんでした。";
+// documentKinds, DOCUMENT_PROBLEMS and documentProblem live in document_paper.js.
 const EDITABLE_DOCUMENT = ["draft", "correcting"];
 // An item that declares a qualification is written only by staff who hold it. While the staff list is not read the
 // item stays open and the save answers instead.
@@ -401,10 +381,10 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
   if (recovery) nodes.push(recovery.box);
   if (editable && missing.length && (!recovery || missing.length > 1)) nodes.push(missingJump);
   let save = null;
-  const removals = editable && record.kind === "pharmacy.visit_report" && typeof hearingRemovals === "function" &&
-    Object.values(record.evidence || {}).flat().some(([code]) => code === "pharmacy.hearing") ?
-    hearingRemovals(form, record, key => editors.get(key)?.input,
-      () => revisionHere() && !live.saving && !live.operating && !save?.disabled) : null;
+  const removals = editable ? hc.moduleForKind(record.kind)?.editorRemovals?.(
+    form, record, key => editors.get(key)?.input,
+    () => revisionHere() && !live.saving && !live.operating && !save?.disabled
+  ) || null : null;
   if (draft && record.generated) nodes.push(documentReview.draft(record, here, removals));
   nodes.push(jump, layout);
 

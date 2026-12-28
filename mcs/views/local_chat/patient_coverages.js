@@ -78,7 +78,7 @@ function periodForm(patientId, reload, data, type, {row = null, endOnly = false,
     "新しい証に切り替えるときは、前の期間に終了日を入れ、「＋ 保険の期間を登録する」で新しい期間を追加してください。", "hc-quiet"));
   form.append(issues.summary, box);
   const reset = guardForm(form, title);
-  bindEditorDraft(form, ["patientPeriod", patientId, person?.version, type === COVERAGE_PERIOD ? "core" : "pharmacy",
+  bindEditorDraft(form, ["patientPeriod", patientId, person?.version, type.draftScope || (type === COVERAGE_PERIOD ? "core" : "module"),
     insurance ? "coverage" : "exception",
     endOnly ? "end" : row ? "edit" : "new", row?.coverage_id ?? row?.exception_id, row?.version]);
   form.onsubmit = event => {

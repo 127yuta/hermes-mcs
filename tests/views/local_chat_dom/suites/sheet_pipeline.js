@@ -1,7 +1,7 @@
 "use strict";
 // Patient sheet, status and activity counts.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, nodes, document, sandbox, content, find, button, tick, settle, reply, lostAnswers} = require("../runtime");
+const {Element, nodes, document, sandbox, content, find, button, tick, settle, reply, lostAnswers, pharmacyLoaded} = require("../runtime");
 const {collected} = require("../registry");
 
 async function checkMonthlyErrandCount() {
@@ -1076,7 +1076,9 @@ async function checkLookupsKeepCounts() {
       await run("hcPost")(op, {}, {quiet: true, signal});
       assert.equal(signals.get("api/hc/" + op), signal, op);
     }
-    const previews = ["visit-proposal.preview", "pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview", "pharmacy/residual.preview"];
+    const previews = pharmacyLoaded
+      ? ["visit-proposal.preview", "pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview", "pharmacy/residual.preview"]
+      : ["visit-proposal.preview"];
     for (const op of previews) await run("hcPost")(op, {});
     assert.equal(stale, 0, "a lookup leaves the pending counts alone");
     for (const op of ["visit.update", "route.apply", "route.location.save"]) {

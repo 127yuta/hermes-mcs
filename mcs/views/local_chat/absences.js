@@ -1,7 +1,6 @@
 // Absence periods and visits are separate decisions. Always show which appointments will change.
 "use strict";
 
-const ABSENCE_KINDS = {hospital: "入院", overnight: "外泊", short_stay: "短期入所", pause: "休止"};
 const ABSENCE_FIELDS = [
   ["kind", "種類（必須）", "select", {"": "選択してください", ...ABSENCE_KINDS}],
   ["started_on", "開始日（必須）", "date"], ["ended_on", "最終日（未定なら空欄）", "date"], ["note", "メモ（200文字まで）", "textarea"],

@@ -1,7 +1,7 @@
 "use strict";
 // Device guide, staff visit assignments and security, passkey sign-in and enrollment.
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, document, sandbox, content, button, tick} = require("../runtime");
+const {Element, document, sandbox, content, button, tick, pharmacyLoaded} = require("../runtime");
 const {direct} = require("../registry");
 
 async function checkFirstStaffFields() {
@@ -333,12 +333,15 @@ async function checkStaffSecurityScreens() {
         "the history names the items as the output form does");
 
     const beforeTypes = sandbox.api;
-    const kindsOfOutput = [["care-plan-document", "document", "薬学的管理指導計画書", "書面"],
-      ["meeting-answer-document", "document", "照会回答書", "書面"],
+    const kindsOfOutput = [
       ...[["patient", "患者向け"], ["facility", "施設向け"], ["organization", "関係機関向け"]]
         .map(([key, name]) => ["schedule-" + key, key, "訪問予定表", name]),
-      ["pharmacy.visit-record.chart-text", "chart", "訪問記録の薬歴への写し", "記入のある欄すべて"],
-      ["pharmacy.prescription.copy-text", "line", "処方", "1行だけ"]];
+      ...(pharmacyLoaded ? [
+        ["care-plan-document", "document", "薬学的管理指導計画書", "書面"],
+        ["meeting-answer-document", "document", "照会回答書", "書面"],
+        ["pharmacy.visit-record.chart-text", "chart", "訪問記録の薬歴への写し", "記入のある欄すべて"],
+        ["pharmacy.prescription.copy-text", "line", "処方", "1行だけ"],
+      ] : [])];
     sandbox.api = async () => ({...output, items: kindsOfOutput.map(([report, fieldset]) =>
       ({...output.items[0], report, format: "print", fieldset}))});
     await form.onsubmit({preventDefault() {}});
@@ -351,8 +354,10 @@ async function checkStaffSecurityScreens() {
       assert.ok(content(entries[index]).includes("項目: " + item));
       assert.ok(files.at(-1)[0].includes('"' + [title, format, item].join('","') + '"'));
     }
-    assert.match(content(entries.at(-1)), /処方全体: 4行/);
-    assert.match(content(entries.at(-2)), /写した文: 4行/);
+    if (pharmacyLoaded) {
+      assert.match(content(entries.at(-1)), /処方全体: 4行/);
+      assert.match(content(entries.at(-2)), /写した文: 4行/);
+    }
     // A module's own report and its items are named by its declaration, which outlives the module's being enabled.
     const beforeMeta = workspace.meta;
     sandbox.api = async () => ({...output, items: [{...output.items[0], report: "nursing.notes", format: "csv", fieldset: "nursing_detail"}]});

@@ -958,3 +958,4 @@ function visitQuickTaskButton(visit, {onCreated = null} = {}) {
     onclick: () => openVisitTaskDialog(visit, {onCreated}),
   }, icon("task"), el("span", "タスク作成"));
 }
+hcNav.installQuickCreate = (...args) => installQuickCreate(...args);

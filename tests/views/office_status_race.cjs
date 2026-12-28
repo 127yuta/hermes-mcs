@@ -10,11 +10,16 @@ function el(tag, text, cls, ...children) {
 }
 const context = {
   el, card: (_, blocks) => el("card", null, null, ...blocks), kv: () => el("dl"),
-  api: () => new Promise((resolve, reject) => requests.push({resolve, reject})),
+  api: (_kind, _params, opts = {}) => new Promise((resolve, reject) => requests.push({resolve, reject, signal: opts?.signal || null})),
   document: {hidden: false}, clearTimeout() {},
-  setTimeout: callback => timers.push(callback)
+  setTimeout: callback => timers.push(callback),
+  AbortController,
 };
 vm.createContext(context);
+const kit = fs.readFileSync("mcs/views/local_chat/ui_kit.js", "utf8");
+const srStart = kit.indexOf("function sectionRuntime(");
+assert.ok(srStart >= 0, "sectionRuntime not found in ui_kit.js");
+vm.runInContext(kit.slice(srStart, kit.indexOf("\n}", srStart) + 2), context);
 for (const file of ["model_runs.js", "office_screens.js", "office_status.js"]) {
   vm.runInContext(fs.readFileSync("mcs/views/local_chat/" + file, "utf8"), context);
 }
@@ -23,6 +28,9 @@ const status = active => ({active, job: {state: "running", target: active}, metr
 async function check() {
   const panel = el("div"), other = el("div");
   const first = load(panel), second = load(panel), independent = load(other);
+  assert.equal(requests[0].signal?.aborted, true, "overlapping loadModelPanel aborts superseded signal via sectionRuntime");
+  assert.equal(requests[1].signal?.aborted, false, "latest loadModelPanel keeps its signal active");
+  assert.equal(requests[2].signal?.aborted, false, "independent panel keeps its own signal active");
   requests[1].resolve(status("inkling"));
   requests[2].resolve(status("qwen"));
   await Promise.all([second, independent]);

@@ -37,8 +37,14 @@ function patientEvidenceSearch(patient, current, signal) {
 
 function patientEvidenceSection(patient, current, close) {
   const id = patient.patient_id, permitted = careScopeGuard();
-  const sources = {records: "訪問記録", prescriptions: "処方行", problems: "薬学的課題", chat: "MCS投稿"};
-  const input = el("input", null, "search-input", {type: "search", placeholder: "薬の名前や中止理由",
+  const activeModules = hc.registeredModules();
+  const sources = {};
+  for (const mod of activeModules) {
+    if (mod.evidenceSources) Object.assign(sources, mod.evidenceSources);
+  }
+  sources.chat = "MCS投稿";
+  const searchSpec = activeModules.map(mod => mod.evidenceSearch).find(Boolean) || {};
+  const input = el("input", null, "search-input", {type: "search", placeholder: searchSpec.placeholder || "検索語を入力",
     "aria-label": "記録の検索語", maxLength: 500, autocomplete: "off", spellcheck: false, enterKeyHint: "search"});
   const submit = el("button", "検索", "button button-primary", {type: "submit", disabled: true});
   const clear = el("button", null, "search-clear", {type: "button", hidden: true, "aria-label": "検索語を消す"}, icon("close"));
@@ -61,8 +67,8 @@ function patientEvidenceSection(patient, current, close) {
   let submitting = false, searching = false, revision = "", returnTo = null;
   const message = (text, cls = "hc-quiet") => el("p", text, cls, {role: "status"});
   const active = () => box.isConnected && current() && permitted() && scopeAllowsPatient(id);
-  const prompt = () => output.replaceChildren(message(
-    "空白で区切ると、すべての語を含む記録を探します。期間は最長731日です。訪問日、処方の発行日、課題の登録日、投稿日で絞ります。"));
+  const prompt = () => output.replaceChildren(message(searchSpec.prompt ||
+    "空白で区切ると、すべての語を含む記録を探します。期間は最長731日です。"));
   function reset() {
     reads.cancel();
     revision = "";

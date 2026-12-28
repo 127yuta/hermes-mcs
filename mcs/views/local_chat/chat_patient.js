@@ -53,7 +53,7 @@ async function openChatReview(cs, opener, restore = {}) {
   const panel = el("div", null, "chat-review",
     el("p", "経過を読込中…", "hc-quiet is-loading", {role: "status"}));
   const request = openItemPanel(panel, opener);
-  const controller = detailReads = globalThis.AbortController ? new AbortController() : null;
+  const signal = detailRun?.signal || null;
   state.detailPatient = ctx;
   state.detailProject = cs.project;
   $("detail-title").textContent = "患者の経過";
@@ -86,7 +86,7 @@ async function openChatReview(cs, opener, restore = {}) {
     button.classList.add("is-loading");
     try {
       const source = await readEvidence(row.project_id, row.message_id,
-        (kind, args) => ctx.sheet.read(kind, args, controller?.signal));
+        (kind, args) => ctx.sheet.read(kind, args, signal));
       if (!current()) return;
       ctx.anchor = key;
       return openDetail(source, {fromEvidence: true, expandOriginal: true, sheet: ctx.sheet, opener,
@@ -106,7 +106,7 @@ async function openChatReview(cs, opener, restore = {}) {
   try {
     // The detail panel stays visible even when the user maximizes another column.
     const data = await chatQueueSideRead(null,
-      () => get("hc/patient-workspace", {project: cs.project, part: "chat"}, controller?.signal), live);
+      () => get("hc/patient-workspace", {project: cs.project, part: "chat"}, signal), live);
     if (!live()) return;
     if (!chatReviewMatches(data, ctx)) {
       panel.replaceChildren(el("p", "患者と投稿元を照合できませんでした。", "state-note", {role: "alert"}));

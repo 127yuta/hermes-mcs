@@ -4684,3 +4684,9 @@ hcScreens.register("chats", {
   available: () => true,
   listKind: "mcs",
 });
+state.onSnapshotAdopted = () => chatCheckEpoch();
+state.onRefreshPublishedChat = () => refreshPublishedChat();
+state.onChatRetryFailedVisible = () => chatRetryFailedVisible();
+hcNav.chatCheckEpoch = () => chatCheckEpoch();
+hcNav.chatDropHiddenReads = () => chatDropHiddenReads();
+hcNav.syncChatMobileVisibility = () => syncChatMobileVisibility();

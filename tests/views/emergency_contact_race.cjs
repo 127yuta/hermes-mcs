@@ -8,7 +8,7 @@ function section(file, start, end) {
   assert(from >= 0 && to > from);
   return source.slice(from, to);
 }
-const code = section("homecare", "function careScopeGuard(", "function canFocusCareTarget(") +
+const code = section("homecare_registry", "function careRangeGuard(", "function canFocusCareTarget(") +
   section("patient_register", "function patientDifferences(", "// Only the exact first page") +
   section("patient_profile", "  async function compare(", "  const form = recordForm");
 const keys = ["emergency_name", "emergency_relation", "emergency_phone"];

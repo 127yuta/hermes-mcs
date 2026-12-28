@@ -115,7 +115,7 @@ function routeBreakRow(plan) {
   const back = plan.legs.find(leg => leg.to === "lunch");
   const next = !rest.after_return && plan.legs[back ? plan.legs.indexOf(back) + 1 : rest.after_stop];
   const times = [];
-  if (back) times.push(`${back.departure}発 → ${back.arrival} 薬局着（${travelLabel(back.travel_seconds)}）`);
+  if (back) times.push(`${back.departure}発 → ${back.arrival} ${hc.officeLabel()}着（${travelLabel(back.travel_seconds)}）`);
   if (next) times.push(next.departure + " 再出発");
   if (rest.after_return) times.push("帰着後の休憩です。出発から帰着までの時間には含みません。");
   return el("div", null, "route-break", {tabIndex: -1},
@@ -377,7 +377,7 @@ function routeTiming(fallback) {
   const times = slots.map(([name]) => el("input", null, "", {name, type: "time"}));
   const [, , start, end] = times;
   const lunch = el("input", null, "", {type: "checkbox", name: "lunch_return", checked: true});
-  const returnChoice = el("label", null, "hc-field hc-check", lunch, el("span", "指定した休憩時刻に薬局へ戻る"));
+  const returnChoice = el("label", null, "hc-field hc-check", lunch, el("span", "指定した休憩時刻に" + hc.officeLabel() + "へ戻る"));
   const policy = el("p", null, "hc-quiet"), selected = el("span", null, "route-time-summary");
   const summary = el("summary", "出発・帰着・休憩の条件", "", selected);
   const feedback = el("p", null, "hc-quiet", {role: "status", id: "route-time-hint-" + ++routeTimingSequence});
@@ -427,10 +427,11 @@ function routeTiming(fallback) {
   function explain(value, manual = false) {
     lunch.disabled = manual;
     syncBreak();
-    const choice = value === "near_stop" ? "直前の訪問先付近で休憩します。" : "休憩時間をずらして薬局に戻ります。";
+    const office = hc.officeLabel();
+    const choice = value === "near_stop" ? "直前の訪問先付近で休憩します。" : "休憩時間をずらして" + office + "に戻ります。";
     policy.textContent = manual ? "移動時間を手入力する場合は、休憩の開始と終了も指定してください。休憩のための往復は計算しません。" :
       value === null ? "昼休憩の設定を読み取れません。管理者に事業所の設定の確認を依頼してください。" :
-        "昼をまたぐ場合、指定がなければ12:00〜13:00に薬局で休憩します。戻れないときは、" + choice;
+        "昼をまたぐ場合、指定がなければ12:00〜13:00に" + office + "で休憩します。戻れないときは、" + choice;
   }
   const timing = el("details", null, "map-times", summary,
     policy, el("p", "指定した時刻を優先します。省略すると、出発は設定と稼働開始の遅い方、帰着期限は稼働終了です。", "hc-quiet"),
@@ -523,13 +524,14 @@ function routeSetup(data) {
   if (["legacy", "invalid_region"].includes(data.state)) {
     return el("p", "管理者に、起動時に指定した地図の設定を確認するよう依頼してください。", "hc-quiet");
   }
-  const steps = [["薬局の位置を登録", data.origin], ["薬局周辺の地図を取得", data.state === "ready"],
+  const office = hc.officeLabel();
+  const steps = [[office + "の位置を登録", data.origin], [office + "周辺の地図を取得", data.state === "ready"],
     ["訪問先の位置を確認" + (pending ? `（残り${pending}か所）` : ""), stops.length && !pending]];
   return el("div", null, "route-setup", el("p", "道路で試算するには、次の順に準備してください。"),
     el("ol", null, "", steps.map(([label, done]) => el("li", null, "", el("span", label), done ? chip("済み", "done") : chip("未完了", "warn")))),
     el("p", "準備が終わる前でも、位置を確認した訪問先は「移動時間を手入力」で試算できます。", "hc-quiet"),
     canSetUpMap() ? mapAction("設定を開く", openMapSettings)
-      : el("p", "薬局の位置と地図は、管理者に設定を依頼してください。", "hc-quiet"));
+      : el("p", office + "の位置と地図は、管理者に設定を依頼してください。", "hc-quiet"));
 }
 
 // The map, its list and the place being confirmed. Everything here belongs to one read and goes with it.
@@ -767,12 +769,13 @@ function routeCard(date) {
     const same = sameScreen();
     return () => same() && !document.hidden && !recovery;
   };
-  const routeSuggestions = hc.meta.modules?.map(module => hc.modules[module.name]?.routeSuggestions).find(Boolean);
+  const routeModule = hc.enabledModules().find(mod => mod.routeSuggestions);
+  const routeSuggestions = routeModule?.routeSuggestions;
   const places = visitPlaces({query: () => ({date, staff, population: population.value, ...patientFilter()}),
     snapshot, opened: () => panel.open, reset: clear, loaded: (data, keep) => trial.use(data, keep)});
   const trial = routeTrial({date, person: () => staff, refusal, snapshot, places, reset: clear,
-    // The next screen plans from today on, and only for a pharmacist. It must not quietly switch to someone else.
-    onward: () => routeSuggestions && date >= siteToday() && routePharmacists().some(p => p.staff_id === staff) ?
+    // The next screen plans from today on, and only for eligible staff declared by the module.
+    onward: () => routeSuggestions && date >= siteToday() && (!routeModule.routeStaffAllows || routeModule.routeStaffAllows(staff)) ?
       mapAction("この担当と日付で自動提案を開く", () => propose.onclick()) : null});
   const reload = mapAction("更新", () => {notice.textContent = ""; return places.refresh();});
   const normal = el("div", null, "route-standard",

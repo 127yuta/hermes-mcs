@@ -285,7 +285,7 @@ async function checkSharedWorkstation() {
     const doc = {body, documentElement: new Element("html"), cookie: "__Host-mcs_unlocked=one.proof",
       addEventListener: (name, fn) => {events[name] = fn;}};
     const state = {resident: true, user: {staff_id: 1}, csrf: "synthetic", device: {mode: "shared", session: "one", idle_seconds: 300}};
-    const context = vm.createContext({document: doc, hc: state, Date: {now: () => time}, AbortController, el: sandbox.el, URLSearchParams,
+    const context = vm.createContext({document: doc, hc: state, closingSession: false, Date: {now: () => time}, AbortController, el: sandbox.el, URLSearchParams,
       location: {replace: path => visited.push(path)}, history: {replaceState() {}},
       setTimeout: (fn, ms) => {delays.set(fn, ms); return fn;}, clearTimeout: id => delays.delete(id),
       window: {removeEventListener() {}, addEventListener() {}}, guardPageLeave() {},

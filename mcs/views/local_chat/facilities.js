@@ -827,3 +827,5 @@ function facilityCandidateCard(group) {
   };
   return form;
 }
+hcScreens.register("facilities", {label: "施設", order: 60, navGroup: "care", show: ({facility} = {}) => showFacilities(facility), available: () => hc.enabled, listKind: "hc"});
+hcNav.facilityReturnAction = (...args) => facilityReturnAction(...args);

@@ -493,3 +493,6 @@ function registerView(patientId, data, current) {
   ], current.workTarget?.section, prepare ? expand : null);
   return page;
 }
+hcNav.focusRegisterSection = (...args) => focusRegisterSection(...args);
+hcNav.registerReader = (...args) => registerReader(...args);
+hcNav.registerView = (...args) => registerView(...args);
