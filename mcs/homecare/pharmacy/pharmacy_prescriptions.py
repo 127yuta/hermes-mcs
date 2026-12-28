@@ -1232,6 +1232,20 @@ def void(db, prescription_id, kind, note, *, superseded_by=None, expected_versio
                        expected_patient_id=expected_patient_id, expected_patient_version=expected_patient_version)
 
 
+def audit_retained_course(db, actor, action, before, *, reason=None, for_review=False):
+    """For a metadata-only revision, preserve the attachment keys of a non-contiguous edition in its audit."""
+    key = before["prescription_id"]
+    after = prescription(db, key, for_review=for_review, positions=True)
+    positions = [line.pop("position") for line in after["lines"]]
+    snapshot = dict(after)
+    if after.get("instructions") and positions != list(range(1, len(positions) + 1)):
+        snapshot["instruction_positions"] = positions
+    if reason is not None:
+        snapshot["reason"] = reason
+    audit(db, actor, action, key, before, snapshot)
+    return after
+
+
 def restore_tx(db, prescription_id, note, *, expected_version, actor,
                expected_patient_id=None, expected_patient_version=None):
     """The checked undo of a void inside a caller's transaction; nothing is deleted either way."""
@@ -1253,8 +1267,7 @@ def restore_tx(db, prescription_id, note, *, expected_version, actor,
     db.execute("UPDATE pharmacy_prescriptions SET voided_at=NULL,voided_by=NULL,void_kind=NULL,void_note='',"
                "superseded_by=NULL,version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
                (now, prescription_id, expected_version))
-    after = prescription(db, prescription_id, for_review=True)
-    audit(db, actor, "pharmacy.prescription.restore", prescription_id, before, {**after, "reason": note})
+    after = audit_retained_course(db, actor, "pharmacy.prescription.restore", before, reason=note, for_review=True)
     episodes.settle_prescription_entries(db, prescription_id, actor=actor)
     return after
 
@@ -1287,9 +1300,7 @@ def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry
     now = time.time()
     db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=?, period_confirmed_at=?, version=version+1, "
                "updated_at=? WHERE prescription_id=? AND version=?", (actor, now, now, prescription_id, expected_version))
-    after = prescription(db, prescription_id)
-    audit(db, actor, "pharmacy.prescription.confirm-periods", prescription_id, before, after)
-    return after
+    return audit_retained_course(db, actor, "pharmacy.prescription.confirm-periods", before)
 
 
 def confirm_periods(db, prescription_id, *, expected_version, actor, registry,

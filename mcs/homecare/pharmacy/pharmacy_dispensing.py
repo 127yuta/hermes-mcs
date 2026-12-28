@@ -116,9 +116,22 @@ def _working_course(db, row, instructions):
         return missing
     saved = json.loads(row["snapshot"])
     if (saved.get("voided_at") is not None or saved.get("void_kind") == "wrong_patient"
-            or saved.get("instructions") != instructions or not isinstance(saved.get("paper_origin") or {}, dict)
+            or not isinstance(saved.get("paper_origin") or {}, dict)
             or not isinstance(saved.get("lines"), list) or not saved["lines"]
             or not all(isinstance(line, dict) and line.get("drug_name") for line in saved["lines"])):
+        return missing
+    # A confirmation or a receipt may keep a sparse set of stored row numbers. Match the seal
+    # against that edition's audited order only. Never recover the mapping from today's rows.
+    if "instruction_positions" in saved:
+        positions = saved.pop("instruction_positions")
+        if (not isinstance(positions, list) or len(positions) != len(saved["lines"])
+                or not all(type(n) is int and n > 0 for n in positions) or sorted(set(positions)) != positions):
+            return missing
+        try:
+            instructions = instruction_rules.ordered_targets(instructions, {n: i for i, n in enumerate(positions, 1)})
+        except InvalidFields:
+            return missing
+    if saved.get("instructions") != instructions:
         return missing
     key = row["prescription_id"]
     try:

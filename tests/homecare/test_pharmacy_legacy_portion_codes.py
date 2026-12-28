@@ -12,6 +12,7 @@ from homecare_store import Conflict, transaction
 from homecare_testkit import REGISTRY, connect, staff, staff_and_patient
 import pharmacy_api
 import pharmacy_copy as copying
+import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_comparison as comparison
 import pharmacy_drug_timeline as timeline
 import pharmacy_life_timeline as life
@@ -135,6 +136,51 @@ class TestLegacyPortionCodes(TestCase):
                 self.db.execute(f"UPDATE {table} SET position=3 WHERE prescription_id=? AND position=2", (key,))
                 self.db.execute(f"UPDATE {table} SET position=2 WHERE prescription_id=? AND position=1", (key,))
         return saved
+
+    def _packing_gap(self, number=3):
+        drugs = [line(name, drug_code="69000000" + str(i), started_on="2026-12-01", days=14)
+                 for i, name in enumerate(("合成旧薬", "合成薬A", "合成薬B"), 1)]
+        item = {"kind": "packing", "origin": {"kind": "manual"}, "status": "confirmed",
+                "targets": [{"scope": "line", "number": number}], "value": {"method": "one_pack"}}
+        values = {"patient_id": self.pid, "issued_on": "2026-12-01", "lines": drugs, "instructions": [item]}
+        digest = prescriptions.draft(self.db, values)["digest"]
+        key = prescriptions.create(self.db, values, actor=self.actor, expected_digest=digest)["prescription_id"]
+        with transaction(self.db):
+            self.db.execute("DELETE FROM pharmacy_prescription_lines WHERE prescription_id=? AND position=1", (key,))
+        return key
+
+    def test_sparse_instruction_follows_its_working_edition_across_metadata_updates(self):
+        db, actor = self.db, self.actor
+        for operation in ("period", "restore", "receipt"):
+            with self.subTest(operation=operation):
+                key = self._packing_gap()
+                if operation == "period":
+                    rx = prescriptions.confirm_periods(db, key, expected_version=1, actor=actor, registry=REGISTRY)
+                elif operation == "restore":
+                    prescriptions.void(db, key, "entry_error", "", expected_version=1, actor=actor)
+                    rx = prescriptions.restore(db, key, "合成の取消訂正", expected_version=2, actor=actor)
+                else:
+                    receipt = pharmacy_api.write(db, "receipt.record", {"values": {
+                        "patient_id": self.pid, "channel": "fax", "received_at": "2026-12-01T09:00"}}, actor=actor)["record"]
+                    pharmacy_api.write(db, "receipt.link", {"id": receipt["receipt_id"], "expected_version": 1,
+                                                           "prescription": key}, actor=actor)
+                    rx = prescriptions.prescription(db, key)
+                self.assertNotIn("instruction_positions", rx)
+                self.assertTrue(all("position" not in row for row in rx["lines"]))
+                order = pharmacy_api.write(db, "dispensing.create", {
+                    "prescription": key, "expected_version": rx["version"]}, actor=actor)["record"]
+                pharmacy_api.write(db, "dispensing.step", {"id": order["order_id"], "expected_version": order["version"],
+                                                          "step": order["step"], "action": "start"}, actor=actor)
+                edit = {"instructions": [dict(rx["instructions"][0], value={"method": "excluded"})]}
+                shown = prescriptions.draft(db, edit, prescription_id=key)
+                saved = prescriptions.update(db, key, edit, expected_version=rx["version"], actor=actor,
+                                             expected_digest=shown["digest"])
+                after, = dispensing.for_prescription(db, saved)
+                summary = after["instruction_summary"]
+                self.assertTrue(after["changed"] and summary["changed"] and summary["requires_recheck"])
+                change, = summary["items"]
+                self.assertEqual(change["targets"], [{"scope": "line", "number": 2}])
+                self.assertEqual(change["changed_axes"], ["method"])
 
     def _schedule_gap(self, number):
         drugs = [line("合成薬A", days=14), line("合成薬B", drug_code="690000002", days=14)]

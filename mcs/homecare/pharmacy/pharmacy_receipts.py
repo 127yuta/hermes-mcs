@@ -109,7 +109,7 @@ def _set_reception(db, rx, received, actor, now):
     ident = rx["prescription_id"]
     db.execute("UPDATE pharmacy_prescriptions SET received_at=?,version=version+1,updated_at=? "
                "WHERE prescription_id=?", (received, now, ident))
-    audit(db, actor, "pharmacy.prescription.update", ident, rx, prescriptions.prescription(db, ident, for_review=True))
+    prescriptions.audit_retained_course(db, actor, "pharmacy.prescription.update", rx, for_review=True)
 
 
 def change_tx(db, op, body, *, actor):
