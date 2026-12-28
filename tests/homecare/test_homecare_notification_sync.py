@@ -845,6 +845,71 @@ def test_request_repeat_emit_rechecks_recipients(db):
     assert reached["recipient_staff_id"] == s3
 
 
+@pytest.mark.parametrize("wait,second_hour,expected", [(4, 5, 1), (25, 48, 1), (25, 50, 0)])
+def test_request_repeats_keep_the_original_clock_after_hiding_the_first_notice(
+        db, monkeypatch, wait, second_hour, expected):
+    import local_chat_notifications
+    import mcs_view
+    import notify_urgent
+
+    _, sid, _, _ = _setup_tenant(db)
+    start = 1_800_000_000
+    _saved(homecare_notifications.emit_tx, db, recipients=[sid], category="mcs_post", severity="normal",
+           title="合成の依頼", entity_type="mcs_message", entity_id=77, project_id=101, mcs_message_id=77,
+           dedupe_key="mcs:101:77", created_at=start)
+    policy = {"mode": "on", "room_cooldown_min": 1}
+    if wait != 4:
+        policy["request_after_min"] = wait * 60
+    # Stub only snapshot evidence. The board, timing, quota and delivery writes are real.
+    current = {"kind": "extract_llm", "urgency": "routine", "ours": True}
+    monkeypatch.setattr(mcs_view, "View", lambda snapshot: SimpleNamespace(db=None, close=lambda: None))
+    monkeypatch.setattr(notify_urgent, "_current", lambda db, mid: current)
+    monkeypatch.setattr(notify_urgent, "_own_office_request", lambda db, cfg, row: row["ours"])
+    monkeypatch.setattr(notify_urgent, "_engagement", lambda *args: None)
+
+    def tick(now):
+        return local_chat_notifications.renotify_urgent(db, None, {"urgency_escalation": policy}, now=now)
+
+    first = start + wait * 3600
+    assert tick(first - 1) == 0
+    assert tick(first) == 1
+    original = db.execute(
+        "SELECT dismissed_at, read_at FROM staff_notifications WHERE dedupe_key='mcs:101:77'").fetchone()
+    assert tuple(original) == (first, None)
+    assert tick(first + 3599) == 0
+    second = start + second_hour * 3600
+    state = homecare_notifications.request_repeat_state(db, now=second)
+    assert state["rounds"] == [{"post": (101, 77), "round": 1, "at": first}]
+    if expected:
+        assert state["posts"][101, 77]["first_at"] == start
+        current["ours"] = False  # A revised post no longer asking us must not be repeated.
+        assert tick(second) == 0
+        current["ours"] = True
+    else:
+        assert not state["posts"]
+    assert tick(second) == expected
+    assert tick(second + 3600) == 0
+
+
+def test_request_repeat_cannot_borrow_another_recipients_recent_original(db):
+    old, recent, read, _ = _setup_tenant(db)
+    now = 1_800_000_000
+    since = now - 48 * 3600
+    notice = dict(category="mcs_post", severity="normal", title="合成の依頼", entity_type="mcs_message",
+                  entity_id=77, project_id=101, mcs_message_id=77)
+    with homecare_store.transaction(db):
+        homecare_notifications.emit_tx(db, **notice, recipients=[old], dedupe_key="mcs:101:77", created_at=since - 1)
+        homecare_notifications.emit_tx(db, **notice, recipients=[recent, read], dedupe_key="mcs:101:77", created_at=since)
+        db.execute("UPDATE staff_notifications SET dismissed_at=? WHERE dedupe_key='mcs:101:77'", (now - 90,))
+        db.execute("UPDATE staff_notifications SET read_at=? WHERE recipient_staff_id=?", (now - 100, read))
+        homecare_notifications.emit_tx(db, **notice, recipients=[old, recent, read],
+                                       dedupe_key="mcs_request_repeat:101:77:1", created_at=now - 90)
+    state = homecare_notifications.request_repeat_state(db, now=now)
+    assert state["posts"][101, 77]["recipients"] == {recent}
+    assert state["posts"][101, 77]["first_at"] == since
+    assert homecare_notifications.request_repeat_state(db, now=now + 1)["posts"] == {}
+
+
 @pytest.mark.parametrize("category,repeat_prefix,scan", [
     ("mcs_urgent", "mcs_urgent_repeat", homecare_notifications.urgent_repeat_state),
     ("mcs_post", "mcs_request_repeat", homecare_notifications.request_repeat_state),

@@ -28,6 +28,17 @@ def _fields(cfg, section):
     return {field["key"]: field for field in group["fields"]}
 
 
+def test_reminder_help_distinguishes_message_time_from_sync_and_card_delivery():
+    fields = _fields({}, "urgent")
+    urgent = fields["urgency_escalation.after_min"]["help"]
+    request = fields["urgency_escalation.request_after_min"]["help"]
+    assert "まちそいの緊急通知は最初の同期時刻" in urgent
+    assert "MCSの投稿時刻（不明なら同期時刻）" in request
+    assert "通知カードは初回の配送確認時刻" in urgent
+    assert "通知カードでは初回の配送確認時刻" in request
+    assert f"{notify_urgent.REQUEST_FRESH_S // 3600}時間以内" in request
+
+
 def test_reminder_defaults_match_runtime_without_creating_a_cooldown():
     fields = _fields({}, "urgent")
     assert fields[MODE]["value"] == "off"
@@ -60,7 +71,7 @@ def test_board_waits_for_both_request_intervals(monkeypatch, after, request_afte
     cfg = settings_ops.edit_copy(cfg, changes)
     fields = _fields(cfg, "urgent")
     help_text = fields["urgency_escalation.request_after_min"]["help"]
-    assert "まちそい" in help_text and "両方" in help_text and "48時間" in help_text
+    assert "まちそい" in help_text and "両方" in help_text
     assert fields["urgency_escalation.after_min"]["label"].removesuffix("（分）") in help_text
 
     start = 1_800_000_000
@@ -73,7 +84,7 @@ def test_board_waits_for_both_request_intervals(monkeypatch, after, request_afte
     monkeypatch.setattr(notify_urgent, "_engagement", Mock(return_value=None))
     monkeypatch.setattr(homecare_store, "transaction", lambda db: nullcontext())
     monkeypatch.setattr(homecare_notifications, "emit_request_repeat_tx", Mock(return_value=[1]))
-    for elapsed, count in ((10 * 60, 0), (30 * 60 - 1, 0), (30 * 60, 1), (48 * 3600 + 1, 0)):
+    for elapsed, count in ((10 * 60, 0), (30 * 60 - 1, 0), (30 * 60, 1), (48 * 3600, 1), (48 * 3600 + 1, 0)):
         assert local_chat_notifications.renotify_urgent(None, None, cfg, now=start + elapsed) == count
 
 

@@ -1538,9 +1538,14 @@ def urgent_repeat_state(db, *, now):
 
 
 def request_repeat_state(db, *, now, lookback_s=URGENT_REPEAT_LOOKBACK_S):
-    """Non-urgent MCS posts with unconfirmed listed recipients, and past request-repeat rounds."""
+    """Keep the original request clock separate from visibility and the repeat history.
+
+    A repeat hides the original without confirming it. Once that original falls out
+    of the window, the recipient's newer repeats still count against the limits but
+    cannot restart the request clock.
+    """
     since = now - lookback_s
-    posts, confirmed, rounds = {}, set(), {}
+    posts, confirmed, rounds, originals = {}, set(), {}, {}
     for row in db.execute(
             "SELECT recipient_staff_id, project_id, mcs_message_id, patient_id, title, summary, dedupe_key, "
             "created_at, read_at, dismissed_at, snoozed_until FROM staff_notifications "
@@ -1556,6 +1561,9 @@ def request_repeat_state(db, *, now, lookback_s=URGENT_REPEAT_LOOKBACK_S):
                 continue
             at = rounds.get((post, round_no))
             rounds[(post, round_no)] = row["created_at"] if at is None else min(at, row["created_at"])
+        else:
+            by_staff = originals.setdefault(post, {})
+            by_staff[sid] = min(by_staff.get(sid, row["created_at"]), row["created_at"])
         if row["read_at"] is not None:
             confirmed.add((post, sid))
             continue
@@ -1563,17 +1571,19 @@ def request_repeat_state(db, *, now, lookback_s=URGENT_REPEAT_LOOKBACK_S):
             continue
         entry = posts.setdefault(post, {"project_id": post[0], "message_id": post[1], "recipients": set(),
                                         "patient_id": row["patient_id"], "title": row["title"],
-                                        "summary": row["summary"], "first_at": row["created_at"]})
+                                        "summary": row["summary"]})
         entry["recipients"].add(sid)
-        if row["created_at"] < entry["first_at"]:
-            entry["first_at"] = row["created_at"]
         if not key.startswith("mcs_request_repeat:"):
             entry["title"], entry["summary"] = row["title"], row["summary"]
     for post, entry in list(posts.items()):
+        by_staff = originals.get(post, {})
+        entry["recipients"].intersection_update(by_staff)
         if confirmed:
             entry["recipients"] -= {sid for sid in entry["recipients"] if (post, sid) in confirmed}
         if not entry["recipients"]:
             del posts[post]
+        else:
+            entry["first_at"] = min(by_staff.values())
     history = [{"post": post, "round": round_no, "at": at} for (post, round_no), at in rounds.items()]
     return {"posts": posts, "rounds": history}
 
