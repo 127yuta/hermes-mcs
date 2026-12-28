@@ -7,6 +7,7 @@ Actions OIDC (`Authorization: Bearer <JWT>`)。redirectは追わない。
 """
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -341,6 +342,24 @@ def _github_url_ok(url):
             and not p.username and not p.password and not p.fragment)
 
 
+def _github_body(payload, status):
+    """Only an absent or interrupted body can be reconciled from the next read."""
+    if not payload:
+        return None
+    try:
+        doc = strict_json(payload)
+    except json.JSONDecodeError as error:
+        if error.pos == len(error.doc) or error.msg.startswith('Unterminated string'):
+            return None
+    except (ValueError, RecursionError):
+        # Duplicate keys, invalid encodings and excessive nesting are not evidence of a lost response.
+        pass
+    else:
+        if doc is not None:
+            return doc
+    raise PublishApiError('GITHUB_RESPONSE_INVALID', status)
+
+
 def github_request(method, url, *, token, body=None, raw=None,
                    headers=None, opener=None):
     """api.github.com/uploads.github.com 限定のGitHub API呼出。"""
@@ -363,6 +382,7 @@ def github_request(method, url, *, token, body=None, raw=None,
     req = urllib.request.Request(url, data=data, headers=hdrs,
                                  method=method)
     open_fn = opener or _opener().open
+    status = payload = None
     try:
         with open_fn(req, timeout=30) as response:
             status = getattr(response, 'status', 200)
@@ -382,13 +402,13 @@ def github_request(method, url, *, token, body=None, raw=None,
         raise PublishApiError(code, error.code) from None
     except PublishApiError:
         raise
+    except (OSError, http.client.HTTPException):
+        # Preserve a status already received. _github_call checks it before accepting a missing body.
+        if status is None:
+            raise PublishApiError('TRANSPORT_ERROR') from None
     except Exception:
-        raise PublishApiError('TRANSPORT_ERROR') from None
-    try:
-        doc = strict_json(payload) if payload else None
-    except Exception:
-        doc = None
-    return status, doc
+        raise PublishApiError('TRANSPORT_ERROR', status) from None
+    return status, _github_body(payload, status)
 
 
 def github_repo_slug(env=None):

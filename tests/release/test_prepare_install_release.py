@@ -193,7 +193,8 @@ class OperatorTest(unittest.TestCase):
             def opener(request, *, timeout):
                 self.assertEqual(request.get_method(), "POST")
                 upload(document, name, request.data)
-                response = BytesIO(body(name))
+                payload = body(name)
+                response = BytesIO(payload) if isinstance(payload, bytes) else payload
                 response.status = status
                 return response
 
@@ -230,6 +231,41 @@ class OperatorTest(unittest.TestCase):
             with self.assertRaisesRegex(operator.github.PublishApiError, "GITHUB_STATUS_502"):
                 self.run_action("attach")
         self.assertFalse(list(self.folder.glob("*.verified")))
+
+    def test_read_interruption_does_not_erase_the_upload_status(self):
+        class Interrupted(BytesIO):
+            def read(self, limit):
+                raise ConnectionResetError()
+
+        for status in (200, 201, 202):
+            with self.subTest(status=status), Interrupted() as stream:
+                stream.status = status
+                result = operator.github.github_request("POST", "https://uploads.github.com/repos/test/test/releases/1/assets",
+                                                        token="synthetic", opener=lambda *a, **kw: stream)
+                self.assertEqual(result, (status, None))
+        self.refresh()
+        with self.upload_with_body(lambda _: Interrupted(), 202):
+            with self.assertRaisesRegex(operator.github.PublishApiError, "GITHUB_STATUS_202"):
+                self.run_action("attach")
+        self.assertFalse(list(self.folder.glob("*.verified")))
+        with self.assertRaisesRegex(FileExistsError, "reconcile_first"):
+            self.run_action("attach")
+        self.assertEqual(self.client.writes, [next(iter(self.files))])
+
+    def test_a_complete_but_invalid_json_response_cannot_be_replaced_by_a_listing(self):
+        self.refresh()
+        with self.upload_with_body(lambda _: b'{"id":9999,"name":"other","name":"other"}'):
+            with self.assertRaisesRegex(operator.github.PublishApiError, "GITHUB_RESPONSE_INVALID"):
+                self.run_action("attach")
+        self.assertFalse(list(self.folder.glob("*.verified")))
+        with self.assertRaisesRegex(FileExistsError, "reconcile_first"):
+            self.run_action("publish")
+
+    def test_unsupported_json_structure_and_null_are_not_missing_bodies(self):
+        for payload in (b'{"id":9999,"detail":[[[[[[[[[0]]]]]]]]]}', b'null', b'{"id":9999}x'):
+            with self.subTest(payload=payload), self.assertRaisesRegex(operator.github.PublishApiError, "GITHUB_RESPONSE_INVALID"):
+                operator.github.github_request("PATCH", "https://api.github.com/repos/test/test/releases/1",
+                                               token="synthetic", opener=lambda *a, **kw: BytesIO(payload))
 
     def test_missing_response_and_missing_get_never_allow_recovery_from_a_later_listing(self):
         self.refresh()
