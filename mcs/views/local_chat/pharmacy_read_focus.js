@@ -21,6 +21,30 @@ function rxReadPositions(form, values, equal) {
     }
     return Object.hasOwn(before, key) ? equal(before[key], now[key]) : equal(before, now);
   };
+  // Mirror pharmacy_dosage.clean and single_conflicts: the field carrying the
+  // message can be unchanged even when the values it was checked against changed.
+  const sameLineField = ({row, rp, drug, directions}, parts, rows) => {
+    const current = rxDrugValues(row);
+    if (["drug_name", "drug_code", "code_system", "selection_digest"].some(key => drug[key] !== current[key])) return false;
+    const [group, part] = parts;
+    const sameDose = (...keys) => keys.every(key => equal(drug.dosage[key], current.dosage[key]));
+    const sameUnits = () => sameDose("unit", "standard_unit", "conversion");
+    if (group === "dosage" && part === "conversion") return sameUnits();
+    const supplement = group === "direction" && part === "single";
+    const divided = group === "dosage" && (part === "single" || part === "portions");
+    if (supplement || divided) {
+      const currentRp = grid.rpOf(row), now = currentRp.values();
+      if (directions.per_day !== now.per_day || directions.direction.form !== now.direction.form ||
+          directions.direction.code !== now.direction.code || !sameDose("amount", "portions")) return false;
+      if (part === "single" && !sameDose("single")) return false;
+      if (divided) return true;
+      // A 1回使用量 supplement is checked against one drug only, in either unit.
+      return currentRp === rp && !rows.some(other => other !== row && grid.rpOf(other) === rp) &&
+        sameUnits() && equal(directions.direction.supplements, now.direction.supplements);
+    }
+    if (Object.hasOwn(directions, group)) return grid.rpOf(row) === rp && sameField(directions, rp.values(), parts);
+    return sameField(drug, current, parts);
+  };
   const header = values();
   return fields => {
     const rows = named(), positions = grid.prepPositions(), current = values(), result = [];
@@ -33,13 +57,7 @@ function rxReadPositions(form, values, equal) {
       const [kind, index, ...parts] = field.split(".");
       if (kind === "lines") {
         const item = sent[Number(index) - 1], at = rows.indexOf(item?.row);
-        if (!item || at < 0) continue;
-        const {row, rp, drug, directions} = item;
-        const currentDrug = rxDrugValues(row);
-        if (["drug_name", "drug_code", "code_system", "selection_digest"].some(key => drug[key] !== currentDrug[key])) continue;
-        if (Object.hasOwn(directions, parts[0])) {
-          if (grid.rpOf(row) !== rp || !sameField(directions, rp.values(), parts)) continue;
-        } else if (!sameField(drug, currentDrug, parts)) continue;
+        if (!item || at < 0 || !sameLineField(item, parts, rows)) continue;
         result.push(["lines", at + 1, ...parts].join("."));
       } else if (kind === "mixes" || kind === "prep_groups") {
         const item = prep.get(kind + "." + (index || 1)), key = positions.get(item?.item);

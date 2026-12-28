@@ -213,6 +213,78 @@ async function checkCorrectionRemainingDays() {
   } finally {h.restore();}
 }
 
+// A missing day count blocks the next server check. Keep the other rejection
+// until the staff change a value involved in the rejected comparison.
+async function checkRelatedDose({read = false, supplement = false} = {}) {
+  const h = rxWorkspaceHarness({readBasis: "rx_51"});
+  try {
+    const item = singleRead(), line = item.record.lines[0];
+    if (supplement) line.direction.supplements = [{kind: "7", text: "1錠"}];
+    else Object.assign(line.dosage, {standard_unit: "mg", conversion: "1"});
+    const form = read ? await open(h, item) : h.run("rxForm")(1, rxPreviousRecord(item.record), () => {});
+    await settle();
+    const grid = form.grid, row = grid.rows()[0], rp = grid.rps()[0], days = rp.inputs.days;
+    const field = supplement ? rp.directions.supplements.fields[0].input : row.more.conversion;
+    const code = supplement ? "direction.single.1" : "dosage.conversion";
+    h.writes["pharmacy/prescription.preview"] = () => ({ok: false, status: 400,
+      data: {error: "invalid_fields", fields: ["lines.1." + code]}});
+    h.type(form, supplement ? "2錠" : "", field);
+    await submit(form);
+    assert.equal(field.getAttribute("aria-invalid"), "true");
+    const calls = h.posts.length;
+    h.type(form, "合成コメント", row.more.comment);
+    assert.deepEqual(headCounts(grid), [1]);
+    h.type(form, "", days);
+    assert.deepEqual(headCounts(grid), [2]);
+    assert.equal(field.getAttribute("aria-invalid"), "true");
+    h.type(form, supplement ? "2" : "", supplement ? row.inputs.amount : row.more.standard_unit);
+    await submit(form);
+    assert.equal(h.posts.length, calls, "the day count must be supplied before checking again");
+    assert.deepEqual(headCounts(grid), [1]);
+    assert.equal(field.getAttribute("aria-invalid"), null);
+    assert.equal(days.getAttribute("aria-invalid"), "true");
+    const summary = Array.from(form.querySelectorAll(".form-problems")).find(node => !node.hidden);
+    assert.equal(summary.querySelectorAll("button").length, 1);
+    assert.match(content(summary), /日数を入力/);
+    if (read) {
+      assert.match(status(form), /^要入力1件/);
+      h.press(form, "F8");
+      focused(days);
+    }
+    summary.querySelector("button").click();
+    focused(days);
+    h.type(form, "7", days);
+    assert.deepEqual(headCounts(grid), [0]);
+    assert.equal(summary.hidden, true);
+    assert.equal(h.reviews.length + h.updated().length + h.created().length, 0);
+  } finally {h.restore();}
+}
+const checkCorrectionConversion = () => checkRelatedDose();
+const checkReadConversion = () => checkRelatedDose({read: true});
+const checkCorrectionSupplementDose = () => checkRelatedDose({supplement: true});
+
+async function checkIndependentDoseErrors() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = h.run("rxForm")(1, rxPreviousRecord(singleRead().record), () => {});
+    await settle();
+    const grid = form.grid, row = grid.rows()[0], {standard_unit, conversion} = row.more;
+    const amount = row.inputs.amount;
+    h.type(form, "3.", amount);
+    h.type(form, "mg", standard_unit);
+    h.writes["pharmacy/prescription.preview"] = () => ({ok: false, status: 400,
+      data: {error: "invalid_fields", fields: ["lines.1.dosage.amount", "lines.1.dosage.conversion"]}});
+    await submit(form);
+    assert.deepEqual(headCounts(grid), [2]);
+    h.type(form, "", standard_unit);
+    assert.deepEqual(headCounts(grid), [1]);
+    assert.equal(conversion.getAttribute("aria-invalid"), null);
+    assert.equal(amount.getAttribute("aria-invalid"), "true");
+    assert.match(content(form.querySelector(".form-problems")), /小数5桁/);
+    assert.equal(h.reviews.length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
 async function checkCorrectionRevalidation() {
   const h = rxWorkspaceHarness();
   try {
@@ -741,6 +813,7 @@ async function checkReadFocusSharedNotes() {
 }
 
 module.exports = [checkManualDrugFields, checkCorrectionServerCount, checkCorrectionRevalidation,
+  checkCorrectionConversion, checkReadConversion, checkCorrectionSupplementDose, checkIndependentDoseErrors,
   checkCorrectionComment, checkCorrectionRemainingDays, checkReadAdvisoryInstruction, checkCopiedInstructionCount,
   checkReadMovedDirections, checkEditedHeadCounts, checkReadFocusCounts, checkReadRechecks, checkReadMissingPotency,
   checkReadEnteredPotency, checkReadCarriedInstructions, checkReadClearedPotency, checkReadFocusFirstTap, checkReadFocusReorder,
