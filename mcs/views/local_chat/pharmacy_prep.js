@@ -42,9 +42,13 @@ function rxPrepEditor(grid, unmark) {
         const hint = {label: "名前は20字以内です。", note: "指示は100字以内です。", ratio_text: "比率は40字以内です。",
           positions: "対象の薬を選んでください。", timings: "服用時点を確認してください。", rp_no: "同じ剤の薬を選んでください。"};
         const target = grid.prepTarget(name, index || 1);
-        issue(target || (!index && grid.rows()[0]?.op),
-          hint[part] || (index ? "対象の薬と指示を確認してください。" : "20件まで入力できます。"), label + (index || "") + "　",
-          target && (() => target.openProblem(part)));
+        const message = hint[part] || (index ? "対象の薬と指示を確認してください。" : "20件まで入力できます。");
+        const prefix = label + (index || "") + "　";
+        if (!target && index) {
+          // The action cell is only as wide as its button. Keep the full guidance in the error list.
+          const command = name === groups ? "調剤をまとめる" : "混合にする";
+          issue(grid.rows()[0]?.op, "要確認", prefix + `行の操作で「${command}」を開き、${message}　`);
+        } else issue(target || grid.rows()[0]?.op, message, prefix, target && (() => target.openProblem(part)));
       }
     }
   };
@@ -308,13 +312,62 @@ function rxPrepEditor(grid, unmark) {
     item._binding = binding(item, rows);
     item._order = rows.map(r => r.dataset.key);
   };
+  // Match linked injections by the actual row keys in this form. Moving a row or
+  // correcting the origin alone does not change the instructions a pharmacist saw.
+  const checkedPca = new WeakMap();
+  let savedPca = [];
+  const pcaWarning = "PCAまたは同じ薬の注射指示が変わりました。";
+  const pcaReuse = "同じ薬剤師が同じ根拠の版・確認日で確認し直すには、「未確認」で一度保存してください。";
+  const pcaEvidence = check => check?.confirmed_by && [check.confirmed_by, check.evidence_version, check.evidence_date];
+  const pcaContext = (pca, replacing = pca) => {
+    const keys = new Set(pca._binding.drugs.map(drug => drug.key));
+    const related = item => item !== replacing && ["injection", "injection_mix", "continuous_infusion"].includes(item.kind) &&
+      item._binding.drugs.some(drug => keys.has(drug.key)) &&
+      !(pca.ends_on && item.starts_on && pca.ends_on < item.starts_on) &&
+      !(item.ends_on && pca.starts_on && item.ends_on < pca.starts_on) &&
+      (!pca.timings?.length || !item.timings?.length || item.timings.some(t => pca.timings.includes(t)));
+    const instruction = item => {
+      const {kind, status, starts_on = "", ends_on = "", timings = [], _scope, _binding} = item;
+      const value = {...item.value};
+      delete value.confirmation;
+      const bind = c => c.line_no ? {...c, line_no: item._order[c.line_no - 1]} : c;
+      if (value.components) value.components = value.components.map(bind);
+      if (value.diluent) value.diluent = bind(value.diluent);
+      const ratios = _scope === "mix" && item._numbers.map(n => grid.prep.mixes.find(m => m.mix_no === n)?.ratio_text);
+      return {kind, status, starts_on, ends_on, timings, scope: _scope, target: _binding, ratios, value};
+    };
+    return {pca: instruction(pca), related: grid.instructions.filter(related).map(instruction)};
+  };
+  const sameContext = (previous, current) => {
+    if (!rxEqual(previous.pca, current.pca) || previous.related.length !== current.related.length) return false;
+    const remaining = [...current.related];
+    for (const item of previous.related) {
+      const i = remaining.findIndex(other => rxEqual(item, other));
+      if (i < 0) return false;
+      remaining.splice(i, 1);
+    }
+    return true;
+  };
+  const rememberPca = (item, saved = false) => {
+    checkedPca.delete(item);
+    if (item.kind !== "narcotic_pca") return;
+    const proof = pcaEvidence(item.value?.confirmation);
+    if (!proof && !saved) return;
+    const context = pcaContext(item);
+    if (proof) checkedPca.set(item, context);
+    if (saved) savedPca.push({proof, context});
+  };
+  const pcaMessage = item => pcaWarning + (savedPca.some(old => rxEqual(old.proof, pcaEvidence(item.value?.confirmation))) ?
+    pcaReuse : "薬剤師の確認状態を選び直してください。");
   const changedTarget = (item, rows) => {
     if (!item._binding?.drugs.length || item._missingTarget ||
         (item._scope === "mix" || item._scope === "group") && resolveTargets(item).length !== item._numbers.length) return "target";
     const {courses: previous, ...original} = item._binding;
     const {courses, ...current} = binding(item, rows);
     if (!rxEqual(original, current)) return "target";
-    return rxEqual(previous, courses) ? "" : "course";
+    if (!rxEqual(previous, courses)) return "course";
+    const checked = checkedPca.get(item);
+    return checked && !sameContext(checked, pcaContext(item)) ? "pca" : "";
   };
   const currentValue = (item, rows) => {
     if (!item.value) return;
@@ -401,6 +454,8 @@ function rxPrepEditor(grid, unmark) {
       }
       return entry;
     });
+    savedPca = [];
+    for (const item of grid.instructions) rememberPca(item, mode === "edit");
     grid.drawInstructions();
   };
 
@@ -447,7 +502,8 @@ function rxPrepEditor(grid, unmark) {
       const stale = changedTarget(item, rows);
       if (stale) flaggedTargets.add(item);
       const needs = rxIxNeedsConfirm(item);
-      const label = stale ? RX_IX_KINDS[item.kind] + "　対象を再確認" : rxInstructionSummary(item) + "　" + targetRows(item, rows).length + "薬";
+      const label = stale === "pca" ? "麻薬PCA　関連する注射指示を再確認" :
+        stale ? RX_IX_KINDS[item.kind] + "　対象を再確認" : rxInstructionSummary(item) + "　" + targetRows(item, rows).length + "薬";
       const btn = el("button", label, "chip rx-ix-chip" + (needs ? " chip-warn" : " chip-info"), {
         type: "button",
         onclick: () => open(item.kind, null, item),
@@ -469,52 +525,15 @@ function rxPrepEditor(grid, unmark) {
   });
 
   grid.instructionReviewFields = () => {
-    const rows = namedRows();
+    if (!grid.instructions.length) return [];
+    const rows = namedRows(), rx = grid.collect();
     return grid.instructions.map((item, i) => {
       const change = changedTarget(item, rows);
       if (change === "course") return [`追加指示${i + 1}`, courseWarning];
-      if (change) return [`追加指示${i + 1}`, "薬や服用時点が変わりました。対象を再確認してください。"];
-      const summary = [rxInstructionSummary(item)];
-      const v = currentValue(item, rows);
-      if (item.starts_on) summary.push("適用開始 " + item.starts_on);
-      if (item.ends_on) summary.push("適用終了 " + item.ends_on);
-      if (v?.quantity) summary.push(rxInstructionDose(v.quantity));
-      if (v?.finish_quantity) summary.push("仕上がり " + rxInstructionDose(v.finish_quantity));
-      if (v?.total_volume && item.kind !== "injection_mix") summary.push("液量 " + rxInstructionDose(v.total_volume));
-      if (v?.total_drug) summary.push("薬量 " + rxInstructionDose(v.total_drug));
-      if (v?.containers) summary.push("容器数 " + v.containers.count);
-      if (v?.containers?.per_container) summary.push("容器ごとの量 " + rxInstructionDose(v.containers.per_container));
-      if (v?.packets?.per_packet) summary.push("1包の量 " + rxInstructionDose(v.packets.per_packet));
-      const modes = {added: "指定量を加える", q_s_to_total: "指定の全量にする"};
-      for (const [label, addition] of [["希釈液", v?.diluent], ["基剤", v?.base], ["賦形剤", v?.excipient]]) {
-        if (!addition) continue;
-        const amount = addition.volume || addition.quantity;
-        summary.push([label, addition.name, modes[addition.mode], amount && rxInstructionDose(amount)].filter(Boolean).join(" "));
-      }
-      if (v?.dates?.length > 3) summary.push(v.dates.join("・"));
-      for (const [index, step] of (v?.steps || []).entries()) {
-        const times = step.timings?.map(key => RX_TIMINGS[key] || key).join("・");
-        summary.push([`第${index + 1}段階`, step.starts_on && "開始 " + step.starts_on, step.ends_on && "終了 " + step.ends_on,
-          step.days && step.days + "日間", times, step.per_day && "1日" + step.per_day + "回", step.quantity && rxInstructionDose(step.quantity)]
-          .filter(Boolean).join(" "));
-      }
-      for (const row of targetRows(item, rows)) {
-        const c = v?.components?.find(part => part.line_no === rows.indexOf(row) + 1);
-        const details = [row.inputs.drug_name.value];
-        if (c) {
-          for (const q of [c.withdraw_volume, c.ingredient_amount, c.quantity, c.product_quantity, c.ingredient_quantity]) {
-            if (q) details.push(rxInstructionDose(q));
-          }
-          if (c.order) details.push("配合順 " + c.order);
-          if (c.ratio) {
-            const basis = {mass: "質量", volume: "体積", equal: "等量", other: "その他"}[c.ratio_basis] || "基準の記載なし";
-            details.push(`比率（${basis}） ${c.ratio}`);
-          }
-          if (c.separate_pack) details.push("別包");
-        }
-        summary.push(details.join(" "));
-      }
-      return [`追加指示${i + 1}`, summary.join("　")];
+      if (change === "target") return [`追加指示${i + 1}`, "薬や服用時点が変わりました。対象を再確認してください。"];
+      const current = {...item, targets: resolveTargets(item), value: currentValue(item, rows)};
+      if (change === "pca") current.value.confirmation = {status: "unconfirmed"};
+      return [`追加指示${i + 1}`, rxInstructionSummary(current, rx)];
     });
   };
 
@@ -528,6 +547,8 @@ function rxPrepEditor(grid, unmark) {
       if (change === "target" || !Object.hasOwn(RX_IX_KINDS, item.kind) || !Object.hasOwn(RX_IX_STATES, item.status)) {
         issue(itemButtons.get(index + 1) || addButton, "対象の薬や分量が変わったか、服用時点や指示の内容を確認できません。原本に戻すか、指示を外して入力し直してください。",
           `追加指示${index + 1}　`, () => open(item.kind, null, item));
+      } else if (change === "pca") {
+        issue(itemButtons.get(index + 1) || addButton, pcaMessage(item), `追加指示${index + 1}　`, () => open(item.kind, null, item, "reconfirm"));
       } else if (change === "course" || item._needsReconfirm) {
         const target = itemButtons.get(index + 1) || addButton;
         issue(target, change === "course" ? courseWarning : "前回Doから引き継いだ指示です。開いて今回の内容を確認し、「指示を反映」してください。",
@@ -542,11 +563,18 @@ function rxPrepEditor(grid, unmark) {
       const target = itemButtons.get(num) || addButton;
       const hints = {
         rate: "流量の数値・単位と総量・時間の整合を確認してください。",
-        concentration: "濃度と総薬量・総液量の整合を確認してください。",
+        basal_rate: "基礎流量の数値と単位、時間の単位を原本と照合してください。",
+        concentration: item?.kind === "continuous_infusion" ? "濃度と総薬量・総液量の整合を確認してください。" :
+          "濃度の数値と単位を原本と照合してください。",
         confirmed_by: "確認する薬剤師が操作し、根拠資料の版と確認日を入力してください。",
-        reconfirm: "対象の薬が変わっています。「未確認」で一度保存してから、今回の薬剤師確認を入力してください。",
+        reconfirm: item?.kind === "narcotic_pca" ? pcaWarning + pcaReuse :
+          "対象の薬が変わっています。「未確認」で一度保存してから、今回の薬剤師確認を入力してください。",
         delivery_form: "麻薬PCAの交付形態と安全確認チェックを確認してください。",
-        targets: "対象の薬品・剤を確認してください。",
+        targets: item?.value?.mix_scope === "same_rp" ? "「同じ剤の混合」は同じ剤の薬を選んでください。" :
+          "対象範囲と、選んだ薬や剤が指示に合っているか確認してください。",
+        conflict: "同じ薬の指示が重なっています。対象の薬、適用期間、服用時点を確認してください。",
+        duplicate: "対象と適用期間、服用時点が同じ指示の重複を確認してください。",
+        diluent: "調製方法と希釈液の加え方を照合し、希釈液の量と対象の薬を確認してください。",
         components: "各薬の配合量・単位・役割を原本と照合してください。",
         total_volume: "採取量・希釈液量と仕上がり液量を確認してください。",
         finish_quantity: "各薬の量と仕上がり量を確認してください。",
@@ -810,7 +838,21 @@ function rxPrepEditor(grid, unmark) {
       }
       const unchanged = matchesExisting(value, next, nextTimings);
       const confirmation = detailArea.querySelector('[name="ix_confirm_status"]');
-      if (!unchanged && confirmation && !confirmation.value) return warn("指示を変更したため、薬剤師の確認状態を選び直してください。", confirmation);
+      if (confirmation && !confirmation.value && (!unchanged || change === "pca")) {
+        return warn("指示を変更したため、薬剤師の確認状態を選び直してください。", confirmation);
+      }
+      // Keep the saved check until a successful save reloads the form. Switching
+      // to "unconfirmed" and back in this draft alone cannot renew that check.
+      const proof = kindSelect.value === "narcotic_pca" && pcaEvidence(value?.confirmation);
+      if (proof && savedPca.some(old => rxEqual(old.proof, proof))) {
+        const candidate = {...next, kind: kindSelect.value, status: statusSelect.value, starts_on: startsOn.value,
+          ends_on: endsOn.value, timings: nextTimings, value};
+        remember(candidate, rows);
+        const context = pcaContext(candidate, existing);
+        if (!savedPca.some(old => (!old.proof || rxEqual(old.proof, proof)) && sameContext(old.context, context))) {
+          return warn(pcaWarning + pcaReuse, confirmation);
+        }
+      }
       const entry = existing || {};
       if (nextTimings.length) entry.timings = nextTimings; else delete entry.timings;
       entry.kind = kindSelect.value;
@@ -824,6 +866,7 @@ function rxPrepEditor(grid, unmark) {
       if (value) entry.value = value; else delete entry.value;
       remember(entry, rows);
       if (!existing) grid.instructions.push(entry);
+      rememberPca(entry);
       grid.clearInstructionEditor();
       grid.drawInstructions();
       grid.prepEdited();
@@ -855,9 +898,18 @@ function rxPrepEditor(grid, unmark) {
     editor.hidden = false;
     addButton.setAttribute("aria-expanded", "true");
     grid.cancelInstruction = finish;
-    grid.instructionInput = (part === "rate" && editor.querySelector('[name="ix_rate_amount"], [name="ix_basal_amount"]')) || kindSelect;
+    if (change === "pca" && !part) part = "reconfirm";
+    const correction = {targets: "scope", conflict: "scope", duplicate: "scope", diluent: "extra_mode",
+      rate: initialKind === "narcotic_pca" ? "basal_amount" : "rate_amount", basal_rate: "basal_amount",
+      concentration: initialKind === "injection" ? "inj_concentration_amount" : "conc_numerator_amount",
+      reconfirm: "confirm_status"}[part];
+    const control = correction && editor.querySelector(`[name="ix_${correction}"]`);
+    const detail = control?.closest("details");
+    if (detail && editor.contains(detail)) detail.open = true;
+    grid.instructionInput = control || kindSelect;
     grid.prepStarted();
-    grid.instructionInput.focus();
+    if (change === "pca" && control) warn(pcaMessage(existing), control);
+    else grid.instructionInput.focus();
   }
 
   addButton.onclick = () => open("schedule", null, null);

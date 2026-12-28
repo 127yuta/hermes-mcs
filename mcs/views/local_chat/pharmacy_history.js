@@ -187,13 +187,8 @@ function rxAppendInstructions(box, rx) {
     const ixBox = el("div", null, "rx-history-instructions");
     if (rx.voided_at) ixBox.append(el("strong", "取消し済みの処方です。", "hc-caution"));
     if (ixItems.length) {
-      const target = ({scope, number}) => scope === "line"
-        ? [`${number}行目`, rx.lines[number - 1]?.drug_name].filter(Boolean).join(" ")
-        : ({rp: "剤" + number, group: "調製グループ" + number, mix: "混合" + number, prescription: "処方全体"})[scope];
-      const ul = el("ul", null, "rx-ix-summary-list", ixItems.map(item => {
-        const where = item.targets?.map(target).filter(Boolean).join("・");
-        return el("li", [where, rxInstructionSummary(item)].filter(Boolean).join("　"));
-      }));
+      const ul = el("ul", null, "rx-ix-summary-list",
+        ixItems.map(item => el("li", rxInstructionSummary(item, rx), "hc-note")));
       ixBox.append(el("h4", "追加指示"), ul);
     }
     if (changeItems.length || blocked.length) {

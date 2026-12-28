@@ -27,6 +27,11 @@ async function checkPrepEntry() {
     for (const line of record.lines) Object.assign(line, {mixing: null, mix_no: null, one_pack: null});
     const {form, grid, panel, menu, field, members, edit, apply, click} = workspace(h, record);
     await settle();
+    for (const [name, command] of [["prep_groups", "調剤をまとめる"], ["mixes", "混合にする"]]) {
+      const error = h.run("rxProblems")(form, [name + ".1.positions"]).find(p => p.input === grid.rows()[0].op);
+      assert.ok(error && !error.open && error.prefix.includes(command));
+      assert.match(error.prefix + error.text, /対象の薬/);
+    }
     menu(0, "g");
     assert.equal(document.activeElement, field("kind"));
     h.press(form, "Escape");
@@ -483,17 +488,84 @@ async function checkInstructionFields() {
       apply();
       assert.deepEqual(collect(), [item], item.kind + " keeps source, time, quantity and checks");
     }
+    const readCurrent = () => {
+      const instructions = collect();
+      const shown = grid.instructionReviewFields()[0][1];
+      const history = h.run("rxReadView")({...record, ...grid.collect(), instructions});
+      assert.equal(history.querySelector(".rx-ix-summary-list").children[0].textContent, shown);
+      assert.deepEqual(collect(), instructions, "reading the instructions preserves the saved values");
+      assert.doesNotMatch(shown, /undefined|true|false|confirmed_by|synthetic/);
+      return shown;
+    };
     const review = item => {
       grid.loadInstructions([item], {mode: "edit"});
-      return grid.instructionReviewFields()[0][1];
+      return readCurrent();
     };
+    const pack = {...instruction("packing", [2], {method: "excluded", exclusion_reason: "moisture", exclusion_note: "合成の補足"}),
+      starts_on: "2026-12-01", ends_on: "2026-12-07"};
+    const excluded = review(pack);
+    assert.match(excluded, /2行目 見本錠B 10mg.*包外.*夕・朝\n適用開始 2026-12-01　適用終了 2026-12-07\n包外の理由 吸湿\n包外の補足 合成の補足/);
+    assert.doesNotMatch(review({...pack, status: "unknown"}), /吸湿|合成の補足/);
+    assert.match(review(instruction("packing", [1], {method: "separate", reason: "crushed_separate"})), /別包の理由 粉砕後に別包/);
+    assert.match(review({...pack, targets: [{scope: "group", number: 1}], value: {method: "one_pack", group_label: "包A"}}),
+      /調製グループ1・1行目 見本錠A 5mg・2行目 見本錠B 10mg.*一包化　包A/);
+    for (const [laterality, side] of [["left", "左"], ["right", "右"], ["bilateral", "両側"], ["unspecified", "左右指定なし"]]) {
+      const use = review({...topical, targets: [{scope: "mix", number: 1}], value: {...topical.value,
+        site: {location: "前腕", laterality, frequency: "1日2回", condition: "合成条件"},
+        base: {name: "合成基剤", mode: "q_s_to_total", quantity: q("30", "g", "preparation")},
+        containers: {kind: "jar", count: 2, per_container: q("15", "g", "container"), dispensing_changed: false}}});
+      assert.ok(use.includes("部位 前腕（" + side + "）"));
+      assert.match(use, /^混合1　外用混合.*\n基剤 合成基剤 指定の全量にする 1調製 製剤量 30g\n回数 1日2回　塗布条件 合成条件/);
+      assert.match(use, /容器数 2　軟膏容器　容器ごとの量 1容器 製剤量 15g　調剤時の容器変更なし\n3行目 見本軟膏L 0.1% 比率（質量） 2\n4行目 見本クリームM 比率（質量） 5/);
+    }
+    const shot = review(instruction("injection", [5], {...injection, administrator: "nurse", site: "合成部位",
+      device: "ampoule", concentration: {amount: "0.50", unit: "mg/mL"}, interval: {pattern: "every_n_hours", every: 8, condition: "合成条件"}}));
+    assert.match(shot, /交付3アンプル　投与量 製剤量 1回0\.25mL/);
+    assert.match(shot, /器具 アンプル　投与者 看護師　注射部位 合成部位　濃度 0\.50mg\/mL　間隔 8時間ごと　投与条件 合成条件/);
+    assert.doesNotMatch(shot, /交付総量|1日3回/);
+    const applied_at = "2026-12-01T12:00:05+09:00";
+    const concentration = {numerator_amount: "1.25", numerator_unit: "mg", denominator_amount: "5", denominator_unit: "mL"};
+    const flow = review(instruction("continuous_infusion", [7], {route: "continuous_iv", applied_at, change_kind: "rate_change",
+      concentration, rate: {amount: "0.025", numerator_unit: "mg", time_unit: "minute", per_kg: true, weight_kg: "50.5"},
+      total_volume: q("20", "mL", "preparation"), total_drug: q("5", "mg", "preparation", "ingredient"), duration: {amount: "30", unit: "minute"}}));
+    assert.match(flow, /流量 0\.025mg\/kg\/分.*\n適用日時 2026-12-01 12:00:05\+09:00　流量変更\n体重 50\.5kg　濃度 1\.25mg\/5mL/);
+    assert.match(flow, /総液量 1調製 製剤量 20mL　総薬量 1調製 原薬量 5mg　予定時間 30分/);
+    const pump = review(instruction("narcotic_pca", [8], {...pca, applied_at, concentration, device_kind: "合成ポンプ",
+      basal_rate: {amount: "0.25", numerator_unit: "mL", time_unit: "hour"},
+      hourly_limit: {...pca.hourly_limit, max_amount: q("1.2", "mL", "total")}}));
+    assert.match(pump, /基礎 0\.25mL\/時間　麻薬区分 麻薬　PCAあり　薬剤師未確認.*\n適用日時 2026-12-01 12:00:05\+09:00\n機器 合成ポンプ　濃度 1\.25mg\/5mL/);
+    assert.match(pump, /追加1回量 製剤量 0\.2mL　ロックアウト時間 15分\n追加投与の上限（2時間）　6回　上限量 全量 製剤量 1\.2mL/);
+    assert.match(pump, /交付容器 バッグ　交付先 看護師代理受領\n本人依頼の確認なし　医師指示の確認あり/);
+    assert.doesNotMatch(pump, /流量固定|改ざん防止|0\.25mg\/mL/);
+    for (const [pca_status, label] of [["unknown", "PCA不明"], ["disabled", "PCAなし"]]) {
+      const other = review(instruction("narcotic_pca", [8], {route: pca.route, narcotic_status: "unknown", pca_status,
+        delivery_form: {container: "tamper_evident_pump", recipient: "patient_or_family", tamper_evident_checked: true, flow_lock_checked: false}}));
+      assert.ok(other.includes("麻薬区分 不明　" + label));
+      assert.match(other, /改ざん防止の確認あり　流量固定の確認なし/);
+      assert.doesNotMatch(other, /本人依頼|医師指示|ロックアウト|追加投与|適用日時/);
+    }
+    assert.match(review(processing), /薬剤師確認済み.*\n加工量 1日 製剤量 1\/2錠\n根拠の版 第1版　確認日 2026-11-01\n根拠 調剤記録（第4版）/);
     const volume = review(instruction("injection_mix", [5, 6], {...admixture, total_volume: q("10", "mL", "container"),
       diluent: {name: "合成液", volume: q("6", "mL", "preparation"), mode: "added"}}));
-    assert.match(volume, /調製2個.*仕上がり 1容器 製剤量 10mL.*希釈液 合成液 指定量を加える 1調製 製剤量 6mL/);
+    assert.match(volume, /調製2個.*仕上がり 1容器 製剤量 10mL　夕・朝\n希釈液 合成液 指定量を加える 1調製 製剤量 6mL/);
+    assert.match(volume, /5行目 合成注射薬1 主薬 採取量 1調製 製剤量 0\.25mL\n6行目 合成注射薬2 添加剤 採取量 1調製 製剤量 3\.75mL/);
     assert.doesNotMatch(volume, /総量|全量/);
+    for (const [part, message, name] of [["diluent", /調製方法と希釈液の加え方/, "extra_mode"],
+      ["targets", /対象範囲と、選んだ薬や剤/, "scope"], ["conflict", /同じ薬の指示.*適用期間、服用時点/, "scope"]]) {
+      const error = h.run("rxProblems")(form, ["instructions.1." + part]).find(p => p.prefix.startsWith("追加指示1"));
+      assert.match(error.text, message);
+      error.open();
+      assert.equal(document.activeElement, field(name));
+      button(editor, "やめる").click();
+    }
+    const diluted = review({...instruction("injection_mix", [], {prep_mode: "dilute_to_volume", bags: 1,
+      components: [{line_no: 5, role: "active", ingredient_amount: q("1/2", "mg", "single", "ingredient"), dispensed_units_used: 2}],
+      diluent: {name: "合成液", line_no: 6, volume: q("4", "mL", "single"), mode: "q_s_to_total"}}), targets: [{scope: "rp", number: 3}]});
+    assert.match(diluted, /^剤3　混注　指定の全量に希釈.*\n希釈液 合成液 （6行目） 指定の全量にする 1回 製剤量 4mL/);
+    assert.match(diluted, /5行目 合成注射薬1 主薬 成分量 1回 原薬量 1\/2mg 使用本数 2本\n6行目 合成注射薬2（希釈液）/);
     assert.match(review(instruction("mixing", [1, 2], {method: "compound", mix_scope: "explicit_split",
       components: [{line_no: 1, order: 2, ratio: "3", ratio_basis: "volume"}, {line_no: 2, order: 1, ratio: "2", ratio_basis: "volume"}],
-      finish_quantity: q("20", "mL", "total")})), /仕上がり 全量 製剤量 20mL.*配合順 2 比率（体積） 3.*配合順 1 比率（体積） 2/);
+      finish_quantity: q("20", "mL", "total")})), /仕上がり 全量 製剤量 20mL\n1行目 見本錠A 5mg 配合順 2 比率（体積） 3\n2行目 見本錠B 10mg 配合順 1 比率（体積） 2/);
     assert.match(review(instruction("schedule", [1], {pattern: "titration", steps: [{...steps[0], days: 2, per_day: 2}, steps[1]]})),
       /第1段階 2日間 夕・朝 1日2回 1日 製剤量 1\/2錠/);
     for (const key of ["starts_on", "ends_on"]) {
@@ -545,9 +617,138 @@ async function checkInstructionFields() {
     const first = grid.rows()[0];
     grid.rows()[1].after(first);
     assert.deepEqual(collect()[0].value.components.map(c => c.line_no), [2, 1]);
-    assert.match(grid.instructionReviewFields()[0][1], /見本錠B 10mg 1回 原薬量 0.05mg.*見本錠A 5mg 1日 製剤量 3.2g/);
+    assert.match(readCurrent(), /1行目 見本錠B 10mg 1回 原薬量 0\.05mg\n2行目 見本錠A 5mg 1日 製剤量 3\.2g 溶解前 別包あり/);
     first.inputs.amount.value = "9";
     assert.ok(h.run("rxProblems")(form).some(issue => /対象の薬や分量が変わった/.test(issue.text)));
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkPcaReconfirmation() {
+  const {content} = require("../runtime");
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const lines = [1, 2].map(i => sampleInjection("continuous_sc", 1, "61000000" + i));
+  const {form, grid} = workspace(h, rxPreviousRecord({lines, rp_numbers: [1, 1], prep_groups: [], mixes: []}));
+  document.body.append(form);
+  try {
+    await settle();
+    const editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
+    const field = name => editor.querySelector('[name="ix_' + name + '"]');
+    const set = (name, value) => {field(name).value = value; field(name).onchange?.();};
+    const edit = index => grid.openInstruction(grid.instructions[index].kind, null, grid.instructions[index]);
+    const apply = expected => {
+      button(editor, "指示を反映").click();
+      if (!expected) return assert.ok(editor.hidden, content(editor).slice(-150));
+      assert.ok(!editor.hidden);
+      assert.match(content(editor), expected);
+      assert.equal(document.activeElement, field("confirm_status"));
+    };
+    const collect = () => JSON.parse(JSON.stringify(grid.collectInstructions()));
+    const item = (kind, value, number = 1) => ({kind, origin: {kind: "dispensing", id: 9, version: 4}, status: "confirmed",
+      targets: [{scope: "line", number}], value});
+    const rate = {amount: "0.25", numerator_unit: "mL", time_unit: "hour"};
+    const proof = {status: "confirmed", evidence_version: "合成第2版", evidence_date: "2026-12-19", confirmed_by: 1};
+    const pca = {...item("narcotic_pca", {route: "continuous_sc", narcotic_status: "narcotic", pca_status: "disabled",
+      basal_rate: rate, concentration: {numerator_amount: "1.25", numerator_unit: "mg", denominator_amount: "5", denominator_unit: "mL"},
+      delivery_form: {container: "bag", recipient: "pharmacy_to_nurse", prescriber_order_confirmed: true}, confirmation: proof}),
+      starts_on: "2026-12-20", ends_on: "2026-12-22", timings: ["morning"]};
+    const flow = item("continuous_infusion", {route: "continuous_sc", rate});
+    const load = (...items) => grid.loadInstructions(items, {mode: "edit"});
+    const stale = expected => {
+      const label = content(grid.instructionPanel.querySelector(".rx-ix-chip"));
+      const review = grid.instructionReviewFields()[0][1];
+      const problems = h.run("rxProblems")(form).filter(issue => issue.prefix.startsWith("追加指示1"));
+      assert.equal(problems.length, expected ? 1 : 0);
+      if (expected) {
+        assert.match(label, /関連する注射指示を再確認/);
+        assert.match(problems[0].text, /「未確認」で一度保存/);
+        assert.doesNotMatch(label + review, /薬剤師確認済み/);
+        assert.deepEqual(collect()[0].value.confirmation, {status: "unconfirmed"});
+      } else {
+        assert.match(review, /薬剤師確認済み/);
+        assert.deepEqual(collect()[0].value.confirmation, proof);
+      }
+    };
+    for (const [name, amount] of [["conc_numerator_amount", "1.5"], ["basal_amount", "0.35"]]) {
+      load(pca);
+      edit(0);
+      set(name, amount);
+      apply(/確認状態を選び直し/);
+      set("confirm_status", "confirmed");
+      apply(/「未確認」で一度保存/);
+      assert.deepEqual(collect(), [pca]);
+      set("confirm_status", "unconfirmed");
+      apply();
+      assert.equal(collect()[0].value.confirmation.confirmed_by, undefined);
+      edit(0);
+      set("confirm_status", "confirmed");
+      apply(/「未確認」で一度保存/);
+      button(editor, "やめる").click();
+      const unconfirmed = collect(), updates = h.updated().length;
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(h.updated().length, updates + 1);
+      assert.deepEqual(h.updated().at(-1)[1].values.instructions, unconfirmed);
+      edit(0); // A saved unconfirmed edition can now use the same evidence.
+      set("confirm_status", "confirmed");
+      apply();
+      stale(false);
+    }
+    load(pca, flow);
+    edit(1);
+    set("rate_amount", "0.35");
+    apply();
+    stale(true);
+    edit(0);
+    assert.equal(document.activeElement, field("confirm_status"));
+    set("confirm_status", "confirmed");
+    apply(/「未確認」で一度保存/);
+    button(editor, "やめる").click();
+    edit(1);
+    set("rate_amount", "0.25");
+    apply();
+    assert.equal(collect()[1].origin.kind, "corrected");
+    stale(false); // Restoring the instruction leaves only the origin changed.
+    edit(1);
+    set("cont_note", "合成の補足");
+    apply();
+    stale(true);
+    edit(0);
+    set("confirm_status", "confirmed");
+    set("evidence_version", "合成第3版");
+    apply();
+    assert.equal(collect()[0].value.confirmation.evidence_version, "合成第3版");
+    assert.match(grid.instructionReviewFields()[0][1], /薬剤師確認済み/);
+
+    const mixture = item("injection_mix", {prep_mode: "single_fill", bags: 1,
+      components: [{line_no: 1, role: "active", withdraw_volume: {amount: "1", unit: "mL", basis: "product", meaning: "preparation"}}]});
+    for (const [other, overlap] of [
+      [mixture, true], [item("injection", {route: "continuous_sc", technique: "continuous"}), true],
+      [{...flow, starts_on: "2026-12-22"}, true], [{...flow, ends_on: "2026-12-19"}, false],
+      [{...flow, starts_on: "2026-12-23"}, false], [{...flow, timings: ["evening"]}, false],
+      [item("continuous_infusion", flow.value, 2), false],
+    ]) {
+      load(pca, other);
+      edit(1);
+      button(editor, "この指示を外す").click();
+      stale(overlap);
+    }
+    load(pca);
+    grid.openInstruction("injection", grid.rows()[0]);
+    set("status", "unknown");
+    apply();
+    stale(true);
+    load(pca, collect()[1]);
+    edit(1);
+    set("status", "omitted");
+    apply();
+    stale(true);
+    load(pca, mixture);
+    const [first, second] = grid.rows();
+    second.after(first);
+    assert.equal(collect()[1].value.components[0].line_no, 2);
+    edit(1);
+    apply();
+    stale(false);
   } finally {form.remove(); h.restore();}
 }
 
@@ -595,6 +796,7 @@ async function checkPreparationTargetChanges() {
 }
 
 module.exports = [
+  whenPharmacy(collected("x12 checkPcaReconfirmation", checkPcaReconfirmation)),
   whenPharmacy(collected("x03_x15 checkPreparationTargetChanges", checkPreparationTargetChanges)),
   whenPharmacy(collected("x03_x15 checkInstructionFields", checkInstructionFields)),
   whenPharmacy(collected("1426 checkPrepEntry", checkPrepEntry)),
