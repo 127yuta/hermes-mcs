@@ -16,6 +16,7 @@ __all__ = [
     "compare_instructions",
     "compare_paper_and_book_instructions",
     "compare_prior_instructions",
+    "prior_notices",
     "extract_from_paper_rx",
     "required_detail_sections",
     "summarize_instruction_changes",
@@ -851,6 +852,21 @@ def compare_prior_instructions(previous, current, pairs):
     states = {item["status"] for item in items}
     status = "different" if "different" in states else "uncomparable" if "uncomparable" in states else "same"
     return {"status": status, "items": items}
+
+
+def prior_notices(comparison):
+    """Group by comparison state without disclosing instructions or counting unmatched rows as changes."""
+    entries = comparison.get("instruction_comparison", {}).get("items", ())
+
+    def kinds(status):
+        names = (_KIND_LABELS.get(entry["kind"], "種類不明")
+                 for entry in entries if entry["status"] == status)
+        return "、".join(dict.fromkeys(names))
+
+    if changed := kinds("different"):
+        yield f"追加指示（{changed}）に変更があります。", False
+    if unresolved := kinds("uncomparable"):
+        yield f"追加指示（{unresolved}）に前回と比べられない項目があります。", True
 
 
 # --- X14 (#1644): 必要な詳細欄だけを開く投影 -----------------------------------

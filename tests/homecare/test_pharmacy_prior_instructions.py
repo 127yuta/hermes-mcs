@@ -11,6 +11,7 @@ import pharmacy_api
 import pharmacy_copy as copying
 import pharmacy_instruction_diff as instruction_diff
 import pharmacy_prescriptions as prescriptions
+import pharmacy_previsit as previsit
 from rx_testkit import line
 
 
@@ -73,6 +74,37 @@ class TestPriorInstructions(TestCase):
         assert copying.compare_course(previous, saved) == []
         assert copying.compare_details(previous["lines"], saved["lines"]) == {
             "differences": shown["differences"], "marks": shown["marks"]}
+
+    def test_quantity_difference_stays_visible_after_save_without_changing_report_rows(self):
+        self.save(_schedule())
+        saved = self.save(_schedule(amount="2"), issued_on="2026-12-22")
+        start = self.db.total_changes
+        hint = "追加指示（服用スケジュール）に変更があります。"
+        before = previsit._prescription_diff(self.db, self.pid)
+        assert before["state"] == "ok" and before["items"] == [hint]
+        event = copying.timeline_events(self.db, self.pid)["items"][0]
+        assert event["differences"] == [hint] and event["difference_count"] == 1
+        text = copying.comparison(self.db, saved)["prescription_diff"]
+        assert hint in text and "変わりはありません" not in text
+        # Reports assemble their own instruction section, not the short staff-facing notice.
+        assert hint not in copying.diff_lines(saved, copying.select_comparison(self.db, saved))
+        assert self.db.total_changes == start
+
+    def test_unmatched_instructions_are_flagged_without_disclosing_the_prior_value(self):
+        self.save(_schedule(amount="8.17"))
+        saved = self.save(issued_on="2026-12-22")
+        hint = "追加指示（服用スケジュール）に前回と比べられない項目があります。"
+        assert previsit._prescription_diff(self.db, self.pid)["items"] == [hint]
+        assert copying.timeline_events(self.db, self.pid)["items"][0]["differences"] == [hint]
+        text = copying.comparison(self.db, saved)["prescription_diff"]
+        assert hint in text and not any(token in text for token in ("中止", "8.17", "変わりはありません"))
+
+    def test_equivalent_instructions_do_not_create_a_timeline_notice(self):
+        self.save(_schedule())
+        saved = self.save(_schedule(amount="１．５００"), issued_on="2026-12-22")
+        assert previsit._prescription_diff(self.db, self.pid)["state"] == "no_change"
+        assert copying.timeline_events(self.db, self.pid)["items"][0]["difference_count"] == 0
+        assert "変わりはありません" in copying.comparison(self.db, saved)["prescription_diff"]
 
     def test_new_previous_version_invalidates_review_and_correction_uses_the_selected_partner(self):
         first = self.save(_schedule())

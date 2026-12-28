@@ -887,10 +887,14 @@ def _course_details(previous, current, generics, ignored=()):
 
 
 def compare_course(previous, current):
-    """compare_lines with the approved dictionary (#630), for the three places that show a difference to staff: the
-    写す difference text (``_diff_text``), 訪問前の1枚 (pharmacy_previsit) and the outlook of a prescription being
-    entered (``prescription.preview`` in pharmacy_api). A brand change then pairs the same way in each."""
+    """Only line and preparation changes. Reports assemble their own instruction section."""
     return course_details(previous, current)["differences"]
+
+
+def display_differences(comparison):
+    """Keep notices visible in capped histories without changing the one-to-one review marks."""
+    notices = [text for text, _ in instruction_diff.prior_notices(comparison)]
+    return notices + comparison["differences"]
 
 
 _UNSET = object()
@@ -1008,7 +1012,7 @@ def timeline_events(db, patient_id, *, limit=14):
             selection = select_comparison(db, rx)
         else:
             selection = _selection_result(key, previous, other)
-        differences = comparison["differences"]
+        differences = display_differences(comparison)
         body = _body_texts(rx)
         events.append({
             "kind": "prescription",
@@ -1064,10 +1068,10 @@ def comparison(db, rx):
 
 
 def _diff_text(rx, selection):
-    return "\n".join(diff_lines(rx, selection))
+    return "\n".join(diff_lines(rx, selection, include_instructions=True))
 
 
-def diff_lines(rx, selection):
+def diff_lines(rx, selection, *, include_instructions=False):
     """The difference from the comparison partner ``selection`` (select_comparison), one line per element."""
     head = []
     if rx["voided_at"] is not None:
@@ -1084,7 +1088,8 @@ def diff_lines(rx, selection):
     previous = selection["previous"]
     if previous is None:
         return head + ["比べる前回の処方はありません。"]
-    rows = compare_course(previous, rx)
+    rows = (display_differences(course_details(previous, rx)) if include_instructions
+            else compare_course(previous, rx))
     caution = _comparison_caution(previous, rx)
     return head + ([caution] if caution else []) + (rows or ["前回から変わりはありません。"])
 
