@@ -507,12 +507,9 @@ def reports_of_patient(db, patient_id, *, summary=False):
 
 
 def _instruction_summary(current, previous):
-    after = current.get("instructions") or []
-    # Without a same-source comparison only the current confirmation status is known.
-    before = previous.get("instructions", []) if previous else after
-    if not before and not after:
+    if not current.get("instructions") and not (previous or {}).get("instructions"):
         return None
-    summary = instruction_diff.summarize_instruction_changes(before, after)
+    summary = instruction_diff.summarize_prior_instructions(previous, current)
     return {
         "prescription_id": current["prescription_id"],
         "prescription_version": current["version"],
@@ -548,6 +545,12 @@ def instruction_summaries_for_visits(db, dates, *, section=None):
         f"SELECT prescription_id,patient_id,version,issued_on,instruction_version FROM pharmacy_prescriptions "
         f"WHERE prescription_id IN ({marks})", args)}
     instruction_store.attach(db, "prescription", loaded.values())
+    # An empty seal is a removal. Read rows only for genuine pairs, reusing the attached editions.
+    paired = {key for new, old in previous.items()
+              if loaded[new].get("instructions") and loaded[old].get("instructions") for key in (new, old)}
+    if paired:
+        courses = prescriptions._with_lines(db, (loaded[key] for key in paired), for_review=True)
+        loaded.update((course["prescription_id"], course) for course in courses)
     summaries = {}
     for key in ids:
         summary = _instruction_summary(loaded[key], loaded.get(previous.get(key)))

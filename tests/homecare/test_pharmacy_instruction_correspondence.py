@@ -1,16 +1,25 @@
-"""処方と手帳の追加指示を、各版の薬品行と照合した対応だけで比較する。"""
+"""処方と手帳、訪問、調剤の追加指示を、各版の薬品行と照合した対応だけで比較する。"""
+from contextlib import contextmanager
 from copy import deepcopy
 from unittest import TestCase
+from unittest.mock import Mock
 
-from homecare_store import transaction
+import homecare_documents
+import homecare_organizations as organizations
+from homecare_store import Conflict, audit, transaction
 from homecare_testkit import REGISTRY
+import pharmacy_api
+import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_comparison as comparison
 import pharmacy_dispensing_sources as documents
 import pharmacy_instruction_diff as diff
 from pharmacy_instructions import MAX_INSTRUCTIONS
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_session as session
+import pharmacy_records_reports as reports
+import pharmacy_visit_report as visit_report
 from rx_testkit import line
+from scope_read_testkit import confirmed_report
 from techo_testkit import encode, example, oral_rp
 import test_pharmacy_paper_trace as trace
 
@@ -23,6 +32,23 @@ def _packing(*numbers, scope="line", method="one_pack"):
 
 def _pairs(*sources):
     return [{"prescription_position": n, "source_position": source} for n, source in enumerate(sources, 1)]
+
+
+def _course(order, *instructions):
+    rows = [line(f"合成薬{name}錠５ｍｇ", pos, days=7, drug_code={"A": "690000001", "B": "690000002"}[name])
+            for pos, name in enumerate(order, 1)]
+    return {"lines": rows, "prep_groups": [], "mixes": [], "instructions": list(instructions)}
+
+
+@contextmanager
+def _line_reads(db, expected):
+    before, reads = db.total_changes, []
+    db.set_trace_callback(lambda sql: reads.append(1) if "FROM pharmacy_prescription_lines " in sql else None)
+    try:
+        yield
+    finally:
+        db.set_trace_callback(None)
+    assert db.total_changes == before and len(reads) == expected
 
 
 _UNMATCHED = [{"prescription_position": 1, "unmatched_reason": "missing"},
@@ -115,6 +141,162 @@ class TestStoredInstructionCorrespondence(TestCase):
         self.case = trace.TestPaperTrace()
         self.addCleanup(self.case.doCleanups)
         self.case.setUp()
+
+    def request(self, day, course, **values):
+        return {"values": {"patient_id": self.case.pid, "issued_on": day, "institution": "合成医院",
+                           "prescription_kind": "regular", **course, **values}}
+
+    def correct(self, rx, course):
+        return self.case.save({"id": rx["prescription_id"], "expected_version": rx["version"], "values": course})
+
+    def start(self, order):
+        return pharmacy_api.write(self.case.db, "dispensing.step", {
+            "id": order["order_id"], "expected_version": order["version"], "step": order["step"], "action": "start"},
+            actor=self.case.actor, registry=REGISTRY)["record"]
+
+    def test_changed_drugs_agree_in_preview_visit_and_report_and_do_not_rewrite_a_confirmed_report(self):
+        case, day = self.case, "2026-12-12"
+        items = [_packing(1), _packing(2, method="excluded")]
+        prior = case.save(self.request("2026-12-01", _course("AB", *items)))
+        request = self.request(day, _course("BA", *items))
+        preview = case.write("preview", request)
+        compared = preview["instruction_comparison"]["items"]
+        assert [(i["current_positions"], i["changed_axes"]) for i in compared] == [([2], ["method"]), ([1], ["method"])]
+        rx = case.save(request, expected_digest=preview["digest"])
+        with _line_reads(case.db, 1):
+            visits = reports.instruction_summaries_for_visits(case.db, {(case.pid, day), (case.pid, "2026-12-13")})
+        review = visits[case.pid, day]
+        assert len(visits) == 2 and review["previous_prescription_id"] == prior["prescription_id"]
+        for section in ("visit_sheet", "report"):
+            assert [(i["targets"], i["changed_axes"]) for i in review[section]["items"]] == [
+                (items[1]["targets"], ["method"]), (items[0]["targets"], ["method"])]
+        with _line_reads(case.db, 2):
+            changes, _, _ = visit_report._prescription_lines(case.db, Mock(), rx["prescription_id"], ("prescription_changes",))
+        assert visit_report.NO_CHANGE not in changes and sum("変更あり" in row for row in changes) == 2
+
+        org = organizations.create(case.db, {"name": "合成医院", "kind": "medical"}, actor=case.actor)["organization_id"]
+        with transaction(case.db):
+            organizations.link_tx(case.db, {"patient_id": case.pid, "organization_id": org,
+                                  "relation": "physician", "started_on": day}, actor=case.actor)
+        key = confirmed_report(case.db, REGISTRY, case.actor, case.pid, org, "合成の記録", day)["id"]
+
+        def frozen():
+            return case.db.execute("SELECT values_json,binding_json,header_json,digest FROM document_versions "
+                                   "WHERE document_id=?", (key,)).fetchall()
+
+        saved = frozen()
+        doc = homecare_documents.get(case.db, REGISTRY, key)
+        assert len(saved) == 1 and doc["values"]["prescription_changes"][-len(changes):] == changes
+        assert ["pharmacy.prescription", prior["prescription_id"]] in doc["evidence"]["prescription_changes"]
+        assert ["pharmacy.prescription", prior["prescription_id"]] not in doc["evidence"]["prescription_list"]
+        self.correct(rx, _course("BA", _packing(2), _packing(1, method="excluded")))
+        assert reports.instruction_summary_for_visit(case.db, case.pid, day, section="visit_sheet") is None
+        status, = pharmacy_api.read(case.db, "report-status", {"from": day, "to": day}, registry=REGISTRY)["items"]
+        assert "instruction_summary" not in status and frozen() == saved
+
+    def test_each_order_compares_its_own_working_edition_after_a_move_and_a_correction(self):
+        case = self.case
+        items = [_packing(1), _packing(2, method="excluded")]
+        rx = case.save(self.request("2026-12-01", _course("AB", *items)))
+        order, = dispensing.for_prescription(case.db, rx)
+        started = self.start(order)
+        changed = self.correct(rx, _course("BA", *items))
+        with _line_reads(case.db, 0):
+            work, = dispensing.for_prescription(case.db, changed)
+        summary = work["instruction_summary"]
+        assert work["stale"] and summary["requires_recheck"] and summary["changed"]
+        assert [i["changed_axes"] for i in summary["items"]] == [["method"], ["method"]]
+        assert [i["targets"] for i in summary["items"]] == [items[1]["targets"], items[0]["targets"]]
+        with self.assertRaisesRegex(Conflict, "version_conflict"):
+            pharmacy_api.write(case.db, "dispensing.step", {"id": started["order_id"],
+                               "expected_version": started["version"], "step": started["step"], "action": "done",
+                               "expected_digest": started["current_digest"]}, actor=case.actor, registry=REGISTRY)
+        other = pharmacy_api.write(case.db, "dispensing.create", {"prescription": rx["prescription_id"],
+                                   "expected_version": changed["version"], "kind": "partial"},
+                                   actor=case.actor, registry=REGISTRY)["record"]
+        self.start(other)
+        moved = self.correct(changed, _course("BA", _packing(2), _packing(1, method="excluded")))
+        with _line_reads(case.db, 1):
+            board = pharmacy_api.read(case.db, "dispensing.board", {})["items"]
+        by_version = {o["content_version"]: o["instruction_summary"] for o in board}
+        assert not by_version[1]["requires_recheck"] and not by_version[1]["items"]
+        assert by_version[2]["requires_recheck"] and len(by_version[2]["items"]) == 2
+        revised = self.correct(moved, {"instructions": [_packing(1), _packing(2)]})
+        first, second = dispensing.for_prescription(case.db, revised)
+        for row, target in ((first, 1), (second, 2)):
+            item, = row["instruction_summary"]["items"]
+            assert item["changed_axes"] == ["method"] and item["targets"] == _packing(target)["targets"]
+
+    def test_unresolved_targets_require_review_without_claiming_a_change_or_using_local_numbers(self):
+        case = self.case
+        prior = case.save(self.request("2026-12-01", _course("A", _packing(1))))
+        order, = dispensing.for_prescription(case.db, prior)
+        self.start(order)
+        current = prior
+        for order in ("AA", "B"):
+            current = self.correct(current, _course(order, _packing(1)))
+            board, = dispensing.for_prescription(case.db, current)
+            summary = board["instruction_summary"]
+            assert summary["requires_recheck"] and not summary["changed"]
+            assert [i["status"] for i in summary["items"]] == ["uncomparable", "uncomparable"]
+            notes = visit_report._instruction_report_lines(prior, current)
+            assert len(notes) == 2 and all("要確認" in n and "変更あり" not in n for n in notes)
+        # A second audit for the exact working version prevents any unique historical match.
+        with transaction(case.db):
+            audit(case.db, case.actor, "pharmacy.prescription.create", prior["prescription_id"], None, prior)
+        current = self.correct(current, _course("A", _packing(1, method="excluded")))
+        work, = dispensing.for_prescription(case.db, current)
+        summary = work["instruction_summary"]
+        assert summary["requires_recheck"] and all(i["status"] == "uncomparable" for i in summary["items"])
+
+    def test_no_selected_partner_or_no_work_does_not_invent_a_change(self):
+        case = self.case
+        prior = case.save(self.request("2026-12-01", _course("A", _packing(1))))
+        other = case.save(self.request("2026-12-05", _course("A", _packing(1, method="excluded")), institution="合成別院"))
+        temporary = case.save(self.request("2026-12-08", _course("A", _packing(1, method="excluded")),
+                                           prescription_kind="temporary"))
+        with _line_reads(case.db, 0):
+            assert reports.instruction_summaries_for_visits(
+                case.db, {(case.pid, rx["issued_on"]) for rx in (prior, other, temporary)}, section="visit_sheet") == {}
+        current = self.correct(prior, {"instructions": [_packing(1, method="excluded")]})
+        work, = dispensing.for_prescription(case.db, current)
+        assert work["content_version"] is None and not work["instruction_summary"]["requires_recheck"]
+        assert not visit_report._instruction_report_lines(None, current)
+
+    def test_rp_and_group_follow_their_members_and_an_empty_seal_needs_no_lines(self):
+        case, day = self.case, "2026-12-12"
+
+        def grouped(order, number):
+            course = _course(order, _packing(number, scope="group"), _packing(3 - number, scope="rp"))
+            course["prep_groups"] = [{"group_no": n, "kind": "one_pack", "positions": [n]} for n in (1, 2)]
+            return course
+
+        case.save(self.request("2026-12-01", grouped("AB", 1)))
+        moved = case.save(self.request(day, grouped("BA", 2)))
+        with _line_reads(case.db, 1):
+            assert reports.instruction_summary_for_visit(case.db, case.pid, day, section="visit_sheet") is None
+        changed = self.correct(moved, {"instructions": [_packing(1, scope="group"), _packing(2, scope="rp")]})
+        review = reports.instruction_summary_for_visit(case.db, case.pid, day)
+        assert review["visit_sheet"]["requires_attention"] and not review["has_changes"]
+        items = review["visit_sheet"]["items"]
+        assert len(items) == 4 and all(i["check_required"] and i["status"] == "uncomparable" for i in items)
+        self.correct(changed, {"instructions": []})
+        with _line_reads(case.db, 0):
+            removed = reports.instruction_summary_for_visit(case.db, case.pid, day)
+        assert [i["reason"] for i in removed["report"]["items"]] == ["prescribed_only"] * 2
+
+    def test_unconfirmed_instruction_stays_visible_without_a_partner_and_hides_its_note(self):
+        case = self.case
+        item = {"kind": "processing", "origin": {"kind": "manual"}, "status": "confirmed",
+                "targets": [{"scope": "line", "number": 1}], "value": {"method": "crush",
+                "confirmation": {"status": "unconfirmed"}, "note": "合成の内部メモ"}}
+        first = case.save(self.request("2026-12-01", _course("A", item)))
+        work, = dispensing.for_prescription(case.db, first)
+        assert work["instruction_summary"]["blocked_steps"] == ["packaging", "audit", "set"]
+        review = reports.instruction_summary_for_visit(case.db, case.pid)
+        assert review["has_unconfirmed"] and not review["has_changes"]
+        note, = visit_report._instruction_report_lines(None, first)
+        assert "薬剤師未確認" in note and "合成の内部メモ" not in str((note, review, work["instruction_summary"]))
 
     def hold(self, read_id, instructions=None):
         case = self.case

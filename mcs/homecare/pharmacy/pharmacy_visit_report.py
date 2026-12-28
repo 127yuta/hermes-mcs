@@ -357,11 +357,9 @@ UNKNOWN_KIND = "定期・臨時の区分が未入力のため、前回の処方�
 
 def _instruction_report_lines(previous, rx):
     """Project X15 complex instruction summaries and unconfirmed reasons with original prescription reference."""
-    before = (previous or {}).get("instructions") or []
-    after = rx.get("instructions") or []
-    if not before and not after:
+    if not rx.get("instructions") and not (previous or {}).get("instructions"):
         return []
-    report_summary = instruction_diff.summarize_instruction_changes(before, after)["report"]
+    report_summary = instruction_diff.summarize_prior_instructions(previous, rx)["report"]
     ref = f"処方#{rx['prescription_id']}（処方日 {rx['issued_on']}）"
     return [f"複雑指示 {ref}：{entry['summary']}" for entry in report_summary["items"]]
 

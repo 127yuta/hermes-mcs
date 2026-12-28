@@ -21,6 +21,7 @@ __all__ = [
     "extract_from_paper_rx",
     "required_detail_sections",
     "summarize_instruction_changes",
+    "summarize_prior_instructions",
 ]
 
 SECTION_ORDER = (
@@ -1023,7 +1024,32 @@ def summarize_instruction_changes(before_instructions, after_instructions, *, li
     before = _as_instruction_list(before_instructions, "before_instructions")
     after = _as_instruction_list(after_instructions, "after_instructions")
     diff = compare_instructions(before, after, line_pairs=line_pairs)
+    return {**_summaries(after, diff["items"]), "diff": diff}
 
+
+def summarize_prior_instructions(previous, current):
+    """Use the preview's proven drug pairs and each edition's own groups, mixes and targets."""
+    after = current.get("instructions") or []
+    if previous is None or previous.get("patient_id") != current.get("patient_id"):
+        # No selected partner (or no work started): only current confirmations are known.
+        return _summaries(after, (_compare_pair(item, item, None) for item in after if _unconfirmed_reason(item)))
+    if not previous.get("instructions") or not after:
+        # One-sided presence requires no drug rows and cannot make a pair.
+        return _summaries(after, _comparison_items(previous, current, None))
+
+    # pharmacy_copy also uses this module for the prescription preview.
+    import pharmacy_copy as copying
+
+    pairs = {}
+    if (previous["lines"] and current["lines"]
+            and not any(line.get("unreadable_direction") for rx in (previous, current) for line in rx["lines"])):
+        pairs = copying.compare_details(copying.registered_lines(previous), copying.registered_lines(current),
+                                        include_line_pairs=True)["line_pairs"]
+    entries = ({**entry, **review} for review, entry in _prior_rows(previous, current, pairs))
+    return _summaries(after, entries)
+
+
+def _summaries(after, entries):
     unconfirmed_items = []
     blocking_reasons = []
     blocked_steps: list[str] = []
@@ -1050,14 +1076,17 @@ def summarize_instruction_changes(before_instructions, after_instructions, *, li
     report_items = []
     timeline_items = []
 
-    for entry in diff["items"]:
+    has_changes = False
+    for entry in entries:
         kind = entry["kind"]
         after_item = entry["dispensed"]
         before_item = entry["prescribed"]
         u_reason = _unconfirmed_reason(after_item) if after_item is not None else None
-        is_changed = entry["status"] == "different" or entry["reason"] in ("prescribed_only", "dispensed_only")
-        if not is_changed and u_reason is None and entry["status"] == "same":
+        if u_reason is None and entry["status"] == "same":
             continue
+        # Unresolved targets on both sides are not evidence of a removal and an addition.
+        if entry["status"] == "different" or entry["uncomparable_axes"] == ["presence"]:
+            has_changes = True
         targets = list((after_item or before_item or {}).get("targets") or ())
         summary_text = _entry_summary_text(kind, entry["status"], entry["changed_axes"], u_reason)
         base = {
@@ -1073,7 +1102,8 @@ def summarize_instruction_changes(before_instructions, after_instructions, *, li
         board_items.append(base)
         visit_items.append({
             **base,
-            "check_required": bool(u_reason or kind in ("continuous_infusion", "narcotic_pca", "injection", "topical_mix")),
+            "check_required": bool(u_reason or entry["status"] == "uncomparable"
+                                   or kind in ("continuous_infusion", "narcotic_pca", "injection", "topical_mix")),
         })
         report_items.append({
             **base,
@@ -1085,23 +1115,21 @@ def summarize_instruction_changes(before_instructions, after_instructions, *, li
             "after_present": after_item is not None,
         })
 
-    has_changes = diff["status"] == "different" or diff["summary"]["prescribed_only"] > 0 or diff["summary"]["dispensed_only"] > 0
     has_unconfirmed = bool(unconfirmed_items)
 
     return {
         "has_changes": has_changes,
         "has_unconfirmed": has_unconfirmed,
         "unconfirmed_items": unconfirmed_items,
-        "diff": diff,
         "dispensing_board": {
             "changed": has_changes,
-            "requires_recheck": has_changes or has_unconfirmed,
+            "requires_recheck": bool(board_items),
             "blocked_steps": blocked_steps,
             "blocking_reasons": blocking_reasons,
             "items": board_items,
         },
         "visit_sheet": {
-            "requires_attention": has_changes or has_unconfirmed,
+            "requires_attention": bool(visit_items),
             "items": visit_items,
             "auto_generated_administration": False,
         },

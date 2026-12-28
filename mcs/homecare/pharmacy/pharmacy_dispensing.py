@@ -109,40 +109,69 @@ def _instruction_blockers(rx):
     return blockers
 
 
+def _working_course(db, row, instructions):
+    """Bind the sealed instructions to the unique audited rows used for this order, never to today's rows."""
+    missing = {"patient_id": row["patient_id"], "instructions": instructions, "lines": []}
+    if not instructions or not row["snapshot"] or not row["content_digest"]:
+        return missing
+    saved = json.loads(row["snapshot"])
+    if (saved.get("voided_at") is not None or saved.get("void_kind") == "wrong_patient"
+            or saved.get("instructions") != instructions or not isinstance(saved.get("paper_origin") or {}, dict)
+            or not isinstance(saved.get("lines"), list) or not saved["lines"]
+            or not all(isinstance(line, dict) and line.get("drug_name") for line in saved["lines"])):
+        return missing
+    key = row["prescription_id"]
+    try:
+        _, changed = compare_work(db, {key: saved}, [(key, row["version"], row["content_digest"])])
+    except KeyError:  # A partial legacy snapshot cannot establish the original drug correspondence.
+        return missing
+    return missing if changed else saved
+
+
 def _prior_instructions(db, rows):
-    """Attach each distinct earlier instruction edition once. A stored empty edition is an explicit removal."""
+    """Read each working version and attach each distinct instruction edition once, including removals."""
     if not rows or not table_exists(db, "pharmacy_instruction_versions"):
         return {}
     marks, args = in_values([row["order_id"] for row in rows])
     editions, working = defaultdict(dict), {}
     for row in db.execute(f"""
-            SELECT o.prescription_id,o.patient_id,o.content_version AS version,
+            WITH working AS (
+              SELECT DISTINCT o.prescription_id,o.patient_id,o.content_version AS version,o.content_digest,r.void_kind,
                    (SELECT max(v.version) FROM pharmacy_instruction_versions v
                     WHERE v.owner_kind='prescription' AND v.owner_id=o.prescription_id
                     AND v.patient_id=o.patient_id AND v.version<=o.content_version) AS instruction_version
-            FROM pharmacy_dispensing_orders o JOIN pharmacy_prescriptions r
-              ON r.prescription_id=o.prescription_id AND r.patient_id=o.patient_id
-            WHERE o.order_id IN ({marks}) AND r.instruction_version>o.content_version""", args):
+              FROM pharmacy_dispensing_orders o JOIN pharmacy_prescriptions r
+                ON r.prescription_id=o.prescription_id AND r.patient_id=o.patient_id
+              WHERE o.order_id IN ({marks}) AND r.instruction_version>o.content_version)
+            SELECT w.*, CASE WHEN w.instruction_version IS NOT NULL AND w.void_kind IS NOT 'wrong_patient' THEN
+                (SELECT CASE WHEN count(*)=1 THEN max(a.after_json) END FROM audit_events a
+                 WHERE a.entity_id=w.prescription_id AND a.kind IN ('pharmacy.prescription.create',
+                       'pharmacy.prescription.update','pharmacy.prescription.restore','pharmacy.prescription.confirm-periods')
+                 AND CASE WHEN json_valid(a.after_json) THEN json_extract(a.after_json,'$.patient_id')=w.patient_id
+                     AND json_extract(a.after_json,'$.prescription_id')=w.prescription_id
+                     AND json_extract(a.after_json,'$.version')=w.version END)
+                END AS snapshot FROM working w""", args):
         # The current edition is already attached. Multiple earlier working versions can share one seal.
         key, edition = row["prescription_id"], row["instruction_version"]
-        working[key, row["version"]] = editions[key].setdefault(edition, dict(row)) if edition else {}
+        sealed = editions[key].setdefault(edition, dict(row)) if edition else {}
+        working[key, row["version"], row["content_digest"]] = row, sealed
     # attach accepts one edition per prescription. Batch unrelated prescriptions even when their versions differ.
     for batch in zip_longest(*(versions.values() for versions in editions.values())):
         instruction_store.attach(db, "prescription", (row for row in batch if row is not None))
-    return {ref: row.get("instructions", []) for ref, row in working.items()}
+    return {ref: _working_course(db, row, sealed.get("instructions", [])) for ref, (row, sealed) in working.items()}
 
 
 def _state(row, rx, prior, digests, changed):
     order = dict(row)
     rx_instructions = rx.get("instructions") or []
     blocked_reasons = _instruction_blockers(rx)
-    # Before work starts there is no previous edition to call a change. Still show pending confirmations.
-    before = prior.get((row["prescription_id"], row["content_version"]), rx_instructions)
-    board_summary = instruction_diff.summarize_instruction_changes(before, rx_instructions)["dispensing_board"]
+    ref = row["prescription_id"], row["content_version"], row["content_digest"]
+    before = prior.get(ref) if ref in changed else None
+    board_summary = instruction_diff.summarize_prior_instructions(before, rx)["dispensing_board"]
     detail_sections = instruction_diff.required_detail_sections(rx.get("lines") or [], rx_instructions)
     order["current_version"] = rx["version"]
     order["current_digest"] = digests[row["prescription_id"]]
-    order["changed"] = (row["prescription_id"], row["content_version"], row["content_digest"]) in changed
+    order["changed"] = ref in changed
     order["stale"] = bool(order["voided"] or order["changed"])
     order["blocked_reasons"] = blocked_reasons
     order["instruction_summary"] = board_summary
