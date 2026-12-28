@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "薬の年表で指定日の間や漸増・漸減の段階の間まで塗られる問題を修正",
+  "summary": "薬の年表と日別一覧で、指定日や漸増・漸減の指示がある薬は、指定された日や開始日と終了日の両方が分かる段階だけを服用期間として示します。日数や交互投与の順序から服用日を補いません。各段階の量・回数・服用時点は、詳細、処方の比較表、印刷で確認できます。",
+  "upgrade": "追加操作は不要です。保存済みの処方や薬剤師による期間の確定は変わりません。",
+  "details": [
+    "同じ処方行に毎日の服用と指定日がある場合は、それぞれの服用時点と期間を分けて表示します。別の処方の同じ薬をまとめたり、空白の日を休薬とみなしたりしません。",
+    "表示には処方の指示を使います。服用実績の記録、薬切れの見込み、残薬の計算、薬剤師が服用期間を確定する条件は変更しません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_drug_timeline.py",
+    "mcs/views/local_chat/pharmacy_drug_timeline.js",
+    "tests/homecare/test_pharmacy_timeline_schedule.py",
+    "tests/views/local_chat_dom/suites/rx_drug_timeline.js"
+  ]
+}

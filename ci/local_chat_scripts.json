@@ -8595,8 +8595,10 @@
     "dtCompare",
     "dtContextMark",
     "dtCourseText",
+    "dtDailyText",
     "dtDays",
     "dtDetail",
+    "dtDisplayItems",
     "dtEventEntries",
     "dtEventLines",
     "dtEventNotes",
@@ -8628,6 +8630,7 @@
     "dtOnDay",
     "dtOpenInquiry",
     "dtOpenVisit",
+    "dtPartText",
     "dtPeriodDetail",
     "dtPlace",
     "dtPrepWords",
@@ -8638,6 +8641,8 @@
     "dtReadNearInquiries",
     "dtRoom",
     "dtRuns",
+    "dtScheduleDose",
+    "dtScheduleText",
     "dtScheduled",
     "dtSentOn",
     "dtSource",
@@ -8646,6 +8651,7 @@
     "dtUnknownReason",
     "dtUnknownStart",
     "dtUsage",
+    "dtVaries",
     "dtVisitKind",
     "dtVisits",
     "dtWindow"
@@ -8694,6 +8700,13 @@
     "pharmacy_parts.js": [
      "INQUIRY_STATE",
      "rxPatient"
+    ],
+    "pharmacy_lines.js": [
+     "rxInstructionDose",
+     "rxInstructionLine",
+     "rxInstructionSchedule",
+     "rxInstructionSummary",
+     "rxTimings"
     ],
     "pharmacy_defaults.js": [
      "rxPrepWarning"

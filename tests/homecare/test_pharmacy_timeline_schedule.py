@@ -1,0 +1,128 @@
+"""薬の年表が指定日と段階を原指示のまま渡し、見込み・残薬・重なる処方を変えないこと。"""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from homecare_testkit import connect, staff_and_patient
+import pharmacy_copy
+import pharmacy_drug_timeline as timeline
+import pharmacy_expected as expected
+import pharmacy_matching as matching
+import pharmacy_prescriptions as prescriptions
+import pharmacy_rx_products
+import pharmacy_supply_observations as observations
+from rx_testkit import line
+from test_pharmacy_schedule_period import ISSUED, _schedule
+
+LEAP, LATER = "2028-02-29", "2028-03-04"
+
+
+def _step(amount, timing, **fields):
+    return {"quantity": {"amount": amount, "unit": "錠", "basis": "product", "meaning": "single"},
+            "timings": [timing], "per_day": 1, **fields}
+
+
+def _dates(**fields):
+    instruction = _schedule(None, pattern="specific_dates", **fields)
+    instruction["value"].update(dates=[LEAP, LATER], dose_days=2)
+    return instruction
+
+
+class TimelineSchedule(TestCase):
+    def setUp(self):
+        folder = self.enterContext(TemporaryDirectory())
+        self.db = connect(Path(folder) / "synthetic.db")
+        self.addCleanup(self.db.close)
+        self.actor, self.patient = staff_and_patient(self.db)
+        self.enterContext(patch.object(pharmacy_rx_products, "_lookup", return_value={}))
+        self.enterContext(patch.object(pharmacy_copy, "generic_resolver", return_value=None))
+        self.enterContext(patch.object(matching.homecare_visits, "site_today", return_value="2028-03-01"))
+
+    def save(self, rules, *lines, source="合成医院"):
+        values = {"patient_id": self.patient, "issued_on": ISSUED, "institution": source,
+                  "lines": list(lines), "instructions": rules}
+        preview = prescriptions.draft(self.db, values)
+        return prescriptions.create(self.db, values, actor=self.actor, expected_digest=preview["digest"])
+
+    def read(self):
+        before = self.db.total_changes
+        data = timeline.timeline(self.db, self.patient, start="2028-02-01", end="2028-03-31", today="2028-03-01")
+        self.assertEqual(self.db.total_changes, before)
+        return data["rows"]
+
+    def test_dates_keep_one_course_separate_from_a_second_prescription_and_out_of_daily_supply(self):
+        rx = self.save([_dates()], line(days=2))
+        self.assertEqual(expected.expected_next(self.db, self.patient), "2028-03-05")
+        series, = expected.series_many(self.db, [self.patient])[self.patient].values()
+        counted, skipped, (bounds,) = observations._countable(series[0]["lines"], ISSUED)
+        self.assertEqual((counted, skipped, [day.isoformat() for day in bounds]), ([], {"spacing": 1}, [LATER, LATER]))
+        other = self.save([], line(days=2, started_on="2028-03-01"), source="合成第二医院")
+        row, = self.read()
+        first, second = row["items"]
+        self.assertEqual([item["prescription_id"] for item in row["items"]],
+                         [rx["prescription_id"], other["prescription_id"]])
+        self.assertEqual((first["start"], first["end"], first["schedules"]),
+                         (LEAP, LATER, [{"status": "confirmed", "pattern": "specific_dates",
+                                         "dates": [LEAP, LATER], "dose_days": 2}]))
+        self.assertNotIn("schedules", second)
+        self.assertNotEqual(first["lane"], second["lane"])
+        self.assertEqual(row["gaps"], [])
+        _, matched = matching._course(self.db, self.patient)
+        self.assertCountEqual([m["prescription_id"] for m in matched], [rx["prescription_id"], other["prescription_id"]])
+        self.assertEqual(expected.expected_next(self.db, self.patient), "2028-03-05")
+
+    def test_steps_keep_their_dates_quantities_and_timings_without_filling_missing_days(self):
+        taper = _schedule(None, pattern="titration", target={"scope": "line", "number": 1})
+        taper["value"].update(direction="decrease", steps=[
+            _step("2", "morning", starts_on="2028-02-28", ends_on=LEAP, days=2),
+            _step("0.5", "evening", starts_on=LATER, ends_on="2028-03-06", days=3)])
+        alternating = _schedule("specified_date", pattern="alternating", starts_on=LEAP, ends_on=LATER,
+                                target={"scope": "rp", "number": 2})
+        alternating["value"]["steps"] = [_step("1/2", "morning"), _step("1", "evening")]
+        self.save([taper, alternating], line(days=5), line("合成薬B", 2, drug_code="690000002", days=5))
+        items = {i["position"]: i for row in self.read() for i in row["items"]}
+        for pos, instruction in enumerate((taper, alternating), 1):
+            displayed, = items[pos]["schedules"]
+            self.assertEqual(displayed["steps"], instruction["value"]["steps"])
+            self.assertFalse({"origin", "targets", "value"} & displayed.keys())
+        self.assertEqual(items[1]["schedules"][0]["direction"], "decrease")
+        self.assertEqual(items[2]["schedules"][0]["start_basis"], "specified_date")
+        self.assertEqual(expected.expected_next(self.db, self.patient), "2028-03-07")
+
+    def test_unknown_first_start_is_not_supplied_by_a_later_step(self):
+        rule = _schedule("first_dose", pattern="titration")
+        rule["value"]["steps"] = [_step("2", "morning", ends_on=LEAP),
+                                  _step("1", "evening", starts_on=LATER, ends_on="2028-03-06")]
+        self.save([rule], line(days=5))
+        item, = self.read()[0]["items"]
+        self.assertEqual((item["mark"], item["start_unknown"], item["start"], item["end"], item["recorded_end"]),
+                         ("unknown", True, ISSUED, None, "2028-03-06"))
+        self.assertNotIn("starts_on", item["schedules"][0]["steps"][0])
+
+    def test_specific_mornings_do_not_replace_the_ordinary_evening_or_leak_into_another_line(self):
+        morning = _dates(timings=["morning"])
+        self.save([morning], line(days=7, started_on=LEAP, amount="2", per_day=2, timings=["morning", "evening"]),
+                  line("合成薬B", 2, drug_code="690000002", days=7, started_on=LEAP, per_day=1, timings=["evening"]))
+        items = {i["position"]: i for row in self.read() for i in row["items"]}
+        self.assertEqual(items[1]["daily_periods"], [{"start": LEAP, "end": "2028-03-06", "timings": ["evening"]}])
+        self.assertEqual(items[1]["schedules"][0]["timings"], ["morning"])
+        self.assertNotIn("schedules", items[2])
+        self.assertNotIn("daily_periods", items[2])
+        self.assertEqual((items[2]["start"], items[2]["end"]), (LEAP, "2028-03-06"))
+
+    def test_an_entered_end_does_not_make_an_interval_a_daily_evening(self):
+        self.save([_dates(timings=["morning"])],
+                  line(days=4, started_on=LEAP, ended_on="2028-03-06", interval_days=2,
+                       amount="2", per_day=2, timings=["morning", "evening"]))
+        item, = self.read()[0]["items"]
+        self.assertNotIn("daily_periods", item)
+        self.assertEqual(item["schedules"][0]["dates"], [LEAP, LATER])
+
+    def test_a_separate_daily_order_keeps_only_its_own_dates(self):
+        evening = _schedule("specified_date", starts_on="2028-03-01", ends_on="2028-03-02", timings=["evening"])
+        self.save([evening, _dates(timings=["morning"])], line(days=7, amount="2", per_day=2,
+                                                              timings=["morning", "evening"]))
+        item, = self.read()[0]["items"]
+        self.assertEqual(item["daily_periods"], [{"start": "2028-03-01", "end": "2028-03-02", "timings": ["evening"]}])
+        self.assertEqual((item["start"], item["end"]), (LEAP, LATER))

@@ -46,13 +46,13 @@ function dtMarked(fields = {}) {
 }
 // The clock is fixed for every harness: the windows and the short dates never depend on the day the check runs.
 const DT_NOW = Date.UTC(2026, 11, 24, 3, 0);
-function dtHarness(answers) {
+function dtHarness(answers, now = DT_NOW) {
   const requests = [];
   let live = true;
   const model = vm.runInContext("hc", sandbox), previous = {patient: model.patient, scope: model.scope, actor: model.actor};
   Object.assign(model, {patient: 1, scope: "all", actor: 1});
   const realNow = vm.runInContext("Date.now", sandbox);
-  vm.runInContext(`Date.now = () => ${DT_NOW}`, sandbox);
+  vm.runInContext(`Date.now = () => ${now}`, sandbox);
   const read = (kind, params) => {
     requests.push({kind, params: {...params}});
     const next = answers.shift();
@@ -404,6 +404,122 @@ async function checkDrugTimelineScheduleDates() {
     assert.equal(h.requests.length, 2);
   } finally {h.leave();}
 }
+
+// One server item can have several dosing marks. Neither its outer bounds nor the days
+// between steps belong in the day list, the spoken label, the comparison or the printout.
+async function checkDrugTimelineRecordedDosingDays() {
+  const issued = "2028-02-26", leap = "2028-02-29", next = "2028-03-04", last = "2028-03-06";
+  const a = "合成薬A錠", b = "合成薬B錠", c = "合成薬C錠";
+  const quantity = amount => ({amount, unit: "錠", basis: "product", meaning: "single"});
+  const step = (amount, timing, fields) => ({quantity: quantity(amount), per_day: 1, timings: [timing], ...fields});
+  const dates = {status: "confirmed", pattern: "specific_dates", dates: [leap, next], dose_days: 2};
+  const stages = {status: "confirmed", pattern: "titration", direction: "decrease", steps: [
+    step("2", "morning", {starts_on: "2028-02-28", ends_on: leap, days: 2}),
+    step("0.5", "evening", {starts_on: next, ends_on: last, days: 3}),
+  ]};
+  const entry = (position, name, start, end, schedules, extra = {}) => dtItem(11, position, start, end, {
+    issued_on: issued, drug_key: [DT_A, DT_B, DT_C][position - 1], drug_name: name, schedules, ...extra});
+  const data = dtData({from: "2027-10-01", to: "2028-03-31", today: "2028-03-02", visits: [], absences: [],
+    prescriptions: [dtRx(11, issued, [dtLine(1, a, "1"), dtLine(2, b, "1"), dtLine(3, c, "1")])],
+    rows: [dtRow(DT_A, a, [entry(1, a, leap, next, [dates], {derivation: "schedule_specific_dates", confirmed: false})]),
+      dtRow(DT_B, b, [entry(2, b, "2028-02-28", last, [stages], {derivation: "schedule_titration_end"})]),
+      dtRow(DT_C, c, [dtItem(11, 3, leap, last, {issued_on: issued, drug_key: DT_C, drug_name: c})])],
+  });
+  const ambiguous = {status: "confirmed", pattern: "titration", starts_on: leap, ends_on: last,
+    steps: [step("2", "morning", {days: 2}), step("1/2", "evening", {days: 3})]};
+  const other = {...data, rows: [
+    dtRow(DT_A, a, [entry(1, a, leap, last, [ambiguous])]),
+    dtRow(DT_B, b, [entry(2, b, leap, last, [{...ambiguous, pattern: "alternating",
+      steps: [step("2", "morning"), step("1/2", "evening")]}])]),
+    dtRow(DT_C, c, [entry(3, c, leap, last, [{...dates, timings: ["morning"], quantity: quantity("2")}],
+      {daily_periods: [{start: leap, end: last, timings: ["evening"]}]})])]};
+  const h = dtHarness([data, other], Date.UTC(2028, 2, 2, 3));
+  const onDay = date => {
+    const input = h.box.querySelector(".dt-day").querySelector("input");
+    input.value = date;
+    input.onchange();
+    return h.box.querySelector(".dt-day-list");
+  };
+  const bounds = nodes => nodes.map(n => [n.dataset.from, n.dataset.to]);
+  const print = timeline => sandbox.dtPrintSheet({timeline, patient_name: "合成患者", printed_on: "2028-03-02"}, 1);
+  const periods = sheet => findAll(sheet, node => String(node.className).split(" ").includes("dt-period"));
+  const expected = [[leap, leap], [next, next], ["2028-02-28", leap], [next, last], [leap, last]];
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const all = marks(h.box), [first, second, early, late] = all;
+    assert.deepEqual(bounds(all), expected);
+    assert.deepEqual(bounds(all.map(mark => mark.fill)), expected);
+    assert.match(label(first), /指定日 2\/29.*服用期間は未確定/);
+    assert.match(label(second), /指定日 3\/4/);
+    assert.match(label(early), /第1段階.*朝.*1日1回.*1回 製剤量 2錠/);
+    assert.match(label(late), /第2段階.*夕.*1回 製剤量 0.5錠/);
+    assert.doesNotMatch(label(late), /1日量 1錠|第1段階/);
+    key(first, "ArrowRight");
+    assert.equal(document.activeElement, second);
+    for (const date of ["2028-03-01", "2028-03-02", "2028-03-03"]) {
+      const text = content(onDay(date));
+      assert.doesNotMatch(text, /合成薬[AB]|休薬|記録が無い期間/);
+      assert.match(text, /合成薬C錠/);
+    }
+    assert.match(content(onDay(leap)), /合成薬A錠.*指定日[\s\S]*合成薬B錠.*第1段階/);
+    const list = onDay(next);
+    assert.match(content(list), /合成薬A錠.*指定日[\s\S]*合成薬B錠.*第2段階.*0.5錠/);
+    find(list, node => node.tagName === "button" && node.textContent.includes(b)).onclick();
+    const detail = h.box.querySelector(".dt-detail");
+    assert.match(content(detail), /選んだ日付[\s\S]*3\/4\(土\)〜3\/6\(月\)/);
+    assert.equal(content(detail).split("第2段階").length, 2, "the selected step is explained once");
+    assert.match(content(detail), /漸減[\s\S]*第1段階.*朝.*2錠[\s\S]*第2段階.*夕.*0.5錠/);
+    key(detail, "Escape");
+    assert.equal(document.activeElement, late);
+    const sheet = print(data);
+    assert.deepEqual(bounds(periods(sheet)), expected);
+    assert.deepEqual(bounds(periods(print({...data, from: "2028-03-01", to: "2028-03-03"}))),
+      [["2028-03-01", "2028-03-03"]], "clipping a sparse course never brings an earlier point into the window");
+    for (const box of [sheet, h.box.querySelector(".dt-compare-table")]) {
+      assert.match(content(box), /指定日.*2028-02-29・2028-03-04/);
+      assert.match(content(box), /指示上の服用日数 2日/);
+      assert.doesNotMatch(content(box), /実服用日数/);
+      assert.match(content(box), /第1段階.*朝.*2錠[\s\S]*第2段階.*夕.*0.5錠/);
+      assert.doesNotMatch(content(box), /2\/29\(火\)〜3\/4\(土\)|2\/28\(月\)〜3\/6\(月\)/);
+    }
+    h.box.refresh();
+    await settle();
+    const [undated, alternating, mixed] = marks(h.box);
+    for (const mark of [undated, alternating]) {
+      assert.ok(!kind(mark, "dt-period"));
+      assert.equal(mark.dataset.from, mark.dataset.to);
+      mark.onclick();
+      const detail = h.box.querySelector(".dt-detail");
+      assert.match(content(detail), /第1段階.*朝[\s\S]*第2段階.*夕.*1\/2錠/);
+      assert.doesNotMatch(content(detail), /第[12]段階 開始/);
+    }
+    const reference = print(other);
+    assert.deepEqual(bounds(periods(reference)), [[leap, last]]);
+    assert.match(content(reference), /毎日.*夕/);
+    for (const pattern of [{pattern: "every_other_day"}, {pattern: "weekdays", weekdays: ["mon", "wed"]},
+      {pattern: "cycle", on_days: 2, off_days: 1, phase: "unknown"}]) {
+      const rule = {status: "confirmed", starts_on: leap, ends_on: last, ...pattern};
+      const sheet = print({...data, rows: [dtRow(DT_A, a, [entry(1, a, leap, last, [rule])])]});
+      assert.equal(periods(sheet).length, 0, pattern.pattern);
+      assert.match(content(sheet), /適用開始 2028-02-29.*適用終了 2028-03-06/);
+    }
+    const partial = {...stages, steps: [step("2", "morning", {ends_on: leap}), stages.steps[1]]};
+    const unknown = print({...data, rows: [dtRow(DT_B, b, [entry(2, b, issued, null, [partial],
+      {mark: "unknown", reason: "schedule_uncertain", start_unknown: true, recorded_end: last})])]});
+    assert.equal(periods(unknown).length, 0);
+    assert.match(content(unknown), /服用開始日不明[\s\S]*第1段階 終了 2028-02-29[\s\S]*第2段階 開始 2028-03-04/);
+    assert.doesNotMatch(content(unknown), /第1段階 開始/);
+    assert.match(label(mixed), /朝.*2錠/);
+    const middle = content(onDay("2028-03-01"));
+    assert.match(middle, /服用期間がかかる薬[\s\S]*合成薬C錠.*毎日.*夕/);
+    assert.doesNotMatch(middle, /指定日|2錠|第[12]段階/);
+    assert.match(middle, /服用日を特定できない薬[\s\S]*合成薬A錠[\s\S]*合成薬B錠/);
+    assert.match(content(onDay(next)), /合成薬C錠.*指定日.*朝.*2錠/);
+    assert.equal(h.requests.length, 2);
+  } finally {h.leave();}
+}
+
 
 async function checkDrugTimelineSkippedSchedules() {
   const dates = {next: {correction: {adjusted_on: "2026-12-13"}}, runout: {correction: null}};
@@ -1580,6 +1696,7 @@ module.exports = [
   whenPharmacy(collected("訪問の状態の語を共通の表示名から出す", checkDrugTimelineVisitWords)),
   whenPharmacy(collected("1425 checkDrugTimelineDayAndViews", checkDrugTimelineDayAndViews)),
   whenPharmacy(collected("1633 checkDrugTimelineScheduleDates", checkDrugTimelineScheduleDates)),
+  whenPharmacy(collected("1633 checkDrugTimelineRecordedDosingDays", checkDrugTimelineRecordedDosingDays)),
   whenPharmacy(collected("1633 checkDrugTimelineSkippedSchedules", checkDrugTimelineSkippedSchedules)),
   whenPharmacy(collected("1633 checkScheduleForecastProvenance", checkScheduleForecastProvenance)),
   whenPharmacy(collected("1425 checkDrugTimelinePrintsOnlyWhatWasRecorded", checkDrugTimelinePrintsOnlyWhatWasRecorded)),

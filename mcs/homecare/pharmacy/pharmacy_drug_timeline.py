@@ -84,20 +84,42 @@ def _light_lines(db, patient_id):
 
 
 def _schedule_display(schedules):
+    """Keep the instruction's own dates, quantities and timing order. Never assign dates to undated steps."""
     entries = []
     for inst in schedules:
-        val = inst.get("value") if isinstance(inst.get("value"), dict) else {}
-        entry = {"status": inst.get("status")}
-        if "pattern" in val:
-            entry["pattern"] = val["pattern"]
-        for key in ("starts_on", "ends_on", "timings"):
-            if key in inst:
-                entry[key] = inst[key]
-        for key in ("weekdays", "dates", "on_days", "off_days", "cycles", "direction", "calendar_days", "dose_days"):
-            if key in val:
-                entry[key] = val[key]
+        entry = {key: inst[key] for key in ("status", "starts_on", "ends_on", "timings") if key in inst}
+        val = inst.get("value")
+        if inst.get("status") == "confirmed" and isinstance(val, dict):
+            for key in ("pattern", "start_basis", "weekdays", "dates", "on_days", "off_days", "cycles", "phase",
+                        "direction", "calendar_days", "dose_days", "quantity", "per_day", "steps",
+                        "condition", "max_times", "max_per_day", "min_interval_hours"):
+                if key in val:
+                    entry[key] = val[key]
         entries.append(entry)
     return entries
+
+
+def _daily_periods(line, schedules, slots):
+    """Daily timings alongside a non-daily instruction keep their own bounds, never the whole line's union."""
+    import pharmacy_directions
+
+    periods = []
+    uncovered = set(slots)
+    for inst in schedules:
+        if inst.get("status") != "confirmed":
+            continue
+        uncovered.difference_update(inst.get("timings") or slots)
+        if inst["value"]["pattern"] == "daily":
+            start, detail = pharmacy_expected._schedule_dates(line, inst)
+            if start and detail:
+                dose = {key: inst["value"][key] for key in ("quantity", "per_day") if key in inst["value"]}
+                periods.append({"start": start, "end": detail["end"].isoformat(), "timings": inst.get("timings", []), **dose})
+    # A line with an interval and an entered end has bounds but does not establish daily dosing.
+    if uncovered and line.get("started_on") and not any(pharmacy_directions.spacing(line)):
+        if ordinary := pharmacy_expected._line_end(line, line["started_on"]):
+            periods.append({"start": line["started_on"], "end": ordinary["end"].isoformat(),
+                            "timings": [slot for slot in slots if slot in uncovered]})
+    return periods
 
 
 def _item(line, header):
@@ -108,8 +130,13 @@ def _item(line, header):
             "issued_on": header["issued_on"], "temporary": header["prescription_kind"] == "temporary",
             "line_kind": line["line_kind"] or "", "mark": found["mark"], "start": None, "end": None,
             "derivation": None, "reason": found.get("reason"), "start_substituted": False, "switched_from": None}
-    if line.get("schedule_instructions"):
-        item["schedules"] = _schedule_display(line["schedule_instructions"])
+    if schedules := line.get("schedule_instructions"):
+        slots = pharmacy_expected.line_timings(line) if any(s.get("timings") for s in schedules) else []
+        applicable = [s for s in schedules if not slots or not s.get("timings") or set(slots).intersection(s["timings"])]
+        if applicable:
+            item["schedules"] = _schedule_display(applicable)
+        if found.get("non_daily") and (daily := _daily_periods(line, applicable, slots)):
+            item["daily_periods"] = daily
     if found["mark"] == "period":
         end = found["end"].isoformat()
         if end < found["start"]:
