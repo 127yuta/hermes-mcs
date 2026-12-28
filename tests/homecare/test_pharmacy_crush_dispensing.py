@@ -46,9 +46,9 @@ class CrushDispensing(TestCase):
     def write(self, op, **body):
         return pharmacy_api.write(self.db, op, body, actor=self.clerk, staff_id=self.clerk, registry=REGISTRY)
 
-    def register(self, mark, *, transfer=False):
+    def register(self, mark, *, transfer=False, days=14, usage=origin.USAGE, count=2):
         rows = [*HEAD, *(["81,1,2,合成備考"] if mark == 81 else []),
-                "101,1,1,,14", f"111,1,1,,{origin.USAGE},2", *(["181,1,1,4,粉砕,,"] if mark == 181 else []),
+                f"101,1,1,,{days}", f"111,1,1,,{usage},{count}", *(["181,1,1,4,粉砕,,"] if mark == 181 else []),
                 "201,1,1,1,2,690000011,合成先発錠５ｍｇ,2,1,錠", *(["281,1,1,1,2,粉砕,"] if mark == 281 else [])]
         draft, = self.write("prescription.scan", patient_id=self.pid, symbols=[(encode(rows, eof=True), None)])["drafts"]
         record = draft["record"]
@@ -108,6 +108,50 @@ class CrushDispensing(TestCase):
         advanced = self.write("dispensing.step", id=order["order_id"], expected_version=order["version"],
                               step=order["step"], action="done")["record"]
         self.assertEqual(advanced["step"], "audit")
+
+    def test_explicit_whole_course_allows_the_confirmed_group_to_proceed(self):
+        saved = self.register(281, transfer=True, days=7, usage="１日１回朝食後　服用", count=1)
+        item, = saved["instructions"]
+        item.update(starts_on="2026-12-17", ends_on="2026-12-23", timings=["morning"])
+        item["value"].update(
+            confirmation={"status": "confirmed", "confirmed_by": self.pharmacist,
+                          "evidence_version": "合成版", "evidence_date": "2026-12-28"},
+            quantity={"amount": "2", "unit": "錠", "basis": "product", "meaning": "day"})
+        body = {"id": saved["prescription_id"], "expected_version": 1, "values": {"instructions": [item]}}
+        body["expected_digest"] = self.write("prescription.preview", **body)["digest"]
+        pharmacy_api.write(self.db, "prescription.update", body, actor=self.pharmacist, registry=REGISTRY)
+        order, = pharmacy_api.read(self.db, "dispensing.board", {})["items"]
+        self.assertEqual(order["blocked_reasons"], [])
+        detail = pharmacy_api.read(self.db, "dispensing.order", {"id": order["order_id"]})["record"]
+        self.assertEqual(detail["blocked_reasons"], [])
+        advanced = self.write("dispensing.step", id=order["order_id"], expected_version=order["version"],
+                              step="packaging", action="done")["record"]
+        self.assertEqual(advanced["step"], "audit")
+
+    def test_incomplete_dates_times_and_amounts_still_block_the_whole_group(self):
+        rx = self.register(281, transfer=True)
+        item, = rx["instructions"]
+        item["value"]["confirmation"] = {"status": "confirmed"}
+        item.update(starts_on="2026-12-17", ends_on="2026-12-30", timings=["morning", "evening"])
+        self.assertEqual(dispensing._instruction_blockers(rx), [])
+        for field, partial in (("starts_on", "2026-12-18"), ("ends_on", "2026-12-29"), ("timings", ["evening"])):
+            with self.subTest(field=field):
+                other = {**item, field: partial}
+                self.assertEqual(dispensing._uncovered_crush_lines({**rx, "instructions": [other]}), [1])
+        item["value"]["quantity"] = {"meaning": "single", "amount": "1", "basis": "product", "unit": "錠"}
+        self.assertEqual(dispensing._uncovered_crush_lines(rx), [1])
+        dosage = rx["lines"][0]["dosage"]
+        dosage["portions"] = ["0.5", "1.5"]
+        self.assertEqual(dispensing._uncovered_crush_lines(rx), [1])
+        dosage["portions"] = []
+        dosage["single"] = "1"
+        for meaning, amount in (("total", "28"), ("single", "1"), ("day", "2")):
+            full = {"meaning": meaning, "amount": amount, "basis": "product", "unit": "錠"}
+            item["value"]["quantity"] = full
+            self.assertEqual(dispensing._uncovered_crush_lines(rx), [])
+            for field, wrong in (("basis", "potency"), ("unit", "mg"), ("amount", "1/2")):
+                item["value"]["quantity"] = {**full, field: wrong}
+                self.assertEqual(dispensing._uncovered_crush_lines(rx), [1])
 
     def test_only_the_matching_method_members_and_time_are_covered(self):
         rx = {"lines": [{"rp_no": 1}, {"rp_no": 2}], "prep_groups": [
