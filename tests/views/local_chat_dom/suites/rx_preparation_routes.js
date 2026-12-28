@@ -45,6 +45,11 @@ async function withEditor(lines, check) {
       assert.ok(!editor.hidden, "an invalid instruction must remain in the editor");
       assert.match(content(editor), message);
       assert.equal(document.activeElement?.name, "ix_" + focus);
+      const target = document.activeElement, hint = target.parentNode.querySelector(".field-problem");
+      assert.match(hint.textContent, message);
+      assert.equal(target.getAttribute("aria-invalid"), "true");
+      assert.ok(target.getAttribute("aria-describedby").split(" ").includes(hint.id));
+      assert.equal(editor.querySelectorAll(".field-problem").length, 1);
     };
     const collect = () => JSON.parse(JSON.stringify(grid.collectInstructions()));
     check({edit, apply, select, set, field, collect});

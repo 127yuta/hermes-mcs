@@ -2432,6 +2432,8 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-ix-chip { min-height: var(--size-36); }
 .rx-instruction-editor { display: grid; gap: var(--space-8); padding: var(--space-10) var(--space-12); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--bg-soft); }
 .rx-instruction-editor[hidden] { display: none; }
+.rx-instruction-editor .field-problem { color: var(--danger); white-space: normal; grid-column: 1 / -1; }
+.rx-instruction-editor [aria-invalid="true"] { border-color: var(--danger); }
 .rx-ix-detail-fields { display: flex; flex-wrap: wrap; gap: var(--space-8) var(--space-12); align-items: end; }
 .rx-ix-confirm { width: 100%; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: var(--space-8); background: var(--bg); }
 .rx-instruction-comparison, .rx-instruction-changes, .rx-visit-instruction-changes, .rx-history-instructions, .rx-report-instruction-changes { display: grid; gap: var(--space-4); padding: var(--space-8) var(--space-12); border: 1px solid var(--warn-line, var(--line)); border-radius: var(--radius-sm); background: var(--bg-soft); font-size: var(--fs-sm); }
@@ -2690,13 +2692,13 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-table-tools .rx-dose-table[open] { order: -1; }
   .rx-table-tools .rx-page-range { text-wrap: balance; }
 }
-/* Wrapped scan actions can leave less room than the drug table's minimum height. */
-.rx-scan .rx-workspace:has(.rx-read-switch:not([hidden]), .rx-resend:not([hidden]), .rx-next .rx-scan-actions) {
+/* Let tall instructions, wrapped scan actions and errors push following records down.
+   Only the drug table should shrink to the available height. */
+.rx-scan .rx-workspace:has(.rx-read-switch:not([hidden]), .rx-resend:not([hidden]), .rx-next .rx-scan-actions),
+.rx-workspace:has(.rx-date .field-problem, .rx-instruction-editor:not([hidden]), .rx-prep-editor:not([hidden]), .rx-instructions-list:not(:empty):not([hidden])) {
   height: auto; min-height: var(--rx-room, auto);
   & .rx-grid-scroll { height: 0; }
 }
-.rx-workspace:has(.rx-date .field-problem) { height: auto; min-height: var(--rx-room, auto); }
-.rx-workspace:has(.rx-date .field-problem) .rx-grid-scroll { height: 0; }
 @media (max-height: 600px) {
   .rx-rail, .rx-grid thead th { position: static; }
   .rx-workspace { height: auto; min-height: var(--rx-room, auto); }

@@ -7054,6 +7054,9 @@
     "ui_kit.js": [
      "el"
     ],
+    "record_forms.js": [
+     "formProblems"
+    ],
     "pharmacy_lines.js": [
      "RX_IX_CONFIRM_STATES",
      "RX_IX_KINDS",

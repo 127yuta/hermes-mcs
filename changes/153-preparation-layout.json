@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "処方の追加指示を開いても次の履歴と重ならないように修正",
+  "summary": "処方を訂正するとき、調製や注射の長い指示を開くと、次の処方や作成ボタンが入力欄を覆うことがありました。指示の長さに合わせて表示領域を広げ、入力を直す理由を該当欄のそばに表示します。",
+  "upgrade": "追加の設定は不要です。登録済みの処方は変わりません。",
+  "details": [
+    "追加指示を反映できないときは、直す欄に移動します。キーボードで操作するときも、同じ欄で理由を確認できます。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_prep.js", "mcs/views/local_chat/homecare.css", "tests/views/local_chat_dom/suites/rx_preparation_routes.js"]
+}

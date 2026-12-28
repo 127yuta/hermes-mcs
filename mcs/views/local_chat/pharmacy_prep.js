@@ -215,6 +215,7 @@ function rxPrepEditor(grid, unmark) {
   const editor = el("fieldset", null, "rx-instruction-editor");
   editor.dataset.noDraft = "true";
   editor.hidden = true;
+  const fieldIssues = formProblems(editor);
   const comparisonBox = el("div", null, "rx-instruction-comparison", {"aria-live": "polite"});
   comparisonBox.hidden = true;
 
@@ -335,6 +336,7 @@ function rxPrepEditor(grid, unmark) {
 
   grid.clearInstructionEditor = () => {
     if (grid.instructionInput) unmark?.(grid.instructionInput);
+    fieldIssues.clear();
     editor.replaceChildren();
     editor.hidden = true;
     addButton.setAttribute("aria-expanded", "false");
@@ -554,7 +556,20 @@ function rxPrepEditor(grid, unmark) {
     const rows = namedRows();
     const rps = grid.rps().filter(rp => grid.rowsOf(rp).some(r => r.inputs.drug_name.value.trim()));
     const error = el("p", "", "hc-caution", {role: "alert"});
-    const warn = (text, focusEl) => {error.textContent = text; focusEl?.focus();};
+    const clearWarning = () => {
+      fieldIssues.clear();
+      error.textContent = "";
+    };
+    const warn = (text, input) => {
+      if (!input || input.disabled || !editor.contains(input)) {
+        error.textContent = text;
+        return;
+      }
+      // Keep the reason beside the correction, even in a multi-screen compound prescription.
+      fieldIssues.show([{input, text}], {focus: false});
+      input.focus({preventScroll: true});
+      input.scrollIntoView?.({block: "center", inline: "nearest"});
+    };
     const kindSelect = rxSelect("ix_kind", RX_IX_KINDS, existing?.kind || initialKind);
     const statusSelect = rxSelect("ix_status", {"": "状態を選択", ...RX_IX_STATES}, existing?._needsReconfirm ? "" : existing?.status);
     const openingRows = rows.map(identity);
@@ -685,7 +700,7 @@ function rxPrepEditor(grid, unmark) {
 
     const details = new Map();
     const drawFields = () => {
-      error.textContent = "";
+      clearWarning();
       fields = null;
       collectValue = () => null;
       detailArea.replaceChildren();
@@ -733,7 +748,7 @@ function rxPrepEditor(grid, unmark) {
       (row?.inputs.drug_name || addButton).focus();
     };
     const apply = () => {
-      error.textContent = "";
+      clearWarning();
       if (blocked || !rxEqual(openingRows, namedRows().map(identity)) || (existing && changedTarget(existing, rows))) {
         return warn(targetWarning, scopeSelect);
       }
