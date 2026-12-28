@@ -131,6 +131,23 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### 設定画面を離れた後もスタンプ送信とまとめ配信の利用可否を確認
+
+- 導入・運用の設定を変更した後、開いていた送信者一覧に戻ると最新の状態を表示します。
+- 変更依頼を受け付けられなかった場合は再び操作できます。結果が分からない場合は再送せずに確認します。
+- 根拠: mcs/views/local_chat/install_settings.js、mcs/views/local_chat/settings.js、mcs/views/local_chat/resident_session.js
+
+#### キーボードで利用可否を確認した後に結果を案内
+
+- 操作位置を戻すために画面をスクロールしたり、設定の変更を依頼し直したりすることはありません。
+- 根拠: mcs/views/local_chat/install_settings.js
+
+#### 質問票から初期設定を再開するときに導入方法を再確認
+
+- 再開用のコマンドには実行方法と導入時の選択から作った照合値を付けます。ログインIDやパスワードは使いません。
+- 初期設定がすでに済んでいる場合は、変更する項目を mcs update survey で確認するよう案内します。
+- 根拠: mcs/ops/setup/setup_survey.py、mcs/ops/setup/setup_config_snapshot.py、mcs/ops/mcs_setup.py
+
 #### 延期した初期設定を保存しても旧版の実行方法を維持
 
 - 保存前に導入時の選択が変わった場合は、設定の書き込みを止めます。
