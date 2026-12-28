@@ -271,6 +271,15 @@ async function checkDoCourseCorrection() {
     assert.equal(grid.instructionUnconfirmedForRp(rp), 0);
     grid.rows()[0].more.comment.value = "合成の補足だけ";
     assert.deepEqual(problems(), []);
+    grid.openInstruction("processing", grid.rows()[0]);
+    const amount = grid.rows()[0].inputs.amount;
+    const original = amount.value;
+    amount.value = "9";
+    apply(/指示の入力中に処方が変わりました。.*「やめる」.*開き直してください/, "scope");
+    assert.doesNotMatch(content(editor), /この指示を外す/);
+    button(editor, "やめる").click();
+    amount.value = original;
+    assert.equal(grid.instructions.length, 1);
     grid.rows()[0].inputs.drug_name.value = "別の薬";
     open();
     assert.match(content(editor), /対象の薬・分量・服用時点を原本と照合してください。.*「やめる」で戻り、対象を元に戻します。.*「この指示を外す」を選び、指示を入力し直してください。/);

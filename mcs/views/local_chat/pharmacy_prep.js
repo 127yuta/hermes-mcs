@@ -820,8 +820,9 @@ function rxPrepEditor(grid, unmark) {
     };
     const apply = () => {
       clearWarning();
-      if (blocked || !rxEqual(openingRows, namedRows().map(identity)) || (existing && changedTarget(existing, rows) !== change)) {
-        return warn(blocked || targetWarning, scopeSelect);
+      if (blocked) return warn(blocked, scopeSelect);
+      if (!rxEqual(openingRows, namedRows().map(identity)) || (existing && changedTarget(existing, rows) !== change)) {
+        return warn("指示の入力中に処方が変わりました。「やめる」で戻り、対象の薬・分量・服用時点を原本と照合してから指示を開き直してください。", scopeSelect);
       }
       if (existing && details.get(existing.kind)?.supported === false) return warn("元の指示をすべて表示できません。「やめる」で戻り、原本を確認してください。");
       if (!statusSelect.value) return warn("原本を確認して指示の状態を選んでください。", statusSelect);

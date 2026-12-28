@@ -560,6 +560,9 @@ async function checkCoopContactDelivery() {
     assert.match(content(onlyInitial), /開始手続きの記録あり[\s\S]*連絡先文書: 記録が見つかりません/);
     assert.doesNotMatch(content(missing), /未交付|未完了/);
     const first = {...doc, source: "", status: "before_first_visit", label: "初回の訪問で渡します"};
+    const reminder = h.run("previsitContactDocument")({contact_document: first});
+    assert.match(content(reminder), /緊急時の連絡先文書\s+初回の訪問で渡します/);
+    assert.equal(h.run("previsitContactDocument")({contact_document: {...first, status: "delivered"}}), null);
     const planned = await open(enrolled, first);
     assert.match(content(planned), /初回の訪問で渡します/);
     assert.match(content(planned), /記録が見つかりません（初回文書）/);
