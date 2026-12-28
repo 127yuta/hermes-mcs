@@ -6020,11 +6020,25 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .visit-audio-status:empty, .visit-audio .hc-quiet:empty { display: none; }
 .visit-audio.is-recording { border: 2px solid var(--danger); }
 .visit-audio.is-recording .visit-audio-status { color: var(--danger); font-weight: 600; }
+/* The workspace scrolls on a phone and holds a scrolling page on a larger screen. The mobile
+   navigation already has its own space on the body, so reserve just the recording band here. */
+:root:has(.visit-audio-band:not([hidden])) {
+  --visit-audio-space: calc(var(--visit-audio-height, var(--size-44)) + var(--space-12) + var(--space-8));
+}
+body:has(> .visit-audio-band:not([hidden])) .workspace { padding-block-end: var(--visit-audio-space); }
 .visit-audio-band {
-  position: fixed; left: 50%; bottom: max(12px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 66;
+  position: fixed; left: 50%; bottom: max(var(--space-12), env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 66;
   width: min(34rem, calc(100% - var(--space-16))); display: grid; gap: var(--space-4); padding: var(--space-10) var(--space-14);
   border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--ink);
   box-shadow: 0 12px 28px rgb(16 47 60 / 22%);
+}
+@media (max-width: 899px) {
+  body:has(#hc-tools:not([hidden])) .visit-audio-band { bottom: calc(var(--mobile-nav-height) + var(--space-12)); }
+}
+@media (max-width: 699px), (max-height: 600px) {
+  :root:has(#hc-tools:not([hidden])):has(.visit-audio-band:not([hidden])) {
+    scroll-padding-block-end: calc(var(--mobile-nav-height) + var(--visit-audio-space));
+  }
 }
 @media (min-width: 900px) {
   .visit-audio-band {

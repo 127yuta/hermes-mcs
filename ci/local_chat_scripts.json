@@ -1802,11 +1802,13 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "bindReadButton",
      "card",
      "chip",
      "el",
      "fail",
      "fmt",
+     "holdReadPlace",
      "kv",
      "panelReads",
      "readProblem",

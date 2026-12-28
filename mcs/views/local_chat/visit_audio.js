@@ -406,6 +406,7 @@ function audioTell(text, tone, box, message) {
 let audioBandState = null;
 function audioBand() {
   if (audioBandState?.node.isConnected) return audioBandState;
+  audioBandState?.size?.disconnect();
   const title = el("strong", "会話を録音中");
   // The clock is read when looked at, never announced every second: it is not a live region.
   const clock = el("span", "", "visit-audio-clock");
@@ -415,6 +416,14 @@ function audioBand() {
   const node = el("section", null, "visit-audio-band", {hidden: true, "aria-label": "会話の録音"},
     el("div", null, "visit-audio-band-line", title, clock), contextLine, notice, buttons);
   document.body.append(node);
+  // The controls, context and notice wrap independently. Leave the last visit action reachable
+  // at every text size, including while the stop result is still open.
+  const size = globalThis.ResizeObserver && new ResizeObserver(() => {
+    const style = document.documentElement.style;
+    if (node.hidden || !node.isConnected) style.removeProperty("--visit-audio-height");
+    else style.setProperty("--visit-audio-height", node.offsetHeight + "px");
+  });
+  size?.observe(node);
   const button = (text, tone, onclick) => el("button", text, tone === "primary" ? "button button-primary" : "text-button",
     {type: "button", onclick});
   let lastContext = null;
@@ -431,7 +440,7 @@ function audioBand() {
       ...(summary ? [el("span", summary)] : []),
     );
   }
-  audioBandState = {node,
+  audioBandState = {node, size,
     recording({stop, revoke, visit = null, meeting = null, patient = null, getAudioState = null, contextLabel = "", subjectSummary = ""}) {
       node.hidden = false; node.classList.add("is-recording");
       title.textContent = "会話を録音中"; clock.textContent = audioClock(0); notice.textContent = "";
@@ -449,7 +458,7 @@ function audioBand() {
       buttons.firstChild.focus({preventScroll: true});
     },
     tick(seconds) {clock.textContent = audioClock(seconds);},
-    stopping() {buttons.replaceChildren(); notice.textContent = "録音を止めています…";},
+    stopping() {buttons.replaceChildren(); title.textContent = "会話の録音"; notice.textContent = "録音を止めています…";},
     say(text) {node.hidden = false; notice.textContent = text;},
     ended(text, {contextLabel = "", subjectSummary = ""} = {}) {
       node.hidden = false; node.classList.remove("is-recording");
@@ -484,8 +493,13 @@ function createAudioRecorder(target, patient, isMeeting) {
   box.append(audioContextBanner(ctx, patient), el("h4", "会話の録音"), consentLine, status, controls, message);
   let live = null; // {stream, context, node, audioId, seq, pending, sending, samples, timer}
   let starting = false; // a second tap while the microphone is being opened does nothing
-  let drawn = false; // once shown, a failed read keeps what is on screen
+  let drawn = false, problem = null;
   let closedId = null; // the segment this screen just stopped; the board may still list it as recording briefly
+  box.recordingState = () => {
+    if (starting) return "starting";
+    if (live) return live.closing ? "stopping" : "recording";
+    return null;
+  };
   const statusReads = panelReads();
   const listed = {box, ownerKey, visitId: isMeeting ? null : targetId, meetingId: isMeeting ? targetId : null,
     cancel: statusReads.cancel, redraw: () => {if (!live && !starting) draw().catch(() => {});}};
@@ -499,8 +513,17 @@ function createAudioRecorder(target, patient, isMeeting) {
     const data = await audioStatus(targetParam, signal);
     if (!box.isConnected) {audioForget(); return;}
     if (!current()) return;
+    problem?.remove();
+    problem = null;
     if (!data || !Array.isArray(data.segments)) {
-      if (!drawn) box.hidden = true;
+      // A legacy response without recording fields and a known exclusion both keep the part hidden.
+      if ((!drawn && data) || (drawn && box.hidden)) {box.hidden = true; return;}
+      // A failed read needs a way back without leaving the visit. Never offer stale recording actions.
+      box.hidden = false;
+      consentLine.hidden = true;
+      controls.replaceChildren();
+      problem = readProblem("録音の状態を読み込めませんでした。", null, () => draw(), current);
+      controls.after(problem);
       return;
     }
     drawn = true;
@@ -517,13 +540,27 @@ function createAudioRecorder(target, patient, isMeeting) {
     }
     // Sound that could not be removed yet is never called gone.
     if (deleted.length) lines.push(deleted.some(segment => !segment.purged_at) ? AUDIO_PENDING : AUDIO_DELETED);
+    const elsewhere = data.live && data.live.audio_id !== closedId;
+    const waiting = data.blocked === null && data.live && !data.can_start;
+    if (waiting) {
+      const other = isMeeting ? "別の端末でこのカンファレンスを録音しています。" : "別の端末でこの訪問を録音しています。";
+      lines.push(elsewhere ? other : "録音の停止がまだ反映されていません。少し待ってから状態を更新してください。");
+    }
     status.textContent = live ? "録音中です。画面の下の帯で止められます。" : lines.join("　");
     consentLine.hidden = !data.consent_agreed;
     if (data.consent_agreed) consentLine.replaceChildren(el("span", "録音の同意あり"), button("同意を取り消す", "text", revoke));
     else consentLine.replaceChildren();
-    const elsewhere = data.live && data.live.audio_id !== closedId;
     controls.replaceChildren();
     if (live) return;
+    if (waiting) {
+      const refresh = el("button", "録音の状態を更新する", "button");
+      bindReadButton(refresh, async () => {
+        const resume = holdReadPlace(refresh);
+        await draw();
+        resume();
+      }, current);
+      controls.append(refresh);
+    }
     if (data.blocked === null && !elsewhere) controls.append(button("今回は録音しない", "text", refuse));
     if (data.can_start && !audioRecorderSupported()) message.textContent = AUDIO_ENDED.unsupported;
     else if (data.can_start && audioOwner && audioOwner.ownerKey !== ownerKey) message.textContent = busyText;
@@ -534,9 +571,7 @@ function createAudioRecorder(target, patient, isMeeting) {
       message.textContent = isMeeting && data.blocked === "too_long"
         ? "このカンファレンスの録音は上限の長さに達しました。"
         : AUDIO_BLOCKED[data.blocked];
-    } else if (data.blocked === null && elsewhere) {
-      message.textContent = isMeeting ? "別の端末でこのカンファレンスを録音しています。" : "別の端末でこの訪問を録音しています。";
-    } else if (data.blocked === null && data.caller_blocked) {
+    } else if (data.blocked === null && !elsewhere && data.caller_blocked) {
       message.textContent = AUDIO_CALLER[data.caller_blocked] || AUDIO_CALLER.auth_required;
     }
     if (focus) message.focus({preventScroll: true});
@@ -805,6 +840,8 @@ function createAudioRecorder(target, patient, isMeeting) {
     closedId = current.audioId;
     if (live === current) live = null;
     if (audioOwner?.ownerKey === ownerKey) audioOwner = null;
+    box.removeAttribute("aria-busy");
+    trackEditor(box, false);
     box.classList.remove("is-recording");
     status.textContent = current.note || text;
     audioBand().ended(status.textContent, {contextLabel: ctxInfo.contextLabel, subjectSummary: ctxInfo.subjectSummary});
@@ -851,7 +888,8 @@ function createAudioRecorder(target, patient, isMeeting) {
     closeAudioInput(current.stream, current.context);
     clearInterval(current.timer);
     audioWatch(current.watch, false);
-    trackEditor(box, false);
+    // Completing a visit seals its recording. Hold the editor until the final piece and stop settle or time out.
+    box.setAttribute("aria-busy", "true");
     document.removeEventListener("visibilitychange", away);
     globalThis.removeEventListener?.("pagehide", away);
     current.node.port.onmessage = null;
