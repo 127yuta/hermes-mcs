@@ -221,7 +221,7 @@ async function checkNightPrnTimelinePanel() {
     visit_date: "2026-12-10",
     usage_summary: {reported_usage_count: 1, repost_count: 1, deferred_count: 1, unlinked_count: 0},
     timeline: [
-      {fact_id: 30, speaker: "patient", speaker_name: "", quote: "午前2時に合成頓用BBを1錠飲んだ",
+      {fact_id: 30, link_id: 12, speaker: "patient", speaker_name: "", quote: "午前2時に合成頓用BBを1錠飲んだ",
         category: "usage_report", link_state: "linked", event_key: "night-1", drug_name: "合成頓用BB",
         event_time_text: "02:00頃", time_certainty: "approximate", hold_reason: "", counts_as_usage: true},
       {fact_id: 31, speaker: "family", speaker_name: "長女", quote: "家族からも午前2時に飲んだと再掲",
@@ -252,6 +252,13 @@ async function checkNightPrnTimelinePanel() {
     assert.equal(posts.length, 1);
     assert.equal(posts[0].op, "pharmacy/transcript-night-link.save");
     assert.equal(posts[0].body.fact_id, 30);
+    assert.equal(posts[0].body.expected_link_id, 12, "the link this screen was showing");
+    await form.onsubmit(event);
+    await settle();
+    assert.equal(posts[1].body.expected_link_id, 88, "a second save follows the first one");
+    await panel.querySelectorAll("form")[1].onsubmit(event);
+    await settle();
+    assert.equal(posts[2].body.expected_link_id, null, "a statement without a link");
   } finally {
     panel.remove();
   }

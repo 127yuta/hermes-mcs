@@ -1823,6 +1823,11 @@ function transcriptTriageBar({
 
   let appliedQuery = "";
   const triageSegSet = new Set(triageItems.map(item => item.segment_n).filter(n => n != null));
+  // The list can read further pages into the same array. They stay outside the filter, as the scope note says.
+  const filterable = [...segments];
+  let skipped = new Set();
+  // What the list shows: the confirmed text of a corrected statement.
+  const shownText = seg => String((seg.is_corrected && typeof seg.confirmed_text === "string" ? seg.confirmed_text : seg.text) || "");
 
   function computeFiltered() {
     const spVal = speakerFilter.value;
@@ -1831,14 +1836,14 @@ function transcriptTriageBar({
     const onlyUnreviewed = Boolean(unreviewedCheck.checked);
     const active = Boolean(spVal || rangeVal || q || onlyUnreviewed);
 
-    const mid = Math.ceil(segments.length / 2);
+    const mid = Math.ceil(filterable.length / 2);
     const matched = [];
-    segments.forEach((seg, idx) => {
+    filterable.forEach((seg, idx) => {
       const n = seg.n ?? seg.segment_n;
       if (rangeVal === "first_half" && idx >= mid) return;
       if (rangeVal === "second_half" && idx < mid) return;
       if (rangeVal === "triage_only" && !triageSegSet.has(n)) return;
-      if (q && !String(seg.text || "").includes(q)) return;
+      if (q && !shownText(seg).includes(q)) return;
       if (onlyUnreviewed && corrections?.[n]?.reviewed) return;
       if (spVal) {
         const list = spansBySeg.get(n) || [];
@@ -1859,9 +1864,12 @@ function transcriptTriageBar({
       filterOrigin = {segment_n: currentSegN, focusEl: document.activeElement};
     }
     clearFilterBtn.hidden = !state.active;
+    const matched = new Set(state.matchedSegments);
+    skipped = new Set(filterable.map(seg => seg.n ?? seg.segment_n).filter(n => !matched.has(n)));
     const restoreSegment = restoring ? (filterOrigin?.segment_n ?? null) : null;
     onFilterChange?.({
       ...state,
+      hiddenSegments: [...skipped],
       scope: hasMorePages ? "page" : "all",
       restoreSegment,
     });
@@ -1874,6 +1882,9 @@ function transcriptTriageBar({
       liveStatus.textContent = "絞り込みを解除し、元の位置へ戻りました。";
     } else if (state.active) {
       liveStatus.textContent = `${state.matchedSegments.length}件の発言が一致しました（${hasMorePages ? "表示中ページ限定" : "全区間"}）。`;
+    } else {
+      filterOrigin = null;
+      liveStatus.textContent = "";
     }
   }
 
@@ -1915,8 +1926,13 @@ function transcriptTriageBar({
 
   function stepSegment(delta) {
     if (!segments.length) return;
-    const nextIdx = Math.max(0, Math.min(segments.length - 1, currentIndex + delta));
+    let nextIdx = Math.max(0, Math.min(segments.length - 1, currentIndex + delta));
+    while (skipped.has(segments[nextIdx]?.n ?? segments[nextIdx]?.segment_n)) nextIdx += delta;
     const seg = segments[nextIdx];
+    if (!seg) {
+      liveStatus.textContent = `${delta > 0 ? "この後" : "この前"}に一致する発言はありません。`;
+      return;
+    }
     const n = seg.n ?? seg.segment_n;
     moveToSegment(n, {direction: delta > 0 ? "next" : "prev"});
   }

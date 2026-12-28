@@ -14,6 +14,8 @@ import pytest
 
 import homecare_audio as audio
 import homecare_audio_consent as consent
+from homecare_document_context import ContextError
+import homecare_documents as documents
 import homecare_records as records
 import homecare_schema_contract as schema_contract
 import homecare_store
@@ -24,6 +26,9 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as visit_records
 import pharmacy_transcript_followup as followup
 import pharmacy_transcript_sources as ts
+from test_pharmacy_hearings import BODY as HEARING_BODY, post
+from test_pharmacy_reuse import reports as generated_reports
+from test_pharmacy_visit_report import TODAY
 
 DAY = "2026-12-10"
 NEXT_DAY = "2026-12-24"
@@ -462,7 +467,7 @@ def test_va45_selective_reuse_defaults_va39_and_individual_operations(tmp_path):
         with pytest.raises(ValueError, match="copy_not_allowed"):
             with homecare_store.transaction(db):
                 followup.record_selective_reuse_tx(
-                    db, patient_id=patient, visit_id=visit_id, fact_id=f_clean["fact_id"],
+                    db, kit.REGISTRY, patient_id=patient, visit_id=visit_id, fact_id=f_clean["fact_id"],
                     purpose="doctor", target_id=doc_id, field="key_message", start=0, end=len(body_confirmed),
                     operation_id="op-ext-noreselect-01", actor=actor, actor_context=ctx,
                     record_id=rec["record_id"], reselect=None,
@@ -476,55 +481,29 @@ def test_va45_selective_reuse_defaults_va39_and_individual_operations(tmp_path):
         with pytest.raises(ValueError, match="not_found"):
             with homecare_store.transaction(db):
                 followup.record_selective_reuse_tx(
-                    db, patient_id=patient, visit_id=visit_id, fact_id=f_clean["fact_id"],
+                    db, kit.REGISTRY, patient_id=patient, visit_id=visit_id, fact_id=f_clean["fact_id"],
                     purpose="doctor", target_id=999999, field="key_message", start=0, end=len(body_confirmed),
                     operation_id="op-ext-missing-0001", actor=actor, actor_context=ctx,
                     record_id=rec["record_id"], reselect=reselect_ok,
                 )
 
-        # reselect 5ゲート全通過で実文書下書きへ個別保存成功（確定・提供はせず draft_json が更新される）
-        with homecare_store.transaction(db):
-            saved_doc = followup.record_selective_reuse_tx(
-                db, patient_id=patient, visit_id=visit_id, fact_id=f_clean["fact_id"],
-                purpose="doctor", target_id=doc_id, field="key_message", start=0, end=len(body_confirmed),
-                operation_id="op-ext-doctor-0001", actor=actor, actor_context=ctx,
-                record_id=rec["record_id"], reselect=reselect_ok,
-            )
-        assert saved_doc["status"] == "saved" and saved_doc["confirmed"] is False and saved_doc["provided"] is False
-        assert saved_doc["target_version"] == 2
-        doc_row = db.execute("SELECT status,version,draft_json FROM documents WHERE document_id=?", (doc_id,)).fetchone()
-        assert doc_row["status"] == "draft" and doc_row["version"] == 2
-        assert body_confirmed in json.loads(doc_row["draft_json"])["key_message"]
-
-        # 結果照会と冪等再送・別 operation_id 二重実行防止
-        receipt = followup.lookup_selective_reuse_receipt(
-            db, patient_id=patient, visit_id=visit_id, fact_id=f_clean["fact_id"],
-            operation_id="op-ext-doctor-0001", actor=actor, actor_context=ctx,
-        )
-        assert receipt["found"] is True and receipt["status"] == "saved"
-
-        with homecare_store.transaction(db):
-            replay = followup.record_selective_reuse_tx(
-                db, patient_id=patient, visit_id=visit_id, fact_id=f_clean["fact_id"],
-                purpose="doctor", target_id=doc_id, field="key_message", start=0, end=len(body_confirmed),
-                operation_id="op-ext-doctor-0001", actor=actor, actor_context=ctx,
-                record_id=rec["record_id"], reselect=reselect_ok,
-            )
-        assert replay["idempotent"] is True and replay["use_id"] == saved_doc["use_id"]
-
-        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        # 作り手の束縛が無い文書には、発言の受領記録を結び付けられないので保存しない（成功する経路は下の報告書の試験）。
+        with pytest.raises(ContextError, match="invalid_binding"):
             with homecare_store.transaction(db):
                 followup.record_selective_reuse_tx(
-                    db, patient_id=patient, visit_id=visit_id, fact_id=f_clean["fact_id"],
-                    purpose="doctor", target_id=doc_id, target_version=2, field="key_message", start=0, end=len(body_confirmed),
-                    operation_id="op-ext-doctor-0002", actor=actor, actor_context=ctx,
+                    db, kit.REGISTRY, patient_id=patient, visit_id=visit_id, fact_id=f_clean["fact_id"],
+                    purpose="doctor", target_id=doc_id, field="key_message", start=0, end=len(body_confirmed),
+                    operation_id="op-ext-unbound-0001", actor=actor, actor_context=ctx,
                     record_id=rec["record_id"], reselect=reselect_ok,
                 )
+        doc_row = db.execute("SELECT version,draft_json FROM documents WHERE document_id=?", (doc_id,)).fetchone()
+        assert (doc_row["version"], doc_row["draft_json"]) == (1, "{}")
+        assert not db.execute("SELECT 1 FROM pharmacy_hearing_uses WHERE target_id=? AND purpose='doctor'", (doc_id,)).fetchone()
 
         # ローカル carryover 再利用は provenance 台帳にも追記される
         with homecare_store.transaction(db):
             local_saved = followup.record_selective_reuse_tx(
-                db, patient_id=patient, visit_id=visit_id, fact_id=f_wish["fact_id"],
+                db, kit.REGISTRY, patient_id=patient, visit_id=visit_id, fact_id=f_wish["fact_id"],
                 purpose="carryover", target_id=1, field="body", start=0, end=10,
                 operation_id="op-local-carry-001", actor=actor, actor_context=ctx,
             )
@@ -535,6 +514,49 @@ def test_va45_selective_reuse_defaults_va39_and_individual_operations(tmp_path):
             assert body_confirmed not in (row["after_json"] or "")
     finally:
         db.close()
+
+
+def test_a_statement_reused_in_a_report_is_bound_to_its_receipt(db, monkeypatch):
+    world, (actor, patient, visit_id, fact_id), docs = generated_reports(db, monkeypatch)
+    doc = docs[0]
+    start, end = HEARING_BODY.index("朝"), len(HEARING_BODY)
+    ctx = {"staff_id": actor, "auth_method": "session"}
+
+    def reuse(operation_id, version):
+        with homecare_store.transaction(db):
+            return followup.record_selective_reuse_tx(
+                db, kit.REGISTRY, patient_id=patient, visit_id=visit_id, fact_id=fact_id, purpose="doctor",
+                target_id=doc["document_id"], target_version=version, field="key_message", start=start, end=end,
+                operation_id=operation_id, actor=actor, actor_context=ctx,
+                reselect={
+                    "confirmed_record": True, "human_selected": True,
+                    "recipient_reverified": True, "purpose_reverified": True, "procedure_reverified": True,
+                },
+            )
+
+    saved = reuse("op-ext-doctor-0001", doc["version"])
+    assert (saved["status"], saved["confirmed"], saved["provided"]) == ("saved", False, False)
+    fresh = world.get(doc)
+    assert (fresh["status"], fresh["version"]) == ("draft", doc["version"] + 1)
+    assert saved["target_version"] == fresh["version"]
+    assert fresh["values"]["key_message"] == HEARING_BODY[start:end]
+    assert followup.lookup_selective_reuse_receipt(
+        db, patient_id=patient, visit_id=visit_id, fact_id=fact_id,
+        operation_id="op-ext-doctor-0001", actor=actor, actor_context=ctx,
+    )["status"] == "saved"
+    replay = reuse("op-ext-doctor-0001", doc["version"])
+    assert replay["idempotent"] is True and replay["use_id"] == saved["use_id"]
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        reuse("op-ext-doctor-0002", fresh["version"])
+
+    # 元の発言を撤回したら、その報告書は確定できない。
+    row = db.execute("SELECT * FROM documents WHERE document_id=?", (doc["document_id"],)).fetchone()
+    assert documents.binding_problems(db, kit.REGISTRY, row, today=TODAY) == []
+    post(db, actor, patient, visit_id, op="withdraw", id=fact_id, expected_version=1, reason="合成の撤回")
+    assert "evidence_missing" in documents.binding_problems(db, kit.REGISTRY, row, today=TODAY)
+    with pytest.raises(ValueError):
+        world.confirm(world.get(doc))
+    assert world.get(doc)["status"] == "draft"
 
 
 def test_a_fact_outside_its_period_is_not_put_into_the_visit_record(tmp_path):
@@ -573,7 +595,7 @@ def test_a_fact_outside_its_period_is_not_put_into_the_visit_record(tmp_path):
         def save(fact_id):
             with homecare_store.transaction(db):
                 return followup.record_selective_reuse_tx(
-                    db, patient_id=patient, visit_id=visit_id, fact_id=fact_id, purpose="record",
+                    db, kit.REGISTRY, patient_id=patient, visit_id=visit_id, fact_id=fact_id, purpose="record",
                     target_id=rec["record_id"], target_version=rec["version"], field="adherence", start=0, end=len(body),
                     operation_id=f"op-period-save-{fact_id:04d}", actor=actor, actor_context=ctx,
                 )
@@ -632,7 +654,7 @@ def test_va46_reconfirmations_exclude_view_only_and_preserve_rx_reasons(tmp_path
         # seg 0 のみ record（下書き）と promise に採用し、その後で記録を確定する
         with homecare_store.transaction(db):
             adopted = followup.record_selective_reuse_tx(
-                db, patient_id=patient, visit_id=visit_id, fact_id=fact_adopted["fact_id"],
+                db, kit.REGISTRY, patient_id=patient, visit_id=visit_id, fact_id=fact_adopted["fact_id"],
                 purpose="record", target_id=rec["record_id"], target_version=rec["version"],
                 field="adherence", start=0, end=len(raw_seg0),
                 operation_id="op-va46-adopt-0001", actor=actor, actor_context=ctx,
@@ -958,7 +980,7 @@ def test_va46_lifecycle_modes_va39_block_and_scope_guards(tmp_path):
         now = time.time()
         with homecare_store.transaction(db):
             followup.record_selective_reuse_tx(
-                db, patient_id=patient, visit_id=v2, fact_id=f_draft["fact_id"],
+                db, kit.REGISTRY, patient_id=patient, visit_id=v2, fact_id=f_draft["fact_id"],
                 purpose="record", target_id=draft_rec["record_id"], target_version=draft_rec["version"],
                 field="consultation", start=0, end=10,
                 operation_id="op-draft-adopt-01", actor=actor, actor_context=ctx,

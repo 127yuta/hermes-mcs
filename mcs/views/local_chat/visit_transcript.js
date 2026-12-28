@@ -273,7 +273,8 @@ function createTranscript(target, patient, isMeeting) {
       if (!row.playable) section.append(el("p", TRANSCRIPT_GONE, "state-note"));
       item.legend = el("p", "波線の語は処方と辞書に見つからない語です。", "hc-quiet", {hidden: true});
       item.ol = el("ol", null, "transcript-segments");
-      section.append(item.legend, item.ol);
+      item.filterNote = el("div", null, "visit-transcript-head", {hidden: true});
+      section.append(item.legend, item.filterNote, item.ol);
       if (!isMeeting && (typeof transcriptTriageBar === "function" || typeof speakerRoleAssignmentPanel === "function")) {
         const tools = el("details", null, "hc-details transcript-review-tools", el("summary", "要確認箇所・話者の確認"));
         const toolsBody = el("div");
@@ -284,6 +285,7 @@ function createTranscript(target, patient, isMeeting) {
           mounted = true;
           const nodes = [];
           const playSegment = n => {
+            reveal(item, n);
             const seg = item.items.find(s => s.n === n);
             const btn = item.rows.get(n)?.querySelector(".transcript-play");
             if (seg && btn) listen(item, seg, btn);
@@ -326,7 +328,9 @@ function createTranscript(target, patient, isMeeting) {
             nodes.push(el("p", "録音中の印または訂正履歴の一部を取得できませんでした。", "state-note", " ", retryBtn));
           }
           if (typeof transcriptTriageBar === "function") {
-            nodes.push(transcriptTriageBar({
+            // A new bar starts without a filter.
+            filterRows(item);
+            item.triageBar = transcriptTriageBar({
               visit: target,
               patient,
               audioId: row.audio_id,
@@ -338,12 +342,15 @@ function createTranscript(target, patient, isMeeting) {
               corrections,
               analysisState: {
                 marks: marksFailed ? "failed" : "ready",
+                speakers: item.speakersFailed ? "failed" : "ready",
                 terms: correctionsFailed ? "failed" : "ready",
               },
               hasGap: row.has_gap,
               hasMorePages: item.next != null,
               playable: row.playable,
+              onFilterChange: filter => filterRows(item, filter.hiddenSegments),
               onJumpSegment: ref => {
+                reveal(item, ref.segment_n);
                 const seg = item.rows.get(ref.segment_n);
                 seg?.focus?.();
                 seg?.scrollIntoView?.({block: "nearest"});
@@ -355,12 +362,14 @@ function createTranscript(target, patient, isMeeting) {
                   const last = transcriptPlayer.lastPlay;
                   if (last && last.item === item && last.play.isConnected) {
                     transcriptPlayer.stop();
+                    reveal(item, last.segment.n);
                     listen(last.item, last.segment, last.play);
                   }
                 },
                 setRate: r => transcriptPlayer.setRate(r),
               },
-            }));
+            });
+            nodes.push(item.triageBar);
           }
           if (typeof speakerRoleAssignmentPanel === "function") {
             nodes.push(speakerRoleAssignmentPanel({
@@ -379,6 +388,28 @@ function createTranscript(target, patient, isMeeting) {
       }
     }
     return section;
+  }
+
+  // The review tools can be folded while their filter still hides rows, so the list itself says so and can show all.
+  function filterRows(item, hidden = []) {
+    const out = new Set(hidden);
+    for (const [n, li] of item.rows) li.hidden = out.has(n);
+    sayFilter(item);
+  }
+  function sayFilter(item) {
+    const shown = [...item.rows.values()].filter(li => !li.hidden).length;
+    item.filterNote.hidden = shown === item.rows.size;
+    item.filterNote.replaceChildren(...(item.filterNote.hidden ? [] : [
+      el("span", `絞り込み中です。${item.rows.size}件中${shown}件を表示しています。`, "hc-quiet"),
+      el("button", "すべて表示", "text-button", {type: "button", onclick: () => item.triageBar.clearFilters()}),
+    ]));
+  }
+  // A statement that is pointed at or heard is shown even when the filter left it out.
+  function reveal(item, n) {
+    const li = item.rows.get(n);
+    if (!li?.hidden) return;
+    li.hidden = false;
+    sayFilter(item);
   }
 
   // Reads the next page (100) of statements, with their marks the first time. A page already being read is shared, so
@@ -408,17 +439,25 @@ function createTranscript(target, patient, isMeeting) {
     if (!current()) return false;
     if (!Array.isArray(page?.items)) return failed();
     if (!isMeeting && typeof fetchPageSpeakers === "function" && item.row.diarization_state && item.row.diarization_state !== "none") {
-      item.speakerPage = await fetchPageSpeakers(
+      const speakers = await fetchPageSpeakers(
         params({audio: item.row.audio_id, version: item.row.version, after: pageAfter, limit: 100}),
         {signal: item.signal},
       );
       if (!current()) return false;
+      const unread = !speakers.ok && speakers.diarization_state === "unavailable";
+      if (unread) item.speakersFailed = true;
+      // The pages of one result add up. A page that says the speakers may not be shown, or another result, does not.
+      const before = item.speakerPage;
+      const same = before && (unread || speakers.diarization_visible && before.diarization_id === speakers.diarization_id);
+      item.speakerPage = same ? {...speakers, diarization_id: before.diarization_id,
+        spans_by_segment: {...before.spans_by_segment, ...speakers.spans_by_segment}} : speakers;
     }
     if (item.marks === null) item.marks = await transcriptMarks(item.row);
     if (!current()) return false;
     item.items.push(...page.items);
     item.next = page.next;
     for (const segment of page.items) item.ol.append(drawSegment(item, segment));
+    sayFilter(item);
     if (item.pageProblem && message.textContent === item.pageProblem) say("");
     item.pageProblem = null;
     item.more?.remove();
@@ -662,6 +701,7 @@ function createTranscript(target, patient, isMeeting) {
     const placed = Number.isInteger(ref.start) && Number.isInteger(ref.end) && ref.end > ref.start;
     const li = drawSegment(item, segment, placed ? {start: ref.start, end: ref.end, confirmed: ref.confirmed}
       : {start: 0, end: Array.from(segment.text).length});
+    sayFilter(item);
     if (back && back !== document.body) {
       li.append(el("button", "欄に戻る", "text-button", {type: "button", onclick: event => {
         event.currentTarget.remove();

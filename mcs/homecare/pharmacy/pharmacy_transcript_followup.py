@@ -18,6 +18,7 @@ import unicodedata
 
 import homecare_audio as audio
 import homecare_audio_consent as consent
+import homecare_documents as documents
 import homecare_links as links
 import homecare_records as records
 from homecare_auth import require_level
@@ -892,6 +893,7 @@ _REPORT_EDIT_FIELDS = frozenset({"key_message"})
 
 def _verify_and_apply_reuse_target_tx(
     db,
+    registry,
     *,
     patient_id: int,
     visit_id: int,
@@ -902,6 +904,7 @@ def _verify_and_apply_reuse_target_tx(
     inserted: str,
     decision: str,
     actor: int,
+    allowed: set[int] | None,
     now_val: float,
 ) -> tuple[int, int, str, int | None, int | None, str | None]:
     """保存先テーブルの所属・訪問一致・状態・版・欄を検証し、saved 時は下書き本文を実際に更新する（確定・提供しない）。"""
@@ -1007,22 +1010,14 @@ def _verify_and_apply_reuse_target_tx(
             raise Conflict("version_conflict")
         if row["recipient_relation"] not in _RELATION_FOR_PURPOSE[purpose]:
             raise ValueError("copy_not_allowed")
-        draft_obj = json.loads(row["draft_json"] or "{}") if row["draft_json"] else {}
-        if not isinstance(draft_obj, dict):
-            draft_obj = {}
-        existing_val = str(draft_obj.get(field) or "")
+        existing_val = str(documents.draft_values(row).get(field) or "")
         next_val = f"{existing_val}\n{inserted}" if existing_val else inserted
         next_ver = target_version
         if decision == "saved":
-            draft_obj[field] = next_val
-            next_ver = target_version + 1
-            cur = db.execute(
-                "UPDATE documents SET draft_json=?, version=?, updated_at=? "
-                "WHERE document_id=? AND patient_id=? AND visit_id=? AND version=? AND status IN ('draft','correcting')",
-                (json.dumps(draft_obj, ensure_ascii=False), next_ver, now_val, target_id, patient_id, visit_id, target_version),
-            )
-            if cur.rowcount != 1:
-                raise Conflict("version_conflict")
+            next_ver = documents.save_draft_tx(
+                db, registry, target_id, {field: next_val},
+                expected_version=target_version, actor=actor, allowed=allowed,
+            )["version"]
         return (
             target_id,
             next_ver,
@@ -1300,6 +1295,7 @@ def lookup_selective_reuse_receipt(
 
 def record_selective_reuse_tx(
     db,
+    registry,
     *,
     patient_id: int,
     visit_id: int,
@@ -1473,6 +1469,7 @@ def record_selective_reuse_tx(
     resolved_target_id, resolved_target_version, full_field_val, doc_org, doc_contact, doc_rel = (
         _verify_and_apply_reuse_target_tx(
             db,
+            registry,
             patient_id=patient_id,
             visit_id=visit_id,
             purpose=purpose,
@@ -1482,6 +1479,7 @@ def record_selective_reuse_tx(
             inserted=inserted,
             decision=decision,
             actor=actor,
+            allowed=allowed,
             now_val=now_val,
         )
     )
@@ -1524,6 +1522,12 @@ def record_selective_reuse_tx(
             now_val,
         ),
     ).lastrowid
+
+    # 報告書へ採った範囲は受領記録と結び付け、元の発言の撤回や変更を確定の前に見つける。
+    if decision == "saved" and purpose in EXTERNAL_PURPOSES:
+        documents.pin_manual_tx(
+            db, registry, resolved_target_id, field, hearing_evidence.HEARING, use_id, actor=actor, allowed=allowed,
+        )
 
     # 会話由来の保存は不変由来台帳（VA39）へも追記する。
     provenance_id = None
@@ -2860,6 +2864,7 @@ def write(db, body, op, ctx):
         if op == "transcript-followup.reuse":
             result = record_selective_reuse_tx(
                 db,
+                ctx.registry,
                 patient_id=records.record_id(body.get("patient")),
                 visit_id=records.record_id(body.get("visit")),
                 fact_id=records.record_id(body.get("fact_id")),

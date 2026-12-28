@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+import homecare_api
 import homecare_audio as audio
 import homecare_audio_consent as consent
 import homecare_schema_contract as schema_contract
@@ -192,7 +193,7 @@ def test_migration_0083_append_only_and_schema_contract(tmp_path):
             )
             link = tc.record_night_link_tx(
                 db, patient_id=patient, visit_id=visit["visit_id"], fact_id=f1,
-                category="usage_report", link_state="linked", operation_id="op-va43-append-1",
+                category="usage_report", link_state="linked", expected_link_id=None, operation_id="op-va43-append-1",
                 actor=actor, actor_context=actor_ctx, allowed=None,
             )
 
@@ -640,27 +641,27 @@ def test_va43_night_prn_timeline_repost_exclusion_and_no_auto_judgment(tmp_path)
                 db, patient_id=patient, visit_id=visit["visit_id"], fact_id=fids[0],
                 category="preparation", link_state="linked", event_key="night-1",
                 drug_name="合成頓用BB", event_time_text="22:00", time_certainty="exact",
-                operation_id="op-va43-prep-001", actor=actor, actor_context=actor_ctx, allowed=None,
+                expected_link_id=None, operation_id="op-va43-prep-001", actor=actor, actor_context=actor_ctx, allowed=None,
             )
             l_use = tc.record_night_link_tx(
                 db, patient_id=patient, visit_id=visit["visit_id"], fact_id=fids[1],
                 category="usage_report", link_state="linked", event_key="night-1",
                 drug_name="合成頓用BB", event_time_text="02:00頃", time_certainty="approximate",
-                operation_id="op-va43-use-001", actor=actor, actor_context=actor_ctx, allowed=None,
+                expected_link_id=None, operation_id="op-va43-use-001", actor=actor, actor_context=actor_ctx, allowed=None,
             )
             # 同一 operation_id の再送は冪等。
             l_use_dup = tc.record_night_link_tx(
                 db, patient_id=patient, visit_id=visit["visit_id"], fact_id=fids[1],
                 category="usage_report", link_state="linked", event_key="night-1",
                 drug_name="合成頓用BB", event_time_text="02:00頃", time_certainty="approximate",
-                operation_id="op-va43-use-001", actor=actor, actor_context=actor_ctx, allowed=None,
+                expected_link_id=None, operation_id="op-va43-use-001", actor=actor, actor_context=actor_ctx, allowed=None,
             )
             # 家族の再掲は link_state='repost' -> 実使用回数へ加算しない。
             tc.record_night_link_tx(
                 db, patient_id=patient, visit_id=visit["visit_id"], fact_id=fids[2],
                 category="usage_report", link_state="repost", event_key="night-1",
                 drug_name="合成頓用BB", event_time_text="02:00頃", time_certainty="approximate",
-                operation_id="op-va43-repost-001", actor=actor, actor_context=actor_ctx, allowed=None,
+                expected_link_id=None, operation_id="op-va43-repost-001", actor=actor, actor_context=actor_ctx, allowed=None,
             )
             # 同一回か不明な報告は link_state='deferred' -> 実使用回数へ加算しない。
             tc.record_night_link_tx(
@@ -668,23 +669,48 @@ def test_va43_night_prn_timeline_repost_exclusion_and_no_auto_judgment(tmp_path)
                 category="usage_report", link_state="deferred", event_key="",
                 drug_name="合成頓用BB", event_time_text="", time_certainty="unknown",
                 hold_reason="午前2時と同一回か不明のため保留",
-                operation_id="op-va43-defer-001", actor=actor, actor_context=actor_ctx, allowed=None,
+                expected_link_id=None, operation_id="op-va43-defer-001", actor=actor, actor_context=actor_ctx, allowed=None,
             )
             # 複数回の評価を個別に記録（1つにまとめない）。
             tc.record_night_link_tx(
                 db, patient_id=patient, visit_id=visit["visit_id"], fact_id=fids[4],
                 category="evaluation", link_state="linked", event_key="night-1",
                 drug_name="合成頓用BB", event_time_text="02:30", time_certainty="approximate",
-                operation_id="op-va43-eval-001", actor=actor, actor_context=actor_ctx, allowed=None,
+                expected_link_id=None, operation_id="op-va43-eval-001", actor=actor, actor_context=actor_ctx, allowed=None,
             )
             tc.record_night_link_tx(
                 db, patient_id=patient, visit_id=visit["visit_id"], fact_id=fids[5],
                 category="evaluation", link_state="linked", event_key="night-2",
                 drug_name="合成頓用BB", event_time_text="06:00", time_certainty="approximate",
-                operation_id="op-va43-eval-002", actor=actor, actor_context=actor_ctx, allowed=None,
+                expected_link_id=None, operation_id="op-va43-eval-002", actor=actor, actor_context=actor_ctx, allowed=None,
             )
 
         assert l_use_dup["idempotent"] is True and l_use_dup["link_id"] == l_use["link_id"]
+
+        # 2つの画面が同じ版から保存したとき、後の送信は先の記録を上書きしない。
+        def relink(fact_id, expected_link_id, operation_id, **values):
+            body = {"actor": actor, "patient": patient, "visit": visit["visit_id"], "fact_id": fact_id,
+                    "category": "usage_report", "link_state": "deferred", "operation_id": operation_id, **values}
+            if expected_link_id != "missing":
+                body["expected_link_id"] = expected_link_id
+            return homecare_api.write(db, "pharmacy/transcript-night-link.save", body, registry=kit.REGISTRY,
+                                      allowed=None, actor_context={"resident": True, **actor_ctx})["record"]
+
+        def link_count():
+            return db.execute("SELECT count(*) FROM pharmacy_transcript_night_links").fetchone()[0]
+
+        count = link_count()
+        for stale in (None, l_use["link_id"] + 1):
+            with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+                relink(fids[1], stale, "op-va43-stale-001")
+        for bad in ("missing", 0, True, "1"):
+            with pytest.raises(ValueError):
+                relink(fids[1], bad, "op-va43-stale-001")
+        assert link_count() == count
+        restored = dict(category="usage_report", link_state="linked", event_key="night-1", drug_name="合成頓用BB",
+                        event_time_text="02:00頃", time_certainty="approximate")
+        newer = relink(fids[1], l_use["link_id"], "op-va43-newer-001", **restored)
+        assert newer["link_id"] > l_use["link_id"] and link_count() == count + 1
 
         tl = tc.reconcile_night_prn_timeline(
             db, patient_id=patient, visit_id=visit["visit_id"], fact_ids=fids,

@@ -617,7 +617,7 @@ function transcriptNightPrnPanel(data, options = {}) {
     const holdInput = _tcInput("hold_reason", "保留理由（任意）", {value: row.hold_reason || "", maxLength: 200});
     const saveLinkBtn = el("button", "リンクを保存", "button button-primary", {type: "submit"});
 
-    let linkPending = false;
+    let linkPending = false, linkId = row.link_id ?? null;
     editorForm.onsubmit = async event => {
       event.preventDefault();
       if (!guard() || linkPending) return;
@@ -637,9 +637,11 @@ function transcriptNightPrnPanel(data, options = {}) {
           event_time_text: timeInput.querySelector("input").value.trim(),
           time_certainty: certSel.querySelector("select").value,
           hold_reason: holdInput.querySelector("input").value.trim(),
+          expected_link_id: linkId,
           operation_id: _tcOperationId("va43-link"),
         }, options);
         if (!guard()) return;
+        linkId = res?.record?.link_id ?? linkId;
         status.textContent = `記録 ${row.fact_id} の時系列リンクを保存しました。`;
         editorDetails.open = false;
         options.onSaved?.(res?.record || res);

@@ -633,6 +633,74 @@ async function checkReviewToolsRetryReadsAgain() {
   }
 }
 
+async function checkReviewFilterHidesRows() {
+  const saved = keep(), reads = [];
+  try {
+    // 102 statements: the first page has 100. Speakers come page by page, and the second page is of the same result.
+    const segments = Array.from({length: 102}, (_, n) => ({n, start_sample: n * 16000, end_sample: (n + 1) * 16000,
+      text: n === 5 ? "合成薬を1錠" : `合成の発言${n}`, ...(n === 5 ? {raw_text: "合成薬を1錠", confirmed_text: "合成薬を20錠",
+        is_corrected: true, correction_version: 1, latest_correction_version: 1, active_corrections: [], position_map: []} : {})}));
+    fakeBoard(reads, {segments, recordings: [recording({diarization_state: "ready"})]});
+    const board = sandbox.api;
+    sandbox.api = async (path, query, options) => {
+      if (path === "hc/transcript-marks") return {marks: []};
+      if (path === "hc/transcript-segment-confirmed") {
+        const {text} = segments[query.segment];
+        return {segment_n: query.segment, raw_text: text, confirmed_text: text, active_corrections: [], is_corrected: false};
+      }
+      if (path === "hc/transcript-speakers") return {diarization_visible: false, segments: []};
+      if (path === "hc/transcript-segment-speakers") {
+        const label = {segment_n: query.after == null ? 7 : 101, start: 0, end: 5, speaker_label: "S1", kind: "speech"};
+        return {diarization_visible: true, diarization_state: "ready", diarization_id: 3, spans_by_segment: {[label.segment_n]: [label]}};
+      }
+      return board(path, query, options);
+    };
+    const {box, open} = await shown(saved);
+    const rows = () => findAll(box.querySelector(".transcript-recording"), n => n.tagName === "li" && n.dataset.n != null);
+    const visible = () => rows().filter(row => !row.hidden).map(row => Number(row.dataset.n));
+    const tools = box.querySelector(".transcript-review-tools");
+    const field = label => find(tools, n => n.getAttribute?.("aria-label") === label);
+    const filter = (label, value) => {const node = field(label); node.value = value; node.onchange();};
+    const mount = async () => {tools.open = true; await tools.ontoggle(); await settle();};
+    await button(box, "続きの発言を読む").onclick({currentTarget: {}});
+    await settle();
+    assert.equal(rows().length, 102);
+    await mount();
+    assert.equal(visible().length, 102);
+    filter("話者で絞り込み", "S1");
+    assert.deepEqual(visible(), [7, 101], "the speakers of the first page are kept");
+    assert.match(content(box), /絞り込み中です。102件中2件を表示しています。/);
+    button(tools, "次の発言").onclick();
+    button(tools, "次の発言").onclick();
+    assert.deepEqual(visible(), [7, 101], "moving skips the hidden statements");
+    // A pointer from elsewhere shows its statement.
+    assert.equal(await open({audio_id: 5, version: 2, segment: 9}), true);
+    assert.deepEqual(visible(), [7, 9, 101]);
+    assert.match(content(box), /102件中3件/);
+    button(box, "すべて表示").onclick();
+    assert.equal(visible().length, 102);
+    assert.equal(button(box, "すべて表示"), null);
+    assert.doesNotMatch(content(box), /絞り込み中です/);
+    // The words on screen are the confirmed ones.
+    const words = field("用語で絞り込み");
+    const search = async value => {
+      words.value = value;
+      words.dispatchEvent(new sandbox.Event("input"));
+      await runTimers();
+      await settle();
+    };
+    await search("20錠");
+    assert.deepEqual(visible(), [5]);
+    await search("1錠");
+    assert.deepEqual(visible(), []);
+    await search("");
+    assert.equal(visible().length, 102);
+    box.remove();
+  } finally {
+    restore(saved, reads);
+  }
+}
+
 async function checkSavedCorrectionsAreListed() {
   const saved = keep(), reads = [];
   try {
@@ -680,5 +748,6 @@ module.exports = [
   collected("S9-13 checkOnlyTheLatestPointerDraws", checkOnlyTheLatestPointerDraws),
   collected("V6-7 checkFoldingStopsOnlyItsStatement", checkFoldingStopsOnlyItsStatement),
   collected("review tools retry", checkReviewToolsRetryReadsAgain),
+  collected("review filter hides rows", checkReviewFilterHidesRows),
   collected("saved corrections in the list", checkSavedCorrectionsAreListed),
 ];

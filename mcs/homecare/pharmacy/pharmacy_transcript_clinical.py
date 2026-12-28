@@ -1766,12 +1766,15 @@ def record_night_link_tx(
     event_time_text: str = "",
     time_certainty: str = "unknown",
     hold_reason: str = "",
+    expected_link_id: int | None,
     operation_id: str,
     actor: int,
     actor_context,
     allowed,
 ) -> dict:
-    """夜間頓用・症状・使用後変化の時系列照合リンクを追記専用テーブルへ冪等に記録する。"""
+    """夜間頓用・症状・使用後変化の時系列照合リンクを追記専用テーブルへ冪等に記録する。
+
+    expected_link_id は画面が見ていた最新のリンク（未リンクなら None）。今の最新と違えば追記しない。"""
     if not db.in_transaction:
         raise RuntimeError("night link write outside transaction")
     require_level("clinical_draft")
@@ -1785,6 +1788,8 @@ def record_night_link_tx(
         raise InvalidFields(["link_state"])
     if time_certainty not in TIME_CERTAINTIES:
         raise InvalidFields(["time_certainty"])
+    if expected_link_id is not None and not (type(expected_link_id) is int and expected_link_id > 0):
+        raise InvalidFields(["expected_link_id"])
     event_key_clean = _clean_text(event_key, "event_key", 80)
     drug_clean = _clean_text(drug_name, "drug_name", 120)
     time_clean = _clean_text(event_time_text, "event_time_text", 40)
@@ -1818,6 +1823,12 @@ def record_night_link_tx(
     if not fact_res["ok"]:
         if fact_res["reason"] == "not_found":
             raise ValueError("not_found")
+        raise Conflict("version_conflict")
+    latest_link_id = db.execute(
+        "SELECT MAX(link_id) FROM pharmacy_transcript_night_links WHERE patient_id=? AND visit_id=? AND fact_id=?",
+        (patient_id, visit_id, fid),
+    ).fetchone()[0]
+    if latest_link_id != expected_link_id:
         raise Conflict("version_conflict")
 
     now_val = time.time()
@@ -2029,10 +2040,13 @@ def write_night_link(db, body, op, ctx) -> dict:
             "event_time_text",
             "time_certainty",
             "hold_reason",
+            "expected_link_id",
             "operation_id",
         ),
     ):
         raise InvalidFields(["values"])
+    if "expected_link_id" not in body:
+        raise InvalidFields(["expected_link_id"])
     with transaction(db):
         record = record_night_link_tx(
             db,
@@ -2046,6 +2060,7 @@ def write_night_link(db, body, op, ctx) -> dict:
             event_time_text=body.get("event_time_text", ""),
             time_certainty=body.get("time_certainty", "unknown"),
             hold_reason=body.get("hold_reason", ""),
+            expected_link_id=body["expected_link_id"],
             operation_id=body.get("operation_id"),
             actor=ctx.actor,
             actor_context=ctx.actor_context,

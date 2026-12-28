@@ -816,7 +816,7 @@ def test_va51_edge_cases_privacy_expiry_reconfirmation_concurrency_and_fault_con
                 operation_id="op-edge-fam-001", actor=staff_a, actor_context=ctx_a, allowed={101}, registry=REGISTRY,
             )["fact_ids"][0]
             adopted_am = followup.record_selective_reuse_tx(
-                db, patient_id=patient_a, visit_id=v_am["visit_id"], fact_id=f_am,
+                db, REGISTRY, patient_id=patient_a, visit_id=v_am["visit_id"], fact_id=f_am,
                 purpose="record", target_id=rec_am["record_id"], target_version=rec_am["version"],
                 field="adherence", start=0, end=len(raw_am),
                 operation_id="op-edge-reuse-am", actor=staff_a, actor_context=ctx_a, allowed={101},
