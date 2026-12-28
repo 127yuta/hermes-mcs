@@ -728,7 +728,31 @@ def test_report_search_stops_before_verifying_the_next_report_when_time_runs_out
     assert result["groups"] == [{"source": "reports", "count": 1, "more": False, "problem": "interrupted"}]
 
 
-def test_report_search_keeps_the_old_form_without_document_tables(world):
+def test_report_search_keeps_the_old_form_without_document_tables(tmp_path):
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    import homecare_testkit as kit
+
+    with closing(homecare_store.connect(tmp_path / "old.db", kit.before_documents(tmp_path))) as db:
+        actor = kit.first_staff(db)["staff_id"]
+        patient = kit.old_row(db, "patients", name="合成患者")
+        visit = kit.old_row(db, "visits", staff_id=actor, patient_id=patient, visit_date=VISIT_DAY,
+                            kind="pharmacy.home_visit", status="done")
+        record = kit.old_row(db, "pharmacy_visit_records", patient_id=patient, visit_id=visit, status="confirmed",
+                             confirmed_by=actor, confirmed_at=1)
+        report = kit.old_row(db, "pharmacy_reports", record_id=record, patient_id=patient, recipient_kind="physician",
+                             recipient="合成 旧様式", status="confirmed", snapshot_json=json.dumps(RECORD), created_by=actor)
+        hits = report_search(SimpleNamespace(db=db, clerk=actor))
+        hits.problem.assert_not_called()
+        hits.add.assert_called_once()
+        assert hits.add.call_args.kwargs["report_id"] == report
+        assert RECORD["guidance"] in hits.add.call_args.kwargs["text"]
+
+
+def test_report_search_rejects_missing_tables_after_document_migrations(world):
+    import sqlite3
+
     record = world.record(world.visit())
     with homecare_store.transaction(world.db):
         old = records_reports.draft_report_tx(world.db, REGISTRY, record["record_id"], "physician",
@@ -737,10 +761,8 @@ def test_report_search_keeps_the_old_form_without_document_tables(world):
                                           expected_version=old["version"], actor=world.pharmacist)
     world.db.execute("DROP TABLE documents")
     world.db.execute("DROP TABLE document_versions")
-    hits = report_search(world)
-    hits.problem.assert_not_called()
-    hits.add.assert_called_once()
-    assert hits.add.call_args.kwargs["report_id"] == old["report_id"]
+    with pytest.raises(sqlite3.OperationalError, match="no such table"):
+        report_search(world)
 
 
 # ---- 訪問の目的と依頼 ----

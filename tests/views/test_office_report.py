@@ -42,7 +42,7 @@ def test_options_parser():
             office_report.options(query)
 
 
-def build_scene(root):
+def build_scene(root, *, modules=None):
     import homecare_catalog
     import homecare_store
     import self_identity
@@ -84,7 +84,7 @@ def build_scene(root):
 
     homecare = root / "homecare.db"
     registry = homecare_catalog.registry(("pharmacy",))
-    db = homecare_store.connect(homecare, registry.modules)
+    db = homecare_store.connect(homecare, registry.modules if modules is None else modules)
     db.execute("BEGIN")
     db.execute("INSERT INTO staff(staff_id,name,created_at,updated_at) VALUES(1,'合成 薬剤師',1,1),(2,'合成 助手',1,1)")
     db.execute("INSERT INTO staff_availability(staff_id,weekdays,daily_target) VALUES(1,'0,1,2,3,4',1)")
@@ -320,12 +320,12 @@ def test_cooperation_reads_stubbed_tables():
     db.close()
 
 
-def build_mutated(tmp_path, monkeypatch, mutate_snapshot=None, mutate_homecare=None, today="2026-12-14"):
+def build_mutated(tmp_path, monkeypatch, mutate_snapshot=None, mutate_homecare=None, today="2026-12-14", *, modules=None):
     """Rebuild the synthetic scene, mutate stores before the first read, and build the report."""
     import homecare_visits
 
     monkeypatch.setattr(homecare_visits, "site_now", lambda: datetime.fromisoformat(today + "T12:00:00").replace(tzinfo=homecare_visits.SITE_TIME))
-    snapshot, homecare = build_scene(tmp_path)
+    snapshot, homecare = build_scene(tmp_path, modules=modules)
     if mutate_snapshot is not None:
         db = sqlite3.connect(str(snapshot))
         try:
@@ -625,11 +625,19 @@ def test_old_and_new_reports_count_one_record_and_two_letters(tmp_path, monkeypa
 
 
 def test_old_ledger_without_documents_keeps_legacy_counts(tmp_path, monkeypatch):
-    result = build_mutated(tmp_path, monkeypatch, mutate_homecare=lambda db: db.execute("DROP TABLE documents"))
+    import homecare_testkit as kit
+
+    result = build_mutated(tmp_path, monkeypatch, modules=kit.before_documents(tmp_path))
     reports = rows_of(result["selected"], "報告書・訪問日基準")
     assert reports["報告書合計（通数）"] == (1, "通")
     assert reports["医師へ提供"] == (1,)
     assert reports["提供までの平均日数"] == (2.0, "日")
+
+
+def test_missing_documents_on_an_upgraded_ledger_does_not_publish_partial_totals(tmp_path, monkeypatch):
+    result = build_mutated(tmp_path, monkeypatch, mutate_homecare=lambda db: db.execute("DROP TABLE documents"))
+    assert "記録・報告書" in result["selected"]["missing"]
+    assert "報告書・訪問日基準" not in result["selected"]["sections"]
 
 
 def test_cooperation_reopened_cases_keep_the_first_eligible_acceptance(scene):
