@@ -57,7 +57,7 @@ def _pairs(selected, positions, target):
             for left, right, _, reason in sorted(rows, key=lambda row: (row[0] or 0, row[1] or 0))]
 
 
-def _relation(link, selected, rx, positions, target):
+def _relation(db, link, selected, rx, positions, target):
     """Never follow a recycled line position. Even a metadata-only change keeps the actual reference version."""
     if link is None:
         return {"status": "unlinked", "prescription_version": None}, (
@@ -66,7 +66,9 @@ def _relation(link, selected, rx, positions, target):
         raise Conflict("version_conflict")
     version = link["prescription_version"]
     stored = link["pairs"]
-    if (link["content_digest"] != dispensing.content_digest(rx)
+    ref = link["prescription_id"], version, link["content_digest"]
+    _, changed = dispensing.compare_work(db, {rx["prescription_id"]: rx}, [ref])
+    if (not link["content_digest"] or ref in changed
             or any(row["prescription_line_digest"] != target.get(row["prescription_position"]) for row in stored)):
         if selected is not None:
             raise Conflict("version_conflict")
@@ -295,7 +297,7 @@ def compare(db, registry, patient_id, *, actor, allowed, expected_patient_versio
                                                prescription_id, prescription_version)
         originals = [_original(line) for line in document["lines"]]
         positions = {row["position"] for row in originals}
-        relation, reviewed = _relation(link, pairs, rx, positions, target)
+        relation, reviewed = _relation(db, link, pairs, rx, positions, target)
         entered = [_prescribed(row, position, rp) for row, position, rp in
                    zip(rx["lines"], target, rx["rp_numbers"], strict=True)]
         # Compare administration counts separately. A notebook has no standalone timing slots.

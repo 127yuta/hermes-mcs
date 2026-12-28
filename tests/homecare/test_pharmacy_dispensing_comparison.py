@@ -264,6 +264,40 @@ def test_both_sides_are_scoped_and_the_read_must_still_belong_to_this_session(wo
         _compare(w, rx, read_id=rid)
 
 
+def test_legacy_link_compares_the_paper_in_force_at_link_time_even_after_an_old_split_edit(world, monkeypatch):
+    from test_pharmacy_dispensing_lifecycle import _update_paper
+    from test_pharmacy_work_instructions import _legacy_digest
+
+    w = world
+    original = _update_paper(w, data._prescription(w), 1)
+    key = data._create(w, data._scan(w))
+    with monkeypatch.context() as previous:
+        previous.setattr(comparison.dispensing, "content_digest", _legacy_digest)
+        data._link(w, key, original)
+    saved = data._history(w, key)
+    source = {"read_source_id": key, "expected_version": saved["version"]}
+    current = _compare(w, original, **source)
+    assert current["relation"] == {"status": "current", "prescription_version": original["version"]}
+    assert len(current["pairs"]) == len(data.PAIRS)
+    expiry = _update_paper(w, original, 1, "2026-12-25")
+    unchanged = _compare(w, expiry, pairs=data.PAIRS, **source)
+    assert unchanged["relation"] == {"status": "same_content", "prescription_version": original["version"]}
+    assert unchanged["pairs"] == current["pairs"]
+
+    # Older writers could leave the link active when only the paper's split number changed.
+    with monkeypatch.context() as previous:
+        previous.setattr(comparison.dispensing, "content_digest", _legacy_digest)
+        corrected = _update_paper(w, expiry, 2, "2026-12-25")
+    assert _legacy_digest(corrected) == _legacy_digest(original)
+    assert data._history(w, key) == saved
+    changed = _compare(w, corrected, **source)
+    assert changed["relation"] == {"status": "stale", "prescription_version": original["version"]}
+    assert not changed["pairs"]
+    with pytest.raises(store.Conflict, match="version_conflict"):
+        _compare(w, corrected, pairs=data.PAIRS, **source)
+    assert data._history(w, key) == saved
+
+
 def test_saved_reference_is_not_rebound_when_an_instruction_changes_or_is_cancelled(world):
     w, db = world, world["db"]
     rx, key = data._prescription(w), data._create(w, data._scan(w))

@@ -74,7 +74,7 @@ def prescription_changed_tx(db, rx, *, actor):
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
     rows = db.execute("""
-        SELECT d.patient_id,d.read_source_id,d.state,d.version,v.content_digest,
+        SELECT d.patient_id,d.read_source_id,d.state,d.version,v.prescription_version,v.content_digest,
                e.prescription_position,e.prescription_line_digest
         FROM pharmacy_dispensing_source_versions v
         JOIN pharmacy_dispensing_sources d USING(read_source_id,version)
@@ -86,12 +86,15 @@ def prescription_changed_tx(db, rx, *, actor):
     require_write_target(db, actor, "patient", rx["patient_id"])
     voided = rx["voided_at"] is not None
     if not voided:
-        digest = dispensing.content_digest(rx)
+        key = rx["prescription_id"]
+        # Compare all linked documents together, including those sealed against different paper editions.
+        refs = {row["read_source_id"]: (key, row["prescription_version"], row["content_digest"]) for row in rows}
+        _, changed = dispensing.compare_work(db, {key: rx}, refs.values())
         target = documents.prescription_lines(db, rx)
-    for _, links in groupby(rows, itemgetter("read_source_id")):
+    for source_id, links in groupby(rows, itemgetter("read_source_id")):
         edges = list(links)
         header = edges[0]
-        if (not voided and header["content_digest"] == digest
+        if (not voided and header["content_digest"] and refs[source_id] not in changed
                 and all(edge["prescription_line_digest"] == target.get(edge["prescription_position"]) for edge in edges)):
             continue
         documents._append_tx(db, header, "stale", actor,

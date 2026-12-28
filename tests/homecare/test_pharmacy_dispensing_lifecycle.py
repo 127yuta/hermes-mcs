@@ -67,6 +67,57 @@ def _restore(w, rx):
                                  expected_version=rx["version"], actor=w["actor"])
 
 
+def _update_paper(w, rx, current, expiry="2026-12-24"):
+    values = {"paper_origin": {"split": {"total": 3, "current": current}, "expires_on": expiry}}
+    db, key, version = w["db"], rx["prescription_id"], rx["version"]
+    draft = prescriptions.draft(db, values, prescription_id=key, expected_version=version)
+    return prescriptions.update(db, key, values, actor=w["actor"], expected_version=version,
+                                expected_digest=draft["digest"])
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_paper_links_across_editions_are_rechecked_in_one_batch(world, monkeypatch, legacy):
+    from test_pharmacy_work_instructions import _legacy_digest
+
+    w, db = world, world["db"]
+
+    def link(rx, day):
+        key = data._create(w, data._scan(w, data._book(day)))
+        with monkeypatch.context() as previous:
+            if legacy:
+                previous.setattr(dispensing, "content_digest", _legacy_digest)
+            _change(w, key, 1, **_link(rx))
+        return key, data._history(w, key)
+
+    def measure(rx):
+        statements = []
+        before = db.total_changes
+        with store.transaction(db):
+            db.set_trace_callback(statements.append)
+            try:
+                lifecycle.prescription_changed_tx(db, rx, actor=w["actor"])
+            finally:
+                db.set_trace_callback(None)
+        assert db.total_changes == before
+        assert sum("FROM pharmacy_paper_prescriptions" in sql for sql in statements) == int(legacy)
+        return len(statements)
+
+    first = _update_paper(w, data._prescription(w), 1)
+    links = [link(first, "R081218")]
+    one = measure(first)
+    expiry = _update_paper(w, first, 1, "2026-12-25")
+    links.extend(link(expiry, day) for day in ("R081219", "R081220"))
+    assert measure(expiry) == one
+    assert all(data._history(w, key) == saved for key, saved in links)
+
+    _update_paper(w, expiry, 2, "2026-12-25")
+    for key, saved in links:
+        current = data._history(w, key)
+        assert current["state"] == "stale" and current["version"] == saved["version"] + 1
+        assert current["versions"][:-1] == saved["versions"]
+        assert current["versions"][-1]["reason"] == "prescription_changed"
+
+
 @pytest.mark.parametrize("state,allowed", [
     ("pending", {"link": "linked", "void": "voided"}),
     ("linked", {"unlink": "pending", "void": "voided"}),
