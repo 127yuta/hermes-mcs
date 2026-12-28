@@ -357,10 +357,7 @@ def test_thirty_day_boundaries_confirmation_and_post_expiry_confirmation(world):
     assert diarization.visible_spans(db, audio_c, 1, now=confirmed_at + 30 * DAY)["reason"] == "expired"
 
 
-def test_purge_failure_retry_never_revives_keeps_text_and_separates_audit(world, monkeypatch):
-    db, actor, patient = world
-    reg = _diarization_registry()
-    now = 1000.0
+def _save_for_expiry(db, actor, patient, reg, now):
     visit_id = _new_visit(db, actor, patient)
     audio_id = _recorded(db, actor, visit_id, now=now)
     with transaction(db):
@@ -372,6 +369,42 @@ def test_purge_failure_retry_never_revives_keeps_text_and_separates_audit(world,
             }],
             actor=actor, registry=reg, now=now + 5,
         )
+    return visit_id, audio_id, saved
+
+
+@pytest.mark.parametrize("withdrawal", ["revoke", "decline"])
+def test_consent_writes_report_expired_spans_until_removed(world, withdrawal):
+    db, actor, patient = world
+    reg = _diarization_registry()
+    now = 1000.0
+    _save_for_expiry(db, actor, patient, reg, now)
+    with transaction(db):
+        diarization.discard_diarization_tx(db, reason="expired", registry=reg, now=now + 31 * DAY)
+
+    def write(action, version, **fields):
+        return homecare_api.write(
+            db, "audio-diarization-consent." + action,
+            {"patient": patient, "actor": actor, "expected_version": version, **fields},
+            registry=reg, allowed={11}, actor_context=_session(actor),
+        )
+
+    values = {"explained_on": visits.site_today(), "recipient": "self", "explanation_version": "v2"}
+    agreed = write("record", 1, values={**values, "decision": "agreed"})
+    assert agreed["record"]["decision"] == "agreed"
+    assert (agreed["purged_diarizations"], agreed["pending_diarizations"]) == (0, 1)
+    if withdrawal == "revoke":
+        result = write("revoke", 2, revoked_on=visits.site_today())
+    else:
+        result = write("record", 2, values={**values, "decision": "declined"})
+    assert (result["purged_diarizations"], result["pending_diarizations"]) == (1, 0)
+    assert diarization.pending_diarizations(db, patient) == 0
+
+
+def test_purge_failure_retry_never_revives_keeps_text_and_separates_audit(world, monkeypatch):
+    db, actor, patient = world
+    reg = _diarization_registry()
+    now = 1000.0
+    visit_id, audio_id, saved = _save_for_expiry(db, actor, patient, reg, now)
 
     # 論理削除（audio.diarization.delete）で即時非表示。物理行はまだ残り purged は 0 件。
     with transaction(db):

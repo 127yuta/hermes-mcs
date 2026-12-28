@@ -91,6 +91,19 @@ def read_diarization_consent(db, params, ctx):
     }
 
 
+def _diarization_consent_result_tx(db, row, previous, actor, registry):
+    """Return the patient's outstanding count, including earlier expirations even when no purge ran."""
+    patient_id = row["patient_id"]
+    purged = 0
+    if previous is not None and previous["decision"] == "agreed" and row["decision"] != "agreed":
+        purged = diarization.purge_diarization_spans_tx(db, registry=registry, patient_id=patient_id)["purged"]
+        curation.purge_expired_roles_tx(
+            db, reason="diarization_revoked", patient_id=patient_id, actor=actor, registry=registry,
+        )
+    return {"record": row, "purged_diarizations": purged,
+            "pending_diarizations": diarization.pending_diarizations(db, patient_id)}
+
+
 def write_diarization_consent_record(db, body, op, ctx):
     actor = body.get("actor")
     with audio.consent_change(db, ctx.registry):
@@ -98,32 +111,17 @@ def write_diarization_consent_record(db, body, op, ctx):
             db, _id(body.get("patient")), body.get("values"),
             expected_version=body.get("expected_version"), actor=actor, allowed=ctx.allowed,
         )
-        purged = diarization.purge_diarization_spans_tx(
-            db, registry=ctx.registry, patient_id=row["patient_id"],
-        ) if (
-            previous is not None and previous["decision"] == "agreed" and row["decision"] != "agreed"
-        ) else {"purged": 0, "deleted_spans": 0, "failed": 0}
-        if previous is not None and previous["decision"] == "agreed" and row["decision"] != "agreed":
-            curation.purge_expired_roles_tx(
-                db, reason="diarization_revoked", patient_id=row["patient_id"], actor=actor, registry=ctx.registry,
-            )
-    return {"record": row, "purged_diarizations": purged["purged"], "pending_diarizations": purged["failed"]}
+        return _diarization_consent_result_tx(db, row, previous, actor, ctx.registry)
 
 
 def write_diarization_consent_revoke(db, body, op, ctx):
     actor = body.get("actor")
     with audio.consent_change(db, ctx.registry):
-        row, _previous = diarization.revoke_tx(
+        row, previous = diarization.revoke_tx(
             db, _id(body.get("patient")), revoked_on=body.get("revoked_on"),
             expected_version=body.get("expected_version"), actor=actor, allowed=ctx.allowed,
         )
-        purged = diarization.purge_diarization_spans_tx(
-            db, registry=ctx.registry, patient_id=row["patient_id"],
-        )
-        curation.purge_expired_roles_tx(
-            db, reason="diarization_revoked", patient_id=row["patient_id"], actor=actor, registry=ctx.registry,
-        )
-    return {"record": row, "purged_diarizations": purged["purged"], "pending_diarizations": purged["failed"]}
+        return _diarization_consent_result_tx(db, row, previous, actor, ctx.registry)
 
 
 # ---- 訪問・会議の録音 ----

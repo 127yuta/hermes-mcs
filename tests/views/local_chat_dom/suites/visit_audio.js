@@ -1025,9 +1025,10 @@ async function checkConsentWithdrawalStopsListeningFirst() {
 async function checkIndependentDiarizationConsent() {
   await checkDiarizationWithdrawal(true);
   await checkDiarizationWithdrawal(false);
+  await checkDiarizationWithdrawal(false, {expiresBeforeWithdrawal: true});
 }
 
-async function checkDiarizationWithdrawal(reopenBeforeResponse) {
+async function checkDiarizationWithdrawal(reopenBeforeResponse, {expiresBeforeWithdrawal = false} = {}) {
   await withAudio(async saved => {
     const hc = run("hc"), prior = {actor: hc.actor, patient: hc.patient, scope: hc.scope};
     Object.assign(hc, {actor: 1, patient: 7, scope: "all"});
@@ -1057,7 +1058,7 @@ async function checkDiarizationWithdrawal(reopenBeforeResponse) {
           panel.open = true;
           await panel.ontoggle();
         }
-        pending = 1;
+        pending = expiresBeforeWithdrawal ? 0 : 1;
       }
       return {record: consent, pending_diarizations: pending};
     };
@@ -1088,6 +1089,16 @@ async function checkDiarizationWithdrawal(reopenBeforeResponse) {
     assert.deepEqual(posts, [["audio-diarization-consent.record", {patient: 7, expected_version: 0,
       values: {explained_on: today, explanation_version: "v2.1", recipient: "family", decision: "agreed"}}]]);
     assert.match(content(panel), /v2\.1/);
+    const summary = find(panel, node => node.tagName === "summary");
+    if (expiresBeforeWithdrawal) {
+      pending = 1;
+      panel.open = false;
+      await panel.ontoggle();
+      panel.open = true;
+      await panel.ontoggle();
+      assert.match(content(summary), /削除待ち/);
+      assert.match(content(panel), /同意する/);
+    }
     const revoke = button(panel, "話者分離の同意を取り消す");
     sandbox.reviewAction = async () => {hc.patient = 9; return today;};
     await revoke.onclick();
@@ -1099,8 +1110,18 @@ async function checkDiarizationWithdrawal(reopenBeforeResponse) {
     };
     await revoke.onclick();
     assert.deepEqual(posts.slice(1), [["audio-diarization-consent.revoke", {patient: 7, expected_version: 1, revoked_on: today}]]);
-    const summary = find(panel, node => node.tagName === "summary");
     assert.equal(panel.open, reopenBeforeResponse);
+    if (expiresBeforeWithdrawal) {
+      assert.doesNotMatch(content(summary), /削除待ち/);
+      assert.equal(reads.length, 5, "the closed heading reflects the withdrawal receipt without a GET");
+      panel.open = true;
+      await panel.ontoggle();
+      assert.match(content(panel), /取り消し済み/);
+      assert.doesNotMatch(content(panel), /削除待ち/);
+      assert.ok(button(card, "同意を取り消す"));
+      assert.equal(posts.length, 2);
+      return;
+    }
     assert.match(content(summary), /削除待ち/);
     assert.match(content(panel), /取り消し済み/);
     assert.doesNotMatch(content(panel), /同意する/);

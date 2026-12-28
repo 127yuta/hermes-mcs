@@ -140,8 +140,8 @@ function audioDiarizationConsent(patient, current) {
       hold: () => {writing = true; return () => {writing = false;};},
       verify: result => result.record?.patient_id === id && result.record.version === target.expected_version + 1,
       warning: result => {
-        if (!result.pending_diarizations) return null;
         showPending(result.pending_diarizations);
+        if (!result.pending_diarizations) return null;
         audioChanged();
         body.replaceChildren(kv([["話者分離", AUDIO_STATE[result.record.decision]]]), actions.box);
         return "話者を分けた情報は削除待ちです。";
