@@ -589,13 +589,14 @@ def compare_lines(previous, current, generics=None, **prep):
 
 
 def compare_details(previous, current, generics=None, *, previous_mixes=(), current_mixes=(),
-                    previous_groups=(), current_groups=(), ignored=()):
-    """Compare drug rows and preparations without requiring a full prescription."""
+                    previous_groups=(), current_groups=(), ignored=(), include_line_pairs=False):
+    """Compare drug rows and preparations, optionally returning proven pairs for the drug timeline."""
     return _course_details({"lines": previous, "mixes": previous_mixes, "prep_groups": previous_groups},
-                           {"lines": current, "mixes": current_mixes, "prep_groups": current_groups}, generics, ignored)
+                           {"lines": current, "mixes": current_mixes, "prep_groups": current_groups}, generics, ignored,
+                           include_line_pairs=include_line_pairs)
 
 
-def _course_details(previous, current, generics, ignored=()):
+def _course_details(previous, current, generics, ignored=(), *, include_line_pairs=False):
     """Line-level difference: added / not written this time / changed (before → after).
 
     ``ignored`` names compared fields (keys of ``_COMPARED``) a caller reads elsewhere — the drug timeline draws
@@ -837,7 +838,7 @@ def _course_details(previous, current, generics, ignored=()):
             marks["missing"].append({"position": i + 1, "state": "uncertain" if i in uncertain_before else "missing",
                                      "text": out[-1]})
     result = {"differences": out, "marks": marks}
-    if not (previous_groups or current_groups or previous_mixes or current_mixes or with_instructions):
+    if not (previous_groups or current_groups or previous_mixes or current_mixes or with_instructions or include_line_pairs):
         return result
 
     # Unmatched members have no previous index. Never infer a pairing from a shared mix or group number.
@@ -857,14 +858,17 @@ def _course_details(previous, current, generics, ignored=()):
             member_uncertain_before.add(i)
             member_uncertain_after.add(j)
 
-    if with_instructions:
+    if with_instructions or include_line_pairs:
         # A brand, strength or product switch can be a useful line diff without identifying the same drug.
         pairs = {i + 1: j + 1 for j, i in enumerate(partner)
                  if i is not None and i not in member_uncertain_before and j not in member_uncertain_after
                  and j not in arbitrary and same_fold(before[i], after[j])
                  and all(before[i].get(key) == after[j].get(key) for key in ("code_system", "drug_code"))
                  and comparable(before[i]) and comparable(after[j])}
-        result["instruction_comparison"] = instruction_diff.compare_prior_instructions(previous, current, pairs)
+        if include_line_pairs:
+            result["line_pairs"] = pairs
+        if with_instructions:
+            result["instruction_comparison"] = instruction_diff.compare_prior_instructions(previous, current, pairs)
 
     # Both marks include interchangeable members. Preserve the original wording for the review digest.
     left = {i + 1 for i in member_uncertain_before}

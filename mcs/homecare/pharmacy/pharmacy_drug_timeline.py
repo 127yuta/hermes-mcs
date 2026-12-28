@@ -221,9 +221,11 @@ def _course_changes(previous, current, renames):
         after = renames.get(drug_key(line))
         before.append(line if after is None else
                       {**line, **{field: after.get(field) for field in ("drug_name", "code_system", "drug_code")}})
+    compare_instructions = bool(previous.get("instructions") or current.get("instructions"))
     found = pharmacy_copy.compare_details(before, current["lines"], previous_mixes=previous["mixes"],
                                           current_mixes=current["mixes"], previous_groups=previous["prep_groups"],
-                                          current_groups=current["prep_groups"], ignored=IGNORED)
+                                          current_groups=current["prep_groups"], ignored=IGNORED,
+                                          include_line_pairs=compare_instructions)
     texts, marks = iter(found["differences"]), found["marks"]
     by_position = {line["position"]: [] for line in current["lines"]}
     for key, after in renames.items():
@@ -257,23 +259,18 @@ def _course_changes(previous, current, renames):
             current["course_changes"].append(_restore_previous_names(text, mark, before, previous["lines"]))
         for position in mark["positions"]:
             by_position[position].append(text)
-    if previous.get("instructions") or current.get("instructions"):
-        inst_summary = instruction_diff.summarize_instruction_changes(
-            previous.get("instructions") or [],
-            current.get("instructions") or [],
-        )
-        timeline_summary = inst_summary["drug_timeline"]
-        if timeline_summary["items"]:
-            current["instruction_changes"] = timeline_summary["items"]
-            for entry in timeline_summary["items"]:
-                targets = entry.get("targets") or ()
-                placed = False
-                for t in targets:
-                    if t.get("scope") == "line" and t.get("number") in by_position:
-                        by_position[t["number"]].append(entry["summary"])
-                        placed = True
-                if not placed:
-                    current["course_changes"].append(entry["summary"])
+    if compare_instructions:
+        # A manual join allows the bars to share a row, not the prescriptions to inherit each other's orders.
+        pairs = {old: new for old, new in found["line_pairs"].items()
+                 if drug_key(previous["lines"][old - 1]) not in renames}
+        notices = list(instruction_diff.prior_timeline_changes(previous, current, pairs))
+        if notices:
+            current["instruction_changes"] = notices
+        for notice in notices:
+            if not notice["current_positions"]:
+                current["course_changes"].append(notice["summary"])
+            for position in notice["current_positions"]:
+                by_position[position].append(notice["summary"])
     return by_position, added
 
 

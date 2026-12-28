@@ -17,6 +17,7 @@ __all__ = [
     "compare_paper_and_book_instructions",
     "compare_prior_instructions",
     "prior_notices",
+    "prior_timeline_changes",
     "extract_from_paper_rx",
     "required_detail_sections",
     "summarize_instruction_changes",
@@ -827,12 +828,12 @@ def _prior_entry(entry, previous, current, unmatched_kinds):
                 changed.append(key)
             elif comparison["status"] == "uncomparable":
                 unresolved.append(key)
-    status = "uncomparable" if unresolved else "different" if changed else "same"
+    status = "different" if changed else "uncomparable" if unresolved else "same"
     return {"kind": entry["kind"], "status": status, "changed_axes": changed, "uncomparable_axes": unresolved,
             "previous_positions": rows(old, previous), "current_positions": rows(new, current)}
 
 
-def compare_prior_instructions(previous, current, pairs):
+def _prior_rows(previous, current, pairs):
     """Compare selected prescription editions using only proven, one-based previous → current line pairs."""
     reverse = {new: old for old, new in pairs.items()}
     resolve = {"prescribed": _prior_target(previous, {old: old for old in pairs}),
@@ -848,7 +849,13 @@ def compare_prior_instructions(previous, current, pairs):
     # Two unmatched entries of the same kind are not evidence of a removal and a new instruction.
     unmatched_kinds = ({e["kind"] for e in compared if e["dispensed"] is None}
                        & {e["kind"] for e in compared if e["prescribed"] is None})
-    items = [_prior_entry(entry, previous, current, unmatched_kinds) for entry in compared]
+    for entry in compared:
+        yield _prior_entry(entry, previous, current, unmatched_kinds), entry
+
+
+def compare_prior_instructions(previous, current, pairs):
+    """Public preview contains only statuses, axis names and the positions in each prescription."""
+    items = [item for item, _ in _prior_rows(previous, current, pairs)]
     states = {item["status"] for item in items}
     status = "different" if "different" in states else "uncomparable" if "uncomparable" in states else "same"
     return {"status": status, "items": items}
@@ -858,15 +865,35 @@ def prior_notices(comparison):
     """Group by comparison state without disclosing instructions or counting unmatched rows as changes."""
     entries = comparison.get("instruction_comparison", {}).get("items", ())
 
-    def kinds(status):
-        names = (_KIND_LABELS.get(entry["kind"], "種類不明")
-                 for entry in entries if entry["status"] == status)
+    def kinds(axes):
+        names = (_KIND_LABELS.get(entry["kind"], "種類不明") for entry in entries if entry[axes])
         return "、".join(dict.fromkeys(names))
 
-    if changed := kinds("different"):
+    if changed := kinds("changed_axes"):
         yield f"追加指示（{changed}）に変更があります。", False
-    if unresolved := kinds("uncomparable"):
+    if unresolved := kinds("uncomparable_axes"):
         yield f"追加指示（{unresolved}）に前回と比べられない項目があります。", True
+
+
+def prior_timeline_changes(previous, current, pairs):
+    """Use current targets for display. A previous-only target belongs to the course, not a current row."""
+    for item, entry in _prior_rows(previous, current, pairs):
+        after = entry["dispensed"]
+        reason = _unconfirmed_reason(after) if after else None
+        if item["status"] == "same" and not reason:
+            continue
+        label = _KIND_LABELS[item["kind"]]
+        notes = []
+        if item["changed_axes"]:
+            notes.append("変更あり")
+        if reason:
+            notes.append("薬剤師未確認（要確認）")
+        elif item["uncomparable_axes"]:
+            notes.append("照合不能・要確認")
+        yield {**item, "label": label, "summary": label + "：" + "、".join(notes),
+               "reason": reason or entry["reason"], "targets": list(after["targets"]) if after else [],
+               "unconfirmed": bool(reason), "before_present": entry["prescribed"] is not None,
+               "after_present": after is not None}
 
 
 # --- X14 (#1644): 必要な詳細欄だけを開く投影 -----------------------------------

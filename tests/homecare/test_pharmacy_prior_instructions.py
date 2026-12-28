@@ -9,6 +9,7 @@ from homecare_store import Conflict, transaction
 from homecare_testkit import REGISTRY, connect, patient, staff_and_patient
 import pharmacy_api
 import pharmacy_copy as copying
+import pharmacy_drug_timeline as drug_timeline
 import pharmacy_instruction_diff as instruction_diff
 import pharmacy_prescriptions as prescriptions
 import pharmacy_previsit as previsit
@@ -98,6 +99,80 @@ class TestPriorInstructions(TestCase):
         assert copying.timeline_events(self.db, self.pid)["items"][0]["differences"] == [hint]
         text = copying.comparison(self.db, saved)["prescription_diff"]
         assert hint in text and not any(token in text for token in ("中止", "8.17", "変わりはありません"))
+
+    def timeline(self, current):
+        start = self.db.total_changes
+        view = drug_timeline.timeline(self.db, self.pid, start="2026-12-01", end="2026-12-31", today="2026-12-27")
+        key = current["prescription_id"]
+        changes = {r["name"]: item["changes"] for r in view["rows"] for item in r["items"]
+                   if item["prescription_id"] == key}
+        course, = (r for r in view["prescriptions"] if r["prescription_id"] == key)
+        assert self.db.total_changes == start
+        return changes, course
+
+    def test_timeline_follows_the_product_after_reordering_instead_of_local_line_numbers(self):
+        rows = [line(name, days=14, drug_code=code) for name, code in
+                (("合成薬甲", "690000001"), ("合成薬乙", "690000002"))]
+        self.save(_schedule(1, "1"), _schedule(2, "2"), lines=rows)
+        saved = self.save(_schedule(1, "1"), _schedule(2, "2"), issued_on="2026-12-22", lines=rows[::-1])
+        changes, course = self.timeline(saved)
+        for name in ("合成薬甲", "合成薬乙"):
+            assert any("スケジュール" in item and "変更あり" in item for item in changes[name])
+        assert sorted(i["targets"][0]["number"] for i in course["instruction_changes"]) == [1, 2]
+        assert all(i["changed_axes"] == ["quantity"] for i in course["instruction_changes"])
+
+    def test_prior_only_schedule_never_jumps_to_another_drug(self):
+        rows = [line(name, days=14, drug_code=code) for name, code in
+                (("合成薬甲", "690000001"), ("合成薬乙", "690000002"))]
+        self.save(_schedule(1, "1"), lines=rows)
+        saved = self.save(issued_on="2026-12-22", lines=rows[::-1])
+        changes, course = self.timeline(saved)
+        assert not any("スケジュール" in item for item in changes["合成薬乙"])
+        assert any("要確認" in item for item in course["course_changes"])
+        notice, = course["instruction_changes"]
+        assert notice["before_present"] is True and notice["after_present"] is False
+        assert notice["targets"] == [] and "中止" not in notice["summary"]
+
+    def test_drug_link_does_not_make_a_replacement_the_same_prescribed_product(self):
+        before = self.save(_schedule(1, "1"), lines=[line("合成薬甲", days=14, drug_code="690000001")])
+        current = self.save(_schedule(1, "1"), issued_on="2026-12-22",
+                            lines=[line("合成薬乙", days=14, drug_code="690000002")])
+        keys = [before["prescription_id"], current["prescription_id"]]
+        courses = prescriptions.courses_by_id(self.db, keys, positions=True)
+        before, current = (courses[key] for key in keys)
+        current["course_changes"] = []
+        joined = {drug_timeline.drug_key(before["lines"][0]): current["lines"][0]}
+        notices, _ = drug_timeline._course_changes(before, current, joined)
+        assert any("要確認" in text for text in notices[1])
+        assert any("要確認" in text for text in current["course_changes"])
+        assert all(item["status"] == "uncomparable" for item in current["instruction_changes"])
+        assert len(current["instruction_changes"]) == 2
+
+    def test_swapping_products_and_their_instructions_keeps_the_timeline_quiet(self):
+        rows = [line(name, days=14, drug_code=code) for name, code in
+                (("合成薬甲", "690000001"), ("合成薬乙", "690000002"))]
+        self.save(_schedule(1, "1"), _schedule(2, "2"), lines=rows)
+        saved = self.save(_schedule(1, "2"), _schedule(2, "1"), issued_on="2026-12-22", lines=rows[::-1])
+        changes, course = self.timeline(saved)
+        assert changes == {"合成薬甲": [], "合成薬乙": []}
+        assert not course["course_changes"] and not course.get("instruction_changes")
+
+    def test_partial_comparison_keeps_both_change_and_unknown(self):
+        before = _schedule(1, "1")
+        before["value"]["per_day"] = 2
+        self.save(before)
+        shown = self.preview(self.values(_schedule(1, "2")))["instruction_comparison"]
+        entry, = shown["items"]
+        assert entry["changed_axes"] == ["quantity"] and entry["uncomparable_axes"] == ["per_day"]
+        assert shown["status"] == "different" and entry["status"] == "different"
+        saved = self.save(_schedule(1, "2"), issued_on="2026-12-22")
+        expected = ["追加指示（服用スケジュール）に変更があります。",
+                    "追加指示（服用スケジュール）に前回と比べられない項目があります。"]
+        assert previsit._prescription_diff(self.db, self.pid)["items"] == expected
+        assert copying.timeline_events(self.db, self.pid)["items"][0]["differences"] == expected
+        assert "\n".join(expected) in copying.comparison(self.db, saved)["prescription_diff"]
+        changes, _ = self.timeline(saved)
+        assert any("変更あり" in item and "要確認" in item for item in changes["合成薬甲"])
 
     def test_equivalent_instructions_do_not_create_a_timeline_notice(self):
         self.save(_schedule())
