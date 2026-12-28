@@ -6,8 +6,15 @@ import pytest
 
 import lifecycle_io
 import mcs_setup
+import mcs_tenant
 import setup_wizard
 from test_mcs_setup import _init_env
+
+
+def _assert_tenant_scope(output):
+    for line in ("このMacは1つの薬局専用", "初期設定後は事業所も職種も変更できません",
+                 "共有MCSアカウントも切り替えられません", "同じ職員の認証情報の更新も職員交代もできます"):
+        assert output.count(line) == 1
 
 
 @pytest.mark.parametrize("answer,expected", [("", False), ("2", False), ("いいえ", False),
@@ -22,6 +29,7 @@ def test_save_requires_explicit_consent(monkeypatch, capsys, answer, expected):
     monkeypatch.setattr("builtins.input", lambda prompt: answer)
     assert setup_wizard.confirm_save(cfg, plugin_profile="serving-profile") is expected
     output = capsys.readouterr().out
+    _assert_tenant_scope(output)
     for value in ("slack:C12345678", "slack:C87654321", "cards", "C11111111", "serving-profile", "Jev", "101",
                   "Keychain", ".env", "患者名", "投稿本文", "添付", "既読", "スタンプ", "空欄"):
         assert value in output
@@ -203,6 +211,7 @@ def test_decline_or_interrupt_precedes_all_writers(monkeypatch, tmp_path, answer
     monkeypatch.setattr(mcs_setup, "_init_store_secrets", lambda *a: pytest.fail("secret write"))
     monkeypatch.setattr(lifecycle_io, "store_keychain", lambda *a: pytest.fail("keychain write"))
     monkeypatch.setattr(lifecycle_io, "write_env", lambda *a: pytest.fail("env write"))
+    monkeypatch.setattr(mcs_tenant, "enroll", lambda *a: pytest.fail("tenant enrollment"))
     monkeypatch.setattr(mcs_setup, "_init_save_config", lambda *a: pytest.fail("config write"))
     monkeypatch.setattr(mcs_setup, "_apply_plugin_integration", lambda *a: pytest.fail("Hermes write"))
     assert mcs_setup.main(["init"]) == 130
@@ -232,13 +241,70 @@ def test_consent_precedes_dictionary_secrets_config_and_integration(monkeypatch,
     assert json.loads((tmp_path / "c.json").read_text())["trickle_pages"] == 7
 
 
-def test_yes_preserves_no_new_questions_contract(monkeypatch, tmp_path):
+def test_yes_preserves_no_new_questions_contract(monkeypatch, tmp_path, capsys):
     _init_env(monkeypatch, tmp_path, _existing_slack_settings())
     monkeypatch.setattr(setup_wizard, "wizard", lambda *a, **k: pytest.fail("wizard question"))
     monkeypatch.setattr(setup_wizard, "confirm_save", lambda *a, **k: pytest.fail("new consent question"))
     monkeypatch.setattr(setup_wizard, "wizard_drug_map", lambda *a, **k: pytest.fail("dictionary question"))
     monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("input question"))
     assert mcs_setup.main(["init", "--yes"]) == 0
+    _assert_tenant_scope(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("flags", [
+    None,
+    ["--login-id", "synthetic-other-login"],
+    ["--set", 'mcs_login_id="synthetic-other-login"'],
+    ["--set", "mcs_login_id=null"],
+    ["--set", "mcs_account_user_id=434522"],
+    ["--set", "mcs_account_user_id=null"],
+])
+def test_init_cannot_replace_or_clear_shared_account(monkeypatch, tmp_path, capsys, flags):
+    cfg = {"mcs_login_id": "synthetic-registered-login", "mcs_account_user_id": 434521,
+           "notify_target": "local"}
+    _init_env(monkeypatch, tmp_path, cfg)
+    monkeypatch.setattr(mcs_setup, "_init_store_secrets", lambda *_: pytest.fail("secret write"))
+    monkeypatch.setattr(mcs_tenant, "enroll", lambda *_: pytest.fail("tenant enrollment"))
+    if flags is None:
+        def answer(prompt):
+            assert "setup.save" not in prompt and cfg["mcs_login_id"] not in prompt
+            return "synthetic-other-login" if "mcs_login_id" in prompt else ""
+
+        monkeypatch.setattr("builtins.input", answer)
+        monkeypatch.setattr(setup_wizard, "wizard_optional_features", lambda *_: None)
+        argv = ["init"]
+    else:
+        argv = ["init", "--yes", *flags]
+    assert mcs_setup.main(argv) == 1
+    assert json.loads((tmp_path / "c.json").read_text()) == cfg
+    output = capsys.readouterr().out
+    assert "保存していません" in output
+    assert all(value not in output for value in ("synthetic-registered-login", "synthetic-other-login",
+                                                 "434521", "434522"))
+
+
+def test_init_checks_original_settings_before_consent_and_writes(monkeypatch, tmp_path, capsys):
+    cfg = {"mcs_login_id": "synthetic-login", "notify_target": "local", "semantic": {"mode": "off"}}
+    _init_env(monkeypatch, tmp_path, cfg)
+
+    def edit(current):
+        current["semantic"]["summary_mode"] = "off"
+        return 1
+
+    def refuse(root, before, after):
+        assert str(root) == str(tmp_path)
+        assert before == cfg and after["semantic"] == {"mode": "off", "summary_mode": "off"}
+        raise mcs_tenant.TenantError("登録済みの事業所を確認できません。")
+
+    monkeypatch.setattr(setup_wizard, "wizard", edit)
+    monkeypatch.setattr(setup_wizard, "wizard_optional_features", lambda *_: None)
+    monkeypatch.setattr(mcs_tenant, "validate_change", refuse)
+    monkeypatch.setattr(setup_wizard, "confirm_save", lambda *a, **k: pytest.fail("save prompt"))
+    monkeypatch.setattr(setup_wizard, "wizard_drug_map", lambda *a, **k: pytest.fail("dictionary write"))
+    monkeypatch.setattr(mcs_setup, "_init_store_secrets", lambda *_: pytest.fail("secret write"))
+    assert mcs_setup.main(["init"]) == 1
+    assert json.loads((tmp_path / "c.json").read_text()) == cfg
+    assert "登録済みの事業所を確認できません" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("interruption", [EOFError, KeyboardInterrupt])

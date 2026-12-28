@@ -32,7 +32,9 @@ import ledger_cloud_usage_guard
 import ledger_relation_guards
 import ledger_schema
 import ledger_static_contract
+import mcs_tenant
 import sql_deadline
+import tenant_database
 from ledger_capture import (
     LedgerCaptureMixin,
     TERMINAL_BODY_STATES as TERMINAL_BODY_STATES,
@@ -66,6 +68,19 @@ HEAD_SYNC_OVERLAP_S = 120
 JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024
 
 
+@contextmanager
+def enrollment_writer(root, record):
+    """Reserve only this install's existing primary ledger, without migration or initialization."""
+    path = Path(root) / "data" / "ledger.db"
+    db = sqlite3.connect(path.absolute().as_uri() + "?mode=rw", uri=True, timeout=1)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        mcs_tenant.verify_enrollment(path, db, "ledger", record)
+        yield db
+    finally:
+        db.close()
+
+
 class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
              LedgerOutboxMixin, LedgerKarteSummaryMixin, LedgerReadMarksMixin):
     def __init__(self, path: str, *, notify_all_replies: bool = False,
@@ -73,11 +88,13 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
         self.notify_all_replies = notify_all_replies is True
         self.db = sqlite3.connect(path, timeout=busy_timeout_ms / 1000)
         try:
-            os.chmod(path, 0o600)   # PHI store: never umask-loose
             self.db.row_factory = sqlite3.Row
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
             tables = {r[0] for r in self.db.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
+            empty = not tables and self.db.execute("PRAGMA page_count").fetchone()[0] == 0
+            tenant_id = mcs_tenant.opening(path, self.db, "ledger", create=empty)
+            os.chmod(path, 0o600)   # PHI store: never umask-loose
             ledger_schema.preflight(self.db, tables, version=version,
                                     schema_version=SCHEMA_VERSION)
             self.db.execute("PRAGMA foreign_keys=ON")
@@ -87,6 +104,8 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
             self.db.execute("PRAGMA fullfsync=ON")
             self.db.execute("PRAGMA checkpoint_fullfsync=ON")
             self._fts = ledger_schema.initialize(self.db, schema_version=SCHEMA_VERSION)
+            if tenant_id is not None:
+                tenant_database.bind(self.db, "ledger", tenant_id)
             ledger_relation_guards.install_relation_guards(self.db,
                 new_database=not tables, audit=version != SCHEMA_VERSION)
             ledger_cloud_usage_guard.install_cloud_usage_guard(self.db)
@@ -638,13 +657,17 @@ class LedgerReader(Ledger):
     breaks the read-only contract (Oracle B13). Any write attempt fails
     closed at the sqlite layer."""
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, *, pinned: bool = False):
         uri = Path(path).resolve().as_uri() + "?mode=ro"
         self.db = sqlite3.connect(uri, uri=True,
                                   timeout=30)
         try:
             self.db.row_factory = sqlite3.Row
             self.db.execute("PRAGMA busy_timeout=30000")
+            if pinned:
+                # A published view verifies and reads one generation in the same transaction.
+                self.db.execute("BEGIN")
+            mcs_tenant.opening(path, self.db, "ledger")
             self._fts = self.db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' "
                 "AND name='messages_fts'").fetchone() is not None

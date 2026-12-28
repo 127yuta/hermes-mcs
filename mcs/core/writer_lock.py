@@ -140,9 +140,9 @@ class RunLockLost(BaseException):
         self.updated = updated
 
 
-def writer_blocked() -> bool:
+def writer_blocked(*, root=None) -> bool:
     """Block writers for update/restore holds or an unverifiable restore state."""
-    data = os.path.join(HOME, "data")
+    data = os.path.join(HOME if root is None else root, "data")
     if os.path.lexists(os.path.join(data, UPDATE_MARKER_NAME)):
         record_writer_refusal("update_marker_present", "update_restore_fence")
         return True

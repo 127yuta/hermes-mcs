@@ -29,20 +29,39 @@ def _verify_account(adapter, ask) -> bool:
     an unbound install saves the id only after the user confirms this is
     the pharmacy-shared account — the API alone never decides that."""
     import mcs_account
+    import mcs_tenant
     import mcs_util
+    try:
+        cfg = mcs_util.load_config_marked(mcs_util.CONF_PATH)
+        required = mcs_tenant.binding_required(mcs_util.HOME)
+        if required:
+            mcs_tenant.validate_config(mcs_util.HOME, cfg)
+    except (OSError, ValueError, mcs_util.ProviderSettingsUnreadable):
+        print("  設定した薬局のMCSアカウントを確認できません。設定を確認してからやり直してください。")
+        return False
+    bound, status = mcs_account.resolve_account(cfg)
+    if status == "alias_conflict" or isinstance(cfg, mcs_util.UnreadableConfig):
+        print("  MCSアカウントの設定を確認できません。設定を確認してからやり直してください。")
+        return False
     try:
         from self_identity import normalize_sender_id
         profile = adapter.self_profile()
     except Exception:
+        if required:
+            print("  MCSの本人情報を取得できません。収集を開始せずに終了します。")
+            return False
         print("  注意: /users/self を読めず、ログイン中のアカウントを確認できませんでした。"
               "\n  収集は始まりますが、スタンプ送信はアカウントを証明できるまで動きません。")
         return True
-    sid = normalize_sender_id(profile.get("sender_id"))
+    sid = normalize_sender_id(profile.get("sender_id")) if isinstance(profile, dict) else None
+    if required and sid is None:
+        print("  ログイン中のMCSアカウントの本人IDを確認できません。収集を開始せずに終了します。")
+        return False
+    if not isinstance(profile, dict):
+        return False
     name = profile.get("name") or "（表示名なし）"
     orgs = "、".join(profile.get("organizations") or []) or "（所属施設なし）"
     print(f"  ログイン中のアカウント: {name}（施設: {orgs}）")
-    cfg = mcs_util.load_config(mcs_util.CONF_PATH)
-    bound = mcs_account.account_user_id(cfg) if isinstance(cfg, dict) else None
     if bound is not None:
         if sid is None:
             print("  注意: アカウントのユーザーIDを読み取れず、設定済みのMCSアカウントと照合できませんでした。"
@@ -55,6 +74,8 @@ def _verify_account(adapter, ask) -> bool:
     if sid is None:
         print("  注意: アカウントのユーザーIDを読み取れませんでした。mcs_account_user_id は保存していません。")
         return True
+    if required:
+        print("  この端末に登録する薬局のMCSアカウントを確認してください。登録後は変更できません。")
     while True:
         try:
             answer = ask("  このアカウントは薬局共有のMCSアカウントですか？ "
@@ -64,6 +85,9 @@ def _verify_account(adapter, ask) -> bool:
         if answer in ("y", "yes", "1", "はい"):
             break
         if answer in ("", "n", "no", "2", "いいえ"):
+            if required:
+                print("  アカウントは登録していません。薬局の共有アカウントで mcs setup browser をやり直してください。")
+                return False
             print("  mcs_account_user_id は保存していません。薬局共有アカウントでの利用を推奨します。")
             import account_setup
             if isinstance(cfg, dict) and account_setup.direct_setup(cfg):
@@ -76,7 +100,7 @@ def _verify_account(adapter, ask) -> bool:
     # confirmed against, so the write is refused and retried from scratch.
     try:
         _saved, problems = config_edit.apply({"mcs_account_user_id": sid}, origin="setup_browser",
-                                             expected=cfg if isinstance(cfg, dict) else None)
+                                             expected=cfg)
     except config_edit.ConfigConflict:
         print("  停止: 設定が他の処理で更新されました。もう一度実行してください。")
         return False
@@ -177,8 +201,9 @@ def run(*, adapter=None, ask=input, platform: str = sys.platform,
             answer = "q"
         if answer in ("q", "quit", "中止"):
             print("  中止しました。ログインの確認は終わっていません。"
-                  "\n  専用ChromeでMCSにログイン済みなら、定期収集（添付の取得と既読化を含む）は自動で始まります。"
-                  "\n  再開するコマンド: mcs setup browser")
+                  "\n  事業所を固定した端末では、登録した薬局のMCSアカウントを確認できるまで収集を止めます。"
+                  "\n  確認済みの端末や固定前の端末では、定期収集（添付の取得と既読化を含む）が動くことがあります。"
+                  "\n  mcs setup browser を実行して確認を再開してください。")
             return 130
         print("  ログインを確認しています…")
         confirming = True

@@ -1,7 +1,7 @@
 """Open the home-care database and apply the core's and each enabled module's forward-only migrations."""
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -192,14 +192,20 @@ def recorded_versions(db, shipped) -> dict[str, int] | None:
     return versions if "core" in versions else None
 
 
-def connect(path, modules, *, migrate=True, existing_only=False, timeout=10) -> sqlite3.Connection:
+def connect(path, modules, *, migrate=True, existing_only=False, timeout=10, enrollment=None) -> sqlite3.Connection:
     """A connection migrated for ``modules`` (core first); applied migrations must be byte-identical.
 
     With ``migrate=False`` the file opens bare: no schema is written, so callers that only need the
     write lock (never rows) can share this opener without depending on the module registry.
     Use existing_only with migrate=False to refuse creation even if the file vanishes during open.
     """
+    # The release checker imports the migration parser without the application's import path.
+    import mcs_tenant
+    import tenant_database
+
     path = Path(path)
+    if enrollment is not None and (not existing_only or migrate):
+        raise ValueError("enrollment requires an existing, unmigrated connection")
     existed = path.exists()
     if existing_only:
         if migrate:
@@ -219,12 +225,24 @@ def connect(path, modules, *, migrate=True, existing_only=False, timeout=10) -> 
     db = sqlite3.connect(database, uri=existing_only, isolation_level=None, timeout=timeout)
     try:
         db.row_factory = sqlite3.Row
+        # A migration cache hit says nothing about which office may open this connection.
+        create = migrate and not already_migrated and db.execute("PRAGMA page_count").fetchone()[0] == 0
+        if enrollment is not None:
+            db.execute("BEGIN IMMEDIATE")
+            mcs_tenant.verify_enrollment(path, db, "homecare", enrollment)
+            tenant_id = None
+        else:
+            tenant_id = mcs_tenant.opening(path, db, "homecare", create=create)
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA temp_store=MEMORY")
         db.execute("PRAGMA cache_size=-8000")
         if migrate:
             if not already_migrated:
-                _migrate(db, plan)
+                # Only a new database needs a writer transaction around both schema and binding.
+                with transaction(db) if tenant_id is not None else nullcontext():
+                    _migrate(db, plan)
+                    if tenant_id is not None:
+                        tenant_database.bind(db, "homecare", tenant_id)
                 # Only once the file has proved itself a home-care database by migrating cleanly.
                 db.execute("PRAGMA journal_mode=WAL")
                 _record_migrated(path, module_sig)
@@ -237,10 +255,17 @@ def connect(path, modules, *, migrate=True, existing_only=False, timeout=10) -> 
 
 def connect_readonly(path) -> sqlite3.Connection:
     """A read-only connection for a job outside the resident server: it never migrates or writes, and waits about 1 s at most."""
+    import mcs_tenant
+
     db = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, isolation_level=None, timeout=1)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA temp_store=MEMORY")
-    db.execute("PRAGMA cache_size=-8000")
+    try:
+        db.row_factory = sqlite3.Row
+        mcs_tenant.opening(path, db, "homecare")
+        db.execute("PRAGMA temp_store=MEMORY")
+        db.execute("PRAGMA cache_size=-8000")
+    except BaseException:
+        db.close()
+        raise
     return db
 
 

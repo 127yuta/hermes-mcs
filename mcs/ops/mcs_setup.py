@@ -102,6 +102,7 @@ from setup_config_snapshot import (
 )
 import service_management
 import service_runtime_gate
+import mcs_tenant
 import mcs_util
 from mcs_util import env_value as env_value
 from mcs_config import transport_enabled as transport_enabled
@@ -143,6 +144,7 @@ def cmd_init(args) -> int:
     import config_edit
     try:
         cfg, initial_config = _init_config_snapshot()
+        before = deepcopy(cfg)
     except (OSError, ValueError, RecursionError):
         print('初期設定: 設定を安定して読み取れません。設定は保存していません')
         return 1
@@ -173,6 +175,12 @@ def cmd_init(args) -> int:
         cfg["notify_target"] = str(target)
 
     if _init_apply_set_overrides(cfg, args.set):
+        return 1
+    try:
+        if mcs_tenant.restore_confirmed_id(HOME, cfg):
+            print("この端末で確認済みの薬局のMCSアカウントを使って、初期設定を再開します。")
+    except mcs_tenant.TenantError as error:
+        print(f"初期設定: {error} 今回の設定は保存していません。")
         return 1
 
     # before any secret reaches Keychain/.env
@@ -265,7 +273,14 @@ def cmd_init(args) -> int:
         slack_channel_setup.check_profile(cfg, args)
     except ValueError as error:
         return slack_channel_setup.report_problem(error, root=HOME, saved=False)
-    if not args.yes:
+    try:
+        mcs_tenant.preflight(HOME, before, cfg)
+    except mcs_tenant.TenantError as error:
+        print(f"初期設定: {error} 今回の設定・辞書・認証情報は保存していません。")
+        return 1
+    if args.yes:
+        setup_wizard.show_tenant_scope()
+    else:
         import cloud_cli
         # a missing config is published with the pending facility review (_init_save_config)
         if not setup_wizard.confirm_save(cfg, plugin_profile=getattr(args, "plugin_profile", None),
@@ -320,6 +335,10 @@ def cmd_init(args) -> int:
             slack_channel_setup.applied(HOME, pre_channel_cfg, cfg)
         if summary_first:
             slack_summary_channel.applied(HOME, cfg)
+    except mcs_tenant.TenantError as error:
+        print(f"初期設定: {error} config.jsonは保存していません。"
+              "認証情報や辞書の準備が済んでいる場合があります。現在の設定を確認してから再開してください。")
+        return 1
     except config_backup.BackupUncertain as error:
         if error.parent_unchanged:
             candidate = os.path.join(os.path.dirname(CONF_PATH) or '.', error.backup_name)
@@ -552,6 +571,9 @@ def cmd_slack_channels(args):
         _init_save_config(candidate, initial, args, origin='setup_slack_channels')
         slack_channel_setup.applied(HOME, cfg, candidate)
         slack_channel_setup.finish_runtime(HOME, candidate, args)
+    except mcs_tenant.TenantError as error:
+        print(f"Slackのチャンネル: {error} 設定は保存していません。チャンネルの準備状況を確認してください。")
+        return 1
     except (OSError, ValueError, TimeoutError) as error:
         return slack_channel_setup.report_problem(error, root=HOME)
     return _finish_summary_channel(args)
@@ -571,6 +593,9 @@ def _finish_summary_channel(args) -> int:
             raise ValueError('slack_setup_unverified')
         _init_save_config(candidate, initial, args, origin='setup_slack_channels')
         slack_summary_channel.applied(HOME, candidate)
+    except mcs_tenant.TenantError as error:
+        print(f"まとめ配信のSlackチャンネル: {error} 送り先は保存していません。チャンネルの準備状況を確認してください。")
+        return 1
     except config_edit.ConfigConflict:
         print('まとめ配信のSlackチャンネル: 別の設定保存と競合したため、送り先を保存していません。'
               'mcs setup slack-channels で続けてください。')
@@ -810,7 +835,9 @@ def cmd_backup(args) -> int:
             print("暗号化外部バックアップ: 保存に失敗しました。問題を確認して再実行してください。")
             return 1
         print("暗号化外部バックアップ: policy JSONを作成しました。")
-        if isinstance(error, config_edit.ConfigConflict):
+        if isinstance(error, mcs_tenant.TenantError):
+            print(f"{error} 今回の設定変更は保存していません。")
+        elif isinstance(error, config_edit.ConfigConflict):
             print("別の設定保存と競合したため、今回の設定変更は保存していません。")
         elif args._config_publication_started:
             print("設定の保存結果を確認できません。")
@@ -878,7 +905,8 @@ class _SetupParser(JapaneseArgumentParser):
 
 _INIT_GUIDE = r"""対話なしで設定する場合（bash / zsh）
 パスワードをコマンドへ直接書かず、下の read で非表示入力してEnterを押します。
-ログインIDを自分の環境に合わせてください。新規設定では外部チャットには通知しません。
+薬局で共有するMCSのログインIDを指定します。初期設定後は別のアカウントに切り替えられません。
+新規設定では外部チャットには通知しません。
 
   read -r -s MCS_SETUP_PASSWORD
   export MCS_SETUP_PASSWORD
@@ -914,7 +942,7 @@ def build_parser() -> argparse.ArgumentParser:
         "init", help="質問に答えて初期設定を保存します",
         description="案内に沿って初期設定を保存します。mcs setup と同じ操作です。",
         epilog=_INIT_GUIDE)
-    p.add_argument("--login-id", help="MCSのログインID")
+    p.add_argument("--login-id", help="薬局で共有するMCSのログインID")
     p.add_argument("--runtime-mode", choices=("hermes", "standalone"),
                    help='実行方法を指定します（省略すると現在の設定を保持）')
     p.add_argument("--recovery-python",

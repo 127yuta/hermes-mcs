@@ -384,6 +384,7 @@ def _init_save_config(cfg, initial, args, *, origin='setup_init'):
     import config_backup
     import config_edit
     import member_epoch
+    import mcs_tenant
     import safe_io
     body = config_edit.config_text(cfg, too_large='config_too_large')
     parent = os.path.dirname(CONF_PATH) or '.'
@@ -392,6 +393,7 @@ def _init_save_config(cfg, initial, args, *, origin='setup_init'):
         previous, current = _init_config_snapshot()
         if not (_init_split_matches(initial, current) if initial[0] == 'split' else current == initial):
             raise config_edit.ConfigConflict('config_changed')
+        mcs_tenant.validate_change(parent, previous, cfg)
         kind = initial[0]
         if kind == 'split':
             prepared = _init_split_changes(initial[1], cfg)
@@ -405,6 +407,9 @@ def _init_save_config(cfg, initial, args, *, origin='setup_init'):
         # An unreadable previous configuration cannot establish a stable opt-in.
         had_directory = None if kind == 'invalid_backup' else previous.get("care_team_metadata") is True
         member_epoch.before_settings_save(CONF_PATH, had_directory, cfg)
+        login_id = cfg.get("mcs_login_id")
+        if origin == 'setup_init' and isinstance(login_id, str) and login_id.strip():
+            mcs_tenant.enroll(parent, cfg)
         if kind == 'split':
             args._config_publication_started = True
             _publish_split_config(current, prepared, lock_fd, origin=origin)

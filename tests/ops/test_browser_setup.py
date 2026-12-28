@@ -54,7 +54,9 @@ def test_waits_for_the_user_then_confirms(tmp_path, capsys):
 def test_quit_keeps_the_resume_command(tmp_path, capsys):
     result, _ = _run(tmp_path, _Adapter("login_needed"), ["q"])
     assert result == 130
-    assert "mcs setup browser" in capsys.readouterr().out
+    notice = capsys.readouterr().out
+    assert "mcs setup browser" in notice and "確認できるまで収集を止めます" in notice
+    assert "既読化" in notice and "自動で始まります" not in notice
 
 
 @pytest.mark.parametrize("state,expected", [
@@ -224,3 +226,56 @@ def test_bound_account_with_an_unreadable_user_id_says_it_was_not_checked(tmp_pa
     adapter = _ProfileAdapter("ok", profile={"sender_id": None, "name": "shared", "organizations": []})
     result, _ = _run(tmp_path, adapter)
     assert result == 0 and "照合できませんでした" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("bound, observed, answer, allowed", [
+    (None, 42, "はい", True),
+    (None, 42, "", False),
+    (None, None, None, False),
+    (42, 42, None, True),
+    (42, 7, None, False),
+    (42, None, None, False),
+    (42, RuntimeError("synthetic"), None, False),
+])
+def test_fixed_pharmacy_starts_only_after_identity_is_proven(
+        tmp_path, monkeypatch, bound, observed, answer, allowed):
+    import config_edit
+    import mcs_tenant
+    import mcs_util
+    cfg = {"mcs_login_id": "synthetic", "notify_target": "off"}
+    if bound:
+        cfg["mcs_account_user_id"] = bound
+    path = _patch_config(tmp_path, monkeypatch, cfg)
+    monkeypatch.setattr(mcs_util, "HOME", str(path.parent))
+    monkeypatch.setattr(mcs_tenant, "binding_required", lambda root: root == str(path.parent))
+    monkeypatch.setattr(mcs_tenant, "validate_config", lambda root, config: None)
+    calls = []
+
+    def save(changes, *, expected, origin):
+        assert expected == cfg and origin == "setup_browser"
+        assert changes == {"mcs_account_user_id": 42}
+        calls.append("save")
+        return {**cfg, **changes}, []
+
+    monkeypatch.setattr(config_edit, "apply", save)
+    profile = observed if isinstance(observed, Exception) else {"sender_id": observed}
+    result, prompts = _run(tmp_path, _ProfileAdapter("ok", profile=profile),
+                           [] if answer is None else [answer],
+                           start_initial_check=lambda home: calls.append("start"))
+    assert result == (0 if allowed else 1)
+    assert len(prompts) == int(answer is not None)
+    assert calls == ([] if not allowed else ["start"] if bound else ["save", "start"])
+
+
+def test_invalid_fixed_binding_never_reprompts_or_rebinds(tmp_path, monkeypatch):
+    import mcs_tenant
+    _patch_config(tmp_path, monkeypatch, {"mcs_login_id": "synthetic", "notify_target": "off"})
+    monkeypatch.setattr(mcs_tenant, "binding_required", lambda root: True)
+
+    def invalid(root, cfg):
+        raise ValueError("synthetic")
+
+    monkeypatch.setattr(mcs_tenant, "validate_config", invalid)
+    result, prompts = _run(tmp_path, _ProfileAdapter("ok", profile={"sender_id": 42}),
+                           start_initial_check=lambda home: pytest.fail("collection started"))
+    assert result == 1 and not prompts

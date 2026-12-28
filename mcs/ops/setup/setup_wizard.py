@@ -167,7 +167,7 @@ WIZARD = [
         ("runtime_mode", "choice:hermes,standalone", "hermes",
          "MCSの実行方法を選んでください", None),
         ("mcs_login_id", "req", None,
-         "薬局で使う MCS のログインID（パスワードはここに入力しません）", None),
+         "薬局で共有するMCSのログインID（パスワードはここに入力しません）", None),
     ]),
     ("外部チャットへの通知（任意）", [
         ("notify.interactive", "choice:off,slack,discord,lineworks", "off",
@@ -1213,6 +1213,14 @@ def _preview_cloud_transfers(cfg, key_presence, transfer_status, semantic, shown
     _tell(f"  外部AI合計費用上限: 1日 {daily_cap} / 1か月 {monthly_cap}（両方の上限を適用）")
 
 
+def show_tenant_scope() -> None:
+    """Explain the same device and account boundary for interactive and unattended setup."""
+    _tell("  このMacは1つの薬局専用です。"
+          "\n  初期設定後は事業所も職種も変更できません。"
+          "\n  共有MCSアカウントも切り替えられません。"
+          "\n  同じ職員の認証情報の更新も職員交代もできます。")
+
+
 def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installation=False) -> bool:
     """Show the selected destinations and writes; require an explicit answer before saving.
 
@@ -1256,6 +1264,7 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     import notify_sender
     system_target = notify_sender.target(cfg, 'run_failed')
     _tell("\n1. 実行方法と通知先")
+    show_tenant_scope()
     _tell(f"  実行方法: {shown(mode)}")
     if account_setup.direct_setup(cfg):
         if cfg.get("remote_access"):
