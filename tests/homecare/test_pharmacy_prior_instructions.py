@@ -186,6 +186,23 @@ class TestPriorInstructions(TestCase):
         assert notice["previous_positions"] == notice["current_positions"] == [1]
         assert notice["changed_axes"] == ["quantity"] and not notice["uncomparable_axes"]
 
+    def test_typography_must_not_override_the_dose_when_days_change(self):
+        def dated(days, doses):
+            return [line("合成薬甲", i, amount=amount, usage=usage, days=days)
+                    for i, (amount, usage) in enumerate(zip(doses, ("合成朝1回", "合成朝１回")), 1)]
+
+        packed = [_instruction("packing", "line", 1, method="one_pack"),
+                  _instruction("packing", "line", 2, method="separate")]
+        self.save(*packed, lines=dated(14, ("1", "2")))
+        rows = dated(7, ("2", "1"))
+        comparison = self.preview(self.values(*packed, lines=rows))["instruction_comparison"]
+        saved = self.save(*packed, lines=rows, issued_on="2026-12-22")
+        _, course = self.timeline(saved)
+        for changes in (comparison["items"], course["instruction_changes"]):
+            assert sorted((c["previous_positions"], c["current_positions"], c["changed_axes"])
+                          for c in changes) == [([1], [2], ["method"]), ([2], [1], ["method"])]
+            assert all(not c["uncomparable_axes"] for c in changes)
+
     def test_one_unchanged_course_identifies_the_other_after_a_reorder(self):
         previous = [line("合成薬甲", i, days=d) for i, d in enumerate((14, 7), 1)]
         current = [line("合成薬甲", i, days=d) for i, d in enumerate((10, 14), 1)]

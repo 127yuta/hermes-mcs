@@ -435,12 +435,15 @@ def _comparison_key(text):
     return key if any(key) else ()
 
 
-def _same_direction(old, line):
+def _same_direction(old, line, *, normalize_usage=False):
     # Names distinguish instructions sharing the fallback code. Counts of days or doses
     # may change independently of the directions, so leave those for the comparison.
+    left, right = old.get("usage"), line.get("usage")
+    if normalize_usage:
+        left, right = _comparison_key(left), _comparison_key(right)
     return (bool(old.get("direction")) and old["direction"] == line.get("direction")
-            and all(old.get(key) == line.get(key) for key in
-                    ("usage", "timings", "per_day", "interval_days", "route", "administration")))
+            and left == right and all(old.get(key) == line.get(key) for key in
+                                     ("timings", "per_day", "interval_days", "route", "administration")))
 
 
 def _unique_pairs(pairs):
@@ -615,7 +618,6 @@ def _match_course_lines(before, after, exact, same_code, same_generic, same_fold
 
     # Reserve same-code matches (including ambiguous ones) before matching across systems.
     uncertain_before, uncertain_after = set(), set()
-    arbitrary = set()
     for stage in (identical, same_code, exact, same_generic, same_fold, same_base):
         if stage is identical or stage is exact:
             for j, line in enumerate(after):
@@ -641,10 +643,8 @@ def _match_course_lines(before, after, exact, same_code, same_generic, same_fold
                 uncertain_after.add(j)
         for i, j in remaining:
             if not used[i] and partner[j] is None and i not in uncertain_before and j not in uncertain_after:
-                if (i, j) not in unique:
-                    arbitrary.add(j)  # Legacy text pairs by order here. Never carry an instruction by order.
                 pair(i, j)
-    return used, partner, uncertain_before, uncertain_after, arbitrary
+    return used, partner, uncertain_before, uncertain_after
 
 
 def _uncertain_members(before, after, exact, partner, uncertain_before, uncertain_after):
@@ -665,24 +665,26 @@ def _uncertain_members(before, after, exact, partner, uncertain_before, uncertai
     return member_uncertain_before, member_uncertain_after
 
 
-def _instruction_pairs(before, after, same_fold, exact, partner, left, right, arbitrary):
-    """Fill in uniquely identifiable dose pairs only after resolving the full courses."""
-    def same_product(i, j):
-        # A brand or strength switch can be a useful line diff without identifying the same drug.
-        return (same_fold(before[i], after[j])
-                and all(before[i].get(key) == after[j].get(key) for key in ("code_system", "drug_code"))
-                and comparable(before[i]) and comparable(after[j]))
-
-    pairs = {i + 1: j + 1 for j, i in enumerate(partner)
-             if i is not None and i not in left and j not in right and j not in arbitrary and same_product(i, j)}
-    if len(pairs) < min(len(before), len(after)) and (left or right or arbitrary):
-        # Keep proven pairs. A stable dose can distinguish two courses whose durations both
-        # changed, but never take row order as evidence if the remaining courses are twins.
-        free = set(range(len(after))) - {pos - 1 for pos in pairs.values()}
-        candidates = [(i, j) for i, old in enumerate(before) if i + 1 not in pairs
-                      for j in free if exact(old, after[j], COURSE_LENGTH_FIELDS) and same_product(i, j)]
-        pairs.update((i + 1, j + 1) for i, j in _unique_pairs(candidates))
-    return pairs
+def _instruction_pairs(before, after, same_fold, exact):
+    """Match the same product without the brand substitutions and row-order ties of the visual diff."""
+    candidates = [(i, j) for i, old in enumerate(before) for j, line in enumerate(after)
+                  if same_fold(old, line) and all(old.get(key) == line.get(key)
+                                                 for key in ("code_system", "drug_code"))]
+    pairs = {}
+    # Resolve whole courses first, even on a timeline with separately drawn durations.
+    # Then prefer the unchanged dose to wording that differs only in typography.
+    for matches in (lambda a, b: exact(a, b, ()),
+                    lambda a, b: exact(a, b, COURSE_LENGTH_FIELDS),
+                    lambda a, b: _same_direction(a, b, normalize_usage=True),
+                    lambda a, b: True):
+        if not candidates:
+            break
+        found = _unique_pairs([(i, j) for i, j in candidates if matches(before[i], after[j])])
+        if found:
+            pairs.update(found)
+            taken = set(pairs.values())
+            candidates = [(i, j) for i, j in candidates if i not in pairs and j not in taken]
+    return {i + 1: j + 1 for i, j in pairs.items() if comparable(before[i]) and comparable(after[j])}
 
 
 def _course_details(previous, current, generics, ignored=(), *, include_line_pairs=False):
@@ -816,7 +818,7 @@ def _course_details(previous, current, generics, ignored=(), *, include_line_pai
             return "銘柄の変更"
         return "変更"
 
-    used, partner, uncertain_before, uncertain_after, arbitrary = _match_course_lines(
+    used, partner, uncertain_before, uncertain_after = _match_course_lines(
         before, after, exact, same_code, same_generic, same_fold, same_base)
 
     def repeated(rows, index):
@@ -897,17 +899,7 @@ def _course_details(previous, current, generics, ignored=(), *, include_line_pai
         before, after, exact, partner, uncertain_before, uncertain_after)
 
     if with_instructions or include_line_pairs:
-        matches, left, right = partner, member_uncertain_before, member_uncertain_after
-        if ignored and any(repeated(rows, i) for rows in (before, after) for i in range(len(rows))):
-            # The timeline draws duration separately. Instructions still use the full courses
-            # so the same prescription has the same evidence here and in the preview.
-            def full(old, line):
-                return exact(old, line, ())
-
-            _, matches, lo, hi, arbitrary = _match_course_lines(
-                before, after, full, same_code, same_generic, same_fold, same_base)
-            left, right = _uncertain_members(before, after, full, matches, lo, hi)
-        pairs = _instruction_pairs(before, after, same_fold, exact, matches, left, right, arbitrary)
+        pairs = _instruction_pairs(before, after, same_fold, exact)
         if include_line_pairs:
             result["line_pairs"] = pairs
         if with_instructions:
