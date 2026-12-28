@@ -172,7 +172,7 @@ def read(db, params, ctx):
         history = [{k: v for k, v in writes.receipt(r).items() if k != "operation_id"} for r in db.execute(
             "SELECT * FROM pharmacy_hearing_uses WHERE patient_id=? AND fact_id=? AND visit_id=? ORDER BY use_id DESC",
             (patient, ident, visit)) if clinical or r["purpose"] not in (*RELATIONS.values(), "plan")]
-        removed = _removed(db, history)
+        removed = removed_uses(db, history)
         for row in history:
             row["label"] = _HISTORY_FIELDS.get(row["purpose"], {}).get(row["field"])
             if row["use_id"] in removed:
@@ -221,7 +221,7 @@ def write(db, body, op, ctx):
         raise Conflict("version_conflict")
 
 
-def _removed(db, rows):
+def removed_uses(db, rows):
     record = [u for u in rows if u["purpose"] == "record" and u["status"] == "saved"]
     docs = [u for u in rows if u["purpose"] in RELATIONS.values() and u["status"] == "saved"]
     return {u["use_id"] for u in spans.current(db, record) + spans.current(db, docs, document=True) if u.get("removed")}
@@ -234,7 +234,7 @@ def already_saved(db, patient, ident, target, body):
         "AND end=? AND status='saved' AND (purpose='carryover' OR target_id=?)",
         (patient, ident, target["purpose"], target["field"], body.get("start"), body.get("end"), target["target_id"])
     ).fetchall()
-    return len(uses) != len(_removed(db, uses))
+    return len(uses) != len(removed_uses(db, uses))
 
 
 def _fact(db, patient, visit, ident, *, actor_context=None, allowed=None):

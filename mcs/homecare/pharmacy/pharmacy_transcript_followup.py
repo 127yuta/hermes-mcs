@@ -29,6 +29,7 @@ import pharmacy_change_documents as change_documents
 import pharmacy_hearing_evidence as hearing_evidence
 import pharmacy_hearing_spans as hearing_spans
 import pharmacy_hearings as hearings
+import pharmacy_plan_hearings as plan_hearings
 import pharmacy_reuse as reuse
 import pharmacy_transcript_sources as transcript_sources
 import pharmacy_wishes as wishes
@@ -1663,6 +1664,32 @@ def _raw_span(db, curation, fact: dict, start: int, end: int, *, allowed, now: f
     return curation.raw_range_of_confirmed(view["position_map"], start, end) or (None, None)
 
 
+def _use_target_kind(use: dict) -> str:
+    if use["purpose"] in EXTERNAL_PURPOSES:
+        return "report"
+    return use["purpose"] if use["purpose"] in ("record", "carryover", "plan") else "hearing_use"
+
+
+def _current_adoptions(db, uses: list[dict], provs: list[dict]) -> tuple[list[dict], list[dict]]:
+    """外した引用の受領記録と、その引用から書かれた（自動保存で引き継いだ分を含む）出典を除く。
+
+    台帳は追記専用で、引用を外しても行は残る。同じ文の引用が同じ欄に残っていれば、出典も残す。
+    """
+    removed = reuse.removed_uses(db, uses)
+    plan_removed = plan_hearings.removals(db, sorted({u["target_id"] for u in uses if u["purpose"] == "plan"}))
+    removed |= {u["use_id"] for u in uses if u["purpose"] == "plan" and (u["target_id"], u["use_id"]) in plan_removed}
+
+    def quote_key(use):
+        return use["fact_id"], _use_target_kind(use), use["target_id"], use["field"], use["inserted_digest"]
+
+    live = [u for u in uses if u["use_id"] not in removed]
+    gone = {quote_key(u) for u in uses if u["use_id"] in removed} - {quote_key(u) for u in live}
+    return live, [
+        p for p in provs
+        if (p["hearing_fact_id"], p["target_kind"], p["target_id"], p["field"], p["excerpt_digest"]) not in gone
+    ]
+
+
 def _target_lifecycle(db, patient_id: int, target_kind: str, target_id: int) -> dict:
     """採用先の状態から 編集中差分提示 / 確定後訂正経路 / 提供済み当時版参照 を区別する。"""
     if target_kind == "record" and table_exists(db, "pharmacy_visit_records"):
@@ -1884,6 +1911,8 @@ def compute_change_reconfirmations(
             ).fetchall()
         ]
 
+    adopted_uses, adopted_provs = _current_adoptions(db, adopted_uses, adopted_provs)
+
     # 採用済み事実 ID と未採用事実（破棄対象）を区別
     adopted_fact_ids = (
         {u["fact_id"] for u in adopted_uses}
@@ -1895,6 +1924,7 @@ def compute_change_reconfirmations(
     # 3. 採用済みターゲットへ変更影響をマッピング（表示しただけの未採用箇所は除外）
     grouped: dict[tuple[int, str, int, str], dict] = {}
     matched_impact_indices: set[int] = set()
+    impacts_by_target: dict[tuple[int, str, int, str], set[int]] = {}
 
     def _add_hit(seg_n: int, target_kind: str, target_id: int, target_field: str, target_version: int, reason: str,
                  fact_id: int | None = None, idx: int | None = None):
@@ -1918,6 +1948,8 @@ def compute_change_reconfirmations(
                 **lifecycle,
             }
             grouped[key] = entry
+        if idx is not None:
+            impacts_by_target.setdefault(key, set()).add(idx)
         if fact_id is not None and fact_id not in entry["fact_ids"]:
             entry["fact_ids"].append(fact_id)
         if reason not in entry["reasons"]:
@@ -1930,9 +1962,7 @@ def compute_change_reconfirmations(
         if fact is None or fact["segment_n"] is None:
             continue
         seg_n = fact["segment_n"]
-        tk = "report" if use["purpose"] in EXTERNAL_PURPOSES else (
-            use["purpose"] if use["purpose"] in ("record", "carryover", "plan") else "hearing_use"
-        )
+        tk = _use_target_kind(use)
         t_field = use["field"]
         t_id = use["target_id"]
         t_ver = use["target_version"]
@@ -2060,33 +2090,14 @@ def compute_change_reconfirmations(
             k = (row["segment_n"], row["target_kind"], row["target_id"], row["target_field"])
             existing_by_key[k] = dict(row)
 
-    latest_change_at_by_seg: dict[int, float] = {}
-    impact_fingerprints_by_seg: dict[int, list[tuple]] = {}
-    for imp in raw_impacts:
-        ts = float(imp.get("created_at") or 0.0)
-        sn = imp.get("segment_n")
-        key_sn = -1 if sn is None else int(sn)
-        latest_change_at_by_seg[key_sn] = max(latest_change_at_by_seg.get(key_sn, 0.0), ts)
-        impact_fingerprints_by_seg.setdefault(key_sn, []).append((
-            str(imp.get("reason") or ""),
-            key_sn,
-            round(ts, 6),
-            str(imp.get("correction_id") or imp.get("role_id") or imp.get("override_id") or imp.get("version") or ""),
-        ))
-
     items = []
     for key in sorted(grouped):
         item = grouped[key]
         item["reasons"] = sorted(item["reasons"])
         item["reason_labels"] = [RECONFIRM_REASON_LABELS.get(r, r) for r in item["reasons"]]
-        latest_event_at = max(
-            latest_change_at_by_seg.get(item["segment_n"], 0.0),
-            latest_change_at_by_seg.get(-1, 0.0),
-        )
-        seg_events = sorted(
-            impact_fingerprints_by_seg.get(item["segment_n"], [])
-            + impact_fingerprints_by_seg.get(-1, [])
-        )
+        # 時刻も指紋も、この採用先に重なった変更だけから作る。同じ発言の別の部分の変更では、済んだ再確認を戻さない。
+        events = [raw_impacts[idx] for idx in sorted(impacts_by_target.get(key, ()))]
+        latest_event_at = max((float(imp["created_at"]) for imp in events), default=0.0)
         item["impact_digest"] = hashlib.sha256(
             json.dumps(
                 {
@@ -2096,7 +2107,10 @@ def compute_change_reconfirmations(
                     "target_field": item["target_field"],
                     "target_version": int(item["target_version"]),
                     "reasons": item["reasons"],
-                    "events": seg_events,
+                    "events": [
+                        [imp["action"], imp["segment_n"], round(float(imp["created_at"]), 6), imp["correction_version"]]
+                        for imp in events
+                    ],
                 },
                 sort_keys=True,
                 ensure_ascii=False,

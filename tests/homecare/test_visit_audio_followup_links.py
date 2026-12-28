@@ -1154,6 +1154,135 @@ def test_a_correction_outside_the_adopted_part_of_a_statement_is_not_checked_aga
         db.close()
 
 
+def test_a_quote_removed_from_a_draft_record_is_not_checked_again(tmp_path):
+    db, _ = _connect_db(tmp_path, "removed-quote.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        _enable_transcript_reuse(db, actor)
+        visit_id = visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )["visit_id"]
+        raw = "合成薬LLを毎朝飲んでいます。"
+        aid = _seed_transcript(db, actor, patient, visit_id, raw)
+        ctx = {"staff_id": actor, "auth_method": "session"}
+        fact = _insert_fact(db, actor, patient, visit_id, source_id=aid, body=raw)
+
+        def adopt(version, field):
+            with homecare_store.transaction(db):
+                return followup.record_selective_reuse_tx(
+                    db, kit.REGISTRY, patient_id=patient, visit_id=visit_id, fact_id=fact["fact_id"],
+                    purpose="record", target_id=rec["record_id"], target_version=version, field=field,
+                    start=0, end=len(raw), operation_id=f"op-removed-quote-{version}", actor=actor, actor_context=ctx,
+                )
+
+        def to_check():
+            return sorted(item["target_field"] for item in followup.compute_change_reconfirmations(
+                db, patient_id=patient, visit_id=visit_id, audio_id=aid, actor_context=ctx, allowed=None,
+            )["items"])
+
+        with homecare_store.transaction(db):
+            rec = visit_records.create_tx(db, {"patient_id": patient, "visit_id": visit_id}, actor=actor)
+        kept = adopt(rec["version"], "patient_specific")
+        dropped = adopt(kept["target_version"], "adherence")
+        with homecare_store.transaction(db):
+            curation.add_correction_tx(
+                db, patient_id=patient, visit_id=visit_id, audio_id=aid, transcript_version=1, segment_n=0,
+                char_start=0, char_end=5, action="correct", corrected_text="合成薬MM", expected_version=0,
+                operation_id="op-removed-quote-correct", actor=actor, actor_context=ctx,
+            )
+        assert to_check() == ["adherence", "patient_specific"]
+
+        with homecare_store.transaction(db):
+            emptied = visit_records.update_tx(
+                db, rec["record_id"], {"adherence": ""}, expected_version=dropped["target_version"],
+                actor=actor, removed_hearing_uses=[dropped["use_id"]],
+            )
+        # 外した引用は、保存のたびに引き継がれる出典を含めて対象から外れる。残した引用は対象のまま。
+        assert db.execute(
+            "SELECT count(*) FROM pharmacy_transcript_provenance WHERE target_kind='record' AND field='adherence'",
+        ).fetchone()[0] == 2
+        assert to_check() == ["patient_specific"]
+
+        # もう一度引用すれば、また対象になる。
+        adopt(emptied["version"], "adherence")
+        assert to_check() == ["adherence", "patient_specific"]
+    finally:
+        db.close()
+
+
+def test_a_finished_check_returns_only_when_the_adopted_words_change_again(tmp_path):
+    db, _ = _connect_db(tmp_path, "finished-check.db")
+    try:
+        actor, patient = kit.staff_and_patient(db)
+        _enable_transcript_reuse(db, actor)
+        visit_id = visits.create(
+            db, kit.REGISTRY,
+            {"patient_id": patient, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": DAY},
+            actor=actor,
+        )["visit_id"]
+        used, tail = "合成薬NNを毎朝飲んでいます。", "今日はよい天気です。"
+        raw = used + tail
+        aid = _seed_transcript(db, actor, patient, visit_id, raw)
+        ctx = {"staff_id": actor, "auth_method": "session"}
+
+        def correct(version, start, end, text):
+            time.sleep(0.01)
+            with homecare_store.transaction(db):
+                curation.add_correction_tx(
+                    db, patient_id=patient, visit_id=visit_id, audio_id=aid, transcript_version=1, segment_n=0,
+                    char_start=start, char_end=end, action="correct", corrected_text=text, expected_version=version,
+                    operation_id=f"op-finished-check-{version}", actor=actor, actor_context=ctx,
+                )
+            time.sleep(0.01)
+
+        def item():
+            [found] = followup.compute_change_reconfirmations(
+                db, patient_id=patient, visit_id=visit_id, audio_id=aid, actor_context=ctx, allowed=None,
+            )["items"]
+            return found
+
+        def resolve(seen, operation_id):
+            with homecare_store.transaction(db):
+                return followup.record_reconfirmation_tx(
+                    db, patient_id=patient, visit_id=visit_id, audio_id=aid, segment_n=0, target_kind="record",
+                    target_id=seen["target_id"], target_field=seen["target_field"], target_version=seen["target_version"],
+                    reasons=seen["reasons"], status="resolved", expected_impact_digest=seen["impact_digest"],
+                    operation_id=operation_id, actor=actor, actor_context=ctx,
+                )
+
+        fact = _insert_fact(db, actor, patient, visit_id, source_id=aid, body=raw)
+        with homecare_store.transaction(db):
+            rec = visit_records.create_tx(db, {"patient_id": patient, "visit_id": visit_id}, actor=actor)
+            followup.record_selective_reuse_tx(
+                db, kit.REGISTRY, patient_id=patient, visit_id=visit_id, fact_id=fact["fact_id"],
+                purpose="record", target_id=rec["record_id"], target_version=rec["version"],
+                field="adherence", start=0, end=len(used),
+                operation_id="op-finished-check-use", actor=actor, actor_context=ctx,
+            )
+        correct(0, 0, 5, "合成薬PP")
+        first = item()
+        assert first["queue_status"] == "pending"
+        resolve(first, "op-finished-check-done")
+
+        # 引用していない部分の訂正では、済んだ再確認も、画面で見ていた内容の照合値も変わらない。
+        correct(1, len(used), len(raw), "今日は雨です。")
+        after = item()
+        assert (after["queue_status"], after["impact_digest"]) == ("resolved", first["impact_digest"])
+
+        # 引用した部分が再び変われば待ちに戻り、前の画面からは済みにできない。
+        correct(2, 6, 8, "毎晩")
+        again = item()
+        assert again["queue_status"] == "pending" and again["impact_digest"] != first["impact_digest"]
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            resolve(first, "op-finished-check-stale")
+        resolve(again, "op-finished-check-again")
+        assert item()["queue_status"] == "resolved"
+    finally:
+        db.close()
+
+
 def test_the_same_question_for_two_storage_places_stays_two_questions(tmp_path):
     db, _ = _connect_db(tmp_path, "question-storage.db")
     try:
