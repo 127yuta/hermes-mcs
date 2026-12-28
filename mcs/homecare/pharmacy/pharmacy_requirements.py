@@ -189,6 +189,28 @@ def contact_document_draft(db, registry) -> dict:
     }
 
 
+def _cooperation_delivery_day_sql(db):
+    # 交付日の列がない旧台帳（薬局0014）でも交付の印は残っている。
+    if db.execute("SELECT 1 FROM pragma_table_info('pharmacy_cooperation_enrollments') "
+                  "WHERE name='initial_document_delivered_on'").fetchone():
+        return "COALESCE(e.initial_document_delivered_on,'')"
+    return "''"
+
+
+def cooperation_contact_sql(db):
+    """登録 e の初回文書に交付記録があるか。渡し直しの要否とは分け、患者ごとの重複を数えない。"""
+    evidence = ["e.initial_document_delivered", f"{_cooperation_delivery_day_sql(db)}<>''"]
+    if table_exists(db, "pharmacy_care_plans"):
+        evidence.append("EXISTS(SELECT 1 FROM pharmacy_care_plans c "
+                        "WHERE c.patient_id=e.patient_id AND c.emergency_doc_on<>'')")
+    args = ()
+    if table_exists(db, "delivered_documents"):
+        evidence.append("EXISTS(SELECT 1 FROM delivered_documents d "
+                        f"WHERE d.patient_id=e.patient_id AND d.doc_kind=? AND {delivered_docs.ACTIVE_DELIVERY_SQL})")
+        args = (pharmacy_settings.CONTACT_DOC_KIND,)
+    return "(" + " OR ".join(evidence) + ")", args
+
+
 def _legacy_contact_delivery(db, patient_id) -> dict | None:
     """旧2か所（計画書の emergency_doc_on・在宅協力薬局の initial_document_delivered）を無欠損互換で読む。"""
     candidates = []
@@ -202,8 +224,8 @@ def _legacy_contact_delivery(db, patient_id) -> dict | None:
             candidates.append({"delivered_on": row["day"], "source": "care_plan", "source_label": "計画書の記録"})
     if table_exists(db, "pharmacy_cooperation_enrollments"):
         row = db.execute(
-            "SELECT initial_document_delivered,initial_document_delivered_on FROM pharmacy_cooperation_enrollments "
-            "WHERE patient_id=?",
+            f"SELECT e.initial_document_delivered,{_cooperation_delivery_day_sql(db)} AS initial_document_delivered_on "
+            "FROM pharmacy_cooperation_enrollments e WHERE e.patient_id=?",
             (patient_id,),
         ).fetchone()
         if row and (row["initial_document_delivered"] or row["initial_document_delivered_on"]):

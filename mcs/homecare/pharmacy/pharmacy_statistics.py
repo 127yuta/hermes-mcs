@@ -11,6 +11,7 @@ import math
 
 import homecare_coverages
 import pharmacy_facility_standards as facility_standards_mod
+import pharmacy_requirements as requirements
 import pharmacy_round_summary
 import pharmacy_visit_report as visit_report
 from homecare_visits import CARE_VISITS
@@ -34,8 +35,9 @@ def _scalar(db, sql, params=()):
 
 def cooperation_counts(db):
     """Current enrollment and case states, independent of billing eligibility or payment amounts."""
+    recorded, args = requirements.cooperation_contact_sql(db)
     counts = dict(db.execute(
-        """SELECT count(*) AS coop_total,
+        f"""SELECT count(*) AS coop_total,
                   count(*) FILTER (WHERE status='active') AS coop_active,
                   count(*) FILTER (WHERE status='preparing') AS coop_preparing,
                   count(*) FILTER (WHERE status='suspended') AS coop_suspended,
@@ -43,8 +45,8 @@ def cooperation_counts(db):
                   count(*) FILTER (WHERE status IN ('active','preparing') AND contracted=0) AS coop_contract,
                   count(*) FILTER (WHERE status IN ('active','preparing') AND patient_explained=0) AS coop_patient,
                   count(*) FILTER (WHERE status IN ('active','preparing') AND professions_explained=0) AS coop_team,
-                  count(*) FILTER (WHERE status IN ('active','preparing') AND initial_document_delivered=0) AS coop_doc
-           FROM pharmacy_cooperation_enrollments""").fetchone())
+                  count(*) FILTER (WHERE status IN ('active','preparing') AND NOT {recorded}) AS coop_doc
+           FROM pharmacy_cooperation_enrollments e""", args).fetchone())
     counts.update(db.execute(
         """SELECT count(*) AS cases_total,
                   count(DISTINCT patient_id) AS cases_people,
@@ -271,11 +273,12 @@ def current_documents(r, db, cohort, args):
 
 def cooperation(r, db):
     from office_report import average, middle, ratio
+    recorded, args = requirements.cooperation_contact_sql(db)
     active, registered, ready = db.execute(
-        """SELECT count(*),count(e.patient_id),
-        count(*) FILTER(WHERE contracted AND patient_explained AND professions_explained AND initial_document_delivered)
+        f"""SELECT count(*),count(e.patient_id),
+        count(*) FILTER(WHERE contracted AND patient_explained AND professions_explained AND {recorded})
         FROM patients p LEFT JOIN pharmacy_cooperation_enrollments e ON e.patient_id=p.patient_id AND e.status='active'
-        WHERE p.status='active'""").fetchone()
+        WHERE p.status='active'""", args).fetchone()
     r.add("協力薬局・現在", ("利用患者の登録率", ratio(registered, active), "%"),
           ("契約・説明・文書が揃う登録", ready, "人"), ("登録のうち手続き完了率", ratio(ready, registered), "%"))
     raw_rows = [dict(row) for row in db.execute(

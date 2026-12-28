@@ -1,6 +1,9 @@
 """#1344: 汎用交付文書台帳（core 共通基盤）と薬局連絡先文書の交付点検・渡し直し候補 — 完全合成。"""
 from __future__ import annotations
 
+from contextlib import closing
+from datetime import date
+
 import pytest
 
 import homecare_api
@@ -10,13 +13,17 @@ from homecare_modules import DeliveredKind, Module, Registry
 import homecare_records as records
 import homecare_settings as settings
 import homecare_store
+import homecare_testkit
 import homecare_visits as visits
+import office_report
 import pharmacy_api
 import pharmacy_care_plans as care_plans
 import pharmacy_cooperation as cooperation
+import pharmacy_cooperation_templates as templates
 import pharmacy_previsit as previsit
 import pharmacy_requirements as requirements
 import pharmacy_settings
+import pharmacy_statistics
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 TODAY = visits.site_today()
@@ -52,6 +59,11 @@ def _deliver(db, actor, patient, *, registry=REGISTRY, kind=pharmacy_settings.CO
     return homecare_api.write(db, "delivered-document.record", {
         "actor": actor, "values": {"patient_id": patient, "doc_kind": kind, "delivered_on": TODAY, **fields},
     }, registry=registry, allowed=None)["record"]
+
+
+def _reverse(db, actor, delivery):
+    homecare_api.write(db, "delivered-document.reverse", {"actor": actor, "id": delivery["delivery_id"]},
+                       registry=REGISTRY, allowed=None)
 
 
 def test_delivery_keeps_the_reviewed_version_when_the_template_changes(world):
@@ -263,8 +275,7 @@ def test_before_first_visit_and_missing_after_visit_and_delivery_clears(world):
     assert previsit.sheet(db, p1)["contact_document"]["status"] == "delivered"
 
     # 打ち消すと再び未交付に戻る
-    homecare_api.write(db, "delivered-document.reverse", {"actor": actor, "id": saved["delivery_id"]},
-                       registry=REGISTRY, allowed=None)
+    _reverse(db, actor, saved)
     reverted = requirements.check(db, REGISTRY, p1, TODAY[:7])
     assert reverted["contact_document"]["status"] == "missing"
 
@@ -350,6 +361,89 @@ def test_legacy_columns_compatibility_without_data_loss(world):
         historical = requirements.contact_document_status(db, REGISTRY, pid)
         assert historical["status"] == "version_unknown" and historical["source"] == source
         assert historical["delivered_on"] == TODAY and historical["delivered_version"] == 0
+
+
+def _cooperation_progress(db, pid, *, recorded, ready):
+    """One active enrollment. The counts measure initial evidence, not the edition or consent."""
+    detail = pharmacy_api.read(db, "cooperation/enrollment", {"patient": str(pid)}, registry=REGISTRY)
+    doc = detail["contact_document"]
+    assert doc == pharmacy_api.read(db, "care-plans", {"patient_id": str(pid)}, registry=REGISTRY)["contact_document"]
+    assert doc == previsit.sheet(db, pid)["contact_document"]
+    assert bool(doc["source"]) is recorded
+    [row] = pharmacy_api.read(db, "cooperation/enrollments", {"status": "active"}, registry=REGISTRY)["items"]
+    assert row["patient_id"] == pid
+    assert bool(row["contact_document_recorded"]) is recorded
+    assert bool(pharmacy_api.sheet(db, pid)["cooperation_enrollment"]["contact_document_recorded"]) is recorded
+    assert pharmacy_statistics.office_counts(db)["coop_doc"] == int(not recorded)
+    day = date.fromisoformat(TODAY)
+    report = office_report.Report((day, day), "", 0)
+    pharmacy_statistics.cooperation(report, db)
+    current = {label: value for label, value, _ in report.sections["協力薬局・現在"]}
+    assert current["契約・説明・文書が揃う登録"] == int(ready)
+    assert current["登録のうち手続き完了率"] == (100 if ready else 0)
+    return doc
+
+
+def test_cooperation_uses_only_active_contact_deliveries_without_changing_consent_or_sharing(world):
+    db, actor, pid, other = world
+    original = cooperation.save_enrollment(db, {"patient_id": pid, "status": "active", "contracted": True,
+                                                "patient_explained": True, "professions_explained": True}, actor=actor)
+    shared = templates.render(db, "plan_share", patient_id=pid)
+    _deliver(db, actor, other)
+    assert pharmacy_api.sheet(db, other)["cooperation_enrollment"] is None
+    kind = "nursing.guide"
+    other_module = Module("nursing", "合成訪問看護", delivered_kinds={kind: DeliveredKind("合成の案内")})
+    _deliver(db, actor, pid, registry=Registry([other_module]), kind=kind)
+    assert _cooperation_progress(db, pid, recorded=False, ready=False)["status"] == "before_first_visit"
+    _done_visit(db, actor, pid, TODAY)
+    first = _deliver(db, actor, pid, method="bag", recipient="合成の家族")
+    assert _cooperation_progress(db, pid, recorded=True, ready=True)["status"] == "delivered"
+    assert cooperation.enrollment_of(db, pid) == original
+    assert templates.render(db, "plan_share", patient_id=pid) == shared
+    _update_setting(db, actor, "pharmacy.contact_doc.emergency_notes", "合成の注意事項")
+    assert _cooperation_progress(db, pid, recorded=True, ready=True)["status"] == "redelivery_candidate"
+    latest = _deliver(db, actor, pid)
+    assert _cooperation_progress(db, pid, recorded=True, ready=True)["delivered_version"] == 2
+    _reverse(db, actor, latest)
+    assert _cooperation_progress(db, pid, recorded=True, ready=True)["delivery_id"] == first["delivery_id"]
+    changed = cooperation.save_enrollment(db, {"patient_id": pid, "patient_explained": False}, actor=actor,
+                                          expected_version=original["version"])
+    assert _cooperation_progress(db, pid, recorded=True, ready=False)["status"] == "redelivery_candidate"
+    cooperation.save_enrollment(db, {"patient_id": pid, "patient_explained": True}, actor=actor,
+                                expected_version=changed["version"])
+    _reverse(db, actor, first)
+    assert _cooperation_progress(db, pid, recorded=False, ready=False)["status"] == "missing"
+
+
+def test_cooperation_respects_legacy_dates_before_and_after_delivery_ledger_upgrade(tmp_path):
+    core = homecare_testkit.through(REGISTRY.modules[0], "delivered_documents", tmp_path / "core", before=True)
+    path = tmp_path / "homecare.db"
+    with closing(homecare_store.connect(path, [core, REGISTRY.modules[1]])) as db:
+        actor, pid = homecare_testkit.staff_and_patient(db)
+        row = cooperation.save_enrollment(db, {"patient_id": pid, "status": "active", "contracted": True,
+                                               "patient_explained": True, "professions_explained": True}, actor=actor)
+        # Older records may only have the flag or only the date. Reading either must not normalize it.
+        db.execute("UPDATE pharmacy_cooperation_enrollments SET initial_document_delivered=1")
+        assert _cooperation_progress(db, pid, recorded=True, ready=True)["delivered_on"] == ""
+        db.execute("UPDATE pharmacy_cooperation_enrollments SET initial_document_delivered=0,"
+                   "initial_document_delivered_on='2025-02-01'")
+        assert _cooperation_progress(db, pid, recorded=True, ready=True)["delivered_on"] == "2025-02-01"
+        db.execute("UPDATE pharmacy_cooperation_enrollments SET initial_document_delivered_on=NULL")
+        with homecare_store.transaction(db):
+            care_plans.create_tx(db, {"patient_id": pid, "emergency_doc_on": "2025-02-02"}, actor=actor)
+        assert _cooperation_progress(db, pid, recorded=True, ready=True)["source"] == "care_plan"
+        db.execute("UPDATE pharmacy_cooperation_enrollments SET initial_document_delivered_on='2025-02-03'")
+        original = {**row, "initial_document_delivered_on": "2025-02-03"}
+        before = _cooperation_progress(db, pid, recorded=True, ready=True)
+        assert (before["source"], before["delivered_on"]) == ("cooperation", "2025-02-03")
+    with closing(homecare_store.connect(path, REGISTRY.modules)) as db:
+        assert _cooperation_progress(db, pid, recorded=True, ready=True) == before
+        delivery = _deliver(db, actor, pid, delivered_on="2025-02-01")
+        assert _cooperation_progress(db, pid, recorded=True, ready=True)["delivered_on"] == "2025-02-01"
+        _reverse(db, actor, delivery)
+        assert _cooperation_progress(db, pid, recorded=True, ready=True) == before
+        assert cooperation.enrollment_of(db, pid) == original
+        assert care_plans.of_patient(db, pid)[0]["emergency_doc_on"] == "2025-02-02"
 
 
 def test_second_occupation_module_uses_same_delivered_documents_ledger(db):

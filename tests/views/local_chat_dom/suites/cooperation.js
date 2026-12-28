@@ -520,6 +520,57 @@ async function checkCoopEnrollmentDefault() {
   } finally {sandbox.hcPost = previousPost; h.restore();}
 }
 
+async function checkCoopContactDelivery() {
+  const h = rxWorkspaceHarness();
+  try {
+    const enrolled = {patient_id: 1, enrollment_id: 7, version: 2, status: "active", contracted: 1,
+      patient_explained: 1, professions_explained: 1, initial_document_delivered: 0, initial_document_delivered_on: null};
+    const doc = {doc_kind: "pharmacy.emergency_contact_doc", current_version: 2, source: "delivered_documents",
+      status: "delivered", level: "ok", label: "交付記録あり（2026-06-17・第2版）"};
+    const open = async (record, contact) => {
+      const read = async kind => kind.endsWith("/enrollment") ? {record, contact_document: contact} : {record: null, items: []};
+      const section = h.run("coopPatientSection")(1, () => true, read);
+      await section.registerReady;
+      return section;
+    };
+    const section = await open(enrolled, doc);
+    assert.match(content(section), /契約と説明の記録あり[\s\S]*交付記録あり/);
+    assert.doesNotMatch(content(section), /初回文書|未完了/);
+    button(section, "制度利用を編集").onclick();
+    for (const key of ["initial_document_delivered", "initial_document_delivered_on"])
+      assert.equal(section.querySelector(`[name="${key}"]`), null, "the ledger entry needs no duplicate input");
+    const edit = section.querySelector('[name="status"]').closest("form");
+    h.type(edit, "合成のメモ", edit.querySelector('[name="note"]'));
+    h.writes["pharmacy/cooperation/enrollment.save"] = () => ({ok: true, data: {record: {...enrolled, version: 3}}});
+    await edit.onsubmit({preventDefault() {}});
+    assert.equal(h.posts.length, 1);
+    assert.equal(Object.keys(h.posts[0][1].values).some(key => key.startsWith("initial_document")), false);
+    const outdated = await open({...enrolled, patient_explained: 0},
+      {...doc, source: "care_plan", status: "redelivery_candidate", level: "confirm", label: "渡し直し候補"});
+    assert.match(content(outdated), /記録が見つかりません（患者説明）[\s\S]*渡し直し候補/);
+    assert.ok(button(outdated, "渡し直しを記録"));
+    const legacy = await open({...enrolled, initial_document_delivered: 1, initial_document_delivered_on: "2026-05-04"}, doc);
+    button(legacy, "制度利用を編集").onclick();
+    assert.equal(legacy.querySelector('[name="initial_document_delivered_on"]').value, "2026-05-04");
+    const missing = await open(enrolled, {...doc, source: "", status: "missing", level: "confirm", label: "記録が見つかりません"});
+    assert.equal(content(missing).match(/記録が見つかりません/g)?.length, 1);
+    assert.doesNotMatch(content(missing), /未交付|未完了/);
+    const first = {...doc, source: "", status: "before_first_visit", label: "初回の訪問で渡します"};
+    const planned = await open(enrolled, first);
+    assert.match(content(planned), /初回の訪問で渡します/);
+    assert.doesNotMatch(content(planned), /初回文書|記録が見つかりません/);
+    const unregistered = await open(null, first);
+    assert.match(content(unregistered), /交付を記録[\s\S]*制度利用を登録/);
+    assert.ok(!button(unregistered, "交付を記録").disabled);
+    assert.equal(unregistered.querySelector('[name="initial_document_delivered"]'), null);
+    const sheet = record => content(h.run("coopSheetNodes")({cooperation_enrollment: record})[0]);
+    assert.match(sheet({...enrolled, contact_document_recorded: 1}), /開始手続きの記録あり/);
+    assert.match(sheet({...enrolled, contact_document_recorded: 0}), /記録が見つかりません（初回文書）/);
+    assert.match(sheet({...enrolled, initial_document_delivered_on: "2026-05-04"}), /開始手続きの記録あり/);
+    assert.equal(h.posts.length, 1);
+  } finally {h.restore();}
+}
+
 async function checkCoopDraftRaces() {
   const h = rxWorkspaceHarness();
   try {
@@ -601,6 +652,7 @@ async function checkCooperationScreens() {
   const originalApi = sandbox.api;
   try {
     await checkCoopEnrollmentDefault();
+    await checkCoopContactDelivery();
     await checkCoopDraftRaces();
     await checkCoopPanels(run, main);
   } finally {sandbox.api = originalApi;}
@@ -610,7 +662,10 @@ async function checkCoopPanels(run, main) {
   assert.equal(Boolean(run('hcScreens.items["pharmacy.cooperation"].available()')), true, "the cooperation screen is reachable with the module on");
   const requested = {case_id: 3, patient_id: 1, patient_name: "合成 花子", status: "requested", requested_at: "", reason: "合成の代行依頼"};
   sandbox.api = async (kind, params) => {
-    if (kind === "hc/pharmacy/cooperation/enrollments") return {items: [{patient_id: 1, patient_name: "合成 花子", status: "preparing", management_no: "", profile_missing: ["管理番号"]}]};
+    if (kind === "hc/pharmacy/cooperation/enrollments") return {items: [
+      {patient_id: 1, patient_name: "合成 花子", status: "preparing", management_no: "", profile_missing: ["管理番号"]},
+      {patient_id: 2, patient_name: "合成 太郎", status: "active", management_no: "K-2", profile_missing: [],
+        contracted: 1, patient_explained: 1, professions_explained: 1, initial_document_delivered: 0, contact_document_recorded: 1}]};
     if (kind === "hc/pharmacy/cooperation/cases") return params.status === "requested" ? {items: [requested], more: false} : {items: [], more: false};
     if (kind === "hc/pharmacy/cooperation/events/unlinked") return {items: [
       {project_id: 101, template_no: 6, event_kind: "urgent", body_excerpt: "合成抜粋\n合成二行目"},
@@ -635,8 +690,10 @@ async function checkCoopPanels(run, main) {
   assert.equal(excerpt.querySelector("p").textContent, "合成抜粋\n合成二行目");
   assert.match(content(main), /急変連絡[\s\S]*原文の抜粋[\s\S]*抜粋なし/);
   const screen = content(main);
-  assert.match(screen, /滞留の案件[\s\S]*患者未確定の投稿[\s\S]*制度利用の患者[\s\S]*手続き不足/);
+  assert.match(screen, /滞留の案件[\s\S]*患者未確定の投稿[\s\S]*制度利用の患者[\s\S]*手続きの記録を確認/);
   assert.match(screen, /合成の代行依頼/);
+  assert.match(screen, /制度利用 2件・手続きの記録を確認 1件/);
+  assert.equal(screen.match(/初回文書/g)?.length, 1);
   assert.match(screen, /契約・患者説明・職種説明・初回文書・管理番号/);
   assert.match(screen, /合計 1件・精算額 7,800円（交通費 300円を含む）・未確認 1件/);
   assert.ok(!/範囲内だけの集計/.test(screen), "an unrestricted launch states no partial tally");
@@ -763,7 +820,7 @@ async function checkCoopPanels(run, main) {
     cooperation_enrollment: {status: "active", contracted: 1, patient_explained: 1, professions_explained: 1, initial_document_delivered: 1},
     cooperation_profile: {medical_narcotics: 1, narcotics_note: "合成の注意"}, cooperation_cases: [{status: "accepted", reason: "合成の代行"}],
     cooperation_events: []}, go);
-  assert.match(content(sheet), /在宅協力薬局: 利用中（開始手続き済）[\s\S]*医療用麻薬あり（合成の注意）[\s\S]*代行案件: 引受け・合成の代行/);
+  assert.match(content(sheet), /在宅協力薬局: 利用中（開始手続きの記録あり）[\s\S]*医療用麻薬あり（合成の注意）[\s\S]*代行案件: 引受け・合成の代行/);
   run("hc.meta.modules = []; hc.enabled = false");
 }
 // The pharmacy office screen: nothing is dropped silently, a cut list says so, and every row names a prescription the

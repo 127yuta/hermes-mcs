@@ -2306,7 +2306,7 @@ def sheet(db, patient_id):
     """The pharmacy part of the visit sheet: prescriptions, insurance and cooperative-pharmacy state."""
     import homecare_visits
     today = homecare_visits.site_today()
-    enrollment = cooperation.enrollment_of(db, patient_id)
+    enrollment = cooperation.enrollment_for_sheet(db, patient_id)
     cases = []
     for status in cooperation.OPEN_CASE_STATUSES:
         cases.extend(cooperation.list_cases(db, patient_id=patient_id, status=status, limit=5))

@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "在宅協力薬局の初回文書の確認と集計に交付台帳の記録を反映",
+  "summary": "連絡先と緊急時の注意事項の文書を交付台帳に記録すると、在宅協力薬局の患者別画面、利用患者一覧、訪問シート、事業所の統計にも反映されます。制度利用の登録に同じ交付を入力し直す必要はありません。旧版を渡した記録があれば、初回の記録とは別に渡し直しの候補を表示します。",
+  "upgrade": "追加操作は不要です。計画書と在宅協力薬局の従来の交付記録はそのまま残ります。制度利用の登録、患者・家族の同意や関係職種への説明、共有用の文面は自動で変更されません。",
+  "details": [
+    "同じ患者の連絡先文書だけを対象にします。取り消した交付と取消の行を除き、台帳に有効な記録がなければ計画書と在宅協力薬局の旧欄を参照します。",
+    "交付の記録が見つからない場合も、訪問の確定や記録の保存を妨げません。"
+  ],
+  "refs": [
+    "#1344",
+    "mcs/homecare/core/homecare_delivered_documents.py",
+    "mcs/homecare/pharmacy/pharmacy_requirements.py",
+    "mcs/homecare/pharmacy/pharmacy_cooperation.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_statistics.py",
+    "mcs/views/local_chat/pharmacy_cooperation.js"
+  ]
+}

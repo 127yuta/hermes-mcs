@@ -23,7 +23,8 @@ _AUDITED = ("patient_id", "doc_kind", "template_version", "delivered_on", "metho
 _AUDITED_AS_FILLED = ("recipient", "note")
 
 _REVERSED = "EXISTS(SELECT 1 FROM delivered_documents u WHERE u.reverses=d.delivery_id)"
-_ACTIVE = f"d.reverses IS NULL AND NOT {_REVERSED}"
+# Shared by per-patient reads and aggregate checks. Alias delivered_documents as d.
+ACTIVE_DELIVERY_SQL = f"d.reverses IS NULL AND NOT {_REVERSED}"
 
 
 def _require_enabled(registry, doc_kind):
@@ -132,7 +133,7 @@ def latest_for_patient(db, patient_id, doc_kind):
     row = db.execute(
         f"SELECT d.*,s.name AS staff_name FROM delivered_documents d "
         f"JOIN staff s ON s.staff_id=d.actor "
-        f"WHERE d.patient_id=? AND d.doc_kind=? AND {_ACTIVE} "
+        f"WHERE d.patient_id=? AND d.doc_kind=? AND {ACTIVE_DELIVERY_SQL} "
         f"ORDER BY d.delivered_on DESC,d.delivery_id DESC LIMIT 1",
         (patient_id, doc_kind),
     ).fetchone()
@@ -206,7 +207,7 @@ def redelivery_candidates(db, registry, doc_kind, *, patient_ids=None, current_v
         "SELECT d.delivery_id,d.patient_id,p.name AS patient_name,d.doc_kind,d.template_version,"
         "d.delivered_on,d.method,d.recipient "
         "FROM delivered_documents d JOIN patients p USING(patient_id) "
-        f"WHERE p.status='active' AND d.doc_kind=? AND {_ACTIVE}{clause} "
+        f"WHERE p.status='active' AND d.doc_kind=? AND {ACTIVE_DELIVERY_SQL}{clause} "
         "ORDER BY d.patient_id,d.delivered_on DESC,d.delivery_id DESC",
         (doc_kind, *params),
     ).fetchall()
