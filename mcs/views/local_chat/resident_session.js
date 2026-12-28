@@ -72,8 +72,9 @@ let checkingSession = null, sessionRevision = 0, sessionUnreachable = false;
 // Keep only the comparison fields for this login. A background session read
 // between the receipt and publication must not restore the old send buttons.
 const stampOperatorChanges = new WeakMap();
-// An applied receipt can precede publication of the new configuration.
-// Keep only the two requested switches for this login, never a form or token.
+// Both the receipt and publication can lag behind a settings request. Keep
+// only the closed settings and receipt identifiers for this login, never a
+// form, free text, reason or authentication token.
 const installAccessChanges = new WeakMap();
 function pendingInstallAccess() {
   const entry = installAccessChanges.get(hc.user);

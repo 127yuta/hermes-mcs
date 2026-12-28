@@ -924,6 +924,88 @@ async function checkInstallSettings() {
       assert.equal(run("pendingInstallAccess()"), undefined);
     }
     assert.equal(receiptReads, 4);
+    const delayedReceipt = sandbox.awaitOpsReceipt, originalApi = sandbox.api;
+    // A timeout doesn't release the switch. A later read can prove a rejection
+    // or an applied write, even after a navigation that retired the editor.
+    for (const key of ["stamps.enabled", "periodic_summary.enabled"]) {
+      const stamping = key === "stamps.enabled";
+      const name = stamping ? "stamps" : "periodic";
+      const permission = () => stamping ? hc.stamps : hc.summary;
+      for (const outcome of ["applied", "rejected"]) {
+        const before = posts.length;
+        stamps = periodic = true;
+        hc.stamps = true;
+        run("hcNav.syncSummaryAvailability(true)");
+        let final = false, attempts = 0;
+        sandbox.api = async (kind, ...args) => {
+          if (kind !== "ops/receipt") return accessApi(kind, ...args);
+          assert.equal(args[0].command_id, posts.at(-1)[1].command_id);
+          assert.equal(args[0].payload_hash, "c".repeat(64));
+          attempts++;
+          return {receipt: final ? {outcome, error: "settings_changed"} : {outcome: "unknown"}};
+        };
+        await run("showOfficeSettings()");
+        await open().onclick(); await select(name);
+        edit(field(key), false);
+        const writing = submit(field(key));
+        await settle();
+        assert.equal(permission(), null, "suspend while the receipt is outstanding");
+        run("hcTurn()");
+        await finish(); await writing; await settle();
+        assert.equal(permission(), null);
+        await run("checkResidentSession({fresh:true})");
+        assert.equal(permission(), null);
+        await run("showOfficeSettings()");
+        await open().onclick(); await select(name);
+        const blocked = field(key).closest(".install-section");
+        assert.equal(blocked.querySelector("fieldset").disabled, true);
+        assert.match(content(panel()), /保存状態を確認/);
+        edit(field(key), false);
+        await blocked.onsubmit({preventDefault() {}});
+        edit(field(key), true);
+        assert.equal(posts.length, before + 1, "do not ask to approve the same change again");
+        final = true;
+        if (outcome === "applied") {
+          if (stamping) stamps = false;
+          else periodic = false;
+          version = (stamping ? "c" : "d").repeat(64);
+        }
+        await button(panel(), "保存状態を確認").onclick(); await settle();
+        assert.equal(attempts, 3, "check only on receipt, return and explicit recheck");
+        assert.equal(permission(), outcome === "rejected" ? true : stamping ? "sending_disabled" : false);
+        assert.equal(field(key).closest(".install-section").querySelector("fieldset").disabled, false);
+        assert.equal(posts.length, before + 1);
+        assert.equal(run("pendingInstallAccess()"), undefined);
+        if (outcome === "rejected") assert.match(content(panel()), /拒否/);
+      }
+    }
+    sandbox.api = originalApi;
+    sandbox.awaitOpsReceipt = async () => ({outcome: "applied"});
+    const beforeReturn = posts.length;
+    periodic = true;
+    await run("showOfficeSettings()");
+    await open().onclick(); await select("collection");
+    const unsent = field("self_posts");
+    edit(unsent, true);
+    await select("periodic");
+    edit(field("periodic_summary.enabled"), false);
+    await submit(field("periodic_summary.enabled")); await settle();
+    const previousEditor = field("periodic_summary.enabled").closest(".install-section");
+    assert.ok(previousEditor.dataset.unsaved);
+    await button(hc.page, "業務設定").onclick();
+    periodic = false;
+    version = "e".repeat(64);
+    await open().onclick(); await settle();
+    const replacement = field("periodic_summary.enabled").closest(".install-section");
+    assert.notEqual(replacement, previousEditor);
+    assert.equal(replacement.querySelector("fieldset").disabled, false);
+    assert.equal(replacement.dataset.unsaved, undefined);
+    assert.doesNotMatch(content(replacement), /保存状態を確認/);
+    assert.equal(field("self_posts"), unsent);
+    assert.equal(unsent.checked, true);
+    assert.equal(posts.length, beforeReturn + 1);
+    edit(unsent, false);
+    sandbox.awaitOpsReceipt = delayedReceipt;
     periodic = true;
     await run("showOfficeSettings()");
     await open().onclick(); await select("periodic");

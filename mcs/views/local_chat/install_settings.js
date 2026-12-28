@@ -320,7 +320,7 @@ function installSettingsPanel(current, shortcuts) {
         data.sections.some(s => !Object.hasOwn(installTopics, s.id) || !Array.isArray(s.fields))) throw new Error();
     // Never replace a different section's draft behind the operator's back.
     for (const editor of [...editors.values()]) {
-      if (editor === saved || !editor.form.dataset.unsaved) retire(editor);
+      if (editor === saved || editor.access?.published || !editor.form.dataset.unsaved) retire(editor);
       else if (editor.version !== data.version && !editor.inputs?.disabled) {
         const newer = data.sections.find(s => s.id === editor.id);
         if (newer && JSON.stringify(newer) === JSON.stringify(editor.section)) editor.version = data.version;
@@ -354,9 +354,12 @@ function installSettingsPanel(current, shortcuts) {
          dictionary.revision !== changes.revision));
       return {matches, dictionary};
     }
-    const fields = data.sections.find(s => s.id === editor.id)?.fields;
-    return {matches: Object.entries(changes).every(([key, value]) =>
-      fields?.some(field => field.key === key && field.value === value))};
+    return {matches: published(data, editor.id, changes)};
+  }
+  function published(data, id, changes) {
+    const fields = data.sections.find(s => s.id === id)?.fields;
+    return Object.entries(changes).every(([key, value]) =>
+      fields?.some(field => field.key === key && field.value === value));
   }
   function awaitingPublication(after, text, label = "保存状態を確認") {
     const {editor} = after;
@@ -376,27 +379,49 @@ function installSettingsPanel(current, shortcuts) {
     }
     if (Object.hasOwn(changes, "periodic_summary.enabled")) hcNav.syncSummaryAvailability(null);
   }
-  function awaitAccess(changes) {
+  function held(id) {
+    return [...(pendingInstallAccess()?.values() || [])].some(request => request.id === id);
+  }
+  function awaitAccess(id, changes) {
     const switches = pendingInstallAccess() || new Map();
-    for (const key of ["stamps.enabled", "periodic_summary.enabled"]) {
-      if (Object.hasOwn(changes, key)) switches.set(key, changes[key]);
-    }
+    const key = Object.hasOwn(changes, "stamps.enabled") ? "stamps.enabled" : "periodic_summary.enabled";
+    const request = {id, key, changes, checking: true};
+    switches.set(key, request);
     installAccessChanges.set(user, {login, switches});
     suspendAccess(changes);
+    return request;
+  }
+  function finishAccess(request, confirmed) {
+    const waiting = pendingInstallAccess();
+    if (!sameLogin() || waiting?.get(request.key) !== request) return false;
+    request.published = confirmed;
+    waiting.delete(request.key);
+    if (!waiting.size) installAccessChanges.delete(user);
+    return true;
   }
   async function resumeAccess(data) {
-    const waiting = pendingInstallAccess();
-    if (!waiting?.size || !valid()) return;
-    const matches = {};
-    for (const [key, expected] of waiting) {
-      if (data.sections.some(section => section.fields.some(field => field.key === key && field.value === expected))) {
-        matches[key] = expected;
+    const resolved = {}, failures = [];
+    for (const request of [...(pendingInstallAccess()?.values() || [])]) {
+      if (!valid() || request.checking) continue;
+      const {id, receipt, changes, key} = request;
+      if (receipt && !request.applied) {
+        const result = await readOpsReceipt(receipt, denied);
+        if (!valid() || request.checking || pendingInstallAccess()?.get(key) !== request) continue;
+        if (result.outcome === "rejected") {
+          if (finishAccess(request, false)) {
+            failures.push(installTopics[id]);
+            resolved[key] = changes[key];
+            const editor = editors.get(id);
+            if (editor?.access === request) editor.reject(result.error);
+          }
+          continue;
+        }
+        if (result.outcome !== "applied") continue;
+        request.applied = true;
       }
+      if (published(data, id, changes) && finishAccess(request, true)) resolved[key] = changes[key];
     }
-    if (affectsAccess(matches)) await savedMessage("現在の設定を確認しました。", matches);
-    if (valid() && waiting.size) {
-      message("変更の反映を待っています。再送せず、時間をおいて再確認してください。", () => load(), "保存状態を確認");
-    }
+    return {resolved, failures};
   }
   async function savedMessage(note, changes) {
     if (!sameLogin()) return;
@@ -404,11 +429,6 @@ function installSettingsPanel(current, shortcuts) {
     const summaries = Object.hasOwn(changes, "periodic_summary.enabled");
     if (!stamps && !summaries) return message(note);
     // A matching settings file confirms the write, not this login's privileges.
-    const waiting = pendingInstallAccess();
-    if (waiting) {
-      for (const [key, value] of waiting) if (changes[key] === value) waiting.delete(key);
-      if (!waiting.size) installAccessChanges.delete(user);
-    }
     suspendAccess(changes);
     const saved = snapshot;
     const check = async () => {
@@ -442,13 +462,23 @@ function installSettingsPanel(current, shortcuts) {
         message("");
       }
       if (!after) {
-        const result = update(data);
+        const resumed = pendingInstallAccess()?.size ? await resumeAccess(data) : null;
+        if (!valid()) return;
+        await update(data);
         shownRevision = started;
-        if (pendingInstallAccess()?.size) return Promise.resolve(result).then(() => resumeAccess(data));
-        return result;
+        if (resumed && affectsAccess(resumed.resolved)) {
+          const note = resumed.failures.length ?
+            resumed.failures.join("、") + "の依頼は拒否されました。現在の設定を確認してください。" : "現在の設定を確認しました。";
+          await savedMessage(note, resumed.resolved);
+        }
+        if (valid() && pendingInstallAccess()?.size) {
+          message("変更の反映を待っています。再送せず、時間をおいて再確認してください。", () => load(), "保存状態を確認");
+        }
+        return;
       }
       const {editor, applied} = after;
       const {matches, dictionary} = await readBack(data, after);
+      if (reconcile && matches && !finishAccess(editor.access, true)) return;
       if (reconcile && !current()) {
         if (matches) await savedMessage("", after.changes);
         return;
@@ -520,6 +550,10 @@ function installSettingsPanel(current, shortcuts) {
       feedback.append(check);
     }};
     editors.set(id, editor);
+    inputs.disabled = held(id);
+    if (inputs.disabled) {
+      feedback.textContent = "変更の結果を確認中です。上の「保存状態を確認」で最新の設定を表示できます。";
+    }
     const fields = id === "dictionary" ? installDictionaryFields(section.dictionary) : installFields(section);
     const body = [fields.node];
     const handoff = {
@@ -575,7 +609,7 @@ function installSettingsPanel(current, shortcuts) {
     };
     form.onsubmit = async event => {
       event.preventDefault();
-      if (!valid() || save.disabled || inputs.disabled || id !== active || box.hidden) return;
+      if (!valid() || save.disabled || inputs.disabled || held(id) || id !== active || box.hidden) return;
       if (pending || loading) {
         feedback.textContent = "先の設定を確認しています。確認が終わってから操作してください。";
         return;
@@ -595,7 +629,7 @@ function installSettingsPanel(current, shortcuts) {
           reason: {label: "変更の理由（必須）", limit: 200}, accept: "変更を依頼",
         });
         if (!valid() || typeof reason !== "string" || !reason.trim() || box.hidden ||
-            id !== active || editors.get(id) !== editor || original !== editor.version || editor.conflict) return;
+            id !== active || held(id) || editors.get(id) !== editor || original !== editor.version || editor.conflict) return;
         if (JSON.stringify(fields.read()?.changes) !== JSON.stringify(selection.changes)) {
           feedback.textContent = "入力が変わりました。変更内容をもう一度確認してください。";
           return;
@@ -607,7 +641,9 @@ function installSettingsPanel(current, shortcuts) {
 
   async function submit(editor, changes, key, reason) {
     const {id, form, feedback, inputs} = editor;
-    const mayFollow = affectsAccess(changes) ? sameLogin : allowed;
+    const access = affectsAccess(changes) ? awaitAccess(id, changes) : null;
+    editor.access = access;
+    const mayFollow = access ? sameLogin : allowed;
     const body = {section: id, version: editor.version, changes, command_id: key, reason, confirm_human: true};
     const checking = () => {
       inputs.disabled = true;
@@ -629,6 +665,11 @@ function installSettingsPanel(current, shortcuts) {
         enqueue_failed: "変更の依頼を受け付けられませんでした。入力は残っています。時間をおいてもう一度お試しください。",
       })[error] || "設定を変更できません。配信元のMacの状況を確認してください。";
     }
+    editor.reject = rejected;
+    async function reject(error) {
+      if (current()) rejected(error);
+      if (access && finishAccess(access, false)) await savedMessage("変更の依頼は受け付けられませんでした。", changes);
+    }
     function recheck(receipt) {
       form.removeAttribute("aria-busy");
       const retry = el("button", "保存状態を確認", "button", {type: "button"});
@@ -639,18 +680,24 @@ function installSettingsPanel(current, shortcuts) {
         if (!receipt) return load({editor, changes, applied: false});
         pending = editor;
         try {
+          if (access) access.checking = true;
           checking();
           feedback.textContent = "保存結果を確認しています…";
           await settle(await readOpsReceipt(receipt, denied), receipt);
-        } finally {pending = null; refreshOperators();}
+        } finally {
+          if (access) access.checking = false;
+          pending = null; refreshOperators();
+        }
       }, editor);
     }
     async function settle(result, receipt) {
       if (!mayFollow()) {denied(); return;}
-      if (!current() && result.outcome !== "applied") return;
-      if (result.outcome === "rejected") {rejected(result.error); return;}
-      if (result.outcome !== "applied") {recheck(receipt); return;}
-      if (affectsAccess(changes)) awaitAccess(changes);
+      if (result.outcome === "rejected") return reject(result.error);
+      if (result.outcome !== "applied") {
+        if (current()) recheck(receipt);
+        return;
+      }
+      if (access) access.applied = true;
       if (current()) {
         form.removeAttribute("aria-busy");
         feedback.textContent = "受付記録を確認しました。保存した設定を確認しています…";
@@ -669,15 +716,19 @@ function installSettingsPanel(current, shortcuts) {
         return;
       }
       receipt = {command_id: key, payload_hash: result.payload_hash};
+      if (access) access.receipt = receipt;
       if (current()) feedback.textContent = "依頼を受け付けました。保存結果を確認しています…";
       const final = await awaitOpsReceipt(receipt, request =>
         mayFollow() ? readOpsReceipt(request, denied) : Promise.resolve({outcome: "rejected"}));
       await settle(final, receipt);
     } catch (error) {
-      if (!valid()) return;
+      if (!mayFollow()) return;
       if (failure(error)) {denied(); return;}
-      if (receipt || error?.unknown) recheck(receipt);
-      else rejected(error?.message);
+      if (receipt || error?.unknown) {
+        if (current()) recheck(receipt);
+      } else await reject(error?.message);
+    } finally {
+      if (access) access.checking = false;
     }
   }
   // Stamp registration determines whether the send switch exists. Use the
