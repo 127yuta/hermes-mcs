@@ -531,13 +531,68 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
   a.tel { display: inline-flex; align-items: center; min-width: var(--control); min-height: var(--control); }
 }
 
-/* Patient follow-ups and ledger reminders have independent counts and filters. */
+/* The native scope picker sits inside the bordered control. Keep its own touch area at least 44px. */
+@media (max-width: 899px), (any-pointer: coarse) {
+  body[data-mode="today"] .app-bar .scope-choice { min-height: var(--size-48); }
+}
 @media (max-width: 899px) {
-  @container app-bar (max-width: 12rem) {
-    /* At enlarged text sizes, wrap the whole account only if the name and scope need another line. */
-    body[data-mode="today"] .app-bar .hc-profile:has(.hc-account:not([hidden])) { flex-basis: max-content; }
+  body[data-mode="today"]:not(.board-reading) {
+    /* The account menu shows the full name. Reserve a separate line for the current scope. */
+    & .app-bar .hc-account-summary { padding-block: 0; line-height: 1.1; }
+    & .app-bar #hc-account-name { display: block; white-space: nowrap; }
+    @media (max-width: 389px) {
+      & .app-bar { padding-inline: 0; gap: 0; }
+    }
+    @container app-bar (width < 19rem) {
+      & .app-bar .hc-profile:has(.hc-account:not([hidden])) { flex-basis: 0; max-width: fit-content; }
+      & .app-bar .account-context { grid-template-columns: minmax(0, 1fr); gap: 0; }
+      & .app-bar .hc-account-summary { padding-inline: 0; gap: var(--space-2); }
+      & .app-bar .account-chevron { width: var(--space-12); }
+      & .app-bar .notif-bell.has-unread { flex-direction: column; }
+      & .app-bar .notif-badge { align-self: center; margin: 0; padding: 0; line-height: 1; }
+      @media (max-width: 359px) {
+        & .app-bar .hc-account-summary { font-size: var(--fs-xs); gap: 0; word-spacing: -.2em; letter-spacing: -.04em; }
+        & .app-bar .account-chevron { width: var(--space-8); }
+      }
+      /* Stack counts inside one row of six touch targets. The longest label shares two lines with its count. */
+      & .hc-modes:where(:has(> :nth-child(6):last-child)) {
+        grid-template-columns: 1.125fr 1fr 1fr minmax(min-content, 1.5fr) 1fr 1fr;
+        padding: 0 0 env(safe-area-inset-bottom); gap: 0;
+        & > .nav-other { min-width: var(--size-44); }
+        & > button, & > .nav-other > summary { padding-block: 0; line-height: 1.1; word-break: normal; letter-spacing: -.04em; }
+        & > button:not(.nav-collab) .nav-badge { display: block; width: fit-content; margin-inline: auto; }
+        & > .nav-collab { display: flex; flex-flow: row nowrap; min-width: min-content; font-feature-settings: "palt"; gap: 0; }
+        & > .nav-collab .nav-label { order: 0; flex-basis: auto; word-break: keep-all; overflow-wrap: normal; }
+        & > .nav-collab .nav-badge { margin: 0; flex: none; }
+        & .nav-badge::after { padding-block: 0; line-height: 1.15; }
+        @media (max-width: 359px) {
+          & > button, & > .nav-other > summary { letter-spacing: -.06em; }
+          /* Keep the entire unread count in a single character cell. */
+          & > .nav-collab .nav-badge::after { writing-mode: vertical-rl; text-combine-upright: all; line-height: 1.2; }
+        }
+      }
+    }
+    @container patient-bar (width < 19rem) {
+      & .page-head #board-expand { padding-block: 0; }
+      & .page-title h1 { line-height: 1.2; }
+    }
+    @media (max-height: 600px) {
+      & .page-head { min-height: var(--size-44); padding-block: 0; }
+      & .page-head #board-expand { padding-block: 0; }
+      & .page-title h1 { line-height: 1.1; }
+      & .app-bar .hc-account-summary, & .hc-modes > button, & .hc-modes > .nav-other > summary, & .hc-modes .nav-badge::after { line-height: 1; }
+      @media (min-width: 33rem) {
+        /* With navigation docked above the list, use the scope to size the account. */
+        & .app-bar #hc-account-name { contain: inline-size; }
+        & .app-bar .hc-account-summary { font-size: var(--fs-xs); }
+        & .app-bar .hc-modes > button, & .app-bar .nav-other > summary { letter-spacing: -.04em; }
+        & .app-bar .hc-modes .nav-badge::after { padding-block: 0; }
+      }
+    }
   }
 }
+
+/* Patient follow-ups and ledger reminders have independent counts and filters. */
 .hc-page:has(> .hc-today) { container: today-board / inline-size; }
 .hc-today { display: grid; gap: var(--space-16) var(--space-20); grid-template-columns: minmax(0, 1fr); align-items: start; margin-inline: auto; }
 .today-queue, .hc-notices { min-width: 0; }
