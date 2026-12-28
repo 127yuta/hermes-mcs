@@ -113,6 +113,7 @@ async function checkResidentSession({fresh = false} = {}) {
         hc.stamps = session.stamps;
         syncStampControls(document);
       }
+      if (typeof session.summary === "boolean") hcNav.syncSummaryAvailability(session.summary);
       return true;
     } catch (error) {
       // A temporary failure cannot establish that a session ended: no reply, a proxy's 502/504, or the

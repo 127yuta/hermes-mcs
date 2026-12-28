@@ -345,6 +345,31 @@ function installSettingsPanel(current, shortcuts) {
     editor.feedback.append(retry);
     if (active !== editor.id) message(editor.section.title + "の保存を確認してください。", () => activate(editor.id), "入力に戻る");
   }
+  async function savedMessage(note, changes) {
+    const stamps = Object.hasOwn(changes, "stamps.enabled");
+    const summaries = Object.hasOwn(changes, "periodic_summary.enabled");
+    if (!stamps && !summaries) return message(note);
+    // A matching settings file confirms the write, not the privileges of
+    // this login. Never leave the old send buttons active on a failed read.
+    if (stamps) {
+      hc.stamps = null;
+      syncStampControls(document);
+    }
+    if (summaries) hcNav.syncSummaryAvailability(null);
+    const saved = snapshot;
+    const check = async () => {
+      if (!valid() || saved !== snapshot) return;
+      message(note + " この画面で使える機能を確認しています。");
+      const checked = await checkResidentSession({fresh: true});
+      if (!valid() || saved !== snapshot) return;
+      if (checked && (!summaries || typeof hc.summary === "boolean") && (!stamps || hc.stamps != null)) {
+        message(note);
+      } else {
+        message(note + " この画面で使える機能を確認できません。", check, "利用可否を確認");
+      }
+    };
+    await check();
+  }
   function load(after = null) {
     if (!valid()) return;
     if (loading) return after ? loading.then(() => load(after)) : loading;
@@ -372,11 +397,9 @@ function installSettingsPanel(current, shortcuts) {
       await update(data, editor, dictionary);
       shownRevision = started;
       if (!valid()) return;
-      if (applied) {
-        message("今回の変更は保存しました。" + editor.section.impact + (data.restart_notice || ""));
-      } else {
-        message("現在の設定は依頼した内容と一致します。誰の操作で保存されたかは確認できません。");
-      }
+      const note = applied ? "今回の変更は保存しました。" + editor.section.impact + (data.restart_notice || "") :
+        "現在の設定は依頼した内容と一致します。誰の操作で保存されたかは確認できません。";
+      await savedMessage(note, after.changes);
     }).catch(error => {
       if (!valid()) return;
       if (failure(error)) {denied(); return;}

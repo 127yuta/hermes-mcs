@@ -382,6 +382,7 @@ async function checkInstallSettings() {
     officeWide: true, readOnly: false, staffAdmin: true, csrf: "synthetic",
     staff: [{...user, admin: true, active: true, qualifications: []}], meta: {...hc.meta}};
   let version = "a".repeat(64), team = false, answer = false, finish, late, readFailure, hasOperator = false;
+  let periodic = false, stamps = false;
   const revision = "b".repeat(64);
   const settings = () => ({version, restart_notice: "収集と通知が一時停止します。", sections: [
     {id: "collection", title: "投稿の取得", impact: "次の収集から使います。", fields: [
@@ -398,7 +399,9 @@ async function checkInstallSettings() {
       {key: "urgency_escalation.room_cooldown_min", type: "number", label: "同じ送り先への間隔", value: null,
         min: 0, minExclusive: true, max: 1e9, nullable: true}]},
     {id: "stamps", title: "送信者", impact: "次の送信から使います。", fields: hasOperator ? [
-      {key: "stamps.enabled", type: "bool", label: "送信", value: false, specified: true, help: "送信の有無"}] : []},
+      {key: "stamps.enabled", type: "bool", label: "送信", value: stamps, specified: true, help: "送信の有無"}] : []},
+    {id: "periodic", title: "まとめ配信", impact: "次の定期処理から使います。", fields: [
+      {key: "periodic_summary.enabled", type: "bool", label: "まとめ配信", value: periodic, specified: true}]},
     {id: "monitoring", title: "状態監視", impact: "警告の基準が変わります。", fields: [
       {key: "health.tick_interval_s", type: "number", label: "状態監視の基準間隔", value: 600,
         min: 0, minExclusive: true, max: 86400, specified: false}]},
@@ -774,6 +777,49 @@ async function checkInstallSettings() {
     assert.equal(teamBox(), null);
     assert.match(content(panel()), /管理者の権限/);
 
+    // The saved values come from the settings GET. Availability comes only
+    // from a fresh session, including when there is no external destination.
+    Object.assign(hc, {login: "synthetic-login", personalViewer: false, summary: false,
+      stamps: "sending_disabled", navLoaded: true});
+    let sessionReads = 0, unavailable = false;
+    sandbox.api = async (kind, ...args) => {
+      if (kind !== "session") return api(kind, ...args);
+      ++sessionReads;
+      if (unavailable) throw Object.assign(new Error("unavailable"), {status: 503});
+      return {resident: true, user, login: hc.login, csrf: hc.csrf, device: hc.device, read_only: false,
+        personal_viewer: false, staff_admin: true, homecare: true, summary: periodic,
+        stamps: stamps ? true : "sending_disabled"};
+    };
+    hasOperator = true;
+    sandbox.awaitOpsReceipt = async () => ({outcome: "applied"});
+    await run("showOfficeSettings()");
+    await open().onclick(); await settle();
+    const summaryButton = () => document.getElementById("hc-modes").querySelectorAll("button")
+      .some(item => item.screenKey === "summary");
+    for (const value of [true, false]) {
+      await select("periodic");
+      edit(field("periodic_summary.enabled"), value);
+      periodic = value; version = (value ? "1" : "2").repeat(64);
+      await submit(field("periodic_summary.enabled")); await settle();
+      assert.equal(hc.summary, value);
+      assert.equal(summaryButton(), value, "refresh the navigation without leaving the settings screen");
+      await select("stamps");
+      edit(field("stamps.enabled"), value);
+      stamps = value; version = (value ? "3" : "4").repeat(64);
+      unavailable = !value;
+      await submit(field("stamps.enabled")); await settle();
+      if (unavailable) {
+        assert.equal(hc.stamps, null, "a failed check cannot keep the old send permission");
+        assert.match(content(panel()), /今回の変更は保存しました/);
+        const count = posts.length;
+        unavailable = false;
+        await button(panel(), "利用可否を確認").onclick();
+        assert.equal(posts.length, count, "only retry the session read");
+      }
+      assert.equal(hc.stamps, value || "sending_disabled");
+    }
+    assert.equal(sessionReads, 5);
+    sandbox.api = api;
     await run("showOfficeSettings()");
     late = true;
     const pending = open().onclick();

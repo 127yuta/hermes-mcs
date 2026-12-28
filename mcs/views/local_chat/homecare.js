@@ -1394,6 +1394,28 @@ function renderScreenNav() {
   if (!hc.navLoaded) refreshNavBadges();
 }
 
+// The session, not a setting alone, decides which screens this login can open.
+hcNav.syncSummaryAvailability = function(enabled) {
+  const visible = Boolean(hc.summary);
+  hc.summary = enabled;
+  if (visible === Boolean(enabled)) return;
+  if (!hc.enabled) $("hc-tools").hidden = !enabled;
+  if (!enabled && hc.mode === "summary") {
+    setScreen("chats");
+    return;
+  }
+  const bar = $("hc-modes"), focus = document.activeElement;
+  const key = bar.contains(focus) && focus?.screenKey;
+  const open = bar.querySelector(".nav-other")?.open;
+  renderScreenNav();
+  const other = bar.querySelector(".nav-other");
+  if (other && open) other.open = true;
+  if (key) {
+    const target = [...bar.querySelectorAll("button")].find(item => item.screenKey === key);
+    (target || other?.querySelector("summary"))?.focus({preventScroll: true});
+  }
+};
+
 function accountDisplayName() {
   if (hc.user?.name) return hc.user.name;
   if (hc.actor) {

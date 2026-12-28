@@ -269,7 +269,7 @@ function systemDetails(data) {
       el("p", "日付と検証記録は台帳の写しに関する情報です。ファイル一覧だけでは添付ファイルの保存完了は確認できません。", "hc-quiet")]),
     card("この画面で使える機能", [kv([["まちそいの常駐", hc.resident ? "有効" : "無効"],
       ["職員のログイン", hc.user ? "ログイン済み" : "なし"],
-      ["スタンプ送信", stampSystemStatus()], ["まとめ配信の閲覧", hc.summary ? "有効" : "無効"],
+      ["スタンプ送信", stampSystemStatus()], ["まとめ配信の閲覧", hc.summary == null ? "未確認" : hc.summary ? "有効" : "無効"],
       ["訪問ルートの計算", !hc.visitMap ? "利用不可" : ROUTE_STATES[hc.routeState] || "状態を確認できません"]])]),
     configCard);
   const lines = Array.isArray(operation.lines) ? operation.lines : [];
