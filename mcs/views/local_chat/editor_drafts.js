@@ -242,26 +242,40 @@ function draftRestoreValues(form, fields, entries) {
     const [i, text] = pair, field = fields[i];
     if (!field || values.has(field) ||
         (field.type === "checkbox" ? typeof text !== "boolean" : typeof text !== "string") ||
-        (field.draftAccept && !field.draftAccept(text)) ||
-        (field.options && ![...field.options].find(o => o.value === text)?.matches(":enabled"))) return null;
+        (field.draftAccept && !field.draftAccept(text))) return null;
+    if (field.options) {
+      const option = [...field.options].find(o => o.value === text);
+      // A disabled fieldset disables the options too. Reject independent locks now and
+      // recheck :enabled on the actual option as soon as the controller opens the group.
+      if (!option || option.disabled || option.closest("optgroup[disabled]") ||
+          (!field.matches(":disabled") && !option.matches(":enabled"))) return null;
+    }
     values.set(field, text);
   }
   if (form.draftAccept && !form.draftAccept(values)) return null;
   for (const field of values.keys()) {
     if (!field.matches(":disabled")) continue;
-    const {select, container, allows} = field.draftEnabledBy || {};
-    if (!select?.matches("select[data-draft-change]:enabled") || !values.has(select) || !allows?.(values)) return null;
+    const {select, container, toggle, allows} = field.draftEnabledBy || {};
+    if (!select?.matches("select[data-draft-change]:enabled") || !allows?.(values)) return null;
     const group = field.closest("fieldset:disabled");
     if (container) {
-      if (group !== container || field.disabled || container.parentElement.closest("fieldset:disabled")) return null;
-    } else if (group || !field.disabled) return null;
+      if (!values.has(select) || group !== container || field.disabled || container.parentElement.closest("fieldset:disabled")) return null;
+    } else {
+      const checked = toggle?.matches("input[type=checkbox][data-draft-change]:enabled") && values.get(toggle) === true;
+      if (group || !field.disabled || !(values.has(select) || checked)) return null;
+    }
   }
   return values;
 }
 
 function applyDraftValues(form, values, current, valid, choose) {
   const pending = new Set([...values.keys()].filter(f => f.matches(":disabled")));
-  const controls = new Set([...pending].map(field => field.draftEnabledBy.select));
+  const controls = new Set(), toggles = new Set();
+  for (const field of values.keys()) {
+    const {select, toggle} = field.draftEnabledBy || {};
+    if (pending.has(field) && values.has(select)) controls.add(select);
+    if (values.get(toggle) === true) toggles.add(toggle);
+  }
   const before = pending.size || form.draftAccept ? new Map() : null;
   const assign = (field, text) => {
     if (field.type === "checkbox") field.checked = text;
@@ -283,10 +297,16 @@ function applyDraftValues(form, values, current, valid, choose) {
   }
   // Only the editor's own change handler may enable a dependent field.
   for (const field of controls) signal(field);
+  // A choice inside the newly enabled group can in turn unlock its detail fields.
+  for (const field of toggles) {
+    if (!current() || !field.isConnected || !field.matches("input[type=checkbox][data-draft-change]:enabled")) continue;
+    assign(field, values.get(field));
+    signal(field);
+  }
   const enabled = !pending.size || ready();
   if (enabled) {
-    for (const field of pending) assign(field, values.get(field));
-    for (const field of values.keys()) if (!controls.has(field)) signal(field);
+    for (const field of pending) if (!toggles.has(field)) assign(field, values.get(field));
+    for (const field of values.keys()) if (!controls.has(field) && !toggles.has(field)) signal(field);
   }
   if (!before || (enabled && ready() && [...values].every(([f, text]) => draftValue(f) === text) && choose("restore"))) return true;
   for (const [field, text] of before) assign(field, text);

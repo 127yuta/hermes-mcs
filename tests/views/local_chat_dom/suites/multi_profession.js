@@ -507,6 +507,81 @@ async function checkVisitOwners() {
   });
 }
 
+// The shared DOM stub has no :disabled inheritance, bare data attributes or select-only options.
+function visitDraftControls(form) {
+  const fields = [...form.querySelectorAll("input, select, textarea")].filter(field =>
+    field.type !== "checkbox" || field.getAttribute("data-draft-choice") !== null);
+  for (const field of fields) if (field.tagName !== "select") Object.defineProperty(field, "options", {value: undefined});
+  for (const node of [...fields, ...form.querySelectorAll("fieldset, option")]) {
+    node.matches = selector => {
+      if (selector === "fieldset:disabled") return node.tagName === "fieldset" && node.disabled;
+      if (selector === ":disabled") return Boolean(node.disabled || node.closest("fieldset:disabled"));
+      if (selector.endsWith(":enabled")) return !node.matches(":disabled") &&
+        (selector === ":enabled" || node.matches(selector.slice(0, -8)));
+      if (selector.endsWith("[data-draft-change]") && !selector.includes(",")) {
+        return node.getAttribute("data-draft-change") !== null &&
+          (selector.startsWith("select") ? node.tagName === "select" : node.type === "checkbox");
+      }
+      return Element.prototype.matches.call(node, selector);
+    };
+  }
+  return fields;
+}
+
+async function checkNewVisitDraft() {
+  await withSyntheticNursing(async ({hc, host, pharmacy: loaded}) => {
+    hc.registerModule("nursing", {visitWork: {}});
+    const kinds = {...hc.meta.visit_kinds, "pharmacy.home_visit": "定期の訪問", "pharmacy.task.collection": "集金のみ"};
+    if (loaded) hc.modules.pharmacy = loaded;
+    for (const modules of [[nursing], ...loaded ? [[pharmacy], [nursing, pharmacy]] : []]) {
+      hc.meta.modules = modules;
+      hc.meta.visit_kinds = Object.fromEntries(Object.entries(kinds).filter(([key]) =>
+        key === "core.other" || modules.some(mod => key.startsWith(mod.name + "."))));
+      const form = sandbox.patientVisitForm(patient, null, () => assert.fail("a draft cannot register a visit"), "2026-12-28");
+      host.replaceChildren(form);
+      const fields = visitDraftControls(form), field = name => fields.find(f => f.name === name);
+      const read = values => sandbox.draftRestoreValues(form, fields,
+        Object.entries(values).map(([key, value]) => [fields.indexOf(field(key)), value]));
+      const save = values => {
+        assert.ok(read(values));
+        assert.equal(field("note").value, "", "preflight changes nothing");
+        assert.ok(sandbox.applyDraftValues(form, read(values), () => true, () => read(values), action => action === "restore"));
+        assert.equal(field("note").value, values.note);
+      };
+      const note = "合成の申し送り";
+      if (!modules.includes(pharmacy)) {
+        assert.equal(form.querySelector(".visit-task-create"), null);
+        save({kind: "nursing.home_visit", note});
+        continue;
+      }
+      const values = {kind: "pharmacy.home_visit", note, collect_money: true, method: "cash", amount_yen: "1250"};
+      assert.equal(read({...values, kind: "nursing.home_visit"}), null);
+      assert.equal(read({...values, status: "cancelled"}), null);
+      assert.equal(read({...values, collect_money: false}), null);
+      assert.equal(read({kind: values.kind, note, collect_money: "cash"}), null, "old method slot cannot check a box");
+      assert.equal(read({...values, service_on: "2026-12-22"}), null);
+      assert.equal(read({...values, method: "obsolete"}), null);
+      const cash = field("method").options.find(o => o.value === "cash");
+      cash.disabled = true;
+      assert.equal(read(values), null, "an independently locked method cannot be restored");
+      cash.disabled = false;
+      assert.ok(field("method").matches(":disabled"));
+      const collect = field("collect_money");
+      const lock = () => {if (collect.checked) field("amount_yen").disabled = true;};
+      collect.addEventListener("change", lock);
+      assert.equal(sandbox.applyDraftValues(form, read(values), () => true, () => read(values), () => assert.fail()), false);
+      assert.equal(field("kind").value, "", "a late lock rolls back the whole draft");
+      assert.equal(collect.checked, false);
+      collect.removeEventListener("change", lock);
+      save(values);
+      assert.ok(field("collect_money").checked);
+      assert.equal(field("method").value, "cash");
+      assert.equal(field("amount_yen").value, "1250");
+      assert.ok(field("amount_yen").matches(":enabled"));
+    }
+  });
+}
+
 async function checkVisitTaskSwitch() {
   await withSyntheticNursing(async ({hc, host, pharmacy: loaded}) => {
     hc.meta.visit_kinds["pharmacy.home_visit"] = "薬局の訪問";
@@ -550,6 +625,7 @@ async function checkVisitTaskSwitch() {
 module.exports = [
   collected("active chart tabs, contact actions and late search declarations", checkActiveEntries),
   whenPharmacy(collected("visit progress and history stay with their profession in either order", checkVisitOwners)),
+  collected("new visit drafts restore only the selected profession's editable tasks", checkNewVisitDraft),
   whenPharmacy(collected("a new visit cannot carry a different profession's tasks", checkVisitTaskSwitch)),
   collected("multi_profession registry and audit hooks", checkRegistryAndAuditHooks),
   collected("multi_profession patient_sheet and previsit hooks", checkPatientSheetAndPrevisitHooks),

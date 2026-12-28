@@ -46,15 +46,18 @@ function patientVisitSection(patient, current, title, readPart = api, target = n
     body.replaceChildren(el("p", "訪問の記録を読み込んでいます…", "hc-quiet", {role: "status"}));
     return read();
   });
-  const reload = async record => {
+  const reload = async (record, previousKind) => {
     if (record?.patient_id === patient.patient_id && current() && scopeAllowsPatient(patient.patient_id)) {
       const next = patientVisitTarget({visit: record.visit_id, date: record.visit_date, created: record.created_at});
-      const work = visitWork(record.kind);
-      if (next && work?.updatedVisit?.(record, current)) {
-        refreshFlow(work);
-        if (date && date !== next.date) {
-          date = next.date;
-          pending = next;
+      if (next) {
+        // The previous owner can still have this appointment selected when the new kind belongs elsewhere.
+        for (const work of new Set([visitWork(previousKind), visitWork(record.kind)])) {
+          if (!work?.updatedVisit?.(record, current)) continue;
+          refreshFlow(work);
+          if (date && date !== next.date) {
+            date = next.date;
+            pending = next;
+          }
         }
       }
     }
@@ -525,7 +528,8 @@ function patientVisitForm(patient, record, saved, date = "", options = {}) {
     ["staff_id", "訪問する職員", "staff"], ["status", "状態", "select", states], ...VISIT_ACTUAL_SPEC,
     ["outcome", "結果（1行・100字）", "text"],
     ["note", "記録・申し送り", "textarea"]];
-  let reviewed, taskValues, purposes;
+  let reviewed, purposes;
+  const taskReaders = new Map();
   const companions = visitCompanionEditor(record);
   const form = recordForm("visit", spec, record, saved, {
     fixed: {patient_id: patient.patient_id}, defaults: {kind, status: "planned", visit_date: date, ...options.defaults},
@@ -535,11 +539,9 @@ function patientVisitForm(patient, record, saved, date = "", options = {}) {
       purposes = visitPurposePicker(container, record);
       if (!record) {
         const kind = container.querySelector('[name="kind"]');
-        const readers = new Map();
         for (const {visitWork: work} of visitWorkModules()) {
-          if (work.create) readers.set(work, work.create(container, () => visitWork(kind.value) === work));
+          if (work.create) taskReaders.set(work, work.create(container, (value = kind.value) => visitWork(value) === work));
         }
-        taskValues = () => readers.get(visitWork(kind.value))?.();
       }
     },
     review: (values, current, form) => {
@@ -550,7 +552,7 @@ function patientVisitForm(patient, record, saved, date = "", options = {}) {
       }
       if (values.status !== "done") delete values.outcome;
       reviewed = {};
-      return reviewPatientVisit(patient, values, current, form, reviewed, current ? null : taskValues?.());
+      return reviewPatientVisit(patient, values, current, form, reviewed, current ? null : taskReaders.get(visitWork(values.kind))?.());
     },
     request: (current, values) => {
       const write = recordWrite("visit", current, values);
@@ -575,6 +577,7 @@ function patientVisitForm(patient, record, saved, date = "", options = {}) {
   status.closest(".hc-field").after(actual);
   // Check the proposed kind before applying even a status-only draft. Only sync() can unlock the times.
   form.draftAccept = values => {
+    for (const read of taskReaders.values()) if (read?.draftAccept && !read.draftAccept(values)) return false;
     const next = values.get(status) ?? status.value;
     if (record && next !== record.status && !canChange("core.visit", record.status, next)) return false;
     return next === "done" ? canChangeDoneVisit(values.get(type) ?? type.value) : !times.some(input => values.has(input));
@@ -744,7 +747,8 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
     if (showMarks) cells.push(needsMarks(visit) ? visitHistoryMarks(visit.marks) : "");
     const pair = expandRow(cells,
       () => {
-        const editor = el("div", null, "visit-edit", memoEditor(visit, null, changed), patientVisitForm(patient, visit, reload, "", {carryoverChanged}));
+        const saved = record => reload(record, visit.kind);
+        const editor = el("div", null, "visit-edit", memoEditor(visit, null, changed), patientVisitForm(patient, visit, saved, "", {carryoverChanged}));
         if (!hc.readOnly && hc.meta.visit_purposes) {
           const list = el("div", null, "visit-carryovers");
           const feedback = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
