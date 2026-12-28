@@ -1026,7 +1026,7 @@ def test_dry_run_prints_plan_and_writes_nothing(tmp_path, with_ocr):
     r = _run(env, None, "--mode", "hermes", "--dry-run", "--no-llm", *(["--with-yomitoku"] if with_ocr else []))
     assert r.returncode == 0, r.stdout
     assert "導入予定（--dry-run" in r.stdout
-    assert "1つの薬局専用" in r.stdout and "共有MCSアカウントを切り替えられません" in r.stdout
+    assert "1台のMacに登録できるのは1テナント" in r.stdout and "テナント種別は「薬局」のみ" in r.stdout and "共有MCSアカウントを切り替えられません" in r.stdout
     assert r.stdout.index("1/6 基本ソフト") < r.stdout.index("MCSログイン用 Google Chrome") < r.stdout.index("2/6 Hermes")
     assert r.stdout.index("6/6 復旧") < r.stdout.index("導入設定の記録") < r.stdout.index("setup postinstall")
     assert "外部通知と外部AIはそれぞれ任意" in r.stdout
@@ -1116,7 +1116,7 @@ def test_japanese_help_is_read_only(tmp_path):
     assert result.returncode == 0
     assert '使い方:' in result.stdout
     assert 'sh scripts/mcs install --mode standalone --preflight' in result.stdout
-    assert '事業所・職種・共有MCSアカウントを切り替えられません' in result.stdout
+    assert 'テナント種別・事業所・共有MCSアカウントを切り替えられません' in result.stdout
     assert '在宅管理台帳' in result.stdout and '閲覧専用' in result.stdout
     assert '非商用OCR' in result.stdout and 'attachment_ocr' in result.stdout
     assert result.stdout.index('setup browser') < result.stdout.index('setup accounts') < result.stdout.index('setup postinstall')

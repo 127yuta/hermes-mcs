@@ -3,8 +3,8 @@
 #   ./install.sh でも同じ手順で導入できます。
 #
 # 初めて薬局でまちそいを使うとき
-#   このMacは1つの薬局専用です。初期設定で薬局の共有MCSアカウントを登録します。
-#   登録後は事業所・職種・共有MCSアカウントを切り替えられません。
+#   このMacには1テナントを登録します。現在のテナント種別は「薬局」のみです。
+#   登録後はテナント種別・事業所・共有MCSアカウントを切り替えられません。
 #   sh scripts/mcs install --survey  導入前に使う機能を1問ずつ選ぶ
 #   質問票は導入や設定の保存を行いません。導入用のオプションとは別に使います。
 #   CodexやClaude Codeで質問を読むときは --survey --json を指定します。
@@ -86,8 +86,8 @@
 #                       AIサーバーなどのサービスは起動・停止しません。
 #
 # ソフトの準備後に行うこと（済んだ手順は省けます）
-#   mcs setup             薬局の基本設定を保存。外部通知と外部AIはそれぞれ任意です。
-#   mcs setup browser     専用Chromeで薬局の共有MCSアカウントを確認
+#   mcs setup             テナントの基本設定を保存。外部通知と外部AIはそれぞれ任意です。
+#   mcs setup browser     専用Chromeで事業所の共有MCSアカウントを確認
 #   mcs setup accounts    固定URLを使う場合に、管理者本人の端末とパスキーを登録
 #   mcs setup postinstall 初回の収集など、導入後の動作を確認
 # パスワード・トークンは画面に表示しません。
@@ -260,7 +260,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="485ca40b76e984da2e43a785efa880ac1657cb1d8400882d86acd7a8450b5ac1"
+INSTALL_RUNTIME_SHA256="d5ab862a5b717b3941dd73ae3340ca8a2c14c5ac3b1c35171824ec11dd4c9e63"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -949,7 +949,7 @@ else
 fi
 if [ "$MODE" = install ] && [ "$REPAIR_LLM" -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ -z "$ARG_HOME" ] \
         && { [ "$_choose_runtime" -eq 1 ] || { [ "$RUNTIME_EXPLICIT" -eq 0 ] && [ -n "$_bootstrap_runtime_token" ]; }; }; then
-    printf '%s\n' "薬局専用のまちそいを準備します。患者ごとの投稿や訪問予定を確認できます。" \
+    printf '%s\n' "まちそいを準備します。現在のテナント種別は「薬局」のみです。患者ごとの投稿や訪問予定を確認できます。" \
         "番号を入力して Enter で進みます。この質問では Enter だけで 1 を選べます。" \
         "" "MCSをどのように使いますか？" \
         "  1) MCS 単独で使う（推奨）" \
@@ -1450,7 +1450,9 @@ require_app_sqlite() {
 # When an approved Hermes migration would keep the old environment as a
 # backup, test the replacement interpreter. Stage 2 verifies the lock itself.
 replacing_hermes_venv() {
-    [ "$RUNTIME_MODE" = hermes ] && [ -n "$1" ] && [ ! -e "$1" ] && [ ! -L "$1" ] \
+    # A retained checkout keeps its usable 3.14 venv even with a backup path.
+    [ "$RUNTIME_MODE" = hermes ] && [ -z "${MCS_UPDATE_KEEP_HERMES_CHECKOUT:-}" ] \
+        && [ -n "$1" ] && [ ! -e "$1" ] && [ ! -L "$1" ] \
         && { [ -e "$VENV" ] || [ -L "$VENV" ]; }
 }
 
@@ -1786,8 +1788,8 @@ pf_net() {  # <label> <url> <needed: 1 = blocker when unreachable>
 # The preview and stage 1 use the same effective choices, including opt-outs.
 installation_scope() {
     if [ "$CONFIG_CONFIGURED" -eq 0 ]; then
-        pf_info "新規導入では初期設定でこのMacを1つの薬局専用に登録します。"
-        pf_info "登録後は事業所・職種・共有MCSアカウントを切り替えられません。"
+        pf_info "1台のMacに登録できるのは1テナントです。現在のテナント種別は「薬局」のみです。"
+        pf_info "登録後はテナント種別・事業所・共有MCSアカウントを切り替えられません。"
     fi
     if [ "$WITH_TAILSCALE" -eq 1 ]; then
         pf_info "Tailscaleは固定URL用です。新規導入では、このMacでも職員のログインと在宅管理台帳に固定URLが必要です。"
@@ -2121,7 +2123,7 @@ dry_run_plan() {
     if [ "$DEFER_SETUP" -eq 1 ]; then
         plan_line "初期設定" "質問票の設定手順を先に実行します。初期設定やMCSログインは自動で始まりません"
     fi
-    plan_line "薬局の基本設定" "専用Chromeで共有MCSアカウントを確認。外部通知と外部AIはそれぞれ任意です"
+    plan_line "テナントの基本設定" "専用Chromeで共有MCSアカウントを確認。外部通知と外部AIはそれぞれ任意です"
     if [ "$WITH_TAILSCALE" -eq 1 ]; then
         plan_line "職員の登録" "管理者本人が同意した後に、組織のTailscale内だけの固定URLと管理者のパスキーを設定します"
         plan_line "" "新規の専用HTTPSでは証明書台帳に端末名とtailnetのDNS名が公開されます。Tailscaleの導入を省く場合は --without-tailscale"
@@ -2224,7 +2226,7 @@ if [ "$REPAIR_LLM" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
     else printf '  定期収集などの常駐サービスの登録は省きます。\n'; fi
     if [ "$SKIP_RECOVERY" -eq 0 ]; then printf '  更新に失敗したときの復旧ツールも準備します。\n'; fi
     if [ "$CONFIG_CONFIGURED" -eq 0 ]; then
-        printf '  初期設定では薬局の共有MCSアカウントを使用します。登録後の切り替えはできません。\n'
+        printf '  初期設定では事業所の共有MCSアカウントを使用します。登録後の切り替えはできません。\n'
         if [ "$DEFER_SETUP" -eq 1 ]; then
             printf '  初期設定は後で行います。質問票の最後に表示された設定コマンドを手元に残してください。\n'
         fi

@@ -1484,7 +1484,7 @@ if { [ "$_runtime_switched" -eq 1 ] || [ "$_scope_debt" -eq 1 ]; } && [ "$_confi
 printf '\n切替後の設定では、保存済みの項目は引き継がれます。不足している接続情報だけを確認します。\n'
 else
 printf '\n初期設定で用意するもの\n'
-printf '  薬局の共有MCSアカウントのログインIDとパスワードを用意します。\n'
+printf '  事業所の共有MCSアカウントのログインIDとパスワードを用意します。\n'
 printf '  パスワードは初期設定の非表示の入力欄と、専用ChromeのMCSログイン画面で、本人が入力します。\n'
 printf '  投稿を取り込むには、専用 Chrome の起動・MCS へのログインが必要です。\n'
 if [ "$WITH_TAILSCALE" -eq 1 ]; then
@@ -1566,18 +1566,24 @@ fi
 # login and fights the MCS-managed server for the port, so it is called out
 # whenever a standalone machine still carries the file.
 if [ "$RUNTIME_MODE" = standalone ] && [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && [ -f "$HERMES_LLAMA_PLIST" ]; then
+    # Deferred setup and service exclusions are not all saved for a second run.
+    # Refer to the original command without echoing arguments supplied by the operator.
+    _install_again='install.sh を再実行してください。'
+    if [ "$DEFER_SETUP" -eq 1 ]; then
+        _install_again='今回の導入コマンドを同じ引数で再実行してください。--defer-setup や指定した除外オプションも残してください。'
+    fi
     if loaded ai.hermes.llamacpp 2>/dev/null; then
         printf '    - ポート8080のAIは現在もHermes管理のサーバー（ai.hermes.llamacpp）が応答しています。このまま利用できます。\n'
-        printf '      完全に独立させる場合は、Hermes側のサーバーを止めて登録を外し、install.sh を再実行してください。\n'
+        printf '      完全に独立させる場合は、Hermes側のサーバーを止めて登録を外し、%s\n' "$_install_again"
         printf '      保存済みのモデルは固定版と一致すれば自動で移動し、再取得は不要です。\n'
         printf '        launchctl bootout gui/%s/ai.hermes.llamacpp\n' "$(id -u)"
-        printf '        rm %s\n' "$(shell_quote "$HERMES_LLAMA_PLIST")"
-        printf '        sh %s install\n' "$(shell_quote "$REPO/scripts/mcs")"
     else
         printf '    - Hermes管理のAIサーバーの登録が残っています。ログインのたびに読み込まれ、MCS管理のサーバーと競合します。\n'
-        printf '      Hermes側を使い続ける場合はそのまま起動してください。使わない場合は登録を削除し、install.sh を再実行してください。\n'
+        printf '      Hermes側を使い続ける場合はそのまま起動してください。使わない場合は登録を削除し、%s\n' "$_install_again"
         printf '      保存済みのモデルは固定版と一致すれば自動で移動し、再取得は不要です。\n'
-        printf '        rm %s\n' "$(shell_quote "$HERMES_LLAMA_PLIST")"
+    fi
+    printf '        rm %s\n' "$(shell_quote "$HERMES_LLAMA_PLIST")"
+    if [ "$DEFER_SETUP" -eq 0 ]; then
         printf '        sh %s install\n' "$(shell_quote "$REPO/scripts/mcs")"
     fi
 fi
@@ -1613,9 +1619,9 @@ if [ "$_setup_pending" -eq 1 ] && [ "$_init_completed" -eq 0 ]; then
 fi
 case "$_account_state" in
     unbound)
-        printf '    薬局の共有MCSアカウントをまだ登録していない場合は、専用Chromeでログインします。\n       %s setup browser\n' "$MCSQ" ;;
+        printf '    事業所の共有MCSアカウントをまだ登録していない場合は、専用Chromeでログインします。\n       %s setup browser\n' "$MCSQ" ;;
     bound|bound_duplicate|legacy_alias)
-        printf '    薬局の共有MCSアカウントは登録済みです。\n' ;;
+        printf '    事業所の共有MCSアカウントは登録済みです。\n' ;;
     alias_conflict)
         printf '    共有MCSアカウントの登録情報が一致しません。先に設定を点検してください。\n       %s setup check\n' "$MCSQ" ;;
     *)

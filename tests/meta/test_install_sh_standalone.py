@@ -13,7 +13,7 @@ def _hide_tools(stub, env, *names):
     system = stub / 'system-bin'
     system.mkdir(exist_ok=True)
     for name in ('sh', 'dirname', 'stat', 'readlink', 'mktemp', 'cp', 'chmod',
-                 'rm', 'awk', 'shasum', 'sha256sum', 'tr', 'sed', 'grep', 'cat',
+                 'rm', 'awk', 'shasum', 'sha256sum', 'tr', 'sed', 'grep', 'cat', 'head',
                  'cmp', 'mkdir', 'basename', 'lockf', 'flock', 'wc', 'mv', 'touch'):
         executable = shutil.which(name)
         if executable:
@@ -334,7 +334,7 @@ def test_standalone_preflight_and_plan_skip_hermes(tmp_path):
     r = _run(env, None, "--preflight", "--mode", "standalone")
     assert r.returncode == 0, r.stdout
     assert "接続方法: standalone" in r.stdout
-    assert "1つの薬局専用" in r.stdout and "職員のログインと在宅管理台帳に固定URLが必要" in r.stdout
+    assert "1台のMacに登録できるのは1テナント" in r.stdout and "テナント種別は「薬局」のみ" in r.stdout and "職員のログインと在宅管理台帳に固定URLが必要" in r.stdout
     assert "Hermes 用 Python" not in r.stdout and "Hermes コマンド" not in r.stdout
     r = _run(env, None, "--dry-run", "--no-llm", "--mode", "standalone")
     assert r.returncode == 0, r.stdout
@@ -499,6 +499,19 @@ def test_mode_selection_refuses_a_symlinked_config(tmp_path):
     assert json.loads(elsewhere.read_text()) == {"runtime_mode": "hermes"}
 
 
+@pytest.mark.parametrize('mode', ['--preflight', '--dry-run', None])
+def test_bare_array_is_not_a_valid_saved_empty_selection(tmp_path, mode):
+    home, _, stub, env = _world(tmp_path, configured=True)
+    legacy = home / '.mcs/data/install_options.json'
+    legacy.write_text('[]')
+    before = (home / '.mcs/config.json').read_bytes()
+    flags = [mode] if mode else []
+    result = _run(env, None, '--no-recovery', '--without-tailscale', '--without-yomitoku', *flags)
+    assert result.returncode == 1 and '以前の追加ソフトの導入設定を確認できません' in result.stderr
+    assert legacy.read_text() == '[]' and (home / '.mcs/config.json').read_bytes() == before
+    assert not any(call.startswith(('brew install', 'uv ', 'git clone')) for call in _calls(stub))
+
+
 @pytest.mark.parametrize('prior', ['absent', 'empty', 'legacy', 'standalone', 'saved_empty'])
 def test_default_selection_preserves_existing_runtime_authority(tmp_path, prior):
     home, _, _, env = _world(tmp_path)
@@ -510,7 +523,7 @@ def test_default_selection_preserves_existing_runtime_authority(tmp_path, prior)
         (root / 'config.json').write_text(json.dumps(config))
         if prior == 'saved_empty':
             (root / 'data').mkdir()
-            (root / 'data/install_options.json').write_text('[]')
+            (root / 'data/install_options.json').write_text('{"install_args":[]}')
     result = _run(env, None, '--preflight', '--no-recovery')
     expected = 'hermes' if prior in ('legacy', 'saved_empty') else 'standalone'
     assert f'接続方法: {expected}' in result.stdout, result.stdout + result.stderr

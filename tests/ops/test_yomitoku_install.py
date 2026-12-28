@@ -273,20 +273,29 @@ def test_reinstall_keeps_recorded_yomitoku_selection(monkeypatch):
 
 
 def test_manual_installer_reads_saved_added_software_selection(tmp_path):
-    import sys
-
-    config, legacy = tmp_path / 'config.json', tmp_path / 'data/install_options.json'
+    config = tmp_path / 'config.json'
     shell = (REPO / 'install.sh').read_text()
-    code = shell.split("<<'PYADDED'\n", 1)[1].split('\nPYADDED', 1)[0]
-    for saved, printed in ((['--with-yomitoku'], '1 0'), (['--with-tailscale'], '0 1'),
-                           (['--with-tailscale', '--with-yomitoku'], '1 1'), ([], '0 0')):
+    # Exercise the actual shell choices, including independent opt-outs, without
+    # starting any installation stage or depending on its local variable names.
+    start = shell.index('saved_additions() {')
+    stop = shell.index('\nfi\n', shell.index('\nPYADDED\n', start)) + 4
+    script = """
+set -eu
+REPO=$1 MODE_PY=$2 MCS_ROOT=$3 MCS_DATA=$3/data REPAIR_LLM=0
+WITH_YOMITOKU=0 WITH_TAILSCALE=0 WITHOUT_YOMITOKU=$4 WITHOUT_TAILSCALE=$5
+die() { exit 1; }
+""" + shell[start:stop] + 'echo "$WITH_YOMITOKU $WITH_TAILSCALE"'
+    both = ['--with-tailscale', '--with-yomitoku']
+    for saved, omit_ocr, omit_url, expected in (
+        (['--with-yomitoku'], '0', '0', '1 0'), (['--with-tailscale'], '0', '0', '0 1'),
+        (both, '0', '0', '1 1'), ([], '0', '0', '0 0'),
+        (both, '1', '0', '0 1'), (both, '0', '1', '1 0'), (both, '1', '1', '0 0'),
+    ):
         config.write_text(json.dumps({'install_args': saved}))
         config.chmod(0o600)
-        result = subprocess.run([sys.executable, '-I', '-', str(REPO / 'mcs'), str(config), str(legacy)],
-                                input=code, text=True, capture_output=True, check=True)
-        assert result.stdout.strip() == printed
-    assert 'if [ "$_ocr_previous" = 1 ] && [ "$WITH_YOMITOKU" -eq 0 ] && [ "$WITHOUT_YOMITOKU" -eq 0 ]; then' in shell
-    assert 'if [ "$_tailscale_previous" = 1 ] && [ "$WITH_TAILSCALE" -eq 0 ] && [ "$WITHOUT_TAILSCALE" -eq 0 ]; then' in shell
+        result = subprocess.run(['sh', '-c', script, 'selection', str(REPO), sys.executable, str(tmp_path),
+                                 omit_ocr, omit_url], text=True, capture_output=True, check=True)
+        assert result.stdout.strip() == expected
 
 
 def test_model_fetch_uses_exact_revision_and_rechecks_weight(monkeypatch, tmp_path):

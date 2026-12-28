@@ -104,7 +104,7 @@ def test_first_mac_explains_the_tailnet_choice_before_installing(tmp_path, insta
     assert "固定URLを使う（推奨）" in output
     assert output.index("職員のログインと在宅管理台帳には固定URLが必要") < output.index(question)
     assert output.index("このMacで閲覧専用の画面を開く") < output.index("固定URLの選択")
-    assert output.index("事業所・職種・共有MCSアカウントを切り替えられません") < output.index("この内容で導入する")
+    assert output.index("テナント種別・事業所・共有MCSアカウントを切り替えられません") < output.index("この内容で導入する")
     assert "AIの常駐設定は省きます" in output and "常駐サービスの登録は省きます" in output
     assert "【3/6】Hermes用プラグイン（単独接続では不要）" in output
     assert "必要な項目だけ設定する" in output and "必要な機能を選ぶ（複数選択可）" in output
@@ -1018,7 +1018,7 @@ def test_interactive_resume_can_choose_mode_after_noninteractive_failure(tmp_pat
     assert not hermes_home.joinpath('plugins/mcs-discord-commands').exists()
 
 
-@pytest.mark.parametrize('outcome', ['save', 'cancel', 'race'])
+@pytest.mark.parametrize('outcome', ['save', 'cancel', 'preview_race', 'race'])
 def test_interactive_bootstrap_runtime_choice_uses_checked_snapshot(tmp_path, outcome):
     import errno
     import pty
@@ -1056,29 +1056,39 @@ def test_interactive_bootstrap_runtime_choice_uses_checked_snapshot(tmp_path, ou
     os.close(slave)
     output = b''
     deadline = time.monotonic() + 60
-    def answer_when(prompt, answer):
+
+    def wait_for(prompt=None):
         nonlocal output
-        while prompt not in output:
+        while prompt is None or prompt not in output:
             remaining = deadline - time.monotonic()
             assert remaining > 0 and select.select([master], [], [], remaining)[0], output
-            output += os.read(master, 4096)
+            try:
+                chunk = os.read(master, 4096)
+            except OSError as exc:
+                if exc.errno != errno.EIO:
+                    raise
+                break
+            if not chunk:
+                break
+            output += chunk
             assert len(output) < 100000
-        os.write(master, answer)
+        if prompt is not None:
+            assert prompt in output, output
+
     try:
-        answer_when('選択 [1・推奨 / 2 / 0'.encode(), b'1\n')
-        if outcome == 'race':
-            config.write_text(json.dumps({**common, 'synthetic_unknown': {'keep': False}}))
-        answer_when('この内容で導入する（推奨）'.encode(), b'2\n' if outcome == 'cancel' else b'1\n')
-        while process.poll() is None:
-            remaining = deadline - time.monotonic()
-            assert remaining > 0
-            if select.select([master], [], [], remaining)[0]:
-                try:
-                    output += os.read(master, 4096)
-                except OSError as exc:
-                    if exc.errno != errno.EIO:
-                        raise
-                    break
+        # Edit while the installer is blocked on a prompt, never concurrently
+        # with its reads. Both the preview and the locked apply must refuse.
+        winner = {**common, 'synthetic_unknown': {'keep': False}}
+        wait_for('選択 [1・推奨 / 2 / 0'.encode())
+        if outcome == 'preview_race':
+            config.write_text(json.dumps(winner))
+        os.write(master, b'1\n')
+        if outcome != 'preview_race':
+            wait_for('この内容で導入する（推奨）'.encode())
+            if outcome == 'race':
+                config.write_text(json.dumps(winner))
+            os.write(master, b'2\n' if outcome == 'cancel' else b'1\n')
+        wait_for()  # Drain the refusal reason even after the child exits.
         status = process.wait(timeout=max(0.1, deadline - time.monotonic()))
         assert (status == 0) is (outcome == 'save'), output
     finally:
@@ -1094,5 +1104,10 @@ def test_interactive_bootstrap_runtime_choice_uses_checked_snapshot(tmp_path, ou
     elif outcome == 'cancel':
         assert config.read_bytes() == before
     else:
-        assert json.loads(config.read_text()) == {**common, 'synthetic_unknown': {'keep': False}}
+        assert json.loads(config.read_text()) == winner
+        if outcome == 'preview_race':
+            assert '以前の追加ソフトの導入設定を確認できません'.encode() in output
+            assert 'この内容で導入する'.encode() not in output
+        else:
+            assert '初回設定が変更されたため停止しました'.encode() in output
     assert not any('mcs_setup.py services' in call for call in _calls(stub))
