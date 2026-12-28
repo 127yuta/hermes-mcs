@@ -187,13 +187,15 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                             return cloud(prompt, **kwargs)
                         except runtime.LLMNotSent as error:
                             stage = getattr(error, "stage", None)
-                            unsent = (stage in UNSENT_HOLD_STAGES
-                                      or getattr(error, "unsent", False) is True)
-                            presend_refusal = (
-                                unsent or (
-                                    getattr(error, "prior_send", False) is not True
-                                    and (stage in semantic_transport._PRESEND_REFUSAL_STAGES
-                                         or (isinstance(stage, str) and stage.startswith("llm_admission:")))))
+                            prior_send = getattr(error, "prior_send", False) is True
+                            unsent = not prior_send and (stage in UNSENT_HOLD_STAGES
+                                                        or getattr(error, "unsent", False) is True)
+                            # The transport preserves paid answers on a hand-over.
+                            # Only its explicit unsent mark can release this slot.
+                            presend_refusal = unsent or (
+                                not prior_send and stage != "cloud_superseded_local"
+                                and (stage in semantic_transport._PRESEND_REFUSAL_STAGES
+                                     or (isinstance(stage, str) and stage.startswith("llm_admission:"))))
                             stopped = getattr(error, "send_stopped", False) is True
                             send_stop = getattr(error, "send_stop", None)
                             if send_stop == cloud_send_admission.PROVIDER_FAILOVER:
