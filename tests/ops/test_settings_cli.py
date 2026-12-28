@@ -61,6 +61,83 @@ def test_target_change_increments_route_epoch_atomically(conf):
     assert saved["notify"]["route_epoch"] == 5
 
 
+@pytest.mark.parametrize("key", ["notify_target", "notify_system_target"])
+def test_set_target_plan_matches_receipt_save_and_restart(conf, monkeypatch, capsys, key):
+    from ledger import Ledger
+    import mcs_requests
+    import settings_ops
+
+    (conf.parent / "data").mkdir(exist_ok=True)
+    Ledger(str(conf.parent / "data" / "ledger.db")).close()
+    monkeypatch.setattr(settings_cli, "record_settings_approval", mcs_requests.apply_local_operation)
+    restarted = []
+    monkeypatch.setattr(settings_cli, "restart_connections", restarted.append)
+    before = conf.read_bytes()
+    args = _args(set=[f'{key}="slack:C22222222"'])
+    assert settings_cli.plan(args) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["changes"] == {key: "slack:C22222222", "notify.route_epoch": 5}
+    assert plan["effects"] == ["config", "notification_worker", "route_epoch"]
+    assert conf.read_bytes() == before and not restarted
+
+    args.command_id = "11111111-1111-4111-8111-111111111111"
+    args.expected_config_hash = plan["expected_config_hash"]
+    assert settings_cli.apply_settings(args) == 0
+    saved = json.loads(conf.read_text())
+    receipt = settings_ops.stored_receipt(args.command_id)
+    assert receipt["actor"] == args.actor and receipt["reason"] == args.reason
+    assert receipt["settings_apply"]["changes"] == plan["changes"]
+    assert saved[key] == "slack:C22222222"
+    assert saved["notify"]["route_epoch"] == 5
+    assert restarted == [saved]
+
+
+def test_set_targets_share_one_automatic_epoch_with_other_route_changes(conf):
+    args = _args(notify_card="off", notify_text="off",
+                 set=['notify_target="local"', 'notify_system_target="off"', "notify.route_epoch=99"])
+    assert settings_cli.apply_settings(args) == 0
+    saved = json.loads(conf.read_text())
+    assert saved["notify_target"] == "local" and saved["notify_system_target"] == "off"
+    assert saved["notify"]["interactive"] == "off"
+    assert saved["notify"]["route_epoch"] == 5
+
+
+def test_set_removing_system_target_advances_the_default_epoch(conf):
+    cfg = json.loads(conf.read_text())
+    cfg["notify_system_target"] = "off"
+    del cfg["notify"]["route_epoch"]
+    conf.write_text(json.dumps(cfg))
+    assert settings_cli.apply_settings(_args(set=["notify_system_target=null"])) == 0
+    saved = json.loads(conf.read_text())
+    assert "notify_system_target" not in saved
+    assert saved["notify"]["route_epoch"] == 2
+
+
+@pytest.mark.parametrize("epoch", [0, True, "invalid", 10**9])
+def test_set_target_rejects_invalid_or_exhausted_epoch_before_approval(conf, monkeypatch, capsys, epoch):
+    cfg = json.loads(conf.read_text())
+    cfg["notify"]["route_epoch"] = epoch
+    conf.write_text(json.dumps(cfg))
+    monkeypatch.setattr(settings_cli, "record_settings_approval", lambda req: pytest.fail("unexpected approval"))
+    args = _args(set=['notify_target="off"'])
+    assert settings_cli.plan(args) == 2
+    assert "notify.route_epoch" in json.loads(capsys.readouterr().out)["error"]
+    assert settings_cli.apply_settings(args) == 2
+    assert json.loads(conf.read_text()) == cfg
+
+
+def test_restoring_targets_keeps_only_unrelated_changes(conf, monkeypatch):
+    args = _args(notify_text="off", set=['notify_target="slack:C11111111"', 'notify_system_target="off"',
+                                        "notify_system_target=null", "notify_max_age_h=24"])
+    cfg = json.loads(conf.read_text())
+    assert settings_cli.collect_changes(args, cfg) == ({"notify_max_age_h": 24}, ["config"])
+    restarted = []
+    monkeypatch.setattr(settings_cli, "restart_connections", restarted.append)
+    assert settings_cli.apply_settings(args) == 0
+    assert json.loads(conf.read_text()) == {**cfg, "notify_max_age_h": 24}
+    assert not restarted
+
+
 def test_notify_off_is_saved_instead_of_removing_required_target(conf):
     args = _args(notify_text="off", notify_system="off")
     assert settings_cli.apply_settings(args) == 0
@@ -600,6 +677,7 @@ def test_plan_does_not_offer_apply_for_a_runtime_mode_switch(conf, capsys):
     {"card_thread": "off"},
     {"semantic_mode": "auto"},
     {"set": ["notify.interactive=\"slack\""]},
+    {"set": ['notify_target="slack:C11111111"', "notify_system_target=null"]},
 ])
 def test_options_equal_to_the_current_value_are_not_changes(conf, monkeypatch, capsys, values):
     called = []

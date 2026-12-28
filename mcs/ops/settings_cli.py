@@ -10,7 +10,7 @@ import config_edit
 import install_options_contract
 import mcs_util
 from cli_args import JapaneseArgumentParser, print_guidance as _tell, terminal_value
-from mcs_config import remote_access, remote_access_stopped, validate_config
+from mcs_config import remote_access, remote_access_stopped, validate_config, validate_notify
 
 CARD_CHOICES = ("off", "slack", "discord", "lineworks")
 _BRIEF = "periodic_summary.morning_brief"
@@ -499,20 +499,10 @@ def _validate(changes):
 def collect_changes(args, cfg):
     changes = {}
     effects = []
-    if args.notify_card is not None \
-            and args.notify_card != (cfg.get("notify") or {}).get("interactive", NOTIFY_ABSENT["interactive"]):
+    current_card = _current(cfg, "notify.interactive", NOTIFY_ABSENT["interactive"])
+    if args.notify_card is not None and args.notify_card != current_card:
         changes["notify.interactive"] = args.notify_card
         effects.extend(["route_epoch", "notification_worker"])
-    if args.notify_text is not None:
-        new = _target(args.notify_text)
-        if new != cfg.get("notify_target"):
-            changes["notify_target"] = new
-            effects.extend(["route_epoch", "notification_worker"])
-    if args.notify_system is not None:
-        new = _target(args.notify_system)
-        if new != cfg.get("notify_system_target"):
-            changes["notify_system_target"] = new
-            effects.extend(["route_epoch", "notification_worker"])
     if args.preview_privacy is not None \
             and _put(changes, cfg, "notify.preview_privacy", args.preview_privacy,
                     NOTIFY_ABSENT["preview_privacy"]):
@@ -554,6 +544,8 @@ def collect_changes(args, cfg):
                          "先に導入環境を切り替えてから設定してください")
     for transport in ("slack", "discord", "lineworks"):
         _scope_changes(cfg, changes, effects, transport, args)
+    target_options = {"notify_target": args.notify_text, "notify_system_target": args.notify_system}
+    set_targets = {}
     for position, item in enumerate(args.set or [], start=1):
         key, sep, raw = item.partition("=")
         if not sep or not key:
@@ -562,14 +554,24 @@ def collect_changes(args, cfg):
             raise ValueError("--set は SECTION.KEY までです。通知接続範囲は --slack-channel などの専用オプションを使ってください")
         value = _json_value(raw, position)
         _validate({key: value})
+        if key in target_options:
+            set_targets[key] = value
+            continue
         if not _put(changes, cfg, key, value):
             continue
         effects.append("config")
-        if key == "notify.interactive" \
-                and value != (cfg.get("notify") or {}).get("interactive", NOTIFY_ABSENT["interactive"]):
+        if key == "notify.interactive" and value != current_card:
             effects.extend(["route_epoch", "notification_worker", "notification_cards"])
         elif key.startswith("notify.") or key == "notify":
             effects.extend(["notification_worker", "notification_cards"])
+    # Compare only the final destination. The last --set can also restore the saved value.
+    for key, raw in target_options.items():
+        option = _target(raw) if raw is not None else _MISSING
+        value = set_targets.get(key, option)
+        if value is not _MISSING and _put(changes, cfg, key, value):
+            effects.extend(["route_epoch", "notification_worker"])
+            if key in set_targets:
+                effects.append("config")
     # A member-only edit must not silently opt into suppressing the digest.
     # A whole-section replacement or explicit reset owns its own defaults.
     if (_BRIEF in changes and changes[_BRIEF] in (True, None) and _current(cfg, _BRIEF) is False
@@ -577,8 +579,15 @@ def collect_changes(args, cfg):
             and not any(item.startswith(_SUPPRESS + "=") for item in args.set or [])):
         changes.setdefault(_SUPPRESS, False)
     if "route_epoch" in effects:
-        epoch = ((cfg.get("notify") or {}).get("route_epoch") or 1) + 1
-        changes["notify.route_epoch"] = epoch
+        notify = cfg.get("notify", {})
+        if not isinstance(notify, dict):
+            raise ValueError("config_section_invalid")
+        epoch = notify.get("route_epoch", 1)
+        # Never turn an invalid saved generation into a valid one by incrementing it.
+        errors = validate_notify({"route_epoch": epoch}) or validate_notify({"route_epoch": epoch + 1})
+        if errors:
+            raise ValueError(errors[0])
+        changes["notify.route_epoch"] = epoch + 1
     _validate(changes)
     return changes, sorted(set(effects))
 

@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "通知先を --set で変えたときも通知経路の世代を更新",
+  "summary": "mcs settings の --set で患者通知や運用通知の送信先を変更すると、専用オプションと同じく notify.route_epoch が1増えます。両方の送信先を一度に変更しても増えるのは1回です。",
+  "upgrade": "追加操作は不要です。アップデートだけで通知先や世代が変わることはありません。",
+  "details": [
+    "同じ項目に複数の通知先を指定した場合は、最後の --set の値が保存済みの値と同じなら世代を増やしません。",
+    "保存済みの世代が不正な場合や上限に達している場合は、plan と apply のどちらでも通知先の変更を止めます。"
+  ],
+  "refs": ["mcs/ops/settings_cli.py", "tests/ops/test_settings_cli.py"]
+}
