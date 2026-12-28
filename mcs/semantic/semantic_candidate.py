@@ -340,9 +340,9 @@ def _fingerprint(cfg: dict, omitted_extract: tuple, *, include_wiring: bool = Tr
     # The resolved Jev model, so an approval never carries over to another model:
     # no pin, the default and a retired pin all name the code default.
     defaults.update({key: value for key, value in sem.items() if key != 'model'})
-    # Bind the selection rule, never an installation's credentials. An explicit
-    # mode can select Jev even when the judge is omitted. Pinning local, pinning
-    # Jev and allowing automatic selection must not share a promotion.
+    # Bind the selection rule, never an installation's credentials. Automatic
+    # selection uses local without a Jev key and Jev with one. An explicit mode
+    # alone selects Jev. Neither fixed judge shares an automatic approval.
     defaults['judge'] = tuple(semantic_policy.default_judge(sem, key_present=present)
                               for present in (False, True))
     defaults['model'] = semantic_jev.resolve_model(sem.get('model')) or semantic_jev.default_model()
@@ -561,6 +561,21 @@ def approval_matches(cfg: dict, report: dict, identity) -> bool:
         return strict_json(raw) == binding
     except (OSError, ValueError, TypeError):
         return False
+
+
+def approved_fingerprints(cfg: dict, report: dict, gate, identity) -> tuple[str, str] | None:
+    """Verify an existing canonical approval without changing the runnable policy."""
+    block = cfg['semantic']
+    problem = promotion_problem(cfg, report)
+    if problem == 'candidate_mismatch' and block.get('mode') == 'off' and 'judge' not in block:
+        # Pausing can replace either an explicit mode (Jev) or an omitted mode
+        # (automatic). Check the latter only for this paused receipt. Promotion
+        # and every active mode still require the exact configured rule.
+        cfg = {**cfg, 'semantic': {k: v for k, v in block.items() if k != 'mode'}}
+        problem = promotion_problem(cfg, report)
+    if problem or gate != token(cfg, report) or not approval_matches(cfg, report, identity):
+        return None
+    return report['candidate_fingerprint'], runtime_meaning_fingerprint(cfg)
 
 
 def strict_json(raw):

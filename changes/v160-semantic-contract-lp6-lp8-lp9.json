@@ -1,7 +1,7 @@
 {
   "category": "changed",
   "title": "意味解析の承認と保存済みの結果を判定先に合わせて照合",
-  "summary": "意味解析の動作モードと判定先をどちらも指定していない場合は、Jev キーがなければローカル、あれば Jev で判定します。この自動選択と、ローカルまたは Jev に固定した設定の間で、評価の承認を使い回さないようにしました。判定条件が同じ場合は、処理経路だけを変えても保存済みの結果を再利用できます。",
+  "summary": "意味解析の動作モードと判定先をどちらも指定していない場合は、Jev キーがなければローカル、あれば Jev で判定します。この自動選択と、ローカルまたは Jev に固定した設定の間で、評価の承認を使い回さないようにしました。自動選択のままキーを登録すると、次の処理から判定先が Jev に変わります。",
   "upgrade": "判定条件の版（MEANING_CONTRACT_VERSION）は v1.5.2 の4から6に変わります。開発版の5も含め、fact_source=canonical の環境では、現行の候補を再評価し、承認を更新するまで意味解析が停止します。shadow では以前の結果や品質確認の合格記録を現行のものとして再利用しません。legacy では追加操作は不要です。",
   "details": [
     "semantic_candidate に evaluation_fingerprint（評価・昇格承認用、candidate_fingerprint の互換実体）と runtime_meaning_fingerprint（実行時再利用用）を分離し、再利用件数（reused_count）と再評価必要件数（reeval_required_count）を分離記録できるようにした（#899）。",
