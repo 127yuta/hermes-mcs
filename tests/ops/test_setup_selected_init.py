@@ -386,6 +386,51 @@ def test_key_stop_never_offers_to_resume_without_the_original_grants(monkeypatch
     assert "全患者" in report and "再開しないでください" in report
 
 
+@pytest.mark.parametrize("runtime, explicit_users", [("standalone", True), ("hermes", True), ("hermes", False)])
+def test_key_stop_preserves_grants_narrowed_in_the_wizard(
+        monkeypatch, tmp_path, capsys, runtime, explicit_users):
+    cfg = {**_connected(), "runtime_mode": runtime}
+    users = ["U000000001", "U000000002"]
+    cfg["notify"]["slack"]["allowed_user_ids"] = users
+    path = _select(monkeypatch, tmp_path, cfg, "notifications", "keys")
+    monkeypatch.setattr(mcs_util, "hermes_exe", lambda cfg: "synthetic-hermes")
+    monkeypatch.setattr(mcs_setup.runtime_inspection, "executable_available", lambda exe: True)
+    monkeypatch.setattr(slack_channel_setup, "run_setup", lambda home, draft, args: draft)
+    for name in ("stage_config", "applied"):
+        monkeypatch.setattr(slack_channel_setup, name, Mock())
+    monkeypatch.setattr(api_key_setup, "run", Mock(return_value=130))
+    answers = {"notify.slack.project_ids": "1", "notify.slack.allowed_user_ids": users[0]}
+
+    def answer(prompt):
+        if "setup.save" in prompt:
+            return "はい"
+        key = prompt.split("設定項目: ", 1)[1].split()[0].rstrip(":")
+        return answers.pop(key, "")
+
+    monkeypatch.setattr("builtins.input", answer)
+    resume = ["init", "--sections", "notifications,keys"]
+    flags = ["--plugin-project-ids", "1,2"]
+    if explicit_users:
+        flags += ["--plugin-user-ids", ",".join(users)]
+    assert mcs_setup.main(resume + flags) == 130
+    report = capsys.readouterr().out.partition("設定ファイルを保存しました")[2]
+    assert all(value not in report for value in (*users, "1,2"))
+    saved = json.loads(path.read_text())["notify"]["slack"]
+    assert saved["allowed_user_ids"] == users[:1]
+    if runtime == "hermes":
+        assert answers == {"notify.slack.project_ids": "1"}
+        assert "--plugin-project-ids（元と同じ値を指定）" in report
+        assert "--plugin-user-ids（保存時に確認したSlackの操作担当者だけを指定" in report
+        assert "mcs setup init --sections" not in report
+        return
+    assert not answers and saved["project_ids"] == [1] and saved["project_ids_auto"] is False
+    assert "権限オプションを付けずに" in report and "--plugin-" not in report
+    assert "mcs setup init --sections notifications,keys" in report
+    # Reopen the real questions with the suggested command and keep every current value.
+    assert mcs_setup.main(resume) == 130
+    assert json.loads(path.read_text())["notify"]["slack"] == saved
+
+
 @pytest.mark.parametrize("channels", ["regular", "summary", "both"])
 def test_key_stop_distinguishes_prepared_slack_channels_from_later_steps(
         monkeypatch, tmp_path, capsys, channels):

@@ -329,12 +329,8 @@ def cmd_init(args) -> int:
     if args.yes and cfg.get("drug_map") is None:
         print("初期設定: 医薬品辞書は未設定のため薬剤名の照合は行いません。使う場合は、本人のターミナルで"
               " ~/.local/bin/mcs setup を実行し、医薬品辞書の質問に答えてください")
-    # Slack setup can fill in the profile and users. Remember only the names
-    # of the options the operator supplied, never their values.
-    plugin_options = ()
-    if selection is not None and connect:
-        plugin_options = tuple("--" + name.replace("_", "-") for name, value in vars(args).items()
-                               if name.startswith("plugin_") and value is not None)
+    # Capture the request before Slack fills in the profile and users.
+    plugin_options = _resume_plugin_options(args, cfg, before) if selection is not None and connect else {}
     if connect and not args.yes:
         interactive = (cfg.get("notify") or {}).get("interactive")
         if not mcs_runtime.standalone(cfg) and interactive in ("slack", "discord"):
@@ -465,8 +461,7 @@ def cmd_init(args) -> int:
     api_key_result = _finish_api_keys(args, selection, cfg, key_review)
     if selection is not None and api_key_result:
         slack_prepared = summary_first or (connect and slack_channel_setup.needs_provisioning(pre_channel_cfg))
-        _report_key_stop(selection, plugin_options, slack_prepared=slack_prepared,
-                         summary_pending=connect and slack_summary_channel.requested(cfg))
+        _report_key_stop(selection, plugin_options, cfg, slack_prepared=slack_prepared)
         return api_key_result
     if api_key_result == 130:
         return api_key_result
@@ -525,8 +520,25 @@ def _run_selected_api_keys(cfg, review) -> int:
     return api_key_setup.run(HOME, admission=current)
 
 
-def _report_key_stop(selection, plugin_options, *, slack_prepared, summary_pending):
+def _resume_plugin_options(args, cfg, before):
+    """Keep only Hermes option names. Standalone has already applied the flags before the wizard."""
+    if mcs_runtime.standalone(cfg):
+        return {}
+    options = {"--" + name.replace("_", "-"): "元と同じ値を指定" for name, value in vars(args).items()
+               if name.startswith("plugin_") and value is not None}
+    # Slack operators can be narrowed in the wizard even in Hermes mode.
+    # Without a flag, an older Hermes allowlist can take precedence on resume.
+    users = "notify.slack.allowed_user_ids"
+    if setup_wizard.get_key(cfg, "notify.interactive") == "slack" and (
+            "--plugin-user-ids" in options or setup_wizard.get_key(cfg, users) != setup_wizard.get_key(before, users)):
+        options["--plugin-user-ids"] = "保存時に確認したSlackの操作担当者だけを指定。元の許可範囲を超えないこと"
+    return options
+
+
+def _report_key_stop(selection, plugin_options, cfg, *, slack_prepared):
     """Explain which notification work can already be complete and how to retain the requested grants."""
+    import slack_summary_channel
+
     names = ",".join(name for name in setup_wizard.SECTIONS if name in selection.sections)
     print("設定は保存済みですが、初期設定は途中です。")
     if slack_prepared:
@@ -536,15 +548,18 @@ def _report_key_stop(selection, plugin_options, *, slack_prepared, summary_pendi
               "\n  APIキーの確認後に行う通知設定の反映には進んでいません。")
     elif "notifications" in selection.sections:
         print("  続く外部通知の接続設定には進んでいません。")
-    if summary_pending:
+    if "notifications" in selection.sections and slack_summary_channel.requested(cfg):
         print("  今回はまだ、まとめ配信用のSlackチャンネルの作成には進んでいません。")
+    if "notifications" in selection.sections and mcs_runtime.standalone(cfg):
+        print("  単独運用では、前回の権限オプションを付けずに再開してください。"
+              "\n  保存済みの操作権限と対象患者の範囲を確認し、変更がなければEnterで引き継ぎます。")
     if plugin_options:
         print("  権限の指定を省くと、以前の設定が残り、全患者が対象になる場合があります。"
               "\n  接続先、操作できる人や場所、対象患者の範囲が確認できるまで再開しないでください。"
               "\n  再開時は mcs setup init に次の指定をすべて付けてください。"
               f"\n    --sections {names}")
-        for option in plugin_options:
-            print(f"    {option}（元と同じ値を指定）")
+        for option, hint in plugin_options.items():
+            print(f"    {option}（{hint}）")
     else:
         print(f"  選んだ機能の初期設定を再開するには\n    ~/.local/bin/mcs setup init --sections {names}")
     print("  再開時に外部送信の条件をもう一度確認してください。"
