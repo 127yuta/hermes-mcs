@@ -703,12 +703,13 @@ def test_audio_manager_list_detail_scope_restored_and_offsite(tmp_path):
             _enable_setting(db, meeting_summary.SETTING, admin, True)
 
         # メモリ上の完了済みローカル要約ランを合成（Runs インスタンスと同じ形）
+        _, revision = inf_runs._material(db, reg.inferences[meeting_summary.CODE], p1, m1["meeting_id"], None)
         live_runs = SimpleNamespace(
             lock=None,
             jobs={
                 "tok-meeting-1": inf_runs.Run(
                     actor=admin, patient=p1, code=meeting_summary.CODE, target=m1["meeting_id"],
-                    revision="rev", request=1, started=time.monotonic(), state="done",
+                    revision=revision, request=1, started=time.monotonic(), state="done",
                     value={"fields": [{"field": "decided", "label": "決まったこと", "text": "退院日は5月12日に決定。", "refs": []}],
                            "issues": [], "incomplete": False},
                     expires=time.monotonic() + 300,

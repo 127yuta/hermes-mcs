@@ -14,6 +14,7 @@ import homecare_audio as audio
 import homecare_audio_consent as consent
 import homecare_audio_diarization_store as diarization
 import homecare_inference_contract as inference_contract
+import homecare_inference_runs as runs
 import homecare_links as links
 import homecare_settings as settings
 import homecare_transcript_curation as curation
@@ -174,6 +175,7 @@ def _collect_live_runs(inference_runs, *, caller_staff_id: int | None, signed_in
                 "request": job.request,
                 "completed": getattr(job, "completed", 0),
                 "total": getattr(job, "total", 0),
+                "revision": job.revision,
                 "value": job.value if owner_ok else None,
                 "owner_ok": owner_ok,
             }
@@ -236,14 +238,26 @@ def _load_inference_audit_index(db, target_ids: set[int]) -> dict[tuple[int, str
     return latest_req
 
 
+def _live_is_current(db, purpose, live: dict, *, patient_id: int, target_id: int, allowed) -> bool:
+    """完了した要約の資料が、作成したときから変わっていないか（Runs.result と同じ照合）。"""
+    try:
+        _, revision = runs._material(db, purpose, patient_id, target_id, allowed)
+    except ValueError:
+        return False
+    return revision == live["revision"]
+
+
 def _resolve_summary_meta(
+    db,
     *,
     patient_id: int,
     target_id: int | None,
     purpose_code: str | None,
+    purpose_obj,
     live_runs: dict,
     audit_index: dict,
     signed_in: bool,
+    allowed,
     stored: dict | None = None,
 ) -> dict:
     latest = live_runs.get((patient_id, target_id, purpose_code)) if purpose_code else None
@@ -281,6 +295,10 @@ def _resolve_summary_meta(
             "done": "ready",
         }
         status = state_map.get(live["state"], "failed")
+        if status == "ready" and not _live_is_current(
+            db, purpose_obj, live, patient_id=patient_id, target_id=target_id, allowed=allowed,
+        ):
+            status = "failed"
         preview = _summary_preview_from_value(live["value"]) if (signed_in and status == "ready") else ""
         return {
             "status": status,
@@ -479,6 +497,7 @@ def _build_item(
     audit_index: dict,
     signed_in: bool,
     is_restored: bool,
+    allowed,
     now: float,
 ) -> tuple[dict, dict[str, bool], tuple[str | None, object | None], dict]:
     audio_id = row["audio_id"]
@@ -532,12 +551,15 @@ def _build_item(
     purpose_code, purpose_obj = _discover_summary_purpose(db, registry, context_kind, target_id, row["patient_id"])
     stored_reader = getattr(purpose_obj, "stored", None)
     summary_meta = _resolve_summary_meta(
+        db,
         patient_id=row["patient_id"],
         target_id=target_id,
         purpose_code=purpose_code,
+        purpose_obj=purpose_obj,
         live_runs=live_runs,
         audit_index=audit_index,
         signed_in=signed_in,
+        allowed=allowed,
         stored=stored_reader(db, target_id, row["patient_id"]) if stored_reader and not is_restored else None,
     )
     if is_restored:
@@ -726,6 +748,7 @@ def list_recordings(
             audit_index=audit_index,
             signed_in=signed_in,
             is_restored=is_restored,
+            allowed=allowed,
             now=now_ts,
         )
         counts["total"] += 1
@@ -1226,6 +1249,7 @@ def get_recording_detail(
         audit_index=audit_index,
         signed_in=signed_in,
         is_restored=is_restored,
+        allowed=allowed,
         now=now_ts,
     )
     audio_state, has_gap, deleted_at, deleted_reason = _effective_audio_state(row, now_ts)

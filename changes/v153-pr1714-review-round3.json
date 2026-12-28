@@ -20,7 +20,8 @@
     "会議の記録を保存した後に画面が残っても、続けて保存できる。",
     "次回の質問は、記録するたびに一覧を読み直す。ほかの質問に入力中のメモは残す。",
     "会話から用途を選ぶとき、訂正で文字数が変わっても元の発言の話者を使う。2人の発言や、話者を確認していない部分に掛かるときは不明のままにする。",
-    "音声方式の比較測定は、計画で指定した構成だけを測る。その構成が無いときは、別の構成で代わりに測らず、測定できなかったと記録する。"
+    "音声方式の比較測定は、計画で指定した構成だけを測る。その構成が無いときは、別の構成で代わりに測らず、測定できなかったと記録する。",
+    "録音の一覧と詳細では、要約の作成後に文字起こし・訪問・処方などの元の情報が変わったとき、台帳に未保存の要約を表示しない。作成し直せる。"
   ],
   "refs": [
     "#1714",
@@ -35,6 +36,7 @@
     "mcs/views/local_chat/meetings.js",
     "mcs/views/local_chat/pharmacy_transcript_followup.js",
     "mcs/homecare/eval/homecare_audio_series_bench.py",
+    "mcs/homecare/core/homecare_audio_manager.py",
     "mcs/views/local_chat/pharmacy_record_checklist.js"
   ]
 }

@@ -603,7 +603,8 @@ def test_a_saved_summary_is_shown_to_other_staff_but_not_while_restored(meeting)
 
 
 def _live(m, state, **values):
-    job = runs.Run(actor=m.admin, patient=m.patient, code=summary.CODE, target=m.id, revision="rev", request=1,
+    _, revision = runs._material(m.db, m.reg.inferences[summary.CODE], m.patient, m.id, {101})
+    job = runs.Run(actor=m.admin, patient=m.patient, code=summary.CODE, target=m.id, revision=revision, request=1,
                    started=time.monotonic(), state=state, **values)
     return SimpleNamespace(lock=None, jobs={"token": job})
 
@@ -623,6 +624,23 @@ def test_a_failed_retry_is_told_together_with_the_earlier_summary(meeting, state
     shown = _detail(m, m.staff2, inference_runs=_live(m, state, expires=time.monotonic() + 300))
     assert (shown["status"], shown["retry_failed"], shown["progress"]) == ("ready", failed, None)
     assert shown["fields"] == VALUE["fields"]
+
+
+def test_a_finished_run_is_not_shown_after_its_material_changed(meeting):
+    m = meeting
+    live = _live(m, "done", value=VALUE, expires=time.monotonic() + 300)
+
+    def listed():
+        [item] = manager.list_recordings(m.db, registry=m.reg, allowed={101}, actor=m.admin,
+                                         actor_context=_session(m.admin), inference_runs=live)["items"]
+        return item["summary_status"], bool(item["summary_preview"])
+
+    assert (_detail(m, m.admin, inference_runs=live)["status"], listed()) == ("ready", ("ready", True))
+    with transaction(m.db):
+        m.db.execute("UPDATE visit_transcripts SET version=version+1 WHERE audio_id=?", (m.audio,))
+    shown = _detail(m, m.admin, inference_runs=live)
+    assert (shown["status"], shown["fields"], shown["preview"]) == ("failed", [], "")
+    assert listed() == ("failed", False)
 
 
 def test_the_author_does_not_get_a_finished_run_while_restored(meeting):
