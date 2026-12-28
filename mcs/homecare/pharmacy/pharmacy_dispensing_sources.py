@@ -250,9 +250,89 @@ def comparison_target(db, patient_id, dispensed_on, prescription_id, version):
 
 def prescription_lines(db, rx):
     """Bind an unmodified decoded line to its stored position, also when rechecking an existing link."""
-    positions = [row[0] for row in db.execute("SELECT position FROM pharmacy_prescription_lines WHERE prescription_id=? "
-                                              "ORDER BY position", (rx["prescription_id"],))]
-    return {pos: line_digest(line) for pos, line in zip(positions, rx["lines"], strict=True)}
+    key = rx["prescription_id"]
+    return _line_targets(db, {key: rx})[key]
+
+
+def _line_targets(db, records):
+    positions = {key: [] for key in records}
+    marks, args = in_values(tuple(records))
+    for key, position in db.execute(f"""SELECT prescription_id,position FROM pharmacy_prescription_lines
+            WHERE prescription_id IN ({marks}) ORDER BY prescription_id,position""", args):
+        positions[key].append(position)
+    return {key: {pos: line_digest(line) for pos, line in zip(positions[key], rx["lines"], strict=True)}
+            for key, rx in records.items()}
+
+
+def linked_editions(db, patient_id, *, source_ids=None, prescription_ids=None):
+    """Read the sealed references for one patient's documents or prescriptions, without changing history."""
+    if (source_ids is None) == (prescription_ids is None):
+        raise ValueError("linked_editions requires one selection")
+    field, ids = (("d.read_source_id", source_ids) if source_ids is not None
+                  else ("v.prescription_id", prescription_ids))
+    if not ids:
+        return {}
+    marks, args = in_values(ids)
+    rows = db.execute(f"""
+        SELECT DISTINCT d.patient_id,d.read_source_id,d.state,d.version,v.prescription_id,v.prescription_version,
+               v.content_digest,p.version AS current_version,
+               p.voided_at IS NULL AND p.issued_on<=d.dispensed_on AND v.prescription_version<=p.version AS eligible,
+               e.prescription_position,e.prescription_line_digest
+        FROM pharmacy_dispensing_sources d
+        JOIN pharmacy_read_sources r USING(read_source_id,patient_id)
+        JOIN pharmacy_dispensing_source_versions v USING(read_source_id,version,state)
+        JOIN pharmacy_prescriptions p ON p.prescription_id=v.prescription_id AND p.patient_id=d.patient_id
+        JOIN pharmacy_dispensing_source_pairs e ON e.read_source_id=d.read_source_id AND e.version=d.version
+        WHERE d.patient_id=? AND d.state='linked' AND r.released_at IS NULL AND r.read_source_kind='techo'
+          AND {field} IN ({marks}) ORDER BY d.read_source_id""", (patient_id, *args))
+    links = {}
+    for row in rows:
+        key = row["read_source_id"]
+        if key not in links:
+            links[key] = {name: row[name] for name in row.keys() if name not in
+                          ("prescription_position", "prescription_line_digest")}
+            links[key]["pairs"] = []
+        links[key]["pairs"].append(row)
+    return links
+
+
+def work_reference(link):
+    return link["prescription_id"], link["prescription_version"], link["content_digest"]
+
+
+def matches_link(link, changed, target):
+    """A matching work edition still needs the exact rows at the reviewed positions."""
+    return (link["content_digest"] and work_reference(link) not in changed
+            and all(edge["prescription_line_digest"] == target.get(edge["prescription_position"])
+                    for edge in link["pairs"]))
+
+
+def stale_links(db, links, records, *, editing=False):
+    """Use each link's own paper edition. A correction will rewrite positions starting at one."""
+    if not links:
+        return set()
+    records = {link["prescription_id"]: records[link["prescription_id"]] for link in links.values()}
+    _, changed = dispensing.compare_work(db, records, map(work_reference, links.values()))
+    if editing:
+        targets = {key: {pos: line_digest(line) for pos, line in enumerate(rx["lines"], 1)}
+                   for key, rx in records.items()}
+    else:
+        targets = _line_targets(db, records)
+    return {key for key, link in links.items()
+            if not link["eligible"]
+            or not matches_link(link, changed, targets[link["prescription_id"]])}
+
+
+def outdated_sources(db, patient_id, headers):
+    """Project a stale link left by an older writer. Neither the stored header nor its seals are rewritten."""
+    ids = [row["read_source_id"] for row in headers if row["state"] == "linked"]
+    if not ids:
+        return set()
+    links = linked_editions(db, patient_id, source_ids=ids)
+    if len(links) != len(ids):
+        raise Conflict("version_conflict")
+    records = prescriptions.for_ids(db, list({link["prescription_id"] for link in links.values()}))
+    return stale_links(db, links, records)
 
 
 def _link(db, header, prescription_id, version, pairs):
@@ -276,7 +356,8 @@ def review_version(db, registry, patient_id, read_source_id, *, actor, allowed, 
     require_same_version(patient, expected_patient_version)
     header = _header(db, patient_id, read_source_id)
     require_same_version(header, expected_version)
-    if state not in _TRANSITIONS[header["state"]]:
+    header["effective_state"] = "stale" if outdated_sources(db, patient_id, [header]) else header["state"]
+    if state not in _TRANSITIONS[header["effective_state"]]:
         raise Conflict("version_conflict")
     rx, edges = None, ()
     if state == "linked":

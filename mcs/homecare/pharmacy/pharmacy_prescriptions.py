@@ -334,7 +334,7 @@ def _draft_comparison(db, prescription_id, row, lines, prep):
     return source_id, selection
 
 
-def _review_digest(prescription_id, copied_from, row, lines, prep, selection, read=None, *, before=None):
+def _review_digest(prescription_id, copied_from, row, lines, prep, selection, read=None, *, before=None, links=()):
     """Bind the normalized draft and the products still needing manual verification to one review.
 
     Include the origin and the duplicate warning for a new read. Corrections also bind the previous dates
@@ -356,7 +356,19 @@ def _review_digest(prescription_id, copied_from, row, lines, prep, selection, re
             reviewed.append([before["version"], before.get("instructions", [])])
         if before.get("paper_origin") or prep.get("paper_origin"):
             reviewed.append(["paper_origin", before["version"], before.get("paper_origin"), prep.get("paper_origin")])
+        if links:
+            reviewed.append(["dispensing_links", links])
     return hashlib.sha256(json.dumps(reviewed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _correction_links(db, before):
+    """A link can change without advancing the prescription. Check it before replacing its rows."""
+    import pharmacy_dispensing_sources as documents
+
+    key = before["prescription_id"]
+    editions = documents.linked_editions(db, before["patient_id"], prescription_ids=[key])
+    stale = documents.stale_links(db, editions, {key: before})
+    return [(source, edition["version"], source in stale) for source, edition in editions.items()]
 
 
 def _read_terms(db, read, row, lines, *, documents=()):
@@ -570,9 +582,10 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
          or "paper_origin" in values and (before.get("paper_origin") or prep.get("paper_origin")))
             and expected_digest is UNREVIEWED):
         raise InvalidFields(["expected_digest"])
+    links = _correction_links(db, before)
     if expected_digest is not UNREVIEWED:
         _, selection = _draft_comparison(db, prescription_id, row, lines, prep)
-        if expected_digest != _review_digest(prescription_id, None, row, lines, prep, selection, before=before):
+        if expected_digest != _review_digest(prescription_id, None, row, lines, prep, selection, before=before, links=links):
             raise InvalidFields(["expected_digest"])
     source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
     db.execute(f"UPDATE pharmacy_prescriptions SET {','.join(f'{field}=?' for field in row)},source_id=?,"
@@ -611,7 +624,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
                        (new_kind, time.time(), pending[0]))
     import pharmacy_dispensing_lifecycle as lifecycle
 
-    lifecycle.prescription_changed_tx(db, after, actor=actor)
+    lifecycle.prescription_changed_tx(db, after, actor=actor, previously_stale={key for key, _, stale in links if stale})
     audit(db, actor, "pharmacy.prescription.update", prescription_id, before, after)
     return after
 
@@ -903,7 +916,8 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
         _check_copy_source(db, row["patient_id"], values, expected_source_version=expected_source_version,
                            expected_previous_key=expected_previous_key)
         source_id, selection = _draft_comparison(db, prescription_id, row, lines, prep)
-        digest = _review_digest(prescription_id, None, row, lines, prep, selection, before=before)
+        digest = _review_digest(prescription_id, None, row, lines, prep, selection,
+                                before=before, links=_correction_links(db, before))
         shown = {"source_id": source_id, "selection": selection, "digest": digest, "duplicate": None}
         origin = before
     else:

@@ -9,10 +9,9 @@ from homecare_auth import require_level
 from homecare_document_contract import ContractError
 import homecare_links as links
 from homecare_records import InvalidFields, get, page, page_offset, record_id, require_actor, require_same_version
-from homecare_store import Conflict, in_values, read_snapshot, transaction
+from homecare_store import Conflict, read_snapshot, transaction
 import homecare_write_requests as receipts
 from mcs_util import payload_hash, positive
-import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_comparison as comparison
 import pharmacy_dispensing_lifecycle as lifecycle
 import pharmacy_dispensing_sources as documents
@@ -57,6 +56,8 @@ def _history(db, patient_id, source_id, actor, allowed):
     _check_links(db, patient_id, source_id)
     if not doc["versions"] or any(doc[k] != doc["versions"][-1][k] for k in ("version", "state")):
         raise Conflict("version_conflict")
+    if documents.outdated_sources(db, patient_id, [doc]):
+        doc["state"] = "stale"
     return doc
 
 
@@ -88,53 +89,53 @@ def attach_correction_reviews(db, draft, ctx):
     """Show linked documents, without assigning old row positions to an edited prescription."""
     actor = ctx.staff_id or ctx.actor
     if actor is not None:
-        # The preview's normalized origin has not yet acquired the sealed work digest.
-        origin = draft["paper_origin"]
-        projected = {**draft, "paper_origin": {**origin, "work_digest": paper.dispensing_work_digest(origin)}}
-        _attach_reviews(db, draft["patient_id"], [draft], ctx, actor, detail=True,
-                        editing_digest=dispensing.content_digest(projected))
+        _attach_reviews(db, draft["patient_id"], [draft], ctx, actor, detail=True, editing=True)
 
 
-def _attach_reviews(db, patient_id, records, ctx, actor, *, detail, editing_digest=None):
+def _attach_reviews(db, patient_id, records, ctx, actor, *, detail, editing=False):
     reviews = []
-    recheck = False
+    recheck = set()
     if actor is not None:
         documents._access(db, patient_id, actor, ctx.allowed)
         targets = {record["prescription_id"]: record for record in records}
-        patient_version = get(db, "patient", patient_id)["version"] if detail else None
-        marks, args = in_values(tuple(targets))
-        rows = db.execute(f"""
-            SELECT v.prescription_id,d.read_source_id,d.version,p.version,v.content_digest FROM pharmacy_dispensing_sources d
-            JOIN pharmacy_read_sources r USING(read_source_id,patient_id)
-            JOIN pharmacy_dispensing_source_versions v ON v.read_source_id=d.read_source_id
-                AND v.version=d.version AND v.state=d.state
-            JOIN pharmacy_prescriptions p ON p.prescription_id=v.prescription_id AND p.patient_id=d.patient_id
-            WHERE d.patient_id=? AND d.state='linked' AND r.released_at IS NULL AND r.read_source_kind='techo'
-              AND p.voided_at IS NULL AND p.issued_on<=d.dispensed_on AND v.prescription_version<=p.version
-              AND v.prescription_id IN ({marks}) ORDER BY d.read_source_id""", (patient_id, *args))
-        for rx_id, source_id, version, rx_version, digest in rows:
-            record = targets[rx_id]
-            if detail:
-                links.require_row_patient_scope(db, "pharmacy_dispensing_sources", "read_source_id", source_id, ctx.allowed)
-                _check_links(db, patient_id, source_id)
-                review = comparison.compare(
-                    db, ctx.registry, patient_id, actor=actor, allowed=ctx.allowed,
-                    expected_patient_version=patient_version,
-                    prescription_id=rx_id, prescription_version=rx_version if editing_digest else record["version"],
-                    read_source_id=source_id, expected_version=version)
-                if review["relation"]["status"] not in ("current", "same_content"):
-                    continue
-                review["pairs"] = _compact(review["pairs"])
-                if editing_digest and digest != editing_digest:
-                    recheck = True
-                    review.update(pairs=[], comparisons=[], fields={})
-                reviews.append(review)
-            record["has_linked_dispensing"] = True
-    if detail and (reviews or (not editing_digest and records[0].get("paper_origin"))):
+        editions = documents.linked_editions(db, patient_id, prescription_ids=tuple(targets))
+        if not detail:
+            stale = documents.stale_links(db, editions, targets)
+            for source_id, edition in editions.items():
+                if source_id not in stale:
+                    targets[edition["prescription_id"]]["has_linked_dispensing"] = True
+            return
+        patient_version = get(db, "patient", patient_id)["version"]
+        if editing and editions:
+            # The normalized draft has not yet acquired its version or sealed paper digest.
+            draft, = records
+            origin = draft["paper_origin"]
+            projected = {**draft, "version": next(iter(editions.values()))["current_version"] + 1,
+                         "paper_origin": {**origin, "work_digest": paper.dispensing_work_digest(origin)}}
+            recheck = documents.stale_links(db, editions, {draft["prescription_id"]: projected}, editing=True)
+        for source_id, edition in editions.items():
+            if not edition["eligible"]:
+                continue
+            rx_id = edition["prescription_id"]
+            links.require_row_patient_scope(db, "pharmacy_dispensing_sources", "read_source_id", source_id, ctx.allowed)
+            _check_links(db, patient_id, source_id)
+            review = comparison.compare(
+                db, ctx.registry, patient_id, actor=actor, allowed=ctx.allowed,
+                expected_patient_version=patient_version,
+                prescription_id=rx_id, prescription_version=edition["current_version"],
+                read_source_id=source_id, expected_version=edition["version"])
+            if review["relation"]["status"] not in ("current", "same_content"):
+                continue
+            review["pairs"] = _compact(review["pairs"])
+            if source_id in recheck:
+                review.update(pairs=[], comparisons=[], fields={})
+            reviews.append(review)
+            targets[rx_id]["has_linked_dispensing"] = True
+    if detail and (reviews or (not editing and records[0].get("paper_origin"))):
         record, = records
         record["three_layer"] = paper.three_layer_view_for_prescription(
             db, record["prescription_id"], record, reviews=reviews)
-        if recheck:
+        if any(review["source"]["read_source_id"] in recheck for review in reviews):
             record["three_layer"]["recheck_dispensing"] = True
 
 
@@ -156,7 +157,12 @@ def read(db, params, ctx):
             def headers(limit, offset):
                 rows = db.execute(documents._HEADERS + " ORDER BY d.dispensed_on DESC,d.read_source_id DESC "
                                   "LIMIT ? OFFSET ?", (patient_id, limit, offset))
-                return [{key: row[key] for key in _SUMMARY} for row in rows]
+                items = [{key: row[key] for key in _SUMMARY} for row in rows]
+                stale = documents.outdated_sources(db, patient_id, items)
+                for item in items:
+                    if item["read_source_id"] in stale:
+                        item["state"] = "stale"
+                return items
 
             return {**page(headers, params, size=_PAGE), "revision": revision}
         doc = _history(db, patient_id, record_id(params["id"]), actor, ctx.allowed)
@@ -304,7 +310,7 @@ def _review(db, body, ctx, access, *, saving=False):
         result = comparison.compare(db, ctx.registry, patient, **access, **identity,
                                     prescription_id=body["prescription_id"],
                                     prescription_version=body["prescription_version"],
-                                    pairs=body.get("pairs"), comparison_page=(offset, size))
+                                    pairs=body.get("pairs"), comparison_page=(offset, size), for_link=True)
         if result["source"]["state"] not in ("preview", "pending", "stale"):
             raise Conflict("version_conflict")
         evidence["line_facts"] = result.pop("comparison_revision")

@@ -2,13 +2,10 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
-from itertools import groupby
-from operator import itemgetter
 import time
 
 from homecare_records import InvalidFields, require_write_target
 from homecare_store import Conflict, read_snapshot
-import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_sources as documents
 import pharmacy_read_sources as origins
 
@@ -32,7 +29,7 @@ def _change(db, registry, patient_id, read_source_id, *, actor, allowed, expecte
         db, registry, patient_id, read_source_id, actor=actor, allowed=allowed,
         expected_patient_version=expected_patient_version, expected_version=expected_version, state=state,
         prescription_id=prescription_id, prescription_version=prescription_version, pairs=pairs)
-    if header["state"] not in prior:
+    if header["effective_state"] not in prior:
         raise Conflict("version_conflict")
     source = origins.document_key(db, patient_id, read_source_id, restoring=action == "restore",
                                   prescription_id=prescription_id)
@@ -46,7 +43,7 @@ def _change(db, registry, patient_id, read_source_id, *, actor, allowed, expecte
     if action == "restore":
         origins.set_document_active_tx(db, source, active=True, now=time.time())
     if action == "link":
-        reason = "relinked" if header["state"] == "stale" else "linked"
+        reason = "relinked" if header["effective_state"] == "stale" else "linked"
     result = documents._append_tx(db, header, state, actor, rx=rx, edges=edges, reason=reason)
     if action == "void":
         origins.set_document_active_tx(db, source, active=False, now=time.time())
@@ -65,7 +62,7 @@ def change_tx(db, registry, patient_id, read_source_id, *, actor, **request):
     return _change(db, registry, patient_id, read_source_id, actor=actor, write=True, **request)
 
 
-def prescription_changed_tx(db, rx, *, actor):
+def prescription_changed_tx(db, rx, *, actor, previously_stale=()):
     """Expire current links only, in the transaction that obtained the new prescription from storage.
 
     A correction may be made by staff without pharmacist privileges. It can only force a recheck,
@@ -73,29 +70,16 @@ def prescription_changed_tx(db, rx, *, actor):
     """
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
-    rows = db.execute("""
-        SELECT d.patient_id,d.read_source_id,d.state,d.version,v.prescription_version,v.content_digest,
-               e.prescription_position,e.prescription_line_digest
-        FROM pharmacy_dispensing_source_versions v
-        JOIN pharmacy_dispensing_sources d USING(read_source_id,version)
-        JOIN pharmacy_dispensing_source_pairs e USING(read_source_id,version)
-        WHERE v.prescription_id=? AND d.patient_id=? AND d.state='linked'
-        ORDER BY d.read_source_id""", (rx["prescription_id"], rx["patient_id"])).fetchall()
-    if not rows:
+    key = rx["prescription_id"]
+    links = documents.linked_editions(db, rx["patient_id"], prescription_ids=[key])
+    if not links:
         return
     require_write_target(db, actor, "patient", rx["patient_id"])
     voided = rx["voided_at"] is not None
-    if not voided:
-        key = rx["prescription_id"]
-        # Compare all linked documents together, including those sealed against different paper editions.
-        refs = {row["read_source_id"]: (key, row["prescription_version"], row["content_digest"]) for row in rows}
-        _, changed = dispensing.compare_work(db, {key: rx}, refs.values())
-        target = documents.prescription_lines(db, rx)
-    for source_id, links in groupby(rows, itemgetter("read_source_id")):
-        edges = list(links)
-        header = edges[0]
-        if (not voided and header["content_digest"] and refs[source_id] not in changed
-                and all(edge["prescription_line_digest"] == target.get(edge["prescription_position"]) for edge in edges)):
+    stale = links if voided else documents.stale_links(db, links, {key: rx})
+    for source_id, header in links.items():
+        # Reverting a correction must not revive a link that already required a pharmacist's review.
+        if source_id not in stale and source_id not in previously_stale:
             continue
         documents._append_tx(db, header, "stale", actor,
                              reason="prescription_voided" if voided else "prescription_changed")

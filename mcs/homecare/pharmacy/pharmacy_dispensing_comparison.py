@@ -66,10 +66,8 @@ def _relation(db, link, selected, rx, positions, target):
         raise Conflict("version_conflict")
     version = link["prescription_version"]
     stored = link["pairs"]
-    ref = link["prescription_id"], version, link["content_digest"]
-    _, changed = dispensing.compare_work(db, {rx["prescription_id"]: rx}, [ref])
-    if (not link["content_digest"] or ref in changed
-            or any(row["prescription_line_digest"] != target.get(row["prescription_position"]) for row in stored)):
+    _, changed = dispensing.compare_work(db, {rx["prescription_id"]: rx}, [sources.work_reference(link)])
+    if not sources.matches_link(link, changed, target):
         if selected is not None:
             raise Conflict("version_conflict")
         return {"status": "stale", "prescription_version": version}, []
@@ -283,7 +281,7 @@ def _proposals(prescribed, dispensed):
 
 def compare(db, registry, patient_id, *, actor, allowed, expected_patient_version, prescription_id,
             prescription_version, read_id=None, read_source_id=None, expected_version=None, pairs=None, store=None,
-            patient_confirmed=False, comparison_page=None):
+            patient_confirmed=False, comparison_page=None, for_link=False):
     """Compare one chosen prescription with a verified read or one saved edition, without any writes.
 
     Rerun under the caller's write lock before saving. Only pairs are explicit edges. Proposals are display hints;
@@ -293,6 +291,10 @@ def compare(db, registry, patient_id, *, actor, allowed, expected_patient_versio
     with nullcontext() if db.in_transaction else read_snapshot(db):
         document, link = _document(db, registry, patient_id, actor, allowed, expected_patient_version,
                                    read_id, read_source_id, expected_version, store, patient_confirmed=patient_confirmed)
+        # Only an explicit new review may replace a stale association. Ordinary comparison still
+        # reports the original reference and rejects attempts to reuse its old edges.
+        if for_link and link and sources.outdated_sources(db, patient_id, [document]):
+            document["state"], link = "stale", None
         rx, target = sources.comparison_target(db, patient_id, document["dispensed_on"],
                                                prescription_id, prescription_version)
         originals = [_original(line) for line in document["lines"]]
