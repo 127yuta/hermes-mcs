@@ -369,6 +369,263 @@ async function checkSettingsHistory() {
   await checkMapCoverageHints();
 }
 
+// ---------- Installation settings on the office page, for a signed-in administrator only ----------
+async function checkInstallSettings() {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc"), previous = {...hc};
+  const existing = new Set(run("changedEditors").keys());
+  const saved = {api: sandbox.api, reviewAction: sandbox.reviewAction, opsPost: sandbox.opsPost,
+    awaitOpsReceipt: sandbox.awaitOpsReceipt, newRequestKey: sandbox.newRequestKey};
+  const focus = document.activeElement, reads = [], posts = [], reviews = [], receipts = [];
+  const user = {staff_id: 31, name: "合成 管理者"};
+  const admin = {enabled: true, mode: "office", view: 1, actor: user.staff_id, user, resident: true,
+    officeWide: true, readOnly: false, staffAdmin: true, csrf: "synthetic",
+    staff: [{...user, admin: true, active: true, qualifications: []}], meta: {...hc.meta}};
+  let version = "a".repeat(64), team = false, answer = false, finish, late, readFailure;
+  const revision = "b".repeat(64);
+  const settings = () => ({version, sections: [
+    {id: "collection", title: "投稿の取得", impact: "次の収集から使います。", fields: [
+      {key: "self_posts", type: "bool", label: "自分の投稿", value: false, specified: true, help: "自分の投稿も取得します。"}]},
+    {id: "team", title: "参加メンバーの取得", impact: "次の収集から使います。", fields: [
+      {key: "care_team_metadata", type: "bool", label: "参加メンバーの職種の取得", value: team,
+        specified: true, help: "合成の職種を取得します。"}]},
+  ]});
+  const dictionary = () => ({version, dictionary: {mode: "off", current: false, edition: "20261214", rows: 3, revision,
+    terms_url: "https://example.invalid/terms", source_url: "https://example.invalid/source",
+    current_edition: "", review_on: "", can_build: true}});
+  const open = () => hc.page.querySelector(".settings-install-open");
+  const panel = () => hc.page.querySelector(".install-settings");
+  const select = async name => {await panel().querySelector(`button[data-section="${name}"]`).onclick(); await settle();};
+  const field = name => panel().querySelector(`[name="${name}"]`);
+  const edit = (input, value) => {
+    if (input.type === "checkbox") input.checked = value;
+    else input.value = value;
+    for (const type of ["input", "change"]) {
+      const event = new StubEvent(type, {bubbles: true});
+      input.dispatchEvent(event);
+      input["on" + type]?.(event);
+    }
+  };
+  const submit = input => {
+    const form = input.closest(".install-section");
+    assert.equal(form.tagName, "form");
+    const save = [...form.querySelectorAll("button")].find(node => node.type === "submit");
+    assert.ok(save && !save.disabled);
+    return form.onsubmit({preventDefault() {}});
+  };
+  try {
+    sandbox.api = async (kind, params = {}) => {
+      if (kind === "hc/settings") return {settings: {key: {label: "合成設定", type: "int", value: 1, version: 1}}};
+      if (kind !== "hc/install-settings") return {items: [], more: false};
+      reads.push({...params});
+      if (readFailure) {const error = readFailure; readFailure = null; throw error;}
+      if (late) return new Promise(resolve => {late = resolve;});
+      return params.section === "dictionary" ? dictionary() : settings();
+    };
+    sandbox.reviewAction = async review => {reviews.push(review); return answer;};
+    sandbox.newRequestKey = () => `00000000-0000-4000-8000-${String(posts.length + 1).padStart(12, "0")}`;
+    const queue = async (route, body) => {
+      posts.push([route, JSON.parse(JSON.stringify(body))]);
+      return {outcome: "queued", command_id: body.command_id, payload_hash: "c".repeat(64)};
+    };
+    sandbox.opsPost = queue;
+    sandbox.awaitOpsReceipt = receipt => {
+      receipts.push(receipt);
+      return new Promise(resolve => {finish = resolve;});
+    };
+    for (const overrides of [{staffAdmin: false}, {user: null}, {resident: false, user: null}, {officeWide: false},
+      {readOnly: true}, {actor: 32}]) {
+      Object.assign(hc, admin, overrides);
+      await run("showOfficeSettings()");
+      assert.equal(open(), null, "a selected operator, viewer or restricted session cannot open installation settings");
+      assert.equal(panel(), null);
+    }
+    Object.assign(hc, admin);
+    await run("showOfficeSettings()");
+    assert.equal(open().tagName, "button");
+    assert.deepEqual(reads, [], "no settings are fetched before the administrator opens them");
+    const office = hc.page.querySelector(".settings-form").querySelector("input");
+    edit(office, "2");
+    await open().onclick(); await settle();
+    assert.deepEqual(reads, [{}]);
+    await select("team");
+    const teamBox = () => field("care_team_metadata");
+    assert.equal(teamBox().type, "checkbox");
+    assert.equal(teamBox().checked, false);
+    edit(teamBox(), true);
+    assert.match(open().textContent, /未保存/);
+    edit(teamBox(), false);
+    assert.doesNotMatch(open().textContent, /未保存/, "reversing the only change clears the top-level marker");
+    edit(teamBox(), true);
+    assert.deepEqual(reads, [{}], "ordinary sections never fetch the dictionary");
+    await select("dictionary");
+    assert.deepEqual(reads, [{}, {section: "dictionary"}]);
+    assert.equal(field("mode").tagName, "select");
+    assert.equal(field("terms_confirmed").type, "checkbox");
+    assert.equal(field("policy_confirmed").type, "checkbox");
+    assert.ok(!field("terms_confirmed").checked && !field("policy_confirmed").checked, "both confirmations start unchecked");
+    await select("team");
+    assert.equal(teamBox().checked, true, "changing sections preserves the unsaved selection");
+    assert.ok(hc.page.contains(office) && office.value === "2", "the office editor keeps its separate unsaved input");
+    await submit(teamBox()); await settle();
+    assert.equal(reviews[0].reason.limit, 200);
+    assert.match(reviews[0].reason.label, /必須/);
+    assert.ok(reviews[0].fields.some(([label, diff]) => label === "参加メンバーの職種の取得" && diff === "オフ → オン"));
+    assert.deepEqual(posts, [], "cancelling review never approves the change");
+    answer = "   ";
+    await submit(teamBox());
+    assert.deepEqual(posts, [], "spaces are not a reason");
+    answer = "  合成の変更理由  ";
+    const sending = submit(teamBox());
+    await settle();
+    assert.deepEqual(posts, [["api/hc/install-settings", {section: "team", changes: {care_team_metadata: true},
+      version, command_id: "00000000-0000-4000-8000-000000000001", reason: "合成の変更理由", confirm_human: true}]]);
+    assert.equal(receipts.length, 1);
+    assert.equal(receipts[0].command_id, posts[0][1].command_id);
+    assert.equal(receipts[0].payload_hash, "c".repeat(64));
+    assert.deepEqual(reads, [{}, {section: "dictionary"}], "queue admission is not a saved setting");
+    team = true; version = "d".repeat(64);
+    readFailure = Object.assign(new Error("synthetic unavailable"), {status: 503});
+    finish({outcome: "applied", last: "applied"});
+    await sending; await settle();
+    assert.deepEqual(reads, [{}, {section: "dictionary"}, {}], "read the new settings after the receipt");
+    assert.match(content(panel()), /保存後の設定を取得できません/);
+    const again = teamBox().closest(".install-section").onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(posts.length, 1, "a failed refresh after approval must not repeat the approved change");
+    await again;
+    await button(panel(), "もう一度読み込む").onclick(); await settle();
+    assert.deepEqual(reads.at(-1), {});
+    assert.match(content(panel()), /今回の変更は保存しました/);
+    await select("team");
+    assert.equal(teamBox().checked, true);
+    await select("dictionary");
+    edit(field("mode"), "on");
+    const reviewed = reviews.length;
+    await submit(field("mode"));
+    assert.equal(document.activeElement, field("terms_confirmed"));
+    edit(field("terms_confirmed"), true);
+    await submit(field("mode"));
+    assert.equal(document.activeElement, field("policy_confirmed"));
+    assert.equal(reviews.length, reviewed, "the dictionary requires both confirmations before review");
+    edit(field("policy_confirmed"), true);
+    const converting = submit(field("mode"));
+    await settle();
+    assert.deepEqual(posts[1], ["api/hc/install-settings", {section: "dictionary",
+      changes: {mode: "on", revision, terms_confirmed: true, policy_confirmed: true},
+      version, command_id: "00000000-0000-4000-8000-000000000002", reason: "合成の変更理由", confirm_human: true}]);
+    assert.equal(receipts[1].command_id, posts[1][1].command_id);
+    finish({outcome: "rejected", error: "settings_changed", last: "rejected"});
+    await converting; await settle();
+    assert.equal(posts.length, 2, "a conflicting dictionary review cannot be resubmitted automatically");
+    const conflict = field("mode").closest(".install-section");
+    assert.ok(button(conflict, "変更を確認").disabled);
+    answer = false;
+    await button(conflict, "最新の設定を確認").onclick();
+    assert.match(reviews.at(-1).accept, /破棄/);
+    assert.equal(field("mode").value, "on", "declining to discard retains the original edit");
+    answer = true;
+    await button(conflict, "最新の設定を確認").onclick(); await settle();
+    assert.equal(field("mode").value, "off");
+    assert.ok(hc.page.contains(office) && office.value === "2", "discarding one edit does not discard daily settings");
+
+    // Revocation while reviewing must clear the old editor without contacting the write endpoint.
+    await select("team");
+    edit(teamBox(), false);
+    sandbox.reviewAction = async () => {hc.staffAdmin = false; return "合成の変更理由";};
+    await submit(teamBox());
+    assert.equal(posts.length, 2);
+    assert.equal(teamBox(), null);
+    hc.staffAdmin = true;
+    sandbox.reviewAction = async review => {reviews.push(review); return answer;};
+    await run("showOfficeSettings()");
+    readFailure = Object.assign(new Error("synthetic forbidden"), {status: 403});
+    await open().onclick(); await settle();
+    assert.equal(panel().querySelector(".install-section"), null);
+    assert.match(content(panel()), /管理者の権限/);
+    await run("showOfficeSettings()");
+    await open().onclick(); await select("team");
+    edit(teamBox(), false);
+    answer = "合成の変更理由";
+    sandbox.opsPost = async () => {throw new Error("forbidden");};
+    await submit(teamBox());
+    assert.equal(teamBox(), null, "a server denial removes the settings from the page");
+    assert.equal(receipts.length, 2, "a refusal has no receipt to follow");
+
+    await run("showOfficeSettings()");
+    await open().onclick(); await select("team");
+    edit(teamBox(), false);
+    sandbox.opsPost = async (route, body) => {
+      posts.push([route, body]);
+      throw Object.assign(new Error("connection_lost"), {unknown: true});
+    };
+    await submit(teamBox());
+    await button(panel(), "保存状態を確認").onclick(); await settle();
+    assert.equal(teamBox().checked, false, "an inconclusive read-back must keep the submitted values");
+    const uncertain = teamBox().closest(".install-section");
+    await uncertain.onsubmit({preventDefault() {}});
+    assert.equal(posts.length, 3, "do not resubmit a change whose result is still unknown");
+    team = false; version = "e".repeat(64);
+    await button(uncertain, "保存状態を確認").onclick(); await settle();
+    assert.match(content(panel()), /依頼した内容と一致/);
+    assert.equal(posts.length, 3);
+
+    // The previous dictionary read may finish after the new settings have already reopened the section.
+    await run("showOfficeSettings()");
+    await open().onclick(); await select("team");
+    sandbox.opsPost = queue;
+    edit(teamBox(), true);
+    const saving = submit(teamBox());
+    await settle();
+    late = true;
+    const looking = select("dictionary");
+    await settle();
+    const release = late, older = dictionary(); late = null;
+    assert.equal(typeof release, "function");
+    older.dictionary.mode = "reference";
+    team = true; version = "f".repeat(64);
+    finish({outcome: "applied", last: "applied"});
+    await settle();
+    release(older);
+    await Promise.all([saving, looking]); await settle();
+    assert.equal(field("mode").value, "off", "a late dictionary response cannot leave the new pane blank or stale");
+
+    // Follow the real receipt reader for a server-side loss of permission, with no timers.
+    const api = sandbox.api;
+    let lookups = 0;
+    sandbox.api = async (kind, ...args) => {
+      if (kind !== "ops/receipt") return api(kind, ...args);
+      lookups++;
+      throw Object.assign(new Error("forbidden"), {status: 403});
+    };
+    sandbox.awaitOpsReceipt = async (receipt, read) => {
+      const result = await read(receipt);
+      return result.outcome === "rejected" ? result : read(receipt);
+    };
+    await select("team");
+    edit(teamBox(), false);
+    await submit(teamBox());
+    assert.equal(lookups, 1, "receipt polling stops on an authorization refusal");
+    assert.equal(teamBox(), null);
+    assert.match(content(panel()), /管理者の権限/);
+
+    await run("showOfficeSettings()");
+    late = true;
+    const pending = open().onclick();
+    await settle();
+    assert.equal(typeof late, "function");
+    hc.user = {staff_id: 32, name: "合成 別の管理者"}; hc.actor = 32;
+    late(settings());
+    await pending; await settle();
+    assert.equal(hc.page.querySelector('button[data-section="team"]'), null, "a late answer belongs to the previous login");
+  } finally {
+    for (const editor of run("changedEditors").keys()) if (!existing.has(editor)) run("trackEditor")(editor, false);
+    Object.assign(sandbox, saved);
+    for (const key of Object.keys(hc)) if (!Object.hasOwn(previous, key)) delete hc[key];
+    Object.assign(hc, previous);
+    document.activeElement = focus;
+  }
+}
+
 // ---------- The office's closed days and holidays (office_calendar.js, #1178) ----------
 async function checkOfficeCalendar() {
   const run = code => vm.runInContext(code, sandbox);
@@ -1808,6 +2065,7 @@ module.exports = [
   direct(checkRoundActualTimes),
   direct(checkFacilityBoard),
   direct(checkSettingsHistory),
+  direct(checkInstallSettings),
   direct(checkOfficeCalendar),
   direct(checkDocumentAdaptations),
   direct(checkFacilitySheet),

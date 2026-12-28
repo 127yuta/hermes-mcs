@@ -1080,9 +1080,12 @@ async function submitRequest(request) {
   awaitOpsReceipt(receipt).then(result => showRequestReceipt(request, receipt, result, accepted));
 }
 
-async function readOpsReceipt({command_id, payload_hash}) {
+async function readOpsReceipt({command_id, payload_hash}, onDenied = null) {
   try {return (await api("ops/receipt", {command_id, payload_hash})).receipt || {};}
-  catch {return {};}
+  catch (error) {
+    if (typeof onDenied === "function" && [401, 403].includes(error?.status)) onDenied();
+    return {};
+  }
 }
 // After an uncertain response, a receipt read is safe and leaves any replay bound to the same approval.
 function offerReceiptCheck(request, receipt, accepted) {

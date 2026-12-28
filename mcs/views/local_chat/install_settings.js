@@ -1,0 +1,500 @@
+"use strict";
+// Administrative settings share the regular command inbox. Nothing on this
+// screen stores drafts, secrets or installation arguments on the device.
+const installTopics = {
+  collection: "投稿・履歴", team: "参加メンバー", stamps: "スタンプ",
+  notifications: "通知", periodic: "まとめ配信", local: "AI",
+  ocr: "文字読み取り", extract: "情報抽出", signals: "要確認・緊急通知",
+  semantic: "意味解析", maintenance: "更新・復旧", dictionary: "医薬品辞書",
+  device: "配信元のMac",
+};
+const installDictionaryTitle = "投稿の薬剤名を照合（医薬品辞書）";
+const installModes = {on: "照合する", reference: "参照のみ", off: "使わない", invalid: "要確認"};
+
+function installMacSteps(rows) {
+  const content = el("dl", null, "install-steps");
+  for (const [label, command] of rows) {
+    content.append(el("dt", label), el("dd", null, "", el("code", command)));
+  }
+  return content;
+}
+
+function installDeviceGuide() {
+  return el("section", null, "install-device",
+    el("h3", "配信元のMacで行う設定"),
+    el("p", "配信元のMacにログインして、ターミナルで必要な手順だけを開きます。パスワードや鍵はこの画面に入力しません。", "hc-quiet"),
+    installMacSteps([
+      ["共有MCSアカウントの再ログイン", "mcs setup browser"],
+      ["固定URL・職員の登録と端末の追加", "mcs setup guide accounts"],
+      ["通知先・接続・操作できる人", "mcs setup init --sections notifications,periodic"],
+      ["AIの接続先とモデル", "mcs setup init --sections local"],
+      ["外部AIのキー", "mcs setup api-keys"],
+      ["状態監視と遠隔支援の案内", "mcs setup features"],
+      ["バックアップの保存先と鍵", "mcs setup guide backup"],
+      ["常駐処理の変更予定だけを確認", "mcs setup services --dry-run"],
+      ["導入済みの構成と復旧ツールの点検", "mcs setup check"],
+    ]),
+    el("p", "常駐処理を反映すると、停止中の収集なども起動することがあります。変更予定を確認してから、Macで実行してください。追加のソフトや独立復旧ツールの導入には、元の導入方法の確認が必要です。", "hc-quiet"));
+}
+
+function installFieldValue(field, value) {
+  if (field.type === "bool") return value ? "オン" : "オフ";
+  if (field.type === "choice") return field.choices.find(c => c.value === value)?.label || "要確認";
+  return String(value);
+}
+
+function installControl(field) {
+  const id = "install-setting-" + ++recordControlId;
+  const control = field.type === "choice" ? pickList(field.choices.map(c => [c.value, c.label])) :
+    field.type === "bool" ? el("input", null, "", {type: "checkbox"}) :
+    el("input", null, "", {type: "number", step: "1", required: true, inputMode: "numeric",
+      min: String(field.min), max: String(field.max)});
+  control.id = id;
+  control.name = field.key;
+  control.autocomplete = "off";
+  if (field.type === "bool") control.checked = field.value;
+  else control.value = String(field.value);
+  const value = () => field.type === "bool" ? control.checked :
+    field.type === "int" ? (control.value === "" ? NaN : Number(control.value)) : control.value;
+  const label = el("label", field.label, "settings-label", {htmlFor: id});
+  const hint = el("p", field.help || "", "hc-quiet", {id: id + "-help"});
+  const stored = el("span", (field.specified ? "現在 " : "既定 ") + installFieldValue(field, field.value),
+    "install-stored", {id: id + "-stored"});
+  control.setAttribute("aria-describedby", stored.id + " " + hint.id);
+  const box = el("div", null, "settings-input", control);
+  if (field.type === "bool") {
+    const choice = el("span", "", "install-checkbox-value", {"aria-hidden": "true"});
+    const sync = () => {choice.textContent = control.checked ? "オン" : "オフ";};
+    control.addEventListener("change", sync);
+    control.addEventListener("input", sync);
+    sync();
+    box.replaceChildren(el("label", null, "install-check", control, choice));
+  }
+  return {field, value, control, row: el("div", null, "settings-row",
+    el("div", null, "settings-head", label, stored), box, hint)};
+}
+
+function installFields(section) {
+  const controls = section.fields.map(installControl);
+  const node = el("div", null, "settings-list", ...controls.map(item => item.row));
+  const read = () => {
+    const changes = {}, diff = [];
+    for (const {field, value, control} of controls) {
+      const next = value();
+      if (control.checkValidity?.() === false ||
+          (field.type === "int" && (!Number.isSafeInteger(next) || next < field.min || next > field.max))) {
+        control.reportValidity?.();
+        control.focus();
+        return null;
+      }
+      if (field.value === next) continue;
+      changes[field.key] = next;
+      diff.push([field.label, installFieldValue(field, field.value) + " → " + installFieldValue(field, next)]);
+    }
+    return {changes, diff};
+  };
+  return {node, read, editable: controls.length > 0};
+}
+
+function installDictionaryFields(data) {
+  const node = el("div", null, "install-dictionary",
+    el("p", "MCSの投稿に書かれた薬名から候補を探します。処方や記録は変わりません。成分や治療上の同等性は判定しません。"),
+    el("p", "現在　" + installModes[data.mode] + (data.current_edition ? "（" + data.current_edition + "版）" : "") +
+      (data.review_on ? "　見直し日 " + data.review_on : ""), "install-stored"));
+  const unavailable = !data.can_build || data.mode === "invalid";
+  if (unavailable) node.append(el("p", data.mode === "invalid" ?
+    "現在の辞書を確認できません。配信元のMacで設定を点検してください。" :
+    "手動で登録した辞書や利用できない原本は、この画面では置き換えません。", "state-note"),
+    installMacSteps([["辞書と同梱版を確認", "mcs drug status"]]));
+  if (unavailable && !["reference", "on"].includes(data.mode)) return {node, editable: false};
+  const modes = unavailable ? [data.mode, "off"] : ["on", "reference", "off"];
+  const mode = pickList(modes.map(id => [id, installModes[id]]));
+  mode.name = "mode";
+  mode.value = data.mode;
+  const terms = el("input", null, "", {type: "checkbox", name: "terms_confirmed"});
+  const policy = el("input", null, "", {type: "checkbox", name: "policy_confirmed"});
+  const link = (text, url) => el("a", text, "", {href: url, target: "_blank", rel: "noopener noreferrer"});
+  const confirmations = el("div", null, "install-consent");
+  if (!unavailable) confirmations.append(
+    el("p", null, "", link("厚生労働省の医薬品マスター", data.source_url),
+      "（" + data.edition + "版・" + data.rows.toLocaleString("ja-JP") + "行）を配信元のMacで加工します。 ",
+      link("利用条件を開く", data.terms_url)),
+    el("label", null, "install-check", terms, el("span", "利用条件を確認しました")),
+    el("label", null, "install-check", policy,
+      el("span", "変更区分 0・3・5 の有効な行を使い、抹消 1・廃止 9 と適用日前の行を除く方針を確認しました")));
+  const hint = el("p", "", "hc-quiet");
+  function sync() {
+    const building = !unavailable && mode.value !== "off" && !(data.current && mode.value === data.mode);
+    confirmations.hidden = !building;
+    terms.required = policy.required = building;
+    terms.disabled = policy.disabled = !building;
+    terms.checked = policy.checked = false;
+    if (mode.value === "off") {
+      hint.textContent = data.mode === "off" ? "投稿の薬名を照合せず、辞書を使った検索もしません。" :
+        "設定を解除します。辞書ファイルはMacに残ります。";
+    } else {
+      const action = mode.value === "reference" ? "辞書を参照できます。投稿の薬名は照合しません。" :
+        "MCSの投稿に含まれる薬名を照合します。";
+      const note = mode.value === data.mode && building ? "同梱版から辞書を作り直すには、次の2点を確認してください。" : "";
+      hint.textContent = action + note + (building && mode.value === "on" ? "操作した職員を承認者として記録します。" : "");
+    }
+  }
+  mode.onchange = sync;
+  sync();
+  node.append(el("label", null, "install-mode", el("span", "辞書の使い方"), mode), hint, confirmations);
+  function read() {
+    if (mode.value === data.mode && (unavailable || data.current || mode.value === "off")) return {changes: {}, diff: []};
+    if (mode.value !== "off") {
+      for (const check of [terms, policy]) if (!check.checked) {
+        check.reportValidity?.(); check.focus(); return null;
+      }
+    }
+    const label = data.mode === mode.value ? "同梱版で辞書を作り直す" : installModes[data.mode] + " → " + installModes[mode.value];
+    return {changes: {mode: mode.value, revision: data.revision, terms_confirmed: terms.checked,
+      policy_confirmed: policy.checked}, diff: [["辞書の使い方", label],
+        ...(mode.value === "off" ? [] : [["出典", "厚生労働省 医薬品マスター " + data.edition + "版"]])]};
+  }
+  return {node, read, editable: true};
+}
+
+// One form per purpose keeps the approval local to the changes shown.
+// The version is bound to this login and the full saved config by the server.
+function installSettingsPanel(current, shortcuts) {
+  const {user, actor, csrf} = hc;
+  const box = el("section", null, "install-settings", {hidden: true, "aria-label": "導入・運用"});
+  const notice = el("p", "", "state-note", {role: "status", tabIndex: -1});
+  const navigation = el("nav", null, "install-nav", {"aria-label": "運用設定の項目"});
+  const select = pickList([]);
+  select.setAttribute("aria-label", "運用設定の項目");
+  const pages = el("div", null, "install-pages");
+  const editors = new Map(), buttons = new Map();
+  let active = "collection", snapshot = null, loading = null, pending = null, dictionaryRead = null, revoked = false;
+  const frame = el("div", null, "install-layout", navigation, select, pages);
+  const fixed = el("div", null, "install-identity",
+    el("span", "テナント種別　薬局"), el("span", "操作する管理者　" + user.name),
+    el("span", "このMacの事業所・種別・共有MCSアカウントは登録後に変更できません。", "hc-quiet"));
+  box.append(fixed, notice, frame);
+  const allowed = () => !revoked && current() && user === hc.user && actor === hc.actor && csrf === hc.csrf &&
+    actor === user.staff_id && officeAdminOpsAvailable();
+  function denied() {
+    if (!current() || revoked) return;
+    revoked = true;
+    for (const {form} of editors.values()) trackEditor(form, false);
+    editors.clear(); buttons.clear(); snapshot = null;
+    shortcuts.dirty(false);
+    box.replaceChildren(el("p", "管理者の権限を確認できません。ログインと表示範囲を確認してください。", "state-note", {role: "alert"}));
+  }
+  function valid() {
+    if (allowed()) return true;
+    denied();
+    return false;
+  }
+  function failure(error) {
+    return [401, 403].includes(error?.status) || ["forbidden", "error_401", "error_403"].includes(error?.message);
+  }
+  function message(text, action, name = "設定を更新") {
+    notice.textContent = text;
+    if (action) notice.append(el("button", name, "text-button", {type: "button", onclick: action}));
+  }
+  function mark(id, dirty) {
+    const button = buttons.get(id);
+    if (!button) return;
+    button.textContent = installTopics[id] + (dirty ? "　未保存" : "");
+    const option = [...select.querySelectorAll("option")].find(item => item.value === id);
+    if (option) option.textContent = button.textContent;
+    shortcuts.dirty([...editors.values()].some(e => e.id === id ? dirty : e.form.dataset.unsaved));
+  }
+  function activate(id) {
+    if (!valid() || !buttons.has(id)) return;
+    active = id;
+    select.value = id;
+    for (const [key, button] of buttons) {
+      if (key === id) button.setAttribute("aria-current", "true");
+      else button.removeAttribute("aria-current");
+    }
+    for (const editor of editors.values()) editor.form.hidden = editor.id !== id;
+    if (editors.has(id)) return;
+    if (id === "dictionary") return openDictionary();
+    if (id === "device") {
+      const form = installDeviceGuide();
+      pages.append(form);
+      editors.set(id, {form, id});
+      return;
+    }
+    const section = snapshot.sections.find(s => s.id === id);
+    if (section) display(section, snapshot.version);
+  }
+  select.onchange = () => activate(select.value);
+  function retire(editor) {
+    trackEditor(editor.form, false);
+    editor.form.remove();
+    editors.delete(editor.id);
+    mark(editor.id, false);
+  }
+  function update(data, saved = null, dictionary = null) {
+    if (!valid()) return;
+    if (!data?.version || !Array.isArray(data.sections) || !data.sections.length ||
+        data.sections.some(s => !Object.hasOwn(installTopics, s.id) || !Array.isArray(s.fields))) throw new Error();
+    // Never replace a different section's draft behind the operator's back.
+    for (const editor of [...editors.values()]) {
+      if (editor === saved || !editor.form.dataset.unsaved) retire(editor);
+      else if (editor.version !== data.version && !editor.inputs?.disabled) {
+        const newer = data.sections.find(s => s.id === editor.id);
+        if (newer && JSON.stringify(newer) === JSON.stringify(editor.section)) editor.version = data.version;
+        else editor.stale();
+      }
+    }
+    if (!snapshot) {
+      for (const id of [...data.sections.map(s => s.id), "dictionary", "device"]) {
+        const button = el("button", installTopics[id], "text-button", {type: "button", onclick: () => activate(id)});
+        button.setAttribute("data-section", id);
+        buttons.set(id, button);
+        navigation.append(button);
+        select.append(el("option", installTopics[id], "", {value: id}));
+      }
+      if (!buttons.has(active)) active = data.sections[0].id;
+    }
+    snapshot = data;
+    if (dictionary && active === "dictionary") showDictionary(dictionary, data.version);
+    return activate(active);
+  }
+  async function readBack(data, {editor, changes}) {
+    if (editor.id === "dictionary") {
+      const result = await api("hc/install-settings", {section: "dictionary"}, {signal: current.signal});
+      if (!valid() || !result?.dictionary?.revision || data.version !== result.version) throw new Error();
+      const dictionary = result.dictionary;
+      const matches = dictionary.mode === changes.mode && (changes.mode === "off" ||
+        (dictionary.current && dictionary.current_edition === editor.section.dictionary.edition &&
+         dictionary.revision !== changes.revision));
+      return {matches, dictionary};
+    }
+    const fields = data.sections.find(s => s.id === editor.id)?.fields;
+    return {matches: Object.entries(changes).every(([key, value]) =>
+      fields?.some(field => field.key === key && field.value === value))};
+  }
+  function load(after = null) {
+    if (!valid() || loading) return loading;
+    if (!snapshot) frame.hidden = true;
+    message("配信元の設定を確認しています…");
+    loading = api("hc/install-settings", {}, {signal: current.signal}).then(async data => {
+      if (!valid()) return;
+      frame.hidden = false;
+      message("");
+      if (!after) return update(data);
+      const {editor, applied} = after;
+      const {matches, dictionary} = await readBack(data, after);
+      if (!valid() || editors.get(editor.id) !== editor) return;
+      // A lost POST and an unchanged read-back can mean the request is still
+      // waiting. Keep the submitted fields locked until there is evidence.
+      if (!applied && !matches) {
+        editor.feedback.textContent = "依頼した内容を確認できません。再送せず、時間をおいて再確認してください。";
+        editor.feedback.append(el("button", "保存状態を確認", "button", {type: "button", onclick: () => load(after)}));
+        return;
+      }
+      await update(data, editor, dictionary);
+      if (!valid()) return;
+      if (applied) {
+        message(matches ? "今回の変更は保存しました。" + editor.section.impact :
+          "保存の記録がありますが、現在の設定と一致しません。内容を確認してください。");
+      } else {
+        message("現在の設定は依頼した内容と一致します。誰の操作で保存されたかは確認できません。");
+      }
+    }).catch(error => {
+      if (!valid()) return;
+      if (failure(error)) {denied(); return;}
+      message(after?.applied ? "保存後の設定を取得できません。再送せず、設定を確認してください。" :
+        "運用設定を確認できません。接続を確認してください。", () => load(after), "もう一度読み込む");
+    }).finally(() => {loading = null;});
+    return loading;
+  }
+  function showDictionary(dictionary, version) {
+    if (!dictionary?.revision || !Object.hasOwn(installModes, dictionary.mode)) throw new Error();
+    display({id: "dictionary", title: installDictionaryTitle, dictionary,
+      impact: "新しい照合設定は次の定期処理から使います。"}, version);
+  }
+  function openDictionary() {
+    if (dictionaryRead?.start === snapshot) return dictionaryRead.promise;
+    const start = snapshot;
+    const status = el("p", "辞書と同梱版を確認しています…", "state-note", {role: "status"});
+    pages.append(status);
+    const promise = api("hc/install-settings", {section: "dictionary"}, {signal: current.signal}).then(data => {
+      if (!valid() || active !== "dictionary" || snapshot !== start) return;
+      if (data?.version !== start.version) {
+        message("設定が変更されました。最新の設定を確認してください。", () => load());
+        return;
+      }
+      showDictionary(data.dictionary, data.version);
+    }).catch(error => {
+      if (!valid()) return;
+      if (failure(error)) {denied(); return;}
+      if (active === "dictionary" && start === snapshot) message("辞書の情報を確認できません。", () => activate("dictionary"), "もう一度読み込む");
+    }).finally(() => {status.remove(); if (dictionaryRead?.start === start) dictionaryRead = null;});
+    dictionaryRead = {start, promise};
+    return promise;
+  }
+  function display(section, version) {
+    const {id, title, impact} = section;
+    const form = el("form", null, "install-section", {noValidate: true, autocomplete: "off", "data-no-draft": ""});
+    const inputs = el("fieldset", null, "record-actions", {"aria-label": title});
+    const heading = el("h3", title, "", {tabIndex: -1});
+    const feedback = el("p", null, "state-note", {role: "status", tabIndex: -1});
+    const save = el("button", "変更を確認", "button button-primary", {type: "submit", disabled: true});
+    const reset = el("button", "入力を元に戻す", "button", {type: "button", disabled: true});
+    const editor = {id, section, version, form, inputs, feedback, stale: () => {
+      save.disabled = true;
+      editor.conflict = true;
+      feedback.textContent = "別の変更があります。入力は残っています。最新の設定を確認し、変更を選び直してください。";
+      const check = el("button", "最新の設定を確認", "text-button", {type: "button", onclick: async () => {
+        if (!valid() || loading || pending || editors.get(id) !== editor) return;
+        await leaveEditors(form, () => {retire(editor); return load();}, {current: allowed, reloading: true});
+      }});
+      feedback.append(check);
+    }};
+    editors.set(id, editor);
+    const fields = id === "dictionary" ? installDictionaryFields(section.dictionary) : installFields(section);
+    const body = [fields.node];
+    const handoff = {
+      local: ["AIの接続先・モデル", "local"], ocr: ["文字読み取りの実行環境", "ocr"],
+      stamps: ["スタンプの表示と送信", "stamps"], signals: ["所属・職種と再通知の間隔", "signals"],
+      notifications: ["通知先と操作できる人", "notifications,periodic"],
+      periodic: ["まとめ配信の送り先", "notifications,periodic"],
+      semantic: ["対象の指定・費用上限の引き上げ", "semantic"],
+      maintenance: ["本体の更新・復旧の詳細", "maintenance"],
+    }[id];
+    if (handoff) {
+      const extra = el("details", null, "install-handoff", el("summary", "配信元のMacで行う設定"),
+        installMacSteps([[handoff[0], "mcs setup init --sections " + handoff[1]]]));
+      if (!fields.editable) extra.open = true;
+      body.push(extra);
+    }
+    if (id === "local" && localAIAllowed()) body.push(el("button", "LLM稼働状況を開く", "button",
+      {type: "button", onclick: () => setScreen("office", {section: "local-ai"})}));
+    if (id === "stamps" && shortcuts.stamps) body.push(el("button", "スタンプ送信者の設定を開く", "button",
+      {type: "button", onclick: shortcuts.stamps}));
+    inputs.append(...body);
+    if (fields.editable) inputs.append(el("div", null, "hc-actions settings-actions", save, reset));
+    form.append(heading, el("p", impact, "hc-quiet"), inputs, feedback);
+    form.revealField = () => {shortcuts.open(); activate(id);};
+    pages.append(form);
+    if (!fields.editable) return;
+    const guard = guardForm(form, title, dirty => {
+      save.disabled = !dirty || Boolean(editor.conflict);
+      reset.disabled = !dirty;
+      if (!editor.conflict) feedback.textContent = "";
+      mark(id, dirty);
+    });
+    editor.clear = guard;
+    reset.onclick = () => {
+      if (!valid() || pending || editors.get(id) !== editor) return;
+      const stale = editor.conflict;
+      retire(editor);
+      if (stale) return load();
+      display(section, editor.version);
+      editors.get(id).form.querySelector("input, select")?.focus();
+    };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (!valid() || save.disabled || inputs.disabled || id !== active || box.hidden) return;
+      if (pending || loading) {
+        feedback.textContent = "先の設定を確認しています。確認が終わってから操作してください。";
+        return;
+      }
+      const selection = fields.read();
+      if (!selection) return;
+      if (!selection.diff.length) {feedback.textContent = "変更された設定はありません。"; return;}
+      const original = editor.version;
+      const key = newRequestKey();
+      if (!key) {feedback.textContent = "操作番号を作成できません。設定を更新してください。"; return;}
+      pending = editor;
+      try {
+        const reason = await reviewAction({
+          title: title + "を変更",
+          fields: [["対象", "配信元のMac・事業所全体"], ["管理者", user.name], ...selection.diff],
+          description: impact,
+          reason: {label: "変更の理由（必須）", limit: 200}, accept: "変更を依頼",
+        });
+        if (!valid() || typeof reason !== "string" || !reason.trim() || box.hidden ||
+            id !== active || editors.get(id) !== editor || original !== editor.version || editor.conflict) return;
+        if (JSON.stringify(fields.read()?.changes) !== JSON.stringify(selection.changes)) {
+          feedback.textContent = "入力が変わりました。変更内容をもう一度確認してください。";
+          return;
+        }
+        await submit(editor, selection.changes, key, reason.trim());
+      } finally {pending = null;}
+    };
+  }
+
+  async function submit(editor, changes, key, reason) {
+    const {id, form, feedback, inputs} = editor;
+    const body = {section: id, version: editor.version, changes, command_id: key, reason, confirm_human: true};
+    const checking = () => {
+      inputs.disabled = true;
+      form.setAttribute("aria-busy", "true");
+    };
+    function ready() {
+      inputs.disabled = false;
+      form.removeAttribute("aria-busy");
+    }
+    function rejected(error) {
+      ready();
+      if (error === "settings_changed") {editor.stale(); return;}
+      feedback.textContent = ({
+        settings_ocr_not_configured: "配信元のMacで文字読み取りの実行環境を設定してください。",
+        settings_notification_not_configured: "配信元のMacで通知の接続と送り先を確認してください。",
+        settings_invalid: "設定の組み合わせを確認してください。入力は残っています。",
+        access_log_unavailable: "操作の記録ができず、依頼を受け付けませんでした。",
+      })[error] || "設定を変更できません。配信元のMacの状況を確認してください。";
+    }
+    function recheck(receipt) {
+      form.removeAttribute("aria-busy");
+      const retry = el("button", "保存状態を確認", "button", {type: "button"});
+      feedback.textContent = "保存結果を確認できません。再送せず、保存状態を確認してください。";
+      feedback.append(retry);
+      retry.onclick = async () => {
+        if (!valid() || pending || loading || editors.get(id) !== editor) return;
+        if (!receipt) return load({editor, changes, applied: false});
+        pending = editor;
+        try {
+          checking();
+          feedback.textContent = "保存結果を確認しています…";
+          await settle(await readOpsReceipt(receipt, denied), receipt);
+        } finally {pending = null;}
+      };
+    }
+    async function settle(result, receipt) {
+      if (!valid()) return;
+      if (result.outcome === "rejected") {rejected(result.error); return;}
+      if (result.outcome !== "applied") {recheck(receipt); return;}
+      form.removeAttribute("aria-busy");
+      feedback.textContent = "保存済みです。設定を確認しています…";
+      editor.clear();
+      mark(id, false);
+      await load({editor, changes, applied: true});
+    }
+    checking();
+    feedback.textContent = "変更を依頼しています…";
+    let receipt;
+    try {
+      const result = await opsPost("api/hc/install-settings", body);
+      if (!valid()) return;
+      if (result?.command_id !== key || !["queued", "unknown"].includes(result.outcome) ||
+          !/^[a-f0-9]{64}$/.test(result.payload_hash)) {recheck(null); return;}
+      receipt = {command_id: key, payload_hash: result.payload_hash};
+      feedback.textContent = "依頼を受け付けました。保存結果を確認しています…";
+      const final = await awaitOpsReceipt(receipt, request =>
+        allowed() ? readOpsReceipt(request, denied) : Promise.resolve({outcome: "rejected"}));
+      await settle(final, receipt);
+    } catch (error) {
+      if (!valid()) return;
+      if (failure(error)) {denied(); return;}
+      if (receipt || error?.unknown || error?.message === "enqueue_failed") recheck(receipt);
+      else rejected(error?.message);
+    }
+  }
+  function open() {
+    if (!valid()) return;
+    box.hidden = false;
+    if (!snapshot) return load();
+  }
+  return {box, open};
+}

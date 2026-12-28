@@ -39,7 +39,8 @@ def test_dictionary_selection_is_explicit_private_and_reversible(home):
     cfg = {"other": "secret-setting"}
     initial = settings.view(cfg)
     assert set(initial) == {"mode", "edition", "rows", "revision", "terms_url", "source_url",
-                            "review_on", "current_edition", "can_build"}
+                            "review_on", "current_edition", "current", "can_build"}
+    assert not initial["current"]
     assert initial["mode"] == "off" and initial["can_build"] and initial["rows"] == 2
     assert initial["edition"] == importer.EDITION and not initial["current_edition"]
     assert initial["terms_url"] == "https://example.invalid/terms"
@@ -169,6 +170,7 @@ def test_same_mode_rebuilds_when_review_is_due(home, tmp_path, monkeypatch):
     monkeypatch.setattr(mcs_drug, "BUNDLE", _bundle(tmp_path / "future", rows))
     cfg = _apply({}, "reference")
     assert settings.view(cfg)["review_on"] == boundary.isoformat()
+    assert settings.view(cfg)["current"]
     assert _apply(cfg, "reference") == {}
 
     class ReviewDay(date):
@@ -178,7 +180,9 @@ def test_same_mode_rebuilds_when_review_is_due(home, tmp_path, monkeypatch):
 
     monkeypatch.setattr(settings, "date", ReviewDay)
     monkeypatch.setattr(mcs_drug, "date", ReviewDay)
+    assert not settings.view(cfg)["current"]
     updated = _apply(cfg, "reference")
+    assert settings.view(updated)["current"]
     assert updated["drug_map"]["sha256"] != cfg["drug_map"]["sha256"]
     assert settings.view(updated)["review_on"] > boundary.isoformat()
     assert Path(cfg["drug_map"]["path"]).is_file()

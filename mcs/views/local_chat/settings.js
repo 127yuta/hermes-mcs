@@ -224,6 +224,92 @@ function inferenceStatus(rows) {
   return section;
 }
 
+// The index points at existing fields. It never copies current values into a
+// second form, and finding a setting cannot become a saved office setting.
+function officeSettingsWorkspace(current, daily, links, controls, stamp) {
+  const host = el("div", null, "settings-workspace");
+  const bar = el("div", null, "settings-bar");
+  const choices = links.filter(([label, node]) => label && node);
+  const jump = pickList([["", "項目へ移動"], ...choices.map(([label], i) => [String(i), label])]);
+  jump.setAttribute("aria-label", "設定の項目へ移動");
+  const search = el("input", null, "settings-find", {type: "search", autocomplete: "off",
+    placeholder: "設定名で探す", "aria-label": "業務設定を検索"});
+  const found = el("div", null, "settings-matches", {hidden: true});
+  const dailyTools = el("div", null, "settings-index", search, jump);
+  const groups = el("div", null, "settings-choices", {role: "group", "aria-label": "設定の種類"});
+  function go(node) {
+    if (!current() || !node?.isConnected || daily.hidden) return;
+    const summary = node.tagName === "DETAILS";
+    if (summary) node.open = true;
+    const target = summary ? node.querySelector("summary") : node;
+    const focus = target.disabled ? target.closest(".settings-row") : target;
+    if (!focus) return;
+    if (!focus.matches?.("input, textarea, select, button, summary")) focus.tabIndex = -1;
+    focus.focus({preventScroll: true});
+    focus.scrollIntoView({block: "center", inline: "nearest"});
+  }
+  jump.onchange = () => {
+    if (!jump.value) return;
+    const target = choices[Number(jump.value)]?.[1];
+    jump.value = "";
+    go(target);
+  };
+  const names = [...controls.values()].map(({control, meta}) => [meta.label, control]);
+  const results = [...names, ...choices];
+  const normalize = value => String(value).normalize("NFKC").trim().toLocaleLowerCase("ja");
+  function find() {
+    const phrase = normalize(search.value);
+    found.hidden = !phrase;
+    found.replaceChildren();
+    if (!phrase) return;
+    const hits = results.filter(([label]) => normalize(label).includes(phrase));
+    found.append(el("span", hits.length ? hits.length + "件" : "該当する設定はありません。", "hc-quiet", {role: "status"}));
+    for (const [label, target] of hits) {
+      found.append(el("button", label, "text-button", {type: "button", onclick: () => {
+        search.value = ""; find(); go(target);
+      }}));
+    }
+  }
+  search.oninput = find;
+  search.onkeydown = event => {
+    if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault(); found.querySelector("button")?.click();
+    }
+  };
+  bar.append(groups, dailyTools);
+  host.append(bar, found, daily);
+  if (officeAdminOpsAvailable() && hc.actor === hc.user.staff_id) {
+    const work = el("button", "業務設定", "button", {type: "button", "aria-pressed": "true"});
+    const setup = el("button", "導入・運用", "button settings-install-open", {type: "button", "aria-pressed": "false"});
+    const showDaily = () => {
+      daily.hidden = dailyTools.hidden = false;
+      found.hidden = !normalize(search.value);
+      admin.box.hidden = true;
+      work.textContent = "業務設定";
+      work.setAttribute("aria-pressed", "true");
+      setup.setAttribute("aria-pressed", "false");
+    };
+    const open = () => {
+      if (!current()) return;
+      daily.hidden = dailyTools.hidden = found.hidden = true;
+      work.textContent = daily.querySelector("[data-unsaved]") ? "業務設定　未保存" : "業務設定";
+      work.setAttribute("aria-pressed", "false");
+      setup.setAttribute("aria-pressed", "true");
+      return admin.open();
+    };
+    const admin = installSettingsPanel(current, {
+      open, stamps: stamp && (() => {showDaily(); go(stamp);}),
+      dirty: dirty => {setup.textContent = dirty ? "導入・運用　未保存" : "導入・運用";},
+    });
+    work.onclick = showDaily;
+    daily.revealField = showDaily;
+    setup.onclick = open;
+    groups.append(work, setup);
+    host.append(admin.box);
+  } else groups.hidden = true;
+  return host;
+}
+
 async function showOfficeSettings(savedKey = null) {
   const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("事業所の設定", "事業所全体で使う設定の確認・変更と変更履歴");
@@ -242,7 +328,7 @@ async function showOfficeSettings(savedKey = null) {
   const settings = data.settings;
   hc.meta.visit_default = data.visit_default;
   let written = null;
-  const reload = () => leaveEditors(form, () => showOfficeSettings(written), {also: calendar});
+  const reload = () => leaveEditors(workspace, () => showOfficeSettings(written), {current});
   const actions = recordActions("事業所の設定", reload);
   const form = el("form", null, "settings-form", actions.box, {noValidate: true});
   const jump = el("button", null, "text-button form-problem-jump", {type: "button", hidden: true});
@@ -259,10 +345,9 @@ async function showOfficeSettings(savedKey = null) {
     type: "button",
     onclick: () => exportSettingsJson(settings),
   });
-  intro.append(el("div", null, "settings-tools", exportBtn));
+  const tools = el("div", null, "settings-tools", exportBtn);
 
   const status = el("div", null, "", {role: "status"});
-  intro.append(status);
   api("hc/inference-purposes", {details: "1", ...(isAdmin && hc.actor ? {actor: hc.actor} : {})}).then(result => {
     if (current() && result?.purposes?.length) status.append(inferenceStatus(result.purposes));
   }).catch(() => {if (current()) status.textContent = "下書きの利用状況を確認できません。"});
@@ -274,6 +359,7 @@ async function showOfficeSettings(savedKey = null) {
   }
 
   const cards = [];
+  const links = [];
   for (const [mod, entries] of byModule) {
     const list = el("div", null, "settings-list");
     for (const [key, entry] of entries) {
@@ -325,7 +411,9 @@ async function showOfficeSettings(savedKey = null) {
       list.append(row);
     }
     const label = hc.meta.modules?.find(({name}) => name === mod)?.label || "その他の";
-    cards.push(card(label + "設定", [list], {wide: true}));
+    const group = card(label + "設定", [list], {wide: true});
+    cards.push(group);
+    links.push([label + "設定", group.querySelector("h3")]);
   }
 
   const saveBtn = el("button", "変更を確認して保存", "button button-primary", {type: "submit", disabled: true});
@@ -418,20 +506,30 @@ async function showOfficeSettings(savedKey = null) {
   };
 
   const calendar = officeCalendarCard(current, isAdmin);
-  const sections = [form, calendar, officeTagCard(current, isAdmin), documentAdaptationsCard(current, isAdmin), settingsHistoryCard(history, settings, current)];
+  const sections = [form, calendar, officeTagCard(current, isAdmin), documentAdaptationsCard(current, isAdmin)];
   // An occupation's own cards of this page, for the modules whose settings the office has.
   for (const name of byModule.keys()) sections.push(...hc.modules[name]?.officeSettings?.(settings, current) || []);
   if (localAIAllowed()) {
     const models = el("button", "LLM稼働状況を開く", "text-button");
     models.type = "button";
     models.onclick = () => setScreen("office", {section: "local-ai"});
-    sections.unshift(card("LLM稼働状況", [el("p", "ローカルAI・クラウドLLMの稼働状況、患者の処理状況、モデル切替と比較", "hc-quiet"), models]));
+    tools.append(models);
   }
-  if (canManageStampOperators()) sections.unshift(stampOperatorSettings(current));
+  const stamp = canManageStampOperators() ? stampOperatorSettings(current) : null;
   const mapSettings = isAdmin && hc.actor && hc.officeWide && hc.visitMap && !hc.readOnly &&
     controls.has("core.office.lat") && controls.has("core.office.lon") ? mapDownloadSettings(current, controls) : null;
-  if (mapSettings) sections.unshift(mapSettings.box);
-  hcMain(officePage("settings", ...sections));
+  if (mapSettings) sections.push(mapSettings.box);
+  if (stamp) sections.push(stamp);
+  const usage = el("details", null, "settings-usage", el("summary", "下書きと文字起こしの利用状況"), status);
+  sections.push(usage, settingsHistoryCard(history, settings, current), tools);
+  for (const node of sections.slice(1)) {
+    const title = node.querySelector("h3, h2, summary")?.textContent;
+    if (title) links.push([title, node]);
+  }
+  links.push([localAIAllowed() ? "書き出し・稼働状況" : "設定の書き出し", tools]);
+  const daily = el("div", null, "settings-daily", ...sections);
+  const workspace = officeSettingsWorkspace(current, daily, links, controls, stamp);
+  hcMain(officePage("settings", workspace));
   const notice = savedKey && hc.page?.querySelector(".hc-notice");
   if (notice && hc.notice?.tone === "done") {
     const item = controls.get(savedKey);

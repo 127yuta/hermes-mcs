@@ -3836,6 +3836,52 @@
    "needs_at_load": {}
   },
   {
+   "name": "install_settings.js",
+   "provides": [
+    "installControl",
+    "installDeviceGuide",
+    "installDictionaryFields",
+    "installDictionaryTitle",
+    "installFieldValue",
+    "installFields",
+    "installMacSteps",
+    "installModes",
+    "installSettingsPanel",
+    "installTopics"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "reviewAction"
+    ],
+    "homecare_registry.js": [
+     "hc",
+     "pickList",
+     "setScreen"
+    ],
+    "app_runtime.js": [
+     "api"
+    ],
+    "ops.js": [
+     "awaitOpsReceipt",
+     "officeAdminOpsAvailable",
+     "opsPost",
+     "readOpsReceipt"
+    ],
+    "record_forms.js": [
+     "guardForm",
+     "leaveEditors",
+     "newRequestKey",
+     "recordControlId",
+     "trackEditor"
+    ],
+    "staff.js": [
+     "localAIAllowed"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "settings.js",
    "provides": [
     "SETTING_ENUM_LABELS",
@@ -3843,6 +3889,7 @@
     "exportSettingsJson",
     "formatSettingValue",
     "inferenceStatus",
+    "officeSettingsWorkspace",
     "pendingStampSave",
     "readSettingControl",
     "readSettingsHistory",
@@ -3888,6 +3935,7 @@
     "ops.js": [
      "awaitOpsReceipt",
      "canManageStampOperators",
+     "officeAdminOpsAvailable",
      "opsPost",
      "syncStampControls"
     ],
@@ -3920,6 +3968,9 @@
     ],
     "document_adaptations.js": [
      "documentAdaptationsCard"
+    ],
+    "install_settings.js": [
+     "installSettingsPanel"
     ],
     "resident_session.js": [
      "checkResidentSession"

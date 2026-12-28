@@ -59,6 +59,7 @@ def _snapshot(cfg, today):
         "terms_url": manifest["terms"]["url"] if manifest else "",
         "source_url": importer.SOURCE_URL if manifest else "",
         "review_on": review_on, "current_edition": current_edition,
+        "current": current,
         "can_build": managed and manifest is not None and today >= importer.EDITION_DATE,
     }
     state["revision"] = mcs_util.payload_hash([
