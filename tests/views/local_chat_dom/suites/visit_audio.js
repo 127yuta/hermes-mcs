@@ -1022,6 +1022,88 @@ async function checkConsentWithdrawalStopsListeningFirst() {
   });
 }
 
+async function checkIndependentDiarizationConsent() {
+  await withAudio(async saved => {
+    const hc = run("hc"), prior = {actor: hc.actor, patient: hc.patient, scope: hc.scope};
+    Object.assign(hc, {actor: 1, patient: 7, scope: "all"});
+    saved.cleanup = () => Object.assign(hc, prior);
+    const today = run("siteToday()"), reads = [], posts = [];
+    let wrong = true, stopped = false, consent = null;
+    sandbox.visitTranscriptStop = () => {stopped = true;};
+    sandbox.api = async (path, query) => {
+      reads.push([path, query.patient]);
+      if (path === "hc/audio-consent") return {patient_id: 7, recording_enabled: true, history: [],
+        consent: {recording: "agreed", recipient: "self", version: 8, explained_on: today},
+        choices: {recipient: {self: "本人"}, recording: {agreed: "同意する"}}};
+      return {patient_id: wrong ? 9 : 7, consent, diarization_enabled: false,
+        choices: {recipient: {self: "本人", family: "家族"}, decision: {agreed: "同意する", declined: "同意しない"}}};
+    };
+    sandbox.hcPost = async (op, body, {verify}) => {
+      posts.push([op, JSON.parse(JSON.stringify(body))]);
+      consent = body.values ? {patient_id: 7, version: 1, ...body.values}
+        : {...consent, decision: "revoked", revoked_on: body.revoked_on, version: 2};
+      assert.ok(verify({record: consent}));
+      assert.equal(verify({record: {...consent, patient_id: 8}}), false);
+      assert.equal(verify({record: {...consent, version: body.expected_version}}), false);
+      if (!body.values) {
+        panel.open = false;
+        await panel.ontoggle();
+        panel.open = true;
+        await panel.ontoggle();
+      }
+      return {record: consent, pending_diarizations: body.values ? 0 : 1};
+    };
+    const card = run("audioConsentCard")(PATIENT, () => true);
+    await settle();
+    assert.deepEqual(reads, [["hc/audio-consent", 7]]);
+    const panel = find(card, node => node.tagName === "details" && content(node).includes("話者分離の同意"));
+    panel.open = true;
+    await panel.ontoggle();
+    assert.match(content(panel), /読み込めませんでした/);
+    assert.equal(button(panel, "話者分離の同意を記録する"), null);
+    wrong = false;
+    await button(panel, "もう一度読み込む").onclick();
+    assert.match(content(panel), /設定はオフ/);
+    sandbox.reviewAction = async ({controls, collect}) => {
+      const inputs = Array.from(controls).flatMap(node => findAll(node, el => el.tagName === "input"));
+      const radios = inputs.filter(el => el.type === "radio");
+      assert.equal(radios.length, 4);
+      assert.equal(radios.some(el => el.checked), false);
+      radios.find(el => el.value === "family").checked = true;
+      radios.find(el => el.value === "agreed").checked = true;
+      const version = inputs.find(el => el.type === "text");
+      assert.equal(version.value, "");
+      version.value = "v2.1";
+      return collect();
+    };
+    await button(panel, "話者分離の同意を記録する").onclick();
+    assert.deepEqual(posts, [["audio-diarization-consent.record", {patient: 7, expected_version: 0,
+      values: {explained_on: today, explanation_version: "v2.1", recipient: "family", decision: "agreed"}}]]);
+    assert.match(content(panel), /v2\.1/);
+    const revoke = button(panel, "話者分離の同意を取り消す");
+    sandbox.reviewAction = async () => {hc.patient = 9; return today;};
+    await revoke.onclick();
+    assert.equal(posts.length, 1, "a patient change during confirmation prevents withdrawal");
+    hc.patient = 7;
+    sandbox.reviewAction = async ({description, collect}) => {
+      assert.match(description, /音声、会話の文字はそのまま残ります/);
+      return collect();
+    };
+    await revoke.onclick();
+    assert.deepEqual(posts.slice(1), [["audio-diarization-consent.revoke", {patient: 7, expected_version: 1, revoked_on: today}]]);
+    assert.match(content(panel), /取り消し済み/);
+    assert.match(content(panel), /削除待ち/);
+    assert.doesNotMatch(content(panel), /同意する/);
+    assert.equal(reads.length, 4, "reopening during the write cannot start another read");
+    await button(panel, "画面を更新する").onclick();
+    assert.match(content(panel), /取り消し済み/);
+    assert.doesNotMatch(content(panel), /削除待ち/);
+    assert.ok(button(card, "同意を取り消す"), "recording consent is unchanged");
+    assert.equal(stopped, false);
+    assert.deepEqual(reads.slice(1), Array(4).fill(["hc/audio-diarization-consent", 7]));
+  });
+}
+
 async function checkARefusalIsSaidWhereItStaysReadable() {
   await withAudio(async saved => {
     const log = [], posts = [];
@@ -1106,5 +1188,6 @@ module.exports = [
   collected("V4-5c checkBandRevokeStopsTheRecordingFirst", checkBandRevokeStopsTheRecordingFirst),
   collected("V4-6 checkConsentFormPreselectsNothing", checkConsentFormPreselectsNothing),
   collected("S9-8 checkConsentWithdrawalStopsListeningFirst", checkConsentWithdrawalStopsListeningFirst),
+  collected("VA12 checkIndependentDiarizationConsent", checkIndependentDiarizationConsent),
   collected("S9-10 checkARefusalIsSaidWhereItStaysReadable", checkARefusalIsSaidWhereItStaysReadable),
 ];

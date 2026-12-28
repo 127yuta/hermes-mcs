@@ -1660,8 +1660,8 @@ body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
 .ledger-entry h4, .ledger-entry p { margin: 0 0 var(--space-4); }
 .ledger-entry h4 { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); }
 .ledger-entry .record-operations { margin-top: var(--space-12); }
-.ledger-entry .record-actions { display: flex; flex-wrap: wrap; gap: var(--space-6) var(--space-12); align-items: center; }
-.ledger-entry > .hc-expand > summary { min-height: var(--size-44); padding-block: var(--space-10); color: var(--accent-ink); cursor: pointer; }
+:is(.ledger-entry, .audio-consents) .record-actions { display: flex; flex-wrap: wrap; gap: var(--space-6) var(--space-12); align-items: center; }
+:is(.ledger-entry, .audio-consents) > .hc-expand > summary { min-height: var(--size-44); padding-block: var(--space-10); color: var(--accent-ink); cursor: pointer; }
 .contact-form .record-operations { margin-top: 0; }
 .contact-form .record-actions, .contact-text-panel, .contact-output:not(:empty) { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-10); min-inline-size: 0; }
 /* The whole text is read before it is used, so the field grows with it. */

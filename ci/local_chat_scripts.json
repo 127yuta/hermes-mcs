@@ -1770,6 +1770,7 @@
     "audioConsentSummary",
     "audioContextBanner",
     "audioContextInfo",
+    "audioDiarizationConsent",
     "audioForget",
     "audioLost",
     "audioNow",
@@ -1810,7 +1811,8 @@
      "panelReads",
      "readProblem",
      "reviewAction",
-     "reviewDate"
+     "reviewDate",
+     "reviewField"
     ],
     "homecare_registry.js": [
      "hc",
@@ -1820,6 +1822,7 @@
      "ledgerIdentity",
      "longDay",
      "patientRef",
+     "patientWriteGuard",
      "recordActions",
      "showNotice",
      "siteToday",

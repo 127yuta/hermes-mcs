@@ -232,6 +232,31 @@ def test_recording_revocation_immediately_stops_diarization(world):
     assert diarization.allowed(db, inside) is False
 
 
+def test_patient_card_can_record_and_revoke_only_diarization_while_disabled(world):
+    db, actor, inside, outside = world
+    recording = _agree_recording(db, actor, inside)
+    ctx = {"registry": REGISTRY, "allowed": {11}, "actor_context": _session_ctx(actor)}
+    route = "audio-diarization-consent"
+
+    def read():
+        return homecare_api.read(db, route, {"patient": str(inside)}, **ctx)
+
+    initial = read()
+    assert initial["consent"] is None and not initial["diarization_enabled"]
+    assert initial["choices"]["decision"] == {"agreed": "同意する", "declined": "同意しない"}
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        homecare_api.read(db, route, {"patient": str(outside)}, **ctx)
+    target = {"patient": inside, "actor": actor}
+    values = {"explained_on": _today(), "explanation_version": "v2.1", "recipient": "family", "decision": "agreed"}
+    saved = homecare_api.write(db, route + ".record", {**target, "expected_version": 0, "values": values}, **ctx)
+    assert read()["consent"] == saved["record"]
+    assert saved["record"]["explanation_version"] == "v2.1" and not read()["allowed"]
+    withdrawal = {**target, "expected_version": saved["record"]["version"], "revoked_on": _today()}
+    revoked = homecare_api.write(db, route + ".revoke", withdrawal, **ctx)
+    assert revoked["pending_diarizations"] == 0 and read()["consent"]["decision"] == "revoked"
+    assert recording_consent.recording_consent(db, inside) == recording
+
+
 def test_patient_scope_other_patient_isolation_and_version_conflict(world):
     db, actor, inside, outside = world
     _set_flag(db, audio.ENABLED_KEY, True, actor)

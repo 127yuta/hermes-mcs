@@ -64,7 +64,7 @@ function audioChoices(legend, name, options, {required = true, checked = ""} = {
   const radios = Object.entries(options).map(([value, label]) => {
     const radio = el("input", null, "", {type: "radio", name, value, required});
     radio.checked = value === checked;
-    group.append(el("label", null, "", radio, el("span", label)));
+    group.append(el("label", null, "hc-field hc-check", radio, el("span", label)));
     return radio;
   });
   return {node: group, value: () => radios.find(radio => radio.checked)?.value || ""};
@@ -95,9 +95,91 @@ function audioSavedConsent(data) {
   audioChanged(null, {stop: true});
   return audioPendingNote(data);
 }
+// Recording and speaker separation have independent decisions, revisions and withdrawal effects.
+function audioDiarizationConsent(patient, current) {
+  const summary = el("summary", "話者分離の同意");
+  const body = el("div");
+  const section = el("details", null, "hc-expand", summary, body);
+  const id = patient.patient_id;
+  let generation = 0, writing = false;
+  section.ontoggle = () => {
+    if (writing) return;
+    if (section.open) return reload();
+    ++generation;
+    body.replaceChildren();
+  };
+  async function reload() {
+    if (!current() || !section.open || !section.isConnected) return;
+    const turn = ++generation, guard = patientWriteGuard(id);
+    body.replaceChildren(el("p", "話者分離の同意を読み込んでいます。", "state-note is-loading", {role: "status"}));
+    const data = await audioRead("hc/audio-diarization-consent", {patient: id});
+    if (!current() || turn !== generation || !section.isConnected || !section.open) return;
+    const row = data?.consent;
+    if (!guard() || data?.patient_id !== id || !data.choices?.decision || !data.choices.recipient ||
+        (row && row.patient_id !== id)) {
+      body.replaceChildren(readProblem("話者分離の同意を読み込めませんでした。", null, reload, current));
+      return;
+    }
+    const state = row ? AUDIO_STATE[row.decision] : "未記録";
+    const pairs = [["話者分離", state]];
+    if (row) pairs.push(["説明した日", longDay(row.explained_on)], ["説明文の版", row.explanation_version],
+      ["説明した相手", data.choices.recipient[row.recipient]]);
+    if (row?.revoked_on) pairs.push(["取り消した日", longDay(row.revoked_on)]);
+    const actions = recordActions("話者分離の同意の操作", async () => {
+      audioChanged();
+      await reload();
+      if (section.open && section.isConnected && document.activeElement === document.body) summary.focus();
+    });
+    const submit = request => actions.submit({...request,
+      hold: () => {writing = true; return () => {writing = false;};},
+      verify: result => result.record?.patient_id === id && result.record.version === target.expected_version + 1,
+      warning: result => {
+        if (!result.pending_diarizations) return null;
+        audioChanged();
+        body.replaceChildren(kv([["話者分離", AUDIO_STATE[result.record.decision]]]), actions.box);
+        return "話者を分けた情報は削除待ちです。";
+      }}, {guard: () => current() && guard() && turn === generation});
+    const target = {patient: id, expected_version: row?.version || 0};
+    const withdraw = "話者分離を止め、保存した話者の区分を削除します。録音の同意と音声、会話の文字はそのまま残ります。";
+    const add = el("button", row ? "話者分離の同意を記録し直す" : "話者分離の同意を記録する", "button", {type: "button"});
+    add.onclick = () => {
+      const date = reviewDate("説明した日", siteToday(), {max: siteToday()});
+      const version = el("input", null, "", {type: "text", required: true, autocomplete: "off", spellcheck: false,
+        pattern: "v[1-9][0-9]{0,2}(?:[.][0-9]{1,2})?", maxLength: 7});
+      const recipient = audioChoices("説明した相手", "diarization-recipient", data.choices.recipient);
+      const decision = audioChoices("話者分離について", "diarization-decision", data.choices.decision);
+      return submit({op: "audio-diarization-consent.record", body: values => ({...target, values}),
+        review: {title: "話者分離の同意を記録しますか", fields: [patientRef(patient), ["いまの記録", state]],
+          description: "録音の同意とは別に、承認済みの説明文を使って確認した内容を記録します。"
+            + (row?.decision === "agreed" ? "「同意しない」を選ぶと" + withdraw : ""),
+          controls: [date.node, reviewField("説明文の版（必須）", version, "説明に使った版を入力してください（例 v2.1）。"),
+            recipient.node, decision.node], accept: "話者分離の同意を保存",
+          collect: () => ({explained_on: date.input.value, explanation_version: version.value,
+            recipient: recipient.value(), decision: decision.value()})},
+        saved: "話者分離の同意を記録しました。"});
+    };
+    actions.controls.append(add);
+    if (row?.decision === "agreed") {
+      const revoke = el("button", "話者分離の同意を取り消す", "button", {type: "button"});
+      revoke.onclick = () => {
+        const date = reviewDate("取り消した日", siteToday(), {min: row.explained_on, max: siteToday()});
+        return submit({op: "audio-diarization-consent.revoke", body: revoked_on => ({...target, revoked_on}),
+          review: {title: "話者分離だけを取り消しますか", fields: [patientRef(patient), ["説明した日", longDay(row.explained_on)]],
+            description: withdraw, controls: [date.node], accept: "話者分離の同意を取り消す", collect: () => date.input.value},
+          saved: "話者分離の同意を取り消しました。"});
+      };
+      actions.controls.append(revoke);
+    }
+    body.replaceChildren(kv(pairs), el("p", data.diarization_enabled
+      ? "同意があるときは、録音ごとに仮の番号で話者を示します。過去の録音は自動で処理し直しません。"
+      : "話者分離の設定はオフです。同意の記録と取り消しはできます。", "hc-quiet"), actions.box);
+  }
+  return section;
+}
 function audioConsentCard(patient, current) {
   const body = el("div", null, "audio-consent", el("p", "録音の同意を読み込んでいます。", "state-note is-loading", {role: "status"}));
-  const box = card("録音の同意", [body], {wide: true});
+  const box = card("録音の同意", [body, audioDiarizationConsent(patient, current)], {wide: true});
+  box.classList.add("audio-consents");
   let generation = 0;
   const reload = async () => {
     const turn = ++generation;
