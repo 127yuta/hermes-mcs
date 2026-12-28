@@ -83,7 +83,7 @@ def _light_lines(db, patient_id):
     return rows
 
 
-def _schedule_display(schedules):
+def _schedule_display(schedules, *, bounded_line):
     """Keep the instruction's own dates, quantities and timing order. Never assign dates to undated steps."""
     entries = []
     for inst in schedules:
@@ -95,6 +95,13 @@ def _schedule_display(schedules):
                         "condition", "max_times", "max_per_day", "min_interval_hours"):
                 if key in val:
                     entry[key] = val[key]
+            # A timing may have a shorter application window than its siblings. Keep derived
+            # bounds apart from the dates entered on the instruction or on its individual steps.
+            if (bounded_line and val["pattern"] not in ("daily", "specific_dates")
+                    and not (inst.get("starts_on") and inst.get("ends_on"))):
+                start, detail = pharmacy_expected._schedule_dates(bounded_line, inst)
+                if start and detail:
+                    entry["bounds"] = {"start": start, "end": detail["end"].isoformat()}
         entries.append(entry)
     return entries
 
@@ -132,9 +139,17 @@ def _item(line, header):
             "derivation": None, "reason": found.get("reason"), "start_substituted": False, "switched_from": None}
     if schedules := line.get("schedule_instructions"):
         slots = pharmacy_expected.line_timings(line) if any(s.get("timings") for s in schedules) else []
-        applicable = [s for s in schedules if not slots or not s.get("timings") or set(slots).intersection(s["timings"])]
+        applicable = []
+        for inst in schedules:
+            if slots and inst.get("timings"):
+                timings = [t for t in inst["timings"] if t in slots]
+                if not timings:
+                    continue
+                # Prescription and RP instructions are shared. Narrow the display copy only.
+                inst = {**inst, "timings": timings}
+            applicable.append(inst)
         if applicable:
-            item["schedules"] = _schedule_display(applicable)
+            item["schedules"] = _schedule_display(applicable, bounded_line=line if found.get("non_daily") else None)
         if found.get("non_daily") and (daily := _daily_periods(line, applicable, slots)):
             item["daily_periods"] = daily
     if found["mark"] == "period":

@@ -8703,6 +8703,7 @@
      "rxPatient"
     ],
     "pharmacy_lines.js": [
+     "RX_IX_SCHED_PATTERNS",
      "rxInstructionDose",
      "rxInstructionLine",
      "rxInstructionSchedule",

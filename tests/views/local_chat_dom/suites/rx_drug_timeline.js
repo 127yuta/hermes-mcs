@@ -520,6 +520,78 @@ async function checkDrugTimelineRecordedDosingDays() {
   } finally {h.leave();}
 }
 
+// Different timings on one line need their own bounds. A reference and a dosing mark may share a date.
+async function checkDrugTimelineMixedTimings() {
+  const issued = "2028-02-26", leap = "2028-02-29", end = "2028-03-02", next = "2028-03-04";
+  const a = "合成薬A錠", b = "合成薬B錠", c = "合成薬C錠";
+  const mornings = {status: "confirmed", pattern: "specific_dates", dates: [leap, next], timings: ["morning"]};
+  const evenings = {status: "confirmed", pattern: "every_other_day", timings: ["evening"]};
+  const quantity = {amount: "0.5", unit: "錠", basis: "product", meaning: "single"};
+  const daily = {status: "confirmed", pattern: "daily", timings: ["evening"], start_basis: "first_dose", quantity};
+  const course = (position, drug_key, drug_name, schedule, extra = {}) =>
+    dtItem(11, position, leap, next, {issued_on: issued, drug_key, drug_name, schedules: [mornings, schedule], ...extra});
+  const data = dtData({from: "2027-10-01", to: "2028-03-31", today: end, visits: [], absences: [],
+    prescriptions: [dtRx(11, issued, [dtLine(1, a, "2"), dtLine(2, b, "2"), dtLine(3, c, "2")])],
+    rows: [
+      dtRow(DT_A, a, [course(1, DT_A, a, {...evenings, starts_on: leap, ends_on: next})]),
+      dtRow(DT_B, b, [course(2, DT_B, b, daily, {daily_periods: [{start: leap, end, timings: ["evening"], quantity}]})]),
+      dtRow(DT_C, c, [course(3, DT_C, c, {...evenings, calendar_days: 3, bounds: {start: leap, end}})]),
+    ]});
+  const h = dtHarness([data], Date.UTC(2028, 2, 2, 3));
+  const onDay = day => {
+    const input = h.box.querySelector(".dt-day").querySelector("input");
+    input.value = day;
+    input.onchange();
+    return h.box.querySelector(".dt-day-list");
+  };
+  const print = timeline => sandbox.dtPrintSheet({timeline, patient_name: "合成患者", printed_on: end}, 1);
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const hits = marks(h.box);
+    assert.deepEqual(hits.map(hit => [hit.dataset.from, hit.dataset.to]),
+      [[leap, leap], [next, next], [leap, end], [next, next], [leap, leap], [next, next]],
+      "an unresolved instruction neither covers the intervening days nor obscures the adjacent press target");
+    assert.match(label(hits[0]), /指定日.*朝/);
+    assert.doesNotMatch(label(hits[0]), /夕/);
+    const list = onDay(end);
+    const [known, uncertain] = content(list).split("服用日を特定できない薬");
+    assert.match(known, /服用期間がかかる薬[\s\S]*合成薬B錠.*毎日.*夕.*3\/2/);
+    assert.match(known, /夕.*0\.5錠/);
+    assert.doesNotMatch(known, /合成薬[AC]錠|朝|隔日/);
+    assert.match(uncertain, /合成薬A錠.*夕.*隔日[\s\S]*合成薬C錠.*夕.*隔日/);
+    assert.doesNotMatch(uncertain, /指定日|朝|合成薬B錠/);
+    find(list, node => node.tagName === "button" && node.textContent.includes(a)).onclick();
+    const detail = h.box.querySelector(".dt-detail");
+    assert.match(content(detail), /服用日は原本で確認[\s\S]*指定日.*朝[\s\S]*隔日.*夕/);
+    assert.doesNotMatch(content(detail), /選んだ日付/);
+    key(detail, "Escape");
+    assert.equal(document.activeElement, hits[0]);
+    const one = content(onDay("2028-03-03"));
+    assert.match(one, /服用日を特定できない薬[\s\S]*合成薬A錠.*夕.*隔日/);
+    assert.doesNotMatch(one, /合成薬[BC]錠/);
+    const [specified, other] = content(onDay(next)).split("服用日を特定できない薬");
+    assert.match(specified, /合成薬A錠.*指定日.*朝[\s\S]*合成薬B錠.*指定日.*朝[\s\S]*合成薬C錠.*指定日.*朝/);
+    assert.doesNotMatch(specified, /毎日|夕/);
+    assert.match(other, /合成薬A錠.*夕.*隔日/);
+    assert.doesNotMatch(other, /合成薬[BC]錠/);
+    hits[2].onclick();
+    const sheet = print(data);
+    const printedName = findAll(sheet, node => node.className === "dt-print-drug")[1];
+    const dailyBar = findAll(sheet, node => String(node.className).split(" ").includes("dt-period"))[2];
+    assert.match(content(dailyBar), /毎日.*夕.*0\.5錠/);
+    for (const box of [detail, h.box.querySelector(".dt-compare-table"), printedName]) {
+      assert.equal(content(box).split("0.5錠").length, 2, "the derived daily dates must not repeat the dose");
+      assert.match(content(box), /開始の根拠 初回服用[\s\S]*毎日.*夕.*2\/29\(火\)〜3\/2\(木\)/);
+      assert.doesNotMatch(content(box), /毎日.*夕.*2\/29\(火\)〜3\/4\(土\)/);
+    }
+    const clipped = print({...data, from: "2028-03-03", to: "2028-03-03"});
+    const marksInGap = findAll(clipped, node => String(node.className).split(" ").includes("dt-bar"));
+    assert.equal(marksInGap.length, 1, "only A still has an unresolved instruction inside this window");
+    assert.match(marksInGap[0].className, /\bdt-unknown\b/);
+    assert.equal(h.requests.length, 1);
+  } finally {h.leave();}
+}
 
 async function checkDrugTimelineSkippedSchedules() {
   const dates = {next: {correction: {adjusted_on: "2026-12-13"}}, runout: {correction: null}};
@@ -1697,6 +1769,7 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineDayAndViews", checkDrugTimelineDayAndViews)),
   whenPharmacy(collected("1633 checkDrugTimelineScheduleDates", checkDrugTimelineScheduleDates)),
   whenPharmacy(collected("1633 checkDrugTimelineRecordedDosingDays", checkDrugTimelineRecordedDosingDays)),
+  whenPharmacy(collected("1633 checkDrugTimelineMixedTimings", checkDrugTimelineMixedTimings)),
   whenPharmacy(collected("1633 checkDrugTimelineSkippedSchedules", checkDrugTimelineSkippedSchedules)),
   whenPharmacy(collected("1633 checkScheduleForecastProvenance", checkScheduleForecastProvenance)),
   whenPharmacy(collected("1425 checkDrugTimelinePrintsOnlyWhatWasRecorded", checkDrugTimelinePrintsOnlyWhatWasRecorded)),

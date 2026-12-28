@@ -78,29 +78,35 @@ function dtScheduleText(item) {
     if (dose_days) lines.push(`指示上の服用日数 ${dose_days}日`);
   }
   for (const daily of item.daily_periods || []) {
-    if (!item.schedules.some(s => s.pattern === "daily" && s.timings?.some(t => daily.timings.includes(t)))) {
-      lines.push(dtDailyText(daily));
-    }
+    // A start basis or timing alone does not tell the reader when the daily course ends.
+    const printed = item.schedules.some(s => s.pattern === "daily" && s.starts_on === daily.start &&
+      s.ends_on === daily.end && daily.timings.every(t => s.timings?.includes(t)));
+    if (!printed) lines.push(rxInstructionLine("毎日分の期間", rxTimings(daily.timings), dtSpanText(daily.start, daily.end)));
   }
   return lines.join("\n");
 }
 function dtDisplayItems(view, item) {
   if (item.mark !== "period" || !dtVaries(item) || dtLater(view, item)) return [item];
-  const ranges = [];
+  const ranges = [], references = [];
   const add = (start, end, text) => {
     if (start && end && start <= end && item.start <= start && end <= item.end) ranges.push({start, end, text});
   };
   for (const s of item.schedules) {
-    if (s.status !== "confirmed") continue;
-    if (s.pattern === "specific_dates") {
-      for (const day of s.dates || []) add(day, day, rxInstructionLine("指定日 " + dayLabel(day), dtScheduleDose(s)));
-    } else if (s.pattern === "titration") {
+    if (s.status !== "confirmed" || s.pattern === "daily") continue;
+    const before = ranges.length;
+    if (s.pattern === "specific_dates" && s.dates?.length) {
+      for (const day of s.dates) add(day, day, rxInstructionLine("指定日 " + dayLabel(day), dtScheduleDose(s)));
+      if (ranges.length > before) continue;
+    } else if (s.pattern === "titration" && s.steps?.length) {
       const labels = rxInstructionSchedule(s).slice(1);
-      (s.steps || []).forEach((step, i) => add(step.starts_on, step.ends_on, rxInstructionLine(rxTimings(s.timings), labels[i])));
+      s.steps.forEach((step, i) => add(step.starts_on, step.ends_on, rxInstructionLine(rxTimings(s.timings), labels[i])));
+      if (ranges.length - before === s.steps.length) continue;
     }
+    // A second timing can remain unresolved even on a day with a recorded dose.
+    const start = s.starts_on || s.bounds?.start || item.start, end = s.ends_on || s.bounds?.end || item.end;
+    if (start <= view.to && end >= view.from) references.push({...item, start, end, instructionOnly: s});
   }
   for (const daily of item.daily_periods || []) add(daily.start, daily.end, dtDailyText(daily));
-  if (!ranges.length) return [{...item, instructionOnly: true}];
   // Overlapping timings share a press target on the line's lane. Keep their own labels and bounds
   // for the day list. Adjacent steps remain separately reachable, including after clipping.
   const bars = [];
@@ -111,6 +117,14 @@ function dtDisplayItems(view, item) {
       if (part.end > prior.end) prior.end = part.end;
       prior.parts.push(part);
     } else bars.push({...item, start: part.start, end: part.end, parts: [part]});
+  }
+  // Keep each reference in the day list. Reuse an existing press target if the reference
+  // starts on a visible mark of this same prescription line, including at a clipped edge.
+  const firstDay = part => part.start < view.from ? view.from : part.start;
+  for (const ref of references) {
+    const day = firstDay(ref);
+    ref.anchor = bars.find(b => b.instructionOnly ? firstDay(b) === day : b.start <= day && day <= b.end);
+    bars.push(ref);
   }
   return bars;
 }
@@ -131,7 +145,11 @@ function dtCourseText(item, printed = false) {
 }
 function dtPeriodDetail(item) {
   if (item.parts) return dtSpanText(item.start, item.end);
-  if (item.instructionOnly) return `指示の適用期間 ${dtSpanText(item.start, item.end)}・服用日は原本で確認`;
+  if (item.instructionOnly) {
+    const {timings, pattern} = item.instructionOnly;
+    return rxInstructionLine(rxTimings(timings), RX_IX_SCHED_PATTERNS[pattern],
+      `指示の適用期間 ${dtSpanText(item.start, item.end)}・服用日は原本で確認`);
+  }
   if (item.mark === "period" && dtVaries(item)) return `指示の適用開始 ${longDay(item.start)}`;
   if (item.start_unknown) return dtUnknownStart(item, longDay);
   if (item.mark === "point") return `処方日 ${longDay(item.start)}（期間を数えない薬）`;
@@ -434,7 +452,7 @@ function dtGrid(view) {
     view.bars.set(row, bars);
     // Each mark's press target is kept by what it shows, so the day list can open the same detail.
     for (const [part, made] of [...row.gaps.map(gap => [gap, dtGap(view, row, gap)]),
-      ...bars.map(item => [item, dtBar(view, row, item)])]) {
+      ...bars.filter(item => !item.anchor).map(item => [item, dtBar(view, row, item)])]) {
       track.append(...made);
       if (made[1]) {hits.push(made[1]); view.hits?.set(part, made[1]);}
     }
@@ -525,7 +543,7 @@ function dtOnDay(view) {
     const covered = [], pointed = [], open = [], undated = [], uncertain = [], empty = [], issued = [];
     // Each entry opens the detail its mark opens, so a mark too close to press is reached here as well.
     const entry = (text, part, show) => {
-      const hit = view.hits?.get(part);
+      const hit = view.hits?.get(part.anchor || part);
       if (!hit) return text;
       const go = el("button", text, "text-button");
       go.type = "button";

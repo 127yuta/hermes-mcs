@@ -111,6 +111,40 @@ class TimelineSchedule(TestCase):
         self.assertNotIn("daily_periods", items[2])
         self.assertEqual((items[2]["start"], items[2]["end"]), (LEAP, "2028-03-06"))
 
+    def test_shared_instruction_keeps_only_each_lines_timings_and_leaves_the_prescription_intact(self):
+        self.save([_dates(timings=["morning", "evening"])],
+                  line(days=2, per_day=1, timings=["morning"]),
+                  line("合成薬B", 2, drug_code="690000002", days=2, per_day=1, timings=["evening"]))
+        data = timeline.timeline(self.db, self.patient, start=LEAP, end=LATER, today="2028-03-02")
+        items = {i["position"]: i for row in data["rows"] for i in row["items"]}
+        original, = data["prescriptions"][0]["instructions"]
+        self.assertCountEqual(original["timings"], ["morning", "evening"])
+        for pos, timing in enumerate(("morning", "evening"), 1):
+            schedule, = items[pos]["schedules"]
+            self.assertEqual(schedule["timings"], [timing])
+            self.assertEqual(schedule["dates"], [LEAP, LATER])
+            self.assertNotIn("daily_periods", items[pos])
+
+    def test_mixed_daily_and_unresolved_periods_keep_their_own_calculated_end(self):
+        alternate = _schedule("first_dose", pattern="every_other_day", timings=["evening"],
+                              target={"scope": "line", "number": 1})
+        alternate["value"]["calendar_days"] = 3
+        daily = _schedule("first_dose", timings=["noon", "evening"], target={"scope": "line", "number": 2})
+        self.save([_dates(timings=["morning"]), alternate, daily],
+                  line(days=3, started_on=LEAP, per_day=2, amount="2", timings=["morning", "evening"]),
+                  line("合成薬B", 2, drug_code="690000002", days=3, started_on=LEAP,
+                       per_day=2, amount="2", timings=["morning", "evening"]))
+        items = {i["position"]: i for row in self.read() for i in row["items"]}
+        intervals = {s["pattern"]: s for i in items.values() for s in i["schedules"]}
+        self.assertEqual(intervals["every_other_day"]["bounds"], {"start": LEAP, "end": "2028-03-02"})
+        self.assertNotIn("ends_on", intervals["every_other_day"])
+        self.assertNotIn("daily_periods", items[1])
+        self.assertEqual(intervals["daily"]["timings"], ["evening"])
+        self.assertEqual(items[2]["daily_periods"], [{"start": LEAP, "end": "2028-03-02", "timings": ["evening"]}])
+        self.assertEqual([items[pos]["end"] for pos in (1, 2)], [LATER, LATER])
+        self.assertEqual(expected.expected_next(self.db, self.patient), "2028-03-05")
+
+
     def test_an_entered_end_does_not_make_an_interval_a_daily_evening(self):
         self.save([_dates(timings=["morning"])],
                   line(days=4, started_on=LEAP, ended_on="2028-03-06", interval_days=2,
