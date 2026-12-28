@@ -26,7 +26,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 import copy
 import fcntl
 import hashlib
@@ -966,6 +966,8 @@ def build_default_runners(
             total_samples,
             argv,
             deadline=time.monotonic() + isolation.STAGE_LIMITS[stage].timeout_s,
+            current=lambda: True,
+            launch_guard=nullcontext,
             asr_rows=asr_rows,
             temp_root=work_dir,
         )
