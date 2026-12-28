@@ -587,17 +587,20 @@ async function checkVisitDraftWithRestrictedStatus() {
     hc.modules.pharmacy = loaded;
     const kind = "pharmacy.home_visit", qualification = "pharmacy.pharmacist";
     hc.meta.modules = [pharmacy];
-    hc.meta.visit_kinds = {[kind]: "定期の訪問", "core.other": "その他の訪問"};
+    const errands = {"pharmacy.delivery": "配薬のみ", "pharmacy.task.collection": "集金のみ",
+      "pharmacy.task.contract": "契約", "core.other": "その他の訪問"};
+    hc.meta.visit_kinds = {[kind]: "定期の訪問", ...errands};
     hc.meta.done_requires = {[kind]: [qualification]};
+    hc.meta.transitions = {"core.visit": {planned: ["done", "cancelled"]}};
     const prior = {crypto: sandbox.crypto, AbortController: sandbox.AbortController,
       TextEncoder: sandbox.TextEncoder, csrfPost: sandbox.csrfPost};
     const focus = document.activeElement, {user, editorDrafts} = hc;
     const emit = (field, type) => field.dispatchEvent(new StubEvent(type, {bubbles: true}));
     const selector = run("draftSelector"), calls = [], keys = [];
     let value;
-    async function open(defaults = {}) {
+    async function open(defaults = {}, record = null) {
       host.firstChild?.remove();
-      const form = sandbox.patientVisitForm(patient, null, () => assert.fail("draft registered a visit"), "2026-12-28", {defaults});
+      const form = sandbox.patientVisitForm(patient, record, () => assert.fail("draft registered a visit"), "2026-12-28", {defaults});
       const controls = visitDraftControls(form);
       // Emulate the compound selector and attribute presence missing from the DOM stub.
       for (const control of controls) control.hasAttribute = key => control.getAttribute(key) !== null;
@@ -609,6 +612,79 @@ async function checkVisitDraftWithRestrictedStatus() {
       emit(field("kind"), "focusin");
       await settle();
       return {form, field, done: field("status").options.find(o => o.value === "done")};
+    }
+    async function saveInputs({form, field}, input) {
+      for (const [name, text] of Object.entries(input)) {
+        const control = field(name);
+        assert.ok(control.matches(":enabled"), name);
+        if (control.type === "checkbox") control.checked = text;
+        else control.value = text;
+        emit(control, "input");
+        emit(control, "change");
+      }
+      emit(field("note"), "focusout");
+      await settle();
+      assert.match(content(form), /一時保存済み（未登録）/);
+      assert.equal(calls.at(-1).op, "save");
+      const fields = sandbox.draftFields(form);
+      assert.deepEqual(Object.fromEntries(JSON.parse(value).map(([index, text]) => [fields[index].name, text])), input);
+    }
+    async function restoreInputs({form, field}, input) {
+      const restore = button(form, "下書きを復元");
+      assert.equal(restore.disabled, false, input.kind);
+      restore.click();
+      await settle();
+      assert.equal(new Set(calls.map(call => call.key)).size, 1);
+      for (const [name, text] of Object.entries(input)) {
+        const control = field(name);
+        assert.equal(control.type === "checkbox" ? control.checked : control.value, text, name);
+      }
+    }
+    async function checkEdit(next) {
+      const record = {patient_id: patient.patient_id, visit_id: 217, version: 1, visit_date: "2026-12-28",
+        kind, status: "planned", staff_id: hc.actor, start_time: "10:00", note: ""};
+      const edit = () => open({}, record);
+      value = null;
+      calls.length = 0;
+      const first = await edit();
+      assert.ok(first.done.disabled && first.done.hidden);
+      const input = {kind: next, status: "done", actual_start_time: "10:05", actual_end_time: "10:35", note: "合成の申し送り"};
+      await saveInputs(first, input);
+      assert.ok(!first.done.disabled && !first.done.hidden);
+      const reopened = await edit();
+      assert.ok(reopened.done.disabled && reopened.done.hidden, "preflight does not release the original lock");
+      const fields = sandbox.draftFields(reopened.form), entries = JSON.parse(value);
+      const read = () => sandbox.draftRestoreValues(reopened.form, fields, entries);
+      assert.ok(read());
+      const option = reopened.field("kind").options.find(o => o.value === next);
+      const disabled = option.disabled;
+      option.disabled = true;
+      assert.equal(read(), null, "a locked destination kind remains unavailable");
+      option.disabled = disabled;
+      // The stub does not implement optgroup selectors.
+      reopened.done.closest = s => s === "optgroup[disabled]" ? {} : Element.prototype.closest.call(reopened.done, s);
+      assert.equal(read(), null, "an optgroup lock still applies to the dynamic option");
+      delete reopened.done.closest;
+      hc.meta.done_requires[next] = [qualification];
+      assert.equal(read(), null, "a replacement kind can itself require a signed-in pharmacist");
+      delete hc.meta.done_requires[next];
+      await restoreInputs(reopened, input);
+      assert.ok(!reopened.done.disabled && !reopened.done.hidden);
+      assert.ok(reopened.field("actual_start_time").matches(":enabled"));
+      const relocked = await edit();
+      relocked.field("status").addEventListener("change", () => {relocked.done.disabled = true;});
+      button(relocked.form, "下書きを復元").click();
+      await settle();
+      assert.equal(relocked.field("kind").value, kind, "a lock during restore rolls back all inputs");
+      assert.equal(relocked.field("status").value, "planned");
+      assert.equal(relocked.field("actual_start_time").value, "");
+      assert.equal(relocked.field("note").value, "");
+      // With no proposed kind this would complete the original, restricted visit.
+      value = JSON.stringify(entries.filter(([i]) => fields[i].name !== "kind"));
+      const denied = await edit();
+      assert.ok(button(denied.form, "下書きを復元").disabled);
+      assert.equal(denied.field("status").value, "planned");
+      assert.equal(denied.field("note").value, "");
     }
     try {
       hc.editorDrafts = true;
@@ -627,33 +703,16 @@ async function checkVisitDraftWithRestrictedStatus() {
         hc.staff[0].qualifications = guest ? [qualification] : [];
         value = null;
         calls.length = 0;
-        const {form, field, done} = await open();
+        const first = await open();
+        const {form, field, done} = first;
         assert.equal(done.disabled, false);
         const input = {kind, note: "合成の申し送り", collect_money: true, method: "cash", amount_yen: "1250"};
-        for (const [name, text] of Object.entries(input)) {
-          const control = field(name);
-          assert.ok(control.matches(":enabled"), name);
-          if (control.type === "checkbox") control.checked = text;
-          else control.value = text;
-          emit(control, "input");
-          emit(control, "change");
-        }
-        emit(field("note"), "focusout");
-        await settle();
+        await saveInputs(first, input);
         assert.ok(done.disabled && done.hidden);
-        assert.match(content(form), /一時保存済み（未登録）/);
-        assert.equal(calls.at(-1).op, "save");
         const saved = JSON.parse(value);
         const fields = sandbox.draftFields(form);
-        assert.deepEqual(Object.fromEntries(saved.map(([index, text]) => [fields[index].name, text])), input);
         const reopened = await open();
-        button(reopened.form, "下書きを復元").click();
-        await settle();
-        assert.equal(new Set(calls.map(call => call.key)).size, 1);
-        for (const [name, text] of Object.entries(input)) {
-          const control = reopened.field(name);
-          assert.equal(control.type === "checkbox" ? control.checked : control.value, text, name);
-        }
+        await restoreInputs(reopened, input);
         assert.ok(reopened.done.disabled && reopened.done.hidden);
         value = JSON.stringify([...saved, [fields.indexOf(field("status")), "done"]]);
         const denied = await open();
@@ -667,6 +726,7 @@ async function checkVisitDraftWithRestrictedStatus() {
         preset.field("status").options.find(o => o.value === "cancelled").disabled = true;
         emit(preset.field("note"), "input");
         assert.match(content(preset.form), /入力欄が変わりました/, "a separate lock still changes the structure");
+        for (const next of Object.keys(errands)) await checkEdit(next);
       }
     } finally {
       Object.assign(sandbox, prior);

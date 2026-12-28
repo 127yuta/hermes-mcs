@@ -245,10 +245,11 @@ function draftRestoreValues(form, fields, entries) {
         (field.draftAccept && !field.draftAccept(text))) return null;
     if (field.options) {
       const option = [...field.options].find(o => o.value === text);
-      // A disabled fieldset disables the options too. Reject independent locks now and
-      // recheck :enabled on the actual option as soon as the controller opens the group.
-      if (!option || option.disabled || option.closest("optgroup[disabled]") ||
-          (!field.matches(":disabled") && !option.matches(":enabled"))) return null;
+      if (!option || option.closest("optgroup[disabled]")) return null;
+      // Only the designated option can depend on another proposed choice. The form must
+      // approve it below, and once selected it must actually be enabled on revalidation.
+      const pending = option.disabled && option === field.draftDynamicOption && form.draftAccept && field.value !== text;
+      if (!pending && (option.disabled || !field.matches(":disabled") && !option.matches(":enabled"))) return null;
     }
     values.set(field, text);
   }

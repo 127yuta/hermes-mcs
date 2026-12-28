@@ -580,7 +580,11 @@ function patientVisitForm(patient, record, saved, date = "", options = {}) {
     for (const read of taskReaders.values()) if (read?.draftAccept && !read.draftAccept(values)) return false;
     const next = values.get(status) ?? status.value;
     if (record && next !== record.status && !canChange("core.visit", record.status, next)) return false;
-    return next === "done" ? canChangeDoneVisit(values.get(type) ?? type.value) : !times.some(input => values.has(input));
+    if (next !== "done") return !times.some(input => values.has(input));
+    const proposed = values.get(type) ?? type.value;
+    // Only a change away from a qualification-restricted kind can lift the current lock.
+    if (status.draftDynamicOption?.disabled && (proposed === type.value || canChangeDoneVisit(type.value))) return false;
+    return canChangeDoneVisit(proposed);
   };
   field("actual_end_next_day").setAttribute("data-draft-choice", "");
   for (const input of times) {
