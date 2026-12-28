@@ -183,6 +183,7 @@ from semantic_drain_accounting import (
     _defer_note as _defer_note,
     _apply_job_status as _apply_job_status,
     _free_hold as _free_hold,
+    _targets_wait_on_gate,
     _hold_waits_for_input as _hold_waits_for_input,
     _input_hold_recordable as _input_hold_recordable,
     _observation as _observation,
@@ -607,7 +608,10 @@ def _settle_deferral(accounting, token, reservation, status, scfg, job_progresse
             and accounting.llm_timing["dispatched"]
             and diagnostics.get("not_sent") is None
             and diagnostics.get("code") != "lock_retake_late"
-            and not diagnostics.get("jev_wait")):
+            and not diagnostics.get("jev_wait")
+            and not _targets_wait_on_gate(accounting.job, diagnostics)):
+        # A member or audit gate can still hold the job after an earlier
+        # call. That call consumes the slot, but the hold keeps its retry.
         # An LLM call ran this pass yet nothing persisted and no unsent/lock/
         # quota gate explains the deferral (e.g. fact_extract_deadline,
         # summary_deadline, or a local-judge budget overrun): deferring free

@@ -55,9 +55,8 @@ def test_changed_candidate_cannot_reuse_previous_approval(monkeypatch):
     cfg = _canonical_cfg()
     before, errors = semantic_policy.semantic_config(cfg)
     assert not errors and before["fact_source"] == "canonical"
-    original = candidate.candidate_fingerprint(cfg)
-    replacement = "0" * 64 if original != "0" * 64 else "1" * 64
-    monkeypatch.setattr(candidate, "candidate_fingerprint", lambda _cfg: replacement)
+    monkeypatch.setattr(candidate, "MEANING_CONTRACT_VERSION", candidate.MEANING_CONTRACT_VERSION + 1)
+    assert candidate.evaluation_fingerprint(cfg) != before["candidate_fingerprint"]
     after, errors = semantic_policy.semantic_config(cfg)
     assert "config: semantic_fact_source_evidence_mismatch" in errors
     assert after["mode"] == "off" and after["fact_source"] == "legacy"
@@ -67,11 +66,10 @@ def test_newly_approved_candidate_does_not_reuse_old_policy_projection(monkeypat
     old, errors = semantic_policy.semantic_config(_canonical_cfg())
     assert not errors
     old_policy = semantic_policy.policy_fingerprint(old)
-    original = old["candidate_fingerprint"]
-    replacement = "0" * 64 if original != "0" * 64 else "1" * 64
-    monkeypatch.setattr(candidate, "candidate_fingerprint", lambda _cfg: replacement)
+    monkeypatch.setattr(candidate, "MEANING_CONTRACT_VERSION", candidate.MEANING_CONTRACT_VERSION + 1)
     new, errors = semantic_policy.semantic_config(_canonical_cfg())
     assert not errors and new["fact_source"] == "canonical"
+    assert new["candidate_fingerprint"] != old["candidate_fingerprint"]
     new_policy = semantic_policy.policy_fingerprint(new)
     assert old_policy != new_policy
     old_meta = {VERSION_KEY: CURRENT_VERSION, "projection_version": 5,

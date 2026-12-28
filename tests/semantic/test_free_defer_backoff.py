@@ -346,6 +346,16 @@ def test_multi_target_free_hold_hands_slot_on_but_keeps_minute(jobs_db, monkeypa
     assert row['next_try'] == row['updated_at'] + 60
 
 
+def test_first_target_hold_does_not_exempt_unexplained_model_work(jobs_db, monkeypatch):
+    held = _job(jobs_db, 100, targets=[100, 101])
+    _job(jobs_db, 999)
+    served = _processor(monkeypatch, model=True)
+    out = _run(jobs_db)
+    assert served == [100] and out['job_metrics'][0]['status'] == 'retry'
+    row = _row(jobs_db, held)
+    assert row['attempts'] == 1 and row['next_try'] == row['updated_at'] + 300
+
+
 @pytest.mark.parametrize('held_codes', ['empty_repair_candidate_binding', 'audit_empty_unverified'])
 def test_multi_target_hold_of_every_target_waits_an_hour(jobs_db, monkeypatch, held_codes):
     held = _job(jobs_db, 100, targets=[100, 101])

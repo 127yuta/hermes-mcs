@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "意味解析の監査待ちやローカル処理への引き継ぎで再試行回数を消費する問題を修正",
+  "summary": "意味解析の全対象で監査や引き継ぎによる保留を確認できた場合は、先にAIを呼び出していても再試行回数を消費せず、約1分後に再確認します。クラウド処理からの引き継ぎで後続の処理に枠を譲るのは、未送信で処理の進展もないことを確認できた場合に限ります。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["複数の対象がある場合は各対象の保留理由を確認し、進捗のないAI呼び出しの反復には引き続き再試行上限を適用します。"],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/semantic/semantic_drain.py", "mcs/semantic/semantic_drain_accounting.py", "mcs/semantic/semantic_job_processor.py"]
+}

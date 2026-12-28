@@ -508,8 +508,8 @@ def _no_review():
 
 
 @pytest.mark.parametrize("semantic, key, available", [
-    (None, False, False),        # a fresh install without Jev: semantic resolves to off
-    (None, True, True),          # a key alone switches an omitted mode on
+    (None, False, False),        # an omitted mode without a Jev key uses the local judge
+    (None, True, True),          # a key selects external Jev for the same assist mode
     ({"mode": "assist", "project_ids": [1], "daily_request_budget": 10}, False, False),
     ({"mode": "assist", "project_ids": [1], "daily_request_budget": 10}, True, True),
     ({"mode": "assist", "project_ids": [1]}, True, False),   # an explicit mode starts with no budget
@@ -566,17 +566,38 @@ def test_off_cause_follows_the_semantic_config_decision(semantic, key, held, cau
     assert semantic_policy.off_cause(cfg, key_present=key, transfer_status=status) == cause
 
 
-@pytest.mark.parametrize("semantic, local", [
-    ({"judge": "local"}, True), ({"mode": "off", "judge": "local"}, True), ({"judge": "jev"}, False),
-    ({}, False), (None, False), ("local", False), ({"judge": ["local"]}, False)])
-def test_configured_and_resolved_settings_agree_on_the_local_judge(semantic, local):
+@pytest.mark.parametrize("semantic, key, configured_local, effective_local", [
+    ({"judge": "local"}, True, True, True),
+    ({"mode": "off", "judge": "local"}, False, True, True),
+    ({"judge": "jev"}, False, False, False),
+    ({"mode": "assist", "project_ids": [1]}, False, False, False),
+    ({}, False, False, True),
+    ({}, True, False, False),
+])
+def test_configured_and_resolved_settings_agree_on_the_local_judge(semantic, key, configured_local, effective_local):
     import cloud_policy
     import semantic_policy
 
     cfg = {"semantic": semantic}
-    assert cloud_policy.semantic_kept_local(cfg) is semantic_policy.local_judge(semantic) is local
-    resolved, _errors = semantic_policy.semantic_config(cfg, transfer_status=lambda: {"state": "not_required", "auto_enable": True})
-    assert semantic_policy.local_judge(resolved) is local
+    assert cloud_policy.semantic_kept_local(cfg) is semantic_policy.local_judge(semantic) is configured_local
+    resolved, errors = semantic_policy.semantic_config(cfg, key_present=key, transfer_status=_no_review)
+    assert not errors
+    assert semantic_policy.local_judge(semantic, key_present=key) is effective_local
+    assert semantic_policy.local_judge(resolved) is effective_local
+    assert cloud_policy.semantic_kept_local({"semantic": resolved}) is effective_local
+
+
+@pytest.mark.parametrize("semantic", [None, "local", {"judge": ["local"]}])
+def test_malformed_judge_settings_cannot_enable_either_judge(semantic):
+    import cloud_policy
+    import semantic_policy
+
+    cfg = {"semantic": semantic}
+    assert cloud_policy.semantic_kept_local(cfg) is semantic_policy.local_judge(semantic) is False
+    resolved, errors = semantic_policy.semantic_config(cfg, transfer_status=_no_review)
+    assert errors and resolved["mode"] == "off"
+    assert not semantic_policy.local_judge_available(resolved)
+    assert not semantic_policy.external_jev_send_allowed(resolved, True)
 
 
 def test_local_judge_is_available_without_external_key_budget_or_review():
