@@ -331,6 +331,7 @@ const RX_DIFF_EXCLUDED = "グループに入らない薬剤の旧形式の一包
 function rxComparisonLabel(other, state) {
   if (other) return [other.issued_on, other.institution, other.department].filter(Boolean).join(" ・ ");
   const reasons = {temporary: "臨時の処方は前回の処方と比べていません。",
+    unreadable_targets: "前回の処方で指示の対象の薬を特定できないため、今回の処方と比べていません。原本を確認してください。",
     unreadable_direction: "前回の処方の用法を読み取れないため、今回の処方と比べていません。",
     no_same_source: "同じ処方元の前回の処方はありません。処方元の違う処方とは比べていません。",
     unlinked: "処方元が記録されていないため、同じ処方元の前回の処方を確かめられません。"};

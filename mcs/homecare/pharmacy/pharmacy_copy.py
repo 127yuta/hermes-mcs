@@ -1031,6 +1031,17 @@ def partner_id(db, rx, skip=()):
     return None if found is None else found["prescription_id"]
 
 
+def _comparison_problem(course):
+    """Describe why an already selected edition cannot supply a comparison."""
+    if course is None:
+        return None
+    if course.get("unreadable_targets"):
+        return "unreadable_targets"
+    if not course["lines"] or not all(map(comparable, course["lines"])):
+        return "unreadable_direction"
+    return None
+
+
 def select_comparison(db, rx, skip=(), *, new_entry=False):
     """The comparison partner of one prescription by the rule every route （詳細・訪問前・写し） shares.
 
@@ -1043,14 +1054,11 @@ def select_comparison(db, rx, skip=(), *, new_entry=False):
         return {"previous": None, "state": "temporary", "unchosen": None}
     key = sources.key_of(db, rx) if rx["source_id"] else None
     found = _previous(db, rx, key, skip) if key is not None else None
-    try:
-        previous = prescriptions.prescription(db, found["prescription_id"]) if found else None
-    except directions.UnreadableDirection:
-        if not new_entry:
-            raise
-        # A separate new prescription never copies the unreadable instructions. Bind the
-        # selected version, do not substitute an older course or claim that nothing changed.
-        return {"previous": None, "state": "unreadable_direction", "unchosen": reference(found)}
+    previous = prescriptions.prescription(db, found["prescription_id"], for_review=new_entry) if found else None
+    if new_entry and (problem := _comparison_problem(previous)):
+        # Only the optional comparison can be omitted. The copy source is checked separately.
+        # Bind the selected edition, never an older course, to the registration review.
+        return {"previous": None, "state": problem, "unchosen": reference(found)}
     other = _previous(db, rx, None, skip) if previous is None else None
     return _selection_result(key, previous, other)
 
@@ -1085,22 +1093,13 @@ def compared_courses(db, patient_id, limit):
     """Keep each selected partner. A missing comparison is distinct from one with no changes."""
     total, page = prescriptions.effective_history(db, patient_id, limit)
 
-    def problem(course):
-        if course is None:
-            return None
-        if course.get("unreadable_targets"):
-            return "unreadable_targets"
-        if not course["lines"] or not all(map(comparable, course["lines"])):
-            return "unreadable_direction"
-        return None
-
     def comparisons():
         for rx, key, previous, other in page:
             selection = (select_comparison(db, rx) if rx["prescription_kind"] == "temporary"
                          else _selection_result(key, previous, other))
             # Keep the selected edition even when it is outside the page and cannot be compared.
-            current_problem = problem(rx)
-            reason = current_problem or problem(previous)
+            current_problem = _comparison_problem(rx)
+            reason = current_problem or _comparison_problem(previous)
             if reason:
                 selection["state"] = reason
             yield rx, selection, current_problem is None, None if reason else course_details(previous, rx)

@@ -992,7 +992,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return result;
   };
   const comparisonParts = (data, reviewing = false) => {
-    if (reviewing && !data.previous && data.comparison_state !== "unreadable_direction") return [];
+    if (reviewing && !data.previous && !["unreadable_direction", "unreadable_targets"].includes(data.comparison_state)) return [];
     const parts = [];
     if (data.previous) {
       const source = [dayLabel(data.previous.issued_on), data.previous.institution, data.previous.department].filter(Boolean).join(" ");

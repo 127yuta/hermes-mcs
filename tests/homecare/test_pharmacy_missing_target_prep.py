@@ -64,6 +64,40 @@ class MissingTargetPrep(TestCase):
                     instructions=[dict(item, origin=origin) for item in record["instructions"]])
         return rx.draft(self.db, data, expected_source_version=version, expected_previous_key=f"source:{record['source_id']}")
 
+    def test_manual_registration_keeps_unreadable_partner_and_never_copies_it(self):
+        self.issue(1, _oral())
+        prior = self.issue(2, _injection())
+        self.remove(prior["prescription_id"], 2)
+        values = dict(_oral(), patient_id=self.pid, issued_on="2026-12-03", institution="合成医院")
+        shown = rx.draft(self.db, values)
+        selection = shown["selection"]
+        self.assertEqual(selection["state"], "unreadable_targets")
+        self.assertIsNone(selection["previous"])
+        self.assertEqual(selection["unchosen"], copying.reference(prior))
+        self.assertEqual(selection["differences"], [])
+        with self.assertRaises(InvalidFields):
+            self.preview(prior)
+        saved = rx.create(self.db, values, actor=self.actor, expected_digest=shown["digest"])
+        self.assertFalse(saved.get("instructions"))
+        self.assertFalse(saved.get("copied_from"))
+        self.assertEqual([line["drug_name"] for line in saved["lines"]],
+                         [line["drug_name"] for line in values["lines"]])
+
+    def test_cancelling_unreadable_partner_invalidates_the_registration_review(self):
+        older = self.issue(1, _oral())
+        prior = self.issue(2, _oral(pack=3))
+        self.remove(prior["prescription_id"], 3)
+        values = dict(_oral(), patient_id=self.pid, issued_on="2026-12-03", institution="合成医院")
+        shown = rx.draft(self.db, values)
+        self.assertEqual(shown["selection"]["state"], "unreadable_targets")
+        rx.void(self.db, prior["prescription_id"], "entry_error", "", expected_version=1, actor=self.actor)
+        with self.assertRaises(InvalidFields) as stale:
+            rx.create(self.db, values, actor=self.actor, expected_digest=shown["digest"])
+        self.assertEqual(stale.exception.fields, ["expected_digest"])
+        current = rx.draft(self.db, values)["selection"]
+        self.assertEqual(current["previous"]["prescription_id"], older["prescription_id"])
+        self.assertEqual(current["state"], "ok")
+
     def test_previous_filters_missing_component_and_diluent_after_selecting_latest(self):
         for position, source in ((2, "合成希釈液"), (3, "合成成分")):
             self.issue(1, _oral(), source)

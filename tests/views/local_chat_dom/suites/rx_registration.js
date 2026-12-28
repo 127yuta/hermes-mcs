@@ -173,6 +173,17 @@ async function changedRegistration() {
 }
 
 async function registrationEvidence() {
+  await withRegistration(async ({h, open}) => {
+    h.writes[preview] = sent => rxChecked(sent, {...conflict, previous: null, comparison_state: "unreadable_targets"});
+    const review = await open();
+    assert.match(content(review.dialog), /前回の処方で指示の対象の薬を特定できないため、今回の処方と比べていません。原本を確認/);
+    assert.doesNotMatch(content(review.dialog), /比べる前回の処方はありません|変更なし/);
+    assert.equal(review.action.disabled, true);
+    review.confirm();
+    assert.equal(h.created().length, 0);
+    review.dialog.close();
+    await review.done;
+  });
   await withRegistration(async ({h, form, open, dialogs}) => {
     const matches = Array.from({length: 5}, (_, i) => ({...match, id: 21 + i, reason: "same_institution"}));
     const all = {...conflict, matches, more_matches: true, registration: {...registration, count: 7}};
