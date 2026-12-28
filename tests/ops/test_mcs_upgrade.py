@@ -615,7 +615,9 @@ def test_launcher_and_update_git_refuse_even_the_initial_https_redirect(tmp_path
 
     def inspect_config(argv, timeout, env, **kwargs):
         # Only local Git queries run. Check the exact environment handed to the transport.
-        if argv[3:] != ["remote", "get-url", "origin"]:
+        if argv[3:] == ["ls-remote", "--get-url", url]:
+            assert origin != url
+        elif argv[3:] != ["remote", "get-url", "origin"]:
             assert argv[3] in ("ls-remote", "fetch")
             assert argv[-1] == ("origin" if url == origin else url)
             argv = [*argv[:3], *query]
@@ -628,6 +630,41 @@ def test_launcher_and_update_git_refuse_even_the_initial_https_redirect(tmp_path
             assert launcher._git(str(repo), *args).strip() == "false"
             assert update_discovery.git_output(args, checkout=str(repo), environment=os.environ).strip() == "false"
     assert _git(repo, *query).stdout.strip() == "true"
+
+
+@pytest.mark.parametrize("prefix", ["https://github.com/", "git@github.com:", "ssh://git@github.com/"])
+def test_generated_git_url_cannot_be_rewritten_to_a_different_destination(tmp_path, monkeypatch, prefix):
+    repo, _ = _make_repo(tmp_path)
+    source = prefix + "yusuketakuma/hermes-mcs.git"
+    target = prefix + "127yuta/machisoi.git"
+    mirror = "https://example.invalid/other.git"
+    _git(repo, "remote", "set-url", "origin", source)
+    _git(repo, "config", f"url.{mirror}.insteadOf", target)
+    _git(repo, "config", f"http.{mirror}.followRedirects", "true")
+    launcher, real_run = _launcher(), subprocess.run
+    probes = []
+
+    def local_only(argv, timeout, env, **kwargs):
+        query = argv[3:]
+        assert query in (["remote", "get-url", "origin"], ["ls-remote", "--get-url", target])
+        result = real_run(argv, timeout=timeout, env=env, text=True, capture_output=True, check=True)
+        if query[0] == "ls-remote":
+            assert result.stdout.strip() == mirror
+            setting = [*argv[:3], "config", "--get-urlmatch", "http.followRedirects", mirror]
+            assert real_run(setting, timeout=timeout, env=env, text=True, capture_output=True,
+                            check=True).stdout.strip() == "true"
+            probes.append(target)
+        return result
+
+    monkeypatch.setattr(launcher.subprocess, "run", local_only)
+    monkeypatch.setattr(update_discovery.owned_process, "run_owned", local_only)
+    for args in (["ls-remote", "--tags", "origin"], ["fetch", "--tags", "origin"]):
+        with pytest.raises(update_discovery.DiscoveryError, match="origin_unverified") as daily:
+            update_discovery.git(args, checkout=str(repo), environment=os.environ)
+        with pytest.raises(SystemExit, match="URL置換設定") as terminal:
+            launcher._git(str(repo), *args, check=False)
+        assert mirror not in str(daily.value) + str(terminal.value)
+    assert probes == [target] * 4
 
 
 def test_launcher_and_update_git_read_the_named_repository(tmp_path, monkeypatch):

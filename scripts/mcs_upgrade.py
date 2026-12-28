@@ -64,7 +64,8 @@ TAG_FETCH_GUIDANCE = ("再取得する前に、docs/guides/UPGRADE_AGENT.md の 
                       "§2 の手順に従ってください。")
 NO_RELEASE_TAGS = "公開版が見つかりません。" + TAG_FETCH_GUIDANCE
 ORIGIN_UNVERIFIED = ("取得元を確認できないため、更新を保留しました。"
-                     "管理担当者に認証情報を含まない取得元URLの設定を依頼してください。" + TAG_FETCH_GUIDANCE)
+                     "認証情報を含まない取得元URLとGitのURL置換設定を管理担当者に確認してもらってください。"
+                     + TAG_FETCH_GUIDANCE)
 RELEASE_UNCONFIRMED = ("公開済みの最新版をGitHubで確認できませんでした。時間をおいてやり直すか、"
                        "公開を確認した版を --to で指定してください（例: --to v1.0.23）")
 
@@ -200,7 +201,7 @@ def _github_origin(remote: str) -> tuple[str | None, str]:
 
 
 class UnverifiedOrigin(Exception):
-    """The effective HTTP URL cannot safely be used as a Git configuration key."""
+    """The selected Git destination cannot be verified safely."""
 
 
 def _run_git(args, timeout, run, env):
@@ -208,6 +209,13 @@ def _run_git(args, timeout, run, env):
     if args[0] not in ("ls-remote", "fetch") or "origin" not in args:
         return run(args, timeout, env)
     deadline = time.monotonic() + timeout
+
+    def remaining():
+        budget = deadline - time.monotonic()
+        if budget <= 0:
+            raise subprocess.TimeoutExpired(args, timeout)
+        return budget
+
     origin = run(["remote", "get-url", "origin"], min(timeout, LOCAL_TIMEOUT_S), env)
     if origin.returncode:
         # A failed lookup is never a partial fetch, even when moved tags are tolerated.
@@ -221,19 +229,22 @@ def _run_git(args, timeout, run, env):
             raise UnverifiedOrigin
         env = {**env, "GIT_CONFIG_COUNT": "2",
                "GIT_CONFIG_KEY_1": f"http.{url}.followRedirects", "GIT_CONFIG_VALUE_1": "false"}
+    if target != "origin":
+        # A literal URL goes through Git's insteadOf rules again. Expand it locally
+        # and refuse any change to the generated destination before contacting it.
+        resolved = run(["ls-remote", "--get-url", target], min(remaining(), LOCAL_TIMEOUT_S), env)
+        if resolved.returncode or resolved.stdout.removesuffix("\n") != target:
+            raise UnverifiedOrigin
     command = list(args)
     command[command.index("origin")] = target
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise subprocess.TimeoutExpired(args, timeout)
-    return run(command, remaining, env)
+    return run(command, remaining(), env)
 
 
 def _git(repo: str, *args: str, binary: bool = False, check: bool = True, request: bytes | None = None):
     env = _git_environment()
 
     def run(command, budget, environment):
-        lookup = command[0] != args[0]
+        lookup = command[0] != args[0] or "--get-url" in command
         return subprocess.run(["/usr/bin/git", "-C", repo, *command], capture_output=True,
                               text=lookup or not binary, timeout=budget, input=None if lookup else request,
                               env=environment, **_lifetime_fds())

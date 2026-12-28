@@ -4,6 +4,7 @@ import io
 import json
 import os
 import subprocess
+from types import SimpleNamespace
 import urllib.error
 
 import pytest
@@ -218,6 +219,9 @@ def test_old_project_uses_one_public_repository_for_releases_and_tags(monkeypatc
         assert argv[:3] == ["/usr/bin/git", "-C", repo]
         if argv[3:] == ["remote", "get-url", "origin"]:
             out = remote
+        elif argv[3:] == ["ls-remote", "--get-url", target]:
+            operations.append(argv[3:])
+            out = target + "\n"
         elif argv[3:] == ["tag", "--list"]:
             out = tag
         elif argv[3:] == ["rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"]:
@@ -240,8 +244,38 @@ def test_old_project_uses_one_public_repository_for_releases_and_tags(monkeypatc
     assert answers.urls == [f"https://api.github.com/repos/127yuta/machisoi/releases/tags/{tag}"] * 3
     verify = ["ls-remote", target, f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"]
     fetch = ["fetch", "--tags", target]
-    assert operations == [["ls-remote", "--tags", target], verify, fetch,
-                          ["ls-remote", "--tags", "--refs", target], verify, fetch]
+    probe = ["ls-remote", "--get-url", target]
+    assert operations == [probe, ["ls-remote", "--tags", target], probe, verify, probe, fetch,
+                          probe, ["ls-remote", "--tags", "--refs", target], probe, verify, probe, fetch]
+
+
+@pytest.mark.parametrize("outcome", ["success", "expired", "failed", "rewritten"])
+def test_generated_url_lookup_shares_the_original_deadline_and_redacts_failures(monkeypatch, outcome):
+    target = "https://github.com/127yuta/machisoi.git"
+    clock = iter([10, 12, 25 if outcome == "expired" else 15])
+    monkeypatch.setattr(update_discovery, "time", SimpleNamespace(monotonic=clock.__next__))
+    calls = []
+
+    def run(argv, timeout, env):
+        calls.append((argv[3:], timeout))
+        if argv[3] == "remote":
+            return subprocess.CompletedProcess(argv, 0, "https://github.com/127yuta/hermes-mcs.git\n", "")
+        if argv[4] == "--get-url":
+            result = "https://CANARY@example.invalid/repo" if outcome == "rewritten" else target
+            return subprocess.CompletedProcess(argv, 128 if outcome == "failed" else 0, result + "\n", "CANARY")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(update_discovery.owned_process, "run_owned", run)
+    expected = [(["remote", "get-url", "origin"], 15), (["ls-remote", "--get-url", target], 13)]
+    if outcome == "success":
+        update_discovery.git(["ls-remote", "--tags", "origin"], 15, checkout="/synthetic", environment={})
+        expected.append((["ls-remote", "--tags", target], 10))
+    else:
+        reason = "git_timeout" if outcome == "expired" else "origin_unverified"
+        with pytest.raises(update_discovery.DiscoveryError, match=reason) as error:
+            update_discovery.git(["ls-remote", "--tags", "origin"], 15, checkout="/synthetic", environment={})
+        assert "CANARY" not in str(error.value)
+    assert calls == expected
 
 
 @pytest.mark.parametrize("origin", [

@@ -70,7 +70,7 @@ def _github_origin(remote: str) -> tuple[str | None, str]:
 
 
 class UnverifiedOrigin(Exception):
-    """The effective HTTP URL cannot safely be used as a Git configuration key."""
+    """The selected Git destination cannot be verified safely."""
 
 
 def _run_git(args, timeout, run, env):
@@ -78,6 +78,13 @@ def _run_git(args, timeout, run, env):
     if args[0] not in ("ls-remote", "fetch") or "origin" not in args:
         return run(args, timeout, env)
     deadline = time.monotonic() + timeout
+
+    def remaining():
+        budget = deadline - time.monotonic()
+        if budget <= 0:
+            raise subprocess.TimeoutExpired(args, timeout)
+        return budget
+
     origin = run(["remote", "get-url", "origin"], min(timeout, LOCAL_TIMEOUT_S), env)
     if origin.returncode:
         # A failed lookup is never a partial fetch, even when moved tags are tolerated.
@@ -91,12 +98,15 @@ def _run_git(args, timeout, run, env):
             raise UnverifiedOrigin
         env = {**env, "GIT_CONFIG_COUNT": "2",
                "GIT_CONFIG_KEY_1": f"http.{url}.followRedirects", "GIT_CONFIG_VALUE_1": "false"}
+    if target != "origin":
+        # A literal URL goes through Git's insteadOf rules again. Expand it locally
+        # and refuse any change to the generated destination before contacting it.
+        resolved = run(["ls-remote", "--get-url", target], min(remaining(), LOCAL_TIMEOUT_S), env)
+        if resolved.returncode or resolved.stdout.removesuffix("\n") != target:
+            raise UnverifiedOrigin
     command = list(args)
     command[command.index("origin")] = target
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise subprocess.TimeoutExpired(args, timeout)
-    return run(command, remaining, env)
+    return run(command, remaining(), env)
 
 
 def git(args: list[str], timeout: int = LOCAL_TIMEOUT_S, *,
