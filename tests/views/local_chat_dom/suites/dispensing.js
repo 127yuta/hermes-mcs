@@ -885,9 +885,13 @@ async function checkPharmacyWorkflow() {
       assert.equal(report.section, "records");
       assert.equal(report.workTarget.forReport, true);
       const record = {...visit, visit_created_at: origin.created, visit_kind: visit.kind, visit_status: "done", status: "confirmed", record_id: 9};
-      const unselected = Object.assign(() => true, {
-        workTarget: {patient: 17, section: "records", forReport: true, current: () => true},
-      });
+      const patientFlow = sandbox.pharmacyFlow("dispensing", {patient: 17}, chart);
+      root.append(patientFlow);
+      button(patientFlow, "報告書").click();
+      const unselected = Object.assign(() => true, {workTarget: calls.pop().workTarget});
+      assert.equal(unselected.workTarget.visit, undefined);
+      assert.equal(unselected.workTarget.forReport, true);
+      patientFlow.remove();
       for (const status of ["draft", "confirmed"]) {
         assert.ok(sandbox.pharmacySelectVisit({...record, status}, unselected, origin.created, true, "records"));
         assert.equal(unselected.workTarget.forReport, true);
