@@ -315,7 +315,9 @@ def _confirmation(preview, value="sk-" + PRIVATE):
 
 
 @pytest.mark.parametrize("jev_value,enabled", [(None, False), ("", False), (PRIVATE, True)])
-def test_cloud_key_preview_matches_status_after_save_without_exposing_jev(key_board, jev_value, enabled):
+def test_cloud_key_preview_matches_status_after_save_without_exposing_jev(key_board, monkeypatch, jev_value, enabled):
+    import semantic_transport
+
     handler, root = key_board
     budget = {"daily_cost_limit_usd": 3, "monthly_cost_limit_usd": 22}
     cfg = {"cloud_llm": {"provider": "openai", "provider_budgets": {"openai": budget},
@@ -338,6 +340,12 @@ def test_cloud_key_preview_matches_status_after_save_without_exposing_jev(key_bo
     assert result["keys"] == {"anthropic": "missing", "openai": "saved"}
     assert set(preview) == {"provider", "reason", "ticket", "current", "policy"}
     assert "jev" not in json.dumps(result).lower()
+    # The same installation must follow its preview, including summaries outside the backlog worker.
+    monkeypatch.setattr(semantic_transport, "HOME", root)
+    monkeypatch.delenv(cloud_policy.BACKLOG_WORKER_ENV, raising=False)
+    assert semantic_transport.cloud_send_capabilities(cfg) == {"worker": False, "summary": enabled, "any": enabled}
+    monkeypatch.setenv(cloud_policy.BACKLOG_WORKER_ENV, "1")
+    assert semantic_transport.cloud_send_capabilities(cfg) == {"worker": enabled, "summary": enabled, "any": enabled}
 
 
 def test_cloud_key_save_rechecks_jev_availability_on_the_reviewed_installation(key_board, monkeypatch):

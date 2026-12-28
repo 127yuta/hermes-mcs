@@ -17,7 +17,7 @@
 | 推論版と全件再処理 | [inference_version](../../mcs/core/inference_version.py)が推論版を定義し、既存workerが保存済み対象を有限件ずつ列挙 | [semantic_drain](../../mcs/semantic/semantic_drain.py)が既存の予約・進捗で各段階の現行性を確認。原文消失や保留を成功へ変換しない |
 | 時系列と現在状態の投影 | [patient_context_projection](../../mcs/patients/patient_context_projection.py)が根拠付きfactと依存喪失の記録を受け取る | 通信・DB書込みを行わない判断処理。保存と公開はcontext刷新・rollupの各所有者が行う |
 | 根拠が失われた場合の保全 | [inference_dependency_loss](../../mcs/core/inference_dependency_loss.py)が原文・派生物の破棄前に依存を捕捉 | 呼出元の既存transactionで、本文・引用・用量を含まない記録を保存。読取りでは現在状態への誤昇格を防ぎ、削除された原典の代わりに使わない |
-| 任意の意味チェック・抽出監査 | [semantic_jev](../../mcs/semantic/semantic_jev.py)が固定Jevモデルの通信・応答契約を所有し、[semantic_local_jev](../../mcs/semantic/semantic_local_jev.py)が同じ設問・応答検証のローカルopt-in実装を持つ | drainのscope・予算・pause・回路と、各評価/QCの根拠検証を通して結果を保存。外部Jev固有の認証・日次予算・回路はTypeSafeへの送信にだけ適用する |
+| 任意の意味チェック・抽出監査 | [semantic_jev](../../mcs/semantic/semantic_jev.py)が固定Jevモデルの通信・応答契約を定め、[semantic_local_jev](../../mcs/semantic/semantic_local_jev.py)が同じ設問と応答検証をローカルで扱う | drainのscope・予算・pause・回路と、各評価/QCの根拠検証を通して結果を保存。外部Jev固有の認証・日次予算・回路はTypeSafeへの送信にだけ適用する |
 
 共通のローカル通信は[local_llm](../../mcs/llm/transport/local_llm.py)、
 短命子プロセスによるHTTPの期限・kill/reap・環境隔離・応答上限は
@@ -122,7 +122,9 @@ schemaの正本は[extract_schema](../../mcs/extract/llm/extract_schema.py)で�
 
 ## Jevと評価の境界
 
-通常の意味チェック・監査は`semantic.mode`とscopeを満たした場合に呼び出します。既定の`semantic.judge=jev`では認証・施設の確認・日次予算等も条件です。`semantic.judge=local`は同じ設問形と応答検証をローカルLLMで行うopt-inで、TypeSafeへは送らず、実モデルでのJev同等性が確認されるまで既定ではありません。
+通常の意味チェック・監査は `semantic.mode` と対象範囲の条件を満たした場合に実行します。判定先は `semantic.judge` の指定を優先します。判定先とモードを両方省略し、導入先にJevキーがない場合は `local`、それ以外で判定先を省略した場合は `jev` です。
+
+`local` は同じ形式の設問と応答の検証をローカルLLMで行います。TypeSafeへの判定依頼も、意味解析の未処理分と要約のAnthropic・OpenAIへの新規送信も行いません。実モデルでのJevとの同等性は未確認です。`jev` でTypeSafeへ送るには認証・施設の確認・日次予算などの条件を満たす必要があります。
 
 ### 監査後の再抽出
 

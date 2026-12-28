@@ -180,7 +180,7 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 | ローカルAIの抽出・要約 | ローカルLLMを使う。`--no-llm`では別途準備が必要。未解析・処理待ち・失敗を表示。共有brokerは別の明示設定（`config.json` の `local_llm.admission`、`MCS_LLM_ADMISSION` も可）で既定OFF。有効にした直後は受付が閉じており、AIサーバーが30分以上たってから再起動されるまでローカルAIの処理は待機する。その間は`mcs_setup.py check`がエラーになる（[受付の開閉](../development/LLM_RUNTIME.md#admissionの一生)） |
 | 他職種一覧 | 投稿者は追加設定なしで表示。参加メンバーの職種も調べる場合は、詳細設定の「参加メンバーの職種の取得」（`care_team_metadata`、既定OFF）を有効にします。本人ID（`mcs_account_user_id`）を照合できたときに、個人の部屋ごとに前回の試行から24時間以上あけて順に取得します。失敗した場合も同じ間隔をあけます。氏名や連絡先はこの日次取得では保存しません。[一覧の見方](manual/patients.md) |
 | 患者コンテキスト・原記録の閲覧 | `patient_context`の生成・限定閲覧は省略時ON。不正設定は停止。新着抽出への`patient_state_context`は別設定で既定OFF。登録薬剤・検査GETの`clinical_metadata`も既定OFF |
-| Jev形式の追加解析・canonical | mode未指定ならローカルでassist。外部Jevキーは品質確認を追加する任意設定で、外部Jevは1日10000要求、明示modeで予算省略時は0。`summary_mode`・`loop_mode`は既定assist・`extract_qc`は既定OFF。本文の外部送信には対象・予算等の条件が必要 |
+| Jev形式の追加解析・canonical | `semantic.mode` の既定は `assist`。モードと判定先を省略した場合、判定先はJevキーがなければこのMac、あれば外部Jev。外部Jevの上限は1日10000要求、モードを指定して予算を省略した場合は0。`summary_mode`・`loop_mode`は既定assist・`extract_qc`は既定OFF。本文の外部送信には対象・予算等の条件が必要 |
 | 医薬品照合・公開薬情報 | 辞書は出所・SHA・承認へ束縛。公開マスターの薬品名・一般疾患だけをTinyFish経由で照会。トークンなしの場合は停止 |
 | ローカル診断・共有表示 | `mcs doctor`の既定では追加probeなし。`--share`は固定項目の表示と手動コピー |
 | CSDCの接続監視 | `sdc.enabled` を省略すると、状態報告・指示の確認を行う専用ジョブが有効。接続先の登録と定期報告は別の手順です。登録時の送信項目を確認し、状態報告を送る場合は別途同意します。[導入方式ごとの配置と停止](SDC_SELF_MONITORING.md) |
@@ -747,8 +747,8 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `vital_urgency.thresholds` | object | SpO2≤90 / SBP≤90 / SBP≥180 / BS≤70 | 閾値の上書き（`spo2_lte` / `sbp_lte` / `sbp_gte` / `bs_lte`） |
 | `local_llm.url` | str | `http://127.0.0.1:8080/v1/chat/completions` | ローカルLLMのエンドポイント（loopback http のみ — それ以外は `check` が拒否。別ポートの自前サーバを指せる） |
 | `local_llm.model` | str | `Qwen3.5-9B`（install.sh の新規導入では選択値を保存） | モデル名（OpenAI 互換 API の `model` フィールド） |
-| `semantic.mode` | choice | `assist` | `off`以外は意味解析をローカルで実行し、`semantic.judge` の判定器で確認する。明示OFFを維持。`shadow`=記録のみ、`assist`=既存の支援経路、`enforce`=評価・承認を満たした判定への使用 |
-| `semantic.judge` | choice | `jev` | 判定器。`jev`=TypeSafeの外部Jev API（キーと送信承認が必要）、`local`=同じ質問形と回答検証をローカルLLMで行う opt-in（mode省略時は `assist` として有効）。`local` の判定は `local-jev/<モデル>` としてJevと区別して記録。実モデルでの同等性が確認されるまで既定は `jev` |
+| `semantic.mode` | choice | `assist` | `off` で意味解析を停止。ほかのモードでは `semantic.judge` で判定先を選ぶ。`shadow`=記録のみ、`assist`=既存の支援経路、`enforce`=評価・承認を満たした判定への使用 |
+| `semantic.judge` | choice | `semantic.mode` を省略し、Jevキーがなければ `local`。それ以外は `jev` | `jev` はTypeSafeの外部Jev APIを使う（キーと送信承認が必要）。`local` は同じ形式の設問と回答の検証をローカルLLMで処理し、結果を `local-jev/<モデル>` と記録する。ローカル判定では意味解析の未処理分と要約をAnthropic・OpenAIへ新たに送らない。実モデルでの同等性は未確認 |
 | `semantic.project_ids` | list[int] / null | mode省略で対象も省略なら全対象 | 対象プロジェクトID。手動でmodeを有効にする場合は明示必須。`null`=全対象、`[]`=対象なし |
 | `semantic.extract_qc` | choice | `off` | `annotate`=抽出結果への Jev 形式の監査注記 |
 | `semantic.daily_request_budget` | int | mode省略は10000、明示modeは0 | 外部Jev APIへの日本時間の1日あたりHTTP要求数。再試行も加算。0は停止、10000超でも実効上限10000。`semantic.judge=local` のローカル推論には適用しない |

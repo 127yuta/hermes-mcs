@@ -95,7 +95,10 @@
   対話カードを有効にすると、タスクの期限リマインドも `notify_target` へ
   患者名・タスク内容・担当者名を含むテキストで送る。
   閲覧用 snapshot と `mcs_view` 出力にも PHI が含まれ得るため、閲覧権限と転送先を管理する
-- mode未指定なら意味解析はキーの有無にかかわらずローカルでassist、選択したAnthropicまたはOpenAIはキーがあればonで自動使用する。キーと施設の確認がある場合だけ、Jev形式の判定を外部Jevでも確認する。`semantic.judge=local` を明示した場合は、Jev形式の判定をローカルLLMで行いTypeSafeへ送らない。
+- `semantic.mode` を省略すると、Jevキーの有無にかかわらず意味解析は `assist` で動く。`semantic.judge` も省略し、Jevキーがない場合はこのMacで判定する。
+  Jevキーがあるか `semantic.mode` を指定した場合、判定先の既定は `jev`。判定先を指定した場合はその指定を使い、`semantic.mode=off` なら意味解析を停止する。
+  ローカル判定ではTypeSafeに送らず、意味解析の未処理分と要約をAnthropic・OpenAIへ新たに送ることもない。外部Jevへの送信にはキー、施設の確認、日次予算などの条件がある。
+  `cloud_llm.mode` を省略した場合、選択したAnthropicまたはOpenAIのキーがあれば既定は `on` になる。
   ただし新規導入の環境（`external_transfer.json` がある環境）は、施設の確認に含めたサービスにだけ送り、modeを明示しても確認に含まれないサービスへは送らない（[法令・ガイドライン対応 4節](docs/guides/COMPLIANCE.md)）。既定の優先順はAnthropic、OpenAIとし、確認を記録した環境では許可されたサービスだけから順に選ぶ。
   本文・患者文脈には患者名等が含まれ得る。匿名化はしない。明示OFF・対象・低い予算は維持する。
   APIキーを使う送信・診断は、実行時にプロセスの環境変数から読まず、MCS導入先の `.env`（実行ユーザー所有の通常ファイル・0600・symlink不可・キーは1行・`export` 接頭辞なし）からだけ読む。
