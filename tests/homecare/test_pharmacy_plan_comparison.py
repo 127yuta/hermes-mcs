@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import homecare_api
+import homecare_precheck as precheck
 import homecare_coverages as coverages
 import homecare_records
 import homecare_settings
@@ -67,7 +68,7 @@ class CarePlanComparison(unittest.TestCase):
             profiles.save_tx(self.db, self.pid, {"received_date": "2026-09-30"}, actor=self.actor)
         team.assign(self.db, kit.REGISTRY, self.pid, self.actor, "pharmacy.primary_pharmacist",
                     expected_assignments=[], actor=self.actor)
-        self.write("revise", **self.target, values={"management": "合成の新しい管理方法"})
+        self.write("revise", **self.target, values={"management": "合成の新しい管理方法"}, reviewed_fields=["management"])
         before = self.db.total_changes
         query = {"patient_id": self.pid, "id": self.plan, "version": 3}
         meta, = self.read("revisions", **query)["revisions"]
@@ -86,6 +87,12 @@ class CarePlanComparison(unittest.TestCase):
         self.assertEqual(current["pharmacists"][0]["staff_id"], self.actor)
         self.assertEqual(self.db.total_changes, before)
 
+    def test_revision_requires_an_explicit_review(self):
+        for body in ({}, {"reviewed_fields": None}, {"reviewed_fields": []}):
+            with self.subTest(body=body), self.assertRaisesRegex(store.Conflict, "version_conflict"):
+                self.write("revise", **self.target, values={"guidance": "合成の変更"}, **body)
+            self.assertEqual(plans.versioned(self.db, self.plan, 2)["status"], "confirmed")
+
     def test_only_reviewed_fields_change(self):
         with self.assertRaisesRegex(ValueError, "not_found"):
             self.write("revise", **{**self.target, "patient": self.pid + 1}, values={"guidance": ""})
@@ -97,7 +104,7 @@ class CarePlanComparison(unittest.TestCase):
         self.assertEqual(draft["management"], "合成の薬箱")
         self.assertEqual(draft["guidance"], "")
         with self.assertRaises(store.Conflict):
-            self.write("revise", **self.target, values={"management": "他の案"})
+            self.write("revise", **self.target, values={"management": "他の案"}, reviewed_fields=["management"])
         draft = self.write("update", **{**self.target, "expected_version": 3}, values={"frequency": "月1回"})
         self.assertEqual(draft["instructed_by"], "合成 医師")
         self.assertEqual(self.issue(self.preview(4, "1"))["watermark"], "下書き")
@@ -141,7 +148,7 @@ class CarePlanComparison(unittest.TestCase):
         scope, = self.db.execute("SELECT scope_json FROM output_events").fetchall()
         self.assertNotIn("合成の薬箱", scope[0])
         self.assertEqual(json.loads(scope[0])["issue_key"], request["issue_key"])
-        self.write("revise", **self.target, values={"management": "改訂"})
+        self.write("revise", **self.target, values={"management": "改訂"}, reviewed_fields=["management"])
         self.assertEqual(self.read("document", **query)["receipt"]["output_id"], event)
         revision, = plans.revisions(self.db, self.plan)
         data = self.read("revisions", patient_id=self.pid, id=self.plan, version=3, revision_id=revision["revision_id"])
@@ -207,8 +214,12 @@ class CarePlanComparison(unittest.TestCase):
 
     def test_mismatched_prescription_date_needs_its_own_answer(self):
         self.prescription(1)
-        self.write("revise", **self.target, values={"guidance": "処方日 11月5日"})
+        self.write("revise", **self.target, values={"guidance": "処方日 11月5日"}, reviewed_fields=["guidance"])
         request = self.preview(3, "1")
+        with patch.dict(precheck.OUTPUT_DECLARATIONS):
+            precheck.OUTPUT_DECLARATIONS.pop("care-plan-document", None)
+            with self.assertRaisesRegex(ValueError, "unknown_output_kind"):
+                self.preview(3, "1")
         with self.assertRaisesRegex(ContractError, "check_required"):
             self.issue(request)
         for checked in ({"kinds": []}, {"kinds": ["drug"]}, {"kinds": ["date", "party"]},
@@ -233,7 +244,7 @@ class CarePlanComparison(unittest.TestCase):
 
     def test_previous_answer_cannot_survive_disappearing_issue(self):
         self.prescription(1)
-        self.write("revise", **self.target, values={"guidance": "処方日 11月5日"})
+        self.write("revise", **self.target, values={"guidance": "処方日 11月5日"}, reviewed_fields=["guidance"])
         old = self.preview(3, "1")
         self.prescription(5)
         fresh = self.preview(3, "1")
@@ -254,7 +265,7 @@ class CarePlanComparison(unittest.TestCase):
                 with self.subTest(day=day):
                     result = plans.review_status(self.db, self.pid, as_of=day)
                     self.assertEqual((result["state"], result["deadline"], result["days"]), (state, due, days))
-        self.write("revise", **self.target, values={"guidance": "変更"})
+        self.write("revise", **self.target, values={"guidance": "変更"}, reviewed_fields=["guidance"])
         self.assertIsNone(plans.current(self.db, self.pid))
         self.assertEqual(plans.review_status(self.db, self.pid)["state"], "draft_open")
 
@@ -274,11 +285,11 @@ class CarePlanComparison(unittest.TestCase):
         with store.transaction(self.db):
             other = plans.create_tx(self.db, {"patient_id": self.pid, "management": "別の計画"}, actor=self.actor)
             plans.confirm_tx(self.db, kit.REGISTRY, other["plan_id"], expected_version=1, actor=self.actor)
-        self.write("revise", **self.target, values={"management": "確定済みの方法"})
+        self.write("revise", **self.target, values={"management": "確定済みの方法"}, reviewed_fields=["management"])
         self.write("confirm", **{**self.target, "expected_version": 3})
         self.assertEqual(plans.current(self.db, self.pid)["plan_id"], self.plan)
         earlier = self.make_record(15)
-        draft = self.write("revise", **{**self.target, "expected_version": 4}, values={"management": "新しい案"})
+        draft = self.write("revise", **{**self.target, "expected_version": 4}, values={"management": "新しい案"}, reviewed_fields=["management"])
         self.assertEqual(draft["plan_id"], self.plan)
         self.assertEqual(plans.current(self.db, self.pid)["plan_id"], other["plan_id"])
         with store.transaction(self.db):

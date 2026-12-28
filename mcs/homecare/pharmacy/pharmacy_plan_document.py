@@ -97,7 +97,7 @@ def _inspection(db, patient, plan, materials, allowed):
     if plan.get("instructed_on"):
         dates += (("指示日", plan["instructed_on"]),)
     other = report_review.other_names(db, materials["patient_id"], materials["as_of"], allowed)
-    result = check.compare(texts, check.Material(
+    result = check.compare_output("care-plan-document", texts, check.Material(
         own_names=(patient["name"],), dates=dates, drugs=drugs, other_patients=other,
         recognise=report_review.recogniser() if texts else None))
     return {"issues": [asdict(issue) for issue in result.issues], "notices": list(result.notices),

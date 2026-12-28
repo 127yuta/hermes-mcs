@@ -510,7 +510,7 @@ def reviewed(world, document, **kwargs):
     return review.read(world.db, REGISTRY, document["document_id"], **kwargs)
 
 
-def test_precheck_compares_only_the_record_text_with_the_selected_prescription(world):
+def test_precheck_compares_only_the_record_text_with_the_selected_prescription(world, monkeypatch):
     world.rx("2026-11-20", line("合成薬A錠2mg", days=7))
     visited_before(world)
     world.rx("2026-12-01")
@@ -523,6 +523,9 @@ def test_precheck_compares_only_the_record_text_with_the_selected_prescription(w
         ("guidance", "amount", "7日分"), ("guidance", "date", "12月10日（金）")]
     assert "5mg" in result["issues"][0]["against"] and "木" in result["issues"][-1]["against"]
     assert any("医薬品マスター" in n for n in result["notices"])
+    check = review.precheck
+    monkeypatch.setitem(check.OUTPUT_DECLARATIONS, "document", replace(check.declaration("document"), kinds=("date",)))
+    assert [i["kind"] for i in reviewed(world, document)["issues"]] == ["date"]
 
 
 def test_precheck_keeps_other_courses_out_and_only_checks_names_in_scope(world):
@@ -916,6 +919,27 @@ def test_the_key_message_opens_the_body_and_the_selection_stays_off_paper():
     assert next(entry for entry in form if entry["item"] == "prescription_excluded")["paper"] == "none"
     assert {entry["paper"] for entry in form if entry["item"] not in ("key_message", "prescription_excluded")} == {"row"}
     assert visit_report.SCHEMA.provided_items("caremanager") == visit_report.CAREMANAGER_ITEMS
+
+
+@pytest.mark.parametrize("omitted", [
+    "合成薬A錠。", "テストミンを中止。", "朝は０．５ｍｇに変更。", "5ミリグラムを継続。", "朝に2吸入。", "一回２Ｔ。",
+    "湿布を貼付。", "血圧の薬が増量。", "夕方から減量。", "本日より中止。",
+])
+def test_report_holds_omitted_medication_with_the_pinned_original(world, omitted):
+    kept = "用紙を整理。"
+    original = omitted + kept
+    _, _, document = drafted(world, "caremanager", guidance=original)
+    answer = visit_report.shorten.accept(dict(guidance=original, consultation="", points=""),
+                                         dict(guidance=[2], consultation=[], points=[]))
+    job = pipeline.begin(world.db, REGISTRY, document["document_id"], actor=world.pharmacist, today=TODAY)
+    assert job.texts["guidance_excerpt"] == (original,)
+    result = pipeline.complete(world.db, REGISTRY, job, actor=world.pharmacist, allowed=None, suggest=True,
+                               ask=lambda data: {"candidates": {"guidance": kept}, "held": {}}, today=TODAY)
+    expected = {"value": kept, "reason": "medication_omitted"}
+    assert result["held"] == {"guidance_excerpt": expected}
+    assert answer["held"] == {"guidance": expected}
+    assert result["held_sources"] == {"guidance_excerpt": original}
+    assert result["document"]["values"]["guidance"] == original
 
 
 def test_report_excerpts_are_choices_from_the_current_record(world):
