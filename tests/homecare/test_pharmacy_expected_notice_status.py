@@ -93,6 +93,33 @@ class ExpectedNoticeStatusTest(unittest.TestCase):
         self.issue(imported, on="2026-12-31")
         self.assertNotIn(UNKNOWN, self.listing("2026-12-31")[1])
 
+    def test_first_import_clears_no_record_but_only_a_profile_edit_clears_explicit_nonreceipt(self):
+        self.enable(pharmacy.OVERDUE)
+        empty, reported = self.patient(), self.patient("issued")
+        self.assertEqual(self.listing(), ([], {NO_RECORD: [empty, reported], PROFILE: [reported]}))
+
+        self.issue(reported, on=DAY, imported=True)
+        self.assertEqual(self.listing(), ([], {NO_RECORD: [empty], UNKNOWN: [reported], PROFILE: [reported]}))
+        homecare_records.update(self.db, "patient", reported, {"profile": {"rx_status": "received"}},
+                                expected_version=1, actor=self.actor, registry=kit.REGISTRY)
+        self.assertEqual(self.listing(), ([], {NO_RECORD: [empty], UNKNOWN: [reported]}))
+
+    def test_import_resolves_a_record_gap_only_for_its_source_and_does_not_prove_feed_health(self):
+        self.enable(pharmacy.OVERDUE)
+        pid = self.patient()
+        self.issue(pid)
+        day = "2026-12-31"  # 猶予を15日超過。止まっているのは処方の記録で、取込の稼働状況は不明。
+        self.assertEqual(self.listing(day), ([], {STOPPED: [pid]}))
+        self.issue(pid, "合成B院", on=day)
+        self.assertEqual(self.listing(day), ([], {STOPPED: [pid]}))
+
+        renewed = self.issue(pid, on=day, imported=True)
+        self.assertEqual(self.listing(day), ([], {UNKNOWN: [pid]}))
+        prescriptions.void(self.db, renewed, "duplicate", "", expected_version=1, actor=self.actor)
+        self.assertEqual(self.listing(day), ([], {STOPPED: [pid]}))
+        prescriptions.restore(self.db, renewed, "合成の復元", expected_version=2, actor=self.actor)
+        self.assertEqual(self.listing(day), ([], {UNKNOWN: [pid]}))
+
     def test_profile_is_one_statement_per_patient_and_does_not_decide_any_sources_receipt(self):
         self.enable(pharmacy.OVERDUE)
         pid = self.patient("issued")
