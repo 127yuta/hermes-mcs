@@ -104,6 +104,15 @@ def _publish(stage, prepared, args):
 
     def write(action, *values):
         nonlocal switched
+        # A 404 with insufficient variable access must not enable this route.
+        listing = github("actions/variables?per_page=1")
+        require(isinstance(listing, dict) and type(listing.get("total_count")) is int
+                and listing["total_count"] >= 0 and isinstance(listing.get("variables"), list)
+                and len(listing["variables"]) == min(listing["total_count"], 1)
+                and all(isinstance(row, dict) and row.get("name") and row["name"] != "MACHISOI_MANUAL_PUBLIC"
+                        for row in listing["variables"])
+                and github("actions/variables/MACHISOI_MANUAL_PUBLIC", allow_missing=True) is None,
+                "manual delivery requires MACHISOI_MANUAL_PUBLIC to be unset")
         record(action, plan["active"] if action == "upload" else values[0])
         reply = manual.cf(stage, action, *values)
         if action == "upload":

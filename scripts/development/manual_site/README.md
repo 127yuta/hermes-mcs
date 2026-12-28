@@ -100,7 +100,11 @@ v1.5.2の初回は正式なGitHub Releaseを公開してから[体験版とマ�
 
 ## v1.5.3のマニュアルを担当者が配信する
 
-自動配信の設定が未設置と確認できた場合に限り、担当者は承認を得て[専用の配信ツール](install_operator.py)を使えます。明示的に無効な場合、設定の有無が分からない場合、配信アカウントの照合に失敗した場合は止めます。
+公式リポジトリ `127yuta/machisoi` の変数 `MACHISOI_MANUAL_PUBLIC` が未設定の場合に限り、担当者は承認を得て[専用の配信ツール](install_operator.py)で配信できます。`on` は自動配信用、`off` は配信停止です。ほかの値でも手動配信はできません。
+
+`publish` はアップロードの直前と配信を切り替える直前に `gh` で調べます。変数の一覧を読めることと、指定の変数が見つからないという GitHub の応答（HTTP 404）を確認します。どちらかが不明な場合や、配信アカウントの照合に失敗した場合は、その時点で処理を止めます。
+
+`prepare` と `check` は変数の設定にかかわらず実行できます。対象のマニュアルがすでに公開されていれば、`publish` も配信内容と配信先を確認するだけです。
 
 1. 公開済みの正式版、公式のmain、作業場所のコミットが一致することを確認します。リポジトリの外に所有者だけが使えるディレクトリを用意します。
 2. `prepare` に `--work`、`--commit` と `--release-id` を指定します。現在の配信先と公開するファイルを確認します。
@@ -116,6 +120,6 @@ v1.5.2の初回は正式なGitHub Releaseを公開してから[体験版とマ�
 - `workers.dev` の有効化、プレビューURLと監視の無効化、配信中の `version.json` の版とコミット
 - 目次、依頼文の生成、画面例、過去のマニュアル、変更点と更新時の注意、存在しないページへの応答
 
-公開先が同じ版なら処理を省くため、再実行の成功だけでは配備の状態を確認できません。更新を一時停止するときは `MACHISOI_MANUAL_PUBLIC` をオフに戻し、実行中の処理がないかも確認します。停止しても公開済みのサイトはそのまま残ります。
+公開先が同じ版なら処理を省くため、再実行の成功だけでは配備の状態を確認できません。更新を一時停止するときは `MACHISOI_MANUAL_PUBLIC` を `off` に設定し、実行中の処理がないかも確認します。停止しても公開済みのサイトはそのまま残ります。
 
 配信と更新の仕様は [Cloudflare の静的アセット](https://developers.cloudflare.com/workers/static-assets/get-started/)、[HTMLの配信規則](https://developers.cloudflare.com/workers/static-assets/routing/advanced/html-handling/)、[GitHub Actions の起動条件](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)、[同時実行の制御](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency)を参照してください。

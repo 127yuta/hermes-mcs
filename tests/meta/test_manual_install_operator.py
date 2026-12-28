@@ -24,6 +24,10 @@ HOST = "machisoi-manual.phcs.workers.dev"
 REASON = "合成の配備確認"
 
 
+def variable_reply(value):
+    return 0, "HTTP/2 200 OK\n\n" + json.dumps({"name": "MACHISOI_MANUAL_PUBLIC", "value": value})
+
+
 class OperatorTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -49,6 +53,7 @@ class OperatorTest(unittest.TestCase):
         self.enterContext(patch.object(manual, "HTTPSConnection", side_effect=AssertionError("real connection")))
         self.enterContext(patch.object(manual.time, "sleep", side_effect=AssertionError("unexpected retry")))
         self.head, self.dirty = COMMIT, b""
+        self.variable_access = {"total_count": 1, "variables": [{"name": "CAREBOARD_PUBLIC"}]}
         self.ref = {"ref": "refs/heads/main", "object": {"type": "commit", "sha": COMMIT}}
         self.release = {"id": ID, "tag_name": CANDIDATE["tag"], "draft": False, "prerelease": False, "immutable": True}
         self.publisher = {"distribution": "mac-reinstall", "release": PIN, "receipt_sha256": "b" * 64,
@@ -62,6 +67,9 @@ class OperatorTest(unittest.TestCase):
         self.failure = None
         self.after_upload = lambda: None
         self.writes, self.reads, self.commands = [], [], []
+        self.variable = (1, 'HTTP/2 404 Not Found\n\n{"message":"Not Found"}')
+        self.variable_reads = []
+        self.gh_api = operator.demo.gh_api
         self.enterContext(patch.object(subprocess, "check_output", side_effect=self.git))
         self.enterContext(patch.object(subprocess, "run", side_effect=self.build))
         self.gh = self.enterContext(patch.object(operator.demo, "gh_api", side_effect=self.github))
@@ -83,6 +91,16 @@ class OperatorTest(unittest.TestCase):
         prefix = "repos/127yuta/machisoi/"
         self.assertTrue(args[-1].startswith(prefix))
         path = args[-1][len(prefix):]
+        if path == "actions/variables?per_page=1":
+            self.assertFalse(allow_missing)
+            return self.variable_access
+        if path == "actions/variables/MACHISOI_MANUAL_PUBLIC":
+            self.assertTrue(allow_missing)
+            self.variable_reads.append(tuple(self.writes))
+            # Exercise the shared 404 handling without running gh.
+            reply = subprocess.CompletedProcess([], *self.variable, stderr="")
+            with patch.object(subprocess, "run", return_value=reply):
+                return self.gh_api(*args, allow_missing=allow_missing)
         self.assertEqual(allow_missing, path == "releases/tags/v1.5.3")
         return {
             "git/ref/heads/main": self.ref,
@@ -173,13 +191,16 @@ class OperatorTest(unittest.TestCase):
         self.assertEqual(self.commands, [["npm", "test"], ["node", "build.mjs"]])
         self.assertEqual(self.writes, [])
         self.assertEqual(self.step("check"), 1)
+        self.assertEqual(self.variable_reads, [])
         self.assertEqual(self.step("publish"), 0)
         self.assertEqual(self.verifier.call_count, 5)
         self.assertEqual(self.active, AFTER)
         self.assertEqual(len(self.reads), len(self.site) - 1)
+        self.variable = variable_reply("off")
         self.assertEqual(self.step("check"), 0)
         self.assertEqual(self.step("publish"), 0)
         self.assertEqual(self.writes, ["upload", "switch"])
+        self.assertEqual(self.variable_reads, [(), ("upload",)])
         self.assertEqual(self.receipts.stat().st_mode & 0o777, 0o700)
         confirmed = json.loads((self.receipts / "v1.5.3-confirmed.json").read_bytes())
         self.assertEqual(confirmed["version"], AFTER)
@@ -244,6 +265,32 @@ class OperatorTest(unittest.TestCase):
         with patch.dict(self.markers, {BEFORE: "wrong"}):
             self.assertEqual(self.step("publish"), 1)
         self.assertEqual(self.writes, [])
+
+    def test_only_confirmed_missing_variable_allows_a_manual_upload(self):
+        self.assertEqual(self.step("prepare"), 0)
+        for unknown in (None, {}, {"total_count": 1, "variables": []},
+                        {"total_count": 1, "variables": [{"name": "MACHISOI_MANUAL_PUBLIC"}]}):
+            with self.subTest(unknown=unknown), patch.object(self, "variable_access", unknown):
+                self.assertEqual(self.step("publish"), 1)
+                self.assertEqual(self.writes, [])
+                self.assertFalse(any(self.receipts.glob("*.json")))
+        for reply in (variable_reply("off"), variable_reply("on"), variable_reply("unknown"), variable_reply(False),
+                      (0, "HTTP/2 200 OK\n\n{}"), (0, "HTTP/2 200 OK\n\nnull"), (0, "HTTP/2 200 OK\n\ninvalid"),
+                      (1, "HTTP/2 403 Forbidden\n\nsynthetic-do-not-log"), (1, "Not Found"), (0, "HTTP/2 404\n\n{}")):
+            with self.subTest(reply=reply), patch.object(self, "variable", reply):
+                self.assertEqual(self.step("publish"), 1)
+                self.assertEqual(self.writes, [])
+                self.assertFalse(any(self.receipts.glob("*.json")))
+        self.assertNotIn("synthetic-do-not-log", self.out.getvalue() + self.err.getvalue())
+
+    def test_hold_after_upload_prevents_switch_and_keeps_the_upload_receipt(self):
+        self.assertEqual(self.step("prepare"), 0)
+        self.after_upload = lambda: setattr(self, "variable", variable_reply("off"))
+        self.assertEqual(self.step("publish"), 1)
+        self.assertEqual(self.variable_reads, [(), ("upload",)])
+        self.assertEqual(self.writes, ["upload"])
+        self.assertEqual(self.active, BEFORE)
+        self.assertEqual(sorted(p.name for p in self.receipts.iterdir()), ["v1.5.3-upload.json", "v1.5.3-uploaded.json"])
 
     def test_changed_main_after_upload_stops_before_switch(self):
         self.assertEqual(self.step("prepare"), 0)
