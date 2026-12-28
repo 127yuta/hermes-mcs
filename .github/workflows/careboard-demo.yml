@@ -43,6 +43,10 @@ on:
 
 permissions: {}
 
+env:
+  PUBLISHER_RUN_ID: ${{ github.event.workflow_run.id }}
+  PUBLISHER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+
 concurrency:
   # Release and pull_request close events only forward requests to main, never holding delivery locks.
   group: >-
@@ -108,7 +112,10 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' && github.event_name != 'release' && github.event_name != 'pull_request' &&
       inputs.action != 'build' && inputs.action != 'preview' && inputs.action != 'preview-cleanup' &&
-      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.id == github.event.repository.id &&
+        github.event.workflow_run.path == '.github/workflows/release-publish.yml'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

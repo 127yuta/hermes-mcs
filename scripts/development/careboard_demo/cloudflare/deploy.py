@@ -27,7 +27,7 @@ sys.path[:0] = [str(REPO), str(REPO / "ci")]
 try:
     from pr_branch_sync import GitHubError, gh_api
     from published_release import stable_release
-    from scripts.development import release_install_only
+    from scripts.development import release_install_only, release_notes, release_site_publisher
     from scripts.development.careboard_demo import site_layout
     from scripts.development.careboard_demo.cloudflare import cf_cli
 finally:
@@ -173,6 +173,9 @@ def _repository(env):
     repo = env.get("GITHUB_REPOSITORY") or env.get("GH_REPO") or ""
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise Stop("refused", "repository_unset")
+    if "/" + repo.lower() in (release_notes.REPOSITORY_PATH, release_notes.PREVIOUS_REPOSITORY_PATH,
+                              release_notes.FORMER_REPOSITORY_PATH):
+        return release_install_only.REPO
     return repo
 
 
@@ -263,6 +266,18 @@ def _objection(mine, public, issue, repo, api, digest=None):
     return None
 
 
+def _check_publisher(env, repo, api):
+    """A completed publisher run may only have selected the install-only route."""
+    if env.get("GITHUB_EVENT_NAME") != "workflow_run":
+        return
+
+    def read(path):
+        return api(f"repos/{repo}/{path}")
+
+    if _github(release_site_publisher.registration, env, read, env.get("PUBLISHER_RUN_ID")) is None:
+        raise Stop("disabled", "registration_skipped")
+
+
 def _verify_distribution(repo, api, release):
     """An install-only release has its own proof, never a central enrollment."""
     if repo != release_install_only.REPO or release["tag"] != release_install_only.TAG:
@@ -281,6 +296,7 @@ def plan(tools, env, *, folder=HERE):
     if mode == "disabled":
         raise Stop("disabled", "not_enabled")
     target, repo = settings(folder), _repository(env)
+    _check_publisher(env, repo, tools.api)
     release = _github(stable_release, repo, tools.api)
     url = target["url"]
     launch = target["worker"] == LAUNCH_WORKER and url is not None
@@ -466,6 +482,7 @@ def deploy(tools, env, site, expected, digest, *, route, dry_run=False, folder=H
 
         def still_wanted():
             # Another run, a release or the owner may have been faster since the plan and since the last look.
+            _check_publisher(env, repo, tools.api)
             release = _github(stable_release, repo, tools.api)
             if release != expected["release"]:
                 raise Stop(*(("held", "tag_moved") if release["tag"] == expected["release"]["tag"]

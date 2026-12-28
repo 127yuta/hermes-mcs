@@ -402,6 +402,8 @@ class ManualTest(unittest.TestCase):
                                          "actions/runs/71/attempts/2/jobs?per_page=100"])
         for target, change in ((os.environ, {"GITHUB_EVENT_NAME": "workflow_dispatch"}),
                                (self.upstream, {"event": "workflow_dispatch"}), (jobs[0], {"conclusion": "skipped"}),
+                               (listing, {"total_count": 7}), (jobs[2], {"id": jobs[1]["id"]}),
+                               (jobs[3], {"run_attempt": 2.0}), (jobs[-1], {"run_id": 71.0}),
                                (jobs[0], {"run_attempt": 1}), (jobs[1], {"conclusion": "success"}),
                                (jobs[-1], {"head_sha": COMMIT}), (jobs[2], {"name": "unexpected"})):
             with self.subTest(change=change), patch.dict(target, change), self.assertRaises(manual.Refused):

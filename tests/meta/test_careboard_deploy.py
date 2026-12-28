@@ -274,6 +274,22 @@ class ConvergenceTest(DeliveryTest):
         self.assertEqual(world.commands, [])
         self.assertEqual(world.live, OLD)
 
+    def test_only_official_names_resolve_to_the_same_mac_release_and_require_its_receipt(self):
+        world = self.mac_release()
+        plan = self.plan(world, env=self.official)
+        self.verify.side_effect = ValueError(PRIVATE[0])
+        for name in ("127Yuta/MachiSoi", "127yuta/hermes-mcs", "YusukeTakuma/HERMES-MCS"):
+            for env, route in (({"GH_REPO": name}, "local"), ({**CI, "GITHUB_REPOSITORY": name}, "ci")):
+                with self.subTest(name=name, route=route):
+                    self.verify.reset_mock()
+                    self.assertEqual(delivery._repository(env), self.official["GITHUB_REPOSITORY"])
+                    self.assertEnd(self.plan(world, env=env), "refused", "github_answer")
+                    self.assertEnd(self.deliver(world, plan, self.site, env=env, route=route), "refused", "github_answer")
+                    self.assertEqual(self.verify.call_count, 2)
+        self.assertEqual(world.commands, [])
+        for name in ("other/MachiSoi", "example/hermes-mcs", "127yuta/machisoi-test", "yusuketakuma/machisoi"):
+            self.assertEqual(delivery._repository({"GH_REPO": name}), name)
+
     def test_changed_mac_receipt_blocks_upload_and_is_checked_again_before_switch(self):
         world = self.mac_release()
         plan = self.plan(world, env=self.official)
@@ -389,6 +405,84 @@ class ConvergenceTest(DeliveryTest):
         world.before = publish
         self.assertEnd(self.deliver(world, plan), "superseded", "newer_release")
         self.assertEqual(world.live, OLD)
+
+
+class PublisherTest(DeliveryTest):
+    def setUp(self):
+        super().setUp()
+        repo = {"id": 23, "full_name": "127yuta/machisoi", "owner": {"id": 15}}
+        self.env = dict(CI, GITHUB_EVENT_NAME="workflow_run", GITHUB_REPOSITORY=repo["full_name"],
+                        GITHUB_REPOSITORY_ID="23", GITHUB_REPOSITORY_OWNER_ID="15",
+                        PUBLISHER_RUN_ID="71", PUBLISHER_RUN_ATTEMPT="2")
+        path = ".github/workflows/release-publish.yml"
+        self.run_info = {"id": 71, "run_attempt": 2, "event": "workflow_run", "status": "completed",
+                         "conclusion": "success", "head_branch": "main", "head_sha": GENERATOR, "path": path,
+                         "workflow_id": 89, "repository": repo, "head_repository": dict(repo)}
+        names = ("route", "identify", "package", "authorize-publish", "publish", "verify-register")
+        self.jobs = [{"id": 100 + i, "name": name, "run_id": 71, "run_attempt": 2, "head_sha": GENERATOR,
+                      "status": "completed", "conclusion": "success" if name == "route" else "skipped"}
+                     for i, name in enumerate(names)]
+        self.responses = {"actions/workflows/release-publish.yml": {"id": 89, "path": path, "state": "active"},
+                          "actions/runs/71": self.run_info,
+                          "actions/runs/71/attempts/2/jobs?per_page=100": {"total_count": 6, "jobs": self.jobs}}
+        # v1.5.3 is not public yet. A comparison now would update the generator of v1.5.2.
+        self.world = World(version_file("v1.5.2", COMMIT, OLD_GENERATOR, OLD_INPUTS, "old"))
+        self.requests = []
+        original = self.world.api
+
+        def github(*args, **options):
+            path = args[-1].removeprefix("repos/127yuta/machisoi/")
+            self.requests.append(path)
+            return self.responses[path] if path in self.responses else original(*args, **options)
+
+        self.world.api = github
+
+    def test_routing_only_does_not_compare_or_redeploy_the_previous_release(self):
+        plan = self.plan(self.world, env=self.env)
+        self.assertEnd(plan, "disabled", "registration_skipped")
+        self.assertEqual((plan["outputs"]["needed"], plan["notice"]), ("false", {"action": "none"}))
+        self.assertEqual(self.requests, list(self.responses))
+        self.assertEqual(self.world.commands, [])
+        for event in ("workflow_dispatch", "schedule"):
+            self.requests.clear()
+            self.assertEnd(self.plan(self.world, env=dict(self.env, GITHUB_EVENT_NAME=event)), "needed", "outdated")
+            self.assertTrue(self.responses.keys().isdisjoint(self.requests))
+
+    def test_ambiguous_publisher_attempt_cannot_request_a_comparison(self):
+        for target, change in ((self.env, {"PUBLISHER_RUN_ATTEMPT": "1"}),
+                               (self.run_info["head_repository"], {"id": 24}),
+                               (self.run_info, {"path": ".github/workflows/other.yml"}),
+                               (self.jobs[0], {"conclusion": "skipped"}), (self.jobs[1], {"id": 100}),
+                               (self.jobs[2], {"conclusion": "success"}), (self.jobs[-1], {"head_sha": COMMIT})):
+            with self.subTest(change=change), patch.dict(target, change):
+                plan = self.plan(self.world, env=self.env)
+                self.assertEnd(plan, "refused", "github_answer")
+                self.assertEqual(plan["outputs"]["needed"], "false")
+        self.assertFalse(any(path.startswith("tags?") for path in self.requests))
+        self.assertEqual(self.world.commands, [])
+
+    def test_registered_attempt_is_checked_again_before_switching(self):
+        for job in self.jobs:
+            job["conclusion"] = "success"
+        plan = self.plan(self.world, env=self.env)
+        self.assertEnd(plan, "needed", "outdated")
+        self.assertEnd(self.deliver(self.world, plan, env=self.env), "deployed", "verified")
+        self.assertEqual(self.requests.count("actions/runs/71"), 3)
+        self.assertEqual(self.world.changes, ["upload", "switch"])
+
+    def test_publisher_rerun_during_upload_leaves_the_old_worker_in_place(self):
+        for job in self.jobs:
+            job["conclusion"] = "success"
+        plan = self.plan(self.world, env=self.env)
+        before = self.world.live
+
+        def rerun(arguments):
+            if arguments[0] == "upload":
+                self.run_info["run_attempt"] = 3
+        self.world.before = rerun
+        self.assertEnd(self.deliver(self.world, plan, env=self.env), "refused", "github_answer")
+        self.assertEqual(self.world.changes, ["upload"])
+        self.assertEqual(self.world.live, before)
 
 
 class RefusalTest(DeliveryTest):

@@ -97,6 +97,18 @@ class DeliveryBoundaryTest(unittest.TestCase):
         self.assertIn("vars.CAREBOARD_PUBLIC == 'on' && needs.build.result == 'success' && needs.resolve.outputs.needed == 'true'", condition)
         self.assertIn("inputs.action == 'rollback' && vars.CAREBOARD_PUBLIC != 'on' && vars.CAREBOARD_PUBLIC != 'frozen'", self.jobs["resolve"])
 
+    def test_main_rechecks_the_same_publisher_attempt_for_planning_and_deployment(self):
+        common = DEMO.split("\njobs:\n", 1)[0]
+        self.assertIn("workflows: [release-publish]", common)
+        self.assertIn("PUBLISHER_RUN_ID: ${{ github.event.workflow_run.id }}", common)
+        self.assertIn("PUBLISHER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}", common)
+        resolve = self.jobs["resolve"]
+        self.assertIn("github.event.workflow_run.conclusion == 'success'", resolve)
+        self.assertIn("github.event.workflow_run.head_repository.id == github.event.repository.id", resolve)
+        self.assertIn("github.event.workflow_run.path == '.github/workflows/release-publish.yml'", resolve)
+        self.assertIn("steps.plan.outputs.state != 'disabled'", resolve)
+        self.assertIn("needs.resolve.outputs.needed == 'true'", self.jobs["build"])
+
     def test_preview_and_cleanup_jobs_stay_on_main_without_production_secrets(self):
         for name in ("preview", "cleanup"):
             job = self.jobs[name]

@@ -20,13 +20,14 @@ from adapters.sdc.release_auto_contract import parse_document  # noqa: E402
 from mcs_util import strict_json as load  # noqa: E402
 from scripts.development import release_install_only as install  # noqa: E402
 from scripts.development.careboard_demo.cloudflare import cf_cli  # noqa: E402
+from scripts.development.release_site_publisher import PUBLISHER as PUBLISHER, Refused, registration, require  # noqa: E402
+from scripts.development.release_tag_checks import positive as _positive  # noqa: E402
 sys.path.insert(0, str(ROOT / "ci"))
 try:
     from published_release import Unverified, site_release, site_version
 finally:
     sys.path.pop(0)
 
-PUBLISHER = ".github/workflows/release-publish.yml"
 WORKER = "machisoi-manual"
 SUBDOMAIN = "phcs"
 HOST = f"{WORKER}.{SUBDOMAIN}.workers.dev"
@@ -60,15 +61,6 @@ SITE_FILES = {
 SHA = re.compile(r"[a-f0-9]{40}")
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 MIB = 1024 * 1024
-
-
-class Refused(ValueError):
-    """Only fixed, non-sensitive reasons may appear in the workflow log."""
-
-
-def require(condition, reason):
-    if not condition:
-        raise Refused(reason)
 
 
 def encode(value):
@@ -109,10 +101,6 @@ def github(path, *, allow_missing=False):
     limit = 72 if path.startswith("git/blobs/") else 16 if path.startswith("git/trees/") else 1
     return get("api.github.com", f"/repos/{os.environ['GITHUB_REPOSITORY']}/{path}",
                token=os.environ["GH_TOKEN"], limit=limit * MIB, allow_missing=allow_missing)
-
-
-def _positive(value):
-    return type(value) is int and 0 < value <= 2**53 - 1
 
 
 def check_route(env):
@@ -167,20 +155,6 @@ def _release_artifact(env, api, now, release):
     return candidates[0]
 
 
-def _skipped_registration(env, run, jobs):
-    """Only the trusted publisher's successful routing-only attempt is a no-op, even before publication."""
-    if (env["GITHUB_EVENT_NAME"] != "workflow_run" or run["event"] != "workflow_run"
-            or env["GITHUB_REPOSITORY"] != install.REPO):
-        return False
-    skipped = {"identify", "package", "authorize-publish", "publish", "verify-register"}
-    return (len(jobs) == len(skipped) + 1 == len({job["id"] for job in jobs})
-            and {job["name"] for job in jobs} == skipped | {"route"}
-            and all(job["status"] == "completed" and _positive(job["id"]) and job["run_id"] == run["id"]
-                    and job["run_attempt"] == run["run_attempt"] and job["head_sha"] == run["head_sha"]
-                    and job["conclusion"] == ("success" if job["name"] == "route" else "skipped")
-                    for job in jobs))
-
-
 def identify(env, api, now):
     """Bind a direct install-only request or one successful main registration to its evidence."""
     requested = env.get("REQUESTED_RELEASE_ID")
@@ -195,31 +169,9 @@ def identify(env, api, now):
             return install_publisher(api, pin, release)
         candidate = _release_artifact(env, api, now, release)
     run_id = str(candidate["workflow_run"]["id"]) if candidate else env["PUBLISHER_RUN_ID"]
-    require(re.fullmatch(r"[1-9][0-9]{0,15}", run_id) and _positive(int(run_id)), "invalid run ID")
-    workflow = api("actions/workflows/release-publish.yml")
-    run = api(f"actions/runs/{run_id}")
-    require(workflow["path"] == run["path"] == PUBLISHER and workflow["state"] == "active"
-            and _positive(workflow["id"]) and workflow["id"] == run["workflow_id"]
-            and run["event"] in ("workflow_run", "workflow_dispatch") and run["head_branch"] == "main"
-            and run["status"] == "completed" and run["conclusion"] == "success" and SHA.fullmatch(run["head_sha"])
-            and _positive(run["id"]) and run["id"] == int(run_id)
-            and _positive(run["run_attempt"]), "unconfirmed publisher run")
-    if env["GITHUB_EVENT_NAME"] == "workflow_run":
-        require(env["PUBLISHER_RUN_ATTEMPT"] == str(run["run_attempt"]), "stale publisher attempt")
-    repo_id, owner_id = int(env["GITHUB_REPOSITORY_ID"]), int(env["GITHUB_REPOSITORY_OWNER_ID"])
-    for repo in (run["repository"], run["head_repository"]):
-        require(repo["id"] == repo_id and repo["owner"]["id"] == owner_id
-                and repo["full_name"] == env["GITHUB_REPOSITORY"], "foreign publisher run")
-
-    jobs = api(f"actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs?per_page=100")
-    registered = [job for job in jobs["jobs"] if job["name"] == "verify-register"]
-    require(jobs["total_count"] == len(jobs["jobs"]) <= 100 and len(registered) == 1, "registration job missing")
-    job = registered[0]
-    if job["conclusion"] == "skipped" and _skipped_registration(env, run, jobs["jobs"]):
+    publisher = registration(env, api, run_id)
+    if publisher is None:
         return None
-    require(job["status"] == "completed" and job["conclusion"] == "success" and _positive(job["id"])
-            and job["run_id"] == run["id"] and job["run_attempt"] == run["run_attempt"]
-            and job["head_sha"] == run["head_sha"], "registration did not succeed in this attempt")
 
     result = api(f"actions/runs/{run_id}/artifacts?name=publication-record&per_page=100")
     require(_positive(result["total_count"]) and result["total_count"] == len(result["artifacts"]) == 1,
@@ -231,11 +183,11 @@ def identify(env, api, now):
             and artifact["expired"] is False and now - timedelta(days=90) < created <= now
             and now < datetime.fromisoformat(artifact["expires_at"])
             and _positive(artifact["size_in_bytes"]) and artifact["size_in_bytes"] <= MIB
-            and source["id"] == run["id"] and source["repository_id"] == source["head_repository_id"] == repo_id
-            and source["head_branch"] == "main" and source["head_sha"] == run["head_sha"],
+            and source["id"] == publisher["run_id"]
+            and source["repository_id"] == source["head_repository_id"] == publisher["repo_id"]
+            and source["head_branch"] == "main" and source["head_sha"] == publisher["head_sha"],
             "expired or mismatched publication record")
-    publisher = {"run_id": run["id"], "attempt": run["run_attempt"], "workflow_id": workflow["id"], "job_id": job["id"],
-                 "artifact_id": artifact["id"], "head_sha": run["head_sha"], "repo_id": repo_id, "owner_id": owner_id}
+    publisher["artifact_id"] = artifact["id"]
     if candidate:
         require(artifact["id"] == candidate["id"] and source["head_sha"] == candidate["workflow_run"]["head_sha"]
                 and artifact["created_at"] == candidate["created_at"], "registration changed since release lookup")
