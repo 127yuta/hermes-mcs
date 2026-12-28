@@ -150,7 +150,7 @@ function rxReadDates(header, source) {
 }
 
 // R08: 紙の原指示・登録処方・手帳の調剤結果を混ぜずに3層で分離表示する。
-function rxThreeLayerView(view, preview = false) {
+function rxThreeLayerView(view, preview = false, checked = null) {
   const restrictionLabels = {
     generic_prohibited: "後発品変更不可",
     form_prohibited: "剤形変更不可",
@@ -158,9 +158,9 @@ function rxThreeLayerView(view, preview = false) {
     form_and_strength_prohibited: "剤形・含量規格変更不可",
   };
   const diffFieldLabels = {drug: "薬品", amount: "用量", days: "日数", times: "回数", usage: "用法"};
-  const lineText = line => {
+  const lineText = (line, source, position) => {
     const parts = [line.drug_name || "薬名なし"];
-    if (line.amount || line.unit) parts.push(`${line.amount || ""}${line.unit || ""}`.trim());
+    if (line.amount || line.unit) parts.push(line.amount ? rxRecordedQuantity(line.amount, line.unit) : line.unit);
     if (Array.isArray(line.portions) && line.portions.length) {
       const codes = line.portion_codes;
       const portions = Array.isArray(codes) && codes.length === line.portions.length
@@ -168,7 +168,7 @@ function rxThreeLayerView(view, preview = false) {
       parts.push(`不均等 ${portions.join("・")}`);
     }
     if (line.single) parts.push(`1回量 ${line.single}`);
-    if (line.conversion) parts.push(`換算 ${line.conversion}${line.standard_unit ? " " + line.standard_unit : ""}`);
+    if (source) parts.push(...rxConversionDetails(line, source, position));
     if (line.usage) parts.push(line.usage);
     if (line.days != null) parts.push(`${line.days}日分`);
     if (line.times != null) parts.push(`${line.times}回分`);
@@ -192,6 +192,9 @@ function rxThreeLayerView(view, preview = false) {
     const meta = metaItems.filter(([, v]) => v != null && v !== "");
     if (meta.length) panel.append(el("p", null, "hc-quiet rx-read-meta", meta.map(([k, v]) => el("span", `${k} ${v}`))));
     const list = el("ul", null, "rx-three-layer-lines");
+    // Unverified positions belong to the reviewed prescription, never to the original paper.
+    const source = layerKey === "registered" && checked
+      ? {...layer, unverified_products: checked.unverified_products} : layer;
     for (const [index, line] of (layer.lines || []).entries()) {
       let label = "";
       if (layerKey === "paper_origin") label = `原本${index + 1}行目　`;
@@ -202,7 +205,7 @@ function rxThreeLayerView(view, preview = false) {
         if (Number.isSafeInteger(origin) && origin > 0) label = `登録${index + 1}行目（原本${origin}行目）　`;
         else if (traced === null) label = `登録${index + 1}行目（追加）　`;
       }
-      list.append(el("li", label + lineText(line)));
+      list.append(el("li", label + lineText(line, layerKey === "dispensed" ? null : source, index + 1)));
     }
     if (!list.children.length) list.append(el("li", "明細なし", "hc-quiet"));
     panel.append(list);

@@ -18,11 +18,11 @@ function rxShownForm(line) {
   const form = RX_EP_FORMS[dir.form] || "未設定";
   return dir.form_name ? `${form}（${dir.form_name}）` : form;
 }
-function rxDoseParts(line) {
+function rxDoseParts(line, source, position) {
   const dose = line.dosage;
   const total = line.total_quantity == null ? "" : rxQuantity(line.total_quantity, line.total_unit);
   if (!dose) return line.direction ? [] : [line.dose, total && "総量 " + total].filter(Boolean);
-  const {amount, unit, single, portions, conversion, standard_unit: standard} = dose;
+  const {amount, unit, single, portions} = dose;
   const form = line.direction?.form;
   const quantity = rxRecordedQuantity(amount, unit);
   const same = form === "1" && single && single === amount;
@@ -30,7 +30,7 @@ function rxDoseParts(line) {
   const parts = [`${label} ${quantity}${dose.potency === "2" ? "（力価）" : ""}`];
   if (single && !same) parts.push("1回量 " + rxRecordedQuantity(single, unit));
   if (Array.isArray(portions) && portions.length) parts.push("不均等 " + portions.map(part => rxRecordedQuantity(part, unit)).join("・"));
-  if (conversion) parts.push(`換算 ${rxRecordedQuantity("1", unit)}＝${rxRecordedQuantity(conversion, standard)}`);
+  parts.push(...rxConversionDetails(dose, source, position));
   if (form === "2" && total && !(Number(line.times) === 1 && total === quantity)) parts.push("総量 " + total);
   return parts;
 }
@@ -115,7 +115,7 @@ function rxTable(lines, prep = {}, copyFormat = "") {
   lines.forEach((line, position) => {
     const row = el("tr", null, "", {role: "row"});
     const period = rxPeriodText(line.started_on, line.ended_on);
-    const [amount, ...doseDetails] = rxDoseParts(line);
+    const [amount, ...doseDetails] = rxDoseParts(line, copyFormat ? null : prep, position + 1);
     const details = [[], rxPrepDetails(line, position + 1, prep, copyFormat), doseDetails, rxUsageDetails(line)];
     const first = position === 0 || numbers[position - 1] !== numbers[position];
     const shared = [line.usage, rxLineCount(line), period, rxShownForm(line)];

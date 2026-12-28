@@ -1745,7 +1745,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }));
       const controls = [rxTable(displayLines, {...input, ...checked}), ...comparisonParts(checked, true)];
       if (!link && checked.three_layer) {
-        controls.unshift(rxThreeLayerView(checked.three_layer, true));
+        controls.unshift(rxThreeLayerView(checked.three_layer, true, checked));
         if (checked.three_layer.recheck_dispensing) controls.unshift(el("p",
           "手帳の調剤結果は訂正前の処方に対するものです。訂正後は薬の対応を確認し直してください。", "hc-caution"));
       }

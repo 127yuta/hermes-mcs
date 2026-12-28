@@ -727,6 +727,36 @@ function rxDoseUnits(value) {
   const [whole, decimals = ""] = text.split(".");
   return BigInt(whole + decimals.padEnd(5, "0"));
 }
+// Match the 211 potency conflict in pharmacy_jahis_rx._apply_conversion while editing.
+const RX_COUNTED_UNITS = new Set(["錠", "カプセル", "丸", "包", "枚", "個", "本", "瓶", "管", "筒", "袋", "缶",
+  "容器", "キット", "組", "セット", "シート", "カセット", "シリンジ", "ブリスター"]);
+function rxEquivalentQuantity(dose, master = dose.standard_unit) {
+  const {amount, unit, potency, conversion, standard_unit: standard} = dose;
+  if (![amount, unit, conversion, standard, master].every(value => typeof value === "string" && value.trim())) return "";
+  const from = unit.normalize("NFKC"), to = standard.normalize("NFKC");
+  if (from === to || to !== master.normalize("NFKC") || !["1", "2"].includes(potency) ||
+      (potency === "2" && RX_COUNTED_UNITS.has(from))) return "";
+  // The recorded amount already reflects the current split. Both factors are in
+  // hundred-thousandths, so the product keeps all ten decimal places.
+  const quantity = rxDoseUnits(amount), factor = rxDoseUnits(conversion);
+  if (!quantity || !factor) return "";
+  const digits = String(quantity * factor).padStart(11, "0");
+  const value = rxReviewedAmount(digits.slice(0, -10) + "." + digits.slice(-10));
+  return "薬価単位 " + rxRecordedQuantity(value, standard) + "相当";
+}
+function rxConversionDetails(dose, source, position) {
+  const {unit, conversion, standard_unit: standard} = dose;
+  if (!conversion) return [];
+  // A paper original can have a coefficient alone. Never borrow a unit from another layer.
+  if (!unit || !standard) return ["単位変換係数 " + conversion, standard && "標準単位 " + standard].filter(Boolean);
+  const parts = ["換算 " + rxRecordedQuantity("1", unit) + "＝" + rxRecordedQuantity(conversion, standard)];
+  if (source && source.read_source_kind !== "techo" && source.source_kind !== "techo" &&
+      source.header?.read_source_kind !== "techo" && !source.unverified_products?.includes(position)) {
+    const equivalent = rxEquivalentQuantity(dose, source.product_units?.[position]);
+    if (equivalent) parts.push(equivalent);
+  }
+  return parts;
+}
 function rxDoseRatio(value) {
   const text = rxReviewedAmount(value);
   if (/^[1-9]\d*\/[1-9]\d*$/.test(text) && text.length <= 12) {
@@ -855,7 +885,8 @@ function rxAmountDetails(row, id, toggle, summary) {
     const revised = /^\d{1,6}\.\d{6,}$/.test(normalized) ? rxReviewedAmount(normalized, true) : normalized;
     const issue = row.doseProblems()[0]?.[1];
     const invalid = raw && !rxDoseUnits(raw);
-    const stored = factor && rxDoseUnits(revised) && revised !== normalized
+    const factorUnits = rxDoseUnits(revised);
+    const stored = factor && factorUnits && revised !== normalized
       ? "（登録時 " + rxRecordedQuantity(revised, target) + "）" : "";
     const details = [
       // Keep a long typed unit readable after focus moves. A master unit already wraps.
@@ -865,14 +896,17 @@ function rxAmountDetails(row, id, toggle, summary) {
       parts.length && "不均等 " + parts.map(text => amount(text) || "—").join("・"),
       factor && "換算 " + rxRecordedQuantity("1", unit || "（単位未入力）") + "＝" +
         rxRecordedQuantity(factor, target || "（標準単位未入力）") + stored,
+      factorUnits && !row.amountCheck && !row.editingProduct && rxEquivalentQuantity({
+        amount: raw, unit, potency: row.inputs.potency.value, conversion: revised, standard_unit: target,
+      }, row.dataset.masterUnit),
       target && !factor && "標準単位 " + target,
       comment.value.trim() && "コメント",
     ];
     if (invalid) details.push(RX_EP_ERRORS["dosage.amount"]);
-    if (factor && !rxDoseUnits(revised)) details.push("換算係数を確認してください。");
+    if (factor && !factorUnits) details.push("換算係数を確認してください。");
     if (issue) details.push(issue);
     summary.textContent = details.filter(Boolean).join(" ／ ");
-    summary.classList.toggle("hc-caution", Boolean(invalid || issue || factor && !rxDoseUnits(revised)));
+    summary.classList.toggle("hc-caution", Boolean(invalid || issue || factor && !factorUnits));
     toggle.setAttribute("aria-label", row.drugLabel + "の用量内訳とコメント");
     problem.textContent = "";
   };

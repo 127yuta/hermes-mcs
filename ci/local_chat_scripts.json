@@ -6658,6 +6658,7 @@
    "name": "pharmacy_lines.js",
    "provides": [
     "RX_CODE_SYSTEMS",
+    "RX_COUNTED_UNITS",
     "RX_DOTS",
     "RX_EP_BASIS",
     "RX_EP_ERRORS",
@@ -6688,11 +6689,13 @@
     "rxAmountDetails",
     "rxByStaff",
     "rxControl",
+    "rxConversionDetails",
     "rxDoseProblems",
     "rxDoseRatio",
     "rxDoseUnits",
     "rxDrugValues",
     "rxEnter",
+    "rxEquivalentQuantity",
     "rxInput",
     "rxInstructionAxes",
     "rxInstructionComponent",
@@ -7327,8 +7330,10 @@
      "recordControlId"
     ],
     "pharmacy_lines.js": [
+     "rxConversionDetails",
      "rxInput",
-     "rxNotify"
+     "rxNotify",
+     "rxRecordedQuantity"
     ],
     "pharmacy_drugs.js": [
      "rxDrugKey"
@@ -8243,6 +8248,7 @@
      "RX_PREP_KINDS",
      "RX_ROUTES",
      "RX_TIMINGS",
+     "rxConversionDetails",
      "rxInstructionSummary",
      "rxPublicDrugCode",
      "rxQuantity",

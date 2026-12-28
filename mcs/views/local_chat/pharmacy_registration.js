@@ -269,7 +269,7 @@ function rxJoinedDecision(patientId, checked, link, registration, box, current, 
         throw new Error("照合中に対象が変わりました。入力に戻り、もう一度確認してください。");
       }
       review.differences.replaceChildren(rxDispensingDifferences(dl));
-      layers.replaceChildren(rxThreeLayerView(data.three_layer, true));
+      layers.replaceChildren(rxThreeLayerView(data.three_layer, true, data));
       approved = {pending, digest: data.digest};
       status.textContent = "処方と調剤資料の対応を確認してください。";
       send.disabled = false;
