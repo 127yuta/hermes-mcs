@@ -238,8 +238,8 @@ def _clean_recipients(recipients):
     return cleaned, transfers
 
 
-def _open_tx(db, registry, record_id, wanted, transfers, *, expected_record_version, expected_visit_version, seen_old_reports,
-             key_message, actor, allowed, today):
+def _open_tx(db, registry, record_id, wanted, transfers, *, expected_record_version, expected_visit_version,
+             expected_visit_created_at, seen_old_reports, key_message, actor, allowed, today):
     """1つの transaction で範囲・版・状態を確かめ、宛先ごとの文書を見つけるか開く。どれか1つでも合わなければ、
     1件も開かない。旧い様式の報告を見たと示されていなければ開かず、その報告を返す。
 
@@ -251,7 +251,8 @@ def _open_tx(db, registry, record_id, wanted, transfers, *, expected_record_vers
         if type(expected) is not int:
             raise Conflict("version_conflict")
     records_reports.confirmed_record(db, record_id, expected_record_version=expected_record_version,
-                                     expected_visit_version=expected_visit_version)
+                                     expected_visit_version=expected_visit_version,
+                                     expected_visit_created_at=expected_visit_created_at)
     problem = visit_report.visit_problem(db, visit)
     if problem is not None:
         raise Conflict(problem)
@@ -294,11 +295,12 @@ def _open_tx(db, registry, record_id, wanted, transfers, *, expected_record_vers
     return [], opened
 
 
-def _versions_held(db, record_id, record_version, visit_version):
-    """記録と訪問の版が、呼出し側が見たままか。"""
-    row = db.execute("SELECT r.version AS record_version,v.version AS visit_version FROM pharmacy_visit_records r "
+def _versions_held(db, record_id, record_version, visit_version, visit_created_at):
+    """記録と訪問の版、訪問の作成時刻が、呼出し側が見たままか。"""
+    row = db.execute("SELECT r.version AS record_version,v.version AS visit_version,v.created_at FROM pharmacy_visit_records r "
                      "JOIN visits v ON v.visit_id=r.visit_id AND v.patient_id=r.patient_id WHERE r.record_id=?", (record_id,)).fetchone()
-    return row is not None and (row["record_version"], row["visit_version"]) == (record_version, visit_version)
+    return (row is not None and (row["record_version"], row["visit_version"]) == (record_version, visit_version)
+            and records_reports.visit_creation_matches(row, visit_created_at))
 
 
 def _code(problem):
@@ -306,7 +308,8 @@ def _code(problem):
 
 
 def prepare(db, registry, record_id, *, expected_record_version, expected_visit_version, recipients, actor,
-            seen_old_reports=(), key_message="", allowed=None, now=None, today=None):
+            expected_visit_created_at=records_reports.VISIT_TIME_UNSET, seen_old_reports=(), key_message="",
+            allowed=None, now=None, today=None):
     """宛先のセットをそろえる。開く処理を1つの transaction で終えてから、宛先ごとに生成する。
 
     key_message は「一番伝えたいこと」の文で、今回新しく開いた下書きすべてに入る（前後の空白だけなら入れない）。
@@ -325,13 +328,17 @@ def prepare(db, registry, record_id, *, expected_record_version, expected_visit_
     with homecare_store.transaction(db):
         old, opened = _open_tx(db, registry, record_id, wanted, transfers,
                                expected_record_version=expected_record_version,
-                               expected_visit_version=expected_visit_version, seen_old_reports=seen_old_reports,
+                               expected_visit_version=expected_visit_version, expected_visit_created_at=expected_visit_created_at,
+                               seen_old_reports=seen_old_reports,
                                key_message=key_message if key_message.strip() else "", actor=actor, allowed=allowed, today=today)
     results, stale = [], False
 
+    def unchanged():
+        return _versions_held(db, record_id, expected_record_version, expected_visit_version, expected_visit_created_at)
+
     def held(_session_id):
-        # 生成の束縛を保存する取引の中で確かめる。版は進むだけなので、ここで見たままなら、材料を読んだときも見たまま。
-        if not _versions_held(db, record_id, expected_record_version, expected_visit_version):
+        # 生成の束縛を保存する取引の中で訪問の同一性と版を確かめる。
+        if not unchanged():
             raise Conflict("version_conflict")
 
     for recipient, document_id, created in opened:
@@ -342,7 +349,7 @@ def prepare(db, registry, record_id, *, expected_record_version, expected_visit_
             results.append({**entry, "state": "kept", "status": document["status"]})
             continue
         # 生成の途中で記録か訪問が訂正されたら、残りを作らない（宛先ごとに違う版で作らない）。
-        if stale or (results and not _versions_held(db, record_id, expected_record_version, expected_visit_version)):
+        if stale or (results and not unchanged()):
             results.append({**entry, "state": "failed", "status": "draft", "code": "version_conflict", "attempted": False})
             continue
         try:
@@ -357,7 +364,7 @@ def prepare(db, registry, record_id, *, expected_record_version, expected_visit_
     # 最後に全部の宛先を1つの読取りで確かめる。記録か訪問の版が変わっていれば、作った分をすべて version_conflict に
     # する。作った後に問題が残る下書きは作れたと返さず、既にあった文書も残っている問題を problems で返す。
     with homecare_store.read_snapshot(db):
-        moved = not _versions_held(db, record_id, expected_record_version, expected_visit_version)
+        moved = not unchanged()
         problems = {result["document_id"]: documents.get(db, registry, result["document_id"], allowed=allowed,
                                                          today=today)["problems"] for result in results}
     for result in results:

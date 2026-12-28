@@ -75,7 +75,7 @@ def read(db, params, ctx):
                    AND c.started_on<=v.visit_date AND (c.ended_on='' OR c.ended_on>=v.visit_date)
                    ORDER BY c.started_on DESC LIMIT 1)""" if table_exists(db, "patient_coverages") else "NULL"
     rows = db.execute(f"""
-        SELECT v.visit_id,v.visit_date,v.start_time,v.patient_id,p.name AS patient_name,r.record_id,
+        SELECT v.visit_id,v.visit_date,v.start_time,v.created_at AS visit_created_at,v.patient_id,p.name AS patient_name,r.record_id,
                v.kind AS visit_kind,{coverage} AS coverage_kind,
                a.report_id,a.document_id,a.recipient_kind,a.recipient,a.organization_id,a.contact_id,
                a.status,a.version,a.confirmed_version,a.digest,a.provided_on,o.output_version,{mark} AS copied_at,
@@ -94,6 +94,8 @@ def read(db, params, ctx):
         if message:
             missing.add(row["visit_id"])
         item = dict(row)
+        if "visit_id" not in params:
+            del item["visit_created_at"]
         kind, insurance = item.pop("visit_kind"), item.pop("coverage_kind")
         if "visit_id" not in params and visit_report.PHARMACIST in ctx.registry.done_requires.get(kind, ()):
             _, _, _, present = visits.setdefault(item["visit_id"], (len(items), kind, insurance, set()))

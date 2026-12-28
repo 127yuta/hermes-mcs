@@ -5,6 +5,7 @@
 報告は確定した薬歴から内容の写しを作り、提供の事実（方法・日・メモ）だけを記録する。送信は人が行う。
 保存は少なくとも最終記入日から3年: 削除の機能は作らない。"""
 import json
+import math
 import time
 
 import homecare_audio_retention as audio_retention
@@ -34,6 +35,8 @@ RECIPIENT_LIMIT = 100
 PROVIDED_NOTE_LIMIT = 200
 RECIPIENTS = {"physician": "医師", "caremanager": "ケアマネジャー"}
 METHODS = {"hand": "手渡し", "fax": "FAX", "mail": "郵送", "electronic": "電磁的方法", "other": "その他"}
+# Older screens omitted the visit timestamp. An explicit null must still fail the identity check.
+VISIT_TIME_UNSET = object()
 # 薬歴と報告に共通: 確定は一度だけで、下書きへは戻さない。確定した薬歴の訂正と、確定した報告の提供の記録は状態を変えない。
 TRANSITIONS = {"draft": frozenset({"confirmed"}), "confirmed": frozenset()}
 
@@ -83,11 +86,21 @@ def _record(db, record_id):
     return row
 
 
-def _visit_version(db, visit_id, expected):
-    if expected is None:  # callers without an interactive visit selection
+def visit_creation_matches(visit, expected):
+    """A reused visit ID can have the same version. Compare the original numeric timestamp without rounding."""
+    if expected is VISIT_TIME_UNSET:
+        return True
+    if type(expected) not in (int, float) or type(expected) is float and not math.isfinite(expected):
+        return False
+    return visit["created_at"] == expected
+
+
+def _visit_version(db, visit_id, expected, *, expected_created_at=VISIT_TIME_UNSET):
+    if expected is None and expected_created_at is VISIT_TIME_UNSET:  # callers without an interactive visit selection
         return
-    if not positive(expected) or db.execute(
-            "SELECT 1 FROM visits WHERE visit_id=? AND version=?", (visit_id, expected)).fetchone() is None:
+    visit = db.execute("SELECT version,created_at FROM visits WHERE visit_id=?", (visit_id,)).fetchone()
+    if (visit is None or not visit_creation_matches(visit, expected_created_at)
+            or expected is not None and (not positive(expected) or visit["version"] != expected)):
         raise Conflict("version_conflict")
 
 
@@ -351,17 +364,18 @@ def _report(db, report_id, expected_version=None, patient_id=None):
     return dict(row)
 
 
-def _source(db, record_id, patient_id=None, expected_record_version=None, expected_visit_version=None):
+def _source(db, record_id, patient_id=None, expected_record_version=None, expected_visit_version=None,
+            *, expected_visit_created_at=VISIT_TIME_UNSET):
     row = _record(db, record_id)
     if patient_id is not None and (type(patient_id) is not int or row["patient_id"] != patient_id):
         raise ValueError("not_found")
     records.require_same_version(row, expected_record_version, optional=True)
-    _visit_version(db, row["visit_id"], expected_visit_version)
+    _visit_version(db, row["visit_id"], expected_visit_version, expected_created_at=expected_visit_created_at)
     return row
 
 
 def confirmed_record(db, record_id, *, patient_id=None, expected_record_version=None, expected_visit_version=None,
-                     document_form=True):
+                     expected_visit_created_at=VISIT_TIME_UNSET, document_form=True):
     """The confirmed record a report is made from, checked against the record and visit versions the operator saw.
 
     Shared by the old report form and the document form (pharmacy_visit_report_set)."""
@@ -369,14 +383,16 @@ def confirmed_record(db, record_id, *, patient_id=None, expected_record_version=
     enabled = homecare_settings.stored_value(db, pharmacy_settings.SETTINGS, pharmacy_settings.DOCUMENT_FORM) is True
     if enabled != document_form:
         raise Conflict("report_form_disabled" if document_form else "report_form_replaced")
-    row = _source(db, record_id, patient_id, expected_record_version, expected_visit_version)
+    row = _source(db, record_id, patient_id, expected_record_version, expected_visit_version,
+                  expected_visit_created_at=expected_visit_created_at)
     if row["status"] != "confirmed":
         raise Conflict("not_confirmed")
     return row
 
 
 def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", actor, patient_id=None,
-                    expected_record_version=None, expected_visit_version=None, expected_report_count=None):
+                    expected_record_version=None, expected_visit_version=None, expected_visit_created_at=VISIT_TIME_UNSET,
+                    expected_report_count=None):
     """Freeze the confirmed record when the draft is created. Confirming a report never rewrites that snapshot."""
     if not db.in_transaction:
         raise RuntimeError("report write outside transaction")
@@ -388,7 +404,7 @@ def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", ac
         raise records.InvalidFields(bad)
     records.require_actor(db, actor)
     row = confirmed_record(db, record_id, document_form=False, patient_id=patient_id, expected_record_version=expected_record_version,
-                           expected_visit_version=expected_visit_version)
+                           expected_visit_version=expected_visit_version, expected_visit_created_at=expected_visit_created_at)
     # More than one recipient of a kind is allowed. Only add to the set the operator reviewed.
     if expected_report_count is not None:
         count = db.execute("SELECT COUNT(*) FROM pharmacy_reports WHERE record_id=? AND recipient_kind=?",

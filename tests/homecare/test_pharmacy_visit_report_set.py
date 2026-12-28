@@ -151,7 +151,7 @@ def test_a_failed_generation_keeps_the_other_and_a_second_call_continues(world, 
     assert states(prepare(world, record)) == {"physician": "regenerated", "caremanager": "kept"}
 
 
-@pytest.mark.parametrize("stale", ["expected_record_version", "expected_visit_version"])
+@pytest.mark.parametrize("stale", ["expected_record_version", "expected_visit_version", "expected_visit_created_at"])
 def test_a_stale_record_or_visit_version_opens_nothing(world, stale):
     record = done_record(world)
     for wrong in (99, None, "1"):
@@ -262,17 +262,22 @@ def test_an_existing_document_does_not_skip_the_check_of_its_recipient(world):
     assert (count(world), versions(world)) == (2, before)
 
 
-def test_a_correction_between_two_generations_fails_the_rest_and_the_made_one(world, monkeypatch):
-    record = done_record(world)
+@pytest.mark.parametrize("change", ["record_version", "visit_created_at"])
+def test_a_correction_between_two_generations_fails_the_rest_and_the_made_one(world, monkeypatch, change):
+    visit = world.visit()
+    record = world.record(visit)
     complete = report_set.pipeline.complete
 
     def correcting(db, registry, job, **kwargs):
         made = complete(db, registry, job, **kwargs)
-        db.execute("UPDATE pharmacy_visit_records SET version=version+1 WHERE record_id=?", (record["record_id"],))
+        if change == "record_version":
+            db.execute("UPDATE pharmacy_visit_records SET version=version+1 WHERE record_id=?", (record["record_id"],))
+        else:
+            db.execute("UPDATE visits SET created_at=created_at+1 WHERE visit_id=?", (visit["visit_id"],))
         return made
 
     monkeypatch.setattr(report_set.pipeline, "complete", correcting)
-    result = prepare(world, record)
+    result = prepare(world, record, expected_visit_created_at=visit["created_at"])
     assert states(result) == {"caremanager": "failed", "physician": "failed"}
     assert [r["relation"] for r in result["results"] if r.get("attempted") is False] == ["caremanager"]
     codes = {entry["relation"]: entry["code"] for entry in result["results"]}
@@ -693,6 +698,20 @@ def test_switch_only_controls_new_drafts(world, monkeypatch):
     doc = homecare_api.read(world.db, "document", {"id": str(key)}, registry=REGISTRY)["record"]
     assert write(world, "document.confirm", {"id": key, "expected_version": doc["version"],
                                              "expected_digest": doc["digest"]})["status"] == "confirmed"
+
+
+def test_prepare_route_checks_visit_creation_time_before_opening(world, monkeypatch):
+    monkeypatch.setattr(report_set.visits, "site_today", lambda: TODAY)
+    visit = world.visit()
+    request = request_for(world, world.record(visit))
+    op = "pharmacy/visit-report.prepare"
+    world.db.execute("UPDATE visits SET created_at=1 WHERE visit_id=?", (visit["visit_id"],))
+    for wrong in (visit["created_at"], None, "1", True, {}):
+        with pytest.raises(Conflict, match="version_conflict"):
+            write(world, op, {**request, "expected_visit_created_at": wrong})
+    assert count(world) == 0
+    answer = write(world, op, {**request, "expected_visit_created_at": 1})
+    assert states(answer) == {"physician": "created", "caremanager": "created"}
 
 
 def test_prepare_route_scope_versions_sign_in_and_partial_retry(world, monkeypatch):

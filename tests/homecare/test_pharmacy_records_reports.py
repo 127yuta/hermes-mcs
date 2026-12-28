@@ -1,5 +1,6 @@
 """構造化薬歴と報告: 下書き・確定の権限・必須・訂正版・提供の記録 — 完全合成。"""
 import json
+import math
 
 import pytest
 
@@ -274,6 +275,30 @@ def test_report_review_is_bound_to_the_record_and_keeps_the_original_text(world)
                                                expected_record_version=before["source_version"], actor=pharmacist)
     after = read()
     assert after["source_changed"] and after["source_version"] == 3 and after["fields"] == before["fields"]
+
+
+def test_report_draft_rejects_a_reused_visit_id_at_the_same_versions(world):
+    db, pharmacist, clerk, pid, visit_id = world
+    with homecare_store.transaction(db):
+        rec = records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成確認"},
+                                        actor=pharmacist)
+        confirmed = records_reports.confirm_tx(db, REGISTRY, rec["record_id"], expected_version=1, actor=pharmacist)
+    visit = homecare_visits.visit(db, visit_id)
+    body = {"actor": clerk, "record_id": rec["record_id"], "patient_id": pid, "recipient_kind": "physician",
+            "expected_visit_version": visit["version"], "expected_record_version": confirmed["version"]}
+
+    def draft(created_at):
+        return homecare_api.write(db, "pharmacy/report.draft", {**body, "expected_visit_created_at": created_at},
+                                  registry=REGISTRY)["record"]
+
+    # Same IDs and versions, even the smallest representable change in creation time must stop a stale save.
+    current = math.nextafter(visit["created_at"], math.inf)
+    db.execute("UPDATE visits SET created_at=? WHERE visit_id=?", (current, visit_id))
+    for wrong in (visit["created_at"], None, str(current), True, []):
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            draft(wrong)
+    assert records_reports.reports_of_patient(db, pid) == []
+    assert draft(current)["record_id"] == rec["record_id"]
 
 
 def test_report_draft_checks_the_count_seen_for_this_record_and_recipient_kind(world):

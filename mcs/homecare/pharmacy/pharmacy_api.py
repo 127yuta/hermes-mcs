@@ -1458,6 +1458,13 @@ def _write_visit_record_correct(db, body, op, ctx):
                               reason=body.get("reason") or "", expected_version=body.get("expected_version"))
 
 
+def _report_selection(body):
+    """The record and visit reviewed before creating either form of report."""
+    return {"expected_record_version": body.get("expected_record_version"),
+            "expected_visit_version": body.get("expected_visit_version"),
+            "expected_visit_created_at": body.get("expected_visit_created_at", records_reports.VISIT_TIME_UNSET)}
+
+
 def _write_visit_report_prepare(db, body, op, ctx):
     require_actor(db, ctx.actor)
     if not isinstance(body.get("key_message", ""), str):
@@ -1465,8 +1472,8 @@ def _write_visit_report_prepare(db, body, op, ctx):
     message = {"key_message": body["key_message"]} if "key_message" in body else {}
     return {"record": visit_report_set.prepare(
         db, ctx.registry, _id(body.get("record_id")), actor=ctx.actor, allowed=ctx.allowed,
-        expected_record_version=body.get("expected_record_version"), expected_visit_version=body.get("expected_visit_version"),
-        recipients=body.get("recipients"), seen_old_reports=body.get("seen_old_reports", ()), **message)}
+        recipients=body.get("recipients"), seen_old_reports=body.get("seen_old_reports", ()),
+        **_report_selection(body), **message)}
 
 
 def _write_report_draft(db, body, op, ctx):
@@ -1475,9 +1482,7 @@ def _write_report_draft(db, body, op, ctx):
         return {"record": records_reports.draft_report_tx(
             db, ctx.registry, _id(body.get("record_id")), body.get("recipient_kind"),
             recipient=body.get("recipient", ""), actor=actor, patient_id=body.get("patient_id"),
-            expected_record_version=body.get("expected_record_version"),
-            expected_visit_version=body.get("expected_visit_version"),
-            expected_report_count=body.get("expected_report_count"))}
+            expected_report_count=body.get("expected_report_count"), **_report_selection(body))}
 
 
 def _write_report_confirm(db, body, op, ctx):
