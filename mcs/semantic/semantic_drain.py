@@ -603,6 +603,16 @@ def _settle_deferral(accounting, token, reservation, status, scfg, job_progresse
         # pre-send cutoff refused was never sent, and a job budget
         # that fits one would let it start next pass: that stays free.
         status = "retry"
+    elif (status == "deferred" and not job_progressed
+            and accounting.llm_timing["dispatched"]
+            and diagnostics.get("not_sent") is None
+            and diagnostics.get("code") != "lock_retake_late"
+            and not diagnostics.get("jev_wait")):
+        # An LLM call ran this pass yet nothing persisted and no unsent/lock/
+        # quota gate explains the deferral (e.g. fact_extract_deadline,
+        # summary_deadline, or a local-judge budget overrun): deferring free
+        # would repeat the exact same LLM call every turn without converging.
+        status = "retry"
     if status in ("deferred", "deferred_backoff") \
             and diagnostics.get("not_sent") == "long_output_needs_budget":
         n = reservation[1]['n'] if reservation is not None else 0

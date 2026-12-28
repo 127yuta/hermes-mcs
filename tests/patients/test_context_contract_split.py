@@ -468,3 +468,87 @@ def test_scan_answer_echo_dedup_distinguishes_subjects_on_the_same_sentence():
     assert not capped and cut == 0 and echo == 1 and origin == [1]
     assert len(restored['patient_context']) == 1
     assert restored['patient_context'][0]['subject'] == 'family'
+
+
+@pytest.mark.parametrize('row,target_route,model,expected', [
+    # Completed overviews (summary_checked=True) stand across cloud mode/provider switches.
+    ('local', 'on', 'synthetic', True),
+    ('local', 'openai', 'synthetic', True),
+    ('local', 'off', 'synthetic-other', False),      # local model change still rebuilds local overview
+    ('fallback', 'off', 'synthetic', True),
+    ('fallback', 'openai', 'synthetic', True),
+    ('fallback', 'on', 'synthetic-other', False),    # local fallback stays pinned to its local model
+    ('cloud', 'off', 'synthetic', True),
+    ('cloud', 'openai', 'synthetic', True),
+    ('cloud', 'off', 'synthetic-other', True),       # cloud overview never depends on local model
+    ('stand_in', 'off', 'synthetic', True),
+    ('stand_in', 'openai', 'synthetic', True),
+])
+def test_completed_overview_route_accepts_and_reuse_route_survive_cloud_mode_switch(
+        monkeypatch, row, target_route, model, expected):
+    """#874 item 4: a completed overview is accepted across cloud mode/provider switches when
+    the scan contract matches, while incomplete/unchecked rows stay bound to their producer."""
+    import cloud_policy
+    meta = _produced(row, monkeypatch)
+    route = _decided_route(monkeypatch, target_route, model)
+    completed_meta = {**meta, 'summary_checked': True}
+    assert context_artifacts.route_accepts(route, completed_meta) is expected
+    # Different scan contract is never accepted even when completed.
+    stale_meta = {**completed_meta, 'contract': {**completed_meta['contract'], 'scan_code': '0' * 64}}
+    assert not context_artifacts.route_accepts(route, stale_meta)
+    # _reuse_route mirrors route_accepts for completed overviews across provider/mode switches,
+    # while unchecked rows still require an exact provider contract match.
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda *_args: 'synthetic-key')
+    monkeypatch.setattr(state.local_llm, 'resolve', lambda _cfg: ('http://invalid.test', model))
+    monkeypatch.setattr(readiness.local_llm, 'resolve', lambda _cfg: ('http://invalid.test', model))
+    cfg = {**CFG, 'cloud_llm': _ROUTES[target_route]}
+    reused = readiness._reuse_route(cfg, completed_meta, route['provider'])
+    assert (reused is not None) is expected
+    if meta.get('provider') is not None and route['provider'] != meta['provider']:
+        # Unchecked cloud row must NOT be reused under a different provider / cloud-off route.
+        assert readiness._reuse_route(cfg, meta, route['provider']) is None
+
+
+def test_completed_overview_generation_plan_reuses_across_cloud_mode_switch(runtime, monkeypatch):
+    """Switching cloud mode off->on->openai->off with unchanged input reuses a completed
+    overview in _pending, _snapshot_reuse_route and _generation_plan without queuing new
+    LLM summary generation (#874 item 4)."""
+    import cloud_policy
+    import patient_context_refresh_selection as selection
+
+    led, clock, _ = runtime
+    seed(led)
+    finish(runtime)
+    _, before_meta = state._latest(led.db, state.KIND, 1)
+    assert before_meta.get('summary_checked') is True
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda *_args: 'synthetic-key')
+    for target in ('on', 'openai'):
+        switched_cfg = {**CFG, 'cloud_llm': _ROUTES[target]}
+        switched_snap = sources._snapshot(led.db, 1, switched_cfg, hydrate=False)
+        assert switched_snap['route']['provider'] is not None
+        assert readiness._snapshot_reuse_route(switched_cfg, before_meta, switched_snap) is not None
+        assert readiness.context_view_input(led.db, 1, cfg=switched_cfg) is not None
+        assert readiness._pending(led.db, 1, switched_cfg, now=clock.wall)[2]['A'] is False
+        assert selection._generation_plan(led.db, 1, switched_cfg, switched_snap, clock.wall)['needed'] is False
+    # Rewrite the completed overview as cloud-produced (anthropic) and switch to openai & off:
+    # _snapshot_reuse_route and route_accepts accept it across provider/mode switches without
+    # dropping it as a mismatched producer (quality receipt checks remain enforced separately).
+    cloud_cfg = {**CFG, 'cloud_llm': _CLOUD}
+    cloud_snapshot = sources._snapshot(led.db, 1, cloud_cfg, hydrate=False,
+                                       source_keys=before_meta.get('source_scope'))
+    anthropic = cloud_snapshot['route']['provider']
+    cloud_meta = {**before_meta, 'provider': anthropic, 'model': anthropic['model'],
+                  'source_sig': cloud_snapshot['source_sig'],
+                  'provenance': state._cloud_provenance(anthropic, anthropic['model'], None)}
+    row = led.db.execute(
+        'SELECT artifact_id FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1',
+        (state.KIND,)).fetchone()
+    with led.db:
+        led.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?',
+                       (json.dumps(cloud_meta), row['artifact_id']))
+    for target in ('openai', 'off'):
+        switched_cfg = {**CFG, 'cloud_llm': _ROUTES[target]}
+        switched_snap = sources._snapshot(led.db, 1, switched_cfg, hydrate=False)
+        assert context_artifacts.route_accepts(switched_snap['route'], cloud_meta) is True
+        assert readiness._overview_route_consistent(led.db, 1, switched_cfg, cloud_meta) is True
+        assert readiness._snapshot_reuse_route(switched_cfg, cloud_meta, switched_snap) is not None

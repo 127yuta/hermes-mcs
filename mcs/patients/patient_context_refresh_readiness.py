@@ -488,10 +488,17 @@ _CURRENT_PROVIDER_UNRESOLVED = ("patient-context-current-provider-unresolved",)
 
 
 def _reuse_route(cfg, meta, current_provider=_CURRENT_PROVIDER_UNRESOLVED):
-    """The artifact route when it may be reused for new work under the current provider contract."""
+    """The artifact route when it may be reused for new work under the current provider contract.
+
+    A completed overview (``summary_checked`` is True) stands on its own verified
+    provenance under the same scan contract across cloud-mode and provider switches,
+    mirroring ``_scan_row_accepts`` for completed scans. Unchecked or incomplete
+    rows remain bound to the current provider contract."""
     route = _publication_route(cfg, meta)
     if route is None:
         return None
+    if meta.get('summary_checked') is True:
+        return route
     provider = route.get('provider')
     if provider is not None:
         if current_provider is _CURRENT_PROVIDER_UNRESOLVED:
@@ -724,11 +731,12 @@ def _retry_signal_changed(progress, cfg=None):
 
 
 def _reopened(row, cfg):
-    """Clear exactly the failure state of a row whose retry signal belongs to older code or model.
+    """Clear exactly the failure/hold state of a row whose retry signal belongs to older code or model.
 
     The row is reopened once by the unit that binds it; every later save starts from this clean
     state, so a hold or wait cannot reopen it again and a new failure counts from one."""
-    if not row.get("failure") or not _retry_signal_changed(row, cfg):
+    stale_hold = bool(row.get("held") and "checks" in row)
+    if not (row.get("failure") or stale_hold) or not _retry_signal_changed(row, cfg):
         return row
     cleared = {key: value for key, value in row.items()
                if key not in ("failure", "held", "attempts", "failure_at", "next_try",
@@ -740,7 +748,8 @@ def _reopened(row, cfg):
 
 
 def _ready(progress, now, cfg=None):
-    if progress.get("failure") and _retry_signal_changed(progress, cfg):
+    stale_hold = bool(progress.get("held") and "checks" in progress)
+    if (progress.get("failure") or stale_hold) and _retry_signal_changed(progress, cfg):
         return True                         # a held failure may be fixed by the new code/model
     if progress.get("held") or progress.get("_quality_held"):
         return False
@@ -981,12 +990,6 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                           and scans_unchanged and not progress.get("summary_pending", False))
     route_consistent = reusable_input and _overview_route_consistent(db, pid, cfg, meta, read=read)
     reuse_route = _snapshot_reuse_route(cfg, meta, snapshot, keyless=estimate) if route_consistent else None
-    if reuse_route is None and route_consistent:
-        # A finished overview whose input still binds is evidence, not work in
-        # progress: a settings-only model, profile or provider change never
-        # reprocesses it. Exact-contract reuse still governs the continuation of
-        # incomplete units; the finished overview stands on its own provenance.
-        reuse_route = _publication_route(cfg, meta)
     reuse_candidate = bool(reusable_input and route_consistent and reuse_route is not None)
     quality_snapshot = _overview_quality_snapshot(cfg, meta, snapshot, reuse_candidate)
     quality_input_key = _summary_quality_input_keys(
@@ -997,7 +1000,18 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
     summary_skipped = meta.get("quality_audit_status") == "SKIPPED"
     source_skipped = any(scan.get("_audit_skipped") for scan in scans)
     # A source question left without an answer may be asked once more only while Jev can take it.
-    reask_due = any(patient_context_refresh_sources._reask_due(scan) for scan in scans)
+    prior_source_failure = None
+    def _needs_source_reask(scan):
+        nonlocal prior_source_failure
+        if not patient_context_refresh_sources._reask_due(scan):
+            return False
+        if context_artifacts.cloud_requested(scan.get("_source_meta") or {}):
+            return True
+        if prior_source_failure is None:
+            prior_source_failure = patient_context_quality_receipts._has_prior_quality_failure(
+                db, pid, purpose='source')
+        return prior_source_failure
+    reask_due = any(_needs_source_reask(scan) for scan in scans)
     recheck = {"summary": False, "source": False}
     if not estimate and (quality_required and (summary_skipped or source_skipped) or reask_due):
         try:
@@ -1065,7 +1079,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                "C": any(scan.get("complete") and _ready(scan, now, cfg)
                         and (not patient_context_refresh_sources._scan_ready(scan)
                              # An estimate reads no key and asks nothing: a due question counts as work.
-                             and (recheck["source"] or estimate or not patient_context_refresh_sources._reask_due(scan))
+                             and (recheck["source"] or estimate or not _needs_source_reask(scan))
                              or recheck["source"] and scan.get("_audit_skipped"))
                         for scan in scans)}
     if not estimate:

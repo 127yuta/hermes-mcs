@@ -441,6 +441,8 @@ def _save_records(u):
             deferred_reason, patient_context_refresh_state.SUMMARY_QUALITY)
         progress["next_try"] = ((u.generation_wait.get('next_at') or now + wait) if u.generation_wait is not None
             else now if quality == "pending" else now + wait)
+        if quality == "unknown" and getattr(u, "_summary_quality_transient_unknown", False):
+            quality = "deferred"
         if quality is None or not quality.startswith("unavailable"):
             progress["quality_state"] = quality
         progress["wait_reason"] = deferred_reason.partition(":")[0]
@@ -582,6 +584,8 @@ def _save_audit_hold(u):
     ledger, cfg, pid, saved, source = u.ledger, u.cfg, u.pid, u.saved, u.source
     quality = patient_context_refresh_state.quality_state(
         u.deferred_reason, patient_context_refresh_state.SOURCE_QUALITY)
+    if quality == "unknown" and getattr(u, "_source_quality_transient_unknown", False):
+        quality = "deferred"
     # A hold, a failure and a negative receipt of this attempt stay with the row's chunks
     # until an audit of them passes; releasing the hold only lets that audit run.
     refused = patient_context_refresh_sources._current_scans(
