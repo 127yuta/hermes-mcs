@@ -1698,6 +1698,8 @@ def _write_prescription_preview(db, body, op, ctx):
     for field in ("registration", "instructions"):
         if field in draft:
             shown[field] = draft[field]
+    if "instruction_comparison" in selection:
+        shown["instruction_comparison"] = selection["instruction_comparison"]
     if read is not None:
         shown.update(duplicate=draft["duplicate"], remember=read_mappings.upcoming(db, read["remember"]))
     if "paper_origin" in draft:

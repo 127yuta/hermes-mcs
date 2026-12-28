@@ -1,0 +1,276 @@
+"""同じ患者・処方元の前回と今回の追加指示を、合成の処方プレビューで照合する。"""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+import homecare_links
+from homecare_records import InvalidFields
+from homecare_store import Conflict, transaction
+from homecare_testkit import REGISTRY, connect, patient, staff_and_patient
+import pharmacy_api
+import pharmacy_copy as copying
+import pharmacy_instruction_diff as instruction_diff
+import pharmacy_prescriptions as prescriptions
+from rx_testkit import line
+
+
+def _instruction(kind, scope, number, **value):
+    target = {"scope": scope} if scope == "prescription" else {"scope": scope, "number": number}
+    return {"kind": kind, "status": "confirmed", "origin": {"kind": "manual"}, "targets": [target], "value": value}
+
+
+def _schedule(number=1, amount="1.5", *, unit="錠", scope="line"):
+    return _instruction("schedule", scope, number, pattern="daily",
+                        quantity={"amount": amount, "unit": unit, "basis": "product", "meaning": "single"})
+
+
+class TestPriorInstructions(TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.db = connect(Path(folder.name) / "synthetic.db")
+        self.addCleanup(self.db.close)
+        self.actor, self.pid = staff_and_patient(self.db)
+
+    def values(self, *instructions, **changes):
+        return {"patient_id": self.pid, "issued_on": "2026-12-22", "institution": "合成病院", "department": "内科",
+                "prescription_kind": "regular", "lines": [line("合成薬甲", days=14)], "prep_groups": [], "mixes": [],
+                "instructions": list(instructions), **changes}
+
+    def preview(self, values, *, allowed=None, **request):
+        before = self.db.total_changes
+        shown = pharmacy_api.write(self.db, "prescription.preview", {"values": values, **request},
+                                   actor=None, registry=REGISTRY, allowed=allowed)
+        assert self.db.total_changes == before
+        return shown
+
+    def save(self, *instructions, issued_on="2026-12-01", **changes):
+        values = self.values(*instructions, issued_on=issued_on, **changes)
+        return prescriptions.create(self.db, values, actor=self.actor, expected_digest=self.preview(values)["digest"])
+
+    def test_only_quantity_changes_in_preview_and_saved_course_without_changing_legacy_diff(self):
+        previous = self.save(_schedule())
+        same = self.preview(self.values(_schedule(amount="１．５０")))
+        assert same["instruction_comparison"]["status"] == "same"
+        values = self.values(_schedule(amount="2"))
+        shown = self.preview(values)
+        assert shown["comparison_state"] == "ok" and shown["previous"]["version"] == previous["version"]
+        assert set(shown["previous"]) == {"prescription_id", "issued_on", "institution", "department", "version"}
+        assert shown["differences"] == [] and shown["marks"] == {"lines": [], "missing": [], "mixes": [], "groups": []}
+        assert shown["instruction_comparison"] == {"status": "different", "items": [
+            {"kind": "schedule", "status": "different", "changed_axes": ["quantity"], "uncomparable_axes": [],
+             "previous_positions": [1], "current_positions": [1]}]}
+        assert shown["digest"] != same["digest"]
+        # The existing review already binds the current instructions and the exact previous version.
+        row, lines, prep = prescriptions._clean_new(self.db, values, None)
+        old_selection = {"previous": previous, "state": "ok", "differences": [], "unchosen": None}
+        assert prescriptions._review_digest(None, None, row, lines, prep, old_selection) == shown["digest"]
+        saved = prescriptions.create(self.db, values, actor=self.actor, expected_digest=shown["digest"])
+        assert saved["instructions"] == values["instructions"] and "instruction_comparison" not in saved
+        assert prescriptions.prescription(self.db, previous["prescription_id"]) == previous
+        comparison = copying.course_details(previous, saved)
+        assert comparison["instruction_comparison"] == shown["instruction_comparison"]
+        assert copying.compare_course(previous, saved) == []
+        assert copying.compare_details(previous["lines"], saved["lines"]) == {
+            "differences": shown["differences"], "marks": shown["marks"]}
+
+    def test_new_previous_version_invalidates_review_and_correction_uses_the_selected_partner(self):
+        first = self.save(_schedule())
+        values = self.values(_schedule(amount="2"))
+        stale = self.preview(values)
+        edit = {"id": first["prescription_id"], "expected_version": 1}
+        updated = {"instructions": values["instructions"]}
+        check = self.preview(updated, **edit)
+        assert "instruction_comparison" not in check
+        prescriptions.update(self.db, edit["id"], updated, actor=self.actor, expected_version=1,
+                             expected_digest=check["digest"])
+        with self.assertRaises(Conflict):
+            self.preview(updated, **edit)
+        with self.assertRaises(InvalidFields) as error:
+            prescriptions.create(self.db, values, actor=self.actor, expected_digest=stale["digest"])
+        assert error.exception.fields == ["expected_digest"]
+        fresh = self.preview(values)
+        assert fresh["previous"]["version"] == 2 and fresh["instruction_comparison"]["status"] == "same"
+        saved = prescriptions.create(self.db, values, actor=self.actor, expected_digest=fresh["digest"])
+        corrected = self.preview({"instructions": [_schedule()]}, id=saved["prescription_id"], expected_version=1)
+        assert corrected["previous"] == fresh["previous"]
+        assert corrected["instruction_comparison"]["status"] == "different"
+
+    def test_previous_do_and_history_copy_compare_with_the_selected_partner_only(self):
+        old = self.save(_schedule())
+        copy = self.values(dict(_schedule(), origin={"kind": "prescription", "id": old["prescription_id"], "version": 1}),
+                           copied_from=old["prescription_id"])
+        key = f"source:{old['source_id']}"
+        first = self.preview(copy, expected_source_version=1, expected_previous_key=key)
+        assert first["instruction_comparison"]["status"] == "same"
+        latest = self.save(_schedule(amount="2"), issued_on="2026-12-10")
+        with self.assertRaises(Conflict):
+            self.preview(copy, expected_source_version=1, expected_previous_key=key)
+        history = self.preview(copy, expected_source_version=1)
+        assert history["previous"]["prescription_id"] == latest["prescription_id"]
+        assert history["instruction_comparison"]["status"] == "different"
+
+    def test_same_name_reordering_and_intervening_line_follow_product_and_usage(self):
+        morning = line("合成同名錠", 1, usage="合成朝", days=14)
+        evening = line("合成同名錠", 2, usage="合成夕", days=14)
+        other = line("合成同名錠", 3, drug_code="690000002", usage="合成朝", days=14)
+        self.save(_schedule(1), _schedule(2, "1"), _schedule(3, "3"), lines=[morning, evening, other])
+        rows = [dict(other, rp_no=1), line("合成追加薬", 2, drug_code="690000003", days=14),
+                dict(evening, rp_no=3), dict(morning, rp_no=4)]
+        shown = self.preview(self.values(_schedule(1, "3"), _schedule(3, "1"), _schedule(4, "2"), lines=rows))
+        assert [(item["previous_positions"], item["current_positions"], item["status"])
+                for item in shown["instruction_comparison"]["items"]] == [
+            ([1], [4], "different"), ([2], [3], "same"), ([3], [1], "same")]
+
+    def test_identical_twins_and_unrelated_drugs_at_the_same_number_never_match(self):
+        self.save(_schedule())
+        a = line("合成薬甲", days=14)
+        for rows in ([a, dict(a, rp_no=2)], [dict(a, drug_code="690000002")],
+                     [dict(a, drug_name="合成薬乙")], [dict(a, drug_name="合成薬丙", drug_code="690000003")]):
+            result = self.preview(self.values(_schedule(), lines=rows))["instruction_comparison"]
+            assert result["status"] == "uncomparable"
+            assert [(i["previous_positions"], i["current_positions"]) for i in result["items"]] == [([1], []), ([], [1])]
+            assert all(i["uncomparable_axes"] == ["targets"] for i in result["items"])
+        # The existing document comparison deliberately permits equal local numbers without an explicit map.
+        assert instruction_diff.compare_instructions([_schedule()], [_schedule()])["status"] == "same"
+
+    def test_legacy_arbitrary_pairing_does_not_authorize_an_instruction_match(self):
+        def course(*usages):
+            return self.values(_schedule(), lines=[{"drug_name": "合成薬甲", "usage": use, "dose": "1錠"} for use in usages])
+        result = copying.course_details(course("朝", "夕"), course("昼", "夜"), generics=None)
+        assert result["instruction_comparison"]["status"] == "uncomparable"
+
+    def test_omitted_stopped_and_incompatible_instructions_require_review(self):
+        self.save(_schedule())
+        for status in ("none", "unknown", "omitted", "conflict"):
+            item = _schedule()
+            item.pop("value")
+            item["status"] = status
+            comparison = self.preview(self.values(item))["instruction_comparison"]
+            assert comparison["status"] == "uncomparable" and comparison["items"][0]["uncomparable_axes"] == ["status"]
+        different_unit = self.preview(self.values(_schedule(unit="mg")))["instruction_comparison"]
+        assert different_unit["status"] == "uncomparable"
+        assert different_unit["items"][0]["uncomparable_axes"] == ["quantity"]
+        stopped = self.preview(self.values(lines=[line("合成薬乙", drug_code="690000002", days=14)]))
+        assert stopped["marks"]["missing"][0]["position"] == 1
+        missing, = stopped["instruction_comparison"]["items"]
+        assert missing["status"] == "uncomparable" and missing["current_positions"] == []
+        assert missing["previous_positions"] == [1] and missing["uncomparable_axes"] == ["presence"]
+
+    def test_no_instructions_or_only_a_new_instruction(self):
+        self.save()
+        assert "instruction_comparison" not in self.preview(self.values())
+        result = self.preview(self.values(_schedule()))["instruction_comparison"]
+        added, = result["items"]
+        assert added["status"] == "uncomparable" and added["previous_positions"] == [] and added["current_positions"] == [1]
+
+    def test_unconfirmed_processing_and_notes_do_not_expose_saved_values(self):
+        crush = _instruction("processing", "line", 1, method="crush", confirmation={"status": "unconfirmed"})
+        packing = _instruction("packing", "line", 1, method="separate", reason="other", note="合成の前回指示")
+        self.save(crush, packing)
+        current = dict(packing, value={**packing["value"], "note": "合成の今回指示"})
+        result = self.preview(self.values(crush, current))["instruction_comparison"]
+        unconfirmed, changed = result["items"]
+        assert unconfirmed["status"] == "uncomparable" and unconfirmed["uncomparable_axes"] == ["confirmation"]
+        assert changed["status"] == "different" and changed["changed_axes"] == ["note"]
+        assert "合成" not in str(result) and "unconfirmed" not in str(result)
+
+    def test_confirmation_evidence_changes_are_reported_without_the_evidence(self):
+        def crush(version):
+            return _instruction("processing", "line", 1, method="crush", confirmation={
+                "status": "confirmed", "confirmed_by": self.actor, "evidence_version": version,
+                "evidence_source": "合成資料", "evidence_date": "2026-12-01"})
+
+        self.save(crush("合成初版"))
+        result = self.preview(self.values(crush("合成再版")))["instruction_comparison"]
+        assert result["status"] == "different" and result["items"][0]["changed_axes"] == ["confirmation"]
+        assert "合成" not in str(result) and "confirmed_by" not in str(result)
+
+    def test_rp_group_and_mix_are_matched_by_members_and_components_not_local_numbers(self):
+        def pair(drugs, number):
+            return [line("合成薬" + name, number, days=14, mix_no=number, drug_code=f"69000000{code}")
+                    for name, code in drugs]
+
+        def items(number):
+            return [_schedule(number, scope="rp"),
+                    _instruction("packing", "group", number, method="one_pack"),
+                    _instruction("mixing", "mix", number, method="compound", components=[
+                        {"line_no": 2 * number - 1, "ratio": "1"}, {"line_no": 2 * number, "ratio": "2"}])]
+
+        first, second = [("甲", 1), ("乙", 2)], [("丙", 3), ("丁", 4)]
+        prep = {"prep_groups": [{"group_no": n, "kind": "one_pack", "positions": [2 * n - 1, 2 * n]} for n in (1, 2)],
+                "mixes": [{"mix_no": n, "rp_no": n} for n in (1, 2)]}
+        self.save(*items(1), lines=pair(first, 1) + pair(second, 2), **prep)
+        rows = pair(second, 1) + pair(first, 2)
+        moved = self.preview(self.values(*items(2), lines=rows, **prep))["instruction_comparison"]
+        assert moved["status"] == "same" and len(moved["items"]) == 3
+        assert all(i["previous_positions"] == [1, 2] and i["current_positions"] == [3, 4] for i in moved["items"])
+        wrong = self.preview(self.values(*items(1), lines=rows, **prep))["instruction_comparison"]
+        assert len(wrong["items"]) == 6 and all(i["status"] == "uncomparable" for i in wrong["items"])
+        changed = items(2)
+        changed[-1]["value"]["components"][1]["ratio"] = "3"
+        result = self.preview(self.values(*changed, lines=rows, **prep))["instruction_comparison"]
+        assert result["status"] == "different" and result["items"][-1]["changed_axes"] == ["components"]
+
+    def test_moved_injection_components_and_diluent_follow_their_own_drug_rows(self):
+        def mixture(active, diluent):
+            volume = {"amount": "1", "unit": "mL", "basis": "product", "meaning": "preparation"}
+            return _instruction("injection_mix", "rp", 1, prep_mode="single_fill", bags=1,
+                                components=[{"line_no": active, "role": "active", "withdraw_volume": volume}],
+                                diluent={"line_no": diluent, "name": "合成溶解液", "volume": volume, "mode": "added"})
+
+        a, b, c = [line("合成注射薬" + name, form="5", unit="本", total_quantity=1, total_unit="本",
+                        drug_code=f"69000000{n}", route="intravenous") for n, name in enumerate("甲乙丙", 1)]
+        self.save(mixture(1, 2), lines=[a, b, c])
+        moved = self.preview(self.values(mixture(3, 1), lines=[b, c, a]))
+        assert moved["instruction_comparison"]["status"] == "same"
+        reused = self.preview(self.values(mixture(3, 2), lines=[b, c, a]))
+        assert reused["instruction_comparison"]["status"] == "uncomparable"
+
+    def test_group_timing_and_whole_prescription_require_the_same_targets(self):
+        def groups(*slots):
+            return [{"kind": "one_pack", "group_no": n, "positions": [1], "timings": [slot]}
+                    for n, slot in enumerate(slots, 1)]
+        item = _instruction("packing", "group", 1, method="one_pack")
+        whole = _schedule(scope="prescription")
+        self.save(item, whole, prep_groups=groups("morning", "evening"))
+        swapped = self.preview(self.values(item, whole, prep_groups=groups("evening", "morning")))
+        assert swapped["instruction_comparison"]["status"] == "uncomparable"
+        duplicate = self.preview(self.values(item, whole, prep_groups=groups("morning", "morning")))
+        assert duplicate["instruction_comparison"]["status"] == "uncomparable"
+        rows = [line("合成薬甲", days=14), line("合成薬乙", 2, days=14)]
+        added = self.preview(self.values(item, whole, lines=rows, prep_groups=groups("morning", "evening")))
+        schedules = [i for i in added["instruction_comparison"]["items"] if i["kind"] == "schedule"]
+        assert len(schedules) == 2 and all(i["status"] == "uncomparable" for i in schedules)
+
+    def test_no_selected_partner_omits_comparison_and_does_not_skip_an_unreadable_predecessor(self):
+        assert "instruction_comparison" not in self.preview(self.values(_schedule()))
+        self.save(_schedule())
+        for changes in ({"institution": "合成別病院"}, {"institution": "", "department": ""},
+                        {"prescription_kind": "temporary"}):
+            shown = self.preview(self.values(_schedule(), **changes))
+            assert shown["previous"] is None and "instruction_comparison" not in shown
+        latest = self.save(_schedule(), issued_on="2026-12-10")
+        with transaction(self.db):
+            self.db.execute("UPDATE pharmacy_prescription_lines SET direction='{}' WHERE prescription_id=?",
+                            (latest["prescription_id"],))
+        unreadable = self.preview(self.values(_schedule()))
+        assert unreadable["comparison_state"] == "unreadable_direction" and "instruction_comparison" not in unreadable
+
+    def test_patient_and_project_scope_apply_to_preview_copy_and_correction(self):
+        other = patient(self.db, self.actor)["patient_id"]
+        homecare_links.link(self.db, self.pid, 11, actor=self.actor)
+        homecare_links.link(self.db, other, 12, actor=self.actor)
+        previous = self.save(_schedule())
+        hidden = self.save(_schedule(amount="2"), patient_id=other, issued_on="2026-12-12")
+        shown = self.preview(self.values(_schedule()), allowed={11})
+        assert shown["previous"]["prescription_id"] == previous["prescription_id"]
+        assert shown["instruction_comparison"]["status"] == "same"
+        assert "instruction_comparison" not in copying.course_details(previous, hidden)
+        key = hidden["prescription_id"]
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.preview(self.values(_schedule(), patient_id=other), allowed={11})
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.preview(self.values(_schedule(), copied_from=key), allowed={11})
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.preview({"instructions": []}, id=key, expected_version=1, allowed={11})

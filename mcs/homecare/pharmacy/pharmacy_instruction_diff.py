@@ -1,19 +1,21 @@
 """複雑処方の追加指示を版・構成薬・時点・注射指示単位で比較・投影・要約し、紙処方せんから抽出する。"""
 from __future__ import annotations
 
+from collections import Counter
 from fractions import Fraction
 import hashlib
 import json
 import re
 
 from pharmacy_instruction_fields import FieldValueError
-from pharmacy_instructions import is_narcotic_pca_confirmed, is_processing_confirmed
+from pharmacy_instructions import is_narcotic_pca_confirmed, is_processing_confirmed, positions
 import pharmacy_rp as rp
 
 __all__ = [
     "SECTION_ORDER",
     "compare_instructions",
     "compare_paper_and_book_instructions",
+    "compare_prior_instructions",
     "extract_from_paper_rx",
     "required_detail_sections",
     "summarize_instruction_changes",
@@ -647,16 +649,11 @@ def _match_buckets(left_entries, right_entries, key_fn):
     return matched, used_left, used_right
 
 
-def compare_instructions(prescribed_instructions, dispensed_instructions, *, line_pairs=None):
-    """Compare prescribed and dispensed complex instructions by version, component, timing, and injection axes."""
-    prescribed = _as_instruction_list(prescribed_instructions, "prescribed_instructions")
-    dispensed = _as_instruction_list(dispensed_instructions, "dispensed_instructions")
-    rx_to_src, src_to_rx, ambiguous_rx, ambiguous_src = _build_line_map(line_pairs)
-
+def _comparison_items(prescribed, dispensed, rx_to_src, src_to_rx, target_key):
+    """Share instruction pairing and value axes. Each comparison owns its evidence for matching targets."""
     def _meta(item, side):
-        tkey, amb = _target_key(item, side, rx_to_src, src_to_rx, ambiguous_rx, ambiguous_src)
+        tkey, amb = target_key(item, side)
         return {
-            "item": item,
             "kind": item["kind"],
             "target_key": tkey,
             "ambiguous": amb,
@@ -665,8 +662,9 @@ def compare_instructions(prescribed_instructions, dispensed_instructions, *, lin
             "disc": _discriminator(item),
         }
 
-    left = [(i, _meta(item, "prescribed")) for i, item in enumerate(prescribed)]
-    right = [(j, _meta(item, "dispensed")) for j, item in enumerate(dispensed)]
+    left_meta = [_meta(item, "prescribed") for item in prescribed]
+    right_meta = [_meta(item, "dispensed") for item in dispensed]
+    left, right = list(enumerate(left_meta)), list(enumerate(right_meta))
 
     pairs = []
     for key_fn in (
@@ -678,9 +676,6 @@ def compare_instructions(prescribed_instructions, dispensed_instructions, *, lin
         pairs.extend(found)
         left = [(i, m) for i, m in left if i not in used_l]
         right = [(j, m) for j, m in right if j not in used_r]
-
-    left_meta = {i: _meta(item, "prescribed") for i, item in enumerate(prescribed)}
-    right_meta = {j: _meta(item, "dispensed") for j, item in enumerate(dispensed)}
 
     items = []
     for i, j in sorted(pairs):
@@ -710,6 +705,19 @@ def compare_instructions(prescribed_instructions, dispensed_instructions, *, lin
             "uncomparable_axes": ["presence"],
         })
 
+    return items
+
+
+def compare_instructions(prescribed_instructions, dispensed_instructions, *, line_pairs=None):
+    """Compare prescribed and dispensed complex instructions by version, component, timing, and injection axes."""
+    prescribed = _as_instruction_list(prescribed_instructions, "prescribed_instructions")
+    dispensed = _as_instruction_list(dispensed_instructions, "dispensed_instructions")
+    rx_to_src, src_to_rx, ambiguous_rx, ambiguous_src = _build_line_map(line_pairs)
+
+    def target_key(item, side):
+        return _target_key(item, side, rx_to_src, src_to_rx, ambiguous_rx, ambiguous_src)
+
+    items = _comparison_items(prescribed, dispensed, rx_to_src, src_to_rx, target_key)
     same_count = sum(1 for x in items if x["status"] == "same")
     diff_count = sum(1 for x in items if x["status"] == "different")
     uncomp_count = sum(1 for x in items if x["status"] == "uncomparable")
@@ -757,6 +765,92 @@ def compare_instructions(prescribed_instructions, dispensed_instructions, *, lin
         "items": items,
         "digest": _digest(digest_payload),
     }
+
+
+def _prior_target(course, identities):
+    """Resolve each local reference in its own edition, keeping group boundaries and ordered mix members."""
+    lines, groups = course["lines"], course.get("prep_groups", ())
+    group_keys = {group["group_no"]: (group["kind"], tuple(group["timings"]), tuple(sorted(group["positions"])))
+                  for group in groups}
+    counts = Counter(group_keys.values())
+    mixes = {mix["mix_no"] for mix in course.get("mixes", ())}
+
+    def resolve(item):
+        scope = item["targets"][0]["scope"]
+        bound = []
+        selected = set()
+        for ref in item["targets"]:
+            rows = sorted(positions([ref], lines, groups))
+            if not rows or any(pos not in identities for pos in rows):
+                return None
+            selected.update(rows)
+            members = [identities[pos] for pos in rows]
+            context = ()
+            if scope == "group":
+                key = group_keys.get(ref["number"])
+                if counts[key] != 1:
+                    return None
+                context = key[:2]  # 同じ薬の朝の組と夕の組を区別する。
+            elif scope == "mix" and ref["number"] not in mixes:
+                return None
+            if scope != "mix":
+                members.sort()
+            bound.append((context, tuple(members)))
+        # Component and diluent references must also belong to the instruction's proven targets.
+        value = item.get("value", {})
+        diluent = value.get("diluent", {}).get("line_no")
+        if ((diluent is not None and diluent not in selected)
+                or any(part.get("line_no") not in selected for part in value.get("components", ()))):
+            return None
+        return scope, tuple(sorted(bound)), identities.get(diluent)
+
+    return resolve
+
+
+def _prior_entry(entry, previous, current, unmatched_kinds):
+    """Only row numbers and axis names leave the comparison, never instructions or confirmation evidence."""
+    def rows(item, course):
+        return sorted(positions(item["targets"], course["lines"], course.get("prep_groups", ()))) if item else []
+
+    old, new = entry["prescribed"], entry["dispensed"]
+    changed, unresolved = list(entry["changed_axes"]), list(entry["uncomparable_axes"])
+    if (not old or not new) and entry["kind"] in unmatched_kinds:
+        unresolved = ["targets"]
+    if old and new and old["status"] == new["status"] == "confirmed":
+        # Notes and changes of confirmation evidence are private to the prescription comparison.
+        for key in ("note", "exclusion_note", "confirmation"):
+            if key in unresolved:
+                continue
+            comparison = _compare_exact(old.get("value", {}).get(key), new.get("value", {}).get(key))
+            if comparison["status"] == "different":
+                changed.append(key)
+            elif comparison["status"] == "uncomparable":
+                unresolved.append(key)
+    status = "uncomparable" if unresolved else "different" if changed else "same"
+    return {"kind": entry["kind"], "status": status, "changed_axes": changed, "uncomparable_axes": unresolved,
+            "previous_positions": rows(old, previous), "current_positions": rows(new, current)}
+
+
+def compare_prior_instructions(previous, current, pairs):
+    """Compare selected prescription editions using only proven, one-based previous → current line pairs."""
+    reverse = {new: old for old, new in pairs.items()}
+    resolve = {"prescribed": _prior_target(previous, {old: old for old in pairs}),
+               "dispensed": _prior_target(current, reverse)}
+
+    def target_key(item, side):
+        key = resolve[side](item)
+        # Even an entirely empty map must keep unmatched rows on opposite sides apart.
+        return (key, False) if key is not None else ((side, None), True)
+
+    compared = _comparison_items(previous.get("instructions", ()), current.get("instructions", ()),
+                                 pairs, reverse, target_key)
+    # Two unmatched entries of the same kind are not evidence of a removal and a new instruction.
+    unmatched_kinds = ({e["kind"] for e in compared if e["dispensed"] is None}
+                       & {e["kind"] for e in compared if e["prescribed"] is None})
+    items = [_prior_entry(entry, previous, current, unmatched_kinds) for entry in compared]
+    states = {item["status"] for item in items}
+    status = "different" if "different" in states else "uncomparable" if "uncomparable" in states else "same"
+    return {"status": status, "items": items}
 
 
 # --- X14 (#1644): 必要な詳細欄だけを開く投影 -----------------------------------

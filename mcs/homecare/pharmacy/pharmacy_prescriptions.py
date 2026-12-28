@@ -330,7 +330,8 @@ def _draft_comparison(db, prescription_id, row, lines, prep):
     selection = pharmacy_copy.select_comparison(db, subject, new_entry=prescription_id is None)
     previous = selection["previous"]
     selection.update(pharmacy_copy.course_details(
-        previous, {"lines": lines, "mixes": prep["mixes"], "prep_groups": prep["prep_groups"]}))
+        previous, {"patient_id": row["patient_id"], "lines": lines, "mixes": prep["mixes"],
+                   "prep_groups": prep["prep_groups"], "instructions": prep.get("instructions", ())}))
     return source_id, selection
 
 

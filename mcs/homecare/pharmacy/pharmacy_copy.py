@@ -16,6 +16,7 @@ import homecare_outputs
 import pharmacy_directions as directions
 import pharmacy_dosage
 from pharmacy_dosage import with_unit
+import pharmacy_instruction_diff as instruction_diff
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
 import pharmacy_sources as sources
@@ -589,6 +590,12 @@ def compare_lines(previous, current, generics=None, **prep):
 
 def compare_details(previous, current, generics=None, *, previous_mixes=(), current_mixes=(),
                     previous_groups=(), current_groups=(), ignored=()):
+    """Compare drug rows and preparations without requiring a full prescription."""
+    return _course_details({"lines": previous, "mixes": previous_mixes, "prep_groups": previous_groups},
+                           {"lines": current, "mixes": current_mixes, "prep_groups": current_groups}, generics, ignored)
+
+
+def _course_details(previous, current, generics, ignored=()):
     """Line-level difference: added / not written this time / changed (before → after).
 
     ``ignored`` names compared fields (keys of ``_COMPARED``) a caller reads elsewhere — the drug timeline draws
@@ -602,7 +609,11 @@ def compare_details(previous, current, generics=None, *, previous_mixes=(), curr
     The folded name pairs before the base surface: it is strictly stronger evidence, and pairing a
     strength variant first would invent a false change. For electronic rows, prefer unique matching
     instructions within a stage. Show the unresolved alternatives instead of guessing a change."""
-    before, after = list(previous), list(current)
+    before, after = list(previous["lines"]), list(current["lines"])
+    previous_mixes, current_mixes = previous.get("mixes", ()), current.get("mixes", ())
+    previous_groups, current_groups = previous.get("prep_groups", ()), current.get("prep_groups", ())
+    with_instructions = (previous.get("patient_id") == current.get("patient_id")
+                         and (previous.get("instructions") or current.get("instructions")))
     used = [False] * len(before)
     partner = [None] * len(after)
     surfaces = {}
@@ -727,6 +738,7 @@ def compare_details(previous, current, generics=None, *, previous_mixes=(), curr
 
     # Reserve same-code matches (including ambiguous ones) before matching across systems.
     uncertain_before, uncertain_after = set(), set()
+    arbitrary = set()
     for stage in (identical, same_code, exact, same_generic, same_fold, same_base):
         if stage is identical or stage is exact:
             for j, line in enumerate(after):
@@ -752,6 +764,8 @@ def compare_details(previous, current, generics=None, *, previous_mixes=(), curr
                 uncertain_after.add(j)
         for i, j in remaining:
             if not used[i] and partner[j] is None and i not in uncertain_before and j not in uncertain_after:
+                if (i, j) not in unique:
+                    arbitrary.add(j)  # Legacy text pairs by order here. Never carry an instruction by order.
                 pair(i, j)
 
     def repeated(rows, index):
@@ -823,14 +837,14 @@ def compare_details(previous, current, generics=None, *, previous_mixes=(), curr
             marks["missing"].append({"position": i + 1, "state": "uncertain" if i in uncertain_before else "missing",
                                      "text": out[-1]})
     result = {"differences": out, "marks": marks}
-    if not (previous_groups or current_groups or previous_mixes or current_mixes):
+    if not (previous_groups or current_groups or previous_mixes or current_mixes or with_instructions):
         return result
 
     # Unmatched members have no previous index. Never infer a pairing from a shared mix or group number.
     identities = [i if i is not None else -j - 1 for j, i in enumerate(partner)]
     # A line with an exact twin on its own side pairs interchangeably: which twin was chosen is arbitrary,
     # so membership built on such a pairing is never certain. The line-level diff is unaffected because
-    # identical lines read the same either way; the uncertainty belongs to groups only. A pair shares the
+    # identical lines read the same either way; the uncertainty concerns preparations and instructions. A pair shares the
     # uncertainty of either side, one step — the matching never chains further.
     twin_before = {i for i, line in enumerate(before)
                    if any(k != i and exact(line, before[k]) for k in range(len(before)))}
@@ -842,6 +856,15 @@ def compare_details(previous, current, generics=None, *, previous_mixes=(), curr
         if i is not None and (i in twin_before or j in twin_after):
             member_uncertain_before.add(i)
             member_uncertain_after.add(j)
+
+    if with_instructions:
+        # A brand, strength or product switch can be a useful line diff without identifying the same drug.
+        pairs = {i + 1: j + 1 for j, i in enumerate(partner)
+                 if i is not None and i not in member_uncertain_before and j not in member_uncertain_after
+                 and j not in arbitrary and same_fold(before[i], after[j])
+                 and all(before[i].get(key) == after[j].get(key) for key in ("code_system", "drug_code"))
+                 and comparable(before[i]) and comparable(after[j])}
+        result["instruction_comparison"] = instruction_diff.compare_prior_instructions(previous, current, pairs)
 
     # Both marks include interchangeable members. Preserve the original wording for the review digest.
     left = {i + 1 for i in member_uncertain_before}
@@ -879,9 +902,7 @@ def course_details(previous, current, *, generics=_UNSET):
         return {"differences": [], "marks": {"lines": [], "missing": [], "groups": [], "mixes": []}}
     if generics is _UNSET:
         generics = generic_resolver()
-    return compare_details(previous["lines"], current["lines"], generics=generics,
-                         previous_mixes=previous.get("mixes", ()), current_mixes=current.get("mixes", ()),
-                         previous_groups=previous.get("prep_groups", ()), current_groups=current.get("prep_groups", ()))
+    return _course_details(previous, current, generics)
 
 
 def _previous(db, rx, key, skip=()):
