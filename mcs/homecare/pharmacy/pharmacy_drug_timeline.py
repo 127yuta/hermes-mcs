@@ -122,9 +122,10 @@ def _item(line, header):
             item.update(start=found["start"], end=end, derivation=found["derivation"],
                         start_substituted=found.get("start_substituted", False))
     else:
-        start = found.get("start") or line["started_on"]
+        uncertain = found.get("reason") in ("schedule_uncertain", "schedule_unconfirmed")
+        start = found.get("start") or (None if uncertain else line["started_on"])
         item["start"] = start or header["issued_on"]
-        if not start and found.get("reason") in ("schedule_uncertain", "schedule_unconfirmed"):
+        if not start and uncertain:
             # The issue date anchors this mark on the axis. It is not a dosing date.
             item["start_unknown"] = True
             if found.get("recorded_end"):
@@ -318,7 +319,10 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     for key, items in per_drug.items():
         # A course issued in the window belongs to it even when it starts after it (issued in December,
         # taken from January): its prescription is a column of the compare view and its row is listed.
-        inside = [i for i in items if (i["start"] <= end and _shown_end(i) >= start) or start <= i["issued_on"] <= end]
+        # An entered end keeps its own mark in range even when a newer course of the same drug
+        # ended earlier. It cannot extend the mark into a bar or establish a start.
+        inside = [i for i in items if start <= i["issued_on"] <= end
+                  or (i["start"] <= end and (i.get("recorded_end") or _shown_end(i)) >= start)]
         before = [i for i in items if _shown_end(i) < start]
         latest = max(before, key=lambda i: (i["start"], i["issued_on"]), default=None)
         if (latest is not None and latest["mark"] == "unknown" and latest not in inside

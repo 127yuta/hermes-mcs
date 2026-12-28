@@ -139,8 +139,8 @@ class StoredSchedulePeriod(TestCase):
         self.enterContext(patch.object(pharmacy_copy, "generic_resolver", return_value=None))
         self.enterContext(patch.object(matching.homecare_visits, "site_today", return_value="2028-03-01"))
 
-    def save(self, instructions, *lines):
-        values = {"patient_id": self.pid, "issued_on": ISSUED, "institution": "合成医院",
+    def save(self, instructions, *lines, issued=ISSUED, institution="合成医院"):
+        values = {"patient_id": self.pid, "issued_on": issued, "institution": institution,
                   "lines": list(lines), "instructions": instructions}
         shown = pharmacy_api.write(self.db, "prescription.preview", {"values": values}, actor=self.actor, registry=REGISTRY)
         self.assertTrue(all("schedule_instructions" not in row for row in shown["lines"]))
@@ -206,6 +206,27 @@ class StoredSchedulePeriod(TestCase):
         self.assertEqual((match["mark"], match["start"], match["end"]), ("unknown", None, "2028-03-10"))
         expired = timeline.timeline(self.db, self.pid, start="2028-03-11", end="2028-03-31", today="2028-03-12")
         self.assertEqual(expired["rows"], [])
+
+    def test_an_earlier_prescribers_recorded_end_stays_in_view_independently(self):
+        def prescribe(issued, end, source):
+            rx, _ = self.save([_schedule("first_dose", ends_on=end)], line(days=7), issued=issued, institution=source)
+            return rx["prescription_id"]
+
+        first = prescribe("2028-02-15", "2028-03-22", "合成第一医院")
+        prescribe("2028-02-25", "2028-02-28", "合成第二医院")
+        for start in ("2028-03-01", "2028-03-22", "2028-03-23"):
+            with self.subTest(start=start):
+                result = timeline.timeline(self.db, self.pid, start=start, end="2028-03-31", today="2028-03-29")
+                items = [i for row in result["rows"] for i in row["items"]]
+                expected_rows = [] if start > "2028-03-22" else [(first, "2028-03-22", True, None)]
+                self.assertEqual([(i["prescription_id"], i["recorded_end"], i["start_unknown"], i["end"])
+                                  for i in items], expected_rows)
+
+    def test_explicitly_unknown_start_never_uses_the_line_start_for_a_timeline_mark(self):
+        self.save([_schedule("unknown", ends_on="2028-03-10")], line(days=7, started_on="2028-02-29"))
+        item = self.item()
+        self.assertEqual((item["mark"], item.get("start_unknown"), item["start"], item.get("recorded_end")),
+                         ("unknown", True, ISSUED, "2028-03-10"))
 
     def test_equal_ends_keep_the_recorded_boundary_in_either_instruction_order(self):
         morning = _schedule("specified_date", starts_on="2028-02-29", timings=["morning"])
