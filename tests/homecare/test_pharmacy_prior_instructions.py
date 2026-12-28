@@ -201,6 +201,22 @@ class TestPriorInstructions(TestCase):
             assert sorted((c["previous_positions"], c["current_positions"], c["changed_axes"])
                           for c in changes) == [([1], [2], ["quantity"]), ([2], [1], ["quantity"])]
 
+    def test_supplement_digits_do_not_tie_the_same_product_to_the_wrong_dose(self):
+        def treatments(days, amounts):
+            return [line("合成外用甲", rp, form="3", amount=str(amount), unit="g", days=days, usage="塗布",
+                         total_quantity=amount, total_unit="g", supplements=[{"kind": "5", "text": wording}])
+                    for rp, (amount, wording) in enumerate(zip(amounts, ("1日1回", "１日１回")), 1)]
+
+        doses = _schedule(1, "0.5", unit="g"), _schedule(2, "1", unit="g")
+        self.save(*doses, lines=treatments(14, (10, 20)))
+        rows = treatments(7, (20, 10))
+        comparison = self.preview(self.values(*doses, lines=rows))["instruction_comparison"]
+        saved = self.save(*doses, lines=rows, issued_on="2026-12-22")
+        _, course = self.timeline(saved)
+        for changes in (comparison["items"], course["instruction_changes"]):
+            assert sorted((c["previous_positions"], c["current_positions"], c["changed_axes"])
+                          for c in changes) == [([1], [2], ["quantity"]), ([2], [1], ["quantity"])]
+
     def test_typography_must_not_override_the_dose_when_days_change(self):
         def dated(days, doses):
             return [line("合成薬甲", i, amount=amount, usage=usage, days=days)

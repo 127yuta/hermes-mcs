@@ -435,13 +435,27 @@ def _comparison_key(text):
     return key if any(key) else ()
 
 
+_WIDTH_DIGITS = str.maketrans("０１２３４５６７８９", "0123456789")
+
+
+def _instruction_supplements(direction):
+    """Fold digit width only for matching. Preserve type, order, punctuation and source text."""
+    return tuple({**item, "text": item["text"].translate(_WIDTH_DIGITS)}
+                 for item in (direction or {}).get("supplements", ()))
+
+
 def _same_direction(old, line, *, normalize_usage=False):
     # Names distinguish instructions sharing the fallback code. Counts of days or doses
     # may change independently of the directions, so leave those for the comparison.
     left, right = old.get("usage"), line.get("usage")
+    prior, current = old.get("direction"), line.get("direction")
+    if not prior or not current:
+        return False
     if normalize_usage:
         left, right = _comparison_key(left), _comparison_key(right)
-    return (bool(old.get("direction")) and old["direction"] == line.get("direction")
+        prior = {**prior, "supplements": _instruction_supplements(prior)}
+        current = {**current, "supplements": _instruction_supplements(current)}
+    return (prior == current
             and left == right and all(old.get(key) == line.get(key) for key in
                                      ("timings", "per_day", "interval_days", "route", "administration")))
 
@@ -671,15 +685,20 @@ def _instruction_pairs(before, after, same_fold, exact):
                   if same_fold(old, line) and all(old.get(key) == line.get(key)
                                                  for key in ("code_system", "drug_code"))]
     pairs = {}
+    notes = {id(row): _instruction_supplements(row.get("direction")) for row in (*before, *after)}
+
+    def same_course(old, line, exclude=()):
+        return notes[id(old)] == notes[id(line)] and exact(old, line, (*exclude, "supplements"))
+
     def same_dose(old, line):
         # Only regular and PRN oral courses multiply a dose by the duration or count.
         # Topical and injected amounts are independent totals, even when a duration is recorded.
         multiplied = all((row.get("direction") or {}).get("form") in ("1", "2") for row in (old, line))
-        return exact(old, line, COURSE_LENGTH_FIELDS if multiplied else ("days", "times"))
+        return same_course(old, line, COURSE_LENGTH_FIELDS if multiplied else ("days", "times"))
 
     # Resolve whole courses first, even on a timeline with separately drawn durations.
     # Then prefer the unchanged dose to wording that differs only in typography.
-    for matches in (lambda a, b: exact(a, b, ()),
+    for matches in (same_course,
                     same_dose,
                     lambda a, b: _same_direction(a, b, normalize_usage=True),
                     lambda a, b: True):
