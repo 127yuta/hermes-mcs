@@ -17,6 +17,12 @@ class Review:
     editions: tuple[tuple[str, int], ...]
 
 
+@dataclass(frozen=True, kw_only=True)
+class _RequestIssue(Issue):
+    """回答は承認行ごとに1つ。従来の item に加えて不足した全欄を返す。"""
+    missing_items: tuple[str, ...]
+
+
 def confirmed_recipients(db, visit_id, *, allowed=None):
     """訂正中は直前の確定版が残る。提供した事実はここでは扱わない。"""
     visit_id = record_id(visit_id)
@@ -51,7 +57,6 @@ def review(db, visit_id, *, allowed=None):
     confirmed = None
     issues = []
     for row in selection.rows:
-        item = ""
         if row.method == "manual":
             message = "薬剤師が確認する事項です。"
         elif row.rule == "emergency_request":
@@ -59,8 +64,11 @@ def review(db, visit_id, *, allowed=None):
                        if not (visit[key] or "").strip()]
             if not missing:
                 continue
-            item = missing[0][0]
+            items = tuple(key for key, _ in missing)
             message = "・".join(label for _, label in missing) + "が未記入です。"
+            issues.append(_RequestIssue("required", items[0], 0, 0, message, row.item, row.code, row.choices,
+                                        missing_items=items))
+            continue
         else:
             if confirmed is None:
                 confirmed = confirmed_recipients(db, visit_id, allowed=allowed)
@@ -68,6 +76,6 @@ def review(db, visit_id, *, allowed=None):
             if not absent:
                 continue
             message = "・".join(absent) + "あての確定した報告の記録が見つかりません。"
-        issues.append(Issue("required", item, 0, 0, message, row.item, row.code, row.choices))
+        issues.append(Issue("required", "", 0, 0, message, row.item, row.code, row.choices))
     notices = () if issues else ("報告の点検表で適用した項目の指摘は0件です。",)
     return Review(tuple(issues), notices, version, tuple((row.code, row.edition) for row in selection.rows))

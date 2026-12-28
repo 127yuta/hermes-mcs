@@ -176,11 +176,65 @@ async function checkDraftPosition() {
     assert.equal(panel.querySelector("mark").textContent, "10mg");
     assert.match(content(panel), /2行目　💊朝[\s\S]*10mg[\s\S]*を服用/);
     assert.doesNotMatch(content(panel), /別の行|確定版の「所見」を見る/);
-    h.read = () => ({...check(), notices: ["合成の注記"]});
+    h.read = () => check();
     const blank = review.draft(record, () => true);
     h.host.append(blank);
     await tick();
     assert.equal(blank.children.length, 0);
+    assert.equal(h.posts.length, 0);
+  });
+}
+
+async function checkDraftReviewGuidance() {
+  await withChecks(async h => {
+    h.draft = true;
+    const review = vm.runInContext("documentReview", sandbox);
+    const record = {...version(12), status: "draft", confirmed_version: 0};
+    delete record.current;
+    const notice = "報告の点検表は未点検です。確定後に確認できます。";
+    for (const issues of [[], [amount]]) {
+      h.read = () => ({...check(...issues), notices: [notice], unread_dates: 2});
+      const panel = review.draft(record, () => true);
+      h.host.append(panel);
+      await tick();
+      assert.equal(panel.getAttribute("aria-live"), "polite");
+      assert.equal(content(panel).split(notice).length, 2);
+      assert.match(content(panel), /読み取れなかった日付が2件/);
+      assert.doesNotMatch(content(panel), /適合|問題なし|指摘[ は]*0件|算定/);
+      assert.equal(panel.querySelectorAll("summary").length, issues.length);
+      if (issues.length) assert.doesNotMatch(content(panel.querySelector("details")), /未点検|読み取れなかった/);
+    }
+    assert.equal(h.posts.length, 0);
+  });
+}
+
+async function checkMissingReportFields() {
+  await withChecks(async h => {
+    const review = vm.runInContext("documentReview", sandbox);
+    const record = {...version(12), form: [{item: "request_on", label: "依頼の日"},
+      {item: "request_note", label: "依頼の内容"}, {item: "internal", label: "書面にない欄", paper: "none"}],
+      values: {request_on: "", request_note: "合成の確定原文", internal: "非表示の合成値"}};
+    const issue = {...row, row: "M5", item: "request_on", missing_items: ["request_on", "request_note"],
+      found: "依頼の日・依頼の内容が未記入です。", against: "緊急訪問の依頼を確認", choices: [["proceed", "このまま出力する"]]};
+    const result = check(issue);
+    h.host.append(...review.details(record, result));
+    assert.deepEqual(Array.from(h.host.querySelectorAll("summary"), content),
+      ["確定版の「依頼の日」を見る", "確定版の「依頼の内容」を見る"]);
+    assert.match(content(h.host), /未記入[\s\S]*合成の確定原文/);
+    assert.doesNotMatch(content(h.host), /依頼の日　依頼の日/);
+    h.host.replaceChildren(...review.details(record, check({...issue, missing_items: ["request_on", "internal", "unknown"]})));
+    assert.equal(h.host.querySelectorAll("summary").length, 1);
+    assert.doesNotMatch(content(h.host), /書面にない欄|非表示の合成値/);
+    const request = review.withChecks(record, result, {body: {}, review: {controls: []}});
+    h.host.replaceChildren(...request.review.controls);
+    assert.equal(h.host.querySelectorAll("select").length, 1);
+    assert.equal(h.host.querySelectorAll("details").length, 0);
+    const problems = {show: items => items.length > 0};
+    assert.equal(request.review.collect(problems), null);
+    h.host.querySelector("select").value = "proceed";
+    const answer = request.body(request.review.collect(problems));
+    assert.equal(answer.expected_check, result.digest);
+    assert.deepEqual({...answer.checked.rows}, {M5: "proceed"});
     assert.equal(h.posts.length, 0);
   });
 }
@@ -371,6 +425,8 @@ async function checkUnjudgedVisitReportAndViewerLink() {
 }
 
 module.exports = [
+  collected("1417 checkDraftReviewGuidance", checkDraftReviewGuidance),
+  collected("1417 checkMissingReportFields", checkMissingReportFields),
   ...[checkDocumentReviewAnswers, checkDocumentReviewRetryAndConflict,
     checkBundleNamesExcludedDocuments, checkOutputReceiptAndRetry, checkDraftPosition, checkScheduleBeforeIssue,
     checkRecipientOutputPrecheckFlow, checkDailyVisitsPrecheckFlow]

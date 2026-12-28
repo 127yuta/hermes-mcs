@@ -1,9 +1,10 @@
 """合成の一時台帳で新旧の報告と訪問の結び付きを確かめる。"""
 import sqlite3
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 import pytest
 
+import homecare_document_review as document_review
 import pharmacy_checklist as checklist
 import pharmacy_checklist_rows as proposals
 import pharmacy_checklist_rules as rules
@@ -86,9 +87,19 @@ def test_approved_request_rule_and_manual_checks_are_distinct_and_limited_to_out
     assert checked.editions == (("M5", 1), ("Q1", 1))
     missing, requested = checked.issues
     assert missing.item == "request_on" and "依頼の日・依頼の内容" in missing.found
+    assert missing.missing_items == ("request_on", "request_note")
     assert requested.row == "Q1" and "薬剤師が確認" in requested.found
-    db.execute("UPDATE visits SET request_on='2026-05-01' WHERE visit_id=1")
-    assert rules.review(db, 1).issues[0].item == "request_note"
+    # 不足が2欄でも、回答と出力記録は承認した行ごとに1つ。
+    review = {"issues": [asdict(issue) for issue in checked.issues], "table": checked.version,
+              "checklist_rows": checked.editions, "digest": "a" * 64}
+    answers = {"rows": {"M5": "proceed", "Q1": "proceed"}}
+    receipt = document_review.receipt(review, review["digest"], answers)
+    assert receipt["rows"] == answers["rows"] and receipt["n"] == {"required": 2}
+    db.execute("UPDATE visits SET request_note='合成の依頼' WHERE visit_id=1")
+    assert rules.review(db, 1).issues[0].missing_items == ("request_on",)
+    db.execute("UPDATE visits SET request_on='2026-05-01',request_note='　' WHERE visit_id=1")
+    missing = rules.review(db, 1).issues[0]
+    assert missing.item == "request_note" and missing.missing_items == ("request_note",)
     db.execute("UPDATE visits SET request_note='合成の依頼' WHERE visit_id=1")
     assert [i.row for i in rules.review(db, 1).issues] == ["Q1"]
     monkeypatch.setattr(proposals, "ROWS", (row,))

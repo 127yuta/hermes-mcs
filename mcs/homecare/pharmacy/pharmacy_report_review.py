@@ -122,7 +122,7 @@ def inputs(db, registry, document, *, allowed):
                 kinds += ("drug", "amount")
             texts.append(check.Text(item, report.LABELS[item], value, kinds))
     if "current" not in document and document["status"] != "confirmed":
-        return Inputs(tuple(texts), material, notices=notices + ("報告の点検表は確定後に確認できます。",))
+        return Inputs(tuple(texts), material, notices=notices + ("報告の点検表は未点検です。確定後に確認できます。",))
     required = rules.review(db, visit_id, allowed=allowed)
     return Inputs(tuple(texts), material, required.issues, notices + required.notices, required.version,
                   required.editions)
