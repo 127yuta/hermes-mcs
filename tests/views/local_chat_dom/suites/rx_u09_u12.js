@@ -488,12 +488,36 @@ async function checkU10ConfirmReturnAndStates() {
 async function checkU11MobileUnifiedAndEquivalence() {
   const h = rxWorkspaceHarness();
   try {
-    // 1. Live DOM opt-in (data-rx-mobile="enabled") + CSS contract for narrow-screen parity.
-    const section = h.run("rxHistory")(1, () => true, () => {});
-    document.body.append(section);
-    await settle();
-    assert.equal(section.dataset.rxMobile, "enabled", "rxHistory enables narrow-screen prescription entry in live DOM");
-    section.remove();
+    // Gate only new entries. An editor opened before rotating a tablet stays reachable.
+    const previousCss = sandbox.CSS, previousDialog = sandbox.HTMLDialogElement;
+    try {
+      for (const [layout, dialog] of [[true, true], [false, true], [true, false], [false, false]]) {
+        sandbox.CSS = layout ? {supports: (name, value) => name === "container-type" && value === "inline-size"} : undefined;
+        sandbox.HTMLDialogElement = dialog ? class {showModal() {}} : undefined;
+        const section = h.run("rxHistory")(1, () => true, () => {});
+        document.body.append(section);
+        await settle();
+        assert.equal(section.dataset.rxMobile, layout && dialog ? "enabled" : undefined,
+          "narrow entry needs both container layout and the native confirmation dialog");
+        const manual = button(section, "手入力"), area = section.querySelector(".hc-adder");
+        assert.ok(area.matches(".rx-create-entry") && manual.matches(".rx-create-entry"));
+        if (!layout || !dialog) {
+          // The DOM fixture keeps classList and className separate.
+          for (const node of [area, manual]) node.classList.add("rx-create-entry");
+          manual.click();
+          await settle();
+          assert.ok(area.querySelector(".rx-workspace") && !area.classList.contains("rx-create-entry"));
+          assert.ok(!manual.classList.contains("rx-create-entry"));
+          assert.ok(section.querySelector(".rx-open-do").matches(".rx-create-entry"));
+        }
+        section.remove();
+      }
+    } finally {
+      if (previousCss === undefined) delete sandbox.CSS;
+      else sandbox.CSS = previousCss;
+      if (previousDialog === undefined) delete sandbox.HTMLDialogElement;
+      else sandbox.HTMLDialogElement = previousDialog;
+    }
     const css = fs.readFileSync(path.join(path.dirname(process.argv[2]), "homecare.css"), "utf8");
     assert.match(css, /\.rx-register\[data-rx-mobile="enabled"\] \.rx-create-entry \{ display: inline-flex; \}/);
     assert.match(css, /\.rx-register\[data-rx-mobile="enabled"\] \.rx-mobile-note \{ display: none; \}/);

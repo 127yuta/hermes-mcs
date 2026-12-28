@@ -419,6 +419,8 @@ function rxDraftFrom(rx, reload) {
         await reload(saved, {registered: true});
       }, {copiedFrom: {id: rx.prescription_id, version: rx.version, issued_on: rx.issued_on, patient}});
       box.replaceChildren(form);
+      box.classList.remove("rx-create-entry");
+      box.parentElement?.querySelector(".rx-mobile-note")?.remove();
       start?.refresh();
       for (const row of form.grid.rows()) if (row.more.comment.value.trim()) {row.copiedComment = true; row.refreshMarks();}
       form.focusEntry();
@@ -676,8 +678,7 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
       return view;
     }]]]);
     if (writable && !rx.voided_at) panels.set("edit", ["直す", () => rxForm(rx.patient_id, rx, reload, {openLatest})]);
-    // The draft is a create path, so it shares the create entries' CSS gate: hidden on narrow
-    // screens and back when the tablet rotates — a one-time script decision could not do both.
+    // Only the launch action uses the narrow-screen gate. Keep an opened draft on rotation.
     if (writable && readable && rx.void_kind !== "wrong_patient") panels.set("draft", ["この処方から作る", () => {
       const draft = rxDraftFrom(rx, reload);
       draft.className += " rx-create-entry";
@@ -881,7 +882,13 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
     }
     const scanReady = section.scanEnabled && hc.resident && hc.actor;
     const note = section.querySelector(".rx-mobile-note");
-    if (note) note.textContent = scanReady ? "手入力と前回Doは、画面の広い端末で行えます。" : RX_MOBILE_NOTE;
+    if (note) {
+      note.hidden = Boolean(editing);
+      note.textContent = scanReady ? "手入力と前回Doは、画面の広い端末で行えます。" : RX_MOBILE_NOTE;
+    }
+    // When the editor is mounted, the same button folds the input instead of starting another.
+    area.classList.toggle("rx-create-entry", !active);
+    manual.classList.toggle("rx-create-entry", !active);
     if (scan) scan.hidden = !ready || !scanReady;
     manual.hidden = !ready && !(permitted && active && !area.hidden);
     manual.textContent = active ? "入力をたたむ" : "手入力";
@@ -940,8 +947,11 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
       source => previous.includes(source) && start({doFrom: source}));
   };
   section.className += " rx-register";
-  // U11 (#1658): Enable narrow-screen manual, 前回Do, and history-copy entry in the unified 3-stage workspace.
-  section.dataset.rxMobile = "enabled";
+  // CSS handles width changes. The compact editor also needs its layout and review primitives.
+  if (globalThis.CSS?.supports?.("container-type", "inline-size") &&
+      typeof globalThis.HTMLDialogElement?.prototype?.showModal === "function") {
+    section.dataset.rxMobile = "enabled";
+  }
   section.openPrevious = source => {if (source?.patient_id === patientId) start({doFrom: source, fromList: true});};
   section.openReceipt = row => {
     if (row.patient_id === patientId && !row.prescription_id && row.cancelled_at == null) {
