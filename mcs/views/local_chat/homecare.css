@@ -542,6 +542,8 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
     & .app-bar #hc-account-name { display: block; white-space: nowrap; }
     @media (max-width: 389px) {
       & .app-bar { padding-inline: 0; gap: 0; }
+      /* With no gutter, rotating through 90 degrees briefly widens the viewport. */
+      & .app-bar .account-chevron { transition: none; }
     }
     @container app-bar (width < 19rem) {
       & .app-bar .hc-profile:has(.hc-account:not([hidden])) { flex-basis: 0; max-width: fit-content; }
@@ -589,6 +591,72 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
         & .app-bar .hc-modes .nav-badge::after { padding-block: 0; }
       }
     }
+  }
+}
+
+/* Keep the live scope report beside the title, or below it when the two
+   no longer fit. Counts and incomplete reads may need several lines. */
+body[data-mode="today"] .page-title:has(> #scope-outside:not([hidden])) {
+  flex: 1 1 0;
+  & > #scope-outside {
+    min-width: 0; padding: var(--space-2) var(--space-6);
+    border: 0; border-radius: var(--radius-4); line-height: 1.25; text-wrap: balance;
+  }
+  @media (min-width: 700px) {
+    /* Wrap the warning within the space left by the title and controls. */
+    display: grid; grid-template-columns: max-content minmax(0, 1fr); justify-items: start;
+    & .reading-scope { grid-column: 1 / -1; }
+  }
+}
+@container patient-bar (width < 23rem) {
+  body[data-mode="today"] .page-head:has(#snapshot-update:not([hidden])) .page-title:has(#scope-outside) { flex-basis: 100%; }
+}
+@media (max-width: 699px) {
+  body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
+    &:not(.board-reading) .app-bar, & .page-head { padding-block: 0; }
+    @container app-bar (width < 19rem) {
+      &:not(.board-reading) {
+        & .app-bar .hc-account-summary, & .hc-modes > button, & .hc-modes > .nav-other > summary,
+        & .hc-modes > button:not(.nav-collab) .nav-badge::after { line-height: 1; }
+        & .hc-modes { min-height: calc(var(--size-44) + env(safe-area-inset-bottom)); }
+      }
+    }
+    @container patient-bar (width < 19rem) {
+      & .page-title h1 { line-height: 1.05; }
+      & .page-title > #scope-outside {
+        padding: 0; line-height: 1.15; letter-spacing: -.03em; text-wrap: pretty;
+        font-feature-settings: "palt"; font-variant-numeric: proportional-nums;
+      }
+      & .page-head #board-expand { padding: 0 var(--space-2); font-feature-settings: "palt"; }
+    }
+    @media (max-width: 359px) {
+      &:not(.board-reading) .app-bar .hc-account-summary { padding-inline: 0; gap: 0; }
+      & .page-head { padding-inline: var(--space-2); gap: var(--space-2); }
+      /* Let a multi-digit count take space from the expand label, which can wrap. */
+      & .page-head:not(:has(#snapshot-update:not([hidden]))) {
+        display: grid;
+        grid-template-columns: minmax(0, max-content) auto minmax(max(var(--size-44), 2 * var(--fs-sm)), 1fr);
+        & #board-expand { grid-area: auto; justify-self: end; }
+        @container patient-bar (width < 19rem) {
+          & .page-title { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; }
+          & #board-expand { padding-inline: 0; line-height: 1.1; letter-spacing: -.04em; }
+        }
+      }
+    }
+  }
+}
+
+/* Keep non-modal menus clear of the live report, including when a late
+   warning wraps. The measured name height already includes a pinned bar. */
+body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
+  & :is(.hc-account-menu, .hc-create-menu, .hc-bar-help .help-bubble, .nav-other-list) {
+    --menu-top: clamp(var(--space-8), 100dvh - var(--mobile-nav-height) - 2 * var(--size-48),
+      var(--site-height) + var(--name-height) - var(--head-top) + var(--space-6));
+    max-height: calc(100dvh - var(--mobile-nav-height) - var(--menu-top) - var(--space-12));
+  }
+  @media (min-width: 900px), (min-width: 33rem) and (max-height: 42rem) {
+    & .nav-other-list { top: var(--menu-top); }
+    & .hc-account-menu { position: fixed; top: var(--menu-top); right: var(--space-8); }
   }
 }
 

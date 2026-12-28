@@ -1550,6 +1550,12 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const contactTarget = noticeTarget?.contact || noticeTarget?.visitContact ? noticeTarget : null;
   if (boardTarget || contactTarget) noticeTarget = null;
   shell.heading("今日の対応");
+  // Keep one live region for scope changes, including late counts and failed reads.
+  if (signal?.addEventListener && hc.scope !== "all") {
+    const outside = $("scope-outside");
+    $("board-scope").before(outside);
+    signal.addEventListener("abort", () => $("site-header").append(outside), {once: true});
+  }
   clearTodayNames();
   // The label callbacks refer to the rows and their DOM. Do not keep them after leaving Today.
   signal?.addEventListener?.("abort", clearTodayNames, {once: true});

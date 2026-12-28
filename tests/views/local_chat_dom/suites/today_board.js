@@ -67,6 +67,39 @@ function workAnswer(rows, {size = 50, done = []} = {}) {
   };
 }
 
+async function checkTodayScopeReport() {
+  await withBoard(async h => {
+    const byId = id => document.getElementById(id);
+    const site = byId("site-header"), report = byId("scope-outside"), scope = byId("board-scope");
+    const title = document.createElement("div"), oldText = report.textContent, oldHidden = report.hidden;
+    const oldQuiet = report.dataset.quiet;
+    title.append(scope);
+    try {
+      await h.open();
+      assert.equal(report.parentNode, title);
+      assert.ok(!site.contains(report));
+      const focus = document.activeElement;
+      h.run("showOutsideUrgent({outside: {urgent: 2110, incomplete: 3}})");
+      assert.equal(report.textContent, "範囲外の緊急 2110件（MCSの投稿に未取得がある部屋 3件）");
+      assert.equal(document.activeElement, focus);
+      await h.open();
+      h.run("showOutsideUrgent()");
+      assert.equal(report.parentNode, title, "reloading keeps the one live region with the title");
+      assert.equal(report.textContent, "範囲外の緊急は数えられませんでした");
+      assert.equal(report.hidden, false);
+      h.run("hcScreen()");
+      assert.equal(report.parentNode, site, "the next screen inherits the current report");
+      assert.ok(!title.contains(report));
+    } finally {
+      h.run("hcViewReads.cancel()");
+      report.textContent = oldText;
+      report.hidden = oldHidden;
+      if (oldQuiet === undefined) delete report.dataset.quiet; else report.dataset.quiet = oldQuiet;
+      scope.remove();
+    }
+  }, {scope: "mine", scopeResolved: {patients: [1], projects: []}});
+}
+
 async function checkBoardParts() {
   await withBoard(async h => {
     h.answers["hc/schedule"] = () => ({visits: [visit(1, {progress: null}), visit(2, {progress: progress("departed")}),
@@ -1131,6 +1164,7 @@ module.exports = [
   collected("today notices before the open contacts", checkNoticesBeforeContacts),
   collected("today board return to a waiting contact", checkContactReturn),
   collected("today board return to an open contact", checkOpenContactReturn),
+  collected("today scope report follows the active screen", checkTodayScopeReport),
   collected("today shared row and detail reader", checkTodayRowDetail),
   collected("today full heading follows its detail reader", checkTodayFullHeading),
   collected("today detail follows only its own record and receipt", checkTodayDetailReceipt),
