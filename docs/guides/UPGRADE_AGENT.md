@@ -276,7 +276,7 @@ git -C "$REPO" show "refs/tags/${TAG}:scripts/mcs_upgrade.py" > "$WORK/mcs_upgra
 （`plan` は merge 前に `recovery_runtime:` を blockers に出し、手順を `notes` に示す）。
 オーナー承認のうえ、checkout 外にある既存の安全な独立 Python の絶対パスを `recovery_python` として保存する。
 1.0.13 以降が入っていれば `mcs setup init --yes --recovery-python <path>` と `mcs setup services` で反映する。
-v1.5.3以降の `init` で既存のMCSログインIDを含む設定を保存すると、未登録のMacでは[薬局と台帳の初回登録](INSTALLATION.md#薬局と台帳の初回登録)も始まる。登録する薬局と利用者の意向を確かめてから実行する。
+v1.5.3以降、MCSのログインIDが設定済みで薬局が未登録の環境では、上の復旧用Pythonの設定だけで薬局は登録されない。登録を明示的に依頼された場合は、[薬局と台帳の初回登録](INSTALLATION.md#薬局と台帳の初回登録)の条件を確認し、`mcs setup init --register-device` を使う。
 1.0.12 以前から更新する場合は init にこのオプションが無いため、`~/.mcs/config.json` に
 `"recovery_python": "<path>"` を手で追記してから `plan` を再実行する。v1.5.3以降の更新ツールを使う場合は、独立復旧ツール自体の事前照合にも合格する必要がある。不一致なら§2の案内に従い、適用前に止める。事前照合に合格した場合に限り、所有済みで停止中の watchdog を merge 後の `services` が置き換える。`reinstall` 経路では `--install-arg=--no-recovery` を付けて apply する
 （install.sh は不一致の watchdog を置き換えずに停止するため）。ただし、提供元設定の保存形式を変更する際に旧い復旧監視が入っている場合は §3-A の手順を優先する。自動で別 Python へは切り替えない。
