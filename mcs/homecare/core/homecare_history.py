@@ -8,25 +8,13 @@ from mcs_util import positive
 
 _JST = datetime.timezone(datetime.timedelta(hours=9))
 
-# 画面の語と項目の対応（#583 の語に合わせる）。知らない列は列名のまま出す（設計5）。
+# 画面の語と項目の対応（#583 の語に合わせる）。職種固有の列名はモジュールが audit_field_labels で寄与する。
+# 知らない列は列名のまま出す（設計5）。
 FIELD_LABELS = {
-    "episode_id": "訪問エピソード", "due_on": "配達予定日",
-    "receipt_id": "受取番号", "received_at": "受付日時", "received_by": "受領者", "channel": "経路",
-    "residual_instruction": "残薬確認時の指示", "reception_source": "受付日時の転記元", "next_source_id": "次の転記元",
-    "institution": "医療機関", "prescriber": "処方医", "issued_on": "交付日", "file_id": "添付",
-    "prescription_id": "処方", "visit_id": "訪問", "inquiry_id": "提案・照会番号", "target_drug": "対象薬剤",
-    "category": "区分", "content": "内容", "rationale": "根拠", "to_whom": "相手", "sent_at": "実施日時",
-    "sent_by": "実施者", "answered_at": "回答日時", "answer": "回答", "answer_source": "回答元",
-    "reflected_scope": "反映範囲", "reflected_prescription_id": "反映先の処方", "reflected_version": "反映時の版",
-    "residual_item_key": "関連する残薬", "item_key": "残薬番号", "drug_name": "薬剤名", "drug_code": "薬剤コード",
-    "code_system": "コード体系", "quantity": "数量", "unit": "単位", "reason": "理由", "storage": "保管状態",
-    "appearance": "外観", "action": "対応", "reuse": "活用する", "taken_at": "持ち帰り・返納日時",
-    "taken_by": "持ち帰り・返納担当", "taken_quantity": "持ち帰り・返納数量", "disposition": "処分区分",
-    "disposition_to": "処分・返納・保管先", "removed": "取消済み", "removal_reason": "取消理由",
-    "use_id": "活用番号", "used_quantity": "活用数量", "suggested_days": "日数案", "suggested_end": "終了日案",
-    "started_on": "開始日", "drug_system": "薬剤コード体系", "drug_key": "薬剤識別子", "line_no": "処方の行",
-    "rp_no": "剤番号", "prescription_version": "処方の版", "prescription_digest": "調剤内容の照合値",
-    "state": "確認結果", "declared": "申告結果", "conflict": "食い違い", "actor_staff_id": "記録者",
+    "file_id": "添付", "visit_id": "訪問", "inquiry_id": "提案・照会番号",
+    "category": "区分", "content": "内容", "quantity": "数量", "unit": "単位", "reason": "理由",
+    "action": "対応", "started_on": "開始日",
+    "state": "確認結果", "actor_staff_id": "記録者",
     "cancelled_at": "取消日時", "cancelled_by": "取消者", "version": "版", "created_by": "登録者",
     "created_at": "登録日時", "updated_at": "更新日時",
     "staff_id": "担当", "companions": "同行の職員", "visit_date": "日付", "start_time": "時刻", "status": "状態",
@@ -144,10 +132,18 @@ def kind_label(kind, registry=None):
     return f"{noun}の{action}" if noun and action else "その他の操作"
 
 
+def field_label(key, registry=None):
+    """The staff-facing name of an audited field; unknown keys keep their column name.
+
+    ``registry`` adds the field labels every shipped module declares, enabled or not."""
+    declared = getattr(registry, "audit_field_labels", None) or {}
+    return FIELD_LABELS.get(key) or declared.get(key) or key
+
+
 SYSTEM_ACTOR_LABEL = "仕組み"
 
 
-def _row(entry, *, visible_visits=None):
+def _row(entry, *, visible_visits=None, registry=None):
     # Reversal stores a full batch snapshot for auditing, including earlier visit notes
     # and request metadata. Only the outcome belongs in the change history.
     before = (json.loads(entry["before_json"])
@@ -165,7 +161,7 @@ def _row(entry, *, visible_visits=None):
             side["companions"] = "、".join(entry["name"] + (f"（{entry['role']}）" if entry["role"] else "")
                                           for entry in side["companions"])
         if side and isinstance(side.get("filled"), list):
-            side["filled"] = "、".join(FIELD_LABELS.get(key, key) for key in side["filled"])
+            side["filled"] = "、".join(field_label(key, registry) for key in side["filled"])
     changed = []
     if before is None and after is not None:
         changed = list(after)
@@ -177,25 +173,25 @@ def _row(entry, *, visible_visits=None):
     for key in sorted(changed):
         if key in ("version", "updated_at"):
             continue
-        label = FIELD_LABELS.get(key, key)  # 知らない列は落とさず列名のまま
+        label = field_label(key, registry)  # 知らない列は落とさず列名のまま
         if key in ("note", "purpose_note", "request_note", "outcome"):
             if before is not None or after.get(key):
                 fields.append({"field": label, "changed": True})
         else:
             fields.append({"field": label, "before": None if before is None else before.get(key),
                            "after": None if after is None else after.get(key)})
-    return {"at": entry["at"], "kind": entry["kind"], "kind_label": kind_label(entry["kind"]),
+    return {"at": entry["at"], "kind": entry["kind"], "kind_label": kind_label(entry["kind"], registry),
             "actor": entry["actor_name"] if entry["actor_name"] else SYSTEM_ACTOR_LABEL,
             "entity_id": entry["entity_id"], "fields": fields,
             "version": (after or {}).get("version"), "visit_date": (after or {}).get("visit_date"),
             "start_time": (after or {}).get("start_time")}
 
 
-def _entries(db, where, params, *, limit=50, offset=0):
+def _entries(db, where, params, *, limit=50, offset=0, registry=None):
     rows = db.execute(
         "SELECT a.*, s.name AS actor_name FROM audit_events a LEFT JOIN staff s ON s.staff_id=a.actor_staff_id "
         f"WHERE {where} ORDER BY a.at DESC, a.rowid DESC LIMIT ? OFFSET ?", (*params, limit + 1, offset)).fetchall()
-    page = [_row(row) for row in rows[:limit]]
+    page = [_row(row, registry=registry) for row in rows[:limit]]
     return {"items": page, "more": len(rows) > limit, "offset": offset + limit}
 
 
@@ -220,13 +216,14 @@ def _attach_batches(db, result):
     return result
 
 
-def of_visit(db, visit_id, *, limit=50, offset=0):
+def of_visit(db, visit_id, *, limit=50, offset=0, registry=None):
     """One visit's history, newest first; a fixed number of queries however many visits exist."""
-    result = _entries(db, "a.kind IN ('visit.create','visit.update') AND a.entity_id=?", (visit_id,), limit=limit, offset=offset)
+    result = _entries(db, "a.kind IN ('visit.create','visit.update') AND a.entity_id=?", (visit_id,),
+                      limit=limit, offset=offset, registry=registry)
     return _attach_batches(db, result)
 
 
-def of_patient(db, patient_id, *, limit=50, offset=0, through=None):
+def of_patient(db, patient_id, *, limit=50, offset=0, through=None, registry=None):
     """Page through this patient's append-only changes, excluding writes after the first page."""
     scope = ("kind IN ('visit.create','visit.update') AND entity_id IN "
              "(SELECT visit_id FROM visits WHERE patient_id=?)")
@@ -234,12 +231,13 @@ def of_patient(db, patient_id, *, limit=50, offset=0, through=None):
         through = db.execute(f"SELECT MAX(event_id) FROM audit_events WHERE {scope}", (patient_id,)).fetchone()[0]
     if through is None:
         return {"items": [], "more": False, "offset": 0}
-    result = _entries(db, f"{scope} AND a.event_id<=?", (patient_id, through), limit=limit, offset=offset)
+    result = _entries(db, f"{scope} AND a.event_id<=?", (patient_id, through),
+                      limit=limit, offset=offset, registry=registry)
     result["through"] = through
     return _attach_batches(db, result)
 
 
-def of_day(db, day, *, limit=50, offset=0, patients=None):
+def of_day(db, day, *, limit=50, offset=0, patients=None, registry=None):
     """Changes to visits scheduled on ``day`` (the visits' own day, not the day of the change), newest first.
 
     ``patients`` limits the visits to those patients (None includes all, empty none) (#1206)."""
@@ -250,10 +248,10 @@ def of_day(db, day, *, limit=50, offset=0, patients=None):
         return {"items": [], "more": False, "offset": 0}
     marks = ",".join("?" * len(ids))
     return _entries(db, f"a.kind IN ('visit.create','visit.update') AND a.entity_id IN ({marks})", tuple(ids),
-                    limit=limit, offset=offset)
+                    limit=limit, offset=offset, registry=registry)
 
 
-def of_batch(db, batch_id, *, patients=None):
+def of_batch(db, batch_id, *, patients=None, registry=None):
     """The batch's own row plus every visit it wrote, so one can move across the batch's other visits."""
     clause, values = links.patients_clause(patients, "v.patient_id")
     visits = [row[0] for row in db.execute(
@@ -267,7 +265,7 @@ def of_batch(db, batch_id, *, patients=None):
         "WHERE (a.kind IN ('visit_batch.apply','visit_batch.revert') AND a.entity_id=?) ORDER BY a.at DESC",
         (batch_id,)).fetchall()
     batch = db.execute("SELECT kind,actor_staff_id,at,reverted_at FROM visit_batches WHERE batch_id=?", (batch_id,)).fetchone()
-    return {"entries": [_row(row, visible_visits=visible) for row in rows],
+    return {"entries": [_row(row, visible_visits=visible, registry=registry) for row in rows],
             "kind": batch["kind"] if batch else None,
             "kind_label": BATCH_KIND_LABELS.get(batch["kind"], batch["kind"]) if batch else None,
             "visits": visits}
@@ -293,7 +291,7 @@ def _day_bounds(start_day, end_day):
     return start_ts, end_ts
 
 
-def _audit_summary(entry):
+def _audit_summary(entry, registry=None):
     before = json.loads(entry["before_json"]) if entry["before_json"] else None
     after = json.loads(entry["after_json"]) if entry["after_json"] else None
     parts = []
@@ -313,7 +311,7 @@ def _audit_summary(entry):
         changed = [k for k in sorted(set(before) | set(after))
                    if k not in ("version", "updated_at", "created_at") and before.get(k) != after.get(k)]
         if changed:
-            labels = [FIELD_LABELS.get(k, k) for k in changed[:8]]
+            labels = [field_label(k, registry) for k in changed[:8]]
             suffix = f" ほか{len(changed) - 8}項目" if len(changed) > 8 else ""
             parts.append("変更: " + "・".join(labels) + suffix)
     return " ／ ".join(parts)
@@ -402,7 +400,7 @@ def audit_log(db, *, tab="audit", kind=None, staff_id=None, start_day=None, end_
             "actor_staff_id": r["actor_staff_id"],
             "actor": r["actor_name"] if r["actor_name"] else SYSTEM_ACTOR_LABEL,
             "entity_id": r["entity_id"],
-            "summary": _listened_summary(db, r) or _audit_summary(r),
+            "summary": _listened_summary(db, r) or _audit_summary(r, registry),
         } for r in rows[:limit]]
         kinds = [{"label": label} for label in labelled]
         return {"tab": "audit", "items": items, "more": len(rows) > limit, "offset": offset, "limit": limit,

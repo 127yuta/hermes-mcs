@@ -4,18 +4,25 @@ The routes come from the registries, so a new route is covered as soon as it is 
 """
 from __future__ import annotations
 
+from email.message import Message
+import io
+import json
 import sys
-from types import CodeType, FunctionType, ModuleType
+from types import CodeType, FunctionType, ModuleType, SimpleNamespace
 
 import pytest
 
 import homecare_api
 import homecare_auth
+import homecare_files
 import homecare_links
 import homecare_outputs
 import homecare_registry
 import homecare_testkit
 from homecare_testkit import REGISTRY
+import local_chat_files
+import local_chat_homecare as hc
+import mcs_local_chat as chat
 
 NORMAL = {"staff_id": None, "resident": False, "auth_method": "none"}
 PRINT = "pharmacy/drug-timeline.print"
@@ -261,3 +268,169 @@ def test_a_route_cannot_be_registered_with_an_unknown_level_or_effect():
         homecare_registry.read(print, subject="office", effect="print")
     with pytest.raises(ValueError, match="unknown route effect"):
         homecare_registry.write(print, level="nonclinical_write", effect="print")
+
+
+# ---- #457 non-JSON file routes & acceptance synthetic scenarios ----
+
+def _synthetic_jpeg():
+    out = bytearray(b"\xff\xd8")
+    out += b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+    sos = b"\x01\x01\x00\x00\x3f\x00"
+    out += b"\xff\xda" + (len(sos) + 2).to_bytes(2, "big") + sos
+    out += b"\x11\x22\xff\xd9"
+    return bytes(out)
+
+
+def _file_handler(ledger_path, staff_id, *, tailnet=True, user=True, body=b"", allowed=None):
+    obj = chat.ChatHandler.__new__(chat.ChatHandler)
+    obj.server = SimpleNamespace(
+        tailnet_host="unit.test.ts.net" if tailnet else None,
+        csrf="synthetic-csrf", homecare=str(ledger_path), homecare_registry=REGISTRY, allowed=allowed,
+    )
+    obj.user = {"staff_id": staff_id} if user else None
+    obj.rfile = io.BytesIO(body)
+    obj.headers = Message()
+    obj.headers["Content-Length"] = str(len(body))
+    obj.headers["Content-Type"] = "application/octet-stream"
+    obj.headers["Cookie"] = f"{hc.SESSION_COOKIE}=synthetic-browser"
+    obj.headers["X-MCS-CSRF"] = hc.browser_csrf("synthetic-csrf", "synthetic-browser", obj.user) or "invalid"
+    sent, jsoned, errors = [], [], []
+    obj._send = lambda *args, **kw: sent.append(args)
+    obj._json = lambda code, payload: jsoned.append((code, payload))
+    obj._error = lambda code, text: errors.append((code, text))
+    return obj, sent, jsoned, errors
+
+
+def test_non_json_upload_and_file_enforce_write_level_scope_and_no_leak(world, tmp_path):
+    """#457: non-JSON upload/file paths enforce homecare_auth, normal_mode_write_level, scope and leak-free refusal."""
+    secret_body = _synthetic_jpeg()
+    values = {"patient_id": world.patient, "kind": "document", "title": "合成の患者書類", "taken_on": "2026-11-20"}
+
+    # read_only in normal mode blocks upload_file before any DB or disk write.
+    world.change_setting("core.security.normal_mode_write_level", "read_only")
+    before = world.ledger()
+    with pytest.raises(ValueError) as exc:
+        local_chat_files.upload_file(
+            world.db, REGISTRY, values, secret_body,
+            actor=world.staff["pharmacist"], actor_context=NORMAL, allowed={11},
+        )
+    assert str(exc.value) == "auth_required"
+    assert world.ledger() == before
+    assert not homecare_files.of_patient(world.db, world.patient)
+
+    # Out-of-scope patient is refused with project_not_allowed and leaves no DB/disk record or patient name.
+    before = world.ledger()
+    with pytest.raises(ValueError) as exc:
+        local_chat_files.upload_file(
+            world.db, REGISTRY, values, secret_body,
+            actor=world.staff["pharmacist"], actor_context=world.context("pharmacist", True), allowed={12},
+        )
+    assert str(exc.value) == "project_not_allowed"
+    assert "合成 花子" not in str(exc.value) and "合成 次郎" not in str(exc.value)
+    assert world.ledger() == before
+
+    # In-scope signed-in upload succeeds; serve_file hides out-of-scope id as not_found with no bytes/audit written.
+    saved = local_chat_files.upload_file(
+        world.db, REGISTRY, values, secret_body,
+        actor=world.staff["pharmacist"], actor_context=world.context("pharmacist", True), allowed={11},
+    )
+    file_id = saved["file_id"]
+    before_serve = world.ledger()
+    with pytest.raises(ValueError) as exc:
+        local_chat_files.serve_file(
+            world.db, REGISTRY, file_id,
+            actor=world.staff["pharmacist"], actor_context=world.context("pharmacist", True), allowed={12},
+        )
+    assert str(exc.value) == "not_found"
+    assert "合成 花子" not in str(exc.value) and "合成 次郎" not in str(exc.value)
+    assert world.ledger() == before_serve
+
+    # Elevated required_level under read_only normal launch refuses serve_file without recording file.view.
+    with pytest.raises(ValueError) as exc:
+        local_chat_files.serve_file(
+            world.db, REGISTRY, file_id,
+            actor=world.staff["pharmacist"], actor_context=NORMAL, allowed={11}, required_level="clinical_draft",
+        )
+    assert str(exc.value) == "auth_required"
+    assert world.ledger() == before_serve
+
+    # HTTP handler level: local_chat_files.file refuses normal launch (404), unauthenticated (403),
+    # and out-of-scope patient (400 not_found, zero bytes, zero patient name), then serves in-scope.
+    ledger_path = tmp_path / "homecare.db"
+    obj, sent, jsoned, errors = _file_handler(ledger_path, world.staff["pharmacist"], tailnet=False)
+    local_chat_files.file(obj, f"id={file_id}")
+    assert sent == [(404,)] and not jsoned and not errors
+
+    obj, sent, jsoned, errors = _file_handler(ledger_path, world.staff["pharmacist"], user=False)
+    local_chat_files.file(obj, f"id={file_id}")
+    assert sent == [(403,)] and not jsoned and not errors
+
+    obj, sent, jsoned, errors = _file_handler(ledger_path, world.staff["pharmacist"], allowed={12})
+    local_chat_files.file(obj, f"id={file_id}")
+    assert not sent and not errors and jsoned == [(400, {"error": "not_found"})]
+
+    obj, sent, jsoned, errors = _file_handler(ledger_path, world.staff["pharmacist"], allowed={11})
+    local_chat_files.file(obj, f"id={file_id}")
+    assert not errors and not jsoned and sent[0][0] == 200 and sent[0][1].startswith(b"\xff\xd8")
+
+
+def test_acceptance_refusals_never_leak_body_or_other_patient_and_leave_no_writes(world, tmp_path):
+    """#457 acceptance: revocation re-display, stale-screen confirm, patient switch and output permission change."""
+    secret_note = "合成の秘密所見テキスト999"
+    visit = world.write("visit.create", {"values": {
+        "patient_id": world.patient, "staff_id": world.staff["pharmacist"], "kind": "pharmacy.home_visit",
+        "visit_date": "2026-11-20", "status": "done"}})["record"]
+    record = world.write("pharmacy/visit-record.create", {"choices": {"support": ["family"]}, "values": {
+        "visit_id": visit["visit_id"], "patient_id": world.patient, "patient_specific": secret_note}})["record"]
+    confirm_body = {"id": record["record_id"], "expected_version": record["version"]}
+    timeline_query = {"patient": str(world.patient), **WINDOW}
+    shown = world.read("pharmacy/drug-timeline", timeline_query)["timeline"]
+    print_body = {**timeline_query, "expected_revision": shown["history_revision"]}
+
+    def assert_clean_refusal(code, call):
+        before = world.ledger()
+        with pytest.raises(ValueError) as exc:
+            call()
+        message = str(exc.value)
+        assert message == code
+        body = json.dumps(homecare_api.error_body(exc.value), ensure_ascii=False)
+        for forbidden in (secret_note, "合成 花子", "合成 次郎"):
+            assert forbidden not in message and forbidden not in body
+        assert world.ledger() == before
+
+    # 1. Qualification revoked -> re-display reflects loss of qualification, stale-screen confirm is refused cleanly.
+    world.change_staff("pharmacist", {"qualifications": []})
+    staff_rows = {row["staff_id"]: row for row in world.read("staff", {})["items"]}
+    assert staff_rows[world.staff["pharmacist"]]["qualifications"] == []
+    assert_clean_refusal("pharmacist_required",
+                         lambda: world.write("pharmacy/visit-record.confirm", confirm_body))
+
+    # Restore qualification for the patient-switch and output-permission-change checks.
+    world.change_staff("pharmacist", {"qualifications": ["pharmacy.pharmacist"]})
+
+    # 2. Switch launch scope to another patient (room 12 = 合成 次郎): stale confirm, read, and file upload are refused.
+    assert_clean_refusal("project_not_allowed",
+                         lambda: world.write("pharmacy/visit-record.confirm", confirm_body, allowed={12}))
+    assert_clean_refusal("project_not_allowed",
+                         lambda: world.read("pharmacy/drug-timeline", timeline_query, allowed={12}))
+    ledger_path = tmp_path / "homecare.db"
+    wire = json.dumps({"patient_id": world.patient, "kind": "document", "title": secret_note,
+                       "taken_on": "2026-11-20"}, ensure_ascii=False).encode() + b"\n" + _synthetic_jpeg()
+    before_upload = world.ledger()
+    obj, sent, jsoned, errors = _file_handler(ledger_path, world.staff["pharmacist"], body=wire, allowed={12})
+    local_chat_files.upload(obj, "")
+    assert not sent and not errors and jsoned == [(400, {"error": "project_not_allowed"})]
+    assert secret_note not in json.dumps(jsoned, ensure_ascii=False)
+    assert "合成 花子" not in json.dumps(jsoned, ensure_ascii=False)
+    assert world.ledger() == before_upload
+
+    # 3. Permission changes at output time: read_only in normal mode, scope switch, and staff deactivation.
+    world.change_setting("core.security.normal_mode_write_level", "read_only")
+    assert_clean_refusal("auth_required",
+                         lambda: world.write(PRINT, print_body, signed_in=False))
+    assert_clean_refusal("project_not_allowed",
+                         lambda: world.write(PRINT, print_body, allowed={12}))
+    world.change_staff("pharmacist", {"active": False})
+    assert_clean_refusal("actor_required",
+                         lambda: world.write(PRINT, print_body))
+    assert world.db.execute("SELECT count(*) FROM output_events").fetchone()[0] == 0

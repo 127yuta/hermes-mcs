@@ -127,8 +127,8 @@ CORE_UPWARD_IMPORTS = {
                     'patient_context_projection': 'violation', 'semantic_policy': 'violation',
                     'semantic_projection': 'violation', 'semantic_send_gate': 'violation',
                     'semantic_store': 'violation', 'semantic_transport': 'violation'},
-    # The common config loader keeps its old entry point while it also resolves the provider settings.
-    'mcs_util': {'cloud_policy': 'compat', 'semantic_jev': 'compat'},
+    # The common config loader keeps its old entry point via the dedicated upper-layer provider config loader (#1296).
+    'mcs_util': {'provider_config_loader': 'compat'},
     # The source key of an attachment depends on which OCR result is current.
     'original_source_keys': {'attachment_ocr': 'violation'},
     # The artifact reader checks the plan, scan, cloud and semantic evidence itself.
