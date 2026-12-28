@@ -9,7 +9,7 @@ verification, journal reconciliation, notification replay or service start.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import fcntl
 import hashlib
 import json
@@ -24,6 +24,8 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import _mcs_path  # noqa: E402,F401
 import backup_evidence
+import mcs_tenant
+import mcs_util
 from stats_math import finite_number  # noqa: E402
 from mcs_util import valid_text  # noqa: E402
 from mcs_requests import MAX_COMMAND_BYTES, parse_command  # noqa: E402
@@ -394,6 +396,23 @@ def _expired_override_ok(value) -> bool:
             and missing["through_preview_at"] == value["preview_at"])
 
 
+def verify_restore_tenant(root, path, kind, *, static):
+    """Check a candidate for adoption without migrating or binding a previously unmarked database."""
+    # A live ledger may have a newer binding in its WAL. Only a verified, static
+    # copy is immutable and must never acquire SQLite side files at inspection.
+    try:
+        path = Path(path).resolve()
+        with closing(sqlite3.connect(f"{path.as_uri()}?immutable={int(static)}&mode=ro",
+                                     uri=True, timeout=1)) as db:
+            mcs_tenant.verify_database(root, db, kind)
+            # An operator may invoke the CLI from another checkout against a fixed destination.
+            if (path.name == kind + ".db" and path.parent.name == "data" and path.parent.parent != root
+                    and mcs_tenant.binding_required(path.parent.parent)):
+                mcs_tenant.verify_database(path.parent.parent, db, kind)
+    except (mcs_tenant.TenantError, sqlite3.Error, OSError, RuntimeError):
+        raise RestoreConsentError("restore_tenant_unverified") from None
+
+
 def _binding(path, fd, source_sha256, *, static=True) -> Binding:
     if not valid_hash(source_sha256):
         raise RestoreConsentError("restore_source_sha256_required")
@@ -458,6 +477,16 @@ def _binding(path, fd, source_sha256, *, static=True) -> Binding:
         raise RestoreConsentError("restore_metadata_mismatch")
     if report.get("backup_format") == 1 and report["attachment_payloads_included"] is not False:
         raise RestoreConsentError("restore_metadata_mismatch")
+    # The source may have been verified in isolation on a different installation.
+    # The grant, including a previously issued grant, belongs to this installation.
+    for kind, expected in (("ledger", db_identity), ("homecare", homecare_identity)):
+        if expected is None:
+            continue
+        filename = kind + ".db"
+        verify_restore_tenant(Path(mcs_util.HOME), path / filename, kind, static=static)
+        # sqlite3 opens the path by name. It must still identify the file we just checked.
+        if _identity(os.stat(filename, dir_fd=fd, follow_symlinks=False)) != expected:
+            raise RestoreConsentError("restore_member_identity_mismatch")
     _same_directory(path, fd)
     binding = {
         "purpose": PURPOSE, "destination": str(path),

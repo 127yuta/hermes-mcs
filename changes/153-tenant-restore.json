@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "復元前に、現在の台帳とバックアップが同じ薬局のものかを確かめる",
+  "summary": "事業所を固定した後は、別の登録で作った台帳や、固定前のバックアップでは台帳を置き換えません。通常の復元、更新の巻き戻し、独立復旧ツールで照合します。",
+  "upgrade": "固定後に作成した、この端末と同じ登録のバックアップを使ってください。独立復旧ツールを使っている場合は、本体の更新後にツールの版を確認してください。登録を確認できない場合は、復元の保留を解除せず管理担当者に相談してください。",
+  "details": [
+    "端末と台帳の両方に登録がない従来の環境では、これまでの条件で復元できます。",
+    "過去のバックアップも単体で検査できます。検査だけでは復元を承認しません。"
+  ],
+  "refs": [
+    "mcs/ops/mcs_restore.py",
+    "mcs/ops/update/update_restore.py",
+    "mcs/ops/update/update_homecare.py",
+    "deployment/recovery/mcs_recover.py",
+    "deployment/recovery/mcs_recovery_database.py"
+  ]
+}

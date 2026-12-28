@@ -92,6 +92,37 @@ def test_grouped_roundtrip_drill_restores_same_generation_homecare(world, monkey
     assert homecare["inventory"]["counts"]["patients"] == 0
 
 
+@pytest.mark.parametrize("same_tenant", [True, False])
+def test_isolated_group_restore_checks_both_tenants_at_adoption(world, monkeypatch, tmp_path, same_tenant):
+    from contextlib import closing
+    import mcs_tenant
+    import mcs_util
+    import tenant_database
+
+    root = tmp_path / "synthetic-terminal"
+    root.mkdir(mode=0o700)
+    mcs_tenant.enroll(root, {"mcs_login_id": "synthetic", "mcs_account_user_id": 123})
+    tenant = mcs_tenant.tenant_id(root)
+    other = "1" * 32 if tenant != "1" * 32 else "2" * 32
+    _, paired = _paired_homecare(world, monkeypatch)
+    snapshot, _, _, policy = world
+    with closing(sqlite3.connect(snapshot)) as db:
+        tenant_database.bind(db, "ledger", tenant)
+    with closing(sqlite3.connect(paired)) as db:
+        tenant_database.bind(db, "homecare", tenant if same_tenant else other)
+    receipt = _create(world)
+    monkeypatch.setattr(mcs_util, "HOME", str(root))
+    target = root / "data"
+    backup.restore(receipt["bundle"], receipt["sha256"], policy, lambda: KEY, destination=str(target))
+    assert (target / "homecare.db").is_file() and (target / mcs_restore.MARKER).is_file()
+    if same_tenant:
+        assert mcs_restore.plan(str(target), source_sha256=receipt["sha256"])["plan_sha256"]
+    else:
+        with pytest.raises(mcs_restore.RestoreConsentError, match="^restore_tenant_unverified$"):
+            mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
+    assert not mcs_restore.writers_resumed(str(target))
+
+
 def test_grouped_restore_places_homecare_beside_legacy_held_ledger(world, monkeypatch, tmp_path):
     _live, paired = _paired_homecare(world, monkeypatch)
     snapshot, _source, _attachment, policy = world

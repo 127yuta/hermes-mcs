@@ -52,7 +52,7 @@ import types
 import linecache
 
 # The entrypoint and each retained .prev select only their own complete generation.
-SUPPORT_FILES = {'mcs_recovery_gateway.py': 'c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148', 'mcs_recovery_core.py': '672b311548479b66464db7beffabd54b603c5078ef55dc66a7ee300d94a74214', 'mcs_recovery_services.py': '5aedc768cba1396703fb4cab5cc2098306c852e59852d594def238985f6279bb', 'mcs_recovery_database.py': 'a891eff94a7ceddcdbc0d1bcc0345276519c266b260172f98eb6ef8ec1d045c8'}
+SUPPORT_FILES = {'mcs_recovery_gateway.py': 'c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148', 'mcs_recovery_core.py': '672b311548479b66464db7beffabd54b603c5078ef55dc66a7ee300d94a74214', 'mcs_recovery_services.py': '5aedc768cba1396703fb4cab5cc2098306c852e59852d594def238985f6279bb', 'mcs_recovery_database.py': '14e1e1fce62a2b332ca130b6e28675842dffc68b8e2ccb93260995daa4865b4e'}
 
 
 class _PinnedSourceLoader(importlib.abc.SourceLoader):
@@ -482,18 +482,18 @@ def _file_identity(value):
             value.st_size, value.st_mtime_ns, value.st_ctime_ns)
 
 
-def _private_bytes(parent_fd, name, private=True):
+def _private_bytes(parent_fd, name, private=True, *, owner=None, limit=_PROVIDER_FILE_MAX_BYTES):
     """= provider_settings._read_file: stable bytes of a regular (0600 when private) file."""
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent_fd)
     try:
         before = os.fstat(fd)
-        if (not stat.S_ISREG(before.st_mode) or before.st_size > _PROVIDER_FILE_MAX_BYTES
-                or private and (before.st_uid != os.getuid()
+        if (not stat.S_ISREG(before.st_mode) or before.st_size > limit
+                or private and (before.st_uid != (os.getuid() if owner is None else owner)
                                 or stat.S_IMODE(before.st_mode) != 0o600 or before.st_nlink != 1)):
             raise ValueError("provider_file_invalid")
         raw = b""
-        while len(raw) <= _PROVIDER_FILE_MAX_BYTES:
-            chunk = os.read(fd, _PROVIDER_FILE_MAX_BYTES + 1 - len(raw))
+        while len(raw) <= limit:
+            chunk = os.read(fd, limit + 1 - len(raw))
             if not chunk:
                 break
             raw += chunk
@@ -501,7 +501,7 @@ def _private_bytes(parent_fd, name, private=True):
         named = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
     finally:
         os.close(fd)
-    if (len(raw) > _PROVIDER_FILE_MAX_BYTES or _file_identity(before) != _file_identity(after)
+    if (len(raw) > limit or _file_identity(before) != _file_identity(after)
             or _file_identity(after) != _file_identity(named)):
         raise ValueError("provider_file_changed")
     return raw, _file_identity(after)
@@ -783,7 +783,79 @@ def _verified_developers():
     return developers
 
 
-mcs_recovery_database.configure(_verified_developers)
+def _device_directory(root):
+    """= tenant_record.device_directory. Neither HOME nor MCS_ROOT identifies the OS account."""
+    if sys.platform == "darwin":
+        import pwd
+        try:
+            home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+        except KeyError:
+            raise ValueError("restore_tenant_unverified") from None
+        if root.absolute() == home / ".mcs":
+            return Path("/Users/Shared/.machisoi-tenant")
+    return None
+
+
+def _device_tenant(root, tenant_id):
+    """Recovery can verify the device reservation, never create or repair it."""
+    directory = _device_directory(root)
+    if directory is None:
+        return tenant_id
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        if tenant_id is None:
+            return None
+        raise
+    try:
+        info = os.fstat(fd)
+        if (tenant_id is None or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700):
+            raise ValueError("restore_tenant_unverified")
+        slot, _ = _private_bytes(fd, "installation", owner=os.geteuid(), limit=32)
+        if slot != tenant_id.encode("ascii") or _file_identity(info) != _file_identity(directory.lstat()):
+            raise ValueError("restore_tenant_unverified")
+        return tenant_id
+    finally:
+        os.close(fd)
+
+
+def _verified_tenant():
+    """Read the installation's private record without depending on a working checkout."""
+    mcs_recovery_core._check_recovery_root()
+    pin = mcs_recovery_core._RECOVERY_ROOT
+    root = Path(mcs_recovery_core.DATA).absolute().parent
+    directory = os.dup(pin.fd) if pin is not None else os.open(
+        root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        try:
+            os.stat(".machisoi-tenant.pending", dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError("restore_tenant_unverified")
+        name = ".machisoi-tenant.json"
+        try:
+            os.stat(name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            return _device_tenant(root, None)
+        raw, _ = _private_bytes(directory, name, owner=os.geteuid(), limit=4096)
+    finally:
+        os.close(directory)
+        mcs_recovery_core._check_recovery_root()
+    value = _strict_json(raw)
+    if (not isinstance(value, dict)
+            or value.keys() != {"schema_version", "tenant_id", "profession", "login_sha256", "account_id"}
+            or type(value["schema_version"]) is not int or value["schema_version"] != 1
+            or value["profession"] != "pharmacy"
+            or not isinstance(value["tenant_id"], str) or not re.fullmatch(r"[0-9a-f]{32}", value["tenant_id"])
+            or not isinstance(value["login_sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", value["login_sha256"])
+            or value["account_id"] is not None and (
+                type(value["account_id"]) is not int or not 0 < value["account_id"] < 2**63)):
+        raise ValueError("restore_tenant_unverified")
+    return _device_tenant(root, value["tenant_id"])
+
+
+mcs_recovery_database.configure(_verified_developers, _verified_tenant, _strict_json)
 
 
 def _rendered_wrapper(head, path):
