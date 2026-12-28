@@ -1,0 +1,496 @@
+"use strict";
+// 訪問・カンファレンス録音UI統合、録音管理画面（事業所タブ）、および再生速度・保存済み訂正読込の DOM 契約検証。
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const assert = require("node:assert/strict");
+const {document, sandbox, content, find, findAll, button, settle, runTimers, storageUses} = require("../runtime");
+const {collected} = require("../registry");
+
+const run = code => vm.runInContext(code, sandbox);
+
+function ensureAudioManagerLoaded() {
+  if (typeof sandbox.buildAudioManagerPanel === "function") return;
+  const file = path.join(__dirname, "../../../../mcs/views/local_chat/audio_manager.js");
+  vm.runInContext(fs.readFileSync(file, "utf8"), sandbox, {filename: file});
+}
+
+async function checkContextBannerAndBandIdentification() {
+  const hc = run("hc");
+  const priorMeta = hc.meta;
+  const savedKeys = ["api", "hcPost"];
+  const saved = Object.fromEntries(savedKeys.map(k => [k, sandbox[k]]));
+  try {
+    hc.meta = {
+      ...hc.meta,
+      visit_kinds: {regular: "定期訪問"},
+      meeting_kinds: {"core.discharge_conference": "退院前カンファレンス"},
+    };
+    const visitBanner = sandbox.audioContextBanner(
+      {context_kind: "visit", visit_id: 11, patient_id: 7, visit_date: "2026-12-28", start_time: "10:00", kind: "regular", same_day_index: 2},
+      {patient_id: 7, name: "合成 花子"}
+    );
+    const vText = content(visitBanner);
+    assert.match(vText, /訪問/);
+    assert.match(vText, /合成 花子（患者ID 7）/);
+    assert.match(vText, /2026年12月28日\(月\) 10:00/);
+    assert.match(vText, /同日2回目/);
+    assert.match(vText, /定期訪問/);
+
+    const meetingBanner = sandbox.audioContextBanner(
+      {context_kind: "meeting", meeting_id: 22, patient_id: 9, meeting_date: "2026-12-29", start_time: "14:00", end_time: "15:00", kind: "core.discharge_conference"},
+      {patient_id: 9, name: "合成 太郎"}
+    );
+    const mText = content(meetingBanner);
+    assert.match(mText, /カンファレンス/);
+    assert.match(mText, /合成 太郎（患者ID 9）/);
+    assert.match(mText, /2026年12月29日\(火\) 14:00〜15:00/);
+    assert.match(mText, /退院前カンファレンス/);
+
+    // audioBand shows unmistakable subject/context while recording and after ending
+    const band = run("audioBand()");
+    band.recording({
+      stop: () => {},
+      revoke: () => {},
+      contextLabel: "カンファレンス",
+      subjectSummary: "合成 太郎（患者ID 9） ・ 2026年12月29日(火) 14:00〜15:00 ・ 退院前カンファレンス",
+    });
+    const ctxEl = band.node.querySelector(".visit-audio-band-context");
+    assert.ok(ctxEl && !ctxEl.hidden);
+    assert.match(content(ctxEl), /カンファレンス/);
+    assert.match(content(ctxEl), /合成 太郎（患者ID 9）/);
+    assert.match(content(ctxEl), /退院前カンファレンス/);
+
+    band.ended("録音を止めました。");
+    assert.equal(ctxEl.hidden, false, "ended state retains whose recording finished");
+    assert.match(content(ctxEl), /合成 太郎（患者ID 9）/);
+    button(band.node, "閉じる").onclick();
+    assert.equal(band.node.hidden, true);
+  } finally {
+    hc.meta = priorMeta;
+    for (const k of savedKeys) sandbox[k] = saved[k];
+  }
+}
+
+async function checkMeetingVoiceIntegrationAndLegacyHide() {
+  const hc = run("hc");
+  const prior = {meta: hc.meta, staff: hc.staff, actor: hc.actor};
+  const savedApi = sandbox.api, savedPost = sandbox.hcPost;
+  const apiCalls = [];
+  let entry = null;
+  try {
+    hc.staff = [];
+    hc.actor = 1;
+    hc.meta = {
+      ...hc.meta,
+      meeting_kinds: {"core.care_team_meeting": "サービス担当者会議"},
+      meeting_reasons: {},
+      meeting_attendance: {},
+    };
+    const patient = {patient_id: 7, name: "合成 花子"};
+    const meeting = {
+      meeting_id: 55, patient_id: 7, version: 4, kind: "core.care_team_meeting",
+      meeting_date: "2026-12-28", start_time: "15:00", end_time: "16:00", staff_ids: [],
+    };
+    sandbox.api = async (route, query) => {
+      apiCalls.push({route, query: {...query}});
+      if (route === "hc/audio-status") {
+        return {
+          meeting_id: 55, patient_id: 7, meeting_version: 4, consent_id: 9,
+          recording_enabled: true, blocked: null, can_start: false, consent_agreed: true,
+          live: null, segments: [{audio_id: 88, state: "sealed", seconds: 90, has_gap: false}],
+          piece_max_samples: 16000, sample_rate: 16000, hold_pieces: 10,
+        };
+      }
+      if (route === "hc/transcript") {
+        return {
+          meeting_id: 55, patient_id: 7,
+          recordings: [{
+            audio_id: 88, version: 1, state: "ready", segment_count: 1,
+            created_at: 1766901600, samples: 16000 * 90, has_gap: false, playable: true, retryable: false,
+          }],
+        };
+      }
+      if (route === "hc/transcript-segments") {
+        return {items: [{n: 0, start_sample: 0, end_sample: 16000 * 5, text: "会議の合成発言です。"}], next: null};
+      }
+      return {items: []};
+    };
+    entry = sandbox.meetingEntry(patient, meeting, () => {});
+    document.body.append(entry);
+    await settle();
+
+    const voice = entry.querySelector(".meeting-voice");
+    assert.ok(voice, "meetingEntry mounts meetingVoice");
+    assert.ok(apiCalls.some(c => c.route === "hc/audio-status" && c.query.meeting === 55));
+    assert.ok(apiCalls.some(c => c.route === "hc/transcript" && c.query.meeting === 55));
+    assert.ok(apiCalls.some(c => c.route === "hc/transcript-segments" && c.query.meeting === 55 && c.query.audio === 88));
+    const txt = content(voice);
+    assert.match(txt, /カンファレンス/);
+    assert.match(txt, /合成 花子（患者ID 7）/);
+    assert.match(txt, /サービス担当者会議/);
+    assert.match(txt, /このカンファレンスの録音 01:30/);
+    assert.match(txt, /会議の合成発言です。/);
+    entry.remove();
+
+    // Legacy tests returning {items: []} keep meeting recorder and transcript cleanly hidden without throwing
+    sandbox.api = async () => ({items: []});
+    entry = sandbox.meetingEntry(patient, meeting, () => {});
+    document.body.append(entry);
+    await settle();
+    assert.equal(entry.querySelector(".meeting-audio").hidden, true);
+    assert.equal(entry.querySelector(".meeting-transcript").hidden, true);
+  } finally {
+    entry?.remove();
+    Object.assign(hc, prior);
+    sandbox.api = savedApi;
+    sandbox.hcPost = savedPost;
+  }
+}
+
+async function checkAudioManagerPanelAndLocalSummaryFlow() {
+  ensureAudioManagerLoaded();
+  const hc = run("hc");
+  const prior = {meta: hc.meta, actor: hc.actor, readOnly: hc.readOnly, enabled: hc.enabled, scope: hc.scope};
+  const savedTimers = {setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout};
+  const apiCalls = [];
+  const postCalls = [];
+  const navigated = [];
+  const storageBefore = storageUses.length;
+  let panel = null;
+  let summaryDone = false;
+  let pollCalls = 0;
+
+  try {
+    hc.actor = 1;
+    hc.readOnly = false;
+    hc.enabled = true;
+    hc.scope = "all";
+    hc.meta = {
+      ...hc.meta,
+      visit_kinds: {regular: "定期訪問"},
+      meeting_kinds: {"core.discharge_conference": "退院前カンファレンス"},
+    };
+
+    const listItems = [
+      {
+        audio_id: 101, context_kind: "visit", visit_id: 41, patient_id: 7, patient_name: "合成 花子",
+        date: "2026-12-28", start_time: "10:00", kind: "regular", kind_label: "定期訪問",
+        samples: 16000 * 125, state: "sealed", transcript_state: "ready", progress_stage: "ready",
+        has_gap: false, playable: true, review_state: "unreviewed", summary_status: "ready", version: 1,
+      },
+      {
+        audio_id: 102, context_kind: "meeting", meeting_id: 55, patient_id: 9, patient_name: "合成 太郎",
+        date: "2026-12-28", start_time: "14:00", end_time: "15:00", kind: "core.discharge_conference",
+        kind_label: "退院前カンファレンス", samples: 16000 * 300, state: "sealed", transcript_state: "offsite_excluded",
+        progress_stage: "offsite_excluded", has_gap: false, playable: false, review_state: "", summary_status: "none", version: null,
+      },
+    ];
+
+    const detail101 = () => ({
+      recording: listItems[0],
+      progress: {
+        stage: "ready",
+        retention_until: "2027-01-27",
+        has_gap: false,
+        retryable: false,
+      },
+      transcript: {
+        items: [
+          {n: 0, start_sample: 0, end_sample: 16000 * 5, text: "朝の薬は問題なく飲めています。", confirmed_text: "朝の薬は忘れずに飲めています。", is_corrected: true},
+          {n: 1, start_sample: 16000 * 60, end_sample: 16000 * 70, text: "めまいは少し減ってきました。"},
+        ],
+        next: null,
+      },
+      marks: [{mark_id: 1, sample_offset: 16000 * 60, segment_n: 1, label: "症状変化"}],
+      review: {state: "unreviewed", version: 0},
+      summary: {
+        status: summaryDone ? "ready" : "none",
+        purpose: "core.audio_summary",
+        target_id: 101,
+        run_id: null,
+        updated_at: summaryDone ? 1766905200 : null,
+        can_start: true,
+        unavailable_reason: "",
+        fields: summaryDone
+          ? [{field: "key_points", label: "会話の要点", text: "めまいは軽減傾向。", refs: [{turn: 1, start: 0, end: 13, quote: "めまいは少し減ってきました。"}]}]
+          : [{field: "key_points", label: "会話の要点", text: "朝の服薬は継続できている。", refs: [{turn: 1, start: 0, end: 13, quote: "めまいは少し減ってきました。"}]}],
+      },
+    });
+
+    const detail102 = {
+      recording: listItems[1],
+      progress: {stage: "offsite_excluded", has_gap: false, retryable: false},
+      transcript: {items: [], next: null},
+      marks: [],
+      review: {},
+      summary: {status: "unavailable", can_start: false, unavailable_reason: "外部バックアップ復元の対象外です。", fields: []},
+    };
+
+    const apiFn = async (route, query) => {
+      apiCalls.push({route, query: {...query}});
+      if (route === "hc/audio-recordings") {
+        let items = [...listItems];
+        if (query.context) items = items.filter(i => i.context_kind === query.context);
+        if (query.q) items = items.filter(i => i.patient_name.includes(query.q));
+        return {
+          items,
+          counts: {total: listItems.length, visit: 1, meeting: 1, active: 0, ready: 1, failed: 0, deleted: 0},
+          summary_purposes: {visit: "core.audio_summary", meeting: "core.audio_summary"},
+        };
+      }
+      if (route === "hc/audio-recording") {
+        if (query.audio === 101) return detail101();
+        if (query.audio === 102) return detail102;
+        throw new Error("not_found");
+      }
+      if (route === "hc/inference-run") {
+        pollCalls += 1;
+        if (pollCalls === 1) return {state: "running", completed: 1, total: 2};
+        summaryDone = true;
+        return {state: "done"};
+      }
+      throw new Error(`unexpected ${route}`);
+    };
+
+    const postFn = async (op, body) => {
+      postCalls.push({op, body: {...body}});
+      if (op === "inference.start") return {state: "running", run: "run-local-1"};
+      if (op === "audio.review.save") return {review: {state: body.state, version: (body.expected_version || 0) + 1}};
+      return {};
+    };
+
+    panel = sandbox.buildAudioManagerPanel({
+      apiFn,
+      postFn,
+      onNavigateTarget: rec => navigated.push(rec.audio_id),
+      pollIntervalMs: 10,
+    });
+    document.body.append(panel);
+    await panel.load();
+    await settle();
+
+    const text = content(panel);
+    assert.match(text, /全件 2件/);
+    assert.match(text, /訪問 1件/);
+    assert.match(text, /カンファレンス 1件/);
+    assert.match(text, /合成 花子（患者ID 7）/);
+    assert.match(text, /合成 太郎（患者ID 9）/);
+    assert.match(text, /処理進捗/);
+    assert.match(text, /朝の薬は忘れずに飲めています。/);
+    assert.match(text, /訂正済み/);
+    assert.match(text, /ローカルAIだけで要約を作成します/);
+
+    // Evidence quote jump focuses and highlights the exact segment
+    const evBtn = find(panel, node => node.tagName === "button" && /発言 #1/.test(node.textContent));
+    assert.ok(evBtn, "evidence jump button rendered");
+    await evBtn.onclick();
+    const hitRow = find(panel, node => node.tagName === "li" && node.dataset?.n === "1");
+    assert.ok(hitRow.classList.contains("is-evidence-hit"));
+    assert.equal(document.activeElement, hitRow);
+
+    // Local AI summary start + poll + completion reload
+    const startBtn = button(panel, "ローカルAIで要約を作成");
+    assert.ok(startBtn);
+    await startBtn.onclick();
+    await settle();
+    assert.equal(postCalls[0].op, "inference.start");
+    assert.equal(postCalls[0].body.purpose, "core.audio_summary");
+    assert.equal(postCalls[0].body.target, 101);
+    await runTimers();
+    await settle();
+    await runTimers();
+    await settle();
+    assert.match(content(panel), /めまいは軽減傾向。/);
+
+    // Review state save
+    await button(panel, "確認済み").onclick();
+    await settle();
+    assert.ok(postCalls.some(c => c.op === "audio.review.save" && c.body.state === "reviewed"));
+
+    // Navigate to original visit
+    button(panel, "元の訪問を開く").onclick();
+    assert.deepEqual(navigated, [101]);
+
+    // Switch to conference recording (offsite_excluded)
+    await panel.selectRecording(102);
+    await settle();
+    const confText = content(panel);
+    assert.match(confText, /退院前カンファレンス/);
+    assert.match(confText, /外部バックアップ復元の対象外/);
+    assert.match(confText, /元の会議を開く/);
+
+    // Filter by context = meeting
+    const ctxSelect = find(panel, node => node.tagName === "select" && node.getAttribute?.("aria-label") === "種別で絞り込み");
+    assert.ok(ctxSelect, "context filter select found");
+    ctxSelect.value = "meeting";
+    await ctxSelect.onchange();
+    await settle();
+    assert.equal(panel.querySelectorAll(".audio-manager-item").length, 1);
+
+    // Filter empty state
+    const prevCalls = apiCalls.length;
+    ctxSelect.value = "";
+    const emptyPanel = sandbox.buildAudioManagerPanel({
+      apiFn: async route => route === "hc/audio-recordings" ? {items: [], counts: {total: 0}} : {},
+      postFn,
+    });
+    document.body.append(emptyPanel);
+    await emptyPanel.load();
+    await settle();
+    assert.match(content(emptyPanel), /条件に合う録音データは見つかりませんでした/);
+    emptyPanel.dispose();
+    emptyPanel.remove();
+
+    // Error state with retry
+    const errPanel = sandbox.buildAudioManagerPanel({
+      apiFn: async () => {throw new Error("network");},
+      postFn,
+    });
+    document.body.append(errPanel);
+    await errPanel.load();
+    await settle();
+    assert.match(content(errPanel), /録音の一覧を読み込めませんでした/);
+    errPanel.dispose();
+    errPanel.remove();
+
+    assert.equal(storageUses.length, storageBefore, "audio manager uses zero browser storage");
+    assert.ok(apiCalls.length >= prevCalls);
+  } finally {
+    panel?.dispose();
+    panel?.remove();
+    Object.assign(hc, prior);
+    sandbox.setTimeout = savedTimers.setTimeout;
+    sandbox.clearTimeout = savedTimers.clearTimeout;
+  }
+}
+
+async function checkTranscriptPlaybackRateAndSavedCorrections() {
+  const savedKeys = ["AudioContext", "AbortController", "atob", "setInterval", "clearInterval", "api", "hcPost"];
+  const saved = Object.fromEntries(savedKeys.map(k => [k, sandbox[k]]));
+  const log = [];
+  const reads = [];
+  let box = null;
+
+  try {
+    const sources = [];
+    const ctxRef = {current: null};
+    class AudioContext {
+      constructor() {this.currentTime = 0; this.destination = {}; ctxRef.current = this;}
+      async resume() {}
+      async close() {this.closed = true;}
+      createBuffer(_ch, len, rate) {
+        const data = new Float32Array(len);
+        return {duration: len / rate, getChannelData: () => data};
+      }
+      createBufferSource() {
+        const src = {
+          playbackRate: {value: 1},
+          connect() {},
+          start: at => log.push(`start ${at.toFixed(2)}@${src.playbackRate.value}`),
+          stop: () => log.push("stop"),
+          onended: null,
+        };
+        sources.push(src);
+        return src;
+      }
+    }
+    class AbortController {
+      constructor() {this.signal = {aborted: false};}
+      abort() {this.signal.aborted = true;}
+    }
+    const pcm = n => Buffer.from(new Int16Array(n).buffer).toString("base64");
+    Object.assign(sandbox, {
+      AudioContext,
+      AbortController,
+      atob: t => Buffer.from(t, "base64").toString("binary"),
+      setInterval: () => 1,
+      clearInterval: () => {},
+    });
+
+    sandbox.api = async (route, query) => {
+      reads.push({route, query: {...query}});
+      if (route === "hc/transcript") {
+        return {
+          visit_id: 41, patient_id: 7,
+          recordings: [{
+            audio_id: 5, version: 2, state: "ready", segment_count: 1,
+            created_at: 1766538000, samples: 16000 * 20, has_gap: false, playable: true, retryable: false,
+          }],
+        };
+      }
+      if (route === "hc/transcript-segments") {
+        return {items: [{n: 0, start_sample: 0, end_sample: 16000 * 20, text: "元の認識テキストです"}], next: null};
+      }
+      if (route === "hc/transcript-marks") return {marks: []};
+      if (route === "hc/transcript-speakers") return {diarization_visible: false, segments: []};
+      if (route === "hc/transcript-segment-confirmed") {
+        return {
+          segment_n: 0,
+          raw_text: "元の認識テキストです",
+          confirmed_text: "訂正後の確認文です",
+          active_corrections: [{correction_id: 77, char_start: 0, char_end: 10, corrected_text: "訂正後の確認文です"}],
+          inaudible_spans: [],
+          needs_check_spans: [],
+          correction_version: 3,
+          latest_correction_version: 3,
+          is_corrected: true,
+        };
+      }
+      if (route === "hc/audio-clip") {
+        return query.offset === 0
+          ? {sample_rate: 16000, pcm: pcm(160000), next_offset: 160000}
+          : {sample_rate: 16000, pcm: pcm(160000), next_offset: null};
+      }
+      return {};
+    };
+
+    const handle = sandbox.visitTranscript(
+      {visit_id: 41, patient_id: 7, visit_date: "2026-12-28", start_time: "10:00", kind: "visit", status: "planned"},
+      {patient_id: 7, name: "合成 花子"}
+    );
+    box = handle.box;
+    document.body.append(box);
+    await settle();
+
+    // Test playbackRate = 1.5x schedules 2nd 10s clip at 10 / 1.5 = 6.67s (no gap!)
+    run("transcriptPlayer.setRate(1.5)");
+    const play = button(box, "00:00 から聞く");
+    play.onclick();
+    await settle();
+    await runTimers();
+    await settle();
+    assert.deepEqual(log.slice(0, 2), ["start 0.00@1.5", "start 6.67@1.5"]);
+
+    // Mid-playback rate change from 1.5x to 0.75x at t=2s:
+    // consumed buffer = 2 * 1.5 = 3s, remaining = 7s, new endTime = 2 + 7 / 0.75 = 11.33s!
+    // Pending 2nd clip is stopped & rescheduled at 11.33s (no overlap!)
+    ctxRef.current.currentTime = 2;
+    run("transcriptPlayer.setRate(0.75)");
+    assert.equal(log[2], "stop");
+    assert.equal(log[3], "start 11.33@0.75");
+    run("transcriptPlayer.stop()");
+    run("transcriptPlayer.setRate(1)");
+
+    // Open triage tools -> must load hc/transcript-segment-confirmed and show saved confirmed text!
+    const tools = box.querySelector(".transcript-review-tools");
+    assert.ok(tools);
+    tools.open = true;
+    await tools.ontoggle();
+    await settle();
+    assert.ok(reads.some(r => r.route === "hc/transcript-segment-confirmed" && r.query.segment === 0));
+    assert.match(content(tools), /訂正後の確認文です/);
+  } finally {
+    run("transcriptPlayer.stop()");
+    run("transcriptPlayer.setRate(1)");
+    box?.remove();
+    for (const k of savedKeys) sandbox[k] = saved[k];
+  }
+}
+
+module.exports = [
+  collected("audioContextBanner and audioBand display unmistakable patient, date and context", checkContextBannerAndBandIdentification),
+  collected("meetingEntry mounts meetingVoice with recording and transcript and hides cleanly on legacy responses", checkMeetingVoiceIntegrationAndLegacyHide),
+  collected("buildAudioManagerPanel renders visit/conference list, filters, progress, transcript, local summary and evidence jump", checkAudioManagerPanelAndLocalSummaryFlow),
+  collected("visitTranscript schedules clips by playbackRate and loads saved confirmed corrections", checkTranscriptPlaybackRateAndSavedCorrections),
+];

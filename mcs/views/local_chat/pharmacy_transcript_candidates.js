@@ -298,10 +298,31 @@ function transcriptCandidatesPanel(patient, visit, audioInfo, options = {}) {
           return;
         }
         if (decision === "adopt") {
-          itemStatus.textContent = "採用を記録しました。対応画面で内容を確認して登録してください。";
-          cardNode.remove();
           if (typeof onNavigate === "function") {
+            statusLine.textContent = "採用を記録しました。対応画面へ移動しました。";
+            cardNode.remove();
             onNavigate(item, record);
+          } else {
+            const handoffActions = el("div", null, "card-actions");
+            if (typeof onOpenOriginal === "function") {
+              handoffActions.append(el("button", "元の発言を開く", "button", {
+                type: "button",
+                onclick: () => openOriginalBtn.onclick(),
+              }));
+            }
+            const handoff = card(
+              `採用済み: ${kindMeta.label}（発言 #${item.segment_n}）`,
+              [
+                el("div", null, "chips", chip("採用済み", "done"), chip(`発言 #${item.segment_n} ・ ${shownStart}〜${shownEnd}文字`, "muted")),
+                el("p", quoteEl.textContent, "hc-memo-old"),
+                el("p", "採用を記録しました。対応する訪問記録・申し送り・タスク欄へ転記して確定してください。", "hc-quiet"),
+                ...(handoffActions.childElementCount ? [handoffActions] : []),
+              ],
+              {tone: "done"}
+            );
+            handoff.dataset.candidateHandoff = digest;
+            cardNode.replaceWith(handoff);
+            statusLine.textContent = "採用を記録しました。下の引継ぎカードから内容を確認し、対応する欄へ転記してください。";
           }
         }
       } catch (error) {
