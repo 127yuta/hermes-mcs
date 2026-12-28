@@ -814,7 +814,7 @@ def _read_prescriptions(db, params, ctx):
         if not isinstance(used, str):
             raise ValueError("bad_request")
         ids = {_id(token) for token in used.split(",")} if used else set()
-        result["previous"] = sources.previous_for_patient(db, patient_id, used=ids)
+        result.update(sources.previous_choices(db, patient_id, used=ids))
     return result
 
 

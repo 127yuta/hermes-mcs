@@ -109,6 +109,7 @@ class MissingTargetPrep(TestCase):
         key = self.issue(2, _injection(), "合成別院")["prescription_id"]
         self.remove(key, 1)  # 対象外の行が欠けても、元の2・3行目は使える。
         page = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "offset": "0", "previous": "1"})
+        self.assertEqual(page.get("previous_omitted"), "other")
         self.assertEqual([row["prescription_id"] for row in page["previous"]], [key])
         choice, = page["previous"]
         self.assertEqual((choice["version"], choice["rp_count"], choice["drug_count"]), (1, 1, 2))
@@ -119,6 +120,39 @@ class MissingTargetPrep(TestCase):
         self.assertEqual((shown["components"][0]["line_no"], shown["diluent"]["line_no"]), (2, 1))
         with self.assertRaises(Conflict):
             self.preview(current, version=2)
+
+    def test_latest_is_not_replaced_by_another_institution_beyond_the_first_page(self):
+        def read(**params):
+            return pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1", **params})
+
+        older = self.issue(1, _oral(pack=1), "合成別院")["prescription_id"]
+        self.assertNotIn("previous_omitted", read())
+        latest = self.issue(2, _injection())["prescription_id"]
+        for day in range(3, 23):
+            voided = self.issue(day, _oral())["prescription_id"]
+            rx.void(self.db, voided, "entry_error", "", expected_version=1, actor=self.actor)
+        self.remove(latest, 2)
+        page = read(offset="0")
+        self.assertTrue(page["more"])
+        self.assertTrue(all(row["voided_at"] for row in page["items"]))
+        self.assertEqual(page.get("previous_omitted"), "latest")
+        self.assertEqual([row["prescription_id"] for row in page["previous"]], [older])
+        self.assertEqual(read(used=str(older))["previous"], [])
+        self.assertEqual(read(used=str(older))["previous_omitted"], "latest")
+        self.assertNotIn("previous_omitted", read(used=str(latest)))
+        rx.void(self.db, latest, "entry_error", "", expected_version=1, actor=self.actor)
+        self.assertNotIn("previous_omitted", read())
+        self.assertEqual(read()["previous"][0]["prescription_id"], older)
+
+    def test_previous_tracks_missing_prep_members_before_filtering_and_after_source_selection(self):
+        valid = self.issue(1, _oral(), "合成別院")["prescription_id"]
+        latest = self.issue(1, _oral(crush=True))["prescription_id"]
+        self.remove(latest, 3)
+        page = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"})
+        self.assertEqual(page.get("previous_omitted"), "latest")
+        self.assertEqual([item["prescription_id"] for item in page["previous"]], [valid])
+        self.assertNotIn("missing_member", page["previous"][0])
+        self.assertNotIn("previous_omitted", pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid}))
 
     def check_changes(self, unreadable, expected):
         result = pharmacy_api.read(self.db, "prep-changes", {"patient_id": self.pid})

@@ -187,6 +187,11 @@ def _usable_previous(db, items):
 
 
 def previous_for_patient(db, patient_id, *, used=()):
+    """Only copyable records can authorize an explicit source at registration."""
+    return previous_choices(db, patient_id, used=used)["previous"]
+
+
+def previous_choices(db, patient_id, *, used=()):
     """Latest usable draft source per institution/department, even beyond the first history page.
 
     Follow merged sources in the same way as key_of. Unlinked history keeps the recorded spelling.
@@ -211,7 +216,12 @@ def previous_for_patient(db, patient_id, *, used=()):
         excluded = {key(row) for row in rows}
     items = [dict(row) for row in db.execute(f"""
         SELECT patient_id, prescription_id, version, instruction_version, issued_on, dispensed_on,
-               institution, department, prescription_kind, effective_source_id, merged_institution, merged_department
+               institution, department, prescription_kind, effective_source_id, merged_institution, merged_department,
+               EXISTS (
+                 SELECT 1 FROM pharmacy_prescription_prep_members m WHERE m.prescription_id=latest.prescription_id
+                   AND NOT EXISTS (SELECT 1 FROM pharmacy_prescription_lines l
+                       WHERE l.prescription_id=latest.prescription_id AND l.position=m.position)
+               ) AS missing_member
         FROM (
           SELECT p.*, coalesce(s.merged_into, p.source_id) AS effective_source_id,
                  target.name AS merged_institution, target.department AS merged_department,
@@ -225,20 +235,21 @@ def previous_for_patient(db, patient_id, *, used=()):
           LEFT JOIN pharmacy_rx_sources target ON target.source_id=s.merged_into AND target.merged_into IS NULL
           WHERE p.patient_id=? AND {EFFECTIVE}
         ) latest WHERE rank=1
-        -- Check the selected edition, never fall back to an older course when a target went missing.
-        AND NOT EXISTS (
-          SELECT 1 FROM pharmacy_prescription_prep_members m WHERE m.prescription_id=latest.prescription_id
-            AND NOT EXISTS (SELECT 1 FROM pharmacy_prescription_lines l
-                WHERE l.prescription_id=latest.prescription_id AND l.position=m.position))
         ORDER BY issued_on DESC, prescription_id DESC""", (patient_id,))
              if not excluded or key(row) not in excluded]
-    items = _usable_previous(db, items)
-    counts = course_counts(db, [item["prescription_id"] for item in items])
-    for item in items:
+    # Keep the ordering before either filter. A sole surviving source is not necessarily
+    # the latest prescription, nor was it necessarily the only source to choose from.
+    choices = _usable_previous(db, [item for item in items if not item.pop("missing_member")])
+    counts = course_counts(db, [item["prescription_id"] for item in choices])
+    for item in choices:
         rp_count, drug_count = counts.get(item["prescription_id"], (0, 0))
         item["rp_count"] = rp_count
         item["drug_count"] = drug_count
-    return items
+    result = {"previous": choices}
+    if len(choices) < len(items):
+        latest_available = choices and choices[0]["prescription_id"] == items[0]["prescription_id"]
+        result["previous_omitted"] = "other" if latest_available else "latest"
+    return result
 
 
 def institution_names(db, patient_id):
