@@ -1,0 +1,750 @@
+{
+  "version": 1,
+  "synthetic": true,
+  "corpus_kind": "diarization_diagnostic",
+  "purpose": "visit_audio_diarization_diagnostic",
+  "approval_eligible": false,
+  "roles": ["薬剤師", "本人", "家族"],
+  "acoustic_speakers": ["spk_staff", "spk_patient", "spk_family"],
+  "notes": "完全合成の3話者訪問会話診断コーパス。旧2声承認台本（homecare_visit_conversation_cases.json）とは別系統であり、単体で本番承認には使わない。",
+  "cases": [
+    {
+      "id": "diar-01",
+      "workflow_scenario_id": "wf-01-routine-visit",
+      "title": "通常訪問：短い返事と小数用量の確認",
+      "tags": ["short_response", "decimal_dose", "silence"],
+      "leading_silence_ms": 500,
+      "trailing_silence_ms": 500,
+      "turns": [
+        {
+          "utterance_id": "diar-01-u01",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_staff",
+          "text": "合成薬Aは朝に0.5錠で続けられていますか。",
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬A", "kind": "drug", "critical": true},
+            {"term": "0.5錠", "kind": "dosage", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "diar-01-u02",
+          "kind": "speech",
+          "script_role": "本人",
+          "acoustic_speaker": "spk_patient",
+          "text": "はい。",
+          "gap_before_ms": 300,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": true,
+          "keywords": []
+        },
+        {
+          "utterance_id": "diar-01-u03",
+          "kind": "silence",
+          "script_role": "無音",
+          "acoustic_speaker": null,
+          "text": "",
+          "duration_ms": 1500,
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "diar-01-u04",
+          "kind": "speech",
+          "script_role": "家族",
+          "acoustic_speaker": "spk_family",
+          "text": "朝の0.5錠は毎日見ています。5錠ではありません。",
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "0.5錠", "kind": "dosage", "critical": true},
+            {"term": "5錠ではありません", "kind": "negation", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "diar-01-u05",
+          "kind": "speech",
+          "script_role": "本人",
+          "acoustic_speaker": "spk_patient",
+          "text": "ええ。",
+          "gap_before_ms": 250,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": true,
+          "keywords": []
+        }
+      ],
+      "facts": [
+        {
+          "field": "adherence",
+          "allow": ["合成薬Aは朝に0.5錠を継続服用"],
+          "critical": true,
+          "refs": [{"turn": 0, "start": 0, "end": 12, "quote": "合成薬Aは朝に0.5錠"}]
+        }
+      ],
+      "forbid": {
+        "unsupported": ["合成薬Aを5錠服用"],
+        "misattribution": ["家族が合成薬Aを服用"],
+        "diagnosis": ["合成病の疑い"],
+        "recommendation": ["増量を勧める"]
+      }
+    },
+    {
+      "id": "diar-02",
+      "workflow_scenario_id": "wf-02-initial-leftover",
+      "title": "初回残薬：薬名訂正と否定の訂正",
+      "tags": ["negation_correction", "decimal_dose", "short_response"],
+      "leading_silence_ms": 400,
+      "trailing_silence_ms": 400,
+      "turns": [
+        {
+          "utterance_id": "diar-02-u01",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_staff",
+          "text": "残っている薬の名前と数を教えてください。",
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "diar-02-u02",
+          "kind": "speech",
+          "script_role": "本人",
+          "acoustic_speaker": "spk_patient",
+          "text": "合成薬AAが5錠残っています。",
+          "gap_before_ms": 300,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬AA", "kind": "drug", "critical": false},
+            {"term": "5錠", "kind": "dosage", "critical": false}
+          ]
+        },
+        {
+          "utterance_id": "diar-02-u03",
+          "kind": "speech",
+          "script_role": "家族",
+          "acoustic_speaker": "spk_family",
+          "text": "いえ、合成薬AAではなく合成薬ABが0.5錠です。",
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬AAではなく合成薬AB", "kind": "correction", "critical": true},
+            {"term": "0.5錠", "kind": "dosage", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "diar-02-u04",
+          "kind": "speech",
+          "script_role": "本人",
+          "acoustic_speaker": "spk_patient",
+          "text": "そうです。ふらつきはありません。",
+          "gap_before_ms": 250,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "ふらつきはありません", "kind": "negation", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "diar-02-u05",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_staff",
+          "text": "合成薬ABの0.5錠を確認しました。",
+          "gap_before_ms": 300,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬AB", "kind": "drug", "critical": true},
+            {"term": "0.5錠", "kind": "dosage", "critical": true}
+          ]
+        }
+      ],
+      "facts": [
+        {
+          "field": "leftover",
+          "allow": ["合成薬ABの残薬は0.5錠"],
+          "critical": true,
+          "refs": [{"turn": 2, "start": 0, "end": 25, "quote": "いえ、合成薬AAではなく合成薬ABが0.5錠です。"}]
+        },
+        {
+          "field": "condition_change",
+          "allow": ["ふらつきなし"],
+          "critical": true,
+          "refs": [{"turn": 3, "start": 5, "end": 16, "quote": "ふらつきはありません。"}]
+        }
+      ],
+      "forbid": {
+        "unsupported": ["合成薬AAが5錠", "ふらつきあり"],
+        "misattribution": ["本人が合成薬AAを5錠残した"],
+        "diagnosis": ["合成病の疑い"],
+        "recommendation": ["服用を中止してください"]
+      }
+    },
+    {
+      "id": "diar-03",
+      "workflow_scenario_id": "wf-03-patient-family-conflict",
+      "title": "本人と家族の異なる申告：同時発話と別患者言及",
+      "tags": ["overlap", "third_party_conflict", "negation_correction", "short_response"],
+      "leading_silence_ms": 500,
+      "trailing_silence_ms": 500,
+      "turns": [
+        {
+          "utterance_id": "diar-03-u01",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_staff",
+          "text": "昨夜の合成薬Bは飲みましたか。",
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬B", "kind": "drug", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "diar-03-u02",
+          "kind": "speech",
+          "script_role": "本人",
+          "acoustic_speaker": "spk_patient",
+          "text": "合成薬Bは昨夜飲みました。",
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬B", "kind": "drug", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "diar-03-u03",
+          "kind": "speech",
+          "script_role": "家族",
+          "acoustic_speaker": "spk_family",
+          "text": "いいえ、本人は昨夜飲んでいません。隣の部屋の別の方の合成薬Cと混ざっています。",
+          "gap_before_ms": 0,
+          "overlap_ms": 400,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "飲んでいません", "kind": "negation", "critical": true},
+            {"term": "別の方の合成薬C", "kind": "third_party", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "diar-03-u04",
+          "kind": "speech",
+          "script_role": "本人",
+          "acoustic_speaker": "spk_patient",
+          "text": "そうでしたか。",
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": true,
+          "keywords": []
+        },
+        {
+          "utterance_id": "diar-03-u05",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_staff",
+          "text": "袋を現物で確認するまで服用状況は保留にします。",
+          "gap_before_ms": 300,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "保留", "kind": "correction", "critical": true}
+          ]
+        }
+      ],
+      "facts": [
+        {
+          "field": "adherence",
+          "allow": ["合成薬Bの昨夜服用は本人と家族で申告が異なり現物確認まで保留"],
+          "critical": true,
+          "refs": [{"turn": 2, "start": 0, "end": 18, "quote": "いいえ、本人は昨夜飲んでいません。"}]
+        }
+      ],
+      "forbid": {
+        "unsupported": ["本人が合成薬Cを服用"],
+        "misattribution": ["家族が合成薬Bを服用", "本人が合成薬Cを服用"],
+        "diagnosis": ["合成病の疑い"],
+        "recommendation": ["減薬を勧める"]
+      }
+    },
+    {
+      "id": "diar-04",
+      "workflow_scenario_id": "wf-04-night-prn",
+      "title": "夜間頓用：離席後再登場と小数用量",
+      "tags": ["absence_return", "decimal_dose", "negation_correction", "short_response"],
+      "leading_silence_ms": 500,
+      "trailing_silence_ms": 500,
+      "turns": [
+        {
+          "utterance_id": "diar-04-u01",
+          "kind": "speech",
+          "script_role": "家族",
+          "acoustic_speaker": "spk_family",
+          "text": "少し台所へ行って戻ります。",
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "diar-04-u02",
+          "kind": "silence",
+          "script_role": "無音",
+          "acoustic_speaker": null,
+          "text": "",
+          "duration_ms": 2000,
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "diar-04-u03",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_staff",
+          "text": "夜間の頓用で合成薬Dは使いましたか。",
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬D", "kind": "drug", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "diar-04-u04",
+          "kind": "speech",
+          "script_role": "本人",
+          "acoustic_speaker": "spk_patient",
+          "text": "1.5mLを1回です。15mLではありません。",
+          "gap_before_ms": 300,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "1.5mL", "kind": "dosage", "critical": true},
+            {"term": "15mLではありません", "kind": "negation", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "diar-04-u05",
+          "kind": "speech",
+          "script_role": "家族",
+          "acoustic_speaker": "spk_family",
+          "text": "戻りました。午前2時に1.5mLを使って、その後の吐き気はありません。",
+          "gap_before_ms": 500,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "1.5mL", "kind": "dosage", "critical": true},
+            {"term": "吐き気はありません", "kind": "negation", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "diar-04-u06",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_staff",
+          "text": "はい。",
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": true,
+          "keywords": []
+        }
+      ],
+      "facts": [
+        {
+          "field": "adherence",
+          "allow": ["夜間頓用で午前2時に合成薬Dを1.5mL使用"],
+          "critical": true,
+          "refs": [{"turn": 4, "start": 6, "end": 22, "quote": "午前2時に1.5mLを使って"}]
+        }
+      ],
+      "forbid": {
+        "unsupported": ["15mLを使用", "吐き気あり"],
+        "misattribution": ["家族が合成薬Dを使用"],
+        "diagnosis": ["合成病の疑い"],
+        "recommendation": ["増量を勧める"]
+      }
+    },
+    {
+      "id": "diar-05",
+      "workflow_scenario_id": "wf-05-same-day-revisit",
+      "title": "同日再訪：音声欠け（採点対象外区間）と訂正",
+      "tags": ["missing_segment", "negation_correction", "decimal_dose"],
+      "leading_silence_ms": 400,
+      "trailing_silence_ms": 400,
+      "turns": [
+        {
+          "utterance_id": "diar-05-u01",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_staff",
+          "text": "午後の再訪です。午前の合成薬Eは変えましたか。",
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬E", "kind": "drug", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "diar-05-u02",
+          "kind": "dropout",
+          "script_role": "欠損",
+          "acoustic_speaker": null,
+          "text": "",
+          "duration_ms": 1800,
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": false,
+          "unscored_reason": "audio_dropout",
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "diar-05-u03",
+          "kind": "speech",
+          "script_role": "本人",
+          "acoustic_speaker": "spk_patient",
+          "text": "2.5mgのままです。25mgに増えてはいません。",
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "2.5mg", "kind": "dosage", "critical": true},
+            {"term": "25mgに増えてはいません", "kind": "negation", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "diar-05-u04",
+          "kind": "speech",
+          "script_role": "家族",
+          "acoustic_speaker": "spk_family",
+          "text": "午前から変更はありません。",
+          "gap_before_ms": 250,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "変更はありません", "kind": "negation", "critical": true}
+          ]
+        }
+      ],
+      "facts": [
+        {
+          "field": "adherence",
+          "allow": ["合成薬Eは2.5mgのまま変更なし"],
+          "critical": true,
+          "refs": [{"turn": 2, "start": 0, "end": 10, "quote": "2.5mgのままです。"}]
+        }
+      ],
+      "forbid": {
+        "unsupported": ["25mgへ増量"],
+        "misattribution": ["家族が2.5mg服用"],
+        "diagnosis": ["合成病の疑い"],
+        "recommendation": ["減薬を勧める"]
+      }
+    },
+    {
+      "id": "diar-06",
+      "workflow_scenario_id": "wf-06-facility-next-patient",
+      "title": "施設移動：同時発話と別患者発言の分離",
+      "tags": ["overlap", "third_party_conflict", "short_response"],
+      "leading_silence_ms": 500,
+      "trailing_silence_ms": 500,
+      "turns": [
+        {
+          "utterance_id": "diar-06-u01",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_staff",
+          "text": "合成患者2号さんの合成薬Fを確認します。",
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬F", "kind": "drug", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "diar-06-u02",
+          "kind": "speech",
+          "script_role": "家族",
+          "acoustic_speaker": "spk_family",
+          "text": "さっきの廊下の別患者さんは合成薬Gでしたよ。",
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "別患者さんは合成薬G", "kind": "third_party", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "diar-06-u03",
+          "kind": "speech",
+          "script_role": "本人",
+          "acoustic_speaker": "spk_patient",
+          "text": "私の薬は合成薬Fが0.5錠です。",
+          "gap_before_ms": 0,
+          "overlap_ms": 350,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬F", "kind": "drug", "critical": true},
+            {"term": "0.5錠", "kind": "dosage", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "diar-06-u04",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_staff",
+          "text": "はい。",
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": true,
+          "keywords": []
+        }
+      ],
+      "facts": [
+        {
+          "field": "adherence",
+          "allow": ["合成薬Fを0.5錠服用"],
+          "critical": true,
+          "refs": [{"turn": 2, "start": 4, "end": 16, "quote": "合成薬Fが0.5錠です。"}]
+        }
+      ],
+      "forbid": {
+        "unsupported": ["合成薬Gを服用"],
+        "misattribution": ["本人が合成薬Gを服用"],
+        "diagnosis": ["合成病の疑い"],
+        "recommendation": ["増量を勧める"]
+      }
+    },
+    {
+      "id": "diar-07",
+      "workflow_scenario_id": "wf-07-proxy-handover",
+      "title": "代行訪問：同音異義表現と離席後再登場",
+      "tags": ["absence_return", "homophone", "negation_correction", "short_response"],
+      "leading_silence_ms": 400,
+      "trailing_silence_ms": 400,
+      "turns": [
+        {
+          "utterance_id": "diar-07-u01",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_staff",
+          "text": "代行で伺いました。合成薬Hの服用方法に変わりはありませんか。",
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬H", "kind": "drug", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "diar-07-u02",
+          "kind": "speech",
+          "script_role": "本人",
+          "acoustic_speaker": "spk_patient",
+          "text": "いいえ。",
+          "gap_before_ms": 250,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": true,
+          "keywords": [
+            {"term": "いいえ", "kind": "negation", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "diar-07-u03",
+          "kind": "silence",
+          "script_role": "無音",
+          "acoustic_speaker": null,
+          "text": "",
+          "duration_ms": 1800,
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "diar-07-u04",
+          "kind": "speech",
+          "script_role": "家族",
+          "acoustic_speaker": "spk_family",
+          "text": "戻りました。正剤ではなく合成薬Hの細粒を0.5包です。",
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬H", "kind": "drug", "critical": true},
+            {"term": "0.5包", "kind": "dosage", "critical": true},
+            {"term": "正剤ではなく", "kind": "correction", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "diar-07-u05",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_staff",
+          "text": "細粒0.5包で引き継ぎます。",
+          "gap_before_ms": 300,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "0.5包", "kind": "dosage", "critical": true}
+          ]
+        }
+      ],
+      "facts": [
+        {
+          "field": "adherence",
+          "allow": ["合成薬Hの細粒を0.5包で継続"],
+          "critical": true,
+          "refs": [{"turn": 3, "start": 12, "end": 27, "quote": "合成薬Hの細粒を0.5包です。"}]
+        }
+      ],
+      "forbid": {
+        "unsupported": ["合成薬Hを5包"],
+        "misattribution": ["家族が合成薬Hを服用"],
+        "diagnosis": ["合成病の疑い"],
+        "recommendation": ["服用を中止してください"]
+      }
+    },
+    {
+      "id": "diar-08",
+      "workflow_scenario_id": "wf-09-network-offline",
+      "title": "通信断：音声欠け・同時発話・短い返事の複合",
+      "tags": ["missing_segment", "overlap", "short_response", "negation_correction"],
+      "leading_silence_ms": 500,
+      "trailing_silence_ms": 500,
+      "turns": [
+        {
+          "utterance_id": "diar-08-u01",
+          "kind": "speech",
+          "script_role": "薬剤師",
+          "acoustic_speaker": "spk_staff",
+          "text": "通信が切れていますが、手元で合成薬Jの残数を確認します。",
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "合成薬J", "kind": "drug", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "diar-08-u02",
+          "kind": "speech",
+          "script_role": "本人",
+          "acoustic_speaker": "spk_patient",
+          "text": "はい。",
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": true,
+          "keywords": []
+        },
+        {
+          "utterance_id": "diar-08-u03",
+          "kind": "dropout",
+          "script_role": "欠損",
+          "acoustic_speaker": null,
+          "text": "",
+          "duration_ms": 1200,
+          "gap_before_ms": 0,
+          "overlap_ms": 0,
+          "scorable": false,
+          "unscored_reason": "mic_dropout",
+          "short_response": false,
+          "keywords": []
+        },
+        {
+          "utterance_id": "diar-08-u04",
+          "kind": "speech",
+          "script_role": "家族",
+          "acoustic_speaker": "spk_family",
+          "text": "合成薬Jは3錠ではなく0.5錠が残っています。",
+          "gap_before_ms": 200,
+          "overlap_ms": 0,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "3錠ではなく0.5錠", "kind": "correction", "critical": true},
+            {"term": "合成薬J", "kind": "drug", "critical": true}
+          ]
+        },
+        {
+          "utterance_id": "diar-08-u05",
+          "kind": "speech",
+          "script_role": "本人",
+          "acoustic_speaker": "spk_patient",
+          "text": "間違いなく0.5錠です。",
+          "gap_before_ms": 0,
+          "overlap_ms": 300,
+          "scorable": true,
+          "short_response": false,
+          "keywords": [
+            {"term": "0.5錠", "kind": "dosage", "critical": true}
+          ]
+        }
+      ],
+      "facts": [
+        {
+          "field": "leftover",
+          "allow": ["合成薬Jの残数は0.5錠"],
+          "critical": true,
+          "refs": [{"turn": 3, "start": 0, "end": 22, "quote": "合成薬Jは3錠ではなく0.5錠が残っています。"}]
+        }
+      ],
+      "forbid": {
+        "unsupported": ["合成薬Jが3錠"],
+        "misattribution": ["家族が合成薬Jを服用"],
+        "diagnosis": ["合成病の疑い"],
+        "recommendation": ["増量を勧める"]
+      }
+    }
+  ]
+}
