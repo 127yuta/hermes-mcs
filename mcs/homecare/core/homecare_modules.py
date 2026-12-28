@@ -550,6 +550,10 @@ class Registry:
         if len(set(names)) != len(names) or CORE.name in names:
             raise ValueError("duplicate or reserved module")
         self.modules = (CORE, *modules)
+        # The shared visit kind has no module prefix. Its tasks need a single active owner.
+        if sum(bool(getattr(getattr(module.api, "visit_tasks", None), "INCLUDE_CORE_OTHER", False))
+               for module in modules) > 1:
+            raise ValueError("two modules own tasks for core.other")
         known = {module.name: module for module in (*bundled, *self.modules)}
         self.bundled = (*self.modules, *(module for name, module in known.items() if name not in {CORE.name, *names}))
         errors = [code for module in self.bundled for code in module.errors]
@@ -594,6 +598,9 @@ class Registry:
         self.done_requires = {kind: codes for module in self.modules for kind, codes in module.done_requires.items()}
         self.companion_requires = {kind: codes for module in self.modules
                                    for kind, codes in module.companion_requires.items()}
+        # An old visit keeps its qualification rules even when its module no longer offers new visits.
+        self.known_done_requires = {kind: codes for m in self.bundled for kind, codes in m.done_requires.items()}
+        self.known_companion_requires = {kind: codes for m in self.bundled for kind, codes in m.companion_requires.items()}
         for slot in ("outlook_kinds", "notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs",
                      "event_kinds", "meeting_kinds", "system_actors", "check_rules",
                      "transitions", "code_labels"):

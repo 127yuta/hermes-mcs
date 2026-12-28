@@ -53,6 +53,14 @@ def kind_allowed(registry, kind, held_kind):
     return isinstance(kind, str) and (kind == held_kind or kind in registry.visit_kinds)
 
 
+def task_kinds(module):
+    """A task provider owns its own visits. Only one provider may also serve the shared catch-all."""
+    kinds = set(module.visit_kinds)
+    if getattr(module.api.visit_tasks, "INCLUDE_CORE_OTHER", False):
+        kinds.add("core.other")
+    return kinds
+
+
 def staff_allowed(db, staff_id, held_staff):
     """An existing visit may retain its assignee after they have left."""
     return staff_id is None or db.execute(
@@ -329,15 +337,17 @@ def _require_clinical(db, registry, row, companions, actor, before=None):
     """A done visit of a restricted kind is written by, and names, staff holding the kind's qualification;
     once done, only such staff may change it (cancelling it included). Both need a signed-in session (#452).
     Those who go along need a qualification only on a kind that declares one for them."""
-    if any(record["status"] == "done" and registry.done_requires.get(record["kind"]) for record in (row, before) if record):
+    # A disabled kind may be kept on an existing visit. Its clinical requirements stay with it.
+    required = registry.known_done_requires
+    if any(record["status"] == "done" and required.get(record["kind"]) for record in (row, before) if record):
         require_level("clinical_confirm")
 
-    def holds(staff, kind, declared=registry.done_requires):
+    def holds(staff, kind, declared=required):
         needed = declared.get(kind)
         return not needed or bool(set(qualifications(db, staff)) & set(needed))
 
     if row["status"] == "done" and not (holds(actor, row["kind"]) and holds(row["staff_id"], row["kind"]) and all(
-            holds(entry["staff_id"], row["kind"], registry.companion_requires) for entry in companions)) \
+            holds(entry["staff_id"], row["kind"], registry.known_companion_requires) for entry in companions)) \
             or before is not None and before["status"] == "done" and not holds(actor, before["kind"]):
         raise ValueError("visit_not_qualified")
 
