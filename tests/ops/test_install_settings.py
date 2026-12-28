@@ -8,6 +8,7 @@ import install_settings
 import notify_batch
 import settings_ops
 import setup_sections
+import summary_schedule
 
 
 def _fields(cfg):
@@ -110,6 +111,57 @@ def test_install_settings_daily_changes_do_not_redirect_delivery():
     assert after["notify_target"] == "local"
     assert install_settings.changes_for(after, "periodic", {"daily_digest.enabled": True}) == {
         "daily_digest.enabled": True}
+
+
+@pytest.mark.parametrize("additional,expected", [
+    ({}, False), ({"periodic_summary.morning_brief_suppress_digest": False}, False),
+    ({"periodic_summary.morning_brief_suppress_digest": True}, True),
+])
+def test_enabling_morning_brief_keeps_the_displayed_digest_choice(additional, expected):
+    brief = "periodic_summary.morning_brief"
+    suppress = "periodic_summary.morning_brief_suppress_digest"
+    cfg = {"periodic_summary": {"enabled": True, "morning_brief": False},
+           "daily_digest": {"enabled": True}, "notify_target": "discord:1234"}
+    assert _fields(cfg)[suppress]["value"] is False
+    changes = install_settings.changes_for(cfg, "periodic", {**additional, brief: True})
+    assert changes == {brief: True, suppress: expected}
+    after = settings_ops.edit_copy(cfg, changes)
+    assert summary_schedule.settings(after)["morning_brief_suppress_digest"] is expected
+    assert after["daily_digest"] == cfg["daily_digest"]
+    assert install_settings.changes_for(after, "periodic", {brief: True}) == {}
+
+
+def test_explicit_suppression_choice_is_not_rewritten_when_enabling_brief():
+    cfg = {"periodic_summary": {"morning_brief": False, "morning_brief_suppress_digest": False}}
+    changes = {"periodic_summary.morning_brief": True}
+    assert install_settings.changes_for(cfg, "periodic", changes) == changes
+
+
+@pytest.mark.parametrize("cfg", [
+    {}, {"notify_target": "off", "notify": {"interactive": "off"}},
+    {"notify_target": "off", "notify": {"interactive": "discord", "discord": {"channel_id": "1234"}}},
+    {"notify_target": "off", "notify_system_target": "discord:1234",
+     "periodic_summary": {"enabled": True, "target": "discord:5678"}},
+    {"runtime_mode": "standalone", "notify_target": "local"}, {"notify_target": "slack:new"},
+])
+def test_digest_requires_a_patient_destination_only_when_turning_it_on(cfg):
+    key = "daily_digest.enabled"
+    assert "送り先" in _fields(cfg)[key]["help"]
+    with pytest.raises(ValueError, match="settings_notification_not_configured"):
+        install_settings.changes_for(cfg, "periodic", {key: True})
+    active = {**cfg, "daily_digest": {"enabled": True}}
+    assert install_settings.changes_for(active, "periodic", {key: True}) == {}
+    assert install_settings.changes_for(active, "periodic", {key: False}) == {key: False}
+
+
+@pytest.mark.parametrize("cfg", [
+    {"notify_target": "discord:1234", "notify": {"interactive": "off"}},
+    {"notify_target": "off", "notify": {"interactive": "discord", "discord": {
+        "profile": "synthetic", "application_id": "1", "guild_id": "2", "channel_id": "3"}}},
+])
+def test_digest_accepts_either_text_or_a_complete_card_destination(cfg):
+    enable = {"daily_digest.enabled": True}
+    assert install_settings.changes_for(cfg, "periodic", enable) == enable
 
 
 def test_install_settings_budget_cannot_enable_or_expand_external_requests():

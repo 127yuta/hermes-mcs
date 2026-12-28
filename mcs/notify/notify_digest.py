@@ -879,14 +879,26 @@ def view(db, cfg, scope_text, *, name=None, allowed=None, now=None,
     return {"parts": parts, "project_ids": sorted(shown)}
 
 
+def _cards_enabled(cfg):
+    import notify_scope
+    return notify_scope.interactive_enabled(cfg) and notify_scope.delivery_scope(cfg) is not None
+
+
+def digest_destination_configured(cfg) -> bool:
+    """Check an existing patient route without provisioning or contacting the destination."""
+    import notify_sender
+    if _cards_enabled(cfg):
+        return True
+    target = notify_sender.target(cfg, KIND)
+    return target not in (None, "slack:new") and not (target == "local" and notify_sender.hermes_free(cfg, target))
+
+
 def maybe_enqueue(ledger, cfg, now=None) -> int:
     """Queue today's digest once, at or after hour_jst. The window
     starts where the previous digest ended (24h back the first time)."""
-    import notify_scope
     s = settings(cfg)
     import notify_sender
-    cards_on = notify_scope.interactive_enabled(cfg or {}) \
-        and notify_scope.delivery_scope(cfg or {}) is not None
+    cards_on = _cards_enabled(cfg or {})
     if s is None or not (cards_on or notify_sender.target(cfg or {}, "daily_digest") is not None):
         return 0
     now = time.time() if now is None else now

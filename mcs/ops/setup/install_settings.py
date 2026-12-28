@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import mcs_config
 import notify_batch
 import notify_scope
+from notify_digest import digest_destination_configured
 import settings_ops
 import setup_sections
 import setup_wizard
@@ -156,6 +157,8 @@ def _field(cfg, key):
         field.update(label="抽出結果の監査注記", help="このMacのAIで投稿と抽出結果を照合します。指摘がある場合は再び抽出するため、処理時間が延びることがあります。")
     else:
         field["label"], field["help"] = setup_wizard.FEATURES[key]
+    if key == "daily_digest.enabled" and not digest_destination_configured(cfg):
+        field["help"] = "朝のまとめ通知を始めるには、配信元のMacで患者情報の通知カードか文字通知の送り先を設定してください。"
     if kind.startswith("choice:"):
         choices = [{"value": option, "label": setup_wizard.choice_label(key, option)}
                    for option in kind.partition(":")[2].split(",")]
@@ -201,6 +204,14 @@ def changes_for(cfg: dict, section: str, changes: dict) -> dict:
         from attachment_ocr import config_error
         if config_error(settings_ops.edit_copy(cfg, result)):
             raise ValueError("settings_ocr_not_configured")
+    if result.get("periodic_summary.morning_brief"):
+        # The implicit suppression default follows morning_brief. Preserve the
+        # previously displayed False unless the operator also selected True.
+        suppress = "periodic_summary.morning_brief_suppress_digest"
+        if not setup_wizard.has_key(cfg, suppress):
+            result.setdefault(suppress, False)
+    if result.get("daily_digest.enabled") and not digest_destination_configured(cfg):
+        raise ValueError("settings_notification_not_configured")
     if result.get("periodic_summary.enabled"):
         # Re-enabling a dormant external destination needs the same connector as setup.
         args = SimpleNamespace(notify_target=None, set=[], runtime_mode=None, recovery_python=None,
