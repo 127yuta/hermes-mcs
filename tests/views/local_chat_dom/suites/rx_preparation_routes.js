@@ -52,7 +52,7 @@ async function withEditor(lines, check) {
       assert.equal(editor.querySelectorAll(".field-problem").length, 1);
     };
     const collect = () => JSON.parse(JSON.stringify(grid.collectInstructions()));
-    check({edit, apply, select, set, field, collect});
+    check({grid, editor, edit, apply, select, set, field, collect});
   } finally {form.remove(); h.restore();}
 }
 
@@ -147,7 +147,104 @@ async function checkInjectionCorrectionAndReconfirmation() {
   });
 }
 
+async function checkRestoringMissingComponent() {
+  const lines = ["合成散剤A", "合成散剤B"].map((name, i) =>
+    rxElectronicLine(name, {unit: "g", drug_code: "69000000" + (i + 1)}));
+  await withEditor(lines, ({editor, edit, apply, set, collect}) => {
+    const legacy = extra => ({
+      ...item("powder_liquid_mix", 1, {dosage_form: "powder", components: [powder(1, "1/2"), ...extra]}),
+      targets: [{scope: "line", number: 1}, {scope: "line", number: 2}],
+    });
+    for (const extra of [[], [{line_no: 2, strength: "合成規格"}]]) {
+      const source = legacy(extra);
+      edit(source);
+      assert.doesNotMatch(content(editor), /元の指示をすべて表示できません/);
+      apply(/製剤量か原薬量/, "line_2_product_quantity_amount");
+      assert.deepEqual(collect(), [source]);
+      set("line_2_product_quantity_amount", "１／３");
+      set("line_2_product_quantity_unit", "g");
+      set("line_2_product_quantity_meaning", "day");
+      apply();
+      assert.deepEqual(collect(), [legacy([{...extra[0], ...powder(2, "1/3")}])]);
+    }
+    const future = legacy([{line_no: 2, future: "合成の未対応項目"}]);
+    edit(future);
+    set("line_2_product_quantity_amount", "3");
+    set("line_2_product_quantity_unit", "g");
+    set("line_2_product_quantity_meaning", "day");
+    button(editor, "指示を反映").click();
+    assert.ok(!editor.hidden);
+    assert.match(content(editor), /元の指示をすべて表示できません/);
+    assert.deepEqual(collect(), [future]);
+  });
+}
+
+async function checkDoCourseCorrection() {
+  await withEditor([rxElectronicLine("合成散剤", {days: 3, unit: "g"})], ({grid, editor, field, set, apply, collect}) => {
+    const old = item("powder_liquid_mix", 1, {dosage_form: "powder", components: [powder(1, "1/2")]});
+    const source = {id: 101, version: 4};
+    grid.loadInstructions([old], {mode: "copy", source});
+    const open = () => grid.openInstruction(old.kind, null, grid.instructions[0]);
+    const problems = () => {
+      const result = [];
+      grid.instructionProblems((_, text) => result.push(text));
+      return result;
+    };
+    open();
+    set("status", "confirmed");
+    apply();
+    assert.deepEqual(collect()[0].origin, {kind: "prescription", ...source});
+    const rp = grid.rps()[0];
+    for (const [key, next] of [["usage", "合成用法訂正"], ["times", "2"], ["started_on", "2026-12-12"],
+      ["ended_on", "2026-12-16"], ["days", "5"]]) {
+      const input = rp.inputs[key], original = input.value;
+      input.value = next;
+      assert.match(problems().join(""), /再確認/, key);
+      if (key !== "days") {
+        input.value = original;
+        assert.deepEqual(problems(), []);
+      }
+    }
+    rp.inputs.days.dispatchEvent({type: "input", bubbles: true});
+    assert.match(content(grid.instructionPanel.querySelector(".rx-ix-chip")), /再確認/);
+    assert.equal(grid.instructionUnconfirmedForRp(rp), 1);
+    assert.match(grid.instructionReviewFields()[0][1], /再確認/);
+    open();
+    assert.equal(field("status").value, "");
+    apply(/状態を選んで/, "status");
+    set("status", "confirmed");
+    assert.equal(field("line_1_product_quantity_amount").value, "1/2");
+    apply();
+    assert.deepEqual(collect(), [{...old, origin: {kind: "corrected"}}]);
+    assert.deepEqual(problems(), []);
+    assert.equal(grid.instructionUnconfirmedForRp(rp), 0);
+    grid.rows()[0].more.comment.value = "合成の補足だけ";
+    assert.deepEqual(problems(), []);
+    grid.rows()[0].inputs.drug_name.value = "別の薬";
+    open();
+    assert.match(content(editor), /指示を外して入力し直して/);
+  });
+}
+
+async function checkAdmixtureTargets() {
+  await withEditor([inject(1, ""), rxElectronicLine("合成内服", {rp_no: 2})], ({edit, apply, select, collect}) => {
+    const original = item("injection_mix", 1, {prep_mode: "single_fill", bags: 1, components: [{
+      line_no: 1, role: "active", withdraw_volume: {amount: "1", unit: "mL", basis: "product", meaning: "preparation"},
+    }]});
+    edit(original);
+    select(2);
+    apply(/2行目は注射ではありません/, "scope");
+    assert.deepEqual(collect(), [original]);
+    select(2, false);
+    apply();
+    assert.deepEqual(collect(), [original]);
+  });
+}
+
 module.exports = [
+  whenPharmacy(collected("x08 checkRestoringMissingComponent", checkRestoringMissingComponent)),
+  whenPharmacy(collected("x03_x15 checkDoCourseCorrection", checkDoCourseCorrection)),
+  whenPharmacy(collected("x10 checkAdmixtureTargets", checkAdmixtureTargets)),
   whenPharmacy(collected("x08 checkPowderScopeExpansion", checkPowderScopeExpansion)),
   whenPharmacy(collected("x09_x12 checkInjectionTargetsAndRoutes", checkInjectionTargetsAndRoutes)),
   whenPharmacy(collected("x09_x12 checkInjectionCorrectionAndReconfirmation", checkInjectionCorrectionAndReconfirmation)),

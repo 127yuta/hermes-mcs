@@ -201,7 +201,7 @@ function rxPrepEditor(grid, unmark) {
     const rxIsPharmacist = () => Boolean(actorInfo().isPharmacist);
     const rxIxNeedsConfirm = item => {
       if (!item) return false;
-      if (item._needsReconfirm) return true;
+      if (item._needsReconfirm || flaggedTargets.has(item)) return true;
       if (item.status !== "confirmed") return ["unknown", "conflict"].includes(item.status);
       if (item.kind === "processing" || item.kind === "narcotic_pca") {
         return item.value?.confirmation?.status !== "confirmed";
@@ -230,6 +230,7 @@ function rxPrepEditor(grid, unmark) {
   grid.cancelInstruction = null;
   let hadSavedInstructions = false;
   const itemButtons = new Map();
+  const flaggedTargets = new Set();
 
   const namedRows = named;
 
@@ -280,8 +281,13 @@ function rxPrepEditor(grid, unmark) {
   });
   const identity = row => {
     const {drug_name, drug_code, code_system, dosage} = rxDrugValues(row);
-    const {route, line_kind, administration, timings, per_day, interval_days} = grid.rpOf(row).values();
-    return {key: row.dataset.key, drug_name, drug_code, code_system, dosage, route, line_kind, administration, timings, per_day, interval_days};
+    const {route, line_kind, administration, timings, per_day, interval_days,
+      usage, direction, days, times, started_on, ended_on} = grid.rpOf(row).values();
+    // Match pharmacy_instructions._line_identity. The server derives dose from dosage and direction.
+    return {
+      drug: {key: row.dataset.key, drug_name, drug_code, code_system, dosage, route, line_kind, administration, timings, per_day, interval_days},
+      course: {usage, direction, days, times, started_on, ended_on},
+    };
   };
   // The displayed group number can be reused, and two groups can trade drugs
   // without changing the union of all selected rows. Compare each group separately.
@@ -289,17 +295,27 @@ function rxPrepEditor(grid, unmark) {
     number: group.group_no, kind: group.kind, timings: [...(group.timings || [])].sort(),
     keys: rows.filter(row => group.keys.includes(row.dataset.key)).map(row => row.dataset.key).sort(),
   });
-  const binding = (item, rows) => ({
-    drugs: targetRows(item, rows).map(identity).sort((a, b) => a.key.localeCompare(b.key)),
-    groups: item._scope === "group" ? grid.prep.groups.filter(g => item._numbers.includes(g.group_no)).map(g => groupState(g, rows)) : [],
-    mixes: item._scope === "mix" ? item._numbers.map(n => rows.filter(r => r.line.mix_no === n).map(r => r.dataset.key)) : [],
-  });
+  const binding = (item, rows) => {
+    const selected = targetRows(item, rows).map(identity).sort((a, b) => a.drug.key.localeCompare(b.drug.key));
+    return {
+      drugs: selected.map(row => row.drug),
+      courses: selected.map(row => row.course),
+      groups: item._scope === "group" ? grid.prep.groups.filter(g => item._numbers.includes(g.group_no)).map(g => groupState(g, rows)) : [],
+      mixes: item._scope === "mix" ? item._numbers.map(n => rows.filter(r => r.line.mix_no === n).map(r => r.dataset.key)) : [],
+    };
+  };
   const remember = (item, rows) => {
     item._binding = binding(item, rows);
     item._order = rows.map(r => r.dataset.key);
   };
-  const changedTarget = (item, rows) => !item._binding?.drugs.length || !rxEqual(item._binding, binding(item, rows)) ||
-    item._missingTarget || (item._scope === "mix" || item._scope === "group") && resolveTargets(item).length !== item._numbers.length;
+  const changedTarget = (item, rows) => {
+    if (!item._binding?.drugs.length || item._missingTarget ||
+        (item._scope === "mix" || item._scope === "group") && resolveTargets(item).length !== item._numbers.length) return "target";
+    const {courses: previous, ...original} = item._binding;
+    const {courses, ...current} = binding(item, rows);
+    if (!rxEqual(original, current)) return "target";
+    return rxEqual(previous, courses) ? "" : "course";
+  };
   const currentValue = (item, rows) => {
     if (!item.value) return;
     const out = JSON.parse(JSON.stringify(item.value));
@@ -419,6 +435,7 @@ function rxPrepEditor(grid, unmark) {
   grid.drawInstructions = () => {
     for (const btn of itemButtons.values()) unmark?.(btn);
     itemButtons.clear();
+    flaggedTargets.clear();
     const sections = requiredSections();
     const openNeeded = grid.instructions.length > 0 || sections.length > 0 || !editor.hidden;
     box.dataset.complexOpen = openNeeded ? "true" : "false";
@@ -428,7 +445,8 @@ function rxPrepEditor(grid, unmark) {
     const nodes = [], rows = namedRows();
     grid.instructions.forEach((item, index) => {
       const stale = changedTarget(item, rows);
-      const needs = stale || rxIxNeedsConfirm(item);
+      if (stale) flaggedTargets.add(item);
+      const needs = rxIxNeedsConfirm(item);
       const label = stale ? RX_IX_KINDS[item.kind] + "　対象を再確認" : rxInstructionSummary(item) + "　" + targetRows(item, rows).length + "薬";
       const btn = el("button", label, "chip rx-ix-chip" + (needs ? " chip-warn" : " chip-info"), {
         type: "button",
@@ -440,11 +458,22 @@ function rxPrepEditor(grid, unmark) {
     list.replaceChildren(...nodes);
     list.hidden = !nodes.length;
   };
+  // Update the live list only when an edit changes which instructions need review.
+  grid.table.addEventListener("input", () => {
+    if (!grid.instructions.length) return;
+    const rows = namedRows();
+    if (grid.instructions.some(item => Boolean(changedTarget(item, rows)) !== flaggedTargets.has(item))) {
+      grid.drawInstructions();
+      for (const rp of grid.rps()) rp.refreshHead();
+    }
+  });
 
   grid.instructionReviewFields = () => {
     const rows = namedRows();
     return grid.instructions.map((item, i) => {
-      if (changedTarget(item, rows)) return [`追加指示${i + 1}`, "薬や服用時点が変わりました。対象を再確認してください。"];
+      const change = changedTarget(item, rows);
+      if (change === "course") return [`追加指示${i + 1}`, courseWarning];
+      if (change) return [`追加指示${i + 1}`, "薬や服用時点が変わりました。対象を再確認してください。"];
       const summary = [rxInstructionSummary(item)];
       const v = currentValue(item, rows);
       if (item.starts_on) summary.push("適用開始 " + item.starts_on);
@@ -489,17 +518,19 @@ function rxPrepEditor(grid, unmark) {
     });
   };
 
+  const courseWarning = "用法、日数、回数または服用期間が変わりました。今回の原本で指示を再確認してください。";
   grid.instructionProblems = (issue, serverFields = []) => {
     if (grid.instructionInput) {
       issue(grid.instructionInput, "複雑な調製・投与指示を「指示を反映」するか、「やめる」を選んでください。");
     }
     grid.instructions.forEach((item, index) => {
-      if (changedTarget(item, namedRows()) || !Object.hasOwn(RX_IX_KINDS, item.kind) || !Object.hasOwn(RX_IX_STATES, item.status)) {
+      const change = changedTarget(item, namedRows());
+      if (change === "target" || !Object.hasOwn(RX_IX_KINDS, item.kind) || !Object.hasOwn(RX_IX_STATES, item.status)) {
         issue(itemButtons.get(index + 1) || addButton, "対象の薬や分量が変わったか、服用時点や指示の内容を確認できません。原本に戻すか、指示を外して入力し直してください。",
           `追加指示${index + 1}　`, () => open(item.kind, null, item));
-      } else if (item._needsReconfirm) {
+      } else if (change === "course" || item._needsReconfirm) {
         const target = itemButtons.get(index + 1) || addButton;
-        issue(target, "前回Doから引き継いだ指示です。開いて今回の内容を確認し、「指示を反映」してください。",
+        issue(target, change === "course" ? courseWarning : "前回Doから引き継いだ指示です。開いて今回の内容を確認し、「指示を反映」してください。",
           `追加指示${index + 1}　`, () => open(item.kind, null, item));
       }
     });
@@ -574,7 +605,8 @@ function rxPrepEditor(grid, unmark) {
     const statusSelect = rxSelect("ix_status", {"": "状態を選択", ...RX_IX_STATES}, existing?._needsReconfirm ? "" : existing?.status);
     const openingRows = rows.map(identity);
     const openingGroups = grid.prep.groups.map(group => groupState(group, rows));
-    const blocked = existing && (changedTarget(existing, rows) || !Object.hasOwn(RX_IX_KINDS, existing.kind) ||
+    const change = existing && changedTarget(existing, rows);
+    const blocked = existing && (change === "target" || !Object.hasOwn(RX_IX_KINDS, existing.kind) ||
       !Object.hasOwn(RX_IX_STATES, existing.status));
     const targetWarning = "対象の薬・分量・服用時点が変わったか、未対応の指示です。原本に戻すか、指示を外して入力し直してください。";
     const scopeSelect = rxSelect("ix_scope", {
@@ -707,7 +739,8 @@ function rxPrepEditor(grid, unmark) {
       if (blocked) {warn(targetWarning); return;}
       const kind = kindSelect.value;
       if (statusSelect.value !== "confirmed") {
-        if (!statusSelect.value) detailArea.append(el("p", "原本の指示を確認して状態を選んでください。確定指示を選ぶと詳細を入力できます。", "hc-quiet"));
+        if (!statusSelect.value) detailArea.append(el("p", (change === "course" ? courseWarning : "原本の指示を確認してください。") +
+          "状態で「確定指示」を選ぶと詳細を入力できます。", "hc-quiet"));
         return;
       }
       if (!details.has(kind)) {
@@ -740,6 +773,11 @@ function rxPrepEditor(grid, unmark) {
     statusSelect.onchange = drawFields;
     drawTargets();
     drawFields();
+    if (change === "course" && !blocked) {
+      // Preserve the round-trip check of the stored fields, even when choosing another status.
+      statusSelect.value = "";
+      drawFields();
+    }
 
     const finish = () => {
       grid.clearInstructionEditor();
@@ -749,7 +787,7 @@ function rxPrepEditor(grid, unmark) {
     };
     const apply = () => {
       clearWarning();
-      if (blocked || !rxEqual(openingRows, namedRows().map(identity)) || (existing && changedTarget(existing, rows))) {
+      if (blocked || !rxEqual(openingRows, namedRows().map(identity)) || (existing && changedTarget(existing, rows) !== change)) {
         return warn(targetWarning, scopeSelect);
       }
       if (existing && details.get(existing.kind)?.supported === false) return warn("元の指示をすべて表示できません。「やめる」で戻り、原本を確認してください。");

@@ -106,13 +106,13 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
   let update = () => {};
   const common = (title, prefix) => section(area, title, prefix, value);
   const checkInjectionRoute = (main, out) => {
-    main.required(out, "route", "投与経路");
+    if (kind !== "injection_mix") main.required(out, "route", "投与経路");
     // A previously inconsistent route must remain editable. Validate all current targets on apply.
     if (checking) return;
     for (const {rp, number} of selected()) {
       const line = rp.values();
       if (line.line_kind !== "injection") reject(number + "行目は注射ではありません。対象に注射の薬を選んでください。", scope);
-      if (line.route && line.route !== out.route) {
+      if (out.route && line.route && line.route !== out.route) {
         reject(number + "行目の処方と追加指示の投与経路が異なります。原本を確認してください。", main.inputs.route);
       }
     }
@@ -268,6 +268,7 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
       const out = main.read(), rows = ordered();
       if (!rows.length || rows.length > 20 || rows.some(r => !cache.has(r.number))) reject("対象の薬を1～20行選び、各薬の量を確認してください。");
       if (injection) {
+        checkInjectionRoute(main, out);
         main.required(out, "prep_mode", "調製方法");
         main.required(out, "bags", "調製個数");
         optional(out, "diluent", extras, {volume: "希釈液量", name: "希釈液名", mode: "加え方"});
@@ -299,9 +300,14 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
           if (Object.keys(current).length) reject("希釈液の処方行は成分と重複して登録できません。", extras.inputs.line_no);
           continue;
         }
-        // Old grouped instructions can omit a component. Never extend that omission to a newly selected drug.
-        if (!Object.keys(current).length && value.components?.length && scope.value !== "line" &&
-            !value.components.some(c => c.line_no === row.number) && (checking || originalTargets.includes(row.number))) {
+        // On opening, compare just the fields actually present. A missing component can be
+        // supplied on apply, whereas an unrendered stored field must still fail the round trip.
+        const missing = !Object.keys(current).length && !value.components?.some(c => c.line_no === row.number);
+        if (checking) {
+          if (!missing) out.components.push({line_no: row.number, ...current});
+          continue;
+        }
+        if (missing && value.components?.length && scope.value !== "line" && originalTargets.includes(row.number)) {
           omitted ||= group;
           continue;
         }
@@ -319,7 +325,8 @@ function rxPreparationFields({area, kind, value, scope, selected, originalTarget
         }
         out.components.push({line_no: row.number, ...current});
       }
-      if (!checking && omitted && kind === "powder_liquid_mix" && !isOriginal(out)) {
+      if (checking) return out;
+      if (omitted && kind === "powder_liquid_mix" && !isOriginal(out)) {
         reject("指示を変更する場合は、対象の薬ごとに製剤量か原薬量・力価を入力してください。", omitted.inputs.product_quantity);
       }
       if (!out.components.length || out.prep_mode === "admixture" && out.components.length < 2 ||
