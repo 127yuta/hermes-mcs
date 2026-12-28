@@ -2,7 +2,11 @@
 
 Use --template A for a blank observation. Supply one JSON object per line on stdin.
 Start at method selection. End at the displayed creation, edit, link, or interruption.
-All times are elapsed milliseconds from that start, including retries and fallback.
+Record elapsed milliseconds, including retries and fallback. Leave missing times null.
+Use source=dom for automated DOM runs, browser for synthetic browser trials, device
+for physical device tests, prototype for mockups and field for staff observations.
+Only field trials qualify for the speed target. Mark estimated times timing=estimated
+so they never enter measured statistics. Older measured forms need no timing field.
 Use a separate file per test setup (build pair, print conditions and equipment).
 """
 from collections import Counter, defaultdict
@@ -21,7 +25,7 @@ ROUTES = {
     "I": ("handbook", "link"), "J": ("manual", "edit"),
 }
 GROUPS = {
-    "source": ("dom", "browser", "prototype", "field"),
+    "source": ("dom", "browser", "prototype", "device", "field"),
     "case": tuple(ROUTES),
     "role": ("clerk", "pharmacist"), "device": ("phone", "tablet", "desktop"),
     "browser": ("chrome", "safari", "none"), "input": ("keyboard", "touch", "mouse", "assistive"),
@@ -41,7 +45,7 @@ ADDED_COUNTS = ("clicks", "selects", "scroll_px", "tabs", "enters", "drug_search
                 "create_requests", "update_requests", "link_requests")
 COUNTS = ("retakes", "extra_pages", "corrected_fields", "keys", "characters", "taps", "scrolls", "reentries",
           "hesitations", "reviews", "safety_checks", *ADDED_COUNTS)
-FIELDS = {*DIMENSIONS, *COUNTS, *TIMES, "outcome", "reason", "incidents", "fallback", "matched_after", "fatigue"}
+FIELDS = {*DIMENSIONS, *COUNTS, *TIMES, "timing", "outcome", "reason", "incidents", "fallback", "matched_after", "fatigue"}
 
 
 def template(case):
@@ -96,6 +100,7 @@ def _valid(row):
             or any(row[k] not in choices for k, choices in GROUPS.items())
             or any(not _number(row[k], 16384) or not row[k] for k in ("width", "height"))
             or any(row[k] is not None and not _number(row[k], 86400000) for k in TIMES)
+            or row["timing"] not in (None, "measured", "estimated", "unmeasured")
             or any(row[k] is not None and not _number(row[k], 100000) for k in COUNTS)
             or row["fatigue"] is not None and not _number(row["fatigue"], 4)
             or type(row["fallback"]) is not bool or row["outcome"] not in OUTCOMES
@@ -104,6 +109,10 @@ def _valid(row):
             or len(set(row["incidents"])) != len(row["incidents"])):
         return False
     if not _route_valid(row):
+        return False
+    if row["timing"] == "unmeasured" and any(row[k] is not None for k in TIMES):
+        return False
+    if row["timing"] in ("measured", "estimated") and all(row[k] is None for k in TIMES):
         return False
     milestones = [row[k] for k in ("complete_ms", "corrected_ms", "elapsed_ms") if row[k] is not None]
     return milestones == sorted(milestones) and (row["wait_ms"] is None or row["elapsed_ms"] is None
@@ -128,6 +137,7 @@ def _group(dimensions, rows):
     n = len(started)
     result = dict(zip(DIMENSIONS, dimensions))
     result.update(started=n, outcomes={s: outcomes[s] for s in OUTCOMES},
+                  timing=dict(Counter(r["timing"] for r in started)),
                   correct_rate=len(correct) / n if n else None, fallbacks=sum(r["fallback"] for r in started),
                   reasons=dict(Counter(r["reason"] for r in rows if r["reason"])),
                   incidents=dict(Counter(i for r in started for i in r["incidents"])),
@@ -153,9 +163,15 @@ def summarize(rows):
     groups = defaultdict(list)
     for number, row in enumerate(rows, 1):
         if isinstance(row, dict):
-            row = {**dict.fromkeys(ADDED_COUNTS), **row}
+            row = {**dict.fromkeys(ADDED_COUNTS), "timing": None, **row}
         if not _valid(row):
             raise ValueError(f"invalid observation {number}")
+        # Keep all outcomes and incidents in their original cohort. No estimate
+        # may enter a time distribution, including the per-trial small samples.
+        if row["timing"] == "estimated":
+            row.update(dict.fromkeys(TIMES))
+        elif row["timing"] is None:
+            row["timing"] = "measured" if any(row[k] is not None for k in TIMES) else "unmeasured"
         groups[tuple(row[k] for k in DIMENSIONS)].append(row)
     return [_group(key, values) for key, values in sorted(groups.items())]
 
@@ -198,7 +214,8 @@ def report(rows):
     pairs = defaultdict(dict)
     for group in groups:
         pairs[tuple(group[k] for k in keys)][group["version"]] = group
-    return {"method": {"unit": "ms", "p90": "ceil(0.90*n), ascending, one-based", "small_below": SMALL},
+    return {"method": {"unit": "ms", "p90": "ceil(0.90*n), ascending, one-based", "small_below": SMALL,
+                       "speed_target_source": "field"},
             "groups": groups, "comparisons": [{**dict(zip(keys, k)), **_compare(pair)} for k, pair in pairs.items()]}
 
 
