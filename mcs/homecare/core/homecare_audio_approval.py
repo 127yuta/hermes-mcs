@@ -273,16 +273,17 @@ def _verify_registry_entity_if_present(root: Path, config_digest: str, diarizer_
     if not reg_path.exists():
         return
     inspection = audio_registry.inspect(root)
-    if not inspection.ok:
+    if inspection.registry_broken:
         raise ValueError("candidate_artifact_mismatch")
     matched = next(
         (c for c in inspection.candidates
          if c.config_digest == config_digest and c.diarizer.get("method") == diarizer_mode),
         None,
     )
-    if matched is None or matched.status != "available":
+    if matched is None or matched.status != audio_registry.STATUS_AVAILABLE:
         raise ValueError("candidate_artifact_mismatch")
-    if not audio_registry.verify_runtime_entity(root, matched):
+    verified, _reason = audio_registry.verify_runtime_entity(root, config_digest)
+    if not verified:
         raise ValueError("candidate_artifact_mismatch")
 
 

@@ -91,6 +91,8 @@ TABLES = {
     "documents": Table(MUTABLE_ROOT, audit="audited as document.*"),
     "visit_transcripts": Table(MUTABLE_ROOT, audit="audited as transcription.state"),
     "visit_transcript_segments": Table(CHILD),
+    # 停止済み録音ジョブの構成固定・保留・試行管理（#1674）。
+    "visit_transcript_jobs": Table(CHILD),
     # 発言番号を維持した話者分離結果と発言内区間（#1672）。
     "visit_transcript_diarizations": Table(MUTABLE_ROOT, audit="audited as audio.diarization.*"),
     "visit_transcript_speaker_spans": Table(CHILD),
@@ -235,6 +237,7 @@ BACKUP_TABLES = {
     "audio_diarization_consents": 86,
     "visit_transcript_diarizations": 87,
     "visit_transcript_speaker_spans": 87,
+    "visit_transcript_jobs": 88,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

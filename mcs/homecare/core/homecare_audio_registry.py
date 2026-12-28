@@ -28,8 +28,13 @@ MAX_ARTIFACTS = 64
 STATUS_AVAILABLE = "available"
 STATUS_UNAVAILABLE = "unavailable"
 
-SUPPORTED_ASR_METHODS = frozenset({"mlx_whisper", "whisper_cpp", "fluidaudio_asr"})
-SUPPORTED_ALIGNER_METHODS = frozenset({"none", "mlx_aligner", "ctc_aligner", "fluidaudio_aligner"})
+SUPPORTED_ASR_METHODS = frozenset({
+    "mlx_whisper", "whisper_cpp", "fluidaudio_asr",
+    "qwen3_asr_mlx", "qwen3_asr_1_7b_mlx_fp16", "qwen3_asr_1_7b_mlx_8bit", "qwen3_asr_0_6b_mlx",
+})
+SUPPORTED_ALIGNER_METHODS = frozenset({
+    "none", "mlx_aligner", "ctc_aligner", "fluidaudio_aligner", "qwen3_forced_aligner_0_6b_mlx",
+})
 SUPPORTED_DIARIZER_METHODS = frozenset({"none", "pyannote_local", "fluidaudio_diarizer"})
 SUPPORTED_MERGE_RULES = frozenset({"asr_only", "nearest_speaker", "overlap_weighted", "turn_boundary_v1"})
 SUPPORTED_DEVICE_POLICIES = frozenset({"cpu", "mps", "metal", "ane", "auto_local"})
@@ -39,6 +44,10 @@ _ASR_RUNTIME = {
     "mlx_whisper": "mlx_whisper_align",
     "whisper_cpp": "mlx_whisper_align",
     "fluidaudio_asr": "fluidaudio_coreml",
+    "qwen3_asr_mlx": "mlx_whisper_align",
+    "qwen3_asr_1_7b_mlx_fp16": "mlx_whisper_align",
+    "qwen3_asr_1_7b_mlx_8bit": "mlx_whisper_align",
+    "qwen3_asr_0_6b_mlx": "mlx_whisper_align",
 }
 _DIARIZER_RUNTIME = {
     "pyannote_local": "pyannote_local",

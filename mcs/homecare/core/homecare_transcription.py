@@ -18,14 +18,24 @@ ENABLED = "core.audio.transcription_enabled"
 FAILURE = "文字にできませんでした。訪問メモを入力できます"
 
 
+def _pipeline_v2():
+    import homecare_audio_pipeline
+    return homecare_audio_pipeline
+
+
 def ready(db, *, root=HOME):
     """文字にする設定が有効で、承認済みの模型がこの Mac にある。録音はこれが真のときだけ始める。"""
-    return settings.stored_value(db, settings.CORE_SCHEMA, ENABLED) is True and engine.approved(root) is not None
+    if settings.stored_value(db, settings.CORE_SCHEMA, ENABLED) is not True:
+        return False
+    return engine.approved(root) is not None or _pipeline_v2().ready_v2(db, root=root)
 
 
 def retryable(db, audio_id, *, root=HOME):
     """未受付または失敗した録音を、いま受け付けられるか（設定・同意・音声が残っていること・承認済みの模型）。"""
-    return _eligible(db, audio_id, root) is not None
+    if _eligible(db, audio_id, root) is not None:
+        return True
+    p2 = _pipeline_v2()
+    return p2.ready_v2(db, root=root) and p2.resolve_active_config(root=root) is not None
 
 
 def _eligible(db, audio_id, root):
@@ -54,6 +64,8 @@ def _audit(db, audio_id, state, count=0):
 
 def enqueue(db, audio_id, *, root=HOME):
     """再試行は失敗した録音だけ。確定した発言と無音の判定は上書きしない。"""
+    if _pipeline_v2().ready_v2(db, root=root):
+        return _pipeline_v2().enqueue_v2(db, audio_id, root=root)
     with store.transaction(db):
         eligible = _eligible(db, audio_id, root)
         if not eligible:
@@ -139,6 +151,9 @@ def _process(db, job, root, stopped):
 
 
 def run_one(db, *, root=HOME, stopped=lambda: False):
+    if _pipeline_v2().has_runnable_v2(db):
+        _pipeline_v2().run_one_v2(db, root=root, stopped=stopped)
+        return
     path = audio.root_for(db).parent / "homecare_transcription.lock"
     with os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+b") as lock:
         try:
@@ -161,7 +176,10 @@ class Worker:
         if (self.path.resolve() != store.default_path(HOME).resolve() or self.stop.is_set()
                 or (self.thread and self.thread.is_alive())):
             return
-        if db.execute("SELECT 1 FROM visit_transcripts WHERE state IN ('queued','running') LIMIT 1").fetchone():
+        if (
+            _pipeline_v2().has_runnable_v2(db)
+            or db.execute("SELECT 1 FROM visit_transcripts WHERE state IN ('queued','running') LIMIT 1").fetchone()
+        ):
             self.thread = threading.Thread(target=self._run, daemon=True)
             self.thread.start()
 

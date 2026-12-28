@@ -618,11 +618,11 @@ def run_probe(
                         child.stdin.close()
                         chunks = bytearray()
                         while True:
-                            piece = child.stdout.read(min(8192, PROBE_OUTPUT_LIMIT + 1 - len(chunks)))
+                            piece = child.stdout.read(min(8192, OUTPUT_LIMIT + 1 - len(chunks)))
                             if not piece:
                                 break
                             chunks.extend(piece)
-                            if len(chunks) > PROBE_OUTPUT_LIMIT:
+                            if len(chunks) > OUTPUT_LIMIT:
                                 launch_error = "output_too_large"
                                 break
                         raw_out = bytes(chunks)
@@ -630,7 +630,7 @@ def run_probe(
                             child.wait(timeout=timeout_seconds)
                     else:
                         raw_out, _ = child.communicate(FIXED_PROBE_INPUT, timeout=timeout_seconds)
-                        if len(raw_out) > PROBE_OUTPUT_LIMIT:
+                        if len(raw_out) > OUTPUT_LIMIT:
                             launch_error = "output_too_large"
                     exit_code = child.returncode if child.returncode is not None else 1
                 except subprocess.TimeoutExpired:
