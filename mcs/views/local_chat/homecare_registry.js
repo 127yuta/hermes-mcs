@@ -30,8 +30,7 @@ const hc = {
   scope: "all", scopeResolved: null, officeWide: false,
   // Occupation modules register their own hooks via hc.registerModule(name, hooks).
   modules: {}, calendarMonth: null, navCounts: {today: null, visits: null}, navRequest: 0, navLoaded: false,
-  openPatientVisits(patientId, visitId = null, handoff = null) {
-    if (handoff) hc.topicHandoff = handoff;
+  openPatientVisits(patientId, visitId = null) {
     return setScreen("patients", {patient: patientId, tab: "visits", ...(visitId ? {section: {visit: visitId}} : {})});
   },
   registerModule(name, hooks = {}) {

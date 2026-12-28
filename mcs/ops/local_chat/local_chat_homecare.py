@@ -1327,7 +1327,7 @@ _READ_FIELDS = {
     "notifications.poll": frozenset({"actor", "after_id", "initial", "bg"}),
     "notification-prefs": frozenset({"actor"}),
     "handover": frozenset({"actor", "hours", "overview"}),
-    "contact-topics": frozenset({"patient", "recipient_kind", "recipient_id", "offset", "actor", "after",
+    "contact-topics": frozenset({"patient", "recipient_kind", "recipient_id", "offset", "separate_offset", "actor", "after",
                                   "thread", "carryover", "selected"}),
     "pharmacy/change-impact": frozenset({"patient", "prescription", "version", "actor", "revision", "offset",
                                          "detail", "id"}),

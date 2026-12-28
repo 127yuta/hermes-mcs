@@ -23,11 +23,7 @@ function topicHandoffButtons(context, container = null) {
       label: "訪問前の連絡画面を開く",
       open: () => {
         if (!context.guard()) return;
-        const common = typeof context.readCommon === "function" ? context.readCommon() : context.common || null;
-        const handoff = {patient_id: context.patient.patient_id, patient_version: context.patient.version,
-          recipient: context.recipient ? {kind: context.recipient.kind, id: context.recipient.id, name: context.recipient.name} : null,
-          recipient_version: context.recipientVersion || "", common, visit_id: context.visitId ?? null, guard: context.guard};
-        return hc.openPatientVisits?.(context.patient.patient_id, context.visitId ?? null, handoff);
+        return hc.openPatientVisits?.(context.patient.patient_id, context.visitId ?? null);
       },
     });
   }
@@ -35,8 +31,7 @@ function topicHandoffButtons(context, container = null) {
     if (!context.guard()) return;
     const run = () => {
       if (!context.guard()) return;
-      const common = typeof context.readCommon === "function" ? context.readCommon() : context.common || null;
-      return action.open(common);
+      return action.open();
     };
     return container ? leaveEditors(container, run) : run();
   }}));
@@ -55,7 +50,7 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
   }
   const recipient = field(["topic_recipient", "電話の相手", "select", {"": "相手を選択", ...options}], "", "call");
   const select = recipient.querySelector("select");
-  let version = "", guard, pending, page = 0, opened = false;
+  let version = "", guard, pending, page = 0, separatePage = 0, opened = false;
   const label = "電話で聞く用件を選ぶ", toggle = button(label, () => {
     const pendingResult = content.querySelector('[data-call-pending="true"]');
     if (pendingResult) return pendingResult.focus();
@@ -72,7 +67,6 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
     chosen.clear();
     version = "";
     opened = false;
-    hc.topicHandoff = null;
     select.value = "";
     select.disabled = false;
     toggle.textContent = label;
@@ -87,7 +81,7 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
   reset();
   select.onchange = () => {
     chosen.clear();
-    page = 0;
+    page = separatePage = 0;
     version = "";
     return load();
   };
@@ -121,23 +115,30 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
       } else target.replaceChildren(readProblem("用件を読み込めませんでした。個別の連絡は下の履歴から開けます。", error, retry));
     }
   }
-  function load(changed = null) {
+  function load(changed = null, pagingSeparate = false) {
     const restore = content.contains(document.activeElement);
     pending?.abort();
     content.replaceChildren();
     result.textContent = "";
     if (!select.value) return;
-    return request({offset: page, selected: [...chosen.keys()].join(",")}, content, answer => {
-      display(answer);
+    const params = {offset: page, selected: [...chosen.keys()].join(",")};
+    if (separatePage) params.separate_offset = separatePage;
+    return request(params, content, answer => {
+      separatePage = answer.separate_offset ?? 0;
+      display(answer, pagingSeparate);
+      if (pagingSeparate && !result.textContent) {
+        content.querySelector(".topic-separate summary")?.focus();
+        return;
+      }
       if (Number.isInteger(changed)) {
         if (!result.textContent) result.textContent = "開こうとした用件に新しい記録があります。最新の一覧を確認してください。";
         result.focus();
       } else if (restore && document.activeElement === document.body) {
         content.querySelector(".topic-count")?.focus();
       }
-    }, () => load(changed));
+    }, () => load(changed, pagingSeparate));
   }
-  function display(answer) {
+  function display(answer, pagingSeparate) {
     const person = answer.recipient;
     let removed = 0;
     for (const [thread, selected] of chosen) {
@@ -230,11 +231,22 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
       {open: Boolean(carryoverId)}, el("summary", `相手を指定していない申し送り（${answer.carryovers.length}件）`),
       answer.carryovers.map(item => note(item.visit_date + "　" + item.body))));
     const separate = Array.isArray(answer.separate_topics) ? answer.separate_topics : [];
-    if (separate.length) {
+    if (separate.length || separatePage) {
       const groupLabels = {family: "家族・本人向けの連絡", previsit: "訪問前の連絡（専用画面で記録）",
         other_recipient: "別の相手・未指定相手向けの連絡"};
-      const sepBox = el("details", null, "hc-expand topic-separate",
-        el("summary", `この患者の別枠の未解決連絡（${separate.length}件${answer.separate_more ? "以上" : ""}・通話候補に自動選択しません）`));
+      const range = separate.length ? `${separatePage + 1}～${separatePage + separate.length}件目` : "このページにはありません";
+      const sepBox = el("details", null, "hc-expand topic-separate", {open: pagingSeparate},
+        el("summary", `この患者の別枠の未解決連絡（${range}・通話候補に自動選択しません）`));
+      const move = delta => {
+        separatePage += delta;
+        return load(null, true);
+      };
+      if (separatePage || answer.separate_more) {
+        sepBox.append(el("div", null, "card-actions",
+          separatePage ? button("別枠の前の25件", () => move(-25)) : null,
+          answer.separate_more && answer.separate_offset != null ? button("別枠の次の25件", () => move(25)) : null,
+          answer.separate_offset == null ? note("続きは個別の連絡履歴で確認してください。") : null));
+      }
       for (const category of ["family", "previsit", "other_recipient"]) {
         const rows = separate.filter(item => item.category === category);
         if (!rows.length) continue;
@@ -286,13 +298,12 @@ function topicCallForm(patient, choices, page, topics, {valid, resume, saved, ca
   const submit = el("button", "記録する内容を確認", "button button-primary", {type: "submit"});
   const back = el("button", "用件を選び直す", "text-button", {type: "button", onclick: () => leaveEditors(form, resume)});
   const actions = recordActions("用件別の連絡結果", reconcile);
-  const readCommon = () => formValues(fields, shared);
   const form = el("form", null, "contact-form", {autocomplete: "off"},
     el("h4", person.name + "への連絡", "", {tabIndex: -1}),
-    el("p", "回答は用件ごとに選びます。対象外の業務は専用画面で、患者・相手・版を再照合して記録します。", "hc-quiet"),
+    el("p", "回答は用件ごとに選びます。専用画面では患者と相手を確認し、必要な日時や手段を入力し直してください。", "hc-quiet"),
     actions.box);
   const formHandoffs = topicHandoffButtons({patient, recipient: person, recipientVersion: page.recipient_version,
-    readCommon, guard: () => valid() && form.isConnected, place: "form"}, form);
+    guard: () => valid() && form.isConnected, place: "form"}, form);
   if (formHandoffs.length) actions.box.before(el("div", null, "card-actions topic-handoffs", ...formHandoffs));
   const carryovers = new Map(page.carryovers.map(c => [c.carryover_id, c]));
   const carryChoices = Object.fromEntries(page.carryovers.map(c => [c.carryover_id, c.visit_date + "　" + c.body]));
