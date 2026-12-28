@@ -631,6 +631,7 @@
      "fmt",
      "holdFocus",
      "icon",
+     "panelReads",
      "postDay",
      "postTime",
      "readProblem",
@@ -744,6 +745,7 @@
     "openPostButton",
     "panelItem",
     "panelNotes",
+    "postLookupReads",
     "referenceParts",
     "referenceText",
     "registeredCard",
@@ -799,6 +801,7 @@
      "fail",
      "holdFocus",
      "icon",
+     "panelReads",
      "plainRow",
      "postTime",
      "readProblem",
@@ -847,7 +850,8 @@
    },
    "needs_at_load": {
     "ui_kit.js": [
-     "$"
+     "$",
+     "panelReads"
     ],
     "app_runtime.js": [
      "state"
@@ -11777,6 +11781,7 @@
      "el",
      "fmt",
      "icon",
+     "panelReads",
      "readProblem"
     ],
     "homecare_registry.js": [

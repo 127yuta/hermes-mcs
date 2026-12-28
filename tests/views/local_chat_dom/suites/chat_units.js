@@ -827,6 +827,55 @@ async function checkChatPatientReview() {
     await a2Close(saved);
   }
 }
+async function checkChatReviewSourceOrder() {
+  const saved = a1Saved(), controller = sandbox.AbortController, pending = [];
+  const mcs = {kind: "patient_room", project_id: 101}, patient = {patient_id: 31, name: "合成の本人"};
+  const items = [14, 15].map(id => ({id, project_id: 101, message_id: id, posted_at_ts: a1Day + id,
+    text: "合成の記載", source: "合成の投稿" + id}));
+  const review = {project_id: 101, sections: [{key: "requests", label: "依頼", total: 2, items}]};
+  try {
+    a2ForgetUnits();
+    sandbox.AbortController = AbortController;
+    await a1Open((kind, params, {signal} = {}) => {
+      if (kind === "chats" && params.project === 101) return a2Column([101], [a2Post(9, 101)]);
+      if (kind === "hc/patient-workspace") return {patient, mcs, review};
+      if (kind === "hc/sheet-post") {
+        const message = a2Post(params.message, 101, {reply_count: 0, stored_replies: 0});
+        const data = {project_id: 101, message};
+        return new Promise((resolve, reject) => pending.push({signal, reject, message: params.message,
+          finish: () => resolve({patient_id: 31, mcs, data})}));
+      }
+      return {items: [], next_cursor: null, replies: []};
+    }, {cols: [101]});
+    await a1Col("p101").querySelector(".chat-review-open").onclick();
+    const detail = document.getElementById("detail-content");
+    const [first, second] = detail.querySelectorAll(".chat-review-source");
+    const previous = first.onclick(), latest = second.onclick();
+    await second.onclick();
+    assert.deepEqual(pending.map(read => read.message), [15, 14]);
+    assert.equal(pending[0].signal.aborted, true);
+    assert.equal(pending[1].signal.aborted, false);
+    pending[1].reject(new Error("合成の取得失敗"));
+    await latest;
+    pending[0].finish();
+    await previous;
+    assert.equal(first.getAttribute("aria-busy"), null);
+    assert.equal(second.textContent, "再取得");
+    assert.match(content(detail), /投稿を取得できませんでした/);
+    const older = first.onclick(), retry = second.onclick();
+    pending[3].finish();
+    await retry;
+    pending[2].reject(new Error("合成の遅延エラー"));
+    await older;
+    assert.match(content(detail), /合成の本文 14/);
+    assert.doesNotMatch(content(detail), /合成の本文 15|投稿を取得できませんでした/);
+    assert.equal(first.textContent, "原文");
+    assert.equal(second.getAttribute("aria-busy"), null);
+  } finally {
+    sandbox.AbortController = controller;
+    await a2Close(saved);
+  }
+}
 async function checkChatPatientInfo() {
   const saved = a1Saved(), original = sandbox.openPatient, picked = [], calls = [];
   let header = {kind: "patient_room", patient: {patient_id: 31}};
@@ -1108,6 +1157,7 @@ module.exports = [
   collected("A2-7 checkChatA2PeriodSharedRoom", checkChatA2PeriodSharedRoom),
   collected("checkChatPatientInfo", checkChatPatientInfo),
   collected("chat patient review", checkChatPatientReview),
+  collected("chat review source order", checkChatReviewSourceOrder),
   collected("A2-10 checkChatA2PatientGroupsByUnit", checkChatA2PatientGroupsByUnit),
   collected("A2-11 checkChatA2SameNameGroups", checkChatA2SameNameGroups),
   collected("A2-12 checkChatA2PatientRangeNote", checkChatA2PatientRangeNote),

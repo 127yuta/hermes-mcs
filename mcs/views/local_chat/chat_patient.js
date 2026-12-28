@@ -52,13 +52,13 @@ async function openChatReview(cs, opener, restore = {}) {
   ++chatOpenTurn; // This choice supersedes any pending patient-info navigation.
   const panel = el("div", null, "chat-review",
     el("p", "経過を読込中…", "hc-quiet is-loading", {role: "status"}));
-  const request = openItemPanel(panel, opener);
-  const signal = detailRun?.signal || null;
+  openItemPanel(panel, opener);
+  const {signal, current: readingReview} = detailRun;
   state.detailPatient = ctx;
   state.detailProject = cs.project;
   $("detail-title").textContent = "患者の経過";
   $("detail-position").textContent = "";
-  const live = () => state.detailRequest === request && ctx.current();
+  const live = () => readingReview() && ctx.current();
   ctx.current = () => state.detailPatient === ctx && active();
   ctx.refresh = () => {
     if (!active()) return;
@@ -77,16 +77,16 @@ async function openChatReview(cs, opener, restore = {}) {
       throw error;
     }
   }};
+  const sourceReads = panelReads(signal);
   ctx.source = async (row, button, key) => {
     if (!live() || !button.isConnected) return;
-    const turn = ++ctx.sourceTurn;
-    const current = () => live() && turn === ctx.sourceTurn && button.isConnected;
+    const {current, signal: sourceSignal} = sourceReads.begin(() => live() && button.isConnected);
     const content = button.textContent;
     button.setAttribute("aria-busy", "true");
     button.classList.add("is-loading");
     try {
       const source = await readEvidence(row.project_id, row.message_id,
-        (kind, args) => ctx.sheet.read(kind, args, signal));
+        (kind, args) => ctx.sheet.read(kind, args, sourceSignal));
       if (!current()) return;
       ctx.anchor = key;
       return openDetail(source, {fromEvidence: true, expandOriginal: true, sheet: ctx.sheet, opener,
@@ -102,7 +102,6 @@ async function openChatReview(cs, opener, restore = {}) {
       button.classList.remove("is-loading");
     }
   };
-  ctx.sourceTurn = 0;
   try {
     // The detail panel stays visible even when the user maximizes another column.
     const data = await chatQueueSideRead(null,
