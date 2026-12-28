@@ -10,6 +10,7 @@ import datetime
 import sqlite3
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -95,7 +96,7 @@ def nursing_migrations(tmp_path):
 
 
 def composed(folder=None):
-    """The core plus pharmacy plus the synthetic module, in the order a config would name them."""
+    """A synthetic registry with the core, pharmacy and nursing, in that order."""
     return homecare_modules.Registry([pharmacy_module.MODULE, nursing_module(folder)])
 
 
@@ -371,14 +372,31 @@ def test_enabling_a_second_module_on_an_existing_pharmacy_ledger_keeps_its_rows(
         db.close()
 
 
-# --- the configured composition end to end -------------------------------------------------------------------------
+# --- the installation setting and synthetic compositions --------------------------------------------------------
 
-def test_the_configured_list_builds_the_same_composition(tmp_path, monkeypatch):
+@pytest.mark.parametrize("names", [["nursing"], ["pharmacy", "nursing"], ["nursing", "pharmacy"], ["nursing", "clinic"]])
+def test_bundling_more_modules_does_not_enable_them_in_user_settings(tmp_path, monkeypatch, names):
+    import mcs_config
+    import run_derive
+    monkeypatch.setattr(run_derive, "HOME", str(tmp_path))
+    for name in ("nursing", "clinic"):
+        monkeypatch.setitem(homecare_catalog.AVAILABLE, name, homecare_modules.Module(name, f"合成{name}"))
+    cfg = {"homecare": {"modules": names}}
+    errors, _ = mcs_config.validate_config({**cfg, "mcs_login_id": "synthetic", "notify_target": "local"})
+    assert any(error.startswith("homecare") and "薬局" in error for error in errors)
+    with pytest.raises(ValueError, match="^homecare_modules_invalid$"):
+        homecare_catalog.configured(cfg)
+    with pytest.raises(ValueError, match="^homecare_modules_invalid$"):
+        run_derive._homecare_cooperation_target(cfg)
+    assert not homecare_store.default_path(tmp_path).exists()
+
+
+@pytest.mark.parametrize("names", [("pharmacy", "nursing"), ("nursing", "pharmacy")])
+def test_the_synthetic_catalog_preserves_module_order_and_applies_migrations(tmp_path, monkeypatch, names):
     nursing = nursing_module(nursing_migrations(tmp_path))
     monkeypatch.setitem(homecare_catalog.AVAILABLE, "nursing", nursing)
-    cfg = {"homecare": {"modules": ["pharmacy", "nursing"]}}
-    registry = homecare_catalog.registry(homecare_catalog.configured(cfg))
-    assert [module.name for module in registry.modules] == ["core", "pharmacy", "nursing"]
+    registry = homecare_catalog.registry(names)
+    assert [module.name for module in registry.modules] == ["core", *names]
     db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
     try:
         assert db.execute("SELECT 1 FROM schema_migrations WHERE module='nursing'").fetchone() is not None
@@ -575,11 +593,11 @@ def test_a_declared_importer_runs_through_its_modules_api(tmp_path, monkeypatch)
     calls = []
     monkeypatch.setitem(homecare_catalog.AVAILABLE, "nursing", importing_nursing(calls))
     monkeypatch.setattr(run_derive, "HOME", str(tmp_path))
-    cfg = {"homecare": {"modules": ["nursing"]}}
     path = homecare_store.default_path(tmp_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     homecare_store.connect(path, homecare_catalog.registry(["nursing"]).modules).close()
-    target, names, skipped = run_derive._homecare_cooperation_target(cfg)
+    with patch.object(homecare_catalog, "configured", return_value=("nursing",)):
+        target, names, skipped = run_derive._homecare_cooperation_target({})
     assert skipped is None and target == path and names == ("nursing",)
     ledger = SimpleNamespace(db=sqlite3.connect(":memory:"))
     result = {"errors": []}
@@ -590,11 +608,13 @@ def test_a_declared_importer_runs_through_its_modules_api(tmp_path, monkeypatch)
     assert calls[0][2] == 200
 
 
-def test_a_configuration_without_importers_runs_nothing_and_keeps_the_skip_reason(tmp_path, monkeypatch):
+def test_a_module_without_importers_runs_nothing_and_keeps_the_skip_reason(tmp_path, monkeypatch):
     import run_derive
     monkeypatch.setitem(homecare_catalog.AVAILABLE, "nursing", nursing_module())
     monkeypatch.setattr(run_derive, "HOME", str(tmp_path))
-    assert run_derive._homecare_cooperation_target({"homecare": {"modules": ["nursing"]}})[2] == "pharmacy_module_disabled"
+    with patch.object(homecare_catalog, "configured", return_value=("nursing",)):
+        target = run_derive._homecare_cooperation_target({})
+    assert target == (None, ("nursing",), "pharmacy_module_disabled")
 
 
 def test_an_importer_without_a_run_function_is_refused():
@@ -712,11 +732,11 @@ def test_the_whole_derive_stage_runs_several_imports(tmp_path, monkeypatch):
     monkeypatch.setattr(mcs_signals, "evaluate", lambda *a, **k: {"errors": []})
     path = homecare_store.default_path(tmp_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    homecare_store.connect(path, homecare_catalog.registry(["nursing", "clinic"]).modules).close()
+    names = ("nursing", "clinic")
+    homecare_store.connect(path, homecare_catalog.registry(names).modules).close()
     result = {"errors": []}
-    with contextlib.closing(_ledger(tmp_path)) as store:
-        run_derive.stage_derive(store, result, time.monotonic() + 600,
-                                {"homecare": {"modules": ["nursing", "clinic"]}}, llm_budget_cap=0)
+    with contextlib.closing(_ledger(tmp_path)) as store, patch.object(homecare_catalog, "configured", return_value=names):
+        run_derive.stage_derive(store, result, time.monotonic() + 600, {"homecare": {}}, llm_budget_cap=0)
     assert [code for code, _, _ in calls] == ["nursing.posts", "clinic.posts"]
     assert result["homecare_cooperation"] == {"clinic.posts": {"imported": 1}}
     assert result["errors"] == ["homecare_cooperation: nursing.posts: ValueError"]
