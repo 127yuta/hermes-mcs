@@ -126,7 +126,6 @@ class Gateway:
             else:
                 self.example["conversation"] = dict(conversation_practice.SAMPLE)
             self._guided_conversation = conversation_practice.prepare_guided_practice()
-            self.example["conversation_guided_practice"] = dict(conversation_practice.VA50_SAMPLE)
             self._qr_practice, qr_reason = scenarios.prepare_qr_practice(
                 db, self._server.homecare_registry, self.actor, self.example)
             if self._qr_practice is None:
