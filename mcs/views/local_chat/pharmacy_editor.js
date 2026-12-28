@@ -863,7 +863,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // ---- The outlook: the difference from the prescription a save would be compared with (design 3.15).
   let previewTimer = null, previewTurn = 0, previewPaused = false;
   const linkage = !current && !copiedFrom && !options.dispensingLink
-    ? rxDispensingChoice(patientId, options.read, options.dispensingReads, () => changed(true)) : null;
+    ? rxDispensingChoice(patientId, options.read, options.dispensingReads, issued, () => changed(true)) : null;
   if (linkage) {
     (read ? context : sheet).append(linkage.container);
     form.refreshDispensing = linkage.refresh;
@@ -879,7 +879,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return base;
   };
   const asRequest = (input, linkOverride = null) => {
-    if (current) return {id: current.prescription_id, expected_version: current.version, values: input};
+    if (current) return {id: current.prescription_id, expected_version: current.version, values: input,
+      ...(current.paper_origin && hc.actor ? {actor: hc.actor} : {})};
     const link = linkOverride || dispensingLink();
     const reviewInfo = link ? form.reviewPatient?.() : null;
     return {
@@ -939,6 +940,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return parts;
   };
   const readError = error => {
+    if (error.fields?.includes("dispensing_link.dispensed_on")) return RX_EARLY_DISPENSING;
     if (!read) return "";
     const retry = "入力は残っています。「やめる」で閉じ、最初から撮り直してください。";
     const reasons = {
@@ -1010,6 +1012,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     if (!checked) {rowDraft?.sync(); reset.compare(); markUnsaved();}
     if (issued.value && message.textContent === "処方日を入力してください。") message.textContent = "";
+    if (message.textContent === RX_EARLY_DISPENSING) message.textContent = "";
     batchStarts.refresh();
     refreshNext();
     readFocus?.refresh();
@@ -1676,7 +1679,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
         ...line, selectedIngredient: rows[index].selectedIngredient, selectedProduct: rows[index].selectedProduct,
       }));
       const controls = [rxTable(displayLines, {...input, ...checked}), ...comparisonParts(checked, true)];
-      if (!link && checked.three_layer) controls.unshift(rxThreeLayerView(checked.three_layer, true));
+      if (!link && checked.three_layer) {
+        controls.unshift(rxThreeLayerView(checked.three_layer, true));
+        if (checked.three_layer.recheck_dispensing) controls.unshift(el("p",
+          "手帳の調剤結果は訂正前の処方に対するものです。訂正後は薬の対応を確認し直してください。", "hc-caution"));
+      }
       const later = checked.matches?.filter(match => match.reason === "later_dispensed" && match.read_source_kind === "techo");
       const separate = later?.length ? el("input", null, "", {type: "checkbox", name: "separate_prescription", required: true}) : null;
       if (separate) {

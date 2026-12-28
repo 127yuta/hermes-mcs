@@ -12,6 +12,7 @@ from homecare_records import InvalidFields, get, page, page_offset, record_id, r
 from homecare_store import Conflict, in_values, read_snapshot, transaction
 import homecare_write_requests as receipts
 from mcs_util import payload_hash, positive
+import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_comparison as comparison
 import pharmacy_dispensing_lifecycle as lifecycle
 import pharmacy_dispensing_sources as documents
@@ -80,16 +81,30 @@ def attach_prescription_reviews(db, patient_id, records, params, ctx):
     """Summarize the page, but load reviewed rows only for an explicitly opened prescription."""
     if not records:
         return
-    actor = _history_actor(params, ctx)
-    detail = "id" in params
+    _attach_reviews(db, patient_id, records, ctx, _history_actor(params, ctx), detail="id" in params)
+
+
+def attach_correction_reviews(db, draft, ctx):
+    """Show linked documents, without assigning old row positions to an edited prescription."""
+    actor = ctx.staff_id or ctx.actor
+    if actor is not None:
+        # The preview's normalized origin has not yet acquired the sealed work digest.
+        origin = draft["paper_origin"]
+        projected = {**draft, "paper_origin": {**origin, "work_digest": paper.dispensing_work_digest(origin)}}
+        _attach_reviews(db, draft["patient_id"], [draft], ctx, actor, detail=True,
+                        editing_digest=dispensing.content_digest(projected))
+
+
+def _attach_reviews(db, patient_id, records, ctx, actor, *, detail, editing_digest=None):
     reviews = []
+    recheck = False
     if actor is not None:
         documents._access(db, patient_id, actor, ctx.allowed)
         targets = {record["prescription_id"]: record for record in records}
         patient_version = get(db, "patient", patient_id)["version"] if detail else None
         marks, args = in_values(tuple(targets))
         rows = db.execute(f"""
-            SELECT v.prescription_id,d.read_source_id,d.version FROM pharmacy_dispensing_sources d
+            SELECT v.prescription_id,d.read_source_id,d.version,p.version,v.content_digest FROM pharmacy_dispensing_sources d
             JOIN pharmacy_read_sources r USING(read_source_id,patient_id)
             JOIN pharmacy_dispensing_source_versions v ON v.read_source_id=d.read_source_id
                 AND v.version=d.version AND v.state=d.state
@@ -97,7 +112,7 @@ def attach_prescription_reviews(db, patient_id, records, params, ctx):
             WHERE d.patient_id=? AND d.state='linked' AND r.released_at IS NULL AND r.read_source_kind='techo'
               AND p.voided_at IS NULL AND p.issued_on<=d.dispensed_on AND v.prescription_version<=p.version
               AND v.prescription_id IN ({marks}) ORDER BY d.read_source_id""", (patient_id, *args))
-        for rx_id, source_id, version in rows:
+        for rx_id, source_id, version, rx_version, digest in rows:
             record = targets[rx_id]
             if detail:
                 links.require_row_patient_scope(db, "pharmacy_dispensing_sources", "read_source_id", source_id, ctx.allowed)
@@ -105,17 +120,22 @@ def attach_prescription_reviews(db, patient_id, records, params, ctx):
                 review = comparison.compare(
                     db, ctx.registry, patient_id, actor=actor, allowed=ctx.allowed,
                     expected_patient_version=patient_version,
-                    prescription_id=rx_id, prescription_version=record["version"],
+                    prescription_id=rx_id, prescription_version=rx_version if editing_digest else record["version"],
                     read_source_id=source_id, expected_version=version)
                 if review["relation"]["status"] not in ("current", "same_content"):
                     continue
                 review["pairs"] = _compact(review["pairs"])
+                if editing_digest and digest != editing_digest:
+                    recheck = True
+                    review.update(pairs=[], comparisons=[], fields={})
                 reviews.append(review)
             record["has_linked_dispensing"] = True
-    if detail and (records[0].get("paper_origin") or reviews):
+    if detail and (reviews or (not editing_digest and records[0].get("paper_origin"))):
         record, = records
         record["three_layer"] = paper.three_layer_view_for_prescription(
             db, record["prescription_id"], record, reviews=reviews)
+        if recheck:
+            record["three_layer"]["recheck_dispensing"] = True
 
 
 def read(db, params, ctx):
@@ -369,12 +389,16 @@ def validate_combined(body, *, saving):
     if short and ("read_source_id" in link or "expected_version" in link):
         raise InvalidFields(["dispensing_link"])
     required = {"read_id"} if short else {"read_source_id", "expected_version"}
-    optional = {"patient_confirmed"} if short else set()
+    optional = {"paper_patient_confirmed"}
+    if short:
+        optional.add("patient_confirmed")
     (required if saving else optional).add("pairs")
     if missing := required - link.keys():
         raise InvalidFields([f"dispensing_link.{key}" for key in sorted(missing)])
     if link.keys() - required - optional:
         raise InvalidFields(["dispensing_link"])
+    if "paper_patient_confirmed" in link and link["paper_patient_confirmed"] is not True:
+        raise InvalidFields(["dispensing_link.paper_patient_confirmed"])
     if short:
         if "patient_confirmed" in link and link["patient_confirmed"] is not True:
             raise InvalidFields(["dispensing_link.patient_confirmed"])
@@ -421,9 +445,16 @@ def review_combined(db, body, draft, read, ctx, *, saving=False):
     same_read = short and read is not None and link["read_id"] == read["id"]
     if read is not None and read.get("source_kind") == "techo" and not same_read:
         raise InvalidFields(["dispensing_link"])
+    # A held book proves nothing about the identity on a newly scanned paper.
+    paper_match = read["patient_match"] if read and read["source_kind"] == "rx" else "not_paper"
+    paper_confirmed = link.get("paper_patient_confirmed", False)
+    if paper_match not in ("not_paper", "match", "unknown") or paper_confirmed != (paper_match == "unknown"):
+        raise InvalidFields(["dispensing_link.paper_patient_confirmed"])
     evidence = {"actor": ctx.actor, "allowed": _scope(ctx), "patient": patient,
                 "patient_version": access["expected_patient_version"],
                 "confirm_periods": bool(body.get("confirm_periods", False)), "same_read": same_read}
+    if paper_match != "not_paper":
+        evidence.update(paper_patient_match=paper_match, paper_patient_confirmed=paper_confirmed)
     if short:
         confirmed = link.get("patient_confirmed", False)
         held, rows = documents.verified_section(db, ctx.registry, patient, link["read_id"], **access,
@@ -449,6 +480,8 @@ def review_combined(db, body, draft, read, ctx, *, saving=False):
             raise Conflict("version_conflict")
 
     if draft["issued_on"] > document["dispensed_on"]:
+        if paper_match != "not_paper":
+            raise InvalidFields(["dispensing_link.dispensed_on"])
         raise Conflict("version_conflict")
     originals = [comparison._original(row) for row in document["lines"]]
     entered = [comparison._prescribed(row, pos, rp_no)

@@ -7331,6 +7331,7 @@
   {
    "name": "pharmacy_registration.js",
    "provides": [
+    "RX_EARLY_DISPENSING",
     "rxCheckedDispensing",
     "rxDispensingChoice",
     "rxDispensingLinkReview",
@@ -7527,6 +7528,7 @@
      "rxReadFocus"
     ],
     "pharmacy_registration.js": [
+     "RX_EARLY_DISPENSING",
      "rxCheckedDispensing",
      "rxDispensingChoice",
      "rxDispensingReceipt",

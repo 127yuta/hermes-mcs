@@ -106,12 +106,14 @@ function rxDispensingLinkReview(patientId, checked, linkSpec, current, onChange)
       const dispensing_link = fromRead
         ? {read_id: linkSpec.read_id, ...(linkSpec.patient_confirmed ? {patient_confirmed: true} : {}), pairs}
         : {read_source_id: linkSpec.read_source_id, expected_version: linkSpec.expected_version, pairs};
+      if (linkSpec.paper_patient_confirmed) dispensing_link.paper_patient_confirmed = true;
       return {dispensing_link};
     },
   };
 }
+const RX_EARLY_DISPENSING = "調剤日が交付日より前です。原本で日付を確かめ、調剤資料を選び直してください。";
 // Keep the paper as the only prescription draft. A book can be chosen once, never by list order.
-function rxDispensingChoice(patientId, draft, books, changed) {
+function rxDispensingChoice(patientId, draft, books, issued, changed) {
   const book = draft?.source_kind === "techo", canLink = rxCanConfirmDispensing();
   const container = el("div", null, "rx-field rx-field-wide", {"data-no-draft": "true"});
   const actor = hc.actor, scope = careScopeGuard();
@@ -120,33 +122,41 @@ function rxDispensingChoice(patientId, draft, books, changed) {
   const choices = new Map();
   const select = rxSelect("dispensing_choice", {"": "処方のみ登録"});
   select.className = "rx-dispensing-choice";
-  const identity = book && draft.patient === "unknown" ? el("input", null, "", {type: "checkbox"}) : null;
+  const confirmations = el("div");
+  const checks = new Map();
+  function identify(name, source) {
+    const input = el("input", null, "", {type: "checkbox", name});
+    input.onchange = () => changed();
+    checks.set(name, input);
+    confirmations.append(el("label", null, "rx-confirm-periods", input, el("span", `原本でこの患者の${source}と確認しました`)));
+  }
   if (book) {
-    if (identity) {
-      identity.onchange = () => changed();
-      container.append(el("label", null, "rx-confirm-periods", identity, el("span", "原本でこの患者の手帳と確認しました")));
-    }
+    if (draft.patient === "unknown") identify("patient_confirmed", "手帳");
     advice.textContent = canLink ? "手帳の調剤内容も登録します。" : "処方のみ登録します。調剤資料との照合は薬剤師が行います。";
   } else {
     if (!canLink && !books?.size) return null;
     if (canLink) container.append(rxLabeled("一緒に登録する調剤資料", select));
     for (const [id, {draft: item, label}] of books || []) {
-      if (!canLink || item.patient !== "match" || draft?.patient !== "match") continue;
+      if (!canLink || ![item.patient, draft?.patient].every(value => ["match", "unknown"].includes(value))) continue;
       const key = "scan-" + choices.size;
       const text = `手帳${choices.size + 1}　${label}　${item.record.lines[0]?.drug_name || "薬品名なし"}`;
       select.append(el("option", text, "", {value: key}));
-      choices.set(key, {link: {read_id: id}, label: text});
+      choices.set(key, {link: {read_id: id}, label: text, date: item.dispensed_on, unknown: item.patient === "unknown"});
     }
     if (!canLink) advice.textContent = "参照のみ（照合は薬剤師が行います）　" + [...books.values()].map(x => x.label).join(" ／ ");
-    else if (books?.size) advice.textContent = choices.size === books.size ? "選ばなかった手帳は保存しません。" :
-      "患者情報が一致した手帳だけを選べます。未照合の手帳は原本で本人を確認し、個別に読み取ってください。";
+    else if (books?.size) advice.textContent = "選ばなかった手帳は保存しません。";
     const load = el("option", "保留中の調剤資料を探す", "", {value: "load"});
     select.append(load);
     let offset = 0, revision;
     select.onchange = async () => {
+      checks.clear();
+      confirmations.replaceChildren();
+      const choice = choices.get(select.value);
+      if (choice && draft?.patient === "unknown") identify("paper_patient_confirmed", "処方箋");
+      if (choice?.unknown) identify("patient_confirmed", "手帳");
       changed();
       if (select.value !== "load") {
-        advice.textContent = choices.get(select.value)?.label || "調剤資料は保存しません。";
+        describe();
         return;
       }
       select.disabled = true;
@@ -162,7 +172,7 @@ function rxDispensingChoice(patientId, draft, books, changed) {
           const key = "held-" + row.read_source_id;
           const label = `調剤日 ${row.dispensed_on}　${row.source_institution}　資料ID ${row.read_source_id}・第${row.version}版`;
           select.insertBefore(el("option", label, "", {value: key}), load);
-          choices.set(key, {label, link: {read_source_id: row.read_source_id, expected_version: row.version}});
+          choices.set(key, {label, date: row.dispensed_on, link: {read_source_id: row.read_source_id, expected_version: row.version}});
         }
         offset += data.items.length;
         revision = data.revision;
@@ -175,17 +185,29 @@ function rxDispensingChoice(patientId, draft, books, changed) {
         select.disabled = false;
       }
     };
+    issued.addEventListener("input", () => {if (choices.has(select.value)) describe();});
   }
-  container.append(advice);
+  function describe() {
+    const choice = choices.get(select.value);
+    advice.textContent = choice ? choice.label + (choice.date < issued.value ? "　" + RX_EARLY_DISPENSING : "") : "調剤資料は保存しません。";
+  }
+  container.append(advice, confirmations);
   const selected = () => {
-    if (identity && !identity.checked) return undefined;
-    if (book) return canLink ? {read_id: draft.read_id, ...(identity ? {patient_confirmed: true} : {})} : null;
-    const link = choices.get(select.value)?.link;
-    if (link?.read_id && !books.has(link.read_id)) return undefined;
-    return select.value ? link : null;
+    const link = book ? canLink && {read_id: draft.read_id} : choices.get(select.value)?.link;
+    if (!link) return !book && select.value ? undefined : null;
+    if (!book && link.read_id && !books.has(link.read_id)) return undefined;
+    const result = {...link};
+    for (const [name, input] of checks) {
+      if (!input.checked) return undefined;
+      result[name] = true;
+    }
+    return result;
   };
   const problem = () => {
-    if (identity && !identity.checked) return {input: identity, text: "原本で患者を確認してください。"};
+    if (choices.get(select.value)?.date < issued.value) return {input: select, text: RX_EARLY_DISPENSING};
+    for (const input of checks.values()) {
+      if (!input.checked) return {input, text: "原本で患者を確認してください。"};
+    }
     if (selected() === undefined) return {input: select, text: "登録する調剤資料か「処方のみ登録」を選んでください。"};
     if (selected() && !active()) return {input: book ? container : select, text: "薬剤師と患者を確認できません。登録を中止しました。"};
     return null;

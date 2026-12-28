@@ -272,6 +272,67 @@ async function laterDispensedRegistration() {
   });
 }
 
-module.exports = [separateRegistration, openExistingRegistration, changedRegistration, registrationEvidence, laterDispensedRegistration,
+async function paperLinkSelection() {
+  const h = rxWorkspaceHarness({pharmacist: true, readBasis: "rx_51"});
+  const area = document.createElement("div");
+  document.body.append(area);
+  const draft = (id, source_kind, date, patient = "match") => ({
+    source_kind, patient, read_id: id, source_version: source_kind === "rx" ? "11" : "08", checks: [],
+    date_basis: source_kind === "rx" ? "issued" : "dispensed", dispensed_on: source_kind === "rx" ? null : date,
+    record: {issued_on: source_kind === "rx" ? date : "", institution: "合成" + id, department: "", prescriber: "",
+      prescription_kind: "", lines: [rxElectronicLine("合成錠", {selection_digest: "f".repeat(64)})],
+      product_units: {"1": "錠"}, direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}},
+  });
+  const drafts = [draft("A", "rx", "2026-12-17"), draft("B", "rx", "2026-12-17", "unknown"),
+    draft("C", "techo", "2026-12-16"), draft("D", "techo", "2026-12-18", "unknown")];
+  const queue = h.run("rxReadQueue")(area, drafts, () => {}, () => true, 1, () => {});
+  const pick = async index => {
+    area.querySelectorAll(".rx-read-select")[index].onclick(); await settle();
+    return area.querySelectorAll(".rx-workspace").find(form => !form.parentNode.hidden);
+  };
+  try {
+    h.writes[preview] = () => ({ok: false, data: {error: "version_conflict"}});
+    const first = await pick(0);
+    const select = first.querySelector(".rx-dispensing-choice");
+    select.value = "scan-0"; await select.onchange(); h.flush(); await settle();
+    assert.equal(first.querySelector(".rx-next").querySelector(".button-primary").disabled, false, "a wrong book must not expire the other draft");
+    assert.match(content(first), /交付日より前/);
+    await submit(first);
+    assert.equal(h.posts.filter(([path]) => path.endsWith(preview)).length, 0);
+    first.querySelector(".rx-read-switch").onclick();
+    const form = await pick(1);
+    const choice = form.querySelector(".rx-dispensing-choice");
+    choice.value = "scan-1"; await choice.onchange();
+    const paper = form.querySelector('[name="paper_patient_confirmed"]');
+    const book = form.querySelector('[name="patient_confirmed"]');
+    await submit(form);
+    paper.checked = true; paper.onchange();
+    await submit(form);
+    assert.equal(h.posts.filter(([path]) => path.endsWith(preview)).length, 0);
+    book.checked = true; book.onchange();
+    h.writes[preview] = () => ({ok: false, data: {error: "invalid_fields", fields: ["dispensing_link.dispensed_on"]}});
+    await submit(form);
+    assert.deepEqual(h.posts.at(-1)[1].dispensing_link, {read_id: "D", paper_patient_confirmed: true, patient_confirmed: true});
+    assert.match(content(form), /交付日より前/);
+    h.answers["hc/pharmacy/dispensing-sources"] = {items: [{patient_id: 1, read_source_id: 81, version: 3,
+      state: "pending", source_institution: "合成医院", dispensed_on: "2026-12-18"}], revision: "3", more: false};
+    choice.value = "load"; await choice.onchange();
+    choice.value = "held-81"; await choice.onchange();
+    assert.equal(form.querySelector('[name="patient_confirmed"]'), null);
+    const heldPaper = form.querySelector('[name="paper_patient_confirmed"]');
+    assert.ok(!heldPaper.checked && heldPaper !== paper);
+    const count = h.posts.length;
+    await submit(form);
+    assert.equal(h.posts.length, count);
+    heldPaper.checked = true; heldPaper.onchange();
+    h.writes[preview] = () => ({ok: false, data: {error: "version_conflict"}});
+    await submit(form);
+    assert.deepEqual(h.posts.at(-1)[1].dispensing_link, {read_source_id: 81, expected_version: 3, paper_patient_confirmed: true});
+    assert.ok(form.querySelector(".rx-next").querySelector(".button-primary").disabled, "patient or settings changes still block the entire scan");
+    assert.equal(h.created().length, 0);
+  } finally {queue.stop(); area.remove(); h.restore();}
+}
+
+module.exports = [paperLinkSelection, separateRegistration, openExistingRegistration, changedRegistration, registrationEvidence, laterDispensedRegistration,
   registrationPeriods, lateRegistrationRead, referenceOnlyRegistration]
   .map(test => whenPharmacy(collected("1610 " + test.name, test)));
