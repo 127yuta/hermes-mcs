@@ -1,10 +1,9 @@
 """Bind a pharmacy installation once. Staff, provider settings and the office display name are independent."""
 from __future__ import annotations
 
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import closing, contextmanager
 import os
 from pathlib import Path
-import secrets
 import sqlite3
 
 import safe_io
@@ -57,7 +56,7 @@ def should_enroll(root, before, after, *, explicit=False):
     return explicit or not (isinstance(old, str) and old.strip()) or registration_started(root)
 
 
-def _account(cfg):
+def configured_account(cfg):
     import mcs_account
     from mcs_util import positive
     if not isinstance(cfg, dict):
@@ -73,9 +72,9 @@ def _account(cfg):
     return uid
 
 
-def _check(record, cfg, *, confirm=False):
+def validate_registration(record, cfg, *, confirm=False):
     import mcs_config
-    uid = _account(cfg)
+    uid = configured_account(cfg)
     modules, error = mcs_config.homecare_module_list(cfg.get("homecare", {}))
     if (error or modules != [record["profession"]] or (confirm and uid is None)
             or record["login_sha256"] != login_digest(cfg.get("mcs_login_id"), record["tenant_id"])
@@ -87,7 +86,7 @@ def validate_config(root, cfg):
     """Recheck the merged settings before using the shared MCS identity."""
     record = _record(Path(root))
     if record:
-        _check(record, cfg)
+        validate_registration(record, cfg)
 
 
 def restore_confirmed_id(root, cfg):
@@ -106,7 +105,7 @@ def restore_confirmed_id(root, cfg):
         return False
     tenant_record.check_device(root, record)
     repaired = {**cfg, "mcs_account_user_id": record["account_id"]}
-    _check(record, repaired)
+    validate_registration(record, repaired)
     cfg.update(repaired)
     return True
 
@@ -116,11 +115,11 @@ def validate_change(root, before, after, *, confirm=False):
     root = Path(root)
     pending = tenant_record.read(root / PENDING)
     if pending is not None:
-        _check(pending, after)
+        validate_registration(pending, after)
         return
     record = _record(root)
     if record:
-        _check(record, after, confirm=confirm)
+        validate_registration(record, after, confirm=confirm)
         return
     # Existing installations keep their working account. In particular, a
     # configuration edit must not replace it just before the first enrollment.
@@ -133,11 +132,11 @@ def validate_change(root, before, after, *, confirm=False):
     if mcs_account.resolve_account(before)[1] == "alias_conflict":
         # Only the canonical id may survive removal of a conflicting legacy alias.
         if (mcs_account.resolve_account(after)[1] != "bound"
-                or _account(after) != before["mcs_account_user_id"]):
+                or configured_account(after) != before["mcs_account_user_id"]):
             raise TenantError(CHANGED)
         return
-    previous = _account(before)
-    if previous is not None and previous != _account(after):
+    previous = configured_account(before)
+    if previous is not None and previous != configured_account(after):
         raise TenantError(CHANGED)
 
 
@@ -165,7 +164,7 @@ def _populated_file(path):
     return False
 
 
-def _candidates(root, record):
+def registration_sources(root, record):
     """Reject an unrelated pair before writing an enrollment intent."""
     sources = {}
     for kind, filename in _DB_FILES:
@@ -181,7 +180,7 @@ def _candidates(root, record):
 
 
 @contextmanager
-def _registration_lock(root):
+def registration_lock(root):
     """Wait briefly for a collector, then check the update/restore fence while holding run.lock."""
     import writer_lock
     data = root / "data"
@@ -204,7 +203,7 @@ def _registration_lock(root):
         os.close(lock)
 
 
-def _registration_error(error):
+def registration_error(error):
     code = getattr(error, "sqlite_errorcode", 0) & 0xFF
     return TenantError(_BUSY if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) else _WRONG_DATA)
 
@@ -219,12 +218,12 @@ def preflight(root, before, cfg):
     record = tenant_record.read(root / PENDING)
     try:
         # A previous interrupted registration is the only case in which either file may have a mark.
-        with _registration_lock(root):
-            _candidates(root, record or {"account_id": _account(cfg), "tenant_id": None})
+        with registration_lock(root):
+            registration_sources(root, record or {"account_id": configured_account(cfg), "tenant_id": None})
     except TenantError:
         raise
     except (OSError, sqlite3.Error, ValueError) as error:
-        raise _registration_error(error) from None
+        raise registration_error(error) from None
 
 
 def verify_enrollment(path, db, kind, record):
@@ -239,57 +238,7 @@ def verify_enrollment(path, db, kind, record):
     _check_old(db, kind, record, require_profile=_populated_file(root / "data/homecare.db"))
 
 
-def _bind_existing(root, record, sources, stack):
-    """Each database owns its writer. Check both under reservation before marking either."""
-    databases = {}
-    if "ledger" in sources:
-        import ledger
-        databases["ledger"] = stack.enter_context(ledger.enrollment_writer(root, record))
-    if "homecare" in sources:
-        import homecare_store
-        databases["homecare"] = stack.enter_context(closing(homecare_store.connect(
-            sources["homecare"], (), migrate=False, existing_only=True, timeout=1, enrollment=record)))
-    for kind, db in databases.items():
-        tenant_database.bind(db, kind, record["tenant_id"])
-    for db in databases.values():
-        db.commit()
-
-
-def enroll(root, cfg):
-    """Publish once under the setup lock. A partial setup can resume only with the identical account."""
-    root = Path(root)
-    existing = tenant_record.read(root / NAME)
-    pending = tenant_record.read(root / PENDING)
-    if existing:
-        tenant_record.check_device(root, existing)
-        _check(existing, cfg)
-        if pending is not None:
-            if pending != existing:
-                raise TenantError(INVALID)
-            _finish(root)
-        return
-    if not pending:
-        tenant_record.check_device(root, None)
-        ident = secrets.token_hex(16)
-        pending = {"schema_version": 1, "profession": "pharmacy", "tenant_id": ident,
-                   "login_sha256": login_digest(cfg.get("mcs_login_id"), ident), "account_id": _account(cfg)}
-    _check(pending, cfg)
-    try:
-        with _registration_lock(root), ExitStack() as stack:
-            sources = _candidates(root, pending)
-            if not os.path.lexists(root / PENDING):
-                tenant_record.save(root / PENDING, pending, new=True)
-            tenant_record.check_device(root, pending, reserve=True)
-            _bind_existing(root, pending, sources, stack)
-            tenant_record.save(root / NAME, pending, new=True)
-            _finish(root)
-    except TenantError:
-        raise
-    except (OSError, sqlite3.Error, ValueError, RuntimeError) as error:
-        raise _registration_error(error) from None
-
-
-def _finish(root):
+def finish_registration(root):
     try:
         (root / PENDING).unlink()
         safe_io.fsync_dir(root)
@@ -302,8 +251,8 @@ def confirm_account(root, cfg):
     root = Path(root)
     record = _record(root)
     if record:
-        _check(record, cfg, confirm=True)
-        uid = _account(cfg)
+        validate_registration(record, cfg, confirm=True)
+        uid = configured_account(cfg)
         if uid is None:
             raise TenantError(INVALID)
         if record["account_id"] is None:

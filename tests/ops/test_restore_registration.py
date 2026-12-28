@@ -12,6 +12,7 @@ import pytest
 import mcs_backup as backup
 import mcs_restore as restore
 import mcs_tenant
+import tenant_enrollment
 import mcs_util
 import notify_spool
 import tenant_database
@@ -71,7 +72,7 @@ def devices(tmp_path, monkeypatch):
     slots = {old: tmp_path / "old-device", new: tmp_path / "new-device"}
     monkeypatch.setattr(tenant_record, "device_directory", lambda root: slots.get(Path(root)))
     monkeypatch.setattr(mcs_util, "HOME", str(new))
-    mcs_tenant.enroll(old, ACCOUNT)
+    tenant_enrollment.enroll(old, ACCOUNT)
     return old, new, slots[new] / "installation"
 
 

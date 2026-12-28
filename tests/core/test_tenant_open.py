@@ -12,6 +12,7 @@ import homecare_store
 import ledger
 import ledger_schema
 import mcs_tenant
+import tenant_enrollment
 import mcs_util
 import mcs_view
 import tenant_database
@@ -20,7 +21,7 @@ import tenant_database
 def _installation(root):
     root.mkdir(mode=0o700)
     cfg = {"mcs_login_id": "synthetic", "mcs_account_user_id": 123}
-    mcs_tenant.enroll(root, cfg)
+    tenant_enrollment.enroll(root, cfg)
     (root / "config.json").write_text(json.dumps(cfg))
     (root / "config.json").chmod(0o600)
     (root / "data").mkdir(mode=0o700, exist_ok=True)

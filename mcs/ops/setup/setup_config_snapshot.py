@@ -385,6 +385,7 @@ def _init_save_config(cfg, initial, args, *, origin='setup_init'):
     import config_edit
     import member_epoch
     import mcs_tenant
+    import tenant_enrollment
     import safe_io
     body = config_edit.config_text(cfg, too_large='config_too_large')
     parent = os.path.dirname(CONF_PATH) or '.'
@@ -410,7 +411,7 @@ def _init_save_config(cfg, initial, args, *, origin='setup_init'):
         had_directory = None if kind == 'invalid_backup' else member_epoch.enabled(previous)
         member_epoch.before_settings_save(CONF_PATH, had_directory, cfg)
         if enroll:
-            mcs_tenant.enroll(parent, cfg)
+            tenant_enrollment.enroll(parent, cfg)
         if kind == 'split':
             args._config_publication_started = True
             _publish_split_config(current, prepared, lock_fd, origin=origin)

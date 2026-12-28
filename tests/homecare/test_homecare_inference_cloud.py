@@ -151,6 +151,7 @@ def test_cloud_ask_passes_only_a_bound_reference_to_the_child(world, tmp_path, m
 def test_cloud_accounting_checks_the_main_ledger_before_opening_the_writer(tmp_path, monkeypatch, source):
     import ledger
     import mcs_tenant
+    import tenant_enrollment
     import mcs_util
     import tenant_database
 
@@ -164,7 +165,7 @@ def test_cloud_accounting_checks_the_main_ledger_before_opening_the_writer(tmp_p
     monkeypatch.setattr(cloud.writer_lock, "code_stamp", lambda: 1)
     account = {"mcs_login_id": "synthetic", "mcs_account_user_id": 123}
     if source != "legacy":
-        mcs_tenant.enroll(root, account)
+        tenant_enrollment.enroll(root, account)
     path.parent.mkdir(mode=0o700, exist_ok=True)
     if source == "homecare":
         homecare_store.connect(path, kit.REGISTRY.modules).close()
@@ -173,7 +174,7 @@ def test_cloud_accounting_checks_the_main_ledger_before_opening_the_writer(tmp_p
         other.mkdir(mode=0o700)
         with monkeypatch.context() as patch:
             patch.setattr(mcs_util, "HOME", str(other))
-            mcs_tenant.enroll(other, {**account, "mcs_login_id": "synthetic-other"})
+            tenant_enrollment.enroll(other, {**account, "mcs_login_id": "synthetic-other"})
             ledger.Ledger(str(other / "copy.db")).close()
         (other / "copy.db").rename(path)
     else:

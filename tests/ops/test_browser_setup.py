@@ -157,12 +157,13 @@ def test_bound_matching_account_finishes(tmp_path, monkeypatch):
 
 def test_interrupted_account_save_points_to_setup_without_exposing_the_confirmed_id(tmp_path, monkeypatch, capsys):
     import mcs_tenant
+    import tenant_enrollment
     import mcs_util
 
     base = {"mcs_login_id": "synthetic-pharmacy"}
     path = _patch_config(tmp_path, monkeypatch, base)
     monkeypatch.setattr(mcs_util, "HOME", str(path.parent))
-    mcs_tenant.enroll(path.parent, base)
+    tenant_enrollment.enroll(path.parent, base)
     mcs_tenant.confirm_account(path.parent, {**base, "mcs_account_user_id": 986731})
     before = path.read_bytes()
     result, asked = _run(tmp_path, _ProfileAdapter("ok", profile={"sender_id": 986731}))

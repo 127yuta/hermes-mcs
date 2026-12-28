@@ -9,6 +9,7 @@ import pytest
 
 import mcs_restore
 import mcs_tenant
+import tenant_enrollment
 import mcs_update
 import mcs_util
 import tenant_database
@@ -24,7 +25,7 @@ from test_restore_staging_ownership import World, _rows, _sha
 def installation(tmp_path):
     root = tmp_path / "synthetic-installation"
     root.mkdir(mode=0o700)
-    mcs_tenant.enroll(root, {"mcs_login_id": "synthetic", "mcs_account_user_id": 123})
+    tenant_enrollment.enroll(root, {"mcs_login_id": "synthetic", "mcs_account_user_id": 123})
     return root
 
 
@@ -85,20 +86,20 @@ def test_interrupted_enrollment_on_an_adopted_backup_only_unblocks_enrollment(
         else:
             fault.setattr(tenant_record, "save", interrupt_record)
         with pytest.raises(mcs_tenant.TenantError):
-            mcs_tenant.enroll(root, cfg)
+            tenant_enrollment.enroll(root, cfg)
     pending = tenant_record.read(root / tenant_record.PENDING)
     assert pending and not (root / tenant_record.NAME).exists()
     held(restored)
     assert writer_lock.writer_blocked(root=root)
     with pytest.raises(mcs_tenant.TenantError):
-        mcs_tenant.enroll(root, {**cfg, "mcs_login_id": "some-other-login"})
+        tenant_enrollment.enroll(root, {**cfg, "mcs_login_id": "some-other-login"})
     (restored / mcs_restore.BLOCKED).touch()
     with pytest.raises(mcs_tenant.TenantError):
         mcs_tenant.preflight(root, cfg, cfg)
     (restored / mcs_restore.BLOCKED).unlink()
     mcs_tenant.preflight(root, cfg, cfg)
     held(restored)
-    mcs_tenant.enroll(root, cfg)
+    tenant_enrollment.enroll(root, cfg)
     assert mcs_tenant.tenant_id(root) == pending["tenant_id"]
     assert mcs_restore.writers_resumed(str(restored))
     assert not writer_lock.writer_blocked(root=root)
@@ -192,7 +193,7 @@ def test_recovery_matches_the_app_for_a_synthetic_mac_reservation(tmp_path, monk
     slot = directory / "installation"
     copy = tmp_path / "copy.db"
     if case != "legacy":
-        mcs_tenant.enroll(root, {"mcs_login_id": "synthetic", "mcs_account_user_id": 123})
+        tenant_enrollment.enroll(root, {"mcs_login_id": "synthetic", "mcs_account_user_id": 123})
         tenant = mcs_tenant.tenant_id(root)
         if case == "orphaned_slot":
             (root / tenant_record.NAME).unlink()

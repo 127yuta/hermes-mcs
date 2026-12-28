@@ -12,6 +12,7 @@ import homecare_modules
 import homecare_store
 import ledger
 import mcs_tenant
+import tenant_enrollment
 import mcs_util
 import tenant_database
 import tenant_record
@@ -54,7 +55,7 @@ def _marks(root):
 
 def test_device_owner_is_fixed_across_users_and_config_loss(device):
     root, directory = device
-    mcs_tenant.enroll(root, BOUND)
+    tenant_enrollment.enroll(root, BOUND)
     marker = root / tenant_record.NAME
     content = marker.read_bytes()
     assert LOGIN.encode() not in content
@@ -63,23 +64,23 @@ def test_device_owner_is_fixed_across_users_and_config_loss(device):
     assert record["profession"] == "pharmacy" and record["account_id"] == 91001
     assert stat.S_IMODE(directory.stat().st_mode) == 0o700
     assert (directory / "installation").read_text() == record["tenant_id"]
-    mcs_tenant.enroll(root, {**BOUND, "homecare": {"modules": ["pharmacy"]}})
+    tenant_enrollment.enroll(root, {**BOUND, "homecare": {"modules": ["pharmacy"]}})
     assert marker.read_bytes() == content
     other = root.parent / "second"
     other.mkdir()
     with pytest.raises(mcs_tenant.TenantError):
-        mcs_tenant.enroll(other, FOREIGN)
+        tenant_enrollment.enroll(other, FOREIGN)
     assert not list(other.iterdir())
     marker.unlink()
     with pytest.raises(mcs_tenant.TenantError):
-        mcs_tenant.enroll(root, FOREIGN)
+        tenant_enrollment.enroll(root, FOREIGN)
     assert not marker.exists()
 
 
 @pytest.mark.parametrize("defect", ["wrong", "invalid", "missing", "link", "hardlink", "readonly", "exposed"])
 def test_missing_or_unverifiable_device_binding_blocks_existing_account(device, defect):
     root, directory = device
-    mcs_tenant.enroll(root, BOUND)
+    tenant_enrollment.enroll(root, BOUND)
     file = directory / "installation"
     if defect == "wrong":
         file.write_bytes(b"-" * 32)
@@ -99,12 +100,12 @@ def test_missing_or_unverifiable_device_binding_blocks_existing_account(device, 
     with pytest.raises(mcs_tenant.TenantError):
         mcs_tenant.validate_config(root, BOUND)
     with pytest.raises(mcs_tenant.TenantError):
-        mcs_tenant.enroll(root, BOUND)
+        tenant_enrollment.enroll(root, BOUND)
 
 
 @pytest.mark.parametrize("defect", ["profession", "extra", "number", "duplicate", "symlink", "hardlink", "mode"])
 def test_bad_installation_never_becomes_an_unassigned_database(tmp_path, defect):
-    mcs_tenant.enroll(tmp_path, BOUND)
+    tenant_enrollment.enroll(tmp_path, BOUND)
     marker = tmp_path / tenant_record.NAME
     if defect == "duplicate":
         marker.write_bytes(b'{"profession":"pharmacy",' + marker.read_bytes()[1:])
@@ -122,7 +123,7 @@ def test_bad_installation_never_becomes_an_unassigned_database(tmp_path, defect)
     with pytest.raises(mcs_tenant.TenantError):
         mcs_tenant.tenant_id(tmp_path)
     with pytest.raises(mcs_tenant.TenantError):
-        mcs_tenant.enroll(tmp_path, BOUND)
+        tenant_enrollment.enroll(tmp_path, BOUND)
 
 
 @pytest.mark.parametrize("new", [FOREIGN, BASE, {**BOUND, "mcs_account_user_id": "91001"},
@@ -130,7 +131,7 @@ def test_bad_installation_never_becomes_an_unassigned_database(tmp_path, defect)
                                   {**BOUND, "homecare": {"modules": ["nursing"]}},
                                   {**BOUND, "stamps": {"account_user_id": 91002}}, None, "bad"])
 def test_bad_legacy_configuration_never_falls_back_to_defaults(tmp_path, new):
-    mcs_tenant.enroll(tmp_path, BOUND)
+    tenant_enrollment.enroll(tmp_path, BOUND)
     path = tmp_path / "config.json"
     if new is not None:
         path.write_text(json.dumps(new) if isinstance(new, dict) else "{")
@@ -142,7 +143,7 @@ def test_bad_legacy_configuration_never_falls_back_to_defaults(tmp_path, new):
 
 
 def test_only_an_already_confirmed_id_can_be_recovered_after_config_save_failure(tmp_path):
-    mcs_tenant.enroll(tmp_path, BASE)
+    tenant_enrollment.enroll(tmp_path, BASE)
     assert not mcs_tenant.restore_confirmed_id(tmp_path, BASE.copy())
     mcs_tenant.confirm_account(tmp_path, BOUND)
     assert not mcs_tenant.restore_confirmed_id(tmp_path, {})
@@ -159,7 +160,7 @@ def test_only_an_already_confirmed_id_can_be_recovered_after_config_save_failure
     corrected = BASE.copy()
     assert mcs_tenant.restore_confirmed_id(tmp_path, corrected)
     assert corrected == BOUND
-    mcs_tenant.enroll(tmp_path, corrected)
+    tenant_enrollment.enroll(tmp_path, corrected)
 
 
 def test_enrollment_requires_first_login_or_the_specific_opt_in(tmp_path):
@@ -169,7 +170,7 @@ def test_enrollment_requires_first_login_or_the_specific_opt_in(tmp_path):
     assert mcs_tenant.should_enroll(tmp_path, {"notify_target": "off"}, BASE)
     assert not mcs_tenant.should_enroll(tmp_path, BASE, BASE)
     assert mcs_tenant.should_enroll(tmp_path, BASE, BASE, explicit=True)
-    mcs_tenant.enroll(tmp_path, BASE)
+    tenant_enrollment.enroll(tmp_path, BASE)
     assert mcs_tenant.should_enroll(tmp_path, BASE, BASE)
 
 
@@ -181,7 +182,7 @@ def test_preflight_and_save_treat_an_empty_homecare_file_identically(device):
     empty = data / "homecare.db"
     empty.touch()
     mcs_tenant.preflight(root, {}, BASE)
-    mcs_tenant.enroll(root, BASE)
+    tenant_enrollment.enroll(root, BASE)
     assert mcs_tenant.tenant_id(root) and empty.stat().st_size == 0
     assert not (root / tenant_record.PENDING).exists()
 
@@ -192,7 +193,7 @@ def test_legacy_homecare_needing_migration_never_reserves_a_slot(device):
     with closing(sqlite3.connect(root / "data/homecare.db")) as db:
         db.execute("DROP TABLE homecare_settings")
         db.commit()
-    for save in (lambda: mcs_tenant.preflight(root, BOUND, BOUND), lambda: mcs_tenant.enroll(root, BOUND)):
+    for save in (lambda: mcs_tenant.preflight(root, BOUND, BOUND), lambda: tenant_enrollment.enroll(root, BOUND)):
         with pytest.raises(mcs_tenant.TenantError):
             save()
         assert not mcs_tenant.registration_started(root) and not slot.exists()
@@ -227,17 +228,17 @@ def test_lock_fence_and_repeat_registration_preserve_the_old_pair(device):
     held = writer_lock.acquire_run_lock(str(root / "data/run.lock"))
     try:
         with pytest.raises(mcs_tenant.TenantError):
-            mcs_tenant.enroll(root, BOUND)
+            tenant_enrollment.enroll(root, BOUND)
     finally:
         os.close(held)
     hold = root / "data" / writer_lock.UPDATE_MARKER_NAME
     hold.touch()
     with pytest.raises(mcs_tenant.TenantError):
-        mcs_tenant.enroll(root, BOUND)
+        tenant_enrollment.enroll(root, BOUND)
     hold.unlink()
     assert not slot.exists() and not (root / tenant_record.PENDING).exists()
     assert _marks(root) == {"ledger": None, "homecare": None}
-    mcs_tenant.enroll(root, BOUND)
+    tenant_enrollment.enroll(root, BOUND)
     ident = mcs_tenant.tenant_id(root)
     assert ident and _marks(root) == {"ledger": ident, "homecare": ident}
     with closing(ledger.LedgerReader(str(root / "data/ledger.db"))) as reader:
@@ -262,7 +263,7 @@ def test_no_enrollment_without_proof_for_a_legacy_ledger(device, error):
             db.execute("DELETE FROM artifacts")
             db.commit()
     with pytest.raises(mcs_tenant.TenantError):
-        mcs_tenant.enroll(root, BASE if error == "no-id" else BOUND)
+        tenant_enrollment.enroll(root, BASE if error == "no-id" else BOUND)
     assert not (root / tenant_record.NAME).exists() and not (root / tenant_record.PENDING).exists()
     assert not slot.exists()
 
@@ -290,7 +291,7 @@ def test_enrollment_retries_only_the_same_identity_when_publication_fails(device
         else:
             patch.setattr(tenant_record, "save", interrupt_save)
         with pytest.raises(mcs_tenant.TenantError):
-            mcs_tenant.enroll(root, BOUND)
+            tenant_enrollment.enroll(root, BOUND)
     ident = (slot / "installation").read_text()
     expected = None if failure == "homecare_bind" else ident
     assert _marks(root) == {"ledger": expected, "homecare": expected}
@@ -298,8 +299,8 @@ def test_enrollment_retries_only_the_same_identity_when_publication_fails(device
     with pytest.raises(mcs_tenant.TenantError):
         mcs_tenant.tenant_id(root)
     with pytest.raises(mcs_tenant.TenantError):
-        mcs_tenant.enroll(root, FOREIGN)
-    mcs_tenant.enroll(root, BOUND)
+        tenant_enrollment.enroll(root, FOREIGN)
+    tenant_enrollment.enroll(root, BOUND)
     assert not (root / tenant_record.PENDING).exists()
     assert mcs_tenant.tenant_id(root) == ident
     assert _marks(root) == {"ledger": ident, "homecare": ident}

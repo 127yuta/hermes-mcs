@@ -96,12 +96,13 @@ def test_grouped_roundtrip_drill_restores_same_generation_homecare(world, monkey
 def test_isolated_group_restore_checks_both_tenants_at_adoption(world, monkeypatch, tmp_path, same_tenant):
     from contextlib import closing
     import mcs_tenant
+    import tenant_enrollment
     import mcs_util
     import tenant_database
 
     root = tmp_path / "synthetic-terminal"
     root.mkdir(mode=0o700)
-    mcs_tenant.enroll(root, {"mcs_login_id": "synthetic", "mcs_account_user_id": 123})
+    tenant_enrollment.enroll(root, {"mcs_login_id": "synthetic", "mcs_account_user_id": 123})
     tenant = mcs_tenant.tenant_id(root)
     other = "1" * 32 if tenant != "1" * 32 else "2" * 32
     _, paired = _paired_homecare(world, monkeypatch)

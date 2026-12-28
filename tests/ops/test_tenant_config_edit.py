@@ -7,7 +7,7 @@ import pytest
 
 import cloud_policy
 import config_edit
-import mcs_tenant
+import tenant_enrollment
 import mcs_util
 import provider_settings
 
@@ -39,7 +39,7 @@ def install(tmp_path, request, monkeypatch):
                "cloud_llm": {"mode": "off", "provider": "openai"}, "semantic": {"mode": "off"}, **binding}
         with config_edit._edit_lock(path):
             if enrolled:
-                mcs_tenant.enroll(root, cfg)
+                tenant_enrollment.enroll(root, cfg)
             _put(path, cfg)
             if request.param == "split":
                 data = root / "data"

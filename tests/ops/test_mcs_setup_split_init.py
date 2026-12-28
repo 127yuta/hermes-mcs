@@ -9,6 +9,7 @@ import pytest
 import cloud_policy
 import mcs_setup
 import mcs_tenant
+import tenant_enrollment
 import openai_client
 import provider_settings
 import semantic_jev
@@ -470,7 +471,7 @@ def test_new_config_is_published_only_after_the_external_ai_hold(tmp_path, monke
     monkeypatch.setattr(mcs_setup, 'HOME', str(tmp_path))
     cfg, initial = mcs_setup._init_config_snapshot()
     assert initial[0] == 'missing'
-    monkeypatch.setattr(mcs_tenant, 'enroll', lambda *_: pytest.fail('Cannot enroll without a login'))
+    monkeypatch.setattr(tenant_enrollment, 'enroll', lambda *_: pytest.fail('Cannot enroll without a login'))
     publish = safe_io.publish_new_bytes
 
     def interrupted_config(path, raw, *args, **kwargs):
@@ -490,7 +491,7 @@ def test_split_setup_save_records_the_saving_command(split, monkeypatch, origin)
     cfg, initial = mcs_setup._init_config_snapshot()
     cfg['cloud_llm']['daily_cost_limit_usd'] = 4
     enrolled = []
-    monkeypatch.setattr(mcs_tenant, 'enroll', lambda folder, after: enrolled.append((str(folder), after)))
+    monkeypatch.setattr(tenant_enrollment, 'enroll', lambda folder, after: enrolled.append((str(folder), after)))
     options = {} if origin is None else {'origin': origin}
     mcs_setup._init_save_config(cfg, initial, SimpleNamespace(_config_publication_started=False), **options)
     assert enrolled == ([(str(root), cfg)] if origin is None else [])

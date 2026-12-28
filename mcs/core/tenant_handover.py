@@ -37,10 +37,10 @@ def _check_config(root, record):
 
     owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
     cfg = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())["common"]
-    if mcs_tenant._account(cfg) is None:
+    if mcs_tenant.configured_account(cfg) is None:
         # Only a genuinely omitted id can be recovered by setup after adoption.
         cfg = {**cfg, "mcs_account_user_id": record["account_id"]}
-    mcs_tenant._check(record, cfg)
+    mcs_tenant.validate_registration(record, cfg)
 
 
 def _copy(path, data):
@@ -120,4 +120,4 @@ def claim(root: Path, record: dict) -> None:
     tenant_record.save(root / tenant_record.PENDING, record, new=True)
     tenant_record.check_device(root, record, reserve=True)
     tenant_record.save(root / tenant_record.NAME, record, new=True)
-    mcs_tenant._finish(root)
+    mcs_tenant.finish_registration(root)

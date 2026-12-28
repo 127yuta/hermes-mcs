@@ -7,6 +7,7 @@ import pytest
 import lifecycle_io
 import mcs_setup
 import mcs_tenant
+import tenant_enrollment
 import setup_wizard
 from test_mcs_setup import _init_env
 
@@ -211,7 +212,7 @@ def test_decline_or_interrupt_precedes_all_writers(monkeypatch, tmp_path, answer
     monkeypatch.setattr(mcs_setup, "_init_store_secrets", lambda *a: pytest.fail("secret write"))
     monkeypatch.setattr(lifecycle_io, "store_keychain", lambda *a: pytest.fail("keychain write"))
     monkeypatch.setattr(lifecycle_io, "write_env", lambda *a: pytest.fail("env write"))
-    monkeypatch.setattr(mcs_tenant, "enroll", lambda *a: pytest.fail("tenant enrollment"))
+    monkeypatch.setattr(tenant_enrollment, "enroll", lambda *a: pytest.fail("tenant enrollment"))
     monkeypatch.setattr(mcs_setup, "_init_save_config", lambda *a: pytest.fail("config write"))
     monkeypatch.setattr(mcs_setup, "_apply_plugin_integration", lambda *a: pytest.fail("Hermes write"))
     assert mcs_setup.main(["init"]) == 130
@@ -275,7 +276,7 @@ def test_interactive_initial_login_and_legacy_registration(monkeypatch, tmp_path
     _init_env(monkeypatch, tmp_path, cfg)
     path = tmp_path / "c.json"
     if case in ("recover", "wrong-recovery"):
-        mcs_tenant.enroll(tmp_path, cfg)
+        tenant_enrollment.enroll(tmp_path, cfg)
     if case not in ("legacy", "register"):
         path.unlink()
     previous = mcs_tenant.tenant_id(tmp_path)
@@ -345,7 +346,7 @@ def test_init_cannot_replace_or_clear_shared_account(monkeypatch, tmp_path, caps
            "notify_target": "local"}
     _init_env(monkeypatch, tmp_path, cfg)
     monkeypatch.setattr(mcs_setup, "_init_store_secrets", lambda *_: pytest.fail("secret write"))
-    monkeypatch.setattr(mcs_tenant, "enroll", lambda *_: pytest.fail("tenant enrollment"))
+    monkeypatch.setattr(tenant_enrollment, "enroll", lambda *_: pytest.fail("tenant enrollment"))
     if flags is None:
         def answer(prompt):
             assert "setup.save" not in prompt and cfg["mcs_login_id"] not in prompt

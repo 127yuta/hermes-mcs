@@ -6,6 +6,7 @@ import config_edit
 import lifecycle_io
 import mcs_setup
 import mcs_tenant
+import tenant_enrollment
 import external_transfer
 import safe_io
 import setup_config_snapshot
@@ -125,7 +126,7 @@ def test_init_rechecks_then_enrolls_under_the_save_lock(monkeypatch, tmp_path, c
         locked_step("enroll")
 
     monkeypatch.setattr(mcs_tenant, "validate_change", validate)
-    monkeypatch.setattr(mcs_tenant, "enroll", enroll)
+    monkeypatch.setattr(tenant_enrollment, "enroll", enroll)
     monkeypatch.setattr(mcs_setup, "_init_store_secrets", lambda *_: steps.append("secrets"))
     status = mcs_setup.main(["init", "--yes", "--login-id", cfg["mcs_login_id"], "--notify-target", "local"])
     assert steps == ["preflight", "secrets", "recheck"] + ([] if refusal == "recheck" else ["enroll"])

@@ -382,12 +382,13 @@ class DownloadsTest(unittest.TestCase):
 
     def test_registered_office_builds_a_new_map_without_a_homecare_ledger(self):
         import mcs_tenant
+        import tenant_enrollment
         import mcs_util
 
         root = self.path.parent / "registered"
         root.mkdir(mode=0o700)
         with patch.object(mcs_util, "HOME", str(root)):
-            mcs_tenant.enroll(root, {"mcs_login_id": "synthetic", "mcs_account_user_id": 123})
+            tenant_enrollment.enroll(root, {"mcs_login_id": "synthetic", "mcs_account_user_id": 123})
             maps = files.Files(store.default_path(root), self.registry)
             maps.directory(create=True)
             path = maps.path("a" * 32)

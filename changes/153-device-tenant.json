@@ -13,6 +13,7 @@
     "在宅台帳だけを読み取れないときも、取得できた範囲の定期まとめを作成します。"
   ],
   "refs": [
+    "mcs/ops/setup/tenant_enrollment.py",
     "mcs/core/mcs_tenant.py",
     "mcs/core/tenant_record.py",
     "mcs/core/tenant_database.py",
