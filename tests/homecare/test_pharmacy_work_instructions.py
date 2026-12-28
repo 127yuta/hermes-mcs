@@ -16,7 +16,7 @@ import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as reports
 from rx_testkit import line
-from test_pharmacy_dispensing import checks, create, step
+from test_pharmacy_dispensing import checks, create, step, write
 from test_pharmacy_jahis_rx import HEAD, RP, raw
 from test_pharmacy_visit_report import REGISTRY, TODAY, VISIT_DAY, drafted, world as world
 
@@ -44,7 +44,16 @@ def _processing(w, method="crush", *, confirmed=False):
             "value": {"method": method, "confirmation": confirmation, "note": "合成の内部メモ"}}
 
 
-def test_paper_only_corrections_recheck_the_original_set_and_keep_its_audit(world):
+def _legacy_digest(rx):
+    fields = ["issued_on", "prescription_kind", "institution", "department", "prescriber", "lines", "prep_groups", "mixes"]
+    if rx.get("instructions"):
+        fields.append("instructions")
+    content = [rx[key] for key in fields]
+    return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_paper_only_corrections_recheck_the_original_set_and_keep_its_audit(world, monkeypatch, legacy):
     w, db = world, world.db
     parsed = pharmacy_jahis_rx.parse_rx(raw([
         *HEAD, "52,5081224", "63,3,1", "101,1,1,,42", "102,1,14,42", RP[1],
@@ -57,10 +66,17 @@ def test_paper_only_corrections_recheck_the_original_set_and_keep_its_audit(worl
     with transaction(db):
         entered = dispensing.from_registration_tx(db, original, w.clerk)
     assert not entered["changed"] and entered["content_digest"] is None
-    audit = step(db, w.clerk, entered)
+    with monkeypatch.context() as previous:
+        if legacy:
+            previous.setattr(dispensing, "content_digest", _legacy_digest)
+        audit = step(db, w.clerk, entered)
+    started = pharmacy_api.read(db, "dispensing.order", {"id": audit["order_id"]})["record"]
+    assert not started["changed"] and not started["stale"]
+    assert started["current_digest"] == dispensing.content_digest(original)
+    assert (started["content_digest"] != started["current_digest"]) is legacy
     stapling = step(db, w.pharmacist, audit, checks=checks(w.clerk))
     ready = step(db, w.clerk, step(db, w.clerk, stapling))
-    assert ready["ready"] and ready["content_digest"] == dispensing.content_digest(original)
+    assert ready["ready"] and ready["content_digest"] == started["content_digest"]
     current = original
     for case in ("expiry", "restriction", "restore", "split", "restore", "quantity"):
         revised = deepcopy(original["paper_origin"])
@@ -89,16 +105,71 @@ def test_paper_only_corrections_recheck_the_original_set_and_keep_its_audit(worl
         step(db, w.pharmacist, detail, "restart", expected_digest=ready["content_digest"])
     restarted = step(db, w.pharmacist, detail, "restart", expected_digest=detail["current_digest"])
     assert not restarted["stale"] and restarted["step"] == "input"
+    assert restarted["content_digest"] == dispensing.content_digest(current)
     assert restarted["events"][:-1] == ready["events"]
+
+
+def test_legacy_work_compares_each_order_to_its_own_paper_edition(world, monkeypatch):
+    w, db = world, world.db
+    original = _save(w, instructions=[_processing(w, confirmed=True)])
+    no_paper = step(db, w.clerk, create(db, w.clerk, original))
+    first = _save(w, original, paper_origin={"split": {"current": 1, "total": 3}})
+    revised = _save(w, first, paper_origin={"split": {"current": 2, "total": 3}})
+    working = _save(w, revised, note="合成の受付メモ")
+    with monkeypatch.context() as previous:
+        previous.setattr(dispensing, "content_digest", _legacy_digest)
+        started = step(db, w.clerk, create(db, w.clerk, working, kind="partial"))
+    assert started["content_digest"] == no_paper["content_digest"]
+    assert started["content_version"] > revised["paper_origin"]["version"]
+    expiry = _save(w, working, paper_origin={**revised["paper_origin"], "expires_on": "2026-12-25"})
+    orders = dispensing.for_prescription(db, expiry)
+    assert [row["changed"] for row in orders] == [True, False]
+    bulk = [{"prescription_id": row["prescription_id"], "content_version": row["content_version"],
+             "prescription_digest": row["content_digest"], "current_version": expiry["version"]} for row in orders]
+    dispensing.attach_content_changes(db, bulk, "prescription_id", "content_version")
+    assert [row["content_changed"] for row in bulk] == [True, False]
+    restored = _save(w, expiry, paper_origin=first["paper_origin"])
+    assert all(row["changed"] for row in dispensing.for_prescription(db, restored))
+    amended = _save(w, restored, paper_origin=revised["paper_origin"], instructions=[])
+    assert all(row["changed"] for row in dispensing.for_prescription(db, amended))
+
+
+def test_cancelled_orders_read_each_sealed_instruction_edition_only_once(world):
+    w, db = world, world.db
+    rx = _save(w, instructions=[_processing(w, confirmed=True)], lines=[line(days=7, started_on=VISIT_DAY)])
+
+    def measure(current):
+        statements = []
+        db.set_trace_callback(lambda sql: statements.append(" ".join(sql.split())))
+        try:
+            orders = dispensing.for_prescription(db, current)
+        finally:
+            db.set_trace_callback(None)
+        assert all(row["status"] == "cancelled" for row in orders)
+        reads = sum("FROM requested JOIN pharmacy_instruction_versions" in sql for sql in statements)
+        return orders, len(statements), reads
+
+    for index in range(5):
+        started = step(db, w.clerk, create(db, w.clerk, rx))
+        write(db, w.pharmacist, "cancel", id=started["order_id"], expected_version=started["version"], reason="合成の取消")
+        rx = prescriptions.confirm_periods(db, rx["prescription_id"], expected_version=rx["version"],
+                                           actor=w.pharmacist, registry=REGISTRY)
+        if index == 0:
+            _, single_count, reads = measure(rx)
+            assert reads == 0
+    orders, count, reads = measure(rx)
+    assert len(orders) == 5 and count == single_count and reads == 0
+    assert all(not row["instruction_summary"]["items"] for row in orders)
+    revised = _save(w, rx, instructions=[_processing(w, "divide", confirmed=True)])
+    orders, count, reads = measure(revised)
+    assert len(orders) == 5 and count == single_count + 2 and reads == 1
+    assert all(row["instruction_summary"]["items"][0]["changed_axes"] == ["method"] for row in orders)
 
 
 def test_board_compares_each_orders_working_edition_including_removed_instructions(world):
     w, db = world, world.db
     rx = _save(w, instructions=[_processing(w, confirmed=True)])
-    legacy = [rx[key] for key in ("issued_on", "prescription_kind", "institution", "department",
-                                  "prescriber", "lines", "prep_groups", "mixes", "instructions")]
-    assert dispensing.content_digest(rx) == hashlib.sha256(
-        json.dumps(legacy, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    assert dispensing.content_digest(rx) == _legacy_digest(rx)
     started = step(db, w.clerk, create(db, w.clerk, rx))
     assert not started["instruction_summary"]["items"]
     revised = _save(w, rx, instructions=[_processing(w, "divide", confirmed=True)])

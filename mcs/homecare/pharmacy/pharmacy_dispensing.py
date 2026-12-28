@@ -40,20 +40,53 @@ def content_digest(rx):
                                       "prescriber", "lines", "prep_groups", "mixes")]
     if rx.get("instructions"):
         content.append(rx["instructions"])
-    # Only a sealed paper edition contributes. Keep the original byte sequence for older prescriptions.
+    # Prescriptions without a sealed paper keep their original byte sequence.
     if work_digest := (rx.get("paper_origin") or {}).get("work_digest"):
         content.append(work_digest)
     return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def compare_work(db, prescriptions, references):
+    """Return the current digests and changed (prescription, working version, saved digest) references.
+
+    A pre-paper digest proves only the registered content. For such a match, independently require the
+    sealed paper in force at the working version to agree with the prescription being compared.
+    """
+    digests = {key: content_digest(rx) for key, rx in prescriptions.items()}
+    changed, legacy, wanted = set(), {}, set()
+    for key, version, saved in references:
+        if not saved or saved == digests.get(key):
+            continue
+        changed.add((key, version, saved))
+        rx = prescriptions.get(key)
+        if (not rx or not (rx.get("paper_origin") or {}).get("work_digest")
+                or type(version) is not int or not 0 < version <= rx["version"]):
+            continue
+        if key not in legacy:
+            legacy[key] = content_digest({**rx, "paper_origin": None})
+        if saved == legacy[key]:
+            wanted.add((key, rx["patient_id"], version))
+    if wanted and table_exists(db, "pharmacy_paper_prescriptions"):
+        for key, version, prior in db.execute("""
+                WITH wanted AS (
+                    SELECT json_extract(value,'$[0]') AS id, json_extract(value,'$[1]') AS patient,
+                           json_extract(value,'$[2]') AS edition FROM json_each(?))
+                SELECT id, edition, (SELECT p.work_digest FROM pharmacy_paper_prescriptions p
+                    WHERE p.prescription_id=wanted.id AND p.patient_id=wanted.patient AND p.version<=wanted.edition
+                    ORDER BY p.version DESC LIMIT 1) FROM wanted""", (json.dumps(list(wanted)),)):
+            if prior and prior == prescriptions[key]["paper_origin"]["work_digest"]:
+                changed.discard((key, version, legacy[key]))
+    return digests, changed
 
 
 def attach_content_changes(db, rows, id_field, version_field):
     """Compare dispensing instructions in bulk only where the prescription version advanced."""
     pending = [row for row in rows if row["prescription_digest"] and row[version_field] != row["current_version"]]
     current = pharmacy_prescriptions.for_ids(db, list({row[id_field] for row in pending}))
-    digests = {key: content_digest(rx) for key, rx in current.items()}
+    _, changed = compare_work(db, current, ((r[id_field], r[version_field], r["prescription_digest"]) for r in pending))
     for row in rows:
         saved = row.pop("prescription_digest")
-        row["content_changed"] = bool(saved and saved != digests.get(row[id_field], saved))
+        row["content_changed"] = bool(saved and (row[id_field], row[version_field], saved) in changed)
 
 
 def _instruction_blockers(rx):
@@ -77,29 +110,30 @@ def _instruction_blockers(rx):
 
 
 def _prior_instructions(db, rows):
-    """Read the last sealed instructions at each order's working version, including explicit removals."""
+    """Attach each distinct earlier instruction edition once. A stored empty edition is an explicit removal."""
     if not rows or not table_exists(db, "pharmacy_instruction_versions"):
         return {}
     marks, args = in_values([row["order_id"] for row in rows])
-    editions = defaultdict(dict)
+    editions, working = defaultdict(dict), {}
     for row in db.execute(f"""
             SELECT o.prescription_id,o.patient_id,o.content_version AS version,
                    (SELECT max(v.version) FROM pharmacy_instruction_versions v
                     WHERE v.owner_kind='prescription' AND v.owner_id=o.prescription_id
                     AND v.patient_id=o.patient_id AND v.version<=o.content_version) AS instruction_version
-            FROM pharmacy_dispensing_orders o WHERE o.order_id IN ({marks})""", args):
-        # Different orders of one prescription may have started on different versions.
-        editions[row["prescription_id"]][row["version"]] = dict(row)
+            FROM pharmacy_dispensing_orders o JOIN pharmacy_prescriptions r
+              ON r.prescription_id=o.prescription_id AND r.patient_id=o.patient_id
+            WHERE o.order_id IN ({marks}) AND r.instruction_version>o.content_version""", args):
+        # The current edition is already attached. Multiple earlier working versions can share one seal.
+        key, edition = row["prescription_id"], row["instruction_version"]
+        working[key, row["version"]] = editions[key].setdefault(edition, dict(row)) if edition else {}
     # attach accepts one edition per prescription. Batch unrelated prescriptions even when their versions differ.
     for batch in zip_longest(*(versions.values() for versions in editions.values())):
         instruction_store.attach(db, "prescription", (row for row in batch if row is not None))
-    return {(key, version): row.get("instructions", [])
-            for key, versions in editions.items() for version, row in versions.items()}
+    return {ref: row.get("instructions", []) for ref, row in working.items()}
 
 
-def _state(row, rx, prior):
+def _state(row, rx, prior, digests, changed):
     order = dict(row)
-    digest = content_digest(rx)
     rx_instructions = rx.get("instructions") or []
     blocked_reasons = _instruction_blockers(rx)
     # Before work starts there is no previous edition to call a change. Still show pending confirmations.
@@ -107,8 +141,8 @@ def _state(row, rx, prior):
     board_summary = instruction_diff.summarize_instruction_changes(before, rx_instructions)["dispensing_board"]
     detail_sections = instruction_diff.required_detail_sections(rx.get("lines") or [], rx_instructions)
     order["current_version"] = rx["version"]
-    order["current_digest"] = digest
-    order["changed"] = order["content_digest"] not in (None, digest)
+    order["current_digest"] = digests[row["prescription_id"]]
+    order["changed"] = (row["prescription_id"], row["content_version"], row["content_digest"]) in changed
     order["stale"] = bool(order["voided"] or order["changed"])
     order["blocked_reasons"] = blocked_reasons
     order["instruction_summary"] = board_summary
@@ -124,7 +158,9 @@ def _summaries(db, rows, prescriptions=None):
         prescriptions = pharmacy_prescriptions.for_ids(db, list({r["prescription_id"] for r in rows}))
     prior = _prior_instructions(db, [row for row in rows if row["content_version"] and
                                      row["content_version"] < prescriptions[row["prescription_id"]]["version"]])
-    return [_state(row, prescriptions[row["prescription_id"]], prior) for row in rows]
+    digests, changed = compare_work(db, prescriptions, (
+        (row["prescription_id"], row["content_version"], row["content_digest"]) for row in rows))
+    return [_state(row, prescriptions[row["prescription_id"]], prior, digests, changed) for row in rows]
 
 
 def for_prescription(db, rx):
