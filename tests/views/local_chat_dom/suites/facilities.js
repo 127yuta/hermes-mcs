@@ -1130,6 +1130,35 @@ async function checkInstallSettings() {
       assert.equal(hc.stamps, true);
       assert.equal(hc.summary, true);
     }
+    // The POST contract, not the presence of a translated error message,
+    // determines whether the old request can still have been accepted.
+    for (const error of ["settings_unavailable", "bad_request", "untranslated_refusal", "connection_lost"]) {
+      enableBoth();
+      const before = posts.length, checks = sessionReads;
+      sandbox.opsPost = async (route, body) => {
+        posts.push([route, body]);
+        hc.csrf += "-rotated";
+        throw Object.assign(new Error(error), {unknown: error === "connection_lost"});
+      };
+      await enterSettings();
+      await disable("stamps", "stamps.enabled");
+      await enterSettings();
+      await select("stamps");
+      const unknown = error === "connection_lost";
+      assert.equal(field("stamps.enabled").closest("fieldset").disabled, unknown, error);
+      if (unknown) {
+        assert.equal(hc.stamps, null);
+        assert.equal(sessionReads, checks);
+        stamps = false;
+        await button(panel(), "保存状態を確認").onclick(); await settle();
+      } else {
+        assert.match(content(panel()), /スタンプ.*拒否/);
+        assert.equal(hc.stamps, true);
+      }
+      assert.equal(run("pendingInstallAccess()"), undefined);
+      assert.equal(posts.length, before + 1);
+      assert.equal(sessionReads, checks + 1);
+    }
     // If the server accepted instead, keep the actual receipt for the
     // same login. An old screen never polls using the new token.
     {
@@ -1158,16 +1187,27 @@ async function checkInstallSettings() {
     }
     // Showing a refusal on return must preserve the separate retry for
     // session availability. A retry reads only the session, never the POST.
-    for (const [name, key] of [["stamps", "stamps.enabled"], ["periodic", "periodic_summary.enabled"]]) {
+    for (const [name, key, parallel] of [
+      ["stamps", "stamps.enabled", false], ["periodic", "periodic_summary.enabled", false],
+      ["stamps", "stamps.enabled", true], ["periodic", "periodic_summary.enabled", true],
+    ]) {
       enableBoth();
       const before = posts.length, checks = sessionReads;
       let failSession;
       sandbox.api = async (kind, ...args) => {
+        if (kind === "ops/receipt") return {receipt: {outcome: "unknown"}};
         if (kind !== "session" || failSession) return accessApi(kind, ...args);
         return new Promise((resolve, reject) => {
           failSession = () => reject(Object.assign(new Error("unavailable"), {status: 503}));
         });
       };
+      if (parallel) {
+        sandbox.opsPost = queue;
+        sandbox.awaitOpsReceipt = async () => ({outcome: "unknown"});
+        await enterSettings();
+        if (name === "stamps") await disable("periodic", "periodic_summary.enabled");
+        else await disable("stamps", "stamps.enabled");
+      }
       sandbox.opsPost = async (route, body) => {
         posts.push([route, body]);
         throw new Error("settings_invalid");
@@ -1183,14 +1223,26 @@ async function checkInstallSettings() {
       await open().onclick(); await settle();
       assert.match(content(panel()), /拒否.*組み合わせ/);
       assert.equal(name === "stamps" ? hc.stamps : hc.summary, null);
+      assert.ok(button(panel(), "利用可否を確認"));
+      await button(hc.page, "業務設定").onclick();
+      await open().onclick(); await settle();
       const retry = button(panel(), "利用可否を確認");
       assert.ok(retry, "a hidden failed session is still actionable");
       await retry.onclick(); await settle();
-      assert.equal(hc.stamps, true);
-      assert.equal(hc.summary, true);
-      assert.equal(posts.length, before + 1);
+      assert.equal(name === "stamps" ? hc.stamps : hc.summary, true);
       assert.equal(sessionReads, checks + 1);
       assert.equal(button(panel(), "利用可否を確認"), null);
+      if (parallel) {
+        assert.equal(name === "stamps" ? hc.summary : hc.stamps, null);
+        assert.equal(run("installAccessState().failures.size"), 0);
+        sandbox.api = async (kind, ...args) => kind === "ops/receipt" ?
+          {receipt: {outcome: "rejected", error: "settings_invalid"}} : accessApi(kind, ...args);
+        await button(panel(), "保存状態を確認").onclick(); await settle();
+      }
+      assert.equal(hc.stamps, true);
+      assert.equal(hc.summary, true);
+      assert.equal(posts.length, before + (parallel ? 2 : 1));
+      assert.equal(run("installAccessState()"), undefined);
     }
     sandbox.opsPost = queue;
     // A settings tab round trip can invalidate the view while the receipt

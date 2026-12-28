@@ -11,6 +11,8 @@ const installTopics = {
 const installDictionaryTitle = "投稿の薬剤名を照合（医薬品辞書）";
 const installModes = {on: "照合する", reference: "参照のみ", off: "使わない", invalid: "要確認"};
 const installRefusals = new Map([
+  ["settings_unavailable", "運用設定を利用できません。配信元のMacの状況を確認してください。"],
+  ["bad_request", "変更の依頼を受け付けられませんでした。設定を開き直し、入力内容を確認してください。"],
   ["settings_changed", "別の変更がありました。最新の設定を確認し、変更を選び直してください。"],
   ["settings_ocr_not_configured", "配信元のMacで文字読み取りの実行環境を設定してください。"],
   ["settings_notification_not_configured", "配信元のMacで通知の接続と送り先を確認してください。"],
@@ -500,17 +502,18 @@ function installSettingsPanel(current, shortcuts) {
       const key = id === "stamps" ? "stamps.enabled" : "periodic_summary.enabled";
       if (!state.switches.has(key)) keys.add(key);
     }
-    const shown = await savedMessage(note, keys.size ? {
+    return savedMessage(note, keys.size ? {
       keys, session: access?.session || checkingSession,
-    } : null);
-    // Do not acknowledge an intermediate message that a pending refresh
-    // will immediately replace, or an outcome received by a different view.
-    if (!failures.length || !allowed() || box.hidden || started !== rosterRevision || shownRevision !== started ||
-        state !== installAccessState() || !shown || shown !== notice.firstChild) return;
-    for (const [id, error] of failures) {
-      if (state.failures.get(id) === error) state.failures.delete(id);
-    }
-    if (!state.switches.size && !state.failures.size) installAccessChanges.delete(user);
+    } : null, () => {
+      // Keep the retry across visits until the current view has confirmed
+      // availability, including when a different switch is still pending.
+      if (!failures.length || !allowed() || box.hidden || started !== rosterRevision || shownRevision !== started ||
+          state !== installAccessState()) return;
+      for (const [id, error] of failures) {
+        if (state.failures.get(id) === error) state.failures.delete(id);
+      }
+      if (!state.switches.size && !state.failures.size) installAccessChanges.delete(user);
+    });
   }
   // A returning panel has no original form or inline retry. Keep this
   // action independent of the latest save message in another section.
@@ -548,9 +551,10 @@ function installSettingsPanel(current, shortcuts) {
     }
     return resolved;
   }
-  async function savedMessage(note, access) {
+  async function savedMessage(note, access, confirmed) {
     if (!allowed()) return access?.session;
-    if (!access) {message(note); return notice.firstChild;}
+    const show = () => {message(note); confirmed?.();};
+    if (!access) return show();
     // A matching settings file confirms the write, not this login's privileges.
     const stamps = access.keys.has("stamps.enabled");
     const summaries = access.keys.has("periodic_summary.enabled");
@@ -563,11 +567,10 @@ function installSettingsPanel(current, shortcuts) {
       const checked = session === null || await (session || checkResidentSession({fresh: true}));
       if (!valid() || saved !== snapshot) return;
       if (checked && (!summaries || typeof hc.summary === "boolean") && (!stamps || hc.stamps != null)) {
-        message(note);
+        show();
       } else {
         message(note + " この画面で使える機能を確認できません。", check, "利用可否を確認");
       }
-      return notice.firstChild;
     };
     return check(access.session);
   }
@@ -838,20 +841,15 @@ function installSettingsPanel(current, shortcuts) {
         mayFollow() ? readOpsReceipt(request, denied) : Promise.resolve({outcome: "rejected"}));
       await settle(final, receipt);
     } catch (error) {
-      // A definite refusal of the POST precedes acceptance. A later 403
-      // only denies the receipt read and must leave the request on hold.
-      if (!receipt && !error?.unknown && (failure(error) || error?.message === "screen_changed")) {
-        return reject(error?.message === "screen_changed" ? "screen_changed" : "forbidden", true);
+      // opsPost marks uncertain delivery as unknown. A refusal belongs to
+      // the original request even if its login has since rotated the token.
+      // Once accepted, an error reading the receipt cannot release the hold.
+      if (!receipt && !error?.unknown) {
+        const code = failure(error) ? "forbidden" : error?.message;
+        return reject(code, !mayFollow() || code === "forbidden" || code === "screen_changed");
       }
-      if (!mayFollow()) {
-        if (access && !receipt && !error?.unknown && installRefusals.has(error?.message)) return reject(error.message, true);
-        denied();
-        return;
-      }
-      if (failure(error)) {denied(); return;}
-      if (receipt || error?.unknown) {
-        if (current()) recheck(receipt);
-      } else await reject(error?.message);
+      if (!mayFollow() || failure(error)) {denied(); return;}
+      if (current()) recheck(receipt);
     } finally {
       if (access) access.checking = false;
     }
