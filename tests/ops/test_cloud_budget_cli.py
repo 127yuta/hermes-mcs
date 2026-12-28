@@ -384,8 +384,15 @@ def test_budget_names_the_unpinned_judge_without_inspecting_keys(conf, capsys, m
     assert shown["semantic_backlog_condition"] == "semantic_judge_depends_on_jev_key"
     cfg["semantic"] = {"mode": "shadow", "project_ids": [1]}
     assert "semantic_backlog_condition" not in show()
-    cfg.pop("semantic")
+    cfg["semantic"] = {"mode": "off"}
+    disabled = show()
+    assert disabled["semantic_backlog_blockers"] == ["semantic_off"]
+    assert "semantic_backlog_condition" not in disabled and disabled["reextract_backlog_blockers"] == []
+    cfg["semantic"]["judge"] = "local"
+    assert show()["semantic_backlog_blockers"] == ["semantic_off", "semantic_judge_local"]
     cfg["cloud_llm"]["semantic_backlog_until"] = None
+    assert show()["semantic_backlog_blockers"] == []
+    cfg.pop("semantic")
     stopped = show()
     assert stopped["semantic_backlog_blockers"] == [] and "semantic_backlog_condition" not in stopped
 

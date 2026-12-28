@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "意味解析の停止中は未処理分をクラウド費用の見積もりから除外",
+  "summary": "意味解析を停止（semantic.mode=off）しているときは、未処理の意味解析をクラウドへの送信件数や費用の見積もりに含めません。plan と estimate では集計を省いた理由を semantic_off と表示し、集計して0件だった場合と区別します。",
+  "upgrade": "追加操作は不要です。外部送信の条件、費用上限、処理を再開する条件は変わりません。",
+  "details": [
+    "budget、plan、estimate で意味解析の送信を妨げる設定を示す semantic_backlog_blockers にも semantic_off を表示します。semantic_backlog_until を null にして送信を止めた場合は、従来どおりこの欄は空です。"
+  ],
+  "refs": [
+    "mcs/ops/cloud_cli.py",
+    "mcs/ops/diagnostics/cloud_budget_cli.py",
+    "tests/ops/test_cloud_cli.py",
+    "tests/ops/test_cloud_budget_cli.py"
+  ]
+}

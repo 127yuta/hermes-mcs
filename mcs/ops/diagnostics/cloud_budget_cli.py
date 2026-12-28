@@ -12,6 +12,12 @@ import mcs_util
 from provider_settings import local_judge_selected
 
 
+def semantic_explicitly_off(cfg):
+    """Check the operator's stop without consulting credentials or runtime state."""
+    block = cfg.get("semantic") if isinstance(cfg, dict) else None
+    return isinstance(block, dict) and block.get("mode") == "off"
+
+
 def semantic_judge_condition(cfg):
     """Name the unpinned judge without inspecting this installation's Jev key."""
     block = cfg.get("semantic", {}) if isinstance(cfg, dict) else None
@@ -24,8 +30,8 @@ def _backlog_setting_blockers(settings, route, cfg):
     """Report settings-only blockers, without claiming accounting or key availability.
 
     ``cfg``, the whole config, tells an owner's stop from an omitted end that resolved
-    settings close for missing caps, and names a semantic.judge=local that keeps semantic
-    work local."""
+    settings close for missing caps. An explicit semantic stop and a fixed local
+    judge both prevent cloud processing."""
     key = "semantic_backlog_until" if route == "semantic_backlog" else "reextract_backlog_until"
     block = cfg.get("cloud_llm") if isinstance(cfg, dict) else None
     configured = isinstance(block, dict) and key in block
@@ -38,6 +44,7 @@ def _backlog_setting_blockers(settings, route, cfg):
         # An omitted end is open by default, closed only without spending caps.
         ("window_ended" if configured else "spending_caps_missing", not window(settings)),
         ("project_scope_empty", settings["project_ids"] == []),
+        ("semantic_off", route == "semantic_backlog" and semantic_explicitly_off(cfg)),
         ("semantic_judge_local", route == "semantic_backlog" and isinstance(cfg, dict)
          and local_judge_selected(cfg.get("semantic")))) if blocked]
     reason = policy.setting_block_reason(settings)

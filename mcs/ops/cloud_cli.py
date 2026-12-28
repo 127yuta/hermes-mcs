@@ -381,9 +381,12 @@ def _route_counts(db, cfg, settings, deadline, *, root=None):
                 item["basic_requests_estimate"] += 1
                 item["chunk_extra_requests_estimate"] += requests - 1
                 item["requests_estimate"] += requests
-    # A local judge skips the scan. Distinguish this from a scan finding no jobs.
+    # Neither a stopped pipeline nor a local judge scans the queue. Preserve
+    # the reason so an estimate of zero is distinct from an empty scan.
     planned = policy.semantic_planned(cfg)
-    if planned and policy.semantic_kept_local(cfg, root=root):
+    if planned and cloud_budget_cli.semantic_explicitly_off(cfg):
+        out["semantic_backlog"]["estimate_basis"] = "semantic_off"
+    elif planned and policy.semantic_kept_local(cfg, root=root):
         out["semantic_backlog"]["estimate_basis"] = (
             cloud_budget_cli.semantic_judge_condition(cfg) or "semantic_judge_local")
     elif planned:
