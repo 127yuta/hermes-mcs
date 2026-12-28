@@ -313,3 +313,15 @@ def test_counterbalanced_order_swap_interrupt_resume_and_handoff():
     assert cmp["candidate"]["workflow_conditions"]["metadata_complete_trials"] == 2
     assert cmp["deltas"]["active_seconds_mean_delta"] == pytest.approx(-50.0)
     assert cmp["deltas"]["wait_seconds_mean_delta"] == pytest.approx(13.0)
+
+
+@pytest.mark.parametrize("field", wf.COMPARED_FIELDS)
+@pytest.mark.parametrize("mode", ["manual", "with_draft"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_a_value_that_is_not_finite_is_refused(field, mode, value):
+    # NaN は大小の比較がすべて偽になるので、集計へ入ると悪化を見つけられずに合格し得る。
+    baseline, _ = wf.load_workflow_baseline()
+    trials = [_make_trial(baseline, scenario_id="wf-01-routine-visit", mode=m) for m in ("manual", "with_draft")]
+    next(t for t in trials if t["mode"] == mode)[field] = value
+    with pytest.raises(ValueError, match=f"^invalid_metric_value:{field}$"):
+        wf.compare_modes(trials, baseline=baseline)

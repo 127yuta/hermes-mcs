@@ -222,7 +222,7 @@ def validate_trial(trial: dict, *, valid_scenario_ids: set[str] | None = None) -
     for field in MEASURED_FIELDS:
         val = trial.get(field)
         if val is not None:
-            if isinstance(val, bool) or not isinstance(val, (int, float)) or val < 0:
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not 0 <= val < math.inf:
                 raise ValueError(f"invalid_metric_value:{field}")
     crit = trial.get("critical_errors")
     if not isinstance(crit, dict):

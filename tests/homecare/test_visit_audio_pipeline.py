@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -32,6 +33,7 @@ REGISTRY = homecare_catalog.registry(["pharmacy"])
 DAY = 86400
 TAG = "b" * 32
 NOW_BASE = 1_750_000_000.0
+_ENQUEUE = transcription.enqueue  # env は受付を止めるので、本物を先に控える。
 
 
 def _session(actor: int) -> dict:
@@ -1010,6 +1012,33 @@ def test_explicit_retry_increments_attempt_and_never_overwrites_ready_or_silent(
     assert rs is not None and rs["status"] == "silent"
     assert pipeline.enqueue_v2(db, a_silent, root=root, retry=True, now=NOW_BASE + 45, criteria_path=env["criteria_path"]) is False
     assert db.execute("SELECT state FROM visit_transcripts WHERE audio_id=?", (a_silent,)).fetchone()[0] == "silent"
+
+
+def test_a_failed_v2_recording_is_retried_by_v1_after_v2_is_turned_off(env, monkeypatch):
+    db, root = env["db"], env["root"]
+    audio_id = _record_audio(db, env["actor"], _new_visit(db, env["actor"], env["patient"]), now=NOW_BASE)
+    assert pipeline.enqueue_v2(db, audio_id, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+
+    def fail(stage: str, ctx: pipeline.StageContext) -> pipeline.StageOutput:
+        if stage == "asr":
+            raise isolation.AudioIsolationError("audio_stage_failed", stage="asr")
+        return _standard_stage_runner()(stage, ctx)
+
+    result = pipeline.run_one_v2(db, root=root, stage_runner=fail, now_fn=lambda: NOW_BASE + 10,
+                                 criteria_path=env["criteria_path"])
+    assert result is not None and result["status"] == "failed"
+    jobs = "SELECT count(*) FROM visit_transcript_jobs WHERE audio_id=?"
+    assert db.execute(jobs, (audio_id,)).fetchone()[0] == 1
+
+    monkeypatch.setattr(pipeline, "ready_v2", lambda *a, **kw: False)
+    monkeypatch.setattr(transcription.engine, "approved", lambda _root: {"engine": "a" * 64, "model": "b" * 64})
+    monkeypatch.setattr(transcription, "time", SimpleNamespace(time=lambda: NOW_BASE + 20))
+    assert _ENQUEUE(db, audio_id, root=root, retry=True) is True
+    # 失敗した v2 のジョブ行が残ると、v1 も v2 も取りに行かず queued のまま止まる。
+    assert db.execute(jobs, (audio_id,)).fetchone()[0] == 0
+    assert transcription._has_v1_work(db)
+    job = transcription._claim(db, root)
+    assert (job["audio_id"], job["state"]) == (audio_id, "running")
 
 
 def test_unreleased_stage_blocks_next_stage_and_defers_without_failure_count(env):
