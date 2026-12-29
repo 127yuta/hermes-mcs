@@ -7,13 +7,19 @@ import time
 from cloud_circuit import _CIRCUIT_FAILURE_CLASSES, _circuit_state, circuit_open
 
 
-def _daily_cap_check(ledger, limit: int, retryable: bool = False, *, config_path=None):
-    """Check the standing stop and the daily cap inside each Jev reservation."""
+def check_standing_stop(ledger, *, retryable=False):
+    """Recheck the shared stop without counting an already committed reservation twice."""
     import cloud_policy
     from semantic_jev import JevError
-    from semantic_store import jev_usage_today
     if cloud_policy.stopped(ledger):
         raise JevError("budget_exceeded", "cloud_stopped", retryable=retryable)
+
+
+def _daily_cap_check(ledger, limit: int, retryable: bool = False, *, config_path=None):
+    """Check the standing stop and the daily cap inside each Jev reservation."""
+    from semantic_jev import JevError
+    from semantic_store import jev_usage_today
+    check_standing_stop(ledger, retryable=retryable)
     try:
         used = jev_usage_today(ledger)
     except ValueError:

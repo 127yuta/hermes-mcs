@@ -289,8 +289,21 @@ def live_client(key, *, operation, root=None, guard=None, **options):
             return bool(key) and api_key(home) == key
         return mcs_util.provider_enabled("TYPESAFE_API_KEY", home) is True
 
+    def check_stop():
+        # The writer closes at reservation commit. Read the same installation
+        # again after releasing the lock, without running migrations or reserving.
+        from ledger import LedgerReader
+        from semantic_jev_window import check_standing_stop
+        if path.is_symlink() or not path.is_file():
+            raise JevError("budget_exceeded", "usage_ledger_unavailable")
+        try:
+            with closing(LedgerReader(str(path))) as reader:
+                check_standing_stop(reader)
+        except (OSError, sqlite3.Error, ValueError):
+            raise JevError("budget_exceeded", "usage_ledger_unavailable") from None
+
     yield bind_jev(JevClient(api_key=key, key_current=key_current, **options), guard or (lambda stage: None), reserve,
-                   config_path=home / "config.json")
+                   config_path=home / "config.json", check_stop=check_stop)
 
 
 def _reservation_day(reservation):

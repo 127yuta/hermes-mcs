@@ -1142,7 +1142,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             used = accounting.record(token, cohort_name, status, scfg, reserve_fn)
             if status is None:
                 continue
-            _record_job_defer(out, status, diagnostics)
+            _record_job_defer(out, status, diagnostics, jev_error=getattr(job_jev, "last_error", None))
             if cloud_only:
                 _note_failover_refusal(job, diagnostics.get("failover_provider"))
             free_hold = _free_hold(job, lane, status, diagnostics,

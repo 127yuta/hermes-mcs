@@ -983,7 +983,8 @@ def _not_sent_reason(error):
 
 class JevEvaluation:
     """Bind one job's evaluation guards, reservation and timing without client mutation."""
-    def __init__(self, client, guard, reserve, cutoff, transport, timing, config_path=None, not_sent=None):
+    def __init__(self, client, guard, reserve, cutoff, transport, timing, config_path=None, not_sent=None,
+                 check_stop=None):
         self._client = client
         self._not_sent = not_sent
         unsent = [None]   # committed by reserve, not yet past its pre-POST attempt hook
@@ -1010,6 +1011,8 @@ class JevEvaluation:
             from semantic_jev import JevError
             try:
                 _jev_window_check(True, config_path=config_path)
+                if check_stop is not None:
+                    check_stop()
             except JevError as error:
                 undispatched[0] = None   # settled here with the window's own reason
                 if not_sent is not None:
@@ -1115,12 +1118,13 @@ class JevEvaluation:
 
 
 def bind_jev(client, guard, reserve=None, cutoff=None, *, transport=None, timing=None, config_path=None,
-             not_sent=None):
+             not_sent=None, check_stop=None):
     """Bind the finite per-call Jev execution protocol; own no client-global hooks.
 
     config_path names the installation whose semantic.until gates each attempt
-    (default: this MCS root); not_sent(reservation, reason) settles a reservation
+    (default: this MCS root). After reservation, check_stop rechecks the standing
+    stop before dispatch. not_sent(reservation, reason) settles a reservation
     stopped before its POST."""
     if client is None:
         return None
-    return JevEvaluation(client, guard, reserve, cutoff, transport, timing, config_path, not_sent)
+    return JevEvaluation(client, guard, reserve, cutoff, transport, timing, config_path, not_sent, check_stop)
