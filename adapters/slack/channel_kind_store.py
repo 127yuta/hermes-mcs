@@ -77,26 +77,33 @@ def _pending_holds(path, ids, *, claim=False):
     return pending
 
 
-@contextmanager
-def snapshot_holds(path, ids):
+def read_channel_snapshot(path, ids, read):
     """Read markers and JSON together. Writers hold this lock only for local I/O."""
+    def sample():
+        try:
+            record = read(path)
+        except FileNotFoundError:
+            record = None
+        return _pending_holds(path, ids), record
+
     lock = path + ".lock"
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
-        fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(lock, flags)
     except FileNotFoundError:
-        # Diagnostics are read-only, including on an installation with no
-        # observations yet. Reject a concurrent first writer on exit.
-        yield _pending_holds(path, ids)
-        with suppress(FileNotFoundError):
-            os.lstat(lock)
-            raise BlockingIOError("channel_snapshot_changed")
-        return
+        # A reader never creates a file. If the first writer arrived during
+        # the read, discard the provisional result and read under its lock.
+        initial = sample()
+        try:
+            fd = os.open(lock, flags)
+        except FileNotFoundError:
+            return initial
     try:
         # Observers may still add incoming holds. Only a writer, under the
         # exclusive lock, can move or retire one or replace the snapshot.
         # Contention on a different destination is not evidence of a share.
         fcntl.flock(fd, fcntl.LOCK_SH)
-        yield _pending_holds(path, ids)
+        return sample()
     finally:
         os.close(fd)
 
@@ -125,8 +132,7 @@ def known_holds(root, ids):
     path = os.path.join(root, "slack_state", FILE_NAME)
     ids = set(ids)
     try:
-        with snapshot_holds(path, ids) as pending:
-            entries = _read(path)
+        pending, entries = read_channel_snapshot(path, ids, _read)
     except OSError:
         return ids  # cannot establish whether a local hold exists
     return set(pending) | {cid for cid in ids if entries.get(cid, {}).get("kind") == "external_shared"}

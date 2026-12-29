@@ -256,6 +256,26 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(during, {OTHER})
         await self._assert_text_held()
 
+    async def test_first_lock_creation_rechecks_only_the_observed_channels(self):
+        store = channel_kind_store
+        root = str(Path(self.root) / "first")
+        with patch.object(store, "_locked", side_effect=OSError), self.assertRaises(OSError):
+            write_channel_kinds(root, {MAIN: "external_shared"})
+        read = store._read
+        first = True
+
+        def create_lock(path):
+            nonlocal first
+            result = read(path)
+            if first:
+                first = False
+                write_channel_kinds(root, {OTHER: "private", "C_NEXT": "external_shared"})
+            return result
+
+        with patch.object(store, "_read", create_lock):
+            self.assertEqual(known_holds(root, [MAIN, OTHER, "C_NEXT"]), {MAIN, "C_NEXT"})
+        self.assertFalse(first)
+
     async def test_summary_hold_survives_failed_save_and_text_lookup(self):
         write_channel_kinds(self.root, {MAIN: "private"})
         self.client.conversations_info.side_effect = [

@@ -150,7 +150,7 @@ def _slack_channel_warnings(cfg: dict | None = None, *, home) -> list[str]:
     expected, patient_bearing = chat_destination.configured_channels(cfg, "slack")
     if not expected:
         return []
-    from adapters.slack.channel_kind_store import snapshot_holds
+    from adapters.slack.channel_kind_store import read_channel_snapshot
     notify = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
     card_channels = (
         {ch for (tr, ch) in chat_destination.route_identities(notify) if tr == "slack"}
@@ -162,10 +162,7 @@ def _slack_channel_warnings(cfg: dict | None = None, *, home) -> list[str]:
         standalone = False
     path = os.path.join(home, "data", "slack_state", "channel_kinds.json")
     try:
-        with snapshot_holds(path, expected) as pending:
-            record = read_json_nofollow(path, 65536)
-    except FileNotFoundError:
-        record = None
+        pending, record = read_channel_snapshot(path, expected, lambda p: read_json_nofollow(p, 65536))
     except (OSError, ValueError, RecursionError):
         return ["Slackの送り先チャンネル種別の記録を読み取れません。種別を確認できていないため、問題なしとは判断できません"]
     channels = record.get("channels") if isinstance(record, dict) else None
