@@ -16,6 +16,7 @@ import pharmacy_transcript_clinical
 import pharmacy_transcript_followup
 import pharmacy_transcript_sources as transcript_sources
 import pharmacy_dispensing_api as dispensing_api
+import pharmacy_fill_basis as fill_basis
 import pharmacy_paper_lifecycle as paper_lifecycle
 import pharmacy_adopted as adopted
 import pharmacy_directions as directions
@@ -341,6 +342,7 @@ def _read_expected_overdue(db, params, ctx):
     overdue = pharmacy_holiday_prep.overdue(db, visits.site_today())
     homecare_links.drop_out_of_scope(db, ctx.allowed, overdue["patients"], overdue["uncomputable"],
                                      overdue["upcoming"], overdue["past_by_source"])
+    fill_basis.attach_reception(db, [*overdue["upcoming"], *overdue["past_by_source"]], sources.group_key)
     return {"overdue": overdue}
 
 
@@ -801,8 +803,16 @@ def _write_prep_default(db, body, op, ctx):
 
 def _read_prescriptions(db, params, ctx):
     patient_id = _id(params.get("patient"))
+    if params.get("part") == "previous-regular" and "actor" in params:
+        # 常駐時に HTTP 層が追加した職員だけを、定期の照会条件から外す。
+        session = ctx.actor_context or {}
+        if session.get("auth_method") != "session" or _id(params["actor"]) != session.get("staff_id"):
+            raise ValueError("bad_request")
+        params = {key: value for key, value in params.items() if key != "actor"}
     if params.get("part") in ("medication-changes", "previous-regular"):
         return pharmacy_medication_review.read(db, patient_id, params)
+    if {"regular_window", "issued_on", "current", "current_version"} & params.keys():
+        raise ValueError("bad_request")
     residual = params.get("residual") == "1"
     instruction_options = {"include_empty_instructions": True} if residual else {"include_instruction_state": True}
     if "id" in params:
@@ -1649,6 +1659,8 @@ def _write_prescription_preview(db, body, op, ctx):
         review = shown["dispensing_link"] = combined["dispensing_link"]
         shown["three_layer"] = paper_lifecycle.three_layer_view(
             draft.get("paper_origin"), draft, review["source"], review=review, creating=True)
+    if "regular_references" in body:
+        shown["regular_references"] = pharmacy_medication_review.preview_references(db, draft, body["regular_references"])
     return {**shown, "lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
             "header": {field: draft[field] for field in (*prescriptions.HEADER_FIELDS, "issued_on_basis")
                        if field in draft}, "digest": combined["digest"] if combined is not None else draft["digest"],

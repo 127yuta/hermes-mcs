@@ -181,6 +181,44 @@ def test_key_is_only_mcs_dotenv(tmp_path, monkeypatch):
     assert c.api_key(str(tmp_path)) == "synthetic-file-key"
 
 
+@pytest.mark.parametrize("key", ["MCS_ANTHROPIC_API_KEY", "MCS_OPENAI_API_KEY", "TYPESAFE_API_KEY"])
+def test_restore_checks_registration_even_when_sending_is_disabled(tmp_path, monkeypatch, key):
+    import mcs_util
+
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    env = tmp_path / ".env"
+    switch = mcs_util.provider_switches()[key]
+    env.write_text(f"{key}=synthetic-file-key\n{switch}=off\n")
+    env.chmod(0o600)
+    path = str(tmp_path / "l.db")
+    with closing(Ledger(path)) as ledger:
+        assert c.resolve_settings({})[0]["mode"] == "off"
+        with ledger.db:
+            assert c.pause_for_restore(ledger.db, 1790000000, {})
+            assert not c.pause_for_restore(ledger.db, 1790000000, {})
+    env.write_text(f"{key}=synthetic-file-key\n{switch}=on\n")
+    with closing(Ledger(path)) as ledger:
+        assert c.restore_paused(ledger.db)
+        assert c.stopped(ledger)
+
+
+def test_restore_only_exempts_identifiable_local_judgments(tmp_path, monkeypatch):
+    import mcs_util
+
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    local = '{"judge_provider":"local","jev_requests":1}'
+    for index, extra in enumerate((None, '{"judge_provider":"jev"}', '{}', '{', 'null',
+                                   '{"judge_provider":"local","judge_provider":"jev"}')):
+        with closing(Ledger(str(tmp_path / f"usage-{index}.db"))) as ledger, ledger.db:
+            for meta in (local, extra):
+                if meta is not None:
+                    ledger.db.execute("INSERT INTO artifacts(kind,content,model,meta,created_at) "
+                                      "VALUES('semantic_usage','','',?,1)", (meta,))
+            expected = extra is not None
+            assert c.pause_for_restore(ledger.db, 1790000000, {}) is expected
+            assert c.restore_paused(ledger.db) is expected
+
+
 def test_unknown_result_never_refunds_and_retry_is_another_request(tmp_path, now):
     with closing(Ledger(str(tmp_path / "l.db"))) as db:
         r = _reserve(db)

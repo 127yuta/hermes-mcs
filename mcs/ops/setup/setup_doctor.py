@@ -457,8 +457,11 @@ def _show_providers(providers, cfg, home):
     _tell("\n外部AIの設定（キーの登録状況を表示。接続テストは行いません）")
     for name, provider in providers.items():
         status = _PROVIDER_STATUS.get(provider["status"], "未確認")
+        key = "登録済み" if provider["key_present"] else "確認が必要" if provider.get("key_problem") else "未登録"
+        enabled = provider["provider_enabled"]
+        switch = "" if enabled else "、送信設定=オフ" if enabled is False else "、送信設定=確認が必要"
         _tell(f"  {name}: {status}（モード={terminal_value(provider['mode'])}、"
-              f"キー={'登録済み' if provider['key_present'] else '未登録'}）")
+              f"キー={key}{switch}）")
         if provider.get("block_reason") == external_transfer.HOLD_CODE:
             # the cloud entry is named after the selected provider
             held = "Jev" if name == "jev" else provider_registry.display_name(
@@ -471,7 +474,7 @@ def _show_providers(providers, cfg, home):
                   "ローカルの処理状況を確認するには、次を実行してください。\n      mcs doctor pipelines")
             _tell(f"    この接続先を使う場合は、次のコマンドで {key_name} を登録します。"
                   "MCSの.envの権限が0600か確認してください。\n      mcs setup api-keys")
-        if provider.get("price_recheck_due") and provider["key_present"] and provider["mode"] != "off":
+        if provider.get("price_recheck_due") and provider["key_present"] and enabled and provider["mode"] != "off":
             if provider.get("price_valid"):
                 _tell(f"    {provider['price_model']} の料金表の再確認期限が近づいています（{provider['price_valid_until']}まで、"
                       f"残り{provider['price_days_remaining']}日）。期限を過ぎると、このモデルへの新しい送信を止めます。"

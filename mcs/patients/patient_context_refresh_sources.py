@@ -68,6 +68,25 @@ def _recorded_sigs(snapshot):
             for source in snapshot["sources"] if "_recorded_sig" in source} or None
 
 
+def _signatures(snapshot, provider):
+    """Sign one observation for a route, or just its input when provider is None."""
+    scope = snapshot["scope"]
+    signed_scope = {key: scope.get(key) for key in ("project_id", "project_type", "karte_id", "is_archived")} if scope else None
+    if signed_scope is not None:
+        refused = patient_context_refresh_state._out_of_scope(snapshot)
+        signed_scope["permission_refusal"] = (scope.get("fetch_reason") or "forbidden") if refused else None
+    selected = snapshot.get("source_scope")
+    parts = [signed_scope, snapshot["contract"], provider, snapshot["_signed"], snapshot["dependencies"]["signature"],
+             snapshot["acquisition"]["signature"] if selected is None else ["source_scope_v1", selected]]
+    if snapshot["attachment_coverage"]["mode"] != "off":
+        parts.append(snapshot["attachment_coverage"]["signature"])
+    scan = patient_context_refresh_state._digest(parts)
+    overview = [scan, snapshot["summary_contract"]]
+    if snapshot["room_link_revision"] is not None:
+        overview.append(snapshot["room_link_revision"])
+    return scan, patient_context_refresh_state._digest(overview)
+
+
 def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_keys=None, read=None, recorded=None):
     """Read the patient's sources and sign the selected ones with their dependencies.
 
@@ -109,31 +128,11 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
             mids = sorted({source.get('parent_message_id') or source['message_id'] for source in sources
                            if source.get('parent_message_id') or source.get('message_id')})
             attachment_coverage = context_queries.attachment_ocr_coverage(db, pid, cfg, message_ids=mids)
-        signed_scope = {key: scope.get(key) for key in ("project_id", "project_type", "karte_id", "is_archived")} if scope else None
-        if signed_scope is not None:
-            refused = patient_context_refresh_state._out_of_scope({"scope": scope})
-            signed_scope["permission_refusal"] = (scope.get("fetch_reason") or "forbidden") if refused else None
-        # The accepted cloud provider is signed as before; the local model and
-        # each artifact's actual backend are matched by provenance instead.
-        signature_parts = [signed_scope, contract, route["provider"], signed, dependencies["signature"],
-                           acquisition["signature"] if source_keys is None else ['source_scope_v1', list(source_keys)]]
-        if attachment_coverage["mode"] != "off":
-            signature_parts.append(attachment_coverage["signature"])
-        scan_source_sig = patient_context_refresh_state._digest(signature_parts)
-        input_parts = [signed_scope, contract, None, signed, dependencies["signature"],
-                       acquisition["signature"] if source_keys is None else ['source_scope_v1', list(source_keys)]]
-        if attachment_coverage["mode"] != "off":
-            input_parts.append(attachment_coverage["signature"])
-        scan_input_sig = patient_context_refresh_state._digest(input_parts)
-        revision = patient_context_room_links.revision(pid)
-        overview = [summary_contract] if revision is None else [summary_contract, revision]
-        result = {"scope": scope, "sources": sources, "_signed": signed, "room_link_revision": revision,
-                "contract": contract, "summary_contract": summary_contract,
-                "route": route, "dependencies": dependencies,
-                "acquisition": acquisition, "attachment_coverage": attachment_coverage,
-                "scan_source_sig": scan_source_sig, "scan_input_sig": scan_input_sig,
-                "source_sig": patient_context_refresh_state._digest([scan_source_sig, *overview]),
-                "input_sig": patient_context_refresh_state._digest([scan_input_sig, *overview])}
+        result = {"scope": scope, "sources": sources, "_signed": signed,
+                  "room_link_revision": patient_context_room_links.revision(pid),
+                  "contract": contract, "summary_contract": summary_contract,
+                  "route": route, "dependencies": dependencies,
+                  "acquisition": acquisition, "attachment_coverage": attachment_coverage}
         if cutoff is not None:
             result['publication_cutoff'] = cutoff
         if recorded is not None:
@@ -141,6 +140,8 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
                                           if "_recorded_sig" in source]
         if source_keys is not None:
             result['source_scope'] = list(source_keys)
+        result["scan_source_sig"], result["source_sig"] = _signatures(result, route["provider"])
+        result["scan_input_sig"], result["input_sig"] = _signatures(result, None)
         if source_keys is not None or cutoff is not None:
             result['source_coverage'] = {'included': len(sources), 'observed': observed_count,
                 'unreflected': observed_count - len(sources), 'acquisition_complete': acquisition['complete']}
@@ -148,6 +149,57 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
     finally:
         if owns_read:
             db.rollback()
+
+
+def _on_provider(snapshot, provider):
+    """Re-sign the same source rows under the provider of the original request."""
+    scan, source = _signatures(snapshot, provider)
+    return {**snapshot, "route": {**snapshot["route"], "provider": provider},
+            "scan_source_sig": scan, "source_sig": source}
+
+
+def _overview_request(db, pid, cfg, snapshot):
+    """Recover the route signed into a paid overview's prompt and generation slot.
+
+    New work keeps the live route. An earlier automatic choice must reproduce both
+    the owner's summary signature and the reservation's occurrence and scope binding.
+    The inference unit still verifies the exact request and all live permissions.
+    """
+    import cloud_inference
+    import cloud_policy
+    import cloud_profile_contract
+    import cloud_request_guard
+
+    current = snapshot["route"]["provider"]
+    if current is None:
+        return snapshot
+    configured, errors = cloud_policy.cloud_config(cfg)
+    if errors or configured["provider"] != "auto":
+        return snapshot
+    ledger = SimpleNamespace(db=db)
+    unit = dict(route="patient_context", project_id=pid, message_id=None, unit_key="summary")
+    if (not cloud_request_guard.unit_reserved(ledger, **unit) or cloud_request_guard.unit_reserved(
+            ledger, **unit, source_sig=snapshot["source_sig"], sent_only=True)):
+        return snapshot
+    for name in configured["provider_order"]:
+        if name == current["backend"]:
+            continue
+        pin = cloud_profile_contract.route_contract(cfg, {"provider": name}, route="patient_context",
+            purpose="patient_context", root=cloud_inference.HOME, wait=False)
+        if pin is None:
+            continue
+        provider = cloud_inference.cloud_provider_contract(selection=pin["patient_context"])
+        original = _on_provider(snapshot, provider)
+        source = original["source_sig"]
+        if not cloud_request_guard.unit_reserved(ledger, **unit, source_sig=source, sent_only=True):
+            continue
+        binding = patient_context_refresh_state._cloud_input_binding(db, pid, original)
+        shape = cloud_inference._history_shape(ledger, cfg, **unit, purpose="patient_context",
+                                               owner={"source_sig": source}, raw_binding=binding)
+        if (shape and shape[0] == "unpinned" and shape[1] is not None
+                and cloud_inference.cloud_provider_contract(selection=shape[1]) == provider):
+            return original
+    return snapshot
 
 
 def _scan_read_binding(sources, route, cfg, *, signed=None):

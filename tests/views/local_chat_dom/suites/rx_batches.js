@@ -282,5 +282,249 @@ async function checkNavigationAndOrigin() {
   }
 }
 
-module.exports = [checkDates, checkStale, checkStructure, checkChosenInstructions, checkNavigationAndOrigin].map(check =>
-  whenPharmacy(collected("1654 " + check.name, check)));
+async function checkInstructionRules() {
+  const h = rxWorkspaceHarness(), show = Element.prototype.showModal, close = Element.prototype.close;
+  let dialog;
+  try {
+    Element.prototype.showModal = function() {dialog = this; this.open = true;};
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    const mk = (extra = {}) => ({kind: "schedule", status: "confirmed", origin: {kind: "manual"}, timings: ["morning"], ...extra});
+    const pk = (targets, extra = {}) => ({kind: "packing", status: "confirmed", origin: {kind: "manual"}, targets, value: {method: "one_pack"}, ...extra});
+    const reasons = grid => Array.from(h.run("rxBatchPlan")(grid, "days"), p => p.reason);
+    const old = record([line(1, {rp_no: 1}), line(2, {rp_no: 1}), line(3, {rp_no: 1}), line(4, {rp_no: 2}),
+      line(5, {rp_no: 3}), line(6, {rp_no: 4}), line(7, {rp_no: 5, one_pack: true, supplements: [{kind: "5", text: "手帳補足メモ"}]}), line(8, {rp_no: 6})]);
+    old.prep_groups = [{group_no: 1, kind: "one_pack", timings: ["morning"], label: "通常包", positions: [7]},
+      {group_no: 2, kind: "separate", timings: ["evening"], label: "夕別包", positions: [7]}];
+    old.instructions = [pk([{scope: "rp", number: 4}], {timings: ["morning"], starts_on: "2026-12-01", ends_on: "2026-12-10"}), pk([{scope: "rp", number: 5}])];
+    h.answers["hc/pharmacy/prescriptions"] = {items: [old], previous: [old], more: false};
+    const form = h.run("rxForm")(1, null, () => {});
+    await settle();
+    await form.querySelector(".rx-do").onclick();
+    const grid = form.grid, rps = grid.rps();
+    // Previous-Do copy strips dates to status=unknown (packing excluded); ordinary one_pack stays eligible.
+    assert.ok(reasons(grid)[3] === "包装要確認" && reasons(grid)[4] === "");
+    h.type(form, "2026-12-01", rps[3].inputs.started_on); assert.equal(reasons(grid)[3], "用法・期間を再確認"); h.type(form, "", rps[3].inputs.started_on);
+    // 1 drug titration in 3-drug RP, prn_conditional, every_other_day, dated packing; ordinary one_pack + ungrounded supplement stays eligible.
+    grid.loadInstructions([
+      mk({targets: [{scope: "line", number: 2}], value: {pattern: "titration", direction: "decrease", steps: [
+        {quantity: {amount: "2", unit: "錠", basis: "product", meaning: "day"}, days: 3},
+        {quantity: {amount: "1", unit: "錠", basis: "product", meaning: "day"}, days: 4}]}}),
+      mk({targets: [{scope: "rp", number: 2}], value: {pattern: "prn_conditional", condition: "発熱時"}}),
+      mk({targets: [{scope: "rp", number: 3}], value: {pattern: "every_other_day"}}),
+      pk([{scope: "rp", number: 4}], {timings: ["morning"], starts_on: "2026-12-25", ends_on: "2026-12-31"}),
+    ]);
+    let plan = h.run("rxBatchPlan")(grid, "days");
+    assert.deepEqual(Array.from(plan, p => p.reason), ["漸増・漸減", "条件付き頓用", "隔日", "期間限定包装", "", ""]);
+    assert.ok(plan[0].source === "追加指示1" && plan[0].fix() === grid.instructionTarget(1));
+    // Prescription-wide schedule excludes all RPs; removing re-evaluates to eligible.
+    grid.loadInstructions([mk({targets: [{scope: "prescription"}], value: {pattern: "weekdays", weekdays: ["mon"]}})]);
+    assert.ok(reasons(grid).every(r => r === "曜日指定"));
+    grid.loadInstructions([]); assert.ok(reasons(grid).every(r => r === ""));
+    // Specific dates, cycle, alternating, unknown start_basis, range conflict.
+    grid.loadInstructions([
+      mk({targets: [{scope: "rp", number: 1}], value: {pattern: "specific_dates", dates: ["2026-12-25"]}}),
+      mk({targets: [{scope: "rp", number: 2}], value: {pattern: "cycle", on_days: 3, off_days: 4}}),
+      mk({targets: [{scope: "rp", number: 3}], value: {pattern: "alternating", steps: [
+        {quantity: {amount: "1", unit: "錠", basis: "product", meaning: "day"}},
+        {quantity: {amount: "2", unit: "錠", basis: "product", meaning: "day"}}]}}),
+      mk({targets: [{scope: "rp", number: 4}], value: {pattern: "daily", start_basis: "unknown"}}),
+      mk({targets: [{scope: "rp", number: 5}], status: "conflict"}),
+    ]);
+    assert.deepEqual(reasons(grid), ["指定日", "服用・休薬周期", "交互投与", "起点不明", "範囲衝突", ""]);
+    // Partial unresolved target scopes hold to RP1 only; completely unresolvable target blocks bulk days.
+    grid.loadInstructions([mk({targets: [{scope: "line", number: 1}, {scope: "line", number: 2}], value: {pattern: "weekdays", weekdays: ["mon"]}})]);
+    grid.removeRow(grid.rows()[1]);
+    plan = h.run("rxBatchPlan")(grid, "days");
+    assert.ok(plan.blocked === null && plan[0].reason === "日程の対象を再確認" && plan[1].reason === "");
+    grid.undo();
+    grid.loadInstructions([mk({targets: [{scope: "line", number: 4}], value: {pattern: "weekdays", weekdays: ["mon"]}})]);
+    grid.removeRow(grid.rows()[3]); button(form, "日数だけ違う").click();
+    assert.ok(grid.bulkDays === null && /対象を特定できない追加指示/.test(content(form)) && document.activeElement === grid.instructionTarget(1));
+    grid.undo();
+    // Partial _missingTarget, conflict/unsupported/scope mismatch across started_on, copy packing, pack_exclusion, group edit.
+    grid.loadInstructions([mk({targets: [{scope: "line", number: 1}, {scope: "line", number: 99}], value: {pattern: "weekdays", weekdays: ["mon"]}})]);
+    assert.ok(h.run("rxBatchPlan")(grid, "days").blocked);
+    const pack = pk([{scope: "rp", number: 5}]);
+    grid.loadInstructions([
+      mk({targets: [{scope: "rp", number: 1}], starts_on: "2026-12-01", ends_on: "2026-12-10", value: {pattern: "weekdays", weekdays: ["mon"]}}),
+      mk({targets: [{scope: "rp", number: 1}], starts_on: "2026-12-05", ends_on: "2026-12-15", value: {pattern: "every_other_day"}}),
+      pk([{scope: "rp", number: 2}], {status: "bad_status"}),
+      mk({targets: [{scope: "rp", number: 3}], value: {pattern: "daily", start_basis: "specified_date"}}),
+      pk([{scope: "rp", number: 4}], {status: "conflict"}),
+      pk([{scope: "group", number: 1}], {timings: ["evening"]}),
+      pk([{scope: "rp", number: 6}], {starts_on: "2026-12-01", ends_on: "2026-12-10"}),
+    ]);
+    grid.rows()[7].line.pack_exclusion = "moisture";
+    assert.deepEqual(reasons(grid), ["範囲衝突", "追加指示を再確認", "起点不明", "範囲衝突", "用法・期間を再確認", "範囲衝突"]);
+    for (const i of [1, 3, 4]) h.type(form, "2026-12-01", rps[i].inputs.started_on);
+    assert.deepEqual(reasons(grid).slice(1, 5), ["追加指示を再確認", "起点不明", "範囲衝突", "用法・期間を再確認"]);
+    grid.rows()[7].line.pack_exclusion = "";
+    const g1 = grid.prep.groups[0], prevKeys = [...g1.keys];
+    g1.keys.push(grid.rows()[7].dataset.key);
+    grid.loadInstructions([mk({targets: [{scope: "group", number: 1}], value: {pattern: "weekdays", weekdays: ["mon"]}})]);
+    g1.keys.pop();
+    assert.ok(reasons(grid)[4] === "日程の対象を再確認" && reasons(grid)[5] === "日程の対象を再確認" && reasons(grid)[1] === "");
+    g1.keys = prevKeys;
+    grid.loadInstructions([pack], {mode: "copy"}); assert.equal(reasons(grid)[4], "");
+    const gState = () => h.run("rxBatchState")(grid, rps[4]);
+    grid.loadInstructions([pk([{scope: "group", number: 1}])]); const beforeGrp = gState();
+    grid.loadInstructions([pk([{scope: "group", number: 2}])]); assert.notEqual(gState(), beforeGrp);
+    grid.loadInstructions([pack]); setDays(h, form, "14"); button(form, "日数を戻す").click();
+    assert.ok(!grid.instructionTarget(1).className.includes("chip-warn"));
+    // Out-of-period schedule entered by extending days excludes RP1 and keeps independent RPs eligible.
+    h.type(form, "2026-12-01", rps[0].inputs.started_on);
+    grid.loadInstructions([mk({targets: [{scope: "rp", number: 1}], starts_on: "2026-12-10", ends_on: "2026-12-20", value: {pattern: "daily"}})]);
+    assert.ok(reasons(grid)[0] === "期間指定の日程" && reasons(grid)[1] === "");
+    setDays(h, form, "14"); assert.ok(rps[0].inputs.days.value === "7" && rps[1].inputs.days.value === "14"); button(form, "日数を戻す").click();
+    // Dialog reason & jump, same-count replacement stale check, pending editor guidance, renumbering stale check.
+    grid.loadInstructions([mk({targets: [{scope: "rp", number: 1}], value: {pattern: "weekdays", weekdays: ["mon"]}})]);
+    button(form, "日数だけ違う").click(); button(form, "5剤5薬の内訳").click();
+    assert.match(content(dialog), /対象外: 曜日指定（追加指示1）/);
+    button(dialog, "追加指示を確認").click(); assert.ok(document.activeElement === grid.instructionTarget(1));
+    grid.loadInstructions([mk({targets: [{scope: "rp", number: 1}], value: {pattern: "weekdays", weekdays: ["tue"]}})]);
+    h.type(form, "14", grid.bulkDays); button(form, "日数を反映").click();
+    assert.ok(rps[1].inputs.days.value === "7" && /対象の薬や指示が変わりました/.test(content(form)));
+    button(form, "一括入力をやめる").click();
+    button(form, "＋ 複雑な調製・投与指示を追加").click(); button(form, "日数だけ違う").click();
+    assert.ok(grid.bulkDays === null && /未反映の追加指示/.test(content(form)) && document.activeElement === grid.instructionInput);
+    grid.clearInstructionEditor(); grid.loadInstructions([]); button(form, "日数だけ違う").click();
+    grid.split(grid.rows()[1]); h.type(form, "14", grid.bulkDays); button(form, "日数を反映").click();
+    assert.equal(rps[1].inputs.days.value, "7");
+    button(form, "一括入力をやめる").click(); button(form, "行の操作を戻す").click();
+    // View switch + return, double-click apply, individual edit on 1 RP + undo preserves edited RP.
+    button(form, "調剤別").click(); button(form, "処方順").click(); button(form, "日数だけ違う").click();
+    h.type(form, "14", grid.bulkDays); const applyBtn = button(form, "日数を反映"); applyBtn.click(); applyBtn.click();
+    assert.ok(rps[0].inputs.days.value === "14" && rps[1].inputs.days.value === "14");
+    h.type(form, "21", rps[1].inputs.days); button(form, "日数を戻す").click();
+    assert.ok(rps[0].inputs.days.value === "7" && rps[1].inputs.days.value === "21" && /剤2は個別の変更を残しました/.test(content(grid.history.bar)));
+    // v1.5.4 #1749 connection: days vs continuation start eligibility + auto-start invalidation only.
+    const matched = new Set(grid.rowsOf(rps[1]));
+    rps[0].inputs.started_on.value = rps[1].inputs.started_on.value = "2026-12-25"; rps[1].startOrigin = "continue";
+    let assess = h.run("rxBatchCourseAssessment")(grid, {previousMatch: matched});
+    assert.ok(assess.items[0].days.eligible && !assess.items[0].continueStart.eligible && assess.items[1].days.eligible && assess.items[1].continueStart.eligible);
+    grid.loadInstructions([mk({targets: [{scope: "rp", number: 2}], value: {pattern: "weekdays", weekdays: ["mon"]}})]);
+    assess = h.run("rxBatchCourseAssessment")(grid, {previousMatch: matched});
+    assert.ok(!assess.items[1].days.eligible && !assess.items[1].continueStart.eligible);
+    const cleared = h.run("rxInvalidateAutoStart")(grid, {previousMatch: matched});
+    assert.ok(cleared.length === 1 && cleared[0] === rps[1] && rps[1].inputs.started_on.value === "" && rps[0].inputs.started_on.value === "2026-12-25");
+    // Review regressions: undated packing instruction conflicts (incl. stale course/target & group/excluded) and undo isolation.
+    const rec2 = record([line(1, {rp_no: 1}), line(2, {rp_no: 2}), line(3, {rp_no: 3, one_pack: true}),
+      line(4, {rp_no: 4, pack_exclusion: "moisture"}), line(5, {rp_no: 5, one_pack: true})]);
+    rec2.prep_groups = [{group_no: 1, kind: "one_pack", timings: ["morning"], label: "朝包", positions: [5]}];
+    const form2 = h.run("rxForm")(1, rec2, () => {});
+    await settle();
+    const g2 = form2.grid, rps2 = g2.rps();
+    // Undated conflicting packing instructions (one_pack+separate, one_pack+one_pack) are excluded; disjoint timings and single undated one_pack stay eligible.
+    g2.loadInstructions([
+      pk([{scope: "rp", number: 1}], {timings: ["morning"], value: {method: "one_pack"}}),
+      pk([{scope: "rp", number: 1}], {timings: ["morning"], value: {method: "separate"}}),
+      pk([{scope: "rp", number: 2}], {timings: ["morning"], value: {method: "one_pack"}}),
+      pk([{scope: "rp", number: 2}], {timings: ["evening"], value: {method: "separate"}}),
+      pk([{scope: "rp", number: 3}], {timings: ["morning"], value: {method: "excluded"}}),
+      pk([{scope: "rp", number: 4}], {value: {method: "one_pack"}}),
+      pk([{scope: "rp", number: 5}], {timings: ["morning"], value: {method: "excluded"}}),
+    ]);
+    assert.deepEqual(reasons(g2), ["範囲衝突", "", "範囲衝突", "範囲衝突", "範囲衝突"]);
+    // Entering started_on (stale="course") or changing dose (stale="target") must not erase undated packing conflicts.
+    h.type(form2, "2026-12-25", rps2[0].inputs.started_on);
+    h.type(form2, "2", g2.rowsOf(rps2[3])[0].inputs.amount);
+    assert.deepEqual(reasons(g2), ["範囲衝突", "", "範囲衝突", "範囲衝突", "範囲衝突"]);
+    // Group (one_pack morning) with evening excluded is non-conflicting; group kind mismatch is rejected by scopeBad.
+    g2.loadInstructions([
+      pk([{scope: "rp", number: 1}], {value: {method: "one_pack"}}),
+      pk([{scope: "rp", number: 1}], {value: {method: "one_pack"}}),
+      pk([{scope: "rp", number: 2}], {value: {method: "one_pack"}}),
+      pk([{scope: "rp", number: 5}], {timings: ["evening"], value: {method: "excluded"}}),
+    ]);
+    assert.deepEqual([reasons(g2)[0], reasons(g2)[1], reasons(g2)[4]], ["範囲衝突", "", ""]);
+    g2.loadInstructions([pk([{scope: "group", number: 1}], {value: {method: "separate"}})]);
+    assert.equal(reasons(g2)[4], "用法・期間を再確認");
+    // Prescription-wide undated one_pack: editing RP2 dose after bulk days still lets RP1 undo to 7 while preserving RP2.
+    const prev3 = record([line(1, {rp_no: 1}), line(2, {rp_no: 2})]);
+    prev3.instructions = [pk([{scope: "prescription"}], {value: {method: "one_pack"}})];
+    h.answers["hc/pharmacy/prescriptions"] = {items: [prev3], previous: [prev3], more: false};
+    const form3 = h.run("rxForm")(1, null, () => {});
+    await settle();
+    await form3.querySelector(".rx-do").onclick();
+    const g3 = form3.grid, [u1, u2] = g3.rps(), [row1, row2] = g3.rows();
+    assert.deepEqual(reasons(g3), ["", ""]);
+    setDays(h, form3, "14");
+    assert.ok(u1.inputs.days.value === "14" && u2.inputs.days.value === "14");
+    h.type(form3, "2", row2.inputs.amount);
+    button(form3, "日数を戻す").click();
+    assert.equal(u1.inputs.days.value, "7");
+    assert.equal(u2.inputs.days.value, "14");
+    assert.equal(row2.inputs.amount.value, "2");
+    assert.match(content(g3.history.bar), /剤2は個別の変更を残しました/);
+    // Also when snapshot has entry.stale === "" (bulk change 14 -> 7 matching _binding), editing RP2 dose still lets RP1 undo to 14.
+    h.type(form3, "1", row2.inputs.amount);
+    h.type(form3, "7", u1.inputs.days); h.type(form3, "7", u2.inputs.days);
+    g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
+    h.type(form3, "14", u1.inputs.days); h.type(form3, "14", u2.inputs.days);
+    // Explicitly reselect both manually edited RPs. Neither may start checked, even at the same number.
+    const editedDays = (from, to) => {
+      button(form3, "日数だけ違う").click();
+      assert.ok(dialog.open);
+      const radios = dialog.querySelectorAll('[name="day_group"]');
+      assert.deepEqual(radios.map(r => r.value), [from]);
+      radios[0].checked = true;
+      radios[0].listeners.change();
+      const boxes = dialog.querySelector(".rx-day-rows").querySelectorAll("input");
+      assert.deepEqual(boxes.map(b => b.checked), [false, false]);
+      for (const box of boxes) {box.checked = true; box.listeners.change();}
+      h.type(dialog, to, g3.bulkDays);
+      const apply = button(dialog, "日数を反映");
+      assert.ok(!apply.disabled);
+      return apply;
+    };
+    editedDays("14", "7").click();
+    h.type(form3, "2", row2.inputs.amount);
+    button(form3, "日数を戻す").click();
+    assert.equal(u1.inputs.days.value, "14");
+    assert.equal(u2.inputs.days.value, "7");
+    assert.equal(row2.inputs.amount.value, "2");
+    // Editing the instruction itself after bulk days blocks undo on RP1 too; editing dose before apply still triggers stale check.
+    h.type(form3, "7", u1.inputs.days); h.type(form3, "7", u2.inputs.days);
+    h.type(form3, "1", row2.inputs.amount);
+    g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
+    editedDays("7", "14").click();
+    g3.loadInstructions([pk([{scope: "prescription"}], {timings: ["morning"], value: {method: "one_pack"}})]);
+    button(form3, "日数を戻す").click();
+    assert.ok(u1.inputs.days.value === "14" && u2.inputs.days.value === "14");
+    h.type(form3, "7", u1.inputs.days); h.type(form3, "7", u2.inputs.days);
+    g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
+    const applyEdited = editedDays("7", "14");
+    h.type(form3, "2", row2.inputs.amount);
+    applyEdited.click();
+    assert.deepEqual([u1.inputs.days.value, u2.inputs.days.value], ["7", "7"]);
+    assert.ok(dialog.open && /対象を確認し直しました/.test(content(dialog)));
+    button(dialog, "一括入力をやめる").click();
+    // Re-confirming (re-saving) the same instruction after bulk days also updates _binding and blocks undo on RP1.
+    h.type(form3, "1", row2.inputs.amount);
+    g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
+    editedDays("7", "14").click();
+    g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
+    button(form3, "日数を戻す").click();
+    assert.ok(u1.inputs.days.value === "14" && u2.inputs.days.value === "14");
+    // The unchanged source still uses the direct input. A dose change invalidates its proposal too.
+    const direct = h.run("rxForm")(1, null, () => {});
+    await settle();
+    await direct.querySelector(".rx-do").onclick();
+    button(direct, "日数だけ違う").click();
+    h.type(direct, "2", direct.grid.rows()[1].inputs.amount);
+    h.type(direct, "14", direct.grid.bulkDays);
+    button(direct, "日数を反映").click();
+    assert.equal(direct.grid.rps()[0].inputs.days.value, "7");
+    assert.match(content(direct), /対象の薬や指示が変わりました/);
+    button(direct, "一括入力をやめる").click();
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {
+    if (dialog?.open) dialog.close();
+    if (show) Element.prototype.showModal = show; else delete Element.prototype.showModal;
+    if (close) Element.prototype.close = close; else delete Element.prototype.close;
+    h.restore();
+  }
+}
+
+module.exports = [checkDates, checkStale, checkStructure, checkChosenInstructions, checkNavigationAndOrigin,
+  checkInstructionRules].map(check => whenPharmacy(collected("1654 " + check.name, check)));
