@@ -108,14 +108,26 @@ function editorDraftTransport({request, status, live, restored, beforeSave, audi
     tail = tail.then(async () => {
       if (!current() || needsRead || held || revision !== at || (retireOnly && desired !== null)) return false;
       if (desired === undefined) return true;
+      let value = desired;
+      if (typeof value === "function") {
+        // An editor may need an asynchronous receipt for this exact revision.
+        // A newer edit, discard or owner change invalidates it before dispatch.
+        try {value = await desired();}
+        catch {
+          if (current() && revision === at) show("encodeError");
+          return false;
+        }
+        if (!current() || revision !== at) return false;
+      }
+      const automatic = queuedEdit === at;
       queuedEdit = undefined;
-      if (desired !== stored) {
+      if (value !== stored) {
         show("saving");
         if (!current() || revision !== at) return false;
         // The panel can close while this edit is waiting behind an earlier save.
         // A local pause must not consume the previous acknowledgement's version.
-        if (desired !== null && beforeSave?.() === false) return false;
-        sending = desired;
+        if ((value !== null || automatic) && beforeSave?.() === false) return false;
+        sending = value;
         try {
           if (!await send(sending === null ? "drop" : "save", sending)) return false;
         } finally {sending = undefined;}
@@ -135,7 +147,7 @@ function editorDraftTransport({request, status, live, restored, beforeSave, audi
     return tail;
   }
   function change(value) {
-    if (!current() || typeof value !== "string" || value === desired) return;
+    if (!current() || !["string", "function"].includes(typeof value) || value === desired) return;
     if (needsRead || retireOnly) {revision++; return;}
     start();
     desired = value;
@@ -406,6 +418,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
     conflict: "下書きの状態を確認できません。この入力は一時保存していません。画面を閉じずに内容を確認してください。",
     unknown: "一時保存の結果を確認できません。画面を閉じずに入力を残してください。",
     error: "下書きを取得できません。入力した内容は画面を閉じると失われます。",
+    encodeError: "受付番号を作れないため、一時保存できません。入力を残して内容を確認してください。",
   };
   function begin() {
     if (active || !form.isConnected || !permitted() || !hc.enabled || !hc.actor || !hc.csrf || hc.readOnly || closingSession) return;
@@ -451,11 +464,16 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       return changed && !f.matches(":disabled") ? [[i, draftValue(f)]] : [];
     });
     const incomplete = () => fields.some(f => f.validity?.badInput || f.draftInvalid?.());
-    // The editor knows which inputs produce the same submission. Persist only
-    // the key it chose and the existing allow-listed, sparse draft.
-    function encode(values) {
-      const key = receipt?.();
-      return JSON.stringify(key ? {entries: values, request_key: key} : values);
+    // Snapshot the payload with its sparse entries, never from a later edit
+    // (e.g. while the IME is active). Compute its key only when actually saving.
+    function encode(entries) {
+      if (!receipt) return JSON.stringify(entries);
+      const payload = receipt.read();
+      return async () => {
+        const key = await receipt.key(payload);
+        if (!key) throw new Error();
+        return JSON.stringify({entries, request_key: key});
+      };
     }
     function restored(value, choose) {
       let entries, requestKey;
@@ -508,7 +526,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
           refused = !values || !applyDraftValues(form, values, sameOwner, applicable, choose);
         } finally {applying = false;}
         if (refused) return refresh();
-        if (requestKey) receipt(requestKey);
+        if (requestKey) receipt.key(receipt.read(), requestKey);
         else if (receipt) active.edit(); // Upgrade an explicitly restored legacy draft.
         if (sameOwner()) fields[entries[0][0]].focus();
       };

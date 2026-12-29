@@ -212,7 +212,9 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
         if (!valid()) throw new Error(WRITE_GUARD_MOVED);
         return data;
       } catch (error) {
-        if (valid() && !refresh.onDenied(error) && error?.code === "version_conflict") {
+        // A collapsed panel can still own a draft and its pending read.
+        // A denial retires that owner even while hidden, never a replacement.
+        if (!refresh.onDenied(error) && valid() && error?.code === "version_conflict") {
           panel.onReferenceInvalid?.(error);
           if (valid()) {summary.focus(); await reload();}
         }

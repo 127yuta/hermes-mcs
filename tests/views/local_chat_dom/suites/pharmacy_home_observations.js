@@ -505,9 +505,10 @@ async function draftCase(check, prepare) {
         if (!replies.has(body.request_key)) replies.set(body.request_key, record(body));
         return replies.get(body.request_key);
       };
-      const options = prepare?.(data);
+      const options = prepare?.(data, record);
       const fresh = async () => {
-        const panel = await open(options), form = await focusDraft(await edit(panel));
+        const panel = await open(options);
+        const form = await focusDraft(await edit(panel, options?.observation ? "この観察を訂正" : undefined));
         return {panel, form};
       };
       const restore = async () => {
@@ -532,22 +533,26 @@ async function draftCase(check, prepare) {
 }
 
 async function packetRetryEdits() {
-  for (const edit of ["undo", "width", "one-day", "changed"]) {
+  for (const edit of ["undo", "restore-again", "whitespace", "width", "one-day", "changed"]) {
     await draftCase(async ({h, data, form, draft, flush, restore, writes}) => {
       await flush(form);
       const saveOnce = h.writes[save];
       h.writes[save] = body => {saveOnce(body); return {unknown: true};};
       await submit(form);
-      const resumed = await restore();
-      if (edit === "undo") {
+      let resumed = await restore();
+      if (edit === "undo" || edit === "restore-again") {
         fill(resumed, {note: "合成の補足"});
         await flush(resumed);
+        if (edit === "restore-again") resumed = await restore();
         fill(resumed, {note: ""});
-      } else if (edit === "one-day") fill(resumed, {packet_end: "2026-06-21"});
+      } else if (edit === "whitespace") fill(resumed, {note: "　", place: "　" + observation.place + " "});
+      else if (edit === "one-day") fill(resumed, {packet_end: "2026-06-21"});
       else fill(resumed, {packets_per_dose: edit === "width" ? "１" : "2"});
       await flush(resumed);
       const stored = JSON.parse(draft.value);
       assert.deepEqual(Object.keys(stored).sort(), ["entries", "request_key"]);
+      assert.match(stored.request_key, /^[0-9]{13}-[a-zA-Z0-9_-]{16,106}$/);
+      assert.doesNotMatch(draft.value, /合成の補足/);
       h.writes[save] = saveOnce;
       await submit(await restore());
       const [first, second] = writes();
@@ -560,6 +565,55 @@ async function packetRetryEdits() {
         assert.deepEqual(second, first, edit);
         assert.equal(data.items.length, 1, edit);
       }
+    });
+  }
+}
+
+async function repeatedReceipt() {
+  await draftCase(async ({h, data, form, draft, flush, restore, writes}) => {
+    const saveOnce = h.writes[save];
+    h.writes[save] = body => {saveOnce(body); return {unknown: true};};
+    await flush(form);
+    await submit(form);
+    for (const count of ["2", "3", "２", "１"]) {
+      const other = await restore();
+      fill(other, {packets_per_dose: count});
+      await flush(other);
+      assert.match(JSON.parse(draft.value).request_key, /^[0-9]{13}-[a-zA-Z0-9_-]{16,106}$/);
+      await submit(await restore());
+    }
+    const [a, b, c, againB, againA] = writes();
+    assert.equal(new Set([a.request_key, b.request_key, c.request_key]).size, 3);
+    assert.deepEqual(againB, b);
+    assert.deepEqual(againA, a);
+    assert.equal(data.items.length, 3);
+  });
+  // Finish calculating the receipt after another input or a change of owner.
+  // The old request must not be sent with the newer draft's key or entries.
+  for (const next of ["edit", "actor"]) {
+    await draftCase(async ({h, form, draft, flush, restore, ops}) => {
+      await flush(form);
+      const resumed = await restore(), saved = {...draft}, digest = sandbox.draftDigest;
+      let release;
+      try {
+        sandbox.draftDigest = value => {
+          sandbox.draftDigest = digest;
+          return new Promise(resolve => {release = () => resolve(digest(value));});
+        };
+        fill(resumed, {note: "合成の仮入力"});
+        await flush(resumed);
+        if (next === "actor") h.model.actor++;
+        else fill(resumed, {note: "合成の新しい入力"});
+        release();
+        await settle();
+        assert.deepEqual(draft, saved);
+        if (next === "edit") {
+          await flush(resumed);
+          assert.match(draft.value, /合成の新しい入力/);
+          assert.doesNotMatch(draft.value, /合成の仮入力/);
+        }
+        assert.equal(ops().filter(op => op === "save").length, next === "edit" ? 2 : 1);
+      } finally {sandbox.draftDigest = digest;}
     });
   }
 }
@@ -800,6 +854,162 @@ async function packetCollapsedDraft() {
   }
 }
 
+function familyCorrection(data, record) {
+  const visit = data.visits[0];
+  record({values: {...observation, patient_id: 1, visit_id: visit.visit_id, visit_version: visit.version,
+    observed_at: observation.day, source: "family", targets: data.targets}, expected_version: 0});
+  return {visit, observation: 1};
+}
+
+async function revertedCorrection() {
+  for (const scenario of ["reopen", "before-toggle", "other-edit", "other-drop", "new-edit", "actor", "patient"]) {
+    await draftCase(async ({h, form, panel, draft, fresh, restore, flush, ops}) => {
+      const apply = h.writes["editor-draft"];
+      let answer;
+      h.writes["editor-draft"] = body => {
+        const reply = apply(body);
+        if (body.op !== "save" || answer) return reply;
+        return new Promise(resolve => {answer = () => resolve(reply);});
+      };
+      fill(form, {source: "direct"});
+      selectPair(form);
+      await flush(form);
+      assert.match(draft.value, /direct/);
+      fill(form, {source: "family"});
+      assert.ok(!form.dataset.unsaved);
+      assert.ok(sandbox.hasEditors(panel), "the in-flight copy still belongs to this correction");
+      panel.open = false;
+      if (scenario === "before-toggle") {
+        answer();
+        await settle();
+      }
+      await panel.ontoggle();
+      const moved = scenario === "actor" || scenario === "patient";
+      if (moved) h.model[scenario]++;
+      if (scenario !== "before-toggle") answer();
+      await settle();
+      assert.deepEqual(ops(), ["read", "save"]);
+      if (scenario === "other-edit") {
+        const other = await restore();
+        fill(other, {source: "self", note: "合成の別画面"});
+        await flush(other);
+      }
+      if (scenario === "other-drop") await button((await fresh()).form, "前の下書きを破棄").onclick();
+      await settle();
+      const saved = {...draft};
+      let release;
+      if (scenario === "new-edit") h.writes["editor-draft"] = body => body.op === "drop" ?
+        new Promise(resolve => {release = () => resolve(apply(body));}) : apply(body);
+      panel.open = true;
+      await panel.ontoggle();
+      await settle();
+      if (moved) return assert.deepEqual(ops(), ["read", "save"]);
+      assert.equal(panel.querySelector("form"), form);
+      assert.equal(byName(form, "source")[0].value, "family");
+      assert.equal(byName(form, "packets_per_dose")[0].value, "");
+      if (scenario.startsWith("other-")) {
+        assert.ok(scenario === "other-edit" ? saved.value.includes("合成の別画面") : saved.value === null);
+        assert.deepEqual(draft, saved);
+        assert.match(content(form), /下書きの状態を確認できません/);
+      } else if (scenario === "new-edit") {
+        fill(form, {note: "合成の新しい入力"});
+        release();
+        await flush(form);
+        assert.ok(sandbox.hasEditors(panel));
+        assert.match(draft.value, /合成の新しい入力/);
+        assert.doesNotMatch(draft.value, /direct|2026-06-21/);
+      } else {
+        assert.deepEqual(ops(), ["read", "save", "drop"]);
+        assert.equal(draft.value, null);
+        assert.ok(!sandbox.hasEditors(panel));
+        assert.equal(button((await fresh()).form, "下書きを復元"), null);
+      }
+    }, familyCorrection);
+  }
+}
+
+async function failedReadAfterSave() {
+  for (const scenario of ["alone", "sibling", "denied", "denied-collapsed", "wrong-target", "wrong-edition"]) {
+    await packetCase(async ({h, data, open, edit, record}) => {
+      const panel = await open(), original = await edit(panel);
+      fillObserved(original);
+      selectPair(original);
+      await submit(original);
+      const other = ["sibling", "denied-collapsed"].includes(scenario) && await edit(panel);
+      const correction = await edit(panel, "この観察を訂正");
+      fill(correction, {reason: "合成の数え直し", packets_per_dose: "2"});
+      if (other) {
+        fill(other, {note: "合成の別入力"});
+        byName(other, "note")[0].focus();
+      }
+      let rejectRead;
+      h.writes[save] = body => {
+        const result = record(body);
+        if (scenario === "wrong-target") data.items[0].targets.splice(1, 1);
+        else if (scenario === "wrong-edition") data.items[0].targets[1].prescription_version++;
+        else if (scenario === "denied-collapsed") h.answers[route] = () => new Promise((resolve, reject) => {rejectRead = reject;});
+        else h.answers[route] = () => {throw Object.assign(new Error("合成の読込失敗"), {status: scenario === "denied" ? 403 : 503});};
+        return result;
+      };
+      const saving = submit(correction);
+      if (scenario === "denied-collapsed") {
+        await settle();
+        panel.open = false;
+        await panel.ontoggle();
+        rejectRead(Object.assign(new Error("合成の権限変更"), {status: 403}));
+      }
+      await saving;
+      if (scenario.startsWith("denied")) {
+        assert.match(content(panel), /閲覧権限/);
+        assert.doesNotMatch(content(panel), /保存しました|合成錠|2包／回|観察 2|合成の別入力/);
+        assert.equal(panel.querySelector("form"), null);
+        return;
+      }
+      if (scenario.startsWith("wrong-")) {
+        assert.doesNotMatch(content(panel), /保存しました/);
+        assert.match(content(panel), /保存後の記録を確認できません.*観察 2.*第2版.*合成錠D/s);
+        return;
+      }
+      const problem = panel.querySelector(".read-problem");
+      assert.match(content(panel), /保存しました.*観察 2.*第2版.*合成錠B.*合成錠E.*2包／回/s);
+      assert.match(content(problem), /保存後の記録を確認できません.*もう一度読み込む/s);
+      if (other) assert.equal(document.activeElement, byName(other, "note")[0]);
+      h.answers[route] = data;
+      await button(problem, "もう一度読み込む").onclick();
+      await settle();
+      assert.equal(h.posts.length, 2);
+      assert.match(content(panel), /訂正後・第2版.*2包／回.*訂正前.*1包／回/s);
+      assert.equal(panel.querySelector(".read-problem"), null);
+      if (other) {
+        assert.equal(panel.querySelector("form"), other);
+        assert.equal(byName(other, "note")[0].value, "合成の別入力");
+      }
+    });
+  }
+}
+
+async function correctedOutsideFilter() {
+  await packetCase(async ({h, open, edit, visit}) => {
+    const original = await edit(await open());
+    fillObserved(original);
+    selectPair(original);
+    await submit(original);
+    const panel = await open({visit, target: {prescription_id: 7, version: 4, position: 2}});
+    const correction = await edit(panel, "この観察を訂正");
+    byName(correction, "target").forEach((input, i) => change(input, i === 1));
+    change(byName(correction, "packet_member")[1], true);
+    fill(correction, {packet_start: "2026-06-21", packets_per_dose: "2", reason: "合成の対象変更"});
+    await submit(correction);
+    const status = find(panel, n => n.getAttribute("role") === "status" && content(n).includes("保存しました"));
+    assert.match(content(status), /観察 2.*第2版.*合成錠D.*2包／回/s);
+    assert.doesNotMatch(content(status), /合成錠B|合成錠E|1包／回/);
+    assert.match(content(panel), /絞り込み.*合成錠B.*訂正前.*1包／回/s);
+    assert.doesNotMatch(content(panel), /現時点の確認記録はありません|この観察を訂正/);
+    assert.deepEqual(byName(await edit(panel), "target").map(input => input.checked), [true, false, false, false]);
+    assert.equal(h.posts.length, 2);
+  });
+}
+
 async function packetSelectedHistory() {
   await packetCase(async ({h, open, edit, visit}) => {
     const panel = await open(), original = await edit(panel);
@@ -841,6 +1051,10 @@ module.exports = [whenPharmacy(collected("1585 separate observation editions, vi
   whenPharmacy(collected("1778 a review cannot outlive its patient, staff, visit, edition or scope", packetOwnership)),
   whenPharmacy(collected("1778 retire only the submitted draft and reuse its receipt after an uncertain reply", packetSubmissionDraft)),
   whenPharmacy(collected("1778 retries use the normalized submission after an edit and a second restore", packetRetryEdits)),
+  whenPharmacy(collected("1778 repeated restores preserve each earlier submission without retaining its text", repeatedReceipt)),
+  whenPharmacy(collected("1778 keep a reverted correction until its own draft removal settles", revertedCorrection)),
+  whenPharmacy(collected("1778 identify the saved observation when reading back fails", failedReadAfterSave)),
+  whenPharmacy(collected("1778 display a corrected packet outside the active medicine filter", correctedOutsideFilter)),
   whenPharmacy(collected("1778 residual and legacy observations restore only the selected targets", ordinaryTargetDraft)),
   whenPharmacy(collected("1778 a single observation shows only its linked corrections and cancellation", packetSelectedHistory)),
   whenPharmacy(collected("1778 verify each correction while retaining a separate observation in progress", packetSiblingReadBack)),
