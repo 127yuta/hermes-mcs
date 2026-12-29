@@ -234,11 +234,29 @@ def attach_previous(db, patient, choices, group_key):
 
 def attach_reception(db, rows, group_key):
     """見込み日一覧では患者・版と選択時の表示だけを渡し、受付や配達の詳細を載せない。"""
+    from pharmacy_prescriptions import headers_by_patient
+
+    # 見込み日の根拠は最長の服用期間や薬剤師の補正で決まる。前回Doは同じ処方元の
+    # 最後の有効な処方。交付日・処方ID順の見出しを一括で読み、写せるかは前回Doで再照合する。
+    headers = headers_by_patient(db, {row["patient_id"] for row in rows})
+    latest = {(patient, group_key(item["source_key"], item["institution"], item["department"])): item
+              for patient, items in headers.items() for item in items}
     targets = []
     for row in rows:
         source = row["source"]
-        source["patient_id"] = row["patient_id"]
-        targets.append((row["patient_id"], source))
+        patient = row["patient_id"]
+        source["patient_id"] = patient
+        targets.append((patient, source))
+        key = group_key(source["effective_source_id"], source["institution"], source["department"])
+        previous = latest.get((patient, key))
+        if not previous:
+            raise InvalidFields(["prescription_id"])
+        if previous["prescription_id"] != source["prescription_id"]:
+            choice = {name: previous[name] for name in ("patient_id", "prescription_id", "version", "issued_on",
+                                                        "institution", "department", "prescription_kind")}
+            choice["effective_source_id"] = previous["source_key"]
+            row["previous"] = choice
+            targets.append((patient, choice))
     for source, basis in _basis_rows(db, targets, group_key):
         source["fill_basis"] = {"revision": basis["revision"], "same_day_count": len(basis["same_day"]),
                                 "paper": basis["paper"] if basis["review"] else None}

@@ -876,8 +876,9 @@ def _registered_paper_target(line, paper_lines):
     elif position is not None:
         matches = [row for row in matches if row.get("origin_position") == position]
     else:
-        if len(matches) > 1:
-            matches = [row for row in matches if line.get("usage") and row.get("usage") == line["usage"]]
+        # 用法の訂正で別の剤と一致しても、同じ薬の候補が複数あれば量と日数まで照合する。
+        if len(matches) > 1 and not line.get("usage"):
+            return None
         if len(matches) > 1 or (line.get("dosage") or {}).get("portions"):
             matches = [row for row in matches if _same_legacy_dose(row, line)]
         else:

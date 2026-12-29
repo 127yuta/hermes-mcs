@@ -491,6 +491,22 @@ class TestLegacyPortionCodes(TestCase):
                 if expected is None:
                     self.assertNotIn(registered["origin_key"], {"1:1", "2:1"})
 
+    def test_corrected_usage_cannot_move_a_different_courses_split_or_brand_preference(self):
+        origin = _origin()
+        origin["split"] = {"current": 1, "total": 2}
+        for i, row in enumerate(origin["lines"], 1):
+            row.update(amount=str(i), per_day=1, portions=[], portion_codes=[], split_current=row["days"],
+                       split_total=28, usage="合成用法" if i == 1 else "合成用法夕", brand_preference=i == 1)
+        # 第2剤だけを繰り上げ、用法を第1剤と同じに訂正した旧版。量と日数は第2剤のまま。
+        record = self._history(origin, registered=line(days=14, amount="2", per_day=1))
+        registered, = record["three_layer"]["layers"]["registered"]["lines"]
+        self.assertIsNone(registered["origin_position"])
+        self.assertIsNone(registered["split_current"])
+        self.assertIsNone(registered["split_total"])
+        self.assertFalse(registered["brand_preference"])
+        previous, = sources.previous_for_patient(self.db, self.pid)
+        self.assertIsNone(previous["fill_basis"]["doses"][0]["original"])
+
     def test_zero_codes_cannot_attach_a_different_drug_to_the_paper(self):
         origin = _origin()
         origin["lines"][0]["drug_code"] = "000000000"

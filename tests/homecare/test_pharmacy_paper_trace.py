@@ -25,7 +25,7 @@ import pharmacy_read_matches as matches
 import pharmacy_read_session as session
 import pharmacy_rx_products as products
 import rx_origin_cases as origin
-from rx_separate_testkit import separate_decision
+from rx_separate_testkit import create_separate, separate_decision
 from rx_testkit import line
 
 
@@ -175,6 +175,36 @@ class TestPaperTrace(TestCase):
         self.assertEqual(later["version"], source["version"])
         self.assertNotEqual(later["fill_basis"]["revision"], source["fill_basis"]["revision"])
         self.assertEqual(later["fill_basis"]["revision"], previous()["fill_basis"]["revision"])
+
+    def test_reception_keeps_the_longest_course_and_offers_the_latest_do_from_the_same_source(self):
+        values = {"patient_id": self.pid, "institution": "合成医院", "department": "内科", "issued_on": "2026-12-01",
+                  "lines": [line("合成薬A錠５ｍｇ", days=28, started_on="2026-12-01")]}
+        first = prescriptions.create(self.db, values, actor=self.actor)
+        last = create_separate(self.db, {**values, "lines": [line("合成薬A錠５ｍｇ", days=7, started_on="2026-12-01")]},
+                               actor=self.actor)
+        prescriptions.create(self.db, {**values, "department": "外科"}, actor=self.actor)
+        prescriptions.create(self.db, {**values, "patient_id": patient(self.db, self.actor)["patient_id"]}, actor=self.actor)
+
+        def check(today, name):
+            with patch.object(pharmacy_api.visits, "site_today", return_value=today):
+                rows = pharmacy_api.read(self.db, "expected-overdue", {}, registry=REGISTRY)["overdue"][name]
+            row, = [item for item in rows if "previous" in item]
+            self.assertEqual(row["patient_id"], self.pid)
+            self.assertEqual(row["expected"], "2026-12-29")
+            self.assertEqual(row["basis"]["prescription_id"], first["prescription_id"])
+            self.assertEqual(row["source"]["prescription_id"], first["prescription_id"])
+            choices = pharmacy_api.read(self.db, "prescriptions", {"patient": self.pid, "previous": "1"},
+                                         registry=REGISTRY)["previous"]
+            choice, = [item for item in choices if item["department"] == "内科"]
+            target = row["previous"]
+            self.assertEqual(target["prescription_id"], last["prescription_id"])
+            for key in ("patient_id", "prescription_id", "version", "effective_source_id", "issued_on"):
+                self.assertEqual(target[key], choice[key])
+            self.assertEqual(target["fill_basis"]["revision"], choice["fill_basis"]["revision"])
+            self.assertNotIn("doses", target["fill_basis"])
+
+        check("2026-12-26", "upcoming")
+        check("2027-01-03", "past_by_source")
 
     def _split_case(self, *extra):
         case = self.cases["paper"]

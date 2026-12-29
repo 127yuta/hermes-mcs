@@ -1369,10 +1369,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const loadSources = async startFrom => {
     const scope = rxWriteScope(form, patientId), generation = edits;
+    const list = startFrom && options.listSelection;
     doButton.disabled = true;
     try {
       const data = await readSources();
-      if (!scope.current() || current) return;
+      if (!scope.current() || current || (list && !list.current())) return;
       setSources(data);
       const retried = retrySources;
       retrySources = false;
@@ -1383,8 +1384,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "読み込むあいだに入力が変わったので、前回の処方を写していません。";
       } else if (startFrom && !busy) {
         const start = availableSources().find(source => sameDoSource(source, startFrom));
-        if (start && (!options.onlyPrevious || onlyAvailable(availableSources()))) await doFrom(start, options.onlyPrevious);
-        else message.textContent = "前回の処方が変わりました。" + sourceAdvice();
+        if (!start || (options.onlyPrevious && !onlyAvailable(availableSources())) ||
+            (list && rxDoSourceKey(list.forecast) !== rxDoSourceKey(start))) {
+          message.textContent = "前回の処方が変わりました。" + sourceAdvice();
+        } else if (list?.choose) {
+          message.textContent = [list.calculation, "前回Doの写し元を選んでください。"].filter(Boolean).join("。");
+          if (scope.visible() && !document.hidden && form.dataset.stage === "reception" && !menu.isOpen() &&
+              (form.contains(document.activeElement) || canFocusCareTarget())) {
+            const doses = start.fill_basis?.doses;
+            const days = list.calculation && doses?.length === 1 && doses[0].days;
+            rxPreviousMenu(menu, band, doButton, [start], source => doLabel(source) + (days ? ` ${days}日分` : ""), source => {
+              if (scope.current() && list.current() && sources.includes(source)) return doFrom(source, false, list.current);
+            });
+          }
+        } else await doFrom(start, options.onlyPrevious, list?.current);
       }
     } catch {
       if (!scope.current() || current) return;
@@ -1444,7 +1457,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     starts.replaceChildren(...items);
   };
-  const doFrom = async (source, requireOnly = false) => {
+  const doFrom = async (source, requireOnly = false, listCurrent = null) => {
     if (!canCopy()) return;
     const scope = rxWriteScope(form, patientId);
     // Anything typed by hand is asked about first: the drugs, and the heading 前回Do writes over (the received time
@@ -1456,7 +1469,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       fields: [identity(), ["前回Do", doLabel(source)]],
       description: "入力中の剤と薬剤、医療機関・診療科・処方医・定期/臨時を前回の内容に置き換えます。処方日とメモは空欄になり、前回のメモは参考として表示します。",
       accept: "置き換える"})) return;
-    if (!canCopy() || !scope.current()) return;
+    if (!canCopy() || !scope.current() || (listCurrent && !listCurrent())) return;
     // What the read is laid over: the rows as typed (every edit counts) and the record as saved (a save while it reads
     // makes the rows a saved prescription, which 前回Do never replaces).
     const generation = edits, selected = ledgerPatient(patientId);
@@ -1480,7 +1493,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "患者の情報が変わったため写していません。台帳の表示を更新してください。";
         return;
       }
-      if (edits !== generation || !scope.current() || busy ||
+      if (edits !== generation || !scope.current() || (listCurrent && !listCurrent()) || busy ||
           before.some(([input, value, partial]) => input.value !== value || Boolean(input.validity?.badInput) !== partial)) {
         message.textContent = "読み込むあいだに入力が変わったので、前回Do を写していません。入力を確かめて、もう一度前回Do を押してください。";
         return;
@@ -1669,6 +1682,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (operator === hc.actor) return false;
     operator = hc.actor;
     form.actorTurn++;
+    menu.close(false);
     defaults?.invalidate();
     clearResume();
     previewTurn++;

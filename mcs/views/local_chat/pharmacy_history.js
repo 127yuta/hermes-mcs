@@ -951,8 +951,8 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
   section.className += " rx-register";
   // CSS handles width changes. The compact editor also needs its layout and review primitives.
   if (rxSupportsMobileEntry()) section.dataset.rxMobile = "enabled";
-  section.openPrevious = source => {
-    if (source?.patient_id === patientId && canCopy(source)) start({doFrom: source, fromList: true});
+  section.openPrevious = (source, listSelection = null) => {
+    if (source?.patient_id === patientId && canCopy(source)) start({doFrom: source, fromList: true, listSelection});
   };
   section.openReceipt = row => {
     if (row.patient_id === patientId && !row.prescription_id && row.cancelled_at == null) {
