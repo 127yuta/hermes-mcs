@@ -672,7 +672,7 @@ function rxMedicationHistory(rx) {
       for (const slot of RX_MED_SLOTS) {
         const value = timings[slot];
         const warning = !states[value?.state] || !applies[value?.applies] || value.applies === "review";
-        entry.append(el("p", [RX_TIMINGS[slot], states[value?.state] || "未取得", applies[value?.applies] || "要確認"].join("　"),
+        entry.append(el("p", [RX_TIMINGS[slot], states[value?.state] || acquisitionLabel("not_fetched"), applies[value?.applies] || "要確認"].join("　"),
           warning ? "hc-caution" : ""));
       }
       result.append(entry);

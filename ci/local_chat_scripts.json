@@ -8778,6 +8778,7 @@
      "siteToday"
     ],
     "app_runtime.js": [
+     "acquisitionLabel",
      "api"
     ],
     "app.js": [
