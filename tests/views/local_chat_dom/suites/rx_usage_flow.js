@@ -911,8 +911,44 @@ async function checkPaperSingleFrequency() {
     h.type(form, "3", count);
     expect([], positions(rejected));
     h.type(form, "3", row.inputs.amount);
+    expect([row.inputs.amount], ["lines.1.dosage.single"]);
     h.type(form, "1", single);
     expect([single], ["lines.1.dosage.single"]);
+    h.type(form, "2", row.inputs.amount);
+    h.type(form, "2/3", single);
+    expect([], []);
+    // A fixed usage must not become the reference for the very scan it contradicts.
+    const {usage} = rp.inputs;
+    h.answers[candidates] = rxOfficial([RX_TEST_AM, RX_TEST_MEALS]);
+    for (const before of ["", "3"]) {
+      h.type(form, "", usage);
+      h.type(form, before, count);
+      await typed(h, form, usage, RX_TEST_AM.code);
+      rp.checkInstructions()?.click();
+      assert.equal(count.readOnly, !before);
+      expect([usage], before ? ["lines.1.per_day", "lines.1.direction.extra"] : rejected);
+      assert.match(content(form.querySelector(".form-problems")), /原本では1日3回.*用法/);
+      for (const input of [declared, count, single]) assert.equal(input.getAttribute("aria-invalid"), null);
+      h.type(form, "1日1回", declared);
+      expect([usage, declared], rejected.slice(0, 2));
+      h.type(form, "１日　３回", declared);
+      await typed(h, form, usage, RX_TEST_MEALS.code);
+      rp.checkInstructions()?.click();
+      expect([], []);
+    }
+    h.type(form, "４／６", single);
+    for (const amount of ["3", "０．５"]) {
+      h.type(form, amount, row.inputs.amount);
+      expect([row.inputs.amount], ["lines.1.dosage.single"]);
+      const links = form.querySelector(".form-problems").querySelectorAll("button");
+      assert.equal(links.length, 1);
+      assert.match(content(links[0]), /1日量/);
+      links[0].click();
+      assert.ok(document.activeElement === row.inputs.amount && !single.getAttribute("aria-invalid"));
+      assert.equal(grid.collect().lines[0].dosage.single, "４／６");
+    }
+    h.type(form, "２．００", row.inputs.amount);
+    expect([], []);
     // Only the scanned row has a fixed count. Removing the first line moves
     // the drug in the editor without changing its original line number.
     const moved = await openReadDoses(h, {A: {entry}, B: {...dose, rp_no: 2}},
@@ -982,6 +1018,45 @@ async function checkFrequencyWithoutAmounts() {
       h.type(form, "1日3回", declared);
       assert.equal(links().length, 0);
       assert.equal(grid.collect().lines[0].dosage.single, "");
+      // With no 111 count, the exact dose can distinguish the two declarations.
+      // Once that evidence is removed, neither continuation takes precedence.
+      h.type(form, "", rp.inputs.per_day);
+      h.type(form, "2/3", row.more.single);
+      panel.lastChild.click();
+      const third = fields[2].input;
+      h.type(form, "1日3回", third);
+      h.type(form, "1日2回", declared);
+      const compare = targets => {
+        for (const fields of [[], ["lines.1.direction.extra"]]) {
+          const errors = h.run("rxProblems")(form, fields);
+          const {matches} = h.run("rxBatchMatches")(grid, errors, "", true);
+          assert.equal(errors.length, targets.length, mode);
+          assert.equal(matches.length, targets.length, mode);
+          for (const input of targets) assert.ok(matches.some(match => match.issue.input === input), mode);
+        }
+        assert.equal(links().length, targets.length, mode);
+        assert.equal(limit.getAttribute("aria-invalid"), null);
+      };
+      compare([declared]);
+      h.type(form, "", rp.inputs.days);
+      h.type(form, "", row.more.single);
+      compare([rp.inputs.days, declared, third]);
+      h.type(form, "7", rp.inputs.days);
+      compare([declared, third]);
+      await form.onsubmit({preventDefault() {}});
+      for (const [i, target] of [declared, third].entries()) {
+        panel.open = false;
+        links()[i].click();
+        assert.ok(panel.open && document.activeElement === target);
+        if (mode === "read") {
+          h.press(form, "F8");
+          assert.ok(document.activeElement === (i ? declared : third));
+        }
+      }
+      h.type(form, "１ 日０３回", declared);
+      assert.equal(links().length, 0);
+      assert.equal(h.run("rxProblems")(form).length, 0);
+      assert.equal(grid.collect().lines[0].per_day, null);
       assert.equal(h.posts.length, 0);
     }
     const dose = {entry: RX_TEST_MEALS, supplements: [{kind: "5", text: "1日2回"}]};
@@ -1006,6 +1081,13 @@ async function checkSingleSupplementEvidence() {
     const [, second, third] = rp.directions.supplements.fields;
     const issues = () => h.run("rxProblems")(form);
     assert.equal(issues().length, 0, "a shared continuation cannot determine one drug's count");
+    h.type(form, "1日3回", third.input);
+    const shared = h.run("rxProblems")(form, ["lines.1.direction.extra", "lines.2.direction.extra"]);
+    assert.ok(shared.length === 2 && shared[0].input === second.input && shared[1].input === third.input);
+    h.type(form, "1日0回", third.input);
+    assert.ok(issues().length === 1 && issues()[0].input === third.input);
+    h.type(form, "１日　０２回", third.input);
+    assert.equal(issues().length, 0);
     grid.removeRow(other);
     const conflicts = issues();
     assert.ok(conflicts.length === 2 && conflicts[0].input === second.input && conflicts[1].input === third.input);

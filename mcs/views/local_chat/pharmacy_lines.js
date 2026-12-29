@@ -883,7 +883,9 @@ function rxPortionCheck(row, open) {
     const issues = rxDoseSupplementIssues(rp, prefix, original);
     if (daily !== original && (daily || singleCount)) {
       const {per_day, usage} = rp.inputs;
-      issues.unshift([per_day.readOnly ? usage : per_day, prefix + "用法と1日の回数を確認してください。", "per_day"]);
+      const target = per_day.readOnly || Number(per_day.value) === original ? usage : per_day;
+      const message = target === usage ? "用法を確認してください。" : "用法と1日の回数を確認してください。";
+      issues.unshift([target, prefix + message, "per_day"]);
       return {...state, countIssues: issues, pending: issues[0][1]};
     }
     if (issues.length) state.countIssues = issues;
@@ -949,7 +951,7 @@ function rxDoseProblems(row, check = rxPortionCheck(row)) {
   if (row.epForm !== "1") {
     issues.push([parts.length ? row.portions[0] : single, "1回量の併記・不均等量は内服のみです。"]);
   }
-  const daily = row.dailyCount;
+  const daily = singleCount || row.dailyCount;
   if (parts.length || readCount) {
     if (issue) issues.push(issue);
     else if (!total && row.inputs.amount.value.trim()) issues.push([row.inputs.amount, RX_EP_ERRORS["dosage.amount"]]);
@@ -963,13 +965,18 @@ function rxDoseProblems(row, check = rxPortionCheck(row)) {
     const matches = dose && total && dose <= total * divisor ? count => dose * BigInt(count) === total * divisor : null;
     const original = singleCount && rxDoseUnits(row.line.dosage.amount);
     if (!dose) issues.push([single, "1回量は正の数か、分子と分母を合わせて11桁までの分数で入力してください。"]);
-    else if (original && dose * BigInt(singleCount) !== original * divisor) {
-      issues.push([single, "原本の1回量と1日の回数を確認してください。", "dosage.single"]);
+    else if (original) {
+      // A matching 241 is independent of edits to either the usage or the daily amount.
+      if (dose * BigInt(singleCount) !== original * divisor) {
+        issues.push([single, "原本の1回量と1日の回数を確認してください。", "dosage.single"]);
+      } else if (total !== original) {
+        issues.push([row.inputs.amount, "原本の1日量を確認してください。", "dosage.single"]);
+      }
     } else if (total && (!matches || Number.isInteger(daily) && daily >= 1 && daily <= 99 && !matches(daily))) {
       issues.push([single, RX_EP_ERRORS["dosage.single"]]);
     }
     const rp = row.closest(".rx-rp");
-    if (!singleCount && !daily && matches && rp && row.epForm === "1" && !rp.directions.countProblem()) {
+    if (!daily && matches && rp && row.epForm === "1" && !rp.directions.countProblem()) {
       issues.push(...rxDoseSupplementIssues(rp, "1回量×回数が1日量と合いません。", 0, matches));
     }
   }

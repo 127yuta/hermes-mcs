@@ -148,6 +148,7 @@ function rxProblems(form, serverFields = []) {
     const get = name => rp.inputs[name];
     const mark = withPrefix(prefix);
     const named = drugs.filter(row => row.inputs.drug_name.value.trim());
+    let doseConflict = false;
     for (const row of drugs) {
       const problem = withPrefix(prefix + " 薬剤" + row.number);
       const {drug_name, code_system, drug_code, potency, amount, unit} = row.inputs;
@@ -170,12 +171,20 @@ function rxProblems(form, serverFields = []) {
       if (!potency.value) problem(potency, RX_EP_ERRORS["dosage.potency"], {recheck: row.potencyCleared});
       if (row.amountCheck) problem(row.amountCheck, "変更後の薬品と用量を確認してください。", {recheck: true});
       for (const [input, text, field, shared] of row.doseProblems()) {
+        if (field === "direction.extra") doseConflict = true;
         if (shared) mark(input, text);
         else problem(input, text, {doseRow: rxDrugForField(input) ? null : row});
         // _daily_count can report the same Rp conflict on every submitted line.
         // A scanned 221 or 241 belongs only to the original drug.
         if (field && remaining.size) for (const source of shared ? named : [row]) {
-          remaining.delete("lines." + (namedRows.indexOf(source) + 1) + "." + field);
+          const key = "lines." + (namedRows.indexOf(source) + 1) + ".";
+          remaining.delete(key + field);
+          // A wrong frequency can also invalidate an otherwise correct 241
+          // and 181 in the preview. Both were checked against the scan above.
+          if (field === "per_day") {
+            if (rxReadDoseCounts(source)?.singleCount) remaining.delete(key + "dosage.single");
+            if (rp.directions.conflictingSupplements().length) remaining.delete(key + "direction.extra");
+          }
         }
       }
     }
@@ -207,10 +216,12 @@ function rxProblems(form, serverFields = []) {
       if (!input.value.trim()) mark(input, "補足を入力するか、不要なら外してください。");
     }
     const countProblem = rp.directions.countProblem();
-    if (countProblem) mark(get("per_day"), countProblem);
-    // An explicit 111 count applies to the entire Rp even with no dose details.
-    // The original 221/241 already checked its own 181 against the paper count.
-    else if (rp.dailyCount() && !named.some(rxReadDoseCounts)) {
+    if (countProblem) {
+      // A retained manual count may agree with the scan and only the usage needs changing.
+      if (!issues.get(get("usage"))?.doseSources) mark(get("per_day"), countProblem);
+    } else if (!doseConflict && !named.some(rxReadDoseCounts)) {
+      // Without a more precise comparison, check the shared declarations
+      // against the usage, or against each other when 111 has no count.
       const conflicts = rp.directions.conflictingSupplements();
       for (const {input, text} of conflicts) mark(input, text);
       if (conflicts.length && remaining.size) for (const row of named) {

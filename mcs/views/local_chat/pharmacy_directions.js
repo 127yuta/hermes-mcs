@@ -319,7 +319,8 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged, hasOne
     });
     if (!declared.length) return [];
     const shared = !readCount && !hasOneDrug();
-    const expected = selected?.per_day || readCount || Number(perDay.value);
+    // A new usage can itself be the field that disagrees with the scan.
+    const expected = readCount || selected?.per_day || Number(perDay.value);
     let matches = value => value === expected;
     // When an unlisted 111 omits the count, check each 181 against one drug's
     // validated dose. Never use that comparison to fill in the frequency.
@@ -342,7 +343,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged, hasOne
     if (shortcut.textContent) usage.setAttribute("aria-description", shortcut.textContent);
     else usage.removeAttribute("aria-description");
     warn.textContent = conflict ? "用法と剤形が一致しません。用法か剤形を選び直してください。" :
-      countConflict() ? "1日の回数を確認してください。" : "";
+      countConflict() ? "用法と1日の回数を確認してください。" : "";
     status.textContent = "";
     perDay.readOnly = fixed;
   };
