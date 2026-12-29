@@ -183,7 +183,9 @@ def test_temporary_send_gate_keeps_previously_paid_answer(paid, monkeypatch, wai
 @pytest.mark.parametrize('fault', ['empty_config', 'config_read', 'profile', 'key', 'source_read'])
 def test_unreadable_post_response_guard_preserves_recoverable_answer(paid, monkeypatch, fault):
     path, cfg, calls, _locks, _state, unit, _restart = paid
-    load, profile, key = cloud_inference.load_config, cloud_profile_contract.resolve_profile, cloud_policy.provider_key
+    load = cloud_inference.load_config
+    profile = cloud_profile_contract.profile_for_settings
+    key = cloud_policy.provider_key
     def observed_load():
         if calls and fault == 'empty_config':
             return {}
@@ -204,19 +206,21 @@ def test_unreadable_post_response_guard_preserves_recoverable_answer(paid, monke
     with closing(Ledger(path)) as ledger:
         with monkeypatch.context() as patch:
             patch.setattr(cloud_inference, 'load_config', observed_load)
-            patch.setattr(cloud_profile_contract, 'resolve_profile', observed_profile)
+            patch.setattr(cloud_profile_contract, 'profile_for_settings', observed_profile)
             patch.setattr(cloud_policy, 'provider_key', observed_key)
             patch.setattr(cloud_policy, 'private_env_problem', observed_key_problem)
             provider = unit(ledger, current=current)
-            with pytest.raises(cloud_inference.CloudObservationIncomplete), legacy_cloud_routes():
+            with pytest.raises(cloud_inference.CloudObservationIncomplete) as held, legacy_cloud_routes():
                 _ask(provider)
+            if fault == 'profile':
+                assert str(held.value) == 'cloud_profile_unverified'
             assert not provider.discarded and provider.final_disposition is None
         result = ledger.artifacts('cloud_usage_result')[0]
         assert json.loads(result['meta'])['http_class'] == 'http_200'
         assert not json.loads(result['meta']).get('disposition')
         before = cloud_usage_tally.usage_report(ledger)
         recovered = _ask(unit(ledger, owner='verified-restart'))
-        assert recovered['reused_response'] is True
+        assert recovered['reused_response'] is True and recovered['text'] == '{"synthetic":"answer"}'
         assert len(calls) == 1 and cloud_usage_tally.usage_report(ledger) == before
 
 
@@ -240,12 +244,12 @@ def test_transient_unknown_requires_a_new_authoritative_check_before_returning_a
 
 def test_explicit_scope_withdrawal_remains_final_even_if_profile_cannot_be_read(paid, monkeypatch):
     path, cfg, calls, _locks, _state, unit, _restart = paid
-    profile = cloud_profile_contract.resolve_profile
+    profile = cloud_profile_contract.profile_for_settings
     with closing(Ledger(path)) as ledger:
         with monkeypatch.context() as patch:
             patch.setattr(cloud_inference, 'load_config', lambda: (
                 {**cfg, 'cloud_llm': {**cfg['cloud_llm'], 'mode': 'off'}} if calls else cfg))
-            patch.setattr(cloud_profile_contract, 'resolve_profile', lambda *a, **k: (
+            patch.setattr(cloud_profile_contract, 'profile_for_settings', lambda *a, **k: (
                 (None, ['synthetic unavailable']) if calls else profile(*a, **k)))
             provider = unit(ledger)
             with pytest.raises(cloud_inference.CloudFallback, match='cloud_unit_changed'), legacy_cloud_routes():
