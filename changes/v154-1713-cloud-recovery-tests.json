@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "外部AIへの再送を防ぐテストの修正",
+  "summary": "利用者の操作や外部AIへの送信・課金の条件は変わりません。送信時のAPIキーと依頼内容を照合したうえで、精算済みの回答を再送なしで回収できるかを合成データで検証します。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "意味解析では精算記録が重複した場合の保留を、患者要約では出力上限に達した場合に修復を繰り返さないことを確認します。",
+    "添付の読み取りと出力上限の変更には、送信時の依頼を記録した合成履歴を使います。"
+  ],
+  "refs": [
+    "tests/semantic/test_semantic_cloud.py",
+    "tests/patients/test_anthropic_context_repairs.py",
+    "tests/extract/test_attachment_cloud_identity.py",
+    "tests/llm/test_cloud_repeat_recovery_observation.py"
+  ]
+}
