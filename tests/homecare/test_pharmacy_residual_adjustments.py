@@ -11,12 +11,13 @@ import pharmacy_dispensing_sources as dispensing_sources
 import pharmacy_jahis_rx as jahis_rx
 import pharmacy_paper_lifecycle as paper_lifecycle
 import pharmacy_prescriptions as rx
+import pharmacy_read_draft as read_draft
 import pharmacy_receipts as receipts
 import pharmacy_residual_adjustments as adjustments
 import pharmacy_techo as techo
 from homecare_store import transaction
 from rx_testkit import historical, line
-from techo_testkit import encode, example
+from techo_testkit import encode, example, oral_rp
 
 SENT = "2027-01-04T09:00"
 ANS = {"answered_at": "2027-01-04T10:00", "answer": "合成薬Aのみ21日分へ変更", "answer_source": "合成医に電話確認"}
@@ -173,3 +174,100 @@ def test_inquiry_lifecycle_confirm_periods_digest_mismatch_conflict_and_guards(w
     for err, args, kw in (("not_found", (p2, r1["prescription_id"]), {}), ("project_not_allowed", (p1, r1["prescription_id"]), {"allowed": {12}}), ("not_found", (p1, r2["prescription_id"]), {})):
         with pytest.raises(ValueError, match=err):
             adjustments.read(db, *args, **kw)
+
+
+def test_review_regressions_dose_pairing_periods_rp_split_positions_and_draft_421(world):
+    db, pharm, _, p1, _ = world
+    # 1. 同薬・同用法で用量が異なる2行の順序入替、および同用量2行の曖昧一致拒否
+    r_d1 = _rx(db, pharm, p1, [line("合成薬A", rp_no=1, amount="1", days=28, timings=["morning"], started_on="2027-01-04"),
+                               line("合成薬A", rp_no=2, amount="2", days=28, timings=["morning"], started_on="2027-01-04")])
+    r_d2 = _rx(db, pharm, p1, [line("合成薬A", rp_no=1, amount="2", days=28, timings=["morning"], started_on="2027-01-04"),
+                               line("合成薬A", rp_no=2, amount="1", days=21, timings=["morning"], started_on="2027-01-04")])
+    _inq(db, pharm, "resolve", _answered(db, pharm, p1, r_d1["prescription_id"]), status="partial",
+         reflected_prescription_id=r_d2["prescription_id"], reflected_scope="pos:1")
+    eff_d1 = _ro(db, p1, r_d1["prescription_id"])["effective_prescription"]["lines"]
+    assert [(ln["days"], ln["original_days"], ln["applied_inquiry_id"] is not None) for ln in eff_d1] == [(21, 28, True), (28, 28, False)]
+    r_same1 = _rx(db, pharm, p1, [line("合成薬A", rp_no=1, amount="1", days=28, timings=["morning"], started_on="2027-01-04"),
+                                  line("合成薬A", rp_no=2, amount="1", days=28, timings=["morning"], started_on="2027-01-04")])
+    r_same2 = _rx(db, pharm, p1, [line("合成薬A", rp_no=1, amount="1", days=21, timings=["morning"], started_on="2027-01-04"),
+                                  line("合成薬A", rp_no=2, amount="1", days=28, timings=["morning"], started_on="2027-01-04")])
+    _inq(db, pharm, "resolve", _answered(db, pharm, p1, r_same1["prescription_id"]), status="partial",
+         reflected_prescription_id=r_same2["prescription_id"], reflected_scope="pos:1")
+    assert _ro(db, p1, r_same1["prescription_id"])["inquiries"]["items"][0]["reason"] == "ambiguous_target"
+
+    # 2. 手入力終了日の保持と間隔服用（interval_days / 181 隔日）の非連日計算
+    r_per1 = _rx(db, pharm, p1, [
+        line("合成薬A", rp_no=1, drug_code="690000001", days=7, started_on="2027-01-04", ended_on="2027-01-17"),
+        line("合成薬B", rp_no=2, drug_code="690000002", days=7, started_on="2027-01-04", interval_days=2),
+        line("合成薬C", rp_no=3, drug_code="690000003", days=7, started_on="2027-01-04", supplements=[{"kind": "3", "text": "隔日"}]),
+    ])
+    assert [ln["ended_on"] for ln in _ro(db, p1, r_per1["prescription_id"])["effective_prescription"]["lines"]] == ["2027-01-17", None, None]
+    r_per2 = _rx(db, pharm, p1, [
+        line("合成薬A", rp_no=1, drug_code="690000001", days=5, started_on="2027-01-04", ended_on="2027-01-20"),
+        line("合成薬B", rp_no=2, drug_code="690000002", days=5, started_on="2027-01-04", interval_days=2),
+        line("合成薬C", rp_no=3, drug_code="690000003", days=7, started_on="2027-01-04", supplements=[{"kind": "3", "text": "隔日"}]),
+    ])
+    _inq(db, pharm, "resolve", _answered(db, pharm, p1, r_per1["prescription_id"]), status="partial",
+         reflected_prescription_id=r_per2["prescription_id"], reflected_scope="pos:1,pos:2")
+    assert [ln["ended_on"] for ln in _ro(db, p1, r_per1["prescription_id"])["effective_prescription"]["lines"]] == ["2027-01-20", None, None]
+
+    # 3. 剤分割時に後続の無関係な剤と番号が重複しないこと（原処方側・反映先側の両方向）
+    r_sp1 = _rx(db, pharm, p1, [
+        line("合成薬A", rp_no=1, drug_code="690000001", days=28, started_on="2027-01-04"),
+        line("合成薬B", rp_no=1, drug_code="690000002", days=28, started_on="2027-01-04"),
+        line("合成薬C", rp_no=2, drug_code="690000003", days=28, started_on="2027-01-04"),
+    ])
+    r_sp2 = _rx(db, pharm, p1, [
+        line("合成薬A", rp_no=1, drug_code="690000001", days=21, started_on="2027-01-04"),
+        line("合成薬B", rp_no=2, drug_code="690000002", days=28, started_on="2027-01-04"),
+        line("合成薬C", rp_no=3, drug_code="690000003", days=28, started_on="2027-01-04"),
+    ])
+    _inq(db, pharm, "resolve", _answered(db, pharm, p1, r_sp1["prescription_id"]), status="partial",
+         reflected_prescription_id=r_sp2["prescription_id"], reflected_scope="合成薬Aのみ")
+    for qid, c_orig_rp in ((r_sp1["prescription_id"], 2), (r_sp2["prescription_id"], 3)):
+        sp_lines = _ro(db, p1, qid)["effective_prescription"]["lines"]
+        assert [(ln["drug_name"], ln["rp_no"], ln["original_rp_no"], ln["split_from_original_rp"]) for ln in sp_lines] == [
+            ("合成薬A", 1, 1, 1), ("合成薬B", 2, 1, 1), ("合成薬C", 3, c_orig_rp, None)]
+
+    # 4. 欠番 position を持つ同一処方の stored position 保持、および更新後の確定不能 positional scope 拒否
+    r_gap = _rx(db, pharm, p1, [line("合成薬A", rp_no=1, drug_code="690000001", days=28, started_on="2027-01-04"),
+                                line("合成薬B", rp_no=2, drug_code="690000002", days=28, started_on="2027-01-04")])
+    with transaction(db):
+        db.execute("UPDATE pharmacy_prescription_lines SET position=position+10 WHERE prescription_id=?", (r_gap["prescription_id"],))
+        db.execute("UPDATE pharmacy_prescription_lines SET position=position-9 WHERE prescription_id=?", (r_gap["prescription_id"],))
+    in_p2 = _inq(db, pharm, "resolve", _answered(db, pharm, p1, r_gap["prescription_id"]), status="partial",
+                 reflected_prescription_id=r_gap["prescription_id"], reflected_scope="pos:2")
+    in_p3 = _inq(db, pharm, "resolve", _answered(db, pharm, p1, r_gap["prescription_id"], target_drug="合成薬B"), status="partial",
+                 reflected_prescription_id=r_gap["prescription_id"], reflected_scope="pos:3")
+    in_p1 = _inq(db, pharm, "resolve", _answered(db, pharm, p1, r_gap["prescription_id"]), status="partial",
+                 reflected_prescription_id=r_gap["prescription_id"], reflected_scope="pos:1")
+    gap_res = _ro(db, p1, r_gap["prescription_id"])
+    gap_by_id = {it["inquiry_id"]: it for it in gap_res["inquiries"]["items"]}
+    assert (gap_by_id[in_p2["inquiry_id"]]["resolution"], gap_by_id[in_p3["inquiry_id"]]["resolution"],
+            gap_by_id[in_p1["inquiry_id"]]["reason"]) == ("applied", "applied", "invalid_scope")
+    assert [(ln["position"], ln["drug_name"], ln["applied_inquiry_id"]) for ln in gap_res["effective_prescription"]["lines"]] == [
+        (2, "合成薬A", in_p2["inquiry_id"]), (3, "合成薬B", in_p3["inquiry_id"])]
+    r_gap2 = _rx(db, pharm, p1, [line("合成薬A", rp_no=1, drug_code="690000001", days=28, started_on="2027-01-04"),
+                                 line("合成薬B", rp_no=2, drug_code="690000002", days=28, started_on="2027-01-04")])
+    with transaction(db):
+        db.execute("UPDATE pharmacy_prescription_lines SET position=position+10 WHERE prescription_id=?", (r_gap2["prescription_id"],))
+        db.execute("UPDATE pharmacy_prescription_lines SET position=position-9 WHERE prescription_id=?", (r_gap2["prescription_id"],))
+    ans_pos, ans_name = _answered(db, pharm, p1, r_gap2["prescription_id"]), _answered(db, pharm, p1, r_gap2["prescription_id"])
+    rx.update(db, r_gap2["prescription_id"], {"lines": [
+        line("合成薬A", rp_no=1, drug_code="690000001", days=21, started_on="2027-01-04"),
+        line("合成薬B", rp_no=2, drug_code="690000002", days=28, started_on="2027-01-04"),
+    ], "prep_groups": [], "mixes": []}, expected_version=1, actor=pharm)
+    bad_pos = _inq(db, pharm, "resolve", ans_pos, status="partial", reflected_prescription_id=r_gap2["prescription_id"], prescription_version=2, reflected_scope="pos:2")
+    ok_name = _inq(db, pharm, "resolve", ans_name, status="partial", reflected_prescription_id=r_gap2["prescription_id"], prescription_version=2, reflected_scope="合成薬Aのみ")
+    gap2_res = _ro(db, p1, r_gap2["prescription_id"])
+    gap2_by_id = {it["inquiry_id"]: it for it in gap2_res["inquiries"]["items"]}
+    assert gap2_by_id[bad_pos["inquiry_id"]]["reason"] == "invalid_scope" and gap2_by_id[ok_name["inquiry_id"]]["resolution"] == "applied"
+    assert [(ln["drug_name"], ln["days"]) for ln in gap2_res["effective_prescription"]["lines"]] == [("合成薬A", 21), ("合成薬B", 28)]
+
+    # 5. 本物の techo.parse + pharmacy_read_draft.build で複数医師・単一調剤の 421 重複排除
+    multi_rows = [*example()[:7], *oral_rp(1), "55,合成 第二医師,外科,1", *oral_rp(2), "421,合成の残薬,1"]
+    parsed_multi = techo.parse(techo.assemble([techo.read_part(encode(multi_rows))])["documents"][0])
+    built_multi = read_draft.build(parsed_multi, {"name": "合成 花子", "kana": "ごうせい はなこ", "birth_date": "1955-01-01"}, "1349000001", {}, {})
+    assert len(built_multi["drafts"]) == 2 and {d["dispensing_no"] for d in built_multi["drafts"]} == {1}
+    assert _ro(db, p1, r_d1["prescription_id"], techo_parsed=parsed_multi)["original_instructions"]["techo_421"]["count"] == 1
+    assert _ro(db, p1, r_d1["prescription_id"], techo_drafts=built_multi)["original_instructions"]["techo_421"]["count"] == 1

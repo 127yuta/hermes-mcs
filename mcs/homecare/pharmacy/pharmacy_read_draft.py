@@ -431,7 +431,7 @@ def build(parsed, patient, institution_code, known, mappings, excluded=frozenset
     人が結んだ対応（``read_mappings.applicable``）、``excluded`` は処方に使えないコード、``candidates`` は
     ``candidate_queries`` を引いて 1 件に決まった品目（{``code``: {コード: (品目のコード, 品目)}, ``name``: {薬名: …}}）。
     患者が合わなければ初期値を作らない。戻り値は {``patient``: 照合の結果, ``mismatch``: 合わなかった項目, ``blocked``, ``drafts``, ``digest``}。
-    ``drafts`` の各要素は {``record``, ``dispensed_on``, ``checks``, ``blocked``}。"""
+    ``drafts`` の各要素は {``record``, ``dispensed_on``, ``dispensing_no``, ``checks``, ``blocked``}。"""
     match, differs = patient_match(parsed["patient"], patient)
     result = {"patient": match, "mismatch": list(differs), "blocked": None, "drafts": [], "digest": parsed["digest"]}
     # 患者を照合できない・版の表に無いレコードがある、はどの下書きの注意にも出す。
@@ -460,6 +460,7 @@ def build(parsed, patient, institution_code, known, mappings, excluded=frozenset
             result["drafts"].append({"record": None, "checks": [], "blocked": "too_many_lines"})
         else:
             # 調剤した日は処方の記録に別の項目として残す（登録の段で使う）。
-            result["drafts"].append({"record": record, "dispensed_on": rx["dispensed_on"], "checks": checks,
+            result["drafts"].append({"record": record, "dispensed_on": rx["dispensed_on"],
+                                     "dispensing_no": rx["dispensing_no"], "checks": checks,
                                      "blocked": None})
     return result
