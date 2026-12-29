@@ -9721,7 +9721,8 @@
      "api"
     ],
     "record_forms.js": [
-     "newRequestKey"
+     "newRequestKey",
+     "trackEditor"
     ]
    },
    "needs_at_load": {}

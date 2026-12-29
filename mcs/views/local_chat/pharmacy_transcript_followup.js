@@ -3,10 +3,8 @@
 // 次回訪問前質問戻し（VA47）のパネル。共通の画面部品と読取り・保存処理を使い、ブラウザ保存領域は使わない。
 
 // 聞き取りと宛先別の転記では、処方のコピーと同じエラーコードを別の意味で使う。
-function hearingReuseProblem(error) {
-  return error?.code === "copy_not_allowed"
-    ? "この内容は選んだ欄に使えません。引用する範囲と反映先を確認してください。"
-    : error?.message || "";
+function hearingReuseProblem(error, denied = "この内容は選んだ欄に使えません。引用する範囲と反映先を確認してください。") {
+  return error?.code === "copy_not_allowed" ? denied : error?.message || "";
 }
 
 const TRANSCRIPT_FOLLOWUP_PROMISE_KINDS = {
@@ -135,6 +133,8 @@ function followupSubmission({root, buttons, status, guard, verb, route, lookup, 
     busy = true;
     root.setAttribute("aria-busy", "true");
     if (!pending) {
+      // Keep this receipt reachable when a different destination saves and asks the parent to reload.
+      trackEditor(status, true, verb + "結果の確認");
       locked = [...buttons, ...root.querySelectorAll("input, select, textarea")].filter(control => !control.disabled);
       for (const control of locked) control.disabled = true;
     }
@@ -163,6 +163,7 @@ function followupSubmission({root, buttons, status, guard, verb, route, lookup, 
       busy = false;
       root.setAttribute("aria-busy", "false");
       if (!pending) {
+        trackEditor(status, false);
         for (const control of locked) control.disabled = false;
         locked = [];
       }
@@ -242,7 +243,7 @@ function pharmacyTranscriptPromisePanel({patient, visit, fact, guard = () => tru
 
   const submission = followupSubmission({
     root: panel, buttons: [submitBtn], status, guard, onSaved, verb: "登録", route: "pharmacy/transcript-followup.promise",
-    problem: error => error?.message || "",
+    problem: error => hearingReuseProblem(error, "この聞き取りを使えません。次回確認への利用が許可されているか確認してください。"),
     async lookup(payload) {
       const data = await api("hc/pharmacy/transcript-followup", {
         part: "promises", patient, visit: visit.visit_id, fact: fact.fact_id,

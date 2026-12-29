@@ -82,6 +82,13 @@ async function checkPromisePanelHearsayDedupeAndUnknownRecovery() {
     panel.querySelector('[name="target_kind"]').value = "inquiry";
     await button(panel, "既存の用件として登録").onclick();
     assert.match(content(panel), /二重登録はしていません/);
+    sandbox.hcPost = async () => {
+      throw Object.assign(new Error("別の患者の処方"), {code: "copy_not_allowed"});
+    };
+    await button(panel, "既存の用件として登録").onclick();
+    assert.match(content(panel), /登録できませんでした。.*次回確認への利用/);
+    assert.doesNotMatch(content(panel), /別の患者の処方/);
+    assert.ok(!sandbox.hasEditors(panel) && !button(panel, "既存の用件として登録").disabled);
     panel.remove();
   } finally {
     restoreGlobals(saved);
