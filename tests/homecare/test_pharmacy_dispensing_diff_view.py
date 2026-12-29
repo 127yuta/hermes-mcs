@@ -10,24 +10,20 @@ from pharmacy_staff import PHARMACIST
 
 
 def _rx(version=1, *, patient_id=10, prescription_id=100, dose="1錠", note="", voided_at=None, superseded_by=None, source_id=501):
-    return {
-        "prescription_id": prescription_id, "patient_id": patient_id, "version": version, "issued_on": "2026-12-29",
-        "prescription_kind": "regular", "institution": "合成クリニック", "department": "内科", "prescriber": "合成医師",
-        "note": note, "lines": [{"drug_name": "合成薬A", "dose": dose, "days": 14, "rp_no": 1}],
-        "prep_groups": [], "mixes": [], "voided_at": voided_at, "superseded_by": superseded_by, "source_id": source_id,
-    }
+    return {"prescription_id": prescription_id, "patient_id": patient_id, "version": version, "issued_on": "2026-12-29",
+            "prescription_kind": "regular", "institution": "合成クリニック", "department": "内科", "prescriber": "合成医師",
+            "note": note, "lines": [{"drug_name": "合成薬A", "dose": dose, "days": 14, "rp_no": 1}],
+            "prep_groups": [], "mixes": [], "voided_at": voided_at, "superseded_by": superseded_by, "source_id": source_id}
 
 
-def _order(*, version=2, patient_id=10, prescription_id=100, step="packaging", status="open",
+def _order(*, order_id=200, version=2, patient_id=10, prescription_id=100, step="packaging", status="open",
            content_version=None, content_digest=None, blocked_reasons=None, changed=False, **extra):
-    return {
-        "order_id": 200, "patient_id": patient_id, "prescription_id": prescription_id, "episode_id": None,
-        "kind": "regular", "priority": "normal", "due_on": None, "step": step, "status": status, "version": version,
-        "created_by": 2, "created_at": 1700000000.0, "updated_at": 1700000100.0,
-        "content_version": content_version, "content_digest": content_digest, "current_version": 1, "current_digest": None,
-        "changed": changed, "stale": False, "blocked_reasons": blocked_reasons or [],
-        "required_detail_sections": ["instruction"], "ready": False, "started": False, "assignee": None, "voided": False, **extra,
-    }
+    return {"order_id": order_id, "patient_id": patient_id, "prescription_id": prescription_id, "episode_id": None,
+            "kind": "regular", "priority": "normal", "due_on": None, "step": step, "status": status, "version": version,
+            "created_by": 2, "created_at": 1700000000.0, "updated_at": 1700000100.0, "content_version": content_version,
+            "content_digest": content_digest, "current_version": 1, "current_digest": None, "changed": changed, "stale": False,
+            "blocked_reasons": blocked_reasons or [], "required_detail_sections": ["instruction"],
+            "ready": False, "started": False, "assignee": None, "voided": False, **extra}
 
 
 def _viewer(role=PHARMACIST, *, auth_method="session", staff_id=1, allowed_patients=(10,), **extra):
@@ -49,15 +45,14 @@ def test_three_version_states_and_anomalies_never_synthesize_old_instructions():
         "post_start_substantive_change", True, True, "remand_or_restart")
     st3 = diff_view.evaluate_version_state(locked, rx_v2_same, registered_prescription=rx_v1)
     assert (st3["transition_mode"], st3["changed"], st3["rework_required"]) == ("content_unchanged_version_bump", False, False)
-    old_ev = {"targets": [{"target_key": "line:1", "prescription_version": 1, "effective_instruction": "旧指示",
-                           "packaging_origin": "一包化", "date_origin": "前回継続"}]}
-    for ord_c, rx_c, kw, flag in [
-        (_order(status="cancelled"), rx_v1, {}, "order_cancelled"),
-        (locked, _rx(2, voided_at="2026-12-29T12:00"), {}, "prescription_voided"),
-        (locked, _rx(2, superseded_by=101), {}, "prescription_superseded"),
-        (locked, rx_v2_same, {"expected_order_version": 1}, "stale_order_version"),
-        (locked, None, {}, "unavailable"),
-    ]:
+    old_ev = {"targets": [{"target_key": "line:1", "prescription_version": 1, "effective_instruction": "旧指示", "packaging_origin": "一包化", "date_origin": "前回継続"}]}
+    for ord_c, rx_c, kw, flag in [(_order(status=" cancelled "), rx_v1, {}, "order_cancelled"),
+                                  (locked, _rx(2, voided_at="2026-12-29T12:00"), {}, "prescription_voided"),
+                                  (locked, _rx(2, superseded_by=101), {}, "prescription_superseded"),
+                                  (locked, rx_v2_same, {"expected_order_version": 1}, "stale_order_version"),
+                                  (locked, None, {}, "unavailable"),
+                                  (locked, {**rx_v1, "paper_origin": "bad"}, {}, "unavailable"),
+                                  (locked, {**rx_v1, "lines": {1, 2}}, {}, "unavailable")]:
         view = diff_view.build_pharmacist_diff_view(ord_c, rx_c, viewer=_viewer(), evidence=old_ev, **kw)
         assert view is not None and flag in view["status_flags"] and view["synthesize_old_instructions"] is False
         assert all(t["effective_instruction"] is None for t in view["targets"])
@@ -69,6 +64,7 @@ def test_inquiries_dedup_unofficial_exclusion_and_unconfirmed_separation():
         "residual_uses": [
             {"use_id": 11, "patient_id": 10, "prescription_id": 100, "item_key": "drugA", "line_no": 1, "inquiry_id": 501, "cancelled_at": None, "removed": 0},
             {"use_id": 12, "patient_id": 10, "prescription_id": 100, "item_key": "drugB", "line_no": 2, "inquiry_id": 502, "cancelled_at": "2026-12-29T10:00", "removed": 0},
+            {"use_id": 13, "patient_id": 10, "prescription_id": 100, "item_key": None, "line_no": None, "inquiry_id": 507, "cancelled_at": None, "removed": None},
         ],
         "inquiries": [
             {"inquiry_id": 501, "patient_id": 10, "prescription_id": 100, "status": "sent", "target_key": "drugA"},
@@ -77,15 +73,18 @@ def test_inquiries_dedup_unofficial_exclusion_and_unconfirmed_separation():
             {"inquiry_id": 504, "patient_id": 10, "prescription_id": 100, "status": "partial", "target_key": "drugC"},
             {"inquiry_id": 505, "patient_id": 10, "prescription_id": 100, "status": "withdrawn", "target_key": "drugC"},
             {"inquiry_id": 506, "patient_id": 10, "prescription_id": 100, "status": "draft", "target_key": "drugC"},
+            {"inquiry_id": 507, "patient_id": 10, "prescription_id": 100, "status": "sent", "target_key": None},
+            {"inquiry_id": 508, "patient_id": 10, "prescription_id": 100, "status": ["sent"], "target_key": "drugC"},
         ],
         "targets": [{
             "target_key": "drugA", "patient_id": 10, "prescription_id": 100, "prescription_version": 1, "line_no": 1,
             "effective_instruction": {"text": "朝1錠", "clerk_draft": "下書き", "qr_body": "QR生本文", "memo": "メモ", "old_approval": "旧承認"},
-            "packaging_origin": {"source_kind": "clerk_draft", "text": "下書き由来"}, "date_origin": None,
-            "non_dispensed": False, "old_pack_scope": {"packs": 3}, "recheck_points": ["残薬使用取消を再確認"],
+            "packaging_origin": {"detail": {"source_kind": "clerk_draft", "text": "下書き由来"}},
+            "date_origin": {"detail": {"qr_body": "QR生本文"}}, "non_dispensed": False, "old_pack_scope": {"packs": 3},
+            "recheck_points": ["残薬使用取消を再確認"],
             "allowed_references": [{"patient_id": 10, "prescription_id": 100, "source_id": 501, "kind": "official"},
                                    {"patient_id": 99, "prescription_id": 999, "kind": "foreign"}],
-        }],
+        }, {"target_key": None, "patient_id": 10, "prescription_id": 100, "prescription_version": 1, "line_no": None, "allowed_references": 123}],
         "late_evidence": True,
     }
     snap = copy.deepcopy((order, rx, evidence))
@@ -93,33 +92,36 @@ def test_inquiries_dedup_unofficial_exclusion_and_unconfirmed_separation():
     r2 = diff_view.build_pharmacist_diff_view(order, rx, viewer=_viewer(), evidence=evidence)
     assert r1 == r2 and (order, rx, evidence) == snap and r1["deduplicated_inquiry_ids"] == [501]
     assert {r["inquiry_id"]: r["status_kind"] for r in r1["inquiries"]} == {
-        502: "answered_pending_decision", 503: "unanswered", 504: "partially_reflected", 505: "withdrawn"}
-    tgt = r1["targets"][0]
+        502: "answered_pending_decision", 503: "unanswered", 504: "partially_reflected", 505: "withdrawn", 507: "unanswered"}
+    tgt, none_tgt = r1["targets"][0], r1["targets"][1]
     assert (tgt["basis_state"], tgt["packaging_origin"], tgt["date_origin"], tgt["effective_instruction"]) == (
         diff_view.BASIS_UNRECORDED, diff_view.BASIS_UNRECORDED, diff_view.BASIS_UNRECORDED, {"text": "朝1錠"})
-    assert len(tgt["allowed_references"]) == 1 and r1["blocked_reasons"] == [{"reason": "unconfirmed_instruction"}]
-    assert {"residual_use_cancelled", "late_evidence"} <= set(r1["status_flags"])
+    assert none_tgt["residual_links"] == [] and none_tgt["unresolved_inquiries"] == [] and none_tgt["allowed_references"] == []
+    assert {"residual_use:13", "inquiry_status:508", "target_refs:None"} <= set(r1["unavailable_sources"])
     assert (diff_view.build_pharmacist_diff_view(_order(), rx, viewer=_viewer(), evidence={})["review_status"],
             diff_view.build_pharmacist_diff_view(_order(), rx, viewer=_viewer(), evidence={"unavailable_sources": ["old_pack"]})["review_status"]) == (
         "no_review_needed", "partial_unavailable")
 
 
 def test_authorization_boundary_and_general_non_leakage():
-    rx = _rx(1, source_id=501)
-    order = _order(has_pharmacist_diff=True, inquiry_count=3, clerk_draft="漏洩禁止")
-    rich_ev = {"inquiries": [{"inquiry_id": 601, "patient_id": 10, "prescription_id": 100, "status": "sent"}], "unavailable_sources": ["remote"]}
-    expected = diff_view.project_general_order(order)
-    assert not ({"pharmacist_diff", "has_pharmacist_diff", "inquiry_count", "clerk_draft"} & expected.keys())
-    for viewer, kw in [(_viewer("core.clerk"), {}), (_viewer(PHARMACIST, permission_changed=True), {}),
-                       (_viewer(PHARMACIST), {"requested_prescription_id": 999}),
-                       (_viewer(PHARMACIST), {"requested_prescription_version": 99}), (_viewer(PHARMACIST), {"allowed_origins": {777}})]:
-        assert diff_view.project_order_response(order, rx, viewer=viewer, evidence=rich_ev, **kw) == expected
-        assert diff_view.project_order_response(order, rx, viewer=viewer, evidence={}, **kw) == expected
-    for viewer, kw in [(None, {}), (_viewer(PHARMACIST, auth_method="token"), {}), (_viewer(PHARMACIST, allowed_patients=(20,)), {}),
-                       (_viewer(PHARMACIST), {"requested_patient_id": 20}), (_viewer(PHARMACIST), {"requested_order_id": 201})]:
-        assert diff_view.project_order_response(order, rx, viewer=viewer, evidence=rich_ev, **kw) is None
-        assert diff_view.build_pharmacist_diff_view(order, rx, viewer=viewer, evidence=rich_ev, **kw) is None
-    ok = diff_view.project_order_response(order, rx, viewer=_viewer(PHARMACIST), evidence=rich_ev, allowed_origins={501})
+    rx1, order1 = _rx(1, patient_id=1, prescription_id=1, source_id=1), _order(order_id=1, patient_id=1, prescription_id=1, has_pharmacist_diff=True, clerk_draft="漏洩禁止")
+    rich_ev = {"inquiries": [{"inquiry_id": 601, "patient_id": 1, "prescription_id": 1, "status": "sent"}], "unavailable_sources": ["remote"]}
+    expected = diff_view.project_general_order(order1)
+    assert not ({"pharmacist_diff", "has_pharmacist_diff", "clerk_draft"} & expected.keys())
+    for viewer, kw in [(_viewer("core.clerk", allowed_patients=(1,)), {}), (_viewer(PHARMACIST, allowed_patients=(1,), permission_changed=1), {}),
+                       (_viewer(PHARMACIST, allowed_patients=(1,), revoked_qualifications=False), {}), (_viewer(PHARMACIST, allowed_patients=(1,), qualifications=[{}]), {}),
+                       (_viewer(PHARMACIST, allowed_patients=(1,), allowed_origins={999}), {"allowed_origins": {1}}),
+                       (_viewer(PHARMACIST, allowed_patients=(1,)), {"requested_prescription_id": True}),
+                       (_viewer(PHARMACIST, allowed_patients=(1,)), {"requested_prescription_version": 99}),
+                       (_viewer(PHARMACIST, allowed_patients=(1,)), {"allowed_origins": {True}}), (_viewer(PHARMACIST, allowed_patients=(1,), allowed_origins=[{}]), {})]:
+        assert diff_view.project_order_response(order1, rx1, viewer=viewer, evidence=rich_ev, **kw) == expected
+        assert diff_view.project_order_response(order1, rx1, viewer=viewer, evidence={}, **kw) == expected
+    for viewer, kw in [(None, {}), (_viewer(PHARMACIST, auth_method="token", allowed_patients=(1,)), {}), (_viewer(PHARMACIST, allowed_patients=(True,)), {}),
+                       (_viewer(PHARMACIST, allowed_patients=(1,)), {"requested_patient_id": True}), (_viewer(PHARMACIST, allowed_patients=(1,)), {"requested_order_id": True})]:
+        assert diff_view.project_order_response(order1, rx1, viewer=viewer, evidence=rich_ev, **kw) is None
+        assert diff_view.build_pharmacist_diff_view(order1, rx1, viewer=viewer, evidence=rich_ev, **kw) is None
+    assert diff_view.build_pharmacist_diff_view(order1, {**rx1, "source_id": [1]}, viewer=_viewer(PHARMACIST, allowed_patients=(1,)), allowed_origins={1}) is None
+    ok = diff_view.project_order_response(order1, rx1, viewer=_viewer(PHARMACIST, allowed_patients=(1,), allowed_origins={1}), evidence=rich_ev, allowed_origins={1})
     assert ok is not None and ok["pharmacist_diff"]["review_status"] == "partial_unavailable"
     try:
         diff_view.project_general_order({"order_id": True})
