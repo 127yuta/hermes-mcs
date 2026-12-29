@@ -7578,6 +7578,61 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_schedule_diff.js",
+   "provides": [
+    "rxChangeDose",
+    "rxChangePreparation",
+    "rxChangeSameDose",
+    "rxChangeSide",
+    "rxChangedAxes",
+    "rxScheduleChangeDates",
+    "rxScheduleDiff",
+    "rxViewScheduleDiff"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "bindDisclosureEscape",
+     "el"
+    ],
+    "homecare_registry.js": [
+     "shiftDay"
+    ],
+    "pharmacy_lines.js": [
+     "RX_IX_PROC_METHODS",
+     "RX_IX_PROC_ROUTES",
+     "RX_IX_STATES",
+     "RX_PACK_EXCLUSIONS",
+     "RX_PREP_KINDS",
+     "RX_TIMINGS",
+     "rxDoseRatio",
+     "rxEqual",
+     "rxInstructionConfirmation",
+     "rxInstructionDose",
+     "rxInstructionLine",
+     "rxTimings"
+    ],
+    "pharmacy_dose_view.js": [
+     "rxDoseAllocation",
+     "rxDoseEntries",
+     "rxDoseOnDay",
+     "rxDosePeriodCheck",
+     "rxDosePeriods",
+     "rxDoseValidDay",
+     "rxDrugCaption",
+     "rxGroupName",
+     "rxProcessingCheckLabel",
+     "rxScopeText",
+     "rxViewAction",
+     "rxViewDrug"
+    ],
+    "pharmacy_schedule_view.js": [
+     "rxScheduleForRow",
+     "rxScheduleTimes"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_dose_table.js",
    "provides": [
     "rxDoseTable",
@@ -7601,6 +7656,9 @@
     "pharmacy_schedule_view.js": [
      "rxSchedulePeriods",
      "rxViewSchedule"
+    ],
+    "pharmacy_schedule_diff.js": [
+     "rxViewScheduleDiff"
     ]
    },
    "needs_at_load": {}

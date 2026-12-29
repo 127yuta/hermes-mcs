@@ -2070,6 +2070,7 @@ module.exports = [
   whenPharmacy(collected("1722 組への指示・別日の包装・時点不明・混合・20組の上限で一部だけ反映しない", checkDoseCellGuards)),
   whenPharmacy(collected("1722 組の置換・薬の外し戻し・用法や患者の変更・終了日の遅着で古い夕包を反映しない", checkDoseCellStale)),
   ...require("../rx_schedule_view"),
+  ...require("../rx_schedule_diff"),
   whenPharmacy(collected("1426 checkDoseTable", checkDoseTable)),
   whenPharmacy(collected("調剤別と服用時点で同じ薬の剤・包・適用期間を混ぜない", checkScopedDoseViews)),
   whenPharmacy(collected("調剤の対象が欠けたら残りの薬に指示を移さない", checkUnresolvedDoseViews)),

@@ -2369,6 +2369,21 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-dose-tools { padding-block: var(--space-4); font-variant-numeric: tabular-nums; }
 .rx-dose-tools input.rx-dose-day { width: auto; min-height: var(--control); }
 .rx-dose-status { font-weight: 600; }
+.rx-change .rx-dose-tools { padding-inline: var(--space-6); }
+.rx-change .rx-dose-tools .button { padding-inline: var(--space-4); }
+.rx-change .rx-dose-tools select { width: auto; }
+.rx-change button[aria-disabled=true] { color: var(--muted); cursor: default; }
+.rx-change-row {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-6) var(--space-12);
+  padding: var(--space-8) var(--space-6); border-block-start: 1px solid var(--line);
+}
+.rx-change-row .hc-caution { color: var(--warn-ink); }
+.rx-change-side > strong { color: var(--ink-2); }
+.rx-change-side > span { display: block; }
+.rx-change-side .text-button { text-align: start; }
+@container rx-dose (width >= 48rem) {
+  .rx-change-row { grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 3fr)); }
+}
 .rx-dose-scroll { overflow-x: auto; max-width: 100%; }
 .rx-dose-grid { table-layout: fixed; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
 .rx-dose-grid :is(th,td) { white-space: normal; overflow-wrap: anywhere; }

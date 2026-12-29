@@ -1,0 +1,320 @@
+"use strict";
+const assert = require("node:assert/strict");
+const {StubEvent, button, content, document, settle} = require("./runtime");
+const {rxWorkspaceHarness, rxElectronicLine, rxPreviousRecord} = require("./rx_support");
+const {whenPharmacy, collected} = require("./registry");
+
+const first = "2028-01-01", seventh = "2028-01-07", change = "2028-01-08", last = "2028-01-14";
+const morning = ["morning"], evening = ["evening"];
+const drug = (rp_no, name, extra = {}) => rxElectronicLine("合成錠" + name, {rp_no, drug_code: "69000000" + rp_no,
+  timings: morning, started_on: first, ended_on: last, days: 14, ...extra});
+const both = (rp, name) => drug(rp, name, {entry: {code: "1012040400000000", name: "１日２回朝夕食後　服用", per_day: 2},
+  amount: "2", single: "1", timings: ["morning", "evening"]});
+const quantity = (amount, basis = "product") => ({amount, unit: "錠", meaning: "single", basis});
+const ref = number => ({scope: "line", number});
+const instruction = (kind, value, starts_on, ends_on, timings = morning, targets = [ref(1)]) =>
+  ({kind, status: "confirmed", targets, value, starts_on, ends_on, timings, origin: {kind: "manual"}});
+const pack = (method, start, end, times, targets) => instruction("packing", {method}, start, end, times, targets);
+const daily = (amount, start, end, times) => instruction("schedule", {pattern: "daily", quantity: quantity(amount)}, start, end, times);
+function mixed() {
+  const lines = [both(1, "A"), drug(2, "B", {started_on: change, days: 7, one_pack: true}), drug(3, "E", {one_pack: true})];
+  const prep_groups = [{group_no: 1, label: "朝食後", kind: "one_pack", positions: [2, 3], timings: morning}];
+  const instructions = [pack("one_pack", first, seventh),
+    instruction("packing", {method: "separate", reason: "timing"}, change, last),
+    instruction("processing", {method: "crush", confirmation: {status: "confirmed"}}, first, "2028-01-10", evening)];
+  return rxPreviousRecord({lines, instructions, prep_groups, rp_numbers: [1, 2, 3], mixes: [], issued_on: first});
+}
+
+function compare(h, rx) {
+  const model = h.run("rxDoseProjection")(rx);
+  return h.run("rxScheduleDiff")(model, new Map(model.rows.map(row => [row, h.run("rxSchedulePeriods")(row)])));
+}
+function open(panel) {
+  panel.open = true;
+  panel.ontoggle();
+  return panel;
+}
+function select(panel, day) {
+  const field = panel.querySelector("select");
+  field.value = day;
+  for (const type of ["input", "change"]) field.dispatchEvent(new StubEvent(type, {bubbles: true}));
+}
+const axes = result => Array.from(result, item => [item.row.position, item.timing, ...item.axes]);
+const visible = panel => panel.querySelectorAll(".rx-change-row");
+
+function checkScheduleChanges() {
+  const h = rxWorkspaceHarness();
+  try {
+    const rx = mixed(), original = structuredClone(rx), diff = compare(h, rx);
+    assert.deepEqual([...diff.dates], [first, change, "2028-01-11", "2028-01-15"]);
+    assert.equal(diff.edition.version, rx.version);
+    const rows = diff.compare(change);
+    assert.deepEqual(axes(rows), [[1, "morning", "包装", "理由", "適用期間"], [1, "evening"],
+      [2, "morning", "期間開始"], [3, "morning", "対象の薬"]]);
+    assert.equal(rows[0].before.date, seventh);
+    assert.equal(rows[0].before.fields["包装"][0], "一包化");
+    assert.equal(rows[0].after.fields["包装"][0], "別包");
+    assert.equal(rows[0].after.fields["理由"][0], "服用時点");
+    assert.match(rows[3].after.fields["対象の薬"][0], /2行目 合成錠B・3行目 合成錠E/);
+    assert.doesNotMatch(rows[3].before.fields["対象の薬"][0], /合成錠B/);
+    assert.deepEqual(axes(diff.compare("2028-01-11")).slice(0, 2), [[1, "morning"], [1, "evening", "加工", "適用期間"]]);
+    const opening = diff.compare(first);
+    assert.ok(opening.every(row => row.before.kind === "outside"));
+    assert.deepEqual(axes(opening), [[1, "morning", "期間開始"], [1, "evening", "期間開始"],
+      [2, "morning", "前後不明"], [3, "morning", "期間開始"]]);
+    assert.equal(opening[2].after.kind, "outside");
+    assert.ok(diff.compare("2028-01-15").every(row => row.after.kind === "outside" && row.axes[0] === "期間終了"));
+    assert.deepEqual(rx, original);
+
+    // The displayed row and timing are part of the identity even when names match.
+    const same = [drug(1, "A", {usage: "朝食前"}), drug(2, "A", {usage: "朝食後"}), drug(3, "A", {timings: ["waking"]})];
+    const before = pack("one_pack", first, seventh, morning, [ref(2), ref(1)]);
+    const after = pack("one_pack", change, last, morning, [ref(1), ref(2)]);
+    const projection = () => compare(h, {lines: same, instructions: [before, after]}).compare(change);
+    assert.deepEqual(axes(projection()), [[1, "morning", "適用期間"], [2, "morning", "適用期間"], [3, "waking"]]);
+    before.value.group_label = after.value.group_label = "同じ名前";
+    after.targets = [ref(1)];
+    const changed = projection();
+    assert.deepEqual([...changed[0].axes], ["対象の薬", "適用期間"]);
+    assert.notEqual(changed[0].key, changed[1].key);
+    const groups = [1, 2].map(n => ({group_no: n, label: "同名", kind: "one_pack", positions: [n], timings: morning}));
+    const separate = compare(h, {lines: same, prep_groups: groups, instructions: [pack("excluded", change, last, ["waking"], [ref(3)])]});
+    const [a, b, c] = separate.compare(change);
+    assert.match(a.after.fields["包装"][0], /一包化1/);
+    assert.match(b.after.fields["包装"][0], /一包化2/);
+    assert.equal(c.after.fields["包装"][0], "包外");
+    assert.equal(h.reads.length + h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+function checkEveningOnly() {
+  const h = rxWorkspaceHarness();
+  try {
+    const line = both(1, "朝夕"), next = "2028-01-09";
+    line.timings.reverse();
+    const instructions = [pack("one_pack", first, last), pack("one_pack", first, seventh, evening),
+      pack("separate", change, change, evening), instruction("processing",
+        {method: "crush", confirmation: {status: "confirmed"}}, first, seventh, evening),
+      {...instruction("processing", undefined, change, last, evening), status: "none"}];
+    const diff = compare(h, {lines: [line], instructions});
+    const [am, pm] = diff.compare(change);
+    assert.deepEqual(axes([am, pm]), [[1, "morning"], [1, "evening", "包装", "加工", "適用期間"]]);
+    assert.equal(am.after.fields["包装"][0], "一包化");
+    assert.equal(pm.after.fields["包装"][0], "別包");
+    assert.match(pm.before.fields["加工"][0], /粉砕/);
+    assert.equal(pm.after.fields["加工"][0], "指示なし");
+    const following = diff.compare(next);
+    assert.equal(following[0].after.fields["包装"][0], "一包化");
+    assert.equal(following[1].after.fields["包装"], undefined, "an earlier package does not resume");
+    assert.deepEqual(axes(diff.compare("2028-01-15")), [[1, "morning", "期間終了"], [1, "evening", "期間終了"]]);
+    const scope = {scope: "group", number: 1};
+    const group = {group_no: 1, kind: "one_pack", positions: [1, 2], timings: morning};
+    const grouped = compare(h, {lines: [line, drug(2, "B")], prep_groups: [group],
+      instructions: [{...instructions[3], timings: morning, targets: [scope]}]});
+    const detail = grouped.compare(change)[0].before.fields;
+    assert.match(detail["加工"][0], /粉砕/);
+    assert.match(detail["包装"][0], /一包化/);
+  } finally {h.restore();}
+}
+
+function checkScheduleBoundaries() {
+  const h = rxWorkspaceHarness();
+  try {
+    const line = drug(1, "A"), lines = [line];
+    const read = instructions => compare(h, {lines, instructions});
+    assert.equal(read([]), null);
+    assert.equal(read([pack("one_pack", first, last)]), null);
+    assert.equal(read([{...pack("one_pack", change, last), stale: "target"}]), null);
+    assert.equal(read([{...pack("separate", change, last), _needsReconfirm: true}]), null);
+    assert.equal(read([instruction("injection", {technique: "single"}, change, last)]), null);
+    assert.equal(compare(h, {lines: [line, drug(2, "注射", {form: "5", started_on: change})], instructions: []}), null);
+    assert.equal(read([instruction("schedule", {pattern: "every_other_day"}, first, last)]), null);
+    const between = (a, b) => read([a, b]).compare(change)[0];
+    const more = between(daily("1/2", first, seventh), daily("1.00", change, last));
+    assert.deepEqual([...more.axes], ["用量", "適用期間"]);
+    assert.match(more.before.fields["用量"][0], /1回 製剤量 1\/2錠/);
+    assert.match(more.after.fields["用量"][0], /1\.00錠/);
+    const same = between(daily("1/2", first, seventh), daily("0.5", change, last));
+    assert.deepEqual([...same.axes], ["適用期間"]);
+    const note = (text, start, end) => instruction("packing", {method: "separate", reason: "other", note: text}, start, end);
+    const words = between(note("夕から中止", first, seventh), note("前回の残薬", change, last));
+    assert.deepEqual([...words.axes], ["補足を確認", "適用期間"]);
+    assert.equal(words.after.kind, "dose");
+    for (const build of [(a, b) => daily("1", a, b), (a, b) => pack("one_pack", a, b)]) {
+      const overlap = between(build(first, change), build(change, last));
+      assert.match(overlap.after.warnings.join(), /重複/);
+      assert.equal(overlap.after.sources.size, 2);
+      assert.deepEqual([...overlap.axes], ["前後不明"]);
+      const gap = between(build(first, seventh), build("2028-01-09", last));
+      assert.match(gap.after.warnings.join(), /空白/);
+      assert.deepEqual([...gap.axes], ["前後不明"]);
+    }
+    const unknown = instruction("schedule", {pattern: "daily", start_basis: "unknown"}, undefined, last);
+    assert.match(read([unknown, pack("separate", change, last)]).compare(change)[0].after.warnings.join(), /起点不明/);
+    assert.equal(compare(h, {lines: [drug(1, "A", {ended_on: null})], instructions: [], issued_on: seventh}), null);
+    const missing = compare(h, {lines: [drug(1, "A", {timings: [], started_on: null})],
+      instructions: [pack("separate", change, last)], issued_on: first});
+    assert.ok(!missing.dates.includes(first), "never use the prescription date");
+    assert.match(missing.compare(change)[0].after.warnings.join(), /時点不明/);
+    const conflict = read([{...pack("one_pack", change, last), status: "unknown", value: undefined}]);
+    assert.match(conflict.compare(change)[0].after.warnings.join(), /範囲未確定/);
+    const show = instructions => open(h.run("rxDoseTable")(() => ({lines, instructions}))).querySelector(".rx-change");
+    assert.equal(show([]), null, "a simple daily prescription needs no extra control");
+    const panel = open(show([daily("1", first, change), daily("1/2", change, last)]));
+    assert.equal(panel.querySelector("select").value, change);
+    assert.match(content(visible(panel)[0]), /前後不明.*服用指示が重複.*追加指示1.*追加指示2/s);
+    assert.doesNotMatch(content(visible(panel)[0].querySelectorAll(".rx-change-side")[1]), /用量|休薬/);
+  } finally {h.restore();}
+}
+
+function checkScheduleStages() {
+  const h = rxWorkspaceHarness();
+  try {
+    const start = "2027-12-31", end = "2028-03-01";
+    const lines = [drug(1, "段階", {started_on: start, ended_on: end, days: 62})];
+    const step = (starts_on, ends_on, amount) => ({starts_on, ends_on, quantity: quantity(amount, "potency")});
+    const a = step(start, start, "2"), b = step(first, "2028-01-31", "1.50");
+    const c = step("2028-02-01", "2028-02-28", "1"), d = step("2028-02-29", end, "1/2");
+    const course = steps => compare(h, {lines, instructions: [instruction("schedule", {pattern: "titration", steps}, start, end)]});
+    const diff = course([d, a, b, c]);
+    assert.deepEqual([...diff.dates], [start, first, "2028-02-01", "2028-02-29", "2028-03-02"]);
+    const leap = diff.compare("2028-02-29")[0];
+    assert.deepEqual([leap.before.step, leap.after.step], [4, 1]);
+    assert.equal(leap.after.fields["用量"][0], "1回 力価 1/2錠");
+    assert.deepEqual([...leap.axes], ["段階", "用量", "適用期間"]);
+    assert.match(course([a, b, d]).compare("2028-02-01")[0].after.warnings.join(), /段階に空白/);
+    assert.match(course([a, b, {...c, ends_on: d.starts_on}, d]).compare(d.starts_on)[0].after.warnings.join(), /重複/);
+    const alternate = compare(h, {lines: [drug(1, "隔日", {interval_days: 2}), drug(2, "連日", {started_on: change})],
+      instructions: [], prep_groups: [{group_no: 1, kind: "one_pack", positions: [1, 2], timings: morning}]});
+    assert.deepEqual([...alternate.dates], [first, change, "2028-01-15"]);
+    const off = alternate.compare(change)[0];
+    assert.equal(off.after.kind, "excluded");
+    assert.deepEqual([...off.axes], ["服用日の違い", "対象の薬"]);
+    const shared = daily("2", change, last);
+    shared.targets = [ref(1), ref(2)];
+    const bothRows = compare(h, {lines: [drug(1, "A"), drug(2, "B")], instructions: [shared]}).compare(change);
+    assert.ok(bothRows.every(({after}) => !after.fields["用量"] && after.warnings.join().includes("原本で確認")));
+  } finally {h.restore();}
+}
+
+function checkChangeView() {
+  const h = rxWorkspaceHarness();
+  try {
+    const rx = mixed(), source = structuredClone(rx);
+    const table = open(h.run("rxReadView")(rx).querySelector(".rx-dose-table"));
+    const panel = open(table.querySelector(".rx-change"));
+    const picker = panel.querySelector("select");
+    assert.equal(picker.value, change);
+    assert.equal(visible(panel).length, 3);
+    assert.match(content(visible(panel)[0]), /朝.*包装.*剤1.*合成錠A.*前日 2028-01-07.*一包化.*選択日 2028-01-08.*別包.*服用時点/s);
+    assert.match(content(visible(panel)[1]), /期間開始.*合成錠B.*期間外・前後不明/s);
+    assert.doesNotMatch(content(panel), /1包|同包済み|セット済み|中止|回収|実施済み|旧包|復帰/);
+    assert.equal(panel.querySelector(".rx-view-drug"), null, "history has no editor action");
+    button(panel, "全件").click();
+    assert.match(content(visible(panel)[1]), /夕.*変更なし.*粉砕/s);
+    button(panel, "変更のみ").click();
+    const next = button(panel, "次の変更日"), previous = button(panel, "前の変更日");
+    next.focus();
+    next.click();
+    assert.equal(document.activeElement, next);
+    assert.equal(picker.value, "2028-01-11");
+    assert.equal(visible(panel).length, 1);
+    assert.match(content(visible(panel)[0]), /夕.*加工.*粉砕.*加工の記録なし/s);
+    next.click();
+    next.click();
+    assert.equal(next.getAttribute("aria-disabled"), "true");
+    assert.equal(picker.value, "2028-01-15");
+    previous.click();
+    select(panel, first);
+    assert.equal(previous.getAttribute("aria-disabled"), "true");
+    assert.equal(table.querySelector(".rx-dose-day").value, "");
+    const escape = Object.assign(new StubEvent("keydown", {bubbles: true, cancelable: true}), {key: "Escape"});
+    picker.dispatchEvent(escape);
+    assert.ok(escape.defaultPrevented && !panel.open);
+    assert.equal(document.activeElement, panel.querySelector("summary"));
+    open(panel);
+    const old = content(panel);
+    h.model.patient++;
+    next.click();
+    button(panel, "全件").click();
+    assert.equal(content(panel), old);
+    assert.deepEqual(rx, source);
+    assert.equal(h.reads.length + h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+async function checkChangeEditor() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const rx = mixed(), saved = structuredClone(rx);
+  const form = h.run("rxForm")(1, rx, () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    button(form, "処方内容").click();
+    const grid = form.grid, target = grid.rows()[0].inputs.drug_name;
+    const table = form.querySelector(".rx-view-body");
+    const choose = () => {
+      form.querySelector('[data-rx-view="dose"]').click();
+      return open(table.querySelector(".rx-change"));
+    };
+    const snapshot = () => JSON.stringify([grid.collect(), grid.collectInstructions(), form.dataset.unsaved,
+      content(grid.history.bar), content(grid.undoBar), target.selectionStart, target.selectionEnd,
+      form.querySelector('[name="rx_rows"]')?.value, h.reads.length, h.posts.length]);
+    const navigate = panel => {
+      for (let i = 0; i < 2; i++) {
+        button(panel, "次の変更日").click();
+        button(panel, "全件").click();
+        button(panel, "前の変更日").click();
+        button(panel, "変更のみ").click();
+        select(panel, first);
+        select(panel, change);
+      }
+    };
+    target.focus();
+    target.setSelectionRange(1, 3);
+    target.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+    const before = snapshot(), panel = choose();
+    navigate(panel);
+    assert.equal(snapshot(), before);
+    button(form, "処方順").click();
+    assert.equal(document.activeElement, target);
+    assert.equal(snapshot(), before);
+
+    const original = choose();
+    const after = visible(original)[0].querySelectorAll(".rx-change-side")[1];
+    button(after, "追加指示2").click();
+    assert.equal(table.hidden, true);
+    const editor = form.querySelector(".rx-instruction-editor"), field = key => editor.querySelector('[name="ix_' + key + '"]');
+    assert.equal(field("starts_on").value, change);
+    assert.equal(field("timing_morning").checked, true);
+    assert.equal(field("timing_evening").checked, false);
+    field("pack_reason").value = "physician";
+    button(editor, "指示を反映").click();
+    await settle();
+    const edited = snapshot(), again = choose();
+    assert.match(content(visible(again)[0]), /別包.*医師の指示/s);
+    assert.doesNotMatch(content(visible(again)[0]), /理由　服用時点/);
+    navigate(again);
+    assert.equal(snapshot(), edited);
+    h.review(() => false);
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    const review = open(h.reviews.at(-1).controls.find(node => node.className === "rx-dose-table"));
+    const check = open(review.querySelector(".rx-change"));
+    assert.match(content(visible(check)[0]), /別包.*医師の指示/s);
+    const beforeReview = snapshot();
+    navigate(check);
+    assert.equal(snapshot(), beforeReview);
+    assert.deepEqual(rx, saved);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
+module.exports = [
+  whenPharmacy(collected("1740 同じ版の薬・剤・時点ごとに包装と期間開始、組の対象を分ける", checkScheduleChanges)),
+  whenPharmacy(collected("1740 夕だけの別包と粉砕の解除は朝に適用せず、以前の包装を再開しない", checkEveningOnly)),
+  whenPharmacy(collected("1740 重なり、空白、起点や時点不明を残し、補足を指示に変換しない", checkScheduleBoundaries)),
+  whenPharmacy(collected("1740 年末・月末・閏日の段階と隔日の服用日を照合し、共通量を配分しない", checkScheduleStages)),
+  whenPharmacy(collected("1740 履歴で変更日を選択し、全件と変更のみを切り替えても処方を変えない", checkChangeView)),
+  whenPharmacy(collected("1740 編集中の位置と未保存状態を保ち、元の朝の指示を直したら比較を更新する", checkChangeEditor)),
+];

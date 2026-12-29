@@ -17,6 +17,7 @@ function rxDrawDoseView(body, rx, view, jump) {
   if (view === "prep") rxViewGroups(body, model, activate);
   else {
     const schedules = new Map(model.rows.map(row => [row, rxSchedulePeriods(row)]));
+    rxViewScheduleDiff(body, model, activate, schedules);
     rxViewTiming(body, model, activate, schedules);
     rxViewSchedule(body, model, activate, schedules);
   }
