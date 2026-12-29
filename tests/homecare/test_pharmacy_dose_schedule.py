@@ -44,12 +44,9 @@ class PharmacyDoseScheduleTests(TestCase):
         self.assertEqual(([(p["drug_key"], p["planned_doses"]) for p in plans], drugs), ([("code:yj:1111001F1020", 56), ("code:yj:2222001F1020", 56)], snap))
 
         for patch_fields, days, doses, end in (
-            ({"starts_on": "2026-01-10", "ends_on": "2026-01-30"}, 21, 42, "2026-01-30"),
-            ({"starts_on": "2025-12-30", "ends_on": "2026-01-02"}, 4, 8, "2026-01-02"),
-            ({"starts_on": "2025-02-27", "ends_on": "2025-03-02"}, 4, 8, "2025-03-02"),
-            ({"starts_on": "2024-02-27", "ends_on": "2024-03-02"}, 5, 10, "2024-03-02"),
-            ({"starts_on": "2026-01-31", "ends_on": None, "consecutive_days": 2}, 2, 4, "2026-02-01"),
-            ({"starts_on": "2026-04-30", "ends_on": None, "calendar_days": 2}, 2, 4, "2026-05-01"),
+            ({"starts_on": "2026-01-10", "ends_on": "2026-01-30"}, 21, 42, "2026-01-30"), ({"starts_on": "2025-12-30", "ends_on": "2026-01-02"}, 4, 8, "2026-01-02"),
+            ({"starts_on": "2025-02-27", "ends_on": "2025-03-02"}, 4, 8, "2025-03-02"), ({"starts_on": "2024-02-27", "ends_on": "2024-03-02"}, 5, 10, "2024-03-02"),
+            ({"starts_on": "2026-01-31", "ends_on": None, "consecutive_days": 2}, 2, 4, "2026-02-01"), ({"starts_on": "2026-04-30", "ends_on": None, "calendar_days": 2}, 2, 4, "2026-05-01"),
         ):
             res = dose_schedule.expand_drug_schedule(_item(**patch_fields))
             self.assertEqual((res["status"], res["dosing_days"], res["planned_doses"], res["ends_on"]), ("resolved", days, doses, end))

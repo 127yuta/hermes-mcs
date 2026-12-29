@@ -96,8 +96,7 @@ def _matching_instructions(item: dict, instructions, *, lines=None, groups=None,
                     or (t.get("scope") == "rp" and rp_no is not None and t.get("number") == rp_no)
                     or (t.get("scope") == "line" and pos is not None and t.get("number") == pos)
                     or (t.get("scope") == "mix" and mix_no is not None and t.get("number") == mix_no)
-                    or (t.get("scope") == "group" and group_hit(t)))
-                for t in targets)
+                    or (t.get("scope") == "group" and group_hit(t))) for t in targets)
             if hit:
                 seen.add(id(inst))
                 out.append(inst)
@@ -251,8 +250,7 @@ def _resolve_dates(item: dict, overrides: dict, reasons: list[str], max_days: in
         days_kind = _add(reasons, "invalid_days_kind")
 
     counts = {"calendar_days": merge_pos(item.get("calendar_days"), overrides.get("calendar_days")),
-              "consecutive_days": pos(item.get("consecutive_days")),
-              "dose_days": merge_pos(item.get("dose_days"), overrides.get("dose_days"))}
+              "consecutive_days": pos(item.get("consecutive_days")), "dose_days": merge_pos(item.get("dose_days"), overrides.get("dose_days"))}
     if (gdays := pos(item.get("days"))) is not None and "invalid_days_kind" not in reasons:
         bucket = days_kind or "consecutive_days"
         if counts[bucket] not in (None, gdays):
@@ -262,8 +260,8 @@ def _resolve_dates(item: dict, overrides: dict, reasons: list[str], max_days: in
     if None not in (cal, con) and cal != con:
         _add(reasons, "days_conflict")
 
-    ends_on, derivation, span = explicit_end, ("explicit_end" if explicit_end else "none"), None
-    start_dt = datetime.date.fromisoformat(starts_on) if starts_on else None
+    ends_on, derivation, span, start_dt = explicit_end, ("explicit_end" if explicit_end else "none"), None, (
+        datetime.date.fromisoformat(starts_on) if starts_on else None)
     if explicit_end and start_dt is not None:
         if (end_dt := datetime.date.fromisoformat(explicit_end)) < start_dt:
             _add(reasons, "end_before_start")
@@ -357,6 +355,6 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
 
 def expand_prescription_schedules(lines, *, instructions=None, groups=None, max_days: int = MAX_PLAN_DAYS) -> list[dict]:
     """処方内の複数薬（同包を含む）を1薬ごとに独立展開して返す。入力や保存状態は変更しない。"""
-    return [expand_drug_schedule(line, instructions=instructions, lines=lines, groups=groups,
-                                 position=(line.get("position") if isinstance(line, dict) and line.get("position") is not None else idx),
-                                 max_days=max_days) for idx, line in enumerate(lines, 1)]
+    return [expand_drug_schedule(line, instructions=instructions, lines=lines, groups=groups, max_days=max_days,
+                                 position=(line.get("position") if isinstance(line, dict) and line.get("position") is not None else idx))
+            for idx, line in enumerate(lines, 1)]
