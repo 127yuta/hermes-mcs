@@ -854,11 +854,13 @@ async function checkPatientEditComparison() {
 async function checkHomecareCreateOutcomeUnknown() {
   // A create whose answer is lost may have been stored: saving again could register it twice, so the form waits for a re-read.
   const run = code => vm.runInContext(code, sandbox);
-  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.meta = {qualifications: {}, roles: {}, visit_kinds: {}}; hc.staff = []');
-  const forms = [["patient", () => run('recordForm("patient", PATIENT_FORM, null, () => {})'), () => run('recordForm("patient", PATIENT_FORM, {patient_id: 1, version: 1, name: "合成"}, () => {})')]];
+  const previousResident = run("hc.resident"), previousFetch = sandbox.fetch;
   const previousReview = sandbox.reviewAction;
   const model = run("hc"), previousPatient = {patient: model.patient, patientIdentity: model.patientIdentity, scope: model.scope,
     scopeResolved: model.scopeResolved};
+  try {
+  run('hc.enabled = true; hc.resident = false; hc.actor = 1; hc.csrf = "synthetic"; hc.meta = {qualifications: {}, roles: {}, visit_kinds: {}}; hc.staff = []');
+  const forms = [["patient", () => run('recordForm("patient", PATIENT_FORM, null, () => {})'), () => run('recordForm("patient", PATIENT_FORM, {patient_id: 1, version: 1, name: "合成"}, () => {})')]];
   const prescriptionEditor = existing => {
     const patient = {patient_id: 1, name: "合成", version: 2, allergies: {items: [], none: {}}, allergies_digest: "a".repeat(64)};
     Object.assign(model, {patient: 1, patientIdentity: patient, scope: "all", scopeResolved: null});
@@ -1021,6 +1023,12 @@ async function checkHomecareCreateOutcomeUnknown() {
     form.querySelector('[name="started_on"]').value = "2026-11-03";
     form.querySelector('[name="ended_on"]').value = "2026-11-01";
     assert.match(run("rxProblems")(form).map(item => item.text).join(" "), /薬剤名.*終了日/);
+  }
+  } finally {
+    Object.assign(model, previousPatient);
+    sandbox.reviewAction = previousReview;
+    sandbox.fetch = previousFetch;
+    run(`hc.resident = ${Boolean(previousResident)}`);
   }
 }
 
