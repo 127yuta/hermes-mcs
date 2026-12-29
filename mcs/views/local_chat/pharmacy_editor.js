@@ -1165,7 +1165,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const asRequest = (input, linkOverride = null) => {
     if (current) return {id: current.prescription_id, expected_version: current.version, values: input,
-      ...(current.paper_origin && hc.actor ? {actor: hc.actor} : {})};
+      ...(hc.actor ? {actor: hc.actor} : {})};
     const link = linkOverride || dispensingLink();
     const reviewInfo = link ? form.reviewPatient?.() : null;
     return {

@@ -1811,6 +1811,35 @@ async function checkFirstComparison1719() {
   }
 }
 
+async function checkManualDispensingPreview1719() {
+  const {content} = require("../runtime");
+  for (const kind_source of ["manual", ""]) {
+    const h = rxWorkspaceHarness({pharmacist: true});
+    h.model.resident = false;
+    const lines = [rxElectronicLine("合成手入力錠", {days: 14, kind_source})];
+    const record = rxPreviousRecord({lines, rp_numbers: [1], prep_groups: [], mixes: [], has_linked_dispensing: true,
+      three_layer: dispensingDays(lines, [10])});
+    const {form, grid} = workspace(h, record);
+    try {
+      h.review(() => null);
+      h.writes["pharmacy/prescription.preview"] = body => rxChecked(body,
+        body.actor === h.model.actor ? {three_layer: record.three_layer} : {});
+      await settle();
+      assert.match(content(grid.rps()[0].head), /処方14日分／今回交付10日分/);
+      h.type(form, "合成の訂正メモ", form.querySelector('[name="note"]'));
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      const [, preview] = h.posts.find(([path]) => path.endsWith("prescription.preview"));
+      assert.equal(preview.actor, h.model.actor);
+      assert.equal(preview.values.note, "合成の訂正メモ");
+      assert.equal(preview.values.lines[0].kind_source, kind_source);
+      assert.equal(h.reviews.length, 1);
+      assert.match(content(grid.rps()[0].head), /処方14日分／今回交付10日分/);
+      assert.equal(h.updated().length, 0);
+    } finally {form.remove(); h.restore();}
+  }
+}
+
 async function checkDispensingFreshness1719() {
   const {content} = require("../runtime");
   const h = rxWorkspaceHarness();
@@ -2645,6 +2674,7 @@ module.exports = [
   whenPharmacy(collected("1719 複数の処方の詳細を読み込む間は最後に選んだ訂正だけを開く", checkHistoryEditSwitch1719)),
   whenPharmacy(collected("1719 処方履歴から直すときに該当する版の交付日数だけを使う", checkHistoryDispensingDays1719)),
   whenPharmacy(collected("1719 残薬の活用記録と競合後の最新処方でも操作者に対応する交付日数を開く", checkOtherCorrections1719)),
+  whenPharmacy(collected("1719 手入力処方のメモ訂正で操作者と剤形の出所を保つ", checkManualDispensingPreview1719)),
   whenPharmacy(collected("1719 checkDispensingFreshness1719", checkDispensingFreshness1719)),
   whenPharmacy(collected("1719 初回の比較ができなければ全剤の交付日数を消す", checkFirstComparison1719)),
   whenPharmacy(collected("1719 追加指示の変更と比較不能を別々に数える", checkInstructionCounts1719)),

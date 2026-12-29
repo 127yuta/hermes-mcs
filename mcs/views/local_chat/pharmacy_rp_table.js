@@ -1262,8 +1262,11 @@ function rxGrid(record, options = {}) {
       for (const row of rowsOf(rp)) row.closeDrugPicker?.();
       await rp.periodRead;
     };
+    // A note-only correction must not relabel an unchanged electronic form as manually selected.
+    const storedForm = record?.prescription_id && !options.copied && first.kind_source === "" && first.direction?.form;
     rp.values = () => ({
-      usage: usage.value.trim(), line_kind: rp.kind, kind_source: form.value ? "manual" : "",
+      usage: usage.value.trim(), line_kind: rp.kind,
+      kind_source: !form.value || form.value === storedForm ? "" : "manual",
       direction: {...directions.direction(), form_name: formName.value.trim()},
       timings: timingBoxes.filter(box => box.checked).map(box => box.name.slice(7)),
       per_day: rxNumber(perDay.value), interval_days: rxNumber(interval.value),
