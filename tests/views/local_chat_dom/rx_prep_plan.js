@@ -158,6 +158,34 @@ function checkPrepGroupTimings(h, plan) {
     assert.ok(!marks.includes("包装の範囲を確認"));
   }
   assert.deepEqual(applied, ["evening"]);
+  // Adding the same morning group after the evening instruction is valid too.
+  for (const [slot, other] of [["morning", "evening"], ["evening", "morning"]]) {
+    const prior = rule({kind: "packing", value: {method: "one_pack"}}, 1, "group");
+    const source = project(h, [lines[0]], [pack([1], slot)], [prior]);
+    const add = request([keys[0]], {type: "group", method: "separate", timings: [other]});
+    const proposed = plan(source, add);
+    assert.ok(proposed.ready, "an untimed instruction follows its own group's slots");
+    assert.equal(plan(source, add, proposed).ready, true);
+    assert.equal(proposed.affected.instructions.length, 0);
+    assert.equal(proposed.after.instructions[0].groups[0], source.groups[0]);
+    assert.equal(plan(source, {...add, timings: [slot]}).ready, false);
+    // Instructions are compared with other instructions on their recorded range.
+    assert.equal(plan(source, {...add, type: "instruction"}).excluded[0]?.code, "instruction");
+    const unbound = project(h, [lines[0]], [pack([1], slot)], [rule({...prior, targets: [{scope: "line", number: 1}]})]);
+    assert.equal(plan(unbound, add).excluded[0]?.code, "instruction");
+  }
+  const evening = pack([1], "evening"), am = pack([2], "morning", 2);
+  const together = rule({kind: "packing", value: {method: "one_pack"},
+    targets: [1, 2].map(number => ({scope: "group", number}))});
+  const multi = project(h, [lines[0], drug("合成朝夕B", {one_pack: true})], [evening, am], [together]);
+  const separate = request([keys[0]], {type: "group", method: "separate"});
+  const onlyA = plan(multi, separate);
+  assert.ok(onlyA.ready, "the morning group targets another medicine");
+  assert.equal(onlyA.affected.instructions.length, 0);
+  const bothDrugs = plan(multi, {...separate, keys: keys.slice(0, 2), visibleKeys: keys.slice(0, 2)});
+  assert.deepEqual(plain(bothDrugs.candidates), [keys[0]]);
+  assert.deepEqual(plain(bothDrugs.excluded.map(row => row.key)), [keys[1]]);
+  assert.equal(bothDrugs.targets.length, 0);
 }
 
 function checkPrepExclusions(h, plan, whole) {

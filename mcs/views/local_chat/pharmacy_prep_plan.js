@@ -21,8 +21,9 @@ function rxPrepPlanState(model) {
   return {groups, mixes, instructions, marks};
 }
 
-function rxPrepTimingsOverlap(a, b) {
-  return !a.timings?.length || !b.timings?.length || a.timings.some(t => b.timings.includes(t));
+function rxPrepTimingsOverlap(...items) {
+  const ranges = items.map(item => item.timings).filter(times => times?.length);
+  return !ranges.length || ranges[0].some(t => ranges.every(times => times.includes(t)));
 }
 
 // Accept only the fields for which this operation can preserve the entire
@@ -127,9 +128,13 @@ function rxPrepPlan(model, intent, previous = null) {
   const related = item => item.keys.some(key => selected.has(key));
   const groups = before.groups.filter(g => related(g) && overlaps(g, groupScope)), mixes = before.mixes.filter(related);
   const peers = new Set([...groups, ...mixes].flatMap(item => item.keys));
+  // When adding a group, mirror rxDoseMarks for each medicine in the
+  // existing rule. A sibling group's slots do not extend this medicine's scope.
+  const applies = (rule, key) => type !== "group" || rule.scope !== "group" ||
+    rule.groups.some(g => g.keys.includes(key) && rxPrepTimingsOverlap(intent, g, rule));
   const instructions = before.instructions.filter(rule =>
-    overlaps(rule) && rule.keys.some(key => selected.has(key) || peers.has(key)));
-  for (const rule of instructions) for (const key of rule.keys) peers.add(key);
+    overlaps(rule) && rule.keys.some(key => (selected.has(key) || peers.has(key)) && applies(rule, key)));
+  for (const rule of instructions) for (const key of rule.keys) if (applies(rule, key)) peers.add(key);
   const affected = {groups, mixes, instructions, reviewKeys: [...peers].filter(key => !selected.has(key))};
   const value = {method};
   if (!problem && method === "excluded" && reason) {
@@ -143,7 +148,7 @@ function rxPrepPlan(model, intent, previous = null) {
     if (!row.line.drug_name.trim()) return exclude("empty", "薬品名が未入力です。");
     const {line} = row;
     const inRow = item => item.keys.includes(key);
-    const own = groups.filter(inRow), rules = instructions.filter(inRow);
+    const own = groups.filter(inRow), rules = instructions.filter(rule => inRow(rule) && applies(rule, key));
     const same = {key, hidden, state: "same"};
     const pack = own.find(g => g.kind === "one_pack");
     // As in _line_one_pack_conflicts, a mark or a group has no date boundary.
