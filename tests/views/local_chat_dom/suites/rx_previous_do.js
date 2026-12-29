@@ -241,6 +241,56 @@ async function checkOmittedSourceRequiresChoice() {
   } finally {h.restore();}
 }
 
+async function checkCopyApprovalAfterUnlock() {
+  const hidden = document.hidden;
+  for (const mode of ["do", "lost", "voided", "wrong_patient"]) {
+    const h = rxWorkspaceHarness({pharmacist: true});
+    const history = mode === "voided" || mode === "wrong_patient";
+    const record = rxPreviousRecord({effective_source_id: 17, prep_groups: [], mixes: [], rp_numbers: [1],
+      lines: [rxElectronicLine("見本錠A", {days: 28, started_on: "2026-11-20", ended_on: "2026-12-17"})],
+      ...history && {void_kind: "entry_error", voided_at: 123}});
+    const source = sourceOf(record);
+    h.answers[route] = {items: [record], previous: history ? [] : [source], more: false};
+    const draft = history ? {...record, issued_on: "", prescription_id: null,
+      lines: record.lines.map(line => ({...line, started_on: null, ended_on: null}))} : null;
+    const form = h.run("rxForm")(1, draft, () => {}, history ? {copiedFrom: {
+      id: record.prescription_id, version: record.version, patient: h.patient}} : {doFrom: source});
+    document.body.append(form);
+    try {
+      await settle();
+      h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+      h.type(form, "2026-12-21", form.querySelector('[name="start_all"]'));
+      await settle();
+      if (mode === "wrong_patient") h.answers[route] = {items: [{...record, void_kind: mode}]};
+      const interrupt = async () => {
+        document.hidden = true;
+        form.entryVisibility(true);
+        document.hidden = false;
+        await form.entryVisibility(false);
+      };
+      if (history) await interrupt();
+      h.review(async options => {
+        const choice = options.collect();
+        if (!history) {
+          assert.equal(choice.confirm, true);
+          await interrupt();
+        }
+        if (mode === "lost") h.model.staff[0].qualifications = [];
+        return choice;
+      });
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(h.reviews.length, Number(mode !== "wrong_patient"), mode);
+      assert.equal(h.created().length, Number(mode === "do" || mode === "voided"), mode);
+      if (mode === "do") assert.equal(h.created()[0][1].confirm_periods, true);
+    } finally {
+      document.hidden = hidden;
+      form.remove();
+      h.restore();
+    }
+  }
+}
+
 async function checkInterruptedCopy() {
   const h = rxWorkspaceHarness(), originalHidden = document.hidden;
   const drafts = h.model.editorDrafts;
@@ -378,5 +428,6 @@ async function checkRecheckAfterInterruption() {
 }
 
 module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, checkOmittedSourceRequiresChoice,
-  checkUnreadableTargets, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy, checkRecheckAfterInterruption].map(test =>
+  checkUnreadableTargets, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy, checkRecheckAfterInterruption,
+  checkCopyApprovalAfterUnlock].map(test =>
   whenPharmacy(collected("1655 " + test.name, test)));

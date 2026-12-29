@@ -907,6 +907,21 @@ async function checkInterruptedPreview() {
     const shown = content(form.querySelector(".rx-outlook"));
     assert.match(shown, /合成の新しい比較/);
     assert.doesNotMatch(shown, /合成の古い比較/);
+    const outlook = form.querySelector(".rx-outlook");
+    h.writes["pharmacy/prescription.preview"] = body => rxChecked(body,
+      {previous: {issued_on: "2026-10-10", institution: "合成の復帰後の比較"}});
+    h.review(async () => {
+      document.hidden = true;
+      form.entryVisibility(true);
+      document.hidden = false;
+      await form.entryVisibility(false);
+      assert.doesNotMatch(content(outlook), /合成の新しい比較/);
+      return false;
+    });
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.reviews.length, 1);
+    assert.match(content(outlook), /合成の復帰後の比較/);
     assert.equal(h.updated().length, 0);
   } finally {
     form.remove();
@@ -917,7 +932,8 @@ async function checkInterruptedPreview() {
 
 async function checkInterruptionInReview() {
   const hidden = document.hidden;
-  for (const period of [false, true]) for (const result of ["changed", "same", "actor", "permission", "failed"]) {
+  const cases = ["superseded", "changed", "same", "actor", "permission", "failed", "patient"];
+  for (const period of [false, true]) for (const result of cases) {
     const h = rxWorkspaceHarness({pharmacist: true});
     const record = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null,
       lines: [rxElectronicLine("見本錠A", {days: 28, started_on: "2026-11-20", ended_on: "2026-12-17"})],
@@ -955,7 +971,22 @@ async function checkInterruptionInReview() {
         form.refreshActorRead();
       }
       if (result === "permission") h.model.meta.write_level = "nonclinical_write";
-      resolve(result === "failed" ? null : {items: [result === "changed" ? {...record, version: 4} : record]});
+      if (result === "superseded") {
+        const first = resolve;
+        document.hidden = true;
+        form.entryVisibility(true);
+        document.hidden = false;
+        const second = form.entryVisibility(false);
+        assert.notEqual(first, resolve);
+        resolve(null);
+        await second;
+        h.answers["hc/pharmacy/prescriptions"] = {items: [record]};
+        await button(form.querySelector(".rx-entry-return"), "もう一度確認").onclick();
+        first(null);
+      } else {
+        if (result === "patient") h.patient.version++;
+        resolve(result === "failed" ? null : {items: [result === "changed" ? {...record, version: 4} : record]});
+      }
       await action;
       await settle();
       assert.equal(writes().length, Number(result === "same"), `${period ? "period" : "update"} / ${result}`);
@@ -967,6 +998,22 @@ async function checkInterruptionInReview() {
         await save();
         assert.equal(h.reviews.length, 1);
         assert.equal(writes().length, 0);
+        if (result === "changed") {
+          form.hidden = true;
+          document.hidden = true;
+          form.entryVisibility(true);
+          document.hidden = false;
+          await form.entryVisibility(false);
+          form.hidden = false;
+          h.answers["hc/pharmacy/prescriptions"] = {items: [{...record, version: 4}]};
+          h.review(answer);
+          form.focusEntry();
+          await settle();
+          await save();
+          assert.equal(h.reviews.length, 1, "parking the form cannot clear the newer version");
+          assert.equal(writes().length, 0);
+          assert.ok(!guide.hidden);
+        }
         if (result === "failed") {
           h.answers["hc/pharmacy/prescriptions"] = {items: [record]};
           await button(guide, "もう一度確認").onclick();
