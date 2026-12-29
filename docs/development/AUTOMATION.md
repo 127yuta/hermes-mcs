@@ -256,7 +256,7 @@ CodeRabbit は PR をレビューするだけで、コードを書き換えま�
   マージ前の確認（`pre_merge_checks`）は、PR の題名、患者情報・秘密値の出力、既読化と人承認の条件、テストデータと外部接続の4つを `warning` で追加・指定しています。
   Issue の自動計画、ラベルとレビュアーの提案は無効です。個人所有のリポジトリなので、組織外の人との会話を制限する設定（`chat.allow_non_org_members`）は効かず、使っていません。
   レビュー対象は既定ブランチ・`group/*`・`release/*` 宛ての PR です。CodeRabbit の設定元（Configuration source）が既定の Auto なら、同じリポジトリの PR では head ブランチの設定を読むので、
-  この設定を取り込む前に分かれた作業ブランチは、main を取り込むまで `group/*`・`release/*` 向けの自動レビューが付きません。それまでは PR に `@coderabbitai review` と書きます。
+  `release/*` を対象に加える前に分かれた作業ブランチは、main を取り込むまで `release/*` 向けの自動レビューが付きません。それまでは PR に `@coderabbitai review` と書きます。`group/*` 向けは以前の設定でも対象です。
 - 全ファイル共通の `path_instructions`（`**`）に、PR でのやり取りで合意したレビューの扱いを書いています。PR より前からある挙動は（PR が影響を広げていなければ）別 Issue に回す、文面だけの指摘はマージを止めない、
   fail-closed の待機を不具合にしない、再確認で見つけた新しい場合は元の指摘と分けて出す、などです。
   指摘への返信は CodeRabbit ではチャットとして扱われ `path_instructions` が渡らないため、再確認の扱いと日本語の指定は `tone_instructions`（250字以内）にも書いています。
