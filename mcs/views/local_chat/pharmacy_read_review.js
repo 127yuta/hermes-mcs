@@ -474,16 +474,16 @@ function rxReadNotes(form, draft) {
       const origLineNos = origRows.map(row => ids.get(row));
       const rpNos = new Set(origLineNos.map(no => lines[no - 1]?.rp_no));
       const {specialScheduleText} = rp.directions;
-      const specialNote = instructionNotes.some(c =>
-        (c.rp ? rpNos.has(c.rp) : c.line ? origLineNos.includes(c.line) : true) && specialScheduleText(c.read));
-      if (!origRows.length) return {isRead: false, hasSpecial: specialPrescription || specialNote};
+      const specialNote = perDay => instructionNotes.some(c =>
+        (c.rp ? rpNos.has(c.rp) : c.line ? origLineNos.includes(c.line) : true) && specialScheduleText(c.read, perDay));
+      if (!origRows.length) return {isRead: false, hasSpecial: specialPrescription || specialNote(null)};
       const [srcRpNo] = rpNos, checks = usageChecks.get(srcRpNo) || [], [check] = checks;
       const firstLine = lines[origLineNos[0] - 1], readText = typeof check?.read === "string" ? check.read.trim() : "";
       const readForm = firstLine?.direction?.form || "";
       const rawPerDay = check?.per_day ?? firstLine?.per_day ?? null;
       const readPerDay = Number.isInteger(rawPerDay) && rawPerDay > 0 ? rawPerDay : null;
       const readCode = typeof check?.code === "string" ? check.code.trim() : "";
-      const hasSpecial = specialPrescription || specialNote || specialScheduleText(readText) ||
+      const hasSpecial = specialPrescription || specialNote(readPerDay) || specialScheduleText(readText, readPerDay) ||
         origLineNos.some(no => specialLines.has(no)) || [...rpNos].some(no => specialRps.has(no));
       const identified = Boolean(draft.read_id && rpNos.size === 1 && srcRpNo &&
         !formUnresolved.has(srcRpNo) && checks.length === 1 && readText && readForm && readPerDay !== null);

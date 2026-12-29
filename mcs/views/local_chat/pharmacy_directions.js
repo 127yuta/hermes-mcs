@@ -326,50 +326,75 @@ function rxSupplementFields(saved, changed) {
   return {panel, fields, values, required, relabel, at, refresh, replace};
 }
 
-// The same rule guards the original 111, each 181/281 note and the editable supplements.
+// Compare the 111 and its 181/281 notes with the explicit QR count, and editable
+// supplements with each proposed master count. Never infer a count for the form.
 const rxUsageHasSchedule = (() => {
-  const timing = /(?:[朝昼夕晩夜]?食直?[前後間]|[朝昼夕晩夜]|起床時?|就寝前|眠前|\d{1,2}(?::\d{2}|時(?!間)(?:\d{1,2}分)?))/;
+  const timing = /(?:[毎朝昼夕晩夜]?食直?[前後間]|[朝昼夕晩夜]|起床時?|就寝前|眠前|\d{1,2}(?::\d{2}|時(?!間)(?:\d{1,2}分)?))/;
   const action = /服用|投与|内服|使用|貼付|塗布|点眼|吸入|注射|飲む/;
   const byWeekday = /曜日(?:ごと|毎|別)(?:に|で)?/;
+  const dayGroup = /(?:平|休|祝祭?|祭|営業|奇数|偶数)日|週末/;
+  const printedDay = new RegExp("^(?:" + dayGroup.source + "|[日月火水木金土曜]+)$");
   // A short day can introduce a timing or belong to a list. 毎日、水 and 1日、水 are not 日水.
-  const weekday = new RegExp(byWeekday.source + "|" +
-    /曜日指定|[日月火水木金土]曜|(?:^|[^\d一二三四五六七八九十毎年])[日月火水木金土]{2}/.source +
+  const weekday = new RegExp(byWeekday.source + "|" + dayGroup.source + "|" +
+    /日(?:のみ|だけ|限定|に限|を除|以外)|曜日指定|[日月火水木金土]曜|(?:^|[^\d一二三四五六七八九十毎年])[日月火水木金土]{2}/.source +
     "|(?:^|[、,。:;はの])[日月火水木金土](?=[はの、,]?" + timing.source + ")");
 
   // Fold spelling and ranges for comparison only. Keep clocks separate from elapsed
   // hours, and preserve the boundary between a count and the following dose.
   const time = new RegExp(timing.source, "g");
   const units = [...RX_COUNTED_UNITS, "滴", "単位", "吸入", "MG", "ΜG", "G", "ML", "L"];
-  const dose = new RegExp("(?:[1数](?:/[1数])?|半)(?:" + units.join("|") + ")(?!化)", "g");
+  const dose = new RegExp("(?:[\\d数]+(?:/[\\d数]+)?|半)(?:" + units.join("|") + ")(?!化)", "g");
+  const number = n => {
+    if (/^\d+$/.test(n)) return n.replace(/^0+(?=\d)/, "");
+    if (n.length !== 1) return "数";
+    return "一二三四五六七八九十".indexOf(n) + 1 || "数";
+  };
   const normalizeRate = text => text
     .replace(time, "<時点>")
-    .replace(/[\d〇零一二三四五六七八九十百]+(?:\.\d+)?/g, n => /^(?:1|一)$/.test(n) ? "1" : "数")
-    .replace(/[1数](?:[~\p{Dash}、,・]|から|ないし)[1数]/gu, "数")
+    .replace(/[\d〇零一二三四五六七八九十百]+(?:\.\d+)?/g, number)
+    .replace(/[\d数]+(?:[回度]?(?:[~\p{Dash}]|から|ないし)|[、,・])[\d数]+/gu, "数")
     .replace(dose, "<用量>")
     .replace(/に(?:つき|付き)|あたり|当た?り|の(?:うち|内)/g, "に");
-  const period = /曜日|([1数]?)(日|週|[かカケヶ箇]?月|時間)(間(?!隔))?/g;
+  const period = /曜日|([\d数]+|毎)?(日|週|[かカケヶ箇]?月|時間)(間(?!隔))?/g;
   const gap = /^(?:[お置]き|ごと|毎(?!日|<時点>|食)|間隔|(?:分|以上|ほど|程度)?(?:の?間)?を?(?:[あ空開]け|[お置]いて|休んで))/;
-  const daily = /^1日に?(?:[1数][回度]|<用量>|<時点>)/;
+  const dailyRegimen = /^(?:1|毎)日[にで]?(?:[\d数]+[回度]|<用量>|<時点>)/;
   const administration = new RegExp("^(?:<時点>|<用量>|" + action.source + ")");
-  const hasInterval = text => {
+  // A count is safe only when its denominator is a day. A duration, a
+  // non-daily rate or an unrecognised link must not silently supply that unit.
+  const perDayPrefix = /(?:^|[^\d数])(?:1|毎)日(?:間)?[、,]?[にでは]?[、,]?(?:<時点>に?[、,]?)*$/;
+  const countConflict = (rate, perDay) => {
+    for (const match of rate.matchAll(/([\d数○?]+)[回度]/g)) {
+      const before = rate.slice(0, match.index), after = rate.slice(match.index + match[0].length);
+      const daily = perDayPrefix.test(before);
+      // In １日２回、１回１錠 the second number describes a single dose.
+      if (!daily && match[0] === "1回" && /^(?:量|分|<用量>)/.test(after)) continue;
+      if (!daily && !/^\/1?日/.test(after)) return true;
+      const count = Number(match[1]);
+      if (!count || count > 99 || /^(?:程度|前後|以内|まで|以上|以下)/.test(after)) return true;
+      if (perDay !== undefined && count !== perDay) return true;
+    }
+    return false;
+  };
+  const rateConflict = (text, perDay) => {
     if (/休薬|おきに|隔[日週月]|漸減|毎週|毎[日月火水木金土]曜/.test(text)) return true;
     const rate = normalizeRate(text);
+    if (countConflict(rate, perDay)) return true;
     for (const match of rate.matchAll(period)) {
       const [span, count, unit, duration] = match;
       if (!unit) continue; // The 日 in 曜日 belongs to the weekday/print rule.
       const before = rate.slice(0, match.index);
       const tail = rate.slice(match.index + span.length).replace(/^[、,]/, "");
       if (gap.test(tail) || (unit === "日" && count && /(?:^|[、,。:は])中$/.test(before))) return true;
-      if ((unit === "日" && count !== "数") || (unit === "時間" && !count)) continue;
+      if ((unit === "日" && (!count || count === "1" || count === "毎")) || (unit === "時間" && !count)) continue;
       if (/(?:[回度日]|<用量>)\/$/.test(before)) return true;
-      const linked = tail.startsWith("に");
-      const detail = tail.replace(/^に[、,]?/, "");
+      const detail = tail.replace(/^[にで][、,]?/, "");
+      const linked = detail !== tail;
       // A duration can precede an ordinary daily regimen (７日間１日１回).
       // With a rate marker, a dose, time or action can stand in for the count.
       if (linked && administration.test(detail)) return true;
       const times = detail.replace(/^(?:<時点>に?[、,]?)+/, "");
-      if (!linked && daily.test(times)) continue;
-      if (/^[1数][回度日]/.test(times) || (!duration && times.startsWith("<用量>"))) return true;
+      if (!linked && dailyRegimen.test(times)) continue;
+      if (/^[\d数]+[回度日]/.test(times) || (!duration && times.startsWith("<用量>"))) return true;
     }
     return false;
   };
@@ -387,7 +412,7 @@ const rxUsageHasSchedule = (() => {
     if (more !== undefined || (grouped && weekday.test(lead))) return false;
     // Check values before trimming style. A printed field name such as 服用量
     // is different from a concrete dose, even when both precede a colour.
-    if (grouped && /<(?:用量|時点)>|[1数][回度日]/.test(normalizeRate(byDay))) return false;
+    if (grouped && /<(?:用量|時点)>|[\d数][回度日]/.test(normalizeRate(byDay))) return false;
     const [before, after, extra] = (byDay ?? lead).split(/(?:薬?袋|分包紙?|ラベル)[にへ][はも]?/).map(trimPrintStyle);
     if (extra !== undefined || (after && (grouped ? before : weekday.test(before)))) return false;
     if (grouped && !after && !before) return true;
@@ -398,17 +423,17 @@ const rxUsageHasSchedule = (() => {
       if (verb && label.endsWith(verb)) return false;
       if (!/^(?:[\p{Script=Han}\p{Script=Katakana}ー\dA-Zの]|する(?=\p{Script=Han}))+$/u.test(label)) return false;
       if (after || !weekday.test(label)) return true;
-      return /^[日月火水木金土曜]+$/.test(label) || (verb && label.includes("の" + verb));
+      return printedDay.test(label) || (verb && label.includes("の" + verb));
     });
   };
 
-  return read => {
+  return (read, perDay) => {
     // NFKC turns ㈪ into (月) but strips the circle from ㊊. Retain both day markers.
     const text = rxUsageKey(read.replace(/[㊊-㊐]/g, "($&)"))
       .replace(/\p{Ps}([日月火水木金土])\p{Pe}/gu, "$1曜")
       .replace(/[\p{Ps}\p{Pe}]/gu, "")
       .replace(/([日月火水木金土](?:曜日?)?)(?:[・、,/と~\p{Dash}]|から)(?=[日月火水木金土])/gu, "$1");
-    if (hasInterval(text)) return true;
+    if (rateConflict(text, perDay)) return true;
     if (!weekday.test(text)) return false;
     // JAHIS uses 、 both inside lists and between instructions. An exemption
     // applies only to fields governed by the immediately following print verb.
@@ -499,8 +524,6 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   };
   const hasSpecialDependency = (grid, rp, read) => {
     if (!rp || read?.hasSpecial || rp.hasSpacing?.() || rp.inputs?.interval_days?.value?.trim()) return true;
-    // As on paper, only packing and crushing can be independent of the chosen usage.
-    if (supplements.values().some(({kind, text}) => !["2", "4"].includes(kind) || !text || rxUsageHasSchedule(text))) return true;
     const rows = rpRows(grid, rp);
     const keys = new Set(rows.map(r => r.dataset?.key).filter(Boolean));
     const mixNos = new Set(rows.map(r => r.line?.mix_no).filter(Boolean));
@@ -512,17 +535,10 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
       (item._scope === "mix" && item._preps?.some(m => m && mixNos.has(m.mix_no))) ||
       (!item._scope && (item.targets || []).some(t => t.scope === "prescription" || (t.scope === "rp" && t.number === rp.number)))));
   };
-  const parseUnits = v => {
-    const m = /^(\d+)(?:\.(\d{1,5}))?$/.exec(String(v || "").normalize("NFKC").replace(/．/g, ".").trim());
-    const u = m ? BigInt(m[1]) * 100000n + BigInt((m[2] || "").padEnd(5, "0")) : 0n;
-    return u > 0n ? u : null;
-  };
-  const parseRatio = v => {
-    const s = String(v || "").normalize("NFKC").replace(/／/g, "/").trim();
-    if (/^[1-9]\d*\/[1-9]\d*$/.test(s) && s.length <= 12) {const [t, b] = s.split("/"); return [BigInt(t) * 100000n, BigInt(b)];}
-    return [parseUnits(s), 1n];
-  };
   const entryFitsRp = (item, rp, grid) => {
+    // Only packing and crushing can be independent of the chosen usage.
+    if (supplements.values().some(({kind, text}) => !["2", "4"].includes(kind) ||
+        !text || rxUsageHasSchedule(text, item.per_day ?? null))) return false;
     const route = rp.inputs?.route?.value;
     if (route && ((item.routes?.length && !item.routes.includes(route)) || item.forbidden_routes?.includes(route))) return false;
     const checkedTimings = (rp.timingBoxes || []).filter(box => box.checked).map(box => box.name.slice(7));
@@ -531,16 +547,9 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
         if (checkedTimings.length !== item.timings.length || checkedTimings.some(t => !item.timings.includes(t))) return false;
       } else if (!item.per_day || checkedTimings.length > item.per_day) return false;
     }
-    const rows = rpRows(grid, rp);
-    for (const row of rows) {
-      const parts = (row.portions || []).map(p => p.value.trim());
-      while (parts.length && !parts[parts.length - 1]) parts.pop();
-      if (parts.length && (parts.length < 2 || parts.includes("") || !item.per_day || parts.length !== item.per_day)) return false;
-      const singleVal = row.more?.single?.value?.trim();
-      if (singleVal) {
-        const [dose, div] = parseRatio(singleVal), total = parseUnits(row.inputs?.amount?.value);
-        if (!dose || !item.per_day || (total && dose * BigInt(item.per_day) !== total * div)) return false;
-      }
+    for (const row of rpRows(grid, rp)) {
+      if (!row.more.single.value.trim() && !row.portions.some(part => part.value.trim())) continue;
+      if (!item.per_day || !rxDoseUnits(row.inputs.amount.value.trim()) || row.doseProblems(item.per_day).length) return false;
     }
     return true;
   };

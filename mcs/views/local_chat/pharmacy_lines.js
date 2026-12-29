@@ -847,7 +847,8 @@ function rxDoseRatio(value) {
   }
   return [rxDoseUnits(text), 1n];
 }
-function rxDoseProblems(row) {
+// When checking a proposed usage, validate its count without editing the row.
+function rxDoseProblems(row, daily = row.dailyCount) {
   const parts = rxPortions(row), single = row.more.single;
   const value = single.value.trim();
   if (!parts.length && !value) return [];
@@ -856,7 +857,7 @@ function rxDoseProblems(row) {
   if (row.epForm !== "1") {
     issues.push([parts.length ? row.portions[0] : single, "1回量の併記・不均等量は内服のみです。"]);
   }
-  const daily = row.dailyCount, total = rxDoseUnits(row.inputs.amount.value.trim());
+  const total = rxDoseUnits(row.inputs.amount.value.trim());
   if (parts.length) {
     const gap = parts.indexOf("");
     if (gap >= 0 || parts.length === 1) {
@@ -889,7 +890,7 @@ function rxAmountDetails(row, id, toggle, summary) {
   const unitInput = row.inputs.unit;
   summary.id = id + "-summary";
   toggle.setAttribute("aria-describedby", summary.id);
-  row.doseProblems = () => rxDoseProblems(row);
+  row.doseProblems = daily => rxDoseProblems(row, daily);
   const unitText = el("span", "", "rx-master-unit");
   row.unitBox = el("div", null, "rx-unit-box", unitInput, unitText);
   row.unitBox.revealField = () => {if (unitInput.hidden) lockUnit(false);};
