@@ -3,6 +3,8 @@ const assert = require("node:assert/strict");
 const {document, button, settle} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
+const {checkPrepServerCases, checkPrepSelection, checkPrepGroupsAndLimits, checkLivePrepPlan,
+  checkPrepRenumbering} = require("../rx_prep_plan");
 
 function workspace(h, record) {
   const form = h.run("rxForm")(1, {...record, period_confirmed_at: null}, () => {});
@@ -1171,6 +1173,11 @@ async function checkPreparationTargetChanges() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1723 checkPrepServerCases", checkPrepServerCases)),
+  whenPharmacy(collected("1723 checkPrepSelection", checkPrepSelection)),
+  whenPharmacy(collected("1723 checkPrepGroupsAndLimits", checkPrepGroupsAndLimits)),
+  whenPharmacy(collected("1723 checkLivePrepPlan", checkLivePrepPlan)),
+  whenPharmacy(collected("1723 checkPrepRenumbering", checkPrepRenumbering)),
   whenPharmacy(collected("1718 checkPrepRemovalTargets", checkPrepRemovalTargets)),
   whenPharmacy(collected("1719 checkMethodLabels", checkMethodLabels)),
   whenPharmacy(collected("x12 checkPcaReconfirmation", checkPcaReconfirmation)),

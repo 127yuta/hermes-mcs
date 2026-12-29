@@ -7508,6 +7508,39 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_prep_plan.js",
+   "provides": [
+    "rxPrepPlan",
+    "rxPrepPlanProblem",
+    "rxPrepPlanState",
+    "rxPrepPlanSupported",
+    "rxPrepTimingsOverlap"
+   ],
+   "needs": {
+    "homecare_registry.js": [
+     "dayOf",
+     "shiftDay"
+    ],
+    "pharmacy_parts.js": [
+     "isDayValue"
+    ],
+    "pharmacy_lines.js": [
+     "RX_IX_PROC_METHODS",
+     "RX_PACK_EXCLUSIONS",
+     "RX_PREP_KINDS",
+     "rxEqual"
+    ],
+    "pharmacy_rp_table.js": [
+     "RX_MAX_LINES"
+    ],
+    "pharmacy_dose_view.js": [
+     "rxKnownTimings",
+     "rxPeriodsOverlap"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_prep.js",
    "provides": [
     "rxApplyPrep",
