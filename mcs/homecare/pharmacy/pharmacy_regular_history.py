@@ -9,6 +9,7 @@ import pharmacy_copy as copying
 import pharmacy_dosage as dosage
 from pharmacy_expected import line_timings
 from pharmacy_instructions import course_line_keys
+import pharmacy_medication_changes as medication
 import pharmacy_prescriptions as prescriptions
 from pharmacy_rx_products import valid_product_code
 import pharmacy_sources as sources
@@ -42,6 +43,42 @@ def _used(db, headers, raw):
 def _reference(row, reason):
     return {"prescription_id": row["prescription_id"], "version": row["version"],
             "issued_on": row["issued_on"], "reason": reason}
+
+
+def renewals(records, issues):
+    """開始案の途中でも定期を発行日ごとに特定する。従来の on だけの照会は同日の最終登録を使う。"""
+    by_day = defaultdict(list)
+    for row in records:
+        by_day[row["issued_on"]].append(row)
+    selected = {}
+    for day, papers in by_day.items():
+        if issues is not None and len(papers) > 1:
+            # 選べない日も全件の版を照合結果と revision に残す。
+            issues.extend(_reference(row, "multiple_papers") for row in papers)
+        else:
+            selected[day] = papers[-1]["prescription_id"], papers[-1]["version"]
+    return selected
+
+
+def readable_changes(courses):
+    """保存時の形式と自処方の行番号を検査してから、変更指示を時点別に照合する。"""
+    for rx in courses.values():
+        if "medication_changes" not in rx:
+            continue
+        changes = rx["medication_changes"]
+        if not isinstance(changes, list) or not changes:
+            return False
+        for item in changes:
+            try:
+                if medication._shape(item, "medication_changes") != item:
+                    return False
+            except InvalidFields:
+                return False
+            previous = item.get("previous", {})
+            if (item.get("position", 0) > len(rx["lines"])
+                    or "prescription_id" not in previous and previous.get("position", 0) > len(rx["lines"])):
+                return False
+    return True
 
 
 def _series_issues(item, records, source, issued_on, on, through):
@@ -212,10 +249,17 @@ def _pairs(previous, current):
         yield pos, None if pos else issue or "no_unique_match"
 
 
+def _declared_positions(record):
+    if "regular_copy" in record:
+        request = record["regular_copy"]
+        return request.get("positions") if isinstance(request, dict) else None
+    return record.get("copy_row_ids")
+
+
 def _copied_positions(db, previous, current, lines):
     """訂正後も作成時に写した行だけを追う。追加した手入力行に過去の元行を割り当てない。"""
     if not current.get("prescription_id"):
-        return current.get("regular_copy", {}).get("positions", current.get("copy_row_ids"))
+        return _declared_positions(current)
     saved = db.execute("""
         SELECT after_json FROM audit_events WHERE kind='pharmacy.prescription.create' AND entity_id=?
         GROUP BY entity_id HAVING count(*)=1""", (current["prescription_id"],)).fetchone()
@@ -225,9 +269,11 @@ def _copied_positions(db, previous, current, lines):
             or any(created.get(k) != current[k] for k in ("patient_id", "prescription_id", "copied_from", "copy_origin"))):
         return [None] * len(lines)
     initial = copying.registered_lines(created)
-    if "regular_copy" in created:
-        request = created["regular_copy"]
-        positions = request.get("positions") if isinstance(request, dict) else None
+    if "regular_copy" in created or "copy_row_ids" in created:
+        positions = _declared_positions(created)
+    elif any(any(line.get("portion_codes") or ()) for line in previous):
+        # 旧版の時点付き複製で申告が残っていない場合、手入力行と区別できない。
+        return [None] * len(lines)
     else:
         positions = [pos for pos, _ in _pairs(previous, initial)]
     if not isinstance(positions, list) or len(positions) != len(initial):
@@ -264,7 +310,7 @@ def references(db, result, current):
     elif not series[0]:
         issues.add("source_unknown")
     elif not item:
-        issues.add("no_previous_regular")
+        issues.add("unreadable" if {"reason": "unreadable"} in result["unresolved"] else "no_previous_regular")
     copied = "copy_origin" in current or current.get("copied_from") is not None
     if item and copied and (
             current.get("copied_from") != item["prescription_id"]

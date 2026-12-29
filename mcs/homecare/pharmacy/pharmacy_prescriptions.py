@@ -812,7 +812,12 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
     created = prescription(db, prescription_id)
     if "copy_origin" in checked:
         created["copy_origin"] = checked["copy_origin"]
-    saved = {**created, "regular_copy": prep["regular_copy"]} if "regular_copy" in prep else created
+    # 作成時に確認した元行と手入力の区別は、訂正後も作成記録から参照する。
+    saved = dict(created)
+    if "regular_copy" in prep:
+        saved["regular_copy"] = prep["regular_copy"]
+    elif "copy_row_ids" in prep:
+        saved["copy_row_ids"] = prep["copy_row_ids"]
     audit(db, actor, "pharmacy.prescription.create", prescription_id, None, saved)
     if selected is not None:
         audit(db, actor, "pharmacy.prescription.separate", prescription_id, None,

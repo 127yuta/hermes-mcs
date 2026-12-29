@@ -575,16 +575,33 @@ def _check_renewal(rows, newer, matches):
             row["references"].update(other["references"])
 
 
+def _include_draft(courses, source_keys, draft):
+    """未登録の指示を同じ時点別照合に通す。訂正では旧版に追記せず、撤回を含めて置き換える。"""
+    key = draft["prescription_id"] or 0  # 新規入力だけに使う内部の行キー。保存済みのIDは正数。
+    # 見出しだけの訂正は指示を維持する。明示した空の配列は全件撤回。
+    changes = draft.get("medication_changes", courses.get(key, {}).get("medication_changes", []))
+    courses[key] = dict(draft, prescription_id=key, version=draft.get("current_version", 0) + 1,
+                        medication_changes=changes, voided_at=None, void_kind=None)
+    source = sources.group_key(draft["source_id"], draft["institution"], draft["department"])
+    source_keys[key] = source, draft["prescription_kind"]
+
+
+def _unreadable(patient, issued_on, on, through):
+    return {"patient_id": patient, "on": on, "through": through, "issued_on": issued_on, "items": [],
+            "omitted": "latest", "unresolved": [{"reason": "unreadable"}]}
+
+
 def _regular(db, patient, on, through, used="", *, issued_on=None, current=None):
     """元の Do は全行のまま。明示定期を選んだ場合だけ、候補と外した行を同じ版から返す。"""
     if issued_on != "":
         _window(on, through)
     headers = prescriptions.history_headers(db, patient)
+    current_id = current.get("prescription_id") if current else None
     result = {"patient_id": patient, "on": on, "through": through, "items": []}
     if issued_on is None:
         choices = sources.previous_choices(db, patient, used=used, regular_on=on)
     else:
-        choices = history.choices(db, patient, headers, issued_on, on, through, used, current)
+        choices = history.choices(db, patient, headers, issued_on, on, through, used, current_id)
         result.update(issued_on=issued_on, unresolved=choices["unresolved"])
     result["omitted"] = choices.get("previous_omitted")
 
@@ -599,26 +616,31 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
         return result
     ids = {row["prescription_id"] for row in anchors.values()}
     later = defaultdict(list)
-    renewals = defaultdict(dict)
+    regulars = defaultdict(list)
     source_keys = {}
     for row in headers:
         source = sources.group_key(row["source_key"], row["institution"], row["department"])
         key, issued, kind = row["prescription_id"], row["issued_on"], row["prescription_kind"]
         source_keys[key] = source, kind
-        if key == current or source not in anchors or not anchors[source]["issued_on"] <= issued <= through:
+        if key == current_id or source not in anchors or not anchors[source]["issued_on"] <= issued <= through:
             continue
         if kind != "regular":
             later[source].append(key)
             ids.add(key)
         elif issued > on:
-            # history_headers は発行日・IDの昇順。同日も previous_choices と同じ最新の処方を使う。
-            renewals[source][issued] = key, row["version"]
+            regulars[source].append(row)
             ids.add(key)
     courses = _active(db, patient, ids)
+    if issued_on is not None and not history.readable_changes(courses):
+        return _unreadable(patient, issued_on, on, through)
+    if current and "version" not in current:
+        _include_draft(courses, source_keys, current)
     recorded = _events(db, patient, courses)
     evidence = payload_hash(recorded)
     items = result["items"]
+    renewals = {}
     for source, header in anchors.items():
+        renewals[source] = history.renewals(regulars[source], header.get("issues"))
         key = header["prescription_id"]
         rx = courses[key]
         skipped = [{**_line(courses[other], i), "reason": "temporary_prescription"
@@ -656,7 +678,7 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
         item["review_count"] = sum(row["status"] == "review" for row in rows)
         basis = [on, through, item, evidence, renewals[item["source_key"]]]
         if issued_on is not None:
-            basis.extend((issued_on, used, current))
+            basis.extend((issued_on, used, current_id))
         item["revision"] = payload_hash(basis)
     return result
 
@@ -666,8 +688,7 @@ def _issued_regular(db, patient, issued_on, on, through, *, used="", current=Non
     try:
         return _regular(db, patient, on, through, used, issued_on=issued_on, current=current)
     except (json.JSONDecodeError, RecursionError):
-        return {"patient_id": patient, "on": on, "through": through, "issued_on": issued_on, "items": [],
-                "omitted": "latest", "unresolved": [{"reason": "unreadable"}]}
+        return _unreadable(patient, issued_on, on, through)
 
 
 def check_regular_copy(db, patient, origin, values, expected_key, expected_version):
@@ -719,7 +740,7 @@ def regular_references(db, patient, current, *, on=None, through=None, used=""):
     issued = current["issued_on"]
     first = issued if on is None else on
     result = _issued_regular(db, patient, issued, first, first if through is None else through,
-                             used=used, current=current.get("prescription_id"))
+                             used=used, current=current)
     return {"patient_id": patient, "current": current.get("prescription_id"),
             "current_version": current.get("version", current.get("current_version")),
             "matches": history.references(db, result, current), "unresolved": result["unresolved"]}

@@ -82,11 +82,26 @@ class TestRegularPaper(TestCase):
                                                "lines", "prep_groups", "mixes")}
         values.update(issued_on="2027-01-02", copied_from=saved["prescription_id"], copy_row_ids=[1, None])
         body = {"values": values, "expected_source_version": saved["version"], "regular_references": {}}
-        copied, manual = screen.preview(body)["regular_references"]["matches"]
+        preview = screen.preview(body)
+        copied, manual = preview["regular_references"]["matches"]
         assert copied["source"] == {**_ref(saved), "stored_position": 1}
         assert manual["source"] is None and manual["reasons"] == ["unlinked_copy_row"]
-        values["copy_row_ids"] = [1, 2]
-        assert screen.preview(body)["regular_references"]["matches"][1]["source"]["position"] == 2
+        both = dict(body, values=dict(values, copy_row_ids=[1, 2]))
+        assert screen.preview(both)["regular_references"]["matches"][1]["source"]["position"] == 2
+        body.pop("regular_references")
+        current = case.save(body, expected_digest=preview["digest"])
+        key = current["prescription_id"]
+        assert "copy_row_ids" not in current
+        assert screen.read(current=key, current_version=1)["matches"] == [copied, manual]
+        # 旧版の作成記録は公開した処方と同じで、時点のない2行目が手入力かを復元できない。
+        with patch("pharmacy_regular_history.loads_dict", return_value=current):
+            legacy = screen.read(current=key, current_version=1)["matches"]
+            assert all(not row["source"] and row["reasons"] == ["unlinked_copy_row"] for row in legacy)
+        edit = {"id": key, "expected_version": 1, "values": {"note": "合成訂正"}}
+        checked = screen.preview(dict(edit, regular_references={}))
+        assert checked["regular_references"]["matches"] == [copied, manual]
+        corrected = case.save(edit, expected_digest=checked["digest"])
+        assert screen.read(current=key, current_version=corrected["version"])["matches"] == [copied, manual]
 
     def test_preview_requires_the_same_scan_and_keeps_the_read_available(self):
         case = trace.TestPaperTrace()
@@ -203,6 +218,36 @@ class TestRegularHistory(TestCase):
             assert refs["unresolved"] == [{"reason": "multiple_papers", "prescription_id": other["prescription_id"],
                                            "version": other["version"], "issued_on": FIRST}]
 
+    def test_all_same_day_renewals_in_the_window_count_for_eligibility_and_revision(self):
+        w = self.w
+        day, through = "2026-12-27", "2026-12-29"
+        for order in ("BA", "AB", "AA"):
+            with self.subTest(order=order):
+                w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                w.create(FIRST, [_drug("A")])
+                before_window = self.source(through="2026-12-26")
+                initial = self.source(through=through)
+                request = self.copy(initial, [_drug("A")], [1], through=through)
+                approved = w.request(**request)
+                first = w.create(day, [_drug(order[0])])
+                assert self.source(through=through)["positions"] == ([1] if order[0] == "A" else [])
+                last = w.create(day, [_drug(order[1])])
+                held = self.source(through=through)
+                assert held["positions"] == [] and held["review_count"] == 1
+                assert held["issues"] == [{"reason": "multiple_papers", "issued_on": day,
+                                           "prescription_id": rx["prescription_id"], "version": 1} for rx in (first, last)]
+                assert self.source(through="2026-12-26") == before_window
+                assert w.regular(NOW, through=through)[0]["positions"] == ([1] if order[1] == "A" else [])
+                revised = w.update(first, note="合成訂正")
+                changed = self.source(through=through)
+                assert changed["revision"] != held["revision"] and changed["issues"][0]["version"] == revised["version"]
+                with self.assertRaises(Conflict):
+                    w.write("prescription.preview", request)
+                with self.assertRaises(Conflict):
+                    w.write("prescription.create", approved)
+                with self.assertRaises(InvalidFields):
+                    w.request(**self.copy(changed, [_drug("A")], [1], through=through))
+
     def test_preview_is_opt_in_and_preserves_the_selected_history_and_digest(self):
         w = self.w
         first = w.create(FIRST, [_drug("A")])
@@ -232,6 +277,8 @@ class TestRegularHistory(TestCase):
         assert match["source"] == {**_ref(latest), "stored_position": 1}
         screen.preview(dict(chosen, expected_source_version=2, regular_references={}), status=409)
         assert self.db.execute("PRAGMA data_version").fetchone()[0] == before
+        saved = w.write("prescription.create", w.request(**chosen))["record"]
+        assert self.matches(saved) == [match]
 
     def test_preview_and_saved_references_check_the_entire_start_window(self):
         w = self.w
@@ -249,6 +296,42 @@ class TestRegularHistory(TestCase):
         result = screen.read(current=current["prescription_id"], current_version=current["version"],
                              regular_window=f"2026-12-26,{change}")
         assert result["matches"] == [match]
+
+    def test_draft_replaces_the_saved_changes_including_withdrawals_for_each_row(self):
+        w = self.w
+        for mode in ("manual", "regular_copy", "correction"):
+            with self.subTest(mode=mode):
+                w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                lines = [_drug("A"), _drug("B", 2)]
+                old = w.create(FIRST, lines)
+                stop = _item("stop", previous=_ref(old), start=NOW)
+                withdraw = [{"number": 1, "reason": "wrong_target"}]
+                if mode == "correction":
+                    original = w.create(NOW, lines, changes=[dict(stop, previous=_ref(old, 2))])
+                    request = {"id": original["prescription_id"], "expected_version": original["version"],
+                               "values": {"medication_changes": [stop], "medication_withdrawals": withdraw}}
+                elif mode == "regular_copy":
+                    request = self.copy(self.source(), lines, [1, 2])
+                    request["values"]["medication_changes"] = [stop]
+                else:
+                    request = {"values": w.values(NOW, lines, changes=[stop])}
+                preview = w.write("prescription.preview", dict(request, regular_references={}))
+                matches = preview["regular_references"]["matches"]
+                assert matches == [{"position": 1, "source": None, "reasons": ["intervening_change", "stop"]},
+                                   {"position": 2, "source": {**_ref(old, 2), "stored_position": 2}, "reasons": []}]
+                body = w.request(**request)
+                assert body["expected_digest"] == preview["digest"]
+                operation = "prescription.update" if mode == "correction" else "prescription.create"
+                saved = w.write(operation, body)["record"]
+                assert self.matches(saved) == matches
+                if mode == "correction":
+                    edit = {"id": saved["prescription_id"], "expected_version": saved["version"],
+                            "values": {"note": "合成訂正"}, "regular_references": {}}
+                    assert w.write("prescription.preview", edit)["regular_references"]["matches"] == matches
+                    edit["values"] = {"medication_changes": [], "medication_withdrawals": withdraw}
+                    cleared = w.write("prescription.preview", edit)["regular_references"]["matches"]
+                    assert [match["source"]["position"] for match in cleared] == [1, 2]
+                    assert self.matches(w.update(saved, **edit["values"])) == cleared
 
     def test_regular_window_is_exclusive_and_does_not_change_legacy_on_or_the_query_limit(self):
         w = self.w
@@ -557,6 +640,27 @@ class TestRegularHistory(TestCase):
         with self.assertRaises(Conflict):
             w.write("prescription.create", body)
         assert not self.source()["positions"] and len(w.read()["items"]) == 2
+
+    def test_unreadable_stored_change_cannot_authorize_an_older_review(self):
+        w = self.w
+        old = w.create(FIRST, [_drug("A")])
+        temp = w.create(MIDDLE, [_drug("B")], kind="temporary")
+        request = self.copy(self.source(), [_drug("A")], [1])
+        approved = w.request(**request)
+        for item in ({}, None, _item(start=MIDDLE, position=2, timings=[]),
+                     _item("stop", previous=_ref(old), start=MIDDLE, timings=["invalid"])):
+            self.db.execute("UPDATE pharmacy_prescriptions SET medication_changes=? WHERE prescription_id=?",
+                            (json.dumps([item]), temp["prescription_id"]))
+            result = self.choices()
+            assert not result["items"] and result["unresolved"] == [{"reason": "unreadable"}]
+            draft = {"values": w.values(NOW, [_drug("A")]), "regular_references": {}}
+            refs = w.write("prescription.preview", draft)["regular_references"]
+            assert refs["matches"] == [{"position": 1, "source": None, "reasons": ["unreadable"]}]
+            assert refs["unresolved"] == result["unresolved"]
+            with self.assertRaises(Conflict):
+                w.write("prescription.preview", request)
+            with self.assertRaises(Conflict):
+                w.write("prescription.create", approved)
 
     def test_one_or_sixty_products_in_the_same_number_of_queries(self):
         w = self.w

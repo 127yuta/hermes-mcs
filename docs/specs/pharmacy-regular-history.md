@@ -39,10 +39,13 @@ const data = await api("hc/pharmacy/prescriptions", {
 | --- | --- |
 | `issued_on_required`, `source_after_start` | 今回の処方日が未入力、または前回の発行日が開始案より後 |
 | `source_unknown`, `department_changed` | 処方元の対応が不明、または統合前後で診療科が異なる |
-| `multiple_papers`, `same_day`, `fill_review` | 定期と同日または今回と同日の別紙、分割調剤やリフィルなど、今回分の根拠 |
+| `multiple_papers`, `same_day`, `fill_review` | 定期と同日または今回と同日の別紙、開始日の候補範囲内で同日に発行された複数の定期、分割調剤やリフィルなど、今回分の根拠 |
 | `kind_unknown`, `newer_regular`, `unreadable` | 区分不明の処方、開始案までの新しい定期、読み取れない処方内容 |
 
+開始日の候補範囲の途中で、同じ処方元から同日に定期が複数発行された場合は、その処方元の複製を保留する。登録順や薬の一致だけで1枚を選ばない。該当する全件の処方IDと版を `issues` に含め、どの1枚を訂正しても `revision` が変わる。1枚だけなら、従来どおり薬ごとに継続できるか照合する。
+
 薬ごとの `checks` と `references` は従来の時点別照合に従う。途中で元行を指定した変更や休止があれば、期間が過ぎても該当行に `intervening_change` を返す。無関係な臨時薬ではほかの行を保留しない。
+保存済みの変更指示の形式や自処方の行番号が不正な場合は、どの薬に影響するか判断できないため、候補を返さず `unresolved` に `unreadable` を示す。以前の確認では複製できない。
 使用済みは `already_used`、日数や開始・終了日を除くと同じ内容の行が複数ある場合は `ambiguous_line` とする。
 
 ## 選んだ定期からの複製
@@ -71,6 +74,7 @@ const body = {
 
 製品コードと体系、薬名・規格、剤形、用法、時点、用量、単位、各回の内訳、投与経路などが前後で一意に一致する行だけを対応させる。日数、開始日、終了日、Rp番号や表示順は対応の根拠にしない。
 対応が一意でなければ `source` は `null` になる。指定した複製元が最新定期と異なる場合は `other_copy_origin`、作成時に写した行と対応しない場合は `unlinked_copy_row` を返す。訂正後も手入力行に過去の元行を自動で割り当てない。
+時点コードのある処方から履歴複製や前回Doで写した場合は、作成記録に残した `copy_row_ids` を照合する。`null` の行は、元と同じ薬を手入力しても引き継がない。旧版でこの対応を確認できない場合も `unlinked_copy_row` とする。
 
 ### 入力中の処方の照合
 
@@ -82,6 +86,8 @@ const previewBody = {...body, regular_references: {}};
 
 QR・手入力では `regular_references` に `on`、`through`、`used` を指定できる。空のオブジェクトなら今回の処方日だけを開始日の候補とし、使用済みの行はないものとして照合する。
 `values.regular_copy` があるときは空のオブジェクトでも複製時の開始日の範囲と使用済みの行を引き継ぐ。異なる条件を重ねて指定することはできない。複製元の処方版を確認できないときは、その処方と同じ薬でも自動で対応させない。
+
+新規入力・定期複製・訂正のいずれでも、今回の入力で検査を通った変更指示を照合に含める。例えば前回の定期薬AとBのうちAに中止を指定すると、適用日を含む照合ではAだけに `intervening_change` と `stop` を返す。訂正では撤回した指示を除き、見出しだけの訂正では保存済みの指示を維持する。
 
 応答の `regular_references` には `patient_id`、`current`、`current_version`、`matches`、`unresolved` が入る。新規入力では `current` と `current_version` はともに `null`、訂正では訂正元の処方IDと版になる。処方日を後ろに移しても、訂正前の処方自身を引継ぎ元にしない。
 サーバーは通常のプレビューと同じ読取り内で、患者、閲覧範囲、権限、読取資料や複製元を検査した後に `pharmacy_medication_review.regular_references` を呼び出す。この照合で前回比較、重複の確認、保存用の `digest` は変わらない。
