@@ -95,7 +95,7 @@ from cloud_history_scope import (
     history_scope_target_sql as history_scope_target_sql,
     history_selection_check as history_selection_check,
 )
-from mcs_util import (private_env_problem, private_env_value, payload_hash, strict_json,
+from mcs_util import (private_env_problem, private_env_value, provider_switches, payload_hash, strict_json,
                       until_epoch)
 from cloud_circuit import ACCOUNT_STOPS
 from cloud_send_admission import PROVIDER_FAILOVER
@@ -950,8 +950,11 @@ def pause_for_restore(db, restored_at, cfg, now=None) -> bool:
     if db.execute("SELECT 1 FROM artifacts WHERE kind='cloud_control' AND CASE WHEN json_valid(meta) "
                   "THEN json_extract(meta,'$.restore') END=? LIMIT 1", (restore,)).fetchone():
         return False       # already paused for this restore; a later human resume stands
+    # A dispatch switch or a facility hold can hide a registered key
+    # from selection. Either can change after the restore marker is gone.
     if (isinstance(cfg, dict) and "cloud_llm" not in cfg and resolve_settings(cfg)[0]["mode"] == "off"
-            and not db.execute("SELECT 1 FROM artifacts WHERE kind=? LIMIT 1", (KINDS[0],)).fetchone()):
+            and not db.execute("SELECT 1 FROM artifacts WHERE kind=? LIMIT 1", (KINDS[0],)).fetchone()
+            and not any(private_env_problem(key, stored=True) is None for key in provider_switches())):
         return False
     db.execute("INSERT INTO artifacts(kind,content,model,meta,created_at) VALUES(?,?,?,?,?)",
                ("cloud_control", "paused", "",

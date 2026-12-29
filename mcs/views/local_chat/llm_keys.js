@@ -198,7 +198,9 @@ function llmKeyControls({selected, load, update}) {
       const toggle = el("button", "", "button", {type: "button", hidden: true});
       const status = el("div", "", "llm-key-status", {role: "status", tabIndex: -1});
       const row = el("div", null, "llm-key-actions", toggle, button, status);
+      let lastSave = null;
       const show = (text, warn = false) => {
+        lastSave = null;
         status.classList.toggle("ai-progress-warning", warn);
         status.textContent = text;
       };
@@ -214,7 +216,13 @@ function llmKeyControls({selected, load, update}) {
         toggle.textContent = row.dataset.enabled === "true" ? "送信をオフにする" : "送信をオンにする";
         toggle.setAttribute("aria-label", label + "の" + toggle.textContent);
       };
-      rows.set(provider, {row, actions: [button, toggle], caption, status});
+      const refresh = (key, enabled) => {
+        if (!lastSave) return;
+        if (key !== "saved" || (typeof lastSave.enabled === "boolean" && enabled !== lastSave.enabled)) {
+          show("保存時の設定と一致しません。現在の登録状態と送信設定を確認してください。" + lastSave.audit, true);
+        }
+      };
+      rows.set(provider, {row, actions: [button, toggle], caption, status, refresh});
       const run = async trigger => {
         const current = () => session === llmKeySession && session.current() && selected();
         if (busy || trigger.hidden || !current() || update.getAttribute("aria-busy") === "true") return;
@@ -250,8 +258,9 @@ function llmKeyControls({selected, load, update}) {
             let value = switching ? await reviewLLMSwitch(data, current) : await reviewLLMKey(data, current);
             if (!value || !current() || pending.has(provider)) return;
             ticket = data.ticket;
-            receipt = switching ? (target ? "送信をオンにしました。" : "送信をオフにしました。") :
+            const text = switching ? (target ? "送信をオンにしました。" : "送信をオフにしました。") :
               data.enabled === false ? "キーを保存しました。送信はオフです。" : "保存済み・接続未確認。";
+            receipt = {text, enabled: data.enabled};
             pending.set(provider, {ticket, receipt});
             finishFocus = watchActionFocus(trigger);
             show(switching ? "送信設定を保存しています…" : "キーを保存しています…");
@@ -268,7 +277,9 @@ function llmKeyControls({selected, load, update}) {
           const state = reply.ok && reply.data.provider === provider ? reply.data.state : null;
           if (state === "saved" || state === "saved_audit_missing") {
             pending.delete(provider);
-            show(receipt + (state === "saved" ? "" : "保存後の操作記録を確認できません。"), state !== "saved");
+            const audit = state === "saved" ? "" : "保存後の操作記録を確認できません。";
+            show(receipt.text + audit, Boolean(audit));
+            lastSave = {enabled: receipt.enabled, audit};
             await load();
           } else if (state === "rejected") {
             pending.delete(provider);
@@ -294,7 +305,8 @@ function llmKeyControls({selected, load, update}) {
       button.onclick = () => run(button);
       toggle.onclick = () => run(toggle);
     }
-    const {row, caption} = rows.get(provider);
+    const {row, caption, refresh} = rows.get(provider);
+    if (known) refresh(key, enabled);
     row.dataset.enabled = typeof enabled === "boolean" ? String(enabled) : "";
     row.dataset.key = known ? key : "";
     caption();

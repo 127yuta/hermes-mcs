@@ -1380,29 +1380,37 @@ def test_unsent_reservation_is_not_rewritten_once_the_writer_generation_expires(
     assert len(led.artifacts('semantic_usage')) == 1
 
 
-@pytest.mark.parametrize("switch", ["MCS_JEV_ENABLED", "MCS_ANTHROPIC_ENABLED"])
-def test_quality_switch_off_after_post_keeps_answer_for_the_same_reservation(quality_owner, tmp_path, monkeypatch, switch):
+@pytest.mark.parametrize(("switch", "enabled"), [
+    ("MCS_JEV_ENABLED", False), ("MCS_ANTHROPIC_ENABLED", False), ("MCS_ANTHROPIC_ENABLED", True),
+])
+def test_switch_after_post_keeps_answer_for_original_request(quality_owner, tmp_path, monkeypatch, switch, enabled):
     import mcs_util
 
     led, clock, cfg, doc, sends, _ = quality_owner
     env = tmp_path / ".env"
     initial = "TYPESAFE_API_KEY=synthetic-jev-key\nMCS_ANTHROPIC_API_KEY=synthetic-anthropic-key\n"
-    env.write_text(initial)
+    before = initial
+    if enabled:
+        initial += "MCS_OPENAI_API_KEY=synthetic-second-key\n"
+        before = initial + f"{switch}=off\n"
+    env.write_text(before)
     env.chmod(0o600)
     monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
     monkeypatch.setattr(worker, "HOME", str(tmp_path))
     monkeypatch.setattr(semantic_jev, "api_key", lambda *_: mcs_util.private_env_value("TYPESAFE_API_KEY"))
     monkeypatch.setattr(worker.cloud_policy, "api_key", lambda *_: mcs_util.private_env_value("MCS_ANTHROPIC_API_KEY"))
+    if enabled:
+        assert worker.cloud_policy.selected_credential(worker.HOME, cfg)[0] == "MCS_OPENAI_API_KEY"
     original = semantic_jev.JevClient
 
     def client(**kwargs):
         instance = original(**kwargs)
         post = instance._post_fn
 
-        def stop(body, timeout):
-            env.write_text(initial + f"{switch}=off\n")
+        def toggle(body, timeout):
+            env.write_text(initial + switch + ("=on\n" if enabled else "=off\n"))
             return post(body, timeout)
-        instance._post_fn = stop
+        instance._post_fn = toggle
         return instance
 
     def check():
@@ -1416,7 +1424,7 @@ def test_quality_switch_off_after_post_keeps_answer_for_the_same_reservation(qua
     meta, = [json.loads(row["meta"]) for row in led.artifacts("semantic_usage")]
     assert semantic_runtime.patient_summary_usage_resolved(led.db, 1, meta)
     assert not patient_context_quality_receipts._quality_passed(led.db, 1, identity)
-    env.write_text(initial)
+    env.write_text(before)
     status, identity = check()
     assert status == "passed" and len(sends) == 1
     assert patient_context_quality_receipts._quality_passed(led.db, 1, identity)

@@ -5,6 +5,8 @@ import pytest
 
 import health_watch
 import health_alert_text
+import mcs_util
+import provider_registry
 
 
 def _config(provider="auto"):
@@ -37,11 +39,34 @@ def test_health_reports_current_provider_and_key_presence_without_secret(tmp_pat
     lines = "\n".join(health_alert_text._reason_rows(report, report["state_reasons"]))
     assert ("OpenAI" if expected == "openai" else "Anthropic") in lines
     assert ("登録あり" if found else "未登録") in lines
+    assert ("setup api-keys" in lines) is not found
     assert "記録時点" in lines and "現在の利用先" in lines
     assert "synthetic-secret-canary" not in json.dumps(report, ensure_ascii=False) + lines
 
 
-@pytest.mark.parametrize("reason", ["cloud_llm_no_api_key", "cloud_llm_auth_error",
+@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+@pytest.mark.parametrize("reason,switch,enabled,label", [
+    ("cloud_llm_no_api_key", "off", False, "オフ"),
+    ("cloud_llm_no_api_key", "invalid", None, "確認が必要"),
+    ("cloud_llm_provider_switch_invalid", "invalid", None, "確認が必要"),
+    ("cloud_llm_payment_required", "off", False, "オフ"),
+])
+def test_health_distinguishes_a_stored_key_from_the_current_switch(tmp_path, provider, reason, switch, enabled, label):
+    key = provider_registry.PROVIDER_MODULES[provider].KEY_ENV
+    _env(tmp_path, f"{key}=synthetic-secret-canary\n{mcs_util.provider_switches()[key]}={switch}\n")
+    _health(tmp_path, reason)
+    report = health_watch.evaluate(home=str(tmp_path), now=1000, cfg=_config(provider))
+    assert report["cloud_selection"] == {"provider": provider, "key_present": True, "provider_enabled": enabled}
+    lines = "\n".join(health_alert_text._reason_rows(report, report["state_reasons"]))
+    assert "登録あり" in lines and f"送信設定: {label}" in lines
+    assert "未登録" not in lines and "setup api-keys" not in lines
+    assert health_alert_text._CLOUD_REASON_JA[reason][0] in lines
+    if reason == "cloud_llm_payment_required":
+        assert "契約と残高" in lines
+    assert "synthetic-secret-canary" not in json.dumps(report, ensure_ascii=False) + lines
+
+
+@pytest.mark.parametrize("reason", ["cloud_llm_no_api_key", "cloud_llm_provider_switch_invalid", "cloud_llm_auth_error",
                                     "cloud_llm_payment_required", "cloud_llm_pricing_unverified",
                                     "cloud_llm_circuit_open", "cloud_llm_restore_paused",
                                     "cloud_llm_provider_auth_error", "cloud_llm_provider_payment_required"])

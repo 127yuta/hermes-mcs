@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import llm_availability
+import mcs_util
 from health_policy import CARD_STALL_S
 from extraction_predicates import ELIGIBLE_MESSAGE
 from stats_math import finite_number
@@ -104,8 +105,15 @@ def cloud_route_state(db, cfg) -> str | None:
     human stop, a fixed stop reason is an unintended stop, and None is a route free to send:
     under ``provider: auto`` also while another provider takes the stopped one's new work over
     (:func:`cloud_provider_stops` names the stopped one)."""
+    state = _cloud_health_state(db, cfg)
+    # The pipeline doctor has one configuration verdict. Health alerts can name the broken switch.
+    return "config_invalid" if state == "provider_switch_invalid" else state
+
+
+def _cloud_health_state(db, cfg) -> str | None:
     from types import SimpleNamespace
     import cloud_policy
+    import provider_registry
     # an unreadable config ({}) keeps the route off (cloud_inference.resolve_cloud_settings)
     settings, errors = cloud_policy.resolve_settings(cfg) if cfg else cloud_policy.cloud_config({})
     if errors:
@@ -118,6 +126,14 @@ def cloud_route_state(db, cfg) -> str | None:
         # a human stop is intended; the stop a database restore left needs a human
         return "restore_paused" if cloud_policy.restore_paused(db) else "paused"
     if not key_present:
+        # Inspect the same provider the runtime chose. A disabled key is still registered,
+        # and a malformed switch must never be mistaken for an intentional stop.
+        key = provider_registry.PROVIDER_MODULES[settings["provider"]].KEY_ENV
+        problem = mcs_util.private_env_problem(key)
+        if problem == "provider_disabled":
+            return "off"
+        if problem == "provider_switch_invalid":
+            return problem
         return "no_api_key"
     if reason is None:
         return None
@@ -149,7 +165,7 @@ def cloud_provider_stops(db, cfg) -> dict:
 
 def cloud_stop_reason(db, cfg) -> str | None:
     """Observe a configured provider's durable stop without probing it or reading source bodies."""
-    state = cloud_route_state(db, cfg)
+    state = _cloud_health_state(db, cfg)
     return None if state in ("config_invalid", "off", "paused") else state
 
 
@@ -225,7 +241,7 @@ def backlog_stalls(db, cfg, now: float, *, carried_since, marks: dict | None = N
 
     reasons = []
     _phase("cloud_policy")
-    state = cloud_route_state(db, cfg)
+    state = _cloud_health_state(db, cfg)
     if state is None:
         # Another provider carries the work, but only a person ends these stops.
         reasons.extend(f"cloud_llm_provider_{code}" for code in sorted(
@@ -324,6 +340,8 @@ def backlog_stalls(db, cfg, now: float, *, carried_since, marks: dict | None = N
         return reasons   # reported as stage errors; admission is closed
     _phase("jev_block")
     blocked = jev_block_reason(db) if scfg["mode"] != "off" and not local_judge else None
+    if blocked == "no_api_key" and mcs_util.provider_enabled("TYPESAFE_API_KEY") is False:
+        blocked = None
     if blocked:
         # the cause is known and external — name it. A live drainer keeps
         # touching due jobs while it waits, so the generic stall below

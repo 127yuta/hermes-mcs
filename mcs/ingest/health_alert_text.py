@@ -460,6 +460,8 @@ def _backup_local_text(local) -> str:
 _CLOUD_REASON_JA = {
     "cloud_llm_no_api_key": ("記録時点で外部AIのAPIキーを取得できず、ローカルLLMで処理を継続していました",
                              "~/.local/bin/mcs setup api-keys で利用先のキーを非表示で入力し、.env の権限が0600か確認してください"),
+    "cloud_llm_provider_switch_invalid": ("外部AIの送信設定を読み取れず、送信を停止しました",
+                                         f"{_DOCTOR} で対象の利用先を確認し、.env の送信設定の重複や値の誤りを直してください"),
     "cloud_llm_auth_error": ("外部AIの認証に失敗し、処理を停止しました",
                             f"登録済みのAPIキーを確認してください。{_CLOUD_RESUME}"),
     "cloud_llm_payment_required": ("外部AIの支払い条件を確認するため、処理を停止しました",
@@ -483,6 +485,26 @@ _CLOUD_REASON_JA = {
                                         f"施設で確認したうえで {_ACKNOWLEDGE} に利用先を含めて記録。"
                                         f"外部AIを使わない場合は cloud_llm.mode を off にする（{_COMPLIANCE_GUIDE}）"),
 }
+
+
+def _cloud_action(base, action, selection) -> str:
+    """Keep the recorded reason, but don't request a key that is saved or intentionally off."""
+    import provider_registry
+    provider = provider_registry.display_name(selection.get("provider")) if isinstance(selection, dict) else None
+    if provider is None or type(selection.get("key_present")) is not bool:
+        return action
+    enabled = selection.get("provider_enabled", True)
+    key_status = "登録あり" if selection["key_present"] else "未登録"
+    if selection.get("key_problem"):
+        key_status = "確認が必要"
+    if enabled is False:
+        key_status += "、送信設定: オフ"
+    elif enabled is None:
+        key_status += "、送信設定: 確認が必要"
+    if base == "cloud_llm_no_api_key" and (
+            enabled is not True or selection["key_present"] or selection.get("key_problem")):
+        action = "まちそいの「LLM稼働状況」で現在のキーの登録状態と送信設定を確認してください"
+    return action + f"（現在の利用先: {provider}、APIキー: {key_status}）"
 
 
 def _refetch_failing_text(failing) -> str:
@@ -734,12 +756,7 @@ def _reason_rows(report: dict, reasons) -> list[str]:
             if base == "stage_errors":
                 guide = guidance(report.get("collection_diagnostics"))
         if base in _CLOUD_REASON_JA:
-            import provider_registry
-            selection = report.get("cloud_selection")
-            provider = provider_registry.display_name(selection.get("provider")) if isinstance(selection, dict) else None
-            if provider is not None and type(selection.get("key_present")) is bool:
-                key_status = "登録あり" if selection["key_present"] else "未登録"
-                action += f"（現在の利用先: {provider}、APIキー: {key_status}）"
+            action = _cloud_action(base, action, report.get("cloud_selection"))
         if guide:
             # one fixed cause and next step per observed category, most frequent first
             rows.append(f"・{meaning}{extra}")

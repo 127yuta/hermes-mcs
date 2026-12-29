@@ -8,6 +8,8 @@ import cloud_policy
 import health_report
 import backlog_health
 import health_alert_text
+import mcs_util
+import provider_registry
 from anthropic_client import AnthropicError
 from common_testkit import ledger_fixture
 import cloud_circuit
@@ -26,8 +28,6 @@ CFG = {"cloud_llm": {"daily_cost_limit_usd": 2}}   # no mode: on with a key and 
     ("auto", ["openai", "anthropic"], {"anthropic": False, "openai": False}, "openai", "no_api_key"),
 ])
 def test_cloud_stop_uses_the_passed_provider_snapshot(db, monkeypatch, provider, order, keys, selected, reason):
-    import mcs_util
-
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [1],
                          "provider": provider, "provider_order": order},
            "semantic": {"mode": "off"}}
@@ -102,6 +102,45 @@ def test_explicit_cloud_without_key_warns_and_explains_local_continuation(db, mo
     assert "ローカルLLM" in meaning and "継続" in meaning
     assert "利用先のキー" in action and ".env" in action and "0600" in action
     assert not db.artifacts("cloud_control") and not db.artifacts("cloud_circuit")
+
+
+@pytest.mark.parametrize("provider,other", [("anthropic", "openai"), ("openai", "anthropic")])
+@pytest.mark.parametrize("mode", ["on", "shadow"])
+def test_provider_switch_is_an_intentional_stop_only_for_the_selected_provider(
+        db, monkeypatch, tmp_path, provider, other, mode):
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    monkeypatch.setattr(cloud_policy, "pricing_valid", lambda **kw: True)
+    key = provider_registry.PROVIDER_MODULES[provider].KEY_ENV
+    other_key = provider_registry.PROVIDER_MODULES[other].KEY_ENV
+    switch = mcs_util.provider_switches()[key]
+    env = tmp_path / ".env"
+    env.write_text(f"{key}=synthetic-key\n{switch}=off\n{other_key}=synthetic-other\n")
+    env.chmod(0o600)
+    cfg = {"cloud_llm": {"mode": mode, "provider": provider, "project_ids": [1]}}
+    before = db.db.total_changes
+    assert backlog_health.cloud_route_state(db.db, cfg) == "off"
+    assert backlog_health.cloud_stop_reason(db.db, cfg) is None
+    assert health_report.backlog_stalls(db.db, cfg, time.time()) == []
+    auto = {"cloud_llm": {**cfg["cloud_llm"], "provider": "auto", "provider_order": [provider, other]}}
+    assert backlog_health.cloud_route_state(db.db, auto) is None
+    assert health_report.backlog_stalls(db.db, auto, time.time()) == []
+    env.write_text(f"{key}=synthetic-key\n{switch}=off\n{switch}=on\n")
+    assert backlog_health.cloud_route_state(db.db, cfg) == "config_invalid"
+    assert health_report.backlog_stalls(db.db, cfg, time.time()) == ["cloud_llm_provider_switch_invalid"]
+    assert db.db.total_changes == before
+
+
+@pytest.mark.parametrize("kind", ["no_api_key", "payment_required", "budget_exceeded", "auth_error"])
+def test_jev_switch_suppresses_only_the_unavailable_key_alarm(db, monkeypatch, tmp_path, kind):
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    env = tmp_path / ".env"
+    env.write_text("TYPESAFE_API_KEY=synthetic-key\nMCS_JEV_ENABLED=off\n")
+    env.chmod(0o600)
+    cfg = {"semantic": {"mode": "assist", "judge": "jev", "project_ids": [1], "daily_request_budget": 10}}
+    db.artifact_add("semantic_assess", "{}", meta={"technical_status": "error", "error_kind": kind})
+    assert backlog_health.jev_block_reason(db.db) == kind
+    expected = [] if kind == "no_api_key" else ["semantic_jev_" + kind]
+    assert health_report.backlog_stalls(db.db, cfg, time.time()) == expected
 
 
 @pytest.mark.parametrize("block", [None, {}, {"project_ids": None}, {"mode": "off"},
@@ -195,7 +234,6 @@ def test_restore_pause_refuses_an_unusable_restore_time(db, restored_at):
 ])
 def test_one_stopped_provider_is_degraded_not_stalled_while_another_can_send(
         db, monkeypatch, tmp_path, stopped, keys, state):
-    import mcs_util
     monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
     monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: "synthetic" if name in keys else None)
     monkeypatch.setattr(cloud_policy, "pricing_valid", lambda now=None, **kw: True)

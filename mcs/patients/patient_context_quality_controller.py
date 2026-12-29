@@ -1073,7 +1073,7 @@ class _QualityStep:
         import semantic_policy
         import semantic_runtime
         from mcs_queries import paused
-        from mcs_util import stopped_provider_matches
+        from mcs_util import saved_provider_key_matches, stopped_provider_matches
         from semantic_store import jev_usage_today
 
         # Only the receipt of a previously reserved call can outlive a send
@@ -1142,9 +1142,13 @@ class _QualityStep:
         if cloud_policy.stopped(reader) and not self.judge_local:
             return self.refused("cloud_stopped")
         name, key = cloud_policy.selected_credential(extract_llm.HOME, live)
-        if ((key != self.cloud_key or key and name != self.cloud_key_name)
-                and not (settling and stopped_provider_matches(self.cloud_key_name, extract_llm.HOME, self.cloud_key))):
-            return self.refused("cloud_key_changed")
+        if key != self.cloud_key or key and name != self.cloud_key_name:
+            # A higher-priority provider may have been re-enabled while Jev
+            # was answering. Only the original provider can vouch for that
+            # reserved result. A new send still needs the live selection.
+            if not (settling and self.cloud_key and saved_provider_key_matches(
+                    self.cloud_key_name, extract_llm.HOME, self.cloud_key)):
+                return self.refused("cloud_key_changed")
         if patient_context_refresh_state._quality_assessment(live_semantic) != self.assessment:
             return self.refused("assessment_changed")
         return True

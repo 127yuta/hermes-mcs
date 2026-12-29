@@ -1127,17 +1127,26 @@ def _dedup_stamp(record: dict):
 
 
 def _cloud_selection(cfg, root):
-    """Return only the currently selected provider and key-presence flag."""
+    """Describe current registration separately from whether the selected provider may send."""
     if not isinstance(cfg, dict) or not cfg:
         return None
     import cloud_policy
+    import mcs_util
     import provider_registry
     try:
         settings, errors = cloud_policy.resolve_settings(cfg, root)
         provider = settings.get("provider")
         if errors or settings.get("mode") not in ("on", "shadow") or provider not in provider_registry.CLOUD_PROVIDERS:
             return None
-        return {"provider": provider, "key_present": bool(cloud_policy.provider_key(provider, root))}
+        key = provider_registry.PROVIDER_MODULES[provider].KEY_ENV
+        problem = mcs_util.private_env_problem(key, root, stored=True)
+        enabled = mcs_util.provider_enabled(key, root)
+        selection = {"provider": provider, "key_present": problem is None}
+        if enabled is not True:
+            selection["provider_enabled"] = enabled
+        if problem not in (None, "env_file_missing", "key_missing"):
+            selection["key_problem"] = problem
+        return selection
     except (OSError, ValueError, TypeError, KeyError):
         return None
 
