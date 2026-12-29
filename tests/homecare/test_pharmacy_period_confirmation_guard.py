@@ -2,6 +2,7 @@
 from copy import deepcopy
 from itertools import product
 
+import pharmacy_instructions as instructions
 from pharmacy_period_confirmation_guard import can_resend, decide, review
 from rx_testkit import line
 
@@ -172,19 +173,23 @@ def copied_form():
 
 def test_copied_schedule_matches_normalized_lines_but_resends_only_original():
     retry = dict(STAFF, operation="resend", state="outcome_unknown")
-    modes = ({}, dict(regular_copy=dict(positions=[1])))
-    for copy, orders in product(modes, (None, [], [instruction()], [dict(instruction(), timings=["evening", "morning"])])):
+    origin = dict(kind="prescription", id=8, version=1)
+    quantity = dict(amount="1.00", unit="錠", basis="product", meaning="single")
+    cases = (None, [], [instruction()], [dict(instruction(), timings=["morning", "evening"])],
+             [dict(instruction(), value=dict(pattern="daily", quantity=quantity))],
+             [dict(instruction(), value=dict(pattern="weekdays", weekdays=["wed", "mon"]))])
+    for copy, orders in product(({}, dict(regular_copy=dict(positions=[1]))), cases):
         body, origins, previous = copied_form()
         body["values"].update(copy)
         if orders is None:
             del body["values"]["instructions"]
         else:
-            previous["instructions"] = orders
-            body["values"]["instructions"] = [dict(i, origin=dict(kind="prescription", id=8, version=1)) for i in orders]
+            previous["instructions"] = instructions.clean(None, orders, 7, previous["lines"], [], [])
+            body["values"]["instructions"] = [dict(i, origin=origin) for i in previous["instructions"]]
         full = review(body, origins, STAFF, source=previous)
         raw = deepcopy(body)
-        if orders and "timings" in orders[0]:
-            raw["values"]["instructions"][0]["timings"].reverse()
+        if orders and orders != [instruction()]:
+            raw["values"]["instructions"] = [dict(i, origin=origin) for i in orders]
         else:
             row = raw["values"]["lines"][0]
             row["dosage"] = dict(amount="1.00", unit="錠", potency="1")

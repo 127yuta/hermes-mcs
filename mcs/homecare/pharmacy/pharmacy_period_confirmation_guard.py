@@ -5,10 +5,9 @@ import re
 from homecare_auth import LEVELS
 from homecare_records import InvalidFields, calendar_date
 from mcs_util import payload_hash, positive
-from pharmacy_instruction_fields import FieldValueError
 import pharmacy_instructions as instructions
 import pharmacy_medication_changes as medication
-from pharmacy_prescriptions import FIELDS, LINE_FIELDS, _check_targets, _clean_line
+from pharmacy_prescriptions import FIELDS, LINE_FIELDS, _clean_line
 import pharmacy_rp as rp
 
 
@@ -57,26 +56,22 @@ class Decision:
         return self.verb == "register_and_confirm"
 
 
-def _course(values, periods):
-    """複製と指示の照合用に、時点コードを残してプレビューと同じ規則で整える。"""
+def _course(values, periods, read):
+    """プレビューと同じ処理で明細と指示を整える。再送用の原文は変更しない。"""
     lines, items, bad = values["lines"], values.get("instructions", []), []
     if items or "regular_copy" in values:
         lines = [line | _clean_line(line, bad, f"lines.{i}") for i, line in enumerate(lines, 1)]
     refs = [{k: line.get(k) for k in ("rp_no", "mix_no", "pack_exclusion")} for line in lines]
     groups, mixes = rp.clean_prep(values.get("prep_groups", []), values.get("mixes", []), refs, bad)
-    if bad or not isinstance(items, list) or any(not isinstance(i, dict) or "targets" not in i for i in items):
+    if bad or not isinstance(items, list):
         return values, None
     try:
-        items = [item | instructions._period(item) for item in items]
-        for item in items:
-            _check_targets(item, lines, groups, mixes)
-    except FieldValueError:
+        items = [instructions._one(item, lines, groups, mixes, None, values.get("copied_from"), read)[0] for item in items]
+    except ValueError:
         return values, None
     course = dict(values, lines=lines, prep_groups=groups, mixes=mixes, instructions=items)
-    if not items:
-        return course, ()
     keys = [payload_hash([key, p.origin, p.previous_end, p.basis])
-            for key, p in zip(instructions.course_line_keys(lines), periods, strict=True)]
+            for key, p in zip(instructions.course_line_keys(lines), periods, strict=True)] if items else ()
     return course, tuple(payload_hash(instructions._signature(item, lines, groups, mixes, keys)) for item in items)
 
 
@@ -142,7 +137,7 @@ def review(request, origins, context, *, source=None):
     periods = tuple(_period(*row) for row in zip(rp.rp_numbers(lines), lines, origins, strict=True))
     previous = {p.rp_no for p in periods if p.started_on and p.origin in ("auto", "batch_reference")}
     individual = {p.rp_no for p in periods if p.started_on and p.origin in ("manual", "manual_retype_auto")}
-    values, bindings = _course(request["values"], periods)
+    values, bindings = _course(request["values"], periods, request.get("read"))
     writable, pharmacist = _rights(context)
     register = (context.get("operation") == "create" and context.get("state") == "ready"
                 and positive(context.get("generation")) and positive(values.get("patient_id"))
