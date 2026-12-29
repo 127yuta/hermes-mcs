@@ -407,6 +407,67 @@ async function checkInstructionRules() {
     assert.ok(!assess.items[1].days.eligible && !assess.items[1].continueStart.eligible);
     const cleared = h.run("rxInvalidateAutoStart")(grid, {previousMatch: matched});
     assert.ok(cleared.length === 1 && cleared[0] === rps[1] && rps[1].inputs.started_on.value === "" && rps[0].inputs.started_on.value === "2026-12-25");
+    // Review regressions: undated packing instruction conflicts and undo isolation across prescription-wide packing.
+    const form2 = h.run("rxForm")(1, record([line(1, {rp_no: 1}), line(2, {rp_no: 2}), line(3, {rp_no: 3, one_pack: true}),
+      line(4, {rp_no: 4, pack_exclusion: "moisture"})]), () => {});
+    await settle();
+    const g2 = form2.grid, rps2 = g2.rps();
+    // Undated conflicting packing instructions (one_pack+separate, one_pack+one_pack) are excluded; disjoint timings and single undated one_pack stay eligible.
+    g2.loadInstructions([
+      pk([{scope: "rp", number: 1}], {timings: ["morning"], value: {method: "one_pack"}}),
+      pk([{scope: "rp", number: 1}], {timings: ["morning"], value: {method: "separate"}}),
+      pk([{scope: "rp", number: 2}], {timings: ["morning"], value: {method: "one_pack"}}),
+      pk([{scope: "rp", number: 2}], {timings: ["evening"], value: {method: "separate"}}),
+      pk([{scope: "rp", number: 3}], {timings: ["morning"], value: {method: "excluded"}}),
+      pk([{scope: "rp", number: 4}], {value: {method: "one_pack"}}),
+    ]);
+    assert.deepEqual(reasons(g2), ["範囲衝突", "", "範囲衝突", "範囲衝突"]);
+    g2.loadInstructions([
+      pk([{scope: "rp", number: 1}], {value: {method: "one_pack"}}),
+      pk([{scope: "rp", number: 1}], {value: {method: "one_pack"}}),
+      pk([{scope: "rp", number: 2}], {value: {method: "one_pack"}}),
+    ]);
+    assert.deepEqual(reasons(g2).slice(0, 2), ["範囲衝突", ""]);
+    // Prescription-wide undated one_pack: editing RP2 dose after bulk days still lets RP1 undo to 7 while preserving RP2.
+    const prev3 = record([line(1, {rp_no: 1}), line(2, {rp_no: 2})]);
+    prev3.instructions = [pk([{scope: "prescription"}], {value: {method: "one_pack"}})];
+    h.answers["hc/pharmacy/prescriptions"] = {items: [prev3], previous: [prev3], more: false};
+    const form3 = h.run("rxForm")(1, null, () => {});
+    await settle();
+    await form3.querySelector(".rx-do").onclick();
+    const g3 = form3.grid, [u1, u2] = g3.rps(), [row1, row2] = g3.rows();
+    assert.deepEqual(reasons(g3), ["", ""]);
+    setDays(h, form3, "14");
+    assert.ok(u1.inputs.days.value === "14" && u2.inputs.days.value === "14");
+    h.type(form3, "2", row2.inputs.amount);
+    button(form3, "日数を戻す").click();
+    assert.equal(u1.inputs.days.value, "7");
+    assert.equal(u2.inputs.days.value, "14");
+    assert.equal(row2.inputs.amount.value, "2");
+    assert.match(content(g3.history.bar), /剤2は個別の変更を残しました/);
+    // Editing the instruction itself after bulk days blocks undo on RP1 too; editing dose before apply still triggers stale check.
+    h.type(form3, "7", u2.inputs.days);
+    h.type(form3, "1", row2.inputs.amount);
+    g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
+    setDays(h, form3, "14");
+    g3.loadInstructions([pk([{scope: "prescription"}], {timings: ["morning"], value: {method: "one_pack"}})]);
+    button(form3, "日数を戻す").click();
+    assert.ok(u1.inputs.days.value === "14" && u2.inputs.days.value === "14");
+    h.type(form3, "7", u1.inputs.days); h.type(form3, "7", u2.inputs.days);
+    g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
+    button(form3, "日数だけ違う").click();
+    h.type(form3, "2", row2.inputs.amount);
+    h.type(form3, "14", g3.bulkDays);
+    button(form3, "日数を反映").click();
+    assert.ok(u1.inputs.days.value === "7" && /対象の薬や指示が変わりました/.test(content(form3)));
+    button(form3, "一括入力をやめる").click();
+    // Re-confirming (re-saving) the same instruction after bulk days also updates _binding and blocks undo on RP1.
+    h.type(form3, "1", row2.inputs.amount);
+    g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
+    setDays(h, form3, "14");
+    g3.loadInstructions([pk([{scope: "prescription"}], {value: {method: "one_pack"}})]);
+    button(form3, "日数を戻す").click();
+    assert.ok(u1.inputs.days.value === "14" && u2.inputs.days.value === "14");
     assert.equal(h.created().length + h.updated().length, 0);
   } finally {
     if (dialog?.open) dialog.close();

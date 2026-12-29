@@ -119,19 +119,26 @@ function rxBatchInstructionFacts(grid) {
       }
     }
     const packs = [
-      ...(row.line.pack_exclusion ? [{method: "excluded", rule: {}, groupNo: null, source: "包外", fix: () => row.source?.op || null, fixLabel: "調剤欄を確認"}] : []),
+      ...(row.line.pack_exclusion ? [{kind: "exclusion", method: "excluded", rule: {}, groupNo: null, source: "包外", fix: () => row.source?.op || null, fixLabel: "調剤欄を確認"}] : []),
+      ...(row.standalonePack ? [{kind: "standalone", method: "one_pack", rule: {}, groupNo: null, source: "一包化", fix: () => row.source?.op || null, fixLabel: "調剤欄を確認"}] : []),
       ...row.groups.filter(g => g.kind === "one_pack" || g.kind === "separate").map(g => ({
-        method: g.kind, rule: g, groupNo: g.group_no, source: rxGroupName(g), fix: grpFix(g.group_no), fixLabel: "調剤欄を確認"})),
+        kind: "group", method: g.kind, rule: g, groupNo: g.group_no, source: rxGroupName(g), fix: grpFix(g.group_no), fixLabel: "調剤欄を確認"})),
       ...active.filter(({item}) => item.kind === "packing" && item.status === "confirmed").map(({item, number}) => ({
-        method: item.value?.method, rule: item, groupNo: null, source: "追加指示" + number, fix: ixFix(number), fixLabel: "追加指示を確認"})),
+        kind: "instruction", method: item.value?.method, rule: item, groupNo: null, source: "追加指示" + number, fix: ixFix(number), fixLabel: "追加指示を確認"})),
     ];
     for (let i = 0; i < packs.length; i++) {
       for (let j = i + 1; j < packs.length; j++) {
         const a = packs[i], b = packs[j];
-        if ((a.rule.starts_on || a.rule.ends_on || b.rule.starts_on || b.rule.ends_on) &&
-            (a.method !== b.method || (a.groupNo && b.groupNo)) &&
+        const bothIx = a.kind === "instruction" && b.kind === "instruction";
+        const exclConflict = (a.kind === "exclusion" && b.kind === "instruction" && b.method === "one_pack") ||
+          ((a.kind === "standalone" || (a.kind === "group" && a.method === "one_pack")) &&
+            b.kind === "instruction" && b.method === "excluded");
+        const datedConflict = (a.rule.starts_on || a.rule.ends_on || b.rule.starts_on || b.rule.ends_on) &&
+          (a.method !== b.method || (a.groupNo && b.groupNo));
+        if ((bothIx || exclConflict || datedConflict) &&
             rxPeriodsOverlap(a.rule, b.rule) && overlap(a.rule.timings, b.rule.timings)) {
-          conflict(a.source, a.fix, a.fixLabel);
+          const target = exclConflict && a.kind === "standalone" ? b : a;
+          conflict(target.source, target.fix, target.fixLabel);
         }
       }
     }
@@ -141,7 +148,7 @@ function rxBatchInstructionFacts(grid) {
 
 // Only the current unsaved prescription owns this operation. A calculated end arriving
 // after the click is not an individual edit. An explicitly entered end is.
-function rxBatchState(grid, rp, cachedFacts = null) {
+function rxBatchState(grid, rp, cachedFacts = null, {forUndo = false} = {}) {
   const {endDerived, endCleared, startFromBand} = rp.carry();
   const shared = rp.values();
   if (endDerived) shared.ended_on = null;
@@ -160,9 +167,22 @@ function rxBatchState(grid, rp, cachedFacts = null) {
       const resolved = [...entry.positions].some(pos => model.rows[pos - 1]?.rp === rp.number);
       const candidates = resolved ? [rp] : candidateRps(raw);
       if (!resolved && candidates.length && !candidates.includes(rp)) return;
-      items.push([index, entry.item.kind, entry.item.status, entry.stale, entry.item.timings || [],
-        entry.item.starts_on || "", entry.item.ends_on || "", Boolean(entry.item._needsReconfirm),
-        raw?._scope || "", entry.item.targets || [], raw?._keys || [], [...entry.positions], raw?.value ?? null]);
+      if (forUndo) {
+        const scopeTargets = raw?._scope === "line" ? raw._keys || [] :
+          raw?._scope === "rp" ? (raw._rps || []).map(target => grid.table.contains(target) ? target.number : -1) :
+          raw?._scope === "group" || raw?._scope === "mix" ? (raw._preps || []).map(p => p?.group_no ?? p?.mix_no ?? null) : [];
+        const rpKeys = [...entry.positions].map(pos => model.rows[pos - 1])
+          .filter(row => row?.rp === rp.number).map(row => row.source?.dataset?.key || "");
+        const bound = (raw?._binding?.drugs || []).flatMap((drug, i) =>
+          rowKeys.has(drug.key) ? [[drug, raw._binding.courses?.[i] || null]] : []);
+        items.push([index, entry.item.kind, entry.item.status, entry.item.timings || [],
+          entry.item.starts_on || "", entry.item.ends_on || "", Boolean(entry.item._needsReconfirm),
+          raw?._scope || "", Boolean(raw?._missingTarget), scopeTargets, rpKeys, bound, raw?.value ?? null]);
+      } else {
+        items.push([index, entry.item.kind, entry.item.status, entry.stale, entry.item.timings || [],
+          entry.item.starts_on || "", entry.item.ends_on || "", Boolean(entry.item._needsReconfirm),
+          raw?._scope || "", entry.item.targets || [], raw?._keys || [], [...entry.positions], raw?.value ?? null]);
+      }
     });
     const groups = (grid.prep?.groups || []).filter(g => (g.keys || []).some(key => rowKeys.has(key)))
       .map(g => [g.group_no, g.kind, g.timings || [], g.starts_on || "", g.ends_on || "", g.keys || []]);
@@ -316,10 +336,14 @@ function rxBatchPeriod(rp) {
 // only, leaving any new date, period or instruction and its calculation intact.
 function rxRememberDates(grid, targets, summary, action, restoreBand) {
   const snapFacts = grid.displayRx ? rxBatchInstructionFacts(grid) : null;
-  const records = targets.map(({rp, original, input}) => ({rp, original, input, after: rxBatchState(grid, rp, snapFacts)}));
+  const records = targets.map(({rp, original, input}) => ({
+    rp, original, input, after: rxBatchState(grid, rp, snapFacts, {forUndo: true}),
+  }));
   grid.history.remember(summary, action, () => {
     const facts = grid.displayRx ? rxBatchInstructionFacts(grid) : null;
-    const states = new Map(records.map(({rp}) => [rp, grid.table.contains(rp) ? rxBatchState(grid, rp, facts) : null]));
+    const states = new Map(records.map(({rp}) => [
+      rp, grid.table.contains(rp) ? rxBatchState(grid, rp, facts, {forUndo: true}) : null,
+    ]));
     const kept = [], restored = [];
     for (const {rp, original, input, after} of records) {
       if (states.get(rp) !== after) {
