@@ -7,6 +7,8 @@ import pharmacy_instructions as instructions
 import pharmacy_rp as rp
 
 _GUARDS = ("original_specified", "pharmacist_confirmation", "crush_restricted", "stopped")
+_PRODUCT = ("code_system", "drug_code", "drug_name")
+_LINE_FIELDS = {*_PRODUCT, "pack_exclusion", *rp.RP_SHARED} - {"kind_source", "days", "times", "started_on", "ended_on"}
 _BAD_SHAPE = (KeyError, TypeError, AttributeError, IndexError)
 _INVALID = (*_BAD_SHAPE, ValueError)
 
@@ -30,14 +32,13 @@ def _packaging(rx):
     _check(type(rx["defaults_revision"]) is int and rx["defaults_revision"] >= 0)
     lines, bad = rx["lines"], []
     _check(isinstance(lines, list) and lines)
-    refs = []
     for line in lines:
-        _check(all(isinstance(line[k], str) and line[k].strip() for k in ("code_system", "drug_code", "drug_name")))
+        _check(all(isinstance(line[k], str) and line[k].strip() for k in _PRODUCT))
         slots = rp.clean_timings(line["timings"], bad)
         _check(slots and len(slots) == len(line["timings"]) and positive(line["rp_no"]) and line["rp_no"] <= rp.MAX_RP)
         _check(line["pack_exclusion"] in ("", *rp.PACK_EXCLUSIONS))
         _check(line.get("one_pack") is None or type(line["one_pack"]) is bool)
-        refs.append({key: line.get(key) for key in ("rp_no", "mix_no", "pack_exclusion")})
+    refs = [{key: line.get(key) for key in ("rp_no", "mix_no", "pack_exclusion")} for line in lines]
     groups, _ = rp.clean_prep(rx["prep_groups"], rx["mixes"], refs, bad)
     _check(not bad)
     occupied = set()
@@ -95,6 +96,20 @@ def _reference(rx):
                                     lines, rx["prep_groups"], rx["mixes"], rx["instructions"]])}
 
 
+def _schedules(rx, ids):
+    """版ごとに追加指示の対象を解決し、写し元の行番号で服用条件を比較する。"""
+    for order in rx["instructions"]:
+        if order["kind"] != "schedule":
+            continue
+        refs, slots = order["targets"], set(order.get("timings", ()))
+        positions = instructions.positions(refs, rx["lines"], rx["prep_groups"])
+        rows = sorted(ids[p - 1] for p in positions if not slots or not slots.isdisjoint(rx["lines"][p - 1]["timings"]))
+        if rows:
+            _check(order["status"] in ("confirmed", "none", "not_applicable"))
+            body = {k: v for k, v in order.items() if k not in ("origin", "targets")}
+            yield canonical([refs[0]["scope"], rows, body])
+
+
 def _mapping(source, dest):
     """前回Doの指定元と全行の一対一対応を照合する。番号だけでは対応を決めない。"""
     origin, ids = dest["copy_origin"], dest["copy_row_ids"]
@@ -104,15 +119,13 @@ def _mapping(source, dest):
     _check(source["issued_on"] <= dest["issued_on"])
     _check(all(source[k] == dest[k] for k in ("patient_id", "source_key", "defaults_revision")))
     lines = source["lines"]
-    _check(isinstance(ids, list) and all(positive(i) for i in ids) and sorted(ids) == list(range(1, len(lines) + 1)))
-    seen, names = set(), set()
+    positions = range(1, len(lines) + 1)
+    _check(isinstance(ids, list) and all(positive(i) for i in ids) and sorted(ids) == list(positions))
+    _check(len({(line["code_system"], line["drug_code"]) for line in lines}) == len(lines))
+    _check(len({line["drug_name"] for line in lines}) == len(lines))
     for old, line in zip(ids, dest["lines"], strict=True):
-        before = lines[old - 1]
-        product = line["code_system"], line["drug_code"]
-        _check(product not in seen and line["drug_name"] not in names)
-        seen.add(product)
-        names.add(line["drug_name"])
-        _check(all(line[k] == before[k] for k in ("code_system", "drug_code", "drug_name", "timings", "pack_exclusion")))
+        _check(all(line.get(k) == lines[old - 1].get(k) for k in _LINE_FIELDS))
+    _check(sorted(_schedules(source, positions)) == sorted(_schedules(dest, ids)))
     return {old: new for new, old in enumerate(ids, 1)}
 
 
@@ -130,14 +143,13 @@ def mark(rx, group_nos, *, normal=None, recovery=False):
         selected, _ = _targets(rx, _packaging(rx), group_nos)
     except _BAD_SHAPE:
         raise ValueError("invalid_packaging") from None
-    reference = None
-    if normal is not None and classify(normal) == "normal":
-        try:
-            _packaging(normal)
-            _mapping(normal, rx)
-            reference = {**_reference(normal), "positions": list(rx["copy_row_ids"])}
-        except _INVALID:
-            pass  # 追えない由来を残さず、今回の別包を通常扱いにもしない。
+    try:
+        _check(classify(normal) == "normal")
+        _packaging(normal)
+        _mapping(normal, rx)
+        reference = {**_reference(normal), "positions": rx["copy_row_ids"]}
+    except _INVALID:
+        reference = None  # 追えない由来を残さず、今回の別包を通常扱いにもしない。
     return _marker(rx, selected, reference)
 
 
@@ -177,14 +189,9 @@ def _restore(groups, cells, mapping):
         if group["kind"] == "crush":
             continue
         members = sorted(mapping[p] for p in group["positions"])
-        timings = []
-        for slot in group["timings"]:
-            scope = {(p, slot) for p in members}
-            if scope & cells:
-                _check(scope <= cells)
-                timings.append(slot)
-                covered.update(scope)
+        timings = [t for t in group["timings"] if all((p, t) in cells for p in members)]
         if timings:
+            covered.update((p, t) for p in members for t in timings)
             restored.append({**group, "positions": members, "timings": timings})
     _check(covered == cells)
     return restored
@@ -206,8 +213,7 @@ def carry_over(previous, current, *, normal=None, recovery=False, supported=Fals
         before = _packaging(normal)
         _check(canonical(saved["normal"]) == canonical({**_reference(normal), "positions": previous["copy_row_ids"]}))
         old, new = _mapping(normal, previous), _mapping(previous, current)
-        original = {dest: src for src, dest in old.items()}
-        _protect(normal, before, {(original[p], t) for p, t in cells})
+        _protect(normal, before, {(previous["copy_row_ids"][p - 1], t) for p, t in cells})
         restored = _restore(before, cells, old)
         retained = [g for g in groups if g["group_no"] not in numbers]
         index = numbers[0] - 1

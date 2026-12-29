@@ -4,18 +4,18 @@ import unittest
 
 import pharmacy_instructions as instructions
 import pharmacy_onetime_packaging as pack
+from rx_testkit import line
 
 
 def group(number, kind, timings, *positions):
-    return {"group_no": number, "kind": kind, "timings": timings, "positions": list(positions),
-            "label": "", "note": ""}
+    return dict(group_no=number, kind=kind, timings=timings, positions=list(positions), label="", note="")
 
 
 def course(number, groups):
     day = f"2026-0{number}-01"
-    lines = [{"drug_name": f"合成薬{name}錠1mg", "code_system": "mhlw_medicine", "drug_code": f"99999999{pos}",
-              "rp_no": 1, "timings": ["evening", "morning"], "started_on": day, "days": 28, "pack_exclusion": "",
-              "one_pack": any(g["kind"] == "one_pack" and pos in g["positions"] for g in groups)}
+    lines = [line(f"合成薬{name}錠1mg", drug_code=f"99999999{pos}", usage="１日２回朝夕食後　服用", code="1012040400000000",
+                  timings=["evening", "morning"], started_on=day, days=28, pack_exclusion="",
+                  one_pack=any(g["kind"] == "one_pack" and pos in g["positions"] for g in groups))
              for pos, name in enumerate("AB", 1)]
     rx = {"patient_id": 4, "source_key": 7, "prescription_id": number, "version": 1, "issued_on": day,
           "voided_at": None, "content_changed": False, "defaults_revision": 2, "period_applicable": False,
@@ -38,8 +38,7 @@ class OnetimePackaging(unittest.TestCase):
         self.marked = {**self.second, "onetime": self.mark}
 
     def plan(self, **changes):
-        args = dict(previous=self.marked, current=self.third, normal=self.first, supported=True)
-        args.update(changes)
+        args = {"previous": self.marked, "current": self.third, "normal": self.first, "supported": True, **changes}
         before = deepcopy(args)
         result = pack.carry_over(**args)
         self.assertEqual(args, before)
@@ -48,12 +47,19 @@ class OnetimePackaging(unittest.TestCase):
     def unset(self, **changes):
         self.assertEqual(self.plan(**changes), {"action": "unset"})
 
+    def reject(self, changes, numbers, reason="protected"):
+        rx = {**self.second, **changes}
+        before = deepcopy(rx)
+        with self.assertRaisesRegex(ValueError, reason):
+            pack.mark(rx, numbers)
+        self.assertEqual(before, rx)
+        self.unset(current={**self.third, **changes})
+
     def test_only_evening_returns_to_normal(self):
         self.assertEqual(pack.classify(self.marked), "onetime")
         self.assertEqual(self.mark["normal"]["positions"], [1, 2])
         self.assertEqual(self.mark["normal"]["prescription_id"], 1)
-        self.assertEqual(self.mark["targets"][0], {"group_no": 2, "kind": "separate",
-                                                   "positions": [1], "timings": ["evening"]})
+        self.assertEqual(self.mark["targets"][0], dict(group_no=2, kind="separate", positions=[1], timings=["evening"]))
         plan = self.plan()
         morning = self.second["prep_groups"][0]
         self.assertEqual(plan, {"action": "restore", "one_pack": [True, True],
@@ -85,27 +91,19 @@ class OnetimePackaging(unittest.TestCase):
 
     def test_protected_and_period_instructions(self):
         for key in ("original_specified", "pharmacist_confirmation", "crush_restricted", "stopped", "period_applicable"):
-            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "use_period|protected"):
-                pack.mark({**self.second, key: True}, [2, 3])
-            self.unset(current={**self.third, key: True})
+            with self.subTest(key=key):
+                self.reject({key: True}, [2, 3], "use_period" if key == "period_applicable" else "protected")
         order = {"kind": "packing", "status": "confirmed", "targets": [{"scope": "line", "number": 1}],
                  "timings": ["evening"], "starts_on": "2026-02-02", "ends_on": "2026-02-04",
                  "value": {"method": "separate", "reason": "physician"}}
         for item in (order, {**order, "kind": "processing", "value": {"method": "crush"}}):
-            rx = {**self.second, "instructions": [item]}
-            before = deepcopy(rx)
-            with self.assertRaisesRegex(ValueError, "use_period"):
-                pack.mark(rx, [2])
-            self.assertEqual(before, rx)
-            self.unset(current={**self.third, "instructions": [item]})
+            self.reject({"instructions": [item]}, [2], "use_period")
 
     def test_original_and_pharmacist_decisions_are_not_temporary(self):
         for kind, value in (("packing", {"method": "separate", "reason": "physician"}),
                             ("processing", {"method": "crush", "confirmation": {"status": "contraindicated"}})):
             order = {"kind": kind, "value": value, "status": "confirmed", "targets": [{"scope": "rp", "number": 1}]}
-            with self.assertRaisesRegex(ValueError, "protected"):
-                pack.mark({**self.second, "instructions": [order]}, [2])
-            self.unset(current={**self.third, "instructions": [order]})
+            self.reject({"instructions": [order]}, [2])
         rx = course(2, [group(1, "separate", ["evening"], 1)])
         rx["lines"][0]["pack_exclusion"] = "light"
         with self.assertRaises(ValueError):
@@ -132,9 +130,7 @@ class OnetimePackaging(unittest.TestCase):
                  "value": {"method": "compound", "mix_scope": "explicit_split"}}
         rx = self.second
         orders = instructions.clean(None, [order], rx["patient_id"], rx["lines"], rx["prep_groups"], [])
-        with self.assertRaisesRegex(ValueError, "protected"):
-            pack.mark({**rx, "instructions": orders}, [2, 3])
-        self.unset(current={**self.third, "instructions": orders})
+        self.reject({"instructions": orders}, [2, 3])
         pack.mark({**rx, "instructions": orders}, [1])
 
     def test_retained_morning_order_must_match_the_plan(self):
@@ -190,13 +186,25 @@ class OnetimePackaging(unittest.TestCase):
 
     def test_changed_drugs_or_timings_do_not_restore(self):
         a, b = self.third["lines"]
-        for lines in ([b], [a, {**b, "drug_name": "合成薬B錠2mg"}], [a, b, {**b, "drug_code": "999999993"}],
+        for lines in ([b], [b, a], [a, {**b, "drug_name": "合成薬B錠2mg"}], [a, b, {**b, "drug_code": "999999993"}],
                       [a, a], [{**a, "timings": ["morning"]}, b], [a, {**b, "timings": None}],
                       [{**a, "pack_exclusion": "moisture"}, b], [a, {**b, "one_pack": True}]):
             self.unset(current={**self.third, "lines": lines})
-        self.unset(current={**self.third, "lines": [b, a]})
         reordered = {**self.third, "lines": [b, a], "copy_row_ids": [2, 1]}
         self.assertEqual(self.plan(current=reordered)["action"], "restore")
+
+    def test_meal_interval_and_schedule_must_match_on_both_copies(self):
+        before = dict(self.third["lines"][1]["direction"], code="1012010100000000")
+        alternate = {"kind": "schedule", "status": "confirmed", "origin": {"kind": "manual"},
+                     "targets": [{"scope": "line", "number": 2}], "value": {"pattern": "every_other_day"}}
+        for fields, orders in (({"rp_no": 2, "usage": "１日２回朝夕食前　服用", "direction": before}, []),
+                               ({"rp_no": 2, "interval_days": 2}, []), ({}, [alternate])):
+            first, third = deepcopy((self.first, self.third))
+            for rx in (first, third):
+                rx["lines"][1].update(fields)
+                rx["instructions"] = instructions.clean(None, orders, rx["patient_id"], rx["lines"], rx["prep_groups"], [])
+            self.assertIsNone(pack.mark(self.second, [2, 3], normal=first)["normal"])
+            self.unset(current=third)
 
     def test_no_search_past_a_missing_or_second_temporary_change(self):
         no_source = pack.mark(self.second, [2, 3])
