@@ -24,8 +24,7 @@ def _entry(pos=1, rp_no=1, *, prev_start="2026-12-18", prev_end="2026-12-31", pr
 
 def test_per_rp_next_day_gap_and_days_change_keep_start():
     cur_h = {"issued_on": "2026-12-28", "prescription_kind": "regular"}
-    entries = [_entry(1, 1, prev_start="2026-12-18", prev_end="2026-12-31"),
-               _entry(2, 2, prev_start="2026-12-25", prev_end="2027-01-07")]
+    entries = [_entry(1, 1), _entry(2, 2, prev_start="2026-12-25", prev_end="2027-01-07")]
     res = cont.plan_continuation(cur_h, entries)
     assert [(r["auto_started_on"], r["auto_ended_on"]) for r in res["lines"]] == [
         ("2027-01-01", "2027-01-14"), ("2027-01-08", "2027-01-21")]
@@ -35,8 +34,7 @@ def test_per_rp_next_day_gap_and_days_change_keep_start():
     assert a["issued_gap"] == {"direction": "gap", "days": 2, "label": "2日空く"}
     assert b["decision"] == cont.AUTO_INITIAL and (b["auto_started_on"], b["auto_ended_on"]) == ("2027-01-08", "2027-01-21")
     res_28 = cont.plan_continuation(cur_h, [
-        _entry(1, 1, prev_start="2026-12-18", prev_end="2026-12-31", cur_days=28),
-        _entry(2, 2, prev_start="2026-12-25", prev_end="2027-01-07", cur_days=28)])
+        _entry(1, 1, cur_days=28), _entry(2, 2, prev_start="2026-12-25", prev_end="2027-01-07", cur_days=28)])
     assert [(r["auto_started_on"], r["auto_ended_on"]) for r in res_28["lines"]] == [
         ("2027-01-01", "2027-01-28"), ("2027-01-08", "2027-02-04")]
     prov = cont.plan_continuation({"issued_on": "", "prescription_kind": "regular"}, [entries[0]])
@@ -55,45 +53,44 @@ def test_per_rp_next_day_gap_and_days_change_keep_start():
 
 
 def test_calendar_boundaries_and_zero_auto_dates_from_reference_info():
-    for p_s, p_e, p_d, issued, c_d, exp_s, exp_e in (
-        ("2028-02-15", "2028-02-28", 14, "2028-02-25", 1, "2028-02-29", "2028-02-29"),
-        ("2027-02-15", "2027-02-28", 14, "2027-02-25", 1, "2027-03-01", "2027-03-01"),
-        ("2026-12-18", "2026-12-31", 14, "2026-12-28", 999, "2027-01-01", "2029-09-25"),
+    for p_s, p_e, issued, c_d, exp_s, exp_e in (
+        ("2028-02-15", "2028-02-28", "2028-02-25", 1, "2028-02-29", "2028-02-29"),
+        ("2027-02-15", "2027-02-28", "2027-02-25", 1, "2027-03-01", "2027-03-01"),
+        ("2026-12-18", "2026-12-31", "2026-12-28", 999, "2027-01-01", "2029-09-25"),
     ):
         row = cont.evaluate_line({"issued_on": issued, "prescription_kind": "regular"},
-                                 _entry(1, 1, prev_start=p_s, prev_end=p_e, prev_days=p_d, cur_days=c_d))
+                                 _entry(1, 1, prev_start=p_s, prev_end=p_e, cur_days=c_d))
         assert row["decision"] == cont.AUTO_INITIAL and (row["auto_started_on"], row["auto_ended_on"]) == (exp_s, exp_e)
     bad = [
-        (_entry(1, 1, cur_days=0), "invalid_current_days"), (_entry(1, 1, cur_days=1000), "invalid_current_days"),
-        (_entry(1, 1, cur_days=True), "invalid_current_days"),
-        (_entry(1, 1, prev_start=None, prev_end="2026-12-31"), "previous_period_missing"),
-        (_entry(1, 1, prev_start="2026-12-31", prev_end="2026-12-20"), "previous_period_reversed"),
-        (_entry(1, 1, prev_start="9999-12-18", prev_end="9999-12-31"), "date_out_of_range"),
-        (_entry(1, 1, prev_rx_extra={"period_confirmed_by": "   "}), "period_unconfirmed"),
-        (_entry(1, 1, prev_rx_extra={"period_confirmed_by": -1}), "period_unconfirmed"),
-        (_entry(1, 1, prev_rx_extra={"period_confirmed": 0}), "period_unconfirmed"),
-        (_entry(1, 1, prev_rx_extra={"voided_at": 1735600001.0}), "previous_voided"),
-        (_entry(1, 1, prev_rx_extra={"version": None}), "previous_version_mismatch"),
-        (_entry(1, 1, prev_rx_extra={"version": 1, "current_version": True}), "previous_version_mismatch"),
-        (_entry(1, 1, prev_rx_extra={"version": 1, "period_confirmed_version": True}), "period_version_mismatch"),
-        (_entry(1, 1, prev_rx_extra={"period_consistent": 0}), "period_version_mismatch"),
-        (_entry(1, 1, prev_start="2026-12-18", prev_end="2027-01-02"), "explicit_end_mismatch"),
-        (_entry(1, 1, prev_start=None, prev_end=None,
+        (_entry(cur_days=0), "invalid_current_days"), (_entry(cur_days=1000), "invalid_current_days"),
+        (_entry(cur_days=True), "invalid_current_days"),
+        (_entry(prev_start=None), "previous_period_missing"),
+        (_entry(prev_start="2026-12-31", prev_end="2026-12-20"), "previous_period_reversed"),
+        (_entry(prev_start="9999-12-18", prev_end="9999-12-31"), "date_out_of_range"),
+        (_entry(prev_rx_extra={"period_confirmed_by": "   "}), "period_unconfirmed"),
+        (_entry(prev_rx_extra={"period_confirmed_by": -1}), "period_unconfirmed"),
+        (_entry(prev_rx_extra={"period_confirmed": 0}), "period_unconfirmed"),
+        (_entry(prev_rx_extra={"voided_at": 1735600001.0}), "previous_voided"),
+        (_entry(prev_rx_extra={"version": None}), "previous_version_mismatch"),
+        (_entry(prev_rx_extra={"version": 1, "current_version": True}), "previous_version_mismatch"),
+        (_entry(prev_rx_extra={"version": 1, "period_confirmed_version": True}), "period_version_mismatch"),
+        (_entry(prev_rx_extra={"period_consistent": 0}), "period_version_mismatch"),
+        (_entry(prev_end="2027-01-02"), "explicit_end_mismatch"),
+        (_entry(prev_start=None, prev_end=None,
                 prev_extra={"dispensed_on": "2026-12-20", "expected_ended_on": "2026-12-31"}), "substituted_date_forbidden"),
-        (_entry(1, 1, prev_extra={"date_source": "supply_next"}), "substituted_date_forbidden"),
-        (_entry(1, 1, prev_extra={"date_source": "supply_runout"}), "substituted_date_forbidden"),
-        (_entry(1, 1, prev_rx_extra={"fill_review": True}), "split_refill_unknown"),
-        (_entry(1, 1, cur_extra={"split_refill_unknown": True}), "split_refill_unknown"),
-        (_entry(1, 1, cur_extra={"role": "unknown"}), "role_unconfirmed"),
-        (_entry(1, 1, cur_extra={"role": ["new"]}), "role_unconfirmed"),
-        (_entry(1, 1, cur_extra={"unreadable_direction": True}), "unreadable_direction"),
-        (_entry(1, 1, assessment="hold"), "mid_course_change"),
-        (_entry(1, 1, assessment={"reasons": "discharge_old_packet"}), "discharge_old_packet"),
-        (_entry(1, 1, assessment={"reasons": 123}), "mid_course_change"),
-        (_entry(1, 1, match_status="ambiguous"), "match_ambiguous"), (_entry(1, 1, match_status="duplicate"), "match_duplicate"),
-        (_entry(1, 1, match_status="interrupted"), "match_interrupted"), (_entry(1, 1, match_status="resumed"), "match_resumed"),
-        (_entry(1, 1, match_status="unresolved_change"), "match_unresolved_change"),
-        (_entry(1, 1, match_status="conflict"), "match_conflict"), (_entry(1, 1, match_status=["ambiguous"]), "match_unconfirmed"),
+        (_entry(prev_extra={"date_source": "supply_next"}), "substituted_date_forbidden"),
+        (_entry(prev_extra={"date_source": "supply_runout"}), "substituted_date_forbidden"),
+        (_entry(prev_rx_extra={"fill_review": True}), "split_refill_unknown"),
+        (_entry(cur_extra={"split_refill_unknown": True}), "split_refill_unknown"),
+        (_entry(cur_extra={"role": "unknown"}), "role_unconfirmed"), (_entry(cur_extra={"role": ["new"]}), "role_unconfirmed"),
+        (_entry(cur_extra={"unreadable_direction": True}), "unreadable_direction"),
+        (_entry(assessment="hold"), "mid_course_change"),
+        (_entry(assessment={"reasons": "discharge_old_packet"}), "discharge_old_packet"),
+        (_entry(assessment={"reasons": 123}), "mid_course_change"),
+        (_entry(match_status="ambiguous"), "match_ambiguous"), (_entry(match_status="duplicate"), "match_duplicate"),
+        (_entry(match_status="interrupted"), "match_interrupted"), (_entry(match_status="resumed"), "match_resumed"),
+        (_entry(match_status="unresolved_change"), "match_unresolved_change"),
+        (_entry(match_status="conflict"), "match_conflict"), (_entry(match_status=["ambiguous"]), "match_unconfirmed"),
     ]
     cur_h = {"issued_on": "2026-12-28", "prescription_kind": "regular"}
     for item, reason in bad:
@@ -106,22 +103,21 @@ def test_calendar_boundaries_and_zero_auto_dates_from_reference_info():
 
 
 def test_dispense_breakdown_vs_post_inquiry_effective_days_without_double_count():
-    c28 = cont.evaluate_line(
-        {"issued_on": "2026-01-25", "prescription_kind": "regular"},
-        _entry(1, 1, prev_start="2026-01-01", prev_end="2026-01-28", prev_days=28, cur_days=28,
-               prev_extra={"dispensed_days": 21, "on_hand_days": 7, "coverage_confirmed": True}))
+    c28 = cont.evaluate_line({"issued_on": "2026-01-25", "prescription_kind": "regular"},
+                             _entry(prev_start="2026-01-01", prev_end="2026-01-28", prev_days=28, cur_days=28,
+                                    prev_extra={"dispensed_days": 21, "on_hand_days": 7, "coverage_confirmed": True}))
     assert c28["decision"] == cont.AUTO_INITIAL and (c28["auto_started_on"], c28["auto_ended_on"]) == ("2026-01-29", "2026-02-25")
-    c21 = cont.evaluate_line(
-        {"issued_on": "2026-01-20", "prescription_kind": "regular"},
-        _entry(1, 1, prev_start="2026-01-01", prev_end="2026-01-21", prev_days=21, cur_days=21, prev_extra={"original_days": 28}))
+    c21 = cont.evaluate_line({"issued_on": "2026-01-20", "prescription_kind": "regular"},
+                             _entry(prev_start="2026-01-01", prev_end="2026-01-21", prev_days=21, cur_days=21,
+                                    prev_extra={"original_days": 28}))
     assert c21["decision"] == cont.AUTO_INITIAL and (c21["auto_started_on"], c21["auto_ended_on"]) == ("2026-01-22", "2026-02-11")
     for extra in ({"dispensed_days": 21, "on_hand_days": 7}, {"dispensed_days": 21, "on_hand_days": 7, "coverage_confirmed": 0},
                   {"dispensed_days": 21, "on_hand_days": None, "coverage_confirmed": True},
                   {"dispensed_days": 21, "on_hand_days": 5, "coverage_confirmed": True},
                   {"dispensed_days": 21, "on_hand_days": 7, "breakdown_ambiguous": True, "coverage_confirmed": True}):
-        row = cont.evaluate_line(
-            {"issued_on": "2026-01-25", "prescription_kind": "regular"},
-            _entry(1, 1, prev_start="2026-01-01", prev_end="2026-01-28", prev_days=28, cur_days=28, prev_extra=extra))
+        row = cont.evaluate_line({"issued_on": "2026-01-25", "prescription_kind": "regular"},
+                                 _entry(prev_start="2026-01-01", prev_end="2026-01-28", prev_days=28, cur_days=28,
+                                        prev_extra=extra))
         assert row["decision"] == cont.REFERENCE_ONLY and row["auto_started_on"] is None
         assert "ambiguous_dispense_breakdown" in row["reasons"]
 
@@ -129,16 +125,16 @@ def test_dispense_breakdown_vs_post_inquiry_effective_days_without_double_count(
 def test_exclusions_mixed_rp_isolation_order_timezone_and_immutability():
     cur_h = {"issued_on": "2026-12-28", "prescription_kind": "regular"}
     for kind in ("temporary", "", None):
-        r = cont.evaluate_line({"issued_on": "2026-12-28", "prescription_kind": kind}, _entry(1, 1))
+        r = cont.evaluate_line({"issued_on": "2026-12-28", "prescription_kind": kind}, _entry())
         assert r["decision"] == cont.EXCLUDED and r["auto_started_on"] is None
     for item in (
-        _entry(1, 1, cur_extra={"deleted": True}), _entry(1, 1, cur_extra={"role": "bridge"}),
-        _entry(1, 1, cur_extra={"direction": "corrupted", "form": "1"}),
-        _entry(1, 1, cur_extra={"direction": {"form": "1", "supplements": 123}}),
-        _entry(1, 1, cur_extra={"direction": {"form": "1", "supplements": [{"kind": ["1"]}]}}),
-        _entry(1, 1, cur_extra={"line_kind": ["regular"]}), _entry(1, 1, cur_extra={"form": ["1"]}),
-        _entry(1, 1, cur_extra={"schedule_instructions": [{"kind": "schedule"}]}),
-        _entry(1, 1, prev_rx_extra={"prescription_kind": "temporary"}), _entry(1, 1, prev_extra={"interval_days": 2}),
+        _entry(cur_extra={"deleted": True}), _entry(cur_extra={"role": "bridge"}),
+        _entry(cur_extra={"direction": "corrupted", "form": "1"}),
+        _entry(cur_extra={"direction": {"form": "1", "supplements": 123}}),
+        _entry(cur_extra={"direction": {"form": "1", "supplements": [{"kind": ["1"]}]}}),
+        _entry(cur_extra={"line_kind": ["regular"]}), _entry(cur_extra={"form": ["1"]}),
+        _entry(cur_extra={"schedule_instructions": [{"kind": "schedule"}]}),
+        _entry(prev_rx_extra={"prescription_kind": "temporary"}), _entry(prev_extra={"interval_days": 2}),
     ):
         assert cont.evaluate_line(cur_h, item)["decision"] == cont.EXCLUDED
     entries = [
@@ -150,13 +146,10 @@ def test_exclusions_mixed_rp_isolation_order_timezone_and_immutability():
         _entry(7, 7, cur_extra={"special_schedule": "rest_cycle"}),
         _entry(8, 8, cur_extra={"direction": {"form": "1", "supplements": [{"kind": "1", "text": "漸減"}]}}),
         _entry(9, 9, cur_extra={"partial_start_uncertain": True}),
-        _entry(10, 10, prev_start="2026-12-18", prev_end="2026-12-31"), _entry(11, 10, cur_extra={"role": "added"}),
-        _entry(12, 11, prev_start="2026-12-18", prev_end="2026-12-31"),
-        _entry(13, 11, prev_start="2026-12-25", prev_end="2027-01-07"),
+        _entry(10, 10), _entry(11, 10, cur_extra={"role": "added"}),
+        _entry(12, 11), _entry(13, 11, prev_start="2026-12-25", prev_end="2027-01-07"),
         _entry(14, 12, assessment={"hold": True, "reasons": ["discharge_old_packet"]}),
-        _entry(15, 13, prev_start="2026-12-18", prev_end="2026-12-31"),
-        _entry(16, 13, prev_start="2026-12-18", prev_end="2026-12-31"),
-        _entry(17, None, prev_start="2026-12-18", prev_end="2026-12-31"),
+        _entry(15, 13), _entry(16, 13), _entry(17, None),
     ]
     before_cur, before_entries = copy.deepcopy(cur_h), copy.deepcopy(entries)
     res = cont.plan_continuation(cur_h, entries)

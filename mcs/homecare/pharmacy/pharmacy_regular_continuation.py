@@ -26,22 +26,11 @@ _KIND_REASONS = {
 }
 
 
-def _pos_int(v):
-    return type(v) is int and v > 0
-
-
-def _valid_days(v):
-    return type(v) is int and 1 <= v <= MAX_DAYS
-
-
+def _pos_int(v): return type(v) is int and v > 0
+def _valid_days(v): return type(v) is int and 1 <= v <= MAX_DAYS
+def _parse_date(v): return date.fromisoformat(v) if calendar_date(v) else None
 def _present(v):
-    if isinstance(v, str):
-        return bool(v.strip())
-    return (v > 0) if type(v) is int else (type(v) is float and math.isfinite(v) and v > 0)
-
-
-def _parse_date(v):
-    return date.fromisoformat(v) if calendar_date(v) else None
+    return bool(v.strip()) if isinstance(v, str) else ((v > 0) if type(v) is int else (type(v) is float and math.isfinite(v) and v > 0))
 
 
 def _add_days(day, offset):
@@ -53,9 +42,8 @@ def _add_days(day, offset):
 
 def _diff_summary(target, candidate):
     delta = (target - candidate).days
-    if delta > 0:
-        return {"direction": "gap", "days": delta, "label": f"{delta}日空く"}
-    return ({"direction": "overlap", "days": -delta, "label": f"{-delta}日重なる"} if delta < 0
+    return ({"direction": "gap", "days": delta, "label": f"{delta}日空く"} if delta > 0
+            else {"direction": "overlap", "days": -delta, "label": f"{-delta}日重なる"} if delta < 0
             else {"direction": "match", "days": 0, "label": "一致"})
 
 
@@ -101,9 +89,7 @@ def _assessment_reasons(raw):
         reasons.extend(it.strip() if isinstance(it, str) and it.strip() else "mid_course_change" for it in items)
     elif items is not None:
         reasons.append("mid_course_change")
-    if raw.get("hold") and not reasons:
-        reasons.append("mid_course_change")
-    return reasons
+    return reasons or (["mid_course_change"] if raw.get("hold") else [])
 
 
 def _previous_period(prev_rx, prev_line):
@@ -112,10 +98,8 @@ def _previous_period(prev_rx, prev_line):
         return None, ["substituted_date_forbidden"], {}
     start, end = _parse_date(prev_line.get("started_on")), _parse_date(prev_line.get("ended_on"))
     if start is None or end is None:
-        reasons = ["previous_period_missing"] + (
-            ["substituted_date_forbidden"]
-            if any(src.get(k) not in (None, "") for src in (prev_rx, prev_line) for k in _FORBIDDEN_DATE_KEYS) else [])
-        return None, reasons, {}
+        subst = any(src.get(k) not in (None, "") for src in (prev_rx, prev_line) for k in _FORBIDDEN_DATE_KEYS)
+        return None, ["previous_period_missing"] + (["substituted_date_forbidden"] if subst else []), {}
     if end < start:
         return None, ["previous_period_reversed"], {}
     if (next_day := _add_days(end, 1)) is None:
@@ -134,13 +118,12 @@ def _previous_period(prev_rx, prev_line):
             or (consistent is not None and consistent is not True)):
         reasons.append("period_version_mismatch")
     span_days, eff_days = (end - start).days + 1, prev_line.get("days")
-    dispensed, on_hand, cov = prev_line.get("dispensed_days"), prev_line.get("on_hand_days"), prev_line.get("coverage_confirmed")
-    if prev_line.get("breakdown_ambiguous") or (cov is not None and cov is not True):
+    disp, hand, cov = prev_line.get("dispensed_days"), prev_line.get("on_hand_days"), prev_line.get("coverage_confirmed")
+    if (prev_line.get("breakdown_ambiguous") or (cov is not None and cov is not True)
+            or ((disp is not None or hand is not None)
+                and (cov is not True or type(disp) is not int or type(hand) is not int
+                     or disp < 0 or hand < 0 or not _valid_days(eff_days) or disp + hand != eff_days))):
         reasons.append("ambiguous_dispense_breakdown")
-    elif dispensed is not None or on_hand is not None:
-        if (cov is not True or type(dispensed) is not int or type(on_hand) is not int or dispensed < 0 or on_hand < 0
-                or not _valid_days(eff_days) or dispensed + on_hand != eff_days):
-            reasons.append("ambiguous_dispense_breakdown")
     if not _valid_days(eff_days):
         reasons.append("previous_days_invalid")
     elif span_days != eff_days:
@@ -226,10 +209,10 @@ def evaluate_line(current, entry):
         ref_reasons.append("invalid_current_days")
     ref_s, ref_e = (next_day.isoformat() if next_day else None), None
     if next_day and _valid_days(cur_days):
-        if (end_date := _add_days(next_day, cur_days - 1)) is None:
+        end_date = _add_days(next_day, cur_days - 1)
+        ref_e = end_date.isoformat() if end_date else None
+        if end_date is None:
             ref_reasons.append("date_out_of_range")
-        else:
-            ref_e = end_date.isoformat()
 
     provisional, issued_gap, raw_issued = False, None, current.get("issued_on")
     if raw_issued in (None, ""):
@@ -240,7 +223,6 @@ def evaluate_line(current, entry):
     elif next_day and issued_date > next_day:
         ref_reasons.append("issued_on_after_next_day")
         issued_gap = _diff_summary(issued_date, next_day)
-
     existing_diff = None
     if raw_existing not in (None, ""):
         if (entered := _parse_date(raw_existing)) is None:
@@ -252,13 +234,10 @@ def evaluate_line(current, entry):
         ref_reasons.append("existing_end_preserved" if _parse_date(cur_line.get("ended_on")) else "invalid_current_ended_on")
     if cur_line.get("manual_override") or cur_line.get("individually_edited"):
         ref_reasons.append("individual_edit_preserved")
-
     if not ref_reasons and ref_s and ref_e:
-        return _row(pos, rp_no, AUTO_INITIAL, auto_s=ref_s, auto_e=ref_e, ref_s=ref_s, ref_e=ref_e,
-                    existing=existing_raw, basis=basis)
+        return _row(pos, rp_no, AUTO_INITIAL, auto_s=ref_s, auto_e=ref_e, ref_s=ref_s, ref_e=ref_e, existing=existing_raw, basis=basis)
     return _row(pos, rp_no, REFERENCE_ONLY, ref_s=ref_s, ref_e=ref_e, existing=existing_raw,
-                existing_diff=existing_diff, issued_gap=issued_gap, provisional=provisional,
-                reasons=ref_reasons, basis=basis)
+                existing_diff=existing_diff, issued_gap=issued_gap, provisional=provisional, reasons=ref_reasons, basis=basis)
 
 
 def _rp_entry(rp_no, positions, decision, *, aggregated=False, start=None, end=None, reasons=()):

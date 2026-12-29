@@ -7,10 +7,5 @@
     "前回・今回とも明示定期かつ通常内服（剤形1・連日）で確定期間が現在版と整合する場合だけ、暦日で前回終了日の翌日と今回終了日を算出し、参考情報や代用日付からの自動生成を防ぎます。",
     "同一剤内の全行が同一の自動初期値で一致する場合だけ剤単位に集約し、開始日の割れや対象外・追加薬の混在がある剤では一部だけに自動日付を付けず行別の理由を返します。"
   ],
-  "refs": [
-    "#1806",
-    "mcs/homecare/pharmacy/pharmacy_regular_continuation.py",
-    "tests/homecare/test_pharmacy_regular_continuation.py",
-    "docs/specs/pharmacy-regular-continuation.md"
-  ]
+  "refs": ["#1806", "mcs/homecare/pharmacy/pharmacy_regular_continuation.py", "tests/homecare/test_pharmacy_regular_continuation.py", "docs/specs/pharmacy-regular-continuation.md"]
 }
