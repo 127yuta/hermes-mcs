@@ -101,7 +101,7 @@ def _matching_instructions(item: dict, instructions, reasons: list[str], *, line
             if id(inst) in seen or inst.get("status") in ("none", "not_applicable"):
                 continue
             targets = inst.get("targets")
-            if targets is not None and (not isinstance(targets, list) or any(not isinstance(t, dict) for t in targets)):
+            if (not attached and targets is None) or (targets is not None and (not isinstance(targets, list) or not targets or any(not isinstance(t, dict) or not isinstance(t.get("scope"), str) or t["scope"] not in ("prescription", "rp", "line", "mix", "group") for t in targets))):
                 _add(reasons, "schedule_uncertain")
                 continue
             if attached if targets is None else any(t.get("scope") == "prescription" or (t.get("scope") == "rp" and rp_no is not None and t.get("number") == rp_no)
