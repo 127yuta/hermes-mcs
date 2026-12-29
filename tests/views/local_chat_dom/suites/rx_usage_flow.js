@@ -1,7 +1,7 @@
 "use strict";
 // U05. The office number, a confirmed official direction and a raw draft stay distinct.
 const assert = require("node:assert/strict");
-const {StubEvent, document, content, settle} = require("../runtime");
+const {StubEvent, document, content, button, settle} = require("../runtime");
 const {whenPharmacy, collected} = require("../registry");
 const {RX_TEST_AM, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine, rxPreviousRecord,
   rxFillLine, rxWorkspaceHarness} = require("../rx_support");
@@ -568,6 +568,8 @@ async function checkQrPackingScheduleUsageReuse() {
           amount, ...(rp_no === 2 ? secondDose : {}),
           supplements: supplement && rp_no === 2 ? [supplement] : []}))};
       if (extraDrug) record.lines.push(rxElectronicLine("合成錠3", {rp_no: 2, entry: {name: "", code: "", per_day}}));
+      // A resolved QR medicine includes the selection evidence required for preview.
+      if (!supplement) for (const line of record.lines) line.selection_digest = "d".repeat(64);
       const checks = [1, 2].map(rp => ({kind: "usage", rp, read: usage, source: null, per_day}));
       const detail = {kind: "instruction", ...scope, read: instruction};
       if (instruction) checks.push(detail);
@@ -797,6 +799,15 @@ async function checkQrPackingScheduleUsageReuse() {
     await typed(h, form, source.inputs.usage, RX_TEST_AM.code);
     changeWhileChoosing(h, form, target, {keyboard: true, text: "missing QR packing target",
       change: () => form.grid.removeRow(form.grid.rows()[2])});
+    form.grid.undo();
+    h.type(form, "", source.inputs.usage);
+    await typed(h, form, target.inputs.usage, RX_TEST_AM.code);
+    changeWhileChoosing(h, form, source, {keyboard: false, text: "lost original row on the supplying Rp",
+      change: () => form.grid.removeRow(form.grid.rows()[2])});
+    form.grid.undo();
+    assert.equal(target.directions.reusableCandidate(), null, "undo cannot revive a pick after losing an instruction target");
+    await typed(h, form, target.inputs.usage, RX_TEST_AM.code);
+    assert.ok(target.directions.reusableCandidate(), "the restored source can be picked again");
     await check({scope: {}, instruction: "隔日朝食後に服用"}, false);
     // Both 111 records have exactly the same text and explicit count, even for a non-daily course.
     for (const usage of ["隔日朝食後に服用", "２週間服用１週間休薬", "水曜日は、夕食後に服用"]) await check({usage}, false);
@@ -854,16 +865,20 @@ async function checkSameUsageCorrectedQrTargets() {
   try {
     const product = {name: "合成選択薬", code: "690000002", code_system: "mhlw_medicine", form_code: "1",
       unit: "錠", selection_digest: "a".repeat(64)};
-    h.answers["hc/pharmacy/drug-search"] = {status: "active", items: [product]};
+    const replacement = {...product, name: "合成変更薬", code: "690000004", selection_digest: "b".repeat(64)};
+    h.answers["hc/pharmacy/drug-search"] = {status: "active", items: [product, replacement]};
     const shown = rp => {focusUsage(rp); return rp.querySelector(".rx-usage-same");};
-    for (const scope of ["line", "rp"]) {
+    const open = async scope => {
       const record = {issued_on: "2026-12-20", product_units: {1: "錠", 3: "錠"},
         lines: [1, 2, 3].map(rp_no => rxElectronicLine(rp_no === 2 ? "" : "合成錠" + rp_no, {rp_no,
-          entry: {name: "", code: "", per_day: 1}, ...(rp_no === 2 ? {drug_code: "", code_system: ""} : {selection_digest: "d".repeat(64)})})),
-        prep_groups: [{group_no: 1, kind: "one_pack", timings: [], positions: [2], label: "", note: ""}],
-        instruction_drafts: [{kind: "packing", status: "confirmed", targets: [{scope, number: 2}], value: {method: "one_pack"}}]};
+          entry: {name: "", code: "", per_day: 1}, ...(rp_no === 2 ? {drug_code: "", code_system: ""} : {selection_digest: "d".repeat(64)})}))};
       const checks = [1, 2, 3].map(rp => ({kind: "usage", rp, read: "合成略称", per_day: 1}));
-      checks.push({kind: "drug", line: 2, read: ""}, {kind: "instruction", [scope]: 2, read: "一包化：" + printedFields});
+      checks.push({kind: "drug", line: 2, read: ""});
+      if (scope) {
+        record.prep_groups = [{group_no: 1, kind: "one_pack", timings: [], positions: [2], label: "", note: ""}];
+        record.instruction_drafts = [{kind: "packing", status: "confirmed", targets: [{scope, number: 2}], value: {method: "one_pack"}}];
+        checks.push({kind: "instruction", [scope]: 2, read: "一包化：" + printedFields});
+      }
       const read = {source_kind: "rx", read_id: "scan-corrected", record, checks};
       const form = h.run("rxForm")(1, record, () => {}, {read});
       await settle();
@@ -873,20 +888,63 @@ async function checkSameUsageCorrectedQrTargets() {
       assert.equal(shown(second), null);
       h.type(form, product.name, row.inputs.drug_name);
       assert.equal(shown(second), null);
+      const confirmAmount = () => {
+        assert.ok(row.amountCheck);
+        assert.equal(row.inputs.potency.value, "");
+        h.type(form, "1", row.inputs.potency);
+        row.amountCheck.onclick();
+        assert.equal(row.amountCheck, null);
+      };
+      return {record, form, first, second, third, row, confirmAmount};
+    };
+    for (const scope of ["line", "rp", null]) {
+      const {form, second, third, row, confirmAmount} = await open(scope);
+      button(row, "候補にない薬").click();
+      for (const [system, code] of [["mhlw_medicine", product.code], ["yj", "9990000F9999"]]) {
+        h.type(form, system, row.inputs.code_system);
+        h.type(form, code, row.inputs.drug_code);
+        confirmAmount();
+        assert.equal(row.selectionDigest, null);
+        const needsSearch = h.run("rxProblems")(form).some(issue => issue.input === row.inputs.drug_name && /検索/.test(issue.text));
+        assert.equal(needsSearch, system === "mhlw_medicine");
+        assert.equal(!!shown(second), !needsSearch, "manual code on a QR target: " + system);
+        assert.ok(shown(third), "other Rps are independent of this product");
+      }
+      shown(second).onclick();
+      assert.equal(second.values().direction.code, RX_TEST_AM.code);
+    }
+    for (const scope of ["line", "rp"]) {
+      const {record, form, first, second, third, row, confirmAmount} = await open(scope);
       await row.reselectDrug();
       row.querySelector(".rx-choices").firstChild.onclick();
       assert.ok(row.amountCheck);
       assert.equal(shown(second), null);
-      h.type(form, "1", row.inputs.potency);
-      row.amountCheck.onclick();
+      confirmAmount();
       assert.equal(record.lines[1].drug_name, "");
       assert.ok(shown(third));
       shown(second).onclick();
       assert.equal(second.values().direction.code, RX_TEST_AM.code);
       h.type(form, "", first.inputs.usage);
       assert.ok(shown(first), "the corrected product can also supply a candidate");
+      const before = form.grid.collect().lines;
       changeWhileChoosing(h, form, first, {keyboard: true, text: "changed product",
-        change: () => h.type(form, "合成変更薬", row.inputs.drug_name)});
+        change: () => h.type(form, replacement.name, row.inputs.drug_name)});
+      button(row, "元の薬に戻す").click();
+      assert.deepEqual(form.grid.collect().lines, before);
+      assert.ok(shown(first), "checking another Rp during a cancelled edit must not discard the pick");
+      h.type(form, replacement.name, row.inputs.drug_name);
+      await row.reselectDrug();
+      row.querySelector(".rx-choices").children[1].onclick();
+      assert.equal(shown(first), null, "exclude an unconfirmed dose without discarding the pick");
+      confirmAmount();
+      assert.equal(row.selectionDigest, replacement.selection_digest);
+      assert.ok(shown(first));
+      h.press(form, "ArrowDown"); h.press(form, "Enter");
+      assert.equal(first.values().direction.code, RX_TEST_AM.code);
+      assert.ok(first.directions.chosenFor(form.grid.rows()[0]));
+      h.type(form, "", first.inputs.usage);
+      changeWhileChoosing(h, form, first, {keyboard: false, text: "lost search selection on the QR source",
+        change: () => {row.selectionDigest = null;}});
       assert.equal(h.posts.length, 0);
     }
   } finally {h.restore();}

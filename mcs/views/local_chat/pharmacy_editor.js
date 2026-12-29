@@ -149,7 +149,7 @@ function rxProblems(form, serverFields = []) {
         problem(drug_name, "薬剤名を入力するか、行の操作で「この薬剤を外す」を選んでください。");
       }
       if (!drug_name.value.trim()) continue;
-      if (form.readOriginal?.(row) && code_system.value === "mhlw_medicine" && !row.selectionDigest) {
+      if (form.readOriginal?.(row) && rxReadNeedsDrugSelection(row)) {
         problem(drug_name, "読み取った行の薬は、薬を検索して候補から選んでください。");
       }
       if (!row.manualEntry() && (!code_system.value || !drug_code.value.trim())) {

@@ -506,7 +506,8 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     if (!info) return "none";
     const ctx = rp ? info.contextOf(rp) : null;
     if (!ctx?.isRead) return "manual:" + (info.readId || "");
-    if (!ctx.eligible) return "read-ineligible:" + (info.readId || "");
+    // Live drug and dose checks gate each offer and pick, not the identity of the scan.
+    if (!ctx.corresponds) return "read-ineligible:" + (info.readId || "");
     return JSON.stringify([info.readId || "", ctx.srcRpNo, ctx.read, ctx.form, ctx.perDay, ctx.code || ""]);
   };
   const capturePickContext = () => {

@@ -305,6 +305,9 @@ function rxThreeLayerView(view, preview = false, checked = null) {
   if (summary.children.length) root.append(summary);
   return root;
 }
+// The same evidence is required for a QR medicine at reuse and before preview.
+const rxReadNeedsDrugSelection = row => row.inputs.code_system.value === "mhlw_medicine" && !row.selectionDigest;
+
 function rxReadNotes(form, draft) {
   const grid = form.grid, lines = draft.record.lines;
   // Rows are DOM nodes: moves and undo retain identity, even when a different product is chosen.
@@ -456,6 +459,24 @@ function rxReadNotes(form, draft) {
   for (const site of draft.record?.paper_instruction_extract?.sites || []) {
     if (site?.rp_no) specialRps.add(site.rp_no);
   }
+  const pendingProduct = row => !row.inputs.drug_name.value.trim() || !row.inputs.code_system.value ||
+    !row.inputs.drug_code.value.trim() || rxReadNeedsDrugSelection(row) || row.editingProduct || row.composingDrug || row.amountCheck;
+  // Resolve the entire instruction against the scan before checking live products.
+  // A deleted target loses the correspondence. An edit on that same row does not.
+  const instructionsFor = origLineNos => {
+    const {prep_groups = [], mixes = []} = draft.record, related = [];
+    for (const item of draft.record.instruction_drafts || []) {
+      if (!item?.targets?.length) return null;
+      const positions = rxViewTargets(item, draft.record, prep_groups, mixes, n => originals[n - 1]);
+      if (!positions) return null;
+      if (!item.targets.some(t => t.scope === "prescription") && !origLineNos.some(n => positions.has(n))) continue;
+      const targets = Array.from(positions, n => originals[n - 1]);
+      if (targets.some(target => !grid.table.contains(target))) return null;
+      const groups = prep_groups.filter(g => item.targets.some(t => t.scope === "group" && t.number === g.group_no));
+      related.push({item, targets, groups});
+    }
+    return related;
+  };
   // Expose only read-only per-Rp QR usage context for the same draft so intra-prescription
   // reuse stays within one scan and never overrides an existing #1605 mapping.
   form.readUsageInfo = {
@@ -466,21 +487,9 @@ function rxReadNotes(form, draft) {
       const rpNos = new Set(origLineNos.map(no => lines[no - 1]?.rp_no));
       const [srcRpNo] = rpNos;
       const row = rows.length === 1 ? onlyDrug.get(srcRpNo) : null;
-      // Draft positions belong to the scan, not to the current display order.
-      const specialDraft = perDay => (draft.record.instruction_drafts || []).some(item => {
-        if (!item?.targets?.length) return true;
-        const {prep_groups = [], mixes = []} = draft.record;
-        const positions = rxViewTargets(item, draft.record, prep_groups, mixes, n => originals[n - 1]);
-        if (!positions) return true;
-        if (!item.targets.some(t => t.scope === "prescription") && !origLineNos.some(n => positions.has(n))) return false;
-        // Check the live products only after determining scope. A missing or
-        // unfinished target must never narrow a multi-drug instruction.
-        const targets = Array.from(positions, n => originals[n - 1]);
-        if (targets.some(target => !grid.table.contains(target) || !target.inputs.drug_name.value.trim() ||
-            !target.inputs.drug_code.value.trim() || target.editingProduct || target.composingDrug || target.amountCheck)) return true;
-        const groups = prep_groups.filter(g => item.targets.some(t => t.scope === "group" && t.number === g.group_no));
-        return rxUsageInstructionConflict(item, targets, groups, perDay, entry);
-      });
+      const instructions = instructionsFor(origLineNos);
+      const specialDraft = perDay => !instructions || instructions.some(({item, targets, groups}) =>
+        targets.some(pendingProduct) || rxUsageInstructionConflict(item, targets, groups, perDay, entry));
       const specialNote = perDay => draft.checks.some(c => c.kind === "instruction" &&
         (c.rp ? rpNos.has(c.rp) : c.line ? origLineNos.includes(c.line) : true) &&
         rxUsageHasSchedule(c.read, perDay, entry, {row: c.rp ? row : c.line ? originals[c.line - 1] : null}));
@@ -498,8 +507,9 @@ function rxReadNotes(form, draft) {
       const identified = Boolean(draft.read_id && rpNos.size === 1 && srcRpNo &&
         !formUnresolved.has(srcRpNo) && checks.length === 1 && readText && readForm && readPerDay !== null);
       if (!identified) return {isRead: true, eligible: false, hasSpecial};
-      const eligible = Boolean(origRows.length === rows.length && !check.reason && !hasSpecial);
-      return {isRead: true, eligible, hasSpecial, readId: draft.read_id, srcRpNo, read: readText,
+      const corresponds = origRows.length === rows.length && !check.reason && instructions !== null;
+      const eligible = corresponds && !hasSpecial && !origRows.some(pendingProduct);
+      return {isRead: true, corresponds, eligible, hasSpecial, readId: draft.read_id, srcRpNo, read: readText,
         form: readForm, perDay: readPerDay, code: readCode, decidedByMapping: Boolean(check.source)};
     },
   };

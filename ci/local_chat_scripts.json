@@ -7831,6 +7831,7 @@
     "rxReadDates",
     "rxReadDrug",
     "rxReadMappings",
+    "rxReadNeedsDrugSelection",
     "rxReadNotes",
     "rxReadText",
     "rxThreeLayerView"
@@ -8131,6 +8132,7 @@
     ],
     "pharmacy_read_review.js": [
      "rxReadDates",
+     "rxReadNeedsDrugSelection",
      "rxReadNotes",
      "rxThreeLayerView"
     ],
