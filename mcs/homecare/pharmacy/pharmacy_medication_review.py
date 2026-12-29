@@ -645,7 +645,7 @@ def _include_draft(courses, source_keys, draft):
     changes = draft.get("medication_changes", courses.get(key, {}).get("medication_changes", []))
     courses[key] = dict(draft, prescription_id=key, version=draft.get("current_version", 0) + 1,
                         medication_changes=changes, voided_at=None, void_kind=None)
-    source = sources.group_key(draft["source_id"], draft["institution"], draft["department"])
+    source = history.series_key(draft["source_id"], draft["institution"], draft["department"])
     source_keys[key] = source, draft["prescription_kind"]
     return courses[key]
 
@@ -684,12 +684,18 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
         result.update(issued_on=issued_on, unresolved=choices["unresolved"])
     result["omitted"] = choices.get("previous_omitted")
 
-    def group(row):
-        return sources.group_key(row["effective_source_id"], row["institution"], row["department"])
+    # 前回Doと保存時の source_key は従来どおり。処方日指定の定期照合だけ、記録した診療科も区別する。
+    series_key = sources.group_key if issued_on is None else history.series_key
 
-    anchors = {group(row): row for row in choices["previous"]}
+    def group(row):
+        return series_key(row["effective_source_id"], row["institution"], row["department"])
+
+    anchors = {}
+    for row in choices["previous"]:
+        public_key = sources.group_key(row["effective_source_id"], row["institution"], row["department"])
+        anchors[group(row)] = dict(row, source_key=public_key)
     if issued_on == "":
-        result["items"] = [dict(row, source_key=source, positions=[]) for source, row in anchors.items()]
+        result["items"] = [dict(row, positions=[]) for row in anchors.values()]
         return result
     if not anchors:
         return result
@@ -698,7 +704,7 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
     regulars = defaultdict(list)
     source_keys = {}
     for row in headers:
-        source = sources.group_key(row["source_key"], row["institution"], row["department"])
+        source = series_key(row["source_key"], row["institution"], row["department"])
         key, issued, kind = row["prescription_id"], row["issued_on"], row["prescription_kind"]
         source_keys[key] = source, kind
         if key == current_id or source not in anchors or not anchors[source]["issued_on"] <= issued <= through:
@@ -741,7 +747,7 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
                     if courses[other]["prescription_kind"] == "temporary" else "kind_unknown"}
                    for other in later[source] for i in range(1, len(courses[other]["lines"]) + 1)]
         rows = [dict(_line(rx, i), checks=defaultdict(set), references=set()) for i in range(1, len(rx["lines"]) + 1)]
-        items.append({**header, "source_key": source, "rows": rows, "skipped": skipped, "skipped_count": len(skipped)})
+        items.append({**header, "rows": rows, "skipped": skipped, "skipped_count": len(skipped)})
     changed = list(_changed_references(courses, recorded, referenced))
     renewed = {}
     for day in _review_days(recorded, (courses[key] for key in ids), on, through):
@@ -751,7 +757,7 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
             _check_current(current, events, decisions, result["current_reasons"])
         overlaps = _overlap_rows(events, decisions, day, source_keys)
         for item in items:
-            source = item["source_key"]
+            source = group(item)
             rows = _review_rows(item["rows"], item["skipped"], events, decisions, overlaps, day)
             if day in renewals[source]:
                 latest = courses[renewals[source][day][0]]
@@ -768,7 +774,8 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
                     ref["checks"][slot].update(issues)
                 ref["references"].update(row["references"])
     for item in items:
-        history.check_fills(item, regulars[item["source_key"]], courses)
+        source = group(item)
+        history.check_fills(item, regulars[source], courses)
         if issued_on is not None:
             history.check_rows(item, courses[item["prescription_id"]], recorded, through)
         prescription_issues = {ref["reason"] for ref in item.get("issues", ())}
@@ -776,7 +783,7 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
         item["positions"] = [row["position"] for row in rows if row["status"] == "eligible"]
         item["excluded_count"] = sum(row["status"] == "excluded" for row in rows)
         item["review_count"] = sum(row["status"] == "review" for row in rows)
-        basis = [on, through, item, evidence, renewals[item["source_key"]]]
+        basis = [on, through, item, evidence, renewals[source]]
         if issued_on is not None:
             basis.extend((issued_on, used, current_id))
         item["revision"] = payload_hash(basis)

@@ -1217,6 +1217,20 @@ class TestRegularHistory(TestCase):
                 assert cleared[0]["source"] == {**_ref(old), "stored_position": 1}
                 assert self.matches(w.update(saved, **edit["values"])) == cleared
 
+    def test_correction_reports_conflict_without_replacing_the_chosen_older_prescription(self):
+        w = self.w
+        old = w.create(FIRST, [_drug("A")])
+        w.create(MIDDLE, [_drug("A")])
+        current = w.create(NOW, [_drug("A")])
+        screen = _Routes(self.db, w.actor, w.pid)
+        change = _item(role="continue", previous=_ref(old), start=NOW, timings=[])
+        edit = {"id": current["prescription_id"], "expected_version": current["version"],
+                "values": {"medication_changes": [change]}}
+        saved, refs = self.preview_and_save(screen, edit)
+        assert (refs["patient_id"], refs["current"], refs["current_version"]) == (w.pid, edit["id"], 1)
+        assert refs["matches"] == [{"position": 1, "source": None, "reasons": ["conflict"]}]
+        assert saved["medication_changes"] == [change]
+
     def test_regular_window_is_exclusive_and_does_not_change_legacy_on_or_the_query_limit(self):
         w = self.w
         old = w.create(NOW, [_drug("A")])
@@ -1381,6 +1395,63 @@ class TestRegularHistory(TestCase):
         with self.assertRaises(Conflict):
             self.matches(current)
 
+    def test_void_or_cleared_name_preserves_the_next_do_but_never_releases_used_rows(self):
+        w = self.w
+        screen = _Routes(self.db, w.actor, w.pid)
+        for void in (True, False):
+            with self.subTest(void=void):
+                screen.patient = w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                earlier = w.create("2026-11-30", [_drug("A")])
+                first = w.create(FIRST, [_drug("A")])
+                source = self.source()
+                original = self.copy(source, [_drug("A")], [1])
+                saved = w.write("prescription.create", w.request(**original))["record"]
+                second = w.create(MIDDLE, [_drug("B")], institution="合成別院")
+                latest, = w.read(previous="1", used=str(saved["prescription_id"]))["previous"]
+                body = _copy(w, latest, NOW, [_drug("B")], institution=second["institution"])
+                body["expected_previous_key"] = f"source:{second['source_id']}"
+                key = first["prescription_id"]
+                used = f"{saved['prescription_id']},{key}:1:1"
+                preview = dict(body, regular_references={"used": used})
+                before = screen.preview(preview)
+                if void:
+                    changed = prescriptions.void(self.db, key, "entry_error", "", expected_version=1, actor=w.actor)
+                else:
+                    changed = w.update(first, institution="")
+                assert screen.preview(preview) == before
+                assert before["regular_references"]["matches"][0]["source"] == {**_ref(second), "stored_position": 1}
+                choices = screen.read(issued_on="2026-12-20", used=used)["items"]
+                by_id = {row["prescription_id"]: row for row in choices}
+                assert by_id[second["prescription_id"]]["positions"] == [1]
+                held = by_id[earlier["prescription_id"]]
+                assert not held["positions"] and "previous_changed" in {i["reason"] for i in held["issues"]}
+                same = {"values": w.values(NOW, [_drug("A")]), "regular_references": {"used": used}}
+                assert screen.preview(same, status=409)["error"] == "version_conflict"
+                screen.preview(original, status=409)
+                screen.preview(dict(preview, regular_references={"used": f"{key}:1:2"}), status=400)
+                screen.preview(dict(preview, regular_references={"used": f"{key}:3:1"}), status=409)
+                screen.preview(dict(preview, expected_previous_key=source["source_key"]), status=409)
+                other = kit.patient(self.db, w.actor)["patient_id"]
+                screen.read(patient=other, issued_on=NOW, used=f"{key}:1:1", status=400)
+                registered, refs = self.preview_and_save(screen, body)
+                assert registered["copied_from"] == second["prescription_id"] and refs == before["regular_references"]
+                if void:
+                    prescriptions.restore(self.db, key, "合成復元", expected_version=changed["version"], actor=w.actor)
+                else:
+                    w.update(changed, institution=first["institution"])
+                restored = screen.read(issued_on="2026-12-20", used=used)["items"]
+                assert not next(item for item in restored if item["prescription_id"] == key)["positions"]
+
+    def test_wrong_patient_void_is_never_an_acceptable_used_reference(self):
+        w = self.w
+        old = w.create(FIRST, [_drug("A")])
+        w.create(MIDDLE, [_drug("B")], institution="合成別院")
+        key = old["prescription_id"]
+        prescriptions.void(self.db, key, "wrong_patient", "合成取消", expected_version=1, actor=w.actor)
+        for used in (str(key), f"{key}:1:1"):
+            with self.assertRaisesRegex(ValueError, "not_found"):
+                self.choices(used=used)
+
     def test_same_day_ambiguity_unknown_kind_and_other_departments(self):
         w = self.w
         w.create(FIRST, [_drug("A")])
@@ -1408,8 +1479,10 @@ class TestRegularHistory(TestCase):
             w.request(**request)
         different = w.create("2026-12-20", [_drug("C")], department="合成別科")
         sources.merge(self.db, different["source_id"], target["source_id"], "合成統合", expected_version=1, actor=w.actor)
-        source = self.source()
+        source, same = self.choices()["items"]
+        assert source["prescription_id"] == different["prescription_id"]
         assert not source["positions"] and "department_changed" in {ref["reason"] for ref in source["issues"]}
+        assert same["prescription_id"] == alias["prescription_id"] and same["positions"] == [1]
         w.pid = kit.patient(self.db, w.actor)["patient_id"]
         w.create(FIRST, [_drug("A")], institution="", department="")
         assert not self.source()["positions"] and self.source()["issues"][0]["reason"] == "source_unknown"
@@ -1432,7 +1505,10 @@ class TestRegularHistory(TestCase):
                 screen = _Routes(self.db, w.actor, w.pid)
                 for day in ("", NOW):
                     result = screen.read(issued_on=day)
-                    entry, = result["unresolved" if unreadable else "items"]
+                    entry, = [row for row in result["unresolved" if unreadable else "items"]
+                              if row["department"] == latest["department"]]
+                    assert {row["prescription_id"] for row in result["items"] + result["unresolved"]} == {
+                        latest["prescription_id"], other["prescription_id"]}
                     assert entry["source_aliases"] == [old["institution"]]
                     assert entry["prescription_id"] == latest["prescription_id"]
                     assert entry["effective_source_id"] == latest["source_id"]
@@ -1449,6 +1525,45 @@ class TestRegularHistory(TestCase):
                 else:
                     assert saved["copied_from"] == latest["prescription_id"]
                     assert refs["matches"][0]["source"] == {**_ref(latest), "stored_position": 1}
+
+    def test_merged_department_never_displaces_or_interrupts_the_matching_regular(self):
+        w = self.w
+        screen = _Routes(self.db, w.actor, w.pid)
+        for kind, day in product(("regular", "temporary", ""), (FIRST, MIDDLE, NOW, "2026-12-27")):
+            with self.subTest(kind=kind, day=day):
+                screen.patient = w.pid = kit.patient(self.db, w.actor)["patient_id"]
+                name = "合成診療所" + kind + day
+                old = w.create(FIRST, [_drug("A")], institution=name)
+                other = w.create(day, [_drug("A")], kind=kind, institution=name, department="合成別科")
+                sources.merge(self.db, other["source_id"], old["source_id"], "合成統合", expected_version=1, actor=w.actor)
+                latest, = w.read(previous="1")["previous"]
+                assert latest["prescription_id"] == other["prescription_id"]
+                for issued in ("", NOW):
+                    result = screen.read(issued_on=issued, **({"through": "2026-12-28"} if issued else {}))
+                    item, = [row for row in result["items"] if row["department"] == old["department"]]
+                    assert item["prescription_id"] == old["prescription_id"]
+                    assert item["source_key"] == f"source:{old['source_id']}"
+                assert item["positions"] == [1] and not item["skipped"] and not item["issues"]
+                request = self.copy(item, [_drug("A")], [1], through="2026-12-28")
+                request["values"].update(institution=name, department="合成　内科")
+                if day == NOW:
+                    # 前回の定期を選べても、今回の同日別紙の確認は省けない。
+                    request["registration_choice"] = separate_decision(screen.preview(request))["registration_choice"]
+                saved, refs = self.preview_and_save(screen, request)
+                assert saved["copied_from"] == old["prescription_id"]
+                assert refs["matches"] == [{"position": 1, "source": {**_ref(old), "stored_position": 1}, "reasons": []}]
+                assert not refs["unresolved"]
+
+    def test_explicit_stop_from_a_merged_department_still_holds_its_target(self):
+        w = self.w
+        old = w.create(FIRST, [_drug("A"), _drug("B", 2)])
+        stop = _item("stop", previous=_ref(old), start=MIDDLE)
+        other = w.create(MIDDLE, [_drug("C")], kind="temporary", department="合成別科", changes=[stop])
+        sources.merge(self.db, other["source_id"], old["source_id"], "合成統合", expected_version=1, actor=w.actor)
+        item = self.source()
+        assert item["prescription_id"] == old["prescription_id"] and item["positions"] == [2]
+        assert not item["issues"] and not item["skipped"]
+        assert "stop" in item["rows"][0]["checks"][0]["reasons"]
 
     def test_expired_replacement_and_stop_do_not_block_an_unrelated_product(self):
         w = self.w

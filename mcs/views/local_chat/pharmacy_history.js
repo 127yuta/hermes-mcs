@@ -1082,12 +1082,14 @@ async function rxReadRegular(patient, issued, used, on = issued, through = on) {
   const validId = n => Number.isSafeInteger(n) && n > 0;
   if (data?.patient_id !== patient || data.issued_on !== issued || data.on !== on || data.through !== through ||
       !Array.isArray(data.items) || !Array.isArray(data.unresolved)) throw new Error();
-  const keys = new Set();
+  const keys = new Set(), ids = new Set();
   for (const item of data.items) {
+    const series = JSON.stringify([item.source_key, rxSourceFold(item.department)]);
     if (item.patient_id !== patient || !validId(item.prescription_id) || !validId(item.version) || item.voided_at ||
         item.prescription_kind !== "regular" || !isDayValue(item.issued_on) || item.source_key !== rxDoSourceKey(item) ||
-        keys.has(item.source_key) || !Array.isArray(item.issues) || !Array.isArray(item.positions)) throw new Error();
-    keys.add(item.source_key);
+        ids.has(item.prescription_id) || keys.has(series) || !Array.isArray(item.issues) || !Array.isArray(item.positions)) throw new Error();
+    ids.add(item.prescription_id);
+    keys.add(series);
     if (!issued) {
       if (item.positions.length) throw new Error();
       continue;
@@ -1106,9 +1108,11 @@ async function rxReadRegular(patient, issued, used, on = issued, through = on) {
   return data;
 }
 
-function rxRegularMatches(refs, request) {
+function rxRegularMatches(refs, request, patientId) {
   const {values} = request;
-  return request.regular_references && refs.patient_id === values.patient_id && refs.current == null &&
+  return request.regular_references && refs.patient_id === patientId &&
+    (request.id ? refs.current === request.id && refs.current_version === request.expected_version :
+      values.patient_id === patientId && refs.current == null && refs.current_version == null) &&
     Array.isArray(refs.unresolved) && refs.unresolved.every(issue => typeof issue?.reason === "string") &&
     Array.isArray(refs.matches) && refs.matches.length === values.lines.length &&
     refs.matches.every(({position, reasons, source}, i) => {

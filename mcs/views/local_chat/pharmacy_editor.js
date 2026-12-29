@@ -1236,9 +1236,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const inspect = (input, selected = {}) => {
     const body = {...asRequest(input), ...selected};
-    if (!current && input.prescription_kind === "regular") {
+    if (input.prescription_kind === "regular") {
       const days = input.lines.map(row => row.started_on || input.issued_on).sort();
-      body.regular_references = input.regular_copy ? {} : {used: regularUsed(), on: days[0], through: days.at(-1)};
+      // 訂正では保存済みの版を照合し、後続の受付で使った行を混ぜない。
+      body.regular_references = input.regular_copy ? {} : {on: days[0], through: days.at(-1), ...(!current && {used: regularUsed()})};
     }
     const key = JSON.stringify(body);
     if (checking?.key === key && checking.scope.current()) return checking.result;
@@ -1253,7 +1254,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const proposal = link && !link.pairs;
       if (!rxSameHeader(data?.header, input, patientId) ||
           !rxEqual(data.regular_copy, body.values.regular_copy) ||
-          (data.regular_references && !rxRegularMatches(data.regular_references, body)) ||
+          (data.regular_references && !rxRegularMatches(data.regular_references, body, patientId)) ||
           (proposal ? data.digest !== null : typeof data.digest !== "string" || !/^[a-f0-9]{64}$/.test(data.digest)) ||
           (link && !rxCheckedDispensing(data.dispensing_link, link, rxEqual)) ||
           (input.paper_origin && !rxEqual(input.paper_origin, rxPaperValues(data.paper_origin))) ||
@@ -1297,7 +1298,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
           reasons.filter(reason => !shared.has(reason)).map(rxRegularReason).join("・") || "照合を保留";
         return el("li", `${position}行目　${data.lines[position - 1].drug_name}　${result}`);
       });
-      parts.push(el("details", null, "rx-regular-references", el("summary", "前回の定期との照合（服用日は変更しません）"),
+      parts.push(el("details", null, "rx-regular-references", {open: matches.some(row => row.reasons.includes("conflict"))},
+        el("summary", "前回の定期との照合（服用日は変えません）"),
         ...rxRegularUnresolved(unresolved), el("ul", null, "rx-differences", ...rows)));
     }
     if (!reviewing && data.expected_next) parts.push(el("p", `次回の見込み　${dayLabel(data.expected_next)}`));
