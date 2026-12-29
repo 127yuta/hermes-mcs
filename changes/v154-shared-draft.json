@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "処方箋から読み取った追加指示と詳細欄の判定を共通化",
+  "summary": "処方箋を読み取ったときに下書きへ入る追加指示と、手作業での確認が必要な項目は変わりません。",
+  "upgrade": "追加の操作や意味解析の再承認は不要です。",
+  "details": [
+    "処方箋の追加指示と詳細欄を同じ処理で判定します。お薬手帳の自由文から指示を確定することはありません。",
+    "患者の情報を更新する処理と開発用の処理から、呼び出されていない関数を削除しました。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_read_draft.py",
+    "mcs/patients/patient_context_refresh_work.py",
+    "ci/rate_limit.py"
+  ]
+}

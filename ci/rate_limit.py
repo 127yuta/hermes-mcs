@@ -1,7 +1,6 @@
 """Shared GitHub API rate-limit detection and safe deferral helpers for CI controllers."""
 from __future__ import annotations
 
-import json
 import os
 import re
 import sys
@@ -182,8 +181,3 @@ def check_api_quota(api, *, threshold: int | None = None) -> None:
     deferred = check_remaining_quota(remaining, threshold=threshold, reset_at=reset_at)
     if deferred is not None:
         raise deferred
-
-
-def format_deferred_json(payload: dict) -> str:
-    """Serialize a deferral payload deterministically."""
-    return json.dumps(payload, ensure_ascii=False, sort_keys=True)
