@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import nullcontext, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -741,6 +741,9 @@ def _check_job_preconditions(
         or t_row["model_digest"] != job["config_digest"]
         or int(j_row["attempt"]) != int(job["attempt"])
         or j_row["config_digest"] != job["config_digest"]
+        or j_row["diarizer_mode"] != job["diarizer_mode"]
+        or j_row["fallback_none_config_digest"] != job.get("fallback_none_config_digest")
+        or (expected_t_state == "queued" and (j_row["stage"], j_row["updated_at"]) != (job["stage"], job["updated_at"]))
     ):
         return False, {"reason": "stale_attempt", "stale": True}
 
@@ -794,6 +797,60 @@ def _check_job_preconditions(
         "diarization_ok": diar_ok,
         "stale": False,
     }
+
+
+@contextmanager
+def _job_write_tx(
+    db, job, *, root, now_fn, expected_t_state, criteria_path, macos_version, arch,
+    use_fallback_none=False, allow_fallback=False,
+):
+    """モデルの内容は排他前に、録音・同意・承認と照合済みファイルの変更は書込み直前に確認する。"""
+    def prepare(digest, mode):
+        locks.assert_no_db_transaction(db)
+        try:
+            return audio_registry.verify_before_write(
+                Path(root), digest, mode, macos_version=macos_version, arch=arch,
+            )
+        except (OSError, ValueError):
+            return None
+
+    def unchanged(recheck):
+        if recheck is None:
+            return False
+        try:
+            recheck()
+            return True
+        except (OSError, ValueError):
+            return False
+
+    fallback = job.get("fallback_none_config_digest")
+    recheck = prepare(fallback, "none") if use_fallback_none else prepare(job["config_digest"], job["diarizer_mode"])
+    fallback_checked = False
+    recheck_fallback = None
+    while True:
+        with locks.short_db_tx(db):
+            now_ts = float(now_fn())
+            ok, info = _check_job_preconditions(
+                db, job, root=root, now_ts=now_ts, expected_t_state=expected_t_state,
+                criteria_path=criteria_path, macos_version=macos_version, arch=arch,
+                use_fallback_none=use_fallback_none, verify_hashes=False,
+            )
+            if ok and not unchanged(recheck):
+                ok, info = False, {"reason": "approval_or_entity_invalid", "stale": False}
+            if not (ok and allow_fallback and not use_fallback_none and fallback and not info["diarization_ok"]):
+                yield now_ts, ok, info
+                return
+            if fallback_checked:
+                if unchanged(recheck_fallback):
+                    info["fallback"] = verify_pinned_config(
+                        root, fallback, "none", criteria_path=criteria_path, now=now_ts,
+                        macos_version=macos_version, arch=arch, verify_hashes=False,
+                    )
+                yield now_ts, ok, info
+                return
+        # 話者分離の同意が変わったときだけ排他を離れ、代替の実体を一度照合してから全条件を再確認する。
+        recheck_fallback = prepare(fallback, "none")
+        fallback_checked = True
 
 
 def _recover_orphans_tx(db, now_ts: float) -> int:
@@ -873,6 +930,7 @@ def claim_next_v2(
     *,
     root: Path | str = HOME,
     now: float | None = None,
+    now_fn: Callable[[], float] = time.time,
     criteria_path: Path | None = None,
     macos_version: str | None = None,
     arch: str | None = None,
@@ -880,7 +938,8 @@ def claim_next_v2(
     """孤立 running を安全に failed 化し、構成固定済みの待機ジョブを 1 件だけ取得する。"""
     if not _has_jobs_table(db):
         return None
-    now_ts = time.time() if now is None else float(now)
+    clock = now_fn if now is None else lambda: float(now)
+    now_ts = float(clock())
 
     with locks.short_db_tx(db):
         _recover_orphans_tx(db, now_ts)
@@ -898,18 +957,12 @@ def claim_next_v2(
             (now_ts,),
         ).fetchall()
 
-        for row in candidates:
-            job = dict(row)
-            ok, info = _check_job_preconditions(
-                db,
-                job,
-                root=root,
-                now_ts=now_ts,
-                expected_t_state="queued",
-                criteria_path=criteria_path,
-                macos_version=macos_version,
-                arch=arch,
-            )
+    for row in candidates:
+        job = dict(row)
+        with _job_write_tx(
+            db, job, root=root, now_fn=clock, expected_t_state="queued",
+            criteria_path=criteria_path, macos_version=macos_version, arch=arch, allow_fallback=True,
+        ) as (now_ts, ok, info):
             if not ok:
                 if not info.get("stale"):
                     _fail_job_tx(
@@ -926,20 +979,7 @@ def claim_next_v2(
             # 話者分離同意が撤回されていた場合、独立承認済み none フォールバックが無ければ即失敗。
             use_fallback_on_claim = False
             if job["diarizer_mode"] != "none" and not info["diarization_ok"]:
-                fb = (
-                    verify_pinned_config(
-                        root,
-                        job["fallback_none_config_digest"],
-                        "none",
-                        criteria_path=criteria_path,
-                        now=now_ts,
-                        macos_version=macos_version,
-                        arch=arch,
-                    )
-                    if job["fallback_none_config_digest"]
-                    else None
-                )
-                if fb is None:
+                if info.get("fallback") is None:
                     _fail_job_tx(
                         db,
                         audio_id=int(job["audio_id"]),
@@ -1504,7 +1544,10 @@ def run_job_v2(
                 return _fail("pcm_size_mismatch")
 
             if not nonzero:
-                with locks.short_db_tx(db):
+                with _job_write_tx(
+                    db, job, root=root_path, now_fn=now_fn, expected_t_state="running",
+                    criteria_path=criteria_path, macos_version=macos_version, arch=arch,
+                ) as (save_now, save_ok, save_info):
                     if stopped():
                         _fail_job_tx(
                             db,
@@ -1516,17 +1559,6 @@ def run_job_v2(
                             audit_reason="stopped",
                         )
                         return {"status": "failed", "audio_id": audio_id, "reason": "stopped"}
-                    save_now = float(now_fn())
-                    save_ok, save_info = _check_job_preconditions(
-                        db,
-                        job,
-                        root=root_path,
-                        now_ts=save_now,
-                        expected_t_state="running",
-                        criteria_path=criteria_path,
-                        macos_version=macos_version,
-                        arch=arch,
-                    )
                     if not save_ok:
                         if save_info.get("stale"):
                             return {"status": "stale", "audio_id": audio_id, "reason": save_info.get("reason")}
@@ -1896,8 +1928,11 @@ def run_job_v2(
                 final_diar_state = diar_outcome
 
             # ---- 工程 5: saving（単一の短い DB トランザクションで原子保存）----
-            with locks.short_db_tx(db):
-                save_now = float(now_fn())
+            with _job_write_tx(
+                db, job, root=root_path, now_fn=now_fn, expected_t_state="running",
+                criteria_path=criteria_path, macos_version=macos_version, arch=arch,
+                use_fallback_none=use_fallback_none, allow_fallback=final_diar_state in ("ready", "unknown"),
+            ) as (save_now, save_ok, save_info):
                 if stopped():
                     _fail_job_tx(
                         db,
@@ -1910,17 +1945,6 @@ def run_job_v2(
                     )
                     return {"status": "failed", "audio_id": audio_id, "reason": "stopped"}
 
-                save_ok, save_info = _check_job_preconditions(
-                    db,
-                    job,
-                    root=root_path,
-                    now_ts=save_now,
-                    expected_t_state="running",
-                    criteria_path=criteria_path,
-                    macos_version=macos_version,
-                    arch=arch,
-                    use_fallback_none=use_fallback_none,
-                )
                 if not save_ok:
                     if save_info.get("stale"):
                         return {"status": "stale", "audio_id": audio_id, "reason": save_info.get("reason")}
@@ -1940,7 +1964,7 @@ def run_job_v2(
                 if final_diar_state in ("ready", "unknown"):
                     if not save_info["diarization_ok"]:
                         speaker_spans = []
-                        fb = _resolve_fallback_none(save_now)
+                        fb = save_info.get("fallback")
                         if fb is None:
                             _fail_job_tx(
                                 db,
@@ -2264,7 +2288,7 @@ def run_one_v2(
                 job = claim_next_v2(
                     db,
                     root=root,
-                    now=float(now_fn()),
+                    now_fn=now_fn,
                     criteria_path=criteria_path,
                     macos_version=macos_version,
                     arch=arch,

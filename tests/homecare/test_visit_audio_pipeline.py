@@ -1171,29 +1171,67 @@ def test_diarization_withdrawal_during_diarize_aborts_is_current(env):
     assert db.execute("SELECT model_digest FROM visit_transcripts WHERE audio_id=?", (audio_id,)).fetchone()[0] == env["digest_none"]
 
 
-def test_the_repeated_cancel_check_does_not_hash_the_models(env, monkeypatch):
+@pytest.mark.parametrize("silent", [True, False])
+def test_the_repeated_cancel_check_does_not_hash_the_models(env, monkeypatch, silent):
     db, root = env["db"], env["root"]
-    audio_id = _record_audio(db, env["actor"], _new_visit(db, env["actor"], env["patient"]))
+    audio_id = _record_audio(db, env["actor"], _new_visit(db, env["actor"], env["patient"]),
+                             pcm_byte=b"\x00" if silent else b"\x05")
     assert pipeline.enqueue_v2(db, audio_id, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
-    inspect, hashed, base = reg.inspect, [], _standard_stage_runner()
+    inspect, hash_file, base = reg.inspect, reg._stream_sha256_nofollow, _standard_stage_runner()
+    inspections, hashed = [], []
+
+    def track_hash(path):
+        assert not db.in_transaction and "short_db_tx" not in locks.held_lock_levels()
+        hashed.append(path.relative_to(root / reg.V2_GENERATIONS_REL).parts[0])
+        return hash_file(path)
 
     def recorded(*args, **kwargs):
-        hashed.append(kwargs.get("verify_hashes", True))
+        inspections.append(kwargs.get("verify_hashes", True))
         return inspect(*args, **kwargs)
 
     def runner(stage: str, ctx: pipeline.StageContext) -> pipeline.StageOutput:
-        assert True in hashed  # 工程の起動前には実体を照合している。
+        assert not silent and set(hashed) == {"g-diar-a"}
+        inspections.clear()
         hashed.clear()
         assert ctx.is_current()
-        assert hashed and not any(hashed)
-        hashed.clear()
+        assert inspections and not any(inspections) and not hashed
         return base(stage, ctx)
 
     monkeypatch.setattr(reg, "inspect", recorded)
+    monkeypatch.setattr(reg, "_stream_sha256_nofollow", track_hash)
     result = pipeline.run_one_v2(db, root=root, stage_runner=runner, now_fn=lambda: NOW_BASE + 10,
                                  criteria_path=env["criteria_path"])
-    assert result is not None and result["status"] == "ready"
-    assert True in hashed  # 保存前にも照合している。
+    assert result is not None and result["status"] == ("silent" if silent else "ready")
+    assert set(hashed) == {"g-diar-a"}  # 保存前にも実際に内容を照合している。
+
+
+@pytest.mark.parametrize("during", ["claim", "save"])
+def test_changed_model_between_verification_and_job_write_cannot_publish(env, monkeypatch, during):
+    db, root = env["db"], env["root"]
+    audio_id = _record_audio(db, env["actor"], _new_visit(db, env["actor"], env["patient"]))
+    assert pipeline.enqueue_v2(db, audio_id, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"])
+    verify = reg.verify_before_write
+    changed = []
+
+    def replace_after_verification(*args, **kwargs):
+        recheck = verify(*args, **kwargs)
+        state = db.execute("SELECT state FROM visit_transcripts WHERE audio_id=?", (audio_id,)).fetchone()[0]
+        if state == ("queued" if during == "claim" else "running"):
+            path = root / reg.V2_GENERATIONS_REL / "g-diar-a/asr/weights.bin"
+            replacement = path.with_name("replacement")
+            replacement.write_bytes(b"x" * path.stat().st_size)
+            replacement.chmod(0o400)
+            replacement.replace(path)
+            changed.append(state)
+        return recheck
+
+    monkeypatch.setattr(reg, "verify_before_write", replace_after_verification)
+    pipeline.run_one_v2(db, root=root, stage_runner=_standard_stage_runner(), now_fn=lambda: NOW_BASE + 10,
+                        criteria_path=env["criteria_path"])
+    assert len(changed) == 1
+    assert db.execute("SELECT state FROM visit_transcripts WHERE audio_id=?", (audio_id,)).fetchone()[0] == "failed"
+    for table in ("visit_transcript_segments", "visit_transcript_diarizations", "visit_transcript_speaker_spans"):
+        assert not db.execute(f"SELECT 1 FROM {table} WHERE audio_id=?", (audio_id,)).fetchone()
 
 
 def test_v2_retryable_checks_eligibility_and_state(env):

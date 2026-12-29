@@ -286,7 +286,7 @@ def _verify_registry_entity_if_present(
     reg_path = root / audio_registry.V2_REGISTRY_REL
     if not reg_path.exists() and not reg_path.is_symlink():
         return None
-    return audio_registry.verify_for_activation(
+    return audio_registry.verify_before_write(
         root, config_digest, diarizer_mode, macos_version=macos_version, arch=arch,
     )
 
