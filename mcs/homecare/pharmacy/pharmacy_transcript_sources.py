@@ -139,14 +139,8 @@ _PEOPLE = ("patient", "family", "staff", "other", "unknown")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _TRANSCRIPT_FIELD = re.compile(r"^seg:(0|[1-9][0-9]*):c:(0|[1-9][0-9]*)$")
 _ANONYMOUS_SPEAKER = re.compile(
-    r"^(?:s0*[1-9][0-9]*|speaker[\s_\-]*0*[1-9][0-9]*|spk[\s_\-]*0*[1-9][0-9]*"
-    r"|話者[\s_\-]*(?:[0-9a-zA-Z]+|[①-⑳])|仮話者[\s_\-]*[0-9a-zA-Z]*|不明話者"
-    r"|overlap|unknown)$",
-    re.IGNORECASE,
-)
-_ANONYMOUS_SPEAKER_INLINE = re.compile(
-    r"(?:^|[\s\[\(【:。！？!?.、,「『])(?:S0*[1-9][0-9]{0,2}|speaker[\s_\-]*0*[1-9][0-9]{0,2}|spk[\s_\-]*0*[1-9][0-9]{0,2}"
-    r"|話者[\s_\-]*(?:[0-9]+|[A-Z]))(?=$|[\s\]\)】:。！？!?、,」』])",
+    r"(?<!\w)(?:(?:s|(?:speaker|spk)[\s_\-]*)0*[1-9][0-9]*"
+    r"|話者[\s_\-]*[0-9a-z]+|仮話者[\s_\-]*[0-9a-z]*|不明話者|overlap|unknown)(?!\w)",
     re.IGNORECASE,
 )
 _PHYSICIAN_TARGET = re.compile(r"医師|処方医|主治医|先生")
@@ -777,7 +771,7 @@ def _is_anonymous_speaker_label(value: str) -> bool:
     norm = unicodedata.normalize("NFKC", value).strip()
     if not norm:
         return False
-    return bool(_ANONYMOUS_SPEAKER.fullmatch(norm) or _ANONYMOUS_SPEAKER_INLINE.search(norm))
+    return bool(_ANONYMOUS_SPEAKER.search(norm))
 
 
 def validate_hearing_speaker_not_anonymous(
@@ -1529,10 +1523,15 @@ def _visit_transcript_texts(db, visit_id: int):
 
 def _quoted_fields(db, visit_id, source, excerpts):
     """原文や過去の訂正文をまとめて保持せず、照合対象の欄だけを残す。"""
+    def statement(text):
+        # 既存の保存用ダイジェストには影響させず、引用符で囲んだ短い返答も照合する。
+        return origins._quote_text(text).strip("。、,.!?「」『』【】()[]〈〉《》“”‘’\"'")
+
     def passages(text):
         # 職員の文と並べた発言も、複数の文を含む発言も、文単位と全体の両方で照合する。
-        whole = origins._quote_text(text)
-        parts = {origins._quote_text(part["text"]) for part in sentences(text)}
+        whole = statement(text)
+        parts = {statement(part["text"]) for part in sentences(text)}
+        parts.update(statement(part) for part in re.findall(r"[「『“\"]([^「」『』“”\"\n]+)[」』”\"]", text))
         return whole, (parts | {whole}) - {""}
 
     fields = {}
@@ -1543,7 +1542,7 @@ def _quoted_fields(db, visit_id, source, excerpts):
             for key, value in source.items():
                 if isinstance(value, str) and value.strip():
                     whole, parts = passages(value)
-                    selected = {origins._quote_text(part) for part in excerpts if part in value}
+                    selected = {statement(part) for part in excerpts if part in value}
                     fields[key] = whole, parts, selected - {""}
             if not fields:
                 break
@@ -1554,7 +1553,7 @@ def _quoted_fields(db, visit_id, source, excerpts):
             # 職員の加筆前に選んだ範囲は短くても直接照合できる。
             if (parts & statements or any(part in segment for part in selected)
                     or any(len(part) >= 6 and part in segment for part in parts)
-                    or any(len(statement) >= 4 and statement in whole for statement in statements)):
+                    or any(len(phrase) >= 4 and phrase in whole for phrase in statements)):
                 quoted.add(key)
         if len(quoted) == len(fields):
             break

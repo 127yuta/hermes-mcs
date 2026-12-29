@@ -441,6 +441,7 @@ def test_reports_recheck_automatic_copies_when_a_transcript_becomes_available(db
 
 @pytest.mark.parametrize("body,statement,flag,blocked", [
     ("はい。", "はい。", 1, True),
+    ("「痛い。」", "痛い。", 1, True),
     ("", "残薬なし", 1, False),
     ("残薬なし", "残薬なし", 0, True),
 ])
@@ -457,8 +458,12 @@ def test_generated_leftover_label_is_not_a_recorded_statement(db, monkeypatch, b
     visit = world.visit()
     record = world.record(visit, leftover=body, leftover_none=flag)
     document = world.generate(world.open(visit))
-    assert document["values"]["leftover"] == ("残薬なし　はい。" if body == "はい。" else "残薬なし")
-    _seed_transcript(db, world.pharmacist, world.pid, visit["visit_id"], statement)
+    expected = "残薬なし　" + body if flag and body else "残薬なし"
+    assert document["values"]["leftover"] == expected
+    aid = _seed_transcript(db, world.pharmacist, world.pid, visit["visit_id"], statement)
+    if not body:
+        _save_fact(db, actor=world.pharmacist, actor_ctx={"staff_id": world.pharmacist, "auth_method": "session"},
+                   patient=world.pid, visit=visit["visit_id"], visit_version=visit["version"], audio_id=aid, body=statement)
     assert ("evidence_missing" in world.get(document)["problems"]) is blocked
     # The saved document is still based on the original version, even when its checkbox has since changed.
     with homecare_store.transaction(db):

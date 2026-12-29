@@ -79,18 +79,22 @@ def _safe_excerpt(value, safe):
     return value == safe or all(line in parts for line in value.split("\n"))
 
 
-def _leftover_text(source, values):
-    value = values.get("leftover")
-    # Only the document form prepends a label. Old forms store the flag separately.
-    if not value or "leftover_none" in values or not source["leftover_none"]:
-        return value
-    return "" if value == NO_LEFTOVER else value.removeprefix(NO_LEFTOVER + "　")
+def _report_content(db, key, patient, values, source_version, saved):
+    """Compare only entered text. Use the original checkbox even after a correction."""
+    value = values.get("leftover") or ""
+    if "leftover_none" in values or not value.startswith(NO_LEFTOVER) or source_version is None:
+        return values
+    source = _disclosed_source(db, key, patient, source_version, saved)
+    if not source["leftover_none"]:
+        return values
+    text = "" if value == NO_LEFTOVER else value.removeprefix(NO_LEFTOVER + "　")
+    return dict(values, leftover=text)
 
 
 def _exposed(source, facts, uses, values):
     safe = _filtered(source, facts, uses)
     for field in {f["field"] for f in facts if f["source_kind"] == "record"}:
-        value = _leftover_text(source, values) if field == "leftover" else values.get(field)
+        value = values.get(field)
         if any(text and not _safe_excerpt(text, safe[field] or "")
                for text in (value, values.get(field + "_excerpt"))):
             yield field
@@ -126,6 +130,11 @@ def _impact(fact, field, restricted, uncertain):
 def disclosure_impacts(db, key, patient, relation, values, *, cache=None, source_version=None):
     """Locate automatic copies without returning any words. A supplied cache lives for one read snapshot only."""
     saved = {} if cache is None else cache.setdefault((patient, key), {})
+    content = _report_content(db, key, patient, values, source_version, saved)
+    return _content_impacts(db, key, patient, relation, content, source_version, saved)
+
+
+def _content_impacts(db, key, patient, relation, values, source_version, saved):
     if "facts" not in saved:
         rows = origins.classified(db, [key])
         if any(row["patient_id"] != patient for row in rows):
@@ -167,20 +176,16 @@ def shareable(db, key, patient, relation, values, *, generating=False, source_ve
     """Check a frozen report against restrictions added after its record was copied."""
     import pharmacy_transcript_sources as transcript_sources
 
-    cache = {}
-    content = values
-    if "leftover_none" not in values and (values.get("leftover") or "").startswith(NO_LEFTOVER):
-        # The current checkbox may have changed since this document was generated.
-        if source_version is None:
-            return False
-        try:
-            source = _disclosed_source(db, key, patient, source_version, cache.setdefault((patient, key), {}))
-        except Conflict:
-            return False
-        content = dict(values, leftover=_leftover_text(source, values))
+    saved = {}
+    if source_version is None and "leftover_none" not in values and (values.get("leftover") or "").startswith(NO_LEFTOVER):
+        return False
+    try:
+        content = _report_content(db, key, patient, values, source_version, saved)
+    except Conflict:
+        return False
     if transcript_sources.unshareable_report_fields(db, key, content, patient=patient):
         return False
-    impacts = disclosure_impacts(db, key, patient, relation, values, cache=cache, source_version=source_version)
+    impacts = _content_impacts(db, key, patient, relation, content, source_version, saved)
     return not any(generating or item["restricted"] for item in impacts)
 
 

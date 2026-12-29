@@ -159,6 +159,9 @@ def test_unmarked_copies_are_filtered_for_every_deny_destination(tmp_path):
             assert result["excluded_count"] == 4
             assert result["has_transcript_provenance"]
             assert not ts.filter_for_cloud_or_share(db, record, {"points": quote}, destination=destination)["allowed"]
+            assert not ts.filter_for_cloud_or_share(
+                db, record, {"guidance": "返答は「はい。」でした。"}, destination=destination,
+            )["allowed"]
         assert db.total_changes == before
     finally:
         db.close()
@@ -390,7 +393,8 @@ def test_manual_confirmed_record_reselect_conditional_allow_and_artifact_rejecti
         assert clean["allowed"] is True
         assert clean["excluded_count"] == 0
         assert clean["fields"] == {"guidance": "起立時の注意点を説明した。"}
-        for text in ("確認済み。話者A：合成の連絡", "Ｓ１：合成の連絡", "ＳＥＧ：０：Ｃ：０", "Ｓ１錠の数量確認"):
+        for text in ("確認済み。話者A：合成の連絡", "Ｓ１：合成の連絡", "ＳＥＧ：０：Ｃ：０",
+                     "確認済み。仮話者１：合成の連絡", "Ｓ１錠の数量確認"):
             permitted = text.endswith("数量確認")
             fact = {"field": "guidance", "quote": text, "source_kind": "record", "visit_id": visit}
             assert ts.report_excerpt_allowed(db, fact, 0, len(text)) is permitted
