@@ -7026,6 +7026,7 @@
     "rxDoseProblems",
     "rxDoseRatio",
     "rxDoseUnits",
+    "rxDrugForField",
     "rxDrugValues",
     "rxEnter",
     "rxEqual",
@@ -7049,6 +7050,10 @@
     "rxNotify",
     "rxNumber",
     "rxPeriodText",
+    "rxPortionCheck",
+    "rxPortionCode",
+    "rxPortionComparison",
+    "rxPortionReference",
     "rxPortionText",
     "rxPortions",
     "rxPrescriptionChoice",
@@ -7056,6 +7061,7 @@
     "rxPublicDrugCode",
     "rxQuantity",
     "rxRateNeedsWeight",
+    "rxReadPortionCount",
     "rxRecordedQuantity",
     "rxReviewedAmount",
     "rxRowSerial",
@@ -7357,6 +7363,7 @@
     ],
     "pharmacy_lines.js": [
      "RX_EP_FORMS",
+     "rxDrugForField",
      "rxDrugValues",
      "rxNotify",
      "rxSupplementText",
@@ -8047,6 +8054,7 @@
      "RX_IX_WEEKDAYS",
      "rxByStaff",
      "rxCheckedTargets",
+     "rxDrugForField",
      "rxEnter",
      "rxEqual",
      "rxInput",
@@ -8086,7 +8094,8 @@
      "rxDrawDoseView",
      "rxLineCount",
      "rxShownForm",
-     "rxViewButtons"
+     "rxViewButtons",
+     "rxViewPortionCodes"
     ],
     "pharmacy_defaults.js": [
      "rxDefaultBar"

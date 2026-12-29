@@ -103,7 +103,7 @@ function rxServerProblem(row, rp, name) {
   const target = group === "direction" && ["extra", "side", "site", "site_mismatch", "supplements", "single"].includes(part)
     ? rp.directions.supplements.at(name.slice("direction.".length))
     : key === "timings" ? rp.timingBoxes[0]
-    : key === "portions" ? row.portions[0]
+    : key === "portions" ? row.portionTarget()
     : (key === "drug_code" || key === "code_system") && !row.manualEntry() ? row.inputs.drug_name
     : key === "line_kind" ? rp.inputs.form
     : row.inputs[key] || row.more[key] || rp.inputs[key] ||
@@ -699,7 +699,7 @@ function rxEntryResume(form, grid, focusField, capture, resumePreview) {
       field.closest(".rx-instruction-editor") ? grid.instructionInput : null;
     // The opening row may no longer be selected. Name only the position shared by all current targets.
     const targets = pending?.rxTargets();
-    const row = targets ? targets[0] : field.closest(".rx-drug") || field.closest(".rx-amount-row")?.drug;
+    const row = targets ? targets[0] : rxDrugForField(field);
     const rp = row ? grid.rpOf(row) : !targets && field.closest(".rx-rp");
     const shared = rp?.number && (!targets || targets.every(drug => grid.rpOf(drug) === rp));
     const index = shared && row && (!targets || targets.length === 1) ? grid.rowsOf(rp).indexOf(row) : -1;
@@ -752,6 +752,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const edition = {patient_id: patientId, prescription_id: copiedFrom.id, version: copiedFrom.version};
     if (Object.keys(edition).some(key => copySource[key] != null && copySource[key] !== edition[key])) return null;
     return {...copySource, ...edition};
+  };
+  // A stored breakdown is meaningful only in this editor's original patient and edition.
+  grid.portionSource = row => {
+    if (hc.patient !== patientId) return null;
+    const position = row.loadedPosition;
+    if (!Number.isInteger(position) || position < 1) return null;
+    const read = form.readOriginal?.(row), source = read ? grid.record : grid.viewSource?.();
+    const saved = source?.lines?.[position - 1], dose = saved?.dosage;
+    if (!dose || row.line.dosage !== dose || saved.position != null && saved.position !== position ||
+        source.patient_id != null && source.patient_id !== patientId ||
+        !read && ![source.patient_id, source.prescription_id, source.version].every(n => Number.isSafeInteger(n) && n > 0) ||
+        grid.rows().filter(item => item.loadedPosition === position).length !== 1) return null;
+    const codes = rxViewPortionCodes(saved, source, position) ?? (read ? source.portion_codes?.[position] : null);
+    return {read, saved, codes};
   };
   grid.actorInfo = () => ({actor: hc.actor, isPharmacist: rxProfession()});
   grid.missing = el("div", null, "rx-missing", {"aria-live": "polite"});
@@ -1123,7 +1137,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const batchDays = rxBatchDays(form, bulk, {
     counter, unmark: problems.unmark, changed: () => changed(), message, focusField, patientId,
   });
-  const openFinder = rxBatchNavigator(form, patientId, () => rxProblems(form), issue => {
+  const openFinder = rxBatchNavigator(form, patientId, () => rxProblems(form, applicable?.()), issue => {
     if (!issue?.input) return;
     revealEditorField(issue.input);
     focusField(issue.input);
@@ -1735,7 +1749,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     if (readFocus?.key(event)) return;
     if ((event.key === "Enter" && event.altKey) || event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
-      const row = target?.closest?.(".rx-drug") || target?.closest?.(".rx-amount-row")?.drug;
+      const row = rxDrugForField(target);
       if (row && grid.rpOf(row)) {event.preventDefault(); grid.openRowMenu(row, target); return;}
       const rp = target?.closest?.(".rx-rp");
       if (rp) {event.preventDefault(); grid.openRpMenu(rp, target); return;}

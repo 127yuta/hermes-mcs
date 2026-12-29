@@ -937,15 +937,10 @@ function rxDoseProblems(row, check = rxPortionCheck(row)) {
 // The stored dose belongs to the row loaded by rxStoredLines (or the current scan).
 // Never join by drug name, displayed row number, or a guessed order of meal times.
 function rxPortionReference(row, parts) {
-  const form = row.closest("form"), grid = form?.grid, position = row.loadedPosition;
-  if (!grid || !Number.isInteger(position) || position < 1) return {};
-  const read = form.readOriginal?.(row), source = read ? grid.record : grid.viewSource?.();
-  const saved = source?.lines?.[position - 1], dose = saved?.dosage;
-  if (!dose || row.line.dosage !== dose || saved.position != null && saved.position !== position ||
-      source.patient_id != null && source.patient_id !== hc.patient ||
-      !read && ![source.patient_id, source.prescription_id, source.version].every(n => Number.isSafeInteger(n) && n > 0) ||
-      grid.rows().filter(item => item.loadedPosition === position).length !== 1) return {};
-  const codes = rxViewPortionCodes(saved, source, position) ?? (read ? source.portion_codes?.[position] : null);
+  const grid = row.closest("form")?.grid;
+  const record = grid?.portionSource?.(row);
+  if (!record) return {};
+  const {read, saved, codes} = record, dose = saved.dosage;
   const original = dose.portions;
   if (!Array.isArray(original) || !original.length) return {};
   const recorded = Array.isArray(codes) && codes.length > 0;
@@ -1096,6 +1091,10 @@ function rxAmountDetails(row, id, toggle, summary) {
     });
   }
   // Shared directions and timing boxes can change without an input event on this drug.
+  // Without a slot number, focus the breakdown as a whole. A populated single
+  // dose cannot be switched away without an explicit edit.
+  row.portionTarget = () => split.hidden ? row.inputs.amount :
+    !uneven && (switcher.hidden || single.value.trim()) ? single : total;
   row.doseProblems = () => {
     const open = !panel.hidden && uneven;
     const check = rxPortionCheck(row, open);
@@ -1210,6 +1209,10 @@ function rxAmountDetails(row, id, toggle, summary) {
     toggle.focus();
   });
   return refresh;
+}
+
+function rxDrugForField(field) {
+  return field?.closest?.(".rx-drug") || field?.closest?.(".rx-amount-row")?.drug;
 }
 
 let rxRowSerial = 0;
