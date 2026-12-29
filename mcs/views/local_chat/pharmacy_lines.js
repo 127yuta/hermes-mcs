@@ -870,6 +870,7 @@ function rxPortionCheck(row, open) {
   const readCount = rxReadPortionCount(row);
   const state = {parts, total, readCount};
   if (!parts.length && !readCount && !open) return state;
+  const rp = row.closest(".rx-rp");
   const unit = row.inputs.unit.value.trim().normalize("NFKC");
   if (row.more.single.value.trim()) state.pending = "1回量と不均等量のどちらかを入力してください。";
   else if (row.epForm !== "1") state.pending = "内服の1日量を確認してください。";
@@ -879,11 +880,14 @@ function rxPortionCheck(row, open) {
     if (unit) state.issue = [row.inputs.unit, state.pending];
   } else if (!row.inputs.potency.value || row.amountCheck || row.editingProduct) {
     state.pending = "薬品と用量・単位・力価区分を確認してください。";
-  } else if (row.closest(".rx-rp")?.directions.countConflict()) state.pending = "1日の回数を確認してください。";
+  } else if (rp?.inputs.per_day.validity?.valid === false || rp?.directions.countConflict()) {
+    // A blank count permits the original slots. Zero or a partial number cannot confirm a sum.
+    state.pending = "1日の回数を確認してください。";
+  }
   if (!parts.length && !readCount) return state;
   const at = (index, hint, message) => ({...state, hint, issue: [row.portions[index], (index + 1) + "回目" + message]});
   if (readCount && daily && daily !== readCount) {
-    const {per_day, usage} = row.closest(".rx-rp").inputs;
+    const {per_day, usage} = rp.inputs;
     const pending = "読み取った内訳は" + readCount + "回分です。用法と1日の回数を確認してください。";
     return {...state, pending, issue: [per_day.readOnly ? usage : per_day, pending]};
   }

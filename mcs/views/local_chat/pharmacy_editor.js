@@ -225,10 +225,10 @@ function rxProblems(form, serverFields = []) {
   }
   // Keep one destination for F8 and the summary. Only the finder splits reasons by source.
   for (const item of issues.values()) {
-    if (!item.doseSources || !item.sharedText) continue;
+    if (!item.doseSources) continue;
     item.prefix = grid.rpOf(item.input).getAttribute("aria-label") + "　";
     const details = Array.from(item.doseSources, ([row, text]) => "薬剤" + row.number + "　" + text);
-    item.text = [item.sharedText, ...details].join("　");
+    item.text = [item.sharedText, ...details].filter(Boolean).join("　");
   }
   return [...issues.values()];
 }
