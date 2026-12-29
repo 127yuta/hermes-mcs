@@ -2,6 +2,7 @@
 from collections import defaultdict
 from contextlib import nullcontext
 from dataclasses import dataclass
+from datetime import date
 
 import homecare_absences
 import homecare_links
@@ -37,19 +38,25 @@ class _Course:
     confirmed: bool
     pending: tuple
     first_dose: str | None
+    dose_dates: tuple[str, ...]
+
+    def covers(self, timing):
+        if not timing or not self.slots:
+            return True
+        return timing == self.timing if self.timing else timing in self.slots
 
 
-def _first_dose(line, rules, start, end):
-    """A confirmed calendar window alone says nothing about the first dose of a non-daily course."""
+def _dosing_days(line, rules, start, end):
+    """Keep the explicit dates used for both the first dose and the pack check."""
     if any(pharmacy_directions.spacing(line)) or any(r["value"].get("start_basis") == "unknown" for r in rules):
-        return None
+        return None, ()
     if all(r["value"]["pattern"] == "daily" for r in rules):
-        return start
+        return start, ()
     if len(rules) == 1 and rules[0]["value"]["pattern"] == "specific_dates" and (dates := rules[0]["value"].get("dates")):
         first = min(dates)
         if start <= first <= end:
-            return first
-    return None
+            return first, tuple(dates)
+    return None, ()
 
 
 def _courses(rx):
@@ -85,8 +92,30 @@ def _courses(rx):
                              and line["line_kind"] == "regular"
                              and not rx.get("unreadable_targets"))
             end = end.isoformat() if end else None
-            first = _first_dose(line, known, start, end) if confirmed and not pending else None
-            yield _Course(line["position"], timing, slots, start, end, confirmed, pending, first)
+            first, dates = _dosing_days(line, known, start, end) if confirmed and not pending else (None, ())
+            yield _Course(line["position"], timing, slots, start, end, confirmed, pending, first, dates)
+
+
+def _by_position(courses):
+    grouped = defaultdict(list)
+    for course in courses:
+        grouped[course.position].append(course)
+    return grouped
+
+
+def _pack_conflict(courses, timing, seen):
+    """A placed pack must agree with both the slot and any explicit dose days for that slot."""
+    if not timing:
+        return None
+    course = next((c for c in courses if c.covers(timing)), None)
+    if not course:
+        return "timing_mismatch"
+    if course.dose_dates and seen["result"] == "set" and seen["starts_on"]:
+        start, end = seen["starts_on"], seen["ends_on"]
+        days = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
+        if sum(start <= day <= end for day in course.dose_dates) < days:
+            return "schedule_mismatch"
+    return None
 
 
 @dataclass(frozen=True)
@@ -94,18 +123,18 @@ class _Target:
     """None leaves the previous lines unresolved. An empty set explicitly rules them out."""
     positions: frozenset[int] | None = None
     timing: str | None = None
-    mismatch: bool = False
+    conflict: str | None = None
     current_position: int | None = None
 
     @property
     def previous_timing(self):
         # A new prescription's slot cannot identify a previous prescription's slot.
-        return None if self.mismatch or self.current_position is not None else self.timing
+        return None if self.conflict == "timing_mismatch" or self.current_position is not None else self.timing
 
     def checks(self):
         reasons = ["target_unknown"] if self.positions is None else []
-        if self.mismatch:
-            reasons.append("timing_mismatch")
+        if self.conflict:
+            reasons.append(self.conflict)
         return reasons
 
 
@@ -115,9 +144,10 @@ class _Review:
     def __init__(self, rx, through, position, current):
         previous = list(_courses(rx))
         self.current = current
-        self.current_courses = list(_courses(current)) if current else []
-        self.editions = {r["prescription_id"]: (r["version"], {c.position: c.slots for c in courses})
-                         for r, courses in ((rx, previous), (current, self.current_courses)) if r}
+        self.editions = {rx["prescription_id"]: (rx["version"], _by_position(previous))}
+        self.current_courses = _by_position(_courses(current)) if current else {}
+        if current:
+            self.editions[current["prescription_id"]] = current["version"], self.current_courses
         self.through = through
         selected = [c for c in previous if position is None or c.position == position]
         if not selected:
@@ -128,13 +158,17 @@ class _Review:
         self.earliest = min(c.start or "" for c in self.courses)
         self.items = []
         self.evidence_versions = {}
+        self.start_candidates = []
+        self.current_conflicts = set()
 
     def remember(self, row):
         """A second correction can change the evidence without changing an existing hold."""
-        seen = row.get("observation")
-        observation = ((seen["observation_id"], seen["version"], seen["current_visit_version"], seen["stale"])
-                       if seen else None)
-        self.evidence_versions[row["root_id"]] = (row["version"], bool(row["stale"]), observation)
+        observation = None
+        if seen := row.get("observation"):
+            observation = (seen["observation_id"], seen["version"], seen["current_visit_version"],
+                           seen["current"], seen["stale"])
+        self.evidence_versions[row["root_id"]] = (row["version"], bool(row["stale"]),
+                                                 bool(row.get("post_stale")), observation)
 
     def overlaps(self, start, end):
         """An unknown start or end cannot exclude a record from the review."""
@@ -150,15 +184,22 @@ class _Review:
                 continue
             if c.start and end and end < c.start:
                 continue
-            if timing and ((c.timing and timing != c.timing) or (c.slots and timing not in c.slots)):
+            if not c.covers(timing):
                 continue
             yield c
 
-    def add(self, destination, reference, reasons, *, start=None, end=None, latest=None, target=_Target(), hold=True):
+    def add(self, destination, reference, reasons, *, start=None, end=None, latest=None, target=_Target(), hold=True,
+            check_start=False):
         eligible = defaultdict(list)
         for c in self.matching(start, end or latest, target):
             held = hold(c) if callable(hold) else hold
             eligible[target.previous_timing or c.timing, held].append(c.position)
+        # Count a current line once even when it affects several previous slots.
+        if target.current_position is not None and any(held for _, held in eligible):
+            if target.conflict:
+                self.current_conflicts.add(target.current_position)
+            elif check_start:
+                self.start_candidates.append((target, start, reference))
         for (slot, held), matched in eligible.items():
             self.items.append({"scope": "unknown" if target.positions is None else "linked", "positions": matched,
                                "timing": slot, "starts_on": start, "ends_on": end, "hold": held,
@@ -175,7 +216,9 @@ class _Review:
             # A changed header or inquiry does not change an exact prescription key.
             links = [line]
         else:
-            links = seen["targets"] if fresh or pack is not None else ()
+            # Even a retired observation can identify a different prescription.
+            # A retired link cannot narrow the selected prescription to a particular line.
+            links = seen["targets"] if seen else ()
         if not links:
             return [_Target(timing=timing if pack else None)]
         previous = defaultdict(set)
@@ -188,18 +231,18 @@ class _Review:
                 continue
             if key not in self.editions:
                 continue
-            version, slots = self.editions[key]
-            if (link.get("prescription_version") != version or position not in slots
-                    or (not direct and link.get("stale"))):
+            version, courses = self.editions[key]
+            if (link.get("prescription_version") != version or position not in courses
+                    or (not direct and (not seen["current"] or link.get("stale")))):
                 unknown = True
                 continue
-            mismatch = bool(timing and slots[position] and timing not in slots[position])
+            conflict = _pack_conflict(courses[position], timing, seen)
             if self.current and key == self.current["prescription_id"]:
-                targets.append(_Target(timing=timing, mismatch=mismatch, current_position=position))
+                targets.append(_Target(timing=timing, conflict=conflict, current_position=position))
             else:
-                previous[mismatch].add(position)
-        for mismatch, positions in previous.items():
-            targets.append(_Target(frozenset(positions), timing, mismatch))
+                previous[conflict].add(position)
+        for conflict, positions in previous.items():
+            targets.append(_Target(frozenset(positions), timing, conflict))
         if unknown:
             targets.append(_Target())
         return targets or [_Target(frozenset())]
@@ -210,20 +253,21 @@ class _Review:
         return {"prescription_id": self.current["prescription_id"], "prescription_version": self.current["version"],
                 "position": target.current_position}
 
-    def current_starts(self, target, day):
-        if not day or target.current_position is None or target.mismatch:
-            return []
-        starts = []
-        for c in self.current_courses:
-            if c.position != target.current_position or not c.first_dose or c.first_dose <= day:
+    def resolve_starts(self):
+        """Wait for all discharge lines and standalone packs before returning any first dose."""
+        for target, day, reference in self.start_candidates:
+            if target.current_position in self.current_conflicts:
                 continue
-            if self.through and c.first_dose > self.through:
-                continue
-            if target.timing and c.timing and target.timing != c.timing:
-                continue
-            slot = c.timing or (target.timing if c.slots else None)
-            starts.append({"starts_on": c.first_dose, "timings": [slot] if slot else list(c.slots)})
-        return starts
+            starts = []
+            for c in self.current_courses[target.current_position]:
+                if not c.first_dose or c.first_dose <= day:
+                    continue
+                if (self.through and c.first_dose > self.through) or not c.covers(target.timing):
+                    continue
+                slot = c.timing or (target.timing if c.slots else None)
+                starts.append({"starts_on": c.first_dose, "timings": [slot] if slot else list(c.slots)})
+            if starts:
+                reference["current_starts"] = starts
 
 
 def _discharge_events(header):
@@ -240,9 +284,10 @@ def _discharge_events(header):
         if plan and plan != actual:
             yield "plan_replaced", plan, False
         yield "discharged", actual, True
-    elif plan:
+    elif plan and not data.get("readmitted_on"):
         yield "planned_only", plan, True
     else:
+        # Readmission bounds an undated discharge even if an earlier plan is still on file.
         yield "discharge_date_unknown", None, True
 
 
@@ -264,10 +309,6 @@ def _medicine(review, header, row):
 
     for target in review.targets(row):
         reference = ref | review.current_reference(target)
-        if not stale and row["state"] == "confirmed":
-            starts = review.current_starts(target, header["details"].get("discharged_on"))
-            if starts:
-                reference["current_starts"] = starts
         yield target, reference, [*reasons, *target.checks()], row
 
 
@@ -302,6 +343,8 @@ def _transitions(review, db, patient, reader, home):
     boundaries = defaultdict(list)
     readmissions = []
     for header, lines in groups:
+        # The post can disappear when a correction has already invalidated every child.
+        review.remember(header)
         ref = {"transition_id": header["root_id"], "transition_version": header["version"]}
         readmitted = header["details"].get("readmitted_on")
         if readmitted:
@@ -318,7 +361,7 @@ def _transitions(review, db, patient, reader, home):
                 # A same-day readmission cannot inherit the earlier stay's targets.
                 previous_stay = day == readmitted and stays.get(day) == day
                 boundaries[day].append([] if previous_stay else [target for target, *_ in medicines])
-                for row in (header, *lines):
+                for row in lines:
                     review.remember(row)
             for target, line, checks, row in medicines:
                 reasons = [reason, *checks] if active else [reason]
@@ -326,10 +369,10 @@ def _transitions(review, db, patient, reader, home):
                 if reason == "discharged":
                     # Confirmation alone is not a new start instruction for the old course.
                     reasons.append("check_restart")
-                else:
-                    reference.pop("current_starts", None)
+                confirmed = row["state"] == "confirmed" and not (header["stale"] or row["stale"])
                 if review.add("discharge", reference, reasons, target=target,
-                              start=day, end=day, latest=readmitted, hold=active):
+                              start=day, end=day, latest=readmitted, hold=active,
+                              check_start=reason == "discharged" and confirmed):
                     review.remember(row)
     for day, ref, stale in readmissions:
         _stay(review, boundaries, "readmitted", day, stays.get(day), ref, stale=stale)
@@ -390,7 +433,7 @@ def _packs(review, rows):
                      "visit_version": row["current_visit_version"]}
         for target in review.targets(pack=row):
             # A matching new pack alone says nothing about remaining old packs.
-            unresolved = row["stale"] or target.mismatch or row["result"] == "unclear"
+            unresolved = row["stale"] or bool(target.conflict) or row["result"] == "unclear"
             if target.current_position is not None and not unresolved:
                 continue
 
@@ -451,10 +494,11 @@ def read(db, params, ctx):
             for start, end in course.pending:
                 review.add("prescriptions", previous, ["schedule_unconfirmed"], start=start, end=end,
                            target=target)
-        home = observations.history(db, patient)
+        home = observations.history(db, patient, include_old=True)
         _transitions(review, db, patient, ctx.care_events, home)
         _residencies(review, db, patient)
-        _packs(review, home)
+        _packs(review, (row for row in home if row["current"]))
+        review.resolve_starts()
         revision = payload_hash([result, source, comparison, review.evidence_versions,
                                  homecare_links.history_heads(db, patient_id=patient)])
         if "revision" in params and params["revision"] != revision:
