@@ -696,9 +696,13 @@ function rxEntryResume(form, grid, focusField, capture, resumePreview) {
     clear();
     const pending = field.closest(".rx-prep-editor") ? grid.prepInput :
       field.closest(".rx-instruction-editor") ? grid.instructionInput : null;
-    const row = pending?.rxRow || field.closest(".rx-drug") || field.closest(".rx-amount-row")?.drug;
-    const rp = row ? grid.rpOf(row) : field.closest(".rx-rp");
-    const position = rp?.number ? `剤${rp.number}` + (row ? `・${grid.rowsOf(rp).indexOf(row) + 1}薬目` : "") : "";
+    // The opening row may no longer be selected. Name only the position shared by all current targets.
+    const targets = pending?.rxTargets();
+    const row = targets ? targets[0] : field.closest(".rx-drug") || field.closest(".rx-amount-row")?.drug;
+    const rp = row ? grid.rpOf(row) : !targets && field.closest(".rx-rp");
+    const shared = rp?.number && (!targets || targets.every(drug => grid.rpOf(drug) === rp));
+    const index = shared && row && (!targets || targets.length === 1) ? grid.rowsOf(rp).indexOf(row) : -1;
+    const position = shared ? `剤${rp.number}` + (index >= 0 ? `・${index + 1}薬目` : "") : "";
     const kind = grid.instructionPanel?.querySelector('[name="ix_kind"]')?.value;
     const label = pending?.rxLabel || RX_IX_KINDS[kind]?.split("（")[0];
     const note = [position, pending ? (label || "指示") + "の入力途中（未反映）" :
@@ -1493,6 +1497,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       note.value = previous.note || "";
       memo.open = Boolean(note.value);
       issued.value = "";
+      clearResume();
       copySource = previous;
       grid.load(rxStoredLines(previous).map(line => ({...line, started_on: null, ended_on: null})), previous.prep_groups, previous.mixes, previous.rp_numbers);
       grid.loadInstructions?.(previous.instructions, {mode: "copy", source: {id: previous.prescription_id, version: previous.version}});
@@ -1517,7 +1522,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       defaults.apply();
       rowDraft?.reset();
       bindPrescription();
-      focusReadingStart(issued, form);
+      if (!document.hidden && !document.documentElement?.hidden) focusReadingStart(issued, form);
     } catch {
       if (scope.current() && !blocked) message.textContent = "前回の処方を読み込めませんでした。もう一度お試しください。";
     } finally {

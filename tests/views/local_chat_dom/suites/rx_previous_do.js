@@ -178,6 +178,46 @@ async function checkOmittedSourceRequiresChoice() {
   } finally {h.restore();}
 }
 
+async function checkInterruptedCopy() {
+  const h = rxWorkspaceHarness(), originalHidden = document.hidden;
+  const drafts = h.model.editorDrafts;
+  try {
+    h.model.editorDrafts = false;
+    for (const unreadable of [false, true]) {
+      const previous = rxPreviousRecord({effective_source_id: 17, unreadable_targets: unreadable});
+      const page = {previous: [sourceOf(previous)], more: false};
+      let finish;
+      h.answers[route] = params => params.id
+        ? new Promise(resolve => {finish = () => resolve({...page, items: [previous]});})
+        : {...page, items: []};
+      const form = h.run("rxForm")(1, null, () => {});
+      document.body.append(form);
+      await settle();
+      const copying = form.querySelector(".rx-do").onclick();
+      await settle();
+      button(form, "処方内容").click();
+      const issued = form.querySelector('[name="issued_on"]');
+      issued.focus();
+      document.hidden = true;
+      form.entryVisibility(true);
+      document.activeElement = document.body;
+      finish();
+      await copying;
+      document.hidden = false;
+      form.entryVisibility(false);
+      assert.equal(form.grid.collect().lines.length, unreadable ? 0 : 4);
+      assert.equal(form.querySelector(".rx-entry-return").hidden, !unreadable);
+      assert.ok(document.activeElement === document.body);
+      form.remove();
+    }
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {
+    document.hidden = originalHidden;
+    h.model.editorDrafts = drafts;
+    h.restore();
+  }
+}
+
 async function checkUnreadableTargets() {
   const h = rxWorkspaceHarness();
   try {
@@ -205,5 +245,5 @@ async function checkUnreadableTargets() {
 }
 
 module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, checkOmittedSourceRequiresChoice,
-  checkUnreadableTargets].map(test =>
+  checkUnreadableTargets, checkInterruptedCopy].map(test =>
   whenPharmacy(collected("1655 " + test.name, test)));

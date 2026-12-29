@@ -148,9 +148,10 @@ function rxPrepEditor(grid, unmark) {
       else grid.changed();
       (grid.rows().includes(row) ? row : grid.rows()[0])?.inputs.drug_name.focus();
     };
+    const selectedRows = () => members.filter(member => member.input.checked).map(member => member.drug);
     const apply = () => {
       if (stale()) return;
-      const rows = members.filter(member => member.input.checked).map(member => member.drug);
+      const rows = selectedRows();
       const memo = note.value.trim();
       if (reason) {
         if (!reason.value) return warn("包外の理由を選んでください。", reason);
@@ -188,7 +189,7 @@ function rxPrepEditor(grid, unmark) {
       timings: timings[0], pack_exclusion: reason, pack_exclusion_note: note};
     const target = Object.hasOwn(fields, part) && fields[part];
     grid.prepInput = target || kind || reason || members[0]?.input || ratio;
-    grid.prepInput.rxRow = row;
+    grid.prepInput.rxTargets = reason ? () => [row] : selectedRows;
     grid.prepInput.rxLabel = group ? "調剤グループ" : mix ? "混合" : "包外";
     const description = source?.getAttribute("aria-describedby");
     if (description) grid.prepInput.setAttribute("aria-describedby", description);
@@ -769,8 +770,9 @@ function rxPrepEditor(grid, unmark) {
       return {_scope: scopeSelect.value, _keys: chosen.map(c => c.key).filter(Boolean), _rps: chosen.map(c => c.rp).filter(Boolean),
         _preps: chosen.map(c => c.prep).filter(Boolean)};
     };
+    const selectedRows = () => targetRows(selectedTargets(), rows);
     const selected = mode => {
-      const included = mode === "all" ? rows : targetRows(selectedTargets(), rows);
+      const included = mode === "all" ? rows : selectedRows();
       return included.map(r => ({label: rowLabel(r), number: rows.indexOf(r) + 1, rp: grid.rpOf(r)}));
     };
     const drawTargets = () => {
@@ -1028,7 +1030,7 @@ function rxPrepEditor(grid, unmark) {
     const detail = control?.closest("details");
     if (detail && editor.contains(detail)) detail.open = true;
     grid.instructionInput = control || kindSelect;
-    grid.instructionInput.rxRow = row;
+    grid.instructionInput.rxTargets = selectedRows;
     grid.prepStarted();
     if (change === "pca" && control) warn(pcaMessage(existing), control);
     else grid.instructionInput.focus();

@@ -241,7 +241,9 @@ async function checkReturnToInstruction() {
       };
       hide();
       visibility(false);
-      assert.ok(!bar.hidden && content(bar).includes("剤2・2薬目　" + title + "の入力途中（未反映）"));
+      const position = mix ? "剤2" : "剤2・2薬目";
+      assert.ok(!bar.hidden && content(bar).includes(position + "　" + title + "の入力途中（未反映）"));
+      if (mix) assert.doesNotMatch(content(bar), /薬目/, "both members of the mixture are selected");
       assert.ok(document.activeElement === document.body);
       back.click();
       assert.ok(bar.hidden && document.activeElement === input);
@@ -300,6 +302,29 @@ async function checkReturnToInstruction() {
       button(editor, "やめる").click();
       assert.ok(!form.draftRestoreBlock());
       assert.equal(JSON.stringify(grid.collect()), before);
+    }
+    // Change the selection after opening. The return point must never name a deselected drug.
+    for (const group of [true, false]) {
+      if (group) grid.openPrep("group", row);
+      else grid.openInstruction("processing", row);
+      const editor = group ? grid.prepPanel : grid.instructionPanel;
+      const checks = editor.querySelectorAll(group ? '[name="prep_member"]' : '[name="ix_target"]');
+      for (const [selection, expected] of [
+        [[2], /剤2・1薬目/], [[0, 1], /剤1　/], [[0, 2], /^(?!.*剤\d)/], [[], /^(?!.*剤\d)/],
+      ]) {
+        checks.forEach((input, i) => {input.checked = selection.includes(i);});
+        checks[2].focus();
+        visibility(true);
+        document.activeElement = document.body;
+        visibility(false);
+        assert.ok(!bar.hidden);
+        assert.match(content(bar), expected);
+        assert.doesNotMatch(content(bar), /剤2・2薬目/);
+        back.click();
+        assert.ok(document.activeElement === checks[2]);
+        assert.equal(JSON.stringify(grid.collect()), before);
+      }
+      button(editor, "やめる").click();
     }
     for (const [kind, name, value] of [
       ["topical_mix", "ix_site_location", "合成の部位"], ["powder_liquid_mix", "ix_packets_count", "18"],
