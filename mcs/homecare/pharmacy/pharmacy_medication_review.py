@@ -15,6 +15,7 @@ import pharmacy_copy as copying
 from pharmacy_expected import line_timings
 from pharmacy_instructions import course_line_keys
 from pharmacy_medication_changes import SLOTS, load_courses, product, source_editions
+import pharmacy_regular_history as history
 import pharmacy_sources as sources
 import pharmacy_prescriptions as prescriptions
 
@@ -397,7 +398,7 @@ def _copy_warning(ref, event, slot, overlaps, index, reason):
     return reason
 
 
-_EXCLUDED = {"temporary", "bridge", "ended_prn", "stop", "switch", "resume", "ended", "superseded"}
+_EXCLUDED = {"temporary", "bridge", "ended_prn", "stop", "switch", "resume", "ended", "superseded", "already_used"}
 
 
 def _review_days(events, courses, on, through):
@@ -574,26 +575,37 @@ def _check_renewal(rows, newer, matches):
             row["references"].update(other["references"])
 
 
-def _regular(db, patient, on, through, used=()):
+def _regular(db, patient, on, through, used="", *, issued_on=None, current=None):
     """元の Do は全行のまま。明示定期を選んだ場合だけ、候補と外した行を同じ版から返す。"""
-    _window(on, through)
-    choices = sources.previous_choices(db, patient, used=used, regular_on=on)
+    if issued_on != "":
+        _window(on, through)
+    headers = prescriptions.history_headers(db, patient)
+    result = {"patient_id": patient, "on": on, "through": through, "items": []}
+    if issued_on is None:
+        choices = sources.previous_choices(db, patient, used=used, regular_on=on)
+    else:
+        choices = history.choices(db, patient, headers, issued_on, on, through, used, current)
+        result.update(issued_on=issued_on, unresolved=choices["unresolved"])
+    result["omitted"] = choices.get("previous_omitted")
 
     def group(row):
         return sources.group_key(row["effective_source_id"], row["institution"], row["department"])
 
     anchors = {group(row): row for row in choices["previous"]}
+    if issued_on == "":
+        result["items"] = [dict(row, source_key=source, positions=[]) for source, row in anchors.items()]
+        return result
     if not anchors:
-        return {"patient_id": patient, "on": on, "through": through, "items": [], "omitted": choices.get("previous_omitted")}
+        return result
     ids = {row["prescription_id"] for row in anchors.values()}
     later = defaultdict(list)
     renewals = defaultdict(dict)
     source_keys = {}
-    for row in prescriptions.history_headers(db, patient):
+    for row in headers:
         source = sources.group_key(row["source_key"], row["institution"], row["department"])
         key, issued, kind = row["prescription_id"], row["issued_on"], row["prescription_kind"]
         source_keys[key] = source, kind
-        if source not in anchors or not anchors[source]["issued_on"] <= issued <= through:
+        if key == current or source not in anchors or not anchors[source]["issued_on"] <= issued <= through:
             continue
         if kind != "regular":
             later[source].append(key)
@@ -605,7 +617,7 @@ def _regular(db, patient, on, through, used=()):
     courses = _active(db, patient, ids)
     recorded = _events(db, patient, courses)
     evidence = payload_hash(recorded)
-    items = []
+    items = result["items"]
     for source, header in anchors.items():
         key = header["prescription_id"]
         rx = courses[key]
@@ -614,7 +626,7 @@ def _regular(db, patient, on, through, used=()):
                    for other in later[source] for i in range(1, len(courses[other]["lines"]) + 1)]
         rows = [dict(_line(rx, i), checks=defaultdict(set), references=set()) for i in range(1, len(rx["lines"]) + 1)]
         items.append({**header, "source_key": source, "rows": rows, "skipped": skipped, "skipped_count": len(skipped)})
-    current = {}
+    renewed = {}
     for day in _review_days(recorded, (courses[key] for key in ids), on, through):
         events, decisions = _resolve(recorded, day, SLOTS)
         overlaps = _overlap_rows(events, decisions, day, source_keys)
@@ -626,9 +638,9 @@ def _regular(db, patient, on, through, used=()):
                 matches = _renewed_positions(courses[item["prescription_id"]], latest)
                 refs = [_line(latest, i) for i in range(1, len(latest["lines"]) + 1)]
                 skipped = [ref for ref in item["skipped"] if ref["issued_on"] >= day]
-                current[source] = matches, refs, skipped
-            if source in current:
-                matches, refs, skipped = current[source]
+                renewed[source] = matches, refs, skipped
+            if source in renewed:
+                matches, refs, skipped = renewed[source]
                 newer = _review_rows(refs, skipped, events, decisions, overlaps, day)
                 _check_renewal(rows, newer, matches)
             for ref, row in zip(item["rows"], rows, strict=True):
@@ -636,24 +648,46 @@ def _regular(db, patient, on, through, used=()):
                     ref["checks"][slot].update(issues)
                 ref["references"].update(row["references"])
     for item in items:
+        if issued_on is not None:
+            history.check_rows(item, courses[item["prescription_id"]], recorded, through)
         rows = item["rows"] = [_summarize(ref) for ref in item["rows"]]
         item["positions"] = [row["position"] for row in rows if row["status"] == "eligible"]
         item["excluded_count"] = sum(row["status"] == "excluded" for row in rows)
         item["review_count"] = sum(row["status"] == "review" for row in rows)
-        item["revision"] = payload_hash([on, through, item, evidence, renewals[item["source_key"]]])
-    return {"patient_id": patient, "on": on, "through": through, "items": items,
-            "omitted": choices.get("previous_omitted")}
+        basis = [on, through, item, evidence, renewals[item["source_key"]]]
+        if issued_on is not None:
+            basis.extend((issued_on, used, current))
+        item["revision"] = payload_hash(basis)
+    return result
+
+
+def _issued_regular(db, patient, issued_on, on, through, *, used="", current=None):
+    """今回の処方日を指定した照合では、壊れた保存内容を読み飛ばして別の版を選ばない。"""
+    try:
+        return _regular(db, patient, on, through, used, issued_on=issued_on, current=current)
+    except (json.JSONDecodeError, RecursionError):
+        return {"patient_id": patient, "on": on, "through": through, "issued_on": issued_on, "items": [],
+                "omitted": "latest", "unresolved": [{"reason": "unreadable"}]}
 
 
 def check_regular_copy(db, patient, origin, values, expected_key, expected_version):
     """保存時にも候補を読み直す。除外行・判断待ち・別時点を自動複製の元にできない。"""
     request = values["regular_copy"]
-    if (not isinstance(request, dict) or request.keys() != {"on", "through", "revision", "positions"}
+    required = {"on", "through", "revision", "positions"}
+    if (not isinstance(request, dict) or request.keys() not in (required, required | {"issued_on"},
+                                                              required | {"issued_on", "used"})
             or not positive(expected_version) or not expected_key):
         raise InvalidFields(["regular_copy"])
-    result = _regular(db, patient, request["on"], request["through"])
+    if "issued_on" in request:
+        if not calendar_date(request["issued_on"]) or request["issued_on"] != values["issued_on"]:
+            raise InvalidFields(["regular_copy.issued_on"])
+        result = _issued_regular(db, patient, request["issued_on"], request["on"], request["through"],
+                                 used=request.get("used", ""))
+    else:
+        result = _regular(db, patient, request["on"], request["through"])
     match = next((item for item in result["items"] if item["prescription_id"] == origin["prescription_id"]), None)
-    if not match or match["source_key"] != expected_key or match["revision"] != request["revision"]:
+    if (not match or match["source_key"] != expected_key or match["revision"] != request["revision"]
+            or match["version"] != expected_version or origin["version"] != expected_version):
         raise Conflict("version_conflict")
     positions, lines = request["positions"], values["lines"]
     if (not isinstance(positions, list) or len(positions) != len(lines) or not match["positions"]
@@ -663,6 +697,8 @@ def check_regular_copy(db, patient, origin, values, expected_key, expected_versi
         raise InvalidFields(["regular_copy.positions"])
     if origin.get("note") and (values.get("note") or "").strip() == origin["note"]:
         raise InvalidFields(["note"])
+    if "issued_on" in request:
+        history.check_copy(db, match, origin, values)
     for pos, line in zip(positions, lines, strict=True):
         if pos is None:
             continue
@@ -676,8 +712,39 @@ def check_regular_copy(db, patient, origin, values, expected_key, expected_versi
             raise InvalidFields(["regular_copy.positions"])
 
 
+def regular_references(db, patient, current, *, on=None, through=None):
+    """同じ患者の検証済みプレビューまたは有効版に対応する元行を読み取る。日付は適用しない。"""
+    if current["patient_id"] != patient:
+        raise ValueError("not_found")
+    issued = current["issued_on"]
+    first = issued if on is None else on
+    result = _issued_regular(db, patient, issued, first, first if through is None else through,
+                             current=current.get("prescription_id"))
+    return {"patient_id": patient, "current": current.get("prescription_id"), "current_version": current.get("version"),
+            "matches": history.references(db, result, current), "unresolved": result["unresolved"]}
+
+
 def read(db, patient, params):
     """Called from the scoped prescriptions read, in its existing snapshot."""
+    if params["part"] == "previous-regular":
+        if "current" in params or "current_version" in params:
+            if set(params) - {"part", "patient", "current", "current_version", "on", "through"}:
+                raise ValueError("bad_request")
+            key, version = record_id(params.get("current")), record_id(params.get("current_version"))
+            current = load_courses(db, patient, {key}).get(key)
+            if not current:
+                raise ValueError("not_found")
+            if current["version"] != version or current["voided_at"] is not None:
+                raise Conflict("version_conflict")
+            return regular_references(db, patient, current, on=params.get("on"), through=params.get("through"))
+        if "issued_on" in params or "on" not in params:
+            issued = params.get("issued_on", "")
+            on = params.get("on", issued)
+            if (set(params) - {"part", "patient", "issued_on", "on", "through", "used"}
+                    or issued != "" and not calendar_date(issued) or "on" in params and not calendar_date(on)
+                    or "through" in params and not calendar_date(params["through"])):
+                raise ValueError("bad_request")
+            return _issued_regular(db, patient, issued, on, params.get("through", on), used=params.get("used", ""))
     on = params.get("on")
     if not calendar_date(on):
         raise ValueError("bad_request")
