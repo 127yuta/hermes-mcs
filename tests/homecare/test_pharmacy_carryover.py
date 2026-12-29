@@ -212,14 +212,17 @@ class TestCarryover(TestCase):
             self._check_overlap(rows, morning=(5, 7), evening=(8, 10))
 
     def test_overlap_confirmed_slot_periods_do_not_expand_for_the_same_dose_or_frequency(self):
-        for field, single in (("quantity", "2"), ("quantity", ""), ("per_day", "")):
+        for field, single in (("quantity", "2"), ("quantity", ""), ("equivalent", ""), ("per_day", "")):
             with self.subTest(field=field, single=single):
                 old, drugs = self._overlap_case()
                 extra = _drug("A", 4, amount="4", single=single, slots=("morning", "evening"), days=6,
                               started_on="2027-01-05", ended_on="2027-01-10")
                 schedules = [care._daily(5, 7, position=5), care._daily(8, 10, position=5, timing="evening")]
-                if field == "quantity":
-                    schedules = [care._quantity(rule, "2") for rule in schedules]
+                if field in ("quantity", "equivalent"):
+                    schedules = [care._quantity(schedules[0], "2"),
+                                 care._quantity(schedules[1], "4/2" if field == "equivalent" else "2")]
+                    if field == "equivalent":
+                        schedules[1]["targets"] = [{"scope": "rp", "number": 4}]
                 else:
                     for rule in schedules:
                         rule["value"]["per_day"] = 1
@@ -367,13 +370,18 @@ class TestCarryover(TestCase):
             self.assertEqual((prior["starts_on"], prior["ends_on"]), (day, day))
 
     def test_previous_temporary_sibling_uses_current_dose_days_but_a_regular_duplicate_still_needs_review(self):
-        for day, role in ((6, "temporary"), (7, "temporary"), (6, "continue")):
-            with self.subTest(day=day, role=role):
+        for day, role, linked in ((6, "temporary", False), (7, "temporary", False), (6, "continue", False),
+                                  (6, "temporary", True), (7, "temporary", True)):
+            with self.subTest(day=day, role=role, linked=linked):
                 self.patient = self.w.pid = kit.patient(self.db, self.actor)["patient_id"]
                 when = f"2027-01-{day:02}"
                 regular = _drug("A", days=14, started_on="2026-12-18", ended_on="2026-12-31")
                 extra = _drug("A", 2, amount="2", days=1, started_on=when, ended_on=when)
                 order = _item(position=2, role=role, start=when, ends_on=when)
+                if linked:
+                    earlier = self.w.create("2026-12-01", [_drug("A", days=1, started_on=when, ended_on=when)],
+                                            kind="temporary", institution="合成別院")
+                    order.update(relation="add", previous=_ref(earlier))
                 rx = self.w.create("2026-12-18", [regular, extra], changes=[order], prep_groups=[_group(1, 1)])
                 old = prescriptions.confirm_periods(self.db, rx["prescription_id"], expected_version=rx["version"],
                                                      registry=kit.REGISTRY, actor=self.actor)
@@ -563,6 +571,23 @@ class TestCarryover(TestCase):
                 for rows, matches in self._windows(old, drugs, "DBAC"):
                     self.assertIn("relation_missing", matches[2]["reasons"])
                     self._check_overlap(rows, morning=(5, 11))
+
+    def test_impossible_weekdays_cannot_shorten_a_shared_regular_pack(self):
+        held = [("2027-01-05", "2027-01-11", False)]
+        valid = [("2027-01-05", "2027-01-05", True), ("2027-01-06", "2027-01-11", False)]
+        for start, end, weekday, doses, expected in ((None, 11, "tue", 1, held), (5, None, "mon", 1, held),
+                                                    (None, 11, "wed", 2, held), (None, 11, "wed", 1, valid)):
+            with self.subTest(start=start, end=end, weekday=weekday, doses=doses):
+                self.w.pid = kit.patient(self.db, self.actor)["patient_id"]
+                old = self.previous(_twice_daily("AB", 14), start="2026-12-22", prep_groups=[_group(1, 1, 2)])
+                value = {"pattern": "weekdays", "weekdays": [weekday], "calendar_days": 6, "dose_days": doses}
+                rule = care._quantity(dict(care._daily(start, end), value=value), "2")
+                for rows, _ in self._windows(old, _twice_daily("AB", 7), "AB", instructions=[rule]):
+                    self.assertIsNone(rows["A"]["period"]["next_start"])
+                    self.assertEqual(rows["B"]["period"]["next_start"], "2027-01-05")
+                    for key in "AB":
+                        self.assertEqual(_pack(rows[key]), expected)
+                        self.assertEqual(_pack(rows[key], "evening"), [("2027-01-05", "2027-01-11", True)])
 
     def test_overlap_structured_interval_requires_a_confirmed_first_day(self):
         for step, confirmed in ((2, True), (3, True), (19, True), (2, False)):
@@ -869,6 +894,35 @@ class TestCarryover(TestCase):
                         self.assertEqual(_pack(rows[key]), _january_hold())
                         self.assertEqual(_pack(rows[key], "evening"), evening)
 
+    def test_stop_after_the_last_day_of_one_row_does_not_follow_the_longer_row(self):
+        for target, days in product(("previous", "corrected", "current"), (14, 15)):
+            with self.subTest(target=target, days=days):
+                self.w.pid = kit.patient(self.db, self.actor)["patient_id"]
+                old = self.previous(_twice_daily("AB", 14), prep_groups=[_group(1, 1), _group(2, 2)])
+                drugs = _twice_daily("BA", 28)
+                drugs[1]["days"] = days
+                stop = _item("stop", start="2027-01-15", timings=["evening"], previous={"position": 2})
+                changes = [stop] if target == "current" else []
+                if target != "current":
+                    self.w.create("2026-12-26", [_drug("F")], kind="temporary", changes=[dict(stop, previous=_ref(old))])
+                    if target == "corrected":
+                        old = self.w.update(old, note="合成の訂正")
+                    # 今回の行を伴わない複製元の照会では、開始日の候補範囲全体で中止を検査する。
+                    candidate, = self.w.regular("2027-01-01", issued_on="2027-01-01", through="2027-01-28")
+                    self.assertNotIn(1, candidate["positions"])
+                for rows, matches in self._windows(old, drugs, "BA", changes=changes):
+                    active = days == 15
+                    self.assertEqual(matches[1]["source"], None if active else dict(_ref(old), stored_position=1))
+                    self.assertEqual(rows["A"]["period"]["next_start"], None if active else "2027-01-01")
+                    self.assertEqual(_pack(rows["A"]), [("2027-01-01", f"2027-01-{days}", True)])
+                    evening = [("2027-01-01", "2027-01-14", True)]
+                    if active:
+                        evening.append(("2027-01-15", "2027-01-15", False))
+                    self.assertEqual(_pack(rows["A"], "evening"), evening)
+                    self.assertEqual(rows["B"]["period"]["next_start"], "2027-01-01")
+                    for slot in ("morning", "evening"):
+                        self.assertEqual(_pack(rows["B"], slot), _january_hold())
+
     def test_schedule_calendar_days_and_entered_end_use_the_same_inclusive_boundary(self):
         old = self.previous(_twice_daily("AB", 14), prep_groups=[_group(1, 1, 2)])
         for end, dated in product((7, None), (False, True)):
@@ -966,6 +1020,28 @@ class TestCarryover(TestCase):
                     for key in "AB":
                         self.assertEqual(_pack(rows[key]), _january_hold(*am))
                         self.assertEqual(_pack(rows[key], "evening"), _january_hold(*pm))
+
+    def test_split_doses_compare_exact_amounts_and_resolved_single_line_targets(self):
+        for amount, scope, dated, shared, held in (
+            ("1/2", "line", False, False, ()), ("0.5", "rp", False, False, ()),
+            ("2/4", "rp", True, False, ()), ("0.50001", "rp", True, False, (5, 11)),
+            ("1/2", "rp", True, True, (5, 11)),
+        ):
+            with self.subTest(amount=amount, scope=scope, dated=dated, shared=shared):
+                self.w.pid = kit.patient(self.db, self.actor)["patient_id"]
+                drugs = [_drug(k, 1 if shared else i, slots=("morning", "evening")) for i, k in enumerate("AB", 1)]
+                old = self.previous([dict(line, days=14) for line in drugs], prep_groups=[_group(1, 1, 2)])
+                am = care._quantity(care._daily(5 if dated else None, None), "0.5")
+                pm = care._quantity(care._daily(None, 11 if dated else None, timing="evening"), amount)
+                pm["targets"][0]["scope"] = scope
+                if dated:
+                    for rule in (am, pm):
+                        rule["value"]["calendar_days"] = 7
+                for rows, _ in self._windows(old, drugs, "AB", instructions=[pm, am]):
+                    self.assertIsNone(rows["A"]["period"]["next_start"])
+                    self.assertEqual("schedule_changed" in rows["A"]["period"]["reasons"], bool(held))
+                    for key, slot in product("AB", ("morning", "evening")):
+                        self.assertEqual(_pack(rows[key], slot), _january_hold(*held))
 
     def test_regular_pack_members_end_on_their_own_last_day(self):
         old = self.previous([_drug(k, i, days=14) for i, k in enumerate("AB", 1)], prep_groups=[_group(1, 1, 2)])

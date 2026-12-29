@@ -254,7 +254,7 @@ def check_fills(item, records, courses):
                 item.setdefault("issues", []).append(issue)
 
 
-def check_rows(item, rx, events, through):
+def check_rows(item, rx, events, through, source_ends):
     """元の版の全行で一意性を調べる。期間を過ぎた明示変更も古い量の継続を裏付けない。"""
     if (not rx["lines"] or rx.get("unreadable_targets")
             or any(line.get("unreadable_direction") for line in rx["lines"])):
@@ -268,12 +268,13 @@ def check_rows(item, rx, events, through):
             reasons.add(issue)
         if row["position"] in item["used_positions"]:
             reasons.add("already_used")
+        last = source_ends.get((item["prescription_id"], item["version"], row["position"]), through)
         for event in events:
             change = event["item"]
             before = event["before"]
             if (not before or event["prescription_id"] == item["prescription_id"]
                     or before["prescription_id"] != item["prescription_id"] or before["version"] != item["version"]
-                    or before["position"] != row["position"] or change.get("starts_on", "") > through
+                    or before["position"] != row["position"] or change.get("starts_on", "") > last
                     or change["relation"] == "none"):
                 continue
             reasons.add("intervening_change")

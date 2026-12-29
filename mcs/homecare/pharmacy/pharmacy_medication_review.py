@@ -15,9 +15,9 @@ from pharmacy_change_impact import archived_prescriptions
 from pharmacy_change_reasons import medication_evidence
 import pharmacy_copy as copying
 import pharmacy_directions as directions
-from pharmacy_expected import (line_timings, resolve_line_timings, same_schedule_dose, schedule_bounds,
+from pharmacy_expected import (line_timings, resolve_line_timings, same_schedule_dose, schedule_interval,
                                timing_bounds, timing_schedules)
-from pharmacy_instruction_fields import WEEKDAYS, count_weekdays
+from pharmacy_instruction_fields import WEEKDAYS
 from pharmacy_instructions import course_line_keys, positions as instruction_positions
 from pharmacy_medication_changes import SLOTS, load_courses, product, reference_conflict, source_editions, timings_match
 from pharmacy_paper_lifecycle import traced_lines
@@ -529,15 +529,7 @@ def _dose_intervals(line, issued_on, slots, rules, earliest):
         if not slots and rule.get("timings"):
             yield _DoseInterval(earliest, None)
         else:
-            start, end = schedule_bounds(line, issued_on, rule)
-            if not end:
-                start, end, _ = timing_bounds(line, issued_on, slots, (rule,))
-            weekdays = tuple(value.get("weekdays", ()))
-            if weekdays and start and end and count_weekdays(start, end, weekdays) < value.get("dose_days", 1):
-                # 明記した両端なら受理できない指示。補った日付や曜日で重複の候補を絞らない。
-                yield _DoseInterval(rule.get("starts_on") or line.get("started_on") or earliest,
-                                    rule.get("ends_on") or line.get("ended_on"))
-                continue
+            start, end, weekdays = schedule_interval(line, issued_on, rule, slots=slots)
             # 発行日で隔日の起点は補わない。曜日は開始日が不明でも暦と照合できる。
             interval = 2 if value["pattern"] == "every_other_day" and start else None
             yield _DoseInterval(start or earliest, end, weekdays, interval, tuple(value.get("dates", ())))
@@ -546,7 +538,7 @@ def _dose_intervals(line, issued_on, slots, rules, earliest):
 def _changes_dose(rx, line, rule):
     """日付指定だけならその日を使い、量や回数が変わる場合は通常の服用期間も照合する。"""
     targets = instruction_positions(rule["targets"], rx["lines"], ())
-    return not same_schedule_dose(line, rule, targets, instructions=rx["instructions"])
+    return not same_schedule_dose(line, rule, targets, lines=rx["lines"], instructions=rx["instructions"])
 
 
 def _overlap_periods(courses, bounded):
@@ -695,7 +687,8 @@ def _overlap_rows(events, decisions, day, source_keys, periods, short, current):
         if not after:
             continue
         role = event["item"].get("role")
-        separate = role == "bridge" or not before and role in ("temporary", "unknown")
+        # 旧行の指定は併用関係を結ぶ。臨時薬を次回も複製する定期薬には変えない。
+        separate = role in _SHORT_ROLES
         for slot, timing in event["timings"].items():
             if timing["applies"] == "both":
                 paired[before, slot].add(after)
@@ -954,18 +947,26 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
         items.append({**header, "source_key": source, "rows": rows, "skipped": skipped, "skipped_count": len(skipped)})
     renewed = {}
     present = _repeated(current) if current else []
-    bounded = {}
+    bounded, current_ends, source_ends = {}, {}, {}
     if current:
         # 今回の行同士だけでなく、指示や別紙の臨時薬との照合にも今回の服用日を使う。
-        compare = present or recorded or any(item["skipped"] for item in items)
-        bounded[current["prescription_id"]] = history.current_windows(db, items, courses, current) if compare else {}
+        compare = present or recorded or any(renewals.values()) or any(item["skipped"] for item in items)
+        current_windows = history.current_windows(db, items, courses, current) if compare else {}
+        bounded[current["prescription_id"]] = current_windows
+        # 一意に対応した行では、別の薬のために延ばした照合期間の変更を終了済みの薬に戻さない。
+        for pos, window in current_windows.items():
+            if window.end and on <= window.end < through:
+                current_ends[pos] = source_ends[window.source] = window.end
     windows = _review_intervals(courses, recorded, referenced, source_keys, on, through, bounded)
     for day, _, events, decisions, overlaps in windows:
         if current:
-            reasons = result["current_reasons"]
+            reasons = defaultdict(set)
             _check_current(current, events, decisions, reasons)
             for row, _, _ in _overlapping_lines(_product_pairs(present, present), overlaps):
                 reasons[row["position"]].add("relation_missing")
+            for pos, issues in reasons.items():
+                if day <= current_ends.get(pos, through):
+                    result["current_reasons"][pos].update(issues)
         for item in items:
             source = item["source_key"]
             rows = _review_rows(item["rows"], item["skipped"], events, decisions, overlaps, day)
@@ -980,13 +981,15 @@ def _regular(db, patient, on, through, used="", *, issued_on=None, current=None)
                 newer = _review_rows(refs, skipped, events, decisions, overlaps, day)
                 _check_renewal(rows, newer, matches)
             for ref, row in zip(item["rows"], rows, strict=True):
+                if day > source_ends.get(_key(ref), through):
+                    continue
                 for slot, issues in row["checks"].items():
                     ref["checks"][slot].update(issues)
                 ref["references"].update(row["references"])
     for item in items:
         history.check_fills(item, regulars[item["source_key"]], courses)
         if issued_on is not None:
-            history.check_rows(item, courses[item["prescription_id"]], recorded, through)
+            history.check_rows(item, courses[item["prescription_id"]], recorded, through, source_ends)
         prescription_issues = {ref["reason"] for ref in item.get("issues", ())}
         rows = item["rows"] = [_summarize(ref, prescription_issues) for ref in item["rows"]]
         item["positions"] = [row["position"] for row in rows if row["status"] == "eligible"]

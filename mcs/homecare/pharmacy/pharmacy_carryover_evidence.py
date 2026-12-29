@@ -140,13 +140,14 @@ class Evidence:
                 for n in sorted(targets):
                     pos = self.links.get(n) if prior else n
                     line = rx["lines"][n - 1]
-                    if not pos or expected.same_daily_schedule(line, rule, targets, instructions=rx["instructions"]):
+                    if not pos or expected.same_daily_schedule(line, rule, targets, lines=rx["lines"],
+                                                               instructions=rx["instructions"]):
                         continue
                     ref = {"number": number, "position": n, "scope": "previous" if prior else "current"}
                     if prior:
                         ref.update(_edition(rx))
                     reason = "schedule_changed" if rule["status"] == "confirmed" else "schedule_unconfirmed"
-                    start, end = expected.schedule_bounds(line, rx["issued_on"], rule)
+                    start, end, _ = expected.schedule_interval(line, rx["issued_on"], rule)
                     for timing in rule.get("timings") or [None]:
                         self.add([pos], "schedule", ref, [reason], timing=timing, start=start, end=end,
                                  packing=True, limited=True)

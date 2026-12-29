@@ -11,8 +11,9 @@ import statistics
 
 import pharmacy_directions
 import pharmacy_dosage
-from pharmacy_instruction_fields import calendar_span
+from pharmacy_instruction_fields import calendar_span, count_weekdays
 import pharmacy_instruction_store as instruction_store
+from pharmacy_instructions import positions as instruction_positions
 from pharmacy_prescriptions import EFFECTIVE
 import pharmacy_sources as sources
 import pharmacy_usage
@@ -318,7 +319,7 @@ def timing_schedules(rx, position, slots):
         yield timing, pending, tuple(r for r in selected if r["status"] == "confirmed")
 
 
-def same_schedule_dose(line, rule, targets, *, instructions=()):
+def same_schedule_dose(line, rule, targets, *, lines, instructions):
     """時点の指定範囲で回数と量を比べる。複数薬の合計を各薬に割り振らない。"""
     value = rule["value"]
     slots = set(line_timings(line))
@@ -334,11 +335,17 @@ def same_schedule_dose(line, rule, targets, *, instructions=()):
     # 一部の時点だけの指定からほかの時点の量は補わない。
     if dose["meaning"] == "single" and scope != slots and value["pattern"] == "daily":
         for other in instructions:
-            if (other["kind"] == "schedule" and other["status"] == "confirmed" and other["targets"] == rule["targets"]
-                    and other["value"]["pattern"] == "daily" and other["value"].get("quantity") == dose):
-                timings = other.get("timings") or slots
-                if other["value"].get("per_day", len(timings)) == len(timings):
-                    scope.update(timings)
+            if other["kind"] != "schedule" or other["status"] != "confirmed":
+                continue
+            peer = other["value"]
+            quantity = peer.get("quantity")
+            timings = other.get("timings") or slots
+            # 同じ版で指定を解決し、各1回量を同じ薬品行の1日量・回数と分数で照合する。
+            if (peer["pattern"] == "daily" and quantity and quantity["meaning"] == "single"
+                    and peer.get("per_day", len(timings)) == len(timings)
+                    and instruction_positions(other["targets"], lines, ()) == targets
+                    and pharmacy_dosage.quantity_matches(line, quantity, len(slots), whole=True)):
+                scope.update(timings)
     return pharmacy_dosage.quantity_matches(line, dose, len(slots), whole=scope == slots)
 
 
@@ -357,13 +364,13 @@ def _daily_period(rule):
     return start, end, days, None if start else value.get("start_basis")
 
 
-def same_daily_schedule(line, rule, targets, *, instructions=()):
+def same_daily_schedule(line, rule, targets, *, lines, instructions):
     """同量と確認できる連日指示だけを通常の包装とみなす。"""
     period = _daily_period(rule)
     if period is None:
         return False
     matching = (other for other in instructions if _daily_period(other) == period)
-    return same_schedule_dose(line, rule, targets, instructions=matching)
+    return same_schedule_dose(line, rule, targets, lines=lines, instructions=matching)
 
 
 def _scoped_schedule(rule, *, line=None):
@@ -406,6 +413,21 @@ def schedule_bounds(line, issued_on, rule):
     scoped = dict(line, days=None, ended_on=None, schedule_instructions=[rule])
     period, last = course_bounds(scoped, issued_on)
     return period.get("start") or start, last.isoformat() if last else end
+
+
+def schedule_interval(line, issued_on, rule, *, slots=None):
+    """包装と重複で共通の指示期間と曜日を返す。重複の照合では指示の終端がなければ行の期間も調べる。"""
+    start, end = schedule_bounds(line, issued_on, rule)
+    if rule["status"] != "confirmed":
+        return start, end, ()
+    if slots is not None and not end:
+        start, end, _ = timing_bounds(line, issued_on, slots, (rule,))
+    value = rule["value"]
+    weekdays = tuple(value.get("weekdays", ()))
+    if weekdays and start and end and count_weekdays(start, end, weekdays) < value.get("dose_days", 1):
+        # 両端を明記すれば受理できない指示。補った日付も曜日も範囲を絞る根拠にしない。
+        return rule.get("starts_on") or line.get("started_on"), rule.get("ends_on") or line.get("ended_on"), ()
+    return start, end, weekdays
 
 
 def timing_bounds(line, issued_on, slots, rules):
