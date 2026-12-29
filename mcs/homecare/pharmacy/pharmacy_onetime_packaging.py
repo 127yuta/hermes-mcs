@@ -3,11 +3,11 @@ from copy import deepcopy
 
 from homecare_records import calendar_date
 from mcs_util import canonical, payload_hash, positive
-import pharmacy_directions as directions
 import pharmacy_expected as expected
 from pharmacy_instruction_fields import calendar_span
 import pharmacy_instructions as instructions
 import pharmacy_rp as rp
+from pharmacy_usage_master import direction_masters
 
 _GUARDS = ("original_specified", "pharmacist_confirmation", "crush_restricted", "stopped")
 _PRODUCT = ("code_system", "drug_code", "drug_name")
@@ -103,10 +103,10 @@ def _schedules(rx, ids):
             yield canonical([refs[0]["scope"], rows, body])
 
 def _dosing(rx, position, slot):
-    """同包する時点の服用日を確かめる。処方日や用法補足の文面から日程を推定しない。"""
+    """同包する時点の服用日を確かめる。処方日や用法の自由記載からは推定しない。"""
     line = {"ended_on": None, **rx["lines"][position - 1]}
-    _, alternate = directions.spacing(line)
-    _check(not alternate and not any(s["kind"] in ("1", "5") for s in line["direction"].get("supplements", ())))
+    _check(direction_masters([line]))
+    _check(not any(s["kind"] in ("1", "3", "5") for s in line["direction"].get("supplements", ())))
     rules = [dict(r, timings=[]) for r in expected.line_schedules(rx["instructions"], position, line["rp_no"])
              if r["status"] == "confirmed" and (not r.get("timings") or slot in r["timings"])]
     _check(len(rules) <= 1 and slot in expected.line_timings(line) and positive(line["days"]))

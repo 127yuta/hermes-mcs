@@ -34,6 +34,10 @@ class OnetimePackaging(unittest.TestCase):
         self.assertEqual(before, (self.first, self.second))
         self.marked = {**self.second, "onetime": self.mark}
 
+    def temporary(self, **changes):
+        rx = self.second | changes
+        return dict(rx, onetime=pack.mark(rx, [2, 3], normal=self.first))
+
     def plan(self, **changes):
         args = {"previous": self.marked, "current": self.third, "normal": self.first, "supported": True, **changes}
         before = deepcopy(args)
@@ -99,33 +103,27 @@ class OnetimePackaging(unittest.TestCase):
         self.assertRaises(ValueError, pack.mark, rx, [1])
 
     def test_other_group_instruction_cannot_move_when_evening_groups_merge(self):
-        rx = dict(self.second, prep_groups=self.second["prep_groups"] + [group(4, "crush", ["morning"], 2)])
-        rx["instructions"] = [{"kind": "processing", "targets": [{"scope": "group", "number": 4}],
-                               "timings": ["morning"], "value": {"method": "crush"}}]
-        rx["onetime"] = pack.mark(rx, [2, 3], normal=self.first)
-        self.unset(previous=rx)
+        order = dict(kind="processing", targets=[dict(scope="group", number=4)], timings=["morning"], value=dict(method="crush"))
+        groups = self.second["prep_groups"] + [group(4, "crush", ["morning"], 2)]
+        self.unset(previous=self.temporary(prep_groups=groups, instructions=[order]))
 
     def test_morning_group_order_does_not_block_evening(self):
         order = dict(kind="packing", status="confirmed", targets=[dict(scope="group", number=1)], value=dict(method="one_pack"))
-        rx = dict(self.second, instructions=[order])
-        rx["onetime"] = pack.mark(rx, [2, 3], normal=self.first)
-        self.assertEqual(self.plan(previous=rx)["prep_groups"][0], self.second["prep_groups"][0])
+        self.assertEqual(self.plan(previous=self.temporary(instructions=[order]))["prep_groups"][0], self.second["prep_groups"][0])
 
     def test_mixing_instruction_protects_evening_without_mix_number(self):
         order = {"kind": "mixing", "status": "confirmed", "origin": {"kind": "manual"}, "timings": ["evening"],
                  "targets": [{"scope": "line", "number": n} for n in (1, 2)],
                  "value": {"method": "compound", "mix_scope": "explicit_split"}}
-        rx = self.second
-        orders = instructions.clean(None, [order], rx["patient_id"], rx["lines"], rx["prep_groups"], [])
+        orders = instructions.clean(None, [order], self.second["patient_id"], self.second["lines"], self.second["prep_groups"], [])
         self.reject({"instructions": orders}, [2, 3])
-        pack.mark({**rx, "instructions": orders}, [1])
+        pack.mark({**self.second, "instructions": orders}, [1])
 
     def test_retained_morning_order_must_match_the_plan(self):
         for scope in ("line", "rp"):
             order = {"kind": "packing", "status": "confirmed", "targets": [{"scope": scope, "number": 1}],
                      "timings": ["morning"], "value": {"method": "one_pack"}, "origin": {"kind": "manual"}}
-            rx = {**self.second, "instructions": [order]}
-            rx["onetime"] = pack.mark(rx, [2, 3], normal=self.first)
+            rx = self.temporary(instructions=[order])
             copied = {**order, "origin": {"kind": "prescription", "id": 2, "version": 1}}
             current = {**self.third, "instructions": [copied]}
             instructions.check_copied_instructions(rx, current["lines"], current)
@@ -188,13 +186,15 @@ class OnetimePackaging(unittest.TestCase):
             self.assertIsNone(pack.mark(self.second, [2, 3], normal=first)["normal"])
             self.unset(current=third)
 
-    def test_supplements_do_not_imply_daily_doses_even_with_an_end_date(self):
-        for kind, a, b in (("3", "奇数日", "偶数日"), ("5", "月曜日のみ服用", "火曜日のみ服用"), ("1", "漸減", "漸減")):
+    def test_free_directions_and_supplements_do_not_imply_daily_doses_even_with_an_end_date(self):
+        for kind, a, b in (("3", "奇数日", "偶数日"), ("5", "月曜日のみ服用", "火曜日のみ服用"), ("1", "漸減", "漸減"),
+                           (None, "奇数日のみ朝夕食後に服用", "偶数日のみ朝夕食後に服用")):
             for rx in (self.first, self.second, self.third):
-                for i, row in enumerate(rx["lines"], 1):
+                for i, (row, text) in enumerate(zip(rx["lines"], (a, b), strict=True), 1):
                     row.update(rp_no=i, days=7, ended_on=rx["issued_on"][:8] + "14")
-                    row["direction"]["supplements"] = [dict(kind=kind, text=a if i == 1 else b)]
-            self.unset(previous=dict(self.second, onetime=pack.mark(self.second, [2, 3], normal=self.first)))
+                    row.update(dict(direction=dict(row["direction"], supplements=[dict(kind=kind, text=text)]))
+                               if kind else dict(usage=text, direction=line()["direction"]))
+            self.unset(previous=self.temporary())
 
     def test_same_alternate_schedule_requires_aligned_dosing_days_in_each_edition(self):
         for rx in (self.first, self.second, self.third):
@@ -202,7 +202,7 @@ class OnetimePackaging(unittest.TestCase):
                                        targets=[dict(scope="prescription")], value=dict(pattern="every_other_day", calendar_days=13, dose_days=7))]
             for i, row in enumerate(rx["lines"], 1):
                 row.update(rp_no=i, days=7)
-        previous = dict(self.second, onetime=pack.mark(self.second, [2, 3], normal=self.first))
+        previous = self.temporary()
         self.assertEqual(self.plan(previous=previous)["action"], "restore")
         a, b = self.third["lines"]
         for fields in (dict(started_on="2026-03-15"), dict(started_on="2026-03-02"), dict(started_on=None),
