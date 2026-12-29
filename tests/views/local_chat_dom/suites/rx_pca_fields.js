@@ -269,14 +269,107 @@ const noPump = field => {
   }
 };
 
+function toggle(input) {
+  input.focus();
+  input.checked = !input.checked;
+  input.dispatchEvent({type: "change", bubbles: true});
+  assert.equal(document.activeElement, input);
+}
+
+async function checkContinuousTargets() {
+  await withEditor(({grid, field, set, editor, current, apply}) => {
+    const original = {...flow.value, concentration: example.concentration, duration: {amount: "1", unit: "hour"}};
+    for (const change of [
+      () => {const [a, b] = editor.querySelectorAll('[name="ix_target"]'); toggle(b); toggle(a);},
+      () => {set("status", "unknown"); toggle(field("timing_evening")); set("status", "confirmed");},
+      () => {field("ends_on").value = "2026-12-02"; field("ends_on").dispatchEvent({type: "change", bubbles: true});},
+    ]) {
+      grid.loadInstructions([order(flow.kind, original)], {mode: "edit"});
+      grid.instructionTarget(1).click();
+      change();
+      for (const key of ["rate_amount", "rate_numerator_unit", "rate_time_unit", "cont_applied_at", "cont_change_kind",
+        "conc_numerator_amount", "cont_duration_amount"]) assert.equal(field(key).value, "", key);
+      assert.equal(field("cont_applied_at").hidden, false);
+      assert.ok(!editor.querySelector(".rx-ix-time"));
+      apply("rate_amount", /流量/);
+      assert.deepEqual(current(), original);
+      set("rate_amount", "2");
+      set("rate_numerator_unit", "mg");
+      set("rate_time_unit", "day");
+      apply();
+      assert.deepEqual(current(), {route: example.route, rate: {amount: "2", numerator_unit: "mg", time_unit: "day"}});
+    }
+  });
+}
+
+async function checkIncompletePca() {
+  await withEditor(({h, grid, record, edit, field, set, apply, editor, current}) => {
+    for (const [delivery_form, missing, reason] of [
+      [{recipient: "pharmacy_to_nurse", container: "bag"}, "prescriber_order_confirmed", /医師指示/],
+      [{recipient: "nurse_proxy", container: "bag", prescriber_order_confirmed: true}, "patient_request_confirmed", /本人依頼/],
+      [{...example.delivery_form, flow_lock_checked: false}, "flow_lock_checked", /流量固定/],
+      [{...example.delivery_form, container: "bag"}, "container", /改ざん防止ポンプ/],
+    ]) {
+      edit({delivery_form});
+      const history = content(h.run("rxSummary")({...record, instructions: grid.collectInstructions()}));
+      assert.match(history, /薬剤師の再確認/);
+      assert.match(history, reason);
+      assert.doesNotMatch(history + content(grid.instructionTarget(1)), /薬剤師確認済み/);
+      assert.doesNotMatch(content(editor), /元の指示をすべて表示できません/);
+      set("confirm_status", "confirmed");
+      apply("delivery_" + missing, reason);
+      set("delivery_" + missing, missing === "container" ? "tamper_evident_pump" : "true");
+      set("confirm_status", "unconfirmed");
+      apply();
+      assert.equal(current().confirmation.status, "unconfirmed");
+      assert.equal(current().delivery_form[missing], missing === "container" ? "tamper_evident_pump" : true);
+    }
+    edit({delivery_form: undefined});
+    set("confirm_status", "unconfirmed");
+    apply("delivery_container", /容器/);
+    set("delivery_container", "bag");
+    apply("delivery_recipient", /交付先/);
+    set("delivery_recipient", "pharmacy_to_nurse");
+    apply();
+    assert.deepEqual(current().delivery_form, {container: "bag", recipient: "pharmacy_to_nurse"});
+    edit({delivery_form: {recipient: "pharmacy_to_nurse", container: "bag", future_field: true}});
+    set("confirm_status", "unconfirmed");
+    button(editor, "指示を反映").click();
+    assert.ok(!editor.hidden);
+    assert.match(content(editor), /元の指示をすべて表示できません/);
+    assert.equal(current().delivery_form.future_field, true);
+
+    const gaps = {confirmation: {status: "unconfirmed"}, device_kind: undefined, applied_at: undefined, concentration: undefined};
+    edit({...gaps, applied_at: example.applied_at});
+    set("evidence_version", "合成第2版");
+    set("pca_device_kind", "合成機器2");
+    assert.equal(field("pca_applied_at").value, "");
+    for (const [name, value] of [["pca_device_kind", "合成機器2"], ["pca_applied_at", "2026-12-02T18:00"],
+      ["conc_numerator_amount", "2"], ["evidence_version", "合成第2版"]]) {
+      edit(gaps);
+      set(name, value);
+      for (const key of ["pca_bolus_amount", "pca_lockout_minutes", "limit_window_hours", "limit_max_amount_amount",
+        "limit_max_boluses", "delivery_flow_lock_checked", "delivery_tamper_evident_checked"]) assert.equal(field(key).value, "", name + " " + key);
+      if (name === "conc_numerator_amount") {
+        apply("conc_numerator_unit", /成分量の単位/);
+        set("conc_numerator_unit", "mg");
+        set("conc_denominator_amount", "5");
+      }
+      apply("pca_bolus_amount", /ボーラス/);
+    }
+    edit({}, "copy");
+    set("status", "confirmed");
+    for (const [key, value] of Object.entries({pca_pca_status: "enabled", pca_bolus_amount: "0.03", pca_bolus_unit: "mL",
+      pca_bolus_basis: "product", pca_lockout_minutes: "20", pca_applied_at: "2026-12-02T18:00", pca_device_kind: "合成機器2",
+      conc_numerator_amount: "2", conc_numerator_unit: "mg", conc_denominator_amount: "1", evidence_version: "合成第2版"})) set(key, value);
+    assert.equal(field("pca_bolus_amount").value, "0.03");
+    assert.equal(field("pca_lockout_minutes").value, "20");
+    assert.equal(field("pca_applied_at").value, "2026-12-02T18:00");
+  });
+}
+
 async function checkPumpTargets() {
   await withEditor(({edit, set, field, editor, current, restore, open}) => {
-    const toggle = input => {
-      input.focus();
-      input.checked = !input.checked;
-      input.dispatchEvent({type: "change", bubbles: true});
-      assert.equal(document.activeElement, input);
-    };
     for (const change of [() => toggle(field("timing_evening")),
       () => toggle(editor.querySelectorAll('[name="ix_target"]')[1]), () => set("scope", "rp")]) {
       edit();
@@ -333,9 +426,9 @@ async function checkLinkedSettings() {
   });
 }
 
-async function checkInfusionCopy() {
+async function withInfusionCopy(instructions, check) {
   await withEditor(async ({h, record}) => {
-    const previous = {...record, effective_source_id: 21, instructions: [order("narcotic_pca", example), flow]};
+    const previous = {...record, effective_source_id: 21, instructions};
     const before = JSON.stringify(previous);
     const {lines, prescription_id: id, version, issued_on, ...header} = previous;
     const source = {...header, prescription_id: id, version, issued_on, drug_count: lines.length, rp_count: 1};
@@ -353,46 +446,92 @@ async function checkInfusionCopy() {
         const {grid} = form, editor = grid.instructionPanel.querySelector(".rx-instruction-editor");
         const field = name => editor.querySelector('[name="ix_' + name + '"]');
         assert.equal(grid.collectInstructions().length, 2);
-        for (const [i, item] of grid.collectInstructions().entries()) {
-          assert.equal(item.status, "unknown");
-          assert.ok(!item.value);
-          assert.deepEqual({...item.origin}, {kind: "prescription", id, version});
-          grid.instructionTarget(i + 1).click();
-          const reference = content(editor.querySelector(".rx-prior-infusion"));
-          assert.match(reference, /前回の指示（参考）.*処方ID 7 第3版.*1行目 合成注射薬1/s);
-          assert.match(reference, i ? /18:00:12\+09:00.*流量変更/s : /基礎 0\.25mL\/時間.*追加1回量 製剤量 0\.02mL/s);
-          assert.equal(field("status").value, "");
-          field("status").value = "confirmed";
-          field("status").onchange();
-          if (i) {
-            for (const key of ["cont_applied_at", "cont_change_kind", "rate_amount"]) assert.equal(field(key).value, "");
-          } else {
-            noPump(field);
-            assert.equal(field("confirm_status").value, "unconfirmed");
-          }
-          field("status").value = "unknown";
-          field("status").onchange();
-          button(editor, "指示を反映").click();
-          assert.ok(editor.hidden);
-        }
-        assert.ok(grid.collectInstructions().every(item => !item.value));
-        if (!history) {
-          h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
-          await button(form, "同じ内容").onclick();
-          await settle();
-          assert.equal(h.created().length, 1);
-          const payload = h.created()[0][1];
-          assert.equal(payload.expected_source_version, version);
-          assert.equal(payload.values.instructions.length, 2);
-          for (const item of payload.values.instructions) {
-            assert.equal(item.status, "unknown");
-            assert.ok(!item.value && !item._priorInfusion);
-          }
-          assert.match(JSON.stringify(h.reviews.at(-1).fields), /前回の指示（参考）.*合成機器/);
-        }
+        await check({h, history, form, grid, editor, field, id, version});
         assert.equal(JSON.stringify(previous), before);
       } finally {box.remove();}
     }
+  });
+}
+
+async function checkInfusionCopy() {
+  await withInfusionCopy([order("narcotic_pca", example), flow], async ({h, history, form, grid, editor, field, id, version}) => {
+    for (const [i, item] of grid.collectInstructions().entries()) {
+      assert.equal(item.status, "unknown");
+      assert.ok(!item.value);
+      assert.deepEqual({...item.origin}, {kind: "prescription", id, version});
+      grid.instructionTarget(i + 1).click();
+      const reference = content(editor.querySelector(".rx-prior-infusion"));
+      assert.match(reference, /前回の指示（参考）.*処方ID 7 第3版.*1行目 合成注射薬1/s);
+      assert.match(reference, i ? /18:00:12\+09:00.*流量変更/s : /基礎 0\.25mL\/時間.*追加1回量 製剤量 0\.02mL/s);
+      assert.equal(field("status").value, "");
+      field("status").value = "confirmed";
+      field("status").onchange();
+      if (i) {
+        for (const key of ["cont_applied_at", "cont_change_kind", "rate_amount"]) assert.equal(field(key).value, "");
+      } else {
+        noPump(field);
+        assert.equal(field("confirm_status").value, "unconfirmed");
+      }
+      field("status").value = "unknown";
+      field("status").onchange();
+      button(editor, "指示を反映").click();
+      assert.ok(editor.hidden);
+    }
+    assert.ok(grid.collectInstructions().every(item => !item.value));
+    if (!history) {
+      h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+      await button(form, "同じ内容").onclick();
+      await settle();
+      assert.equal(h.created().length, 1);
+      const payload = h.created()[0][1];
+      assert.equal(payload.expected_source_version, version);
+      assert.equal(payload.values.instructions.length, 2);
+      for (const item of payload.values.instructions) {
+        assert.equal(item.status, "unknown");
+        assert.ok(!item.value && !item._priorInfusion);
+      }
+      assert.match(JSON.stringify(h.reviews.at(-1).fields), /前回の指示（参考）.*合成機器/);
+    }
+  });
+}
+
+async function checkSameTargetCopy() {
+  const resume = order(flow.kind, {...flow.value, change_kind: "resume", applied_at: "2026-12-01T19:30:15+09:00"});
+  for (const clear of [false, true]) await withInfusionCopy([flow, resume], async ({h, history, form, grid, editor, field, version}) => {
+    const set = (key, value) => {field(key).value = value; field(key).onchange?.();};
+    const apply = () => button(editor, "指示を反映").click();
+    for (let i = 1; i <= 2; i++) {
+      grid.instructionTarget(clear ? 1 : i).click();
+      assert.match(content(editor.querySelector(".rx-prior-infusion")), i === 1 ? /流量変更/ : /再開/);
+      if (clear) {button(editor, "この指示を外す").click(); continue;}
+      set("status", "unknown");
+      apply();
+      if (i === 2) {
+        assert.equal(document.activeElement, field("status"));
+        assert.match(content(editor), /追加指示1.*不明.*重複/);
+        assert.equal(grid.collectInstructions().length, 2);
+        set("status", "confirmed");
+        for (const [key, value] of Object.entries({cont_route: "continuous_sc", cont_applied_at: "2026-12-20T10:15",
+          cont_change_kind: "initial", rate_amount: "0.4", rate_numerator_unit: "mL", rate_time_unit: "hour"})) set(key, value);
+        apply();
+      }
+      assert.ok(editor.hidden);
+    }
+    h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+    const count = h.created().length;
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.created().length, count + 1);
+    const payload = h.created().at(-1)[1];
+    assert.equal(payload.expected_source_version, version);
+    assert.equal(Boolean(payload.expected_previous_key), !history);
+    const written = JSON.parse(JSON.stringify(payload.values.instructions));
+    if (clear) return assert.deepEqual(written, []);
+    assert.deepEqual(written.map(item => item.origin), [{kind: "corrected"}, {kind: "corrected"}]);
+    assert.equal(written[0].status, "unknown");
+    assert.ok(!written[0].value);
+    assert.equal(written[1].value.applied_at, "2026-12-20T10:15");
+    assert.equal(written[1].value.rate.amount, "0.4");
   });
 }
 
@@ -432,6 +571,20 @@ async function checkInfusionEditions() {
     ]}}};
     const compare = detail => h.run("rxImpactEvidence")({patient_id: 1, prescription_id: 7, version: 3,
       item: {kind: "visit", saved_version: 2}, detail}, () => {}, () => true, h.run("rxSummary"));
+    // The change-impact response keeps the comparison beside both immutable editions.
+    const editions = {
+      saved: {...saved, instructions: [flow]},
+      current: {...record, instructions: [
+        order(flow.kind, {...flow.value, rate: {amount: "0.5", numerator_unit: "mg", time_unit: "day"}})]},
+      instruction_comparison: {status: "uncomparable", items: [{kind: flow.kind, status: "uncomparable", changed_axes: [],
+        uncomparable_axes: ["rate"], previous_positions: [1], current_positions: [1]}]},
+    };
+    const [original, revised] = compare(editions).querySelector(".rx-change-pair").children;
+    assert.match(content(original), /0\.5mL\/時間/);
+    assert.doesNotMatch(content(original), /比較不可/);
+    assert.match(content(revised), /0\.5mg\/日.*比較不可.*持続注射.*流量.*比較元1行目.*今回1行目/s);
+    assert.doesNotMatch(content(revised), /変更あり/);
+    assert.doesNotMatch(content(compare({...editions, saved: null})), /比較不可/);
     const snapshots = JSON.stringify({saved, current});
     const pair = compare({saved, current}).querySelector(".rx-change-pair");
     const [older, newer] = pair.children;
@@ -471,6 +624,6 @@ async function checkInfusionEditions() {
   });
 }
 
-module.exports = [checkPcaSubmission, checkPcaDraft, checkPcaContext, checkPcaDelivery, checkPcaLimitsAndCopy,
-  checkPumpTargets, checkLinkedSettings, checkInfusionCopy, checkUndatedCopy, checkInfusionEditions]
+module.exports = [checkPcaSubmission, checkPcaDraft, checkPcaContext, checkPcaDelivery, checkPcaLimitsAndCopy, checkIncompletePca, checkContinuousTargets,
+  checkPumpTargets, checkLinkedSettings, checkInfusionCopy, checkSameTargetCopy, checkUndatedCopy, checkInfusionEditions]
   .map(check => whenPharmacy(collected("x12 " + check.name, check)));

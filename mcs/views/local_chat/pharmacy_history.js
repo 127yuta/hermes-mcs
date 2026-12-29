@@ -105,18 +105,18 @@ function rxEntryInfo(rx) {
 function rxChangeImpact(patient, prescription, version, place) {
   return rxImpactPanel(patient, prescription, version, rxSummary, place);
 }
-function rxSummary(rx) {
+function rxSummary(rx, comparison) {
   rx = rxCheckedTargets(rx);
   const box = el("div", null, "rx-summary"), head = el("div", null, "rx-head");
   head.append(el("b", dayLabel(rx.issued_on)), el("span", [rx.institution, rx.department, rx.prescriber].filter(Boolean).join(" · ") || "医療機関・処方医は未登録", "hc-quiet"));
   if (rx.voided_at) head.append(el("span", `取消し（${rxVoidKinds()[rx.void_kind] || rx.void_kind}）`, "hc-caution"));
   box.append(head, rxEntryInfo(rx), rxTable(rx.lines, rx));
-  rxAppendInstructions(box, rx);
+  rxAppendInstructions(box, rx, comparison);
   if (rx.note) box.append(el("p", rx.note, "hc-note"));
   return box;
 }
 
-function rxAppendInstructions(box, rx) {
+function rxAppendInstructions(box, rx, comparison) {
   // A surviving row number cannot identify the drug that the original instruction referred to.
   if (rx?.unreadable_targets) {
     box.prepend(el("p", RX_MISSING_TARGET_NOTICE, "hc-caution"));
@@ -131,7 +131,9 @@ function rxAppendInstructions(box, rx) {
   }
   const changes = rx?.instruction_changes;
   const timeline = changes?.drug_timeline || changes;
-  const changeItems = Array.isArray(timeline?.items) ? timeline.items : [];
+  const changeItems = Array.isArray(comparison?.items)
+    ? comparison.items.filter(entry => rxIsInfusion(entry) && entry.status !== "same")
+    : Array.isArray(timeline?.items) ? timeline.items : [];
   const blocked = Array.isArray(rx?.blocked_reasons) ? rx.blocked_reasons
     : Array.isArray(changes?.dispensing_board?.blocking_reasons) ? changes.dispensing_board.blocking_reasons
     : Array.isArray(changes?.unconfirmed_items) ? changes.unconfirmed_items : [];
@@ -148,8 +150,14 @@ function rxAppendInstructions(box, rx) {
       const tag = (text, tone) => el("span", text, `chip chip-${tone}`);
       const ul = el("ul", null, "rx-ix-changes-list",
         ...changeItems.map(entry => {
-          const {kind, status, axes} = rxPriorInstructionLabel(entry);
+          const {kind, status, axes, where} = rxPriorInstructionLabel(entry, "比較元");
           const state = entry.status === "uncomparable" ? "比較不可" : status;
+          if (entry.previous_positions && entry.current_positions) {
+            const unresolved = rxInstructionAxes(entry.uncomparable_axes);
+            return el("li", null, "", tag(state, "warn"), el("span", rxInstructionLine(kind,
+              rxInstructionAxes(entry.changed_axes), unresolved && (entry.status === "different" ? "比較不可 " : "") + unresolved,
+              where)));
+          }
           const message = entry.status === "different" && axes && !entry.unconfirmed ?
             (entry.label || kind) + axes : entry.summary || entry.label || kind;
           const side = entry.before_present && entry.after_present === false ? "比較元の指示" :

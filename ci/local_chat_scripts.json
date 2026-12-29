@@ -7011,6 +7011,7 @@
     "RX_IX_WEEKDAYS",
     "RX_LINE_KINDS",
     "RX_PACK_EXCLUSIONS",
+    "RX_PCA_DELIVERY",
     "RX_PREP_KINDS",
     "RX_QUANTITY",
     "RX_ROUTES",
@@ -7050,6 +7051,7 @@
     "rxMenuButton",
     "rxNotify",
     "rxNumber",
+    "rxPcaDeliveryRule",
     "rxPeriodText",
     "rxPortionText",
     "rxPortions",
@@ -7409,9 +7411,11 @@
      "RX_IX_TIME_UNITS",
      "rxBolusExceedsLimit",
      "rxEqual",
+     "rxInstructionConfirmation",
      "rxInstructionDose",
      "rxInstructionLine",
      "rxInstructionRateLabel",
+     "rxPcaDeliveryRule",
      "rxRateNeedsWeight"
     ]
    },
@@ -7434,6 +7438,7 @@
      "rxDoseRatio",
      "rxDoseUnits",
      "rxEqual",
+     "rxIsInfusion",
      "rxReviewedAmount"
     ],
     "pharmacy_rp_table.js": [
@@ -8782,6 +8787,7 @@
      "RX_PREP_KINDS",
      "rxCheckedTargets",
      "rxEqual",
+     "rxInstructionAxes",
      "rxInstructionEdition",
      "rxInstructionLine",
      "rxInstructionSummary",

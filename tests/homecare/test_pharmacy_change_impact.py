@@ -131,6 +131,34 @@ def test_only_referenced_orders_lines_and_partial_inquiry_follow_the_change(case
     assert db.total_changes == before
 
 
+def test_order_compares_infusion_units_only_with_its_verified_edition(case):
+    db, actor, patient, _, _, write, read = case
+    flow = {"kind": "continuous_infusion", "status": "confirmed", "origin": {"kind": "manual"},
+            "targets": [{"scope": "line", "number": 1}], "value": {"route": "continuous_sc",
+            "rate": {"amount": "0.5", "numerator_unit": "mL", "time_unit": "hour"}}}
+    values = {"patient_id": patient, "issued_on": DAY, "institution": "合成薬局", "instructions": [flow],
+              "lines": [line("合成注射薬", form="5", unit="管", route="continuous_sc")]}
+    saved = rx.create(db, values, actor=actor, expected_digest=rx.draft(db, values)["digest"])
+    key = saved["prescription_id"]
+    order = _order(write, key)
+
+    def detail(version):
+        revision = read(version, prescription=key)["revision"]
+        return read(version, prescription=key, detail="order", id=order["order_id"], revision=revision)["detail"]
+
+    assert "instruction_comparison" not in detail(1)
+    flow["value"]["rate"].update(numerator_unit="mg", time_unit="day")
+    correction = {"instructions": [flow]}
+    draft = rx.draft(db, correction, prescription_id=key, expected_version=1)
+    current = rx.update(db, key, correction, actor=actor, expected_version=1, expected_digest=draft["digest"])
+    result = detail(2)
+    assert result["saved"] == saved and result["current"] == current
+    assert result["instruction_comparison"] == {"status": "uncomparable", "items": [{
+        "kind": "continuous_infusion", "status": "uncomparable", "changed_axes": [], "uncomparable_axes": ["rate"],
+        "previous_positions": [1], "current_positions": [1],
+    }]}
+
+
 def test_missing_digest_void_restore_and_explicit_replacement(case):
     db, actor, patient, key, _, write, read = case
     write("dispensing.create", prescription=key, expected_version=1)

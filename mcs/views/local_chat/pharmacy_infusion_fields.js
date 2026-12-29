@@ -2,7 +2,7 @@
 
 // Continuous and PCA doses share the rate and concentration formats, not their units or safety gates.
 function rxInfusionFields({area, value, kind, section, common, optional, reject, checkInjectionRoute, confirm, checking,
-  selected, startsOn, endsOn, scope, selectedTimings, resetPca, onTargetsChanged}) {
+  selected, startsOn, endsOn, scope, selectedTimings, resetInfusion, onTargetsChanged}) {
   const pca = kind === "narcotic_pca", baseKey = pca ? "basal_rate" : "rate";
   area.classList.add("rx-infusion-fields");
   const drug = {mg: "mg", "μg": "μg", g: "g", "単位": "単位"};
@@ -17,6 +17,27 @@ function rxInfusionFields({area, value, kind, section, common, optional, reject,
   if (stamped) {
     applied.hidden = applied.readOnly = true;
     applied.parentNode.append(appliedTime);
+  }
+  function clearApplied() {
+    applied.value = "";
+    applied.hidden = applied.readOnly = false;
+    applied.type = "datetime-local";
+    if (appliedTime) appliedTime.remove();
+  }
+  const resetNotice = el("p", "", "hc-caution", {role: "status", hidden: true});
+  main.block.before(resetNotice);
+  const targets = () => ({scope: scope.value, timings: selectedTimings(), rows: selected().map(row => [row.number, row.label]),
+    start: startsOn.value, end: endsOn.value});
+  let previousTargets = targets();
+  function watchTargets(sync) {
+    onTargetsChanged(sync);
+    for (const input of [startsOn, endsOn]) input.addEventListener("change", sync);
+  }
+  function targetsChanged() {
+    const current = targets();
+    const changed = resetInfusion || !rxEqual(current, previousTargets);
+    previousTargets = current;
+    return changed;
   }
   const rate = section(area, pca ? "基礎流量" : "流量", pca ? "ix_basal_" : "ix_rate_", value[baseKey]);
   rate.decimal("amount", "流量（0を省かず）", false);
@@ -45,13 +66,13 @@ function rxInfusionFields({area, value, kind, section, common, optional, reject,
   for (const group of [rate, concentration]) group.block.addEventListener("input", describe);
   const base = () => {
     const out = main.read();
+    checkInjectionRoute(main, out);
     optional(out, baseKey, rate, {amount: "流量", numerator_unit: "流量の単位", time_unit: "時間の単位"});
     if (out[baseKey]) {
       const r = out[baseKey];
       if (r.per_kg !== undefined) r.per_kg = r.per_kg === "true";
       if (r.weight_kg && !r.per_kg) reject("体重を使う指示か原本を確認してください。", rate.inputs.per_kg);
     } else if (!pca) reject("流量を入力してください。", rate.inputs.amount);
-    checkInjectionRoute(main, out);
     optional(out, "concentration", concentration, {numerator_amount: "成分量", numerator_unit: "成分量の単位", denominator_amount: "液量"});
     if (out.concentration) out.concentration.denominator_unit = "mL";
     return out;
@@ -66,7 +87,27 @@ function rxInfusionFields({area, value, kind, section, common, optional, reject,
     total.quantity("total_volume", "総液量", "mL", "product", "preparation total container");
     total.quantity("total_drug", "総薬量", "mg μg g 単位", "ingredient potency", "preparation total");
     total.quantity("duration", "予定時間", "hour day minute", null, null, false);
-    return () => ({...base(), ...total.read()});
+    const settings = [...area.querySelectorAll("[name]")].filter(input => input !== main.inputs.route);
+    let route = main.inputs.route.value;
+    const sync = () => {
+      if (route && route !== main.inputs.route.value) clearApplied();
+      route = main.inputs.route.value;
+      if (!targetsChanged()) return;
+      resetInfusion = false;
+      if (settings.some(input => input.value)) {
+        resetNotice.hidden = false;
+        resetNotice.textContent = "指示の対象や期間が変わりました。流量、適用日時などを原本で確認し、入力し直してください。";
+      }
+      for (const input of settings) input.value = "";
+      clearApplied();
+      describe();
+    };
+    main.inputs.route.onchange = sync;
+    watchTargets(sync);
+    return () => {
+      if (!checking()) sync();
+      return {...base(), ...total.read()};
+    };
   }
   main.pick("narcotic_status", "麻薬区分", {narcotic: "麻薬", unknown: "不明"});
   main.text("device_kind", "機器の種類", 60);
@@ -94,9 +135,10 @@ function rxInfusionFields({area, value, kind, section, common, optional, reject,
   const proofFields = [...evidence, date, verification.block.querySelector('[name="ix_confirm_note"]')];
   const previous = value.confirmation;
   if (previous?.confirmed_by) {
+    const check = rxInstructionConfirmation({kind, status: "confirmed", value});
     status.options[0].textContent = "変更時は再選択";
     verification.block.before(el("p",
-      `前回の記録　${RX_IX_CONFIRM_STATES[previous.status]}　根拠の版 ${previous.evidence_version}　確認日 ${previous.evidence_date}`,
+      `前回の記録　${check.reconfirm ? "調剤には薬剤師の再確認が必要" : RX_IX_CONFIRM_STATES[previous.status]}　根拠の版 ${previous.evidence_version}　確認日 ${previous.evidence_date}`,
       "hc-quiet"));
   }
   const decision = el("p", "", "hc-caution", {role: "status"});
@@ -104,16 +146,15 @@ function rxInfusionFields({area, value, kind, section, common, optional, reject,
   const addition = [...bolus.block.querySelectorAll("[name]"), ...limit.block.querySelectorAll("[name]")];
   const {route, device_kind: device, narcotic_status: narcotic} = main.inputs;
   const pumpFields = [device, main.inputs.note, ...Object.values(rate.inputs), ...Object.values(concentration.inputs)];
-  const resetNotice = el("p", "", "hc-caution", {role: "status", hidden: true});
-  main.block.before(resetNotice);
   const binding = [route, device, applied, narcotic, rate.inputs.numerator_unit, rate.inputs.time_unit,
     rate.inputs.per_kg, rate.inputs.weight_kg, ...Object.values(concentration.inputs)];
   const context = [...binding, ...evidence, date, rate.inputs.amount];
   const controls = [enabled, ...context, ...addition, recipient, container, ...checks];
-  const watched = [...controls, startsOn, endsOn];
-  const targets = () => ({scope: scope.value, timings: selectedTimings(), rows: selected().map(row => [row.number, row.label])});
   const snapshot = nodes => new Map(nodes.map(input => [input, input.value]));
-  let before = snapshot(watched), rows = targets(), held, expired = false, discarded = false;
+  let before = snapshot(controls), held, expired = false, discarded = false;
+  // Filling a gap in an existing order changes the conditions of its saved dose and checks.
+  // Once discarded, values entered together in this draft can be filled in any order.
+  let priorSettings = [...addition, ...checks].some(input => input.value);
 
   // The retained draft never contains a basal dose, confirmation or delivery flags.
   function heldLabel() {
@@ -146,38 +187,35 @@ function rxInfusionFields({area, value, kind, section, common, optional, reject,
   }
   function sync() {
     // The initial read must check the entire stored value before resetting an obsolete draft.
-    const current = targets(), different = resetPca || !rxEqual(current, rows);
+    const different = targetsChanged();
     const changed = input => input.value !== before.get(input);
     const replaced = input => changed(input) && Boolean(before.get(input));
     const switched = changed(enabled), handover = changed(recipient) || changed(container);
-    const period = changed(startsOn) || changed(endsOn);
-    const settings = different || period || binding.some(replaced);
+    const revised = input => changed(input) && (priorSettings || before.get(input));
+    const settings = different || binding.some(revised);
     const edited = addition.some(changed);
-    const newEvidence = evidence.some(replaced);
+    const newEvidence = evidence.some(revised);
     const changedDose = settings || newEvidence;
-    const invalidDraft = !current.rows.length || handover || different || period || context.some(changed);
-    if (different || period) {
+    const invalidDraft = !previousTargets.rows.length || handover || different || context.some(changed);
+    if (different) {
       if (held || [applied, ...pumpFields, ...proofFields, ...addition].some(input => input.value)) {
         resetNotice.hidden = false;
         resetNotice.textContent = "指示の条件が変わりました。適用日時、機器、基礎流量、濃度、追加投与を原本で確認し直してください。";
       }
       for (const input of [...pumpFields, ...proofFields]) input.value = "";
       describe();
-      if (resetPca) {
+      if (resetInfusion) {
         enabled.value = recipient.value = container.value = "";
-        resetPca = false;
+        resetInfusion = false;
       }
     }
-    if ((different || period || replaced(device) || replaced(route)) && !changed(applied)) {
-      applied.value = "";
-      applied.hidden = applied.readOnly = false;
-      applied.type = "datetime-local";
-      if (appliedTime) appliedTime.remove();
-    }
-    if (different || period || handover || switched || [device, applied, route].some(replaced)) {
+    const storedTime = value.applied_at && applied.value === value.applied_at;
+    if (different || (replaced(device) || replaced(route) || storedTime && changed(device)) && !changed(applied)) clearApplied();
+    if (changedDose || handover || switched) {
       for (const input of checks) input.value = "";
       showDelivery();
     }
+    if (changedDose) priorSettings = false;
     // A fresh evidence entry is part of the current pharmacist's check. It
     // cannot authenticate an additional dose entered against a different version.
     if (settings || switched || handover || replaced(rate.inputs.amount) || edited ||
@@ -199,13 +237,11 @@ function rxInfusionFields({area, value, kind, section, common, optional, reject,
     } else if ([maximum.unit, maximum.basis].some(replaced)) {
       limit.inputs.max_amount.value = "";
     } else if (edited) discarded = false;
-    rows = current;
-    before = snapshot(watched);
+    before = snapshot(controls);
     refresh();
   }
-  onTargetsChanged(sync);
+  watchTargets(sync);
   for (const input of controls) input.onchange = sync;
-  for (const input of [startsOn, endsOn]) input.addEventListener("change", sync);
   for (const group of [bolus, limit]) group.block.addEventListener("input", () => {
     if (held) sync();
   });
@@ -242,25 +278,25 @@ function rxInfusionFields({area, value, kind, section, common, optional, reject,
       }
     }
     const form = delivery.read();
-    delivery.required(form, "container", "容器");
-    delivery.required(form, "recipient", "交付先");
-    out.delivery_form = form;
+    if (!checking()) {
+      delivery.required(form, "container", "容器");
+      delivery.required(form, "recipient", "交付先");
+    }
+    if (!checking() || value.delivery_form) out.delivery_form = form;
     const check = verification.read();
     if (!check) return null;
     if (value.confirmation || check.status !== "unconfirmed" || Object.keys(check).length > 1) out.confirmation = check;
-    if (check.status === "confirmed") {
+    // Read old, incomplete checks losslessly. Applying a confirmation still requires every condition.
+    if (!checking() && check.status === "confirmed") {
       if (out.narcotic_status !== "narcotic") reject("薬剤師確認には麻薬区分を確定してください。", main.inputs.narcotic_status);
       if (out.pca_status === "unknown") reject("薬剤師確認にはPCAの有無を確定してください。", enabled);
       checkDelivery(form);
-      // Loading a prior, incomplete confirmation must still allow correction or transcription.
-      if (!checking()) {
-        main.required(out, "applied_at", "薬剤師確認に必要な適用日時");
-        main.required(out, "device_kind", "薬剤師確認に必要な機器の種類");
-        if (!out.basal_rate) reject("薬剤師確認には基礎流量と単位を入力してください。", rate.inputs.amount);
-        if (rxRateNeedsWeight(out.basal_rate)) reject("体重あたりの指示です。薬剤師確認には体重を入力してください。", rate.inputs.weight_kg);
-        if (!out.concentration) reject("薬剤師確認には濃度の成分量・単位と液量を入力してください。", concentration.inputs.numerator_amount);
-        if (rxBolusExceedsLimit(out)) reject("追加1回量が上限量を超えています。原本を確認してください。", limit.inputs.max_amount);
-      }
+      main.required(out, "applied_at", "薬剤師確認に必要な適用日時");
+      main.required(out, "device_kind", "薬剤師確認に必要な機器の種類");
+      if (!out.basal_rate) reject("薬剤師確認には基礎流量と単位を入力してください。", rate.inputs.amount);
+      if (rxRateNeedsWeight(out.basal_rate)) reject("体重あたりの指示です。薬剤師確認には体重を入力してください。", rate.inputs.weight_kg);
+      if (!out.concentration) reject("薬剤師確認には濃度の成分量・単位と液量を入力してください。", concentration.inputs.numerator_amount);
+      if (rxBolusExceedsLimit(out)) reject("追加1回量が上限量を超えています。原本を確認してください。", limit.inputs.max_amount);
     }
     return out;
   };
@@ -278,20 +314,12 @@ function rxPcaDelivery(delivery, reject) {
   const flags = {tamper_evident_checked: "改ざん防止の確認", flow_lock_checked: "流量固定の確認",
     patient_request_confirmed: "本人依頼の確認", prescriber_order_confirmed: "医師指示の確認"};
   for (const [key, label] of Object.entries(flags)) delivery.flag(key, label);
-  const rules = {
-    patient_or_family: {keys: ["tamper_evident_checked", "flow_lock_checked"],
-      message: "患者・家族への交付は改ざん防止ポンプを使い、改ざん防止と流量固定を確認してください。"},
-    nurse_proxy: {keys: ["patient_request_confirmed", "prescriber_order_confirmed"],
-      message: "看護師の代理受領は本人依頼と医師指示を確認してください。"},
-    pharmacy_to_nurse: {keys: ["prescriber_order_confirmed"],
-      message: "薬局から看護師への引渡しは医師指示を確認してください。"},
-  };
   const keys = Object.keys(flags), checks = keys.map(key => delivery.inputs[key]);
   const optional = el("div", null, "rx-detail-group");
   const other = el("details", null, "", el("summary", "その他の確認（任意）"), optional);
   function showDelivery() {
-    const rule = rules[recipient.value], required = rule?.keys || [];
-    guidance.textContent = rule?.message || "薬剤師確認には交付先の特定が必要です。";
+    const {keys: required, message} = rxPcaDeliveryRule({recipient: recipient.value});
+    guidance.textContent = message;
     for (const key of required) delivery.block.append(delivery.inputs[key].parentNode);
     const remaining = keys.filter(key => !required.includes(key));
     for (const key of remaining) optional.append(delivery.inputs[key].parentNode);
@@ -299,11 +327,8 @@ function rxPcaDelivery(delivery, reject) {
     delivery.block.append(other);
   }
   function checkDelivery(form) {
-    const rule = rules[form.recipient];
-    if (!rule) reject("薬剤師確認には交付先を確定してください。", recipient);
-    if (form.recipient === "patient_or_family" && form.container !== "tamper_evident_pump") reject(rule.message, container);
-    const missing = rule.keys.find(key => !form[key]);
-    if (missing) reject(rule.message, delivery.inputs[missing]);
+    const {missing, message} = rxPcaDeliveryRule(form);
+    if (missing) reject(message, delivery.inputs[missing]);
   }
   return {recipient, container, checks, showDelivery, checkDelivery};
 }

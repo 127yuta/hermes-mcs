@@ -208,7 +208,9 @@ function rxImpactEvidence(result, reload, current, renderRx) {
     if (rx.patient_id !== patient || rx.prescription_id !== prescription ||
         rx.version !== version) throw new Error("処方を照合できません。");
     const title = heading + "　第" + rx.version + "版";
-    const edition = el("section", null, "", el("h5", title), renderRx(rx));
+    const comparison = detail.saved && rx === detail.current && item.saved_version !== version
+      ? detail.instruction_comparison : null;
+    const edition = el("section", null, "", el("h5", title), renderRx(rx, comparison));
     edition.setAttribute("aria-label", title);
     compare.append(edition);
   }

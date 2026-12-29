@@ -886,8 +886,20 @@ async function checkInstructionFields() {
     set("confirm_status", "confirmed");
     set("evidence_version", "合成版");
     set("evidence_date", "2026-11-19");
+    assert.equal(field("confirm_status").value, "unconfirmed");
+    assert.equal(field("delivery_prescriber_order_confirmed").value, "");
+    apply(/ボーラス量/);
+    set("pca_bolus_amount", "0.2");
+    set("pca_bolus_unit", "mL");
+    set("pca_bolus_basis", "product");
+    set("pca_lockout_minutes", "15");
+    set("limit_window_hours", "2");
+    set("limit_max_boluses", "6");
+    set("confirm_status", "confirmed");
     apply(/本人依頼と医師指示/);
     set("delivery_patient_request_confirmed", "true");
+    apply(/本人依頼と医師指示/);
+    set("delivery_prescriber_order_confirmed", "true");
     apply();
     assert.equal(collect()[0].value.confirmation.confirmed_by, 1);
     grid.loadInstructions(collect(), {mode: "copy", source: {id: 7, version: 3}});
@@ -937,12 +949,12 @@ async function checkPcaReconfirmation() {
     const field = name => editor.querySelector('[name="ix_' + name + '"]');
     const set = (name, value) => {field(name).value = value; field(name).onchange?.();};
     const edit = index => grid.openInstruction(grid.instructions[index].kind, null, grid.instructions[index]);
-    const apply = expected => {
+    const apply = (expected, focus = "confirm_status") => {
       button(editor, "指示を反映").click();
       if (!expected) return assert.ok(editor.hidden, content(editor).slice(-150));
       assert.ok(!editor.hidden);
       assert.match(content(editor), expected);
-      assert.equal(document.activeElement, field("confirm_status"));
+      assert.equal(document.activeElement, field(focus));
     };
     const collect = () => JSON.parse(JSON.stringify(grid.collectInstructions()));
     const item = (kind, value, number = 1) => ({kind, origin: {kind: "dispensing", id: 9, version: 4}, status: "confirmed",
@@ -1034,6 +1046,10 @@ async function checkPcaReconfirmation() {
       set(name, amount);
       apply(/確認状態を選び直し/);
       set("confirm_status", "confirmed");
+      if (name === "conc_numerator_amount") {
+        apply(/医師指示/, "delivery_prescriber_order_confirmed");
+        set("delivery_prescriber_order_confirmed", "true");
+      }
       apply(/「未確認」で一度保存/);
       assert.deepEqual(collect(), [pca]);
       set("confirm_status", "unconfirmed");

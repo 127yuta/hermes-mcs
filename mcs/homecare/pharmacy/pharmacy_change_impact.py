@@ -10,6 +10,7 @@ from homecare_records import calendar_date, page, page_offset, record_id
 from homecare_store import Conflict
 from mcs_util import loads_dict, payload_hash
 import pharmacy_change_documents as documents
+import pharmacy_copy as copying
 import pharmacy_dispensing as dispensing
 import pharmacy_goals as goals
 import pharmacy_home_observations as home
@@ -393,6 +394,16 @@ def _detail(db, rx, row, ctx, selected):
         visit = db.execute("SELECT visit_date,status,kind,purpose_note FROM visits WHERE patient_id=? AND visit_id=?",
                            (patient, row["visit_id"])).fetchone()
         detail["visit"] = dict(visit) if visit else None
+    # Compare only the verified working edition, after checking the order digest.
+    # Keep both source records intact and use the preview's unambiguous product pairs.
+    saved = detail["saved"]
+    if (saved and saved["version"] != rx["version"] and saved.get("patient_id") == patient
+            and saved.get("prescription_id") == rx["prescription_id"]
+            and all(isinstance(course.get("instructions"), list) for course in (saved, rx))
+            and any(item["kind"] in ("continuous_infusion", "narcotic_pca")
+                    for course in (saved, rx) for item in course["instructions"])
+            and not any(copying.comparison_problem(course) for course in (saved, rx))):
+        detail["instruction_comparison"] = copying.course_details(saved, rx, generics=None)["instruction_comparison"]
     return detail
 
 

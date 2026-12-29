@@ -62,13 +62,15 @@ const RX_IX_AXES = {
 function rxInstructionAxes(axes = []) {
   return [...new Set(axes.map(key => Object.hasOwn(RX_IX_AXES, key) ? RX_IX_AXES[key] : "内容"))].join("・");
 }
-function rxPriorInstructionLabel(entry) {
+function rxPriorInstructionLabel(entry, previous = "前回") {
   const kind = (RX_IX_KINDS[entry.kind] || "追加指示").split("（")[0];
   const changed = rxInstructionAxes(entry.changed_axes);
   const uncertain = rxInstructionAxes(entry.uncomparable_axes);
   const status = entry.status === "different" ? "変更あり" : entry.status === "same" ? "変更なし" : "照合できず・要確認";
   const fields = [changed, uncertain && "要確認 " + uncertain].filter(Boolean);
-  return {kind, status, axes: fields.length ? "（" + fields.join("、") + "）" : ""};
+  const positions = (values, prefix) => values?.length ? prefix + values.join("・") + "行目" : "";
+  const where = [positions(entry.previous_positions, previous), positions(entry.current_positions, "今回")].filter(Boolean).join(" → ");
+  return {kind, status, axes: fields.length ? "（" + fields.join("、") + "）" : "", where};
 }
 const RX_IX_STATES = {
   confirmed: "確定指示",
@@ -270,6 +272,23 @@ function rxBolusExceedsLimit({bolus, hourly_limit}) {
   return dose !== null && maximum !== null && dose * divisor > maximum;
 }
 
+// A recorded check is valid only for the recipient and container it describes.
+const RX_PCA_DELIVERY = {
+  patient_or_family: {keys: ["tamper_evident_checked", "flow_lock_checked"], container: "tamper_evident_pump",
+    message: "患者・家族への交付は改ざん防止ポンプを使い、改ざん防止と流量固定を確認してください。"},
+  nurse_proxy: {keys: ["patient_request_confirmed", "prescriber_order_confirmed"],
+    message: "看護師の代理受領は本人依頼と医師指示を確認してください。"},
+  pharmacy_to_nurse: {keys: ["prescriber_order_confirmed"],
+    message: "薬局から看護師への引渡しは医師指示を確認してください。"},
+};
+function rxPcaDeliveryRule(form) {
+  const rule = RX_PCA_DELIVERY[form?.recipient];
+  if (!rule) return {keys: [], missing: "recipient", message: "薬剤師確認には交付先を確定してください。"};
+  const missing = !form.container || rule.container && form.container !== rule.container
+    ? "container" : rule.keys.find(key => form[key] !== true);
+  return {...rule, missing};
+}
+
 // Keep the original evidence visible, but apply the current dispensing requirements
 // to the PCA instruction itself, even when additional doses are disabled.
 function rxInstructionConfirmation(item) {
@@ -281,9 +300,11 @@ function rxInstructionConfirmation(item) {
     for (const key of ["bolus", "lockout_minutes"]) if (!pca[key]) missing.push(key);
   }
   const overLimit = !!pca && rxBolusExceedsLimit(pca);
+  const delivery = pca && rxPcaDeliveryRule(pca.delivery_form);
   const reconfirm = missing.length > 0 || rxRateNeedsWeight(pca?.basal_rate) || overLimit ||
-    !!pca && !["enabled", "disabled"].includes(pca.pca_status);
-  return {status: reconfirm ? "unconfirmed" : status, missing, overLimit, reconfirm};
+    !!pca && (pca.narcotic_status !== "narcotic" || !["enabled", "disabled"].includes(pca.pca_status) || !!delivery.missing);
+  return {status: reconfirm ? "unconfirmed" : status, missing, overLimit, reconfirm,
+    deliveryProblem: delivery?.missing && delivery.message};
 }
 
 // Without a prescription this is the short edit button. Review and history
@@ -365,6 +386,7 @@ function rxInstructionSummary(item, rx) {
   const confirmation = rxInstructionConfirmation(item);
   if (confirmation?.reconfirm) {
     parts.push("調剤には薬剤師の再確認が必要");
+    if (rx && confirmation.deliveryProblem) details.push(confirmation.deliveryProblem);
     if (confirmation.overLimit) {
       if (rx) details.unshift("追加1回量が上限量を超えています。");
       else parts.push("追加1回量が上限量を超えています");
