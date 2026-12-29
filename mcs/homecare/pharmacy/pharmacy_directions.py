@@ -8,6 +8,7 @@ import unicodedata
 
 from mcs_util import strict_json
 import pharmacy_dosage as dosage
+from pharmacy_rp import read_stored_timings
 import pharmacy_usage_master as master
 
 FORMS = {"1": "内服", "2": "頓服", "3": "外用", "4": "内服滴剤", "5": "注射", "6": "医療材料", "9": "不明"}
@@ -66,14 +67,20 @@ class UnreadableDirection(ValueError):
     """A stored electronic direction cannot safely be interpreted as a dosing schedule."""
 
 
-def read_stored(raw):
+class UnreadableTimings(UnreadableDirection):
+    """A stored timing list cannot be projected onto a prescription editor without losing information."""
+
+
+def read_stored(raw, *, decoded=False):
     """Read stored instructions without looking them up against a newer usage master."""
     try:
-        data = strict_json(raw)
+        data = raw if decoded else strict_json(raw)
     except (ValueError, TypeError, RecursionError):
         raise UnreadableDirection("invalid_direction") from None
+    code = data.get("code") if isinstance(data, dict) else None
     if (not isinstance(data, dict) or not isinstance(data.get("form"), str) or data["form"] not in FORMS
-            or not isinstance(data.get("form_name"), str)):
+            or not isinstance(data.get("form_name"), str)
+            or code is not None and (not isinstance(code, str) or not code.strip())):
         raise UnreadableDirection("invalid_direction")
     errors = []
     _supplements(data.get("supplements"), None, errors)
@@ -82,16 +89,23 @@ def read_stored(raw):
     return data
 
 
-def read_line(line, *, allow_unreadable=False):
-    """Keep a failed read distinct from a legacy line without a structured direction."""
-    if line["direction"] is not None:
+def read_line(line, *, allow_unreadable=False, decoded=False):
+    """明細列と展開済みの監査記録で同じ検査を行う。旧形式では構造化用法がなくても時点を調べる。"""
+    if line.get("direction") is not None:
         try:
-            line["direction"] = read_stored(line["direction"])
+            line["direction"] = read_stored(line["direction"], decoded=decoded)
         except UnreadableDirection:
             if not allow_unreadable:
                 raise
             line["direction"] = None
             line["unreadable_direction"] = True
+    if decoded and "timings" not in line:
+        return  # 欄のない旧形式に、指定なしを意味する空配列を補わない。
+    line["timings"] = read_stored_timings(line["timings"], decoded=decoded)
+    if line["timings"] is None:
+        if not allow_unreadable:
+            raise UnreadableTimings("invalid_direction")
+        line["unreadable_direction"] = True
 
 
 def _compact(text):
@@ -246,15 +260,45 @@ def _direction(raw, name, errors):
     return {"form": form, "form_name": label, "code": code, "edition": master.EDITION, "supplements": supplements}, entry
 
 
+# 末尾の句点は許す。「まで」など条件の続く表現は回数とみなさない。
+_DAILY_COUNT = re.compile(r"([1１]\s*日|毎日)?\s*([0-9０-９]{1,2})\s*回\s*[。.．]?")
+
+
 def _declared_counts(entry, supplements):
     # Only standalone counts in 181, never an upper limit, a condition or a clock time.
     declared = []
     for item in supplements:
         if item["kind"] == "5":
-            match = re.fullmatch(r"(1日)?([0-9]{1,2})回", _compact(item["text"]))
+            match = _DAILY_COUNT.fullmatch(_compact(item["text"]))
             if match and (match[1] or entry and entry["specify_count"]):
                 declared.append(int(match[2]))
     return declared
+
+
+def _declared_count_matches(count, declared):
+    if count is None and declared:
+        count = declared[0]
+    return all(n > 0 and n == count for n in declared)
+
+
+def _single_conflicts(row, item, count, *, shared):
+    # 同じ剤の複数の薬に共通する補足から、個々の薬の1回量を決めない。
+    return not shared and item["kind"] == "7" and dosage.single_conflicts(row, item["text"], daily_count=count)
+
+
+def timing_count_matches(row, timings, *, shared):
+    """旧指示の時点数を明記された回数と用量に照らす。回数欄の欠落と空欄は区別する。"""
+    if "per_day" not in row:
+        return False
+    supplements = row["direction"]["supplements"]
+    declared = _declared_counts(None, supplements)
+    count = len(timings) or row["per_day"]
+    if not _declared_count_matches(count, declared):
+        return False
+    if declared:
+        count = declared[0]
+    return not dosage.count_conflicts(row, count) and not any(
+        _single_conflicts(row, item, count, shared=shared) for item in supplements)
 
 
 def _daily_count(entry, supplements, count, errors):
@@ -265,7 +309,7 @@ def _daily_count(entry, supplements, count, errors):
     if not entry:
         # An unlisted 111 still cannot disagree with an explicit count. Never
         # turn a supplement into a value for an omitted field.
-        if len(set(declared)) > 1 or any(n == 0 or count is not None and n != count for n in declared):
+        if not _declared_count_matches(count, declared):
             errors.append("direction.extra")
         return count
     fixed = entry["per_day"]
@@ -298,7 +342,7 @@ def first_dose_matches(row, count, *, shared, rules):
         kind, text = item["kind"], item["text"]
         if kind in ("1", "5"):
             # Compare complete statements only. Never schedule a dose from the note.
-            if match := re.fullmatch(r"([1１]\s*日|毎日)\s*([0-9０-９]{1,2})\s*回\s*[。.．]?", text):
+            if (match := _DAILY_COUNT.fullmatch(text)) and match[1]:
                 if int(match[2]) != count or (match[1] == "毎日" and any(
                         r["value"]["pattern"] != "daily" for r in rules)):
                     return False
@@ -333,7 +377,7 @@ def check_supplements(lines, errors):
                 if _compact(item["text"]) in ("隔日", "1日おき", "2日ごと"):
                     errors.append(f"lines.{pos}.interval_days")
                     break
-            if item["kind"] == "7" and not multiple and dosage.single_conflicts(row, item["text"], daily_count=count):
+            if _single_conflicts(row, item, count, shared=multiple):
                 errors.append(f"lines.{pos}.direction.single.{n}")
 
 

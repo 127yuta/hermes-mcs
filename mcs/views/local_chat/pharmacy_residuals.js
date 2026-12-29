@@ -525,7 +525,7 @@ function residualUseEntry(row, use, reload) {
   if (use.cancelled_at) {area.append(el("p", use.reason)); return area;}
   area.append(el("p", "残薬分の服用期間案　" + residualPeriod(use)));
   area.append(rxPaperAction("処方と服用期間を確認", async () => {
-    const data = await api("hc/pharmacy/prescriptions", {patient: row.patient_id, id: use.prescription_id});
+    const data = await rxPrescriptionDetail(row.patient_id, use.prescription_id);
     const rx = data.items[0];
     if (rx?.patient_id !== row.patient_id || rx.prescription_id !== use.prescription_id) throw new Error("処方を照合できませんでした。");
     const entry = rxEntry(rx, reload);

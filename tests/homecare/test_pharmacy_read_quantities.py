@@ -196,8 +196,11 @@ class PaperQuantities(TestCase):
                               "201,1,2,1,2,690000002,,2,1,錠"])
         for line in body["values"]["lines"]:
             line.update(usage="合成の原文")
-            line["direction"].update(code=master.DUMMY_CODE, supplements=[{"kind": "5", "text": "1日3回"}])
-        self._reject(body, "lines.1.direction.extra")
+            line["direction"].update(code=master.DUMMY_CODE)
+        for text in ("1日3回", "1日3回。", "毎日３回．"):
+            for line in body["values"]["lines"]:
+                line["direction"]["supplements"] = [{"kind": "5", "text": text}]
+            self._reject(body, "lines.1.direction.extra")
         for line in body["values"]["lines"]:
             line["direction"]["supplements"][0]["text"] = "1日2回"
         self.assertIsNone(self._save(body)["lines"][0]["per_day"])

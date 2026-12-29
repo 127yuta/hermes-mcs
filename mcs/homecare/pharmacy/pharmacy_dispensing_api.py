@@ -109,14 +109,16 @@ def _attach_reviews(db, patient_id, records, ctx, actor, *, detail, editing=Fals
                 if source_id not in stale:
                     targets[edition["prescription_id"]]["has_linked_dispensing"] = True
             return
+        if editing and not editions:
+            return
         patient_version = get(db, "patient", patient_id)["version"]
-        if editing and editions:
-            # The normalized draft has not yet acquired its version or sealed paper digest.
+        if editing:
+            # A manual prescription can also have a dispensing link. Only a paper edition needs a seal.
             draft, = records
-            origin = draft["paper_origin"]
-            digest = paper.edition_work_digest(db, draft["prescription_id"], origin)
-            projected = {**draft, "version": next(iter(editions.values()))["current_version"] + 1,
-                         "paper_origin": {**origin, "work_digest": digest}}
+            projected = {**draft, "version": draft["current_version"] + 1}
+            if origin := draft.get("paper_origin"):
+                digest = paper.edition_work_digest(db, draft["prescription_id"], origin)
+                projected["paper_origin"] = {**origin, "work_digest": digest}
             recheck = documents.stale_links(db, editions, {draft["prescription_id"]: projected}, editing=True)
         for source_id, edition in editions.items():
             if not edition["eligible"]:
