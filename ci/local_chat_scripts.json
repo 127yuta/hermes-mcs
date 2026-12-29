@@ -3896,11 +3896,14 @@
    "name": "llm_keys.js",
    "provides": [
     "LLM_CLOUD_STATES",
+    "LLM_JEV_STATES",
     "LLM_KEY_ERRORS",
     "LLM_PROVIDERS",
     "llmKeyControls",
+    "llmKeySession",
     "llmPolicySummary",
-    "reviewLLMKey"
+    "reviewLLMKey",
+    "reviewLLMSwitch"
    ],
    "needs": {
     "ui_kit.js": [
@@ -3913,6 +3916,7 @@
      "watchActionFocus"
     ],
     "homecare_registry.js": [
+     "closingSession",
      "hc"
     ],
     "app_runtime.js": [

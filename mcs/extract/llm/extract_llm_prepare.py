@@ -322,9 +322,12 @@ def _resume_cloud_profile(ledger, cfg, r, attempt, enabled, selection):
             cfg, {"provider": name}, route="reextract", purpose="backlog", root=HOME)
         if pin is None:
             continue
-        state = cloud_profile_contract.resolve_contract(
-            cfg, pin, route="reextract", purpose="backlog", root=HOME)
+        state, saved = cloud_inference._resolve_pin(cfg, pin, "reextract", "backlog")
         candidate = state.selection
+        if candidate is None and state.reason == "key_unverified":
+            # A disabled sender still owns its paid frame. Reconstruct only its shape;
+            # the inference guard must verify its key before recovery or a new request.
+            candidate = saved
         if candidate is None:
             continue
         model = candidate["model"]
@@ -341,9 +344,14 @@ def _resume_cloud_profile(ledger, cfg, r, attempt, enabled, selection):
             shape = cloud_inference._history_shape(
                 ledger, cfg, route="reextract", purpose="backlog", project_id=r["project_id"],
                 message_id=r["message_id"], unit_key=str(r["message_id"]), owner={}, raw_binding=raw)
-            if (shape == ("pinned", pin)
-                    or (shape is not None and shape[0] == "unpinned" and name == settings["provider"])):
+            if shape == ("pinned", pin):
                 return candidate
+            if shape is not None and shape[0] == "unpinned":
+                # If auto moved, the matching scope carries the original selection.
+                # Load its frame before the runner binds and checks the request again.
+                recorded = shape[1] if len(shape) > 1 else None
+                if recorded == candidate or (recorded is None and name == settings["provider"]):
+                    return candidate
     return selection
 
 

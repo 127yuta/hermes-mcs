@@ -14,7 +14,6 @@ import external_transfer
 import local_chat_llm
 import local_chat_models
 import mcs_util
-import provider_registry
 import setup_config_snapshot
 
 PREVIEW = "api/ops/llm.key.preview"
@@ -34,6 +33,7 @@ class _Review:
     present: frozenset[str]
     settings: str
     base: tuple
+    jev_override: bool | None = None
     state: str = "pending"
 
 
@@ -90,7 +90,7 @@ def _audit(handler, root, provider, action, outcome):
     return True
 
 
-def _configuration(root, present):
+def _configuration(root, present, jev_override=None):
     """Bind the same trusted config, facility review and proposed post-save routes at every check."""
     path = root / "config.json"
     common, stamp = setup_config_snapshot._credential_config_snapshot(path)
@@ -99,14 +99,14 @@ def _configuration(root, present):
     # profiles for the provider that would actually be chosen after this change.
     selected = cloud_policy.select_settings(common, present.__contains__, lambda: review)[0]
     cfg = mcs_util.load_config_checked(path, provider=selected["provider"], wait=False)
-    policy = local_chat_llm.destinations(root, cfg, present, review, time.time())
+    policy = local_chat_llm.destinations(root, cfg, present, review, time.time(), jev_override=jev_override)
     if policy is None or review.get("state") == "unreadable":
         raise ValueError("config_unreadable")
     # The digest and file identities stay in this process. Neither settings nor the key are echoed.
     return policy, mcs_util.payload_hash([common, stamp[:4], cfg, review, policy])
 
 
-def _preview(handler, root, provider):
+def _preview(handler, root, provider, enabled=None):
     if not _audit(handler, root, provider, "view", "ok"):
         return handler._error(503, "audit_unavailable")
     try:
@@ -114,26 +114,36 @@ def _preview(handler, root, provider):
     except _STORAGE_ERRORS:
         return handler._error(409, "key_storage_unavailable")
     keys = local_chat_llm.key_states(root)
-    present = frozenset({provider} | {name for name, status in keys.items() if status == "saved"})
+    switches = local_chat_llm.switches(root, keys)
+    if switches[provider] is None:
+        return handler._error(409, "key_storage_unavailable")
+    if enabled is None:
+        reason = {"missing": "register", "saved": "replace", "invalid": "repair"}[keys[provider]]
+    else:
+        if keys[provider] != "saved" or enabled == switches[provider]:
+            return handler._error(409, "review_changed")
+        reason = "enable" if enabled else "disable"
+        switches[provider] = enabled
+    present = local_chat_llm.active_cloud_keys({**keys, provider: "saved"}, switches)
+    jev_override = switches[provider] if provider == "jev" else None
     try:
-        policy, digest = _configuration(root, present)
+        policy, digest = _configuration(root, present, jev_override)
         if base != api_key_setup.edit_base(root / ".env"):
             return handler._error(409, "review_changed")
     except _STORAGE_ERRORS:
         return handler._error(409, "key_config_unavailable")
-    reason = {"missing": "register", "saved": "replace", "invalid": "repair"}[keys[provider]]
     token = handler.server.llm_key_reviews.issue(_Review(
-        _owner(handler), provider, reason, time.monotonic() + REVIEW_S, present, digest, base))
+        _owner(handler), provider, reason, time.monotonic() + REVIEW_S, present, digest, base, jev_override))
     if token is None:
         return handler._error(429, "review_busy")
     return handler._json(200, {"provider": provider, "reason": reason, "ticket": token,
-                               "current": keys[provider], "policy": policy})
+                               "current": keys[provider], "enabled": switches[provider], "policy": policy})
 
 
 def _entry_valid(key, value):
-    # Unlike the interactive terminal's override, the browser never accepts a key for a
-    # different provider, an unknown format, or a value that could introduce another line.
+    # Jev has no documented prefix here. Reject known cloud formats and unsafe dotenv values.
     return (isinstance(value, str) and 0 < len(value) <= 4096
+            and not (key == "TYPESAFE_API_KEY" and value.startswith("sk-"))
             and re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", value) is not None
             and not api_key_setup.malformed_key(value) and api_key_setup._format_warning(key, value) is None)
 
@@ -143,9 +153,13 @@ def _result(handler, provider, state):
 
 
 def _save(handler, root, body, key):
-    provider, value = body["provider"], body.pop("api_key")
-    if body["confirm_human"] is not True or not _entry_valid(key, value):
-        return handler._error(400, "key_format" if body["confirm_human"] is True else "confirmation_required")
+    provider = body["provider"]
+    switching = body["reason"] in ("enable", "disable")
+    value = body.pop("api_key", None)
+    if body["confirm_human"] is not True:
+        return handler._error(400, "confirmation_required")
+    if not switching and not _entry_valid(key, value):
+        return handler._error(400, "key_format")
     reviews = handler.server.llm_key_reviews
     item = reviews.lookup(body["ticket"], _owner(handler), provider, claim=True)
     if item is None:
@@ -155,7 +169,7 @@ def _save(handler, root, body, key):
     def admitted():
         return (local_chat_models.office(handler) == root and _owner(handler) == item.owner
                 and handler._csrf_ok() and time.monotonic() < item.expires
-                and _configuration(root, item.present)[1] == item.settings)
+                and _configuration(root, item.present, item.jev_override)[1] == item.settings)
 
     if body["reason"] != item.reason:
         reviews.finish(item, "rejected")
@@ -172,7 +186,13 @@ def _save(handler, root, body, key):
         return handler._error(503, "audit_unavailable")
     parent, base = item.base
     try:
-        api_key_setup._save(root / ".env", {key: value}, base, parent_identity=parent, admission=admitted)
+        if switching:
+            updates = {mcs_util.provider_switches()[key]: "on" if item.reason == "enable" else "off"}
+        else:
+            updates = {key: value}
+            if provider == "jev" and item.reason != "replace":
+                updates[mcs_util.provider_switches()[key]] = "off"
+        api_key_setup._save(root / ".env", updates, base, parent_identity=parent, admission=admitted)
     except (api_key_setup.EnvChangedBeforeReplace, api_key_setup.EnvLockError):
         state = "rejected"
     except _STORAGE_ERRORS:
@@ -197,13 +217,19 @@ def handle(handler, route, query):
     if body is None:
         return
     provider = body.get("provider") if isinstance(body, dict) else None
-    module = provider_registry.provider_module(provider)
-    if module is None:
+    if not isinstance(provider, str) or provider not in local_chat_llm.KEYS:
         return handler._error(400, "bad_request")
-    if route == PREVIEW and set(body) == {"provider"}:
-        return _preview(handler, root, provider)
-    if route == SAVE and set(body) == {"provider", "ticket", "api_key", "confirm_human", "reason"}:
-        return _save(handler, root, body, module.KEY_ENV)
+    if route == PREVIEW:
+        if set(body) == {"provider"}:
+            return _preview(handler, root, provider)
+        if set(body) == {"provider", "enabled"} and type(body["enabled"]) is bool:
+            return _preview(handler, root, provider, body["enabled"])
+    if route == SAVE:
+        expected = {"provider", "ticket", "confirm_human", "reason"}
+        if body.get("reason") not in ("enable", "disable"):
+            expected.add("api_key")
+        if set(body) == expected:
+            return _save(handler, root, body, local_chat_llm.KEYS[provider])
     if route == RESULT and set(body) == {"provider", "ticket"}:
         state = handler.server.llm_key_reviews.lookup(body["ticket"], _owner(handler), provider)
         if state is None:
