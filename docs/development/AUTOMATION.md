@@ -239,24 +239,22 @@ AI ブランチ（`agent/`・`copilot/`・`codex/`）の CI が失敗すると�
 修正モードの Claude は失敗したログを読み、同じブランチを直して push します。push で CI が再び走り、結果は同じ判定に戻ります。
 基盤・利用枠・原因不明と判断したときは、コードを変えずに PR へ一度だけコメントします。
 Copilot と Dots の PR は自動では再起動しません（Copilot は所有者が PR で `@copilot` と書きます）。
-CI 失敗とレビュー指摘の自動修正は CodeRabbit の Autofix が担います（次の節）。
+CodeRabbit はレビューだけを行い、CI 失敗やレビュー指摘を自動では直しません（次の節）。
 
-### CodeRabbit の Autofix（自動修正の担当）
+### CodeRabbit のレビュー（自動修正はしない）
 
-修正の書き手は CodeRabbit です。`.github/workflows/coderabbit-autofix.yml` が、同じリポジトリの PR が開いたとき（Draft なら Ready にしたとき）に
-`@coderabbitai autofix` とコメントし、その PR の継続 Autofix を有効にします。
-`pull_request_target` は PR のマージ先にかかわらず既定ブランチの定義で動くので、`group/*` 向けの作業 PR でも起動します（GitHub 2025-11-07 の変更）。
-ただし、この workflow を取り込む前から開いている PR では `opened` が起きないので、遡って起動しません。その PR では所有者が `@coderabbitai autofix` と書きます（その時点で Draft だった PR は、Ready にしたときに起動します）。Autofix は CodeRabbit の未解決の指摘・失敗した必須 CI・マージ競合を直して同じ PR に push し続けます。
-Autofix は CodeRabbit の設定では常時オンにできないため、PR ごとにコメントします。
+CodeRabbit は PR をレビューするだけで、コードを書き換えません（所有者 2026-12-30）。指摘と CI 失敗は、PR の担当者か、所有者の `@claude`（`agent-claude.yml`）で直します。
+`agent/claude-…` の PR は、次の節の手動実行でも直せます。
 
-- bot が作った PR は CodeRabbit が自動レビューしないので、先に `@coderabbitai review` を書きます。fork と Dependabot の PR は対象外です。
+- bot が作った PR は CodeRabbit が自動レビューしないので、`.github/workflows/coderabbit-autofix.yml` が、PR が開いたとき（Draft なら Ready にしたとき）に `@coderabbitai review` とコメントします。
+  fork と Dependabot の PR は対象外です。ファイル名は Actions event policy の対象を変えないために残しています。
 - コメントの書き手は `secrets.CODERABBIT_COMMENT_TOKEN`（所有者の fine-grained PAT、このリポジトリの Pull requests: write）です。
   無ければ `github-actions[bot]` で書きますが、CodeRabbit がそれを受け付けるかは確かめていません。
-- 止めるときは PR に `@coderabbitai autofix stop`、再開は `@coderabbitai autofix resume` と書きます。止めても push 済みの変更は残ります。
-- Autofix の push にもブランチ保護と `merge-gate` が掛かります。Autofix はパッチごとの承認なしに push するので、マージ前に差分を確認します。
-- 所有者が `@claude` と書いた修正指示（`agent-claude.yml`）は従来どおり動きます。Autofix と同じブランチに同時に書かないよう、使う前に Autofix を止めます。
+- 以前の設定で Autofix を有効にした PR が残っていれば、所有者がその PR に `@coderabbitai autofix stop` と書き、CodeRabbit の応答で止まったことを確かめます。
 - CodeRabbit の設定はリポジトリの `.coderabbit.yaml` で管理します。`inheritance: false` なので Web 画面の組織の既定値は引き継ぎません（組織の Global overrides を設定した場合は、そちらが優先されます）。
-  日本語・`assertive`、Finishing Touches（Fix comments・Fix CI・テスト生成・競合解決）を有効にし、自動レビューの一時停止は20コミットまで引き上げています（既定5）。
+  日本語・`assertive` で、Finishing Touches（Fix comments・Fix CI・テスト生成・競合解決・簡素化）はすべて無効です。自動レビューは既定どおり5コミットで一時停止します。続けるときは PR に `@coderabbitai review` と書きます。
+  マージ前の確認（`pre_merge_checks`）は、PR の題名、患者情報・秘密値の出力、既読化と人承認の条件、テストデータと外部接続の4つを `warning` で追加・指定しています。
+  組織外の人との会話、Issue の自動計画、ラベルとレビュアーの提案は無効です。
   レビュー対象は既定ブランチと `group/*` です。CodeRabbit の設定元（Configuration source）が既定の Auto なら、同じリポジトリの PR では head ブランチの設定を読むので、
   この設定を取り込む前に分かれた `group/*` や作業ブランチは、main を取り込むまで `group/*` 向けのレビューが付きません。
 - 全ファイル共通の `path_instructions`（`**`）に、PR でのやり取りで合意したレビューの扱いを書いています。PR より前からある挙動は（PR が影響を広げていなければ）別 Issue に回す、文面だけの指摘はマージを止めない、
@@ -381,41 +379,7 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
 - Copilot: 担当中の Issue の割当を外し、実行中のセッションを止めます。
 - Claude: 必要なら Claude GitHub App を一時停止します（Settings → GitHub Apps → Configure → Suspend）。
 - Dots: Dots を一時停止したうえで、Scheduled の定期タスクと、委任した Codex のタスクを個別に取り消します。Dots の一時停止だけでは止まりません。
-- CodeRabbit: 停止スイッチは新しい有効化のコメントを止めるだけで、有効化済みの Autofix は修正と push を続けます。
-  変数を `false` にしたあと、実行中の有効化 job（`coderabbit-autofix.yml`）が終わるのを待ってから、開いている PR すべてに `@coderabbitai autofix stop` と書きます（下のコマンド）。
-  先に止めると、変数を確かめ終えた job があとから `@coderabbitai autofix` を書き、Autofix がまた有効になることがあります。試行の上限や `要オーナー対応` でも Autofix は止まらないので、その PR も同じく止めます。
-
-  ```bash
-  unfinished() {  # 件数は total_count で数えるので、取得件数の上限に左右されない
-    t=0; for st in queued in_progress waiting requested pending; do
-      c=$(gh api "repos/$R/actions/workflows/coderabbit-autofix.yml/runs?status=$st&per_page=1" --jq .total_count) || return 1
-      t=$((t + c)); done; echo "$t"; }
-  # 状態の移り変わりの間で数え漏らさないよう、10秒あけて2回続けて0件なら終わりとする
-  until n=$(unfinished) && [ "$n" = 0 ] && sleep 10 && n=$(unfinished) && [ "$n" = 0 ]; do
-    [ -n "$n" ] || echo '実行状況を取得できません（再試行中）。続くときは Ctrl-C で止め、画面で実行の終了を確かめてから次のコマンドを実行します'
-    sleep 5
-  done
-  # 一覧の取得に成功してから書く。取得中の開閉でページがずれても漏れないよう、新しく書く PR がなくなるまで取り直す
-  # 記録は停止操作ごとに別ファイル。中断後にやり直すときは、前回表示された F を指定して同じファイルに追記する
-  F=${F:-autofix-stopped-$(date +%Y%m%d-%H%M%S).txt}; echo "記録先: $F"
-  stopped=' '; failed=' '
-  while :; do
-    prs=$(gh api --paginate "repos/$R/pulls?state=open&per_page=100" --jq '.[].number') ||
-      { echo 'PR の一覧を取得できません（再試行中）'; sleep 5; continue; }
-    new=0
-    for n in $prs; do
-      case "$stopped$failed" in *" $n "*) continue ;; esac
-      if gh pr comment "$n" --repo $R --body '@coderabbitai autofix stop'; then stopped="$stopped$n "; new=1
-        echo "$n" >> "$F" || echo "記録に失敗しました（#$n は止めたので別に控える）"
-      else failed="$failed$n "; fi
-    done
-    [ "$new" = 0 ] && break
-  done
-  echo "止めた PR:$stopped"; [ "$failed" = ' ' ] || echo "書けなかった PR（手で止める）:$failed"
-  ```
-
-  停止コメントを書けたことは、CodeRabbit が停止したことまでは示しません。各 PR で CodeRabbit の応答を見て、止まったことを確かめます。
-  変数を `true` に戻しても、止めた Autofix は再開しません。「止めた PR」（途中で終わっても記録ファイル `$F` に残ります）と、「書けなかった PR」のうち手で止めた PR のうち、CodeRabbit の応答で止まったと確かめた PR にだけ `@coderabbitai autofix resume` と書きます（止めていない PR には書きません）。
+- CodeRabbit: レビューだけでコードを書き換えないので、停止の操作は要りません。停止スイッチは bot の PR へのレビュー依頼のコメントも止めます。
 
 停止中に遅れて届いた push はゲートを通らないので、マージされません。再開は変数を `true` に戻します。
 
