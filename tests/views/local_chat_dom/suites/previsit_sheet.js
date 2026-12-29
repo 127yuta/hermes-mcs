@@ -547,6 +547,7 @@ const checkIndependentForecast = () => withCheck(async ({hc, calls, show, answer
   sheet.prescription_diff.state = "unreadable_direction";
   sheet.prescription_diff.comparison_basis = basis;
   const unreadable = await show();
+  assert.match(content(unreadable), /用法を読み取れない処方があり、比較できませんでした。処方の原本を確認/);
   assert.doesNotMatch(content(unreadable), /処方が変わったため|次回処方の見込みを読み込めませんでした/);
   answers[trend] = () => ({patient_id: 7, expected: null, comparison_basis: null});
   assert.match(content(await show()), /処方が変わったため/);
@@ -591,6 +592,42 @@ const checkPrevisitPharmacyPart = () => withCheck(async ({hc, calls, show, answe
   assert.match(wrong, /合成の変化[\s\S]*処方の違いを読み込めませんでした/);
   assert.doesNotMatch(wrong, /合成薬B/);
   assert.doesNotMatch(text, /合成薬1・/);
+});
+
+const checkPrevisitTargetReferences = () => withCheck(async ({hc, show, answers, calls}) => {
+  hc.meta.modules = [{name: "pharmacy"}];
+  const source = {prescription_id: 3, issued_on: "2026-01-15", institution: "合成A院", department: "", version: 1};
+  const previous = {...source, prescription_id: 2, issued_on: "2026-01-08"};
+  const diff = {state: "unreadable_targets", items: [], evidence: [source], unchosen: previous};
+  answers["hc/pharmacy/previsit-sheet"] = () => ({sheet: {patient_id: 7, prescription_diff: diff,
+    carryover: {items: [], evidence: []}}});
+  answers["hc/pharmacy/expected-next"] = () => ({patient_id: 7, expected: null, comparison_basis: source});
+  answers["hc/pharmacy/residuals"] = () => ({patient_id: 7, items: [], more: false});
+  const section = async () => (await show()).querySelector(".previsit-change");
+  const prior = await section();
+  assert.match(content(prior), /前回の処方で指示の対象.*比較できません。原本を確認/);
+  assert.doesNotMatch(content(prior), /処方元が違う|変更なし|違いはありません|比べています|比較した項目/);
+  const evidence = prior.querySelectorAll("details").find(node => node.querySelector("summary")?.textContent.startsWith("前回 ・ 2026-01-08"));
+  assert.ok(evidence);
+  const route = "hc/pharmacy/prescriptions";
+  assert.ok(!calls.some(([kind]) => kind === route));
+  answers[route] = () => ({items: [{...previous, patient_id: 8, note: "別患者の合成処方"}]});
+  evidence.open = true;
+  await evidence.ontoggle();
+  assert.deepEqual({...calls.at(-1)[1]}, {patient: 7, id: 2});
+  assert.match(content(evidence), /表示後に記録が変わりました/);
+  assert.doesNotMatch(content(evidence), /別患者の合成処方/);
+  diff.unchosen = null;
+  const current = content(await section());
+  assert.match(current, /今回の処方で指示の対象.*比較できません。原本を確認/);
+  assert.doesNotMatch(current, /2026-01-08|処方元が違う|変更なし|違いはありません|比較した項目/);
+  diff.unchosen = {...previous, institution: "合成別院"};
+  for (const state of ["no_same_source", "unlinked"]) {
+    diff.state = state;
+    const other = content(await section());
+    assert.match(other, /処方元が違う、または処方元の記録がない[\s\S]*比較していない処方 ・ 2026-01-08 ・ 合成別院/);
+    assert.doesNotMatch(other, /指示の対象|前回 ・ 2026-01-08/);
+  }
 });
 
 const checkPrevisitResidualPages = () => withCheck(async ({hc, calls, show, answers}) => {
@@ -984,5 +1021,6 @@ module.exports = [
   whenPharmacy(collected("previsit forecast is independent", checkIndependentForecast)),
   whenPharmacy(collected("previsit current residual pages", checkPrevisitResidualPages)),
   whenPharmacy(collected("previsit check pharmacy part", checkPrevisitPharmacyPart)),
+  whenPharmacy(collected("previsit distinguishes missing prescription targets from a different source", checkPrevisitTargetReferences)),
   whenPharmacy(collected("1586 previsit change-impact unjudged document regression", checkPrevisitChangeImpactRegression)),
 ];

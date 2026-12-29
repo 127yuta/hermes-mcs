@@ -168,22 +168,14 @@ def for_patient(db, patient_id):
 
 
 def _usable_previous(db, items):
-    """Check the selected editions against stored positions, including components and diluents."""
-    from pharmacy_prescriptions import bind_course_members
+    """Check the selected editions, including preparation groups and mixes without an additional seal."""
+    from pharmacy_prescriptions import unreadable_course_ids
 
     instruction_store.attach(db, "prescription", items)
-    lines = {item["prescription_id"]: [] for item in items if "instructions" in item}
-    if not lines:
-        return items
-    marks, args = in_values(lines)
-    for row in db.execute("SELECT prescription_id,position FROM pharmacy_prescription_lines "
-                          f"WHERE prescription_id IN ({marks}) ORDER BY prescription_id,position", args):
-        lines[row["prescription_id"]].append(row)
+    unreadable = unreadable_course_ids(db, items)
     for item in items:
-        if "instructions" in item:
-            bind_course_members(item, lines[item["prescription_id"]], [], for_review=True)
-            item.pop("instructions", None)
-    return [item for item in items if not item.get("unreadable_targets")]
+        item.pop("instructions", None)
+    return [item for item in items if item["prescription_id"] not in unreadable]
 
 
 def previous_for_patient(db, patient_id, *, used=()):
@@ -195,7 +187,7 @@ def previous_choices(db, patient_id, *, used=(), regular_on=None):
     """Latest usable draft source per institution/department, even beyond the first history page.
 
     Follow merged sources in the same way as key_of. Unlinked history keeps the recorded spelling.
-    Only the chosen editions with instructions need individual row numbers, never the full history.
+    Check only the latest edition of each source. Never replace an unusable edition with an older one.
     """
     from pharmacy_prescriptions import EFFECTIVE, course_counts
 
@@ -218,12 +210,7 @@ def previous_choices(db, patient_id, *, used=(), regular_on=None):
     args = (patient_id, regular_on) if regular_on else (patient_id,)
     items = [dict(row) for row in db.execute(f"""
         SELECT patient_id, prescription_id, version, instruction_version, issued_on, dispensed_on,
-               institution, department, prescription_kind, effective_source_id, merged_institution, merged_department,
-               EXISTS (
-                 SELECT 1 FROM pharmacy_prescription_prep_members m WHERE m.prescription_id=latest.prescription_id
-                   AND NOT EXISTS (SELECT 1 FROM pharmacy_prescription_lines l
-                       WHERE l.prescription_id=latest.prescription_id AND l.position=m.position)
-               ) AS missing_member
+               institution, department, prescription_kind, effective_source_id, merged_institution, merged_department
         FROM (
           SELECT p.*, coalesce(s.merged_into, p.source_id) AS effective_source_id,
                  target.name AS merged_institution, target.department AS merged_department,
@@ -239,9 +226,9 @@ def previous_choices(db, patient_id, *, used=(), regular_on=None):
         ) latest WHERE rank=1
         ORDER BY issued_on DESC, prescription_id DESC""", args)
              if not excluded or key(row) not in excluded]
-    # Keep the ordering before either filter. A sole surviving source is not necessarily
+    # Keep the ordering before checking targets. A sole surviving source is not necessarily
     # the latest prescription, nor was it necessarily the only source to choose from.
-    choices = _usable_previous(db, [item for item in items if not item.pop("missing_member")])
+    choices = _usable_previous(db, items)
     counts = course_counts(db, [item["prescription_id"] for item in choices])
     for item in choices:
         rp_count, drug_count = counts.get(item["prescription_id"], (0, 0))

@@ -181,6 +181,15 @@ def _target_count(scope, lines, groups, mixes):
     return count
 
 
+def check_stored_rps(lines):
+    """An absent row can leave gaps without breaking explicit line or group references."""
+    if all(row.get("rp_no") is None for row in lines):
+        return
+    last = 1
+    for row in lines:
+        last = clean_positive_int(row.get("rp_no"), "rp_no", minimum=last, maximum=rp.MAX_RP)
+
+
 def clean_targets(raw, lines, groups, mixes):
     """Keep the specified order within one scope. The surrounding instruction owns the patient and version."""
     if not isinstance(raw, list) or not raw or not isinstance(raw[0], dict):

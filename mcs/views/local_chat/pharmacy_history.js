@@ -4,11 +4,11 @@
 const RX_MOBILE_NOTE = "新しい処方の登録は、画面の広い端末で行えます。処方の参照と編集はこの画面で行えます。";
 const RX_MISSING_TARGET_LABEL = "指示の対象薬が不明";
 function rxCanReusePrescription(rx) {
-  return !rx.unreadable_targets && !rx.lines.some(line => line.unreadable_direction);
+  return !rxCheckedTargets(rx).unreadable_targets && !rx.lines.some(line => line.unreadable_direction);
 }
 function rxPrepDetails(line, position, prep, copyFormat = "") {
   const single = copyFormat === "line";
-  const groups = (prep.prep_groups || []).filter(group => group.positions.includes(position));
+  const groups = prep.unreadable_targets ? [] : (prep.prep_groups || []).filter(group => group.positions.includes(position));
   const details = [];
   if (!copyFormat && (line.selectedIngredient || line.selectedProduct)) {
     const ingredient = line.selectedIngredient && !directoryKey(line.drug_name).includes(directoryKey(line.selectedIngredient))
@@ -24,8 +24,8 @@ function rxPrepDetails(line, position, prep, copyFormat = "") {
     const system = line.direction && RX_CODE_SYSTEMS[line.code_system];
     details.push((system || "コード") + " " + line.drug_code);
   }
-  // Old marks still carry instructions when there is no matching group.
-  const marks = [line.one_pack && !groups.some(group => group.kind === "one_pack") && "一包化",
+  // A damaged timed group must never become an all-day packaging mark.
+  const marks = prep.unreadable_targets ? [] : [line.one_pack && !groups.some(group => group.kind === "one_pack") && "一包化",
     line.mixing && !line.mix_no && "混合"].filter(Boolean);
   if (marks.length) details.push((single ? "" : "指示　") + marks.join("・"));
   for (const group of groups) {
@@ -38,7 +38,7 @@ function rxPrepDetails(line, position, prep, copyFormat = "") {
     const reason = RX_PACK_EXCLUSIONS[line.pack_exclusion] || line.pack_exclusion;
     details.push(single ? "包外" : ["包外", reason, line.pack_exclusion_note].filter(Boolean).join("　"));
   }
-  if (line.mix_no) {
+  if (line.mix_no && !prep.unreadable_targets) {
     const mix = prep.mixes?.find(item => item.mix_no === line.mix_no);
     details.push(single ? `混合${line.mix_no}` : [`混合${line.mix_no}`, mix?.ratio_text, mix?.note].filter(Boolean).join("　"));
   }
@@ -106,6 +106,7 @@ function rxChangeImpact(patient, prescription, version, place) {
   return rxImpactPanel(patient, prescription, version, rxSummary, place);
 }
 function rxSummary(rx) {
+  rx = rxCheckedTargets(rx);
   const box = el("div", null, "rx-summary"), head = el("div", null, "rx-head");
   head.append(el("b", dayLabel(rx.issued_on)), el("span", [rx.institution, rx.department, rx.prescriber].filter(Boolean).join(" · ") || "医療機関・処方医は未登録", "hc-quiet"));
   if (rx.voided_at) head.append(el("span", `取消し（${rxVoidKinds()[rx.void_kind] || rx.void_kind}）`, "hc-caution"));
@@ -122,6 +123,12 @@ function rxAppendInstructions(box, rx) {
     return;
   }
   const ixItems = Array.isArray(rx?.instructions) ? rx.instructions : [];
+  if (!ixItems.length && rx?.prescription_id) {
+    const state = rxInstructionState(rx);
+    if (state === "empty") box.append(el("p", "追加指示なし", "hc-quiet"));
+    else if (state === "cleared") box.append(el("p", "追加指示は解除済みです。", "hc-quiet"));
+    else box.append(el("p", "追加指示の有無を確認できません。原本で確認してください。", "hc-caution"));
+  }
   const changes = rx?.instruction_changes;
   const timeline = changes?.drug_timeline || changes;
   const changeItems = Array.isArray(timeline?.items) ? timeline.items : [];
@@ -486,6 +493,7 @@ function rxHistoryDetails(rx, current = null, entry = null) {
 }
 
 function rxReadView(rx, {dispense, details = rxHistoryDetails(rx), targetWarningShown = false} = {}) {
+  rx = rxCheckedTargets(rx);
   const info = rxEntryInfo(rx);
   const header = dispense ? el("div", null, "rx-dispense", el("div", null, "",
     el("strong", "処方ID " + rx.prescription_id), info), dispense) : info;
@@ -592,6 +600,7 @@ function rxCanEnter(patientId) {
 }
 
 function rxEntry(rx, reload, initial = "read", invalidate = null, current = null) {
+  rx = rxCheckedTargets(rx);
   const item = el("details", null, "rx-record");
   item.registerVersion = rx.version;
   const scope = careRangeGuard();

@@ -146,8 +146,14 @@ function planSources(plan) {
     if (!current() || data.base.plan_id !== plan.plan_id || data.base.version !== plan.version || data.base.patient_id !== plan.patient_id)
       throw new Error("計画が変わりました。画面を更新してください。");
     const view = el("div", null, "plan-compare", el("h4", "直近の処方と前回の処方"));
-    if (data.prescription) view.append(kv([["直近", rxComparisonLabel(data.prescription)],
-      ["比較元", rxComparisonLabel(data.previous)]]));
+    if (data.prescription) {
+      const fields = [["直近", rxComparisonLabel(data.prescription)]];
+      // The comparison text identifies which prescription could not be read.
+      if (!["unreadable_targets", "unreadable_direction"].includes(data.comparison_state)) {
+        fields.push(["比較元", rxComparisonLabel(data.previous, data.comparison_state)]);
+      }
+      view.append(kv(fields));
+    }
     view.append(el("p", data.prescription_diff, "hc-note"), el("h4", "計画の更新後に作成した訪問記録"),
       el("p", `${postTime(plan.updated_at)} より後に新しく作成した記録です。以前の訪問の後日入力を含み、訂正だけの記録は含みません。`, "hc-quiet"));
     if (!data.record_highlights.length) view.append(el("p", "該当する訪問記録はありません。", "hc-quiet"));

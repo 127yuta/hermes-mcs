@@ -330,20 +330,32 @@ async function previsitPrescription(patientId, source) {
   return items?.length === 1 && rx?.patient_id === patientId && rx.prescription_id === source.prescription_id &&
     rx.version === source.version && !rx.voided_at ? rx : null;
 }
-function previsitComparisonState(state) {
+// A same-source prescription with missing targets is still an original the reader can open.
+// It is not evidence of a completed comparison. Other sources never belong in the 前回 tab.
+function previsitOriginals(diff) {
+  const evidence = diff.evidence || [];
+  return diff.state === "unreadable_targets" && diff.unchosen ? [...evidence, diff.unchosen] : evidence;
+}
+function previsitComparisonState({state, unchosen}, fallback = "") {
+  if (state === "unreadable_targets") {
+    const which = unchosen ? "前回" : "今回";
+    return el("p", `${which}の処方で指示の対象の薬を特定できないため、比較できません。原本を確認してください。`,
+      "hc-caution", {role: "status"});
+  }
   const states = {none: "比較できる処方の記録がありません。", first: "前回の処方がないため、まだ比較できません。",
     no_same_source: "同じ処方元の前回の処方はありません。処方元の違う処方とは比べていません。",
     unlinked: "処方元が記録されていないため、同じ処方元の前回の処方を確かめられません。",
     no_change: "比較した項目に違いはありません。"};
-  return states[state];
+  const text = states[state] || fallback;
+  return text && el("p", text, "hc-quiet");
 }
 function previsitChange(patientId, diff, reload) {
   const change = el("div", null, "previsit-change", el("h4", "前回の処方との違い"));
   if (diff.evidence.length === 2) change.append(el("p", "同じ処方元の前回の処方と比べています。処方元の違う処方とは比べていません。", "hc-quiet"));
   const unreadable = diff.state === "unreadable_direction";
   if (unreadable) change.append(readProblem("用法を読み取れない処方があり、比較できませんでした。処方の原本を確認してください。", null, reload));
-  const state = previsitComparisonState(diff.state);
-  if (state) change.append(el("p", state, "hc-quiet"));
+  const state = previsitComparisonState(diff);
+  if (state) change.append(state);
   if (diff.items.length) {
     const list = el("ul");
     for (const item of diff.items) list.append(el("li", item));
@@ -357,7 +369,7 @@ function previsitChange(patientId, diff, reload) {
     const rx = await previsitPrescription(patientId, source);
     return rx && rxSummary(rx);
   };
-  diff.evidence.forEach((source, index) => {
+  previsitOriginals(diff).forEach((source, index) => {
     const label = [index ? "前回" : "今回", source.issued_on, source.institution, source.department]
       .filter(Boolean).join(" ・ ");
     change.append(pharmacyEvidence(label, evidenceRead(source), reload));
@@ -368,7 +380,7 @@ function previsitChange(patientId, diff, reload) {
     }
   });
   // The declined prescription of another source stays readable, plainly marked as not compared.
-  if (diff.unchosen) {
+  if (diff.unchosen && ["no_same_source", "unlinked"].includes(diff.state)) {
     change.append(el("p", "比べていない近い日の処方があります。処方元が違う、または処方元の記録がないため、比較には使っていません。", "hc-quiet"));
     const source = diff.unchosen;
     const label = ["比較していない処方", source.issued_on, source.institution, source.department].filter(Boolean).join(" ・ ");
@@ -575,8 +587,8 @@ function visitPrescriptionChanges(diff, current, form, reload) {
   const input = form?.querySelector('[name="guidance"]');
   if (diff.state === "unreadable_direction")
     return readProblem("用法を読み取れません。処方の原本を確認してください。", null, reload);
-  if (!diff.items.length) return el("p", diff.state === "no_change" ? "処方の違いはありません。" :
-    previsitComparisonState(diff.state) || "比較できる処方がそろっていません。", "hc-quiet");
+  if (!diff.items.length) return diff.state === "no_change" ? el("p", "処方の違いはありません。", "hc-quiet") :
+    previsitComparisonState(diff, "比較できる処方がそろっていません。");
   if (!form) return el("ul", null, "note-group", diff.items.map(text => el("li", text)));
   const box = el("fieldset", null, "note-group", el("legend", "処方の違い"),
     el("p", "確かめた項目に印を付けると、下書きの「指導の内容」に入ります。", "hc-quiet"));
@@ -718,7 +730,8 @@ function pharmacyRunDiff(visit, current, form) {
     ({sheet}, reload) => {
       if (sheet.patient_id !== patient) throw new Error();
       const diff = sheet.prescription_diff;
-      const [now, before] = diff.evidence || [];
+      const originals = previsitOriginals(diff);
+      const [now, before] = originals;
       if (form && diff.items.length && (diff.state !== "ok" || diff.evidence?.length !== 2 ||
           !now || !before || now.prescription_id === before.prescription_id)) {
         return readProblem("比較した2件の処方を確認できません。画面を更新してください。", null, reload);
@@ -761,7 +774,7 @@ function pharmacyRunDiff(visit, current, form) {
       const open = (target, title, source) => {
         if (target.children.length || !valid()) return;
         if (!source) {
-          target.append(el("p", previsitComparisonState(diff.state) || "比較できる処方がそろっていません。", "hc-quiet"));
+          target.append(previsitComparisonState(diff, "比較できる処方がそろっていません。"));
           return;
         }
         target.append(pharmacyPart(title, () => active(target),
@@ -771,12 +784,12 @@ function pharmacyRunDiff(visit, current, form) {
         const data = await api("hc/pharmacy/prescriptions", {patient, offset});
         if (data.items.some(rx => rx.patient_id !== patient)) throw new Error();
         for (const rx of data.items) {
-          const source = diff.evidence?.find(item => item.prescription_id === rx.prescription_id);
+          const source = originals.find(item => item.prescription_id === rx.prescription_id);
           if (source && (rx.version !== source.version || rx.voided_at)) return null;
         }
         return data;
       });
-      const compare = before && el("div", null, "hc-quiet",
+      const compare = diff.evidence?.length === 2 && el("div", null, "hc-quiet",
         el("p", "同じ処方元の前回の処方と比べています。臨時の処方は「処方歴」で確認できます。"),
         el("details", null, "hc-details", el("summary", "比較した項目"), el("p", RX_DIFF_FIELDS),
           el("p", RX_DIFF_EXCLUDED + "は比較していません。")));
@@ -794,7 +807,7 @@ function pharmacyRunDiff(visit, current, form) {
         if (key === "history" && !history.children.length)
           history.append(visitPrescriptionHistory(() => active(history), page));
       };
-      const initial = now ? "current" : "changes";
+      const initial = now && diff.state !== "unreadable_targets" ? "current" : "changes";
       const panel = tabbedPanels(items, initial, {label: "処方の内容", onSelect: select});
       select(initial);
       return panel.node;

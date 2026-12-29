@@ -6991,6 +6991,7 @@
     "rxAmountDetails",
     "rxBolusExceedsLimit",
     "rxByStaff",
+    "rxCheckedTargets",
     "rxControl",
     "rxConversionDetails",
     "rxDoseProblems",
@@ -7414,6 +7415,7 @@
     "RX_MISSING_TARGET_NOTICE",
     "rxAdministration",
     "rxAsNeeded",
+    "rxDisplayIndex",
     "rxDose",
     "rxDoseGroupMethod",
     "rxDoseMarks",
@@ -7425,6 +7427,7 @@
     "rxDrugCaption",
     "rxExclusionText",
     "rxGroupName",
+    "rxInstructionState",
     "rxKnownTimings",
     "rxLineCount",
     "rxMethodLabel",
@@ -7452,6 +7455,18 @@
      "el",
      "rowTable"
     ],
+    "homecare_registry.js": [
+     "careScopeGuard",
+     "dayOf",
+     "hc",
+     "shiftDay"
+    ],
+    "record_forms.js": [
+     "canWriteNonclinical"
+    ],
+    "pharmacy_parts.js": [
+     "isDayValue"
+    ],
     "pharmacy_lines.js": [
      "RX_EP_BASIS",
      "RX_EP_FORMS",
@@ -7464,6 +7479,7 @@
      "RX_PREP_KINDS",
      "RX_ROUTES",
      "RX_TIMINGS",
+     "rxCheckedTargets",
      "rxConversionDetails",
      "rxEqual",
      "rxInstructionConfirmation",
@@ -7970,6 +7986,7 @@
      "RX_IX_KINDS",
      "RX_IX_WEEKDAYS",
      "rxByStaff",
+     "rxCheckedTargets",
      "rxEnter",
      "rxEqual",
      "rxInput",
@@ -8001,6 +8018,7 @@
      "rxBatchStarts"
     ],
     "pharmacy_dose_view.js": [
+     "RX_MISSING_TARGET_NOTICE",
      "rxAdministration",
      "rxAsNeeded",
      "rxDose",
@@ -8036,6 +8054,7 @@
      "rxRegistrationReview"
     ],
     "pharmacy_history.js": [
+     "rxCanEnter",
      "rxComparisonLabel",
      "rxIdentity",
      "rxPrepDetails",
@@ -8676,6 +8695,7 @@
      "RX_CODE_SYSTEMS",
      "RX_PACK_EXCLUSIONS",
      "RX_PREP_KINDS",
+     "rxCheckedTargets",
      "rxEqual",
      "rxInstructionSummary",
      "rxPeriodText",
@@ -8700,6 +8720,7 @@
      "rxAsNeeded",
      "rxDoseParts",
      "rxDoseTable",
+     "rxInstructionState",
      "rxLineCount",
      "rxPortionLabel",
      "rxPortionNote",
@@ -9775,6 +9796,7 @@
     "previsitDetails",
     "previsitForecast",
     "previsitNext",
+    "previsitOriginals",
     "previsitPrescription",
     "previsitRead",
     "previsitReader",

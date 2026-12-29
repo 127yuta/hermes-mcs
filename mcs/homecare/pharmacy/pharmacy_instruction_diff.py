@@ -1051,7 +1051,7 @@ def summarize_instruction_changes(before_instructions, after_instructions, *, li
 
 
 def review_needs_lines(course, *, comparing):
-    """Resolve embedded line references even when there is no partner or outstanding check."""
+    """Read full courses for embedded references and row numbers visible in a staff review."""
     for item in course.get("instructions", ()):
         value = item.get("value") or {}
         if value.get("components") or value.get("diluent"):

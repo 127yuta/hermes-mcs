@@ -256,7 +256,21 @@ function rxGrid(record, options = {}) {
     for (const rp of rps()) rp.refreshHead();
   };
   grid.prep = prep;
-  const notify = () => {draw(); options.changed?.();};
+  // The display index is a snapshot. A control can change without a row
+  // operation, and an asynchronously filled end date has no input event.
+  let generation = 0;
+  grid.invalidateDisplay = () => {generation++;};
+  for (const type of ["input", "change"]) table.addEventListener(type, grid.invalidateDisplay, true);
+  grid.displayScope = () => {
+    const snapshot = generation, available = grid.changeScope?.();
+    const {prescription_id, patient_id, version} = grid.viewSource?.() || {};
+    return () => {
+      if (snapshot !== generation || available && !available()) return false;
+      const source = grid.viewSource?.();
+      return source?.prescription_id === prescription_id && source?.patient_id === patient_id && source?.version === version;
+    };
+  };
+  const notify = () => {grid.invalidateDisplay(); draw(); options.changed?.();};
   grid.changed = notify;
   // A row operation by the staff is an edit, as typing is (a read laid over the form waits for it).
   const edited = () => {options.edited?.(); notify();};
@@ -288,6 +302,7 @@ function rxGrid(record, options = {}) {
   // Each end has its own validation mark. Recompute the form and its outlook once for the batch.
   let periodUpdate = null;
   function periodFilled(ended) {
+    grid.invalidateDisplay();
     options.unmark?.(ended);
     periodUpdate ??= Promise.resolve().then(() => {
       periodUpdate = null;
@@ -307,7 +322,7 @@ function rxGrid(record, options = {}) {
     code: row.dataset.code, system: row.dataset.system});
   // Keep the ratio as text. Bind it to the same dosage and shared instructions as registration.
   grid.mixComponent = row => ({...grid.mixMember(row), dosage: rxDrugValues(row).dosage, course: grid.rpOf(row).values()});
-  grid.prepStarted = () => options.edited?.();
+  grid.prepStarted = () => {grid.invalidateDisplay(); options.edited?.();};
   grid.prepEdited = () => {
     // Removed keys belong to the undo record. After an explicit preparation
     // edit they must no longer invalidate a new instruction for the live rows.
@@ -839,12 +854,14 @@ function rxGrid(record, options = {}) {
     grid.clearPrepEditor?.();
     for (const rp of rps()) removeRp(rp);
     const numbers = rpNumbers?.length === lines.length ? rpNumbers : rxRpNumbers(lines);
-    const byRp = new Map();
+    // Positions in groups and instructions refer to the supplied row order.
+    // Never move a later line ahead of an intervening drug by grouping a repeated number.
+    const runs = [];
     numbers.forEach((number, index) => {
-      if (!byRp.has(number)) byRp.set(number, []);
-      byRp.get(number).push(index);
+      if (!index || numbers[index - 1] !== number) runs.push([]);
+      runs[runs.length - 1].push(index);
     });
-    const bodies = [...byRp.values()].map(indices => {
+    const bodies = runs.map(indices => {
       const body = rpBody(indices.map(i => lines[i]));
       // Moves, undo and draft recovery reuse the row node. An inserted row has no source.
       rowsOf(body).forEach((row, i) => {row.loadedPosition = indices[i] + 1;});
