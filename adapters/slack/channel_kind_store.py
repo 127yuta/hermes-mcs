@@ -16,6 +16,9 @@ from adapters.common.paths import atomic_write, fsync_dir
 FILE_NAME = "channel_kinds.json"
 KINDS = {"public", "private", "dm", "external_shared", "unverified"}
 _CHANNEL_ID = re.compile(r"^[CGD][A-Z0-9_]+$")
+# Only for observations that could not be published even as an empty file.
+# Use the same incoming / saving generations as the on-disk markers.
+_UNPUBLISHED: dict[str, float] = {}
 
 
 def is_channel_id(value) -> bool:
@@ -69,11 +72,15 @@ def _pending_holds(path, ids, *, claim=False):
             # published while this snapshot is being saved stays at 'new'.
             with suppress(FileNotFoundError):
                 os.replace(new, saving)
-        else:
+            stamp = _UNPUBLISHED.pop(new, None)
+            if stamp is not None:
+                _UNPUBLISHED[saving] = stamp
+        for name in (saving,) if claim else (new, saving):
+            stamp = _UNPUBLISHED.get(name)
+            if stamp is not None:
+                pending[cid] = max(pending.get(cid, 0), stamp)
             with suppress(FileNotFoundError):
-                pending[cid] = os.lstat(new).st_mtime
-        with suppress(FileNotFoundError):
-            pending[cid] = max(pending.get(cid, 0), os.lstat(saving).st_mtime)
+                pending[cid] = max(pending.get(cid, 0), os.lstat(name).st_mtime)
     return pending
 
 
@@ -125,6 +132,22 @@ def _mark_shared(path, ids):
     fsync_dir(directory)
 
 
+def _publish_shared(root, ids):
+    try:
+        _mark_shared(_state_path(root), ids)
+    except OSError:
+        # Staging or renaming may fail even when a new empty marker fits.
+        # Never touch an existing inode: a previous writer may be retiring it.
+        path = os.path.join(root, "slack_state", FILE_NAME)
+        for cid in ids:
+            name = _marker(path, cid)
+            try:
+                os.close(os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600))
+                fsync_dir(os.path.dirname(path))
+            except OSError:
+                _UNPUBLISHED[name] = time.time()
+
+
 def known_holds(root, ids):
     """Use the last atomic snapshot if a fresh observation cannot be saved."""
     if not isinstance(root, str) or not root.strip() or "\x00" in root:
@@ -136,6 +159,26 @@ def known_holds(root, ids):
     except OSError:
         return ids  # cannot establish whether a local hold exists
     return set(pending) | {cid for cid in ids if entries.get(cid, {}).get("kind") == "external_shared"}
+
+
+def send_held(root, cid, *, live_kind=None, on_hold=None):
+    """Only a lookup for this send can stand in for an unavailable shared store."""
+    if live_kind == "external_shared" or cid in known_holds(root, (cid,)):
+        if on_hold is not None:
+            on_hold(cid)
+        return True
+    if not root or live_kind in ("private", "public", "dm"):
+        return False
+    # Another process may have been unable to publish even an empty marker.
+    # Do not latch a storage outage as a confirmed share on the card worker.
+    state = os.path.join(root, "slack_state")
+    try:
+        if not os.access(state, os.W_OK | os.X_OK):
+            return True
+        space = os.statvfs(state)
+        return space.f_bavail == 0 or (space.f_files > 0 and space.f_favail == 0)
+    except OSError:
+        return True
 
 
 def _state_path(root):
@@ -179,15 +222,20 @@ def write_channel_kinds(root, kinds, *, configured=None, started=None, only_miss
     if shared:
         # Publish the hold before the writer lock or the snapshot read can
         # fail. If the marker itself fails, still try the regular snapshot.
-        with suppress(OSError):
-            _mark_shared(_state_path(root), shared)
+        _publish_shared(root, shared)
     with _locked(root, ".lock") as path:
         original = _read(path)
         pending = _pending_holds(path, kinds, claim=True)
         now = time.time()
+
+        def keep_observation(stamp):
+            # A lookup that straddled a clock rollback cannot establish order.
+            # A fresh bind after the step can still replace a future timestamp.
+            return started is not None and (now < started or started < stamp <= now)
+
         channels = {cid: item for cid, item in original.items()
                     if configured is None or cid in configured
-                    or (started is not None and started < item["observed_at"] <= now)}
+                    or keep_observation(item["observed_at"])}
         held = set()
         for cid, kind in kinds.items():
             previous = channels.get(cid)
@@ -199,7 +247,7 @@ def write_channel_kinds(root, kinds, *, configured=None, started=None, only_miss
                 # if a different sender observed it just before this lookup.
                 if kind != "external_shared" and (
                         (only_missing and previous["kind"] != "unverified")
-                        or (started is not None and started < previous["observed_at"] <= now)):
+                        or keep_observation(previous["observed_at"])):
                     if previous["kind"] == "external_shared":
                         held.add(cid)
                     continue
@@ -222,6 +270,8 @@ def write_channel_kinds(root, kinds, *, configured=None, started=None, only_miss
             else:
                 atomic_write(path, raw, mode=0o600)
         for cid in pending:
+            saving = _marker(path, cid, saving=True)
             with suppress(FileNotFoundError):
-                os.unlink(_marker(path, cid, saving=True))
+                os.unlink(saving)
+            _UNPUBLISHED.pop(saving, None)
         return held

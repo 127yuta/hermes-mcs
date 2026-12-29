@@ -17,7 +17,7 @@ from adapters.common.worker import SendNotAdmitted, WorkspaceDeliveryWorker as _
 
 from .cards import render, validate
 from .channel_kind import classify_channels, is_channel_id, recover_channels
-from .channel_kind_store import known_holds
+from .channel_kind_store import send_held
 from .delivery_files import SlackFileParts, _file_problem
 from .emoji_text import slack_emoji_pattern
 from .presentation import escape_mrkdwn, mention_ids, thread_part_blocks
@@ -213,10 +213,7 @@ class SlackCardAdapter:
         """Adopt a text sender's hold on the same route until the next bind."""
         if self._channel_kinds.get(channel_id) == "external_shared":
             return True
-        if channel_id in known_holds(self._root, (channel_id,)):
-            self._hold_channel(channel_id)
-            return True
-        return False
+        return send_held(self._root, channel_id, on_hold=self._hold_channel)
 
     def authored(self, message) -> bool:
         """True only for a message this bound bot/app posted — the

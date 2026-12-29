@@ -14,7 +14,7 @@ from adapters.common import eventlog
 from adapters.common.paths import read_verified_attachment
 from adapters.common.worker import SendNotAdmitted, await_settled
 from .channel_kind import classify_channels, recover_channels
-from .channel_kind_store import known_holds
+from .channel_kind_store import send_held
 from mcs_standalone.credential_gate import protected
 from .delivery_files import _upload_file_id
 from .presentation import escape_mrkdwn
@@ -439,9 +439,8 @@ async def send(root, target, payload):
             return {"result": "not_sent", "error_code": "slack_configuration_changed_restart_required"}
 
         def held():
-            return settings.get("patient_bearing", True) and (
-                kinds.get(channel) == "external_shared"
-                or channel in known_holds(settings.get("data_root"), (channel,)))
+            return settings.get("patient_bearing", True) and send_held(
+                settings.get("data_root"), channel, live_kind=kinds.get(channel))
 
         return await guarded_send(held, _send_text, client, channel, payload, blobs)
     finally:

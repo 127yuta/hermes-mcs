@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from adapters.common import journal, registry
-from adapters.slack import channel_kind_store, delivery, delivery_files, paths, standalone, wire
+from adapters.slack import channel_kind, channel_kind_store, delivery, delivery_files, paths, standalone, wire
 from adapters.slack.channel_kind import classify_channels
 from adapters.slack.channel_kind_store import known_holds, write_channel_kinds
 from slack_card_testkit import _spec
@@ -60,6 +60,81 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
 
     def hold(self):
         write_channel_kinds(self.root, {MAIN: "external_shared"})
+
+    async def test_lookup_across_clock_rollback_cannot_release_a_newer_hold(self):
+        clock = SimpleNamespace(time=lambda: 1000)
+        private = {"ok": True, "channel": {"is_private": True}}
+
+        async def old_lookup(channel):
+            clock.time = lambda: 1010
+            write_channel_kinds(self.root, {channel: "external_shared", "C_NEW": "external_shared"})
+            clock.time = lambda: 900
+            return private
+
+        with patch.object(channel_kind, "time", clock), patch.object(channel_kind_store, "time", clock):
+            self.client.conversations_info.side_effect = old_lookup
+            self.assertTrue(await self.adapter.bind())
+            self.assertEqual(known_holds(self.root, [MAIN, "C_NEW"]), {MAIN, "C_NEW"})
+            self.assertEqual(await self.adapter.perform(self.spec), HELD)
+            self.client.chat_postMessage.assert_not_awaited()
+            self.client.conversations_info.side_effect = [private]
+            self.assertTrue(await self.adapter.bind())
+            self.assertFalse(self.adapter.channel_hold(MAIN))
+            self.assertEqual((await self.adapter.perform(self.spec))["result"], "delivered")
+
+    async def test_marker_staging_and_snapshot_failure_block_other_card_and_text_senders(self):
+        self.client.conversations_info.side_effect = [
+            {"ok": True, "channel": {"is_private": True}},
+            {"ok": True, "channel": {"is_shared": True}}, TimeoutError()]
+        self.assertTrue(await self.adapter.bind())
+        state = Path(self.root) / "slack_state"
+        with (patch.object(channel_kind_store, "_mark_shared", side_effect=OSError),
+              patch.object(channel_kind_store, "atomic_write", side_effect=OSError)):
+            self.assertEqual(await classify_channels(self.client, self.root, [MAIN]), {MAIN: "external_shared"})
+            record = json.loads((state / "channel_kinds.json").read_bytes())
+            self.assertEqual(record["channels"][MAIN]["kind"], "private")
+            self.assertEqual([p.stat().st_size for p in state.glob("*.hold")], [0])
+            # Other processes see only the filesystem.
+            with patch.object(channel_kind_store, "_UNPUBLISHED", {}):
+                self.assertEqual(known_holds(self.root, [MAIN, OTHER]), {MAIN})
+                self.assertEqual(await self.adapter.perform(self.spec), HELD)
+                self.assertEqual(await self._send_text(MAIN), HELD)
+        self.client.chat_postMessage.assert_not_awaited()
+        self.assertEqual(self.client.conversations_info.await_count, 4)
+
+    async def test_unwritable_store_cannot_authorize_cached_sends_or_lose_local_hold(self):
+        store = channel_kind_store
+        private = {"ok": True, "channel": {"is_private": True}}
+        self.client.conversations_info.side_effect = [
+            private, {"ok": True, "channel": {"is_ext_shared": True}}, TimeoutError(), private]
+        self.assertTrue(await self.adapter.bind())
+        original = store.os.open
+
+        def deny_marker(path, flags, *args, **kwargs):
+            if str(path).endswith(".hold"):
+                raise PermissionError
+            return original(path, flags, *args, **kwargs)
+
+        with (patch.object(store, "_mark_shared", side_effect=PermissionError),
+              patch.object(store, "atomic_write", side_effect=PermissionError),
+              patch.object(store.os, "open", deny_marker),
+              patch.object(store.os, "access", return_value=False)):
+            self.assertEqual(await classify_channels(self.client, self.root, [MAIN]), {MAIN: "external_shared"})
+            self.assertEqual(known_holds(self.root, [MAIN, OTHER]), {MAIN})
+            with patch.object(store, "_UNPUBLISHED", {}):
+                self.assertFalse(known_holds(self.root, [MAIN]))
+                self.assertEqual(await self.adapter.perform(self.spec), HELD)
+                self.assertEqual(await self._send_text(MAIN), HELD)
+                self.client.chat_postMessage.assert_not_awaited()
+                self.assertEqual((await self._send_text(MAIN))["result"], "delivered")
+        # Saving works again. A failed lookup must publish the remembered share.
+        self.assertEqual(await classify_channels(None, self.root, [MAIN]), {MAIN: "external_shared"})
+        with patch.object(store, "_UNPUBLISHED", {}):
+            self.assertEqual(known_holds(self.root, [MAIN]), {MAIN})
+        self.client.conversations_info.side_effect = [private, TimeoutError()]
+        self.assertTrue(await self.adapter.bind())
+        self.assertFalse(self.adapter.channel_hold(MAIN))
+        self.assertEqual((await self._send_text(MAIN))["result"], "delivered")
 
     async def test_first_hold_survives_cancellation_of_slow_second_probe(self):
         # The first lookup is eligible for recovery after losing its record.
@@ -296,18 +371,20 @@ class TestSlackChannelGuard(unittest.IsolatedAsyncioTestCase):
         await self._assert_text_held()
         self.assertEqual(self.client.conversations_info.await_count, 3)  # bind, probe, send
 
-    async def _assert_text_held(self):
+    async def _send_text(self, channel):
         from mcs_standalone import config
 
-        settings = {**self.adapter._settings, "channel_id": OTHER, "patient_bearing": True}
+        settings = {**self.adapter._settings, "channel_id": channel, "patient_bearing": True}
         session = SimpleNamespace(close=AsyncMock())
         with (patch.object(config, "connector_settings", return_value=settings),
               patch.object(config, "load_credentials", return_value={}),
               patch.object(standalone, "_files", return_value=[]),
               patch.object(standalone, "_client", return_value=(self.client, session)),
               patch.object(standalone, "_identity", AsyncMock(return_value=None))):
-            result = await standalone.send(self.root, "slack:" + OTHER, {"text": "synthetic"})
-        self.assertEqual(result, HELD)
+            return await standalone.send(self.root, "slack:" + channel, {"text": "synthetic"})
+
+    async def _assert_text_held(self):
+        self.assertEqual(await self._send_text(OTHER), HELD)
         self.client.chat_postMessage.assert_not_awaited()
         self.assertEqual(known_holds(self.root, [OTHER]), {OTHER})
 
