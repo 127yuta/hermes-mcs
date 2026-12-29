@@ -157,6 +157,61 @@ class TestPharmacyChangeGrouping(unittest.TestCase):
             with self.assertRaises(InvalidFields):
                 bad_call()
 
+    def test_line_refs_of_another_edition_never_prove_an_instruction(self):
+        stray = {"prescription_id": 999, "version": 9, "position": 1, "origin_position": 1, "line_id": "B-1", "rp_no": 1}
+        for side in ("before_ref", "after_ref"):
+            rec = _rec(1, **{side: stray})
+            for res in (cg.group_change_records(10, [rec]),
+                        cg.collect_grouped_changes(10, [_req()], lambda _s, r=rec: {"status": "ready", "records": [r]})):
+                self.assertEqual((res["summary"]["instruction_count"], res["summary"]["affected_drug_count"],
+                                  res["summary"]["uncomparable_reasons"], res["uncomparable"][0]["detail_reason"]),
+                                 (0, 0, ["evidence_mismatch"], "ref_edition_mismatch"))
+
+    def test_whole_response_of_another_patient_or_edition_never_confirms_no_change(self):
+        unchanged = {"status": "unchanged", "response_seq": 3}
+        hidden = [{**unchanged, "patient_id": 99}, {**unchanged, "authorized": False}]
+        wrong = [{**unchanged, **extra} for extra in (
+            {"base_version": 9}, {"current_version": 9}, {"previous_edition": (100, 9)}, {"stale": True}, {"cancelled_at": "2027-01-01"},
+            {"status": "ready", "records": [], "base_prescription_id": 999, "base_version": 1, "current_prescription_id": 888, "current_version": 1})]
+        for payload in hidden + wrong:
+            res = cg.collect_grouped_changes(10, [_req()], lambda _s, p=payload: p, expected_seq=3)
+            self.assertEqual((res["status"], res["no_change_confirmed"], res["summary"]["uncomparable_count"]),
+                             (cg.STATUS_UNCOMPARABLE, False, 0 if payload in hidden else 1), payload)
+
+    def test_partial_exclusion_never_confirms_no_change(self):
+        none = _rec(1, change_kind="none", timing_diff=None)
+        denied = _rec(2, authorized=False)
+        for res in (cg.group_change_records(10, [none, denied]),
+                    cg.collect_grouped_changes(10, [_req()], lambda _s: {"status": "ready", "records": [none, denied]}),
+                    cg.collect_grouped_changes(10, [_req()], lambda _s: [none, denied]),
+                    cg.collect_grouped_changes(10, [_req(), _req(99)], lambda _s: {"status": "unchanged"})):
+            self.assertEqual((res["status"], res["no_change_confirmed"], res["summary"]["uncomparable_count"]), (cg.STATUS_UNCOMPARABLE, False, 0))
+
+    def test_list_response_after_failure_keeps_known_changes(self):
+        def fetch(spec):
+            if spec["source_key"] == 1:
+                raise TimeoutError("delayed")
+            return [_rec(1, source_key=2, base=(200, 1), current=(201, 1))]
+
+        res = cg.collect_grouped_changes(10, [_req(), _req(source_key=2, base=(200, 1), current=(201, 1))], fetch)
+        self.assertEqual((res["status"], res["summary"]["instruction_count"], res["summary"]["uncomparable_reasons"]), (cg.STATUS_PARTIAL, 1, ["delayed"]))
+
+    def test_uncoded_drugs_are_never_merged_by_name_alone(self):
+        def uncoded(rp_no=1, **extra):
+            return _rec(1, drug_code="", code_system="", drug_name="合成薬", rp_no=rp_no, **extra)
+
+        def count(*rows):
+            return cg.group_change_records(10, list(rows))["summary"]["affected_drug_count"]
+
+        rp_only = {"prescription_id": 101, "version": 1, "rp_no": 1}
+        for refs in ({"before_ref": None, "after_ref": None}, {"before_ref": None, "after_ref": rp_only}):
+            self.assertEqual(count(uncoded(1, **refs), uncoded(2, **{**refs, "after_ref": refs["after_ref"] and {**rp_only, "rp_no": 2}})), 2)
+            self.assertEqual(count(uncoded(**refs), uncoded(**refs)), 2)
+        for key in ("X", "code:X", "name:合成薬", "unkeyed:abc"):
+            self.assertEqual(count(uncoded(drug_key=key), _rec(2, drug_code="", code_system="", drug_name="合成薬", drug_key=key)), 2, key)
+        # 同じ行に理由が2つあっても1薬
+        self.assertEqual(count(uncoded(), uncoded(instruction_id="inst-dose", change_kind="dose", dose_diff={"before": "1錠", "after": "2錠"})), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
