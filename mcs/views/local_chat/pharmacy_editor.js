@@ -157,22 +157,29 @@ function rxServerProblem(row, rp, name) {
   const target = group === "direction" && ["extra", "side", "site", "site_mismatch", "supplements", "single"].includes(part)
     ? rp.directions.supplements.at(name.slice("direction.".length))
     : key === "timings" ? rp.timingBoxes[0]
-    : key === "portions" ? row.portions[0]
+    : key === "portions" || key === "single" ? row.portionTarget(key)
     : (key === "drug_code" || key === "code_system") && !row.manualEntry() ? row.inputs.drug_name
     : key === "line_kind" ? rp.inputs.form
     : row.inputs[key] || row.more[key] || rp.inputs[key] ||
       (group === "direction" ? rp.inputs.usage : group === "dosage" ? row.inputs.amount : row.inputs.drug_name);
   const text = name === "drug_code" && row.inputs.code_system.value === "general_name" ?
     "一般名コードは末尾がZZZの12桁です。原本の種別とコードを確認してください。" :
+    name === "dosage.single" && target === row.portionTotal ? RX_SINGLE_FROM_PORTIONS :
     RX_EP_ERRORS[name] || RX_EP_ERRORS[group + "." + part] || "入力を確認してください。";
   return {target, text};
 }
 function rxProblems(form, serverFields = []) {
   const grid = form.grid, issues = new Map();
-  const issue = (input, text, prefix = "", open = null, recheck = false) => {
-    if (input && !issues.has(input)) issues.set(input, {input, text, prefix, open, recheck});
+  const remaining = new Set(serverFields || []);
+  const issue = (input, text, prefix = "", open = null, recheck = false, doseRow = null) => {
+    if (!input) return;
+    if (!issues.has(input)) issues.set(input, {input, text, prefix, open, recheck});
+    const item = issues.get(input);
+    if (doseRow) (item.doseSources ??= new Map()).set(doseRow, text);
+    else item.sharedText ??= text;
   };
-  const withPrefix = prefix => (input, text, {recheck} = {}) => issue(input, text, prefix + "　", null, recheck);
+  const withPrefix = prefix => (input, text, {recheck, doseRow} = {}) =>
+    issue(input, text, prefix + "　", null, recheck, doseRow);
   if (grid.bulkDays) issue(grid.bulkDays, "日数を反映するか、一括入力をやめてください。");
   grid.prepProblems?.(issue, serverFields || []);
   grid.instructionProblems?.(issue, serverFields || []);
@@ -195,6 +202,7 @@ function rxProblems(form, serverFields = []) {
     const get = name => rp.inputs[name];
     const mark = withPrefix(prefix);
     const named = drugs.filter(row => row.inputs.drug_name.value.trim());
+    let doseConflict = false;
     for (const row of drugs) {
       const problem = withPrefix(prefix + " 薬剤" + row.number);
       const {drug_name, code_system, drug_code, potency, amount, unit} = row.inputs;
@@ -216,7 +224,23 @@ function rxProblems(form, serverFields = []) {
       if (!unit.value.trim()) problem(unit, "単位を入力してください。");
       if (!potency.value) problem(potency, RX_EP_ERRORS["dosage.potency"], {recheck: row.potencyCleared});
       if (row.amountCheck) problem(row.amountCheck, "変更後の薬品と用量を確認してください。", {recheck: true});
-      for (const [input, text] of row.doseProblems()) problem(input, text);
+      for (const [input, text, field, shared] of row.doseProblems()) {
+        if (field === "direction.extra") doseConflict = true;
+        if (shared) mark(input, text);
+        else problem(input, text, {doseRow: rxDrugForField(input) ? null : row});
+        // _daily_count can report the same Rp conflict on every submitted line.
+        // A scanned 221 or 241 belongs only to the original drug.
+        if (field && remaining.size) for (const source of shared ? named : [row]) {
+          const key = "lines." + (namedRows.indexOf(source) + 1) + ".";
+          remaining.delete(key + field);
+          // A wrong frequency can also invalidate an otherwise correct 241
+          // and 181 in the preview. Both were checked against the scan above.
+          if (field === "per_day") {
+            if (rxReadDoseCounts(source)?.singleCount) remaining.delete(key + "dosage.single");
+            if (rp.directions.conflictingSupplements().length) remaining.delete(key + "direction.extra");
+          }
+        }
+      }
     }
     for (const key of ["started_on", "ended_on"]) if (get(key).validity?.badInput) mark(get(key), "日付を最後まで入力してください。");
     if (get("days").validity?.valid === false) mark(get("days"), "日数は1〜999の整数で入力してください。");
@@ -245,14 +269,22 @@ function rxProblems(form, serverFields = []) {
     for (const {input} of rp.directions.supplements.fields) {
       if (!input.value.trim()) mark(input, "補足を入力するか、不要なら外してください。");
     }
-    if (rp.directions.countConflict()) mark(get("per_day"), RX_EP_ERRORS.per_day);
-    if (entry?.specify_count && !(Number(get("per_day").value) >= 11)) {
-      mark(get("per_day"), "○回の用法には11〜99回を記入します。1〜10回は回数別の用法を選んでください。");
+    const countProblem = rp.directions.countProblem();
+    if (countProblem) {
+      // A retained manual count may agree with the scan and only the usage needs changing.
+      if (!issues.get(get("usage"))?.doseSources) mark(get("per_day"), countProblem);
+    } else if (!doseConflict && !named.some(rxReadDoseCounts)) {
+      // Without a more precise comparison, check the shared declarations
+      // against the usage, or against each other when 111 has no count.
+      const conflicts = rp.directions.conflictingSupplements();
+      for (const {input, text} of conflicts) mark(input, text);
+      if (conflicts.length && remaining.size) for (const row of named) {
+        remaining.delete("lines." + (namedRows.indexOf(row) + 1) + ".direction.extra");
+      }
     }
-    if (get("per_day").validity?.valid === false) mark(get("per_day"), "1日の回数は1〜99の整数で入力してください。");
     if (get("interval_days").validity?.valid === false) mark(get("interval_days"), "間隔は1〜31の整数で入力してください。");
   });
-  for (const key of serverFields || []) {
+  for (const key of remaining) {
     const [top, index, ...fields] = key.split(".");
     const row = top === "lines" && namedRows[Number(index) - 1];
     if (row) {
@@ -264,9 +296,26 @@ function rxProblems(form, serverFields = []) {
           part !== "mix_no" ? () => grid.openPrep("exclude", row, row.line, part) : null);
         continue;
       }
-      const {target, text} = rxServerProblem(row, rp, fields.join("."));
+      const name = fields.join(".");
+      // A preview can reject 181 before any portions are entered. Resolve
+      // explicit count conflicts first; unrelated errors keep their usual target.
+      if (name === "direction.extra") {
+        const conflicts = rp.directions.conflictingSupplements();
+        if (conflicts.length) {
+          for (const {input, text} of conflicts) issue(input, text, rp.getAttribute("aria-label") + "　");
+          continue;
+        }
+      }
+      const {target, text} = rxServerProblem(row, rp, name);
       issue(target, text, rp.getAttribute("aria-label") + " 薬剤" + row.number + "　");
     } else if (RX_FORM.some(([field]) => field === top)) issue(rxInput(form, top), "入力を確認してください。");
+  }
+  // Keep one destination for F8 and the summary. Only the finder splits reasons by source.
+  for (const item of issues.values()) {
+    if (!item.doseSources) continue;
+    item.prefix = grid.rpOf(item.input).getAttribute("aria-label") + "　";
+    const details = Array.from(item.doseSources, ([row, text]) => "薬剤" + row.number + "　" + text);
+    item.text = [item.sharedText, ...details].filter(Boolean).join("　");
   }
   return [...issues.values()];
 }
@@ -1036,7 +1085,7 @@ function rxEntryResume(form, capture, {grid, focusField, resumePreview} = {}) {
       field.closest(".rx-instruction-editor") ? grid.instructionInput : null;
     // The opening row may no longer be selected. Name only the position shared by all current targets.
     const targets = pending?.rxTargets();
-    const row = targets ? targets[0] : field.closest(".rx-drug") || field.closest(".rx-amount-row")?.drug;
+    const row = targets ? targets[0] : rxDrugForField(field);
     const rp = row ? grid.rpOf(row) : !targets && field.closest(".rx-rp");
     const shared = rp?.number && (!targets || targets.every(drug => grid.rpOf(drug) === rp));
     const index = shared && row && (!targets || targets.length === 1) ? grid.rowsOf(rp).indexOf(row) : -1;
@@ -1125,6 +1174,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const edition = {patient_id: patientId, prescription_id: copiedFrom.id, version: copiedFrom.version};
     if (Object.keys(edition).some(key => copySource[key] != null && copySource[key] !== edition[key])) return null;
     return {...copySource, ...edition};
+  };
+  // A stored breakdown is meaningful only in this editor's original patient and edition.
+  grid.portionSource = row => {
+    if (hc.patient !== patientId) return null;
+    const position = row.loadedPosition;
+    if (!Number.isInteger(position) || position < 1) return null;
+    const read = form.readOriginal?.(row), source = read ? grid.record : grid.viewSource?.();
+    const saved = source?.lines?.[position - 1], dose = saved?.dosage;
+    if (!dose || row.line.dosage !== dose || saved.position != null && saved.position !== position ||
+        source.patient_id != null && source.patient_id !== patientId ||
+        !read && ![source.patient_id, source.prescription_id, source.version].every(n => Number.isSafeInteger(n) && n > 0) ||
+        grid.rows().filter(item => item.loadedPosition === position).length !== 1) return null;
+    const codes = rxViewPortionCodes(saved, source, position) ?? (read ? source.portion_codes?.[position] : null);
+    return {read, saved, codes};
   };
   grid.actorInfo = () => ({actor: hc.actor, isPharmacist: rxProfession()});
   grid.missing = el("div", null, "rx-missing", {"aria-live": "polite"});
@@ -1383,6 +1446,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (jump && issues.length) correcting = true;
     if (correcting) return showProblems(issues, jump);
   };
+  grid.refreshProblems = refreshProblems;
   const receiveIssues = (positions, fields, jump = false) => {
     // Background comparisons must not mark an ordinary form before the first submission.
     if (!jump && !readFocus && !correcting) return false;
@@ -1644,7 +1708,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const batchDays = rxBatchDays(form, bulk, {
     counter, unmark: problems.unmark, changed: () => changed(), message, focusField, patientId,
   });
-  const openFinder = rxBatchNavigator(form, patientId, () => rxProblems(form), issue => {
+  const openFinder = rxBatchNavigator(form, patientId, () => rxProblems(form, applicable?.()), issue => {
     if (!issue?.input) return;
     revealEditorField(issue.input);
     focusField(issue.input);
@@ -2340,7 +2404,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     if (readFocus?.key(event)) return;
     if ((event.key === "Enter" && event.altKey) || event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
-      const row = target?.closest?.(".rx-drug") || target?.closest?.(".rx-amount-row")?.drug;
+      const row = rxDrugForField(target);
       if (row && grid.rpOf(row)) {event.preventDefault(); grid.openRowMenu(row, target); return;}
       const rp = target?.closest?.(".rx-rp");
       if (rp) {event.preventDefault(); grid.openRpMenu(rp, target); return;}

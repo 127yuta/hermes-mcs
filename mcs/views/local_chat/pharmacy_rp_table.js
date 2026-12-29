@@ -954,6 +954,7 @@ function rxGrid(record, options = {}) {
     const toggle = el("button", "詳細", "text-button rx-rp-detail", {type: "button", "aria-expanded": "false"});
     // A newly chosen usage still needs its day or dose count checked, even on a correction.
     const directions = rxDirectionFields(first, {form, perDay, id: "rx-usage-" + ++serial,
+      hasOneDrug: () => named(rp).length === 1,
       next: () => (form.value === "2" ? times : days).focus(), periodChanged: () => rp.refreshPeriod(true)});
     const {usage, supplements} = directions;
     const rpHead = el("div", null, "rx-rp-head", {role: "group"});
@@ -1884,7 +1885,16 @@ function rxTablePages(form, grid, controls) {
       menu.style.setProperty("--rx-menu-top", y - cell.top - menu.parentElement.clientTop + "px");
     } else if (wanted && upper > lower) {
       const top = port.getBoundingClientRect().top + port.clientTop + head;
-      const box = target.getBoundingClientRect();
+      let box = target.getBoundingClientRect();
+      // Keep a portion's original amount beside the focused input. At large
+      // text sizes the two can still fit even if the entire label cannot.
+      const note = target.closest(".rx-field")?.querySelector(".rx-portion-note");
+      if (note && !note.hidden) {
+        const field = note.parentElement.getBoundingClientRect();
+        const {bottom} = note.getBoundingClientRect();
+        if (field.height <= room) box = field;
+        else if (bottom > box.bottom && bottom - box.top <= room) box = {top: box.top, bottom};
+      }
       // After reflow the notice above the quantity may be partly outside the page.
       // Keep both in view only when the focused field will still fit.
       const notice = (wanted.querySelector(".rx-c-name")?.querySelector(".rx-diff") ||
