@@ -32,6 +32,9 @@ import pharmacy_staff
 
 MAX_INSTRUCTIONS = 240
 MAX_STEPS = 20
+PRN_INTERVAL_MINUTES_MAX = 43200
+# #1732: 分指定の新規書込みは旧クライアント識別と入力画面(#1733)が整うまで既定で閉じる。
+PRN_INTERVAL_MINUTES_ENABLED = False
 _FIELDS = {"kind", "status", "origin", "targets", "starts_on", "ends_on", "timings", "value"}
 _STATES = ("unknown", "not_applicable", "omitted", "none", "conflict", "confirmed")
 _KINDS = ("schedule", "packing", "processing", *COMPLEX_KINDS)
@@ -74,17 +77,33 @@ __all__ = [
     "MAX_STEPS",
     "PACKING_EXCLUSION_REASONS",
     "PACKING_SEPARATE_REASONS",
+    "PRN_INTERVAL_MINUTES_ENABLED",
+    "PRN_INTERVAL_MINUTES_MAX",
     "PROCESSING_ROUTES",
     "SCHEDULE_PATTERNS",
     "check_confirmations",
     "clean",
     "confirmation_blocker",
+    "has_prn_interval_minutes",
     "is_narcotic_pca_confirmed",
     "is_processing_confirmed",
     "mixture_conflicts",
     "ordered_targets",
     "positions",
 ]
+
+
+def has_prn_interval_minutes(items):
+    """Return True when any confirmed prn_conditional schedule carries min_interval_minutes."""
+    return any(
+        isinstance(item, dict)
+        and item.get("kind") == "schedule"
+        and item.get("status") == "confirmed"
+        and isinstance(item.get("value"), dict)
+        and item["value"].get("pattern") == "prn_conditional"
+        and "min_interval_minutes" in item["value"]
+        for item in (items or ())
+    )
 
 
 def positions(targets, lines, groups):
@@ -421,7 +440,9 @@ def _clean_titration_steps(raw, period, calendar_days):
     return steps
 
 
-def _schedule(value, scope, period):
+def _schedule(value, scope, period, *, allow_prn_interval_minutes=None):
+    if allow_prn_interval_minutes is None:
+        allow_prn_interval_minutes = PRN_INTERVAL_MINUTES_ENABLED
     if scope not in ("prescription", "rp", "line"):
         raise FieldValueError("targets")
     if not isinstance(value, dict):
@@ -436,7 +457,10 @@ def _schedule(value, scope, period):
         "cycle": {"on_days", "off_days", "cycles", "phase", "quantity", "per_day"},
         "alternating": {"steps"},
         "titration": {"steps", "direction"},
-        "prn_conditional": {"condition", "max_times", "max_per_day", "min_interval_hours", "quantity"},
+        "prn_conditional": {
+            "condition", "max_times", "max_per_day",
+            "min_interval_hours", "min_interval_minutes", "quantity",
+        },
     }[pattern]
     if value.keys() - (common | pattern_fields):
         raise FieldValueError("value")
@@ -524,11 +548,21 @@ def _schedule(value, scope, period):
         if "max_per_day" in value:
             max_per_day = clean_positive_int(value["max_per_day"], "max_per_day", maximum=24)
             result["max_per_day"] = max_per_day
+        if "min_interval_hours" in value and "min_interval_minutes" in value:
+            raise FieldValueError("min_interval_minutes")
         if "min_interval_hours" in value:
             interval = clean_positive_int(value["min_interval_hours"], "min_interval_hours", maximum=720)
             if max_per_day is not None and (max_per_day - 1) * interval >= 24:
                 raise FieldValueError("min_interval_hours")
             result["min_interval_hours"] = interval
+        if "min_interval_minutes" in value:
+            if not allow_prn_interval_minutes:
+                raise FieldValueError("min_interval_minutes")
+            interval_min = clean_positive_int(
+                value["min_interval_minutes"], "min_interval_minutes", maximum=PRN_INTERVAL_MINUTES_MAX)
+            if max_per_day is not None and (max_per_day - 1) * interval_min >= 1440:
+                raise FieldValueError("min_interval_minutes")
+            result["min_interval_minutes"] = interval_min
 
     return result
 
@@ -628,7 +662,7 @@ def _processing(value, scope, selected, groups, targets):
     return result
 
 
-def _one(raw, lines, groups, mixes, before, copied_from, read):
+def _one(raw, lines, groups, mixes, before, copied_from, read, *, allow_prn_interval_minutes=None):
     if not isinstance(raw, dict) or raw.keys() - _FIELDS:
         raise FieldValueError("fields")
     kind = raw.get("kind")
@@ -649,7 +683,7 @@ def _one(raw, lines, groups, mixes, before, copied_from, read):
     if status == "confirmed":
         raw_value = raw.get("value")
         if kind == "schedule":
-            item["value"] = _schedule(raw_value, scope, period)
+            item["value"] = _schedule(raw_value, scope, period, allow_prn_interval_minutes=allow_prn_interval_minutes)
         elif kind == "packing":
             item["value"] = _packing(raw_value, scope, selected, lines, groups, targets, period)
         elif kind == "processing":
@@ -763,7 +797,8 @@ def _check_conflicts(accepted, item, selected, lines, *, unchanged=False):
         raise FieldValueError("conflict")
 
 
-def clean(db, raw, patient_id, lines, groups, mixes, *, before=None, copied_from=None, read=None):
+def clean(db, raw, patient_id, lines, groups, mixes, *, before=None, copied_from=None, read=None,
+          allow_prn_interval_minutes=None):
     """Validate against the new line set. Never carry old position references to a new set implicitly."""
     if not isinstance(raw, list) or len(raw) > MAX_INSTRUCTIONS:
         raise InvalidFields(["instructions"])
@@ -776,7 +811,10 @@ def clean(db, raw, patient_id, lines, groups, mixes, *, before=None, copied_from
     line_keys = _line_keys(lines) if recorded else ()
     for index, entry in enumerate(raw, 1):
         try:
-            item, selected, unchanged = _one(entry, lines, groups, mixes, before, copied_from, read)
+            item, selected, unchanged = _one(
+                entry, lines, groups, mixes, before, copied_from, read,
+                allow_prn_interval_minutes=allow_prn_interval_minutes,
+            )
             key = (item["kind"], _detail_key(item),
                    tuple(sorted((t["scope"], t.get("number", 0)) for t in item["targets"])),
                    tuple(item.get("timings", [])), item.get("starts_on"), item.get("ends_on"))
