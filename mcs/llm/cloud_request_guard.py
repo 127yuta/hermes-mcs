@@ -65,7 +65,7 @@ def classify_unit_stop(stop, *, progress, history, cloud_requested=True):
     stage, code = stop if type(stop) is tuple and len(stop) == 2 else ("pre_send", "unknown")
     if type(stage) is not str or stage not in cloud_send_admission.STAGES:
         return "hold", "unknown", False
-    code = code if type(code) is str and code in cloud_send_admission.REFUSAL_CODES else "unknown"
+    code = code if type(code) is str and code in cloud_send_admission.refusal_codes() else "unknown"
     verdict = cloud_send_admission.classify_refusal(stage, code, progress=progress)
     if verdict == "defer" and not cloud_requested:
         verdict = "hold"
@@ -734,7 +734,7 @@ def _repeat_outcomes(ledger, candidate):
 
 def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallback=False,
                             supersede=None, supersede_reasons=None, already_ended=None, now=None,
-                            account_stopped=False, cloud_lost=False, answer_current=None):
+                            account_stopped=False, cloud_lost=False, answer_current=None, verify_retry=None):
     """Keep an unresolved or already answered logical request from being sent again.
 
     With ``supersede`` (a list; local fallback on a :data:`SUPERSEDE_ROUTES` route) the guard
@@ -930,6 +930,9 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
             if failed_send and match.same_provider and not local_fallback and match.prompt_verified:
                 failed_sends += 1
                 if failed_sends < FAILED_SEND_BILLED_LIMIT:
+                    # No answer was recovered, but this retry can still incur a second charge.
+                    if verify_retry is not None and candidate.get("input_binding") is not None:
+                        verify_retry(previous)
                     continue
                 retry_cap_reached = True
             raise ValueError('already_sent_or_unknown')

@@ -13,19 +13,65 @@ import semantic_policy
 from llm_activity import read_metric
 
 
+KEYS = {name: module.KEY_ENV for name, module in provider_registry.PROVIDER_MODULES.items()}
+KEYS["jev"] = "TYPESAFE_API_KEY"
+
+
 def key_states(root):
     states = {}
-    for name, module in provider_registry.PROVIDER_MODULES.items():
-        problem = mcs_util.private_env_problem(module.KEY_ENV, root)
+    for name, key in KEYS.items():
+        problem = mcs_util.private_env_problem(key, root, stored=True)
         states[name] = ("saved" if problem is None else
                         "missing" if problem in ("env_file_missing", "key_missing") else "invalid")
     return states
 
 
-def destinations(root, cfg, present, review, now):
-    """Only cloud keys can change in a preview. Resolve Jev on the same installation each time."""
-    jev_key_present = cfg is not None and semantic_policy.runtime_key_present(cfg, root)
-    return cloud_llm_status.destinations(cfg, present, review, now, jev_key_present=jev_key_present)
+def switches(root, keys):
+    """The first Jev registration in this screen is always private until a separate confirmation."""
+    values = {name: mcs_util.provider_enabled(key, root) for name, key in KEYS.items()}
+    if keys["jev"] != "saved" and values["jev"] is not None:
+        values["jev"] = False
+    return values
+
+
+def active_cloud_keys(keys, enabled):
+    return frozenset(name for name in provider_registry.CLOUD_PROVIDERS if enabled[name] and keys[name] == "saved")
+
+
+def _jev_plan(cfg, present, review, now):
+    """Report configured eligibility only. Never count switching on as a successful Jev response."""
+    scfg, errors = semantic_policy.semantic_config(cfg, key_present=present, transfer_status=lambda: review)
+    scope = scfg["project_ids"]
+    if errors:
+        return {"state": "invalid"}
+    if scfg["mode"] == "off":
+        state = "off"
+    elif semantic_policy.local_judge(scfg):
+        state = "local"
+    elif not present:
+        state = "inactive"
+    elif scfg["jev_held"]:
+        state = "review"
+    elif not scfg["daily_request_budget"]:
+        state = "limit"
+    elif scope == []:
+        state = "no_scope"
+    elif scfg["until"] and mcs_util.until_epoch(scfg["until"]) <= now:
+        state = "expired"
+    else:
+        state = "eligible"
+    return {"state": state, "daily_requests": scfg["daily_request_budget"],
+            "scope_count": None if scope is None else len(scope), "until": scfg["until"]}
+
+
+def destinations(root, cfg, present, review, now, *, jev_override=None):
+    """Use the proposed Jev setting for a change, and the live one for other providers."""
+    jev_key_present = (cfg is not None and semantic_policy.runtime_key_present(cfg, root)
+                       if jev_override is None else jev_override)
+    plan = cloud_llm_status.destinations(cfg, present, review, now, jev_key_present=jev_key_present)
+    if plan is not None:
+        plan["jev"] = _jev_plan(cfg, jev_key_present, review, now)
+    return plan
 
 
 def status(handler, query):
@@ -39,7 +85,8 @@ def status(handler, query):
     now = time.time()
     health = operational_status.stored_status(root, {}, now=now, include_local_llm=True)
     keys = key_states(root)
-    present = {name for name, state in keys.items() if state == "saved"}
+    enabled = switches(root, keys)
+    present = active_cloud_keys(keys, enabled)
     cfg = mcs_util.load_config_checked(root / "config.json")
     try:
         policy = destinations(root, cfg, present, external_transfer.status(root), now)
@@ -47,7 +94,7 @@ def status(handler, query):
         policy = None
     endpoint = llm_availability.recorded_health(llm_availability.health_path(root / "data"))
     report = {"at": now, "local": health.get("local_activity"), "endpoint": endpoint, "keys": keys, "policy": policy,
-              "cloud": None, "stops": None}
+              "enabled": enabled, "cloud": None, "stops": None}
     try:
         with handler._view() as view:
             report["cloud"] = read_metric(view.db, 2, lambda: cloud_llm_status.activity(view, now))

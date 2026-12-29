@@ -60,7 +60,7 @@ def test_off_reason_names_the_check_that_closed_the_cloud(monkeypatch, block, ke
     # The reason exists exactly when the mode check answers off, and is always a declared code.
     assert (provider._cloud_mode(None, cfg, 'patient_context', pid) == 'off') == (reason is not None)
     import cloud_send_admission
-    assert reason is None or reason in cloud_send_admission.PRE_SEND_VERDICTS
+    assert reason is None or reason in cloud_send_admission.pre_send_verdicts()
 
 
 def test_off_reason_of_a_closed_route_reads_no_credentials(monkeypatch):
