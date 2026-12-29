@@ -190,6 +190,115 @@ function checkUnresolvedDoseViews() {
   } finally {h.restore();}
 }
 
+function packingRule(targets, label = "合成包") {
+  return {kind: "packing", status: "confirmed", targets, timings: ["morning"],
+    value: {method: "separate", group_label: label}};
+}
+
+function pairedLines(length) {
+  return Array.from({length}, (_, i) => rxElectronicLine(i % 2 ? "合成錠 10mg" : "合成錠 5mg",
+    {rp_no: 1 + Math.floor(i / 2), drug_code: String(690000001 + i), amount: "1.00", timings: ["morning"]}));
+}
+
+async function checkFullPrescriptionProjection() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = pairedLines(60);
+    const instructions = Array.from({length: 240}, (_, i) =>
+      packingRule([{scope: "line", number: 1 + i % 60}], "合成包" + (i + 1)));
+    const record = rxPreviousRecord({lines, rp_numbers: lines.map(line => line.rp_no), prep_groups: [], mixes: [], instructions});
+    const form = h.run("rxForm")(1, record, () => {});
+    await settle();
+    const {grid} = form;
+    if (!form.querySelector('[name="rx_rows"]')) h.run("rxDraftRows")(form, grid);
+    const snapshot = () => JSON.stringify([grid.collect(), grid.collectInstructions(), form.dataset.unsaved,
+      form.querySelector('[name="rx_rows"]').value, h.reads.length, h.posts.length]);
+    const before = snapshot(), original = structuredClone(record);
+    const project = h.run("rxDoseProjection");
+    for (const view of [project(record), project(grid.displayRx())]) {
+      assert.equal(view.rows.length, 60);
+      assert.equal(view.instructions.length, 240);
+      for (const [i, row] of view.rows.entries()) {
+        assert.equal(row.line.dosage.amount, "1.00");
+        assert.equal(row.instructions.length, 4);
+        for (const [k, entry] of row.instructions.entries()) {
+          const index = i + 60 * k;
+          assert.equal(entry, view.instructions[index]);
+          assert.equal(entry.item.value.group_label, "合成包" + (index + 1));
+          assert.deepEqual([...entry.positions], [i + 1]);
+        }
+      }
+    }
+    assert.deepEqual(record, original);
+    assert.equal(snapshot(), before);
+    assert.equal(grid.insertRow(grid.rps()[0]), null, "the 61st row must not replace an instruction target");
+  } finally {h.restore();}
+}
+
+function checkProjectionAfterRowEdits() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = pairedLines(6);
+    const grid = h.run("rxGrid")({lines, rp_numbers: lines.map(line => line.rp_no)});
+    const project = h.run("rxDoseProjection"), view = () => project(grid.displayRx());
+    const [a, b, c, , , f] = grid.rows();
+    const targets = (...numbers) => packingRule(numbers.map(number => ({scope: "line", number})));
+    grid.loadInstructions([targets(1), targets(2, 3, 6), packingRule([{scope: "prescription"}])], {mode: "edit"});
+    const checkSources = (entry, ...rows) => {
+      assert.equal(entry.positions.size, rows.length);
+      for (const row of rows) assert.ok(entry.positions.has(grid.rows().indexOf(row) + 1));
+    };
+    const all = view();
+    assert.equal(all.instructions.length, 3);
+    assert.equal(all.instructions[2].positions.size, 6);
+    checkSources(all.instructions[1], b, c, f);
+    grid.removeRow(b);
+    const missing = view().instructions[1];
+    assert.equal(missing.stale, "target");
+    assert.equal(missing.positions.size, 0, "never attach a partial instruction to the rows left behind");
+    grid.undo();
+    checkSources(view().instructions[1], b, c, f);
+    const blank = grid.insertRow(grid.rpOf(b), null, b);
+    assert.deepEqual([...view().instructions[1].positions], [3, 4, 7]);
+    assert.equal(grid.collectInstructions()[1].targets[0].number, 2, "only named rows go to registration");
+    blank.inputs.drug_name.value = "合成追加錠";
+    assert.equal(grid.collectInstructions()[1].targets[0].number, 3);
+    grid.removeRow(blank);
+    grid.moveRow(a, grid.rpOf(f));
+    assert.notEqual(grid.rows()[0], a);
+    checkSources(view().instructions[0], a);
+    b.inputs.drug_name.value = "合成別錠";
+    assert.equal(view().instructions[1].stale, "target");
+  } finally {h.restore();}
+}
+
+function checkProjectionAfterGroupMemberRemoval() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = pairedLines(4);
+    const groups = [[1], [2, 4]].map((positions, i) => ({group_no: i + 1, positions, kind: "one_pack", timings: ["morning"]}));
+    const grid = h.run("rxGrid")({lines, rp_numbers: lines.map(line => line.rp_no), prep_groups: groups});
+    grid.loadInstructions(groups.map(group => packingRule([{scope: "group", number: group.group_no}])), {mode: "edit"});
+    const project = h.run("rxDoseProjection"), first = grid.rows()[0];
+    grid.removeRow(first);
+    // An empty group keeps its identity for undo, but has no number in a submitted prescription.
+    const [removed, remaining] = project(grid.displayRx()).instructions;
+    assert.equal(removed.stale, "target");
+    assert.equal(removed.positions.size, 0);
+    assert.equal(remaining.item.targets[0].number, 2);
+    assert.deepEqual([...remaining.positions], [1, 3]);
+    const submitted = grid.collectInstructions();
+    assert.equal(submitted.length, 1);
+    assert.equal(submitted[0].targets[0].number, 1);
+    assert.deepEqual([...grid.collect().prep_groups[0].positions], [1, 3]);
+    grid.undo();
+    const restored = project(grid.displayRx());
+    assert.equal(restored.rows[0].source, first);
+    assert.deepEqual([...restored.instructions[0].positions], [1]);
+    assert.deepEqual([...restored.instructions[1].positions], [2, 4]);
+  } finally {h.restore();}
+}
+
 function legacyHistory(h) {
   const master = {code: "1012040400000000", name: "１日２回朝夕食後　服用", forms: ["1"], per_day: 2, timings: ["morning", "evening"]};
   const dose = {entry: master, amount: "2", portions: ["1.5", "0.5"]};
@@ -484,6 +593,9 @@ module.exports = [
   whenPharmacy(collected("1426 checkDoseTable", checkDoseTable)),
   whenPharmacy(collected("調剤別と服用時点で同じ薬の剤・包・適用期間を混ぜない", checkScopedDoseViews)),
   whenPharmacy(collected("調剤の対象が欠けたら残りの薬に指示を移さない", checkUnresolvedDoseViews)),
+  whenPharmacy(collected("編集中と保存済みの60薬・240指示を同じ薬に結び付ける", checkFullPrescriptionProjection)),
+  whenPharmacy(collected("行の削除・取消・挿入・移動後も同じ薬に指示を結び付ける", checkProjectionAfterRowEdits)),
+  whenPharmacy(collected("先頭の組の薬を外しても表示と登録で残りの組を取り違えない", checkProjectionAfterGroupMemberRemoval)),
   whenPharmacy(collected("処方履歴の登録行から時点を照合して写す・作る", checkLegacyHistory)),
   whenPharmacy(collected("処方の詳細を待つ間の切替・照合・再読込", checkLegacyHistoryDelay)),
   whenPharmacy(collected("処方履歴を離れた後や職員交代後は古い詳細を使わない", checkHistoryDetailReturn)),
