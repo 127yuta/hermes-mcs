@@ -10,7 +10,6 @@ import cloud_inference
 import cloud_policy
 import cloud_request_guard
 import cloud_usage_record
-import cloud_usage_accounting
 import openai_client
 from ledger import Ledger
 from test_cloud_response_recovery import legacy_cloud_routes, paid as paid
@@ -20,6 +19,18 @@ from test_cloud_resend_guard import _db, _reserve, _result
 
 def _ask(provider, tokens=100):
     return provider('synthetic prompt', deadline=time.monotonic() + 60, max_tokens=tokens)
+
+
+def _output_bound_change(ledger, cfg, unit, calls):
+    """Keep the paid request and sender proof intact while changing only the wire limit."""
+    cfg['cloud_llm']['provider_profiles'] = {'anthropic': {'quality_repair': 'haiku-medium'}}
+    with legacy_cloud_routes():
+        original = _ask(unit(ledger))
+    provider = unit(ledger, purpose='quality_repair')
+    bound = provider.selection['max_tokens']
+    assert bound != calls[0]['max_tokens']
+    assert provider.client.body('synthetic prompt', bound, None) == {**calls[0], 'max_tokens': bound}
+    return original, provider
 
 
 def _events(capsys):
@@ -69,17 +80,18 @@ def test_primary_reason_uses_fixed_precedence(removed, expected):
     ('stored_absent', 'no_exact_rows', 'stored_binding_missing', 'binding_cmp', 'logical_equal'),
 ])
 def test_actual_refusal_observes_recovery_without_new_send(paid, capsys, change, path, reason, comparison, match):
-    dbpath, _cfg, calls, locks, _state, unit, _restart = paid
-    if change == 'tokens':
-        # quality_repair pinned to the backlog profile: same model and effort, only the
-        # purpose token bound differs — the repeat is a request-envelope change.
-        _cfg['cloud_llm']['provider_profiles'] = {'anthropic': {'quality_repair': 'haiku-medium'}}
+    dbpath, cfg, calls, locks, _state, unit, _restart = paid
     with closing(Ledger(dbpath)) as ledger:
-        with legacy_cloud_routes():
-            _ask(unit(ledger))
-        provider = (unit(ledger, purpose='quality_repair')
-                    if change == 'tokens' else
-                    unit(ledger, binding='synthetic-changed' if change == 'binding' else 'original-input'))
+        if change == 'tokens':
+            _, provider = _output_bound_change(ledger, cfg, unit, calls)
+            # A legacy receipt lacks the logical prompt proof needed to recover across limits.
+            with ledger.db:
+                ledger.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.logical_request_fp') "
+                                  "WHERE kind IN ('cloud_usage_reserve','cloud_usage_result')")
+        else:
+            with legacy_cloud_routes():
+                _ask(unit(ledger))
+            provider = unit(ledger, binding='synthetic-changed' if change == 'binding' else 'original-input')
         if change == 'absent':
             provider.input_binding = None
         elif change == 'unit':
@@ -88,25 +100,6 @@ def test_actual_refusal_observes_recovery_without_new_send(paid, capsys, change,
             with ledger.db:
                 ledger.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.input_binding') "
                                   "WHERE kind IN ('cloud_usage_reserve','cloud_usage_result')")
-        elif change == 'tokens':
-            # A changed output bound changes the stored request envelope; keep
-            # the reservation's reserved maximum consistent with it. A legacy
-            # envelope carries no logical fingerprint, so this row still misses
-            # recovery and reaches the repeat guard's refusal.
-            meta = json.loads(ledger.db.execute(
-                "SELECT meta FROM artifacts WHERE kind='cloud_usage_reserve'").fetchone()[0])
-            bound = next(v for v in cloud_usage_accounting.PROFILE_MAX_TOKENS
-                         if v != meta['max_tokens'])
-            cost = str(cloud_usage_accounting._reservation_cost(
-                meta.get('input_bound', cloud_usage_accounting.INPUT_RESERVATION_BOUND),
-                bound, legacy='input_bound' not in meta, model=meta['model'],
-                price_version=meta['price_version']))
-            with ledger.db:
-                ledger.db.execute("UPDATE artifacts SET meta=json_remove(json_set(meta,'$.max_tokens',?,"
-                                  "'$.max_cost_usd',?,"
-                                  "'$.request_fp','0000000000000000000000000000000000000000000000000000000000000000'),"
-                                  "'$.logical_request_fp') "
-                                  "WHERE kind IN ('cloud_usage_reserve','cloud_usage_result')", (bound, cost))
         before = [tuple(row) for row in ledger.db.execute('SELECT * FROM artifacts ORDER BY artifact_id')]
         # A binding change is refused like every other logically-equal mismatch: an answer
         # paid for an earlier input is never taken up by the current one, and the identical
@@ -127,29 +120,13 @@ def test_actual_refusal_observes_recovery_without_new_send(paid, capsys, change,
 
 
 def test_an_output_bound_change_recovers_the_settled_answer(paid, capsys):
-    dbpath, _cfg, calls, _locks, _state, unit, _restart = paid
+    dbpath, cfg, calls, locks, _state, unit, _restart = paid
     with closing(Ledger(dbpath)) as ledger:
-        with legacy_cloud_routes():
-            _ask(unit(ledger))
-        # An output-limit change rewrites the request envelope while the prompt,
-        # model and effort are unchanged: the settled paid answer is reused and
-        # the unit is never resent nor stuck on a fingerprint.
-        meta = json.loads(ledger.db.execute(
-            "SELECT meta FROM artifacts WHERE kind='cloud_usage_reserve'").fetchone()[0])
-        bound = next(v for v in cloud_usage_accounting.PROFILE_MAX_TOKENS
-                     if v != meta['max_tokens'])
-        cost = str(cloud_usage_accounting._reservation_cost(
-            meta.get('input_bound', cloud_usage_accounting.INPUT_RESERVATION_BOUND),
-            bound, legacy='input_bound' not in meta, model=meta['model'],
-            price_version=meta['price_version']))
-        with ledger.db:
-            ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.max_tokens',?,"
-                              "'$.max_cost_usd',?,"
-                              "'$.request_fp','0000000000000000000000000000000000000000000000000000000000000000') "
-                              "WHERE kind IN ('cloud_usage_reserve','cloud_usage_result')", (bound, cost))
+        original, provider = _output_bound_change(ledger, cfg, unit, calls)
         before = [tuple(row) for row in ledger.db.execute('SELECT * FROM artifacts ORDER BY artifact_id')]
-        assert _ask(unit(ledger))['reused_response']
-        assert len(calls) == 1
+        answer = _ask(provider)
+        assert answer['reused_response'] and answer['text'] == original['text']
+        assert len(calls) == len(locks) == 1
         assert [tuple(row) for row in ledger.db.execute('SELECT * FROM artifacts ORDER BY artifact_id')] == before
     assert _events(capsys) == []
 
