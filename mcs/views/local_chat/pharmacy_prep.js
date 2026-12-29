@@ -674,7 +674,7 @@ function rxPrepEditor(grid, unmark) {
       const {stale, positions} = model.instructions[index];
       const problem = stale === "pca" ? "関連する注射指示を再確認" :
         stale === "course" ? "用法・期間を再確認" : stale ? "対象を再確認" : "";
-      if (problem) flaggedTargets.set(item, {problem, change: stale});
+      if (problem) flaggedTargets.set(item, {problem, change: model.instructions[index].item.stale});
       const needs = rxIxNeedsConfirm(item);
       const target = item._scope === "prescription" ? "処方全体" : item._scope === "rp" ?
         item._rps.map(rp => "剤" + rp.number).join("・") : [...positions].map(n => n + "行目").join("・");
@@ -705,9 +705,9 @@ function rxPrepEditor(grid, unmark) {
         if (drug) Object.assign(drug, {drug_name, drug_code, code_system});
       }
     }
-    const model = rxDoseProjection(grid.displayRx());
-    if (grid.instructions.some((item, index) => (model.instructions[index]?.stale || "") !== (flaggedTargets.get(item)?.change || ""))) {
-      grid.drawInstructions(model);
+    const rows = namedRows();
+    if (grid.instructions.some(item => changedTarget(item, rows) !== (flaggedTargets.get(item)?.change || ""))) {
+      grid.drawInstructions();
     }
   });
 
@@ -1029,10 +1029,10 @@ function rxPrepEditor(grid, unmark) {
     const kindSelect = rxSelect("ix_kind", RX_IX_KINDS, existing?.kind || initialKind);
     const statusSelect = rxSelect("ix_status", {"": "状態を選択", ...RX_IX_STATES}, existing?._needsReconfirm ? "" : existing?.status);
     const openingRows = rows.map(identity);
-    const model = existing && rxDoseProjection(grid.displayRx());
-    const change = existing && (changedTarget(existing, rows) || model.instructions[grid.instructions.indexOf(existing)]?.stale || "");
+    const change = existing && changedTarget(existing, rows);
     const blocked = existing && (unsupported(existing) ? unreadableWarning : change === "target" ? targetWarning(existing, true) : "");
     if (component) {
+      const model = rxDoseProjection(grid.displayRx());
       const entry = rxMixtureEntries(model).active.get(grid.instructions.indexOf(existing) + 1);
       if (blocked || !model.index.current() || !entry?.editable || !entry.rows.some(r => r.source === component.source)) return;
     }

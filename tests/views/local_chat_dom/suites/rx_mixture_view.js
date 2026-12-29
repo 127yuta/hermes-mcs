@@ -584,6 +584,38 @@ async function checkUnnamedRowInstructions() {
   }
 }
 
+// Reopening a course-flagged packaging instruction ("用法・期間を再確認") and fixing its timing must apply cleanly.
+async function checkCourseReviewReapply() {
+  const h = rxWorkspaceHarness({pharmacist: true}), rx = {
+    prescription_id: 91, version: 1, issued_on: "2026-12-21",
+    lines: [{rp_no: 1, drug_name: "合成朝薬A", amount: "1", unit: "錠", days: 14,
+             direction: {code: "1013044400000000", name: "１日１回朝食後　服用", form: "1", frequency: "1"}}],
+    prep_groups: [{group_no: 1, kind: "one_pack", positions: [1], timings: ["morning"], label: "", note: ""}],
+    instructions: [{kind: "packing", status: "confirmed", targets: [{scope: "group", number: 1}],
+                    timings: ["morning"], value: {method: "one_pack"}}],
+  };
+  const form = h.run("rxForm")(1, rx, () => assert.fail("review only"));
+  document.body.append(form);
+  try {
+    await settle();
+    const {grid} = form, editor = form.querySelector(".rx-instruction-editor");
+    const chip = () => form.querySelector(".rx-ix-chip");
+    chip().click();
+    editor.querySelector('[name="ix_timing_morning"]').checked = false;
+    editor.querySelector('[name="ix_timing_evening"]').checked = true;
+    button(editor, "指示を反映").click();
+    assert.equal(editor.hidden, true);
+    assert.match(content(chip()), /用法・期間を再確認/);
+    chip().click();
+    editor.querySelector('[name="ix_timing_evening"]').checked = false;
+    editor.querySelector('[name="ix_timing_morning"]').checked = true;
+    button(editor, "指示を反映").click();
+    assert.equal(editor.hidden, true, "course-flagged instruction must apply after fixing timing");
+    assert.doesNotMatch(content(chip()), /用法・期間を再確認/);
+    assert.deepEqual([...grid.collectInstructions()[0].timings], ["morning"]);
+  } finally {form.remove(); h.restore();}
+}
+
 async function checkPendingMixtureReview() {
   const h = rxWorkspaceHarness({pharmacist: true}), rx = mixedRecord();
   rx.instructions[2].targets = [{scope: "rp", number: 3}];
@@ -1052,6 +1084,7 @@ module.exports = [
   whenPharmacy(collected("並べ替えで解除候補になった散剤を保存前の表で剤指定の混合に戻さない", checkPendingMixtureReview)),
   whenPharmacy(collected("剤指定は未使用の空行を飛ばし、訂正後も処方表の元の行番号に戻る", checkMixtureSpareRows)),
   whenPharmacy(collected("薬品名のない行の入力と消去で剤指定・処方全体の追加指示と案内が一致する", checkUnnamedRowInstructions)),
+  whenPharmacy(collected("用法・期間を再確認の追加指示は開いて直すと反映できる", checkCourseReviewReapply)),
   whenPharmacy(collected("混合番号のない行指定と剤指定で原料を直し、元の指示と行へ戻る", checkUnnumberedMixtures)),
   whenPharmacy(collected("構成の不一致、失効、別剤、解除候補を番号のない混合に広げない", checkUnnumberedBoundaries)),
   whenPharmacy(collected("番号付き混合と行指定の混合で同じ薬を別の組に使う場合は両方を示す", checkNumberedOverlap)),
