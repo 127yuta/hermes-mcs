@@ -7,12 +7,13 @@ from pharmacy_pack_review_scope import Reference, review_scope
 from pharmacy_usage_master import EDITION
 
 AM, PM = "morning", "evening"
-START, END = "2027-01-10", "2027-01-14"
+DAYS = [f"2027-01-{n}" for n in range(10, 15)]
+START, END = DAYS[0], DAYS[-1]
 EVENING = dict(kind="schedule", targets=[{"scope": "line", "number": 1}], timings=[PM])
 DAILY = dict(EVENING, status="confirmed", value={"pattern": "daily"})
 
 
-def _old():
+def _old(*instructions):
     lines = [dict(position=n * 2, drug_name=name, line_kind="regular", timings=slots, per_day=len(slots),
                   rp_no=n, started_on="2027-01-01", ended_on=END, days=14, one_pack=True)
              for n, (name, slots) in enumerate(zip("ABCDE", [[AM, PM], [AM, PM], [PM], [AM], [PM]]), 1)]
@@ -21,7 +22,7 @@ def _old():
               dict(group_no=3, kind="one_pack", positions=[5], timings=[PM])]
     return dict(patient_id=7, prescription_id=11, version=3, instruction_version=2, issued_on="2027-01-01",
                 prescription_kind="regular", institution="合成", department="", prescriber="",
-                lines=lines, prep_groups=groups, mixes=[])
+                lines=lines, prep_groups=groups, mixes=[], instructions=list(instructions))
 
 
 def _stop(number=1, **fields):
@@ -52,14 +53,12 @@ class PackReviewScope(TestCase):
         coded = deepcopy(old)
         coded["lines"][0].update(timings=[], usage="１日２回朝夕食後　服用",
                                  direction=dict(form="1", edition=EDITION, code="1012040400000000"))
-        for slots, count in (([PM], 5), ([], 9)):
+        evenings, mornings = [(d, PM) for d in DAYS], [(d, AM) for d in DAYS[1:]]
+        for slots, expected in (([PM], evenings), ([], evenings + mornings)):
             changes = [_change(_stop(timings=slots))]
             result = review_scope(old, changes, rows)
             self.assertEqual(review_scope(coded, changes, rows), result)
-            moments = {r["reference"].moment for r in result}
-            self.assertEqual(len(result), count)
-            self.assertEqual(moments, {(f"2027-01-{day}", t) for day in range(10, 15) for t in (slots or [AM, PM])
-                                       if (day, t) != (10, AM)})
+            self.assertCountEqual([r["reference"].moment for r in result], expected)
             for r in result:
                 companions = ["B"] if r["reference"].moment[1] == PM else ["B", "D"]
                 self.assertEqual(_names(r), dict(changed=["A"], pending=[], planned_companions=companions))
@@ -68,19 +67,17 @@ class PackReviewScope(TestCase):
         self.assertEqual(content_digest(old), before)
 
     def test_last_timing_group_scope_and_separate_instruction(self):
-        old = _old()
+        old = _old(dict(kind="packing", status="confirmed", value={"method": "separate"},
+                        targets=[{"scope": "line", "number": 2}], starts_on="2027-01-11"))
         old["prep_groups"][0]["timings"] = [PM]
-        old["instructions"] = [dict(kind="packing", status="confirmed", value={"method": "separate"},
-                                    targets=[{"scope": "line", "number": 2}], starts_on="2027-01-11")]
         item = _stop(relation="hold", timings=[], ends_on="2027-01-12", last_timing=AM)
         result = review_scope(old, [_change(item)], [_seen(), _seen(2, AM)])
         self.assertEqual({r["reference"].moment: _names(r)["planned_companions"] for r in result},
                          {(START, PM): ["B"], ("2027-01-11", PM): [], ("2027-01-11", AM): [], ("2027-01-12", AM): []})
 
     def test_old_schedule_and_stale_record_keep_their_own_bounds(self):
-        old = _old()
+        old = _old(dict(DAILY, starts_on="2027-01-11", ends_on="2027-01-12"))
         old["lines"][1]["ended_on"] = "2027-01-11"
-        old["instructions"] = [dict(DAILY, starts_on="2027-01-11", ends_on="2027-01-12")]
         rows = review_scope(old, [_change(_stop())], [_seen(stale=True, witnessed=False)])
         self.assertEqual([r["reference"].moment[0] for r in rows], ["2027-01-11", "2027-01-12"])
         self.assertEqual([_names(r)["planned_companions"] for r in rows], [["B"], []])
@@ -91,18 +88,32 @@ class PackReviewScope(TestCase):
         self.assertIn("schedule_unknown", row["reasons"])
         self.assertFalse(review_scope(old, [_change(_stop(timings=[]))], [_seen(timing=AM, ends_on=START)]))
 
-    def test_gaps_and_inactive_schedules_exclude_the_tenth(self):
-        old, changes = _old(), [_change(_stop())]
-        tenth = _seen(2, starts_on=START, ends_on=START)
-        old["instructions"] = [dict(DAILY, starts_on=old["issued_on"], ends_on="2027-01-09"),
-                               dict(DAILY, starts_on="2027-01-12", ends_on=END)]
+    def test_gaps_and_inactive_schedules_are_specific_to_the_slot(self):
+        old = _old(dict(DAILY, starts_on="2027-01-01", ends_on="2027-01-09"), dict(DAILY, starts_on="2027-01-12", ends_on=END))
+        changes, tenth = [_change(_stop())], _seen(2, starts_on=START, ends_on=START)
         rows = review_scope(old, changes, [_seen(), tenth])
-        self.assertEqual([r["reference"].moment for r in rows], [(f"2027-01-{d}", PM) for d in range(12, 15)])
+        self.assertEqual([r["reference"].moment for r in rows], [(d, PM) for d in DAYS[2:]])
         self.assertEqual([_names(r)["changed"] for r in rows], [["A"]] * 3)
+        old["instructions"] = [dict(DAILY, timings=[AM], ends_on="2027-01-09")]
+        row, = review_scope(old, changes, [dict(tenth, timing="unknown", witnessed=False)])
+        self.assertEqual((row["reference"].moment, _names(row)["pending"]), ((START, "unknown"), ["A"]))
         old["lines"][0].update(interval_days=2, started_on="2027-01-12", ended_on=None)
         for status in ("none", "not_applicable"):
             old["instructions"] = [dict(EVENING, status=status)]
             self.assertFalse(review_scope(old, changes, [tenth]))
+
+    def test_overlapping_schedule_is_pending_on_the_same_days_as_single_observations(self):
+        changes = [_change(_stop())]
+        facts = {r["reference"]: {"collection": "collected"} for r in review_scope(_old(), changes, [_seen()])}
+        for status in ("unknown", "conflict", "omitted"):
+            old = _old(DAILY, dict(EVENING, status=status, starts_on="2027-01-12", ends_on="2027-01-13"))
+            rows = review_scope(old, changes, [_seen()], handling=facts)
+            self.assertEqual([r["group"] for r in rows], ["review", "review", "unknown", "unknown", "review"])
+            old["instructions"].reverse()
+            for day, row in zip(DAYS, rows, strict=True):
+                self.assertEqual(_names(row)["pending"], ["A"] if day in DAYS[2:4] else [])
+                single, = review_scope(old, changes, [_seen(starts_on=day, ends_on=day)], handling=facts)
+                self.assertEqual(single, dict(row, starts_on=day, ends_on=day))
 
     def test_uncertain_schedule_still_has_bounds(self):
         for fields in (dict(interval_days=2), dict(started_on=None)):
@@ -114,14 +125,12 @@ class PackReviewScope(TestCase):
             self.assertEqual((row["reference"].moment, _names(row)["pending"]), ((START, PM), ["A"]))
 
     def test_handling_is_local_to_the_reference(self):
-        rows = [_seen(2, place="施設", ends_on="2027-01-12"), _seen()]
-        changes = [_change(_stop())]
+        changes, rows = [_change(_stop())], [_seen(2, place="施設", ends_on="2027-01-12"), _seen()]
         refs = [r["reference"] for r in review_scope(_old(), changes, rows)]
         self.assertEqual([r.place[1] for r in refs], ["施設"] * 3 + ["自宅"] * 5)
         facts = {r: {"collection": "collected"} for r in refs[:3]}
         facts.update({refs[4]: {"collection": "partial"}, refs[5]: {"collection": "uncollected"},
-                      refs[6]: {"collection": "collected", "repacked": True},
-                      refs[7]: {"taken": False, "removed": True}})
+                      refs[6]: {"collection": "collected", "repacked": True}, refs[7]: {"taken": False, "removed": True}})
         result = review_scope(_old(), changes, rows, handling=facts)
         self.assertEqual([r["group"] for r in result], ["review"] * 3 + ["unknown"] * 5)
         self.assertEqual([r["reasons"] for r in result[3:6]], [["collection_unknown"], ["partial"], ["uncollected"]])
@@ -177,11 +186,10 @@ class PackReviewScope(TestCase):
             self.assertFalse(row["changed"])
 
     def test_archived_position_map_and_multiple_targets_are_not_packet_evidence(self):
-        old = _old()
+        old, seen = _old(), _seen(starts_on=END, ready=True)
         old["instruction_positions"] = [line.pop("position") for line in old["lines"]]
         for n, line in enumerate(old["lines"], 1):
             line.update(position=n, rp_no=1 if n <= 2 else n)
-        seen = _seen(starts_on=END, ready=True)
         seen["targets"] = seen["targets"][:2]
         row, = review_scope(old, [_change(_stop(2), key=20)], [seen])
         self.assertEqual(_names(row), dict(changed=["B"], pending=[], planned_companions=["A"]))

@@ -13,7 +13,6 @@ from pharmacy_medication_changes import SLOTS
 from pharmacy_state_comparisons import unobserved
 
 _edition = itemgetter("prescription_id", "version")
-_Span = NamedTuple("_Span", [("start", str), ("end", str), ("daily", bool)])
 
 
 class Reference(NamedTuple):
@@ -42,40 +41,17 @@ def _changes(old, change):
             yield retained.get(number), item
 
 
-def _moments(item, slot, span):
-    if slot != "unknown" and slot not in (item.get("timings") or SLOTS):
-        return
-    start, end, daily = span
-    if not all(map(calendar_date, (start, end, item.get("starts_on")))):
-        yield None, slot
-        return
-    first, last = max(start, item["starts_on"]), min(end, item.get("ends_on", end))
-    lower, upper = date.fromisoformat(first).toordinal(), date.fromisoformat(last).toordinal()
-    if slot in SLOTS:
-        rank = SLOTS.index(slot)
-        if first == item["starts_on"] and rank < SLOTS.index(item.get("first_timing", SLOTS[0])):
-            lower += 1
-        if last == item.get("ends_on") and rank > SLOTS.index(item.get("last_timing", SLOTS[-1])):
-            upper -= 1
-    if not daily and lower < upper:
-        yield None, slot
-        return
-    for ordinal in range(lower, upper + 1):
-        yield date.fromordinal(ordinal).isoformat(), slot
-
-
 def _spans(old, number, slot, start, end):
     """同じ服用時点の指示を個別に照合し、指示の合間を旧行の期間で埋めない。"""
     line = old["lines"][number - 1] if positive(number) and number <= len(old["lines"]) else None
     slots = expected.line_timings(line) if line else []
-    if slots and slot in SLOTS and slot not in slots:
+    if slots and slot not in slots:
         return
     if not line or not start or not end:
-        yield _Span(start, end, False)
+        yield start, end, False
         return
     rules = [r for r in expected.line_schedules(old.get("instructions"), number, line.get("rp_no"))
-             if r["status"] not in ("none", "not_applicable")
-             and (slot not in SLOTS or not r.get("timings") or slot in r["timings"])]
+             if r["status"] not in ("none", "not_applicable") and slot in (r.get("timings") or SLOTS)]
     for rule in rules or [{}]:
         course = dict(line, schedule_instructions=[dict(rule, timings=[])] if rule else [])
         period, boundary = expected.course_bounds(course, old["issued_on"])
@@ -88,7 +64,33 @@ def _spans(old, number, slot, start, end):
             daily = (period["mark"] == "period" and not period.get("start_substituted") and not period.get("non_daily")
                      and slot in slots and not old.get("unreadable_targets") and line["line_kind"] == "regular"
                      and not any(pharmacy_directions.spacing(line)))
-            yield _Span(lower, upper, daily)
+            yield lower, upper, daily
+
+
+def _days(old, number, item, row):
+    """服用時点ごとに対象日を絞り、日付不明にまとめる前に未確認の重なりを反映する。"""
+    dates, pending = set(), []
+    for slot in item.get("timings") or SLOTS:
+        if row["timing"] not in (slot, "unknown"):
+            continue
+        for start, end, daily in _spans(old, number, slot, row["starts_on"], row["ends_on"]):
+            if not all(map(calendar_date, (start, end, item.get("starts_on")))):
+                yield None, False
+                return
+            first, last = max(start, item["starts_on"]), min(end, item.get("ends_on", end))
+            rank = SLOTS.index(slot)
+            skip_first = first == item["starts_on"] and rank < SLOTS.index(item.get("first_timing", SLOTS[0]))
+            skip_last = last == item.get("ends_on") and rank > SLOTS.index(item.get("last_timing", SLOTS[-1]))
+            span = range(date.fromisoformat(first).toordinal() + skip_first, date.fromisoformat(last).toordinal() + 1 - skip_last)
+            if daily and slot == row["timing"]:
+                dates.update(span)
+            elif span:
+                pending.append(span)
+    for day in dates:
+        yield date.fromordinal(day).isoformat(), not any(day in span for span in pending)
+    for span in pending:
+        if not all(day in dates for day in span):
+            yield date.fromordinal(span.start).isoformat() if len(span) == 1 else None, False
 
 
 def _companions(old, changed, affected, day, slot, reasons):
@@ -111,7 +113,8 @@ def _companions(old, changed, affected, day, slot, reasons):
     members = set().union(*(pack for pack in packs if pack & active)) - excluded
     if changed - members:
         reasons.add("pack_unknown")
-    return {n: all(s.daily for s in spans) for n in members - affected if (spans := list(_spans(old, n, slot, day, day)))}
+    return {n: all(daily for _, _, daily in spans) for n in members - affected
+            if (spans := list(_spans(old, n, slot, day, day)))}
 
 
 def _binding(old, row, number):
@@ -204,9 +207,8 @@ def review_scope(old, changes, observations, *, handling=None):
         for row in rows:
             by_moment = defaultdict(list)
             for number, item in items:
-                for span in _spans(old, number, row["timing"], row["starts_on"], row["ends_on"]):
-                    for moment in _moments(item, row["timing"], span):
-                        by_moment[moment].append((number, item, span.daily))
+                for day, daily in _days(old, number, item, row):
+                    by_moment[day, row["timing"]].append((number, item, daily))
             for moment in by_moment:
                 ref = Reference(_edition(change), _edition(old), (row["observation_id"], row["version"]),
                                 moment, (row["place_kind"], row["place"]))
