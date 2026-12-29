@@ -60,9 +60,11 @@ def _normalized_dose(line, amount, unit, potency):
 
 def _effective_end(raw_line, started_on):
     row = {**raw_line, "ended_on": raw_line.get("ended_on"), "days": raw_line.get("days")}
+    if row.get("unreadable_direction") and not row["ended_on"]:
+        return None
     try:
         detail = expected_mod._line_end(row, started_on)
-    except ValueError:
+    except (ValueError, OverflowError):
         return row["ended_on"]
     return detail["end"].isoformat() if detail else None
 

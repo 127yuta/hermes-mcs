@@ -195,13 +195,21 @@ def test_review_regressions_dose_pairing_periods_rp_split_positions_and_draft_42
          reflected_prescription_id=r_same2["prescription_id"], reflected_scope="pos:1")
     assert _ro(db, p1, r_same1["prescription_id"])["inquiries"]["items"][0]["reason"] == "ambiguous_target"
 
-    # 2. 手入力終了日の保持と間隔服用（interval_days / 181 隔日）の非連日計算
+    # 2. 手入力終了日の保持、間隔服用（interval_days / 181 隔日）、日付上限オーバーフロー、破損 direction の非捏造
     r_per1 = _rx(db, pharm, p1, [
         line("合成薬A", rp_no=1, drug_code="690000001", days=7, started_on="2027-01-04", ended_on="2027-01-17"),
         line("合成薬B", rp_no=2, drug_code="690000002", days=7, started_on="2027-01-04", interval_days=2),
         line("合成薬C", rp_no=3, drug_code="690000003", days=7, started_on="2027-01-04", supplements=[{"kind": "3", "text": "隔日"}]),
     ])
     assert [ln["ended_on"] for ln in _ro(db, p1, r_per1["prescription_id"])["effective_prescription"]["lines"]] == ["2027-01-17", None, None]
+    r_edge = _rx(db, pharm, p1, [
+        line("合成薬A", rp_no=1, drug_code="690000001", days=10, started_on="9999-12-30"),
+        line("合成薬B", rp_no=2, drug_code="690000002", days=7, started_on="2027-01-04"),
+        line("合成薬C", rp_no=3, drug_code="690000003", days=7, started_on="2027-01-04", ended_on="2027-01-17"),
+    ])
+    with transaction(db):
+        db.execute("UPDATE pharmacy_prescription_lines SET direction='{\"form\":\"bad\"}' WHERE prescription_id=? AND position IN (2,3)", (r_edge["prescription_id"],))
+    assert [ln["ended_on"] for ln in _ro(db, p1, r_edge["prescription_id"])["effective_prescription"]["lines"]] == [None, None, "2027-01-17"]
     r_per2 = _rx(db, pharm, p1, [
         line("合成薬A", rp_no=1, drug_code="690000001", days=5, started_on="2027-01-04", ended_on="2027-01-20"),
         line("合成薬B", rp_no=2, drug_code="690000002", days=5, started_on="2027-01-04", interval_days=2),
