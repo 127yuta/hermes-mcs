@@ -166,6 +166,7 @@ class UnconfirmedRegularStartsTest(unittest.TestCase):
             ("corrected", row, {"prev_rx_extra": {"version": 3}, "prev_end": "2026-01-10"}), ("version", row, {"prev_rx_extra": {"version": 3}}),
             ("id", row, {"prev_rx_extra": {"prescription_id": 102}}), ("end", row, {"prev_end": "2026-01-10"}), ("missing", no_ref, {}),
             ("voided", row, {"prev_rx_extra": {"voided_at": 1736800000.0}}), ("superseded", row, {"prev_rx_extra": {"current_version": 3}}),
+            ("inconsistent", row, {"prev_rx_extra": {"period_consistent": False}}),
         ):
             with self.subTest(label):
                 line = mod.plan_candidates(self.current, [_carried(source, **kw)])["lines"][0]
@@ -209,6 +210,23 @@ class UnconfirmedRegularStartsTest(unittest.TestCase):
                 self.assertRaises(InvalidFields, mod.plan_candidates, self.current, [_entry(1, 1, cur_extra={**dates, **marker})])
         cleared = mod.edit_rp_start(self._applied(), 1, clear=True)["lines"][0]
         self.assertEqual(mod.plan_candidates(self.current, [_carried(cleared)])["lines"][0]["origin"], "cleared")
+
+    def test_apply_rejects_rp_rows_that_differ_from_eligibility(self):
+        plan = mod.plan_candidates(self.current, [_entry(1, 1)])
+        row = plan["lines"][0]
+        for label, lines in (("added_position", [row, {**row, "position": 9, "days": 30}]), ("changed_days", [{**row, "days": 7}])):
+            with self.subTest(label):
+                result = mod.apply_batch_start({**plan, "lines": lines}, [1], "2026-01-15")
+                self.assertEqual((result["applied_rp_nos"], result["rejected_rp_nos"], [(r["started_on"], r["ended_on"]) for r in result["lines"]]),
+                                 ([], [{"rp_no": 1, "reasons": ["eligible_rp_mismatch"]}], [(None, None)] * len(lines)))
+
+    def test_cleared_marker_on_applied_state_is_rejected_by_every_operation(self):
+        state = self._applied()
+        state["lines"][0]["explicitly_cleared"] = True
+        for fn, args, kw in ((mod.apply_batch_start, (state, [2], "2026-01-20"), {}), (mod.edit_rp_start, (state, 2, "2026-01-20"), {}),
+                             (mod.undo_batch_start, (state,), {}), (mod.reconcile_previous_version, (state, 3), {"previous_prescription_id": 101})):
+            with self.subTest(fn.__name__):
+                self.assertRaises(InvalidFields, fn, *args, **kw)
 
     def test_unrecognized_residual_status_is_not_eligible(self):
         for status in ("pending", "unconfirmed", "", 1):

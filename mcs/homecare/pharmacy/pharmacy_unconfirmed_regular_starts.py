@@ -39,6 +39,12 @@ def _bool(val, field, *, opt=False):
     _check((opt and val is None) or type(val) is bool, field)
     return val
 
+def _cleared(row):
+    return _opt_str(row.get("origin"), "origin") == ORIGIN_CLEARED or bool(row.get("explicitly_cleared") or row.get("cleared"))
+
+def _check_cleared_without_dates(row):
+    _check(not (_cleared(row) and (row.get("started_on") or row.get("ended_on"))), "explicitly_cleared")
+
 def _validate_lines(obj, field):
     _check(isinstance(obj, dict) and isinstance(obj.get("lines"), list), field)
     for row in obj["lines"]:
@@ -46,6 +52,7 @@ def _validate_lines(obj, field):
         _opt_str(row.get("origin"), "origin")
         _bool(row.get("period_confirmed"), "period_confirmed", opt=True)
         [_opt_date(row, k) for k in _DATE_KEYS]
+        _check_cleared_without_dates(row)
 
 def _validate_groups(plan):
     raw_elig, raw_excl = plan.get("eligible_rps"), plan.get("excluded_rps")
@@ -53,7 +60,8 @@ def _validate_groups(plan):
     _check(raw_excl is None or isinstance(raw_excl, (list, tuple)), "excluded_rps")
     elig, excl = {}, {}
     for g in raw_elig or ():
-        _check(isinstance(g, dict) and cont._pos_int(g.get("rp_no")) and g["rp_no"] not in elig and cont._valid_days(g.get("days")) and calendar_date(g.get("previous_ended_on")), "eligible_rps")
+        _check(isinstance(g, dict) and cont._pos_int(g.get("rp_no")) and g["rp_no"] not in elig and cont._valid_days(g.get("days")) and calendar_date(g.get("previous_ended_on"))
+               and isinstance(g.get("positions"), (list, tuple)) and all(cont._pos_int(x) for x in g["positions"]), "eligible_rps")
         elig[g["rp_no"]] = g
     for g in raw_excl or ():
         _check(isinstance(g, dict) and (g.get("rp_no") is None or cont._pos_int(g.get("rp_no")))
@@ -79,6 +87,9 @@ def _is_prev_confirmed(rx):
 def _same_rx_id(left, right):
     return type(left) is type(right) and left == right
 
+def _period_inconsistent(prev_rx):
+    return prev_rx.get("period_consistent") is not None and prev_rx.get("period_consistent") is not True
+
 def _batch_is_current(cur_line, prev_rx, prev_end_str):
     """一括適用行の参照先が現在の前回処方と一致するか。欠落は不一致。"""
     if not isinstance(prev_rx, dict) or prev_end_str is None:
@@ -87,11 +98,17 @@ def _batch_is_current(cur_line, prev_rx, prev_end_str):
     return (rx_id is not None and _same_rx_id(rx_id, prev_rx.get("prescription_id"))
             and cont._pos_int(ver) and _same_rx_id(ver, prev_rx.get("version"))
             and cur_line.get("reference_previous_ended_on") == prev_end_str
-            and prev_rx.get("voided_at") is None and prev_rx.get("current_version") in (None, ver))
+            and prev_rx.get("voided_at") is None and prev_rx.get("current_version") in (None, ver)
+            and not _period_inconsistent(prev_rx))
 
 def _non_regular_row(row):
     """計画時の判定と現在の行の値の両方で、定期でない理由を返す。"""
     return row.get("non_regular_reason") or cont._non_regular_oral_reason(row)
+
+def _matches_eligibility(rows, group):
+    """適格と判定した行の構成と日数が、適用先の行と一致するか。"""
+    return (sorted(r["position"] for r in rows) == sorted(group["positions"])
+            and all(type(r.get("days")) is int and r["days"] == group["days"] for r in rows))
 
 def _norm_reason(text):
     low = text.lower()
@@ -121,8 +138,7 @@ def _line_snapshot(cur_line, prev_rx, prev_end_str, *, batch_current=False):
     """今回行を返り値の行にする。batch_current でない一括適用の日付は旧案として空欄にする。"""
     raw_o = _opt_str(cur_line.get("origin"), "origin")
     raw_s, raw_e, orig_s, orig_e = (_opt_date(cur_line, k) for k in _DATE_KEYS)
-    cleared = raw_o == ORIGIN_CLEARED or bool(cur_line.get("explicitly_cleared") or cur_line.get("cleared"))
-    _check(not (cleared and (raw_s or raw_e)), "explicitly_cleared")
+    cleared = _cleared(cur_line)
     manual = not cleared and (raw_o in _MANUAL_ORIGINS or bool(cur_line.get("manual_edited") or cur_line.get("manual_override") or cur_line.get("individually_edited")))
     stale = raw_o == ORIGIN_AUTO or (raw_o == ORIGIN_MANUAL_BATCH_START and not batch_current)
     eff_s, eff_e = (None, None) if stale else (raw_s, raw_e)
@@ -178,7 +194,7 @@ def _evaluate_entry(current, entry, dup_keys, ver_conflict):
     bad_prev_rx = isinstance(prev_rx, dict) and (prev_rx.get("voided_at") is not None or prev_rx.get("prescription_id") is None or not cont._pos_int(prev_rx.get("version"))
                                                  or (prev_rx.get("current_version") is not None and (not cont._pos_int(prev_rx.get("current_version"))
                                                                                or prev_rx.get("current_version") != prev_rx.get("version")))
-                                                 or (prev_rx.get("period_consistent") is not None and prev_rx.get("period_consistent") is not True))
+                                                 or _period_inconsistent(prev_rx))
     is_new = role in ("new", "added") or match in _NEW_MATCHES or (match == "unique" and not has_prev)
     match_rs = None if match == "unique" or match in _NEW_MATCHES else ("duplicate" if match in _DUP_MATCHES else f"match_{match}" if match in _HOLD_MATCHES else "match_unconfirmed")
     prev_key = (prev_rx.get("prescription_id"), prev_line.get("stored_position") or prev_line.get("position")) if has_prev else None
@@ -244,6 +260,7 @@ def plan_candidates(current, entries, *, reference_ended_on=None, disabled=False
             [_check(pl.get(k) is None or cont._pos_int(pl.get(k)), k) for k in ("stored_position", "position")]
             _opt_str(pl.get("role"), "role")
         _opt_str(e["current_line"].get("role"), "role")
+        _check_cleared_without_dates(e["current_line"])
         seen_pos.add(pos)
         validated.append(e)
     validated.sort(key=lambda e: e["current_line"]["position"])
@@ -316,7 +333,8 @@ def apply_batch_start(plan, selected_rp_nos, started_on, *, disabled=False):
             if rp_no not in elig or rp_no not in rows_by_rp:
                 rejected.append({"rp_no": rp_no, "reasons": list(excl.get(rp_no, ["not_eligible"]))})
             elif prot := sorted({rsn for r in rows_by_rp[rp_no] for rsn in _row_protection_reasons(r)}
-                                | {why for r in rows_by_rp[rp_no] if (why := _non_regular_row(r))}):
+                                | {why for r in rows_by_rp[rp_no] if (why := _non_regular_row(r))}
+                                | ({"eligible_rp_mismatch"} if not _matches_eligibility(rows_by_rp[rp_no], elig[rp_no]) else set())):
                 rejected.append({"rp_no": rp_no, "reasons": prot})
             elif (end_date := cont._add_days(start_date, elig[rp_no]["days"] - 1)) is None:
                 rejected.append({"rp_no": rp_no, "reasons": ["date_out_of_range"]})
