@@ -143,6 +143,16 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### 話者を訂正した後も、希望の引用を検索結果から除外
+
+- 訪問ごとに発言の訂正履歴をたどり、連絡記録からの引用や、メモの追記前にプロフィール・計画書に写した内容も照合します。
+- 根拠: mcs/homecare/pharmacy/pharmacy_search.py、tests/homecare/test_pharmacy_withdrawn_search.py
+
+#### Slackの外部共有を検知した時点で通知を保留
+
+- 診断記録を開く前に、外部共有を確認した通知先に保留の印を付けます。共有状態を再確認できない間は保留を続けます。
+- 根拠: adapters/slack/channel_kind_store.py、tests/adapters/slack/test_slack_channel_guard.py、docs/guides/USER_GUIDE.md、docs/guides/INSTALLATION.md
+
 #### 受信箱と日別集計の更新が収集の制限時間を超える問題を修正
 
 - 各処理の開始前と保存前に残り時間を確認します。照合中に制限時間を迎えた場合は、その処理の未確定の変更を取り消します。
