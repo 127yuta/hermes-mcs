@@ -730,9 +730,32 @@ hcNav.loadHcPatients = async function({searchMode, position = null} = {}) {
       return false;
     }
     let imported, mcsUnavailable = false, undated = [];
-    const reading = readPatientRows({unified, q, partialId, filters: unified ? patientFilters() : null,
+    const read = () => readPatientRows({unified, q, partialId, filters: unified ? patientFilters() : null,
       onImport: status => {imported = status;}, onMcsUnavailable: flag => {mcsUnavailable = flag;},
       onOutlookUnavailable: labels => {undated = labels;}});
+    // Only the full directory may advance to another publication. A sidebar shares
+    // its snapshot with the open chart, and an HTTP refusal is not a late success.
+    const {generation} = state, view = hc.view, reader = careScopeGuard();
+    const currentDirectory = () => request === hc.request && reader() && view === hc.view &&
+      hc.mode === "patients" && hc.patientView === "unified" && document.body.dataset.directory;
+    const canRefresh = () => currentDirectory() && generation === state.generation &&
+      !document.hidden && !hasEditors(document.body) &&
+      !document.querySelector?.(".action-review");
+    const reading = unified ? read().catch(async error => {
+      if (error?.code !== "cursor_scope_or_generation_changed" || error.status != null ||
+          !generation || !canRefresh()) throw error;
+      const pending = pendingSnapshotGeneration;
+      const latest = await generationProbe({readOnly: true}).catch(() => null);
+      if (!canRefresh() || !latest || latest.generation_id === generation ||
+          (pendingSnapshotGeneration !== pending && pendingSnapshotGeneration?.generation_id !== latest.generation_id)) throw error;
+      pendingSnapshot(latest);
+      invalidateNavBadges();
+      usePendingSnapshot();
+      refreshNavBadges();
+      const fresh = await read();  // Never append or reuse rows from the rejected response.
+      if (!currentDirectory() || state.generation !== latest.generation_id) throw error;
+      return fresh;
+    }) : read();
     if (unified) hc.peopleRead = reading;
     const rows = await reading;
     if (request !== hc.request) return;

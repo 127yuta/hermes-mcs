@@ -1,7 +1,7 @@
 "use strict";
 // Office system, the patient directory and board, the ledger timeline and the patient's tabs.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, sandbox, content, find, button, tick, settle, listeners} = require("../runtime");
+const {document, sandbox, content, find, button, tick, settle, listeners, realApi} = require("../runtime");
 const {direct} = require("../registry");
 
 // Record the arguments at entry and the outcome on the original promise. The page catches
@@ -838,6 +838,105 @@ async function checkPatientDirectory() {
   assert.doesNotMatch(content(list), /MCS ID/);
   run('hc.mode = "patients"; hc.patientView = "unified"');
   search.value = "";
+}
+
+// Exercise the real successful-response snapshot check, not an HTTP refusal with the same code.
+async function checkDirectoryPublication() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const hc = run("hc"), state = run("state"), list = byId("patients"), search = byId("patient-search");
+  const saved = {hc: {...hc}, state: {...state}, directory: document.body.dataset.directory,
+    pending: run("pendingSnapshotGeneration"), search: search.value, badges: run("hcNav").refreshNavBadges,
+    api: sandbox.api, fetch: sandbox.workspaceFetch};
+  const snapshot = generation_id => ({generation_id, generated_at: 1793491200});
+  const mismatch = "cursor_scope_or_generation_changed";
+  try {
+    Object.assign(hc, {enabled: true, mode: "patients", patientView: "unified", patient: null,
+      patientSection: null, scope: "all", actor: 2});
+    document.body.dataset.directory = "true";
+    search.value = "合成";
+    sandbox.api = realApi;
+    run("hcNav").refreshNavBadges = () => {};
+    const load = run("loadHcPatients");
+    const exercise = (answer, probe = () => snapshot("new")) => {
+      state.generation = "old";
+      run("pendingSnapshot")(null);
+      const calls = [];
+      sandbox.workspaceFetch = async url => {
+        const [kind, query] = url.slice(4).split("?");
+        calls.push([kind, query]);
+        const result = kind === "generation" ? await probe() : answer(calls.length);
+        return {ok: !result.error, status: result.error ? 409 : 200, json: async () => result};
+      };
+      return calls;
+    };
+    const people = (id, gen = "new") => ({snapshot: snapshot(gen),
+      items: [{patient_id: id, name: "合成" + id, project_id: null}]});
+    const calls = exercise(n => people(n));
+    assert.equal(await load(), true, "the directory can advance once to a newly published snapshot");
+    assert.deepEqual(calls.map(([kind]) => kind), ["people", "generation", "people"]);
+    assert.equal(calls[0][1], calls[2][1]);
+    assert.equal(new URLSearchParams(calls[2][1]).get("q"), "合成");
+    assert.equal(state.generation, "new");
+    assert.equal(search.value, "合成");
+    assert.equal(list.getAttribute("aria-busy"), null);
+    assert.deepEqual(Array.from(hc.people, row => row.patient_id), [3]);
+    assert.match(content(list), /合成3/);
+    assert.doesNotMatch(content(list), /読み込めません|合成1/);
+    const race = exercise(n => people(n, n === 1 ? "new" : "newer"));
+    assert.equal(await load(), false);
+    assert.equal(race.length, 3, "never spin if another publication wins the retry");
+    assert.equal(hc.people.length, 0);
+    assert.match(content(list), /表示内容が変わりました/);
+    const denied = exercise(() => ({error: mismatch}));
+    assert.equal(await load(), false);
+    assert.equal(denied.length, 1, "a server refusal must not trigger a generation change");
+    assert.equal(state.generation, "old");
+    const side = exercise(() => people(4));
+    delete document.body.dataset.directory;
+    await load();
+    assert.equal(side.length, 1, "a sidebar cannot advance an open chart");
+    assert.equal(state.generation, "old");
+    document.body.dataset.directory = "true";
+    const outage = exercise(() => people(4), () => {throw new Error("unavailable");});
+    assert.equal(await load(), false);
+    assert.equal(outage.length, 2);
+    assert.equal(state.generation, "old");
+    assert.match(content(list), /表示内容が変わりました/);
+    const unchanged = exercise(() => people(4, "old"));
+    await list.querySelector(".read-problem").querySelector("button").onclick();
+    assert.equal(unchanged.length, 1);
+    assert.match(content(list), /合成4/);
+    let send;
+    const stale = exercise(() => people(5), () => new Promise(resolve => {send = resolve;}));
+    const previous = load();
+    await settle();
+    assert.equal(stale.length, 2);
+    hc.actor++;
+    send(snapshot("new"));
+    await previous;
+    assert.equal(state.generation, "old", "the previous operator cannot adopt or re-read");
+    assert.equal(stale.length, 2);
+    assert.equal(hc.people.length, 0);
+    const second = exercise(n => n === 1 ? people(1) : new Promise(resolve => {send = resolve;}));
+    const changing = load();
+    await settle();
+    assert.equal(second.length, 3);
+    hc.actor++;
+    send(people(6));
+    await changing;
+    assert.equal(hc.people.length, 0);
+    assert.doesNotMatch(content(list), /合成6/);
+  } finally {
+    Object.assign(hc, saved.hc);
+    Object.assign(state, saved.state);
+    run("pendingSnapshot")(saved.pending);
+    run("hcNav").refreshNavBadges = saved.badges;
+    if (saved.directory == null) delete document.body.dataset.directory;
+    else document.body.dataset.directory = saved.directory;
+    search.value = saved.search;
+    sandbox.api = saved.api;
+    sandbox.workspaceFetch = saved.fetch;
+  }
 }
 
 async function checkDirectPatientDirectory() {
@@ -1828,6 +1927,7 @@ async function checkModulePatientTab() {
 module.exports = [
   direct(checkOfficeSystem),
   direct(checkPatientDirectory),
+  direct(checkDirectoryPublication),
   direct(checkDirectPatientDirectory),
   direct(checkPatientBoard),
   direct(checkLedgerTimeline),
