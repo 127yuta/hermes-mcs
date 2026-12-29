@@ -7,7 +7,8 @@
     "紙の変更は薬数と受付欄数を分け、手帳の未照合は処方側と調剤側に分けます。",
     "同じ薬に変更と比較できない項目があれば両方を示します。前回だけの薬を中止とみなしたり、今回の処方に加えたりしません。",
     "メモだけを訂正したときも、手帳と内容が違う薬や未照合の薬は「変更だけ」に残ります。元の行を特定できない薬は「比較不能」と表示します。",
-    "交付日を元に戻しても、変更前の比較結果は表示しません。選んだ手帳を別の処方箋で登録すると、元の画面から古い比較結果と入力欄への移動ボタンが消えます。"
+    "交付日を元に戻しても、変更前の比較結果は表示しません。撮影した手帳や保留中の手帳を別の処方箋で登録すると、元の画面から古い比較結果と入力欄への移動ボタンが消えます。",
+    "履歴から下書きを作ったときも、写し元に記録された手帳の調剤日を「差分・確認」と登録前の確認に表示します。今年以外の交付日や調剤日に年が二重に付く問題も直しました。"
   ],
-  "refs": ["mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_read_matches.js", "mcs/views/local_chat/pharmacy_registration.js"]
+  "refs": ["mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_read_matches.js", "mcs/views/local_chat/pharmacy_registration.js", "mcs/views/local_chat/pharmacy_scan.js"]
 }

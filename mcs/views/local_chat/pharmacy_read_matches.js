@@ -290,7 +290,7 @@ const RX_COMPARE_REASONS = {
 function rxComparisonSource(source, book = false) {
   const date = book ? source.dispensed_on : source.issued_on;
   const id = book ? source.read_source_id : source.prescription_id;
-  return [(book ? "調剤日 " : "交付日 ") + (isDayValue(date) ? date.slice(0, 4) + "年" + dayLabel(date) : "未確認"),
+  return [(book ? "調剤日 " : "交付日 ") + (isDayValue(date) ? dayLabel(date) : "未確認"),
     source.source_institution || source.institution, source.source_department || source.department,
     Number.isSafeInteger(id) && (book ? "資料ID " : "処方ID ") + id,
     Number.isSafeInteger(source.version) && `第${source.version}版`].filter(Boolean).join(" ");

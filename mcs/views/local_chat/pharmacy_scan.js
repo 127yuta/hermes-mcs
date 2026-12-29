@@ -459,7 +459,17 @@ function openScan(patientId, onDraft, current, onClose) {
 function rxReadQueue(area, drafts, close, active, patientId, reload) {
   const book = draft => draft.source_kind ? draft.source_kind === "techo" : Boolean(draft.dispensed_on);
   const paper = drafts.some(draft => !book(draft));
-  const pending = new Map(), references = new Map();
+  const pending = new Map(), references = new Map(), linkedVersions = new Map();
+  // A scan is single-use. A held source can return to pending in a newer version.
+  const dispensingReads = {
+    books: references,
+    linked: link => link.read_id ? !references.has(link.read_id) :
+      link.expected_version <= (linkedVersions.get(link.read_source_id) ?? 0),
+    markLinked(link) {
+      if (link.read_id) references.delete(link.read_id);
+      else linkedVersions.set(link.read_source_id, link.expected_version);
+    },
+  };
   for (const draft of drafts) {
     const {record, read_id: id} = draft;
     const origin = book(draft) ? "お薬手帳" : "処方箋";
@@ -682,8 +692,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
         await reload?.(rx);
       };
       const origin = {kind: "read", label: book(draft) ? "お薬手帳" : "処方箋のコード"};
-      const form = entry.form = rxForm(patientId, draft.record, saved, {origin, read: draft,
-        dispensingReads: references, onLinkedRead: id => references.delete(id),
+      const form = entry.form = rxForm(patientId, draft.record, saved, {origin, read: draft, dispensingReads,
         canEnterRead: () => current === entry && live(entry) && !document.hidden && (entry.uncertain || available(entry)),
         onReadState: state => update(entry, state)});
       if (entry.row) trackEditor(entry.row, false);

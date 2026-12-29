@@ -279,6 +279,33 @@ async function checkPriorEditionAndScope() {
   } finally {h.restore();}
 }
 
+async function checkHistoryCopyDates() {
+  const h = rxWorkspaceHarness();
+  const source = rxPreviousRecord({issued_on: "2024-12-15", dispensed_on: "2024-12-17", entry_method: "read"});
+  const box = h.run("rxDraftFrom")(source, async () => {});
+  document.body.append(box);
+  try {
+    await button(box, "下書きを作る").onclick();
+    await settle();
+    const form = box.querySelector("form"), issued = form.querySelector('[name="issued_on"]');
+    assert.equal(issued.value, "");
+    h.type(form, "2026-12-25", issued);
+    h.flush(); await settle();
+    button(form, "差分・確認").click();
+    const text = content(form.querySelector(".rx-outlook"));
+    assert.match(text, /写し元の処方.*交付日 2024\/12\/15.*処方ID 7 第3版.*手帳の調剤日 2024\/12\/17/s);
+    h.review(() => false);
+    await form.onsubmit({preventDefault() {}});
+    const [review] = h.reviews;
+    assert.match(review.fields.find(([label]) => label === "写し元の処方")[1], /2024\/12\/15.*手帳の調剤日 2024\/12\/17/);
+    assert.match(review.controls.map(content).join(""), /交付日 2024\/12\/15.*手帳の調剤日 2024\/12\/17/s);
+    const {values} = h.posts.at(-1)[1];
+    assert.equal(values.issued_on, "2026-12-25");
+    assert.equal(values.dispensed_on, undefined, "the book's date belongs to the source only");
+    assert.equal(h.created().length, 0);
+  } finally {box.remove(); h.restore();}
+}
+
 function checkComparisonWithoutInventedLinks() {
   const h = rxWorkspaceHarness();
   try {
@@ -312,4 +339,5 @@ module.exports = [whenPharmacy(collected("1423 checkRxMarks", checkRxMarks)),
   whenPharmacy(collected("1730 checkSavedDispensingCorrection", checkSavedDispensingCorrection)),
   whenPharmacy(collected("1730 checkDebouncedReturnToSameDate", checkDebouncedReturnToSameDate)),
   whenPharmacy(collected("1730 checkComparedSourcesAndReturn", checkComparedSourcesAndReturn)),
+  whenPharmacy(collected("1730 checkHistoryCopyDates", checkHistoryCopyDates)),
   whenPharmacy(collected("1730 checkPriorEditionAndScope", checkPriorEditionAndScope))];

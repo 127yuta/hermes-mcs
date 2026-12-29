@@ -120,7 +120,8 @@ function rxDispensingLinkReview(patientId, checked, linkSpec, current, onChange)
 }
 const RX_EARLY_DISPENSING = "調剤日が交付日より前です。原本で日付を確かめ、調剤資料を選び直してください。";
 // Keep the paper as the only prescription draft. A book can be chosen once, never by list order.
-function rxDispensingChoice(patientId, draft, books, issued, changed) {
+function rxDispensingChoice(patientId, draft, reads, issued, changed) {
+  const books = reads?.books;
   const book = draft?.source_kind === "techo", canLink = rxCanConfirmDispensing();
   const container = el("div", null, "rx-field rx-field-wide", {"data-no-draft": "true"});
   const actor = hc.actor, scope = careScopeGuard();
@@ -175,11 +176,12 @@ function rxDispensingChoice(patientId, draft, books, issued, changed) {
         if (!Array.isArray(data.items) || !data.revision || offset && data.revision !== revision ||
             data.items.some(row => row.patient_id !== patientId)) throw new Error();
         for (const row of data.items) {
-          if (row.state !== "pending") continue;
+          const link = {read_source_id: row.read_source_id, expected_version: row.version};
+          if (row.state !== "pending" || reads?.linked(link)) continue;
           const key = "held-" + row.read_source_id;
           const label = `調剤日 ${row.dispensed_on}　${row.source_institution}　資料ID ${row.read_source_id}・第${row.version}版`;
           select.insertBefore(el("option", label, "", {value: key}), load);
-          choices.set(key, {label, date: row.dispensed_on, link: {read_source_id: row.read_source_id, expected_version: row.version}});
+          choices.set(key, {label, date: row.dispensed_on, link});
         }
         offset += data.items.length;
         revision = data.revision;
@@ -196,13 +198,17 @@ function rxDispensingChoice(patientId, draft, books, issued, changed) {
   }
   function describe() {
     const choice = choices.get(select.value);
+    if (choice && reads?.linked(choice.link)) {
+      advice.textContent = "選んだ手帳は登録済みです。対象を選び直してください。";
+      return;
+    }
     advice.textContent = choice ? choice.label + (choice.date < issued.value ? "　" + RX_EARLY_DISPENSING : "") : "調剤資料は保存しません。";
   }
   container.append(advice, confirmations);
   const selected = () => {
     const link = book ? canLink && {read_id: draft.read_id} : choices.get(select.value)?.link;
     if (!link) return !book && select.value ? undefined : null;
-    if (!book && link.read_id && !books.has(link.read_id)) return undefined;
+    if (!book && reads?.linked(link)) return undefined;
     const result = {...link};
     for (const [name, input] of checks) {
       if (!input.checked) return undefined;
@@ -221,12 +227,12 @@ function rxDispensingChoice(patientId, draft, books, issued, changed) {
   };
   const refresh = () => {
     for (const [key, {link}] of choices) {
-      if (!link.read_id || books.has(link.read_id)) continue;
+      if (!reads?.linked(link)) continue;
       const option = [...select.children].find(option => option.value === key);
       if (option.disabled) continue;
       option.disabled = true;
       if (select.value === key) {
-        advice.textContent = "選んだ手帳は登録済みです。対象を選び直してください。";
+        describe();
         changed();
       }
     }

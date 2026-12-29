@@ -889,11 +889,14 @@ async function checkScanTechoOneScreenSelectionAndHistory() {
   } finally {h.restore();}
 }
 
-async function checkBookUsedByOtherPaper() {
+async function checkBookUsedByOtherPaper(held = false) {
   const book = scanDraft("C", "techo");
-  await withReads([scanDraft("A"), scanDraft("B"), book], async ({h, open}) => {
-    const source = {read_source_id: null, version: null, read_source_kind: "techo", state: "preview",
+  await withReads([scanDraft("A"), scanDraft("B"), held ? scanDraft("C") : book], async ({h, open}) => {
+    const source = {read_source_id: held ? 81 : null, version: held ? 4 : null, read_source_kind: "techo",
+      state: held ? "pending" : "preview", source_institution: "合成医院",
       dispensed_on: book.dispensed_on, lines: [{position: 1, drug_name: "合成C錠"}]};
+    if (held) h.answers["hc/pharmacy/dispensing-sources"] = {revision: "4", more: false,
+      items: [81, 82].map(read_source_id => ({...source, patient_id: 1, read_source_id}))};
     const pair = {source_position: 1, prescription_position: 1};
     h.writes["pharmacy/prescription.preview"] = body => {
       const chosen = body.dispensing_link.pairs;
@@ -906,7 +909,11 @@ async function checkBookUsedByOtherPaper() {
     };
     const choose = async key => {
       const form = await open(key), select = form.querySelector(".rx-dispensing-choice");
-      select.value = "scan-0";
+      if (held) {
+        select.value = "load";
+        await select.onchange();
+      }
+      select.value = held ? "held-81" : "scan-0";
       await select.onchange();
       return form;
     };
@@ -915,6 +922,7 @@ async function checkBookUsedByOtherPaper() {
     button(first, "差分・確認").click();
     const outlook = first.querySelector(".rx-outlook"), jump = outlook.querySelector(".rx-compare-jump");
     assert.match(content(jump.parentNode), /手帳の調剤1行目/);
+    if (held) assert.match(content(outlook), /資料ID 81 第4版/);
     first.querySelector(".rx-read-switch").onclick();
     const other = await choose("B");
     h.review(async options => {
@@ -930,13 +938,14 @@ async function checkBookUsedByOtherPaper() {
     });
     h.writes["pharmacy/prescription.create"] = body => {
       const result = registered(body);
-      result.data.dispensing_source = {read_source_id: 81, patient_id: 1, version: 2,
+      result.data.dispensing_source = {read_source_id: 81, patient_id: 1, version: held ? 5 : 2,
         state: "linked", prescription_id: 61, prescription_version: 1};
       return result;
     };
     await submitRead(other);
     assert.equal(h.created().length, 1);
-    assert.equal(h.created()[0][1].dispensing_link.read_id, book.read_id);
+    assert.deepEqual(h.created()[0][1].dispensing_link, held ?
+      {read_source_id: 81, expected_version: 4, pairs: [pair]} : {read_id: book.read_id, pairs: [pair]});
     const before = [h.reads.length, h.posts.length];
     assert.equal(await open("A"), first);
     assert.match(content(first), /選んだ手帳は登録済み/);
@@ -950,12 +959,25 @@ async function checkBookUsedByOtherPaper() {
     assert.equal(h.reviews.length, 1);
     assert.equal(first.grid.rows()[0].inputs.drug_name.value, "合成A錠");
     const select = first.querySelector(".rx-dispensing-choice");
+    assert.equal([...select.children].find(option => option.value === select.value).disabled, true);
+    if (held) assert.ok(![...select.children].find(option => option.value === "held-82").disabled);
     select.value = "";
     delete h.writes["pharmacy/prescription.preview"];
     await select.onchange(); h.flush(); await settle();
     assert.equal(h.posts.length, before[1] + 1);
     assert.equal(h.posts.at(-1)[1].dispensing_link, undefined);
     assert.equal(h.created().length, 1);
+    if (held) {
+      // A later correction can return this source to pending, without reviving the old choice.
+      first.querySelector(".rx-read-switch").onclick();
+      h.answers["hc/pharmacy/dispensing-sources"] = {revision: "6", more: false,
+        items: [{...source, patient_id: 1, version: 6}]};
+      const fresh = (await open("C")).querySelector(".rx-dispensing-choice");
+      fresh.value = "load";
+      await fresh.onchange();
+      assert.match(content(fresh), /資料ID 81・第6版/);
+      assert.ok(![...fresh.children].find(option => option.value === "held-81").disabled);
+    }
   }, true);
 }
 
@@ -1060,6 +1082,7 @@ async function joinedReadReview() {
 
 module.exports = [whenPharmacy(collected("1628 joinedReadReview", joinedReadReview)),
   whenPharmacy(collected("1730 checkBookUsedByOtherPaper", checkBookUsedByOtherPaper)),
+  whenPharmacy(collected("1730 checkHeldBookUsedByOtherPaper", () => checkBookUsedByOtherPaper(true))),
   whenPharmacy(collected("1429 checkScan", checkScan)),
   whenPharmacy(collected("1603 checkScanStart", checkScanStart)),
   whenPharmacy(collected("1603 checkScanReset", checkScanReset)),

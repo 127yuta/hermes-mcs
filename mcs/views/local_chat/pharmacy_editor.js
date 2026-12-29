@@ -1200,7 +1200,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const comparisonParts = (data, reviewing = false) => {
     const source = grid.viewSource();
     const copy = !current && copiedFrom && source ? {...source, issued_on: copiedFrom.issued_on,
-      dispensed_on: copiedFrom.dispensed_on, label: selectedSource ? "前回Doの写し元" : "写し元の処方"} : null;
+      label: selectedSource ? "前回Doの写し元" : "写し元の処方"} : null;
     const turn = previewTurn, allowed = grid.changeScope(), level = hc.meta?.write_level;
     const {prescription_id: id, version} = source || {};
     const rows = grid.rows().filter(row => row.inputs.drug_name.value.trim());
@@ -1528,8 +1528,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       clearResume();
       // The grid reads the source while restoring dated instructions. Bind the whole edition first.
       copySource = previous;
-      copiedFrom = {id: previous.prescription_id, version: previous.version, issued_on: previous.issued_on,
-        dispensed_on: previous.dispensed_on || null, patient};
+      copiedFrom = {id: previous.prescription_id, version: previous.version, issued_on: previous.issued_on, patient};
       selectedSource = latest;
       grid.load(rxStoredLines(previous).map(line => ({...line, started_on: null, ended_on: null})), previous.prep_groups, previous.mixes, previous.rp_numbers);
       const references = previous.note ? ["前回のメモ　" + previous.note] : [];
@@ -1973,9 +1972,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
         for (const row of priorNotes.querySelectorAll("p")) details.push(["前回の参考情報", row.textContent]);
       }
       if (copiedFrom && !current) {
+        const dispensed = grid.viewSource()?.dispensed_on;
         const sourceInfo = [
           copiedFrom.issued_on && dayLabel(copiedFrom.issued_on),
-          copiedFrom.dispensed_on && `手帳の調剤日 ${dayLabel(copiedFrom.dispensed_on)}`,
+          dispensed && `手帳の調剤日 ${dayLabel(dispensed)}`,
           `処方ID ${copiedFrom.id}`,
         ].filter(Boolean).join("　");
         details.push([selectedSource ? "前回Doの写し元" : "写し元の処方",
@@ -2261,7 +2261,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         (!body.confirm_periods || rxPeriodConfirmed(record, approved.actor))));
       current = result.record;
       copySource = null;
-      if (body.dispensing_link?.read_id) options.onLinkedRead?.(body.dispensing_link.read_id);
+      if (body.dispensing_link) options.dispensingReads?.markLinked(body.dispensing_link);
       linkage?.container.remove();
       pending = null;
       blocked = false;
