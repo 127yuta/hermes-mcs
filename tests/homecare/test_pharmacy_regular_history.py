@@ -21,6 +21,7 @@ import pharmacy_change_impact as impact
 import pharmacy_medication_review as review
 from pharmacy_paper_lifecycle import history_for_prescription
 import pharmacy_prescriptions as prescriptions
+import pharmacy_regular_history as regular_history
 import pharmacy_sources as sources
 from rx_separate_testkit import separate_decision
 import rx_testkit
