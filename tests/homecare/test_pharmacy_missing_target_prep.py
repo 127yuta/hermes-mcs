@@ -180,6 +180,21 @@ class MissingTargetPrep(TestCase):
         self.remove(broken["prescription_id"], 2)
         self.check_changes(1, [])
 
+    def test_mix_number_without_definition_or_seal_counts_once_for_both_neighbours(self):
+        self.issue(1, _oral())
+        course = _oral()
+        for row in course["lines"]:
+            row["mix_no"] = 1
+        course["mixes"] = [{"mix_no": 1, "rp_no": 1}]
+        broken = self.issue(2, course)
+        current = self.issue(3, _oral())
+        self.check_changes(0, [current["prescription_id"], broken["prescription_id"]])
+        self.db.execute("DELETE FROM pharmacy_prescription_mixes WHERE prescription_id=?", (broken["prescription_id"],))
+        self.check_changes(1, [])
+        for day in (broken["issued_on"], current["issued_on"]):
+            self.assertEqual(prep.changes(self.db, self.pid, start=day, end=day),
+                             {"items": [], "unreadable": 1, "more": False})
+
     def test_version_only_confirmation_keeps_the_seal_but_explicit_removal_replaces_it(self):
         self.issue(1, _oral(), "合成確認")
         confirmed = self.issue(2, _oral(pack=1, crush=True), "合成確認")["prescription_id"]

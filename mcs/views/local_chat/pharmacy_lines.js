@@ -394,18 +394,23 @@ const RX_INPUT = {
   days: {min: "1", max: "999"}, times: {min: "1", max: "999"}, per_day: {min: "1", max: "99"},
   interval_days: {min: "1", max: "31"}, administration: {maxLength: 100},
 };
-// A saved RP target addresses a run of stored numbers starting at one.
-// A display grouping inferred from the usages cannot stand in for those numbers.
+// A saved line or group must keep the same ordinal when loaded into the RP table.
+// Legacy records without RP numbers can use individual rows, never inferred RP targets.
 function rxCheckedTargets(rx) {
-  if (!rx?.prescription_id || rx.rows || rx.unreadable_targets ||
-      !rx.instructions?.some(item => item.targets?.some(t => t?.scope === "rp"))) return rx;
+  if (!rx?.prescription_id || rx.rows || rx.unreadable_targets) return rx;
+  const lines = rx.lines || [], shown = rx.rp_numbers;
+  const targets = (rx.instructions || []).flatMap(item => item.targets || []).filter(t => t?.scope === "rp");
+  const stored = lines.some(line => line.rp_no != null);
+  if (!stored && !targets.length && !shown?.length) return rx;
   let count = 0;
-  const valid = (!rx.rp_numbers?.length || rx.rp_numbers.length === rx.lines?.length) && rx.lines?.every(({rp_no}, i) => {
-    if (rp_no === count + 1) count++;
-    return count > 0 && rp_no === count && (!rx.rp_numbers?.length || rx.rp_numbers[i] === count);
+  const valid = (!shown?.length || shown.length === lines.length) && lines.every(({rp_no}, i) => {
+    const number = stored || targets.length ? rp_no : shown[i];
+    // A removed line may leave a gap. Only RP targets require every number to remain.
+    if (!Number.isInteger(number) || number < 1 || number < count || (targets.length && number > count + 1)) return false;
+    count = number;
+    return !shown?.length || shown[i] === count;
   });
-  if (valid && rx.instructions.every(item => item.targets?.every(t =>
-    t.scope !== "rp" || Number.isInteger(t.number) && t.number > 0 && t.number <= count))) return rx;
+  if (valid && targets.every(t => Number.isInteger(t.number) && t.number > 0 && t.number <= count)) return rx;
   return {...rx, unreadable_targets: ["instructions"], instructions: [], prep_groups: [], mixes: []};
 }
 

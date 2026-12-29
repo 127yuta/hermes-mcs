@@ -141,6 +141,8 @@ async function checkRxDefaults() {
       {group_no: 1, kind: "one_pack", label: "", timings: ["morning"], positions: [1]},
       {group_no: 2, kind: "one_pack", label: "別の組", timings: ["morning"], positions: [2]}]});
     Object.assign(cross.lines[0], {timings: ["morning", "evening"], per_day: 2});
+    cross.lines.forEach((line, i) => {line.rp_no = cross.rp_numbers[i];});
+    cross.mixes[0].rp_no = 3;
     select(cross);
     const renamed = await open({items: [{...answer.items[0], values: {...raw, packs: [{label: "朝", timings: []}],
       drugs: [{...values.drugs[0], drug_code: "690000002"}]}}]});
@@ -212,6 +214,8 @@ async function checkRxDefaults() {
     grouped.lines[0].one_pack = null;
     grouped.lines[1].timings = ["evening"];
     grouped.rp_numbers = [1, 2, 3, 3];
+    grouped.lines.forEach((line, i) => {line.rp_no = grouped.rp_numbers[i];});
+    grouped.mixes[0].rp_no = 3;
     select(grouped);
     const isolated = await open({items: [{...answer.items[0], values: {...raw, drugs: [values.drugs[0]]}}]});
     day(isolated);

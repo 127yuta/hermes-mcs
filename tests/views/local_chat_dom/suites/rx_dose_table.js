@@ -15,6 +15,8 @@ async function checkDoseTable() {
     };
     const master = {...RX_TEST_AM, timings: ["morning"]};
     const record = rxPreviousRecord({rp_numbers: [1, 2, 3, 3], direction_masters: {[master.code]: master}});
+    record.lines.forEach((line, index) => {line.rp_no = record.rp_numbers[index];});
+    record.mixes[0].rp_no = 3;
     record.lines[0].timings = [];
     record.lines[1].timings = ["waking"];
     record.prep_groups.push({...record.prep_groups[0], group_no: 2, label: "合成包乙", positions: [1]});
@@ -439,9 +441,53 @@ async function checkLegacyRpNumbers() {
       assert.equal(form.querySelector(".rx-grid"), null);
       assert.equal(JSON.stringify(rx), before);
     }
+    const repeated = [1, 2, 1];
+    for (const scope of ["line", "group"]) {
+      const group = {group_no: 1, kind: "separate", label: "合成別包", note: "", timings: ["morning"], positions: [2]};
+      const rx = rxPreviousRecord({lines: pairedLines(3).map((line, i) => ({...line, rp_no: repeated[i]})),
+        rp_numbers: repeated, prep_groups: scope === "group" ? [group] : [], mixes: [],
+        instructions: [packingRule([{scope, number: scope === "group" ? 1 : 2}])]});
+      assert.equal(project(rx).index.state, "unreadable", scope);
+      assert.equal(h.run("rxCanReusePrescription")(rx), false);
+      assert.equal(h.run("rxForm")(1, rx, () => {}).querySelector(".rx-grid"), null);
+    }
+    const legacy = rxPreviousRecord({lines: pairedLines(2).map(line => ({...line, rp_no: null})),
+      rp_numbers: [1, 1], prep_groups: [], mixes: [], instructions: [packingRule([{scope: "line", number: 2}])]});
+    assert.deepEqual([...project(legacy).instructions[0].positions], [2]);
+    const sparse = {...legacy, lines: legacy.lines.map((line, i) => ({...line, rp_no: i + 2})), rp_numbers: [2, 3]};
+    assert.deepEqual([...project(sparse).instructions[0].positions], [2]);
+    assert.equal(h.run("rxCanReusePrescription")(sparse), true);
     const valid = rxPreviousRecord({lines: pairedLines(4), instructions: [instruction], prep_groups: [], mixes: []});
     assert.deepEqual([...project(valid).instructions[0].positions], [3, 4]);
     assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+async function checkConfirmedProjection() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    for (const mode of ["dose", "prep"]) {
+      const rx = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
+      const confirmed = {...rx, version: rx.version + 1, period_confirmed_at: 1797000000, period_confirmed_by: 1};
+      h.writes["pharmacy/prescription.confirm-periods"] = () => ({ok: true, data: {record: confirmed}});
+      let saved;
+      const form = h.run("rxForm")(1, rx, async value => {saved = value; throw new Error("history unavailable");});
+      document.body.append(form);
+      await settle();
+      form.querySelector('[data-rx-view="' + mode + '"]').click();
+      const body = form.querySelector(".rx-view-body"), stale = body.querySelector(".rx-view-drug");
+      await button(form, "服用期間を確定する（薬剤師）").onclick();
+      await settle();
+      assert.equal(saved?.version, confirmed.version, content(form).slice(-190));
+      stale.click();
+      assert.equal(body.hidden, false);
+      const fresh = [...body.querySelectorAll(".rx-view-drug")].find(b => b.rxSource === form.grid.rows()[0]);
+      assert.notEqual(fresh, stale);
+      fresh.click();
+      assert.equal(body.hidden, true);
+      assert.ok(document.activeElement === form.grid.rows()[0].inputs.drug_name);
+      form.remove();
+    }
   } finally {h.restore();}
 }
 
@@ -823,6 +869,7 @@ module.exports = [
   whenPharmacy(collected("処方日を直した後の移動と履歴の指示の取得状態を確認する", checkRevisionAndHistory)),
   whenPharmacy(collected("保存剤番号の欠損を並び順や表示用の番号で補わない", checkLegacyRpNumbers)),
   whenPharmacy(collected("保存後に履歴が更新できなくても新しい表から正しい薬へ戻る", checkSavedProjection)),
+  whenPharmacy(collected("服用期間を確定し履歴を更新できなくても表から入力に戻る", checkConfirmedProjection)),
   whenPharmacy(collected("剤分離・再結合と包の分割、混合解除を同じ版の元行から区別する", checkIndexAfterSplit)),
   whenPharmacy(collected("処方履歴の登録行から時点を照合して写す・作る", checkLegacyHistory)),
   whenPharmacy(collected("処方の詳細を待つ間の切替・照合・再読込", checkLegacyHistoryDelay)),

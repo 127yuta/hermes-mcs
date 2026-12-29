@@ -854,12 +854,14 @@ function rxGrid(record, options = {}) {
     grid.clearPrepEditor?.();
     for (const rp of rps()) removeRp(rp);
     const numbers = rpNumbers?.length === lines.length ? rpNumbers : rxRpNumbers(lines);
-    const byRp = new Map();
+    // Positions in groups and instructions refer to the supplied row order.
+    // Never move a later line ahead of an intervening drug by grouping a repeated number.
+    const runs = [];
     numbers.forEach((number, index) => {
-      if (!byRp.has(number)) byRp.set(number, []);
-      byRp.get(number).push(index);
+      if (!index || numbers[index - 1] !== number) runs.push([]);
+      runs[runs.length - 1].push(index);
     });
-    const bodies = [...byRp.values()].map(indices => {
+    const bodies = runs.map(indices => {
       const body = rpBody(indices.map(i => lines[i]));
       // Moves, undo and draft recovery reuse the row node. An inserted row has no source.
       rowsOf(body).forEach((row, i) => {row.loadedPosition = indices[i] + 1;});

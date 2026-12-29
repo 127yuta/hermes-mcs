@@ -1837,6 +1837,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     current = confirmed;
     showState();
     bindPrescription();
+    views.refresh();
     return onSaved(current, {remaining});
   }, form, lock, openLatest);
   if (current) {

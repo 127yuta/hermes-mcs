@@ -17,6 +17,7 @@ from homecare_testkit import REGISTRY, staff
 import homecare_visits
 import pharmacy_api
 import pharmacy_change_documents as change_documents
+import pharmacy_copy as copying
 import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_comparison as comparison
 import pharmacy_dispensing_sources as documents
@@ -24,6 +25,7 @@ import pharmacy_instruction_diff as diff
 from pharmacy_instructions import MAX_INSTRUCTIONS
 import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
+import pharmacy_previsit as previsit
 import pharmacy_read_session as session
 import pharmacy_records_reports as reports
 import pharmacy_visit_report as visit_report
@@ -63,6 +65,13 @@ def _mixture():
         row.update(rp_no=1, mix_no=1)
     course["mixes"] = [{"mix_no": 1, "rp_no": 1, "ratio_text": "1:2"}]
     return course
+
+
+def _missing_members():
+    return ((2, _morning_group(), "DELETE FROM pharmacy_prescription_prep_members WHERE prescription_id=?",
+             "prep_groups.1.positions"),
+            (5, _mixture(), "DELETE FROM pharmacy_prescription_lines WHERE prescription_id=? AND position=2",
+             "mixes.1"))
 
 
 def _timed_packing():
@@ -488,11 +497,7 @@ class TestStoredInstructionCorrespondence(TestCase):
 
     def test_empty_morning_group_and_single_surviving_mix_member_never_authorize_a_change_or_copy(self):
         case = self.case
-        for day, course, delete, field in (
-                (2, _morning_group(), "DELETE FROM pharmacy_prescription_prep_members WHERE prescription_id=?",
-                 "prep_groups.1.positions"),
-                (5, _mixture(), "DELETE FROM pharmacy_prescription_lines WHERE prescription_id=? AND position=2",
-                 "mixes.1")):
+        for day, course, delete, field in _missing_members():
             with self.subTest(field=field):
                 source = f"合成医院{day}"
                 first, current, last = (f"2026-12-0{n}" for n in (day - 1, day, day + 1))
@@ -525,6 +530,90 @@ class TestStoredInstructionCorrespondence(TestCase):
                         item, = summary[section]["items"]
                         assert item["reason"] == reason and item["status"] == "uncomparable"
                         assert not item["targets"] and "原本" in item["summary"]
+
+    def test_missing_prior_preparation_keeps_current_correction_and_never_uses_an_older_course(self):
+        case = self.case
+        for day, course, delete, field in _missing_members():
+            source = f"合成医院{day}"
+            first, second, last = (f"2026-12-0{n}" for n in (day - 1, day, day + 1))
+            case.save(self.request(first, _course("AB"), institution=source))
+            prior = case.save(self.request(second, course, institution=source))
+            current = case.save(self.request(last, _course("AB", _packing(1)), institution=source))
+            key = current["prescription_id"]
+            body = {"id": key, "expected_version": current["version"], "values": {"note": "合成の訂正"}}
+            original = case.write("preview", body)
+            with transaction(case.db):
+                case.db.execute(delete, (prior["prescription_id"],))
+            with self.subTest(field=field, route="previsit"), _line_reads(case.db, 2):
+                section = previsit.sheet(case.db, case.pid, diff_only=True)["prescription_diff"]
+                assert section == {"state": "unreadable_targets", "items": [], "evidence": [copying.reference(current)],
+                                   "unchosen": copying.reference(prior)}
+            with self.subTest(field=field, route="report"), _line_reads(case.db, 2):
+                reading = Mock()
+                changes, listed, shown = visit_report._prescription_lines(case.db, reading, key, ("prescription_changes",))
+                reading.pin.assert_called_once_with(visit_report.PRESCRIPTION, prior["prescription_id"],
+                                                    items=("prescription_changes",))
+                assert shown and listed == copying.document_lines(current)
+                assert len(changes) == 2 and "原本" in changes[1] and "比べられません" in changes[1]
+                assert second in changes[1] and visit_report.NO_CHANGE not in changes
+            with self.subTest(field=field, route="correction"):
+                preview = case.write("preview", body)
+                review = copying.review(case.db, key, "diff")
+                for result in (preview, review):
+                    assert result["comparison_state"] == "unreadable_targets" and result["previous"] is None
+                    assert result["unchosen"] == copying.reference(prior)
+                assert not preview["differences"] and not any(preview["marks"].values())
+                assert "instruction_comparison" not in preview and original["digest"] != preview["digest"]
+                with self.assertRaises(InvalidFields) as stale:
+                    case.save(body, expected_digest=original["digest"])
+                assert stale.exception.fields == ["expected_digest"]
+                saved = case.save(body, expected_digest=preview["digest"])
+                assert saved["note"] == body["values"]["note"] and saved["version"] == current["version"] + 1
+                assert saved["instructions"] == current["instructions"] and saved["lines"] == current["lines"]
+                assert case.history(prior["prescription_id"])["unreadable_targets"] == [field]
+
+    def test_report_and_copy_review_bind_the_actual_unreadable_predecessor(self):
+        case = self.case
+        older = case.save(self.request("2026-12-01", _morning_group()))
+        prior = case.save(self.request("2026-12-02", _morning_group()))
+        current = case.save(self.request("2026-12-03", _course("AB")))
+        with transaction(case.db):
+            case.db.execute("DELETE FROM pharmacy_prescription_prep_members WHERE prescription_id IN (?,?)",
+                            (older["prescription_id"], prior["prescription_id"]))
+        key = current["prescription_id"]
+        review = copying.review(case.db, key, "diff")
+        assert review["unchosen"] == copying.reference(prior)
+        doc = homecare_documents.get(case.db, REGISTRY, self.confirmed_visit_report(current["issued_on"]))
+        evidence = doc["evidence"]["prescription_changes"]
+        assert [visit_report.PRESCRIPTION.code, prior["prescription_id"]] in evidence
+        assert [visit_report.PRESCRIPTION.code, older["prescription_id"]] not in evidence
+        assert [visit_report.PRESCRIPTION.code, prior["prescription_id"]] not in doc["evidence"]["prescription_list"]
+        assert "原本" in doc["values"]["prescription_changes"][-1]
+        prescriptions.void(case.db, prior["prescription_id"], "entry_error", "",
+                           expected_version=prior["version"], actor=case.actor)
+        latest = copying.review(case.db, key, "diff")
+        assert latest["comparison_state"] == review["comparison_state"] == "unreadable_targets"
+        assert latest["unchosen"] == copying.reference(older)
+        with self.assertRaises(Conflict):
+            copying.copy_text(case.db, key, "diff", expected_digest=review["digest"], actor=case.actor)
+
+    def test_missing_current_preparation_never_lists_partial_contents_or_allows_a_correction(self):
+        case = self.case
+        case.save(self.request("2026-12-01", _course("AB")))
+        current = case.save(self.request("2026-12-02", _mixture()))
+        key = current["prescription_id"]
+        with transaction(case.db):
+            case.db.execute("DELETE FROM pharmacy_prescription_lines WHERE prescription_id=? AND position=2", (key,))
+        with self.assertRaises(InvalidFields):
+            case.write("preview", {"id": key, "expected_version": 1, "values": {"note": "合成の訂正"}})
+        section = previsit.sheet(case.db, case.pid, diff_only=True)["prescription_diff"]
+        assert section == {"state": "unreadable_targets", "items": [], "evidence": [copying.reference(current)],
+                           "unchosen": None}
+        doc = homecare_documents.get(case.db, REGISTRY, self.confirmed_visit_report(current["issued_on"]))
+        for field in ("prescription_changes", "prescription_list"):
+            notice, = doc["values"][field]
+            assert "原本" in notice and "載せていません" in notice and "合成薬" not in notice
+            assert [visit_report.PRESCRIPTION.code, key] in doc["evidence"][field]
 
     def test_every_group_and_mix_target_must_exist_on_both_sides(self):
         case = self.case
@@ -881,6 +970,27 @@ class TestStoredInstructionCorrespondence(TestCase):
         for error in (preview, update, copy):
             assert error.exception.fields == ["instructions.1.targets"]
         assert case.history(key)["version"] == 1
+
+    def test_repeated_nonadjacent_rp_cannot_reassign_line_or_group_by_display_order(self):
+        case = self.case
+        for n, scope in enumerate(("line", "group"), 1):
+            course = _course("ABA", _packing(2 if scope == "line" else 1, scope=scope))
+            if scope == "group":
+                course["prep_groups"] = [{"group_no": 1, "kind": "one_pack", "positions": [2]}]
+            saved = case.save(self.request(f"2026-12-0{n}", course))
+            key = saved["prescription_id"]
+            with transaction(case.db):
+                case.db.execute("UPDATE pharmacy_prescription_lines SET rp_no=1 WHERE prescription_id=? AND position=3",
+                                (key,))
+            record = case.history(key)
+            assert record["rp_numbers"] == [1, 2, 1]
+            assert record["instruction_state"] == "unreadable" and "instructions" not in record
+            assert not record["prep_groups"] and record["unreadable_targets"]
+            page = pharmacy_api.read(case.db, "prescriptions", {"patient": case.pid, "previous": "1"})
+            assert page["previous"] == [] and page["previous_omitted"] == "latest"
+            with self.assertRaises(InvalidFields):
+                self.correct(saved, course)
+            assert case.history(key)["version"] == 1
 
     def test_each_rp_target_needs_a_complete_ordered_numbering_even_after_a_valid_line_target(self):
         case = self.case

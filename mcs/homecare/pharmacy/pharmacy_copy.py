@@ -1031,7 +1031,7 @@ def partner_id(db, rx, skip=()):
     return None if found is None else found["prescription_id"]
 
 
-def _comparison_problem(course):
+def comparison_problem(course):
     """Describe why an already selected edition cannot supply a comparison."""
     if course is None:
         return None
@@ -1042,25 +1042,37 @@ def _comparison_problem(course):
     return None
 
 
-def select_comparison(db, rx, skip=(), *, new_entry=False):
+def select_comparison(db, rx, skip=()):
     """The comparison partner of one prescription by the rule every route （詳細・訪問前・写し） shares.
 
     The partner is the newest effective non-temporary prescription of the same source — merges followed —
     issued strictly before this one. Cross-source history is never used silently: when there is no partner
     the state says why, and ``unchosen`` references the nearest declined prescription of another source
-    so the screen can show both grounds instead of comparing. ``skip`` leaves prescriptions out of the
-    candidates (empty for every route but the visit report)."""
+    so the screen can show both grounds instead of comparing. An unreadable same-source partner also stays
+    in ``unchosen``, never as a partial comparison or a reason to try an older one. Only the visit report
+    supplies ``skip`` for prescriptions explicitly left out."""
     if rx["prescription_kind"] == "temporary":
         return {"previous": None, "state": "temporary", "unchosen": None}
+    # Drafts pass only a header after their own validation. Stored courses may carry a failed review.
+    if "lines" in rx and (problem := comparison_problem(rx)):
+        return {"previous": None, "state": problem, "unchosen": None}
     key = sources.key_of(db, rx) if rx["source_id"] else None
     found = _previous(db, rx, key, skip) if key is not None else None
-    previous = prescriptions.prescription(db, found["prescription_id"], for_review=new_entry) if found else None
-    if new_entry and (problem := _comparison_problem(previous)):
+    previous = prescriptions.prescription(db, found["prescription_id"], for_review=True) if found else None
+    if problem := comparison_problem(previous):
         # Only the optional comparison can be omitted. The copy source is checked separately.
-        # Bind the selected edition, never an older course, to the registration review.
         return {"previous": None, "state": problem, "unchosen": reference(found)}
     other = _previous(db, rx, None, skip) if previous is None else None
     return _selection_result(key, previous, other)
+
+
+def partner_reference(selection):
+    """Bind the selected same-source edition even when only a warning can be shown."""
+    if selection["previous"] is not None:
+        return reference(selection["previous"])
+    if selection["state"] in ("unreadable_targets", "unreadable_direction"):
+        return selection["unchosen"]
+    return None
 
 
 def _selection_result(key, previous, other):
@@ -1098,8 +1110,8 @@ def compared_courses(db, patient_id, limit):
             selection = (select_comparison(db, rx) if rx["prescription_kind"] == "temporary"
                          else _selection_result(key, previous, other))
             # Keep the selected edition even when it is outside the page and cannot be compared.
-            current_problem = _comparison_problem(rx)
-            reason = current_problem or _comparison_problem(previous)
+            current_problem = comparison_problem(rx)
+            reason = current_problem or comparison_problem(previous)
             if reason:
                 selection["state"] = reason
             yield rx, selection, current_problem is None, None if reason else course_details(previous, rx)
@@ -1127,6 +1139,17 @@ def _history_differences(previous, current, comparison, limit=8):
     return [texts[i] for i in sorted(selected)], count
 
 
+def _unreadable_caution(state, previous, *, current_readable):
+    which = f"前回（{previous['issued_on']}）" if current_readable else "今回"
+    if state == "unreadable_targets":
+        caution = f"{which}の処方で指示の対象の薬を特定できません。"
+    else:
+        caution = f"{which}の処方に読めない行があります。"
+    if previous:
+        caution += "今回と比べられません。" if current_readable else f"前回（{previous['issued_on']}）と比べられません。"
+    return caution + "原本を確認してください。"
+
+
 def timeline_events(db, patient_id, *, limit=14):
     """A patient's prescription history as date-precision events for a chronological care-board view.
 
@@ -1141,14 +1164,7 @@ def timeline_events(db, patient_id, *, limit=14):
         previous = selection["previous"]
         if comparison is None:
             differences, difference_count = [], 0
-            which = f"前回（{previous['issued_on']}）" if current_readable else "今回"
-            if selection["state"] == "unreadable_targets":
-                caution = f"{which}の処方で指示の対象の薬を特定できません。"
-            else:
-                caution = f"{which}の処方に読めない行があります。"
-            if previous:
-                caution += "今回と比べられません。" if current_readable else f"前回（{previous['issued_on']}）と比べられません。"
-            caution += "原本を確認してください。"
+            caution = _unreadable_caution(selection["state"], previous, current_readable=current_readable)
         else:
             differences, difference_count = _history_differences(previous, rx, comparison)
             caution = _comparison_caution(previous, rx)
@@ -1192,7 +1208,7 @@ def comparison_basis(db, patient_id):
 def newest_comparable(db, patient_id):
     """The patient's newest effective non-temporary prescription: comparisons of the course start here."""
     row = comparison_basis(db, patient_id)
-    return prescriptions.prescription(db, row["prescription_id"]) if row else None
+    return prescriptions.prescription(db, row["prescription_id"], for_review=True) if row else None
 
 
 def reference(rx):
@@ -1217,6 +1233,9 @@ def diff_lines(rx, selection, *, include_instructions=False):
         head.append(_voided_head(rx))
     head.append(f"処方日 {rx['issued_on']} の前回との違い")
     state = selection["state"]
+    if state in ("unreadable_targets", "unreadable_direction"):
+        prior = partner_reference(selection)
+        return head + [_unreadable_caution(state, prior, current_readable=prior is not None)]
     if state == "temporary":
         return head + ["臨時の処方は定期の処方と内容が違うのが通常のため、前回の処方とは比べていません。"]
     if state == "unlinked":
@@ -1246,7 +1265,7 @@ def _selection(db, prescription_id, fmt, position):
     patient = dict(db.execute("SELECT patient_id,name,version FROM patients WHERE patient_id=?",
                               (rx["patient_id"],)).fetchone())
     selection = select_comparison(db, rx) if fmt == "diff" else {"previous": None, "state": None, "unchosen": None}
-    previous = selection["previous"]
+    previous = partner_reference(selection)
     # Bind the review to the versions of all records it used. No names, drug text or notes in the digest.
     key = [prescription_id, rx["version"], fmt, position, patient["patient_id"], patient["version"],
            [previous["prescription_id"], previous["version"]] if previous else None]

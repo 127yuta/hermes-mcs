@@ -15,7 +15,7 @@ from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import loads_dict, positive
 import pharmacy_directions as directions
 import pharmacy_episodes as episodes
-from pharmacy_instruction_fields import FieldValueError, clean_targets
+from pharmacy_instruction_fields import FieldValueError, check_stored_rps, clean_targets
 import pharmacy_instruction_store as instruction_store
 import pharmacy_instructions as instructions
 import pharmacy_paper_lifecycle as paper_lifecycle
@@ -295,7 +295,12 @@ def index_course_members(lines, groups, orders=(), *, mixes=()):
                 _check_targets(item, refs, groups, mixes)
             except FieldValueError:
                 raise InvalidFields([f"instructions.{index}.targets"]) from None
-        return ordered
+    # Loading the RP editor must preserve the ordinal even for line and group targets.
+    try:
+        check_stored_rps(refs)
+    except FieldValueError:
+        raise InvalidFields(["lines.rp_no"]) from None
+    return ordered if orders else None
 
 
 def bind_course_members(record, lines, groups, *, for_review):
@@ -498,7 +503,7 @@ def _draft_comparison(db, prescription_id, row, lines, prep):
     if source_id is None and sources.fold_of(row["institution"], row["department"]):
         source_id = -1
     subject = {**row, "prescription_id": prescription_id or 2 ** 62, "source_id": source_id}
-    selection = pharmacy_copy.select_comparison(db, subject, new_entry=prescription_id is None)
+    selection = pharmacy_copy.select_comparison(db, subject)
     previous = selection["previous"]
     selection.update(pharmacy_copy.course_details(
         previous, {"patient_id": row["patient_id"], "lines": lines, "mixes": prep["mixes"],
