@@ -151,6 +151,21 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### 受信箱と日別集計の更新が収集の制限時間を超える問題を修正
+
+- 各処理の開始前と保存前に残り時間を確認します。照合中に制限時間を迎えた場合は、その処理の未確定の変更を取り消します。
+- 根拠: mcs/ingest/run_derive.py、tests/ingest/test_derive_followup_deadline.py、tests/ingest/test_health_stalls.py
+
+#### 報告書への自動転記や訂正前の引用も検索結果から除く
+
+- 原文のどの部分を引用したかを照合します。薬局機能が入っていない場合は、訪問種別の変更前までさかのぼって、メモとプロフィール回答を検索できるかを判断します。
+- 根拠: mcs/homecare/core/homecare_search.py、mcs/homecare/pharmacy/pharmacy_search.py、tests/homecare/test_pharmacy_withdrawn_search.py
+
+#### Slackの共有状態を保存できないときも送信を保留
+
+- 保存をやり直す間も送り先ごとに保留し、設定の確認に反映します。受領記録の保存に失敗したカードは、同じ試行ですべての結果が同じ未送信の記録だった場合だけ再開します。
+- 根拠: adapters/slack/channel_kind_store.py、adapters/slack/delivery.py、mcs/ops/setup/setup_check_warnings.py、tests/adapters/slack/test_slack_channel_guard.py
+
 #### 新着が続くと古い投稿の抽出が始まらない問題を修正
 
 - 抽出結果を保存したときや保存を待つ結果ができたときから、古い投稿を優先する回までの回数を数えます。意味解析を優先する時間は延ばしません。
