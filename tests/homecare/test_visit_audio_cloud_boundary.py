@@ -142,6 +142,28 @@ def test_a_quote_added_to_a_field_is_removed_without_the_staff_words_around_it(t
         db.close()
 
 
+def test_unmarked_copies_are_filtered_for_every_deny_destination(tmp_path):
+    db = kit.connect(tmp_path / "homecare.db")
+    try:
+        actor, patient, visit, cid = _setup_visit(db)
+        quote = "合成の日程が変わり朝は不在です。"
+        _seed_audio_segment(db, actor, patient, visit, cid, "別の発言です。" + quote + "はい。")
+        clean = "薬の説明書を確認しました。"
+        fields = {"guidance": clean, "points": clean + quote, "consultation": "はい。",
+                  "support": "話者1：合成の連絡", "storage": "seg:0:c:0 参照"}
+        record = _confirm_record(db, actor, patient, visit, fields)
+        before = db.total_changes
+        for destination in DENY_DESTINATIONS:
+            result = ts.filter_for_cloud_or_share(db, record, fields, destination=destination)
+            assert result["fields"] == {"guidance": clean, "points": "", "consultation": "", "support": "", "storage": ""}
+            assert result["excluded_count"] == 4
+            assert result["has_transcript_provenance"]
+            assert not ts.filter_for_cloud_or_share(db, record, {"points": quote}, destination=destination)["allowed"]
+        assert db.total_changes == before
+    finally:
+        db.close()
+
+
 def test_destination_policy_table_and_unknown_destination_fail_closed(tmp_path):
     for dest in DENY_DESTINATIONS:
         assert ts.DESTINATION_POLICY[dest]["allowed"] is False

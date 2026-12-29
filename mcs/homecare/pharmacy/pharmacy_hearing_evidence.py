@@ -64,7 +64,12 @@ def _filtered(source, facts, uses):
 
 def report_fields(db, key, source):
     """Exclude internal adoptions and direct statements from every automatic copy and shortening input."""
-    return _filtered(source, origins.classified(db, [key]), record_uses(db, key))
+    import pharmacy_transcript_sources as transcript_sources
+
+    result = _filtered(source, origins.classified(db, [key]), record_uses(db, key))
+    for field in transcript_sources.unshareable_report_fields(db, key, result, patient=result.get("patient_id")):
+        result[field] = ""
+    return result
 
 
 def _safe_excerpt(value, safe):
@@ -153,6 +158,10 @@ def disclosure_impacts(db, key, patient, relation, values, *, cache=None, source
 
 def shareable(db, key, patient, relation, values, *, generating=False, source_version=None):
     """Check a frozen report against restrictions added after its record was copied."""
+    import pharmacy_transcript_sources as transcript_sources
+
+    if transcript_sources.unshareable_report_fields(db, key, values, patient=patient):
+        return False
     impacts = disclosure_impacts(db, key, patient, relation, values, source_version=source_version)
     return not any(generating or item["restricted"] for item in impacts)
 
