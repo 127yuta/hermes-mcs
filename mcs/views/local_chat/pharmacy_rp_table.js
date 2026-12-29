@@ -252,19 +252,32 @@ function rxGrid(record, options = {}) {
   };
   const requiredByRp = new Map(), requiredInputs = new Set();
   let comparisonData = null, originRecord = null;
-  const comparisonByRp = new Map(), comparisonByKey = new Map();
+  const comparisonByRp = new Map(), comparisonByKey = new Map(), confirmedPriorChangedKeys = new Set(), rowDaysChips = new Map();
   const UNCOMPARABLE_STATES = new Set(["unreadable_direction", "unreadable_targets", "ambiguous", "unavailable", "pending_read", "reading"]);
   const METHOD_IX_KINDS = new Set(["packing", "processing", "mixing", "topical_mix", "powder_liquid_mix", "injection_mix"]);
+  const NON_REGIMEN_LINE_FIELDS = new Set(["pack_exclusion", "drug_code"]);
   const prevPeriodConfirmed = data => Boolean(data?.previous_period_confirmed ??
     data?.previous?.period_confirmed ?? (data?.previous?.period_confirmed_by != null || data?.previous?.period_confirmed_at != null));
+  const syncRowDaysChips = row => {
+    const cell = row?.parts?.prep;
+    if (!cell) return;
+    const notes = rowDaysChips.get(row) || [];
+    const existing = [...cell.querySelectorAll(".rx-days-diff")];
+    const cls = tone => `rx-days-diff chip chip-${tone}`;
+    const same = existing.length === notes.length &&
+      existing.every((node, i) => node.textContent === notes[i].text && node.className === cls(notes[i].tone));
+    if (same) return;
+    for (const node of existing) node.remove();
+    for (const {text, tone} of notes) cell.append(el("span", text, cls(tone)));
+  };
   const clearComparison = () => {
-    comparisonData = null; comparisonByRp.clear(); comparisonByKey.clear();
+    comparisonData = null; comparisonByRp.clear(); comparisonByKey.clear(); confirmedPriorChangedKeys.clear(); rowDaysChips.clear();
     for (const node of grid.diffNodes || []) node.remove();
     grid.diffNodes = [];
   };
   const rpSummaryInit = () => ({changedDrugs: 0, uncomparableDrugs: 0, sameDrugs: 0, instructionDiffs: 0, instructionUncomparable: false});
   const rebuildComparison = () => {
-    comparisonByRp.clear(); comparisonByKey.clear();
+    comparisonByRp.clear(); comparisonByKey.clear(); confirmedPriorChangedKeys.clear();
     const data = comparisonData;
     if (!data) return;
     const named = allRows().filter(row => row.inputs.drug_name.value.trim());
@@ -296,6 +309,10 @@ function rxGrid(record, options = {}) {
       info.fields = (mark.fields || []).map(f => f.key);
       if (mark.state === "uncertain") info.uncomparable = true;
       else if (mark.state === "changed" || mark.state === "added") info.anyChanged = true;
+      if (hasPrev && mark.state === "changed" && info.fields.some(k => !NON_REGIMEN_LINE_FIELDS.has(k))) {
+        const row = named[mark.position - 1];
+        if (row) confirmedPriorChangedKeys.add(row.dataset.key);
+      }
       if (info.fields.includes("pack_exclusion")) info.methodChanged = true;
       if (Number.isInteger(mark.previous_position)) addPair(mark.previous_position, mark.position);
     }
@@ -346,7 +363,11 @@ function rxGrid(record, options = {}) {
         const info = touch(pos);
         info.ixDiff = true;
         if (uncomp) info.uncomparable = true;
-        if (changed) {info.anyChanged = true; if (isMethod) info.methodChanged = true;}
+        if (changed) {
+          info.anyChanged = true;
+          if (isMethod) info.methodChanged = true;
+          if (hasPrev && entry.kind === "schedule" && entry.current_positions?.length) confirmedPriorChangedKeys.add(row.dataset.key);
+        }
         const rp = grid.rpOf(row);
         if (rp) touchedRps.add(rp);
       }
@@ -401,7 +422,10 @@ function rxGrid(record, options = {}) {
     return originRecord?.prescription_kind || "";
   };
   const rpDaysText = (drugs, daysVal, daysUnit) => {
-    if (!daysVal) return "";
+    const clearNotes = () => {
+      for (const row of drugs) {rowDaysChips.delete(row); syncRowDaysChips(row);}
+    };
+    if (!daysVal) {clearNotes(); return "";}
     const threeLayer = comparisonData?.three_layer || originRecord?.three_layer || null;
     const paperOrigin = threeLayer?.layers?.paper_origin?.present ? threeLayer.layers.paper_origin : (originRecord?.paper_origin || null);
     const namedRows = allRows().filter(r => r.inputs.drug_name.value.trim());
@@ -409,35 +433,80 @@ function rxGrid(record, options = {}) {
     const paperLines = Array.isArray(paperOrigin?.lines) ? paperOrigin.lines : null;
     const rowIds = threeLayer?.layers?.registered?.trace?.row_ids || paperOrigin?.trace?.row_ids;
     const hasTrace = Array.isArray(rowIds) && rowIds.length === namedRows.length;
-    if (paperLines && (hasTrace || paperLines.length === namedRows.length)) {
-      for (const row of drugs) {
-        const pos = rowPos.get(row);
-        const originPos = pos ? (hasTrace ? rowIds[pos - 1] : pos) : null;
-        const paperLine = Number.isInteger(originPos) && originPos >= 1 ? paperLines[originPos - 1] : null;
-        if (!paperLine || paperLine.days == null || String(paperLine.days) === String(daysVal)) continue;
-        if (paperLine.drug_code && row.dataset.code && paperLine.drug_code !== row.dataset.code) continue;
-        const sameCode = Boolean(paperLine.drug_code && row.dataset.code && paperLine.drug_code === row.dataset.code);
-        const sameName = Boolean(paperLine.drug_name?.trim()) && paperLine.drug_name.trim() === row.inputs.drug_name.value.trim();
-        if (sameCode || sameName) return `処方${paperLine.days}${daysUnit}／今回交付${daysVal}${daysUnit}`;
+    const dispLines = threeLayer?.layers?.dispensed?.present && Array.isArray(threeLayer.layers.dispensed.lines) ? threeLayer.layers.dispensed.lines : null;
+    const cmpRows = Array.isArray(threeLayer?.comparisons?.registered_vs_dispensed?.rows) ? threeLayer.comparisons.registered_vs_dispensed.rows : null;
+    const sourceCount = new Map();
+    if (cmpRows) {
+      for (const r of cmpRows) {
+        if (Number.isInteger(r.source_position) && r.status !== "dispensed_only" && r.status !== "not_in_dispensed") {
+          sourceCount.set(r.source_position, (sourceCount.get(r.source_position) || 0) + 1);
+        }
       }
     }
-    const dispLines = threeLayer?.layers?.dispensed?.present && Array.isArray(threeLayer.layers.dispensed.lines) ? threeLayer.layers.dispensed.lines : null;
-    const cmpRows = threeLayer?.comparisons?.registered_vs_dispensed?.rows;
-    if (dispLines && Array.isArray(cmpRows)) {
-      for (const row of drugs) {
-        const pos = rowPos.get(row);
-        if (!pos) continue;
+    const paperDiffs = [], dispDiffs = [];
+    for (const row of drugs) {
+      const pos = rowPos.get(row);
+      if (!pos) continue;
+      if (paperLines && (hasTrace || paperLines.length === namedRows.length)) {
+        const originPos = hasTrace ? rowIds[pos - 1] : pos;
+        const paperLine = Number.isInteger(originPos) && originPos >= 1 ? paperLines[originPos - 1] : null;
+        if (paperLine && paperLine.days != null && String(paperLine.days) !== "" && String(paperLine.days) !== String(daysVal)) {
+          const codeConflict = Boolean(paperLine.drug_code && row.dataset.code && paperLine.drug_code !== row.dataset.code);
+          const sameCode = Boolean(paperLine.drug_code && row.dataset.code && paperLine.drug_code === row.dataset.code);
+          const sameName = Boolean(paperLine.drug_name?.trim()) && paperLine.drug_name.trim() === row.inputs.drug_name.value.trim();
+          if (!codeConflict && (sameCode || sameName)) paperDiffs.push({row, days: String(paperLine.days)});
+        }
+      }
+      if (dispLines && cmpRows) {
         const matches = cmpRows.filter(r =>
+          r.status !== "unknown" && r.status !== "dispensed_only" && r.status !== "not_in_dispensed" &&
           !r.changed_fields?.includes("drug") &&
           ((r.prescription_position === pos && Number.isInteger(r.source_position)) || (r.index === pos && r.dispensed)));
-        if (matches.length !== 1) continue;
-        const match = matches[0];
-        const dispDays = Number.isInteger(match?.source_position) ? dispLines[match.source_position - 1]?.days : match?.dispensed?.days;
-        if (dispDays != null && String(dispDays) !== String(daysVal)) return `処方${daysVal}${daysUnit}／今回交付${dispDays}${daysUnit}`;
+        if (matches.length === 1) {
+          const match = matches[0];
+          const srcPos = match.source_position;
+          if (!Number.isInteger(srcPos) || sourceCount.get(srcPos) === 1) {
+            const dispLine = Number.isInteger(srcPos) ? dispLines[srcPos - 1] : match.dispensed;
+            const codeConflict = Boolean(dispLine?.drug_code && row.dataset.code && dispLine.drug_code !== row.dataset.code);
+            const dispDays = dispLine?.days;
+            if (!codeConflict && dispDays != null && String(dispDays) !== "" && String(dispDays) !== String(daysVal)) {
+              dispDiffs.push({row, days: String(dispDays)});
+            }
+          }
+        }
       }
     }
-    return daysVal + daysUnit;
+    if (!paperDiffs.length && !dispDiffs.length) {clearNotes(); return daysVal + daysUnit;}
+    const notesByRow = new Map();
+    const addNote = (row, text, tone) => {
+      const list = notesByRow.get(row) || [];
+      list.push({text, tone});
+      notesByRow.set(row, list);
+    };
+    const paperVals = [...new Set(paperDiffs.map(d => d.days))];
+    const dispVals = [...new Set(dispDiffs.map(d => d.days))];
+    const paperUniform = paperDiffs.length > 0 && paperDiffs.length === drugs.length && paperVals.length === 1;
+    const dispUniform = dispDiffs.length > 0 && dispDiffs.length === drugs.length && dispVals.length === 1;
+    let text = `処方${daysVal}${daysUnit}`;
+    if (paperUniform) text += `（原本${paperVals[0]}${daysUnit}）`;
+    else if (paperDiffs.length) {
+      text += `・原本差${paperDiffs.length}薬`;
+      for (const {row, days: d} of paperDiffs) addNote(row, `原本${d}${daysUnit}`, "info");
+    }
+    if (dispUniform) text += `／今回交付${dispVals[0]}${daysUnit}`;
+    else if (dispDiffs.length) {
+      text += `・交付差${dispDiffs.length}薬`;
+      for (const {row, days: d} of dispDiffs) addNote(row, `今回交付${d}${daysUnit}`, "info");
+    }
+    for (const row of drugs) {
+      const list = notesByRow.get(row);
+      if (list?.length) rowDaysChips.set(row, list);
+      else rowDaysChips.delete(row);
+      syncRowDaysChips(row);
+    }
+    return text;
   };
+  grid.hasPriorRegimenChange = row => Boolean(row && confirmedPriorChangedKeys.has(row.dataset.key));
   grid.setComparison = data => {comparisonData = data || null; rebuildComparison(); for (const rp of rps()) rp.refreshHead();};
   grid.dispensingSummary = () => {
     rebuildComparison();
@@ -581,6 +650,7 @@ function rxGrid(record, options = {}) {
       marks.push(chip(rxMixLabel(line.mix_no, numbers) + (changed ? " 要確認" : ""), changed ? "warn" : "muted"));
     }
     cell.replaceChildren(...marks);
+    syncRowDaysChips(row);
   }
   function drawLegend({changes, numbers}) {
     RX_PREP.legend?.(legend, grid, changes, numbers);

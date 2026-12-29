@@ -1303,11 +1303,17 @@ async function checkRpHeadAndComparison1719() {
     grid.loadInstructions([
       {kind: "schedule", status: "confirmed", timings: ["evening"], origin: {kind: "manual"},
         targets: [{scope: "line", number: 2}], value: {pattern: "daily", start_basis: "first_dose"}},
+      {kind: "schedule", status: "confirmed", timings: ["evening"], origin: {kind: "manual"},
+        targets: [{scope: "line", number: 3}], value: {pattern: "daily", start_basis: "first_dose"}},
     ]);
     grid.refreshHeads(h.run("rxProblems")(form));
     assert.equal(grid.dispensingSummary().drugs[0].methodComparison, "none");
     assert.equal(grid.rps()[3].head.querySelector(".chip-warn")?.textContent ?? null, null);
-    // Paper origin 28 days vs entered 21 days on Rp 1 (with trace.row_ids), schedule first_dose evening on Rp 2,
+    // Without a previous prescription, first_dose + evening stays a normal schedule label, not "夕から変更".
+    assert.match(content(grid.rps()[1].head), /服用スケジュール/);
+    assert.doesNotMatch(content(grid.rps()[1].head), /夕から変更/);
+    // Paper origin 28 days vs entered 21 days on Rp 1 (no dispensed layer -> 処方21日分（原本28日分）),
+    // Rp 2 dose change + first_dose evening -> 夕から変更, Rp 3 unchanged + first_dose evening -> 服用スケジュール,
     // unchanged Rp 1 one-pack removal via line_pairs, and Rp 2 dose change + dispensed_only coexistence without tainting Rp 3/4.
     h.run("rxDrawMarks")(grid, {
       previous: {prescription_id: 300, version: 1, issued_on: "2026-12-25", institution: "合成クリニック", department: "内科"},
@@ -1330,14 +1336,40 @@ async function checkRpHeadAndComparison1719() {
         items: [{kind: "packing", status: "uncomparable", reason: "dispensed_only", current_positions: [2], uncomparable_axes: ["presence"]}],
       },
     });
-    assert.match(content(grid.rps()[0].head), /処方28日分／今回交付21日分/);
+    assert.match(content(grid.rps()[0].head), /処方21日分（原本28日分）/);
+    assert.doesNotMatch(content(grid.rps()[0].head), /今回交付/);
     assert.match(content(grid.rps()[0].head), /前回差1薬/);
     assert.doesNotMatch(content(grid.rps()[0].head), /前回比較不能/);
     assert.match(content(grid.rps()[1].head), /夕から変更/);
     assert.match(content(grid.rps()[1].head), /前回比較不能1薬.*前回差1薬.*指示差1件/s);
+    assert.match(content(grid.rps()[2].head), /服用スケジュール/);
+    assert.doesNotMatch(content(grid.rps()[2].head), /夕から変更/);
     assert.doesNotMatch(content(grid.rps()[3].head), /前回比較不能|前回差/);
     assert.equal(grid.rps()[3].head.querySelector(".chip-warn")?.textContent ?? null, null);
     assert.equal(grid.dispensingSummary().drugs[3].methodComparison, "same");
+    // Three-layer coexistence (paper 28d, entered 21d, actual dispensed 14d) shows real dispensed days without mislabeling entered days.
+    h.run("rxDrawMarks")(grid, {
+      previous: {prescription_id: 300, version: 1}, previous_period_confirmed: true, comparison_state: "ok",
+      line_pairs: [[1, 1], [2, 2], [3, 3], [4, 4]],
+      three_layer: {
+        layers: {
+          paper_origin: {present: true, lines: [
+            {drug_name: "合成A", days: 28}, {drug_name: "合成B", days: 28}, {drug_name: "合成C", days: 5}, {drug_name: "合成D", days: 28},
+          ]},
+          dispensed: {present: true, lines: [
+            {drug_name: "合成A", days: 14}, {drug_name: "合成B", days: 28}, {drug_name: "合成C", days: 5}, {drug_name: "合成D", days: 28},
+          ]},
+        },
+        comparisons: {registered_vs_dispensed: {rows: [
+          {prescription_position: 1, source_position: 1, status: "different", changed_fields: ["days"]},
+          {prescription_position: 2, source_position: 2, status: "same", changed_fields: []},
+        ]}},
+      },
+      marks: {lines: [], groups: [], mixes: [], missing: []},
+    });
+    assert.match(content(grid.rps()[0].head), /処方21日分（原本28日分）／今回交付14日分/);
+    assert.doesNotMatch(content(grid.rps()[0].head), /今回交付21日分/);
+    assert.doesNotMatch(content(grid.rows()[0].parts.prep), /今回交付14日分/);
     // Many-to-1 / 1-to-many / conflicting marks vs line_pairs / out-of-range pairs / unpaired methodChanged + unresolved prior stay uncomparable.
     h.run("rxDrawMarks")(grid, {
       previous: {prescription_id: 300, version: 1, issued_on: "2026-12-25", institution: "合成クリニック", department: "内科"},
@@ -1391,15 +1423,81 @@ async function checkRpHeadAndComparison1719() {
     wCopy.form.remove();
     const wEdit = workspace(h, paperRec);
     await settle();
-    assert.match(content(wEdit.grid.rps()[0].head), /処方28日分／今回交付21日分/);
+    assert.match(content(wEdit.grid.rps()[0].head), /処方21日分（原本28日分）/);
+    assert.doesNotMatch(content(wEdit.grid.rps()[0].head), /今回交付/);
     wEdit.grid.saved(paperRec);
-    assert.match(content(wEdit.grid.rps()[0].head), /処方28日分／今回交付21日分/);
+    assert.match(content(wEdit.grid.rps()[0].head), /処方21日分（原本28日分）/);
+    assert.doesNotMatch(content(wEdit.grid.rps()[0].head), /今回交付/);
     wEdit.grid.loadInstructions([
       {kind: "schedule", status: "unconfirmed", timings: [], origin: {kind: "paper"}, targets: [{scope: "prescription"}], value: {}},
     ]);
     wEdit.grid.reset();
     assert.equal(wEdit.grid.instructions.length, 0);
     wEdit.form.remove();
+    // Order independence across reversed drugs, single-drug dispensed diff vs uniform dispensed diff, and mid-entry blank row.
+    for (const reversed of [false, true]) {
+      const pair = reversed ? [
+        rxElectronicLine("合成B", {rp_no: 1, days: 28, usage: "朝食後", timings: ["morning"]}),
+        rxElectronicLine("合成A", {rp_no: 1, days: 28, usage: "朝食後", timings: ["morning"]}),
+      ] : [
+        rxElectronicLine("合成A", {rp_no: 1, days: 28, usage: "朝食後", timings: ["morning"]}),
+        rxElectronicLine("合成B", {rp_no: 1, days: 28, usage: "朝食後", timings: ["morning"]}),
+      ];
+      const aPos = reversed ? 2 : 1, bPos = reversed ? 1 : 2;
+      const wOrder = workspace(h, rxPreviousRecord({lines: pair, rp_numbers: [1, 1], prep_groups: [], mixes: [], instructions: []}));
+      await settle();
+      h.run("rxDrawMarks")(wOrder.grid, {
+        previous: {prescription_id: 301, version: 1}, previous_period_confirmed: true, comparison_state: "ok",
+        three_layer: {
+          layers: {dispensed: {present: true, lines: reversed
+            ? [{drug_name: "合成B", days: 28}, {drug_name: "合成A", days: 21}]
+            : [{drug_name: "合成A", days: 21}, {drug_name: "合成B", days: 28}]}},
+          comparisons: {registered_vs_dispensed: {rows: [
+            {prescription_position: aPos, source_position: aPos, status: "different", changed_fields: ["days"]},
+            {prescription_position: bPos, source_position: bPos, status: "same", changed_fields: []},
+          ]}},
+        },
+        marks: {lines: [], groups: [], mixes: [], missing: []},
+      });
+      assert.match(content(wOrder.grid.rps()[0].head), /処方28日分・交付差1薬/);
+      assert.doesNotMatch(content(wOrder.grid.rps()[0].head), /今回交付21日分/);
+      assert.match(content(wOrder.grid.rows()[aPos - 1].parts.prep), /今回交付21日分/);
+      assert.doesNotMatch(content(wOrder.grid.rows()[bPos - 1].parts.prep), /今回交付/);
+      // Uniform dispensed diff across both drugs shows once in heading without repeating on rows.
+      h.run("rxDrawMarks")(wOrder.grid, {
+        previous: {prescription_id: 301, version: 1}, previous_period_confirmed: true, comparison_state: "ok",
+        three_layer: {
+          layers: {dispensed: {present: true, lines: [{drug_name: "合成A", days: 14}, {drug_name: "合成B", days: 14}]}},
+          comparisons: {registered_vs_dispensed: {rows: [
+            {prescription_position: 1, source_position: 1, status: "different", changed_fields: ["days"]},
+            {prescription_position: 2, source_position: 2, status: "different", changed_fields: ["days"]},
+          ]}},
+        },
+        marks: {lines: [], groups: [], mixes: [], missing: []},
+      });
+      assert.match(content(wOrder.grid.rps()[0].head), /処方28日分／今回交付14日分/);
+      assert.doesNotMatch(content(wOrder.grid.rows()[0].parts.prep), /今回交付/);
+      assert.doesNotMatch(content(wOrder.grid.rows()[1].parts.prep), /今回交付/);
+      wOrder.form.remove();
+      // One named drug + one blank row mid-entry with paper_origin only (no dispensed) keeps diff on the named row in either order.
+      const halfLines = reversed ? [
+        {drug_name: "", amount: "", unit: "", days: 21, usage: "朝食後", timings: ["morning"], direction: rxElectronicLine("合成A", {days: 21}).direction},
+        rxElectronicLine("合成A", {rp_no: 1, days: 21, usage: "朝食後", timings: ["morning"]}),
+      ] : [
+        rxElectronicLine("合成A", {rp_no: 1, days: 21, usage: "朝食後", timings: ["morning"]}),
+        {drug_name: "", amount: "", unit: "", days: 21, usage: "朝食後", timings: ["morning"], direction: rxElectronicLine("合成A", {days: 21}).direction},
+      ];
+      const wHalf = workspace(h, rxPreviousRecord({
+        lines: halfLines, rp_numbers: [1, 1], prep_groups: [], mixes: [], instructions: [],
+        paper_origin: {lines: [{drug_name: "合成A", days: 28}]},
+      }));
+      await settle();
+      assert.match(content(wHalf.grid.rps()[0].head), /処方21日分・原本差1薬/);
+      assert.doesNotMatch(content(wHalf.grid.rps()[0].head), /今回交付/);
+      assert.match(content(wHalf.grid.rows()[aPos - 1].parts.prep), /原本28日分/);
+      assert.doesNotMatch(content(wHalf.grid.rows()[bPos - 1].parts.prep), /原本/);
+      wHalf.form.remove();
+    }
     // Removed drug in marks.missing or ambiguous prior group does not taint unambiguously paired Rp 4.
     h.run("rxDrawMarks")(grid, {
       previous: {prescription_id: 300, version: 1, issued_on: "2026-12-25", institution: "合成クリニック", department: "内科"},
