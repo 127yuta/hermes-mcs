@@ -841,8 +841,11 @@ function rxGrid(record, options = {}) {
   grid.full = () => allRows().length >= RX_MAX_LINES;
   RX_PREP.init?.(grid, options.unmark);
 
+  // Legacy text belongs to the original row, even across a split, move or undo.
+  const legacyUsage = new WeakMap();
   function drugRow(line = {}) {
     const row = rxLineRow(line);
+    if (!line.direction && !line.unreadable_direction && line.usage?.trim()) legacyUsage.set(row, line.usage.trim());
     const showName = () => {
       row.moreLabel.textContent = "薬剤" + row.number + "　" + (row.inputs.drug_name.value.trim() || "未入力");
     };
@@ -992,16 +995,20 @@ function rxGrid(record, options = {}) {
       const text = usage.clientWidth && usage.scrollWidth > usage.clientWidth ? usage.value : "";
       if (continued.textContent !== text) continued.textContent = text;
     };
-    let usageEdited = false;
+    const retireLegacy = drugs => {
+      for (const drug of drugs) legacyUsage.delete(drug);
+    };
     // A readable legacy instruction is evidence for the heading, never an input for saving.
     rp.displayUsage = drugs => {
       const live = usage.value.trim();
       if (live) return live;
       drugs ??= rowsOf(rp);
       if (drugs.some(row => row.line.unreadable_direction)) return null;
-      return usageEdited ? "" : drugs.find(row => !row.line.direction && row.line.usage)?.line.usage || "";
+      const targets = drugs.filter(row => row.inputs.drug_name.value.trim());
+      const common = legacyUsage.get(targets[0]);
+      return common && targets.every(row => legacyUsage.get(row) === common) ? common : "";
     };
-    usage.addEventListener("input", () => {usageEdited = true; rp.fitUsage(); rp.refreshHead();});
+    usage.addEventListener("input", () => {retireLegacy(rowsOf(rp)); rp.fitUsage(); rp.refreshHead();});
     rp.detail = detail;
     rp.head = rpHead;
     rp.expand = expand;
@@ -1041,7 +1048,7 @@ function rxGrid(record, options = {}) {
       const cmp = comparisonByRp.get(rp) || null;
       const period = shortPeriod(started.value, ended.value);
       const daysUnit = form.value && form.value !== "1" && form.value !== "2" ? "日間" : "日分";
-      if (usage.value.trim()) usageEdited = true;
+      if (usage.value.trim()) retireLegacy(drugs);
       const daysText = rpDaysText(drugs, days.value, daysUnit, addNote);
       // The heading can be unchanged even when two drugs have exchanged instructions.
       for (const row of drugs) syncRowNotes(row, notesByRow.get(row));

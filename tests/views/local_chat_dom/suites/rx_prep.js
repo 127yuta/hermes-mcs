@@ -2567,6 +2567,31 @@ async function checkRpHeadAndComparison1719() {
     h.type(wLegacy.form, "", legacyRp.inputs.usage);
     assert.doesNotMatch(content(legacyRp.head), /朝食後|夕食後/);
     wLegacy.form.remove();
+    for (const second of ["夕食後", "朝食後", ""]) {
+      const oldLines = ["朝食後", second].map((usage, i) => ({rp_no: i + 1, drug_name: "合成旧剤" + (i + 1),
+        amount: "1", unit: "錠", direction: null, usage, days: 21}));
+      const current = workspace(h, rxPreviousRecord({lines: oldLines, rp_numbers: [1, 2],
+        prep_groups: [], mixes: [], instructions: []}));
+      const {grid: groups, form: entry} = current;
+      try {
+        await settle();
+        const [a, b] = groups.rps(), moved = groups.rows()[1];
+        assert.ok(groups.joinPrevious(b));
+        assert.equal(content(a.head).includes("朝食後"), second === "朝食後");
+        assert.equal(a.inputs.usage.value, "");
+        groups.split(moved);
+        assert.match(content(a.head), /朝食後/);
+        if (second) assert.ok(content(groups.rps()[1].head).includes(second));
+        groups.moveRow(moved, a);
+        assert.equal(content(a.head).includes("朝食後"), second === "朝食後");
+        h.type(entry, "昼食後", a.inputs.usage);
+        h.type(entry, "", a.inputs.usage);
+        groups.split(moved);
+        for (const rp of groups.rps()) assert.doesNotMatch(content(rp.head), /朝食後|昼食後|夕食後/);
+        groups.moveRow(moved, a);
+        assert.doesNotMatch(content(a.head), /朝食後|昼食後|夕食後/);
+      } finally {entry.remove();}
+    }
     // Reload back to lines with clean instructions and check 59->60->61 limit and period/error updates without recreating inputs.
     grid.load(lines, [], [], lines.map(() => 1));
     grid.loadInstructions([]);
