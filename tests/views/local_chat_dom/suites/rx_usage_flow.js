@@ -559,9 +559,9 @@ async function checkQrPackingScheduleUsageReuse() {
   const h = rxWorkspaceHarness();
   try {
     const open = async ({instruction, scope = {rp: 2}, usage = "合成略称", supplement, entry = RX_TEST_AM,
-      amount = "1", secondDose, extraDrug = false}) => {
+      amount = "1", secondDose, extraDrug = false, drafts = []}) => {
       const {per_day} = entry;
-      const record = {issued_on: "2026-12-20", product_units: {1: "錠", 2: secondDose?.unit ?? "錠"},
+      const record = {issued_on: "2026-12-20", product_units: {1: "錠", 2: secondDose?.unit ?? "錠"}, instruction_drafts: drafts,
         lines: [1, 2].map(rp_no => rxElectronicLine("合成錠" + rp_no, {rp_no, entry: {name: "", code: "", per_day},
           amount, ...(rp_no === 2 ? secondDose : {}),
           supplements: supplement && rp_no === 2 ? [supplement] : []}))};
@@ -774,6 +774,22 @@ async function checkQrPackingScheduleUsageReuse() {
     ]) await check({instruction: read}, reusable);
     await check({scope: {line: 2}, instruction: "粉砕：袋に月曜日と服用量を印字"}, true);
     await check({scope: {line: 2}, instruction: "粉砕：月曜日は、朝食後に服用"}, false);
+    const print = "一包化：袋に曜日を印字してください。", clock = "粉砕：袋に服用時刻を印字する。";
+    for (const scope of [{rp: 2}, {line: 2}]) {
+      for (const instruction of [print + "、" + clock, clock + "、" + print, print + "、" + print + "、" + clock]) {
+        await check({scope, instruction}, true);
+      }
+      for (const condition of ["月曜日のみ朝食後に服用", "１日１回朝食後、１回２錠", "夕食後に服用"]) {
+        await check({scope, instruction: print + "、粉砕：" + condition + "。、" + clock}, false);
+      }
+    }
+    const draft = {kind: "packing", status: "confirmed", targets: [{scope: "line", number: 3}],
+      value: {method: "separate", reason: "other", note: oneTablet}};
+    await check({extraDrug: true, drafts: [draft], secondDose: {amount: "2"}}, true);
+    await check({extraDrug: true, drafts: [{...draft, targets: [{scope: "rp", number: 2}]}]}, false);
+    await check({extraDrug: true, drafts: [{...draft, targets: [...draft.targets, {scope: "line", number: 4}]}]}, false);
+    await check({extraDrug: true, drafts: [{...draft, timings: ["evening"]}], entry: {...RX_TEST_AM, timings: ["morning"]}}, false);
+    await check({extraDrug: true, drafts: [{...draft, timings: ["morning"]}], entry: {...RX_TEST_AM, timings: ["morning"]}}, true);
     await check({scope: {}, instruction: "隔日朝食後に服用"}, false);
     // Both 111 records have exactly the same text and explicit count, even for a non-daily course.
     for (const usage of ["隔日朝食後に服用", "２週間服用１週間休薬", "水曜日は、夕食後に服用"]) await check({usage}, false);
@@ -786,6 +802,106 @@ async function checkQrPackingScheduleUsageReuse() {
       ["4", "２週間服用１週間休薬、袋に服用量を印字", false], ["5", "用法の続き", false], ["2", "", false],
     ]) await check({supplement: {kind, text}}, reusable);
     assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
+async function checkSameUsagePreparationTargets() {
+  const h = rxWorkspaceHarness();
+  try {
+    const print = "袋に曜日を印字してください。", weekday = "月曜日のみ朝食後に服用";
+    const one = "１日１回朝食後、１回１錠", two = "１日１回朝食後、１回２錠";
+    const group = {group_no: 1, kind: "crush", timings: ["morning"], positions: [2], note: print};
+    const separate = {kind: "packing", status: "confirmed", targets: [{scope: "line", number: 2}],
+      value: {method: "separate", reason: "other", note: print}};
+    const processing = {kind: "processing", status: "confirmed", targets: [{scope: "group", number: 1}],
+      value: {method: "crush", note: one, confirmation: {status: "unconfirmed"}}};
+    const blank = (number, rp_no, amount = "1") => rxElectronicLine("合成調剤薬" + number, {rp_no, amount,
+      entry: {name: "", code: "", per_day: 1}, selection_digest: "d".repeat(64)});
+    const morning = {...RX_TEST_AM, timings: ["morning"]};
+    h.answers[candidates] = rxOfficial([morning]);
+    for (const scanned of [false, true]) {
+      const record = {issued_on: "2026-12-20", product_units: {1: "錠", 2: "錠"}, lines: [blank(1, 1), blank(2, 2)],
+        prep_groups: [group], instructions: [separate, processing]};
+      const form = h.run("rxForm")(1, record, () => {}), {grid} = form;
+      const checks = [1, 2].map(rp => ({kind: "usage", rp, read: "合成略称", per_day: 1}));
+      const notes = scanned && h.run("rxReadNotes")(form, {read_id: "scan-prep", record, checks});
+      await settle();
+      const [first, second] = grid.rps(), [pack, crush] = grid.instructions, [prep] = grid.prep.groups;
+      for (const [source, target] of [[first, second], [second, first]]) {
+        await typed(h, form, source.inputs.usage, morning.code);
+        for (const [rule, field, invalid] of [
+          [prep, "timings", ["evening"]], [prep, "note", weekday], [prep, "note", two],
+          [pack, "timings", ["evening"]], [pack.value, "note", weekday], [pack.value, "note", two],
+          [crush.value, "note", weekday], [crush.value, "note", two],
+        ]) {
+          const original = rule[field];
+          for (const keyboard of [false, true]) {
+            changeWhileChoosing(h, form, target, {keyboard, text: invalid, change: value => {rule[field] = value;}});
+            if (notes) assert.deepEqual(Array.from(notes.request().selected_usage_rows), [source.number]);
+            await form.onsubmit({preventDefault() {}});
+            assert.equal(h.posts.length, 0);
+            rule[field] = original;
+          }
+        }
+        focusUsage(target);
+        target.querySelector(".rx-usage-same").onclick();
+        assert.equal(target.values().direction.code, morning.code);
+        if (notes) assert.deepEqual(Array.from(notes.request().selected_usage_rows), [1, 2]);
+        assert.equal(prep.note, print);
+        assert.equal(crush.value.note, one);
+        h.type(form, "", target.inputs.usage);
+        h.type(form, "", source.inputs.usage);
+      }
+    }
+    // The third row alone matches the stated dose. The fourth belongs to neither Rp.
+    const record = {lines: [blank(1, 1), blank(2, 2, "2"), blank(3, 2), blank(4, 3)],
+      prep_groups: [{...group, positions: [3], note: one}, {...group, group_no: 2, positions: [4], timings: ["evening"], note: weekday}]};
+    const form = h.run("rxForm")(1, record, () => {}), {grid} = form;
+    await settle();
+    const [source, target] = grid.rps(), [prep] = grid.prep.groups;
+    await typed(h, form, source.inputs.usage, morning.code);
+    const shown = () => {focusUsage(target); return !!target.querySelector(".rx-usage-same");};
+    const line = number => ({scope: "line", number});
+    const withDose = targets => ({...separate, targets, value: {...separate.value, note: one}});
+    for (const [targets, allowed] of [
+      [[line(3)], true], [[line(2)], false], [[line(2), line(3)], false], [[line(1), line(3)], false],
+      [[{scope: "rp", number: 2}], false], [[{scope: "prescription"}], false],
+    ]) {
+      grid.loadInstructions([withDose(targets), {...separate, targets: [line(4)], value: {...separate.value, note: weekday}}]);
+      assert.equal(shown(), allowed, JSON.stringify(targets));
+    }
+    grid.loadInstructions([processing]);
+    assert.equal(shown(), true);
+    prep.keys.push(grid.rows()[1].dataset.key);
+    assert.equal(shown(), false, "a group dose cannot identify one of two members");
+    grid.loadInstructions([]);
+    assert.equal(shown(), false);
+    prep.note = print;
+    assert.equal(shown(), true);
+    const [row] = grid.rowsOf(target);
+    Object.assign(row.line, {pack_exclusion: "other", pack_exclusion_note: weekday});
+    assert.equal(shown(), false);
+    row.line.pack_exclusion_note = print;
+    assert.equal(shown(), true);
+    grid.loadInstructions([{...separate, value: {method: "excluded", exclusion_reason: "other", exclusion_note: one}}]);
+    assert.equal(shown(), false);
+    grid.loadInstructions([withDose([line(3), line(4)])]);
+    grid.removeRow(grid.rows()[3]);
+    assert.equal(shown(), false, "a removed target cannot transfer the dose to the remaining drug");
+    assert.equal(h.posts.length, 0);
+
+    const twice = {...morningEvening, timings: ["morning", "evening"]};
+    const multi = h.run("rxForm")(1, {lines: [blank(1, 1), blank(2, 2)].map(line => ({...line, per_day: 2})),
+      prep_groups: [group], instructions: [{...processing, value: {...processing.value, note: print}, timings: ["morning"]}]}, () => {});
+    await settle();
+    const [from, to] = multi.grid.rps();
+    h.answers[candidates] = rxOfficial([twice]);
+    await typed(h, multi, from.inputs.usage, twice.code);
+    focusUsage(to);
+    assert.ok(to.querySelector(".rx-usage-same"), "a preparation may cover just the morning dose");
+    multi.grid.instructions[0].timings = ["evening"];
+    focusUsage(to);
+    assert.equal(to.querySelector(".rx-usage-same"), null, "the extra instruction must also fit its own group");
   } finally {h.restore();}
 }
 
@@ -1140,5 +1256,6 @@ async function checkSamePrescriptionUsageInteractionsAndQr() {
 
 module.exports = [checkExactUsageNumbersAndCodes, checkUsageInterruptions, checkOnlyConflictingDoseIsMarked,
   checkDoseBasisAndPrecision, checkManualAndReadUsageParity, checkSamePrescriptionUsageReuseSixRps,
-  checkSamePrescriptionUsageExclusions, checkQrPackingScheduleUsageReuse, checkSameUsageDoseAndReadSelection, checkSameUsageSourceRowsAndStaleChoices,
+  checkSamePrescriptionUsageExclusions, checkQrPackingScheduleUsageReuse, checkSameUsagePreparationTargets,
+  checkSameUsageDoseAndReadSelection, checkSameUsageSourceRowsAndStaleChoices,
   checkSamePrescriptionUsageInteractionsAndQr].map(check => whenPharmacy(collected(check.name, check)));

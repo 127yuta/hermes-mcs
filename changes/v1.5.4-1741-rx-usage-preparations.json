@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "処方内の用法候補で調剤指示の服用時点と対象薬を確認",
+  "summary": "夕の分を一包化する薬に、朝食後だけの用法を候補として表示しなくなりました。別包や加工の補足に曜日の指定や用量の矛盾がある場合も候補から外します。QRに印字だけの指示が複数ある場合は、候補を選べます。",
+  "upgrade": "追加操作は不要です。正式用法の検索、番号入力、保存形式は変わりません。",
+  "details": [
+    "候補の表示時と選択時に、元の剤と入力先の剤の両方で調剤グループと追加指示を確認します。補足に用量がある場合は、指示の対象となる薬を一つに特定でき、用量が一致する場合だけ候補に出します。"
+  ],
+  "refs": [
+    "#1741",
+    "mcs/views/local_chat/pharmacy_directions.js",
+    "mcs/views/local_chat/pharmacy_prep.js",
+    "mcs/views/local_chat/pharmacy_read_review.js",
+    "tests/views/local_chat_dom/suites/rx_usage_flow.js"
+  ]
+}

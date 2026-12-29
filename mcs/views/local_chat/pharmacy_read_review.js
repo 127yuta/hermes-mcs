@@ -426,7 +426,6 @@ function rxReadNotes(form, draft) {
       ...(selected.length ? {selected_usage_rows: selected} : {}),
       excluded: originals.filter(row => !kept.has(row)).map(row => ids.get(row))};
   };
-  const safeKinds = new Set(["packing", "processing", "mixing", "powder_liquid_mix"]);
   const usageChecks = new Map(), formUnresolved = new Set(), specialRps = new Set(), specialLines = new Set();
   // A 111 or 181 cannot identify one medicine in a multi-drug Rp, even
   // after a split or deletion. A 281 stays attached to its original row.
@@ -446,19 +445,12 @@ function rxReadNotes(form, draft) {
       usageChecks.get(c.rp).push(c);
       if (c.has_special_supplement) specialRps.add(c.rp);
     } else if (c.kind === "form" && c.rp) formUnresolved.add(c.rp);
-    else if (c.kind === "instruction_unresolved" && !safeKinds.has(c.instruction_kind)) {
+    else if (c.kind === "instruction_unresolved" && !RX_USAGE_PREPARATIONS.has(c.instruction_kind)) {
       markSpecialTarget(c.scope, c.rp, c.line);
     }
   }
-  for (const item of draft.record?.instruction_drafts || []) {
-    if (!item || safeKinds.has(item.kind)) continue;
-    if (!item.targets?.length) specialPrescription = true;
-    for (const t of item.targets || []) {
-      markSpecialTarget(t.scope, t.scope === "rp" ? t.number : null, t.scope === "line" ? t.number : null);
-    }
-  }
   for (const item of draft.record?.paper_instruction_extract?.unresolved || []) {
-    if (!item || safeKinds.has(item.kind)) continue;
+    if (!item || RX_USAGE_PREPARATIONS.has(item.kind)) continue;
     markSpecialTarget(item.scope, item.scope === "rp" ? item.number : null, item.scope === "line" ? item.number : null);
   }
   for (const site of draft.record?.paper_instruction_extract?.sites || []) {
@@ -474,19 +466,29 @@ function rxReadNotes(form, draft) {
       const rpNos = new Set(origLineNos.map(no => lines[no - 1]?.rp_no));
       const [srcRpNo] = rpNos;
       const row = rows.length === 1 ? onlyDrug.get(srcRpNo) : null;
-      const {specialScheduleText} = rp.directions;
+      // Draft positions belong to the scan, not to the current display order.
+      const specialDraft = perDay => (draft.record.instruction_drafts || []).some(item => {
+        if (!item?.targets?.length) return true;
+        const {prep_groups = [], mixes = []} = draft.record;
+        const positions = rxViewTargets(item, draft.record, originals, prep_groups, mixes);
+        if (!positions) return true;
+        if (!item.targets.some(t => t.scope === "prescription") && !origLineNos.some(n => positions.has(n))) return false;
+        const groups = prep_groups.filter(g => item.targets.some(t => t.scope === "group" && t.number === g.group_no));
+        return rxUsageInstructionConflict(item, Array.from(positions, n => originals[n - 1]), groups, perDay, entry);
+      });
       const specialNote = perDay => draft.checks.some(c => c.kind === "instruction" &&
         (c.rp ? rpNos.has(c.rp) : c.line ? origLineNos.includes(c.line) : true) &&
-        specialScheduleText(c.read, perDay, entry, {row: c.rp ? row : c.line ? originals[c.line - 1] : null}));
-      if (!origRows.length) return {isRead: false, hasSpecial: specialPrescription || specialNote(null)};
+        rxUsageHasSchedule(c.read, perDay, entry, {row: c.rp ? row : c.line ? originals[c.line - 1] : null}));
+      const restricted = perDay => specialPrescription || specialDraft(perDay) || specialNote(perDay);
+      if (!origRows.length) return {isRead: false, hasSpecial: restricted(null)};
       const checks = usageChecks.get(srcRpNo) || [], [check] = checks;
       const firstLine = lines[origLineNos[0] - 1], readText = typeof check?.read === "string" ? check.read.trim() : "";
       const readForm = firstLine?.direction?.form || "";
       const rawPerDay = check?.per_day ?? firstLine?.per_day ?? null;
       const readPerDay = Number.isInteger(rawPerDay) && rawPerDay > 0 ? rawPerDay : null;
       const readCode = typeof check?.code === "string" ? check.code.trim() : "";
-      const hasSpecial = specialPrescription || specialNote(readPerDay) ||
-        specialScheduleText(readText, readPerDay, entry, {original: true, row}) ||
+      const hasSpecial = restricted(readPerDay) ||
+        rxUsageHasSchedule(readText, readPerDay, entry, {original: true, row}) ||
         origLineNos.some(no => specialLines.has(no)) || [...rpNos].some(no => specialRps.has(no));
       const identified = Boolean(draft.read_id && rpNos.size === 1 && srcRpNo &&
         !formUnresolved.has(srcRpNo) && checks.length === 1 && readText && readForm && readPerDay !== null);

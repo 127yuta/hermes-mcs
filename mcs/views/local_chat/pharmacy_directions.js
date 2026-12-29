@@ -422,7 +422,8 @@ const rxUsageHasSchedule = (() => {
     // An opaque QR name can only identify the same 111 in this scan. It
     // cannot turn an unrecognised supplement into a safe instruction.
     if (original && /^(?:(?:院内|標準|登録|合成)の?)?(?:略称[A-Z]?|原?用法[A-Z])$/.test(text)) return false;
-    const parts = text.replace(/(印[字刷])(?:して?)?、/g, "$1。").split(/、(?=(?:一包化|粉砕)(?:[:、]|$))|[。;]/);
+    // A 181/281 ending in 。 is followed by the reader's 、 before the next record.
+    const parts = text.replace(/(印[字刷])(?:して?)?、/g, "$1。").split(/[。;][。、]*|、(?=(?:一包化|粉砕)(?:[:、。;]|$))/);
     return parts.some(part => {
       const note = part.replace(/^(?:一包化|粉砕):/, "").replace(/^【(.+)】$/, "$1");
       if (/^(?:[1-9]\d{0,2}(?:週間|日)分を)?(?:一包化|粉砕)$/.test(note) || printing(note)) return false;
@@ -436,6 +437,23 @@ const rxUsageHasSchedule = (() => {
     });
   };
 })();
+
+const RX_USAGE_PREPARATIONS = new Set(["packing", "processing", "mixing", "powder_liquid_mix"]);
+// Preparation may concern only some of the daily slots. Each one must be
+// identified by the official usage. Never infer a slot from the count alone.
+function rxUsagePreparationConflict(rule, row, perDay, entry) {
+  if (rxUnreadableTiming(rule)) return true;
+  if (entry && rule.timings?.length && (rxUnreadableTiming(entry) || !entry.timings?.length || entry.timings.length !== perDay ||
+      rule.timings.some(t => !entry.timings.includes(t)))) return true;
+  return [rule.note, rule.value?.note, rule.value?.exclusion_note].some(text =>
+    text != null && text !== "" && rxUsageHasSchedule(text, perDay, entry, {row}));
+}
+
+function rxUsageInstructionConflict(instruction, targets, groups, perDay, entry) {
+  return !RX_USAGE_PREPARATIONS.has(instruction.kind) || !targets.length ||
+    rxUsagePreparationConflict(instruction, targets.length === 1 ? targets[0] : null, perDay, entry) ||
+    groups.some(group => group.timings?.length && instruction.timings?.some(t => !group.timings.includes(t)));
+}
 
 function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   const dir = first.direction;
@@ -516,24 +534,23 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     const list = [...(rp?.querySelectorAll?.(".rx-drug") || [])];
     return list;
   };
-  const hasSpecialDependency = (grid, rp, read) => {
-    if (!rp || read?.hasSpecial || rp.hasSpacing?.() || rp.inputs?.interval_days?.value?.trim()) return true;
-    const rows = rpRows(grid, rp);
-    const keys = new Set(rows.map(r => r.dataset?.key).filter(Boolean));
-    const mixNos = new Set(rows.map(r => r.line?.mix_no).filter(Boolean));
-    const safeKinds = new Set(["packing", "processing", "mixing", "powder_liquid_mix"]);
-    return (grid?.instructions || []).some(item => item && !safeKinds.has(item.kind) && (
-      item._scope === "prescription" || (item._scope === "rp" && item._rps?.includes(rp)) ||
-      (item._scope === "line" && item._keys?.some(k => keys.has(k))) ||
-      (item._scope === "group" && item._preps?.some(g => g?.keys?.some(k => keys.has(k)))) ||
-      (item._scope === "mix" && item._preps?.some(m => m && mixNos.has(m.mix_no))) ||
-      (!item._scope && (item.targets || []).some(t => t.scope === "prescription" || (t.scope === "rp" && t.number === rp.number)))));
-  };
-  const entryFitsRp = (item, rp, grid) => {
-    // Only packing and crushing can be independent of the chosen usage.
+  const entryFitsRp = (item, rp, grid, read) => {
+    if (!rp || read?.hasSpecial || rp.hasSpacing?.() || rp.inputs?.interval_days?.value?.trim()) return false;
     const rows = rpRows(grid, rp), onlyDrug = rows.length === 1 ? rows[0] : null;
+    const count = item.per_day ?? null;
     if (supplements.values().some(({kind, text}) => !["2", "4"].includes(kind) ||
-        rxUsageHasSchedule(text, item.per_day ?? null, item, {row: onlyDrug}))) return false;
+        rxUsageHasSchedule(text, count, item, {row: onlyDrug}))) return false;
+    const conflicts = (rule, row) => rxUsagePreparationConflict(rule, row, count, item);
+    for (const group of grid.prep.groups) {
+      const member = rows.find(row => group.keys.includes(row.dataset.key));
+      if (member && conflicts(group, group.keys.length === 1 ? member : null)) return false;
+    }
+    for (const mix of grid.prep.mixes) {
+      if (rows.some(row => row.line.mix_no === mix.mix_no) && conflicts(mix, null)) return false;
+    }
+    for (const {instruction, targets, groups} of grid.instructionsForRp(rp)) {
+      if (rxUsageInstructionConflict(instruction, targets, groups, count, item)) return false;
+    }
     const route = rp.inputs?.route?.value;
     if (route && ((item.routes?.length && !item.routes.includes(route)) || item.forbidden_routes?.includes(route))) return false;
     const checkedTimings = (rp.timingBoxes || []).filter(box => box.checked).map(box => box.name.slice(7));
@@ -543,6 +560,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
       } else if (!item.per_day || checkedTimings.length > item.per_day) return false;
     }
     for (const row of rows) {
+      if (row.line.pack_exclusion_note && conflicts({note: row.line.pack_exclusion_note}, row)) return false;
       if (!row.more.single.value.trim() && !row.portions.some(part => part.value.trim())) continue;
       if (!item.per_day || !rxDoseUnits(row.inputs.amount.value.trim()) || row.doseProblems(item.per_day).length) return false;
     }
@@ -563,7 +581,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     if (!selected || !rp?.isConnected || rp.pendingInstructions?.() ||
         (readCtx?.isRead && !readCtx.eligible) ||
         !rows.some(r => chosenForRow(r) && r.inputs?.drug_name?.value?.trim()) || countConflict() ||
-        !isReusableEntry(selected, form.value) || hasSpecialDependency(grid, rp, readCtx) || !entryFitsRp(selected, rp, grid)) return null;
+        !isReusableEntry(selected, form.value) || !entryFitsRp(selected, rp, grid, readCtx)) return null;
     return {...selected};
   };
   const sameChoices = () => {
@@ -572,7 +590,6 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
         selected || usage.value.trim()) return [];
     const targetPerDay = perDay.value.trim(), readInfo = host.readUsageInfo;
     const targetRead = readInfo ? readInfo.contextOf(rp) : null;
-    if (hasSpecialDependency(grid, rp, targetRead)) return [];
     if (targetRead?.isRead && (!targetRead.eligible || targetRead.decidedByMapping || targetRead.form !== ofForm ||
         !Number.isInteger(targetRead.perDay) || targetRead.perDay <= 0)) return [];
     const nameCodes = new Map(), byCode = new Map(), qrCodes = new Set();
@@ -609,7 +626,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
         continue;
       }
       if (!isReusableEntry(candidate, ofForm) || (nameCodes.get(rxUsageKey(candidate.name))?.size || 0) > 1 ||
-          !entryFitsRp(candidate, rp, grid) ||
+          !entryFitsRp(candidate, rp, grid, targetRead) ||
           (targetPerDay && (!candidate.per_day || Number(targetPerDay) !== candidate.per_day))) {
         if (sameQr) return [];
         continue;
@@ -703,6 +720,6 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   hint();
   return {usage, box, code, supplements, close: picker.close, direction, selected: () => selected,
     composing: () => composing, choosing: picker.choosing, countConflict, reusableCandidate,
-    chosenFor: chosenForRow, specialScheduleText: rxUsageHasSchedule,
+    chosenFor: chosenForRow,
     save: () => ({selected, fixed}), restore: state => {chosenFor = null; clearPick(); shortcut.textContent = ""; selected = state.selected; fixed = state.fixed; hint();}};
 }

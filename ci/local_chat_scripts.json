@@ -7223,13 +7223,16 @@
    "provides": [
     "RX_EP_DUMMY",
     "RX_EP_EDITION",
+    "RX_USAGE_PREPARATIONS",
     "rxDirectionFields",
     "rxExtraLabels",
     "rxSupplementFields",
     "rxUsageHasSchedule",
     "rxUsageHints",
+    "rxUsageInstructionConflict",
     "rxUsageKey",
     "rxUsageNumber",
+    "rxUsagePreparationConflict",
     "rxUsageSearch"
    ],
    "needs": {
@@ -7256,7 +7259,8 @@
     ],
     "pharmacy_rp_table.js": [
      "rxEditingKey",
-     "rxSelect"
+     "rxSelect",
+     "rxUnreadableTiming"
     ]
    },
    "needs_at_load": {}
@@ -7847,6 +7851,14 @@
     ],
     "pharmacy_drugs.js": [
      "rxDrugKey"
+    ],
+    "pharmacy_directions.js": [
+     "RX_USAGE_PREPARATIONS",
+     "rxUsageHasSchedule",
+     "rxUsageInstructionConflict"
+    ],
+    "pharmacy_dose_view.js": [
+     "rxViewTargets"
     ],
     "pharmacy_read_matches.js": [
      "rxDispensingDifferences"
