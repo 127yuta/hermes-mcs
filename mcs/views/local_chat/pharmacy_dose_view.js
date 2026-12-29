@@ -126,7 +126,7 @@ function rxDoseSlots(line, master) {
     result = rxKnownTimings(line.timings) && (line.per_day == null || line.per_day === line.timings.length)
       ? {slots: line.timings} : {reason: "時点を確認してください"};
   } else if (dir?.edition === RX_EP_EDITION && dir.code && dir.code !== RX_EP_DUMMY && master?.code === dir.code &&
-      master.name === line.usage && (!master.forms?.length || master.forms.includes(dir.form)) &&
+      master.name === line.usage && !rxDirectionFormConflict(master, dir.form) &&
       rxKnownTimings(times) && times.length && master.per_day === times.length &&
       (line.per_day == null || line.per_day === times.length)) result = {slots: times, fromCode: true};
   // Spacing prevents a daily cell, but does not erase a recorded time from a group's breakdown.
@@ -243,7 +243,12 @@ function rxDoseProjection(rx) {
   rx = rxCheckedTargets(rx);
   const rows = rx.lines.map((line, index) => {
     const master = line.direction_master || rx.direction_masters?.[line.direction?.code];
-    return {line, position: index + 1, rp: line.rp_no ?? rx.rp_numbers?.[index], source: rx.rows?.[index],
+    const source = rx.rows?.[index];
+    // Only the editor supplies new text while the saved direction is still unreadable.
+    const retypedUsage = source && line.unreadable_direction && line.direction?.form === "2" && line.usage
+      ? [line.usage, ...rxUsageDetails(line)] : null;
+    return {line, position: index + 1, rp: line.rp_no ?? rx.rp_numbers?.[index], source, retypedUsage,
+      formConflict: rxDirectionFormConflict(master, line.direction?.form),
       groups: [], instructions: [], ...rxDoseSlots(line, master)};
   });
   const groups = rx.unreadable_targets ? [] : rx.prep_groups || [];
@@ -346,7 +351,8 @@ function rxDoseGroupMethod(group, mark, item, timing, label) {
   if (item.status !== "confirmed" || item.value?.method !== group.kind) return mark + " " + label;
   const check = item.kind === "processing" ? rxProcessingCheckLabel(item) : item._needsReconfirm && "再確認";
   const extra = item.value.group_label !== group.label && item.value.group_label;
-  const scope = rxScopeText({...item, timings: timing || rxEqual(group.timings, item.timings) ? [] : item.timings});
+  const sameTimings = rxEqual([...(group.timings || [])].sort(), [...(item.timings || [])].sort());
+  const scope = rxScopeText({...item, timings: timing || sameTimings ? [] : item.timings});
   return [mark + (check ? "・" + check : ""), extra, scope].filter(Boolean).join(" ");
 }
 
@@ -376,12 +382,26 @@ function rxDoseEntries(row, timing, day) {
   for (const entry of row.instructions) {
     const {item} = entry;
     if (!["packing", "processing"].includes(item.kind) || !applies(item)) continue;
+    const scopeKind = item.targets?.[0]?.scope;
     const groupTargets = item.targets.filter(t => t.scope === "group");
-    const scoped = groups.filter(g => groupTargets.some(t => t.number === g.group_no) && grouped.has(g));
+    let scoped = groups.filter(g => groupTargets.some(t => t.number === g.group_no) && grouped.has(g));
     if (groupTargets.length && !scoped.length) continue;
     if (timing && item._needsReconfirm) {
       const kind = item.kind === "packing" ? "包装" : "加工";
       parts.push({text: [kind, "前回Do再確認要", rxScopeText(item)].filter(Boolean).join("　"), kind: item.kind, entry});
+      continue;
+    }
+    // Deduplicate a line-scoped crush instruction that states the same fact as an existing crush group.
+    if (!groupTargets.length && scopeKind === "line" && item.kind === "processing" &&
+        item.status === "confirmed" && item.value?.method === "crush" && !item.starts_on && !item.ends_on) {
+      const same = groups.filter(g => g.kind === "crush" && grouped.has(g) &&
+        rxEqual([...(g.timings || [])].sort(), [...(item.timings || [])].sort()) && !g.starts_on && !g.ends_on);
+      if (same.length === 1) scoped = same;
+    }
+    // Avoid duplicating an identical full-timing line pack exclusion chip.
+    if (!groupTargets.length && scopeKind === "line" && item.kind === "packing" && item.status === "confirmed" &&
+        item.value?.method === "excluded" && !item.timings?.length && !item.starts_on && !item.ends_on &&
+        !item._needsReconfirm && line.pack_exclusion && item.value?.exclusion_reason === line.pack_exclusion) {
       continue;
     }
     if (item.kind === "packing" && item.status === "confirmed" && !item._needsReconfirm) {
@@ -727,6 +747,7 @@ function rxViewTiming(body, model, jump, schedules) {
       const entry = el("li", null, "", label, el("span", reason || "時点を確認してください", "hc-quiet"), rxDrugCaption(row, rx));
       const marks = rxDoseMarks(row);
       if (marks.length) entry.append(el("span", marks.join("　")));
+      rxViewPrn(entry, row, model, jump);
       outside.append(entry);
       continue;
     }
