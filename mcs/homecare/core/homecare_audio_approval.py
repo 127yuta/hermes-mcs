@@ -1,6 +1,7 @@
 """訪問録音 v2 の構成別比較報告と本番承認を分離して検証・保存する。"""
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 import os
@@ -92,6 +93,7 @@ class ApprovalCheck:
     report_digest: str = ""
     diagnostic_only: bool = False
     expires_at: int | None = None
+    receipt_digest: str = ""
 
     @property
     def ready(self) -> bool:
@@ -279,26 +281,14 @@ def _verify_registry_entity_if_present(
     *,
     macos_version: str | None = None,
     arch: str | None = None,
-) -> None:
+) -> Callable[[], None] | None:
     """v2 構成台帳が存在する場合は、承認・有効化対象が利用可能な実体と一致することを照合する。"""
     reg_path = root / audio_registry.V2_REGISTRY_REL
-    if not reg_path.exists():
-        return
-    inspection = audio_registry.inspect(root, verify_hashes=False, macos_version=macos_version, arch=arch)
-    if inspection.registry_broken:
-        raise ValueError("candidate_artifact_mismatch")
-    matched = next(
-        (c for c in inspection.candidates
-         if c.config_digest == config_digest and c.diarizer.get("method") == diarizer_mode),
-        None,
+    if not reg_path.exists() and not reg_path.is_symlink():
+        return None
+    return audio_registry.verify_for_activation(
+        root, config_digest, diarizer_mode, macos_version=macos_version, arch=arch,
     )
-    if matched is None or matched.status != audio_registry.STATUS_AVAILABLE:
-        raise ValueError("candidate_artifact_mismatch")
-    verified, _reason = audio_registry.verify_runtime_entity(
-        root, config_digest, macos_version=macos_version, arch=arch,
-    )
-    if not verified:
-        raise ValueError("candidate_artifact_mismatch")
 
 
 def _write_immutable_json(path: Path, payload: dict[str, Any], *, allow_identical_resume: bool = False) -> None:
@@ -514,7 +504,7 @@ def accept_v2_approval(
     receipt_digest = payload_hash(receipt)
 
     root_path = Path(root)
-    _verify_registry_entity_if_present(
+    check_unchanged = _verify_registry_entity_if_present(
         root_path,
         approved_report["config_digest"],
         approved_report["diarizer_mode"],
@@ -530,15 +520,9 @@ def accept_v2_approval(
 
     activated = False
     if activate:
-        activate_v2(
-            root_path,
-            report_digest,
-            expected_config_digest=approved_report["config_digest"],
-            expected_diarizer_mode=approved_report["diarizer_mode"],
-            criteria_path=criteria_path,
-            now=ts,
-            macos_version=macos_version,
-            arch=arch,
+        _publish_activation(
+            root_path, report_digest, approved_report["config_digest"], approved_report["diarizer_mode"],
+            receipt_digest, check_unchanged, criteria_path=criteria_path, now=now,
         )
         activated = True
 
@@ -644,11 +628,89 @@ def _verify_stored_pair(
         diarizer_mode=report.get("diarizer_mode", "") if isinstance(report.get("diarizer_mode"), str) else "",
         report_digest=report_digest,
         expires_at=expires_at,
+        receipt_digest=payload_hash(receipt),
     )
 
 
 class ActivationExpired(ValueError):
     """実体照合が終わるまでに切替予約または承認の期限を過ぎた。"""
+
+
+def _activation_approval(
+    root: str | Path,
+    report_digest: str,
+    *,
+    expected_config_digest: str | None = None,
+    expected_diarizer_mode: str | None = None,
+    criteria_path: Path | None = None,
+    now: float | None = None,
+) -> ApprovalCheck:
+    checked = _verify_stored_pair(
+        Path(root),
+        report_digest,
+        expected_config_digest=expected_config_digest,
+        expected_diarizer_mode=expected_diarizer_mode,
+        criteria_path=criteria_path,
+        now=now,
+    )
+    if checked.state == "expired":
+        raise ActivationExpired("approval_expired")
+    if not checked.ready:
+        raise ValueError("invalid_fields")
+    return checked
+
+
+def _publish_activation(
+    root_path: Path, report_digest: str, config_digest: str, diarizer_mode: str,
+    receipt_digest: str, check_unchanged: Callable[[], None] | None, *,
+    criteria_path: Path | None, now: float | None, reservation_expires_at: float | None = None,
+) -> dict[str, Any]:
+    checked = _activation_approval(
+        root_path, report_digest, expected_config_digest=config_digest, expected_diarizer_mode=diarizer_mode,
+        criteria_path=criteria_path, now=now,
+    )
+    if checked.receipt_digest != receipt_digest:
+        raise ValueError("approval_receipt_conflict")
+    if check_unchanged is not None:
+        check_unchanged()
+    # 大きな実行物の照合に時間がかかっても、期限切れの参照を書き込まない。
+    activated_at = time.time() if now is None else now
+    if reservation_expires_at is not None and activated_at >= reservation_expires_at:
+        raise ActivationExpired("switch_reservation_expired")
+    if checked.expires_at is not None and activated_at >= checked.expires_at:
+        raise ActivationExpired("approval_expired")
+    pointer = {
+        "contract": CODE_V2,
+        "config_digest": checked.config_digest,
+        "diarizer_mode": checked.diarizer_mode,
+        "report_digest": report_digest,
+        "receipt_digest": receipt_digest,
+        "activated_at": int(activated_at),
+    }
+    _write_active_pointer(root_path / ACTIVE_POINTER_REL, pointer)
+    return pointer
+
+
+def prepare_v2_activation(
+    root: Path,
+    target: ApprovalCheck,
+    *,
+    criteria_path: Path | None = None,
+    now: float | None = None,
+    reservation_expires_at: float | None = None,
+) -> Callable[[], dict[str, Any]]:
+    """管理画面の切替・切戻し用。モデルを排他の外で読み、確定時に承認と同じ実体であることを再確認する。"""
+    check_unchanged = _verify_registry_entity_if_present(root, target.config_digest, target.diarizer_mode)
+    if check_unchanged is None:
+        raise ValueError("candidate_artifact_mismatch")
+
+    def commit() -> dict[str, Any]:
+        return _publish_activation(
+            root, target.report_digest, target.config_digest, target.diarizer_mode, target.receipt_digest,
+            check_unchanged, criteria_path=criteria_path, now=now, reservation_expires_at=reservation_expires_at,
+        )
+
+    return commit
 
 
 def activate_v2(
@@ -665,43 +727,17 @@ def activate_v2(
 ) -> dict[str, Any]:
     """検証済みの不変報告・受領記録だけを現行参照 active.json へ原子的に反映する。"""
     root_path = Path(root)
-    checked = _verify_stored_pair(
-        root_path,
-        report_digest,
-        expected_config_digest=expected_config_digest,
-        expected_diarizer_mode=expected_diarizer_mode,
-        criteria_path=criteria_path,
-        now=now,
+    checked = _activation_approval(
+        root_path, report_digest, expected_config_digest=expected_config_digest,
+        expected_diarizer_mode=expected_diarizer_mode, criteria_path=criteria_path, now=now,
     )
-    if checked.state == "expired":
-        raise ActivationExpired("approval_expired")
-    if not checked.ready:
-        raise ValueError("invalid_fields")
-    _verify_registry_entity_if_present(
-        root_path,
-        checked.config_digest,
-        checked.diarizer_mode,
-        macos_version=macos_version,
-        arch=arch,
+    check_unchanged = _verify_registry_entity_if_present(
+        root_path, checked.config_digest, checked.diarizer_mode, macos_version=macos_version, arch=arch,
     )
-    receipt_path = root_path / RECEIPTS_DIR_REL / f"{report_digest}.json"
-    receipt = _read_private_report(receipt_path)
-    # 大きな実行物の照合に時間がかかっても、期限切れの参照を書き込まない。
-    activated_at = time.time() if now is None else now
-    if reservation_expires_at is not None and activated_at >= reservation_expires_at:
-        raise ActivationExpired("switch_reservation_expired")
-    if checked.expires_at is not None and activated_at >= checked.expires_at:
-        raise ActivationExpired("approval_expired")
-    pointer = {
-        "contract": CODE_V2,
-        "config_digest": checked.config_digest,
-        "diarizer_mode": checked.diarizer_mode,
-        "report_digest": report_digest,
-        "receipt_digest": payload_hash(receipt),
-        "activated_at": int(activated_at),
-    }
-    _write_active_pointer(root_path / ACTIVE_POINTER_REL, pointer)
-    return pointer
+    return _publish_activation(
+        root_path, report_digest, checked.config_digest, checked.diarizer_mode, checked.receipt_digest,
+        check_unchanged, criteria_path=criteria_path, now=now, reservation_expires_at=reservation_expires_at,
+    )
 
 
 def check_v2_readiness(
@@ -758,14 +794,8 @@ def check_v2_readiness(
             criteria_path=criteria_path,
             now=now,
         )
-        if checked.ready:
-            receipt_path = root_path / RECEIPTS_DIR_REL / f"{pointer['report_digest']}.json"
-            try:
-                receipt = _read_private_report(receipt_path)
-            except (OSError, ValueError):
-                return ApprovalCheck("report_invalid", "receipt_unreadable", report_digest=pointer["report_digest"])
-            if payload_hash(receipt) != pointer["receipt_digest"]:
-                return ApprovalCheck("report_invalid", "receipt_digest_mismatch", report_digest=pointer["report_digest"])
+        if checked.ready and checked.receipt_digest != pointer["receipt_digest"]:
+            return ApprovalCheck("report_invalid", "receipt_digest_mismatch", report_digest=pointer["report_digest"])
         return checked
 
     return _verify_stored_pair(

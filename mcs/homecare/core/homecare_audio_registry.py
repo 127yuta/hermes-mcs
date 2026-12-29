@@ -1,6 +1,7 @@
 """音声認識・時刻補正・話者分離の v2 構成台帳と実体照合を管理する。"""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import hashlib
 import math
@@ -915,6 +916,46 @@ def discover(
     )
 
 
+def _file_revision(path: Path) -> tuple[int, ...]:
+    """検査から切替確定までの差し替え・書き換えを、本文を再読込せず検出する。"""
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError("candidate_artifact_mismatch")
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mode, info.st_uid, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def verify_for_activation(
+    root: Path, config_digest: str, diarizer_mode: str, *,
+    macos_version: str | None = None, arch: str | None = None,
+) -> Callable[[], None]:
+    """対象の世代の内容を照合し、確定直前に台帳・各ファイル・経路の変更を検出する処理を返す。"""
+    registry = root / V2_REGISTRY_REL
+    registry_revision = _file_revision(registry)
+    inspection = inspect(root, verify_hashes=False, macos_version=macos_version, arch=arch)
+    candidate = inspection.by_digest(config_digest)
+    if (inspection.registry_broken or candidate is None or candidate.status != STATUS_AVAILABLE
+            or candidate.diarizer.get("method") != diarizer_mode):
+        raise ValueError("candidate_artifact_mismatch")
+    folder = root / V2_GENERATIONS_REL / candidate.generation_id
+    paths = {folder.parent, folder}
+    for artifact in candidate.artifacts:
+        path = folder
+        for part in Path(artifact.relpath).parts:
+            path /= part
+            paths.add(path)
+    revisions = {path: _file_revision(path) for path in paths}
+    revisions[registry] = registry_revision
+    if _verify_artifacts_on_disk(folder, candidate.artifacts):
+        raise ValueError("candidate_artifact_mismatch")
+
+    def check_unchanged() -> None:
+        if any(_file_revision(path) != revision for path, revision in revisions.items()):
+            raise ValueError("candidate_artifact_mismatch")
+
+    check_unchanged()
+    return check_unchanged
+
+
 def verify_runtime_entity(
     root: str | Path,
     config_digest: str,
@@ -925,7 +966,8 @@ def verify_runtime_entity(
     """照合後の実体変更を検出するため、指定構成のディスク実体を再照合する。"""
     if not isinstance(config_digest, str) or not _SHA256.fullmatch(config_digest):
         return False, "invalid_config_digest"
-    result = inspect(root, verify_hashes=True, macos_version=macos_version, arch=arch)
+    # 台帳全体では重複や利用条件も調べる。内容を再読込するのは実際に使う世代だけ。
+    result = inspect(root, verify_hashes=False, macos_version=macos_version, arch=arch)
     if result.registry_broken:
         return False, "registry_corrupt"
     cand = result.by_digest(config_digest)
@@ -933,4 +975,7 @@ def verify_runtime_entity(
         return False, "candidate_not_found"
     if cand.status != STATUS_AVAILABLE:
         return False, cand.reasons[0] if cand.reasons else "candidate_unavailable"
+    problems = _verify_artifacts_on_disk(Path(root) / V2_GENERATIONS_REL / cand.generation_id, cand.artifacts)
+    if problems:
+        return False, problems[0]
     return True, ""

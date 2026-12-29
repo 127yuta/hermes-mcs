@@ -261,7 +261,7 @@ def _default_release_verifier(root: Path) -> tuple[bool, str | None]:
     return True, None
 
 
-def _resolve_approved_target(
+def _lookup_approved_target(
     root: Path,
     *,
     config_digest: str,
@@ -270,7 +270,7 @@ def _resolve_approved_target(
     criteria_path: Path | None = None,
     now: float | None = None,
 ) -> tuple[audio_approval.ApprovalCheck, audio_registry.AudioCandidate]:
-    """全工程一組の config_digest + diarizer_mode が承認済みかつ実体有効であることを検証する。"""
+    """台帳と承認を照合する。内容の照合は呼出元で行い、切替時はその結果を確定まで保持する。"""
     if type(config_digest) is not str or not _SHA256_RE.fullmatch(config_digest):
         raise AudioSwitchError("invalid_fields", status=400)
     if type(diarizer_mode) is not str or diarizer_mode not in audio_registry.SUPPORTED_DIARIZER_METHODS:
@@ -278,7 +278,7 @@ def _resolve_approved_target(
     if report_digest is not None and (type(report_digest) is not str or not _SHA256_RE.fullmatch(report_digest)):
         raise AudioSwitchError("invalid_fields", status=400)
 
-    inspection = audio_registry.inspect(root, verify_hashes=True)
+    inspection = audio_registry.inspect(root, verify_hashes=False)
     if inspection.registry_broken:
         raise AudioSwitchError("registry_corrupt", status=409)
     cand = inspection.by_digest(config_digest)
@@ -288,10 +288,6 @@ def _resolve_approved_target(
     if cand.diarizer.get("method") != diarizer_mode:
         raise AudioSwitchError("unapproved_combination", status=409)
     if cand.status != audio_registry.STATUS_AVAILABLE:
-        raise AudioSwitchError("candidate_artifact_mismatch", status=409)
-
-    verified, _reason = audio_registry.verify_runtime_entity(root, config_digest)
-    if not verified:
         raise AudioSwitchError("candidate_artifact_mismatch", status=409)
 
     if report_digest is not None:
@@ -331,6 +327,38 @@ def _resolve_approved_target(
     raise AudioSwitchError("target_not_approved", status=409)
 
 
+def _resolve_approved_target(
+    root: Path, *, config_digest: str, diarizer_mode: str, report_digest: str | None = None,
+    criteria_path: Path | None = None, now: float | None = None,
+) -> tuple[audio_approval.ApprovalCheck, audio_registry.AudioCandidate]:
+    checked, candidate = _lookup_approved_target(
+        root, config_digest=config_digest, diarizer_mode=diarizer_mode,
+        report_digest=report_digest, criteria_path=criteria_path, now=now,
+    )
+    verified, _reason = audio_registry.verify_runtime_entity(root, config_digest)
+    if not verified:
+        raise AudioSwitchError("candidate_artifact_mismatch", status=409)
+    return checked, candidate
+
+
+def _prepare_activation(
+    root: Path, target: dict[str, Any], *, criteria_path: Path | None,
+    now: float | None, reservation_expires_at: float | None = None,
+) -> tuple[audio_approval.ApprovalCheck, Callable[[], dict[str, Any]]]:
+    if not target.get("report_digest"):
+        raise AudioSwitchError("target_not_approved", status=409)
+    checked, _candidate = _lookup_approved_target(
+        root, config_digest=target.get("config_digest", ""), diarizer_mode=target.get("diarizer_mode", ""),
+        report_digest=target.get("report_digest"), criteria_path=criteria_path, now=now,
+    )
+    try:
+        return checked, audio_approval.prepare_v2_activation(
+            root, checked, criteria_path=criteria_path, now=now, reservation_expires_at=reservation_expires_at,
+        )
+    except (OSError, ValueError) as exc:
+        raise AudioSwitchError("candidate_artifact_mismatch", status=409) from exc
+
+
 def _default_synthetic_check(
     root: Path,
     target: dict[str, Any],
@@ -352,9 +380,6 @@ def _default_synthetic_check(
         )
     except AudioSwitchError as exc:
         return False, exc.code
-    entity_ok, _reason = audio_registry.verify_runtime_entity(root, cand.config_digest)
-    if not entity_ok:
-        return False, "candidate_entity_mismatch"
     # 専用の環境検査があればそれを使い、省略時は文字起こしの実行物が兼ねる。
     gen_dir = Path(root).resolve() / audio_registry.V2_GENERATIONS_REL / cand.generation_id
     exec_art = audio_registry.stage_engine(cand.artifacts, "probe")
@@ -783,13 +808,8 @@ def commit_if_ready(
 
         # 2.5. DB 排他に入る前に、重い承認・実体照合を完了させる（DB書込みロック時間を最小化）。
         try:
-            prechecked, _precand = _resolve_approved_target(
-                root_path,
-                config_digest=target["config_digest"],
-                diarizer_mode=target["diarizer_mode"],
-                report_digest=target.get("report_digest"),
-                criteria_path=criteria_path,
-                now=now,
+            prechecked, activate = _prepare_activation(
+                root_path, target, criteria_path=criteria_path, now=now, reservation_expires_at=expires_at,
             )
         except AudioSwitchError as exc:
             state["status"] = "failed"
@@ -865,15 +885,7 @@ def commit_if_ready(
                     _save_switch_state(root_path, state)
 
                     try:
-                        new_pointer = audio_approval.activate_v2(
-                            root_path,
-                            prechecked.report_digest,
-                            expected_config_digest=prechecked.config_digest,
-                            expected_diarizer_mode=prechecked.diarizer_mode,
-                            criteria_path=criteria_path,
-                            now=now,
-                            reservation_expires_at=expires_at,
-                        )
+                        new_pointer = activate()
                     except audio_approval.ActivationExpired as exc:
                         if str(exc) == "switch_reservation_expired":
                             return _expire_reservation(time.time() if now is None else float(now))
@@ -1007,10 +1019,11 @@ def _do_restore(
     body: dict[str, Any],
     *,
     homecare_path: Path,
-    now_ts: float,
+    now: float | None,
     criteria_path: Path | None = None,
     release_verifier: Callable[[Path], tuple[bool, str | None]] | None = None,
 ) -> dict[str, Any]:
+    now_ts = time.time() if now is None else float(now)
     op_id = body.get("operation_id")
     expected_version = body.get("expected_version")
     if op_id is not None and (type(op_id) is not str or not _OP_ID_RE.fullmatch(op_id)):
@@ -1068,14 +1081,7 @@ def _do_restore(
 
         # 旧構成が依然として承認済み＋実体有効である場合のみ復帰する。
         try:
-            checked, _cand = _resolve_approved_target(
-                root,
-                config_digest=previous.get("config_digest", ""),
-                diarizer_mode=previous.get("diarizer_mode", ""),
-                report_digest=previous.get("report_digest"),
-                criteria_path=criteria_path,
-                now=now_ts,
-            )
+            _checked, restore = _prepare_activation(root, previous, criteria_path=criteria_path, now=now)
         except AudioSwitchError as exc:
             # 旧構成が無効・失効なら active.json を書き換えず recovery_required=True に固定する。
             state["status"] = "recovery_required"
@@ -1107,14 +1113,22 @@ def _do_restore(
                     active_work = _active_work_counts(db)
                     if active_work["total"] > 0:
                         raise AudioSwitchError("audio_deferred_busy", status=409, extra={"active_work": active_work})
-                    restored_ptr = audio_approval.activate_v2(
-                        root,
-                        checked.report_digest,
-                        expected_config_digest=checked.config_digest,
-                        expected_diarizer_mode=checked.diarizer_mode,
-                        criteria_path=criteria_path,
-                        now=now_ts,
-                    )
+                    latest, latest_state = _current_pointer_snapshot(root)
+                    if latest_state != ptr_state or not _pointers_equal(latest, current_ptr):
+                        raise AudioSwitchError("active_reference_mismatch", status=409)
+                    try:
+                        restored_ptr = restore()
+                    except (OSError, ValueError) as exc:
+                        state["status"] = "recovery_required"
+                        state["recovery_required"] = True
+                        state["last_error"] = "previous_config_invalid"
+                        state["updated_at"] = time.time() if now is None else float(now)
+                        state["version"] = int(state["version"]) + 1
+                        _save_switch_state(root, state)
+                        raise AudioSwitchError(
+                            "previous_config_invalid", status=409, extra={"restored": False, "recovery_required": True},
+                        ) from exc
+                    now_ts = restored_ptr["activated_at"]
                     state["status"] = "restored"
                     state["active"] = restored_ptr
                     state["restored_at"] = now_ts
@@ -1188,7 +1202,7 @@ def change(
                     db,
                     body,
                     homecare_path=homecare_path,
-                    now_ts=now_ts,
+                    now=now,
                     criteria_path=criteria_path,
                     release_verifier=release_verifier,
                 )

@@ -4,6 +4,7 @@ All fixtures are strictly synthetic; LLM ~/.mcs-llm-switch/restore.json is never
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from email.message import Message
 import hashlib
 import json
@@ -426,16 +427,29 @@ def test_reservation_expiry_cancel_and_restore_rules(tmp_path, monkeypatch):
 
         monkeypatch.setattr(audio_probe, "run_probe", check_probe)
         monkeypatch.setattr(switch.audio_pipeline, "check_candidate_stages", check_stages)
+        hashed = []
+        hash_file = audio_registry._stream_sha256_nofollow
+
+        def tracked_hash(path):
+            hashed.append((path.parent.name, switch.audio_locks.held_lock_levels()))
+            return hash_file(path)
+
+        monkeypatch.setattr(audio_registry, "_stream_sha256_nofollow", tracked_hash)
         c3 = switch.commit_if_ready(env.root, db, now=10122.0, criteria_path=criteria_path)
         # モデルを読み込む検査は、ほかの重い処理と重ならない排他の中で行う。
         assert [step for step, _ in checks] == ["probe", "stages"]
         assert all("host" in held for _, held in checks)
         assert c3["committed"] is True and c3["active"]["config_digest"] == cand_b.config_digest
+        assert {generation for generation, _ in hashed} == {"gen-b"}
+        assert all("short_db_tx" not in locks for _, locks in hashed)
 
+        hashed.clear()
         switch.change(handler, {"action": "restore"}, now=10130.0, criteria_path=criteria_path)
         code, r_ok = handler.responses[-1]
         assert code == 200 and r_ok["restored"] is True and r_ok["recovery_required"] is False
         assert r_ok["active"]["config_digest"] == cand_a.config_digest
+        assert {generation for generation, _ in hashed} == {"gen-a"}
+        assert all("short_db_tx" not in locks for _, locks in hashed)
 
         # 4. Switch A -> B again, then corrupt A's artifact -> restore MUST refuse and set recovery_required=True!
         switch.change(
@@ -593,9 +607,10 @@ def test_switch_deadlines_are_checked_again_before_writing_the_pointer(tmp_path,
         return True, None
 
     def verify_at_deadline(*args, **kwargs):
-        verify(*args, **kwargs)
+        checked = verify(*args, **kwargs)
         if stage == "activation":
             clock.now = expiry
+        return checked
 
     monkeypatch.setattr(audio_approval, "_verify_registry_entity_if_present", verify_at_deadline)
     db = homecare_store.connect(env.homecare, env.registry.modules)
@@ -607,4 +622,59 @@ def test_switch_deadlines_are_checked_again_before_writing_the_pointer(tmp_path,
     assert result["committed"] is False
     assert result["error_code"] == ("switch_reservation_expired" if deadline == "reservation" else "approval_expired")
     assert switch.switch_state(env.root)["status"] == ("expired" if deadline == "reservation" else "failed")
+    assert not (env.root / audio_approval.ACTIVE_POINTER_REL).exists()
+
+
+@pytest.mark.parametrize("change", ["overwrite", "replace", "registry", "receipt", "new_receipt"])
+def test_switch_rejects_changes_between_hashing_and_the_write_transaction(tmp_path, monkeypatch, change):
+    criteria_path, level = _make_criteria(tmp_path)
+    env = _setup_office(tmp_path, monkeypatch, switch_enabled=True)
+    cand, receipt, _other, _other_receipt, weights = _install_two_candidates_and_approve(
+        env.root, criteria_path, level, now_ts=10000.0)
+    handler = _make_handler(env.server, user=env.admin_user, cookie=env.admin_cookie)
+    switch.change(handler, {
+        "action": "plan", "target_config_digest": cand.config_digest, "target_diarizer_mode": "none",
+    }, now=10001.0, criteria_path=criteria_path)
+    code, planned = handler.responses[-1]
+    assert code == 200
+    switch.change(handler, {
+        "action": "reserve", "operation_id": planned["operation_id"], "expected_version": planned["expected_version"],
+    }, now=10002.0, criteria_path=criteria_path)
+    assert handler.responses[-1][0] == 202
+    short_tx = switch.audio_locks.short_db_tx
+
+    @contextmanager
+    def changed(db):
+        # 同じサイズと更新日時でも、同じファイルを書き換えた場合と別のファイルを置いた場合を拒否する。
+        if change in ("overwrite", "replace"):
+            info = weights.stat()
+            target = weights if change == "overwrite" else weights.with_name("replacement")
+            target.write_bytes(b"x" * info.st_size)
+            target.chmod(info.st_mode & 0o777)
+            os.utime(target, ns=(info.st_atime_ns, info.st_mtime_ns))
+            if change == "replace":
+                target.replace(weights)
+        elif change == "registry":
+            (env.root / audio_registry.V2_REGISTRY_REL).unlink()
+        else:
+            path = env.root / audio_approval.RECEIPTS_DIR_REL / f"{receipt.report_digest}.json"
+            if change == "receipt":
+                path.unlink()
+            else:
+                # 同じ報告への有効な受領記録でも、検査時の承認と違えば使わない。
+                revised = json.loads(path.read_text(encoding="utf-8"))
+                revised["at"] += 1
+                path.write_text(json.dumps(revised), encoding="utf-8")
+        with short_tx(db):
+            yield db
+
+    monkeypatch.setattr(switch.audio_locks, "short_db_tx", changed)
+    db = homecare_store.connect(env.homecare, env.registry.modules)
+    try:
+        result = switch.commit_if_ready(env.root, db, now=10003.0, criteria_path=criteria_path,
+                                        synthetic_checker=lambda *_args: (True, None))
+    finally:
+        db.close()
+    assert result["committed"] is False and result["status"] == "failed"
+    assert result["error_code"] == "switch_commit_failed"
     assert not (env.root / audio_approval.ACTIVE_POINTER_REL).exists()
