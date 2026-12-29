@@ -27,10 +27,10 @@ function homePacketText(packet, targets) {
   return [names.join("、"), packet.packets_per_dose == null ? "包数不明" : packet.packets_per_dose + "包／回", dates].join(" ・ ");
 }
 function homePacketMatches(actual, sent) {
-  if (sent === undefined) return true;
+  if (sent === undefined) return actual == null;
   if (sent === null) return actual === null;
   return actual?.starts_on === sent.starts_on && actual.ends_on === sent.ends_on &&
-    actual.packets_per_dose === sent.packets_per_dose && actual.members.length === sent.members.length &&
+    actual.packets_per_dose === sent.packets_per_dose && Array.isArray(actual.members) && actual.members.length === sent.members.length &&
     sent.members.every(member => actual.members.some(t => sameHomeMember(t, member)));
 }
 function homeObservationText(row, range = row, withinPlace = false) {
@@ -253,8 +253,11 @@ function homeEditor(data, valid, refresh, {visit, target}, old = null, cancel = 
   const title = cancel ? "観察を取り消す" : old ? "この観察を訂正" : "新しい観察を記録";
   return rxPaperAction(title, () => {
     const guard = patientWriteGuard(patient);
-    const live = () => valid() && guard() && canWriteNonclinical() &&
+    // A collapsed panel can retain this form and its pending draft. Only an
+    // open panel permits a new submission or a restore.
+    const owner = () => valid.ownsWrite() && guard() && canWriteNonclinical() && form.isConnected &&
       visit?.visit_id === visitId && visit?.version === visitVersion;
+    const live = () => valid() && owner();
     const visits = data.visits.filter(v => v.staff_id === hc.actor &&
       (old ? v.visit_id === old.visit_id : !visit || v.visit_id === visitId) &&
       (v.visit_id !== visitId || !visitVersion || visitVersion === v.version));
@@ -301,8 +304,13 @@ function homeEditor(data, valid, refresh, {visit, target}, old = null, cancel = 
     form.append(actions.box);
     let revision = 0;
     const reset = guardForm(form, title, () => {++revision;});
+    const receipt = {create() {
+      const key = newRequestKey();
+      return key && Date.now() + "-" + key;
+    }};
+    form.draftRestoredNote = "下書きを復元しました。登録する前に、同じ観察が履歴にないか確認してください。";
     bindEditorDraft(form, ["homeObservation", patient, visits.map(v => [v.visit_id, v.version]),
-      target || null, old?.observation_id || null, old?.version || 0, cancel], live);
+      target || null, old?.observation_id || null, old?.version || 0, cancel], owner, live, receipt);
     let lastRequest;
     form.onsubmit = event => {
       event.preventDefault();
@@ -336,99 +344,148 @@ function homeEditor(data, valid, refresh, {visit, target}, old = null, cancel = 
       }
       const body = {values, supersedes: old?.observation_id || null, expected_version: old?.version || 0, reason: reason || "", cancelled: cancel};
       const signature = JSON.stringify(body);
-      if (lastRequest?.signature !== signature) {
-        const key = newRequestKey();
+      if (lastRequest?.signature !== signature || receipt.key && receipt.key !== lastRequest.key) {
+        const key = receipt.key || receipt.create();
         if (!key) return warn("受付番号を作れません。画面を更新してからお試しください。");
-        lastRequest = {signature, key: Date.now() + "-" + key};
+        lastRequest = {signature, key};
       }
       const reviewed = revision;
+      let sent = false;
       return actions.submit({op: "pharmacy/home-observation.save", body: {...body, request_key: lastRequest.key},
         review: {title: "手元の薬の確認", fields: review, accept: title},
+        hold: () => {sent = true;},
         blocked: () => (reviewed !== revision || v.version !== values.visit_version || read().visit !== id) &&
           "確認中に入力や訪問が変わりました。保存する内容をもう一度確認してください。",
         isStale: error => error.code === "stale_client",
         failure: error => error.fields?.includes("packet") ? "包の内訳を保存できませんでした。対象の薬・場所・期間・包数を確認してください。" : error.message,
         verify: ({record}) => record?.patient_id === patient && record.observation_id > 0 && record.version === (old?.version || 0) + 1,
-        onResult: ({record}) => {
-          reset(); actions.controls.disabled = true;
-          actions.message.textContent = "保存しました。";
-          return refresh(record, cancel ? old.packet : values.packet);
-        }}, {guard: live});
+        onResult: async ({record}) => {
+          actions.controls.disabled = true;
+          actions.message.textContent = "保存後の記録を確認しています…";
+          const retired = reviewed === revision && await retireEditorDraft(form);
+          if (!owner()) return;
+          if (reviewed === revision) reset();
+          else actions.controls.disabled = false;
+          actions.message.textContent = "";
+          return refresh(record, cancel ? old.packet : values.packet, retired);
+        }}, {guard: () => sent ? owner() : live()});
     };
     return form;
   });
 }
 function pharmacyHomeObservations(patient, current, options = {}) {
   const visit = typeof options.visit === "number" ? {visit_id: options.visit} : options.visit;
-  let saved;
+  // A second editor may keep this panel mounted. Each receipt still needs its
+  // own read-back, including when a later save overtakes the first read.
+  const receipts = new Map();
   return pharmacyReadPanel(patient, "手元を確認", async (reload, valid, summary, original) => {
-    const accepted = saved;
-    saved = null;
-    const data = await original("hc/pharmacy/home-observations", {});
-    if (data.patient_id !== patient || data.items.some(r => r.patient_id !== patient)) throw new Error(WRITE_GUARD_MOVED);
-    const byId = new Map(data.items.map(r => [r.observation_id, r]));
-    const result = el("div", null, "previsit-lines home-observations");
-    const refresh = (record, packet) => {
-      if (!valid()) return;
-      saved = record && {record, packet, same: careScopeGuard()};
-      summary.focus();
-      return reload();
+    const read = async () => {
+      const data = await original("hc/pharmacy/home-observations", {});
+      if (data.patient_id !== patient || data.items.some(r => r.patient_id !== patient)) throw new Error(WRITE_GUARD_MOVED);
+      return data;
     };
-    if (accepted?.same()) {
-      const found = byId.get(accepted.record.observation_id);
-      result.append(el("p", found?.version === accepted.record.version && homePacketMatches(found.packet, accepted.packet) ?
-        "保存しました。 " + homeObservationText(found) :
-        "保存後の記録を確認できません。画面を更新してください。", "state-note", {role: "status"}));
-    }
+    const data = await read();
     const {target, observation} = options;
+    const status = el("div", null, "previsit-lines", {role: "status", tabIndex: -1, hidden: true});
+    const result = el("div", null, "previsit-lines home-observations", status);
+    const list = el("div", null, "previsit-lines");
+    let turn = 0, deferred = false;
+    const refresh = async (record, packet, retired) => {
+      if (!valid.ownsWrite()) return;
+      if (record) receipts.set(record.observation_id, {record, packet, retired, same: careScopeGuard()});
+      const now = ++turn;
+      if (!hasEditors(result)) {
+        if (valid()) summary.focus();
+        return reload();
+      }
+      deferred = !valid();
+      if (deferred) return;
+      // Keep feedback by the history, below a long new-entry form. Leave
+      // focus alone if the operator has already moved on to another editor.
+      list.before(status);
+      status.hidden = false;
+      status.textContent = "最新の記録を確認しています…";
+      try {
+        const updated = await read();
+        if (valid() && now === turn) render(updated);
+      } catch (error) {
+        if (now === turn && !valid()) deferred = true;
+        if (valid() && now === turn) status.replaceChildren(readProblem("保存後の記録を確認できません。", error, () => refresh()));
+      }
+      if (valid() && now === turn && !status.hidden && document.activeElement === document.body) status.focus();
+    };
+    result.onReopen = () => {if (deferred && valid()) return refresh();};
     const shown = target ? data.targets.filter(t => homeMatches(t, target)) : [];
     if (target) result.append(el("p", shown.length ? shown.map(homeTargetText).join(" ／ ") :
       "表示後に対象の版が変わりました。画面を更新してください。", "state-note"));
     const editable = hc.actor && canWriteNonclinical();
     if (editable && !observation && (!target || shown.length)) result.append(homeEditor(data, valid, refresh, {visit, target}));
-    const history = el("details", null, "hc-details", el("summary", "変更前と取消の記録"));
-    const sections = new Map();
-    let recheck = 0;
-    const latest = data.visits.find(v => data.items.some(r => r.current && r.visit_id === v.visit_id));
-    const compared = visit || latest;
-    const compare = Boolean(visit || latest && data.items.some(r => r.current && r.visit_id !== latest.visit_id));
-    for (const group of data.groups) {
-      const rows = group.ids.map(id => byId.get(id)).filter(r => r && (!observation || r.observation_id === observation) &&
-        (!target || r.targets.some(t => homeMatches(t, target))));
-      if (!rows.length) continue;
-      const first = rows[0], label = first.place + " ・ " + HOME_PLACE[first.place_kind];
-      const detail = el("details", null, "hc-details", homeObservationSummary(first, observation ? first : group, rows.length));
-      for (const r of rows) {
-        detail.append(homeObservationBasis(r, true));
-        if (editable && r.current && !r.visit_cancelled && data.visits.some(v => v.visit_id === r.visit_id && v.staff_id === hc.actor)) {
-          detail.append(homeEditor(data, valid, refresh, {visit}, r), homeEditor(data, valid, refresh, {visit}, r, true));
+    result.append(list);
+    function render(data) {
+      const byId = new Map(data.items.map(r => [r.observation_id, r]));
+      const notices = [];
+      const identifyPacket = receipts.size > 1 || hasEditors(list);
+      for (const [id, {record, packet, retired, same}] of receipts) {
+        if (!same()) {receipts.delete(id); continue;}
+        const found = byId.get(id);
+        const matches = found?.version === record.version && homePacketMatches(found.packet, packet);
+        const label = "観察 " + id + " ・ 第" + record.version + "版";
+        const message = matches ?
+          "保存しました。 " + homeObservationText(found) + (identifyPacket && packet ? " 同じ包　" + homePacketText(packet, found.targets) : "") :
+          "保存後の記録を確認できません（" + label + "）。画面を更新してください。" +
+          (packet ? " 送信した内訳　" + homePacketText(packet, data.targets) : "");
+        notices.push(el("p", message + (retired ? "" : " 下書きの削除を確認できません。再登録する前に履歴を確認してください。"), "state-note"));
+        if (matches) receipts.delete(id);
+      }
+      status.replaceChildren(...notices);
+      status.hidden = !notices.length;
+      if (preserveEditors(list, () => refresh(), "観察履歴")) return;
+      list.replaceChildren();
+      const history = el("details", null, "hc-details", el("summary", "変更前と取消の記録"));
+      const sections = new Map();
+      let recheck = 0;
+      const latest = data.visits.find(v => data.items.some(r => r.current && r.visit_id === v.visit_id));
+      const compared = visit || latest;
+      const compare = Boolean(visit || latest && data.items.some(r => r.current && r.visit_id !== latest.visit_id));
+      for (const group of data.groups) {
+        const rows = group.ids.map(id => byId.get(id)).filter(r => r && (!observation || r.observation_id === observation) &&
+          (!target || r.targets.some(t => homeMatches(t, target))));
+        if (!rows.length) continue;
+        const first = rows[0], label = first.place + " ・ " + HOME_PLACE[first.place_kind];
+        const detail = el("details", null, "hc-details", homeObservationSummary(first, observation ? first : group, rows.length));
+        for (const r of rows) {
+          detail.append(homeObservationBasis(r, true));
+          if (editable && r.current && !r.visit_cancelled && data.visits.some(v => v.visit_id === r.visit_id && v.staff_id === hc.actor)) {
+            detail.append(homeEditor(data, valid, refresh, {visit}, r), homeEditor(data, valid, refresh, {visit}, r, true));
+          }
         }
+        if (observation) detail.open = true;
+        if (!first.current || first.stale) {
+          if (first.current && first.stale && !first.visit_cancelled) recheck++;
+          if (observation) history.open = true;
+          history.append(detail);
+          continue;
+        }
+        if (!sections.has(label)) sections.set(label, [[], []]);
+        sections.get(label)[compare && compared.visit_id !== first.visit_id ? 0 : 1].push(detail);
       }
-      if (observation) detail.open = true;
-      if (!first.current || first.stale) {
-        if (first.current && first.stale && !first.visit_cancelled) recheck++;
-        if (observation) history.open = true;
-        history.append(detail);
-        continue;
+      for (const [label, [earlier, now]] of sections) {
+        const group = el("div", null, "period-fields");
+        if (compare) group.append(el("div", null, "previsit-lines", el("strong", "ほかの訪問"), earlier.length ? earlier : el("p", "確認記録なし")));
+        group.append(el("div", null, "previsit-lines", compare ? el("strong", visit ? "今回の訪問" : "直近の訪問 " + latest.visit_date) : null, now.length ? now : el("p", "確認記録なし")));
+        list.append(el("div", null, "hc-section-body", el("h4", label), group));
       }
-      if (!sections.has(label)) sections.set(label, [[], []]);
-      sections.get(label)[compare && compared.visit_id !== first.visit_id ? 0 : 1].push(detail);
+      if (!sections.size) list.append(el("p", "現時点の確認記録はありません。", "hc-quiet"));
+      if (history.children.length > 1) {
+        if (recheck) history.firstChild.append(el("span", "再確認 " + recheck + "件", "state-note"));
+        list.append(history);
+      }
+      if (shown.length && !observation) {
+        const previous = homePreviousEditions(data.items, target);
+        if (previous) list.append(previous);
+      }
     }
-    for (const [label, [earlier, now]] of sections) {
-      const group = el("div", null, "period-fields");
-      if (compare) group.append(el("div", null, "previsit-lines", el("strong", "ほかの訪問"), earlier.length ? earlier : el("p", "確認記録なし")));
-      group.append(el("div", null, "previsit-lines", compare ? el("strong", visit ? "今回の訪問" : "直近の訪問 " + latest.visit_date) : null, now.length ? now : el("p", "確認記録なし")));
-      result.append(el("div", null, "hc-section-body", el("h4", label), group));
-    }
-    if (!sections.size) result.append(el("p", "現時点の確認記録はありません。", "hc-quiet"));
-    if (history.children.length > 1) {
-      if (recheck) history.firstChild.append(el("span", "再確認 " + recheck + "件", "state-note"));
-      result.append(history);
-    }
-    if (shown.length && !observation) {
-      const previous = homePreviousEditions(data.items, target);
-      if (previous) result.append(previous);
-    }
+    render(data);
     if (visit && editable) {
       const active = data.visits.find(v => v.visit_id === visit.visit_id && v.staff_id === hc.actor);
       if (active) result.append(rxPaperAction("未確認の範囲を申し送る", () => {

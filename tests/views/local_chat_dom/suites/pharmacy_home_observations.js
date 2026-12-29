@@ -1,6 +1,6 @@
 "use strict";
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {sandbox, content, settle, find, findAll, StubEvent, document} = require("../runtime");
+const {sandbox, content, settle, find, findAll, button, StubEvent, document} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
 const {rxWorkspaceHarness} = require("../rx_support");
 const run = code => vm.runInContext(code, sandbox);
@@ -465,10 +465,244 @@ async function packetOwnership() {
   }
 }
 
+// Supply the compound selector, enabled options and field properties missing from the stub DOM.
+async function focusDraft(form) {
+  const matches = form.matches.bind(form), query = form.querySelectorAll.bind(form), selector = run("draftSelector");
+  const controls = query("input, select").filter(f => f.type !== "checkbox" || f.dataset.draftChoice);
+  form.matches = s => s === "[data-draft-bound]" ? Boolean(form.dataset.draftBound) : matches(s);
+  form.querySelectorAll = s => s === selector ? controls : query(s);
+  for (const field of controls) {
+    field.hasAttribute = name => field.getAttribute(name) !== null;
+    if (field.tagName !== "select") Object.defineProperty(field, "options", {value: undefined});
+    else for (const option of field.options) {
+      const match = option.matches.bind(option);
+      option.matches = s => s === ":enabled" ? !option.disabled : match(s);
+    }
+  }
+  controls[0].dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+  await settle();
+  return form;
+}
+
+async function draftCase(check) {
+  const crypto = sandbox.crypto;
+  try {
+    sandbox.crypto = {subtle: {digest: async (_, bytes) => require("node:crypto").createHash("sha256").update(bytes).digest()}};
+    await packetCase(async ({h, open, edit, record, data}) => {
+      let serial = 0;
+      const revision = () => (++serial).toString(16).padStart(64, "0");
+      const draft = {value: null, version: revision()}, replies = new Map();
+      const writes = () => h.posts.filter(([op]) => op.endsWith(save)).map(([, body]) => body);
+      const ops = () => h.posts.filter(([op]) => op.endsWith("editor-draft")).map(([, body]) => body.op);
+      h.writes["editor-draft"] = body => {
+        if (body.op !== "read") {
+          if (body.version !== draft.version) return {ok: false, status: 409};
+          Object.assign(draft, {value: body.value ?? null, version: revision()});
+        }
+        return {ok: true, data: {...draft}};
+      };
+      h.writes[save] = body => {
+        if (!replies.has(body.request_key)) replies.set(body.request_key, record(body));
+        return replies.get(body.request_key);
+      };
+      const fresh = async () => {
+        const panel = await open(), form = await focusDraft(await edit(panel));
+        return {panel, form};
+      };
+      const restore = async () => {
+        const {form} = await fresh();
+        const recover = button(form, "下書きを復元");
+        assert.ok(recover && !recover.disabled && !recover.hidden, content(form));
+        await recover.onclick();
+        return form;
+      };
+      const flush = async form => {
+        form.dispatchEvent(new StubEvent("focusout"));
+        await settle();
+      };
+      const {panel, form} = await fresh();
+      fillObserved(form);
+      selectPair(form);
+      await check({h, data, form, panel, draft, fresh, restore, flush, writes, ops});
+    });
+  } finally {sandbox.crypto = crypto;}
+}
+
+async function packetSubmissionDraft() {
+  await draftCase(async ({h, form, panel, draft, fresh, flush, ops}) => {
+    await flush(form);
+    assert.ok(draft.value);
+    const apply = h.writes["editor-draft"];
+    let finish;
+    h.writes["editor-draft"] = body => body.op !== "drop" ? apply(body) :
+      new Promise(resolve => {finish = () => resolve(apply(body));});
+    const saving = submit(form);
+    await settle();
+    assert.equal(ops().at(-1), "drop");
+    assert.equal(h.reads.length, 1, "keep the owner mounted until deletion is acknowledged");
+    assert.equal(panel.querySelector("form"), form);
+    finish();
+    await saving;
+    assert.equal(draft.value, null);
+    assert.equal(button((await fresh()).form, "下書きを復元"), null);
+  });
+  for (const failure of ["lost", "drop"]) {
+    await draftCase(async ({h, data, panel, form, flush, restore, writes}) => {
+      await flush(form);
+      const saveOnce = h.writes[save], apply = h.writes["editor-draft"];
+      if (failure === "lost") h.writes[save] = body => {saveOnce(body); return {unknown: true};};
+      else h.writes["editor-draft"] = body => body.op === "drop" ? {ok: false, status: 503} : apply(body);
+      await submit(form);
+      assert.equal(writes().length, 1);
+      if (failure === "drop") assert.match(content(panel), /下書きの削除を確認できません/);
+      else assert.doesNotMatch(content(panel), /未登録|保存しました/);
+      h.writes[save] = saveOnce;
+      h.writes["editor-draft"] = apply;
+      const resumed = await restore();
+      assert.match(content(resumed), /同じ観察が履歴にないか確認/);
+      assert.equal(byName(resumed, "packets_per_dose")[0].value, "1");
+      await submit(resumed);
+      assert.deepEqual(writes()[1], writes()[0], failure);
+      assert.equal(data.items.length, 1, failure);
+    });
+  }
+  await draftCase(async ({h, form, draft, flush, restore}) => {
+    await flush(form);
+    const saveOnce = h.writes[save];
+    let answer;
+    h.writes[save] = body => new Promise(resolve => {answer = () => resolve(saveOnce(body));});
+    const saving = submit(form);
+    await settle();
+    const other = await restore();
+    fill(other, {packets_per_dose: "2"});
+    await flush(other);
+    const newer = {...draft};
+    answer();
+    await saving;
+    assert.deepEqual(draft, newer, "an older receipt cannot retire another tab's edit");
+    assert.equal(byName(await restore(), "packets_per_dose")[0].value, "2");
+  });
+  await draftCase(async ({h, form, draft, flush, restore, writes}) => {
+    await flush(form);
+    // An explicitly chosen pre-upgrade draft still restores. Its next submission
+    // must be recoverable, while a correction gets a different receipt.
+    draft.value = JSON.stringify(JSON.parse(draft.value).entries);
+    const legacy = await restore();
+    await flush(legacy);
+    h.writes[save] = () => ({unknown: true});
+    await submit(legacy);
+    const resumed = await restore();
+    await submit(resumed);
+    assert.deepEqual(writes()[1], writes()[0]);
+    const changed = await restore();
+    fill(changed, {packets_per_dose: "2"});
+    await submit(changed);
+    assert.notEqual(writes()[2].request_key, writes()[0].request_key);
+  });
+}
+
+async function packetSiblingReadBack() {
+  for (const scenario of ["match", "missing", "collapsed", "out-of-order"]) {
+    await packetCase(async ({h, data, open, edit, record}) => {
+      const missing = scenario === "missing" || scenario === "out-of-order";
+      const panel = await open(), original = await edit(panel);
+      fillObserved(original);
+      selectPair(original);
+      await submit(original);
+      const next = await edit(panel);
+      fillObserved(next);
+      change(byName(next, "packet_member")[1], true);
+      fill(next, {packet_start: "2026-06-21", packets_per_dose: "1", note: "合成の別包"});
+      const correction = await edit(panel, "この観察を訂正");
+      fill(correction, {packets_per_dose: "2", reason: "合成の数え直し"});
+      h.writes[save] = body => {
+        const result = record(body);
+        if (missing && body.supersedes) data.items[0].packet = null;
+        return result;
+      };
+      const notes = byName(next, "note")[0];
+      notes.focus();
+      const reads = h.reads.length;
+      let finish;
+      if (scenario === "out-of-order" || scenario === "collapsed") {
+        h.answers[route] = () => new Promise(resolve => {finish = () => resolve(data);});
+      }
+      const saving = submit(correction);
+      await settle();
+      assert.equal(h.reads.length, reads + 1);
+      if (scenario === "collapsed") {
+        panel.open = false;
+        await panel.ontoggle();
+        finish();
+        await saving;
+        h.answers[route] = data;
+        panel.open = true;
+        await panel.ontoggle();
+        assert.equal(h.reads.length, reads + 2);
+      } else if (scenario === "out-of-order") {
+        h.answers[route] = data;
+        await submit(next);
+        finish();
+        await saving;
+        const status = find(panel, n => n.getAttribute("role") === "status" && content(n).includes("保存後の記録"));
+        assert.match(content(status), /保存後の記録を確認できません.*合成錠B.*合成錠E.*2包／回.*保存しました.*合成錠D 10mg.*1包／回/s);
+        return;
+      } else await saving;
+      assert.equal(document.activeElement, notes);
+      assert.equal(panel.querySelector("form"), next);
+      assert.equal(notes.value, "合成の別包");
+      assert.deepEqual(byName(next, "packet_member").map(t => t.checked), [false, true, false]);
+      if (missing) {
+        assert.match(content(panel), /保存後の記録を確認できません/);
+        assert.doesNotMatch(content(panel), /保存しました/);
+      } else assert.match(content(panel), /訂正後・第2版.*2包／回.*訂正前.*1包／回/s);
+      await submit(next);
+      assert.deepEqual(h.posts[2][1].values.packet.members.map(m => m.position), [4]);
+      assert.match(content(panel), /同じ包　合成錠D 10mg.*1包／回/s);
+      if (missing) assert.match(content(panel), /保存後の記録を確認できません/);
+    });
+  }
+}
+
+async function packetCollapsedDraft() {
+  for (const change of ["reopen", "patient", "actor"]) {
+    await draftCase(async ({h, form, panel, flush, restore, ops}) => {
+      const apply = h.writes["editor-draft"];
+      let answer;
+      h.writes["editor-draft"] = body => {
+        const reply = apply(body);
+        if (body.op !== "save" || answer) return reply;
+        return new Promise(resolve => {answer = () => resolve(reply);});
+      };
+      await flush(form);
+      fill(form, {source: "family"});
+      panel.open = false;
+      await panel.ontoggle();
+      if (change !== "reopen") h.model[change]++;
+      answer();
+      await settle();
+      panel.open = true;
+      await panel.ontoggle();
+      h.flush();
+      await settle();
+      if (change !== "reopen") return assert.deepEqual(ops(), ["read", "save"]);
+      assert.deepEqual(ops(), ["read", "save", "save"]);
+      const recovered = await restore();
+      assert.equal(byName(recovered, "source")[0].value, "family");
+      assert.equal(byName(recovered, "packets_per_dose")[0].value, "");
+      assert.ok(byName(recovered, "packet_member").every(box => !box.checked));
+      assert.ok(packetDetail(recovered).hidden);
+    });
+  }
+}
+
 module.exports = [whenPharmacy(collected("1585 separate observation editions, visits and operators", observations)),
   whenPharmacy(collected("1585 a save acknowledgement belongs to its original operator and read-back", savedObservation)),
   whenPharmacy(collected("1778 record only the witnessed subset and preserve its editions through cancellation", packetHistory)),
   whenPharmacy(collected("1778 a changed scope never carries a packet into a new observation or legacy server", packetScope)),
   whenPharmacy(collected("1778 correction needs the same editions or an explicit replacement or removal", packetCorrections)),
   whenPharmacy(collected("1778 refused or unverified writes never drop or resend a packet silently", packetFailures)),
-  whenPharmacy(collected("1778 a review cannot outlive its patient, staff, visit, edition or scope", packetOwnership))];
+  whenPharmacy(collected("1778 a review cannot outlive its patient, staff, visit, edition or scope", packetOwnership)),
+  whenPharmacy(collected("1778 retire only the submitted draft and reuse its receipt after an uncertain reply", packetSubmissionDraft)),
+  whenPharmacy(collected("1778 verify each correction while retaining a separate observation in progress", packetSiblingReadBack)),
+  whenPharmacy(collected("1778 collapsing an editor never revives a superseded witnessed packet", packetCollapsedDraft))];

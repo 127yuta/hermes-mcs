@@ -153,6 +153,7 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
   const reload = async () => {
     if (hasEditors(panel)) {
       for (const form of panel.querySelectorAll("form")) form.refreshDraftAvailability?.();
+      if (panel.open) return body.firstElementChild?.onReopen?.();
       return;
     }
     clear();

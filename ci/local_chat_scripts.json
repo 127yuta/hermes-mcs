@@ -6840,7 +6840,8 @@
      "bindDisclosureEscape",
      "el",
      "fmt",
-     "kv"
+     "kv",
+     "readProblem"
     ],
     "homecare_registry.js": [
      "WRITE_GUARD_MOVED",
@@ -6851,7 +6852,8 @@
      "siteDateTime"
     ],
     "editor_drafts.js": [
-     "bindEditorDraft"
+     "bindEditorDraft",
+     "retireEditorDraft"
     ],
     "record_forms.js": [
      "canWriteNonclinical",
@@ -6859,8 +6861,10 @@
      "formValues",
      "guardForm",
      "halfWidthNumber",
+     "hasEditors",
      "leaveEditors",
-     "newRequestKey"
+     "newRequestKey",
+     "preserveEditors"
     ],
     "patient_visits.js": [
      "nextCarryoverForm"

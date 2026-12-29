@@ -335,7 +335,7 @@ async function retireEditorDraft(form) {
   delete form.dataset.draftBound;
   return true;
 }
-function bindEditorDraft(form, identity, permitted = () => true, editable = () => true) {
+function bindEditorDraft(form, identity, permitted = () => true, editable = () => true, receipt = null) {
   if (hc.editorDrafts === false || !globalThis.crypto?.subtle || !form?.addEventListener) return;
   editorDrafts.get(form)?.stop();
   const bound = new AbortController();
@@ -399,7 +399,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
     invalid: "入力途中の値があるため一時保存を待っています。",
     unverified: "元の作業を確認できるまで、追記は一時保存していません。",
     pendingRemoval: "元の作業を確認できるまで、下書きの削除を待っています。",
-    pending: "下書きを保存中…", saving: "下書きを保存中…", saved: "一時保存済み（未登録）",
+    pending: "下書きを保存中…", saving: "下書きを保存中…", saved: receipt ? "一時保存済み" : "一時保存済み（未登録）",
     conflict: "下書きの状態を確認できません。この入力は一時保存していません。画面を閉じずに内容を確認してください。",
     unknown: "一時保存の結果を確認できません。画面を閉じずに入力を残してください。",
     error: "下書きを取得できません。入力した内容は画面を閉じると失われます。",
@@ -450,9 +450,25 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       return changed && !f.matches(":disabled") ? [[i, draftValue(f)]] : [];
     });
     const incomplete = () => fields.some(f => f.validity?.badInput || f.draftInvalid?.());
+    // Only editors with idempotent submissions opt in. Bind the key to this exact
+    // sparse input, never to the reusable editor identity or an unchosen draft.
+    let keyedInput;
+    function encode(values) {
+      const input = JSON.stringify(values);
+      if (!receipt) return input;
+      if (input !== keyedInput) {
+        receipt.key = receipt.create();
+        keyedInput = input;
+      }
+      return receipt.key ? JSON.stringify({entries: values, request_key: receipt.key}) : input;
+    }
     function restored(value, choose) {
-      let entries;
+      let entries, requestKey;
       try {entries = JSON.parse(value);} catch {entries = null;}
+      if (receipt && typeof entries?.request_key === "string" && /^[0-9]{13}-[a-zA-Z0-9_-]{16,106}$/.test(entries.request_key)) {
+        requestKey = entries.request_key;
+        entries = entries.entries;
+      }
       const applicable = () => sameOwner() && editable() && structure() && draftRestoreValues(form, fields, entries);
       const restore = el("button", "下書きを復元", "text-button", {type: "button"});
       const discard = el("button", "", "text-button", {type: "button"});
@@ -497,6 +513,11 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
           refused = !values || !applyDraftValues(form, values, sameOwner, applicable, choose);
         } finally {applying = false;}
         if (refused) return refresh();
+        if (receipt) {
+          keyedInput = requestKey && JSON.stringify(entries);
+          receipt.key = requestKey;
+          if (!requestKey) active.edit(); // Upgrade an explicitly restored legacy draft.
+        }
         if (sameOwner()) fields[entries[0][0]].focus();
       };
       discard.onclick = () => {
@@ -552,8 +573,11 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       refreshChoice?.(invalid, values.length > 0);
       if (invalid) {stream.pause(); return false;}
       retainRemoval(!values.length);
-      if (values.length) stream.change(JSON.stringify(values));
-      else stream.clear({automatic: true});
+      if (values.length) stream.change(encode(values));
+      else {
+        if (receipt) receipt.key = keyedInput = undefined;
+        stream.clear({automatic: true});
+      }
       return true;
     }
     active = {stream, sameOwner, edit, clean: () => structure() && !changes().length,
