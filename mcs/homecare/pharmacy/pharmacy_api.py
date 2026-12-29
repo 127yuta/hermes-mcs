@@ -607,9 +607,14 @@ def _read_residuals(db, params, ctx):
     visit = _optional_id(params.get("visit"))
     patient = _id(params.get("patient"))
     if params.get("part") == "evidence":
-        if set(params) - {"part", "patient", "prescription"}:
+        session = ctx.actor_context or {}
+        actor = session.get("staff_id")
+        if (set(params) - {"part", "patient", "prescription", "actor", "reconcile"}
+                or params.get("reconcile", "1") not in ("0", "1")
+                or "actor" in params and (session.get("auth_method") != "session" or _id(params["actor"]) != actor)):
             raise ValueError("bad_request")
-        return pharmacy_residual_evidence.read(db, patient, _id(params.get("prescription")))
+        return pharmacy_residual_evidence.read(db, patient, _id(params.get("prescription")), allowed=ctx.allowed,
+                                               actor=None if params.get("reconcile") == "0" else actor)
     result = residuals.listing(db, patient, visit, params)
     if visit is not None and "supply" in params:
         result["supply"] = supply_observations.of_visit(db, patient, visit)
