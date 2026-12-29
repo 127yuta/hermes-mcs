@@ -468,18 +468,17 @@ function rxDrawMarks(grid, data) {
 const rxVisibleTime = (() => {
   let hiddenAt = document.hidden ? Date.now() : null, hidden = 0;
   const notify = () => {
-    for (const form of document.body.querySelectorAll(".rx-workspace")) form.entryVisibility?.(document.hidden);
+    const covered = document.hidden || Boolean(document.documentElement?.hidden);
+    for (const form of document.body.querySelectorAll(".rx-workspace")) form.entryVisibility?.(covered);
   };
   document.addEventListener?.("visibilitychange", () => {
     if (document.hidden) hiddenAt ??= Date.now();
     else if (hiddenAt !== null) {hidden += Date.now() - hiddenAt; hiddenAt = null;}
     notify();
   }, {capture: true});
-  // A shared screen remains hidden until the session check succeeds.
+  // A shared screen may be covered for a session check even without leaving the tab.
   if (typeof MutationObserver === "function" && document.documentElement) {
-    new MutationObserver(() => {
-      if (!document.hidden && !document.documentElement.hidden) notify();
-    }).observe(document.documentElement, {attributes: true, attributeFilter: ["hidden"]});
+    new MutationObserver(notify).observe(document.documentElement, {attributes: true, attributeFilter: ["hidden"]});
   }
   return () => (hiddenAt ?? Date.now()) - hidden;
 })();
@@ -682,19 +681,19 @@ function rxEntryResume(form, grid, focusField, capture, resumePreview) {
       if (document.hidden || document.documentElement?.hidden) return;
       const current = interrupted;
       interrupted = null;
-      if (current?.()) resumePreview();
+      if (current?.canCompare()) resumePreview();
       if (!valid()) return clear();
       guide.hidden = false;
       status.textContent = point.note;
       return;
     }
-    interrupted ??= capture();
+    if (interrupted) return;
+    interrupted = capture();
     const field = document.activeElement;
-    if (point && (!form.contains(field) || guide.contains(field))) return;
-    clear();
     // Skip only the shared screen curtain. A parked form is still hidden.
     if (!form.contains(field) || !rxShown(field, document.documentElement) ||
         !["input", "textarea", "select"].includes(rxTag(field))) return;
+    clear();
     const pending = field.closest(".rx-prep-editor") ? grid.prepInput :
       field.closest(".rx-instruction-editor") ? grid.instructionInput : null;
     const row = pending?.rxRow || field.closest(".rx-drug") || field.closest(".rx-amount-row")?.drug;
@@ -704,7 +703,7 @@ function rxEntryResume(form, grid, focusField, capture, resumePreview) {
     const label = pending?.rxLabel || RX_IX_KINDS[kind]?.split("（")[0];
     const note = [position, pending ? (label || "指示") + "の入力途中（未反映）" :
       form.dataset.unsaved === "true" ? "処方の変更は未保存" : "処方の入力途中"].filter(Boolean).join("　");
-    point = {field, note, current: interrupted, start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection};
+    point = {field, note, current: interrupted.canReturn, start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection};
   };
   back.onclick = () => {
     if (!valid() || form.rxComposing) return clear();
@@ -1033,11 +1032,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const allowed = grid.changeScope(), revision = edits, source = current, version = current?.version;
     const {receipt_id, version: receiptVersion} = options.receipt || {};
     const patient = ledgerPatient(patientId), patientVersion = patient?.version, level = hc.meta?.write_level;
-    const stage = form.dataset.stage;
-    return () => allowed() && hc.enabled && hc.actor && canWriteNonclinical() && level && level === hc.meta?.write_level &&
+    const stage = form.dataset.stage, resident = hc.resident;
+    const canCompare = () => allowed() && hc.enabled && resident === hc.resident && (!resident || hc.actor) && canWriteNonclinical() &&
+      level && level === hc.meta?.write_level &&
       hc.patient === patientId && patient && patient === ledgerPatient(patientId) && patient.version === patientVersion &&
       current === source && current?.version === version && options.receipt?.receipt_id === receipt_id &&
-      options.receipt?.version === receiptVersion && revision === edits && stage === form.dataset.stage && !sending;
+      options.receipt?.version === receiptVersion && !sending;
+    // A pending usage lookup can complete while hidden. Compare the new values, but do not restore a stale selection.
+    return {canCompare, canReturn: () => canCompare() && revision === edits && stage === form.dataset.stage};
   }, resumePreview);
   form.usageSearchScope = () => rxWriteScope(form, patientId).visible;
   form.drugSearchScope = () => {
@@ -1686,18 +1688,20 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }
       return;
     }
-    // Only the explicit editor buttons can apply or discard an instruction.
-    if (event.key === "Escape" && (grid.prepInput || grid.instructionInput) &&
-        target?.closest?.(".rx-prep-editor, .rx-instruction-editor")) {
-      event.preventDefault();
-      return;
-    }
-    const details = event.key === "Escape" && target?.closest?.("details");
-    if (details?.open) {
-      event.preventDefault();
-      details.open = false;
-      details.querySelector("summary")?.focus();
-      return;
+    if (event.key === "Escape") {
+      const editor = target?.closest?.(".rx-prep-editor, .rx-instruction-editor");
+      const details = target?.closest?.("details");
+      if (details?.open && (!editor || editor.contains(details))) {
+        event.preventDefault();
+        details.open = false;
+        details.querySelector("summary")?.focus();
+        return;
+      }
+      // Leave any unsaved instruction and the form containing it open.
+      if (editor && (grid.prepInput || grid.instructionInput)) {
+        event.preventDefault();
+        return;
+      }
     }
     if (readFocus?.key(event)) return;
     if ((event.key === "Enter" && event.altKey) || event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {

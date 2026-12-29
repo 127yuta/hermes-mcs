@@ -25,7 +25,9 @@ async function checkU09RecoveryAndProtection() {
   const fireVisibility = () => {
     // The shared form visibility listener predates this scan. Exercise it
     // without running unrelated listeners for the rest of the application.
-    for (const form of document.body.querySelectorAll(".rx-workspace")) form.entryVisibility?.(document.hidden);
+    for (const form of document.body.querySelectorAll(".rx-workspace")) {
+      form.entryVisibility?.(document.hidden || Boolean(document.documentElement?.hidden));
+    }
     for (const fn of (listeners.visibilitychange || []).filter(f => !beforeVis.has(f))) fn({type: "visibilitychange"});
   };
   try {
@@ -146,6 +148,34 @@ async function checkU09RecoveryAndProtection() {
     assert.deepEqual(compared, ["2", "3"]);
     assert.match(content(form.querySelector(".rx-read-notices")), /処方ID 6/);
     assert.ok(!form.querySelector(".rx-entry-return").hidden && document.activeElement === document.body);
+    // No tab event: checking shared-PC activity can cover just the screen.
+    button(form, "編集に戻る").click();
+    h.type(form, "4", row3.inputs.amount);
+    document.documentElement.hidden = true;
+    form.entryVisibility(true);
+    document.activeElement = document.body;
+    h.flush(); await settle();
+    assert.deepEqual(compared, ["2", "3"]);
+    document.documentElement.hidden = false;
+    form.entryVisibility(false);
+    await settle();
+    assert.deepEqual(compared, ["2", "3", "4"]);
+    assert.match(content(form.querySelector(".rx-read-notices")), /処方ID 6/);
+    assert.ok(!form.querySelector(".rx-entry-return").hidden && document.activeElement === document.body);
+
+    // A lookup completing in the background changes the comparison, not the previous focus target.
+    button(form, "編集に戻る").click();
+    document.hidden = true;
+    fireVisibility();
+    document.activeElement = document.body;
+    h.type(form, "5", row3.inputs.amount);
+    h.flush(); await settle();
+    assert.deepEqual(compared, ["2", "3", "4"]);
+    document.hidden = false;
+    fireVisibility();
+    await settle();
+    assert.deepEqual(compared, ["2", "3", "4", "5"]);
+    assert.ok(form.querySelector(".rx-entry-return").hidden && document.activeElement === document.body);
     delete h.writes["pharmacy/prescription.preview"];
 
     // Switching patient while hidden invalidates the scan on return.
@@ -218,7 +248,7 @@ async function checkReturnToInstruction() {
       assert.deepEqual([input.selectionStart, input.selectionEnd], [1, 3]);
       assert.equal(JSON.stringify(grid.collect()), before);
       // The default non-resident write level is sufficient to enter a prescription.
-      const {resident, meta} = h.model, level = meta.write_level;
+      const {actor, resident, meta} = h.model, level = meta.write_level;
       h.model.resident = false;
       meta.write_level = "nonclinical_write";
       hide();
@@ -229,6 +259,23 @@ async function checkReturnToInstruction() {
       back.click();
       assert.ok(bar.hidden && document.activeElement === input);
       assert.deepEqual([input.selectionStart, input.selectionEnd], [1, 3]);
+      // Until an operator is selected the same local form can resume, but a new operator must not inherit it.
+      h.model.actor = null;
+      hide();
+      visibility(false);
+      assert.ok(!bar.hidden && document.activeElement === document.body);
+      // Moving through a button with the keyboard does not select another input.
+      button(editor, "やめる").focus();
+      visibility(true);
+      document.activeElement = document.body;
+      visibility(false);
+      back.click();
+      assert.ok(bar.hidden && document.activeElement === input);
+      assert.deepEqual([input.selectionStart, input.selectionEnd], [1, 3]);
+      hide();
+      h.model.actor = actor;
+      visibility(false);
+      assert.ok(bar.hidden && document.activeElement === document.body);
       h.model.resident = resident;
       meta.write_level = level;
       // Disallow a stale return both before and after the guide appeared.
@@ -253,6 +300,25 @@ async function checkReturnToInstruction() {
       button(editor, "やめる").click();
       assert.ok(!form.draftRestoreBlock());
       assert.equal(JSON.stringify(grid.collect()), before);
+    }
+    for (const [kind, name, value] of [
+      ["topical_mix", "ix_site_location", "合成の部位"], ["powder_liquid_mix", "ix_packets_count", "18"],
+    ]) {
+      grid.openInstruction(kind, row);
+      const editor = grid.instructionPanel, state = editor.querySelector('[name="ix_status"]');
+      state.value = "confirmed";
+      state.onchange();
+      const input = editor.querySelector(`[name="${name}"]`), detail = input.closest("details");
+      detail.open = true;
+      h.type(form, value, input);
+      input.focus();
+      h.press(form, "Escape", {isComposing: true});
+      assert.ok(detail.open);
+      h.press(form, "Escape");
+      assert.ok(!detail.open && document.activeElement === detail.querySelector("summary"));
+      assert.ok(form.contains(input) && input.value === value && form.draftRestoreBlock());
+      assert.equal(JSON.stringify(grid.collect()), before);
+      button(editor, "やめる").click();
     }
     assert.equal(h.created().length + h.updated().length + h.reviews.length, 0);
   } finally {
