@@ -738,7 +738,8 @@ def _combine(held, built, result):
             blocked = "patient_unverified"
     else:
         result["patient"] = "match"
-    if not blocked and not held.completed and not any(it["drafts"] for it in built):
+    # 薬品行のない自局の残薬確認も、同時に撮った別資料の拒否で失わない。
+    if not blocked and not held.completed and not any(it["drafts"] or it.get("information_only_421") for it in built):
         blocked = next((it["blocked"] for it in built if it["blocked"]), None)
     if blocked:
         result.update(reason=blocked, blocked=blocked, prescription_count=0, rp_count=0, line_count=0)
