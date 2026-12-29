@@ -233,13 +233,13 @@ required when its input/output components are available.
 - `oldest_pending_job_age_s`: drain開始時の最古pending jobの経過秒数。未来の再試行待ちも含み、pendingなしはnull。
 - `job_metrics`: 実際に処理を開始したjobごとの `job_id`、`project_id`、`generation`、`status`、`elapsed_s`、開始時の `job_age_s`、`jev_requests`。捕捉した例外もerrorとして含む。開始前に予算・停止条件で保留したjobは含まない。
 
-経過時間は単調時計で測定する。本文・氏名・認証値は追加しない。jobの世代を確定・更新する証拠ではなく、staleを含む実行観測値である。要求数は既存の予算台帳と同じ実要求差分を用い、台帳への二重加算はしない。
+経過時間は単調時計で測定する。本文・氏名・認証値は追加しない。jobの世代を確定・更新する証拠ではなく、staleを含む実行観測値である。Jev の `jev_requests` は送信した可能性のある要求を数える。送信前に利用枠を予約するため、予算台帳の予約件数とは異なる場合がある。この集計で台帳に二重加算はしない。
 
 この出力だけでは患者単位/run単位のp50/p95評価は完成しない。同じ患者の複数jobの合計は意味処理に費やした時間であり、取得・待機・通知を含む患者全体の遅延ではない。プロセス強制終了で結果JSONが出なかった実行の計測値を復元するものでもない。API token使用量と評価器への集計方法は下記の節を参照。
 
 ### 失敗したjobの理由と回答の検証失敗
 
-semantic jobの状態遷移（`semantic_runtime.transition_tx`）は、どの遷移でも `fetch_jobs.reason_code` を同じUPDATEで書く。試行を使う再試行と失敗は `job_metrics.retry_reason` と同じ固定ラベル（例: `fact_extract_model`、`assess_scope_invalid`）を書き、例外は `exception`、試行上限超過の行は `attempt_limit`、それ以外の値は `unclassified` にする。本文・識別子・例外文は書かない。完了と先送りは理由を空にする。`revive_failed` と、入力変更などでjobをpendingへ戻す再投入は理由を空にし、同じ入力のまま失敗に留まる再投入は理由を残す。`semantic_payload_invalid` は取込み保留だけが書き、自動再試行の対象外のまま。巡回の健全性（`attention.failed_jobs_24h`）と並べて、24時間以内に失敗したsemantic jobの理由別件数を `attention.failed_semantic_reasons_24h` に出す（理由のない行は `unrecorded`）。
+semantic jobの状態遷移（`semantic_runtime.transition_tx`）は、どの遷移でも `fetch_jobs.reason_code` を同じUPDATEで書く。試行を使う再試行と失敗は `job_metrics.retry_reason` と同じ固定ラベル（例: `fact_extract_model`、`assess_scope_invalid`）を書き、例外は `exception`、試行上限超過の行は `attempt_limit`、それ以外の値は `unclassified` にする。本文・識別子・例外文は書かない。同じ入力・実行世代でクラウドへの送信を見送ったときは、確定済みの要求の繰り返し、または終了済みの要求のローカル処理への引継ぎ拒否による保留だけを数える。ワーカー待ち、予算待ち、容量待ちは数えない。連続保留の上限で失敗した場合は `semantic_unsent_defer_limit` を書く。完了と通常の先送りでは理由を空にする。ただし、クラウド送信を担当するワーカーを待つ保留には `cloud_worker_wait` を書く。クラウドへの要求が終了し、ローカル処理に引き継げずに新着以外のジョブを保留するときは `cloud_handover_refused` を書く。`revive_failed` と、入力変更などでjobをpendingへ戻す再投入は理由を空にし、同じ入力のまま失敗に留まる再投入は理由を残す。`semantic_payload_invalid` は取込み保留だけが書き、自動再試行の対象外のまま。巡回の健全性（`attention.failed_jobs_24h`）と並べて、24時間以内に失敗したsemantic jobの理由別件数を `attention.failed_semantic_reasons_24h` に出す（理由のない行は `unrecorded`）。
 
 事実抽出の回答は、最初の `{` から始まる1つのJSON objectだけを読む（`mcs_util.json_answer_object`）。文字列内の生の制御文字（原文のTABを含む逐語引用）は読み、それ以外の文法は緩めない。全体が壊れた回答から内側のobjectを拾い直さない。読めない回答、`facts` が配列でない回答、無効な項目を落とした回答は、既存の失敗規則どおりchunkの `model` 失敗とし、クラウドの有料回答なら既存の `cloud_usage_validation_failure` 注記を付ける。注記のある回答は同じ要求の再利用（`recover_response`）に使われず、次の試行は既存の送信上限（`FAILED_SEND_BILLED_LIMIT`）・試行上限・予算の範囲で別に課金される新しい送信になる。有料の結果記録自体は変更しない。修復要求の使えない回答はjobの失敗ではないため注記しない。
 
@@ -276,6 +276,12 @@ cacheで飛ばした組合せは送信しないため、この40件上限に数�
 この統計は性能観測の補助であり、意味品質のG6合格条件を置き換えない（`gate_evidence: false`）。token使用量は下記の方法で集計する。強制終了したjobの計測復元と、患者の取得・待機・通知を含む遅延評価は未完了。
 
 ### Jev token観測
+
+Jev の `job_metrics.jev_requests` は送信した可能性のある要求を数える。HTTP ワーカーの起動失敗（`Popen` の `OSError`）、送信前の期限切れ（`NotSentTimeout`）、予約日や鍵の変更で未送信と確認できた試行は、ロックの再取得が遅れても集計から除く。送信の有無が分からないタイムアウトや接続拒否は含める。`usage.reported_requests` と `usage.unreported_requests` の合計は `jev_requests` に一致する。日次予算は送信前に利用枠を予約するため、予約件数と集計件数は異なる場合がある。集計から除いても予約は取り消さず、再送の条件も変えない。
+
+同じジョブで最後に送信した可能性のある要求に対して Jev が HTTP 429 を返し、応答本文が上限以内なら、`job_metrics.jev_error` にそのエラーを残す。抽出結果の品質確認を省略してジョブが `done` になった場合や、ロックを取り戻した時点でジョブの期限を過ぎていた場合も同様に扱う。後続の要求を送信した可能性がある場合や、別のジョブに移った場合は、前の 429 を引き継がない。
+
+応答本文が上限の 262144 バイトを超えると、Jev クライアントは HTTP 429 を受け取っても `protocol_error`（`response_too_large`）に分類する。抽出結果の品質確認がこのエラーで `done` になった場合、`extract_qc` の成果物に `qc=unevaluated` と `reason=protocol_error` を保存し、実行記録の `job_metrics.jev_error` は `null` になる。ロックの再取得が遅れてこの応答を破棄した場合は、どちらのエラーも記録しない。ロックを失った場合はジョブの実行記録を追加しない。
 
 job_metricsの `usage` は、検証済み応答の `input_tokens` / `output_tokens` の合計、`reported_requests`、要求数との差分 `unreported_requests` を持つ。通信失敗・不正応答の使用量は不明であり、token合計はその場合には下限にすぎない。応答検証後に世代変更等で結果が不採用となっても、返却済みusageは計上する。任意のtotal_tokensは補作しない。これはプロセス内で観測できた使用量であり、課金明細や強制終了後の復元を保証しない。評価CLIの患者/run別token集計は次節のとおり。
 
@@ -370,7 +376,7 @@ python3 mcs/semantic/eval/semantic_evaluation.py --input new-labelled/evaluation
 
 ### 計画作成時の制約と区別する版
 
-以下の表は2026-09-25の計画作成時点の課題を記録したもの。現在の実装には修正済みの項目も含まれる。移行処理の現時点の保留条件は後述の「実装上の保留条件（2026-09-27）」を参照する。
+以下の表は2026-09-25の計画作成時点の課題を記録したもの。現在の実装には修正済みの項目も含まれる。移行処理を止める条件は後述の「恒久の安全停止」を参照する。
 
 | 現行の契約 | 確認した制約 | v4での決定 |
 | --- | --- | --- |
@@ -387,6 +393,8 @@ python3 mcs/semantic/eval/semantic_evaluation.py --input new-labelled/evaluation
 3. **S3/S4 必要箇所の二次ローカル修復と再監査**: schema/evidence/coverage/Jev findingsが指すatom・factだけ修復し、採用済みfactを固定する。モデル呼出し**前**に世代と入力digestに結んだ`started` receiptを耐久予約し、修復文書を検証し直してJevで再監査する。事実修復は世代ごと最大1 dispatch。停止後も回数を戻さず、2回目の不合格はNEEDS_REVIEW。修復なしの完全なS2 PASSは不要な再問をしない。
 4. **S5/S6/S7 事実集合・可読要約・公開監査**: Jev PASSで検証された全facts/relationsから必須情報を**確定的に全件描画**する。概説は最終factsだけからローカルLLMで生成し、claim参照とJev公開監査を行う。誤主張だけに別の上限付き要約修復を行い再監査する。事実セット不足や無根拠claimは「要約済み」とせず、原文と未完了理由を明示する。事実修復と要約修復のreceipt/予算は別。
 5. **S8 診断保存とv4公開**: `PASS|PENDING|NEEDS_REVIEW|STALE`の診断receiptを全件保存する。**PASSかつ現行source/relation/activationに一致する場合だけ**、v3形の読取用投影を独立kindから公開し、対象ごとの現行版ポインタを原子的にv4へ切り替える。完全に束縛されたSKIPPEDは別kindの読取用投影として公開する。非PASSを`extract_llm`の現行抽出としてmintしない。現行`extraction_predicates.current_extract_pred`はaudit statusを見ないため、`extract_version=4`だけを付けた非PASS行は読めてしまう。
+
+現行の候補指紋は評価・昇格承認用の `semantic_candidate.evaluation_fingerprint`（互換名 `candidate_fingerprint`）と、実行時の stale 判定・過去合格結果の再利用用の `semantic_candidate.runtime_meaning_fingerprint` に分離されている（#899）。shadow / canonical の配線変更だけでは `runtime_meaning_fingerprint` は動かず、意味契約（`MEANING_CONTRACT_VERSION` やプロンプト・スキーマ・閾値・モデル・宣言定数）が変わった場合だけ再評価が必要になる。Jevキーがない新規構成ではローカル判定器（`semantic.judge=local`）が既定で同じ設問形と回答検証を行い、外部Jevはキーがある場合または明示選択時にのみ使う（障害時の自動切替先にはしない）。
 
 Jevの`Choice`は同じ`state`に複数設問を送れるが、現行fact/claim監査は対象ごとに**異なる根拠state**を構築する（`mcs/semantic/semantic_audit.py:76-160,284-369`）。全claimの無条件一括化は根拠混入の危険がある。完全に同じ順序の根拠集合を持つ組だけを任意の最適化候補とし、単独方式と合成stub契約・実モデル品質をそれぞれ比較するまでは既存の分割監査を維持する。要求数は対象件数、coverage、再試行で変わり、2回/投稿などの定数ではない。[TypeSafe Choice](https://docs.typesafe.ai/primitives/choice.md)、[citation check](https://docs.typesafe.ai/cookbooks/citation_check.md)、[model limits](https://docs.typesafe.ai/models.md)に従い、日次予算の既定OFFを無断で有効化せず、送信する臨床文脈を既存許可範囲より拡大しない。
 
@@ -420,7 +428,13 @@ Slackによるファイル検査、画像・PDFのプレビュー、原文・操
 
 v4がPENDING/NEEDS_REVIEW、原文変更中、Jev未評価、旧参照未移行ならその対象の旧成果を上書きせず、旧版と未完了理由を表示する。cohortを繰り返して旧版の現行選択を減らし、残数・最古滞留・失敗理由を可視化する。「全件v4完了」は未処理旧版や未解決例外が残る間は宣言しない。旧生成payloadを既に上書きした対象で問題が出た場合、存在しない旧ファイルへ黙って戻さず、保存済み原文から許可済みの有限再処理または原文+pendingへ移る。原文の長期保存に必要なバックアップ/復元可能性は別の運用検証対象であり、現行のローカル日次backupだけで端末喪失への耐性を保証しない。
 
-**実装上の保留条件（2026-09-27）**: `semantic_conversion.run_cohort` は原文・依存閉包を固定し、ジョブと受付receiptを同一transactionで保存する。件数上限はcohort全期間で共有し、再起動で補充しない。cohortはv3抽出器への受付許可を与えない。現在のJev adapterには送信前のtoken上限制御がないため、cohort由来の解析ジョブはモデル呼出し前に `token_budget_not_enforceable` を記録して停止する。通常の新着解析の経路とは別の保留条件であり、総call/token/retry予算の強制を実装済みとは扱わない。`retire_payloads` も、別のcleanup manifestと復旧検証を受け取る実装がない間は `cleanup_manifest_and_recovery_required` として旧payloadを保持する。変換receiptとv4 PASSだけでは物理削除を許可しない。
+**恒久の安全停止（所有者の決定 2026-12-20、#907）**
+
+予算を強制できない経路はモデルへ送らず、復元手段が無ければ旧payloadを消さない。2026-09-27に実装上の保留条件として入れた次の停止を、恒久の規則とする。
+
+`semantic_conversion.declare_cohort` は原文と依存閉包の世代を固定する。`semantic_conversion.run_cohort` はジョブの登録前にその世代を照合する。一致しない対象は要確認（`needs_review`、理由は `source_changed`）と記録し、ジョブを登録しない。登録するジョブと受付receiptは同じトランザクションで保存する。件数上限はcohort全期間で共有し、再起動で補充しない。cohortはv3抽出器への受付許可を与えない。
+
+現在のJev adapterには送信前のtoken上限制御がないため、cohort由来の解析ジョブはモデル呼出し前に `token_budget_not_enforceable` を記録して停止する。通常の新着解析の経路とは別の停止条件であり、総call/token/retry予算の強制を実装済みとは扱わない。`retire_payloads` も、別のcleanup manifestと復旧検証を受け取る実装がない間は `cleanup_manifest_and_recovery_required` として旧payloadを保持する。変換receiptとv4 PASSだけでは物理削除を許可しない。
 
 ### 実測で選ぶスロット数とバックログ/リアルタイムの厳密な非重複
 

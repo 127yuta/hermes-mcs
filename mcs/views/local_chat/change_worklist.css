@@ -1,0 +1,35 @@
+/* Keep the action distinct from the reason, deadline and staff member. */
+.change-list .change-patient { margin: 0 0 var(--space-6); }
+.change-task {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-6);
+  align-items: center;
+}
+.change-reason, .change-meta, .change-reference {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-8);
+  overflow-wrap: anywhere;
+}
+.change-reason > *, .change-meta > * { min-width: 0; word-break: keep-all; }
+.change-meta, .change-reference {
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+.change-due { color: var(--ink); font-weight: 600; }
+.change-task > .text-button, .change-reference > .text-button {
+  min-height: var(--size-44);
+  word-break: keep-all; overflow-wrap: anywhere;
+}
+.change-task > .text-button { background: var(--accent-soft); white-space: nowrap; }
+.change-reference { align-items: center; }
+.change-schedule {
+  min-width: 0;
+  padding: var(--space-8) var(--space-12);
+  margin-block: var(--space-4);
+  background: var(--bg);
+  border-inline-start: var(--space-2) solid var(--line);
+}

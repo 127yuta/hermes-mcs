@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "現物を確認した訪問の日付が変わったら、退院時の照合件数にも反映",
+  "summary": "確認時の訪問日と現在の訪問日が異なる場合や、確認時の訪問日が不明な場合は、退院時の薬の照合で再確認が必要な件数に含めます。",
+  "upgrade": "設定の変更は不要です。以前の照合記録は残ります。",
+  "details": ["一覧の件数と患者ごとの退院記録で、同じ条件で現物の確認記録を照合します。"],
+  "refs": ["#1585", "#929", "mcs/homecare/pharmacy/pharmacy_discharge.py", "tests/homecare/test_pharmacy_home_observations.py"]
+}

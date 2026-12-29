@@ -86,7 +86,8 @@ def road_region(packed, raw):
 def office_contents():
     table, _ = operations.select({"GET api/chats", "POST api/hc/route.map"}, operations.load())
     return {"browser.py": b"# private-test-body", "board_gateway.py": b"gateway", "scenarios.py": b"scenes",
-            "kitakyushu.tsv": b"places", "operations.json": site_layout.canonical(table)}
+            "conversation_practice.py": b"sample", "kitakyushu.tsv": b"places",
+            "operations.json": site_layout.canonical(table)}
 
 
 def site_parts():

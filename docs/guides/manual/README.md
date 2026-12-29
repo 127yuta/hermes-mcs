@@ -1,8 +1,10 @@
 # まちそい 利用者マニュアル
 
+[使い方ダイジェスト](digest.md)で一日の流れを確認できます。困ったときは[エラーコード集](errors.md)か[症状別の手順](help.md)を開いてください。
+
 初めて使う方は、[体験版での練習](practice.md)から始められます。実際の患者情報や職員の個人情報は入力しないでください。職場のMacに導入するときは、先に[端末と担当者](prepare.md)を決めます。
 
-v1.5.2の公開後は[マニュアルサイト](https://machisoi-manual.phcs.workers.dev/)で説明を検索し、[体験版](https://machisoi-demo.phcs.workers.dev/)で操作を試せます。このページの目次からも各章を読めます。
+[マニュアルサイト](https://machisoi-manual.phcs.workers.dev/)で説明を検索し、[体験版](https://machisoi-demo.phcs.workers.dev/)で操作を試せます。このページの目次からも各章を読めます。
 
 ## 画面から手順を探す
 
@@ -12,7 +14,7 @@ v1.5.2の公開後は[マニュアルサイト](https://machisoi-manual.phcs.wor
 
 ## インストールするためのプロンプトを作る
 
-Macの状況や使い方を選ぶと、Claude CodeやCodexにまちそいのインストールを依頼するプロンプトができます。v1.5.2の公開後は、目次で「[インストールするためのプロンプトを作る](https://machisoi-manual.phcs.workers.dev/setup/)」を開きます。
+Macの状況や使い方を選ぶと、Claude CodeやCodexにまちそいのインストールを依頼するプロンプトができます。マニュアルサイトの目次で「[インストールするためのプロンプトを作る](https://machisoi-manual.phcs.workers.dev/setup/)」を開きます。
 
 手元のファイルを使う場合は、[サイトの作り方](../../../scripts/development/manual_site/README.md)に沿って用意した `site/index.html` を開いてください。
 
@@ -31,7 +33,7 @@ Macの状況や使い方を選ぶと、Claude CodeやCodexにまちそいのイ�
 
 ## 過去のマニュアルと変更点を調べる
 
-v1.5.2の公開後はマニュアルサイトに2つのメニューが加わります。
+マニュアルサイトでは、お使いの版の手順と、更新で何が変わるかを確認できます。
 
 - [過去のマニュアル](https://machisoi-manual.phcs.workers.dev/archive/)でお使いの版を選ぶと、当時の手順を読めます。版番号を選ぶか、新しい順の一覧から探してください。初期の7版には当時のREADMEを載せています。
 - [変更点](https://machisoi-manual.phcs.workers.dev/updates/)で更新前後の操作を見比べられます。「変更箇所へ」を選び、調べたい操作の版番号を押すと、該当する手順に移ります。「ほかの版の変更点」から以前の更新内容も読めます。

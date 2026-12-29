@@ -4,6 +4,7 @@ import json
 import time
 from mcs_util import positive
 from mcs_util import valid_hash
+from snapshot_generation import mark_snapshot_dirty as mark_snapshot_dirty
 
 
 LIVE_RENDER = ("queued", "sending", "unknown", "held")
@@ -66,17 +67,6 @@ def release_holds(db, *, delivery_id=None, card_id=None, attempt_id=None,
     if skip_part_attempts:
         sql += " AND (attempt_id IS NULL OR attempt_id NOT LIKE 'p:%')"
     return db.execute(sql, [now, command_id, *vals]).rowcount
-
-
-def mark_snapshot_dirty(db) -> None:
-    """The published snapshot is now behind for notification tables;
-    persists across a crash so the next run republishes (RC21). Owns
-    its own table — snapshot_meta's 3-column insert contract is shared
-    with publish_snapshot and must not change. Each mark bumps a
-    generation, so a mark landing during a publish survives its clear."""
-    db.execute(
-        "INSERT INTO notification_meta(singleton,notify_dirty) "
-        "VALUES(1,1) ON CONFLICT(singleton) DO UPDATE SET notify_dirty=notify_dirty+1")
 
 
 def snapshot_dirty(ledger) -> int:

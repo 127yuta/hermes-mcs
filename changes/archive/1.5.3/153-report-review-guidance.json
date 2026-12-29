@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "報告書の下書きで点検前の案内を表示し、緊急訪問の依頼の空欄を両方確認できるように修正",
+  "summary": "薬局の報告書の下書きでは、照合の指摘がなくても、点検表は未点検で確定後に確認できることが分かります。照合できなかった項目や読み取れなかった日付の件数も表示します。緊急訪問の依頼を点検する行が承認済みで、依頼の日と内容がともに未記入のときは、確定版の両方の欄を開いて確認できます。",
+  "upgrade": "追加の操作は不要です。点検表の行の承認条件と適用範囲は変わりません。",
+  "details": ["依頼の空欄が2つでも、出力時の回答は承認した行ごとに1つです。"],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_report_review.py",
+    "mcs/homecare/pharmacy/pharmacy_checklist_rules.py",
+    "mcs/views/local_chat/document_review.js"
+  ]
+}

@@ -4,6 +4,7 @@ import time
 import homecare_records as records
 import homecare_store
 import homecare_visit_batches as visit_batches
+import homecare_visits
 
 KINDS = ("hospital", "overnight", "short_stay", "pause")
 FIELDS = ("patient_id", "kind", "started_on", "ended_on", "note")
@@ -110,26 +111,30 @@ def end(db, absence_id, ended_on, *, expected_version, actor):
     return after
 
 
-def _planned(db, row):
+def _planned(db, registry, row):
+    """The planned visits a cancellation takes, and those already under way, which stay."""
     # The first and the last day both belong to the period; an open period takes every later planned visit.
-    return db.execute(
+    rows = [dict(item) for item in db.execute(
         "SELECT visit_id,version,visit_date,start_time,kind,staff_id FROM visits WHERE patient_id=? AND status='planned' AND visit_date>=? "
         "AND (? IS NULL OR visit_date<=?) ORDER BY visit_date,visit_id",
-        (row["patient_id"], row["started_on"], row["ended_on"], row["ended_on"])).fetchall()
+        (row["patient_id"], row["started_on"], row["ended_on"], row["ended_on"]))]
+    held = homecare_visits.under_way_ids(db, registry, [item["visit_id"] for item in rows])
+    return [item for item in rows if item["visit_id"] not in held], [item for item in rows if item["visit_id"] in held]
 
 
 def _cancel_digest(row, planned):
     return visit_batches.review_digest(planned, scope=["absence", row["absence_id"], row["version"]])
 
 
-def planned_visits(db, absence_id):
-    """Show every planned visit in the period and bind the preview to the period and visit versions."""
+def planned_visits(db, registry, absence_id):
+    """Show every planned visit in the period and bind the preview to the period and visit versions.
+    ``under_way`` holds the visits that stay because someone has already set out for them."""
     row = absence(db, absence_id)
-    planned = _planned(db, row)
+    planned, under_way = _planned(db, registry, row)
     return {"absence": row, "count": len(planned), "open_ended": row["ended_on"] is None,
             "first_date": planned[0]["visit_date"] if planned else None,
             "last_date": planned[-1]["visit_date"] if planned else None, "digest": _cancel_digest(row, planned),
-            "visits": [dict(item) for item in planned]}
+            "visits": planned, "under_way": under_way}
 
 
 def cancel_visits(db, registry, absence_id, *, expected_digest, actor):
@@ -142,7 +147,7 @@ def cancel_visits(db, registry, absence_id, *, expected_digest, actor):
     with homecare_store.transaction(db):
         records.require_actor(db, actor)
         row = absence(db, absence_id)
-        planned = _planned(db, row)
+        planned, under_way = _planned(db, registry, row)
         if _cancel_digest(row, planned) != expected_digest:
             raise homecare_store.Conflict("batch_stale")
         updated, batch_ids = [], []
@@ -155,7 +160,8 @@ def cancel_visits(db, registry, absence_id, *, expected_digest, actor):
                                              source={"absence_id": absence_id})
             updated += applied["visits"]
             batch_ids.append(applied["batch"]["batch_id"])
-    return {"absence": row, "count": len(updated), "visits": updated, "batch_ids": batch_ids}
+    return {"absence": row, "count": len(updated), "visits": updated, "batch_ids": batch_ids,
+            "under_way": [visit["visit_id"] for visit in under_way]}
 
 
 def for_patient(db, patient_id):

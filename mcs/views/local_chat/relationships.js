@@ -1,6 +1,6 @@
 "use strict";
 // A change redraws its own section only. Other entries in the register can still have unsaved text.
-function relationshipSection(title, data, current, render, {linked = false} = {}) {
+function relationshipSection(title, data, current, render, {linked = false, updateRoom} = {}) {
   const box = el("div", null, "relationship");
   const patientId = data.patient.patient_id;
   let turn = 0;
@@ -9,12 +9,13 @@ function relationshipSection(title, data, current, render, {linked = false} = {}
     if (!current()) return;
     if (hasEditors(box)) return leaveEditors(box, reload);
     const request = ++turn;
+    updateRoom?.(null);
     let fresh;
     try {
       fresh = await api("hc/patient", {patient: patientId});
     } catch (error) {
       if (request === turn && current() && !preserveEditors(box, reload, title)) {
-        box.replaceChildren(readProblem(`${title}を読み直せませんでした。`, error, reload));
+        box.replaceChildren(readProblem(`${title}を更新できませんでした。`, error, reload));
       }
       return;
     }
@@ -22,11 +23,13 @@ function relationshipSection(title, data, current, render, {linked = false} = {}
     if (fresh.clinical_restricted || data.clinical_restricted) return showHcPatient(patientId, "edit");
     if (fresh.patient.version !== data.patient.version) {
       const read = () => showHcPatient(patientId, "edit");
-      box.replaceChildren(readProblem("患者の基本情報が変わりました。患者情報を読み直してから操作してください。", null, read));
+      box.replaceChildren(readProblem("患者の基本情報が変わりました。患者情報の表示を更新してから操作してください。", null, read));
       return;
     }
     if (linked) {
       data.mcs = fresh.mcs;
+      data.history = fresh.history;
+      updateRoom?.(fresh);
       patientHeading(fresh.patient, "edit", data.mcs.project_id);
     }
     draw({...fresh, patient: data.patient});
@@ -104,6 +107,7 @@ function mcsLink(box, data, reload) {
   const problems = formProblems(manual);
   manual.append(problems.summary, fieldBox, submit);
   const clear = guardForm(manual, "MCS の部屋ID");
+  bindEditorDraft(manual, ["patientRoom", patient.patient_id, patient.version, data.history[0]?.link_id || 0]);
   const propose = project => actions.submit(async () => {
     let room;
     try {
@@ -195,9 +199,11 @@ function careTeam(box, {patient, team}, reload) {
       "必要な資格を持つ在籍中の職員がいません。";
     note.hidden = !note.textContent;
   };
+  role.setAttribute("data-draft-change", "");
   role.addEventListener("change", sync); sync(); person.required = true;
   form.append(roleBox, personBox, send, note); actions.controls.append(form);
   const clear = guardForm(form, "ケアチーム");
+  bindEditorDraft(form, ["careTeam", patient.patient_id, patient.version, team.map(row => row.assignment_id)]);
   form.onsubmit = event => {
     event.preventDefault();
     if (!person.value || send.disabled) return;
@@ -214,3 +220,5 @@ function careTeam(box, {patient, team}, reload) {
     });
   };
 }
+hcNav.mcsLink = (...args) => mcsLink(...args);
+hcNav.relationshipSection = (...args) => relationshipSection(...args);

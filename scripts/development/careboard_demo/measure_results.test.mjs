@@ -57,7 +57,8 @@ test("partial sends invalidate byte totals, but failed responses with measured e
 test("scenario summaries count partial startup separately and omit unavailable values, retaining measured zero", () => {
   const base = {scenario: "first", startup: "ready", map: "ready", workerReadyMs: 10, chatsMs: 13,
     interactiveMs: 14, mapMs: 20, memoryBytes: null, traffic: traffic([delivered(map)], [], site)};
-  const {first, reload} = summarize([base, {...base, workerReadyMs: 0, traffic: traffic([hit(map)], [], site)},
+  const {first, reload} = summarize([{...base, mapPeakMemoryBytes: 500},
+    {...base, workerReadyMs: 0, mapPeakMemoryBytes: 300, traffic: traffic([hit(map)], [], site)},
     {...base, map: "failed", workerReadyMs: 2, mapMs: null, traffic: null},
     {scenario: "first", startup: "timeout", map: "unobserved", traffic: {bodyBytes: null}},
     {...base, scenario: "reload", interactiveMs: 7}]);
@@ -65,6 +66,8 @@ test("scenario summaries count partial startup separately and omit unavailable v
   assert.deepEqual(first.workerReadyMs, {count: 3, median: 2, max: 10});
   assert.deepEqual(first.mapMs, {count: 2, median: 20, max: 20});
   assert.deepEqual(first.memoryBytes, {count: 0, median: null, max: null});
+  assert.deepEqual(first.mapPeakMemoryBytes, {count: 2, median: 400, max: 500});
+  assert.deepEqual(reload.mapPeakMemoryBytes, {count: 0, median: null, max: null});
   assert.deepEqual(first.bodyBytes, {count: 2, median: 5, max: 10});
   assert.deepEqual(first.roles.map, first.bodyBytes);
   assert.deepEqual(reload.interactiveMs, {count: 1, median: 7, max: 7});

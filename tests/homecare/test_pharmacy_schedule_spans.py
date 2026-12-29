@@ -1,0 +1,305 @@
+"""同じ処方行の朝夕の服用期間を、見込み・年表・薬の照合・残薬で取り違えない。"""
+from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+import homecare_api
+from homecare_records import InvalidFields
+from homecare_store import transaction
+from homecare_testkit import REGISTRY, connect, first_staff, patient
+import homecare_visits
+import pharmacy_api
+import pharmacy_copy
+import pharmacy_drug_timeline as timeline
+import pharmacy_expected as expected
+import pharmacy_matching as matching
+import pharmacy_notices as notices
+import pharmacy_prescriptions as prescriptions
+import pharmacy_rx_products
+import pharmacy_supply_observations as observations
+import pharmacy_visit_candidates as candidates
+from rx_testkit import line
+from test_pharmacy_schedule_period import ISSUED, _course, _schedule
+
+FIRST, EARLY, LAST, NEXT = "2028-03-01", "2028-03-02", "2028-03-07", "2028-03-08"
+
+
+def _daily(timing, start, end):
+    return _schedule("specified_date", starts_on=start, ends_on=end, timings=[timing])
+
+
+class StoredScheduleSpans(TestCase):
+    def setUp(self):
+        folder = self.enterContext(TemporaryDirectory())
+        self.db = connect(Path(folder) / "synthetic.db")
+        self.addCleanup(self.db.close)
+        self.actor = first_staff(self.db)["staff_id"]
+        self.enterContext(patch.object(pharmacy_rx_products, "_lookup", return_value={}))
+        self.enterContext(patch.object(pharmacy_copy, "generic_resolver", return_value=None))
+        self.enterContext(patch.object(matching.homecare_visits, "site_today", return_value="2028-03-02"))
+
+    def save(self, instructions, *lines, issued=FIRST):
+        self.pid = patient(self.db, self.actor)["patient_id"]
+        values = {"patient_id": self.pid, "issued_on": issued, "institution": "合成医院",
+                  "lines": list(lines), "instructions": instructions}
+        shown = pharmacy_api.write(self.db, "prescription.preview", {"values": values},
+                                   actor=self.actor, registry=REGISTRY)
+        saved = prescriptions.create(self.db, values, actor=self.actor, expected_digest=shown["digest"])
+        self.assertEqual(expected.expected_next(self.db, self.pid), shown["expected_next"])
+        return saved, shown["expected_next"]
+
+    def visit(self, day, status="planned"):
+        return homecare_visits.create(self.db, REGISTRY, {"patient_id": self.pid, "staff_id": self.actor,
+                                      "kind": "pharmacy.home_visit", "visit_date": day, "status": status}, actor=self.actor)
+
+    def save_without_countable_supply(self, instructions, **fields):
+        _, preview = self.save(instructions, line(days=7, **fields), issued=ISSUED)
+        visit = self.visit(EARLY)
+        source, = observations.of_visit(self.db, self.pid, visit["visit_id"])
+        self.assertEqual((source["countable"], source["longest_days"], source["skipped"]),
+                         (False, None, {"schedule_uncertain": 1}))
+        return preview
+
+    def test_morning_end_keeps_the_ordinary_evening_in_the_course_forecasts_and_notices(self):
+        with transaction(self.db):
+            self.db.executemany("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at) "
+                                "VALUES(?,'pharmacy','true',NULL,1,1)",
+                                [(notices.SWITCHES[rule],) for rule in (notices.OVERDUE, notices.RUNOUT)])
+        twice = {"timings": ["morning", "evening"]}
+        cases = [({**twice, "ended_on": LAST}, "entered_end", "入力された服用終了日"),
+                 (twice, "started_days", "服用開始日と日数"),
+                 ({"code": "1012040400000000", "usage": "１日２回朝夕食後　服用"}, "started_days", "服用開始日と日数")]
+        day = "2028-03-05"
+        for fields, derivation, origin in cases:
+            with self.subTest(fields=fields):
+                instruction = _schedule(None, target={"scope": "rp", "number": 1}, timings=["morning"], ends_on=EARLY)
+                rx, preview = self.save([instruction], line(days=7, started_on=FIRST, amount="2", per_day=2, **fields))
+                self.assertEqual(preview, NEXT)
+                self.assertEqual(candidates.route_needs(self.db, [self.pid])[self.pid],
+                                 {"runout": NEXT, "source": derivation, "basis": rx["prescription_id"], "partial": False})
+                visit = self.visit(day)
+                source, = observations.of_visit(self.db, self.pid, visit["visit_id"])
+                self.assertEqual((source["countable"], source["longest_days"], source["skipped"]),
+                                 (False, None, {"schedule_uncertain": 1}))
+                items = homecare_api.read(self.db, "pharmacy/life-timeline", {"patient": self.pid, "day": day},
+                                          registry=REGISTRY, allowed=None)["items"]
+                params = dict(patient=self.pid, visit=visit["visit_id"], actor=self.actor, version=visit["version"],
+                              scope="all", handoff="1")
+                ctx = dict(staff_id=self.actor, auth_method="session", resident=True)
+                handoff = homecare_api.read(self.db, "pharmacy/onsite-checks", params, registry=REGISTRY,
+                                            allowed=None, actor_context=ctx)["handoff"]["support"]["items"]
+                for rows in (items, handoff):
+                    self.assertEqual([row["timing"] for row in rows], ["evening"])
+                view = timeline.timeline(self.db, self.pid, start=day, end=day, today=day)
+                item, = view["rows"][0]["items"]
+                _, (match,) = matching._course(self.db, self.pid)
+                for entry in (item, match):
+                    self.assertEqual((entry["mark"], entry["start"], entry["end"]), ("period", FIRST, LAST))
+                self.assertFalse({"timings", "usage", "usage_read", "per_day", "schedule_instructions"} & match.keys())
+                self.assertEqual([s["timings"] for s in item["schedules"]], [["morning"]])
+                self.visit("2028-03-12")
+                rows = [r for r in notices.rows(self.db, "2028-03-10") if r["patient_id"] == self.pid]
+                self.assertCountEqual([(r["rule"], r["due"]) for r in rows],
+                                      [(notices.OVERDUE, NEXT), (notices.RUNOUT, NEXT)])
+                for row in rows:
+                    self.assertIn(origin + "から計算", row["detail"])
+
+    def test_unknown_morning_start_preserves_the_earlier_end_and_refuses_a_late_observed_runout(self):
+        target = {"scope": "line", "number": 1}
+        evening = _schedule(None, target=target, timings=["evening"], ends_on=LAST)
+        for basis, later in ((None, [evening]), ("unknown", [evening]), ("unknown", [])):
+            with self.subTest(basis=basis, evening=bool(later)):
+                morning = _schedule(basis, target=target, timings=["morning"], ends_on=EARLY)
+                self.assert_short_limit([*later, morning], NEXT, "schedule_uncertain")
+
+    def test_unconfirmed_evening_cannot_erase_a_known_earlier_morning_end(self):
+        target = {"scope": "line", "number": 1}
+        morning = _schedule(None, target=target, timings=["morning"], ends_on=EARLY)
+        evening = _schedule(None, target=target, timings=["evening"], status="unknown")
+        del evening["value"]
+        for order in ([morning, evening], [evening, morning]):
+            with self.subTest(first=order[0]["status"]):
+                self.assert_short_limit(order, "2028-03-06", "schedule_unconfirmed")
+                needs = candidates.route_needs(self.db, [self.pid])[self.pid]
+                self.assertTrue(needs["partial"])
+                self.assertEqual(needs["runout"], "2028-03-06")
+
+    def assert_short_limit(self, instructions, forecast, reason):
+        rx, preview = self.save(instructions,
+                                line(days=7, started_on=FIRST, timings=["morning", "evening"], per_day=2, amount="2"),
+                                line("合成薬B", 2, drug_code="690000002", days=5, started_on=FIRST, timings=["morning"]))
+        self.assertEqual(preview, forecast)
+        visit = self.visit(FIRST, "done")
+        source, = observations.of_visit(self.db, self.pid, visit["visit_id"])
+        self.assertEqual((source["longest_days"], source["skipped"]), (5, {reason: 1}))
+        saved = pharmacy_api.write(self.db, "supply-observation.save", {
+            "expected_version": 0, "expected_basis_version": rx["version"], "confirm": True,
+            "values": {"patient_id": self.pid, "visit_id": visit["visit_id"],
+                       "basis_prescription_id": rx["prescription_id"], "remaining_days": 1,
+                       "includes_visit_day": True, "covers": "previous"}},
+            actor=self.actor, registry=REGISTRY)["record"]
+        reading, = expected.correctable(self.db, self.pid)
+        self.assertEqual(reading["observed"]["dates"], {"next": LAST, "runout": None})
+        with self.assertRaises(InvalidFields) as refused:
+            pharmacy_api.write(self.db, "supply.adjust", {
+                "patient": self.pid, "kind": "runout", "date": LAST, "reason": "合成の残薬",
+                "basis_prescription": rx["prescription_id"], "expected_basis_version": rx["version"],
+                "observation": saved["observation_id"], "expected_observation_version": saved["version"]},
+                actor=self.actor, registry=REGISTRY)
+        self.assertEqual(refused.exception.fields, ["observation_id"])
+        self.assertIsNone(self.db.execute("SELECT 1 FROM pharmacy_supply_adjustments").fetchone())
+
+    def test_earlier_days_stay_visible_but_neither_span_is_a_single_daily_supply(self):
+        morning = _daily("morning", "2028-03-01", "2028-03-07")
+        evening = _daily("evening", "2028-03-04", "2028-03-07")
+        for order in ([morning, evening], [evening, morning]):
+            with self.subTest(first=order[0]["timings"]):
+                self.assertEqual(self.save_without_countable_supply(order), "2028-03-08")
+                # Only the morning instruction overlaps this window. Even the issue day is outside it.
+                view = timeline.timeline(self.db, self.pid, start="2028-03-01", end="2028-03-03", today="2028-03-02")
+                item = view["rows"][0]["items"][0]
+                _, (match,) = matching._course(self.db, self.pid)
+                for entry in (item, match):
+                    self.assertEqual((entry["mark"], entry["start"], entry["end"]),
+                                     ("period", "2028-03-01", "2028-03-07"))
+
+    def test_calendar_days_never_turn_an_explicitly_unknown_start_into_the_line_start(self):
+        morning = _schedule("specified_date", starts_on="2028-02-29", timings=["morning"])
+        for duration in ({}, {"calendar_days": 7}):
+            evening = _schedule("unknown", timings=["evening"])
+            evening["value"].update(duration)
+            for order in ([morning, evening], [evening, morning]):
+                with self.subTest(duration=duration, first=order[0]["timings"]):
+                    self.assertIsNone(self.save_without_countable_supply(order, started_on="2028-02-29"))
+                    _, (match,) = matching._course(self.db, self.pid)
+                    self.assertEqual((match["mark"], match["start"], match["end"]), ("unknown", None, None))
+
+
+class ScheduleSpans(TestCase):
+    def test_only_a_declared_and_uncovered_timing_contributes_the_line_period(self):
+        morning = _daily("morning", FIRST, EARLY)
+        noon = _daily("noon", FIRST, "2028-03-15")
+        pending = {"status": "unknown", "timings": ["noon"]}
+        for timings, instructions, end, reason in (
+                (["morning"], [morning, noon, pending], EARLY, "schedule_end"),
+                (["evening"], [morning, noon, pending], LAST, "started_days"),
+                (["morning", "evening"], [dict(morning, timings=["morning", "evening"])], EARLY, "schedule_end"),
+                (["morning", "evening"], [_schedule(None, ends_on=EARLY)], EARLY, "schedule_end"),
+                ([], [morning], EARLY, "schedule_end")):
+            with self.subTest(timings=timings, instructions=instructions):
+                course = _course(*instructions, timings=timings, started_on=FIRST)
+                found = expected.line_period(course, ISSUED)
+                self.assertEqual((found["end"].isoformat(), found["derivation"]), (end, reason))
+                self.assertEqual(observations._countable([course], ISSUED),
+                                 ([(date.fromisoformat(FIRST), date.fromisoformat(end))], {}, []))
+
+    def test_uncovered_evening_requires_its_own_dates_and_never_fills_a_morning_gap(self):
+        first = _daily("morning", FIRST, EARLY)
+        second = _daily("morning", "2028-03-04", LAST)
+        for fields in ({}, {"started_on": FIRST, "interval_days": 2}):
+            with self.subTest(fields=fields):
+                course = _course(first, timings=["morning", "evening"], **fields)
+                self.assertEqual(expected.line_period(course, ISSUED), {"mark": "unknown", "reason": "schedule_uncertain"})
+                self.assertIsNone(expected.expected_after([course], ISSUED))
+        for slots, mark in ((["morning"], "unknown"), (["morning", "evening"], "period")):
+            with self.subTest(slots=slots):
+                course = _course(second, first, timings=slots, started_on=FIRST, ended_on=LAST)
+                found = expected.line_period(course, ISSUED)
+                self.assertEqual((found["mark"], found.get("start")), (mark, FIRST if mark == "period" else None))
+                self.assertEqual(expected.expected_after([course], ISSUED), NEXT)
+                self.assertEqual(observations._countable([course], ISSUED),
+                                 ([], {"schedule_uncertain": 1}, [(date(2028, 3, 2), date(2028, 3, 2))]))
+
+    def test_identical_ordinary_and_scheduled_spans_count_once_and_do_not_hide_an_earlier_drug(self):
+        course = _course(_daily("morning", FIRST, LAST), timings=["morning", "evening"], started_on=FIRST)
+        other = _course(started_on=FIRST, days=5)
+        observation = {"visit_date": FIRST, "remaining_days": 1, "includes_visit_day": True, "covers": "previous"}
+        counted, skipped, uncertain = observations._countable([course, other], FIRST)
+        self.assertEqual((len(counted), skipped, uncertain), (2, {}, []))
+        self.assertEqual(observations._dates(observation, counted, uncertain), {"next": "2028-03-09", "runout": LAST})
+
+    def test_an_undated_evening_cannot_discard_the_known_morning_limit_or_invent_a_forecast(self):
+        morning = _daily("morning", FIRST, EARLY)
+        evening = _schedule("unknown", timings=["evening"])
+        other = _course(started_on=FIRST, days=5)
+        observation = {"visit_date": FIRST, "remaining_days": 1, "includes_visit_day": True, "covers": "previous"}
+        for instructions, start in (([morning], None), ([morning, evening], FIRST), ([evening, morning], FIRST)):
+            with self.subTest(instructions=instructions):
+                course = _course(*instructions, timings=["morning", "evening"], started_on=start)
+                self.assertIsNone(expected.expected_after([course], ISSUED))
+                self.assertEqual(expected.line_period(course, ISSUED), {"mark": "unknown", "reason": "schedule_uncertain"})
+                counted, skipped, bounds = observations._countable([course, other], FIRST)
+                self.assertEqual((len(counted), skipped, bounds),
+                                 (1, {"schedule_uncertain": 1}, [(date(2028, 3, 2), date(2028, 3, 2))]))
+                self.assertEqual(observations._dates(observation, counted, bounds), {"next": LAST, "runout": None})
+
+    def test_only_exact_master_timings_and_manual_legacy_times_can_supply_the_missing_evening(self):
+        official = line(usage="１日２回朝夕食後　服用", code="1012040400000000", per_day=2)
+        legacy = {"timings": ["morning", "evening"], "usage_read": "manual"}
+        for fields in (official, legacy):
+            self.assertCountEqual(expected.line_timings(fields), ["morning", "evening"])
+        for fields in (dict(official, usage="合成用法"), dict(official, per_day=1), dict(legacy, usage_read="rule"),
+                       dict(official, direction=dict(official["direction"], edition="20200101"))):
+            self.assertEqual(expected.line_timings(fields), [])
+
+    def test_the_recorded_end_wins_without_moving_the_start_or_counting_identical_spans_twice(self):
+        morning = _schedule("specified_date", starts_on="2028-03-01", timings=["morning"])
+        morning["value"]["calendar_days"] = 7
+        for start in ("2028-03-01", "2028-03-04"):
+            evening = _daily("evening", start, "2028-03-07")
+            for order in ((morning, evening), (evening, morning)):
+                with self.subTest(start=start, first=order[0]["timings"]):
+                    course = _course(*order)
+                    found = expected.line_period(course, ISSUED)
+                    self.assertEqual((found["start"], found["end"], found["derivation"]),
+                                     ("2028-03-01", date(2028, 3, 7), "schedule_end"))
+                    counted, _, _ = observations._countable([course], ISSUED)
+                    self.assertEqual(counted, [(date(2028, 3, 1), date(2028, 3, 7))] if start == "2028-03-01" else [])
+
+    def test_an_adjacent_span_follows_the_full_coverage_even_with_a_nested_shorter_course(self):
+        morning = _daily("morning", "2028-03-01", "2028-03-05")
+        noon = _daily("noon", "2028-03-02", "2028-03-03")
+        evening = _daily("evening", "2028-03-06", "2028-03-07")
+        course = _course(evening, noon, morning)
+        found = expected.line_period(course, ISSUED)
+        self.assertEqual((found["mark"], found["start"], found["end"]), ("period", "2028-03-01", date(2028, 3, 7)))
+        self.assertEqual(observations._countable([course], ISSUED),
+                         ([], {"schedule_uncertain": 1}, [(date(2028, 3, 3), date(2028, 3, 3))]))
+
+    def test_disjoint_spans_keep_the_last_recorded_end_and_guard_the_first_possible_runout(self):
+        morning = _daily("morning", "2028-03-01", "2028-03-02")
+        evening = _daily("evening", "2028-03-04", "2028-03-07")
+        other = _course(started_on="2028-03-01", days=5)
+        for order in ((morning, evening), (evening, morning)):
+            course = _course(*order)
+            found = expected.line_period(course, ISSUED)
+            self.assertEqual((found["mark"], found["reason"], found["recorded_end"]),
+                             ("unknown", "schedule_uncertain", date(2028, 3, 7)))
+            self.assertEqual(expected.expected_after([course], ISSUED), "2028-03-08")
+            counted, skipped, uncertain = observations._countable([course, other], ISSUED)
+            self.assertEqual((len(counted), skipped), (1, {"schedule_uncertain": 1}))
+            observation = {"visit_date": ISSUED, "remaining_days": 1, "includes_visit_day": True, "covers": "previous"}
+            self.assertEqual(observations._dates(observation, counted, uncertain),
+                             {"next": "2028-03-06", "runout": None})
+
+    def test_a_calculated_end_beyond_a_gap_is_not_a_recorded_date(self):
+        morning = _daily("morning", "2028-03-01", "2028-03-02")
+        evening = _schedule("specified_date", starts_on="2028-03-04", timings=["evening"])
+        evening["value"]["calendar_days"] = 4
+        course = _course(morning, evening)
+        found = expected.line_period(course, ISSUED)
+        self.assertEqual(found["mark"], "unknown")
+        self.assertNotIn("recorded_end", found)
+        self.assertEqual(expected.expected_after([course], ISSUED), "2028-03-08")
+
+    def test_a_known_end_does_not_reinstate_the_line_start(self):
+        for instruction, line_end in ((_schedule("unknown", ends_on="2028-03-07"), None),
+                                      (_schedule("unknown"), "2028-03-07")):
+            instruction["value"]["calendar_days"] = 7
+            course = _course(instruction, started_on="2028-02-29", ended_on=line_end)
+            self.assertEqual(expected.line_period(course, ISSUED),
+                             {"mark": "unknown", "reason": "schedule_uncertain", "recorded_end": date(2028, 3, 7)})
+            self.assertEqual(expected.expected_after([course], ISSUED), "2028-03-08")
+            self.assertEqual(observations._countable([course], ISSUED)[0], [])

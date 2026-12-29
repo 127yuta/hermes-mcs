@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "異なる二つの報告を原文と照らして整理",
+  "summary": "観察の違いを開くと、両方の原文を確認し、時点や範囲の違い、訂正、未解決のいずれかと理由を記録できます。現物の記録では薬と区画を区別します。",
+  "upgrade": "追加の操作は不要です。整理結果は根拠の版ごとに保存されます。",
+  "details": ["整理しても原文や次回の確認予定は変わりません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_state_comparisons.py", "mcs/views/local_chat/pharmacy_state.js"]
+}

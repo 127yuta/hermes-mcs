@@ -1,10 +1,12 @@
 """Recover interrupted update stages from retained journals and explicit readiness."""
 from __future__ import annotations
+from copy import deepcopy
 import os
 import re
 import time
 from contextlib import nullcontext, suppress
 from pathlib import Path
+import install_options  # noqa: E402
 import service_management  # noqa: E402
 import mcs_util  # noqa: E402
 import update_migrations  # noqa: E402
@@ -52,15 +54,18 @@ from update_lifecycle_context import (
     _record_executed,
     _release_legacy_hold,
     _remove_marker,
+    _rollback_unconfirmed,
     _report,
     _restore_writer_hold_marker,
     _service_paths,
+    _standalone_restart,
     acquire_update_lock,
     journal,
 )
 from update_preflight import (
     _freeze_schema_rollback,
     _fresh_rollback_state,
+    _install_options_snapshot,
     _provider_migration_needed,
     _provider_rollback_preflight,
     _standalone_sdk_rollback_error,
@@ -197,21 +202,126 @@ def _rotate_homecare_copies() -> None:
     local_backup.rotate_homecare_preupdate()
 
 
-def _complete_done_bookkeeping(state: dict) -> int:
+def _unspent(state, cid):
+    """Manual operations have no command. A recorded outcome belongs to its original command."""
+    return cid is None or (isinstance(cid, str) and cid not in state.get("executed", {}))
+
+
+def _failed_restore(state, applying):
+    """A failed command cannot finish again. Only the already frozen DB restore may resume."""
+    cid = applying.get("command_id")
+    backup = applying.get("backup_path")
+    if not (update_homecare._versions_clear(applying)
+            and applying.get("rollback") is True and applying.get("schema_bump") is True
+            and applying.get("restore_incomplete") is True and isinstance(backup, str) and backup.strip()
+            and isinstance(cid, str) and cid.strip()):
+        return False
+    receipt = state.get("executed", {}).get(cid)
+    return isinstance(receipt, dict) and receipt.get("result") == "failed"
+
+
+def _complete_done_bookkeeping(state: dict, *, locks) -> int:
     """Finish the parent's bookkeeping after the child journaled 'done'."""
+    return _finish_resumed(state, None, locks)
+
+
+def _verify_consolidation_source(applying):
+    """Check before adopting an old journal and again inside the settings writer lock."""
+    legacy = os.path.join(DATA, "install_options.json")
+    install_options.require_unretired_legacy(legacy)
+    if "install_options_base" in applying:
+        install_options.consolidated_base(mcs_util.CONF_PATH, legacy, applying["install_options_base"])
+
+
+def _recovery_options_ready(applying):
+    """Use the same proof before migrating budgets and before the terminal journal write."""
+    if not applying or applying.get("rollback") or "install_options_base" not in applying:
+        return True
+    try:
+        expected = applying["install_options_base"]
+        current = _install_options_snapshot()[0]
+        if current != expected and applying.get("provider_settings_migration_required") is True:
+            expected = install_options.consolidated_base(
+                mcs_util.CONF_PATH, os.path.join(DATA, "install_options.json"), expected, retired=True)
+        if not os.path.lexists(mcs_util.CONF_PATH) or current != expected:
+            raise ValueError("install_options_changed")
+        return True
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):
+        print("導入設定を照合できないため、更新の確定を保留しました。記録を残し、管理者に確認してください。")
+        return False
+
+
+def _finish_resumed(previous, applying, locks):
+    """Commit one verified transition before lifting the marker or announcing recovery."""
     if not _provider_recovery_ready():
         return 1
-    applied = state.get("applied") or []
-    cid = (applied[-1] or {}).get("command_id") if applied else None
+    applied = previous.get("applied") or []
+    operation = applying if applying is not None else (applied[-1] if applied else {})
+    target = operation.get("sha")
+    cid = operation.get("command_id")
+    if ("standalone_restart" in previous or previous.get("applying") != applying
+            or not _unspent(previous, cid)):
+        print("更新の完了記録と承認結果を照合できないため、復旧を保留しました。記録を保持し、管理者に確認してください。")
+        return 2
+    try:
+        head = _head_sha() if target else None
+    except (UpdateError, OSError):
+        # The generic Git escalation would lift the marker on a mismatched checkout.
+        head = None
+    if not isinstance(target, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", target) or head != target:
+        print("適用履歴と現在の版を照合できません。更新記録を残し、管理者に確認してください。")
+        return 2
+
+    if not _recovery_options_ready(applying):
+        return 2
+
+    def publish(before, after):
+        if hasattr(_standalone_restart, "save_verified") and _standalone_restart.save_verified(
+                before, after, Path(STATE_PATH).parent, locks,
+                lambda: journal_store.load_state(STATE_PATH), lambda value: journal_store.save_state(STATE_PATH, value)):
+            return True
+        print("更新履歴の保存を確認できません。記録を残し、管理者に確認してください。")
+        return False
+
+    state = deepcopy(previous)
+    result, rollback_tag = "applied", None
+    if applying is not None:
+        if applying.get("rollback"):
+            rollback_tag = _drop_reverted(state, applying) or ""
+            result = "rolled_back"
+        else:
+            state.setdefault("applied", []).append(applying)
+        state["applying"] = None
+        state.pop("restore_consent", None)
     if cid:
-        _record_executed(state, cid, "applied")
-    pending_restart(state, applied[-1].get("sha") if applied else None)
-    journal_store.save_state(STATE_PATH, state)
-    _rotate_homecare_copies()
+        _record_executed(state, cid, result)
+    pending_restart(state, target, rollback_tag)
+    if not publish(previous, state):
+        return 2
+    if result == "applied":
+        _rotate_homecare_copies()
     _remove_marker()
-    _report("resumed_done", "completed bookkeeping after crash")
-    _enqueue_notice("[MCS] 中断された更新の後処理を完了しました", notice_code="recovery_completed")
-    return acknowledge_restart(state, STATE_PATH, _gateway_restart_if_needed(state))
+
+    def restart():
+        requested = (_gateway_restart_if_needed(state) if applying is None else
+                     restart_services(mcs_util.load_config(), applying.get("plugin_changed"), notice_handoff=True))
+        return acknowledge_restart(state, STATE_PATH, requested, publish=publish)
+
+    pending = "standalone_restart" in state
+    code = restart() if pending else 0
+    if code:
+        if code != 1 or applying is None:
+            return code
+        if not publish(state, state):
+            return 2
+    elif applying is None:
+        _report("resumed_done", "completed bookkeeping after crash")
+    else:
+        _report("resumed", "post-merge completed after crash")
+    text = ("[MCS] 中断された更新の後処理を完了しました" if applying is None else
+            "[MCS] 更新の中断を検出し、post-merge を完了しました")
+    _enqueue_notice(text, notice_code="recovery_completed")
+    return code if pending else restart()
 
 
 def _drop_reverted(state: dict, rollback: dict) -> str | None:
@@ -221,36 +331,6 @@ def _drop_reverted(state: dict, rollback: dict) -> str | None:
         journal_store.record_reverted(state, applied, time.time())
         return applied[-1].get("tag") or "?"
     return None
-
-
-def _finish_resumed(state: dict, applying: dict) -> int:
-    """Record a resumed apply or rollback as complete and restart services."""
-    if not _provider_recovery_ready():
-        return 1
-    rollback_tag = None
-    if applying.get("rollback"):
-        rollback_tag = _drop_reverted(state, applying) or ""
-        result = "rolled_back"
-    else:
-        state.setdefault("applied", []).append(applying)
-        result = "applied"
-    state["applying"] = None
-    pending_restart(state, applying.get("sha"), rollback_tag)
-    state.pop("restore_consent", None)
-    cid = applying.get("command_id")
-    if cid:
-        _record_executed(state, cid, result)
-    journal_store.save_state(STATE_PATH, state)
-    if result == "applied":
-        _rotate_homecare_copies()
-    _remove_marker()
-    _report("resumed", "post-merge completed after crash")
-    _enqueue_notice(
-        "[MCS] 更新の中断を検出し、post-merge を完了しました", notice_code="recovery_completed")
-    # recover_interrupted holds run.lock through this call, so the restart
-    # may hand the notice off like apply and rollback do
-    requested = restart_services(mcs_util.load_config(), applying.get("plugin_changed"), notice_handoff=True)
-    return acknowledge_restart(state, STATE_PATH, requested)
 
 
 def _provider_migration_recovery_hold(*, allow_resume=False, expected_mode=None) -> int | str:
@@ -283,17 +363,31 @@ def _provider_migration_recovery_hold(*, allow_resume=False, expected_mode=None)
     return 1
 
 
-def _put_back_records(applying) -> None:
-    """A rollback put the older home-care copy in place and died before the program returned:
-    the newer program goes on, with the records it had."""
-    if not isinstance(applying, dict) or not applying.get("homecare_set_aside") \
-            or not update_homecare.newer_program_runs(applying):
-        return
+def _put_back_records(applying, *, classified_head: str | None = None) -> bool:
+    """True only after returning the records or confirming that the older program needs no return."""
+    if not isinstance(applying, dict) or not applying.get("homecare_set_aside"):
+        return True
+    previous, target = applying.get("prev_sha"), applying.get("sha")
+    if classified_head is None:
+        newer = update_homecare.newer_program_runs(applying)
+    else:
+        try:
+            head = _head_sha()
+        except UpdateError:
+            head = ""
+        if not classified_head or classified_head not in (previous, target) or head != classified_head:
+            return False
+        newer = head == (previous if applying.get("rollback") else target)
+    if not update_homecare._versions_clear(applying):
+        return False
+    if not newer:
+        return classified_head is not None  # The first read alone cannot establish that the older program runs.
     kept = put_back_homecare()
     applying.pop("homecare_set_aside", None)
     applying.pop("restore_staging", None)
     if kept:
         _enqueue_notice("[MCS] " + kept, notice_code="homecare_attention")
+    return True
 
 
 @_legacy_entry
@@ -330,9 +424,38 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
         stages = [s.get("stage") for s in state.get("stages", [])]
         if if_stale and _journal_is_fresh(state, applying):
             return 0                   # fresh journal — leave it alone
+        if not applying and "done" in stages:
+            # Old H5 records have either no id (manual) or an unspent id.
+            # An existing receipt cannot be attributed to this exact operation.
+            cid = (state.get("applied") or [{}])[-1].get("command_id")
+            if not _unspent(state, cid):
+                print("更新の完了記録と承認結果を照合できないため、復旧を保留しました。記録を保持し、管理者に確認してください。")
+                return 2
+        if applying and not journal_store.direction_clear(applying):
+            # Do not consume the receipt or request a restart, even if the set-aside reference is gone.
+            with suppress(OSError, ValueError):
+                print("更新記録の操作名と巻戻しの指定が一致しないため、復旧を保留しました。"
+                      "data/ の中は変えずに、管理担当者に確認してください。")
+            _report("rollback_direction_unverified", "journal tag and rollback flag disagree or are invalid",
+                    held=True, writers_stopped=False)
+            return 2
         unfinished = bool(applying or stages or os.path.lexists(MARKER_PATH))
-        with suppress(UpdateError):        # first, whatever holds the rest; asked again below, where it escalates
-            _put_back_records(applying)
+        homecare_failure = None
+
+        def confirm_homecare(classified_head: str | None = None) -> bool:
+            nonlocal homecare_failure
+            try:
+                if _put_back_records(applying, classified_head=classified_head):
+                    homecare_failure = None
+                    return True
+            except UpdateError as error:
+                # Never copy a private path or a database error into a report or notice.
+                reason = str(error).partition(":")[0]
+                homecare_failure = reason if reason == "restore_tenant_unverified" else "homecare_put_back_failed"
+            homecare_failure = homecare_failure or "homecare checkout unverified"
+            return False
+
+        confirm_homecare()  # Try before other holds, then retry after classifying HEAD.
         provider_recovery_needs_migration = False
         provider_recovery_mode = None
         try:
@@ -360,6 +483,8 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                     raise ValueError("provider_migration_head_unverified")
                 if head == target:
                     provider_recovery_needs_migration = _provider_migration_needed()
+                    if provider_recovery_needs_migration:
+                        _verify_consolidation_source(applying)
             except (UpdateError, OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):
                 return _provider_migration_recovery_hold()
             if provider_recovery_needs_migration:
@@ -385,6 +510,10 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
             # marker. Neither is proof that already-running writers stopped.
             try:
                 _ensure_recovery_marker()
+                # Do not manufacture retry eligibility on the next pass for a spent command.
+                if applying.get("restore_incomplete") is not True and not _unspent(state, applying.get("command_id")):
+                    _report("restore_consent_blocked", "spent command without a prior restore hold")
+                    return 2
                 applying["restore_incomplete"] = True
                 journal_store.save_state(STATE_PATH, state)
                 state, applying = _fresh_rollback_state(applying)
@@ -412,7 +541,11 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
             if not _provider_recovery_ready():
                 return 1
             if "standalone_restart" in state:
-                return resume_restart(state, _head_sha(), STATE_PATH)
+                try:
+                    head = _head_sha()
+                except (UpdateError, OSError):
+                    head = None  # Keep the request pending until the checkout can be measured.
+                return resume_restart(state, head, STATE_PATH, locks=(upd_fd, run_fd))
             _remove_marker()           # orphan marker — writer is dead
             return 0
         try:
@@ -452,6 +585,27 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
             return restart_agents() if bounce \
                 else restart_agents(bounce=False)
 
+        def homecare_hold() -> int:
+            if provider_recovery_needs_migration:
+                return _provider_migration_recovery_hold()
+            if held():
+                _report("restore_consent_blocked", homecare_failure + " — hold kept, retried next pass")
+            elif applying.get("restore_incomplete"):
+                _report("escalate", homecare_failure, alert_key=_alert_key(state, homecare_failure))
+            else:
+                if homecare_failure == "restore_tenant_unverified":
+                    explanation = ("台帳と復元先が同じ事業所のものか確認できません。"
+                                   "保留を維持し、導入先の登録情報とバックアップの取得元を確認してください。")
+                elif homecare_failure == "homecare_put_back_failed":
+                    explanation = ("在宅台帳を巻戻し前の状態に復旧できません。"
+                                   "現在の台帳と data/backups/ の内容を確認してから、mcs_update.py recover を実行してください。")
+                else:
+                    explanation = ("在宅台帳に対応するプログラムの版を確認できず、復旧は完了していません。"
+                                   "導入先の版を更新記録と照らし合わせてから、mcs_update.py recover を実行してください。")
+                with suppress(OSError, ValueError):
+                    print(explanation)
+            return 1
+
         def escalate(detail: str) -> int:
             """Fail closed on the journal but keep the rest of the
             system alive: drainers back up, marker gone, human told.
@@ -467,6 +621,9 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
             stays, so the next check / consent respawn retries. A schema
             rollback apply could not finish (applying.restore_incomplete)
             keeps the same report-only freeze until a pass restores."""
+            # A Git error can bypass the second check, including while aborting a merge.
+            if homecare_failure:
+                return homecare_hold()
             if provider_recovery_needs_migration:
                 return _provider_migration_recovery_hold()
             if held():
@@ -533,6 +690,8 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
             r = _git(["merge", "--abort"])
             if r.returncode != 0 or _head_sha() != prev:
                 return escalate("merge --abort failed")
+            if not confirm_homecare(prev):
+                return homecare_hold()
             return _finish_recovery(state, "merge_aborted", removed)
         journal_route = update_policy.classify_recovery_journal_position(
             has_applying=bool(applying), has_done="done" in stages)
@@ -541,14 +700,15 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                 return _provider_migration_recovery_hold()
             # child wrote 'done' then died before the parent finished
             # bookkeeping — complete it
-            return _complete_done_bookkeeping(state)
+            return _complete_done_bookkeeping(state, locks=(upd_fd, run_fd))
         if journal_route == "finish_pre_merge":
             # pre-'applying' remnant: nothing was ever mutated — safe
             # to clean (previously wedged all updates, F10)
             return _finish_recovery(state, "interrupted_pre_merge", removed)
 
         head = _head_sha()
-        _put_back_records(applying)
+        if not confirm_homecare(head):
+            return homecare_hold()
         head_route = update_policy.classify_recovery_head_position(
             head=head, previous_sha=prev, target_sha=target,
             restore_incomplete=bool(applying.get("restore_incomplete")))
@@ -557,7 +717,14 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
             # not an interrupted forward merge and must keep writers frozen.
             return escalate("restore_incomplete has not reached rollback "
                             "target — refusing to classify")
+        restore_only = head_route == "target" and _failed_restore(state, applying)
+        if head_route == "target" and not restore_only and not _unspent(state, applying.get("command_id")):
+            print("更新の完了記録と承認結果を照合できないため、復旧を保留しました。記録を保持し、管理者に確認してください。")
+            return 2
         clean = _tree_clean()
+        if restore_only and not clean:
+            _report("restore_consent_blocked", "rollback checkout is not clean")
+            return 2
         if head_route == "target":
             if not clean:
                 if provider_recovery_needs_migration:
@@ -631,6 +798,9 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                 if "restore_staging" in applying:
                     _report("restore_consent_blocked", "rollback restore staging remains unverified")
                     return 1
+                if restore_only:
+                    _report("restore_consent_blocked", "database verified but the failed update needs review")
+                    return 2
                 # the DB is at the backup schema and the marker left
                 # awaiting_consent: the hold is over — later failures
                 # escalate normally (drainers up on a consistent DB)
@@ -674,13 +844,17 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                         with _legacy_provider_migration_guard(
                                 state, recovery_fds=(upd_fd, run_fd),
                                 expected_mode=provider_recovery_mode) as before_publication:
-                            update_migrations.migrate_provider_settings(HOME, before_publication=before_publication,
+                            update_migrations.migrate_provider_settings(
+                                HOME, before_publication=before_publication,
+                                before_effect=lambda: _verify_consolidation_source(applying),
                                 allow_legacy_retire=applying.get("provider_settings_migration_required") is True)
                         if _provider_migration_needed():
                             raise ValueError("provider_migration_incomplete")
                     except (update_migrations.MigrationError, UpdateError, OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):
                         return _provider_migration_recovery_hold()
                 if not applying.get("rollback"):
+                    if not _recovery_options_ready(applying):
+                        return 2
                     try:
                         update_migrations.migrate_cloud_budget_defaults(HOME)
                     except update_migrations.MigrationError as error:
@@ -707,7 +881,7 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                 _enable_log_rotation()
                 if board_down:
                     _enqueue_notice("[MCS] 中断した更新の復旧は続けています。" + board_down, notice_code="care_board_down")
-                return _finish_resumed(state, applying)
+                return _finish_resumed(state, applying, (upd_fd, run_fd))
             except UpdateError as e:
                 return escalate("resume failed: " + str(e))
         if head_route == "previous":
@@ -797,6 +971,7 @@ def _undo_interrupted_migration(state, applying, drainers, escalate) -> int:
                                            applying.get("command_id")), applying
         state["applying"] = record
         journal(state, "rollback")      # crash-visible before quiesce
+    attempt = journal_store.RollbackAttempt(state)
     quiesce()
     try:
         _freeze_schema_rollback(state, entry)
@@ -817,7 +992,9 @@ def _undo_interrupted_migration(state, applying, drainers, escalate) -> int:
                 _report("restore_consent_blocked", str(err))
                 return 1
         else:
-            state = journal_store.load_state(STATE_PATH)
+            state = attempt.terminal_state(STATE_PATH, state)
+            if state is None:
+                return _rollback_unconfirmed()
         _consent_hold(state, e, entry.get("backup_path"))
         return 0
     except ProviderRollbackUnverified as e:
@@ -837,7 +1014,9 @@ def _undo_interrupted_migration(state, applying, drainers, escalate) -> int:
     board_down = take_care_board_failure(problems)
     if problems:
         return escalate("runtime migration rollback: " + ",".join(problems))
-    state = journal_store.load_state(STATE_PATH)
+    state = attempt.terminal_state(STATE_PATH, state)
+    if state is None:
+        return _rollback_unconfirmed(board_down=board_down)
     if applying.get("rollback"):
         _drop_reverted(state, applying)
     state.setdefault("attempts", {})[applying.get("tag") or "?"] = {

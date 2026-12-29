@@ -326,7 +326,7 @@ def test_recovery_provider_hold_never_resets_or_restarts(updater, tmp_path, monk
     patch_updater(monkeypatch, "REPO", str(repo))
     head = _head(repo)
     state = updater.journal_store.default_state()
-    state["applying"] = {"sha": head, "prev_sha": "a" * 40, "tag": "synthetic", "rollback": True}
+    state["applying"] = {"sha": head, "prev_sha": "a" * 40, "tag": "rollback:synthetic", "rollback": True}
     state["stages"] = [{"stage": "merge"}]
     updater.journal_store.save_state(updater.STATE_PATH, state)
     def deny(_target):

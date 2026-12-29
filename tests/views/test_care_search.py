@@ -35,6 +35,7 @@ import pharmacy_episodes
 import pharmacy_prescriptions
 import pharmacy_records_reports
 from project_metadata_contract import ARTIFACT_KIND, normalize_rows
+from rx_separate_testkit import create_separate
 from rx_testkit import line
 
 
@@ -598,8 +599,9 @@ class SearchReadTest(unittest.TestCase):
         with closing(kit.connect(self.server.homecare)) as db:
             self.actor = kit.first_staff(db)["staff_id"]
             patient = kit.patient(db, self.actor, name="合成 左", kana="ゴウセイ ヒダリ")["patient_id"]
-            for strength in strengths:
-                pharmacy_prescriptions.create(db, {
+            for index, strength in enumerate(strengths):
+                create = create_separate if index else pharmacy_prescriptions.create
+                create(db, {
                     "patient_id": patient, "issued_on": "2026-11-08", "institution": "見本処方元",
                     "note": "見本の別表記 1,005mg" if strength == "1005mg" else "",
                     "lines": [line("合成錠" + strength, days=7)]}, actor=self.actor)

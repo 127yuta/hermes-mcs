@@ -469,6 +469,11 @@ def test_the_reply_has_the_shape_of_the_sample_the_screen_is_checked_with(world)
     assert result["prep_state"] == "ok" and {event["kind"] for event in result["prep_changes"]} == {"default", "prescription"}
     assert any(row["gaps"] for row in result["rows"]) and len(result["causes"]) == 2
     _assert_sample_shape(result)
+    assert {cause["kind"]: (cause["prescription_version"], cause["target_version"])
+            for cause in result["causes"]} == {
+        "visit": (saved["version"], visit["version"]),
+        "inquiry": (saved["version"], result["inquiries"][0]["version"]),
+    }
     lines = {(rx["prescription_id"], line["position"]): line for rx in result["prescriptions"] for line in rx["lines"]}
     for row in result["rows"]:
         for item in row["items"]:
@@ -585,7 +590,7 @@ def test_the_query_count_with_twenty_drugs_does_not_grow(world):
         _context(db, actor, pid, saved, _visit(db, actor, pid, day))
     small = _queries(db, pid)
     for week in range(3, 9):
-        day = f"2026-{7 + week // 2:02d}-{1 + 14 * (week % 2):02d}"
+        day = f"2026-{7 + week // 2:02d}-{2 + 14 * (week % 2):02d}"
         saved = _rx(db, actor, pid, day, *course(day, amount=str(1 + week % 2)))
         _context(db, actor, pid, saved, _visit(db, actor, pid, day))
     assert _queries(db, pid) == small

@@ -195,6 +195,11 @@ def _worker_environment() -> dict:
             if key in allowed}
 
 
+def take_worker_start_failure(error: OSError) -> bool:
+    """Consume the observation once, even if a caller reuses the exception."""
+    return vars(error).pop("_mcs_http_worker_start_failed", None) is True
+
+
 class NotSentTimeout(TimeoutError):
     """Deadline expired before the request body reached the worker."""
 
@@ -284,9 +289,16 @@ def bounded_http_request(endpoint: str, method: str, body,
     payload = json.dumps(envelope, ensure_ascii=False,
                          allow_nan=False).encode("utf-8")
     command = [sys.executable, os.path.abspath(__file__), _HTTP_WORKER_ARG]
-    process = subprocess.Popen(
-        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, close_fds=True, env=_worker_environment())
+    env = _worker_environment()
+    try:
+        process = subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, close_fds=True, env=env)
+    except OSError as error:
+        # Preserve the original exception and retry policy for every caller.
+        # Once communicate starts, even the same error can mean an unknown outcome.
+        vars(error)["_mcs_http_worker_start_failed"] = True
+        raise
     try:
         remaining = operation_deadline - time.monotonic()
         if remaining <= 0:

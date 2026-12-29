@@ -26,7 +26,7 @@ from slack_testkit import SLACK, _granted_card, _mkworld
 @pytest.mark.parametrize("source", ["unread", "self", "previous_tick"])
 def test_arrival_reaches_slack_before_history_and_tail_still_delivers(tmp_path, monkeypatch, capsys, source):
     data = _point_run_check_at(tmp_path, monkeypatch)
-    cfg = {**SLACK, "self_posts": source == "self", "deep_history": False}
+    cfg = {**SLACK, "mcs_login_id": "synthetic-login", "self_posts": source == "self", "deep_history": False}
     monkeypatch.setattr(run_check, "_config", lambda: cfg)
     monkeypatch.setattr(notify_flush, "_config", lambda: cfg)
     monkeypatch.setattr(notify_flush.mcs_util, "hermes_exe", lambda cfg: "/synthetic/missing")

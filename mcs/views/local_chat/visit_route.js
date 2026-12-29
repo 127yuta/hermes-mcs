@@ -20,14 +20,17 @@ const ROUTE_REASON = {
   previous_stop: ["前の訪問が入らないため、時刻を計算していません", "前の訪問を直してから再計算してください。"],
   missing_return: ["帰りの移動時間を計算できません", "事業所へ戻る分数を入れ直してください。"],
   started: ["開始時刻を過ぎています", "予定はそのまま残ります。"],
+  in_progress: ["進行の記録がある訪問です", "予定はそのまま残ります。"],
+  progress_untimed: ["進行の記録がありますが、開始時刻が決まっていません", "訪問予定で開始時刻を入れてください。"],
   round_time: ["巡回の開始時刻が決まっていません", "訪問予定で巡回の開始時刻を設定してください。"],
+  companion_time: ["同行の職員がいますが、開始時刻が決まっていません", "同行の職員の予定も確かめて、訪問予定で開始時刻を入れてください。"],
   manual_destination: ["訪問先を自動で決めない用件です", "訪問先を確認し、この案とは別に時間を確保してください。"]
 };
 const ROUTE_PLACE_REASONS = new Set(["missing_address", "missing", "stale", "unconnected", "unreachable"]);
 
 // A read that failed changed nothing. Only these texts differ from the shared ones; a screen may add its own.
 const ROUTE_ERRORS = {
-  project_not_allowed: "患者の閲覧範囲が変わりました。訪問一覧を読み直してください。",
+  project_not_allowed: "患者の閲覧範囲が変わりました。訪問一覧を更新してください。",
   version_conflict: "計算の対象または位置が変わりました。地図を更新してからもう一度確認してください。",
   not_qualified: "地図を表示できる職員を選択してください。",
   route_unavailable: "出発地または道路データを確認するか、移動時間を手入力してください。",
@@ -112,7 +115,7 @@ function routeBreakRow(plan) {
   const back = plan.legs.find(leg => leg.to === "lunch");
   const next = !rest.after_return && plan.legs[back ? plan.legs.indexOf(back) + 1 : rest.after_stop];
   const times = [];
-  if (back) times.push(`${back.departure}発 → ${back.arrival} 薬局着（${travelLabel(back.travel_seconds)}）`);
+  if (back) times.push(`${back.departure}発 → ${back.arrival} ${hc.officeLabel()}着（${travelLabel(back.travel_seconds)}）`);
   if (next) times.push(next.departure + " 再出発");
   if (rest.after_return) times.push("帰着後の休憩です。出発から帰着までの時間には含みません。");
   return el("div", null, "route-break", {tabIndex: -1},
@@ -135,6 +138,7 @@ function routeStop(stop, choose, number) {
     const parts = [`訪問 ${travelLabel(stop.service_seconds)}${stop.estimated ? "（目安を含む）" : ""}`, "終了 " + stop.finish];
     if (stop.walk_seconds) parts.unshift("片道徒歩 " + travelLabel(stop.walk_seconds));
     if (stop.wait_seconds) parts.unshift("待機 " + travelLabel(stop.wait_seconds));
+    if (stop.minutes_review) parts.push("同じ患者の用件が複数（訪問時間を確認）");
     if (stop.buffer_seconds) parts.push("予備 " + travelLabel(stop.buffer_seconds));
     const travel = "移動 " + travelLabel(stop.travel_seconds);
     row.append(el("details", null, "route-journey",
@@ -250,7 +254,7 @@ function routeDrag(rows, index, change) {
 }
 
 // A manual time belongs to an ordered pair of stops. Reordering or holding a stop invalidates affected legs.
-function routeOrderEditor(plan, applied, recalculate, invalidate) {
+function routeOrderEditor(plan, applied, recalculate, invalidate, draftCurrent = null) {
   const manual = plan.mode === "manual", rows = el("div", null, "route-order");
   const jobs = new Map(plan.choices.map(job => [job.id, job]));
   const placed = new Set(plan.stops.map(s => s.id)), waiting = manual && !applied.travel_minutes;
@@ -263,6 +267,7 @@ function routeOrderEditor(plan, applied, recalculate, invalidate) {
   const menus = positions.map(([i]) => {
     const menu = pickList(positions);
     menu.className = "route-position";
+    menu.dataset.noDraft = "true";
     menu.onchange = () => {
       const to = Number(menu.value);
       if (menu.value && Number.isInteger(to) && to >= 0 && to < order.length && to !== i) change(i, to - i, true);
@@ -348,6 +353,11 @@ function routeOrderEditor(plan, applied, recalculate, invalidate) {
     }
     if (manual && hold.size < jobs.size) rows.append(leg("office"));
     undo.disabled = !history.length; submit.disabled = hold.size === jobs.size;
+    // Order and holds identify each directed leg. Restoring the minutes must never change either.
+    if (manual && draftCurrent) {
+      bindEditorDraft(action, ["routeMinutes", plan.date, plan.staff_id, plan.version, applied.map_version,
+        [...order], order.filter(id => hold.has(id))], draftCurrent);
+    }
   }
   action.onsubmit = event => {
     event.preventDefault();
@@ -367,7 +377,7 @@ function routeTiming(fallback) {
   const times = slots.map(([name]) => el("input", null, "", {name, type: "time"}));
   const [, , start, end] = times;
   const lunch = el("input", null, "", {type: "checkbox", name: "lunch_return", checked: true});
-  const returnChoice = el("label", null, "hc-field hc-check", lunch, el("span", "指定した休憩時刻に薬局へ戻る"));
+  const returnChoice = el("label", null, "hc-field hc-check", lunch, el("span", "指定した休憩時刻に" + hc.officeLabel() + "へ戻る"));
   const policy = el("p", null, "hc-quiet"), selected = el("span", null, "route-time-summary");
   const summary = el("summary", "出発・帰着・休憩の条件", "", selected);
   const feedback = el("p", null, "hc-quiet", {role: "status", id: "route-time-hint-" + ++routeTimingSequence});
@@ -417,10 +427,11 @@ function routeTiming(fallback) {
   function explain(value, manual = false) {
     lunch.disabled = manual;
     syncBreak();
-    const choice = value === "near_stop" ? "直前の訪問先付近で休憩します。" : "休憩時間をずらして薬局に戻ります。";
+    const office = hc.officeLabel();
+    const choice = value === "near_stop" ? "直前の訪問先付近で休憩します。" : "休憩時間をずらして" + office + "に戻ります。";
     policy.textContent = manual ? "移動時間を手入力する場合は、休憩の開始と終了も指定してください。休憩のための往復は計算しません。" :
       value === null ? "昼休憩の設定を読み取れません。管理者に事業所の設定の確認を依頼してください。" :
-        "昼をまたぐ場合、指定がなければ12:00〜13:00に薬局で休憩します。戻れないときは、" + choice;
+        "昼をまたぐ場合、指定がなければ12:00〜13:00に" + office + "で休憩します。戻れないときは、" + choice;
   }
   const timing = el("details", null, "map-times", summary,
     policy, el("p", "指定した時刻を優先します。省略すると、出発は設定と稼働開始の遅い方、帰着期限は稼働終了です。", "hc-quiet"),
@@ -477,6 +488,8 @@ async function openVisitLocation(detail, query, {map, edit, show, current, signa
     try {
       try {
         await hcPost("route.location.save", {...values, ...query}, {quiet: true, verify: data => data.ok === true});
+        const form = pane.querySelector("form");
+        if (form) clearEditorDraft(form);
       } finally {
         // A hidden page cannot show the outcome. Never repeat the write to find out.
         if (document.hidden) await new Promise(resolve =>
@@ -504,18 +517,21 @@ async function openMapSettings() {
   box?.closest(".card")?.scrollIntoView?.({block: "start"});
 }
 const routeReady = data => data.state === "ready" && Boolean(data.origin);
+// A place where every visit is only gone along on is drawn on the map, but a route never stops there.
+const routeStopsAt = item => !item.joined || item.joined < item.visits;
 function routeSetup(data) {
-  const pending = data.items.filter(item => !item.position).length;
+  const stops = data.items.filter(routeStopsAt), pending = stops.filter(item => !item.position).length;
   if (["legacy", "invalid_region"].includes(data.state)) {
     return el("p", "管理者に、起動時に指定した地図の設定を確認するよう依頼してください。", "hc-quiet");
   }
-  const steps = [["薬局の位置を登録", data.origin], ["薬局周辺の地図を取得", data.state === "ready"],
-    ["訪問先の位置を確認" + (pending ? `（残り${pending}か所）` : ""), data.items.length && !pending]];
+  const office = hc.officeLabel();
+  const steps = [[office + "の位置を登録", data.origin], [office + "周辺の地図を取得", data.state === "ready"],
+    ["訪問先の位置を確認" + (pending ? `（残り${pending}か所）` : ""), stops.length && !pending]];
   return el("div", null, "route-setup", el("p", "道路で試算するには、次の順に準備してください。"),
     el("ol", null, "", steps.map(([label, done]) => el("li", null, "", el("span", label), done ? chip("済み", "done") : chip("未完了", "warn")))),
     el("p", "準備が終わる前でも、位置を確認した訪問先は「移動時間を手入力」で試算できます。", "hc-quiet"),
     canSetUpMap() ? mapAction("設定を開く", openMapSettings)
-      : el("p", "薬局の位置と地図は、管理者に設定を依頼してください。", "hc-quiet"));
+      : el("p", office + "の位置と地図は、管理者に設定を依頼してください。", "hc-quiet"));
 }
 
 // The map, its list and the place being confirmed. Everything here belongs to one read and goes with it.
@@ -564,7 +580,7 @@ function visitPlaces({query, snapshot, opened, reset, loaded}) {
       button.dataset.key = item.key;
       button.setAttribute("aria-pressed", String(selected === item.key));
       button.append(el("b", placeName(item, index)), el("span", [item.facility ? item.people + "人" : "",
-        item.next_time, item.visits + "件", item.absent ? `不在${item.absent}人` : ""].filter(Boolean).join(" ・ ")),
+        item.next_time, item.visits + "件" + (item.joined ? `（同行${item.joined}件）` : ""), item.absent ? `不在${item.absent}人` : ""].filter(Boolean).join(" ・ ")),
         el("small", PLACE_STATE[item.status], item.position ? "confirmed" : "pending"));
       list.append(button); count++;
     }
@@ -573,7 +589,8 @@ function visitPlaces({query, snapshot, opened, reset, loaded}) {
   filter.onchange = renderList;
   // A place without an address waits for the ledger, so it is counted above but not opened here.
   function nextPlace() {
-    const items = overview.items, open = items.filter(item => !item.position && item.status !== "missing_address");
+    const items = overview.items;
+    const open = items.filter(item => routeStopsAt(item) && !item.position && item.status !== "missing_address");
     if (!open.length) return null;
     return mapAction(`次の未確認へ（残り${open.length}か所）`, () => {
       const at = items.findIndex(item => item.key === visited);
@@ -664,7 +681,17 @@ function routeTrial({date, person, refusal, snapshot, places, reset, onward}) {
     if (next) result.append(el("div", null, "route-onward",
       el("p", "この結果は予定に反映されません。反映するには「自動提案・緊急訪問」で組み直します。", "hc-quiet"), next));
     order.replaceChildren();
-    if (plan.choices?.length) order.append(routeOrderEditor(plan, options, calculate, invalidate));
+    if (!plan.choices?.length) return;
+    // Only a returned trial identifies the visits and their versions. Never infer a target from the day alone.
+    const inScope = careScopeGuard();
+    const draftCurrent = () => inScope() && !refusal() && lastPlan === plan && mode.value === "manual" &&
+      plan.date === date && plan.staff_id === person() && options.map_version === places.overview()?.map_version;
+    const identified = options.mode === "manual" && draftCurrent() && /^[a-f0-9]{64}$/.test(plan.version) &&
+      /^[a-f0-9]{64}$/.test(options.map_version) &&
+      (!options.version || options.version === plan.version) && Number.isSafeInteger(plan.staff_id) && plan.staff_id > 0 &&
+      plan.choices.every(job => Number.isSafeInteger(job.id) && job.id > 0) &&
+      new Set(plan.choices.map(job => job.id)).size === plan.choices.length;
+    order.append(routeOrderEditor(plan, options, calculate, invalidate, identified ? draftCurrent : null));
   }
   async function calculate(extra = {}) {
     if (make.disabled || !check()) return;
@@ -742,12 +769,13 @@ function routeCard(date) {
     const same = sameScreen();
     return () => same() && !document.hidden && !recovery;
   };
-  const suggests = typeof pharmacyRouteSuggestions === "function" && !!hc.meta.visit_kinds?.["pharmacy.home_visit"];
+  const routeModule = hc.enabledModules().find(mod => mod.routeSuggestions);
+  const routeSuggestions = routeModule?.routeSuggestions;
   const places = visitPlaces({query: () => ({date, staff, population: population.value, ...patientFilter()}),
     snapshot, opened: () => panel.open, reset: clear, loaded: (data, keep) => trial.use(data, keep)});
   const trial = routeTrial({date, person: () => staff, refusal, snapshot, places, reset: clear,
-    // The next screen plans from today on, and only for a pharmacist. It must not quietly switch to someone else.
-    onward: () => suggests && date >= siteToday() && routePharmacists().some(p => p.staff_id === staff) ?
+    // The next screen plans from today on, and only for eligible staff declared by the module.
+    onward: () => routeSuggestions && date >= siteToday() && (!routeModule.routeStaffAllows || routeModule.routeStaffAllows(staff)) ?
       mapAction("この担当と日付で自動提案を開く", () => propose.onclick()) : null});
   const reload = mapAction("更新", () => {notice.textContent = ""; return places.refresh();});
   const normal = el("div", null, "route-standard",
@@ -764,7 +792,7 @@ function routeCard(date) {
       const shown = places.overview(), roads = shown ? routeReady(shown) : true;
       clear();
       switchView(true);
-      proposal = pharmacyRouteSuggestions(suggestions, {date, staff, roads, current: snapshot(), requireReadBack,
+      proposal = routeSuggestions(suggestions, {date, staff, roads, current: snapshot(), requireReadBack,
         restarted: () => {notice.textContent = "";}});
     });
   });
@@ -804,7 +832,7 @@ function routeCard(date) {
   switchView(false);
   const content = el("div"), notice = el("p", null, "route-resume", {role: "status"});
   panel.append(summary, notice, content);
-  if (suggests) content.append(el("div", null, "map-buttons route-tabs", {role: "group", "aria-label": "ルートの操作"}, browse, propose));
+  if (routeSuggestions) content.append(el("div", null, "map-buttons route-tabs", {role: "group", "aria-label": "ルートの操作"}, browse, propose));
   content.append(normal, suggestions);
   card.append(panel);
   function showStaff() {
@@ -861,7 +889,7 @@ function routeCard(date) {
     }
     if (normal.hidden) return;
     if (!places.editing() && !trial.editing()) return places.load(away, true);
-    notice.textContent = away + "「更新」で地図を読み直し、訪問順は再計算してください。";
+    notice.textContent = away + "「更新」を押して地図を確かめ、訪問順は再計算してください。";
   }
   const hidden = () => document.hidden ? hide() : resume();
   function unsubscribe() {

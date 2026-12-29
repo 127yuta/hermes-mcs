@@ -69,6 +69,10 @@ def _patient_name_for_write(patient, previous):
 TERMINAL_BODY_STATES = ("full", "deleted")
 
 
+# Count message IDs before the IN clause collapses duplicates.
+ATTACHMENT_PRIORITY_LIMIT = 500
+
+
 # attachment download failures that retrying the SAME url can never fix
 # (a fresh url from the server revives the row — see _save_attachments)
 _ATTACH_PERMANENT = frozenset({
@@ -196,6 +200,10 @@ class LedgerCaptureMixin:
             # Partial observations cannot undo a stored deletion.
             deleted = self.db.execute("SELECT 1 FROM messages WHERE message_id=? AND body_state='deleted'",
                                       (m.message_id,)).fetchone() is not None
+        reconcile = deleted or getattr(m, "files_present", False)
+        # No rows to add or withdraw. An invalid None must still fail below.
+        if not reconcile and m.attachments == []:
+            return
         dependencies = attachment_ocr.capture_dependencies_tx(self.db, message_id=m.message_id)
         listed = json.dumps([a.file_id for a in m.attachments])
         if m.attachments:
@@ -203,7 +211,7 @@ class LedgerCaptureMixin:
         # An omitted list cannot withdraw files. A deletion overrides even a
         # partial list. Bind one array so a large post fits SQLite's variable
         # limit, retaining the TEXT comparison used by the file_id column.
-        if deleted or getattr(m, "files_present", False):
+        if reconcile:
             self.db.execute("""
               UPDATE attachments SET state='withdrawn'
               WHERE message_id=? AND state != 'withdrawn'
@@ -1029,7 +1037,7 @@ class LedgerCaptureMixin:
                         priority_mids: list[int] | None = None) -> list:
         """priority_mids: message_ids whose attachments jump the queue —
         unsent notify events need their files before flush() posts."""
-        prio = [m for m in (priority_mids or []) if type(m) is int][:500]
+        prio = [m for m in (priority_mids or []) if type(m) is int][:ATTACHMENT_PRIORITY_LIMIT]
         if not prio:
             return self.db.execute("""
               SELECT attachment_id,message_id,file_id,name,url FROM attachments

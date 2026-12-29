@@ -82,25 +82,30 @@ class SiteLayoutTest(unittest.TestCase):
         self.parts.page += b"<!-- changed -->"
         self.assertNotEqual(layout.site_digest(self.version(layout.render(self.parts))), layout.site_digest(self.version()))
 
-    def test_only_existing_digests_are_kept_for_a_year(self):
+    def test_only_existing_files_at_content_addresses_are_kept_for_a_year(self):
         found = rules(self.site)
-        places = addresses(self.site)
-        self.assertEqual(set(found), {"/*", "/", *(f"/assets/{role}/{places[role]}/*" for role in layout.FOLDERS),
-                                      f"/assets/office/{places['office']}.zip", f"/assets/seed/{places['seed']}.sqlite.gz",
-                                      f"/assets/map/{places['map']}.sqlite.gz", f"/assets/manifest/{places['manifest']}.json"})
+        expected = {"/*", "/", *("/" + name for name in self.site if name not in {"index.html", "_headers"})}
+        self.assertEqual(set(found), expected)
         for rule, lines in found.items():
-            kept = "Cache-Control: public, max-age=31536000, immutable" in lines
-            self.assertEqual(kept, rule.startswith("/assets/"), rule)
-        self.assertFalse([line for line in found["/*"] if line.startswith("Cache-Control")])
-        worker = found[f"/assets/worker/{places['worker']}/*"]
-        self.assertLess(worker.index("! Content-Security-Policy"),
-                        next(i for i, line in enumerate(worker) if "wasm-unsafe-eval" in line))
+            cache = [line for line in lines if line.startswith("Cache-Control")]
+            if rule == "/*":
+                self.assertEqual(cache, [])
+            elif rule.startswith("/assets/"):
+                self.assertEqual(cache, ["Cache-Control: public, max-age=31536000, immutable"], rule)
+            else:
+                extra = ", no-transform" if rule == "/" else ""
+                self.assertEqual(cache, ["Cache-Control: public, max-age=0, must-revalidate" + extra], rule)
+            if rule.startswith("/assets/worker/"):
+                self.assertLess(lines.index("! Content-Security-Policy"),
+                                next(i for i, line in enumerate(lines) if "wasm-unsafe-eval" in line))
 
     def test_header_rules_stop_at_the_limits_of_the_host(self):
-        paths = [f"assets/office/{n:064x}.zip" for n in range(98)]
+        paths = [f"assets/ui/{'0' * 64}/{n}.js" for n in range(97)]
         self.assertEqual(sum(not line.startswith(" ") for line in layout.headers(paths).decode().splitlines()), 100)
         with self.assertRaisesRegex(layout.LayoutError, "headers_limit"):
-            layout.headers([*paths, "assets/office/extra.zip"])
+            layout.headers(paths, top=["NOTICE.txt"])
+        with self.assertRaisesRegex(layout.LayoutError, "headers_limit"):
+            layout.headers([*paths, f"assets/ui/{'0' * 64}/extra.js"])
         long = f"assets/office/{'a' * (2000 - len('/assets/office/'))}"
         layout.headers([long])
         with self.assertRaisesRegex(layout.LayoutError, "headers_limit"):

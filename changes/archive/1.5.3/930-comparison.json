@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "訪問前に、症状と頓用の使用を薬の年表で見比べられるようにした",
+  "summary": "「訪問前の1枚」で「症状と頓用」を開くと、選んだ期間の処方、観察、実使用、再評価を見比べられます。使用回数から外した理由と、未取得や未解析の範囲も表示します。",
+  "upgrade": "追加の操作は不要です。薬の年表の印刷範囲、通知、既読化の条件は変わりません。",
+  "details": ["薬と日付を絞っても元の記録を同じ画面で確認できます。薬剤師は直接確認した使用回を選んで再評価に進めます。"],
+  "refs": ["mcs/views/local_chat/pharmacy_symptoms.js", "mcs/views/local_chat/homecare.css", "mcs/homecare/pharmacy/pharmacy_symptoms.py", "mcs/views/patient_symptom_sources.py"]
+}

@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "まとめ配信とスタンプ送信の設定をメニューにも反映",
+  "summary": "管理者がまとめ配信やスタンプ送信のオン・オフを変更すると、設定を保存したタブでも、本人が使えるメニューや送信ボタンが切り替わります。",
+  "upgrade": "追加の操作は不要です。保存後に通信が途切れたら「利用可否を確認」を押してください。",
+  "details": [
+    "設定が保存されたことと、ログイン中の職員が機能を使えることを別々に確認します。",
+    "利用可否を確認できない場合は元の送信ボタンを残しません。再確認で設定を再送することはありません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/resident_session.js",
+    "mcs/views/local_chat/install_settings.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/office_status.js"
+  ]
+}

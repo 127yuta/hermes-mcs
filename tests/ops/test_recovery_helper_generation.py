@@ -1,5 +1,6 @@
 """Synthetic runtime gates accept verified deployed helpers during pointer promotion."""
 from contextlib import contextmanager
+from dataclasses import replace
 import hashlib
 import json
 import os
@@ -57,6 +58,38 @@ def promoted_helper():
 
 
 class RecoveryHelperGenerationTests(unittest.TestCase):
+    def test_update_requires_a_compatible_installed_watchdog_and_active_generation(self):
+        import update_lifecycle_context as context
+
+        source = Path(__file__).resolve().parents[2] / 'deployment/recovery'
+        with promoted_helper() as (_, _, recovery, _, plist, paths), patch.object(
+                context, '_service_paths', return_value=paths):
+            check = context._completion_watchdog_ready
+            entry = recovery / 'mcs_recover.py'
+            self.assertFalse(check())  # older entrypoint
+            put(entry, (source / entry.name).read_bytes(), 0o700)
+            self.assertFalse(check())  # missing support files
+            pins = {p.name: p.read_bytes() for p in source.glob('mcs_recovery_*.py')}
+            for name, raw in pins.items():
+                put(recovery / name, raw)
+            self.assertTrue(check())  # flat install
+            manual = replace(paths, platform='linux', agents_dir=str(recovery / 'absent'))
+            with patch.object(context, '_service_paths', return_value=manual):
+                self.assertFalse(service_runtime_gate.recovery_owned(paths=manual))
+                self.assertTrue(check())  # the installer does not register launchd here
+            generation = Path(context._watchdog[1](str(recovery))[0])
+            generation.mkdir(mode=0o700)
+            self.assertFalse(check())  # the active generation wins over a valid flat install
+            for name, raw in pins.items():
+                put(generation / name, raw)
+            self.assertTrue(check())
+            put(generation / 'mcs_recovery_core.py', b'# different generation')
+            self.assertFalse(check())
+            entry.unlink()
+            self.assertFalse(check())  # dangling job
+            plist.unlink()
+            self.assertTrue(check())  # not installed
+
     def test_old_deployed_helper_passes_after_current_pointer_promotion(self):
         with promoted_helper() as (root, checkout, recovery, old, plist, paths):
             current = deploy.helper_path(root, recovery, require_installed=True)

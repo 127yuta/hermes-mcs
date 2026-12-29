@@ -16,6 +16,11 @@ function contactPairs(patient) {
   const placeRows = residency?.label
     ? [["今の入居先", residency.label], ["本人の住所", place]]
     : [["住所", [place, patient.residence].filter(Boolean).join("\n")]];
+  const window = residency?.shared_window;
+  if (window) {
+    const shifts = window.shifts.map(({role, hours}) => [role, hours].join("　"));
+    placeRows.push(["施設の窓口", [`代表電話　${window.phone}`, ...shifts].join("\n")]);
+  }
   return [...placeRows, ["優先連絡先", reach],
     ["本人電話", preferred !== "patient" && patient.phone ? telLink(patient.phone) : null],
     ["キーパーソン", preferred !== "keyperson" ? keyperson : null],
@@ -120,7 +125,9 @@ async function drawSheet(data, current, pending, full) {
   hc.page.reloadForActor = () => showHcPatient(id, "sheet");
   if (full) return completeSheet(layout, data, current, pending);
   const loading = el("div", null, "sheet-loading card");
-  const sections = hc.modules.pharmacy?.sheet ? "訪問・処方・書類" : "訪問・担当・書類";
+  const modules = hc.enabledModules();
+  const sections = modules.length === 1 && typeof modules[0].sectionSummary === "string" ?
+    modules[0].sectionSummary : "訪問・担当・書類";
   layout.overview.append(loading);
   const active = () => grid.isConnected && sameReader();
   async function read() {
@@ -178,7 +185,7 @@ function sheetStamp(patientId, current) {
   const readAt = Date.now(), sameReader = patientReader(patientId, current);
   const active = () => stamp.isConnected && sameReader();
   const stamp = el("p", null, "hc-quiet sheet-stamp"), status = el("span", null, "", {role: "status"});
-  const again = el("button", "読み直す", "text-button", {type: "button"});
+  const again = el("button", "更新する", "text-button", {type: "button"});
   let reading = false;
   async function read({automatic = false} = {}) {
     if (reading || !active()) return;
@@ -191,11 +198,11 @@ function sheetStamp(patientId, current) {
     let data;
     try {
       // The new sheet reads its MCS part from the generation it adopts, so find out about a newer one first.
-      [data] = await Promise.all([patientApi("hc/sheet", scopeParams({patient: patientId})), checkSnapshotGeneration()]);
+      [data] = await Promise.all([patientApi("hc/sheet", scopeParams({patient: patientId, actor: hc.actor})), checkSnapshotGeneration()]);
     } catch (error) {
       if (!active()) return;
       if (patientScopeDenied(error) || [401, 403, 404].includes(error.status)) return invalidatePatient();
-      status.textContent = automatic ? "読み直せませんでした。前に読み込んだ内容を表示しています。"
+      status.textContent = automatic ? "更新できませんでした。前に読み込んだ内容を表示しています。"
         : "最新の内容を読み込めませんでした。前に読み込んだ内容を表示しています。";
       throw error;
     } finally {
@@ -245,13 +252,45 @@ document.addEventListener?.("visibilitychange", () => {
   const stamp = hc.page?.querySelector(".sheet-stamp");
   if (stamp?.stale()) stamp.reread({automatic: true});
 });
+// The enclosing read supplies only pending changes to registered contacts. Never refresh the roster here.
+function memberReviewLink(patientId, review, current) {
+  if (!review || !hc.enabled || hc.readOnly || !Number.isSafeInteger(patientId) || patientId <= 0 ||
+      review.patient_id !== patientId || !scopeAllowsPatient(patientId) ||
+      !Number.isSafeInteger(review.count) || review.count <= 0 ||
+      !Number.isFinite(review.valid_until) || !Number.isFinite(review.valid_for_seconds)) return null;
+  const now = Date.now();
+  const expires = Math.min(review.valid_until * 1000, now + review.valid_for_seconds * 1000);
+  const remaining = expires - now;
+  if (remaining <= 0 || remaining > 24 * 60 * 60 * 1000) return null;
+  const sameReader = careScopeGuard();
+  const link = el("button", `関係機関で連携先 ${review.count}件を確認`, "text-button actor-restricted", {type: "button"});
+  link.onclick = () => {
+    if (!link.isConnected || !current() || !sameReader() || !scopeAllowsPatient(patientId)) return;
+    if (Date.now() >= expires) return link.remove();
+    return openPatient(patientId, {tab: "edit", section: "organizations"});
+  };
+  link.refreshActor = link.refreshActorRead = () => {if (!sameReader()) link.remove();};
+  const timer = setTimeout(() => link.remove(), Math.ceil(remaining));
+  current.signal?.addEventListener("abort", () => clearTimeout(timer), {once: true});
+  return link;
+}
+
 function sheetOverview(data, current) {
   const patient = data.patient, grid = el("div", null, "cards hc-sheet");
   const sections = data.profile_sections || [], reported = reportedPatientAlerts(sections);
   const alerts = patientAlerts(patient, sections, reported);
   if (alerts) grid.append(alerts);
-  const flow = visitWork()?.patientFlow?.(patient.patient_id, current);
-  if (flow) grid.append(flow);
+  for (const mod of hc.enabledModules()) {
+    if (mod.stateReview) {
+      const review = mod.stateReview(patient.patient_id, patientReader(patient.patient_id, current));
+      if (review) grid.append(review);
+    }
+  }
+  const toolbar = el("div", null, "sheet-toolbar");
+  for (const mod of visitWorkModules()) {
+    const flow = mod.visitWork.patientFlow?.(patient.patient_id, current);
+    if (flow) toolbar.append(flow);
+  }
   // Jump within the checked patient sheet without starting any more reads.
   const jumps = el("nav", null, "sheet-jumps", {"aria-label": "患者情報内の移動"});
   const jump = (label, target) => {
@@ -265,20 +304,61 @@ function sheetOverview(data, current) {
     };
     jumps.append(button);
   };
-  grid.append(jumps, sheetStamp(patient.patient_id, current));
+  toolbar.append(el("div", null, "sheet-navigation", jumps, sheetStamp(patient.patient_id, current)));
+  if (hc.enabledModules().some(mod => mod.evidenceSearch || mod.evidenceSources))
+    toolbar.append(patientEvidenceSearch(patient, patientReader(patient.patient_id, current), current.signal));
+  grid.append(toolbar);
   grid.append(...patientProfileSections(patient, sections, reported));
   const overview = el("div", null, "sheet-overview");
   const go = (section, label) => el("button", label, "text-button",
     {type: "button", onclick: () => showHcPatient(patient.patient_id, "edit", section)});
   const contact = contactPairs(patient);
-  const contacts = contact.some(([, value]) => value) ? [kv(contact)] : [];
+  const registered = contact.some(([, value]) => value);
+  const contacts = registered ? [kv(contact)] : [];
+  const review = memberReviewLink(patient.patient_id, data.member_review, current);
+  if (review) contacts.push(review);
   const contactCard = card("連絡と訪問先", contacts, {actions: [
-    !contacts.length ? chip("未登録", "muted") : null, go("basic", "登録内容を開く"),
+    !registered ? chip("未登録", "muted") : null, go("basic", "登録内容を開く"),
   ].filter(Boolean)});
-  overview.append(contactCard);
+  overview.append(...[contactCard, patientTagCard(patient, current)].filter(Boolean));
   grid.append(overview);
   jump("連絡先", contactCard);
   return {grid, overview, go, jump};
+}
+
+// Records past their keeping period, or without the day it is counted from. Only a declared kind of record is asked for.
+function recordRetentionCard(patientId, current) {
+  const body = el("div"), title = "記録の保存期間";
+  const box = card(title, [body], {actions: [
+    actionHelp(title, "完結の日から数えます。記録は自動では削除しません。期間は自治体の条例を確かめて設定してください。")]});
+  box.hidden = true;
+  async function read() {
+    const active = () => current() && hc.patient === patientId;
+    let data;
+    try {
+      data = await patientApi("hc/record-retention", {patient: patientId});
+    } catch (error) {
+      if (!active()) return;
+      if (patientScopeDenied(error)) return invalidatePatient();
+      body.replaceChildren(readProblem("記録の保存期間を読み込めませんでした。", null, read));
+      box.hidden = false;
+      return;
+    }
+    if (!active()) return;
+    // Several records of one kind often share a day; each is counted once.
+    const notes = new Map();
+    for (const row of data.items) {
+      const text = row.past ? `保存期間を過ぎた（${row.until} まで）` : row.years && !row.completed_on ? "完結の日が登録されていません" : "";
+      if (!text) continue;
+      const key = `${row.kind}|${text}`, note = notes.get(key) || {label: row.label, text, count: 0};
+      note.count += 1;
+      notes.set(key, note);
+    }
+    body.replaceChildren(kv([...notes.values()].map(({label, text, count}) => [label, count > 1 ? `${text}　${count}件` : text])));
+    box.hidden = !notes.size;
+  }
+  read();
+  return box;
 }
 
 function completeSheet({grid, overview, go, jump}, data, current, pending, collabRead) {
@@ -311,32 +391,49 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
     go("team", "担当職員"), go("organizations", "関係機関"),
     actionHelp("担当と連携", "訪問担当は訪問ごとに表示します。主治医・訪問看護・ケアマネジャーは「関係機関」で確認できます。"),
   ]}));
+  const rooms = channelIds(data.mcs), project = rooms.length && rooms.every(scopeAllowsProject) ? data.mcs.project_id : null;
+  const previsit = card("訪問前の確認", [
+    previsitCheck(patient, data.next_visits[0] || null, project, current, "前回からの変化と持越しをまとめて見る")], {wide: true});
+  grid.append(previsit);
+  jump("訪問前", previsit);
   const conversations = mcsCard(data.mcs, current, patient.patient_id, pending);
-  grid.append(conversations);
+  const updates = el("div", null, "sheet-updates", conversations);
+  grid.append(updates);
   if (conversations.querySelector(".sheet-brief")) jump("MCSの変化", conversations);
   jump("訪問", visitCard);
   if (typeof patientCollabCard === "function") {
     const collab = patientCollabCard(patient, current, collabRead);
-    if (collab) grid.append(collab);
+    if (collab) updates.append(collab);
   }
   const related = el("div", null, "sheet-related");
-  for (const [name, part] of Object.entries(data.modules)) {
-    if (!hc.modules[name]?.sheet) continue;
-    const section = hc.modules[name].sheet(part, go);
-    if (name === "pharmacy") jump("処方", section);
+  for (const mod of hc.enabledModules()) {
+    if (!mod.sheet || !Object.hasOwn(data.modules, mod.name)) continue;
+    const part = data.modules[mod.name];
+    const section = mod.sheet(part, go);
+    if (mod.sheetJumpLabel) jump(mod.sheetJumpLabel, section);
     related.append(section);
   }
+  if (hc.meta?.workflows) related.append(patientWorkflowsCard(patient, current));
+  if (contactsEnabled()) related.append(patientContactsCard(patient, current));
   const tools = el("div", null, "sheet-tools",
     filesCard(patient, data.files, data.file_rules, current), historyCard(patient.patient_id, current));
-  if (documentsEnabled()) tools.append(patientDocumentsCard(patient.patient_id));
+  const documentTarget = current.workTarget?.patient === patient.patient_id && current.workTarget.current?.()
+    ? current.workTarget : null;
+  if (documentsEnabled()) {
+    const docsCard = patientDocumentsCard(patient.patient_id, {period: documentTarget?.period || null});
+    tools.append(docsCard);
+    if (documentTarget?.section === "documents") {
+      docsCard.ready?.then?.(() => {
+        if (!current() || hc.patient !== patient.patient_id || !docsCard.isConnected) return;
+        focusRegisterSection(docsCard);
+      });
+    }
+  }
   tools.append(audioConsentCard(patient, current));
+  if (hc.meta?.record_retention) tools.append(recordRetentionCard(patient.patient_id, current));
   related.append(tools);
   grid.append(related);
 }
-// A facility group room is shared by its residents: it is never drawn as one person's own room.
-const groupLabel = residents => Number.isSafeInteger(residents) ? `施設グループ（入居者${residents}名）` : "施設グループ";
-// A room whose MCS name has not been read yet is still named, never shown as "null".
-const roomName = room => room?.patient_name || "名称を確認できない部屋";
 function mcsRoomNotices(link) {
   const notice = [];
   if (link.kind === "facility_group") notice.push(el("p", `この MCS の部屋は${groupLabel(link.residents)}で共有しています。ほかの入居者についての投稿も含まれます。`, "state-note"));
@@ -351,13 +448,13 @@ function mcsCard(link, current, patientId, pending) {
   const open = el("button", "MCSの投稿・背景を開く", "button"); open.type = "button";
   open.onclick = () => current() && openPatientRoom(patientId, link).catch(fail);
   const brief = el("div", null, "sheet-brief", el("p", "MCS の記録を読み込んでいます。", "state-note is-loading", {role: "status"}));
-  sheetBrief(brief, link, current, patientId, pending);
+  sheetBrief(brief, link, current, patientId, pending, {
+    open: row => openLinkedMessage(row.project_id ?? link.project_id, row.message_id, {patient: patientId, room: link}).catch(fail)});
   const posts = latestPosts(link, current, patientId);
   const group = link.kind === "facility_group";
   return card(`MCS のやりとり · ${roomName(link)}${group ? `（${groupLabel(link.residents)}）` : ""}`, [...mcsRoomNotices(link), posts, brief], {wide: true, actions: [open]});
 }
-// The posts themselves, beside what was drawn from them. One page of the timeline carries up to 50 whole posts and is
-// a recorded view of the room, so it is read when the reader opens the section, not with every sheet.
+// This is a recorded view of the room. Request the three newest parent posts only on expansion.
 const LATEST_POSTS = 3;
 function latestPosts(link, current, patientId) {
   const list = el("div", null, "sheet-posts-list");
@@ -368,7 +465,7 @@ function latestPosts(link, current, patientId) {
     list.replaceChildren(el("p", "投稿を読込中…", "state-note is-loading", {role: "status"}));
     let timeline, problem = null;
     try {
-      timeline = await readPatientRoom(linkedRoom(patientId, link));
+      timeline = await readPatientRoom(linkedRoom(patientId, link), "latest");
     } catch (error) {
       if (active() && patientScopeDenied(error)) return invalidatePatient();
       problem = error;
@@ -376,8 +473,8 @@ function latestPosts(link, current, patientId) {
     if (!active()) return;
     if (!timeline) return list.replaceChildren(readProblem("直近の投稿を読み込めませんでした。", problem, read));
     const rows = chronological(timeline.items).slice(-LATEST_POSTS).reverse();
-    list.replaceChildren(...rows.map(row => latestPost(row, () =>
-      active() && openLinkedMessage(row.project_id, row.message_id, {patient: patientId, room: link}).catch(fail))));
+    list.replaceChildren(...rows.map(row => latestPost(row, expandOriginal =>
+      active() && openLinkedMessage(row.project_id, row.message_id, {patient: patientId, room: link, expandOriginal}).catch(fail))));
     if (!rows.length) list.append(el("p", "保存済みの投稿はありません。", "hc-quiet"));
   }
   box.addEventListener("toggle", () => {
@@ -388,39 +485,82 @@ function latestPosts(link, current, patientId) {
   return box;
 }
 function latestPost(row, open) {
-  const from = [row.sender_name || "投稿者未取得", roomSource(row)].filter(Boolean).join(" · ");
-  return el("button", null, "sheet-post", {type: "button", onclick: open},
-    el("span", `${postTime(row.posted_at_ts)}　${from}`, "hc-quiet"), postBody(row));
+  const deleted = row.body_state === "deleted", original = !deleted && Boolean(row.body_text);
+  const from = [row.sender_name || "投稿者未取得", !deleted && row.organization, !deleted && row.profession, roomSource(row)]
+    .filter(Boolean).join(" · ");
+  return el("button", null, "sheet-post", {type: "button", onclick: () => open(original)},
+    el("span", `${postTime(row.posted_at_ts)}　${from}`, "hc-quiet"), postFacilityMatch(row),
+    el("span", original ? "　原文を開く" : "　投稿を開く"), postBody(row));
 }
-function readSheetBrief(patient, project, section, page) {
-  return patientApi("hc/sheet-brief", scopeParams({patient, project, section, page})).catch(() => null);
+function readSheetBrief(patient, project, {section, page, compare, visit, digest, signal, checkSnapshot, onError = () => null} = {}) {
+  const params = {patient, project, section, page};
+  if (compare !== undefined) params.compare = compare;
+  if (visit !== undefined) params.visit = visit;
+  if (digest !== undefined) params.digest = digest;
+  return patientApi("hc/sheet-brief", scopeParams(params), signal, checkSnapshot).catch(onError);
 }
-async function sheetBrief(box, link, current, patientId, pending) {
-  // The two requests may straddle a room reassignment or a completed visit.
-  const matches = result => {
-    if (!result?.data) return false;
-    // The render names its rooms only for a paired channel; an absent key is the single room.
-    const rendered = {project_id: link.project_id};
-    if (Object.hasOwn(result.data, "project_ids")) rendered.project_ids = result.data.project_ids;
-    return result.patient_id === patientId && result.mcs &&
-      sameChannel(result.mcs, link) && result.mcs.kind === link.kind && result.mcs.since === link.since &&
-      sameChannel(rendered, link) && channelIds(link).every(scopeAllowsProject);
-  };
+// Requests before and after the last visit stay apart; a post without a time is put in neither.
+function requestsBySince(items, since, origin) {
+  const groups = [[`${origin}より後の依頼`, []], [`${origin}より前からの依頼`, []], ["投稿日時未確認の依頼", []]];
+  for (const item of items) groups[item.posted_at_ts == null ? 2 : item.posted_at_ts >= since ? 0 : 1][1].push(item);
+  return groups.flatMap(([label, rows]) => rows.map(item => ({...item, group: [label, item.group].filter(Boolean).join(" · ")})));
+}
+function sheetBriefMatches(result, patientId, link) {
+  if (!result?.data || !link) return false;
+  // The render names its rooms only for a paired channel; an absent key is the single room.
+  const rendered = {project_id: link.project_id};
+  if (Object.hasOwn(result.data, "project_ids")) rendered.project_ids = result.data.project_ids;
   const rooms = channelIds(link);
-  const validPanel = panel => Array.isArray(panel?.items) &&
-    panel.items.every(item => item && typeof item === "object" &&
-      (!Object.hasOwn(item, "project_id") || rooms.includes(item.project_id))) &&
+  // Check the room of every returned post, including panels not displayed in visit preparation.
+  const inRoom = panel => !Array.isArray(panel?.items) || panel.items.every(item =>
+    item == null || !Object.hasOwn(item, "project_id") || rooms.includes(item.project_id));
+  return result.patient_id === patientId && result.mcs &&
+    sameChannel(result.mcs, link) && result.mcs.kind === link.kind && result.mcs.since === link.since &&
+    result.mcs.since_visit?.visit_id === link.since_visit?.visit_id &&
+    result.mcs.from_guidance === link.from_guidance && result.mcs.guidance_missing === link.guidance_missing &&
+    result.mcs.comparison_key === link.comparison_key && result.mcs.guidance_key === link.guidance_key &&
+    result.mcs.comparison_visit?.visit_id === link.comparison_visit?.visit_id &&
+    result.mcs.comparison_visit?.version === link.comparison_visit?.version &&
+    sameChannel(rendered, link) && rooms.every(scopeAllowsProject) && inRoom(result.data.panel) &&
+    (!Array.isArray(result.data.sections) || result.data.sections.every(inRoom));
+}
+// A mismatch inside the response is retryable. It does not mean the patient or room changed.
+function sheetBriefDataMatches(result, patientId, link) {
+  return sheetBriefMatches(result, patientId, link) &&
+    (!Object.hasOwn(result.data, "since") || result.data.since === link.since) &&
+    (!result.snapshot || result.snapshot.generation_id === result.data.snapshot?.generation_id);
+}
+function validSheetBriefPanel(panel) {
+  return Array.isArray(panel?.items) && panel.items.every(item => item && typeof item === "object" && !Array.isArray(item)) &&
     (panel.notes == null || Array.isArray(panel.notes));
+}
+// ``open`` shows a row's post; without it the rows carry no way out, as beside a report being written.
+// ``places`` gives each panel its own heading and counts ({key: {target, title}}) instead of one shared grid, and
+// ``pages`` the page to return to.
+async function sheetBrief(box, link, current, patientId, pending, {open = null, places = null, pages = {}, onError, signal,
+  retry = () => current() && openPatientTab(patientId, "sheet")} = {}) {
+  const clear = () => {
+    for (const place of Object.values(places || {})) {
+      delete place.target.dataset.page;
+      previsitWaiting(place, "MCS の記録は未確認です。");
+    }
+  };
+  const unconfirmed = () => {
+    clear();
+    box.replaceChildren(readProblem("MCS の記録を確認できませんでした。", null, retry));
+  };
+  // The two requests may straddle a room reassignment or a completed visit.
+  const matches = result => sheetBriefDataMatches(result, patientId, link);
   const result = await (pending?.project === link.project_id ? pending.result : readSheetBrief(patientId, link.project_id));
   if (!current() || !box.isConnected) return;
   const data = matches(result) ? result.data : null;
   if (!Array.isArray(data?.sections) || !data.sections.length || data.since !== link.since ||
-      !data.sections.every(section => section?.key && validPanel(section))) {
-    box.replaceChildren(readProblem("MCS の記録を確認できませんでした。", null,
-      () => current() && openPatientTab(patientId, "sheet")));
-    return;
+      !data.sections.every(section => section?.key && validSheetBriefPanel(section))) {
+    clear();
+    box.replaceChildren(pending?.problem?.() || readProblem("MCS の記録を確認できませんでした。", null, retry));
+    return false;
   }
-  const grid = el("div", null, "brief-grid");
+  const grid = places ? null : el("div", null, "brief-grid");
   // The panels come from one read and repeat its caveats (not fetched, not analysed). Say each once above them, and
   // keep a warning that only one panel carries on that panel.
   const seen = new Map();
@@ -432,30 +572,391 @@ async function sheetBrief(box, link, current, patientId, pending) {
   const common = new Set([...seen].filter(([, times]) => times > 1).map(([line]) => line));
   box.replaceChildren();
   if (common.size) box.append(panelNotes(common));
-  box.append(grid);
-  // Posts open from the timeline: the sheet does not carry the chat's selected patient.
-  const changes = data.since == null ? "直近7日の変化" : "前回の訪問からの変化";
-  const unlinked = view => ({...view, title: view.key === "changes" ? changes : view.title,
-    head: view.head?.filter(line => !common.has(line)), notes: view.notes?.filter(line => !common.has(line)),
+  if (grid) box.append(grid);
+  clear();
+  // The range or the room may have changed since the read. The old rows then go instead of opening a post.
+  const opener = view => open && (row => {
+    if (!current() || !box.isConnected) return;
+    return matches(result) ? open(row, view) : unconfirmed();
+  });
+  const origin = link.from_guidance ? "前回の指導記録" : "前回の訪問";
+  const changes = data.since == null ? "直近7日の変化" : `${origin}からの変化`;
+  const trimmed = view => ({...view, title: view.key === "changes" ? changes : view.title,
+    head: view.head?.filter(line => !common.has(line)).map(line =>
+      link.from_guidance && view.key === "changes" ? line.replace("前回の訪問:", origin + ":") : line),
+    notes: view.notes?.filter(line => !common.has(line)),
     // The short form still tells an unread panel from an empty one.
     empty: common.has(view.empty) ? "未確認" : view.empty,
-    items: view.items.map(item => ({...item, message_id: null}))});
+    items: open ? view.items : view.items.map(item => ({...item, message_id: null}))});
+  // Nothing found in an unfinished reading is not a count of zero.
+  const counted = (view, {empty}) => {
+    if (!view.items.length && /未確認|確認でき/.test(empty)) return /未確認/.test(view.empty) ? [] : ["有無は未確認です。"];
+    // A panel of several pages says itself which rows this page holds.
+    const range = view.head?.map(line => /^全(\d+)件中 (.+)$/.exec(line)).find(Boolean);
+    if (range) return [`${range[2]} / ${range[1]}件`];
+    if (!Number.isSafeInteger(view.total) || !Number.isSafeInteger(view.shown))
+      return view.key === "signals" ? ["総数未確認"] : [];
+    // Paired replies have ranges per room. A page's length alone cannot tell where it starts.
+    if (view.key === "replies" && view.page > 0)
+      return [`表示${view.shown}件 / ${view.total}件`, ...(view.head || []).filter(line => /全\d+件中 /.test(line))];
+    // In a paired channel the shorter room may already be exhausted.
+    const end = view.key === "signals" && Number.isSafeInteger(view.more) ? view.total - view.more : view.shown;
+    return [shownCount(view.total, view.shown, end)];
+  };
+  const placed = (view, read) => ({...view, title: places[view.key].title,
+    head: [...(view.key === "changes" && link.from_guidance ? [changes] : []), ...counted(view, read), ...(view.head || []).filter(line => !/全\d+件中 /.test(line))],
+    items: view.key === "replies" && data.since != null ? requestsBySince(view.items, data.since, origin) : view.items});
   for (const section of data.sections) {
     // Later pages come from the same snapshot route, counted from the same last visit.
-    const show = (target, view) => target.replaceChildren(renderPanel(unlinked(view), async page => {
-      target.dataset.page = page;
-      const next = await readSheetBrief(patientId, link.project_id, section.key, page);
-      if (!current() || !target.isConnected) return;
-      if (!matches(next) || next.data?.section !== section.key ||
-          !data.snapshot?.generation_id || next.data.snapshot?.generation_id !== data.snapshot.generation_id ||
-          next.data.panel?.page !== page || !validPanel(next.data.panel)) {
+    const reads = panelReads(signal);
+    const show = (target, view) => target.replaceChildren(
+      renderPanel(places ? placed(trimmed(view), view) : trimmed(view), page => follow(target, page), opener(view)));
+    const turn = async (target, page) => {
+      if (!current() || !target.isConnected) return false;
+      const request = reads.begin(() => current() && target.isConnected);
+      if (places) target.closest(".previsit-check")?.querySelector(".brief-digest")?.remove();
+      const matchesPage = answer => matches(answer) && answer.data.section === section.key &&
+        data.snapshot?.generation_id && answer.data.snapshot?.generation_id === data.snapshot.generation_id &&
+        answer.data.panel?.page === page && validSheetBriefPanel(answer.data.panel);
+      const next = await readSheetBrief(patientId, link.project_id, {section: section.key, page,
+        compare: link.comparison_key || (link.from_guidance ? link.guidance_key : places ? "visit" : undefined),
+        visit: link.comparison_visit?.visit_id, signal: request.signal,
+        checkSnapshot: answer => {
+          if (!request.current() || !matchesPage(answer)) throw new Error("投稿の対象が変わりました。");
+        },
+        onError: error => request.current() && onError?.(error)});
+      if (!request.current()) return false;
+      if (!matchesPage(next)) {
         delete target.dataset.page;
-        target.replaceChildren(readProblem("MCS の記録の続きを確認できませんでした。", null,
-          () => current() && openPatientTab(patientId, "sheet")));
-        return;
+        target.replaceChildren(el("h2", places ? places[section.key].title : trimmed(section).title),
+          readProblem("MCS の記録の続きを確認できませんでした。", null, retry));
+      } else {
+        target.dataset.page = page;
+        show(target, {...next.data.panel, key: section.key});
       }
-      show(target, {...next.data.panel, key: section.key});
-    }));
-    const target = el("div", null, "brief-item"); show(target, section); grid.append(target);
+      return true;
+    };
+    // The pager that was pressed goes with its page. The focus continues at the new page, or at the retry of a failed one.
+    const follow = async (target, page) => {
+      if (!await turn(target, page)) return;
+      const at = document.activeElement;
+      if (!current() || !target.isConnected || (at !== document.body && !target.contains(at))) return;
+      const heading = target.querySelector("h2"), next = target.querySelector(".read-problem")?.querySelector("button") || heading;
+      heading.tabIndex = -1;
+      next.focus({preventScroll: true});
+      heading.scrollIntoView({block: "nearest"});
+    };
+    const target = places ? places[section.key].target : el("div", null, "brief-item");
+    show(target, section);
+    grid?.append(target);
+    if (pages[section.key] > 0 && pages[section.key] < section.pages) await turn(target, pages[section.key]);
   }
+  return true;
 }
+
+// ---------- 訪問前の確認 ----------
+// A panel without its rows still says which one it is.
+function previsitWaiting(place, text) {
+  place.target.replaceChildren(el("h2", place.title), el("p", text, "hc-quiet"));
+  return place;
+}
+function previsitBaseline({since, since_visit: visit, guidance_missing: missing}) {
+  if (missing) return "確定した指導の記録なし（直近7日）";
+  if (since == null) return "前回なし（直近7日）";
+  if (!visit) return postTime(since);
+  const time = visit.actual_start_time || visit.start_time;
+  return [longDay(visit.visit_date), time && ` ${time}`, visit.actual_start_time ? "" : time ? "（予定時刻を起点）" : "（時刻の記録なし・当日0時を起点）",
+    ` ・ ${kindLabel(visit.kind)}`].filter(Boolean).join("");
+}
+// Keep the read and the mark on the same visit revision. Only the ledger can establish actual order.
+async function readCarryovers(patientId, visit, {includeClosed = false} = {}) {
+  const target = visit?.visit_id;
+  const {items} = await api("hc/visit-carryovers", {patient: patientId, ...target ? {target} : {}});
+  if (!Array.isArray(items) || items.some(item => item.patient_id !== patientId ||
+    target && (item.target_id !== target || visit.version != null && item.target_version !== visit.version ||
+      !["earlier", "unknown", "exclude"].includes(item.order)))) throw new Error("訪問が変わりました。画面を更新してください。");
+  return items.filter(item => (includeClosed || item.state === "open") && item.from_visit_id !== target);
+}
+function carryoverOrder(item, visit) {
+  if (!visit?.visit_date) return "earlier";
+  if (item.from_visit_date > visit.visit_date || item.from_visit_id === visit.visit_id) return "exclude";
+  if (visit.visit_id) return item.order;
+  // A new appointment has no reliable times and can only be used to prepare a purpose.
+  return item.from_visit_date === visit.visit_date || item.from_actual_end_next_day &&
+    shiftDay(item.from_visit_date, 1) === visit.visit_date ? "unknown" : "earlier";
+}
+async function openCarryovers(patientId, visit = null) {
+  const items = await readCarryovers(patientId, visit);
+  const earlier = [], unknown = [];
+  for (const item of items) {
+    const order = carryoverOrder(item, visit);
+    if (order === "earlier") earlier.push(item);
+    else if (order === "unknown") unknown.push(item);
+  }
+  return {earlier, unknown};
+}
+function carryoverReview(item) {
+  return item.recheck ? chip("実績を再確認", "warn") : null;
+}
+function carryoverOrderHeading(items, visit) {
+  const label = items.every(row => row.from_visit_date === visit?.visit_date) ? "同日の訪問" : "日をまたぐ訪問を含む";
+  return `${label}・順序未確認（${items.length}件）`;
+}
+function carryoverReason(item) {
+  return el("p", item.order_reason || "両方の訪問の実績を確かめてください。", "hc-quiet");
+}
+async function markCarryover(item, visit, action, quiet = false) {
+  const actor = hc.actor, withdraw = action === "withdrawn";
+  const source = withdraw ? visit.version : item.from_visit_version;
+  const target = withdraw ? null : visit.visit_id, version = withdraw ? null : visit.version;
+  if (!withdraw && (item.order !== "earlier" || item.target_id !== target || item.target_version !== version) ||
+      !Number.isInteger(source) || !Number.isInteger(item.version)) throw new Error("訪問の実績を確認して画面を更新してください。");
+  return hcPost("visit_carryover.mark", {
+    carryover: item.carryover_id, action, expected_version: item.version, expected_source_version: source,
+    ...withdraw ? {} : {visit: target, expected_visit_version: version},
+  }, {quiet, verify: data => {
+    const mark = data?.mark;
+    return Number.isInteger(mark?.mark_id) && mark.mark_id > 0 && mark.carryover_id === item.carryover_id &&
+      mark.actor === actor && mark.action === action && mark.visit_id === target &&
+      mark.visit_version === version && mark.source_version === source;
+  }});
+}
+function carryoverSource(patientId, item, current) {
+  const time = item.from_actual_start_time || (item.from_start_time && item.from_start_time + "予定");
+  return el("button", `${item.from_visit_date}${time ? " " + time : ""}の訪問を見る`, "text-button", {type: "button",
+    onclick: () => current() && setScreen("patients", {patient: patientId, tab: "visits",
+      section: {visit: item.from_visit_id, date: item.from_visit_date}})});
+}
+function previsitCarryovers(patientId, visit, current, onError) {
+  const box = el("div", null, "previsit-lines");
+  const row = item => el("div", null, "", {"data-onsite-carryover": String(item.carryover_id)},
+    el("p", item.body), carryoverReview(item), carryoverSource(patientId, item, current),
+    item.carried ? chip(`持越し ${item.carried}回・未確認`, "warn") : null,
+    ...(item.marks || []).filter(mark => !mark.recheck && mark.action === "carried" && mark.note)
+      .map(mark => el("p", `${postTime(mark.at)}　${mark.note}`, "hc-quiet")));
+  let turn = 0;
+  const load = async () => {
+    const request = ++turn;
+    box.replaceChildren(el("p", "申し送りを読み込んでいます…", "hc-quiet", {role: "status"}));
+    try {
+      const {earlier, unknown} = await openCarryovers(patientId, visit);
+      if (!current() || request !== turn) return;
+      const items = [...earlier, ...unknown];
+      box.replaceChildren(el("h4", "未確認の申し送り（比較期間より前も含む）"),
+        el("p", items.length ? `申し送り　${shownCount(items.length, items.length)}` :
+          "未確認の申し送りはありません。", "hc-quiet"), ...earlier.map(row));
+      if (unknown.length) box.append(el("h4", carryoverOrderHeading(unknown, visit)),
+        ...unknown.map(item => el("div", null, "", row(item), carryoverReason(item))));
+      const carryoverIds = items.map(item => item.carryover_id);
+      for (const mod of hc.visitModules(visit?.kind)) {
+        if (mod.outcomeSection) {
+          const node = mod.outcomeSection(patientId, current, carryoverIds);
+          if (node) box.append(node);
+        }
+      }
+    } catch (error) {
+      if (request !== turn) return;
+      onError(error);
+      if (current()) box.replaceChildren(readProblem("申し送りを読み込めませんでした。", error, load));
+    }
+  };
+  box.refreshCarryovers = () => {
+    if (current() && !preserveEditors(box, load, "申し送り")) return load();
+  };
+  return {box, ready: load()};
+}
+// What to check before a visit, in one order: open questions, changes, each module's own part, what was carried over.
+// The MCS snapshot and the ledger are read side by side, so a failed one leaves the other on screen. Read on opening.
+// ``project`` is the linked room, null for none, undefined when the caller does not know.
+function previsitCheck(patient, visit, project, current, label = "訪問前の確認", run = null) {
+  // Where the reader left the check to open a post. Only the place is kept: coming back reads the contents again.
+  const id = patient.patient_id, place = run?.back || hc.previsitPlace;
+  let resume = place?.patient === id && place.valid() && (!place.run || run?.back === place) ? place : null;
+  hc.previsitPlace = null;
+  const box = el("details", null, "hc-details previsit-check", el("summary", label));
+  const mcsReads = panelReads();
+  let cycle = 0, referenceOwner;
+  const load = async () => {
+    const back = resume?.valid() ? resume : null;
+    resume = null;
+    const turn = ++cycle, range = careScopeGuard(), selected = hc.patient;
+    const sameReader = () => selected === hc.patient && range();
+    const ownsVisit = () => referenceOwner === turn && box.isConnected && current() && sameReader();
+    referenceOwner = turn;
+    const expire = () => {
+      referenceOwner = null;
+      ++cycle;
+      mcsReads.cancel();
+      box.replaceChildren(box.querySelector("summary"), el("p", "閲覧範囲が変わりました。画面を更新してください。", "state-note"));
+      box.closest(".visit-run")?.expireVisit?.();
+      return false;
+    };
+    const active = () => turn === cycle && current() && box.open && box.isConnected && (sameReader() || expire());
+    const onDenied = () => {if (ownsVisit()) expire();};
+    const onError = error => {
+      if (patientScopeDenied(error) || [401, 403].includes(error?.status)) onDenied();
+      return null;
+    };
+    const readAt = Date.now() / 1000;
+    const head = el("div"), notices = el("div"), status = el("div", null, "sheet-brief");
+    const place = title => previsitWaiting({title, target: el("div", null, "brief-item")}, "読み込んでいます…");
+    const places = {signals: place("未解消のシグナル"), replies: place("連絡・返答の確認"), changes: place("MCSの投稿・記録")};
+    const part = (title, ...nodes) => el("section", null, "previsit-part", el("h4", title), ...nodes);
+    const changeSection = part("前回からの変化", places.changes.target);
+    const heading = (mcs, room, at) => {
+      changeSection.querySelector("h4").textContent = mcs && mcs.since == null ? "直近7日の変化" : "前回からの変化";
+      head.replaceChildren(kv([
+        ["患者", `${patient.name || "氏名未取得"}（患者ID ${id}）`],
+        ["今回の訪問", visit ? `${visitWhen(visit)} ・ ${kindLabel(visit.kind)}` : "予定なし"],
+        [mcs?.from_guidance ? "前回の指導記録" : "比較の起点", mcs ? previsitBaseline(mcs) : "未確認"],
+        ["MCSの記録", at == null ? room : `${postTime(at)} 時点`], ["台帳の読取り", postTime(readAt)]]));
+    };
+    const unread = (text, node) => {
+      heading(null, text);
+      for (const place of Object.values(places)) previsitWaiting(place, "MCS の記録は未確認です。");
+      status.replaceChildren(node);
+    };
+    const readMcs = async (compare = "guidance", returning = false) => {
+      const {current: live, signal} = mcsReads.begin(active);
+      heading(null, "読込中");
+      for (const place of Object.values(places)) {
+        delete place.target.dataset.page;
+        previsitWaiting(place, "読み込んでいます…");
+      }
+      notices.replaceChildren();
+      box.querySelector(".brief-digest")?.remove();
+      status.replaceChildren(el("p", "MCS の記録を読み込んでいます。", "state-note is-loading", {role: "status"}));
+      // A room that was moved is looked up again, never asked for under its old number.
+      const retry = () => {
+        if (!live()) return;
+        project = undefined;
+        return readMcs(compare === "visit" ? "visit" : "guidance");
+      };
+      if (project === undefined) {
+        const sheet = await patientApi("hc/sheet", scopeParams({patient: id, part: "overview"}), signal).catch(onError);
+        if (!live()) return;
+        if (sheet?.patient?.patient_id !== id || !sheet.mcs)
+          return unread("未確認", readProblem("MCS の部屋を確認できませんでした。", null, retry));
+        const rooms = channelIds(sheet.mcs);
+        project = rooms.length && rooms.every(scopeAllowsProject) ? sheet.mcs.project_id : null;
+      }
+      if (project === null || !scopeAllowsProject(project))
+        return unread("未連携または閲覧範囲外", el("p", "MCS の部屋を確認できないため、変化と連絡は確認していません。", "state-note"));
+      if (returning && back?.link.project_id === project && back.link.comparison_visit?.visit_id === visit?.visit_id &&
+          back.link.comparison_visit?.version === visit?.version)
+        compare = back.link.comparison_key || (back.link.from_guidance ? back.link.guidance_key : "visit");
+      // A late answer, or one for another patient or room, must not become the time the whole screen is shown at.
+      const matches = answer => answer?.patient_id === id && answer.mcs?.project_id === project &&
+        answer.mcs.comparison_visit?.visit_id === visit?.visit_id &&
+        (visit?.version == null || answer.mcs.comparison_visit?.version === visit.version) &&
+        (compare === "guidance" ? !answer.mcs.guidance_key || answer.mcs.from_guidance || answer.mcs.guidance_missing :
+          compare === "visit" ? !answer.mcs.from_guidance && !answer.mcs.guidance_missing :
+          (answer.mcs.from_guidance || answer.mcs.guidance_missing) &&
+            (answer.mcs.comparison_key || answer.mcs.guidance_key) === compare) &&
+        sheetBriefDataMatches(answer, id, answer.mcs);
+      const rejected = error => live() && onError(error);
+      const result = await readSheetBrief(id, project, {compare, visit: visit?.visit_id, digest: "fixed", signal, onError: rejected, checkSnapshot: answer => {
+        if (!live() || !matches(answer)) throw new Error("投稿の対象が変わりました。");
+      }});
+      if (!live()) return;
+      const data = result?.data, link = matches(result) ? result.mcs : null;
+      heading(link, "未確認", link && data?.snapshot?.generated_at);
+      if (link) notices.append(...mcsRoomNotices(link));
+      const sections = Array.isArray(data?.sections) ? data.sections.filter(section => section?.key in places) : null;
+      const same = Boolean(returning && back && link && back.generation && back.generation === data?.snapshot?.generation_id &&
+        sheetBriefMatches(result, id, back.link));
+      // Settling a draft can outlive the operator, comparison or room that opened it.
+      const leave = (position, follow) => leaveEditors(hc.page, () => {
+        hc.previsitPlace = {patient: id, valid: careScopeGuard(), link, generation: data.snapshot?.generation_id, ...position,
+          run: run?.target()};
+        return follow().catch(fail);
+      }, {current: () => live() && matches(result)});
+      const shown = await sheetBrief(status, link || {project_id: project}, live, id,
+        {project, result: link && {...result, data: {...data, sections}}}, {places, retry, signal, onError: rejected,
+          pages: same ? {[back.section]: back.page} : {},
+          open: (row, view) => leave({section: view.key, page: view.page || 0, post: rowPost(row)},
+            () => openLinkedMessage(row.project_id ?? link.project_id, row.message_id, {patient: id, room: link, expandOriginal: true}))});
+      if (shown && live() && link && data?.state_comparison) {
+        for (const mod of hc.visitModules(visit?.kind)) {
+          if (!mod.stateBrief) continue;
+          const comparison = mod.stateBrief(id, data.state_comparison, live);
+          if (!comparison) continue;
+          // Closing the check cancels rendering. A denial still belongs to this visit until a new read replaces it.
+          comparison.onReferenceInvalid = (_error, denied) => {
+            if (denied && (!box.open || live())) onDenied();
+          };
+          notices.append(comparison);
+        }
+      }
+      if (shown && live() && link && (data?.digest?.length || data?.digest_state)) {
+        for (const mod of hc.visitModules(visit?.kind)) {
+          mod.deferBriefDigest?.(box, data, places, sections, live, {id, link, signal, onError: rejected});
+        }
+      }
+      if (shown && live() && link?.guidance_key) {
+        const guided = link.from_guidance || link.guidance_missing;
+        const choice = link.guidance_unavailable ? "直近7日から" : "前回の指導記録から";
+        const toggle = el("button", guided ? "前回の訪問から" : choice, "button", {type: "button"});
+        toggle.onclick = async () => {
+          if (!live()) return;
+          await readMcs(guided ? "visit" : link.guidance_key);
+          if (active() && document.activeElement === document.body)
+            (head.querySelector("button") || status.querySelector("button"))?.focus({preventScroll: true});
+        };
+        head.append(toggle);
+      }
+      if (shown && live() && link && link.kind === "patient_room") {
+        const states = el("button", "患者の状態を見る", "text-button", {type: "button"});
+        states.onclick = () => live() && leave({section: "changes", page: Number(places.changes.target.dataset.page) || 0, states: true},
+          () => openPatientRoom(id, link, "states"));
+        head.append(states);
+      }
+      return same;
+    };
+    const owners = hc.visitModules(visit?.kind);
+    const modules = owners.map(mod => mod.previsit?.(id, active, onError, visit)).filter(Boolean);
+    const carryovers = hc.meta?.visit_purposes ? previsitCarryovers(id, visit, active, onError) : null;
+    const onsiteNodes = [];
+    if (visit) {
+      for (const mod of owners) {
+        const node = mod.onsiteChecks?.(patient, visit, active, {fallback: carryovers?.box});
+        if (node) {
+          node.onReferenceInvalid = onDenied;
+          onsiteNodes.push(node);
+        }
+      }
+    }
+    const carried = [carryovers?.box, ...modules.map(module => module.carry)].filter(Boolean);
+    box.append(el("div", null, "previsit-parts", head, notices, ...onsiteNodes, status,
+      part("要確認・食い違い", el("div", null, "brief-grid", places.signals.target, places.replies.target), ...modules.map(module => module.check)),
+      changeSection, ...modules.map(module => part(module.title, ...module.nodes)),
+      carried.length ? part("前回の持越し", ...carried) : null));
+    // Only the MCS page owns the return target. The ledger and its counts can finish independently.
+    const before = document.activeElement;
+    const same = await readMcs("guidance", true);
+    // Back at the row that was open. Another room or another visit to compare with starts from the top instead.
+    if (!same || !active() || document.activeElement !== before && document.activeElement !== document.body ||
+        document.activeElement?.closest?.("input, textarea, select, dialog")) return;
+    const target = (back.states ? head.querySelector(".text-button") :
+      places[back.section].target.querySelector(`[data-post="${back.post}"]`)) || box.querySelector("summary");
+    target.focus({preventScroll: true});
+    target.scrollIntoView({block: "center"});
+  };
+  box.ontoggle = () => {
+    if (!box.open) {
+      if (hasEditors(box)) {
+        // Keep in-flight reads and the draft alive while the reader decides whether to discard it.
+        box.open = true;
+        return leaveEditors(box, () => {box.open = false;}, {closing: true, current});
+      }
+      ++cycle;
+      resume = null;
+      mcsReads.cancel();
+      box.replaceChildren(box.querySelector("summary"));
+    } else if (box.children.length === 1) return load();
+  };
+  if (resume) box.open = true;
+  return box;
+}
+hcNav.drawSheet = (...args) => drawSheet(...args);
+hcNav.readSheetBrief = (...args) => readSheetBrief(...args);

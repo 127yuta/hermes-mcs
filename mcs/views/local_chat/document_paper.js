@@ -1,4 +1,26 @@
 "use strict";
+// Shared document-kind registry and problem texts (used by document_paper.js, document_editor.js and document_delivery.js).
+const documentKinds = {};
+const DOCUMENT_PROBLEMS = {
+  document_incomplete: "未記入の必須項目があります。印の付いた欄に入力してから確定してください。",
+  evidence_corrected: "元の記録が変わりました。「下書きを作り直す」で今の記録から作り直してください。",
+  evidence_missing: "元の記録が見つかりません。「下書きを作り直す」で今の記録から作り直してください。",
+  selection_changed: "書面に載せる内容の選び方が変わりました。「下書きを作り直す」を押してください。",
+  adaptation_changed: "下書きに使った表し方が、今は使われていません。「下書きを作り直す」を押してください。",
+  visit_changed: "対象の訪問の日付か状態が変わりました。訪問を確かめてから「下書きを作り直す」を押してください。",
+  link_changed: "患者の対応付けが変わりました。画面を更新して、対象の患者を確かめてください。",
+  unlinked_recipient: "患者と宛先の関係が変わりました。画面を更新して宛先を確かめてください。",
+  invalid_binding: "下書きの元の記録を確かめられません。「下書きを作り直す」を押してください。",
+  drafter_unavailable: "この文書の種類は今は作り直せません。管理者に確認してください。",
+  generation_running: "下書きを作成中です。しばらくしてから表示を更新してください。",
+  locked_item: "記録から作る欄は直接変えられません。元の記録を直してから下書きを作り直してください。",
+  item_not_allowed: "この宛先に出せない欄が含まれています。画面を更新してください。",
+  invalid_instance: "入力の形が合わない欄があります。画面を更新して入力を確かめてください。",
+  document_too_large: "文書全体が長すぎます。長い欄を短くしてください。",
+  not_qualified: "この欄の保存やこの文書の確定には、必要な資格（確定では担当も）が要ります。資格を持つ職員が操作してください。",
+};
+const documentProblem = error => DOCUMENT_PROBLEMS[error?.code] || error?.message || "保存できませんでした。";
+
 // Paper for a printed record: one table whose head rows the browser repeats on every printed page, so the
 // patient and the document number stay on page 2 without measuring heights. Text reaches the page only as textContent.
 // head: rows of {text, className}; rows: [label, value] or {group} for a heading row.
@@ -20,12 +42,12 @@ function carePaper({title, head, rows, watermark = "", className = "pharmacy-doc
   return paper;
 }
 
-// A blank item reads differently by who fills it: a rule item had nothing in the record, a person has not written yet.
+// A blank rule item can also result from withholding a sentence from this recipient.
 function documentBlank(value) {
   return value == null || typeof value === "string" && !value.trim() || Array.isArray(value) && !value.length;
 }
-function documentValueText(entry, value) {
-  if (documentBlank(value)) return entry.method === "rule" ? "記録なし" : "未記入";
+function documentValueText(entry, value, record) {
+  if (documentBlank(value)) return entry.method === "rule" ? documentKinds[record?.kind]?.paper?.empty || "記録なし" : "未記入";
   if (typeof value === "boolean") return value ? "はい" : "いいえ";
   if (Array.isArray(value)) return value.join("\n");
   return String(value);
@@ -87,7 +109,7 @@ function documentRows(record) {
     }
     if (entry.group && entry.group !== group) rows.push({group: entry.group});
     group = entry.group;
-    rows.push([documentLabel(entry), documentValueText(entry, record.values?.[entry.item])]);
+    rows.push([documentLabel(entry), documentValueText(entry, record.values?.[entry.item], record)]);
   }
   return rows;
 }
@@ -127,10 +149,11 @@ function documentOfficeLines(office) {
 }
 // The paper of a document read through api/hc/document or document-version: only what the answer itself carries.
 // `stage` replaces the stage text, as the confirm review does for the content about to be confirmed.
-function documentPaper(record, {stage = null} = {}) {
+function documentPaper(record, {stage = null, preparing = false} = {}) {
   const title = documentPaperTitle(record), header = record.header || {}, final = documentFinal(record);
   const own = documentKinds[record.kind]?.paper, added = own?.lines?.(header) || {};
-  const head = [{text: `${documentText(header.patient?.name)}　文書 ${record.document_id}・${stage || documentStage(record)}`,
+  const edition = preparing ? "作成前" : `文書 ${record.document_id}・${stage || documentStage(record)}`;
+  const head = [{text: `${documentText(header.patient?.name)}　${edition}`,
     className: final || stage ? "" : "draft-label"}];
   const paper = carePaper({title, head, rows: documentRows(record), watermark: final || stage ? "" : "下書き",
     className: "care-paper"});
@@ -144,4 +167,48 @@ function documentPaper(record, {stage = null} = {}) {
   const closing = documentLines(added.closing, "paper-closing");
   if (closing) paper.querySelector("table").after(closing);
   return paper;
+}
+
+// The paper stays outside the editor's form, draft guard, print tray and delivery actions.
+// Only the sheet is replaced. The reader's focus and scroll position belong to the pane.
+function paperWorkspace(contents, tools = null) {
+  const viewport = el("div", null, "live-paper-sheet", {role: "region", "aria-label": "書面プレビュー", tabIndex: 0});
+  const state = el("span", "", "live-paper-state");
+  const heading = el("div", null, "live-paper-heading", el("strong", "書面プレビュー"), state, tools);
+  const panel = el("aside", null, "live-paper-panel", heading, viewport);
+  const button = el("button", "書面プレビューを開く", "button live-paper-toggle", {type: "button", "aria-expanded": "false"});
+  function expand(expanded) {
+    button.setAttribute("aria-expanded", String(expanded));
+    button.textContent = expanded ? "書面プレビューを閉じる" : "書面プレビューを開く";
+  }
+  button.onclick = () => expand(button.getAttribute("aria-expanded") !== "true");
+  // Keep a focused preview open across reflow. Leaving it in the wide layout
+  // before a resize preserves the reader's last choice on narrow screens.
+  let openedForFocus = false;
+  panel.addEventListener("focusin", () => {
+    if (button.getAttribute("aria-expanded") === "true") return;
+    openedForFocus = true;
+    expand(true);
+  });
+  panel.addEventListener("focusout", event => {
+    if (panel.contains(event.relatedTarget)) return;
+    if (openedForFocus && !button.getClientRects().length) expand(false);
+    openedForFocus = false;
+  });
+  // The disclosure button disappears when the paper moves beside the form.
+  button.onblur = event => {
+    if (!event.relatedTarget && !button.getClientRects().length && viewport.getClientRects().length) viewport.focus();
+  };
+  const entry = el("div", null, "live-paper-input", contents);
+  const node = el("div", null, "live-paper", el("div", null, "live-paper-grid", button, panel, entry));
+  function display(paper, status, {reset = false} = {}) {
+    if (state.textContent !== status) state.textContent = status;
+    const top = reset ? 0 : viewport.scrollTop;
+    viewport.replaceChildren(paper);
+    viewport.scrollTop = top;
+  }
+  function hold(message) {
+    display(el("p", message, "hc-quiet"), "表示待ち", {reset: true});
+  }
+  return {node, display, hold};
 }

@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "導入・運用のテナント種別を、初期設定で固定した職種の表示名に統一",
+  "summary": "管理者向けの「導入・運用」には、この版で使えるテナント種別「薬局」を表示します。職員の切り替えや過去の記録によって種別が変わることはありません。",
+  "upgrade": "追加操作は不要です。テナント種別・事業所・共有MCSアカウントは引き続き変更できません。",
+  "details": [
+    "種別の表示名を設定一覧と一緒に取得し、共通画面に職種固有の名称を持たせないようにしました。"
+  ],
+  "refs": [
+    "mcs/ops/local_chat/local_chat_install_settings.py",
+    "mcs/views/local_chat/install_settings.js",
+    "tests/views/test_local_chat_install_settings.py",
+    "tests/views/local_chat_dom/suites/facilities.js"
+  ]
+}

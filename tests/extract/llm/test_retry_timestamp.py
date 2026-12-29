@@ -52,6 +52,25 @@ def test_retry_timestamp_keeps_earliest_usable_time_without_reviving_capped_rows
         store.close()
 
 
+def test_retry_skips_malformed_meta_non_errors_and_unrelated_or_deleted_posts(tmp_path):
+    store = _ledger(tmp_path)
+    try:
+        for mid in range(1, 7):
+            _error(store, mid, mid * 10)
+        with store.db:
+            store.db.execute("UPDATE artifacts SET meta='{' WHERE message_id=1")
+            store.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.error','1') WHERE message_id=2")
+            store.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.error') WHERE message_id=3")
+            store.db.execute("UPDATE messages SET project_id=2 WHERE message_id=4")
+            store.db.execute("UPDATE messages SET body_state='deleted' WHERE message_id=5")
+        before = store.db.total_changes
+        assert extract_llm._next_retry(store) == 60
+        assert extract_llm._next_retry(store, after=60) is None
+        assert store.db.total_changes == before
+    finally:
+        store.close()
+
+
 @pytest.mark.parametrize("timestamp", [-10, 0.0, sys.float_info.max])
 def test_retry_timestamp_keeps_existing_finite_numeric_contract(tmp_path, timestamp):
     store = _ledger(tmp_path)

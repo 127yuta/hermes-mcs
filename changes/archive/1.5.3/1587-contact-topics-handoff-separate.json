@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "電話で聞く用件の別枠で26件目以降の未解決連絡も確認できるように修正",
+  "summary": "家族向け・別の相手向け・訪問前の未解決連絡を、通話候補とは独立して25件ずつ前後に移動できます。訪問前連絡や提案・照会・受取の専用画面では、患者と相手を確認して必要な日時や手段を入力し直すことを案内します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "別枠の連絡は通話候補に自動選択されません。",
+    "専用画面への移動時に、移動先で使われない共通入力や連絡先を画面間で保持する処理を削除しました。"
+  ],
+  "refs": [
+    "#1587",
+    "mcs/homecare/core/homecare_contact_topics.py",
+    "mcs/views/local_chat/contact_topics.js",
+    "mcs/views/local_chat/homecare_registry.js",
+    "mcs/views/local_chat/pharmacy.js"
+  ]
+}

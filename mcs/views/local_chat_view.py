@@ -23,9 +23,10 @@ from mcs_queries import UNKNOWN_TIME, message_extraction_candidates, register_se
 from mcs_util import search_fold
 from message_metadata import flags, mentions_own_station
 from notify_preview import extraction_failures
-from notify_render import (PROCESSING_STATUS_LABELS, SUMMARY_EMPTY_LABELS, URGENCY_PLAIN, patient_heading,
+from notify_render import (PROCESSING_STATUS_LABELS, SUMMARY_EMPTY_LABELS, URGENCY_PLAIN,
                            project_identity, summary_empty_reason)
 from notify_render_ocr import original_post_text
+from notify_signal_text import _patient_heading_and_group
 import patient_channels
 import patient_channel_view
 import search_text_index
@@ -36,12 +37,14 @@ from stamp_format import self_stamps, stamp_counts, thread_stamp_line
 from stamp_read import reaction_actor_summaries
 from structured_view import URGENCY_REVIEW_LINE, URGENT_REQUEST_LINE, source_rows, tiered_summary
 from patient_context_view import SECTION_LABELS, observed_revisions
+from patient_brief import BOARD_SECTIONS
 from patient_context import extract_context
 import notify_views
 import original_source_keys
 
 # The patient views the chat cards open, including the source-bound measurement view.
-PANEL_LABELS = {"summary": "記録のまとめ", **notify_views.CONTEXT_SECTIONS,
+PANEL_LABELS = {"summary": "記録のまとめ", "background": notify_views.CONTEXT_SECTIONS["background"],
+                **BOARD_SECTIONS, **notify_views.CONTEXT_SECTIONS,
                 "signals": "未解消のシグナル"}
 CONTEXT_PANELS = frozenset(PANEL_LABELS) - {"summary", "signals"}
 
@@ -460,7 +463,7 @@ def _snapshot_table_exists(view, name):
 
 
 def _identity(view, pid):
-    """(heading, identity) of one room, read once per snapshot generation."""
+    """Room heading and group fields cached by snapshot generation."""
     gen = _generation_id(view)
     key = ("identity", pid)
     cached = generation_store.get(gen, key, _MISSING)
@@ -469,11 +472,10 @@ def _identity(view, pid):
     row = (view.db.execute("SELECT heading,is_group,group_name FROM patient_list_identity WHERE project_id=?",
                            (pid,)).fetchone()
            if _snapshot_table_exists(view, "patient_list_identity") else None)
-    if row is not None:
-        value = (row[0], {"group": bool(row[1]), "group_name": row[2]})
-    else:
-        value = (patient_heading(view.db, pid),
-                 project_identity(view.db, pid) or {"group": False, "group_name": ""})
+    if row is None:
+        row = _patient_heading_and_group(view.db, pid)
+    heading, is_group, group_name = row
+    value = (heading, {"group": bool(is_group), "group_name": group_name})
     return generation_store.set_bounded(gen, key, value, group="identity", limit=_MAX_IDENTITY_ENTRIES)
 
 
@@ -857,8 +859,32 @@ def review_posts(view, allowed, project, messages):
                       for mid in ids]}
 
 
-def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None, side=False):
+def _latest_posts(view, project, options):
+    """Match patient_sheet.js: chronological(first timeline page).slice(-3).reverse()."""
+    page = view.read("timeline", project=project, query="", limit=3, **options)
+    # SQL ties NULL with INT64_MIN. The browser puts NULL last and compares numbers as doubles.
+    # Only a page crossing an ambiguous boundary needs the original 50 candidates from this same view.
+    if page["next_cursor"] and any(
+            type(row["posted_at_ts"]) not in (int, float) or abs(row["posted_at_ts"]) >= 2**53
+            or abs(row["message_id"]) >= 2**53 for row in page["items"]):
+        page = view.read("timeline", project=project, query="", limit=50, **options)
+        rows = page["items"]
+        # Preserve the existing browser comparison for malformed, non-numeric legacy timestamps.
+        if all(row["posted_at_ts"] is None or type(row["posted_at_ts"]) in (int, float) for row in rows):
+            def chronological(row):
+                at = row["posted_at_ts"]
+                return (float(at) if at is not None else -math.inf, float(row["message_id"]))
+            # Retain source order for stable browser ties (distinct IDs can round to one number).
+            selected = {row["message_id"] for row in sorted(rows, key=chronological)[-3:]}
+            page["items"] = [row for row in rows if row["message_id"] in selected]
+    page["next_cursor"] = None
+    return page
+
+
+def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None, side=False, latest=False):
     require_project(project, allowed)
+    if latest and (kind != "timeline" or cursor is not None or query or message_id is not None):
+        raise ValueError("bad_arguments")
     if side and kind != "context":
         raise ValueError("bad_arguments")
     if kind == "context":
@@ -902,7 +928,10 @@ def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None
     options = {"channel_projects": projects} if combined else {}
     if kind in ("timeline", "search", "senders", "thread"):
         options["chat_page"] = True
-    result = view.read(kind, project=project, query=query, cursor=cursor, message_id=message_id, limit=50, **options)
+    if latest:
+        result = _latest_posts(view, project, options)
+    else:
+        result = view.read(kind, project=project, query=query, cursor=cursor, message_id=message_id, limit=50, **options)
     if kind in ("timeline", "search", "thread", "senders", "evidence"):
         rows = [result["message"]] if kind == "evidence" else result["items"]
         reads = _PageReads(view, rows)
@@ -917,6 +946,11 @@ def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None
             # A post read again names its unit as the room's column does now (a separation included), so a
             # comparison of saved posts is decided by the pairing of this read, not the one they were saved in.
             message, = messages
+            if message.get("source_hash") and table_exists(view.db, "message_revisions"):
+                # Same snapshot and revision numbering as patient_context_view.state_items.
+                message["source_revision"] = view.db.execute(
+                    "SELECT COALESCE(MAX(seq),1) FROM message_revisions WHERE message_id=?",
+                    (message["message_id"],)).fetchone()[0]
             message["unit_id"] = projects[0]
             # Every room of the unit at this read: two posts read apart compare only when each read holds both.
             message["unit_project_ids"] = list(projects)
@@ -1332,7 +1366,8 @@ def sections():
     return {"items": [{"key": key, "label": label} for key, label in PANEL_LABELS.items()]}
 
 
-def panel(view, allowed, project, section, *, page=0, role="", message_id=None, since=None):
+def panel(view, allowed, project, section, *, page=0, role="", message_id=None, since=None, state_item=None,
+          since_label="前回の訪問"):
     """One patient view rendered by the same notify_views projection the chat cards use.
 
     ``since`` (a visit sheet's last visit) is for the patient-context sections only."""
@@ -1346,15 +1381,22 @@ def panel(view, allowed, project, section, *, page=0, role="", message_id=None, 
     cfg, now = load_config(), view.meta["generated_at"]
     projects, rows = _channel(view, allowed, project)
     extra = {}
+    if state_item is not None:
+        if section != "states":
+            raise ValueError("bad_arguments")
+        extra.update(state_item=state_item, project_id=project)
     if section == "changes":
         extra["unit_kind"] = unit_kind(next((row for row in rows if row["project_id"] == projects[0]), None))
     if section == "meds":
         project = patient_channels.message_project(view.db, projects, project, message_id)
         projects = (project,)
         extra["project_id"] = project
-    panels = [_panel(view, pid, section, page, role, message_id, since, cfg, now) for pid in projects]
+    panels = [_panel(view, pid, section, page, role, message_id, since, cfg, now, state_item=state_item,
+                     since_label=since_label) for pid in projects]
     if len(panels) > 1:
         extra["project_ids"] = list(projects)
+    if section == "states":
+        extra["freshness"] = [{"project_id": pid, **panel["freshness"]} for pid, panel in zip(projects, panels, strict=True)]
     data = _combined_panel(projects, panels, section, page)
     return {"snapshot": view.meta, "section": section, "panel": data, **extra}
 
@@ -1365,34 +1407,35 @@ def _combined_panel(projects, panels, section, page):
     return patient_channel_view.combined_panel(projects, panels, PANEL_LABELS[section], page)
 
 
-def _panel(view, project, section, page, role, message_id, since, cfg, now, *, reply_statuses=None):
+def _panel(view, project, section, page, role, message_id, since, cfg, now, *, reply_statuses=None, state_item=None,
+           since_label="前回の訪問"):
     import patient_brief
 
     if section == "meds":
         view._require_message(project, message_id)
         result = notify_views.meds_view(view.db, project, message_id, page=page, cfg=cfg)
     elif section == "summary":
-        title, body = notify_views.patient_summary_text(view.db, project, cfg=cfg, now=now)
-        result = {"title": title, "body": body}
+        result = patient_brief.section(view.db, project, "background", cfg=cfg, now=now, since=None,
+                                       role=role, page=page, since_label=since_label)
     elif section == "signals":
-        result = _signals(view, project)
+        result = _signals(view, project, page=page)
     elif section == "measurements":
         result = _measurements_panel(view, project, page, cfg)
     elif section in CONTEXT_PANELS:
         # Without a visit to count from, changes compare against the first-view baseline.
         result = patient_brief.section(view.db, project, section, cfg=cfg, now=now, since=since, role=role, page=page,
-                                       reply_statuses=reply_statuses)
+                                       reply_statuses=reply_statuses, state_item=state_item, since_label=since_label)
     else:
         raise ValueError("unknown_view")
     items = [{key: item.get(key) for key in patient_brief.ITEM_KEYS}
              for item in result.get("items") or [] if item.get("project_id", project) == project]
     return {
         **{key: result.get(key) for key in ("title", "body", "head", "empty", "more", "notes", "page", "pages")},
-        **({"measurements": result["measurements"]} if "measurements" in result else {}),
+        **{key: result[key] for key in ("freshness", *patient_channel_view.ROW_FIELDS, *patient_brief.COUNT_KEYS) if key in result},
         "items": items}
 
 
-def brief(view, allowed, project, *, since=None):
+def brief(view, allowed, project, *, since=None, since_label="前回の訪問"):
     """The MCS part of a visit sheet: the patient's visit-time views and open signals since the last visit."""
     from mcs_util import load_config
     import patient_brief
@@ -1400,7 +1443,7 @@ def brief(view, allowed, project, *, since=None):
     require_project(project, allowed)
     projects = patient_channels.view_projects(view, allowed, project)
     cfg = load_config()
-    records = [patient_brief.visit_brief(view, pid, cfg=cfg, since=since) for pid in projects]
+    records = [patient_brief.visit_brief(view, pid, cfg=cfg, since=since, since_label=since_label) for pid in projects]
     sections = [[*record["sections"], record["signals"]] for record in records]
     if len(projects) == 1:
         return {"snapshot": view.meta, "since": since, "sections": sections[0]}
@@ -1410,10 +1453,10 @@ def brief(view, allowed, project, *, since=None):
                          for a, b in zip(*sections, strict=True)]}
 
 
-def _signals(view, project):
+def _signals(view, project, *, page=0):
     import patient_brief
 
-    return patient_brief.open_signals(view.db, project)
+    return patient_brief.open_signals(view.db, project, page=page)
 
 
 def care_review(view, allowed, project):
@@ -1724,17 +1767,33 @@ def source_search(view, allowed, project, query, *, cursor=None):
 
 
 _MEASUREMENT_PAGE_SIZE = 20
+_MEASUREMENTS_REUSE_S = generation_store.PROJECTION_REUSE_S
+_MEASUREMENTS_KEPT = generation_store.PROJECTION_KEPT
 SEARCH_ALL_SECONDS = 2.0
 SEARCH_ALL_COVERAGE_SECONDS = 0.5
 
 
 def verified_measurements(view, project, cfg, *, checkpoint=None):
-    """The measurement card and search use the same source, subject and correction checks."""
+    """The measurement card and search use the same source, subject and correction checks.
+
+    Without a checkpoint, a completed read on one published snapshot may be reused briefly;
+    checkpointed or witnessed reads keep their caller's bounds and are never stored."""
+    cfg = cfg or {}
+    if checkpoint is not None:
+        return _verified_measurements(view, project, cfg, checkpoint=checkpoint)
+    return generation_store.reuse_projection(
+        view.db, "local_chat_measurements", project, cfg,
+        lambda: _verified_measurements(view, project, cfg),
+        ttl_s=_MEASUREMENTS_REUSE_S, limit=_MEASUREMENTS_KEPT,
+        now=lambda: time.monotonic())
+
+
+def _verified_measurements(view, project, cfg, *, checkpoint=None):
     import measurement_reader
 
     if not measurement_reader.patient_scope_valid(view.db, project):
         return {}
-    raw = measurement_reader.read_measurements(view.db, project, cfg=cfg or {}, checkpoint=checkpoint)
+    raw = measurement_reader.read_measurements(view.db, project, cfg=cfg, checkpoint=checkpoint)
     coverage = raw.get("coverage") or {}
     proj_cov = raw.get("projection_coverage") or {}
     if coverage.get("reader_state") != "bounded" or coverage.get("scope_state") != "observed":

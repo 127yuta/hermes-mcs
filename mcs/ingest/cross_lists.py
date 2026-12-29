@@ -321,6 +321,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("bookmarked has no grounded unread filter")
     if not os.path.isfile(args.database):
         parser.error("existing database required")
+    import mcs_account
+    if not mcs_account.manual_database_ok(args.database):
+        print(json.dumps({"state": "held", "reason": "tenant_database_mismatch"}))
+        return 1
     lock_fd = acquire_run_lock(os.path.join(
         os.path.dirname(os.path.abspath(args.database)), "run.lock"))
     if lock_fd is None:
@@ -333,10 +337,15 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         from ledger import Ledger
         from mcs_adapter import MCSAdapter
+        import mcs_util
         store = Ledger(args.database)
         adapter = MCSAdapter(token_cache=args.token_cache)
         adapter.load_cached_session()
         adapter.set_deadline(time.monotonic() + 25)
+        proof = mcs_account.tenant_session_check(adapter, root=mcs_util.HOME, cached_only=True)
+        if proof not in ("legacy", "matched"):
+            print(json.dumps({"state": "held", "reason": "account_" + proof}))
+            return 1
         result = sync_cross_list(store, adapter, args.dataset,
                                  enabled=True, unread_only=args.unread_only)
         print(json.dumps(result, ensure_ascii=False, allow_nan=False))

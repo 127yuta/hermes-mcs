@@ -1,0 +1,8 @@
+{
+  "category":"fixed",
+  "title":"先の訪問予定を開いたときに、明日以降の予定を過去の実績の除外件数から外す",
+  "summary":"予定表で来週の訪問を開いても、参考時間を集計する日より後の予定は除外件数に入りません。",
+  "upgrade":"追加の設定は不要です。",
+  "details":["参考時間の内訳では、集計時点と対象の訪問開始時刻のうち、早い方を集計の上限に使います。","集計期間内で実績時間を確認できない訪問は、引き続き除外理由ごとに数えます。"],
+  "refs":["mcs/homecare/pharmacy/pharmacy_visit_effort.py","tests/homecare/test_pharmacy_visit_effort.py"]
+}

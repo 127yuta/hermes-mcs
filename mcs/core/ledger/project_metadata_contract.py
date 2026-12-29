@@ -32,6 +32,7 @@ PARTIAL_REASONS = ("snapshot_missing", "page_limit")
 
 
 ARTIFACT_KIND = "project_metadata_v1"
+CARE_TEAM_DIRECTORY_KIND = "care_team_directory_v1"
 
 
 

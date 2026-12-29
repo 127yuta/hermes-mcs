@@ -7,6 +7,7 @@ import time
 import homecare_absences
 import homecare_records as records
 import homecare_recipient_schedules as recipient_schedules
+import homecare_states
 import homecare_store as store
 import homecare_visits as visits
 from homecare_store import transaction
@@ -34,10 +35,7 @@ def _clean(values):
     method = values.get("method")
     if method not in METHODS:
         bad.append("method")
-    handed_on = values.get("handed_on")
-    # 渡した事実の記録なので、先の日付は受け付けない。日付はサイトの暦（日本時間）で比べる。
-    if not records.calendar_date(handed_on) or handed_on > visits.site_today():
-        bad.append("handed_on")
+    handed_on = records.past_date(values, bad, "handed_on", visits.site_today())
     note = records.text_field(values, bad, "note", 200)
     if bad:
         raise records.InvalidFields(bad)
@@ -49,12 +47,14 @@ def _insert_tx(db, row, digest, *, reverses, actor):
     if not db.in_transaction:
         raise RuntimeError("handover write outside transaction")
     records.require_actor(db, actor)
+    event = (homecare_states.require_record_action("core.handover", "new", "handover.record") if reverses is None
+             else homecare_states.require_record_action("core.handover", "recorded", "handover.reverse"))
     cursor = db.execute(
         "INSERT INTO schedule_handovers(recipient_type,recipient_id,month,hash,method,handed_on,note,reverses,actor,created_at) "
         "VALUES(?,?,?,?,?,?,?,?,?,?)",
         (row["recipient_type"], row["recipient_id"], row["month"], digest, row["method"], row["handed_on"],
          row["note"], reverses, actor, time.time()))
-    store.audit(db, actor, "handover.record", cursor.lastrowid, None,
+    store.audit(db, actor, event, cursor.lastrowid, None,
                 {"recipient_type": row["recipient_type"], "recipient_id": row["recipient_id"], "month": row["month"],
                  "method": row["method"], "reverses": reverses})
     return {"handover_id": cursor.lastrowid, **row, "hash": digest, "reverses": reverses}
@@ -87,10 +87,7 @@ def reverse_tx(db, handover_id, *, actor, registry=None, expected=None, scope="a
     row = db.execute("SELECT * FROM schedule_handovers WHERE handover_id=?", (handover_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    if row["reverses"] is not None:
-        raise store.Conflict("not_reversible")
-    if db.execute("SELECT 1 FROM schedule_handovers WHERE reverses=?", (handover_id,)).fetchone():
-        raise store.Conflict("already_reversed")
+    records.require_reversible(db, "schedule_handovers", "handover_id", row)
     if expected is not None:
         recipient_schedules.preview(db, registry, row["recipient_type"], row["recipient_id"], row["month"],
                                     expected=expected, scope=scope, actor=actor)

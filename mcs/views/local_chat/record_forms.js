@@ -5,6 +5,7 @@ let recordControlId = 0;
 // Drafts live only on the editing controls. A different tab, patient or screen must not silently lose them.
 const changedEditors = new Map(), changedField = new WeakMap();
 const editorLeaveDecisions = new WeakMap();
+const editorChanges = new WeakMap();
 // A dialog can be visually closed before its close event resolves the choice. A batch must not
 // send its next write during either part of the decision, even if the first receipt already arrived.
 async function editorCanContinue(control) {
@@ -38,6 +39,7 @@ function trackPageDraft(draft, dirty, label) {
 function trackEditor(control, dirty, label) {
   if (dirty) {
     if (!changedEditors.size) closedEditors?.observe(document.body, {childList: true, subtree: true});
+    editorChanges.set(control, (editorChanges.get(control) || 0) + 1);
     changedEditors.set(control, label);
   }
   else changedEditors.delete(control);
@@ -62,35 +64,80 @@ function focusChangedEditor(controls) {
   if (row?.hidden) row.previousElementSibling.querySelector(".hc-toggle").click();
   target.focus();
 }
-async function leaveEditors(root, proceed, {closing = false, reloading = false, current = () => true, also = null} = {}) {
+function discardEditorDrafts(controls) {
+  // Keep the owner, the unload guard and the form intact until every deletion has been acknowledged.
+  const discarded = new Set(controls);
+  for (const control of controls) {
+    for (const nested of control.querySelectorAll?.('[data-draft-bound="true"]') || []) discarded.add(nested);
+    for (const nested of control.detachedDrafts?.() || []) discarded.add(nested);
+  }
+  const pending = [];
+  for (const editor of discarded) {
+    const clearing = clearEditorDraft(editor, {leaving: true});
+    if (clearing !== undefined) pending.push(clearing);
+  }
+  return pending.length ? Promise.allSettled(pending).then(results =>
+    results.every(result => result.status === "fulfilled" && result.value === true)) : null;
+}
+async function leaveEditors(root, proceed, {closing = false, reloading = false, current = () => true,
+  also = null, rechecksEditors = false, locking = false} = {}) {
+  // A draft that saves by itself is in the ledger before anything is called unsaved.
+  const settling = settleDrafts(root, () => null);
+  if (settling) await settling;
+  if (!current()) return false;
   const controls = editingControls(root);
   if (also) controls.push(...editingControls(also));
   // Refreshing one record keeps drafts owned by other screens.
-  const drafts = reloading && root === document.body ? [...pageDrafts] : [];
+  const drafts = (reloading || locking) && root === document.body ? [...pageDrafts] : [];
   if (!controls.length && !drafts.length) return current() && proceed();
+  // The choice covers these edits only. Typing and undoing a change is still a new edit.
+  const before = new Map(controls.map(control => [control, editorChanges.get(control)]));
+  const sameInput = () => root.isConnected && current() &&
+    controls.every(control => editorChanges.get(control) === before.get(control)) &&
+    (!also || editingControls(also).every(control => before.has(control)));
+  const added = () => editingControls(root).some(control => !before.has(control));
+  // Keep the current operator and patient until every late editor
+  // has been reviewed. A canceled second decision must not retire the original owner.
+  const reviewAdded = () => rechecksEditors &&
+    leaveEditors(root, proceed, {closing, reloading, current, also, rechecksEditors});
   const active = controls.some(control => control.getAttribute("aria-busy") === "true") || drafts.some(([draft]) => draft.pending);
   const labels = [...new Set([...controls.map(control => changedEditors.get(control)), ...drafts.map(([, label]) => label)])];
   shell.openList(false);
   const review = reviewAction({
-    title: active ? "保存結果を確認しています" : "未保存の入力があります",
+    title: locking ? "職員を切り替えますか" : active ? "保存結果を確認しています" : "未保存の入力があります",
     fields: [["入力中", labels.join("、")], ["未保存", `${controls.length + drafts.length}か所`]],
-    description: active ? "送信済みの内容は取り消せません。結果を確認するには「戻る」を押してください。" :
-      reloading ? "更新すると、ここでの入力は失われます。「戻る」で編集を続けられます。" :
-        "このまま閉じると入力中の内容は失われます。「戻る」で編集を続けられます。",
-    accept: active ? "結果を待たずに閉じる" : reloading ? "入力を破棄して更新" : closing ? "入力を破棄して閉じる" : "入力を破棄して移動",
+    description: locking ? "このブラウザの各タブをロックします。未保存の入力は失われます。送信済みの内容は取り消せません。" :
+      active ? "送信済みの内容は取り消せません。結果を確認するには「戻る」を押してください。" :
+      reloading ? "更新すると、ここでの入力は失われます。入力を残すには「戻る」を押してください。" :
+        "このまま閉じると入力中の内容は失われます。入力を残すには「戻る」を押してください。",
+    accept: locking ? "入力を閉じてロック" : active ? "結果を待たずに閉じる" :
+      reloading ? "入力を破棄して更新" : closing ? "入力を破棄して閉じる" : "入力を破棄して移動",
   });
   for (const control of controls) editorLeaveDecisions.set(control, review);
-  let decision;
-  try {decision = await review;}
-  finally {
+  const earlier = controls.map(control => [control, changedEditors.get(control)]);
+  try {
+    if (!await review) {
+      focusChangedEditor(controls);
+      return false;
+    }
+    // The unlock belongs to this session. End it immediately, even when the draft store is offline.
+    if (locking) return current() && proceed();
+    if (!sameInput()) return false;
+    if (added()) return reviewAdded();
+    const pending = discardEditorDrafts(controls);
+    if (pending) {
+      const cleared = await pending;
+      if (!sameInput()) return false;
+      if (!cleared) {
+        focusChangedEditor(controls);
+        fail(new Error("一時保存の破棄を確認できませんでした。入力を残したまま移動を止めました。"));
+        return false;
+      }
+      if (added()) return reviewAdded();
+    }
+  } finally {
     for (const control of controls) if (editorLeaveDecisions.get(control) === review) editorLeaveDecisions.delete(control);
   }
-  if (!decision) {
-    focusChangedEditor(controls);
-    return false;
-  }
-  if (!root.isConnected || !current()) return false;
-  const earlier = controls.map(control => [control, changedEditors.get(control)]);
   for (const control of controls) trackEditor(control, false);
   for (const [draft] of drafts) trackPageDraft(draft, false);
   try {return await proceed();}
@@ -110,13 +157,29 @@ function restrictToActor(control, allowed) {
   return control;
 }
 
+// Long enough to leave a sentence alone while it is typed; leaving a field saves at once.
+const RECORD_SAVE_DELAY = 1500;
+// Parts that save by themselves finish their pending save before a screen asks about unsaved input.
+// With nothing pending the screen moves on in the same turn, as it does without such a part.
+// A save that gets no answer does not hold the screen: after the wait, the part is still marked as saving and the
+// usual question about unsaved input takes over.
+const DRAFT_SETTLE_WAIT = 3000;
+function settleDrafts(root, proceed) {
+  const pending = [...(root?.querySelectorAll?.('[data-autosave="true"]') || [])].filter(part => part.needsSave?.());
+  if (!pending.length) return proceed();
+  const waited = new Promise(resolve => setTimeout(resolve, DRAFT_SETTLE_WAIT));
+  return Promise.race([Promise.all(pending.map(part => part.saveNow())), waited]).then(proceed);
+}
 // Compare with this form's own starting values. Adding and removing an empty contact is not an edit.
+
 function guardForm(form, label, onChange = null) {
-  const inputs = () => [...form.querySelectorAll("input, select, textarea")];
+  const inputs = () => [form, ...(form.detachedDrafts?.() || [])]
+    .flatMap(part => [...part.querySelectorAll("input, select, textarea")]);
   const value = input => input.type === "checkbox" || input.type === "radio" ? input.checked : input.value;
   const initial = new WeakMap();
   const reset = () => {
     for (const input of inputs()) initial.set(input, value(input));
+    clearEditorDraft(form);
     changedField.delete(form);
     trackEditor(form, false);
     delete form.dataset.unsaved;
@@ -125,7 +188,8 @@ function guardForm(form, label, onChange = null) {
     // Partial numbers and dates can have visible input while the DOM still reports an empty value.
     const changed = inputs().filter(input => input.validity?.badInput ||
       (initial.has(input) ? initial.get(input) !== value(input) : value(input)));
-    const first = changed.find(input => !input.disabled && !input.closest("[hidden]")) || changed[0];
+    const first = changed.find(input => form.contains(input) && !input.disabled && !input.closest("[hidden]")) ||
+      (changed.length ? changed.find(input => form.contains(input)) || form.detachedFocus || form : null);
     trackEditor(form, Boolean(first), label);
     onChange?.(Boolean(first));
     if (first) {
@@ -148,6 +212,7 @@ function guardForm(form, label, onChange = null) {
     return (part = form) => {
       for (const [input, sent] of submitted) if (part.contains(input)) initial.set(input, sent);
       compare();
+      if (!form.dataset.unsaved) clearEditorDraft(form);
     };
   };
   reset();
@@ -157,13 +222,20 @@ function guardForm(form, label, onChange = null) {
 }
 
 // A successful write can change a list while another row is being edited.
-// Keep it mounted, disclose the stale list, and offer a guarded re-read.
-function preserveEditors(box, reload, name, failed = false) {
+// Keep it mounted, disclose the stale list, and offer a guarded re-read. ``notice`` replaces the advice to save when
+// the draft can no longer be saved as it is.
+function preserveEditors(box, reload, name, failed = false, notice = null) {
   if (!hasEditors(box)) return false;
-  const keep = el("div", null, "draft-refresh", {role: "status"},
-    el("p", `${name}の${failed ? "最新の記録を読み込めませんでした" : "再表示を保留しています"}。編集中の入力を保存するか、読み直してください。`));
-  const read = el("button", `${name}を読み直す`, "button", {type: "button"});
-  read.onclick = () => leaveEditors(box, reload).catch(fail);
+  const keep = el("div", null, "draft-refresh", {role: "status"});
+  keep.problemLabel = el("p", notice || `${name}の${failed ? "最新の記録を読み込めませんでした" : "再表示を保留しています"}。入力を保存するか、破棄して表示を更新してください。`);
+  keep.append(keep.problemLabel);
+  const read = el("button", `${name}の表示を更新する`, "button", {type: "button"});
+  // Reading again removes this notice, and the button that was pressed with it.
+  read.onclick = async () => {
+    const resume = holdReadPlace(keep);
+    try {await leaveEditors(box, reload, {reloading: true});} catch (error) {fail(error);}
+    resume();
+  };
   keep.append(read);
   box.querySelector(":scope > .draft-refresh")?.remove();
   box.prepend(keep);
@@ -240,13 +312,15 @@ function recordTasks(content, owner, kind, panels, initial, reload) {
   }
   content.append(nav, panel);
   show(panels.has(initial) ? initial : panels.keys().next().value);
+  return buttons;
 }
 
 const RECORD_NAMES = {patient: "患者情報", keyperson: "キーパーソン", condition: "病名", allergy: "アレルギー", visit: "訪問",
   organization: "関係機関", "organization-contact": "機関の担当者",
   "patient-preferences": "患者の都合", "external-visit": "他の事業所の訪問", "external-visit.accompany": "往診同行",
   absence: "不在期間", meeting: "会議", series: "繰り返しの訪問", facility: "施設", "facility-contact": "施設の連絡先",
-  staff: "職員", "staff-event": "職員の予定"};
+  staff: "職員", "staff-event": "職員の予定", "office-calendar": "休業日・祝日", "received-document": "受け取った文書",
+  communication: "伝達の記録", "communication-confirmation": "相手の確認", tag: "患者のタグ"};
 
 
 // Keep the add form mounted when a list changes. Never turn a failed read into a claim of no records.
@@ -291,6 +365,11 @@ function requiredField(input, required) {
   input.setAttribute("aria-required", String(Boolean(required)));
 }
 
+function carePeriodNeedsReview(patient) {
+  return !patient.care_started_on && Boolean(patient.first_visit_on && patient.care_ended_on &&
+    patient.first_visit_on > patient.care_ended_on);
+}
+
 function setFormRequirements(form, kind, keypersons, current = () => null) {
   const input = key => form.querySelector(`[name="${key}"]`);
   if (kind === "patient") {
@@ -307,6 +386,19 @@ function setFormRequirements(form, kind, keypersons, current = () => null) {
       birth.addEventListener("input", refreshAge);
       refreshAge();
     }
+    const first = current()?.first_visit_on, start = input("care_started_on"), end = input("care_ended_on");
+    if (first && start) {
+      const hint = el("span", "", "field-age", {role: "status"});
+      start.parentNode.firstChild.append(hint);
+      const explain = () => {
+        const period = {first_visit_on: first, care_started_on: start.value, care_ended_on: end?.value};
+        hint.textContent = carePeriodNeedsReview(period) ? `（要確認　初回の訪問日 ${longDay(first)} は終了日より後です）` :
+          `（空欄なら初回の訪問日 ${longDay(first)}）`;
+      };
+      start.addEventListener("input", explain);
+      end?.addEventListener("input", explain);
+      explain();
+    }
     const sync = () => {
       requiredField(input("phone"), contact.value === "patient" && !current()?.awaiting_phone);
       requiredField(input("contact_phone"), ["facility", "other"].includes(contact.value));
@@ -315,9 +407,22 @@ function setFormRequirements(form, kind, keypersons, current = () => null) {
     contact.addEventListener("change", sync); sync();
     return sync;
   } else if (kind === "visit") {
-    const status = input("status");
-    if (!status) return;
-    const sync = () => requiredField(input("staff_id"), status.value === "done");
+    const status = input("status"), type = input("kind");
+    if (!status || !type) return;
+    const sync = () => {
+      requiredField(input("staff_id"), status.value === "done");
+      // Keep the recorded state readable. Changing any completed visit needs the original qualification too.
+      const source = current(), locked = source?.status === "done" && !canChangeDoneVisit(source.kind);
+      const mayComplete = canChangeDoneVisit(type.value);
+      for (const option of status.children) {
+        option.hidden = option.disabled = option.value !== status.value && (locked || option.value === "done" && !mayComplete);
+      }
+    };
+    status.classList.add("actor-restricted");
+    status.refreshActor = sync;
+    // Changing the kind can lock just this option without changing the draft's fields.
+    status.draftDynamicOption = [...status.children].find(option => option.value === "done");
+    type.addEventListener("change", sync);
     status.addEventListener("change", sync); sync();
     return sync;
   }
@@ -381,15 +486,17 @@ function canWriteNonclinical() {
 function canConfirmClinical() {
   return !hc.readOnly && hc.meta?.write_level === "clinical_confirm";
 }
-function canDraftClinical() {
-  return !hc.readOnly && ["clinical_draft", "clinical_confirm"].includes(hc.meta?.write_level);
-}
-// A done visit of a restricted kind needs both a session and the qualification (homecare_visits._require_clinical).
-function canChangeDoneVisit(kind) {
-  const needed = hc.meta?.done_requires?.[kind];
+// A change that asks for one of these qualifications needs a signed-in session as well.
+function canWriteQualified(needed) {
   if (!needed?.length) return canWriteNonclinical();
   const staff = hc.staff.find(row => row.staff_id === hc.actor);
   return canConfirmClinical() && Boolean(staff?.active && staff.qualifications?.some(code => needed.includes(code)));
+}
+// A stored visit keeps its clinical requirements after its module is disabled (homecare_visits._require_clinical).
+function canChangeDoneVisit(kind, performer = null) {
+  const needed = hc.meta?.done_requires?.[kind] ?? hc.meta?.known_done_requires?.[kind];
+  return canWriteQualified(needed) && (!performer || !needed?.length ||
+    Boolean(performer.qualifications?.some(code => needed.includes(code))));
 }
 function sameVisitActual(visit, values) {
   const held = visitActualValues(visit || {});
@@ -402,6 +509,14 @@ function staffLoginIssue(value) {
   const login = value.trim(), length = [...login].length;
   return value && (length < 3 || length > 254 || login.includes(" ")) ?
     "Tailscale のログイン名は空白を入れずに3〜254文字で入力してください。" : "";
+}
+// The server names only the field. A filled-in end of a period is refused for its order, its length or the date itself;
+// ``data-limit`` is the longest period in words, where there is one.
+function periodEndIssue(input, label) {
+  const start = input.closest("form").querySelector('[name="valid_from"]')?.value;
+  if (input.value && start && input.value < start) return `${label}は、開始と同じ日か、それより後の日付を選んでください。`;
+  return input.value && input.dataset.limit ? `${label}は、開始の日を含めて${input.dataset.limit}までの日付を選んでください。` :
+    `${label}の年・月・日を確かめてください。`;
 }
 function recordIssueText(error, key, input, label) {
   if (error.code === "event_crosses_midnight") return error.message;
@@ -420,12 +535,26 @@ function recordIssueText(error, key, input, label) {
   if (key === "name" && input.id?.startsWith("hc-condition-") && registered) {
     return "同じ病名が登録済みか、既往歴にあります。既往歴の病名は「現在の病名に戻す」で戻せます。";
   }
+  if (key === "name" && input.id?.startsWith("hc-tag-") && registered) return "同じ名前のタグがすでにあります。";
   if (key === "tailscale_login") return staffLoginIssue(input.value) ||
     "Tailscale のログイン名がほかの職員に登録されていないか確認してください。";
+  // Another kind is refused while the meeting has, or may have, the items of the kind it was entered for (``data-held``).
+  if (key === "kind" && input.id?.startsWith("hc-meeting-") && input.value) {
+    return input.dataset.held && input.value !== input.dataset.held ?
+      "種類別の項目が記録されているか、項目を読み込めないため、会議の種類は変更できません。" :
+      "この種類は現在選べません。画面を更新してください。";
+  }
   if (key === "staff_id") return "担当する職員を選んでください。";
-  if (key === "facility_id" && input.id?.startsWith("hc-organization-")) return "この施設は登録済みか、参照できません。機関の一覧を読み直してください。";
+  if (key === "facility_id" && input.id?.startsWith("hc-organization-")) return "この施設は登録済みか、参照できません。機関の一覧を更新してください。";
   if (key === "staff_ids") return "出席する職員が現在も選べるか確かめてください。";
+  // A whole date is refused for its order: against the start or, without one, the first visit. A date field can also hold
+  // a year of five or six digits, which the server refuses as a date; that falls through to the wording for dates.
+  if (key === "care_ended_on" && input.type === "date" && /^\d{4}-\d\d-\d\d$/.test(input.value)) {
+    return `${label}は${input.closest("form").querySelector('[name="care_started_on"]')?.value ? "開始日" : "初回の訪問日"}以降の日付を選んでください。`;
+  }
   if (input.type === "date" && ["end_date", "ended_on"].includes(key)) return `${label}は開始日以降の日付を選んでください。`;
+  if (input.type === "date" && !input.value && !input.validity?.badInput) return `${label}を入力してください。`;
+  if (key === "valid_until") return periodEndIssue(input, label);
   if (input.type === "date") return `${label}の年・月・日を確かめてください。`;
   if (input.type === "time") return `${label}の時刻と、開始・終了の順を確かめてください。`;
   if (input.tagName.toLowerCase() === "select") return `${label}を選んでください。`;
@@ -476,17 +605,35 @@ function formProblems(form, jump = null) {
         if (actual && (!group || (actual === group && !invalid.includes(input.name)))) unmark(input);
       }
     }
+    // A corrected start date can resolve an order error shown on the paired end date.
+    if (name === "starts_on" && !event.target.validity?.badInput) {
+      const end = (event.target.closest?.("fieldset") || form).querySelector('[name="ends_on"]');
+      if (end && !end.validity?.badInput && (!event.target.value || !end.value || !(end.value < event.target.value))) {
+        unmark(end);
+      }
+    }
     // Changing the preferred contact or choosing an all-day event can remove other requirements.
     if (event.target.name === "preferred_contact" || event.target.name === "all_day") {
       for (const input of marked.keys()) {
         if (["phone", "contact_phone", "kp-phone", "start_time", "end_time"].includes(input.name) && !input.value) unmark(input);
       }
     }
+    // Which of these an order needs, and how long its period may be, follow the kind (received_documents.js). A date
+    // typed halfway and an end before its start are wrong for every kind.
+    if (event.target.name === "kind") {
+      const start = form.querySelector('[name="valid_from"]')?.value;
+      for (const input of marked.keys()) {
+        const {name: field, value, validity} = input;
+        if (field === "physician_name" || ["issued_on", "valid_from", "valid_until"].includes(field) && !value && !validity?.badInput ||
+            field === "valid_until" && value && !(value < start)) unmark(input);
+      }
+    }
   });
-  function show(problems) {
+  function show(problems, {focus = true, jump: open} = {}) {
     clear();
     if (!problems.length) return false;
-    for (const {input, text, prefix = "", focusWhenDisabled} of problems) {
+    for (const problem of problems) {
+      const {input, text, prefix = "", focusWhenDisabled} = problem;
       // One field can fail more than one rule. Keep every explanation under
       // one target so fixing it leaves neither a stale link nor an orphaned hint.
       const existing = marked.get(input);
@@ -507,6 +654,7 @@ function formProblems(form, jump = null) {
       const section = tab && document.getElementById(tab)?.textContent;
       const link = el("button", (section ? `${section}　` : "") + prefix + text, "text-button", {type: "button"});
       link.onclick = () => {
+        if (open) return open(problem, link);
         const target = input.disabled && focusWhenDisabled ? focusWhenDisabled : input;
         revealEditorField(target);
         target.focus({preventScroll: true});
@@ -516,7 +664,7 @@ function formProblems(form, jump = null) {
       list.append(item); marked.set(input, {box, item, message, original, link});
     }
     count();
-    summary.focus({preventScroll: true}); summary.scrollIntoView({block: "start"});
+    if (focus) {summary.focus({preventScroll: true}); summary.scrollIntoView({block: "start"});}
     return true;
   }
   return {summary, clear, unmark, show};
@@ -626,7 +774,8 @@ function formValues(form, spec, prefix = "") {
 // Only a matching, versioned record can become the basis of the next edit. The series
 // creation response instead describes the generated batch; it is never an editable version.
 function saveRecord(op, body, key, current, patientId = null, matchesReview = null) {
-  return hcPost(op, body, {verify: ({record, warnings}) => {
+  return hcPost(op, body, {verify: response => {
+    const {record, warnings} = response;
     if (warnings != null && (!Array.isArray(warnings) || warnings.some(item => !item || typeof item !== "object"))) return false;
     const id = record?.[key];
     if (!Number.isSafeInteger(id) || id < 1 || (current && current[key] !== id)) return false;
@@ -645,7 +794,7 @@ function saveRecord(op, body, key, current, patientId = null, matchesReview = nu
       record.lines.length !== body.values.lines.length ||
       record.lines.some((line, index) => line?.drug_name !== body.values.lines[index].drug_name))) return false;
     if (!Number.isSafeInteger(record.version) || record.version <= (current?.version ?? 0)) return false;
-    if (matchesReview && !matchesReview(record)) return false;
+    if (matchesReview && !matchesReview(record, response)) return false;
     return patientId == null || record.patient_id === patientId;
   }});
 }
@@ -686,6 +835,16 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
   let current = record ? {...record} : record;
   const syncRequirements = setFormRequirements(form, kind, keypersons, () => current);
   resetDraft();
+  const targets = data => Object.entries(data || {}).filter(([key]) => key.endsWith("_id") || key === "version");
+  function bindCurrentDraft() {
+    if (kind === "communication-confirmation" || kind === "series") return;
+    const source = current;
+    const allowed = () => kind !== "visit" ||
+      ((source?.status !== "done" || canChangeDoneVisit(source.kind)) &&
+        (form.querySelector('[name="status"]').value !== "done" || canChangeDoneVisit(form.querySelector('[name="kind"]').value)));
+    bindEditorDraft(form, ["record", kind, source ? "edit" : "new", targets(source), targets(fixed), targets(defaults)], allowed);
+  }
+  bindCurrentDraft();
   const save = el("button", record ? "保存" : createLabel, "button button-primary", {type: "submit"});
   const actions = arrange ? el("div", null, "patient-create-actions", save, jump, message) : null;
   if (actions) form.append(actions);
@@ -711,7 +870,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     // The server keeps a create's answer for a day. Past that a resend would be a new create, so stop well before.
     if (resend && Date.now() - resend.since > RESEND_WINDOW_MS) {
       message.dataset.tone = "warn";
-      message.textContent = "最初の送信から時間がたったため、送り直していません。二重に登録しないよう、画面を読み直して記録を確かめてください。";
+      message.textContent = "最初の送信から時間がたったため、送り直していません。二重に登録しないよう、画面を更新して記録を確かめてください。";
       save.disabled = true;
       return;
     }
@@ -755,6 +914,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
       data = await saveRecord(write.op, write.body, idField || `${kind}_id`, current, owner);
     } catch (failure) {
       // An access-log refusal of the first create is treated like a lost answer: resending the same key is safe either way.
+      let way = null;
       const error = creating && failure.code === "access_log_unavailable" ?
         Object.assign(new Error(failure.message), {code: "outcome_unknown", fields: []}) : failure;
       // A lost answer may have stored the create. Once a key may be stored, only the server's word that the create
@@ -769,19 +929,34 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
           uncertain: error.code === "outcome_unknown", apply: saved => {current = saved; syncRequirements?.();}});
       } else if (onConflict && error.code === "version_conflict") {
         save.disabled = true;
-        try {await onConflict();} finally {save.disabled = false;}
+        try {way = await onConflict();} finally {save.disabled = false;}
       }
       const issues = editors.flatMap(editor => editor.problems?.(error) || []);
       if (problems.show(issues.length ? issues : recordProblems(form, spec, error, keypersons))) message.textContent = "";
-      else message.focus();
+      else if (way?.matches?.(".draft-refresh")) {
+        // Only reading again helps: the focus goes to that button, unless the reader has moved on.
+        if (document.activeElement === document.body || form.contains(document.activeElement)) {
+          way.querySelector("button").focus({preventScroll: true});
+          way.scrollIntoView({block: "nearest"});
+        }
+      } else message.focus();
       return;
     }
     pendingCreate = null;
     current = data.record;
-    if (kind === "patient") syncRequirements?.();
+    if (kind === "patient") {
+      // The retained form must match the next read, including text normalized by the server.
+      const saved = patientFields(current);
+      for (const [key] of spec) {
+        const field = form.querySelector(`[name="${key}"]`);
+        if (saved && field && Object.hasOwn(saved, key)) field.value = saved[key];
+      }
+      syncRequirements?.();
+    }
     // A successful status change clears the stored times. A failed refresh can
     // leave this editor mounted: never bring those old times back on the next edit.
     if (kind === "visit") {
+      syncRequirements?.();
       for (const key of ["request_on", "request_note", "outcome"]) {
         const input = form.querySelector(`[name="${key}"]`);
         if (input && Object.hasOwn(current, key)) input.value = current[key] ?? "";
@@ -796,6 +971,8 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     }
     if (creating && !arrange) for (const editor of editors) editor.node.remove();
     resetDraft();
+    // Clear the previous revision before binding edits to the saved one.
+    bindCurrentDraft();
     const close = form.closest?.(".hc-adder")?.querySelector(":scope > .text-button");
     if (close) close.textContent = "閉じる";
     if (!data.warnings?.length && form.isConnected) showNotice(creating ? "登録しました。" : "保存しました。", "done");
@@ -875,7 +1052,7 @@ function saveFailed(error, save, message, creating, resendable = false) {
   message.textContent = !unsure ? error.message + (resendable ?
     "前に送った登録はまだ確かめられていません。入力はそのまま残しています。「もう一度送信」で同じ内容を送り直せます。" : "") : resendable ?
     "登録できたか確認できませんでした。入力は残しています。通信が戻ったら「もう一度送信」を押してください。同じ内容を二重に登録することはありません。" :
-    "登録できたか確認できませんでした。二重に登録しないよう、画面を読み直して記録を確かめてください。";
+    "登録できたか確認できませんでした。二重に登録しないよう、画面を更新して記録を確かめてください。";
   save.disabled = unsure && !resendable;
 }
 // Well inside the day the server keeps a create's answer (homecare_write_requests).
@@ -884,13 +1061,53 @@ const RESEND_WINDOW_MS = 20 * 60 * 60 * 1000;
 function newRequestKey() {
   return globalThis.crypto?.randomUUID?.() || null;
 }
-async function afterSave(save, message, refresh) {
+async function afterSave(save, message, refresh, editLabel = "保存") {
   // From here the form edits the stored record, so a retry after a failed refresh never creates it twice.
-  save.textContent = "保存";
+  save.textContent = editLabel;
   try {
     await refresh();
     message.dataset.tone = "done"; message.textContent = "保存しました。";
   } catch {
-    message.dataset.tone = "warn"; message.textContent = "保存しました。画面を読み直せませんでした。更新して記録を確かめてください。";
+    message.dataset.tone = "warn"; message.textContent = "保存しました。画面を更新できませんでした。もう一度更新して記録を確かめてください。";
   } finally {save.disabled = false;}
+}
+
+// A "＋ …" button and its new-record form. The form is built on first open; collapsing only hides it, so a draft
+// survives; a successful save (close) or 「取り消す」 discards it.
+function adder(label, makeForm, open = false, closeLabel = "取り消す") {
+  const area = el("div", null, "hc-adder"), button = el("button", label, "button"); button.type = "button";
+  const show = visible => {
+    if (visible && !area.firstChild) {
+      const discard = el("button", closeLabel, "text-button", {type: "button"});
+      discard.onclick = () => leaveEditors(area, () => {close(); button.focus();}, {closing: true});
+      area.append(makeForm(), discard);
+    }
+    area.hidden = !visible; button.setAttribute("aria-expanded", String(visible));
+  };
+  const close = () => {area.replaceChildren(); show(false);};
+  area.reveal = () => show(true);
+  area.close = close;
+  button.onclick = () => {
+    show(area.hidden);
+    // Only a deliberate open moves focus. Mounting a saved draft must not interrupt typing elsewhere.
+    if (!area.hidden) area.firstChild?.focusEntry?.();
+  };
+  show(open);
+  return {button, area, close};
+}
+// A person can discard a pending form and start another during either the write or the read-back.
+function sectionAdder(label, makeForm, reload) {
+  let generation = 0;
+  const add = adder(label, () => {
+    const opened = ++generation;
+    return makeForm(async record => {
+      const refreshed = await reload(record);
+      if (opened !== generation || refreshed === false) return;
+      // Saving took the focus off the form that goes now. A reader who has moved on is left alone.
+      const held = document.activeElement === document.body || add.area.contains(document.activeElement);
+      add.close();
+      if (held) add.button.focus({preventScroll: true});
+    });
+  });
+  return add;
 }

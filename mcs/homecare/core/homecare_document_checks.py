@@ -11,8 +11,9 @@ from decimal import Decimal
 import clinical_scope
 from mcs_util import fold_map
 
-# 1項目の原文の合計の上限（文字）。超えたら照合せず保留にする。
-MAX_SOURCE_CHARS = 200_000
+# 1項目の原文の合計の上限（文字）。値の合計にも同じ上限を当てる。超えたら照合せず保留にする。
+# 主体と時期の読みは、文の数と、区切りの無い行の長さの両方で遅くなる。推論の用途が渡せる材料の上限に合わせた。
+MAX_SOURCE_CHARS = 4_000
 # 値の文の数と、原文と値の文字数の和との積の上限。照合の手間はこの積に比例するので、超えたら照合せず保留にする。
 MAX_COMPARISONS = 2_000_000
 # clinical_scope.source_axes に渡す規則の版。
@@ -254,6 +255,8 @@ def excerpt(value, texts):
     bodies = [_canonical(text) for text in dict.fromkeys(texts) if text.strip()]
     if not bodies:
         return Finding("no_source")
+    if sum(map(len, parts)) > MAX_SOURCE_CHARS:
+        return Finding("source_too_large", held=True)
     parts = [_canonical(part) for part in parts]
     quoted = [(part, outline, _open_at(outline), found)
               for part, outline in zip(parts, map(_outline, parts)) for found in _SENTENCE.finditer(outline)]
@@ -326,9 +329,13 @@ def screen(checks, names, value, texts):
     if not names:
         return None
     try:
-        # 長さは正規表現を呼ぶ前に見る。
-        if sum(map(len, texts)) > MAX_SOURCE_CHARS:
+        # 未登録は保留にせず拒否する。長さは職種の検査や正規表現を呼ぶ前に見る。
+        selected = [checks[name] for name in names]
+        if not all(callable(check) for check in selected):
+            return Finding("check_error")
+        parts = _strings(value)
+        if sum(map(len, texts)) > MAX_SOURCE_CHARS or (parts and sum(map(len, parts)) > MAX_SOURCE_CHARS):
             return Finding("source_too_large", held=True)
-        return _worst([_run(checks[name], value, texts) for name in names])
+        return _worst([_run(check, value, texts) for check in selected])
     except Exception:
         return Finding("check_error")

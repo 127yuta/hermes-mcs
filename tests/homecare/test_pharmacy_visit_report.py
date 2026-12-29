@@ -23,7 +23,9 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as records_reports
 import pharmacy_visit_report as visit_report
 from homecare_document_context import ContextError, ContextRequest, Recipient
+from homecare_document_contract import ContractError
 from homecare_store import Conflict
+from rx_separate_testkit import create_separate
 from rx_testkit import line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -98,17 +100,22 @@ class World:
                                         expected_digest=document["digest"], actor=actor or self.pharmacist,
                                         today=TODAY)
 
-    def rx(self, day, *lines, institution="合成 医院", kind="regular", note=""):
-        return prescriptions.create(self.db, {"patient_id": self.pid, "issued_on": day, "institution": institution,
-                                              "prescription_kind": kind, "note": note,
-                                              "lines": list(lines) or [line("合成薬A錠5mg", days=14)],
-                                              "prep_groups": [], "mixes": []}, actor=self.clerk)
+    def rx(self, day, *lines, institution="合成 医院", kind="regular", note="", create=prescriptions.create):
+        return create(self.db, {"patient_id": self.pid, "issued_on": day, "institution": institution,
+                                "prescription_kind": kind, "note": note,
+                                "lines": list(lines) or [line("合成薬A錠5mg", days=14)],
+                                "prep_groups": [], "mixes": []}, actor=self.clerk)
 
     def save(self, document, values, actor=None):
         with homecare_store.transaction(self.db):
             return documents.save_draft_tx(self.db, REGISTRY, document["document_id"], values,
                                            actor=actor or self.pharmacist,
                                            expected_version=documents.row(self.db, document["document_id"])["version"])
+
+    def save_event(self):
+        """最後の保存の監査。"""
+        return json.loads(self.db.execute("SELECT after_json FROM audit_events WHERE kind='document.save' "
+                                          "ORDER BY event_id DESC").fetchone()[0])
 
     def setting(self, key, value):
         self.db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_at,created_at) "
@@ -203,7 +210,7 @@ def test_the_title_and_insurance_follow_the_coverage_on_the_visit_day(world, kin
     world.coverage("medical" if kind == "care" else "care", "" if kind == "care" else "要介護1",
                    started_on="2026-01-01")
     db = world.db
-    db.execute("UPDATE pharmacy_patient_coverages SET ended_on='2026-12-09'")
+    db.execute("UPDATE patient_coverages SET ended_on='2026-12-09'")
     covering = world.coverage(kind, level, started_on="2026-12-10")
     visit, _record, document = drafted(world)
     assert (document["values"]["title"], document["values"]["insurance"]) == (title, insurance)
@@ -399,7 +406,7 @@ def test_no_regular_prescription_says_what_was_looked_for(world, temporary_only)
 
 def test_two_regular_prescriptions_of_one_source_on_one_day_are_listed_but_not_compared(world):
     world.rx("2026-11-01")
-    world.rx("2026-11-01", line("合成薬B錠10mg", days=14, drug_code="690000002"))
+    world.rx("2026-11-01", line("合成薬B錠10mg", days=14, drug_code="690000002"), create=create_separate)
     values = reported(world)[1]["values"]  # 前の訪問が無いので、同じ日の2件のうち1件だけが選ばれる
     assert "同じ処方元・同じ処方日の定期の処方が2件あるため、前回との違いは載せていません。" in values["prescription_changes"]
     assert not any(text.startswith("追加") for text in values["prescription_changes"])
@@ -409,7 +416,7 @@ def test_two_regular_prescriptions_of_one_source_on_one_day_are_listed_but_not_c
 def test_a_same_day_prescription_without_a_kind_does_not_count_as_a_second_regular(world):
     world.rx("2026-10-01")
     world.rx("2026-11-01", line("合成薬A錠5mg", days=14), line("合成薬B錠10mg", days=14, drug_code="690000002"))
-    world.rx("2026-11-01", line("合成薬C錠1mg", days=7, drug_code="690000003"), kind="")
+    world.rx("2026-11-01", line("合成薬C錠1mg", days=7, drug_code="690000003"), kind="", create=create_separate)
     changes = reported(world)[1]["values"]["prescription_changes"]
     assert not any("同じ処方元・同じ処方日" in text for text in changes)
     assert any(text.startswith("追加") and "合成薬B錠10mg" in text for text in changes)
@@ -503,7 +510,7 @@ def reviewed(world, document, **kwargs):
     return review.read(world.db, REGISTRY, document["document_id"], **kwargs)
 
 
-def test_precheck_compares_only_the_record_text_with_the_selected_prescription(world):
+def test_precheck_compares_only_the_record_text_with_the_selected_prescription(world, monkeypatch):
     world.rx("2026-11-20", line("合成薬A錠2mg", days=7))
     visited_before(world)
     world.rx("2026-12-01")
@@ -516,6 +523,9 @@ def test_precheck_compares_only_the_record_text_with_the_selected_prescription(w
         ("guidance", "amount", "7日分"), ("guidance", "date", "12月10日（金）")]
     assert "5mg" in result["issues"][0]["against"] and "木" in result["issues"][-1]["against"]
     assert any("医薬品マスター" in n for n in result["notices"])
+    check = review.precheck
+    monkeypatch.setitem(check.OUTPUT_DECLARATIONS, "document", replace(check.declaration("document"), kinds=("date",)))
+    assert [i["kind"] for i in reviewed(world, document)["issues"]] == ["date"]
 
 
 def test_precheck_keeps_other_courses_out_and_only_checks_names_in_scope(world):
@@ -567,10 +577,20 @@ def test_precheck_counts_only_confirmed_recipients_for_an_approved_row(world, mo
                      actor=world.pharmacist, staff_id=world.pharmacist, registry=REGISTRY)
     manager = world.generate(world.open(visit, "caremanager"))
     assert not reviewed(world, manager)["issues"]
-    issue, = reviewed(world, document)["issues"]
+    first = reviewed(world, document)
+    issue, = first["issues"]
     assert issue["row"] == "K2" and "ケアマネジャー" in issue["found"]
+    answer = {"rows": {"K2": "meeting"}}
+    assert review.receipt(first, first["digest"], answer)["checklist_rows"] == (("K2", row.edition),)
     world.confirm(manager)
-    assert not reviewed(world, document)["issues"]
+    both = reviewed(world, document)
+    assert not both["issues"]
+    assert review.receipt(both, both["digest"], {})["checklist_rows"] == (("K2", row.edition),)
+    monkeypatch.setattr(proposals, "ROWS", (replace(row, item="合成の改訂"),))
+    changed = reviewed(world, document)
+    assert not changed.get("checklist_rows") and changed["digest"] != both["digest"]
+    with pytest.raises(Conflict, match="version_conflict"):
+        review.receipt(changed, both["digest"], {})
 
 
 def test_correction_keeps_only_uncancelled_provisions_for_current_version(world, monkeypatch):
@@ -708,7 +728,31 @@ def test_report_search_stops_before_verifying_the_next_report_when_time_runs_out
     assert result["groups"] == [{"source": "reports", "count": 1, "more": False, "problem": "interrupted"}]
 
 
-def test_report_search_keeps_the_old_form_without_document_tables(world):
+def test_report_search_keeps_the_old_form_without_document_tables(tmp_path):
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    import homecare_testkit as kit
+
+    with closing(homecare_store.connect(tmp_path / "old.db", kit.before_documents(tmp_path))) as db:
+        actor = kit.first_staff(db)["staff_id"]
+        patient = kit.old_row(db, "patients", name="合成患者")
+        visit = kit.old_row(db, "visits", staff_id=actor, patient_id=patient, visit_date=VISIT_DAY,
+                            kind="pharmacy.home_visit", status="done")
+        record = kit.old_row(db, "pharmacy_visit_records", patient_id=patient, visit_id=visit, status="confirmed",
+                             confirmed_by=actor, confirmed_at=1)
+        report = kit.old_row(db, "pharmacy_reports", record_id=record, patient_id=patient, recipient_kind="physician",
+                             recipient="合成 旧様式", status="confirmed", snapshot_json=json.dumps(RECORD), created_by=actor)
+        hits = report_search(SimpleNamespace(db=db, clerk=actor))
+        hits.problem.assert_not_called()
+        hits.add.assert_called_once()
+        assert hits.add.call_args.kwargs["report_id"] == report
+        assert RECORD["guidance"] in hits.add.call_args.kwargs["text"]
+
+
+def test_report_search_rejects_missing_tables_after_document_migrations(world):
+    import sqlite3
+
     record = world.record(world.visit())
     with homecare_store.transaction(world.db):
         old = records_reports.draft_report_tx(world.db, REGISTRY, record["record_id"], "physician",
@@ -717,10 +761,8 @@ def test_report_search_keeps_the_old_form_without_document_tables(world):
                                           expected_version=old["version"], actor=world.pharmacist)
     world.db.execute("DROP TABLE documents")
     world.db.execute("DROP TABLE document_versions")
-    hits = report_search(world)
-    hits.problem.assert_not_called()
-    hits.add.assert_called_once()
-    assert hits.add.call_args.kwargs["report_id"] == old["report_id"]
+    with pytest.raises(sqlite3.OperationalError, match="no such table"):
+        report_search(world)
 
 
 # ---- 訪問の目的と依頼 ----
@@ -776,7 +818,7 @@ def test_a_previous_prescription_without_its_kind_is_not_compared(world):
 
 def test_two_previous_prescriptions_on_one_day_are_not_picked_between(world):
     world.rx("2026-11-20", line("合成薬A錠5mg", days=14))
-    world.rx("2026-11-20", line("合成薬B錠10mg", days=14, drug_code="690000002"))
+    world.rx("2026-11-20", line("合成薬B錠10mg", days=14, drug_code="690000002"), create=create_separate)
     visited_before(world)
     world.rx("2026-12-01", line("合成薬A錠5mg", days=14))
     changes = reported(world)[1]["values"]["prescription_changes"]
@@ -901,13 +943,35 @@ def test_the_key_message_opens_the_body_and_the_selection_stays_off_paper():
     assert visit_report.SCHEMA.provided_items("caremanager") == visit_report.CAREMANAGER_ITEMS
 
 
+@pytest.mark.parametrize("omitted", [
+    "合成薬A錠。", "テストミンを中止。", "朝は０．５ｍｇに変更。", "5ミリグラムを継続。", "朝に2吸入。", "一回２Ｔ。",
+    "湿布を貼付。", "血圧の薬が増量。", "夕方から減量。", "本日より中止。",
+])
+def test_report_holds_omitted_medication_with_the_pinned_original(world, omitted):
+    kept = "用紙を整理。"
+    original = omitted + kept
+    _, _, document = drafted(world, "caremanager", guidance=original)
+    answer = visit_report.shorten.accept(dict(guidance=original, consultation="", points=""),
+                                         dict(guidance=[2], consultation=[], points=[]))
+    job = pipeline.begin(world.db, REGISTRY, document["document_id"], actor=world.pharmacist, today=TODAY)
+    assert job.texts["guidance_excerpt"] == (original,)
+    result = pipeline.complete(world.db, REGISTRY, job, actor=world.pharmacist, allowed=None, suggest=True,
+                               ask=lambda data: {"candidates": {"guidance": kept}, "held": {}}, today=TODAY)
+    expected = {"value": kept, "reason": "medication_omitted"}
+    assert result["held"] == {"guidance_excerpt": expected}
+    assert answer["held"] == {"guidance": expected}
+    assert result["held_sources"] == {"guidance_excerpt": original}
+    assert result["document"]["values"]["guidance"] == original
+
+
 def test_report_excerpts_are_choices_from_the_current_record(world):
     original = "合成の説明。用紙を整理。"
     _, record, document = drafted(world, "caremanager", guidance=original)
     job = pipeline.begin(world.db, REGISTRY, document["document_id"], actor=world.pharmacist, today=TODAY)
     result = pipeline.complete(world.db, REGISTRY, job, actor=world.pharmacist, allowed=None, suggest=True,
-                               ask=lambda data: {"candidates": {"guidance": "合成の説明。"}}, today=TODAY)
+                               ask=lambda data: {"candidates": {"guidance": "合成の説明。"}, "held": {}}, today=TODAY)
     assert result["candidates"] == {"guidance_excerpt": "合成の説明。"}
+    assert "held_sources" not in result
     assert result["document"]["values"]["guidance"] == original
     for selection, expected in (("合成の説明。", "合成の説明。"), ("", original), ("言い換え。", original),
                                 ("合成の説明。", "合成の説明。")):
@@ -917,6 +981,206 @@ def test_report_excerpts_are_choices_from_the_current_record(world):
         records_reports.correct_tx(world.db, record["record_id"], {**RECORD, "guidance": "訂正した説明。"},
                                    reason="合成の理由", expected_version=record["version"], actor=world.pharmacist)
     assert world.generate(document)["values"]["guidance"] == "訂正した説明。"
+
+
+def test_an_adopted_held_excerpt_counts_only_for_the_record_it_was_compared_with(world):
+    """見出しの下の文は保留になる。薬剤師が採ったら書面に使い、記録が訂正されたら、採り直すまで全文に戻す。"""
+    original, held = "合成の見出し\n合成の説明。用紙を整理。", "合成の説明。"
+    _, record, document = drafted(world, "caremanager", guidance=original)
+
+    def suggest():
+        job = pipeline.begin(world.db, REGISTRY, document["document_id"], actor=world.pharmacist, today=TODAY)
+        return pipeline.complete(
+            world.db, REGISTRY, job, actor=world.pharmacist, allowed=None, suggest=True, today=TODAY,
+            ask=lambda data: visit_report.shorten.accept(data, {"guidance": [2], "consultation": [], "points": []}))
+
+    result = suggest()
+    assert (result["candidates"], result["held"]) == (
+        {}, {"guidance_excerpt": {"value": held, "reason": "unmarked_line"}})
+    assert result["document"]["values"]["guidance"] == original
+    assert result["held_sources"] == {"guidance_excerpt": original}
+    world.save(document, {"guidance_excerpt": held})
+    for _ in range(2):
+        assert world.generate(document)["values"]["guidance"] == held
+    corrected = "家族の話\n合成の説明。用紙を整理。"
+    with homecare_store.transaction(world.db):
+        records_reports.correct_tx(world.db, record["record_id"], {**RECORD, "guidance": corrected},
+                                   reason="合成の理由", expected_version=record["version"], actor=world.pharmacist)
+    for _ in range(2):
+        assert world.generate(document)["values"]["guidance"] == corrected
+    world.save(document, {"consultation_excerpt": ""})
+    assert world.generate(document)["values"]["guidance"] == corrected  # ほかの欄の保存は採り直しでない
+    refreshed = suggest()
+    assert refreshed["held"] == {"guidance_excerpt": {"value": held, "reason": "unmarked_line"}}
+    assert refreshed["held_sources"] == {"guidance_excerpt": corrected}
+    readopted = world.save(document, {"guidance_excerpt": held})  # 保存済みと同じ文を採り直す
+    assert readopted["problems"] == ["selection_changed"]
+    assert world.save_event() == {"version": readopted["version"], "items": [], "resaved": ["guidance_excerpt"]}
+    for _ in range(2):
+        shown = world.generate(document)
+        assert (shown["values"]["guidance"], shown["problems"]) == (held, [])
+    assert world.save(document, {"guidance_excerpt": held})["problems"] == []  # 使っている選択の保存では求めない
+    assert "resaved" not in world.save_event()
+
+
+@pytest.mark.parametrize("seen", [True, False])
+def test_a_held_excerpt_adopted_again_while_generating_counts_only_for_the_same_record(world, seen):
+    """作成の途中の採り直しは、見比べた記録の版が作成の読んだ版と同じときだけ、次の作り直しで使う。"""
+    held, corrected = "合成の説明。", "家族の話\n合成の説明。用紙を整理。"
+    _, record, document = drafted(world, "caremanager", guidance="合成の見出し\n合成の説明。用紙を整理。")
+    world.save(document, {"guidance_excerpt": held})
+    world.generate(document)
+    for text in (corrected, corrected + "合成の追記。"):
+        with homecare_store.transaction(world.db):
+            record = records_reports.correct_tx(
+                world.db, record["record_id"], {**RECORD, "guidance": text}, reason="合成の理由",
+                expected_version=record["version"], actor=world.pharmacist)
+        if text == corrected or seen:
+            world.generate(document)
+    if not seen:  # 訂正の前の版と見比べた採り直しが、始める前から残っている
+        world.save(document, {"guidance_excerpt": held})
+    job = pipeline.begin(world.db, REGISTRY, document["document_id"], actor=world.clerk, today=TODAY)
+    world.save(document, {"guidance_excerpt": held})
+    done = pipeline.complete(world.db, REGISTRY, job, actor=world.clerk, allowed=None, suggest=False,
+                             today=TODAY)["document"]
+    assert (done["values"]["guidance"], done["problems"]) == (text, ["selection_changed"] if seen else [])
+    for _ in range(2):
+        shown = world.generate(document)
+        assert (shown["values"]["guidance"], shown["problems"]) == (held if seen else text, [])
+
+
+HELD, HELD_SOURCE = "合成の説明。", "合成の見出し\n合成の説明。用紙を整理。"
+
+
+def saved_while_generating(world, document, *selections):
+    """生成の開始と終了の間に、短縮文の選択を順に保存する。"""
+    job = pipeline.begin(world.db, REGISTRY, document["document_id"], actor=world.clerk, today=TODAY)
+    for selection in selections:
+        world.save(document, {"guidance_excerpt": selection})
+    return pipeline.complete(world.db, REGISTRY, job, actor=world.clerk, allowed=None, suggest=False,
+                             today=TODAY)["document"]
+
+
+def corrected_guidance(world, record, text):
+    with homecare_store.transaction(world.db):
+        records_reports.correct_tx(world.db, record["record_id"], {**RECORD, "guidance": text}, reason="合成の理由",
+                                   expected_version=record["version"], actor=world.pharmacist)
+
+
+@pytest.mark.parametrize("before,during", [("", [HELD]), ("用紙を整理。", [HELD]), ("", ["用紙を整理。", HELD])])
+@pytest.mark.parametrize("corrected", [True, False])
+def test_a_held_excerpt_first_adopted_while_generating_counts_only_for_the_same_record(world, before, during, corrected):
+    """訂正の前の記録と見比べた文を、訂正の後の版を読む作成の途中で保存しても、書面に使わない。"""
+    _, record, document = drafted(world, "caremanager", guidance=HELD_SOURCE)
+    world.save(document, {"guidance_excerpt": before})
+    world.generate(document)
+    text = HELD_SOURCE
+    if corrected:
+        text = "家族の話\n合成の説明。用紙を整理。"
+        corrected_guidance(world, record, text)
+    assert saved_while_generating(world, document, *during)["problems"] == ["selection_changed"]
+    for _ in range(2):
+        shown = world.generate(document)
+        assert (shown["values"]["guidance"], shown["problems"]) == (text if corrected else HELD, [])
+    world.save(document, {"guidance_excerpt": HELD})  # 今の版と見比べて採り直す
+    assert world.generate(document)["values"]["guidance"] == HELD
+
+
+def test_a_held_excerpt_adopted_again_during_the_next_generation_is_used(world):
+    """見比べた版を示せなかった採用も、作成の後の版と見比べて採り直せば、それが次の作成の途中でも使う。"""
+    _, record, document = drafted(world, "caremanager", guidance=HELD_SOURCE)
+    corrected_guidance(world, record, "家族の話\n合成の説明。用紙を整理。")
+    saved_while_generating(world, document, HELD)
+    assert saved_while_generating(world, document, HELD)["problems"] == ["selection_changed"]
+    assert world.generate(document)["values"]["guidance"] == HELD
+
+
+def test_a_held_excerpt_adopted_during_the_first_generation_was_compared_with_nothing(world):
+    visit = world.visit()
+    world.record(visit, guidance=HELD_SOURCE)
+    document = world.open(visit, "caremanager")
+    saved_while_generating(world, document, HELD)
+    assert world.generate(document)["values"]["guidance"] == HELD_SOURCE
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_saving_the_same_held_excerpt_right_after_the_generation_is_audited_and_used(world, first):
+    """見比べた版を示せなかった採用を、作り直さずに同じ文で保存し直したら、監査に残し、次の作成で使う。"""
+    if first:
+        visit = world.visit()
+        world.record(visit, guidance=HELD_SOURCE)
+        document = world.open(visit, "caremanager")
+    else:
+        _, record, document = drafted(world, "caremanager", guidance=HELD_SOURCE)
+        corrected_guidance(world, record, "家族の話\n合成の説明。用紙を整理。")
+    saved_while_generating(world, document, HELD)
+    saved = world.save(document, {"guidance_excerpt": HELD})
+    assert saved["problems"] == ["selection_changed"]
+    assert world.save_event() == {"version": saved["version"], "items": [], "resaved": ["guidance_excerpt"]}
+    shown = world.generate(document)
+    assert (shown["values"]["guidance"], shown["problems"]) == (HELD, [])
+
+
+def test_a_choice_without_a_source_row_is_never_marked_as_uncompared(world):
+    """載せない処方の選択は見比べる行を持たない。作成の途中で変えても、同じ値の保存を採り直しと扱わない。"""
+    dropped = world.rx("2026-12-01")
+    _, _, document = drafted(world, "caremanager", guidance=HELD_SOURCE)
+    chosen = {"prescription_excluded": [str(dropped["prescription_id"])]}
+    job = pipeline.begin(world.db, REGISTRY, document["document_id"], actor=world.clerk, today=TODAY)
+    world.save(document, chosen)
+    done = pipeline.complete(world.db, REGISTRY, job, actor=world.clerk, allowed=None, suggest=False,
+                             today=TODAY)["document"]
+    assert done["problems"] == ["selection_changed"]
+    assert "uncompared" not in json.loads(documents.row(world.db, document["document_id"])["binding_json"])
+    assert world.save(document, chosen)["problems"] == ["selection_changed"]
+    assert "resaved" not in world.save_event()
+
+
+def test_a_passing_excerpt_changed_while_generating_expires_after_a_correction(world):
+    """照合が通る短縮文でも、訂正前の記録を見て採った文は使わない。"""
+    _, record, document = drafted(world, "caremanager", guidance="合成の説明。用紙を整理。")
+    world.save(document, {"guidance_excerpt": HELD})
+    world.generate(document)
+    corrected_guidance(world, record, "合成の説明。用紙を整理。合成の追記。")
+    assert saved_while_generating(world, document, "用紙を整理。")["problems"] == ["selection_changed"]
+    assert world.generate(document)["values"]["guidance"] == "合成の説明。用紙を整理。合成の追記。"
+    assert world.save(document, {"guidance_excerpt": HELD})["problems"] == ["selection_changed"]
+    assert world.generate(document)["values"]["guidance"] == HELD
+    world.save(document, {"guidance_excerpt": "用紙を整理。"})
+    assert "resaved" not in world.save_event()
+    assert world.generate(document)["values"]["guidance"] == "用紙を整理。"
+
+
+def test_a_passing_excerpt_is_not_carried_across_confirmation_changes(world):
+    original = "合成の説明。用紙を整理。"
+    _, record, document = drafted(world, "caremanager", guidance=original)
+    world.save(document, {"guidance_excerpt": HELD})
+    assert world.generate(document)["values"]["guidance"] == HELD
+    corrected = original + "合成の追記。"
+    corrected_guidance(world, record, corrected)
+    for _ in range(2):
+        assert world.generate(document)["values"]["guidance"] == corrected
+    world.save(document, {"guidance_excerpt": HELD})
+    assert world.save_event()["resaved"] == ["guidance_excerpt"]
+    assert world.generate(document)["values"]["guidance"] == HELD
+
+
+@pytest.mark.parametrize("original", [HELD_SOURCE, "合成の説明。用紙を整理。"])
+def test_a_held_excerpt_adopted_before_a_handover_can_be_adopted_again(world, original):
+    """担当の交代で短縮は失効し、同じ文を採り直せば、また書面に使う。"""
+    held = HELD
+    _, _, document = drafted(world, "caremanager", guidance=original)
+    world.save(document, {"guidance_excerpt": held})
+    assert world.generate(document)["values"]["guidance"] == held
+    contact = world.db.execute("SELECT contact_id FROM patient_organizations WHERE organization_id=?",
+                               (world.manager,)).fetchone()[0]
+    with homecare_store.transaction(world.db):
+        lifecycle.retarget_draft_tx(world.db, REGISTRY, document["document_id"], contact, actor=world.pharmacist,
+                                    expected_version=world.get(document)["version"], today=TODAY)
+    for _ in range(2):
+        assert world.generate(document)["values"]["guidance"] == original
+    world.save(document, {"guidance_excerpt": held})
+    assert world.generate(document)["values"]["guidance"] == held
 
 
 def test_only_a_pharmacist_can_save_or_clear_report_excerpts_in_draft_and_correction(world):
@@ -1136,3 +1400,95 @@ def test_next_visit_uses_the_earliest_pharmacist_visit(world, kind):
     _, _, document = drafted(world, guidance="次回訪問予定日は12/13。次回訪問は12/14。")
     issue, = reviewed(world, document)["issues"]
     assert issue["found"] == "12/14" and "次回訪問日 2026-12-13" in issue["against"]
+
+
+def test_preparation_and_problem_closure_do_not_adopt_references_into_the_report(world):
+    """#926/#1415: previsit guidance and the report period are deliberately different."""
+    from contextlib import contextmanager
+
+    import homecare_api
+    import homecare_suggestions
+    import pharmacy_api
+    import pharmacy_evidence
+
+    db, actor, patient = world.db, world.pharmacist, world.pid
+    links.link(db, patient, 11, actor=actor)
+    guidance = world.visit("2026-11-20")
+    world.record(guidance, guidance="合成検索結果のみ")
+    world.rx("2026-11-24")
+    world.record(world.visit(PREVIOUS_VISIT), guidance="")
+    delivery = world.visit("2026-12-03", kind="pharmacy.delivery")
+    current = world.rx("2026-12-01", line("合成薬B錠", days=7))
+    visit = world.visit()
+    draft = world.record(visit, confirm=False, guidance="合成の確認済み事項")
+
+    @contextmanager
+    def reader(projects):
+        assert projects == [11]
+        yield [{"project_id": 11, "patient_name": "合成 花子"}], lambda link, **_: {
+            "snapshot": {}, "sections": [{"key": "changes", "items": [{"quotes": ["合成参照のみ"]}]}]}
+
+    with homecare_store.transaction(db):
+        homecare_suggestions.propose_tx(db, "pharmacy.medication_mention", patient, {"text": "合成未採用候補"},
+                                        {"post_id": 17}, "synthetic-review", actor=actor)
+    brief = homecare_api.read(db, "sheet-brief", {"patient": patient, "project": 11, "compare": "guidance",
+                                                "visit": visit["visit_id"]}, registry=REGISTRY, sheet_reader=reader)
+    assert brief["mcs"]["since_visit"]["visit_id"] == guidance["visit_id"]
+    assert "合成参照のみ" in str(brief["data"])
+    latest = homecare_api.read(db, "sheet-brief", {"patient": patient, "project": 11, "compare": "visit",
+                                                 "visit": visit["visit_id"]}, registry=REGISTRY, sheet_reader=reader)
+    assert latest["mcs"]["since_visit"]["visit_id"] == delivery["visit_id"]
+    compared = pharmacy_api.read(db, "previsit-sheet", {"patient": patient}, registry=REGISTRY)
+    assert compared["sheet"]["prescription_diff"]["evidence"][0]["prescription_id"] == current["prescription_id"]
+    matches = list(pharmacy_evidence.rows(db, patient, "records", "2026-11-01", VISIT_DAY, (), detail=False))
+    assert "合成検索結果のみ" in str(matches)
+    assert "合成の確認済み事項" not in str(matches)
+
+    problem = pharmacy_api.write(db, "problem.create", {"patient_id": patient, "values": {
+        "title": "合成課題のみ", "assessment": "合成評価のみ", "precision": "unknown", "assignee": actor}},
+        actor=actor, registry=REGISTRY)["record"]
+    pharmacy_api.write(db, "problem.close", {"patient_id": patient, "id": problem["problem_id"],
+                                            "expected_version": problem["version"], "reason": "合成終了理由"},
+                       actor=actor, registry=REGISTRY)
+    assert db.execute("SELECT status FROM pharmacy_visit_records WHERE record_id=?", (draft["record_id"],)).fetchone()[0] == "draft"
+    assert not db.execute("SELECT 1 FROM documents").fetchone()
+    with homecare_store.transaction(db):
+        records_reports.confirm_tx(db, REGISTRY, draft["record_id"], expected_version=draft["version"], actor=actor)
+    document = world.generate(world.open(visit))
+    assert document["status"] == "draft"
+    assert visit_report.visit_prescriptions(db, patient, VISIT_DAY) == {
+        "state": "since_previous", "previous_visit_on": PREVIOUS_VISIT, "prescription_ids": [current["prescription_id"]],
+        "previous_done_on": "2026-12-03", "visit_on": VISIT_DAY,
+        "issued_on": {str(current["prescription_id"]): "2026-12-01"}}
+    assert "合成の確認済み事項" in str(document["values"])
+    for excluded in ("合成参照のみ", "合成未採用候補", "合成検索結果のみ", "合成課題のみ", "合成評価のみ", "合成終了理由"):
+        assert excluded not in str(document["values"])
+
+
+@pytest.mark.parametrize("has_regular", [True, False])
+def test_only_a_completed_earlier_visit_needs_a_period_check_without_a_confirmed_record(world, has_regular):
+    world.visit("2026-12-08", status="cancelled")
+    world.visit("2026-12-09", status="planned")
+    world.visit(VISIT_DAY)
+    world.rx("2026-12-01", kind="temporary")
+    if has_regular:
+        world.rx("2026-11-25")
+        chosen = world.rx("2026-11-25", create=create_separate)
+    _, draft = reported(world)
+    assert "confirmation_notice" not in draft["header"]["drafter"]
+    original = world.confirm(draft)
+    world.visit("2026-12-02", kind="pharmacy.delivery")
+    assert world.get(original)["header"] == original["header"]
+    assert "source_changed" in {i["kind"] for i in reviewed(world, original)["issues"]}
+    with homecare_store.transaction(world.db):
+        correction = lifecycle.start_correction_tx(
+            world.db, REGISTRY, original["document_id"], "合成の訂正", expected_version=original["version"],
+            actor=world.pharmacist, today=TODAY)
+    fresh = world.generate(correction)
+    notice = fresh["header"]["drafter"]["confirmation_notice"]
+    assert notice["previous_visit_on"] is None and notice["previous_done_on"] == "2026-12-02"
+    assert notice["state"] == ("latest" if has_regular else "none")
+    assert notice["prescription_ids"] == ([chosen["prescription_id"]] if has_regular else [])
+    with pytest.raises(ContractError, match="check_required"):
+        world.confirm(fresh)
+    assert documents.version(world.db, REGISTRY, original["document_id"], 1)["header"] == original["header"]

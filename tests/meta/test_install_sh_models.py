@@ -435,6 +435,72 @@ def test_model_download_resumes_from_part(tmp_path):
     assert heads and all(" -m " in c for c in heads)
 
 
+@pytest.mark.parametrize("case", ["complete", "mixed", "corrupt", "oversize", "low_space", "symlink", "hardlink"])
+def test_fixed_model_resume_checks_each_part_without_head(tmp_path, case):
+    """Use two tiny pinned shards with the same real checksum and no override."""
+    _, hermes_home, stub, env = _world(tmp_path)
+    del env["MCS_MODEL_SHA256"]
+    model = "Qwen3.5-9B-Q4_K_M.gguf"
+    content = b"stub-model-bytes\n"
+    pin = hashlib.sha256(content).hexdigest()
+    script = tmp_path / "install.sh"
+    for directory in ("mcs", "deployment"):
+        (tmp_path / directory).symlink_to(INSTALL.parent / directory, target_is_directory=True)
+    text, count = re.subn(
+        rf"MODEL_SPECS='({re.escape(model)})\|([^|]+)\|[a-f0-9]{{64}}\|[0-9]+'",
+        lambda m: "MODEL_SPECS='" + "\n".join(
+            f"{name}|{m[2]}|{pin}|{len(content)}" for name in (model, "second.gguf")) + "'",
+        INSTALL.read_text())
+    assert count == 1
+    script.write_text(text)
+    models = hermes_home / "models"
+    models.mkdir(parents=True)
+    first = models / (model + ".part")
+    first.write_bytes(content)
+    second = models / "second.gguf.part"
+    if case in ("symlink", "hardlink"):
+        target = tmp_path / "protected"
+        target.write_bytes(b"stub-model-")
+        if case == "symlink":
+            second.symlink_to(target)
+        else:
+            os.link(target, second)
+    elif case in ("mixed", "low_space"):
+        second.write_bytes(b"stub-model-")
+    else:
+        second.write_bytes({"corrupt": content[::-1], "oversize": content + b"+"}.get(case, content))
+    if case in ("complete", "corrupt"):
+        env["STUB_CURL_FAIL"] = "huggingface.co"
+    if case in ("complete", "low_space"):
+        env["STUB_DF_KB"] = str(6 * 1024 * 1024)
+    result = _run(env, hermes_home, "--no-plugin", "--no-services", "--no-recovery", script=script)
+    calls = [c for c in _calls(stub) if c.startswith("curl") and "huggingface.co" in c]
+    assert not any("-fsIL" in c for c in calls)
+    if case in ("complete", "corrupt"):
+        assert not calls
+    downloads = [c for c in calls if "-C -" in c]
+    if case == "mixed":
+        assert len(downloads) == 1 and "second.gguf.part" in downloads[0]
+    else:
+        assert not downloads
+    if case in ("complete", "mixed"):
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (models / model).read_bytes() == (models / "second.gguf").read_bytes() == content
+        assert not first.exists() and not second.exists()
+    else:
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert not (models / "second.gguf").exists()
+        assert not _bootstraps(stub, "ai.mcs.llamaserver")
+        if case == "corrupt":
+            assert "モデルの整合性が確認できません" in result.stderr and not second.exists()
+        elif case == "oversize":
+            assert "固定版の容量を超えています" in result.stderr and second.read_bytes() == content + b"+"
+        elif case == "low_space":
+            assert "必要容量" in result.stdout and first.exists() and second.read_bytes() == b"stub-model-"
+        else:
+            assert "リンクや保存先を確認" in result.stderr and target.read_bytes() == b"stub-model-"
+
+
 def test_model_download_stops_before_filling_the_volume(tmp_path):
     home, hermes_home, stub_root, env = _world(tmp_path)
     r = _run({**env, "STUB_DF_KB": "1000"}, hermes_home)

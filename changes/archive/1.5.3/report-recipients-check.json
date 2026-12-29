@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "報告書の担当交代、月ごとの宛先確認、一括印刷の対象を修正",
+  "summary": "担当者が交代したときは、引用のある下書きを前の担当者宛てのまま開いて確認できます。月の確認では、主治医宛ての報告書を提供済みでも、介護保険の訪問でケアマネジャー宛ての報告書が見つからなければ、その訪問を表示します。訂正中の文書は一括印刷の件数から外れます。",
+  "upgrade": "更新に伴う設定変更はありません。",
+  "details": [
+    "引用を外して残す文を確認し、保存してから宛先を替えます。ほかの宛先の下書きは先に作成できます。",
+    "月の確認では訪問日の保険と訪問の種類を使います。緊急の訪問などで宛先が決まらないときは、報告先の確認を案内します。出力、提供、転記の記録は宛先ごとに区別します。",
+    "印刷する文書を選んだ後に版が変わったときは、従来どおり一括印刷をすべて中止します。"
+  ],
+  "refs": ["#1416", "#1418", "mcs/homecare/pharmacy/pharmacy_visit_report_set.py", "mcs/homecare/pharmacy/pharmacy_report_status.py", "mcs/views/local_chat/pharmacy_documents.js", "mcs/views/local_chat/pharmacy_report_outputs.js", "mcs/views/local_chat/patient_documents.js"]
+}

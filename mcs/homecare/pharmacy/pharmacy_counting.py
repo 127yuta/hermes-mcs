@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import homecare_records
 import homecare_visits
+import pharmacy_visit_limits as limits
 from mcs_util import positive
 
 
@@ -47,4 +48,4 @@ def staff_week_counts(db, module_decl, week_start):
         "AND kind IN (%s) GROUP BY staff_id" % ",".join("?" * len(weekly_kinds)) if weekly_kinds else
         "SELECT staff_id, 0 AS n WHERE 0",
         (start, end, *sorted(weekly_kinds)) if weekly_kinds else ()).fetchall()
-    return {"week_start": start, "per_staff": {row["staff_id"]: row["n"] for row in rows}, "limit": 40}
+    return {"week_start": start, "per_staff": {row["staff_id"]: row["n"] for row in rows}, "limit": limits.applicable("staff", start).value}

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "内部向けの加筆を直しても報告書に必要な相談内容を残す",
+  "summary": "訪問記録で聞き取りに添えた内部向けの加筆を変更しても、報告書には元の相談内容が残ります。加筆を長くしたときに、書き足した部分だけが報告書に混ざる問題も直しました。",
+  "upgrade": "追加操作は不要です。確定済みの報告書や提供時の記録は書き換えません。",
+  "details": ["引用を外したときは、残した引用の位置と根拠を記録します。同じ文面の引用が複数ある場合は、どれを外すか選んでから保存します。", "報告書の下書きを作り直しても、宛先ごとに選んだほかの引用と職員が書き足した内容は残ります。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_hearing_spans.py", "mcs/homecare/pharmacy/pharmacy_hearing_evidence.py", "mcs/homecare/core/homecare_documents.py"]
+}

@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "別の職員が保存した訪問記録の下書きへの上書きを防止",
+  "summary": "訪問記録の保存結果が届かなかったときは、下書きの内容と版に加え、その版を保存した職員も確認します。",
+  "upgrade": "追加操作は不要です。保存済みの訪問記録と監査記録は変更しません。",
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_records_reports.py",
+    "mcs/views/local_chat/pharmacy_record_checklist.js"
+  ],
+  "details": [
+    "同じ文でも、今回の操作者が保存したと確認できなければ再送を止め、入力を残します。"
+  ]
+}

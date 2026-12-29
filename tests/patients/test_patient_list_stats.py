@@ -605,3 +605,24 @@ def test_missing_rows_are_rebuilt_latest_activity_first(tmp_path):
         assert patient_list_stats.projects_missing_current_rows(store.db, "other-settings") == [3, 1, 2]
     finally:
         store.close()
+
+
+def test_missing_rows_at_expiry_order_ties_by_id_and_undated_last(tmp_path, monkeypatch):
+    now = JST_NOON_BASE - 1
+    monkeypatch.setattr(patient_list_stats.time, "time", lambda: now)
+    with closing(_ledger(tmp_path)) as store, store.db as db:
+        # 1 has no post, 2 has an undated post, and 3 and 4 tie at the epoch.
+        posted = {5: 100, 4: 0, 3: 0, 2: None}
+        db.executemany("INSERT INTO messages(project_id,posted_at_ts) VALUES(?,?)", posted.items())
+        for pid in (5, 4, 3, 2, 1):
+            expiry = JST_NOON_BASE + 1 if pid == 5 else JST_NOON_BASE
+            meta = {VERSION_KEY: CURRENT_VERSION, "valid_until": expiry}
+            aid = store.artifact_add_tx("patient_rollup", "{}", project_id=pid, meta=meta)
+            patient_list_stats.write_reply_stats_tx(
+                db, pid, rollup_artifact_id=aid, cfg={},
+                counts={"message_count": int(pid in posted), "latest_at": posted.get(pid),
+                        "requests": 0, "not_found": 0, "unknown": 0})
+
+        assert patient_list_stats.projects_missing_current_rows(db, DIGEST) == []
+        now = JST_NOON_BASE
+        assert patient_list_stats.projects_missing_current_rows(db, DIGEST) == [3, 4, 1, 2]

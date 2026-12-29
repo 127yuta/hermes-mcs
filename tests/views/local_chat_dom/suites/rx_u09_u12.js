@@ -1,0 +1,643 @@
+"use strict";
+// Prescription entry U09 (#1656), U10 (#1657), U11 (#1658), U12 (#1659):
+// recovery from scan failure/interruption, review jump & status clarity, narrow-screen parity, and synthetic comparison.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const {StubEvent, document, sandbox, content, button, settle, listeners} = require("../runtime");
+const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxFillLine, rxChecked, RX_TEST_AM} = require("../rx_support");
+const {checkDisplaySources, checkDisplayCases, checkDisplayEditor} = require("../rx_display_cases");
+const {whenPharmacy, collected} = require("../registry");
+
+const fixture = require("../../../fixtures/rx_read_scan.json");
+const scanPath = "api/hc/pharmacy/prescription.scan";
+
+const sendPhoto = (panel, size = 24) => {
+  const input = panel.querySelector("input");
+  input.files = [{size}];
+  return input.onchange();
+};
+
+async function checkU09RecoveryAndProtection() {
+  const h = rxWorkspaceHarness(), navigator = sandbox.navigator;
+  const originalHidden = document.hidden;
+  const beforeVis = new Set(listeners.visibilitychange || []);
+  const fireVisibility = () => {
+    for (const fn of (listeners.visibilitychange || []).filter(f => !beforeVis.has(f))) fn({type: "visibilitychange"});
+  };
+  try {
+    const openedDrafts = [];
+    let scanReply = {ok: true, data: fixture.complete};
+    h.writes["pharmacy/prescription.scan"] = () => scanReply;
+    h.writes["pharmacy/prescription.scan-start"] = () => ({ok: true, data: {ok: true}});
+    h.writes["pharmacy/prescription.scan-discard"] = () => ({ok: true, data: {}});
+    const open = (onClose = () => {}) => h.run("openScan")(1, (area, rows, close, active) => {
+      openedDrafts.push(rows);
+      return h.run("rxReadQueue")(area, rows, close, active, 1, () => {});
+    }, () => true, onClose);
+
+    // 1. Reason-specific fallback actions for no_codes, unreadable, unsupported_version, and scan_limit.
+    const panel = open();
+    document.body.append(panel);
+    for (const [reply, expected] of [
+      [{ok: true, data: {...fixture.mixed, reason: "no_codes", detected: 0, ignored: 0, unreadable: 0}}, /コードが見つかりません/],
+      [{ok: true, data: {...fixture.mixed, reason: "unreadable"}}, /反射やぼけ/],
+      [{ok: true, data: {...fixture.mixed, reason: "unsupported_version"}}, /この版のコードには対応していません/],
+      [{ok: false, data: {error: "scan_limit"}}, /混み合って/],
+    ]) {
+      scanReply = reply;
+      await sendPhoto(panel);
+      assert.match(content(panel), expected);
+      const manual = button(panel, "手入力に切り替える");
+      assert.ok(manual && !manual.closest(".rx-scan-actions").hidden, "manual fallback is offered for " + expected);
+    }
+
+    // 2. Incomplete continuation and patient mismatch never carry unverified lines into an editor.
+    scanReply = {ok: true, data: fixture.waiting};
+    await sendPhoto(panel);
+    assert.equal(openedDrafts.length, 0);
+    scanReply = {ok: true, data: fixture.patient_mismatch};
+    await sendPhoto(panel);
+    assert.match(content(panel), /一致しません/);
+    assert.equal(openedDrafts.length, 0);
+
+    // 3. Phone interruption (document.hidden true -> false): camera stops, active patient resumes, switched patient leaves.
+    let stopped = false;
+    sandbox.navigator = {mediaDevices: {getUserMedia: async () => ({getTracks: () => [{stop() {stopped = true;}}]})}};
+    const camBtn = button(panel, "コードを撮る");
+    await camBtn.onclick();
+    document.hidden = true;
+    fireVisibility();
+    assert.ok(stopped, "camera stream stops on hidden");
+    document.hidden = false;
+    fireVisibility();
+    assert.ok(panel.isConnected, "same patient stays active after interruption");
+
+    // 4. Open draft, edit 1 of 12 drugs, survive interruption, and discard when patient changes.
+    const twelve = Array.from({length: 12}, (_, i) => rxElectronicLine("合成錠" + (i + 1), {
+      rp_no: Math.floor(i / 2) + 1, drug_code: String(690000101 + i), days: 14, selection_digest: "a".repeat(64),
+    }));
+    const largeDraft = {
+      ...fixture.complete,
+      prescription_count: 1, rp_count: 6, line_count: 12,
+      drafts: [{
+        read_id: "read-u09-12", source_kind: "rx", source_ref: "ref-u09-12", patient: "match",
+        source_version: "11", date_basis: "issued", rp_count: 6, line_count: 12, checks: [], dispensed_on: null,
+        record: {
+          issued_on: "2026-12-20", institution: "合成U09医院", department: "内科", prescriber: "",
+          prescription_kind: "", lines: twelve,
+          product_units: Object.fromEntries(twelve.map((_, i) => [String(i + 1), "錠"])),
+          direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM},
+        },
+      }],
+    };
+    scanReply = {ok: true, data: largeDraft};
+    await sendPhoto(panel);
+    await button(panel, "処方入力へ").onclick();
+    await settle();
+    const form = panel.querySelector(".rx-workspace");
+    assert.ok(form, "workspace opened from scan");
+    const row3 = form.grid.rows()[2];
+    h.type(form, "2", row3.inputs.amount);
+    row3.inputs.amount.focus();
+    row3.inputs.amount.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+    document.hidden = true;
+    fireVisibility();
+    document.hidden = false;
+    fireVisibility();
+    assert.equal(row3.inputs.amount.value, "2", "unsaved edit survives interruption");
+    assert.ok(document.activeElement === row3.inputs.amount, "focus returns to edited field");
+
+    // Switching patient while hidden invalidates the scan on return.
+    h.model.patient = 2;
+    document.hidden = false;
+    fireVisibility();
+    assert.ok(!panel.isConnected, "panel closes on patient switch");
+    assert.equal(h.created().length, 0);
+
+    h.model.patient = 1;
+    await checkParkedEditors(h, largeDraft, fireVisibility);
+  } finally {
+    document.hidden = originalHidden;
+    if (navigator === undefined) delete sandbox.navigator;
+    else sandbox.navigator = navigator;
+    h.restore();
+  }
+}
+
+async function checkParkedEditors(h, largeDraft, fireVisibility) {
+  // Keep the real queue mounted. Its first editor precedes the parked manual form in DOM order.
+  h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
+  const previous = rxPreviousRecord();
+  h.answers["hc/pharmacy/prescriptions"] = {items: [previous], previous: [previous], more: false};
+  const card = h.run("rxHistory")(1, () => true, () => {});
+  document.body.append(card);
+  await settle();
+  const manual = button(card, "手入力"), adder = card.querySelector(".hc-adder");
+  manual.click();
+  await settle();
+  const entry = adder.firstChild, drug = entry.grid.rows()[0].inputs;
+  h.type(entry, "2026-12-23", entry.querySelector('[name="issued_on"]'));
+  h.type(entry, "合成未保存錠", drug.drug_name);
+  h.type(entry, "1.75", drug.amount);
+  const focus = input => {
+    input.focus();
+    input.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+  };
+  focus(drug.amount);
+  const back = () => card.querySelector(".rx-parked-resume");
+  const toScan = () => card.querySelector(".rx-parked-scan-resume");
+  manual.click();
+  assert.ok(adder.hidden && manual.hidden, "collapse leaves only the parked entry button");
+  assert.equal(document.activeElement, back());
+  back().click();
+  assert.ok(!adder.hidden && !manual.hidden && document.activeElement === drug.amount);
+  const launch = () => button(card, "別の処方をQRで撮る").click();
+  drug.drug_name.dispatchEvent(new StubEvent("compositionstart", {bubbles: true}));
+  launch();
+  assert.ok(!adder.hidden && !card.querySelector(".rx-scan"));
+  drug.drug_name.dispatchEvent(new StubEvent("compositionend", {bubbles: true}));
+  launch();
+  const scan = card.querySelector(".rx-scan"), parked = card.querySelector(".rx-unsaved-parked");
+  assert.ok(scan && !parked.hidden && adder.hidden && manual.hidden);
+  assert.match(content(parked), /未保存の手入力（1薬）/);
+  assert.equal(back().textContent, "手入力に戻る");
+  let grant, stopped = false;
+  sandbox.navigator = {mediaDevices: {getUserMedia: () => new Promise(resolve => {grant = resolve;})}};
+  const lateCamera = button(scan, "コードを撮る").onclick();
+  back().click();
+  grant({getTracks: () => [{stop() {stopped = true;}}]});
+  await lateCamera;
+  assert.ok(stopped && scan.hidden && document.activeElement === drug.amount);
+  toScan().click();
+  sandbox.navigator = {mediaDevices: {async getUserMedia() {throw Object.assign(new Error(), {name: "NotAllowedError"});}}};
+  await button(scan, "コードを撮る").onclick();
+  assert.match(content(scan), /カメラを使えません/);
+  for (const label of ["手入力に切り替える", "前回Doに切り替える"]) {
+    const other = button(scan, label);
+    assert.ok(other.hidden || other.parentNode.hidden);
+    await other.onclick();
+    assert.ok(scan.isConnected && !scan.hidden, "an unavailable fallback cannot close the scan");
+  }
+  back().click();
+  assert.ok(scan.hidden && !adder.hidden && document.activeElement === drug.amount);
+  toScan().click();
+  h.writes["pharmacy/prescription.scan"] = () => ({ok: true, data: {...largeDraft, prescription_count: 3, rp_count: 18, line_count: 36,
+    drafts: [1, 2, 3].map(i => ({...largeDraft.drafts[0], read_id: "u09-" + i, source_ref: "ref-" + i}))}});
+  const discards = () => h.posts.filter(([path]) => path === scanPath + "-discard").length;
+  const before = discards();
+  await sendPhoto(scan);
+  let confirmStart;
+  h.writes["pharmacy/prescription.scan-start"] = () => new Promise(resolve => {confirmStart = resolve;});
+  const starting = button(scan, "処方入力へ").onclick();
+  back().click();
+  assert.ok(!scan.hidden && adder.hidden, "an in-flight start cannot open another editor");
+  confirmStart({ok: true, data: {ok: true}});
+  await starting;
+  scan.querySelector(".rx-read-select").click();
+  await settle();
+  const first = scan.querySelector(".rx-workspace"), dose = first.grid.rows()[2].inputs.amount;
+  h.type(first, "2.75", dose);
+  focus(dose);
+  manual.click();
+  assert.ok(adder.hidden && !scan.hidden, "the old toolbar action cannot bypass the active scan");
+  dose.dispatchEvent(new StubEvent("compositionstart", {bubbles: true}));
+  back().click();
+  assert.ok(adder.hidden && !scan.hidden);
+  dose.dispatchEvent(new StubEvent("compositionend", {bubbles: true}));
+  for (let round = 0; round < 2; round++) {
+    back().click();
+    assert.ok(scan.hidden && !adder.hidden && document.activeElement === drug.amount);
+    assert.equal(entry.querySelector('[name="issued_on"]').value, "2026-12-23");
+    assert.equal(drug.drug_name.value, "合成未保存錠");
+    assert.equal(drug.amount.value, "1.75");
+    fireVisibility();
+    assert.equal(document.activeElement, drug.amount, "a paused scan never takes focus on visibility change");
+    toScan().click();
+    assert.ok(adder.hidden && !scan.hidden && document.activeElement === dose);
+    assert.equal(dose.value, "2.75");
+    assert.match(content(parked), /未保存の手入力（1薬）/);
+  }
+  first.querySelector(".rx-read-switch").click();
+  assert.equal(scan.querySelectorAll(".rx-read-select").length, 3);
+  back().click();
+  toScan().click();
+  scan.querySelector(".rx-read-select").click();
+  assert.equal(scan.querySelector(".rx-workspace"), first);
+  assert.equal(dose.value, "2.75");
+  assert.equal(h.created().length + h.updated().length + h.reviews.length, 0);
+  assert.equal(discards(), before);
+  h.review(() => false);
+  await button(scan, "やめる").onclick();
+  assert.ok(!scan.hidden && adder.hidden && scan.isConnected);
+  h.review(() => true);
+  await button(scan, "やめる").onclick();
+  assert.equal(discards(), before + 1);
+  assert.ok(!scan.isConnected && !adder.hidden && adder.firstChild === entry && h.run("hasEditors")(entry));
+
+  // Only discarding the manual draft explicitly makes a new 前回Do possible.
+  launch();
+  const denied = card.querySelector(".rx-scan");
+  await button(denied, "コードを撮る").onclick();
+  back().click();
+  await adder.lastChild.onclick();
+  assert.ok(!adder.firstChild && document.activeElement === toScan());
+  toScan().click();
+  const copy = button(denied, "前回Doに切り替える");
+  assert.ok(!copy.hidden);
+  assert.doesNotMatch(content(denied), /中断した入力は残っています/);
+  await copy.onclick();
+  await settle();
+  assert.ok(!denied.isConnected && !adder.hidden && adder.firstChild !== entry);
+  assert.equal(adder.firstChild.querySelector('[name="institution"]').value, previous.institution);
+  card.remove();
+}
+
+async function checkU09RegisteredScan() {
+  for (const source of ["手入力", "訂正"]) for (const destination of ["receipt", "other", "resume"]) {
+    const h = rxWorkspaceHarness({readBasis: "rx_51"}), current = () => true;
+    let card;
+    try {
+      const previous = rxPreviousRecord();
+      h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
+      h.answers["hc/pharmacy/prescriptions"] = {items: [previous], previous: [previous], more: false};
+      const drafts = (source === "訂正" ? [1, 2] : [1]).map(i => ({
+        read_id: "read-" + i, source_kind: "rx", source_version: "11", date_basis: "issued", dispensed_on: null, checks: [],
+        record: {issued_on: "2026-12-20", institution: "合成医院" + i, department: "", prescriber: "", prescription_kind: "",
+          lines: [rxElectronicLine("合成読取薬" + i, {selection_digest: "a".repeat(64)})],
+          product_units: {"1": "錠"}, direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}},
+      }));
+      h.writes["pharmacy/prescription.scan"] = () => ({ok: true, data: {...fixture.complete, drafts,
+        prescription_count: drafts.length, rp_count: drafts.length, line_count: drafts.length}});
+      h.writes["pharmacy/prescription.scan-start"] = () => ({ok: true, data: {ok: true}});
+      h.writes["pharmacy/prescription.scan-discard"] = () => ({ok: true, data: {}});
+      let finish;
+      h.writes["pharmacy/prescription.create"] = ({values}) => new Promise(resolve => {
+        finish = () => resolve({ok: true, data: {record: {...values, prescription_id: 50 + h.created().length, version: 1,
+          rp_numbers: [1], entry_method: "read", dispensed_on: null, issued_on_basis: "rx_51",
+          read_source_kind: "rx", read_source_version: "11"}}});
+      });
+      card = h.run("rxHistory")(1, current);
+      await settle();
+      const row = card.querySelector(".rx-record"), adder = card.querySelector(".hc-adder");
+      if (source === "訂正") {
+        row.open = true;
+        row.ontoggle();
+        await button(row, "直す").onclick();
+      } else button(card, "手入力").click();
+      const form = card.querySelector(".rx-workspace"), drug = form.grid.rows()[0].inputs;
+      if (source === "手入力") h.type(form, "合成未保存錠", drug.drug_name);
+      h.type(form, "1.75", drug.amount);
+      drug.amount.focus();
+      drug.amount.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+      button(card, "別の処方をQRで撮る").click();
+      const scan = card.querySelector(".rx-scan"), elsewhere = card.querySelector(".rx-open-dispensing-sources");
+      await sendPhoto(scan);
+      await button(scan, "処方入力へ").onclick();
+      for (const [index, draft] of drafts.entries()) {
+        scan.querySelector(".rx-read-select")?.click();
+        await settle();
+        // Chrome releases focus when the registration control is disabled.
+        document.body.focus();
+        const saving = scan.querySelector(".rx-workspace").onsubmit({preventDefault() {}});
+        await settle();
+        assert.equal(h.created()[index]?.[1].read.id, draft.read_id);
+        const parked = card.querySelector(".rx-unsaved-parked");
+        const moved = {other: elsewhere, resume: parked.querySelector(".rx-parked-resume")}[destination];
+        if (moved) moved.focus();
+        // The DOM stub does not clear focus when replaceChildren detaches a focused descendant.
+        const replace = parked.replaceChildren.bind(parked);
+        parked.replaceChildren = (...nodes) => {
+          if (parked.contains(document.activeElement)) document.body.focus();
+          replace(...nodes);
+        };
+        finish();
+        await saving;
+        assert.ok(source === "訂正" ? !row.open && form.hidden : adder.hidden, "a scan receipt never reopens another prescription");
+        const next = scan.querySelector(".rx-read-select"), receipt = card.querySelector(".rx-saved-next");
+        assert.equal(Boolean(next), index + 1 < drafts.length);
+        assert.equal(current.workTarget.prescription, 51 + index);
+        assert.equal(receipt.dataset.prescription, String(current.workTarget.prescription));
+        assert.ok(document.activeElement === (moved || next || receipt.querySelector("button")));
+        if (destination === "resume") {
+          assert.ok(moved.isConnected && !moved.hidden && !parked.hidden, "a delayed save keeps the focused return action visible");
+          assert.equal(moved.textContent, source + "に戻る");
+          assert.ok(card.querySelector(".rx-open-current").hidden);
+        }
+      }
+      assert.ok(!scan.isConnected && h.run("hasEditors")(form) && !card.rxStart.idle());
+      assert.equal(h.created().length, drafts.length);
+      assert.equal(h.updated().length, 0);
+      const resume = button(card, source + "に戻る");
+      assert.ok(!resume.hidden);
+      resume.click();
+      assert.ok(document.activeElement === drug.amount && drug.amount.value === "1.75");
+    } finally {card?.querySelector(".rx-scan")?.leave(); h.restore();}
+  }
+}
+
+async function checkU10ConfirmReturnAndStates() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = [
+      rxElectronicLine("合成錠A", {rp_no: 1, drug_code: "690000201", amount: "1", days: 14}),
+      rxElectronicLine("合成錠B", {rp_no: 2, drug_code: "690000202", amount: "2", days: 14}),
+    ];
+    const form = h.run("rxForm")(1, null, async () => {
+      if (failHistory) throw new Error("history refresh failed");
+    });
+    let failHistory = false;
+    document.body.append(form);
+    await settle();
+    assert.equal(form.dataset.rxStatus, "unsaved");
+    assert.equal(button(form, "登録前に確認").getAttribute("aria-label"), null, "visible button name 登録前に確認 is not overridden by aria-label");
+    assert.equal(button(form, "登録前に確認").title, "登録内容を確認して登録");
+
+    // Missing required fields mark invalid status without creating.
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(form.dataset.rxStatus, "invalid");
+    assert.equal(h.created().length, 0);
+
+    // Fill 2 RPs and inspect review dialog.
+    h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+    await rxFillLine(h, form, lines[0]);
+    const second = form.grid.pendingRow();
+    h.type(form, lines[1].drug_name, second.inputs.drug_name);
+    await rxFillLine(h, form, lines[1], second);
+    assert.equal(form.dataset.rxStatus, "unsaved");
+
+    // Intercept reviewAction to verify record/dispensing delta and 1-action jump back to drug 2.
+    let reviewSeen = null;
+    const origReview = sandbox.reviewAction;
+    sandbox.reviewAction = async opts => {
+      reviewSeen = opts;
+      assert.equal(form.dataset.rxStatus, "reviewing");
+      const jumps = opts.controls.find(c => c?.className?.includes("rx-review-jumps"));
+      assert.ok(jumps, "review dialog provides structured field jump controls");
+      const buttons = jumps.querySelectorAll("button");
+      assert.ok(buttons.some(b => /処方日を直す/.test(b.textContent)), "includes prescription date jump");
+      assert.ok(buttons.some(b => /開始日未入力/.test(b.textContent)), "includes missing start date jump");
+      const targetJump = buttons.find(b => /合成錠B.*直す/.test(b.textContent));
+      assert.ok(targetJump, "includes direct jump to 合成錠B");
+      targetJump.onclick();
+      return null;
+    };
+    try {
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+    } finally {sandbox.reviewAction = origReview;}
+
+    assert.ok(reviewSeen.fields.some(([k, v]) => k === "作成される記録" && /処方 \+1・調剤作業 \+1/.test(v)));
+    assert.equal(h.created().length, 0, "jumping back from review performs zero writes");
+    assert.ok(document.activeElement === form.grid.rows()[1].inputs.drug_name, "focus lands directly on chosen drug");
+    assert.equal(form.grid.rows()[0].inputs.amount.value, "1", "unchanged row keeps its value");
+
+    // Edit drug 2 amount, then test unknown outcome -> cannot open new create, only resend.
+    h.type(form, "3", form.grid.rows()[1].inputs.amount);
+    const origCrypto = sandbox.crypto;
+    sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000000010"};
+    h.writes["pharmacy/prescription.create"] = () => ({unknown: true});
+    try {
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(form.dataset.rxStatus, "unknown");
+      assert.match(content(form.querySelector(".rx-entry-state")), /登録結果が不明/);
+      assert.ok(!form.querySelector(".rx-resend").hidden);
+
+      // Resend succeeds, but history refresh fails -> saved_history_failed, no duplicate write.
+      delete h.writes["pharmacy/prescription.create"];
+      failHistory = true;
+      await form.querySelector(".rx-resend").onclick();
+      await settle();
+      assert.equal(form.dataset.rxStatus, "saved_history_failed");
+      assert.match(content(form.querySelector(".rx-entry-state")), /登録済み（履歴更新に失敗）/);
+      assert.equal(h.created().length, 2, "only the identical request_key resend is issued");
+      assert.deepEqual(h.created()[0][1], h.created()[1][1]);
+
+      // Edit saved prescription -> review shows update (+0 new reception).
+      h.type(form, "28", form.grid.rps()[0].inputs.days);
+      failHistory = false;
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.ok(h.reviews.at(-1).fields.some(([k, v]) => k === "作成される記録" && /新規受付 \+0/.test(v)));
+      assert.equal(h.updated().length, 1);
+      assert.equal(form.dataset.rxStatus, "saved");
+    } finally {
+      delete h.writes["pharmacy/prescription.create"];
+      if (origCrypto === undefined) delete sandbox.crypto;
+      else sandbox.crypto = origCrypto;
+    }
+    form.remove();
+
+    // U10 60-drug review jumps stay structured and compact (no 60-button bloat), and Q17 dispensingLink is wired.
+    const sixty = Array.from({length: 60}, (_, i) => rxElectronicLine("合成大処方" + (i + 1), {
+      rp_no: Math.floor(i / 2) + 1, drug_code: String(690000701 + i), amount: "1", days: 14,
+    }));
+    const dl = {read_source_id: 88, expected_version: 2};
+    const pairs = [{prescription_position: 1, source_position: 1},
+      ...sixty.slice(1).map((line, i) => ({prescription_position: i + 2, unmatched_reason: "missing"}))];
+    h.model.staff[0].qualifications = ["pharmacy.pharmacist"];
+    h.writes["pharmacy/prescription.preview"] = body => rxChecked(body, {
+      digest: body.dispensing_link.pairs ? "c".repeat(64) : null,
+      dispensing_link: {source: {read_source_id: 88, version: 2, state: "pending", read_source_kind: "techo",
+        dispensed_on: "2026-12-21", lines: [{position: 1, drug_name: "合成大処方1"}]},
+        proposals: body.dispensing_link.pairs ? [] : [pairs[0]], pairs: body.dispensing_link.pairs || [],
+        unmatched: pairs.slice(1), comparisons: []},
+      three_layer: {layers: {dispensed: {present: true}}},
+    });
+    h.writes["pharmacy/prescription.create"] = body => ({ok: true, data: {
+      record: {...body.values, prescription_id: 50, version: 1},
+      dispensing_source: {patient_id: 1, read_source_id: 88, version: 3, state: "linked", prescription_id: 50, prescription_version: 1},
+    }});
+    const bigForm = h.run("rxForm")(1, {
+      issued_on: "2026-12-20", institution: "合成医院", department: "", prescriber: "", prescription_kind: "regular",
+      lines: sixty, rp_numbers: sixty.map(l => l.rp_no), prep_groups: [], mixes: [],
+    }, () => {}, {dispensingLink: dl});
+    document.body.append(bigForm);
+    await settle();
+    let bigJumps = null, bigFields = null, failure = null;
+    const origReview2 = sandbox.reviewAction;
+    sandbox.reviewAction = async opts => {
+      bigJumps = opts.controls.find(c => c?.className?.includes("rx-review-jumps"));
+      bigFields = opts.fields;
+      const owner = document.createElement("div"), submit = document.createElement("button");
+      owner.append(...opts.decision.evidence, opts.decision.field, submit);
+      document.body.append(owner);
+      try {
+        opts.decision.bind(submit);
+        await settle();
+        assert.equal(submit.disabled, false, content(opts.decision.field));
+        return opts.collect();
+      } catch (error) {failure = error; throw error;} finally {owner.remove();}
+    };
+    try {
+      await bigForm.onsubmit({preventDefault() {}});
+      await settle();
+    } finally {sandbox.reviewAction = origReview2;}
+    if (failure) throw failure;
+    assert.ok(bigJumps && bigJumps.querySelectorAll("button").length <= 10, "60-drug review jumps do not bloat");
+    assert.ok(bigJumps.querySelector(".rx-review-jump-select"), "60-drug review offers compact select jump");
+    assert.ok(bigFields.some(([k, v]) => k === "調剤資料の関連付け" && /資料ID 88・第2版/.test(v)), "review shows dispensingLink summary");
+    const lastCreate = h.created().at(-1)[1];
+    assert.deepEqual(lastCreate.dispensing_link, {...dl, pairs}, "all 60 lines have a reviewed decision");
+    assert.equal(lastCreate.expected_digest, "c".repeat(64));
+    bigForm.remove();
+  } finally {h.restore();}
+}
+
+async function checkU11MobileUnifiedAndEquivalence() {
+  const h = rxWorkspaceHarness();
+  try {
+    // Gate only new entries. An editor opened before rotating a tablet stays reachable.
+    const previousCss = sandbox.CSS, previousDialog = sandbox.HTMLDialogElement;
+    try {
+      for (const [layout, dialog] of [[true, true], [false, true], [true, false], [false, false]]) {
+        sandbox.CSS = layout ? {supports: (name, value) => name === "container-type" && value === "inline-size"} : undefined;
+        sandbox.HTMLDialogElement = dialog ? class {showModal() {}} : undefined;
+        const section = h.run("rxHistory")(1, () => true, () => {});
+        document.body.append(section);
+        await settle();
+        assert.equal(section.dataset.rxMobile, layout && dialog ? "enabled" : undefined,
+          "narrow entry needs both container layout and the native confirmation dialog");
+        const manual = button(section, "手入力"), area = section.querySelector(".hc-adder");
+        assert.ok(area.matches(".rx-create-entry") && manual.matches(".rx-create-entry"));
+        if (!layout || !dialog) {
+          // The DOM fixture keeps classList and className separate.
+          for (const node of [area, manual]) node.classList.add("rx-create-entry");
+          manual.click();
+          await settle();
+          assert.ok(area.querySelector(".rx-workspace") && !area.classList.contains("rx-create-entry"));
+          assert.ok(!manual.classList.contains("rx-create-entry"));
+          assert.ok(section.querySelector(".rx-open-do").matches(".rx-create-entry"));
+        }
+        section.remove();
+      }
+    } finally {
+      if (previousCss === undefined) delete sandbox.CSS;
+      else sandbox.CSS = previousCss;
+      if (previousDialog === undefined) delete sandbox.HTMLDialogElement;
+      else sandbox.HTMLDialogElement = previousDialog;
+    }
+    const css = fs.readFileSync(path.join(path.dirname(process.argv[2]), "homecare.css"), "utf8");
+    assert.match(css, /\.rx-register\[data-rx-mobile="enabled"\] \.rx-create-entry \{ display: inline-flex; \}/);
+    assert.match(css, /\.rx-register\[data-rx-mobile="enabled"\] \.rx-mobile-note \{ display: none; \}/);
+    assert.match(css, /env\(safe-area-inset-bottom\)/);
+    assert.match(css, /@media \(max-height: 480px\) and \(max-width: 899px\)/);
+
+    // 2. Stage switching preserves unsaved inputs without reinitialization.
+    const form = h.run("rxForm")(1, null, () => {});
+    document.body.append(form);
+    await settle();
+    h.type(form, "2026-12-21", form.querySelector('[name="issued_on"]'));
+    await rxFillLine(h, form, rxElectronicLine("合成狭幅錠", {drug_code: "690000301", amount: "1.5", days: 7}));
+    for (const label of ["受付・処方元", "差分・確認", "処方内容"]) {
+      button(form, label).click();
+      await settle();
+    }
+    assert.equal(form.querySelector('[name="issued_on"]').value, "2026-12-21");
+    assert.equal(form.grid.rows()[0].inputs.drug_name.value, "合成狭幅錠");
+    assert.equal(form.grid.rows()[0].inputs.amount.value, "1.5");
+    form.remove();
+
+    // 3. Same synthetic prescription via manual vs 前回Do produces identical drug lines.
+    const targetLines = [
+      rxElectronicLine("合成一致錠1", {rp_no: 1, drug_code: "690000311", amount: "1", days: 14}),
+      rxElectronicLine("合成一致錠2", {rp_no: 2, drug_code: "690000312", amount: "2", days: 14}),
+    ];
+    const manual = h.run("rxForm")(1, null, () => {});
+    await settle();
+    h.type(manual, "2026-12-22", manual.querySelector('[name="issued_on"]'));
+    await rxFillLine(h, manual, targetLines[0]);
+    const r2 = manual.grid.pendingRow();
+    h.type(manual, targetLines[1].drug_name, r2.inputs.drug_name);
+    await rxFillLine(h, manual, targetLines[1], r2);
+    await manual.onsubmit({preventDefault() {}});
+    await settle();
+
+    const prev = rxPreviousRecord({lines: targetLines, rp_numbers: [1, 2], prep_groups: [], mixes: []});
+    const src = {patient_id: 1, prescription_id: prev.prescription_id, version: prev.version,
+      issued_on: prev.issued_on, institution: prev.institution, department: prev.department, effective_source_id: 90};
+    h.answers["hc/pharmacy/prescriptions"] = {items: [prev], previous: [src], more: false};
+    const copied = h.run("rxForm")(1, null, () => {}, {doFrom: src});
+    await settle();
+    h.type(copied, "2026-12-22", copied.querySelector('[name="issued_on"]'));
+    await copied.onsubmit({preventDefault() {}});
+    await settle();
+
+    const normalize = lines => lines.map(({rp_no, drug_name, drug_code, dosage, direction, days}) =>
+      ({rp_no, drug_name, drug_code, amount: dosage.amount, unit: dosage.unit, potency: dosage.potency,
+        code: direction.code, days}));
+    assert.deepEqual(normalize(h.created()[0][1].values.lines), normalize(h.created()[1][1].values.lines),
+      "manual and 前回Do submit identical normalized prescription lines");
+  } finally {h.restore();}
+}
+
+async function checkU12SyntheticComparisonAndA11y() {
+  const h = rxWorkspaceHarness();
+  try {
+    // 1. 3 RPs x 2 drugs (6 drugs total) entered without mouse; single normal review, zero incidents.
+    const form = h.run("rxForm")(1, null, () => {});
+    document.body.append(form);
+    await settle();
+    h.type(form, "2026-12-25", form.querySelector('[name="issued_on"]'));
+    for (let rpIdx = 0; rpIdx < 3; rpIdx++) {
+      const firstRow = rpIdx === 0 ? form.grid.rows()[0] : form.grid.pendingRow();
+      const d1 = rxElectronicLine(`合成比較薬${rpIdx * 2 + 1}`, {rp_no: rpIdx + 1, drug_code: String(690000401 + rpIdx * 2), days: 14});
+      if (rpIdx > 0) h.type(form, d1.drug_name, firstRow.inputs.drug_name);
+      await rxFillLine(h, form, d1, firstRow);
+      // Add second drug in same RP via Shift+Enter (keyboard only).
+      h.press(form, "Enter", {shiftKey: true, target: firstRow.inputs.potency});
+      const secondRow = form.grid.rowsOf(form.grid.rpOf(firstRow))[1];
+      const d2 = rxElectronicLine(`合成比較薬${rpIdx * 2 + 2}`, {rp_no: rpIdx + 1, drug_code: String(690000402 + rpIdx * 2), days: 14});
+      await rxFillLine(h, form, d2, secondRow);
+    }
+    // Submit via Ctrl+Enter (keyboard only).
+    h.press(form, "Enter", {ctrlKey: true, target: form.grid.rows()[5].inputs.potency});
+    await settle();
+    assert.equal(h.reviews.length, 1, "exactly one normal review for 3-RP 6-drug entry");
+    assert.equal(h.created().length, 1, "exactly one create request (zero duplicates)");
+    const submitted = h.created()[0][1].values;
+    assert.equal(submitted.lines.length, 6);
+    assert.equal(new Set(submitted.lines.map(l => l.rp_no)).size, 3);
+    assert.equal(form.dataset.rxStatus, "saved");
+    // Accessibility checks: live status region and non-overriding title on primary action.
+    assert.equal(form.querySelector(".state-note").getAttribute("role"), "status");
+    assert.equal(button(form, "保存前に確認").getAttribute("aria-label"), null);
+    assert.equal(button(form, "保存前に確認").title, "訂正内容を確認して保存");
+    form.remove();
+
+    // 2. 12-drug partial correction: edit 1 drug only, 0 re-entry on other 11 drugs, 1 review.
+    const twelve = Array.from({length: 12}, (_, i) => rxElectronicLine(`合成長期錠${i + 1}`, {
+      rp_no: Math.floor(i / 2) + 1, drug_code: String(690000501 + i), amount: "1", days: 28,
+    }));
+    const saved12 = rxPreviousRecord({prescription_id: 99, version: 1, lines: twelve,
+      rp_numbers: twelve.map(l => l.rp_no), prep_groups: [], mixes: []});
+    const editForm = h.run("rxForm")(1, saved12, () => {});
+    document.body.append(editForm);
+    await settle();
+    h.type(editForm, "2", editForm.grid.rows()[5].inputs.amount);
+    await editForm.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.reviews.length, 2, "one review for partial edit");
+    assert.equal(h.updated().length, 1);
+    const editedLines = h.updated()[0][1].values.lines;
+    assert.equal(editedLines[5].dosage.amount, "2");
+    for (let i = 0; i < 12; i++) {
+      if (i === 5) continue;
+      assert.equal(editedLines[i].dosage.amount, "1", `unchanged line ${i + 1} needs zero re-entry`);
+    }
+    editForm.remove();
+  } finally {h.restore();}
+}
+
+module.exports = [
+  whenPharmacy(collected("u09_recovery_and_protection", checkU09RecoveryAndProtection)),
+  whenPharmacy(collected("u09_registered_scan", checkU09RegisteredScan)),
+  whenPharmacy(collected("u10_confirm_return_and_states", checkU10ConfirmReturnAndStates)),
+  whenPharmacy(collected("u11_mobile_unified_and_equivalence", checkU11MobileUnifiedAndEquivalence)),
+  whenPharmacy(collected("u12_synthetic_comparison_and_a11y", checkU12SyntheticComparisonAndA11y)),
+  whenPharmacy(collected("rx_display_sources", checkDisplaySources)),
+  whenPharmacy(collected("rx_display_cases", checkDisplayCases)),
+  whenPharmacy(collected("rx_display_editor", checkDisplayEditor)),
+];

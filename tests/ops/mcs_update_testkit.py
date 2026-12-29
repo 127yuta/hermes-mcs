@@ -40,16 +40,49 @@ def _blob_id(content):
                         usedforsecurity=False).hexdigest()
 
 
-def _batch_response(blobs, request):
-    """Encode synthetic cat-file --batch records, including binary and duplicate blobs."""
+def _batch_response(blobs, request, option="--batch"):
+    """Encode synthetic cat-file sizes or contents, including binary and duplicate blobs."""
+    assert option in ("--batch-check", "--batch")
     assert request.endswith(b"\n")
     result = bytearray()
     for oid in request.decode("ascii").splitlines():
         blob = blobs[oid]
         result.extend(f"{oid} blob {len(blob)}\n".encode())
-        result.extend(blob)
-        result.extend(b"\n")
+        if option == "--batch":
+            result.extend(blob)
+            result.extend(b"\n")
     return bytes(result)
+
+
+class PollClock:
+    """Advance only when the polling loop sleeps. Bound stalled loops independently."""
+
+    def __init__(self):
+        self.elapsed_ns = 0
+        self.sleeps: list[float] = []
+        self.error: str | None = None
+        self._reads = 0
+
+    def _fail(self, message):
+        self.error = message
+        pytest.fail(message)  # The updater handles ordinary exceptions as stop failures.
+
+    def monotonic(self):
+        self._reads += 1
+        if self._reads > 160:
+            self._fail("poll clock read limit exceeded")
+        return 137.0 + self.elapsed_ns / 1_000_000_000
+
+    def sleep(self, seconds):
+        if len(self.sleeps) >= 96:
+            self._fail("poll sleep limit exceeded")
+        if type(seconds) not in (int, float) or not 0 < seconds <= 15:
+            self._fail(f"invalid poll sleep: {seconds!r}")
+        ns = round(seconds * 1_000_000_000)
+        if not ns:
+            self._fail("poll sleep below clock resolution")
+        self.sleeps.append(seconds)
+        self.elapsed_ns += ns
 
 
 def _standalone_heartbeat(updater, **updates):
@@ -89,6 +122,9 @@ def updater(tmp_path, monkeypatch):
         {"ProgramArguments": [str(selected), "synthetic-recovery.py"]}))
     monkeypatch.setattr(mcs_setup, "AGENTS_DIR", str(agents))
     patch_updater(monkeypatch, "AGENTS_DIR", str(agents))
+    # The plist above models interpreter selection only. No watchdog is deployed.
+    monkeypatch.setattr(update_apply, "_completion_watchdog_ready", lambda: True)
+    monkeypatch.setattr(update_planning, "_completion_watchdog_ready", lambda: True)
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda exe: _facts())
     monkeypatch.setattr(update_preflight.http.client, "HTTPConnection",
                         lambda *args, **kwargs: (_ for _ in ()).throw(OSError("synthetic no LLM")))

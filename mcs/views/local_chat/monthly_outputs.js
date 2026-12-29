@@ -3,7 +3,6 @@
 const OUTPUT_RECIPIENTS = {patient: "患者・家族", facility: "施設", organization: "関係する事業所"};
 const HAND_METHODS = {hand: "手渡し", mail: "郵送", fax: "FAX", phone: "電話", board: "掲示"};
 const MONTH_FLAGS = {still_planned: "日付を過ぎても予定のまま", unassigned: "担当なし", same_day_overlap: "同じ日に同じ種類の訪問が複数"};
-const MONTH_VISIT_STATUS = {done: "実施", planned: "予定", cancelled: "中止"};
 const monthLabel = month => `${Number(month.slice(0, 4))}年${Number(month.slice(5))}月`;
 
 function csvCell(value) {
@@ -16,13 +15,14 @@ function buildCsv(rows) {
   return "\uFEFF" + rows.map(row => row.map(csvCell).join(",")).join("\r\n");
 }
 
-function monthlyReviewCsvRows(review) {
+const contactRecordLabel = visit => visit.contact_recorded ? "連絡の記録あり" : visit.contact_required === false ? "連絡不要" : "連絡の記録なし";
+function monthlyReviewCsvRows(review, contacts = false) {
   const flags = new Map();
   for (const item of review.anomalies || []) {
     if (!flags.has(item.visit_id)) flags.set(item.visit_id, []);
     flags.get(item.visit_id).push(MONTH_FLAGS[item.code] || item.code);
   }
-  const rows = [["対象月", "患者ID", "患者名", "訪問日", "開始時刻", "状態", "種類", "担当職員", "確認項目"]];
+  const rows = [["対象月", "患者ID", "患者名", "訪問日", "開始時刻", "状態", "種類", "担当職員", "確認項目", ...(contacts ? ["訪問前の連絡"] : [])]];
   for (const patient of review.patients || []) {
     for (const visit of patient.visits || []) {
       const who = visit.staff_id ? `${visit.staff}（職員ID ${visit.staff_id}）` : "担当未定";
@@ -32,10 +32,11 @@ function monthlyReviewCsvRows(review) {
         patient.name,
         visit.date,
         visit.actual_start_time || visit.start_time || "時刻未定",
-        MONTH_VISIT_STATUS[visit.status] || visit.status,
+        VISIT_STATUS[visit.status] || visit.status,
         visit.kind,
         who,
         (flags.get(visit.visit_id) || []).join("／"),
+        ...(contacts ? [contactRecordLabel(visit)] : []),
       ]);
     }
   }
@@ -58,7 +59,7 @@ function outputPeriod(month, change) {
   return el("div", null, "output-period", move("前月", -1), pick, move("翌月", 1), now);
 }
 
-function showOutputs({month = hc.outputMonth || siteToday().slice(0, 7), section = hc.outputSection || "", recipient} = {}) {
+function showOutputs({month = hc.outputMonth || siteToday().slice(0, 7), section = hc.outputSection || "", recipient, reportTarget} = {}) {
   const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("出力・実績", "月の訪問を確認し、相手別の予定表と渡した記録を管理する");
   hc.outputMonth = month;
@@ -81,7 +82,10 @@ function showOutputs({month = hc.outputMonth || siteToday().slice(0, 7), section
   for (const module of hc.meta.modules || []) {
     const reports = hc.modules[module.name]?.reportOutputs;
     if (reports) panels.set("reports", ["報告", () => {
-      hc.outputSection = "reports"; return reports(month);
+      hc.outputSection = "reports";
+      const target = reportTarget;
+      reportTarget = null;
+      return reports(month, target);
     }]);
   }
   hcMain(officePage("outputs", page));
@@ -99,13 +103,15 @@ function showOutputs({month = hc.outputMonth || siteToday().slice(0, 7), section
 }
 
 // The counters never truncate the result. More rows are inserted next to the button, in keyboard order.
-function outputList(items, draw, empty, unit = "件") {
+function outputList(items, draw, empty, unit = "件", through = -1) {
   const list = el("div", null, "output-list");
   if (!items.length) {list.append(el("p", empty, "hc-quiet")); return list;}
   const more = el("button", null, "text-button output-more", {type: "button"});
   let position = 0;
   const append = () => {
-    const rows = items.slice(position, position + 20).map(draw);
+    // A return from an editor restores pages that had already been expanded.
+    const end = position === 0 && through >= 0 ? (1 + Math.floor(through / 20)) * 20 : position + 20;
+    const rows = items.slice(position, end).map(draw);
     const advanced = position !== 0;
     position += rows.length;
     more.before(...rows);
@@ -122,13 +128,13 @@ function monthlyPatient(row, flags) {
   const tagged = row.visits.filter(visit => flags.has(visit.visit_id));
   const summary = el("summary", null, "month-person-head",
     el("span", null, "", el("b", row.name), el("small", `患者ID ${row.patient_id}`)),
-    el("span", `実施 ${row.done}　予定 ${row.planned}　中止 ${row.cancelled}`, "hc-quiet"));
+    el("span", `${VISIT_STATUS.done} ${row.done}　${VISIT_STATUS.planned} ${row.planned}　${VISIT_STATUS.cancelled} ${row.cancelled}`, "hc-quiet"));
   if (tagged.length) summary.append(chip(`要確認 ${tagged.length}件`, "warn"));
   const details = el("details", null, "month-person", summary);
   details.ontoggle = () => {
     if (!details.open || details.querySelector(".month-visit")) return;
     for (const visit of row.visits) {
-      const badge = {done: ["実施", "done"], planned: ["予定", "planned"], cancelled: ["中止", "muted"]}[visit.status];
+      const badge = [VISIT_STATUS[visit.status] || visit.status, visit.status === "cancelled" ? "muted" : visit.status];
       const who = visit.staff_id ? `${visit.staff}（職員ID ${visit.staff_id}）` : "担当未定";
       const link = el("button", "この日の訪問", "text-button", {type: "button"});
       link.onclick = () => setScreen("visits", {date: visit.date});
@@ -136,7 +142,7 @@ function monthlyPatient(row, flags) {
       const time = actual && visit.start_time ? `${actual}（予定 ${visit.start_time}）` : actual || visit.start_time || "時刻未定";
       const line = el("div", null, "month-visit",
         el("div", null, "hc-inline", el("b", `${dayLabel(visit.date)} ${time}`), chip(...badge)),
-        el("p", `${visit.kind} ・ ${who}`, "hc-quiet"));
+        el("p", [visit.kind, who, visit.contact_recorded == null ? "" : contactRecordLabel(visit)].filter(Boolean).join(" ・ "), "hc-quiet"));
       for (const flag of flags.get(visit.visit_id) || []) line.append(el("p", MONTH_FLAGS[flag] || "内容を確認してください。", "hc-caution"));
       line.append(link);
       details.append(line);
@@ -184,11 +190,12 @@ function monthReview(month, reload) {
       const heading = el("div", null, "output-heading", el("h2", `${monthLabel(month)}の実績`), chip(status, review.reviewed ? "done" : "warn"));
       if (review.patients.length) {
         const csvBtn = el("button", "月次実績CSV", "button", {type: "button"});
+        const contacts = el("input", null, "", {type: "checkbox", checked: false});
         csvBtn.onclick = () => {
-          const text = buildCsv(monthlyReviewCsvRows(review));
+          const text = buildCsv(monthlyReviewCsvRows(review, contacts.checked));
           downloadBlob(new Blob([text], {type: "text/csv;charset=utf-8"}), `monthly-review-${month}.csv`);
         };
-        heading.append(csvBtn);
+        heading.append(el("div", null, "hc-inline", el("label", null, "hc-field hc-check", contacts, el("span", "CSVに連絡の記録を含める")), csvBtn));
       }
       const tasks = review.tallies.tasks;
       const errands = tasks.done + tasks.planned + tasks.cancelled ?
@@ -221,4 +228,5 @@ function monthReview(month, reload) {
   load();
   return box;
 }
-officeScreens.register("outputs", {label: "出力・実績", order: 50, show: () => showOutputs()});
+officeScreens.register("outputs", {label: "出力・実績", order: 50, show: ({reportTarget} = {}) =>
+  showOutputs(reportTarget?.current() ? {month: reportTarget.month, section: "reports", reportTarget} : {})});

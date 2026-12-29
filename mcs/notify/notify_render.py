@@ -317,6 +317,12 @@ def live_notification_rows(db, project_id, rows):
     return [row for row in rows if row["message_id"] not in quiet]
 
 
+def standalone_notification_rows(rows):
+    """Only top-level posts and replies shown without their parent get an inline summary."""
+    present = {row["message_id"] for row in rows}
+    return [row for row in rows if not row["parent_id"] or row["parent_id"] not in present]
+
+
 def thread_notification_rows(db, card, rows, cfg):
     """Retain capture eligibility and this card's already delivered posts."""
     rows = live_notification_rows(db, card["project_id"], rows)

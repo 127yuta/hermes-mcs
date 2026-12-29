@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "別の職員が更新した折返しを、古い作業から続けて入力するのを防止",
+  "summary": "折返しを開くときに、用件が終了していたり最後の記録が変わっていたりしたら、作業を読み直すよう案内します。",
+  "upgrade": "追加の操作は不要です。",
+  "details": ["一覧で選んだ用件と直近の記録が一致するときだけ、その続きの入力欄が開きます。元の用件が見つからないときに新しい連絡の入力欄を開くことはありません。"],
+  "refs": ["mcs/views/local_chat/contacts.js", "tests/views/local_chat_dom/suites/change_worklist.js"]
+}

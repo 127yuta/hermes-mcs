@@ -10,6 +10,7 @@ import homecare_audio_retention  # noqa: E402
 import homecare_sessions  # noqa: E402
 import homecare_store  # noqa: E402
 import local_backup  # noqa: E402
+import mcs_tenant  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 from mcs_util import file_sha256 as _file_sha256  # noqa: E402
 
@@ -100,7 +101,10 @@ def _rollback_homecare_error(entry: dict) -> str | None:
         return None
     try:
         with closing(homecare_store.connect_readonly(path)) as db:
+            mcs_tenant.verify_database(Path(DATA).parent, db, "homecare")
             return _unopenable(db, entry["prev_sha"])
+    except mcs_tenant.TenantError:
+        return "restore_tenant_unverified"
     except (UpdateError, sqlite3.Error, OSError, ValueError) as e:
         return f"rollback_homecare_unverified: {e}"
 
@@ -116,7 +120,10 @@ def copy_error(copy, prev) -> str | None:
         if not local_backup.valid_homecare_copy(copy["path"]):
             return "homecare_copy_invalid"
         with closing(_static(copy["path"])) as db:
+            mcs_tenant.verify_database(Path(DATA).parent, db, "homecare")
             return "homecare_copy_wrong_version" if _unopenable(db, prev) else None
+    except mcs_tenant.TenantError:
+        return "restore_tenant_unverified"
     except (UpdateError, sqlite3.Error, OSError, ValueError):
         return "homecare_copy_unreadable"
 
@@ -214,6 +221,8 @@ def restore(entry: dict, replace) -> str:
 
         replace(copy["path"], copy["sha256"], before_replace, database=path, prepare_homecare=prepare)
         missing = local_backup.restore_homecare_files(copy["path"])
+    except mcs_tenant.TenantError:
+        raise UpdateError("restore_tenant_unverified") from None
     except local_backup.MaintenanceError as error:
         raise UpdateError(f"homecare_{error}") from error
     except (sqlite3.Error, OSError, RuntimeError) as error:
@@ -227,6 +236,10 @@ def _carry_access_ends(path, aside) -> bool:
     """Sign-ins, passkeys and devices ended since the update stay ended in the staged copy, and so do
     recording consents taken back and visits refused; recording is turned off until a person turns it on again."""
     with closing(homecare_store.connect(path, (), migrate=False)) as db, closing(_static(aside)) as newer:
+        # Never merge credentials or revoked consents across installations,
+        # even into a temporary copy that has yet to be accepted.
+        for candidate in (db, newer):
+            mcs_tenant.verify_database(Path(DATA).parent, candidate, "homecare")
         # Only the staging file is journaled by the updater. A crash must not leave a private
         # SQLite journal beside it. The verified backup and live database are still untouched.
         if db.execute("PRAGMA journal_mode=MEMORY").fetchone()[0] != "memory":
@@ -236,14 +249,26 @@ def _carry_access_ends(path, aside) -> bool:
             return homecare_audio_retention.after_rollback(db, newer, staged=True)
 
 
+def _versions_clear(applying: dict) -> bool:
+    """Two distinct versions and a known direction identify the older ledger. A rollback tag requires a matching flag."""
+    previous, target = applying.get("prev_sha"), applying.get("sha")
+    return (isinstance(previous, str) and isinstance(target, str)
+            and all(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) for sha in (previous, target))
+            and len(previous) == len(target) and previous != target and journal_store.direction_clear(applying))
+
+
 def _older_program(applying) -> str | None:
     """The version the older ledger belongs to in this journal: a rollback moves to it, an update leaves it."""
+    if not _versions_clear(applying):
+        return None
     return applying.get("sha" if applying.get("rollback") else "prev_sha")
 
 
 def newer_program_runs(applying) -> bool:
     """Whether the version with the newer ledger in this journal is checked out: a rollback leaves it, an
-    update moves to it. False when the checkout cannot be read."""
+    update moves to it. False when the checkout or the direction is uncertain."""
+    if not journal_store.direction_clear(applying):
+        return False
     try:
         return _head_sha() == applying.get("prev_sha" if applying.get("rollback") else "sha")
     except UpdateError:
@@ -257,35 +282,62 @@ def _is_ledger(path) -> bool:
         return os.path.realpath(path) == os.path.realpath(_ledger())
 
 
+def _return_journal() -> tuple[bool, dict]:
+    """Read the error flag and the operation in progress from the same journal snapshot."""
+    state = journal_store.load_state(STATE_PATH)
+    return bool(state.get("_corrupt")), state.get("applying") or {}
+
+
 def journal_unreadable() -> bool:
-    """Whether nothing can be read from the update journal, so no recovery runs by itself."""
-    return bool(journal_store.load_state(STATE_PATH).get("_corrupt"))
+    """Whether the journal is marked corrupt, including when the read itself failed."""
+    return _return_journal()[0]
 
 
 def return_unfinished(ledger=None) -> bool:
-    """Whether the older ledger is in place without the older program that belongs to it.
+    """Hold a start that could migrate the older ledger before recovery can put the records back.
 
-    A care board started now would migrate that copy and take entries into it, so it stays down
-    until recovery has put the records back. An unreadable or unknown checkout counts as unfinished, and so does
-    an unreadable journal once a replaced ledger is kept: only the journal tells whether that return finished.
-    ``ledger`` is the file about to be opened: one kept elsewhere, such as a restored copy, is never held."""
+    A corrupt journal can still name a set-aside on either read, but cannot prove its direction
+    or version. Without a recorded set-aside, hold on corruption only if a kept copy remains or
+    its absence cannot be confirmed. For a clean return, only the matching older program may
+    open the ledger. A separate restored copy is never held."""
     if ledger is not None and not _is_ledger(ledger):
         return False
-    if journal_unreadable():
-        return local_backup.homecare_set_aside_kept()
-    applying = journal_store.load_state(STATE_PATH).get("applying") or {}
-    if not applying.get("homecare_set_aside"):
-        return False
+    saw_aside = False
+    unreadable, applying = _return_journal()
+    # The set-aside reference itself may have been lost along with the direction.
+    if applying and not journal_store.direction_clear(applying):
+        return True
+    if not unreadable:
+        # A second rollback may have started. Use its version, but wait if the marker vanished.
+        saw_aside = bool(applying.get("homecare_set_aside"))
+        del applying
+        unreadable, applying = _return_journal()
+        if applying and not journal_store.direction_clear(applying):
+            return True
+    has_aside = bool(applying.get("homecare_set_aside"))
+    if unreadable:
+        del applying
+        return saw_aside or has_aside or local_backup.homecare_set_aside_kept()
+    if not has_aside:
+        return saw_aside
     try:
-        return _head_sha() != _older_program(applying)
+        head = _head_sha()
+        older = _older_program(applying)
+        return older is None or head != older
     except UpdateError:
         return True
 
 
-def _journal_set_aside(record) -> None:
+def _set_aside_state() -> dict:
+    """After staging starts, an unreadable journal is never evidence that nothing needs returning."""
     state = journal_store.load_state(STATE_PATH)
     if state.get("_corrupt") or not isinstance(state.get("applying"), dict):
         raise UpdateError("rollback_journal_unverifiable")
+    return state
+
+
+def _journal_set_aside(record) -> None:
+    state = _set_aside_state()
     if record is None:
         state["applying"].pop("homecare_set_aside", None)
     else:
@@ -310,7 +362,7 @@ def put_back(replace) -> str:
     whose newest operation is the copy's gets the kept one even when that has no newer operation either: devices
     and developer sessions leave none. A ledger somebody has used since stays, and the returned sentence says
     where the other one is kept, also when no operation tells the two apart."""
-    record = (journal_store.load_state(STATE_PATH).get("applying") or {}).get("homecare_set_aside")
+    record = _set_aside_state()["applying"].get("homecare_set_aside")
     if not record:
         return ""
     if not isinstance(record, dict) or not all(isinstance(record.get(key), str) for key in ("path", "sha256")) \
@@ -318,14 +370,20 @@ def put_back(replace) -> str:
         raise UpdateError("homecare_set_aside_invalid")
     path, kept = str(_ledger()), ""
     try:
+        with closing(_static(record["path"])) as aside, closing(homecare_store.connect_readonly(path)) as current:
+            for candidate in (aside, current):
+                mcs_tenant.verify_database(Path(DATA).parent, candidate, "homecare")
         alike = local_backup.last_homecare_entry(record["path"], finished=True) == record["restored_last"]
         if local_backup.last_homecare_entry(path) == record["restored_last"]:
             replace(record["path"], record["sha256"], lambda: None, database=path)
         elif alike or not local_backup.holds_homecare_entries(path, record["path"]):
             kept = f"中断した巻戻しの直前の在宅の記録は data/backups/{os.path.basename(record['path'])} に残っています"
-    except (sqlite3.Error, OSError) as error:
+    except mcs_tenant.TenantError:
+        raise UpdateError("restore_tenant_unverified") from None
+    except (sqlite3.Error, OSError, ValueError) as error:
         where = "に残っています" if os.path.isfile(record["path"]) else "にありません（消えたか移動されています）"
+        detail = "台帳の内容を確認できません" if isinstance(error, ValueError) else str(error)
         raise UpdateError(f"homecare_put_back_failed: 戻す直前の台帳は data/backups/"
-                          f"{os.path.basename(record['path'])} {where}: {error}") from error
+                          f"{os.path.basename(record['path'])} {where}: {detail}") from error
     _journal_set_aside(None)
     return kept

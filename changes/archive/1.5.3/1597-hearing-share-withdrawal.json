@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "共有許可を撤回した引用が残る報告書の出力を停止",
+  "summary": "聞き取りの引用を共有できなくなった場合は、その引用を含む確定版の印刷、PDF保存、新しい提供記録の追加を止めます。元の記録の変更を確認しても出力できません。",
+  "upgrade": "更新時の追加操作は不要です。共有できなくなった引用を含む報告書を再発行する場合は、訂正で引用を外して確定してください。",
+  "details": [
+    "一括印刷に対象の報告書が含まれると、全件の出力を取り消します。引用を含まない宛先の報告書は個別に印刷できます。",
+    "以前の確定版と提供履歴は残ります。提供記録に誤りがあれば、引き続き打ち消せます。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_document_review.py", "mcs/homecare/core/homecare_document_delivery.py", "mcs/homecare/pharmacy/pharmacy_hearing_evidence.py"]
+}

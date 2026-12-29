@@ -3,6 +3,7 @@ import dataclasses
 import shutil
 import sqlite3
 import time
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -419,10 +420,13 @@ def test_derive_stage_scans_an_initialized_homecare_ledger(db, ledger, tmp_path,
     monkeypatch.setattr(run_derive, "HOME", str(tmp_path))
     path, names, skipped = run_derive._homecare_cooperation_target({"homecare": {"modules": ["pharmacy"]}})
     assert skipped is None and path == homecare_store.default_path(tmp_path) and names == ("pharmacy",)
-    outcome = run_derive._derive_homecare_cooperation(
-        SimpleNamespace(db=ledger), {"homecare": {"modules": ["pharmacy"]}}, time.monotonic() + 30,
-        homecare_store.default_path(tmp_path), ("pharmacy",))
-    assert outcome["imported"] == 1 and outcome["unlinked"] == 0
+    ledger.commit()
+    result = {"errors": []}
+    run_derive._derive_homecare_cooperation(SimpleNamespace(db=ledger), result, time.monotonic() + 30, path, names)
+    # The only import of an installation keeps the flat result and the stage name it always had.
+    assert result["homecare_cooperation"] == {"done": 1, "imported": 1, "unlinked": 0, "relinked": 0, "pending": 0,
+                                              "last_message_id": 1, "left": 0}
+    assert result["errors"] == [] and list(result["stage_elapsed_s"]) == ["derive_homecare_cooperation"]
 
 
 def test_copy_ready_templates_and_api_routes_keep_personal_review_before_mcs(db):
@@ -584,7 +588,7 @@ def test_a_stale_profile_or_patient_version_blocks_the_blank_fill(db, ledger):
     assert applied["address"] == "合成市9-9-9"
 
 
-def test_unedited_latest_template_choices_remain_unknown_and_do_not_enter_the_profile(db):
+def test_unedited_latest_template_choices_remain_unknown_and_do_not_enter_the_profile():
     parsed = importing.parse_message("""【患者登録のお願い】
 患者: 合成 花子 様（生年月日: ＿＿年＿月＿日）
 住所: ＿＿＿＿
@@ -691,7 +695,10 @@ def test_termination_import_ends_enrollment_and_blocks_later_requests(db, ledger
         cooperation.create_case(db, {"patient_id": row["patient_id"], "reason": "終了後"}, actor=actor["staff_id"])
 
 
-def test_profile_contact_incident_and_performance_api_roundtrip(db):
+def test_profile_contact_incident_and_performance_api_roundtrip(db, monkeypatch):
+    # 登録・連絡・事故の保存時刻と依頼・報告の対象月を同じ事業所時刻にそろえる。
+    now = datetime.fromisoformat("2028-01-04T11:00:00+09:00")
+    monkeypatch.setattr(cooperation, "time", SimpleNamespace(time=now.timestamp))
     actor = pharmacist(db)
     row = patient(db, actor["staff_id"])
     cooperation.save_enrollment(db, {"patient_id": row["patient_id"], "status": "active"}, actor=actor["staff_id"])
@@ -707,9 +714,11 @@ def test_profile_contact_incident_and_performance_api_roundtrip(db):
                                               "occurred_at": "1月4日 10時", "scene": "mcs",
                                               "summary": "合成 花子の文面として確認"},
                                          actor=actor["staff_id"])
-    month = time.strftime("%Y-%m")
-    requested_at = time.strftime("%Y-%m-04T09:00:00+09:00")
-    reported_at = time.strftime("%Y-%m-04T11:00:00+09:00")
+    month = now.strftime("%Y-%m")
+    requested_at = now.replace(hour=9).isoformat()
+    reported_at = now.isoformat()
+    # 依頼と報告は同じ日。翌日に保存しても、同日報告率は実際の報告日を使う。
+    monkeypatch.setattr(cooperation, "time", SimpleNamespace(time=now.replace(day=5).timestamp))
     cooperation.create_case(db, {"patient_id": row["patient_id"], "status": "reported", "requested_at": requested_at,
                                  "reported_at": reported_at, "service_category": "emergency_1",
                                  "time_band": "night", "physician_requested": True, "physician_name": "合成",
@@ -720,6 +729,7 @@ def test_profile_contact_incident_and_performance_api_roundtrip(db):
     assert "患者（管理番号）: A001" in incident_text and "合成 花子" not in incident_text and "A001の文面として確認" in incident_text
     report = cooperation.performance_report(db, month, months=1)
     assert report["request_count"] == 1 and report["category_counts"]["emergency_1"]["count"] == 1
+    assert report["new_registrations"] == 1
     assert report["active_patients"] == 1 and report["medical_patients"] == 1
     assert report["time_band_counts"]["night"] == 1 and report["direct_contact_count"] == 1
     assert report["incident_counts"]["near_miss"] == 1 and report["same_day_report_rate"] == 100

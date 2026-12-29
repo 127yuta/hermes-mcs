@@ -208,7 +208,6 @@ def _recover_paid_results(ledger, generation, deadline=None):
 
 
 _CHECKPOINT_KIND = attachment_inference_checkpoints.KIND
-_CHECKPOINT_SCHEMA = attachment_inference_checkpoints.SCHEMA
 
 
 def _local_deferral(ledger, source, cfg, generation, result, meta, deadline, write_deadline=None):
@@ -243,9 +242,10 @@ def _load_cursor(db, path, *, arrivals):
         saved = None
     saved = saved if isinstance(saved, dict) else {}
     cursor = {key: saved.get(key, 0) for key in keys}
-    if any(type(item) is not int or item < 0 for item in cursor.values()):
+    if any(type(item) is not int or not 0 <= item < 2**63 for item in cursor.values()):
         cursor = dict.fromkeys(keys, 0)
     if arrivals:
+        attachment_ocr.restore_history_end(cursor, saved)
         recent = [saved.get(key) for key in _lane_keys('arrival')]
         if any(type(item) is not int or not 0 <= item < 2**63 for item in recent):
             recent = db.execute('SELECT COALESCE(MAX(artifact_id),0)+1,0 FROM artifacts WHERE kind=?',
@@ -254,7 +254,7 @@ def _load_cursor(db, path, *, arrivals):
     return cursor
 
 
-def _lane_rows(db, cursor, lane):
+def _lane_rows(db, cursor, lane, limit=64):
     """One bounded page of a lane. Only the priority and history lanes wrap around at the end."""
     at, at_page = _lane_keys(lane)
     if lane == 'priority':
@@ -266,9 +266,11 @@ def _lane_rows(db, cursor, lane):
             + ', m.posted_at_ts DESC, a.artifact_id DESC LIMIT 64 OFFSET ?',
             (attachment_ocr.KIND, cursor[at])).fetchall()
     else:
+        end = cursor.get('history_end') if lane == 'history' else None
         rows = db.execute("SELECT artifact_id,project_id,CASE WHEN typeof(meta)='text' AND length(meta)<=32768 "
             "AND json_valid(meta) THEN json_extract(meta,'$.attachment_id') END AS attachment_id FROM artifacts WHERE kind=? "
-            'AND artifact_id>=? ORDER BY artifact_id LIMIT 64', (attachment_ocr.KIND, cursor[at])).fetchall()
+            'AND artifact_id BETWEEN ? AND ? ORDER BY artifact_id LIMIT ?',
+            (attachment_ocr.KIND, cursor[at], end or 2**63 - 1, limit)).fetchall()
     if not rows and lane != 'arrival':
         cursor[at], cursor[at_page] = 0, 0
     return rows
@@ -329,15 +331,18 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1, retry_fai
         used = 0
 
         def candidates():
-            # Alternate recent active patients with a keyset history lane. The local stage adds
-            # newly saved OCR results: before the patient lane, but after history, so a steady
-            # flow of new results cannot stop history. The second lane runs only when the first
-            # one started nothing.
-            for lane in ('arrival', 'priority') if cursor['turn'] % 2 == 0 else ('history', 'arrival'):
+            # Alternate recent active patients with a keyset history lane. Only the local stage
+            # adds newly saved OCR results.
+            for lane in attachment_ocr.lane_order(cursor['turn']):
                 if lane == 'arrival' and stage != 'local':
                     continue
-                for row in _lane_rows(ledger.db, cursor, lane):
+                rows = _lane_rows(ledger.db, cursor, lane)
+                for row in rows:
                     yield lane, row
+                remaining = 64 - len(rows)
+                if not used and attachment_ocr.wrap_history(cursor, lane, remaining):
+                    for row in _lane_rows(ledger.db, cursor, lane, remaining):
+                        yield lane, row
                 if used:
                     return
 
@@ -447,6 +452,8 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1, retry_fai
                         defer_reasons[code] = defer_reasons.get(code, 0) + 1
             if finished:
                 cursor[at], cursor[at_page] = position + 1, 0
+        if stage == 'local':
+            attachment_ocr.bound_history(ledger.db, cursor, pages=True)
         cursor['turn'] += 1
         atomic_write(cursor_path, lambda stream: json.dump(cursor, stream), mode=0o600)
         if stage == 'local' and counts['deferred'] > 0:

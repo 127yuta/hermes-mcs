@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "薬学的管理指導計画を編集中に患者の記録を検索",
+  "summary": "計画の新規作成、下書きの編集、確定した計画の見直しで、患者名の下からその患者の記録を検索できます。原文を確認して戻っても、入力中の内容は変わりません。",
+  "upgrade": "設定の変更は不要です。",
+  "details": ["検索語を計画の下書きに保存したり、検索結果を本文に自動で転記したりしません。"],
+  "refs": ["#1582", "mcs/views/local_chat/pharmacy_plans.js", "tests/views/local_chat_dom/suites/patient_evidence.js"]
+}

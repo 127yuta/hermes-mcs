@@ -11,9 +11,14 @@ from dataclasses import dataclass, replace
 
 import homecare_records as records
 import homecare_settings
+import homecare_visits as visits
 import pharmacy_copy as copying
 import pharmacy_coverages as coverages
 import pharmacy_directions as directions
+from pharmacy_hearing_evidence import HEARING, report_fields, shareable
+import pharmacy_instruction_diff as instruction_diff
+import pharmacy_instruction_store as instruction_store
+import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as records_reports
 import pharmacy_report_shorten as shorten
@@ -23,7 +28,6 @@ from homecare_document_context import ContextError, EvidenceReader, EvidenceSour
 from homecare_document_contract import Confirmation, Field, Schema
 from homecare_document_pipeline import Drafter
 from homecare_store import Conflict
-from snapshot_access import table_exists
 
 KIND = "pharmacy.visit_report"
 NO_LEFTOVER = "残薬なし"
@@ -73,31 +77,65 @@ def _visit_day(db, visit_id):
 _CONTENT_LINE_FIELDS = tuple(field for field in prescriptions.LINE_FIELDS if field not in ("started_on", "ended_on"))
 
 
+def _include_paper_timings(db, contents):
+    """旧形式の明細にない時点だけを、書面と同じ行の対応で根拠に加える。"""
+    dosage_index = _CONTENT_LINE_FIELDS.index("dosage")
+
+    def needs_origin(row):
+        raw = row[dosage_index]
+        dose = json.loads(raw) if raw else None
+        return dose and dose.get("portions") and not dose.get("portion_codes")
+
+    ids = [key for key, (_, _, content) in contents.items() if any(map(needs_origin, content["lines"]))]
+    for key, origin in paper.load_paper_origins(db, ids).items():
+        content = contents[key][2]
+        # 同じ薬が複数行あるときの曖昧さも判定するため、照合には処方の全行を渡す。
+        lines = [prescriptions._line(dict(zip(_CONTENT_LINE_FIELDS, row, strict=True)), for_review=True)
+                 for row in content["lines"]]
+        codes = paper.registered_codes({"lines": lines, "paper_origin": origin})
+        additions = [[pos, slots] for pos, (line, slots) in enumerate(zip(lines, codes, strict=True), 1)
+                     if not line.get("portion_codes") and any(slots)]
+        if additions:
+            content["paper_timings"] = additions
+
+
+def prescription_contents(db, ids):
+    """書面に関わる保存列と紙から補った時点を処方ごとにまとめる。メモや服用期間の確定は含めない。"""
+    if not ids:
+        return {}
+    args = (json.dumps(sorted(ids)),)
+    scope = "WHERE prescription_id IN (SELECT value FROM json_each(?))"
+    result = {}
+    inst_rows = []
+    for row in db.execute("SELECT prescription_id,patient_id,issued_on,source_id,prescription_kind,voided_at,"
+                          "institution,department,prescriber,version,instruction_version "
+                          f"FROM pharmacy_prescriptions {scope}", args):
+        head = [row["issued_on"], row["source_id"], row["prescription_kind"], row["voided_at"] is not None,
+                row["institution"], row["department"], row["prescriber"]]
+        result[row["prescription_id"]] = (row["patient_id"], row["issued_on"],
+                                           {"head": head, "lines": [], "groups": [], "members": [], "mixes": []})
+        if row["instruction_version"] is not None:
+            inst_rows.append({"prescription_id": row["prescription_id"], "patient_id": row["patient_id"],
+                              "version": row["version"], "instruction_version": row["instruction_version"]})
+    if inst_rows:
+        instruction_store.attach(db, "prescription", inst_rows)
+        for row in inst_rows:
+            if row.get("instructions"):
+                result[row["prescription_id"]][2]["instructions"] = row["instructions"]
+    for field, table, columns, order in (
+            ("lines", "lines", ",".join(_CONTENT_LINE_FIELDS), "position"),
+            ("groups", "prep_groups", "group_no,kind,label,timings,note", "group_no"),
+            ("members", "prep_members", "group_no,position", "group_no,position"),
+            ("mixes", "mixes", "mix_no,rp_no,ratio_text,note", "mix_no")):
+        for row in db.execute(f"SELECT prescription_id,{columns} FROM pharmacy_prescription_{table} "
+                              f"{scope} ORDER BY prescription_id,{order}", args):
+            result[row[0]][2][field].append(list(row[1:]))
+    _include_paper_timings(db, result)
+    return result
+
+
 def _prescription_content(db, prescription_id):
-    """処方の保存されている列のうち、書面に関わるもの（処方日・処方元・定期と臨時の別・取消し・薬の行・調剤の指示）。
-
-    画面や書面の組立ての文面は入れない。文面の書き換えで確定済みの報告が「変わった」にならないようにする。
-    メモと服用期間の確定は入れない。"""
-    row = db.execute("SELECT patient_id,issued_on,source_id,prescription_kind,voided_at,institution,department,"
-                     "prescriber FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()
-    if row is None:
-        return None
-
-    def rows(sql):
-        return [list(found) for found in db.execute(sql, (prescription_id,))]
-
-    content = {
-        "head": [row["issued_on"], row["source_id"], row["prescription_kind"], row["voided_at"] is not None,
-                 row["institution"], row["department"], row["prescriber"]],
-        "lines": rows(f"SELECT {','.join(_CONTENT_LINE_FIELDS)} FROM pharmacy_prescription_lines "
-                      "WHERE prescription_id=? ORDER BY position"),
-        "groups": rows("SELECT group_no,kind,label,timings,note FROM pharmacy_prescription_prep_groups "
-                       "WHERE prescription_id=? ORDER BY group_no"),
-        "members": rows("SELECT group_no,position FROM pharmacy_prescription_prep_members WHERE prescription_id=? "
-                        "ORDER BY group_no,position"),
-        "mixes": rows("SELECT mix_no,rp_no,ratio_text,note FROM pharmacy_prescription_mixes WHERE prescription_id=? "
-                      "ORDER BY mix_no")}
-    return row["patient_id"], row["issued_on"], content
+    return prescription_contents(db, [prescription_id]).get(prescription_id)
 
 
 def _visit_purpose(db, visit_id):
@@ -117,7 +155,7 @@ VISIT_PURPOSE = ContentReader("pharmacy.visit_purpose", _visit_purpose)
 SELECTION = ContentReader("pharmacy.visit_report_selection", lambda db, visit_id: _selection(db, visit_id))
 VISIT_RECORD = EvidenceSource("pharmacy.visit_record", "pharmacy_visit_records", "record_id", "patient_id",
                               status="status")
-COVERAGE = EvidenceSource("pharmacy.coverage", "pharmacy_patient_coverages", "coverage_id", "patient_id")
+COVERAGE = EvidenceSource("pharmacy.coverage", "patient_coverages", "coverage_id", "patient_id")
 
 # 訪問記録の欄のうち、報告書へそのまま写すもの（書面の並び）。上限は記録の列の上限。
 RECORD_ITEMS = ("consultation", "leftover", "leftover_adjustment", "adherence", "storage", "support",
@@ -160,7 +198,7 @@ LABELS = {"title": "題", "key_message": "一番伝えたいこと",
           **{k: records_reports.LABELS[k] for k in (*records_reports.CONTACT_FIELDS, *records_reports.RECORD_CHOICES)},
           "patient_specific": "患者個別の確認結果", "interactions": "重複・相互作用の確認", "points": "今後の留意点"}
 
-FIELDS += tuple(Field(item, "multiline", required=False, generation="llm_candidate", checks=("core.excerpt",),
+FIELDS += tuple(Field(item, "multiline", required=False, generation="llm_candidate", checks=shorten.EXCERPT_CHECKS,
                       max_length=_LIMITS[key], paper="none") for key, item in shorten.EXCERPTS.items())
 LABELS.update({item: LABELS[key] + "（残す文）" for key, item in shorten.EXCERPTS.items()})
 SCHEMA = Schema(KIND, 1, "rule", tuple(replace(f, label=LABELS[f.item]) for f in FIELDS),
@@ -223,22 +261,29 @@ def visit_prescriptions(db, patient_id, visit_date):
     出た処方をすべて選ぶ（処方元が複数でも、臨時でも、区分が未入力でも）。それが無いか前の訪問が無ければ、
     訪問日までのいちばん新しい定期の処方を1件選ぶ（latest）。区分が未入力の処方は定期と決め込まない。
     state は since_previous・latest・none。"""
-    previous = db.execute(
-        "SELECT MAX(v.visit_date) FROM visits v JOIN pharmacy_visit_records r ON r.visit_id=v.visit_id "
-        "AND r.patient_id=v.patient_id WHERE v.patient_id=? AND v.status='done' AND r.status='confirmed' "
-        "AND v.visit_date<?", (patient_id, visit_date)).fetchone()[0]
-    if previous is not None:
-        ids = [row[0] for row in db.execute(
-            f"SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
-            "AND issued_on>? AND issued_on<=? ORDER BY issued_on,prescription_id", (patient_id, previous, visit_date))]
-        if ids:
-            return {"state": "since_previous", "previous_visit_on": previous, "prescription_ids": ids}
-    latest = db.execute(
-        f"SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
-        "AND prescription_kind='regular' AND issued_on<=? ORDER BY issued_on DESC,prescription_id DESC LIMIT 1",
+    previous, done = db.execute(
+        "SELECT MAX(CASE WHEN r.status='confirmed' THEN v.visit_date END), MAX(v.visit_date) "
+        f"FROM {visits.CARE_VISITS} v LEFT JOIN pharmacy_visit_records r ON r.visit_id=v.visit_id "
+        "AND r.patient_id=v.patient_id WHERE v.patient_id=? AND v.status='done' AND v.visit_date<?",
         (patient_id, visit_date)).fetchone()
-    return {"state": "none" if latest is None else "latest", "previous_visit_on": previous,
-            "prescription_ids": [] if latest is None else [latest[0]]}
+    sql = (f"SELECT prescription_id,issued_on FROM pharmacy_prescriptions WHERE patient_id=? "
+           f"AND {prescriptions.EFFECTIVE} AND issued_on<=? ")
+    rows = []
+    if previous is not None:
+        rows = db.execute(sql + "AND issued_on>? ORDER BY issued_on,prescription_id",
+                          (patient_id, visit_date, previous)).fetchall()
+    state = "since_previous"
+    if not rows:
+        rows = db.execute(sql + "AND prescription_kind='regular' ORDER BY issued_on DESC,prescription_id DESC LIMIT 1",
+                          (patient_id, visit_date)).fetchall()
+        state = "latest" if rows else "none"
+    # 日が一致する場合は従来の選定根拠を維持する。配薬のみの実施も直前の実施日には含める。
+    period = {"previous_visit_on": previous}
+    if done != previous:
+        period["previous_done_on"] = done
+        period["visit_on"] = visit_date
+        period["issued_on"] = {str(row[0]): row[1] for row in rows}
+    return {"state": state, **period, "prescription_ids": [row[0] for row in rows]}
 
 
 def _same_day_ids(db, rx):
@@ -270,13 +315,14 @@ def _selection(db, visit_id):
     if row is None:
         return None
     chosen = visit_prescriptions(db, row["patient_id"], row["visit_date"])
-    picked, courses = set(chosen["prescription_ids"]), []
+    ids = chosen.pop("prescription_ids")
+    picked, courses = set(ids), []
 
     def head(prescription_id):
         return db.execute("SELECT prescription_id,patient_id,issued_on,source_id,prescription_kind "
                           "FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()
 
-    for prescription_id in chosen["prescription_ids"]:
+    for prescription_id in ids:
         rx, partners = head(prescription_id), []
         while len(partners) <= len(picked):
             partner = copying.partner_id(db, rx, skip=partners)
@@ -289,8 +335,7 @@ def _selection(db, visit_id):
                         [[partner, _same_day_ids(db, head(partner))] for partner in partners]])
     coverage = coverages.on_day(db, row["patient_id"], row["visit_date"])
     return row["patient_id"], row["visit_date"], {
-        "state": chosen["state"], "previous_visit_on": chosen["previous_visit_on"],
-        "prescriptions": chosen["prescription_ids"], "courses": courses,
+        **chosen, "prescriptions": ids, "courses": courses,
         "coverage": None if coverage is None else coverage["coverage_id"]}
 
 
@@ -334,6 +379,15 @@ NO_CHANGE = "前回から変わりはありません。"
 UNKNOWN_KIND = "定期・臨時の区分が未入力のため、前回の処方とは比べていません。"
 
 
+def _instruction_report_lines(previous, rx):
+    """Project X15 complex instruction summaries and unconfirmed reasons with original prescription reference."""
+    if not rx.get("instructions") and not (previous or {}).get("instructions"):
+        return []
+    report_summary = instruction_diff.summarize_prior_instructions(previous, rx)["report"]
+    ref = f"処方#{rx['prescription_id']}（処方日 {rx['issued_on']}）"
+    return [f"複雑指示 {ref}：{entry['summary']}" for entry in report_summary["items"]]
+
+
 def _prescription_lines(db, reading, prescription_id, items, skip=()):
     """選んだ処方1件の (前回との違いの行, 一覧の行, 内容を載せたか)。違いを載せるときは、比べた前回の処方も根拠に
     固定する。skip は薬剤師が外した処方で、比べる相手にも同じ日の件数にも入れない。"""
@@ -348,31 +402,40 @@ def _prescription_lines(db, reading, prescription_id, items, skip=()):
     head = f"処方日 {issued_on} の前回との違い"
     if rx["prescription_kind"] == "":
         # 区分が未入力の処方は定期と決め込まない。一覧にも区分が未入力と分かる行を添える。
-        return [head, UNKNOWN_KIND], [*listed[:1], "定期・臨時の区分は未入力です。", *listed[1:]], True
+        inst_notes = _instruction_report_lines(None, rx)
+        return [head, UNKNOWN_KIND, *inst_notes], [*listed[:1], "定期・臨時の区分は未入力です。", *listed[1:]], True
     same_day = _same_day_regulars(db, rx, skip)
     if same_day > 1:
-        return ([head, f"同じ処方元・同じ処方日の定期の処方が{same_day}件あるため、前回との違いは載せていません。"],
+        inst_notes = _instruction_report_lines(None, rx)
+        return ([head, f"同じ処方元・同じ処方日の定期の処方が{same_day}件あるため、前回との違いは載せていません。", *inst_notes],
                 listed, True)
     try:
         selection = copying.select_comparison(db, rx, skip=skip)
         changes = copying.diff_lines(rx, selection)
     except directions.UnreadableDirection:
-        return [head, "比べる前回の処方に用法を読めない行があるため、前回との違いは載せていません。"], listed, True
+        inst_notes = _instruction_report_lines(None, rx)
+        return [head, "比べる前回の処方に用法を読めない行があるため、前回との違いは載せていません。", *inst_notes], listed, True
     previous = selection["previous"]
     if previous is None:
+        inst_notes = _instruction_report_lines(None, rx)
+        if inst_notes:
+            changes = [text for text in changes if text != NO_CHANGE] + inst_notes
         return changes, listed, True
     if "prescription_changes" in items:
         reading.pin(PRESCRIPTION, previous["prescription_id"], items=("prescription_changes",))
     before = f"比べる前回の処方（処方日 {previous['issued_on']}）"
     if previous["prescription_kind"] != "regular":
-        return [head, f"{before}の定期・臨時の区分が未入力のため、前回との違いは載せていません。"], listed, True
+        inst_notes = _instruction_report_lines(None, rx)
+        return [head, f"{before}の定期・臨時の区分が未入力のため、前回との違いは載せていません。", *inst_notes], listed, True
     previous_same_day = _same_day_regulars(db, previous, skip)
     if previous_same_day > 1:
+        inst_notes = _instruction_report_lines(None, rx)
         return [head, f"{before}と同じ処方元・同じ処方日の定期の処方が{previous_same_day}件あるため、"
-                      "どれと比べるかを決められず、前回との違いは載せていません。"], listed, True
+                      "どれと比べるかを決められず、前回との違いは載せていません。", *inst_notes], listed, True
     marks = _mark_changes(previous, rx)
-    if marks:
-        changes = [text for text in changes if text != NO_CHANGE] + marks
+    inst_notes = _instruction_report_lines(previous, rx)
+    if marks or inst_notes:
+        changes = [text for text in changes if text != NO_CHANGE] + marks + inst_notes
     return changes, listed, True
 
 
@@ -447,6 +510,7 @@ def _purpose(db, reading, visit_id):
 def collect(db, reading):
     """訪問・確定した訪問記録・その訪問の処方・その日の保険の別を読み、項目ごとの根拠として固定する。"""
     visit, record = _visit(db, reading)
+    record = report_fields(db, record["record_id"], record)
     reading.pin(VISIT_DAY, visit["visit_id"], items=_allowed(reading, ("visit_date",)))
     reading.pin(VISIT_RECORD, record["record_id"], items=_allowed(reading, RECORD_ITEMS))
     coverage = coverages.on_day(db, reading.patient_id, visit["visit_date"])
@@ -504,12 +568,24 @@ def header(db, request):
     note = homecare_settings.stored_value(db, pharmacy_settings.SETTINGS, "pharmacy.report.footer_note")
     # 薬剤師の名前は、訪問した職員が薬剤師の資格を持つときだけ載せる。
     pharmacist = (visit["name"] or "") if visit is not None and _is_pharmacist(db, visit["staff_id"]) else ""
-    return {"pharmacist": pharmacist, "care_manager": care_manager,
-            "footer_note": note.strip() if isinstance(note, str) else ""}
+    shown = {"pharmacist": pharmacist, "care_manager": care_manager,
+             "footer_note": note.strip() if isinstance(note, str) else ""}
+    if visit is not None:
+        chosen = visit_prescriptions(db, request.patient_id, visit["visit_date"])
+        if "previous_done_on" in chosen:
+            shown["confirmation_notice"] = chosen
+    return shown
 
 
-DRAFTER = Drafter(sources=(VISIT_DAY, VISIT_RECORD, COVERAGE, PRESCRIPTION, VISIT_PURPOSE, SELECTION), collect=collect,
-                  compose=compose, header=header, candidates=shorten.candidates, candidate_purpose=shorten.CODE)
+def _can_share(db, session, values, *, generating):
+    relation = session.recipient.relation if session.recipient else None
+    return all(shareable(db, pin.row_id, session.patient_id, relation, values, generating=generating, source_version=pin.version)
+               for pin in session.pins if pin.source == VISIT_RECORD.code)
+
+
+DRAFTER = Drafter(sources=(VISIT_DAY, VISIT_RECORD, COVERAGE, PRESCRIPTION, VISIT_PURPOSE, SELECTION, HEARING), collect=collect,
+                  compose=compose, header=header, candidates=shorten.candidates, candidate_purpose=shorten.CODE,
+                  can_share=_can_share)
 
 
 def report_rows(db, *, search=False):
@@ -521,8 +597,19 @@ def report_rows(db, *, search=False):
                NULL AS organization_id,NULL AS contact_id,status,provided_on,created_at,
                version,0 AS confirmed_version,NULL AS digest {old_text}
         FROM pharmacy_reports"""
-    if not table_exists(db, "documents"):
-        return f"({old})"
+    # 共通0059は下書きだけで、確定版と提供記録は0060で同時に加わる。
+    # 移行済みの表が失われた場合は旧台帳とみなさず、読取りの失敗を伝える。
+    tables = {row[0] for row in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
+        "('documents','document_versions','document_provisions','schema_migrations')")}
+    documents = tables - {"schema_migrations"}
+    if not documents or documents == {"documents"}:
+        applied = "schema_migrations" in tables and db.execute(
+            "SELECT 1 FROM schema_migrations WHERE module='core' AND number>=? LIMIT 1",
+            (60 if documents else 59,)).fetchone()
+        if not applied and not db.execute(
+                "SELECT 1 FROM pragma_table_info('documents') WHERE name='correction_reason'").fetchone():
+            return f"({old})"
     # 確定版の本文は、患者の範囲を絞った後に文書基盤で digest を確かめてから読む。
     new_text = ",d.draft_json,''" if search else ""
     return f"""({old}

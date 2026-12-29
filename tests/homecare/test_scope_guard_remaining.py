@@ -112,11 +112,14 @@ def test_every_write_op_carries_a_scope_decision():
     a record id in ``_WRITE_ROW_REFS``), office-wide and refused in a restricted launch, or reference data
     with no patient rows at all. Registering a new op fails this test until the decision is made."""
     import pharmacy_api
-    direct = {"building.confirm", "care-plan.create", "count-exception.create", "coverage.create",
+    direct = {"state.baseline", "state.confirm", "state.resolve", "state.review",
+              "discharge.save", "matching.review", "problem.create", "problem.update", "problem.close",
+              "problem.reopen", "problem.link", "problem.unlink",
+              "building.confirm", "care-plan.create", "count-exception.create", "coverage.create",
               "cooperation/enrollment.save", "cooperation/profile.save", "cooperation/profile.apply-patient",
               "cooperation/case.create", "cooperation/contact.create", "cooperation/incident.create",
               "prescription.preview", "drug-timeline.print", "drug-link.create", "prep-default.save",
-              "prescription.scan"}
+              "prescription.scan", "prescription.scan-start"}
     reference = {"checklist.decide", "adopted-drug.add", "adopted-drug.remove", "adopted-drug.preview", "adopted-drug.import",
                  "usage-preset.create", "usage-preset.update", "usage-preset.remove", "usage-preset.restore",
                  "usage-preset.reorder", "usage-preset.preview", "usage-preset.import",
@@ -137,6 +140,8 @@ def test_direct_patient_writes_are_refused_outside_the_scope(world):
                                                             "lines": [{"drug_name": "合成薬"}]}}),
         ("prescription.create", {"actor": actor, "values": {"patient_id": unlinked, "issued_on": "2026-02-01",
                                                             "lines": [{"drug_name": "合成薬"}]}}),
+        *((op, {"actor": actor, "patient": outside}) for op in
+          ("state.baseline", "state.confirm", "state.resolve", "state.review")),
         ("prep-default.save", {"actor": actor, "patient": outside}),
         ("coverage.create", {"actor": actor, "values": {"patient_id": outside, "kind": "medical",
                                                         "started_on": "2026-02-01", "confirmed_on": "2026-02-01",
@@ -156,12 +161,18 @@ def test_direct_patient_writes_are_refused_outside_the_scope(world):
         ("building.confirm", {"actor": actor, "patient_a": outside, "patient_b": inside, "same_building": True}),
         # #1429: 写真の経路の後半も、範囲の外の患者には片を足さない
         ("prescription.scan", {"actor": actor, "patient_id": outside, "symbols": [], "unreadable": 0}),
+        ("prescription.scan-start", {"actor": actor, "patient_id": outside, "read_ids": []}),
+        ("prescription.reconcile-preview", {"actor": actor, "patient_id": outside, "expected_patient_version": 1,
+                                            "action": "hold", "read_id": "invalid"}),
+        ("prescription.reconcile", {"actor": actor, "patient_id": outside, "expected_patient_version": 1,
+                                    "action": "hold", "read_id": "invalid", "request_key": "k" * 24,
+                                    "expected_digest": "0" * 64}),
     )
     for op, body in probes:
         with pytest.raises(ValueError, match="project_not_allowed"):
             _write(db, op, body, {11})
     assert db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == before, "拒否された登録は残らない"
-    assert not db.execute("SELECT 1 FROM pharmacy_patient_coverages WHERE patient_id=?", (outside,)).fetchone()
+    assert not db.execute("SELECT 1 FROM patient_coverages WHERE patient_id=?", (outside,)).fetchone()
     assert not db.execute("SELECT 1 FROM pharmacy_building_confirmations").fetchone()
 
 
@@ -226,6 +237,9 @@ def test_record_id_writes_are_refused_outside_the_scope(world, rows):
 def test_nested_id_writes_are_refused_outside_the_scope(world, rows):
     db, actor, inside, outside, _ = world
     probes = (
+        ("supply-observation.save", {"actor": actor, "values": {"patient_id": inside, "visit_id": rows["visit"]["visit_id"]}}),
+        ("supply-observation.save", {"actor": actor, "values": {
+            "patient_id": inside, "basis_prescription_id": rows["rx"]["prescription_id"]}}),
         # values の中の visit・episode・copied_from が範囲外の行を指す書込み
         ("episode.create", {"actor": actor, "values": {"visit_id": rows["visit"]["visit_id"]}}),
         ("work_item.create", {"actor": actor, "values": {"episode_id": rows["episode"]["episode_id"],
@@ -284,13 +298,20 @@ def hidden(world):
             ("pharmacy_visit_episodes", "episode_id"): episode}
     rx = _insert(db, "pharmacy_prescriptions", patient_id=outside)
     made["pharmacy_prescriptions", "prescription_id"] = rx
+    read_src = _insert(db, "pharmacy_read_sources", patient_id=outside, read_source_kind="techo", released_at=None)
+    made["pharmacy_read_sources", "read_source_id"] = read_src
+    disp_src = _insert(db, "pharmacy_dispensing_sources", read_source_id=read_src, patient_id=outside,
+                       dispensed_on="2026-12-18", state="pending", version=1)
+    made["pharmacy_dispensing_sources", "read_source_id"] = disp_src
     links_to = {"visit_id": visit, "episode_id": episode, "prescription_id": rx}
 
     def find(table, column):
         if (table, column) not in made:
             names = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+            assert {column, "patient_id"} <= names, (table, column)
             made[table, column] = _insert(db, table, patient_id=outside,
                                           **{name: value for name, value in links_to.items() if name in names})
+            assert db.execute(f"SELECT patient_id FROM {table} WHERE {column}=?", (made[table, column],)).fetchone()[0] == outside
         return made[table, column]
 
     return find
@@ -326,12 +347,14 @@ def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(worl
         ("pharmacy/dispensing.order", "id", "pharmacy_dispensing_orders", "order_id"),
         ("external-visit-occurrences", "id", "external_visits", "external_id"),
         ("visit-carryovers", "visit", "visits", "visit_id"),
+        ("visit-carryovers", "target", "visits", "visit_id"),
         ("history/visit", "id", "visits", "visit_id"),
         ("visit-move-preview", "id", "visits", "visit_id"),
         ("visit-move-slots", "id", "visits", "visit_id"),
         ("visit-batches", "visit", "visits", "visit_id"),
         ("visit-batches", "absence", "patient_absences", "absence_id"),
         ("absence-visits", "absence", "patient_absences", "absence_id"),
+        ("pharmacy/report-copy", "id", "documents", "document_id"),
         ("document", "id", "documents", "document_id"),
         ("document-review", "id", "documents", "document_id"),
         ("document-version", "id", "documents", "document_id"),

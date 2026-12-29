@@ -39,9 +39,13 @@ prepare_llama_files() {
         # the transfer and the rename) is not re-requested: a range
         # past the end answers 416 and would fail every re-run.
         _have=0; _want=""
-        if [ -f "$_fm_path.part" ] && [ ! -L "$_fm_path.part" ]; then
+        if [ -e "$_fm_path.part" ] || [ -L "$_fm_path.part" ]; then
+            model_part_usable "$_fm_path.part" \
+                || die "取得途中のファイルが通常の単独ファイルではありません。リンクや保存先を確認してください: $_fm_path.part"
             _have="$(wc -c < "$_fm_path.part" | tr -d ' ')"
             case "$_have" in ''|*[!0-9]*) _have=0 ;; esac
+        fi
+        if [ -n "$MODEL_SHA256_OVERRIDE" ] && [ -f "$_fm_path.part" ]; then
             _want="$(curl -fsIL -m 60 --retry 3 "$_fm_url" 2>/dev/null \
                 | tr -d '\r' | awk '
                     toupper($1) ~ /^HTTP\// { code=$2; v=""; bad=0; next }
@@ -73,7 +77,7 @@ prepare_llama_files() {
             printf '  取得途中のファイルは全容量を取得済みです（%s バイト）\n' "$_have"
         else
             # Keep about 1 GB free beside the remaining bytes. The exact
-            # pinned size bounds production downloads even when HEAD is unavailable.
+            # pinned size bounds production downloads without a HEAD request.
             if [ -n "$MODEL_SHA256_OVERRIDE" ]; then
                 if [ -n "$_want" ] && [ "$_want" -ge "$_have" ]; then
                     _rem_bytes=$((_want - _have))
@@ -302,7 +306,7 @@ _install_progress() {  # <stage-id> <running|complete>
 }
 
 # ---------------------------------------------------------------- 1. brew
-say "【1/6】基本ソフトの準備（Homebrew）"
+say "$(_install_stage_label brew)"
 _install_progress brew running
 if [ "$SKIP_BREW" -eq 1 ]; then
     skip "--no-brew のため省略します。git・Python・uv・llama.cpp・Chrome は別途導入済みである必要があります"
@@ -330,6 +334,7 @@ else
             _new="$_new $pkg"
         fi
     done
+    printf '  MCSログイン用のGoogle Chromeを確認します。薬局のアカウントは初期設定で登録します。\n'
     if [ "$OS" != Darwin ]; then
         skip "macOS ではないため Chrome の導入を省略します。Chrome／Chromium を別途導入してください"
     elif brew list --cask --versions google-chrome >/dev/null 2>&1 \
@@ -359,6 +364,7 @@ else
 fi
 
 # ----------------------------------------------------------- 2. hermes
+say "$(_install_stage_label runtime)"
 _install_progress runtime running
 LOCKED_DEPENDENCIES=0
 if [ -e "$REPO/deployment/sdc-release-lock.json" ] || [ -L "$REPO/deployment/sdc-release-lock.json" ]; then
@@ -388,10 +394,10 @@ fresh_unknown_hint() {
     fi
 }
 if [ "$RUNTIME_MODE" = standalone ]; then
-    say "【2/6】MCS 単独接続の実行環境"
     mkdir -p "$RUNTIME_HOME"
     if ! py_ok "$VENV_PY" 14 15; then
         PYBIN="$(find_py)" || die "Python 3.14 が必要です。brew install python@3.14 で導入してください"
+        require_app_sqlite "$PYBIN"
         preserve_old_venv
         if command -v uv >/dev/null 2>&1; then
             uv venv --python "$PYBIN" "$VENV"
@@ -400,6 +406,7 @@ if [ "$RUNTIME_MODE" = standalone ]; then
         fi
         : > "$PIP_MARK"
     fi
+    require_app_sqlite "$VENV_PY"
     REQUIREMENTS="$REPO/deployment/requirements-standalone.txt"
     [ -f "$REQUIREMENTS" ] || die "独立接続の依存一覧がありません。deployment/requirements-standalone.txt を確認してください"
     # The same pins with the sha256 of every published file: a download with other bytes is refused.
@@ -438,7 +445,6 @@ raise SystemExit(1 if _sdk_problem() else 0)
     MCS_PY="$VENV_PY"
     sum "2/6 実行環境:  独立した Python 環境と公式接続 SDK を導入"
 else
-say "【2/6】Hermes の実行環境"
 command -v uv >/dev/null 2>&1 \
     || die "Hermes の安全な依存設定を使うため uv が必要です。brew install uv を実行し、install.sh を再実行してください"
 mkdir -p "$HERMES_HOME"
@@ -597,10 +603,10 @@ if [ ! -e "$VENV" ] && [ ! -L "$VENV" ] && { [ -e "$VENV_INSTALL_MARK" ] || [ -L
     rm -f "$VENV_INSTALL_MARK" \
         || die "Hermes 実行環境の再開記録を整理できません。既存環境は保持しました"
 fi
-if { [ -n "$_runtime_backup" ] && [ ! -e "$_runtime_backup" ] && [ ! -L "$_runtime_backup" ] \
-        && { [ -e "$VENV" ] || [ -L "$VENV" ]; }; } || ! py_ok "$VENV_PY" 14 15; then
+if replacing_hermes_venv "$_runtime_backup" || ! py_ok "$VENV_PY" 14 15; then
     PYBIN="$(find_py)" \
         || die "Hermes には Python 3.14 が必要です（3.15以降は対象外）。brew install python@3.14 を実行して install.sh を再実行してください"
+    require_app_sqlite "$PYBIN"
     if { [ -e "$VENV" ] || [ -L "$VENV" ]; } \
             && [ -z "${MCS_UPDATE_RUN_LOCK_FD:-}" ] && [ -z "${MCS_UPDATE_RUNTIME_BACKUP:-}" ]; then
         # Moving or replacing an existing environment is only allowed for a
@@ -642,6 +648,7 @@ if { [ -n "$_runtime_backup" ] && [ ! -e "$_runtime_backup" ] && [ ! -L "$_runti
 else
     _venv="Python 環境を保持"
 fi
+require_app_sqlite "$VENV_PY"
 if [ "$LOCKED_DEPENDENCIES" -eq 1 ]; then
     locked_dependencies "$VENV_PY" || die "固定依存の導入が未完了です。記録を削除せず確認してください"
     rm -f "$PIP_MARK"
@@ -995,12 +1002,13 @@ _install_progress_hold=""
 # The OCR model cache lives in data/; a fresh install fetches it only after
 # bootstrap-fresh has verified the exact initial data inventory.
 if [ "$WITH_YOMITOKU" -eq 1 ]; then
+    printf '  追加OCRの専用環境とモデルを準備します。Yomitokuは非商用向けです。\n'
     "$MCS_PY" "$REPO/scripts/setup_yomitoku.py" --root "$MCS_ROOT" \
         || die "OCR専用環境の導入に失敗しました。既存モデルは保持しています"
     sum "追加OCR: $MCS_ROOT/ocr-venv/bin/yomitoku（利用開始は別途設定）"
 fi
 # -------------------------------------------------------- 3. plugin
-say "【3/6】Slack／Discord の操作カード用プラグイン"
+say "$(_install_stage_label plugin)"
 _install_progress plugin running
 if [ "$SKIP_PLUGIN" -eq 1 ]; then
     if [ "$RUNTIME_MODE" = standalone ]; then
@@ -1034,6 +1042,7 @@ fi
 
 # Install the independent helper before either llama or the regular services
 # can start using it. This is a prefix import; old open FDs remain sources.
+say "$(_install_stage_label log_helper)"
 _install_progress log_helper running
 mkdir -p "$MCS_DATA"
 "$MCS_PY" -I "$REPO/mcs/ops/run_log_install.py" "$MCS_ROOT" "$REPO" "$RECOVERY_DIR" \
@@ -1106,7 +1115,7 @@ live_model_list() {
 }
 
 # -------------------------------------------------- 4. local LLM server
-say "【4/6】この Mac で動かす AI（llama-server、ポート8080）"
+say "$(_install_stage_label llm)"
 _install_progress llm running
 # The model the running ai.mcs.llamaserver is known to load; empty while none is.
 LLAMA_MODEL_LIVE=""
@@ -1302,7 +1311,7 @@ PYMODEL
         *) warn "設定の AI モデル名（local_llm.model）を、起動中の $LLAMA_MODEL_LIVE に合わせられませんでした。設定を確認し、mcs_setup.py init の「AIモデル名」に $LLAMA_MODEL_LIVE を指定してください" ;;
     esac
 fi
-say "【5/6】定期収集などの常駐サービス（${RUNTIME_MODE}）"
+say "$(_install_stage_label services)"
 _install_progress services running
 # the agents stage 5/6 load log to / watch these — they must exist first
 # (new ones are 0700 via umask; existing modes are kept)
@@ -1330,8 +1339,7 @@ _private_recovery_file 700 "$RECOVERY_DIR/mcs_recover.py"
 _private_recovery_file 600 "$RECOVERY_DIR/repo_path"
 _private_recovery_file 600 "$WATCH_PLIST"
 if [ "$SKIP_SERVICES" -eq 1 ]; then
-    skip "--no-services のため省略します。後で次のコマンドで登録してください:"
-    skip "  $(shell_quote "$MCS_PY") $(shell_quote "$SETUP") services"
+    skip "--no-services のため登録を省略します。初期設定後の手順は最後に表示します"
     sum "5/6 常駐サービス: 省略（--no-services）"
 elif "$MCS_PY" "$SETUP" services; then
     ok "常駐サービスを登録しました"
@@ -1341,7 +1349,7 @@ else
 fi
 
 # --------------------------------- 6. update recovery (independent)
-say "【6/6】更新失敗に備える復旧ツールと監視"
+say "$(_install_stage_label recovery)"
 _install_progress recovery running
 if [ "$SKIP_RECOVERY" -eq 1 ]; then
     skip "--no-recovery のため省略します"
@@ -1392,6 +1400,7 @@ fi
 # The updater's plan reports these so a reinstall repeats the same opt-outs
 # without asking (mcs_update.INSTALL_ARGS; --no-services is the updater's own).
 # Updater runs add migration/repair opt-outs the operator did not choose.
+say "$(_install_stage_label options)"
 _install_progress options running
 if [ -z "${MCS_UPDATE_REINSTALL:-}" ]; then
     "$MCS_PY" "$REPO/mcs/ops/install_options.py" save "$MCS_ROOT/config.json" "$MCS_DATA/install_options.json" "$OPTIONS_BASE" "$@" \
@@ -1412,7 +1421,7 @@ trap '_install_stage_cleanup' EXIT
 SETUP_STATUS=0
 _init_completed=0
 PYQ="$(shell_quote "$MCS_PY")"
-SETUPQ="$(shell_quote "$SETUP")"
+MCSQ="$(shell_quote "$MCS_SHIM")"
 # `-m` resolves only from the checkout: install.sh may run from elsewhere.
 INREPO="cd $(shell_quote "$REPO") &&"
 # Display-only hint from the verified top-level config read in install.sh;
@@ -1467,35 +1476,34 @@ if [ "$_runtime_switched" -eq 1 ]; then
 elif [ "$_configured" -eq 1 ] && [ "$_scope_debt" -eq 1 ]; then
     printf 'ソフトの準備が完了しました。保存済みの設定を引き継ぎました。\n'
     printf '単独接続で通知を使うには、接続情報の登録が必要です。\n'
-elif [ "$_configured" -eq 1 ] && [ "$WITH_TAILSCALE" -eq 1 ]; then
-    printf 'ソフトの準備が完了しました。保存済みの設定を引き継ぎました。\n'
-    printf '固定URLとテナント管理者の設定を確認・再開するには %s setup accounts を実行してください。\n' "$(shell_quote "$MCS_SHIM")"
 elif [ "$_configured" -eq 1 ]; then
-    printf 'ソフトの準備が完了しました。必須の設定項目がそろっているため、初期設定の開始は不要です。\n'
+    printf 'ソフトの準備が完了しました。保存済みの基本設定を引き継ぎました。\n'
 else
     printf 'ソフトの準備が完了しました。まだ利用開始前の初期設定が必要です。\n'
 fi
 printf '%s' "$SUMMARY"
 printf '============================================================\n'
-if [ "$_setup_pending" -eq 0 ]; then
-    printf '\n設定と接続の状態は次のコマンドで確認できます:\n    %s %s check\n' "$PYQ" "$SETUPQ"
-    printf '設定を見直す場合:\n    %s setup\n' "$(shell_quote "$MCS_SHIM")"
-else
+if [ "$_setup_pending" -eq 1 ]; then
 if { [ "$_runtime_switched" -eq 1 ] || [ "$_scope_debt" -eq 1 ]; } && [ "$_configured" -eq 1 ]; then
 printf '\n切替後の設定では、保存済みの項目は引き継がれます。不足している接続情報だけを確認します。\n'
 else
 printf '\n初期設定で用意するもの\n'
-printf '  薬局で使うMCSのログインIDとパスワードを用意します。\n'
+printf '  事業所の共有MCSアカウントのログインIDとパスワードを用意します。\n'
 printf '  パスワードは初期設定の非表示の入力欄と、専用ChromeのMCSログイン画面で、本人が入力します。\n'
 printf '  投稿を取り込むには、専用 Chrome の起動・MCS へのログインが必要です。\n'
 if [ "$WITH_TAILSCALE" -eq 1 ]; then
     printf '  職場のTailscaleアカウントと、最初の管理者本人が使うMacかiPhoneを用意します。\n'
     printf '  管理者はまちそいを使う職員や共用PCを登録する人です。\n'
 fi
-printf '  初めての方は「必要な項目だけ設定する」を選んでください。\n'
+if [ "$DEFER_SETUP" -eq 0 ]; then
+    printf '  初めての方には「必要な項目だけ設定する」をおすすめします。\n'
+    printf '  設定する機能を絞る場合は「必要な機能を選ぶ（複数選択可）」に進みます。\n'
+fi
 printf '  外部チャットへの通知は任意です。後から追加できます（新しく使う場合の推奨はSlackです）。\n'
 fi
-if [ "$SKIP_SERVICES" -eq 1 ]; then
+if [ "$DEFER_SETUP" -eq 1 ]; then
+    printf '\n質問票の回答はまだ設定に反映されていません。初期設定は後で行います。\n'
+elif [ "$SKIP_SERVICES" -eq 1 ]; then
     printf '\n--no-services のため、サービスを起動する初期設定は後で行います。\n'
 elif [ -t 0 ] && [ -t 1 ]; then
     printf '\n  1) 続けて初期設定を始める（推奨）\n  2) 後で設定する（ログイン情報が手元にない場合）\n'
@@ -1509,7 +1517,7 @@ elif [ -t 0 ] && [ -t 1 ]; then
             _init_completed=1
         else
             printf '\nソフトの準備は完了していますが、初期設定は完了していません。\n'
-            printf '基本設定を保存済みの場合は %s setup accounts でアカウント設定から再開できます。\n' "$(shell_quote "$MCS_SHIM")"
+            printf '上に表示された未完了の項目から再開してください。\n'
         fi
     fi
 fi
@@ -1535,7 +1543,6 @@ if [ "$_slack_channels_fit" -eq 1 ]; then
 fi
 # Show follow-up steps for this install.
 printf '\n次にすること（上から順に）:\n'
-printf '    初期設定で済ませた手順は省いてください。\n'
 # The migration checklist belongs to machines that operated in Hermes mode
 # before: a fresh standalone installation (never configured) has no Hermes-side
 # bot connections to stop, however much connection setup it still owes.
@@ -1563,51 +1570,79 @@ fi
 # login and fights the MCS-managed server for the port, so it is called out
 # whenever a standalone machine still carries the file.
 if [ "$RUNTIME_MODE" = standalone ] && [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && [ -f "$HERMES_LLAMA_PLIST" ]; then
+    # Deferred setup and service exclusions are not all saved for a second run.
+    # Refer to the original command without echoing arguments supplied by the operator.
+    _install_again='install.sh を再実行してください。'
+    if [ "$DEFER_SETUP" -eq 1 ]; then
+        _install_again='今回の導入コマンドを同じ引数で再実行してください。--defer-setup や指定した除外オプションも残してください。'
+    fi
     if loaded ai.hermes.llamacpp 2>/dev/null; then
         printf '    - ポート8080のAIは現在もHermes管理のサーバー（ai.hermes.llamacpp）が応答しています。このまま利用できます。\n'
-        printf '      完全に独立させる場合は、Hermes側のサーバーを止めて登録を外し、install.sh を再実行してください。\n'
+        printf '      完全に独立させる場合は、Hermes側のサーバーを止めて登録を外し、%s\n' "$_install_again"
         printf '      保存済みのモデルは固定版と一致すれば自動で移動し、再取得は不要です。\n'
         printf '        launchctl bootout gui/%s/ai.hermes.llamacpp\n' "$(id -u)"
-        printf '        rm %s\n' "$(shell_quote "$HERMES_LLAMA_PLIST")"
-        printf '        sh %s install\n' "$(shell_quote "$REPO/scripts/mcs")"
     else
         printf '    - Hermes管理のAIサーバーの登録が残っています。ログインのたびに読み込まれ、MCS管理のサーバーと競合します。\n'
-        printf '      Hermes側を使い続ける場合はそのまま起動してください。使わない場合は登録を削除し、install.sh を再実行してください。\n'
+        printf '      Hermes側を使い続ける場合はそのまま起動してください。使わない場合は登録を削除し、%s\n' "$_install_again"
         printf '      保存済みのモデルは固定版と一致すれば自動で移動し、再取得は不要です。\n'
-        printf '        rm %s\n' "$(shell_quote "$HERMES_LLAMA_PLIST")"
+    fi
+    printf '        rm %s\n' "$(shell_quote "$HERMES_LLAMA_PLIST")"
+    if [ "$DEFER_SETUP" -eq 0 ]; then
         printf '        sh %s install\n' "$(shell_quote "$REPO/scripts/mcs")"
     fi
 fi
-if [ "$_setup_pending" -eq 1 ] && [ "$_init_completed" -eq 0 ]; then
-    printf '    基本設定がまだの場合は、先にこちらを実行してください。\n'
-    printf '    後で続ける場合のコマンド:\n       %s setup\n' "$(shell_quote "$MCS_SHIM")"
-    printf '    # 同じ初期設定を開く別のコマンド:\n'
-    printf '       %s %s init\n' "$PYQ" "$SETUPQ"
-elif [ "$_init_completed" -eq 1 ]; then
-    printf '    基本設定は完了しています（設定を見直す場合: %s setup）。\n' "$(shell_quote "$MCS_SHIM")"
-fi
-printf '    1. 専用ChromeでMCSにログインします。\n       %s setup browser\n' "$(shell_quote "$MCS_SHIM")"
-if [ "$SKIP_SERVICES" -eq 1 ]; then
-    printf '    自動実行の登録を省略したため、初期設定後に次を実行してください。\n'
-    printf '    %s %s services\n' "$PYQ" "$SETUPQ"
-fi
-if [ "$WITH_TAILSCALE" -eq 1 ]; then
-    printf '    2. このMacでTailscaleにサインインし、固定URLと職員登録を確認します。\n       %s setup accounts\n' "$(shell_quote "$MCS_SHIM")"
-    printf '    3. 固定URLを有効にしたら、次のコマンドでURLを表示してブックマークします。\n       %s setup remote --url\n' "$(shell_quote "$MCS_SHIM")"
-fi
-# Read the choices saved by init, not the pre-install snapshot. Never print a destination.
-_lineworks_mode=$("$MCS_PY" -I - "$REPO/mcs" "$MCS_ROOT/config.json" 2>/dev/null <<'PYLINEWORKS'
+# A successful init can still defer Chrome sign-in. Read the saved choices once
+# and return only fixed labels, never a login, destination or other config value.
+_guidance=$("$MCS_PY" -I - "$REPO/mcs" "$MCS_ROOT/config.json" 2>/dev/null <<'PYGUIDANCE'
 import sys
 sys.path.insert(0, sys.argv[1])
 import _mcs_path
+import account_setup
+import mcs_account
 from mcs_util import load_config_checked
 from setup_wizard import lineworks_setup_mode
 cfg = load_config_checked(sys.argv[2], wait=False)
 if cfg is None:
     raise SystemExit(1)
-print(lineworks_setup_mode(cfg))
-PYLINEWORKS
-) || _lineworks_mode=unknown
+_, account = mcs_account.resolve_account(cfg)
+path = "direct" if account_setup.direct_setup(cfg) else account_setup.branch(cfg)
+print(lineworks_setup_mode(cfg), account, path)
+PYGUIDANCE
+) || _guidance="unknown unknown unknown"
+read -r _lineworks_mode _account_state _account_path <<EOF
+$_guidance
+EOF
+if [ "$_setup_pending" -eq 1 ] && [ "$_init_completed" -eq 0 ]; then
+    if [ "$DEFER_SETUP" -eq 1 ]; then
+        printf '    MCSにログインする前に、質問票の最後に表示された「mcs setup init --sections …」を実行し、内容を確認して保存してください。\n'
+        printf '    参加メンバーの事業所と職種を取得しない場合は、オフで保存できたことを確認してください。未指定ならオンです。\n'
+        printf '    手順を控えていない場合は、もう一度質問票を開いてください。\n       %s setup survey install\n' "$MCSQ"
+    else
+        printf '    基本設定や接続先の設定をまだ保存していない場合は、先に初期設定を開きます。\n       %s setup\n' "$MCSQ"
+    fi
+fi
+case "$_account_state" in
+    unbound)
+        printf '    事業所の共有MCSアカウントをまだ登録していない場合は、専用Chromeでログインします。\n       %s setup browser\n' "$MCSQ" ;;
+    bound|bound_duplicate|legacy_alias)
+        printf '    事業所の共有MCSアカウントは登録済みです。\n' ;;
+    alias_conflict)
+        printf '    共有MCSアカウントの登録情報が一致しません。先に設定を点検してください。\n       %s setup check\n' "$MCSQ" ;;
+    *)
+        printf '    アカウントと通知の設定を読み取れませんでした。先に設定を点検してください。\n       %s setup check\n' "$MCSQ" ;;
+esac
+if [ "$SKIP_SERVICES" -eq 1 ]; then
+    printf '    自動実行の登録を省略したため、定期収集を使う場合は初期設定後に登録します。\n       %s setup services\n' "$MCSQ"
+fi
+if [ "$_account_path" = direct ] || [ "$_account_path" = local-staff ]; then
+    if [ "$_account_path" = direct ]; then
+        printf '    固定URLや職員登録が未完了なら、テナント管理者本人がTailscaleにサインインし、端末とパスキーを登録します。\n'
+    else
+        printf '    既存の固定URLを使う場合は、必要に応じて職員と端末の登録を確認します。\n'
+    fi
+    printf '       %s setup accounts\n' "$MCSQ"
+    printf '    有効にした固定URLを表示し、ブックマークします。\n       %s setup remote --url\n' "$MCSQ"
+fi
 if [ "$_lineworks_mode" = cards ] || [ "$_lineworks_mode" = text ]; then
     printf '\n    LINE WORKS の接続設定も必要です（詳しい説明: docs/guides/LINEWORKS.md）\n'
     printf '    初めて接続する場合は init で認証情報を登録します。登録済みなら check から進めてください。\n'
@@ -1623,14 +1658,20 @@ if [ "$_lineworks_mode" = cards ] || [ "$_lineworks_mode" = text ]; then
         printf '       %s %s -m lineworks_adapter service\n' "$INREPO" "$PYQ"
         printf '    登録と起動は docs/guides/LINEWORKS.md の手順5に沿って行ってください。\n'
     fi
-elif [ "$_lineworks_mode" != off ]; then
-    printf '    通知設定を読み取れませんでした。先に %s setup check で設定を確認してください。\n' "$(shell_quote "$MCS_SHIM")"
 fi
-printf '\n    最後に、初期設定と動作を確認します（最長10分）。\n       %s setup postinstall\n' "$(shell_quote "$MCS_SHIM")"
+if [ "$SKIP_SERVICES" -eq 1 ]; then
+    printf '\n    定期収集を使う場合に限り、サービスの登録と起動を確認してから初回の収集を点検します。\n'
+else
+    printf '\n    上の手順が済んだら、初期設定と初回の収集などを確認します（最長10分）。\n'
+fi
+printf '       %s setup postinstall\n' "$MCSQ"
+if [ "$_account_path" = mcs-only ]; then
+    printf '    初回の収集後、このMacで閲覧専用のまちそいを開けます。手順は docs/guides/LOCAL_CHAT.md の「起動」をご覧ください。\n'
+fi
 printf '    外部チャットへの通知を選んだ場合だけ、指定した通知先で受信を確認してください。\n'
 if [ "$RUNTIME_MODE" = standalone ]; then
     printf '\n動作状況の確認: %s %s -m mcs_standalone status\n' "$INREPO" "$PYQ"
     printf '詳しい説明: docs/guides/STANDALONE.md\n'
 fi
-printf '\n困ったとき: %s doctor で残っている項目と対処を確認できます（手順書: docs/guides/EASY_SETUP.md）\n' "$(shell_quote "$MCS_SHIM")"
+printf '\n困ったとき: %s doctor で残っている項目と対処を確認できます（手順書: docs/guides/EASY_SETUP.md）\n' "$MCSQ"
 exit "$SETUP_STATUS"

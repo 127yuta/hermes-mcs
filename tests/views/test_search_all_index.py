@@ -327,6 +327,34 @@ def test_a_failed_or_late_build_still_prepares_the_snapshot(published, tmp_path,
     search_text_index._fold_id.cache_clear()
 
 
+def test_the_index_never_takes_the_time_to_verify_the_grown_copy(published, tmp_path, monkeypatch):
+    """The verification budget follows the final file, which is larger than the copy the build started from."""
+    import search_text_index
+    source = published[0]
+    monkeypatch.setattr(snapshots, "SNAPSHOT_VERIFY_RATE_BPS", 32 * 1024)      # makes the small growth count
+    monkeypatch.setattr(search_text_index, "monotonic", lambda: 1000.0)        # the build itself costs no time
+    monkeypatch.setattr(snapshots, "monotonic", lambda: 0.0)
+
+    def budget(path):
+        return snapshots.snapshot_verify_timeout_s(str(path))
+
+    plain, indexed = tmp_path / "plain.db", tmp_path / "indexed.db"
+    snapshots._prepare_snapshot(str(source), str(plain), None)
+    assert _prepare(source, indexed)[0] == "built"
+    before, after = budget(plain), budget(indexed)
+    assert before + 2 < after < snapshots.SNAPSHOT_VERIFY_TIMEOUT_S + snapshots.SNAPSHOT_VERIFY_EXTRA_MAX_S
+    outcomes = []
+    for number, room in enumerate((before + 1, (before + after) / 2, after - 0.5, after + 0.5)):
+        path = tmp_path / f"edge-{number}.db"
+        state, tables = _prepare(source, path, 1000.0 + room + snapshots.SNAPSHOT_WORK_TAIL_S)
+        outcomes.append(state)
+        assert room >= budget(path), state
+        if state != "built":
+            assert tables == ["search_text_index"]
+            assert budget(path) < before + 0.5                                 # nothing of the index stays in the file
+    assert outcomes == ["stopped", "stopped", "stopped", "built"]
+
+
 def test_a_small_ledger_is_published_without_an_index(tmp_path):
     source = tmp_path / "small.db"
     ledger.Ledger(str(source)).close()

@@ -373,12 +373,16 @@ def test_runner_begin_run_requires_actual_backup_consent(restored, monkeypatch,
     import run_check
     from run_check_stage_testkit import _patch_run_check
 
+    # Both terminals have a login, so only restore consent can release the writer.
+    config = restored.parent / "config.json"
+    config.write_text(json.dumps({"mcs_login_id": "synthetic-login"}))
+    config.chmod(0o600)
     if consented:
         resumed(restored, approved(restored))
     for name, path in {
         "HOME": restored.parent, "DB": restored / "ledger.db",
         "LOCKFILE": restored / "run.lock", "ATTACH_DIR": restored / "attachments",
-        "CACHE": restored / "absent-token", "CONF_PATH": restored / "absent-config",
+        "CACHE": restored / "absent-token", "CONF_PATH": config,
     }.items():
         _patch_run_check(monkeypatch, name, str(path))
     monkeypatch.setattr(command_drain, "drain_commands", lambda *a, **kw: None)
@@ -411,6 +415,7 @@ def test_runner_begin_run_requires_actual_backup_consent(restored, monkeypatch,
 
     assert len(began) == int(consented)
     output = json.loads(capsys.readouterr().out)
+    assert "collection_skipped" not in output
     assert output.get("restore_consent_hold", False) is (not consented)
     assert notify_spool.restore_pending(str(restored)) is not None
     if consented:

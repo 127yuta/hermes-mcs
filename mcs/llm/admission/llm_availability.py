@@ -44,8 +44,12 @@ def _circuit_state(db) -> dict:
 def circuit_open_s(db) -> float:
     """Seconds the breaker stays open; 0 when closed. An unreadable or
     corrupt state file fails closed-open — it never blocks the lane."""
+    return _remaining_cooldown(_circuit_state(db))
+
+
+def _remaining_cooldown(state) -> float:
     # A negative stamp reads as unknown here and as already past before: 0 either way.
-    until = _finite_ts(_circuit_state(db).get("open_until"))
+    until = _finite_ts(state.get("open_until"))
     remaining = 0.0 if until is None else until - time.time()
     # No cooldown is ever written longer than _CIRCUIT_MAX_S: a longer one is a
     # stepped-back clock or a damaged file, and no call would run to clear it.
@@ -209,6 +213,11 @@ def circuit_failure(db) -> None:
     path = circuit_state_path(db)
     with _circuit_lock(path):
         state = _circuit_state(db)
+        # Another lane may have tripped the breaker while this request
+        # was in flight. Its failure must neither erase nor extend the wait.
+        if _remaining_cooldown(state):
+            _mark_llm_down(db)
+            return
         fails, streak = state.get("failures"), state.get("streak")
         fails = min(fails, _CIRCUIT_TRIP - 1) \
             if type(fails) is int and fails >= 0 else 0

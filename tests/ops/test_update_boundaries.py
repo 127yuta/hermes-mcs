@@ -3,6 +3,7 @@ import builtins
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 import run_log_install
 
 import pytest
@@ -26,18 +27,36 @@ def _installed_helper(tmp_path):
 def test_discovery_uses_copied_environment_and_bounded_owned_session(monkeypatch):
     source = {"GIT_TERMINAL_PROMPT": "1", "SYNTHETIC": "keep"}
     seen = []
+    monkeypatch.setattr(update_discovery, "time", SimpleNamespace(monotonic=iter([10, 12]).__next__))
 
     def run(argv, timeout, environment, stdin=None):
         seen.append((argv, timeout, environment))
+        if argv[3] == "remote":
+            return subprocess.CompletedProcess(argv, 0, "/synthetic/remote.git\n", "")
         return subprocess.CompletedProcess(argv, 0, "a" * 40 + "\trefs/tags/v1.2.3\n", "")
     monkeypatch.setattr("owned_process.run_owned", run)
     assert update_discovery.remote_tag_sha(
         "v1.2.3", checkout="/synthetic/checkout", environment=source) == "a" * 40
-    argv, timeout, env = seen[0]
+    lookup, (argv, timeout, env) = seen
+    assert lookup == (["/usr/bin/git", "-C", "/synthetic/checkout", "remote", "get-url", "origin"], 15, env)
     assert argv == ["/usr/bin/git", "-C", "/synthetic/checkout", "ls-remote", "origin",
                     "refs/tags/v1.2.3", "refs/tags/v1.2.3^{}"]
-    assert timeout == 15 and env["GIT_TERMINAL_PROMPT"] == "0"
+    assert timeout == 13 and env["GIT_TERMINAL_PROMPT"] == "0"
     assert env["SYNTHETIC"] == "keep" and source["GIT_TERMINAL_PROMPT"] == "1"
+
+
+@pytest.mark.parametrize("rc,expected", [(128, "git_failed: ls-remote"), (0, "git_timeout: ls-remote")])
+def test_failed_or_expired_origin_lookup_never_starts_a_network_command(monkeypatch, rc, expected):
+    monkeypatch.setattr(update_discovery, "time", SimpleNamespace(monotonic=iter([10, 25]).__next__))
+
+    def lookup(argv, timeout, environment):
+        assert argv[3:] == ["remote", "get-url", "origin"]
+        return subprocess.CompletedProcess(argv, rc, "https://CANARY@github.com/127yuta/hermes-mcs", "CANARY")
+
+    monkeypatch.setattr("owned_process.run_owned", lookup)
+    with pytest.raises(update_discovery.DiscoveryError, match=expected) as error:
+        update_discovery.remote_tag_sha("v1.2.3", checkout="/synthetic/checkout", environment={})
+    assert "CANARY" not in str(error.value)
 
 
 @pytest.mark.parametrize("detached", [False, True])

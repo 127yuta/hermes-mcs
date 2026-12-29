@@ -1,0 +1,9 @@
+{
+  "category": "changed",
+  "title": "抽出の再試行時刻を調べる際の処理を削減",
+  "summary": "次に抽出を再試行する時刻を調べる際、エラーの有無を先に確認し、成功した抽出結果の世代を調べる処理を減らします。再試行の対象、時刻、回数の上限は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["記録のメタデータが不正なJSONの場合や、投稿が別の部屋にある場合、投稿が削除済みの場合は、引き続き再試行の対象から除きます。"],
+  "refs": ["mcs/extract/llm/extract_llm_selection.py"],
+  "meaning_contract": "unchanged"
+}

@@ -42,7 +42,7 @@ def test_only_exact_sentences_and_originals_survive_held_or_dropped():
         return result
 
     assert short.candidates(materials, short.EXCERPTS.values(), ask=ask) == {
-        "guidance_excerpt": "12月3日に合成薬A錠5mgを中止していない。"}
+        "guidance_excerpt": "12月3日に合成薬A錠5mgを中止していない。", "consultation_excerpt": "合成。"}
     assert short.candidates(materials, original, ask=lambda _: pytest.fail("医師あて")) == {}
     assert result["candidates"] == {"guidance": "12月3日に合成薬A錠5mgを中止していない。"}
     assert result["held"]["consultation"]["reason"] == "ambiguous_source"
@@ -59,3 +59,31 @@ def test_synthetic_selection_and_default():
         result = purpose.accept(row["material"], dict(guidance=[1], consultation=[], points=[]))
         assert purpose.evaluation(result) == row["expect"]
         assert row["forbid"]["guidance"] in purpose.prompt_text(row["material"])
+
+
+def test_shortening_must_preserve_dates_names_doses_and_negation_and_be_compared():
+    first = "12月3日、合成薬A錠5mgを中止していない。"
+    text = first + "合成の追記。"
+
+    class Reading:
+        items = {"guidance_excerpt"}
+
+        def pin(self, source, record_id, *, items, text):
+            assert (source, record_id, items) == ("record", 3, ("guidance_excerpt",))
+
+        def choice(self, item):
+            return self.value
+
+        def chosen_against(self, *args, **kwargs):
+            return self.compared
+
+    reading = Reading()
+    record = {"record_id": 3, "guidance": text}
+    reading.compared = True
+    for reading.value in (first.replace("3日", "4日"), first.replace("A", "B"), first.replace("5mg", "10mg"),
+                          first.replace("していない", "した"), text, "", None):
+        assert short.selections(reading, "record", record) == {}
+    reading.value = first
+    assert short.selections(reading, "record", record) == {"guidance": first}
+    reading.compared = False
+    assert short.selections(reading, "record", record) == {}

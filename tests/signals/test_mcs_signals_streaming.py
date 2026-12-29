@@ -2,6 +2,7 @@
 changing output, ordering or read snapshot (synthetic data only)."""
 import gc
 import json
+import sqlite3
 
 import pytest
 
@@ -237,3 +238,53 @@ def test_streamed_detectors_never_interleave_statements(seeded, name):
         inside = [ref[:80] for kind, ref in events[first:last + 1]
                   if kind == "stmt"]
         assert not inside, inside
+
+
+def test_comm_concentration_streams_each_post_query_in_turn(led):
+    # Four posts per 72-hour window, then exactly three times the median.
+    for i in range(80):
+        _msg(led.db, i + 1, ts=NOW - (4 + 3 * (i // 4)) * DAY)
+    for i in range(12):
+        _msg(led.db, 100 + i, ts=NOW - 3600)
+    th = signal_policy.resolved_thresholds(led.db)
+    counts = []
+    old = led.db.row_factory
+
+    def factory(cursor, row):
+        counts[-1] += 1
+        return _Rows(cursor, row)
+
+    _Rows.live = _Rows.peak = 0
+    led.db.row_factory = factory
+    led.db.set_trace_callback(lambda sql: counts.append(0))
+    try:
+        (_, signal), = mcs_signals._comm_concentration(led.db, NOW, th, {})
+    finally:
+        led.db.set_trace_callback(None)
+        led.db.row_factory = old
+    assert counts == [1, 80, 92]  # room count, baseline, both profession windows
+    assert _Rows.peak <= 8
+    assert signal["context"]["baseline_window_median"] == 4
+    assert signal["context"]["posts"] == signal["context"]["threshold"] == 12
+
+
+@pytest.mark.parametrize("columns", [("project_id", "posted_at_ts"),
+                                     ("project_id", "profession", "posted_at_ts")])
+def test_comm_concentration_closes_on_row_error_without_reading_on(led, monkeypatch, columns):
+    for mid, days in enumerate((10, 9, 1), 1):
+        _msg(led.db, mid, ts=NOW - days * DAY)
+    th = signal_policy.resolved_thresholds(led.db)
+    failed = []
+
+    def factory(cursor, row):
+        if tuple(d[0] for d in cursor.description) == columns:
+            failed.append(cursor)
+            raise TypeError("row conversion")
+        return sqlite3.Row(cursor, row)
+
+    monkeypatch.setattr(led.db, "row_factory", factory)
+    with pytest.raises(TypeError, match="row conversion"):
+        list(mcs_signals._comm_concentration(led.db, NOW, th, {}))
+    cursor, = failed
+    with pytest.raises(sqlite3.ProgrammingError):
+        cursor.fetchone()

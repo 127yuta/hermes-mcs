@@ -668,10 +668,17 @@ def seed_reconcile(ledger):
     """Ensure one durable reconcile job per floored patient. Only a
     completed deep import gets a re-walk — mid-import patients are
     still covered by their own history cursor."""
-    # Release the read snapshot before per-patient commits admit another writer.
-    for r in ledger.db.execute(
-            "SELECT project_id FROM patients"
-            " WHERE history_floor IS NOT NULL AND history_floor != 0").fetchall():
+    # The run lock serializes reconcile drains. Finish the read before
+    # writing, then recheck candidates for reservations made in the meantime.
+    for r in ledger.db.execute("""
+            SELECT p.project_id FROM patients p
+            WHERE p.history_floor IS NOT NULL AND p.history_floor != 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM fetch_jobs j
+                  WHERE j.kind='reconcile' AND j.project_id=p.project_id
+                    AND j.message_id=0 AND j.state='pending')
+            ORDER BY p.project_id
+    """).fetchall():
         pid = r["project_id"]
         if not ledger.job_pending("reconcile", pid):
             # stagger first runs so a fleet doesn't refetch together
@@ -928,10 +935,16 @@ def seed_trickle(ledger, pids=None, since: int = 0) -> int:
 
     Archived patients are never seeded here — their import vehicle is the
     'history_head' job reserved atomically at archive time (Oracle R2)."""
-    rows = pids if pids is not None else [
-        r["project_id"] for r in ledger.known_patients()]
+    if pids is None:
+        if since == 0:
+            # Only -1 is final. Archive and job states can still change.
+            pids = [r[0] for r in ledger.db.execute(
+                "SELECT project_id FROM patients "
+                "WHERE history_floor IS NOT -1 ORDER BY project_id").fetchall()]
+        else:
+            pids = [r["project_id"] for r in ledger.known_patients()]
     n = 0
-    for pid in rows:
+    for pid in pids:
         if ledger.is_archived(pid):
             continue
         floor = ledger.history_floor(pid)

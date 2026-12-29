@@ -157,42 +157,58 @@ GENERATORS = {"modules": gen_modules, "signals": gen_signals,
               "stats": gen_stats, "cli": gen_cli, "release": gen_release}
 
 
-def render(readme: str) -> tuple[str, list[str]]:
-    out = readme
-    failed = []
-    for name, gen in GENERATORS.items():
-        begin = f"<!-- BEGIN GENERATED:{name} -->"
-        end = f"<!-- END GENERATED:{name} -->"
-        if (begin in out or end in out) and (
-                out.count(begin) != 1 or out.count(end) != 1
-                or out.index(begin) > out.index(end)):
-            failed.append(name)
+def _markers(name: str) -> tuple[str, str]:
+    return f"<!-- BEGIN GENERATED:{name} -->", f"<!-- END GENERATED:{name} -->"
+
+
+def _block_spans(text: str) -> tuple[dict[str, tuple[int, int]], list[str]]:
+    """Locate individual block bodies in generator order and flag damage or overlap."""
+    spans = {}
+    failed = set()
+    for name in GENERATORS:
+        begin, end = _markers(name)
+        start, stop = text.find(begin), text.find(end)
+        if start == stop == -1:
+            continue  # section not enabled
+        if start < 0 or stop < start or text.count(begin) != 1 or text.count(end) != 1:
+            failed.add(name)
             continue
-        if begin not in out or end not in out:
-            continue  # marker absent — section not enabled
-        pre, rest = out.split(begin, 1)
-        _, post = rest.split(end, 1)
+        start += len(begin)
+        for other, (left, right) in spans.items():
+            # Equal body offsets put one BEGIN immediately before another block's END.
+            if start <= right and left <= stop:
+                failed.update((name, other))
+        spans[name] = (start, stop)
+    return spans, [name for name in GENERATORS if name in failed]
+
+
+def render(readme: str) -> tuple[str, list[str]]:
+    # A replacement must never hide another section's damaged or nested markers.
+    spans, failed = _block_spans(readme)
+    if failed:
+        return readme, failed
+    replacements = []
+    for name, (start, stop) in spans.items():
         try:
-            body = gen()
+            body = GENERATORS[name]()
+            if any(marker in body for key in GENERATORS for marker in _markers(key)):
+                raise ValueError("generated body contains a reserved block marker")
         except Exception as e:  # import/parse failure must not delete text
             print(f"warning: generator '{name}' failed: {e}",
                   file=sys.stderr)
             failed.append(name)
             continue
-        out = f"{pre}{begin}\n\n{body}\n\n{end}{post}"
-    return out, failed
+        replacements.append((start, stop, body))
+    # Work backwards so offsets in the original document stay valid.
+    for start, stop, body in sorted(replacements, reverse=True):
+        readme = f"{readme[:start]}\n\n{body}\n\n{readme[stop:]}"
+    return readme, failed
 
 
 def generated_blocks(text: str) -> dict[str, str]:
-    """Body of every well-formed generated block, by name."""
-    blocks = {}
-    for name in GENERATORS:
-        begin = f"<!-- BEGIN GENERATED:{name} -->"
-        end = f"<!-- END GENERATED:{name} -->"
-        if text.count(begin) == 1 and text.count(end) == 1 \
-                and text.index(begin) < text.index(end):
-            blocks[name] = text.split(begin, 1)[1].split(end, 1)[0]
-    return blocks
+    """Compare individually well-formed pairs even if the base needs repair."""
+    spans, _ = _block_spans(text)
+    return {name: text[start:stop] for name, (start, stop) in spans.items()}
 
 
 def _text_at(rev: str, path: Path) -> str | None:

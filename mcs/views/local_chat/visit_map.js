@@ -141,7 +141,7 @@ function overlapText(found, ordered) {
 }
 
 function visitBreakLabel(rest) {
-  const place = rest.location === "office" ? "薬局" : rest.location === "start" ? "出発地付近" : rest.after_stop + "番の付近";
+  const place = rest.location === "office" ? hc.officeLabel() : rest.location === "start" ? "出発地付近" : rest.after_stop + "番の付近";
   return {place, time: rest.start + "〜" + rest.end, title: rest.after_return ? "帰着後の昼休憩" : rest.automatic ? "昼休憩" : "休憩"};
 }
 
@@ -175,11 +175,12 @@ function visitBreakPosition([x, y], width, height, w, h, points) {
 }
 
 function visitMapNote(data, {area, hint, ordered, shared, returning, lunch}) {
-  return [area ? "保存範囲は薬局から半径 " + area.radius + " km" : data.background?.unavailable ?
+  const office = hc.officeLabel();
+  return [area ? "保存範囲は" + office + "から半径 " + area.radius + " km" : data.background?.unavailable ?
     "保存した地図を検証できません。設定を確認してください" : data.roads.length ? "端末内の道路" : "地点の位置図（背景道路なし）",
     hint, data.preview ? "" : ordered ? "青い番号は訪問順" : "番号は一覧と共通",
     shared ? "同一地点は番号を併記（＋はほかの訪問件数）" : "",
-    data.start_point ? "直前の訪問先から出発し、薬局へ戻ります" : data.origin && !data.preview ? "発は出発地" : "",
+    data.start_point ? "直前の訪問先から出発し、" + office + "へ戻ります" : data.origin && !data.preview ? "発は出発地" : "",
     lunch ? "橙の線は休憩のための帰路" : "", returning ? "紫の線は最後の帰路" : "",
     data.roads_partial ? "一部の背景道路を省略" : "",
     data.attribution && !area?.routing ? data.attribution + " · " + mapEdition(data.edition) : ""].filter(Boolean).join("　");
@@ -190,7 +191,7 @@ const MAP_MOVES = {ArrowLeft: [-.2, 0], ArrowRight: [.2, 0], ArrowUp: [0, -.2], 
 function visitDrawing(box, data, choose, overlap = null) {
   // Operable with the keyboard, so not an image: a screen reader must hand the arrow keys over.
   const canvas = el("canvas", null, "visit-map-canvas", {tabIndex: 0, role: "application", "aria-roledescription": "地図",
-    "aria-label": (data.preview ? "薬局とダウンロードした周辺地図。" : "訪問先の位置図。各地点は一覧から選べます。") +
+    "aria-label": (data.preview ? hc.officeLabel() + "とダウンロードした周辺地図。" : "訪問先の位置図。各地点は一覧から選べます。") +
       "矢印キーで移動、プラスとマイナスで拡大・縮小できます。"});
   const note = el("p", null, "hc-quiet"), context = canvas.getContext?.("2d");
   if (!context) {
@@ -204,7 +205,7 @@ function visitDrawing(box, data, choose, overlap = null) {
   const area = data.background?.generation ? data.background : null;
   const backdrop = area ? visitBackdrop(canvas, area, paint) : null;
   const nearer = mapAction("拡大", () => scale(1.6)), further = mapAction("縮小", () => scale(1 / 1.6));
-  const reset = mapAction(data.preview ? "薬局周辺" : "全体", () => {overall(); paint();});
+  const reset = mapAction(data.preview ? hc.officeLabel() + "周辺" : "全体", () => {overall(); paint();});
   const extent = area ? mapAction("取得範囲", () => {zoom = 1; center = area.center; whole = true; paint();}) : null;
   const editHint = el("span", null, "map-edit-hint");
   const flag = mapAction("", () => {
@@ -306,7 +307,7 @@ function visitDrawing(box, data, choose, overlap = null) {
     for (const leg of lines) paintVisitLine(context, xy, leg.line,
       leg.to === "lunch" ? "#b65b06" : leg.to === "office" ? "#75508a" : "#135eb6", 3.5, true);
     const marker = (p, ...look) => paintVisitMarker(context, xy(p), ...look);
-    if (data.origin) marker(data.origin, data.preview || data.start_point ? "薬局" : "発", "#142e3b");
+    if (data.origin) marker(data.origin, data.preview || data.start_point ? hc.officeLabel() : "発", "#142e3b");
     if (data.start_point) marker(data.start_point, "発", "#142e3b");
     // A shared entrance may appear more than once in the itinerary, even for the same facility.
     const byKey = new Map(positions.map(p => [p.item.key, p.point.join(",")]));
@@ -440,6 +441,7 @@ function visitPlaceEditor(detail, {date, close, preview, picking, save}) {
   kind.value = detail.purpose || "entrance";
   const foot = mapField("片道徒歩（分）", walk), message = el("p", null, "hc-quiet", {role: "status"});
   const sync = () => {foot.hidden = walk.disabled = kind.value !== "parking";};
+  kind.setAttribute("data-draft-change", "");
   kind.onchange = sync; sync();
   let source = "manual", pick = false, draft = null;
   function coordinates(point, origin) {
@@ -468,7 +470,7 @@ function visitPlaceEditor(detail, {date, close, preview, picking, save}) {
     onMap.setAttribute("aria-pressed", String(pick));
   }
   const onMap = mapAction("地図で位置を指定", toggle, "button map-pick");
-  const noMap = el("p", "地図に基準となる地点がないため、地図では指定できません。経度と緯度を入力するか、先に設定で薬局の位置を登録してください。", "hc-quiet");
+  const noMap = el("p", "地図に基準となる地点がないため、地図では指定できません。経度と緯度を入力するか、先に設定で" + hc.officeLabel() + "の位置を登録してください。", "hc-quiet");
   // A caller that does not say leaves the button on; pressing it then gives the same answer.
   function offerMap(usable) {onMap.disabled = usable === false; noMap.hidden = !onMap.disabled;}
   if (detail.candidates.length) {
@@ -507,6 +509,7 @@ function visitPlaceEditor(detail, {date, close, preview, picking, save}) {
   form.onsubmit = event => {event.preventDefault(); return confirmPosition(false);};
   pane.append(form);
   draft = guardForm(form, "訪問先の位置");
+  bindEditorDraft(form, [detail.position ? "visitLocationEdit" : "visitLocationCreate", detail.key, detail.version, date]);
   offerMap(picking(null));
   return pane;
 }

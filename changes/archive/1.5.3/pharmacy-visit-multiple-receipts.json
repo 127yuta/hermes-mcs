@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "同じ訪問に複数の処方があるときは受取確認を先に表示します",
+  "summary": "調剤指図がある処方で処方箋の受取を確認できない場合は、別の処方の調剤指図を確認する前に、予定表に「受取未確認」と表示します。",
+  "upgrade": "設定変更はありません。",
+  "details": ["受取を確認できた後は、調剤指図と対応していない処方を確認できます。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_preparation.py", "tests/homecare/test_pharmacy_preparation.py"]
+}

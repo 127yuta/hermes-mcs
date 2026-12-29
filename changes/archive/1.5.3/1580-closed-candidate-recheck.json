@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "原文を閉じた後も課題の候補から古い抜粋を除外",
+  "summary": "課題の候補で原文を閉じた後に、元の記録が変わったと分かった場合も、古い抜粋と判断欄を取り除きます。原文の確認や判断の保存で権限がないと分かった場合は、候補を非表示にします。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "別の候補で判断を入力中の場合は、その入力を残し、一覧の更新を保留します。",
+    "判断の保存が競合したときや保存結果が分からないときは「画面を更新する」から表示中の候補を読み直せます。判断は再送しません。「戻る」を選ぶと入力が残ります。"
+  ],
+  "refs": ["#1580", "mcs/views/local_chat/pharmacy_problem_candidates.js", "mcs/views/local_chat/pharmacy_problems.js", "tests/views/local_chat_dom/suites/rx_problem_candidates.js"]
+}

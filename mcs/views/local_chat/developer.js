@@ -44,7 +44,7 @@ const BLOCKED = {
   insufficient_disk: ["Macの空き容量が足りません", "不要なファイルを片付けてから、この画面を開き直してください。"],
 };
 const RESULTS = {
-  applied: tag => [`${tag} に更新しました`, "画面を読み直すと、新しい版の画面になります。"],
+  applied: tag => [`${tag} に更新しました`, "画面を更新すると、新しい版の画面になります。"],
   already_applied: tag => [`${tag} はすでに使用中です`, ""],
   cancelled: tag => [`${tag} への更新を取り消しました`, "更新は行っていません。"],
   expired: tag => [`${tag} への更新を行えませんでした`, "時間内に始められなかったため、更新していません。必要なら、もう一度選んでください。"],
@@ -54,7 +54,7 @@ const RESULTS = {
   failed: tag => [`${tag} への更新を行えませんでした`, "Macの端末で mcs update status を実行し、状況を確認してください。"],
 };
 const UNDO_RESULTS = {
-  rolled_back: tag => [`${tag} から元の版へ戻しました`, "画面を読み直すと、元の版の画面になります。"],
+  rolled_back: tag => [`${tag} から元の版へ戻しました`, "画面を更新すると、元の版の画面になります。"],
   cancelled: tag => [`${tag} を元に戻す操作を取り消しました`, "いまの版をそのまま使えます。"],
   expired: tag => [`${tag} を元に戻せませんでした`, "時間内に始められなかったため、いまの版のままです。必要なら、もう一度選んでください。"],
   rollback_failed: tag => [`${tag} を元に戻せませんでした`, "Macの端末で mcs update status を実行し、状況を確認してください。"],
@@ -241,7 +241,7 @@ function reservationBox(row) {
   const [title, text] = (row.undo ? UNDO_RESULTS[row.status] || UNDO_RESULTS.rollback_failed : RESULTS[row.status] || RESULTS.failed)(row.tag);
   const extra = [];
   if (["applied", "rolled_back"].includes(row.status)) {
-    const reload = el("button", "画面を読み直す", null, {type: "button"});
+    const reload = el("button", "画面を更新する", null, {type: "button"});
     reload.addEventListener("click", () => location.reload());
     extra.push(reload);
   }

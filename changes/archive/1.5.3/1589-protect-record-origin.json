@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "訪問記録から聞き取りを登録し直しても共有範囲が広がらないようにしました",
+  "summary": "聞き取りから訪問記録に入れた箇所は、元の発言から利用先を選びます。記録から別の発言として登録し直すことはできません。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "引用に付けた内部の加筆も保護します。重ならない箇所は引き続き記録から選べます。",
+    "すでに重ねて登録した発言は元の記録を残し、新たな転記には使いません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_hearing_spans.py",
+    "mcs/homecare/pharmacy/pharmacy_hearings.py",
+    "mcs/homecare/pharmacy/pharmacy_hearing_evidence.py"
+  ]
+}

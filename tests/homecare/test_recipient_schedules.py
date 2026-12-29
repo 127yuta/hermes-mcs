@@ -193,3 +193,70 @@ def test_facility_and_organization_schedules_leave_out_errands(world):
     for target in targets:
         assert [row["visit_id"] for row in recipient_schedules.rows(db, REGISTRY, *target, day[:7])] == listed
     assert recipient_schedules.stale(db, REGISTRY, day[:7]) == []
+
+
+def test_schedule_precheck_binds_source_change_same_name_and_audit_receipt(world):
+    import json
+    import homecare_api
+    from homecare_document_contract import ContractError
+
+    db, actor, pid = world
+    day = homecare_visits.site_today()
+    month = day[:7]
+    visit = homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                                  "visit_date": day, "start_time": "10:00", "status": "planned"}, actor=actor)
+    first = recipient_schedules.preview(db, REGISTRY, "patient", pid, month, actor=actor)
+    assert first["review"]["output_kind"] == "schedule-patient"
+    assert first["review"]["issues"] == [] and len(first["review"]["digest"]) == 64
+
+    # First issue succeeds with the bound review digest and records audit metadata without duplicating names/text.
+    homecare_api.write(
+        db, "recipient-schedule.issue",
+        {"actor": actor, "recipient_type": "patient", "recipient_id": pid, "month": month,
+         "expected_preview": first["revision"], "expected_check": first["review"]["digest"]},
+        registry=REGISTRY, allowed=None, mcs_patients=list,
+    )
+    # Changing the visit after issuing raises source_changed and requires explicit confirmation.
+    homecare_visits.update(db, REGISTRY, visit["visit_id"], {"start_time": "15:00"},
+                           expected_version=visit["version"], actor=actor)
+    second = recipient_schedules.preview(db, REGISTRY, "patient", pid, month, actor=actor)
+    assert [issue["kind"] for issue in second["review"]["issues"]] == ["source_changed"]
+    assert second["review"]["digest"] != first["review"]["digest"]
+
+    # Missing check, wrong/extra kinds, or stale digest are all refused with no output record written.
+    before_outputs = db.execute("SELECT COUNT(*) FROM output_events").fetchone()[0]
+    with pytest.raises(ContractError, match="check_required"):
+        recipient_schedules.issue(db, REGISTRY, "patient", pid, month, actor=actor, expected=second["revision"])
+    with pytest.raises(ContractError, match="check_required"):
+        recipient_schedules.issue(db, REGISTRY, "patient", pid, month, actor=actor, expected=second["revision"],
+                                  expected_check=second["review"]["digest"], checked={"kinds": ["party"], "rows": {}})
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        recipient_schedules.issue(db, REGISTRY, "patient", pid, month, actor=actor, expected=second["revision"],
+                                  expected_check=first["review"]["digest"], checked={"kinds": ["source_changed"], "rows": {}})
+    assert db.execute("SELECT COUNT(*) FROM output_events").fetchone()[0] == before_outputs
+
+    # Confirming source_changed issues the updated schedule and stores only counts/kinds/version in output_events.
+    homecare_api.write(
+        db, "recipient-schedule.issue",
+        {"actor": actor, "recipient_type": "patient", "recipient_id": pid, "month": month,
+         "expected_preview": second["revision"], "expected_check": second["review"]["digest"],
+         "checked": {"kinds": ["source_changed"], "rows": {}}},
+        registry=REGISTRY, allowed=None, mcs_patients=list,
+    )
+    logged_scope = json.loads(db.execute(
+        "SELECT scope_json FROM output_events ORDER BY output_id DESC LIMIT 1"
+    ).fetchone()[0])
+    assert logged_scope["review"]["n"] == {"source_changed": 1}
+    assert logged_scope["review"]["ok"] == ["source_changed"]
+    assert "合成 患者" not in json.dumps(logged_scope, ensure_ascii=False)
+
+    # A same-name patient scheduled in the same month raises a party issue within scope only.
+    same_name = homecare_records.create(db, "patient", {"name": "合成　患者", "phone": "0"}, actor=actor,
+                                        registry=REGISTRY)["patient_id"]
+    homecare_visits.create(db, REGISTRY, {"patient_id": same_name, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                          "visit_date": day, "start_time": "11:00", "status": "planned"}, actor=actor)
+    third = recipient_schedules.preview(db, REGISTRY, "patient", pid, month, actor=actor)
+    assert any(issue["kind"] == "party" for issue in third["review"]["issues"])
+    # Restricted to only pid hides out-of-scope patient information.
+    scoped = recipient_schedules.preview(db, REGISTRY, "patient", pid, month, actor=actor, patients={pid})
+    assert not any(issue["kind"] == "party" for issue in scoped["review"]["issues"])

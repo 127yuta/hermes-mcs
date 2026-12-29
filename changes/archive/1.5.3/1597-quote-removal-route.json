@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "記録や報告書から外す引用を保存時に確認します",
+  "summary": "聞き取りから採った引用を外すときは、編集した文面と選択した引用の両方を確認します。ほかの引用や職員が書き加えた部分は残せます。",
+  "upgrade": "画面を更新してください。訪問記録の訂正にはこれまでどおり理由が必要です。",
+  "details": [
+    "訪問記録の下書き、確定後の訂正、報告書の下書きは、これまでと同じ操作と権限で保存します。",
+    "記録の版が変わったときや、選択した引用と本文の変更が合わないときは保存を止めます。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_document_routes.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_hearing_spans.py"
+  ]
+}

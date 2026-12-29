@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訪問を終えても、確認した使用回と未確認の使用回を区別",
+  "summary": "複数の使用回のうち一部を確認して訪問を終えた場合も、次の訪問で確認済みの内容を読めます。閲覧権限を失ったときは、以前の申し送りの本文や件数を再表示しません。",
+  "upgrade": "設定の変更は不要です。",
+  "details": ["訪問の完了後に実績が変わったときは、以前の回答で未確認の用件を閉じません。"],
+  "refs": ["#1595", "mcs/homecare/pharmacy/pharmacy_onsite_checks.py", "mcs/views/local_chat/pharmacy_onsite_checks.js"]
+}

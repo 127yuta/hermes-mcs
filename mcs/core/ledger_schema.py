@@ -9,6 +9,8 @@ static recovery contract in ledger_static_contract.
 """
 
 import sqlite3
+from contextlib import contextmanager
+from functools import partial
 
 import ledger_migrations
 from ledger_migrations import MigrationError
@@ -111,8 +113,79 @@ def initialize(db, *, schema_version: int) -> bool:
         db.execute(f"PRAGMA legacy_alter_table={legacy}")
 
 
-def _initialize(db, *, schema_version: int) -> bool:
-    db.executescript("""
+@contextmanager
+def create(db, *, schema_version: int):
+    """Commit the first schema and the caller's installation mark together."""
+    if db.in_transaction:
+        raise MigrationError("schema creation requires an idle connection")
+    with db:
+        # BEGIN IMMEDIATE itself allocates page 1. Pin the empty read first so
+        # a concurrent creator cannot leave us marking an existing database.
+        db.execute("BEGIN")
+        if db.execute("PRAGMA main.page_count").fetchone()[0]:
+            raise MigrationError("ledger is no longer empty")
+        yield _initialize(db, schema_version=schema_version, creating=True)
+
+
+def _team_post_ddl():
+    """Track effective sender attributes, not message volume or body edits.
+
+    Reconstruct the previous head from OLD and the first other indexed post.
+    Compare it with the actual head after the mutation. A move can affect two
+    senders, but a normal upsert which only advances updated_seen does no work.
+    No post content or contact labels are copied into the counter table.
+    """
+    fields = "project_id,sender_id,sender_type"
+    labels = "sender_name,organization,profession"
+    order = "posted_at_ts DESC,message_id DESC"
+    columns = f"{labels},posted_at_ts,message_id"
+    watched = f"{fields},{columns},body_state".split(",")
+    dirty = " OR ".join(f"OLD.{k} IS NOT NEW.{k}" for k in watched)
+    moved = " OR ".join(f"OLD.{k} IS NOT NEW.{k}" for k in fields.split(","))
+    ddl = ["""
+        CREATE TABLE IF NOT EXISTS team_post_versions(
+          project_id INTEGER NOT NULL, sender_id INTEGER NOT NULL, sender_type TEXT NOT NULL,
+          version INTEGER NOT NULL, PRIMARY KEY(project_id,sender_id,sender_type)) WITHOUT ROWID;
+    """]
+    for event, side in (("INSERT", "NEW"), ("DELETE", "OLD"), ("UPDATE", "OLD"), ("UPDATE", "NEW")):
+        key = ",".join(f"{side}.{k}" for k in fields.split(","))
+        match = f"({fields})=({key})"
+        valid = ("body_state IS NOT 'deleted' AND typeof(posted_at_ts)='integer' "
+                 "AND posted_at_ts BETWEEN 1 AND 253402300799")
+        condition = f"{side}.project_id>0 AND {side}.sender_id>0 AND {side}.sender_type<>''"
+        timing = event
+        if event == "UPDATE":
+            timing += " OF " + ",".join(watched)
+            condition += f" AND ({dirty if side == 'OLD' else moved})"
+        condition += (f" AND EXISTS(SELECT 1 FROM patients WHERE project_id={side}.project_id"
+                      " AND project_type IN ('medical','patient'))")
+        exclude = " AND message_id<>NEW.message_id" if event != "DELETE" else ""
+        prior = f"SELECT {columns} FROM messages WHERE {match} AND {valid}{exclude} ORDER BY {order} LIMIT 1"
+        if side == "OLD":
+            restored = ",".join(f"OLD.{k}" for k in columns.split(","))
+            prior = (f"SELECT * FROM ({prior}) UNION ALL SELECT {restored} "
+                     f"WHERE OLD.body_state IS NOT 'deleted' AND typeof(OLD.posted_at_ts)='integer' "
+                     f"AND OLD.posted_at_ts BETWEEN 1 AND 253402300799 ORDER BY {order} LIMIT 1")
+        # A first-ever post is the implicit version zero. A prior deletion
+        # already advanced the version, so reappearance cannot reuse an old decision.
+        if event == "INSERT":
+            condition += f" AND EXISTS({prior})"
+        ddl.append(f"""
+            CREATE TRIGGER IF NOT EXISTS team_post_{event.lower()}_{side.lower()} AFTER {timing} ON messages
+            WHEN {condition} AND
+              (SELECT 1,{labels} FROM ({prior})) IS NOT
+              (SELECT 1,{labels} FROM messages WHERE {match} AND {valid} ORDER BY {order} LIMIT 1)
+            BEGIN
+              INSERT INTO team_post_versions({fields},version) VALUES({key},1)
+              ON CONFLICT({fields}) DO UPDATE SET version=version+1;
+            END;
+        """)
+    return "".join(ddl)
+
+
+def _initialize(db, *, schema_version: int, creating=False) -> bool:
+    script = partial(ledger_migrations._script, db) if creating else db.executescript
+    script("""
         CREATE TABLE IF NOT EXISTS runs(
           run_id INTEGER PRIMARY KEY AUTOINCREMENT,
           started_at REAL, finished_at REAL,
@@ -176,7 +249,8 @@ def _initialize(db, *, schema_version: int) -> bool:
     ).fetchone() is not None
     # A newly created FTS table and its backfill must commit together.
     # Otherwise a failed backfill looks already initialized on reopen.
-    db.execute("BEGIN IMMEDIATE")
+    if not creating:
+        db.execute("BEGIN IMMEDIATE")
     try:
         db.execute("""
               CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts
@@ -185,11 +259,15 @@ def _initialize(db, *, schema_version: int) -> bool:
     except sqlite3.OperationalError:
         fts = False
     # adds v3 columns first — indexes/triggers depend on them
-    ledger_migrations._migrate(db, schema_version=schema_version, fts=fts, fts_created=fts and not had_fts)
-    db.executescript(f"""
+    ledger_migrations._migrate(db, schema_version=schema_version, fts=fts,
+                               fts_created=fts and not had_fts, commit=not creating)
+    script(f"""
           CREATE INDEX IF NOT EXISTS idx_patients_name ON patients(patient_name) WHERE patient_name IS NOT NULL;
           CREATE INDEX IF NOT EXISTS idx_messages_project_time
             ON messages(project_id, posted_at_ts);
+          CREATE INDEX IF NOT EXISTS idx_messages_team_sender
+            ON messages(project_id,sender_id,sender_type,posted_at_ts,message_id);
+          {_team_post_ddl()}
           CREATE INDEX IF NOT EXISTS idx_messages_notified
             ON messages(notified_at) WHERE notified_at IS NOT NULL;
           CREATE INDEX IF NOT EXISTS idx_messages_posted_ts
@@ -301,7 +379,7 @@ def _initialize(db, *, schema_version: int) -> bool:
             WHERE state IN ('granted','unknown');
         """)
     if fts:
-        db.executescript("""
+        db.execute("""
               CREATE TRIGGER IF NOT EXISTS messages_ai
               AFTER INSERT ON messages BEGIN
                 INSERT INTO messages_fts(rowid, body_text, sender_name)
@@ -309,7 +387,7 @@ def _initialize(db, *, schema_version: int) -> bool:
               END;
             """)
         _install_fts_update_trigger(db)
-    # only _migrate moves user_version, inside its own commit (Oracle F03)
+    # Only _migrate moves user_version, within the migration transaction.
     return fts
 
 
@@ -328,12 +406,14 @@ def _install_fts_update_trigger(db) -> None:
             "AND name='messages_au'").fetchone()
     if row is not None and _FTS_AU_MARK in (row[0] or ""):
         return
-    if not db.in_transaction:
+    own_transaction = not db.in_transaction
+    if own_transaction:
         db.execute("BEGIN IMMEDIATE")
     try:
         db.execute("DROP TRIGGER IF EXISTS messages_au")
         db.execute(_FTS_AU_SQL)
-        db.commit()
+        if own_transaction:
+            db.commit()
     except BaseException:
         db.rollback()
         raise

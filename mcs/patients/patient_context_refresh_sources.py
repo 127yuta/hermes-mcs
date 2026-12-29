@@ -18,6 +18,7 @@ import mcs_queries as context_queries
 import patient_context_projection as context_state
 import patient_context_quality_receipts
 import patient_context_refresh_state
+import patient_context_room_links
 from patient_context_refresh_state import _source_sig
 from patient_read_scope import read_snapshot
 
@@ -110,8 +111,8 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
             attachment_coverage = context_queries.attachment_ocr_coverage(db, pid, cfg, message_ids=mids)
         signed_scope = {key: scope.get(key) for key in ("project_id", "project_type", "karte_id", "is_archived")} if scope else None
         if signed_scope is not None:
-            signed_scope["permission_refusal"] = scope.get("fetch_reason") if scope.get("fetch_reason") in (
-                "forbidden", "permission_denied", "access_revoked") else None
+            refused = patient_context_refresh_state._out_of_scope({"scope": scope})
+            signed_scope["permission_refusal"] = (scope.get("fetch_reason") or "forbidden") if refused else None
         # The accepted cloud provider is signed as before; the local model and
         # each artifact's actual backend are matched by provenance instead.
         signature_parts = [signed_scope, contract, route["provider"], signed, dependencies["signature"],
@@ -124,13 +125,15 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
         if attachment_coverage["mode"] != "off":
             input_parts.append(attachment_coverage["signature"])
         scan_input_sig = patient_context_refresh_state._digest(input_parts)
-        result = {"scope": scope, "sources": sources, "_signed": signed,
+        revision = patient_context_room_links.revision(pid)
+        overview = [summary_contract] if revision is None else [summary_contract, revision]
+        result = {"scope": scope, "sources": sources, "_signed": signed, "room_link_revision": revision,
                 "contract": contract, "summary_contract": summary_contract,
                 "route": route, "dependencies": dependencies,
                 "acquisition": acquisition, "attachment_coverage": attachment_coverage,
                 "scan_source_sig": scan_source_sig, "scan_input_sig": scan_input_sig,
-                "source_sig": patient_context_refresh_state._digest([scan_source_sig, summary_contract]),
-                "input_sig": patient_context_refresh_state._digest([scan_input_sig, summary_contract])}
+                "source_sig": patient_context_refresh_state._digest([scan_source_sig, *overview]),
+                "input_sig": patient_context_refresh_state._digest([scan_input_sig, *overview])}
         if cutoff is not None:
             result['publication_cutoff'] = cutoff
         if recorded is not None:
@@ -390,12 +393,11 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
     # With a saved source failure, a completed scan that no audit has passed is shown only
     # after the receipts rule a refusal of its facts out.
     check_receipts = bool(check_quality and prior_failure)
-    assessment = None
+    assessments = []
     if check_receipts:
-        import semantic_policy
-        policy, errors = semantic_policy.semantic_config(cfg or {}, key_present=True)
+        policies, errors = patient_context_refresh_state._receipt_policies(cfg or {})
         if not errors:
-            assessment = patient_context_refresh_state._quality_assessment(policy)
+            assessments = [patient_context_refresh_state._quality_assessment(policy) for policy in policies]
     for key, scan in result.items():
         scan["_quality_block"] = None
         # This flag is a freshly verified read-side property, never trust a
@@ -465,21 +467,23 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
             # verdict, under any assessment: the one that refused them may have changed since.
             # An audit or skip verified above under the current assessment takes precedence over a
             # refusal saved under another one.
-            captured = None
-            if assessment is not None:
+            captured_list = []
+            capture_failed = not assessments
+            for assessment in assessments:
                 try:
-                    captured = _source_quality_capture(db, pid, cfg or {}, key, assessment, route=route,
+                    captured_list.append(_source_quality_capture(db, pid, cfg or {}, key, assessment, route=route,
                         scan_proof=(db, pid, _source_sig(by_key[key]), route, changes, scan,
                                     hydrate_ids.get(key, []) if hydrated else None),
-                        recorded_sig=by_key[key].get("_recorded_sig"))
+                        recorded_sig=by_key[key].get("_recorded_sig")))
                 except (ValueError, TypeError, KeyError):
-                    pass
-            if captured is None:
+                    capture_failed = True
+                    break
+            if capture_failed:
                 # Without a readable policy or an identity we cannot rule out a saved rejection.
                 # Keep the scan available to lane C for another verification attempt.
                 scan.update(_quality_block="unverified", audited=False)
             else:
-                refused = context_artifacts.quality_refused(db, pid, captured["identity"])
+                refused = any(context_artifacts.quality_refused(db, pid, cap["identity"]) for cap in captured_list)
         if refused:
             scan.update(_quality_block="rejected", audited=False)
     return result
@@ -1246,31 +1250,34 @@ def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None,
 
 
 def _source_quality_verified(db, pid, source, route, cfg, scan, *, scan_proof=None):
-    import semantic_policy
     try:
-        policy, errors = semantic_policy.semantic_config(cfg, key_present=True)
-        if errors or not patient_context_quality_receipts._quality_scope_allowed(db, pid, cfg):
+        policies, errors = patient_context_refresh_state._receipt_policies(cfg)
+        if errors or not policies or not patient_context_quality_receipts._quality_scope_allowed(db, pid, cfg):
             return False
         db.execute("SAVEPOINT source_quality_read")
         try:
-            captured = _source_quality_capture(db, pid, cfg, context_plan.source_key(source),
-                                               patient_context_refresh_state._quality_assessment(policy), route=route, scan_proof=scan_proof,
-                                               candidate_ref=scan.get("accepted_candidate_ref"),
-                                               rescan_signal_key=_rescan_signal(scan.get("_source_meta") or {}),
-                                               recorded_sig=source.get("_recorded_sig"))
-            identity = captured["identity"]
-            if (context_plan.source_signature(captured["sources"][0]) != context_plan.source_signature(source)
-                    or captured["chunks_sig"] != scan.get("_chunks_sig")
-                    or scan.get("source_quality_audit_key") != identity["audit_key"]
-                    or not patient_context_quality_receipts._quality_scope_allowed(db, pid, cfg, captured["sources"])
-                    or patient_context_quality_receipts._quality_failed(db, pid, identity)):
-                return False
             import semantic_runtime
-            descriptor = semantic_runtime.patient_source_assessment_descriptor(identity["assessment"], policy)
-            if scan.get("source_quality_state") == "skipped":
-                patient_context_quality_receipts._quality_integrity(db, pid)
-                return patient_context_quality_receipts._quality_skip_receipt(db, pid, identity, set(), policy["match_threshold"]) is not None
-            return semantic_runtime.patient_source_pass_verified(db, pid, identity, descriptor)
+            for policy in policies:
+                captured = _source_quality_capture(db, pid, cfg, context_plan.source_key(source),
+                                                   patient_context_refresh_state._quality_assessment(policy), route=route, scan_proof=scan_proof,
+                                                   candidate_ref=scan.get("accepted_candidate_ref"),
+                                                   rescan_signal_key=_rescan_signal(scan.get("_source_meta") or {}),
+                                                   recorded_sig=source.get("_recorded_sig"))
+                identity = captured["identity"]
+                if (context_plan.source_signature(captured["sources"][0]) != context_plan.source_signature(source)
+                        or captured["chunks_sig"] != scan.get("_chunks_sig")
+                        or not patient_context_quality_receipts._quality_scope_allowed(db, pid, cfg, captured["sources"])):
+                    return False
+                if scan.get("source_quality_audit_key") != identity["audit_key"]:
+                    continue
+                if patient_context_quality_receipts._quality_failed(db, pid, identity):
+                    return False
+                descriptor = semantic_runtime.patient_source_assessment_descriptor(identity["assessment"], policy)
+                if scan.get("source_quality_state") == "skipped":
+                    patient_context_quality_receipts._quality_integrity(db, pid)
+                    return patient_context_quality_receipts._quality_skip_receipt(db, pid, identity, set(), policy["match_threshold"]) is not None
+                return semantic_runtime.patient_source_pass_verified(db, pid, identity, descriptor)
+            return False
         finally:
             try:
                 db.execute("RELEASE source_quality_read")

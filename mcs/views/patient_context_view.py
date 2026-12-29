@@ -18,9 +18,10 @@ import time
 from clinical_scope import axis_version_for_extraction, source_axes, source_polarity
 import generation_store
 import mcs_queries
+import patient_context_room_links
 from patient_context import LABELS, extract_context
 from patient_read_scope import read_snapshot
-from mcs_util import locate_quote_span, valid_hash
+from mcs_util import locate_quote_span, sql_trim_whitespace, valid_hash
 from read_model import _records_coverage
 from snapshot_access import snapshot_meta
 from patient_allergy_view import allergy_posted_records as allergy_posted_records
@@ -31,8 +32,8 @@ from patient_observation_view import (_assertion_key, discrepancies as discrepan
                                       observations as observations)
 from local_chat_vocabulary import ACQUISITION_STATES, FOLLOWUP_KINDS
 
-# One source for every role surface (CLI --role, chat 表示順 buttons): labels and order only,
-# never authorization. "" is the default order.
+# One role vocabulary for background ordering and status filtering; never authorization.
+# "" is the default order.
 ROLE_LABELS = {"": "標準", "nurse": "看護", "physician": "医師", "pharmacy": "薬局", "care": "ケアマネ・介護",
                "helper": "訪問介護", "facility": "施設・通所", "rehab": "リハビリ", "nutrition": "栄養",
                "dental": "歯科", "msw": "相談員・連携"}
@@ -192,13 +193,27 @@ def evidence(db, project_id, *, cfg=None) -> dict:
         with read_snapshot(db, "patient_context_evidence_read", "patient_context_read_changed"):
             return _evidence(db, project_id, cfg=cfg)
 
-    return generation_store.reuse_projection(
-        db, "patient_context_evidence", project_id, cfg, _load,
-        ttl_s=EVIDENCE_REUSE_S, limit=_EVIDENCE_KEPT, now=lambda: time.monotonic())
+    # Staff decisions live outside the published MCS generation. Do not
+    # reuse a patient's earlier interpretation after a same-room relink.
+    with patient_context_room_links.reading():
+        key = _projection_room(project_id)
+        result = generation_store.reuse_projection(
+            db, "patient_context_evidence", key, cfg, _load,
+            ttl_s=EVIDENCE_REUSE_S, limit=_EVIDENCE_KEPT, now=lambda: time.monotonic())
+        if _projection_room(project_id) != key:
+            raise ValueError("patient_context_read_changed")
+        if key != project_id:
+            result["_room_link_revision"] = key[1]
+        return result
+
+
+def _projection_room(project_id):
+    revision = patient_context_room_links.revision(project_id)
+    return (project_id, revision) if revision else project_id
 
 
 def _evidence_key(db, project_id, cfg):
-    return generation_store.projection_key(db, "patient_context_evidence", project_id, cfg)
+    return generation_store.projection_key(db, "patient_context_evidence", _projection_room(project_id), cfg)
 
 
 def _revision_state(fact):
@@ -313,8 +328,13 @@ def _evidence(db, project_id, *, cfg=None) -> dict:
             entry["source_binding"] = source["_source_binding"]
         # A larger quote can contain different assertions, people or attributes.
         # Only identical source-bound meaning receives the discovery annotation.
-        matches = [i for i in items if entry["content_hash"] and entry["source"]
-                   and _assertion_key(i) == _assertion_key(entry)]
+        mid, digest, kind = entry["message_id"], entry["content_hash"], entry["source"]
+        entry_key = _assertion_key(entry) if items and digest and kind else None
+        # Earlier facts may have updated or appended rows. Both passes need
+        # all current candidates from the same source revision.
+        candidates = [item for item in items if entry_key is not None and item.get("message_id") == mid
+                      and item.get("content_hash") == digest and item.get("source") == kind]
+        matches = [item for item in candidates if _assertion_key(item) == entry_key]
         if (not matches and fact.get("project_id") == project_id and entry["source"] == "chat"
                 and entry["message_id"] and entry["content_hash"]):
             source_key = (entry["message_id"], entry["content_hash"])
@@ -326,12 +346,12 @@ def _evidence(db, project_id, *, cfg=None) -> dict:
             quote = entry.get("quote")
             span = locate_quote_span(body, quote) if body and isinstance(quote, str) else None
             if span and body[span[0]:span[1]] == quote == entry.get("evidence"):
-                for item in items:
+                for item in candidates:
                     if item.get("evidence_span") is not None or item.get("reported_subject") is not None:
                         continue
                     candidate = {**item, "subject": "unspecified", "reported_subject": item.get("subject"),
                                  "evidence_span": list(span)}
-                    if _assertion_key(candidate) == _assertion_key(entry):
+                    if _assertion_key(candidate) == entry_key:
                         matches.append(item)
         for match in matches:
             match.update(extra)
@@ -364,6 +384,79 @@ def background(ev, *, care=None) -> dict:
             "coverage": ev["coverage"], **({"care_events": care} if care is not None else {})}
 
 
+def state_items(db, ev, *, symptoms=False) -> dict:
+    """患者の状態: item rows of the published facts, checked again against the current posts.
+
+    A fact whose post was edited or deleted since is left out and counted. Without a published
+    reading, or when it cannot be projected (``published`` false), the same items are listed from
+    the source records, with no state."""
+    import patient_state_items
+
+    project_id = ev["project_id"]
+    if ev.get("_room_link_revision") != patient_context_room_links.revision(project_id):
+        raise ValueError("patient_context_read_changed")
+    # A projection failure must not reintroduce the very quote removed from the published view.
+    mids = {item["message_id"] for group in (ev["items"], ev.get("context_facts", ())) for item in group
+            if type(item.get("message_id")) is int}
+    posts = {row[0]: row[1:] for row in db.execute(
+        "SELECT m.message_id,m.content_hash,m.body_state,m.body_text,m.profession,"
+        "(SELECT COALESCE(MAX(seq),1) FROM message_revisions WHERE message_id=m.message_id) "
+        "FROM messages m WHERE m.project_id=? AND m.message_id IN (SELECT value FROM json_each(?))",
+        (project_id, json.dumps(sorted(mids))))}
+    professions = {mid: row[3] or None for mid, row in posts.items()}
+
+    def current(item):
+        if item.get("project_id", project_id) != project_id:
+            return False
+        if item.get("source", "chat") != "chat":
+            return True  # evidence() matched these against their own current source
+        post = posts.get(item.get("message_id"))
+        if not post or post[1] not in (None, "full") or not isinstance(post[2], str) or post[0] != item.get("content_hash"):
+            return False
+        quote, span = item.get("evidence") or item.get("quote"), item.get("evidence_span")
+        if not isinstance(quote, str) or not quote:
+            return False
+        if span is None:
+            return quote in post[2] and "id" not in item
+        return (isinstance(span, (tuple, list)) and len(span) == 2 and all(type(pos) is int for pos in span)
+                and 0 <= span[0] < span[1] <= len(post[2]) and post[2][span[0]:span[1]] == quote)
+
+    result = None
+    if ev["as_of"] is not None:
+        try:
+            result = _published_states(db, ev, posts, professions, current, symptoms=symptoms)
+        except (LookupError, TypeError, ValueError, sqlite3.Error):
+            pass   # the panel says the states are unavailable and lists the source records instead
+    if result is None:
+        items = [item for item in ev["items"] if current(item)]
+        result = {"view": "states", "published": False, "replaced": 0,
+                  "outdated": len(ev["items"]) - len(items),
+                  "rows": patient_state_items.source_rows(items, professions=professions, symptoms=symptoms)}
+    for row in result["rows"]:
+        if row["source"] == "chat":
+            row["source_revision"] = posts[row["message_id"]][4]
+    return result
+
+
+def _published_states(db, ev, posts, professions, current, *, symptoms):
+    import inference_dependency_loss
+    import patient_state_items
+
+    facts, lost = [], []
+    for fact in ev["context_facts"]:
+        (facts if current(fact) else lost).append(fact)
+    found = patient_state_items.project_items(
+        inference_dependency_loss.bind_facts(db, facts), bodies={mid: row[2] for mid, row in posts.items()},
+        professions=professions, invalidated=lost, symptoms=symptoms,
+        dependency_losses=inference_dependency_loss.read(db, ev["project_id"])["losses"])
+    pages = {item["source_key"]: item for item in ev["items"]
+             if item.get("source") == "attachment_ocr" and item.get("source_key")}
+    for row in found["rows"]:
+        page = pages.get(row["source_key"]) or {}
+        row.update({key: page.get(key) for key in ("parent_message_id", "attachment_id", "page")})
+    return {"view": "states", "published": True, "outdated": len(ev["context_facts"]) - len(facts), **found}
+
+
 def participant_posts(db, project_id, *, source_details=False):
     """Observed sender metadata only. A removed post is never a source for either view."""
     extra = ",sender_type,posted_at_ts" if source_details else ""
@@ -372,6 +465,42 @@ def participant_posts(db, project_id, *, source_details=False):
         f"SELECT sender_id,sender_name,profession,organization,posted_at,message_id{extra} FROM messages "
         "WHERE project_id=? AND sender_name IS NOT NULL AND sender_name != '' "
         f"AND body_state IS NOT 'deleted' ORDER BY {order} DESC,message_id DESC", (project_id,))
+
+
+def professional_posts(db, projects):
+    """One candidate and independent proof of a job title per sender and batch.
+
+    An earlier post (even one without a station) can establish a user's profession.
+    Its title or station must never fill in a field of the chosen post. A batch
+    without a usable affiliation still contributes identity evidence.
+    """
+    whitespace = sql_trim_whitespace()
+    for start in range(0, len(projects), 400):
+        batch = projects[start:start + 400]
+        marks = ",".join("?" for _ in batch)
+        yield from db.execute(f"""
+            WITH observed AS (
+                SELECT sender_id,trim(sender_type) AS sender_type,sender_name,profession,organization,message_id,
+                       CASE WHEN typeof(posted_at_ts)='integer' AND posted_at_ts BETWEEN 1 AND 253402300799
+                            THEN posted_at_ts END AS observed_at,
+                       typeof(profession)='text' AND trim(profession,?)!='' AND instr(profession,char(0))=0 AS titled,
+                       typeof(sender_name)='text' AND trim(sender_name,?)!='' AND instr(sender_name,char(0))=0
+                       AND typeof(organization)='text' AND trim(organization,?)!=''
+                       AND instr(organization,char(0))=0 AS usable
+                FROM messages
+                WHERE project_id IN ({marks}) AND body_state IS NOT 'deleted'
+                  AND typeof(sender_id)='integer' AND sender_id>0
+                  AND lower(trim(sender_type)) IN ('staff','user')
+            ), ranked AS (
+                SELECT *,max(titled) OVER (PARTITION BY sender_id,sender_type) AS has_title,
+                       row_number() OVER (PARTITION BY sender_id,sender_type
+                                          ORDER BY usable DESC,observed_at DESC,message_id DESC) AS position
+                FROM observed
+            )
+            SELECT sender_id,sender_type,sender_name,profession,CASE WHEN usable THEN organization END AS organization,
+                   message_id,observed_at AS posted_at_ts,has_title
+            FROM ranked WHERE position=1
+        """, (whitespace, whitespace, whitespace + ",", *batch))
 
 
 def participants(db, project_id) -> dict:

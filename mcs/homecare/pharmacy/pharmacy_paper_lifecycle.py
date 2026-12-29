@@ -1,0 +1,1533 @@
+"""紙の院外処方箋（JAHIS11）の版付き原指示・再確認判定・v2読取キー・3層分離投影（R06〜R08）。"""
+from __future__ import annotations
+
+from collections import Counter
+from copy import deepcopy
+from decimal import Decimal, InvalidOperation
+import hashlib
+import json
+import re
+import sqlite3
+import time
+import unicodedata
+
+from homecare_records import InvalidFields, calendar_date
+import pharmacy_read_sources as read_sources
+import pharmacy_usage_master as usage_master
+
+# R06: 調剤作業・再監査に影響する項目と、受付・期間確認・資料関連・参考表示のみの項目を分離する。
+DISPENSING_IMPACT_HEADER_FIELDS = frozenset({
+    "issued_on", "prescription_kind", "institution", "department", "prescriber",
+    "residual_instruction", "split", "refill_count", "note_prep", "note_divided",
+    "prep_groups", "mixes",
+})
+DISPENSING_IMPACT_LINE_FIELDS = frozenset({
+    "drug_name", "drug_code", "code_system", "code_type",
+    "amount", "unit", "potency", "single", "portions", "portion_codes", "standard_unit", "conversion",
+    "usage", "usage_code", "form", "route", "per_day", "days", "times",
+    "split_current", "split_total", "change_restrictions", "brand_preference",
+    "prep", "usage_supplements", "supplements",
+})
+NON_RECHECK_FIELDS = frozenset({
+    "expires_on", "receipt", "received_at", "recorded_at", "created_at", "updated_at",
+    "confirmed_at", "source_kind", "source_version", "read_source_kind", "read_source_version",
+    "read_key", "read_key_version", "legacy_read_key", "read_source_id",
+    "reference_note", "display_note", "document_id", "note", "version", "issued_on_basis",
+})
+
+_FIELD_CATEGORIES = {
+    "amount": "dosage", "unit": "dosage", "potency": "dosage", "single": "dosage",
+    "portions": "dosage", "portion_codes": "dosage", "standard_unit": "dosage", "conversion": "dosage",
+    "usage": "usage", "usage_code": "usage", "form": "usage", "route": "usage",
+    "per_day": "usage", "usage_supplements": "usage",
+    "days": "days", "times": "days",
+    "change_restrictions": "change_restriction", "brand_preference": "change_restriction",
+    "prep": "prep", "note_prep": "prep", "prep_groups": "prep", "mixes": "prep",
+    "split": "split", "split_current": "split", "split_total": "split", "note_divided": "split",
+    "residual_instruction": "residual",
+    "refill_count": "refill",
+    "drug_name": "drug", "drug_code": "drug", "code_system": "drug", "code_type": "drug",
+    "supplements": "usage",
+    "issued_on": "header", "prescription_kind": "header", "institution": "header",
+    "department": "header", "prescriber": "header",
+}
+
+_DECIMAL_TEXT = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffd]")
+_KEY_HEX = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _check_clean_text(value):
+    """文字化け（置換文字）や制御文字を拒否する。"""
+    if value is None:
+        return ""
+    if not isinstance(value, str) or _CONTROL_CHARS.search(value):
+        raise InvalidFields(["read"])
+    return value
+
+
+def _normalize_decimal(value):
+    """十進数の表記ゆれ（2.00 と 2 など）を正規化する。空値・分数・非数値はそのまま保持する。"""
+    if value is None:
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        text = str(value)
+    else:
+        text = _check_clean_text(value).strip()
+    if not text:
+        return ""
+    if not _DECIMAL_TEXT.fullmatch(text):
+        return text
+    try:
+        dec = Decimal(text).normalize()
+    except InvalidOperation:
+        return text
+    out = format(dec, "f")
+    return "0" if out in ("-0", "0") else out
+
+
+def _institution_name(value):
+    if isinstance(value, dict):
+        return value.get("name") or ""
+    return value or ""
+
+
+def _sorted_unique(items):
+    return sorted({item for item in (items or ()) if item})
+
+
+def _extract_supplements(items):
+    out = []
+    for entry in items or ():
+        if isinstance(entry, dict):
+            out.append({
+                "seq": entry.get("seq"),
+                "kind": entry.get("kind") or "",
+                "label": entry.get("label") or "",
+                "text": entry.get("text") or "",
+                "code": entry.get("code") or None,
+                **({"site": entry.get("site") or None} if "site" in entry else {}),
+            })
+        elif isinstance(entry, str) and entry:
+            out.append({"seq": None, "kind": "", "label": "", "text": entry, "code": None})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# R06 (#1626): 原指示抽出・版付き保持・作業影響ダイジェスト・再確認対象判定
+# ---------------------------------------------------------------------------
+
+
+def extract_paper_origin(parsed, index=0):
+    """``pharmacy_jahis_rx.parse_rx`` の結果から、許可された構造化原指示のみを抽出する。
+
+    保険情報・公費・住所・電話・82 番号・備考の自由文本文は含めない。
+    """
+    if not isinstance(parsed, dict) or parsed.get("format") != "rx" or parsed.get("version") != "11":
+        raise InvalidFields(["read"])
+    rx_list = parsed.get("prescriptions") or []
+    if not isinstance(rx_list, list) or not 0 <= index < len(rx_list):
+        raise InvalidFields(["read"])
+    rx = rx_list[index]
+    source = parsed.get("source") or {}
+    source_rps = source.get("rps") or []
+
+    lines = []
+    position = 0
+    for rp_idx, block in enumerate(rx.get("rps") or (), 1):
+        src_rp = source_rps[rp_idx - 1] if rp_idx - 1 < len(source_rps) else {}
+        src_drugs = src_rp.get("drugs") or []
+        usage = block.get("usage") or {}
+        rp_no = src_rp.get("rp_no") or rp_idx
+        rp_prep = _sorted_unique(block.get("prep"))
+        usage_supps = _extract_supplements(src_rp.get("usage_supplements"))
+        form = src_rp.get("form") or usage.get("form") or ""
+        unit_label = usage.get("unit") or ""
+        quantity = src_rp.get("quantity")
+        split_current = src_rp.get("split_current")
+        split_total = src_rp.get("split_total")
+        effective_qty = split_current if split_current is not None else quantity
+        days = effective_qty if unit_label == "日分" and "divided_total" not in block else None
+        times = effective_qty if unit_label == "回分" and "divided_total" not in block else None
+
+        for drug_idx, drug in enumerate(block.get("drugs") or (), 1):
+            position += 1
+            src_drug = src_drugs[drug_idx - 1] if drug_idx - 1 < len(src_drugs) else {}
+            drug_prep = _sorted_unique([*rp_prep, *(drug.get("prep") or ())])
+            lines.append({
+                "origin_key": f"{rp_no}:{drug_idx}",
+                "origin_position": position,
+                "position": position,
+                "rp_no": rp_no,
+                "seq": src_drug.get("seq") or drug_idx,
+                "drug_name": drug.get("name") or "",
+                "drug_code": drug.get("code") or "",
+                "code_type": drug.get("code_type") or "",
+                "code_system": "mhlw_medicine" if drug.get("code_type") == "receipt" and drug.get("code") else "",
+                "amount": _normalize_decimal(drug.get("amount")),
+                "unit": drug.get("unit") or "",
+                "potency": "2" if drug.get("potency") is True else "1",
+                "single": _normalize_decimal(src_drug.get("single")) if src_drug.get("single") is not None else "",
+                "portions": [_normalize_decimal(p) for p in (src_drug.get("portions") or ())],
+                "portion_codes": [_check_clean_text(c) for c in (src_drug.get("portion_codes") or ())],
+                "standard_unit": "",
+                "conversion": _normalize_decimal(src_drug.get("conversion")) if src_drug.get("conversion") is not None else "",
+                "usage": usage.get("name") or "",
+                "usage_code": src_rp.get("code") or "",
+                "form": form,
+                "route": "",
+                "per_day": int(usage["frequency"]) if str(usage.get("frequency") or "").isdigit() else None,
+                "days": days,
+                "times": times,
+                "split_current": split_current,
+                "split_total": split_total,
+                "change_restrictions": _sorted_unique(src_drug.get("change_restrictions")),
+                "brand_preference": bool(src_drug.get("brand_preference", False)),
+                "prep": drug_prep,
+                "usage_supplements": usage_supps,
+                "supplements": _extract_supplements(src_drug.get("supplements")),
+            })
+
+    note_prep = sorted(
+        [{"seq": item.get("seq"), "kind": item.get("kind")} for item in (source.get("note_prep") or ())],
+        key=lambda x: (x["seq"] or 0, x["kind"] or ""),
+    )
+    split_val = dict(source["split"]) if isinstance(source.get("split"), dict) else None
+    return {
+        "source_kind": "rx",
+        "source_version": parsed["version"],
+        "issued_on": rx.get("issued_on") or "",
+        "prescription_kind": "regular",
+        "institution": _institution_name(rx.get("institution")),
+        "department": rx.get("department") or "",
+        "prescriber": rx.get("prescriber") or "",
+        "expires_on": source.get("expires_on"),
+        "residual_instruction": source.get("residual_instruction"),
+        "split": split_val,
+        "refill_count": source.get("refill_count"),
+        "note_prep": note_prep,
+        "note_divided": bool(source.get("note_divided", False)),
+        "prep_groups": [],
+        "mixes": [],
+        "lines": lines,
+    }
+
+
+def _portion_codes(codes, portions):
+    """221 の量と同じ順で空き枠も残す。1欄は原本と同じく最大8文字。"""
+    if codes is None:
+        return []
+    if (not isinstance(codes, (list, tuple)) or codes and not 2 <= len(codes) == len(portions) <= 5
+            or any(not isinstance(code, str) or len(code) > 8 or code != code.strip(" 　")
+                   or "," in code or not code.isprintable() for code in codes)):
+        raise InvalidFields(["paper_origin"])
+    return [_check_clean_text(code) for code in codes]
+
+
+def _normalize_line_entry(raw_line, index):
+    """確定処方行または原指示行を共通比較表現へ正規化する。"""
+    dosage = raw_line.get("dosage") if isinstance(raw_line.get("dosage"), dict) else {}
+    direction = raw_line.get("direction") if isinstance(raw_line.get("direction"), dict) else {}
+    rp_no = raw_line.get("rp_no") or 1
+    seq = raw_line.get("seq") or index
+    position = raw_line.get("position") or index
+    origin_position = raw_line.get("origin_position", raw_line.get("source_position"))
+    origin_key = raw_line.get("origin_key") or (
+        f"pos:{origin_position}" if origin_position is not None else f"{rp_no}:{seq}"
+    )
+
+    raw_potency = raw_line.get("potency", dosage.get("potency", "1"))
+    if isinstance(raw_potency, bool):
+        potency = "2" if raw_potency else "1"
+    else:
+        potency = str(raw_potency or "1")
+
+    raw_portions = raw_line.get("portions", dosage.get("portions")) or ()
+    portions = [_normalize_decimal(p) for p in raw_portions]
+    raw_single = raw_line.get("single", dosage.get("single"))
+    raw_conv = raw_line.get("conversion", dosage.get("conversion"))
+
+    return {
+        "origin_key": str(origin_key),
+        "origin_position": origin_position,
+        "position": position,
+        "rp_no": rp_no,
+        "seq": seq,
+        "drug_name": raw_line.get("drug_name", raw_line.get("name", "")) or "",
+        "drug_code": raw_line.get("drug_code", raw_line.get("code", "")) or "",
+        "code_system": raw_line.get("code_system") or "",
+        "code_type": raw_line.get("code_type") or "",
+        "amount": _normalize_decimal(raw_line.get("amount", dosage.get("amount", ""))) or "",
+        "unit": raw_line.get("unit", dosage.get("unit", "")) or "",
+        "potency": potency,
+        "single": _normalize_decimal(raw_single) if raw_single not in (None, "") else "",
+        "portions": portions,
+        "portion_codes": _portion_codes(raw_line.get("portion_codes"), portions),
+        "standard_unit": raw_line.get("standard_unit", dosage.get("standard_unit", "")) or "",
+        "conversion": _normalize_decimal(raw_conv) if raw_conv not in (None, "") else "",
+        "usage": raw_line.get("usage") or "",
+        "usage_code": raw_line.get("usage_code", direction.get("code", "")) or "",
+        "form": raw_line.get("form", direction.get("form", "")) or "",
+        "route": raw_line.get("route") or "",
+        "per_day": raw_line.get("per_day"),
+        "days": raw_line.get("days"),
+        "times": raw_line.get("times"),
+        "split_current": raw_line.get("split_current"),
+        "split_total": raw_line.get("split_total"),
+        "change_restrictions": _sorted_unique(raw_line.get("change_restrictions")),
+        "brand_preference": bool(raw_line.get("brand_preference", False)),
+        "prep": _sorted_unique(raw_line.get("prep")),
+        "usage_supplements": _extract_supplements(raw_line.get("usage_supplements")),
+        "supplements": _extract_supplements(raw_line.get("supplements")),
+    }
+
+
+def _normalize_snapshot(data):
+    """parse_rx 結果・版エントリ・原指示・登録処方を共通スナップショット形式へ揃える。"""
+    if not isinstance(data, dict):
+        raise InvalidFields(["read"])
+    version = None
+    if "snapshot" in data and isinstance(data["snapshot"], dict):
+        version = data.get("version")
+        data = data["snapshot"]
+    if data.get("format") == "rx" and "prescriptions" in data:
+        data = extract_paper_origin(data)
+    if version is None:
+        version = data.get("version")
+
+    header = {
+        "issued_on": data.get("issued_on") or "",
+        "prescription_kind": data.get("prescription_kind") or "regular",
+        "institution": _institution_name(data.get("institution")),
+        "department": data.get("department") or "",
+        "prescriber": data.get("prescriber") or "",
+        "residual_instruction": data.get("residual_instruction"),
+        "split": dict(data["split"]) if isinstance(data.get("split"), dict) else None,
+        "refill_count": data.get("refill_count"),
+        "note_prep": sorted(
+            [{"seq": item.get("seq"), "kind": item.get("kind")} for item in (data.get("note_prep") or ())],
+            key=lambda x: (x["seq"] or 0, x["kind"] or ""),
+        ),
+        "note_divided": bool(data.get("note_divided", False)),
+        "prep_groups": deepcopy(data.get("prep_groups") or []),
+        "mixes": deepcopy(data.get("mixes") or []),
+    }
+    meta = {k: data.get(k) for k in NON_RECHECK_FIELDS if k in data}
+    raw_lines = data.get("lines") or []
+    lines = [_normalize_line_entry(row, idx) for idx, row in enumerate(raw_lines, 1)]
+    return {"version": version, "header": header, "meta": meta, "lines": lines}
+
+
+def dispensing_work_digest(record_or_origin):
+    """調剤作業に効く確定指示だけを安定順でハッシュ化する。
+
+    期限（52）・受付時刻・読取元・参考表示など再確認対象外の差では変化しない。
+    """
+    snap = _normalize_snapshot(record_or_origin)
+    trace = (record_or_origin.get("snapshot") or record_or_origin).get("trace")
+    if trace:
+        # Excluded rows do not affect work. Keep the slots of inserted rows so restrictions cannot move unnoticed.
+        trace = _clean_trace(trace, snap["lines"])
+        lines = [snap["lines"][pos - 1] if pos is not None else None for pos in trace["row_ids"]]
+    else:
+        lines = sorted(snap["lines"], key=lambda r: (r["rp_no"], r["position"], r["origin_key"]))
+    payload = {
+        "header": snap["header"],
+        "lines": [
+            None if row is None else {k: row[k] for k in sorted(DISPENSING_IMPACT_LINE_FIELDS)
+                                      if k != "portion_codes" or any(row[k])}
+            for row in lines
+        ],
+    }
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def append_version(versions, snapshot, *, basis="rx_original", reason=None):
+    """既存の版履歴を書き換えずに新しい版を追記して返す。"""
+    history = list(versions or ())
+    next_ver = (history[-1]["version"] + 1) if history else 1
+    normalized = extract_paper_origin(snapshot) if (
+        isinstance(snapshot, dict) and snapshot.get("format") == "rx" and "prescriptions" in snapshot
+    ) else deepcopy(snapshot)
+    entry = {
+        "version": next_ver,
+        "basis": basis,
+        "reason": reason,
+        "work_digest": dispensing_work_digest(normalized),
+        "snapshot": normalized,
+    }
+    history.append(entry)
+    return history
+
+
+def _line_identity_keys(lines):
+    """行対応用のキーを作る。同じ薬の朝夕（別RP・別seq）を混同しない。"""
+    counts = {}
+    keys = []
+    for row in lines:
+        base = row["origin_key"]
+        seen = counts.get(base, 0) + 1
+        counts[base] = seen
+        keys.append(base if seen == 1 else f"{base}#{seen}")
+    return keys
+
+
+def recheck_targets(original, revised):
+    """紙の原指示と訂正後の指示を比較し、調剤作業の再確認対象を判定する（R06）。
+
+    用量・用法・日数・変更制限・残薬/分割/リフィル指示・調剤方法などの変更は再確認対象とし、
+    使用期限（52）・受付・照合・記録時刻・読取元・参考表示だけの変更では再確認を発生させない。
+    """
+    if isinstance(revised, dict) and isinstance(revised.get("paper_origin"), dict):
+        return _recheck_snapshots(_normalize_snapshot(original), _registered_snapshot(revised),
+                                  registered_lines=revised.get("lines"))
+    return _recheck_snapshots(_normalize_snapshot(original), _normalize_snapshot(revised))
+
+
+def _recheck_snapshots(orig, rev, *, registered_lines=None):
+    header_changes = []
+    affected_targets = []
+    non_recheck_changes = []
+    impact = {
+        "dosage": False, "usage": False, "days": False, "change_restriction": False,
+        "prep": False, "split": False, "residual": False, "refill": False,
+        "drug": False, "metadata_only": False,
+    }
+
+    # 1. 作業影響のあるヘッダ・全体指示
+    for field in sorted(DISPENSING_IMPACT_HEADER_FIELDS):
+        before, after = orig["header"].get(field), rev["header"].get(field)
+        if before != after:
+            cat = _FIELD_CATEGORIES.get(field, "header")
+            item = {
+                "scope": "header",
+                "field": field,
+                "original": before,
+                "revised": after,
+                "affects_dispensing": True,
+                "category": cat,
+            }
+            header_changes.append(item)
+            affected_targets.append(item)
+            if cat in impact:
+                impact[cat] = True
+
+    # 2. 再確認不要なメタ項目（52期限・受付・記録時刻・読取元・参考表示）
+    all_meta_keys = sorted((set(orig["meta"]) | set(rev["meta"])) - {"version"})
+    for field in all_meta_keys:
+        before, after = orig["meta"].get(field), rev["meta"].get(field)
+        if before != after:
+            item = {
+                "scope": "metadata",
+                "field": field,
+                "original": before,
+                "revised": after,
+                "affects_dispensing": False,
+                "category": "metadata",
+            }
+            header_changes.append(item)
+            non_recheck_changes.append(item)
+
+    # 3. 明細行の対応付けと差分（元位置キーで追跡し、位置変更・追加・削除を明示する）
+    orig_keys = _line_identity_keys(orig["lines"])
+    rev_keys = _line_identity_keys(rev["lines"])
+    orig_map = dict(zip(orig_keys, orig["lines"], strict=True))
+    rev_map = dict(zip(rev_keys, rev["lines"], strict=True))
+    registered = dict(zip(rev_keys, registered_lines, strict=True)) if registered_lines else {}
+
+    line_changes = []
+    ordered_keys = list(orig_keys) + [k for k in rev_keys if k not in orig_map]
+    for key in ordered_keys:
+        o_row = orig_map.get(key)
+        r_row = rev_map.get(key)
+        if o_row is None:
+            entry = {
+                "origin_key": key,
+                "status": "added",
+                "original_position": None,
+                "revised_position": r_row["position"],
+                "drug_name": r_row["drug_name"],
+                "fields": [],
+                "affects_dispensing": True,
+            }
+            line_changes.append(entry)
+            affected_targets.append({"scope": "line", "origin_key": key, "status": "added",
+                                     "revised_position": r_row["position"], "drug_name": r_row["drug_name"]})
+            impact["drug"] = True
+            continue
+        if r_row is None:
+            entry = {
+                "origin_key": key,
+                "status": "removed",
+                "original_position": o_row["position"],
+                "revised_position": None,
+                "drug_name": o_row["drug_name"],
+                "fields": [],
+                "affects_dispensing": True,
+            }
+            line_changes.append(entry)
+            affected_targets.append({"scope": "line", "origin_key": key, "status": "removed",
+                                     "original_position": o_row["position"], "drug_name": o_row["drug_name"]})
+            impact["drug"] = True
+            continue
+
+        diffs = []
+        derived = _registration_defaults(o_row, r_row, registered[key]) if key in registered else set()
+        for field in sorted(DISPENSING_IMPACT_LINE_FIELDS - derived):
+            before, after = o_row.get(field), r_row.get(field)
+            if field == "portion_codes" and not any(before) and not any(after):
+                continue
+            if before != after:
+                cat = _FIELD_CATEGORIES.get(field, "drug")
+                diff = {
+                    "field": field,
+                    "original": before,
+                    "revised": after,
+                    "affects_dispensing": True,
+                    "category": cat,
+                }
+                diffs.append(diff)
+                if cat in impact:
+                    impact[cat] = True
+
+        moved = o_row["position"] != r_row["position"] or o_row["rp_no"] != r_row["rp_no"]
+        if diffs or moved:
+            status = "changed" if diffs else "moved"
+            affects = bool(diffs)
+            entry = {
+                "origin_key": key,
+                "status": status,
+                "original_position": o_row["position"],
+                "revised_position": r_row["position"],
+                "drug_name": r_row["drug_name"] or o_row["drug_name"],
+                "fields": diffs,
+                "affects_dispensing": affects,
+            }
+            line_changes.append(entry)
+            if affects:
+                affected_targets.append({
+                    "scope": "line",
+                    "origin_key": key,
+                    "status": status,
+                    "original_position": o_row["position"],
+                    "revised_position": r_row["position"],
+                    "drug_name": entry["drug_name"],
+                    "changed_fields": [d["field"] for d in diffs],
+                })
+            else:
+                non_recheck_changes.append({
+                    "scope": "line",
+                    "origin_key": key,
+                    "status": "moved",
+                    "original_position": o_row["position"],
+                    "revised_position": r_row["position"],
+                    "affects_dispensing": False,
+                    "category": "position",
+                })
+
+    recheck_required = bool(affected_targets)
+    impact["metadata_only"] = (not recheck_required) and bool(non_recheck_changes)
+    return {
+        "recheck_required": recheck_required,
+        "original_version": orig["version"],
+        "revised_version": rev["version"],
+        "header_changes": header_changes,
+        "line_changes": line_changes,
+        "affected_targets": affected_targets,
+        "non_recheck_changes": non_recheck_changes,
+        "impact_summary": impact,
+    }
+
+
+# ---------------------------------------------------------------------------
+# R07 (#1627): 新方式読取キー paper_read_key_v2 と旧行互換照合
+# ---------------------------------------------------------------------------
+
+
+def _v2_projection(parsed, index=0):
+    """R07 新方式読取キー用の明示列挙・正規化済み投影を作る。
+
+    52使用期限・62残薬・63分割・64リフィル・81調剤方法種別・101/102/111/181/201/211/221/241/281
+    の許可項目のみを含め、保険欄・82番号・備考自由文・写真分割・手補正は含めない。
+    """
+    if not isinstance(parsed, dict) or parsed.get("format") != "rx" or parsed.get("version") != "11":
+        raise InvalidFields(["read"])
+    rx_list = parsed.get("prescriptions") or []
+    if not isinstance(rx_list, list) or type(index) is not int or not 0 <= index < len(rx_list):
+        raise InvalidFields(["read"])
+    rx = rx_list[index]
+    patient = parsed.get("patient") or {}
+    source = parsed.get("source") or {}
+    source_rps = source.get("rps") or []
+
+    rps = []
+    for rp_idx, block in enumerate(rx.get("rps") or (), 1):
+        src_rp = source_rps[rp_idx - 1] if rp_idx - 1 < len(source_rps) else {}
+        src_drugs = src_rp.get("drugs") or []
+        usage = block.get("usage") or {}
+        drugs = []
+        for drug_idx, drug in enumerate(block.get("drugs") or (), 1):
+            src_drug = src_drugs[drug_idx - 1] if drug_idx - 1 < len(src_drugs) else {}
+            portions = src_drug.get("portions")
+            drugs.append({
+                "seq": src_drug.get("seq") or drug_idx,
+                "name": _check_clean_text(drug.get("name")),
+                "code": _check_clean_text(drug.get("code")),
+                "code_type": _check_clean_text(drug.get("code_type")),
+                "amount": _normalize_decimal(drug.get("amount")),
+                "unit": _check_clean_text(drug.get("unit")),
+                "potency": bool(drug.get("potency", False)),
+                "conversion": _normalize_decimal(src_drug.get("conversion")) if src_drug.get("conversion") is not None else None,
+                "portions": [_normalize_decimal(p) for p in portions] if portions is not None else None,
+                "portion_codes": [_check_clean_text(c) for c in (src_drug.get("portion_codes") or ())] if portions is not None else None,
+                "single": _normalize_decimal(src_drug.get("single")) if src_drug.get("single") is not None else None,
+                "single_count": src_drug.get("single_count"),
+                "prep": _sorted_unique(drug.get("prep")),
+                "change_restrictions": _sorted_unique(src_drug.get("change_restrictions")),
+                "brand_preference": bool(src_drug.get("brand_preference", False)),
+                "supplements": [
+                    {
+                        "seq": s.get("seq"),
+                        "kind": _check_clean_text(s.get("kind")),
+                        "text": _check_clean_text(s.get("text")),
+                        "code": _check_clean_text(s.get("code")) or None,
+                    }
+                    for s in sorted(src_drug.get("supplements") or (), key=lambda x: (x.get("seq") or 0))
+                ],
+            })
+        rps.append({
+            "rp_no": src_rp.get("rp_no") or rp_idx,
+            "form": _check_clean_text(src_rp.get("form") or usage.get("form")),
+            "form_name": _check_clean_text(src_rp.get("form_name")) or None,
+            "quantity": src_rp.get("quantity"),
+            "split_current": src_rp.get("split_current"),
+            "split_total": src_rp.get("split_total"),
+            "usage": {
+                "name": _check_clean_text(usage.get("name")),
+                "frequency": _check_clean_text(usage.get("frequency")),
+            },
+            "prep": _sorted_unique(block.get("prep")),
+            "usage_supplements": [
+                {
+                    "seq": s.get("seq"),
+                    "kind": _check_clean_text(s.get("kind")),
+                    "text": _check_clean_text(s.get("text")),
+                    "code": _check_clean_text(s.get("code")) or None,
+                    "site": _check_clean_text(s.get("site")) or None,
+                }
+                for s in sorted(src_rp.get("usage_supplements") or (), key=lambda x: (x.get("seq") or 0))
+            ],
+            "drugs": drugs,
+        })
+
+    split_val = source.get("split")
+    return {
+        "schema": "paper_rx_v2",
+        "format": "rx",
+        "version": "11",
+        "index": index,
+        "patient": {
+            "name": _check_clean_text(patient.get("name")),
+            "kana": _check_clean_text(patient.get("kana")),
+            "birth_date": _check_clean_text(patient.get("birth_date")),
+        },
+        "institution": _check_clean_text(_institution_name(rx.get("institution"))),
+        "institution_code": _check_clean_text(source.get("institution_code")) or None,
+        "department": _check_clean_text(rx.get("department")),
+        "prescriber": _check_clean_text(rx.get("prescriber")),
+        "issued_on": _check_clean_text(rx.get("issued_on")),
+        "expires_on": _check_clean_text(source.get("expires_on")) or None,
+        "residual_instruction": _check_clean_text(source.get("residual_instruction")) or None,
+        "split": {"total": split_val["total"], "current": split_val["current"]} if isinstance(split_val, dict) else None,
+        "refill_count": source.get("refill_count"),
+        "note_prep": sorted(
+            [{"seq": item.get("seq"), "kind": _check_clean_text(item.get("kind"))}
+             for item in (source.get("note_prep") or ())],
+            key=lambda x: (x["seq"] or 0, x["kind"]),
+        ),
+        "note_divided": bool(source.get("note_divided", False)),
+        "rps": rps,
+    }
+
+
+def paper_read_key_v2(parsed, index=0):
+    """紙の JAHIS11 構造化項目（52期限・62残薬・63分割・64リフィル等）を含めた新方式読取キー（R07）。"""
+    projection = _v2_projection(parsed, index=index)
+    encoded = json.dumps(projection, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def paper_legacy_read_key(parsed, index=0):
+    """Q01 互換投影（``legacy_projection``）から旧方式の読取キーを再現する。"""
+    import pharmacy_jahis_rx as jahis_rx
+
+    if not isinstance(parsed, dict) or parsed.get("format") != "rx":
+        raise InvalidFields(["read"])
+    rx_list = parsed.get("prescriptions") or []
+    if type(index) is not int or not 0 <= index < len(rx_list):
+        raise InvalidFields(["read"])
+    doc_digest = hashlib.sha256(json.dumps(jahis_rx.legacy_projection(parsed), sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(f"{doc_digest}:{index}".encode("ascii")).hexdigest()
+
+
+def paper_read_keys(parsed, index=0):
+    """``pharmacy_read_sources`` へそのまま渡せる紙の v2 + 旧互換キー情報を返す。"""
+    v2_key = paper_read_key_v2(parsed, index=index)
+    legacy_key = paper_legacy_read_key(parsed, index=index)
+    rx = parsed["prescriptions"][index]
+    return {
+        "source_kind": "rx",
+        "source_version": parsed["version"],
+        "source_issued_on": rx["issued_on"],
+        "dispensed_on": None,
+        "read_key": v2_key,
+        "read_key_version": 2,
+        "legacy_read_key": legacy_key,
+    }
+
+
+def classify_key_relation(incoming, existing):
+    """新旧読取キーの1対1関係を判定する（DB非依存の純粋判定）。
+
+    ``incoming`` / ``existing`` は ``{"read_key": str, "read_key_version": 2 | None, "legacy_read_key": str | None}``。
+    戻り値は ``"exact_legacy"`` / ``"exact_v2"`` / ``"new_matches_legacy"`` / ``"legacy_matches_new"`` /
+    ``"legacy_projection_only"`` / ``"distinct"``。
+    """
+    in_key, in_ver, in_leg = incoming.get("read_key"), incoming.get("read_key_version"), incoming.get("legacy_read_key")
+    ex_key, ex_ver, ex_leg = existing.get("read_key"), existing.get("read_key_version"), existing.get("legacy_read_key")
+    if not (_KEY_HEX.fullmatch(in_key or "") and _KEY_HEX.fullmatch(ex_key or "")):
+        raise InvalidFields(["read"])
+    if in_ver is None and ex_ver is None:
+        return "exact_legacy" if in_key == ex_key else "distinct"
+    if in_ver == 2 and ex_ver is None:
+        if in_key == ex_key or (in_leg is not None and in_leg == ex_key):
+            return "new_matches_legacy"
+        return "distinct"
+    if in_ver is None and ex_ver == 2:
+        if in_key == ex_key or (ex_leg is not None and ex_leg == in_key):
+            return "legacy_matches_new"
+        return "distinct"
+    if in_ver == 2 and ex_ver == 2:
+        if in_key == ex_key:
+            return "exact_v2"
+        if in_leg is not None and in_leg == ex_leg:
+            return "legacy_projection_only"
+        return "distinct"
+    raise InvalidFields(["read"])
+
+
+def check_paper_read_conflict(db, parsed, *, patient_id, index=0):
+    """``pharmacy_read_sources.paper_conflicts`` を用いて紙の読取キー競合を判定する。
+
+    主キー・旧互換キー・他患者の内部IDは戻り値へ露出しない。
+    """
+    v2_key = paper_read_key_v2(parsed, index=index)
+    legacy_key = paper_legacy_read_key(parsed, index=index)
+    conflicts = read_sources.paper_conflicts(db, {v2_key: legacy_key}, patient_id=patient_id)
+    hit = conflicts.get(v2_key)
+    if hit is None:
+        return {
+            "status": "available",
+            "blocked": False,
+            "requires_selection": False,
+            "own": None,
+            "shown": None,
+        }
+    return {
+        "status": hit["kind"],
+        "blocked": hit["blocked"],
+        "requires_selection": hit["requires_selection"],
+        "own": hit["own"],
+        "shown": hit["shown"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# R08 (#1628): 原指示・登録処方・調剤結果の3層分離投影
+# ---------------------------------------------------------------------------
+
+
+def _extract_dispensed_layer(dispensed):
+    """手帳解析結果または調剤資料レコードを調剤結果層へ正規化する。"""
+    if dispensed is None:
+        return {"present": False, "source_kind": None, "header": {}, "lines": []}
+    if not isinstance(dispensed, dict):
+        raise InvalidFields(["read"])
+
+    # pharmacy_techo.parse の戻り値形式
+    if "prescriptions" in dispensed and isinstance(dispensed["prescriptions"], list):
+        if len(dispensed["prescriptions"]) != 1:
+            raise InvalidFields(["read"])
+        rx, = dispensed["prescriptions"]
+        lines = []
+        pos = 0
+        for rp_idx, block in enumerate(rx.get("rps") or (), 1):
+            usage = block.get("usage") or {}
+            unit_label = usage.get("unit") or ""
+            qty = usage.get("quantity")
+            for drug_idx, drug in enumerate(block.get("drugs") or (), 1):
+                pos += 1
+                lines.append({
+                    "position": pos,
+                    "rp_no": block.get("rp_no") or rp_idx,
+                    "seq": drug_idx,
+                    "drug_name": drug.get("name") or "",
+                    "drug_code": drug.get("code") or "",
+                    "code_type": drug.get("code_type") or "",
+                    "amount": _normalize_decimal(drug.get("amount")) or "",
+                    "unit": drug.get("unit") or "",
+                    "usage": usage.get("name") or "",
+                    "form": usage.get("form") or "",
+                    "days": qty if unit_label == "日分" else None,
+                    "times": qty if unit_label == "回分" else None,
+                    "quantity": qty,
+                    "quantity_unit": unit_label,
+                })
+        return {
+            "present": True,
+            "source_kind": dispensed.get("format") or "techo",
+            "header": {
+                "dispensed_on": rx.get("dispensed_on"),
+                "dispensing_no": rx.get("dispensing_no"),
+                "institution": _institution_name(rx.get("institution")),
+                "department": rx.get("department") or "",
+                "prescriber": rx.get("prescriber") or "",
+                "pharmacy": _institution_name(rx.get("pharmacy")),
+            },
+            "lines": lines,
+        }
+
+    # すでに構造化された調剤資料レコード（lines 配列あり）
+    lines = []
+    for idx, row in enumerate(dispensed.get("lines") or (), 1):
+        dosage = row.get("dosage") if isinstance(row.get("dosage"), dict) else {}
+        qty, label = row.get("quantity"), row.get("quantity_unit") or ""
+        lines.append({
+            "position": row.get("position") or idx,
+            "rp_no": row.get("rp_no") or 1,
+            "seq": row.get("seq") or idx,
+            "drug_name": row.get("drug_name", row.get("name", "")) or "",
+            "drug_code": row.get("drug_code", row.get("code", "")) or "",
+            "code_type": row.get("code_type") or "",
+            "amount": _normalize_decimal(row.get("amount", dosage.get("amount", ""))) or "",
+            "unit": row.get("unit", dosage.get("unit", "")) or "",
+            "usage": row.get("usage") or "",
+            "form": row.get("form") or "",
+            "days": row.get("days", qty if label == "日分" else None),
+            "times": row.get("times", qty if label == "回分" else None),
+            "quantity": qty,
+            "quantity_unit": label,
+            **{key: row[key] for key in ("generic_name", "strength", "amount_basis", "potency", "unknown_reasons")
+               if key in row},
+        })
+    return {
+        "present": True,
+        "source_kind": dispensed.get("read_source_kind") or dispensed.get("source_kind") or "techo",
+        "header": {
+            "dispensed_on": dispensed.get("dispensed_on"),
+            "dispensing_no": dispensed.get("dispensing_no"),
+            "institution": _institution_name(dispensed.get("source_institution") or dispensed.get("institution")),
+            "department": dispensed.get("source_department") or dispensed.get("department") or "",
+            **{key: dispensed[key] for key in ("read_source_id", "version", "source_position", "read_source_version")
+               if key in dispensed},
+            "prescriber": dispensed.get("prescriber") or "",
+            "pharmacy": _institution_name(dispensed.get("pharmacy")),
+        },
+        "lines": lines,
+    }
+
+
+# These fields live only in the registered paper edition. The prescription itself
+# owns its editable header, product, dosage, direction, days and preparation groups.
+_PAPER_HEADER_FIELDS = ("expires_on", "residual_instruction", "split", "refill_count", "note_prep", "note_divided")
+_PAPER_LINE_FIELDS = ("origin_key", "origin_position", "seq", "code_type", "split_current", "split_total", "portion_codes",
+                      "change_restrictions", "brand_preference", "prep", "usage_supplements", "supplements")
+
+
+def _same_legacy_portions(target, line):
+    """旧版の不均等用量は、用法・日数と各回の量が登録明細に一致する原行だけを候補にする。"""
+    dose = line.get("dosage") or {}
+    direction = line.get("direction") or {}
+    return (direction.get("form") == "1" and target.get("form") in (None, "", "1")
+            and target.get("usage") == line.get("usage")
+            and target.get("usage_code") in (None, "", direction.get("code"))
+            and target.get("per_day") in (None, line.get("per_day"))
+            and target.get("days") == line.get("days") and target.get("times") == line.get("times")
+            and target.get("unit") == dose.get("unit") and target.get("potency", "1") == dose.get("potency", "1")
+            and target.get("amount") in (None, "", dose.get("amount"))
+            and target.get("portions") == dose.get("portions"))
+
+
+def _registered_paper_target(line, paper_lines):
+    """同じ位置に別の薬が入っても、その薬に以前の制限を移さない。"""
+    if not line.get("drug_code") or not line.get("code_system"):
+        return None
+    matches = [row for row in paper_lines if row.get("drug_code") == line["drug_code"]
+               and row.get("code_system") == line["code_system"]]
+    position = line.get("origin_position", line.get("source_position"))
+    if line.get("origin_key"):
+        matches = [row for row in matches if row.get("origin_key") == line["origin_key"]]
+    elif position is not None:
+        matches = [row for row in matches if row.get("origin_position") == position]
+    elif (line.get("dosage") or {}).get("portions"):
+        # 除外後に振り直すRP番号や、時点コードの有無では同じ薬の候補を絞れない。
+        matches = [row for row in matches if _same_legacy_portions(row, line)]
+    elif line.get("rp_no") is not None:
+        # Rp numbers can be reused after a deletion. Distinguish repeated drugs by their written directions too.
+        if len(matches) > 1:
+            matches = [row for row in matches if line.get("usage") and row.get("usage") == line["usage"]]
+        matches = [row for row in matches if row.get("rp_no") == line["rp_no"]]
+    else:
+        return None
+    return matches[0] if len(matches) == 1 else None
+
+
+def _paper_targets(current, lines):
+    """登録時の採否を優先する。対応表のない旧版だけ、従来どおり一意に照合できる薬に限る。"""
+    paper_lines = current.get("lines") or []
+    if "trace" in current:
+        trace = _clean_trace(current["trace"], paper_lines)
+        if len(trace["row_ids"]) != len(lines):
+            raise InvalidFields(["paper_origin"])
+        return [paper_lines[pos - 1] if pos is not None else None for pos in trace["row_ids"]]
+    targets = [_registered_paper_target(line, paper_lines) for line in lines]
+    counts = Counter(row["origin_key"] for row in targets if row and row.get("origin_key"))
+    return [row if row and counts[row.get("origin_key")] == 1 else None for row in targets]
+
+
+def _legacy_codes(target, line):
+    """旧版は薬と用法、内訳まで一致しなければ、元のコードを現在の量に割り当てない。"""
+    if target and _same_legacy_portions(target, line):
+        return target.get("portion_codes") or []
+    return []
+
+
+def registered_codes(record):
+    """確定明細の順で時点コードを読む。旧版の行や指紋自体には補完しない。"""
+    lines = record["lines"]
+    origin = record.get("paper_origin") or {}
+    if "trace" not in origin and any(any(row.get("portion_codes") or ()) for row in origin.get("lines", ())):
+        return [line.get("portion_codes") or _legacy_codes(target, line)
+                for line, target in zip(lines, _paper_targets(origin, lines), strict=True)]
+    return [line.get("portion_codes") or [] for line in lines]
+
+
+def _registered_snapshot(registered):
+    """処方自身が持つ確定値を優先し、当該版の対応先からのみ紙固有の項目を読む。"""
+    current = registered.get("paper_origin") if isinstance(registered, dict) else None
+    if not isinstance(current, dict):
+        return _normalize_snapshot(registered)
+    lines = registered.get("lines") or []
+    targets = _paper_targets(current, lines)
+    used = {row["origin_key"] for row in targets if row}
+    snap = _normalize_snapshot({**{k: current[k] for k in _PAPER_HEADER_FIELDS if k in current}, **registered})
+    for line, row, target in zip(lines, snap["lines"], targets, strict=True):
+        if target:
+            source = _normalize_line_entry(target, row["position"])
+            for key in _PAPER_LINE_FIELDS:
+                if key not in target or key in line:
+                    continue
+                if key == "portion_codes":
+                    if "trace" not in current and not _legacy_codes(target, line):
+                        continue
+                    if len(source[key]) != len(row["portions"]):
+                        continue
+                row[key] = source[key]
+        elif "trace" in current or row["origin_key"] in used or row["portions"]:
+            # An inserted or unresolved row must not claim a paper key derived from a reused Rp number.
+            row["origin_key"] = f"registered:{row['position']}"
+    return snap
+
+
+def _registration_defaults(original, registered, line):
+    """同じレセプトコードの薬名や正式用法名から一意に決まる登録時の表記差を区別する。"""
+    derived = set()
+    if (not original["drug_name"] and original["drug_code"] and original["code_type"] == "receipt"
+            and all(original[k] == registered[k] for k in ("drug_code", "code_system", "code_type"))):
+        derived.add("drug_name")
+    direction = line.get("direction") if isinstance(line.get("direction"), dict) else {}
+    if (direction.get("edition") == usage_master.EDITION and original["usage"] == registered["usage"]
+            and registered["usage_code"] and registered["usage_code"] == direction.get("code")
+            and (not original["usage_code"] or original["per_day"] is None)):
+        entry = usage_master.official_name(registered["usage"])
+        if entry and entry["code"] == registered["usage_code"]:
+            if not original["usage_code"]:
+                derived.add("usage_code")
+            if original["per_day"] is None and registered["per_day"] == entry["per_day"]:
+                derived.add("per_day")
+    return derived
+
+
+def _extract_registered_layer(registered, snap):
+    """確定・登録処方を登録処方層へ正規化する。非公開キーは含めない。"""
+    if registered is None:
+        return {"present": False, "source_kind": None, "header": {}, "lines": []}
+    header = {
+        **snap["header"],
+        **({"expires_on": snap["meta"]["expires_on"]} if "expires_on" in snap["meta"] else {}),
+        "prescription_id": registered.get("prescription_id"),
+        "version": snap["version"],
+        "issued_on_basis": registered.get("issued_on_basis"),
+        "read_source_kind": registered.get("read_source_kind"),
+    }
+    return {
+        "present": True,
+        "source_kind": registered.get("read_source_kind") or "manual",
+        "header": header,
+        "lines": snap["lines"],
+        **({"trace": deepcopy(registered["paper_origin"]["trace"])}
+           if "trace" in (registered.get("paper_origin") or {}) else {}),
+    }
+
+
+def _extract_paper_layer(paper_data):
+    """紙の原指示を原指示層へ正規化する。"""
+    if paper_data is None:
+        return {"present": False, "source_kind": None, "header": {}, "lines": []}
+    origin = extract_paper_origin(paper_data) if (
+        isinstance(paper_data, dict) and paper_data.get("format") == "rx" and "prescriptions" in paper_data
+    ) else _normalize_snapshot(paper_data)
+    if "header" in origin:
+        header = {**origin["header"], "version": origin["version"], "expires_on": origin["meta"].get("expires_on")}
+        lines = origin["lines"]
+    else:
+        header = {
+            "issued_on": origin["issued_on"],
+            "institution": origin["institution"],
+            "department": origin["department"],
+            "prescriber": origin["prescriber"],
+            "expires_on": origin["expires_on"],
+            "residual_instruction": origin["residual_instruction"],
+            "split": origin["split"],
+            "refill_count": origin["refill_count"],
+            "note_prep": origin["note_prep"],
+            "note_divided": origin["note_divided"],
+        }
+        lines = origin["lines"]
+    return {"present": True, "source_kind": "rx", "header": header, "lines": lines}
+
+
+def _compare_with_dispensed(left_lines, dispensed_lines):
+    """処方（原指示または登録処方）と調剤結果の行差分を返す。差異の理由は推測しない。"""
+    def _norm_name(text):
+        return unicodedata.normalize("NFKC", text or "").strip()
+
+    diffs = []
+    max_len = max(len(left_lines), len(dispensed_lines))
+    for idx in range(max_len):
+        left = left_lines[idx] if idx < len(left_lines) else None
+        right = dispensed_lines[idx] if idx < len(dispensed_lines) else None
+        if left is None:
+            diffs.append({"index": idx + 1, "status": "dispensed_only",
+                          "dispensed": {"drug_name": right["drug_name"], "amount": right["amount"],
+                                        "unit": right["unit"], "days": right["days"]}})
+            continue
+        if right is None:
+            diffs.append({"index": idx + 1, "status": "not_in_dispensed",
+                          "prescribed": {"drug_name": left["drug_name"], "amount": left["amount"],
+                                         "unit": left["unit"], "days": left["days"]}})
+            continue
+        changed = []
+        if _norm_name(left["drug_name"]) != _norm_name(right["drug_name"]) or (
+            left.get("drug_code") and right.get("drug_code") and left["drug_code"] != right["drug_code"]
+        ):
+            changed.append("drug")
+        if left.get("amount") != right.get("amount") or left.get("unit") != right.get("unit"):
+            changed.append("amount")
+        if left.get("days") != right.get("days"):
+            changed.append("days")
+        if left.get("times") != right.get("times"):
+            changed.append("times")
+        if _norm_name(left.get("usage")) != _norm_name(right.get("usage")):
+            changed.append("usage")
+        diffs.append({
+            "index": idx + 1,
+            "status": "different" if changed else "same",
+            "changed_fields": changed,
+            "prescribed": {"drug_name": left["drug_name"], "drug_code": left.get("drug_code") or "",
+                           "amount": left.get("amount") or "", "unit": left.get("unit") or "",
+                           "days": left.get("days"), "usage": left.get("usage") or ""},
+            "dispensed": {"drug_name": right["drug_name"], "drug_code": right.get("drug_code") or "",
+                          "amount": right.get("amount") or "", "unit": right.get("unit") or "",
+                          "days": right.get("days"), "usage": right.get("usage") or ""},
+        })
+    return {
+        "has_differences": any(d["status"] != "same" for d in diffs),
+        "line_count_diff": len(dispensed_lines) - len(left_lines),
+        "rows": diffs,
+    }
+
+
+def _reviewed_comparison(review, left_lines, dispensed_lines):
+    """A proposal never establishes row identity. Use the checked, potentially many-to-many edges."""
+    if not review["pairs"]:
+        return None
+    rows = []
+    for result in review["comparisons"]:
+        changed = [name for name, value in result["fields"].items() if value["status"] == "different"]
+        unknown = any(value["status"] == "unknown" for value in result["fields"].values())
+        rows.append({"prescription_position": result["prescription_position"],
+                     "source_position": result["source_position"], "changed_fields": changed,
+                     "status": "different" if changed else "unknown" if unknown else "same"})
+    for edge in review["pairs"]:
+        if edge.get("unmatched_reason"):
+            rows.append({**edge, "status": "dispensed_only" if edge.get("source_position") else "not_in_dispensed"})
+    return {"has_differences": any(row["status"] not in ("same", "unknown") for row in rows),
+            "line_count_diff": len(dispensed_lines) - len(left_lines), "rows": rows}
+
+
+def three_layer_view(paper, registered, dispensed, *, review=None, creating=False, saved=False):
+    """紙と手帳を同時に読んでも、原指示・登録処方・調剤結果の3層を混ぜずに構造化して返す（R08）。"""
+    origin_layer = _extract_paper_layer(paper)
+    registered_snap = _registered_snapshot(registered) if registered is not None else None
+    registered_layer = _extract_registered_layer(registered, registered_snap)
+    dispensed_layer = _extract_dispensed_layer(dispensed)
+    registered_lines = None
+    if registered is not None and isinstance(registered.get("paper_origin"), dict):
+        registered_lines = registered.get("lines")
+
+    comparisons = {
+        "origin_vs_registered": (
+            _recheck_snapshots(_normalize_snapshot(paper), registered_snap, registered_lines=registered_lines)
+            if origin_layer["present"] and registered_layer["present"] else None
+        ),
+        "registered_vs_dispensed": (
+            _reviewed_comparison(review, registered_layer["lines"], dispensed_layer["lines"]) if review is not None
+            else _compare_with_dispensed(registered_layer["lines"], dispensed_layer["lines"])
+            if registered_layer["present"] and dispensed_layer["present"] else None
+        ),
+        "origin_vs_dispensed": (
+            _compare_with_dispensed(origin_layer["lines"], dispensed_layer["lines"])
+            if review is None and origin_layer["present"] and dispensed_layer["present"] else None
+        ),
+    }
+
+    has_paper = origin_layer["present"]
+    has_reg = registered_layer["present"]
+    has_disp = dispensed_layer["present"]
+
+    if creating:
+        mode = "simultaneous" if has_paper and has_disp else "paper_first" if has_paper else "techo_first"
+        action = "register_and_link_dispensed" if has_disp else "register_paper"
+        counts = {"prescriptions": 1, "orders": 1,
+                  "dispensing_documents": int(has_disp and dispensed.get("read_source_id") is None)}
+    elif saved:
+        mode = "registered_with_both" if has_paper and has_disp else "view_registered"
+        action = "review_three_layers" if has_paper and has_disp else "view_only"
+        counts = {"prescriptions": 0, "orders": 0, "dispensing_documents": 0}
+    elif not has_reg:
+        if has_paper and has_disp:
+            mode, action = "simultaneous", "register_paper_and_link_dispensed"
+            counts = {"prescriptions": 1, "orders": 1, "dispensing_documents": 1}
+        elif has_paper:
+            mode, action = "paper_first", "register_paper"
+            counts = {"prescriptions": 1, "orders": 1, "dispensing_documents": 0}
+        elif has_disp:
+            mode, action = "techo_first", "hold_or_register_from_original"
+            counts = {"prescriptions": 0, "orders": 0, "dispensing_documents": 1}
+        else:
+            mode, action = "empty", "none"
+            counts = {"prescriptions": 0, "orders": 0, "dispensing_documents": 0}
+    else:
+        if has_disp and not has_paper:
+            mode, action = "link_dispensed_to_existing", "link_dispensed"
+            counts = {"prescriptions": 0, "orders": 0, "dispensing_documents": 1}
+        elif has_paper and not has_disp:
+            # 既存登録済みに対する後着の紙は調剤資料化せず、比較・正式訂正の導線に限定する。
+            mode, action = "paper_after_registered", "compare_or_correct"
+            counts = {"prescriptions": 0, "orders": 0, "dispensing_documents": 0}
+        elif has_paper and has_disp:
+            mode, action = "registered_with_both", "review_three_layers"
+            counts = {"prescriptions": 0, "orders": 0, "dispensing_documents": 0}
+        else:
+            mode, action = "view_registered", "view_only"
+            counts = {"prescriptions": 0, "orders": 0, "dispensing_documents": 0}
+
+    return {
+        "layers": {
+            "paper_origin": origin_layer,
+            "registered": registered_layer,
+            "dispensed": dispensed_layer,
+        },
+        "comparisons": comparisons,
+        "workflow": {
+            "mode": mode,
+            "action": action,
+            "projected_counts": counts,
+            "layers_separated": True,
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# R06/R08 永続化・読戻し・一括取得・旧クライアント保護・コピー非複写（0080）
+# ---------------------------------------------------------------------------
+
+_PAPER_ORIGIN_KEYS = frozenset({
+    "source_kind", "source_version", "issued_on", "prescription_kind",
+    "institution", "department", "prescriber", "expires_on", "residual_instruction",
+    "split", "refill_count", "note_prep", "note_divided", "prep_groups", "mixes",
+    "lines", "version", "basis", "work_digest", "trace",
+})
+_PAPER_LINE_KEYS = frozenset({
+    "origin_key", "origin_position", "position", "rp_no", "seq",
+    "drug_name", "drug_code", "code_type", "code_system",
+    "amount", "unit", "potency", "single", "portions", "portion_codes",
+    "standard_unit", "conversion", "usage", "usage_code", "form", "route",
+    "per_day", "days", "times", "split_current", "split_total",
+    "change_restrictions", "brand_preference", "prep", "usage_supplements", "supplements",
+})
+_ALLOWED_PREP_KINDS = frozenset({"one_pack", "crush"})
+_ALLOWED_RESTRICTIONS = frozenset({
+    "generic_prohibited", "form_prohibited", "strength_prohibited", "form_and_strength_prohibited",
+})
+
+
+def _clean_positive_int_opt(value, low, high):
+    if value is None:
+        return None
+    if type(value) is not int or not low <= value <= high:
+        raise InvalidFields(["paper_origin"])
+    return value
+
+
+def _clean_trace(trace, lines):
+    """元行は採用または除外のどちらか1回。追加した処方行だけが対応先を持たない。"""
+    if not isinstance(trace, dict) or set(trace) != {"row_ids", "excluded"}:
+        raise InvalidFields(["paper_origin"])
+    row_ids, excluded = trace["row_ids"], trace["excluded"]
+    if not isinstance(row_ids, list) or not isinstance(excluded, list):
+        raise InvalidFields(["paper_origin"])
+    positions = [pos for pos in row_ids if pos is not None] + excluded
+    if (any(type(pos) is not int for pos in positions)
+            or sorted(positions) != list(range(1, len(lines) + 1))
+            or any(type(row.get("origin_position")) is not int or row["origin_position"] != index
+                   for index, row in enumerate(lines, 1))
+            or len({row.get("origin_key") for row in lines}) != len(lines)):
+        raise InvalidFields(["paper_origin"])
+    return {"row_ids": list(row_ids), "excluded": sorted(excluded)}
+
+
+def read_origin(read):
+    """読取セッションが検証した採否だけを保存し、読取キーや患者欄を転記しない。"""
+    origin = clean_paper_origin(read["paper_origin"])
+    terms = read["terms"]
+    origin["trace"] = _clean_trace({"row_ids": terms.get("row_ids"), "excluded": terms.get("excluded", [])},
+                                   origin["lines"])
+    return origin
+
+
+def _checked_codes(line, index, codes, previous):
+    """通常の用量・用法検証済みの各回にだけコードを結び付ける。"""
+    dose = line.get("dosage") or {}
+    portions = dose.get("portions") or []
+    if ((line.get("direction") or {}).get("form") != "1" or len(portions) != len(codes)
+            or previous and any((previous.get("dosage") or {}).get(k) != dose.get(k)
+                                for k in ("portions", "unit", "potency"))):
+        raise InvalidFields([f"lines.{index}.dosage.portions"])
+    if previous and any(previous.get(key) != line.get(key) for key in
+                        ("usage", "direction", "per_day", "timings", "interval_days")):
+        raise InvalidFields([f"lines.{index}.timings"])
+    return _portion_codes(codes, portions)
+
+
+def bind_paper_lines(origin, lines, *, before=None, editing_lines=False):
+    """原本の行識別を固定し、採用した行の時点だけを登録処方へ渡す。"""
+    prior = (before or {}).get("paper_origin") or {}
+    trace = origin.get("trace")
+    old = prior.get("trace")
+    if old:
+        if not trace:
+            raise ValueError("stale_client")
+        if (not editing_lines and old != trace or not set(old["excluded"]) <= set(trace["excluded"])
+                or [row["origin_key"] for row in prior["lines"]] != [row["origin_key"] for row in origin["lines"]]):
+            raise InvalidFields(["paper_origin"])
+    elif before and trace:
+        raise InvalidFields(["paper_origin"])
+    if (prior and not old and origin["lines"] == prior["lines"]
+            and (not editing_lines or lines == [{k: v for k, v in row.items() if k != "portion_codes"}
+                                                for row in before["lines"]])):
+        # 旧版の保存済み時点は、現在の原行照合と異なることがある。明細を再送する画面でも再割当てしない。
+        for index, (line, saved) in enumerate(zip(lines, before["lines"], strict=True), 1):
+            if codes := saved.get("portion_codes"):
+                line["portion_codes"] = _checked_codes(line, index, codes, saved)
+        return
+    previous = {}
+    if prior:
+        for line, target in zip(before["lines"], _paper_targets(prior, before["lines"]), strict=True):
+            if target and (old or any(_legacy_codes(target, line))):
+                previous[target["origin_key"]] = line
+    for index, (line, target) in enumerate(zip(lines, _paper_targets(origin, lines), strict=True), 1):
+        if not target:
+            continue
+        source = previous.pop(target["origin_key"], None)
+        codes = target.get("portion_codes") if trace else _legacy_codes(target, line)
+        if not any(codes or ()):
+            if source and (not old or source.get("portion_codes")):
+                raise InvalidFields(["paper_origin"])
+            continue
+        checked = _checked_codes(line, index, codes, source)
+        # A metadata-only correction must not add a field to a historical, already sealed line.
+        if trace or not prior or source and source.get("portion_codes"):
+            line["portion_codes"] = checked
+    if not old and previous:
+        # Without a trace, an unresolved move of a retained product cannot safely carry over its original slots.
+        retained = {(line["code_system"], line["drug_code"]) for line in lines}
+        if any((line["code_system"], line["drug_code"]) in retained for line in previous.values()):
+            raise InvalidFields(["paper_origin"])
+
+
+def bind_copied_codes(before, lines, row_ids, codes):
+    """前回Do・その後の訂正で、指定した複写元の時点だけを再検査して継ぐ。"""
+    source = before["lines"]
+    if (not isinstance(row_ids, list) or len(row_ids) != len(lines)
+            or any(pos is not None and (type(pos) is not int or not 1 <= pos <= len(source)) for pos in row_ids)):
+        raise InvalidFields(["copy_row_ids"])
+    used = [pos for pos in row_ids if pos is not None]
+    if len(set(used)) != len(used):
+        raise InvalidFields(["copy_row_ids"])
+    for index, (line, pos) in enumerate(zip(lines, row_ids, strict=True), 1):
+        if pos is None or not any(codes[pos - 1]):
+            continue
+        previous = source[pos - 1]
+        if any(line[key] != previous[key] for key in ("drug_code", "code_system")):
+            raise InvalidFields([f"lines.{index}.drug_code"])
+        line["portion_codes"] = _checked_codes(line, index, codes[pos - 1], previous)
+
+
+def clean_paper_origin(raw):
+    """紙の原指示入力を許可項目のみで正規化・検証する。保険・82番号・自由文は拒否する。"""
+    if isinstance(raw, dict) and raw.get("format") == "rx" and "prescriptions" in raw:
+        return extract_paper_origin(raw)
+    if not isinstance(raw, dict) or raw.keys() - _PAPER_ORIGIN_KEYS:
+        raise InvalidFields(["paper_origin"])
+    source_kind = raw.get("source_kind", "rx")
+    source_version = raw.get("source_version", "11")
+    if source_kind != "rx" or source_version != "11":
+        raise InvalidFields(["paper_origin"])
+    issued_on = _check_clean_text(raw.get("issued_on") or "")
+    if issued_on and not calendar_date(issued_on):
+        raise InvalidFields(["paper_origin"])
+    expires_on = raw.get("expires_on")
+    if expires_on is not None:
+        expires_on = _check_clean_text(expires_on)
+        if not calendar_date(expires_on) or (issued_on and expires_on < issued_on):
+            raise InvalidFields(["paper_origin"])
+    residual = raw.get("residual_instruction")
+    if residual is not None and residual not in ("inquiry", "reduce_inform"):
+        raise InvalidFields(["paper_origin"])
+    split = raw.get("split")
+    if split is not None:
+        if not isinstance(split, dict) or set(split) != {"total", "current"}:
+            raise InvalidFields(["paper_origin"])
+        total = _clean_positive_int_opt(split["total"], 2, 99)
+        current = _clean_positive_int_opt(split["current"], 1, 99)
+        if current > total:
+            raise InvalidFields(["paper_origin"])
+        split = {"total": total, "current": current}
+    refill = raw.get("refill_count")
+    if refill is not None and (type(refill) is not int or refill not in (2, 3)):
+        raise InvalidFields(["paper_origin"])
+    raw_note_prep = raw.get("note_prep") or []
+    if not isinstance(raw_note_prep, list):
+        raise InvalidFields(["paper_origin"])
+    note_prep = []
+    for item in raw_note_prep:
+        if (not isinstance(item, dict) or set(item) - {"seq", "kind"}
+                or item.get("kind") not in _ALLOWED_PREP_KINDS):
+            raise InvalidFields(["paper_origin"])
+        seq = _clean_positive_int_opt(item.get("seq"), 1, 999) if item.get("seq") is not None else None
+        note_prep.append({"seq": seq, "kind": item["kind"]})
+    note_prep.sort(key=lambda x: (x["seq"] or 0, x["kind"]))
+    note_divided = raw.get("note_divided", False)
+    if type(note_divided) is not bool:
+        raise InvalidFields(["paper_origin"])
+
+    raw_lines = raw.get("lines") or []
+    if not isinstance(raw_lines, list):
+        raise InvalidFields(["paper_origin"])
+    lines = []
+    for idx, entry in enumerate(raw_lines, 1):
+        if not isinstance(entry, dict) or entry.keys() - _PAPER_LINE_KEYS:
+            raise InvalidFields(["paper_origin"])
+        norm = _normalize_line_entry(entry, idx)
+        for text_key in ("origin_key", "drug_name", "drug_code", "code_system", "code_type",
+                         "unit", "standard_unit", "usage", "usage_code", "form", "route"):
+            _check_clean_text(norm.get(text_key))
+        restrictions = norm["change_restrictions"]
+        if any(r not in _ALLOWED_RESTRICTIONS for r in restrictions):
+            raise InvalidFields(["paper_origin"])
+        sc = _clean_positive_int_opt(norm.get("split_current"), 1, 999)
+        st = _clean_positive_int_opt(norm.get("split_total"), 1, 999)
+        if (sc is None) != (st is None) or (sc is not None and sc > st):
+            raise InvalidFields(["paper_origin"])
+        norm["split_current"], norm["split_total"] = sc, st
+        lines.append(norm)
+
+    return {
+        "source_kind": "rx",
+        "source_version": "11",
+        "issued_on": issued_on,
+        "prescription_kind": _check_clean_text(raw.get("prescription_kind") or "regular") or "regular",
+        "institution": _check_clean_text(_institution_name(raw.get("institution"))),
+        "department": _check_clean_text(raw.get("department") or ""),
+        "prescriber": _check_clean_text(raw.get("prescriber") or ""),
+        "expires_on": expires_on,
+        "residual_instruction": residual,
+        "split": split,
+        "refill_count": refill,
+        "note_prep": note_prep,
+        "note_divided": note_divided,
+        "prep_groups": deepcopy(raw.get("prep_groups") or []),
+        "mixes": deepcopy(raw.get("mixes") or []),
+        "lines": lines,
+        **({"trace": _clean_trace(raw["trace"], lines)} if "trace" in raw else {}),
+    }
+
+
+def check_not_copied_ephemeral(raw):
+    """コピー／前回Do 時に当回の期限・分割回・リフィル・原資料メタの無条件複写を拒否する（R06）。"""
+    if not isinstance(raw, dict):
+        raise InvalidFields(["paper_origin"])
+    if ("trace" in raw or raw.get("expires_on") is not None
+            or raw.get("split") is not None
+            or raw.get("refill_count") is not None
+            or raw.get("source_kind") is not None
+            or raw.get("source_version") is not None):
+        raise InvalidFields(["paper_origin"])
+    for line in raw.get("lines") or ():
+        if isinstance(line, dict) and (line.get("split_current") is not None or line.get("split_total") is not None):
+            raise InvalidFields(["paper_origin"])
+
+
+def has_line_dependent_origin(origin):
+    """明細変更時に旧クライアントが paper_origin を省略すると失われる指示があるか判定する。"""
+    if not isinstance(origin, dict):
+        return False
+    if any(origin.get(k) for k in ("residual_instruction", "split", "refill_count", "note_prep", "note_divided")):
+        return True
+    for line in origin.get("lines") or ():
+        if any(line.get(k) for k in ("split_current", "split_total", "change_restrictions",
+                                     "brand_preference", "portions", "portion_codes", "conversion", "single")):
+            return True
+    return False
+
+
+def edition_work_digest(db, prescription_id, origin):
+    """旧版で指紋に含めなかった時点は、実際に作業指示が変わるまで旧指紋を維持する。"""
+    digest = dispensing_work_digest(origin)
+    if "trace" not in origin and any(any(row.get("portion_codes") or ()) for row in origin.get("lines", ())):
+        previous = load_paper_origins(db, [prescription_id]).get(prescription_id)
+        if previous and dispensing_work_digest(previous) == digest:
+            return previous["work_digest"]
+    return digest
+
+
+def save_paper_origin_tx(db, prescription_id, version, patient_id, actor, snapshot, *, basis="rx_original"):
+    """紙の許可済み構造化原指示を処方版ごとに 0080 テーブルへ追記保存する（R06）。"""
+    if not db.in_transaction:
+        raise RuntimeError("paper origin write outside transaction")
+    if basis not in ("rx_original", "corrected"):
+        raise InvalidFields(["paper_origin"])
+    origin = clean_paper_origin(snapshot)
+    work_digest = edition_work_digest(db, prescription_id, origin)
+    split = origin.get("split")
+    encoded = json.dumps(origin, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    db.execute(
+        """INSERT INTO pharmacy_paper_prescriptions(
+            prescription_id, version, patient_id, basis, source_version,
+            expires_on, residual_instruction, split_total, split_current, refill_count,
+            work_digest, origin_json, actor_staff_id, created_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            prescription_id, version, patient_id, basis, origin["source_version"],
+            origin["expires_on"], origin["residual_instruction"],
+            split["total"] if split else None, split["current"] if split else None,
+            origin["refill_count"], work_digest, encoded, actor, time.time(),
+        ),
+    )
+    return {**origin, "version": version, "basis": basis, "work_digest": work_digest}
+
+
+def _decode_paper_row(row):
+    data = json.loads(row["origin_json"])
+    data.update(version=row["version"], basis=row["basis"], work_digest=row["work_digest"])
+    return data
+
+
+def load_paper_origins(db, prescription_ids):
+    """指定した処方ID群の最新版紙原指示を1クエリで一括取得する。旧スキーマでは空を返す。"""
+    ids = [pid for pid in prescription_ids if type(pid) is int and pid > 0]
+    if not ids:
+        return {}
+    try:
+        rows = db.execute(
+            """SELECT p.prescription_id, p.version, p.basis, p.work_digest, p.origin_json
+               FROM pharmacy_paper_prescriptions p
+               JOIN (
+                   SELECT prescription_id, MAX(version) AS max_ver
+                   FROM pharmacy_paper_prescriptions
+                   WHERE prescription_id IN (SELECT value FROM json_each(?))
+                   GROUP BY prescription_id
+               ) latest ON latest.prescription_id = p.prescription_id AND latest.max_ver = p.version""",
+            (json.dumps(ids),),
+        )
+    except sqlite3.OperationalError:
+        return {}
+    return {row["prescription_id"]: _decode_paper_row(row) for row in rows}
+
+
+def attach_paper_origins(db, records):
+    """処方一覧・単票へ紙原指示を一括付与する。紙由来でない処方にはキーを追加しない。"""
+    ids = [row["prescription_id"] for row in records if "prescription_id" in row]
+    loaded = load_paper_origins(db, ids)
+    for row in records:
+        origin = loaded.get(row["prescription_id"])
+        if origin is not None:
+            row["paper_origin"] = origin
+
+
+def original_paper_origin(db, prescription_id):
+    """処方の第1版（読取時の紙原指示）を返す。未保存または旧スキーマでは None。"""
+    try:
+        row = db.execute(
+            """SELECT prescription_id, version, basis, work_digest, origin_json
+               FROM pharmacy_paper_prescriptions
+               WHERE prescription_id=? ORDER BY version ASC LIMIT 1""",
+            (prescription_id,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return _decode_paper_row(row) if row is not None else None
+
+
+def history_for_prescription(db, prescription_id):
+    """処方の紙原指示の全版履歴を版昇順で返す。"""
+    try:
+        rows = db.execute(
+            """SELECT prescription_id, version, basis, work_digest, origin_json
+               FROM pharmacy_paper_prescriptions
+               WHERE prescription_id=? ORDER BY version ASC""",
+            (prescription_id,),
+        )
+    except sqlite3.OperationalError:
+        return []
+    return [_decode_paper_row(row) for row in rows]
+
+
+def three_layer_view_for_prescription(db, prescription_id, registered, *, dispensed=None, paper=None, reviews=()):
+    """DB保存済みの紙原指示（第1版）・登録処方・調剤結果から3層分離投影を返す（R08）。"""
+    paper_src = paper if paper is not None else original_paper_origin(db, prescription_id)
+    # Multiple dispensing documents are independent. Never silently select one or combine their rows.
+    single = reviews[0] if len(reviews) == 1 else None
+    view = three_layer_view(paper_src, registered, single["source"] if single else dispensed,
+                            review=single, saved=True)
+    view["dispensing_sources"] = [
+        {"read_source_id": review["source"]["read_source_id"], "version": review["source"]["version"],
+         "prescription_id": prescription_id, "prescription_version": review["relation"]["prescription_version"],
+         "layer": _extract_dispensed_layer(review["source"]), "pairs": review["pairs"],
+         **({"instruction_comparison": review["instruction_comparison"]} if "instruction_comparison" in review else {}),
+         "fields": review["fields"], "comparisons": review["comparisons"]}
+        for review in reviews]
+    return view

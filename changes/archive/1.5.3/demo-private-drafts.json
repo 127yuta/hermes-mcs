@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "体験版では入力途中の下書き保存を停止",
+  "summary": "体験版では入力中に下書きの保存を要求しません。見本の連絡やタスクの操作は引き続き試せます。",
+  "details": ["患者背景の再確認とその確定も体験版では実行できません。"],
+  "upgrade": "通常のまちそいでは下書きの一時保存を利用できます。追加設定は不要です。",
+  "refs": ["scripts/development/careboard_demo/operations.json", "scripts/development/careboard_demo/board_gateway.py"]
+}

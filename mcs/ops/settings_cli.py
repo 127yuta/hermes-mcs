@@ -10,14 +10,16 @@ import config_edit
 import install_options_contract
 import mcs_util
 from cli_args import JapaneseArgumentParser, print_guidance as _tell, terminal_value
-from mcs_config import remote_access, remote_access_stopped, validate_config
+from mcs_config import CONFIG_RULES, remote_access, remote_access_stopped, validate_config, validate_notify
 
 CARD_CHOICES = ("off", "slack", "discord", "lineworks")
+_BRIEF = "periodic_summary.morning_brief"
+_SUPPRESS = "periodic_summary.morning_brief_suppress_digest"
 _MORNING_OPTIONS = {
     "--digest-compact": "daily_digest.compact_with_periodic",
     "--digest-skip-quiet": "daily_digest.skip_when_quiet",
-    "--morning-brief": "periodic_summary.morning_brief",
-    "--morning-brief-suppress-digest": "periodic_summary.morning_brief_suppress_digest",
+    "--morning-brief": _BRIEF,
+    "--morning-brief-suppress-digest": _SUPPRESS,
 }
 _MISSING = object()
 # What the notification runtime does when a notify key is absent (it reads card_thread with `is True`).
@@ -135,26 +137,41 @@ def _local_ai_state(cfg):
             "disk_guard_mb": _sourced(guard, guard_source)}
 
 
-def _default_true(block, key):
-    return _sourced(block.get(key, True), _config_source(block, key))
+def _morning_default(cfg, dotted):
+    # summary_schedule.settings inherits suppression from the morning brief.
+    return dotted != _SUPPRESS or _current(cfg, _BRIEF) is not False
 
 
-def morning_delivery(cfg) -> str:
+def _morning_flag(cfg, dotted):
+    value = _current(cfg, dotted)
+    if value is _MISSING:
+        return _sourced(_morning_default(cfg, dotted), "default")
+    return _sourced(value, "config")
+
+
+def morning_delivery(cfg, *, now=None) -> str:
     """The chat form the next morning delivery takes, in one short operator-facing phrase."""
+    from datetime import datetime, time, timedelta
+
     import notify_digest
     import summary_schedule
-    from chat_destination import patient_delivery_off
-    digest_on = notify_digest.settings(cfg) is not None and not patient_delivery_off(cfg)
+    digest = notify_digest.settings(cfg)
+    digest_on = digest is not None and notify_digest.digest_destination_configured(cfg)
     summary = summary_schedule.settings(cfg)
-    brief = bool(summary and summary.get("morning_brief") is True and summary_schedule.target(cfg) is not None)
-    if brief and digest_on:
-        return ("まとめ配信に合流（日次サマリーは抑止）"
-                if summary.get("morning_brief_suppress_digest") is True else "まとめ配信と日次サマリー")
-    if brief:
+    slot = None
+    if summary and summary["morning_brief"] and summary_schedule.target(cfg) is not None:
+        local = (datetime.now(summary_schedule.JST) if now is None
+                 else datetime.fromtimestamp(now, summary_schedule.JST))
+        day = local.date() if local.hour < 12 else local.date() + timedelta(days=1)
+        slot = summary_schedule.morning_slot(summary, day)
+    if slot is None:
+        return "日次サマリーを単独で送信" if digest_on else "なし"
+    if not digest_on:
         return "まとめ配信"
-    if digest_on:
-        return "日次サマリーを単独で送信"
-    return "なし"
+    # A later brief cannot suppress a digest already queued at its scheduled hour.
+    if summary["morning_brief_suppress_digest"] and slot.time() <= time(digest["hour_jst"]):
+        return "まとめ配信に合流（日次サマリーは抑止）"
+    return "まとめ配信と日次サマリー"
 
 
 def _root():
@@ -166,19 +183,17 @@ def state(cfg, *, root=None):
     notify = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
     remote = cfg.get("remote_access") if isinstance(cfg.get("remote_access"), dict) else {}
     ocr = cfg.get("attachment_ocr") if isinstance(cfg.get("attachment_ocr"), dict) else {}
-    digest = cfg.get("daily_digest") if isinstance(cfg.get("daily_digest"), dict) else {}
-    summary = cfg.get("periodic_summary") if isinstance(cfg.get("periodic_summary"), dict) else {}
     capabilities = _capabilities(cfg)
     return {
         "runtime_mode": cfg.get("runtime_mode", "hermes"),
         "morning_delivery": morning_delivery(cfg),
         "daily_digest": {
-            "compact_with_periodic": _default_true(digest, "compact_with_periodic"),
-            "skip_when_quiet": _default_true(digest, "skip_when_quiet"),
+            "compact_with_periodic": _morning_flag(cfg, "daily_digest.compact_with_periodic"),
+            "skip_when_quiet": _morning_flag(cfg, "daily_digest.skip_when_quiet"),
         },
         "periodic_summary": {
-            "morning_brief": _default_true(summary, "morning_brief"),
-            "morning_brief_suppress_digest": _default_true(summary, "morning_brief_suppress_digest"),
+            "morning_brief": _morning_flag(cfg, _BRIEF),
+            "morning_brief_suppress_digest": _morning_flag(cfg, _SUPPRESS),
         },
         "notification": {
             "card": notify.get("interactive", NOTIFY_ABSENT["interactive"]),
@@ -425,7 +440,15 @@ def _csv(value, name, *, integer=False):
     return items
 
 
-def _scope_changes(cfg, changes, effects, transport, args):
+def _scope_value(scope, key):
+    """Use the connector's default for manual projects and ignore ID order."""
+    value = scope.get(key, False if key == "project_ids_auto" else _MISSING)
+    if key.endswith("_ids") and isinstance(value, list):
+        return sorted(value, key=mcs_util.canonical)
+    return value
+
+
+def _scope_changes(cfg, changes, effects, transport, args, overrides):
     values = {
         "channel_id": getattr(args, transport + "_channel", None),
         "application_id": getattr(args, transport + "_application", None),
@@ -443,28 +466,41 @@ def _scope_changes(cfg, changes, effects, transport, args):
     values = {key: value for key, value in values.items() if value is not None}
     if not values:
         return
-    current_notify = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
-    current_scope = current_notify.get(transport) if isinstance(current_notify.get(transport), dict) else {}
-    values = {key: value for key, value in values.items() if current_scope.get(key) != value}
-    if not values:
-        return
-    base = changes.get("notify") if isinstance(changes.get("notify"), dict) else cfg.get("notify")
-    notify = base if isinstance(base, dict) else {}
-    scope = notify.get(transport)
+    key = f"notify.{transport}"
+    scope = _current(cfg, key)
     if not isinstance(scope, dict):
-        raise ValueError(f"notify.{transport} の接続設定がまだありません。先に mcs setup init で接続設定を作成してください")
-    updated_notify = dict(notify)
-    updated_notify[transport] = {**scope, **values}
-    if changes.get("notify.interactive") is not None:
-        updated_notify["interactive"] = changes.pop("notify.interactive")
-    if changes.get("notify.preview_privacy") is not None:
-        updated_notify["preview_privacy"] = changes.pop("notify.preview_privacy")
-    if changes.get("notify.card_thread") is not None:
-        updated_notify["card_thread"] = changes.pop("notify.card_thread")
-    if changes.get("notify.route_epoch") is not None:
-        updated_notify["route_epoch"] = changes.pop("notify.route_epoch")
-    changes["notify"] = updated_notify
-    effects.extend(["notification_cards", "notification_worker", "route_epoch"])
+        raise ValueError(f"{key} の接続設定がまだありません。先に mcs setup init で接続設定を作成してください")
+    if "notify" in overrides or key in overrides:
+        explicit = overrides.get(key, _current(overrides, key))
+        if not isinstance(explicit, dict) or any(
+                _scope_value(explicit, k) != _scope_value(values, k) for k in values):
+            raise ValueError(f"{key} と接続範囲の指定が一致しません")
+        if projects is not None:
+            explicit.setdefault("project_ids_auto", False)
+        return
+    if _put(changes, cfg, key, {**scope, **values}):
+        effects.extend(["notification_cards", "notification_worker"])
+
+
+def _notification_changed(changes):
+    return any(key in ("notify", "notify_target", "notify_system_target") or key.startswith("notify.")
+               for key in changes)
+
+
+def _notification_route(cfg):
+    """Compare destinations and access scopes, excluding display options and generation counters."""
+    import notify_scope
+    notify = notify_scope.notify_cfg(cfg)
+    route = {"notify_target": cfg.get("notify_target"), "notify_system_target": cfg.get("notify_system_target"),
+             "interactive": notify.get("interactive", NOTIFY_ABSENT["interactive"])}
+    for transport in notify_scope.SUPPORTED_TRANSPORTS:
+        scope = notify.get(transport)
+        if isinstance(scope, dict):
+            fields = (*notify_scope.scope_fields(transport), "allowed_user_ids", "project_ids", "project_ids_auto")
+            if transport == "discord":
+                fields += ("allowed_chat_ids", "allowed_role_ids")
+            route[transport] = {key: _scope_value(scope, key) for key in fields}
+    return route
 
 
 def _validate(changes):
@@ -481,65 +517,10 @@ def _validate(changes):
         raise ValueError(error)
 
 
-def collect_changes(args, cfg):
-    changes = {}
-    effects = []
-    if args.notify_card is not None \
-            and args.notify_card != (cfg.get("notify") or {}).get("interactive", NOTIFY_ABSENT["interactive"]):
-        changes["notify.interactive"] = args.notify_card
-        effects.extend(["route_epoch", "notification_worker"])
-    if args.notify_text is not None:
-        new = _target(args.notify_text)
-        if new != cfg.get("notify_target"):
-            changes["notify_target"] = new
-            effects.extend(["route_epoch", "notification_worker"])
-    if args.notify_system is not None:
-        new = _target(args.notify_system)
-        if new != cfg.get("notify_system_target"):
-            changes["notify_system_target"] = new
-            effects.extend(["route_epoch", "notification_worker"])
-    if args.preview_privacy is not None \
-            and _put(changes, cfg, "notify.preview_privacy", args.preview_privacy,
-                    NOTIFY_ABSENT["preview_privacy"]):
-        effects.append("notification_cards")
-    if args.card_thread is not None \
-            and _put(changes, cfg, "notify.card_thread", _on_off(args.card_thread, "--card-thread"),
-                    NOTIFY_ABSENT["card_thread"]):
-        effects.append("notification_cards")
-    if args.semantic_mode is not None and _put(
-            changes, cfg, "semantic.mode", None if args.semantic_mode == "auto" else args.semantic_mode):
-        effects.append("external_ai")
-    if args.ocr is not None:
-        enabled = _on_off(args.ocr, "--ocr")
-        changes["attachment_ocr.enabled"] = enabled
-        if args.ocr_executable:
-            changes["attachment_ocr.executable"] = args.ocr_executable
-        elif enabled and not (cfg.get("attachment_ocr") or {}).get("executable"):
-            raise ValueError("OCRをonにするには --ocr-executable を指定するか、既存の実行ファイル設定が必要です")
-        effects.append("ocr")
-    elif args.ocr_executable:
-        changes["attachment_ocr.executable"] = args.ocr_executable
-        effects.append("ocr")
-    if args.local_llm_url is not None:
-        changes["local_llm.url"] = args.local_llm_url or None
-        effects.append("local_ai")
-    if args.local_llm_model is not None:
-        changes["local_llm.model"] = args.local_llm_model or None
-        effects.append("local_ai")
-    if args.local_llm_admission is not None:
-        changes["local_llm.admission"] = _on_off(args.local_llm_admission, "--local-llm-admission")
-        effects.append("local_ai")
-    for option, key in _MORNING_OPTIONS.items():
-        attr = option.removeprefix("--").replace("-", "_")
-        raw = getattr(args, attr, None)
-        if raw is not None and _put(changes, cfg, key, _on_off(raw, option), True):
-            effects.append("config")
-    if args.runtime_mode is not None:
-        raise ValueError("実行方式の切替はinstall.sh --mode と常駐サービス移行が必要なため、mcs settings では保存しません。"
-                         "先に導入環境を切り替えてから設定してください")
-    for transport in ("slack", "discord", "lineworks"):
-        _scope_changes(cfg, changes, effects, transport, args)
-    for position, item in enumerate(args.set or [], start=1):
+def _set_values(items):
+    """Check every input, including superseded values, before comparing the final assignments."""
+    values = {}
+    for position, item in enumerate(items or [], start=1):
         key, sep, raw = item.partition("=")
         if not sep or not key:
             raise ValueError("--set は KEY=JSON の形式で指定してください")
@@ -547,17 +528,120 @@ def collect_changes(args, cfg):
             raise ValueError("--set は SECTION.KEY までです。通知接続範囲は --slack-channel などの専用オプションを使ってください")
         value = _json_value(raw, position)
         _validate({key: value})
-        if not _put(changes, cfg, key, value):
+        values[key] = value
+    return values
+
+
+def _notify_options(args, overrides, cfg):
+    """Resolve explicit member options against an explicit section before filtering no-ops."""
+    options = {"notify.interactive": args.notify_card, "notify.preview_privacy": args.preview_privacy,
+               "notify.card_thread": _on_off(args.card_thread, "--card-thread") if args.card_thread is not None else None}
+    options = {key: value for key, value in options.items() if value is not None and key not in overrides}
+    if "notify" not in overrides:
+        return options
+    notify = overrides["notify"]
+    # Only an omitted counter inherits the saved generation. A separate
+    # notify.route_epoch=null explicitly removes it, regardless of option order.
+    saved_epoch = _current(cfg, "notify.route_epoch")
+    if isinstance(notify, dict) and saved_epoch is not _MISSING and "notify.route_epoch" not in overrides:
+        notify.setdefault("route_epoch", saved_epoch)
+    for key, value in {**options, **overrides}.items():
+        if not key.startswith("notify."):
+            continue
+        member = key.removeprefix("notify.")
+        if not isinstance(notify, dict) or (
+                member in notify and mcs_util.canonical(notify[member]) != mcs_util.canonical(value)):
+            raise ValueError(f"notify と {key} の指定が一致しません")
+        if value is not None:
+            notify[member] = value
+        overrides.pop(key, None)
+    return {}
+
+
+def collect_changes(args, cfg):
+    import settings_ops
+    changes = {}
+    effects = []
+    overrides = _set_values(args.set)
+    for key, value in _notify_options(args, overrides, cfg).items():
+        if _put(changes, cfg, key, value, NOTIFY_ABSENT[key.removeprefix("notify.")]):
+            effects.append("notification_worker" if key == "notify.interactive" else "notification_cards")
+    if args.semantic_mode is not None and "semantic.mode" not in overrides:
+        _put(changes, cfg, "semantic.mode", None if args.semantic_mode == "auto" else args.semantic_mode)
+    if args.ocr is not None:
+        enabled = _on_off(args.ocr, "--ocr")
+        if enabled and not (args.ocr_executable or (cfg.get("attachment_ocr") or {}).get("executable")):
+            raise ValueError("OCRをonにするには --ocr-executable を指定するか、既存の実行ファイル設定が必要です")
+        if "attachment_ocr.enabled" not in overrides:
+            changes["attachment_ocr.enabled"] = enabled
+    if args.ocr_executable and "attachment_ocr.executable" not in overrides:
+        changes["attachment_ocr.executable"] = args.ocr_executable
+    if args.local_llm_url is not None and "local_llm.url" not in overrides:
+        changes["local_llm.url"] = args.local_llm_url or None
+    if args.local_llm_model is not None and "local_llm.model" not in overrides:
+        changes["local_llm.model"] = args.local_llm_model or None
+    if args.local_llm_admission is not None and "local_llm.admission" not in overrides:
+        changes["local_llm.admission"] = _on_off(args.local_llm_admission, "--local-llm-admission")
+    for option, key in _MORNING_OPTIONS.items():
+        attr = option.removeprefix("--").replace("-", "_")
+        raw = getattr(args, attr, None)
+        if raw is not None and key not in overrides and _put(
+                changes, cfg, key, _on_off(raw, option), _morning_default(cfg, key)):
+            effects.append("config")
+    if args.runtime_mode is not None:
+        raise ValueError("実行方式の切替はinstall.sh --mode と常駐サービス移行が必要なため、mcs settings では保存しません。"
+                         "先に導入環境を切り替えてから設定してください")
+    for transport in ("slack", "discord", "lineworks"):
+        _scope_changes(cfg, changes, effects, transport, args, overrides)
+    target_options = {"notify_target": args.notify_text, "notify_system_target": args.notify_system}
+    for key, value in overrides.items():
+        if key in target_options or not _put(changes, cfg, key, value):
             continue
         effects.append("config")
-        if key == "notify.interactive" \
-                and value != (cfg.get("notify") or {}).get("interactive", NOTIFY_ABSENT["interactive"]):
-            effects.extend(["route_epoch", "notification_worker", "notification_cards"])
-        elif key.startswith("notify.") or key == "notify":
+        if key.startswith("notify.") or key == "notify":
             effects.extend(["notification_worker", "notification_cards"])
-    if "route_epoch" in effects:
-        epoch = ((cfg.get("notify") or {}).get("route_epoch") or 1) + 1
-        changes["notify.route_epoch"] = epoch
+    for key, raw in target_options.items():
+        option = _target(raw) if raw is not None else _MISSING
+        value = overrides.get(key, option)
+        if value is _MISSING:
+            continue
+        required, check = CONFIG_RULES[key]
+        if required and value is None:
+            raise ValueError("notify_target は必須です。患者通知を止める場合は --notify-text off を指定してください")
+        if value is not None and (problem := check(value)):
+            raise ValueError(f"{key}: {problem}")
+        if _put(changes, cfg, key, value):
+            effects.append("notification_worker")
+            if key in overrides:
+                effects.append("config")
+    # Derive the approval preview from the surviving assignments, regardless of
+    # whether they came from a named option or a final --set.
+    if changes.keys() & {"semantic", "semantic.mode"}:
+        effects.append("external_ai")
+    if changes.keys() & {"attachment_ocr", "attachment_ocr.enabled", "attachment_ocr.executable"}:
+        effects.append("ocr")
+    if changes.keys() & {"local_llm", "local_llm.url", "local_llm.model", "local_llm.admission"}:
+        effects.append("local_ai")
+    # A member-only edit must not silently opt into suppressing the digest.
+    # A whole-section replacement or explicit reset owns its own defaults.
+    if (_BRIEF in changes and changes[_BRIEF] in (True, None) and _current(cfg, _BRIEF) is False
+            and _current(cfg, _SUPPRESS) is _MISSING and "periodic_summary" not in changes
+            and _SUPPRESS not in overrides):
+        changes.setdefault(_SUPPRESS, False)
+    if _notification_changed(changes) and _notification_route(cfg) != _notification_route(
+            settings_ops.edit_copy(cfg, changes)):
+        effects.append("route_epoch")
+        notify = cfg.get("notify", {})
+        if not isinstance(notify, dict):
+            raise ValueError("config_section_invalid")
+        epoch = notify.get("route_epoch", 1)
+        # Never turn an invalid saved generation into a valid one by incrementing it.
+        errors = validate_notify({"route_epoch": epoch}) or validate_notify({"route_epoch": epoch + 1})
+        if errors:
+            raise ValueError(errors[0])
+        if isinstance(changes.get("notify"), dict):
+            changes["notify"].pop("route_epoch", None)
+        changes["notify.route_epoch"] = epoch + 1
     _validate(changes)
     return changes, sorted(set(effects))
 
@@ -572,16 +656,9 @@ def _capability_notes(cfg, changes):
     return notes
 
 
-def _screen_note(cfg, changes, enable):
+def _screen_note(trial, enable):
     if not enable:
         return "このMacのまちそいを停止すると、登録済みの全端末で固定URLが使えなくなります。"
-    import settings_ops
-    # Publication runs after the approved settings are saved. Reflect a viewer
-    # change from the same command using the ledger's ordering and deletion rules.
-    try:
-        trial = settings_ops.edit_copy(cfg, changes)
-    except (TypeError, ValueError, RecursionError):
-        return "まちそいの利用範囲を確認できません。設定内容を確認してください。"
     remote = remote_access(trial)
     if trial.get("remote_access") and not remote:
         return "まちそいの設定に誤りがあります。利用範囲を確認できません。"
@@ -596,6 +673,7 @@ def _settings_snapshot():
 
 
 def plan(args):
+    import settings_ops
     try:
         _persistent, cfg, expected_hash = _settings_snapshot()
     except (OSError, ValueError, TypeError, RecursionError, mcs_util.ProviderSettingsUnreadable) as exc:
@@ -603,15 +681,22 @@ def plan(args):
         return 1
     try:
         changes, effects = collect_changes(args, cfg)
+        trial = settings_ops.edit_copy(cfg, changes)
+        problem = config_edit.tenant_problem(cfg, trial)
+        if problem is not None:
+            raise ValueError(problem)
     except ValueError as exc:
         print(json.dumps({"error": str(exc), "changed": False}, ensure_ascii=False))
+        return 2
+    except (TypeError, RecursionError):
+        print(json.dumps({"error": "settings_invalid", "changed": False}))
         return 2
     before = state(cfg)
     notes = _capability_notes(cfg, changes)
     if args.local_screen is not None:
         action = _on_off(args.local_screen, "--local-screen")
         effects.append("local_screen_on" if action else "local_screen_off")
-        notes.append(_screen_note(cfg, changes, action))
+        notes.append(_screen_note(trial, action))
         if action and before["local_screen"]["tailscale_capability"] != "selected":
             notes.append("導入時に --with-tailscale が選択されていません。このMacでTailscaleに接続できるか確認してください。")
     report = {
@@ -659,10 +744,14 @@ def sync_hermes_card_scope(cfg, previous=None):
     # when the MCS config explicitly carries the new intended list.
     if isinstance(scope.get("allowed_user_ids"), list):
         values[users_key] = json.dumps(scope["allowed_user_ids"], ensure_ascii=False)
-    if isinstance(scope.get("project_ids"), list):
-        values["project_ids"] = json.dumps(scope["project_ids"], ensure_ascii=False)
-    if type(scope.get("project_ids_auto")) is bool:
-        values["project_ids_auto"] = json.dumps(scope["project_ids_auto"])
+    projects = scope.get("project_ids")
+    if isinstance(projects, list):
+        values["project_ids"] = json.dumps(projects, ensure_ascii=False)
+    # A manual list must also turn off an earlier automatic selection in
+    # Hermes. Do not touch a legacy plugin-only scope if both keys are absent.
+    automatic = scope.get("project_ids_auto", False if isinstance(projects, list) and projects else None)
+    if type(automatic) is bool:
+        values["project_ids_auto"] = json.dumps(automatic)
     if transport == "discord":
         chats = scope.get("allowed_chat_ids")
         previous_notify = previous.get("notify") if isinstance(previous, dict) and isinstance(previous.get("notify"), dict) else {}
@@ -712,7 +801,24 @@ def record_settings_approval(req):
     import mcs_requests
     return mcs_requests.apply_local_operation(req)
 
+
+def _cli_args_hash(args):
+    """Bind replay to the supplied options, including values hidden by automatic changes."""
+    return mcs_util.payload_hash({key: value for key, value in vars(args).items()
+                                  if key not in ("fn", "cmd", "command_id") and value is not None})
+
+
+def _changed_approval(local_screen):
+    _tell("承認後に設定か最新の承認が変わったため、この操作の反映を中止しました。"
+          "mcs settings doctor で現在の設定を確認し、必要な変更だけを新しい mcs settings plan で確認してください。")
+    if local_screen is not None:
+        _tell("まちそいの切替中に中断した場合は mcs setup check で稼働状態を確認してください。"
+              "切替が必要な場合は --local-screen だけを指定し、改めて承認を得て新しい操作IDで適用してください。")
+    return 3
+
+
 def apply_settings(args):
+    import locked_command
     import settings_ops
     try:
         persistent, cfg, current_hash = _settings_snapshot()
@@ -734,7 +840,7 @@ def apply_settings(args):
             return 3
         expected_hash = args.expected_config_hash
     try:
-        changes, effects = collect_changes(args, cfg)
+        changes, _ = collect_changes(args, cfg)
     except ValueError as exc:
         _tell(f"指定内容に誤りがあります: {exc}")
         return 2
@@ -761,10 +867,15 @@ def apply_settings(args):
     req = {"version": 1, "cmd": settings_ops.CMD, "command_id": command_id,
            "actor": args.actor, "human_confirmed": True, "project_id": None,
            "reason": args.reason.strip(), "changes": changes,
-           "expected_config_hash": expected_hash}
+           "expected_config_hash": expected_hash, "cli_args_hash": _cli_args_hash(args)}
     if local_screen is not None:
         req["local_screen"] = local_screen
     try:
+        retry = settings_ops.published_request(req, persistent, current_hash) if args.command_id else None
+        if retry is not None:
+            req = retry
+        elif not changes and local_screen is None:
+            raise ValueError("settings_change_required")
         receipt = record_settings_approval(req)
     except config_edit.ConfigConflict as exc:
         reason = exc.args[0] if len(exc.args) == 1 else ""
@@ -778,9 +889,11 @@ def apply_settings(args):
         return 3
     except ValueError as exc:
         if str(exc) == "settings_changed":
-            _tell("承認後に別の設定変更が入ったため、この承認内容は再開できません。"
-                  "mcs settings plan からやり直してください。")
-            return 3
+            return _changed_approval(local_screen)
+        if str(exc) in ("command_id_conflict", "settings_change_required"):
+            _tell("この操作IDと指定内容に一致する承認を確認できません。"
+                  "再開には元の引数を使い、別の変更は mcs settings plan からやり直してください。")
+            return 1
         _tell("承認記録または設定保存を完了できなかったため変更を確定していません。"
               f"command_id={command_id}、理由={mcs_util.safe_error_code(exc)}")
         return 1
@@ -788,64 +901,82 @@ def apply_settings(args):
         _tell("承認記録または設定保存を完了できなかったため変更を確定していません。"
               f"command_id={command_id}、理由={mcs_util.safe_error_code(exc)}")
         return 1
-    receipt_error = None
     if receipt is None:
         _tell("ほかの設定保存処理が終わってから再試行してください。")
         return 3
-    if receipt is not None and receipt.get("outcome") != "applied":
+    if receipt.get("outcome") != "applied":
         receipt_error = receipt.get("error")
-        receipt = None
-    effect_changes = changes
-    retry_previous = None
-    if receipt is None:
-        current, current_error = _read_config()
-        kept = settings_ops.stored_receipt(command_id)
-        if not changes and not current_error and settings_ops.completed_receipt(kept, current, local_screen):
-            receipt = kept
-            receipt_info = kept.get("settings_apply") or {}
-            effect_changes = receipt_info.get("changes") or {}
-            scope = receipt_info.get("before_card_scope")
-            if isinstance(scope, dict) and scope.get("transport") in ("slack", "discord"):
-                retry_previous = {"notify": {scope["transport"]: {
-                    "profile": scope.get("profile"), "channel_id": scope.get("channel_id")}}}
-        else:
-            if receipt_error == "settings_changed":
-                _tell("planを確認した後に設定が変わったため適用していません。"
-                      "mcs settings plan を実行し直して内容を確認してください。")
-                return 3
-            _tell("承認記録または設定保存を完了できなかったため変更を確定していません。"
-                  f"command_id={command_id}" + (f"、理由={receipt_error}" if receipt_error else ""))
+        if receipt_error == "settings_tenant_unverified":
+            _tell("この端末の事業所か共有MCSアカウントを確認できないため、設定変更を拒否しました。"
+                  f"初期設定の登録内容を確認してください。command_id={command_id}")
             return 1
-    saved = cfg
-    if changes:
-        saved, read_error = _read_config()
-        if read_error:
-            _tell("承認記録は作成しましたが、保存後の設定を確認できません。"
-                  f"同じ command_id={command_id} で再試行する前に mcs doctor を実行してください。")
-            return 1
+        if receipt_error == "settings_changed":
+            _tell("planを確認した後に設定が変わったため適用していません。"
+                  "mcs settings plan を実行し直して内容を確認してください。")
+            return 3
+        _tell("承認記録または設定保存を完了できなかったため変更を確定していません。"
+              f"command_id={command_id}" + (f"、理由={receipt_error}" if receipt_error else ""))
+        return 1
+    # The approval writer has released run.lock. Fence the effects against a later
+    # approval, including a screen-only operation that did not change config.json.
+    try:
+        rc = locked_command.run_locked(lambda ledger: _apply_saved(ledger.db, receipt))
+    except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable) as exc:
+        if str(exc) == "settings_changed":
+            return _changed_approval(local_screen)
+        _tell("承認記録は作成しましたが、保存後の設定と反映状況を確認できません。"
+              f"同じ command_id={command_id} で再試行する前に mcs doctor を実行してください。")
+        return 1
+    if rc is None:
+        _tell(f"ほかの保存処理が終わってから同じ command_id={command_id} で反映を再開してください。")
+        return 3
+    return rc
+
+
+def _apply_saved(db, receipt):
+    """Run only the most recent approval's effects while other approvals are excluded."""
+    import settings_ops
+    saved = settings_ops.approved_settings(db, receipt)
+    info = receipt["settings_apply"]
+    effect_changes = info["changes"]
+    local_screen = info["local_screen"]
+    if effect_changes:
         _tell("設定を保存しました。")
-    if any(key in ("notify", "notify_target", "notify_system_target") or key.startswith("notify.")
-           for key in effect_changes):
-        if not sync_hermes_card_scope(saved, retry_previous or cfg):
+    notification_changed = _notification_changed(effect_changes)
+    if notification_changed:
+        previous = None
+        scope = info.get("before_card_scope")
+        if isinstance(scope, dict) and scope.get("transport") in ("slack", "discord"):
+            previous = {"notify": {scope["transport"]: {
+                "profile": scope.get("profile"), "channel_id": scope.get("channel_id")}}}
+        if not sync_hermes_card_scope(saved, previous):
             _tell("設定は保存しましたが、Hermesのカード権限・接続範囲へ反映できませんでした。"
                   "mcs setup init で接続設定を確認してください。")
             return 1
-    if local_screen is not None:
-        import mcs_setup
-        rc = mcs_setup.main(["remote"] + (["--off"] if not local_screen else []))
-        if rc:
-            _tell("まちそいの切替は完了していません。表示された対処を確認してください。")
-            return rc
-    if effect_changes:
+    # setup remote synchronizes services itself, after saving remote_access. Keep
+    # that separate write last so a pending restart never needs a relaxed hash.
+    if effect_changes and local_screen is None:
         rc = sync_services()
         if rc:
             _tell("設定は保存しましたが、常駐サービスへの反映を完了できませんでした。"
                   "mcs setup services を再実行してください。")
             return rc
-    if effect_changes and (any(effect in effects for effect in ("notification_worker", "notification_cards"))
-                           or any(key in ("notify", "notify_target", "notify_system_target") or key.startswith("notify.") for key in effect_changes)):
+    if notification_changed:
         restart_connections(saved)
-    _tell("反映しました。設定は mcs settings doctor で、稼働状態は mcs doctor で確認してください。")
+        _tell("通知設定を保存しました。再起動の完了はまだ確認していません。"
+              "次の通常通知で宛先と内容を確認してください。")
+    if local_screen is not None:
+        import mcs_setup
+        if notification_changed:
+            # Direct setup editors can save without taking the command writer lock.
+            settings_ops.approved_settings(db, receipt)
+        rc = mcs_setup.main(["remote"] + (["--off"] if not local_screen else []))
+        if rc:
+            _tell("まちそいの切替は完了していません。mcs setup check で稼働状態を確認してください。")
+            return rc
+    if not effect_changes:
+        _tell("設定を保存しました。")
+    _tell("設定は mcs settings doctor で、常駐処理の稼働状態は mcs doctor --probe services で確認してください。")
     return 0
 
 
@@ -900,9 +1031,9 @@ def edit(args):
 def _add_change_args(p):
     notice = p.add_argument_group("通知とまちそい")
     notice.add_argument("--notify-card", choices=CARD_CHOICES, help="操作ボタン付きのカードを送るサービス")
-    target = "slack:ID、discord:ID、lineworks:ID、local、off、none（設定を削除）"
+    target = "slack:ID、discord:ID、lineworks:ID、local、off"
     notice.add_argument("--notify-text", metavar="TARGET", help="患者通知の送信先。" + target)
-    notice.add_argument("--notify-system", metavar="TARGET", help="運用通知の送信先。" + target)
+    notice.add_argument("--notify-system", metavar="TARGET", help="運用通知の送信先。" + target + "、none（設定を削除）")
     notice.add_argument("--preview-privacy", choices=("full", "initial", "minimal"),
                         help="full は氏名を表示。initial は患者名の各部分の先頭だけ表示し、本文中の氏名は残します。"
                              "minimal は患者名と本文を省略。カード本文は変わりません")

@@ -203,10 +203,13 @@ class PartsMixin:
                 continue
             if "started" in phases:
                 continue              # unknown — reconcile reports it
-            missing = [p for p in manifest
-                       if p.get("kind") == "attachment_part" and not p.get("unavailable")
-                       and p["part_id"] not in ctx.get("part_remotes", {})]
-            blocked_group = kind == "file_group" and bool(missing)
+            missing = []
+            if kind == "file_group":
+                # Earlier parts may have restored or just recorded their file IDs.
+                missing = [p for p in manifest
+                           if p.get("kind") == "attachment_part" and not p.get("unavailable")
+                           and p["part_id"] not in ctx.get("part_remotes", {})]
+            blocked_group = bool(missing)
             if blocked_group and not (self.transport == "slack" and ctx.get("_fresh_primary_drive") is True
                                       and claim.get("worker_id") == self._worker_id):
                 # Legacy absence never proves a group was not sent.

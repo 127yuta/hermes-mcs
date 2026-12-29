@@ -12,6 +12,12 @@ from mcs_util import loads_dict, payload_hash, positive, strict_json, valid_hash
 
 
 
+def released_batch_sql():
+    """Detect a closed batch whose original IDs remain after release_immediate."""
+    return ("CASE WHEN kind='new_messages' AND state='accepted' THEN "
+            "accepted_ref GLOB 'patient_batch_release:*' END")
+
+
 class DeferredSend(Exception):
     """Not deliverable under CURRENT policy (e.g. semantic mode left
     enforce) — the committed intent stays pending for a later flush;
@@ -65,7 +71,7 @@ def _receipt_not_invalidated(meta):
                for value in (meta.get("invalidated"), meta.get("stale")))
 
 
-def _notice_receipt_current(db, project_id, message_id, payload):
+def _notice_receipt_current(db, project_id, message_id, payload, *, propagate_db_errors=False):
     from inference_version import is_current
     receipt_id = payload.get("notice_receipt_id")
     if type(receipt_id) is not int or receipt_id <= 0:
@@ -82,6 +88,9 @@ def _notice_receipt_current(db, project_id, message_id, payload):
                 or meta.get("fingerprint") != payload.get("fingerprint")
                 or meta.get("policy_fingerprint") != payload.get("policy_fingerprint")):
             return False
+        text = payload.get("text")
+        if not isinstance(text, str) or payload_hash(text) != payload.get("notice_text_hash"):
+            return False
         integers = ("root_id", "target_message_id", "src_event_id", "summary_artifact_id")
         strings = ("fingerprint", "policy_fingerprint", "summary_hash", "notice_text_hash", "delivery_key")
         if set(content) != set(integers + strings):
@@ -94,11 +103,15 @@ def _notice_receipt_current(db, project_id, message_id, payload):
         return content["delivery_key"] == payload_hash({
             "kind": "semantic_notice", "root": content["root_id"], "fp": content["fingerprint"],
             "mid": content["target_message_id"], "policy": content["policy_fingerprint"]})
-    except (sqlite3.Error, ValueError, TypeError, UnicodeError, KeyError, RecursionError, OverflowError):
+    except sqlite3.Error:
+        if propagate_db_errors:
+            raise
+        return False
+    except (ValueError, TypeError, UnicodeError, KeyError, RecursionError, OverflowError):
         return False
 
 
-def _degraded_receipt_current(db, project_id, payload):
+def _degraded_receipt_current(db, project_id, payload, *, propagate_db_errors=False):
     from inference_version import is_current
     receipt_id, root = payload.get("degraded_receipt_id"), payload.get("root_id")
     if not positive(receipt_id) or not positive(root):
@@ -135,8 +148,20 @@ def _degraded_receipt_current(db, project_id, payload):
         return (content["notice_text_hash"] == payload_hash(payload["text"])
                 and content["delivery_key"] == payload_hash({"kind": "semantic_notice",
                     "root": root, "fp": content["fingerprint"], "degraded": 1}))
-    except (sqlite3.Error, ValueError, TypeError, UnicodeError, KeyError, RecursionError, OverflowError):
+    except sqlite3.Error:
+        if propagate_db_errors:
+            raise
         return False
+    except (ValueError, TypeError, UnicodeError, KeyError, RecursionError, OverflowError):
+        return False
+
+
+def held_receipt_matches(db, project_id, payload):
+    """Verify a held delivery without treating database failures as missing evidence."""
+    if payload.get("degraded"):
+        return _degraded_receipt_current(db, project_id, payload, propagate_db_errors=True)
+    return _notice_receipt_current(db, project_id, payload["target_message_id"], payload,
+                                   propagate_db_errors=True)
 
 
 def _receipt_from_row(row):
@@ -736,13 +761,14 @@ def _source_event(db, project_id: int, event_id: int, *, read_progress=True):
         if not semantic_intake_unstored.rowid_primary_key(db, 'notify_outbox', 'event_id'):
             raise _SourceUnverified()
         row = db.execute(
-            "SELECT state,attempts,typeof(payload) AS payload_type,typeof(progress) AS progress_type, "
+            f"SELECT state,attempts,{released_batch_sql()} AS released_batch,"
+            "typeof(payload) AS payload_type,typeof(progress) AS progress_type, "
             "CASE WHEN typeof(progress) IN ('integer','real') THEN progress END AS progress_scalar "
             "FROM main.notify_outbox WHERE event_id=? AND kind='new_messages' AND project_id=?",
             (event_id, project_id)).fetchone()
         if row is None:
             return None, None
-        if row["state"] == "suppressed":
+        if row["state"] == "suppressed" or row["released_batch"]:
             return {"state": "suppressed"}, None
         def bounded(column, storage, limit):
             if storage not in ('text', 'blob'):
@@ -765,10 +791,18 @@ def _source_event(db, project_id: int, event_id: int, *, read_progress=True):
 
 
 
+def _delivery_hold_gate(db, project_id, payload, in_progress):
+    from semantic_notice import delivery_hold_clear
+    targets = payload["target_message_ids"] if payload.get("degraded") else [payload["target_message_id"]]
+    if not delivery_hold_clear(db, project_id, payload["src_event_id"], targets, degraded=payload.get("degraded", False)):
+        raise _deferred("src_event_unverified", in_progress)
+
+
 def marker_source_gate(db, project_id, payload, *, in_progress=False, cfg=None):
     """Recheck the exact arrival and target inside the send-marker transaction."""
     with semantic_transport.config_model_scope(cfg if isinstance(cfg, dict) else None):
-        return _marker_source_gate(db, project_id, payload, in_progress, cfg)
+        _marker_source_gate(db, project_id, payload, in_progress, cfg)
+        _delivery_hold_gate(db, project_id, payload, in_progress)
 
 
 def _marker_source_gate(db, project_id, payload, in_progress, cfg):
@@ -812,9 +846,9 @@ def _marker_source_gate(db, project_id, payload, in_progress, cfg):
     if type(src) is not int or src <= 0:
         raise ValueError('payload_invalid')
     row = db.execute(
-        "SELECT state,attempts,typeof(progress) AS progress_type FROM main.notify_outbox "
+        f"SELECT state,{released_batch_sql()} AS released_batch FROM main.notify_outbox "
         "WHERE event_id=? AND kind='new_messages' AND project_id=?", (src, project_id)).fetchone()
-    if row is None or row['state'] == 'suppressed':
+    if row is None or row['state'] == 'suppressed' or row['released_batch']:
         _stale('src_event_ineligible', in_progress)
     try:
         ids = semantic_intake_hold._arrival_targets(db, project_id, src, strict=True)
@@ -848,7 +882,8 @@ def semantic_gate(db, ev, payload: dict, cfg: dict,
                   in_progress: bool = False):
     """Recheck a semantic intent immediately before every external post."""
     with semantic_transport.config_model_scope(cfg):
-        return _semantic_gate(db, ev, payload, cfg, in_progress)
+        _semantic_gate(db, ev, payload, cfg, in_progress)
+        _delivery_hold_gate(db, ev["project_id"], payload, in_progress)
 
 
 def _semantic_gate(db, ev, payload: dict, cfg: dict, in_progress: bool = False):
@@ -912,8 +947,14 @@ def _semantic_gate(db, ev, payload: dict, cfg: dict, in_progress: bool = False):
         target_ids = payload.get("target_message_ids")
         if (not isinstance(target_ids, list) or not target_ids
                 or any(type(mid) is not int or mid <= 0 for mid in target_ids)
-                or len(set(target_ids)) != len(target_ids)
-                or not set(target_ids).issubset(source_ids)):
+                or len(set(target_ids)) != len(target_ids)):
+            raise ValueError("payload_invalid")
+        if not set(target_ids).issubset(source_ids):
+            # The receipt still binds the original targets. A partial release
+            # moved them out of this batch, just as at the send marker.
+            from semantic_notice import _merged_batch
+            if _merged_batch(project_id, source["message_ids"], source, released=True):
+                _stale("src_event_ineligible", in_progress)
             raise ValueError("payload_invalid")
         if _has_initial_history(db, project_id, target_ids):
             _stale("initial_history", in_progress)
@@ -948,18 +989,23 @@ def _semantic_gate(db, ev, payload: dict, cfg: dict, in_progress: bool = False):
         summary_id, summary_hash = payload.get("summary_artifact_id"), payload.get("summary_hash")
         if _summary_superseded(db, project_id, target, summary_id, fp, policy):
             _stale("stale_generation", in_progress)
-        notice_text, notice_hash = payload.get("text"), payload.get("notice_text_hash")
         try:
             bound = (current is not None and type(summary_id) is int and summary_id > 0
                      and summary_id == current["artifact_id"] and valid_hash(summary_hash)
                      and summary_hash == payload_hash(current["content"])
-                     and isinstance(notice_text, str) and valid_hash(notice_hash)
-                     and notice_hash == payload_hash(notice_text)
                      and _notice_receipt_current(db, project_id, target, payload))
         except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
             bound = False
         if not bound:
             raise _deferred("summary_unverified", in_progress)
+
+
+def inline_summary_allowed(db, ev, targets):
+    """Apply the same arrival hold to rendering and its pre-send snapshot."""
+    if "event_id" not in ev.keys():
+        return True  # Formatting preview, not a queued delivery.
+    from semantic_notice import delivery_hold_clear
+    return delivery_hold_clear(db, ev["project_id"], ev["event_id"], targets)
 
 
 def semantic_render_state(db, ev, cfg: dict) -> tuple:
@@ -978,17 +1024,21 @@ def _render_state(db, ev, cfg: dict) -> tuple:
         ids = payload.get("message_ids") or []
     except Exception:
         return ()
-    state = []
+    from notify_render import live_notification_rows, standalone_notification_rows
+    rows = []
     for mid in ids if isinstance(ids, list) else []:
         if type(mid) is not int:
             continue
         row = db.execute(
-            "SELECT project_id,message_id,parent_id,content_hash "
-            "FROM messages WHERE project_id=? AND message_id=?",
+            "SELECT project_id,message_id,parent_id FROM messages "
+            "WHERE project_id=? AND message_id=? AND body_state IS NOT 'deleted'",
             (project_id, mid)).fetchone()
-        if row is None:
-            continue
-        root = row["parent_id"] or row["message_id"]
+        if row is not None:
+            rows.append(row)
+    state = []
+    for row in standalone_notification_rows(live_notification_rows(db, project_id, rows)):
+        mid = row["message_id"]
+        root = row["parent_id"] or mid
         if intake_root_held(db, project_id, root):
             continue
         cur = current_summary(
@@ -996,7 +1046,7 @@ def _render_state(db, ev, cfg: dict) -> tuple:
             lambda r=root, m=mid: semantic_store.thread_bundle(
                 db, project_id, r, [m]),
             semantic_policy.policy_fingerprint(scfg))
-        if cur is None:
+        if cur is None or not inline_summary_allowed(db, ev, [mid]):
             continue
         state.append((mid, cur["artifact_id"], cur["meta"]["fingerprint"]))
     return tuple(state)

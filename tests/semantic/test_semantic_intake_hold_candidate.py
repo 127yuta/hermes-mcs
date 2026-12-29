@@ -731,9 +731,9 @@ def test_hold_in_other_root_same_project_does_not_block_valid_notification(tmp_p
         db.close()
 
 
-@pytest.mark.parametrize('count', [64, 65])
+@pytest.mark.parametrize('count,covered', [(64, 64), (65, 65), (64, 63)])
 @pytest.mark.parametrize('marker', ['hold', 'unstored'])
-def test_summary_root_boundary_uses_bounded_project_epoch(tmp_path, monkeypatch, count, marker):
+def test_summary_root_boundary_uses_bounded_project_epoch(tmp_path, monkeypatch, count, covered, marker):
     import notify_flush
     import notify_sender
     import semantic_intake_unstored
@@ -748,7 +748,9 @@ def test_summary_root_boundary_uses_bounded_project_epoch(tmp_path, monkeypatch,
         monkeypatch.setattr(semantic_send_gate, 'semantic_render_state',
                             lambda *args: tuple((mid, mid, 'synthetic') for mid in range(1, count + 1)))
         monkeypatch.setattr(notify_sender, 'hermes_free', lambda *args: False)
-        event_id = db.outbox_add('new_messages', 1, {'message_ids': [1], 'source': 'unread'})
+        # Isolate the 64-root cutoff from the independent arrival-coverage check.
+        payload = {'message_ids': list(range(1, covered + 1)), 'source': 'unread'}
+        event_id = db.outbox_add('new_messages', 1, payload)
         event = db.db.execute('SELECT * FROM notify_outbox WHERE event_id=?', (event_id,)).fetchone()
         original = notify_flush._send_marked
         def unrelated_then_marker(*args, **kwargs):
@@ -764,7 +766,7 @@ def test_summary_root_boundary_uses_bounded_project_epoch(tmp_path, monkeypatch,
         monkeypatch.setattr(notify_sender, 'send', lambda *a, **kw: sent.append(1))
         result = {'sent': 0, 'failed': 0}
         notify_flush._send_text(db, event, cfg, [], 'synthetic', result, None)
-        if count <= 64:
+        if count <= 64 and covered == count:
             assert sent == [1] and result['sent'] == 1
         else:
             assert not sent and result['rerender'] == 1

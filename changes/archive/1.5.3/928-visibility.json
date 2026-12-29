@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "比較した片方の記録を開くときも両方の版を確認",
+  "summary": "比較先の記録や閲覧範囲が変わると、原文や履歴を開く際に古い判断と抜粋を消して、画面の更新を案内します。",
+  "upgrade": "追加の操作は不要です。",
+  "details": ["原文の再読取りでは、同じ患者に表示した観察と整理結果の版も照合します。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_state_review.py", "mcs/views/local_chat/pharmacy_state.js"]
+}

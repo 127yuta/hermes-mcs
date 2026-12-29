@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "急な訪問で空き時間の検索結果から職員を選びやすくしました",
+  "summary": "空き時間の候補の前に、検索した日時と必要な時間、移動時間を含まないことを表示します。「空きを検索」からキーボードで候補へ進めます。職員を選んだだけで訪問は登録されません。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "検索した日付や時間の条件と合わない回答を受け取ったときは、空きがないと表示せず、もう一度読み込めるようにしました。"
+  ],
+  "refs": ["deaff64c3db891deba7814e0eaeb3beb8a33808f", "mcs/views/local_chat/urgent.js", "tests/views/local_chat_dom/suites/coordination.js"]
+}

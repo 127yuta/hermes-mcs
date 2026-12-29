@@ -100,8 +100,30 @@ class ChatHandler:
     def test_the_present_application_can_be_listed(self):
         routes = operations.declared(ROOT)
         self.assertLessEqual({"GET api/chats", "POST api/hc/route.map", "POST api/hc/pharmacy/prescription.create"}, routes)
-        shipped, _ = operations.select(routes, operations.load())
+        table = operations.load()
+        shipped, report = operations.select(routes, table)
+        self.assertEqual(report["unclassified"], [])
+        directories = {"GET api/hc/professional-directory", "GET api/hc/professional-roles"}
+        self.assertLessEqual(directories, set(table["read"]))
+        self.assertLessEqual(directories, set(shipped["allow"]))
         self.assertIn("POST api/hc/route.map", shipped["needs_map"])
+
+        # Only local records and existing results. A goal report records progress, not delivery.
+        reads = {"GET api/hc/contact-topics", *("GET api/hc/pharmacy/" + key for key in (
+            "change-impact", "change-reasons", "change-worklist", "hearing-organization", "hearing-reuse", "hearings",
+            "home-observations", "intervention-rounds", "life-support", "life-timeline", "my-interventions",
+            "onsite-checks", "problem-candidates", "state-review", "wish-goals", "wishes"))}
+        writes = {"POST api/hc/contact.topics", *("POST api/hc/pharmacy/" + key for key in (
+            "change-reason.create", "change-reason.remove", "goal.record", "goal.report", "hearing-reuse.save",
+            "hearing.save", "hearing.withdraw", "home-observation.save", "life-event.save", "life-exception.save",
+            "life-rule.save", "onsite.save", "problem.decide", "round.record", "state.baseline", "state.confirm",
+            "state.resolve", "state.review", "wish.record"))}
+        self.assertLessEqual(reads, set(table["read"]))
+        self.assertLessEqual(writes, set(table["write"]))
+        self.assertLessEqual(reads | writes, set(shipped["allow"]))
+        for subset in operations.SUBSETS:
+            self.assertFalse((reads | writes).intersection(shipped[subset]))
+        self.assertFalse({"POST api/hc/inference.start", "POST api/hc/editor-draft"}.intersection(shipped["allow"]))
 
 
 if __name__ == "__main__":

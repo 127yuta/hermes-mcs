@@ -5,6 +5,7 @@ import pytest
 
 import cloud_policy
 from ledger import Ledger
+from test_anthropic_runtime import routed as routed
 
 CAPS = {"provider": "anthropic", "daily_cost_limit_usd": 30, "monthly_cost_limit_usd": 300,
         "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}
@@ -111,13 +112,19 @@ def test_attachment_pages_stay_closed_under_the_open_default(monkeypatch):
 
 @pytest.mark.parametrize("worker", [False, True])
 def test_a_local_judge_keeps_every_semantic_phase_local_under_the_open_default(monkeypatch, worker):
+    import semantic_policy
     import semantic_transport
     if worker:
         monkeypatch.setenv(cloud_policy.BACKLOG_WORKER_ENV, "1")
     else:
         monkeypatch.delenv(cloud_policy.BACKLOG_WORKER_ENV, raising=False)
     cfg = _cfg(**CAPS)
+    explicit = {**cfg, "semantic": {"judge": "jev"}}
     assert cloud_policy.semantic_summary_route_open(cfg)
+    monkeypatch.setattr(semantic_policy, "runtime_key_present", lambda cfg, root: False)
+    assert semantic_transport.cloud_send_capabilities(cfg) == {"worker": False, "summary": False, "any": False}
+    assert semantic_transport.cloud_send_capabilities(explicit) == {"worker": worker, "summary": True, "any": True}
+    monkeypatch.setattr(semantic_policy, "runtime_key_present", lambda cfg, root: True)
     assert semantic_transport.cloud_send_capabilities(cfg) == {"worker": worker, "summary": True, "any": True}
     local = {**cfg, "semantic": {"judge": "local"}}
     assert semantic_transport.cloud_send_capabilities(local) == {"worker": False, "summary": False, "any": False}
@@ -125,19 +132,63 @@ def test_a_local_judge_keeps_every_semantic_phase_local_under_the_open_default(m
         local, settings=cloud_policy.cloud_config(cfg)[0]) == {"worker": False, "summary": False, "any": False}
 
 
+@pytest.mark.parametrize("initial, live", [({}, {"judge": "jev"}), ({"judge": "jev"}, {}), ({}, {})])
+def test_no_key_and_implicit_judge_stop_new_sends_before_reservation_and_dispatch(routed, monkeypatch, initial, live):
+    import time
+    import cloud_inference
+    import semantic_jev
+    import semantic_transport
+
+    monkeypatch.setattr(semantic_jev, "api_key", lambda root=None: None)
+    monkeypatch.setenv(cloud_policy.BACKLOG_WORKER_ENV, "1")
+    ledger, current, calls, reserved, _ = routed
+    cfg = _cfg(**CAPS)
+    current.update(cfg, semantic=live)
+    assert not any(semantic_transport.cloud_send_capabilities(cfg).values())
+
+    def start():
+        return cloud_inference.CloudInferenceUnit(ledger, {**cfg, "semantic": initial}, route="semantic_backlog",
+            project_id=1, unit_key="synthetic", deadline=time.monotonic() + 60,
+            current=lambda: True, dispatch=lambda fn, **kwargs: fn())
+
+    def blocked(unit):
+        with pytest.raises(cloud_inference.CloudFallback, match="cloud_send_blocked"):
+            unit._current_settings(reserving=True)
+        with pytest.raises(cloud_inference.CloudFallback, match="cloud_send_blocked"):
+            unit.guard()
+
+    unit = start()
+    blocked(unit)
+    monkeypatch.setattr(semantic_jev, "api_key", lambda root=None: "synthetic-key")
+    # An implicit judge that started locally stays local until the next unit.
+    if not initial:
+        blocked(unit)
+    fresh = start()
+    fresh._current_settings(reserving=True)
+    fresh.guard()
+    assert not calls and not reserved
+
+
 def test_a_local_judge_starts_no_backlog_worker_and_shows_no_semantic_send(monkeypatch, tmp_path):
     import cloud_backlog_pool
     import cloud_budget_cli
+    import semantic_policy
     cfg = _cfg(**CAPS, reextract_backlog_until=None)
+    explicit = {**cfg, "semantic": {"judge": "jev"}}
     local = {**cfg, "semantic": {"judge": "local"}}
     settings = cloud_policy.cloud_config(cfg)[0]
-    assert not cloud_policy.semantic_kept_local(cfg) and cloud_policy.semantic_kept_local(local)
+    monkeypatch.setattr(semantic_policy, "runtime_key_present", lambda cfg, root: root == tmp_path)
+    assert not cloud_policy.semantic_kept_local(cfg, root=tmp_path) and cloud_policy.semantic_kept_local(local)
     # The contract keeps its name: a judge change never renames past answers.
     assert cloud_policy.semantic_planned(local)
     monkeypatch.setattr(cloud_policy, "selected_key", lambda *a: "synthetic-key")
     monkeypatch.setattr(cloud_backlog_pool, "_backlog_admission", lambda *a: (None, None))
     assert cloud_backlog_pool.backlog_admits(tmp_path, cfg, settings, None)
     assert not cloud_backlog_pool.backlog_admits(tmp_path, local, settings, None)
+    # A second installation without a Jev key does not start a worker for this route.
+    assert not cloud_backlog_pool.backlog_admits(tmp_path / "other", cfg, settings, None)
+    assert cloud_backlog_pool.backlog_admits(tmp_path / "other", explicit, settings, None)
     assert "semantic_judge_local" not in cloud_budget_cli._backlog_setting_blockers(settings, "semantic_backlog", cfg)
+    assert "semantic_judge_local" not in cloud_budget_cli._backlog_setting_blockers(settings, "semantic_backlog", explicit)
     assert cloud_budget_cli._backlog_setting_blockers(settings, "semantic_backlog", local) == ["semantic_judge_local"]
     assert "semantic_judge_local" not in cloud_budget_cli._backlog_setting_blockers(settings, "reextract", local)

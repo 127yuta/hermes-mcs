@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "患者の記録を検索できないときの案内を修正",
+  "summary": "検索条件を読み取れないときは、日付と種類の選び直しを案内します。通信に失敗したときは引き続き同じ条件で再試行できます。",
+  "upgrade": "追加操作は不要です。解析の承認に変更はありません。",
+  "details": ["患者の背景情報を表示できなかった原因をログで区別するため、固定のエラーコードを4件追加しました。"],
+  "refs": ["mcs/core/error_codes.py", "mcs/views/local_chat/patient_evidence_search.js"]
+}

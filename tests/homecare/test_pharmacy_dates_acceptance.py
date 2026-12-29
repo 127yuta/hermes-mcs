@@ -13,6 +13,7 @@ import pharmacy_expected as expected
 import pharmacy_previsit as previsit
 import pharmacy_prescriptions as prescriptions
 import pharmacy_visit_candidates as candidates
+from rx_separate_testkit import create_separate
 from rx_testkit import line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -24,10 +25,9 @@ def world(db):
 
 
 
-def _rx(db, actor, pid, issued_on, lines):
-    return prescriptions.create(db, {"patient_id": pid, "issued_on": issued_on, "institution": "合成医院",
-                                     "department": "", "prescriber": "合成医", "note": "", "lines": lines},
-                                actor=actor)
+def _rx(db, actor, pid, issued_on, lines, *, create=prescriptions.create):
+    return create(db, {"patient_id": pid, "issued_on": issued_on, "institution": "合成医院",
+                       "department": "", "prescriber": "合成医", "note": "", "lines": lines}, actor=actor)
 
 
 # --- 交付日と服用開始日の区別（#931 B の検証ケース） ---
@@ -106,7 +106,8 @@ def test_acceptance_prn_and_topical_lines_do_not_set_expectation(world):
     """頓用・外用だけの処方は見込み日を立てない（毎日飲む供給ではないため）。"""
     db, actor, pid = world
     _rx(db, actor, pid, "2026-01-01", [line("合成頓服薬", form="2", times=10, started_on="2026-01-01")])
-    _rx(db, actor, pid, "2026-01-01", [line("合成外用薬", form="3", unit="g", days=14, started_on="2026-01-01")])
+    _rx(db, actor, pid, "2026-01-01", [line("合成外用薬", form="3", unit="g", days=14, started_on="2026-01-01")],
+        create=create_separate)
     assert expected.expected_next(db, pid) is None
 
 

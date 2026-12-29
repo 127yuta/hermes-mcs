@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "持続注射や混注を変更したときにPCAの確認も見直す",
+  "summary": "同じ薬で適用期間と時点が重なる注射指示を増減したり、濃度、流量、追加投与の条件を変更したりしたときは、以前の薬剤師確認をそのまま引き継げません。",
+  "upgrade": "同じ薬剤師が同じ資料の版と日付で改めて確認する場合は、変更後の指示をいったん未確認で保存してください。",
+  "details": ["登録前と保存時に照合します。別の薬や期間の重ならない指示を変更しても、元の確認は維持します。"],
+  "refs": ["#1642", "mcs/homecare/pharmacy/pharmacy_instructions.py", "tests/homecare/test_pharmacy_pca_confirmation.py"]
+}

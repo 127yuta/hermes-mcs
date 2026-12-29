@@ -61,10 +61,9 @@ class View:
     def __init__(self, path):
         # Where this copy was opened from: only the root's own published copy pairs with its collector's health.
         self.path = str(path)
-        self.reader = LedgerReader(str(path))
+        self.reader = LedgerReader(str(path), pinned=True)
         self.db = self.reader.db
         try:
-            self.db.execute("BEGIN")
             # reader declares the schema generations it understands —
             # v6 added patients.is_archived, v7 messages.notified_at
             # v8 adds capture/shadow message metadata (read-compatible)
@@ -333,6 +332,8 @@ class View:
         return view_qc.qc(self, pid, mid, limit, cursor, needs_confirmation)
 
     def _requests(self, pid, request_id, status, limit, cursor, *, projects=()):
+        from request_loops import loop_links_by_request
+
         if status is not None and status not in requests.STATUSES:
             raise ValueError("bad_status")
         sql = f"""SELECT r.request_id AS _key,r.*,m.content_hash AS current_source_hash,
@@ -351,8 +352,17 @@ class View:
             params.append(status)
         result = self._page(sql, params, ["r.request_id"], ["requests", projects or pid, request_id, status],
                             limit, cursor)
+        rooms = {}
         for row in result["items"]:
-            row["loop_links"] = self._loop_links(row["project_id"], request_id=row["request_id"])
+            rooms.setdefault(row["project_id"], []).append(row)
+        for project, rows in rooms.items():
+            if len(rows) == 1:
+                row = rows[0]
+                row["loop_links"] = self._loop_links(project, request_id=row["request_id"])
+                continue
+            links = loop_links_by_request(self.db, project, (row["request_id"] for row in rows))
+            for row in rows:
+                row["loop_links"] = links.get(row["request_id"], [])
         return result
 
     def _loop_links(self, pid, *, request_id=None, loop_id=None):
@@ -479,8 +489,25 @@ class View:
             return pcv.care_events(self.db, pid, cfg=load_config())
         # current publication settings gate the published context, not the flag stored at generation
         cfg = load_config()
+        if view == "participants":
+            return pcv.participants(self.db, pid)
         ev = pcv.evidence(self.db, pid, cfg=cfg)
         now = self.meta["generated_at"]
+        if view == "status":
+            import patient_context_status
+            if role and role not in pcv.ROLE_ORDER:
+                raise ValueError("bad_role")
+            allowed = pcv.ROLE_ORDER[role] if role else pcv.SECTION_LABELS
+            # Only current, permitted categories. Do not include free text or unfiltered totals.
+            fresh = patient_context_status.freshness(self.db, pid, ev, now=now)
+            categories = {}
+            for item in (() if fresh["analysis"] == "out_of_scope" else ev["items"]):
+                key = item["category"]
+                if key in allowed:
+                    categories[key] = categories.get(key, 0) + 1
+            return {"view": view, "project_id": pid, "role": role or None,
+                    "sections": [{"category": key, "count": categories[key]} for key in allowed if key in categories],
+                    "freshness": fresh}
         care = pcv.care_events(self.db, pid, cfg=cfg) if view in (
             "background", "timeline", "previsit") else None
         if view == "timeline":
@@ -488,7 +515,6 @@ class View:
             return pcv.timeline(ev, documents=documents, pumps=pumps, care=care)
         return {
             "background": lambda: pcv.role_order(pcv.background(ev, care=care), role),
-            "participants": lambda: pcv.participants(self.db, pid),
             "changes": lambda: pcv.changes(self.db, ev, since if since is not None else pcv.first_changes_baseline(now)),
             "previsit": lambda: pcv.previsit(self.db, ev, now, care=care),
             "observations": lambda: pcv.observations(self.db, ev, cfg=cfg),

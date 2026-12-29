@@ -1,0 +1,20 @@
+{
+  "category": "fixed",
+  "title": "処方の確認画面と編集欄で混合と追加指示の番号を統一",
+  "summary": "混合する薬を外した後も、確認画面と同じ番号で残りの混合を編集できます。内容が同じ追加指示も、一覧と編集欄の番号で見分けられます。処方履歴の訂正で麻薬PCAに関連する流量を変えたときは、再確認の案内から薬剤師の確認状態欄を直接開けます。",
+  "upgrade": "追加の設定や移行操作は不要です。",
+  "details": [
+    "解除の確認が必要な組には「元の混合」と元の番号を表示し、今回の混合と区別します。",
+    "訂正欄を開いても入力内容は変わりません。混合の解除や薬剤師の再確認に必要な操作は従来どおりです。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_prep.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "mcs/views/local_chat/pharmacy_rx_batches.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/homecare.css",
+    "tests/views/local_chat_dom/suites/rx_prep.js",
+    "tests/views/local_chat_dom/suites/rx_review.js",
+    "tests/views/local_chat_dom/suites/rx_batches.js"
+  ]
+}

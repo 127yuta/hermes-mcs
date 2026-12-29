@@ -21,13 +21,13 @@ const TRANSCRIPT_STATE = {
 const TRANSCRIPT_GAP = "この録音には届いていない区間があります。";
 // Why the sound is gone is never told apart: a period that ran out and a withdrawn consent read the same.
 const TRANSCRIPT_GONE = "音声は保存期間が過ぎたか取り消されたため聞けません。";
-const TRANSCRIPT_CHANGED = "会話の文字が新しくなりました。読み直してください。";
+const TRANSCRIPT_CHANGED = "会話の文字が新しくなりました。「会話の文字を更新する」を押してください。";
 // The text and the sound are for a signed-in staff member's device (owner, 2026-12-24).
 const TRANSCRIPT_SIGN_IN = "会話の文字と音声は、職員認証でサインインした端末で見られます。";
 const TRANSCRIPT_MARK = {drug: "薬", number: "数", date: "日付"};
 const transcriptTime = sample => audioClock(Math.max(0, Math.floor(sample / AUDIO_RATE)));
 
-// The one sound playing on the page. A new one stops the last; nothing of it outlives the stop.
+// Only one statement plays at a time. Stopping it invalidates pending reads and timers.
 const transcriptPlayer = {
   turn: 0, context: null, sources: [], abort: null, owner: null, onStop: null, watch: null, check: null,
   stop() {
@@ -155,7 +155,7 @@ function visitTranscript(visit, patient) {
       box.hidden = !drawn.length;
       // A text still being made, or one that changed under a pointer, is read again from here.
       head.replaceChildren(el("h4", "会話の文字"),
-        el("button", "読み直す", "text-button", {type: "button", onclick: () => {say(""); reload();}}));
+        el("button", "会話の文字を更新する", "text-button", {type: "button", onclick: () => {say(""); reload();}}));
       await Promise.all(drawn.filter(item => item.row.state === "ready").map(item => more(item)));
       return drawn;
     })().catch(() => null);
@@ -169,7 +169,7 @@ function visitTranscript(visit, patient) {
     section.append(el("p", `${fmt(row.created_at, {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"})} からの録音 ・ ${transcriptTime(row.samples)}`, "transcript-recording-head"));
     if (TRANSCRIPT_STATE[row.state]) section.append(el("p", TRANSCRIPT_STATE[row.state], "state-note"));
     if (row.state === "unprocessed" && !row.retryable) {
-      section.append(el("p", "準備が整ったら「読み直す」を押し、「文字にする」を選んでください。訪問メモも入力できます。", "state-note"));
+      section.append(el("p", "準備が整ったら「会話の文字を更新する」を押し、「文字にする」を選んでください。訪問メモも入力できます。", "state-note"));
     }
     if (row.has_gap) section.append(el("p", TRANSCRIPT_GAP, "state-note"));
     if (row.retryable) section.append(el("div", null, "schedule-buttons",
@@ -194,25 +194,27 @@ function visitTranscript(visit, patient) {
   async function readPage(item) {
     const current = () => item.current() && (item.pointer === null || item.pointer === opening);
     if (!current()) return false;
+    const failed = error => {
+      if (!current()) return false;
+      item.pageProblem = error?.code === "not_found" ? TRANSCRIPT_CHANGED : "会話の文字を読めませんでした。「会話の文字を更新する」を押してください。";
+      if (item.more) item.more.disabled = false;
+      say(item.pageProblem);
+      return false;
+    };
     let page;
     try {
       page = await api("hc/transcript-segments", params({audio: item.row.audio_id, version: item.row.version,
         after: item.items.length ? item.items[item.items.length - 1].n : null}), {signal: item.signal});
-    } catch (error) {
-      if (!current()) return false;
-      say(error?.code === "not_found" ? TRANSCRIPT_CHANGED : "会話の文字を読めませんでした。読み直してください。");
-      return false;
-    }
+    } catch (error) {return failed(error);}
     if (!current()) return false;
-    if (!Array.isArray(page?.items)) {
-      say("会話の文字を読めませんでした。読み直してください。");
-      return false;
-    }
+    if (!Array.isArray(page?.items)) return failed();
     if (item.marks === null) item.marks = await transcriptMarks(item.row);
     if (!current()) return false;
     item.items.push(...page.items);
     item.next = page.next;
     for (const segment of page.items) item.ol.append(drawSegment(item, segment));
+    if (item.pageProblem && message.textContent === item.pageProblem) say("");
+    item.pageProblem = null;
     item.more?.remove();
     item.more = item.next == null ? null : el("button", "続きの発言を読む", "text-button transcript-more", {type: "button",
       onclick: async event => {event.currentTarget.disabled = true; await more(item);}});
@@ -249,7 +251,55 @@ function visitTranscript(visit, patient) {
     return li;
   }
 
+  // The details whose closure hides this button, or null if it is already hidden.
+  function playbackPanels(play) {
+    if (!audioShown(play) || document.visibilityState === "hidden") return null;
+    const panels = [];
+    for (let node = play; node.parentElement; node = node.parentElement) {
+      const panel = node.parentElement;
+      if (!panel.matches("details")) continue;
+      // Only the first summary among direct children stays visible when folded.
+      if (node.matches("summary") && [...panel.children].find(child => child.matches("summary")) === node) continue;
+      if (!panel.open) return null;
+      panels.push(panel);
+    }
+    return panels;
+  }
+
+  function watchPlayback(play, turn) {
+    let panels = [];
+    const observer = typeof MutationObserver === "function" ? new MutationObserver(check) : null;
+    function toggle() {check();}
+    function release() {
+      if (observer) observer.disconnect();
+      else for (const panel of panels) panel.removeEventListener("toggle", toggle);
+      panels = [];
+    }
+    // A screen change or clip response may run first. Drain pending changes before rebinding.
+    // We only watch open panels, so adding a missing open means one folded and reopened.
+    function check(records = observer?.takeRecords() || []) {
+      if (turn !== transcriptPlayer.turn) return false;
+      const next = playbackPanels(play);
+      if (!next || records.some(record => record.oldValue === null && next.includes(record.target))) {
+        transcriptPlayer.stop();
+        return false;
+      }
+      // A visit run can borrow the same live controls and move them to another part of the page.
+      if (next.length !== panels.length || next.some((panel, i) => panel !== panels[i])) {
+        release();
+        panels = next;
+        for (const panel of panels) {
+          if (observer) observer.observe(panel, {attributeFilter: ["open"], attributeOldValue: true});
+          else panel.addEventListener("toggle", toggle);
+        }
+      }
+      return true;
+    }
+    return {check, release};
+  }
+
   async function listen(item, segment, play) {
+    if (!playbackPanels(play)) return;
     const label = play.textContent;
     if (transcriptPlayer.owner === play) return transcriptPlayer.stop();
     transcriptPlayer.stop();
@@ -257,15 +307,14 @@ function visitTranscript(visit, patient) {
     const context = new AudioContext();
     const turn = transcriptPlayer.turn;
     const controller = new AbortController();
-    Object.assign(transcriptPlayer, {context, abort: controller, owner: play, onStop: () => {
+    const {check, release} = watchPlayback(play, turn);
+    Object.assign(transcriptPlayer, {context, abort: controller, owner: play, check, onStop: () => {
+      release();
       if (play.isConnected) play.textContent = label;
     }});
-    // Leaving the screen, opening another patient or another visit row removes this list; the sound stops with it.
-    // Closing the visit row or the visit run only hides it: the same rule as recording (audioShown) stops the sound.
-    // Asked when the screen changes (a closed row, a closed visit run, another patient), and every second.
-    transcriptPlayer.check = () => {if (!audioShown(play)) transcriptPlayer.stop();};
-    audioWatch(transcriptPlayer.check, true);
-    transcriptPlayer.watch = setInterval(transcriptPlayer.check, 1000);
+    if (!check()) return;
+    audioWatch(check, true);
+    transcriptPlayer.watch = setInterval(check, 1000);
     document.addEventListener("visibilitychange", transcriptAway);
     globalThis.addEventListener?.("pagehide", transcriptAway);
     play.textContent = "止める";
@@ -273,11 +322,11 @@ function visitTranscript(visit, patient) {
       segment: segment.n, offset}), {signal: controller.signal});
     try {
       await audioWithin(Promise.resolve(context.resume?.()));
+      if (!check()) return;
       let at = 0, pending = fetchClip(0);
       for (;;) {
         const clip = await pending;
-        if (turn !== transcriptPlayer.turn) return;
-        if (!audioShown(play)) return transcriptPlayer.stop();
+        if (!check()) return;
         const samples = transcriptSamples(clip.pcm);
         const buffer = context.createBuffer(1, samples.length, clip.sample_rate);
         buffer.getChannelData(0).set(samples);
@@ -294,8 +343,7 @@ function visitTranscript(visit, patient) {
         }
         // The next 10 seconds are asked for shortly before these end, so at most two are held at once.
         await transcriptWait((at - context.currentTime - 2) * 1000);
-        if (turn !== transcriptPlayer.turn) return;
-        if (!audioShown(play)) return transcriptPlayer.stop();
+        if (!check()) return;
         pending = fetchClip(clip.next_offset);
       }
     } catch (error) {
@@ -325,27 +373,48 @@ function visitTranscript(visit, patient) {
   // marked. False when it is not there any more. Only the latest ref draws and moves the focus: one that was still
   // being read when a newer came is dropped.
   let opening = 0;
-  async function open(ref) {
+  async function open(ref, active = () => true) {
     const turn = ++opening;
     const back = document.activeElement;
-    const drawn = await (loaded || reload());
-    // Not read (no sign-in, or the read failed): what the list says stays as it is.
-    if (turn !== opening || !drawn) return false;
-    const item = drawn?.find(entry => entry.row.audio_id === ref.audio_id);
-    if (!item || item.row.state !== "ready" || item.row.version !== ref.version) {
-      say(TRANSCRIPT_CHANGED);
+    const current = () => turn === opening && box.isConnected && active();
+    const find = rows => rows?.find(({row}) => row.audio_id === ref.audio_id &&
+      row.state === "ready" && row.version === ref.version);
+    const problem = text => {
+      box.hidden = false;
+      say(text);
+      message.scrollIntoView({block: "center"});
+      message.focus({preventScroll: true});
       return false;
+    };
+    let drawn = await (loaded || reload());
+    if (!current()) return false;
+    let item = find(drawn);
+    // A recording can be added or finished on another device. Check once on
+    // demand, keeping the same list and the sign-in message on denied reads.
+    if (item?.pageProblem && !item.items.length) {
+      // Only a new click retries the initial page. A failed read during the
+      // list refresh below reports its own error without an immediate retry.
+      await more(item, turn);
+      if (!current() || !item.current()) return false;
+    } else if (!item && message.textContent !== TRANSCRIPT_SIGN_IN) {
+      say("");
+      drawn = await reload();
+      if (!current()) return false;
+      item = find(drawn);
     }
+    if (!item) return problem(drawn ? TRANSCRIPT_CHANGED :
+      message.textContent || "会話の文字を読み込めませんでした。もう一度、元の発言を開いてください。");
+    if (!item.items.length && item.pageProblem) return problem(item.pageProblem);
     while (!item.items.some(segment => segment.n === ref.segment) && item.next != null && item.next < ref.segment) {
       // A newer pointer came: this one reads no further page.
-      if (turn !== opening || !await more(item, turn) || turn !== opening) return false;
+      if (!current()) return false;
+      const ok = await more(item, turn);
+      if (!current() || !item.current()) return false;
+      if (!ok) return item.pageProblem ? problem(item.pageProblem) : false;
     }
-    if (turn !== opening) return false;
+    if (!current() || !item.current()) return false;
     const segment = item.items.find(entry => entry.n === ref.segment);
-    if (!segment) {
-      say(TRANSCRIPT_CHANGED);
-      return false;
-    }
+    if (!segment) return problem(TRANSCRIPT_CHANGED);
     const placed = Number.isInteger(ref.start) && Number.isInteger(ref.end) && ref.end > ref.start;
     const li = drawSegment(item, segment, placed ? {start: ref.start, end: ref.end}
       : {start: 0, end: Array.from(segment.text).length});
@@ -361,7 +430,18 @@ function visitTranscript(visit, patient) {
     return true;
   }
 
-  const handle = {box, open};
+  // A run owns one list even when it is empty or still loading. Ordinary
+  // statement links must continue to find only lists visible on screen.
+  function forDraft(patientId, visitId) {
+    if (visitId !== visit.visit_id || patientId !== visit.patient_id || !box.isConnected) return null;
+    const first = loaded;
+    if (!first) reload();
+    else first.then(rows => {
+      if (!rows && first === loaded && box.hidden && box.isConnected) reload();
+    });
+    return handle;
+  }
+  const handle = {box, open, forDraft};
   box.visitTranscript = handle;
   audioObserve(transcriptBoxes, {box, visitId: visit.visit_id, reload, api: handle, cancel() {
     ++opening;

@@ -1,4 +1,6 @@
 """Archived-patient discovery, registration and active/archive transitions."""
+from contextlib import closing
+import sqlite3
 import mcs_contract
 import json
 import time
@@ -410,13 +412,126 @@ def test_archive_project_archives_without_an_identity_observation(tmp_path):
     db = _ledger(tmp_path)
     db.upsert_patient_info(_unread_patient(64), is_archived=False)
     before = db.db.execute("SELECT * FROM patients WHERE project_id=64").fetchone()
-    assert db.archive_project(64) is True
+    with closing(ledger.LedgerReader(str(tmp_path / "ledger.db"))) as reader:
+        db.db.execute("BEGIN")
+        assert db.archive_project_tx(64) is True
+        assert db.is_archived(64) and not reader.is_archived(64)
+        db.db.rollback()
+        assert not db.is_archived(64) and db.job_state("history_head", 64) is None
+        assert db.archive_project(64) is True
+        assert reader.is_archived(64) and reader.job_state("history_head", 64) == "pending"
     row = db.db.execute("SELECT * FROM patients WHERE project_id=64").fetchone()
     assert row["is_archived"] == 1
     for field in ("patient_name", "disease", "station_name", "url", "karte_id", "last_seen", "created_at"):
         assert row[field] == before[field]
     assert db.job_state("history_head", 64) == "pending"
-    assert db.archive_project(64) is False     # already archived: no second reservation
-    assert db.archive_project(64000) is False  # unknown project
+    # Negative lookups need no writer lock.
+    db.db.execute("PRAGMA busy_timeout=0")
+    with closing(sqlite3.connect(tmp_path / "ledger.db")) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        assert db.archive_project(64) is False     # already archived: no second reservation
+        assert db.archive_project(64000) is False  # unknown project
     assert [r["project_id"] for r in db.frontier_patients()] == []
     db.close()
+
+
+def test_archive_project_does_not_restart_another_writers_reservation(tmp_path):
+    with closing(_ledger(tmp_path)) as db, closing(_ledger(tmp_path)) as writer:
+        db.ensure_patient(64)
+        db.job_add("semantic_sched", 0, payload={"source_epoch": 0})
+
+        def archive_first(sql):
+            if sql.startswith("BEGIN"):
+                writer.archive_project(64)
+                job = writer.job_pending("history_head", 64)
+                writer.job_defer(job["job_id"], 0, payload={**json.loads(job["payload"]), "page": 7})
+
+        # The standalone lookup saw a live project. A second writer wins before UPDATE.
+        db.db.set_trace_callback(archive_first)
+        try:
+            assert db.archive_project(64) is False
+        finally:
+            db.db.set_trace_callback(None)
+        assert db.job_payload("history_head", 64)["page"] == 7
+        assert db.job_payload("semantic_sched", 0)["source_epoch"] == 1
+
+
+def test_reconcile_skips_only_existing_patient_reservations(tmp_path, monkeypatch):
+    with closing(_ledger(tmp_path)) as db:
+        with db.db:
+            db.db.executemany(
+                "INSERT INTO patients(project_id,history_floor,is_archived) VALUES(?,?,?)",
+                [(1, -1, 0), (2, 10, 1), (3, 0, 0), (4, -1, 0), (5, 10, 0), (6, -1, 0)])
+        db.job_add("reconcile", 1, payload={"page": 4, "passes": 3}, next_try=123)
+        db.job_add("reconcile", 2, message_id=77)
+        db.job_add("history", 2, payload={"since": 0})
+        db.job_fail(db.job_add("reconcile", 4))
+        db.job_done(db.job_add("reconcile", 5))
+        pending = db.job_pending
+        first = pending("reconcile", 1)
+        checked = []
+
+        def recheck(kind, project_id, message_id=0):
+            if project_id == 2:
+                # Reserved after the candidate list was read.
+                db.job_add("reconcile", 6, payload={"page": 7}, next_try=456)
+            checked.append(project_id)
+            return pending(kind, project_id, message_id)
+
+        monkeypatch.setattr(db, "job_pending", recheck)
+        job_ops.seed_reconcile(db)
+        assert checked == [2, 4, 5, 6]
+        assert pending("reconcile", 1) == first
+        assert pending("reconcile", 3) is None
+        for pid in (2, 4, 5):
+            assert json.loads(pending("reconcile", pid)["payload"]) == {"page": 1}
+        assert db.job_payload("reconcile", 6) == {"page": 7}
+        assert pending("reconcile", 6)["next_try"] == 456
+        checked.clear()
+        job_ops.seed_reconcile(db)
+        assert checked == []
+
+
+def test_trickle_skips_full_history_but_rechecks_changing_state(tmp_path, monkeypatch):
+    with closing(_ledger(tmp_path)) as db, closing(sqlite3.connect(tmp_path / "ledger.db", timeout=1)) as other:
+        with db.db:
+            db.db.executemany(
+                "INSERT INTO patients(project_id,history_floor,is_archived) VALUES(?,?,?)",
+                [(1, None, 0), (2, -1, 0), (3, 0, 1), (4, 10, 0), (5, 10, 0), (6, 0, 0), (7, 0, 0)])
+        db.job_add("history", 5, payload={"since": 0})
+        db.job_fail(db.job_add("history", 6, payload={"since": 0}))
+        late = {"since": 0, "page": 7, "trickle": True}
+        archived = db.is_archived
+        checked = []
+
+        def recheck(pid):
+            if not checked:
+                with other:
+                    other.execute("UPDATE patients SET is_archived=0 WHERE project_id=3")
+                    other.execute("UPDATE patients SET history_floor=-1 WHERE project_id=4")
+                    other.execute("UPDATE fetch_jobs SET state='done' WHERE project_id=5")
+                    other.execute("INSERT INTO fetch_jobs(kind,project_id,payload) VALUES('history',7,?)",
+                                  (json.dumps(late),))
+            checked.append(pid)
+            return archived(pid)
+
+        monkeypatch.setattr(db, "is_archived", recheck)
+        assert job_ops.seed_trickle(db) == 3
+        assert checked == [1, 3, 4, 5, 6, 7]
+        assert [db.job_state("history", pid) for pid in range(1, 8)] == [
+            "pending", None, "pending", None, "pending", "failed", "pending"]
+        assert db.job_payload("history", 7) == late
+        assert job_ops.seed_trickle(db) == 0
+
+
+def test_trickle_keeps_explicit_order_and_nondefault_cutoffs(tmp_path):
+    with closing(_ledger(tmp_path)) as db:
+        db.ensure_patient(1)
+        db.set_history_floor(1, 10)
+        assert job_ops.seed_trickle(db, []) == 0
+        assert job_ops.seed_trickle(db, iter([92, 88, 92, 1]), since=10) == 2
+        assert job_ops.seed_trickle(db, since=10) == 0
+        assert job_ops.seed_trickle(db, since=9) == 1
+        assert [row[0] for row in db.db.execute(
+            "SELECT project_id FROM fetch_jobs ORDER BY job_id")] == [92, 88, 1]
+        assert db.job_payload("history", 1) == {"since": 9, "page": 1, "trickle": True}

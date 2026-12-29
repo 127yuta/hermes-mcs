@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "処方提案後の実施確認と再評価を別々に記録",
+  "summary": "薬剤師は提案ごとに対象薬を選び、処方に反映した範囲、実際に使ったかどうか、患者の再評価をそれぞれ記録できます。回答や処方の変更だけで実施や改善を確定しません。",
+  "upgrade": "追加操作は不要です。薬局の台帳を更新すると追記用の表が加わります。",
+  "details": ["訂正前の記録を残し、提案や処方の版が変わった記録は再確認の対象にします。申し送りは自動で完了しません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_outcomes.py", "mcs/homecare/pharmacy/migrations/0055_intervention_outcomes.sql"]
+}

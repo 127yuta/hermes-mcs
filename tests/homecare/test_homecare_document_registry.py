@@ -2,6 +2,7 @@
 
 A02 の契約語彙を職種モジュールが宣言し、Registry が登録と解決を統一する検証:
 未登録・無効・重複・権限外の拒否と、無効化したモジュールの文書の読み方が残ること。"""
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -54,6 +55,14 @@ def test_a_registry_without_document_declarations_resolves_nothing():
 def test_describe_lists_the_enabled_kinds_and_their_versions():
     registry = homecare_modules.Registry([pharmacy_like(documents=(care_plan(), care_plan(version=2)))])
     assert registry.describe()["documents"] == {"pharmacy.care_plan": [1, 2]}
+
+
+def test_describe_names_the_subjects_of_each_enabled_kinds_newest_version():
+    monthly = replace(care_plan(version=2), subjects=("patient", "period"))
+    registry = homecare_modules.Registry([pharmacy_like(documents=(monthly, care_plan()))])
+    assert registry.describe()["document_subjects"] == {"pharmacy.care_plan": ["patient", "period"]}
+    disabled = homecare_modules.Registry([nursing_module()], bundled=[pharmacy_like(documents=(care_plan(),))])
+    assert disabled.describe()["document_subjects"] == {}
 
 
 def test_describe_of_a_registry_without_documents_is_empty():

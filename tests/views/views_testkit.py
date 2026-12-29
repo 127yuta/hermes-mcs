@@ -2,6 +2,9 @@
 snapshot schema/row writers and the qc view's seeded ledger.  Not a
 test module (no ``test_`` prefix); sibling files import it via the
 tests/ sys.path bootstrap."""
+from contextlib import contextmanager
+import sqlite3
+
 import mcs_contract
 import json
 from datetime import datetime, timezone
@@ -95,3 +98,22 @@ def _seeded(tmp_path):
     for i in (1, 2, 3, 4):
         _v2(db, i)
     return db
+
+
+@contextmanager
+def board_mark_reads(db):
+    """Observe daily mark rows as SQLite hands their references to the board."""
+    fetched = []
+
+    def observe(cursor, values):
+        row = sqlite3.Row(cursor, values)
+        if "source_refs" in row.keys():
+            fetched.append((row["project_id"], row["kind"]))
+        return row
+
+    previous = db.row_factory
+    db.row_factory = observe
+    try:
+        yield fetched
+    finally:
+        db.row_factory = previous

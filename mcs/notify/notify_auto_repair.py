@@ -138,10 +138,10 @@ def _drain(db, cfg, now, state, *, scan_limit=SCAN_LIMIT, close_limit=CLOSE_LIMI
     for row in ordered:
         if scanned >= scan_limit or len(targets) >= close_limit:
             break
-        scanned += 1
         if time.monotonic() >= deadline:
             result["deadline_exceeded"] = True
             break
+        scanned += 1
         if notify_tracking_ack.acknowledged(db, row, receipts, cfg=cfg):
             result["acknowledged"] += 1
             continue

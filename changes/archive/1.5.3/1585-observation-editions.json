@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "手元の薬を確認した当時の訪問日と処方を履歴に表示",
+  "summary": "訪問日を変更しても、現物を記録した時点の訪問日を確認できます。処方の訂正後は「手元を確認」で以前の版を開き、当時の薬と行を読めます。",
+  "upgrade": "更新時に、記録時と同じ版の訪問だけ日付を補います。記録時の訪問日が分からない場合は「不明」と表示します。",
+  "details": ["以前の処方の行を、現在の行に自動で対応付けません。訪問日が変わった場合や当時の日付が不明な場合は、現在の訪問での現認として扱いません。"],
+  "refs": ["#1585", "mcs/homecare/pharmacy/pharmacy_home_observations.py", "mcs/views/local_chat/pharmacy_home_observations.js"]
+}

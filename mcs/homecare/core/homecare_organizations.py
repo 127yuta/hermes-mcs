@@ -290,7 +290,8 @@ def end_link_tx(db, link_id, ended_on, *, expected_version, actor):
 def of_patient(db, patient_id):
     """All of one patient's relations, including scheduled starts and ended periods."""
     rows = [dict(row) for row in db.execute(
-        "SELECT l.*,o.name AS organization_name,o.kind AS organization_kind,o.phone AS organization_phone "
+        "SELECT l.*,o.version AS organization_version,o.name AS organization_name,"
+        "o.kind AS organization_kind,o.phone AS organization_phone "
         "FROM patient_organizations l JOIN organizations o USING(organization_id) "
         "WHERE l.patient_id=? ORDER BY l.ended_on IS NOT NULL,l.relation", (patient_id,))]
     contact_ids = sorted({row["contact_id"] for row in rows if row.get("contact_id")})

@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "処方元と服用間隔を含めて登録済みの処方を照合",
+  "summary": "同じ薬の回数や服用間隔が違うときも、用法ごとに日数を比べられます。薬品コードの種類が異なり銘柄を特定できないときは、違う薬と決めつけません。",
+  "upgrade": "処方元の登録やこれまでの処方は書き換えません。",
+  "details": [
+    "診療科が不明な場合は、統合した施設の名前や、同じ原本から確認できる施設コードでも候補を探します。",
+    "調剤日しか分からないときは、その日の候補すべてを比べてから表示する5件を選びます。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_read_matches.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_sources.py"
+  ]
+}

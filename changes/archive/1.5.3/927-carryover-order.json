@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "午前の訪問で残った申し送りを午後の再訪でも確認",
+  "summary": "同じ日でも、先に終わった訪問からの申し送りを確認できます。順序が分からないときは別に表示し、元の訪問を開けます。持ち越した申し送りは未確認のまま残ります。",
+  "upgrade": "追加操作は不要です。今回の訪問と、それより後の訪問の申し送りは含みません。",
+  "details": ["訪問時刻は実際の開始を優先し、なければ予定を使います。確認や持ち越しを記録するときも、元の訪問の版と順序を確かめます。"],
+  "refs": ["mcs/homecare/core/homecare_carryovers.py", "mcs/views/local_chat/patient_sheet.js", "mcs/views/local_chat/patient_visits.js", "mcs/views/local_chat/visit_run.js"]
+}

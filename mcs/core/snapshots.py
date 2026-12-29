@@ -66,6 +66,11 @@ def snapshot_verify_timeout_s(path: str) -> float:
         size = os.path.getsize(path)
     except OSError:
         size = 0
+    return verify_timeout_for_size(size)
+
+
+def verify_timeout_for_size(size: int) -> float:
+    """Verify budget for a candidate of ``size`` bytes, also before it is on disk at that size."""
     return SNAPSHOT_VERIFY_TIMEOUT_S + min(
         SNAPSHOT_VERIFY_EXTRA_MAX_S, size / SNAPSHOT_VERIFY_RATE_BPS)
 
@@ -228,6 +233,8 @@ def _prepare_snapshot(db_path: str, tmp: str, deadline: float | None, materializ
             src.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
             check_deadline()
             src.backup(dst, pages=4096, progress=check_deadline, sleep=0.0)
+            # The copy is fixed. Don't pin the source WAL while building stats and indexes.
+            src.rollback()
             check_deadline()
             with dst:
                 dst.execute("INSERT OR REPLACE INTO snapshot_meta("

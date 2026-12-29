@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "薬学的課題で根拠の版と次の確認事項を表示",
+  "summary": "終了した課題は件数を示し、選んだときに一覧を開きます。",
+  "details": ["課題の評価に続けて、関連付けた未解決の申し送りを1件表示します。", "台帳の根拠が訂正された場合は、現在も閲覧できる有効な記録に限り、関連付け時と現在の版を示します。", "以前の本文は表示しません。"],
+  "upgrade": "追加の設定は不要です。",
+  "refs": ["mcs/views/local_chat/pharmacy_problems.js", "mcs/homecare/pharmacy/pharmacy_problem_sources.py"]
+}

@@ -70,6 +70,7 @@ function scheduleConference(date, staffId, reload, {inRoute = false} = {}) {
   const prefix = "day-conference-" + date + "-" + (staffId || 0);
   const attendance = field(["staff_ids", "出席する職員", "attendees"], staffId ? [staffId] : [], prefix);
   const attendees = [...attendance.querySelectorAll("input")];
+  for (const input of attendees) input.setAttribute("data-draft-choice", "");
   const travel = el("div", null, "map-tools", MEETING_TRAVEL.map(spec => field(spec, null, prefix)));
   initMeetingTravel(travel);
   const [before, after] = MEETING_TRAVEL.map(([name]) => travel.querySelector(`[name="${name}"]`));
@@ -95,6 +96,7 @@ function scheduleConference(date, staffId, reload, {inRoute = false} = {}) {
     if (attendees.includes(target) && target.checked) problems.unmark(attendees[0]);
   });
   const draft = guardForm(box, "会議の予定");
+  bindEditorDraft(box, ["conferenceCreate", date, staffId, inRoute]);
   box.fillSlot = (ids, begin, finish) => {
     if (!ids.every(id => attendees.some(field => Number(field.value) === id))) return null;
     problems.clear();
@@ -126,15 +128,103 @@ function scheduleConference(date, staffId, reload, {inRoute = false} = {}) {
         ["日時", longDay(date) + " " + start.value + "〜" + end.value], ["場所", values.place || "未入力"],
         ["移動時間", meetingTravelText(values) || "追加なし"], ["出席する職員", staff.map(staffLabel).join("、")]],
         description: "出席する職員の訪問可能な時間から、この枠を除きます。" +
-          (inRoute ? "登録後は予定を読み直します。まだ反映していないルート案と用件は保存されません。" : ""), accept: "会議を登録"},
+          (inRoute ? "登録後は予定の表示を更新します。まだ反映していないルート案と用件は保存されません。" : ""), accept: "会議を登録"},
       saved: "会議の予定を登録しました。", clearDraft: draft.captureSubmitted(),
       verify: data => Number.isSafeInteger(data.record?.meeting_id)});
   };
   return box;
 }
 
+// Replace only the choices. Keep the select itself, its saved value and the form's draft baseline.
+function meetingOrganizations(org) {
+  const held = org.value, label = org.parentNode, field = el("div", null, "hc-field");
+  const status = el("span", null, "hc-quiet", {role: "status", tabIndex: -1});
+  const retry = el("button", "もう一度読み込む", "text-button", {type: "button", hidden: true});
+  label.before(field);
+  field.append(label, status, retry);
+  org.disabled = true;
+  const {view, patient} = hc, range = careRangeGuard();
+  function checkTarget() {
+    if (!org.isConnected) return false;
+    if (view === hc.view && patient === hc.patient && range()) return true;
+    const restore = holdFocus(retry);
+    status.textContent = "表示範囲が変わりました。登録内容を開き直してください。";
+    retry.hidden = true;
+    if (!document.hidden && !org.closest("[hidden], [inert]")) restore(status);
+    return false;
+  }
+  async function read() {
+    const actor = hc.actor;
+    status.textContent = "事業所を読み込んでいます。";
+    const result = await api("hc/organizations").catch(() => null);
+    if (!checkTarget()) return;
+    const entries = new Map();
+    const valid = Array.isArray(result?.items) && result.items.every(item => {
+      const id = item?.organization_id;
+      if (!Number.isSafeInteger(id) || id <= 0 || typeof item.name !== "string" || !item.name.trim()) return false;
+      if (entries.has(id)) return entries.get(id).name === item.name;
+      entries.set(id, item);
+      return true;
+    });
+    if (!valid || actor !== hc.actor) {
+      status.textContent = actor !== hc.actor ? "操作者が変わりました。事業所の一覧を更新してください。" :
+        "事業所を読み込めませんでした。この欄は変更されません。";
+      retry.hidden = false;
+      return;
+    }
+    const items = [...entries.values()], options = [org.firstChild];
+    if (held && !entries.has(Number(held))) options.push(org.options[1]);
+    for (const item of items) options.push(el("option", organizationLabel(item, items), "", {value: String(item.organization_id)}));
+    const restore = holdFocus(retry);
+    org.replaceChildren(...options);
+    org.value = held;
+    org.disabled = !held && !items.length;
+    retry.hidden = true;
+    status.textContent = org.disabled ? "選べる事業所はありません。" : "";
+    status.hidden = !org.disabled;
+    if (!document.hidden && !org.closest("[hidden], [inert]")) restore(org.disabled ? status : org);
+  }
+  bindReadButton(retry, read, checkTarget);
+  read();
+}
+
+// The items a module declares for its own kinds of meetings (meta.meeting_forms). An input is named <kind>.<key>,
+// as the server names a refused item, so two kinds never share a name.
+function meetingModuleForms(record) {
+  // An item that could not be read must not be offered as empty: saving would erase what is stored.
+  const kinds = Object.entries(hc.meta.meeting_forms || {}).filter(([kind]) => !record?.module_part_unavailable || kind !== record.kind);
+  const forms = kinds.map(([kind, items]) => ({kind, items, fields: items.map(item => [`${kind}.${item.key}`,
+    item.label + (item.required ? "（必須）" : ""), item.type,
+    item.type === "select" ? {"": "未選択", ...item.options} : item.type === "checkbox" ? false : undefined])}));
+  const stored = {};
+  for (const [key, value] of Object.entries(record?.module_part || {})) stored[`${record.kind}.${key}`] = value;
+  return {forms, stored,
+    // Leave the items out when nothing is stored or entered. An empty record would only fix the kind of the meeting.
+    // A required item is demanded when the kind is chosen, not when another item of a meeting saved without them is edited.
+    collect(current, values) {
+      for (const {kind, items} of forms) {
+        const part = {};
+        for (const item of items) {
+          part[item.key] = values[`${kind}.${item.key}`];
+          delete values[`${kind}.${item.key}`];
+        }
+        if (kind === values.kind && (current?.module_part ||
+          items.some(item => part[item.key] || item.required && current?.kind !== kind))) values.module_values = part;
+      }
+      return values;
+    }};
+}
+function meetingModuleFacts(meeting) {
+  const text = (item, value) => item.type === "checkbox" ? (value ? "はい" : "") : item.type === "select" ? item.options[value] || value :
+    item.type === "date" ? value && dayLabel(value) : value;
+  return meeting.module_part ? (hc.meta.meeting_forms?.[meeting.kind] || []).map(item => [item.label, text(item, meeting.module_part[item.key])]) : [];
+}
+
 // Meetings belong to a single patient. Adding a meeting never ends a hospital stay or schedules a visit.
 function meetingForm(patientId, record, saved) {
+  const held = record?.caremanager_organization_id;
+  const organizations = {"": "未選択"};
+  if (held) organizations[held] = `事業所ID ${held}（登録済み）`;
   const groups = [
     ["会議の日程", [
       ["kind", "会議の種類（必須）", "select", {"": "選択してください", ...hc.meta.meeting_kinds}],
@@ -145,7 +235,7 @@ function meetingForm(patientId, record, saved) {
     ]],
     ["照会とケアプラン", [
       ["meeting_reason", "開催の理由", "select", {"": "未選択", ...hc.meta.meeting_reasons}],
-      ["caremanager_organization_id", "主催の居宅介護支援事業所", "organization", {"": "未選択"}],
+      ["caremanager_organization_id", "主催の居宅介護支援事業所", "organization", organizations],
       ["attendance", "出欠", "select", {"": "未定", ...hc.meta.meeting_attendance}],
       ["conveyed_note", "伝えたことの要点", "textarea"], ["decided_note", "決まったことの要点", "textarea"],
       ["careplan_received_on", "ケアプラン受取日", "date"],
@@ -156,32 +246,38 @@ function meetingForm(patientId, record, saved) {
     ]],
     ["申し送り", [["next_steps", "次にすること", "textarea"], ["note", "メモ", "textarea"]]],
   ];
-  const form = recordForm("meeting", groups.flatMap(([, fields]) => fields), record, saved,
-    {groups, fixed: {patient: patientId}, request: (current, values) => recordWrite("meeting", current, meetingTravelValues(values))});
+  const added = meetingModuleForms(record);
+  groups.splice(3, 0, ...added.forms.map(({kind, fields}) => [hc.meta.meeting_kinds[kind], fields]));
+  const form = recordForm("meeting", groups.flatMap(([, fields]) => fields), record && {...record, ...added.stored}, saved,
+    {groups, fixed: {patient: patientId},
+      request: (current, values) => recordWrite("meeting", current, added.collect(current, meetingTravelValues(values)))});
   initMeetingTravel(form);
   form.classList.add("meeting-form");
   const fieldFor = name => form.querySelector(`[name="${name}"]`);
-  const org = fieldFor("caremanager_organization_id");
-  const held = record?.caremanager_organization_id;
-  if (held) org.append(el("option", `事業所ID ${held}（登録済み）`, "", {value: String(held)}));
-  org.value = held ? String(held) : "";
-  org.disabled = true;
-  const status = el("span", "事業所を読み込んでいます。", "hc-quiet", {role: "status"});
-  org.parentNode.append(status);
-  api("hc/organizations").then(({items}) => {
-    for (const entry of items) {
-      if (entry.organization_id === held) {
-        org.querySelectorAll("option")[1].textContent = organizationLabel(entry, items);
-      } else org.append(el("option", organizationLabel(entry, items), "", {value: String(entry.organization_id)}));
-    }
-    org.disabled = false;
-    if (items.length || held) status.remove();
-    else status.textContent = "選べる事業所はありません。";
-  }).catch(() => {status.textContent = "事業所を読み込めませんでした。この欄は変更されません。";});
+  meetingOrganizations(fieldFor("caremanager_organization_id"));
   const kind = fieldFor("kind");
+  if (record?.kind) kind.dataset.held = record.kind;  // read by recordIssueText
   const more = el("button", "ほかの会議の項目も入力", "text-button", {type: "button"});
   let expanded = false;
+  const kindBox = kind.closest(".hc-field"), unsaved = el("span", null, "hc-quiet", {role: "status"});
+  if (added.forms.length) kindBox.append(unsaved);
+  for (const {items, fields} of added.forms) {
+    items.forEach((item, index) => {if (item.limit) fieldFor(fields[index][0]).maxLength = item.limit;});
+  }
+  if (record?.module_part) {
+    kind.disabled = true;
+    kindBox.append(el("span", "種類別の項目があるため、変更できません。", "hc-quiet"));
+  } else if (record?.module_part_unavailable) kindBox.append(el("span", "種類別の項目を読み込めませんでした。この項目は変更されません。", "hc-quiet"));
   const sync = () => {
+    // Another kind's items are not saved with this meeting, so say so instead of dropping them unnoticed.
+    const left = [];
+    for (const {kind: code, items, fields} of added.forms) {
+      fieldFor(fields[0][0]).closest(".hc-group").hidden = kind.value !== code;
+      const entered = items.some((item, index) => item.type === "checkbox" ? fieldFor(fields[index][0]).checked : fieldFor(fields[index][0]).value);
+      if (kind.value !== code && entered) left.push(hc.meta.meeting_kinds[code]);
+    }
+    unsaved.hidden = !left.length;
+    unsaved.textContent = left.length ? `${left.join("・")}の項目の入力は保存されません。` : "";
     // Keep every already-entered answer visible, even if the user changes the kind halfway through.
     let hidden = false;
     for (const [index, code] of [[1, "core.care_team_meeting"], [2, "core.discharge_conference"]]) {
@@ -198,6 +294,7 @@ function meetingForm(patientId, record, saved) {
     expanded = true; sync(); next?.focus();
   };
   fieldFor("next_steps").closest(".hc-group").append(more);
+  kind.setAttribute("data-draft-change", "");
   kind.onchange = sync; sync();
   form.querySelector('[name="discharge_planned_on"]').closest(".hc-group").append(
     el("p", "入院期間や訪問予定への反映は、会議を保存した後で選べます。", "hc-quiet"));
@@ -210,7 +307,7 @@ function meetingFacts(meeting) {
     ["場所", meeting.place], ["移動時間", meetingTravelText(meeting)], ["出席する職員", meeting.staff_ids.map(staffLabel).join("、")],
     ["開催の理由", hc.meta.meeting_reasons?.[meeting.meeting_reason]],
     ["主催", meeting.organization_name || (meeting.caremanager_organization_id ? `事業所ID ${meeting.caremanager_organization_id}` : "")],
-    ["伝えたこと", meeting.conveyed_note], ["決まったこと", meeting.decided_note],
+    ["伝えたこと", meeting.conveyed_note], ["決まったこと", meeting.decided_note], ...meetingModuleFacts(meeting),
     ["ケアプラン受取日", date(meeting.careplan_received_on)],
     ["退院予定日", date(meeting.discharge_planned_on)], ["初回訪問の希望日", date(meeting.first_visit_pref_date)],
     ["退院時の処方", meeting.discharge_rx_note], ["薬の管理の申し送り", meeting.medication_handover],
@@ -241,9 +338,13 @@ function meetingEntry(patient, meeting, refresh) {
   if (meeting.attendance) title.append(chip(hc.meta.meeting_attendance?.[meeting.attendance] || "出欠を確認"));
   const facts = kv(meetingFacts(meeting));
   if (facts.firstChild) entry.append(facts);
-  const edit = adder("会議を編集", () => meetingForm(patient.patient_id, meeting, () => refresh("meeting")));
+  if (meeting.module_part_unavailable) entry.append(el("p", "種類別の項目を読み込めませんでした。", "state-note"));
+  // Saving a meeting under a kind whose module is off is always refused, so the form is not offered for one.
+  const edit = Object.hasOwn(hc.meta.meeting_kinds || {}, meeting.kind) ?
+    adder("会議を編集", () => meetingForm(patient.patient_id, meeting, () => refresh("meeting"))) : null;
   const actions = recordActions("会議の記録の操作", () => refresh("all"));
-  actions.controls.append(edit.button);
+  if (edit) actions.controls.append(edit.button);
+  else entry.append(el("p", "この会議の種類の職種の機能はいま使われていないため、編集できません。", "hc-quiet"));
   const key = {id: meeting.meeting_id, expected_version: meeting.version};
   const fields = () => [
     patientRef(patient),
@@ -254,7 +355,7 @@ function meetingEntry(patient, meeting, refresh) {
     button.onclick = () => actions.submit(check ? async () => {
       const latest = await api("hc/meetings", {patient: patient.patient_id});
       if (!latest.items.some(item => item.meeting_id === key.id && item.version === key.expected_version)) {
-        return {notice: "会議の内容が変わりました。最新の記録を読み直してください。", stale: true};
+        return {notice: "会議の内容が変わりました。画面を更新して最新の記録を確認してください。", stale: true};
       }
       return decide(button, latest);
     } : decide(button));
@@ -298,7 +399,8 @@ function meetingEntry(patient, meeting, refresh) {
         el("div", null, "meeting-answer", kv(document.fields.map(([label, value]) => [label, value || "未記入"])))),
     }));
   }
-  entry.append(actions.box, edit.area);
+  if (actions.controls.childElementCount) entry.append(actions.box);
+  if (edit) entry.append(edit.area);
   return registerRecord(entry, meeting, "meeting_id");
 }
 

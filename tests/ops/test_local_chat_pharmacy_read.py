@@ -1,8 +1,11 @@
 """お薬手帳のコードの写真を受ける経路（#1429 の G5）。読み取り器は合成の結果を返すスタブで、写真は使わない。"""
 from __future__ import annotations
 
+from contextlib import closing
 import io
 from email.message import Message
+import sqlite3
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -140,9 +143,10 @@ def test_checks_before_the_photo_is_read(ledger, monkeypatch):
     assert not calls, "写真は読まない"
 
 
-@pytest.mark.parametrize(("reason", "code"), [("qr_image", "scan_image_invalid"), ("qr_timeout", "scan_image_invalid"),
+@pytest.mark.parametrize(("reason", "code"), [("qr_image", "scan_image_invalid"), ("qr_timeout", "scan_timeout"),
                                               ("qr_unavailable", "scan_unavailable"), ("qr_busy", "scan_limit"),
-                                              ("qr_too_many", "scan_limit"), ("qr_failed", "scan_image_invalid")])
+                                              ("qr_too_many", "scan_too_many"), ("qr_failed", "scan_image_invalid"),
+                                              ("qr_too_large", "scan_too_large")])
 def test_reader_failures_answer_a_fixed_code(ledger, monkeypatch, reason, code):
     path, staff, patient, _ = ledger
     reader(monkeypatch, local_chat_qr.QrError(reason))
@@ -158,6 +162,23 @@ def test_an_unknown_continuation_is_expired(ledger, monkeypatch):
     obj, _, answers = handler(path, staff, patient=patient, scan_id="A" * 32)
     route.scan(obj)
     assert answers == [(400, {"error": "scan_expired"})]
+
+
+def test_continuation_never_looks_up_another_patient_or_reads_the_body(ledger, monkeypatch):
+    path, staff, patient, outside = ledger
+    first, last = split(example(), 4)
+    calls = reader(monkeypatch, [first], [last])
+    obj, _, answers = handler(path, staff, patient=patient, allowed={11})
+    route.scan(obj)
+    scan_id = answers[0][1]["scan_id"]
+    for number in (outside, outside + 1):
+        obj, _, answers = handler(path, staff, patient=number, allowed={11}, scan_id=scan_id)
+        route.scan(obj)
+        assert answers == [(400, {"error": "scan_expired"})]
+        assert obj.rfile.tell() == 0 and calls == [len(JPEG)]
+    obj, _, answers = handler(path, staff, patient=patient, allowed={11}, scan_id=scan_id)
+    route.scan(obj)
+    assert answers[0][1]["drafts"]
 
 
 @pytest.mark.parametrize("action", ["logout", "discard"])
@@ -192,6 +213,149 @@ def test_decode_failure_releases_the_slot_but_keeps_the_previous_photo(ledger, m
     obj, _, answers = handler(path, staff, patient=patient, scan_id=scan_id)
     route.scan(obj)
     assert answers[0][1]["drafts"]
+
+
+@pytest.mark.parametrize("change,code", [("patient", "version_conflict"), ("settings", "version_conflict"),
+                                          ("staff", "actor_required"), ("scope", "project_not_allowed")])
+def test_decode_has_no_open_database_and_rechecks_authorization_and_versions(ledger, monkeypatch, change, code):
+    path, staff, patient, _ = ledger
+    opened = []
+    original = homecare_store.connect_readonly
+
+    def capture(*args, **kwargs):
+        opened.append(original(*args, **kwargs))
+        return opened[-1]
+
+    def extract(image):
+        assert opened
+        for prior in opened:
+            with pytest.raises(sqlite3.ProgrammingError):
+                prior.execute("SELECT 1")
+        with closing(homecare_store.connect(path, REGISTRY.modules)) as db:
+            if change == "patient":
+                current = homecare_records.get(db, "patient", patient)
+                homecare_records.update(db, "patient", patient, {"phone": "111"}, actor=staff,
+                                        registry=REGISTRY, expected_version=current["version"])
+            elif change == "settings":
+                with homecare_store.transaction(db):
+                    for version, value in enumerate((False, True), 1):
+                        homecare_settings.update_tx(db, REGISTRY, staff, [
+                            {"key": read_session.SETTING_ENABLED, "value": value, "expected_version": version}],
+                            reason="合成の理由", admin=True, resident=True)
+            elif change == "scope":
+                homecare_links.unlink(db, patient, 11, actor=staff)
+            else:
+                db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (staff,))
+        return [local_chat_qr.Symbol(encode(example()), None)], 0
+
+    monkeypatch.setattr(homecare_store, "connect_readonly", capture)
+    monkeypatch.setattr(local_chat_qr, "extract", extract)
+    obj, _, answers = handler(path, staff, patient=patient, allowed={11})
+    route.scan(obj)
+    assert answers == [(409 if code == "version_conflict" else 400, {"error": code})]
+    assert not read_session.STORE._scans and not read_session.STORE._reads
+
+
+@pytest.mark.parametrize("cancel", ["logout", "discard", "expired"])
+def test_late_result_of_an_added_photo_cannot_revive_read_ids(ledger, monkeypatch, cancel):
+    path, staff, patient, _ = ledger
+    store = read_session.STORE
+    now = [1000]
+    store._clock = lambda: now[0]
+    reader(monkeypatch, [encode(example())])
+    obj, _, answers = handler(path, staff, patient=patient)
+    route.scan(obj)
+    scan_id = answers[0][1]["scan_id"]
+    assert store._reads
+
+    def cancel_during_decode(image):
+        if cancel == "logout":
+            route.signed_out(staff)
+        elif cancel == "expired":
+            now[0] += read_session.SCAN_SECONDS
+        else:
+            read_session.discard({"scan_id": scan_id}, staff_id=staff)
+        return [local_chat_qr.Symbol(encode(example(date="R061202")), None)], 0
+
+    monkeypatch.setattr(local_chat_qr, "extract", cancel_during_decode)
+    obj, _, answers = handler(path, staff, patient=patient, scan_id=scan_id)
+    route.scan(obj)
+    assert answers == [(400, {"error": "scan_expired"})]
+    assert not store._scans and not store._reads
+
+
+def test_json_and_duplicate_security_headers_are_not_accepted_as_photos(ledger, monkeypatch):
+    path, staff, patient, _ = ledger
+    calls = reader(monkeypatch)
+    for header in ("Content-Type", "X-MCS-Patient", "X-MCS-Scan"):
+        obj, sent, answers = handler(path, staff, patient=patient, scan_id="A" * 32, body=b'{"symbols":[]}')
+        if header == "Content-Type":
+            obj.headers.replace_header(header, "application/json")
+        else:
+            obj.headers[header] = obj.headers[header]
+        route.scan(obj)
+        assert (sent and sent[0][0] == 403) or answers == [(400, {"error": "bad_request"})]
+        assert not calls and not obj.rfile.tell()
+
+
+def test_a_successful_photo_response_never_enters_an_http_cache(ledger, monkeypatch):
+    path, staff, patient, _ = ledger
+    reader(monkeypatch, [encode(example())])
+    obj, _, _ = handler(path, staff, patient=patient)
+    del obj._send, obj._json
+    statuses, headers = [], {}
+    obj.command = "POST"
+    obj.send_response = statuses.append
+    obj.send_header = headers.__setitem__
+    obj.end_headers = lambda: None
+    obj.wfile = io.BytesIO()
+    route.scan(obj)
+    assert statuses == [200] and headers["Cache-Control"] == "no-store"
+    assert b'"read_id"' in obj.wfile.getvalue() and b"JAHISTC" not in obj.wfile.getvalue()
+
+
+def test_upload_byte_boundaries_are_checked_before_reading_the_body(ledger, monkeypatch):
+    path, staff, patient, _ = ledger
+    calls = reader(monkeypatch, [], [])
+    limit = 12 * 1024 * 1024
+    for size in (limit - 1, limit, limit + 1):
+        obj, sent, answers = handler(path, staff, patient=patient, body=JPEG + b"\0" * (size - len(JPEG)))
+        route.scan(obj)
+        if size <= limit:
+            assert answers[0][1]["reason"] == "no_codes"
+        else:
+            assert sent == [(413,)] and not obj.rfile.tell()
+        assert not read_session.STORE._scans
+    assert calls == [limit - 1, limit]
+
+
+def test_child_limits_use_fixed_errors_and_release_the_single_decoder(ledger, monkeypatch, caplog):
+    path, staff, patient, _ = ledger
+    marker = "SYNTHETIC_FALLBACK"
+    responses = iter([b"- ?\n" * 23, b"- ?\n" * 24, b"- ?\n" * 25, b"too_large\n", "timeout", "failure", b""])
+
+    def run(argv, **kwargs):
+        assert kwargs["timeout"] == 20 and kwargs["stderr"] == subprocess.DEVNULL
+        assert "size.width * size.height > 50000000" in argv[-1] and "lines.length >= 24" in argv[-1]
+        assert not local_chat_qr._RUNNING.acquire(blocking=False)
+        response = next(responses)
+        if response == "timeout":
+            raise subprocess.TimeoutExpired(marker, 20, output=marker.encode())
+        if response == "failure":
+            return subprocess.CompletedProcess(argv, 1, marker.encode())
+        return subprocess.CompletedProcess(argv, 0, response)
+
+    monkeypatch.setattr(local_chat_qr, "available", lambda: True)
+    monkeypatch.setattr(local_chat_qr.subprocess, "run", run)
+    for expected in (23, 24, "scan_too_many", "scan_too_large", "scan_timeout", "scan_image_invalid", 0):
+        obj, _, answers = handler(path, staff, patient=patient)
+        route.scan(obj)
+        if isinstance(expected, int):
+            assert answers[0][1]["detected"] == expected
+        else:
+            assert answers == [(400, {"error": expected})]
+        assert marker not in repr(answers) and not read_session.STORE._scans
+    assert marker not in caplog.text
 
 
 def test_signing_out_drops_the_staff_members_reads(ledger, monkeypatch):

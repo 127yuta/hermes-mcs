@@ -3,7 +3,7 @@
 The links are kept as an append-only history and shared by every profession module."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 import json
 import time
 
@@ -97,14 +97,24 @@ def separate_projects(db, *, unavailable=None, projects=()):
     return _separate(decisions, channels, holds(db) if unavailable is None else unavailable)
 
 
+def standalone_rooms(db):
+    """Rooms staff linked on their own, outside any registered channel.
+
+    Unlike ``separate_projects``, neither a hold nor a sibling not imported yet counts: no one decided those."""
+    return _standalone(*_channel_decisions(db))
+
+
+def _standalone(decisions, channels):
+    return {row["project_id"] for row in decisions if channels is None or row["project_id"] not in channels}
+
+
 def _separate(decisions, channels, unavailable):
     if channels is None:
-        return {row["project_id"] for row in decisions}
-    separate = set(unavailable)
+        return _standalone(decisions, channels)
+    separate = set(unavailable) | _standalone(decisions, channels)
     for project, ids in channels.items():
         if len(ids) == 1 or not separate.isdisjoint(ids):
             separate.add(project)
-    separate.update(row["project_id"] for row in decisions if row["project_id"] not in channels)
     return separate
 
 
@@ -128,11 +138,17 @@ def _expanded(active, channels):
             for row in active for project in channels.get(row["project_id"], [row["project_id"]])]
 
 
+def ledger_holds(db, rooms=()):
+    """Return saved holds and all ledger exclusions. A pending review alone is not a saved hold."""
+    saved = set(holds(db))
+    return saved, saved | review_projects(db, rooms)
+
+
 def unavailable_sources(db, *, mcs_db=None, rooms=None, project=None, allowed=None, identified=None, decisions=None):
     """Check registered identities without treating out-of-scope rooms as absent."""
     if rooms is None and mcs_db is not None:
         rooms = patient_channels.rooms(mcs_db, allowed, project=project)
-    held = set(holds(db)) | review_projects(db, rooms or ())
+    held = ledger_holds(db, rooms or ())[1]
     if rooms is not None and _has_channels(db):
         sql = "SELECT project_id,karte_id,project_type FROM mcs_patient_channels"
         if project is not None:
@@ -158,11 +174,16 @@ def unavailable_sources(db, *, mcs_db=None, rooms=None, project=None, allowed=No
     return held
 
 
+def usable_rows(rows, unavailable):
+    """Keep the reserved rows in their original order, excluding unavailable rooms."""
+    return [row for row in rows if row["project_id"] not in unavailable]
+
+
 def current_rows(db, *, mcs_db=None, rooms=None, project=None, patient_id=_ALL_PATIENTS, allowed=None):
     """Usable sources, optionally checked against an MCS read newer than the last import."""
     rows = reserved_rows(db, project=project, patient_id=patient_id)
     held = unavailable_sources(db, mcs_db=mcs_db, rooms=rooms, project=project, allowed=allowed, decisions=rows)
-    return [row for row in rows if row["project_id"] not in held]
+    return usable_rows(rows, held)
 
 
 def confirmed_sources(db, *, patient_id=None, rooms=()):
@@ -233,6 +254,12 @@ def personal_channels(rows, *, allowed=None):
         if row["kind"] == "patient_room" and (allowed is None or row["project_id"] in allowed):
             channels.setdefault(row["patient_id"], []).append(row["project_id"])
     return channels
+
+
+def sole_channels(channels):
+    """``personal_channels`` without a room linked to two patients: its posts cannot say whom they are about."""
+    owners = Counter(project for projects in channels.values() for project in set(projects))
+    return {pid: own for pid, projects in channels.items() if (own := [p for p in projects if owners[p] == 1])}
 
 
 def projects_of(db, patient_id):
@@ -346,6 +373,31 @@ def unlink(db, patient_id, project_id, *, actor, reason=""):
         unlink_tx(db, patient_id, project_id, actor=actor, reason=reason)
 
 
+def room_history_heads(db, *, projects=None):
+    """Last staff action per room, so a temporary link cannot restore an old preview."""
+    where = "" if projects is None else " WHERE project_id IN (SELECT value FROM json_each(?))"
+    args = () if projects is None else (json.dumps(list(projects)),)
+    return dict(db.execute("SELECT project_id,max(link_id) FROM patient_mcs_links" + where +
+                           " GROUP BY project_id", args))
+
+
+def channel_history_heads(db, projects):
+    """For each visible room, include link decisions made on the other side of its chart."""
+    projects = tuple(projects)
+    if not projects:
+        return {}
+    peers = _channels(db, projects=projects) if _has_channels(db) else {}
+    rooms = set(projects).union(*peers.values())
+    heads = room_history_heads(db, projects=rooms)
+    # The action IDs increase across rooms. Never return a hidden peer's room ID.
+    result = {}
+    for project in projects:
+        latest = max((heads.get(room, 0) for room in peers.get(project, (project,))), default=0)
+        if latest:
+            result[project] = latest
+    return result
+
+
 def history_heads(db, *, patient_id=None):
     """Latest link or unlink (including initial imports) for each patient with a decision."""
     where = "" if patient_id is None else " WHERE patient_id=?"
@@ -390,6 +442,40 @@ def available_rooms(db, mcs_patients, taken):
             row = {**row, "project_ids": ids, "patient_name": channel_name(scope, ids)}
         rooms.append(row)
     return rooms
+
+
+def attach_reasons(rooms, scope, deferrals, taken):
+    """Put each deferral's reason on the room it concerns. Those that cannot be linked now are returned apart.
+
+    A missing chart number is read from MCS alone, so it outlives the staff's link. Once linked, nothing is left to decide."""
+    offered = {project: room for room in rooms for project in room.get("project_ids", [room["project_id"]])}
+    waiting = []
+    for row in deferrals:
+        ids = row["project_ids"]
+        free = {id(offered[project]): offered[project] for project in ids if project in offered}
+        for room in free.values():
+            room["reason"] = row["reason"]
+        settled = row["reason"] == "no_chart" and taken.issuperset(ids)
+        if ids and not free and not settled:
+            waiting.append({**row, "patient_name": channel_name(scope, ids)})
+    return waiting
+
+
+def intake_teams(db, patients):
+    """Read only the current assignments of selectable people in an unrestricted intake list."""
+    if not patients:
+        return
+    teams = {person["patient_id"]: [] for person in patients}
+    for row in db.execute(
+            "SELECT t.patient_id,t.assignment_id,t.role,t.staff_id,s.name AS staff_name "
+            "FROM care_team t JOIN staff s USING(staff_id) WHERE t.ended_at IS NULL "
+            "AND t.patient_id IN (SELECT value FROM json_each(?)) ORDER BY t.patient_id,t.role,t.started_at,t.assignment_id",
+            (json.dumps(list(teams)),)):
+        member = dict(row)
+        patient_id = member.pop("patient_id")
+        teams[patient_id].append(member)
+    for person in patients:
+        person["team"] = teams[person["patient_id"]]
 
 
 def candidate_index(rooms, taken):

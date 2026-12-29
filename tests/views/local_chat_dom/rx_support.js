@@ -56,26 +56,31 @@ async function rxFillLine(h, form, line = rxElectronicLine(), row = form.grid.ro
   for (const key of ["days", "times"]) if (line[key] != null) h.type(form, String(line[key]), rp.inputs[key]);
   return row;
 }
-function rxChecked({values}, fields = {}) {
+function rxChecked({values, read, use_dispensed_on}, fields = {}) {
   const header = {patient_id: values.patient_id || 1};
+  if (read) header.issued_on_basis = use_dispensed_on ? "same_as_dispensed" : "manual";
   for (const key of ["issued_on", "received_at", "prescription_kind", "institution", "department", "prescriber", "note"]) {
     header[key] = values[key]?.trim() || (key === "received_at" ? null : "");
   }
   return {ok: true, data: {header, digest: "b".repeat(64), lines: values.lines.map(line => ({...line, timings: [...line.timings].sort()})),
     prep_groups: values.prep_groups, mixes: values.mixes,
+    ...(values.instructions?.length ? {instructions: values.instructions} : {}),
     rp_numbers: values.lines.map(line => line.rp_no), unverified_products: [], expected_next: null,
     comparison_state: "none", unchosen: [], previous: null, differences: [], ...fields}};
 }
-function rxWorkspaceHarness({pharmacist = false} = {}) {
+function rxWorkspaceHarness({pharmacist = false, readBasis} = {}) {
   const run = code => vm.runInContext(code, sandbox);
   const model = run("hc");
   const keys = ["enabled", "actor", "csrf", "staff", "meta", "scope", "scopeResolved", "patient", "patientIdentity",
-    "patients", "people", "mode", "resident", "readOnly", "notice"];
+    "patients", "people", "mode", "resident", "readOnly", "notice", "navLoaded"];
   const before = {sandbox: {api: sandbox.api, csrfPost: sandbox.csrfPost, fetch: sandbox.fetch, reviewAction: sandbox.reviewAction,
     setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout, Event: sandbox.Event, AbortController: sandbox.AbortController,
     TextDecoder: sandbox.TextDecoder, TextEncoder: sandbox.TextEncoder}, model: Object.fromEntries(keys.map(key => [key, model[key]]))};
   // A signed-in launch: confirming a dosing period is only offered there (#452).
-  Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic", scope: "all", scopeResolved: null, patient: 1, resident: true, readOnly: false,
+  // Start with the same unmounted navigation as an isolated suite. A navigation fixture tests
+  // its own two badge queries separately, including the refresh triggered by a write.
+  Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic", scope: "all", scopeResolved: null, patient: 1,
+    resident: true, readOnly: false, navLoaded: false,
     patientIdentity: {patient_id: 1, name: "合成 花子"}, patients: [], people: [], notice: null,
     staff: [{staff_id: 1, name: "合成 一郎", active: true, qualifications: [pharmacist ? "pharmacy.pharmacist" : "core.clerk"]}],
     meta: {write_level: "clinical_confirm", qualifications: {}, roles: {}, visit_kinds: {}, modules: [{name: "pharmacy"}]}});
@@ -108,7 +113,11 @@ function rxWorkspaceHarness({pharmacist = false} = {}) {
     posts.push([path, sent]);
     const op = path.replace(/^api\/hc\//, "");
     if (Object.hasOwn(writes, op)) return writes[op](sent);
-    if (op === "pharmacy/prescription.preview") return rxChecked(sent);
+    if (op === "pharmacy/prescription.preview") {
+      const preview = rxChecked(sent);
+      if (sent.read && readBasis) preview.data.header.issued_on_basis = readBasis;
+      return preview;
+    }
     if (op === "pharmacy/prescription.create" || op === "pharmacy/prescription.update") {
       const values = sent.values || {};
       return {ok: true, data: {record: {...values, prescription_id: sent.id ?? 50, patient_id: 1, version: (sent.expected_version ?? 0) + 1,

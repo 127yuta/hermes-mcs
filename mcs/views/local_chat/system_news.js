@@ -118,6 +118,53 @@ function newsChanges(versions, options) {
 }
 
 function newsBody(item) {
+  const safeHttps = raw => {
+    if (typeof raw !== "string") return null;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 2048 || /[\s\u0000-\u001f\u007f]/.test(trimmed)) return null;
+    const match = /^https:\/\/[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+(?::(\d{1,5}))?(?:\/[^\s#?]*)?(?:\?[^\s#]*)?(?:#[^\s]*)?$/.exec(trimmed);
+    if (!match) return null;
+    if (match[1] !== undefined) {
+      const port = Number(match[1]);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    }
+    return trimmed;
+  };
+  if (["policy_change", "usage_guide", "maintenance", "office_notice"].includes(item.kind)) {
+    const nodes = [];
+    if (item.status === "retracted") {
+      const note = item.status_note
+        ? `このお知らせは取り消されました（${item.status_note}）。`
+        : "このお知らせは取り消されました。";
+      nodes.push(el("p", note, "state-note"));
+    } else if (item.status === "corrected") {
+      const note = item.status_note
+        ? `内容を訂正しました（${item.status_note}）。`
+        : "内容を訂正しました。";
+      nodes.push(el("p", note, "state-note"));
+    }
+    const dates = [];
+    if (typeof item.effective_on === "string" && item.effective_on.trim()) {
+      dates.push(`適用日: ${item.effective_on.trim()}`);
+    }
+    if (typeof item.expires_on === "string" && item.expires_on.trim()) {
+      dates.push(`掲載終了: ${item.expires_on.trim()}`);
+    }
+    if (dates.length) nodes.push(el("p", dates.join("　"), "hc-quiet"));
+    const bodyText = typeof item.body === "string" ? item.body : (typeof item.summary === "string" ? item.summary : "");
+    for (const part of bodyText.split(/\n{2,}/)) {
+      const trimmed = part.trim();
+      if (trimmed) nodes.push(el("p", trimmed, "news-summary"));
+    }
+    const sourceHref = safeHttps(item.source_url || item.url);
+    if (sourceHref) {
+      const sourceTitle = typeof item.source_label === "string" && item.source_label.trim()
+        ? `出典: ${item.source_label.trim()}` : `出典: ${sourceHref}`;
+      nodes.push(el("p", null, "news-link", el("a", sourceTitle,
+        null, {href: sourceHref, target: "_blank", rel: "noopener noreferrer"})));
+    }
+    return nodes;
+  }
   const {summaries, before, changes} = ["available", "updated"].includes(item.kind)
     ? newsRelease(item) : {summaries: []};
   const nodes = [
@@ -127,15 +174,25 @@ function newsBody(item) {
     changes,
   ];
   if (item.manage) nodes.push(el("p", null, "news-link", el("a", "更新の管理を開く", null, {href: "developer"})));
-  nodes.push(el("p", null, "news-link", el("a", "変更履歴の全文（GitHub）",
-    null, {href: item.url, target: "_blank", rel: "noopener noreferrer"})));
+  const releaseHref = safeHttps(item.url);
+  if (releaseHref) {
+    nodes.push(el("p", null, "news-link", el("a", "変更履歴の全文（GitHub）",
+      null, {href: releaseHref, target: "_blank", rel: "noopener noreferrer"})));
+  }
   return nodes.filter(Boolean);
 }
 
 function newsEntry(item) {
-  return el("article", null, "news-item", {"data-kind": item.kind},
+  const statusChips = [];
+  if (item.status === "corrected") statusChips.push(chip("訂正", "warn"));
+  else if (item.status === "retracted") statusChips.push(chip("取消", "cancelled"));
+  const attrs = {"data-kind": item.kind};
+  if (item.status) attrs["data-status"] = item.status;
+  const whenText = typeof item.published_on === "string" && item.published_on.trim()
+    ? item.published_on.trim() : postTime(item.at);
+  return el("article", null, "news-item", attrs,
     el("div", null, "news-head", el("h4", item.title), chip(item.label, item.tone),
-      el("time", postTime(item.at), "hc-quiet")),
+      ...statusChips, el("time", whenText, "hc-quiet")),
     newsBody(item));
 }
 

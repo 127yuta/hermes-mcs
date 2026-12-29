@@ -1,4 +1,6 @@
 """訪問前の1枚（決まった並べ方） — 完全合成。推論は使わない。"""
+import sqlite3
+
 import pytest
 
 import homecare_catalog
@@ -74,6 +76,48 @@ def test_last_visit_uses_day_and_time_even_when_staff_entered_older_records_last
     carry = previsit.sheet(db, pid)["carryover"]
     assert carry["evidence"][0]["start_time"] == "16:00"
     assert [item["text"] for item in carry["items"]] == ["2026-01-02 16:00", "合成の留意点"]
+
+
+@pytest.mark.parametrize("status", ["confirmed", "draft"])
+def test_sheet_reads_all_rows_but_only_copies_the_first_confirmed_record(world, status):
+    db, actor, pid = world
+    # 同時刻は訪問IDと記録IDの大小が逆。空欄の確定記録があっても、古い記録の文面を使わない。
+    for visit_id, start, record_id, state, text in (
+        (1, "10:00", 30, status, "合成の前回"),
+        (2, "10:00", 20, status, ""),
+        (3, None, 40, status, "合成の時刻未定"),
+        (4, "11:00", 50, "draft", "合成の下書き"),
+    ):
+        homecare_testkit.old_row(db, "visits", visit_id=visit_id, patient_id=pid, staff_id=actor,
+                                 kind="pharmacy.home_visit", visit_date="2026-01-02", start_time=start,
+                                 status="done", version=visit_id + 5)
+        homecare_testkit.old_row(db, "pharmacy_visit_records", record_id=record_id, visit_id=visit_id,
+                                 patient_id=pid, status=state, patient_specific=text, version=visit_id + 1)
+    seen, copied = [], []
+
+    class CountedRow(sqlite3.Row):
+        def keys(self):
+            copied.append(self["record_id"])  # dict(row)
+            return super().keys()
+
+    def count_record(cursor, values):
+        if {"record_id", "visit_version"} <= {column[0] for column in cursor.description}:
+            row = CountedRow(cursor, values)
+            seen.append(row["record_id"])
+            return row
+        return sqlite3.Row(cursor, values)
+
+    db.row_factory = count_record
+    carry = previsit.sheet(db, pid)["carryover"]
+    assert seen == [50, 20, 30, 40]
+    if status == "draft":
+        assert copied == []
+        assert carry == {"items": [], "state": "none", "evidence": []}
+    else:
+        assert copied == [20]
+        assert carry == {"items": [], "state": "empty", "evidence": [
+            {"record_id": 20, "visit_id": 2, "visit_date": "2026-01-02", "start_time": "10:00",
+             "visit_status": "done", "visit_version": 7, "version": 3}]}
 
 
 def test_empty_states_are_explicit(world):

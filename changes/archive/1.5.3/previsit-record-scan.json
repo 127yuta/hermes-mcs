@@ -1,0 +1,13 @@
+{
+  "category": "changed",
+  "title": "「訪問前の1枚」で直近の確定記録を取り出す処理を改善",
+  "summary": "訪問記録が多いときに、「直近の確定記録から」の欄を作るための一時メモリを減らしました。表示する内容と根拠は変わりません。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "訪問の新しい順にすべての記録を読み、最初に見つかった確定済みの1件だけを辞書に変換します。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_previsit.py",
+    "mcs/homecare/pharmacy/pharmacy_records_reports.py"
+  ]
+}

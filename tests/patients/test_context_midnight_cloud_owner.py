@@ -17,6 +17,7 @@ import pytest
 
 import anthropic_client
 import cloud_policy
+import cloud_usage_accounting
 import cloud_usage_tally
 import cloud_request_guard
 import cloud_client
@@ -90,16 +91,14 @@ def test_real_owner_reservation_and_response_across_midnight(runtime, cloud, mon
     fake_time = SimpleNamespace(time=lambda: clock.wall, monotonic=lambda: clock.mono,
                                 perf_counter=lambda: clock.mono,
                                 sleep=lambda seconds: setattr(clock, 'mono', clock.mono + seconds))
-    for module in (worker, cloud_policy, cloud_request_guard, cloud_usage_tally, cloud_client, anthropic_client, ledger_module, semantic_runtime):
+    for module in (worker, cloud_inference, cloud_client, cloud_policy, cloud_request_guard,
+                   cloud_usage_accounting, cloud_usage_tally, anthropic_client, ledger_module, semantic_runtime):
         monkeypatch.setattr(module, 'time', fake_time)
-        monkeypatch.setattr(cloud_inference, 'time', module.time)
     monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', lambda _cfg: settings)
     monkeypatch.setattr(worker, '_cloud_mode', lambda *_args: 'on')
     follow_cloud_mode(monkeypatch, worker)
     monkeypatch.setattr(extract_llm_prepare, '_cloud_mode', worker._cloud_mode)
     monkeypatch.setattr(cloud_policy, 'api_key', lambda *_args: 'synthetic-key')
-    # Fixed calendar boundaries exercise accounting, not the live price-table date.
-    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     calls = []
 
     def request(_client, method, body, timeout, *, deadline, max_bytes):

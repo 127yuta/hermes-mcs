@@ -51,13 +51,19 @@ def observed(reasons):
             if code in _LLM_STATUS_CODES and type(reasons[code]) is int and reasons[code] > 0}
 
 
+def _counts_valid(reasons, total, allowed, *, exact: bool) -> bool:
+    if not (type(reasons) is dict and type(total) is int and total > 0
+            and 0 < len(reasons) <= len(allowed)
+            and all(code in allowed and type(count) is int and count > 0
+                    for code, count in reasons.items())):
+        return False
+    counted = sum(reasons.values())
+    return counted == total if exact else counted <= total
+
+
 def observed_valid(reasons, total):
     """Whether observed call reasons stay within the deferrals that recorded them."""
-    return (type(reasons) is dict and type(total) is int and total > 0
-            and 0 < len(reasons) <= len(_LLM_STATUS_CODES)
-            and all(code in _LLM_STATUS_CODES and type(count) is int and count > 0
-                    for code, count in reasons.items())
-            and sum(reasons.values()) <= total)
+    return _counts_valid(reasons, total, _LLM_STATUS_CODES, exact=False)
 
 
 # Priority order: the same order the page run checks its admission
@@ -122,11 +128,7 @@ def normalize(reasons, total):
 
 def valid(reasons, total):
     """Whether a stored breakdown is exactly a normalized one for ``total`` deferrals."""
-    return (type(reasons) is dict and type(total) is int and total > 0
-            and 0 < len(reasons) <= len(KNOWN)
-            and all(code in KNOWN and type(count) is int and count > 0
-                    for code, count in reasons.items())
-            and sum(reasons.values()) == total)
+    return _counts_valid(reasons, total, KNOWN, exact=True)
 
 
 def primary(reasons):

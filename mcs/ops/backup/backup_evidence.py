@@ -581,6 +581,9 @@ def status(state_dir: str, policy: BackupPolicy
     policy.validate()
     records = open_records(state_dir, policy)
     state = read_state(records, policy)
+    for field in ("last_action_status", "last_offsite_status", "last_cloud_upload_status"):
+        if state.get(field) not in (None, "ok", "failed"):
+            raise BackupError("backup_record_invalid")
     out: dict[str, str | int | float | bool | None] = {
         "v": 1, "policy_id": policy.policy_id,
         "max_rpo_seconds": policy.max_rpo_seconds}
@@ -620,10 +623,10 @@ def status(state_dir: str, policy: BackupPolicy
         if value is not None and (not finite_number(value) or value < 0):
             raise BackupError("backup_record_invalid")
         out[field] = value
-    out["last_cloud_upload_status"] = (state.get("last_cloud_upload_status")
-        if state.get("last_cloud_upload_status") in ("ok", "failed") else None)
-    out["last_cloud_error"] = (state.get("last_cloud_error")
-        if state.get("last_cloud_error") in FAILURE_CODES else None)
+    out["last_cloud_upload_status"] = state.get("last_cloud_upload_status")
+    cloud_cause = state.get("last_cloud_error")
+    out["last_cloud_error"] = (cloud_cause if isinstance(cloud_cause, str)
+                               and cloud_cause in FAILURE_CODES else None)
     out["last_ssd_prune_at"] = (state.get("last_ssd_prune_at")
         if finite_number(state.get("last_ssd_prune_at")) else None)
     out["last_ssd_prune_status"] = (state.get("last_ssd_prune_status")

@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "タスクの下書きに手動で選んだ期限日を保持",
+  "summary": "前の下書きを今の入力で置き換えた後、詳細を追記しても、選んだ期限日が復元時に変わらなくなりました。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "今日の日付や、画面に表示された既定日と同じ日を自分で選んだ場合も、その日付を保存します。期限日を手動で選ばなかった場合は、復元時の事業所の設定に従います。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/editor_drafts.js",
+    "mcs/views/local_chat/collab_composer.js",
+    "tests/views/local_chat_dom/suites/operations_ux.js"
+  ]
+}

@@ -16,6 +16,8 @@ import homecare_outputs
 import pharmacy_directions as directions
 import pharmacy_dosage
 from pharmacy_dosage import with_unit
+import pharmacy_instruction_diff as instruction_diff
+import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
 import pharmacy_sources as sources
@@ -56,6 +58,27 @@ def _supplements(direction):
     return "、".join(map(shown, direction["supplements"]))
 
 
+def registered_lines(rx):
+    """旧版は同じ版の紙と一意に照合できた内訳だけに、保存行を変えずに時点を添える。"""
+    lines = rx["lines"]
+    if not rx.get("paper_origin"):
+        return lines
+    return [{**line, "portion_codes": codes} if any(codes) and not line.get("portion_codes") else line
+            for line, codes in zip(lines, paper.registered_codes(rx), strict=True)]
+
+
+def _portion_codes(line):
+    codes = line.get("portion_codes") or ()
+    return tuple(codes) if any(codes) and (line.get("dosage") or {}).get("portions") else ()
+
+
+def _portion_text(amount, code):
+    # A literal code may itself be the word we use to mark an empty slot.
+    if code == "空欄":
+        return f"{amount}（時点コード「空欄」）"
+    return f"{amount}（時点コード {code or '空欄'}）"
+
+
 def _dose_fields(line):
     """Keep the recorded decimal/fraction and unit together. Do not infer anything from the usage text."""
     dosage = line["dosage"]
@@ -66,7 +89,11 @@ def _dose_fields(line):
     if dosage["single"]:
         fields["single"] = with_unit(dosage["single"], unit)
     if dosage["portions"]:
-        fields["portions"] = "・".join(with_unit(part, unit) for part in dosage["portions"])
+        amounts = [with_unit(part, unit) for part in dosage["portions"]]
+        # 221 の各欄は同じ位置の量に対応する。空欄を詰めたり用法から時点名を推定したりしない。
+        if codes := _portion_codes(line):
+            amounts = [_portion_text(amount, code) for amount, code in zip(amounts, codes, strict=True)]
+        fields["portions"] = "・".join(amounts)
     if dosage["potency"] == "2":
         fields["potency"] = "力価"
     if dosage["conversion"]:
@@ -258,10 +285,10 @@ def _number_duplicates(lines):
             for pos, line in enumerate(lines, 1)]
 
 
-def _rps(rx):
+def _rps(rx, lines):
     """The rp-form lines grouped by rp, prepared and with duplicates numbered, and those numbered lines."""
     # Keep references in preparation instructions and the corresponding drug rows identical.
-    named = _number_duplicates(rx["lines"])
+    named = _number_duplicates(lines)
     rps = {}
     for pos, line in enumerate(named, 1):
         rps.setdefault(line["rp_no"], []).append(_prepared_line(rx, pos, line))
@@ -270,10 +297,10 @@ def _rps(rx):
 
 def _body_texts(rx):
     """The drug part: rp by rp for the rp form, else one drug per line as before 0020."""
-    lines = rx["lines"]
+    lines = registered_lines(rx)
     if not rp.is_rp_form(lines):
         return [_line_text(_prepared_line(rx, pos, line)) for pos, line in enumerate(lines, 1)]
-    rps, named = _rps(rx)
+    rps, named = _rps(rx, lines)
     return [_rp_text(number, lines) for number, lines in rps.items()] + _prep_texts({**rx, "lines": named})
 
 
@@ -312,9 +339,10 @@ def document_lines(rx):
 
     The note is left out: it is the pharmacy's own memo, not part of what was prescribed."""
     out = _head_texts(rx)
-    if not rp.is_rp_form(rx["lines"]):
-        return out + [_line_text(_prepared_line(rx, pos, line)) for pos, line in enumerate(rx["lines"], 1)]
-    rps, named = _rps(rx)
+    lines = registered_lines(rx)
+    if not rp.is_rp_form(lines):
+        return out + [_line_text(_prepared_line(rx, pos, line)) for pos, line in enumerate(lines, 1)]
+    rps, named = _rps(rx, lines)
     for number, lines in rps.items():
         out.extend(_rp_document_lines(number, lines))
     groups, kept_out, mixes = _prep_parts({**rx, "lines": named})
@@ -333,7 +361,7 @@ def _selected_line(rx, position):
 def line_text(rx, position):
     """One drug line of the prescription as copyable text; ``position`` counts the lines from 1."""
     _selected_line(rx, position)
-    line = _number_duplicates(rx["lines"])[position - 1]
+    line = _number_duplicates(registered_lines(rx))[position - 1]
     text = _line_text(_prepared_line(rx, position, line, single=True))
     return f"{_voided_head(rx)}\n{text}" if rx["voided_at"] is not None else text
 
@@ -434,12 +462,29 @@ def _comparison_key(text):
     return key if any(key) else ()
 
 
-def _same_direction(old, line):
+_WIDTH_DIGITS = str.maketrans("０１２３４５６７８９", "0123456789")
+
+
+def _instruction_supplements(direction):
+    """Fold digit width only for matching. Preserve type, order, punctuation and source text."""
+    return tuple({**item, "text": item["text"].translate(_WIDTH_DIGITS)}
+                 for item in (direction or {}).get("supplements", ()))
+
+
+def _same_direction(old, line, *, normalize_usage=False):
     # Names distinguish instructions sharing the fallback code. Counts of days or doses
     # may change independently of the directions, so leave those for the comparison.
-    return (bool(old.get("direction")) and old["direction"] == line.get("direction")
-            and all(old.get(key) == line.get(key) for key in
-                    ("usage", "timings", "per_day", "interval_days", "route", "administration")))
+    left, right = old.get("usage"), line.get("usage")
+    prior, current = old.get("direction"), line.get("direction")
+    if not prior or not current:
+        return False
+    if normalize_usage:
+        left, right = _comparison_key(left), _comparison_key(right)
+        prior = {**prior, "supplements": _instruction_supplements(prior)}
+        current = {**current, "supplements": _instruction_supplements(current)}
+    return (prior == current and _portion_codes(old) == _portion_codes(line)
+            and left == right and all(old.get(key) == line.get(key) for key in
+                                     ("timings", "per_day", "interval_days", "route", "administration")))
 
 
 def _unique_pairs(pairs):
@@ -588,7 +633,113 @@ def compare_lines(previous, current, generics=None, **prep):
 
 
 def compare_details(previous, current, generics=None, *, previous_mixes=(), current_mixes=(),
-                    previous_groups=(), current_groups=(), ignored=()):
+                    previous_groups=(), current_groups=(), ignored=(), include_line_pairs=False):
+    """Compare drug rows and preparations, optionally returning proven pairs for the drug timeline."""
+    return _course_details({"lines": previous, "mixes": previous_mixes, "prep_groups": previous_groups},
+                           {"lines": current, "mixes": current_mixes, "prep_groups": current_groups}, generics, ignored,
+                           include_line_pairs=include_line_pairs)
+
+
+# The drug timeline displays the duration and totals separately from changes in directions.
+COURSE_LENGTH_FIELDS = ("days", "times", "total")
+
+
+def _match_course_lines(before, after, exact, same_code, same_generic, same_fold, same_base):
+    """Reserve exact and unique candidates before considering less certain matches."""
+    used = [False] * len(before)
+    partner = [None] * len(after)
+
+    def identical(old, line):
+        return (old.get("code_system") == line.get("code_system")
+                and old.get("drug_code") == line.get("drug_code") and exact(old, line))
+
+    def pair(i, j):
+        used[i] = True
+        partner[j] = i
+
+    # Reserve same-code matches (including ambiguous ones) before matching across systems.
+    uncertain_before, uncertain_after = set(), set()
+    for stage in (identical, same_code, exact, same_generic, same_fold, same_base):
+        if stage is identical or stage is exact:
+            for j, line in enumerate(after):
+                if partner[j] is not None or j in uncertain_after:
+                    continue
+                for i, old in enumerate(before):
+                    if not used[i] and i not in uncertain_before and stage(old, line):
+                        pair(i, j)
+                        break
+            continue
+        candidates = [(i, j) for j, line in enumerate(after) if partner[j] is None and j not in uncertain_after
+                      for i, old in enumerate(before) if not used[i] and i not in uncertain_before and stage(old, line)]
+        if not candidates:
+            continue
+        for i, j in _unique_pairs([(i, j) for i, j in candidates if _same_direction(before[i], after[j])]):
+            pair(i, j)
+        remaining = [(i, j) for i, j in candidates if not used[i] and partner[j] is None]
+        unique = _unique_pairs(remaining)
+        for i, j in remaining:
+            if (i, j) not in unique and before[i].get("direction") and after[j].get("direction"):
+                # Do not let a weaker spelling match turn an unresolved dose into a change.
+                uncertain_before.add(i)
+                uncertain_after.add(j)
+        for i, j in remaining:
+            if not used[i] and partner[j] is None and i not in uncertain_before and j not in uncertain_after:
+                pair(i, j)
+    return used, partner, uncertain_before, uncertain_after
+
+
+def _uncertain_members(before, after, exact, partner, uncertain_before, uncertain_after):
+    # A line with an exact twin on its own side pairs interchangeably: which twin was chosen is arbitrary,
+    # so membership built on such a pairing is never certain. The line-level diff is unaffected because
+    # identical lines read the same either way; the uncertainty concerns preparations and instructions. A pair shares the
+    # uncertainty of either side, one step — the matching never chains further.
+    twin_before = {i for i, line in enumerate(before)
+                   if any(k != i and exact(line, before[k]) for k in range(len(before)))}
+    twin_after = {j for j, line in enumerate(after)
+                  if any(k != j and exact(line, after[k]) for k in range(len(after)))}
+    member_uncertain_before = uncertain_before | twin_before
+    member_uncertain_after = uncertain_after | twin_after
+    for j, i in enumerate(partner):
+        if i is not None and (i in twin_before or j in twin_after):
+            member_uncertain_before.add(i)
+            member_uncertain_after.add(j)
+    return member_uncertain_before, member_uncertain_after
+
+
+def _instruction_pairs(before, after, same_fold, exact):
+    """Match the same product without the brand substitutions and row-order ties of the visual diff."""
+    candidates = [(i, j) for i, old in enumerate(before) for j, line in enumerate(after)
+                  if same_fold(old, line) and all(old.get(key) == line.get(key)
+                                                 for key in ("code_system", "drug_code"))]
+    pairs = {}
+    notes = {id(row): _instruction_supplements(row.get("direction")) for row in (*before, *after)}
+
+    def same_course(old, line, exclude=()):
+        return notes[id(old)] == notes[id(line)] and exact(old, line, (*exclude, "supplements"))
+
+    def same_dose(old, line):
+        # Only regular and PRN oral courses multiply a dose by the duration or count.
+        # Topical and injected amounts are independent totals, even when a duration is recorded.
+        multiplied = all((row.get("direction") or {}).get("form") in ("1", "2") for row in (old, line))
+        return same_course(old, line, COURSE_LENGTH_FIELDS if multiplied else ("days", "times"))
+
+    # Resolve whole courses first, even on a timeline with separately drawn durations.
+    # Then prefer the unchanged dose to wording that differs only in typography.
+    for matches in (same_course,
+                    same_dose,
+                    lambda a, b: _same_direction(a, b, normalize_usage=True),
+                    lambda a, b: True):
+        if not candidates:
+            break
+        found = _unique_pairs([(i, j) for i, j in candidates if matches(before[i], after[j])])
+        if found:
+            pairs.update(found)
+            taken = set(pairs.values())
+            candidates = [(i, j) for i, j in candidates if i not in pairs and j not in taken]
+    return {i + 1: j + 1 for i, j in pairs.items() if comparable(before[i]) and comparable(after[j])}
+
+
+def _course_details(previous, current, generics, ignored=(), *, include_line_pairs=False):
     """Line-level difference: added / not written this time / changed (before → after).
 
     ``ignored`` names compared fields (keys of ``_COMPARED``) a caller reads elsewhere — the drug timeline draws
@@ -602,9 +753,11 @@ def compare_details(previous, current, generics=None, *, previous_mixes=(), curr
     The folded name pairs before the base surface: it is strictly stronger evidence, and pairing a
     strength variant first would invent a false change. For electronic rows, prefer unique matching
     instructions within a stage. Show the unresolved alternatives instead of guessing a change."""
-    before, after = list(previous), list(current)
-    used = [False] * len(before)
-    partner = [None] * len(after)
+    before, after = list(registered_lines(previous)), list(registered_lines(current))
+    previous_mixes, current_mixes = previous.get("mixes", ()), current.get("mixes", ())
+    previous_groups, current_groups = previous.get("prep_groups", ()), current.get("prep_groups", ())
+    with_instructions = (previous.get("patient_id") == current.get("patient_id")
+                         and (previous.get("instructions") or current.get("instructions")))
     surfaces = {}
     lines = before + after
     folded = {id(line): _comparison_key(line["drug_name"]) for line in lines}
@@ -672,9 +825,9 @@ def compare_details(previous, current, generics=None, *, previous_mixes=(), curr
         dose = doses.get(id(item))
         return dose[field] if dose and field in dose else _compared(item, field)
 
-    def differs(old, line, field):
+    def differs(old, line, field, excluded=ignored):
         """One compared field under its own rule: the free-text dose and usage fold, structured values compare as shown."""
-        if field in ignored:
+        if field in excluded:
             return False
         if field == "usage_code" and not (value(old, field) and value(line, field)):
             # コードが片側にしかなければ用法の文字で比べ、コードの有無を変更としない。
@@ -687,13 +840,9 @@ def compare_details(previous, current, generics=None, *, previous_mixes=(), curr
             return _comparison_key(value(old, field)) != _comparison_key(value(line, field))
         return _shown(value(old, field)) != _shown(value(line, field))
 
-    def exact(old, line):
+    def exact(old, line, excluded=ignored):
         return (not changed_code(old, line) and same_fold(old, line)
-                and not any(differs(old, line, field) for field, _label in _COMPARED))
-
-    def identical(old, line):
-        return (old.get("code_system") == line.get("code_system")
-                and old.get("drug_code") == line.get("drug_code") and exact(old, line))
+                and not any(differs(old, line, field, excluded) for field, _label in _COMPARED))
 
     def name_change(old, line):
         """How the drug name itself changed inside a pair; None when it did not in any way that matters."""
@@ -721,38 +870,8 @@ def compare_details(previous, current, generics=None, *, previous_mixes=(), curr
             return "銘柄の変更"
         return "変更"
 
-    def pair(i, j):
-        used[i] = True
-        partner[j] = i
-
-    # Reserve same-code matches (including ambiguous ones) before matching across systems.
-    uncertain_before, uncertain_after = set(), set()
-    for stage in (identical, same_code, exact, same_generic, same_fold, same_base):
-        if stage is identical or stage is exact:
-            for j, line in enumerate(after):
-                if partner[j] is not None or j in uncertain_after:
-                    continue
-                for i, old in enumerate(before):
-                    if not used[i] and i not in uncertain_before and stage(old, line):
-                        pair(i, j)
-                        break
-            continue
-        candidates = [(i, j) for j, line in enumerate(after) if partner[j] is None and j not in uncertain_after
-                      for i, old in enumerate(before) if not used[i] and i not in uncertain_before and stage(old, line)]
-        if not candidates:
-            continue
-        for i, j in _unique_pairs([(i, j) for i, j in candidates if _same_direction(before[i], after[j])]):
-            pair(i, j)
-        remaining = [(i, j) for i, j in candidates if not used[i] and partner[j] is None]
-        unique = _unique_pairs(remaining)
-        for i, j in remaining:
-            if (i, j) not in unique and before[i].get("direction") and after[j].get("direction"):
-                # Do not let a weaker spelling match turn an unresolved dose into a change.
-                uncertain_before.add(i)
-                uncertain_after.add(j)
-        for i, j in remaining:
-            if not used[i] and partner[j] is None and i not in uncertain_before and j not in uncertain_after:
-                pair(i, j)
+    used, partner, uncertain_before, uncertain_after = _match_course_lines(
+        before, after, exact, same_code, same_generic, same_fold, same_base)
 
     def repeated(rows, index):
         line = rows[index]
@@ -822,22 +941,21 @@ def compare_details(previous, current, generics=None, *, previous_mixes=(), curr
             out.append(f"{label} {_line_text(removed)}")
             marks["missing"].append({"position": i + 1, "state": "uncertain" if i in uncertain_before else "missing",
                                      "text": out[-1]})
+    result = {"differences": out, "marks": marks}
+    if not (previous_groups or current_groups or previous_mixes or current_mixes or with_instructions or include_line_pairs):
+        return result
+
     # Unmatched members have no previous index. Never infer a pairing from a shared mix or group number.
     identities = [i if i is not None else -j - 1 for j, i in enumerate(partner)]
-    # A line with an exact twin on its own side pairs interchangeably: which twin was chosen is arbitrary,
-    # so membership built on such a pairing is never certain. The line-level diff is unaffected because
-    # identical lines read the same either way; the uncertainty belongs to groups only. A pair shares the
-    # uncertainty of either side, one step — the matching never chains further.
-    twin_before = {i for i, line in enumerate(before)
-                   if any(k != i and exact(line, before[k]) for k in range(len(before)))}
-    twin_after = {j for j, line in enumerate(after)
-                  if any(k != j and exact(line, after[k]) for k in range(len(after)))}
-    member_uncertain_before = uncertain_before | twin_before
-    member_uncertain_after = uncertain_after | twin_after
-    for j, i in enumerate(partner):
-        if i is not None and (i in twin_before or j in twin_after):
-            member_uncertain_before.add(i)
-            member_uncertain_after.add(j)
+    member_uncertain_before, member_uncertain_after = _uncertain_members(
+        before, after, exact, partner, uncertain_before, uncertain_after)
+
+    if with_instructions or include_line_pairs:
+        pairs = _instruction_pairs(before, after, same_fold, exact)
+        if include_line_pairs:
+            result["line_pairs"] = pairs
+        if with_instructions:
+            result["instruction_comparison"] = instruction_diff.compare_prior_instructions(previous, current, pairs)
 
     # Both marks include interchangeable members. Preserve the original wording for the review digest.
     left = {i + 1 for i in member_uncertain_before}
@@ -856,14 +974,18 @@ def compare_details(previous, current, generics=None, *, previous_mixes=(), curr
         prior = _mix_groups(before, previous_mixes, range(len(before)), uncertain_before)
         present = _mix_groups(after, current_mixes, identities, uncertain_after)
         out.extend(_mix_changes(prior, present, record("mixes")))
-    return {"differences": out, "marks": marks}
+    return result
 
 
 def compare_course(previous, current):
-    """compare_lines with the approved dictionary (#630), for the three places that show a difference to staff: the
-    写す difference text (``_diff_text``), 訪問前の1枚 (pharmacy_previsit) and the outlook of a prescription being
-    entered (``prescription.preview`` in pharmacy_api). A brand change then pairs the same way in each."""
+    """Only line and preparation changes. Reports assemble their own instruction section."""
     return course_details(previous, current)["differences"]
+
+
+def display_differences(comparison):
+    """Keep notices visible in capped histories without changing the one-to-one review marks."""
+    notices = [text for text, _ in instruction_diff.prior_notices(comparison)]
+    return notices + comparison["differences"]
 
 
 _UNSET = object()
@@ -875,9 +997,7 @@ def course_details(previous, current, *, generics=_UNSET):
         return {"differences": [], "marks": {"lines": [], "missing": [], "groups": [], "mixes": []}}
     if generics is _UNSET:
         generics = generic_resolver()
-    return compare_details(previous["lines"], current["lines"], generics=generics,
-                         previous_mixes=previous.get("mixes", ()), current_mixes=current.get("mixes", ()),
-                         previous_groups=previous.get("prep_groups", ()), current_groups=current.get("prep_groups", ()))
+    return _course_details(previous, current, generics)
 
 
 def _previous(db, rx, key, skip=()):
@@ -911,7 +1031,18 @@ def partner_id(db, rx, skip=()):
     return None if found is None else found["prescription_id"]
 
 
-def select_comparison(db, rx, skip=()):
+def _comparison_problem(course):
+    """Describe why an already selected edition cannot supply a comparison."""
+    if course is None:
+        return None
+    if course.get("unreadable_targets"):
+        return "unreadable_targets"
+    if not course["lines"] or not all(map(comparable, course["lines"])):
+        return "unreadable_direction"
+    return None
+
+
+def select_comparison(db, rx, skip=(), *, new_entry=False):
     """The comparison partner of one prescription by the rule every route （詳細・訪問前・写し） shares.
 
     The partner is the newest effective non-temporary prescription of the same source — merges followed —
@@ -923,7 +1054,11 @@ def select_comparison(db, rx, skip=()):
         return {"previous": None, "state": "temporary", "unchosen": None}
     key = sources.key_of(db, rx) if rx["source_id"] else None
     found = _previous(db, rx, key, skip) if key is not None else None
-    previous = prescriptions.prescription(db, found["prescription_id"]) if found else None
+    previous = prescriptions.prescription(db, found["prescription_id"], for_review=new_entry) if found else None
+    if new_entry and (problem := _comparison_problem(previous)):
+        # Only the optional comparison can be omitted. The copy source is checked separately.
+        # Bind the selected edition, never an older course, to the registration review.
+        return {"previous": None, "state": problem, "unchosen": reference(found)}
     other = _previous(db, rx, None, skip) if previous is None else None
     return _selection_result(key, previous, other)
 
@@ -955,10 +1090,41 @@ def _order_timestamp(day):
 
 
 def compared_courses(db, patient_id, limit):
-    """Compare the effective courses selected for the chronological care-board view."""
+    """Keep each selected partner. A missing comparison is distinct from one with no changes."""
     total, page = prescriptions.effective_history(db, patient_id, limit)
-    return total, ((rx, key, previous, other, course_details(previous, rx))
-                   for rx, key, previous, other in page)
+
+    def comparisons():
+        for rx, key, previous, other in page:
+            selection = (select_comparison(db, rx) if rx["prescription_kind"] == "temporary"
+                         else _selection_result(key, previous, other))
+            # Keep the selected edition even when it is outside the page and cannot be compared.
+            current_problem = _comparison_problem(rx)
+            reason = current_problem or _comparison_problem(previous)
+            if reason:
+                selection["state"] = reason
+            yield rx, selection, current_problem is None, None if reason else course_details(previous, rx)
+
+    return total, comparisons()
+
+
+def _history_differences(previous, current, comparison, limit=8):
+    """履歴の上限を超えるときも、追加指示の案内と各回の時点の変更を優先して残す。"""
+    texts = display_differences(comparison)
+    count = len(texts)
+    if count <= limit:
+        return texts, count
+    # Only select rows for this short view. The complete review keeps one text per mark in its original order.
+    offset = count - len(comparison["differences"])
+    keep = set(range(offset))
+    before, after = registered_lines(previous), registered_lines(current)
+    for i, mark in enumerate(comparison["marks"]["lines"], offset):
+        if any(field["key"] == "portions" for field in mark["fields"]):
+            old = before[mark["previous_position"] - 1]
+            new = after[mark["position"] - 1]
+            if _portion_codes(old) != _portion_codes(new):
+                keep.add(i)
+    selected = sorted(range(count), key=lambda i: i not in keep)[:limit]
+    return [texts[i] for i in sorted(selected)], count
 
 
 def timeline_events(db, patient_id, *, limit=14):
@@ -971,13 +1137,22 @@ def timeline_events(db, patient_id, *, limit=14):
         raise ValueError("bad_request")
     events = []
     total, page = compared_courses(db, patient_id, limit)
-    for rx, key, previous, other, comparison in page:
-        if rx["prescription_kind"] == "temporary":
-            selection = select_comparison(db, rx)
+    for rx, selection, current_readable, comparison in page:
+        previous = selection["previous"]
+        if comparison is None:
+            differences, difference_count = [], 0
+            which = f"前回（{previous['issued_on']}）" if current_readable else "今回"
+            if selection["state"] == "unreadable_targets":
+                caution = f"{which}の処方で指示の対象の薬を特定できません。"
+            else:
+                caution = f"{which}の処方に読めない行があります。"
+            if previous:
+                caution += "今回と比べられません。" if current_readable else f"前回（{previous['issued_on']}）と比べられません。"
+            caution += "原本を確認してください。"
         else:
-            selection = _selection_result(key, previous, other)
-        differences = comparison["differences"]
-        body = _body_texts(rx)
+            differences, difference_count = _history_differences(previous, rx, comparison)
+            caution = _comparison_caution(previous, rx)
+        body = _body_texts(rx) if current_readable else []
         events.append({
             "kind": "prescription",
             "prescription_id": rx["prescription_id"],
@@ -996,21 +1171,27 @@ def timeline_events(db, patient_id, *, limit=14):
             "comparison_state": selection["state"],
             "previous": reference(previous),
             "unchosen": selection["unchosen"],
-            "comparison_caution": _comparison_caution(previous, rx),
-            "differences": differences[:8],
-            "difference_count": len(differences),
+            "comparison_caution": caution,
+            "differences": differences,
+            "difference_count": difference_count,
             "lines": body[:3] if selection["state"] != "ok" or not differences else [],
             "body_line_count": len(body),
         })
     return {"items": events, "total": total, "truncated": total > len(events), "limit": limit}
 
 
-def newest_comparable(db, patient_id):
-    """The patient's newest effective non-temporary prescription: comparisons of the course start here."""
+def comparison_basis(db, patient_id):
+    """Identify the newest effective non-temporary prescription without decoding directions."""
     row = db.execute(
-        f"SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
+        f"SELECT prescription_id,version FROM pharmacy_prescriptions WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
         "AND prescription_kind<>'temporary' ORDER BY issued_on DESC, prescription_id DESC LIMIT 1",
         (patient_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def newest_comparable(db, patient_id):
+    """The patient's newest effective non-temporary prescription: comparisons of the course start here."""
+    row = comparison_basis(db, patient_id)
     return prescriptions.prescription(db, row["prescription_id"]) if row else None
 
 
@@ -1026,10 +1207,10 @@ def comparison(db, rx):
 
 
 def _diff_text(rx, selection):
-    return "\n".join(diff_lines(rx, selection))
+    return "\n".join(diff_lines(rx, selection, include_instructions=True))
 
 
-def diff_lines(rx, selection):
+def diff_lines(rx, selection, *, include_instructions=False):
     """The difference from the comparison partner ``selection`` (select_comparison), one line per element."""
     head = []
     if rx["voided_at"] is not None:
@@ -1046,7 +1227,8 @@ def diff_lines(rx, selection):
     previous = selection["previous"]
     if previous is None:
         return head + ["比べる前回の処方はありません。"]
-    rows = compare_course(previous, rx)
+    rows = (display_differences(course_details(previous, rx)) if include_instructions
+            else compare_course(previous, rx))
     caution = _comparison_caution(previous, rx)
     return head + ([caution] if caution else []) + (rows or ["前回から変わりはありません。"])
 

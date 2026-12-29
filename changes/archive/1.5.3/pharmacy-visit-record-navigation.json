@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "処方登録から訪問記録と報告書を選んで開けます",
+  "summary": "薬局業務のメニューに「訪問記録」を加えました。同じ訪問でも、記録を読むときは記録の内容を、新しい様式で報告書を作るときは確定した記録の文書欄を開きます。",
+  "details": [
+    "処方入力で確認画面へ進むボタンは「登録前に確認」、訂正では「保存前に確認」と表示します。登録や保存は確認画面で行います。",
+    "新しい様式の報告書で訪問を選んでいないときは、元になる訪問記録の選び方を案内します。"
+  ],
+  "upgrade": "画面を更新してください。",
+  "refs": ["mcs/views/local_chat/pharmacy_flow.js", "mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_records.js", "tests/views/local_chat_dom/suites/dispensing.js"]
+}

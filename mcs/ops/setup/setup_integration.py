@@ -671,11 +671,11 @@ _ENV_REFUSALS = {
 }
 
 
-def _init_store_secrets(args, login_id) -> int | None:
+def _init_store_secrets(args, login_id, *, include_api_keys=True) -> int | None:
     """Store the MCS password in Keychain and the .env fallback; return 1 on failure."""
     # Reject malformed environment keys before changing the Keychain password alone.
     # The keys themselves are still written only after config.json holds the scope.
-    if _init_api_key_updates() is None:
+    if include_api_keys and _init_api_key_updates() is None:
         return 1
     updates = {}
     # secrets come from the environment (or getpass) — never argv flags,

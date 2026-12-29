@@ -68,3 +68,44 @@ class SemanticQueueEfficiency(unittest.TestCase):
         ids = list(range(12, 3, -1))
         self.assertEqual(groups, [ids, [], ids, []])
         self.assertEqual((digests, seen), (2, [14, *ids]))
+
+    def test_realtime_does_not_rescan_all_holds_for_each_job(self):
+        expected = self.select("realtime")
+        db = self.ledger.db
+        holds = {}
+        with db:
+            for mid in range(100, 356):
+                payload = {**self.payloads[13], "targets": [mid]}
+                job = self.ledger.job_add_tx(queue.JOB_KIND, 1, mid, payload=payload).lastrowid
+                holds[str(job)] = {"g": payload["generation"], "n": 1}
+
+        def measure(entries):
+            ticks = []
+            db.set_progress_handler(lambda: ticks.append(1) or 0, 100)
+            try:
+                result = self.select("realtime", entries)
+            finally:
+                db.set_progress_handler(None, 0)
+            return result, len(ticks)
+
+        # Compare SQLite work on the same queue, independent of machine speed.
+        unfiltered, baseline = measure({})
+        filtered, cost = measure(holds)
+        self.assertNotEqual(unfiltered, expected)
+        self.assertEqual(filtered, expected)
+        self.assertLess(cost, 3 * baseline)
+
+    def test_realtime_holds_match_the_text_id_and_sql_generation(self):
+        # A duplicate key has different first (SQLite) and last (Python) values.
+        with self.ledger.db as db:
+            db.executemany("UPDATE fetch_jobs SET payload=? WHERE job_id=?", [
+                ('{"eligible":true,"generation":null}', 14),
+                ('{"eligible":true,"generation":"first","generation":"last"}', 12),
+                ('{"eligible":true,"generation":"new"}', 11),
+            ])
+        holds = {"14": {"g": "old", "n": 1}, "013": {"g": "explicit", "n": 1},
+                 "12": {"g": "first", "n": 1}, "11": {"g": "old", "n": 1}}
+        groups, digests, seen = self.select("realtime", holds)
+        ids = [14, 13, *range(11, 4, -1)]
+        self.assertEqual(groups, [ids, [], ids, []])
+        self.assertEqual((digests, seen), (2, ids))

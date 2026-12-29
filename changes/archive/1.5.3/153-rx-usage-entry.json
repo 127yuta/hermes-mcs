@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "処方の用法と用量を続けて入力しやすくしました",
+  "summary": "同じ用法の薬は、用法と日数または回数をまとめて入力できます。用量や単位が合わないときは、該当する薬に確認点を表示します。",
+  "upgrade": "設定の変更は不要です。",
+  "details": [
+    "番号が途中までしか一致しない候補や、複数の用法に当てはまる入力は、候補を選ぶまで確定しません。",
+    "処方内容の表示に使える高さに合わせて、薬の行と入力欄を配置します。用法が入力欄に収まらない場合は、すぐ下に全文を表示します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_directions.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "tests/views/local_chat_dom/suites/rx_usage_flow.js",
+    "#1652"
+  ]
+}

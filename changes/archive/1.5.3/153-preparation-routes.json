@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "散剤の対象追加と注射の投与経路を指示の反映前に確認",
+  "summary": "散剤・液剤の指示を剤全体に広げたとき、追加した薬の量が空欄なら入力欄に戻ります。通常の注射、持続注射、麻薬の自己調節鎮痛法（PCA）では、対象に注射以外の薬が含まれる場合や、処方行と指示の投与経路が異なる場合に反映を止めます。",
+  "upgrade": "追加の設定は不要です。指示を変更するときは、各薬の量と投与経路を原本で確認してください。",
+  "details": [
+    "入力済みの分数や指示は保持します。前回の処方から複写した場合は、過去に省略された成分も再確認します。",
+    "既存の注射指示で経路が食い違う場合は、指示を開いたまま経路を訂正できます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_prep.js",
+    "mcs/views/local_chat/pharmacy_preparation_fields.js",
+    "mcs/views/local_chat/pharmacy_infusion_fields.js",
+    "tests/views/local_chat_dom/suites/rx_preparation_routes.js"
+  ]
+}

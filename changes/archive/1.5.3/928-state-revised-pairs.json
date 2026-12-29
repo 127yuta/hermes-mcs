@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "投稿を繰り返し訂正しても、相違を整理した薬だけを再確認",
+  "summary": "同じ投稿に別の薬が加わった後も、整理した薬の記載が残っていれば元の比較相手と再確認できます。その薬の記載が消えたときは、残った別の薬を訪問中の再確認に含めません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["訂正前の確認内容や整理結果は、新しい版に引き継ぎません。添付資料の同じページに複数の候補があるときは、比較相手を推定しません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_state_comparisons.py", "mcs/homecare/pharmacy/pharmacy_state_witnesses.py", "mcs/homecare/pharmacy/pharmacy_state_rechecks.py", "mcs/homecare/pharmacy/pharmacy_state_review.py"]
+}

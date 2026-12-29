@@ -20,6 +20,7 @@ import json
 import re
 import urllib.parse
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -67,31 +68,52 @@ def _production_files():
                  if "__pycache__" not in path.parts)
 
 
-@functools.cache
 def _parse(rel):
-    return ast.parse((ROOT / rel).read_text(encoding="utf-8"), filename=str(rel))
+    return ast.parse(_candidates(rel).source, filename=str(rel))
 
 
-def _docstring_nodes(tree):
-    out = set()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef,
-                             ast.AsyncFunctionDef)):
-            body = node.body
-            if body and isinstance(body[0], ast.Expr) \
-                    and isinstance(body[0].value, ast.Constant) \
-                    and isinstance(body[0].value.value, str):
-                out.add(id(body[0].value))
-    return out
+class _Import(NamedTuple):
+    lineno: int
+    direct: bool
+    module: str | None
+    names: frozenset[str]
 
 
-def _string_constants(tree):
-    """(node, text) of every str literal that is code, not a docstring."""
-    docs = _docstring_nodes(tree)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) \
-                and id(node) not in docs:
-            yield node, node.value
+class _Candidates(NamedTuple):
+    source: str
+    attributes: frozenset[str]
+    imports: tuple[_Import, ...]
+    functions: tuple[tuple[int, int, str], ...]
+    strings: tuple[tuple[int, str], ...]
+
+
+@functools.cache
+def _candidates(rel):
+    """Collect immutable facts after each check selects its files.
+
+    Cache the source with its facts only after a successful walk. Fresh
+    trees for individual checks must describe the same file version.
+    """
+    source = (ROOT / rel).read_text(encoding="utf-8")
+    attributes, imports, functions = set(), [], []
+    literals, docs = [], set()
+    for node in ast.walk(ast.parse(source, filename=str(rel))):
+        if isinstance(node, ast.Attribute):
+            attributes.add(node.attr)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            literals.append(node)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            # A relative "from . import x" also has no module name.
+            imports.append(_Import(node.lineno, isinstance(node, ast.Import),
+                                   getattr(node, "module", None), frozenset(a.name for a in node.names)))
+        elif isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                functions.append((node.lineno, node.end_lineno, node.name))
+            if node.body and isinstance(node.body[0], ast.Expr):
+                docs.add(node.body[0].value)
+    # Exclude by node identity: identical text later in the body is code.
+    strings = tuple((n.lineno, n.value) for n in literals if n not in docs)
+    return _Candidates(source, frozenset(attributes), tuple(imports), tuple(functions), strings)
 
 
 def _method_of(call, position):
@@ -106,7 +128,7 @@ def _method_of(call, position):
 
 def _calls_to(attr):
     for rel in _production_files():
-        if rel in OWN_REQUEST_CLIENTS:
+        if rel in OWN_REQUEST_CLIENTS or attr not in _candidates(rel).attributes:
             continue
         for node in ast.walk(_parse(rel)):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
@@ -119,15 +141,13 @@ STAMP_WRITE = (ADAPTER, "write_reaction")
 STAMP_CALLER = (Path("mcs/stamps/stamp_write.py"), "_execute")
 
 
-def _enclosing(rel, call):
-    """Name of the innermost function whose body contains ``call``."""
-    found = None
-    for node in ast.walk(_parse(rel)):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
-                and node.lineno <= call.lineno <= node.end_lineno \
-                and (found is None or node.lineno > found.lineno):
-            found = node
-    return found.name if found else None
+def _enclosing(rel, lineno):
+    """Name of the innermost function containing this line."""
+    best = None
+    for start, end, name in _candidates(rel).functions:
+        if start <= lineno <= end and (best is None or start > best[0]):
+            best = start, name
+    return best[1] if best else None
 
 
 def _keyword(call, name):
@@ -140,7 +160,7 @@ def test_every_mcs_request_call_is_a_literal_get():
     assert calls, "MCSAdapter._request callers vanished — re-point this test"
     writes = [(rel, node) for rel, node in calls if _method_of(node, 0) != "GET"]
     bad = [f"{rel}:{node.lineno}" for rel, node in writes
-           if (rel, _enclosing(rel, node)) != STAMP_WRITE]
+           if (rel, _enclosing(rel, node.lineno)) != STAMP_WRITE]
     assert not bad, f"non-GET (or non-literal) MCS request: {bad}"
     # The stamp write is one literal POST that never retries or logs in.
     assert len(writes) == 1, [f"{rel}:{node.lineno}" for rel, node in writes]
@@ -151,7 +171,7 @@ def test_every_mcs_request_call_is_a_literal_get():
 
 
 def test_stamp_write_is_reached_only_from_the_approved_executor():
-    callers = [(rel, _enclosing(rel, node)) for rel, node in _calls_to("write_reaction")]
+    callers = [(rel, _enclosing(rel, node.lineno)) for rel, node in _calls_to("write_reaction")]
     assert callers == [STAMP_CALLER], callers
     rel, name = STAMP_CALLER
     executor = next(node for node in ast.walk(_parse(rel))
@@ -193,17 +213,17 @@ def test_every_api_worker_call_is_a_literal_get():
     calls = [(rel, node) for rel, node in io_calls
              if _operation_of(node) == "api"]
     assert len(calls) >= 2, "api worker callers vanished — re-point this test"
-    adapter_tree = _parse(ADAPTER)
+    _candidates(ADAPTER)  # Require the adapter even when all calls are direct GETs.
     bad = []
     for rel, node in calls:
         if _method_of(node, 99) == "GET":
             continue
         # _request forwards its own method, pinned to GET by every caller
         # in test_every_mcs_request_call_is_a_literal_get.
-        fn = _enclosing_function(adapter_tree, node) if rel == ADAPTER else None
+        fn = _enclosing(rel, node.lineno) if rel == ADAPTER else None
         forwarded = any(kw.arg == "method" and isinstance(kw.value, ast.Name)
                         and kw.value.id == "method" for kw in node.keywords)
-        if fn is not None and fn.name == "_request" and forwarded:
+        if fn == "_request" and forwarded:
             continue
         bad.append(f"{rel}:{node.lineno}")
     assert not bad, f"non-GET (or non-literal) api worker call: {bad}"
@@ -220,13 +240,13 @@ def test_no_mcs_write_route_is_named_in_code():
     hits = []
     allowed = {STAMP_WRITE, (WORKER, None)}
     for rel in _production_files():
-        for node, text in _string_constants(_parse(rel)):
+        for lineno, text in _candidates(rel).strings:
             if "mark_as_read" in text:
-                hits.append(f"{rel}:{node.lineno}")
+                hits.append(f"{rel}:{lineno}")
             elif "/delete" in text:
-                where = (rel, _enclosing(rel, node)) if rel != WORKER else (WORKER, None)
+                where = (rel, _enclosing(rel, lineno)) if rel != WORKER else (WORKER, None)
                 if where not in allowed:
-                    hits.append(f"{rel}:{node.lineno}")
+                    hits.append(f"{rel}:{lineno}")
     assert not hits, hits
 
 
@@ -244,13 +264,13 @@ def test_mcs_endpoint_constants_are_confined():
     constants (e.g. urllib Request(API + ..., method="POST"))."""
     imports, attributes = set(), set()
     for rel in _production_files():
-        for node in ast.walk(_parse(rel)):
-            if isinstance(node, ast.ImportFrom) and node.module in MCS_ENDPOINT_MODULES \
-                    and {a.name for a in node.names} & (MCS_ENDPOINT_NAMES | {"*"}):
+        facts = _candidates(rel)
+        for node in facts.imports:
+            if not node.direct and node.module in MCS_ENDPOINT_MODULES \
+                    and node.names & (MCS_ENDPOINT_NAMES | {"*"}):
                 imports.add(rel)
-            elif isinstance(node, ast.Attribute) and node.attr in MCS_ENDPOINT_NAMES \
-                    and rel != ADAPTER:
-                attributes.add(rel)
+        if rel != ADAPTER and facts.attributes & MCS_ENDPOINT_NAMES:
+            attributes.add(rel)
     assert imports == ENDPOINT_IMPORTERS, sorted(map(str, imports))
     assert attributes <= ENDPOINT_ATTRIBUTE_READERS, sorted(map(str, attributes))
 
@@ -283,7 +303,7 @@ def test_mcs_origin_literal_is_confined():
     """Only the contract, login guard and attachment policy name MCS hosts."""
     found = set()
     for rel in _production_files():
-        for _node, text in _string_constants(_parse(rel)):
+        for _lineno, text in _candidates(rel).strings:
             if _MCS_HOST.search(text):
                 found.add(rel)
     assert found <= {ADAPTER, AUTH, CONTRACT, DOWNLOAD}, sorted(map(str, found))
@@ -296,28 +316,18 @@ def test_delivery_and_action_surfaces_hold_no_mcs_client():
     for rel in _production_files():
         if not str(rel).startswith(DELIVERY_SURFACES):
             continue
-        for node in ast.walk(_parse(rel)):
-            if isinstance(node, ast.ImportFrom) and node.module == "mcs_adapter":
-                extra = {a.name for a in node.names} - DELIVERY_ALLOWED_ADAPTER_NAMES
-                if extra:
-                    bad.append(f"{rel}:{node.lineno} {sorted(extra)}")
-            elif isinstance(node, ast.ImportFrom) and node.module in NETWORK_MODULES:
-                bad.append(f"{rel}:{node.lineno} from {node.module}")
-            elif isinstance(node, ast.Import):
-                names = {a.name for a in node.names} & NETWORK_MODULES
+        for node in _candidates(rel).imports:
+            if node.direct:
+                names = node.names & NETWORK_MODULES
                 if names:
                     bad.append(f"{rel}:{node.lineno} import {sorted(names)}")
+            elif node.module == "mcs_adapter":
+                extra = node.names - DELIVERY_ALLOWED_ADAPTER_NAMES
+                if extra:
+                    bad.append(f"{rel}:{node.lineno} {sorted(extra)}")
+            elif node.module in NETWORK_MODULES:
+                bad.append(f"{rel}:{node.lineno} from {node.module}")
     assert not bad, bad
-
-
-def _enclosing_function(tree, target):
-    best = None
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
-                and node.lineno <= target.lineno <= node.end_lineno:
-            if best is None or node.lineno > best.lineno:
-                best = node
-    return best
 
 
 DOM_ACTION = re.compile(r"\.click\(|\.submit\(|\.requestSubmit\(|dispatchEvent\(")
@@ -352,10 +362,9 @@ def test_injected_scripts_use_no_browser_networking():
     """An injected script cannot write through the page's own network stack either."""
     hits = []
     for rel in _production_files():
-        tree = _parse(rel)
-        for node, text in _string_constants(tree):
+        for lineno, text in _candidates(rel).strings:
             if BROWSER_NETWORK.search(text):
-                hits.append(f"{rel}:{node.lineno}")
+                hits.append(f"{rel}:{lineno}")
     assert not hits, hits
 
 
@@ -367,13 +376,10 @@ def test_dom_clicks_exist_only_in_the_login_form():
     even another action added inside _auto_login itself."""
     actions = []
     for rel in _production_files():
-        tree = _parse(rel)
-        for node, text in _string_constants(tree):
+        for lineno, text in _candidates(rel).strings:
             for line in text.splitlines():
                 for _match in DOM_ACTION.finditer(line):
-                    fn = _enclosing_function(tree, node)
-                    actions.append((rel, fn.name if fn else None,
-                                    " ".join(line.split())))
+                    actions.append((rel, _enclosing(rel, lineno), " ".join(line.split())))
     assert sorted(actions) == sorted([
         (AUTH, "_auto_login",
          "idEl.dispatchEvent(new Event('input', {bubbles:true}));"),
@@ -382,7 +388,7 @@ def test_dom_clicks_exist_only_in_the_login_form():
         (AUTH, "_auto_login", "btn.click();"),
     ]), actions
     # The click target is the login form's submit button on the MCS origin.
-    click_script = next(text for _n, text in _string_constants(_parse(AUTH))
+    click_script = next(text for _n, text in _candidates(AUTH).strings
                         if "btn.click()" in text)
     assert "location.origin !== 'https://www.medical-care.net'" in click_script
     assert "button[type=submit]" in click_script
@@ -405,7 +411,10 @@ def _cdp_new_target(arg):
 
 def test_cdp_only_opens_the_unreads_and_login_pages():
     opened, rejected = set(), []
+    marker = "/json/new"
     for rel in _production_files():
+        if not any(marker in text for _, text in _candidates(rel).strings):
+            continue
         for node in ast.walk(_parse(rel)):
             if not isinstance(node, ast.Call):
                 continue
@@ -413,7 +422,7 @@ def test_cdp_only_opens_the_unreads_and_login_pages():
                 texts = [arg.value] if isinstance(arg, ast.Constant) else \
                     [v.value for v in getattr(arg, "values", [])
                      if isinstance(v, ast.Constant)]
-                if not any(isinstance(t, str) and "/json/new" in t for t in texts):
+                if not any(isinstance(t, str) and marker in t for t in texts):
                     continue
                 page = _cdp_new_target(arg) if rel in (ADAPTER, AUTH) else None
                 if page is None:

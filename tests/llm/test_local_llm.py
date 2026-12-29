@@ -131,6 +131,7 @@ def test_chat_keeps_other_plain_rejections_distinct_from_context_overflow():
     assert response["status"] == 400 and response["rejection"] == "http_rejection"
 
 
+@pytest.mark.parametrize("status", [400, 404, 422])
 @pytest.mark.parametrize("error,expected", [
     # llama.cpp, current and older wording
     ({"code": 400, "type": "exceed_context_size_error",
@@ -144,6 +145,28 @@ def test_chat_keeps_other_plain_rejections_distinct_from_context_overflow():
      "context_overflow"),
     ({"code": "context_length_exceeded", "message": "messages and response schema are over the limit"},
      "context_overflow"),
+    ({"message": "prompt is too long"}, "context_overflow"),
+    ({"message": "input length exceeds 8192 tokens"}, "context_overflow"),
+    ({"message": "total input length (10000 tokens) exceeds the maximum allowed length (8192 tokens)"},
+     "context_overflow"),
+    ({"code": "context_length_exceeded", "message": "rate limit per minute"}, "context_overflow"),
+    ({"message": "too many input tokens"}, "context_overflow"),
+    ({"message": "too many tokens in the prompt"}, "context_overflow"),
+    ({"message": "request exceeds the model's context window"}, "context_overflow"),
+    ({"message": "context window exceeded"}, "context_overflow"),
+    ({"message": "request exceeds n_ctx"}, "context_overflow"),
+    # Neither an invalid field nor a rate limit can be fixed by splitting the prompt.
+    ({"message": "model name is too long"}, "http_rejection"),
+    ({"message": "quota exceeded"}, "http_rejection"),
+    ({"message": "invalid n_ctx"}, "http_rejection"),
+    ({"message": "input length must be positive"}, "http_rejection"),
+    ({"message": "too many tokens per minute"}, "http_rejection"),
+    ({"message": "input token count exceeds limit per minute"}, "http_rejection"),
+    ({"message": "input token count exceeds maximum of 60000 tokens per minute"}, "http_rejection"),
+    ({"message": "input token count exceeds max 8000 tokens/min"}, "http_rejection"),
+    ({"message": "input token count exceeds limit (60000 TPM)"}, "http_rejection"),
+    ({"message": "input length (10000 tokens) exceeds maximum of 60000 tokens per 60 seconds"},
+     "http_rejection"),
     # refused formats that also speak of limits, length or context
     ({"code": 400, "message": "Failed to initialize samplers: failed to parse grammar"}, "http_rejection"),
     ({"code": 400, "message": "number of repetitions exceeds sane defaults, please reduce the number of repetitions"},
@@ -155,8 +178,8 @@ def test_chat_keeps_other_plain_rejections_distinct_from_context_overflow():
     ({"code": 400, "message": "complexity limit exceeded"}, "http_rejection"),
     ({"code": 400, "message": "this field is not allowed in this context"}, "http_rejection"),
 ])
-def test_context_overflow_is_never_read_from_a_refused_format(error, expected):
-    response = local_llm.chat("合成の本文", request_fn=_fake_request({"error": error}, status=400))
+def test_context_overflow_is_never_read_from_a_refused_format(status, error, expected):
+    response = local_llm.chat("合成の本文", request_fn=_fake_request({"error": error}, status=status))
     assert response["rejection"] == expected
 
 
@@ -441,6 +464,40 @@ def test_probe_statuses_keep_mixed_rejection_and_unusable_200():
         request_fn=send, error_out=err) == "plain"
     assert err["statuses"] == [400, 200]
     assert "answered" not in err
+
+
+@pytest.mark.parametrize("content,finish,object_status,first,retry", [
+    ("", "stop", 200, "object", True),
+    ("", "stop", 422, "plain", True),
+    ('{"probe":"schema"}', "length", 200, "object", True),
+    ('{"ok":true}', "stop", 200, "object", False),  # completed but ignored schema
+])
+def test_incomplete_probe_does_not_pin_a_weaker_format(
+        tmp_path, monkeypatch, content, finish, object_status, first, retry):
+    monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
+    posts, memory = [], {}
+    path = str(tmp_path / "formats.json")
+
+    def send(endpoint, method, body, timeout, deadline=None):
+        if method == "GET":
+            return 200, {}, b"[]"
+        posts.append(body["response_format"]["type"])
+        if len(posts) == 1:
+            return 200, {}, json.dumps(_response(content, finish)).encode()
+        if posts[-1] == "json_object":
+            return object_status, {}, json.dumps(_response('{"ok":true}')).encode()
+        return 200, {}, json.dumps(_response('{"probe":"schema"}')).encode()
+
+    def probe():
+        return local_llm.probe_format_cached(
+            local_llm.ENDPOINT, "synthetic", {}, memory=memory, client_route="mcs.extract",
+            durable_path=path, request_fn=send, clock=lambda: 100.0)
+
+    assert probe() == first
+    assert posts == ["json_schema", "json_object"]
+    assert not local_llm.format_rejection_marks(path)
+    assert probe() == ("schema" if retry else first)
+    assert posts == ["json_schema", "json_object"] + (["json_schema"] if retry else [])
 
 
 def test_extract_llm_call_pins_background_slot(monkeypatch):

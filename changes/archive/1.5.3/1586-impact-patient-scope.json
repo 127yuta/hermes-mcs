@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "患者の閲覧範囲が変わったときに処方履歴と薬の年表を閉じる",
+  "summary": "処方の変更で見直す箇所を開いた際に患者を閲覧できなくなっていた場合、薬名や用法、処方元、調剤の操作が画面に残らないようにしました。",
+  "upgrade": "追加の設定は不要です。閲覧できる患者の範囲は変わりません。",
+  "details": [
+    "患者の閲覧を拒否された場合は一覧からの選び直しを案内します。薬剤師の資格が必要な明細だけを閲覧できない場合は、その参照欄を閉じます。",
+    "通信が一時的に途切れた場合は再読み込みできます。患者や職員を切り替える前の応答で、切り替え後の画面は閉じません。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_change_impact.js", "mcs/views/local_chat/pharmacy_history.js", "mcs/views/local_chat/pharmacy_drug_timeline.js"]
+}

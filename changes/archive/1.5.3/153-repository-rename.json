@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "GitHubの取得元を machisoi に変更",
+  "summary": "新しく導入するときも、更新のお知らせから公開版を確認するときも、GitHubの 127yuta/machisoi を使います。v1.5.3の更新ツールは、公式の旧名で導入した環境でも新しい取得元を参照します。",
+  "upgrade": "v1.5.2以前で公開版を確認できない場合は、管理担当者が更新手順に沿って取得元を確認してください。既存のフォルダーや台帳は移動しません。",
+  "details": [
+    "日次の確認、更新予約の照合、Macからの更新で、公式の旧名だけを読み替えます。Gitに保存した取得元は書き換えません。",
+    "旧URLの認証情報は引き継ぎません。読み替えたURLがGitの設定でさらに変わる場合は、その取得先に接続しません。取得時の転送も拒否します。正式公開とタグの照合、更新の承認条件は従来どおりです。",
+    "旧名を読み替える場合を除き、ユーザー名や認証情報、クエリ、フラグメントを含むHTTP(S)の取得元からはタグを取得しません。取得元を確認できなければ、予約済みの更新は保留し、期限付きの一回限りの承認は終了します。"
+  ],
+  "refs": ["mcs/ops/update/update_discovery.py", "scripts/mcs_upgrade.py", "scripts/install_local.py", "mcs/ops/setup/postinstall_watch.py", "docs/guides/UPGRADE_AGENT.md"]
+}

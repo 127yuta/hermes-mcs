@@ -158,9 +158,37 @@ def test_steady_arrivals_do_not_stop_history(case):
         case.ocr()
         if step % 2 == 0:
             assert case.cursor('ocr')['after'] > before
-    # Every other call kept working through the old rows, and the new ones went in arrival order.
-    assert [aid for aid in case.read[1:] if aid < 100] == [2, 3, 4, 5]
-    assert [aid for aid in case.read[1:] if aid >= 100] == [100, 101, 102, 103]
+    # Every other call kept working through the old rows, one of the others went to the patient
+    # lane, and the new rows went in arrival order.
+    assert [aid for aid in case.read[1:] if aid < 100] == [2, 3, 4, 5, 6, 7]
+    assert [aid for aid in case.read[1:] if aid >= 100] == [100, 101]
+
+
+@pytest.mark.parametrize('name,arrival', [('ocr', 'recent_at'), ('inference_local', 'recent')])
+@pytest.mark.parametrize('per_call', [1, 3])
+def test_steady_arrivals_bound_the_wait_of_every_lane(case, name, arrival, per_call):
+    run, started = (case.ocr, case.read) if name == 'ocr' else (case.infer, case.asked)
+
+    def add(aid):
+        case.attach(aid, BASE + aid)
+        if name != 'ocr':
+            case.text(aid)
+
+    for aid in range(1, 11):              # waiting before the arrival position exists
+        add(aid)
+    run()
+    moved = {'offset': [], 'after': [], arrival: []}
+    for call in range(1, 17):
+        for extra in range(per_call):
+            add(100 + call * per_call + extra)
+        before = case.cursor(name)
+        run()
+        for key, calls in moved.items():
+            if case.cursor(name)[key] != before[key]:
+                calls.append(call)
+    assert len(started) == 17             # every call started one row
+    # History keeps every other call; recent active patients and new rows wait at most four calls.
+    assert moved == {'offset': [2, 6, 10, 14], 'after': [1, 3, 5, 7, 9, 11, 13, 15], arrival: [4, 8, 12, 16]}
 
 
 def test_worked_arrival_lane_does_not_fall_through_ocr(case):
@@ -186,7 +214,8 @@ def test_steady_new_ocr_results_do_not_stop_inference_history(case):
         if step % 2 == 0:
             assert case.cursor('inference_local')['after'] > before
     assert [key for key in case.asked[1:] if key in old] == old[:4]
-    assert [key for key in case.asked[1:] if key in fresh] == fresh[:4]
+    assert [key for key in case.asked[1:] if key in fresh] == [
+        fresh[0], fresh[1], fresh[3], fresh[2]]      # the patient lane takes its newest result first
 
 
 def test_worked_arrival_lane_does_not_fall_through_inference(case):
@@ -312,6 +341,68 @@ def test_unusable_inference_position_never_reaches_back(case, saved):
     assert cursor['offset'] == (2 if kept else 1) and cursor['turn'] == (7 if kept else 1)
 
 
+@pytest.mark.parametrize('name,arrival', [
+    ('ocr', {'recent_at': BASE + 0.5, 'recent_id': 4}),
+    ('inference_local', {'recent': 5, 'recent_page': 2}),
+    ('inference_cloud', {}),
+])
+def test_old_cursor_bounds_are_independent_of_arrivals(case, name, arrival):
+    old = OLD_OCR if name == 'ocr' else {**OLD_INFERENCE, 'page': 2, 'priority_page': 3}
+    path = case.path(name)
+
+    def load(positions):
+        path.write_text(json.dumps({**positions, **arrival}))
+        if name == 'ocr':
+            return ocr._load_cursor(case.db, path)
+        return inference._load_cursor(case.db, path, arrivals=name == 'inference_local')
+
+    reset = {**dict.fromkeys(old, 0), **arrival}
+    for key in old:
+        for value in (0, 2**63 - 1):
+            saved = {**old, key: value}
+            assert load(saved) == {**saved, **arrival}
+        for invalid in (-1, True, 1.0, 2**63):
+            assert load({**old, key: invalid}) == reset, (key, invalid)
+
+
+@pytest.mark.parametrize('key,turn', [('after', 1), ('offset', 0)])
+def test_rescan_skips_settled_attachments_and_pages(case, key, turn):
+    case.attach(1, BASE, done=True)
+    case.attach(2, BASE + 1)
+    broken = {key: 2**63, 'turn': turn}
+    case.path('ocr').write_text(json.dumps({**OLD_OCR, **broken}))
+    case.path('inference_local').write_text(json.dumps({**OLD_INFERENCE, **broken}))
+
+    assert case.ocr()['complete'] == case.infer()['done'] == 1
+    assert case.ocr()['complete'] == case.infer()['done'] == 0
+    current = ocr.current(case.db, 2)
+    assert case.read == [2] and case.asked == [f"attachment_ocr:{current['artifact_id']}:1"]
+
+
+def test_cloud_rescan_waits_for_paid_recovery_and_skips_recovered_page(case, monkeypatch):
+    import attachment_paid_results as journal
+
+    case.attach(1, BASE)
+    key = case.text(1)
+    case.settled.add((key, 'local'))
+    broken = {**OLD_INFERENCE, 'offset': 2**63}
+    case.path('inference_cloud').write_text(json.dumps(broken))
+
+    def unreadable_journal(root):
+        raise OSError('synthetic journal unavailable')
+
+    with monkeypatch.context() as blocked:
+        blocked.setattr(journal, 'pending', unreadable_journal)
+        assert case.infer('cloud') == {'done': 0, 'deferred': 1}
+        assert case.cursor('inference_cloud') == broken
+
+    case.settled.add((key, 'cloud'))
+    monkeypatch.setattr(inference.attachment_extraction, 'owned_cloud_unit',
+                        lambda *args: pytest.fail('recovered page reached cloud dispatch checks'))
+    assert case.infer('cloud') == {'done': 0, 'deferred': 0}
+    assert case.cursor('inference_cloud') == {**OLD_INFERENCE, 'after': 0, 'turn': 1}
+
+
 def test_arrivals_follow_download_time_not_attachment_id(case):
     case.attach(10, BASE, done=True)
     case.attach(20, BASE, done=True)
@@ -345,6 +436,26 @@ def test_cloud_stage_keeps_its_two_lanes_and_cursor(case):
                     {**history, 'after': keys[69] + 1, 'offset': 0, 'turn': 5}]
 
 
+@pytest.mark.parametrize('held', [1, 256])
+def test_ocr_drain_holds_each_unencodable_attachment_once_across_lanes(case, monkeypatch, held):
+    with case.db:
+        case.db.execute('UPDATE messages SET body_text=? WHERE message_id=1', (b'synthetic',))
+        case.db.executemany("INSERT INTO attachments(attachment_id,message_id,file_id,state,sha256,bytes,downloaded_at) "
+                            "VALUES(?,1,?,'downloaded',?,?,?)",
+                            [(aid, f'held-{aid}', SHA, len(BLOB), BASE) for aid in range(1, held + 1)])
+    for aid in (held + 1, held + 2):
+        case.attach(aid, BASE)
+    monkeypatch.setattr(mcs_ocr, 'DATA', str(case.root))
+    monkeypatch.setattr(mcs_ocr.writer_lock, 'restart_intent_active', lambda *args, **kwargs: False)
+    monkeypatch.setattr(mcs_ocr, '_reconcile_terminal_cloud_loss', lambda *args: None)
+    monkeypatch.setattr(inference, 'run_pending', lambda *a, **kw: {'done': 0, 'deferred': 0})
+    result = mcs_ocr._drain_stages(case.ledger, case.cfg, (False, 1), time.monotonic() + 900, {}, {},
+                                   live_config=False, retry_failed_before=time.time())
+    assert result['deferred'] == held and result['complete'] == 2
+    assert case.read == [held + 1, held + 2]
+    assert case.cursor('ocr')['turn'] <= 6
+
+
 def test_drain_analyses_the_page_it_just_read(case, monkeypatch):
     _settled_pile(case, 200)
     for _ in range(2):
@@ -372,3 +483,67 @@ def test_drain_analyses_the_page_it_just_read(case, monkeypatch):
     assert events[at + 1] == ('local', True)
     newest = case.db.execute('SELECT MAX(artifact_id) FROM artifacts WHERE kind=?', (ocr.KIND,)).fetchone()[0]
     assert case.asked == [f'attachment_ocr:{newest}:1']
+
+
+@pytest.mark.parametrize('pages', [False, True], ids=['ocr', 'local'])
+def test_continuous_arrivals_do_not_strand_a_deferred_history_item(case, monkeypatch, pages):
+    for aid in (1, 2):
+        case.attach(aid, BASE)
+    if pages:
+        first, second = case.text(1), case.text(2)
+        scan, completed, name = case.infer, case.asked, 'inference_local'
+    else:
+        first, second = 1, 2
+        scan, completed, name = case.ocr, case.read, 'ocr'
+    # The priority scan has passed the first row in OCR, and sees newest results first in local.
+    position = {'after': 0, 'turn': 1, 'offset': 0 if pages else 2, 'page': 0, 'priority_page': 0}
+    case.path(name).write_text(json.dumps(position))
+    with monkeypatch.context() as refused:
+        if pages:
+            refused.setattr(inference, '_save', lambda *args, **kwargs: False)
+        else:
+            refused.setattr(ocr, '_settle', lambda *args, **kwargs: False)
+        assert scan()['deferred'] == 1 and not completed
+    end = case.cursor(name)['history_end']
+    for call in range(10):
+        for aid in range(3 + 3 * call, 6 + 3 * call):
+            case.attach(aid, BASE + aid)
+            if pages:
+                case.text(aid)
+        scan()
+        if call < 3:
+            assert case.cursor(name)['history_end'] == end
+    assert completed[1] == second and completed[3] == first
+    assert len(completed) == len(set(completed)) == 10
+    assert case.cursor(name)['history_end'] > end
+
+
+@pytest.mark.parametrize('end', [None, True, -1, 0, '2', 2**63])
+@pytest.mark.parametrize('pages', [False, True], ids=['ocr', 'local'])
+def test_invalid_history_end_keeps_the_existing_scan_position(case, end, pages):
+    case.attach(1, BASE)
+    case.attach(2, BASE)
+    position = {'after': 1, 'offset': 0, 'turn': 1, 'page': 0, 'priority_page': 0, 'history_end': end}
+    if pages:
+        position['after'] = int(case.text(1).split(':')[1]) + 1
+        second = case.text(2)
+        case.path('inference_local').write_text(json.dumps(position))
+        assert case.infer()['done'] == 1 and case.asked == [second]
+    else:
+        case.path('ocr').write_text(json.dumps(position))
+        assert case.ocr()['complete'] == 1 and case.read == [2]
+
+
+def test_local_history_resumes_inside_the_last_document(case):
+    case.attach(1, BASE)
+    key = case.text(1)
+    aid = int(key.split(':')[1])
+    doc = json.loads(case.db.execute('SELECT content FROM artifacts WHERE artifact_id=?', (aid,)).fetchone()[0])
+    doc['pages'].append({**_pages('合成の二枚目です。')[0], 'page': 2})
+    doc['text_hash'] = ocr._hash(json.dumps(doc['pages'], ensure_ascii=False, sort_keys=True))
+    with case.db:
+        case.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?', (json.dumps(doc), aid))
+    case.path('inference_local').write_text(json.dumps({'turn': 1, 'after': aid, 'page': 1, 'history_end': aid}))
+    case.attach(2, BASE + 1)
+    case.text(2)
+    assert case.infer()['done'] == 1 and case.asked == [f'attachment_ocr:{aid}:2']

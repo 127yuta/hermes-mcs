@@ -3,6 +3,7 @@ import pytest
 
 import homecare_catalog
 import homecare_links
+import homecare_records
 import homecare_store
 import homecare_suggestions as suggestions
 import homecare_testkit
@@ -48,9 +49,9 @@ def test_reject_reasons_and_no_revival(world):
     with homecare_store.transaction(db):
         made = suggestions.propose_tx(db, "absence", pid, {"op": "x", "body": {}}, {"q": 1}, KEY, actor=actor)
     sid = made["record"]["suggestion_id"]
-    with pytest.raises(Exception):
-        with homecare_store.transaction(db):
-            suggestions.decide_tx(db, sid, "rejected", expected_version=1, actor=actor, reason="bad")
+    with pytest.raises(homecare_records.InvalidFields) as exc, homecare_store.transaction(db):
+        suggestions.decide_tx(db, sid, "rejected", expected_version=1, actor=actor, reason="bad")
+    assert exc.value.fields == ["reason"]
     with homecare_store.transaction(db):
         decided = suggestions.decide_tx(db, sid, "rejected", expected_version=1, actor=actor,
                                         reason="incorrect", note="合成の確認")
@@ -61,9 +62,8 @@ def test_reject_reasons_and_no_revival(world):
     assert again["reused"] is True and again["record"]["status"] == "rejected"
     assert suggestions.pending(db, patient_id=pid) == []
     # 決めた候補は二度と決められない
-    with pytest.raises(Exception):
-        with homecare_store.transaction(db):
-            suggestions.decide_tx(db, sid, "adopted", expected_version=2, actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="^already_decided$"), homecare_store.transaction(db):
+        suggestions.decide_tx(db, sid, "adopted", expected_version=2, actor=actor)
 
 
 def test_accept_runs_target_op_in_same_entry(world):
@@ -87,13 +87,15 @@ def test_accept_runs_target_op_in_same_entry(world):
     import json
     reference = json.loads(result["record"]["adopted_record_json"])
     assert reference["op"] == "visit.create" and reference["ids"]
-    written = db.execute("SELECT * FROM visits WHERE patient_id=?", (pid,)).fetchall()
+    query = "SELECT * FROM visits WHERE patient_id=?"
+    written = db.execute(query, (pid,)).fetchall()
     assert len(written) == 1 and written[0]["start_time"] == "11:00"  # 人が直した値で入る
     # 同じ候補は二度採用できない
-    with pytest.raises(Exception):
+    with pytest.raises(homecare_store.Conflict, match="^already_decided$"):
         homecare_api.write(db, "suggestion.accept",
                            {"id": sid, "expected_version": 2, "actor": actor},
                            registry=REGISTRY, allowed={11}, mcs_patients=[])
+    assert db.execute(query, (pid,)).fetchall() == written
 
 
 def test_accept_refuses_an_op_that_works_outside_the_transaction(world):
@@ -127,12 +129,13 @@ def test_accept_failure_writes_nothing(world):
     with homecare_store.transaction(db):
         made = suggestions.propose_tx(db, "house_call_visit", pid, payload, {"post_id": 42}, KEY + ":x", actor=actor)
     sid = made["record"]["suggestion_id"]
-    with pytest.raises(Exception):
+    with pytest.raises(homecare_records.InvalidFields) as exc:
         homecare_api.write(db, "suggestion.accept",
                            {"id": sid, "expected_version": 1, "actor": actor,
                             "overrides": {"values": {"patient_id": pid, "kind": "pharmacy.home_visit",
                                                      "visit_date": "not-a-date"}}},
                            registry=REGISTRY, allowed={11}, mcs_patients=[])
+    assert exc.value.fields == ["visit_date"]
     assert db.execute("SELECT COUNT(*) AS c FROM visits WHERE patient_id=?", (pid,)).fetchone()["c"] == 0
     row = db.execute("SELECT status FROM suggestions WHERE suggestion_id=?", (sid,)).fetchone()
     assert row["status"] == "pending"

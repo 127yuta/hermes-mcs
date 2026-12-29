@@ -4,7 +4,9 @@ import time
 
 import collection_diagnostics
 import health_report
-from mcs_contract import SessionExpired, describe_error
+import mcs_account
+from mcs_contract import MCSError, SessionExpired, acquisition_code, describe_error
+import mcs_util
 from mcs_util import CHROME_BIN, CHROME_PROFILE
 from stats_math import finite_number
 
@@ -56,6 +58,67 @@ def _alert_session_recovered(ledger, run_id: int, detail: str) -> None:
                       {"run_id": run_id, "detail": detail})
 
 
+def _needs_initial_setup(cfg):
+    """An installer can start the scheduler before saving the first account.
+
+    Older installations may have only a login or only a numeric id. Keep
+    conflicting ids on the existing mismatch path, never the first-login wait.
+    """
+    login = cfg.get("mcs_login_id")
+    return (not (isinstance(login, str) and login.strip())
+            and mcs_account.resolve_account(cfg)[1] == "unbound")
+
+
+def check_tenant_session(adapter, cfg, result, *, root):
+    """Remember only the proof status for this run; never persist the session."""
+    try:
+        state = mcs_account.tenant_session_check(
+            adapter, cfg, root=root, was_required="tenant_session_verified" in result)
+        if state == "legacy" and _needs_initial_setup(cfg):
+            stamps = cfg.get("stamps", {})
+            if isinstance(cfg, mcs_util.UnreadableConfig):
+                result["errors"].append("config: config_unreadable")
+            elif ("mcs_login_id" not in cfg and "mcs_account_user_id" not in cfg
+                  and isinstance(stamps, dict) and "account_user_id" not in stamps):
+                # Invalid account fields also stop collection, but cannot prove a first setup.
+                result["_initial_account_wait"] = True
+            state = "unverified"
+    except Exception as error:
+        result["tenant_session_verified"] = False
+        result["collection_account_check"] = "unverified"
+        collection_diagnostics.mark_stage(error, "account")
+        raise
+    if state != "legacy":
+        result["tenant_session_verified"] = state == "matched"
+        result["collection_account_check"] = state
+        if state == "mismatch":
+            result["account_mismatch"] = True
+    return state
+
+
+def _expire_verified_session(result):
+    """Revoke only a live proof. Keep legacy behavior and evidence of an account mismatch."""
+    if result.get("tenant_session_verified") is True:
+        result["tenant_session_verified"] = False
+        result["collection_account_check"] = "unverified"
+
+
+def _relogin_config(result, attempt):
+    """Read the current settings before opening Chrome and again before replay."""
+    try:
+        cfg = mcs_util.load_config_marked()
+    except (OSError, ValueError, mcs_util.ProviderSettingsUnreadable):
+        cfg = mcs_util.UnreadableConfig()
+    if isinstance(cfg, mcs_util.UnreadableConfig):
+        attempt.update(state="failed", detail="config_unreadable")
+    elif _needs_initial_setup(cfg):
+        attempt["state"] = "account_unverified"
+    else:
+        return cfg
+    result.update(tenant_session_verified=False, collection_account_check="unverified")
+    return None
+
+
 def attempt_relogin(adapter, ledger, result, where: str,
                      err: "SessionExpired") -> str:
     """One bounded auto_login at the point a stage died on
@@ -67,10 +130,17 @@ def attempt_relogin(adapter, ledger, result, where: str,
     on success a session_recovered notice is queued so the channel sees
     the blip AND its resolution instead of silence or a false
     manual-login alert."""
+    _expire_verified_session(result)
     attempts = result.setdefault("relogin_attempts", [])
     if len(attempts) >= RELOGIN_MAX_PER_RUN:
         return "budget_exhausted"
     attempt = {"stage": where, "error": describe_error(err)}
+    if _relogin_config(result, attempt) is None:
+        # Keep the diagnostic for a broken file. Waiting for initial setup
+        # does not consume a login attempt or produce a recovery notice.
+        if attempt["state"] == "failed":
+            attempts.append(attempt)
+        return attempt["state"]
     attempts.append(attempt)
     try:
         state = adapter.auto_login(profile_dir=CHROME_PROFILE,
@@ -89,20 +159,25 @@ def attempt_relogin(adapter, ledger, result, where: str,
         # only resumes — once the binding re-proves; a proven mismatch is a
         # distinct stop so the run reports auto_login=account_mismatch and
         # never emits a misleading recovery notice first.
-        import mcs_account
-        import mcs_util
+        cfg = _relogin_config(result, attempt)
+        if cfg is None:
+            return attempt["state"]
         try:
-            cfg = mcs_util.load_config_marked()
-        except (OSError, ValueError, mcs_util.ProviderSettingsUnreadable):
-            cfg = mcs_util.UnreadableConfig()
-        if isinstance(cfg, mcs_util.UnreadableConfig):
+            proof = check_tenant_session(adapter, cfg, result, root=mcs_util.HOME)
+        except SessionExpired:
+            proof = "unverified"  # no second login inside the same attempt
+        except MCSError as error:
             attempt["state"] = "failed"
-            attempt["detail"] = "config_unreadable"
-            return "failed"
-        if mcs_account.session_account_ok(adapter, cfg) is False:
+            attempt["detail"] = acquisition_code(error)
+            raise
+        if proof == "unverified":
+            attempt["state"] = "account_unverified"
+            return "account_unverified"
+        if proof == "mismatch" or (proof == "legacy" and mcs_account.session_account_ok(adapter, cfg) is False):
             if "account_mismatch" not in result["errors"]:
                 result["errors"].append("account_mismatch")
             result["account_mismatch"] = True
+            attempt["state"] = "account_mismatch"
             return "account_mismatch"
         _alert_session_recovered(ledger, result.get("run_id"),
                                  f"{where}: {attempt['error']}")
@@ -184,6 +259,9 @@ def with_relogin(adapter, ledger, result, where: str, fn, *args,
     try:
         return _with_relogin(adapter, ledger, result, where, fn, *args, **kwargs)
     except BaseException as e:
+        if isinstance(e, SessionExpired):
+            # A stage-owned login or an expired replay exits without another attempt.
+            _expire_verified_session(result)
         collection_diagnostics.mark_stage(e, where)
         raise
 
@@ -222,7 +300,10 @@ def _with_relogin(adapter, ledger, result, where: str, fn, *args,
             # reports 'auto_login=budget_exhausted'
             raise
         if state != "ok":
-            raise SessionExpired(f"auto_login={state}") from e
+            failure = SessionExpired(f"auto_login={state}")
+            if state in ("account_unverified", "account_mismatch"):
+                collection_diagnostics.mark_stage(failure, "account")
+            raise failure from e
         # these stages re-walk everything, so the replay re-records them;
         # drop the aborted attempt's walk records and messages, then put
         # back what the replay cannot observe again. Job drains are

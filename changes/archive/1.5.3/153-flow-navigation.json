@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "訪問記録の画面で薬局業務のメニューを1か所にまとめました",
+  "summary": "訪問の記録と医師・ケアマネジャーへの報告を並べて見るときは、画面の上部で処方登録、調剤、スケジュール、訪問記録、報告書を選べます。現在の作業には1か所だけ印が付きます。",
+  "details": [
+    "「登録内容」で訪問記録と報告書を別々に開くときは、各欄から引き続き薬局業務に移れます。",
+    "処方の変更や報告書の確認中に「この患者の文書を探す」を押すと、同じ患者の「患者情報」にある「作成した文書」が開きます。"
+  ],
+  "upgrade": "開いている画面を更新してください。",
+  "refs": [
+    "mcs/views/local_chat/pharmacy.js",
+    "mcs/views/local_chat/pharmacy_flow.js",
+    "tests/views/local_chat_dom/suites/dispensing.js"
+  ]
+}

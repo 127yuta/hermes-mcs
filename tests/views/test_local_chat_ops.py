@@ -453,6 +453,45 @@ def test_stamp_status_enforces_scope_actor_and_audit(env):
     assert status == 503 and json.loads(raw) == {"error": "access_log_unavailable"}
 
 
+@pytest.fixture(scope="module")
+def _refusal_seed() -> list[bytes]:
+    # Keep only the verified bytes. Each case owns its file, including the first.
+    return []
+
+
+@pytest.fixture
+def refusal_env(request, tmp_path, _refusal_seed):
+    """Only for arguments that must be rejected before any read."""
+    from contextlib import closing
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import Mock, patch
+
+    if _refusal_seed:
+        image, = _refusal_seed
+    else:
+        source = request.getfixturevalue("env").snapshot
+        assert isinstance(source, str) and source
+        image = Path(source).read_bytes()
+
+    target = tmp_path / "refusal" / "data" / "snapshots" / "ledger-snapshot.db"
+    target.parent.mkdir(parents=True)
+    with target.open("xb") as dest:
+        written = dest.write(image)
+    assert written == len(image)
+    if not _refusal_seed:
+        with closing(chat.View(str(target))) as view:
+            assert [tuple(row) for row in view.db.execute("PRAGMA quick_check")] == [("ok",)]
+        _refusal_seed.append(image)
+
+    # A read that gets caught and translated back to bad_arguments must still fail.
+    blocked = Mock(side_effect=AssertionError)
+    with (patch.multiple(chat, View=blocked, _generation_meta=blocked),
+          patch.multiple(chat.local_chat_view, sections=blocked, drugs=blocked)):
+        yield SimpleNamespace(snapshot=str(target))
+    blocked.assert_not_called()
+
+
 _VIEWS = sorted(chat.SNAPSHOT_ROUTES | chat.SCOPED_VIEWS)
 # The room views left to local_chat_view.read refuse through its own rules.
 _READ_VIEWS = {"context", "timeline", "search", "thread", "senders", "attachments", "evidence"}
@@ -472,11 +511,11 @@ def _refusal(env, route, query, **kwargs):
     ("kinds", "task", {"followups"}), ("partial_id", "1&q=1", {"patients", "people"}),
     ("page", "1", {"panel"}), ("role", "x", {"panel"}), ("sort", "waiting", {"patients", "people"}),
     ("filter", "waiting", {"patients", "people"}), ("station", "x", {"patients", "people"})])
-def test_a_parameter_of_one_view_is_refused_by_every_other(env, name, value, views):
+def test_a_parameter_of_one_view_is_refused_by_every_other(refusal_env, name, value, views):
     for route in _VIEWS:
         if route not in views:
             room = "project=1&" if route in chat.ROOM_ROUTES else ""
-            assert _refusal(env, route, f"{room}{name}={value}") == "bad_arguments", route
+            assert _refusal(refusal_env, route, f"{room}{name}={value}") == "bad_arguments", route
 
 
 @pytest.mark.parametrize(("name", "value", "views"), [
@@ -512,5 +551,5 @@ def test_refusals_keep_their_order(env):
     ("search-all", "q=x&limit=99999"), ("facility-board", "facility=0"), ("facility-board", "facility=" + "0" * 19 + "1"),
     ("facility-board", f"facility={2**63}"), ("patients", "focus=0"), ("patients", "focus=-1"),
     ("patients", f"focus={2**63}"), ("patients", "focus=1&cursor=x")])
-def test_numbers_outside_their_range_are_refused(env, route, query):
-    assert _refusal(env, route, query) == "bad_arguments"
+def test_numbers_outside_their_range_are_refused(refusal_env, route, query):
+    assert _refusal(refusal_env, route, query) == "bad_arguments"

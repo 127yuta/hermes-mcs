@@ -1,12 +1,15 @@
 """Care-board approvals start inside their window or never, and an older version never starts them (#1309)."""
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+import errno
+import fcntl
 import json
 import os
 from pathlib import Path
 import sqlite3
 import threading
 import time
+from unittest.mock import Mock, patch
 import uuid
 
 import pytest
@@ -17,6 +20,8 @@ import mcs_requests
 import mcs_update
 import mcs_util
 import service_management
+import settings_migration_receipt
+import release_auto_holds
 import update_apply
 import update_cli
 import update_discovery
@@ -29,9 +34,9 @@ import update_reservation as reservation
 from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 from ledger import Ledger
 from ledger_table_ddl import REQUEST_SCHEMA
-from mcs_update_testkit import _apply_env
-from mcs_update_testkit import updater as updater
-from ops_testkit import _git, patch_updater
+from mcs_update_testkit import PollClock, _apply_env
+from mcs_update_testkit import prepared_run_log as prepared_run_log, updater as updater
+from ops_testkit import _git, _load, in_process_post_merge, patch_updater
 
 JST = timezone(timedelta(hours=9))
 DEV = "tailscale:dev@example.invalid"
@@ -425,6 +430,148 @@ def test_an_approval_that_cannot_start_ends_there_and_is_announced(world, monkey
     assert len(notices) == 1 and _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
 
 
+def test_unreadable_completion_receipt_fences_every_mutating_entry(updater, monkeypatch, capsys):
+    import update_recovery
+
+    path = Path(updater.STATE_PATH)
+    marker = Path(updater.MARKER_PATH)
+    marker.write_text("synthetic")
+    receipt = path.parent.parent / settings_migration_receipt.COMPLETION_NAME
+    receipt.write_bytes(b"{")
+    monkeypatch.setattr(update_cli, "_current_version", lambda: ("v1.5.3", "b" * 40))
+    monkeypatch.setattr(update_cli, "_v3_status_dto", lambda: None)
+    monkeypatch.setattr(update_journal, "save_state", lambda *_: pytest.fail("must not recreate history"))
+    monkeypatch.setattr(update_cli, "_give_up", lambda *_a, **_k: pytest.fail("must not announce"))
+    assert update_cli.cmd_status() == 0
+    assert json.loads(capsys.readouterr().out)["update_completion_pending"] is True
+    update_cli._settle_unstarted({"command_id": "reserved", "tag": "v1.5.3"})
+    assert update_apply._apply_pipeline("v1.5.3", "b" * 40, None) == 2
+    assert update_apply.rollback() == update_recovery.reinstall_done() == 2
+    assert update_cli.cmd_check() == update_recovery.recover_interrupted() == 2
+    assert not path.exists() and marker.read_text() == "synthetic" and receipt.read_bytes() == b"{"
+
+
+@pytest.mark.parametrize("fault", [
+    "once", "persistent", "missing", "corrupt", "other", "no_done", "after_save", "after_restart",
+    "spent", "wrong_sha", "changed_stages", "changed_lock", "wrong_plugin", "settings", "child_error", "changed_handoff",
+])
+def test_completed_child_never_becomes_an_unstarted_or_reverted_reservation(
+        world, updater, prepared_run_log, monkeypatch, capsys, fault):
+    repo, picked, notices, journal = world
+    _before_the_update(repo, picked)
+    path, marker = Path(updater.STATE_PATH), Path(updater.MARKER_PATH)
+    prior = {"tag": "v1.0.0", "sha": picked["base_sha"], "command_id": "prior"}
+    receipts = {"prior": {"result": "applied", "postcheck": "pending"}}
+    update_journal.save_state(path, {**journal(), "applied": [prior], "executed": receipts})
+    child = in_process_post_merge(updater, monkeypatch)
+    read, save = update_journal.read_control_json, update_journal.save_state
+    kept, reads, requests = [], [], []
+    receipt = path.parent.parent / settings_migration_receipt.COMPLETION_NAME
+
+    def restart(*_args, **_kwargs):
+        assert receipt.is_file()
+        requests.append(1)
+        if fault == "after_restart":
+            raise OSError("synthetic dispatch error")
+        assert fault == "once"
+
+    def fail_settings(*_args):
+        raise update_apply.UpdateError("synthetic settings mismatch")
+
+    def parent_read(name):
+        if Path(name) == path:
+            reads.append(name)
+            if fault == "persistent" or (fault == "once" and len(reads) == 1):
+                raise OSError(errno.EIO, "synthetic")
+        return read(name)
+
+    def parent_save(name, state):
+        if fault not in ("once", "after_save", "after_restart") or len(kept) != 1:
+            pytest.fail("cannot overwrite an unconfirmed journal")
+        save(name, state)
+        kept.append(path.read_bytes())
+        if fault == "after_save":
+            raise OSError(errno.EIO, "synthetic publication failure")
+
+    def complete(*args, **kwargs):
+        assert child(*args, **kwargs) == 0
+        assert notices == [] and json.loads(receipt.read_bytes())["phase"] == "notify_due"
+        current = journal()
+        assert current["stages"][-1]["stage"] == "done" and current["applied"][0] == prior
+        if fault in ("missing", "settings", "child_error"):
+            path.unlink()
+            if fault == "settings":
+                injected.setattr(update_apply, "_verify_install_options_base", fail_settings)
+        elif fault == "spent":
+            current["executed"]["reserved"] = {"result": "cancelled"}
+            save(path, current)
+        elif fault == "wrong_sha":
+            current["applied"][-1]["sha"] = "f" * 40
+            save(path, current)
+        elif fault == "changed_stages":
+            current["stages"][0]["at"] = 1
+            save(path, current)
+        elif fault == "wrong_plugin":
+            current["applied"][-1]["plugin_changed"] = not current["applied"][-1]["plugin_changed"]
+            save(path, current)
+        elif fault == "changed_handoff":
+            receipt.write_bytes(receipt.read_bytes().replace(b"notify_due", b"notify_bad"))
+        elif fault == "changed_lock":
+            lock = Path(updater.UPDATE_LOCK)
+            lock.unlink()
+            lock.touch(mode=0o600)
+        elif fault == "corrupt":
+            path.write_text("{")
+        elif fault == "other":
+            current["applied"][-1]["command_id"] = "different"
+            save(path, current)
+        elif fault == "no_done":
+            current["stages"].pop()
+            save(path, current)
+        kept.append(path.read_bytes() if path.exists() else None)
+        injected.setattr(update_journal, "read_control_json", parent_read)
+        injected.setattr(update_journal, "save_state", parent_save)
+        if fault == "child_error":
+            raise update_apply.UpdateError("synthetic child error")
+
+    monkeypatch.setattr(update_apply, "_run_post_merge", complete)
+    monkeypatch.setattr(update_apply, "_rollback_tree", lambda *_a, **_k: pytest.fail("already applied"))
+    monkeypatch.setattr(update_cli, "_settle_unstarted", lambda *_a: pytest.fail("already started"))
+    monkeypatch.setattr(update_apply, "restart_services", restart)
+    with monkeypatch.context() as injected:
+        assert mcs_update.cmd_check() == (0 if fault == "once" else 1)
+    assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["target_sha"]
+    if fault in ("once", "after_restart"):
+        assert len(notices) == 1 and "更新を適用しました" in notices[0]
+    else:
+        assert notices == []
+    assert kept[-1] == (path.read_bytes() if path.exists() else None)
+    if fault == "once":
+        assert len(reads) >= 2 and not receipt.exists() and not marker.exists()
+    else:
+        assert "結果を確定していません" in capsys.readouterr().out
+        assert receipt.is_file()
+        if fault != "after_restart":
+            assert marker.is_file()
+        before = receipt.read_bytes()
+        assert "update_completion_pending" in release_auto_holds.unresolved_holds(path.parent)
+        assert mcs_update.cmd_check() == mcs_update.recover_interrupted() == 2
+        tool = _load()
+        monkeypatch.setattr(tool.mcs_recovery_core, "DATA", str(path.parent))
+        assert tool._recover_legacy() == 2
+        assert receipt.read_bytes() == before
+        assert kept[-1] == (path.read_bytes() if path.exists() else None)
+        assert len(notices) == int(fault == "after_restart")
+    assert requests == ([1] if fault in ("once", "after_restart") else [])
+    if fault in ("once", "after_save", "after_restart"):
+        final = journal()
+        assert final["applied"] == json.loads(kept[0])["applied"]
+        assert final["executed"]["prior"] == receipts["prior"]
+        assert final["executed"]["reserved"]["result"] == "applied"
+    elif fault == "persistent":
+        assert journal()["executed"] == receipts
+
+
 @pytest.mark.parametrize("withdrawn, offered, kept", [
     (True, "v1.1.0", False), (True, "v1.2.0", True), (False, "v1.1.0", True)])
 def test_only_a_withdrawn_version_leaves_the_care_board(world, updater, monkeypatch, withdrawn, offered, kept):
@@ -622,6 +769,115 @@ def test_a_rollback_leaves_a_restore_hold_and_its_approval_untouched(installed, 
         update_cli._settle_unstarted(picked)   # cmd_check also tries to spend an unstarted undo
     assert marker.read_text() == raw and journal() == before and notices == []
     assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("fault", ["once", "twice", "denied", "missing", "corrupt", "consent", "freeze", "spent"])
+def test_started_undo_requires_the_same_terminal_journal(installed, updater, monkeypatch, capsys, failed, fault):
+    _repo, _picked, notices, journal = installed
+    path = Path(updater.STATE_PATH)
+    read = update_journal.read_control_json
+    reads, restarts, kept = [], [], []
+
+    def terminal_read(name):
+        if Path(name) == path:
+            reads.append(name)
+            if fault == "denied":
+                raise OSError(errno.EACCES, "synthetic")
+            if len(reads) == 1 or fault == "twice":
+                raise OSError(errno.EIO, "synthetic")
+        return read(name)
+
+    def restart():
+        state = journal()
+        if fault == "missing":
+            path.unlink()
+        elif fault == "corrupt":
+            path.write_text("{")
+        else:
+            if fault == "consent":
+                state["restore_consent"] = {"report_id": "synthetic"}
+            elif fault == "freeze":
+                state["applying"]["restore_incomplete"] = True
+            elif fault == "spent":
+                state["executed"]["reserved"] = {"result": "cancelled"}
+            state["applying"]["homecare_set_aside"] = {"path": "synthetic"}
+            update_journal.save_state(path, state)
+        kept.append(path.read_bytes() if path.exists() else None)
+        monkeypatch.setattr(update_journal, "read_control_json", terminal_read)
+        return ["synthetic"] if failed else []
+
+    monkeypatch.setattr(update_apply, "restart_agents", restart)
+    monkeypatch.setattr(update_apply, "restart_services", lambda *_a, **_kw: restarts.append(True))
+    monkeypatch.setattr(update_cli, "_settle_unstarted", lambda *_a: pytest.fail("already started"))
+    result = mcs_update.cmd_check()
+    assert len(reads) == (1 if fault == "denied" else 2)
+    if fault == "once":
+        assert result == int(failed)
+        assert len(notices) == 1 and restarts == ([] if failed else [True])
+        state = journal()
+        assert state["executed"]["reserved"]["result"] == ("rollback_failed" if failed else "rolled_back")
+        if failed:
+            assert state["applying"]["homecare_set_aside"] == {"path": "synthetic"}
+        else:
+            assert state["applying"] is None and state["applied"] == []
+    else:
+        assert result == 1 and notices == restarts == []
+        assert "結果を確定していません" in capsys.readouterr().out
+        assert kept == [path.read_bytes() if path.exists() else None]
+
+
+def test_manual_rollback_failure_requires_terminal_journal(installed, updater, monkeypatch, capsys):
+    _repo, _picked, notices, journal = installed
+    kept = []
+
+    def restart():
+        kept.append(journal())
+        monkeypatch.setattr(update_journal, "read_control_json", Mock(side_effect=OSError(errno.EIO, "synthetic")))
+        return ["synthetic"]
+
+    monkeypatch.setattr(update_apply, "restart_agents", restart)
+    assert updater.rollback() == 1
+    assert "結果を確定していません" in capsys.readouterr().out
+    assert notices == [] and kept == [json.loads(Path(updater.STATE_PATH).read_text())]
+
+
+@pytest.mark.parametrize("change", ["same", "stage", "target", "type", "missing", "owner", "interrupted"])
+def test_rollback_terminal_checks_start_and_last_verified_hold(tmp_path, monkeypatch, change):
+    path = tmp_path / "update_state.json"
+    start = _applied()
+    start["applying"] = {"tag": "rollback:v1.2.3", "rollback": True, "at": 10, "command_id": "undo"}
+    start["stages"] = [{"stage": "rollback", "at": 10}]
+    attempt = update_journal.RollbackAttempt()
+    attempt.started = start
+    latest = json.loads(json.dumps(start))
+    latest["restore_consent"] = {"report_id": "synthetic", "detail": [True]}
+    latest["applying"]["restore_incomplete"] = True
+    fresh = json.loads(json.dumps(latest))
+    if change == "stage":
+        fresh["stages"][0]["at"] += 1
+    elif change == "target":
+        fresh["applied"][-1]["sha"] = "d" * 40
+    elif change == "type":
+        fresh["restore_consent"]["detail"] = [1]
+    elif change == "missing":
+        fresh["applying"]["backup_path"] = None
+    elif change == "owner":
+        fresh["standalone_restart"] = {}
+    update_journal.save_state(path, fresh)
+    raw = path.read_bytes()
+    with patch.object(update_journal, "read_control_json", side_effect=[
+            OSError(errno.EIO, "synthetic"), KeyboardInterrupt() if change == "interrupted" else fresh]) as read:
+        if change == "interrupted":
+            with pytest.raises(KeyboardInterrupt):
+                attempt.terminal_state(path, latest)
+        else:
+            assert attempt.terminal_state(path, latest) == (fresh if change == "same" else None)
+        assert read.call_count == 2
+    assert path.read_bytes() == raw
+    with patch.object(update_journal, "read_control_json", side_effect=OSError(errno.EIO, "synthetic")) as read:
+        assert update_journal.load_state(path) == {"_corrupt": True}
+        assert read.call_count == 1
 
 
 def test_an_approved_undo_returns_to_the_version_before(installed, monkeypatch):
@@ -838,15 +1094,63 @@ def test_an_undo_that_meets_a_model_operation_stops_nothing_and_ends_there(insta
 def test_a_terminal_update_or_undo_during_a_comparison_records_nothing(installed, updater, model_dir, capsys):
     repo, picked, notices, _journal = installed
     before = Path(updater.STATE_PATH).read_bytes()
+    poll_ns = round(llm_operation.POLL_S * 1_000_000_000)
+    assert llm_operation.UPDATE_WAIT_S == 5 and poll_ns > 0
+    polls = len(range(0, 5_000_000_000, poll_ns))
+
+    def check_refusal(owner: int, command, *args):
+        clock = PollClock()
+        blocked_at, contenders = [], set()
+
+        def flock(fd, flags):
+            if flags != (fcntl.LOCK_EX | fcntl.LOCK_NB) or len(blocked_at) >= 192:
+                pytest.fail("expected bounded, non-blocking exclusive attempts")
+            if fd == owner or not os.path.sameopenfile(fd, owner):
+                pytest.fail("expected another descriptor for the held operation")
+            try:
+                fcntl.flock(fd, flags)
+            except BlockingIOError:
+                blocked_at.append(clock.elapsed_ns)
+                contenders.add(fd)
+                raise
+            pytest.fail("acquired the operation during a comparison")
+
+        with (
+            patch.object(llm_operation, "time", clock),
+            patch.object(llm_operation, "fcntl", LOCK_EX=fcntl.LOCK_EX, LOCK_NB=fcntl.LOCK_NB, flock=flock),
+            patch.object(llm_operation, "hold", wraps=llm_operation.hold) as hold,
+        ):
+            assert command(*args) == 2
+
+        # A leaked contender never owned the lock, so reacquisition alone would miss it.
+        for fd in contenders:
+            try:
+                assert not os.path.samestat(os.fstat(fd), operation)
+            except OSError as exc:
+                assert exc.errno == errno.EBADF
+        os.close(updater.acquire_update_lock())
+        hold.assert_called_once_with(wait_s=5)
+        assert clock.error is None
+        assert len(clock.sleeps) == polls
+        assert all(delay == llm_operation.POLL_S for delay in clock.sleeps)
+        assert clock.elapsed_ns == polls * poll_ns
+        assert blocked_at == [step * poll_ns for step in range(polls + 1)]
+        assert capsys.readouterr().out.count("llm_operation_busy") == 1
+        assert Path(updater.STATE_PATH).read_bytes() == before and notices == []
+        assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
+
     held = llm_operation.hold()
+    assert held is not None
     try:
-        assert updater.apply("v1.1.0", picked["target_sha"], None) == 2
-        assert mcs_update.rollback() == 2
+        operation = (model_dir / "operation").stat()
+        assert os.path.samestat(os.fstat(held), operation)
+        check_refusal(held, updater.apply, "v1.1.0", picked["target_sha"], None)
+        check_refusal(held, mcs_update.rollback)
     finally:
         os.close(held)
-    assert capsys.readouterr().out.count("llm_operation_busy") == 2
-    assert Path(updater.STATE_PATH).read_bytes() == before and notices == []
-    assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
+    with llm_operation.operation() as fd:
+        assert fd is not None
+        assert os.path.samestat(os.fstat(fd), operation)
 
 
 def test_an_update_waits_out_the_look_an_approval_takes(installed, model_dir):

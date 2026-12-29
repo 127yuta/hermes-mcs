@@ -1,0 +1,15 @@
+{
+  "category": "added",
+  "title": "指導計画の見直し画面から薬学的課題と未評価介入を必要時だけ参照できる導線を追加",
+  "summary": "薬学的管理指導計画の作成・閲覧・見直し画面から、計画単独で開始できる前提を保ったまま、見直し材料として薬学的課題（P2）と未評価の介入（O2）を開いた時だけ参照し、元の画面へ移れるようになりました。",
+  "upgrade": "追加操作は不要です。計画の確定・改訂・出力の条件や既定値は変わりません。",
+  "details": [
+    "care-plan-review API にオンデマンドの include_problems / include_outcomes 読取りを追加（既定の応答形式は不変）。",
+    "指導計画フォームおよび閲覧面に閉じた参照欄を追加し、確認だけでは計画の変更・確定・予約を行わない。"
+  ],
+  "refs": [
+    "#1583",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/pharmacy_plans.js"
+  ]
+}

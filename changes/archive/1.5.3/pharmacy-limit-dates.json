@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "薬局の訪問間隔と回数の目安を訪問日ごとに確認",
+  "summary": "確認する期間の途中で保険の別や回数の例外が変わると、変更後の訪問にはその日の登録を使います。月の途中で回数の例外が変わった場合も、実施した日ごとに確認します。",
+  "upgrade": "追加操作は不要です。目安の数値、週の区切り、事業所が選んだ間隔の設定は変わりません。",
+  "details": ["検討中の制度変更は適用しません。目安を超えた場合も、訪問の登録や変更を止めません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_visit_limits.py", "mcs/homecare/pharmacy/pharmacy_checks.py", "mcs/homecare/pharmacy/pharmacy_requirements.py"]
+}

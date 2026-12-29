@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "取り消した台帳の推論を起動前に停止",
+  "summary": "在宅台帳で資料を分割せずに推論するときも、起動前に依頼を確認します。取り消しや資料の変更を検知した場合は、古い内容で推論を始めません。",
+  "upgrade": "設定の変更は不要です。すでに始まった推論は、取り消しても終了するまで同時実行数に含めます。",
+  "details": [
+    "職員と患者の閲覧範囲、資料とその版を照合します。依頼の受付記録と日ごとの上限は維持します。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_inference.py", "mcs/homecare/core/homecare_inference_runs.py", "docs/specs/homecare-local-inference.md"]
+}

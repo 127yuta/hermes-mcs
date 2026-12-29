@@ -4,6 +4,7 @@ import time
 
 import homecare_states
 import pharmacy_dispensing as dispensing
+import pharmacy_prescriptions as prescriptions
 from homecare_records import (InvalidFields, calendar_date, get, page, record_id, require_actor,
                               require_same_version, text_field, unknown_fields)
 from homecare_store import Conflict, audit
@@ -18,10 +19,10 @@ TRANSITIONS = {
 TIMELINE_LIMIT = 200
 WRITE_FIELDS = {
     "inquiry.save": ("values",),
-    "inquiry.send": ("sent_at",),
+    "inquiry.send": ("sent_at", "prescription_version"),
     "inquiry.answer": ("answered_at", "answer", "answer_source", "reason"),
     "inquiry.withdraw": ("reason",),
-    "inquiry.resolve": ("status", "reflected_prescription_id", "reflected_scope"),
+    "inquiry.resolve": ("status", "reflected_prescription_id", "prescription_version", "reflected_scope"),
 }
 DRAFT_FIELDS = ("residual_item_key", "patient_id", "visit_id", "prescription_id", "kind", "category", "target_drug",
                 "content", "rationale", "channel", "to_whom")
@@ -100,7 +101,12 @@ def _transition(db, op, body, before, actor, registry):
     elif status == "sent":
         bad.extend(k for k in ("rationale", "to_whom", "channel") if not before[k])
         if before["prescription_id"]:
-            active_prescription(db, before["patient_id"], before["prescription_id"])
+            target = active_prescription(db, before["patient_id"], before["prescription_id"])
+            if "prescription_version" in body:
+                require_same_version(target, body["prescription_version"])
+            result["sent_prescription_version"] = target["version"]
+        elif "prescription_version" in body:
+            bad.append("prescription_version")
         if not local_minute(body.get("sent_at")):
             bad.append("sent_at")
         result.update(sent_at=body.get("sent_at"), sent_by=actor)
@@ -113,10 +119,13 @@ def _transition(db, op, body, before, actor, registry):
                 bad.append("reflected_prescription_id")
             else:
                 target = active_prescription(db, before["patient_id"], rx)
+                # Older clients supplied only the prescription ID. Compare the displayed version when present.
+                if "prescription_version" in body:
+                    require_same_version(target, body["prescription_version"])
                 result.update(reflected_prescription_id=target["prescription_id"], reflected_version=target["version"],
                               prescription_digest=dispensing.content_digest(target))
             result["reflected_scope"] = text_field(body, bad, "reflected_scope", 500, required=status == "partial")
-        elif rx is not None or body.get("reflected_scope"):
+        elif rx is not None or body.get("reflected_scope") or "prescription_version" in body:
             bad.append("reflected_prescription_id")
     if bad:
         raise InvalidFields(bad)
@@ -171,18 +180,60 @@ def attach_counts(db, patient, rows):
         row["inquiry_count"] = counts.get(row["prescription_id"], 0)
 
 
-def _entries(db, where, args, order, limit, offset=0):
+# Only the proposal list needs a decision lookup. Both views can open the original prescription.
+_DECISION_COLUMNS = (
+    "CASE WHEN i.sent_at IS NULL THEN t.version ELSE i.sent_prescription_version END AS target_version, "
+    "CASE WHEN i.status='rejected' OR i.reflected_version IS NOT NULL THEN ("
+    "SELECT CASE WHEN count(*)=1 THEN max(a.at) END FROM audit_events a "
+    "WHERE a.kind='pharmacy.inquiry.resolve' AND a.entity_id=i.inquiry_id AND CASE WHEN json_valid(a.after_json) THEN "
+    "json_extract(a.after_json,'$.patient_id')=i.patient_id AND json_extract(a.after_json,'$.version')=i.version "
+    "AND json_extract(a.after_json,'$.status')=i.status "
+    "AND json_extract(a.after_json,'$.reflected_prescription_id') IS i.reflected_prescription_id "
+    "AND json_extract(a.after_json,'$.reflected_version') IS i.reflected_version END) END AS resolved_at, ")
+
+
+def _entries(db, where, args, order, limit, offset=0, *, decision=False, count_unanswered=False):
     """Inquiries as the list shows them: with the sender, the visit day, both prescriptions' state and whether the
     dispensing content changed since the answer was reflected."""
+    # Count across all pages of this list. An answered proposal still awaits a separate decision.
+    count = ("count(*) FILTER (WHERE i.status='sent' AND i.answered_at IS NULL AND t.voided_at IS NULL) "
+             "OVER () AS unanswered_count, " if count_unanswered else "")
     rows = [dict(row) for row in db.execute(
-        "SELECT i.*, s.name AS sender, v.visit_date, t.voided_at AS target_voided_at, "
-        "r.voided_at AS reflected_voided_at,r.version AS current_version FROM pharmacy_inquiries i "
-        "LEFT JOIN pharmacy_prescriptions t ON t.prescription_id=i.prescription_id "
-        "LEFT JOIN pharmacy_prescriptions r ON r.prescription_id=i.reflected_prescription_id "
+        f"SELECT {count}{_DECISION_COLUMNS if decision else ''}i.*, s.name AS sender, v.visit_date, "
+        "t.version AS target_current_version,t.voided_at AS target_voided_at,"
+        "t.void_kind IS 'wrong_patient' AS target_wrong_patient,r.void_kind IS 'wrong_patient' AS reflected_wrong_patient,"
+        "r.voided_at AS reflected_voided_at,r.version AS current_version "
+        "FROM pharmacy_inquiries i "
+        "LEFT JOIN pharmacy_prescriptions t ON t.prescription_id=i.prescription_id AND t.patient_id=i.patient_id "
+        "LEFT JOIN pharmacy_prescriptions r ON r.prescription_id=i.reflected_prescription_id AND r.patient_id=i.patient_id "
         "LEFT JOIN staff s ON s.staff_id=i.sent_by LEFT JOIN visits v ON v.visit_id=i.visit_id "
         f"WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?", (*args, limit, offset))]
     dispensing.attach_content_changes(db, rows, "reflected_prescription_id", "reflected_version")
     return rows
+
+
+def _sent_prescription(db, item):
+    """Only the unique audited prescription edition bound to this patient's communication."""
+    # A valid historical edition can still belong to the wrong person. Do not read its audit payload.
+    if item["target_wrong_patient"]:
+        return None
+    version = item["sent_prescription_version"]
+    if not item["sent_at"] or not version or not item["target_current_version"] or version > item["target_current_version"]:
+        return None
+    rows = db.execute("""
+        SELECT after_json FROM audit_events WHERE entity_id=? AND kind IN (
+            'pharmacy.prescription.create','pharmacy.prescription.update','pharmacy.prescription.restore',
+            'pharmacy.prescription.confirm-periods')
+        AND CASE WHEN json_valid(after_json) THEN
+            json_extract(after_json,'$.patient_id')=? AND json_extract(after_json,'$.prescription_id')=entity_id
+            AND json_extract(after_json,'$.version')=? AND json_type(after_json,'$.lines')='array'
+        END LIMIT 2""", (item["prescription_id"], item["patient_id"], version)).fetchall()
+    if len(rows) != 1:
+        return None
+    rx = json.loads(rows[0][0])
+    if rx.get("voided_at") or not rx.get("issued_on") or not all(isinstance(line, dict) for line in rx["lines"]):
+        return None
+    return prescriptions.public_record(rx)
 
 
 def listing(db, patient, params, prescription=None):
@@ -196,9 +247,18 @@ def listing(db, patient, params, prescription=None):
         args += (prescription, prescription)
 
     def fetch(limit, offset):
-        return _entries(db, where, args, "i.inquiry_id DESC", limit, offset)
+        return _entries(db, where, args, "i.inquiry_id DESC", limit, offset, decision=True,
+                        count_unanswered=not offset and "id" not in params)
 
     result = page(fetch, params, size=50)
+    if params.get("part") == "sent-prescription":
+        if "id" not in params:
+            raise InvalidFields(["id"])
+        for item in result["items"]:
+            item["sent_prescription"] = _sent_prescription(db, item)
+    for item in result["items"]:
+        if "unanswered_count" in item:
+            result["unanswered_count"] = item.pop("unanswered_count")
     dispensing.attach_removals(db, patient, result["items"], "inquiry_id")
     return result
 

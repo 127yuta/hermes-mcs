@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "施設の編集中に操作者を切り替えるときに未保存の入力を確認",
+  "summary": "ユニットの登録などで入力した内容が、次の操作者の画面に残る問題を修正しました。「戻る」を選ぶと、元の操作者のまま編集を続けられます。",
+  "upgrade": "設定の変更は不要です。",
+  "details": ["入力の破棄を選ぶと、一時保存した内容を破棄できたことを確認してから操作者を切り替え、同じ施設とタブを開き直します。"],
+  "refs": ["mcs/views/local_chat/facilities.js", "tests/views/local_chat_dom/suites/facilities.js"]
+}

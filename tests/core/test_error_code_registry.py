@@ -55,8 +55,8 @@ def test_homecare_refusals_are_safe_to_log_but_not_patient_summary_diagnostics()
     import patient_context_refresh_state as refresh
     from error_codes import HOMECARE_ERROR_CODES, SHARED_ERROR_CODES
 
-    assert {"bad_route_data", "billing_on_hold", "block_size_must_be_positive", "route_plan_expired",
-            "route_timeout", "urgent_already_booked",
+    assert {"bad_route_data", "billing_on_hold", "block_size_must_be_positive",
+            "invalid_cooperation_history", "route_plan_expired", "route_timeout", "urgent_already_booked",
             "visit_settled", "visit_warnings_changed"} <= HOMECARE_ERROR_CODES
     assert SHARED_ERROR_CODES.isdisjoint(HOMECARE_ERROR_CODES)
     for code in HOMECARE_ERROR_CODES:
@@ -67,16 +67,32 @@ def test_homecare_refusals_are_safe_to_log_but_not_patient_summary_diagnostics()
     assert refresh.bounded_quality_detail("bad_request") == "bad_request"
 
 
+def test_patient_view_and_settings_refusals_are_loggable_only_as_exact_codes():
+    import mcs_util
+    import patient_context_refresh_state as refresh
+    from error_codes import PATIENT_VIEW_ERROR_CODES, SETTINGS_ERROR_CODES, SHARED_ERROR_CODES
+
+    refusals = PATIENT_VIEW_ERROR_CODES | SETTINGS_ERROR_CODES
+    assert SHARED_ERROR_CODES.isdisjoint(refusals)
+    for code in refusals:
+        assert mcs_util.safe_error_code(ValueError(code)) == code
+        assert mcs_util.safe_error_code(ValueError(code + ": synthetic")) == "ValueError"
+        assert refresh.bounded_quality_detail(code) == "unclassified"
+
+
 def test_new_update_and_visit_errors_do_not_change_the_analysis_vocabulary():
     import mcs_util
     import patient_context_refresh_state as refresh
-    from error_codes import HOMECARE_ERROR_CODES, INGEST_ERROR_CODES, UPDATE_ERROR_CODES
+    from error_codes import CLOUD_ACCOUNTING_ERROR_CODES, HOMECARE_ERROR_CODES, INGEST_ERROR_CODES, UPDATE_ERROR_CODES
 
-    assert {"bad_transition", "episode_closed"} <= HOMECARE_ERROR_CODES
+    assert {"bad_transition", "episode_closed", "not_available"} <= HOMECARE_ERROR_CODES
     assert {"agreed_on_required", "agreed_with_required", "developer_login_invalid",
-            "model_lock_missing", "release_unconfirmed", "update_offer_too_large"} <= UPDATE_ERROR_CODES
+            "legacy_archive_changed", "legacy_archive_exists", "legacy_archive_missing", "legacy_archive_scan_limit",
+            "legacy_archive_unverified", "model_lock_missing", "release_unconfirmed", "update_completion_unverified",
+            "update_lock_changed", "update_offer_too_large"} <= UPDATE_ERROR_CODES
     assert "drain_schedule_invalid" in INGEST_ERROR_CODES
-    for code in UPDATE_ERROR_CODES | INGEST_ERROR_CODES:
+    assert "cloud_local_restart_refused" in CLOUD_ACCOUNTING_ERROR_CODES
+    for code in UPDATE_ERROR_CODES | INGEST_ERROR_CODES | CLOUD_ACCOUNTING_ERROR_CODES:
         assert mcs_util.safe_error_code(ValueError(code)) == code
         assert refresh.bounded_quality_detail(code) == "unclassified"
 

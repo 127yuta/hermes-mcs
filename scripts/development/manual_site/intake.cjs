@@ -1,3 +1,6 @@
+// Both the browser copy and the guide links use this installation source.
+const repository = "https://github.com/127yuta/machisoi";
+
 // The build and the browser share this function. Read only the answers used for this purpose.
 function composePrompt(answers, releaseTag = null) {
   if (!answers || typeof answers !== "object" || Array.isArray(answers)) {
@@ -60,7 +63,7 @@ function composePrompt(answers, releaseTag = null) {
     : "手元で閲覧を許された非機密の資料と情報の読み取りだけをお願いします。通信・取得・疎通確認・書き込み・設定変更・ログイン・収集・送信・導入・起動・更新・復旧・完了監視はせず、事前確認・計画・診断のコマンドも実行しないでください。";
   const authority = "既定値や回答、依頼文の表示・コピー・貼り付け、手順書の例は、通信・設定変更・起動・収集などの承認になりません。" +
     "既存の承認は今回の目的と範囲内でのみ使い、聞き直さないでください。";
-  const origin = "参照先は https://github.com/127yuta/hermes-mcs の docs/guides/AGENT_START.md です。" +
+  const origin = "参照先は " + repository + " の docs/guides/AGENT_START.md です。" +
     "対象のMacと恒久的な導入先を特定し、実際の版のコードと手順を照合してください。mainやマニュアルと同じ版とは限りません。" +
     "このMacを確認できなければ、別の環境で代行せず本人に安全な確認方法だけを案内してください。";
   const state = "設定・データ・専用Chromeの有無に加え、導入と更新の記録・実行状況を確認してください。" +
@@ -124,4 +127,4 @@ function composePrompt(answers, releaseTag = null) {
   ].filter(Boolean).join("\n\n");
 }
 
-if (typeof module !== "undefined") module.exports = {composePrompt};
+if (typeof module !== "undefined") module.exports = {composePrompt, repository};

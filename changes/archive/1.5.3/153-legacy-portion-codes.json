@@ -1,0 +1,23 @@
+{
+  "category": "fixed",
+  "title": "旧形式の処方で、メモの訂正や転記の際に服用時点が変わる問題を修正",
+  "summary": "旧形式の処方でメモだけを訂正しても、保存済みの服用時点が入れ替わったり消えたりせず、粉砕の確認も維持されます。明細に時点コードがない場合は、紙の処方箋から該当する行を一つに特定できたときだけ、処方の写しや前回Doにコードを補います。",
+  "upgrade": "追加操作は不要です。保存済みの処方と原本は書き換えません。",
+  "details": [
+    "同じ薬が紙の処方箋に複数回載っている場合は、行の除外で変わる剤番号に頼らず、服用日数や用法、各回の量を照合します。",
+    "明細や原本を訂正するときの確認手順は変わりません。",
+    "旧形式の処方で行番号が飛んでいても、訂正時に服用時点と粉砕や一包化の対象を保ちます。年表でも、該当する薬に変更点を表示します。行番号が変わった調剤資料は、従来どおり再照合が必要です。",
+    "服用スケジュールや混注の成分、希釈液も元の薬に対応させます。追加指示が指す薬の行が見つからないときは、別の薬に割り当てず訂正を止めます。",
+    "登録時に原本との対応を保存した処方では、これまでどおりその対応を使います。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_paper_lifecycle.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_prep.py",
+    "mcs/homecare/pharmacy/pharmacy_drug_timeline.py",
+    "mcs/homecare/pharmacy/pharmacy_expected.py",
+    "mcs/homecare/pharmacy/pharmacy_instructions.py",
+    "mcs/homecare/pharmacy/pharmacy_life_timeline.py",
+    "tests/homecare/test_pharmacy_legacy_portion_codes.py"
+  ]
+}

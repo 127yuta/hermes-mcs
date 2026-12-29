@@ -21,16 +21,17 @@ def _world(tmp_path, patients):
     db = homecare_store.connect(tmp_path / f"homecare-{patients}.db", REGISTRY.modules)
     actor = homecare_records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
                                     actor=None, registry=REGISTRY)["staff_id"]
-    for number in range(patients):
-        pid = homecare_records.create(db, "patient", {"name": f"合成 患者{number:03d}", "phone": "0"},
-                                      actor=actor, registry=REGISTRY)["patient_id"]
-        for month in (1, 2, 3):
-            issued = f"2026-0{month}-01"
-            prescriptions.create(db, {"patient_id": pid, "issued_on": issued, "institution": "合成医院",
-                                      "lines": [line("合成薬A", days=28, started_on=issued),
-                                                line("合成薬B", 2, days=14, started_on=issued),
-                                                line("合成頓服", 3, form="2", times=60, started_on=issued)]},
-                                 actor=actor)
+    with homecare_store.transaction(db):
+        for number in range(patients):
+            pid = homecare_records.create(db, "patient", {"name": f"合成 患者{number:03d}", "phone": "0"},
+                                          actor=actor, registry=REGISTRY)["patient_id"]
+            for month in (1, 2, 3):
+                issued = f"2026-0{month}-01"
+                prescriptions.create(db, {"patient_id": pid, "issued_on": issued, "institution": "合成医院",
+                                          "lines": [line("合成薬A", days=28, started_on=issued),
+                                                    line("合成薬B", 2, days=14, started_on=issued),
+                                                    line("合成頓服", 3, form="2", times=60, started_on=issued)]},
+                                     actor=actor)
     return db
 
 

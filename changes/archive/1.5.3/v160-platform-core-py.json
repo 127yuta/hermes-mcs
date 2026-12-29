@@ -1,0 +1,28 @@
+{
+  "category": "changed",
+  "title": "他職種向け共通基盤の宣言口拡張・薬局直書き撤去・設定解決分離・ファイル経路の権限検査強化",
+  "summary": "在宅ケアの共通基盤から薬局固有の推論契約・監査項目名・訪問上限ルール表・事業所表記の直書きを撤去し、他職種モジュールが宣言口から登録できるようにしました。既存の薬局機能・設定読取りの動作は変わりません。また患者ファイルの登録・取得経路でも権限段と範囲外患者の拒否を揃えました。",
+  "upgrade": "追加操作は不要です。既定値や既存データの互換性は維持されます。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "Module に inference_contracts・audit_field_labels・visit_limit_rules 宣言口を追加し、薬局側の推論契約と監査項目表示名を pharmacy_module へ移設した。",
+    "適用開始日つきの訪問上限・間隔ルール表エンジンを homecare_visit_limits に共通化し、日数・回数の単位と薬局ルールの薄い委譲に対応した（#1343）。",
+    "core.schedule.lunch_fallback の画面表示名・説明を事業所表記へ一般化した（キー名は不変）。",
+    "mcs_util の分割プロバイダ設定解決（cloud_policy・semantic_jev の import）を mcs/ops/setup/provider_config_loader.py へ分離した（#1296）。",
+    "local_chat_files の患者ファイル登録・取得経路に homecare_auth と起動時権限段の強制点を揃えた（#457）。",
+    "ci/gates.py の homecare_core_neutral ゲートを強化し、mcs/homecare/core 配下の pharmacy 文字列リテラル参照を機械検知するようにした。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_modules.py",
+    "mcs/homecare/core/homecare_inference_contract.py",
+    "mcs/homecare/core/homecare_settings.py",
+    "mcs/homecare/core/homecare_history.py",
+    "mcs/homecare/core/homecare_visit_limits.py",
+    "mcs/homecare/pharmacy/pharmacy_module.py",
+    "mcs/homecare/pharmacy/pharmacy_visit_limits.py",
+    "mcs/core/mcs_util.py",
+    "mcs/ops/setup/provider_config_loader.py",
+    "mcs/ops/local_chat/local_chat_files.py",
+    "ci/gates.py"
+  ]
+}

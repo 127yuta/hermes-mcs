@@ -321,17 +321,16 @@ def _observe(c, cfg, days: int = 14, *, now: float | None = None,
         results_consumed = (None if config_errors
                             else primary_verdicts_consumed(scfg))
         out["jobs"] = jobs
-        out["eligible_pending"] = q(
+        pending = jobs.get("pending", 0)
+        eligible_pending = q(
             "SELECT COUNT(*) FROM fetch_jobs WHERE kind=? "
             "AND state='pending' AND CASE WHEN json_valid(payload) THEN "
             "json_extract(payload,'$.eligible')=1 ELSE 0 END", (JOB_KIND,))[0][0]
+        out["eligible_pending"] = eligible_pending
         out["semantic_results_consumed"] = results_consumed
-        out["unread_semantic_pending"] = (jobs.get("pending", 0)
-                                          if results_consumed is False else 0)
-        out["runnable_semantic_pending"] = (jobs.get("pending", 0)
-                                            if results_consumed is True else 0)
-        out["runnable_eligible_pending"] = (out["eligible_pending"]
-                                            if results_consumed is True else 0)
+        out["unread_semantic_pending"] = pending if results_consumed is False else 0
+        out["runnable_semantic_pending"] = pending if results_consumed is True else 0
+        out["runnable_eligible_pending"] = eligible_pending if results_consumed is True else 0
         from semantic_store import jev_usage_today
         try:
             out["jev_requests_today"] = jev_usage_today(ledger)
@@ -353,7 +352,8 @@ def _observe(c, cfg, days: int = 14, *, now: float | None = None,
 
         oldest_msg = None   # the count runs last; its byproduct is patched in after
         queued, queue_fail = attempt(
-            "queue_stats", 3.0, lambda cp: _queue_stats(c, oldest_msg, now=now))
+            "queue_stats", 3.0, lambda cp: _queue_stats(
+                c, oldest_msg, pending=pending, eligible_pending=eligible_pending, now=now))
         if queue_fail is not None:
             queue_ages, cohorts, scheduler = (
                 {"status": "unavailable", "reason": queue_fail}, {}, {})
@@ -456,7 +456,7 @@ def _observe(c, cfg, days: int = 14, *, now: float | None = None,
     out["_unavailable_sections"] = unavailable_sections
     return out
 
-def _queue_stats(c, oldest_msg, *, now=None):
+def _queue_stats(c, oldest_msg, *, pending, eligible_pending, now=None):
     """T14: queue ages, cohort split, scheduler — every field stays
     None (unknown) when its data is absent; a missing measurement is
     never reported as zero."""
@@ -477,13 +477,8 @@ def _queue_stats(c, oldest_msg, *, now=None):
             kinds)[0][0]
         queue_ages[name] = age(oldest)
     queue_ages["extract_llm"] = age(oldest_msg)
-    cohorts = {"arrival": 0, "backfill": 0}
-    cohorts.update(q(
-        "SELECT CASE WHEN json_valid(payload) "
-        "AND json_extract(payload,'$.eligible')=1 "
-        "THEN 'arrival' ELSE 'backfill' END, COUNT(*) "
-        "FROM fetch_jobs WHERE kind=? AND state='pending' "
-        "GROUP BY 1", (JOB_KIND,)))
+    # Both counts cover the same pending jobs, even when no consumer runs them.
+    cohorts = {"arrival": eligible_pending, "backfill": pending - eligible_pending}
     sched_row = q("SELECT payload FROM fetch_jobs WHERE kind=? "
                   "AND project_id=0 AND message_id=0", (SCHED_KIND,))
     sched = {}

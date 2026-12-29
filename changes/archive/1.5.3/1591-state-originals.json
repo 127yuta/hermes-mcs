@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "「普段と今回」で観察期間と添付資料の原文を確認できます",
+  "summary": "閲覧できる添付資料から読み取った観察も表示し、根拠となるページを開けるようにしました。観察が複数日にわたるときは開始日と終了日を示します。投稿を訂正して本文を元に戻した場合も、古い状態の行から別の版は開きません。",
+  "upgrade": "追加の操作は不要です。元の版を確認できないときは、画面を更新して現在の記録を確認してください。",
+  "details": [
+    "解析で観察を見つけた時点と概要を作成した時点を分けて表示します。時点が分からないときは「不明」と表示します。",
+    "退院や再入院に伴う見直しには、根拠になった退院照合の番号と版を示します。以前に整理した比較先が見つからない場合も、再確認を促します。",
+    "一覧の表示時に、投稿の本文と引用をまとめて照合します。原文を開くときは、患者と部屋の対応、閲覧範囲、原資料の版を再確認します。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_state.js", "mcs/views/patient_state_sources.py", "mcs/homecare/pharmacy/pharmacy_state_review.py", "mcs/views/read_model.py", "mcs/views/local_chat/panels.js", "mcs/views/local_chat_view.py"]
+}

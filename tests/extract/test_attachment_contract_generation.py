@@ -100,7 +100,9 @@ REVIEWED = {
     # What a page must satisfy to be stored, and what is stored, stay the same.
     # A fully rejected local pair can pause the page, without saving either answer.
     # The arrival lane changes only which waiting page is visited first.
-    'attachment_inference': 'd6d4d54771c0febbea0d0a2f64b0e0815dd426296860fcb3b7e6679301241b1a',
+    # A damaged scan cursor restarts the sweep. Page contents and held-post decisions do not change.
+    # Removing the unused _CHECKPOINT_SCHEMA alias leaves checkpoint validation unchanged.
+    'attachment_inference': '4adbcde9e90390392175dccb6e7d8298aecd6868c086123f2927e30f65322675',
     'clinical_allergies': 'ad15fad18f19e153f607066f3634cd46b32e3597b3e5bccb70c1bba37df7f29b',
     'clinical_care_detail': '54c015cc26708059b452425121dced189fdac6bfb528d977f8d0fa080cb70d3a',
     'clinical_chunking': '2cbb005ec370c38fdd633f29c63d04d5686447bf3994e59b4d860dfc9b5b8a02',
@@ -157,7 +159,8 @@ REVIEWED = {
     # Initial and correction prompts require the measurement trigger and separate stock from use.
     # Ask for the whole condition in a request's quote. If only descriptive attributes are lost,
     # a stored result keeps its hint coverage.
-    'extract_llm_prompts': 'e0b938c16dce9ee89d7019284072e98e93498091eff94cf2a55624ab022b06d9',
+    # FEWSHOT_SELECTION_VERSION was unused. Selection and the bound prompt text are identical.
+    'extract_llm_prompts': '48c7782a8a9ee67333d047434027206c6fad2a70e8c06be29dc1bfae7e49015a',
     # Generation 13: a medicine name is also placed where a note writes its usage or action right after it.
     # A count of remaining stock or a wish does not establish current use.
     'extract_med_grounding': '7732c46c993f5ad1dfa65a6e0b1dfb978f0186438d18a82325f3375865ff729a',
@@ -204,8 +207,10 @@ PINNED = {
     # response parsing and stored fields are unchanged on both backends.
     # A request without a permit is timed in a marker file just before the POST: nothing sent or
     # stored changes.
-    ('local_llm', 'chat'): '0ccee5acc1e6864bcbf3b06f5d0378f073260b35a8e189f51ae8cd6ec3f6df9f',
-    ('local_llm', 'probe_format'): '889e153234c0d11258997e1bb90e343645c35a78625eb30370ac27c4807c1e4e',
+    # Model/quota refusals stop retries and incomplete probes defer work. Successful requests,
+    # response formats, parsing and stored fields are unchanged.
+    ('local_llm', 'chat'): 'd392845f0cf186590003321125bda2b4b313f2ee5b41f4c2b0a0dca0b505fc31',
+    ('local_llm', 'probe_format'): '72d5b803c6d6deaee03bbdc826b3db38df62283e0b430f4a1879fdd7219b28dd',
     ('extract_llm_provider', '_llm_call'): '43bfd8ec8694ccac22b284362420498c3a5f1583db3737d253daaaa690e6571e',
     # The synthetic evaluation can wait longer for the first answer. Every production caller keeps the
     # 10 s default, so the chosen format and the stored results are unchanged.

@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "訪問前の引用と聞き取りの整理が中断後も処理待ちになる問題を修正",
+  "summary": "最後の再試行が途中で止まっても、実行期限が過ぎると整理できなかったことが分かります。訪問前の確認項目と聞き取りの原文に含まれる語は、そのまま確認できます。",
+  "upgrade": "追加操作は不要です。整理の許可や実行回数の上限は変わりません。",
+  "details": [
+    "同じ資料の同じ版を処理するのは初回と再試行の計2回までです。期限以降に届いた結果は使いません。",
+    "画面を開いても再試行や記録の更新は行いません。中断した処理の失敗は次のバックグラウンド処理で記録します。"
+  ],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_inference_lease.py", "mcs/homecare/pharmacy/pharmacy_brief_night.py", "mcs/homecare/pharmacy/pharmacy_hearing_night.py"]
+}

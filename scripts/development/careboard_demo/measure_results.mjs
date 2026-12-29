@@ -59,7 +59,7 @@ export function usage(entries, site) {
 }
 
 export function summarize(samples) {
-  const metrics = ["workerReadyMs", "chatsMs", "interactiveMs", "mapMs", "memoryBytes"];
+  const metrics = ["workerReadyMs", "chatsMs", "interactiveMs", "mapMs", "memoryBytes", "mapPeakMemoryBytes"];
   return Object.fromEntries([...new Set(samples.map(sample => sample.scenario))].map(scenario => {
     const rows = samples.filter(sample => sample.scenario === scenario);
     return [scenario, {

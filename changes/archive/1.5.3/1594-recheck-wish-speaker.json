@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "希望の原文を選び直したときに、前の発言の要約と共有先を引き継がない",
+  "summary": "本人の希望を家族から聞いた場合は、発言者が家族だと分かるように表示し、本人への確認が必要なことを一覧で示します。下書きの復元で別の発言の要約や共有先が戻る問題を修正しました。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "希望の変更や撤回を始めるときに、元の聞き取りが有効か確認します。撤回後に元の記録を訂正した場合も、発言を伏せて撤回済みと表示します。",
+    "新たな共有先は復元後に選び直してください。許可済みの用途を外した操作は下書きから復元できます。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_wishes.py",
+    "mcs/views/local_chat/pharmacy_wishes.js",
+    "tests/homecare/test_pharmacy_wishes.py",
+    "tests/views/local_chat_dom/suites/rx_wishes.js"
+  ]
+}

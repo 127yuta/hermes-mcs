@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "閲覧のみのときは訪問メモの入力前に案内",
+  "summary": "保存できない訪問メモに書き込んでからエラーになるのを防ぎます。閲覧のみでも、保存済みのメモと前の版を確認できます。",
+  "upgrade": "書き込みが許可されたら、ページを再読み込みして訪問を開き直してください。権限や保存条件は変わりません。",
+  "details": ["訪問順にチャットを開いたときの案内も、メモを書き込めるかどうかに合わせます。"],
+  "refs": ["mcs/views/local_chat/chat.js", "mcs/views/local_chat/visit_memos.js", "docs/guides/LOCAL_CHAT.md"]
+}

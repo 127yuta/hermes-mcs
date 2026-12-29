@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / 'mcs'))
 import collect_release_acceptance as collector  # noqa: E402
 import fetch_release_acceptance as fetcher  # noqa: E402
 from adapters.sdc import release_auto_contract as contract  # noqa: E402
+from scripts.development.release_install_only import TAG as INSTALL_ONLY_TAG  # noqa: E402
 
 COMMIT = 'd' * 40
 TAG_OID = COMMIT
@@ -103,6 +104,21 @@ def test_collect_acceptance_fails_closed_when_lane_failed():
             'synthetic/repo', 'v1.2.3', RUN_ID, ATTEMPT, 12345, 777,
             'f' * 64, 'token', opener=github_opener([], broken_lane='macos'),
             now_ms=1700000000000)
+
+
+def test_install_only_tag_cannot_be_collected_or_registered(monkeypatch):
+    calls = []
+    with pytest.raises(SystemExit, match='INSTALL_ONLY_TAG'):
+        collector.build_acceptance(
+            'synthetic/repo', INSTALL_ONLY_TAG, RUN_ID, ATTEMPT, 12345, 777,
+            'f' * 64, 'token', opener=github_opener(calls))
+    assert not calls
+    # 既に作成済みの受入票でも中央APIの設定や認証に触れる前に止まる。
+    example = json.loads((ROOT / 'adapters/sdc/contracts/mcs-auto/v3/examples/acceptance-full.json').read_text())['data']
+    example['source']['tag'] = INSTALL_ONLY_TAG
+    monkeypatch.setattr(collector._api, 'api_base', lambda: pytest.fail('unexpected central API access'))
+    with pytest.raises(SystemExit, match='INSTALL_ONLY_TAG'):
+        collector.register_acceptance(example)
 
 
 def _central_opener(calls, payload):

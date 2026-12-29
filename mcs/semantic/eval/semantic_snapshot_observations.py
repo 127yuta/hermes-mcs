@@ -11,13 +11,13 @@ from mcs_util import payload_hash
 from semantic_evaluation_records import EvaluationError
 
 
-def policy_identity(cfg):
-    from semantic_policy import semantic_config, policy_fingerprint
-    from semantic_candidate import candidate_fingerprint
-    policy, _ = semantic_config({})
-    policy.update(cfg.get('semantic') or {})
-    policy['candidate_fingerprint'] = candidate_fingerprint(cfg)
-    return policy_fingerprint(policy)
+def policy_identity(cfg, *, key_present=False):
+    """Match a runtime observation before a candidate has a promotion receipt."""
+    from semantic_policy import observation_policy_fingerprint
+    identity = observation_policy_fingerprint(cfg, key_present=key_present)
+    if identity is None:
+        raise EvaluationError('observation_policy_invalid')
+    return identity
 
 
 def source_bundle(record, cfg):
@@ -31,10 +31,14 @@ def source_bundle(record, cfg):
               'notify_outbox', 'requests', 'finals', 'loop_ids'}
     if not isinstance(obs, dict) or set(obs) != fields or type(obs['schema_version']) is not int or obs['schema_version'] != 1:
         raise EvaluationError('observation_schema_invalid')
-    from semantic_candidate import candidate_fingerprint
-    if obs['candidate_fingerprint'] != candidate_fingerprint(cfg):
+    from semantic_candidate import evaluation_fingerprint
+    if obs['candidate_fingerprint'] != evaluation_fingerprint(cfg):
         raise EvaluationError('observation_candidate_mismatch')
-    if obs['policy_fingerprint'] != policy_identity(cfg):
+    # A sealed export carries the policy used at the time, not the key. Check
+    # only the judges the same candidate can select. The artifact checks below
+    # still bind every result to this one recorded policy.
+    if not any(obs['policy_fingerprint'] == policy_identity(cfg, key_present=present)
+               for present in (False, True)):
         raise EvaluationError('observation_policy_mismatch')
     if obs['bundle_sha256'] != payload_hash(record['bundle']):
         raise EvaluationError('observation_source_mismatch')

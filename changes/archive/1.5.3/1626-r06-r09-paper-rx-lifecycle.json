@@ -1,0 +1,23 @@
+{
+  "category": "added",
+  "title": "紙の院外処方箋QRの版付き原指示永続化・v2読取キー・3層分離表示を本番経路へ接続",
+  "summary": "紙の院外処方箋QRについて、許可された構造化原指示を処方版ごとに永続化（移行0080）し、読取・確認・登録・訂正・一覧・一括取得・前回Do非複写・旧クライアント保護・服用スケジュール変更時の期間確認リセットまで本番経路へ接続しました。あわせて新方式v2読取キーと旧互換キーの競合判定を撮影・確認・保存経路へ配線し、紙の原指示・登録処方・手帳の調剤結果を混ぜずに示す3層分離表示コンポーネントを画面へ組み込みました。",
+  "upgrade": "起動時に薬局DB移行 0080_paper_prescriptions.sql（pharmacy_paper_prescriptions テーブル追加）が自動適用されます。既存の処方・旧読取キー行・調剤指紋への遡及変更はなく、追加操作は不要です。",
+  "details": [
+    "R06 (#1626): 移行 0080_paper_prescriptions.sql（append-only）と pharmacy_tables.py のバックアップ対象登録を追加し、pharmacy_prescriptions.py から保存・読戻し・一括取得・確認ダイジェスト連携・訂正時の旧クライアント保護・コピー/前回Do時の当回期限/分割回/原資料非複写を配線した。あわせて X03 要件として _same_periods が instructions の schedule 変更で期間確認をリセットするよう接続した。",
+    "R07 (#1627): pharmacy_read_session.py から paper_read_keys と paper_conflicts を呼び出し、verify が read_key_version=2 と legacy_read_key を返却し、create_tx が新キー＋旧互換キーを保存、_responses が legacy_keys 付きで新対旧ブロックおよび旧投影一致要選択競合を判定するよう配線した。",
+    "R08 (#1628): pharmacy_read_review.js に 3層分離表示コンポーネント rxThreeLayerView を実装して rxReadNotes へ配線し、pharmacy_prescriptions.three_layer_view / draft からも DB 保存済み紙原指示・登録処方・調剤結果の3層投影を返せるようにした。",
+    "R09 (#1629): test_pharmacy_paper_r06_r09.py の調剤オーダー stale 検証を着手後の実運用経路に修正し、pharmacy_read_session + pharmacy_prescriptions を通した通し試験と DOM スイート（rx_read_review, rx_paper）を追加した。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/migrations/0080_paper_prescriptions.sql",
+    "mcs/homecare/pharmacy/pharmacy_tables.py",
+    "mcs/homecare/pharmacy/pharmacy_paper_lifecycle.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_read_session.py",
+    "mcs/homecare/pharmacy/pharmacy_read_context.py",
+    "mcs/views/local_chat/pharmacy_read_review.js",
+    "tests/homecare/test_pharmacy_paper_r06_r09.py",
+    "tests/views/local_chat_dom/suites/rx_paper.js"
+  ]
+}

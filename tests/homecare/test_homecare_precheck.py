@@ -69,7 +69,8 @@ def test_amounts_with_different_roles(value):
 
 
 def test_compare_dose_in_its_own_unit():
-    assert not run("合成薬A錠、1回量10mg").issues
+    issue, = run("合成薬A錠、1回量10mg").issues
+    assert issue.found == "10mg" and "1錠" in issue.against and "換算していません" in issue.against
     drug = check.Drug("合成薬A錠", ("5mg",), ("10mg",), daily_dose=("20mg",))
     result = run("合成薬A錠、1回量5mg、1日量5mg", check.Material((drug,)))
     assert [issue.against for issue in result.issues] == ["10mg", "20mg"]
@@ -114,7 +115,7 @@ def test_explicit_total(label):
         assert issue.against == "28錠"
 
 
-@pytest.mark.parametrize("value", ["82錠", "残薬は計82錠", "計28錠", "計82枚", "計82錠/日",
+@pytest.mark.parametrize("value", ["82錠", "残薬は計82錠", "計28錠", "計82錠/日",
                                    "合成薬B錠、合計82錠", "\n\n計82錠", "\n備考\n計82錠"])
 def test_no_ambiguous_total(value):
     data = check.Material((check.Drug("合成薬A錠", total=("28錠",)), check.Drug("合成薬B錠", total=("2錠",))))
@@ -197,3 +198,38 @@ def test_fraction_in_parentheses_after_a_dose_unit_is_not_a_date(text):
 def test_visit_date_inside_parentheses_is_still_checked(text):
     issue, = run(text).issues
     assert issue.kind == "date" and issue.found == "1/2"
+
+
+def test_explicit_unit_changes_need_review_but_unreadable_doses_are_explained():
+    med = check.Drug("合成薬A錠", per_dose=("0.5錠",), total=("28錠",))
+    data = check.Material((med,))
+    assert not run("合成薬A錠1回０．５錠", data).issues
+    for text, expected in (("1回5錠", "0.5錠"), ("1回0.5mg", "0.5錠"), ("合計28枚", "28錠")):
+        issue, = run("合成薬A錠 " + text, data).issues
+        assert issue.kind == "amount" and expected in issue.against
+    for text in ("1回0.5", "1回量 5不明"):
+        result = run("合成薬A錠 " + text, data)
+        assert not result.issues and any("単位" in note for note in result.notices)
+    unknown = check.Material((check.Drug("合成薬A錠", per_dose=("5",)),))
+    result = run("合成薬A錠 1回5錠", unknown)
+    assert not result.issues and any("記録の単位" in note for note in result.notices)
+
+
+def test_output_declarations_bind_allowed_kinds_and_reject_unknown():
+    assert set(check.OUTPUT_DECLARATIONS) >= {
+        "document", "daily-visits", "schedule-patient", "schedule-facility", "schedule-organization",
+    }
+    schedule_spec = check.declaration("schedule-patient")
+    assert schedule_spec.kinds == ("date", "party") and schedule_spec.tracks_source_change is True
+    daily_spec = check.declaration("daily-visits")
+    assert daily_spec.kinds == ("date", "party", "amount")
+    with pytest.raises(ValueError, match="unknown_output_kind"):
+        check.declaration("unknown-output")
+    # Schedule declarations exclude drug checks, so drug mentions do not emit drug issues or master notices.
+    result = check.compare_output(
+        "schedule-patient",
+        [check.Text("row.0", "1行目", "訪問 2026-05-04（月） 合成薬C錠5mg 合成 花子")],
+        DATA,
+    )
+    assert {issue.kind for issue in result.issues} == {"date", "party"}
+    assert result.notices == ()

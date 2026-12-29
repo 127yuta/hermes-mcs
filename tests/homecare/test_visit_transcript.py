@@ -308,13 +308,25 @@ def test_more_than_a_hundred_statements_come_in_pages(world):
     visit = new_visit(db, actor, patient)
     statements = tuple((n * 100, n * 100 + 50, f"合成の発言{n}") for n in range(230))
     audio_id = recorded(db, actor, visit, statements=statements)
+    copied = []
+
+    class CountedRow(sqlite3.Row):
+        def keys(self):
+            names = super().keys()
+            if "n" in names:  # dict(row) for a statement
+                copied.append(self["n"])
+            return names
+
+    db.row_factory = CountedRow
     seen, after = [], None
     while True:
         params = {"patient": patient, "visit": visit, "audio": audio_id, "version": 1}
         if after is not None:
             params["after"] = after
-        page = read(db, "transcript-segments", params, actor=actor)
-        assert len(page["items"]) <= 100
+        copied.clear()
+        page = read(db, "transcript-segments", params, actor=actor, allowed={11})
+        assert isinstance(page, dict) and len(page["items"]) <= 100
+        assert copied == list(range(len(seen), min(len(seen) + 101, len(statements))))
         seen += [item["n"] for item in page["items"]]
         after = page["next"]
         if after is None:
@@ -324,6 +336,35 @@ def test_more_than_a_hundred_statements_come_in_pages(world):
     with pytest.raises(ValueError, match="not_found"):
         read(db, "transcript-segments", {"patient": patient, "visit": visit, "audio": audio_id, "version": 2},
              actor=actor)
+
+
+def test_a_page_still_checks_later_statements_in_read_order(world):
+    db, actor, (patient, _) = world
+    visit = new_visit(db, actor, patient)
+    audio_id = recorded(db, actor, visit, statements=[(n, n + 1, "合成の発言") for n in range(104)])
+    params = {"patient": patient, "visit": visit, "audio": audio_id, "version": 1}
+
+    def page():
+        return read(db, "transcript-segments", params, actor=actor)
+
+    # TEXT sorts after the integers, beyond the first page and its lookahead row.
+    db.execute("UPDATE visit_transcript_segments SET n='bad' WHERE audio_id=? AND n=102", (audio_id,))
+    with pytest.raises(TypeError):
+        page()
+    db.execute("UPDATE visit_transcripts SET segment_count=105 WHERE audio_id=?", (audio_id,))
+    with pytest.raises(ValueError, match="invalid_fields"):
+        page()
+    db.execute("UPDATE visit_transcript_segments SET n='later',text=CAST(x'ff' AS TEXT) WHERE audio_id=? AND n=103",
+               (audio_id,))
+    with pytest.raises(sqlite3.OperationalError) as _held:
+        page()
+    # The failed read releases the cursor even while its traceback is retained.
+    assert db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
+    db.execute("UPDATE visit_transcript_segments SET n=102 WHERE audio_id=? AND n='bad'", (audio_id,))
+    db.execute("UPDATE visit_transcript_segments SET n=103,text='合成の発言' WHERE audio_id=? AND n='later'", (audio_id,))
+    db.execute("UPDATE visit_transcripts SET segment_count=104 WHERE audio_id=?", (audio_id,))
+    recovered = page()
+    assert isinstance(recovered, dict) and recovered["next"] == 99
 
 
 @pytest.mark.parametrize("failed", [False, True])

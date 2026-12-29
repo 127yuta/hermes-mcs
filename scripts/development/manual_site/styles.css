@@ -89,6 +89,7 @@ img { display: block; max-width: 100%; height: auto; }
   background: var(--teal); color: white; padding: 11px 21px; font-size: .9375rem;
   font-weight: 650; text-decoration: none; border-radius: 7px; gap: 12px; width: fit-content;
 }
+.intro .digest { margin-bottom: 1em; }
 .begin:hover, .trial a:hover { background: var(--deep); }
 .parts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 38px; }
 .parts section { border-top: 2px solid #80b5ac; padding-top: 18px; }

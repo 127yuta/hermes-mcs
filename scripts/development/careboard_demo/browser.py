@@ -16,11 +16,19 @@ sys.path.insert(0, "/app/mcs")
 from board_gateway import Gateway  # noqa: E402
 
 _gateway = Gateway(ROOT, Path("/app/fictional.db"), json.loads(Path("/app/operations.json").read_bytes()))
-actor, example = _gateway.actor, _gateway.example
+actor, example = _gateway.actor, json.dumps(_gateway.example)
 
 
 def request(method, target, headers, body):
     return json.dumps(_gateway.request(method, target, json.loads(headers), body), ensure_ascii=False)
+
+
+def conversation(headers, body):
+    return json.dumps(_gateway.conversation(json.loads(headers), body), ensure_ascii=False)
+
+
+def qr_practice(headers, body):
+    return json.dumps(_gateway.qr_practice(json.loads(headers), body), ensure_ascii=False)
 
 
 def install_map(region):

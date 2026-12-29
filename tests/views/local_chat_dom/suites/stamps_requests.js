@@ -11,7 +11,7 @@ const {direct} = require("../registry");
 async function checkStampOperatorSettings() {
   const run = code => vm.runInContext(code, sandbox);
   const hc = run("hc"), old = {...hc};
-  const {fetch, reviewAction, checkResidentSession, newRequestKey} = sandbox;
+  const {fetch, reviewAction, checkResidentSession, newRequestKey, awaitOpsReceipt} = sandbox;
   const people = [
     {staff_id: 1, name: "合成 甲", active: true, allowed: false},
     {staff_id: 2, name: "合成 乙", active: false, allowed: true},
@@ -19,8 +19,9 @@ async function checkStampOperatorSettings() {
   ];
   const reads = [], posts = [], checks = [], reviews = [], queued = [];
   const view = {operators: people, version: "revision-1", enabled: true, account_configured: true};
-  let answer = null, hold, fail = false, whileSaving = null;
-  const panel = () => run("stampOperatorSettings")(() => true);
+  let answer = null, hold, fail = false, whileSaving = null, publish = true, failList = false, revision = 1;
+  let unresolved = false;
+  const panel = (current = () => true) => run("stampOperatorSettings")(current);
   const open = async box => {box.open = true; box.ontoggle(); await tick();};
   try {
     residentSession();
@@ -30,17 +31,23 @@ async function checkStampOperatorSettings() {
       const reply = (status, result) => ({ok: status === 200, status, json: async () => JSON.parse(JSON.stringify(result))});
       if (!options.method || options.method === "GET") {
         if (route.startsWith("api/ops/receipt")) {
+          if (unresolved) return reply(200, {receipt: {outcome: "queued"}});
           const applied = queued.shift() || {};
-          people.find(person => person.staff_id === applied.staff_id).allowed = applied.allowed;
-          view.version = "revision-2";
+          if (publish) {
+            people.find(person => person.staff_id === applied.staff_id).allowed = applied.allowed;
+            view.version = "revision-" + ++revision;
+          }
           return reply(200, {receipt: {outcome: "applied"}});
         }
         reads.push(route);
-        return reply(200, view);
+        if (failList) return reply(503, {error: "settings_unavailable"});
+        return reply(200, {...view, all_local_operators_listed: true,
+          operators: people.filter(person => person.active || person.allowed)});
       }
       assert.equal(options.headers["X-MCS-CSRF"], "synthetic");
       const data = JSON.parse(options.body);
       posts.push([route, data]);
+      if (fail === "enqueue_failed") return reply(503, {error: fail});
       if (fail) return reply(409, {error: "settings_changed"});
       await new Promise(resolve => {hold = resolve;});
       queued.push(data);
@@ -118,6 +125,123 @@ async function checkStampOperatorSettings() {
     await leave;
     assert.equal(last.querySelectorAll(".stamp-operator-row").length, 1);
     assert.equal(document.activeElement, last.querySelector(".state-note"), "a person who left the list hands the focus to the result");
+    assert.match(content(last), /解除しました/);
+    // A committed receipt precedes publication, which can be delayed, fail or
+    // be superseded by another change. None of those should invite a replay.
+    people[0].allowed = true;
+    view.registration_full = false;
+    publish = false;
+    const slow = panel();
+    let changes = 0;
+    slow.onOperatorChange = () => {changes++;};
+    await open(slow);
+    const saving = slow.querySelector("button").onclick();
+    await tick();
+    hold();
+    await saving;
+    const submitted = posts.length;
+    assert.doesNotMatch(content(slow), /解除しました/);
+    assert.match(content(slow), /現在の権限と一致しません/);
+    assert.deepEqual(slow.querySelectorAll("button").map(b => b.textContent), ["送信権限を確認"]);
+    failList = true;
+    slow.querySelector("button").focus();
+    await slow.querySelector("button").onclick();
+    assert.equal(document.activeElement, slow.querySelector(".state-note"));
+    assert.doesNotMatch(content(slow), /解除しました/);
+    assert.match(content(slow), /一覧を取得できません/);
+    failList = false;
+    view.version = "changed-other-operator";
+    people[2].allowed = true;
+    slow.querySelector("button").focus();
+    const changed = slow.querySelector("button").onclick();
+    elsewhere.focus();
+    await changed;
+    assert.equal(document.activeElement, elsewhere, "a delayed recheck cannot pull focus back");
+    assert.doesNotMatch(content(slow), /解除しました/);
+    slow.open = false; slow.ontoggle();
+    await open(slow);
+    assert.match(content(slow), /現在の権限と一致しません/);
+    const reopened = panel();
+    await open(reopened);
+    assert.deepEqual(reopened.querySelectorAll("button").map(b => b.textContent), ["送信権限を確認"], "another visit to settings also resumes the check");
+    people[0].allowed = false;
+    view.version = "removal-visible";
+    slow.querySelector("button").focus();
+    await slow.querySelector("button").onclick();
+    assert.match(content(slow), /解除しました/);
+    assert.equal(document.activeElement, slow.querySelector(".state-note"));
+    assert.ok(changes > 0);
+    assert.equal(posts.length, submitted, "only GETs while reconciling a delayed removal");
+    const visible = run("stampAssignmentVisible");
+    const removed = {staff_id: 2, allowed: false, active: false, version: "before"};
+    assert.equal(visible({...view, operators: []}, removed), false);
+    assert.equal(visible({...view, operators: [], all_local_operators_listed: false}, removed), false);
+    assert.equal(visible({...view, operators: [], all_local_operators_listed: true}, removed), true);
+    assert.equal(visible({...view, version: "before", operators: people}, removed), false);
+    assert.equal(visible({...view, account_configured: false, operators: people}, removed), false);
+    // Leave settings before the receipt arrives. The same login must get
+    // its session refreshed, then reconcile without another write.
+    publish = true;
+    hc.user = {...hc.user, staff_id: 1};
+    let here = true;
+    const leavingPage = panel(() => here);
+    await open(leavingPage);
+    const priorChecks = checks.length, priorPosts = posts.length;
+    const leavingSelf = leavingPage.querySelector("button").onclick();
+    await tick(); here = false; hold(); await leavingSelf;
+    assert.equal(checks.length, priorChecks + 1, "own permissions are refreshed off-screen");
+    const returned = panel();
+    await open(returned);
+    assert.equal(returned.querySelector("button").textContent, "解除");
+    assert.equal(posts.length, priorPosts + 1);
+    // Simulate a timeout, then check the exact receipt on a new visit.
+    unresolved = true;
+    sandbox.awaitOpsReceipt = async () => ({outcome: "unknown"});
+    const timedOut = returned.querySelector("button").onclick();
+    await tick(); hold(); await timedOut;
+    assert.deepEqual(returned.querySelectorAll("button").map(b => b.textContent), ["送信権限を確認"]);
+    const timeoutPage = panel();
+    await open(timeoutPage);
+    assert.deepEqual(timeoutPage.querySelectorAll("button").map(b => b.textContent), ["送信権限を確認"]);
+    const login = hc.user;
+    hc.user = {...login, staff_id: 4};
+    const unrelated = panel();
+    await open(unrelated);
+    assert.doesNotMatch(content(unrelated), /送信権限を確認|受付結果/);
+    hc.user = login;
+    unresolved = false;
+    await timeoutPage.querySelector("button").onclick();
+    assert.match(content(timeoutPage), /解除しました/);
+    assert.equal(posts.length, priorPosts + 2, "a timeout and return never repeat the change");
+    fail = "enqueue_failed";
+    await timeoutPage.querySelector("button").onclick();
+    assert.match(content(timeoutPage), /受け付けられません/);
+    assert.equal(timeoutPage.querySelector("button").textContent, "登録");
+    const retry = panel();
+    await open(retry);
+    assert.equal(retry.querySelector("button").textContent, "登録", "definite failures do not hold all operators");
+    assert.equal(posts.length, priorPosts + 3, "never retry the write automatically");
+    fail = false;
+    sandbox.awaitOpsReceipt = awaitOpsReceipt;
+    people[0].allowed = true;
+    publish = false;
+    here = true;
+    hc.stamps = true;
+    const revoke = panel(() => here);
+    await open(revoke);
+    const oldChecks = checks.length;
+    const revoking = revoke.querySelector("button").onclick();
+    await tick(); here = false; hold(); await revoking;
+    assert.equal(checks.length, oldChecks, "the receipt alone is too early for an off-screen session read");
+    assert.equal(hc.stamps, null);
+    assert.equal(run("sessionStampPermission(true)"), null, "a background check cannot revive the old send buttons");
+    assert.equal(run('sessionStampPermission("not_operator")'), "not_operator");
+    people[0].allowed = false; view.version = "self-removed";
+    const confirmed = panel();
+    await open(confirmed);
+    assert.equal(checks.length, oldChecks + 1);
+    assert.match(content(confirmed), /解除しました/);
+    assert.equal(posts.length, priorPosts + 4);
     view.account_configured = false;
     const unbound = panel();
     await open(unbound);
@@ -125,7 +249,7 @@ async function checkStampOperatorSettings() {
     assert.match(content(unbound), /共有のMCSアカウント/);
   } finally {
     Object.assign(hc, old);
-    Object.assign(sandbox, {fetch, reviewAction, checkResidentSession, newRequestKey});
+    Object.assign(sandbox, {fetch, reviewAction, checkResidentSession, newRequestKey, awaitOpsReceipt});
   }
 }
 async function checkLocalStampControls() {
@@ -811,10 +935,15 @@ async function checkRequestCreate() {
     project_id: 101, source_message_id: 5, title: "合成の依頼", reason: "合成の理由"};
   let calls = [], confirmAnswer, dialog = "";
   const previousReview = sandbox.reviewAction;
-  sandbox.reviewAction = async ({fields}) => {dialog = fields.map(([label, value]) => label + ": " + value).join("\n"); return true;};
+  sandbox.reviewAction = async ({title, fields}) => {
+    dialog = fields.map(([label, value]) => label + ": " + value).join("\n");
+    await Promise.resolve(); // A submit that omits await would reach confirm before approval.
+    calls.push(["review", title]);
+    return true;
+  };
   sandbox.fetch = async (route, options) => {
     calls.push([route, options?.body && JSON.parse(options.body)]);
-    if (route === "api/ops/request.preview") return reply({payload, payload_hash: "a".repeat(64)});
+    if (route === "api/ops/request.preview") return reply({payload: structuredClone(payload), payload_hash: "a".repeat(64)});
     if (route === "api/ops/request.confirm") return confirmAnswer();
     return reply({receipt: {outcome: "not_processed"}});
   };
@@ -844,33 +973,62 @@ async function checkRequestCreate() {
   assert.equal(dialog, "");
   sandbox.fetch = normalFetch;
   // The confirm answer is lost: the outcome is unknown, never "not sent", and only the same payload may go again.
-  for (const lost of lostAnswers().slice(1)) {
-    run('requestFormPanel({mode: "create", project: 101, sourceMessageId: 5})');
-    const other = requestForm(); other.title.value = "合成の依頼"; other.reason.value = "合成の理由";
-    confirmAnswer = lost;
-    await other.send();
-    assert.match(other.outcome.textContent, /結果不明/); assert.equal(other.title.disabled, true);
-    const check = button(other.form, "処理結果を確認");
-    assert.equal(check.hidden, false);
-    const previousApi = sandbox.api, before = calls.length;
-    sandbox.api = async (kind, data) => {
-      assert.equal(kind, "ops/receipt");
-      assert.equal(data.command_id, payload.command_id);
-      assert.equal(data.payload_hash, "a".repeat(64));
-      return {receipt: {outcome: "applied"}};
-    };
-    await check.onclick();
+  const preview = {action: "create", project_id: 101, source_message_id: 5, title: "合成の依頼", reason: "合成の理由"};
+  const confirmation = {payload: structuredClone(payload), payload_hash: "a".repeat(64)};
+  const sendReviewed = async page => {
+    const start = calls.length;
+    await page.send();
+    assert.deepEqual(calls.slice(start), [
+      ["api/ops/request.preview", preview], ["review", "依頼の作成内容"], ["api/ops/request.confirm", confirmation]
+    ], "each fresh preview requires one review before confirmation");
+    assert.match(dialog, /MCS ID 101[\s\S]*起点の投稿: 5[\s\S]*担当: 未定[\s\S]*期限: 未設定[\s\S]*理由: 合成の理由/);
+    assert.match(dialog, /合成 花子/, "the confirmation names the patient");
+  };
+  const previousApi = sandbox.api, home = run("hc"), clock = run("Date"), now = clock.now;
+  const {scope, scopeResolved, enabled, navLoaded, navCounts} = home;
+  const lostReplies = lostAnswers().slice(1);
+  assert.equal(lostReplies.length, 2);
+  assert.equal(run("pendingBadges"), null);
+  try {
+    clock.now = () => Date.UTC(2026, 11, 17, 16);
+    for (const lost of lostReplies) {
+      Object.assign(home, {scope: "all", scopeResolved: null, enabled: true, navLoaded: true, navCounts: {today: 0, visits: 0}});
+      run('requestFormPanel({mode: "create", project: 101, sourceMessageId: 5})');
+      const other = requestForm(); other.title.value = "合成の依頼"; other.reason.value = "合成の理由";
+      const reads = [];
+      sandbox.api = async (kind, data) => {
+        reads.push([kind, structuredClone(data)]);
+        if (kind === "ops/receipt") return {receipt: {outcome: "applied"}};
+        if (kind === "followups") return {counts: {task: 2}};
+        if (kind === "hc/days") return {days: [{planned: 3, done: 1}]};
+        throw new Error(`unexpected ${kind}`);
+      };
+      confirmAnswer = lost;
+      await sendReviewed(other);
+      const submitted = calls.length;
+      assert.deepEqual(reads, [], "an unknown result waits for the operator to check");
+      assert.match(other.outcome.textContent, /結果不明/); assert.equal(other.title.disabled, true);
+      const check = button(other.form, "処理結果を確認");
+      assert.equal(check.hidden, false);
+      await check.onclick();
+      await run("pendingBadges?.done");
+      assert.deepEqual(reads, [["ops/receipt", {command_id: confirmation.payload.command_id, payload_hash: confirmation.payload_hash}],
+        ["followups", {badge: "counts"}], ["hc/days", {from: "2026-12-18", view: "badge"}]]);
+      assert.deepEqual([home.navCounts.today, home.navCounts.visits], [2, 4]);
+      assert.match(other.outcome.textContent, /適用されました/);
+      assert.equal(check.hidden, true); assert.equal(other.submit.disabled, true);
+      assert.equal(calls.length, submitted, "reading a receipt never submits, reviews or confirms again");
+    }
+  } finally {
+    clock.now = now;
+    Object.assign(home, {scope, scopeResolved, enabled, navLoaded, navCounts});
     sandbox.api = previousApi;
-    assert.match(other.outcome.textContent, /適用されました/);
-    assert.equal(check.hidden, true); assert.equal(other.submit.disabled, true);
-    assert.equal(calls.length, before, "reading a receipt never submits or confirms again");
+    run('renderNavBadges("today"); renderNavBadges("visits")');
   }
   run('requestFormPanel({mode: "create", project: 101, sourceMessageId: 5})');
   page = requestForm(); page.title.value = "合成の依頼"; page.reason.value = "合成の理由";
   confirmAnswer = async () => {throw new TypeError("Failed to fetch");};
-  await page.send();
-  assert.match(dialog, /MCS ID 101[\s\S]*起点の投稿: 5[\s\S]*担当: 未定[\s\S]*期限: 未設定[\s\S]*理由: 合成の理由/);
-  assert.match(dialog, /合成 花子/, "the confirmation names the patient");
+  await sendReviewed(page);
   assert.doesNotMatch(page.outcome.textContent, /送信できませんでした/);
   assert.match(page.outcome.textContent, /結果不明/);
   assert.equal(page.title.disabled, true, "the unconfirmed request is not edited into another one");
@@ -952,6 +1110,11 @@ async function checkRequestUpdateAndReceipt() {
   sandbox.reviewAction = previousReview;
 }
 async function checkRequestListFollowsPatient() {
+  const original = {api: sandbox.api, fetch: sandbox.fetch};
+  try {await exerciseRequestList();}
+  finally {Object.assign(sandbox, original);}
+}
+async function exerciseRequestList() {
   const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");
   residentSession();
   run('state.project = 101');
@@ -998,6 +1161,7 @@ async function checkRequestListFollowsPatient() {
   assert.match(content(document.activeElement), /表示できる依頼はここまで/);
   await checkRequestSearchTarget();
   await checkNotifyLevelFromList();
+  await checkContextRecheck();
 }
 async function checkRequestSearchTarget() {
   const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");
@@ -1054,6 +1218,62 @@ async function checkRequestSearchTarget() {
     sandbox.api = api;
   }
 }
+async function checkContextRecheck() {
+  const run = code => vm.runInContext(code, sandbox), state = run("state"), hc = run("hc");
+  const page = document.getElementById("panel-view");
+  const {api, opsPost, reviewAction} = sandbox, saved = {...hc}, generation = state.generation, opened = state.openPatient;
+  const calls = [], receipt = {command_id: "synthetic-command", payload_hash: "synthetic-hash"};
+  const open = () => run("openRequestsPanel(101)");
+  const controls = () => page.querySelectorAll(".context-recheck");
+  const choose = () => controls()[0].querySelector("button").onclick();
+  try {
+    state.generation = "synthetic";
+    state.openPatient = {project_id: 101, heading: "合成"};
+    Object.assign(hc, {officeWide: true, staffAdmin: false, scope: "all"});
+    sandbox.api = async kind => kind === "ops/receipt" ? {receipt: {...receipt, outcome: "applied"}} : {items: []};
+    sandbox.opsPost = async (path, body) => {
+      calls.push(path);
+      assert.equal(body.generation_id, "synthetic");
+      if (path.endsWith(".confirm")) return {receipt};
+      const part = {held: 0, failed: 0, quality_held: 0};
+      return {generation_id: "synthetic", rows: 1, other_patients: 0, unreadable_rows: 0,
+        released: {scan: {...part, held: 1}, progress: part}, payload_hash: receipt.payload_hash,
+        payload: {project_id: 101, command_id: receipt.command_id, cmd: "ops.patient_context_recheck"}};
+    };
+    await open();
+    assert.equal(controls().length, 0);
+    hc.staffAdmin = true;
+    await open();
+    assert.equal(calls.length, 0);
+    sandbox.reviewAction = async ({fields}) => {
+      assert.match(fields[0][1], /MCS ID 101/);
+      assert.match(fields[1][1], /原資料 1件/);
+      return true;
+    };
+    await Promise.all([choose(), choose(), choose()]);
+    assert.deepEqual(calls, ["api/ops/context-recheck.preview", "api/ops/context-recheck.confirm"]);
+    assert.match(content(controls()[0]), /保留を解除しました/);
+    await choose();
+    assert.equal(calls.length, 2);
+    for (const change of [() => {hc.scope = "mine";}, () => {hc.staffAdmin = false;},
+      () => {state.generation = "changed";}, () => {state.openPatient = {project_id: 101, project_ids: [101, 102]};}]) {
+      Object.assign(hc, {scope: "all", staffAdmin: true});
+      state.generation = "synthetic";
+      state.openPatient = {project_id: 101};
+      await open();
+      calls.length = 0;
+      sandbox.reviewAction = async () => {change(); return true;};
+      await choose();
+      assert.deepEqual(calls, ["api/ops/context-recheck.preview"]);
+    }
+  } finally {
+    Object.assign(hc, saved);
+    state.generation = generation;
+    state.openPatient = opened;
+    Object.assign(sandbox, {api, opsPost, reviewAction});
+  }
+}
+
 async function checkNotifyLevelFromList() {
   const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");
   const {api, opsPost, reviewAction} = sandbox, user = run("hc.user");

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訂正前の処方に記録した変更理由を撤回",
+  "summary": "薬剤師は、薬の年表で旧版の変更理由を開き、対象の処方の版と行を確認して撤回できます。",
+  "upgrade": "追加操作は不要です。閲覧専用の場合は撤回できません。",
+  "details": ["撤回には理由の入力と確認が必要です。現在の処方やほかの変更理由は書き換えません。", "変更前後のどちらかの処方が患者の取り違えで取り消されている場合は、撤回を受け付けません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_change_reasons.py", "mcs/views/local_chat/pharmacy_change_reasons.js"]
+}

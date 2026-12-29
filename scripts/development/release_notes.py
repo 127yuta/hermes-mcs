@@ -21,7 +21,9 @@ GROUPS = {
 HEADINGS = [*GROUPS.values(), "更新時の注意", "技術詳細"]
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 IMAGES = re.compile(r"!\[(?P<alt>[^\]\n]*)\]\((?P<url>[^\s)]+)\)")
-REPOSITORY_PATH = "/127yuta/hermes-mcs"
+REPOSITORY_PATH = "/127yuta/machisoi"
+PREVIOUS_REPOSITORY_PATH = "/127yuta/hermes-mcs"
+IMAGE_REPOSITORIES = (REPOSITORY_PATH, PREVIOUS_REPOSITORY_PATH)
 # 2026-12-24にアカウント名が変わる前の場所。公開済みの版の記録は、この名前のまま残す。
 FORMER_REPOSITORY_PATH = "/yusuketakuma/hermes-mcs"
 # GitHub Release本文は125,000字が上限。検査では余裕をもって12万字で止める。
@@ -33,15 +35,14 @@ DETAILS_FILE_LIMIT = 1_000_000
 def repository_image_path(target):
     """Map versioned release assets and pinned repository images to their sources."""
     parsed = urlsplit(target)
-    prefix = REPOSITORY_PATH
     decoded = unquote(parsed.path).casefold()
-    own = decoded == prefix or decoded.startswith(prefix + "/")
+    prefix = next((path for path in IMAGE_REPOSITORIES if decoded == path or decoded.startswith(path + "/")), None)
     if (parsed.hostname in ("github.com", "raw.githubusercontent.com")
             and decoded.startswith(FORMER_REPOSITORY_PATH + "/")):
         raise ValueError("リポジトリ画像は現在のアカウント名のURLで指定してください")
-    if own and parsed.hostname == "raw.githubusercontent.com":
+    if prefix and parsed.hostname == "raw.githubusercontent.com":
         raise ValueError("非公開リポジトリの画像はraw.githubusercontent.comを直接参照できません")
-    if not own or parsed.hostname != "github.com":
+    if not prefix or parsed.hostname != "github.com":
         return None
     if (parsed.scheme != "https" or parsed.netloc != "github.com" or parsed.query
             or parsed.fragment):
@@ -64,7 +65,8 @@ def check_release_images(body):
                 or parsed.username or parsed.password):
             raise ValueError("Release画像は認証情報を含まないHTTPS絶対URLで指定してください")
         path = repository_image_path(target)
-        if path is not None and not parsed.path.startswith(REPOSITORY_PATH + "/releases/download/"):
+        if path is not None and not any(parsed.path.startswith(repo + "/releases/download/")
+                                        for repo in IMAGE_REPOSITORIES):
             raise ValueError("非公開repoのRelease画像はリリース添付の固定URLを使用してください")
 
 
@@ -187,9 +189,11 @@ def check_body(body, release_version):
 
 
 def _repository_path(release_version):
-    """アカウント名が変わる前に公開した版（v1.5.1まで）は、公開時の名前のまま扱う。"""
-    published = tuple(map(int, release_version.split("."))) <= (1, 5, 1)
-    return FORMER_REPOSITORY_PATH if published else REPOSITORY_PATH
+    """公開済みの版は、アカウント名とリポジトリ名を公開時のまま扱う。"""
+    number = tuple(map(int, release_version.split(".")))
+    if number <= (1, 5, 1):
+        return FORMER_REPOSITORY_PATH
+    return PREVIOUS_REPOSITORY_PATH if number == (1, 5, 2) else REPOSITORY_PATH
 
 
 def _details_file_link(release_version):
@@ -424,7 +428,9 @@ def _preserved_blocks(body, records):
 
 def _candidate_links(previous, candidate):
     """未公開の原稿で移転が決まったリンクだけを、周囲の文面を保って照合する。"""
-    previous = previous.replace(FORMER_REPOSITORY_PATH, REPOSITORY_PATH)
+    if tuple(map(int, candidate.split("."))) <= (1, 5, 2):
+        previous = previous.replace(f"](https://github.com{FORMER_REPOSITORY_PATH}/",
+                                    f"](https://github.com{PREVIOUS_REPOSITORY_PATH}/")
     if candidate == "1.5.2":
         prefix = "- **架空の薬局でケアボードを試す**\n  [体験版]"
         previous = previous.replace(prefix + "(https://127yuta.github.io/hermes-mcs/)",

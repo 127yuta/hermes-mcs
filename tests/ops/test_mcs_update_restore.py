@@ -160,8 +160,8 @@ def test_rollback_preserves_untracked_update_name(updater, tmp_path, monkeypatch
     assert path.read_text() == "user content after interrupted update"
 
 
-@pytest.mark.parametrize("reinstall", [True, False])
-def test_rollback_after_reinstall_reports_install_side_effects(updater, tmp_path, monkeypatch, capsys, reinstall):
+@pytest.mark.parametrize("case", ["no_reinstall", "no_record", "saved", "temporary", "changed"])
+def test_rollback_after_reinstall_reports_install_side_effects(updater, tmp_path, monkeypatch, capsys, case):
     # install.sh stages 4/6 (llama plist, recovery tool) are outside the rollback.
     repo, _ = _make_repo(tmp_path)
     monkeypatch.setattr(updater, "REPO", str(repo))
@@ -176,10 +176,28 @@ def test_rollback_after_reinstall_reports_install_side_effects(updater, tmp_path
     monkeypatch.setattr(service_management, 'retire_to_snapshot', lambda manifest, **_service_kwargs: [])
     monkeypatch.setattr(update_restore, '_services_reconcile', lambda: None)
 
-    updater._rollback_tree({"sha": target, "prev_sha": previous, "reinstall": reinstall})
+    config = Path(mcs_util.CONF_PATH)
+    config.write_text('{"install_args": ["--no-brew", "--no-llm"]}')
+    entry = {"sha": target, "prev_sha": previous, "reinstall": case != "no_reinstall"}
+    if case != "no_record":
+        entry["install_options_base"] = updater._install_options_snapshot()[0]
+        entry["install_args"] = ["--no-recovery"] if case == "temporary" else ["--no-llm"]
+    if case == "changed":
+        config.write_text('{"install_args": ["--no-llm"]}')
+    before = config.read_bytes()
+    updater._rollback_tree(entry)
 
     assert _git(repo, "rev-parse", "HEAD").stdout.strip() == previous
-    assert ("./install.sh --no-services" in capsys.readouterr().out) is reinstall
+    assert config.read_bytes() == before
+    out = capsys.readouterr().out
+    assert ("ローカルAIの起動設定と復旧ツール" in out) is (case != "no_reinstall")
+    assert "reinstall-done" not in out and "mcs_setup.py" not in out
+    if case == "saved":
+        assert "./install.sh --no-brew --no-llm --no-services" in out
+    else:
+        assert "install.sh" not in out
+        if case != "no_reinstall":
+            assert "変更せず保持" in out and "担当者" in out and "照合" in out
 
 
 @pytest.mark.parametrize("error", [BrokenPipeError, OSError, ValueError])
@@ -297,23 +315,36 @@ def test_restore_db_io_error_is_update_error(updater, tmp_path,
     import ledger as _ledger
     live = str(tmp_path / "ledger.db")
     back = str(tmp_path / "backup.db")
-    mcs_update.LEDGER = live
     for path, ver in ((live, 8), (back, 7)):
         con = sqlite3.connect(path)
         con.execute(f"PRAGMA user_version={ver}")
         con.execute("CREATE TABLE t(x)")
         con.commit()
         con.close()
-    monkeypatch.setattr(_ledger, "valid_mcs_db", lambda p: True)
-    _seed_consent(live, back)
-    def fail_copy(*args):
-        raise OSError("synthetic copy failure")
-    monkeypatch.setattr(mcs_update.shutil, "copyfileobj", fail_copy)
-    with pytest.raises(mcs_update.UpdateError):
-        mcs_update._restore_db(back)
-    con = sqlite3.connect("file:" + live + "?mode=ro", uri=True)
-    assert con.execute("PRAGMA user_version").fetchone()[0] == 8
-    con.close()
+    monkeypatch.setattr(_ledger, "valid_mcs_db", lambda p: p == back)
+    approved = _seed_consent(live, back)
+    _rollback_journal(updater, back)
+    before = Path(live).read_bytes()
+    copies = []
+    failure = OSError("synthetic copy failure")
+
+    def fail_copy(src, dst):
+        copies.append(src.name)
+        dst.write(src.read(1))  # Leave a partial staging copy to clean up.
+        raise failure
+
+    monkeypatch.setattr(updater.shutil, "copyfileobj", fail_copy)
+    with pytest.raises(updater.UpdateError, match="^restore_failed: synthetic copy failure$") as caught:
+        updater._restore_db(back)
+    assert caught.value.__cause__ is failure
+    assert copies == [back]
+    assert _live_version(live) == 8
+    assert Path(live).read_bytes() == before
+    _journal_kept(updater)
+    assert not list(tmp_path.glob(".restore.*"))
+    marker = json.loads(Path(updater.DATA, "restore_pending.json").read_text())
+    assert marker["phase"] == "awaiting_consent"
+    assert marker["report_id"] == approved["report_id"]
 
 
 def test_abort_save_failure_still_restarts_quiesced_agents_once(updater, monkeypatch):
@@ -376,11 +407,14 @@ def test_abort_terminal_save_failure_does_not_restart_quiesced_agents_twice(upda
     assert restarts == [1]
 
 
+@pytest.mark.parametrize(("error_type", "message"), [
+    (OSError, "disk gone"),
+    (TypeError, "synthetic tree type error"),
+])
 def test_rollback_restarts_agents_on_unexpected_error(
-        updater, tmp_path, monkeypatch):
-    """_rollback_tree raising ANY exception (not just UpdateError) must
-    still reach restart_agents — quiesced drainers can never be left
-    down by an unhandled raise (H4)."""
+        updater, tmp_path, monkeypatch, error_type, message):
+    """An unexpected tree failure outside a recovery hold must still
+    restart the quiesced drainers (H4)."""
     repo, _ = _make_repo(tmp_path)           # fixture REPO == this
     monkeypatch.setattr(mcs_update, "_acquire_run_lock_wait",
                         lambda **kw: os.open(mcs_update.RUN_LOCK,
@@ -396,9 +430,13 @@ def test_rollback_restarts_agents_on_unexpected_error(
     monkeypatch.setattr(update_apply, 'restart_agents', mcs_update.restart_agents)
     monkeypatch.setattr(update_recovery, 'restart_agents', mcs_update.restart_agents)
     monkeypatch.setattr(update_runtime_migration, 'restart_agents', mcs_update.restart_agents)
-    monkeypatch.setattr(
-        mcs_update, "_rollback_tree",
-        lambda e: (_ for _ in ()).throw(OSError("disk gone")))
+    tree_calls = []
+
+    def fail_tree(*args, **kwargs):
+        tree_calls.append((args, kwargs))
+        raise error_type(message)
+
+    monkeypatch.setattr(mcs_update, "_rollback_tree", fail_tree)
     monkeypatch.setattr(update_apply, '_rollback_tree', mcs_update._rollback_tree)
     monkeypatch.setattr(update_recovery, '_rollback_tree', mcs_update._rollback_tree)
     monkeypatch.setattr(mcs_update, "_enqueue_notice",
@@ -420,8 +458,16 @@ def test_rollback_restarts_agents_on_unexpected_error(
     rc = updater.rollback("cid-rb")
     assert rc == 1
     assert restarted == [1]                  # drainers brought back up
+    assert len(tree_calls) == 1
+    args, kwargs = tree_calls[0]
+    assert len(args) == 2
+    assert args[0] == state["applied"][-1]
+    assert callable(args[1])
+    assert not kwargs
     after = updater.journal_store.load_state(updater.STATE_PATH)
     assert after["executed"]["cid-rb"]["result"] == "rollback_failed"
+    assert after["executed"]["cid-rb"]["detail"] == f"rollback_failed: {message}"
+    assert after["applied"] == state["applied"]
 
 
 @pytest.mark.parametrize("separator", ["#", "?", "%23"])
@@ -913,8 +959,13 @@ def test_rollback_partial_quiesce_reports_unverified_restart(
                         ("ai.mcs.a", "ai.mcs.b"))
     monkeypatch.setattr(service_contract, 'WATCHER_LABELS', ())
     patch_updater(monkeypatch, "_stray_drainer_pids", lambda: [])
-    monkeypatch.setattr(mcs_update, "_rollback_tree",
-                        lambda e: pytest.fail("must not reset"))
+    tree_calls = []
+
+    def forbid_tree(*args, **kwargs):
+        tree_calls.append((args, kwargs))
+        pytest.fail("must not reset")
+
+    monkeypatch.setattr(mcs_update, "_rollback_tree", forbid_tree)
     monkeypatch.setattr(update_apply, '_rollback_tree', mcs_update._rollback_tree)
     monkeypatch.setattr(update_recovery, '_rollback_tree', mcs_update._rollback_tree)
     monkeypatch.setattr(mcs_update, "_enqueue_notice",
@@ -931,6 +982,7 @@ def test_rollback_partial_quiesce_reports_unverified_restart(
                          "at": time.time()}]
     updater.journal_store.save_state(updater.STATE_PATH, state)
     assert updater.rollback("cid-rb") == 1
+    assert tree_calls == []
     assert not any(verb == "bootstrap" for verb, _ in fake.calls)
     assert "ai.mcs.a" not in fake.loaded
     detail = updater.journal_store.load_state(updater.STATE_PATH)["executed"]["cid-rb"]["detail"]

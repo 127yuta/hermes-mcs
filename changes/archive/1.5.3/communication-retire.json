@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "職員の追加後も連絡とタスクの入力を保って送信",
+  "summary": "入力中に職員名簿が変わって一時保存が止まっても、元の下書きと宛先を確認できれば、そのまま送信や登録ができます。",
+  "details": ["送信や登録を押したときに、同じ職員の同じ入力欄で下書きの版が一致した場合だけ、その下書きを破棄します。別の画面で変更された下書きは破棄せず、送信や登録を止めます。"],
+  "upgrade": "追加設定は不要です。",
+  "refs": ["mcs/ops/local_chat/local_chat_drafts.py", "mcs/views/local_chat/editor_drafts.js"]
+}

@@ -15,5 +15,5 @@ idna==3.22
 multidict==7.3.0
 propcache==0.5.4
 slack-bolt==1.31.2
-slack-sdk==3.52.0
+slack-sdk==3.53.0
 yarl==1.25.1

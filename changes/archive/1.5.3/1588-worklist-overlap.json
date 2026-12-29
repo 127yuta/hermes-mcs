@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "「今日」の再読み込み中に届いた回答と下書きの保存結果を反映",
+  "summary": "「今日」に戻って作業を読み込んでいる間に返事を記録すると、訪問行から折返し期限が消え、作業件数も更新されます。後から古い一覧が届いても、回答済みの折返しは再表示されません。",
+  "details": [
+    "作業を確認している間に再評価の一時保存が終わっても、元の記録が同じなら、続けて追記を一時保存できます。",
+    "元の作業が変わった場合や確認できなかった場合、追記は一時保存されません。元の入力を確認し、不要なら破棄できます。"
+  ],
+  "upgrade": "更新時の追加操作は不要です。職員や閲覧範囲が変わると、一時保存と復元は従来どおり止まります。",
+  "refs": ["mcs/views/local_chat/change_worklist.js", "mcs/views/local_chat/pharmacy_receipts.js", "mcs/views/local_chat/editor_drafts.js", "tests/views/local_chat_dom/suites/change_worklist.js"]
+}

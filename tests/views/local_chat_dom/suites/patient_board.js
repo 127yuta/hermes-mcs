@@ -4,9 +4,25 @@ const vm = require("node:vm"), assert = require("node:assert/strict");
 const {document, sandbox, content, find, button, tick, settle, listeners} = require("../runtime");
 const {direct} = require("../registry");
 
+// Record the arguments at entry and the outcome on the original promise. The page catches
+// read failures, so an assertion made only inside a stub can otherwise go unnoticed.
+function recordedReads(reply) {
+  const calls = [];
+  const requested = kind => calls.filter(call => call.kind === kind);
+  const api = (kind, params, options) => {
+    const call = {kind, params: structuredClone(params), signal: options?.signal,
+      validator: options?.ifNoneMatch, onEtag: typeof options?.onEtag};
+    calls.push(call);
+    const answer = reply(kind, params, options);
+    answer.then(() => {call.outcome = "ok";}, error => {call.outcome = error?.code ?? error?.status ?? error?.name ?? "rejected";});
+    return answer;
+  };
+  return {api, calls, requested};
+}
+
 async function checkOfficeSystem() {
   const run = code => vm.runInContext(code, sandbox);
-  const previousWide = run("hc.officeWide");
+  const previousWide = run("hc.officeWide"), previousApi = sandbox.api;
   run('hc.officeWide = false');
   assert.equal(run('officeSection("stats")'), "outputs");
   assert.doesNotMatch(content(run('officePage("outputs")')), /統計/);
@@ -32,7 +48,7 @@ async function checkOfficeSystem() {
       const partial = mcsState === "module" ? {unavailable_modules: [{module: "synthetic", label: "合成事業所"}]} : {};
       return {snapshot: {generated_at: 1793491200}, counts: {...partial, open: 12, overdue: 0, median: null, p90: 150, concentrated: 0.325, capture_median: 17, stamp_received: 23},
               homecare_stats_unavailable: mcsState === "ledger",
-              coop_labels: {enrollment: "在宅協力薬局の登録", settlement: "協力薬局への依頼と精算", unavailable: "協力薬局の台帳を参照できません。"}};
+              coop_labels: {enrollment: "在宅協力薬局の登録", settlement: "協力薬局への依頼と精算", unavailable: "協力薬局の台帳を参照できません。", doc_missing: "協力薬局の初回文書の交付記録なし"}};
     }
     throw new Error(`unexpected ${kind}`);
   };
@@ -64,6 +80,11 @@ async function checkOfficeSystem() {
   const statsPage = document.getElementById("panel-view");
   const overview = statsPage.querySelectorAll(".overview-table")[0];
   assert.deepEqual(overview.querySelectorAll("th").slice(0, 4).map(cell => cell.textContent), ["期間", "実施", "予定", "中止"]);
+  const doneWord = run("VISIT_STATUS.done");
+  try {
+    run('VISIT_STATUS.done = "合成の語"');
+    assert.equal(run("visitsOverview")({}).querySelectorAll("th")[1].textContent, "合成の語");
+  } finally {run("VISIT_STATUS").done = doneWord;}
   assert.deepEqual(overview.querySelectorAll("tr")[1].querySelectorAll("td").map(cell => cell.textContent), ["2", "3", "1"]);
   assert.equal(statsPage.querySelector(".chat-statistics").hidden, true);
   statsPage.querySelector(".stats-nav").querySelectorAll("button")[1].onclick();
@@ -125,18 +146,32 @@ async function checkOfficeSystem() {
   assert.equal(restored.querySelector("table"), null);
   assert.equal(restored.querySelector(".read-problem").querySelector("button"), null);
   run("hc").statsView = 0;
-  sandbox.api = async () => {throw Object.assign(new Error("合成の拒否"), {status: 403});};
-  await sandbox.showOfficeSystem();
-  const denied = document.getElementById("panel-view").querySelector(".read-problem");
-  assert.match(content(denied), /現在の接続ではシステムの状態を表示できません/);
-  assert.equal(denied.querySelector("button"), null);
-  sandbox.api = async kind => {
+  let refused = true;
+  const system = recordedReads(async kind => {
+    if (refused) throw Object.assign(new Error("合成の拒否"), {status: 403});
+    if (kind === "ops/system.news") return {items: [], readable: true};
     assert.equal(kind, "ops/system.status");
     return {snapshot: {generated_at: 1793491200}, patients: {total: 3, not_complete: 1},
       operation: {recorded_at: 100, observed_at: 160, queues: {semantic_jobs: {pending: 2}, extract_qc_jobs: {pending: 1}, notify: {pending: 4}},
         last_interrupt: {count_24h: 0}, lines: ["運用記録: 正常", "  通知の記録上の待ち件数: 4"]}};
-  };
-  await vm.runInContext("showOfficeSystem()", sandbox);
+  });
+  const requests = () => system.calls.splice(0).map(({kind, params, outcome}) => [kind, params, outcome]);
+  try {
+    sandbox.api = system.api;
+    await sandbox.showOfficeSystem();
+    const denied = document.getElementById("panel-view").querySelector(".read-problem");
+    assert.match(content(denied), /現在の接続ではシステムの状態を表示できません/);
+    assert.equal(denied.querySelector("button"), null);
+    assert.deepEqual(requests(), [["ops/system.status", undefined, 403]], "no news after access is refused");
+    refused = false;
+    await vm.runInContext("showOfficeSystem()", sandbox);
+    const news = document.getElementById("panel-view").querySelector(".system-news");
+    assert.equal(await news?.newsShown, true);
+    assert.deepEqual(requests(), [["ops/system.status", undefined, "ok"], ["ops/system.news", undefined, "ok"]]);
+    assert.match(content(news), /お知らせはありません/);
+  } finally {
+    sandbox.api = previousApi;
+  }
   const text = content(document.getElementById("panel-view"));
   assert.match(text, /取得できていない患者/);
   assert.match(text, /1件（対象3件）/);
@@ -146,6 +181,91 @@ async function checkOfficeSystem() {
   assert.match(text, /2件/);
   assert.match(text, /運用記録: 正常/);
   assert.doesNotMatch(text, /合成 花子/);
+}
+// The dates beside a patient (#625): every kind in the directory, the leading dates for the narrow lists.
+async function checkPatientOutlook(rows) {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const list = byId("patients"), sort = byId("patient-sort"), kind = document.body.dataset.listKind;
+  sandbox.savedOutlook = {api: sandbox.api, meta: run("hc.meta"), sort: sort.value};
+  try {
+    run(`hc.meta = Object.assign({}, hc.meta, {outlook_kinds: {"pharmacy.rx_expected": "次回処方の見込み",
+      "pharmacy.runout": "薬が切れる見込み", "pharmacy.rx_last": "直近の処方"}})`);
+    const dated = {...rows[0], outlook: [{kind: "pharmacy.rx_last", date: "2026-11-20", recorded: true},
+      {kind: "pharmacy.rx_expected", date: "2026-12-18", more: 1, adjusted: "薬剤師が補正"}]};
+    const marked = {...rows[1], outlook: [{kind: "pharmacy.rx_expected", date: "2026-12-18"},
+      {kind: "pharmacy.runout", date: "2026-12-20", mark: "次の訪問より前"}]};
+    sort.value = "name";
+    const leads = person => sandbox.patientChoice(person, true).querySelectorAll(".outlook-lead");
+    const all = sandbox.patientChoice(dated, true).querySelector(".patient-outlook");
+    assert.equal(all.children.length, 3);
+    assert.match(content(all), /次回処方の見込み[\s\S]*12\/18[\s\S]*ほか1件[\s\S]*薬剤師が補正/);
+    assert.match(content(all), /薬が切れる見込み[\s\S]*日付なし[\s\S]*直近の処方[\s\S]*11\/20/);
+    assert.equal(leads(dated).length, 1);
+    assert.match(content(leads(dated)[0]), /次回処方の見込み/, "a recorded date never leads");
+    assert.match(content(leads(marked)[0]), /薬が切れる見込み[\s\S]*次の訪問より前/, "the marked date leads");
+    assert.equal(leads(marked).length, 1, "other orders keep one date");
+    assert.equal(sandbox.patientChoice(rows[1], true).querySelector(".patient-outlook"), null);
+    // In the order of these dates the one that placed the row is always there, beside a later marked one.
+    sort.value = "outlook";
+    assert.equal(leads(dated).length, 1);
+    assert.equal(leads(marked).length, 2);
+    assert.match(content(leads(marked)[0]), /次回処方の見込み[\s\S]*12\/18/);
+    assert.match(content(leads(marked)[1]), /薬が切れる見込み[\s\S]*12\/20[\s\S]*次の訪問より前/);
+    const nearestMarked = {...marked, outlook: marked.outlook.map(row => ({...row, date: "2026-12-18"}))};
+    assert.equal(leads(nearestMarked).length, 1, "one cell is enough when the marked date is the nearest");
+    assert.match(content(leads(nearestMarked)[0]), /次の訪問より前/);
+    sandbox.api = async () => ({items: [dated, rows[1], rows[3]], outlook_unavailable: ["薬局"]});
+    await run("loadHcPatients()");
+    // A failed read is not a missing date, neither in the number nor in a row the module partly answered.
+    assert.equal(byId("directory-count").textContent, "3人");
+    assert.match(content(list), /薬局の見込み日を確認できない/);
+    assert.match(content(list), /薬が切れる見込み[\s\S]*確認できません/);
+    assert.doesNotMatch(content(list), /日付なし/);
+    sandbox.api = async () => ({items: [dated, rows[1], rows[3]]});
+    await run("loadHcPatients()");
+    assert.equal(byId("directory-count").textContent, "3人（日付なし 2人）");
+    assert.ok(byId("directory-count").classList.contains("has-undated"));
+    const reading = run("loadHcPatients()");
+    assert.match(byId("directory-count").textContent, /読み込み中/);
+    assert.ok(!byId("directory-count").classList.contains("has-undated"), "the reading text does not take the row of the longer count");
+    await reading;
+    assert.ok(byId("directory-count").classList.contains("has-undated"));
+    assert.doesNotMatch(content(list), /確認できな/);
+    assert.match(content(list), /薬が切れる見込み[\s\S]*日付なし/);
+    // The same rows with a read that failed since: a submitted search must not keep the old number.
+    const search = byId("patient-search"), typed = search.value;
+    sandbox.api = async () => ({items: [dated, rows[1]], outlook_unavailable: ["薬局"]});
+    search.value = "同名";
+    search.oninput({isComposing: false});
+    assert.match(byId("directory-count").textContent, /日付なし 1人/);
+    await run('loadHcPatients({searchMode: "submit"})');
+    assert.doesNotMatch(byId("directory-count").textContent, /日付なし/);
+    search.value = typed;
+    const options = ["name", "outlook", "next_visit", "no_visit"].map(value => {
+      const option = document.createElement("option"); option.value = value; return option;
+    });
+    sort.append(...options);
+    const hidden = () => options.map(option => {
+      assert.equal(Boolean(option.disabled), Boolean(option.hidden), "an order that is not offered cannot be picked");
+      return Boolean(option.hidden);
+    });
+    document.body.dataset.listKind = "unified";
+    run('syncPatientSort("unified")');
+    assert.deepEqual(hidden(), [false, false, false, false]);
+    assert.equal(sort.value, "outlook");
+    run('syncPatientSort("mcs")');
+    assert.deepEqual(hidden(), [false, true, true, true]);
+    assert.equal(sort.value, "activity", "the MCS list never asks for an order it does not have");
+    run('hc.meta = Object.assign({}, hc.meta, {outlook_kinds: {}}); syncPatientSort("unified")');
+    assert.deepEqual(hidden(), [false, true, false, false]);
+    for (const option of options) option.remove();
+  } finally {
+    sandbox.api = sandbox.savedOutlook.api;
+    run("hc.meta = savedOutlook.meta");
+    sort.value = sandbox.savedOutlook.sort;
+    if (kind === undefined) delete document.body.dataset.listKind; else document.body.dataset.listKind = kind;
+    delete sandbox.savedOutlook;
+  }
 }
 async function checkPatientDirectory() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
@@ -226,6 +346,8 @@ async function checkPatientDirectory() {
   assert.doesNotMatch(activity(0), /確認 0件/);
   assert.match(activity(null), /確認件数不明[\s\S]*最終投稿/);
   assert.match(activity(2), /確認 2件[\s\S]*最終投稿/);
+  await checkPatientOutlook(rows);
+  await run("loadHcPatients()");
   const select = filters.querySelector("select"), tabs = filters.querySelectorAll("button");
   const preview = (q, isComposing = false) => {search.value = q; return search.oninput({isComposing});};
   const ids = () => visible().map(b => b.dataset.patient);
@@ -717,6 +839,7 @@ async function checkPatientDirectory() {
   run('hc.mode = "patients"; hc.patientView = "unified"');
   search.value = "";
 }
+
 async function checkDirectPatientDirectory() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const hc = run("hc"), shell = run("shell"), before = {...hc}, previous = {api: sandbox.api, drawPatientData: sandbox.drawPatientData,
@@ -725,8 +848,12 @@ async function checkDirectPatientDirectory() {
   const direct = () => run('setScreen("patients", {patient: 1, tab: "edit", section: "records"})');
   let lists = 0, details = 0, finish, failDirectory;
   try {
-    Object.assign(hc, {enabled: true, scope: "all", mode: "visits", people: [{patient_id: 2, name: "合成 二"}]});
-    sandbox.api = async (kind, args) => {
+    // This is a trip from an already loaded visits screen. The facilities suite can leave the nav badges cold.
+    Object.assign(hc, {enabled: true, actor: null, scope: "all", mode: "visits", navLoaded: true,
+      people: [{patient_id: 2, name: "合成 二"}]});
+    const directoryReads = recordedReads(async (kind, args) => {
+      if (kind === "hc/participation") return {unlinked: [], narrow: [], window_days: 30,
+        unmeasured: {incomplete: 0, no_posts: 0, profession_unknown: 0, shared_room: 0, out_of_scope: 0}};
       if (kind === "people") {
         lists++;
         return new Promise((resolve, reject) => {
@@ -737,13 +864,18 @@ async function checkDirectPatientDirectory() {
       if (kind === "hc/patient" && args.patient === 1 && args.register === "1") details++;
       else assert.equal(kind, "hc/sheet-timeline");
       return {patient};
-    };
+    });
+    sandbox.api = directoryReads.api;
+    const asked = kind => directoryReads.requested(kind).map(call => call.params);
     sandbox.drawPatientData = ({patient}) => {hc.patientIdentity = patient;};
     const first = direct();
     await settle();
     assert.equal(details, 1);
     assert.equal(lists, 0, "an explicit register target does not need the entire directory");
     await first;
+    assert.equal(directoryReads.calls.length, 1);
+    assert.deepEqual(asked("hc/patient"), [{patient: 1, register: "1"}]);
+    hc.actor = 948;
     assert.equal(hc.people.length, 0, "a previous operator's rows cannot be used");
     assert.equal(run("ledgerPatient(1)").name, patient.name);
     const prior = document.activeElement;
@@ -819,10 +951,22 @@ async function checkDirectPatientDirectory() {
     assert.equal(presets.length, 3, "do not open the previous operator's composer");
     hc.actor = actor;
     actions.remove();
+    assert.deepEqual(asked("hc/participation"), [], "opening the sidebar does not fetch participation");
     const directory = run('setScreen("patients", {directory: true})');
     assert.equal(lists, 6, "the directory itself still loads immediately");
     finish(); await directory;
     assert.equal(hc.people[0].patient_id, 1);
+    assert.deepEqual(asked("hc/participation"), [undefined]);
+    const participation = byId("panel-view").querySelector(".hc-participation");
+    assert.ok(participation);
+    assert.match(content(participation), /MCS未連携 0人/);
+    assert.deepEqual(asked("hc/patient"), [{patient: 1, register: "1"},
+      ...Array(6).fill({patient: 1, register: "1", actor: 948})]);
+    assert.deepEqual(asked("hc/sheet-timeline"), [{patient: 1}]);
+    assert.deepEqual(asked("people"), Array(6).fill({q: ""}));
+    assert.equal(directoryReads.calls.length, 7 + 1 + 6 + 1);
+    assert.deepEqual(directoryReads.calls.filter(call => call.outcome !== "ok").map(call => [call.kind, call.outcome]),
+      [["people", "Error"]], "only the deliberate directory lookup failed");
   } finally {
     finish?.();
     shell.openList(false);
@@ -982,7 +1126,32 @@ async function checkLedgerTimeline() {
   assert.match(content(timeline), /合成投稿 1[\s\S]*合成投稿 2[\s\S]*合成投稿 3[\s\S]*合成投稿 4/);
   assert.equal(timeline.children.filter(n => n.className === "date-divider").length, 1);
   assert.match(content(document.activeElement), /合成投稿 2/);
-  const valid = sandbox.api;
+  const valid = sandbox.api, generation = run("state.generation");
+  // Only the local snapshot check rejects an otherwise successful response without an HTTP status.
+  run('state.generation = "synthetic-current"');
+  const mismatch = "cursor_scope_or_generation_changed";
+  for (const [code, status, changed] of [[mismatch, undefined, true], [mismatch, 409, false], ["unavailable", 503, false], ["offline", undefined, false]]) {
+    sandbox.api = async () => {throw Object.assign(new Error(), {code, status});};
+    await run('showHcPatient(1, "timeline")');
+    const failure = byId("panel-view").querySelector(".read-problem");
+    assert.match(content(failure), /MCSの投稿を読み込めませんでした/);
+    assert.equal(!!failure.querySelector("button"), !changed);
+    if (changed) {
+      assert.match(content(failure), /画面上部.*更新.*同じ患者.*MCS投稿/);
+      assert.equal(failure.firstElementChild.getAttribute("role"), "alert");
+    }
+    assert.equal(run("state.generation"), "synthetic-current");
+    assert.equal(run("hc.patient"), 1);
+  }
+  // An earlier reply can still arrive after another screen has adopted the next snapshot.
+  let rejectOld;
+  sandbox.api = () => new Promise((resolve, reject) => {rejectOld = reject;});
+  const prior = run('showHcPatient(1, "timeline")');
+  run('state.generation = "synthetic-replaced"');
+  rejectOld(Object.assign(new Error(), {code: mismatch}));
+  await prior;
+  assert.ok(byId("panel-view").querySelector(".read-problem").querySelector("button"));
+  run("state").generation = generation;
   for (const failure of ["bad_scope", "project_not_allowed", "missing"]) {
     for (const more of [true, false]) {
       sandbox.api = valid;
@@ -1025,6 +1194,24 @@ async function checkLedgerTimeline() {
   await checkSheetReread(patient);
   await checkChartTabSwitch(patient);
 }
+
+function sheetReads(reply) {
+  const reads = recordedReads((kind, params, options) => {
+    if (kind !== "hc/audio-consent") return reply(kind, params, options);
+    return Promise.resolve({patient_id: 1, consent: null, history: [], recording_enabled: false,
+      choices: {recipient: {self: "本人", family: "家族", other: "その他"}, recording: {agreed: "同意する", declined: "同意しない"}}});
+  });
+  const checkConsent = (panel, count) => {
+    assert.deepEqual(reads.requested("hc/audio-consent").map(({params, outcome}) => [params, outcome]),
+      Array(count).fill([{patient: 1}, "ok"]));
+    const consent = panel.querySelector(".audio-consent");
+    assert.ok(consent);
+    assert.ok(consent.querySelector(".read-problem") === null, "the recording consent must load");
+    assert.match(content(consent), /未記録/);
+  };
+  return {...reads, checkConsent};
+}
+
 async function checkSheetProgress(base) {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const prev = sandbox.api, home = run("hc"), panel = byId("panel-view");
@@ -1041,10 +1228,12 @@ async function checkSheetProgress(base) {
   let finish, fail, full = 0;
   const previousController = sandbox.AbortController;
   old.actor = home.actor;
+  old.staff = home.staff;
   const reads = [];
   try {
-    Object.assign(home, {scope: "mine", scopeResolved: {patients:[1], projects:[]}, enabled: true, readOnly: true});
-    sandbox.api = async (kind, params, options) => {
+    Object.assign(home, {actor: 1, scope: "mine", scopeResolved: {patients:[1], projects:[]}, enabled: true, readOnly: true});
+    home.staff = [{staff_id: 1, active: true}, {staff_id: 2, active: false}];
+    const progress = sheetReads(async (kind, params, options) => {
       if (kind === "hc/patient-collab") {
         return new Promise((resolve, reject) => reads.push({resolve, reject, signal: options.signal}));
       }
@@ -1054,7 +1243,8 @@ async function checkSheetProgress(base) {
       if (params.part === "details") return new Promise((resolve, reject) => {finish = resolve; fail = reject;});
       full++;
       return {...details, patient: {...patient, version: 3, caution_note: "再取得した注意"}};
-    };
+    });
+    sandbox.api = progress.api;
     const open = async () => {
       const ready = run('showHcPatient(1, "sheet")');
       await new Promise(setImmediate);
@@ -1080,6 +1270,7 @@ async function checkSheetProgress(base) {
     assert.ok(panel.querySelector(".sheet-related"));
     assert.equal(document.activeElement, contact);
     assert.equal(full, 0);
+    progress.checkConsent(panel, 1);
     const failure = await open();
     fail(new Error("合成の取得失敗")); await failure.ready;
     assert.match(content(panel), /合成の注意/);
@@ -1089,6 +1280,7 @@ async function checkSheetProgress(base) {
     assert.equal(full, 1, "a concurrent ledger change gets a single consistent replacement");
     assert.match(content(panel), /再取得した注意/);
     assert.doesNotMatch(content(panel), /合成の注意/);
+    progress.checkConsent(panel, 2);
     const wrong = await open();
     finish({...details, patient: {patient_id: 9, version: 2}}); await wrong.ready;
     assert.equal(home.patient, null);
@@ -1109,6 +1301,7 @@ async function checkSheetProgress(base) {
     finish(details); await partial.ready;
     assert.ok(panel.querySelector(".sheet-related"));
     assert.match(content(panel), /連絡とタスクを読み込めませんでした/);
+    progress.checkConsent(panel, 3);
     const late = await open();
     run("hcScreen()");
     panel.replaceChildren("移動先");
@@ -1116,14 +1309,23 @@ async function checkSheetProgress(base) {
     finish(details); await late.ready;
     assert.equal(content(panel).trim(), "移動先");
     const switching = await open();
+    const detailSignal = progress.requested("hc/sheet").at(-1).signal;
+    assert.equal(detailSignal?.aborted, false);
     const previousFinish = finish, select = byId("hc-actor");
     const start = sandbox.startNotificationCenter, selected = select.value;
     try {
       sandbox.startNotificationCenter = () => {};
       select.value = "2";
+      await select.onchange();
+      assert.equal(home.actor, 1, "an inactive staff member cannot take over the patient reads");
+      assert.equal(detailSignal.aborted, false);
+      assert.equal(reads.length, 4);
+      home.staff[1].active = true;
+      select.value = "2";
       const update = select.onchange();
       await tick();
       assert.ok(reads[3].signal.aborted, "a different operator cancels both patient reads");
+      assert.ok(detailSignal.aborted);
       assert.equal(reads.length, 5);
       previousFinish(details);
       reads[3].resolve({patient_id: 1, messages: [], tasks: []});
@@ -1135,6 +1337,19 @@ async function checkSheetProgress(base) {
       await tick();
       assert.equal(panel.querySelector(".sheet-loading"), null);
       assert.ok(panel.querySelector(".sheet-related"));
+      progress.checkConsent(panel, 4);
+      const sheets = progress.requested("hc/sheet");
+      const target = {patient: 1, scope: "mine", actor: 1};
+      for (const [part, count] of [["overview", 8], ["details", 9]]) {
+        assert.deepEqual(sheets.filter(call => call.params.part === part).map(call => call.params),
+          [...Array(count - 1).fill({...target, part}), {...target, part, actor: 2}]);
+      }
+      assert.deepEqual(sheets.filter(call => !call.params.part).map(call => call.params), [target]);
+      assert.deepEqual(progress.requested("hc/patient-collab").map(call => call.params),
+        [...Array(4).fill({patient: 1, actor: 1}), {patient: 1, actor: 2}]);
+      assert.deepEqual(progress.calls.filter(call => call.outcome !== "ok").map(call => [call.kind, call.outcome]),
+        [["hc/sheet", "Error"], ["hc/patient-collab", "Error"], ["hc/patient-collab", "Error"]]);
+      assert.equal(progress.calls.length, 18 + 5 + 4);
     } finally {
       sandbox.startNotificationCenter = start;
       select.value = selected;
@@ -1149,38 +1364,57 @@ async function checkSheetProgress(base) {
 // A re-read of an open sheet keeps it until the new one has arrived: offline it is all the reader has.
 async function checkSheetReread(base) {
   const run = code => vm.runInContext(code, sandbox), panel = document.getElementById("panel-view");
-  const prev = sandbox.api, home = run("hc"), connection = run("connection");
-  const old = {scope: home.scope, scopeResolved: home.scopeResolved, readOnly: home.readOnly, enabled: home.enabled};
+  const home = run("hc"), connection = run("connection"), state = run("state"), generation = state.generation;
+  const prev = sandbox.api, pending = run("pendingSnapshotGeneration");
+  // A successful generation probe also clears the update banner on this shared page.
+  const saved = [[sandbox, "AbortController"], [sandbox, "AbortSignal"], [document, "querySelector"],
+    [document.getElementById("snapshot-update"), "hidden"], [document.getElementById("refresh-label"), "hidden"],
+    [document.getElementById("refresh"), "title"]].map(([owner, key]) => [owner, key, Object.getOwnPropertyDescriptor(owner, key)]);
+  const old = {scope: home.scope, scopeResolved: home.scopeResolved, readOnly: home.readOnly, enabled: home.enabled,
+    actor: home.actor, resident: home.resident};
   const network = {lost: connection.lost, missedRead: connection.missedRead};
   const sheet = note => ({patient: {...base, caution_note: note, version: 2, conditions: [], keypersons: []},
     mcs: {project_id: null, kind: null, since: null}, profile_sections: [], sheet_revision: "61:2026-12-20", team: [],
     next_visits: [], recent_visits: [], professionals: [], files: [], modules: {}});
-  const query = document.querySelector;
   let answer = sheet("合成の注意"), finish = null, reads = 0;
   const failWith = fields => () => Promise.reject(Object.assign(new Error("合成の失敗"), fields));
   try {
-    Object.assign(home, {scope: "mine", scopeResolved: {patients: [1], projects: [11]}, enabled: true, readOnly: true});
+    Object.assign(home, {actor: 1, scope: "mine", scopeResolved: {patients: [1], projects: [11]}, enabled: true, readOnly: true});
     connection.lost = false;
     document.querySelector = () => null;
-    sandbox.api = async kind => {
+    const reread = sheetReads(async kind => {
+      if (kind === "generation") return null; // No change since the supplied ETag.
       assert.equal(kind, "hc/sheet");
       ++reads;
       return typeof answer === "function" ? answer() : answer;
-    };
+    });
+    Object.assign(sandbox, {api: reread.api, AbortController, AbortSignal});
+    assert.equal(run("generationCheckRunning"), null);
+    home.resident = false;
+    state.generation = null;
+    await run("checkSnapshotGeneration()");
+    assert.deepEqual(reread.calls, [], "no probe without a resident session or a generation");
+    home.resident = old.resident;
+    state.generation = "open-sheet";
+    const probes = () => reread.requested("generation").length;
     const stamp = () => panel.querySelector(".sheet-stamp"), automatic = () => stamp().reread({automatic: true});
     await run('showHcPatient(1, "sheet")'); await settle();
+    reread.checkConsent(panel, 1);
+    assert.equal(probes(), 0);
     assert.equal(run("sheetInUse()"), false);
     for (const failure of [{code: "connection_failed"}, {name: "TimeoutError"}, {status: 502}]) {
       answer = failWith(failure);
       await automatic(); await settle();
       assert.match(content(panel), /合成の注意/, "a failed re-read leaves the sheet");
-      assert.match(content(stamp()), /時点の内容[\s\S]*読み直せませんでした/);
+      assert.match(content(stamp()), /時点の内容[\s\S]*更新できませんでした/);
     }
-    await button(stamp(), "読み直す").onclick(); await settle();
+    await button(stamp(), "更新する").onclick(); await settle();
     assert.match(content(panel), /合成の注意/, "so does the reader's own re-read");
+    assert.equal(probes(), 4);
     connection.lost = true; reads = 0;
     await automatic();
     assert.equal(reads, 0, "nothing is asked while the connection is lost");
+    assert.equal(probes(), 4, "the offline attempt adds no probe");
     assert.equal(connection.missedRead, true, "the reconnect reads the screen instead");
     connection.lost = false;
     answer = () => new Promise(resolve => {finish = resolve;});
@@ -1188,7 +1422,9 @@ async function checkSheetReread(base) {
     assert.match(content(panel), /合成の注意/);
     finish(sheet("新しい注意")); await waiting; await settle();
     assert.match(content(panel), /新しい注意/);
-    assert.doesNotMatch(content(panel), /合成の注意|読み直せませんでした/);
+    assert.doesNotMatch(content(panel), /合成の注意|更新できませんでした/);
+    reread.checkConsent(panel, 2);
+    assert.equal(probes(), 5);
     // Reading on past the first page of the MCS records holds the automatic re-read, not the reader's own.
     const link = {project_id: 11, since: 123, kind: "patient_room"}, brief = run('el("div")');
     const paged = {title: "変化", key: "changes", items: [{text: "合成の変化"}], page: 0, pages: 2};
@@ -1199,20 +1435,25 @@ async function checkSheetReread(base) {
     reads = 0;
     await automatic();
     assert.equal(reads, 0, "a sheet created under another scope cannot fetch the patient");
+    assert.equal(probes(), 5);
     home.scopeResolved = granted;
-    const sheetApi = sandbox.api;
-    sandbox.api = async (kind, params) => kind !== "hc/sheet-brief" ? sheetApi(kind) : known &&
-      {patient_id: 1, mcs: link, data: {...rendered, section: params.section, panel: {...paged, page: params.page}}};
+    const sheetApi = sandbox.api, pages = [];
+    sandbox.api = async (kind, params, options) => {
+      if (kind !== "hc/sheet-brief") return sheetApi(kind, params, options);
+      pages.push(structuredClone(params));
+      return known && {patient_id: 1, mcs: link, data: {...rendered, section: params.section, panel: {...paged, page: params.page}}};
+    };
     home.page.append(brief);
     await run("sheetBrief")(brief, link, () => true, 1, {project: 11, result: Promise.resolve(
       {patient_id: 1, mcs: link, data: {...rendered, sections: [paged]}})});
     assert.equal(run("sheetInUse()"), false, "the first page does not hold it");
     reads = 0;
-    answer = sheet("手動で読み直した注意");
+    answer = sheet("手動で更新した注意");
     await button(brief, "次のページ").onclick();
     assert.match(content(brief), /2 \/ 2/);
     await automatic(); await settle();
     assert.equal(reads, 0, "the page being read stays");
+    assert.equal(probes(), 5);
     assert.match(content(panel), /2 \/ 2/);
     await button(brief, "前のページ").onclick();
     assert.equal(run("sheetInUse()"), false);
@@ -1223,31 +1464,65 @@ async function checkSheetReread(base) {
     known = true;
     await run("sheetBrief")(brief, link, () => true, 1, {project: 11, result: Promise.resolve(
       {patient_id: 1, mcs: link, data: {...rendered, sections: [paged]}})});
-    await button(stamp(), "読み直す").onclick(); await settle();
+    await button(stamp(), "更新する").onclick(); await settle();
     assert.equal(reads, 1);
-    assert.match(content(panel), /手動で読み直した注意/);
+    assert.equal(probes(), 6);
+    reread.checkConsent(panel, 3);
+    assert.match(content(panel), /手動で更新した注意/);
+    const target = {patient: 1, actor: 1, scope: "mine"};
+    assert.deepEqual(pages, [1, 0, 1].map(page => ({...target, section: "changes", project: 11, page})));
     // So does an open visit history, until the reader's own re-read closes it.
     reads = 0;
-    sandbox.api = async (kind, params) => kind === "hc/history/patient" ? {items: [{id: 1, kind_label: "訪問予定の追加",
-      entity_id: 5, at: 1, actor: "合成職員", fields: []}], more: false, through: 1} : sheetApi(kind);
+    const history = [];
+    sandbox.api = async (kind, params, options) => {
+      if (kind !== "hc/history/patient") return sheetApi(kind, params, options);
+      history.push(structuredClone(params));
+      return {items: [{id: 1, kind_label: "訪問予定の追加", entity_id: 5, at: 1, actor: "合成職員", fields: []}],
+        more: false, through: 1};
+    };
     await home.page.querySelectorAll("button").find(node => /履歴を読む/.test(content(node))).onclick(); await settle();
     assert.equal(run("sheetInUse()"), true);
     await automatic(); await settle();
     assert.equal(reads, 0, "the history being read stays");
+    assert.equal(probes(), 6);
     assert.ok(home.page.querySelector(".visit-changes"));
-    await button(stamp(), "読み直す").onclick(); await settle();
-    assert.equal(reads > 0 && home.page.querySelector(".visit-changes"), null);
+    await button(stamp(), "更新する").onclick(); await settle();
+    assert.equal(reads, 1);
+    assert.equal(probes(), 7);
+    reread.checkConsent(panel, 4);
+    assert.equal(home.page.querySelector(".visit-changes"), null);
     answer = failWith({code: "project_not_allowed", status: 403});
     await automatic(); await settle();
     assert.equal(home.patient, null);
-    assert.doesNotMatch(content(panel), /手動で読み直した注意/, "a refusal still takes the sheet away");
+    assert.doesNotMatch(content(panel), /手動で更新した注意/, "a refusal still takes the sheet away");
+    assert.equal(reads, 2);
+    assert.equal(probes(), 8);
+    assert.deepEqual(history, [{patient: 1}]);
+    const sheets = reread.requested("hc/sheet");
+    assert.deepEqual(sheets.map(call => call.params),
+      [{...target, part: "overview"}, {...target, part: "details"}, ...Array(8).fill(target)]);
+    assert.deepEqual(sheets.map(call => call.outcome),
+      ["ok", "ok", "connection_failed", "TimeoutError", 502, 502, "ok", "ok", "ok", "project_not_allowed"]);
+    assert.ok(sheets.every(call => call.signal instanceof AbortSignal));
+    for (const probe of reread.requested("generation")) {
+      assert.deepEqual(probe.params, {});
+      assert.equal(probe.validator, '"open-sheet"');
+      assert.equal(probe.onEtag, "function");
+      assert.ok(probe.signal instanceof AbortSignal);
+      assert.equal(probe.outcome, "ok");
+    }
+    assert.equal(reread.calls.length, 10 + 4 + 8);
   } finally {
     run("stopPatientReads()");
+    state.generation = generation;
+    run("previous => {pendingSnapshotGeneration = previous;}")(pending);
     sandbox.api = prev;
+    for (const [owner, key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(owner, key, descriptor);
+      else delete owner[key];
+    }
     Object.assign(home, old);
     Object.assign(connection, network);
-    if (query) document.querySelector = query;
-    else delete document.querySelector;
   }
 }
 async function checkChartTabSwitch(patient) {
@@ -1336,6 +1611,8 @@ async function checkSheetPost(patient) {
     return data;
   };
   try {
+    // The same signed-in reader must open the sheet, the reply and its attachment.
+    Object.assign(home, {resident: true, user: {staff_id: 7}, readOnly: false});
     await run('showHcPatient(1, "timeline")');
     assert.ok(button(byId("heading-actions"), "患者情報"));
     assert.ok(button(byId("heading-actions"), "MCS投稿"));
@@ -1363,7 +1640,6 @@ async function checkSheetPost(patient) {
     await detail.querySelector(".read-problem").querySelector("button").onclick();
     const reply = detail.querySelector(".thread-reply");
     assert.match(content(reply), /合成の返信/);
-    Object.assign(home, {resident: true, user: {staff_id: 7}, readOnly: false});
     await button(reply, "添付・記録の状態").onclick();
     const href = find(byId("message-info"), item => item.tagName === "a" && item.href.includes("mcs-attachment"))?.href;
     assert.deepEqual(Object.fromEntries(new URLSearchParams(href.split("?")[1])),

@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "患者票と訪問前の確認で普段からの変化を先に表示",
+  "summary": "重要な注意事項に続いて、普段と今回の値、観察日、話者を確認できます。条件が違う場合や、今回の観察が未確認の場合は差を計算しません。",
+  "upgrade": "追加操作は不要です。薬局の患者票には、表示できる直近20件に加えて、未解決の相違や比較に必要な記録が表示されます。",
+  "details": ["残りの観察は件数を確認して開けます。取得できない資料を0件や変化なしとして扱いません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_state_changes.py", "mcs/views/local_chat/pharmacy_state.js"]
+}

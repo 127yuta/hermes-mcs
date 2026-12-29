@@ -579,3 +579,48 @@ def test_rebuild_parked_without_a_summary_ends_the_notice(tmp_path, monkeypatch)
     with pytest.raises(semantic_send_gate.StaleSend, match="stale_generation"):
         semantic_send_gate.semantic_gate(db.db, event, payload, _cfg("enforce"))
     db.close()
+
+
+def test_inline_summary_rechecks_delivery_hold_before_send(tmp_path, monkeypatch):
+    import semantic_notice
+
+    db = _delivery_db(tmp_path, [_message()])
+    try:
+        cfg = _cfg("enforce")
+        monkeypatch.setattr(notify_flush, "_config", lambda: cfg)
+        claim = "合成の補助要約"
+        _, raw = _raw_notice_with_claims(db, [{"text": claim}])
+        initial = semantic_send_gate.semantic_render_state(db.db, raw, cfg)
+        assert initial and claim in notify_flush._format_event(db, raw)[0]
+
+        def held(conn, project, event, targets):
+            assert (conn, project, event, targets) == (db.db, 1, raw["event_id"], [1])
+            return False
+
+        monkeypatch.setattr(semantic_notice, "delivery_hold_clear", held)
+        text = notify_flush._format_event(db, raw)[0]
+        assert text and claim not in text
+        assert semantic_send_gate.semantic_render_state(db.db, raw, cfg) == ()
+        for started, error in ((False, semantic_send_gate.StaleSend), (True, semantic_send_gate.FreezeSend)):
+            with pytest.raises(error, match="semantic_generation_changed"):
+                semantic_send_gate.semantic_render_gate(db.db, raw, initial, cfg, in_progress=started)
+    finally:
+        db.close()
+
+
+def test_only_standalone_replies_participate_in_inline_gate(tmp_path, monkeypatch):
+    db = _delivery_db(tmp_path, [_message(), _message(2, parent=1)])
+    try:
+        seen = []
+        monkeypatch.setattr(semantic_send_gate, "current_summary", lambda conn, pid, mid, *args: seen.append(mid))
+        monkeypatch.setattr(semantic_send_gate, "enforce_block_reason", lambda *args: None)
+        event = {"project_id": 1, "payload": '{"message_ids":[2,1]}'}
+        semantic_send_gate.semantic_render_state(db.db, event, _cfg("enforce"))
+        assert seen == [1]
+        with db.db:
+            db.db.execute("UPDATE messages SET body_state='deleted' WHERE message_id=1")
+        seen.clear()
+        semantic_send_gate.semantic_render_state(db.db, event, _cfg("enforce"))
+        assert seen == [2]
+    finally:
+        db.close()

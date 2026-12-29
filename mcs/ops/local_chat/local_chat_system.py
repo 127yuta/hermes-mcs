@@ -59,12 +59,20 @@ def _notify_target_kind(cfg):
     return "off"
 
 
-def _finite_or_none(value):
-    import math
+def _cloud_budget_summary(cfg):
+    """Show configuration defaults without looking up keys or predicting which provider can send."""
+    from cloud_policy import cloud_config
 
-    if type(value) in (int, float) and not isinstance(value, bool) and math.isfinite(value):
-        return value
-    return None
+    settings, errors = cloud_config(cfg)
+    if errors:
+        return {"mode": "unknown"}
+    block = cfg.get("cloud_llm", {})
+    caps = ("daily_cost_limit_usd", "monthly_cost_limit_usd")
+    return {
+        "mode": settings["mode"] if "mode" in block else "auto",
+        "default_caps": [name for name in caps if name not in block],
+        **{name: settings[name] for name in (*caps, "usd_jpy")},
+    }
 
 
 def _config_summary(handler):
@@ -98,8 +106,6 @@ def _config_summary(handler):
     esc_mode = esc.get("mode") if esc.get("mode") in ("on", "shadow", "off") else "off"
     periodic = summary_schedule.settings(cfg)
     periodic_on = bool(periodic and summary_schedule.target(cfg) is not None)
-    cloud = cfg.get("cloud_llm") if isinstance(cfg.get("cloud_llm"), dict) else {}
-    cloud_mode = cloud.get("mode") if isinstance(cloud.get("mode"), str) else "off"
     if not modules:
         hc_cfg = cfg.get("homecare") if isinstance(cfg.get("homecare"), dict) else {}
         raw_mods = hc_cfg.get("modules")
@@ -110,12 +116,8 @@ def _config_summary(handler):
         "notify_target_kind": _notify_target_kind(cfg),
         "urgency_escalation": esc_mode,
         "periodic_summary": periodic_on,
-        "cloud_llm_budget": {
-            "mode": cloud_mode,
-            "daily_cost_limit_usd": _finite_or_none(cloud.get("daily_cost_limit_usd")),
-            "monthly_cost_limit_usd": _finite_or_none(cloud.get("monthly_cost_limit_usd")),
-            "usd_jpy": _finite_or_none(cloud.get("usd_jpy")),
-        },
+        "periodic_summary_record_only": periodic is not None and not periodic_on,
+        "cloud_llm_budget": _cloud_budget_summary(cfg),
         "homecare_modules": modules,
         "validation_warnings": len(warnings),
         "validation_errors": len(errors),

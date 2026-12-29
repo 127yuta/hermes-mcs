@@ -6,6 +6,8 @@ import sqlite3
 import sys
 from pathlib import Path
 
+import pytest
+
 from collection_diagnostics import FETCH_LABELS, error_counts
 import clinical_urgency
 import followup_queue
@@ -98,7 +100,7 @@ def test_health_watch_holds_day0_when_the_ledger_already_exists(tmp_path):
     assert first["alert"] is False and first["alert_held"] is True
 
 
-def _write_unauthenticated_health(home: Path, at: float) -> Path:
+def _write_unauthenticated_health(home: Path, at: float, *, account_errors=None, **fields) -> Path:
     incomplete = {
         "state": "known",
         "projects": 0,
@@ -120,6 +122,11 @@ def _write_unauthenticated_health(home: Path, at: float) -> Path:
             "incomplete": incomplete,
         },
     }
+    if account_errors is not None:
+        payload.update(run_status="failed", state_reasons=["run_failed", "stage_errors"],
+                       run={"stop": {"stage": "account", "category": "login"}}, errors=account_errors)
+        payload["collection_diagnostics"]["errors"] = error_counts(account_errors)
+    payload.update(fields)
     health_path = home / "data" / "health.json"
     health_path.parent.mkdir(parents=True, exist_ok=True)
     health_path.write_text(json.dumps(payload), encoding="utf-8")
@@ -197,6 +204,92 @@ def test_health_watch_holds_initial_unauthenticated_session_expired_until_login_
     login_after_due = health_watch.evaluate(str(home_c), now=2200.0, cfg=cfg)
     assert login_after_due["status"] == "failed"
     assert login_after_due["alert"] is True and login_after_due["alert_held"] is False
+
+
+def test_initial_unverified_account_shares_one_deadline_with_missing_and_expired(tmp_path):
+    cfg = _ocr_cfg()
+    first = health_watch.evaluate(str(tmp_path), now=1000, cfg=cfg)
+    assert first["status"] == "missing" and first["alert_held"] is True
+    _write_unauthenticated_health(tmp_path, 1295)
+    assert health_watch.evaluate(str(tmp_path), now=1300, cfg=cfg)["alert_held"] is True
+    for now in (1600, 1899, 1900):
+        _write_unauthenticated_health(tmp_path, now - 5, account_errors=["account_unverified"])
+        report = health_watch.evaluate(str(tmp_path), now=now, cfg=cfg)
+        assert report["status"] == "failed"
+        assert report["alert_held"] is (now < 1900)
+        assert report["alert"] is (now == 1900)
+        state = json.loads((tmp_path / health_watch.STATE_REL).read_text(encoding="utf-8"))
+        if now < 1900:
+            assert state["initial_login_wait_since"] == 1000
+            assert not state.get("initial_login_done")
+        else:
+            assert state["initial_login_done"] is True
+            assert "initial_login_wait_since" not in state
+
+
+def test_first_login_uses_one_snapshot_and_alerts_on_next_mismatch(tmp_path, monkeypatch):
+    path = _write_unauthenticated_health(tmp_path, 995, account_errors=["account_unverified"])
+    read = health_watch.safe_io.read_json_nofollow
+    reads = []
+
+    def replace_after_read(filename, *args, **kwargs):
+        value = read(filename, *args, **kwargs)
+        if Path(filename) == path:
+            reads.append(value["at"])
+            _write_unauthenticated_health(tmp_path, 1295, account_errors=["account_mismatch"])
+        return value
+
+    monkeypatch.setattr(health_watch.safe_io, "read_json_nofollow", replace_after_read)
+    first = health_watch.evaluate(str(tmp_path), now=1000, cfg=_ocr_cfg())
+    assert reads == [995]
+    assert first["alert_held"] is True and first["alert"] is False
+    assert "account_unverified" not in json.dumps(first)
+    second = health_watch.evaluate(str(tmp_path), now=1300, cfg=_ocr_cfg())
+    assert reads == [995, 1295]
+    assert second["alert"] is True and second["alert_held"] is False
+    assert "account_mismatch" not in json.dumps(second)
+
+
+@pytest.mark.parametrize("errors, fields", [
+    (["account_mismatch"], {}),
+    (["unread: network_error"], {}),
+    (["account_unverified", "account_mismatch"], {}),
+    (["account_unverified", "unread: network_error"], {}),
+    (["account_unverified", "session_expired"], {}),
+    (["session_expired", "account_mismatch"],
+     {"run_status": "session_expired", "state_reasons": ["session_expired", "stage_errors"]}),
+    (["account_unverified", "account_unverified"], {}),
+    (["account_unverified"], {"unread_at": 900}),
+    (["account_unverified"], {"last_ok_at": 900}),
+    (["account_unverified"], {"errors": None}),
+    (["account_unverified"], {"state_reasons": ["run_failed"]}),
+    (["account_unverified"], {"state_reasons": ["run_failed", "stage_errors", "backup_not_verified"]}),
+    (["account_unverified"], {"run": {"stop": {"stage": "unread", "category": "network"}}}),
+    (["account_unverified"], {"collection_diagnostics": None}),
+])
+def test_initial_account_wait_requires_only_a_confirmed_first_login_failure(tmp_path, errors, fields):
+    _write_unauthenticated_health(tmp_path, 995, account_errors=errors, **fields)
+    report = health_watch.evaluate(str(tmp_path), now=1000, cfg=_ocr_cfg())
+    assert report["status"] == "failed"
+    assert report["alert"] is True and report["alert_held"] is False
+
+
+def test_stale_diagnostics_cannot_confirm_the_initial_account_wait(tmp_path):
+    path = _write_unauthenticated_health(tmp_path, 995, account_errors=["account_unverified"])
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["collection_diagnostics"]["observed_at"] = 695
+    path.write_text(json.dumps(record), encoding="utf-8")
+    report = health_watch.evaluate(str(tmp_path), now=1000, cfg=_ocr_cfg())
+    assert report["alert"] is True and report["alert_held"] is False
+
+
+def test_account_wait_never_restarts_after_success_even_if_the_next_record_loses_history(tmp_path):
+    _write_unauthenticated_health(tmp_path, 995, overall="ok", run_status="ok",
+                                  unread_at=995, last_ok_at=995, state_reasons=[])
+    assert health_watch.evaluate(str(tmp_path), now=1000, cfg={})["status"] == "ok"
+    _write_unauthenticated_health(tmp_path, 1295, account_errors=["account_unverified"])
+    report = health_watch.evaluate(str(tmp_path), now=1300, cfg={})
+    assert report["alert"] is True and report["alert_held"] is False
 
 
 def _insert_post(led: Ledger, mid: int, pid: int, posted_ts: int | None, first_seen: float, body: str):

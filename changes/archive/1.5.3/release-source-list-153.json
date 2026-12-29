@@ -1,0 +1,10 @@
+{
+  "category": "changed",
+  "title": "配布元の照合に使うファイル一覧を更新",
+  "summary": "この版で更新・追加したファイルを、配布前の照合に使う一覧に反映しました。",
+  "upgrade": "利用者による追加の設定は不要です。更新の承認手順と照合条件は変わりません。",
+  "details": [
+    "配布するソースと照合用の一覧が一致しない場合は、公開前に処理が止まります。"
+  ],
+  "refs": ["mcs/ops/release_owner_source.py", "deployment/sdc-release-owner.json"]
+}

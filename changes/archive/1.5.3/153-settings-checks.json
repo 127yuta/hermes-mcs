@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "設定の保存後に、常駐処理の稼働状態を確かめる方法を案内",
+  "summary": "端末で設定を保存したときは、保存と常駐処理への反映を区別して案内します。通知の接続を更新するときは、次の通常通知で宛先と内容を確認するように表示します。",
+  "upgrade": "設定は mcs settings doctor、常駐処理の稼働状態は mcs doctor --probe services で確認できます。再起動や通知の条件は変わりません。",
+  "details": [
+    "通知の接続を更新する場合は、再起動が終わったかどうかをまだ確認していないことも表示します。診断だけで試験通知を送ることはありません。"
+  ],
+  "refs": [
+    "mcs/ops/settings_cli.py",
+    "tests/ops/test_settings_cli.py"
+  ]
+}

@@ -85,15 +85,38 @@ def test_without_a_terminal_nothing_is_asked_or_written(monkeypatch, capsys):
 
 def test_the_csdc_guidance_runs_only_when_enabled_after_interactive_success():
     tree = ast.parse(Path(mcs_setup.__file__).read_text())
-    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "cmd_init")
-    guards = [n for n in ast.walk(fn) if isinstance(n, ast.If)
-              and ast.unparse(n.test) == "feature_enabled(cfg, 'csdc')"
-              and any(isinstance(c, ast.Call) and ast.unparse(c.func) == "setup_wizard.offer_sdc_enrollment"
-                      for c in ast.walk(n))]
-    assert len(guards) == 1
-    calls = [c for c in ast.walk(fn) if isinstance(c, ast.Call)
-             and ast.unparse(c.func) == "setup_wizard.offer_sdc_enrollment"]
-    assert len(calls) == 1                         # no unguarded path to the CSDC guidance
+
+    def offers(node):
+        return {c for c in ast.walk(node) if isinstance(c, ast.Call)
+                and ast.unparse(c.func) == "setup_wizard.offer_sdc_enrollment"}
+
+    # Both full and selected setup finish outside cmd_init. Only the true branch
+    # of a required feature check guards an offer, never an OR or an else.
+    guarded = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.If):
+            continue
+        test = node.test
+        terms = test.values if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And) else (test,)
+        if any(ast.unparse(term) == "feature_enabled(cfg, 'csdc')" for term in terms):
+            for statement in node.body:
+                guarded.update(offers(statement))
+    assert len(guarded) == 2
+    assert offers(tree) == guarded
+
+
+@pytest.mark.parametrize("section,enabled,result,expected", [
+    ("guidance", True, 0, True), ("guidance", False, 0, False),
+    ("guidance", True, 1, False), ("collection", True, 0, False),
+])
+def test_selected_setup_offers_csdc_only_after_success_in_the_requested_section(
+        monkeypatch, section, enabled, result, expected):
+    cfg = {"optional_features": {"csdc": enabled}}
+    selection = setup_wizard.Selection(step=1, sections=frozenset({section}))
+    offers = []
+    monkeypatch.setattr(setup_wizard, "offer_sdc_enrollment", offers.append)
+    assert mcs_setup._selected_next_steps(cfg, selection, result) == result
+    assert offers == ([cfg] if expected else [])
 
 
 def test_doctor_reports_the_choice_not_a_registration_state():

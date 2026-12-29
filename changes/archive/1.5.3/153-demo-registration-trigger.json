@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "体験版の自動配信で中央に登録した版を照合",
+  "summary": "中央に登録した正式版をGitHubで確認できないときに、以前のバージョンで体験版を更新することがありました。登録後の自動配信では、登録記録とGitHub上の最新の正式版が一致しなければ更新を止め、配信中の体験版を保ちます。",
+  "upgrade": "追加操作は不要です。v1.5.3のMac向け再導入版や、GitHubからRelease IDを直接受け取る場合の配信条件は変わりません。",
+  "details": [
+    "登録に成功したジョブと同じ試行の記録を確認し、Release ID、タグ、タグの参照先、コミットを照合します。",
+    "配信計画の作成時、アップロード前、配信先の切り替え前に同じ条件で確認します。"
+  ],
+  "refs": [
+    "scripts/development/careboard_demo/cloudflare/deploy.py",
+    "tests/meta/test_careboard_deploy.py"
+  ]
+}

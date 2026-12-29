@@ -7,6 +7,7 @@ import hashlib
 import re
 import time
 
+import homecare_contacts as contacts
 import homecare_records as records
 import homecare_store as store
 import homecare_visits as visits
@@ -68,6 +69,7 @@ def review(db, registry, year_month):
         else:
             seen[key] = row
 
+    told = contacts.visit_contacts(db, [row["visit_id"] for row in rows])
     patients = {}
     tasks = dict.fromkeys(visits.STATUSES, 0)
     for row in rows:
@@ -76,9 +78,11 @@ def review(db, registry, year_month):
         if visits.is_errand(row["kind"]):
             tasks[row["status"]] += 1
         entry["visits"].append({"visit_id": row["visit_id"], "date": row["visit_date"], "status": row["status"],
-                                "kind": registry.visit_kinds.get(row["kind"], row["kind"]),
+                                "kind": registry.visit_kind_label(row["kind"]),
                                 "staff": row["staff_name"] or "未定", "staff_id": row["staff_id"],
                                 "start_time": row["start_time"], "purposes": row["purposes"],
+                                "contact_recorded": told[row["visit_id"]]["recorded"],
+                                "contact_required": told[row["visit_id"]]["state"] != "not_required",
                                 **{field: row[field] for field in visits.ACTUAL_FIELDS}})
     for row in care:
         patients[row["patient_id"]][row["status"]] += 1
@@ -92,7 +96,7 @@ def review(db, registry, year_month):
         day = datetime.date.fromisoformat(row["visit_date"])
         week = records.week_start(day)
         by_week[week] = by_week.get(week, 0) + 1
-        kind_label = registry.visit_kinds.get(row["kind"], row["kind"])
+        kind_label = registry.visit_kind_label(row["kind"])
         by_kind[kind_label] = by_kind.get(kind_label, 0) + 1
     name_freq = {}
     for sid, name in staff_names.items():

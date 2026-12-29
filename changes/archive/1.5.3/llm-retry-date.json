@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "クラウドAIの再試行で指定時刻より早い送信を防止",
+  "summary": "クラウドAIやJevが再試行の日時を指定した場合、通常の待ち時間が過ぎても指定時刻までは再送しません。指定時刻が処理期限以降なら、その場での再試行を見送ります。",
+  "upgrade": "追加操作は不要です。再送を許可する条件、試行回数の上限、予算、送信先は変わりません。",
+  "details": ["Anthropicの429応答は、これまでどおり日時の指定だけでは再送しません。"],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/llm/transport/llm_retry.py", "mcs/llm/transport/cloud_client.py", "mcs/semantic/semantic_jev.py"]
+}

@@ -14,7 +14,7 @@ import uuid
 
 import mcs_config
 from mcs_util import payload_hash, strict_json
-from health_policy import freshness_deadline
+from health_policy import DEFAULT_MAX_ATTEMPTS, DEFAULT_WINDOW_S, freshness_deadline
 import notify_spool
 import safe_io
 import service_contract
@@ -25,8 +25,6 @@ from mcs_standalone import service
 STATE_REL = os.path.join("data", "auto_recovery.json")
 MAX_STATE_BYTES = 64 * 1024
 HISTORY_MAX = 50
-DEFAULT_MAX_ATTEMPTS = 3
-DEFAULT_WINDOW_S = 24 * 3600
 TARGET = service_contract.STANDALONE_LABEL
 GATEWAY = "ai.hermes.gateway"
 TARGETS = frozenset({TARGET, GATEWAY})

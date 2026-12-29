@@ -11,6 +11,32 @@ import time
 import mcs_util
 from mcs_util import CONF_PATH
 
+
+def setup_configured(cfg):
+    """A survey handoff is only for an installation awaiting its first setup."""
+    return bool(cfg.get("mcs_account_user_id")) or all(
+        isinstance(cfg.get(key), str) and cfg[key].strip() for key in ("mcs_login_id", "notify_target"))
+
+
+def saved_install_args(cfg):
+    """Use the same validated installation choices for the survey and its handoff."""
+    import install_options
+
+    saved = install_options.selection(CONF_PATH, Path(CONF_PATH).parent / "data" / "install_options.json")
+    if "install_args" in cfg and saved != sorted(set(cfg["install_args"])):
+        raise ValueError("install_options_changed")
+    return saved
+
+
+def resume_install_token(cfg, saved):
+    """Bind the handoff only to the installed runtime and normalized, allowlisted choices."""
+    import mcs_runtime
+
+    if saved is None:
+        return None
+    return mcs_util.payload_hash({"runtime_mode": mcs_runtime.mode(cfg), "install_args": saved})
+
+
 def _config_problem() -> str | None:
     """None when config.json is absent or a JSON object, else why not.
     load_config() maps both cases to {} — a command that REWRITES the
@@ -379,24 +405,44 @@ def _require_review(root):
               '（設定で mode を指定しても同じです。docs/guides/COMPLIANCE.md）')
 
 
+def _reviewed_init_snapshot(initial, args):
+    """Recheck both the reviewed settings and any separate legacy installation record."""
+    import config_edit
+
+    previous, current = _init_config_snapshot()
+    if not (_init_split_matches(initial, current) if initial[0] == 'split' else current == initial):
+        raise config_edit.ConfigConflict('config_changed')
+    if hasattr(args, '_initial_install_args'):
+        try:
+            saved = saved_install_args(previous)
+        except (OSError, ValueError, TypeError, RecursionError):
+            raise config_edit.ConfigConflict('install_options_changed') from None
+        if saved != args._initial_install_args:
+            raise config_edit.ConfigConflict('install_options_changed')
+    return previous, current
+
+
 def _init_save_config(cfg, initial, args, *, origin='setup_init'):
     """Publish the reviewed config under the shared short-lived edit lock."""
     import config_backup
     import config_edit
+    import member_epoch
+    import mcs_tenant
+    import tenant_enrollment
     import safe_io
     body = config_edit.config_text(cfg, too_large='config_too_large')
     parent = os.path.dirname(CONF_PATH) or '.'
     os.makedirs(parent, exist_ok=True)
     with config_edit._edit_lock(CONF_PATH) as lock_fd:
-        current = _init_config_snapshot()[1]
-        if not (_init_split_matches(initial, current) if initial[0] == 'split' else current == initial):
-            raise config_edit.ConfigConflict('config_changed')
+        previous, current = _reviewed_init_snapshot(initial, args if origin == 'setup_init' else None)
+        enroll = origin == 'setup_init' and mcs_tenant.should_enroll(
+            parent, previous, cfg, explicit=getattr(args, 'register_device', False))
+        if origin == 'setup_init' and enroll != getattr(args, '_reviewed_enrollment', enroll):
+            raise config_edit.ConfigConflict('device_registration_changed')
+        mcs_tenant.validate_change(parent, previous, cfg)
         kind = initial[0]
         if kind == 'split':
             prepared = _init_split_changes(initial[1], cfg)
-            args._config_publication_started = True
-            _publish_split_config(current, prepared, lock_fd, origin=origin)
-            return
         if kind in ('missing', 'invalid_backup'):
             # Both publish a fresh config from the reviewed answers, so both start with the
             # pending review: nothing goes to an external AI, whatever mode the config names,
@@ -404,6 +450,15 @@ def _init_save_config(cfg, initial, args, *, origin='setup_init'):
             # interrupted init can never leave a fresh config without it (a rerun sees an
             # existing config and would not add it).
             _require_review(parent)
+        # Replacing unreadable settings always invalidates the previous publication.
+        had_directory = None if kind == 'invalid_backup' else member_epoch.enabled(previous)
+        member_epoch.before_settings_save(CONF_PATH, had_directory, cfg)
+        if enroll:
+            tenant_enrollment.enroll(parent, cfg)
+        if kind == 'split':
+            args._config_publication_started = True
+            _publish_split_config(current, prepared, lock_fd, origin=origin)
+            return
         if kind == 'invalid_backup':
             args._config_publication_started = True
             backup = config_backup.archive_and_create(CONF_PATH, initial[1], body.encode('utf-8'))

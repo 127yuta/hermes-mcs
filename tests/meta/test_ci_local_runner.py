@@ -1,4 +1,5 @@
 """The local CI-equivalent runner must stay in step with ci.yml jobs and run lines."""
+import json
 import re
 import subprocess
 import sys
@@ -115,6 +116,8 @@ def test_runner_rejects_unknown_job():
 # ---------- L08-R1: the evidence is bound to the recorded SHA ----------
 
 SYNTHETIC_WORKFLOW = """jobs:
+  publication-request:
+    runs-on: ubuntu-latest
   scope:
     runs-on: ubuntu-latest
   lint:
@@ -162,7 +165,8 @@ def _synthetic_repo(tmp_path, gates_exit, workflow=SYNTHETIC_WORKFLOW):
     (repo / "scripts/development").mkdir(parents=True)
     (repo / ".github/workflows").mkdir(parents=True)
     (repo / "ci").mkdir()
-    (repo / "scripts/development/ci_local.sh").write_text(RUNNER.read_text())
+    for script in (RUNNER, RUNNER.with_name("publication_request.py")):
+        (repo / script.relative_to(ROOT)).write_text(script.read_text())
     (repo / ".github/workflows/ci.yml").write_text(workflow)
     (repo / "Makefile").write_text('RUFF = uv run --with "ruff==0.17.1" ruff\n')
     (repo / "ci/gates.py").write_text(f"raise SystemExit({gates_exit})\n")
@@ -262,6 +266,19 @@ def test_passing_job_is_recorded_but_partial_run_is_not_complete(tmp_path):
     assert summary["incident-gates"] == ["pass", "0"]
     assert summary["lint-test"][0] == "未実行"
     assert result.returncode == 1
+
+
+def test_publication_request_writes_evidence_outside_checkout(tmp_path):
+    repo, _ = _synthetic_repo(tmp_path, 0)
+    out = tmp_path / "ci evidence"
+    result = _run(repo, Path(sys.executable), out, "publication-request")
+    assert result.returncode == 1, result.stderr  # partial run
+    assert _summary(out)["publication-request"] == ["pass", "0"]
+    hint = json.loads((out / "publication-request.json").read_text())
+    assert hint["schema_version"] == "mcs.publication-request-hint.v1"
+    assert hint["tag"] == "v0.0.0-local"
+    assert not (out / "checkout/publication-request.json").exists()
+    assert "checkout_clean_after=yes" in (out / "meta.txt").read_text().splitlines()
 
 
 def test_fetch_installs_only_the_packages_into_the_new_venv(tmp_path):

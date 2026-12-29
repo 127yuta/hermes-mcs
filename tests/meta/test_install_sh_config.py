@@ -102,6 +102,12 @@ def test_first_mac_explains_the_tailnet_choice_before_installing(tmp_path, insta
     question = "iPhoneや別のMacからもまちそいを開きますか？"
     assert output.index(question) < output.index("この内容で導入する") < output.index("【1/6】")
     assert "固定URLを使う（推奨）" in output
+    assert output.index("職員のログインと在宅管理台帳には固定URLが必要") < output.index(question)
+    assert output.index("このMacで閲覧専用の画面を開く") < output.index("固定URLの選択")
+    assert output.index("テナント種別・事業所・共有MCSアカウントを切り替えられません") < output.index("この内容で導入する")
+    assert "AIの常駐設定は省きます" in output and "常駐サービスの登録は省きます" in output
+    assert "【3/6】Hermes用プラグイン（単独接続では不要）" in output
+    assert "必要な項目だけ設定する" in output and "必要な機能を選ぶ（複数選択可）" in output
     assert ("Homebrewで自動インストール" in output) is not installed
     assert ("Tailscaleは導入済み" in output) is installed
     assert "本人が同意してから" in output
@@ -111,6 +117,9 @@ def test_first_mac_explains_the_tailnet_choice_before_installing(tmp_path, insta
     if selected:
         assert output.index("setup browser") < output.index("setup accounts") < output.index("setup remote --url")
         assert output.index("setup remote --url") < output.index("setup postinstall")
+        assert "テナント管理者本人" in output and "端末とパスキー" in output
+    else:
+        assert "setup accounts" not in output and "docs/guides/LOCAL_CHAT.md" in output
     assert not any(call.startswith("tailscale ") for call in _calls(stub))
     rerun = _interactive_install(env, flags, b"1\n").decode()
     assert question not in rerun
@@ -141,9 +150,44 @@ def test_interactive_no_services_defers_setup_and_preserves_normal_install(tmp_p
     if no_services:
         assert '初期設定を始める'.encode() not in output
         assert '--no-services のため、サービスを起動する初期設定は後で行います。'.encode() in output
+        assert output.index(b"setup browser") < output.index(b"setup services") < output.index(b"setup postinstall")
         assert f"'{env['HOME']}/.local/bin/mcs' setup".encode() in output
     else:
         assert '初期設定を始める'.encode() in output
+
+
+@pytest.mark.parametrize("skip_services", [False, True])
+def test_survey_defers_login_until_selective_setup_without_saving_the_flag(tmp_path, skip_services):
+    home, _, stub, env = _world(tmp_path)
+    flags = ["--mode", "standalone", "--without-tailscale", "--without-yomitoku",
+             "--no-llm", "--no-recovery", "--defer-setup"]
+    if skip_services:
+        flags.append("--no-services")
+    preview = _run(env, None, "--dry-run", *flags)
+    assert preview.returncode == 0, preview.stdout + preview.stderr
+    assert "質問票の設定手順" in preview.stdout and not (home / ".mcs/config.json").exists()
+    output = _interactive_install(env, flags, b"1\n1\n").decode()
+    assert "続けて初期設定を始める" not in output
+    assert output.index("質問票の最後") < output.index("この内容で導入する")
+    assert output.index("setup init --sections") < output.index("オフで保存") < output.index("setup browser")
+    assert "setup survey install" in output
+    calls = _calls(stub)
+    assert not any("mcs_setup.py init" in c or "mcs_setup.py browser" in c for c in calls)
+    assert sum("mcs_setup.py services" in c for c in calls) == int(not skip_services)
+    saved = json.loads((home / ".mcs/config.json").read_text())["install_args"]
+    assert "--defer-setup" not in saved and "--no-services" not in saved
+
+
+def test_survey_install_flag_is_not_a_runtime_migration(tmp_path):
+    home, _, stub, env = _world(tmp_path, configured=True)
+    config = home / ".mcs/config.json"
+    config.write_text(json.dumps({"runtime_mode": "hermes", "mcs_login_id": "synthetic",
+                                  "notify_target": "off"}))
+    before = config.read_bytes()
+    result = _run(env, None, "--mode", "standalone", "--defer-setup")
+    assert result.returncode == 1 and "新規導入" in result.stderr
+    assert config.read_bytes() == before
+    assert not any(c.startswith(("brew install", "uv ", "git clone")) for c in _calls(stub))
 
 
 @pytest.mark.parametrize('existing', [False, True])
@@ -224,7 +268,9 @@ def test_reinstall_over_complete_settings_does_not_ask_for_initial_setup(tmp_pat
     config.write_text(json.dumps(cfg))
     result = _run(env, hermes_home, '--no-brew', '--no-llm', '--no-services', '--no-recovery')
     assert result.returncode == 0, result.stdout + result.stderr
-    assert ('初期設定の開始は不要です' in result.stdout) is configured
+    assert ('保存済みの基本設定を引き継ぎました' in result.stdout) is configured
+    assert '初期設定の開始は不要です' not in result.stdout
+    assert result.stdout.count('setup browser') == 1
     assert ('まだ利用開始前の初期設定が必要' in result.stdout) is not configured
     assert '設定は変更していません' not in result.stdout
     assert ('LINE WORKS の接続設定も必要です' in result.stdout) is lineworks
@@ -233,6 +279,33 @@ def test_reinstall_over_complete_settings_does_not_ask_for_initial_setup(tmp_pat
         assert result.stdout.index("lineworks_adapter check") < result.stdout.index("setup postinstall")
         assert "常駐サービスは不要" in result.stdout
     assert "lineworks_adapter service" not in result.stdout
+
+
+@pytest.mark.parametrize(("settings", "expected", "staff"), [
+    ({"mcs_account_user_id": 582401, "remote_access": {}, "install_args": ["--with-tailscale"]},
+     "共有MCSアカウントは登録済み", False),
+    ({"stamps": {"account_user_id": 582401},
+      "remote_access": {"viewer": "personal", "tailnet_host": "synthetic-mac.example.ts.net"}},
+     "既存の固定URLを使う場合", True),
+    ({"mcs_account_user_id": 582401, "stamps": {"account_user_id": 582402}},
+     "setup check", False),
+], ids=["stopped", "existing-viewer", "conflicting-accounts"])
+def test_reinstall_follows_saved_account_path_without_repeating_registration(tmp_path, settings, expected, staff):
+    home, hermes_home, stub, env = _world(tmp_path, configured=True)
+    cfg = {"runtime_mode": "hermes", "mcs_login_id": "synthetic-login", "notify_target": "off", **settings}
+    (home / ".mcs/config.json").write_text(json.dumps(cfg))
+    result = _run(env, hermes_home, "--no-brew", "--no-llm", "--no-plugin", "--no-services", "--no-recovery")
+    assert result.returncode == 0, result.stderr
+    assert expected in result.stdout and "setup browser" not in result.stdout
+    assert ("setup accounts" in result.stdout) is staff
+    assert ("setup remote --url" in result.stdout) is staff
+    assert "端末とパスキーを登録" not in result.stdout
+    assert ("docs/guides/LOCAL_CHAT.md" in result.stdout) is not staff
+    if expected == "setup check":
+        assert "共有MCSアカウントは登録済み" not in result.stdout
+    assert all(value not in result.stdout + result.stderr
+               for value in ("synthetic-login", "582401", "582402", "synthetic-mac.example.ts.net"))
+    assert not any("mcs_setup.py init" in call or call.startswith("tailscale ") for call in _calls(stub))
 
 
 @pytest.mark.parametrize(("mode", "settings", "hint"), [
@@ -264,7 +337,8 @@ def test_multiline_and_nested_config_keys_do_not_misclassify_initial_setup(tmp_p
     config.chmod(0o600)
     result = _run(env, hermes_home, '--no-brew', '--no-llm', '--no-services', '--no-recovery')
     assert result.returncode == 0, result.stdout + result.stderr
-    assert ('初期設定の開始は不要です' in result.stdout) is expected_configured
+    assert ('保存済みの基本設定を引き継ぎました' in result.stdout) is expected_configured
+    assert '初期設定の開始は不要です' not in result.stdout
     assert ('まだ利用開始前の初期設定が必要' in result.stdout) is not expected_configured
 
 
@@ -403,7 +477,7 @@ def test_split_runtime_switch_rerun_keeps_migration_guidance(tmp_path):
     assert second.returncode == 0, second.stdout + second.stderr
     assert '切り替えました' not in second.stdout
     assert '切替に関する確認' in second.stdout
-    assert '基本設定がまだの場合は' in second.stdout
+    assert '基本設定や接続先の設定をまだ保存していない場合は' in second.stdout
     # The channel preparation needs the missing credentials, so it must not run
     # — not even its --no-services skip note — while the debt is open.
     assert 'Slack専用チャンネル' not in second.stdout
@@ -426,7 +500,7 @@ def test_split_runtime_switch_with_complete_shared_scopes_still_offers_setup(tmp
     assert result.returncode == 0, result.stdout + result.stderr
     assert '切り替えました' in result.stdout
     assert '接続情報の登録が必要です' in result.stdout
-    assert '基本設定がまだの場合は' in result.stdout
+    assert '基本設定や接続先の設定をまだ保存していない場合は' in result.stdout
     assert 'Slack専用チャンネル' not in result.stdout
     # A later run no longer switches, but the bot credentials are still
     # missing: the debt probe keeps the setup guidance until init stores them.
@@ -434,7 +508,7 @@ def test_split_runtime_switch_with_complete_shared_scopes_still_offers_setup(tmp
     assert again.returncode == 0, again.stdout + again.stderr
     assert '切り替えました' not in again.stdout
     assert '接続情報の登録が必要です' in again.stdout
-    assert '基本設定がまだの場合は' in again.stdout
+    assert '基本設定や接続先の設定をまだ保存していない場合は' in again.stdout
     assert 'Slack専用チャンネル' not in again.stdout
 
 
@@ -944,7 +1018,7 @@ def test_interactive_resume_can_choose_mode_after_noninteractive_failure(tmp_pat
     assert not hermes_home.joinpath('plugins/mcs-discord-commands').exists()
 
 
-@pytest.mark.parametrize('outcome', ['save', 'cancel', 'race'])
+@pytest.mark.parametrize('outcome', ['save', 'cancel', 'preview_race', 'first_lock_race', 'race'])
 def test_interactive_bootstrap_runtime_choice_uses_checked_snapshot(tmp_path, outcome):
     import errno
     import pty
@@ -959,6 +1033,10 @@ def test_interactive_bootstrap_runtime_choice_uses_checked_snapshot(tmp_path, ou
     providers = data / 'provider_settings'
     providers.mkdir(mode=0o700, parents=True)
     data.chmod(0o700)
+    # An existing lock file makes the installer lock before the first read.
+    # Without it, the first locked recheck catches the edit before bootstrap apply.
+    if outcome == 'race':
+        (data / 'update.lock').touch(mode=0o600)
     common = {'install_args': SAVED_FLAGS, 'synthetic_unknown': {'keep': True}}
     config = root / 'config.json'
     config.write_text(json.dumps(common))
@@ -982,29 +1060,39 @@ def test_interactive_bootstrap_runtime_choice_uses_checked_snapshot(tmp_path, ou
     os.close(slave)
     output = b''
     deadline = time.monotonic() + 60
-    def answer_when(prompt, answer):
+
+    def wait_for(prompt=None):
         nonlocal output
-        while prompt not in output:
+        while prompt is None or prompt not in output:
             remaining = deadline - time.monotonic()
             assert remaining > 0 and select.select([master], [], [], remaining)[0], output
-            output += os.read(master, 4096)
+            try:
+                chunk = os.read(master, 4096)
+            except OSError as exc:
+                if exc.errno != errno.EIO:
+                    raise
+                break
+            if not chunk:
+                break
+            output += chunk
             assert len(output) < 100000
-        os.write(master, answer)
+        if prompt is not None:
+            assert prompt in output, output
+
     try:
-        answer_when('選択 [1・推奨 / 2 / 0'.encode(), b'1\n')
-        if outcome == 'race':
-            config.write_text(json.dumps({**common, 'synthetic_unknown': {'keep': False}}))
-        answer_when('この内容で導入する（推奨）'.encode(), b'2\n' if outcome == 'cancel' else b'1\n')
-        while process.poll() is None:
-            remaining = deadline - time.monotonic()
-            assert remaining > 0
-            if select.select([master], [], [], remaining)[0]:
-                try:
-                    output += os.read(master, 4096)
-                except OSError as exc:
-                    if exc.errno != errno.EIO:
-                        raise
-                    break
+        # Edit while the installer is blocked on a prompt, never concurrently
+        # with its reads. Verify the refusal at each snapshot check.
+        winner = {**common, 'synthetic_unknown': {'keep': False}}
+        wait_for('選択 [1・推奨 / 2 / 0'.encode())
+        if outcome == 'preview_race':
+            config.write_text(json.dumps(winner))
+        os.write(master, b'1\n')
+        if outcome != 'preview_race':
+            wait_for('この内容で導入する（推奨）'.encode())
+            if outcome in ('first_lock_race', 'race'):
+                config.write_text(json.dumps(winner))
+            os.write(master, b'2\n' if outcome == 'cancel' else b'1\n')
+        wait_for()  # Drain the refusal reason even after the child exits.
         status = process.wait(timeout=max(0.1, deadline - time.monotonic()))
         assert (status == 0) is (outcome == 'save'), output
     finally:
@@ -1020,5 +1108,12 @@ def test_interactive_bootstrap_runtime_choice_uses_checked_snapshot(tmp_path, ou
     elif outcome == 'cancel':
         assert config.read_bytes() == before
     else:
-        assert json.loads(config.read_text()) == {**common, 'synthetic_unknown': {'keep': False}}
+        assert json.loads(config.read_text()) == winner
+        if outcome == 'preview_race':
+            assert '以前の追加ソフトの導入設定を確認できません'.encode() in output
+            assert 'この内容で導入する'.encode() not in output
+        elif outcome == 'first_lock_race':
+            assert '導入前の確認中に設定が変更されました'.encode() in output
+        else:
+            assert '初回設定が変更されたため停止しました'.encode() in output
     assert not any('mcs_setup.py services' in call for call in _calls(stub))

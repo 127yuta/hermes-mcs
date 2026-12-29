@@ -1,0 +1,22 @@
+{
+  "category": "changed",
+  "title": "QRの薬品と用法を原本に照らして確認",
+  "summary": "読み取った薬品と登録候補の薬名・規格・単位や剤形が合わない場合は、自動で選ばず該当欄に理由を表示します。薬を選び直したときは、用量と力価、単位換算を確認できます。",
+  "upgrade": "QRの読み取りは引き続き初期設定では無効です。登録時の確認と職員ごとの権限は変わりません。",
+  "details": [
+    "用法を記憶するのは、職員が元の剤に対応する正式な用法を選び、処方を登録したときだけです。別の職員が登録した対応を上書きしません。",
+    "QRを撮り足すときに、読み取り済みの番号で別の内容を検出した場合は、混在として入力を止めます。同じ内容を撮り直しても保持期限は延びません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_jahis_rx.py",
+    "mcs/homecare/pharmacy/pharmacy_read_context.py",
+    "mcs/homecare/pharmacy/pharmacy_read_draft.py",
+    "mcs/homecare/pharmacy/pharmacy_read_mappings.py",
+    "mcs/homecare/pharmacy/pharmacy_read_session.py",
+    "mcs/homecare/pharmacy/pharmacy_rx_products.py",
+    "mcs/views/local_chat/pharmacy_lines.js",
+    "mcs/views/local_chat/pharmacy_directions.js",
+    "mcs/views/local_chat/pharmacy_read_review.js"
+  ]
+}

@@ -44,6 +44,31 @@ def test_availability_owns_files_without_settling_borrowed_transaction(tmp_path,
         db.close()
 
 
+def test_late_failures_keep_the_existing_cooldown_until_expiry_or_success(tmp_path, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(availability.time, "time", lambda: now[0])
+    path = tmp_path / "llm_circuit.json"
+    monkeypatch.setattr(availability, "circuit_state_path", lambda _: path)
+    for delay in (240, 480, 960, 1800, 1800):
+        for _ in range(availability._CIRCUIT_TRIP - 1):
+            availability.circuit_failure(None)
+            assert availability.circuit_open_s(None) == 0
+        availability.circuit_failure(None)
+        assert availability.circuit_open_s(None) == delay
+        original = path.read_bytes()
+        now[0] += 1
+        for _ in range(availability._CIRCUIT_TRIP + 1):
+            availability.circuit_failure(None)
+            assert availability.circuit_open_s(None) == delay - 1
+            assert path.read_bytes() == original
+        assert availability.llm_down_since(None) == 1000.0
+        now[0] += delay - 1
+        assert availability.circuit_open_s(None) == 0
+    availability.circuit_success(None)
+    assert availability.circuit_streak(None) == 0
+    assert availability.llm_down_since(None) is None
+
+
 def test_search_registration_borrows_a_readonly_connection(tmp_path):
     path = tmp_path / "search.db"
     writer = sqlite3.connect(path)

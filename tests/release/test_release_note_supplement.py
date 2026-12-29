@@ -129,11 +129,16 @@ class SupplementTest(unittest.TestCase):
 
         guide(notes.FORMER_REPOSITORY_PATH, "guide")
         base = git("rev-parse", "HEAD")
-        guide(notes.REPOSITORY_PATH, "guide")
+        guide(notes.PREVIOUS_REPOSITORY_PATH, "guide")
         notes.require_fragment(self.root, base)
-        guide(notes.REPOSITORY_PATH, "other")
+        guide(notes.PREVIOUS_REPOSITORY_PATH, "other")
         with self.assertRaisesRegex(ValueError, "既存の記述"):
             notes.require_fragment(self.root, base)
+
+    def test_repository_rename_does_not_rewrite_protected_blocks(self):
+        for repo in (notes.FORMER_REPOSITORY_PATH, notes.PREVIOUS_REPOSITORY_PATH, notes.REPOSITORY_PATH):
+            link = f"[手引き](https://github.com{repo}/blob/v1.5.3/docs/guide.md)"
+            self.assertEqual(notes._candidate_links(link, "1.5.3"), link)
 
     def test_trial_update_is_bound_to_one_link_in_the_untagged_152_guide(self):
         address = "https://127yuta.github.io/hermes-mcs/"
@@ -237,7 +242,8 @@ class SupplementTest(unittest.TestCase):
 
     def test_published_versions_keep_the_repository_name_they_were_released_under(self):
         for version, repository in (("1.5.1", notes.FORMER_REPOSITORY_PATH),
-                                    ("1.5.2", notes.REPOSITORY_PATH), ("1.10.0", notes.REPOSITORY_PATH)):
+                                    ("1.5.2", "/127yuta/hermes-mcs"),
+                                    ("1.5.3", "/127yuta/machisoi"), ("1.10.0", "/127yuta/machisoi")):
             with self.subTest(version=version):
                 self.assertIn(f"github.com{repository}/blob/v{version}/", notes._details_file_link(version))
                 self.assertIn(f"github.com{repository}/releases/tag/v{version})",

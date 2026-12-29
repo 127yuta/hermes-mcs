@@ -1,0 +1,77 @@
+/* 集計対象と絞り込んだ一覧は別のまとまり。狭い台帳内でも患者と期限を同じ行に保つ。 */
+.stats-grid > .round-section:has(> details[open]) { grid-column: 1 / -1; }
+.round-section, .goal-progress, .outcome-review, .wish-history { container: intervention / inline-size; overflow-wrap: anywhere; }
+.round-section :is(summary, .text-button, .button), .goal-progress summary { min-block-size: var(--size-44); }
+.round-section :is(form, button)[hidden] { display: none; }
+.round-section summary { padding-block: var(--space-10); }
+.round-section .work-fields { align-items: end; }
+.round-result :is(p, h4, h5), .goal-progress p { margin-block: var(--space-4); }
+.round-result h4 { font-size: var(--fs-lg); }
+.round-counts, .round-due, .round-item, .round-review { font-variant-numeric: tabular-nums; }
+.round-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: var(--space-12) 0; gap: var(--space-8) var(--space-12); }
+.round-counts div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; column-gap: var(--space-4); }
+.round-counts dt, .round-due { font-size: var(--fs-sm); color: var(--ink-2); }
+.round-counts dd { margin: 0; font-weight: 700; white-space: nowrap; }
+.round-due { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-12); }
+.round-late { color: var(--warn-ink); background: var(--warn-bg); font-weight: 700; padding-inline: var(--space-4); }
+.round-filter, .round-item { border-top: 1px solid var(--line); }
+.round-filter summary { color: var(--accent-ink); }
+.round-item.text-button {
+  display: grid; grid-template-columns: minmax(0, 1fr); justify-items: stretch; align-items: start;
+  inline-size: 100%; border-radius: 0; gap: var(--space-4) var(--space-12); padding: var(--space-12) var(--space-4);
+  text-align: start; white-space: normal; color: var(--ink); font-size: var(--fs); font-weight: 400;
+}
+.round-person, .round-review { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-4) var(--space-10); }
+.round-person strong { color: var(--accent-ink); }
+.round-review { font-size: var(--fs-sm); word-break: keep-all; }
+.round-detail > .round-review { margin-block: var(--space-8); }
+.round-person span, .round-person strong { overflow-wrap: anywhere; }
+.round-item .round-person strong { text-wrap: balance; }
+.round-detail h5 { margin-block-start: var(--space-16); }
+.round-event { padding-block: var(--space-8); border-top: 1px solid var(--line); }
+@container intervention (width > 38em) {
+  .round-counts { grid-template-columns: 1fr 1.4fr 1fr 1.8fr; }
+  .round-counts div { justify-content: start; column-gap: var(--space-8); }
+  .round-item.text-button { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1.6fr) minmax(0, 1.8fr); }
+  .round-item .round-person, .round-item .round-review { display: grid; justify-items: start; }
+  .round-event { display: grid; grid-template-columns: 1fr 3fr; column-gap: var(--space-12); }
+}
+.wish-history .wish-heading {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-8); align-items: center;
+  min-block-size: var(--size-44); padding: var(--space-12) var(--space-4); list-style: none;
+}
+.wish-heading::-webkit-details-marker { display: none; }
+.wish-heading:hover { background: var(--accent-soft); }
+.rx-record[open] > .wish-heading .icon { transform: rotate(180deg); }
+.wish-brief, .wish-subject { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-4) var(--space-8); }
+.wish-subject > strong:first-child { font-size: var(--fs); }
+.wish-voice { display: contents; color: var(--ink-2); font-weight: 400; }
+.wish-voice time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wish-indirect { color: var(--warn-ink); background: var(--warn-bg); padding-inline: var(--space-4); }
+.wish-brief .hc-note { flex-basis: 100%; margin: 0; color: var(--ink); font-weight: 400; }
+@container intervention (width > 38em) {
+  .wish-brief { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 2fr); column-gap: var(--space-12); }
+  .wish-voice { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-12); }
+}
+.goal-summary > span, .goal-wish .hc-quiet, .goal-voice span { display: block; font-variant-numeric: tabular-nums; }
+.goal-summary, .goal-progress .goal-wish, .goal-voice, .goal-links, .outcome-line { padding-block: var(--space-8); }
+.goal-progress .goal-summary { color: var(--accent-ink); }
+.goal-summary strong { color: var(--ink); font-size: var(--fs); }
+.goal-voice, .goal-links, .outcome-line, .outcome-review .work-history { border-top: 1px solid var(--line); }
+.goal-voice { display: grid; gap: var(--space-4) var(--space-12); }
+.goal-voice p { margin: 0; }
+.goal-progress .card-actions { margin-block: var(--space-8); }
+.goal-progress > .rx-record { margin-block-end: var(--space-8); }
+.goal-attribution { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-4) var(--space-12); }
+.goal-voice { margin-block-start: var(--space-4); }
+.outcome-dates > span { display: block; }
+.outcome-use { font-variant-numeric: tabular-nums; }
+.outcome-use .outcome-dates { font-weight: 400; }
+.outcome-line > strong, .outcome-use strong { display: block; color: var(--ink); }
+.outcome-review .work-history > summary { min-block-size: var(--size-44); padding-block: var(--space-8); }
+.outcome-review h5 { margin-block: var(--space-12) var(--space-4); }
+@container intervention (width > 38em) {
+  .goal-summary > span { display: inline-block; margin-inline-start: var(--space-12); }
+  .goal-voice { grid-template-columns: 1fr 3fr; }
+  .outcome-use > span:first-child, .outcome-use > .outcome-dates, .outcome-use > strong { display: inline-block; margin-inline-end: var(--space-16); vertical-align: top; }
+}

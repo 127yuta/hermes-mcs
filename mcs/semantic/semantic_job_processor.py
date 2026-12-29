@@ -13,7 +13,7 @@ from semantic_policy import (KIND_DRAIN_RUN, KIND_FACT_PROJ,
                              KIND_LOOP, KIND_LOOP_EVENT,
                              KIND_PLAN, KIND_USAGE,
                              SCHED_KIND,
-                             runtime_config)
+                             local_judge, runtime_config)
 
 from semantic_summary_stages import (
     _why,
@@ -117,8 +117,17 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
     @functools.wraps(llm_fn)
     def tracked_llm(*args, **kwargs):
         nonlocal llm_started
+        try:
+            value = llm_fn(*args, **kwargs)
+        except runtime.LLMNotSent as error:
+            if getattr(error, "prior_send", False) is True:
+                llm_started = True
+            raise
+        except Exception:
+            llm_started = True
+            raise
         llm_started = True
-        return llm_fn(*args, **kwargs)
+        return value
 
     def jev_sent():
         return (jev_client is not None
@@ -162,7 +171,7 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                     ledger, load_config() if cfg_path is None else load_config(cfg_path),
                     job, runtime.job_deadline(scfg, deadline), current, cloud_transport,
                     local_fallback=local_llm_fn if not cloud_only else None,
-                    fallback_current=fallback_current, restart_facts=True))
+                    fallback_current=fallback_current, restart_facts=True, local_only=local_judge(scfg)))
                 if cloud_only and cloud is None:
                     raise runtime.LLMNotSent("cloud_scope_or_budget")
                 if cloud is not None:
@@ -170,14 +179,24 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                         started = time.perf_counter()
                         before = llm_timing["s"] if llm_timing is not None else 0.0
                         unsent = False
+                        presend_refusal = False
                         try:
                             kwargs = {"timeout": timeout}
                             if max_tokens is not None and runtime.accepts_keyword(cloud, "max_tokens"):
                                 kwargs["max_tokens"] = max_tokens
                             return cloud(prompt, **kwargs)
                         except runtime.LLMNotSent as error:
-                            unsent = (getattr(error, "stage", None) in UNSENT_HOLD_STAGES
-                                      or getattr(error, "unsent", False) is True)
+                            stage = getattr(error, "stage", None)
+                            prior_send = getattr(error, "prior_send", False) is True
+                            unsent = not prior_send and (stage in UNSENT_HOLD_STAGES
+                                                        or getattr(error, "unsent", False) is True)
+                            # A hand-over protects existing receipts, but only
+                            # its explicit unsent mark can release the slot.
+                            presend_stage = (stage in semantic_transport._PRESEND_REFUSAL_STAGES
+                                             and stage != "cloud_superseded_local")
+                            admission = isinstance(stage, str) and stage.startswith("llm_admission:")
+                            presend_refusal = (not prior_send
+                                               and (unsent or presend_stage or admission))
                             stopped = getattr(error, "send_stopped", False) is True
                             send_stop = getattr(error, "send_stop", None)
                             if send_stop == cloud_send_admission.PROVIDER_FAILOVER:
@@ -226,7 +245,7 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                                 llm_timing["s"] += max(0.0, elapsed - (llm_timing["s"] - before))
                                 # The refusal's time is still charged; only a
                                 # call that may have run or sent is evidence.
-                                if not unsent:
+                                if not presend_refusal:
                                     llm_timing["dispatched"] = True
                     llm_fn = cloud_call
             status = _process_job_inner(
@@ -320,14 +339,24 @@ def _timed_llm(fn):
 
     def dispatch(prompt, **kwargs):
         started = time.perf_counter()
+        sent = False
         try:
             # Preserve a model's token default when no cap was requested.
             if kwargs.get("max_tokens") is None:
                 kwargs.pop("max_tokens", None)
-            return fn(prompt, **kwargs)
+            value = fn(prompt, **kwargs)
+            sent = True
+            return value
+        except runtime.LLMNotSent as error:
+            sent = getattr(error, "prior_send", False) is True
+            raise
+        except Exception:
+            sent = True
+            raise
         finally:
             acc["s"] += time.perf_counter() - started
-            acc["dispatched"] = True
+            if sent:
+                acc["dispatched"] = True
 
     # Keep the callable signature visible to runtime.llm_call, including
     # the meaning of a second positional argument on token-only models.

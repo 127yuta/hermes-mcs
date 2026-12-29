@@ -1,0 +1,20 @@
+{
+  "category": "fixed",
+  "title": "前回の処方から追加指示だけが変わったときも、保存前に違いを表示",
+  "summary": "同じ患者・処方元の前回と比べて、服用スケジュールの数量や混合の配合など、追加指示だけが変わった場合も変更箇所を確認できます。薬の対応が定まらない場合や片方にしか指示がない場合は要確認とし、中止とは扱いません。",
+  "upgrade": "追加操作は不要です。保存済みの処方や指示の版、保存時の確認条件は変わりません。",
+  "details": [
+    "処方プレビューのAPIは、前回の処方を選べて、前回か今回に追加指示がある場合に限り、比較結果と対象行、比較した項目名を返します。前回の指示本文や確認者の情報は比較結果に含めません。",
+    "剤、調製の組、混合は、それぞれの処方で対象の薬を確かめてから照合します。"
+  ],
+  "refs": [
+    "#1658",
+    "#1643",
+    "#1644",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_copy.py",
+    "mcs/homecare/pharmacy/pharmacy_instruction_diff.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "tests/homecare/test_pharmacy_prior_instructions.py"
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "同じ申し送りで確認する薬の使用回が複数あるときは、残りを次の訪問に引き継ぐ",
+  "summary": "一部の使用回を確認しただけで、ほかの使用回まで確認済みになる問題を直しました。聞けなかった理由と前の訪問で確認した内容を、使用回ごとに見分けられます。",
+  "upgrade": "設定の変更は不要です。確認範囲を読み取れないときも、まとめて確認済みにする操作はできません。",
+  "details": [
+    "前の訪問を取り消した場合や、根拠が変わった場合は、古い確認結果で残りの用件を閉じません。"
+  ],
+  "refs": ["#1595", "mcs/homecare/core/homecare_carryovers.py", "mcs/homecare/pharmacy/pharmacy_onsite_checks.py", "tests/homecare/test_pharmacy_onsite_checks.py"]
+}

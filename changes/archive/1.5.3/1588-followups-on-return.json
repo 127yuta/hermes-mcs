@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "「今日」に戻ったときに、返事待ちの連絡を再確認",
+  "summary": "「今日」に戻ると、連絡の入力中でも、返事待ちの状況を確認してから作業一覧と照合します。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "同じ連絡先でも、更新前の連絡を新しい期限の作業に結び付けません。"
+  ],
+  "refs": ["mcs/views/local_chat/change_worklist.js", "tests/views/local_chat_dom/suites/change_worklist.js"]
+}

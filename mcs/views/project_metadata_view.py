@@ -7,8 +7,10 @@ import math
 import time
 
 from clinical_display import lab_retracted
-from mcs_contract import SchemaError
-from project_metadata_contract import ARTIFACT_KIND, CLINICAL_DATASETS, JSON, MAX_ROWS, accepted_reasons, attempt_state, clinical_definition_fingerprint, metadata_target, normalize_rows
+from mcs_contract import SchemaError, valid_id
+from project_metadata_contract import (ARTIFACT_KIND, CLINICAL_DATASETS, JSON,
+                                       MAX_ROWS, accepted_reasons, attempt_state, clinical_definition_fingerprint,
+                                       metadata_target, normalize_rows)
 import mcs_queries
 from mcs_util import locate_quote_span
 from measurement_timeline import measurement_display_dates, measurement_sentence
@@ -197,6 +199,12 @@ class MetadataIndex:
         return self._definitions[key]
 
 
+class _RegisteredMetadataIndex(MetadataIndex):
+    """Private to one patient in one registered_data call. Never share the pinned rows with callers."""
+
+    _last_definition: tuple[int, dict, str] | None = None
+
+
 def get_project_metadata(db, project_id: int, dataset: str, *,
                          item_id: int | None = None, show_names: bool = False,
                          include_chat: bool = False,
@@ -309,7 +317,8 @@ def get_project_metadata(db, project_id: int, dataset: str, *,
     try:
         from mcs_util import strict_json
         decode = strict_json if care_team_as_of is not None else json.loads
-        attempt = decode(latest["content"])
+        attempt_content = latest["content"]
+        attempt = decode(attempt_content)
         if care_team_as_of is not None:
             _check_roster_scope(attempt, target["entity_id"])
         if dataset == "consultations" and (
@@ -340,7 +349,14 @@ def get_project_metadata(db, project_id: int, dataset: str, *,
         result["http_status"] = attempt.get("http_status")
         result["state"] = attempt_state(dataset, False, attempt["reason"])
         if complete is not None:
-            payload = decode(complete["content"])
+            # Even the same artifact ID can yield different content across the two reads.
+            complete_content = complete["content"]
+            content_type = type(attempt_content)
+            if ((content_type is str or content_type is bytes)
+                    and type(complete_content) is content_type and complete_content == attempt_content):
+                payload = attempt
+            else:
+                payload = decode(complete_content)
             if care_team_as_of is not None:
                 _check_roster_scope(payload, target["entity_id"])
             if dataset == "consultations" and (
@@ -361,13 +377,7 @@ def get_project_metadata(db, project_id: int, dataset: str, *,
                 raise SchemaError("metadata view: freshness invalid")
             rows = payload["rows"]
             if dataset == "care_team":
-                rows = [{"id": row["id"], "type": row.get("type"),
-                         "is_director": row.get("is_director"), "is_self": row.get("is_self"),
-                         "station": None if row.get("facility") is None else {"name": row["facility"]},
-                         "specialist_categories": None if row.get("professions") is None else
-                         [{"name": name} for name in row["professions"]],
-                         **{key: row.get(key) for key in ("last_name", "first_name")}}
-                        for row in rows]
+                rows = _roster_input(rows)
             result["rows"] = normalize_rows(dataset, rows,
                 retain_names=show_names and payload.get("names_retained") is True)
             if dataset == "observation_values":
@@ -377,7 +387,8 @@ def get_project_metadata(db, project_id: int, dataset: str, *,
                     if not _valid_id(pin):
                         raise SchemaError("metadata view: definition generation invalid")
                     mapped = _definition_pin_mapped(db, project_id, target, item_id, payload, pin,
-                                                    index=index, now=now, max_age_s=max_age_s)
+                                                    index=index, now=now, max_age_s=max_age_s,
+                                                    complete_record=True)
                     result["definition_source_artifact_id"] = pin
                     result["definition_binding"] = "current" if mapped else "mapping_changed"
                     if not mapped:
@@ -417,6 +428,66 @@ def get_project_metadata(db, project_id: int, dataset: str, *,
     return result
 
 
+def _roster_input(rows):
+    """Reconstruct the wire fields for validation by the same normalizer used at acquisition."""
+    return [{"id": row["id"], "type": row.get("type"),
+             "is_director": row.get("is_director"), "is_self": row.get("is_self"),
+             "station": None if row.get("facility") is None else {"name": row["facility"]},
+             "specialist_categories": None if row.get("professions") is None else
+             [{"name": name} for name in row["professions"]],
+             **{key: row.get(key) for key in ("last_name", "first_name")}}
+            for row in rows]
+
+
+def _directory_attempt(record, room, now):
+    """Only the newest daily attempt for this exact room can describe current membership."""
+    try:
+        _check_roster_scope(record, room["project_id"])
+        fetched = record["attempted_at"]
+        if (record["contract"] != "project-metadata/1" or record["scope"] != "project"
+                or record["scheduled"] is not True or record["names_retained"] is not False
+                or record["project_type"] != room["project_type"] or type(record["karte_id"]) is not int
+                or record["karte_id"] != room["karte_id"] or record["item_id"] is not None
+                or record["complete"] is not True or record["reason"] is not None or record["http_status"] is not None
+                or type(fetched) not in (int, float) or not 0 <= fetched <= now
+                or not fetched <= record["attempt_finished_at"] <= now
+                or type(record["pages"]) is not int or not 1 <= record["pages"] <= 5):
+            return "failed", None, ()
+        stored = record["rows"]
+        if (not isinstance(stored, list) or len(stored) > min(MAX_ROWS, record["pages"] * 50)
+                or record["definition"] is not None
+                or (record["timestamp"] is not None or record["pages"] > 1) and not valid_id(record["timestamp"])):
+            return "failed", None, ()
+        for member in stored:
+            jobs = member["professions"]
+            if jobs is not None and (not isinstance(jobs, list) or len(jobs) > 50):
+                return "failed", None, ()
+        rows = normalize_rows("care_team", _roster_input(stored))
+        if rows != stored or len({row["id"] for row in rows}) != len(rows):
+            return "failed", None, ()
+        if now - fetched >= 86400:
+            return "stale", None, ()
+        return "complete" if rows else "empty", fetched, rows
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError, SchemaError):
+        return "failed", None, ()
+
+
+def directory_rosters(db, rooms, *, now, generation):
+    """Read current anonymous roles only from the configured account's verified daily heads."""
+    from member_observations import verified_heads
+
+    if not generation:
+        return
+    for pid, data, record in verified_heads(db, rooms, generation=generation, now=now):
+        # Unknown user types cannot support identity comparisons. Anonymous
+        # aggregates can still use other typed rows from that complete response.
+        if not data or not (data["state"] in ("baseline", "compared") or
+                            data["state"] == "held" and data["reason"] == "identity_unknown"):
+            yield "failed", None, ()
+            continue
+        yield _directory_attempt(record, rooms[pid], now)
+
+
 def _check_roster_scope(record, entity_id):
     """Refuse a care_team as-of roster record that names another dataset, entity or item."""
     if (record.get("dataset") != "care_team"
@@ -442,7 +513,8 @@ def _failed_item_definition(index, target, item_id, content, now, max_age_s):
         return None  # A damaged reference does not erase the failed attempt or its reason.
 
 
-def _definition_pin_mapped(db, project_id, target, item_id, payload, pin, *, index, now, max_age_s):
+def _definition_pin_mapped(db, project_id, target, item_id, payload, pin, *, index, now, max_age_s,
+                           complete_record=False):
     """Whether an observation_values read pinned to definition ``pin`` still maps ``item_id`` to the
     patient's current item definition; raises SchemaError when the pinned source cannot be trusted."""
     # the newest complete item list and its read come from the same patient index
@@ -453,6 +525,9 @@ def _definition_pin_mapped(db, project_id, target, item_id, payload, pin, *, ind
     if "definition_fingerprint" in payload:
         # A successful re-fetch is not a changed clinical definition.
         # Prove the original pin and latest normalized definitions equal.
+        private = type(index) is _RegisteredMetadataIndex
+        if private:
+            del latest_definition
         pin_row = db.execute(
             "SELECT content FROM artifacts WHERE artifact_id=? AND kind=? AND project_id=?",
             (pin, ARTIFACT_KIND, project_id)).fetchone()
@@ -465,14 +540,35 @@ def _definition_pin_mapped(db, project_id, target, item_id, payload, pin, *, ind
                 or old.get("reason") is not None or old.get("http_status") is not None):
             raise SchemaError("metadata view: definition source invalid")
         old_rows = normalize_rows("observation_items", old["rows"])
+        if private:
+            del pin_row, old
         old_items = {row["lab_test_item"]["id"]: row for row in old_rows}
         new_items = {row["lab_test_item"]["id"]: row for row in definition["rows"]}
         if len(old_items) != len(old_rows) or len(new_items) != len(definition["rows"]):
             raise SchemaError("metadata view: duplicate definition")
         fingerprint = payload["definition_fingerprint"]
-        mapped = (isinstance(fingerprint, str) and item_id in old_items and item_id in new_items
-                  and clinical_definition_fingerprint(target["entity_id"], old_items) == fingerprint
-                  and clinical_definition_fingerprint(target["entity_id"], new_items) == fingerprint)
+        if not isinstance(fingerprint, str) or item_id not in old_items or item_id not in new_items:
+            return False
+
+        # Only a private list has unshared JSON rows. Never reuse a calculation for a failed item's name.
+        entity_id = target["entity_id"]
+        reuse = complete_record and private
+        previous = index._last_definition if reuse else None
+        if previous is not None and previous[0] == entity_id and previous[1] == old_items:
+            calculated = previous[2]
+        else:
+            calculated = clinical_definition_fingerprint(entity_id, old_items)
+            if reuse:
+                # Remember the calculation, never the stored fingerprint or the match decision.
+                index._last_definition = entity_id, old_items, calculated
+        if calculated != fingerprint:
+            return False
+        if reuse and old_items == new_items:
+            # Revalidate the current rows even when the calculation would be identical.
+            rows = list(new_items.values())
+            if normalize_rows("observation_items", rows) == rows:
+                return True
+        return clinical_definition_fingerprint(entity_id, new_items) == fingerprint
     return mapped
 
 

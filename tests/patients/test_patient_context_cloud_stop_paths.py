@@ -276,27 +276,82 @@ def test_terminal_loss_mid_scan_finishes_locally(runtime, real_cloud, monkeypatc
     assert len(retired) == 3 and all(row_meta['invalidated'] is True for row_meta in retired)
 
 
-def test_local_continuation_never_redoes_a_unit_whose_checkpoint_was_lost(runtime, real_cloud, monkeypatch):
-    ledger, _, local_calls = runtime
-    cfg, _ = real_cloud
-    _partial_cloud_scan(runtime, cfg, monkeypatch, adopted=2,
-                        script=lambda index, payload, limit: 503 if 2 <= index < 8 else None)
-    _drain(runtime, cfg, until=lambda outcome: len(_local_sources(local_calls)) == 2)
+def _lose_second_checkpoint(ledger):
     row = ledger.artifacts(state.SCAN)[-1]
-    content, meta = json.loads(row['content']), json.loads(row['meta'])
-    assert meta['local_fallback'] is True and content['cursor'] == 2 and not content['complete']
-    # The checkpoint falls back one unit although that unit's local result is stored.
+    content = json.loads(row['content'])
+    assert content['cursor'] == 2 and not content['complete']
     with ledger.db:
         ledger.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?',
                           (json.dumps({**content, 'cursor': 1}, ensure_ascii=False), row['artifact_id']))
-    chunks = [tuple(item) for item in ledger.db.execute(
+
+
+def _stored_chunks(ledger):
+    return [tuple(row) for row in ledger.db.execute(
         'SELECT artifact_id,content,meta FROM artifacts WHERE kind=? ORDER BY artifact_id', (state.CHUNK,))]
+
+
+def test_cloud_never_redoes_a_paid_unit_whose_checkpoint_was_lost(runtime, real_cloud, monkeypatch):
+    ledger, _, local_calls = runtime
+    cfg, _ = real_cloud
+    sent = _partial_cloud_scan(runtime, cfg, monkeypatch, adopted=2)
+    _lose_second_checkpoint(ledger)
+    chunks = _stored_chunks(ledger)
+    usage = _usage(ledger)
     outcome = step(runtime, cfg=cfg)
-    # A stored unit is not a new right to run it again: the source is held for a person.
     assert (outcome['status'], outcome['reason']) == ('failed', 'patient_context_original_unit_unverified'), outcome
+    assert len(sent) == 2 and not local_calls
+    assert _stored_chunks(ledger) == chunks and _usage(ledger) == usage
+
+
+def test_local_continuation_never_redoes_a_unit_whose_checkpoint_was_lost(runtime, real_cloud, monkeypatch):
+    ledger, _, local_calls = runtime
+    cfg, _ = real_cloud
+    sent = _partial_cloud_scan(runtime, cfg, monkeypatch, adopted=2,
+                               script=lambda index, payload, limit: 503 if 2 <= index < 8 else None)
+    _drain(runtime, cfg, until=lambda outcome: len(_local_sources(local_calls)) == 2)
+    _, meta = _scan_rows(ledger)[-1]
+    assert meta['local_fallback'] is True
+    _lose_second_checkpoint(ledger)
+    chunks, usage, send_count = _stored_chunks(ledger), _usage(ledger), len(sent)
+    outcome = step(runtime, cfg=cfg)
+    # A prior cloud send bars redispatch even after the source switched to local.
+    assert (outcome['status'], outcome['reason']) == ('failed', 'patient_context_original_unit_unverified'), outcome
+    held, binding = _scan_rows(ledger)[-1]
+    assert held['held'] and binding['local_fallback'] is True
+    assert binding['route_provider'] == meta['route_provider']
+    step(runtime, cfg=cfg)
+    assert _scan_rows(ledger)[-1] == (held, binding)
+    assert _stored_chunks(ledger) == chunks and _usage(ledger) == usage
+    assert len(sent) == send_count and len(_local_sources(local_calls)) == 2
+
+
+def test_local_continuation_retires_only_the_unit_past_the_checkpoint(runtime, real_cloud, monkeypatch):
+    ledger, _, local_calls = runtime
+    cfg, _ = real_cloud
+    # A reservation proven never sent leaves the local checkpoint recoverable.
+    monkeypatch.setattr(plan, 'SCAN_CHUNK', 80)
+    sent = _reserved_never_sent(runtime, cfg, monkeypatch, body=LONG)
+    usage = _usage(ledger)
+    monkeypatch.setattr(cloud_policy, 'block_reason', lambda *args, **kwargs: 'auth_error')
+    _drain(runtime, cfg, until=lambda outcome: len(_local_sources(local_calls)) == 2)
+    assert _scan_rows(ledger)[-1][1]['local_fallback'] is True
+    _lose_second_checkpoint(ledger)
+    chunks = _stored_chunks(ledger)
+    chunk_id, content, raw_meta = chunks[-1]
+    meta = json.loads(raw_meta)
+    assert not meta.get('provider') and not meta.get('invalidated')
+    outcome = step(runtime, cfg=cfg)
+    assert outcome['status'] == 'source_changed', outcome
     assert len(_local_sources(local_calls)) == 2
-    assert [tuple(item) for item in ledger.db.execute(
-        'SELECT artifact_id,content,meta FROM artifacts WHERE kind=? ORDER BY artifact_id', (state.CHUNK,))] == chunks
+    updated = _stored_chunks(ledger)
+    assert updated[:-1] == chunks[:-1] and updated[-1][:2] == (chunk_id, content)
+    assert json.loads(updated[-1][2]) == {**meta, 'invalidated': True}
+    outcome = step(runtime, cfg=cfg)
+    assert (outcome['status'], outcome['lane']) == ('progressed', 'B'), outcome
+    first, second, repeated = _local_sources(local_calls)
+    assert first['source_identity']['span'] != second['source_identity']['span']
+    assert repeated['source_identity']['span'] == second['source_identity']['span']
+    assert not sent and _usage(ledger) == usage
 
 
 @pytest.mark.parametrize('failure', ['transport', 'timeout', 'too_large', 'no_usage'])
@@ -1096,7 +1151,19 @@ def test_a_pre_pin_unsaved_answer_survives_default_profile_upgrade(
     assert not local_calls and not _dispositions(ledger)
 
 
-@pytest.mark.parametrize('stop_mode', ['not_enforce', 'paused', 'intake_held'])
+@pytest.mark.parametrize('block', [
+    None, {}, {'mode': 'enforce'}, {'summary_mode': 'enforce'},
+    {'mode': 'assist', 'summary_mode': 'enforce', 'judge': 'local'},
+    {'mode': 'enforce', 'summary_mode': 'off', 'judge': 'local'},
+    {'mode': 'invalid', 'summary_mode': 'enforce'}, {'mode': 'enforce', 'summary_mode': None},
+])
+def test_ineligible_semantic_summary_never_resolves_a_model(runtime, monkeypatch, block):
+    ledger, _, _ = runtime
+    monkeypatch.setattr(state.local_llm, 'resolve', lambda cfg: pytest.fail('resolved local model'))
+    assert mcs_queries._semantic_summary_config(ledger.db, {'semantic': block}, 1, 1) is None
+
+
+@pytest.mark.parametrize('stop_mode', ['not_enforce', 'invalid_policy', 'out_of_scope', 'paused', 'intake_held'])
 def test_semantic_stop_blocks_restoring_snapshotted_semantic_summary(runtime, monkeypatch, stop_mode):
     """A snapshotted semantic_summary must not be restored or sent once semantic is stopped."""
     import mcs_queries
@@ -1131,6 +1198,10 @@ def test_semantic_stop_blocks_restoring_snapshotted_semantic_summary(runtime, mo
                for entry in pinned["derived_summaries"])
     if stop_mode == 'not_enforce':
         cfg = {"semantic": {"mode": "shadow", "summary_mode": "shadow"}}
+    elif stop_mode == 'invalid_policy':
+        del cfg["semantic"]["calibration_version"]
+    elif stop_mode == 'out_of_scope':
+        cfg["semantic"]["project_ids"] = [2]
     elif stop_mode == 'paused':
         monkeypatch.setattr(mcs_queries, "paused", lambda db, pid: True)
     else:
@@ -2000,12 +2071,12 @@ def test_scan_input_changes_with_each_part_of_the_source_input():
     assert len(bindings) == 5 and all(mcs_util.valid_hash(binding) for binding in bindings)
 
 
-def _reserved_never_sent(runtime, cfg, monkeypatch, *, latch=None, script=None):
+def _reserved_never_sent(runtime, cfg, monkeypatch, *, latch=None, script=None, body=BODY):
     """A source whose one request was reserved and then stopped before it left: the checks
     that run again before the send refused it (the tick was withdrawn, or the circuit ``latch``
     opened), and the reservation is settled as never sent."""
     ledger, _, local_calls = runtime
-    seed(ledger, body=BODY)
+    seed(ledger, body=body)
     sent = _wire(monkeypatch, script or (lambda index, payload, limit: None))
     if latch is None:
         outcome = step(runtime, cfg=cfg, admit=lambda: not ledger.artifacts('cloud_usage_reserve'))

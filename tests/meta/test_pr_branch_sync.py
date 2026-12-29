@@ -12,7 +12,7 @@ _spec = importlib.util.spec_from_file_location("pr_branch_sync", ROOT / "ci/pr_b
 sync = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sync)
 
-REPO = "127yuta/hermes-mcs"
+REPO = "127yuta/machisoi"
 MAIN = "m" * 40
 OLD = "a" * 40
 NEW = "n" * 40
@@ -463,3 +463,41 @@ def test_maintainer_token_is_passed_only_to_that_gh_call(monkeypatch):
     sync.gh_api("repos/y")
     assert seen[0][1]["GH_TOKEN"] == "maintainer"
     assert seen[1][1] is None  # inherits the workflow token
+
+
+def test_cancel_obsolete_ci_only_narrows_to_named_head(monkeypatch):
+    other_sha = "b" * 40
+    pr_a = _pr(7)
+    pr_b = _pr(8)
+    pr_b["head"]["sha"] = other_sha
+    obsolete = {"id": 91, "event": "workflow_dispatch", "head_branch": "feature-7",
+                "display_title": "ci-pr-7-branch-old", "head_sha": "c" * 40,
+                "status": "in_progress", "repository": {"full_name": REPO}}
+    fake = FakeGitHub([pr_a, pr_b], workflow_runs=[obsolete], head_after=OLD)
+    assert sync.Sync(REPO, "main", api=fake, sleep=lambda s: None).run(cancel_only=True, head=OLD) == 0
+    assert [p for p in fake.reads if "/actions/workflows/ci.yml/runs" in p] == [
+        f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=feature-7&event=workflow_dispatch&per_page=100"]
+    assert fake.writes == [("POST", f"repos/{REPO}/actions/runs/91/cancel", ())]
+
+    # Empty head keeps the full sweep across all same-repo open PRs.
+    sweep = FakeGitHub([pr_a, pr_b], workflow_runs=[], head_after=OLD)
+    assert sync.Sync(REPO, "main", api=sweep, sleep=lambda s: None).run(cancel_only=True, head="") == 0
+    assert [p for p in sweep.reads if "/actions/workflows/ci.yml/runs" in p] == [
+        f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=feature-7&event=workflow_dispatch&per_page=100",
+        f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=feature-8&event=workflow_dispatch&per_page=100",
+    ]
+
+    # CLI passes --head through to Sync.run.
+    captured = {}
+
+    class StubSync:
+        def __init__(self, repo, base, push_api=None):
+            captured["init"] = (repo, base)
+
+        def run(self, *, cancel_only=False, head=""):
+            captured["run"] = (cancel_only, head)
+            return 0
+
+    monkeypatch.setattr(sync, "Sync", StubSync)
+    assert sync.main(["--repo", REPO, "--base", "main", "--cancel-obsolete-ci-only", "--head", OLD]) == 0
+    assert captured == {"init": (REPO, "main"), "run": (True, OLD)}

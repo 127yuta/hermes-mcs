@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "申し送りのない提案も確認予定日から再評価",
+  "summary": "訪問前に「提案の再評価」を開くと、確認予定日を記録した提案と、今回の申し送りに関連する提案をまとめて確認できます。両方に当てはまる提案は1件にまとめ、一覧に確認予定日を表示します。",
+  "details": ["「提案の再評価」を開くまで再評価の記録は読み込みません。訂正前の記録や、処方・提案の版が変わった記録の予定日は一覧に使いません。"],
+  "upgrade": "追加操作は不要です。訪問を延期しても確認予定日は変わりません。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_outcomes.py", "mcs/views/local_chat/pharmacy_outcomes.js", "mcs/views/local_chat/patient_sheet.js"]
+}

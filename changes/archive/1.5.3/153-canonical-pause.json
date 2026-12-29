@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "判定先を自動で選ぶ場合も、承認済みの意味解析を一時停止できるように修正",
+  "summary": "判定先と動作モードを指定せず、検証済みの解析結果を採用する設定（fact_source=canonical）を承認した場合も、意味解析の停止（mode=off）を保存できます。元の設定に戻すと、同じ承認で再開できます。",
+  "upgrade": "追加操作は不要です。以前に停止の保存に失敗した場合は、もう一度停止を設定してください。",
+  "details": [
+    "停止中も評価報告と人の承認記録を照合します。別の判定規則に変更した場合は、元の承認を使って再開できません。",
+    "新たに解析結果を採用する際の承認条件、外部送信の条件、費用の上限は変わりません。"
+  ],
+  "refs": [
+    "mcs/semantic/semantic_policy.py",
+    "mcs/semantic/semantic_candidate.py",
+    "tests/semantic/test_fact_source.py"
+  ],
+  "meaning_contract": "unchanged"
+}

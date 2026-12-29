@@ -1208,13 +1208,13 @@ class Actions:
                         and await self._interactive(require_epoch=True, channel_id=channel)
                         and self._measurement_fresh(rec, processed_at))
 
-            await self._say(origin["channel_id"], rec["user"],
-                            message, blocks=cards or (
-                                _task_blocks(tasks, tasks_more(result)) if tasks else None),
-                            thread_ts=thread_ts,
-                            navigation=navigation if index == 0 else None,
-                            authorized=measurement_authorized if measurement else followup_authorized)
-        if thread_ts:
+            if not await self._say(
+                    origin["channel_id"], rec["user"], message,
+                    blocks=cards or (_task_blocks(tasks, tasks_more(result)) if tasks else None),
+                    thread_ts=thread_ts, navigation=navigation if index == 0 else None,
+                    authorized=measurement_authorized if measurement else followup_authorized):
+                return
+        if thread_ts and answer:
             # a threaded ephemeral shows only inside the thread: a
             # click on the card face would otherwise look ignored
             await self._say(origin["channel_id"], rec["user"],

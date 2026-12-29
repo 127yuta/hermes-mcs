@@ -43,6 +43,12 @@ def stamp(value):
 
 
 @pytest.fixture
+def live_context_config(monkeypatch):
+    """Keep the selected policy on the quality claim and save. An empty config selects the local judge."""
+    monkeypatch.setattr('extract_llm.load_config', lambda: CFG)
+
+
+@pytest.fixture
 def runtime(tmp_path, monkeypatch):
     led = _ledger(tmp_path)
     clock = SimpleNamespace(wall=stamp('2026-10-17T23:00:00'), mono=1000)
@@ -1461,11 +1467,16 @@ def _coarse(payload):
     return scan_wire_testkit.scan_text(payload) == PROSE
 
 
-def test_a_length_stopped_scan_is_replanned_finer_instead_of_retried_unchanged(runtime, monkeypatch):
+@pytest.mark.parametrize("refusal", [
+    {"status": 200, "finish_reason": "length", "text": "{"},
+    {"status": 400, "rejection": "context_overflow"},
+    {"status": 404, "rejection": "context_overflow"},
+    {"status": 422, "rejection": "context_overflow"},
+])
+def test_a_length_stopped_scan_is_replanned_finer_instead_of_retried_unchanged(runtime, monkeypatch, refusal):
     led, _, _ = runtime
     seed(led, body=PROSE)
-    scans = _scan_chat(monkeypatch, lambda p: _quote(p) if not _coarse(p)
-                       else {'status': 200, 'finish_reason': 'length', 'text': '{'})
+    scans = _scan_chat(monkeypatch, lambda p: _quote(p) if not _coarse(p) else refusal)
     finish(runtime)                                  # every unit progresses; nothing is charged
     scan = document(led, patient_context_refresh_state.SCAN)
     assert scan['complete'] and scan['split'] == 1 and scan.get('attempts', 0) == 0
@@ -1473,6 +1484,22 @@ def test_a_length_stopped_scan_is_replanned_finer_instead_of_retried_unchanged(r
     assert len(finer) > 1 and _coarse(scans[0])           # halved by sentences, not retried whole
     assert [scan_wire_testkit.scan_text(p) for p in scans[1:]] == finer
     assert ''.join(scan_wire_testkit.scan_text(p) for p in scans[1:]) == PROSE   # every char covered
+
+
+@pytest.mark.parametrize("rejection,expected", [
+    ("context_overflow", "patient_context_prompt_capacity"),
+    ("http_rejection", "patient_context_incomplete_response"),
+])
+def test_single_sentence_refusal_never_certifies_coverage(runtime, monkeypatch, rejection, expected):
+    led, _, _ = runtime
+    seed(led, body="合成の訪問記録で落ち着いて過ごされていました。")
+    _scan_chat(monkeypatch, lambda p: {"status": 422, "rejection": rejection})
+    for _ in range(12):
+        result = step(runtime)
+        if result["status"] == "failed":
+            break
+    assert result["status"] == "failed" and result["reason"] == expected
+    assert not document(led, patient_context_refresh_state.SCAN).get("complete")
 
 
 def test_a_single_sentence_still_stopping_is_a_recorded_gap_not_a_failure(runtime, monkeypatch):
@@ -2121,6 +2148,7 @@ def test_active_overview_stays_usable_while_a_dropped_scan_is_rescanned(runtime,
     assert view['coverage']['unreflected'] == 1 and view['coverage']['partial']
 
 
+@pytest.mark.usefixtures('live_context_config')
 def test_quality_checked_rescan_promotion_counts_exact_adoption_writes(runtime, monkeypatch):
     led, _, _ = runtime
     seed(led)
@@ -2143,6 +2171,7 @@ def test_quality_checked_rescan_promotion_counts_exact_adoption_writes(runtime, 
     assert scans[-1][1].get('source_quality_audit_key')
 
 
+@pytest.mark.usefixtures('live_context_config')
 def test_quality_skipped_rescan_is_held_and_not_promoted(runtime, monkeypatch):
     led, _, _ = runtime
     seed(led)
@@ -2202,6 +2231,7 @@ def test_failed_rescan_keeps_the_active_overview_usable(runtime, monkeypatch):
     assert view['coverage']['unreflected'] == 1 and view['coverage']['partial']
 
 
+@pytest.mark.usefixtures('live_context_config')
 def test_equal_dropped_rescan_is_not_promoted_and_does_not_repeat(runtime, monkeypatch):
     led, _, _ = runtime
     seed(led)
@@ -2366,6 +2396,7 @@ def test_unscanned_source_is_scanned_before_a_dropped_scan_rescan(runtime, monke
     assert any('新しい未走査' in body for body in scan_payloads)
 
 
+@pytest.mark.usefixtures('live_context_config')
 def test_quality_held_scan_reopens_once_but_does_not_publish_without_quality_pass(runtime, monkeypatch):
     led, clock, _ = runtime
     seed(led)

@@ -27,7 +27,7 @@ _SUMMARY = {
 }
 
 
-def create(output):
+def create(output, *, admission_example=False):
     output = Path(output)
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     path = output / "synthetic-ledger.db"
@@ -37,6 +37,8 @@ def create(output):
             for pid, name in ((101, "デモ 花子"), (102, "サンプル 太郎"), (103, "テスト さくら")):
                 store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state,is_archived,history_floor) "
                                  "VALUES(?,?,'incomplete',0,NULL)", (pid, name))
+        followup = ("テストさくらさんは入院中です。入院日は確認中です。" if admission_example
+                    else "テストさくらさんの合成記録です。次週のサービス予定を確認中です。")
         rows = [
             (1, 101, None, "2026-11-16T09:00:00+09:00", "訪問看護 デモ", "看護師", "病名: 合成デモ疾患A\nADL: 歩行は見守り\n生活環境: 長女と同居\nアレルギー: なし\n訪問しました。体温36.5℃。朝食は全量摂取されています。\n水分摂取の状況を引き続き確認します。", 0),
             (2, 101, None, "2026-11-17T10:20:00+09:00", "薬局 サンプル", "薬剤師", "服薬カレンダーを確認しました。飲み忘れの記録はありません。\n次回訪問時に残薬を確認予定です。", 1),
@@ -46,7 +48,7 @@ def create(output):
             (6, 101, 4, "2026-11-18T10:10:00+09:00", "薬局 サンプル", "薬剤師", "同日の訪問で調整可能です。", 0),
             (7, 101, None, "2026-11-18T13:30:00+09:00", "訪問看護 デモ", "看護師", "本日の訪問記録を添付しました。\n体温36.6℃、食欲に変化なし。室内を歩行されています。", 0),
             (8, 102, None, "2026-11-18T10:00:00+09:00", "薬局 サンプル", "薬剤師", "病名: 合成デモ疾患B\nADL: 自立\nサンプル太郎さんの合成記録です。お薬の受け取り予定を確認しました。", 0),
-            (9, 103, None, "2026-11-18T11:00:00+09:00", "ケア担当 テスト", "介護支援専門員", "テストさくらさんの合成記録です。次週のサービス予定を確認中です。", 0),
+            (9, 103, None, "2026-11-18T11:00:00+09:00", "ケア担当 テスト", "介護支援専門員", followup, 0),
         ]
         messages = [Message(mid, pid, parent, 100 + mid % 3, sender, "staff", profession,
                             "合成デモ事業所", stamp, text.replace("\n", "<br>"), "full", False, replies)

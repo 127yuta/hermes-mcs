@@ -149,3 +149,73 @@ def test_card_acknowledgements_are_read_in_batches_below_the_sqlite_variable_lim
     assert len(ack_reads) == 2
     assert {mid: [row["actor_ref"] for row in found[mid] if row["source"] == "card_ack"] for mid in mids} == {
         mid: [f"slack:team:user{mid}"] for mid in mids}
+
+
+def test_only_active_acknowledgements_need_a_fingerprint_across_rooms(led, monkeypatch):
+    for pid in (1, 2, 3):
+        _patient(led, pid=pid)
+    _msg(led, 501, ts=NOW - 100)
+    _msg(led, 502, pid=2, ts=NOW - 100)
+    _msg(led, 503, ts=NOW - 100)
+    card, manifest = _card(led, mid=501, shown=(501, 502), at=NOW - 60)
+    anchor = {"batch_message_ids": [501, 502], "batch_groups": {"1": [501], "2": [502]}}
+    with led.db:
+        led.db.execute("UPDATE notification_cards SET card_key='batch',anchor_key=? WHERE card_id=?",
+                       (json.dumps(anchor), card))
+        row = led.db.execute("SELECT * FROM notification_cards WHERE card_id=?", (card,)).fetchone()
+        led.db.execute("UPDATE notification_cards SET source_fp=? WHERE card_id=?",
+                       (notify_render.source_fingerprint(led.db, row), card))
+        led.db.executemany(
+            "INSERT INTO notification_acknowledgements(card_id,manifest_id,actor,command_id,created_at,withdrawn_at) "
+            "VALUES(?,?,?,?,?,?)",
+            [(card, manifest, actor, actor, NOW - 20, NOW + 10) for actor in ("first", "second")])
+        led.db.execute("INSERT INTO notification_triage(card_id,state,owner,updated_at) VALUES(?,'assigned','owner',?)",
+                       (card, NOW - 30))
+    _card(led, mid=503, shown=(503,), at=NOW - 60)
+    calls = []
+    original = notify_render.source_fingerprint
+
+    def counted(db, card):
+        calls.append(card["card_id"])
+        return original(db, card)
+
+    monkeypatch.setattr(notify_render, "source_fingerprint", counted)
+
+    def sources(at):
+        calls.clear()
+        rows = confirmation_view.confirmations(led.db, [502, 503], as_of=at)
+        assert not rows[503]
+        return [(r["source"], r["actor_ref"]) for r in rows[502]]
+
+    assigned = [("card_assign", "owner")]
+    assert sources(NOW - 21) == assigned
+    assert calls == []
+    assert sources(NOW) == assigned + [("card_ack", "first"), ("card_ack", "second")]
+    assert calls == [card]
+    assert sources(NOW + 10) == assigned
+    assert calls == []
+    # The moved post is no longer covered by the original source fingerprint.
+    # Its assignment still belongs to the manifest that was visible when claimed.
+    with led.db:
+        led.db.execute("UPDATE messages SET project_id=3 WHERE message_id=502")
+    assert sources(NOW) == assigned
+    assert calls == [card]
+
+
+def test_a_new_card_generation_cannot_validate_an_older_acknowledgement(led, monkeypatch):
+    _patient(led)
+    _msg(led, 601, ts=NOW - 100)
+    card, manifest = _card(led, mid=601, shown=(601,), at=NOW - 60)
+    with led.db:
+        led.db.execute(
+            "INSERT INTO notification_acknowledgements(card_id,manifest_id,actor,command_id,created_at) "
+            "VALUES(?,?,'owner','cmd',?)", (card, manifest, NOW - 30))
+    read = confirmation_view._by_card
+
+    def replace_before_read(db, table, columns, card_ids):
+        with db:
+            db.execute("UPDATE notification_cards SET source_generation=source_generation+1 WHERE card_id=?", (card,))
+        return read(db, table, columns, card_ids)
+
+    monkeypatch.setattr(confirmation_view, "_by_card", replace_before_read)
+    assert confirmation_view.confirmations(led.db, [601], as_of=NOW)[601] == []

@@ -140,8 +140,6 @@ _PROMPT_HEAD = _PROMPT_SPEC + _PROMPT_EXAMPLES
 # _PROMPT_SPEC followed by the chosen blocks in their original order, so the
 # fixed instructions always lead (provider prefix cache) and the same selection
 # always yields the same bytes. The head text itself is the identity to bind.
-FEWSHOT_SELECTION_VERSION = 1
-
 _EXAMPLE_BLOCKS = tuple(re.split(r"(?m)^(?=例\d+:\n)", _PROMPT_EXAMPLES)[1:])
 
 if "".join(_EXAMPLE_BLOCKS) != _PROMPT_EXAMPLES:

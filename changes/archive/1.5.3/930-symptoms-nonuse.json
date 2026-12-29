@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "頓用の未使用は確認した薬の記録に表示",
+  "summary": "ある薬を使わなかったという確認を、ほかの薬や別の日に広げて実使用を0回と表示する問題を直しました。",
+  "upgrade": "設定の変更は不要です。",
+  "details": ["使用回数は実際に使ったことを確認できる記録から集計します。確認できない場合は「未確認」、使用記録を取得できない場合は「未取得」と表示します。"],
+  "refs": ["#930", "mcs/views/local_chat/pharmacy_symptoms.js", "tests/views/local_chat_dom/suites/pharmacy_clinical.js"]
+}

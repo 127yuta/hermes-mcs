@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -19,6 +20,7 @@ import service_launchd  # noqa: E402
 import mcs_util  # noqa: E402
 import mcs_config  # noqa: E402
 import install_options  # noqa: E402
+import install_options_contract  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import update_discovery  # noqa: E402
 from update_policy import CANDIDATE_RUNTIME_ASSETS  # noqa: E402
@@ -493,32 +495,84 @@ def _check_ignore_matches(checkout: str, paths: list[str], *, deadline=None) -> 
 
 
 def _git_blobs(entries, read_batch):
-    """Read the exact ls-tree objects in order, keeping just one small batch in memory."""
-    for start in range(0, len(entries), 32):
-        batch = entries[start:start + 32]
-        if any(not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) for _, oid, _ in batch):
-            raise ValueError("invalid Git object ID")
-        raw = read_batch("".join(oid + "\n" for _, oid, _ in batch).encode("ascii"))
+    """Size the exact objects once per extraction, then bound payloads by bytes and count."""
+    if not entries:
+        return
+    sizes = dict.fromkeys(oid for _, oid, _ in entries)
+    if any(not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) for oid in sizes):
+        raise ValueError("invalid Git object ID")
+
+    def request(ids):
+        return "".join(oid + "\n" for oid in ids).encode("ascii")
+
+    metadata = io.BytesIO(read_batch("--batch-check", request(sizes)))
+    for oid in sizes:
+        header = re.fullmatch(rb"([0-9a-f]+) blob (0|[1-9][0-9]*)\n", metadata.readline(128))
+        if not header or header[1] != oid.encode("ascii") or int(header[2]) > sys.maxsize:
+            raise ValueError("unexpected Git blob size")
+        sizes[oid] = int(header[2])
+    if metadata.read(1):
+        raise ValueError("unexpected data after Git blob sizes")
+
+    def contents(batch):
+        raw = read_batch("--batch", request(oid for _, oid, _ in batch))
         stream = io.BytesIO(raw)
         for mode, oid, path in batch:
-            header = stream.readline(128)
-            prefix = oid.encode("ascii") + b" blob "
-            length = header[len(prefix):-1]
-            if (not header.startswith(prefix) or not header.endswith(b"\n")
-                    or not length.isdigit() or int(length) > len(raw)):
+            length = sizes[oid]
+            if length > len(raw) or stream.readline(128) != f"{oid} blob {length}\n".encode("ascii"):
                 raise ValueError("unexpected Git blob header")
-            contents = stream.read(int(length))
-            if stream.read(1) != b"\n":
+            data = stream.read(length)
+            if len(data) != length or stream.read(1) != b"\n":
                 raise ValueError("incomplete Git blob")
-            yield mode, path, contents
+            yield mode, path, data
         if stream.read(1):
             raise ValueError("unexpected data after Git blobs")
 
+    # A larger file still works, but travels alone. Count each occurrence of a repeated object.
+    start = total = 0
+    for index, (_, oid, _) in enumerate(entries):
+        if index > start and (index - start == 256 or total + sizes[oid] > 2 * 1024 * 1024):
+            yield from contents(entries[start:index])
+            start, total = index, 0
+        total += sizes[oid]
+    yield from contents(entries[start:])
+
+
+def _stage_blobs(dest, blobs):
+    """Reuse only the open parent chain in this private tree. Never follow or replace a link."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    os.makedirs(dest, exist_ok=True)
+    parents = []
+    handles = [os.open(dest, flags)]
+    try:
+        for mode, path, data in blobs:
+            *folders, name = path.split("/")
+            while folders[:len(parents)] != parents:
+                parents.pop()
+                os.close(handles.pop())
+            for folder in folders[len(parents):]:
+                if folder in ("", ".", ".."):
+                    raise ValueError("unsafe candidate directory")
+                try:
+                    os.mkdir(folder, dir_fd=handles[-1])
+                except FileExistsError:
+                    pass
+                handles.append(os.open(folder, flags, dir_fd=handles[-1]))
+                parents.append(folder)
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666, dir_fd=handles[-1])
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                if mode == "100755":
+                    os.fchmod(stream.fileno(), 0o755)
+    finally:
+        for handle in reversed(handles):
+            os.close(handle)
+
 
 def _target_blobs(entries, *, deadline=None):
-    def read_batch(request):
+    def read_batch(option, request):
         result = _run_with_lifetime(
-            ["/usr/bin/git", "-C", REPO, "cat-file", "--batch"],
+            ["/usr/bin/git", "-C", REPO, "cat-file", option],
             input=request, capture_output=True, timeout=update_discovery.LOCAL_TIMEOUT_S,
             env=_release_git_environment(),
             **({} if deadline is None else {"deadline": deadline}))
@@ -768,13 +822,7 @@ def precheck_tag(tag: str) -> list[str]:
             if not _safe_relpath(path):
                 raise UpdateError("unsafe_path: " + path)
             selected.append((mode, bsha, path))
-        for mode, path, contents in _target_blobs(selected):
-            dst = os.path.join(tmp, path)
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            with open(dst, "wb") as f:
-                f.write(contents)
-            if mode == "100755":
-                os.chmod(dst, 0o755)
+        _stage_blobs(tmp, _target_blobs(selected))
         probe = _run_with_lifetime(
             [sys.executable, "-c",
              "import sys, json, os\n"
@@ -823,6 +871,28 @@ def _install_options_snapshot():
     if install_options.inspect(mcs_util.CONF_PATH, legacy) != base:
         raise ValueError("install_options_changed")
     return base, current
+
+
+def _manual_reinstall_command(entry: dict) -> str | None:
+    """Offer a direct install only when it would preserve the recorded selection."""
+    # A direct install persists temporary update flags and even converts a
+    # legacy-only selection into a new config.json record. Standalone installs
+    # also add --no-plugin before saving the sorted selection.
+    requested = entry.get("install_args")
+    if not install_options_contract.valid(requested) or not entry.get("install_options_base"):
+        return None
+    try:
+        base, saved = _install_options_snapshot()
+        cfg = journal_store.read_control_json(mcs_util.CONF_PATH)
+        mode = cfg.get("runtime_mode", "hermes") if isinstance(cfg, dict) else None
+        if (saved is None or base != entry["install_options_base"]
+                or mode not in ("standalone", "hermes")
+                or (mode == "standalone" and "--no-plugin" not in saved)
+                or cfg.get("install_args") != saved or not set(requested).issubset(saved)):
+            return None
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):
+        return None
+    return "cd " + shlex.quote(REPO) + " && " + shlex.join(["./install.sh", *saved, "--no-services"])
 
 
 def _standalone_target_supported(ref, *, deadline=None):

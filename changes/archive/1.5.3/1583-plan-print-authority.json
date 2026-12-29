@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "計画書の印刷直前に発行職員と権限を再確認",
+  "summary": "計画書の印刷画面を開いた後に発行職員が無効になった場合や、通常起動の画面が閲覧専用に変わった場合は、印刷ボタンでもキーボード操作でも印刷を中止します。発行記録は残ります。",
+  "upgrade": "設定の変更は不要です。更新前から開いている印刷画面は閉じ、画面を読み直してください。",
+  "details": [
+    "確認した原稿と発行した書面が異なる場合は印刷画面を開きません。印刷直前に計画や資料の変更が分かった場合も印刷を止めます。",
+    "印刷のたびに書面を読み直す際に権限も確かめます。同じ書面の印刷で発行記録が増えることはありません。閲覧専用の画面でも引き続き内容を確認できます。"
+  ],
+  "refs": ["#1583", "mcs/homecare/pharmacy/pharmacy_api.py", "mcs/views/local_chat/pharmacy_documents.js", "tests/homecare/test_pharmacy_plan_comparison.py", "tests/views/local_chat_dom/suites/plan_recheck.js"]
+}

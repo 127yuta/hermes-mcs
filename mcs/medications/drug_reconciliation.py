@@ -10,7 +10,47 @@ def _identity(dictionary, name):
     if dictionary is None or not isinstance(name, str) or not name.strip():
         return set()
     ref = dictionary.resolve(name)
-    return {c["code"] for c in ref["cands"] if c["kind"] in ("general_name", "product")} if ref["status"] == "resolved" else set()
+    if ref["status"] != "resolved":
+        return set()
+    codes = {c["code"] for c in ref["cands"] if c["kind"] in ("general_name", "product")}
+    return codes | {"mhlw:medicine:" + medicine for code in codes for medicine in dictionary.entries[code].source_codes}
+
+
+def medicine_references(dictionary, medicines):
+    """Index recorded names once, retaining their source and period for each comparison."""
+    # Per-structured-name values do not depend on the mention; compute them once.
+    references = []
+    for medicine in medicines:
+        name = medicine["name"]
+        if not isinstance(name, str) or not name.strip():
+            continue
+        codes = _identity(dictionary, name)
+        if dictionary and medicine.get("code_system") == "mhlw_medicine" and medicine.get("drug_code"):
+            codes.add("mhlw:medicine:" + medicine["drug_code"])
+        references.append((medicine, drug_map.fold(name), drug_map.split_surface(name)["base"], codes))
+    return references
+
+
+def compare_medicine(dictionary, name, references):
+    """Identity and surface evidence common to metadata periods and prescription lines."""
+    codes = _identity(dictionary, name)
+    surface = drug_map.split_surface(name)
+    folded = drug_map.fold(name)
+    comparisons = []
+    for medicine, reference_fold, reference_base, other_codes in references:
+        reference = medicine["name"]
+        # A shared textual base permits surfacing a strength/form discrepancy;
+        # it does not establish official-code identity or clinical equivalence.
+        same_text = folded == reference_fold
+        same_base = bool(surface["base"]) and surface["base"] == reference_base
+        same_code = bool(codes & other_codes)
+        if not (same_text or same_base or same_code):
+            continue
+        comparison = drug_map.compare_surfaces(name, reference)
+        comparisons.append({"structured": medicine, "comparison": comparison,
+                            "match_basis": "single_identity_candidate" if same_code else
+                                "exact_surface" if same_text else "textual_base_only"})
+    return comparisons
 
 
 def reconcile(view, project_id, *, since=None, until=None, limit=50, cursor=None, cfg=None):
@@ -26,12 +66,7 @@ def reconcile(view, project_id, *, since=None, until=None, limit=50, cursor=None
                               "begin_date": period["begin_date"], "end_date": period["end_date"],
                               "information_acquired_at": structured["last_complete_at"]})
     unknown_names = sum(not isinstance(m["name"], str) or not m["name"].strip() for m in medicines)
-    # Per-structured-name values do not depend on the mention; compute them once.
-    references = [(medicine, drug_map.fold(medicine["name"]),
-                   drug_map.split_surface(medicine["name"])["base"],
-                   _identity(dictionary, medicine["name"]))
-                  for medicine in medicines
-                  if isinstance(medicine["name"], str) and medicine["name"].strip()]
+    references = medicine_references(dictionary, medicines)
     candidates = []
     for item in timeline["items"]:
         med = item["mention"]
@@ -64,24 +99,7 @@ def reconcile(view, project_id, *, since=None, until=None, limit=50, cursor=None
         if structured["last_complete_at"] is None:
             candidates.append({**base, "status": "unknown", "reason": "structured_not_observed", "comparisons": []})
             continue
-        name = med["name"]
-        codes = _identity(dictionary, name)
-        surface = drug_map.split_surface(name)
-        folded = drug_map.fold(name)
-        comparisons = []
-        for medicine, reference_fold, reference_base, other_codes in references:
-            reference = medicine["name"]
-            # A shared textual base permits surfacing a strength/form discrepancy;
-            # it does not establish official-code identity or clinical equivalence.
-            same_text = folded == reference_fold
-            same_base = bool(surface["base"]) and surface["base"] == reference_base
-            same_code = bool(codes & other_codes)
-            if not (same_text or same_base or same_code):
-                continue
-            comparison = drug_map.compare_surfaces(name, reference)
-            comparisons.append({"structured": medicine, "comparison": comparison,
-                                "match_basis": "single_identity_candidate" if same_code else
-                                    "exact_surface" if same_text else "textual_base_only"})
+        comparisons = compare_medicine(dictionary, med["name"], references)
         if not comparisons and unknown_names:
             status, reason = "unknown", "structured_names_missing"
         elif not comparisons:

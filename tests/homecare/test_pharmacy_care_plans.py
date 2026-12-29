@@ -97,7 +97,11 @@ def test_selected_confirmation_contents_and_version_are_bound(world):
         read(selected)
     with pytest.raises(homecare_store.Conflict):
         pharmacy_api.read(db, "care-plan-review", query, registry=REGISTRY)
+    assert draft["consent_on"] == "2028-02-29"  # 見直しで省いた欄は元の値を保つ。
+    before = db.total_changes
     past = read({**selected, "version": str(draft["version"])})["revision"]
+    assert db.total_changes == before
+    assert (past["patient_id"], past["plan_id"]) == (pid, plan["plan_id"])
     assert past["version"] == 2 and past["fields"]["consent_on"] == "2028-02-29"
     assert past["fields"]["management"] == "合成の原文"
     assert len(care_plans.revisions(db, plan["plan_id"])) == 1
@@ -173,6 +177,48 @@ def test_care_plan_review_reads_the_comparison_without_writing(world):
     assert row["version"] == plan["version"]
 
 
+def test_visit_record_list_keeps_all_columns_and_plan_review_filters_only_by_creation_time(world):
+    import homecare_visits as visits
+    import pharmacy_api
+    import pharmacy_records_reports as records_reports
+
+    db, pharmacist, _, pid = world
+    with homecare_store.transaction(db):
+        plan = care_plans.create_tx(db, {"patient_id": pid}, actor=pharmacist)
+        # 計画の作成と更新を分け、更新の前・同時・後に作られた記録を訪問日と違う順に入力する。
+        since = care_plans.get(db, plan["plan_id"])["updated_at"] - 3
+        db.execute("UPDATE pharmacy_care_plans SET created_at=?,updated_at=? WHERE plan_id=?",
+                   (since - 3, since, plan["plan_id"]))
+        by_day = {}
+        for day, offset, status in ((2, -1, "draft"), (5, -2, "confirmed"), (4, 1, "draft"),
+                                    (3, 0, "confirmed"), (1, 2, "confirmed")):
+            visit = visits.create_tx(db, REGISTRY, {
+                "patient_id": pid, "staff_id": pharmacist, "kind": "pharmacy.home_visit",
+                "visit_date": f"2026-01-{day:02d}", "status": "done",
+            }, actor=pharmacist)
+            row = records_reports.create_tx(db, {
+                "visit_id": visit["visit_id"], "patient_id": pid, "patient_specific": "合成の確認", "guidance": f"合成{day}",
+            }, actor=pharmacist)
+            rid = row["record_id"]
+            if status == "confirmed":
+                records_reports.confirm_tx(db, REGISTRY, rid, expected_version=row["version"], actor=pharmacist)
+            db.execute("UPDATE pharmacy_visit_records SET created_at=? WHERE record_id=?", (since + offset, rid))
+            stored = db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=?", (rid,)).fetchone()
+            by_day[day] = {
+                **stored, "visit_date": visit["visit_date"], "start_time": visit["start_time"],
+                "actual_start_time": visit["actual_start_time"],
+                "visit_kind": visit["kind"], "visit_status": visit["status"], "visit_version": visit["version"],
+                "visit_created_at": visit["created_at"], "staff_id": pharmacist, "staff_name": visit["staff_name"],
+            }
+    listed = pharmacy_api.read(db, "visit-records", {"patient_id": str(pid)}, registry=REGISTRY)
+    assert listed["records"] == [by_day[day] for day in (5, 4, 3, 2, 1)]
+    review = pharmacy_api.read(db, "care-plan-review", {"id": str(plan["plan_id"])}, registry=REGISTRY)
+    assert [(item["record_id"], item["status"], item["summary"]) for item in review["record_highlights"]] == [
+        (by_day[4]["record_id"], "draft", "指導: 合成4"),
+        (by_day[1]["record_id"], "confirmed", "指導: 合成1"),
+    ]
+
+
 def test_care_plan_review_says_no_regular_prescription_when_only_temporary_exist(world):
     import pharmacy_api
     import pharmacy_prescriptions as prescriptions
@@ -184,3 +230,39 @@ def test_care_plan_review_says_no_regular_prescription_when_only_temporary_exist
         plan = care_plans.create_tx(db, {"patient_id": pid}, actor=pharmacist)
     answer = pharmacy_api.read(db, "care-plan-review", {"id": str(plan["plan_id"])}, registry=REGISTRY)
     assert answer["prescription_diff"] == "比較できる定期の処方がありません。"
+
+
+def test_care_plan_review_reads_problems_and_pending_outcomes_only_when_requested(world):
+    import homecare_api
+    import pharmacy_api
+
+    db, pharmacist, _, pid = world
+    with homecare_store.transaction(db):
+        plan = care_plans.create_tx(db, {"patient_id": pid}, actor=pharmacist)
+    session = {"staff_id": pharmacist, "auth_method": "session", "resident": True}
+    homecare_api.write(db, "pharmacy/problem.create", {
+        "actor": pharmacist, "patient_id": pid,
+        "values": {"title": "合成の残薬課題", "assessment": "服用忘れあり", "started_on": "2026-01-10",
+                   "precision": "day", "assignee": pharmacist},
+    }, registry=REGISTRY, allowed=None, actor_context=session)
+    prop = homecare_api.write(db, "pharmacy/inquiry.save", {
+        "actor": pharmacist,
+        "values": {"patient_id": pid, "kind": "proposal", "category": "residual", "target_drug": "合成薬A",
+                   "content": "合成の提案", "rationale": "合成の根拠", "channel": "phone", "to_whom": "合成医"},
+    }, registry=REGISTRY, allowed=None, actor_context=session)["record"]
+    homecare_api.write(db, "pharmacy/inquiry.send", {
+        "actor": pharmacist, "id": prop["inquiry_id"], "expected_version": prop["version"],
+        "sent_at": "2026-01-10T10:00",
+    }, registry=REGISTRY, allowed=None, actor_context=session)
+
+    before = db.total_changes
+    standalone = pharmacy_api.read(db, "care-plan-review", {"id": str(plan["plan_id"])}, registry=REGISTRY)
+    assert "problems" not in standalone and "pending_outcomes" not in standalone
+    combined = pharmacy_api.read(db, "care-plan-review", {
+        "id": str(plan["plan_id"]), "include_problems": "1", "include_outcomes": "1",
+    }, registry=REGISTRY)
+    assert len(combined["problems"]["items"]) == 1
+    assert combined["problems"]["items"][0]["title"] == "合成の残薬課題"
+    assert combined["pending_outcomes"]["count"] == 1
+    assert combined["pending_outcomes"]["items"][0]["inquiry_id"] == prop["inquiry_id"]
+    assert db.total_changes == before

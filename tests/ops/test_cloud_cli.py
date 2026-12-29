@@ -159,6 +159,74 @@ def test_plan_is_readonly_keyless_and_outputs_only_estimates(world):
     assert "message_id" not in raw and "project_id" not in raw and str(root) not in raw
 
 
+def test_semantic_estimate_distinguishes_a_local_skip_from_an_empty_scan(world, monkeypatch):
+    import semantic_policy
+
+    root, _, config = world
+    config["cloud_llm"].update(routes=["semantic_backlog"], provider="anthropic", provider_budgets={
+        "anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}})
+    reads = []
+
+    def key_present(cfg, root):
+        reads.append(root)
+        return len(reads) > 1
+
+    monkeypatch.setattr(semantic_policy, "runtime_key_present", key_present)
+    condition = "semantic_judge_depends_on_jev_key"
+    for basis in (condition, "two_calls_per_pending_job_before_cache_repairs_and_thread_context"):
+        report = cli.observe(config, root=str(root))
+        assert report["semantic_backlog_blockers"] == []
+        assert report["semantic_backlog_condition"] == condition
+        item = report["routes"]["semantic_backlog"]
+        assert item["targets"] == item["requests_estimate"] == 0
+        assert item["estimate_basis"] == basis
+    config["semantic"] = {"judge": "local"}
+    pinned = cli.observe(config, root=str(root))
+    assert pinned["semantic_backlog_blockers"] == ["semantic_judge_local"]
+    assert "semantic_backlog_condition" not in pinned
+    assert pinned["routes"]["semantic_backlog"]["estimate_basis"] == "semantic_judge_local"
+    assert reads == [str(root), str(root)]
+
+
+@pytest.mark.parametrize("action", ["plan", "estimate"])
+def test_explicit_semantic_stop_skips_pending_jobs_and_names_the_reason(world, monkeypatch, capsys, action):
+    root, path, config = world
+    config["cloud_llm"].update(routes=["semantic_backlog"], provider="anthropic", provider_budgets={
+        "anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}})
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: name == "anthropic")
+
+    def show(mode):
+        config["semantic"] = {"mode": mode, "project_ids": [1]}
+        (root / "config.json").write_text(json.dumps(config))
+        assert mcs_setup.main(["cloud-llm", action]) == 0
+        return _cloud_json(capsys)
+
+    measured = "two_calls_per_pending_job_before_cache_repairs_and_thread_context"
+    empty = show("assist")["routes"]["semantic_backlog"]
+    assert empty["targets"] == 0 and empty["estimate_basis"] == measured
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state) "
+                   "VALUES('semantic',1,1,'{}','pending')")
+    before = path.read_bytes()
+    active = show("assist")
+    item = active["routes"]["semantic_backlog"]
+    assert item["targets"] == 1 and item["requests_estimate"] == 2 and item["estimate_basis"] == measured
+    assert active["send_decision"] == "eligible" and active["semantic_backlog_blockers"] == []
+
+    monkeypatch.setattr(cloud_policy, "history_target_ready", lambda *_: pytest.fail("stopped job inspected"))
+    stopped = show("off")
+    item = stopped["routes"]["semantic_backlog"]
+    assert item["targets"] == item["requests_estimate"] == item["input_chars"] == 0
+    assert Decimal(item["estimated_cost_high_usd"]) == 0 and item["estimate_basis"] == "semantic_off"
+    assert stopped["semantic_backlog_blockers"] == ["semantic_off"]
+    assert "semantic_backlog_condition" not in stopped and stopped["send_decision"] == "no_targets"
+    config["cloud_llm"]["routes"].append("patient_context")
+    mixed = show("off")
+    assert mixed["routes"]["semantic_backlog"] == item
+    assert mixed["routes"]["patient_context"]["targets"] == 1 and mixed["send_decision"] == "eligible"
+    assert path.read_bytes() == before
+
+
 def test_recent_target_is_excluded_from_background_estimate(world):
     root, path, config = world
     with closing(Ledger(str(path))) as db, db.db:
@@ -934,6 +1002,97 @@ def test_actual_shared_reader_budget_stops_at_original_section(world, monkeypatc
         assert isinstance(report['usage_calibration'], dict)
         assert isinstance(report['routes'], dict) and isinstance(report['history_days'], list)
         assert isinstance(report['log'], list)
+
+
+def test_route_estimate_rechecks_the_reader_after_the_last_source_match(world, monkeypatch):
+    import patient_context_refresh as context
+    import patient_context_refresh_sources as sources
+
+    root, path, config = world
+    config["cloud_llm"].update(mode="shadow", routes=["patient_context"])
+    # One complete scan, with only the overview still due.
+    with closing(Ledger(str(path))) as ledger, ledger.db:
+        ledger.db.execute("UPDATE patients SET fetch_state='complete',history_floor=-1 WHERE project_id=1")
+        route = context._route(config)
+        source, = context._snapshot(ledger.db, 1, config, hydrate=False, route=route)["sources"]
+        occurrence = context._source_occurrence(ledger.db, 1, source)
+        marker = {"source_occurrence_version": 1, "source_occurrence": occurrence}
+        meta = {**marker, "source_binding": occurrence["source_binding"], "contract": route["contract"],
+                "source_sig": context_plan.source_signature(source), "model": route["local_model"],
+                "provenance": context._local_provenance(config)}
+        context._save_source_chunk_tx(ledger, 1, source["message_id"], context_plan.source_key(source),
+                                      [0, source["body_length"]], [], meta)
+        context._replace(ledger, context.SCAN, 1, {**marker, "complete": True, "audited": False,
+                                                 "chunks": 1, "cursor": 1}, meta, source["message_id"])
+
+    # Measure the boundary on this snapshot, independently of how many rows earlier queries read.
+    matches = []
+    match = sources._source_occurrence
+
+    def recorded(db, *args):
+        try:
+            return match(db, *args)
+        finally:
+            matches.append((db.row_factory.budget["rows_used"], db.row_factory.stop_reason))
+
+    monkeypatch.setattr(sources, "_source_occurrence", recorded)
+    normal = cli.observe(config, root=str(root))
+    assert normal["routes"]["patient_context"]["requests_estimate"] == 1
+    rows, reason = matches[-1]
+    assert reason is None
+    monkeypatch.setattr(cli, "READ_ROWS", rows)
+    assert cli.observe(config, root=str(root)) == normal
+
+    monkeypatch.setattr(cli, "READ_ROWS", rows - 1)
+    stopped = cli.observe(config, root=str(root))
+    assert matches[-1] == (rows, "observation_budget_exceeded")
+    assert stopped["state"] == "partial" and stopped["interrupted_section"] == "routes"
+    assert stopped["section_reasons"]["routes"] == "observation_budget_exceeded"
+    assert stopped["routes"] is None and "routes" not in stopped["sections_verified"]
+    assert stopped["patient_context_recurring_estimate"] == normal["patient_context_recurring_estimate"]
+    assert cli.observe(config, root=str(root), full=True) == normal
+
+    # A later SQLite error takes precedence. Narrow its value limit to keep the pending job small.
+    config["cloud_llm"].update(routes=["patient_context", "semantic_backlog"], semantic_backlog_until=None)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state) "
+                   "VALUES('semantic',1,1,?,'pending')", (json.dumps({"pad": "x" * 8192}),))
+    pending = context.pending_estimate
+
+    def limit_next_read(db, *args, **kwargs):
+        result = pending(db, *args, **kwargs)
+        assert db.row_factory.stop_reason == "observation_budget_exceeded"
+        db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4096)
+        return result
+
+    monkeypatch.setattr(context, "pending_estimate", limit_next_read)
+    # Without an external judge this installation must not scan semantic jobs.
+    local = cli.observe(config, root=str(root))
+    assert local["section_reasons"]["routes"] == "observation_budget_exceeded"
+    config["semantic"] = {"judge": "jev"}
+    later = cli.observe(config, root=str(root))
+    assert later["section_reasons"]["routes"] == "value_too_large"
+
+
+def test_route_estimate_deadline_includes_time_after_the_last_read(world, monkeypatch):
+    import patient_context_refresh as context
+
+    root, _path, config = world
+    config["cloud_llm"]["routes"] = ["patient_context"]
+    clock = [1000.0]
+    monkeypatch.setattr(cli.time, "monotonic", lambda: clock[0])
+    pending = context.pending_estimate
+
+    def finish_at_deadline(db, *args, **kwargs):
+        result = pending(db, *args, **kwargs)
+        assert db.row_factory.stop_reason is None
+        clock[0] = db.row_factory.deadline
+        return result
+
+    monkeypatch.setattr(context, "pending_estimate", finish_at_deadline)
+    report = cli.observe(config, root=str(root))
+    assert report["routes"] is None and report["section_reasons"]["routes"] == "read_deadline"
+    assert "history_days" in report["sections_verified"]
 
 
 @pytest.mark.parametrize('state', ['complete', 'partial', 'unknown'])

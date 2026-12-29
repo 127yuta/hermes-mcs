@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
 """MCS更新ツール — 更新先の版に合わせた手順で、安全に更新します。
 
-For external bootstrap, take this file out of the target tag and run it
-from a temp file, so the installed updater (missing before v1.0.3, unable
-to re-run install.sh before v1.0.11) does not decide the update route:
-
-  git -C ~/.mcs fetch --tags origin
-  WORK=$(mktemp -d); git -C ~/.mcs show v1.0.13:scripts/mcs_upgrade.py > "$WORK/mcs_upgrade.py"
-  "$PY" "$WORK/mcs_upgrade.py" --repo ~/.mcs plan --to v1.0.13
-  "$PY" "$WORK/mcs_upgrade.py" --repo ~/.mcs apply --to v1.0.13 [--reinstall]
+For external bootstrap, verify the origin and follow sections 1 and 2 of
+docs/guides/UPGRADE_AGENT.md to run this file from the target tag in a private
+temporary directory. The installed updater (missing before v1.0.3, unable to
+re-run install.sh before v1.0.11) must not decide the external update route.
 
 The installed standalone CLI instead uses its own versioned updater contract;
 its existing lock handoff also supports reinstalling the target runtime.
@@ -36,6 +32,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -52,19 +49,25 @@ INSTALL_ARGS = ("--no-llm", "--no-brew", "--no-plugin", "--no-recovery", "--with
 COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # Self-contained copies of update_discovery's release check (pinned by test).
 GITHUB_REMOTE_RE = re.compile(
-    r"^(?:https://(?:[^/@]+@)?|(?:ssh://)?git@)github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
-RENAMED_ORIGIN_ENV = {
-    "GIT_CONFIG_COUNT": "3",
-    "GIT_CONFIG_KEY_0": "url.https://github.com/127yuta/.insteadOf",
-    "GIT_CONFIG_VALUE_0": "https://github.com/yusuketakuma/",
-    "GIT_CONFIG_KEY_1": "url.git@github.com:127yuta/.insteadOf",
-    "GIT_CONFIG_VALUE_1": "git@github.com:yusuketakuma/",
-    "GIT_CONFIG_KEY_2": "url.ssh://git@github.com/127yuta/.insteadOf",
-    "GIT_CONFIG_VALUE_2": "ssh://git@github.com/yusuketakuma/",
+    r"^(?:https://(?:[^/@?#\\\s]+@)?github\.com(?::443)?/|ssh://git@github\.com(?::22)?/|git@github\.com:)"
+    r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$", re.ASCII | re.IGNORECASE)
+GIT_NO_REDIRECT_ENV = {
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "http.followRedirects",
+    "GIT_CONFIG_VALUE_0": "false",
 }
+LOCAL_TIMEOUT_S = 30
 RELEASE_TIMEOUT_S = 15
 RELEASE_LIMIT = 1024 * 1024
 RELEASE_CHECKS = 10
+TAG_FETCH_GUIDANCE = ("再取得する前に、docs/guides/UPGRADE_AGENT.md の §1 で取得元を確認し、"
+                      "§2 の手順に従ってください。")
+NO_RELEASE_TAGS = "公開版が見つかりません。" + TAG_FETCH_GUIDANCE
+ORIGIN_UNVERIFIED = ("取得元を確認できないため、更新を保留しました。"
+                     "認証情報を含まない取得元URLとGitのURL置換設定を管理担当者に確認してもらってください。"
+                     + TAG_FETCH_GUIDANCE)
+RECOVERY_REPAIR_GUIDANCE = ("復旧用の実行環境に設定の不一致があります。更新は開始しません。"
+                            "担当者に docs/guides/UPGRADE_AGENT.md の復旧用 Python 修復手順を依頼してください。")
 RELEASE_UNCONFIRMED = ("公開済みの最新版をGitHubで確認できませんでした。時間をおいてやり直すか、"
                        "公開を確認した版を --to で指定してください（例: --to v1.0.23）")
 
@@ -178,16 +181,83 @@ def _git_environment():
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_SYSTEM": "/dev/null",
         "GIT_CONFIG_GLOBAL": "/dev/null",
-        **RENAMED_ORIGIN_ENV,
+        **GIT_NO_REDIRECT_ENV,
     })
     return env
 
 
+def _github_origin(remote: str) -> tuple[str | None, str]:
+    """Return the Release repository and the Git target for this effective origin."""
+    match = GITHUB_REMOTE_RE.fullmatch(remote.removesuffix("\n"))
+    if not match:
+        return None, "origin"
+    repository = "/".join(match.groups())
+    if repository.lower() not in {"127yuta/hermes-mcs", "yusuketakuma/hermes-mcs"}:
+        return repository, "origin"
+    # insteadOf matches prefixes, including unrelated repositories such as hermes-mcs-tools.
+    # Rebuild only the exact old URLs, preserving the transport but never copying credentials.
+    prefix = {"https": "https://github.com/", "ssh": "ssh://git@github.com/",
+              "git@github.com": "git@github.com:"}[remote.partition(":")[0].lower()]
+    current = "127yuta/machisoi"
+    return current, prefix + current + ".git"
+
+
+class UnverifiedOrigin(Exception):
+    """The selected Git destination cannot be verified safely."""
+
+
+def _run_git(args, timeout, run, env):
+    """Resolve origin locally within the same budget as the network command."""
+    if args[0] not in ("ls-remote", "fetch") or "origin" not in args:
+        return run(args, timeout, env)
+    deadline = time.monotonic() + timeout
+
+    def remaining():
+        budget = deadline - time.monotonic()
+        if budget <= 0:
+            raise subprocess.TimeoutExpired(args, timeout)
+        return budget
+
+    lookup = ["remote", "get-url", "origin"]
+    origin = run(lookup, min(timeout, LOCAL_TIMEOUT_S), env)
+    if origin.returncode:
+        # A failed lookup is never a partial fetch, even when moved tags are tolerated.
+        raise subprocess.CalledProcessError(origin.returncode, lookup)
+    _, target = _github_origin(origin.stdout)
+    url = origin.stdout.removesuffix("\n") if target == "origin" else target
+    if url.lower().startswith(("https://", "http://")):
+        # A matching http.<url> setting outranks the general ban. A user-specific
+        # setting could still win if we stripped credentials from an unmapped URL.
+        if not re.fullmatch(r"https?://[^/@?#\\\s]+(?:/[^@?#\\\s]*)?", url, re.IGNORECASE):
+            raise UnverifiedOrigin
+        env = {**env, "GIT_CONFIG_COUNT": "2",
+               "GIT_CONFIG_KEY_1": f"http.{url}.followRedirects", "GIT_CONFIG_VALUE_1": "false"}
+    if target != "origin":
+        # A literal URL goes through Git's insteadOf rules again. Expand it locally
+        # and refuse any change to the generated destination before contacting it.
+        resolved = run(["ls-remote", "--get-url", target], min(remaining(), LOCAL_TIMEOUT_S), env)
+        if resolved.returncode or resolved.stdout.removesuffix("\n") != target:
+            raise UnverifiedOrigin
+    command = list(args)
+    command[command.index("origin")] = target
+    return run(command, remaining(), env)
+
+
 def _git(repo: str, *args: str, binary: bool = False, check: bool = True, request: bytes | None = None):
+    env = _git_environment()
+
+    def run(command, budget, environment):
+        lookup = command[0] != args[0] or "--get-url" in command
+        return subprocess.run(["/usr/bin/git", "-C", repo, *command], capture_output=True,
+                              text=lookup or not binary, timeout=budget, input=None if lookup else request,
+                              env=environment, **_lifetime_fds())
+
     try:
-        r = subprocess.run(["/usr/bin/git", "-C", repo, *args], capture_output=True,
-                           text=not binary, timeout=120, input=request,
-                           env=_git_environment(), **_lifetime_fds())
+        r = _run_git(args, 120, run, env)
+    except UnverifiedOrigin:
+        raise SystemExit(ORIGIN_UNVERIFIED) from None
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit(f"git remote に失敗しました。origin の設定を確認してください（終了コード {exc.returncode}）") from None
     except subprocess.TimeoutExpired:
         raise SystemExit(f"git {args[0]} が時間内に完了しませんでした。接続状況を確認してください") from None
     except OSError as exc:
@@ -216,10 +286,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def _github_repository(repo: str) -> str:
     """The origin's owner/name on github.com; any other origin cannot confirm a release."""
-    remote = GITHUB_REMOTE_RE.fullmatch(_git(repo, "remote", "get-url", "origin").strip())
-    if remote is None:
+    repository, _ = _github_origin(_git(repo, "remote", "get-url", "origin"))
+    if repository is None:
         raise SystemExit(RELEASE_UNCONFIRMED)
-    return "/".join(remote.groups())
+    return repository
 
 
 def _release_object(pairs):
@@ -268,7 +338,7 @@ def latest_tag(repo: str, published=None) -> str:
     found = [m for m in map(SEMVER_RE.fullmatch, _git(repo, "tag", "--list").split())
              if m and m.group(4) is None and (published is None or m.group(0) in published)]
     if not found:
-        raise SystemExit("公開版が見つかりません。git fetch --tags origin で版情報を取得してください")
+        raise SystemExit(NO_RELEASE_TAGS)
     repository = _github_repository(repo)
     newest = sorted(found, key=lambda m: (tuple(map(int, m.groups()[:3])), m.group(0)), reverse=True)
     for match in newest[:RELEASE_CHECKS]:
@@ -279,26 +349,78 @@ def latest_tag(repo: str, published=None) -> str:
 
 # This launcher runs outside the checkout. A test pins this copy to update_preflight.
 def _git_blobs(entries, read_batch):
-    """Read the exact ls-tree objects in order, keeping just one small batch in memory."""
-    for start in range(0, len(entries), 32):
-        batch = entries[start:start + 32]
-        if any(not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) for _, oid, _ in batch):
-            raise ValueError("invalid Git object ID")
-        raw = read_batch("".join(oid + "\n" for _, oid, _ in batch).encode("ascii"))
+    """Size the exact objects once per extraction, then bound payloads by bytes and count."""
+    if not entries:
+        return
+    sizes = dict.fromkeys(oid for _, oid, _ in entries)
+    if any(not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) for oid in sizes):
+        raise ValueError("invalid Git object ID")
+
+    def request(ids):
+        return "".join(oid + "\n" for oid in ids).encode("ascii")
+
+    metadata = io.BytesIO(read_batch("--batch-check", request(sizes)))
+    for oid in sizes:
+        header = re.fullmatch(rb"([0-9a-f]+) blob (0|[1-9][0-9]*)\n", metadata.readline(128))
+        if not header or header[1] != oid.encode("ascii") or int(header[2]) > sys.maxsize:
+            raise ValueError("unexpected Git blob size")
+        sizes[oid] = int(header[2])
+    if metadata.read(1):
+        raise ValueError("unexpected data after Git blob sizes")
+
+    def contents(batch):
+        raw = read_batch("--batch", request(oid for _, oid, _ in batch))
         stream = io.BytesIO(raw)
         for mode, oid, path in batch:
-            header = stream.readline(128)
-            prefix = oid.encode("ascii") + b" blob "
-            length = header[len(prefix):-1]
-            if (not header.startswith(prefix) or not header.endswith(b"\n")
-                    or not length.isdigit() or int(length) > len(raw)):
+            length = sizes[oid]
+            if length > len(raw) or stream.readline(128) != f"{oid} blob {length}\n".encode("ascii"):
                 raise ValueError("unexpected Git blob header")
-            contents = stream.read(int(length))
-            if stream.read(1) != b"\n":
+            data = stream.read(length)
+            if len(data) != length or stream.read(1) != b"\n":
                 raise ValueError("incomplete Git blob")
-            yield mode, path, contents
+            yield mode, path, data
         if stream.read(1):
             raise ValueError("unexpected data after Git blobs")
+
+    # A larger file still works, but travels alone. Count each occurrence of a repeated object.
+    start = total = 0
+    for index, (_, oid, _) in enumerate(entries):
+        if index > start and (index - start == 256 or total + sizes[oid] > 2 * 1024 * 1024):
+            yield from contents(entries[start:index])
+            start, total = index, 0
+        total += sizes[oid]
+    yield from contents(entries[start:])
+
+
+def _stage_blobs(dest, blobs):
+    """Reuse only the open parent chain in this private tree. Never follow or replace a link."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    os.makedirs(dest, exist_ok=True)
+    parents = []
+    handles = [os.open(dest, flags)]
+    try:
+        for mode, path, data in blobs:
+            *folders, name = path.split("/")
+            while folders[:len(parents)] != parents:
+                parents.pop()
+                os.close(handles.pop())
+            for folder in folders[len(parents):]:
+                if folder in ("", ".", ".."):
+                    raise ValueError("unsafe candidate directory")
+                try:
+                    os.mkdir(folder, dir_fd=handles[-1])
+                except FileExistsError:
+                    pass
+                handles.append(os.open(folder, flags, dir_fd=handles[-1]))
+                parents.append(folder)
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666, dir_fd=handles[-1])
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                if mode == "100755":
+                    os.fchmod(stream.fileno(), 0o755)
+    finally:
+        for handle in reversed(handles):
+            os.close(handle)
 
 
 def extract(repo: str, tag: str, dest: str, *, local_candidate: bool = False) -> None:
@@ -322,18 +444,12 @@ def extract(repo: str, tag: str, dest: str, *, local_candidate: bool = False) ->
             raise SystemExit(f"更新先 {tag} に対象外のファイルがあります: {path!r}")
         entries.append((mode, sha, path))
 
-    def read_batch(request):
-        return _git(repo, "cat-file", "--batch", binary=True, request=request)
+    def read_batch(option, request):
+        return _git(repo, "cat-file", option, binary=True, request=request)
 
     try:
-        for mode, path, contents in _git_blobs(entries, read_batch):
-            out = os.path.join(dest, path)
-            os.makedirs(os.path.dirname(out), exist_ok=True)
-            with open(out, "wb") as f:
-                f.write(contents)
-            if mode == "100755":
-                os.chmod(out, 0o755)
-    except ValueError:
+        _stage_blobs(dest, _git_blobs(entries, read_batch))
+    except (ValueError, OSError):
         raise SystemExit("更新するファイルを正しく取得できませんでした。取得した版を確認してください") from None
 
 
@@ -621,7 +737,7 @@ def interactive_update(cmd, env, repo, *, installed=False):
     print("確認できました。更新中は収集や通知が一時的に止まる場合があります。")
     if route == "reinstall":
         if report.get("reinstall_requires_recovery_repair"):
-            print("復旧用の実行環境に設定の不一致があります。更新は開始しません。担当者に docs/guides/UPGRADE_AGENT.md の復旧用 Python 修復手順を依頼してください。")
+            print(RECOVERY_REPAIR_GUIDANCE)
             return 1
         install_args = report.get("install_args")
         if not isinstance(install_args, list) or any(
@@ -692,15 +808,18 @@ def _installed_update(args, repo, tag):
         # Same contract as mcs_cli: a noop route can still carry blockers.
         return 1 if report.get('route') == 'blocked' or report.get('blockers') else 0
     route = report.get('route')
+    if (not report.get('blockers') and (route == 'reinstall' or args.reinstall)
+            and report.get('reinstall_requires_recovery_repair')):
+        print(RECOVERY_REPAIR_GUIDANCE)
+        return 1
     if (report.get('blockers') or route not in ('apply', 'reinstall', 'noop')
             or (route == 'reinstall' and not args.reinstall)):
         print('更新を開始できません。mcs update で確認結果と必要な手順を確認してください。')
         return 1
     if args.reinstall:
         previous = report.get('install_args')
-        if (report.get('reinstall_requires_recovery_repair')
-                or not isinstance(previous, list) or any(arg not in INSTALL_ARGS for arg in previous)):
-            print('以前の導入設定または復旧環境を確認できません。更新を開始せず、担当者に確認を依頼してください。')
+        if not isinstance(previous, list) or any(arg not in INSTALL_ARGS for arg in previous):
+            print('以前の導入設定を確認できません。更新を開始せず、担当者に確認を依頼してください。')
             return 1
         env['MCS_UPDATE_OPTIONS_EXPECTED'] = json.dumps(previous, separators=(',', ':'))
     apply_command = [*command[:2], 'apply', *command[3:],
@@ -797,9 +916,8 @@ def _main(argv=None) -> int:
         if fetched and _git(repo, "fetch", "--tags", "origin", check=False) is None:
             # git exits 1 when one moved tag would clobber a local one, yet
             # fetches the rest; the updater verifies the chosen tag on origin.
-            print("git fetch で一部の版情報を取得できませんでした。ローカルのタグが origin と"
-                  "異なる可能性があります（git fetch --tags origin の表示を確認してください）。"
-                  "取得済みの版情報で確認を続けます。", file=sys.stderr)
+            print("一部の版情報を取得できませんでした。ローカルのタグが取得元と異なる可能性があります。"
+                  "取得済みの版情報で確認を続けます。" + TAG_FETCH_GUIDANCE, file=sys.stderr)
         if getattr(args, 'keep_hermes_checkout', None) and not COMMIT_SHA_RE.fullmatch(args.keep_hermes_checkout):
             raise SystemExit("--keep-hermes-checkout には省略しない40桁の16進数のコミット識別子が必要です")
         tag = candidate_sha or args.to or latest_tag(repo, _origin_tags(repo) if fetched else None)
@@ -881,7 +999,10 @@ def main(argv=None) -> int:
     except SystemExit as exc:
         if "guide" not in arguments or not isinstance(exc.code, str):
             raise
-        print("更新の準備に失敗しました。ネット接続と導入状態を担当者に確認してもらい、再度 mcs update を実行してください。")
+        if exc.code in (NO_RELEASE_TAGS, ORIGIN_UNVERIFIED):
+            print(exc.code)
+        else:
+            print("更新の準備に失敗しました。ネット接続と導入状態を担当者に確認してもらい、再度 mcs update を実行してください。")
         return 1
     except (OSError, KeyboardInterrupt):
         if "guide" not in arguments:

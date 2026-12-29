@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "訪問連絡や進行の保存後も予定表の絞り込みを維持",
+  "summary": "同じ日の予定表で訪問連絡や進行を保存した後も、選んだ訪問の種類と中止の表示設定を保ちます。訪問前の処方比較を開いてから最新の定期処方が差し替わった場合は、比較と異なる処方の見込みを表示しません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["見込みの読み込み中に比較元の処方が訂正、取消、追加された場合は、訪問前の画面を更新して確認してください。"],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/views/local_chat/schedule.js", "mcs/views/local_chat/pharmacy_previsit.js", "mcs/homecare/pharmacy/pharmacy_expected.py"]
+}

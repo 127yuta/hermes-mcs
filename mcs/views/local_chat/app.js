@@ -1,23 +1,6 @@
 "use strict";
-// App shell: state, page frame, patient list and selection, the timeline and the post detail. Needs ui_kit.js; init runs in boot.js.
-const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: null, project: null, lastProject: null, sections: [["", "タイムライン"]], query: "", panel: "", panelPage: 0, generation: null, snapshotReady: null, awaitingFirstSnapshot: false, mainRequest: 0, detailRequest: 0, navRequest: 0, postLookup: null, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, countNotes: null, openPatient: null, listOpener: null, detailOpener: null, detailReturn: null, detailProject: null, onSelect: null, onSearch: null};
-// The parts of the patient view that read on their own: the main column, the background, the heading counts and the side rail.
-const sectionReads = {main: sectionRuntime(state, "mainRequest"), context: sectionRuntime(state, "contextRequest"),
-  counts: sectionRuntime(state, "countRequest"), side: sectionRuntime(state, "sideRequest")};
-const INITIAL_SNAPSHOT_NOTE = "初回のMCS収集が完了すると、ここにMCSの投稿や確認項目が表示されます（在宅台帳の患者登録や訪問予定はそのまま使えます）。";
-function initialSnapshotPending() {
-  const ready = typeof hc !== "undefined" && typeof hc.snapshotReady === "boolean" ? hc.snapshotReady : state.snapshotReady;
-  return ready === false && !state.generation;
-}
-const subjectLabels = {patient: "本人", family: "家族", other: "他者", unspecified: "本人か家族か未判定"};
-const followupKindFallback = {urgent: "緊急", request: "依頼", unanswered: "返信記録なし", silence: "沈黙", unusual: "いつもと違う", handoff: "伝達の確認", unknown_resident: "入居者不明", rx_deadline: "処方の期限", acceptance: "受け入れ待ち", work: "作業"};
-function followupKindLabel(kind) {
-  return (typeof hc === "undefined" ? null : hc.vocabulary)?.followup_kinds?.[kind] || followupKindFallback[kind] || kind;
-}
-const acquisitionFallback = {not_fetched: "未取得", fetch_failed: "取得失敗", pending: "判定中"};
-function acquisitionLabel(state) {
-  return (typeof hc === "undefined" ? null : hc.vocabulary)?.acquisition_states?.[state] || acquisitionFallback[state] || state;
-}
+// App shell: page frame, patient list and selection, the timeline and the post detail.
+// Core state, sectionReads, API wrappers and snapshot probe live in app_runtime.js.
 const shell = {
   // Move the same patient list and its controls between the directory and the sidebar.
   placePatients(host = null) {
@@ -82,9 +65,6 @@ const shell = {
     }
   },
 };
-function dismissDirectoryReturn() {
-  $("directory-return")?.remove();
-}
 function directoryKeyboardOpen() {
   const view = globalThis.visualViewport;
   return document.body.dataset.directory && view?.scale === 1 && view.height > 0 && innerHeight - view.height > 1;
@@ -188,419 +168,46 @@ function revealPatientInput() {
   else if (input.bottom > bounds.bottom - 6) panel.scrollTop += input.bottom - bounds.bottom + 6;
 }
 if (globalThis.ResizeObserver) new ResizeObserver(revealPatientInput).observe($("sidebar"));
-// The element that scrolls the main column: the column itself, or the page on phones where the page scrolls.
-function scroller(panel = $("timeline-panel"), page = document.scrollingElement || document.documentElement) {
-  const style = globalThis.getComputedStyle?.(panel);
-  return !style || /auto|scroll/.test(style.overflowY) ? panel : page;
+// A handover ends this reader's outstanding work, even if the original operator
+// returns before a room, notification, post, or reply reaches the screen.
+let postReader = null;
+let pendingNotification = null;
+function postReadGuard() {
+  if (!postReader?.()) postReader = careScopeGuard();
+  const reader = postReader;
+  return () => reader === postReader && reader();
 }
-// ``base`` with the collection observation of ``source``; one ``source`` does not carry is cleared, not kept.
-function withCollection(base, source) {
-  const {collection_state, run_state, run_at, missing_rooms, review_rooms} = source;
-  return {...base, collection_state, run_state, run_at, missing_rooms, review_rooms};
+function patientReadGuard(project) {
+  const range = postReadGuard();
+  return () => state.project === project && range();
 }
-async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal = null} = {}) {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(values)) if (value != null && value !== "") params.set(key, value);
-  // Browser errors (offline, a stopped server, a non-JSON reply) are worded for the reader, not passed through.
-  let reply, data;
-  let fetchOpts;
-  if (ifNoneMatch || signal) {
-    fetchOpts = {};
-    if (ifNoneMatch) fetchOpts.headers = {"If-None-Match": ifNoneMatch};
-    if (signal) fetchOpts.signal = signal;
-  }
-  if (kind === "search-all" && params.has("group")) {
-    // Never place a care-board query in the URL, the service's access record or a referrer.
-    params.delete("q");
-    fetchOpts ||= {};
-    fetchOpts.headers = {...fetchOpts.headers, "X-MCS-Search": encodeURIComponent(values.q)};
-  }
-  try {reply = await workspaceFetch(`api/${kind}?${params}`, fetchOpts);}
-  catch (err) {
-    if (err?.name === "AbortError" || err?.name === "TimeoutError") throw err;
-    // The connection band says it is waiting and retries; each place offers its own way to read again.
-    throw Object.assign(new Error("通信できませんでした。電波やネットワークの状態を確かめてください。"), {code: "connection_failed"});
-  }
-  if (reply.status === 304) return null;
-  if (onEtag) onEtag(reply.headers?.get?.("ETag") || "");
-  // ``status`` marks an error the server (or a proxy in front of it) answered, unlike a failed connection.
-  try {data = await reply.json();}
-  catch (err) {
-    // A cancelled or dropped body is a lost connection, not an answer. Only a body that is not JSON is one.
-    if (err?.name === "AbortError" || signal?.aborted) throw signal?.reason || err;
-    if (err?.name !== "SyntaxError") {
-      // The header already reached reachServer as a success, so the band never starts retrying otherwise.
-      connectionFailed(true);
-      throw Object.assign(new Error("通信できませんでした。電波やネットワークの状態を確かめてください。"), {code: "connection_failed"});
+// A staff or assignment change also retires already rendered observations and their return points.
+function checkPatientStateScope() {
+  if (hc.previsitPlace?.valid && !hc.previsitPlace.valid()) hc.previsitPlace = null;
+  if (postReader && !postReader()) {
+    postReader = null;
+    stopPostLookup();
+    if (pendingNotification?.current()) {
+      sectionReads.main.cancel();
+      pendingNotification = null;
+      patientUnavailable("通知の投稿を開けませんでした", "職員または表示範囲が変わりました。元の通知を開き直してください。");
     }
-    throw Object.assign(new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。"), {status: reply.status});
   }
-  if (signal?.aborted) throw signal.reason || new DOMException("Read cancelled", "AbortError");
-  if (kind === "session" && reply.ok) noteServerBuild(data?.build);
-  if (!reply.ok) {
-    // Only the server's first-day answers mean "wait for the first collection"; closing_unavailable is a ledger fault.
-    const pending = data.error === "closing_not_ready" || (initialSnapshotPending() && data.error === "snapshot_unavailable");
-    const message = pending ? INITIAL_SNAPSHOT_NOTE : (errorTexts[data.error] || "データを表示できません。保存データと閲覧範囲を確認してください。");
-    throw Object.assign(new Error(message), {code: data.error, status: reply.status, initialSnapshotPending: pending});
+  if (state.detailReader && !state.detailReader()) closeDetail();
+  if (state.panel !== "states" || state.project == null || !state.observationReader || state.observationReader()) return;
+  stopPatientReads();
+  sectionReads.counts.cancel();
+  state.project = state.lastProject = state.openPatient = state.countBox = state.countNotes = null;
+  state.panelPage = 0;
+  closeDetail();
+  loadSideStatus();
+  $("view-bar").hidden = true;
+  patientRoomUnavailable();
+  if (hc.mode === "patients") {
+    hc.patient = hc.infoProject = hc.patientSection = null;
+    markPatient(null);
+    writeScreenHash();
   }
-  if (kind === "session" && typeof data.snapshot_ready === "boolean") {
-    state.snapshotReady = data.snapshot_ready;
-    // Remembered until a generation is seen, so whichever check sees the first publish, the probe still runs.
-    if (data.snapshot_ready === false && !state.generation) state.awaitingFirstSnapshot = true;
-    if (typeof hc !== "undefined") hc.snapshotReady = data.snapshot_ready;
-  }
-  if (!data.snapshot) return data;
-  if (state.generation && data.snapshot.generation_id !== state.generation) {
-    throw Object.assign(new Error(errorTexts.cursor_scope_or_generation_changed), {code: "cursor_scope_or_generation_changed"});
-  }
-  state.generation = data.snapshot.generation_id; state.snapshotAt = data.snapshot.generated_at;
-  state.snapshotReady = true; state.awaitingFirstSnapshot = false;
-  if (typeof hc !== "undefined") hc.snapshotReady = true;
-  if (Array.isArray(data.warnings)) state.snapshotWarnings = data.warnings;
-  // The collection/analysis freshness the answer carries belongs to its snapshot generation.
-  // The answer itself can be older than what the generation probe has since brought (a failed
-  // collection publishes no new generation, and the probe then answers 304 until the state moves):
-  // never let it set the collection state back. ``run_at`` is the server's own ordering of collection
-  // observations, so an answer without a finite one carries no newer collection observation either.
-  if (data.pipeline && typeof data.pipeline === "object") state.pipeline = latestPipeline(data.pipeline);
-  snapshotNote();
-  return data;
-}
-function latestPipeline(incoming) {
-  const current = state.pipeline, older = Number.isFinite(current?.run_at) &&
-    !(Number.isFinite(incoming.run_at) && incoming.run_at >= current.run_at);
-  return older ? withCollection(incoming, current) : incoming;
-}
-const errorTexts = {
-  snapshot_unavailable: "保存データを読み込めません。少し待ってからもう一度お試しください。",
-  access_log_unavailable: "閲覧記録を保存できません。管理者に連絡してください。",
-  screen_changed: "画面の接続情報を確認できませんでした。接続を確かめて「更新」を押してください。",
-  cursor_scope_or_generation_changed: "表示内容が変わりました。「更新」で読み直してください。",
-  bad_search_filter: "検索の条件を読み取れませんでした。「残薬 資料:添付」「訪問 開始:2026-01-01」のように、語句と条件を空白で区切ってください。",
-  search_cursor_invalid: "検索の続きの位置が使えなくなりました。もう一度検索してください。",
-  search_query_empty: "検索する語句を入れてください。資料: 分類: 開始: 終了: は絞り込みの指定なので、それだけでは検索できません。",
-  config_unreadable: "設定を読み取れないため表示できません。",
-  read_timeout: "読み込みに時間がかかっています。少し待ってから「更新」を押してください。",
-  project_not_allowed: "この患者を見る権限がありません。必要なら管理者に担当の追加を依頼してください。",
-  admin_required: "この操作は管理者だけができます。",
-};
-const warningLabels = {
-  history_completeness_unverified: "MCS の履歴をすべて取得できたかは確認できていません。",
-  snapshot_may_lag_live_state: "MCS の現在の状態より遅れている場合があります。",
-};
-function ageText(seconds) {
-  const minutes = Math.floor(Math.max(0, seconds) / 60);
-  return minutes < 1 ? "1分以内" : minutes < 60 ? `${minutes}分前` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)}時間前` : `${Math.floor(minutes / 1440)}日前`;
-}
-// The band says the shown data is older than normal running ever leaves it. An unchanged ledger is
-// still republished hourly (maintenance.SNAPSHOT_MAX_AGE_S, checked each 10-minute tick), so the
-// band waits that hour plus two ticks, the same age as health_report.SNAPSHOT_STALE_WARN_S.
-// The 30 minutes on the refresh control only marks the button and never raises the band.
-const STALE_BAND_S = 3600 + 2 * 600;
-function staleBand() {
-  return el("p", null, "stale-band", {role: "status", hidden: true});
-}
-// Where a new arrival is stuck: the collection (MCS取得), the analysis (要約などの処理) or the
-// screen's own data (表示データ). Only trouble raises a line; a healthy pipeline shows nothing.
-// Each line says what happened, what the shown posts may lack, and what to do.
-function pipelineTroubles() {
-  const p = state.pipeline;
-  if (!p || typeof p !== "object") return [];
-  const out = [];
-  const at = time => Number.isFinite(time) ?
-    fmt(time, {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "";
-  const add = (kind, text) => out.push({kind, text});
-  const review = Number.isInteger(p.review_rooms) && p.review_rooms > 0;
-  const last = p.collected_at ? `（最終取得 ${at(p.collected_at)}）` : "";
-  if (p.collection_state === "failed") {
-    add("failed", `MCSの取得に失敗しています${last}。${last ? "それより後の" : "新しい"}投稿は、表示されていない場合があります。急ぎの内容はMCSで確認してください。`);
-  } else if (p.collection_state === "rechecking") {
-    const n = Number.isInteger(p.missing_rooms) && p.missing_rooms > 0 ? `${p.missing_rooms}件` : "";
-    add("rechecking", `MCSの一覧から外れた部屋が${n}あり、再確認しています。${review ? "" : "ほかの部屋は取得できています。"}外れた部屋の新しい投稿は、MCSで確認してください。`);
-  } else if (p.collection_state === "partial") {
-    add("partial", `MCSの一部の部屋を取得できていません${last}。その部屋の新しい投稿は、表示されていない場合があります。急ぎの内容はMCSで確認してください。`);
-  }
-  if (review) {
-    add("review", `再確認後も未取得の部屋が${p.review_rooms}件あります。この部屋の新しい投稿は、自動では取得されません。MCSで参加状況を確認してください。`);
-  }
-  if (p.analysis_state === "attention") {
-    add("analysis-attention", "要約などの処理で失敗または状態不明のものがあります。本文は投稿から開けます。");
-  } else if (p.analysis_state === "busy" && p.analysis_pending > 0 && Number.isFinite(p.analysis_oldest_age_s) && p.analysis_oldest_age_s > 2 * 3600) {
-    // A disabled analysis still reports what waited before it stopped; that is no stall.
-    add("analysis-stalled", `要約などの処理が滞留しています（最長${ageText(p.analysis_oldest_age_s)}）。本文は投稿から開けます。`);
-  }
-  return out;
-}
-const pipelineWarnings = () => pipelineTroubles().map(trouble => trouble.text);
-function syncStaleBands(ageSeconds) {
-  // The list's band leads its controls, which move with the list between the sidebar and the directory.
-  const list = $("directory-tools");
-  if (list && !list.querySelector(".stale-band")) list.prepend(staleBand());
-  const text = Number.isFinite(ageSeconds) && ageSeconds > STALE_BAND_S
-    ? `表示は${ageText(ageSeconds)}のものです。新着なしとは限りません。` : "";
-  for (const band of [$("reader-age"), ...(list?.querySelectorAll(".stale-band") || []), ...($("panel-view")?.querySelectorAll(".stale-band") || [])]) {
-    if (!band) continue;
-    if (band.textContent !== text) band.textContent = text;
-    band.hidden = !text;
-  }
-}
-// A reader may close the band. It stays closed for the same kinds of trouble (whatever their times and
-// counts) and comes back when another kind appears or after a day, so a lasting fault is not
-// forgotten. The close lives in this page only: the care board keeps nothing in browser storage, so a
-// reload (or the next person on a shared PC opening the page) shows the band again.
-const PIPELINE_DISMISS_MS = 24 * 3600 * 1000;
-let pipelineDismissed = null;
-const pipelineTroubleKey = () => pipelineTroubles().map(trouble => trouble.kind).join("|");
-function dismissPipelineBand() {
-  const key = pipelineTroubleKey();
-  if (!key) return;
-  pipelineDismissed = {key, at: Date.now()};
-  syncPipelineBand();
-}
-function pipelineBandClosed() {
-  if (!pipelineDismissed) return false;
-  if (pipelineDismissed.key === pipelineTroubleKey() && Date.now() - pipelineDismissed.at < PIPELINE_DISMISS_MS) return true;
-  // The trouble changed (or the day passed): the close is spent, so a later return to the same
-  // combination shows the band until the reader closes it again.
-  pipelineDismissed = null;
-  return false;
-}
-function syncPipelineBand() {
-  // Pipeline trouble belongs to the snapshot as a whole, not to one list. Keep it in the
-  // workspace itself: a phone reading one chat column hides the sidebar and often the header.
-  const band = $("pipeline-band");
-  if (!band) return;
-  const text$ = $("pipeline-band-text") || band;
-  // A confirmed recovery ends the dismissal. An in-flight generation change
-  // briefly has no status at all and must not be mistaken for recovery.
-  const closed = state.pipeline && pipelineBandClosed();
-  const text = !closed ? pipelineWarnings().join("\n") : "";
-  if (text$.textContent !== text) text$.textContent = text;
-  const close = $("pipeline-band-close");
-  if (close && !close.onclick) close.onclick = dismissPipelineBand;
-  const rooms = $("pipeline-band-rooms"), system = $("pipeline-band-system");
-  if (rooms && system) {
-    rooms.onclick ||= () => setScreen("today", {focusUncounted: true}).catch(fail);
-    system.onclick ||= () => openMenuScreen("office", {section: "system"});
-    rooms.hidden = !["incomplete_rooms", "missing_rooms", "review_rooms"].some(key => state.pipeline?.[key] > 0);
-    system.hidden = typeof hcScreens === "undefined" || !hcScreens.definition("office");
-  }
-  const wasShown = !band.hidden, focused = [close, rooms, system].find(node => node && node === document.activeElement);
-  band.hidden = !text;
-  // Hiding a focused control moves focus to the workspace heading rather than to the page top.
-  if (wasShown && focused && (band.hidden || focused.hidden)) $("patient-name")?.focus?.();
-}
-// Keep freshness warnings on the refresh control. Format the full timestamp and
-// coverage notes only for a reader who has opened the patient background.
-function snapshotNote() {
-  refreshDayHeadings();
-  $("panel-view")?.querySelector(".today-visit-line")?.updateVisit?.();
-  const ageSeconds = state.snapshotAt == null ? null : Date.now() / 1000 - state.snapshotAt;
-  syncStaleBands(ageSeconds);
-  syncPipelineBand();
-  const refresh = $("refresh"), stale = ageSeconds > 30 * 60;
-  if (!refresh) return;
-  refresh.classList.toggle("stale", stale);
-  if (stale && (document.body.dataset.view === "mcs" || document.body.dataset.mode === "chats")) refresh.setAttribute("aria-description", `表示データは${ageText(ageSeconds)}のものです。`);
-  else refresh.removeAttribute("aria-description");
-  if (ageSeconds == null) return;
-  const details = $("patient-context").querySelector(".context-records");
-  if (!details?.open) return;
-  const note = details.querySelector(".context-data-time");
-  if (!note) return;
-  const at = fmt(state.snapshotAt, {year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"});
-  const warnings = (state.snapshotWarnings || []).map(code => warningLabels[code] || `保存データに注意事項があります（${code}）。`);
-  const text = [`表示データ　${at} JST（${ageText(ageSeconds)}）`, ...warnings].join("\n");
-  if (note.textContent !== text) note.textContent = text;
-}
-globalThis.setInterval?.(snapshotNote, 60000);
-// The generation probe is the only periodic snapshot read: it carries no patient data and, when neither the generation nor
-// its status line changed, the server answers 304. A changed generation refreshes only the open snapshot-backed place; a
-// changed status line alone (a failed collection publishes no new generation) only redraws the pipeline band.
-// The notification poll (notifications.js) is the other periodic read, only while a signed-in staff member's notifications
-// are on: every 15 s while the reader is active, less often when idle or in the background.
-let pendingSnapshotGeneration = null, generationCheckBusy = false, generationCheckRunning = null;
-// The validator of the last probe answer for the shown generation, status line included.
-let shownGenerationTag = null;
-async function generationProbe() {
-  let data, tag = "";
-  const asked = state.generation;
-  try {
-    data = await api("generation", {}, {
-      ifNoneMatch: asked ? (shownGenerationTag?.generation === asked ? shownGenerationTag.tag : `"${asked}"`) : "",
-      onEtag: value => {tag = value;},
-      signal: globalThis.AbortSignal?.timeout ? AbortSignal.timeout(15000) : null,
-    });
-  } catch (error) {
-    if (error?.name === "AbortError" || error?.name === "TimeoutError") throw new Error("generation_unavailable");
-    throw error;
-  }
-  if (data === null) return null;
-  if (!data?.generation_id) throw new Error("generation_unavailable");
-  // Same generation, newer status line: only the band follows; nothing the reader holds moves.
-  // A newer generation keeps no validator until it is adopted, so the probe keeps reporting it.
-  if (asked && data.generation_id === asked && state.generation === asked) {
-    if (tag) shownGenerationTag = {generation: asked, tag};
-    if (data.pipeline && typeof data.pipeline === "object") {
-      state.pipeline = data.pipeline;
-      syncPipelineBand();
-    }
-  } else if (asked && data.generation_id !== asked && state.generation === asked && state.pipeline
-             && data.pipeline && typeof data.pipeline === "object"
-             && ["ok", "partial", "rechecking", "failed"].includes(data.pipeline.collection_state)) {
-    // A newer generation is held back (the reader is in older posts). Rechecks and
-    // rooms awaiting review can change without a collection failure. The
-    // shown data's own facts (times, rooms, analysis) stay those of the shown generation until adopted.
-    state.pipeline = withCollection(state.pipeline, data.pipeline);
-    syncPipelineBand();
-  }
-  return data;
-}
-function dirtyInput(input) {
-  if (input.type === "checkbox" || input.type === "radio") return input.checked !== input.defaultChecked;
-  if (input.tagName?.toLowerCase() === "select") {
-    // A single select without a selected attribute initially chooses the first enabled option.
-    const options = [...input.options];
-    const initial = !input.multiple && !options.some(option => option.defaultSelected) && options.find(option => !option.disabled);
-    return options.some(option => option.selected !== (option.defaultSelected || option === initial));
-  }
-  return input.value !== input.defaultValue;
-}
-function markSnapshotInput(event) {
-  const input = event.target;
-  if (input?.matches?.("input, textarea, select")) input.dataset.snapshotDirty = "1";
-}
-document.addEventListener?.("input", markSnapshotInput, true);
-document.addEventListener?.("change", markSnapshotInput, true);
-function snapshotEditing() {
-  if (document.querySelector?.(".action-review") || (!$("panel-view").hidden && $("panel-view").querySelector(".request-form"))) return true;
-  return [...document.querySelectorAll("#panel-view input, #panel-view textarea, #panel-view select")]
-    .some(input => input.dataset.snapshotDirty === "1" && dirtyInput(input));
-}
-// Do not tear down the reader's position, keyboard focus, selection or an open
-// decision. The small generation check can still run without requesting any rows.
-function readingSnapshot() {
-  if (snapshotEditing() || $("detail").classList.contains("open") || document.body.classList.contains("list-open")) return true;
-  if (document.querySelector?.(".round-screen, .context-records[open], .post-original[open], .zone-fold[open], .stamp-actors[open], .stamp-unavailable[open], .stamp-restriction[open], .stamp-picker:focus-within, .today-history[open], .hc-acked-notices:not([hidden]), [data-keep-snapshot]")) return true;
-  if (globalThis.getSelection?.()?.isCollapsed === false) return true;
-  const active = document.activeElement;
-  if (active && active !== $("patient-name") && [$("workspace"), $("sidebar")].some(area => area.contains(active))) return true;
-  const panel = scroller();
-  if (hc.mode !== "patients" || hc.patientView !== "mcs") return panel.scrollTop > 2;
-  if (!state.project || state.query || state.panel || $("message-search").value || $("patients").scrollTop > 2) return true;
-  return panel.scrollHeight - panel.clientHeight - panel.scrollTop > 2;
-}
-function pendingSnapshot(latest) {
-  pendingSnapshotGeneration = latest;
-  if (latest) dismissDirectoryReturn();
-  $("snapshot-update").hidden = !latest;
-  $("refresh-label").hidden = Boolean(latest);
-  $("refresh").title = latest ? "新しい内容があります。更新して読み直す" : "公開済みの内容を読み直す";
-}
-// Use a single generation for the whole screen. Reuse the normal entry point so
-// identity, access checks, and the rows under a heading cannot age independently.
-function usePendingSnapshot() {
-  if (!pendingSnapshotGeneration) return;
-  state.generation = pendingSnapshotGeneration.generation_id;
-  state.snapshotAt = pendingSnapshotGeneration.generated_at;
-  state.snapshotWarnings = [];
-  // The freshness facts belong to a generation. The probe that found this one brought its own; without them
-  // (an older server) the next read names them again.
-  const {pipeline} = pendingSnapshotGeneration;
-  state.pipeline = pipeline && typeof pipeline === "object" ? latestPipeline(pipeline) : null;
-  pendingSnapshot(null);
-  snapshotNote();
-  // The chat deck forgets the previous generation's cursors and closed columns; saved posts stay as references.
-  if (typeof chatCheckEpoch === "function") chatCheckEpoch();
-}
-async function checkSnapshotGeneration() {
-  if (generationCheckRunning) return generationCheckRunning;
-  if (generationCheckBusy || document.hidden || (hc.resident && globalThis.navigator?.onLine === false) || (!state.generation && !hc.resident)) return;
-  generationCheckBusy = true;
-  generationCheckRunning = (async () => {
-    const initial = state.generation, screen = hc.view;
-    let adopt = false;
-    try {
-      // A staff member can be working only in the ledger, with no snapshot open yet.
-      if (!initial) {
-        if (!await checkResidentSession() || !state.awaitingFirstSnapshot || state.snapshotReady !== true) return;
-      }
-      const latest = await generationProbe();
-      if (state.generation !== initial) return;
-      if (!latest || latest.generation_id === initial) {pendingSnapshot(null); return;}
-      // A failed or empty probe keeps waiting, so the next tick tries again.
-      if (!initial) state.awaitingFirstSnapshot = false;
-      pendingSnapshot(latest);
-      if (typeof pollNotifications === "function") pollNotifications({force: true});
-      if (document.hidden || screen !== hc.view || readingSnapshot()) return;
-      adopt = true;
-    } catch {
-      // A failed probe cannot replace open data. The next tick uses the current ETag.
-      return;
-    } finally {
-      // The probe ends here. The screen reads below run outside the busy window,
-      // so a check they start never waits on the very run that started them.
-      generationCheckBusy = false;
-      generationCheckRunning = null;
-    }
-    if (!adopt) return;
-    try {
-      if (hc.mode === "today" || hc.mode === "summary") await setScreen(hc.mode);
-      else if (hc.mode === "patients" && hc.patientView === "mcs") {
-        await setScreen("patients", {view: "mcs", project: state.project});
-      }
-      // A ledger-backed screen stays put. The next full navigation can take the update.
-    } catch { /* the next probe or the reader's own retry reads again */ }
-  })();
-  return generationCheckRunning;
-}
-const pollSnapshotGeneration = async () => {
-  const screen = hc.view;
-  if (!document.hidden) refreshDayHeadings();
-  await checkSnapshotGeneration();
-  if (screen !== hc.view || hc.mode !== "chats") return;
-  if (pendingSnapshotGeneration && typeof refreshPublishedChat === "function") {
-    await refreshPublishedChat();
-  }
-  // Columns whose first page failed while the screen was away read again on return.
-  if (typeof chatRetryFailedVisible === "function") chatRetryFailedVisible();
-};
-globalThis.setInterval?.(pollSnapshotGeneration, 60000);
-document.addEventListener?.("visibilitychange", () => {
-  if (!document.hidden) {snapshotNote(); pollSnapshotGeneration();}
-});
-globalThis.addEventListener?.("online", () => {if (!document.hidden) pollSnapshotGeneration();});
-// A window focus without a visibility change (a second monitor, the app switcher) is the
-// same return: the cheap probe decides whether anything reads again.
-globalThis.addEventListener?.("focus", () => {if (!document.hidden) pollSnapshotGeneration();});
-// The room's own heading (same names carry facility and ID; group rooms their group name).
-const patientTitle = patient => patient.is_group && !patient.group_name && patient.patient_name
-  ? patient.patient_name : patient.heading || patient.patient_name || `患者 ${patient.project_id}`;
-// The first ID opens the channel. Every action still names the exact source of the post.
-function channelIds(patient) {
-  // The server omits the key for a single room. A key that is present carries the pair,
-  // so a falsy non-array value there is a corrupt answer, not an omitted one.
-  if (!patient || !Object.hasOwn(patient, "project_ids")) return patient?.project_id == null ? [] : [patient.project_id];
-  const ids = patient.project_ids;
-  if (!Array.isArray(ids) || ids.length !== 2 || ids[0] !== patient.project_id || ids[0] === ids[1] ||
-      !ids.every(id => Number.isSafeInteger(id) && id > 0)) return [];
-  return ids;
-}
-function sameChannel(a, b) {
-  const ids = channelIds(a), other = channelIds(b);
-  return ids.length > 0 && ids.length === other.length && ids.every((id, index) => id === other[index]);
-}
-function currentChannel() {
-  return state.openPatient?.project_id === state.project ? state.openPatient : {project_id: state.project};
-}
-function inCurrentChannel(project) {
-  // The chat feed shows every in-scope room at once; there the channel check is the scope check.
-  return channelIds(currentChannel()).includes(project)
-    || typeof hc !== "undefined" && hc.mode === "chats" && scopeAllowsProject(project);
-}
-function visibleChannel(row) {
-  const ids = channelIds(row);
-  return ids.length > 0 && ids.every(id => Number.isSafeInteger(id) && id > 0 && scopeAllowsProject(id));
 }
 function checkPatientRead(project, data) {
   // An import or a new hold can change the pair even when the primary ID stays the same.
@@ -608,28 +215,9 @@ function checkPatientRead(project, data) {
   const channel = {project_id: data.project_id ?? project};
   if (Object.hasOwn(data, "project_ids")) channel.project_ids = data.project_ids;
   if (project !== state.project || !sameChannel(currentChannel(), channel) || !visibleChannel(channel)) {
-    throw new Error("選んだ患者の部屋と一致しません。「更新」で一覧から読み直してください。");
+    throw new Error("選んだ患者の部屋と一致しません。「更新」を押し、一覧から開き直してください。");
   }
 }
-const mcsIds = patient => "MCS ID " + channelIds(patient).join(" / ");
-const roomSource = row => ({medical: "医療者側", patient: "患者側"})[row.room_kind] || "";
-// A thread read can omit the name that its card supplied. Carry only the label, never the access route.
-function namedPost(row, source) {
-  return !row.patient_name && source?.patient_name && source.project_id === row.project_id ?
-    {...row, patient_name: source.patient_name} : row;
-}
-function postPatient(row, room) {
-  const belongs = patient => patient && channelIds(patient).includes(row.project_id) && (patient.heading || patient.patient_name);
-  if (belongs(room)) return room;
-  if (belongs(state.openPatient)) return state.openPatient;
-  return row.patient_name ? {project_id: row.project_id, patient_name: row.patient_name} : null;
-}
-function patientIdentity(project, patient = state.openPatient) {
-  const name = channelIds(patient).includes(project) ? (patient.heading || patient.patient_name) : "";
-  return [name, `MCS ID ${project}`].filter(Boolean).join("　");
-}
-// Facility and group names, unless the heading already carries them.
-const placeNames = patient => [patient.station_name, patient.group_name].filter(name => name && !patientTitle(patient).includes(name));
 function signalBadge(signals) {
   // Open signals on the list row: a partial count is a lower bound and a failed one is unknown, never 0.
   if (!signals) return null;
@@ -806,32 +394,6 @@ function patientList(added = null, follow = false) {
     target?.scrollIntoView({block: "start", inline: "nearest"});
   }
 }
-// The open patient survives 「更新」 (a page reload) through the address hash, not browser storage.
-function hashParams() {return new URLSearchParams((printReturn?.hash ?? globalThis.location?.hash ?? "").replace(/^#/, ""));}
-function writeHashParams(params, {push = false} = {}) {
-  const text = params.toString(), hash = text ? `#${text}` : "";
-  if (printReturn) {printReturn.hash = hash; return;}
-  const base = `${globalThis.location?.pathname || ""}${globalThis.location?.search || ""}`;
-  const next = hash || base || "./";
-  const method = push && globalThis.history?.pushState ? "pushState" : "replaceState";
-  if (globalThis.history?.[method]) {
-    if (push && (globalThis.location?.hash || "") === hash) return;
-    globalThis.history[method](null, "", next);
-  } else if (globalThis.location) globalThis.location.hash = hash;
-}
-function startupHashParams() {return new URLSearchParams(state.startupHash.replace(/^#/, ""));}
-function linkedId(params, key) {
-  const values = params.getAll(key), id = Number(values[0]);
-  return values.length === 1 && /^\d+$/.test(values[0]) && Number.isSafeInteger(id) && id > 0 ? id : null;
-}
-function rememberedId() {return linkedId(hashParams(), "project");}
-function scopeParams(values = {}) {
-  if (typeof hc !== "undefined" && hc.enabled && hc.scope !== "all") {
-    values.scope = hc.scope;
-    if (hc.actor != null) values.actor = hc.actor;
-  }
-  return values;
-}
 // A direct link can point beyond a page or a filter. Only an exact match inside the
 // current scope may open it. The lookup never consumes the sidebar's paging cursor.
 async function rememberedPatient(id = rememberedId(), current = () => true, signal = null) {
@@ -875,15 +437,12 @@ function patientRoomUnavailable() {
     onclick: () => setScreen("patients", {directory: true})});
   $("timeline-status").append(el("div", null, null, back));
 }
-// The primary read can fail or be superseded before this page is needed. Capture rejection now
-// and only surface it to the operation that actually displays the page.
-const pendingPage = read => read.then(page => ({page}), error => ({error}));
 let patientListRead = null, listedQuery = null;
 function samePatientQuery(value) {
   return value === $("patient-search").value.trim() && !!state.patientPage.partial_id === partialPatientId(value);
 }
 function stopPatientListRead({keepQuery = false} = {}) {
-  patientListRead?.controller?.abort();
+  sectionReads.patient.cancel();
   patientListRead = null;
   if (!keepQuery) listedQuery = null;
 }
@@ -913,11 +472,10 @@ async function loadPatients(more = false, {project = null, selection = "single",
     next.hidden = true;
   } else if (!state.patientPage.cursor || next.disabled) return;
   // Existing rows still belong to the same query if loading the next page fails.
-  stopPatientListRead({keepQuery: more});
-  const controller = globalThis.AbortController ? new AbortController() : null;
-  const read = patientListRead = {controller, live, submitted: false};
-  const request = ++state.patientRequest;
-  const current = () => request === state.patientRequest && !controller?.signal.aborted && !closingSession;
+  if (!more) listedQuery = null;
+  const run = sectionReads.patient.begin(() => !closingSession);
+  const read = patientListRead = {signal: run.signal, live, submitted: false};
+  const current = () => run.current() && !run.signal?.aborted;
   const params = {...state.patientPage};
   if (!params.filter) delete params.filter;
   if (!params.station) delete params.station;
@@ -937,7 +495,7 @@ async function loadPatients(more = false, {project = null, selection = "single",
   const follow = () => Math.abs(list.scrollTop - top) < 2 && !readerMoved(next);
   let rows, focused;
   try {
-    const page = await api("patients", scopeParams(params), {signal: controller?.signal});
+    const page = await api("patients", scopeParams(params), {signal: run.signal});
     if (!current() || (live && !samePatientQuery(params.q))) return;
     if (!Array.isArray(page?.items)) throw new Error("患者一覧の応答を読み取れませんでした。");
     rows = page.items.filter(visibleChannel);
@@ -1013,25 +571,30 @@ function syncDetail() {
   if (modal && !detail.contains(document.activeElement)) $("close-detail").focus({preventScroll: true});
 }
 detailSheet?.addEventListener?.("change", syncDetail);
-let detailReads = null;
-function resetDetail() {
+let detailRun = null;
+function resetDetail({opening = false} = {}) {
   // Whatever closes or replaces the detail drops the way back; only the reader's own closing uses it.
   state.detailReturn = null;
   $("detail").querySelector(".care-search-back")?.remove();
   state.detailProject = null;
   state.detailPatient = null;
-  ++state.detailRequest;
+  state.detailReader = null;
   stopPostLookup();
-  detailReads?.abort();
-  detailReads = null;
+  if (opening) {
+    detailRun = sectionReads.detail.begin();
+  } else {
+    sectionReads.detail.cancel();
+    detailRun = null;
+  }
   if (state.detailOpener?.getAttribute?.("aria-controls") === "detail") state.detailOpener.setAttribute("aria-expanded", "false");
   $("detail-replies").hidden = true;
   $("detail-replies").onclick = null;
 }
 function closeDetail() {
   const columnTitle = state.detailPatient?.cs?.headEls?.title;
-  resetDetail();
+  // Reset hides the reply jump and removes the search back button.
   const hadFocus = $("detail").contains(document.activeElement);
+  resetDetail();
   $("detail").classList.remove("open");
   syncDetail();
   $("close-detail").hidden = true;
@@ -1052,7 +615,7 @@ function closeDetailByReader() {
   back?.();
 }
 function openItemPanel(node, opener = null) {
-  resetDetail();
+  resetDetail({opening: true});
   const detail = $("detail");
   if (opener || !detail.contains(document.activeElement)) state.detailOpener = opener || document.activeElement;
   if (state.detailOpener?.getAttribute?.("aria-controls") === "detail") state.detailOpener.setAttribute("aria-expanded", "true");
@@ -1064,73 +627,30 @@ function openItemPanel(node, opener = null) {
   $("close-detail").focus({preventScroll: true});
   return state.detailRequest;
 }
-// Only the selected patient's GETs belong to this lifetime. List paging, edits and screen-wide
-// reads stay independent. Keep the request counters too: a response can win the abort race.
-let patientReads = null;
-function stopPatientReads() {
-  clearPostSearch();
-  patientReads?.controller.abort();
-  patientReads = null;
-}
-const selectionPause = () => new Promise(resolve => setTimeout(resolve, 50));
-function startPatientReads({defer = true} = {}) {
-  const interrupted = defer && patientReads?.pending;
-  stopPatientReads();
-  if (globalThis.AbortController) {
-    // A new click normally starts at once. During rapid switching, give the next click a
-    // chance to supersede this one before starting another group of server-side reads.
-    patientReads = {controller: new AbortController(), pending: 0, ready: interrupted ? selectionPause() : null};
-  }
-}
-// Merging two signals registers a forwarding listener on each source. ``once`` drops a listener
-// only when that source aborts; a long-lived source (the selected patient's) would otherwise
-// collect one listener per finished read until it aborts. release() drops both registrations
-// while either abort still propagates to the merged signal during the read.
-function combineSignals(first, second) {
-  const none = () => {};
-  if (!first) return {signal: second || null, release: none};
-  if (!second || first === second) return {signal: first, release: none};
-  if (!globalThis.AbortController) return {signal: first, release: none};
-  const controller = new AbortController();
-  if (first.aborted) {controller.abort(first.reason); return {signal: controller.signal, release: none};}
-  if (second.aborted) {controller.abort(second.reason); return {signal: controller.signal, release: none};}
-  const forwardFirst = () => controller.abort(first.reason);
-  const forwardSecond = () => controller.abort(second.reason);
-  first.addEventListener?.("abort", forwardFirst, {once: true});
-  second.addEventListener?.("abort", forwardSecond, {once: true});
-  return {signal: controller.signal, release: () => {
-    first.removeEventListener?.("abort", forwardFirst);
-    second.removeEventListener?.("abort", forwardSecond);
-  }};
-}
-async function patientApi(kind, values, signal = null) {
-  const reads = patientReads;
-  const merged = combineSignals(reads?.controller.signal, signal);
-  if (!reads) return api(kind, values, {signal: merged.signal});
-  ++reads.pending;
-  try {
-    if (reads.ready) await reads.ready;
-    if (merged.signal?.aborted || closingSession) throw merged.signal?.reason || new DOMException("Patient changed", "AbortError");
-    return await api(kind, values, {signal: merged.signal});
-  } finally {
-    merged.release();
-    --reads.pending;
-  }
-}
 // A room lookup is independent of the shared directory's filter and selection.
 // A patient link must also validate both the room and the first page before showing either.
 async function openRoomTarget(project, {current, focused, linked, info} = {}) {
   // A room confirmed on its information screen starts its first page while the directory
   // lookup runs again. The page is shown only after the room matches and passes the timeline check.
-  const opening = linked ? pendingPage(readPatientRoom(linked))
+  const sourceCurrent = linked?.sourceProject != null ? postReadGuard() : null;
+  let opening = linked && !sourceCurrent ? pendingPage(readPatientRoom(linked))
     : info && visibleChannel(info) ? pendingPage(api("timeline", {project: info.project_id, cursor: null})) : null;
   try {
     const patient = focused === undefined ? await rememberedPatient(project, current) : focused;
     if (!current()) return;
+    // A task or handover pins the patient and one source, possibly the secondary room.
+    // Resolve the whole channel from the directory, then verify it under that same patient.
+    if (sourceCurrent) {
+      if (!sourceCurrent() || project !== linked.sourceProject || !visibleChannel(patient) || !channelIds(patient).includes(project) ||
+          !scopeAllowsPatient(linked.patient)) return patientRoomUnavailable();
+      linked = linkedRoom(linked.patient, {...patient, link_kind: patient.project_type === "group" ? "facility_group" : "patient_room"});
+      opening = pendingPage(readPatientRoom(linked));
+    }
     // A patient link checks its page before anything is shown. An information room shows the
     // patient at once; its timeline waits for the early page and falls back to a regular read.
     const initial = linked && opening ? await opening : null;
     if (!current() || closingSession) return;
+    if (sourceCurrent && !sourceCurrent()) return patientRoomUnavailable();
     if (initial?.error) throw initial.error;
     if (linked && (!initial?.page || !sameChannel(patient, linked) || !visibleChannel(patient) || !scopeAllowsPatient(linked.patient)) ||
         info && !sameChannel(patient, info)) return patientRoomUnavailable();
@@ -1140,9 +660,18 @@ async function openRoomTarget(project, {current, focused, linked, info} = {}) {
     return selectPatient(patient, {fresh: true, firstPage, linked, info});
   } catch (error) {
     if (!current() || state.project) return;
-    patientUnavailable("患者を確認できません", "指定された患者の情報を取得できませんでした。「更新」で読み直してください。", project);
+    patientUnavailable("患者を確認できません", "指定された患者の情報を取得できませんでした。「更新」を押してください。", project);
     fail(error);
   }
+}
+function patientRoomReturn(linked, info) {
+  const place = hc.previsitPlace, run = place?.run;
+  const current = () => hc.previsitPlace === place && place.valid() && hc.patient === place.patient &&
+    linked.patient === place.patient && sameChannel(linked, place.link) && linked.kind === place.link.kind &&
+    scopeAllowsPatient(place.patient) && visibleChannel(linked);
+  if (linked && run && current()) return run.button(place, current);
+  return el("button", "患者情報へ戻る", "button", {type: "button",
+    onclick: () => linked ? openPatient(linked.patient) : openRoomInfo(info)});
 }
 function selectPatient(patient, {fresh = false, button = null, firstPage = null, linked = null, info = null} = {}) {
   startPatientReads();
@@ -1158,8 +687,7 @@ function selectPatient(patient, {fresh = false, button = null, firstPage = null,
     hc.patient = linked?.patient ?? null;
     hc.infoProject = info?.project_id ?? null;
     markPatient(hc.patient);
-    if (linked || info) actions.push(el("button", "患者情報へ戻る", "button", {type: "button",
-      onclick: () => linked ? openPatient(linked.patient) : openRoomInfo(info)}));
+    if (linked || info) actions.push(patientRoomReturn(linked, info));
     if (linked?.kind === "facility_group") actions.push(chip("施設で共有する部屋", "warn"));
   }
   if (opsAvailable()) {
@@ -1184,6 +712,7 @@ function selectPatient(patient, {fresh = false, button = null, firstPage = null,
   loadCounts(fresh && patient.open_signals && patient.replies ? patient : null);
   if (!linked) state.onSelect?.(patient.project_id);
   if (linked?.target === "context") togglePatientContext();
+  if (linked?.target === "states") return showView("states");
   if (linked?.target === "search") {
     setSearchOpen(true);
     $("message-search").focus();
@@ -1221,12 +750,17 @@ function externalLink(url, text, cls) {
 const mcsRoomLink = url => {const link = externalLink(url, "MCSで開く ↗", "chip chip-link mcs-open-link"); return link ? [link] : [];};
 // On a short screen the page scrolls under the patient heading. In a tall
 // window the timeline has its own scroll area below the patient background.
+// A page heading docked in the first column covers no rows above the content.
+function pageHeadingHeight() {
+  const head = $("page-head");
+  return getComputedStyle(head).gridColumnStart === "1" ? 0 : head.getBoundingClientRect().height;
+}
 function patientHeadingHeight() {
   if (document.body.classList.contains("short-directory") && getComputedStyle($("page-head")).position === "static") return 0;
   const bar = $("view-bar"), sub = $("page-sub");
   if (sub.classList.contains("pinned")) return parseFloat(getComputedStyle(sub).top) + sub.offsetHeight;
   const site = document.body.classList.contains("pin-site") ? $("site-header").offsetHeight : 0;
-  return site + $("page-head").getBoundingClientRect().height + (bar.classList.contains("pinned") ? bar.offsetHeight : 0);
+  return site + pageHeadingHeight() + (bar.classList.contains("pinned") ? bar.offsetHeight : 0);
 }
 function readingEdge(scroll) {
   if (scroll !== $("timeline-panel")) return patientHeadingHeight();
@@ -1283,7 +817,7 @@ function readingAnchor() {
 function restoreReadingAnchor(anchor) {
   if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
   const focus = document.activeElement;
-  if (focus?.matches("input, select, textarea, [contenteditable]")) {
+  if (focus?.matches('input, select, textarea, [contenteditable], [data-reading-row="true"]')) {
     if ($("timeline-panel").contains(focus)) focus.scrollIntoView({block: "nearest", inline: "nearest"});
     return;
   }
@@ -1605,6 +1139,8 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   if (reasons) {reasons.hidden = true; reasons.append(...urgencyDetail(row.urgency));}
   const marks = [...(roomSource(row) ? [chip(roomSource(row), row.room_kind === "patient" ? "info" : "muted")] : []),
     ...(row.sender_own_station && !row.sender_self ? [chip("自事業所", "muted")] : []), ...urgencyChips(row.urgency, reasons)];
+  const affiliation = postFacilityMatch(row);
+  if (affiliation) marks.push(affiliation);
   if (marks.length) {const box = el("span", null, "post-marks"); box.append(...marks); heading.append(box);}
   content.append(heading);
   if (reasons) content.append(reasons);
@@ -1999,11 +1535,15 @@ function listContinuation(page, read, append, failure) {
       if (!current()) return;
       const now = position(), shift = Math.hypot(now.top - start.top, (now.left ?? 0) - (start.left ?? 0));
       const waiting = area === scroller() && shift < 2 && !readerMoved(more);
+      const reading = !waiting && document.activeElement === more;
       const target = preserveFollowing(area, waiting ? null : page.senders, () => {
         more.textContent = label;
         return render();
       });
-      if (!waiting) return;
+      if (!waiting) {
+        if (reading && !more.isConnected && document.activeElement === document.body) page.resumeReading?.();
+        return;
+      }
       // In a time-slot navigator the selected summary stays open alongside the list.
       const stay = target === more || feedback.contains(target) || more.closest("nav")?.contains(target);
       if ((target.tabIndex ?? -1) < 0) target.tabIndex = -1;
@@ -2015,6 +1555,8 @@ function listContinuation(page, read, append, failure) {
       update(() => append(data));
     } catch (error) {
       update(() => {
+        const target = page.onError?.(error);
+        if (target) return target;
         feedback.replaceChildren(readProblem(failure, error));
         return more;
       });
@@ -2194,7 +1736,12 @@ function detailTools(row, access, info, selected) {
     info.opener?.setAttribute("aria-expanded", "false");
     info.opener = files;
     info.hidden = collapse;
-    if (collapse) {info.replaceChildren(); detailPosition(info.initialRow); return;}
+    if (collapse) {
+      info.infoReads?.cancel();
+      info.replaceChildren();
+      detailPosition(info.initialRow);
+      return;
+    }
     files.setAttribute("aria-expanded", "true");
     tools.append(info);
     return showMessageInfo(row, access.request, true, null, access);
@@ -2216,7 +1763,7 @@ function detailReply(row, access, info, selected) {
 // The room and the round read the same paged, newest-first thread.
 // A selected reply is shown exactly once even when it lives on an older page.
 function replySection({source, project, current, render, read = api, selected = null, selectedId = null, ready = null, inline = false,
-                       scrollPanel = () => $("detail")}) {
+                       detail = false, scrollPanel = () => $("detail")}) {
   const thread = section(selectedId && !selected ? "同じ投稿へのほかの返信" : "返信");
   const list = el("div", null, "thread-list");
   const older = el("button", "以前の返信を表示", "load-more"), feedback = el("div", null, "", {role: "status"});
@@ -2225,12 +1772,49 @@ function replySection({source, project, current, render, read = api, selected = 
   thread.append(older, feedback, list);
   // Inline replies already have this warning on the parent, even with its secondary actions closed.
   if (!inline && source.reply_count > source.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
+  // While another part of the detail is still arriving, follow a visible target
+  // only until the reader scrolls, selects text or takes another action.
+  let held = null, pendingInfo = 0;
+  function watchReply(target) {
+    held?.finish();
+    held = target && {target, top: scrollPanel().scrollTop,
+      finish: watchActionFocus(target, {reading: true, owner: thread})};
+  }
+  function stillReading() {
+    const previous = held;
+    held = null;
+    return previous?.finish() && document.activeElement === previous.target && !readerMoved(previous.target) &&
+      Math.abs(scrollPanel().scrollTop - previous.top) < 2;
+  }
+  function holdReply() {
+    if (!stillReading()) return;
+    const panel = scrollPanel(), active = document.activeElement;
+    const anchor = visibleListAnchor(panel, [active], node => node);
+    if (!anchor) return;
+    return () => {
+      if (active !== document.activeElement) return;
+      anchor.restore(active, panel);
+      watchReply(active);
+    };
+  }
+  // A selected reply can fill the detail. Keep the waiting message next to the reader.
+  function focusReplyTarget(target, block) {
+    target.tabIndex = 0;
+    target.addEventListener("blur", () => target.removeAttribute("tabindex"), {once: true});
+    target.focus({preventScroll: true});
+    target.scrollIntoView({block, inline: "nearest"});
+  }
   const readReplies = async (cursor = null, opening = null) => {
     if (!current() || older.disabled) return;
     older.disabled = true;
     ready?.(false);
     const trigger = feedback.querySelector("button") || older;
+    const retry = detail && !cursor && trigger !== older && document.activeElement === trigger;
+    const waiting = selected ? feedback : thread.firstElementChild;
     feedback.replaceChildren(el("p", "返信を読み込んでいます…", "side-note"));
+    if (retry) focusReplyTarget(waiting, "nearest");
+    watchReply(retry ? waiting : null);
+    let arrival;
     const reader = cursor ? trackEarlierPage(scrollPanel(), trigger, list.firstElementChild) : null;
     try {
       // The review flow still verifies the thread separately before allowing a record.
@@ -2254,11 +1838,12 @@ function replySection({source, project, current, render, read = api, selected = 
         fragment.append(entry);
       }
       const restore = reader?.();
+      if (retry && stillReading()) arrival = first?.firstElementChild || (page.next_cursor ? older : waiting);
       list.prepend(fragment);
       feedback.replaceChildren();
       older.hidden = !page.next_cursor;
       older.onclick = () => readReplies(page.next_cursor);
-      if (!list.children.length && !selected && !page.next_cursor) {
+      if (!list.children.length && (!selected || retry) && !page.next_cursor) {
         feedback.append(el("p", selectedId ? "ほかに保存済みの返信はありません。" : "保存済みの返信はありません。"));
       }
       if (restore) restore();
@@ -2268,12 +1853,36 @@ function replySection({source, project, current, render, read = api, selected = 
       if (!current()) return;
       const restore = reader?.();
       older.hidden = true;
-      feedback.replaceChildren(readProblem("返信を取得できませんでした。", error, () => readReplies(cursor)));
+      const problem = readProblem("返信を取得できませんでした。", error, () => readReplies(cursor),
+        detail && !cursor ? () => current() && problem.isConnected && feedback.firstElementChild === problem : null);
+      if (retry && stillReading()) arrival = problem.querySelector("button");
+      feedback.replaceChildren(problem);
       if (restore) restore();
       else if (cursor) feedback.querySelector("button").focus();
-    } finally {older.disabled = false;}
+    } finally {
+      older.disabled = false;
+      if (arrival && current() && document.activeElement === waiting && !readerMoved(waiting)) {
+        // With no new replies, keep the existing focus and guard the result against a late attachment.
+        if (arrival !== waiting) {
+          if (arrival === older || feedback.contains(arrival)) arrival.focus();
+          else focusReplyTarget(arrival, "start");
+        }
+        if (pendingInfo) watchReply(arrival);
+      } else if (retry && current() && document.activeElement === feedback && !feedback.firstChild) {
+        // Scrolling or selecting text keeps focus here. Do not leave an empty Tab stop.
+        feedback.append(el("p", "返信の読み込みが終わりました。", "side-note"));
+      }
+    }
   };
-  return {thread, readReplies};
+  // Attachments and context can also be retried separately, in either order.
+  function startInfo() {
+    pendingInfo++;
+    return () => {
+      pendingInfo--;
+      if (!pendingInfo && !older.disabled) watchReply(null);
+    };
+  }
+  return {thread, readReplies, holdReply, startInfo};
 }
 // A post, its parent, and the evidence used before recording a review must
 // identify the exact room and message requested, including after a link change.
@@ -2304,9 +1913,12 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
   state.detailPatient = sheet?.chatPatient || null;
   // The room of the post shown: what the detail belongs to, whoever opened it (a card, the comparison).
   state.detailProject = project;
-  const controller = detailReads = globalThis.AbortController ? new AbortController() : null;
-  const read = (kind, params) => (sheet ? sheet.read : patientApi)(kind, params, controller?.signal);
-  const current = () => request === state.detailRequest && linked();
+  // A reply may finish its own lookup before its parent or thread. Keep the same reader
+  // for all subsequent fetches, even in the chat feed where no patient is selected.
+  const sameReader = state.detailReader = postReadGuard();
+  const detailSignal = detailRun?.signal || null;
+  const read = (kind, params, {signal = detailSignal} = {}) => (sheet ? sheet.read : patientApi)(kind, params, signal);
+  const current = sectionReads.detail.follow(() => sameReader() && linked());
   const root = row.parent_id && row.parent_available !== false ? row.parent_id : row.message_id;
   const orphan = row.parent_id && row.parent_available === false;
   const content = $("detail-content");
@@ -2323,14 +1935,16 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
     const original = section(`${orphan ? "保存済みの返信" : "元の投稿"} ${root}`);
     if (orphan) original.append(el("p", "元の投稿は未取得です。保存済みの返信を表示しています。", "state-note"));
     const info = el("div"); info.id = "message-info"; info.initialRow = row;
-    const access = {request, current, project, read, sheet, room: sheet?.room, root: source};
+    const access = {request, current, project, read, signal: detailSignal, sheet, room: sheet?.room, root: source};
     original.append(post(source, true, access.room), detailTools(source, access, info, root === row.message_id));
     const selected = row.message_id !== root ? detailReply(row, access, info, true) : null;
     // Only an explicit zero in both counts rules out a missing reply or an incomplete thread.
     const noReplies = !selected && !source.parent_id && source.stored_replies === 0 && source.reply_count === 0;
     const replies = noReplies ? null : replySection({source, project, current, read, selected, selectedId: selected ? row.message_id : null,
-      render: reply => detailReply(reply, access, info, false)});
+      detail: true, render: reply => detailReply(reply, access, info, false)});
     if (replies) {
+      access.holdReply = replies.holdReply;
+      access.startInfo = replies.startInfo;
       content.replaceChildren(original, replies.thread);
       const jump = $("detail-replies");
       jump.hidden = false;
@@ -2375,12 +1989,13 @@ function attachmentSearchMark(entry, file, messageId, hit) {
 }
 async function showMessageInfo(row, request, withContext = true, hit = null, access = null) {
   const info = $("message-info"), project = state.project, source = row.project_id ?? project;
-  const linked = () => access ? access.current() && source === access.project :
-    project === state.project && (project == null || inCurrentChannel(source));
-  if (!info || request !== state.detailRequest || !linked()) return;
-  const read = access?.read || api;
-  const token = info.infoToken = (info.infoToken || 0) + 1;
-  const current = () => request === state.detailRequest && linked() && token === info.infoToken && !info.hidden;
+  const linked = () => request === state.detailRequest && (access ? access.current() && source === access.project :
+    project === state.project && (project == null || inCurrentChannel(source)));
+  if (!info || !linked()) return;
+  // Files and context follow the same selection, including later pages and retries.
+  const reads = info.infoReads ||= panelReads(access?.signal);
+  const {current, signal} = reads.begin(() => linked() && !info.hidden);
+  const read = (kind, params) => (access?.read || api)(kind, params, {signal});
   const label = `${row.parent_id ? "返信" : "投稿"} ${row.message_id}`;
   detailPosition(row);
   const files = section(`添付 · ${label}`);
@@ -2414,10 +2029,13 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
     // A slow attachment must not pull the reader back after they have moved on.
     const focus = document.activeElement, top = detail.scrollTop;
     const follow = () => (hit || fromCard || continuing) && focus === document.activeElement && Math.abs(detail.scrollTop - top) < 2;
+    let restoreReply;
+    const finish = access?.startInfo?.();
     try {
       const empty = !cursor && !hit && Array.isArray(row.attachments) && !row.attachments.length;
       const page = empty ? {items: []} : await read("attachments", {project: source, message: row.message_id, cursor});
       if (!current()) return;
+      restoreReply = access?.holdReply?.();
       const move = follow();
       const start = list.children.length;
       feedback.replaceChildren();
@@ -2460,6 +2078,7 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
       }
     } catch (error) {
       if (!current()) return;
+      restoreReply ??= access?.holdReply?.();
       const move = follow();
       more.hidden = true;
       feedback.replaceChildren(readProblem(`${label}の${cursor ? "残りの" : ""}添付を取得できませんでした。`, error, () => readFiles(cursor)));
@@ -2468,23 +2087,35 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
         if (retry) retry.focus();
         else focusSearchTarget(feedback);
       }
-    } finally {more.disabled = false;}
+    } finally {
+      more.disabled = false;
+      restoreReply?.();
+      finish?.();
+    }
   };
   // The timeline, thread and evidence normally include the same scoped context.
   const readContext = async () => {
-    if (!withContext) return;
+    if (!withContext || !current()) return;
     if (Array.isArray(row.patient_context)) {
       if (row.patient_context.length) info.append(contextSection(row, {foldEvidence: true}));
       return;
     }
     const target = el("div"); info.append(target);
+    const finish = access?.startInfo?.();
+    let restoreReply;
     try {
       const original = await readEvidence(source, row.message_id, read);
       if (!current()) return;
+      restoreReply = access?.holdReply?.();
       if (Array.isArray(original.patient_context) && !original.patient_context.length) target.remove();
       else target.append(contextSection(original, {foldEvidence: true}));
     } catch (error) {
-      if (current()) target.replaceChildren(readProblem(`${label}の背景情報を取得できませんでした。`, error, () => {target.remove(); return readContext();}));
+      if (!current()) return;
+      restoreReply ??= access?.holdReply?.();
+      target.replaceChildren(readProblem(`${label}の背景情報を取得できませんでした。`, error, () => {target.remove(); return readContext();}));
+    } finally {
+      restoreReply?.();
+      finish?.();
     }
   };
   const jump = access?.focusAttachments && !hit && document.activeElement === $("close-detail") && detail.scrollTop < 2;

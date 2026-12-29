@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "予定表から開いた訪問の原文を読んだ後、同じ回の確認欄に戻る",
+  "summary": "訪問の実施画面で「訪問前の確認」から投稿を開くと、原文から「訪問の実施へ戻る」を選べます。同じ患者を同日に複数回訪問する場合も、予定表で開いた回に戻ります。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["戻るときに予定を読み直します。患者や担当、日時、訪問の版などが一致しなければ、実施画面は開きません。"],
+  "refs": ["mcs/views/local_chat/app.js", "mcs/views/local_chat/visit_run.js", "mcs/views/local_chat/patient_sheet.js", "mcs/views/local_chat/schedule.js"]
+}

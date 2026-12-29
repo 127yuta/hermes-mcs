@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "本人の希望と目標を課題・計画・使用回から確認",
+  "summary": "薬剤師が、本人から直接聞いた希望を追跡中の課題と確定計画の版に結び付けられます。実施した使用回を選び、本人の実感、家族の観察、薬剤師の評価を別々に残せます。計画書の内容や同意、目標の達成状況は自動で変わりません。",
+  "details": ["提案後の確認では、元の訪問の訂正によって確認が失効した申し送りも再び選べます。"],
+  "upgrade": "既存の計画や記録に目標を自動で関連付けません。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_goals.py", "mcs/views/local_chat/pharmacy_goals.js", "mcs/homecare/pharmacy/pharmacy_outcomes.py"]
+}

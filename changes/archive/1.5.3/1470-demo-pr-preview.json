@@ -1,0 +1,19 @@
+{
+  "category": "added",
+  "title": "体験版のPRプレビューで認証と片付け対象を事前確認",
+  "summary": "公式リポジトリ内のPRに限り、手動操作でコミットとCloudflare Accessの保護を事前確認できます。終了したPRや期限切れのプレビューについても、片付けの対象を調べるだけです。プレビューの公開や削除は行いません。",
+  "upgrade": "追加操作は不要です。既定の公開設定（cloudflare.config.ts の previewUrls: false）や本番配信経路は変更せず、認証保護を確認できないプレビューは配備を拒否します。",
+  "details": [
+    "scripts/development/careboard_demo/cloudflare/preview.py で対象のコミットと認証を確認します。外部のフォークは除外します。管理台帳の件数には上限があります。",
+    "site_layout.py と asset_store.js・worker.js・demo.js にプレビュー専用の Cache-Control: private, no-store、Cache Storage無効化、同一origin資格情報（認証失効・ログインHTMLの拒否を含む）を追加した。",
+    ".github/workflows/careboard-demo.yml の preview と preview-cleanup は事前確認に限ります。PRを閉じたときと定期実行時にも、候補を調べるだけで削除しません。"
+  ],
+  "refs": [
+    "#1470",
+    ".github/workflows/careboard-demo.yml",
+    "scripts/development/careboard_demo/cloudflare/preview.py",
+    "scripts/development/careboard_demo/cloudflare/deploy.py",
+    "scripts/development/careboard_demo/site_layout.py",
+    "scripts/development/careboard_demo/asset_store.js"
+  ]
+}

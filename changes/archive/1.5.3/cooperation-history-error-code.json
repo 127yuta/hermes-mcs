@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "協力薬局の受諾履歴の不整合を示す診断名を登録",
+  "summary": "協力薬局の受諾履歴に不整合がある場合の診断名を在宅専用として登録しました。受諾までの時間の算出方法、報告の表示、承認条件は変わりません。",
+  "upgrade": "追加の操作や再承認は不要です。",
+  "details": [
+    "在宅専用のエラーコードに invalid_cooperation_history を追加しました。患者要約の診断名や解析候補の指紋は変わりません。"
+  ],
+  "refs": ["mcs/core/error_codes.py", "tests/core/test_error_code_registry.py"]
+}

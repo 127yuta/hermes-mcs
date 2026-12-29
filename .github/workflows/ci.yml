@@ -170,7 +170,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/mcs-pytest-perf-linux"
           sh scripts/run_tests.sh tests/homecare/test_perf_pharmacy_drug_timeline.py tests/homecare/test_perf_pharmacy_expected.py tests/notify/test_perf_cards.py tests/views/test_perf_cross_patient.py -m perf -s -p no:cacheprovider -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/mcs-pytest-perf-linux/perf.xml" 2>&1 | tee "$RUNNER_TEMP/mcs-pytest-perf-linux/perf.log"
       - name: record perf result
-        if: always() && matrix.slice == 1 && github.event_name != 'pull_request'
+        if: ${{ !cancelled() && matrix.slice == 1 && github.event_name != 'pull_request' }}
         env:
           PERF_OUTCOME: ${{ steps.perf.outcome }}
         run: |
@@ -178,7 +178,7 @@ jobs:
           printf 'serial perf outcome: %s\n' "${PERF_OUTCOME:-not-run}" > "$RUNNER_TEMP/mcs-pytest-perf-linux/perf-result.txt"
       # small fixed-name artifact for the gate; a re-run of this slice replaces it
       - name: shard reports
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: pytest-report-linux-${{ matrix.slice }}
@@ -187,7 +187,7 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
       - name: pytest diagnostics
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: pytest-linux-${{ matrix.slice }}-${{ github.run_attempt }}
@@ -426,7 +426,7 @@ jobs:
           uv pip install --python .venv/bin/python "pytest==9.2.0"
           python3 ci/run_pytest_groups.py macos --slice "$MCS_CI_SLICE/$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE"
       - name: shard reports
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: pytest-report-macos-${{ matrix.slice }}
@@ -435,7 +435,7 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
       - name: pytest diagnostics
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: pytest-macos-${{ matrix.slice }}-${{ github.run_attempt }}

@@ -10,13 +10,24 @@
   <link rel="stylesheet" href="mcs.css">
   <link rel="stylesheet" href="homecare.css">
   <link rel="stylesheet" href="patient_profile.css">
+  <link rel="stylesheet" href="pharmacy_change_review.css">
+  <link rel="stylesheet" href="pharmacy_hearings.css">
+  <link rel="stylesheet" href="pharmacy_state.css">
+  <link rel="stylesheet" href="contact_topics.css">
+  <link rel="stylesheet" href="pharmacy_life.css">
+  <link rel="stylesheet" href="pharmacy_interventions.css">
+  <link rel="stylesheet" href="pharmacy_onsite.css">
+  <link rel="stylesheet" href="change_worklist.css">
   <link rel="stylesheet" href="visit_map.css">
   <script src="ui_kit.js" defer></script>
+  <script src="homecare_registry.js" defer></script>
+  <script src="app_runtime.js" defer></script>
   <script src="app.js" defer></script>
   <script src="panels.js" defer></script>
   <script src="ops.js" defer></script>
   <script src="boot.js" defer></script>
   <script src="today.js" defer></script>
+  <script src="editor_drafts.js" defer></script>
   <script src="record_forms.js" defer></script>
   <script src="clinical.js" defer></script>
   <script src="patient_profile.js" defer></script>
@@ -27,11 +38,21 @@
   <script src="absences.js" defer></script>
   <script src="coordination.js" defer></script>
   <script src="organizations.js" defer></script>
+  <script src="professional_review.js" defer></script>
   <script src="relationships.js" defer></script>
   <script src="patient_files.js" defer></script>
+  <script src="patient_workflows.js" defer></script>
+  <script src="contact_topics.js" defer></script>
+  <script src="contacts.js" defer></script>
+  <script src="received_documents.js" defer></script>
+  <script src="communications.js" defer></script>
+  <script src="state_actions.js" defer></script>
+  <script src="month_calendar.js" defer></script>
+  <script src="visit_companions.js" defer></script>
   <script src="patient_visits.js" defer></script>
   <script src="visit_run.js" defer></script>
   <script src="facility_residents.js" defer></script>
+  <script src="facility_sheet.js" defer></script>
   <script src="facilities.js" defer></script>
   <script src="round_planner.js" defer></script>
   <script src="office_screens.js" defer></script>
@@ -45,9 +66,13 @@
   <script src="model_runs.js" defer></script>
   <script src="system_news.js" defer></script>
   <script src="map_settings.js" defer></script>
+  <script src="office_calendar.js" defer></script>
+  <script src="document_adaptations.js" defer></script>
+  <script src="install_settings.js" defer></script>
   <script src="settings.js" defer></script>
   <script src="monthly_outputs.js" defer></script>
   <script src="recipient_output.js" defer></script>
+  <script src="pharmacy_interventions.js" defer></script>
   <script src="statistics.js" defer></script>
   <script src="meetings.js" defer></script>
   <script src="visit_map.js" defer></script>
@@ -56,7 +81,10 @@
   <script src="schedule.js" defer></script>
   <script src="resident_session.js" defer></script>
   <script src="homecare.js" defer></script>
+  <script src="link_intake.js" defer></script>
+  <script src="patient_tags.js" defer></script>
   <script src="patient_sheet.js" defer></script>
+  <script src="patient_coverages.js" defer></script>
   <script src="patient_register.js" defer></script>
   <script src="operations.js" defer></script>
   <script src="document_paper.js" defer></script>
@@ -64,35 +92,70 @@
   <script src="document_review.js" defer></script>
   <script src="document_delivery.js" defer></script>
   <script src="patient_documents.js" defer></script>
+  <script src="patient_evidence_search.js" defer></script>
   <script src="pharmacy_parts.js" defer></script>
+  <script src="pharmacy_flow.js" defer></script>
+  <script src="pharmacy_life.js" defer></script>
+  <script src="pharmacy_visit_effort.js" defer></script>
+  <script src="pharmacy_onsite_checks.js" defer></script>
+  <script src="pharmacy_visit_handoff.js" defer></script>
+  <script src="pharmacy_home_observations.js" defer></script>
+  <script src="pharmacy_life_timeline.js" defer></script>
   <script src="pharmacy_lines.js" defer></script>
   <script src="pharmacy_drugs.js" defer></script>
   <script src="pharmacy_usage_presets.js" defer></script>
   <script src="pharmacy_directions.js" defer></script>
   <script src="pharmacy_rp_table.js" defer></script>
+  <script src="pharmacy_rx_batches.js" defer></script>
+  <script src="pharmacy_schedule_fields.js" defer></script>
+  <script src="pharmacy_infusion_fields.js" defer></script>
+  <script src="pharmacy_preparation_fields.js" defer></script>
+  <script src="pharmacy_dose_view.js" defer></script>
   <script src="pharmacy_prep.js" defer></script>
   <script src="pharmacy_defaults.js" defer></script>
   <script src="pharmacy_scan.js" defer></script>
+  <script src="pharmacy_read_matches.js" defer></script>
   <script src="pharmacy_read_review.js" defer></script>
+  <script src="pharmacy_read_focus.js" defer></script>
+  <script src="pharmacy_registration.js" defer></script>
   <script src="pharmacy_editor.js" defer></script>
   <script src="pharmacy_receipts.js" defer></script>
+  <script src="pharmacy_wishes.js" defer></script>
+  <script src="pharmacy_rounds.js" defer></script>
+  <script src="pharmacy_problem_candidates.js" defer></script>
+  <script src="pharmacy_goals.js" defer></script>
+  <script src="pharmacy_outcomes.js" defer></script>
   <script src="pharmacy_inquiries.js" defer></script>
   <script src="pharmacy_residuals.js" defer></script>
+  <script src="pharmacy_matching.js" defer></script>
   <script src="pharmacy_history.js" defer></script>
+  <script src="pharmacy_change_impact.js" defer></script>
+  <script src="change_worklist.js" defer></script>
+  <script src="pharmacy_change_reasons.js" defer></script>
   <script src="pharmacy_drug_timeline.js" defer></script>
   <script src="pharmacy_care_reviews.js" defer></script>
   <script src="pharmacy_visit_tasks.js" defer></script>
   <script src="pharmacy_insurance.js" defer></script>
   <script src="pharmacy_requirements.js" defer></script>
+  <script src="pharmacy_brief_digest.js" defer></script>
+  <script src="pharmacy_discharge.js" defer></script>
+  <script src="pharmacy_problems.js" defer></script>
+  <script src="pharmacy_symptoms.js" defer></script>
+  <script src="pharmacy_state.js" defer></script>
   <script src="pharmacy_previsit.js" defer></script>
   <script src="pharmacy_visit_run.js" defer></script>
   <script src="pharmacy_routes.js" defer></script>
   <script src="pharmacy_visit_choices.js" defer></script>
+  <script src="pharmacy_hearing_organize.js" defer></script>
+  <script src="pharmacy_reuse.js" defer></script>
+  <script src="pharmacy_hearings.js" defer></script>
+  <script src="pharmacy_record_checklist.js" defer></script>
   <script src="pharmacy_chart_copy.js" defer></script>
   <script src="pharmacy_report_outputs.js" defer></script>
   <script src="pharmacy_conversation.js" defer></script>
   <script src="pharmacy_records.js" defer></script>
   <script src="pharmacy_documents.js" defer></script>
+  <script src="pharmacy_report_set.js" defer></script>
   <script src="pharmacy_plans.js" defer></script>
   <script src="pharmacy_reports.js" defer></script>
   <script src="pharmacy_cooperation.js" defer></script>
@@ -251,7 +314,7 @@
         <details id="patient-filters" class="patient-filters">
           <summary><svg class="icon" aria-hidden="true"><use href="#i-filter"/></svg><span class="filter-label"><span>並べ替え・</span>絞込み</span><span id="filter-state"></span><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
           <div class="filter-fields">
-            <label><span>並び順</span><select id="patient-sort"><option value="activity">最新の投稿順</option><option value="waiting">確認項目の多い順</option><option value="name">名前順</option></select></label>
+            <label><span>並び順</span><select id="patient-sort"><option value="activity">最新の投稿順</option><option value="waiting">確認項目の多い順</option><option value="name">名前順</option><option value="outlook" hidden>見込み日が近い順</option><option value="next_visit" hidden>次の訪問が近い順</option><option value="no_visit" hidden>次の訪問がない順</option></select></label>
             <label><span>絞り込み</span><select id="patient-filter"><option value="">すべて</option><option value="waiting">確認項目あり</option><option value="mine">自分の担当</option><option value="unlinked">患者情報と未連携</option><option value="summary_missing">まとめなし</option><option value="summary_stale">まとめが古い</option></select></label>
             <label><span>ステーション</span><input id="patient-station" maxlength="120" autocomplete="off" enterkeyhint="done" placeholder="ステーション名"></label>
             <button id="reset-filters" type="button" class="text-button">条件をリセット</button>
@@ -274,7 +337,7 @@
         <span id="board-scope" class="reading-scope"></span>
       </div>
       <span id="patient-meta" class="page-meta"></span>
-      <button id="refresh" class="button" type="button" title="公開済みの内容を読み直す"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg><span aria-live="polite"><span id="refresh-label">更新</span><span id="snapshot-update" hidden>更新あり</span></span></button>
+      <button id="refresh" class="button" type="button" title="公開済みの内容で表示を更新する"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg><span aria-live="polite"><span id="refresh-label">更新</span><span id="snapshot-update" hidden>更新あり</span></span></button>
       <button id="patient-edit" class="button button-primary" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg><span>編集</span></button>
       <button id="board-expand" class="button" type="button" aria-label="本文の表示領域を広げる" title="本文の表示領域を広げる"><svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg><span>広げる</span></button>
     </header>

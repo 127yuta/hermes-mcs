@@ -26,6 +26,33 @@ def _old(path, age=None):
     os.utime(path, (t, t))
 
 
+@pytest.mark.parametrize("folder", ["practice[1]", "practice?", "practice*"])
+def test_backup_cleanup_matches_only_filenames(tmp_path, monkeypatch, folder):
+    own, other = tmp_path / folder, tmp_path / "practice1"
+    names = {"ledger-20260101.db", "ledger-20260101.db.xz", "ledger-copy.db.tmp",
+             "ledger-copy.db.tmp-wal", "ledger-copy.staged.db.tmp", "preupdate-old.db"}
+    for directory in (own, other):
+        directory.mkdir()
+        for name in names:
+            path = directory / name
+            path.write_bytes(b"synthetic")
+            _old(path)
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(own))
+    monkeypatch.setattr(maintenance, "HOME", str(tmp_path))
+    monkeypatch.setattr(maintenance, "SNAPSHOT_DIR", str(tmp_path / "snapshots"))
+    state = tmp_path / "state.json"
+    state.write_text('{"applied":[]}')
+    assert local_backup._daily_backups() == [str(own / "ledger-20260101.db")]
+    local_backup._discard_incomplete_ledger_copy_staging()
+    assert {p.name for p in own.iterdir()} == names - {"ledger-copy.db.tmp", "ledger-copy.db.tmp-wal"}
+    assert local_backup.prune_preupdate_backups(str(state)) == 1
+    assert maintenance.prune_leftovers() == 0
+    monkeypatch.setattr(maintenance, "LEFTOVER_KEEP_S", -60)
+    assert maintenance.prune_leftovers() == 1
+    assert {p.name for p in own.iterdir()} == {"ledger-20260101.db", "ledger-20260101.db.xz"}
+    assert {p.name for p in other.iterdir()} == names
+
+
 def test_prune_keeps_only_actionable_preupdate_backups(tmp_path, monkeypatch):
     backups = tmp_path / "backups"
     backups.mkdir()
