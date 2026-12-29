@@ -469,6 +469,17 @@ function rxPrepEditor(grid, unmark) {
     move(out.diluent);
     return out;
   };
+  // The preview omits an empty list on the wire. Both views must retain the
+  // distinction between a known empty editor and unavailable saved instructions.
+  grid.instructionState = (source = grid.viewSource?.()) => {
+    if (source?.unreadable_targets) return "unreadable";
+    if (grid.instructions.length) return "present";
+    if (hadSavedInstructions) return "cleared";
+    const state = source?.instruction_state ??
+      (source?.prescription_id && !Array.isArray(source.instructions) ? "unavailable" : "empty");
+    return state === "present" ? "unavailable" : state;
+  };
+
   // Display positions include unfinished rows. Resolve the live keys first, independently
   // of collect() which intentionally drops unnamed rows and renumbers groups for the wire.
   grid.displayRx = () => {
@@ -494,12 +505,8 @@ function rxPrepEditor(grid, unmark) {
         value: stale ? undefined : currentValue(item, rows)};
     });
     const viewSource = grid.viewSource?.();
-    const state = viewSource?.instruction_state ??
-      (viewSource?.prescription_id && !Array.isArray(viewSource.instructions) ? "unavailable" : undefined);
     return {lines, prep_groups, mixes, instructions, rows, viewSource, displayCurrent: grid.displayScope(),
-      unreadable_targets: viewSource?.unreadable_targets,
-      instruction_state: instructions.length ? "present" : hadSavedInstructions ? "cleared" :
-        state === "present" ? "unavailable" : state,
+      unreadable_targets: viewSource?.unreadable_targets, instruction_state: grid.instructionState(viewSource),
       pending: grid.prepInput || grid.instructionInput};
   };
   const rowLabel = row => {

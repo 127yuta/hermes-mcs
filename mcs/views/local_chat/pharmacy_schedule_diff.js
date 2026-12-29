@@ -103,12 +103,9 @@ function rxChangeDose(row, timing, date, periods, plan) {
   state.fields["適用期間"] = ["服用 " + rxScopeText({starts_on: start, ends_on: end})];
   if (state.kind !== "dose") return state;
   const q = dose.quantity;
-  if (dose.doseNote) {
-    warn(dose.doseNote);
-    // A withheld amount must not fall back to the line. A single dose
-    // returned alongside a warning about the daily count is still valid.
-    if (!q) return state;
-  }
+  if (dose.doseNote) warn(dose.doseNote);
+  // A withheld daily count alone does not invalidate the line's single dose.
+  if (dose.quantityWithheld) return state;
   const line = row.line.dosage;
   const single = line?.single && !line.portions?.length && {amount: line.single, unit: line.unit,
     meaning: "single", basis: line.potency === "2" ? "potency" : "product"};
@@ -167,8 +164,10 @@ function rxChangePreparation(model, row, timing, state, byRow) {
     if (sources.has(entry)) continue;
     sources.add(entry);
     const {item} = entry, v = item.value || {};
-    if (item.starts_on || item.ends_on) add("適用期間", axis + " " + rxScopeText({...item, timings: []}));
-    if (item._needsReconfirm || item.status !== "confirmed") {
+    const confirmed = !item._needsReconfirm && item.status === "confirmed";
+    const processing = confirmed && kind === "processing" && RX_IX_PROC_METHODS[v.method];
+    if (item.starts_on || item.ends_on) add("適用期間", (processing || axis) + " " + rxScopeText({...item, timings: []}));
+    if (!confirmed) {
       const known = !item._needsReconfirm && ["none", "not_applicable"].includes(item.status);
       if (!known) warnings.push(axis + "の範囲未確定");
       if (group || known) add(group ? axis + "の追加指示" : axis, item._needsReconfirm ? "再確認" : RX_IX_STATES[item.status]);
@@ -179,27 +178,34 @@ function rxChangePreparation(model, row, timing, state, byRow) {
     const key = kind === "processing" ? v.method : kind;
     if (seen.has(key)) warnings.push(axis + "指示が重複");
     seen.add(key);
-    const method = RX_IX_PROC_METHODS[v.method] || RX_PREP_KINDS[v.method] || (v.method === "excluded" && "包外");
+    const method = processing || RX_PREP_KINDS[v.method] || (v.method === "excluded" && "包外");
     if (!method) warnings.push(axis + "の方法を確認");
     const field = group && v.method === group.kind ? axis + "の追加指示" : axis;
     add(field, rxInstructionLine(method, RX_IX_PROC_ROUTES[v.route],
       kind === "processing" && rxProcessingCheckLabel(item)));
-    if (v.quantity) add("加工量", rxInstructionDose(v.quantity));
+    // Sort complete associations. Two methods can exchange members or
+    // amounts while leaving the unordered lists of names and doses identical.
+    if (v.quantity) add("加工量", rxInstructionLine(method, rxInstructionDose(v.quantity)));
     add("理由", reasons[v.reason || v.exclusion_reason]);
     if (v.group_label && v.group_label !== group?.label) add("補足", "組名 " + v.group_label);
-    for (const detail of [v.note, v.exclusion_note]) add("補足", detail);
+    for (const detail of [v.note, v.exclusion_note]) if (detail) add("補足", rxInstructionLine(processing, detail));
     if (kind === "processing" && rxInstructionConfirmation(item).status !== "confirmed") warnings.push(rxProcessingCheckLabel(item));
-    if (!group && entry.keys.size > 1) members("共通指示", model.rows.filter(r => entry.keys.has(r.key)));
+    if (!group && entry.keys.size > 1) members(method || axis, model.rows.filter(r => entry.keys.has(r.key)));
   }
-  let marks;
+  // A permanent group does not cover gaps in its extra instructions. A
+  // different processing method may continue throughout the missing period.
+  const rules = row.instructions.length < 2 ? [] : rxDoseEntries(row, timing)
+    .filter(m => m.entry && !m.entry.item._needsReconfirm).map(m => m.entry.item);
+  const gap = items => items.some(r => r.ends_on && r.ends_on < date) && items.some(r => r.starts_on > date) &&
+    !items.some(r => rxDoseOnDay(r, date));
   for (const [axis, kind, code] of [["包装", "packing", "2"], ["加工", "processing", "4"]]) {
-    if (fields[axis]) continue;
-    marks ??= rxDoseEntries(row, timing);
-    const rules = marks.filter(m => m.kind === kind && m.entry).map(m => m.entry.item);
-    if (rules.some(r => r.ends_on && r.ends_on < date) && rules.some(r => r.starts_on > date)) {
-      warnings.push(axis + "の指定に空白");
-    }
-    if (row.line.direction?.supplements?.some(s => s.kind === code)) warnings.push(axis + "の対象は原指示で確認");
+    if (!fields[axis] && row.line.direction?.supplements?.some(s => s.kind === code)) warnings.push(axis + "の対象は原指示で確認");
+    const items = rules.filter(item => item.kind === kind);
+    if (items.length < 2 || items.some(item => item.status !== "confirmed" && rxDoseOnDay(item, date))) continue;
+    const methods = kind === "processing" ? Object.entries(RX_IX_PROC_METHODS)
+      .filter(([method]) => gap(items.filter(item => item.value?.method === method))) : [];
+    if (methods.length) for (const [, name] of methods) warnings.push(name + "の指定に空白");
+    else if (gap(items)) warnings.push(axis + "の指定に空白");
   }
   for (const values of Object.values(fields)) values.sort();
 }
@@ -226,8 +232,6 @@ function rxScheduleDiff(model, schedules) {
   const dates = rxScheduleChangeDates(rows, schedules);
   if (!dates.length) return null;
   const plans = new Map();
-  const unknown = model.missing || model.instructions.some(e => e.stale) ||
-    !["present", "empty", "cleared"].includes(model.index.state);
   function on(date) {
     const byRow = new Map();
     for (const row of rows) {
@@ -238,7 +242,8 @@ function rxScheduleDiff(model, schedules) {
         // A line's dispensed days are not evidence for a change date.
         const periods = rxDosePeriods(schedules, row, timing).map(p => p.fromLineDays ? {...p, ends_on: null} : p);
         const state = rxChangeDose(row, timing, date, periods, plans.get(row));
-        if (unknown) state.warnings.push("指示の対象を確認");
+        if (!model.instructionsKnown) state.warnings.push(model.index.state === "unavailable" ?
+          "追加指示の有無を確認できません" : "指示の対象を確認");
         slots.set(timing, state);
       }
       byRow.set(row, slots);

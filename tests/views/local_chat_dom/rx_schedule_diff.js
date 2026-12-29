@@ -15,6 +15,8 @@ const ref = number => ({scope: "line", number});
 const instruction = (kind, value, starts_on, ends_on, timings = morning, targets = [ref(1)]) =>
   ({kind, status: "confirmed", targets, value, starts_on, ends_on, timings, origin: {kind: "manual"}});
 const pack = (method, start, end, times, targets) => instruction("packing", {method}, start, end, times, targets);
+const processRule = (method, start, end = last, targets, amount) => instruction("processing",
+  {method, confirmation: {status: "confirmed"}, ...(amount && {quantity: quantity(amount)})}, start, end, morning, targets);
 const daily = (amount, start, end, times) => instruction("schedule", {pattern: "daily", quantity: quantity(amount)}, start, end, times);
 function mixed() {
   const lines = [both(1, "A"), drug(2, "B", {started_on: change, days: 7, one_pack: true}), drug(3, "E", {one_pack: true})];
@@ -58,6 +60,10 @@ function checkScheduleChanges() {
     assert.match(rows[3].after.fields["対象の薬"][0], /2行目 合成錠B・3行目 合成錠E/);
     assert.doesNotMatch(rows[3].before.fields["対象の薬"][0], /合成錠B/);
     assert.deepEqual(axes(diff.compare("2028-01-11")).slice(0, 2), [[1, "morning"], [1, "evening", "加工", "適用期間"]]);
+    for (const missing of [{instructions: undefined}, {instructions: [], instruction_state: "unavailable"}]) {
+      const unknown = compare(h, {...rx, ...missing}).compare(change);
+      assert.ok(unknown.every(row => row.axes[0] === "前後不明" && row.after.warnings.includes("追加指示の有無を確認できません")));
+    }
     const opening = diff.compare(first);
     assert.ok(opening.every(row => row.before.kind === "outside"));
     assert.deepEqual(axes(opening), [[1, "morning", "期間開始"], [1, "evening", "期間開始"],
@@ -232,6 +238,12 @@ function checkChangeCalendar() {
       assert.equal(evening.fields["用量"], undefined);
       assert.match(evening.warnings.join(), /用量・回数は原本で確認/);
     }
+    delete rule.value.quantity;
+    const [morningCheck, eveningDose] = read();
+    assert.equal(morningCheck.after.fields["用量"], undefined);
+    assert.equal(eveningDose.after.fields["用量"][0], "1回 製剤量 1錠");
+    assert.equal(eveningDose.after.fields["回数"], undefined);
+    assert.match(eveningDose.after.warnings.join(), /回数は原本で確認/);
     assert.equal(h.reads.length + h.posts.length, 0);
   } finally {h.restore();}
 }
@@ -262,16 +274,15 @@ function checkChangeMethods() {
         }
       }
     }
-    const process = (method, start) => instruction("processing", {method, confirmation: {status: "confirmed"}}, start, last);
     const grouped = compare(h, {lines, prep_groups: [group], instructions: [
-      pack("one_pack", first, last, morning, extra.targets), {...process("crush", change), targets: extra.targets},
+      pack("one_pack", first, last, morning, extra.targets), processRule("crush", change, last, extra.targets),
     ]}).compare(change)[0];
     assert.deepEqual([...grouped.axes], ["加工", "適用期間"]);
     assert.equal(grouped.after.fields["対象の薬"].length, 1);
     assert.equal(grouped.after.fields["包装の追加指示"][0], "一包化");
     assert.match(grouped.after.fields["加工"][0], /粉砕.*確認済み/);
     const check = method => compare(h, {lines: [drug(1, "A")],
-      instructions: [process("crush", first), process(method, change)]}).compare(change)[0];
+      instructions: [processRule("crush", first), processRule(method, change)]}).compare(change)[0];
     const combined = check("suspend");
     assert.deepEqual([...combined.axes], ["加工", "適用期間"]);
     assert.equal(combined.after.warnings.length, 0);
@@ -280,6 +291,68 @@ function checkChangeMethods() {
     assert.deepEqual([...overlap.axes], ["前後不明"]);
     assert.match(overlap.after.warnings.join(), /加工指示が重複/);
     assert.equal(overlap.after.sources.size, 2);
+  } finally {h.restore();}
+}
+
+function checkChangeAssociations() {
+  const h = rxWorkspaceHarness();
+  try {
+    const lines = [drug(1, "A"), drug(2, "B"), drug(3, "C")];
+    const ab = [ref(1), ref(2)], ac = [ref(1), ref(3)];
+    const read = instructions => compare(h, {lines, instructions}).compare(change)[0];
+    const old = [pack("one_pack", first, seventh, morning, ab), processRule("crush", first, seventh, ac)];
+    const targets = (packTargets, crushTargets) => read([...old, processRule("crush", change, last, crushTargets),
+      pack("one_pack", change, last, morning, packTargets)]);
+    assert.deepEqual([...targets([...ab].reverse(), [...ac].reverse()).axes], ["適用期間"]);
+    const swapped = targets(ac, ab);
+    assert.deepEqual([...swapped.axes], ["対象の薬", "適用期間"]);
+    for (const [side, packed, crushed] of [[swapped.before, "B", "C"], [swapped.after, "C", "B"]]) {
+      const names = side.fields["対象の薬"];
+      assert.ok(names.some(s => s.includes("一包化") && s.endsWith("合成錠" + packed)));
+      assert.ok(names.some(s => s.includes("粉砕") && s.endsWith("合成錠" + crushed)));
+    }
+    const amounts = (crush, suspend) => read([processRule("crush", first, seventh, undefined, "1"),
+      processRule("suspend", first, seventh, undefined, "2"), processRule("suspend", change, last, undefined, suspend),
+      processRule("crush", change, last, undefined, crush)]);
+    assert.deepEqual([...amounts("1", "2").axes], ["適用期間"]);
+    const changed = amounts("2", "1");
+    assert.deepEqual([...changed.axes], ["加工量", "適用期間"]);
+    for (const [side, crush, suspend] of [[changed.before, 1, 2], [changed.after, 2, 1]]) {
+      const doses = side.fields["加工量"];
+      assert.ok(doses.some(s => s.includes("粉砕") && s.endsWith(crush + "錠")));
+      assert.ok(doses.some(s => s.includes("簡易懸濁") && s.endsWith(suspend + "錠")));
+    }
+  } finally {h.restore();}
+}
+
+function checkChangePreparationGaps() {
+  const h = rxWorkspaceHarness();
+  try {
+    const ninth = "2028-01-09", tenth = "2028-01-10";
+    const lines = [drug(1, "A"), drug(2, "B"), drug(3, "C", {started_on: ninth, days: 6})];
+    const group = {group_no: 1, kind: "one_pack", positions: [1, 2], timings: morning};
+    const extra = (start, end) => pack("one_pack", start, end, morning, [{scope: "group", number: 1}]);
+    const crush = [processRule("crush", first, seventh), processRule("suspend", first), processRule("crush", tenth)];
+    for (const [prep_groups, instructions, warning, ongoing] of [
+      [[], crush, "粉砕の指定に空白", "簡易懸濁"],
+      [[group], [extra(first, seventh), extra(tenth, last)], "包装の指定に空白", "一包化1"],
+    ]) {
+      const rx = {lines, prep_groups, instructions};
+      const panel = open(open(h.run("rxDoseTable")(() => rx)).querySelector(".rx-change"));
+      select(panel, ninth);
+      for (const filter of ["変更のみ", "全件"]) {
+        button(panel, filter).click();
+        const row = visible(panel)[0];
+        assert.match(content(row), /朝.*前後不明.*合成錠A/s);
+        for (const side of row.querySelectorAll(".rx-change-side")) {
+          assert.ok(content(side).includes(warning));
+          assert.ok(content(side).includes(ongoing));
+        }
+      }
+    }
+    const covered = compare(h, {lines, instructions: [...crush, processRule("crush", change, ninth)]});
+    assert.deepEqual([...covered.compare(ninth)[0].axes], []);
+    assert.equal(h.reads.length + h.posts.length, 0);
   } finally {h.restore();}
 }
 
@@ -403,10 +476,12 @@ async function checkChangeEditor() {
 }
 
 async function checkDraftChangeView() {
-  for (const copied of [false, true]) {
+  for (const [copied, grouped] of [[false, false], [true, false], [false, true]]) {
     const h = rxWorkspaceHarness({pharmacist: true});
-    const rx = rxPreviousRecord({lines: [drug(1, "A"), drug(2, "B", {started_on: change, days: 7})],
-      rp_numbers: [1, 2], issued_on: first, prep_groups: [], mixes: [], instructions: []});
+    const prep_groups = grouped ? [{group_no: 1, kind: "one_pack", positions: [1, 2], timings: morning, label: "朝", note: ""}] : [];
+    const lines = [drug(1, "A"), drug(2, "B", {started_on: change, days: 7})];
+    if (grouped) for (const line of lines) line.one_pack = true;
+    const rx = rxPreviousRecord({lines, rp_numbers: [1, 2], issued_on: first, prep_groups, mixes: [], instructions: []});
     if (!copied) {delete rx.prescription_id; delete rx.version;}
     const form = h.run("rxForm")(1, rx, () => assert.fail("preview only"),
       copied ? {copiedFrom: {id: 7, version: 3, patient: h.patient}} : {});
@@ -415,7 +490,14 @@ async function checkDraftChangeView() {
       await settle();
       button(form, "処方内容").click();
       form.querySelector('[data-rx-view="dose"]').click();
-      const label = root => content(root.querySelector(".rx-change").querySelector("summary"));
+      const label = root => {
+        const panel = open(root.querySelector(".rx-change"));
+        const rows = visible(panel);
+        assert.equal(rows.length, grouped ? 2 : 1);
+        if (grouped) assert.match(content(rows[0]), /朝.*対象の薬.*合成錠A/s);
+        assert.match(content(rows.at(-1)), /朝.*期間開始.*合成錠B/s);
+        return content(panel.querySelector("summary"));
+      };
       const edit = label(form);
       assert.match(edit, /編集中/);
       h.review(() => false);
@@ -429,6 +511,8 @@ async function checkDraftChangeView() {
         else assert.doesNotMatch(heading, /処方ID|第.*版|写し元/);
       }
       assert.equal(h.created().length + h.updated().length, 0);
+      assert.ok(h.posts.every(([, body]) => !Object.hasOwn(body.values, "instructions") &&
+        !Object.hasOwn(body.values, "instruction_state")), "the display state does not change the request");
     } finally {form.remove(); h.restore();}
   }
 }
@@ -440,6 +524,8 @@ module.exports = [
   whenPharmacy(collected("1740 年末・月末・閏日の段階と隔日の服用日を照合し、共通量を配分しない", checkScheduleStages)),
   whenPharmacy(collected("1740 日別の照合理由と、未確認の時点を除いても残る1回量を比較に使う", checkChangeCalendar)),
   whenPharmacy(collected("1740 組の対象薬と追加指示を分け、加工は同じ方法の重複を示す", checkChangeMethods)),
+  whenPharmacy(collected("1740 方法ごとに対象薬と加工量の入れ替えを識別し、並べ替えを変更扱いしない", checkChangeAssociations)),
+  whenPharmacy(collected("1740 別の加工や一包化の組が続いても追加指示の空白を変更のみに残す", checkChangePreparationGaps)),
   whenPharmacy(collected("1740 履歴で変更日を選択し、全件と変更のみを切り替えても処方を変えない", checkChangeView)),
   whenPharmacy(collected("1740 編集中の位置と未保存状態を保ち、元の朝の指示を直したら比較を更新する", checkChangeEditor)),
   whenPharmacy(collected("1740 新規処方の編集中と登録前の確認で写し元を保存済みの版と区別する", checkDraftChangeView)),

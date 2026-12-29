@@ -292,7 +292,9 @@ function rxDoseProjection(rx) {
     mixes.some(mix => !mix.change && !mixed.includes(mix)) ||
     rows.some(r => r.line.mix_no && !mixes.some(mix => mix.mix_no === r.line.mix_no));
   const index = rxDisplayIndex(rx, rows, usable, mixed, instructions);
-  return {rx, rows, groups, mixes, instructions, missing, index};
+  const instructionsKnown = !missing && !instructions.some(entry => entry.stale) &&
+    ["present", "empty", "cleared"].includes(index.state);
+  return {rx, rows, groups, mixes, instructions, missing, index, instructionsKnown};
 }
 
 function rxScopeText(rule) {
@@ -531,9 +533,10 @@ function rxDoseAllocation(entry, rule, timings, checks = []) {
   const perDay = shared || limited ? undefined : rule.per_day;
   const q = rule.quantity;
   const quantity = shared || limited && q?.meaning !== "single" ? undefined : q;
-  const unassigned = [q && !quantity && "用量", rule.per_day != null && perDay == null && "回数"].filter(Boolean);
+  const quantityWithheld = Boolean(q && !quantity);
+  const unassigned = [quantityWithheld && "用量", rule.per_day != null && perDay == null && "回数"].filter(Boolean);
   const doseNote = unassigned.length ? "この薬の" + unassigned.join("・") + "は原本で確認" : "";
-  return {times, quantity, perDay, doseNote};
+  return {times, quantity, perDay, doseNote, quantityWithheld};
 }
 
 function rxDosePeriodCheck(start, end) {
@@ -690,9 +693,7 @@ function rxDoseCell(slot, row, context) {
 }
 
 function rxViewTiming(body, model, jump, schedules) {
-  const {rx, rows, index} = model;
-  const known = !model.missing && !model.instructions.some(entry => entry.stale) &&
-    ["present", "empty", "cleared"].includes(index.state);
+  const {rx, rows, index, instructionsKnown: known} = model;
   const columns = ["waking", "morning", "noon", "evening", "bedtime"].filter(key =>
     rows.some(row => !row.reason && row.recordedSlots?.includes(key)));
   const {table, body: list} = rowTable(["薬品名・用法", ...columns.map(key => RX_TIMINGS[key])], {label: "服用時点と一包化", className: "rx-dose-grid"});

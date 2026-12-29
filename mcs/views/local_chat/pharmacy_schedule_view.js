@@ -114,12 +114,12 @@ function rxScheduleCourse(line, period, checks) {
   function part(rule, step) {
     const applicable = rxScheduleTimes(rule.timings, timings);
     if (rule.timings?.length && !applicable.length) return {entry, step, kind: "excluded"};
-    const {times, quantity, perDay, doseNote} = rxDoseAllocation(entry, rule, applicable);
+    const {times, ...allocation} = rxDoseAllocation(entry, rule, applicable);
     if (!times.length) warn("服用時点を特定できません");
     const q = rule.quantity;
     if ((step || q) && (!q?.amount || !q.unit || !Object.hasOwn(RX_IX_BASES, q.basis) ||
         !["single", "day", "total"].includes(q.meaning))) warn("指示量と量の基準を確認してください");
-    return {entry, step, kind: "dose", timings: times, quantity, perDay, doseNote,
+    return {entry, step, kind: "dose", timings: times, ...allocation,
       usesLineTimes: !rule.timings?.length && !item.timings?.length && !!times.length};
   }
   const days = [];
