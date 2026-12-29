@@ -30,13 +30,13 @@ _NON_DAILY_RE = re.compile(
     r"[月火水木金土日]曜|漸減|漸増|休薬|交互|指定日|頓服|頓用|必要時|適宜|[0-9]+[～〜~-][0-9]+回")
 _SLOT_WORDS = (("起床時", ("waking",)), ("毎食", ("morning", "noon", "evening")), ("朝", ("morning",)),
                ("昼", ("noon",)), ("夕", ("evening",)), ("眠前", ("bedtime",)), ("就寝", ("bedtime",)), ("寝る前", ("bedtime",)))
-_FIRST_BLOCKERS = ("non_daily_", "supplement_", "free_text_", "usage_", "timings_", "per_day_", "first_timing",
-                   "same_day_", "schedule_", "unreadable_", "spacing_", "start_", "invalid_start", "issue_day_",
-                   "invalid_timings", "invalid_per_day", "invalid_interval_days", "direction_form_",
-                   "unknown_direction_", "mixed_timing_", "end_before_start")
+_FIRST_BLOCKERS = ("non_daily_", "supplement_", "free_text_", "usage_", "timings_", "per_day_", "first_timing", "same_day_", "schedule_",
+                   "unreadable_", "spacing_", "start_", "invalid_start", "issue_day_", "invalid_timings", "invalid_per_day", "invalid_interval_days",
+                   "invalid_usage", "invalid_free_text", "direction_form_", "unknown_direction_", "mixed_timing_", "end_before_start")
 _END_BLOCKERS = frozenset({"days_conflict", "invalid_days", "invalid_days_kind", "end_conflict", "invalid_ends_on"})
-_NON_DAILY_END = ("spacing_", "invalid_interval_", "supplement_spacing_", "supplement_titration_", "supplement_non_daily_", "free_text_non_daily", "mixed_timing_schedule",
-                  "non_daily_schedule:", "schedule_unconfirmed", "schedule_uncertain", "unreadable_direction", "unknown_direction_code", "usage_direction_unresolved")
+_NON_DAILY_END = ("spacing_", "invalid_interval_", "invalid_usage", "invalid_free_text", "supplement_spacing_", "supplement_titration_",
+                  "supplement_non_daily_", "free_text_non_daily", "mixed_timing_schedule", "non_daily_schedule:", "schedule_unconfirmed",
+                  "schedule_uncertain", "unreadable_direction", "unknown_direction_code", "usage_direction_unresolved")
 
 
 def _add(reasons: list[str], code: str) -> None:
@@ -62,7 +62,7 @@ def _decode_direction(raw, reasons: list[str]) -> dict | None:
     form, sups = (raw.get("form"), raw.get("supplements")) if isinstance(raw, dict) else (None, None)
     bad = (not isinstance(raw, dict) or (form is not None and (not isinstance(form, str) or form not in pharmacy_directions.FORMS))
            or (sups is not None and (not isinstance(sups, list) or any(
-               not isinstance(s, dict) or not isinstance(s.get("kind"), str) or not isinstance(s.get("text"), str) for s in sups))))
+               not isinstance(s, dict) or not isinstance(s.get("kind"), str) or s["kind"] not in pharmacy_directions.SUPPLEMENTS or not isinstance(s.get("text"), str) for s in sups))))
     return _add(reasons, "unreadable_direction") if bad else raw
 
 
@@ -79,7 +79,7 @@ def _decode_timings(raw, reasons: list[str]):
     return [slot for slot in SLOTS if slot in raw]
 
 
-def _matching_instructions(item: dict, instructions, *, lines=None, groups=None, position=None) -> list[dict]:
+def _matching_instructions(item: dict, instructions, reasons: list[str], *, lines=None, groups=None, position=None) -> list[dict]:
     def group_hit(target: dict) -> bool:
         try:
             return None not in (pos, groups) and isinstance(groups, list) and pos in target_positions([target], lines or (), groups)
@@ -88,18 +88,25 @@ def _matching_instructions(item: dict, instructions, *, lines=None, groups=None,
 
     out, seen = [], set()
     pos, rp_no, mix_no = (position if position is not None else item.get("position")), item.get("rp_no"), item.get("mix_no")
-    for source in (s for s in (item.get("schedule_instructions"), item.get("instructions"), instructions) if isinstance(s, (list, tuple))):
+    for attached, source in ((True, item.get("schedule_instructions")), (True, item.get("instructions")), (False, instructions)):
+        if source is None:
+            continue
+        if not isinstance(source, (list, tuple)):
+            _add(reasons, "schedule_uncertain")
+            continue
         for inst in source:
-            if not isinstance(inst, dict) or id(inst) in seen or inst.get("status") in ("none", "not_applicable"):
+            if not isinstance(inst, dict):
+                _add(reasons, "schedule_uncertain")
+                continue
+            if id(inst) in seen or inst.get("status") in ("none", "not_applicable"):
                 continue
             targets = inst.get("targets")
-            hit = source is not instructions if targets is None else isinstance(targets, list) and any(
-                isinstance(t, dict) and (t.get("scope") == "prescription"
-                    or (t.get("scope") == "rp" and rp_no is not None and t.get("number") == rp_no)
-                    or (t.get("scope") == "line" and pos is not None and t.get("number") == pos)
-                    or (t.get("scope") == "mix" and mix_no is not None and t.get("number") == mix_no)
-                    or (t.get("scope") == "group" and group_hit(t))) for t in targets)
-            if hit:
+            if targets is not None and (not isinstance(targets, list) or any(not isinstance(t, dict) for t in targets)):
+                _add(reasons, "schedule_uncertain")
+                continue
+            if attached if targets is None else any(t.get("scope") == "prescription" or (t.get("scope") == "rp" and rp_no is not None and t.get("number") == rp_no)
+                                                    or (t.get("scope") == "line" and pos is not None and t.get("number") == pos) or (t.get("scope") == "mix" and mix_no is not None and t.get("number") == mix_no)
+                                                    or (t.get("scope") == "group" and group_hit(t)) for t in targets):
                 seen.add(id(inst))
                 out.append(inst)
     return out
@@ -137,8 +144,9 @@ def _check_text(text: str, slots: list[str], reasons: list[str], non_daily_code:
 
 def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, reasons: list[str]):
     explicit = _decode_timings(item.get("timings"), reasons)
-    usage_text = item.get("usage") if isinstance(item.get("usage"), str) else ""
-    free_text = item.get("free_text") if isinstance(item.get("free_text"), str) else ""
+    raw_usage, raw_free = item.get("usage"), item.get("free_text")
+    usage_text = raw_usage if isinstance(raw_usage, str) else ("" if raw_usage is None else (_add(reasons, "invalid_usage") or ""))
+    free_text = raw_free if isinstance(raw_free, str) else ("" if raw_free is None else (_add(reasons, "invalid_free_text") or ""))
     per_day = _add(reasons, "invalid_per_day") if (pd := item.get("per_day")) is not None and (type(pd) is not int or pd < 1) else pd
     master_slots = ([s for s in SLOTS if s in entry["timings"]]
                     if entry and entry["timings"] and entry["per_day"] == len(entry["timings"]) else [])
@@ -313,7 +321,7 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
     if isinstance(direction, dict) and (code := direction.get("code")) not in (None, "", usage_master.DUMMY_CODE):
         if not isinstance(code, str) or direction.get("edition") not in (None, usage_master.EDITION) or (entry := usage_master.get(code)) is None:
             _add(reasons, "unknown_direction_code")
-    matched = _matching_instructions(item, instructions, lines=lines, groups=groups, position=position)
+    matched = _matching_instructions(item, instructions, reasons, lines=lines, groups=groups, position=position)
     basis = {"prescription_id": item.get("prescription_id"), "prescription_version": item.get("prescription_version"),
              "position": position if position is not None else item.get("position"), "rp_no": item.get("rp_no"),
              "start_basis": item.get("start_basis"), "days_kind": item.get("days_kind"), "end_derivation": "none", "timing_source": "none"}
