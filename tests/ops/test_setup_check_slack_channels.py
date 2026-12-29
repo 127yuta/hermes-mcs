@@ -76,3 +76,20 @@ def test_standalone_warnings_describe_the_active_connector_and_keep_unverified_v
     cfg["notify"]["interactive"] = "off"
     text = setup_check_warnings._slack_channel_warnings(cfg, home=tmp_path)
     assert any("次のSlack通知時" in w for w in text)
+
+
+def test_standalone_known_share_guidance_follows_each_delivery_path(tmp_path):
+    cfg = {**_cfg(), "runtime_mode": "standalone"}
+    _write(tmp_path, {cid: "external_shared" for cid in
+                      ("C0PUBLIC00", "C0SUMMARY", "C0SYSTEM00", "C0CARDS00")})
+    for active in ("slack", "off"):
+        cfg["notify"]["interactive"] = active
+        warnings = setup_check_warnings._slack_channel_warnings(cfg, home=tmp_path)
+        for channel in ("C0PUBLIC00", "C0SUMMARY", "C0SYSTEM00"):
+            warning, = [w for w in warnings if channel in w]
+            assert "この送り先への次の文字通知や再試行" in warning
+            assert "再起動" not in warning
+            assert ("送信を保留中" in warning) == (channel != "C0SYSTEM00")
+        if active == "slack":
+            card, = [w for w in warnings if "C0CARDS00" in w]
+            assert "常駐サービスを再起動" in card and "送信を保留中" in card
