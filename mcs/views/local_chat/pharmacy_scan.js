@@ -215,8 +215,9 @@ function openScan(patientId, onDraft, current, onClose) {
     // Re-evaluate patient, operator, permissions and validity upon returning from an interruption.
     if (!active()) {leave(); return;}
     if (root.hidden) return;
-    if (queue) queue.resume?.();
-    else {refresh(); focusAction();}
+    // A visibility change alone must not refocus a text field and open the
+    // keyboard. An explicit return to this scan still resumes its queue.
+    if (!queue) refresh();
   }
   const observer = typeof MutationObserver === "function" ? new MutationObserver(() => {if (!active()) leave();}) : null;
   observer?.observe(document.body, {childList: true, subtree: true});

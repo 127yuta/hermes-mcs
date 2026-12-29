@@ -17,7 +17,6 @@ function rxPrepEditor(grid, unmark) {
     panel.replaceChildren();
     panel.hidden = true;
     grid.prepInput = null;
-    grid.cancelPrep = null;
   };
   grid.clearPrepEditor();
   grid.prepProblems = (issue, serverFields) => {
@@ -184,12 +183,13 @@ function rxPrepEditor(grid, unmark) {
       action("入力に反映", apply, "button"), action("やめる", () => finish()),
       item && action(group ? "まとめを外す" : mix ? "混合を解除" : "包外を解除", () => {if (!stale()) finish({type, item, row, remove: true});})));
     panel.hidden = false;
-    grid.cancelPrep = () => finish();
     const member = members.find(entry => entry.input.checked)?.input;
     const fields = {ratio_text: ratio, label, note, positions: member, rp_no: member,
       timings: timings[0], pack_exclusion: reason, pack_exclusion_note: note};
     const target = Object.hasOwn(fields, part) && fields[part];
     grid.prepInput = target || kind || reason || members[0]?.input || ratio;
+    grid.prepInput.rxRow = row;
+    grid.prepInput.rxLabel = group ? "調剤グループ" : mix ? "混合" : "包外";
     const description = source?.getAttribute("aria-describedby");
     if (description) grid.prepInput.setAttribute("aria-describedby", description);
     if (part) member?.scrollIntoView?.({block: "center", inline: "nearest", container: "nearest"});
@@ -227,7 +227,6 @@ function rxPrepEditor(grid, unmark) {
   grid.instructionPanel = box;
   grid.instructionComparisonBox = comparisonBox;
   grid.instructionInput = null;
-  grid.cancelInstruction = null;
   let hadSavedInstructions = false;
   const itemButtons = new Map();
   grid.instructionTarget = number => itemButtons.get(number);
@@ -451,7 +450,6 @@ function rxPrepEditor(grid, unmark) {
     editor.hidden = true;
     addButton.setAttribute("aria-expanded", "false");
     grid.instructionInput = null;
-    grid.cancelInstruction = null;
   };
 
   grid.loadInstructions = (items, {mode = "create", source = null} = {}) => {
@@ -968,7 +966,6 @@ function rxPrepEditor(grid, unmark) {
     );
     editor.hidden = false;
     addButton.setAttribute("aria-expanded", "true");
-    grid.cancelInstruction = finish;
     if (change === "pca" && !part) part = "reconfirm";
     const correction = {targets: "scope", conflict: "scope", duplicate: "scope", diluent: "extra_mode",
       rate: initialKind === "narcotic_pca" ? "basal_amount" : "rate_amount", basal_rate: "basal_amount",
@@ -978,6 +975,7 @@ function rxPrepEditor(grid, unmark) {
     const detail = control?.closest("details");
     if (detail && editor.contains(detail)) detail.open = true;
     grid.instructionInput = control || kindSelect;
+    grid.instructionInput.rxRow = row;
     grid.prepStarted();
     if (change === "pca" && control) warn(pcaMessage(existing), control);
     else grid.instructionInput.focus();

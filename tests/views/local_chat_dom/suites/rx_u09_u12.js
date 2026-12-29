@@ -23,6 +23,9 @@ async function checkU09RecoveryAndProtection() {
   const originalHidden = document.hidden;
   const beforeVis = new Set(listeners.visibilitychange || []);
   const fireVisibility = () => {
+    // The shared form visibility listener predates this scan. Exercise it
+    // without running unrelated listeners for the rest of the application.
+    for (const form of document.body.querySelectorAll(".rx-workspace")) form.entryVisibility?.(document.hidden);
     for (const fn of (listeners.visibilitychange || []).filter(f => !beforeVis.has(f))) fn({type: "visibilitychange"});
   };
   try {
@@ -103,10 +106,14 @@ async function checkU09RecoveryAndProtection() {
     row3.inputs.amount.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
     document.hidden = true;
     fireVisibility();
+    document.activeElement = document.body;
     document.hidden = false;
     fireVisibility();
     assert.equal(row3.inputs.amount.value, "2", "unsaved edit survives interruption");
-    assert.ok(document.activeElement === row3.inputs.amount, "focus returns to edited field");
+    assert.ok(document.activeElement === document.body, "a tab return must not summon the keyboard");
+    assert.ok(!form.querySelector(".rx-entry-return").hidden);
+    button(form, "編集に戻る").click();
+    assert.ok(document.activeElement === row3.inputs.amount, "explicit return focuses the edited field");
 
     // Switching patient while hidden invalidates the scan on return.
     h.model.patient = 2;
@@ -121,6 +128,87 @@ async function checkU09RecoveryAndProtection() {
     document.hidden = originalHidden;
     if (navigator === undefined) delete sandbox.navigator;
     else sandbox.navigator = navigator;
+    h.restore();
+  }
+}
+
+async function checkReturnToInstruction() {
+  const h = rxWorkspaceHarness({pharmacist: true}), originalHidden = document.hidden;
+  const record = rxPreviousRecord({period_confirmed_at: null});
+  const form = h.run("rxForm")(1, record, () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    const grid = form.grid, row = grid.rows()[3], before = JSON.stringify(grid.collect());
+    const bar = form.querySelector(".rx-entry-return"), back = button(bar, "編集に戻る");
+    const visibility = hidden => {
+      document.hidden = hidden;
+      form.entryVisibility(hidden);
+    };
+    for (const [kind, title, name] of [
+      ["mix", "混合", "prep_ratio"], ["processing", "加工", "ix_evidence_version"], ["narcotic_pca", "麻薬PCA", "ix_basal_amount"],
+    ]) {
+      const mix = kind === "mix";
+      if (mix) grid.openPrep(kind, row, grid.prep.mixes[0]);
+      else grid.openInstruction(kind, row);
+      const editor = mix ? grid.prepPanel : grid.instructionPanel;
+      if (!mix) {
+        const state = editor.querySelector('[name="ix_status"]');
+        state.value = "confirmed";
+        state.onchange();
+      }
+      const input = editor.querySelector(`[name="${name}"]`);
+      const value = mix ? "2:30" : kind === "processing" ? "合成第3版" : "1.50";
+      h.type(form, value, input);
+      input.focus();
+      input.setSelectionRange(1, 3);
+      assert.ok(form.draftRestoreBlock());
+      for (const composing of [true, false]) {
+        h.press(form, "Escape", {isComposing: composing});
+        assert.ok(form.contains(input));
+        assert.equal(input.value, value);
+      }
+      const hide = () => {
+        input.focus();
+        visibility(true);
+        document.activeElement = document.body;
+        input.setSelectionRange(0, 0);
+      };
+      hide();
+      visibility(false);
+      assert.ok(!bar.hidden && content(bar).includes("剤2・2薬目　" + title + "の入力途中（未反映）"));
+      assert.ok(document.activeElement === document.body);
+      back.click();
+      assert.ok(bar.hidden && document.activeElement === input);
+      assert.deepEqual([input.selectionStart, input.selectionEnd], [1, 3]);
+      assert.equal(JSON.stringify(grid.collect()), before);
+      // Disallow a stale return both before and after the guide appeared.
+      for (const [owner, key, next] of [[h.model, "patient", 2], [h.model, "actor", 8],
+        [h.model, "assignmentRevision", 7], [h.model, "readOnly", true], [h.model.meta, "write_level", "nonclinical_write"],
+        [record, "version", 4], [form, "hidden", true]]) {
+        const old = owner[key];
+        for (const late of [false, true]) {
+          hide();
+          if (late) visibility(false);
+          owner[key] = next;
+          if (!late) visibility(false);
+          back.click();
+          assert.ok(bar.hidden && document.activeElement === document.body, key);
+          owner[key] = old;
+        }
+      }
+      if (!mix) {
+        grid.openInstruction("schedule", grid.rows()[0]);
+        assert.ok(form.contains(input) && input.value === value);
+      }
+      button(editor, "やめる").click();
+      assert.ok(!form.draftRestoreBlock());
+      assert.equal(JSON.stringify(grid.collect()), before);
+    }
+    assert.equal(h.created().length + h.updated().length + h.reviews.length, 0);
+  } finally {
+    document.hidden = originalHidden;
+    form.remove();
     h.restore();
   }
 }
@@ -633,6 +721,7 @@ async function checkU12SyntheticComparisonAndA11y() {
 
 module.exports = [
   whenPharmacy(collected("u09_recovery_and_protection", checkU09RecoveryAndProtection)),
+  whenPharmacy(collected("u09_return_to_instruction", checkReturnToInstruction)),
   whenPharmacy(collected("u09_registered_scan", checkU09RegisteredScan)),
   whenPharmacy(collected("u10_confirm_return_and_states", checkU10ConfirmReturnAndStates)),
   whenPharmacy(collected("u11_mobile_unified_and_equivalence", checkU11MobileUnifiedAndEquivalence)),

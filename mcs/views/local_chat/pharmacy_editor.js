@@ -470,6 +470,7 @@ const rxVisibleTime = (() => {
   document.addEventListener?.("visibilitychange", () => {
     if (document.hidden) hiddenAt ??= Date.now();
     else if (hiddenAt !== null) {hidden += Date.now() - hiddenAt; hiddenAt = null;}
+    for (const form of document.body.querySelectorAll(".rx-workspace")) form.entryVisibility?.(document.hidden);
   });
   return () => (hiddenAt ?? Date.now()) - hidden;
 })();
@@ -649,6 +650,58 @@ function rxEntryViews(form, grid, lines, pages, menu, refreshPage) {
   lines.revealField = () => {if (!body.hidden) select("order");};
   bar.show("order");
   return {bar, refresh: () => {if (!body.hidden) draw(lines.dataset.rxView);}};
+}
+
+// Keep a return point only in the live form. A backgrounded QR form cannot
+// be entered, so check the read and write scopes on return and again on use.
+function rxEntryResume(form, grid, focusField, capture) {
+  const guide = el("div", null, "rx-undo-bar rx-entry-return", {hidden: true});
+  const status = el("span", "", "", {role: "status"});
+  const back = el("button", "編集に戻る", "text-button", {type: "button"});
+  guide.append(status, back);
+  form.prepend(guide);
+  let point = null;
+  const clear = () => {
+    point = null;
+    guide.hidden = true;
+    status.textContent = "";
+  };
+  const valid = () => point && !document.hidden && point.current() && form.contains(point.field) &&
+    rxShown(point.field) && !point.field.closest("details:not([open])") && !point.field.matches(":disabled");
+  form.entryVisibility = hidden => {
+    if (!hidden) {
+      if (!valid()) return clear();
+      guide.hidden = false;
+      status.textContent = point.note;
+      return;
+    }
+    const field = document.activeElement;
+    if (guide.contains(field) && point) return;
+    clear();
+    // The document itself is hidden now. Ignore only that last ancestor.
+    if (!form.contains(field) || !rxShown(field, document) || !["input", "textarea", "select"].includes(rxTag(field))) return;
+    const pending = field.closest(".rx-prep-editor") ? grid.prepInput :
+      field.closest(".rx-instruction-editor") ? grid.instructionInput : null;
+    const row = pending?.rxRow || field.closest(".rx-drug") || field.closest(".rx-amount-row")?.drug;
+    const rp = row ? grid.rpOf(row) : field.closest(".rx-rp");
+    const position = rp?.number ? `剤${rp.number}` + (row ? `・${grid.rowsOf(rp).indexOf(row) + 1}薬目` : "") : "";
+    const kind = grid.instructionPanel?.querySelector('[name="ix_kind"]')?.value;
+    const label = pending?.rxLabel || RX_IX_KINDS[kind]?.split("（")[0];
+    const note = [position, pending ? (label || "指示") + "の入力途中（未反映）" :
+      form.dataset.unsaved === "true" ? "処方の変更は未保存" : "処方の入力途中"].filter(Boolean).join("　");
+    point = {field, note, current: capture(), start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection};
+  };
+  back.onclick = () => {
+    if (!valid() || form.rxComposing) return clear();
+    const {field, start, end, direction} = point;
+    clear();
+    focusField(field, {preventScroll: true});
+    if (start != null && end != null) field.setSelectionRange?.(start, end, direction);
+    field.scrollIntoView?.({block: "nearest", inline: "nearest"});
+  };
+  // Removing the guide on pointer focus could move a button before click.
+  for (const type of ["click", "input"]) form.addEventListener(type, () => {if (point) clear();});
+  return clear;
 }
 
 // The prescription workspace. ``options``: copiedFrom {id, version, issued_on, patient} for a draft from a saved
@@ -958,6 +1011,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // ---- Unsaved: a field changed, the rows changed (a drug taken out, moved or split: no field shows it), or a draft
   // never saved. One decision, made after the field comparison, so a field typed back never hides the rest.
   let draft = Boolean(copiedFrom || options.origin), baseline = null, edits = 0;
+  const clearResume = rxEntryResume(form, grid, focusField, () => {
+    const allowed = grid.changeScope(), revision = edits, source = current, version = current?.version;
+    const {receipt_id, version: receiptVersion} = options.receipt || {};
+    const patient = ledgerPatient(patientId), patientVersion = patient?.version, level = hc.meta?.write_level;
+    const stage = form.dataset.stage;
+    return () => allowed() && hc.enabled && hc.actor && canDraftClinical() && level === hc.meta?.write_level &&
+      hc.patient === patientId && patient && patient === ledgerPatient(patientId) && patient.version === patientVersion &&
+      current === source && current?.version === version && options.receipt?.receipt_id === receipt_id &&
+      options.receipt?.version === receiptVersion && revision === edits && stage === form.dataset.stage && !sending;
+  });
   form.usageSearchScope = () => rxWriteScope(form, patientId).visible;
   form.drugSearchScope = () => {
     const scope = rxWriteScope(form, patientId), version = edits;
@@ -1559,6 +1622,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (operator === hc.actor) return false;
     operator = hc.actor;
     form.actorTurn++;
+    clearResume();
     previewTurn++;
     closeOriginal();
     restorePlace = lastField = null;
@@ -1604,21 +1668,17 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }
       return;
     }
+    // Only the explicit editor buttons can apply or discard an instruction.
+    if (event.key === "Escape" && (grid.prepInput || grid.instructionInput) &&
+        target?.closest?.(".rx-prep-editor, .rx-instruction-editor")) {
+      event.preventDefault();
+      return;
+    }
     const details = event.key === "Escape" && target?.closest?.("details");
     if (details?.open) {
       event.preventDefault();
       details.open = false;
       details.querySelector("summary")?.focus();
-      return;
-    }
-    if (event.key === "Escape" && grid.prepInput && target?.closest?.(".rx-prep-editor")) {
-      event.preventDefault();
-      grid.cancelPrep();
-      return;
-    }
-    if (event.key === "Escape" && grid.instructionInput && target?.closest?.(".rx-instruction-editor")) {
-      event.preventDefault();
-      grid.cancelInstruction();
       return;
     }
     if (readFocus?.key(event)) return;

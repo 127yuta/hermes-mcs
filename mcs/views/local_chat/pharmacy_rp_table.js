@@ -1595,7 +1595,7 @@ function rxDraftRows(form, grid) {
     });
   }
   field.draftAccept = value => {
-    if (grid.prepInput || grid.bulkDays || field.draftInvalid() || drugs.some(row => row.review?.done)) return false;
+    if (form.draftRestoreBlock?.() || grid.bulkDays || field.draftInvalid() || drugs.some(row => row.review?.done)) return false;
     try {return valid(JSON.parse(value));} catch {return false;}
   };
   field.draftInvalid = () => [...grid.table.querySelectorAll("input")].some(input => input.validity?.badInput);
